@@ -214,3 +214,70 @@ pub fn emit_workspace_from_plan(
         scaffold_files,
     }
 }
+
+/// Self-contained single-crate source bundle for one `rust "<crate>"` target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SingleCrateSources {
+    pub bindings_rs: String,
+    pub glue_rs: String,
+    pub scaffold_rs: String,
+}
+
+/// Output of [`generate_single_crate_bundle`]: one shared `common_bindings`
+/// crate plus one self-contained `(bindings_rs, glue_rs, scaffold_rs)` per
+/// planned crate (used for workspace-resident `std_*` stdlib crates).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SingleCrateBundle {
+    pub common_lib_rs: String,
+    pub crates: BTreeMap<String, SingleCrateSources>,
+}
+
+/// Generates single-crate workspace sources (`common_bindings` + per-crate
+/// `bindings.rs`, `glue.rs`, and `lib.rs` scaffold) from a package's `.bcu`
+/// and dependency `.bmeta`s.
+pub fn generate_single_crate_bundle(
+    pkg_name: &str,
+    common_crate_name: &str,
+    bcu: &BcuModule,
+    dep_metas: &[&BcuMeta],
+    opts: &CodegenOptions,
+) -> Result<SingleCrateBundle, CodegenError> {
+    let plan = build_plan(pkg_name, bcu, dep_metas, opts)?;
+    let common_lib_rs = emit_common::emit_common_lib_rs_for_workspace(&plan);
+    let bindings_root = quote::quote! { crate::bindings };
+    let user_root = quote::quote! { crate };
+
+    let mut crates = BTreeMap::new();
+    for (name, crate_plan) in &plan.crates {
+        let bindings_rs = emit_bindings::emit_bindings_lib_rs_with_roots(
+            &plan,
+            crate_plan,
+            &bindings_root,
+            Some(&user_root),
+            common_crate_name,
+            true,
+        );
+        let glue_rs = emit_glue::emit_glue_lib_rs_with_roots(
+            crate_plan,
+            &bindings_root,
+            &user_root,
+            true,
+            true,
+        );
+        let scaffold_rs =
+            emit_scaffold::emit_scaffold_lib_rs_with_roots(crate_plan, &bindings_root, true);
+        crates.insert(
+            name.clone(),
+            SingleCrateSources {
+                bindings_rs,
+                glue_rs,
+                scaffold_rs,
+            },
+        );
+    }
+
+    Ok(SingleCrateBundle {
+        common_lib_rs,
+        crates,
+    })
+}

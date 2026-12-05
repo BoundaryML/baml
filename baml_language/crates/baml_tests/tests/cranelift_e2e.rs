@@ -1,0 +1,5365 @@
+//! End-to-end native executable tests for the clean-room Cranelift AOT stack:
+//! BAML source -> `ProjectDatabase` -> `.bmeta` + `.bcu` bytes -> **`drop(db)`**
+//! -> `baml_mir_linker::link` + `optimize(Two)` -> `baml_cranelift::compile`
+//! -> link `.o` + `libbex2_runtime.a` via `cc` -> execute native binary.
+
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+
+use baml_base::{Dependency, Name, SourceRoot, SourceRootKind};
+use baml_bcu::{BcuMeta, BcuModule, FuncId, FuncKey, mir::OptLevel};
+use baml_compiler_diagnostics::Severity;
+use baml_compiler2_hir::package::{edge_table, lang_roots, program_order, world_roots};
+use baml_compiler2_hir_ty::{package_interface::export_interface, render::Viewpoint};
+use baml_compiler2_mir::lower_package_local;
+use baml_cranelift::{
+    CompileOptions, CompileRoots, NativeObject, PackMode, PackTargetSpec, RuntimeProfile,
+    TargetTriple,
+};
+use baml_db::{ProjectDatabase, SourceRootSpec, collect_compiler2_diagnostics};
+use baml_mir_linker::{LinkedMirProgram, MirPackageInput, PackageEdge, PackageIdx, PackageKind};
+use baml_tests::engine::TestDbExt;
+
+/// Pure POD serialized package carried across `drop(db)`.
+struct SerializedPackage {
+    kind: PackageKind,
+    name: Name,
+    edges: Vec<PackageEdge>,
+    meta_bytes: Vec<u8>,
+    bcu_bytes: Vec<u8>,
+}
+
+/// Compiles a single-package BAML source string through the full drop-Salsa
+/// `.bmeta` + `.bcu` -> `baml_mir_linker::link` + `optimize` pipeline.
+fn link_single_package(source: &str, opt: OptLevel) -> LinkedMirProgram {
+    let (serialized, root_idx) = {
+        let mut db = ProjectDatabase::new();
+        let app = db.workspace(Path::new("/cranelift-e2e-app"));
+        db.file("main.baml", source);
+
+        let errors: Vec<_> = collect_compiler2_diagnostics(&db)
+            .into_iter()
+            .filter(|d| d.severity == Severity::Error)
+            .collect();
+        assert!(
+            errors.is_empty(),
+            "BAML fixture should have zero diagnostics:\n{errors:#?}"
+        );
+
+        serialize_world_and_drop_db(db, app)
+    };
+    decode_and_link(serialized, root_idx, opt)
+}
+
+/// Serializes all packages in `db` to raw `.bmeta` + `.bcu` artifact bytes and
+/// drops `db` before returning.
+fn serialize_world_and_drop_db(
+    db: ProjectDatabase,
+    app: SourceRoot,
+) -> (Vec<SerializedPackage>, PackageIdx) {
+    let mut raw_roots: Vec<SourceRoot> = Vec::new();
+    for &pkg in world_roots(&db, app) {
+        if pkg != app && pkg.files(&db).is_empty() && pkg.interface(&db).is_none() {
+            continue;
+        }
+        raw_roots.push(pkg);
+    }
+    let ordered_roots = program_order(&db, app, &raw_roots);
+    let root_to_idx: HashMap<SourceRoot, PackageIdx> = ordered_roots
+        .iter()
+        .enumerate()
+        .map(|(i, &r)| (r, PackageIdx::new(u32::try_from(i).expect("idx fits u32"))))
+        .collect();
+    let root_idx = root_to_idx[&app];
+
+    let lang = lang_roots(&db);
+    let viewpoint = Viewpoint::user_facing(&db, app);
+
+    let mut serialized = Vec::with_capacity(ordered_roots.len());
+    for &pkg in &ordered_roots {
+        let meta = export_interface(&db, pkg);
+        let module = lower_package_local(&db, pkg, OptLevel::Zero)
+            .as_ref()
+            .unwrap_or_else(|e| panic!("O0 MIR lowering failed: {e:?}"));
+
+        let meta_bytes = meta.encode_artifact().expect("encode BcuMeta");
+        let bcu_bytes = module.encode_artifact().expect("encode BcuModule");
+
+        let kind = match lang.package_of(pkg) {
+            Some(language) => PackageKind::Language(language),
+            None => PackageKind::Ordinary,
+        };
+        let name = viewpoint.display_label(pkg);
+        let mut edges = Vec::new();
+        for (edge_name, target_root) in edge_table(&db, pkg) {
+            if let Some(&target) = root_to_idx.get(target_root) {
+                edges.push(PackageEdge {
+                    name: edge_name.clone(),
+                    target,
+                });
+            }
+        }
+
+        serialized.push(SerializedPackage {
+            kind,
+            name,
+            edges,
+            meta_bytes,
+            bcu_bytes,
+        });
+    }
+
+    drop(db);
+    (serialized, root_idx)
+}
+
+/// 100% Salsa-free decoding, MIR linking, and post-link optimization.
+fn decode_and_link(
+    serialized: Vec<SerializedPackage>,
+    root_idx: PackageIdx,
+    opt: OptLevel,
+) -> LinkedMirProgram {
+    let decoded: Vec<(PackageKind, Name, Vec<PackageEdge>, BcuMeta, BcuModule)> = serialized
+        .into_iter()
+        .map(|pkg| {
+            let meta = BcuMeta::decode_artifact(&pkg.meta_bytes).expect("decode BcuMeta");
+            let module = BcuModule::decode_artifact(&pkg.bcu_bytes).expect("decode BcuModule");
+            (pkg.kind, pkg.name, pkg.edges, meta, module)
+        })
+        .collect();
+
+    let inputs: Vec<MirPackageInput<'_>> = decoded
+        .iter()
+        .map(
+            |(kind, display_name, edges, meta, module)| MirPackageInput {
+                display_name: display_name.clone(),
+                kind: *kind,
+                edges: edges.clone(),
+                meta,
+                module,
+            },
+        )
+        .collect();
+
+    let mut linked = baml_mir_linker::link(&inputs, root_idx).expect("MIR link succeeds");
+    if opt != OptLevel::Zero {
+        baml_mir_linker::optimize(&mut linked, opt);
+    }
+    linked
+}
+
+/// Finds the `FuncId` of a root-package free function by short name.
+fn find_root_func(program: &LinkedMirProgram, name: &str) -> FuncId {
+    let pkg = program.package(program.root_package);
+    for raw in pkg.func_range.clone() {
+        let fid = FuncId::new(raw);
+        let (_, lf) = program.func(fid);
+        if let FuncKey::Free(wire) = &lf.key
+            && wire.namespace().is_empty()
+            && wire.name().as_str() == name
+        {
+            return fid;
+        }
+    }
+    panic!("root function `{name}` not found");
+}
+
+/// Locates `libbex2_runtime.a` built by `cargo build --profile fasttest -p bex2_runtime --features entry,checks`.
+fn runtime_archive_path() -> PathBuf {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(profile_dir) = exe.parent().and_then(Path::parent)
+    {
+        let candidate = profile_dir.join("libbex2_runtime.a");
+        if candidate.exists() {
+            return candidate;
+        }
+    }
+    let fallback =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/fasttest/libbex2_runtime.a");
+    assert!(
+        fallback.exists(),
+        "libbex2_runtime.a not found at {} — run `cargo build --profile fasttest -p bex2_runtime --features entry,checks` first",
+        fallback.display()
+    );
+    fallback
+}
+
+/// Locates `lib<crate_name>.a` built alongside `libbex2_runtime.a`.
+fn std_archive_path(crate_name: &str) -> PathBuf {
+    let filename = format!("lib{crate_name}.a");
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(profile_dir) = exe.parent().and_then(Path::parent)
+    {
+        let candidate = profile_dir.join(&filename);
+        if candidate.exists() {
+            return candidate;
+        }
+    }
+    let fallback =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/fasttest/{filename}"));
+    assert!(
+        fallback.exists(),
+        "{filename} not found at {} — run unified `cargo build --profile fasttest -p bex2_runtime -p std_* --features bex2_runtime/entry,bex2_runtime/checks` first",
+        fallback.display()
+    );
+    fallback
+}
+
+/// Links `native_obj` against its required `libstd_*.a` archives and
+/// `libbex2_runtime.a` in `dir` and returns the executable path.
+fn link_executable(dir: &Path, name: &str, native_obj: &NativeObject) -> PathBuf {
+    let obj_path = dir.join(format!("{name}.o"));
+    let bin_path = dir.join(name);
+    std::fs::write(&obj_path, &native_obj.object).expect("write .o file");
+
+    let rt_lib = runtime_archive_path();
+    let std_libs: Vec<PathBuf> = native_obj
+        .needed_rust_crates
+        .iter()
+        .map(|crate_name| std_archive_path(crate_name))
+        .collect();
+
+    let mut cmd = Command::new("cc");
+    cmd.arg(&obj_path);
+    #[cfg(target_os = "linux")]
+    {
+        if !std_libs.is_empty() {
+            cmd.arg("-Wl,--start-group");
+            for lib in &std_libs {
+                cmd.arg(lib);
+            }
+            cmd.arg(&rt_lib).arg("-Wl,--end-group");
+        } else {
+            cmd.arg(&rt_lib);
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        for lib in &std_libs {
+            cmd.arg(lib);
+        }
+        cmd.arg(&rt_lib);
+    }
+    cmd.arg("-o").arg(&bin_path);
+    #[cfg(target_os = "macos")]
+    if native_obj.needs_io_runtime {
+        cmd.args([
+            "-framework",
+            "Security",
+            "-framework",
+            "CoreFoundation",
+            "-framework",
+            "SystemConfiguration",
+        ]);
+    }
+    #[cfg(target_os = "linux")]
+    cmd.args(["-lpthread", "-ldl", "-lm"]);
+
+    let output = cmd.output().expect("invoke cc linker");
+    assert!(
+        output.status.success(),
+        "cc link failed for `{name}`:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    bin_path
+}
+
+fn run_binary(bin: &Path, args: &[&str], envs: &[(&str, &str)]) -> Output {
+    let mut cmd = Command::new(bin);
+    cmd.args(args);
+    for &(k, v) in envs {
+        cmd.env(k, v);
+    }
+    cmd.output().expect("execute compiled binary")
+}
+
+/// Compiles `source` with `entry_fn` as a single packed executable, runs it,
+/// and returns trimmed stdout (asserting exit status 0).
+fn compile_and_run_single(
+    source: &str,
+    entry_fn: &str,
+    args: &[&str],
+    envs: &[(&str, &str)],
+    options: CompileOptions,
+) -> String {
+    let program = link_single_package(source, options.opt_level);
+    let roots = CompileRoots::root_package(&program);
+    let target_fid = find_root_func(&program, entry_fn);
+    let func_index = roots
+        .funcs
+        .iter()
+        .position(|&f| f == target_fid)
+        .expect("entry_fn in roots");
+    let pack = PackMode::Single {
+        func_index: u32::try_from(func_index).expect("func_index fits u32"),
+        display_name: entry_fn.to_string(),
+    };
+    let obj = baml_cranelift::compile(
+        &program,
+        &roots,
+        Some(&pack),
+        &TargetTriple::host(),
+        &options,
+    )
+    .expect("baml_cranelift::compile succeeds");
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let bin = link_executable(tmp.path(), entry_fn, &obj);
+    let out = run_binary(&bin, args, envs);
+    assert!(
+        out.status.success(),
+        "binary `{entry_fn}` failed with status {:?}\nstdout: {}\nstderr: {}",
+        out.status,
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+// ============================================================================
+// 1. Arithmetic, loops, recursion (fib(20)), floats, strings, switch
+// ============================================================================
+
+#[test]
+fn e2e_arithmetic_loops_recursion_floats_strings_switch() {
+    let src = r#"
+function fib(n: int) -> int throws never {
+    if (n <= 1) {
+        n
+    } else {
+        fib(n - 1) + fib(n - 2)
+    }
+}
+
+function classify(x: int) -> string throws never {
+    match (x) {
+        0 => "zero",
+        1 => "one",
+        2 => "two",
+        _ => "many",
+    }
+}
+
+function main_test() -> string throws never {
+    let f20 = fib(20);
+    let sum = 0;
+    let i = 1;
+    while (i <= 10) {
+        sum += i;
+        i += 1;
+    }
+    let math = ((100 - 37) * 2) / 3 + (17 % 5) + ((6 & 3) | (1 << 3));
+    let fl = (1.5 + 2.25) * 2.0;
+    let sw = classify(0) + "," + classify(2) + "," + classify(99);
+    `${f20}|${sum}|${math}|${fl}|${sw}`
+}
+"#;
+    let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
+    // fib(20) = 6765
+    // sum(1..=10) = 55
+    // math = (63*2)/3 + 2 + (2 | 8) = 42 + 2 + 10 = 54
+    // fl = 7.5
+    assert_eq!(out, "6765|55|54|7.5|zero,two,many");
+}
+
+// ============================================================================
+// 2. Classes, nested mutation, arrays, maps, tuples, enums
+// ============================================================================
+
+#[test]
+fn e2e_classes_arrays_maps_tuples_enums() {
+    let src = r#"
+enum Color {
+    Red
+    Green
+    Blue
+}
+
+class Counter {
+    value: int,
+}
+
+class Holder {
+    label: string,
+    counter: Counter,
+}
+
+function color_code(c: Color) -> int throws never {
+    match (c) {
+        Color.Red => 10,
+        Color.Green => 20,
+        Color.Blue => 30,
+    }
+}
+
+function main_test() -> string throws never {
+    let h = Holder { label: "box", counter: Counter { value: 5 } };
+    h.counter.value = h.counter.value + 7;
+
+    let arr: int[] = [1, 2, 3];
+    arr.push(4);
+    arr.push(5);
+    arr[0] = 10;
+    let arr_sum = 0;
+    for (let v in arr) {
+        arr_sum += v;
+    }
+
+    let m: map<string, int> = { "a": 100 };
+    m.set("b", 200);
+    let has_a = m.has("a");
+    let got_b = m.get("b") ?? -1;
+    let m_len = m.length();
+
+    let pair = (h.label, h.counter.value);
+    let enum_sum = color_code(Color.Red) + color_code(Color.Blue);
+
+    `${pair.0}:${pair.1}|${arr.length()}:${arr_sum}|${has_a}:${got_b}:${m_len}|${enum_sum}`
+}
+"#;
+    let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
+    // arr = [10, 2, 3, 4, 5], len = 5, sum = 24
+    assert_eq!(out, "box:12|5:24|true:200:2|40");
+}
+
+// ============================================================================
+// 3. Optionals, unions, `is` / NarrowBind, match
+// ============================================================================
+
+#[test]
+fn e2e_optionals_unions_narrow_bind_match() {
+    let src = r#"
+class Circle {
+    radius: int,
+}
+
+class Rect {
+    w: int,
+    h: int,
+}
+
+function describe_val(v: int | string | null) -> string throws never {
+    match (v) {
+        let n: int => `int:${n * 2}`,
+        let s: string => `str:${s}`,
+        null => "none",
+    }
+}
+
+function area(shape: Circle | Rect) -> int throws never {
+    match (shape) {
+        let c: Circle => c.radius * c.radius * 3,
+        let r: Rect => r.w * r.h,
+    }
+}
+
+function main_test() -> string throws never {
+    let a = describe_val(21);
+    let b = describe_val("hi");
+    let c = describe_val(null);
+    let s1 = area(Circle { radius: 4 });
+    let s2 = area(Rect { w: 5, h: 6 });
+    let opt: int? = 9;
+    let is_int = opt is int;
+    `${a}|${b}|${c}|${s1 + s2}|${is_int}`
+}
+"#;
+    let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
+    assert_eq!(out, "int:42|str:hi|none|78|true");
+}
+
+// ============================================================================
+// 4. Closures over mutable cells, Array.map (inlined loop_form), bound methods
+// ============================================================================
+
+#[test]
+fn e2e_closures_cells_array_map_bound_methods() {
+    let src = r#"
+class Multiplier {
+    factor: int,
+
+    function apply(self, x: int) -> int throws never {
+        self.factor * x
+    }
+}
+
+function make_accumulator(start: int) -> (int) -> int throws never {
+    let total = start;
+    (delta: int) -> int throws never {
+        total += delta;
+        total
+    }
+}
+
+function main_test() -> string throws never {
+    let acc = make_accumulator(10);
+    let a1 = acc(5);
+    let a2 = acc(7);
+
+    let nums = [1, 2, 3, 4, 5];
+    let mapped = nums.map((x: int) -> int throws never { x * 2 + 1 });
+    let msum = 0;
+    for (let v in mapped) {
+        msum += v;
+    }
+
+    let mult = Multiplier { factor: 6 };
+    let bound = mult.apply;
+    let bres = bound(7);
+
+    `${a1}|${a2}|${msum}|${bres}`
+}
+"#;
+    let out = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[],
+        CompileOptions {
+            opt_level: OptLevel::Two,
+            ..CompileOptions::default()
+        },
+    );
+    // a1=15, a2=22, mapped=[3,5,7,9,11] sum=35, bound(7)=42
+    assert_eq!(out, "15|22|35|42");
+}
+
+// ============================================================================
+// 5. Interfaces (implements + VirtualCall + VirtualFieldAccess + defaults)
+// ============================================================================
+
+#[test]
+fn e2e_interfaces_virtual_call_and_field() {
+    let src = r#"
+interface Named {
+    name: string,
+    function greet(self) -> string throws never
+    function shout(self) -> string throws never {
+        self.greet() + "!"
+    }
+}
+
+class Dog {
+    age: int,
+    name: string,
+
+    implements Named {
+        function greet(self) -> string throws never {
+            "woof:" + self.name
+        }
+    }
+}
+
+class Cat {
+    name: string,
+    lives: int,
+
+    implements Named {
+        function greet(self) -> string throws never {
+            "meow:" + self.name
+        }
+    }
+}
+
+function call_poly(n: Named) -> string throws never {
+    n.name + "=" + n.shout()
+}
+
+function main_test() -> string throws never {
+    let d = Dog { age: 3, name: "Rex" };
+    let c = Cat { name: "Milo", lives: 9 };
+    call_poly(d) + "|" + call_poly(c)
+}
+"#;
+    let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
+    assert_eq!(out, "Rex=woof:Rex!|Milo=meow:Milo!");
+}
+
+// ============================================================================
+// 6. Multi-frame throw / catch exception unwinding
+// ============================================================================
+
+#[test]
+fn e2e_multi_frame_throw_catch_unwinding() {
+    let src = r#"
+function leaf(log: string[], should_throw: bool) -> int throws string {
+    log.push("leaf");
+    if (should_throw) {
+        throw "boom"
+    }
+    42
+}
+
+function middle(log: string[], should_throw: bool) -> int throws string {
+    defer {
+        log.push("mid_defer");
+    }
+    log.push("mid");
+    leaf(log, should_throw) + 1
+}
+
+function main_test() -> string throws never {
+    let log: string[] = [];
+    let caught = {
+        defer {
+            log.push("outer_defer");
+        }
+        middle(log, true)
+    } catch (e) {
+        let msg: string => `caught:${msg}`,
+    };
+    let ok_val = middle(log, false) catch (_) {
+        _ => -1,
+    };
+    `${caught}|${ok_val}|${log.join(",")}`
+}
+"#;
+    let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
+    assert_eq!(
+        out,
+        "caught:boom|43|mid,leaf,mid_defer,outer_defer,mid,leaf,mid_defer"
+    );
+}
+
+// ============================================================================
+// 7. Multi-package globals + $init order (drop-Salsa .bmeta + .bcu)
+// ============================================================================
+
+#[test]
+fn e2e_multi_package_globals_and_init_order() {
+    let core_src = r#"
+const BASE: int = 10
+
+class CoreBox {
+    x: int,
+}
+"#;
+    let lib_src = r#"
+const LIB_VAL: int = core.BASE + 25
+
+function make_box(extra: int) -> core.CoreBox throws never {
+    core.CoreBox { x: LIB_VAL + extra }
+}
+"#;
+    let app_src = r#"
+const APP_TOTAL: int = lib.LIB_VAL + core.BASE + 7
+
+function main_test() -> int throws never {
+    let b = lib.make_box(5);
+    core.BASE * 1000 + lib.LIB_VAL * 100 + APP_TOTAL + b.x
+}
+"#;
+
+    let (serialized, root_idx) = {
+        let mut db = ProjectDatabase::new();
+        let app = db.workspace(Path::new("/cranelift-multipkg-app"));
+
+        let core = db
+            .add_source_root(
+                SourceRootSpec::new("<builtin>/cl_core", SourceRootKind::Dependency)
+                    .named(Name::new("core")),
+            )
+            .expect("add core");
+        let lib = db
+            .add_source_root(
+                SourceRootSpec::new("<builtin>/cl_lib", SourceRootKind::Dependency)
+                    .named(Name::new("lib")),
+            )
+            .expect("add lib");
+
+        db.add_dependency(
+            lib,
+            Dependency {
+                name: Name::new("core"),
+                root: core,
+            },
+        )
+        .expect("lib -> core");
+        db.add_dependency(
+            app,
+            Dependency {
+                name: Name::new("core"),
+                root: core,
+            },
+        )
+        .expect("app -> core");
+        db.add_dependency(
+            app,
+            Dependency {
+                name: Name::new("lib"),
+                root: lib,
+            },
+        )
+        .expect("app -> lib");
+
+        db.file("<builtin>/cl_core/core.baml", core_src);
+        db.file("<builtin>/cl_lib/lib.baml", lib_src);
+        db.file("app.baml", app_src);
+
+        let errors: Vec<_> = collect_compiler2_diagnostics(&db)
+            .into_iter()
+            .filter(|d| d.severity == Severity::Error)
+            .collect();
+        assert!(errors.is_empty(), "diagnostics: {errors:#?}");
+
+        serialize_world_and_drop_db(db, app)
+    };
+
+    // 100% Salsa-free from here!
+    let program = decode_and_link(serialized, root_idx, OptLevel::Two);
+    let roots = CompileRoots::root_package(&program);
+    let target_fid = find_root_func(&program, "main_test");
+    let func_index = roots.funcs.iter().position(|&f| f == target_fid).unwrap();
+    let pack = PackMode::Single {
+        func_index: u32::try_from(func_index).unwrap(),
+        display_name: "multipkg".to_string(),
+    };
+    let obj = baml_cranelift::compile(
+        &program,
+        &roots,
+        Some(&pack),
+        &TargetTriple::host(),
+        &CompileOptions {
+            opt_level: OptLevel::Two,
+            ..CompileOptions::default()
+        },
+    )
+    .expect("compile multipkg");
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let bin = link_executable(tmp.path(), "multipkg", &obj);
+    let out = run_binary(&bin, &[], &[]);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // BASE=10, LIB_VAL=35, APP_TOTAL=52, b.x=40 => 10000 + 3500 + 52 + 40 = 13592
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "13592");
+}
+
+// ============================================================================
+// 8. CLI arg parsing (--flag, --json-args, defaults, Subcommands, custom FromJson)
+// ============================================================================
+
+#[test]
+fn e2e_cli_arg_parsing_subcommands_and_from_json() {
+    let src = r#"
+class Temp {
+    celsius: float,
+
+    implements baml.FromJson {
+        function from_json(j: baml.json.json) -> Self throws baml.json.DecodeError {
+            let raw = baml.json.field(j, "c");
+            let c = baml.json.to<float>(raw);
+            Temp { celsius: c + 100.0 }
+        }
+    }
+}
+
+function greet(name: string, times: int = 2, excited: bool = false) -> string throws never {
+    let suffix = if (excited) { "!" } else { "." };
+    `${name}x${times}${suffix}`
+}
+
+function measure(t: Temp, scale: int = 1) -> float throws never {
+    t.celsius * scale
+}
+"#;
+
+    let program = link_single_package(src, OptLevel::Two);
+    let roots = CompileRoots::root_package(&program);
+    let greet_fid = find_root_func(&program, "greet");
+    let measure_fid = find_root_func(&program, "measure");
+    let greet_idx =
+        u32::try_from(roots.funcs.iter().position(|&f| f == greet_fid).unwrap()).unwrap();
+    let measure_idx =
+        u32::try_from(roots.funcs.iter().position(|&f| f == measure_fid).unwrap()).unwrap();
+
+    let pack = PackMode::Subcommands(vec![
+        PackTargetSpec {
+            func_index: greet_idx,
+            display_name: "greet".to_string(),
+            subcommand_name: "greet".to_string(),
+        },
+        PackTargetSpec {
+            func_index: measure_idx,
+            display_name: "measure".to_string(),
+            subcommand_name: "measure".to_string(),
+        },
+    ]);
+
+    let obj = baml_cranelift::compile(
+        &program,
+        &roots,
+        Some(&pack),
+        &TargetTriple::host(),
+        &CompileOptions {
+            opt_level: OptLevel::Two,
+            ..CompileOptions::default()
+        },
+    )
+    .expect("compile subcommands");
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let bin = link_executable(tmp.path(), "cli_app", &obj);
+
+    // (a) Default parameters omitted + --flag value.
+    let out1 = run_binary(&bin, &["greet", "--name", "Ada"], &[]);
+    assert!(
+        out1.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out1.stdout).trim(), "Adax2.");
+
+    // (b) Explicit flags including bare bool flag `--excited`.
+    let out2 = run_binary(
+        &bin,
+        &["greet", "--name", "Bob", "--times", "5", "--excited"],
+        &[],
+    );
+    assert!(
+        out2.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out2.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out2.stdout).trim(), "Bobx5!");
+
+    // (c) `--json-args` JSON object payload.
+    let out3 = run_binary(
+        &bin,
+        &[
+            "greet",
+            "--json-args",
+            r#"{"name":"Lin","times":3,"excited":true}"#,
+        ],
+        &[],
+    );
+    assert!(
+        out3.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out3.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out3.stdout).trim(), "Linx3!");
+
+    // (d) Custom `implements baml.FromJson` hook invoked during CLI arg parsing!
+    // Input `{"c": 25.0}` -> FromJson adds +100.0 -> celsius = 125.0 -> * 2 = 250.0.
+    let out4 = run_binary(
+        &bin,
+        &["measure", "--t", r#"{"c": 25.0}"#, "--scale", "2"],
+        &[],
+    );
+    assert!(
+        out4.status.success(),
+        "custom FromJson failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out4.stdout),
+        String::from_utf8_lossy(&out4.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out4.stdout).trim(), "250");
+}
+
+// ============================================================================
+// 9. BAML_GC_STRESS=1 on allocating class/array/string/closure loop
+// ============================================================================
+
+#[test]
+fn e2e_gc_stress_moving_cheney_preserves_live_locals() {
+    let src = r#"
+class Node {
+    tag: string,
+    id: int,
+    items: int[],
+}
+
+function make_churn(prefix: string, k: int) -> Node throws never {
+    // Allocate strings, arrays, and instances to force many GC cycles.
+    let s1 = prefix + "_" + `${k}`;
+    let arr: int[] = [k, k + 1, k + 2];
+    arr.push(k + 3);
+    Node { tag: s1, id: k, items: arr }
+}
+
+function main_test() -> string throws never {
+    // Keep multiple heap objects live in locals across hundreds of allocations!
+    let anchor_str = "root_" + "alive";
+    let anchor_node = Node { tag: anchor_str, id: 777, items: [10, 20, 30] };
+    let kept: Node[] = [];
+
+    let acc = 0;
+    let bump = (n: int) -> int throws never {
+        // Closure capturing mutable cell + triggering allocation inside closure!
+        let tmp = "iter_" + `${n}`;
+        acc += n + tmp.length() - tmp.length();
+        acc
+    };
+
+    let i = 0;
+    while (i < 150) {
+        let n = make_churn("node", i);
+        if (i % 30 == 0) {
+            kept.push(n);
+        }
+        bump(i);
+        i += 1;
+    }
+
+    let kept_sum = 0;
+    for (let kn in kept) {
+        kept_sum += kn.id + kn.items[0] + kn.items[3];
+    }
+
+    `${anchor_str}|${anchor_node.tag}|${anchor_node.id}|${anchor_node.items[2]}|${kept.length()}|${kept_sum}|${acc}`
+}
+"#;
+
+    // Checked profile routes EVERY allocation through the runtime slow path,
+    // so `BAML_GC_STRESS=1` runs a full Cheney copying GC on EVERY allocation!
+    let out_checked = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_GC_STRESS", "1")],
+        CompileOptions {
+            opt_level: OptLevel::Two,
+            profile: RuntimeProfile::Checked,
+            ..CompileOptions::default()
+        },
+    );
+
+    // Also verify Release profile under `BAML_GC_STRESS=1`.
+    let out_release = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_GC_STRESS", "1")],
+        CompileOptions {
+            opt_level: OptLevel::Two,
+            profile: RuntimeProfile::Release,
+            ..CompileOptions::default()
+        },
+    );
+
+    // kept i = 0, 30, 60, 90, 120 (count = 5)
+    // for each i: kn.id + kn.items[0] + kn.items[3] = i + i + (i + 3) = 3*i + 3
+    // sum = 3*(0+30+60+90+120) + 15 = 3*300 + 15 = 915
+    // acc = sum(0..150) = 149*150/2 = 11175
+    let expected = "root_alive|root_alive|777|30|5|915|11175";
+    assert_eq!(out_checked, expected);
+    assert_eq!(out_release, expected);
+}
+
+// ============================================================================
+// 10. Byte-for-byte determinism across two parallel compile runs
+// ============================================================================
+
+#[test]
+fn e2e_byte_for_byte_determinism() {
+    let src = r#"
+enum Mode {
+    Fast
+    Slow
+}
+
+interface Scorer {
+    function score(self, n: int) -> int throws never
+}
+
+class Entry {
+    name: string,
+    weight: int,
+
+    implements Scorer {
+        function score(self, n: int) -> int throws never {
+            self.weight * n
+        }
+    }
+}
+
+function f1(a: int, b: int) -> int throws never { a + b }
+function f2(e: Entry) -> string throws never { `${e.name}:${e.score(3)}` }
+function f3(m: Mode) -> int throws never {
+    match (m) {
+        Mode.Fast => 1,
+        Mode.Slow => 2,
+    }
+}
+"#;
+
+    let program = link_single_package(src, OptLevel::Two);
+    let roots = CompileRoots::root_package(&program);
+    let pack = PackMode::Single {
+        func_index: 0,
+        display_name: "det".to_string(),
+    };
+    let target = TargetTriple::host();
+    let opts = CompileOptions {
+        opt_level: OptLevel::Two,
+        profile: RuntimeProfile::Release,
+        emit_clif: false,
+        emit_disassembly: false,
+    };
+
+    let obj1 =
+        baml_cranelift::compile(&program, &roots, Some(&pack), &target, &opts).expect("compile 1");
+    let obj2 =
+        baml_cranelift::compile(&program, &roots, Some(&pack), &target, &opts).expect("compile 2");
+
+    assert!(!obj1.object.is_empty());
+    assert_eq!(
+        obj1.object, obj2.object,
+        "parallel baml_cranelift::compile must produce bit-for-bit identical .o bytes"
+    );
+}
+
+// ============================================================================
+// 11. Re-entrant BAML -> Rust -> BAML callback GC stress (AnchorSegment chain)
+// ============================================================================
+
+#[test]
+fn e2e_reentrant_callback_gc_stress_anchor_segments() {
+    let src = r#"
+class Payload {
+    label: string,
+    values: int[],
+}
+
+class HeavyShow {
+    id: int,
+    tag: string,
+
+    implements baml.ToString {
+        function to_string(self) -> string throws never {
+            // Allocate heavily INSIDE a Rust->BAML ToString callback so Cheney GC
+            // runs while BOTH this inner BAML frame AND the outer BAML caller's
+            // live locals (strings, instances, arrays) are active across two
+            // separate AnchorSegments!
+            let parts: string[] = [];
+            let k = 0;
+            while (k < 25) {
+                parts.push(self.tag + "_" + `${self.id + k}`);
+                k += 1;
+            }
+            let tail = parts[parts.length() - 1];
+            `Heavy(${self.id}:${self.tag}:${tail})`
+        }
+    }
+}
+
+function outer_caller(rounds: int) -> string throws never {
+    // Keep multiple heap objects live in outer locals across every re-entrant callback!
+    let outer_str = "outer_" + "survivor";
+    let outer_payload = Payload { label: outer_str, values: [11, 22, 33] };
+    let collected: string[] = [];
+
+    let i = 0;
+    while (i < rounds) {
+        let h = HeavyShow { id: i, tag: "cb" + `${i}` };
+        // Triggers BAML -> baml_rt_value_to_string (Rust) -> ToStringFn stub -> HeavyShow.to_string (BAML)!
+        let rendered = `${h}`;
+        if (i == 0 || i == rounds - 1) {
+            collected.push(rendered);
+        }
+        i += 1;
+    }
+
+    `${outer_str}|${outer_payload.label}|${outer_payload.values[1]}|${collected.length()}|${collected[0]}|${collected[1]}`
+}
+"#;
+
+    for profile in [RuntimeProfile::Checked, RuntimeProfile::Release] {
+        let out = compile_and_run_single(
+            src,
+            "outer_caller",
+            &["--rounds", "10"],
+            &[("BAML_GC_STRESS", "1")],
+            CompileOptions {
+                opt_level: OptLevel::Two,
+                profile,
+                ..CompileOptions::default()
+            },
+        );
+        assert_eq!(
+            out, "outer_survivor|outer_survivor|22|2|Heavy(0:cb0:cb0_24)|Heavy(9:cb9:cb9_33)",
+            "re-entrant GC stress failed for profile {profile:?}"
+        );
+    }
+}
+
+// ============================================================================
+// 12. Generic `baml.json.decode<T>`, `@@json.omit_nulls`, & custom JSON hooks
+// ============================================================================
+
+#[test]
+fn e2e_json_decode_generic_omit_nulls_and_structural_hooks() {
+    let src = r#"
+class Inner {
+    n: int,
+    note: string?,
+
+    @@json.omit_nulls
+}
+
+class Wrapper {
+    inner: Inner,
+    extra: int,
+
+    implements baml.ToJson {
+        function to_json(self) -> baml.json.json throws baml.json.SerializationError {
+            // Exercises `baml._to_json_default` without infinite recursion while
+            // still honoring nested fields (and `Inner`'s `@@json.omit_nulls`).
+            let base = baml._to_json_default(self);
+            base
+        }
+    }
+
+    implements baml.FromJson {
+        function from_json(j: baml.json.json) -> Self throws baml.json.DecodeError {
+            // Exercises `baml._from_json_structural_default<Wrapper>` without infinite recursion!
+            let decoded: Wrapper = baml._from_json_structural_default<Wrapper>(j);
+            Wrapper { inner: decoded.inner, extra: decoded.extra + 1 }
+        }
+    }
+}
+
+function main_test() -> string throws baml.json.DecodeError | baml.json.ParseError | baml.json.SerializationError {
+    // 1. Generic `baml.json.decode<Wrapper>` materializing Constant::GenericFunction type_args.
+    let w: Wrapper = baml.json.decode<Wrapper>(`{"inner":{"n":41,"note":null},"extra":9}`);
+    // 2. Serialize back via custom `ToJson` -> `baml._to_json_default` -> `Inner` omits null `note`!
+    let json_text = baml.json.stringify(w);
+    `${w.inner.n}|${w.extra}|${json_text}`
+}
+"#;
+
+    let out = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_GC_STRESS", "1")],
+        CompileOptions {
+            opt_level: OptLevel::Two,
+            profile: RuntimeProfile::Checked,
+            ..CompileOptions::default()
+        },
+    );
+    assert_eq!(out, r#"41|10|{"inner":{"n":41},"extra":10}"#);
+}
+
+// ============================================================================
+// 13. Shifts (`<<`/`>>`), `baml_rt_fmod`, division-by-zero panic, & edge cases
+// ============================================================================
+
+#[test]
+fn e2e_shifts_fmod_and_panic_messages() {
+    let src = r#"
+function is_truthy(v: float | string | null) -> int throws never {
+    if (v) { 1 } else { 0 }
+}
+
+function shift_and_fmod_test(neg_one: int, pos_val: int, zero_f: float) -> string throws never {
+    // Shift counts >= 64 saturate cleanly per `baml_type::int::{shl, shr}`.
+    let s1 = pos_val << 64;
+    let s2 = neg_one << 100;
+    let s3 = pos_val >> 64;
+    let s4 = neg_one >> 64;
+    let s5 = (-8) >> 2;
+    let s6 = 1 << 63;
+
+    // Float modulo via `baml_rt_fmod`: `finite % +Inf == finite`, exact remainder.
+    let inf = 1.0 / zero_f;
+    let m1 = 1.5 % inf;
+    let m2 = 10.5 % 3.0;
+
+    // UnaryOp::Truthy on 0.0, -0.0, non-zero float, "", non-empty string, string slice, null.
+    let empty_slice = "abc".slice(1, 1);
+    let non_empty_slice = "abc".slice(1, 2);
+    let t0 = is_truthy(zero_f);
+    let t1 = is_truthy(-zero_f);
+    let t2 = is_truthy(1.5);
+    let t3 = is_truthy("");
+    let t4 = is_truthy("hi");
+    let t5 = is_truthy(empty_slice);
+    let t6 = is_truthy(non_empty_slice);
+    let t7 = is_truthy(null);
+
+    `${s1}|${s2}|${s3}|${s4}|${s5}|${s6}|${m1}|${m2}|${t0}${t1}${t2}${t3}${t4}${t5}${t6}${t7}`
+}
+
+function trigger_div_by_zero(n: int, d: int) -> int throws never {
+    n / d
+}
+
+function trigger_neg_shift(x: int, s: int) -> int throws never {
+    x << s
+}
+"#;
+
+    let program = link_single_package(src, OptLevel::Two);
+    let roots = CompileRoots::root_package(&program);
+    let f_ok = find_root_func(&program, "shift_and_fmod_test");
+    let f_div = find_root_func(&program, "trigger_div_by_zero");
+    let f_sh = find_root_func(&program, "trigger_neg_shift");
+
+    let idx_of = |fid| u32::try_from(roots.funcs.iter().position(|&f| f == fid).unwrap()).unwrap();
+    let pack = PackMode::Subcommands(vec![
+        PackTargetSpec {
+            func_index: idx_of(f_ok),
+            display_name: "ok".to_string(),
+            subcommand_name: "ok".to_string(),
+        },
+        PackTargetSpec {
+            func_index: idx_of(f_div),
+            display_name: "div".to_string(),
+            subcommand_name: "div".to_string(),
+        },
+        PackTargetSpec {
+            func_index: idx_of(f_sh),
+            display_name: "sh".to_string(),
+            subcommand_name: "sh".to_string(),
+        },
+    ]);
+
+    let obj = baml_cranelift::compile(
+        &program,
+        &roots,
+        Some(&pack),
+        &TargetTriple::host(),
+        &CompileOptions {
+            opt_level: OptLevel::Two,
+            ..CompileOptions::default()
+        },
+    )
+    .expect("compile edge cases");
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let bin = link_executable(tmp.path(), "edge_cases", &obj);
+
+    // (a) Shifts >= 64 + float `% Inf`.
+    let out_ok = run_binary(
+        &bin,
+        &[
+            "ok",
+            "--neg_one",
+            "-1",
+            "--pos_val",
+            "42",
+            "--zero_f",
+            "0.0",
+        ],
+        &[],
+    );
+    assert!(
+        out_ok.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out_ok.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out_ok.stdout).trim(),
+        format!("0|0|0|-1|-2|{}|1.5|1.5|00101010", i64::MIN)
+    );
+
+    // (b) Division-by-zero panic carries a non-empty descriptive message.
+    let out_div = run_binary(&bin, &["div", "--n", "10", "--d", "0"], &[]);
+    assert!(!out_div.status.success(), "div by zero must fail");
+    let div_err = String::from_utf8_lossy(&out_div.stderr);
+    assert!(
+        div_err.contains("DivisionByZero"),
+        "expected DivisionByZero in stderr, got: {div_err}"
+    );
+
+    // (c) Negative shift count raises a non-empty InvalidShift panic.
+    let out_sh = run_binary(&bin, &["sh", "--x", "1", "--s", "-1"], &[]);
+    assert!(!out_sh.status.success(), "negative shift must fail");
+    let sh_err = String::from_utf8_lossy(&out_sh.stderr);
+    assert!(
+        sh_err.contains("InvalidShift"),
+        "expected InvalidShift in stderr, got: {sh_err}"
+    );
+}
+
+// ============================================================================
+// 14. Tail-call optimization (`return_call`) + GC stress soundness
+// ============================================================================
+
+#[test]
+fn e2e_tail_call_optimization_deep_recursion() {
+    let src = r#"
+class ChainNode {
+    val: int,
+    label: string,
+    next: ChainNode?,
+}
+
+function tail_sum(n: int, acc: int) -> int throws never {
+    if (n == 0) {
+        return acc;
+    }
+    return tail_sum(n - 1, acc + n);
+}
+
+function mutual_a(n: int, acc: int) -> int throws never {
+    if (n == 0) {
+        return acc;
+    }
+    return mutual_b(n - 1, acc + 1);
+}
+
+function mutual_b(n: int, acc: int) -> int throws never {
+    if (n == 0) {
+        return acc;
+    }
+    return mutual_a(n - 1, acc + 2);
+}
+
+function tail_alloc(n: int, acc: ChainNode?, prefix: string) -> ChainNode? throws never {
+    if (n == 0) {
+        return acc;
+    }
+    let node = ChainNode { val: n, label: prefix + "!", next: acc };
+    return tail_alloc(n - 1, node, prefix);
+}
+
+function sum_chain(node: ChainNode?, acc: int) -> int throws never {
+    if (node is ChainNode) {
+        return sum_chain(node.next, acc + node.val + node.label.length());
+    }
+    return acc;
+}
+
+function main_deep() -> string throws never {
+    let s = tail_sum(200000, 0);
+    let m = mutual_a(200000, 0);
+    `${s}|${m}`
+}
+
+function main_alloc_gc() -> int throws never {
+    let head = tail_alloc(50, null, "ab");
+    sum_chain(head, 0)
+}
+"#;
+
+    // 1. Deep tail recursion (200,000 frames) at O2 + verify CLIF emits `return_call`.
+    let program = link_single_package(src, OptLevel::Two);
+    let roots = CompileRoots::root_package(&program);
+    let f_deep = find_root_func(&program, "main_deep");
+    let deep_idx = u32::try_from(roots.funcs.iter().position(|&f| f == f_deep).unwrap()).unwrap();
+    let obj = baml_cranelift::compile(
+        &program,
+        &roots,
+        Some(&PackMode::Single {
+            func_index: deep_idx,
+            display_name: "main_deep".to_string(),
+        }),
+        &TargetTriple::host(),
+        &CompileOptions {
+            opt_level: OptLevel::Two,
+            profile: RuntimeProfile::Release,
+            emit_clif: true,
+            emit_disassembly: false,
+        },
+    )
+    .expect("compile tail-call deep recursion");
+
+    let clif = obj.clif.as_deref().expect("CLIF emitted");
+    assert!(
+        clif.contains("return_call "),
+        "expected Cranelift `return_call` in CLIF for tail-recursive functions"
+    );
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let bin = link_executable(tmp.path(), "tail_deep", &obj);
+    let out = run_binary(&bin, &[], &[]);
+    assert!(
+        out.status.success(),
+        "tail_deep failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // sum(1..=200000) = 200000 * 200001 / 2 = 20000100000
+    // mutual_a(200000, 0): 100000 steps of +1 and 100000 steps of +2 = 300000
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "20000100000|300000"
+    );
+
+    // 2. Tail-recursive heap allocation under `BAML_GC_STRESS=1` + `RuntimeProfile::Checked`
+    //    proving `return_call` + `AnchorSegment` + moving Cheney GC are 100% sound.
+    //    sum(1..=50) = 1275, plus 50 * len("ab!") = 150 => 1425.
+    let gc_out = compile_and_run_single(
+        src,
+        "main_alloc_gc",
+        &[],
+        &[("BAML_GC_STRESS", "1")],
+        CompileOptions {
+            opt_level: OptLevel::Two,
+            profile: RuntimeProfile::Checked,
+            ..CompileOptions::default()
+        },
+    );
+    assert_eq!(gc_out, "1425");
+}
+
+// ============================================================================
+// 15. Unboxed direct calls, defaulted/union params, re-entrant pinned reg, & can_throw
+// ============================================================================
+
+#[test]
+fn e2e_unboxed_direct_calls_defaults_and_reentrant_pinned_reg() {
+    let src = r#"
+function pure_scale(n: int, factor: float, negate: bool) -> float throws never {
+    let base = n * factor;
+    if (negate) { -base } else { base }
+}
+
+function pure_is_even(n: int) -> bool throws never {
+    // Bitwise check avoids `Mod` so `can_throw` stays strictly `false`.
+    (n & 1) == 0
+}
+
+function with_default(a: int, b: int = 10, c: bool = true) -> int throws never {
+    if (c) { a + b } else { a - b }
+}
+
+function with_union(v: int | string) -> int throws never {
+    if (v is int) { v * 2 } else { v.length() }
+}
+
+function may_throw(x: int) -> int throws string {
+    if (x < 0) {
+        throw "neg_input";
+    }
+    x + 1
+}
+
+function forward_throw(x: int) -> int throws string {
+    // Mixes non-throwing unboxed calls (`pure_is_even`) with throwing call (`may_throw`).
+    let bonus = if (pure_is_even(x)) { 100 } else { 0 };
+    may_throw(x) + bonus
+}
+
+class PinnedCheck {
+    n: int,
+    factor: float,
+
+    implements baml.ToString {
+        function to_string(self) -> string throws never {
+            // Re-entrant BAML -> Rust (`baml_rt_value_to_string`) -> BAML callback
+            // invoking unboxed direct calls, defaulted params, and allocating strings.
+            let scaled = pure_scale(self.n, self.factor, !pure_is_even(self.n));
+            let d1 = with_default(self.n);
+            let d2 = with_default(self.n, b = 3, c = false);
+            `PC(${scaled},${d1},${d2})`
+        }
+    }
+}
+
+function main_test() -> string throws never {
+    // 1. Direct unboxed calls (int, float, bool).
+    let f1 = pure_scale(4, 2.5, false);
+    let f2 = pure_scale(3, 1.5, true);
+    let b1 = pure_is_even(8);
+    let b2 = pure_is_even(9);
+
+    // 2. Defaulted parameters (omitted and explicit) + union parameters.
+    let def1 = with_default(5);
+    let def2 = with_default(5, b = 20);
+    let def3 = with_default(5, b = 20, c = false);
+    let u1 = with_union(21);
+    let u2 = with_union("hello");
+
+    // 3. Re-entrant BAML -> `baml_rt_value_to_string` -> BAML callback verifying
+    //    the pinned `mutator` register is preserved across Rust/C boundaries.
+    let box_even = PinnedCheck { n: 6, factor: 0.5 };
+    let box_odd = PinnedCheck { n: 5, factor: 2.0 };
+    let s_even = `${box_even}`;
+    let s_odd = `${box_odd}`;
+
+    // 4. Throwing & catching through a mix of `can_throw = true` and `can_throw = false` callers.
+    let ok_val = forward_throw(4) catch (_) {
+        _ => -1,
+    };
+    let caught = {
+        let _ = forward_throw(-3);
+        "missed"
+    } catch (e) {
+        let msg: string => msg,
+        _ => "other",
+    };
+
+    `${f1}|${f2}|${b1}|${b2}|${def1}|${def2}|${def3}|${u1}|${u2}|${s_even}|${s_odd}|${ok_val}|${caught}`
+}
+"#;
+
+    let expected = "10|-4.5|true|false|15|25|-15|42|5|PC(3,16,3)|PC(-10,15,2)|105|neg_input";
+
+    // Run under O0 + Checked profile + GC stress so MIR inlining never hides
+    // real cross-function unboxed/boxed direct call boundaries.
+    let out_o0_stress = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_GC_STRESS", "1")],
+        CompileOptions {
+            opt_level: OptLevel::Zero,
+            profile: RuntimeProfile::Checked,
+            ..CompileOptions::default()
+        },
+    );
+    assert_eq!(out_o0_stress, expected);
+
+    // Run under O2 + Checked profile + GC stress (exercises pinned reg + re-entrant GC + unboxed ABI).
+    let out_stress = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_GC_STRESS", "1")],
+        CompileOptions {
+            opt_level: OptLevel::Two,
+            profile: RuntimeProfile::Checked,
+            ..CompileOptions::default()
+        },
+    );
+    assert_eq!(out_stress, expected);
+
+    // Also run under Release profile + inspect CLIF to confirm `tail` call conv and unboxed scalar signatures.
+    let program = link_single_package(src, OptLevel::Two);
+    let roots = CompileRoots::root_package(&program);
+    let f_main = find_root_func(&program, "main_test");
+    let main_idx = u32::try_from(roots.funcs.iter().position(|&f| f == f_main).unwrap()).unwrap();
+    let obj = baml_cranelift::compile(
+        &program,
+        &roots,
+        Some(&PackMode::Single {
+            func_index: main_idx,
+            display_name: "main_test".to_string(),
+        }),
+        &TargetTriple::host(),
+        &CompileOptions {
+            opt_level: OptLevel::Two,
+            profile: RuntimeProfile::Release,
+            emit_clif: true,
+            emit_disassembly: false,
+        },
+    )
+    .expect("compile unboxed direct calls");
+
+    let clif = obj.clif.as_deref().expect("CLIF emitted");
+    // Confirm `tail` calling convention and unboxed scalar signatures vs boxed defaulted/union params.
+    assert!(
+        clif.contains("(i64, f64, i8) -> f64 tail"),
+        "expected unboxed `(i64, f64, i8) -> f64 tail` signature for `pure_scale` in CLIF"
+    );
+    assert!(
+        clif.contains("(i64) -> i8 tail"),
+        "expected unboxed `(i64) -> i8 tail` signature for `pure_is_even` in CLIF"
+    );
+    assert!(
+        clif.contains("(i64, i64, i64, i64, i64) -> i64 tail"),
+        "expected `(i64, i64, i64, i64, i64) -> i64 tail` (boxed defaulted params) for `with_default` in CLIF"
+    );
+    assert!(
+        clif.contains("(i64, i64) -> i64 tail"),
+        "expected `(i64, i64) -> i64 tail` (boxed union param) for `with_union` in CLIF"
+    );
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let bin = link_executable(tmp.path(), "unboxed_release", &obj);
+    let out = run_binary(&bin, &[], &[]);
+    assert!(
+        out.status.success(),
+        "unboxed_release failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), expected);
+}
+
+// ============================================================================
+// 16. Stack-arg `CallConv::Tail` (>6 int slots) + self-recursive stack-arg `return_call`
+// ============================================================================
+
+#[test]
+fn e2e_tail_conv_stack_args_and_self_tail_call_gc_stress() {
+    let src = r#"
+class TagNode {
+    label: string,
+    count: int,
+    next: TagNode?,
+}
+
+// 5 boxed params => 10 i64 slots (>6 int arg registers on AArch64 and x86_64,
+// forcing stack arguments + `callee_pop_size > 0` in `CallConv::Tail`).
+function combine_five_boxed(
+    a: string,
+    b: string,
+    c: string,
+    d: TagNode,
+    e: string,
+) -> string throws never {
+    let fresh = TagNode { label: a + ":" + b, count: d.count + 1, next: d };
+    `${fresh.label}|${c}|${fresh.count}|${e}`
+}
+
+// Self-recursive function with 1 unboxed int + 4 boxed params => 9 i64 slots (>6 int
+// arg registers), eligible for self-recursive `return_call` (`incoming_args_diff == 0`)
+// while allocating heap nodes and strings on every iteration.
+function self_tail_stack_args(
+    n: int,
+    p1: string,
+    p2: string,
+    p3: string,
+    acc: TagNode?,
+) -> TagNode? throws never {
+    if (n == 0) {
+        return acc;
+    }
+    let next_node = TagNode {
+        label: p1 + p2 + p3,
+        count: n,
+        next: acc,
+    };
+    return self_tail_stack_args(n - 1, p1, p2, p3, next_node);
+}
+
+function sum_tag_nodes(node: TagNode?, acc: int) -> int throws never {
+    if (node is TagNode) {
+        return sum_tag_nodes(node.next, acc + node.count + node.label.length());
+    }
+    return acc;
+}
+
+function main_test() -> string throws never {
+    // Keep live heap strings and instances across calls to >6-arg `CallConv::Tail` callees.
+    let live_s1 = "keep_" + "one";
+    let live_s2 = "keep_" + "two";
+    let live_node = TagNode { label: "root", count: 7, next: null };
+
+    let combined = combine_five_boxed("alpha", "beta", "gamma", live_node, "omega");
+    let head = self_tail_stack_args(25, "x", "y", "z", null);
+    let total = sum_tag_nodes(head, 0);
+
+    // sum(1..=25) = 325, plus 25 * len("xyz") = 75 => 400.
+    `${combined}|${live_s1}|${live_s2}|${live_node.label}|${total}`
+}
+"#;
+
+    let expected = "alpha:beta|gamma|8|omega|keep_one|keep_two|root|400";
+
+    // Run at O0 (no inlining!) + Checked profile + GC stress.
+    let out_o0 = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_GC_STRESS", "1")],
+        CompileOptions {
+            opt_level: OptLevel::Zero,
+            profile: RuntimeProfile::Checked,
+            ..CompileOptions::default()
+        },
+    );
+    assert_eq!(out_o0, expected);
+
+    // Run at O2 + Checked profile + GC stress AND verify CLIF emits `return_call`
+    // for the >6-slot self-recursive function.
+    let program = link_single_package(src, OptLevel::Two);
+    let roots = CompileRoots::root_package(&program);
+    let f_main = find_root_func(&program, "main_test");
+    let main_idx = u32::try_from(roots.funcs.iter().position(|&f| f == f_main).unwrap()).unwrap();
+    let obj = baml_cranelift::compile(
+        &program,
+        &roots,
+        Some(&PackMode::Single {
+            func_index: main_idx,
+            display_name: "main_test".to_string(),
+        }),
+        &TargetTriple::host(),
+        &CompileOptions {
+            opt_level: OptLevel::Two,
+            profile: RuntimeProfile::Checked,
+            emit_clif: true,
+            emit_disassembly: false,
+        },
+    )
+    .expect("compile stack-arg tail call test");
+
+    let clif = obj.clif.as_deref().expect("CLIF emitted");
+    assert!(
+        clif.contains("return_call "),
+        "expected self-recursive `return_call` in CLIF for stack-arg function"
+    );
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let bin = link_executable(tmp.path(), "stack_arg_tail", &obj);
+    let out = run_binary(&bin, &[], &[("BAML_GC_STRESS", "1")]);
+    assert!(
+        out.status.success(),
+        "stack_arg_tail failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), expected);
+}
+
+// ============================================================================
+// 17. `Equals` class hook with unboxed `ret_abi == Bool` + exception path
+// ============================================================================
+
+#[test]
+fn e2e_equals_hook_unboxed_bool_and_exception() {
+    let src = r#"
+class CustomKey {
+    id: int,
+    denom: int,
+
+    implements baml.ops.Equals {
+        function eq(self, other: Self) -> bool throws never {
+            // Triggers DivisionByZero panic when `self.denom == 0`, exercising
+            // `build_eq_hook_adapter`'s unboxed `Bool` exception -> `*out = Value::NULL` path.
+            let _ = 10 / self.denom;
+            self.id == other.id
+        }
+    }
+}
+
+function main_test() -> string throws never {
+    let a = CustomKey { id: 42, denom: 1 };
+    let b = CustomKey { id: 42, denom: 2 };
+    let c = CustomKey { id: 99, denom: 1 };
+    let boom = CustomKey { id: 42, denom: 0 };
+
+    // `baml._equals_structural_default` invokes `baml_rt_value_eq` -> `ClassObject::eq_fn`
+    // (`build_eq_hook_adapter`) -> `CustomKey.eq` (`ret_abi == CallValAbi::Bool`).
+    let eq_true = baml._equals_structural_default(a, b);
+    let eq_false = baml._equals_structural_default(a, c);
+
+    let caught_panic = {
+        let _ = baml._equals_structural_default(boom, a);
+        "missed"
+    } catch_all_panics (e) {
+        _ => "caught_eq_panic",
+    };
+
+    `${eq_true}|${eq_false}|${caught_panic}`
+}
+"#;
+
+    let program = link_single_package(src, OptLevel::Two);
+    let roots = CompileRoots::root_package(&program);
+    let f_main = find_root_func(&program, "main_test");
+    let main_idx = u32::try_from(roots.funcs.iter().position(|&f| f == f_main).unwrap()).unwrap();
+    let obj = baml_cranelift::compile(
+        &program,
+        &roots,
+        Some(&PackMode::Single {
+            func_index: main_idx,
+            display_name: "main_test".to_string(),
+        }),
+        &TargetTriple::host(),
+        &CompileOptions {
+            opt_level: OptLevel::Two,
+            profile: RuntimeProfile::Checked,
+            emit_clif: true,
+            emit_disassembly: false,
+        },
+    )
+    .expect("compile Equals hook test");
+
+    let clif = obj.clif.as_deref().expect("CLIF emitted");
+    // `CustomKey.eq` keeps boxed class params (4 x i64) and unboxes `bool` return (`-> i8 tail`).
+    assert!(
+        clif.contains("(i64, i64, i64, i64) -> i8 tail"),
+        "expected `(i64, i64, i64, i64) -> i8 tail` signature for `CustomKey.eq` in CLIF"
+    );
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let bin = link_executable(tmp.path(), "equals_hook", &obj);
+    let out = run_binary(&bin, &[], &[("BAML_GC_STRESS", "1")]);
+    assert!(
+        out.status.success(),
+        "equals_hook failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "true|false|caught_eq_panic"
+    );
+}
+
+// ============================================================================
+// 18. Transitive `can_throw` propagation through panic-only leaves
+// ============================================================================
+
+#[test]
+fn e2e_transitive_can_throw_panic_leaves() {
+    let src = r#"
+function leaf_div(a: int, b: int) -> int throws never {
+    a / b
+}
+
+function mid_div(a: int, b: int) -> int throws never {
+    // Non-tail call ensures `mid_div` must emit an exception check after `leaf_div`.
+    let q = leaf_div(a, b);
+    q + 1
+}
+
+function leaf_index(xs: int[], i: int) -> int throws never {
+    xs[i]
+}
+
+function mid_index(xs: int[], i: int) -> int throws never {
+    // Non-tail call ensures `mid_index` must emit an exception check after `leaf_index`.
+    let v = leaf_index(xs, i);
+    v + 10
+}
+
+function main_test() -> string throws never {
+    let ok_div = mid_div(20, 4);
+    let ok_idx = mid_index([10, 20, 30], 1);
+
+    let div_caught = {
+        let _ = mid_div(10, 0);
+        "missed_div"
+    } catch_all_panics (e) {
+        _ => "caught_div",
+    };
+
+    let idx_caught = {
+        let _ = mid_index([10, 20], 99);
+        "missed_idx"
+    } catch_all_panics (e) {
+        _ => "caught_idx",
+    };
+
+    `${ok_div}|${ok_idx}|${div_caught}|${idx_caught}`
+}
+"#;
+
+    let expected = "6|30|caught_div|caught_idx";
+
+    // Test at O0 (no inlining — proves transitive `can_throw` across `main -> mid -> leaf`)
+    // and at O2.
+    for opt in [OptLevel::Zero, OptLevel::Two] {
+        let out = compile_and_run_single(
+            src,
+            "main_test",
+            &[],
+            &[],
+            CompileOptions {
+                opt_level: opt,
+                profile: RuntimeProfile::Release,
+                ..CompileOptions::default()
+            },
+        );
+        assert_eq!(out, expected, "failed at opt={opt:?}");
+    }
+}
+
+// ============================================================================
+// 19. Concurrency: `spawn` + `await` (values, errors, catch, Future methods)
+// ============================================================================
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn e2e_concurrency_spawn_await_values_errors_and_catch() {
+    let src = r#"
+class Boom {
+    code: int,
+    msg: string,
+}
+
+function might_fail(fail: bool) -> int throws Boom {
+    if (fail) {
+        throw Boom { code: 42, msg: "kaboom" };
+    }
+    123
+}
+
+function main_test() -> string throws never {
+    let f_ok = spawn { might_fail(false) };
+    let v_ok = (await f_ok) catch (e) {
+        let b: Boom => -b.code,
+    };
+    let ok_settled = f_ok.is_settled();
+    let ok_result = f_ok.is_result();
+    let ok_err = f_ok.is_error();
+    let ok_cancel = f_ok.is_cancelled();
+    let ok_state = match (f_ok.state()) {
+        baml.future.State.Ready => "Ready",
+        baml.future.State.Error => "Error",
+        baml.future.State.Cancelled => "Cancelled",
+        baml.future.State.Pending => "Pending",
+    };
+
+    let f_err = spawn { might_fail(true) };
+    let v_err = (await f_err) catch (e) {
+        let b: Boom => `err:${b.code}:${b.msg}`,
+    };
+    let err_is_err = f_err.is_error();
+    let err_state = match (f_err.state()) {
+        baml.future.State.Error => "Error",
+        _ => "Other",
+    };
+
+    `${v_ok}|${ok_settled},${ok_result},${ok_err},${ok_cancel},${ok_state}|${v_err}|${err_is_err},${err_state}`
+}
+"#;
+
+    let out = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_WORKERS", "4")],
+        CompileOptions::default(),
+    );
+    assert_eq!(
+        out,
+        "123|true,true,false,false,Ready|err:42:kaboom|true,Error"
+    );
+}
+
+// ============================================================================
+// 20. Concurrency: Future combinators (`all`, `all_settled`, `race`, `any`, `with_timeout`)
+// ============================================================================
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn e2e_concurrency_future_combinators() {
+    let src = r#"
+class MyErr {
+    label: string,
+}
+
+function main_test() -> string throws never {
+    // 1. Future.all
+    let all_vals = await baml.future.all([
+        spawn { 10 },
+        spawn { 20 },
+        spawn { 30 },
+    ]);
+    let all_sum = all_vals[0] + all_vals[1] + all_vals[2];
+
+    // 2. Future.all_settled (mix of success, typed error, and cancellation)
+    let tok = baml.spawn.CancelToken.new();
+    let f_s: baml.future.Future<int, MyErr> = spawn { 7 };
+    let f_e: baml.future.Future<int, MyErr> = spawn {
+        throw MyErr { label: "bad" };
+        0
+    };
+    let f_c: baml.future.Future<int, MyErr> = spawn with tok {
+        baml.sys.sleep(baml.time.Duration.from_seconds(5));
+        99
+    };
+    let _ = tok.cancel();
+    let settled = await baml.future.all_settled([f_s, f_e, f_c]);
+    let settled_tags: string[] = [];
+    for (let item in settled) {
+        let tag = match (item) {
+            let s: baml.future.Success<int> => `S:${s.value}`,
+            let f: baml.future.Failure<MyErr> => `F:${f.error.label}`,
+            let p: baml.future.Panicked => "P",
+        };
+        settled_tags.push(tag);
+    }
+
+    // 3. Future.race (fast winner beats slow sleeper)
+    let r = await baml.future.race([
+        spawn {
+            baml.sys.sleep(baml.time.Duration.from_seconds(5));
+            "slow"
+        },
+        spawn {
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(5));
+            "fast"
+        },
+    ]);
+
+    // 4. Future.any (skips fast error and returns first success)
+    let any_ok = (await baml.future.any([
+        spawn {
+            throw MyErr { label: "e1" };
+            0
+        },
+        spawn {
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(5));
+            55
+        },
+    ])) catch (e) {
+        let af: baml.future.AllFailed<MyErr> => -1,
+    };
+
+    // 5. Future.any when ALL fail -> AllFailed in input order
+    let any_all_err = (await baml.future.any([
+        spawn {
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(10));
+            throw MyErr { label: "first" };
+            0
+        },
+        spawn {
+            throw MyErr { label: "second" };
+            0
+        },
+    ])) catch (e) {
+        let af: baml.future.AllFailed<MyErr> => {
+            `${af.errors[0].label},${af.errors[1].label}`
+        },
+    };
+
+    // 6. Future.with_timeout (fast completes, slow times out with baml.errors.Timeout)
+    let wt_ok = baml.future.with_timeout(baml.time.Duration.from_seconds(2), () -> {
+        "in_time"
+    }) catch (e) {
+        let t: baml.errors.Timeout => "timed_out",
+    };
+
+    let wt_to = baml.future.with_timeout(baml.time.Duration.from_milliseconds(15), () -> {
+        baml.sys.sleep(baml.time.Duration.from_seconds(5));
+        "never"
+    }) catch (e) {
+        let t: baml.errors.Timeout => `timeout:${t.timeout_type}`,
+    };
+
+    `${all_sum}|${settled_tags.join(",")}|${r}|${any_ok}|${any_all_err}|${wt_ok}|${wt_to}`
+}
+"#;
+
+    let out = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_WORKERS", "4")],
+        CompileOptions::default(),
+    );
+    assert_eq!(
+        out,
+        "60|S:7,F:bad,P|fast|55|first,second|in_time|timeout:limit"
+    );
+}
+
+// ============================================================================
+// 21. Concurrency: CancelToken hierarchy, `Root`, cancel-before-start, shielded `defer`
+// ============================================================================
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn e2e_concurrency_cancel_token_hierarchy_root_and_shielded_defer() {
+    let src = r#"
+class LogBox {
+    entries: string[],
+}
+
+function main_test() -> string throws never {
+    let log = LogBox { entries: [] };
+
+    // 1. CancelToken.new + CancelToken.any + idempotent cancel() return count
+    let t1 = baml.spawn.CancelToken.new();
+    let t2 = baml.spawn.CancelToken.new();
+    let any_tok = baml.spawn.CancelToken.any([t1, t2]);
+    let c1 = t2.cancel();
+    let c2 = t2.cancel();
+    let any_fired = any_tok.is_cancelled();
+    let t1_still_alive = !t1.is_cancelled();
+
+    // 2. Task spawned with already-cancelled token never starts its body!
+    let pre_ran = false;
+    let f_pre = spawn with any_tok {
+        pre_ran = true;
+        99
+    };
+    let pre_caught = (await f_pre) catch_all_panics (e) {
+        let c: baml.panics.Cancelled => "pre_cancelled",
+        _ => "other",
+    };
+
+    // 3. Parent->child propagation, Root detachment, and shielded `defer` cleanup!
+    let parent_tok = baml.spawn.CancelToken.new();
+    let root_done: baml.future.Future<string, never>[] = [];
+    let child_done: baml.future.Future<string, never>[] = [];
+
+    let parent = spawn with parent_tok {
+        defer {
+            // Inside `defer` (BasicBlock::shielded == true): sleep MUST complete
+            // despite `parent_tok` already being cancelled!
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(10));
+            log.entries.push("defer_ok");
+        }
+        let child = spawn {
+            baml.sys.sleep(baml.time.Duration.from_seconds(5));
+            "child_survived"
+        };
+        child_done.push(child);
+
+        let detached = spawn with baml.spawn.Root.new() {
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(25));
+            "root_survived"
+        };
+        root_done.push(detached);
+
+        baml.sys.sleep(baml.time.Duration.from_seconds(5));
+        "parent_survived"
+    };
+
+    baml.sys.sleep(baml.time.Duration.from_milliseconds(10));
+    let _ = parent_tok.cancel();
+
+    let parent_res = (await parent) catch_all_panics (e) {
+        let c: baml.panics.Cancelled => "parent_cancelled",
+        _ => "parent_other",
+    };
+    let child_res = (await child_done[0]) catch_all_panics (e) {
+        let c: baml.panics.Cancelled => "child_cancelled",
+        _ => "child_other",
+    };
+    let root_res = await root_done[0];
+
+    `${c1},${c2},${any_fired},${t1_still_alive}|${pre_ran},${pre_caught}|${parent_res}|${child_res}|${root_res}|${log.entries.join(",")}`
+}
+"#;
+
+    let out = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_WORKERS", "4")],
+        CompileOptions::default(),
+    );
+    assert_eq!(
+        out,
+        "1,0,true,true|false,pre_cancelled|parent_cancelled|child_cancelled|root_survived|defer_ok"
+    );
+}
+
+// ============================================================================
+// 22. Concurrency: `baml.sys.sleep` timers & cancellation during sleep
+// ============================================================================
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn e2e_concurrency_sleep_timers_and_cancel_during_sleep() {
+    let src = r#"
+function main_test() -> string throws never {
+    // Three concurrent sleepers finish in timer order (5ms < 20ms < 40ms).
+    let f1 = spawn {
+        baml.sys.sleep(baml.time.Duration.from_milliseconds(35));
+        "third"
+    };
+    let f2 = spawn {
+        baml.sys.sleep(baml.time.Duration.from_milliseconds(5));
+        "first"
+    };
+    let f3 = spawn {
+        baml.sys.sleep(baml.time.Duration.from_milliseconds(18));
+        "second"
+    };
+    let winner = await baml.future.race([f1, f2, f3]);
+
+    // Cancelling a long sleeper returns promptly with Cancelled.
+    let sleeper = spawn {
+        baml.sys.sleep(baml.time.Duration.from_seconds(30));
+        "woke"
+    };
+    baml.sys.sleep(baml.time.Duration.from_milliseconds(10));
+    let cancelled = sleeper.cancel();
+    let res = (await sleeper) catch_all_panics (e) {
+        let c: baml.panics.Cancelled => "cancelled_ok",
+        _ => "wrong_err",
+    };
+
+    `${winner}|${cancelled}|${res}`
+}
+"#;
+
+    let program = link_single_package(src, OptLevel::Two);
+    let roots = CompileRoots::root_package(&program);
+    let target_fid = find_root_func(&program, "main_test");
+    let func_index = roots
+        .funcs
+        .iter()
+        .position(|&f| f == target_fid)
+        .expect("main_test in roots");
+    let pack = PackMode::Single {
+        func_index: u32::try_from(func_index).unwrap(),
+        display_name: "main_test".to_string(),
+    };
+    let obj = baml_cranelift::compile(
+        &program,
+        &roots,
+        Some(&pack),
+        &TargetTriple::host(),
+        &CompileOptions::default(),
+    )
+    .expect("compile sleep timers");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let bin = link_executable(tmp.path(), "sleep_timers", &obj);
+
+    let t0 = std::time::Instant::now();
+    let out = run_binary(
+        &bin,
+        &[],
+        &[("BAML_WORKERS", "4"), ("BAML_TELEMETRY", "off")],
+    );
+    let elapsed = t0.elapsed();
+    assert!(
+        out.status.success(),
+        "sleep_timers failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "first|true|cancelled_ok"
+    );
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "cancelling 30s sleeper took too long: {elapsed:?}"
+    );
+}
+
+// ============================================================================
+// 23. Concurrency: `Semaphore` capacity limiting & multi-semaphore atomic admission
+// ============================================================================
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn e2e_concurrency_semaphore_and_multi_semaphore_admission() {
+    let src = r#"
+class Stats {
+    current: int,
+    peak: int,
+    completed: int,
+}
+
+function main_test() -> string throws never {
+    // 1. Non-positive capacity throws InvalidArgument.
+    let bad_cap = {
+        let _ = baml.sync.Semaphore.new(0);
+        "missed"
+    } catch (e) {
+        let err: baml.errors.InvalidArgument => "invalid_ok",
+    };
+
+    // 2. Capacity-2 semaphore limits concurrent `spawn with sem` tasks to <= 2.
+    let sem = baml.sync.Semaphore.new(2) catch (e) {
+        _ => baml.sys.panic("unexpected")
+    };
+    let stats = Stats { current: 0, peak: 0, completed: 0 };
+    let tasks: baml.future.Future<int, never>[] = [];
+    let i = 0;
+    while (i < 12) {
+        tasks.push(spawn with sem {
+            baml.sync.atomic(stats, () -> {
+                stats.current += 1;
+                if (stats.current > stats.peak) {
+                    stats.peak = stats.current;
+                }
+            });
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(5));
+            baml.sync.atomic(stats, () -> {
+                stats.current -= 1;
+                stats.completed += 1;
+            });
+            1
+        });
+        i += 1;
+    }
+    let _ = await baml.future.all(tasks);
+
+    // 3. Multi-semaphore atomic admission: opposite orders [s1, s2] vs [s2, s1] never deadlock!
+    let s1 = baml.sync.Semaphore.new(1) catch (e) {
+        _ => baml.sys.panic("unexpected")
+    };
+    let s2 = baml.sync.Semaphore.new(1) catch (e) {
+        _ => baml.sys.panic("unexpected")
+    };
+    let multi: baml.future.Future<int, never>[] = [];
+    let j = 0;
+    while (j < 8) {
+        if (j % 2 == 0) {
+            multi.push(spawn with s1, s2 {
+                baml.sys.sleep(baml.time.Duration.from_milliseconds(2));
+                10
+            });
+        } else {
+            multi.push(spawn with s2, s1 {
+                baml.sys.sleep(baml.time.Duration.from_milliseconds(2));
+                20
+            });
+        }
+        j += 1;
+    }
+    let multi_vals = await baml.future.all(multi);
+    let multi_sum = 0;
+    for (let v in multi_vals) {
+        multi_sum += v;
+    }
+
+    // 4. Explicit acquire / Permit.release & `with`
+    let p = sem.acquire();
+    let active_while_held = sem.active_count();
+    p.release();
+    let active_after = sem.active_count();
+    let with_val = sem.with(() -> { 77 });
+
+    `${bad_cap}|${sem.capacity()}|${stats.peak <= 2}|${stats.completed}|${multi_sum}|${active_while_held},${active_after},${with_val}`
+}
+"#;
+
+    let out = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_WORKERS", "4")],
+        CompileOptions::default(),
+    );
+    assert_eq!(out, "invalid_ok|2|true|12|120|1,0,77");
+}
+
+// ============================================================================
+// 24. Concurrency: `baml.sync.atomic` mutual exclusion, reentrancy, and opposite-order locking
+// ============================================================================
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn e2e_concurrency_sync_atomic_mutex_and_reentrancy() {
+    let src = r#"
+class Account {
+    balance: int,
+
+    function deposit(self, amount: int) -> void throws never {
+        baml.sync.atomic(self, () -> void {
+            self.balance += amount;
+        })
+    }
+}
+
+function transfer(from: Account, to: Account, amount: int) -> bool throws never {
+    baml.sync.atomic([from, to], () -> bool {
+        if (from.balance < amount) {
+            return false;
+        }
+        // Reentrant nested atomic calls on `from` and `to`!
+        from.deposit(-amount);
+        to.deposit(amount);
+        true
+    })
+}
+
+function main_test() -> string throws never {
+    let alice = Account { balance: 1000 };
+    let bob = Account { balance: 1000 };
+
+    // 40 concurrent opposite-direction transfers (20 A->B and 20 B->A) with GC pressure!
+    let futs: baml.future.Future<bool, never>[] = [];
+    let i = 0;
+    while (i < 20) {
+        futs.push(spawn { transfer(alice, bob, 10) });
+        futs.push(spawn { transfer(bob, alice, 10) });
+        i += 1;
+    }
+    let _ = await baml.future.all(futs);
+
+    // Total conservation invariant: alice + bob == 2000, and both balanced at 1000!
+    `${alice.balance}|${bob.balance}|${alice.balance + bob.balance}`
+}
+"#;
+
+    for envs in [
+        &[("BAML_WORKERS", "4")][..],
+        &[("BAML_WORKERS", "4"), ("BAML_GC_STRESS", "1")][..],
+        &[("BAML_WORKERS", "4"), ("BAML_MIGRATE_STRESS", "1")][..],
+    ] {
+        let out = compile_and_run_single(src, "main_test", &[], envs, CompileOptions::default());
+        assert_eq!(out, "1000|1000|2000", "failed with envs={envs:?}");
+    }
+}
+
+// ============================================================================
+// 25. Concurrency: Multi-worker work-stealing `par_sum` (8 OSWorkers)
+// ============================================================================
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn e2e_concurrency_multi_worker_work_stealing_par_sum() {
+    let src = r#"
+function par_sum(lo: int, hi: int) -> int throws never {
+    let len = hi - lo;
+    if (len <= 64) {
+        let acc = 0;
+        let i = lo;
+        while (i < hi) {
+            acc += i;
+            i += 1;
+        }
+        return acc;
+    }
+    let mid = lo + len / 2;
+    let left = spawn { par_sum(lo, mid) };
+    let right_sum = par_sum(mid, hi);
+    (await left) + right_sum
+}
+
+function main_test() -> int throws never {
+    par_sum(1, 10001)
+}
+"#;
+
+    let out = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_WORKERS", "8")],
+        CompileOptions::default(),
+    );
+    // sum(1..=10000) = 10000 * 10001 / 2 = 50005000
+    assert_eq!(out, "50005000");
+}
+
+// ============================================================================
+// 26. Concurrency: 10,000+ spawn/await GC stress & migration stress
+// ============================================================================
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn e2e_concurrency_10k_spawn_await_gc_and_migrate_stress() {
+    let src = r#"
+class Boxed {
+    tag: string,
+    val: int,
+}
+
+function run_wave(count: int) -> int throws never {
+    let futs: baml.future.Future<Boxed, never>[] = [];
+    let i = 0;
+    while (i < count) {
+        let n = i;
+        futs.push(spawn {
+            Boxed { tag: `item_${n}`, val: n }
+        });
+        i += 1;
+    }
+    let total = 0;
+    let j = 0;
+    while (j < count) {
+        let b = await futs[j];
+        total += b.val;
+        j += 1;
+    }
+    total
+}
+
+function main_test(waves: int, per_wave: int) -> int throws never {
+    let acc = 0;
+    let w = 0;
+    while (w < waves) {
+        acc += run_wave(per_wave);
+        w += 1;
+    }
+    acc
+}
+"#;
+
+    let program = link_single_package(src, OptLevel::Two);
+    let roots = CompileRoots::root_package(&program);
+    let target_fid = find_root_func(&program, "main_test");
+    let func_index = roots
+        .funcs
+        .iter()
+        .position(|&f| f == target_fid)
+        .expect("main_test in roots");
+    let pack = PackMode::Single {
+        func_index: u32::try_from(func_index).unwrap(),
+        display_name: "main_test".to_string(),
+    };
+    let obj = baml_cranelift::compile(
+        &program,
+        &roots,
+        Some(&pack),
+        &TargetTriple::host(),
+        &CompileOptions::default(),
+    )
+    .expect("compile 10k stress");
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let bin = link_executable(tmp.path(), "stress_10k", &obj);
+
+    // 1. Full 10,000 spawn/await tasks across 8 workers (20 waves x 500 = 10,000 tasks).
+    let expected_10k = (20i64 * (500 * 499 / 2)).to_string();
+    let out_norm = run_binary(
+        &bin,
+        &["--waves", "20", "--per_wave", "500"],
+        &[("BAML_WORKERS", "8"), ("BAML_TELEMETRY", "off")],
+    );
+    assert!(
+        out_norm.status.success(),
+        "10k normal failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out_norm.stdout),
+        String::from_utf8_lossy(&out_norm.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out_norm.stdout).trim(),
+        expected_10k
+    );
+
+    // 2. Same 10,000 tasks under `BAML_MIGRATE_STRESS=1` across 4 workers!
+    let out_mig = run_binary(
+        &bin,
+        &["--waves", "20", "--per_wave", "500"],
+        &[
+            ("BAML_WORKERS", "4"),
+            ("BAML_MIGRATE_STRESS", "1"),
+            ("BAML_TELEMETRY", "off"),
+        ],
+    );
+    assert!(
+        out_mig.status.success(),
+        "10k migrate stress failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out_mig.stdout),
+        String::from_utf8_lossy(&out_mig.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out_mig.stdout).trim(),
+        expected_10k
+    );
+
+    // 3. Aggressive `BAML_GC_STRESS=1` + `BAML_MIGRATE_STRESS=1` combined (GC on every alloc!).
+    let expected_gc = (4i64 * (40 * 39 / 2)).to_string();
+    let out_gc = run_binary(
+        &bin,
+        &["--waves", "4", "--per_wave", "40"],
+        &[
+            ("BAML_WORKERS", "4"),
+            ("BAML_GC_STRESS", "1"),
+            ("BAML_MIGRATE_STRESS", "1"),
+            ("BAML_TELEMETRY", "off"),
+        ],
+    );
+    assert!(
+        out_gc.status.success(),
+        "GC+migrate stress failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out_gc.stdout),
+        String::from_utf8_lossy(&out_gc.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out_gc.stdout).trim(), expected_gc);
+}
+
+// ============================================================================
+// 27. Concurrency: STW Safepoint responsiveness (`hog` tight call-free loop + GC)
+// ============================================================================
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn e2e_concurrency_stw_safepoint_hog_tight_loop() {
+    let src = r#"
+function tight_hog(iters: int) -> int throws never {
+    let acc = 0;
+    let i = 0;
+    // Call-free tight loop: MUST still hit backedge safepoint poll for concurrent STW GC!
+    while (i < iters) {
+        acc = (acc * 31 + i) & 1073741823;
+        i += 1;
+    }
+    acc
+}
+
+function alloc_gc_storm(rounds: int) -> int throws never {
+    let last = 0;
+    let r = 0;
+    while (r < rounds) {
+        let s = `round_${r}_payload_data`;
+        last += s.length();
+        if (r % 5 == 0) {
+            baml.sys.collect_garbage();
+        }
+        r += 1;
+    }
+    last
+}
+
+function main_test() -> string throws never {
+    let hog1 = spawn { tight_hog(5000000) };
+    let hog2 = spawn { tight_hog(5000000) };
+    let gc1 = spawn { alloc_gc_storm(200) };
+    let gc2 = spawn { alloc_gc_storm(200) };
+    let r1 = await hog1;
+    let r2 = await hog2;
+    let g1 = await gc1;
+    let g2 = await gc2;
+    `${r1 == r2}|${g1 == g2}|${g1 > 0}`
+}
+"#;
+
+    let out = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_WORKERS", "4")],
+        CompileOptions::default(),
+    );
+    assert_eq!(out, "true|true|true");
+}
+
+// ============================================================================
+// 28. Async I/O (`std_fs` / `std_process`): `needs_io_runtime` gating, `baml.fs`, `baml.sys.shell`
+// ============================================================================
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn e2e_async_io_gating_fs_and_shell() {
+    // 1. Pure compute + spawn + sleep MUST NOT require async I/O runtime crates.
+    let pure_src = r#"
+function main_test() -> int throws never {
+    let f = spawn {
+        baml.sys.sleep(baml.time.Duration.from_milliseconds(5));
+        42
+    };
+    await f
+}
+"#;
+    let pure_prog = link_single_package(pure_src, OptLevel::Two);
+    let pure_roots = CompileRoots::root_package(&pure_prog);
+    let pure_obj = baml_cranelift::compile(
+        &pure_prog,
+        &pure_roots,
+        None,
+        &TargetTriple::host(),
+        &CompileOptions::default(),
+    )
+    .expect("compile pure spawn+sleep");
+    assert!(
+        !pure_obj.needs_io_runtime,
+        "pure compute + spawn + sleep must set needs_io_runtime == false"
+    );
+
+    // 2. Program calling `baml.fs` + `baml.sys.shell` + `baml.sys.pid` MUST set
+    //    `needs_io_runtime == true` and execute cleanly (including under GC stress).
+    let io_src = r#"
+function main_test(path: string) -> string throws baml.errors.Io | baml.errors.ParseError | baml.errors.Timeout | baml.errors.InvalidArgument {
+    let pid = baml.sys.pid();
+    let n = baml.fs.write(path, "hello-from-bex2-io");
+    let content = baml.fs.read(path);
+    baml.fs.remove(path);
+    let sh = baml.sys.shell("echo shell-ok", capture_output = true);
+    let sh_out = string.from_utf8(sh.stdout);
+    `${pid > 0}|${n}|${content}|${sh.ok()}|${sh_out}`
+}
+"#;
+    let io_prog = link_single_package(io_src, OptLevel::Two);
+    let io_roots = CompileRoots::root_package(&io_prog);
+    let target_fid = find_root_func(&io_prog, "main_test");
+    let func_index = io_roots
+        .funcs
+        .iter()
+        .position(|&f| f == target_fid)
+        .expect("main_test in roots");
+    let pack = PackMode::Single {
+        func_index: u32::try_from(func_index).unwrap(),
+        display_name: "main_test".to_string(),
+    };
+    let io_obj = baml_cranelift::compile(
+        &io_prog,
+        &io_roots,
+        Some(&pack),
+        &TargetTriple::host(),
+        &CompileOptions::default(),
+    )
+    .expect("compile async I/O program");
+    assert!(
+        io_obj.needs_io_runtime,
+        "program calling baml.fs/baml.sys.shell must set needs_io_runtime == true"
+    );
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let bin = link_executable(tmp.path(), "io_test", &io_obj);
+    let scratch_file = tmp.path().join("sample.txt");
+
+    let out = run_binary(
+        &bin,
+        &["--path", scratch_file.to_str().unwrap()],
+        &[("BAML_WORKERS", "4"), ("BAML_GC_STRESS", "1")],
+    );
+    assert!(
+        out.status.success(),
+        "io_test failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "true|18|hello-from-bex2-io|true|shell-ok"
+    );
+}
+
+#[test]
+fn cranelift_e2e_uint8array_index_to_string_and_typed_json_errors() {
+    let src = r#"
+class User {
+    name: string,
+    age: int,
+}
+
+function test_uint8array_ops() -> string throws baml.errors.InvalidArgument {
+    let b = "hello".to_utf8();
+    let first = b[0];
+    let last = b[-1];
+    b[0] = 72; // 'H'
+    b[1] = 256 + 105; // masked to 105 ('i')
+    let mutated = b.to_string();
+    let empty_str = uint8array.zeroes(0).to_string();
+
+    let bad = uint8array.zeroes(3);
+    bad[0] = 97; // 'a'
+    bad[1] = 0x80; // invalid UTF-8 lead byte -> U+FFFD
+    bad[2] = 98; // 'b'
+    let lossy = bad.to_string();
+
+    let oob_caught = {
+        let _ = b[99];
+        "no"
+    } catch_all_panics (e) {
+        _ => "oob",
+    };
+
+    `${first}|${last}|${mutated}|${empty_str.length()}|${lossy}|${oob_caught}`
+}
+
+function test_json_typed_errors() -> string throws never {
+    let parse_res = {
+        let _ = baml.json.decode<User>("{not valid json");
+        "ok"
+    } catch (e) {
+        let err: baml.json.ParseError => `parse:${err.message.length() > 0}`,
+        let err: baml.json.DecodeError => `wrong_decode:${err.path}`,
+    };
+
+    let decode_root_res = {
+        let _ = baml.json.decode<User>("[1, 2, 3]");
+        "ok"
+    } catch (e) {
+        let p: baml.json.ParseError => `wrong_parse:${p.message}`,
+        let err: baml.json.DecodeError => `decode_root:${err.path == ""}:${err.message.length() > 0}`,
+    };
+
+    let decode_field_res = {
+        let _ = baml.json.decode<User>("{\"name\":\"ada\",\"age\":\"bad\"}");
+        "ok"
+    } catch (e) {
+        let p: baml.json.ParseError => `wrong_parse:${p.message}`,
+        let err: baml.json.DecodeError => `decode_field:${err.path}:${err.message.length() > 0}`,
+    };
+
+    let parse_only_res = {
+        let _ = baml.json.parse("[1,");
+        "ok"
+    } catch (e) {
+        let err: baml.json.ParseError => `parse_only:${err.message.length() > 0}`,
+    };
+
+    let to_res = {
+        let j = baml.json.parse("{\"name\":\"ada\",\"age\":\"bad\"}");
+        let _ = baml.json.to<User>(j);
+        "ok"
+    } catch (e) {
+        let p: baml.json.ParseError => `wrong_parse:${p.message}`,
+        let err: baml.json.DecodeError => `to_err:${err.path}`,
+    };
+
+    let ser_res = {
+        let _ = baml.json.stringify("hi".to_utf8());
+        "ok"
+    } catch (e) {
+        let err: baml.json.SerializationError => `ser:${err.reason}:${err.path == ""}`,
+    };
+
+    `${parse_res}|${decode_root_res}|${decode_field_res}|${parse_only_res}|${to_res}|${ser_res}`
+}
+
+function main_test() -> string throws baml.errors.InvalidArgument {
+    `${test_uint8array_ops()}##${test_json_typed_errors()}`
+}
+"#;
+    let prog = link_single_package(src, OptLevel::Two);
+    let roots = CompileRoots::root_package(&prog);
+    let target_fid = find_root_func(&prog, "main_test");
+    let func_index = roots
+        .funcs
+        .iter()
+        .position(|&f| f == target_fid)
+        .expect("main_test in roots");
+    let pack = PackMode::Single {
+        func_index: u32::try_from(func_index).unwrap(),
+        display_name: "main_test".to_string(),
+    };
+    let obj = baml_cranelift::compile(
+        &prog,
+        &roots,
+        Some(&pack),
+        &TargetTriple::host(),
+        &CompileOptions::default(),
+    )
+    .expect("compile correctness regression fixture");
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let bin = link_executable(tmp.path(), "correctness_fixes_test", &obj);
+
+    let out = run_binary(&bin, &[], &[("BAML_GC_STRESS", "1")]);
+    assert!(
+        out.status.success(),
+        "correctness_fixes_test failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "104|111|Hillo|0|a\u{FFFD}b|oob##parse:true|decode_root:true:true|decode_field:.age:true|parse_only:true|to_err:.age|ser:uint8array:true"
+    );
+}
+
+#[test]
+fn e2e_user_panic_interface_parity() {
+    // Mirrors `panic_interface.rs::PARITY_MATRIX_SOURCE` on the Cranelift/bex2 native backend.
+    let src = r#"
+class MyPanic {
+    code: int,
+    msg: string,
+    implements baml.errors.Panic {}
+}
+
+class BoxPanic<T> {
+    value: T,
+    implements baml.errors.Panic {}
+}
+
+class MyError {
+    msg: string,
+}
+
+function throw_my_panic(code: int) -> int throws never {
+    throw MyPanic { code: code, msg: "boom" };
+}
+
+function throw_box_panic(v: int) -> int throws never {
+    throw BoxPanic<int> { value: v };
+}
+
+function throw_my_error() -> int throws MyError {
+    throw MyError { msg: "ordinary" };
+}
+
+function divide(a: int, b: int) -> int throws never {
+    a / b
+}
+
+function oob() -> int throws never {
+    let arr = [1, 2, 3];
+    arr[10]
+}
+
+function main() -> string throws never {
+    // 1. User panic NOT caught by `catch (_)`, NOT caught by `catch_all (_)`.
+    let c1_catch = {
+        {
+            throw_my_panic(11)
+        } catch (e) {
+            _ => -1
+        }
+    } catch (e) {
+        let p: MyPanic => p.code
+    };
+    let c1_catch_all = {
+        {
+            throw_my_panic(12)
+        } catch_all (e) {
+            _ => -1
+        }
+    } catch (e) {
+        let p: MyPanic => p.code
+    };
+
+    // 2. User panic CAUGHT by `catch (e) { MyPanic => ... }`.
+    let c2 = throw_my_panic(22) catch (e) {
+        let p: MyPanic => p.code
+    };
+
+    // 3. User panic CAUGHT by `catch (e) { baml.errors.Panic => ... }` and `catch_all_panics (_)`.
+    let c3_iface = throw_my_panic(31) catch (e) {
+        baml.errors.Panic => 31
+    };
+    let c3_cap = throw_my_panic(32) catch_all_panics (e) {
+        _ => 32
+    };
+
+    // 4. Regular error NOT caught by `baml.errors.Panic`, CAUGHT by `catch (_)`.
+    let c4 = {
+        {
+            throw_my_error()
+        } catch (e) {
+            baml.errors.Panic => -1
+        }
+    } catch (e) {
+        _ => 44
+    };
+
+    // 5. Generic user panic `BoxPanic<int>` behaves identically.
+    let c5_skip = {
+        {
+            throw_box_panic(51)
+        } catch (e) {
+            _ => -1
+        }
+    } catch (e) {
+        let bp: BoxPanic<int> => bp.value
+    };
+    let c5_iface = throw_box_panic(52) catch (e) {
+        baml.errors.Panic => 52
+    };
+
+    // 6. Builtin runtime panics (div0, OOB, baml.sys.panic, Cancelled) caught by `baml.errors.Panic`.
+    let c6_div0 = divide(1, 0) catch (e) {
+        baml.errors.Panic => 61
+    };
+    let c6_oob = oob() catch (e) {
+        baml.errors.Panic => 62
+    };
+    let c6_sys = {
+        baml.sys.panic("sys_boom");
+        0
+    } catch (e) {
+        baml.errors.Panic => 63
+    };
+    let cancel_fut = spawn {
+        baml.sys.sleep(baml.time.Duration.from_seconds(10));
+        0
+    };
+    cancel_fut.cancel();
+    let c6_cancel = (await cancel_fut) catch (e) {
+        baml.errors.Panic => 64
+    };
+
+    // 7. `spawn { throw MyPanic }` + `await` propagates as panic, and `all_settled` captures Panicked.
+    let f_spawn = spawn {
+        throw_my_panic(71)
+    };
+    let c7_await = {
+        {
+            await f_spawn
+        } catch (e) {
+            _ => -1
+        }
+    } catch (e) {
+        let p: MyPanic => p.code
+    };
+    let f_settled = spawn {
+        throw_my_panic(72)
+    };
+    let outcomes = await baml.future.all_settled([f_settled]);
+    let c7_settled = match (outcomes[0]) {
+        baml.future.Panicked => 72,
+        _ => -1,
+    };
+
+    `${c1_catch}:${c1_catch_all}:${c2}:${c3_iface}:${c3_cap}:${c4}:${c5_skip}:${c5_iface}:${c6_div0}:${c6_oob}:${c6_sys}:${c6_cancel}:${c7_await}:${c7_settled}`
+}
+"#;
+    let prog = link_single_package(src, OptLevel::Two);
+    let roots = CompileRoots::root_package(&prog);
+    let target_fid = find_root_func(&prog, "main");
+    let func_index = roots
+        .funcs
+        .iter()
+        .position(|&f| f == target_fid)
+        .expect("main in roots");
+    let pack = PackMode::Single {
+        func_index: u32::try_from(func_index).unwrap(),
+        display_name: "main".to_string(),
+    };
+    let obj = baml_cranelift::compile(
+        &prog,
+        &roots,
+        Some(&pack),
+        &TargetTriple::host(),
+        &CompileOptions::default(),
+    )
+    .expect("compile user panic parity fixture");
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let bin = link_executable(tmp.path(), "user_panic_parity_test", &obj);
+
+    let out = run_binary(&bin, &[], &[("BAML_GC_STRESS", "1")]);
+    assert!(
+        out.status.success(),
+        "user_panic_parity_test failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "11:12:22:31:32:44:51:52:61:62:63:64:71:72"
+    );
+}
+
+#[test]
+fn e2e_cleanup_interface_and_pure_baml_array_callbacks() {
+    // Verifies BEP-093 `implements baml.Cleanup` hook registration & execution on
+    // GC, alongside #5859's pure-BAML `Array` callbacks (`map`, `filter`, `reduce`,
+    // `sort_by`, `flat_map`, `find`, `some`, `every`) compiled directly by Cranelift.
+    let src = r#"
+class Counter {
+    value: int,
+}
+
+class Tracked {
+    id: int,
+    counter: Counter,
+
+    implements baml.Cleanup {
+        function cleanup(self) -> void throws never {
+            self.counter.value += self.id;
+        }
+    }
+}
+
+function drop_tracked(counter: Counter) -> void throws never {
+    let a = Tracked { id: 10, counter: counter };
+    let b = Tracked { id: 32, counter: counter };
+    let _ = a.id + b.id;
+}
+
+function main() -> string throws never {
+    let counter = Counter { value: 0 };
+    drop_tracked(counter);
+    baml.sys.collect_garbage();
+    // Allocate a few strings to force a second GC cycle under BAML_GC_STRESS too.
+    let i = 0;
+    while (i < 50) {
+        let _ = `pad_${i}`;
+        i += 1;
+    }
+    baml.sys.collect_garbage();
+
+    let nums = [5, 1, 4, 2, 3];
+    let doubled = nums.map((x: int) -> int { x * 2 });
+    let evens = doubled.filter((x: int) -> bool { x >= 6 });
+    let sum = evens.reduce((acc: int, x: int) -> int { acc + x }, 0);
+    let sorted = [4, 1, 3, 2].sort_by((a: int, b: int) -> baml.ops.Ordering {
+        if (a < b) { baml.ops.Ordering.Less } else if (a > b) { baml.ops.Ordering.Greater } else { baml.ops.Ordering.Equal }
+    });
+    let flat = [1, 2].flat_map((x: int) -> int[] { [x, x * 10] });
+    let found = match (nums.find((x: int) -> bool { x > 3 })) {
+        let v: int => v,
+        null => -1,
+    };
+    let has_big = nums.some((x: int) -> bool { x == 5 });
+    let all_pos = nums.every((x: int) -> bool { x > 0 });
+
+    `${counter.value}|${sum}|${sorted[0]},${sorted[1]},${sorted[2]},${sorted[3]}|${flat.length()}:${flat[3]}|${found}|${has_big}|${all_pos}`
+}
+"#;
+    let prog = link_single_package(src, OptLevel::Two);
+    let roots = CompileRoots::root_package(&prog);
+    let target_fid = find_root_func(&prog, "main");
+    let func_index = roots
+        .funcs
+        .iter()
+        .position(|&f| f == target_fid)
+        .expect("main in roots");
+    let pack = PackMode::Single {
+        func_index: u32::try_from(func_index).unwrap(),
+        display_name: "main".to_string(),
+    };
+    let obj = baml_cranelift::compile(
+        &prog,
+        &roots,
+        Some(&pack),
+        &TargetTriple::host(),
+        &CompileOptions::default(),
+    )
+    .expect("compile cleanup + pure-BAML array callbacks fixture");
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let bin = link_executable(tmp.path(), "cleanup_and_array_cb_test", &obj);
+
+    let out = run_binary(&bin, &[], &[("BAML_GC_STRESS", "1")]);
+    assert!(
+        out.status.success(),
+        "cleanup_and_array_cb_test failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "42|24|1,2,3,4|4:20|5|true|true"
+    );
+}
+
+// ============================================================================
+// 32. BEP-092: Real C-ABI execution through `baml_rust_workspace` +
+//     `baml_native_rt` + `bex2_runtime` + `baml_cranelift`
+// ============================================================================
+
+#[test]
+fn e2e_bep092_rust_workspace_real_abi() {
+    use baml_rust_workspace::{
+        CodegenOptions, RuntimeDepSpec, generate_workspace, sync_workspace_to_disk,
+    };
+    use baml_type::wire::Locator;
+
+    let src = r#"
+enum Mode {
+    Fast
+    Safe
+}
+
+class Point {
+    x: int,
+    y: int,
+}
+
+class ParseError {
+    msg: string,
+}
+
+// Mode 1 (bare scalar C ABI — zero BamlCtx, zero argv/out, zero exception check)
+rust function gcd(a: int, b: int) -> int throws never
+
+// Mode 1 (marshaled owned sync — zero-copy &str input, owned String return)
+rust function greet(name: string) -> string throws never
+
+// Mode 1 (owned struct + enum + map + throws ParseError caught in BAML!)
+rust function parse_point(input: string, mode: Mode) -> Point throws ParseError
+rust function sum_map(scores: map<string, int>) -> int throws never
+
+// Mode 1 multi-crate (`rust "fast" class`) with static constructor & `&self` method
+rust "fast" class Counter {
+    rust function new(initial: int) -> Counter throws never
+    rust function inc(self, delta: int) -> int throws never
+}
+
+// Mode 3 (`//rust:gc` sync with Scope<'s>)
+//rust:gc
+rust function gc_triple(x: int) -> int throws never
+//rust:gc
+rust function gc_str_info(s: string) -> int throws never
+
+// Mode 2 (`//rust:async` suspending across a real background OS thread + Waker wakeup!)
+//rust:async
+rust function async_double(x: int) -> int throws never
+
+function try_parse(s: string, m: Mode) -> string throws never {
+    {
+        let p = parse_point(s, m);
+        `${p.x},${p.y}`
+    } catch (e) {
+        let err: ParseError => `ERR:${err.msg}`,
+        _ => "ERR:other",
+    }
+}
+
+function main() -> string throws never {
+    let g = gcd(48, 18);
+    let hi = greet("baml");
+    let ok_pt = try_parse("10,20", Mode.Fast);
+    let bad_pt = try_parse("nope", Mode.Safe);
+    let msum = sum_map({ "a": 10, "b": 32 });
+
+    let c = Counter.new(100);
+    let c1 = c.inc(5);
+    let c2 = c.inc(7);
+
+    let g3 = gc_triple(14);
+    let gstr = gc_str_info("hé🌍!");
+
+    // Run two real `//rust:async` native calls concurrently via `spawn`!
+    let f1 = spawn { async_double(21) };
+    let f2 = spawn { async_double(100) };
+    let a1 = await f1;
+    let a2 = await f2;
+
+    `${g}|${hi}|${ok_pt}|${bad_pt}|${msum}|${c1},${c2}|${g3}|${gstr}|${a1},${a2}`
+}
+"#;
+
+    // 1. Compile BAML source (`bep092_pkg` native package + `workspace` caller) -> `.bmeta` + `.bcu`.
+    let (pkg_name, root_bcu, dep_metas, serialized, root_idx) = {
+        let mut db = ProjectDatabase::new();
+        let workspace = db.workspace(Path::new("/cranelift-bep092-ws"));
+        let native_pkg = db
+            .add_source_root(
+                SourceRootSpec::new("<builtin>/bep092_pkg", SourceRootKind::Stdlib)
+                    .named(Name::new("bep092_pkg")),
+            )
+            .expect("add stdlib-kind root for rust items");
+        db.add_dependency(
+            workspace,
+            Dependency {
+                name: Name::new("bep092_pkg"),
+                root: native_pkg,
+            },
+        )
+        .expect("add bep092_pkg dependency");
+        db.file("<builtin>/bep092_pkg/main.baml", src);
+        db.file(
+            "entry.baml",
+            r#"
+function run_entry() -> string throws never {
+    bep092_pkg.main()
+}
+"#,
+        );
+
+        let errors: Vec<_> = collect_compiler2_diagnostics(&db)
+            .into_iter()
+            .filter(|d| d.severity == Severity::Error)
+            .collect();
+        assert!(
+            errors.is_empty(),
+            "BEP-092 BAML fixture should have zero diagnostics:\n{errors:#?}"
+        );
+
+        let root_bcu = lower_package_local(&db, native_pkg, OptLevel::Zero)
+            .as_ref()
+            .expect("lower native_pkg BCU")
+            .clone();
+        let lang_map = lang_roots(&db);
+        let mut slot_roots = Vec::with_capacity(root_bcu.dependencies.len() + 1);
+        slot_roots.push(native_pkg);
+        let mut dep_metas = Vec::with_capacity(root_bcu.dependencies.len());
+        for loc in &root_bcu.dependencies {
+            let dep_root = match loc {
+                Locator::Prelude(lp) => lang_map.get(*lp).expect("prelude root"),
+                Locator::Direct { edge, .. } => edge_table(&db, native_pkg)
+                    .iter()
+                    .find(|(e, _)| e == edge)
+                    .map(|(_, r)| *r)
+                    .expect("direct edge"),
+                Locator::Transitive { via, edge } => {
+                    let via_root = slot_roots[via.0 as usize];
+                    edge_table(&db, via_root)
+                        .iter()
+                        .find(|(e, _)| e == edge)
+                        .map(|(_, r)| *r)
+                        .expect("transitive edge")
+                }
+            };
+            slot_roots.push(dep_root);
+            dep_metas.push(export_interface(&db, dep_root));
+        }
+
+        let pkg_name = Viewpoint::user_facing(&db, workspace)
+            .display_label(native_pkg)
+            .as_str()
+            .to_string();
+        let (serialized, root_idx) = serialize_world_and_drop_db(db, workspace);
+        (pkg_name, root_bcu, dep_metas, serialized, root_idx)
+    };
+
+    // 2. Generate the multi-crate `baml_native/` workspace via `baml_rust_workspace`.
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let native_dir = tmp.path().join("baml_native");
+    let rt_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("crates dir")
+        .join("baml_native_rt");
+    let dep_refs: Vec<&BcuMeta> = dep_metas.iter().collect();
+    let opts = CodegenOptions {
+        runtime_dep: RuntimeDepSpec::Path(rt_path),
+        ..CodegenOptions::default()
+    };
+    let generated = generate_workspace(&pkg_name, &root_bcu, &dep_refs, &opts)
+        .expect("generate_workspace succeeds");
+    sync_workspace_to_disk(&native_dir, &generated).expect("sync_workspace_to_disk succeeds");
+
+    // 3. Write real Rust implementations into `crates/default/src/lib.rs` and `crates/fast/src/lib.rs`.
+    let default_impl = r#"
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use std::task::{Context, Poll};
+
+pub struct Natives;
+
+struct ThreadedDouble {
+    x: i64,
+    started: bool,
+    ready: Arc<AtomicBool>,
+}
+
+impl Future for ThreadedDouble {
+    type Output = i64;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<i64> {
+        if self.ready.load(Ordering::Acquire) {
+            return Poll::Ready(self.x * 2);
+        }
+        if !self.started {
+            self.started = true;
+            let ready = Arc::clone(&self.ready);
+            let waker = cx.waker().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                ready.store(true, Ordering::Release);
+                waker.wake();
+            });
+        }
+        Poll::Pending
+    }
+}
+
+impl baml_bindings::Rust for Natives {
+    fn gcd(mut a: i64, mut b: i64) -> i64 {
+        while b != 0 {
+            let t = b;
+            b = a % b;
+            a = t;
+        }
+        a
+    }
+
+    fn greet(name: &str) -> String {
+        format!("hello,{name}!")
+    }
+
+    fn parse_point(
+        input: &str,
+        mode: baml_bindings::Mode,
+    ) -> Result<baml_bindings::Point::Owned, baml_bindings::OwnedThrow<baml_bindings::ParseError::Owned>>
+    {
+        let parts: Vec<&str> = input.split(',').collect();
+        if parts.len() != 2 {
+            let tag = match mode {
+                baml_bindings::Mode::Fast => "fast",
+                baml_bindings::Mode::Safe => "safe",
+            };
+            return Err(baml_bindings::ParseError::Owned {
+                msg: format!("bad({tag}):{input}"),
+            }
+            .into());
+        }
+        let x: i64 = parts[0].parse().unwrap_or(0);
+        let y: i64 = parts[1].parse().unwrap_or(0);
+        let boost = match mode {
+            baml_bindings::Mode::Fast => 1,
+            baml_bindings::Mode::Safe => 0,
+        };
+        Ok(baml_bindings::Point::Owned {
+            x: x + boost,
+            y: y + boost,
+        })
+    }
+
+    fn sum_map(scores: Vec<(String, i64)>) -> i64 {
+        scores.into_iter().map(|(_, v)| v).sum()
+    }
+
+    fn gc_triple<'s>(
+        _cx: &mut baml_bindings::__rt::Scope<'s>,
+        x: i64,
+    ) -> Result<i64, baml_bindings::Panic<'s>> {
+        Ok(x * 3)
+    }
+
+    fn gc_str_info<'s>(
+        cx: &mut baml_bindings::Scope<'s>,
+        s: baml_bindings::Root<'s, baml_bindings::Str>,
+    ) -> Result<i64, baml_bindings::Panic<'s>> {
+        let orig_chars = cx.str_len(&s);
+        let orig_bytes = cx.str_byte_len(&s);
+        let formatted = format!("[{}]-123456789012345678901234567890", cx.str_as_str(&s));
+        let allocated = cx.alloc_str(&formatted);
+        assert_eq!(cx.str_as_str(&allocated), formatted);
+        assert_eq!(cx.str_as_str(&s), "hé🌍!");
+        let alloc_chars = cx.str_len(&allocated);
+        Ok((orig_chars * 1000 + orig_bytes * 100 + alloc_chars) as i64)
+    }
+
+    fn async_double(x: i64) -> impl Future<Output = i64> + Send {
+        ThreadedDouble {
+            x,
+            started: false,
+            ready: Arc::new(AtomicBool::new(false)),
+        }
+    }
+}
+"#;
+    std::fs::write(native_dir.join("crates/default/src/lib.rs"), default_impl)
+        .expect("write default impl");
+
+    let fast_impl = r#"
+use std::sync::atomic::{AtomicI64, Ordering};
+
+pub struct Counter {
+    val: AtomicI64,
+}
+
+impl baml_bindings::Counter::Rust for Counter {
+    fn new(initial: i64) -> Self {
+        Self {
+            val: AtomicI64::new(initial),
+        }
+    }
+
+    fn inc(&self, delta: i64) -> i64 {
+        self.val.fetch_add(delta, Ordering::SeqCst) + delta
+    }
+}
+"#;
+    std::fs::write(native_dir.join("crates/fast/src/lib.rs"), fast_impl).expect("write fast impl");
+
+    // 4. Build an umbrella staticlib combining `glue_default` + `glue_fast` into `libbep092_glue.a`.
+    let pkg_slug: String = pkg_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let glue_default_pkg = format!("baml_glue_{pkg_slug}_default");
+    let glue_fast_pkg = format!("baml_glue_{pkg_slug}_fast");
+    let bundle_dir = native_dir.join("bundle");
+    std::fs::create_dir_all(bundle_dir.join("src")).expect("create bundle dir");
+    std::fs::write(
+        bundle_dir.join("Cargo.toml"),
+        format!(
+            "[package]\n\
+             name = \"bep092_glue_bundle\"\n\
+             version = \"0.0.0\"\n\
+             edition = \"2024\"\n\
+             \n\
+             [lib]\n\
+             crate-type = [\"staticlib\"]\n\
+             \n\
+             [dependencies]\n\
+             {glue_default_pkg} = {{ path = \"../generated/glue_default\" }}\n\
+             {glue_fast_pkg} = {{ path = \"../generated/glue_fast\" }}\n"
+        ),
+    )
+    .expect("write bundle Cargo.toml");
+    std::fs::write(
+        bundle_dir.join("src/lib.rs"),
+        format!("pub use {glue_default_pkg} as _;\npub use {glue_fast_pkg} as _;\n"),
+    )
+    .expect("write bundle lib.rs");
+
+    // Register `bundle` in the workspace Cargo.toml.
+    let ws_toml_path = native_dir.join("Cargo.toml");
+    let ws_toml = std::fs::read_to_string(&ws_toml_path).expect("read workspace Cargo.toml");
+    let ws_toml = ws_toml.replace("members = [", "members = [\n    \"bundle\",");
+    assert!(
+        ws_toml.contains("\"bundle\""),
+        "failed to add bundle to workspace Cargo.toml:\n{ws_toml}"
+    );
+    std::fs::write(&ws_toml_path, ws_toml).expect("update workspace Cargo.toml");
+
+    let target_dir = native_dir.join("target");
+    let cargo_out = Command::new("cargo")
+        .args(["build", "--offline", "-p", "bep092_glue_bundle"])
+        .current_dir(&native_dir)
+        .env("CARGO_TARGET_DIR", &target_dir)
+        .output()
+        .expect("cargo build bep092_glue_bundle");
+    assert!(
+        cargo_out.status.success(),
+        "cargo build bep092_glue_bundle failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&cargo_out.stdout),
+        String::from_utf8_lossy(&cargo_out.stderr),
+    );
+    let glue_archive = target_dir.join("debug/libbep092_glue_bundle.a");
+    assert!(
+        glue_archive.exists(),
+        "expected glue staticlib at {}",
+        glue_archive.display()
+    );
+
+    // 5. Link MIR + compile BAML -> `program.o` via `baml_cranelift`.
+    let prog = decode_and_link(serialized, root_idx, OptLevel::Two);
+    let roots = CompileRoots::root_package(&prog);
+    let target_fid = find_root_func(&prog, "run_entry");
+    let func_index = roots
+        .funcs
+        .iter()
+        .position(|&f| f == target_fid)
+        .expect("run_entry in roots");
+    let pack = PackMode::Single {
+        func_index: u32::try_from(func_index).unwrap(),
+        display_name: "run_entry".to_string(),
+    };
+    let obj = baml_cranelift::compile(
+        &prog,
+        &roots,
+        Some(&pack),
+        &TargetTriple::host(),
+        &CompileOptions::default(),
+    )
+    .expect("baml_cranelift::compile succeeds for BEP-092 program");
+
+    // 6. Link `program.o` + `libbep092_glue_bundle.a` + `libbex2_runtime.a` with `cc` and execute!
+    let obj_path = tmp.path().join("bep092_prog.o");
+    let bin_path = tmp.path().join("bep092_prog");
+    std::fs::write(&obj_path, &obj.object).expect("write program.o");
+
+    let rt_lib = runtime_archive_path();
+    let mut cc = Command::new("cc");
+    cc.arg(&obj_path)
+        .arg(&glue_archive)
+        .arg(&rt_lib)
+        .arg("-o")
+        .arg(&bin_path);
+    #[cfg(target_os = "linux")]
+    cc.args(["-lpthread", "-ldl", "-lm"]);
+
+    let cc_out = cc.output().expect("invoke cc");
+    assert!(
+        cc_out.status.success(),
+        "cc link failed for bep092_prog:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&cc_out.stdout),
+        String::from_utf8_lossy(&cc_out.stderr),
+    );
+
+    let run = run_binary(&bin_path, &[], &[("BAML_GC_STRESS", "1")]);
+    assert!(
+        run.status.success(),
+        "bep092_prog execution failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr),
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout).trim(),
+        "6|hello,baml!|11,21|ERR:bad(safe):nope|42|105,112|42|4837|42,200"
+    );
+}
+
+// ============================================================================
+// 26. Native stdlib parity: String, Float, Int, conversions, path, time, regex,
+//     crypto, random, sap (zero Tokio, GC stress)
+// ============================================================================
+
+#[test]
+fn e2e_stdlib_string_math_path_time_regex_crypto_random_sap() {
+    let src = r#"
+function test_string() -> string throws never {
+    let s = "  Héllo, 🌍!  ";
+    let t = s.trim();
+    let lower = "ABCß".to_lower_case();
+    let upper = "abc".to_upper_case();
+    let inc = t.includes("🌍");
+    let sw = t.starts_with("Hé");
+    let ew = t.ends_with("!");
+    let parts = "a,b,c".split(",");
+    let chars = "hi🌍".split("");
+    let lns = "one\r\ntwo\nthree\n".lines();
+    let idx = "αβγβ".index_of("β") ?? -1;
+    let lidx = "αβγβ".last_index_of("β") ?? -1;
+    let neg_at = "αβ🌍".at(-1) ?? "?";
+    let cp = "α🌍".code_point_at(1) ?? -1;
+    let rep = "ha".repeat(3);
+    let r1 = "foo bar foo".replace("foo", "baz");
+    let r2 = "foo bar foo".replace_all("foo", "baz");
+    let preds = `${"123".is_numeric()},${"abc".is_alphabetic()},${"a1".is_alphanumeric()},${"ABC".is_uppercase()},${"abc".is_lowercase()},${" \t".is_whitespace()},${"deadBEEF".is_ascii_hex()}`;
+    let cps = "A🌍".to_code_points();
+    let rt = string.from_code_points(cps) catch (_) {
+        baml.errors.InvalidArgument => "bad",
+    };
+    let bad_cp = {
+        let _ = string.from_code_points([0xD800]);
+        "missed"
+    } catch (_) {
+        baml.errors.InvalidArgument => "invalid_cp",
+    };
+    `${t}|${lower}|${upper}|${inc},${sw},${ew}|${parts.length()},${chars.length()},${lns.length()}|${idx},${lidx},${neg_at},${cp}|${rep}|${r1}|${r2}|${preds}|${rt}|${bad_cp}`
+}
+
+function test_math() -> string throws never {
+    let a = (-3.5).abs();
+    let sg_nan = float.nan().signum() == 1.0 && float.nan().is_nan();
+    let fl = (2.7).floor();
+    let ce = (2.1).ceil();
+    let ro = (2.5).round();
+    let tr = (-2.9).trunc();
+    let sq = (9.0).sqrt();
+    let pw = (2.0).pow(3.0);
+    let lg = (8.0).log(2.0);
+    let l10 = (1000.0).log10();
+    let cb = (27.0).cbrt();
+    let hy = (3.0).hypot(4.0);
+    let trig = (0.0).sin() == 0.0 && (0.0).cos() == 1.0 && (0.0).tan() == 0.0;
+    let at2 = (0.0).atan2(1.0) == 0.0;
+    let fp = float.parse("3.25") catch (_) {
+        baml.errors.ParseError => -1.0,
+    };
+    let fp_bad = {
+        let _ = float.parse("nope");
+        "missed"
+    } catch (_) {
+        baml.errors.ParseError => "bad_f",
+    };
+    let itr = (-9.9).itrunc() catch (_) {
+        baml.errors.InvalidArgument => 0,
+    };
+    let lz = (1).leading_zeros();
+    let tz = (8).trailing_zeros();
+    let co = (0b101101).count_ones();
+    let ip = int.parse("-42") catch (_) {
+        baml.errors.ParseError => 0,
+    };
+    let ip_bad = {
+        let _ = int.parse("12x");
+        "missed"
+    } catch (_) {
+        baml.errors.ParseError => "bad_i",
+    };
+    let cmp_ok = (1.5) < (2.5) && (1.5) < float.nan();
+    `${a},${sg_nan},${fl},${ce},${ro},${tr},${sq},${pw},${lg},${l10},${cb},${hy},${trig},${at2}|${fp},${fp_bad},${itr}|${lz},${tz},${co},${ip},${ip_bad},${cmp_ok}`
+}
+
+function test_path_and_time() -> string throws never {
+    let joined = baml.path.join(["/tmp", "sub", "file.txt"]);
+    let par = baml.path.parent("/tmp/sub/file.txt") ?? "none";
+    let is_abs = baml.path.is_absolute("/tmp/a");
+    let is_rel = baml.path.is_absolute("rel/a");
+    let abs_p = baml.path.absolute("child.txt", base = "/tmp/base") catch (_) {
+        baml.errors.Io => "io_err",
+    };
+
+    let now_ok = baml.time.Instant.now().to_timestamp_seconds() > 1700000000n;
+    let inst = baml.time.Instant.parse("2026-05-27T12:00:00Z") catch (_) {
+        baml.errors.ParseError => baml.time.Instant.epoch(),
+    };
+    let bad_inst = {
+        let _ = baml.time.Instant.parse("not-a-date");
+        "missed"
+    } catch (_) {
+        baml.errors.ParseError => "bad_inst",
+    };
+    let zdt = baml.time.ZonedDateTime.parse("2026-05-27T08:00:00-04:00[America/New_York]") catch (_) {
+        baml.errors.ParseError => baml.time.ZonedDateTime.from_instant(baml.time.Instant.epoch(), "UTC"),
+    };
+    let sys_tz_ok = (baml.time.system_timezone() catch (_) {
+        baml.errors.Io => "",
+    }).length() > 0;
+    let ny_off = baml.time.TimeZoneOffset.from_timezone("America/New_York", inst) catch (_) {
+        baml.time.UnknownTimezoneError => baml.time.TimeZoneOffset.utc(),
+    };
+    let ny_hrs = ny_off.hours();
+    `${joined}|${par}|${is_abs},${is_rel}|${abs_p}|${now_ok}|${inst.to_string()}|${bad_inst}|${zdt.to_instant().to_string()}|${sys_tz_ok}|${ny_hrs}`
+}
+
+function test_regex() -> string throws never {
+    let re = baml.regex.new("(?P<word>\\w+)-(\\d+)") catch (_) {
+        baml.regex.Error => baml.sys.panic("regex compile failed"),
+    };
+    let hm = re.has_match("🌍 foo-42 bar-99");
+    let m1 = re.match_once("🌍 foo-42 bar-99");
+    let m1_info = match (m1) {
+        null => "none",
+        let m: baml.regex.Match => {
+            let w = match (m.named.get("word")) {
+                let g: baml.regex.Group => `${g.text}@${g.start}..${g.end}`,
+                _ => "?",
+            };
+            `${m.text}@${m.start}..${m.end}:${w}`
+        },
+    };
+    let all_cnt = re.match_all("🌍 foo-42 bar-99").length();
+    let full_ok = re.match_full("foo-42") != null && re.match_full("foo-42!") == null;
+    let sp = (baml.regex.new("(,)") catch (_) {
+        baml.regex.Error => baml.sys.panic("split regex"),
+    }).split("a,b");
+    let rep1 = "foo-42 bar-99".replace(re, "$word=$2");
+    let rep_all = "foo-42 bar-99".replace_all(re, "$word=$2");
+    let bt = baml.regex.new("(\\w+)=\\1", backtracking = true) catch (_) {
+        baml.regex.Error => baml.sys.panic("bt regex"),
+    };
+    let bt_ok = bt.has_match("ab=ab") && !bt.has_match("ab=cd");
+    let bad_pat = "(" + "unclosed";
+    let bad_re = {
+        let _ = baml.regex.new(bad_pat);
+        "missed"
+    } catch (e) {
+        baml.regex.Error => `${e.kind}`,
+    };
+    let esc = baml.regex.escape("a+b?");
+    `${hm}|${m1_info}|${all_cnt}|${full_ok}|${sp.join("/")}|${rep1}|${rep_all}|${bt_ok}|${bad_re}|${esc}`
+}
+
+function test_crypto_random_sap() -> string throws never {
+    let h = baml.crypto.Sha256.new();
+    h.update("hel".to_utf8());
+    h.update("lo".to_utf8());
+    let digest = h.finish().to_hex();
+
+    let seed = "0123456789abcdef0123456789abcdef".to_utf8();
+    let x1 = baml.random.Xoshiro256PlusPlus.new(seed = seed);
+    let x2 = baml.random.Xoshiro256PlusPlus.new(seed = seed);
+    let x_det = x1.random_int() == x2.random_int() && x1.random(8).to_hex() == x2.random(8).to_hex();
+
+    let c1 = baml.random.ChaCha20.new(seed = seed);
+    let c2 = baml.random.ChaCha20.new(seed = seed);
+    let c_det = c1.random_int() == c2.random_int();
+
+    let sys_len = baml.random.SystemRandom.get().random(16).length();
+
+    let key32 = seed;
+    let key16 = "0123456789abcdef".to_utf8();
+    let nonce12 = "123456789012".to_utf8();
+    let nonce24 = "123456789012123456789012".to_utf8();
+    let pt = "secret payload".to_utf8();
+    let aad = "header".to_utf8();
+
+    let a256_ok = {
+        let c = baml.crypto.Aes256GcmSiv.new(key32);
+        let ct = c.encrypt(nonce12, pt, aad);
+        string.from_utf8(c.decrypt(nonce12, ct, aad)) == "secret payload"
+    } catch (_) {
+        _ => false,
+    };
+    let a128_ok = {
+        let c = baml.crypto.Aes128GcmSiv.new(key16);
+        let ct = c.encrypt(nonce12, pt, aad);
+        string.from_utf8(c.decrypt(nonce12, ct, aad)) == "secret payload"
+    } catch (_) {
+        _ => false,
+    };
+    let cc_ok = {
+        let c = baml.crypto.ChaCha20Poly1305.new(key32);
+        let ct = c.encrypt(nonce12, pt, aad);
+        string.from_utf8(c.decrypt(nonce12, ct, aad)) == "secret payload"
+    } catch (_) {
+        _ => false,
+    };
+    let xcc_ok = {
+        let c = baml.crypto.XChaCha20Poly1305.new(key32);
+        let ct = c.encrypt(nonce24, pt, aad);
+        string.from_utf8(c.decrypt(nonce24, ct, aad)) == "secret payload"
+    } catch (_) {
+        _ => false,
+    };
+    let tamper = {
+        let c = baml.crypto.Aes256GcmSiv.new(key32);
+        let ct = c.encrypt(nonce12, pt, aad);
+        let _ = c.decrypt(nonce12, ct, "wrong-aad".to_utf8());
+        "missed"
+    } catch (_) {
+        baml.crypto.DecryptionFailure => "dec_fail",
+        _ => "other",
+    };
+
+    let sap_parse = {
+        let _ = baml.sap.parse<int>("42");
+        "missed"
+    } catch (_) {
+        baml.errors.ParseError => "sap_parse_err",
+    };
+    let sap_coerce = {
+        let _ = baml.sap.coerce<int>(42);
+        "missed"
+    } catch (_) {
+        baml.errors.ParseError => "sap_coerce_err",
+    };
+
+    `${digest}|${x_det},${c_det},${sys_len}|${a256_ok},${a128_ok},${cc_ok},${xcc_ok},${tamper}|${sap_parse},${sap_coerce}`
+}
+
+function main_test() -> string throws never {
+    `${test_string()}\n${test_math()}\n${test_path_and_time()}\n${test_regex()}\n${test_crypto_random_sap()}`
+}
+"#;
+
+    let program = link_single_package(src, OptLevel::Two);
+    let roots = CompileRoots::root_package(&program);
+    let f_main = find_root_func(&program, "main_test");
+    let main_idx = u32::try_from(roots.funcs.iter().position(|&f| f == f_main).unwrap()).unwrap();
+    let obj = baml_cranelift::compile(
+        &program,
+        &roots,
+        Some(&PackMode::Single {
+            func_index: main_idx,
+            display_name: "main_test".to_string(),
+        }),
+        &TargetTriple::host(),
+        &CompileOptions {
+            opt_level: OptLevel::Two,
+            profile: RuntimeProfile::Checked,
+            ..CompileOptions::default()
+        },
+    )
+    .expect("compile stdlib core parity test");
+
+    assert!(
+        !obj.needs_io_runtime,
+        "non-I/O stdlib namespaces must NOT require Tokio / async I/O stdlib crates"
+    );
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let bin = link_executable(tmp.path(), "stdlib_core_parity", &obj);
+    let out = run_binary(&bin, &[], &[("BAML_GC_STRESS", "1")]);
+    assert!(
+        out.status.success(),
+        "stdlib_core_parity failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 5, "expected 5 lines, got:\n{stdout}");
+
+    assert_eq!(
+        lines[0],
+        "Héllo, 🌍!|abcß|ABC|true,true,true|3,3,3|1,3,🌍,127757|hahaha|baz bar foo|baz bar baz|true,true,true,true,true,true,true|A🌍|invalid_cp"
+    );
+    assert_eq!(
+        lines[1],
+        "3.5,true,2,3,3,-2,3,8,3,3,3,5,true,true|3.25,bad_f,-9|63,3,4,-42,bad_i,true"
+    );
+    assert_eq!(
+        lines[2],
+        "/tmp/sub/file.txt|/tmp/sub|true,false|/tmp/base/child.txt|true|2026-05-27T12:00:00Z|bad_inst|2026-05-27T12:00:00Z|true|-4"
+    );
+    assert_eq!(
+        lines[3],
+        "true|foo-42@2..8:foo@2..5|2|true|a/,/b|foo=42 bar-99|foo=42 bar=99|true|Syntax|a\\+b\\?"
+    );
+    assert_eq!(
+        lines[4],
+        "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824|true,true,16|true,true,true,true,dec_fail|sap_parse_err,sap_coerce_err"
+    );
+}
+
+// ============================================================================
+// 27. Native stdlib parity: toml, yaml, csv, glob, archive (zero Tokio, GC stress)
+// ============================================================================
+
+fn crc32_ieee(data: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &b in data {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            if crc & 1 != 0 {
+                crc = (crc >> 1) ^ 0xEDB8_8320;
+            } else {
+                crc >>= 1;
+            }
+        }
+    }
+    !crc
+}
+
+/// Builds a minimal valid uncompressed (STORE) ZIP archive in memory.
+fn build_test_zip(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for &(name, data) in files {
+        let name_bytes = name.as_bytes();
+        let crc = crc32_ieee(data);
+        let offset = u32::try_from(out.len()).unwrap();
+        let size = u32::try_from(data.len()).unwrap();
+        let nlen = u16::try_from(name_bytes.len()).unwrap();
+
+        // Local file header
+        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        out.extend_from_slice(&0u16.to_le_bytes()); // flags
+        out.extend_from_slice(&0u16.to_le_bytes()); // method = STORE
+        out.extend_from_slice(&0u16.to_le_bytes()); // mod time
+        out.extend_from_slice(&0u16.to_le_bytes()); // mod date
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&nlen.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(data);
+
+        // Central directory header
+        central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&nlen.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes()); // extra
+        central.extend_from_slice(&0u16.to_le_bytes()); // comment
+        central.extend_from_slice(&0u16.to_le_bytes()); // disk start
+        central.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
+        central.extend_from_slice(&0u32.to_le_bytes()); // external attrs
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name_bytes);
+    }
+    let cd_offset = u32::try_from(out.len()).unwrap();
+    let cd_size = u32::try_from(central.len()).unwrap();
+    let count = u16::try_from(files.len()).unwrap();
+    out.extend_from_slice(&central);
+
+    // End of central directory record
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+/// Builds a minimal valid `.tar.gz` (USTAR tar wrapped in a gzip stream with
+/// uncompressed stored DEFLATE blocks).
+fn build_test_tar_gz(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut tar = Vec::new();
+    for &(name, data) in files {
+        let mut hdr = [0u8; 512];
+        hdr[..name.len()].copy_from_slice(name.as_bytes());
+        hdr[100..108].copy_from_slice(b"0000644\0");
+        hdr[108..116].copy_from_slice(b"0000000\0");
+        hdr[116..124].copy_from_slice(b"0000000\0");
+        let size_oct = format!("{:011o}\0", data.len());
+        hdr[124..136].copy_from_slice(size_oct.as_bytes());
+        hdr[136..148].copy_from_slice(b"00000000000\0");
+        hdr[148..156].fill(b' ');
+        hdr[156] = b'0'; // regular file
+        hdr[257..263].copy_from_slice(b"ustar\0");
+        hdr[263..265].copy_from_slice(b"00");
+        let cksum: u32 = hdr.iter().map(|&b| u32::from(b)).sum();
+        let ck_oct = format!("{cksum:06o}\0 ");
+        hdr[148..156].copy_from_slice(ck_oct.as_bytes());
+        tar.extend_from_slice(&hdr);
+        tar.extend_from_slice(data);
+        let pad = (512 - (data.len() % 512)) % 512;
+        tar.resize(tar.len() + pad, 0);
+    }
+    // Two 512-byte zero blocks terminate tar.
+    tar.resize(tar.len() + 1024, 0);
+
+    // GZIP header + stored DEFLATE block(s) + CRC32 + ISIZE
+    let mut gz = vec![0x1f, 0x8b, 0x08, 0x00, 0, 0, 0, 0, 0x00, 0x03];
+    let mut pos = 0;
+    while pos < tar.len() {
+        let chunk_len = (tar.len() - pos).min(65535);
+        let is_last = pos + chunk_len == tar.len();
+        gz.push(u8::from(is_last)); // BFINAL | BTYPE=00 (stored)
+        let len16 = u16::try_from(chunk_len).unwrap();
+        gz.extend_from_slice(&len16.to_le_bytes());
+        gz.extend_from_slice(&(!len16).to_le_bytes());
+        gz.extend_from_slice(&tar[pos..pos + chunk_len]);
+        pos += chunk_len;
+    }
+    let crc = crc32_ieee(&tar);
+    let isize_le = u32::try_from(tar.len()).unwrap();
+    gz.extend_from_slice(&crc.to_le_bytes());
+    gz.extend_from_slice(&isize_le.to_le_bytes());
+    gz
+}
+
+#[test]
+fn e2e_stdlib_toml_yaml_csv_glob_archive() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let glob_root = tmp.path().join("glob_tree");
+    std::fs::create_dir_all(glob_root.join("sub")).unwrap();
+    std::fs::write(glob_root.join("a.txt"), "alpha").unwrap();
+    std::fs::write(glob_root.join("sub/b.txt"), "beta").unwrap();
+    std::fs::write(glob_root.join("sub/c.md"), "gamma").unwrap();
+
+    let zip_path = tmp.path().join("sample.zip");
+    let tgz_path = tmp.path().join("sample.tar.gz");
+    std::fs::write(
+        &zip_path,
+        build_test_zip(&[("dir/hello.txt", b"hello zip"), ("meta.txt", b"zip meta")]),
+    )
+    .unwrap();
+    std::fs::write(
+        &tgz_path,
+        build_test_tar_gz(&[("nested/hi.txt", b"hello tgz")]),
+    )
+    .unwrap();
+
+    let extract_dir = tmp.path().join("extracted");
+    std::fs::create_dir_all(&extract_dir).unwrap();
+
+    let src = r##"
+enum Role {
+    Admin,
+    User,
+}
+
+class CsvRow {
+    name: string,
+    age: int,
+    score: float,
+    active: bool,
+    note: string?,
+    role: Role,
+}
+
+class YamlCfg {
+    host: string,
+    port: int,
+}
+
+function test_toml() -> string throws never {
+    let raw = "# server comment\n[server]\nport = 8080\ndate = 2026-05-27\n";
+    let tbl = baml.toml.Table.parse(raw) catch (_) {
+        baml.toml.ParseError => baml.toml.Table.new(),
+    };
+    let srv = tbl.table("server") catch (_) {
+        baml.errors.InvalidArgument => baml.toml.Table.new(),
+    };
+    let old_port = match (srv.get("port")) {
+        let p: int => p,
+        _ => -1,
+    };
+    let date_s = match (srv.get("date")) {
+        let d: baml.time.PlainDate => d.to_string(),
+        _ => "no_date",
+    };
+    srv.set("port", 9090);
+    let rendered = tbl.to_string();
+    let kept_comment = rendered.includes("# server comment") && rendered.includes("port = 9090");
+    let bad_toml = {
+        let _ = baml.toml.Table.parse("[unclosed");
+        "missed"
+    } catch (_) {
+        baml.toml.ParseError => "toml_err",
+    };
+    `${old_port}|${date_s}|${kept_comment}|${bad_toml}`
+}
+
+function test_yaml() -> string throws never {
+    let cfg = baml.yaml.decode<YamlCfg>("host: localhost\nport: 5432\n") catch (_) {
+        _ => YamlCfg { host: "err", port: 0 },
+    };
+    let multi_err = {
+        let _ = baml.yaml.parse("a: 1\n---\nb: 2\n");
+        "missed"
+    } catch (_) {
+        baml.yaml.ParseError => "yaml_multi_err",
+    };
+    `${cfg.host}:${cfg.port}|${multi_err}`
+}
+
+function test_csv() -> string throws never {
+    let csv_text = "name,age,score,active,note,role\n\"Alice, A\",30,9.5,true,,Admin\nBob,25,8.0,false,hi,User\n";
+    let empty_raw: string[][] = [];
+    let raw_rows: string[][] = baml.csv.parse(csv_text) catch (_) {
+        baml.csv.Error => empty_raw,
+    };
+    let rows: CsvRow[] = baml.csv.decode<CsvRow>(csv_text) catch (e) {
+        baml.csv.Error => baml.sys.panic(`csv decode err: ${e.kind}: ${e.message}`),
+    };
+    let r0 = rows[0];
+    let r1 = rows[1];
+    let rdr = baml.csv.reader(csv_text) catch (_) {
+        baml.csv.Error => baml.sys.panic("csv reader"),
+    };
+    let empty_map: map<string, string> = map {};
+    let first_map_name = match (rdr.next() catch (_) { _ => baml.iter.Done {} }) {
+        let rec: baml.csv.Record => {
+            let m: map<string, string> = rec.to_map() catch (_) { _ => empty_map };
+            m.get("name") ?? "?"
+        },
+        _ => "done",
+    };
+    let serialized = baml.csv.stringify<CsvRow>(rows) catch (_) {
+        baml.csv.Error => "ser_err",
+    };
+    let md = baml.csv.to_markdown<CsvRow>(rows, max_rows = 1);
+    let md_ok = md.includes("| name | age | score | active | note | role |") && md.includes("1 more rows");
+    `${raw_rows.length()}|${rows.length()}|${r0.name}:${r0.age}:${r0.note == null}:${r0.role}|${r1.name}:${r1.note ?? ""}:${r1.role}|${first_map_name}|${serialized.includes("\"Alice, A\"")}|${md_ok}`
+}
+
+function test_glob_archive(glob_dir: string, zip_file: string, tgz_file: string, out_dir: string) -> string throws never {
+    let g = baml.glob.new("**/*.txt") catch (_) {
+        baml.errors.ParseError => baml.sys.panic("glob new"),
+    };
+    let m_ok = g.matches("sub/b.txt") && !g.matches("sub/c.md");
+    let empty_strs: string[] = [];
+    let scanned: string[] = g.scan(glob_dir) catch (_) {
+        baml.errors.Io => empty_strs,
+    };
+    let zip_bytes = {
+        let f = baml.fs.open(zip_file, "r");
+        let b = f.bytes();
+        f.close();
+        b
+    } catch (_) {
+        _ => baml.sys.panic("read zip"),
+    };
+    let tgz_bytes = {
+        let f = baml.fs.open(tgz_file, "r");
+        let b = f.bytes();
+        f.close();
+        b
+    } catch (_) {
+        _ => baml.sys.panic("read tgz"),
+    };
+    let zip_ents: string[] = baml.archive.entries(zip_bytes, "zip") catch (_) {
+        baml.errors.Io => empty_strs,
+    };
+    let zip_content = {
+        string.from_utf8(baml.archive.read_file(zip_bytes, "zip", "dir/hello.txt"))
+    } catch (_) {
+        _ => baml.sys.panic("read_file zip"),
+    };
+    let tgz_ents: string[] = baml.archive.entries(tgz_bytes, "tar.gz") catch (_) {
+        baml.errors.Io => empty_strs,
+    };
+    let extract_ok = {
+        baml.archive.extract(tgz_bytes, "tar.gz", out_dir);
+        baml.fs.read(baml.path.join([out_dir, "nested", "hi.txt"])) == "hello tgz"
+    } catch (_) {
+        _ => false,
+    };
+    `${m_ok}|${scanned.length()}|${zip_ents.join(",")}|${zip_content}|${tgz_ents.join(",")}|${extract_ok}`
+}
+
+function main_test(glob_dir: string, zip_file: string, tgz_file: string, out_dir: string) -> string throws never {
+    `${test_toml()}\n${test_yaml()}\n${test_csv()}\n${test_glob_archive(glob_dir, zip_file, tgz_file, out_dir)}`
+}
+"##;
+
+    let program = link_single_package(src, OptLevel::Two);
+    let roots = CompileRoots::root_package(&program);
+    let f_main = find_root_func(&program, "main_test");
+    let main_idx = u32::try_from(roots.funcs.iter().position(|&f| f == f_main).unwrap()).unwrap();
+    let obj = baml_cranelift::compile(
+        &program,
+        &roots,
+        Some(&PackMode::Single {
+            func_index: main_idx,
+            display_name: "main_test".to_string(),
+        }),
+        &TargetTriple::host(),
+        &CompileOptions {
+            opt_level: OptLevel::Two,
+            profile: RuntimeProfile::Checked,
+            ..CompileOptions::default()
+        },
+    )
+    .expect("compile stdlib data/glob/archive parity test");
+
+    // `test_glob_archive` reads the sample archive files via `baml.fs.open`,
+    // which links `std_fs`.
+    assert!(
+        obj.needs_io_runtime,
+        "test_glob_archive uses baml.fs.open which requires async I/O (`std_fs`)"
+    );
+
+    let bin = link_executable(tmp.path(), "stdlib_data_parity", &obj);
+    let out = run_binary(
+        &bin,
+        &[
+            "--glob_dir",
+            glob_root.to_str().unwrap(),
+            "--zip_file",
+            zip_path.to_str().unwrap(),
+            "--tgz_file",
+            tgz_path.to_str().unwrap(),
+            "--out_dir",
+            extract_dir.to_str().unwrap(),
+        ],
+        &[("BAML_GC_STRESS", "1")],
+    );
+    assert!(
+        out.status.success(),
+        "stdlib_data_parity failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 4, "expected 4 lines, got:\n{stdout}");
+
+    assert_eq!(lines[0], "8080|2026-05-27|true|toml_err");
+    assert_eq!(lines[1], "localhost:5432|yaml_multi_err");
+    assert_eq!(
+        lines[2],
+        "2|2|Alice, A:30:true:Admin|Bob:hi:User|Alice, A|true|true"
+    );
+    assert_eq!(
+        lines[3],
+        "true|2|dir/hello.txt,meta.txt|hello zip|nested/hi.txt|true"
+    );
+}
+
+// ============================================================================
+// 28. Native stdlib parity: baml.ws (Tokio-backed std_ws WebSocket echo + close)
+// ============================================================================
+
+/// Minimal RFC 6455 SHA-1 + Base64 for the local WebSocket echo test server.
+fn sha1_digest(data: &[u8]) -> [u8; 20] {
+    let mut h: [u32; 5] = [
+        0x6745_2301,
+        0xEFCD_AB89,
+        0x98BA_DCFE,
+        0x1032_5476,
+        0xC3D2_E1F0,
+    ];
+    let bit_len = (data.len() as u64) * 8;
+    let mut msg = data.to_vec();
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in msg.as_chunks::<64>().0 {
+        let mut w = [0u32; 80];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                chunk[i * 4],
+                chunk[i * 4 + 1],
+                chunk[i * 4 + 2],
+                chunk[i * 4 + 3],
+            ]);
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e] = h;
+        for (i, &wi) in w.iter().enumerate() {
+            let (f, k) = match i {
+                0..=19 => ((b & c) | ((!b) & d), 0x5A82_7999u32),
+                20..=39 => (b ^ c ^ d, 0x6ED9_EBA1u32),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1B_BCDC_u32),
+                _ => (b ^ c ^ d, 0xCA62_C1D6u32),
+            };
+            let temp = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(wi);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = temp;
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+    }
+    let mut out = [0u8; 20];
+    for (i, &word) in h.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
+fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = if chunk.len() > 1 {
+            u32::from(chunk[1])
+        } else {
+            0
+        };
+        let b2 = if chunk.len() > 2 {
+            u32::from(chunk[2])
+        } else {
+            0
+        };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((triple >> 6) & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(triple & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn spawn_local_ws_echo_server() -> (String, std::thread::JoinHandle<()>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ws test listener");
+    let addr = listener.local_addr().unwrap();
+    let url = format!("ws://{addr}/echo");
+    let handle = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept ws client");
+        let mut req_buf = Vec::new();
+        let mut byte = [0u8; 1];
+        while !req_buf.ends_with(b"\r\n\r\n") {
+            if stream.read_exact(&mut byte).is_err() {
+                return;
+            }
+            req_buf.push(byte[0]);
+        }
+        let req_str = String::from_utf8_lossy(&req_buf);
+        let key = req_str
+            .lines()
+            .find_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                k.eq_ignore_ascii_case("Sec-WebSocket-Key")
+                    .then(|| v.trim().to_string())
+            })
+            .expect("Sec-WebSocket-Key header");
+        let accept = base64_encode(&sha1_digest(
+            format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes(),
+        ));
+        let resp = format!(
+            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+        );
+        stream.write_all(resp.as_bytes()).unwrap();
+
+        loop {
+            let mut hdr = [0u8; 2];
+            if stream.read_exact(&mut hdr).is_err() {
+                break;
+            }
+            let opcode = hdr[0] & 0x0F;
+            let masked = (hdr[1] & 0x80) != 0;
+            let mut len = u64::from(hdr[1] & 0x7F);
+            if len == 126 {
+                let mut ext = [0u8; 2];
+                stream.read_exact(&mut ext).unwrap();
+                len = u64::from(u16::from_be_bytes(ext));
+            } else if len == 127 {
+                let mut ext = [0u8; 8];
+                stream.read_exact(&mut ext).unwrap();
+                len = u64::from_be_bytes(ext);
+            }
+            let mut mask = [0u8; 4];
+            if masked {
+                stream.read_exact(&mut mask).unwrap();
+            }
+            let mut payload = vec![0u8; usize::try_from(len).unwrap()];
+            stream.read_exact(&mut payload).unwrap();
+            if masked {
+                for (i, b) in payload.iter_mut().enumerate() {
+                    *b ^= mask[i % 4];
+                }
+            }
+            // Echo frame unmasked back to client (server -> client).
+            let mut frame = vec![0x80 | opcode];
+            if payload.len() < 126 {
+                frame.push(u8::try_from(payload.len()).unwrap());
+            } else {
+                frame.push(126);
+                frame.extend_from_slice(&u16::try_from(payload.len()).unwrap().to_be_bytes());
+            }
+            frame.extend_from_slice(&payload);
+            let _ = stream.write_all(&frame);
+            if opcode == 0x8 {
+                break;
+            }
+        }
+    });
+    (url, handle)
+}
+
+#[test]
+fn e2e_stdlib_ws_echo_and_close() {
+    let (url, server) = spawn_local_ws_echo_server();
+
+    let src = r#"
+function main_test(url: string) -> string throws never {
+    let ws = baml.ws.connect(url, map { "X-Test": "1" }) catch (_) {
+        _ => baml.sys.panic("ws connect failed"),
+    };
+
+    ws.send("hello ws") catch (_) {
+        baml.errors.Io => baml.sys.panic("ws send text failed"),
+    };
+    let r1 = match (ws.next() catch (_) { _ => baml.sys.panic("ws next 1 failed") }) {
+        let s: string => s,
+        _ => "not_text",
+    };
+
+    ws.send("bin".to_utf8()) catch (_) {
+        baml.errors.Io => baml.sys.panic("ws send bin failed"),
+    };
+    let r2 = match (ws.next() catch (_) { _ => baml.sys.panic("ws next 2 failed") }) {
+        let b: uint8array => string.from_utf8(b) catch (_) { _ => "utf8_err" },
+        _ => "not_bin",
+    };
+
+    let bad_close = {
+        ws.close(1005, "nope");
+        "missed"
+    } catch (_) {
+        baml.errors.InvalidArgument => "bad_code",
+    };
+
+    ws.close(1000, "bye") catch (_) {
+        baml.errors.InvalidArgument => baml.sys.panic("ws close failed"),
+    };
+    let c1 = match (ws.next() catch (_) { _ => baml.sys.panic("ws next close failed") }) {
+        let ev: baml.ws.CloseEvent => `${ev.code}:${ev.reason}`,
+        _ => "not_close",
+    };
+    // Subsequent `next()` returns the cached CloseEvent immediately.
+    let c2 = match (ws.next() catch (_) { _ => baml.sys.panic("ws next close2 failed") }) {
+        let ev: baml.ws.CloseEvent => `${ev.code}:${ev.reason}`,
+        _ => "not_close",
+    };
+
+    `${r1}|${r2}|${bad_close}|${c1}|${c2}`
+}
+"#;
+
+    let program = link_single_package(src, OptLevel::Two);
+    let roots = CompileRoots::root_package(&program);
+    let f_main = find_root_func(&program, "main_test");
+    let main_idx = u32::try_from(roots.funcs.iter().position(|&f| f == f_main).unwrap()).unwrap();
+    let obj = baml_cranelift::compile(
+        &program,
+        &roots,
+        Some(&PackMode::Single {
+            func_index: main_idx,
+            display_name: "main_test".to_string(),
+        }),
+        &TargetTriple::host(),
+        &CompileOptions {
+            opt_level: OptLevel::Two,
+            profile: RuntimeProfile::Checked,
+            ..CompileOptions::default()
+        },
+    )
+    .expect("compile ws e2e test");
+
+    assert!(
+        obj.needs_io_runtime,
+        "baml.ws must set needs_io_runtime = true"
+    );
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let bin = link_executable(tmp.path(), "stdlib_ws_echo", &obj);
+    let out = run_binary(&bin, &["--url", &url], &[("BAML_GC_STRESS", "1")]);
+    assert!(
+        out.status.success(),
+        "stdlib_ws_echo failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    server.join().expect("ws server thread cleanly finished");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "hello ws|bin|bad_code|1000:bye|1000:bye"
+    );
+}
+
+#[test]
+fn e2e_trust_me_bro() {
+    use baml_bcu::mir::{
+        Constant, InlineHeapOp, MirFunctionKind, Operand, PureHeapOp, Rvalue, StatementKind,
+        Terminator,
+    };
+
+    let src = r#"
+//baml:trust_me_bro
+function my_str_len(s: string) -> int throws never {
+    `
+    bb0: {
+        _0 = heap.string_len(copy _1);
+        return;
+    }
+    `
+}
+
+//baml:trust_me_bro
+function my_str_slice(s: string, start: int, end: int) -> string throws never {
+    `
+    bb0: {
+        _0 = heap.string_slice(copy _1, copy _2, copy _3);
+        return;
+    }
+    `
+}
+
+function main_test() -> int throws never {
+    let a = my_str_len("héllo 😀");
+    let sub = my_str_slice("abcdef", 1, 4);
+    let b = my_str_len(sub);
+    a + b
+}
+"#;
+
+    let program = link_single_package(src, OptLevel::Two);
+    let f_my_str_len = find_root_func(&program, "my_str_len");
+    let f_main = find_root_func(&program, "main_test");
+
+    // Verify `my_str_len` was inlined directly into `main_test` at O2:
+    // no `Terminator::Call` to `my_str_len` remains, and
+    // `Rvalue::Heap(InlineHeapOp::Pure(PureHeapOp::StringLen))`
+    // now lives directly inside `main_test`.
+    let (_, main_lf) = program.func(f_main);
+    let MirFunctionKind::Bytecode(main_body) = &main_lf.body.kind else {
+        panic!("main_test should be a Bytecode MIR function");
+    };
+    let still_calls_my_str_len = main_body.blocks.iter().any(|bb| {
+        matches!(
+            &bb.terminator,
+            Some(Terminator::Call {
+                callee: Operand::Constant(Constant::Function(fid)),
+                ..
+            }) if *fid == f_my_str_len
+        )
+    });
+    assert!(
+        !still_calls_my_str_len,
+        "expected `my_str_len` to be inlined into `main_test` at OptLevel::Two"
+    );
+    let has_inlined_string_len = main_body.blocks.iter().any(|bb| {
+        bb.statements.iter().any(|stmt| {
+            matches!(
+                &stmt.kind,
+                StatementKind::Assign {
+                    value: Rvalue::Heap {
+                        op: InlineHeapOp::Pure(PureHeapOp::StringLen),
+                        ..
+                    },
+                    ..
+                }
+            )
+        })
+    });
+    assert!(
+        has_inlined_string_len,
+        "expected inlined `Rvalue::Heap(InlineHeapOp::Pure(PureHeapOp::StringLen))` in `main_test` at OptLevel::Two"
+    );
+
+    let roots = CompileRoots::root_package(&program);
+    let main_idx = u32::try_from(roots.funcs.iter().position(|&f| f == f_main).unwrap()).unwrap();
+    let obj = baml_cranelift::compile(
+        &program,
+        &roots,
+        Some(&PackMode::Single {
+            func_index: main_idx,
+            display_name: "main_test".to_string(),
+        }),
+        &TargetTriple::host(),
+        &CompileOptions {
+            opt_level: OptLevel::Two,
+            profile: RuntimeProfile::Checked,
+            ..CompileOptions::default()
+        },
+    )
+    .expect("compile e2e_trust_me_bro");
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let bin = link_executable(tmp.path(), "trust_me_bro", &obj);
+    let out = run_binary(&bin, &[], &[("BAML_GC_STRESS", "1")]);
+    assert!(
+        out.status.success(),
+        "trust_me_bro failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "10");
+}
+
+#[test]
+fn e2e_stdlib_heap_op_inlines_at_o2() {
+    use baml_bcu::mir::{
+        InlineHeapOp, MirFunctionKind, PureHeapOp, Rvalue, StatementKind, Terminator,
+    };
+
+    let src = r#"
+function measure(s: string, xs: int[]) -> int throws never {
+    let second = match (xs.at(1)) {
+        let v: int => v,
+        null => 0,
+    };
+    s.length() + s.byte_length() + second
+}
+
+function main_test() -> int throws never {
+    measure("héllo", [10, 20, 30])
+}
+"#;
+
+    let program = link_single_package(src, OptLevel::Two);
+    let f_measure = find_root_func(&program, "measure");
+    let f_main = find_root_func(&program, "main_test");
+
+    // Verify stdlib `baml.String.length`, `baml.String.byte_length`, and
+    // pure-BAML `baml.Array.at` (using `Rvalue::Len`) all inline straight into
+    // `measure` with ZERO remaining `Terminator::Call`!
+    let (_, measure_lf) = program.func(f_measure);
+    let MirFunctionKind::Bytecode(measure_body) = &measure_lf.body.kind else {
+        panic!("measure should be a Bytecode MIR function");
+    };
+    let has_any_call = measure_body
+        .blocks
+        .iter()
+        .any(|bb| matches!(bb.terminator, Some(Terminator::Call { .. })));
+    assert!(
+        !has_any_call,
+        "expected stdlib `InlineHeapOp` / pure-BAML methods to inline completely into `measure` at OptLevel::Two"
+    );
+    let has_op = |expected: InlineHeapOp| {
+        measure_body.blocks.iter().any(|bb| {
+            bb.statements.iter().any(|stmt| {
+                matches!(
+                    &stmt.kind,
+                    StatementKind::Assign {
+                        value: Rvalue::Heap { op, .. },
+                        ..
+                    } if *op == expected
+                )
+            })
+        })
+    };
+    let has_len = measure_body.blocks.iter().any(|bb| {
+        bb.statements.iter().any(|stmt| {
+            matches!(
+                &stmt.kind,
+                StatementKind::Assign {
+                    value: Rvalue::Len(_),
+                    ..
+                }
+            )
+        })
+    });
+    assert!(
+        has_op(InlineHeapOp::Pure(PureHeapOp::StringLen))
+            && has_op(InlineHeapOp::Pure(PureHeapOp::StringByteLen))
+            && has_len,
+        "expected inlined `PureHeapOp::StringLen`, `PureHeapOp::StringByteLen`, and `Rvalue::Len` in `measure`"
+    );
+
+    let roots = CompileRoots::root_package(&program);
+    let main_idx = u32::try_from(roots.funcs.iter().position(|&f| f == f_main).unwrap()).unwrap();
+    let obj = baml_cranelift::compile(
+        &program,
+        &roots,
+        Some(&PackMode::Single {
+            func_index: main_idx,
+            display_name: "main_test".to_string(),
+        }),
+        &TargetTriple::host(),
+        &CompileOptions {
+            opt_level: OptLevel::Two,
+            profile: RuntimeProfile::Checked,
+            ..CompileOptions::default()
+        },
+    )
+    .expect("compile e2e_stdlib_heap_op_inlines_at_o2");
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let bin = link_executable(tmp.path(), "stdlib_heap_op_inline", &obj);
+    let out = run_binary(&bin, &[], &[("BAML_GC_STRESS", "1")]);
+    assert!(
+        out.status.success(),
+        "stdlib_heap_op_inline failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    // "héllo": 5 chars + 6 UTF-8 bytes + xs.at(1) (20) = 31
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "31");
+}
+
+#[test]
+fn e2e_scalar_unary_ops_and_union_operators() {
+    let src = r#"
+class Vec2 {
+    x: int,
+    y: int,
+}
+
+implement baml.ops.Add<Vec2> for Vec2 {
+    type Output = Vec2;
+    function add(self, rhs: Vec2) -> Vec2 throws never {
+        Vec2 {
+            x: self.x + rhs.x,
+            y: self.y + rhs.y,
+        }
+    }
+}
+
+function add_union(a: int | float, b: int | float) -> int | float {
+    a + b
+}
+
+function neg_union(x: int | float) -> int | float {
+    -x
+}
+
+function main_test() -> string {
+    // 9 single-instruction scalar UnaryOps
+    let f_abs = (-3.5).abs();
+    let f_sqrt = (9.0).sqrt();
+    let f_floor = (3.7).floor();
+    let f_ceil = (3.2).ceil();
+    let f_trunc = (-3.7).trunc();
+    let f_itrunc = (3.7).itrunc();
+    let i_clz = (1).leading_zeros();
+    let i_ctz = (8).trailing_zeros();
+    let i_pop = (7).count_ones();
+
+    // Union binary & unary operators
+    let u_ii = add_union(2, 3);
+    let u_ff = add_union(1.5, 2.5);
+    let u_if = add_union(2, 0.5);
+    let u_neg_i = neg_union(4);
+    let u_neg_f = neg_union(2.5);
+
+    // Custom user `baml.ops.Add<Vec2>`
+    let v1 = Vec2 { x: 10, y: 20 };
+    let v2 = Vec2 { x: 5, y: 7 };
+    let v3 = v1 + v2;
+
+    // Moved BEP-092 `rust function`s (Tokio-free!)
+    let args = baml.sys.argv();
+    let parsed = baml.json.parse("{\"ok\":true}");
+    let bi = (42n).to_int();
+
+    let parsed_str = match (parsed) {
+        let m: map<string, baml.json.json> => match (m.get("ok")) {
+            let b: bool => if (b) { "true" } else { "false" },
+            _ => "other",
+        },
+        _ => "not_map",
+    };
+
+    `${f_abs}|${f_sqrt}|${f_floor}|${f_ceil}|${f_trunc}|${f_itrunc}|${i_clz}|${i_ctz}|${i_pop}|${u_ii}|${u_ff}|${u_if}|${u_neg_i}|${u_neg_f}|${v3.x},${v3.y}|${args.length()}|${parsed_str}|${bi}`
+}
+"#;
+
+    let program = link_single_package(src, OptLevel::Two);
+    let f_main = find_root_func(&program, "main_test");
+    let roots = CompileRoots::root_package(&program);
+    let main_idx = u32::try_from(roots.funcs.iter().position(|&f| f == f_main).unwrap()).unwrap();
+    let obj = baml_cranelift::compile(
+        &program,
+        &roots,
+        Some(&PackMode::Single {
+            func_index: main_idx,
+            display_name: "main_test".to_string(),
+        }),
+        &TargetTriple::host(),
+        &CompileOptions {
+            opt_level: OptLevel::Two,
+            profile: RuntimeProfile::Checked,
+            ..CompileOptions::default()
+        },
+    )
+    .expect("compile e2e_scalar_unary_ops_and_union_operators");
+
+    assert!(
+        !obj.needs_io_runtime,
+        "scalar UnaryOps, union/user operators, baml.sys.argv, baml.json.parse, and Bigint.to_int must stay Tokio-free"
+    );
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let bin = link_executable(tmp.path(), "scalar_unary_union_ops", &obj);
+    let out = run_binary(&bin, &[], &[("BAML_GC_STRESS", "1")]);
+    assert!(
+        out.status.success(),
+        "scalar_unary_union_ops failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "3.5|3|3|4|-3|3|63|3|3|5|4|2.5|-4|-2.5|15,27|1|true|42"
+    );
+}
+
+/// Native E2E test covering all 5 remaining non-host `HeapOp`s:
+/// - `ArrayPrimitiveSort` (`int`, `float` with `NaN`/`-inf`, `string`, `bool`, `bigint`)
+/// - `CompareStructuralDefault` (tuples, nested custom `Compare`, `.sort()`, direct structural compare)
+/// - `HashStructuralDefault` + `baml.hash.DefaultHasher` (implicit structural `Hash`, nested custom `Hash`,
+///   custom `Hasher`, order-independent maps)
+/// - `PreserveErrorContext` (`UnknownError.from<T>` and `UnknownError.with_message<T>`)
+/// - `DispatchBinaryOp` (primitives + multi-impl `Vec2` implementing `Add<Vec2>` and `Add<int>`)
+///
+/// Runs under `BAML_GC_STRESS=1` and asserts `!obj.needs_io_runtime` (100% Tokio-free).
+#[test]
+fn e2e_remaining_five_heap_ops() {
+    let src = r#"
+class Score {
+    v: int,
+    implements baml.ops.Equals {
+        function eq(self, other: Self) -> bool throws never {
+            self.v == other.v
+        }
+    }
+    implements baml.ops.Compare {
+        function cmp(self, other: Self) -> baml.ops.Ordering throws never {
+            self.v.cmp(other.v)
+        }
+    }
+}
+
+class HashPoint {
+    x: int,
+    label: string,
+    tags: int[],
+}
+
+class CustomHashKey {
+    id: int,
+    ignored: string,
+    implements baml.ops.Equals {
+        function eq(self, other: Self) -> bool throws never {
+            self.id == other.id
+        }
+    }
+    implements baml.Hash {
+        function hash(self, state: baml.hash.Hasher) -> void throws never {
+            self.id.hash(state);
+        }
+    }
+}
+
+class HashHolder {
+    key: CustomHashKey,
+    count: int,
+}
+
+class ByteCounterHasher {
+    count: int,
+    implements baml.hash.Hasher {
+        function write(self, bytes: uint8array) -> void throws never {
+            self.count += bytes.length();
+        }
+        function finish(self) -> int throws never {
+            self.count
+        }
+    }
+}
+
+class Vec2 {
+    x: int,
+    y: int,
+}
+
+implement baml.ops.Add<Vec2> for Vec2 {
+    type Output = Vec2;
+    function add(self, rhs: Vec2) -> Vec2 throws never {
+        Vec2 {
+            x: self.x + rhs.x,
+            y: self.y + rhs.y,
+        }
+    }
+}
+
+implement baml.ops.Add<int> for Vec2 {
+    type Output = Vec2;
+    function add(self, rhs: int) -> Vec2 throws never {
+        Vec2 {
+            x: self.x + rhs,
+            y: self.y + rhs,
+        }
+    }
+}
+
+function hash_default<T extends baml.Hash>(v: T) -> int throws never {
+    let h = baml.hash.DefaultHasher.new();
+    v.hash(h);
+    h.finish()
+}
+
+function main_test() -> string {
+    // 1. ArrayPrimitiveSort (`int`, `float` total order, `string`, `bool`, `bigint`)
+    let ints = [3, 1, 2].sort();
+    let floats = [float.nan(), 2.0, -1.0, 0.0, -float.inf()].sort();
+    let strs = ["b", "a", "c"].sort();
+    let bools = [true, false, true].sort();
+    let bigs = [30n, -5n, 2n].sort();
+    let sort_ok = ints[0] == 1 && ints[1] == 2 && ints[2] == 3
+        && floats[0] == -float.inf() && floats[1] == -1.0 && floats[2] == 0.0
+        && floats[3] == 2.0 && floats[4].is_nan()
+        && strs[0] == "a" && strs[1] == "b" && strs[2] == "c"
+        && !bools[0] && bools[1] && bools[2]
+        && bigs[0] == -5n && bigs[1] == 2n && bigs[2] == 30n;
+
+    // 2. CompareStructuralDefault (tuples, nested custom `Compare`, `.sort()`)
+    let t_lt = (1, "a") < (1, "b");
+    let t_eq = (1, "a") == (1, "a");
+    let t_gt = (2, "a") > (1, "z");
+    let t_cmp = (1, "b").cmp((1, "a")) == baml.ops.Ordering.Greater;
+    let tuples = [(2, "a"), (1, "c"), (1, "a")].sort();
+    let nested_tuples = [(1, Score { v: 20 }), (1, Score { v: 5 }), (0, Score { v: 99 })].sort();
+    let scores = [Score { v: 3 }, Score { v: 1 }, Score { v: 2 }].sort();
+    let cmp_ok = t_lt && t_eq && t_gt && t_cmp
+        && tuples[0].0 == 1 && tuples[0].1 == "a"
+        && tuples[1].0 == 1 && tuples[1].1 == "c"
+        && tuples[2].0 == 2 && tuples[2].1 == "a"
+        && nested_tuples[0].0 == 0 && nested_tuples[0].1.v == 99
+        && nested_tuples[1].1.v == 5 && nested_tuples[2].1.v == 20
+        && scores[0].v == 1 && scores[1].v == 2 && scores[2].v == 3;
+
+    // 3. HashStructuralDefault + DefaultHasher + custom Hasher + maps
+    let p1 = HashPoint { x: 7, label: "ok", tags: [1, 2] };
+    let p2 = HashPoint { x: 7, label: "ok", tags: [1, 2] };
+    let p3 = HashPoint { x: 8, label: "ok", tags: [1, 2] };
+    let h1 = hash_default(p1);
+    let h2 = hash_default(p2);
+    let h3 = hash_default(p3);
+    let holder_a = HashHolder { key: CustomHashKey { id: 9, ignored: "left" }, count: 3 };
+    let holder_b = HashHolder { key: CustomHashKey { id: 9, ignored: "right" }, count: 3 };
+    let hh_eq = hash_default(holder_a) == hash_default(holder_b);
+    let m1: map<string, int> = { "z": 2, "a": 1 };
+    let m2: map<string, int> = { "a": 1, "z": 2 };
+    let hm_eq = hash_default(m1) == hash_default(m2);
+    let counter = ByteCounterHasher { count: 0 };
+    p1.hash(counter);
+    let hash_ok = h1 == h2 && h1 != h3 && hh_eq && hm_eq && counter.finish() > 0;
+
+    // 4. PreserveErrorContext (`UnknownError.from<T>` and `UnknownError.with_message<T>`)
+    let ue1 = baml.errors.UnknownError.from<int>("boom");
+    let ue2 = baml.errors.UnknownError.with_message<int>("boom", "step 1");
+    let ue3 = baml.errors.UnknownError.from<int>(42);
+    let ue1_str = ue1.to_string();
+    let ue2_str = ue2.to_string();
+    let ue3_ok = match (ue3) {
+        let n: int => n == 42,
+        _ => false,
+    };
+
+    // 5. DispatchBinaryOp (primitives + custom `Vec2` Add<Vec2> and Add<int>)
+    let d_int = baml.ops.__dispatch_binary(0, 10, 32);
+    let d_sub = baml.ops.__dispatch_binary(1, 50, 8);
+    let d_flt = baml.ops.__dispatch_binary(0, 1.5, 2);
+    let d_big = baml.ops.__dispatch_binary(0, 10n, 32);
+    let d_str = baml.ops.__dispatch_binary(0, "a", "b");
+    let d_shl = baml.ops.__dispatch_binary(8, 1, 5);
+    let v1 = Vec2 { x: 10, y: 20 };
+    let v2 = Vec2 { x: 5, y: 7 };
+    let d_vec = baml.ops.__dispatch_binary(0, v1, v2);
+    let d_vec_int = baml.ops.__dispatch_binary(0, v1, 10);
+    let dv_str = match (d_vec) {
+        let v: Vec2 => `${v.x},${v.y}`,
+        _ => "bad_vec",
+    };
+    let dvi_str = match (d_vec_int) {
+        let v: Vec2 => `${v.x},${v.y}`,
+        _ => "bad_vec_int",
+    };
+
+    `${sort_ok}|${cmp_ok}|${hash_ok}|${ue1_str}|${ue2_str}|${ue3_ok}|${d_int}|${d_sub}|${d_flt}|${d_big}|${d_str}|${d_shl}|${dv_str}|${dvi_str}`
+}
+"#;
+
+    let program = link_single_package(src, OptLevel::Two);
+    let f_main = find_root_func(&program, "main_test");
+    let roots = CompileRoots::root_package(&program);
+    let main_idx = u32::try_from(roots.funcs.iter().position(|&f| f == f_main).unwrap()).unwrap();
+    let obj = baml_cranelift::compile(
+        &program,
+        &roots,
+        Some(&PackMode::Single {
+            func_index: main_idx,
+            display_name: "main_test".to_string(),
+        }),
+        &TargetTriple::host(),
+        &CompileOptions {
+            opt_level: OptLevel::Two,
+            profile: RuntimeProfile::Checked,
+            ..CompileOptions::default()
+        },
+    )
+    .expect("compile e2e_remaining_five_heap_ops");
+
+    assert!(
+        !obj.needs_io_runtime,
+        "all 5 remaining non-host HeapOps and DefaultHasher must stay 100% Tokio-free"
+    );
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let bin = link_executable(tmp.path(), "remaining_five_heap_ops", &obj);
+    let out = run_binary(&bin, &[], &[("BAML_GC_STRESS", "1")]);
+    assert!(
+        out.status.success(),
+        "remaining_five_heap_ops failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "true|true|true|UnknownError: boom|UnknownError: step 1: boom|true|42|42|3.5|42|ab|32|15,27|20,30"
+    );
+}
+
+#[test]
+fn e2e_virtual_call_with_type_args() {
+    let src = r#"
+interface BoxOp {
+    function id<T>(self, x: T) -> T throws never
+    function is_match<T>(self, x: unknown) -> bool throws never
+    function default_is_match<T>(self, x: unknown) -> bool throws never {
+        x is T
+    }
+    function is_self(self, x: unknown) -> bool throws never {
+        x is Self
+    }
+}
+
+class PlainOp {
+    tag: string,
+
+    implements BoxOp {
+        function id<T>(self, x: T) -> T throws never {
+            x
+        }
+
+        function is_match<T>(self, x: unknown) -> bool throws never {
+            x is T
+        }
+    }
+}
+
+class GenOp<A> {
+    item: A,
+
+    implements BoxOp {
+        function id<T>(self, x: T) -> T throws never {
+            x
+        }
+
+        function is_match<T>(self, x: unknown) -> bool throws never {
+            (self.item is A) && (x is T)
+        }
+    }
+}
+
+interface ElemCheck {
+    function check_elem_and_arg<T>(self, elem: unknown, arg: unknown) -> bool throws never
+    function is_same_container(self, other: unknown) -> bool throws never {
+        other is Self
+    }
+}
+
+implement<A> ElemCheck for A[] {
+    function check_elem_and_arg<T>(self, elem: unknown, arg: unknown) -> bool throws never {
+        (elem is A) && (arg is T)
+    }
+}
+
+function call_concrete(op: BoxOp, same: unknown, diff: unknown) -> string throws never {
+    let s = op.id<string>("hello");
+    let n = op.id<int>(42);
+    let m1 = op.is_match<string>("ok");
+    let m2 = op.is_match<int>("ok");
+    let d1 = op.default_is_match<int>(99);
+    let d2 = op.default_is_match<string>(99);
+    let self1 = op.is_self(same);
+    let self2 = op.is_self(diff);
+    `${s},${n},${m1},${m2},${d1},${d2},${self1},${self2}`
+}
+
+function forward_id<U>(op: BoxOp, x: U) -> U throws never {
+    op.id<U>(x)
+}
+
+function forward_check<U>(op: BoxOp, x: unknown) -> bool throws never {
+    op.is_match<U>(x)
+}
+
+function forward_default_check<U>(op: BoxOp, x: unknown) -> bool throws never {
+    op.default_is_match<U>(x)
+}
+
+function check_container<U>(c: ElemCheck, elem: unknown, arg: unknown, same: unknown, diff: unknown) -> string throws never {
+    let a = c.check_elem_and_arg<U>(elem, arg);
+    let b = c.check_elem_and_arg<bool>(elem, arg);
+    let s1 = c.is_same_container(same);
+    let s2 = c.is_same_container(diff);
+    `${a},${b},${s1},${s2}`
+}
+
+function main_test() -> string throws never {
+    // 1. Map iterators (`baml.iter.Iterator` default methods emit VirtualCall with ntypeargs > 0)
+    let m: map<string, int> = { "a": 10, "b": 20, "c": 30 };
+    let ks = m.keys().collect();
+    let vs = m.values().collect();
+    let ex = m.keys().map((k) -> { k + "!" }).collect();
+    let map_res = `${ks.join(",")}|${vs[0]},${vs[1]},${vs[2]}|${ex.join(",")}`;
+
+    // 2. Custom generic interface methods (concrete + caller-forwarded generic `T`,
+    //    exercising non-generic class impl, generic class impl, interface default, and `Self`)
+    let plain = PlainOp { tag: "p" };
+    let plain2 = PlainOp { tag: "p2" };
+    let gen = GenOp<int> { item: 7 };
+    let gen2 = GenOp<int> { item: 8 };
+
+    let c_plain = call_concrete(plain, plain2, gen);
+    let c_gen = call_concrete(gen, gen2, plain);
+
+    let f_s = forward_id<string>(plain, "fwd");
+    let f_n = forward_id<int>(gen, 123);
+    let fc1 = forward_check<string>(plain, "abc");
+    let fc2 = forward_check<int>(plain, "abc");
+    let fc3 = forward_check<string>(gen, "xyz");
+    let fc4 = forward_check<int>(gen, "xyz");
+    let fd1 = forward_default_check<int>(plain, 5);
+    let fd2 = forward_default_check<string>(gen, 5);
+
+    // 3. Non-class generic impl (`implement<A> ElemCheck for A[]`) unifying `A`
+    //    against array element type + `Self` on `A[]`
+    let ints: int[] = [1, 2];
+    let strs: string[] = ["a", "b"];
+    let arr_int = check_container<string>(ints, 42, "ok", [3, 4], ["z"]);
+    let arr_str = check_container<int>(strs, "hi", 99, ["c"], [5]);
+    let arr_bad_elem = check_container<string>(ints, "not_int", "ok", [3], ["z"]);
+
+    `${map_res}|${c_plain}|${c_gen}|${f_s},${f_n},${fc1},${fc2},${fc3},${fc4},${fd1},${fd2}|${arr_int}|${arr_str}|${arr_bad_elem}`
+}
+"#;
+    let out = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_GC_STRESS", "1")],
+        CompileOptions::default(),
+    );
+    assert_eq!(
+        out,
+        "a,b,c|10,20,30|a!,b!,c!|hello,42,true,false,true,false,true,false|hello,42,true,false,true,false,true,false|fwd,123,true,false,true,false,true,false|true,false,true,false|true,false,true,false|false,false,true,false"
+    );
+}
+
+#[test]
+fn e2e_enum_variant_match_and_is_type() {
+    let src = r#"
+enum Tok {
+    A
+    B
+    C
+    RParen
+    Comma
+}
+
+function classify(t: Tok?, flag: bool) -> string throws never {
+    match (t) {
+        Tok.A | Tok.B | Tok.C if !flag => "MATCHED_ABC"
+        Tok.RParen => "RPAREN"
+        _ => "OTHER"
+    }
+}
+
+function check_variant(x: unknown) -> string throws never {
+    let is_a = x is Tok.A;
+    let is_rp = x is Tok.RParen;
+    let is_tok = x is Tok;
+    `${is_a},${is_rp},${is_tok}`
+}
+
+function main_test() -> string throws never {
+    let r1 = classify(Tok.A, false);
+    let r2 = classify(Tok.RParen, false);
+    let r3 = classify(Tok.Comma, false);
+    let r4 = classify(null, false);
+    let r5 = classify(Tok.B, true);
+    let c1 = check_variant(Tok.A);
+    let c2 = check_variant(Tok.RParen);
+    let c3 = check_variant(Tok.Comma);
+    `${r1},${r2},${r3},${r4},${r5}|${c1}|${c2}|${c3}`
+}
+"#;
+    let out = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_GC_STRESS", "1")],
+        CompileOptions::default(),
+    );
+    assert_eq!(
+        out,
+        "MATCHED_ABC,RPAREN,OTHER,OTHER,OTHER|true,false,true|false,true,true|false,false,true"
+    );
+}
+
+#[test]
+fn e2e_class_keyed_maps_structural_and_custom_hash() {
+    let src = r#"
+class Key {
+    id: int,
+    name: string,
+}
+
+class OuterKey {
+    inner: Key,
+    tag: int,
+}
+
+class QName {
+    ns: string[],
+    name: string,
+}
+
+class CustomKey {
+    id: int,
+    label: string,
+
+    implements baml.ops.Equals {
+        function eq(self, other: Self) -> bool throws never {
+            // Allocate strings/arrays inside Equals to stress GC rooting during map ops.
+            let junk = [`eq:${self.label}`, `other:${other.label}`];
+            let _ = junk.join("-");
+            self.id == other.id
+        }
+    }
+
+    implements baml.Hash {
+        function hash(self, state: baml.hash.Hasher) -> void throws never {
+            // Allocate strings/arrays inside Hash to stress GC rooting across hash_value.
+            let junk = [`h:${self.label}`, "alloc-padding-for-gc-stress-long-string"];
+            let _ = junk.join(":");
+            self.id.hash(state);
+        }
+    }
+}
+
+function main_test() -> string throws never {
+    // 1. Structural class-keyed map (small linear scan + growth into indexed table > 8 entries).
+    let m: map<Key, int> = {};
+    m[Key { id: 1, name: "a" }] = 10;
+    m[Key { id: 2, name: "b" }] = 20;
+    m[Key { id: 1, name: "a" }] = 100;
+    let i = 10;
+    while (i < 22) {
+        m[Key { id: i, name: `k${i}` }] = i;
+        i += 1;
+    }
+    let v1 = m[Key { id: 1, name: "a" }];
+    let v2 = m[Key { id: 2, name: "b" }];
+    let v15 = m[Key { id: 15, name: "k15" }];
+    let h_yes = m.has(Key { id: 2, name: "b" });
+    let h_no = m.has(Key { id: 3, name: "c" });
+
+    // Nested structural class key
+    let nm: map<OuterKey, int> = {};
+    nm[OuterKey { inner: Key { id: 7, name: "x" }, tag: 9 }] = 21;
+    let nv = nm[OuterKey { inner: Key { id: 7, name: "x" }, tag: 9 }];
+    let structural_sum = v1 + v2 + nv + (if (h_yes && !h_no && v15 == 15) { 0 } else { -999 });
+
+    // 2. Custom baml.Hash + baml.ops.Equals class-keyed map (ignores `label`, allocates under GC stress).
+    let cm: map<CustomKey, int> = {};
+    cm[CustomKey { id: 42, label: "first" }] = 111;
+    cm[CustomKey { id: 42, label: "second-different-label" }] = 222;
+    let j = 0;
+    while (j < 12) {
+        cm[CustomKey { id: 100 + j, label: `item-${j}` }] = j * 10;
+        j += 1;
+    }
+    let c_val = cm[CustomKey { id: 42, label: "third-lookup" }];
+    let c_has = cm.has(CustomKey { id: 105, label: "different" });
+    let c_val5 = cm[CustomKey { id: 105, label: "other" }];
+    let c_del = cm.delete(CustomKey { id: 105, label: "removed" }) ?? -1;
+    let c_has_after = cm.has(CustomKey { id: 105, label: "gone" });
+    let c_goi_existing = cm.get_or_insert(CustomKey { id: 42, label: "goi-hit" }, 999);
+    let c_goi_new = cm.get_or_insert(CustomKey { id: 105, label: "goi-miss" }, 777);
+
+    // 3. Array, class-with-array-field, and map keys (including different insertion orders).
+    let am: map<int[], int> = {};
+    am[[1, 2, 3]] = 31;
+    am[[4, 5]] = 45;
+    let av = am[[1, 2, 3]] + am[[4, 5]];
+
+    let qm: map<QName, int> = {};
+    qm[QName { ns: ["baml", "http"], name: "Request" }] = 88;
+    let qv = qm[QName { ns: ["baml", "http"], name: "Request" }];
+    let q_miss = qm.has(QName { ns: ["baml", "net"], name: "Request" });
+
+    let mm: map<map<string, int>, int> = {};
+    mm[{ "a": 1, "b": 2 }] = 55;
+    let mv = mm[{ "b": 2, "a": 1 }];
+    let m_miss = mm.has({ "a": 1, "b": 3 });
+
+    `${structural_sum}|${c_val},${c_has},${c_val5},${c_del},${c_has_after},${c_goi_existing},${c_goi_new}|${av},${qv},${q_miss},${mv},${m_miss}`
+}
+"#;
+    let out = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_GC_STRESS", "1")],
+        CompileOptions::default(),
+    );
+    assert_eq!(out, "141|222,true,50,50,false,222,777|76,88,false,55,false");
+}
+
+#[test]
+fn e2e_truthy_and_not_vm_parity() {
+    let src = r#"
+class Thing {
+    x: int,
+}
+
+function check(label: string, v: unknown, expected_truthy: bool) -> string throws never {
+    let t = if (v) { true } else { false };
+    let n = !v;
+    if (t == expected_truthy && n == !expected_truthy) {
+        ""
+    } else {
+        `${label}:t=${t},n=${n}`
+    }
+}
+
+function main_test() -> string {
+    let empty_arr: int[] = [];
+    let non_empty_arr: int[] = [1];
+    let empty_map: map<string, int> = {};
+    let non_empty_map: map<string, int> = { "a": 1 };
+    let empty_bytes = baml.Uint8Array.zeroes(0);
+    let non_empty_bytes = baml.Uint8Array.zeroes(2);
+    let nan = 0.0 / 0.0;
+    let neg_zero = -0.0;
+
+    let errs: string[] = [
+        check("false", false, false),
+        check("true", true, true),
+        check("null", null, false),
+        check("0", 0, false),
+        check("1", 1, true),
+        check("0n", 0n, false),
+        check("1n", 1n, true),
+        check("0.0", 0.0, false),
+        check("-0.0", neg_zero, false),
+        check("1.5", 1.5, true),
+        check("NaN", nan, true),
+        check("empty_str", "", false),
+        check("str", "a", true),
+        check("empty_arr", empty_arr, false),
+        check("arr", non_empty_arr, true),
+        check("empty_map", empty_map, false),
+        check("map", non_empty_map, true),
+        check("empty_bytes", empty_bytes, false),
+        check("bytes", non_empty_bytes, true),
+        check("inst", Thing { x: 0 }, true),
+    ];
+
+    // Also test direct typed `!` and `if` on non-unknown typed collections/strings/numbers.
+    let direct_ok =
+        !empty_arr && !empty_map && !"" && !0n && !neg_zero && !empty_bytes
+        && (if (non_empty_arr) { true } else { false })
+        && (if (non_empty_map) { true } else { false })
+        && (if (nan) { true } else { false })
+        && !(if (empty_arr) { true } else { false })
+        && !(if (empty_map) { true } else { false })
+        && !(if (0n) { true } else { false });
+
+    let bad = errs.filter((s) -> { s != "" });
+    `${direct_ok}|${bad.join(";")}`
+}
+"#;
+    let out = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_GC_STRESS", "1")],
+        CompileOptions::default(),
+    );
+    assert_eq!(out, "true|");
+}

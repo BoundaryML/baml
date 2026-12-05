@@ -1,0 +1,26 @@
+[package]
+name = "bex2_abi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+repository.workspace = true
+license.workspace = true
+description = "C-ABI layouts, pinned offsets, static program metadata, OSWorker, and Runtime shared across Cranelift codegen and the bex2 runtime"
+
+[lib]
+crate-type = [ "rlib" ]
+
+[features]
+default = [  ]
+checks = [ "bex2_heap/checks" ]
+
+[lints]
+workspace = true
+
+[dependencies]
+bex2_heap = { workspace = true }
+bex2_heap_types = { workspace = true }
+borsh = { workspace = true }

@@ -121,8 +121,11 @@ class Response {
     /// `Content-Type` if the client needs one; `Content-Length` is set for you.
     //baml:effects none
     //rust:async
-    rust function new(status_code: int, headers: map<string, string>, body: uint8array) -> Response
-        throws never
+    rust "std_http" function new(
+        status_code: int,
+        headers: map<string, string>,
+        body: uint8array,
+    ) -> Response throws never
 
     /// Builds a *streaming* response to return from an `http.Server` handler: the
     /// status line and `headers` are sent immediately, then the body is written
@@ -146,8 +149,10 @@ class Response {
     /// ```
     //baml:effects Net
     //rust:async
-    rust function new_streaming(status_code: int, headers: map<string, string>) -> Response
-        throws never
+    rust "std_http" function new_streaming(
+        status_code: int,
+        headers: map<string, string>,
+    ) -> Response throws never
 
     /// Writes one chunk to a streaming response body (see `new_streaming`),
     /// flushing it to the client. Applies backpressure: `write` suspends until the
@@ -168,7 +173,7 @@ class Response {
 
 /// (internal) The body of a `Response`: a client response's, read at most
 /// once, or a server response's, buffered or written incrementally.
-rust class _ResponseBody {
+rust "std_http" class _ResponseBody {
     //baml:effects Net
     //rust:async
     rust function text(self) -> string throws root.errors.Io | root.errors.Timeout
@@ -210,7 +215,7 @@ class SseStream {
 }
 
 /// (internal) The open event stream behind an `SseStream`.
-rust class _SseState {
+rust "std_http" class _SseState {
     //baml:effects Net
     //rust:async
     rust function next(self) -> string? throws root.errors.Io | root.errors.Timeout
@@ -262,8 +267,11 @@ function fetch(url: string, timeout: root.time.Duration? = null) -> Response
 
 //baml:effects Net
 //rust:async
-rust function _fetch(url: string, timeout_nanos: bigint, connect_timeout_nanos: bigint) -> Response
-    throws root.errors.Io | root.errors.Timeout
+rust "std_http" function _fetch(
+    url: string,
+    timeout_nanos: bigint,
+    connect_timeout_nanos: bigint,
+) -> Response throws root.errors.Io | root.errors.Timeout
 
 /// Sends an HTTP request and returns the response.
 ///
@@ -290,7 +298,7 @@ function send(request: Request, timeout: root.time.Duration? = null) -> Response
 
 //baml:effects Net
 //rust:async
-rust function _send(
+rust "std_http" function _send(
     request: Request,
     timeout_nanos: bigint,
     connect_timeout_nanos: bigint,
@@ -321,7 +329,7 @@ function send_sse(request: Request, timeout: root.time.Duration? = null) -> SseS
 
 //baml:effects Net
 //rust:async
-rust function _send_sse(
+rust "std_http" function _send_sse(
     request: Request,
     timeout_nanos: bigint,
     connect_timeout_nanos: bigint,

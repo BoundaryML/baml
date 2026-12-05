@@ -327,7 +327,7 @@ class Int {
     /// int.parse(" 5 ")      // throws — whitespace; trim first
     /// int.parse("99999999999999999999")  // throws — out of range
     /// ```
-    rust function parse(text: string) -> int throws root.errors.ParseError
+    rust "std_core" function parse(text: string) -> int throws root.errors.ParseError
 
     /// Returns a uniformly distributed random integer in the half-open range
     /// `[lower, upper)`, drawn from `rng`.

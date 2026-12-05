@@ -6,7 +6,7 @@
 /// - `baml.errors.ParseError` if the variable is set but its value is not valid UTF-8.
 //baml:effects Env
 //rust:async
-rust function get(key: string) -> string? throws root.errors.Io | root.errors.ParseError
+rust "std_env" function get(key: string) -> string? throws root.errors.Io | root.errors.ParseError
 
 /// Returns the value of the environment variable `key`. Panics if not set.
 function get_or_panic(key: string) -> string {

@@ -2,7 +2,7 @@
 /// `baml.net.TcpListener.accept`.
 ///
 /// Implements `baml.io.Read` and `baml.io.Write`.
-rust class TcpStream {
+rust "std_net" class TcpStream {
     /// Opens a TCP connection to `addr` (e.g. `"127.0.0.1:8080"`) and returns the stream.
     ///
     /// `timeout` bounds how long to wait for the connection to be established;
@@ -70,7 +70,7 @@ rust class TcpStream {
 ///     }
 /// }
 /// ```
-rust class TcpListener {
+rust "std_net" class TcpListener {
     /// Binds to `addr` (e.g. `"127.0.0.1:8080"`) and returns a listener ready to
     /// accept incoming connections.
     //baml:effects Net
@@ -89,7 +89,7 @@ rust class TcpListener {
 
 /// A UDP socket. Created by `baml.net.UdpSocket.bind`. UDP is connectionless and
 /// message-oriented: every `send_to` / `recv_from` carries a single datagram.
-rust class UdpSocket {
+rust "std_net" class UdpSocket {
     /// Binds to `addr` (e.g. `"0.0.0.0:0"` for an OS-assigned ephemeral port) and
     /// returns the socket.
     //baml:effects Net

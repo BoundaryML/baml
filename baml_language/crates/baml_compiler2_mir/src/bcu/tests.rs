@@ -1418,3 +1418,51 @@ function local_helper(x: int) -> int {
         "expected updated core self_name in lambda display_param_types, got `{display_param}`"
     );
 }
+
+#[test]
+fn rust_method_inherits_enclosing_class_crate() {
+    let (mut db, _stdlib) = BridgeTestDb::new_with_stdlib();
+    let pkg = db.add_package(
+        "<builtin>/std_fs_test",
+        SourceRootKind::Stdlib,
+        Some("std_fs_test"),
+        vec![],
+    );
+    db.add_file(
+        pkg,
+        "<builtin>/std_fs_test/fs.baml",
+        r#"
+rust "std_fs" class File {
+    rust function _open(path: string) -> File throws never
+    rust function _read(self) -> string throws never
+    rust "std_fs_extra" function _stat(path: string) -> int throws never
+}
+"#,
+    );
+
+    let bcu = lower_package_local(&db, pkg, OptLevel::Zero)
+        .as_ref()
+        .expect("O0 lowering succeeds")
+        .clone();
+
+    let method_crate = |method_name: &str| -> Option<String> {
+        let lf = bcu
+            .funcs
+            .locals()
+            .iter()
+            .find(
+                |f| matches!(&f.key, FuncKey::Method { name, .. } if name.as_str() == method_name),
+            )
+            .unwrap_or_else(|| panic!("missing method `{method_name}`"));
+        match &lf.body.kind {
+            baml_bcu::mir::MirFunctionKind::Builtin {
+                rust: Some(meta), ..
+            } => meta.crate_name.as_ref().map(|n| n.as_str().to_string()),
+            other => panic!("expected rust builtin for `{method_name}`, got {other:?}"),
+        }
+    };
+
+    assert_eq!(method_crate("_open").as_deref(), Some("std_fs"));
+    assert_eq!(method_crate("_read").as_deref(), Some("std_fs"));
+    assert_eq!(method_crate("_stat").as_deref(), Some("std_fs_extra"));
+}

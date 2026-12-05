@@ -1,0 +1,29 @@
+[package]
+name = "bex2_scheduler"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = [ "rlib" ]
+
+[features]
+default = [  ]
+c_abi = [  ]
+checks = [ "bex2_heap/checks" ]
+
+[lints]
+workspace = true
+
+[dependencies]
+bex2_abi = { workspace = true }
+bex2_heap = { workspace = true }
+bex2_heap_types = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }

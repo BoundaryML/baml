@@ -130,7 +130,7 @@ class Table {
 
     /// (internal) Fallible TOML encoder used by ToString.
     //rust:gc
-    rust function _to_string_impl(self) -> string throws root.errors.InvalidArgument
+    rust "std_toml" function _to_string_impl(self) -> string throws root.errors.InvalidArgument
 
     implements root.ToJson {
         /// Renders the table as a JSON object.
@@ -168,7 +168,7 @@ class Table {
     ///   names a calendar date that does not exist. TOML integers are 64-bit,
     ///   like BAML's `int`, so every one of them is representable.
     //rust:gc
-    rust function parse(s: string) -> Table throws ParseError
+    rust "std_toml" function parse(s: string) -> Table throws ParseError
 }
 
 /// Decodes a JSON object into a `Table`, skipping null values.

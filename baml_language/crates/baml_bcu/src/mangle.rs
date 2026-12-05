@@ -18,6 +18,10 @@
 //!   `__baml_rust_F{seg(pkg_id)}_{ns.len()}{seg(ns_0)}...{seg(fn_name)}`
 //! - Inherent class method:
 //!   `__baml_rust_M{seg(pkg_id)}_{ns.len()}{seg(ns_0)}...{seg(class_name)}{seg(method_name)}`
+//! - Class descriptor slot:
+//!   `__baml_class{seg(pkg_id)}_{ns.len()}{seg(ns_0)}...{seg(class_name)}`
+//! - Enum descriptor slot:
+//!   `__baml_enum{seg(pkg_id)}_{ns.len()}{seg(ns_0)}...{seg(enum_name)}`
 //!
 //! Prefix `__baml_rust_I` is reserved for future `ImplMethod` support.
 
@@ -78,6 +82,36 @@ pub fn mangle_rust_method<S: AsRef<str>>(
     out
 }
 
+/// Mangle a nominal class descriptor pointer slot into a collision-free C/linker
+/// symbol name (`*const ClassObject` populated once at program startup).
+pub fn mangle_class_symbol<S: AsRef<str>>(
+    pkg_id: &str,
+    namespace: &[S],
+    class_name: &str,
+) -> String {
+    let mut out = String::from("__baml_class");
+    push_segment(&mut out, pkg_id);
+    let _ = write!(out, "_{}", namespace.len());
+    for ns in namespace {
+        push_segment(&mut out, ns.as_ref());
+    }
+    push_segment(&mut out, class_name);
+    out
+}
+
+/// Mangle a nominal enum descriptor pointer slot into a collision-free C/linker
+/// symbol name (`*const EnumObject` populated once at program startup).
+pub fn mangle_enum_symbol<S: AsRef<str>>(pkg_id: &str, namespace: &[S], enum_name: &str) -> String {
+    let mut out = String::from("__baml_enum");
+    push_segment(&mut out, pkg_id);
+    let _ = write!(out, "_{}", namespace.len());
+    for ns in namespace {
+        push_segment(&mut out, ns.as_ref());
+    }
+    push_segment(&mut out, enum_name);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
@@ -96,6 +130,16 @@ mod tests {
             namespace: Vec<String>,
             class_name: String,
             method_name: String,
+        },
+        Class {
+            pkg_id: String,
+            namespace: Vec<String>,
+            class_name: String,
+        },
+        Enum {
+            pkg_id: String,
+            namespace: Vec<String>,
+            enum_name: String,
         },
     }
 
@@ -144,14 +188,25 @@ mod tests {
     }
 
     fn demangle(sym: &str) -> Demangled {
+        #[derive(Clone, Copy)]
+        enum Kind {
+            Free,
+            Method,
+            Class,
+            Enum,
+        }
         assert!(
             sym.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'),
             "symbol contains invalid C identifier chars: {sym}"
         );
-        let (is_method, rest) = if let Some(rest) = sym.strip_prefix("__baml_rust_F") {
-            (false, rest)
+        let (kind, rest) = if let Some(rest) = sym.strip_prefix("__baml_rust_F") {
+            (Kind::Free, rest)
         } else if let Some(rest) = sym.strip_prefix("__baml_rust_M") {
-            (true, rest)
+            (Kind::Method, rest)
+        } else if let Some(rest) = sym.strip_prefix("__baml_class") {
+            (Kind::Class, rest)
+        } else if let Some(rest) = sym.strip_prefix("__baml_enum") {
+            (Kind::Enum, rest)
         } else {
             panic!("invalid prefix: {sym}");
         };
@@ -163,23 +218,44 @@ mod tests {
             namespace.push(seg);
             rest = next;
         }
-        if is_method {
-            let (class_name, rest) = take_segment(rest);
-            let (method_name, rest) = take_segment(rest);
-            assert!(rest.is_empty(), "trailing bytes: {rest}");
-            Demangled::Method {
-                pkg_id,
-                namespace,
-                class_name,
-                method_name,
+        match kind {
+            Kind::Method => {
+                let (class_name, rest) = take_segment(rest);
+                let (method_name, rest) = take_segment(rest);
+                assert!(rest.is_empty(), "trailing bytes: {rest}");
+                Demangled::Method {
+                    pkg_id,
+                    namespace,
+                    class_name,
+                    method_name,
+                }
             }
-        } else {
-            let (fn_name, rest) = take_segment(rest);
-            assert!(rest.is_empty(), "trailing bytes: {rest}");
-            Demangled::Free {
-                pkg_id,
-                namespace,
-                fn_name,
+            Kind::Free => {
+                let (fn_name, rest) = take_segment(rest);
+                assert!(rest.is_empty(), "trailing bytes: {rest}");
+                Demangled::Free {
+                    pkg_id,
+                    namespace,
+                    fn_name,
+                }
+            }
+            Kind::Class => {
+                let (class_name, rest) = take_segment(rest);
+                assert!(rest.is_empty(), "trailing bytes: {rest}");
+                Demangled::Class {
+                    pkg_id,
+                    namespace,
+                    class_name,
+                }
+            }
+            Kind::Enum => {
+                let (enum_name, rest) = take_segment(rest);
+                assert!(rest.is_empty(), "trailing bytes: {rest}");
+                Demangled::Enum {
+                    pkg_id,
+                    namespace,
+                    enum_name,
+                }
             }
         }
     }
@@ -269,6 +345,63 @@ mod tests {
                     namespace: vec![String::new()],
                     class_name: String::new(),
                     method_name: "π".into(),
+                },
+            ),
+            // Class & enum symbols: injective and disjoint from each other and from functions
+            (
+                mangle_class_symbol("baml", &["errors"], "Io"),
+                Demangled::Class {
+                    pkg_id: "baml".into(),
+                    namespace: vec!["errors".into()],
+                    class_name: "Io".into(),
+                },
+            ),
+            (
+                mangle_enum_symbol("baml", &["errors"], "Io"),
+                Demangled::Enum {
+                    pkg_id: "baml".into(),
+                    namespace: vec!["errors".into()],
+                    enum_name: "Io".into(),
+                },
+            ),
+            (
+                mangle_rust_free_fn("baml", &["errors"], "Io"),
+                Demangled::Free {
+                    pkg_id: "baml".into(),
+                    namespace: vec!["errors".into()],
+                    fn_name: "Io".into(),
+                },
+            ),
+            (
+                mangle_class_symbol("a_b", &["c"], "D"),
+                Demangled::Class {
+                    pkg_id: "a_b".into(),
+                    namespace: vec!["c".into()],
+                    class_name: "D".into(),
+                },
+            ),
+            (
+                mangle_class_symbol("a", &["b_c"], "D"),
+                Demangled::Class {
+                    pkg_id: "a".into(),
+                    namespace: vec!["b_c".into()],
+                    class_name: "D".into(),
+                },
+            ),
+            (
+                mangle_class_symbol("my-pkg@1.0", &[] as &[&str], "Point"),
+                Demangled::Class {
+                    pkg_id: "my-pkg@1.0".into(),
+                    namespace: vec![],
+                    class_name: "Point".into(),
+                },
+            ),
+            (
+                mangle_enum_symbol("my-pkg@1.0", &[] as &[&str], "Point"),
+                Demangled::Enum {
+                    pkg_id: "my-pkg@1.0".into(),
+                    namespace: vec![],
+                    enum_name: "Point".into(),
                 },
             ),
         ];
