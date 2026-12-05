@@ -592,6 +592,18 @@ fn main() {
             check("a third of 300 calls cancelled mid-callback", cancelled == 100 && ok == 200, (cancelled, ok));
         });
 
+    // A long-lived callback (kept by BAML) returning 100,000 handles: the
+    // library's handle count comes back down while it is still registered.
+    let maker = make_duration_maker_sync(|_i: i64| make_duration_sync(1).unwrap()).unwrap();
+    let r = run_duration_maker_sync(&maker, 100_000);
+    let held_handles = stats()["handles"].as_i64();
+    check(
+        "100,000 handles from a long-lived callback released",
+        r.ok() == Some(100_000) && held_handles == Some(1) && rt::held().host_fns >= 1,
+        (held_handles, rt::held()),
+    );
+    drop(maker);
+
     // Failures nobody awaited: today's Rust back end reports nothing.
     check("failure nobody awaited", fail_unawaited_sync(3).ok() == Some(0), ());
 

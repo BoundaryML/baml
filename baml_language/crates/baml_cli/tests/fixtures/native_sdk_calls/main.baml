@@ -173,6 +173,24 @@ function make_holder(f: (int) -> int throws never) -> Holder throws never {
   Holder { _f: f }
 }
 
+class DurationMaker {
+  _f: (int) -> baml.time.Duration throws never,
+}
+
+function make_duration_maker(f: (int) -> baml.time.Duration throws never) -> DurationMaker throws never {
+  DurationMaker { _f: f }
+}
+
+function run_duration_maker(m: DurationMaker, n: int) -> int {
+  let g = m._f;
+  let i = 0;
+  while (i < n) {
+    let _d = g(i);
+    i += 1;
+  }
+  n
+}
+
 function holder_run(h: Holder, x: int) -> int {
   let g = h._f;
   g(x)

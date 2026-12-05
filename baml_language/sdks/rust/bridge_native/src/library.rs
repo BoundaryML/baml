@@ -1131,8 +1131,11 @@ impl Shared {
                 answer.bytes.len(),
             )
         };
+        // Accepted, the library keeps what the reply names valid until it
+        // has read it: the handles can go now.
         if rc == OK {
-            crate::host::keep_reply_pins(host_fn, answer.sent.pins);
+            let _ = host_fn;
+            drop(answer.sent.pins);
         } else {
             answer.sent.undo();
         }
@@ -1338,7 +1341,8 @@ fn call_target_sync_inner<T, E>(
     let api = &shared.api;
     // Results and host-call arguments of this call can carry host values.
     let _window = Window::open();
-    let mut pins: Vec<Handle> = pin.into_iter().collect();
+    // The function value called stays pinned until the call ends.
+    let pins: Vec<Handle> = pin.into_iter().collect();
     BUFFERS.with(|cell| {
         // A host call can make another sync call on this thread: it takes
         // a fresh pair.
@@ -1380,7 +1384,9 @@ fn call_target_sync_inner<T, E>(
                 "baml_lib_call_sync returned {rc}"
             ))));
         }
-        pins.extend(sent.pins);
+        // The call got an id: the library keeps the arguments' handles
+        // valid until it read them.
+        drop(sent.pins);
         loop {
             let len = usize::try_from(res.len).unwrap_or(usize::MAX);
             let host_call = res.kind == EVENT_HOST_CALL;
@@ -1438,7 +1444,9 @@ fn call_target_sync_inner<T, E>(
                     "baml_lib_reply_sync returned {rc}"
                 ))));
             }
-            crate::host::keep_reply_pins(host_fn, answer.sent.pins);
+            // Accepted: the library keeps the reply's handles valid itself.
+            let _ = host_fn;
+            drop(answer.sent.pins);
         }
     })
 }
@@ -1509,8 +1517,10 @@ async fn call_target_inner<T, E>(
         sent.undo();
         return Err(Error::Sdk(e));
     }
-    let mut pins = sent.pins;
-    pins.extend(pin);
+    // Released once the call has an id (the library keeps them valid);
+    // the function value called stays pinned until the call ends.
+    let pins = sent.pins;
+    let target_pin = pin;
     let host = crate::host::Sent {
         tokens: sent.tokens,
         host_fns: sent.host_fns,
@@ -1529,6 +1539,7 @@ async fn call_target_inner<T, E>(
         call: None,
         sent: Some(host),
         pins,
+        _target: target_pin,
         running: Vec::new(),
     }
     .await?;
@@ -1667,11 +1678,10 @@ struct CallFuture {
     /// Host values and host functions the arguments sent, until the call
     /// starts (given back when it does not).
     sent: Option<crate::host::Sent>,
-    /// Handles the arguments sent (and the function value called), kept
-    /// until the call ends: the library reads an async call's arguments
-    /// after `baml_lib_call` returns.
-    #[allow(dead_code)]
+    /// Handles the arguments name, until the call has an id.
     pins: Vec<Handle>,
+    /// The function value called, until the call ends.
+    _target: Option<Handle>,
     /// Host calls being answered: (reply id, host function, the answer's
     /// future).
     running: Vec<(u64, u64, crate::host::HostFuture)>,
@@ -1722,6 +1732,7 @@ impl CallFuture {
         self.sent = None;
         self.call = Some(call);
         self.args = Vec::new();
+        self.pins.clear();
         Ok(())
     }
 

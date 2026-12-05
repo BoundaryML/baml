@@ -633,10 +633,6 @@ pub type ErasedCall =
 pub(crate) struct HostFn {
     call: ErasedCall,
     linked: Arc<Linked>,
-    /// Handles in replies to calls of it: the library reads a reply when
-    /// the waiting BAML task resumes, which can be long after the reply,
-    /// so they are kept until the closure is dropped (`HOST_FN_DROPPED`).
-    pins: Mutex<Vec<Handle>>,
 }
 
 struct HostFns {
@@ -657,7 +653,6 @@ pub(crate) fn register(call: ErasedCall, linked: &Arc<Linked>) -> u64 {
         Arc::new(HostFn {
             call,
             linked: Arc::clone(linked),
-            pins: Mutex::new(Vec::new()),
         }),
     );
     id
@@ -669,22 +664,6 @@ pub(crate) fn linked_of(id: u64) -> Option<Arc<Linked>> {
         .get(&id)
         .map(|f| Arc::clone(&f.linked))
 }
-
-/// Keeps the handles a reply to host function `id` sent until that host
-/// function is dropped. One already dropped (a host call it still had,
-/// answered late) keeps them for the life of the process: never too early.
-pub(crate) fn keep_reply_pins(id: u64, pins: Vec<Handle>) {
-    if pins.is_empty() {
-        return;
-    }
-    let f = lock(&HOST_FNS.table).get(&id).cloned();
-    match f {
-        Some(f) => lock(&f.pins).extend(pins),
-        None => lock(&UNOWNED_PINS).extend(pins),
-    }
-}
-
-static UNOWNED_PINS: Mutex<Vec<Handle>> = Mutex::new(Vec::new());
 
 /// `HOST_FN_DROPPED`: host calls already running hold their own reference.
 pub(crate) fn host_fn_dropped(id: u64) {
@@ -717,7 +696,7 @@ pub(crate) fn dispatch(host_fn: u64, args: &[u8], fallback: &Arc<Linked>) -> Hos
     }));
     match ran {
         Ok(Ok(future)) => Box::pin(CatchPanic {
-            future,
+            future: Some(future),
             linked: Some(linked),
         }),
         Ok(Err(fault)) => Box::pin(std::future::ready(Reply::contract_violation(
@@ -729,10 +708,17 @@ pub(crate) fn dispatch(host_fn: u64, args: &[u8], fallback: &Arc<Linked>) -> Hos
 }
 
 /// A host call's future that answers with a contract violation when the
-/// closure's future panics.
+/// closure's future panics, and drops it inside `catch_unwind` (a panic in
+/// its `Drop` fails nothing else).
 struct CatchPanic {
-    future: HostFuture,
+    future: Option<HostFuture>,
     linked: Option<Arc<Linked>>,
+}
+
+fn drop_quietly(future: Option<HostFuture>) {
+    if future.is_some() {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(future)));
+    }
 }
 
 impl Future for CatchPanic {
@@ -740,15 +726,27 @@ impl Future for CatchPanic {
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Reply> {
         let this = &mut *self;
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            this.future.as_mut().poll(cx)
-        })) {
-            Ok(poll) => poll,
+        let Some(future) = this.future.as_mut() else {
+            return Poll::Pending;
+        };
+        let polled =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| future.as_mut().poll(cx)));
+        let reply = match polled {
+            Ok(Poll::Pending) => return Poll::Pending,
+            Ok(Poll::Ready(reply)) => reply,
             Err(payload) => {
                 let linked = this.linked.take().expect("polled after it finished");
-                Poll::Ready(Reply::panicked(&*payload, &linked))
+                Reply::panicked(&*payload, &linked)
             }
-        }
+        };
+        drop_quietly(this.future.take());
+        Poll::Ready(reply)
+    }
+}
+
+impl Drop for CatchPanic {
+    fn drop(&mut self) {
+        drop_quietly(self.future.take());
     }
 }
 
