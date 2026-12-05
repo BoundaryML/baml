@@ -194,6 +194,17 @@ types cannot hold a handle (no opaque class, function, future, `unknown` or
 interface in them) are not scanned, and `baml_lib_call_sync` arguments are
 read before it returns, so they need no pins.
 
+After a call function returns a call id, the host may release every handle
+that call named, its target included. The function value handle of a call
+with target kind `1` is pinned the same way until the library has resolved
+the target (and read the receiver of a bound method), for
+`baml_lib_call_sync` too, where another thread may release it while the call
+runs. A handle already released when the call is submitted is refused as
+before; only a release after acceptance no longer fails the call. Method
+calls on a handle receiver name it in the argument bytes (`self`, the first
+parameter), so the bytes rule above covers them; no other call form names a
+handle outside its bytes.
+
 `baml_lib_release(handle)` forgets a handle. A released or unknown handle is
 refused wherever it is used (status Refused, or `BAML_LIB_UNKNOWN_HANDLE` from
 `release`); ids are never reused for another object: an id carries a tag
