@@ -5,7 +5,7 @@ use crate::{
     StatementKind, Terminator, TyTemplate, TypeTest, UnaryOp,
 };
 
-fn scalar(constant: &Constant<'_>) -> bool {
+fn scalar(constant: &Constant) -> bool {
     matches!(
         constant,
         Constant::Int(_)
@@ -23,9 +23,9 @@ fn scalar(constant: &Constant<'_>) -> bool {
 /// its destination's type. The constant need not be a value of the narrower
 /// type (an argument an inlined callee tests, in the arm the test rules
 /// out), and the local would then hold one it is not declared to.
-pub(super) fn fold_constants(body: &mut MirFunctionBody<'_>, arity: usize) {
+pub(super) fn fold_constants(body: &mut MirFunctionBody, arity: usize) {
     let defs = super::count_local_defs(body);
-    let mut constants: HashMap<_, Operand<'_>> = HashMap::new();
+    let mut constants: HashMap<_, Operand> = HashMap::new();
     loop {
         let previous = constants.len();
         for block in &mut body.blocks {
@@ -95,11 +95,11 @@ const MAX_FOLDED_STRING: usize = 4096;
 /// Join the adjacent constant parts of a [`Rvalue::ConcatStrings`], as
 /// [`fold`] joins a `+` of two constants. Two parts left are a plain `+`, so
 /// [`fold`] can finish the job; one is the value itself.
-fn fold_concat_parts(value: &mut Rvalue<'_>) {
+fn fold_concat_parts(value: &mut Rvalue) {
     let Rvalue::ConcatStrings(parts) = value else {
         return;
     };
-    let mut folded: Vec<Operand<'_>> = Vec::with_capacity(parts.len());
+    let mut folded: Vec<Operand> = Vec::with_capacity(parts.len());
     for part in std::mem::take(parts) {
         if let (
             Some(Operand::Constant(Constant::String(acc))),
@@ -112,7 +112,7 @@ fn fold_concat_parts(value: &mut Rvalue<'_>) {
         }
         folded.push(part);
     }
-    *value = match <[Operand<'_>; 2]>::try_from(folded) {
+    *value = match <[Operand; 2]>::try_from(folded) {
         Ok([left, right]) => Rvalue::BinaryOp {
             op: BinOp::Add,
             kind: OperandKind::String,
@@ -126,7 +126,7 @@ fn fold_concat_parts(value: &mut Rvalue<'_>) {
     };
 }
 
-fn fold<'db>(value: &Rvalue<'db>) -> Option<Constant<'db>> {
+fn fold(value: &Rvalue) -> Option<Constant> {
     let int = |value| Some(Constant::Int(value));
     match value {
         Rvalue::UnaryOp {
@@ -226,7 +226,7 @@ fn compare<T: PartialOrd>(op: BinOp, a: &T, b: &T) -> Option<bool> {
     })
 }
 
-fn simplify_boolean_diamonds(body: &mut MirFunctionBody<'_>) {
+fn simplify_boolean_diamonds(body: &mut MirFunctionBody) {
     for index in 0..body.blocks.len() {
         let Some(Terminator::Branch {
             condition,
@@ -296,7 +296,7 @@ fn simplify_boolean_diamonds(body: &mut MirFunctionBody<'_>) {
 
 /// Backwards liveness removes individual overwritten definitions, rather than
 /// requiring the entire local to be unused. Potentially failing RHSs stay put.
-pub(super) fn eliminate_dead_stores(body: &mut MirFunctionBody<'_>, arity: usize, opt: OptLevel) {
+pub(super) fn eliminate_dead_stores(body: &mut MirFunctionBody, arity: usize, opt: OptLevel) {
     let effects = super::effects::Analysis::new(body);
     let n = body.locals.len();
     let mut live_in = vec![vec![false; n]; body.blocks.len()];
@@ -346,8 +346,8 @@ pub(super) fn eliminate_dead_stores(body: &mut MirFunctionBody<'_>, arity: usize
 
 /// What is live out of `block`, and what is live into its handler.
 fn live_out(
-    body: &MirFunctionBody<'_>,
-    block: &crate::BasicBlock<'_>,
+    body: &MirFunctionBody,
+    block: &crate::BasicBlock,
     live_in: &[Vec<bool>],
 ) -> (Vec<bool>, Vec<bool>) {
     let mut live = vec![false; body.locals.len()];
@@ -374,7 +374,7 @@ fn live_out(
 
 /// Liveness across one statement, backwards; `exceptional` is live into its
 /// handler, and empty for a block without one.
-fn transfer(statement: &Statement<'_>, live: &mut [bool], exceptional: &[bool]) {
+fn transfer(statement: &Statement, live: &mut [bool], exceptional: &[bool]) {
     if let StatementKind::Assign {
         destination: Place::Local(local),
         ..
@@ -395,7 +395,7 @@ fn transfer(statement: &Statement<'_>, live: &mut [bool], exceptional: &[bool]) 
 /// Blocks in postorder, successors before predecessors, so a backward
 /// analysis settles in a sweep or two whatever order the blocks are stored in.
 /// Unreachable blocks follow in stored order.
-fn backward_order(body: &MirFunctionBody<'_>) -> Vec<usize> {
+fn backward_order(body: &MirFunctionBody) -> Vec<usize> {
     let mut visited = vec![false; body.blocks.len()];
     let mut order = Vec::with_capacity(body.blocks.len());
     let mut stack = vec![(body.entry.0, false)];
@@ -433,7 +433,7 @@ fn union(into: &mut [bool], from: &[bool]) {
 /// Put infallible constants before the next call producing a consumer operand.
 /// This exposes mixed prefixes like `[f(), 2, g()]` without moving any effectful
 /// evaluation. Stackification may still reject carrying and inline the constant.
-pub(super) fn materialize_operand_prefixes(body: &mut MirFunctionBody<'_>) {
+pub(super) fn materialize_operand_prefixes(body: &mut MirFunctionBody) {
     let defs = super::count_local_defs(body);
     let uses = super::count_local_uses(body);
     let mut calls = HashMap::new();
@@ -514,10 +514,7 @@ pub(super) fn materialize_operand_prefixes(body: &mut MirFunctionBody<'_>) {
     }
 }
 
-fn prefix_operands<'a, 'db>(
-    block: &'a mut crate::BasicBlock<'db>,
-    index: usize,
-) -> Vec<&'a mut Operand<'db>> {
+fn prefix_operands(block: &mut crate::BasicBlock, index: usize) -> Vec<&mut Operand> {
     if index == block.statements.len() {
         return match &mut block.terminator {
             Some(
@@ -551,7 +548,7 @@ fn prefix_operands<'a, 'db>(
     }
 }
 
-fn constant_type(constant: &Constant<'_>) -> Option<crate::RuntimeTy> {
+fn constant_type(constant: &Constant) -> Option<crate::RuntimeTy> {
     use crate::RuntimeTy;
     Some(match constant {
         Constant::Int(_) => RuntimeTy::Int,
@@ -568,7 +565,7 @@ mod tests {
     use super::*;
     use crate::{BasicBlock, BlockId, Local, LocalDecl, RuntimeTy};
 
-    fn binary(op: BinOp, left: Constant<'static>, right: Constant<'static>) -> Rvalue<'static> {
+    fn binary(op: BinOp, left: Constant, right: Constant) -> Rvalue {
         let kind = match left {
             Constant::Float(_) => OperandKind::Float,
             Constant::String(_) => OperandKind::String,

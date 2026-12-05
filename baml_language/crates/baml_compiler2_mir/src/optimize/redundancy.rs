@@ -27,12 +27,12 @@ use crate::{
 /// the test sits at the bottom. Hoisting comes just before it, while the
 /// test is still the one block every trip runs.
 ///
-/// `scope` is how the body's objects are known to be out of other tasks'
+/// `lookup` is how the body's objects are known to be out of other tasks'
 /// reach; without one, no heap read is hoisted.
-pub(super) fn optimize(
-    body: &mut MirFunctionBody<'_>,
+pub(super) fn optimize<'db>(
+    body: &mut MirFunctionBody,
     arity: usize,
-    scope: Option<&super::scalar_replace::Scope<'_>>,
+    lookup: Option<&(impl crate::BcuLookup<'db> + ?Sized)>,
 ) {
     reuse_available_values(body);
     fold_negated_branches(body);
@@ -47,18 +47,12 @@ pub(super) fn optimize(
     // counts as shared. The facts are per local, and hoisting adds none.
     let mut facts: Option<crate::escape::EscapeFacts> = None;
     super::loops::hoist_invariants(body, arity, &mut |body, place| {
-        let Some(scope) = scope else {
+        let Some(lookup) = lookup else {
             return false;
         };
         facts
             .get_or_insert_with(|| {
-                crate::escape::analyze_local(
-                    scope.db,
-                    scope.root,
-                    body,
-                    arity,
-                    crate::OptLevel::Two,
-                )
+                crate::escape::analyze_local(lookup, body, arity, crate::OptLevel::Two)
             })
             .object_is_thread_local(place)
     });
@@ -217,7 +211,7 @@ impl Available {
         })
     }
 
-    fn value(&self, operand: &Operand<'_>) -> Option<Value> {
+    fn value(&self, operand: &Operand) -> Option<Value> {
         Some(match operand {
             Operand::Copy(place) => Value::Place(self.place(place)?),
             Operand::Constant(Constant::Int(n)) => Value::Int(*n),
@@ -231,7 +225,7 @@ impl Available {
         })
     }
 
-    fn expression(&self, rvalue: &Rvalue<'_>) -> Option<Expression> {
+    fn expression(&self, rvalue: &Rvalue) -> Option<Expression> {
         match rvalue {
             Rvalue::BinaryOp {
                 op,
@@ -302,7 +296,7 @@ enum Event {
 
 /// Walk one block from its entry state to its exit state.
 fn walk_block(
-    body: &MirFunctionBody<'_>,
+    body: &MirFunctionBody,
     model: memory::ClobberModel,
     expressions: &mut Expressions,
     block: BlockId,
@@ -394,7 +388,7 @@ const MAX_PASSES: usize = 16;
 /// point is sound by induction along each execution: the entry starts with
 /// nothing, and every step preserves what its block's entry state claims.
 fn available_on_entry(
-    body: &MirFunctionBody<'_>,
+    body: &MirFunctionBody,
     model: memory::ClobberModel,
     expressions: &mut Expressions,
 ) -> Option<Vec<Option<Available>>> {
@@ -465,7 +459,7 @@ fn available_on_entry(
 }
 
 /// Which blocks head a loop: some predecessor is a block they dominate.
-fn loop_headers(body: &MirFunctionBody<'_>) -> Vec<bool> {
+fn loop_headers(body: &MirFunctionBody) -> Vec<bool> {
     let entry = body.entry.0;
     let succs: Vec<Vec<usize>> = body
         .blocks
@@ -508,8 +502,8 @@ fn loop_headers(body: &MirFunctionBody<'_>) -> Vec<bool> {
 /// Whether the value `holder` takes at `statement` is consumed straight off
 /// the stack: it is the first operand of the next evaluation the block emits.
 /// The emitter then keeps it in a slot with one store-and-keep instruction.
-fn feeds_next_evaluation(block: &crate::BasicBlock<'_>, statement: usize, holder: Local) -> bool {
-    let reads_holder = |operand: &Operand<'_>| {
+fn feeds_next_evaluation(block: &crate::BasicBlock, statement: usize, holder: Local) -> bool {
+    let reads_holder = |operand: &Operand| {
         matches!(
             operand,
             Operand::Copy(Place::Local(local)) | Operand::Move(Place::Local(local))
@@ -575,7 +569,7 @@ const HOLDER_IN_SLOT_COST: usize = 6;
 /// that kind in between, no step of this task lets another task's write
 /// become visible, so seeing the first value again is an outcome the program
 /// already allowed.
-fn reuse_available_values(body: &mut MirFunctionBody<'_>) {
+fn reuse_available_values(body: &mut MirFunctionBody) {
     /// The reuse sites of one (expression, holder) pair.
     struct Group {
         /// `(block, statement, weight)` of each reuse.
@@ -640,7 +634,7 @@ fn reuse_available_values(body: &mut MirFunctionBody<'_>) {
 
     // A copy keeps its type: an evaluation into a local of another type
     // than the holder's is left as it is.
-    let reuse = |body: &mut MirFunctionBody<'_>, block: usize, statement: usize, holder: Local| {
+    let reuse = |body: &mut MirFunctionBody, block: usize, statement: usize, holder: Local| {
         let holder_ty = body.locals[holder.0].ty.clone();
         if let StatementKind::Assign {
             destination: Place::Local(destination),
@@ -706,7 +700,7 @@ fn reuse_available_values(body: &mut MirFunctionBody<'_>) {
 
 /// `_t = !c; branch _t -> [a, b]` becomes `branch c -> [b, a]` when the
 /// negation is the block's last statement and feeds nothing else.
-fn fold_negated_branches(body: &mut MirFunctionBody<'_>) {
+fn fold_negated_branches(body: &mut MirFunctionBody) {
     let defs = super::count_local_defs(body);
     let uses = super::count_local_uses(body);
     for block in &mut body.blocks {
@@ -755,7 +749,7 @@ fn fold_negated_branches(body: &mut MirFunctionBody<'_>) {
 
 /// A `goto` to a block that only returns becomes the `return` itself, saving
 /// the jump. The return block stays for the predecessors that fall into it.
-fn thread_returns(body: &mut MirFunctionBody<'_>) {
+fn thread_returns(body: &mut MirFunctionBody) {
     for index in 0..body.blocks.len() {
         let Some(Terminator::Goto { target }) = body.blocks[index].terminator else {
             continue;
@@ -798,7 +792,7 @@ mod tests {
         }
     }
 
-    fn body(blocks: Vec<BasicBlock<'static>>, locals: usize) -> MirFunctionBody<'static> {
+    fn body(blocks: Vec<BasicBlock>, locals: usize) -> MirFunctionBody {
         MirFunctionBody {
             blocks,
             entry: BlockId(0),
@@ -807,38 +801,34 @@ mod tests {
         }
     }
 
-    fn block(
-        id: usize,
-        statements: Vec<Statement<'static>>,
-        terminator: Terminator<'static>,
-    ) -> BasicBlock<'static> {
+    fn block(id: usize, statements: Vec<Statement>, terminator: Terminator) -> BasicBlock {
         let mut block = BasicBlock::new(BlockId(id));
         block.statements = statements;
         block.terminator = Some(terminator);
         block
     }
 
-    fn assign(destination: Place, value: Rvalue<'static>) -> Statement<'static> {
+    fn assign(destination: Place, value: Rvalue) -> Statement {
         Statement {
             kind: StatementKind::Assign { destination, value },
             span: None,
         }
     }
 
-    fn set(destination: usize, value: Rvalue<'static>) -> Statement<'static> {
+    fn set(destination: usize, value: Rvalue) -> Statement {
         assign(Place::Local(Local(destination)), value)
     }
 
-    fn copy(source: usize) -> Rvalue<'static> {
+    fn copy(source: usize) -> Rvalue {
         Rvalue::Use(Operand::copy_local(Local(source)))
     }
 
-    fn int(value: i64) -> Rvalue<'static> {
+    fn int(value: i64) -> Rvalue {
         Rvalue::Use(Operand::Constant(Constant::Int(value)))
     }
 
     /// `_left / _right`: a computation that can trap.
-    fn divide(left: usize, right: usize) -> Rvalue<'static> {
+    fn divide(left: usize, right: usize) -> Rvalue {
         Rvalue::BinaryOp {
             op: BinOp::Div,
             kind: OperandKind::Int,
@@ -858,17 +848,17 @@ mod tests {
         }
     }
 
-    fn read(base: usize) -> Rvalue<'static> {
+    fn read(base: usize) -> Rvalue {
         Rvalue::Use(Operand::Copy(nested_field(base)))
     }
 
-    fn goto(target: usize) -> Terminator<'static> {
+    fn goto(target: usize) -> Terminator {
         Terminator::Goto {
             target: BlockId(target),
         }
     }
 
-    fn call(target: usize) -> Terminator<'static> {
+    fn call(target: usize) -> Terminator {
         Terminator::CallValue {
             has_trace: false,
             layout: baml_type::CallLayout::default(),
@@ -880,30 +870,21 @@ mod tests {
         }
     }
 
-    fn value_of<'a>(
-        body: &'a MirFunctionBody<'static>,
-        block: usize,
-        statement: usize,
-    ) -> &'a Rvalue<'static> {
+    fn value_of(body: &MirFunctionBody, block: usize, statement: usize) -> &Rvalue {
         match &body.blocks[block].statements[statement].kind {
             StatementKind::Assign { value, .. } => value,
             other => panic!("not an assignment: {other:?}"),
         }
     }
 
-    fn copies(
-        body: &MirFunctionBody<'static>,
-        block: usize,
-        statement: usize,
-        source: usize,
-    ) -> bool {
+    fn copies(body: &MirFunctionBody, block: usize, statement: usize, source: usize) -> bool {
         matches!(
             value_of(body, block, statement),
             Rvalue::Use(Operand::Copy(Place::Local(local))) if local.0 == source
         )
     }
 
-    fn computes(body: &MirFunctionBody<'static>, block: usize, statement: usize) -> bool {
+    fn computes(body: &MirFunctionBody, block: usize, statement: usize) -> bool {
         !matches!(
             value_of(body, block, statement),
             Rvalue::Use(Operand::Copy(Place::Local(_)))
@@ -1217,7 +1198,7 @@ mod tests {
         assert!(computes(&body, 1, 0));
     }
 
-    fn negated_branch(uses_negation_again: bool, source_ty: RuntimeTy) -> MirFunctionBody<'static> {
+    fn negated_branch(uses_negation_again: bool, source_ty: RuntimeTy) -> MirFunctionBody {
         let not = Rvalue::UnaryOp {
             op: UnaryOp::Not,
             operand: Operand::copy_local(Local(1)),
