@@ -244,6 +244,65 @@ func TestCallbackPanics(t *testing.T) {
 	}
 }
 
+// A nested call's cancellation that reaches a callback and passes through
+// leaves the outer call as that panic (a WithOptions timeout ends the
+// nested call with baml.panics.Cancelled), whatever the callback declares;
+// a context's own deadline in the nested call is a Go error, which the
+// callback raises as a HostCallable. Both as with the default back end.
+func TestNestedCancellationThroughACallback(t *testing.T) {
+	ctx := context.Background()
+	nested := func(inner context.Context) error {
+		_, err := baml_sdk.SleepMs(inner, 5000, baml_sdk.WithOptions(baml_sdk.BamlOptions{Timeout: 20 * time.Millisecond}))
+		return err
+	}
+	_, err := baml_sdk.PassHostError(ctx, func(inner context.Context, _ int64) (int64, error) {
+		return 0, nested(inner)
+	}, 1)
+	if failure := bamlError(t, err); failure.Kind != "panic" || failure.ClassName != "baml.panics.Cancelled" {
+		t.Fatalf("returned nested cancellation = %#v", failure)
+	}
+	_, err = baml_sdk.ApplyNever(ctx, func(inner context.Context, _ int64) int64 {
+		panic(nested(inner))
+	}, 1)
+	if failure := bamlError(t, err); failure.Kind != "panic" || failure.ClassName != "baml.panics.Cancelled" {
+		t.Fatalf("nested cancellation under throws never = %#v", failure)
+	}
+	got, err := baml_sdk.CallCatchHost(ctx, func(inner context.Context, _ int64) (int64, error) {
+		short, cancel := context.WithTimeout(inner, 20*time.Millisecond)
+		defer cancel()
+		_, err := baml_sdk.SleepMs(short, 5000)
+		return 0, err
+	}, 1)
+	if err != nil || got != "caught Error: context deadline exceeded" {
+		t.Fatalf("nested context deadline = %q, %v", got, err)
+	}
+}
+
+// Process exit does not wait for callbacks that are still running, as with
+// the default back end (in a child process).
+func TestExitDoesNotWaitForCallbacks(t *testing.T) {
+	if os.Getenv("BAML_NATIVE_EXIT_CHILD") == "1" {
+		started := make(chan struct{})
+		go baml_sdk.Apply(context.Background(), func(context.Context, int64) int64 {
+			close(started)
+			select {} // never returns
+		}, 1)
+		<-started
+		fmt.Println("CALLBACK RUNNING")
+		return // the test binary's main returns with the callback running
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestExitDoesNotWaitForCallbacks$")
+	cmd.Env = append(os.Environ(), "BAML_NATIVE_EXIT_CHILD=1")
+	start := time.Now()
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "CALLBACK RUNNING") {
+		t.Fatalf("child: %v\n%s", err, out)
+	}
+	if elapsed := time.Since(start); elapsed > 10*time.Second {
+		t.Fatalf("exit took %s with a callback running", elapsed)
+	}
+}
+
 func TestNilCallbackIsRefusedBeforeTheCall(t *testing.T) {
 	_, err := baml_sdk.Apply(context.Background(), nil, 1)
 	if err == nil || !strings.Contains(err.Error(), `argument "f"`) || !strings.Contains(err.Error(), "host callable is nil") {

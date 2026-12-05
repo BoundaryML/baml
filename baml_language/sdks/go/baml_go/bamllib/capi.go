@@ -114,6 +114,9 @@ type callBuf struct {
 	reader Reader
 	// discard: see waiter.discard.
 	discard func(status uint32, data []byte)
+	// read: this call's result is being read (see event.read).
+	read    epochRead
+	reading bool
 }
 
 // replyBuf is what baml_lib_host_reply receives: a host function's answer

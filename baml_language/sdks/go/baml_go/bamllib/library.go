@@ -74,6 +74,8 @@ type waiter struct {
 	discard func(status uint32, data []byte)
 	// fns: the host functions a detached call's arguments registered.
 	fns []uint64
+	// detached: the caller gave up; the pump reads the result.
+	detached bool
 }
 
 // event is one finished async call, or the pump's failure.
@@ -81,6 +83,11 @@ type event struct {
 	status uint32
 	data   []byte
 	err    error
+	// read: the result's bytes are registered as being read (host values
+	// they name are not forgotten until it ends); whoever takes the event
+	// ends it.
+	read    epochRead
+	reading bool
 }
 
 // Config is how the library is started.
@@ -234,9 +241,15 @@ func (l *Library) stopPump(err error) {
 	l.mu.Lock()
 	l.pumpDead = err
 	waiters := l.waiters
+	early := l.early
 	l.waiters = map[uint64]*waiter{}
 	l.early = map[uint64]event{}
 	l.mu.Unlock()
+	for _, ev := range early {
+		if ev.reading {
+			l.hv.endRead(ev.read)
+		}
+	}
 	for _, w := range waiters {
 		for i, h := range w.pins {
 			h.unpin()
@@ -255,7 +268,10 @@ func (l *Library) drain(eb *eventBuf) {
 			switch ev.kind {
 			case eventFinished:
 				data := append([]byte(nil), eb.out[:ev.len]...)
-				l.deliver(ev.call, event{status: ev.status, data: data})
+				// Registered as read here, in event order: a drop notice for
+				// a host value these bytes name comes after them, so one
+				// long call does not hold back releases while it waits.
+				l.deliver(ev.call, event{status: ev.status, data: data, read: l.hv.beginRead(), reading: true})
 			case eventHostCall:
 				// Host calls of async calls, and of tasks a call left
 				// running: each runs on a goroutine of its own, under the
@@ -309,12 +325,21 @@ func (l *Library) deliver(call uint64, ev event) {
 			// its host functions (review m2).
 			l.unregisterHostFns(w.fns)
 		}
-		if w.discard != nil {
+		if w.detached {
 			// Nobody reads this result (the caller gave up): read it here,
 			// so its handles are owned, and released, by Go.
-			go w.discard(ev.status, ev.data)
+			discard := w.discard
+			go func() {
+				if discard != nil {
+					discard(ev.status, ev.data)
+				}
+				if ev.reading {
+					l.hv.endRead(ev.read)
+				}
+			}()
+			return
 		}
-		w.ch <- ev // buffered: never blocks, also when the caller gave up
+		w.ch <- ev // buffered: never blocks
 	}
 }
 
@@ -357,6 +382,10 @@ func (l *Library) call(ctx context.Context, kind uint32, target uint64, mayWait 
 	if !mayWait && l.syncPath && ctx.Done() == nil {
 		select {
 		case l.syncSlots <- struct{}{}:
+			// call_sync's result is not an event: a drop notice for a host
+			// value it names can be read before it returns, so the read
+			// starts before the call (which only computes).
+			b.read, b.reading = l.hv.beginRead(), true
 			status, data, err := l.callSync(ctx, kind, target, timeoutMs, b)
 			<-l.syncSlots
 			// call_sync read the arguments before it returned.
@@ -421,6 +450,7 @@ func (l *Library) call(ctx context.Context, kind uint32, target uint64, mayWait 
 	l.mu.Unlock()
 	if arrived {
 		b.wt.ctx, b.wt.pins = nil, nil
+		b.read, b.reading = ev.read, ev.reading
 		l.settle(&b.args, ev.status)
 		b.args.unpinAll()
 		return ev.status, ev.data, nil
@@ -429,12 +459,14 @@ func (l *Library) call(ctx context.Context, kind uint32, target uint64, mayWait 
 	if done == nil {
 		ev = <-b.wt.ch
 		b.wt.ctx, b.wt.pins = nil, nil
+		b.read, b.reading = ev.read, ev.reading
 		l.settle(&b.args, ev.status)
 		return ev.status, ev.data, ev.err
 	}
 	select {
 	case ev = <-b.wt.ch:
 		b.wt.ctx, b.wt.pins = nil, nil
+		b.read, b.reading = ev.read, ev.reading
 		l.settle(&b.args, ev.status)
 		return ev.status, ev.data, ev.err
 	case <-done:
@@ -450,8 +482,9 @@ func (l *Library) call(ctx context.Context, kind uint32, target uint64, mayWait 
 				ch:      b.wt.ch,
 				ctx:     ctx, // ended: host calls the call still makes see it
 				pins:    append([]*Handle(nil), b.wt.pins...),
-				discard: b.discard,
-				fns:     append([]uint64{}, b.args.fns...),
+				discard:  b.discard,
+				fns:      append([]uint64{}, b.args.fns...),
+				detached: true,
 			}
 		}
 		l.mu.Unlock()
@@ -463,9 +496,15 @@ func (l *Library) call(ctx context.Context, kind uint32, target uint64, mayWait 
 			// back (it sends the event after), and read the result nobody
 			// will, so its handles are released.
 			ev := <-b.wt.ch
-			if b.discard != nil {
-				go b.discard(ev.status, ev.data)
-			}
+			discard := b.discard
+			go func() {
+				if discard != nil {
+					discard(ev.status, ev.data)
+				}
+				if ev.reading {
+					l.hv.endRead(ev.read)
+				}
+			}()
 			if ev.status == StatusRefused {
 				l.unregisterHostFns(b.args.fns)
 			}

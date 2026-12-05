@@ -322,3 +322,31 @@ func TestLateReplyHandleSurvivesABusyWorker(t *testing.T) {
 		t.Fatal("the task left running never reported")
 	}
 }
+
+// A call that waits a long time does not hold back the release of host
+// values for the rest of the process: its result is registered as read only
+// when it arrives.
+func TestLongCallDoesNotHoldBackReleases(t *testing.T) {
+	l := lib(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	long := make(chan error, 1)
+	go func() {
+		_, err := baml_sdk.SleepMs(ctx, 60_000)
+		long <- err
+	}()
+	time.Sleep(50 * time.Millisecond)
+	for i := 0; i < 100; i++ {
+		if _, err := baml_sdk.EchoHost(context.Background(), baml_go.NewHostValue(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitFor(t, "host values to be forgotten while a long call waits", func() bool { return l.HostValueCount() == 0 })
+	select {
+	case err := <-long:
+		t.Fatalf("the long call ended early: %v", err)
+	default:
+	}
+	cancel()
+	<-long
+}

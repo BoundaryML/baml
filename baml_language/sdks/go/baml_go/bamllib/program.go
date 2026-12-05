@@ -578,8 +578,6 @@ type Call struct {
 	throws    *TypeNode // the declared throws type of a function value
 	// optionDeadline: the deadline sent is the WithOptions timeout's.
 	optionDeadline bool
-	read      epochRead
-	reading   bool
 }
 
 var callPool = sync.Pool{New: func() any { return newCall() }}
@@ -677,6 +675,21 @@ func (p *Program) ready() bool {
 	return ok
 }
 
+// panicBytes is a panic of class className as a self-describing instance,
+// or nil when the library does not list the class (it lists every
+// baml.panics class when host functions can be passed).
+func (p *Program) panicBytes(className, message string) []byte {
+	t, ok := p.lib.desc.typeByName(className)
+	if !ok || !panicClassWritable(t) {
+		return nil
+	}
+	w := Writer{lib: p.lib}
+	if w.PanicReply(p, className, message) != ReplyPanic {
+		return nil
+	}
+	return append([]byte(nil), w.B...)
+}
+
 // ThrowsAt tells a function value call where its declared throws type is
 // (a site decoded from the description): a union in a thrown value can then
 // arrive as tag 16.
@@ -713,8 +726,6 @@ func (c *Call) Run() (*Reader, error) {
 		return nil, err
 	}
 	lib := c.p.lib
-	c.read = lib.hv.beginRead()
-	c.reading = true
 	status, data, err := lib.call(c.ctx, c.kind, c.target, c.mayWait, c.timeoutMs, &c.callBuf)
 	if err != nil {
 		c.release()
@@ -735,7 +746,9 @@ func (c *Call) Run() (*Reader, error) {
 	}
 	if status == StatusTimedOut && c.optionDeadline && c.p.m.NewError != nil {
 		// The WithOptions timeout ended the call: today's error.
-		err = c.p.m.NewError("panic", "baml.panics.Cancelled", "operation cancelled", map[string]any{"message": "operation cancelled"}, nil, nil)
+		// With its bytes, so a callback that returns it passes it through
+		// as that panic, as with the default back end.
+		err = c.p.m.NewError("panic", "baml.panics.Cancelled", "operation cancelled", map[string]any{"message": "operation cancelled"}, c.p.panicBytes("baml.panics.Cancelled", "operation cancelled"), nil)
 		c.release()
 		return nil, err
 	}

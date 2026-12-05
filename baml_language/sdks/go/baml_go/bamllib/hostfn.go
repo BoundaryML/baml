@@ -339,6 +339,12 @@ func hostErrorClassName(err error) string {
 var UnhandledHandler = func(err error) { panic(err) }
 
 func (l *Library) unhandled(status uint32, data []byte, read epochRead) {
+	ended := false
+	defer func() {
+		if !ended {
+			l.hv.endRead(read)
+		}
+	}()
 	var err error
 	l.mu.Lock()
 	var p *Program
@@ -351,6 +357,7 @@ func (l *Library) unhandled(status uint32, data []byte, read epochRead) {
 	} else {
 		err = fmt.Errorf("BAML spawned work failed (status %d)", status)
 	}
+	ended = true
 	l.hv.endRead(read)
 	if err == nil {
 		err = errors.New("BAML spawned work failed without an error result")
