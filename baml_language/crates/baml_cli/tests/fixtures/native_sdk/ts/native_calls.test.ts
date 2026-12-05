@@ -725,6 +725,35 @@ describe("CodeRabbit on #5875", () => {
   });
 });
 
+describe("an error a nested call threw under a throws union, let through a callback", () => {
+  // The nested function throws `OrdB | OrdA` (`int | float`); the callback
+  // declares `OrdA | OrdB` (`float | int`), or a union without OrdB. The SDK
+  // re-encodes the decoded value against the callback's throws type, so BAML
+  // gets the member at the callback's site. Expected values from today's
+  // back end (TypeScript has async outer calls only: both back ends refuse a
+  // callback in a sync call).
+  it("the member is named at the callback's site", async () => {
+    for (const cb of [(x: number) => s.ord_inner_sync(x), async (x: number) => s.ord_inner(x)]) {
+      expect(await s.ord_outer(cb as any, 0)).toBe("OrdA x");
+      expect(await s.ord_outer(cb as any, 1)).toBe("OrdB 7");
+    }
+    for (const cb of [(x: number) => s.ord_num_inner_sync(x), async (x: number) => s.ord_num_inner(x)]) {
+      expect(await s.ord_num_outer(cb as any, 0)).toBe("int 3");
+      expect(await s.ord_num_outer(cb as any, 1)).toBe("float 2.5");
+      // JavaScript has one number type: a thrown 2.0 reads as 2, an int on
+      // both back ends.
+      expect(await s.ord_num_outer(cb as any, 2)).toBe("int 2");
+    }
+  });
+
+  it("a member the callback's throws union lacks is a contract violation, as today", async () => {
+    expect(await s.ord_lacks_outer((x) => s.ord_inner_sync(x), 0)).toBe("OrdA x");
+    const e = await s.ord_lacks_outer((x) => s.ord_inner_sync(x), 1).catch((x) => x);
+    expect(e).toBeInstanceOf(BamlPanic);
+    expect(e.className).toBe("baml.panics.HostContractViolation");
+  });
+});
+
 describe("accounting", () => {
   it("everything returns to zero", async () => {
     gc();
