@@ -122,8 +122,6 @@ function Repeated({ step }: { step: number }) {
   const storedBytes = stored.reduce((sum, s) => sum + s.bytes, 0);
   return (
     <Scene
-      primary={{ label: 'Captured data', value: size(sent) }}
-      secondary={{ label: 'Stored once', value: size(storedBytes) }}
       left={
         <Pane title="What your program sends">
           {SENT.map((s, i) => {
@@ -153,6 +151,7 @@ function Repeated({ step }: { step: number }) {
           })}
         </Pane>
       }
+      primary={{ label: 'Captured data', value: size(sent) }}
       right={
         <Pane title="What we store, by fingerprint">
           {stored.length === 0 && <p className="text-muted">empty</p>}
@@ -173,6 +172,7 @@ function Repeated({ step }: { step: number }) {
         </Pane>
       }
       say="A repeated prompt reuses the stored copy. Each capture of that prompt counts toward your data allowance."
+      secondary={{ label: 'Stored once', value: size(storedBytes) }}
     />
   );
 }
@@ -358,8 +358,6 @@ function Images({ step }: { step: number }) {
         </svg>
       )}
       <Scene
-        primary={{ label: 'Captured data', value: size(sent) }}
-        secondary={{ label: 'Stored once', value: size(storedBytes) }}
         left={
           <Pane title="What your program sends">
             {CALLS.map((images, call) => (
@@ -410,6 +408,7 @@ function Images({ step }: { step: number }) {
             ))}
           </Pane>
         }
+        primary={{ label: 'Captured data', value: size(sent) }}
         right={
           <Pane title="What we store, by fingerprint">
             {stored.length === 0 && <p className="text-muted">empty</p>}
@@ -435,6 +434,7 @@ function Images({ step }: { step: number }) {
           </Pane>
         }
         say="The logo has the same fingerprint on every call, so Cloud stores it once. Each capture counts toward your data allowance."
+        secondary={{ label: 'Stored once', value: size(storedBytes) }}
       />
     </div>
   );
@@ -479,8 +479,6 @@ function Counts({ step }: { step: number }) {
   const capturedBytes = fieldsSeen.reduce((sum, field) => sum + field.bytes, 0);
   return (
     <Scene
-      primary={{ label: 'Captured data', value: size(capturedBytes) }}
-      secondary={{ label: 'Span', value: step > 0 ? 'Included' : '—' }}
       left={
         <Pane title="What one call records">
           {RECORD.map((r, i) => {
@@ -519,6 +517,7 @@ function Counts({ step }: { step: number }) {
           })}
         </Pane>
       }
+      primary={{ label: 'Captured data', value: size(capturedBytes) }}
       right={
         <Pane title="What counts">
           <p
@@ -561,6 +560,7 @@ function Counts({ step }: { step: number }) {
         </Pane>
       }
       say="The captured ticket fields count toward the allowance. The call’s span and timing are included separately. Sizes are illustrative."
+      secondary={{ label: 'Span', value: step > 0 ? 'Included' : '—' }}
     />
   );
 }
