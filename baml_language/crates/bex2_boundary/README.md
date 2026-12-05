@@ -188,8 +188,11 @@ OK: so when it accepts such bytes it pins every handle in them (found by
 the same read-only walk that finds host value tokens), and a release of a
 pinned handle takes effect when the last pin goes, once the bytes were
 decoded (the decoded values then keep the objects alive) or dropped
-(cancelled before decoding, a reply nobody reads, refused bytes). Until then
-the id still resolves; a host must not rely on that. Calls whose declared
+(cancelled before decoding, a reply nobody reads, refused bytes). The id
+itself is released at once: anything that names it after the release (new
+argument bytes, a new reply, a new target, through the sync or the async
+functions) is refused as an unknown or released handle, the same as a freed
+one; only bytes accepted before the release still resolve it. Calls whose declared
 types cannot hold a handle (no opaque class, function, future, `unknown` or
 interface in them) are not scanned, and `baml_lib_call_sync` arguments are
 read before it returns, so they need no pins.
@@ -199,18 +202,22 @@ that call named, its target included. The function value handle of a call
 with target kind `1` is pinned the same way until the library has resolved
 the target (and read the receiver of a bound method), for
 `baml_lib_call_sync` too, where another thread may release it while the call
-runs. A handle already released when the call is submitted is refused as
-before; only a release after acceptance no longer fails the call. Method
+runs. A handle already released when the call is submitted is refused, even
+while bytes accepted earlier still pin it; only a release after acceptance
+no longer fails the call. Method
 calls on a handle receiver name it in the argument bytes (`self`, the first
 parameter), so the bytes rule above covers them; no other call form names a
 handle outside its bytes.
 
 `baml_lib_release(handle)` forgets a handle. A released or unknown handle is
-refused wherever it is used (status Refused, or `BAML_LIB_UNKNOWN_HANDLE` from
-`release`); ids are never reused for another object: an id carries a tag
-of its library (which loaded copy, and which successful init of it), a
-counter that changes each time its slot is released (a slot is retired
-before its counter wraps), and the slot index, so an id from another
+refused wherever a host names it after the release (status Refused for a
+call, a contract violation for a reply, `BAML_LIB_UNKNOWN_HANDLE` from
+`release`; bytes accepted before the release still read it, see above); ids
+are never reused for another object: an id carries a tag of its library
+(which loaded copy, and which successful init of it), a counter that changes
+each time its slot is freed (at the release, or when the last pin of a
+pinned slot goes; a slot is retired before its counter wraps), and the slot
+index, so an id from another
 library, or from before a shutdown and init, names nothing. One init has
 2^24 - 1 slots, and a retired slot is not used again, so it issues at most
 about 2^24 x 65,535 handles (and at most 2^24 - 1 live at once); past that,

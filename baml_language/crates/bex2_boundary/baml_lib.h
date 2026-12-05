@@ -312,17 +312,21 @@ size_t baml_lib_stats(uint8_t *out, size_t cap);
  * such a handle as soon as the call that handed over the bytes has returned
  * (baml_lib_call, baml_lib_host_reply; for baml_lib_call_sync and
  * baml_lib_reply_sync the bytes are read before they return, or kept by the
- * library as above). The release then takes effect when the library is done
- * with the bytes: until then the slot and its object stay (stats "handles"
- * counts it), and while they stay the id still resolves; a host must not
- * rely on that. A second release returns BAML_LIB_UNKNOWN_HANDLE at once.
+ * library as above). The slot and its object then stay until the library is
+ * done with those bytes (stats "handles" counts it), but the id is released
+ * for the host at once: anything that names it after the release (new
+ * argument bytes, a new reply, a new target, through the sync or the async
+ * functions) is refused as an unknown or released handle, the same as a
+ * freed one; only bytes accepted before the release still resolve it. A
+ * second release returns BAML_LIB_UNKNOWN_HANDLE at once.
  *
  * After a call function returns a call id, the host may release every handle
  * that call named, its target included: the function value handle of a call
  * with target kind 1 is pinned the same way until the library has resolved
  * the target (a call through baml_lib_call_sync too, against a release from
  * another thread while it runs). A handle already released when the call is
- * submitted is refused as before. Method calls name their receiver in the
+ * submitted is refused, even while bytes accepted earlier still keep its
+ * slot. Method calls name their receiver in the
  * argument bytes (`self`), so the bytes rule covers it.
  */
 int32_t baml_lib_release(uint64_t handle);
