@@ -330,6 +330,14 @@ impl Program {
         (!t.class.is_null()).then_some(t.class)
     }
 
+    /// The class or enum with qualified name `name`, when the program emits it.
+    pub fn class_named(&self, name: &str) -> Option<*const ClassObject> {
+        self.qualified
+            .iter()
+            .find(|(_, q)| **q == name)
+            .map(|(c, _)| *c as *const ClassObject)
+    }
+
     /// `package.namespace.Name` (just `namespace.Name` for the program's own types).
     pub fn qualified_name(&self, class: *const ClassObject) -> String {
         match self.qualified.get(&(class as usize)) {

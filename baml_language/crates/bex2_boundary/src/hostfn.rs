@@ -350,7 +350,13 @@ unsafe fn call_host(
         let mut failed = None;
         for i in 1..argc {
             // SAFETY: `args[0..argc]` are live values in the caller's frame.
-            if let Err(e) = unsafe { enc.encode_dynamic(*args.add(i), 0) } {
+            // Against the declared parameter type: a union parameter names
+            // its member (tag 16), as a host names one to the library.
+            let ty = crate::program::sig_params(sig)
+                .get(i - 1)
+                .copied()
+                .unwrap_or(std::ptr::null());
+            if let Err(e) = unsafe { enc.encode_dynamic_as(*args.add(i), ty, 0) } {
                 failed = Some(format!("argument {}: {e}", i - 1));
                 break;
             }
