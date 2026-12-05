@@ -470,8 +470,9 @@ impl<'a> Encoder<'a> {
     /// type is `ty` (a host function's argument, the result or thrown value
     /// of a call through a function value, an exported function's thrown
     /// value, and the positions nested in those that the self-describing
-    /// form reaches: list elements, map keys and values, tuple items, the
-    /// fields of an unlisted instance). Where that type is a union with two
+    /// form reaches: list elements, map keys and values, tuple items; never
+    /// inside an unlisted instance, whose field types a host cannot read in
+    /// `describe`). Where that type is a union with two
     /// or more flat members, the value is written in the member form (tag
     /// 16, the run-time member's index, its typed form): the form the library
     /// takes from a host. A value no member takes, and any position whose
@@ -769,7 +770,10 @@ impl<'a> Encoder<'a> {
             // SAFETY: as above.
             let fv = unsafe { atomic_load_value_relaxed(slots.add(generic + i)) };
             // SAFETY: reachable from a live instance.
-            if let Err(e) = unsafe { self.encode_dynamic_as(fv, fd.ty, depth + 1) } {
+            // Plain, at any depth inside: a host has no declared field types
+            // for a class `describe` does not list, so no member index (tag
+            // 16) is written here; it could not know the list it refers to.
+            if let Err(e) = unsafe { self.encode_dynamic(fv, depth + 1) } {
                 self.leave();
                 return Err(format!("field `{name}`: {e}"));
             }
