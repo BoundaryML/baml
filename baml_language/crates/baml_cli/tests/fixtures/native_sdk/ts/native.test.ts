@@ -153,7 +153,8 @@ describe("native back end", () => {
     expect(() => echo_int_sync("seven" as any)).toThrow(/echo_int: invalid argument/);
     expect(() => pick_sync(1.5 as any)).toThrow(TypeError);
     // The library refuses: a required argument omitted, a value nested too deep.
-    expect(() => (with_default_sync as any)(undefined)).toThrow(BamlRefusedError);
+    // An omitted required argument is today's InvalidArgument error.
+    expect(() => (with_default_sync as any)(undefined)).toThrow(rt.BamlInvalidArgumentError);
     let deep: unknown = 1;
     for (let i = 0; i < 300; i++) deep = [deep];
     expect(() => echo_unknown_sync(deep)).toThrow(BamlRefusedError);

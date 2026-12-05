@@ -240,6 +240,9 @@ type Running = {
   /** Reads a result (a late one too: a call given up still releases the
    * handles its result brings). */
   decode: (r: Reader) => unknown;
+  /** The call's declared throws type (a late thrown value may name its
+   * union member). */
+  throwsType: any;
   resource: AsyncResource;
   frame: ArgFrame;
 };
@@ -339,10 +342,10 @@ export class State {
   readonly describe: any;
   readonly fids: number[] = [];
   /** An exported function's declared throws type, by function id. */
-  readonly throwsByFid = new Map<number, any>();
+  readonly throwsByFid: Map<number, any> = new Map();
   readonly why: string[] = [];
   /** Describe name of a class or enum whose shape differs -> what differs. */
-  readonly bad = new Map<string, string>();
+  readonly bad: Map<string, string> = new Map();
   broken: string | null = null;
   private out = Buffer.alloc(OUT_CAP);
   // `baml_lib_result` / `baml_lib_event`: 40 bytes since format 4.
@@ -351,13 +354,10 @@ export class State {
   private evbuf = Buffer.alloc(OUT_CAP);
   /** Async calls in flight, by call id. */
   private readonly running = new Map<number, Running>();
-  /** Calls given up (cancelled, timed out) whose end has not arrived yet:
-   * their argument frames stay pinned until it does. */
-  private readonly abandoned = new Map<number, ArgFrame>();
   /** Host functions by id (ids are never reused). */
-  readonly hostFns = new Map<number, HostFn>();
+  readonly hostFns: Map<number, HostFn> = new Map();
   /** Host value token -> [the JS value, sends not yet dropped]. */
-  readonly hostValues = new Map<bigint, [unknown, number]>();
+  readonly hostValues: Map<bigint, [unknown, number]> = new Map();
   private socket: net.Socket | null = null;
 
   constructor(libPath: string, workers: number, maxCalls: number) {
@@ -787,7 +787,7 @@ export class State {
         // host error carrying that refusal, so the library holds nothing for
         // it, and the call goes on to its end; whatever that end is, the
         // caller gets the refusal.
-        const err = refusal ?? new Error(SYNC_RETAINED_CALLBACK);
+        const err = refusal ?? sdkPanic(`VM internal error: bridge failure: ${SYNC_RETAINED_CALLBACK}`);
         refusal = err;
         let answer: Answer;
         try {
@@ -871,7 +871,7 @@ export class State {
       cid = lib.call(kind, target, args, args.length, timeoutMs ?? 0);
       if (cid === 0) {
         this.abortFrame(frame);
-        reject(new Error("the BAML library is not initialized"));
+        reject(new Error("the BAML library did not start the call (baml_lib_call returned 0: the library is not initialized, or the argument buffer was invalid)"));
         return;
       }
       this.commitTokens(frame);
@@ -884,7 +884,7 @@ export class State {
       }
       // Nothing can read the call's events before this: this thread is the
       // only one that drains.
-      this.running.set(cid, { waiter: { resolve, reject }, decode, resource, frame });
+      this.running.set(cid, { waiter: { resolve, reject }, decode, throwsType, resource, frame });
       this.watch();
       if (signal !== null) {
         // Host cancellation: ask the library to stop the call where it next
@@ -923,6 +923,7 @@ export class State {
    * value tokens they would have sent are not counted. */
   abortFrame(f: ArgFrame): void {
     for (const id of f.hostFns) this.hostFns.delete(id);
+    if (f.hostFns.length > 0) this.updateRef();
     for (const t of f.tokens) if (!this.hostValues.has(t)) pendingTokenValues.delete(t);
     f.hostFns.length = 0;
     this.endFrame(f);
@@ -983,7 +984,12 @@ export class State {
       socket.on("close", () => this.failAll("the event pump stopped: wake pipe closed"));
       this.socket = socket;
     }
-    // A new socket holds the event loop: only a call someone waits for may.
+    this.updateRef();
+  }
+
+  /** The wake socket holds the event loop while a call is waited for. */
+  private updateRef(): void {
+    if (this.socket === null) return;
     if (this.waiting() > 0) this.socket.ref();
     else this.socket.unref();
   }
@@ -996,7 +1002,7 @@ export class State {
   }
 
   private unwatchIfIdle(): void {
-    if (this.waiting() === 0) this.socket?.unref();
+    this.updateRef();
   }
 
   /** The event pump cannot go on: fail every waiting call, and every later
@@ -1041,20 +1047,34 @@ export class State {
       }
       const kind = ev.readUInt32LE(8);
       const cid = ev.readUInt32LE(0) + ev.readUInt32LE(4) * 4294967296;
+      // An event whose handling fails (user code that throws where nothing
+      // else caught it) is that event's failure only: the pump goes on.
+      // Only `baml_lib_next_event` itself or the wake pipe stop it.
+      try {
+        this.handleEvent(kind, cid, n);
+      } catch (e) {
+        console.error("BAML native SDK: an event of the library could not be handled:", e);
+      }
+    }
+  }
+
+  private handleEvent(kind: number, cid: number, n: number): void {
+    const ev = this.ev;
+    {
       switch (kind) {
         case EVENT_FINISHED: {
           const r = this.running.get(cid);
-          if (r === undefined) continue;
+          if (r === undefined) return;
           this.running.delete(cid);
           this.endFrame(r.frame);
           const result: [number, Buffer] = [ev.readUInt32LE(12), Buffer.from(this.evbuf.subarray(0, n))];
           if (r.waiter !== null) r.waiter.resolve(result);
           else dropLate(r, result);
-          continue;
+          return;
         }
         case EVENT_HOST_CALL:
           this.onHostCall(cid, readU64(ev, 24), Number(readU64(ev, 32)), Buffer.from(this.evbuf.subarray(0, n)));
-          continue;
+          return;
         case EVENT_HOST_FN_DROPPED:
           // The library let go of the closure: the JS function is released
           // (a host call to it still running holds it itself).
@@ -1063,14 +1083,15 @@ export class State {
             const gone = this.hostFns.get(id);
             this.hostFns.delete(id);
             for (const ref of gone?.replyPins ?? []) ref.unpin();
+            if (this.hostFns.size === 0) this.updateRef();
           }
-          continue;
+          return;
         case EVENT_HOST_VALUE_DROPPED:
           this.dropToken(readU64(ev, 32));
-          continue;
+          return;
         case EVENT_UNHANDLED:
           reportUnhandled(this, ev.readUInt32LE(12), Buffer.from(this.evbuf.subarray(0, n)));
-          continue;
+          return;
       }
       // A kind this runtime does not know (partial results, later) is skipped.
     }
@@ -1089,7 +1110,10 @@ export class State {
     const h = this.hostFns.get(hid);
     // Every host call gets exactly one reply, whatever fails while it is
     // built (a reply that cannot be built is a panic saying why).
+    let replied = false;
     const send = (make: () => Answer) => {
+      if (replied) return;
+      replied = true;
       let a: Answer;
       try {
         a = make();
@@ -1133,7 +1157,16 @@ export class State {
         send(() => errorAnswer(this, h, e));
         return;
       }
-      if (isPromiseLike(result)) {
+      // Reading `then` runs user code (a getter, a Proxy trap): a failure
+      // there is the callback's error, as today.
+      let thenable: boolean;
+      try {
+        thenable = isPromiseLike(result);
+      } catch (e) {
+        send(() => errorAnswer(this, h, e));
+        return;
+      }
+      if (thenable) {
         // Adopted with `Promise.resolve`, so a thenable settles once.
         let p: Promise<unknown>;
         try {
@@ -1153,8 +1186,13 @@ export class State {
     // Each execution gets a child context of the call's, as today: a store a
     // callback enters (`enterWith`) stays its own.
     const child = () => new AsyncResource("BamlHostCallback").runInAsyncScope(run);
-    if (resource !== null) resource.runInAsyncScope(child);
-    else child();
+    try {
+      if (resource !== null) resource.runInAsyncScope(child);
+      else child();
+    } catch (e) {
+      // Whatever escaped still gets its reply.
+      send(() => lastResortAnswer(e));
+    }
   }
 
   // -- statuses ----------------------------------------------------------------------
@@ -1183,7 +1221,8 @@ export class State {
 function dropLate(r: Running, [status, data]: [number, Buffer]): void {
   try {
     if (status === RETURNED) r.decode(new Reader(data));
-    else if (status === THREW || status === PANICKED) decAny(new Reader(data));
+    else if (status === THREW) decAt(r.throwsType, new Reader(data));
+    else if (status === PANICKED) decAny(new Reader(data));
   } catch {
     // nothing waits for it
   }
@@ -1235,23 +1274,41 @@ function withTokens(write: (w: Writer) => void): { bytes: Uint8Array; tokens: bi
  * function type's result type, or as itself when it does not fit (the
  * library then ends the call with a contract violation, as today). */
 function valueAnswer(st: State, h: HostFn, value: unknown): Answer {
-  for (const write of [h.spec.ret, encAny]) {
-    try {
-      const a = withTokens((w) => write(value, w));
-      return { status: REPLY_RETURNED, ...a };
-    } catch {
-      // the next form
-    }
+  const violation = (why: string) =>
+    panicAnswer(
+      new NativeObject("baml.panics.HostContractViolation", {
+        message: `the callable's return value does not inhabit its declared type: callback ${h.name} returned ${describeValue(value)}${why}`,
+        class_name: null,
+        language: null,
+      }),
+    );
+  let why = "";
+  try {
+    const a = withTokens((w) => h.spec.ret(value, w));
+    return { status: REPLY_RETURNED, ...a };
+  } catch (e) {
+    why = e instanceof ArgError ? `: ${e.message}` : "";
   }
-  // No BAML value at all: as today, a contract violation, which the SDK
-  // reports itself as that panic.
-  return panicAnswer(
-    new NativeObject("baml.panics.HostContractViolation", {
-      message: `the callable's return value does not inhabit its declared type: callback ${h.name} returned ${describeValue(value)}`,
-      class_name: null,
-      language: null,
-    }),
-  );
+  // As today: a JS number is not a bigint (the library would widen an int).
+  const declared = h.spec.described?.returns;
+  const base = declared?.kind === "optional" ? declared.of : declared;
+  if (typeof value === "number" && (base?.kind === "bigint" || (base?.kind === "literal" && base.bigint))) {
+    return violation(": expected bigint, found number");
+  }
+  // As itself: the library ends the call with a contract violation.
+  try {
+    const a = withTokens((w) => encAny(value, w));
+    return { status: REPLY_RETURNED, ...a };
+  } catch {
+    // No BAML value at all: the SDK reports the violation itself.
+  }
+  return violation(why);
+}
+
+/** Today's `BamlPanic` of class `baml.panics.SdkPanic`. */
+function sdkPanic(message: string): BamlPanic {
+  const className = "baml.panics.SdkPanic";
+  return new BamlPanic(`${className}: ${message}`, { value: instanceByName(className, { message }), className });
 }
 
 /** The reply when building one failed: a panic with a plain ASCII message. */
@@ -1297,14 +1354,26 @@ function errorAnswer(st: State, h: HostFn, err: unknown): Answer {
     if (raw !== undefined) return { status: REPLY_PANIC, bytes: raw, tokens: [] };
     return panicAnswer(err.value !== null && err.value !== undefined ? err.value : err.message);
   }
-  if (err instanceof BamlError && err.value !== null && err.value !== undefined && h.spec.throws !== false) {
-    const write = h.spec.throws ?? encAny;
-    try {
-      const a = withTokens((w) => write(err.value, w));
-      return { status: REPLY_THREW, ...a };
-    } catch {
-      // the host's own error, below
+  if (err instanceof BamlError && err.value !== null && err.value !== undefined) {
+    // Its value, against the declared throws type; one the type does not
+    // take is sent as itself and the library ends the call with a contract
+    // violation, as today (never a host error BAML code could catch).
+    const writers = h.spec.throws ? [h.spec.throws, encAny] : [encAny];
+    for (const write of writers) {
+      try {
+        const a = withTokens((w) => write(err.value, w));
+        return { status: REPLY_THREW, ...a };
+      } catch {
+        // the next form
+      }
     }
+    return panicAnswer(
+      new NativeObject("baml.panics.HostContractViolation", {
+        message: `the callable's thrown value does not inhabit its declared type: callback ${h.name} threw ${describeValue(err.value)}`,
+        class_name: null,
+        language: null,
+      }),
+    );
   }
   return hostErrorBytes(st, err);
 }
@@ -1313,10 +1382,18 @@ function errorAnswer(st: State, h: HostFn, err: unknown): Answer {
  * stack, then the error object as a host value (as today's back end
  * describes an error). */
 function hostErrorBytes(st: State, err: unknown): Answer {
-  const d = describeError(err);
-  // An object whose description threw (a hostile getter) is not kept: as
-  // today, the caller gets the BamlError, not the object.
-  const kept = d.described ? err : undefined;
+  let d: { className: string; message: string; stack: string | undefined };
+  try {
+    d = describeError(err);
+  } catch (e) {
+    // As today: the host call fails as a bridge failure, an SdkPanic.
+    return panicAnswer(
+      new NativeObject("baml.panics.SdkPanic", {
+        message: `VM internal error: bridge failure: host callable dispatch failed and the error could not be reported: ${safeStringify(e)}`,
+      }),
+    );
+  }
+  const kept = err;
   // Text crosses as UTF-8: a lone surrogate is replaced, not refused.
   const wf = (x: string) => (typeof (x as any).toWellFormed === "function" ? (x as any).toWellFormed() : x.replace(/[\ud800-\udfff]/g, "\ufffd"));
   const className = wf(d.className);
@@ -1337,37 +1414,35 @@ function hostErrorBytes(st: State, err: unknown): Answer {
   return { status: REPLY_HOST_ERROR, bytes: Buffer.from(w.bytes()), tokens: [token] };
 }
 
-/** As today's back end: `String(v)` (so `{}` is "[object Object]"). */
+/** As today's back end: `String(v)` (so `{}` is "[object Object]"), and
+ * "<unstringifiable error>" when that throws. */
 function safeStringify(v: unknown): string {
   try {
     return String(v);
   } catch {
-    return "<unprintable>";
+    return "<unstringifiable error>";
   }
 }
 
-function describeError(err: unknown): { className: string; message: string; stack: string | undefined; described: boolean } {
-  try {
-    if (err instanceof Error) {
-      const name = err.name;
-      const message = err.message;
-      const stack = err.stack;
-      return {
-        className: typeof name === "string" && name.length > 0 ? name : err.constructor.name || "Error",
-        message: typeof message === "string" && message.length > 0 ? message : safeStringify(err),
-        stack: stack === null || stack === undefined ? undefined : typeof stack === "string" ? stack : safeStringify(stack),
-        described: true,
-      };
-    }
-    if (err !== null && typeof err === "object") {
-      const n = (err as any).constructor?.name;
-      return { className: typeof n === "string" && n.length > 0 && n !== "Object" ? n : "Error", message: String(err), stack: undefined, described: true };
-    }
-    return { className: "Error", message: safeStringify(err), stack: undefined, described: true };
-  } catch {
-    // a hostile object: described plainly, and not kept
+/** As today's back end describes a thrown value (`describeError` in the
+ * bridge): it may throw (a getter, a Proxy trap), and then the host call
+ * fails as a bridge failure (see `errorAnswer`). */
+function describeError(err: unknown): { className: string; message: string; stack: string | undefined } {
+  if (err instanceof Error) {
+    const name = err.name;
+    const message = err.message;
+    const stack = err.stack;
+    return {
+      className: typeof name === "string" && name.length > 0 ? name : err.constructor.name || "Error",
+      message: typeof message === "string" && message.length > 0 ? message : safeStringify(err),
+      stack: stack === null || stack === undefined ? undefined : typeof stack === "string" ? stack : safeStringify(stack),
+    };
   }
-  return { className: "Error", message: safeStringify(err), stack: undefined, described: false };
+  if (err !== null && typeof err === "object") {
+    const n = (err as any).constructor?.name;
+    return { className: typeof n === "string" && n.length > 0 && n !== "Object" ? n : "Error", message: safeStringify(err), stack: undefined };
+  }
+  return { className: "Error", message: safeStringify(err), stack: undefined };
 }
 
 const NONE = Symbol("none");
@@ -1469,8 +1544,18 @@ function throwStatus(status: number, data: Buffer, fqn: string, asynchronous = f
       const code = new Reader(data).i64();
       process.exit(code >= -2147483648 && code <= 2147483647 ? code : 1);
     }
-    case REFUSED:
-      throw new BamlRefusedError(`${fqn}: ${data.toString("utf8")}`, { value: data.toString("utf8") });
+    case REFUSED: {
+      const msg = data.toString("utf8");
+      // As today: an omitted argument is an InvalidArgument error, a function
+      // value of another function type a TypeMismatch.
+      if (/^missing required argument `/.test(msg)) {
+        throw new BamlInvalidArgumentError(`${fqn}: ${msg}`, { value: msg, className: "baml.errors.InvalidArgument" });
+      }
+      if (/the function value was not issued with this parameter's exact type/.test(msg)) {
+        throw new BamlError(`baml.errors.TypeMismatch: ${fqn}: ${msg}`, { value: msg, className: "baml.errors.TypeMismatch" });
+      }
+      throw new BamlRefusedError(`${fqn}: ${msg}`, { value: msg });
+    }
   }
   throw new Error(`${fqn}: unknown call status ${status}`);
 }
@@ -1551,6 +1636,19 @@ export function handleObj(cls: any, id: bigint): unknown {
   if (cls.prototype instanceof BamlReference) o = new cls(HANDLE);
   else if (registry.handleWithMethods.has(cls)) o = new cls({});
   else o = Object.create(cls.prototype);
+  // Its declared fields (a class with a private field) cannot be read: the
+  // library gives only the handle. A read says so instead of `undefined`.
+  for (const f of registry.handleFields.get(cls) ?? []) {
+    Object.defineProperty(o, f, {
+      configurable: true,
+      enumerable: false,
+      get() {
+        throw new NativeUnavailableError(
+          `${cls.name}.${f} is not available with the native back end: ${cls.name} has a private field, so it crosses as a handle and the library does not give its fields`,
+        );
+      },
+    });
+  }
   own_(o, id);
   return o;
 }
@@ -1559,10 +1657,12 @@ export function handleObj(cls: any, id: bigint): unknown {
  * object the library returned holds one: one built in JS has nothing to
  * send. */
 export function handleOf(v: unknown, cls: any, what: string): bigint {
-  if (!(v instanceof cls)) throw new ArgError(`expected a ${what}, got ${describeValue(v)}`);
-  const ref = owners.get(v as object);
-  if (ref === undefined) {
-    throw new ArgError(`${what} crosses as a handle: only a value the library returned can be sent back (one built in JS has no handle)`);
+  const ref = v !== null && (typeof v === "object" || typeof v === "function") ? owners.get(v as object) : undefined;
+  if (!(v instanceof cls) || ref === undefined) {
+    const kind = registry.handleFields.has(cls) ? " (it has a private field)" : "";
+    throw new ArgError(
+      `${what} crosses as a handle with the native back end${kind}: only an instance BAML returned can be sent, not ${v instanceof cls ? "one built in JS" : describeValue(v)}`,
+    );
   }
   return ref.live(`this ${what}`);
 }
@@ -1723,10 +1823,18 @@ export function closure(spec: FnSpec, id: bigint): (...args: unknown[]) => Promi
  * `_handle` of a `baml.errors.HostCallable`: as today, only one BAML gave can
  * be sent back; `value` is the JS value it stands for. */
 export class BamlHandle {
-  constructor(
-    readonly token: bigint,
-    readonly value: unknown,
-  ) {}
+  declare readonly token: bigint;
+  declare readonly value: unknown;
+  constructor(token: bigint, value: unknown) {
+    // Not enumerable: kept out of JSON and messages, as today's has no own
+    // keys.
+    Object.defineProperty(this, "token", { value: token });
+    Object.defineProperty(this, "value", { value });
+  }
+  /** Another wrapper of the same host value (as today's `clone()`). */
+  clone(): BamlHandle {
+    return new BamlHandle(this.token, this.value);
+  }
   get isHostValue(): boolean {
     return true;
   }
@@ -1734,7 +1842,7 @@ export class BamlHandle {
 
 /** A host value (today's class name is `BamlHandle`). */
 export { BamlHandle as HostValue };
-const HostValue = BamlHandle;
+const HostValue: typeof BamlHandle = BamlHandle;
 type HostValue = BamlHandle;
 
 let nextToken = BigInt(1);

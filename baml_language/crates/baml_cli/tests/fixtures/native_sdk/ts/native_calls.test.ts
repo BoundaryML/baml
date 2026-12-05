@@ -451,7 +451,7 @@ describe("handles", () => {
     expect(await p).toBe("slept");
     expect(() => s.nap_for_sync(d)).toThrow(/released/);
     // One built in JS has no handle to send.
-    expect(() => s.nap_for_sync(new Duration({} as any))).toThrow(/only a value the library returned/);
+    expect(() => s.nap_for_sync(new Duration({} as any))).toThrow(/only an instance BAML returned/);
   });
 
   it("are released when collected", async () => {
@@ -542,6 +542,128 @@ describe("unhappy paths leave nothing behind", () => {
       const got = await s.apply(() => { throw errs[i]; }, i).catch((e) => e);
       expect(got).toBe(errs[i]);
     }
+  });
+});
+
+describe("review A of #5875", () => {
+  it("a callback result whose `then` cannot be read fails that call only", async () => {
+    const boom = new Error("getter boom");
+    const bad = { get then() { throw boom; } };
+    await expect(s.apply(() => bad as any, 1)).rejects.toBe(boom);
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    await expect(s.apply(() => proxy as any, 1)).rejects.toThrow(TypeError);
+    // The library is still usable, and holds nothing for those host calls.
+    expect(await s.apply((x) => x + 1, 1)).toBe(2);
+    expect(s.echo_int_sync(5)).toBe(5);
+    expect(stats().host_calls_waiting).toBe(0);
+    expect(st().broken).toBe(null);
+  });
+
+  it("a callback a task calls after its call returned runs while something keeps Node alive", () => {
+    // Today's back end also keeps the process alive for it by itself; the
+    // native SDK does not (a listed limit): here a timer does.
+    const r = spawnSync("node", ["late.mjs"], { encoding: "utf8", timeout: 30000 });
+    expect(r.stderr).toBe("");
+    expect(r.stdout).toContain("returned 0");
+    expect(r.stdout).toContain("late callback ran 200");
+  });
+
+  it("a late thrown value at a union throws type is read with that type, so its handle is released", async () => {
+    const handles = stats().handles;
+    for (let i = 0; i < 50; i++) {
+      const ctl = new AbortController();
+      const p = s.throw_dur_or_str(5, { $baml: { signal: ctl.signal } });
+      ctl.abort();
+      await expect(p).rejects.toBeInstanceOf(BamlAbortError);
+    }
+    // Not given up: the thrown Duration names its member and is the class.
+    const e = await s.throw_dur_or_str(5).catch((x) => x);
+    expect(e.value).toBeInstanceOf(Duration);
+    expect(await until(() => stats().handles <= handles + 5)).toBe(true);
+  });
+});
+
+describe("review B of #5875 (values from today's back end)", () => {
+  it("a BamlError the callback's throws type does not take is a contract violation, not a catchable HostCallable", async () => {
+    const e = await s.host_error_fields(() => s.throw_my_error_sync(5), 1).catch((x) => x);
+    expect(e).toBeInstanceOf(BamlPanic);
+    expect(e.className).toBe("baml.panics.HostContractViolation");
+    // Where the throws type takes it, it is thrown into BAML code.
+    expect(await s.call_catch(() => s.throw_my_error_sync(3), 1)).toBe("caught 3");
+  });
+
+  it("objects String() cannot print come back as themselves; a description that throws is an SdkPanic", async () => {
+    const hostile = { toString() { throw new Error("hostile"); } };
+    const bare = Object.create(null);
+    await expect(s.apply(() => { throw hostile; }, 1)).rejects.toBe(hostile);
+    await expect(s.apply(() => { throw bare; }, 1)).rejects.toBe(bare);
+    expect(await s.host_error_fields(() => { throw hostile; }, 1)).toBe("Error|<unstringifiable error>|nodejs|none");
+    expect(await s.host_error_fields(() => { throw bare; }, 1)).toBe("Error|<unstringifiable error>|nodejs|none");
+    const trap = new Proxy(new Error("x"), {
+      get(t, p) {
+        if (p === "name" || p === "message") throw new Error("trap");
+        return Reflect.get(t, p);
+      },
+    });
+    for (const f of [s.apply, s.host_error_fields] as any[]) {
+      const e = await f(() => { throw trap; }, 1).catch((x: unknown) => x);
+      expect(e).toBeInstanceOf(BamlPanic);
+      expect(e.className).toBe("baml.panics.SdkPanic");
+      expect(e.message).toMatch(/host callable dispatch failed and the error could not be reported: Error: trap/);
+    }
+  });
+
+  it("the fields of a class with a private field cannot be read natively: a clear error, never undefined", () => {
+    const d = s.make_duration_sync(5);
+    expect(() => (d as any)._nanoseconds).toThrow(/not available with the native back end/);
+    expect(() => s.nap_for_sync({ _nanoseconds: 5 } as any)).toThrow(/crosses as a handle with the native back end/);
+  });
+
+  it("a sync call reaching a retained callback throws today's SdkPanic", async () => {
+    const h = await s.make_holder((x) => x);
+    let e: any;
+    try {
+      s.holder_run_sync(h, 1);
+    } catch (x) {
+      e = x;
+    }
+    expect(e).toBeInstanceOf(BamlPanic);
+    expect(e.className).toBe("baml.panics.SdkPanic");
+    expect(e.message).toMatch(/host callables are only supported on the async call path/);
+  });
+
+  it("a JS number for a bigint result is refused", async () => {
+    const e = await s.cb_bigint(() => 5 as any).catch((x) => x);
+    expect(e).toBeInstanceOf(BamlPanic);
+    expect(e.className).toBe("baml.panics.HostContractViolation");
+    expect(await s.cb_bigint(() => 5n)).toBe(5n);
+  });
+
+  it("misuse errors have today's classes", async () => {
+    let e: any;
+    try {
+      (s.echo_int_sync as any)();
+    } catch (x) {
+      e = x;
+    }
+    expect(e).toBeInstanceOf(rt.BamlInvalidArgumentError);
+    expect(e.className).toBe("baml.errors.InvalidArgument");
+    e = await (s.apply as any)((x: number) => x).catch((x: unknown) => x);
+    expect(e.className).toBe("baml.errors.InvalidArgument");
+    e = await s.apply(s.make_greeter_sync("x") as any, 1).catch((x) => x);
+    expect(e).toBeInstanceOf(BamlError);
+    expect(e.className).toBe("baml.errors.TypeMismatch");
+  });
+
+  it("a host value has no own keys and can be cloned", async () => {
+    const raised = new Error("v");
+    const e = await s.host_error_fields(() => { throw raised; }, 1);
+    expect(e).toMatch(/^Error\|v\|/);
+    const hv = new rt.BamlHandle(1n, raised);
+    expect(Object.keys(hv)).toEqual([]);
+    expect(JSON.stringify(hv)).toBe("{}");
+    expect(hv.clone().value).toBe(raised);
   });
 });
 

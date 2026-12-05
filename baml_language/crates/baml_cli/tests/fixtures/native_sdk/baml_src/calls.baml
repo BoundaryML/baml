@@ -340,3 +340,13 @@ function mk_throw_union_fn() -> (int) -> int throws MyError | ErrB {
     throw ErrB { why: "fv" }
   }
 }
+
+// A thrown value at a union throws type that holds a handle, from a call
+// that computes without waiting (so it ends Threw even when given up).
+function throw_dur_or_str(ms: int) -> int throws baml.time.Duration | string {
+  throw baml.time.Duration.from_milliseconds(ms)
+}
+
+function cb_bigint(f: () -> bigint) -> bigint {
+  f()
+}

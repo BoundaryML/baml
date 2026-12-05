@@ -393,7 +393,22 @@ export class NativeObject {
 // library loads: type ids belong to one build of it).
 // ---------------------------------------------------------------------------
 
-export const registry = {
+/** The registry's shape (written out for `isolatedDeclarations`). */
+export interface Registry {
+  sdClass: Map<unknown, [Uint8Array, (v: any, w: Writer) => void]>;
+  classDec: Map<number, (r: Reader) => unknown>;
+  enumVals: Map<number, readonly unknown[]>;
+  classQn: Map<unknown, string>;
+  types: any[];
+  names: Record<string, [() => any, string]>;
+  bad: Set<string>;
+  handleClass: Map<number, any>;
+  handleTid: Map<unknown, number>;
+  handleWithMethods: Set<unknown>;
+  handleFields: Map<unknown, readonly string[]>;
+}
+
+export const registry: Registry = {
   /** Host class -> [tag 10 + type id prefix, typed encoder]. */
   sdClass: new Map<unknown, [Uint8Array, (v: any, w: Writer) => void]>(),
   /** Type id -> typed decoder. */
@@ -417,6 +432,9 @@ export const registry = {
   /** Host classes of handle values whose constructor sets up instance
    * methods (built with `new C({})`, not `Object.create`). */
   handleWithMethods: new Set<unknown>(),
+  /** Host classes of handle values that declare fields (a class with a
+   * private field): those fields are not given by the library. */
+  handleFields: new Map<unknown, readonly string[]>(),
 };
 
 /** What the self-describing form needs from the part of the runtime that
