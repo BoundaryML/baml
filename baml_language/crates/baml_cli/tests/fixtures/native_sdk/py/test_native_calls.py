@@ -13,7 +13,7 @@ import pytest
 import baml_sdk as s
 from baml_sdk import Address, Counter, MyError, Person
 from baml_sdk._baml_native import (
-    BamlError, BamlPanic, BamlTimeoutError, release, set_unhandled_spawn_error_handler,
+    BamlCancelledError, BamlError, BamlPanic, BamlTimeoutError, release, set_unhandled_spawn_error_handler,
 )
 
 ADA = Person(name="Ada", age=36, tags=[], address=Address(street="x", zip=1), nick=None)
@@ -563,3 +563,32 @@ def test_function_types_that_differ_only_in_member_order():
     assert dict(s.order_fab_sync().call_sync(False)) == {"s": "v"}
     assert dict(s.order_fba_sync().call_sync(True)) == {"k": 2}
     assert dict(asyncio.run(s.order_fba_sync()(False))) == {"s": "w"}
+
+
+def test_a_nested_deadline_in_a_sync_callback_stays_a_cancellation():
+    # As today: a nested call's deadline the callback lets through ends the
+    # outer call as the Cancelled panic, whatever its throws type (it became
+    # a HostContractViolation, or a plain BamlPanic).
+    def cb(x):
+        return s.nap_sync(300, _baml={"timeout_ms": 1})
+
+    for f in (s.apply_sync, s.apply_never_sync, s.call_catch_host_sync):
+        with pytest.raises(BamlCancelledError) as e:
+            f(cb, 1)
+        assert e.value.class_name == "baml.panics.Cancelled", f
+
+
+def test_a_changed_panic_is_sent_as_changed():
+    # A nested panic the callback changed before re-raising it is no longer
+    # that panic: as today, it is thrown as a value.
+    def cb(x):
+        try:
+            s.do_panic_sync("inner")
+        except BamlPanic as p:
+            p.args = ("changed",)
+            p._value = "changed"
+            raise
+
+    with pytest.raises(BamlError) as e:
+        s.apply_sync(cb, 1)
+    assert e.value.value == "changed"

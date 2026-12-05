@@ -489,3 +489,143 @@ def test_soak_concurrent_calls_cancels_and_deadlines_leave_nothing():
         )
 
     assert settle(clean, 60), (stats(), len(st.host_fns) - base_fns, len(st.host_values))
+
+
+# -- the verification of the fix pass ------------------------------------------
+
+
+def host_error_raises(n):
+    for i in range(n):
+        err = Boom(i)
+
+        def cb(x, err=err):
+            raise err
+
+        try:
+            s.cs_pass_host_error_sync(cb, i)
+        except Boom:
+            pass
+
+
+def test_exit_does_not_wait_for_late_callbacks():
+    # Late host calls run on daemon threads: one that never returns does not
+    # keep the process alive (exit used to wait for every queued one).
+    r = run_script(
+        """
+        import threading
+        import baml_sdk as s
+        started = threading.Event()
+        def cb(k):
+            started.set()
+            threading.Event().wait()
+            return 0
+        s.cs_late_many_sync(cb, 3, 5)
+        assert started.wait(20), "the late callback never ran"
+        print("ok", flush=True)
+        """,
+        timeout=40,
+    )
+    assert r.returncode == 0 and "ok" in r.stdout, r.stderr[-2000:]
+
+
+def test_a_result_posted_to_a_closed_loop_is_released():
+    # A result handed to a loop that closed before running it used to stay
+    # "open" for ever, and no host value was released again.
+    st = rt.ensure()
+    assert s.cs_call_many_sync(lambda x: x, 1) == 0  # the event thread runs
+    loop = asyncio.new_event_loop()
+    task = loop.create_task(s.cs_wait(200))
+    loop.run_until_complete(asyncio.sleep(0.05))
+    time.sleep(0.6)  # the result arrives and is posted to the stopped loop
+    loop.close()
+    del task, loop
+    gc.collect()
+    assert settle(lambda: not st.open_seqs, 10), st.open_seqs
+    host_error_raises(300)
+    assert settle(lambda: not st.host_values and not st.deferred_drops), len(st.host_values)
+
+
+def test_asyncio_run_cancelling_calls_leaves_nothing_open():
+    # The natural way to the above: asyncio.run ends with calls in flight.
+    st = rt.ensure()
+
+    async def main():
+        def cb(x):
+            raise Boom(x)
+
+        for i in range(20):
+            asyncio.ensure_future(s.cs_pass_host_error(cb, i))
+            asyncio.ensure_future(s.cs_nap_loop(lambda k: 0, 3, 2))
+        await asyncio.sleep(0.003)
+
+    for _ in range(150):
+        asyncio.run(main())
+    assert settle(lambda: not st.open_seqs and not st.host_values and quiet()), (
+        len(st.open_seqs), len(st.host_values), len(st.call_tasks)
+    )
+
+
+def test_a_long_callback_does_not_hold_back_host_value_releases():
+    # A sync call used to hold back every host value release in the process
+    # until it returned; while its callback runs, it no longer does.
+    st = rt.ensure()
+    release = threading.Event()
+
+    def slow(x):
+        release.wait(30)
+        return 0
+
+    th = threading.Thread(target=lambda: s.cs_call_many_sync(slow, 1))
+    th.start()
+    try:
+        time.sleep(0.2)
+        host_error_raises(300)
+        assert settle(lambda: not st.host_values, 10), len(st.host_values)
+    finally:
+        release.set()
+        th.join()
+
+
+def test_a_kept_callback_does_not_pile_up_what_its_replies_send():
+    # Handles a callback returns were kept until the callback itself was
+    # dropped; now until the call that called it ends.
+    box = s.cs_box_sync(lambda x: x + 1)
+    ref = rt.handle_ref(box)
+    holder = s.cs_holder_sync(lambda k: box)
+    for _ in range(5):
+        assert s.cs_holder_run_sync(holder, 200) == 200
+        assert ref.pins == 0, ref.pins
+    del holder
+
+
+def test_a_finalizer_that_calls_baml_does_not_deadlock():
+    # The collector can run a finalizer while the runtime holds a lock (on
+    # the event thread, or on this one); a BAML call there used to deadlock.
+    r = run_script(
+        """
+        import gc
+        import baml_sdk as s
+        gc.set_threshold(5)
+
+        class Cyc:
+            def __init__(self):
+                self.me = self
+
+            def __del__(self):
+                s.cs_churn_sync(1)
+
+        def cb(x):
+            Cyc()
+            raise ValueError(x)
+
+        for i in range(3000):
+            Cyc()
+            try:
+                s.cs_pass_host_error_sync(cb, i)
+            except ValueError:
+                pass
+        print("ok", flush=True)
+        """,
+        timeout=90,
+    )
+    assert r.returncode == 0 and "ok" in r.stdout, r.stderr[-2000:]

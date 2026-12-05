@@ -131,3 +131,28 @@ function cs_fail_unawaited(code: int) -> int {
   };
   0
 }
+
+// A function kept in an object and called across many calls: the handles its
+// replies send must not pile up until the object is dropped.
+class CsHolder {
+  _f: (int) -> CsBox throws never,
+}
+
+function cs_holder(f: (int) -> CsBox throws never) -> CsHolder throws never {
+  CsHolder { _f: f }
+}
+
+function cs_holder_run(h: CsHolder, n: int) -> int {
+  let g = h._f;
+  let i = 0;
+  while (i < n) {
+    let _b = g(i);
+    i += 1;
+  }
+  n
+}
+
+function cs_wait(ms: int) -> int {
+  baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
+  ms
+}
