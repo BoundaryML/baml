@@ -568,7 +568,13 @@ func (c *Call) Run() (*Reader, error) {
 		c.reader = Reader{B: data, prog: c.p}
 		return &c.reader, nil
 	}
-	err = c.p.statusError(c.ctx, status, data)
+	// A thrown value under a declared union throws type names its member
+	// (tag 16): read it against that type.
+	var throws *TypeNode
+	if d := &c.p.lib.desc; int(c.fn.id) < len(d.Functions) {
+		throws = d.Functions[c.fn.id].Throws
+	}
+	err = c.p.statusErrorAt(c.ctx, status, data, throws)
 	c.release()
 	return nil, err
 }

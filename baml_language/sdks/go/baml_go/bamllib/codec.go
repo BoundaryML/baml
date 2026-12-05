@@ -33,6 +33,9 @@ const (
 	TagHandle       = 12
 	TagForeignClass = 13
 	TagForeignEnum  = 14
+	TagHostFn       = 15
+	TagMember       = 16
+	TagHostValue    = 17
 )
 
 // Writer appends values in the byte format. Its buffer belongs to the call
@@ -148,6 +151,8 @@ type Reader struct {
 	// generic reads self-describing classes as maps and enums as names
 	// even where the package has a decoder for them (thrown values).
 	generic bool
+	// declared is the declared type of a thrown value read generically.
+	declared *TypeNode
 }
 
 // NewReader reads b. prog may be nil when no self-describing value with type
@@ -325,6 +330,15 @@ func (r *Reader) SiteOptional(site int) bool { return r.prog.sites[site].optiona
 // SiteCollapsed reports whether the library writes the union at this site
 // as the one type all its members share (no member index).
 func (r *Reader) SiteCollapsed(site int) bool { return r.prog.sites[site].collapsed }
+
+// PeekTag is the tag of the next self-describing value, without reading it
+// (-1 at the end).
+func (r *Reader) PeekTag() int {
+	if r.err != nil || r.P >= len(r.B) {
+		return -1
+	}
+	return int(r.B[r.P])
+}
 
 // Enter counts one nesting level; a value deeper than MaxDepth is an error.
 func (r *Reader) Enter(depth int) bool {
