@@ -114,6 +114,13 @@ func (r *Reader) thrown(kind string) (string, string, any) {
 		r.P++
 		className = r.prog.qualify(r.String())
 		r.P = save
+	case TagMember:
+		// Under a declared union throws type the member is named: an
+		// instance of a class member is that class.
+		if member := r.declaredMember(); member != nil && member.Kind == "class" && member.ID != nil &&
+			r.prog != nil && int(*member.ID) < len(r.prog.lib.desc.Types) {
+			className = r.prog.qualify(r.prog.lib.desc.Types[*member.ID].QualifiedName)
+		}
 	}
 	value := r.AnyAt(r.declared, 0)
 	message := ""
@@ -131,6 +138,23 @@ func (r *Reader) thrown(kind string) (string, string, any) {
 		}
 	}
 	return className, message, value
+}
+
+// declaredMember is the member a tag 16 at the reader's position names
+// under the declared type (nil when it cannot be told).
+func (r *Reader) declaredMember() *TypeNode {
+	n := r.declared
+	if n != nil && n.Kind == "optional" {
+		n = n.Of
+	}
+	if n == nil || n.Kind != "union" || len(r.B)-r.P < 5 {
+		return nil
+	}
+	i := uint32(r.B[r.P+1]) | uint32(r.B[r.P+2])<<8 | uint32(r.B[r.P+3])<<16 | uint32(r.B[r.P+4])<<24
+	if int(i) >= len(n.Members) {
+		return nil
+	}
+	return n.Members[i]
 }
 
 // qualify adds the `user.` package to a name of the program's own types,

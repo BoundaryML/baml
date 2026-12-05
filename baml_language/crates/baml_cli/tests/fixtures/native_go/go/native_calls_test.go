@@ -546,9 +546,6 @@ func TestPanicsHaveTheirClass(t *testing.T) {
 
 // A BAML panic a callback gets from a nested call stays that panic.
 func TestPanicFromANestedCallStaysAPanic(t *testing.T) {
-	if os.Getenv("BAML_NATIVE_PANIC_PASSTHROUGH") != "1" {
-		t.Skip("pending: the library takes a received panic (tag 13) back in a PANIC reply from its next tip")
-	}
 	_, err := baml_sdk.CallCatchHost(context.Background(), func(ctx context.Context, x int64) (int64, error) {
 		return baml_sdk.Divide(ctx, x, 0)
 	}, 1)
@@ -598,9 +595,6 @@ func TestUnionsOfTwoListsInsideFunctionTypes(t *testing.T) {
 // callback argument, a function value result) arrive as the member they
 // are.
 func TestEmptyContainersReachTheHostAsTheirMember(t *testing.T) {
-	if os.Getenv("BAML_NATIVE_MEMBER_TO_HOST") != "1" {
-		t.Skip("pending: the library sends tag 16 to the host from its next tip")
-	}
 	ctx := context.Background()
 	for which, want := range []baml_sdk.StringListOrIntListKind{
 		baml_sdk.NewStringListOrIntListFromStringList(nil).Kind(),

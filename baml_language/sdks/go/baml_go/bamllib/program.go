@@ -708,7 +708,16 @@ func (c *Call) Run() (*Reader, error) {
 		c.reader = Reader{B: data, prog: c.p}
 		return &c.reader, nil
 	}
-	err = c.p.statusErrorAt(c.ctx, status, data, c.throws)
+	// A thrown value under a declared union throws type names its member
+	// (tag 16): read it against that type (a function value's, or the
+	// exported function's).
+	throws := c.throws
+	if throws == nil && c.kind == targetExport {
+		if d := &c.p.lib.desc; c.target < uint64(len(d.Functions)) {
+			throws = d.Functions[c.target].Throws
+		}
+	}
+	err = c.p.statusErrorAt(c.ctx, status, data, throws)
 	c.release()
 	return nil, err
 }
