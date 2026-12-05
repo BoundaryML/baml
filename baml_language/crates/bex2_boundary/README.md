@@ -177,6 +177,23 @@ compiled code checks such a caught value before using it. A function value
 or future returned inside another value can be released, not called or
 passed back.
 
+**Handles in accepted bytes.** A handle named in bytes the library accepted
+(a call that got a call id, a reply that got OK) stays valid until the
+library has read those bytes or dropped them, whatever the host does to it
+meanwhile. The host may release such a handle as soon as the call that
+handed over the bytes has returned. The library reads an async call's
+arguments on a worker after `baml_lib_call` returned, and a host reply when
+the waiting task resumes, possibly long after the reply function returned
+OK: so when it accepts such bytes it pins every handle in them (found by
+the same read-only walk that finds host value tokens), and a release of a
+pinned handle takes effect when the last pin goes, once the bytes were
+decoded (the decoded values then keep the objects alive) or dropped
+(cancelled before decoding, a reply nobody reads, refused bytes). Until then
+the id still resolves; a host must not rely on that. Calls whose declared
+types cannot hold a handle (no opaque class, function, future, `unknown` or
+interface in them) are not scanned, and `baml_lib_call_sync` arguments are
+read before it returns, so they need no pins.
+
 `baml_lib_release(handle)` forgets a handle. A released or unknown handle is
 refused wherever it is used (status Refused, or `BAML_LIB_UNKNOWN_HANDLE` from
 `release`); ids are never reused for another object: an id carries a tag

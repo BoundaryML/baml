@@ -93,6 +93,7 @@ type Rec = int | Rec[]
 function recursive(x: Rec) -> Rec { x }
 function with_duration(d: baml.time.Duration) -> int { 1 }
 function with_secret(s: Secret) -> string { s.name }
+function make_secret(n: string) -> Secret { Secret { name: n, _token: "t" } }
 
 // Names the generated code uses, or the host languages define.
 function under(_c: int, _rt: int, _baml_c: int, _baml_rt: int, _baml_UNSET: int, _baml_extra: int) -> int { _c + _rt + _baml_c + _baml_rt + _baml_UNSET + _baml_extra }
