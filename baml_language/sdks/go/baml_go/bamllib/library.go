@@ -424,14 +424,23 @@ func (l *Library) call(ctx context.Context, kind uint32, target uint64, mayWait 
 		// still arrives: a detached waiter keeps the call's handles alive
 		// until then, and b gets a fresh channel.
 		l.mu.Lock()
-		if _, ok := l.waiters[callID]; ok {
+		_, registered := l.waiters[callID]
+		if registered {
 			l.waiters[callID] = &waiter{ch: b.wt.ch, pins: append([]*Handle(nil), b.wt.pins...), discard: b.discard}
-		} else {
-			// Delivered meanwhile: the pins are already given back.
 		}
 		l.mu.Unlock()
-		l.api.cancel(callID)
-		b.wt.ch = make(chan event, 1)
+		if registered {
+			l.api.cancel(callID)
+			b.wt.ch = make(chan event, 1)
+		} else {
+			// Delivered meanwhile: wait until the pump has given the pins
+			// back (it sends the event after), and read the result nobody
+			// will, so its handles are released.
+			ev := <-b.wt.ch
+			if b.discard != nil {
+				go b.discard(ev.status, ev.data)
+			}
+		}
 		b.wt.ctx, b.wt.pins = nil, nil
 		b.args.commit()
 		// The detached waiter (or the delivery) unpins; this write must not.
