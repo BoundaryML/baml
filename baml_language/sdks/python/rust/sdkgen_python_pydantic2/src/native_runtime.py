@@ -860,7 +860,6 @@ class NativeClosure:
         self._ref = HandleRef(hid, _state)
 
     def _encode(self, args, kwargs):
-        opts = start(kwargs.pop("_baml", None))
         names = self._spec.names
         if names is None:
             # A function value that came through `unknown` (tag 12) has no
@@ -893,11 +892,12 @@ class NativeClosure:
             self._spec.args(values, w)
         except ArgError as e:
             raise TypeError(f"BAML closure: invalid argument: {e}") from None
-        return bytes(w), opts
+        return bytes(w)
 
     def _prepare(self, args, kwargs):
+        opts = start(kwargs.pop("_baml", None))
         try:
-            data, opts = self._encode(args, kwargs)
+            data = self._encode(args, kwargs)
             hid = self._ref.live("this BAML closure")
         except BaseException:
             # Nothing reaches the library: let go of what the arguments
@@ -976,45 +976,71 @@ _SLOT = {"ids": 0, "refs": 1, "tokens": 2}
 _NOTHING = ((), (), ())
 
 
+# A stack of frames, one per call (or reply) being encoded on this thread:
+# a BAML call made while another call's arguments are encoded (by user code
+# an encoder runs, such as an int subclass's __int__) gets a frame of its
+# own, so it never takes, binds or drops what the outer call registered.
+def _stack():
+    st = getattr(_pending, "s", None)
+    if st is None:
+        st = _pending.s = []
+    return st
+
+
+def _begin():
+    """A new frame: called once per call (`start`) and per reply (`_answer`)
+    before anything is encoded. None until something is registered in it
+    (most calls register nothing)."""
+    _stack().append(None)
+
+
 def _plist(name):
-    p = getattr(_pending, "p", None)
-    if p is None:
-        p = _pending.p = [[], [], []]
-    return p[_SLOT[name]]
+    st = _stack()
+    if not st:
+        st.append(None)
+    f = st[-1]
+    if f is None:
+        f = st[-1] = [None, None, None]
+    i = _SLOT[name]
+    xs = f[i]
+    if xs is None:
+        xs = f[i] = []
+    return xs
 
 
 def _take(name):
-    p = getattr(_pending, "p", None)
-    if p is None:
+    st = getattr(_pending, "s", None)
+    if not st:
+        return ()
+    f = st[-1]
+    if f is None:
         return ()
     i = _SLOT[name]
-    xs = p[i]
+    xs = f[i]
     if not xs:
         return ()
-    p[i] = []
+    f[i] = None
     return xs
 
 
 def _take_reply():
-    """(pinned handles, host value sends) registered on this thread, taken
-    at once; host function ids stay."""
-    p = getattr(_pending, "p", None)
-    if p is None or not (p[1] or p[2]):
+    """(pinned handles, host value sends) of the reply being encoded: its
+    frame is taken."""
+    st = getattr(_pending, "s", None)
+    f = st.pop() if st else None
+    if f is None:
         return (), ()
-    refs, tokens = p[1], p[2]
-    p[1] = []
-    p[2] = []
-    return refs, tokens
+    return f[1] or (), f[2] or ()
 
 
 def _take_all():
-    """(host function ids, pinned handles, host value sends) this thread's
-    arguments or reply registered, all taken at once."""
-    p = getattr(_pending, "p", None)
-    if p is None or not (p[0] or p[1] or p[2]):
+    """(host function ids, pinned handles, host value sends) the call's
+    arguments registered: its frame is taken."""
+    st = getattr(_pending, "s", None)
+    f = st.pop() if st else None
+    if f is None:
         return _NOTHING
-    _pending.p = [[], [], []]
-    return p[0], p[1], p[2]
+    return f[0] or (), f[1] or (), f[2] or ()
 
 
 def _drop_pending():
@@ -1030,19 +1056,24 @@ def _drop_pending():
 
 
 def _mark():
-    """Where this thread's pending lists are: a union member that fails
-    after registering something rolls back to it (`_rollback`)."""
-    p = getattr(_pending, "p", None)
-    if p is None:
+    """Where this frame's lists are: a union member that fails after
+    registering something rolls back to it (`_rollback`)."""
+    st = getattr(_pending, "s", None)
+    if not st:
         return (0, 0, 0)
-    return (len(p[0]), len(p[1]), len(p[2]))
+    f = st[-1]
+    if f is None:
+        return (0, 0, 0)
+    return (len(f[0] or ()), len(f[1] or ()), len(f[2] or ()))
 
 
 def _rollback(m):
-    p = getattr(_pending, "p", None)
-    if p is None:
+    stack = getattr(_pending, "s", None)
+    if not stack:
         return
-    ids, refs, tokens = p
+    if stack[-1] is None:
+        return
+    ids, refs, tokens = (x if x is not None else [] for x in stack[-1])
     st = _state
     for hid in ids[m[0]:]:
         if st is not None:
@@ -2233,7 +2264,7 @@ class _State:
         timeout = 0
         if opts is not None:
             try:
-                opts = start(opts)
+                opts = _as_opts(opts)
                 timeout = _deadline(opts)
             except _ExpiredDeadline:
                 _drop_pending()
@@ -2402,7 +2433,7 @@ class _State:
         timeout = 0
         if opts is not None:
             try:
-                opts = start(opts)
+                opts = _as_opts(opts)
                 timeout = _deadline(opts)
             except _ExpiredDeadline:
                 _drop_pending()
@@ -2501,7 +2532,7 @@ class _State:
         value sends, pinned handles). The sender lets go of the pins once the
         reply function returned: the library keeps the handles of a reply it
         accepted until it has read it ("Handles in accepted bytes")."""
-        _unpin(_take_reply()[0])
+        _begin()
         try:
             status, data = self._reply(h, value, exc)
         except BaseException as e:  # noqa: BLE001 - a reply always goes out
@@ -3062,7 +3093,18 @@ class _Opts:
 
 
 def start(opts):
-    """Called by a generated body before it encodes the arguments."""
+    """Called once per call, before its arguments are encoded: checks the
+    options and opens the call's pending frame (`_begin`)."""
+    if opts is not None and type(opts) is not _Opts:
+        opts = _as_opts(opts)
+    st = getattr(_pending, "s", None)
+    if st is None:
+        st = _pending.s = []
+    st.append(None)  # the call's frame (`_begin`)
+    return opts
+
+
+def _as_opts(opts):
     if opts is None or type(opts) is _Opts:
         return opts
     _check_options(opts)
@@ -3465,9 +3507,13 @@ def prepare(fi, fqn):
     """Called by a function's argument encoder until the function is known
     to be usable: loads the library, binds the tables, and says a function
     is not available before its arguments are read."""
-    st = ensure()
-    if st.fids[fi] < 0:
-        st.unavailable(fi, fqn)
+    try:
+        st = ensure()
+        if st.fids[fi] < 0:
+            st.unavailable(fi, fqn)
+    except BaseException:
+        _drop_pending()  # the frame `start` opened
+        raise
 
 
 def call_sync(fi, args, opts, fqn, dec=None):

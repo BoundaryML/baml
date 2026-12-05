@@ -624,3 +624,24 @@ def test_a_nested_error_outside_the_callback_throws_type_is_a_contract_violation
     with pytest.raises(BamlPanic) as e:
         s.call_catch_host_sync(lambda x: s.throw_my_error_sync(1), 1)
     assert e.value.class_name == "baml.panics.HostContractViolation"
+
+
+def test_a_baml_call_made_while_arguments_are_encoded_keeps_to_its_own():
+    # User code an encoder runs (an int subclass's __int__) makes BAML calls
+    # on the same thread while the outer call's arguments are encoded: a
+    # nested call that is refused used to drop the callback the outer call
+    # had registered ("host function N is not known").
+    class RefusedInside(int):
+        def __int__(self):
+            with pytest.raises(TypeError):
+                s.echo_int_sync("not an int")
+            return int.__int__(self)
+
+    class CallsInside(int):
+        def __int__(self):
+            assert s.echo_int_sync(5) == 5
+            return int.__int__(self)
+
+    for x in (RefusedInside(4), CallsInside(4)):
+        assert s.apply_sync(lambda v: v * 10, x) == 40
+        assert asyncio.run(s.apply(lambda v: v * 10, x)) == 40
