@@ -278,6 +278,36 @@ describe("callbacks, as today's back end gives them", () => {
     expect(await until(() => stats().handles <= handles + 5)).toBe(true);
   });
 
+  it("an empty list or map under two list or map members, to a callback and from a function value", async () => {
+    const seen: unknown[] = [];
+    expect(await s.lists_to_callback((xs, m) => (seen.push([xs, { ...m }]), 1))).toBe(2);
+    expect(seen).toEqual([[[], {}], [["a"], { k: 1 }]]);
+    const lists = s.make_lists_fn_sync();
+    expect(lists.callSync(true)).toEqual([]);
+    expect(await lists(false)).toEqual([1, 2]);
+    const maps = s.make_maps_fn_sync();
+    expect({ ...(maps.callSync(true) as object) }).toEqual({});
+    expect({ ...((await maps(false)) as object) }).toEqual({ k: "v" });
+  });
+
+  it("values naming their union member (tag 16) decode against the declared type", async () => {
+    const { Reader } = await import("./baml_sdk/_baml_rt.js");
+    const u32 = (n: number) => [n & 255, (n >> 8) & 255, (n >> 16) & 255, n >>> 24];
+    const read = (t: unknown, bytes: number[]) => rt.decDeclared(t, new Reader(Buffer.from(bytes)));
+    const lists = { kind: "union", members: [{ kind: "list", of: { kind: "string" } }, { kind: "list", of: { kind: "int" } }] };
+    const maps = { kind: "union", members: [{ kind: "map", key: { kind: "string" }, value: { kind: "int" } }, { kind: "map", key: { kind: "string" }, value: { kind: "string" } }] };
+    // `int[]`, empty; `int[]` with 7; an empty map named as the second member.
+    expect(read(lists, [16, ...u32(1), ...u32(0)])).toEqual([]);
+    expect(read(lists, [16, ...u32(1), ...u32(1), 7, 0, 0, 0, 0, 0, 0, 0])).toEqual([7]);
+    expect({ ...(read(maps, [16, ...u32(1), ...u32(0)]) as object) }).toEqual({});
+    // Nested: a list of such unions, an optional around one, the plain form.
+    expect(read({ kind: "list", of: lists }, [7, ...u32(2), 16, ...u32(0), ...u32(0), 16, ...u32(1), ...u32(0)])).toEqual([[], []]);
+    expect(read({ kind: "optional", of: lists }, [16, ...u32(0), ...u32(1), ...u32(1), 0x61])).toEqual(["a"]);
+    expect(read(lists, [7, ...u32(1), 2, 5, 0, 0, 0, 0, 0, 0, 0])).toEqual([5]);
+    // Under `unknown` the plain form only.
+    expect(read({ kind: "unknown" }, [4, ...u32(1), 0x62])).toBe("b");
+  });
+
   it("calling a function value with a missing or extra argument", async () => {
     const add = s.make_adder_sync(10);
     expect(() => (add as any).callSync()).toThrow(rt.BamlInvalidArgumentError);

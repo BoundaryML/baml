@@ -35,6 +35,7 @@ import {
   ArgError,
   BamlAbortError,
   BamlInvalidArgumentError,
+  decodeTyped,
   beginArgs,
   BamlCancelledError,
   BamlError,
@@ -488,6 +489,14 @@ export class State {
       }
     });
     registry.types = this.describe.types;
+    // Function types in full, by key, from every whole parameter and result.
+    const fnTypes = new Map<string, any>();
+    for (const f of this.describe.functions) {
+      for (const t of [...f.params.map((p: any) => p.type), f.returns]) {
+        if (t?.kind === "function" && t.params !== undefined) fnTypes.set(this.ckey(t), t);
+      }
+    }
+    for (const spec of fnSpecs) spec.described = fnTypes.get(spec.key) ?? null;
     resetDerived();
     const byName = new Map<string, any>();
     for (const t of this.describe.types) byName.set(t.qualified_name, t);
@@ -698,7 +707,15 @@ export class State {
   }
 
   /** A sync call of an export (kind 0) or a function value (kind 1). */
-  runSync(kind: number, target: number | bigint, args: Uint8Array, frame: ArgFrame, ctl: Controls | null, fqn: string): Reader {
+  runSync(
+    kind: number,
+    target: number | bigint,
+    args: Uint8Array,
+    frame: ArgFrame,
+    ctl: Controls | null,
+    fqn: string,
+    throwsType: any = null,
+  ): Reader {
     // As today: a JS function cannot be passed to a sync call (Node cannot
     // run it while the call blocks the event loop). Refused before the call.
     if (frame.hostFns.length > 0) {
@@ -775,7 +792,7 @@ export class State {
     if (status !== RETURNED) {
       this.decoding++;
       try {
-        this.throwCall(status, data!, fqn, ctl, false);
+        this.throwCall(status, data!, fqn, ctl, false, throwsType);
       } finally {
         this.decoding--;
       }
@@ -805,6 +822,7 @@ export class State {
     ctl: Controls | null,
     fqn: string,
     decode: (r: Reader) => T,
+    throwsType: any = null,
   ): Promise<T> {
     if (process.versions.bun !== undefined) {
       this.abortFrame(frame);
@@ -860,7 +878,7 @@ export class State {
     });
     try {
       const [status, data] = await done;
-      if (status !== RETURNED) this.throwCall(status, data, fqn, ctl, true);
+      if (status !== RETURNED) this.throwCall(status, data, fqn, ctl, true, throwsType);
       return decode(new Reader(data));
     } finally {
       if (onAbort !== null) signal!.removeEventListener("abort", onAbort);
@@ -1068,7 +1086,7 @@ export class State {
     const run = () => {
       let args: unknown[];
       try {
-        args = hostArgs(data);
+        args = hostArgs(data, h.spec.described);
       } catch (e) {
         send(() => errorAnswer(this, h, e));
         return;
@@ -1109,9 +1127,11 @@ export class State {
   /** Throws what a finished call's status means. A JS error a callback
    * threw that BAML code passed on (a `baml.errors.HostCallable` holding it
    * as a host value) comes back as the same object, as today. */
-  throwCall(status: number, data: Buffer, fqn: string, ctl: Controls | null, asynchronous: boolean): never {
+  throwCall(status: number, data: Buffer, fqn: string, ctl: Controls | null, asynchronous: boolean, throwsType: any = null): never {
     if (status === THREW) {
-      const value = decAny(new Reader(data));
+      // A thrown value of a call through a function value is read against
+      // the function type's throws type (it may name its union member).
+      const value = throwsType !== null ? decDeclared(throwsType, new Reader(data)) : decAny(new Reader(data));
       const original = hostErrorOf(this, value);
       if (original !== NONE) throw original;
       const className = classNameOf(value);
@@ -1148,13 +1168,54 @@ function isPromiseLike(v: unknown): v is PromiseLike<unknown> {
   return v !== null && (typeof v === "object" || typeof v === "function") && typeof (v as any).then === "function";
 }
 
-/** A host call's arguments: a count, then each self-describing. */
-function hostArgs(data: Buffer): unknown[] {
+/** A host call's arguments: a count, then each self-describing, read
+ * against the parameter types of its function type. */
+function hostArgs(data: Buffer, described: any): unknown[] {
   const r = new Reader(data);
   const n = r.u32();
   const out: unknown[] = new Array(n);
-  for (let i = 0; i < n; i++) out[i] = decAny(r);
+  for (let i = 0; i < n; i++) out[i] = decDeclared(described?.params?.[i], r);
   return out;
+}
+
+/** A self-describing value the library sent where `t` (a `describe` type)
+ * is declared: at a union position it may name its member (tag 16, a member
+ * index into the flat member list, then that member's typed form); inside
+ * lists, tuples and maps the same holds for their element types. Under
+ * `unknown` (or with no declared type) it is plain self-describing. */
+export function decDeclared(t: any, r: Reader): unknown {
+  if (t === null || t === undefined) return decAny(r);
+  const tag = r.buf[r.p];
+  const u = t.kind === "optional" ? t.of : t;
+  if (tag === 16) {
+    r.p++;
+    const i = r.u32();
+    if (u.kind !== "union") throw new Error(`tag 16 where the declared type is ${u.kind}`);
+    return decodeTyped(u.members[i], r);
+  }
+  if ((tag === 7 && u.kind === "list") || (tag === 9 && u.kind === "tuple")) {
+    r.p++;
+    const n = r.u32();
+    const out: unknown[] = new Array(n);
+    for (let i = 0; i < n; i++) out[i] = decDeclared(u.kind === "list" ? u.of : u.items[i], r);
+    return out;
+  }
+  if (tag === 8 && u.kind === "map") {
+    r.p++;
+    const n = r.u32();
+    const out: Record<string, unknown> = Object.create(null);
+    for (let i = 0; i < n; i++) {
+      const k = decDeclared(u.key, r);
+      setKeyOf(out, String(k), decDeclared(u.value, r));
+    }
+    return out;
+  }
+  return decAny(r);
+}
+
+function setKeyOf(m: Record<string, unknown>, k: string, v: unknown): void {
+  if (k === "__proto__") Object.defineProperty(m, k, { value: v, enumerable: true, writable: true, configurable: true });
+  else m[k] = v;
 }
 
 /** Encodes with a frame of its own, so the host value tokens the bytes send
@@ -1535,7 +1596,14 @@ export interface FnSpec {
   readonly throws: ((v: unknown, w: Writer) => void) | null | false;
   readonly args: (xs: unknown[], w: Writer) => void;
   readonly key: string;
+  /** The function type as `describe` writes it in full (parameter types,
+   * result, throws), bound at load: values the library sends at a union
+   * position may name their member (tag 16), read against these types. */
+  described: any;
 }
+
+/** Every function type of the SDK, bound to its `describe` type at load. */
+const fnSpecs: FnSpec[] = [];
 
 export function fnSpec(
   names: readonly string[],
@@ -1544,7 +1612,9 @@ export function fnSpec(
   args: FnSpec["args"],
   key: string,
 ): FnSpec {
-  return { names, ret, throws, args, key };
+  const spec: FnSpec = { names, ret, throws, args, key, described: null };
+  fnSpecs.push(spec);
+  return spec;
 }
 
 let nextHostFn = 1;
@@ -1623,11 +1693,12 @@ export function closure(spec: FnSpec, id: bigint): (...args: unknown[]) => Promi
     }
     const frame = takeArgs();
     const bytes = Buffer.from(w.bytes());
-    if (asynchronous) return st.runAsync(1, target, bytes, frame, ctl, "BAML closure", decAny);
-    const r = st.runSync(1, target, bytes, frame, ctl, "BAML closure");
+    const ret = (r: Reader) => decDeclared(spec.described?.returns, r);
+    if (asynchronous) return st.runAsync(1, target, bytes, frame, ctl, "BAML closure", ret, spec.described?.throws);
+    const r = st.runSync(1, target, bytes, frame, ctl, "BAML closure", spec.described?.throws);
     st.decoding++;
     try {
-      return decAny(r);
+      return ret(r);
     } finally {
       st.decoding--;
     }

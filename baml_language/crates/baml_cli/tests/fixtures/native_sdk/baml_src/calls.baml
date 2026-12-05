@@ -213,3 +213,26 @@ function host_error_fields(f: (int) -> int throws baml.errors.HostCallable, x: i
   };
   r
 }
+
+// Values at a union position that only the member tells apart (an empty
+// list under two list members, an empty map under two map members): a
+// callback's arguments and a function value's result.
+function lists_to_callback(f: (string[] | int[], map<string, int> | map<string, string>) -> int) -> int {
+  let xs: int[] = [];
+  let m: map<string, string> = {};
+  f(xs, m) + f(["a"], {"k": 1})
+}
+
+function make_lists_fn() -> (bool) -> string[] | int[] throws never {
+  (empty: bool) -> string[] | int[] {
+    let xs: int[] = [];
+    if (empty) { xs } else { [1, 2] }
+  }
+}
+
+function make_maps_fn() -> (bool) -> map<string, int> | map<string, string> throws never {
+  (empty: bool) -> map<string, int> | map<string, string> {
+    let m: map<string, string> = {};
+    if (empty) { m } else { {"k": "v"} }
+  }
+}
