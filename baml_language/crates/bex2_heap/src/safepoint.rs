@@ -1485,6 +1485,24 @@ impl OSWorker {
         Value::from_object_header(hdr, raw)
     }
 
+    /// Watches the settled future `future` (see `Heap::watch_future`). Does not
+    /// allocate.
+    pub fn watch_future(
+        &self,
+        future: Value,
+        on_unobserved: unsafe extern "C" fn(*mut c_void),
+        on_observed: unsafe extern "C" fn(*mut c_void),
+        data: *mut c_void,
+    ) {
+        debug_assert_eq!(future.type_id(), tag::FUTURE);
+        self.runtime.heap.watch_future(
+            future.as_ptr_unchecked().cast(),
+            on_unobserved,
+            on_observed,
+            data,
+        );
+    }
+
     /// Allocates an [`OwnedObject`] tracked for finalization when unreachable.
     pub fn alloc_owned(
         &mut self,

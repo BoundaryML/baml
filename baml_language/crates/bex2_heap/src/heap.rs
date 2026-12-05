@@ -12,7 +12,10 @@ use std::{
 };
 
 use bex2_heap_types::{
-    object::{BytesObject, ExternalStringObject, InstanceObject, OwnedObject, checked_align_up_16},
+    object::{
+        BytesObject, ExternalStringObject, FutureObject, InstanceObject, OwnedObject,
+        checked_align_up_16,
+    },
     value::VALUE_ALIGN,
 };
 
@@ -110,6 +113,9 @@ pub struct Heap {
     pub(crate) bump: AtomicUsize,
     /// All live `OwnedObject` pointers in the active space (swept during STW GC).
     pub(crate) owned_objects: Mutex<Vec<SendPtr<OwnedObject>>>,
+    /// Settled futures an embedder watches (swept during STW GC like owned
+    /// objects, see [`WatchedFuture`]).
+    pub(crate) watched_futures: Mutex<Vec<WatchedFuture>>,
     /// Number of `OwnedObject`s allocated since the last GC.
     pub(crate) owned_since_gc: AtomicUsize,
     /// Number of `OwnedObject`s that survived the last GC.
@@ -155,6 +161,7 @@ impl Heap {
             space_end: AtomicUsize::new(end),
             bump: AtomicUsize::new(start),
             owned_objects: Mutex::new(Vec::new()),
+            watched_futures: Mutex::new(Vec::new()),
             owned_since_gc: AtomicUsize::new(0),
             owned_live_after_gc: AtomicUsize::new(0),
             cleanup_instances: Mutex::new(Vec::new()),
@@ -292,6 +299,26 @@ impl Heap {
         }
     }
 
+    /// Watches a settled future: after the collection that finds it
+    /// unreachable, `on_unobserved(data)` runs when nobody observed it
+    /// (`FUTURE_OBSERVED_BIT` clear), otherwise `on_observed(data)`; both run
+    /// after the world resumes, like owned-object destructors, and exactly one
+    /// of them runs once (at teardown, `on_observed`).
+    pub fn watch_future(
+        &self,
+        future: *mut FutureObject,
+        on_unobserved: unsafe extern "C" fn(*mut c_void),
+        on_observed: unsafe extern "C" fn(*mut c_void),
+        data: *mut c_void,
+    ) {
+        self.watched_futures.lock().unwrap().push(WatchedFuture {
+            future,
+            on_unobserved,
+            on_observed,
+            data,
+        });
+    }
+
     /// Registers a heap-allocated `OwnedObject` for finalizer sweeping.
     #[inline]
     pub fn register_owned(&self, obj: *mut OwnedObject) {
@@ -340,8 +367,24 @@ impl Default for Heap {
     }
 }
 
+/// One watched future (see [`Heap::watch_future`]).
+pub(crate) struct WatchedFuture {
+    pub(crate) future: *mut FutureObject,
+    pub(crate) on_unobserved: unsafe extern "C" fn(*mut c_void),
+    pub(crate) on_observed: unsafe extern "C" fn(*mut c_void),
+    pub(crate) data: *mut c_void,
+}
+
+// SAFETY: the pointer is only read and updated by the collector during a
+// stop-the-world pause; `data` belongs to the embedder's callbacks.
+unsafe impl Send for WatchedFuture {}
+
 impl Drop for Heap {
     fn drop(&mut self) {
+        for w in self.watched_futures.get_mut().unwrap().drain(..) {
+            // SAFETY: the embedder's callback, run once.
+            unsafe { (w.on_observed)(w.data) };
+        }
         // Run finalizers on any remaining owned objects when the runtime tears down.
         for SendPtr(ptr) in self.owned_objects.get_mut().unwrap().drain(..) {
             if !ptr.is_null() {

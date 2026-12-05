@@ -11,9 +11,9 @@ use bex2_heap_types::value::TYPE_ID_MASK;
 use bex2_heap_types::{
     layout::{
         ARRAY_SIZE, BOUND_METHOD_SIZE, BYTES_SIZE, CELL_SIZE, CLASS_SIZE, ENUM_SIZE,
-        ENUM_VARIANT_SIZE, EXTERNAL_STRING_SIZE, FUTURE_SIZE, HOST_CLOSURE_SIZE, INTERFACE_SIZE,
-        MAP_SIZE, OWNED_SIZE, PACKAGE_SIZE, RAW_FUNCTION_SIZE, ROOT_IS_VALUE, STACK_MAP_VALUE,
-        STRING_SLICE_SIZE, TYPE_SIZE,
+        ENUM_VARIANT_SIZE, EXTERNAL_STRING_SIZE, FUTURE_OBSERVED_BIT, FUTURE_SIZE,
+        HOST_CLOSURE_SIZE, INTERFACE_SIZE, MAP_SIZE, OWNED_SIZE, PACKAGE_SIZE, RAW_FUNCTION_SIZE,
+        ROOT_IS_VALUE, STACK_MAP_VALUE, STRING_SLICE_SIZE, TYPE_SIZE,
     },
     object::{
         AnchorSegment, ArrayObject, ArrayStorageObject, BigintObject, BoundMethodObject,
@@ -339,6 +339,36 @@ unsafe fn copy_into(
             .store(surviving_owned.len(), Ordering::Relaxed);
         heap.owned_since_gc.store(0, Ordering::Relaxed);
         *owned_guard = surviving_owned;
+    }
+
+    // 6b. Sweep watched futures: update live ones; report dead ones, observed or not.
+    {
+        let mut guard = heap.watched_futures.lock().unwrap();
+        let mut surviving = Vec::with_capacity(guard.len());
+        for mut w in guard.drain(..) {
+            let addr = w.future as usize;
+            if addr < from_start || addr >= from_end {
+                surviving.push(w);
+                continue;
+            }
+            // SAFETY: a dead object stays readable in from-space until the
+            // next collection; a live one holds its forwarding header.
+            let hdr = unsafe { (*w.future).header };
+            if hdr.is_forwarded() {
+                w.future = hdr.forwarding_addr() as *mut FutureObject;
+                surviving.push(w);
+            } else {
+                // SAFETY: as above.
+                let state = unsafe { (*w.future).state.load(Ordering::Acquire) };
+                let notify = if state & FUTURE_OBSERVED_BIT == 0 {
+                    w.on_unobserved
+                } else {
+                    w.on_observed
+                };
+                pending.owned_drops.push((notify, w.data));
+            }
+        }
+        *guard = surviving;
     }
 
     // 7. Sweep external BytesObjects and ExternalStringObjects: keep live Arc<[u8]>s,

@@ -2204,6 +2204,7 @@ fn sig_with_type_params(names: &[&str]) -> RuntimeSignature {
         param_names: vec![],
         param_types: vec![],
         param_has_default: vec![],
+        param_default_digests: vec![],
         return_type: TyTemplate::Int,
         throws_type: TyTemplate::Never,
         docstring: None,
