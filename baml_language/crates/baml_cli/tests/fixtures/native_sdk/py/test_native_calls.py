@@ -395,6 +395,20 @@ def test_a_runtime_panic_passes_through_a_callback():
         assert p.value.class_name == "baml.panics.DivisionByZero", f
 
 
+def test_a_panic_built_in_python_is_thrown_as_its_value():
+    # As today: a BamlPanic a callback builds itself (not one a nested BAML
+    # call raised) is thrown as its value, against the declared throws type.
+    def boom(x):
+        raise BamlPanic("p")
+
+    with pytest.raises(BamlError) as e:
+        s.apply_sync(boom, 1)
+    assert e.value.value == "p"
+    with pytest.raises(BamlPanic) as p:
+        s.apply_never_sync(boom, 1)
+    assert p.value.class_name == "baml.panics.HostContractViolation"
+
+
 def test_callback_failures_as_today():
     # A result that cannot be written at all is a contract violation.
     bad = Person.model_construct(name=1, age="x", tags=[], address=None, nick=None)
@@ -440,3 +454,81 @@ def test_handle_objects_copy_and_print():
         pickle.dumps(d)
     t = s.new_token_sync()
     assert repr(t) == "<CancelToken>"
+
+
+# -- union positions: tag 16 ---------------------------------------------------
+
+
+def test_empty_list_and_map_under_two_members():
+    # Today the library sends these plain; with tag 16 it names the member.
+    # Either way: a callback argument and a function value's result.
+    seen = []
+
+    def cb(xs, m):
+        seen.append((xs, m))
+        return len(xs) + len(m)
+
+    assert s.cb_union_empty_sync(cb, False) == 0
+    assert s.cb_union_empty_sync(cb, True) == 3
+
+    async def acb(xs, m):
+        seen.append((xs, m))
+        return 0
+
+    asyncio.run(s.cb_union_empty(acb, False))
+    assert seen == [([], {}), ([1, 2], {"a": 1}), ([], {})]
+    assert s.mk_union_list_fn_sync().call_sync(False) == []
+    assert s.mk_union_list_fn_sync().call_sync(True) == [1, 2]
+    assert s.mk_union_map_fn_sync().call_sync(False) == {}
+    assert asyncio.run(s.mk_union_map_fn_sync()(True)) == {"a": 1}
+
+
+def test_tag_16_reads_the_member_typed_form():
+    """The bytes the library will send at a union position: tag 16, the
+    member index into describe's flat member list, the member's typed form;
+    read against the declared type of a callback's parameter and of a
+    function value's result (before the library sends them)."""
+    import struct
+    from types import SimpleNamespace
+
+    from baml_sdk import _baml_native as rt
+
+    st = rt.ensure()
+
+    def is_lists(t):
+        return t.get("kind") == "union" and all(m.get("kind") == "list" for m in t["members"])
+
+    def is_maps(t):
+        return t.get("kind") == "union" and all(m.get("kind") == "map" for m in t["members"])
+
+    cb_key = next(k for k, t in st.fn_types.items() if len(t["params"]) == 2 and is_lists(t["params"][0]) and is_maps(t["params"][1]))
+    lst_key = next(k for k, t in st.fn_types.items() if is_lists(t["returns"]))
+    map_key = next(k for k, t in st.fn_types.items() if is_maps(t["returns"]))
+    ft = st.fn_types[cb_key]
+    li = next(i for i, m in enumerate(ft["params"][0]["members"]) if m["of"]["kind"] == "int")
+    mi = next(i for i, m in enumerate(ft["params"][1]["members"]) if m["value"]["kind"] == "int")
+    u32 = lambda n: struct.pack("<I", n)  # noqa: E731
+    i64 = lambda n: struct.pack("<q", n)  # noqa: E731
+    empty_list = b"\x10" + u32(li) + u32(0)
+    empty_map = b"\x10" + u32(mi) + u32(0)
+    full_list = b"\x10" + u32(li) + u32(2) + i64(1) + i64(2)
+    full_map = b"\x10" + u32(mi) + u32(1) + u32(1) + b"a" + i64(5)
+
+    args = st._host_args(u32(2) + empty_list + empty_map, SimpleNamespace(key=cb_key))
+    assert args == [[], {}]
+    args = st._host_args(u32(2) + full_list + full_map, SimpleNamespace(key=cb_key))
+    assert args == [[1, 2], {"a": 5}]
+    # The plain form is still read.
+    plain = b"\x07" + u32(0) + b"\x08" + u32(0)
+    assert st._host_args(u32(2) + plain, SimpleNamespace(key=cb_key)) == [[], {}]
+
+    lt = st.fn_types[lst_key]["returns"]
+    mt = st.fn_types[map_key]["returns"]
+    li2 = next(i for i, m in enumerate(lt["members"]) if m["of"]["kind"] == "int")
+    mi2 = next(i for i, m in enumerate(mt["members"]) if m["value"]["kind"] == "int")
+    assert st.fn_result(SimpleNamespace(key=lst_key))(b"\x10" + u32(li2) + u32(0)) == []
+    assert st.fn_result(SimpleNamespace(key=lst_key))(b"\x10" + u32(li2) + u32(1) + i64(9)) == [9]
+    assert st.fn_result(SimpleNamespace(key=map_key))(b"\x10" + u32(mi2) + u32(0)) == {}
+    # Not a union position: tag 16 is refused.
+    with pytest.raises(ValueError):
+        st.decode_at({"kind": "int"}, b"\x10" + u32(0) + i64(1), 0)

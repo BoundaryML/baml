@@ -212,3 +212,28 @@ function throw_dur(ms: int) -> int throws baml.time.Duration {
 function cb_map(f: (map<string, int>) -> map<string, int>, m: map<string, int>) -> int {
   f(m).length()
 }
+
+// Union positions the library writes as tag 16 (a member index, then the
+// member's typed form): an empty list or map says which member it is only so.
+type ListsU = string[] | int[]
+type MapsU = map<string, string> | map<string, int>
+
+function cb_union_empty(f: (ListsU, MapsU) -> int, full: bool) -> int {
+  let xs: int[] = if (full) { [1, 2] } else { [] };
+  let m: map<string, int> = if (full) { {"a": 1} } else { {} };
+  f(xs, m)
+}
+
+function mk_union_list_fn() -> (bool) -> ListsU throws never {
+  (full: bool) -> ListsU {
+    let xs: int[] = if (full) { [1, 2] } else { [] };
+    xs
+  }
+}
+
+function mk_union_map_fn() -> (bool) -> MapsU throws never {
+  (full: bool) -> MapsU {
+    let m: map<string, int> = if (full) { {"a": 1} } else { {} };
+    m
+  }
+}

@@ -845,12 +845,12 @@ class NativeClosure:
     async def __call__(self, *args, **kwargs):
         data, opts, hid = self._prepare(args, kwargs)
         st = _state or ensure()
-        return await st.run_async(1, hid, data, opts, "BAML closure", _d_any0)
+        return await st.run_async(1, hid, data, opts, "BAML closure", st.fn_result(self._spec))
 
     def call_sync(self, *args, **kwargs):
         data, opts, hid = self._prepare(args, kwargs)
         st = _state or ensure()
-        return st.run_sync(1, hid, data, opts, "BAML closure", _d_any0)
+        return st.run_sync(1, hid, data, opts, "BAML closure", st.fn_result(self._spec))
 
     def __repr__(self):
         return "<BamlClosure>"
@@ -859,8 +859,20 @@ class NativeClosure:
 BamlClosure = NativeClosure
 
 
-def _d_any0(b):
-    return d_any(b, 0)[0]
+class _FnResult:
+    """How a call through a function value reads what it gets back: the
+    result and a thrown value against the function type's declared
+    `returns` and `throws` (union positions may come as tag 16)."""
+
+    __slots__ = ("st", "returns", "throws")
+
+    def __init__(self, st, returns, throws):
+        self.st = st
+        self.returns = returns
+        self.throws = throws
+
+    def __call__(self, b):
+        return self.st.decode_at(self.returns, b, 0)[0]
 
 
 # A function value that came through `unknown` (tag 12): no declared type.
@@ -1347,6 +1359,13 @@ class _State:
         self.host_names = None  # host class / enum -> describe name (lazy)
         self.type_by_name = {}  # describe name -> describe type
         self.bad = {}  # describe name of a class or enum -> what differs
+        # Function types in full (whole parameters and results), by key.
+        self.fn_types = {}
+        for f in self.describe["functions"]:
+            for t in [p["type"] for p in f["params"]] + [f["returns"]]:
+                if t.get("kind") == "function" and "params" in t:
+                    self.fn_types.setdefault(self.ckey(t), t)
+        self.fn_results = {}  # function type key -> _FnResult
         self._bind(codecs)
 
     # -- binding the generated codecs to this build of the library -------------
@@ -1673,6 +1692,55 @@ class _State:
         for f in t.get("fields", ()):
             fields[f["name"]], p = self.decode_typed(f["type"], b, p)
         return self.instance_by_name(t["qualified_name"], fields), p
+
+    def decode_at(self, t, b, p):
+        """Reads a self-describing value at a position declared `t` (a
+        describe type, None when not known). At a union position the library
+        writes tag 16: a member index into the flat member list `describe`
+        gives there, then the value in that member's typed form (an empty
+        list under `string[] | int[]` says which member it is). Other tags
+        are read as `d_any` reads them, following `t` into lists, maps and
+        tuples, whose items may be union positions too."""
+        if t is None:
+            return d_any(b, p)
+        tag = b[p]
+        k = t.get("kind")
+        if k == "optional":
+            if tag == 0:
+                return None, p + 1
+            t = t["of"]
+            k = t.get("kind")
+        if tag == 16:
+            if k != "union":
+                raise ValueError(f"tag 16 (a union member) where the declared type is {k}")
+            i = _U32u(b, p + 1)[0]
+            return self.decode_typed(t["members"][i], b, p + 5)
+        if tag == 7 and k == "list":
+            n = _U32u(b, p + 1)[0]
+            p += 5
+            out = []
+            for _ in range(n):
+                x, p = self.decode_at(t["of"], b, p)
+                out.append(x)
+            return out, p
+        if tag == 8 and k == "map":
+            n = _U32u(b, p + 1)[0]
+            p += 5
+            out = {}
+            for _ in range(n):
+                key, p = self.decode_at(t["key"], b, p)
+                out[key], p = self.decode_at(t["value"], b, p)
+            return out, p
+        if tag == 9 and k == "tuple":
+            n = _U32u(b, p + 1)[0]
+            items = t.get("items", ())
+            p += 5
+            out = []
+            for j in range(n):
+                x, p = self.decode_at(items[j] if j < len(items) else None, b, p)
+                out.append(x)
+            return tuple(out), p
+        return d_any(b, p)
 
     def decode_typed(self, t, b, p):
         """Reads a typed value against a `describe` type (for classes the SDK
@@ -2041,7 +2109,7 @@ class _State:
             loop = self._cffi.loop if self._cffi is not None else self._ctypes_loop
             status, data, cid = loop(self, kind, target, args, timeout)
             if status:
-                self.raise_call(status, data, fqn, cid, opts)
+                self.raise_call(status, data, fqn, cid, opts, dec=dec)
             return dec(data) if dec is not None else data
         except _NotAccepted:
             if tokens:
@@ -2088,14 +2156,14 @@ class _State:
         finally:
             self.slots.append(slot)
 
-    def raise_call(self, status, data, fqn, cid, opts, asynchronous=False):
+    def raise_call(self, status, data, fqn, cid, opts, asynchronous=False, dec=None):
         """Raises what a finished call's status means: a Python exception a
         host function raised and BAML code passed on comes back as itself."""
         if status == THREW:
             # Decoded once (a handle in it is owned by one object). A Python
             # exception a callback raised (a host error), which BAML code
             # passed on: the caller gets the same object back, as today.
-            value = d_any(data, 0)[0]
+            value = self.decode_at(getattr(dec, "throws", None), data, 0)[0]
             exc = _host_exception(value)
             if exc is not None:
                 raise exc
@@ -2155,7 +2223,9 @@ class _State:
         try:
             if status == RETURNED and dec is not None:
                 dec(data)
-            elif status in (THREW, PANICKED):
+            elif status == THREW:
+                self.decode_at(getattr(dec, "throws", None), data, 0)
+            elif status == PANICKED:
                 d_any(data, 0)
         except Exception:  # noqa: BLE001 - only releasing
             pass
@@ -2223,21 +2293,36 @@ class _State:
                 # The library ended the call: its running callbacks with it.
                 self._cancel_tasks(cid)
             if status:
-                self.raise_call(status, data, fqn, cid, opts, asynchronous=True)
+                self.raise_call(status, data, fqn, cid, opts, asynchronous=True, dec=dec)
             return dec(data) if dec is not None else data
         finally:
             self._close(seq)
 
     # -- host functions ------------------------------------------------------------
 
-    def _host_args(self, data):
+    def _host_args(self, data, spec):
+        """A host call's arguments, each read against the declared type of
+        its parameter in the callback's function type."""
+        ft = self.fn_types.get(spec.key)
+        params = ft["params"] if ft is not None else ()
         n = _U32u(data, 0)[0]
         p = 4
         args = []
-        for _ in range(n):
-            x, p = d_any(data, p)
+        for j in range(n):
+            x, p = self.decode_at(params[j] if j < len(params) else None, data, p)
             args.append(x)
         return args
+
+    def fn_result(self, spec):
+        """The result decoder of a call through a function value of type
+        `spec`: its result and thrown value read against the declared
+        types."""
+        r = self.fn_results.get(spec.key)
+        if r is None:
+            ft = self.fn_types.get(spec.key)
+            r = _FnResult(self, ft["returns"] if ft else None, ft["throws"] if ft else None)
+            self.fn_results[spec.key] = r
+        return r
 
     def _answer(self, h, cid, value=_MISSING, exc=None):
         """The reply to a host call: (status, bytes, host value sends). It
@@ -2271,9 +2356,11 @@ class _State:
           that does not fit is sent as itself, and the library ends the call
           with `baml.panics.HostContractViolation`; one that cannot be
           written at all is that contract violation, sent by this side;
-        - a `BamlPanic` (a nested BAML call that panicked) stays a panic;
-        - a `BamlError` is thrown as its value, against the declared throws
-          type when it fits, else as itself (a contract violation);
+        - a `BamlPanic` a nested BAML call raised stays that panic: the
+          bytes it came in are sent back as a panic reply;
+        - a `BamlError`, or a `BamlPanic` built in Python, is thrown as its
+          value, against the declared throws type when it fits, else as
+          itself (a contract violation);
         - any other exception (and `BamlError(None)`) is a host error: the
           library builds `baml.errors.HostCallable`, with the exception as a
           host value, so BAML code can catch it and the caller gets the same
@@ -2293,21 +2380,16 @@ class _State:
                 return _REPLY_RETURNED, bytes(w)
             except Exception:  # noqa: BLE001 - no BAML value at all
                 _rollback(m)
-                return _REPLY_PANIC, self._violation(
-                    f"the callable's return value does not inhabit its declared type: result: {why}"
-                )
+                message = f"the callable's return value does not inhabit its declared type: result: {why}"
+                panic = self._violation(message)
+                if panic is not None:
+                    return _REPLY_PANIC, panic
+                return _REPLY_HOST_ERROR, _host_error_bytes(TypeError(message))
         if isinstance(exc, BamlPanic):
             raw = getattr(exc, "_baml_bytes", None)
             if raw is not None:
                 return _REPLY_PANIC, raw
-            w = bytearray()
-            try:
-                e_any(exc.value, w)
-                return _REPLY_PANIC, bytes(w)
-            except Exception:  # noqa: BLE001 - not a panic BAML can read: a host error
-                _rollback(m)
-                w = bytearray()
-        if isinstance(exc, BamlError) and exc.value is not None:
+        if isinstance(exc, (BamlError, BamlPanic)) and exc.value is not None:
             for write in (h.spec.throws, e_any):
                 if not write:
                     continue
@@ -2320,29 +2402,15 @@ class _State:
         return _REPLY_HOST_ERROR, _host_error_bytes(exc)
 
     def _violation(self, message):
-        """A `baml.panics.HostContractViolation` with `message`, self-described
-        (its message string when the library does not list the class)."""
-        w = bytearray()
+        """A `baml.panics.HostContractViolation` with `message`, as a tag 10
+        instance; None when the library does not list the class (then the
+        reply is a host error: a panic is never sent as a bare string)."""
         t = self.type_by_name.get("baml.panics.HostContractViolation")
-        if t is not None and t.get("kind") == "class":
-            w.append(10)
-            w += _U32p(t["id"])
-            self.encode_instance(t, {"message": message}, w)
-        else:
-            e_any(message, w)
-        return bytes(w)
-
-    def _violation(self, message):
-        """A `baml.panics.HostContractViolation` with `message`, self-described
-        (its message string when the library does not list the class)."""
-        w = bytearray()
-        t = self.type_by_name.get("baml.panics.HostContractViolation")
-        if t is not None and t.get("kind") == "class":
-            w.append(10)
-            w += _U32p(t["id"])
-            self.encode_instance(t, {"message": message}, w)
-        else:
-            e_any(message, w)
+        if t is None or t.get("kind") != "class":
+            return None
+        w = bytearray(b"\x0a")
+        w += _U32p(t["id"])
+        self.encode_instance(t, {"message": message}, w)
         return bytes(w)
 
     def _host_fn(self, hid):
@@ -2360,7 +2428,7 @@ class _State:
         try:
             if h.fn is None:
                 raise RuntimeError(f"host function {hid} is not known (it was released)")
-            args = self._host_args(data)
+            args = self._host_args(data, h.spec)
             v = h.fn(*args)
             if asyncio.iscoroutine(v):
                 v = _run_coroutine_elsewhere(v, contextvars.copy_context())
@@ -2442,7 +2510,7 @@ class _State:
         task named `_dispatch` runs it in a copy of that call's context, as
         today's back end does; the call's cancellation cancels it."""
         try:
-            args = self._host_args(data)
+            args = self._host_args(data, h.spec)
         except BaseException as e:  # noqa: BLE001
             status, answer, tokens = self._answer(h, cid, exc=e)
             self._send_reply(reply, status, answer, tokens)
