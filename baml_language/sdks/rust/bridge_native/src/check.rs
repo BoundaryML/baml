@@ -181,6 +181,13 @@ impl<'a> Parser<'a> {
     }
 }
 
+/// One type, as a shape spells it.
+pub(crate) fn parse_ty(shape: &str) -> Option<ShapeTy> {
+    let mut p = Parser::new(shape);
+    let ty = p.ty()?;
+    p.done().then_some(ty)
+}
+
 pub(crate) fn parse_function(shape: &str) -> Option<FunctionShape> {
     let mut p = Parser::new(shape);
     p.expect("(")?;

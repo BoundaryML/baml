@@ -1039,12 +1039,15 @@ fn thrown(ty: &Ty, ctx: &TyCtx<'_>) -> Option<TokenStream> {
                         })
                     });
                     let path = union_path(union_enum, ctx);
+                    let member =
+                        thrown_member(union_enum, arms, &quote! { __BamlThrownUnion }, ctx);
                     quote! {
                         {
                             type __BamlThrownUnion = #path;
                             let __start = r.position();
                             #[allow(clippy::never_loop)]
                             loop {
+                                #member
                                 #(#tries)*
                                 break ::std::option::Option::None::<__BamlThrownUnion>;
                             }
@@ -1055,6 +1058,76 @@ fn thrown(ty: &Ty, ctx: &TyCtx<'_>) -> Option<TokenStream> {
         }
         _ => return None,
     })
+}
+
+/// A thrown value whose declared type is this union names its member (tag
+/// 16, the index in the flat member list, the member's typed form): the
+/// statements reading that form at the top of the thrown decoder's loop.
+/// The library lists a throws union in its own order, so the runtime maps
+/// the index to an arm (and the arm's own member) by type.
+fn thrown_member(
+    union_enum: &UnionEnum,
+    _arms: &[Ty],
+    path: &TokenStream,
+    ctx: &TyCtx<'_>,
+) -> TokenStream {
+    let analysis = ctx.analysis;
+    let mut tables = Vec::new();
+    let mut cases = Vec::new();
+    for (k, arm) in union_enum.arms.iter().enumerate() {
+        let variant = idents::ident(&arm.variant);
+        match &arm.kind {
+            UnionArmKind::Payload(ty) => {
+                let members: Vec<&Ty> = flat_arms(std::slice::from_ref(ty), analysis);
+                let keys: Vec<String> = members.iter().map(|m| member_key(m, analysis)).collect();
+                tables.push(quote! { &[#(#keys),*] });
+                for (j, member) in members.iter().enumerate() {
+                    let ju = u32::try_from(j).expect("union arity fits u32");
+                    let value = match resolve(member, analysis) {
+                        // `unknown`'s typed form is self-describing: a type
+                        // variable (a callback's error) reads itself.
+                        Ty::TypeVar(_) if matches!(resolve(ty, analysis), Ty::TypeVar(_)) => {
+                            let Ok(rust) = translate_ty::translate(ty, ctx) else {
+                                return TokenStream::new();
+                            };
+                            cases.push(quote! {
+                                ::std::option::Option::Some((#k, #ju)) =>
+                                    <#rust as ::baml_bridge::codec::FromDynamic>::from_dynamic(r)?
+                                        .map(#path::#variant),
+                            });
+                            continue;
+                        }
+                        Ty::TypeVar(_) => return TokenStream::new(),
+                        _ => member_value(ty, ju, ctx),
+                    };
+                    cases.push(quote! {
+                        ::std::option::Option::Some((#k, #ju)) =>
+                            ::std::option::Option::Some(#path::#variant(#value)),
+                    });
+                }
+            }
+            UnionArmKind::StringLiteral(value) => {
+                let key = format!(
+                    "lit:{}",
+                    literal_shape(&baml_base::Literal::String(value.clone()))
+                );
+                tables.push(quote! { &[#key] });
+                cases.push(quote! {
+                    ::std::option::Option::Some((#k, 0u32)) => ::std::option::Option::Some(#path::#variant),
+                });
+            }
+        }
+    }
+    quote! {
+        if r.u8()? == ::baml_bridge::tag::MEMBER {
+            let __index = r.u32()?;
+            #[allow(unreachable_patterns)]
+            break match r.member_arm(__index, &[#(#tables),*])? {
+                #(#cases)*
+                _ => ::std::option::Option::None,
+            };
+        }
+    }
 }
 
 fn union_path(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStream {

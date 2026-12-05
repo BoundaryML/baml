@@ -27,8 +27,12 @@ pub mod tag {
     pub const TUPLE: u8 = 9;
     pub const INSTANCE: u8 = 10;
     pub const ENUM: u8 = 11;
+    pub const HANDLE: u8 = 12;
     pub const UNLISTED_INSTANCE: u8 = 13;
     pub const UNLISTED_ENUM: u8 = 14;
+    pub const HOST_FN: u8 = 15;
+    pub const MEMBER: u8 = 16;
+    pub const HOST_VALUE: u8 = 17;
 }
 
 /// Writes argument bytes (host → library).
@@ -208,6 +212,9 @@ pub struct Reader<'a> {
     buf: &'a [u8],
     pos: usize,
     linked: &'a Linked,
+    /// The declared type of the value being read, where generated code
+    /// cannot know the library's member order (a thrown value).
+    declared: Option<&'a crate::value::DescribedTy>,
 }
 
 impl<'a> Reader<'a> {
@@ -216,7 +223,52 @@ impl<'a> Reader<'a> {
             buf,
             pos: 0,
             linked,
+            declared: None,
         }
+    }
+
+    pub(crate) fn with_declared(mut self, ty: Option<&'a crate::value::DescribedTy>) -> Self {
+        self.declared = ty;
+        self
+    }
+
+    /// Which arm, and which of that arm's own flat members, the library's
+    /// member `index` of the declared union is. `arms` holds each arm's
+    /// members as shapes. The library lists a throws union in its own
+    /// order (not the source's), so the member is matched by type.
+    ///
+    /// A member that reaches a class or enum the library defines
+    /// differently than the SDK is an error, never a value.
+    pub fn member_arm(
+        &self,
+        index: u32,
+        arms: &[&[&str]],
+    ) -> Result<Option<(usize, u32)>, DecodeError> {
+        let Some(declared) = self.declared else {
+            return Ok(None);
+        };
+        let core = match declared {
+            crate::value::DescribedTy::Optional(inner) => inner.as_ref(),
+            other => other,
+        };
+        let crate::value::DescribedTy::Union(members) = core else {
+            return Ok(None);
+        };
+        let Some(member) = members.get(index as usize) else {
+            return Ok(None);
+        };
+        let mut reached = Vec::new();
+        crate::check::mentions(member, &mut reached);
+        if let Some(reason) = self.linked.reached_type_error(reached) {
+            return Err(DecodeError::TypeMismatch { reason });
+        }
+        Ok(arms.iter().enumerate().find_map(|(k, shapes)| {
+            shapes.iter().enumerate().find_map(|(j, shape)| {
+                let ty = crate::check::parse_ty(shape)?;
+                crate::check::same(member, &ty, self.linked)
+                    .then(|| (k, u32::try_from(j).unwrap_or(u32::MAX)))
+            })
+        }))
     }
 
     /// Fails when bytes are left over.

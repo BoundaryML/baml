@@ -34,7 +34,7 @@ use std::{
     future::Future,
     path::{Path, PathBuf},
     pin::Pin,
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
     task::{Context, Poll, Waker},
 };
 
@@ -145,6 +145,8 @@ pub struct FunctionDecl {
 /// A function of the SDK linked to the library.
 pub(crate) struct FunctionLink {
     id: u64,
+    /// The declared throws type: a thrown value names its member there.
+    throws: Option<Arc<DescribedTy>>,
 }
 
 /// A class or enum of the loaded library.
@@ -357,7 +359,8 @@ impl Linked {
                 let id = f["id"]
                     .as_u64()
                     .ok_or_else(|| format!("`{}` has no id", decl.name))?;
-                Ok(FunctionLink { id })
+                let throws = (!f["throws"].is_null()).then(|| Arc::new(DescribedTy::parse(&f["throws"])));
+                Ok(FunctionLink { id, throws })
             })
             .collect();
         linked
@@ -385,7 +388,7 @@ impl Linked {
 
     /// The first type error among the library types `ids` mention, through
     /// class fields.
-    fn reached_type_error(&self, mut ids: Vec<u32>) -> Option<String> {
+    pub(crate) fn reached_type_error(&self, mut ids: Vec<u32>) -> Option<String> {
         let mut seen = std::collections::HashSet::new();
         while let Some(id) = ids.pop() {
             if !seen.insert(id) {
@@ -1020,9 +1023,10 @@ impl Library {
     ) -> Result<T, Error<E>> {
         let link = self.linked.function(function)?;
         let id = link.id;
+        let throws = link.throws.clone();
         let api = &self.shared.api;
         let Some(timeout_ms) = deadline(timeout_ms)? else {
-            return self.finish(TIMED_OUT, &[], decode, thrown);
+            return self.finish(TIMED_OUT, &[], throws.as_deref(), decode, thrown);
         };
         BUFFERS.with(|cell| {
             // A decoder never calls back into BAML, so the buffers are free
@@ -1058,7 +1062,13 @@ impl Library {
             };
             let len = usize::try_from(res.len).unwrap_or(usize::MAX);
             match rc {
-                OK => self.finish(res.status, &out[..len.min(out.len())], decode, thrown),
+                OK => self.finish(
+                    res.status,
+                    &out[..len.min(out.len())],
+                    throws.as_deref(),
+                    decode,
+                    thrown,
+                ),
                 TOO_SMALL => {
                     let mut big = vec![0u8; len];
                     let mut got = 0usize;
@@ -1071,7 +1081,7 @@ impl Library {
                     }
                     big.truncate(got);
                     // Keep the larger buffer for the next call on this thread.
-                    let result = self.finish(res.status, &big, decode, thrown);
+                    let result = self.finish(res.status, &big, throws.as_deref(), decode, thrown);
                     if big.capacity() <= 1 << 20 {
                         big.resize(big.capacity(), 0);
                         *out = big;
@@ -1098,8 +1108,9 @@ impl Library {
     ) -> Result<T, Error<E>> {
         let link = self.linked.function(function)?;
         let id = link.id;
+        let throws = link.throws.clone();
         let Some(timeout_ms) = deadline(timeout_ms)? else {
-            return self.finish(TIMED_OUT, &[], decode, thrown);
+            return self.finish(TIMED_OUT, &[], throws.as_deref(), decode, thrown);
         };
         let mut args = Vec::new();
         {
@@ -1119,13 +1130,14 @@ impl Library {
             call: None,
         }
         .await?;
-        self.finish(status, &bytes, decode, thrown)
+        self.finish(status, &bytes, throws.as_deref(), decode, thrown)
     }
 
     fn finish<T, E>(
         &self,
         status: u32,
         bytes: &[u8],
+        throws: Option<&DescribedTy>,
         decode: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
         thrown: impl FnOnce(&mut Reader<'_>) -> Result<Option<E>, DecodeError>,
     ) -> Result<T, Error<E>> {
@@ -1137,8 +1149,8 @@ impl Library {
                 Ok(value)
             }
             THREW => {
-                let value = self.dynamic(bytes);
-                let mut r = Reader::new(bytes, &self.linked);
+                let value = self.thrown_value(bytes, throws);
+                let mut r = Reader::new(bytes, &self.linked).with_declared(throws);
                 match thrown(&mut r) {
                     Ok(Some(e)) if r.finish().is_ok() => Err(Error::Thrown {
                         value: Box::new(e),
@@ -1192,6 +1204,17 @@ impl Library {
                 "unknown call status {other}"
             )))),
         }
+    }
+
+    /// A thrown value: at its declared throws type, where a union names
+    /// its member.
+    fn thrown_value(&self, bytes: &[u8], throws: Option<&DescribedTy>) -> Value {
+        let Some(ty) = throws else {
+            return self.dynamic(bytes);
+        };
+        let mut r = Reader::new(bytes, &self.linked);
+        crate::value::decode_declared(&mut r, ty)
+            .unwrap_or_else(|e| Value::String(format!("<undecodable: {e}>")))
     }
 
     fn dynamic(&self, bytes: &[u8]) -> Value {
