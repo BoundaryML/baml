@@ -150,13 +150,33 @@ extern "C" {
                                            not declared (README.md, "Host errors") */
 #define BAML_LIB_REPLY_PANIC 3          /* the host function panicked (format 5, added after
                                            the first format-5 headers): bytes = one
-                                           self-describing value, a string or an instance
-                                           (tag 10) of a listed baml.panics class. The
+                                           self-describing value, exactly what the library
+                                           hands a host as a panic value: a string, an
+                                           instance (tag 10) of a listed baml.panics class,
+                                           or a runtime panic in the tag 13 form of
+                                           README.md, "Results" (DivisionByZero with no
+                                           field, StackOverflow with `message`), so a host
+                                           can pass on a panic it received unchanged. The
                                            library raises it in the waiting task as a panic:
                                            ordinary catch arms skip it, catch_all_panics
                                            catches it, and uncaught it ends the call
                                            Panicked with that value, whatever the throws
-                                           type. Any other value is a contract violation */
+                                           type; baml.panics.Exit { code } ends it EXITED
+                                           with that code, as baml.sys.exit does and as
+                                           today's back end does when a callback lets an
+                                           exit through. Any other value is a contract
+                                           violation */
+
+/* Self-describing tag of a union member (both directions): then the u32 index into the
+   flat member list describe gives, then the value in that member's typed form. Only where
+   the declared type is a union of two or more flat members. From the library (format 5,
+   added while 5 was unreleased) it names the member that is the value's run-time type in:
+   the arguments of a host call (BAML_LIB_EVENT_HOST_CALL / BAML_LIB_HOST_CALL bytes), the
+   result and thrown value of a call with target kind 1, the thrown value of an exported
+   function (status THREW), list and tuple items and map keys and values inside those, and
+   the fields of an unlisted instance (tag 13). A value no member takes is written plain;
+   under `unknown` or a non-union type it never appears. To the library: README.md. */
+#define BAML_LIB_TAG_MEMBER 16
 
 /* Self-describing tag of a host value (format 5): then a u64 token the host chose.
    The same 9 bytes in the typed form, wherever the declared type is baml.host.Value. */
@@ -235,7 +255,9 @@ void baml_lib_shutdown(void);
  * Functions also carry "qualified_name", "throws" (a type), "type_params" (a
  * count), "method_of" (a type id or null: methods of the project's classes are
  * exported as "Class.method", Class being the class's "qualified_name"
- * ("namespace.Class.method"); an instance method's first parameter is `self`),
+ * ("namespace.Class.method"); a free function in a namespace of the same name
+ * can have the same "name": hosts key functions by "id" and resolve a method
+ * by "method_of" and its method name; an instance method's first parameter is `self`),
  * "returns_type_param" / "returns_generic" and, per parameter, "type_param" (the
  * parameter's type is that type parameter) / "generic" (it mentions one; such
  * types are `unknown` and cross self-describing), and "may_wait" (true when the
