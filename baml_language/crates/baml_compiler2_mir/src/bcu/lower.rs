@@ -349,8 +349,20 @@ fn lower_one_local_func<'db>(
                 *native_key = is_stdlib_root.then(|| native_key_for(db, func_loc));
                 *rust = match kind {
                     bcu_mir::BuiltinKind::Vm | bcu_mir::BuiltinKind::Io => {
+                        let crate_name = func_data.rust_crate.clone().or_else(|| {
+                            if let FuncKey::Method { class, .. } = &key
+                                && let Some(LocalTypeSpec::Class(class_loc, _)) =
+                                    interner.local_type_specs.get(class.as_usize())
+                            {
+                                baml_compiler2_hir::item_data::class_data(db, *class_loc)
+                                    .rust_crate
+                                    .clone()
+                            } else {
+                                None
+                            }
+                        });
                         Some(bcu_mir::RustFnMeta {
-                            crate_name: func_data.rust_crate.clone(),
+                            crate_name,
                             directives: func_data.rust_directives,
                         })
                     }

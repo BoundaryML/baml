@@ -1,0 +1,20 @@
+[package]
+name = "std_sys"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = [ "rlib", "staticlib" ]
+
+[lints]
+workspace = true
+
+[dependencies]
+baml_native_rt = { workspace = true }
+std_common_bindings = { workspace = true }

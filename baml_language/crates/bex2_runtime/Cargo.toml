@@ -1,0 +1,36 @@
+[package]
+name = "bex2_runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = [ "rlib", "staticlib" ]
+
+[features]
+default = [  ]
+# Enables strict GC and value-tag invariant assertions.
+checks = [ "bex2_heap/checks", "bex2_scheduler/checks" ]
+# Exports the C `main` entrypoint forwarding to `baml_rt_main` for linked executables.
+entry = [  ]
+
+[lints]
+workspace = true
+
+[dependencies]
+baml_type = { workspace = true }
+bex2_abi = { workspace = true }
+bex2_heap = { workspace = true }
+bex2_heap_types = { workspace = true }
+bex2_scheduler = { workspace = true, features = [ "c_abi" ] }
+borsh = { workspace = true }
+num-bigint = { workspace = true }
+serde_json = { workspace = true, features = [ "arbitrary_precision", "preserve_order" ] }
+
+[dev-dependencies]
+borsh = { workspace = true }

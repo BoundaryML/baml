@@ -94,7 +94,7 @@ class Error {
 /// search budget on a hostile input, which raises `baml.panics.UserPanic`
 /// rather than quietly reporting "no match" — a missed match would be a wrong
 /// answer, and only a `backtracking = true` pattern can reach it.
-rust class Regex {
+rust "std_regex" class Regex {
     /// Returns `true` if the pattern matches anywhere in `haystack`.
     ///
     /// Cheaper than `match_once` when the match itself is not needed: no
@@ -223,7 +223,7 @@ function new(pattern: string, backtracking: bool = false) -> Regex throws Error 
 
 /// (internal) `new` with the default already resolved.
 //rust:gc
-rust function _compile(pattern: string, backtracking: bool) -> Regex throws Error
+rust "std_regex" function _compile(pattern: string, backtracking: bool) -> Regex throws Error
 
 /// Escapes every metacharacter in `literal` so the result matches `literal`
 /// itself when embedded in a pattern.
@@ -236,7 +236,7 @@ rust function _compile(pattern: string, backtracking: bool) -> Regex throws Erro
 /// baml.regex.escape("a.b")            // "a\\.b"
 /// baml.regex.new(`(?s)<${baml.regex.escape(tag)}>(.*?)</${baml.regex.escape(tag)}>`)
 /// ```
-rust function escape(literal: string) -> string throws never
+rust "std_regex" function escape(literal: string) -> string throws never
 
 // ─── Replacement plumbing ────────────────────────────────────────────────────
 //
@@ -357,4 +357,5 @@ function _literal_match(text: string, start: int) -> Match throws never {
 /// (internal) Offset search for callback replacement; returns an absolute
 /// codepoint index without constructing the remaining suffix. An offset
 /// outside `[0, length]` returns null, including for an empty search.
-rust function _index_of_from(haystack: string, search: string, start: int) -> int? throws never
+rust "std_regex" function _index_of_from(haystack: string, search: string, start: int) -> int?
+    throws never

@@ -26,7 +26,7 @@
 /// key cannot be constructed, and key material stays unreachable from BAML. It
 /// cannot be read back, rendered by `string.from`, or serialized by
 /// `baml.json.from`.
-rust class Aes256GcmSiv {
+rust "std_crypto" class Aes256GcmSiv {
     /// Creates a cipher from a 32-byte (256-bit) key.
     ///
     /// ## Throws
@@ -110,7 +110,7 @@ rust class Aes256GcmSiv {
 /// key. Prefer `Aes256GcmSiv` unless a 128-bit key is dictated by an existing
 /// format or peer. The key is runtime-owned and unreachable from BAML, as for
 /// `Aes256GcmSiv`.
-rust class Aes128GcmSiv {
+rust "std_crypto" class Aes128GcmSiv {
     /// Creates a cipher from a 16-byte (128-bit) key.
     ///
     /// ## Throws

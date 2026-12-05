@@ -20,7 +20,7 @@
 /// }
 /// token.cancel();
 /// ```
-rust class CancelToken {
+rust "baml_runtime" class CancelToken {
     /// Create a fresh, un-cancelled token.
     //baml:trust_me_bro
     function new() -> CancelToken throws never {

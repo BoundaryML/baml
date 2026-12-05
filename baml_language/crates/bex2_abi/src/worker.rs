@@ -1,0 +1,881 @@
+//! Shared [`Runtime`] and per-thread [`OSWorker`] (`Mutator<WorkerRuntimeHeader>`)
+//! layered directly on `bex2_heap`.
+
+use std::{
+    cell::UnsafeCell,
+    collections::HashMap,
+    ffi::c_void,
+    mem::{align_of, offset_of, size_of},
+    ops::{Deref, DerefMut},
+    ptr::{self, NonNull},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicPtr, Ordering},
+    },
+};
+
+use bex2_heap::{
+    Heap, INITIAL_SPACE_SIZE, MUTATOR_ANCHOR_HEAD_OFFSET, MUTATOR_STACK_LIMIT_OFFSET,
+    MUTATOR_TLAB_BUMP_OFFSET, MUTATOR_TLAB_LIMIT_OFFSET, Mutator, MutatorExt, PackageArenaBuilder,
+    PackageArenaSizer, RootVisitor, SafepointCoordinator, StackMaps, class_alloc_size,
+    instance_to_value, rust_instance_to_value,
+};
+use bex2_heap_types::{
+    ArenaList, ArenaMap, CalleeLayout, CellObject, ClassAttributes, ClassKind, ClassObject,
+    EntryPoint, EnumObject, FunctionIdentity, InstanceObject, Object, ObjectLayout, PackageKind,
+    PackageObject, RawFunctionObject, RawFunctionTypeParam, RustInstanceData, RustPayloadKind,
+    SharedStr, Task, ThinArc, ThinPtr, TombstoneObject, TypeObject, TypeTag, Value, write_header,
+};
+
+use crate::abi::{
+    TAG_OBJ_ARRAY, TAG_OBJ_BIGINT, TAG_OBJ_BYTES, TAG_OBJ_CELL, TAG_OBJ_FUNCTION, TAG_OBJ_FUTURE,
+    TAG_OBJ_GENERIC, TAG_OBJ_MAP, TAG_OBJ_STRING, TAG_OBJ_TUPLE, UnwindTable, lookup_class_cleanup,
+    value_layout,
+};
+
+/// Allocates a minimal 0-field `ClassKind::RUST` sentinel [`ClassObject`] inside
+/// a dedicated [`bex2_heap_types::PackageArena`] registered on `heap`, used for
+/// untyped internal `$rust_type` handles (`alloc_rust_handle(None, ...)`).
+fn alloc_anonymous_rust_class(heap: &Heap) -> ThinPtr<ClassObject> {
+    let cls_size = class_alloc_size(0);
+    let mut sizer = PackageArenaSizer::new();
+    sizer.reserve_unsized_object::<ClassObject>(cls_size);
+    let mut builder = PackageArenaBuilder::with_capacity(sizer.finish());
+
+    let raw = builder.reserve_unsized_slot(cls_size).as_ptr();
+    #[allow(clippy::ptr_as_ptr)]
+    let prefix =
+        ptr::slice_from_raw_parts_mut(raw.cast::<TombstoneObject>(), 0) as *mut ClassObject;
+    let cls_ptr = unsafe {
+        write_header(raw, ObjectLayout::Class);
+        (&raw mut (*prefix).field_count).write(0);
+        (&raw mut (*prefix).type_args).write(0);
+        (&raw mut (*prefix).kind).write(ClassKind::RUST);
+        (&raw mut (*prefix).type_tag).write(TypeTag::from_raw(u64::from(TAG_OBJ_GENERIC.raw())));
+        (&raw mut (*prefix).name).write(SharedStr::from("$rust_type"));
+        (&raw mut (*prefix).package).write(None);
+        (&raw mut (*prefix).namespace_path).write(None);
+        (&raw mut (*prefix).methods).write(ArenaMap::empty());
+        (&raw mut (*prefix).cleanup).write(None);
+        (&raw mut (*prefix).attrs).write(ClassAttributes {
+            description: None,
+            alias: None,
+            stream_done: false,
+            redact: false,
+            other: (),
+        });
+        (&raw mut (*prefix).rust_payload).write(RustPayloadKind::None);
+        let ptr = ThinPtr::<ClassObject>::from_addr(NonNull::new_unchecked(raw.cast()));
+        builder.register_object_drop(ptr.cast::<Object>());
+        ptr
+    };
+
+    let arena = builder.finish();
+    unsafe { heap.register_owned_arena(arena, None) };
+    cls_ptr
+}
+
+/// Default post-STW cleanup callback installed by [`Runtime`]: looks up
+/// `ClassObject::methods[cleanup_method_index]` and invokes the compiled
+/// [`crate::CleanupFn`] with `(worker_raw, instance_ptr)`.
+unsafe fn run_class_cleanup_callback(
+    mutator_raw: *mut c_void,
+    instance: ThinPtr<InstanceObject>,
+    cleanup_method_index: u32,
+) {
+    let cls_ref = unsafe { instance.as_ref().class().as_ref() };
+    if let Some(cleanup_fn) = unsafe { lookup_class_cleanup(cls_ref, cleanup_method_index) } {
+        unsafe { cleanup_fn(mutator_raw, instance.addr().as_ptr().cast::<u8>()) };
+    }
+}
+
+/// Stop-The-World GC root visitor for [`Runtime::globals`].
+unsafe fn visit_runtime_globals(context: *const c_void, visitor: &mut dyn RootVisitor) {
+    if context.is_null() {
+        return;
+    }
+    let rt = unsafe { &*context.cast::<Runtime>() };
+    let globals = unsafe { &mut *rt.globals.get() };
+    for slot in globals.iter_mut() {
+        unsafe { visitor.visit_value(ptr::from_mut(slot), false) };
+    }
+}
+
+/// Well-known builtin class and enum descriptors registered once during `$init`
+/// / static metadata materialization and read lock-free thereafter.
+pub struct WellKnownClasses {
+    pub cancelled: AtomicPtr<u8>,
+    pub json_parse_error: AtomicPtr<u8>,
+    pub json_decode_error: AtomicPtr<u8>,
+    pub json_serialization_error: AtomicPtr<u8>,
+    pub invalid_argument: AtomicPtr<u8>,
+    pub ordering_enum: AtomicPtr<u8>,
+    pub default_hasher: AtomicPtr<u8>,
+    pub user_panic: AtomicPtr<u8>,
+}
+
+impl WellKnownClasses {
+    pub const fn new() -> Self {
+        Self {
+            cancelled: AtomicPtr::new(ptr::null_mut()),
+            json_parse_error: AtomicPtr::new(ptr::null_mut()),
+            json_decode_error: AtomicPtr::new(ptr::null_mut()),
+            json_serialization_error: AtomicPtr::new(ptr::null_mut()),
+            invalid_argument: AtomicPtr::new(ptr::null_mut()),
+            ordering_enum: AtomicPtr::new(ptr::null_mut()),
+            default_hasher: AtomicPtr::new(ptr::null_mut()),
+            user_panic: AtomicPtr::new(ptr::null_mut()),
+        }
+    }
+}
+
+impl Default for WellKnownClasses {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Process-wide shared runtime owning the Cheney [`Heap`], [`SafepointCoordinator`],
+/// program globals, unwind table, well-known class cache, and optional scheduler pointer.
+pub struct Runtime {
+    pub heap: Arc<Heap>,
+    pub safepoint: Arc<SafepointCoordinator>,
+    pub stack_maps: StackMaps,
+    pub unwind_table: *const UnwindTable,
+    pub scheduler: AtomicPtr<c_void>,
+    pub well_known: WellKnownClasses,
+    globals: UnsafeCell<Box<[Value]>>,
+    anonymous_rust_class: ThinPtr<ClassObject>,
+    synthetic_closure_fns: Mutex<HashMap<(u32, u32), ThinPtr<RawFunctionObject>>>,
+}
+
+#[inline]
+fn load_class_ptr(slot: &AtomicPtr<u8>) -> Option<ThinPtr<ClassObject>> {
+    NonNull::new(slot.load(Ordering::Acquire).cast::<()>())
+        .map(|nn| unsafe { ThinPtr::from_addr(nn) })
+}
+
+#[inline]
+fn store_class_ptr(slot: &AtomicPtr<u8>, cls: Option<ThinPtr<ClassObject>>) {
+    let raw = cls.map_or(ptr::null_mut(), |p| p.addr().as_ptr().cast::<u8>());
+    slot.store(raw, Ordering::Release);
+}
+
+#[inline]
+fn load_enum_ptr(slot: &AtomicPtr<u8>) -> Option<ThinPtr<EnumObject>> {
+    NonNull::new(slot.load(Ordering::Acquire).cast::<()>())
+        .map(|nn| unsafe { ThinPtr::from_addr(nn) })
+}
+
+#[inline]
+fn store_enum_ptr(slot: &AtomicPtr<u8>, en: Option<ThinPtr<EnumObject>>) {
+    let raw = en.map_or(ptr::null_mut(), |p| p.addr().as_ptr().cast::<u8>());
+    slot.store(raw, Ordering::Release);
+}
+
+unsafe impl Send for Runtime {}
+unsafe impl Sync for Runtime {}
+
+impl Runtime {
+    /// Creates a new [`Runtime`] with the default 8 MiB initial semi-space.
+    pub fn new(
+        global_count: usize,
+        stack_maps: StackMaps,
+        unwind_table: *const UnwindTable,
+    ) -> Arc<Self> {
+        Self::with_initial_heap_size(global_count, stack_maps, unwind_table, INITIAL_SPACE_SIZE)
+    }
+
+    /// Creates a new [`Runtime`] with an explicit initial semi-space byte size.
+    pub fn with_initial_heap_size(
+        global_count: usize,
+        stack_maps: StackMaps,
+        unwind_table: *const UnwindTable,
+        initial_heap_size: usize,
+    ) -> Arc<Self> {
+        let heap = Arc::new(Heap::with_initial_size(initial_heap_size));
+        let anonymous_rust_class = alloc_anonymous_rust_class(&heap);
+        let safepoint = Arc::new(SafepointCoordinator::with_stack_maps(stack_maps.clone()));
+        safepoint.set_cleanup_callback(Some(run_class_cleanup_callback));
+
+        let globals = vec![Value::NULL; global_count].into_boxed_slice();
+        let rt = Arc::new(Self {
+            heap,
+            safepoint,
+            stack_maps,
+            unwind_table,
+            scheduler: AtomicPtr::new(ptr::null_mut()),
+            well_known: WellKnownClasses::new(),
+            globals: UnsafeCell::new(globals),
+            anonymous_rust_class,
+            synthetic_closure_fns: Mutex::new(HashMap::new()),
+        });
+
+        let rt_ptr = Arc::as_ptr(&rt).cast::<c_void>();
+        unsafe {
+            rt.safepoint
+                .add_extra_root_visitor(visit_runtime_globals, rt_ptr);
+        }
+        rt
+    }
+
+    /// Returns `(globals_ptr, globals_len)` for caching in [`WorkerRuntimeHeader`].
+    #[inline]
+    pub fn globals_raw_parts(&self) -> (*mut Value, usize) {
+        let slice = unsafe { &mut *self.globals.get() };
+        (slice.as_mut_ptr(), slice.len())
+    }
+
+    /// Returns the sentinel [`ClassObject`] for untyped `$rust_type` handles.
+    #[inline]
+    pub const fn anonymous_rust_class(&self) -> ThinPtr<ClassObject> {
+        self.anonymous_rust_class
+    }
+
+    /// Returns a cached arena-resident [`RawFunctionObject`] describing a synthetic
+    /// closure with `type_arg_count` type arguments and `capture_count` cell captures.
+    pub fn synthetic_closure_fn(
+        &self,
+        type_arg_count: u32,
+        capture_count: u32,
+    ) -> ThinPtr<RawFunctionObject> {
+        let mut guard = self.synthetic_closure_fns.lock().unwrap();
+        if let Some(&existing) = guard.get(&(type_arg_count, capture_count)) {
+            return existing;
+        }
+        let mut sizer = PackageArenaSizer::new();
+        sizer.reserve_object::<PackageObject>();
+        sizer.reserve_slice::<RawFunctionTypeParam>(type_arg_count as usize);
+        sizer.reserve_object::<RawFunctionObject>();
+        let mut builder = PackageArenaBuilder::with_capacity(sizer.finish());
+        let arena_ptr = builder.arena_ptr();
+
+        let pkg = builder.write_object(PackageObject::new(
+            PackageKind::Ordinary,
+            SharedStr::from("$synthetic"),
+            SharedStr::from("0.0.0"),
+            arena_ptr,
+            ArenaList::empty(),
+            ArenaMap::empty(),
+            ArenaMap::empty(),
+            ArenaMap::empty(),
+            ArenaMap::empty(),
+            ArenaMap::empty(),
+            ArenaMap::empty(),
+            ArenaMap::empty(),
+            None,
+            None,
+        ));
+        let type_args = builder.write_slice((0..type_arg_count).map(|_| RawFunctionTypeParam {
+            name: SharedStr::from("T"),
+            bounds: ArenaList::empty(),
+        }));
+        let entry = unsafe { EntryPoint::from_ptr(NonNull::dangling()) };
+        let func = builder.write_object(RawFunctionObject::new(
+            CalleeLayout::EMPTY,
+            entry,
+            FunctionIdentity::Init,
+            pkg,
+            None,
+            None,
+            type_args,
+            ArenaList::empty(),
+            capture_count,
+        ));
+        let arena = builder.finish();
+        unsafe { self.heap.register_owned_arena(arena, None) };
+        guard.insert((type_arg_count, capture_count), func);
+        func
+    }
+
+    /// Returns the registered `baml.panics.Cancelled` class, if any.
+    #[inline]
+    pub fn cancelled_class(&self) -> Option<ThinPtr<ClassObject>> {
+        load_class_ptr(&self.well_known.cancelled)
+    }
+
+    /// Registers the `baml.panics.Cancelled` class.
+    #[inline]
+    pub fn set_cancelled_class(&self, cls: Option<ThinPtr<ClassObject>>) {
+        store_class_ptr(&self.well_known.cancelled, cls);
+    }
+
+    /// Returns the registered `baml.json.ParseError` class, if any.
+    #[inline]
+    pub fn json_parse_error_class(&self) -> Option<ThinPtr<ClassObject>> {
+        load_class_ptr(&self.well_known.json_parse_error)
+    }
+
+    /// Registers the `baml.json.ParseError` class.
+    #[inline]
+    pub fn set_json_parse_error_class(&self, cls: Option<ThinPtr<ClassObject>>) {
+        store_class_ptr(&self.well_known.json_parse_error, cls);
+    }
+
+    /// Returns the registered `baml.json.DecodeError` class, if any.
+    #[inline]
+    pub fn json_decode_error_class(&self) -> Option<ThinPtr<ClassObject>> {
+        load_class_ptr(&self.well_known.json_decode_error)
+    }
+
+    /// Registers the `baml.json.DecodeError` class.
+    #[inline]
+    pub fn set_json_decode_error_class(&self, cls: Option<ThinPtr<ClassObject>>) {
+        store_class_ptr(&self.well_known.json_decode_error, cls);
+    }
+
+    /// Returns the registered `baml.json.SerializationError` class, if any.
+    #[inline]
+    pub fn json_serialization_error_class(&self) -> Option<ThinPtr<ClassObject>> {
+        load_class_ptr(&self.well_known.json_serialization_error)
+    }
+
+    /// Registers the `baml.json.SerializationError` class.
+    #[inline]
+    pub fn set_json_serialization_error_class(&self, cls: Option<ThinPtr<ClassObject>>) {
+        store_class_ptr(&self.well_known.json_serialization_error, cls);
+    }
+
+    /// Returns the registered `baml.errors.InvalidArgument` class, if any.
+    #[inline]
+    pub fn invalid_argument_class(&self) -> Option<ThinPtr<ClassObject>> {
+        load_class_ptr(&self.well_known.invalid_argument)
+    }
+
+    /// Registers the `baml.errors.InvalidArgument` class.
+    #[inline]
+    pub fn set_invalid_argument_class(&self, cls: Option<ThinPtr<ClassObject>>) {
+        store_class_ptr(&self.well_known.invalid_argument, cls);
+    }
+
+    /// Returns the registered `baml.ops.Ordering` enum, if any.
+    #[inline]
+    pub fn ordering_enum(&self) -> Option<ThinPtr<EnumObject>> {
+        load_enum_ptr(&self.well_known.ordering_enum)
+    }
+
+    /// Registers the `baml.ops.Ordering` enum.
+    #[inline]
+    pub fn set_ordering_enum(&self, en: Option<ThinPtr<EnumObject>>) {
+        store_enum_ptr(&self.well_known.ordering_enum, en);
+    }
+
+    /// Returns the registered `baml.hash.DefaultHasher` class, if any.
+    #[inline]
+    pub fn default_hasher_class(&self) -> Option<ThinPtr<ClassObject>> {
+        load_class_ptr(&self.well_known.default_hasher)
+    }
+
+    /// Registers the `baml.hash.DefaultHasher` class.
+    #[inline]
+    pub fn set_default_hasher_class(&self, cls: Option<ThinPtr<ClassObject>>) {
+        store_class_ptr(&self.well_known.default_hasher, cls);
+    }
+
+    /// Returns the registered `baml.panics.UserPanic` class, if any.
+    #[inline]
+    pub fn user_panic_class(&self) -> Option<ThinPtr<ClassObject>> {
+        load_class_ptr(&self.well_known.user_panic)
+    }
+
+    /// Registers the `baml.panics.UserPanic` class.
+    #[inline]
+    pub fn set_user_panic_class(&self, cls: Option<ThinPtr<ClassObject>>) {
+        store_class_ptr(&self.well_known.user_panic, cls);
+    }
+}
+
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        let rt_ptr = ptr::from_ref(self).cast::<c_void>();
+        self.safepoint
+            .remove_extra_root_visitor(visit_runtime_globals, rt_ptr);
+    }
+}
+
+/// Fixed `#[repr(C, align(16))]` runtime/scheduler ABI extension embedded inline
+/// at offset `+32` of [`OSWorker`] (`Mutator<WorkerRuntimeHeader>`).
+///
+/// Compiled code and naked scheduler assembly access both [`bex2_heap::MutatorHeader`]
+/// (`+0..+32`) and these fields (`+32..`) off one pinned register (`x21` on aarch64,
+/// `r15` on `x86_64`) with zero extra indirection.
+#[repr(C, align(16))]
+#[expect(clippy::pub_underscore_fields)]
+pub struct WorkerRuntimeHeader {
+    /// Cached base pointer to the shared `Runtime` global `Value` slots (`OSWorker` offset +32).
+    pub globals_ptr: *mut Value,
+    /// Number of program global `Value` slots (`OSWorker` offset +40).
+    pub globals_len: usize,
+    /// Active thrown exception value (`OSWorker` offset +48; automatically GC-traced).
+    pub thrown_value: Value,
+    /// Optional context / stack-trace value attached to the exception (`OSWorker` offset +64; automatically GC-traced).
+    pub thrown_context: Value,
+    /// Non-zero when an uncaught exception is pending (`OSWorker` offset +80).
+    pub has_exception: u64,
+    /// Dense `0..N-1` worker index (`OSWorker` offset +88).
+    pub worker_id: u32,
+    /// Non-zero while executing inside a synchronous C->BAML callback (`OSWorker` offset +92).
+    pub rust_depth: u32,
+    /// Active `*mut BexTask` pointer, or null when on `scheduler_sp` / idle (`OSWorker` offset +96).
+    pub current_task: *mut c_void,
+    /// Saved OS-thread stack pointer where Rust scheduler & GC code execute (`OSWorker` offset +104).
+    pub scheduler_sp: usize,
+    /// Back-pointer to the process-wide shared `Runtime` (`OSWorker` offset +112).
+    pub runtime_ptr: *const c_void,
+    /// Per-worker scheduler / debug flags (`OSWorker` offset +120).
+    pub park_flags: u32,
+    /// Explicit alignment padding (`OSWorker` offset +124).
+    pub _pad0: u32,
+    /// Per-worker optional telemetry producer pointer; null when telemetry is off (`OSWorker` offset +128).
+    pub telemetry_state: *mut c_void,
+    /// Windows x64 TEB save area; null on Unix (`OSWorker` offset +136).
+    pub scheduler_teb_save: *mut c_void,
+    /// Strong handle keeping the process-wide shared [`Runtime`] alive.
+    pub runtime: Arc<Runtime>,
+}
+
+unsafe impl Send for WorkerRuntimeHeader {}
+
+impl MutatorExt for WorkerRuntimeHeader {
+    fn visit_roots(&mut self, visitor: &mut dyn RootVisitor) {
+        unsafe {
+            visitor.visit_value(&raw mut self.thrown_value, false);
+            visitor.visit_value(&raw mut self.thrown_context, false);
+        }
+    }
+
+    fn should_finalize_on_drop(&self) -> bool {
+        Arc::strong_count(&self.runtime) == 1
+    }
+}
+
+/// Per-OS-thread execution worker: transparent newtype over
+/// [`Mutator<WorkerRuntimeHeader>`] with [`bex2_heap::MutatorHeader`] at
+/// `+0..+32` and [`WorkerRuntimeHeader`] at `+32..`.
+#[repr(transparent)]
+pub struct OSWorker(pub Mutator<WorkerRuntimeHeader>);
+
+impl Deref for OSWorker {
+    type Target = Mutator<WorkerRuntimeHeader>;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl DerefMut for OSWorker {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+/// Alias kept for C-ABI entrypoints that accept the worker pointer at offset 0.
+pub type OSWorkerHeader = OSWorker;
+
+// ============================================================================
+// Pinned OSWorker Byte Offsets (Compiled Code & Naked Scheduler Assembly)
+// ============================================================================
+
+pub const OS_WORKER_ALLOCATION_CURSOR_OFFSET: usize = MUTATOR_TLAB_BUMP_OFFSET;
+pub const OS_WORKER_ALLOCATION_LIMIT_OFFSET: usize = MUTATOR_TLAB_LIMIT_OFFSET;
+pub const OS_WORKER_STACK_LIMIT_OFFSET: usize = MUTATOR_STACK_LIMIT_OFFSET;
+pub const OS_WORKER_ANCHOR_HEAD_OFFSET: usize = MUTATOR_ANCHOR_HEAD_OFFSET;
+
+const EXT_BASE: usize = offset_of!(Mutator<WorkerRuntimeHeader>, ext);
+pub const OS_WORKER_GLOBALS_PTR_OFFSET: usize =
+    EXT_BASE + offset_of!(WorkerRuntimeHeader, globals_ptr);
+pub const OS_WORKER_GLOBALS_LEN_OFFSET: usize =
+    EXT_BASE + offset_of!(WorkerRuntimeHeader, globals_len);
+pub const OS_WORKER_THROWN_VALUE_OFFSET: usize =
+    EXT_BASE + offset_of!(WorkerRuntimeHeader, thrown_value);
+pub const OS_WORKER_THROWN_CONTEXT_OFFSET: usize =
+    EXT_BASE + offset_of!(WorkerRuntimeHeader, thrown_context);
+pub const OS_WORKER_HAS_EXCEPTION_OFFSET: usize =
+    EXT_BASE + offset_of!(WorkerRuntimeHeader, has_exception);
+pub const OS_WORKER_ID_OFFSET: usize = EXT_BASE + offset_of!(WorkerRuntimeHeader, worker_id);
+pub const OS_WORKER_RUST_DEPTH_OFFSET: usize =
+    EXT_BASE + offset_of!(WorkerRuntimeHeader, rust_depth);
+pub const OS_WORKER_CURRENT_TASK_OFFSET: usize =
+    EXT_BASE + offset_of!(WorkerRuntimeHeader, current_task);
+pub const OS_WORKER_SCHEDULER_SP_OFFSET: usize =
+    EXT_BASE + offset_of!(WorkerRuntimeHeader, scheduler_sp);
+pub const OS_WORKER_RUNTIME_OFFSET: usize = EXT_BASE + offset_of!(WorkerRuntimeHeader, runtime_ptr);
+pub const OS_WORKER_PARK_FLAGS_OFFSET: usize =
+    EXT_BASE + offset_of!(WorkerRuntimeHeader, park_flags);
+pub const OS_WORKER_TELEMETRY_STATE_OFFSET: usize =
+    EXT_BASE + offset_of!(WorkerRuntimeHeader, telemetry_state);
+pub const OS_WORKER_SCHEDULER_TEB_SAVE_OFFSET: usize =
+    EXT_BASE + offset_of!(WorkerRuntimeHeader, scheduler_teb_save);
+
+const _: () = assert!(offset_of!(Mutator<WorkerRuntimeHeader>, header) == 0);
+const _: () = assert!(size_of::<OSWorker>() == size_of::<Mutator<WorkerRuntimeHeader>>());
+const _: () = assert!(align_of::<OSWorker>() == align_of::<Mutator<WorkerRuntimeHeader>>());
+const _: () = assert!(EXT_BASE == 32);
+const _: () = assert!(OS_WORKER_ALLOCATION_CURSOR_OFFSET == 0);
+const _: () = assert!(OS_WORKER_ALLOCATION_LIMIT_OFFSET == 8);
+const _: () = assert!(OS_WORKER_STACK_LIMIT_OFFSET == 16);
+const _: () = assert!(OS_WORKER_ANCHOR_HEAD_OFFSET == 24);
+const _: () = assert!(OS_WORKER_GLOBALS_PTR_OFFSET == 32);
+const _: () = assert!(OS_WORKER_GLOBALS_LEN_OFFSET == 40);
+const _: () = assert!(OS_WORKER_THROWN_VALUE_OFFSET == 48);
+const _: () = assert!(OS_WORKER_THROWN_CONTEXT_OFFSET == 64);
+const _: () = assert!(OS_WORKER_HAS_EXCEPTION_OFFSET == 80);
+const _: () = assert!(OS_WORKER_ID_OFFSET == 88);
+const _: () = assert!(OS_WORKER_RUST_DEPTH_OFFSET == 92);
+const _: () = assert!(OS_WORKER_CURRENT_TASK_OFFSET == 96);
+const _: () = assert!(OS_WORKER_SCHEDULER_SP_OFFSET == 104);
+const _: () = assert!(OS_WORKER_RUNTIME_OFFSET == 112);
+const _: () = assert!(OS_WORKER_PARK_FLAGS_OFFSET == 120);
+const _: () = assert!(OS_WORKER_TELEMETRY_STATE_OFFSET == 128);
+const _: () = assert!(OS_WORKER_SCHEDULER_TEB_SAVE_OFFSET == 136);
+const _: () = assert!(align_of::<OSWorker>() == 128);
+const _: () = assert!(size_of::<WorkerRuntimeHeader>() == 128);
+
+// ============================================================================
+// OSWorker Runtime Convenience Methods
+// ============================================================================
+
+impl OSWorker {
+    /// Creates a new [`OSWorker`] attached to `runtime`.
+    pub fn new(runtime: Arc<Runtime>) -> Box<Self> {
+        let (globals_ptr, globals_len) = runtime.globals_raw_parts();
+        let runtime_ptr = Arc::as_ptr(&runtime).cast::<c_void>();
+        let heap = Arc::clone(&runtime.heap);
+        let safepoint = Arc::clone(&runtime.safepoint);
+        let ext = WorkerRuntimeHeader {
+            globals_ptr,
+            globals_len,
+            thrown_value: Value::NULL,
+            thrown_context: Value::NULL,
+            has_exception: 0,
+            worker_id: 0,
+            rust_depth: 0,
+            current_task: ptr::null_mut(),
+            scheduler_sp: 0,
+            runtime_ptr,
+            park_flags: 0,
+            _pad0: 0,
+            telemetry_state: ptr::null_mut(),
+            scheduler_teb_save: ptr::null_mut(),
+            runtime,
+        };
+        let mut mutator = Mutator::with_ext(heap, safepoint, ext);
+        mutator.ext.worker_id = mutator.mutator_id();
+        // SAFETY: `OSWorker` is `#[repr(transparent)]` over `Mutator<WorkerRuntimeHeader>`,
+        // so the Box allocation has identical layout and address (keeping the registered pointer valid).
+        unsafe { Box::from_raw(Box::into_raw(mutator).cast::<Self>()) }
+    }
+
+    /// Creates a standalone single-worker [`Runtime`] + [`OSWorker`] with the default 8 MiB heap.
+    pub fn new_standalone(
+        global_count: usize,
+        stack_maps: StackMaps,
+        unwind_table: *const UnwindTable,
+    ) -> Box<Self> {
+        let rt = Runtime::new(global_count, stack_maps, unwind_table);
+        Self::new(rt)
+    }
+
+    /// Creates a standalone single-worker [`Runtime`] + [`OSWorker`] with an explicit heap size.
+    pub fn with_initial_heap_size(
+        global_count: usize,
+        stack_maps: StackMaps,
+        unwind_table: *const UnwindTable,
+        initial_heap_size: usize,
+    ) -> Box<Self> {
+        let rt = Runtime::with_initial_heap_size(
+            global_count,
+            stack_maps,
+            unwind_table,
+            initial_heap_size,
+        );
+        Self::new(rt)
+    }
+
+    /// Returns the shared [`Runtime`] attached to this worker.
+    #[inline]
+    pub fn runtime(&self) -> &Arc<Runtime> {
+        &self.ext.runtime
+    }
+
+    /// Updates the active task's stack-overflow limit without clobbering STW poison.
+    #[inline]
+    pub fn set_task_stack_limit(&mut self, limit: *mut u8) {
+        self.set_stack_limit(limit);
+    }
+
+    /// Returns `true` if an uncaught exception is currently pending on this worker.
+    #[inline]
+    pub const fn has_exception(&self) -> bool {
+        self.0.ext.has_exception != 0
+    }
+
+    /// Sets a pending exception with null context.
+    #[inline]
+    pub fn set_exception(&mut self, value: Value) {
+        self.ext.thrown_value = value;
+        self.ext.thrown_context = Value::NULL;
+        self.ext.has_exception = 1;
+    }
+
+    /// Sets a pending exception with an attached context/trace value.
+    #[inline]
+    pub fn set_exception_with_context(&mut self, value: Value, context: Value) {
+        self.ext.thrown_value = value;
+        self.ext.thrown_context = context;
+        self.ext.has_exception = 1;
+    }
+
+    /// Clears any pending exception on this worker.
+    #[inline]
+    pub fn clear_exception(&mut self) {
+        self.ext.thrown_value = Value::NULL;
+        self.ext.thrown_context = Value::NULL;
+        self.ext.has_exception = 0;
+    }
+
+    /// Takes and clears any pending `(thrown_value, thrown_context)`.
+    #[inline]
+    pub fn take_exception(&mut self) -> Option<(Value, Value)> {
+        if self.ext.has_exception == 0 {
+            return None;
+        }
+        let val = self.ext.thrown_value;
+        let ctx = self.ext.thrown_context;
+        self.clear_exception();
+        Some((val, ctx))
+    }
+
+    /// Allocates a string message and sets it as the pending exception.
+    pub fn throw_message(&mut self, msg: &str) {
+        let s = self.alloc_string_val(msg);
+        self.set_exception(s);
+    }
+
+    /// Reads program global slot `idx`.
+    #[inline]
+    pub fn get_global(&self, idx: usize) -> Value {
+        assert!(
+            idx < self.ext.globals_len,
+            "global index {idx} out of bounds"
+        );
+        unsafe { *self.ext.globals_ptr.add(idx) }
+    }
+
+    /// Writes program global slot `idx`.
+    #[inline]
+    pub fn set_global(&mut self, idx: usize, val: Value) {
+        assert!(
+            idx < self.ext.globals_len,
+            "global index {idx} out of bounds"
+        );
+        unsafe { *self.ext.globals_ptr.add(idx) = val };
+    }
+
+    // ========================================================================
+    // Value-Returning Typed Allocator Wrappers
+    // ========================================================================
+
+    /// Allocates an immutable UTF-8 string (`SmolString` or `String`) as a [`Value`].
+    #[inline]
+    pub fn alloc_string_val(&mut self, s: &str) -> Value {
+        let obj = self.alloc_string(s);
+        unsafe { Value::object(TAG_OBJ_STRING, obj) }
+    }
+
+    /// Allocates a `StringSliceObject` referencing `[offset .. offset + byte_len]` as a [`Value`].
+    #[inline]
+    pub fn alloc_string_slice_val(
+        &mut self,
+        text: SharedStr,
+        offset: u32,
+        byte_len: u32,
+        char_len: u32,
+    ) -> Value {
+        let obj = self.alloc_string_slice_parts(text, offset, byte_len, char_len);
+        unsafe { Value::object(TAG_OBJ_STRING, obj.cast::<Object>()) }
+    }
+
+    /// Allocates a `BytesObject` copying `bytes` as a [`Value`].
+    #[inline]
+    pub fn alloc_bytes_val(&mut self, bytes: &[u8]) -> Value {
+        let obj = self.alloc_bytes(bytes);
+        unsafe { Value::object(TAG_OBJ_BYTES, obj.cast::<Object>()) }
+    }
+
+    /// Allocates a `BytesObject` wrapping `arc` as a [`Value`].
+    #[inline]
+    pub fn alloc_bytes_arc_val(&mut self, arc: ThinArc<[u8]>) -> Value {
+        let obj = self.alloc_bytes_from_arc(arc);
+        unsafe { Value::object(TAG_OBJ_BYTES, obj.cast::<Object>()) }
+    }
+
+    /// Allocates a `BigIntObject` from two's-complement `limbs` as a [`Value`].
+    #[inline]
+    pub fn alloc_bigint_val(&mut self, limbs: &[u64]) -> Value {
+        let obj = self.alloc_bigint(limbs);
+        unsafe { Value::object(TAG_OBJ_BIGINT, obj.cast::<Object>()) }
+    }
+
+    /// Allocates a `BigIntObject` from an `i128` as a [`Value`].
+    #[inline]
+    pub fn alloc_bigint_i128_val(&mut self, v: i128) -> Value {
+        let obj = self.alloc_bigint_i128(v);
+        unsafe { Value::object(TAG_OBJ_BIGINT, obj.cast::<Object>()) }
+    }
+
+    /// Allocates an empty `ArrayObject` with optional element type (defaults to `unknown_type`)
+    /// and initial storage capacity `cap`, returned as a [`Value`].
+    #[inline]
+    pub fn alloc_array_val(&mut self, cap: usize, elem_ty: Option<ThinPtr<TypeObject>>) -> Value {
+        let ty = elem_ty.unwrap_or_else(|| self.sentinels().unknown_type);
+        let arr = self.alloc_array_with_capacity(ty, cap);
+        unsafe { Value::object(TAG_OBJ_ARRAY, arr.cast::<Object>()) }
+    }
+
+    /// Allocates an empty `MapObject` with optional key/value types (defaulting to `unknown_type`)
+    /// and initial capacity `cap`, returned as a [`Value`].
+    #[inline]
+    pub fn alloc_map_val(
+        &mut self,
+        cap: usize,
+        key_ty: Option<ThinPtr<TypeObject>>,
+        val_ty: Option<ThinPtr<TypeObject>>,
+    ) -> Value {
+        let kty = key_ty.unwrap_or_else(|| self.sentinels().unknown_type);
+        let vty = val_ty.unwrap_or_else(|| self.sentinels().unknown_type);
+        let map = self.alloc_map_with_capacity(kty, vty, cap);
+        unsafe { Value::object(TAG_OBJ_MAP, map.cast::<Object>()) }
+    }
+
+    /// Allocates a `TupleObject` from `elems`, returned as a [`Value`].
+    #[inline]
+    pub fn alloc_tuple_val(&mut self, elems: &[Value]) -> Value {
+        let tup = self.alloc_tuple(elems);
+        unsafe { Value::object(TAG_OBJ_TUPLE, tup.cast::<Object>()) }
+    }
+
+    /// Allocates a `CellObject` holding `val`, returned as a [`Value`].
+    #[inline]
+    pub fn alloc_cell_val(&mut self, val: Value) -> Value {
+        let cell = self.alloc_cell(val);
+        unsafe { Value::object(TAG_OBJ_CELL, cell.cast::<Object>()) }
+    }
+
+    /// Allocates a `FutureObject` linked to `task`, returned as a [`Value`].
+    #[inline]
+    pub fn alloc_future_val(&mut self, task: *mut Task) -> Value {
+        let fut = self.alloc_future(task);
+        unsafe { Value::object(TAG_OBJ_FUTURE, fut.cast::<Object>()) }
+    }
+
+    /// Allocates a zero-initialized `InstanceObject` for `class`, returned as a [`Value`].
+    #[inline]
+    pub unsafe fn alloc_instance_val(&mut self, class: ThinPtr<ClassObject>) -> Value {
+        let inst = unsafe { self.alloc_instance_zeroed(class) };
+        unsafe { instance_to_value(inst) }
+    }
+
+    /// Allocates a `RustInstanceObject` owning a boxed Rust value `T` (dropped post-STW via
+    /// `entomb()` when unreachable), returned as a [`Value`].
+    pub fn alloc_rust_handle<T: Send + Sync + 'static>(
+        &mut self,
+        class: Option<ThinPtr<ClassObject>>,
+        value: T,
+    ) -> Value {
+        unsafe extern "C" fn drop_boxed<T>(ptr: *mut c_void) {
+            if !ptr.is_null() {
+                unsafe { drop(Box::from_raw(ptr.cast::<T>())) };
+            }
+        }
+        let cls = class.unwrap_or_else(|| self.ext.runtime.anonymous_rust_class());
+        let raw = Box::into_raw(Box::new(value)).cast::<c_void>();
+        let payload = unsafe { RustInstanceData::new(raw, Some(drop_boxed::<T>)) };
+        let ri = unsafe { self.alloc_rust_instance(cls, payload, &[]) };
+        unsafe { rust_instance_to_value(ri) }
+    }
+
+    /// Allocates a `BoundMethodObject` binding `receiver` and `type_args`, returned as a [`Value`].
+    #[inline]
+    pub unsafe fn alloc_bound_method_val(
+        &mut self,
+        entry: EntryPoint,
+        function: ThinPtr<RawFunctionObject>,
+        layout: CalleeLayout,
+        receiver: Value,
+        type_args: &[ThinPtr<TypeObject>],
+    ) -> Value {
+        let bm = unsafe {
+            self.alloc_bound_method_with_entry(layout, entry, function, receiver, type_args)
+        };
+        unsafe { Value::object(TAG_OBJ_FUNCTION, bm.cast::<Object>()) }
+    }
+
+    /// Allocates a `ClosureObject` from `type_arg_vals` (each a `TypeObject` Value)
+    /// and `capture_vals` (each either already a `CellObject` Value or a plain Value
+    /// boxed into a fresh `CellObject`), returned as a [`Value`].
+    ///
+    /// When `function` is `None`, obtains a cached synthetic arena-resident
+    /// [`RawFunctionObject`] matching `(type_arg_vals.len(), capture_vals.len())`.
+    pub unsafe fn alloc_closure_from_values(
+        &mut self,
+        entry: EntryPoint,
+        function: Option<ThinPtr<RawFunctionObject>>,
+        layout: CalleeLayout,
+        type_arg_vals: &[Value],
+        capture_vals: &[Value],
+    ) -> Value {
+        let func_ptr = function.unwrap_or_else(|| {
+            let ta_len = u32::try_from(type_arg_vals.len()).expect("closure type_args > u32");
+            let cap_len = u32::try_from(capture_vals.len()).expect("closure captures > u32");
+            self.ext.runtime.synthetic_closure_fn(ta_len, cap_len)
+        });
+
+        let mark = self.root_mark();
+        let ta_start = mark;
+        for &tv in type_arg_vals {
+            self.push_root(tv);
+        }
+        let cap_start = self.root_mark();
+        for &cv in capture_vals {
+            self.push_root(cv);
+        }
+
+        // Ensure every capture slot is a `CellObject` (boxing non-Cell values cleanly
+        // while keeping all remaining arguments rooted across GC).
+        for i in 0..capture_vals.len() {
+            let cur = self.get_root(cap_start + i);
+            let is_cell = unsafe { value_layout(cur) } == Some(ObjectLayout::Cell);
+            if !is_cell {
+                let boxed = self.alloc_cell_val(cur);
+                self.set_root(cap_start + i, boxed);
+            }
+        }
+
+        let unknown_ty = self.sentinels().unknown_type;
+        let mut ty_ptrs = Vec::with_capacity(type_arg_vals.len());
+        for i in 0..type_arg_vals.len() {
+            let tv = self.get_root(ta_start + i);
+            let ptr = if unsafe { value_layout(tv) } == Some(ObjectLayout::Type) {
+                unsafe { tv.as_object().cast::<TypeObject>() }
+            } else {
+                unknown_ty
+            };
+            ty_ptrs.push(ptr);
+        }
+
+        let mut cell_ptrs = Vec::with_capacity(capture_vals.len());
+        for i in 0..capture_vals.len() {
+            let cv = self.get_root(cap_start + i);
+            let ptr = unsafe { cv.as_object().cast::<CellObject>() };
+            cell_ptrs.push(ptr);
+        }
+
+        let clo =
+            unsafe { self.alloc_closure_with_entry(layout, entry, func_ptr, &ty_ptrs, &cell_ptrs) };
+        self.pop_roots_to(mark);
+        unsafe { Value::object(TAG_OBJ_FUNCTION, clo.cast::<Object>()) }
+    }
+}

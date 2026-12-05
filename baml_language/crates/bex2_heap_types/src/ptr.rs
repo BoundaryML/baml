@@ -1,0 +1,662 @@
+use std::{
+    alloc::{self, Layout},
+    fmt,
+    marker::PhantomData,
+    mem,
+    ops::{Deref, DerefMut},
+    ptr::{self, NonNull},
+    sync::atomic::{self, AtomicU64, Ordering},
+};
+
+use ptr_meta::Pointee;
+
+#[repr(transparent)]
+pub struct ThinPtr<T: ?Sized>(NonNull<PhantomData<T>>);
+// Not derived, here and below: a derive would ask of `T` what it gives the
+// pointer.
+impl<T: ?Sized> Clone for ThinPtr<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<T: ?Sized> Copy for ThinPtr<T> {}
+impl<T: ?Sized> PartialEq for ThinPtr<T> {
+    /// Whether the two point at the same place.
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+impl<T: ?Sized> Eq for ThinPtr<T> {}
+impl<T: ?Sized> fmt::Debug for ThinPtr<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("ThinPtr").field(&self.0).finish()
+    }
+}
+
+// SAFETY: a `ThinPtr` is an address. Every way from it to what it points at
+// is `unsafe` and states what the caller has to know, on whichever thread.
+#[expect(unsafe_code)]
+unsafe impl<T: ?Sized> Send for ThinPtr<T> {}
+// SAFETY: as above.
+#[expect(unsafe_code)]
+unsafe impl<T: ?Sized> Sync for ThinPtr<T> {}
+
+impl<T: ?Sized> ThinPtr<T> {
+    /// # Safety
+    ///
+    /// `addr` is where a `T` is.
+    #[expect(unsafe_code)]
+    pub const unsafe fn from_addr(addr: NonNull<()>) -> Self {
+        Self(addr.cast())
+    }
+
+    /// # Safety
+    ///
+    /// What this points at is a `C`.
+    #[expect(unsafe_code)]
+    pub const unsafe fn cast<C: ?Sized>(self) -> ThinPtr<C> {
+        ThinPtr(self.0.cast())
+    }
+
+    /// # Safety
+    ///
+    /// For all of `'h`:
+    ///
+    /// - This points at a `T` that is allocated, completely built and not
+    ///   moved. For a heap object that includes a header that names the
+    ///   layout the object has.
+    /// - Nothing writes the `T`, from Rust or from compiled code, on this
+    ///   thread or another, except what of it is in a cell (an atomic, a
+    ///   lock, a [`SharedValue`](crate::SharedValue)), which is written as
+    ///   the cell allows. In particular nothing has a [`Mut`] to it.
+    /// - If the length of its tail is read from another object (see
+    ///   [`ObjectTail`](crate::ObjectTail)), both of the above hold for that
+    ///   object too.
+    #[expect(unsafe_code)]
+    pub const unsafe fn as_ref<'h>(self) -> Ref<'h, T> {
+        Ref(self.0.cast())
+    }
+
+    /// # Safety
+    ///
+    /// For all of `'h`:
+    ///
+    /// - This points at a `T` that is allocated, completely built and not
+    ///   moved. For a heap object that includes a header that names the
+    ///   layout the object has.
+    /// - Nothing else reads or writes the `T`: no [`Ref`] or `Mut` to it, no
+    ///   reference that was got through one, no compiled code and no other
+    ///   thread.
+    /// - If the length of its tail is read from another object (see
+    ///   [`ObjectTail`](crate::ObjectTail)), that object is allocated,
+    ///   completely built, not moved and not written.
+    #[expect(unsafe_code)]
+    pub const unsafe fn as_mut<'h>(self) -> Mut<'h, T> {
+        Mut(self.0.cast())
+    }
+
+    /// The address of what this refers to.
+    pub const fn addr(self) -> NonNull<()> {
+        self.0.cast()
+    }
+}
+
+/// A thin reference.
+///
+/// `&T` for a DST is a fat pointer in rust. This excludes the metadata and only holds a thin pointer.
+#[repr(transparent)]
+pub struct Ref<'h, T: ?Sized>(NonNull<PhantomData<&'h T>>);
+impl<T: ?Sized> Clone for Ref<'_, T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<T: ?Sized> Copy for Ref<'_, T> {}
+
+impl<'h, T: ?Sized> Ref<'h, T> {
+    /// # Safety
+    ///
+    /// What this refers to is a `C`, of which everything [`ThinPtr::as_ref`]
+    /// asks is true for all of `'h`.
+    #[expect(unsafe_code)]
+    pub const unsafe fn cast<C: ?Sized>(self) -> Ref<'h, C> {
+        Ref(self.0.cast())
+    }
+
+    /// The address of what this refers to.
+    pub const fn addr(self) -> NonNull<()> {
+        self.0.cast()
+    }
+}
+
+/// A thin exclusive reference: what `&mut T` is to `&T`, this is to a
+/// [`Ref`]. It is neither `Copy` nor `Clone`, so there is one way to write
+/// through it at a time.
+///
+/// It derefs to a sized layout to read it. It derefs mutably only to a
+/// [`WritableLayout`]: the fields of any other layout are written through
+/// what the layout offers for it, or not at all.
+#[repr(transparent)]
+pub struct Mut<'h, T: ?Sized>(NonNull<PhantomData<&'h mut T>>);
+
+impl<T: ?Sized> Mut<'_, T> {
+    /// The address of what this refers to.
+    pub const fn addr(&self) -> NonNull<()> {
+        self.0.cast()
+    }
+
+    /// Reads through this: nothing is written while the [`Ref`] is in use.
+    pub const fn as_ref(&self) -> Ref<'_, T> {
+        Ref(self.0.cast())
+    }
+}
+
+/// A thread-safe reference-counting pointer that is one word wide for every
+/// `T`, including an unsized one.
+///
+/// An `Arc<str>` is two words, because the length of the `str` travels with
+/// the pointer. A `ThinArc<str>` keeps the length in the allocation and reads
+/// it back when it is dereferenced.
+///
+/// The allocation holds the count (8 bytes), then the pointer metadata of `T`
+/// (nothing if `T` is sized, a `usize` length for a slice or a `str`), then
+/// the `T` at its alignment.
+///
+/// There are no weak references.
+#[repr(transparent)]
+pub struct ThinArc<T: Pointee + ?Sized>(ThinPtr<ThinArcInner<T>>);
+
+/// The sized start of a [`ThinArcInner`]: what can be read through a thin
+/// pointer before the metadata of `T` is known.
+#[repr(C)]
+struct ThinArcHeader<M> {
+    strong: AtomicU64,
+    // weak: AtomicU64,
+    metadata: M,
+}
+
+#[repr(C)]
+struct ThinArcInner<T: Pointee + ?Sized> {
+    header: ThinArcHeader<T::Metadata>,
+    data: T,
+}
+
+/// Frees an allocation when dropped, so that a panic while the data is being
+/// written or dropped does not leak the allocation.
+struct Allocation {
+    start: NonNull<u8>,
+    layout: Layout,
+}
+
+impl Drop for Allocation {
+    #[expect(unsafe_code)]
+    fn drop(&mut self) {
+        // SAFETY: `start` was allocated with `layout`, and nothing uses it
+        // after this.
+        unsafe { alloc::dealloc(self.start.as_ptr(), self.layout) }
+    }
+}
+
+impl<T> ThinArc<T> {
+    /// Allocates `data` with a reference count of one.
+    #[expect(unsafe_code)]
+    pub fn new(data: T) -> Self {
+        // SAFETY: the layout is that of a `T`, and the write initializes it.
+        unsafe { Self::new_with((), Layout::new::<T>(), |uninit| uninit.write(data)) }
+    }
+}
+
+impl<T: Pointee + ?Sized> ThinArc<T> {
+    /// The count past which [`Clone::clone`] aborts the process.
+    const MAX_STRONG: u64 = u64::MAX / 2;
+
+    /// Allocates a `T` whose pointer metadata is `metadata`, with a reference
+    /// count of one, and calls `init` to write the `T` in place.
+    ///
+    /// This is how to make an unsized `T` that cannot be built by value, such
+    /// as a struct that ends in a `str`.
+    ///
+    /// # Safety
+    ///
+    /// - `layout` is the layout of a `T` whose pointer metadata is `metadata`.
+    /// - `init` initializes all of the `T` it is given a pointer to.
+    #[expect(unsafe_code)]
+    pub unsafe fn new_with(
+        metadata: T::Metadata,
+        layout: Layout,
+        init: impl FnOnce(*mut T),
+    ) -> Self {
+        let (inner_layout, _) = Layout::new::<ThinArcHeader<T::Metadata>>()
+            .extend(layout)
+            .expect("an allocation is at most `isize::MAX` bytes");
+        // What `repr(C)` gives a `ThinArcInner<T>`: the header, the data at
+        // its alignment, then padding up to the alignment of the whole.
+        let inner_layout = inner_layout.pad_to_align();
+        // SAFETY: the layout includes the count, so its size is not zero.
+        let Some(start) = NonNull::new(unsafe { alloc::alloc(inner_layout) }) else {
+            alloc::handle_alloc_error(inner_layout)
+        };
+        let allocation = Allocation {
+            start,
+            layout: inner_layout,
+        };
+        let inner = Self::widen(start.cast(), metadata);
+        // SAFETY: by the caller's contract `inner` covers exactly the
+        // allocation, so both fields are inside it, and `init` initializes
+        // the data before a reference to the whole is made.
+        unsafe {
+            (&raw mut (*inner).header).write(ThinArcHeader {
+                strong: AtomicU64::new(1),
+                metadata,
+            });
+            init(&raw mut (*inner).data);
+            debug_assert_eq!(Layout::for_value(&*inner), inner_layout);
+        }
+        // The data is written, so from here the count owns the allocation.
+        mem::forget(allocation);
+        Self(ThinPtr(start.cast()))
+    }
+
+    /// Allocates a bitwise copy of `value` with a reference count of one.
+    ///
+    /// # Safety
+    ///
+    /// A bitwise copy of `value` is a second valid `T`.
+    #[expect(unsafe_code)]
+    unsafe fn copy_of(value: &T) -> Self {
+        let source = ptr::from_ref(value);
+        // SAFETY: the metadata and the layout are those of `value`, and the
+        // copy initializes every byte of the new `T`.
+        unsafe {
+            Self::new_with(
+                ptr_meta::metadata(source),
+                Layout::for_value(value),
+                |uninit| {
+                    ptr::copy_nonoverlapping(
+                        source.cast::<u8>(),
+                        uninit.cast::<u8>(),
+                        size_of_val(value),
+                    );
+                },
+            )
+        }
+    }
+
+    /// A pointer to the whole allocation that starts at `start`, which is
+    /// wide if `T` is unsized.
+    fn widen(
+        start: NonNull<ThinArcHeader<T::Metadata>>,
+        metadata: T::Metadata,
+    ) -> *mut ThinArcInner<T> {
+        // A pointer to a struct that ends in a `T` has the metadata of a
+        // pointer to a `T`, and the cast keeps it.
+        ptr_meta::from_raw_parts_mut::<T>(start.as_ptr().cast(), metadata) as *mut ThinArcInner<T>
+    }
+
+    fn header(&self) -> NonNull<ThinArcHeader<T::Metadata>> {
+        // The header is the first field of a `repr(C)` struct, so it is where
+        // the allocation starts.
+        self.0.0.cast()
+    }
+
+    /// How many references there are, for a test to see one released.
+    #[cfg(test)]
+    pub(crate) fn strong_count(&self) -> u64 {
+        self.strong().load(Ordering::Relaxed)
+    }
+
+    #[expect(unsafe_code)]
+    fn strong(&self) -> &AtomicU64 {
+        // SAFETY: the allocation is live for as long as `self` is.
+        unsafe { &(*self.header().as_ptr()).strong }
+    }
+
+    #[expect(unsafe_code)]
+    fn inner(&self) -> *mut ThinArcInner<T> {
+        let header = self.header();
+        // SAFETY: the allocation is live for as long as `self` is, and the
+        // metadata is not written again once the allocation is made.
+        let metadata = unsafe { (&raw const (*header.as_ptr()).metadata).read() };
+        Self::widen(header, metadata)
+    }
+
+    /// Returns a mutable reference to the inner `T` if there are no other
+    /// `ThinArc` references to the same allocation.
+    #[expect(unsafe_code)]
+    pub fn get_mut(this: &mut Self) -> Option<&mut T> {
+        if this.strong().load(Ordering::Acquire) == 1 {
+            // SAFETY: strong count is 1 (and there are no weak refs) and we
+            // hold `&mut Self`, so this is the sole reference to the data.
+            Some(unsafe { &mut (*this.inner()).data })
+        } else {
+            None
+        }
+    }
+
+    /// Returns a raw pointer to the inner `T` data.
+    #[expect(unsafe_code)]
+    pub fn data_ptr(&self) -> *mut T {
+        let inner = self.inner();
+        // SAFETY: `inner` is valid for reads/address calculation for as long as `self` is live.
+        unsafe { &raw mut (*inner).data }
+    }
+}
+
+impl From<&str> for ThinArc<str> {
+    #[expect(unsafe_code)]
+    fn from(text: &str) -> Self {
+        // SAFETY: a copy of the bytes of a `str` is a `str`.
+        unsafe { Self::copy_of(text) }
+    }
+}
+
+impl<T: Copy> From<&[T]> for ThinArc<[T]> {
+    #[expect(unsafe_code)]
+    fn from(slice: &[T]) -> Self {
+        // SAFETY: the elements are `Copy`.
+        unsafe { Self::copy_of(slice) }
+    }
+}
+
+impl<T: Pointee + ?Sized> Deref for ThinArc<T> {
+    type Target = T;
+
+    #[expect(unsafe_code)]
+    fn deref(&self) -> &T {
+        // SAFETY: the data is initialized, and it is not dropped or freed
+        // while a `ThinArc` to it is left.
+        unsafe { &(*self.inner()).data }
+    }
+}
+
+impl<T: Pointee + ?Sized> Clone for ThinArc<T> {
+    fn clone(&self) -> Self {
+        // `Relaxed` is enough: a new reference is only ever made from one
+        // that already exists, and that one keeps the count above zero
+        // however this is ordered against other threads.
+        if self.strong().fetch_add(1, Ordering::Relaxed) > Self::MAX_STRONG {
+            // Only leaked clones get the count this far. It must not wrap
+            // around to zero while there are references.
+            std::process::abort();
+        }
+        Self(self.0)
+    }
+}
+
+impl<T: Pointee + ?Sized> Drop for ThinArc<T> {
+    #[expect(unsafe_code)]
+    fn drop(&mut self) {
+        if self.strong().fetch_sub(1, Ordering::Release) != 1 {
+            return;
+        }
+        // This was the last reference. The `Acquire` pairs with the `Release`
+        // of every other decrement, so whatever another thread did to the
+        // data through its reference is visible here before the data is
+        // dropped.
+        atomic::fence(Ordering::Acquire);
+        let inner = self.inner();
+        // SAFETY: no other reference is left, so the allocation is this
+        // thread's to read, drop and free.
+        unsafe {
+            let _allocation = Allocation {
+                start: self.0.0.cast(),
+                layout: Layout::for_value(&*inner),
+            };
+            ptr::drop_in_place(&raw mut (*inner).data);
+        }
+    }
+}
+
+// SAFETY: a `ThinArc<T>` gives every thread that has one a `&T`, and whichever
+// thread drops the last one drops the `T`, as with `Arc<T>`.
+#[expect(unsafe_code)]
+unsafe impl<T: Pointee + Send + Sync + ?Sized> Send for ThinArc<T> {}
+// SAFETY: as above.
+#[expect(unsafe_code)]
+unsafe impl<T: Pointee + Send + Sync + ?Sized> Sync for ThinArc<T> {}
+
+/// A sized layout whose fields can be assigned through a [`Mut`].
+///
+/// # Safety
+///
+/// No field of the layout that code outside this crate can assign is read by
+/// a safe function of this crate to decide what memory to touch: not a layout
+/// tag, and not a count that the length of a tail is worked out from, in this
+/// object or in another.
+#[expect(unsafe_code)]
+pub unsafe trait WritableLayout {}
+
+// Only a sized `T` is dereferenced: a reference to an unsized one needs the
+// length of its tail, which a thin pointer does not have. The fields of an
+// unsized layout are read through the accessors that
+// `#[derive(ThinAccess)]` makes.
+
+impl<T> Deref for Mut<'_, T> {
+    type Target = T;
+
+    #[expect(unsafe_code)]
+    fn deref(&self) -> &T {
+        // SAFETY: whoever made this said that the object is completely built
+        // and gave it the object to itself.
+        unsafe { self.0.cast().as_ref() }
+    }
+}
+
+impl<T: WritableLayout> DerefMut for Mut<'_, T> {
+    #[expect(unsafe_code)]
+    fn deref_mut(&mut self) -> &mut T {
+        // SAFETY: as above, and this is borrowed for as long as the
+        // reference is, so there is no second one.
+        unsafe { self.0.cast().as_mut() }
+    }
+}
+
+impl<'h, T> Deref for Ref<'h, T> {
+    type Target = T;
+
+    #[expect(unsafe_code)]
+    fn deref(&self) -> &'h T {
+        // SAFETY: whoever made this said that for all of `'h` the object is
+        // completely built and nothing writes it but what of it is in a
+        // cell.
+        unsafe { self.0.cast().as_ref() }
+    }
+}
+
+// Rust tests: reference counts and allocations cannot be observed from BAML.
+#[cfg(test)]
+mod tests {
+    use std::{
+        alloc::Layout,
+        panic::{self, AssertUnwindSafe},
+        sync::atomic::{AtomicUsize, Ordering},
+        thread,
+    };
+
+    use ptr_meta::Pointee;
+
+    use super::ThinArc;
+
+    /// Adds one to its counter each time a value is dropped.
+    struct Counted<'a>(&'a AtomicUsize);
+    impl Drop for Counted<'_> {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn is_one_word_wide() {
+        assert_eq!(size_of::<ThinArc<u8>>(), size_of::<usize>());
+        assert_eq!(size_of::<ThinArc<str>>(), size_of::<usize>());
+        assert_eq!(size_of::<ThinArc<[u64]>>(), size_of::<usize>());
+        assert_eq!(size_of::<Option<ThinArc<str>>>(), size_of::<usize>());
+    }
+
+    #[test]
+    fn clones_share_one_value() {
+        let first = ThinArc::new(7_u64);
+        let second = first.clone();
+        assert_eq!((*first, *second), (7, 7));
+        assert!(std::ptr::eq(&raw const *first, &raw const *second));
+    }
+
+    #[test]
+    fn str_keeps_its_length() {
+        for text in ["", "a", "hello world", "żółw 🐑"] {
+            let first = ThinArc::<str>::from(text);
+            let second = first.clone();
+            drop(first);
+            assert_eq!(&*second, text);
+        }
+    }
+
+    #[test]
+    fn slice_keeps_its_length() {
+        let empty = ThinArc::<[u32]>::from(&[][..]);
+        assert!(empty.is_empty());
+        let numbers = ThinArc::<[u32]>::from(&[1, 2, 3][..]);
+        assert_eq!(*numbers, [1, 2, 3]);
+    }
+
+    #[test]
+    fn data_is_at_its_alignment() {
+        #[derive(Clone, Copy)]
+        #[repr(align(64))]
+        struct Wide {
+            byte: u8,
+        }
+
+        let one = ThinArc::new(Wide { byte: 1 });
+        assert!((&raw const *one).is_aligned());
+        assert_eq!(one.byte, 1);
+        let many = ThinArc::<[Wide]>::from(&[Wide { byte: 1 }, Wide { byte: 2 }][..]);
+        assert!(many.as_ptr().is_aligned());
+        assert_eq!(many[1].byte, 2);
+    }
+
+    #[test]
+    fn value_is_dropped_with_the_last_reference() {
+        let drops = AtomicUsize::new(0);
+        let first = ThinArc::new(Counted(&drops));
+        let second = first.clone();
+        drop(first);
+        assert_eq!(drops.load(Ordering::Relaxed), 0);
+        drop(second);
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    #[expect(unsafe_code)]
+    fn unsized_value_written_in_place_is_dropped() {
+        let drops = AtomicUsize::new(0);
+        let layout = Layout::array::<Counted<'_>>(3).unwrap();
+        // SAFETY: the layout is that of three elements, and all three are
+        // written.
+        let values = unsafe {
+            ThinArc::<[Counted<'_>]>::new_with(3, layout, |uninit| {
+                for index in 0..3 {
+                    uninit
+                        .cast::<Counted<'_>>()
+                        .add(index)
+                        .write(Counted(&drops));
+                }
+            })
+        };
+        assert_eq!(values.len(), 3);
+        drop(values.clone());
+        assert_eq!(drops.load(Ordering::Relaxed), 0);
+        drop(values);
+        assert_eq!(drops.load(Ordering::Relaxed), 3);
+    }
+
+    #[test]
+    #[expect(unsafe_code)]
+    fn struct_that_ends_in_a_str() {
+        #[derive(Pointee)]
+        #[repr(C)]
+        struct Text {
+            char_len: usize,
+            text: str,
+        }
+
+        let source = "żółw";
+        let layout = Layout::new::<usize>()
+            .extend(Layout::for_value(source))
+            .unwrap()
+            .0
+            .pad_to_align();
+        // SAFETY: the layout is that of a `Text` of `source.len()` bytes, and
+        // both fields are written.
+        let text = unsafe {
+            ThinArc::<Text>::new_with(source.len(), layout, |uninit| {
+                (&raw mut (*uninit).char_len).write(source.chars().count());
+                (&raw mut (*uninit).text)
+                    .cast::<u8>()
+                    .copy_from_nonoverlapping(source.as_ptr(), source.len());
+            })
+        };
+        assert_eq!(text.char_len, 4);
+        assert_eq!(&text.text, source);
+    }
+
+    #[test]
+    fn clones_are_dropped_on_other_threads() {
+        let drops = AtomicUsize::new(0);
+        let value = ThinArc::new(Counted(&drops));
+        thread::scope(|scope| {
+            for _ in 0..4 {
+                let value = value.clone();
+                scope.spawn(move || {
+                    for _ in 0..50 {
+                        drop(value.clone());
+                    }
+                });
+            }
+        });
+        assert_eq!(drops.load(Ordering::Relaxed), 0);
+        drop(value);
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
+    }
+
+    // The three tests below pass without the fix they cover; what fails
+    // without it is Miri: its data race check for the first, its leak check
+    // for the other two.
+
+    #[test]
+    fn the_last_reference_is_dropped_while_another_thread_has_just_written() {
+        for _ in 0..8 {
+            let first = ThinArc::new(AtomicUsize::new(0));
+            let second = first.clone();
+            let worker = thread::spawn(move || {
+                second.store(7, Ordering::Relaxed);
+                drop(second);
+            });
+            drop(first);
+            worker.join().unwrap();
+        }
+    }
+
+    #[test]
+    #[expect(unsafe_code)]
+    fn panic_while_writing_frees_the_allocation() {
+        // SAFETY: the layout is that of a `u64`, and `init` does not return.
+        let written = panic::catch_unwind(|| unsafe {
+            ThinArc::<u64>::new_with((), Layout::new::<u64>(), |_| panic!("stop"))
+        });
+        assert!(written.is_err());
+    }
+
+    #[test]
+    fn panic_while_dropping_frees_the_allocation() {
+        struct Explodes;
+        impl Drop for Explodes {
+            fn drop(&mut self) {
+                panic!("stop");
+            }
+        }
+
+        let value = ThinArc::new(Explodes);
+        assert!(panic::catch_unwind(AssertUnwindSafe(move || drop(value))).is_err());
+    }
+}

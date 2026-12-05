@@ -164,6 +164,21 @@ impl<'db> CheckedWorld<'db> {
     }
 
     /// Compile the world through the pure `.bmeta` + O0 `.bcu` →
+    /// `baml_mir_linker` pipeline, returning the linked and optimized
+    /// [`baml_mir_linker::LinkedMirProgram`] prior to backend code emission.
+    ///
+    /// # Errors
+    ///
+    /// [`CompileProgramError`]: a package that fails to lower, a served
+    /// package with no source, or a MIR link failure.
+    pub fn compile_linked_mir(
+        &self,
+        opt: OptLevel,
+    ) -> Result<baml_mir_linker::LinkedMirProgram, CompileProgramError> {
+        compile_program_linked_mir(self.db, self.root, opt)
+    }
+
+    /// Compile the world through the pure `.bmeta` + O0 `.bcu` →
     /// `baml_mir_linker` → Salsa-free `emit_linked_program` pipeline.
     ///
     /// # Errors
@@ -171,7 +186,10 @@ impl<'db> CheckedWorld<'db> {
     /// [`CompileProgramError`]: a package that fails to lower/emit, a served
     /// package with no source, or a MIR link failure.
     pub fn compile_bcu(&self, opt: OptLevel) -> Result<Program, CompileProgramError> {
-        compile_program_bcu(self.db, self.root, opt)
+        let linked = compile_program_linked_mir(self.db, self.root, opt)?;
+        let mut program = emit_linked_program(&linked, opt)?;
+        program.source_content_hash = Some(project_source_content_hash(self.db, self.root));
+        Ok(program)
     }
 
     /// Compile the world using per-package `emit_package` + `baml_linker`,
@@ -347,12 +365,12 @@ struct LoweredBcuPackage<'db> {
 }
 
 /// Compile `root`'s world through the pure per-package O0 `.bmeta` + `.bcu` →
-/// `baml_mir_linker` → Salsa-free `emit_linked_program` pipeline.
-fn compile_program_bcu(
+/// `baml_mir_linker::link` + `baml_mir_linker::optimize` pipeline.
+fn compile_program_linked_mir(
     db: &dyn baml_compiler2_emit::Db,
     root: SourceRoot,
     opt: OptLevel,
-) -> Result<Program, CompileProgramError> {
+) -> Result<baml_mir_linker::LinkedMirProgram, CompileProgramError> {
     let viewpoint = Viewpoint::user_facing(db, root);
     let mut raw_roots = Vec::new();
     for &package in world_roots(db, root) {
@@ -430,9 +448,7 @@ fn compile_program_bcu(
 
     let mut linked = baml_mir_linker::link(&inputs, root_idx)?;
     baml_mir_linker::optimize(&mut linked, opt);
-    let mut program = emit_linked_program(&linked, opt)?;
-    program.source_content_hash = Some(project_source_content_hash(db, root));
-    Ok(program)
+    Ok(linked)
 }
 
 /// The runnable image of `root`'s program: the root and its dependency

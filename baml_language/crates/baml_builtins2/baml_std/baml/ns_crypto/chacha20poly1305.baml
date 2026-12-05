@@ -35,7 +35,7 @@
 /// The key is runtime-owned: a cipher carrying a wrong-length key cannot be
 /// constructed, and key material stays unreachable from BAML. It cannot be read
 /// back, rendered by `string.from`, or serialized by `baml.json.from`.
-rust class ChaCha20Poly1305 {
+rust "std_crypto" class ChaCha20Poly1305 {
     /// Creates a cipher from a 32-byte (256-bit) key.
     ///
     /// ## Throws
@@ -146,7 +146,7 @@ rust class ChaCha20Poly1305 {
 /// The key is runtime-owned: a cipher carrying a wrong-length key cannot be
 /// constructed, and key material stays unreachable from BAML. It cannot be read
 /// back, rendered by `string.from`, or serialized by `baml.json.from`.
-rust class XChaCha20Poly1305 {
+rust "std_crypto" class XChaCha20Poly1305 {
     /// Creates a cipher from a 32-byte (256-bit) key.
     ///
     /// ## Throws

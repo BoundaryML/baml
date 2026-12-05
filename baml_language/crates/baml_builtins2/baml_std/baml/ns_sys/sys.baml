@@ -153,7 +153,7 @@ class Subprocess {
 }
 
 /// (internal) The OS process behind a `Subprocess`.
-rust class _SubprocessState {
+rust "std_process" class _SubprocessState {
     /// `timeout_nanos` is `null` to wait without a limit.
     //rust:async
     rust function wait(self, timeout_nanos: bigint?) -> ProcessExit
@@ -167,7 +167,7 @@ rust class _SubprocessState {
 }
 
 /// A system pipe for reading data, typically from another process.
-rust class ReadPipe {
+rust "std_process" class ReadPipe {
     /// Close the read pipe, releasing any resources.
     //rust:async
     rust function close(self) -> void throws root.errors.Io
@@ -192,7 +192,7 @@ rust class ReadPipe {
 }
 
 /// A system pipe for writing data, typically to another process.
-rust class WritePipe {
+rust "std_process" class WritePipe {
     /// Close the write pipe, delivering EOF. Call flush() first if needed.
     //rust:async
     rust function close(self) -> void throws root.errors.Io
@@ -256,8 +256,11 @@ function run(
 
 /// (internal) Direct command execution with resolved defaults.
 //rust:async
-rust function _run(program: string, args: string[], options: _ProcessOptions) -> ProcessOutput
-    throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument
+rust "std_process" function _run(
+    program: string,
+    args: string[],
+    options: _ProcessOptions,
+) -> ProcessOutput throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument
 
 /// Interpret a command string in the host's shell and wait for its result.
 /// Supports pipes, redirection and other shell syntax. Output and timeout
@@ -295,7 +298,7 @@ function shell(
 
 /// (internal) Shell execution with resolved defaults.
 //rust:async
-rust function _shell(command: string, options: _ProcessOptions) -> ProcessOutput
+rust "std_process" function _shell(command: string, options: _ProcessOptions) -> ProcessOutput
     throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument
 
 /// Start a process and return its handle immediately. Only "pipe" streams
@@ -333,8 +336,11 @@ function subprocess(
 
 /// (internal) Subprocess creation with resolved defaults.
 //rust:async
-rust function _subprocess(program: string, args: string[], options: _ProcessOptions) -> Subprocess
-    throws root.errors.Io | root.errors.InvalidArgument
+rust "std_process" function _subprocess(
+    program: string,
+    args: string[],
+    options: _ProcessOptions,
+) -> Subprocess throws root.errors.Io | root.errors.InvalidArgument
 
 /// Suspends the current thread for `delay`. A zero or negative `delay` does
 /// not wait.
@@ -390,7 +396,7 @@ function exit(code: int) -> never throws never {
 
 /// Returns the command-line arguments passed to the BAML program, as an array of strings.
 //rust:gc
-rust function argv() -> string[] throws never
+rust "std_sys" function argv() -> string[] throws never
 
 /// Returns the process ID of the current process.
 ///
@@ -398,27 +404,27 @@ rust function argv() -> string[] throws never
 ///
 /// - `baml.panics.HostUnavailable` if the environment does not support process IDs (e.g. in a browser).
 //rust:async
-rust function pid() -> int throws never
+rust "std_sys" function pid() -> int throws never
 
 /// The program's working directory (the project directory for an embedded host).
 //rust:async
-rust function current_dir() -> string throws root.errors.Io
+rust "std_sys" function current_dir() -> string throws root.errors.Io
 
 /// The running host executable's absolute path.
 //rust:async
-rust function current_exe() -> string throws root.errors.Io
+rust "std_sys" function current_exe() -> string throws root.errors.Io
 
 /// The current user's home directory, when available.
 //rust:async
-rust function home_dir() -> string? throws root.errors.Io
+rust "std_sys" function home_dir() -> string? throws root.errors.Io
 
 /// Host operating system: linux, macos, windows, or the platform's Rust OS name.
 //rust:async
-rust function platform() -> string throws never
+rust "std_sys" function platform() -> string throws never
 
 /// Target triple for this native host, including its libc.
 //rust:async
-rust function host_target() -> string throws root.errors.Io
+rust "std_sys" function host_target() -> string throws root.errors.Io
 
 /// Coarse host information for telemetry without spawning a program.
 class HostInfo {
@@ -429,4 +435,4 @@ class HostInfo {
 }
 
 //rust:async
-rust function host_info() -> HostInfo throws root.errors.Io
+rust "std_sys" function host_info() -> HostInfo throws root.errors.Io

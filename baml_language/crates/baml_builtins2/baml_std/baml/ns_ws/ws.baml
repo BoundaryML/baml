@@ -1,7 +1,7 @@
 // Minimal WebSocket client surface for realtime providers.
 
 /// A WebSocket connection.
-rust class WebSocket {
+rust "std_ws" class WebSocket {
     /// Send one frame: a `string` becomes a text frame, a `uint8array` a
     /// binary one.
     ///
@@ -67,7 +67,7 @@ function connect(
 }
 
 //rust:async
-rust function _connect(
+rust "std_ws" function _connect(
     url: string,
     headers: map<string, string>,
     timeout_nanos: bigint,
