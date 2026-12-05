@@ -244,7 +244,7 @@ macro_rules! lang_item {
 /// A written type spelling as it appears in a stdlib native KEY: every path
 /// headed by `root.` is spelled under `package`, the stdlib package's fixed
 /// name, so `root.TypeView` written inside `reflect` keys as
-/// `reflect.TypeView`. A native key names a `$rust_function` body for the
+/// `reflect.TypeView`. A native key names a `rust function` body for the
 /// codegen's dispatch tables, and both producers — the codegen extractor
 /// reading source text and the MIR lowering reading the HIR type ref — spell
 /// the `{iface}$for${target}` segment through this one function so the two

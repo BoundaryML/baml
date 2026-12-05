@@ -79,9 +79,7 @@ class Float {
     /// (-0.0).abs()           // 0.0
     /// float.nan().abs()      // NaN
     /// ```
-    function abs(self) -> float throws never {
-        $rust_function
-    }
+    rust function abs(self) -> float throws never
 
     // `min` / `max` / `clamp` are NOT declared here. They come from
     // `baml.ops.Compare`, which `float` implements — one definition, driven by
@@ -112,9 +110,7 @@ class Float {
     /// (-float.inf()).signum() // -1.0
     /// float.nan().signum()    // 1.0
     /// ```
-    function signum(self) -> float throws never {
-        $rust_function
-    }
+    rust function signum(self) -> float throws never
 
     // ─── Rounding (returns float) ─────────────────────────────────────────────
     //
@@ -131,9 +127,7 @@ class Float {
     /// (-1.5).floor()   // -2.0
     /// (3.0).floor()    // 3.0
     /// ```
-    function floor(self) -> float throws never {
-        $rust_function
-    }
+    rust function floor(self) -> float throws never
 
     /// Returns the smallest integer greater than or equal to `self`, as a
     /// float. The sign of `±0.0` is preserved; NaN and `±inf` pass through.
@@ -144,9 +138,7 @@ class Float {
     /// (3.2).ceil()    // 4.0
     /// (-1.5).ceil()   // -1.0
     /// ```
-    function ceil(self) -> float throws never {
-        $rust_function
-    }
+    rust function ceil(self) -> float throws never
 
     /// Returns the integer nearest to `self`, as a float, with ties rounded
     /// away from zero: `0.5` to `1.0`, `-0.5` to `-1.0`, `1.5` to `2.0`.
@@ -159,9 +151,7 @@ class Float {
     /// (1.4).round()    // 1.0
     /// (1.6).round()    // 2.0
     /// ```
-    function round(self) -> float throws never {
-        $rust_function
-    }
+    rust function round(self) -> float throws never
 
     /// Returns the integer part of `self`, discarding the fraction — that is,
     /// `self` rounded toward zero.
@@ -172,9 +162,7 @@ class Float {
     /// (3.7).trunc()    // 3.0
     /// (-3.7).trunc()   // -3.0
     /// ```
-    function trunc(self) -> float throws never {
-        $rust_function
-    }
+    rust function trunc(self) -> float throws never
 
     /// Returns the fractional part of `self`, `self - self.trunc()`.
     ///
@@ -249,9 +237,7 @@ class Float {
     /// (-1.0).sqrt()      // NaN
     /// (0.0).sqrt()       // 0.0
     /// ```
-    function sqrt(self) -> float throws never {
-        $rust_function
-    }
+    rust function sqrt(self) -> float throws never
 
     /// Returns `self ** exp`, computed in floating point.
     ///
@@ -266,9 +252,7 @@ class Float {
     /// (2.0).pow(0.5)          // sqrt(2)
     /// (-1.0).pow(0.5)         // NaN
     /// ```
-    function pow(self, exp: float) -> float throws never {
-        $rust_function
-    }
+    rust function pow(self, exp: float) -> float throws never
 
     /// Returns the logarithm of `self` in the given `base`, computed as
     /// `ln(self) / ln(base)`.
@@ -304,9 +288,7 @@ class Float {
     /// (2.0).log(1.0)       // +infinity
     /// (1.0).log(1.0)       // NaN
     /// ```
-    function log(self, base: float) -> float throws never {
-        $rust_function
-    }
+    rust function log(self, base: float) -> float throws never
 
     /// Returns `e ** self`, the natural exponential of `self`.
     ///
@@ -375,9 +357,7 @@ class Float {
     /// (1.0).log10()     // 0.0
     /// (0.0).log10()     // -infinity
     /// ```
-    function log10(self) -> float throws never {
-        $rust_function
-    }
+    rust function log10(self) -> float throws never
 
     /// Returns the real cube root of `self`.
     ///
@@ -394,9 +374,7 @@ class Float {
     /// (1000.0).cbrt()   // 10.0
     /// (0.0).cbrt()      // 0.0
     /// ```
-    function cbrt(self) -> float throws never {
-        $rust_function
-    }
+    rust function cbrt(self) -> float throws never
 
     /// Returns the Euclidean distance `sqrt(self² + other²)`, computed so that
     /// large magnitudes do not overflow along the way.
@@ -407,9 +385,7 @@ class Float {
     /// (3.0).hypot(4.0)    // 5.0
     /// (0.0).hypot(0.0)    // 0.0
     /// ```
-    function hypot(self, other: float) -> float throws never {
-        $rust_function
-    }
+    rust function hypot(self, other: float) -> float throws never
 
     // ─── Trigonometry (radians) ───────────────────────────────────────────────
     //
@@ -417,34 +393,22 @@ class Float {
     // to convert from degrees (or `to_degrees()` to convert results back).
 
     /// Sine of `self`, in radians.
-    function sin(self) -> float throws never {
-        $rust_function
-    }
+    rust function sin(self) -> float throws never
 
     /// Cosine of `self`, in radians.
-    function cos(self) -> float throws never {
-        $rust_function
-    }
+    rust function cos(self) -> float throws never
 
     /// Tangent of `self`, in radians. Very large near odd multiples of π/2.
-    function tan(self) -> float throws never {
-        $rust_function
-    }
+    rust function tan(self) -> float throws never
 
     /// Inverse sine, in `[-π/2, π/2]`. NaN if `self` is outside `[-1, 1]`.
-    function asin(self) -> float throws never {
-        $rust_function
-    }
+    rust function asin(self) -> float throws never
 
     /// Inverse cosine, in `[0, π]`. NaN if `self` is outside `[-1, 1]`.
-    function acos(self) -> float throws never {
-        $rust_function
-    }
+    rust function acos(self) -> float throws never
 
     /// Inverse tangent, in `(-π/2, π/2)`.
-    function atan(self) -> float throws never {
-        $rust_function
-    }
+    rust function atan(self) -> float throws never
 
     /// Returns the angle in radians from the positive x-axis to the point
     /// `(x = other, y = self)`, in `[-π, π]`.
@@ -456,40 +420,26 @@ class Float {
     /// (1.0).atan2(0.0)        // π/2    (90°, due north)
     /// (0.0).atan2(-1.0)       // π      (180°, due west)
     /// ```
-    function atan2(self, other: float) -> float throws never {
-        $rust_function
-    }
+    rust function atan2(self, other: float) -> float throws never
 
     /// Hyperbolic sine.
-    function sinh(self) -> float throws never {
-        $rust_function
-    }
+    rust function sinh(self) -> float throws never
 
     /// Hyperbolic cosine.
-    function cosh(self) -> float throws never {
-        $rust_function
-    }
+    rust function cosh(self) -> float throws never
 
     /// Hyperbolic tangent, bounded to `(-1, 1)`.
-    function tanh(self) -> float throws never {
-        $rust_function
-    }
+    rust function tanh(self) -> float throws never
 
     /// Inverse hyperbolic sine, defined for every real.
-    function asinh(self) -> float throws never {
-        $rust_function
-    }
+    rust function asinh(self) -> float throws never
 
     /// Inverse hyperbolic cosine, defined on `[1, ∞)`. NaN for `self < 1`.
-    function acosh(self) -> float throws never {
-        $rust_function
-    }
+    rust function acosh(self) -> float throws never
 
     /// Inverse hyperbolic tangent, defined on `(-1, 1)`. `±∞` at the
     /// endpoints, NaN outside them.
-    function atanh(self) -> float throws never {
-        $rust_function
-    }
+    rust function atanh(self) -> float throws never
 
     // ─── Angle conversions ────────────────────────────────────────────────────
 
@@ -531,9 +481,7 @@ class Float {
     /// float.parse("hello")      // throws — non-numeric
     /// float.parse(" 1.0 ")      // throws — whitespace; trim first
     /// ```
-    function parse(text: string) -> float throws root.errors.ParseError {
-        $rust_function
-    }
+    rust function parse(text: string) -> float throws root.errors.ParseError
 
     /// Returns a uniformly distributed random float in the half-open range
     /// `[0.0, 1.0)`, drawn from `rng`.
@@ -645,6 +593,4 @@ function _float_to_int(value: float, op: string) -> int throws root.errors.Inval
 /// in practice. User code should prefer the range-checked `float.itrunc()`, or
 /// the float-returning `float.trunc()`; this saturating form is deliberately
 /// not public surface.
-function _trunc_to_int(value: float) -> int throws never {
-    $rust_function
-}
+rust function _trunc_to_int(value: float) -> int throws never

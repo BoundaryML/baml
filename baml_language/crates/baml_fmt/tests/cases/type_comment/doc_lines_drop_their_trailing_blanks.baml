@@ -1,7 +1,7 @@
 /// Summary  
 /// 
 /// Body	
-//baml:vm 
+//rust:gc 
 function f(x: int) -> int {
     //# section  
     x

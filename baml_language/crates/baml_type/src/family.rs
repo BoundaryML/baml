@@ -247,7 +247,7 @@ ty_family! {
         #[axis(concrete)]
         Future(Box<Ty<N>>, Box<Ty<N>>) = 17,
         // reserved: 18 was `RustType`, the type of a field holding Rust-owned
-        // state, which a `@@rust_type` class holds instead.
+        // state, which a `rust class` holds instead.
         /// The `reflect.Type` metatype — a runtime value that wraps a `Ty`
         /// (reflection). A leaf concrete type.
         #[axis(concrete)]

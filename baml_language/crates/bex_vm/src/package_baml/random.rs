@@ -1,10 +1,10 @@
-//! `baml.random` seedable pseudo-random generators (`$rust_function`).
+//! `baml.random` seedable pseudo-random generators (`rust function`).
 //!
 //! The cryptographic [`SystemRandom`] generator is host-backed and lives in the
 //! sys-ops path (`sys_native` / `bridge_wasm`); the seedable PRNGs implemented
 //! here run inline in the VM.
 //!
-//! Each generator is a `@@rust_type` instance owning its state. Drawing goes
+//! Each generator is a `rust class` instance owning its state. Drawing goes
 //! through the state's mutex: advancing it needs interior mutability, and
 //! concurrent draws from one generator across `spawn` fibers are serialized
 //! rather than racing on the backing `RngCore` state. A deep copy copies the
@@ -16,9 +16,8 @@ use rand_core::{RngCore, SeedableRng};
 use rand_xoshiro::Xoshiro256PlusPlus as XoshiroRng;
 
 use super::{
-    BamlClassRandomChaCha20, BamlClassRandomRng_for_ChaCha20,
-    BamlClassRandomRng_for_Xoshiro256PlusPlus, BamlClassRandomXoshiro256PlusPlus,
-    BamlNamespaceRandom, PackageBamlImpl, copy, view,
+    BamlClassRandomChaCha20, BamlClassRandomXoshiro256PlusPlus, BamlNamespaceRandom,
+    PackageBamlImpl, copy, view,
 };
 use crate::{
     BexVm,
@@ -87,22 +86,20 @@ impl BamlClassRandomXoshiro256PlusPlus for PackageBamlImpl {
         }
         .to_value(vm))
     }
-}
 
-// The `implements random.Rng` block's methods — impl-block methods, so
-// codegen emits a per-impl trait.
-impl BamlClassRandomRng_for_Xoshiro256PlusPlus for PackageBamlImpl {
-    fn random(
-        _vm: &BexVm,
-        rng: &view::random::Xoshiro256PlusPlus<'_>,
-        bytes: i64,
-    ) -> Result<Vec<u8>, VmRustFnError> {
+    fn _random(vm: &mut BexVm, rng: &Value, bytes: i64) -> Result<Vec<u8>, VmRustFnError> {
         let n = byte_count(bytes)?;
+        let rng = view::random::Xoshiro256PlusPlus {
+            instance: vm.as_rust_instance(rng)?,
+        };
         fill(rng.payload(), n)
     }
 
-    fn random_int(_vm: &BexVm, rng: &view::random::Xoshiro256PlusPlus<'_>) -> i64 {
-        next_int(rng.payload())
+    fn _random_int(vm: &mut BexVm, rng: &Value) -> Result<i64, VmRustFnError> {
+        let rng = view::random::Xoshiro256PlusPlus {
+            instance: vm.as_rust_instance(rng)?,
+        };
+        Ok(next_int(rng.payload()))
     }
 }
 
@@ -118,22 +115,20 @@ impl BamlClassRandomChaCha20 for PackageBamlImpl {
         }
         .to_value(vm))
     }
-}
 
-// The `implements random.Rng` block's methods — impl-block methods, so
-// codegen emits a per-impl trait.
-impl BamlClassRandomRng_for_ChaCha20 for PackageBamlImpl {
-    fn random(
-        _vm: &BexVm,
-        rng: &view::random::ChaCha20<'_>,
-        bytes: i64,
-    ) -> Result<Vec<u8>, VmRustFnError> {
+    fn _random(vm: &mut BexVm, rng: &Value, bytes: i64) -> Result<Vec<u8>, VmRustFnError> {
         let n = byte_count(bytes)?;
+        let rng = view::random::ChaCha20 {
+            instance: vm.as_rust_instance(rng)?,
+        };
         fill(rng.payload(), n)
     }
 
-    fn random_int(_vm: &BexVm, rng: &view::random::ChaCha20<'_>) -> i64 {
-        next_int(rng.payload())
+    fn _random_int(vm: &mut BexVm, rng: &Value) -> Result<i64, VmRustFnError> {
+        let rng = view::random::ChaCha20 {
+            instance: vm.as_rust_instance(rng)?,
+        };
+        Ok(next_int(rng.payload()))
     }
 }
 

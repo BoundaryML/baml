@@ -306,14 +306,14 @@ fn try_map_functions<N: Head, M: Head, E>(
 pub enum ExportedClassBody<N: Head = DeclName> {
     /// A plain class: its fields, in declaration order.
     Fields(Vec<(Name, Ty<N>, ExportedFieldAttrs)>),
-    /// A `@@rust_type` class: its state lives in Rust, of this kind, and only
+    /// A `rust class`: its state lives in Rust, of this kind, and only
     /// its own functions create an instance, so a dependent may not write a
     /// literal of it.
     RustType(RustPayloadKind),
 }
 
 impl<N: Head> ExportedClassBody<N> {
-    /// The fields, of which a `@@rust_type` class has none.
+    /// The fields, of which a `rust class` has none.
     pub fn fields(&self) -> &[(Name, Ty<N>, ExportedFieldAttrs)] {
         match self {
             Self::Fields(fields) => fields,

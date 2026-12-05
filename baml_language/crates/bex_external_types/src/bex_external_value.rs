@@ -978,7 +978,7 @@ impl AsBexExternalValue for Vec<u8> {
     }
 }
 
-/// The value a `@@rust_type` instance's payload stands for on its own,
+/// The value a `rust class` instance's payload stands for on its own,
 /// copied out of the VM: a media value, a rendered prompt, or a host's value.
 /// `None` for state that has no form outside the VM.
 pub fn payload_value(payload: &bex_vm_types::RustPayload) -> Option<BexExternalValue> {

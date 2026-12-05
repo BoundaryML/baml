@@ -298,7 +298,7 @@ pub fn class_fields<'db>(
 
 /// How an instance of `class` crosses the host boundary: decided here once
 /// for the engine, the code generators and the host-side walker. A
-/// `@@rust_type` class keeps its state in Rust, where no host can read or
+/// `rust class` keeps its state in Rust, where no host can read or
 /// build it, so it crosses as its kind says ([`baml_type::ClassCrossing::of_kind`]):
 /// most as a reference to the engine's instance.
 pub fn class_crossing<'db>(
@@ -310,11 +310,7 @@ pub fn class_crossing<'db>(
         &class_head(db, class),
     );
     let rust_type = match class {
-        DeclRef::Source(class) => {
-            baml_compiler2_hir::item_data::class_data(db, class)
-                .attrs
-                .rust_type
-        }
+        DeclRef::Source(class) => baml_compiler2_hir::item_data::class_data(db, class).rust_type,
         DeclRef::External(class) => match extern_class_row(db, class).body {
             ClassRowBody::RustType(kind) => Some(kind),
             ClassRowBody::Fields(_) => None,
@@ -325,7 +321,7 @@ pub fn class_crossing<'db>(
             debug_assert_eq!(
                 declared,
                 baml_type::ClassCrossing::Fields,
-                "a `@@rust_type` class has a boundary rule of its own"
+                "a `rust class` has a boundary rule of its own"
             );
             baml_type::ClassCrossing::of_kind(kind)
         }

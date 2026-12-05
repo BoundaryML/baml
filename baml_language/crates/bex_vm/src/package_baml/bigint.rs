@@ -8,7 +8,10 @@ use bex_str::BexStr;
 use num_bigint::{BigInt, BigUint, Sign};
 
 use super::{BamlClassBigint, PackageBamlImpl};
-use crate::errors::{VmBamlError, VmPanic, VmRustFnError};
+use crate::{
+    BexVm,
+    errors::{VmBamlError, VmPanic, VmRustFnError},
+};
 
 impl BamlClassBigint for PackageBamlImpl {
     // Note: `abs` is implemented directly in `bigint.baml`.
@@ -27,7 +30,11 @@ impl BamlClassBigint for PackageBamlImpl {
         Ok(Arc::new(bigint.sqrt()))
     }
 
-    fn pow(bigint: Arc<BigInt>, exp: Arc<BigInt>) -> Result<Arc<BigInt>, VmRustFnError> {
+    fn pow(
+        _vm: &mut BexVm,
+        bigint: Arc<BigInt>,
+        exp: Arc<BigInt>,
+    ) -> Result<Arc<BigInt>, VmRustFnError> {
         // Negative exponent produces 0 by BEP §Methods (rounding to zero for |base|>1).
         if exp.sign() == Sign::Minus {
             return Ok(Arc::new(BigInt::ZERO));

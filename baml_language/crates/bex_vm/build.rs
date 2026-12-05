@@ -1,7 +1,7 @@
 fn main() {
     let out_dir = std::env::var("OUT_DIR").unwrap();
     // One generated dispatch surface per stdlib package with Rust-implemented
-    // builtins. Adding a `$rust_function` to a package's `.baml` source adds a
+    // builtins. Adding a `rust function` to a package's `.baml` source adds a
     // required trait method, so forgetting the Rust side is a compile error.
     for (package, file) in [
         ("baml", "nativefunctions_generated.rs"),

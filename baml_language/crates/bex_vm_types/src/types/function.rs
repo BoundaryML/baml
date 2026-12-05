@@ -533,7 +533,7 @@ pub struct Function {
     /// Provenance of this function in the compiler/runtime pipeline.
     pub origin: FunctionOrigin,
 
-    /// Native-dispatch key for `$rust_function` bodies (stdlib-only): the key
+    /// Native-dispatch key for `rust function` bodies (stdlib-only): the key
     /// `attach_builtins` resolves through each package's generated
     /// `get_native_fn` table. `None` for every bytecode/sys-op function.
     ///

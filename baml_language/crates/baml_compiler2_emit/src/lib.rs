@@ -352,7 +352,7 @@ fn builtin_emit_function(
         }
         BuiltinKind::Vm => FunctionKind::NativeUnresolved,
     };
-    // `$rust_function` bodies dispatch through the codegen-produced native
+    // `rust function` bodies dispatch through the codegen-produced native
     // tables, KEYED on `native_path` (`native_key_for`'s codegen-lockstep
     // spelling); `fq_name` is the display name and need not coincide.
     let native_key = matches!(kind, FunctionKind::NativeUnresolved).then(|| native_path.into());

@@ -22,7 +22,10 @@ use bex_vm_types::{
 use super::{
     BamlClassFutureFuture, BamlNamespaceFuture, Continuation, NativeCallResult, PackageBamlImpl,
 };
-use crate::{BexVm, VmExecState, errors::VmInternalError};
+use crate::{
+    BexVm, VmExecState,
+    errors::{VmInternalError, VmRustFnError},
+};
 
 /// Reach into the receiver to get `&Future`. Returns `None` if the value
 /// isn't actually an `Object::Future` (defensive — the compiler enforces
@@ -53,9 +56,9 @@ impl BamlClassFutureFuture for PackageBamlImpl {
         as_future(future).map_or(-1, |fut| fut.id().as_usize() as i64)
     }
 
-    fn state(vm: &mut BexVm, future: &Value) -> Value {
+    fn state(vm: &mut BexVm, future: &Value) -> Result<Value, VmRustFnError> {
         let Some(fut) = as_future(future) else {
-            return Value::NULL;
+            return Ok(Value::NULL);
         };
         let variant_name = match fut.read() {
             FutureRead::Pending(_) => "Pending",
@@ -76,7 +79,7 @@ impl BamlClassFutureFuture for PackageBamlImpl {
         let idx = idx.unwrap_or_else(|| {
             unreachable!("`baml.future.State` declares the variant `{variant_name}`")
         });
-        Value::object(vm.alloc_variant(enm_ptr, idx))
+        Ok(Value::object(vm.alloc_variant(enm_ptr, idx)))
     }
 }
 

@@ -127,6 +127,7 @@ impl ItemTreeBuilder {
             Class {
                 name: c.name.clone(),
                 generic_params: c.generic_params.clone(),
+                is_rust: c.is_rust,
                 fields,
                 methods: Vec::new(),
                 attrs,

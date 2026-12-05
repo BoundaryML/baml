@@ -193,10 +193,10 @@ pub enum DiagnosticId {
     /// A method body in `implements I {}` has a signature that doesn't match
     /// the interface's declared signature for that method.
     InterfaceMethodSignatureMismatch,
-    /// A `$rust_io_function` (sys-op) method in an `implements` block declares
-    /// its own generic parameters. Such a method is reached only through
-    /// interface (virtual) dispatch, which cannot carry the sys-op's
-    /// method-level type arguments.
+    /// Retired (E0153): an IO rust function in an `implements` block that
+    /// declared its own generic parameters. Nothing produces it since a rust
+    /// function may not appear in an `implements` block; the variant stays so
+    /// later variants keep their cached discriminants.
     GenericSysOpMethodInInterfaceImpl,
     /// Two `implements` blocks on the same class declare methods with the
     /// same name — unqualified calls would be ambiguous (BEP-044
@@ -266,6 +266,11 @@ pub enum DiagnosticId {
     /// A class declares a `from_json` method directly; it must be provided by
     /// implementing the `baml.FromJson` interface instead.
     FromJsonMustImplementInterface,
+    /// Retired (E0144): a class declared a `cleanup` method whose signature
+    /// was not the magic-finalizer shape `cleanup(self) -> void`. Nothing
+    /// produces it since `baml.Cleanup` replaced the magic method; the variant
+    /// stays so later variants keep their cached discriminants.
+    CleanupMagicMethodSignature,
 
     // Aliasing lints (E0148)
     /// `baml.Array.filled(n, value)` was called with a mutable literal (`[]`,
@@ -380,7 +385,7 @@ pub enum DiagnosticId {
     /// A binding, item, type parameter, or namespace was named `root`, the
     /// path to the package itself.
     RootIsReserved,
-    /// A class literal named a `@@rust_type` class. Its state is created only
+    /// A class literal named a `rust class`. Its state is created only
     /// by the class's own native functions.
     CannotConstructOpaqueClass,
     /// Reserved (E0178): a value path into a package served from its
@@ -395,11 +400,16 @@ pub enum DiagnosticId {
     ServedInterfaceExportsFunctionsOnly,
     /// A constant pattern passed to `baml.regex.new` does not compile (E0174).
     InvalidRegexPattern,
-    /// A `@@rust_type` class declared a field. Its state lives in Rust, so it
-    /// has no fields: a field there would be a second, unrelated store (E0186).
-    RustTypeClassHasFields,
+    /// A `rust class` declared a field. Its state lives in Rust, so it has
+    /// no fields: a field there would be a second, unrelated store (E0189).
+    RustClassHasFields,
     /// An unparenthesized function/union boundary has two syntactic owners (E0175).
     AmbiguousUnion,
+    /// Retired (E0177): a builtin the compiler lowers where it is called was
+    /// referenced as a value. Nothing produces it since such builtins became
+    /// ordinary functions; the variant stays so later variants keep their
+    /// cached discriminants.
+    CallSiteBuiltinValue,
     /// An assignment (`=`, `+=`, ...) targeted a top-level binding: a global
     /// variable or a client. Globals are set once, by
     /// `$init`, and every request shares them, so the binding itself is
@@ -446,9 +456,12 @@ pub enum DiagnosticId {
     /// any other member and `unknown` are all rejected: nothing is spread
     /// dynamically.
     InvalidSpreadOperand,
-    /// A function written in Rust (`$rust_function`, `$rust_io_function`)
-    /// declaring a default for a parameter: only a BAML body can compute one.
+    /// A `rust function` declaring a default for a parameter: only a BAML
+    /// body can compute one.
     RustFunctionDefault,
+    /// A namespace or class that declares a rust function named `Rust` or
+    /// `Natives`, the names generated Rust bindings take (E0192).
+    RustNameReserved,
 }
 
 impl DiagnosticId {
@@ -601,6 +614,7 @@ impl DiagnosticId {
             DiagnosticId::DeferControlFlowEscape => "E0141",
             DiagnosticId::ToJsonMustImplementInterface => "E0142",
             DiagnosticId::FromJsonMustImplementInterface => "E0143",
+            DiagnosticId::CleanupMagicMethodSignature => "E0144",
             DiagnosticId::RuntimeEmptyUnion => "E0160",
             DiagnosticId::OpenInterfaceAtRender => "E0161",
             DiagnosticId::ConflictingTypeDefinitionAtRender => "E0162",
@@ -621,10 +635,8 @@ impl DiagnosticId {
 
             // Numeric literal validation
             DiagnosticId::InvalidNumericLiteral => "E0152",
-            // BUG(e-code-collision): "E0153" is also assigned to
-            // `GenericSysOpMethodInInterfaceImpl` above. One of the two needs
-            // a fresh code; renumbering changes user-facing diagnostics, so it
-            // deserves its own change.
+            // E0153 is also the retired `GenericSysOpMethodInInterfaceImpl`'s
+            // code; nothing reports that one any more.
             DiagnosticId::BuiltinInterfaceNotImplementable => "E0153",
             DiagnosticId::BuiltinInterfaceNotABound => "E0154",
             DiagnosticId::InterfaceProjectionBase => "E0156",
@@ -645,6 +657,7 @@ impl DiagnosticId {
             DiagnosticId::CannotConstructOpaqueClass => "E0173",
             DiagnosticId::RootIsReserved => "E0176",
             DiagnosticId::ServedInterfaceExportsFunctionsOnly => "E0178",
+            DiagnosticId::CallSiteBuiltinValue => "E0177",
             DiagnosticId::AssignmentToGlobal => "E0179",
             DiagnosticId::ReturnOutsideFunctionBody => "E0180",
             DiagnosticId::GlobalInitializationCycle => "E0181",
@@ -655,9 +668,10 @@ impl DiagnosticId {
             DiagnosticId::InvalidJsonAttribute => "E0186",
             DiagnosticId::LoopControlOutsideLoop => "E0187",
             DiagnosticId::LoopControlInLoopHeader => "E0188",
-            DiagnosticId::RustTypeClassHasFields => "E0189",
+            DiagnosticId::RustClassHasFields => "E0189",
             DiagnosticId::InvalidSpreadOperand => "E0190",
             DiagnosticId::RustFunctionDefault => "E0191",
+            DiagnosticId::RustNameReserved => "E0192",
         }
     }
 }

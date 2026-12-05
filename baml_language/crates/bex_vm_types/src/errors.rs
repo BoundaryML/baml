@@ -224,7 +224,7 @@ pub enum VmInternalError {
         got: ::core::any::TypeId,
     },
 
-    /// A `@@rust_type` instance holds a payload of another kind than its
+    /// A `rust class` instance holds a payload of another kind than its
     /// class declares, which [`crate::RustInstance::fits`] rules out.
     #[error("a `{class}` instance holds a {got:?} payload, not a {expected:?} one")]
     RustPayloadMismatch {

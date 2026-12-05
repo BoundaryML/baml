@@ -1229,24 +1229,6 @@ pub fn validate_impl_signatures<'db>(
             for &method_loc in &block.methods {
                 let method_name = function_data(db, method_loc).name.clone();
 
-                if !function_data(db, method_loc).generic_params.is_empty()
-                    && matches!(
-                        baml_compiler2_hir::body::function_body(db, method_loc).as_ref(),
-                        baml_compiler2_hir::body::FunctionBody::Builtin(
-                            baml_compiler2_ast::BuiltinKind::Io
-                        )
-                    )
-                {
-                    diags.push((
-                        TirTypeError::GenericSysOpMethodInInterfaceImpl {
-                            interface: interface.name.clone(),
-                            method: method_name.clone(),
-                        },
-                        ImplDiagnosticLocation::Method(method_name.clone()),
-                    ));
-                    continue;
-                }
-
                 let Some(exported_method) = required_methods
                     .iter()
                     .chain(default_methods.iter())
@@ -1512,27 +1494,6 @@ pub fn validate_impl_signatures<'db>(
 
     for &method_loc in &data.methods {
         let method_name = function_data(db, method_loc).name.clone();
-
-        // A `$rust_io_function` (sys-op) override with method-level generics
-        // can't be dispatched through interface (virtual) dispatch; reject at
-        // declaration.
-        if !function_data(db, method_loc).generic_params.is_empty()
-            && matches!(
-                baml_compiler2_hir::body::function_body(db, method_loc).as_ref(),
-                baml_compiler2_hir::body::FunctionBody::Builtin(
-                    baml_compiler2_ast::BuiltinKind::Io
-                )
-            )
-        {
-            diags.push((
-                TirTypeError::GenericSysOpMethodInInterfaceImpl {
-                    interface: iface_qtn.clone(),
-                    method: method_name.clone(),
-                },
-                ImplDiagnosticLocation::Method(method_name.clone()),
-            ));
-            continue;
-        }
 
         // The interface method this override targets.
         let iface_spec = if let Some(sig) = iface_data

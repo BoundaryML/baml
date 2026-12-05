@@ -1286,7 +1286,7 @@ test "float_log2_negative_is_nan" {
 }
 
 // ─── log10 ────────────────────────────────────────────────────────────────────
-// Native ($rust_function), unlike log2/ln: the .baml-level `self.log(10.0)` is
+// Native (`rust function`), unlike log2/ln: the .baml-level `self.log(10.0)` is
 // a ratio of logarithms and loses the last bits at clean inputs, which is the
 // reason log10 exists. Measured, not guaranteed — Rust bounds the precision of
 // neither form.
@@ -1326,7 +1326,7 @@ test "float_log10_nan" {
 }
 
 // ─── cbrt ─────────────────────────────────────────────────────────────────────
-// Native ($rust_function): `pow(1.0 / 3.0)` returns NaN for a negative base and
+// Native (`rust function`): `pow(1.0 / 3.0)` returns NaN for a negative base and
 // misses perfect cubes, so there is no correct pure-BAML formulation.
 
 test "float_cbrt_perfect_cubes" {

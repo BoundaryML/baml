@@ -246,9 +246,10 @@ impl BamlClassArray for PackageBamlImpl {
     }
 
     #[allow(clippy::cast_possible_wrap)]
-    fn push(array: &mut Vec<Value>, item: &Value) -> i64 {
+    fn push(vm: &mut BexVm, array: &Value, item: &Value) -> Result<i64, VmRustFnError> {
+        let mut array = vm.as_array_mut(array)?;
         array.push(*item);
-        array.len() as i64
+        Ok(array.len() as i64)
     }
 
     fn at(array: ArrayView<'_>, index: i64) -> Option<Value> {
@@ -281,13 +282,17 @@ impl BamlClassArray for PackageBamlImpl {
         array.iter().chain(other.iter()).copied().collect()
     }
 
-    fn pop(array: &mut Vec<Value>) -> Option<Value> {
-        array.pop()
+    fn pop(vm: &mut BexVm, array: &Value) -> Result<Option<Value>, VmRustFnError> {
+        Ok(vm.as_array_mut(array)?.pop())
     }
 
-    fn remove_at(array: &mut Vec<Value>, index: i64) -> Option<Value> {
-        let index = resolve_index(index, array.len())?;
-        Some(array.remove(index))
+    fn remove_at(
+        vm: &mut BexVm,
+        array: &Value,
+        index: i64,
+    ) -> Result<Option<Value>, VmRustFnError> {
+        let mut array = vm.as_array_mut(array)?;
+        Ok(resolve_index(index, array.len()).map(|index| array.remove(index)))
     }
 
     fn reverse(array: ArrayView<'_>) -> Vec<Value> {
@@ -303,27 +308,30 @@ impl BamlClassArray for PackageBamlImpl {
         array[start..end].to_vec()
     }
 
-    #[allow(clippy::unused_unit)]
-    fn clear(array: &mut Vec<Value>) -> () {
-        array.clear();
+    fn clear(vm: &mut BexVm, array: &Value) -> Result<(), VmRustFnError> {
+        vm.as_array_mut(array)?.clear();
+        Ok(())
     }
 
-    fn shift(array: &mut Vec<Value>) -> Option<Value> {
-        if array.is_empty() {
+    fn shift(vm: &mut BexVm, array: &Value) -> Result<Option<Value>, VmRustFnError> {
+        let mut array = vm.as_array_mut(array)?;
+        Ok(if array.is_empty() {
             None
         } else {
             Some(array.remove(0))
-        }
+        })
     }
 
     #[allow(clippy::cast_possible_wrap)]
-    fn unshift(array: &mut Vec<Value>, item: &Value) -> i64 {
+    fn unshift(vm: &mut BexVm, array: &Value, item: &Value) -> Result<i64, VmRustFnError> {
+        let mut array = vm.as_array_mut(array)?;
         array.insert(0, *item);
-        array.len() as i64
+        Ok(array.len() as i64)
     }
 
     #[allow(clippy::cast_possible_wrap)]
-    fn insert(array: &mut Vec<Value>, item: &Value, idx: i64) -> Result<i64, VmRustFnError> {
+    fn insert(vm: &mut BexVm, array: &Value, item: &Value, idx: i64) -> Result<i64, VmRustFnError> {
+        let mut array = vm.as_array_mut(array)?;
         let len = array.len();
         // A negative `idx` counts from the end; `[0, len]` is the valid range
         // (inserting at `len` appends).
@@ -338,11 +346,13 @@ impl BamlClassArray for PackageBamlImpl {
     }
 
     fn splice(
-        array: &mut Vec<Value>,
+        vm: &mut BexVm,
+        array: &Value,
         start: i64,
         count: i64,
         replace: &[Value],
     ) -> Result<(), VmRustFnError> {
+        let mut array = vm.as_array_mut(array)?;
         let len = array.len();
         // A negative `start` counts from the end; `[0, len]` is the valid range.
         let Some(start) = resolve_insert_index(start, len) else {
@@ -362,11 +372,19 @@ impl BamlClassArray for PackageBamlImpl {
         Ok(())
     }
 
-    fn join(vm: &mut BexVm, array: ArrayView<'_>, separator: &bex_str::BexStr) -> NativeCallResult {
-        if let Some(joined) = join_string_elements(vm, &array, separator) {
-            return NativeCallResult::Done(Value::object(vm.alloc_string(joined)));
+    fn join(vm: &mut BexVm, array: &Value, separator: &bex_str::BexStr) -> NativeCallResult {
+        let joined = match vm.as_array(array) {
+            Ok(elements) => {
+                join_string_elements(vm, &elements, separator).ok_or_else(|| elements.to_vec())
+            }
+            Err(err) => return err.into(),
+        };
+        match joined {
+            Ok(joined) => NativeCallResult::Done(Value::object(vm.alloc_string(joined))),
+            Err(elements) => {
+                super::root::join_honoring_overrides(vm, elements, separator.as_str().to_owned())
+            }
         }
-        super::root::join_honoring_overrides(vm, array.to_vec(), separator.as_str().to_owned())
     }
 }
 

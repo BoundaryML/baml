@@ -2,7 +2,7 @@
 source: crates/baml_cli/src/describe_command_tests.rs
 expression: output
 ---
-function info  (log.info)  <builtin>/log/log.baml:7-9
+function info  (log.info)  <builtin>/log/log.baml:7-7
 
 /// Log an info-level event with any BAML value.
 ///

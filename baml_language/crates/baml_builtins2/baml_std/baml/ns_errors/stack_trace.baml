@@ -15,8 +15,6 @@ class StackTrace {
         }
     }
 
-    //baml:vm
-    function _to_string_impl(self) -> string throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function _to_string_impl(self) -> string throws never
 }

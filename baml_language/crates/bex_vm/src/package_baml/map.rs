@@ -1,5 +1,5 @@
 use bex_vm_types::{
-    BexStr, EntryId, MapData, MapReadGuard, MapWriteGuard, Object, RootHaver, RootVisitor, Value,
+    BexStr, EntryId, MapReadGuard, MapWriteGuard, Object, RootHaver, RootVisitor, Value,
 };
 
 use super::{BamlClassMap, Continuation, MapView, NativeCallResult, PackageBamlImpl};
@@ -28,8 +28,6 @@ struct MapDriver {
     candidates: Vec<(EntryId, Value)>,
     cursor: usize,
     hashing: bool,
-    /// The map is thread-local: escape analysis selected a `$local` twin.
-    thread_local: bool,
 }
 
 /// A key whose hash and equality need no VM code: no `Hash` or `Equals`
@@ -68,35 +66,20 @@ impl<'vm> PlainKey<'vm> {
     }
 }
 
-/// The map's backing store, read without its lock when it is thread-local.
-#[allow(unsafe_code)]
-fn read_entries(vm: &BexVm, map: Value, thread_local: bool) -> MapReadGuard<'_> {
+/// The map's backing store, read under its lock.
+fn read_entries(vm: &BexVm, map: Value) -> MapReadGuard<'_> {
     let Object::Map(map) = vm.get_object(map.as_object_ptr().unwrap()) else {
         unreachable!("map receiver was validated")
     };
-    if thread_local {
-        // SAFETY: only the `$local` twins set `thread_local`, and the
-        // native backend selects those only for a receiver escape
-        // analysis proved thread-local.
-        unsafe { map.lock_thread_local() }
-    } else {
-        map.lock()
-    }
+    map.lock()
 }
 
 /// [`read_entries`] for writing.
-#[allow(unsafe_code)]
-fn write_entries(vm: &BexVm, map: Value, thread_local: bool) -> MapWriteGuard<'_> {
+fn write_entries(vm: &BexVm, map: Value) -> MapWriteGuard<'_> {
     let Object::Map(map) = vm.get_object(map.as_object_ptr().unwrap()) else {
         unreachable!("map receiver was validated")
     };
-    let debt = vm.tlab.alloc_debt();
-    if thread_local {
-        // SAFETY: as for `read_entries`.
-        unsafe { map.lock_mut_thread_local(debt) }
-    } else {
-        map.lock_mut(debt)
-    }
+    map.lock_mut(vm.tlab.alloc_debt())
 }
 
 /// The operation's result from what it found or replaced.
@@ -115,23 +98,18 @@ fn operation_result(operation: Operation, previous: Option<Value>) -> NativeCall
 /// in between, so there is no snapshot to take or epoch to revalidate.
 /// `None` when a candidate in the key's bucket needs its own `Equals`; the
 /// caller then takes the general search.
-fn run_plain(
-    vm: &BexVm,
-    args: &[Value],
-    operation: Operation,
-    thread_local: bool,
-) -> Option<NativeCallResult> {
+fn run_plain(vm: &BexVm, args: &[Value], operation: Operation) -> Option<NativeCallResult> {
     let key = PlainKey::of(vm, args[1])?;
     let hash = key.hash();
     let matches = |candidate: &Value| key.matches(vm, *candidate);
     let previous = match operation {
         Operation::Has | Operation::Get | Operation::Index => {
-            let entries = read_entries(vm, args[0], thread_local);
+            let entries = read_entries(vm, args[0]);
             let found = entries.find_hashed(hash, matches).ok()?;
             entries.get_if_epoch(entries.epoch(), found)
         }
         Operation::Set | Operation::GetOrInsert | Operation::Delete => {
-            let mut entries = write_entries(vm, args[0], thread_local);
+            let mut entries = write_entries(vm, args[0]);
             let found = entries.find_hashed(hash, matches).ok()?;
             let epoch = entries.epoch();
             match operation {
@@ -149,16 +127,11 @@ fn run_plain(
 }
 
 impl MapDriver {
-    fn start(
-        vm: &mut BexVm,
-        args: &[Value],
-        operation: Operation,
-        thread_local: bool,
-    ) -> NativeCallResult {
+    fn start(vm: &mut BexVm, args: &[Value], operation: Operation) -> NativeCallResult {
         if let Err(error) = vm.as_map(&args[0]) {
             return error.into();
         }
-        if let Some(result) = run_plain(vm, args, operation, thread_local) {
+        if let Some(result) = run_plain(vm, args, operation) {
             return result;
         }
         // A plain key whose bucket holds a key with its own `Equals` keeps
@@ -180,7 +153,6 @@ impl MapDriver {
             candidates: Vec::new(),
             cursor: 0,
             hashing: native_hash.is_none(),
-            thread_local,
         };
         if native_hash.is_some() {
             driver.snapshot(vm);
@@ -191,11 +163,11 @@ impl MapDriver {
     }
 
     fn entries<'vm>(&self, vm: &'vm BexVm) -> MapReadGuard<'vm> {
-        read_entries(vm, self.map, self.thread_local)
+        read_entries(vm, self.map)
     }
 
     fn entries_mut<'vm>(&self, vm: &'vm BexVm) -> MapWriteGuard<'vm> {
-        write_entries(vm, self.map, self.thread_local)
+        write_entries(vm, self.map)
     }
 
     fn snapshot(&mut self, vm: &BexVm) {
@@ -266,7 +238,6 @@ impl RootHaver for MapDriver {
             candidates,
             cursor: _,
             hashing: _,
-            thread_local: _,
         } = self;
         map.visit_roots(visitor);
         key.visit_roots(visitor);
@@ -320,52 +291,31 @@ impl BamlClassMap for PackageBamlImpl {
     }
 
     fn __entry_has(vm: &mut BexVm, map: Value, key: Value) -> NativeCallResult {
-        MapDriver::start(vm, &[map, key], Operation::Has, false)
+        MapDriver::start(vm, &[map, key], Operation::Has)
     }
 
-    fn __entry_has__local(vm: &mut BexVm, map: Value, key: Value) -> NativeCallResult {
-        MapDriver::start(vm, &[map, key], Operation::Has, true)
-    }
-
-    fn has(_vm: &mut BexVm, _map: MapView<'_>, _key: &Value) -> NativeCallResult {
+    fn has(_vm: &mut BexVm, _map: &Value, _key: &Value) -> NativeCallResult {
         unreachable!("Map.has uses custom glue")
     }
 
     fn __entry_get(vm: &mut BexVm, map: Value, key: Value) -> NativeCallResult {
-        MapDriver::start(vm, &[map, key], Operation::Get, false)
+        MapDriver::start(vm, &[map, key], Operation::Get)
     }
 
-    fn __entry_get__local(vm: &mut BexVm, map: Value, key: Value) -> NativeCallResult {
-        MapDriver::start(vm, &[map, key], Operation::Get, true)
-    }
-
-    fn get(_vm: &mut BexVm, _map: MapView<'_>, _key: &Value) -> NativeCallResult {
+    fn get(_vm: &mut BexVm, _map: &Value, _key: &Value) -> NativeCallResult {
         unreachable!("Map.get uses custom glue")
     }
 
     fn __entry_index(vm: &mut BexVm, map: Value, key: Value) -> NativeCallResult {
-        MapDriver::start(vm, &[map, key], Operation::Index, false)
+        MapDriver::start(vm, &[map, key], Operation::Index)
     }
 
-    fn __entry_index__local(vm: &mut BexVm, map: Value, key: Value) -> NativeCallResult {
-        MapDriver::start(vm, &[map, key], Operation::Index, true)
-    }
-
-    fn index(_vm: &mut BexVm, _map: MapView<'_>, _key: &Value) -> NativeCallResult {
+    fn index(_vm: &mut BexVm, _map: &Value, _key: &Value) -> NativeCallResult {
         unreachable!("Map.index uses custom glue")
     }
 
     fn __entry_set(vm: &mut BexVm, map: Value, key: Value, value: Value) -> NativeCallResult {
-        MapDriver::start(vm, &[map, key, value], Operation::Set, false)
-    }
-
-    fn __entry_set__local(
-        vm: &mut BexVm,
-        map: Value,
-        key: Value,
-        value: Value,
-    ) -> NativeCallResult {
-        MapDriver::start(vm, &[map, key, value], Operation::Set, true)
+        MapDriver::start(vm, &[map, key, value], Operation::Set)
     }
 
     fn set(_vm: &mut BexVm, _map: &Value, _key: &Value, _value: &Value) -> NativeCallResult {
@@ -373,11 +323,7 @@ impl BamlClassMap for PackageBamlImpl {
     }
 
     fn __entry_delete(vm: &mut BexVm, map: Value, key: Value) -> NativeCallResult {
-        MapDriver::start(vm, &[map, key], Operation::Delete, false)
-    }
-
-    fn __entry_delete__local(vm: &mut BexVm, map: Value, key: Value) -> NativeCallResult {
-        MapDriver::start(vm, &[map, key], Operation::Delete, true)
+        MapDriver::start(vm, &[map, key], Operation::Delete)
     }
 
     fn delete(_vm: &mut BexVm, _map: &Value, _key: &Value) -> NativeCallResult {
@@ -390,16 +336,7 @@ impl BamlClassMap for PackageBamlImpl {
         key: Value,
         default: Value,
     ) -> NativeCallResult {
-        MapDriver::start(vm, &[map, key, default], Operation::GetOrInsert, false)
-    }
-
-    fn __entry_get_or_insert__local(
-        vm: &mut BexVm,
-        map: Value,
-        key: Value,
-        default: Value,
-    ) -> NativeCallResult {
-        MapDriver::start(vm, &[map, key, default], Operation::GetOrInsert, true)
+        MapDriver::start(vm, &[map, key, default], Operation::GetOrInsert)
     }
 
     fn get_or_insert(
@@ -411,8 +348,8 @@ impl BamlClassMap for PackageBamlImpl {
         unreachable!("Map.get_or_insert uses custom glue")
     }
 
-    #[allow(clippy::unused_unit)]
-    fn clear(map: &mut MapData) -> () {
-        map.clear();
+    fn clear(vm: &mut BexVm, map: &Value) -> Result<(), VmRustFnError> {
+        vm.as_map_mut(map)?.clear();
+        Ok(())
     }
 }

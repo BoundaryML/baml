@@ -129,10 +129,8 @@ class Table {
     }
 
     /// (internal) Fallible TOML encoder used by ToString.
-    //baml:mut_vm
-    function _to_string_impl(self) -> string throws root.errors.InvalidArgument {
-        $rust_function
-    }
+    //rust:gc
+    rust function _to_string_impl(self) -> string throws root.errors.InvalidArgument
 
     implements root.ToJson {
         /// Renders the table as a JSON object.
@@ -169,10 +167,8 @@ class Table {
     /// - `baml.toml.ParseError` if `s` is not valid TOML, or if a datetime
     ///   names a calendar date that does not exist. TOML integers are 64-bit,
     ///   like BAML's `int`, so every one of them is representable.
-    //baml:mut_vm
-    function parse(s: string) -> Table throws ParseError {
-        $rust_function
-    }
+    //rust:gc
+    rust function parse(s: string) -> Table throws ParseError
 }
 
 /// Decodes a JSON object into a `Table`, skipping null values.
