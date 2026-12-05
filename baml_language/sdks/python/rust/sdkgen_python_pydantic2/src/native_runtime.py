@@ -906,50 +906,80 @@ _host_ids = iter(range(1, 1 << 62))
 # What the arguments (or a reply) being encoded on this thread registered,
 # until the call (or reply) is accepted or refused: host function ids,
 # pinned handles, host value sends.
+# One attribute holding the three lists, so a call takes them with one
+# thread-local lookup (each lookup costs about 0.15 us).
 _pending = threading.local()
+_SLOT = {"ids": 0, "refs": 1, "tokens": 2}
+_NOTHING = ((), (), ())
 
 
 def _plist(name):
-    xs = getattr(_pending, name, None)
-    if xs is None:
-        xs = []
-        setattr(_pending, name, xs)
-    return xs
+    p = getattr(_pending, "p", None)
+    if p is None:
+        p = _pending.p = [[], [], []]
+    return p[_SLOT[name]]
 
 
 def _take(name):
-    xs = getattr(_pending, name, None)
+    p = getattr(_pending, "p", None)
+    if p is None:
+        return ()
+    i = _SLOT[name]
+    xs = p[i]
     if not xs:
         return ()
-    setattr(_pending, name, [])
+    p[i] = []
     return xs
+
+
+def _take_reply():
+    """(pinned handles, host value sends) registered on this thread, taken
+    at once; host function ids stay."""
+    p = getattr(_pending, "p", None)
+    if p is None or not (p[1] or p[2]):
+        return (), ()
+    refs, tokens = p[1], p[2]
+    p[1] = []
+    p[2] = []
+    return refs, tokens
+
+
+def _take_all():
+    """(host function ids, pinned handles, host value sends) this thread's
+    arguments or reply registered, all taken at once."""
+    p = getattr(_pending, "p", None)
+    if p is None or not (p[0] or p[1] or p[2]):
+        return _NOTHING
+    _pending.p = [[], [], []]
+    return p[0], p[1], p[2]
 
 
 def _drop_pending():
     """The arguments of a call were refused before the call started: the
     host functions they registered never reach the library, the handles
     they pinned are let go, and their host value sends are not counted."""
-    _unpin(_take("refs"))
-    _take("tokens")
-    ids = _take("ids")
+    ids, refs, _tokens = _take_all()
+    _unpin(refs)
     st = _state
     if ids and st is not None:
         for hid in ids:
             st.host_fns.pop(hid, None)
 
 
-def _take_pending():
-    return _take("ids")
-
-
 def _mark():
     """Where this thread's pending lists are: a union member that fails
     after registering something rolls back to it (`_rollback`)."""
-    return (len(_plist("ids")), len(_plist("refs")), len(_plist("tokens")))
+    p = getattr(_pending, "p", None)
+    if p is None:
+        return (0, 0, 0)
+    return (len(p[0]), len(p[1]), len(p[2]))
 
 
 def _rollback(m):
-    ids, refs, tokens = _plist("ids"), _plist("refs"), _plist("tokens")
+    p = getattr(_pending, "p", None)
+    if p is None:
+        return
+    ids, refs, tokens = p
     st = _state
     for hid in ids[m[0]:]:
         if st is not None:
@@ -2063,11 +2093,10 @@ class _State:
                         keep.append((seq, token))
                 self.deferred_drops = keep
 
-    def _bind_host_fns(self, loop):
+    def _bind_host_fns(self, loop, ids):
         """Host functions the arguments just registered belong to this call:
         they run on its event loop (async) or its thread (sync), in the
         context it was made in (when the call that runs them has returned)."""
-        ids = _take_pending()
         if ids:
             ctx = contextvars.copy_context()
             for hid in ids:
@@ -2099,9 +2128,8 @@ class _State:
             # Failures nobody awaited, late host calls and drop notices need
             # a reader also in a program with no event loop.
             self._ensure_pump_thread()
-        self._bind_host_fns(None)
-        pins = _take_pins()
-        tokens = _take("tokens")
+        ids, pins, tokens = _take_all()
+        self._bind_host_fns(None, ids)
         if tokens:
             _commit_tokens(self, tokens)
         seq = self._open()
@@ -2253,9 +2281,8 @@ class _State:
         loop = asyncio.get_running_loop()
         if loop not in self.loops:
             self.attach(loop)
-        self._bind_host_fns(loop)
-        pins = _take_pins()
-        tokens = _take("tokens")
+        ids, pins, tokens = _take_all()
+        self._bind_host_fns(loop, ids)
         if tokens:
             _commit_tokens(self, tokens)
         fut = loop.create_future()
@@ -2331,8 +2358,7 @@ class _State:
         stay pinned until the library drops the host function (the BAML task
         reads the reply after `host_reply` returns, and the closure it calls
         is alive until then)."""
-        _unpin(_take_pins())
-        _take("tokens")
+        _unpin(_take_reply()[0])
         try:
             status, data = self._reply(h, value, exc)
         except BaseException as e:  # noqa: BLE001 - a reply always goes out
@@ -2345,10 +2371,10 @@ class _State:
                 w = bytearray()
                 e_any("a Python callback failed, and its error could not be described", w)
                 status, data = _REPLY_THREW, bytes(w)
-        pins = _take_pins()
+        pins, tokens = _take_reply()
         if pins:
             h.pins.extend(pins)
-        return status, data, _take("tokens")
+        return status, data, tokens
 
     def _reply(self, h, value, exc):
         """As today's back end:
