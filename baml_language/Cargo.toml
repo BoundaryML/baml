@@ -81,6 +81,7 @@ btel_snapshot = { path = "crates/btel_snapshot" }
 bex_str = { path = "crates/bex_str" }
 baml_base = { path = "crates/baml_base" }
 baml_artifact = { path = "crates/baml_artifact" }
+baml_bcu = { path = "crates/baml_bcu" }
 baml_linker = { path = "crates/baml_linker" }
 baml_linker_types = { path = "crates/baml_linker_types" }
 baml_type = { path = "crates/baml_type" }
