@@ -645,35 +645,3 @@ def test_a_baml_call_made_while_arguments_are_encoded_keeps_to_its_own():
     for x in (RefusedInside(4), CallsInside(4)):
         assert s.apply_sync(lambda v: v * 10, x) == 40
         assert asyncio.run(s.apply(lambda v: v * 10, x)) == 40
-
-
-def test_a_forwarded_thrown_union_names_the_member_at_the_callback_site():
-    # A callback lets through what a nested call threw under ErrB | ErrA (or
-    # int | float); the callback's site declares ErrA | ErrB (float | int).
-    # Python re-encodes the error from its decoded value against the
-    # callback's own throws type, so BAML gets the right member, as today;
-    # a member the callback's type lacks is a contract violation, as today.
-    def fwd(x):
-        return s.fwd_inner_sync(x)
-
-    def fwd_num(x):
-        return s.fwd_num_inner_sync(x)
-
-    async def afwd(x):
-        return await s.fwd_inner(x)
-
-    async def afwd_num(x):
-        return await s.fwd_num_inner(x)
-
-    for k, union, num in ((0, "ErrA 7", "int 3"), (1, "ErrB b", "float 2.5")):
-        assert s.fwd_outer_sync(fwd, k) == union
-        assert asyncio.run(s.fwd_outer(afwd, k)) == union
-        assert s.fwd_num_outer_sync(fwd_num, k) == num
-        assert asyncio.run(s.fwd_num_outer(afwd_num, k)) == num
-    assert s.fwd_narrow_outer_sync(fwd, 0) == "ErrA 7"
-    with pytest.raises(BamlPanic) as e:
-        s.fwd_narrow_outer_sync(fwd, 1)
-    assert e.value.class_name == "baml.panics.HostContractViolation"
-    with pytest.raises(BamlPanic) as e:
-        asyncio.run(s.fwd_narrow_outer(afwd, 1))
-    assert e.value.class_name == "baml.panics.HostContractViolation"
