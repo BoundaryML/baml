@@ -293,40 +293,7 @@ impl<'a> Reader<'a> {
         path: &str,
         arms: &[&[&str]],
     ) -> Result<Option<(usize, u32)>, DecodeError> {
-        use crate::value::DescribedTy as D;
-        fn strip(ty: &D) -> &D {
-            match ty {
-                D::Optional(inner) => inner.as_ref(),
-                other => other,
-            }
-        }
-        let Some(mut declared) = self.declared else {
-            return Ok(None);
-        };
-        let mut rest = path;
-        while let Some(c) = rest.chars().next() {
-            rest = &rest[1..];
-            declared = match (c, strip(declared)) {
-                ('e', D::List(inner)) => inner,
-                ('v', D::Map(_, value)) => value,
-                ('t', D::Tuple(items)) => {
-                    let Some((n, after)) = rest.split_once('.') else {
-                        return Ok(None);
-                    };
-                    rest = after;
-                    match n.parse::<usize>().ok().and_then(|n| items.get(n)) {
-                        Some(item) => item,
-                        None => return Ok(None),
-                    }
-                }
-                _ => return Ok(None),
-            };
-        }
-        let core = strip(declared);
-        let crate::value::DescribedTy::Union(members) = core else {
-            return Ok(None);
-        };
-        let Some(member) = members.get(index as usize) else {
+        let Some(member) = self.member_at(index, path) else {
             return Ok(None);
         };
         let mut reached = Vec::new();
@@ -341,6 +308,53 @@ impl<'a> Reader<'a> {
                     .then(|| (k, u32::try_from(j).unwrap_or(u32::MAX)))
             })
         }))
+    }
+
+    /// The value of the library's member `index` of the declared union at
+    /// `path`, read in that member's typed form (a literal member reads
+    /// nothing and is its value): for a Rust type that keeps a scalar
+    /// member (`("a" | string)[]` is `Vec<String>`).
+    pub fn member_value(
+        &mut self,
+        index: u32,
+        path: &str,
+    ) -> Result<Option<crate::Value>, DecodeError> {
+        let Some(member) = self.member_at(index, path) else {
+            return Ok(None);
+        };
+        crate::value::decode_typed(self, member).map(Some)
+    }
+
+    /// The declared union member `index` at `path` (see [`member_arm`]).
+    ///
+    /// [`member_arm`]: Self::member_arm
+    fn member_at(&self, index: u32, path: &str) -> Option<&'a crate::value::DescribedTy> {
+        use crate::value::DescribedTy as D;
+        fn strip(ty: &D) -> &D {
+            match ty {
+                D::Optional(inner) => inner.as_ref(),
+                other => other,
+            }
+        }
+        let mut declared = self.declared?;
+        let mut rest = path;
+        while let Some(c) = rest.chars().next() {
+            rest = &rest[1..];
+            declared = match (c, strip(declared)) {
+                ('e', D::List(inner)) => inner,
+                ('v', D::Map(_, value)) => value,
+                ('t', D::Tuple(items)) => {
+                    let (n, after) = rest.split_once('.')?;
+                    rest = after;
+                    n.parse::<usize>().ok().and_then(|n| items.get(n))?
+                }
+                _ => return None,
+            };
+        }
+        let D::Union(members) = strip(declared) else {
+            return None;
+        };
+        members.get(index as usize)
     }
 
     /// Fails when bytes are left over.

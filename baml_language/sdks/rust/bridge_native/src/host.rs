@@ -70,10 +70,16 @@ impl Sent {
             host_value_dropped(token);
         }
         if !self.host_fns.is_empty() {
-            let mut fns = lock(&HOST_FNS.table);
-            for id in self.host_fns {
-                fns.remove(&id);
-            }
+            // The closures are dropped after the lock: their captures are
+            // user values.
+            let gone: Vec<_> = {
+                let mut fns = lock(&HOST_FNS.table);
+                self.host_fns
+                    .iter()
+                    .filter_map(|id| fns.remove(id))
+                    .collect()
+            };
+            drop(gone);
         }
     }
 }
@@ -530,19 +536,9 @@ impl Reply {
         if thrown.is_panic() {
             let bytes = match thrown.bytes() {
                 Some(bytes) => bytes.to_vec(),
-                // Cancelled or TimedOut: no bytes came; the panic class
-                // the caller would see, as an instance with no field.
-                None => {
-                    let class = match thrown.message() {
-                        m if m.contains("time") => "baml.panics.Timeout",
-                        _ => "baml.panics.Cancelled",
-                    };
-                    let mut out = vec![tag::UNLISTED_INSTANCE];
-                    out.extend_from_slice(&u32::try_from(class.len()).unwrap_or(0).to_le_bytes());
-                    out.extend_from_slice(class.as_bytes());
-                    out.extend_from_slice(&0u32.to_le_bytes());
-                    out
-                }
+                // A nested call's cancel or deadline (no bytes came): the
+                // outer call ends as the Cancelled panic, as today.
+                None => Self::cancelled_panic(thrown.message(), linked),
             };
             return Self {
                 status: REPLY_PANIC,
@@ -559,6 +555,28 @@ impl Reply {
         .unwrap_or_else(|e| {
             Self::contract_violation(&format!("the forwarded error cannot be sent: {e}"), linked)
         })
+    }
+
+    /// `baml.panics.Cancelled { message }`: tag 10 when the library lists
+    /// the class, else by name (tag 13).
+    fn cancelled_panic(message: &str, linked: &Arc<Linked>) -> Vec<u8> {
+        const CLASS: &str = "baml.panics.Cancelled";
+        let mut bytes = Vec::new();
+        let mut w = Writer::new(&mut bytes, linked);
+        if let Some(id) = linked.type_id_by_name(CLASS) {
+            w.u8(tag::INSTANCE);
+            w.u32(id);
+            w.str(message);
+        } else {
+            w.u8(tag::UNLISTED_INSTANCE);
+            w.str(CLASS);
+            w.count(1);
+            w.str("message");
+            w.u8(tag::STRING);
+            w.str(message);
+        }
+        let _ = w.finish_sent();
+        bytes
     }
 
     /// A panic of the host's own: an instance of
@@ -1049,11 +1067,13 @@ impl Orphans {
             for task in ready {
                 let waker = Waker::from(Arc::new(OrphanWaker(Arc::clone(&task))));
                 let mut cx = Context::from_waker(&waker);
-                let mut slot = lock(&task.future);
-                if let Some(future) = slot.as_mut()
-                    && future.as_mut().poll(&mut cx).is_ready()
-                {
-                    *slot = None;
+                // Taken out of its slot while polled: user code runs with
+                // no lock of this crate held.
+                let Some(mut future) = lock(&task.future).take() else {
+                    continue;
+                };
+                if future.as_mut().poll(&mut cx).is_pending() {
+                    *lock(&task.future) = Some(future);
                 }
             }
         }

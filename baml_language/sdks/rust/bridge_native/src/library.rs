@@ -740,7 +740,9 @@ enum Slot {
         waker: Option<Waker>,
         host_calls: Vec<QueuedHostCall>,
     },
-    Done(u32, Vec<u8>),
+    /// The result, and the decode window opened when it arrived: the
+    /// library's drop notice for a host value in it comes after it.
+    Done(u32, Vec<u8>, Window),
     /// The event thread stopped before the call finished.
     Failed(String),
     /// The future was dropped before the call finished (and the call was
@@ -1142,8 +1144,14 @@ impl Shared {
             let mut calls = self.calls();
             match calls.slots.get_mut(&call) {
                 Some(slot @ Slot::Pending { .. }) => {
-                    match std::mem::replace(slot, Slot::Done(status, bytes)) {
-                        Slot::Pending { waker, .. } => waker,
+                    match std::mem::replace(slot, Slot::Done(status, bytes, Window::open())) {
+                        // Host calls still queued go with the call (dropped
+                        // outside the lock, below).
+                        Slot::Pending { waker, host_calls } => {
+                            drop(calls);
+                            drop(host_calls);
+                            waker
+                        }
                         _ => None,
                     }
                 }
@@ -1167,26 +1175,38 @@ impl Shared {
     /// calls until the library reports another generation than `generation`.
     #[cfg_attr(not(unix), allow(dead_code))]
     fn stop(&self, generation: Option<u64>, reason: &str) {
+        // What the slots held is dropped after the lock: a waker or a
+        // queued host call can hold user values.
+        let mut gone: Vec<Slot> = Vec::new();
         let wakers: Vec<Waker> = {
             let mut calls = self.calls();
             calls.reader_running = false;
             calls.stopped = Some((generation, reason.to_string()));
-            calls
+            let abandoned: Vec<u64> = calls
                 .slots
-                .retain(|_, slot| !matches!(slot, Slot::Abandoned(_)));
-            calls
-                .slots
-                .values_mut()
-                .filter_map(|slot| match slot {
-                    Slot::Pending { waker, .. } => {
-                        let waker = waker.take();
-                        *slot = Slot::Failed(reason.to_string());
-                        waker
+                .iter()
+                .filter(|(_, slot)| matches!(slot, Slot::Abandoned(_)))
+                .map(|(id, _)| *id)
+                .collect();
+            for id in abandoned {
+                gone.extend(calls.slots.remove(&id));
+            }
+            let mut wakers = Vec::new();
+            for slot in calls.slots.values_mut() {
+                if matches!(slot, Slot::Pending { .. }) {
+                    let old = std::mem::replace(slot, Slot::Failed(reason.to_string()));
+                    if let Slot::Pending { waker, host_calls } = old {
+                        wakers.extend(waker);
+                        gone.push(Slot::Pending {
+                            waker: None,
+                            host_calls,
+                        });
                     }
-                    _ => None,
-                })
-                .collect()
+                }
+            }
+            wakers
         };
+        drop(gone);
         for waker in wakers {
             wake(waker);
         }
@@ -1483,7 +1503,6 @@ async fn call_target_inner<T, E>(
     let Some(timeout_ms) = deadline(timeout_ms)? else {
         return finish(&linked, TIMED_OUT, &[], throws.as_deref(), decode, thrown);
     };
-    let window = Window::open();
     let mut args = Vec::new();
     let sent = encode_args(&mut args, &linked, encode)?;
     if let Err(e) = shared.start_reader() {
@@ -1497,7 +1516,7 @@ async fn call_target_inner<T, E>(
         host_fns: sent.host_fns,
         pins: Vec::new(),
     };
-    let (status, bytes) = CallFuture {
+    let (status, bytes, window) = CallFuture {
         shared,
         drain: Drain {
             linked: Arc::clone(&linked),
@@ -1721,7 +1740,7 @@ impl CallFuture {
 }
 
 impl Future for CallFuture {
-    type Output = Result<(u32, Vec<u8>), SdkError>;
+    type Output = Result<(u32, Vec<u8>, Window), SdkError>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = &mut *self;
@@ -1733,13 +1752,14 @@ impl Future for CallFuture {
         };
         loop {
             let mut calls = this.shared.calls();
-            let queued = match calls.slots.get_mut(&call) {
+            let (queued, old_waker) = match calls.slots.get_mut(&call) {
                 Some(Slot::Pending { waker, host_calls }) => {
-                    match waker {
-                        Some(w) if w.will_wake(cx.waker()) => {}
-                        _ => *waker = Some(cx.waker().clone()),
-                    }
-                    std::mem::take(host_calls)
+                    // The waker replaced is dropped after the lock.
+                    let old = match waker {
+                        Some(w) if w.will_wake(cx.waker()) => None,
+                        _ => waker.replace(cx.waker().clone()),
+                    };
+                    (std::mem::take(host_calls), old)
                 }
                 Some(Slot::Done(..) | Slot::Failed(_)) => {
                     let slot = calls.slots.remove(&call);
@@ -1747,7 +1767,9 @@ impl Future for CallFuture {
                     this.call = None;
                     this.running.clear();
                     return match slot {
-                        Some(Slot::Done(status, bytes)) => Poll::Ready(Ok((status, bytes))),
+                        Some(Slot::Done(status, bytes, window)) => {
+                            Poll::Ready(Ok((status, bytes, window)))
+                        }
                         Some(Slot::Failed(reason)) => Poll::Ready(Err(SdkError::new(format!(
                             "the BAML library's event thread stopped: {reason}"
                         )))),
@@ -1761,6 +1783,7 @@ impl Future for CallFuture {
                 }
             };
             drop(calls);
+            drop(old_waker);
             let had = !queued.is_empty();
             for host_call in queued {
                 let future =
@@ -1787,24 +1810,29 @@ impl Drop for CallFuture {
         let Some(call) = self.call else { return };
         let mut calls = self.shared.calls();
         match calls.slots.remove(&call) {
-            Some(Slot::Pending { .. }) => {
+            Some(pending @ Slot::Pending { .. }) => {
                 // The result is read when it comes, only to release what it
                 // holds.
                 calls
                     .slots
                     .insert(call, Slot::Abandoned(self.drain.clone()));
                 drop(calls);
+                drop(pending);
                 // SAFETY: plain call; an already finished call returns
                 // BAML_LIB_UNKNOWN_CALL, which is fine.
                 unsafe {
                     (self.shared.api.cancel)(call);
                 }
             }
-            Some(Slot::Done(status, bytes)) => {
+            Some(Slot::Done(status, bytes, window)) => {
                 drop(calls);
                 self.drain.run(status, &bytes);
+                drop(window);
             }
-            _ => {}
+            other => {
+                drop(calls);
+                drop(other);
+            }
         }
     }
 }

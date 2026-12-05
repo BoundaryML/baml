@@ -918,6 +918,15 @@ fn thrown(ty: &Ty, ctx: &TyCtx<'_>) -> Option<TokenStream> {
 /// declared throws type (`e` a list element, `v` a map value, `tN.` tuple
 /// slot N), where a union names its member too.
 fn thrown_at(ty: &Ty, path: &str, ctx: &TyCtx<'_>) -> Option<TokenStream> {
+    let read = thrown_core(ty, path, ctx)?;
+    Some(if multi_member(ty, ctx.analysis) {
+        read
+    } else {
+        kept_member(ty, &read, path, ctx)
+    })
+}
+
+fn thrown_core(ty: &Ty, path: &str, ctx: &TyCtx<'_>) -> Option<TokenStream> {
     let analysis = ctx.analysis;
     let tables = &analysis.native;
     let read = |tag: TokenStream, value: TokenStream| {
@@ -1167,6 +1176,82 @@ fn thrown_at(ty: &Ty, path: &str, ctx: &TyCtx<'_>) -> Option<TokenStream> {
         }
         _ => return None,
     })
+}
+
+/// Whether a type is a union of two or more flat members.
+fn multi_member(ty: &Ty, analysis: &Analysis) -> bool {
+    match resolve(ty, analysis) {
+        Ty::Union(items) => flat_arms(&unions::strip_null(items).0, analysis).len() >= 2,
+        _ => false,
+    }
+}
+
+/// The thrown decoder of a type that is not a union of several members, at
+/// a position whose declared type may be one (the Rust error type keeps one
+/// member of a throws union, `throws null[] | int` is `Error<i64>`, also
+/// inside lists, maps and tuples): the member form is read when the library
+/// names that member, else `read` (the value's own tags).
+fn kept_member(kept: &Ty, read: &TokenStream, path: &str, ctx: &TyCtx<'_>) -> TokenStream {
+    let analysis = ctx.analysis;
+    let (inner, nullable) = match resolve(kept, analysis) {
+        Ty::Union(items) => match unions::strip_null(items) {
+            (arms, had_null) if arms.len() == 1 => (arms[0].clone(), had_null),
+            _ => (kept.clone(), false),
+        },
+        _ => (kept.clone(), false),
+    };
+    // `unknown` and a type variable read themselves (never a member form).
+    if matches!(resolve(&inner, analysis), Ty::Unknown | Ty::TypeVar(_)) {
+        return read.clone();
+    }
+    let wrap = |value: TokenStream| {
+        if nullable {
+            quote! { ::std::option::Option::Some(#value) }
+        } else {
+            value
+        }
+    };
+    // A scalar keeps literal members too (`"a" | string` kept as `String`):
+    // the runtime reads the member's value, a literal's without bytes.
+    let scalar = |variant: TokenStream, extra: TokenStream| {
+        let some = wrap(quote! { __v });
+        quote! {
+            match r.member_value(__index, #path)? {
+                ::std::option::Option::Some(::baml_bridge::Value::#variant(__v)) #extra => {
+                    ::std::option::Option::Some(#some)
+                }
+                _ => ::std::option::Option::None,
+            }
+        }
+    };
+    let member = match resolve(&inner, analysis) {
+        Ty::String => scalar(quote! { String }, TokenStream::new()),
+        Ty::Int => scalar(quote! { Int }, TokenStream::new()),
+        Ty::Float => scalar(quote! { Float }, TokenStream::new()),
+        Ty::Bool => scalar(quote! { Bool }, TokenStream::new()),
+        Ty::Bigint => scalar(quote! { BigInt }, TokenStream::new()),
+        Ty::Uint8Array => scalar(quote! { Bytes }, TokenStream::new()),
+        _ => {
+            let key = member_key(&inner, analysis);
+            let value = wrap(decode(&inner, ctx));
+            quote! {
+                match r.member_arm(__index, #path, &[&[#key]])? {
+                    ::std::option::Option::Some((0, _)) => ::std::option::Option::Some(#value),
+                    _ => ::std::option::Option::None,
+                }
+            }
+        }
+    };
+    quote! {{
+        let __start = r.position();
+        if r.u8()? == ::baml_bridge::tag::MEMBER {
+            let __index = r.u32()?;
+            #member
+        } else {
+            r.seek(__start);
+            #read
+        }
+    }}
 }
 
 /// A thrown value whose declared type is this union names its member (tag

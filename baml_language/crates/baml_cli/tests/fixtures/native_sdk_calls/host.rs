@@ -223,6 +223,18 @@ fn error_cases() {
         panic_class(&r).as_deref() == Some("baml.panics.DivisionByZero"),
         &r,
     );
+    // A nested call's deadline passed through: the Cancelled panic, as today.
+    let r = nested_divide_sync(
+        |x: i64| -> Result<i64, rt::Error<std::convert::Infallible>> {
+            nap_sync_with_options(x, BamlOptions::new().timeout_ms(10))
+        },
+        2000,
+    );
+    check(
+        "nested deadline leaves the call as Cancelled",
+        panic_class(&r).as_deref() == Some("baml.panics.Cancelled"),
+        &r,
+    );
     // A BAML panic in a nested call, forwarded by the callback, stays a
     // panic (reply status 3).
     let r = nested_divide_sync(
