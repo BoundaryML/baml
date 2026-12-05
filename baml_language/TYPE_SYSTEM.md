@@ -168,7 +168,7 @@ type A = A | A[]   // the same type as `type L = L[]`: the unguarded `A` member 
 type B = B         // denotes `never` (and is a compile error, E0068)
 ```
 
-(The E0068 cycle check is per-SCC — a cycle group needs at least one list/map edge — so types like `A` above are legal; the algebra gives them the productive semantics.)
+The compiler reports E0068 on each alias in a recursive group if any member lacks a productive base case. For example, `type S = S | string` admits strings, and `type N = N?` admits `null`. In a tuple every element needs a base case, so `type T = (int, T)` produces E0068.
 
 ### Equivalence and canonical forms
 

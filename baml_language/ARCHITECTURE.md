@@ -709,27 +709,27 @@ A user writes `type JSON = string | int | bool | null | JSON[] | map<string, JSO
 
 **At TIR time**, the path reference becomes an opaque `Ty::TypeAlias` — never automatically expanded. The alias body still references itself via this opaque handle.
 
-### Cycle detection: structural vs non-structural edges
+### Cycle detection and productivity
 
 The type checker runs two passes:
 
 **Pass 1 — Which aliases are recursive?** A DFS walks through the alias map, following all type constructors. Any alias found in a cycle is marked recursive.
 
-**Pass 2 — Which cycles are valid?** The dependency graph is analyzed where edges are classified as **structural** (through `List` or `Map`) or **non-structural** (through `Optional`, `Union`, or direct reference). For each strongly connected component, if any intra-SCC edge is structural, the cycle is valid. If no structural edges exist, the cycle is invalid.
+**Pass 2 — Which cycles are valid?** The checker groups recursive aliases into strongly connected components and computes which aliases are productive. It starts with an empty set and repeatedly adds aliases whose bodies have a base case, using the aliases already in the set. If any alias in a cycle is still missing at the end, every alias in that component receives E0068. See [the declaration cycle check](crates/baml_type/src/decl_cycles.rs).
 
-The intuition: `List` and `Map` provide a construction base case (an empty container). `Optional` does not — `type A = A?` expands to `A | null`, and `A` still needs to be constructed.
+A union needs one productive arm. A tuple needs every element to be productive. Lists and maps have empty values, and an optional has `null` as a base case.
 
 | Definition | Valid? | Why |
 |---|---|---|
-| `type A = A` | Invalid | Direct self-reference, no structural edge |
-| `type A = A?` | Invalid | Optional is not structural |
-| `type A = A \| string` | Invalid | Union is not structural |
-| `type A = A[]` | Valid | Goes through List (structural) |
-| `type JSON = string \| int \| JSON[] \| map<string, JSON>` | Valid | Both back-edges go through List and Map |
-| `type A = B[], type B = A` | Valid | `A→B` goes through List (structural) |
-| `type A = B?, type B = A` | Invalid | `A→B` goes through Optional (not structural) |
+| `type A = A` | Invalid | The only alternative is another `A` |
+| `type A = A?` | Valid | `null` is a base case |
+| `type A = A \| string` | Valid | A string satisfies the union |
+| `type A = A[]` | Valid | The empty list satisfies the alias |
+| `type A = (int, A)` | Invalid | Constructing the second element still requires an `A` |
+| `type A = B[], type B = A` | Valid | The empty list is a base case for both aliases |
+| `type A = B?, type B = A` | Valid | `null` is a base case for both aliases |
 
-Class cycles use the same approach: a dependency edge is added when a field is **not** behind Optional/List/Map. Any SCC found is unconditionally invalid.
+Class cycles are checked separately. The checker builds a graph of required fields and rejects cycles in that graph. Optional, list, and map fields can hold a null or empty value and break the construction chain.
 
 ### Mu types and equirecursive subtyping
 
