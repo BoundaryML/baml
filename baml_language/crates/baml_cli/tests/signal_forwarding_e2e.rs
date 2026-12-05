@@ -1,0 +1,317 @@
+//! Opt-in process forwarding must let the child finish its own signal cleanup.
+#![cfg(unix)]
+
+mod common;
+
+use std::{
+    fs::File,
+    io::Write as _,
+    os::{
+        fd::FromRawFd as _,
+        unix::process::{CommandExt as _, ExitStatusExt as _},
+    },
+    path::{Path, PathBuf},
+    process::{Child, Command, ExitStatus, Stdio},
+    time::{Duration, Instant},
+};
+
+const CHILD: &str = r#"#!/bin/sh
+on_signal() {
+    printf '%s\n' "$1" >> received
+    while [ ! -f allow-exit ]; do sleep 0.05; done
+    exit 23
+}
+trap 'on_signal INT' INT
+trap 'on_signal TERM' TERM
+trap 'on_signal HUP' HUP
+printf '%s\n' "$$" > child-pid
+: > ready
+while :; do sleep 0.05; done
+"#;
+
+// Every test owns its process group, including on assertion failure. Never leave
+// the long-lived signal fixture behind or signal the test runner's own group.
+struct ProcessGroup(Child);
+
+impl Drop for ProcessGroup {
+    fn drop(&mut self) {
+        let pid = libc::pid_t::try_from(self.0.id()).unwrap();
+        #[expect(
+            unsafe_code,
+            reason = "terminate only this fixture's dedicated process group"
+        )]
+        unsafe {
+            libc::kill(-pid, libc::SIGKILL);
+        }
+        let _ = self.0.wait();
+    }
+}
+
+fn wait_for(path: &Path, parent: &mut Child) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !path.exists() {
+        assert!(
+            parent.try_wait().unwrap().is_none(),
+            "parent exited before {}",
+            path.display()
+        );
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {}",
+            path.display()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn wait(parent: &mut Child) -> ExitStatus {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        if let Some(status) = parent.try_wait().unwrap() {
+            return status;
+        }
+        assert!(Instant::now() < deadline, "parent did not exit");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn send(pid: u32, signal: i32) {
+    let pid = libc::pid_t::try_from(pid).unwrap();
+    #[expect(unsafe_code, reason = "signal a live fixture PID")]
+    let result = unsafe { libc::kill(pid, signal) };
+    assert_eq!(
+        result,
+        0,
+        "kill failed: {}",
+        std::io::Error::last_os_error()
+    );
+}
+
+fn command(binary: &Path, directory: &Path) -> Command {
+    let mut cmd = Command::new(binary);
+    cmd.current_dir(directory)
+        .env("BAML_HOME", common::shared_baml_home())
+        .env("BAML_CLI_ALLOW_DIRECT", "1")
+        .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
+        .env("BAML_TELEMETRY", "off")
+        .env("DO_NOT_TRACK", "1")
+        .env("BOUNDARY_API_KEY", "local")
+        .env_remove("BOUNDARY_PROJECT")
+        .env_remove("BOUNDARY_API_URL")
+        .env_remove("BAML_CONTEXT")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    cmd
+}
+
+fn source(operation: &str, after: &str) -> String {
+    format!(
+        r#"
+function main() -> void {{
+    let result = {operation};
+    baml.fs.write("parent-finished", "yes");
+    {after}
+    baml.sys.exit(result.exit_code);
+}}
+"#
+    )
+}
+
+fn fixture(operation: &str, after: &str, packed: bool) -> (tempfile::TempDir, PathBuf) {
+    let tmp = tempfile::tempdir().unwrap();
+    common::write_project(tmp.path(), &source(operation, after));
+    std::fs::write(tmp.path().join("child.sh"), CHILD).unwrap();
+    let binary = if packed {
+        let built = common::ensure_built();
+        let binary = tmp.path().join("parent");
+        let output = command(&built.baml_cli, tmp.path())
+            .args(["pack", "main", "-o"])
+            .arg(&binary)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "pack failed: {output:?}");
+        binary
+    } else {
+        common::baml_cli()
+    };
+    (tmp, binary)
+}
+
+fn spawn(binary: &Path, directory: &Path, packed: bool) -> ProcessGroup {
+    let mut cmd = command(binary, directory);
+    if !packed {
+        cmd.args(["run", "main"]);
+    }
+    ProcessGroup(cmd.process_group(0).spawn().unwrap())
+}
+
+fn assert_forwarding(operation: &str, packed: bool) {
+    for (signal, name) in [
+        (libc::SIGINT, "INT"),
+        (libc::SIGTERM, "TERM"),
+        (libc::SIGHUP, "HUP"),
+    ] {
+        let (tmp, binary) = fixture(operation, "", packed);
+        let mut parent = spawn(&binary, tmp.path(), packed);
+        wait_for(&tmp.path().join("ready"), &mut parent.0);
+        send(parent.0.id(), signal);
+        wait_for(&tmp.path().join("received"), &mut parent.0);
+        assert!(
+            parent.0.try_wait().unwrap().is_none(),
+            "parent abandoned child cleanup"
+        );
+        assert!(!tmp.path().join("parent-finished").exists());
+        std::fs::write(tmp.path().join("allow-exit"), "").unwrap();
+        assert_eq!(wait(&mut parent.0).code(), Some(23));
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("received")).unwrap(),
+            format!("{name}\n")
+        );
+        assert!(tmp.path().join("parent-finished").exists());
+    }
+}
+
+#[test]
+fn run_forwards_signals_and_waits_for_child_cleanup() {
+    assert_forwarding(
+        r#"baml.sys.run("/bin/sh", args = ["child.sh"], forward_signals = true)"#,
+        false,
+    );
+}
+
+#[test]
+fn packed_run_forwards_signals_and_waits_for_child_cleanup() {
+    assert_forwarding(
+        r#"baml.sys.run("/bin/sh", args = ["child.sh"], forward_signals = true)"#,
+        true,
+    );
+}
+
+#[test]
+fn shell_forwards_signals_to_its_shell() {
+    assert_forwarding(
+        r#"baml.sys.shell("exec /bin/sh child.sh", forward_signals = true)"#,
+        false,
+    );
+}
+
+#[test]
+fn subprocess_keeps_forwarding_after_handle_close() {
+    assert_forwarding(
+        r#"{
+        let child = baml.sys.subprocess("/bin/sh", args = ["child.sh"], forward_signals = true);
+        child.close();
+        child.wait()
+    }"#,
+        false,
+    );
+}
+
+#[test]
+fn child_exit_restores_root_signal_cancellation() {
+    let (tmp, binary) = fixture(
+        r#"baml.sys.run("/bin/sh", args = ["-c", "exit 0"], forward_signals = true)"#,
+        r#"
+        defer { baml.fs.write("root-cleanup", "yes"); }
+        let server = baml.http.Server.bind("127.0.0.1:0");
+        baml.fs.write("waiting", "yes");
+        server.serve((req) -> { baml.http.Response.new(200, {}, b"ok") });
+        "#,
+        false,
+    );
+    let mut parent = spawn(&binary, tmp.path(), false);
+    wait_for(&tmp.path().join("waiting"), &mut parent.0);
+    send(parent.0.id(), libc::SIGTERM);
+    assert_eq!(wait(&mut parent.0).signal(), Some(libc::SIGTERM));
+    assert!(tmp.path().join("root-cleanup").exists());
+}
+
+fn assert_pty_sigint(from_terminal: bool) {
+    let (tmp, binary) = fixture(
+        r#"baml.sys.run("/bin/sh", args = ["child.sh"], forward_signals = true)"#,
+        "",
+        false,
+    );
+    let (mut master, mut slave) = (-1, -1);
+    #[expect(
+        unsafe_code,
+        reason = "open a fixture PTY and transfer its descriptors to File"
+    )]
+    let (master, slave) = unsafe {
+        assert_eq!(
+            libc::openpty(
+                &raw mut master,
+                &raw mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut()
+            ),
+            0
+        );
+        // No consumer drains terminal echo. On macOS a session leader can
+        // block in exit until that output is consumed, so disable echo here.
+        let mut settings: libc::termios = std::mem::zeroed();
+        assert_eq!(libc::tcgetattr(slave, &raw mut settings), 0);
+        settings.c_lflag |= libc::ISIG;
+        settings.c_lflag &= !(libc::ECHO | libc::ECHONL);
+        settings.c_cc[libc::VINTR] = 3;
+        assert_eq!(
+            libc::tcsetattr(slave, libc::TCSANOW, &raw const settings),
+            0
+        );
+        assert_ne!(libc::fcntl(master, libc::F_SETFD, libc::FD_CLOEXEC), -1);
+        assert_ne!(libc::fcntl(slave, libc::F_SETFD, libc::FD_CLOEXEC), -1);
+        (File::from_raw_fd(master), File::from_raw_fd(slave))
+    };
+    let mut cmd = command(&binary, tmp.path());
+    cmd.args(["run", "main"]).stdin(slave);
+    #[allow(
+        clippy::useless_conversion,
+        reason = "ioctl request types differ on macOS and Linux"
+    )]
+    #[expect(
+        unsafe_code,
+        reason = "pre-exec uses only session/TTY syscalls and reads errno"
+    )]
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() == -1
+                || libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY.into(), 0) == -1
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut parent = ProcessGroup(cmd.spawn().unwrap());
+    drop(cmd); // Release the builder's copy of the slave descriptor.
+    // Drop the master before the process guard on a panic, unblocking any TTY drain.
+    let mut master = master;
+    wait_for(&tmp.path().join("ready"), &mut parent.0);
+    if from_terminal {
+        master.write_all(&[3]).unwrap(); // The terminal's VINTR (Ctrl-C).
+    } else {
+        send(parent.0.id(), libc::SIGINT);
+    }
+    wait_for(&tmp.path().join("received"), &mut parent.0);
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(parent.0.try_wait().unwrap().is_none());
+    std::fs::write(tmp.path().join("allow-exit"), "").unwrap();
+    assert_eq!(wait(&mut parent.0).code(), Some(23));
+    assert_eq!(
+        std::fs::read_to_string(tmp.path().join("received")).unwrap(),
+        "INT\n"
+    );
+    drop(master);
+}
+
+#[test]
+fn terminal_ctrl_c_is_not_delivered_twice() {
+    assert_pty_sigint(true);
+}
+
+#[test]
+fn host_only_sigint_is_forwarded_with_terminal_stdin() {
+    assert_pty_sigint(false);
+}
