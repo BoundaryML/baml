@@ -281,6 +281,8 @@ type Reader struct {
 	generic bool
 	// held collects the host values read (thrown values keep them).
 	held []heldValue
+	// declared is the declared type of a thrown value read generically.
+	declared *TypeNode
 }
 
 // NewReader reads b. prog may be nil when no self-describing value with type

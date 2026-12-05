@@ -594,6 +594,50 @@ func TestUnionsOfTwoListsInsideFunctionTypes(t *testing.T) {
 	reader.Call(ctx, baml_sdk.NewStringListOrIntListFromIntList([]int64{}))
 }
 
+// Empty containers the library sends under two list or two map members (a
+// callback argument, a function value result) arrive as the member they
+// are.
+func TestEmptyContainersReachTheHostAsTheirMember(t *testing.T) {
+	if os.Getenv("BAML_NATIVE_MEMBER_TO_HOST") != "1" {
+		t.Skip("pending: the library sends tag 16 to the host from its next tip")
+	}
+	ctx := context.Background()
+	for which, want := range []baml_sdk.StringListOrIntListKind{
+		baml_sdk.NewStringListOrIntListFromStringList(nil).Kind(),
+		baml_sdk.NewStringListOrIntListFromIntList(nil).Kind(),
+	} {
+		var got baml_sdk.StringListOrIntListKind
+		if _, err := baml_sdk.ListsToCallback(ctx, func(_ context.Context, xs baml_sdk.StringListOrIntList) int64 {
+			got = xs.Kind()
+			return 0
+		}, int64(which)); err != nil || got != want {
+			t.Fatalf("lists to callback %d: %q, %v; want %q", which, got, err, want)
+		}
+	}
+	for which, want := range []baml_sdk.StringToStringMapOrStringToIntMapKind{
+		baml_sdk.NewStringToStringMapOrStringToIntMapFromStringToIntMap(nil).Kind(),
+		baml_sdk.NewStringToStringMapOrStringToIntMapFromStringToStringMap(nil).Kind(),
+	} {
+		var got baml_sdk.StringToStringMapOrStringToIntMapKind
+		if _, err := baml_sdk.MapsToCallback(ctx, func(_ context.Context, m baml_sdk.StringToStringMapOrStringToIntMap) int64 {
+			got = m.Kind()
+			return 0
+		}, int64(which)); err != nil || got != want {
+			t.Fatalf("maps to callback %d: %q, %v; want %q", which, got, err, want)
+		}
+	}
+	maker, err := baml_sdk.MakeListsMaker(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := maker.Call(ctx, 0); got.Kind() != baml_sdk.NewStringListOrIntListFromStringList(nil).Kind() {
+		t.Fatalf("lists maker(0) = %#v", got)
+	}
+	if got := maker.Call(ctx, 1); got.Kind() != baml_sdk.NewStringListOrIntListFromIntList(nil).Kind() {
+		t.Fatalf("lists maker(1) = %#v", got)
+	}
+}
+
 // ------------------------------------------------- failures nobody awaited
 
 func TestUnhandledFailureEndsTheProcess(t *testing.T) {

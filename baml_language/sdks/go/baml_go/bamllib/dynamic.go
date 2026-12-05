@@ -22,6 +22,13 @@ func (e *RefusedError) Error() string { return "BAML library refused the call: "
 
 // statusError turns a finished call that did not return into a Go error.
 func (p *Program) statusError(ctx context.Context, status uint32, data []byte) error {
+	return p.statusErrorAt(ctx, status, data, nil)
+}
+
+// statusErrorAt is statusError for a call whose thrown value has the
+// declared type throws (a function value's): a union in it can arrive as
+// tag 16 (member index, then the member's typed form).
+func (p *Program) statusErrorAt(ctx context.Context, status uint32, data []byte, throws *TypeNode) error {
 	switch status {
 	case StatusThrew, StatusPanicked:
 		kind := "error"
@@ -31,7 +38,7 @@ func (p *Program) statusError(ctx context.Context, status uint32, data []byte) e
 		// Generic: classes as map[string]any and enums as their variant
 		// name, as the other back end gives them, whatever the package
 		// generated for those types.
-		r := Reader{B: data, prog: p, generic: true}
+		r := Reader{B: data, prog: p, generic: true, declared: throws}
 		className, message, value := r.thrown(kind)
 		if err := r.Done(); err != nil {
 			return fmt.Errorf("BAML %s: cannot decode the thrown value: %w", kind, err)
@@ -108,7 +115,7 @@ func (r *Reader) thrown(kind string) (string, string, any) {
 		className = r.prog.qualify(r.String())
 		r.P = save
 	}
-	value := r.Any(0)
+	value := r.AnyAt(r.declared, 0)
 	message := ""
 	switch v := value.(type) {
 	case string:
@@ -278,6 +285,89 @@ func (r *Reader) instance(id uint32, depth int) any {
 		out[f.Name] = r.Node(f.Type, depth+1)
 	}
 	return out
+}
+
+// AnyAt reads a self-describing value whose declared type is n (nil:
+// unknown): at a union position it can be tag 16, a member index into the
+// flat member list n gives, then the member's typed form; containers pass
+// their element types down. Anything else reads as Any.
+func (r *Reader) AnyAt(n *TypeNode, depth int) any {
+	if n == nil {
+		return r.Any(depth)
+	}
+	if !r.Enter(depth) {
+		return nil
+	}
+	core := n
+	if core.Kind == "optional" {
+		if r.PeekTag() == TagNull {
+			r.U8()
+			return nil
+		}
+		core = core.Of
+	}
+	if core == nil {
+		return r.Any(depth)
+	}
+	switch tag := r.PeekTag(); {
+	case tag == TagMember && core.Kind == "union":
+		r.U8()
+		i := r.U32()
+		if r.err != nil {
+			return nil
+		}
+		if int(i) >= len(core.Members) {
+			r.Failf("union member %d out of range", i)
+			return nil
+		}
+		return r.Node(core.Members[i], depth+1)
+	case tag == TagList && core.Kind == "list":
+		r.U8()
+		out := make([]any, r.Len())
+		for i := range out {
+			out[i] = r.AnyAt(core.Of, depth+1)
+		}
+		return out
+	case tag == TagTuple && core.Kind == "tuple":
+		r.U8()
+		n := r.Len()
+		out := make([]any, n)
+		for i := range out {
+			var item *TypeNode
+			if i < len(core.Items) {
+				item = core.Items[i]
+			}
+			out[i] = r.AnyAt(item, depth+1)
+		}
+		return out
+	case tag == TagMap && core.Kind == "map":
+		r.U8()
+		count := r.Len()
+		strs := make(map[string]any, count)
+		var others map[any]any
+		for i := 0; i < count; i++ {
+			k := r.AnyAt(core.Key, depth+1)
+			v := r.AnyAt(core.MapValue(), depth+1)
+			if s, ok := k.(string); ok && others == nil {
+				strs[s] = v
+				continue
+			}
+			if others == nil {
+				others = make(map[any]any, count)
+				for ks, vs := range strs {
+					others[ks] = vs
+				}
+			}
+			if isHashable(k) {
+				others[k] = v
+			}
+		}
+		if others != nil {
+			return others
+		}
+		return strs
+	}
+	return r.Any(depth)
 }
 
 // Dynamic reads the value at a description-driven site (a `json` value):

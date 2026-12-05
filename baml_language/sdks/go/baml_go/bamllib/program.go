@@ -570,6 +570,7 @@ type Call struct {
 	ctx       context.Context
 	cancel    context.CancelFunc
 	value     *Handle // the function value a BeginValue call calls
+	throws    *TypeNode // the declared throws type of a function value
 	read      epochRead
 	reading   bool
 }
@@ -657,6 +658,15 @@ func (p *Program) ready() bool {
 	return ok
 }
 
+// ThrowsAt tells a function value call where its declared throws type is
+// (a site decoded from the description): a union in a thrown value can then
+// arrive as tag 16.
+func (c *Call) ThrowsAt(site int) {
+	if site >= 0 && site < len(c.p.sites) && c.p.sites[site].err == nil {
+		c.throws = c.p.sites[site].node
+	}
+}
+
 // Writer is where the arguments go: per parameter a presence byte, then the
 // value in its typed form (for BeginValue: a count, then self-describing
 // values).
@@ -698,7 +708,7 @@ func (c *Call) Run() (*Reader, error) {
 		c.reader = Reader{B: data, prog: c.p}
 		return &c.reader, nil
 	}
-	err = c.p.statusError(c.ctx, status, data)
+	err = c.p.statusErrorAt(c.ctx, status, data, c.throws)
 	c.release()
 	return nil, err
 }
@@ -723,6 +733,7 @@ func (c *Call) release() {
 	c.reply.reset()
 	c.reader = Reader{}
 	c.discard = nil
+	c.throws = nil
 	if c.cancel != nil {
 		c.cancel()
 		c.cancel = nil

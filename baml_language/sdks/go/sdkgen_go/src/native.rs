@@ -1807,7 +1807,12 @@ impl<'a> NativeRenderer<'a> {
         );
         let mut call_args = vec!["ctx".to_string()];
         for (index, param) in params.iter().enumerate() {
-            let expr = self.dyn_decode_expr(param.ty(), owner, "1");
+            let expr = self.dyn_decode_expr(
+                param.ty(),
+                owner,
+                "1",
+                Some(&place.step(format!("p{index}"))),
+            );
             let _ = writeln!(body, "\t\ta{index} := {expr}");
             call_args.push(format!("a{index}"));
         }
@@ -1938,6 +1943,9 @@ impl<'a> NativeRenderer<'a> {
             (None, true) => format!("return {err}"),
             (_, false) => format!("panic({err})"),
         };
+        // Where the function type's throws is in `describe`: a union in a
+        // thrown value can arrive as tag 16.
+        let throws_site = self.new_site(&place.step("x"), None);
         let mut body = format!(
             "func {function}(h *{LIB}.Handle) {returned} {{\n\treturn baml_go.NewReturnedFunction(baml_go.Function{{}}, func({}){results} {{\n",
             parameters.join(", ")
@@ -1947,7 +1955,7 @@ impl<'a> NativeRenderer<'a> {
         }
         let _ = writeln!(
             body,
-            "\t\t_, timeout, err := baml_go.NativeArguments(\"\", options_)\n\t\tif err != nil {{\n\t\t\t{}\n\t\t}}\n\t\tc, err := {NATIVE}.Program.BeginValue(ctx, h, timeout)\n\t\tif err != nil {{\n\t\t\t{}\n\t\t}}\n\t\t\u{1}w := c.Writer()\n\t\t\u{1}w.U32({})",
+            "\t\t_, timeout, err := baml_go.NativeArguments(\"\", options_)\n\t\tif err != nil {{\n\t\t\t{}\n\t\t}}\n\t\tc, err := {NATIVE}.Program.BeginValue(ctx, h, timeout)\n\t\tif err != nil {{\n\t\t\t{}\n\t\t}}\n\t\tc.ThrowsAt({throws_site})\n\t\t\u{1}w := c.Writer()\n\t\t\u{1}w.U32({})",
             fail("err"),
             fail("err"),
             params.len()
@@ -1970,7 +1978,7 @@ impl<'a> NativeRenderer<'a> {
         );
         match key.ret() {
             Some(ret) => {
-                let expr = self.dyn_decode_expr(ret, owner, "0");
+                let expr = self.dyn_decode_expr(ret, owner, "0", Some(&place.step("r")));
                 let _ = writeln!(body, "\t\tresult := {expr}");
             }
             None => {
@@ -1997,7 +2005,13 @@ impl<'a> NativeRenderer<'a> {
     /// (a host call's argument, a function value's result) as its Go type.
     /// A union member is told apart by the value: narrower members (a
     /// literal, an enum variant) are tried first, then the others in order.
-    fn dyn_decode_expr(&mut self, ty: &GoTy, owner: &BaseName, depth: &str) -> String {
+    fn dyn_decode_expr(
+        &mut self,
+        ty: &GoTy,
+        owner: &BaseName,
+        depth: &str,
+        place: Option<&Place>,
+    ) -> String {
         let simple = match ty {
             GoTy::String => Some("\u{1}r.SDString()".to_string()),
             GoTy::Int => Some("\u{1}r.SDInt()".to_string()),
@@ -2005,24 +2019,40 @@ impl<'a> NativeRenderer<'a> {
             GoTy::Bool => Some("\u{1}r.SDBool()".to_string()),
             GoTy::Uint8Array => Some("\u{1}r.SDBytes()".to_string()),
             GoTy::Bigint => Some("\u{1}r.SDBigint()".to_string()),
-            GoTy::Json | GoTy::DynamicUnion { .. } => Some(format!("\u{1}r.Any({depth})")),
+            GoTy::Json => Some(format!("\u{1}r.Any({depth})")),
+            GoTy::DynamicUnion { .. } if place.is_none() => Some(format!("\u{1}r.Any({depth})")),
             _ => None,
         };
         if let Some(expr) = simple {
             self.lib_import();
             return expr;
         }
+        // With a place, unions inside are sites of their own (tag 16 from
+        // the library names their member): such a decoder is not shared.
+        let reusable = place.is_none() || !contains_site(ty);
+        let place = if reusable { None } else { place };
         let key = (ty.clone(), owner.clone());
-        if let Some(function) = self.dyn_decoders.get(&key) {
+        if reusable && let Some(function) = self.dyn_decoders.get(&key) {
             return format!("{function}(\u{1}r, {depth})");
         }
         self.lib_import();
         let function = self.fresh("DecodeAny");
-        self.dyn_decoders.insert(key, function.clone());
+        if reusable {
+            self.dyn_decoders.insert(key, function.clone());
+        }
         let go = self.go_type(ty, owner);
         let mut out = format!(
             "func {function}(r *{LIB}.Reader, d int) (v {go}) {{\n\tif !\u{1}r.Enter(d) {{\n\t\treturn v\n\t}}\n"
         );
+        // At a union position, the member form: tag 16, the library's index
+        // at this site, then the member's typed form.
+        if let (GoTy::TypedUnion(_) | GoTy::DynamicUnion { .. }, Some(place)) = (ty, place) {
+            let site_fn = self.union_site_form(ty, owner, place, false, false);
+            let _ = writeln!(
+                out,
+                "\tif \u{1}r.PeekTag() == {LIB}.TagMember {{\n\t\t\u{1}r.U8()\n\t\treturn {site_fn}(\u{1}r, d)\n\t}}"
+            );
+        }
         match ty {
             GoTy::Null => {
                 self.runtime_import();
@@ -2087,7 +2117,11 @@ impl<'a> NativeRenderer<'a> {
                 );
             }
             GoTy::Optional(inner) => {
-                let expr = self.dyn_decode_expr(inner, owner, "d+1");
+                let inner_place = match inner.as_ref() {
+                    GoTy::TypedUnion(_) | GoTy::DynamicUnion { .. } => place.cloned(),
+                    _ => place.map(|place| place.step("o")),
+                };
+                let expr = self.dyn_decode_expr(inner, owner, "d+1", inner_place.as_ref());
                 let tail = if matches!(inner.as_ref(), GoTy::Bigint) {
                     format!("\treturn {expr}\n")
                 } else {
@@ -2099,15 +2133,18 @@ impl<'a> NativeRenderer<'a> {
                 );
             }
             GoTy::List(inner) => {
-                let expr = self.dyn_decode_expr(inner, owner, "d+1");
+                let expr =
+                    self.dyn_decode_expr(inner, owner, "d+1", place.map(|p| p.step("l")).as_ref());
                 let _ = writeln!(
                     out,
                     "\tif \u{1}r.Tag({LIB}.TagList) != {LIB}.TagList {{\n\t\treturn v\n\t}}\n\tv = make({go}, \u{1}r.Len())\n\tfor i := range v {{\n\t\tif \u{1}r.Err() != nil {{\n\t\t\tbreak\n\t\t}}\n\t\tv[i] = {expr}\n\t}}\n\treturn v\n}}\n"
                 );
             }
             GoTy::Map { key, value } => {
-                let key_expr = self.dyn_decode_expr(key, owner, "d+1");
-                let value_expr = self.dyn_decode_expr(value, owner, "d+1");
+                let key_expr =
+                    self.dyn_decode_expr(key, owner, "d+1", place.map(|p| p.step("k")).as_ref());
+                let value_expr =
+                    self.dyn_decode_expr(value, owner, "d+1", place.map(|p| p.step("v")).as_ref());
                 let _ = writeln!(
                     out,
                     "\tif \u{1}r.Tag({LIB}.TagMap) != {LIB}.TagMap {{\n\t\treturn v\n\t}}\n\tn := \u{1}r.Len()\n\tv = make({go}, n)\n\tfor i := 0; i < n && \u{1}r.Err() == nil; i++ {{\n\t\tk := {key_expr}\n\t\tv[k] = {value_expr}\n\t}}\n\treturn v\n}}\n"
@@ -2121,10 +2158,18 @@ impl<'a> NativeRenderer<'a> {
                     tuple.slots().len()
                 );
                 for (index, slot) in tuple.slots().iter().enumerate() {
-                    let expr = self.dyn_decode_expr(slot, owner, "d+1");
+                    let expr = self.dyn_decode_expr(
+                        slot,
+                        owner,
+                        "d+1",
+                        place.map(|p| p.step(format!("t{index}"))).as_ref(),
+                    );
                     let _ = writeln!(out, "\tv.Item{index} = {expr}");
                 }
                 out.push_str("\treturn v\n}\n");
+            }
+            GoTy::DynamicUnion { .. } => {
+                let _ = writeln!(out, "\treturn \u{1}r.Any(d)\n}}\n");
             }
             GoTy::TypedUnion(union) => {
                 self.use_owner_package(owner);
@@ -2145,7 +2190,7 @@ impl<'a> NativeRenderer<'a> {
                         .constructor()
                         .identifier(self.root_go)
                         .to_string();
-                    let expr = self.dyn_decode_expr(member, owner, "d+1");
+                    let expr = self.dyn_decode_expr(member, owner, "d+1", None);
                     let value = if matches!(member, GoTy::Literal(_)) {
                         format!("{constructor}()")
                     } else {
@@ -2501,6 +2546,19 @@ impl<'a> NativeRenderer<'a> {
     /// `nullable`, the Go value is a pointer (nil for null); a dynamic union
     /// is `any` either way (nil for null).
     fn union_site(&mut self, ty: &GoTy, owner: &BaseName, place: &Place, nullable: bool) -> String {
+        self.union_site_form(ty, owner, place, nullable, true)
+    }
+
+    /// `union_site`, with `presence` false for the member form after tag 16
+    /// in a self-describing value: no presence byte (null is tag 0 there).
+    fn union_site_form(
+        &mut self,
+        ty: &GoTy,
+        owner: &BaseName,
+        place: &Place,
+        nullable: bool,
+        presence: bool,
+    ) -> String {
         self.lib_import();
         let members = match ty {
             GoTy::TypedUnion(key) | GoTy::DynamicUnion { key, .. } => key.members().to_vec(),
@@ -2520,12 +2578,18 @@ impl<'a> NativeRenderer<'a> {
             path: Vec::new(),
         };
         let mut out = format!(
-            "func {function}(r *{LIB}.Reader, d int) (v {result}) {{\n\tif !\u{1}r.Enter(d) {{\n\t\treturn v\n\t}}\n\tif \u{1}r.SiteOptional({site}) && !\u{1}r.Present() {{\n"
+            "func {function}(r *{LIB}.Reader, d int) (v {result}) {{\n\tif !\u{1}r.Enter(d) {{\n\t\treturn v\n\t}}\n"
         );
-        if typed && !nullable {
-            out.push_str("\t\t\u{1}r.Failf(\"null where a value is required\")\n");
+        if presence {
+            let _ = writeln!(
+                out,
+                "\tif \u{1}r.SiteOptional({site}) && !\u{1}r.Present() {{"
+            );
+            if typed && !nullable {
+                out.push_str("\t\t\u{1}r.Failf(\"null where a value is required\")\n");
+            }
+            out.push_str("\t\treturn v\n\t}\n");
         }
-        out.push_str("\t\treturn v\n\t}\n");
         let names: &'a GoNames = self.names;
         let union_names = if let GoTy::TypedUnion(key) = ty {
             self.use_owner_package(owner);

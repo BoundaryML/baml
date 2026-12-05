@@ -328,3 +328,37 @@ function make_lists_reader() -> (xs: string[] | int[]) -> int throws never {
     }
   }
 }
+
+// Empty containers sent to the host under two list or two map members: only
+// the member form says which member they are.
+function lists_to_callback(f: (xs: string[] | int[]) -> int, which: int) -> int {
+  if (which == 0) {
+    let xs: string[] = [];
+    f(xs)
+  } else {
+    let xs: int[] = [];
+    f(xs)
+  }
+}
+
+function maps_to_callback(f: (m: map<string, int> | map<string, string>) -> int, which: int) -> int {
+  if (which == 0) {
+    let m: map<string, int> = {};
+    f(m)
+  } else {
+    let m: map<string, string> = {};
+    f(m)
+  }
+}
+
+function make_lists_maker() -> (which: int) -> string[] | int[] throws never {
+  (which: int) -> string[] | int[] {
+    if (which == 0) {
+      let xs: string[] = [];
+      xs
+    } else {
+      let xs: int[] = [];
+      xs
+    }
+  }
+}
