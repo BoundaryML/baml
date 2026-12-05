@@ -1,0 +1,49 @@
+//! Clean-room AOT runtime (`libbex2_runtime.a`) for Cranelift-compiled BAML programs.
+//!
+//! Depends internally on `baml_heap2_types`, `baml_heap2`, `baml_type`, `bex2_heap`,
+//! and `bex2_scheduler` (100% Tokio-free), and exports:
+//! - Cross-platform C-ABI allocation, GC, and safepoint/overflow entrypoints ([`alloc_abi`]).
+//! - Wait-free `ArrayObject`, epoch seqlock `MapObject`, `SmolString`/`String`/`StringSlice`,
+//!   non-moving `BytesObject`, two's-complement `BigIntObject`, equality, type tests,
+//!   open-world virtual dispatch, exceptions, and core I/O ([`ops`]).
+//! - JSON parsing and serialization with custom BAML hooks ([`json`]).
+//! - Packed-executable CLI dispatch and optional C `main` entry ([`cli_entry`]).
+//! - Static metadata materialization and BEP-092 C-ABI runtime hooks ([`native_abi`]).
+
+#![allow(
+    unsafe_code,
+    clippy::cast_ptr_alignment,
+    clippy::missing_safety_doc,
+    clippy::float_cmp
+)]
+
+pub mod alloc_abi;
+pub mod cli_entry;
+pub mod json;
+pub mod native_abi;
+pub mod ops;
+pub mod stdlib;
+
+pub use bex2_heap::{
+    EXTERNAL_BYTES_GC_THRESHOLD, GcStats, Heap, INITIAL_SPACE_SIZE, OSWorker, OWNED_GC_THRESHOLD,
+    OnGcCompleteHook, Runtime, SPACE_PER_LIVE, SafepointCoordinator, StackMaps, read_string_bytes,
+    read_string_str,
+};
+pub use bex2_scheduler::{
+    BexTask, BexTaskStack, ChaseLevDeque, DynamicPackageDesc, DynamicPackageSlot, PKG_INIT_ERROR,
+    PKG_INIT_RUN, PKG_INIT_SKIP, PKG_INIT_WAIT, PackageInitState, PackageInitTable, Scheduler,
+    SwitchFrame, TelemetryHooks, WaiterNode, allocate_dynamic_package_id, baml_rt_await_any,
+    baml_rt_await_slow, baml_rt_cancel_token_any, baml_rt_cancel_token_cancel,
+    baml_rt_cancel_token_is_cancelled, baml_rt_cancel_token_new, baml_rt_future_cancel,
+    baml_rt_future_id, baml_rt_future_is_cancelled, baml_rt_future_is_error,
+    baml_rt_future_is_result, baml_rt_future_is_settled, baml_rt_future_state, baml_rt_io_wait,
+    baml_rt_permit_release, baml_rt_pkg_init_begin, baml_rt_pkg_init_end,
+    baml_rt_program_init_once, baml_rt_register_cancelled_class, baml_rt_semaphore_active_count,
+    baml_rt_semaphore_admit, baml_rt_semaphore_admit_permit, baml_rt_semaphore_admitted,
+    baml_rt_semaphore_capacity, baml_rt_semaphore_new, baml_rt_semaphore_permit,
+    baml_rt_semaphore_queued_count, baml_rt_semaphore_release_permit,
+    baml_rt_semaphore_wait_permit, baml_rt_shield_enter, baml_rt_shield_exit, baml_rt_sleep,
+    baml_rt_spawn_plan, baml_rt_spawn_simple, baml_rt_sync_atomic_wait, baml_rt_sync_enter,
+    baml_rt_sync_exit, baml_rt_sync_held, baml_rt_yield, ensure_package_initialized,
+    wake_task_from_io,
+};

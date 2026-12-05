@@ -17,7 +17,9 @@ use crate::{
         CratePlan, PlannedRustFn, PlannedTypeDef, RustWorkspacePlan, ThrowsPlan, TraitOwner,
         TraitPlan,
     },
-    ty_render::{render_owned_ty, render_rooted_ty, render_trait_method_signature},
+    ty_render::{
+        render_owned_ty, render_rooted_ty, render_to_raw_expr, render_trait_method_signature,
+    },
 };
 
 #[derive(Default)]
@@ -266,6 +268,7 @@ fn render_error_enum(crate_root: &TokenStream, func: &PlannedRustFn) -> Option<T
     if is_gc {
         let mut variant_defs: Vec<TokenStream> = Vec::new();
         let mut from_impls: Vec<TokenStream> = Vec::new();
+        let mut thrown_arms: Vec<TokenStream> = Vec::new();
 
         for v in variants {
             let v_ident = rust_ident(&v.variant_name);
@@ -278,6 +281,9 @@ fn render_error_enum(crate_root: &TokenStream, func: &PlannedRustFn) -> Option<T
                     }
                 }
             });
+            thrown_arms.push(quote! {
+                Self::#v_ident(err) => (::baml_native_rt::ToRawVal::to_raw(err, ctx), false)
+            });
         }
         if *has_dynamic {
             variant_defs.push(quote! { Dynamic(::baml_native_rt::Thrown<'s>) });
@@ -288,6 +294,9 @@ fn render_error_enum(crate_root: &TokenStream, func: &PlannedRustFn) -> Option<T
                     }
                 }
             });
+            thrown_arms.push(quote! {
+                Self::Dynamic(err) => ::baml_native_rt::IntoThrownRawVal::into_thrown_raw(err, ctx)
+            });
         }
         variant_defs.push(quote! { Panic(#crate_root::Panic<'s>) });
         from_impls.push(quote! {
@@ -297,6 +306,9 @@ fn render_error_enum(crate_root: &TokenStream, func: &PlannedRustFn) -> Option<T
                 }
             }
         });
+        thrown_arms.push(quote! {
+            Self::Panic(panic) => ::baml_native_rt::IntoThrownRawVal::into_thrown_raw(panic, ctx)
+        });
 
         Some(quote! {
             #[derive(Debug)]
@@ -304,14 +316,27 @@ fn render_error_enum(crate_root: &TokenStream, func: &PlannedRustFn) -> Option<T
                 #(#variant_defs,)*
             }
             #(#from_impls)*
+
+            impl ::baml_native_rt::IntoThrownRawVal for #enum_ident<'_> {
+                fn into_thrown_raw(
+                    self,
+                    ctx: *mut ::baml_native_rt::BamlCtx,
+                ) -> (::baml_native_rt::RawVal, bool) {
+                    match self {
+                        #(#thrown_arms,)*
+                    }
+                }
+            }
         })
     } else {
         let mut variant_defs: Vec<TokenStream> = Vec::new();
         let mut from_impls: Vec<TokenStream> = Vec::new();
+        let mut thrown_arms: Vec<TokenStream> = Vec::new();
 
         for v in variants {
             let v_ident = rust_ident(&v.variant_name);
             let v_ty = render_owned_ty(crate_root, &v.ty);
+            let to_raw = render_to_raw_expr(&v.ty, &quote! { ctx }, &quote! { err });
             variant_defs.push(quote! { #v_ident(#v_ty) });
             from_impls.push(quote! {
                 impl ::core::convert::From<#v_ty> for #enum_ident {
@@ -319,6 +344,9 @@ fn render_error_enum(crate_root: &TokenStream, func: &PlannedRustFn) -> Option<T
                         Self::#v_ident(err)
                     }
                 }
+            });
+            thrown_arms.push(quote! {
+                Self::#v_ident(err) => (#to_raw, false)
             });
         }
         variant_defs.push(quote! { Panic(#crate_root::OwnedPanic) });
@@ -329,6 +357,9 @@ fn render_error_enum(crate_root: &TokenStream, func: &PlannedRustFn) -> Option<T
                 }
             }
         });
+        thrown_arms.push(quote! {
+            Self::Panic(panic) => ::baml_native_rt::IntoThrownRawVal::into_thrown_raw(panic, ctx)
+        });
 
         Some(quote! {
             #[derive(Debug)]
@@ -336,6 +367,17 @@ fn render_error_enum(crate_root: &TokenStream, func: &PlannedRustFn) -> Option<T
                 #(#variant_defs,)*
             }
             #(#from_impls)*
+
+            impl ::baml_native_rt::IntoThrownRawVal for #enum_ident {
+                fn into_thrown_raw(
+                    self,
+                    ctx: *mut ::baml_native_rt::BamlCtx,
+                ) -> (::baml_native_rt::RawVal, bool) {
+                    match self {
+                        #(#thrown_arms,)*
+                    }
+                }
+            }
         })
     }
 }

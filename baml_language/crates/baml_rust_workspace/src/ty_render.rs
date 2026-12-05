@@ -234,3 +234,185 @@ fn render_tuple(mut iter: impl ExactSizeIterator<Item = TokenStream>) -> TokenSt
         _ => quote! { (#(#iter),*) },
     }
 }
+
+/// Whether `ty` contains a `Map` (which shares Rust type `Vec<(K, V)>` with
+/// `List<(K, V)>`) or a tuple of arity `> 2`, requiring explicit structural
+/// marshaling instead of bare `FromRawVal`/`ToRawVal` trait dispatch.
+pub(crate) fn needs_custom_marshal(ty: &PlannedTy) -> bool {
+    match ty {
+        PlannedTy::Map { .. } => true,
+        PlannedTy::List(inner) | PlannedTy::Option(inner) => needs_custom_marshal(inner),
+        PlannedTy::Tuple(elems) => elems.len() > 2 || elems.iter().any(needs_custom_marshal),
+        _ => false,
+    }
+}
+
+/// Render an expression decoding `raw_expr: RawVal` into an owned Rust value of `ty`.
+pub(crate) fn render_from_raw_expr(
+    ty: &PlannedTy,
+    ctx_expr: &TokenStream,
+    raw_expr: &TokenStream,
+) -> TokenStream {
+    if !needs_custom_marshal(ty) {
+        return quote! { ::baml_native_rt::FromRawVal::from_raw(#ctx_expr, #raw_expr) };
+    }
+    let c = quote! { __ctx };
+    let r = quote! { __raw };
+    match ty {
+        PlannedTy::Map { key, value } => {
+            let k = render_from_raw_expr(key, &c, &r);
+            let v = render_from_raw_expr(value, &c, &r);
+            quote! {
+                ::baml_native_rt::__glue::take_map_with(
+                    #ctx_expr,
+                    #raw_expr,
+                    |__ctx, __raw| #k,
+                    |__ctx, __raw| #v,
+                )
+            }
+        }
+        PlannedTy::List(inner) => {
+            let inner_expr = render_from_raw_expr(inner, &c, &r);
+            quote! {
+                ::baml_native_rt::__glue::take_list_with(
+                    #ctx_expr,
+                    #raw_expr,
+                    |__ctx, __raw| #inner_expr,
+                )
+            }
+        }
+        PlannedTy::Option(inner) => {
+            let inner_expr = render_from_raw_expr(inner, ctx_expr, &r);
+            quote! {
+                {
+                    let __raw = #raw_expr;
+                    if __raw.is_null() {
+                        ::core::option::Option::None
+                    } else {
+                        ::core::option::Option::Some(#inner_expr)
+                    }
+                }
+            }
+        }
+        PlannedTy::Tuple(elems) => {
+            if elems.is_empty() {
+                quote! { () }
+            } else if elems.len() == 1 {
+                let e0 = render_from_raw_expr(&elems[0], ctx_expr, &r);
+                quote! {
+                    {
+                        let __tup = #raw_expr;
+                        let __raw = ::baml_native_rt::__glue::tuple_get(__tup, 0usize);
+                        (#e0,)
+                    }
+                }
+            } else {
+                let items = elems.iter().enumerate().map(|(i, e)| {
+                    let e_expr = render_from_raw_expr(e, ctx_expr, &r);
+                    quote! {
+                        {
+                            let __raw = ::baml_native_rt::__glue::tuple_get(__tup, #i);
+                            #e_expr
+                        }
+                    }
+                });
+                quote! {
+                    {
+                        let __tup = #raw_expr;
+                        (#(#items),*)
+                    }
+                }
+            }
+        }
+        _ => quote! { ::baml_native_rt::FromRawVal::from_raw(#ctx_expr, #raw_expr) },
+    }
+}
+
+/// Render an expression encoding `val_expr` of owned Rust type `ty` into a `RawVal`.
+pub(crate) fn render_to_raw_expr(
+    ty: &PlannedTy,
+    ctx_expr: &TokenStream,
+    val_expr: &TokenStream,
+) -> TokenStream {
+    if !needs_custom_marshal(ty) {
+        return quote! { ::baml_native_rt::ToRawVal::to_raw(#val_expr, #ctx_expr) };
+    }
+    let c = quote! { __ctx };
+    let v = quote! { __val };
+    match ty {
+        PlannedTy::Map { key, value } => {
+            let k = render_to_raw_expr(key, &c, &v);
+            let val = render_to_raw_expr(value, &c, &v);
+            quote! {
+                ::baml_native_rt::__glue::alloc_map_with(
+                    #ctx_expr,
+                    #val_expr,
+                    |__ctx, __val| #k,
+                    |__ctx, __val| #val,
+                )
+            }
+        }
+        PlannedTy::List(inner) => {
+            let inner_expr = render_to_raw_expr(inner, &c, &v);
+            quote! {
+                ::baml_native_rt::__glue::alloc_list_with(
+                    #ctx_expr,
+                    #val_expr,
+                    |__ctx, __val| #inner_expr,
+                )
+            }
+        }
+        PlannedTy::Option(inner) => {
+            let inner_expr = render_to_raw_expr(inner, ctx_expr, &v);
+            quote! {
+                match #val_expr {
+                    ::core::option::Option::Some(__val) => #inner_expr,
+                    ::core::option::Option::None => ::baml_native_rt::RawVal::NULL,
+                }
+            }
+        }
+        PlannedTy::Tuple(elems) => {
+            if elems.is_empty() {
+                quote! { ::baml_native_rt::RawVal::NULL }
+            } else {
+                let elem_idents: Vec<proc_macro2::Ident> = (0..elems.len())
+                    .map(|i| rust_ident(&format!("__t{i}")))
+                    .collect();
+                let slot_idents: Vec<proc_macro2::Ident> = (0..elems.len())
+                    .map(|i| rust_ident(&format!("__s{i}")))
+                    .collect();
+                let pattern = if elems.len() == 1 {
+                    let e0 = &elem_idents[0];
+                    quote! { (#e0,) }
+                } else {
+                    quote! { (#(#elem_idents),*) }
+                };
+                let push_stmts = elems.iter().enumerate().map(|(i, e)| {
+                    let ei = &elem_idents[i];
+                    let si = &slot_idents[i];
+                    let conv = render_to_raw_expr(e, &quote! { __ctx }, &quote! { #ei });
+                    quote! {
+                        let __v = #conv;
+                        let #si = ::baml_native_rt::__glue::push_root_raw(__ctx, __v);
+                    }
+                });
+                let read_exprs = slot_idents.iter().map(|si| {
+                    quote! { ::baml_native_rt::__glue::get_root_raw(__ctx, #si) }
+                });
+                quote! {
+                    {
+                        let __ctx = #ctx_expr;
+                        let #pattern = #val_expr;
+                        let __mark = ::baml_native_rt::__glue::root_mark(__ctx);
+                        #(#push_stmts)*
+                        let __elems = [#(#read_exprs),*];
+                        let __out = ::baml_native_rt::__glue::alloc_tuple(__ctx, &__elems);
+                        ::baml_native_rt::__glue::pop_roots_to(__ctx, __mark);
+                        __out
+                    }
+                }
+            }
+        }
+        _ => quote! { ::baml_native_rt::ToRawVal::to_raw(#val_expr, #ctx_expr) },
+    }
+}

@@ -1,0 +1,57 @@
+[package]
+name = "bex2_runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = [ "rlib", "staticlib" ]
+
+[features]
+default = [  ]
+# Enables strict GC and value-tag invariant assertions.
+checks = [ "bex2_heap/checks", "bex2_scheduler/checks" ]
+# Exports the C `main` entrypoint forwarding to `baml_rt_main` for linked executables.
+entry = [  ]
+
+[lints]
+workspace = true
+
+[dependencies]
+baml_heap2 = { workspace = true }
+baml_heap2_types = { workspace = true }
+baml_type = { workspace = true }
+bex2_heap = { workspace = true }
+bex2_scheduler = { workspace = true, features = [ "c_abi" ] }
+aes-gcm-siv = { workspace = true, default-features = false, features = [ "aes", "alloc", "zeroize" ] }
+chacha20poly1305 = { workspace = true, default-features = false, features = [ "alloc", "zeroize" ] }
+fancy-regex = { workspace = true }
+flate2 = { workspace = true }
+getrandom = { workspace = true }
+indexmap = { workspace = true }
+jiff = { workspace = true }
+num-bigint = { workspace = true }
+parking_lot = { workspace = true }
+rand_chacha = { workspace = true }
+rand_core = { workspace = true }
+rand_xoshiro = { workspace = true }
+regex = { workspace = true }
+regex-syntax = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_yaml = { workspace = true }
+sha2 = { workspace = true }
+tar = { workspace = true }
+time = { workspace = true, features = [ "formatting", "macros", "parsing" ] }
+toml = { workspace = true }
+toml_edit = { workspace = true }
+walkdir = { workspace = true }
+zip = { workspace = true, default-features = false, features = [ "deflate" ] }
+
+[dev-dependencies]
+borsh = { workspace = true }

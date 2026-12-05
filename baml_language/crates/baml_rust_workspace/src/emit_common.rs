@@ -9,7 +9,7 @@ use crate::{
     CodegenOptions,
     ident::{format_rust, rust_ident},
     plan::{PlannedTypeDef, RustWorkspacePlan},
-    ty_render::{render_owned_ty, render_type_path},
+    ty_render::{render_from_raw_expr, render_owned_ty, render_to_raw_expr, render_type_path},
 };
 
 #[derive(Default)]
@@ -70,6 +70,17 @@ pub(crate) fn emit_common_lib_rs(plan: &RustWorkspacePlan) -> String {
                 #[doc(hidden)]
                 _Never(::core::convert::Infallible, ::core::marker::PhantomData<&'s ()>),
             }
+
+            impl ::baml_native_rt::IntoThrownRawVal for Panic<'_> {
+                fn into_thrown_raw(
+                    self,
+                    _ctx: *mut ::baml_native_rt::BamlCtx,
+                ) -> (::baml_native_rt::RawVal, bool) {
+                    match self {
+                        Self::_Never(never, _) => match never {},
+                    }
+                }
+            }
         }
     } else {
         let variants = plan.panics.iter().map(|p| {
@@ -77,30 +88,75 @@ pub(crate) fn emit_common_lib_rs(plan: &RustWorkspacePlan) -> String {
             let p_path = render_type_path(&crate_root, &p.path);
             quote! { #v_ident(::baml_native_rt::Root<'s, #p_path::Instance>) }
         });
+        let panic_arms = plan.panics.iter().map(|p| {
+            let v_ident = rust_ident(&p.variant_name);
+            quote! { Self::#v_ident(v) => (::baml_native_rt::ToRawVal::to_raw(v, ctx), true) }
+        });
         quote! {
             #[derive(Debug)]
             pub enum Panic<'s> {
                 #(#variants,)*
             }
+
+            impl ::baml_native_rt::IntoThrownRawVal for Panic<'_> {
+                fn into_thrown_raw(
+                    self,
+                    ctx: *mut ::baml_native_rt::BamlCtx,
+                ) -> (::baml_native_rt::RawVal, bool) {
+                    match self {
+                        #(#panic_arms,)*
+                    }
+                }
+            }
         }
     };
 
-    let owned_panic_variants: Vec<TokenStream> = plan
-        .panics
+    let owned_panic_plans: Vec<_> = plan.panics.iter().filter(|p| p.has_owned).collect();
+    let owned_panic_variants: Vec<TokenStream> = owned_panic_plans
         .iter()
-        .filter(|p| p.has_owned)
         .map(|p| {
             let v_ident = rust_ident(&p.variant_name);
             let p_path = render_type_path(&crate_root, &p.path);
             quote! { #v_ident(#p_path::Owned) }
         })
         .collect();
+    let owned_panic_impl = if owned_panic_plans.is_empty() {
+        quote! {
+            impl ::baml_native_rt::IntoThrownRawVal for OwnedPanic {
+                fn into_thrown_raw(
+                    self,
+                    _ctx: *mut ::baml_native_rt::BamlCtx,
+                ) -> (::baml_native_rt::RawVal, bool) {
+                    match self {}
+                }
+            }
+        }
+    } else {
+        let arms = owned_panic_plans.iter().map(|p| {
+            let v_ident = rust_ident(&p.variant_name);
+            quote! { Self::#v_ident(v) => (::baml_native_rt::ToRawVal::to_raw(v, ctx), true) }
+        });
+        quote! {
+            impl ::baml_native_rt::IntoThrownRawVal for OwnedPanic {
+                fn into_thrown_raw(
+                    self,
+                    ctx: *mut ::baml_native_rt::BamlCtx,
+                ) -> (::baml_native_rt::RawVal, bool) {
+                    match self {
+                        #(#arms,)*
+                    }
+                }
+            }
+        }
+    };
 
     let owned_panic_enum = quote! {
         #[derive(Debug)]
         pub enum OwnedPanic {
             #(#owned_panic_variants,)*
         }
+
+        #owned_panic_impl
     };
 
     // ── Per-type `From` impls into `OwnedThrow<E>` and `GcThrow<'s, E>` ──────
@@ -246,6 +302,20 @@ pub(crate) fn emit_common_lib_rs(plan: &RustWorkspacePlan) -> String {
             }
         }
 
+        impl<E: ::baml_native_rt::IntoThrownRawVal> ::baml_native_rt::IntoThrownRawVal
+            for OwnedThrow<E>
+        {
+            fn into_thrown_raw(
+                self,
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> (::baml_native_rt::RawVal, bool) {
+                match self {
+                    Self::Error(err) => err.into_thrown_raw(ctx),
+                    Self::Panic(panic) => panic.into_thrown_raw(ctx),
+                }
+            }
+        }
+
         #[derive(Debug)]
         pub enum GcThrow<'s, E> {
             Error(E),
@@ -255,6 +325,20 @@ pub(crate) fn emit_common_lib_rs(plan: &RustWorkspacePlan) -> String {
         impl<'s, E> ::core::convert::From<Panic<'s>> for GcThrow<'s, E> {
             fn from(panic: Panic<'s>) -> Self {
                 Self::Panic(panic)
+            }
+        }
+
+        impl<'s, E: ::baml_native_rt::IntoThrownRawVal> ::baml_native_rt::IntoThrownRawVal
+            for GcThrow<'s, E>
+        {
+            fn into_thrown_raw(
+                self,
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> (::baml_native_rt::RawVal, bool) {
+                match self {
+                    Self::Error(err) => err.into_thrown_raw(ctx),
+                    Self::Panic(panic) => panic.into_thrown_raw(ctx),
+                }
             }
         }
 
@@ -276,6 +360,8 @@ fn render_common_node(crate_root: &TokenStream, node: &CommonModuleNode<'_>) -> 
         match def {
             PlannedTypeDef::Class {
                 path,
+                runtime_pkg,
+                runtime_name,
                 is_rust_class,
                 owned_fields,
                 ..
@@ -287,10 +373,89 @@ fn render_common_node(crate_root: &TokenStream, node: &CommonModuleNode<'_>) -> 
                         let f_ty = render_owned_ty(crate_root, fty);
                         quote! { pub #f_ident: #f_ty }
                     });
+                    let from_fields = fields.iter().enumerate().map(|(idx, (fname, fty))| {
+                        let f_ident = rust_ident(fname);
+                        let f_expr = render_from_raw_expr(
+                            fty,
+                            &quote! { ctx },
+                            &quote! { ::baml_native_rt::__glue::instance_get_field(raw, #idx) },
+                        );
+                        quote! { #f_ident: #f_expr }
+                    });
+                    let to_raw_body = if fields.is_empty() {
+                        quote! {
+                            ::baml_native_rt::__glue::alloc_instance(
+                                ctx,
+                                #runtime_pkg,
+                                #runtime_name,
+                                &[],
+                            )
+                        }
+                    } else {
+                        let slot_idents: Vec<proc_macro2::Ident> = (0..fields.len())
+                            .map(|idx| rust_ident(&format!("__s{idx}")))
+                            .collect();
+                        let push_stmts = fields.iter().enumerate().map(|(idx, (fname, fty))| {
+                            let f_ident = rust_ident(fname);
+                            let s_ident = &slot_idents[idx];
+                            let val_expr =
+                                render_to_raw_expr(fty, &quote! { ctx }, &quote! { self.#f_ident });
+                            quote! {
+                                let __v = #val_expr;
+                                let #s_ident = ::baml_native_rt::__glue::push_root_raw(ctx, __v);
+                            }
+                        });
+                        let read_exprs = slot_idents.iter().map(|s_ident| {
+                            quote! { ::baml_native_rt::__glue::get_root_raw(ctx, #s_ident) }
+                        });
+                        quote! {
+                            let __mark = ::baml_native_rt::__glue::root_mark(ctx);
+                            #(#push_stmts)*
+                            let __fields = [#(#read_exprs),*];
+                            let __out = ::baml_native_rt::__glue::alloc_instance(
+                                ctx,
+                                #runtime_pkg,
+                                #runtime_name,
+                                &__fields,
+                            );
+                            ::baml_native_rt::__glue::pop_roots_to(ctx, __mark);
+                            __out
+                        }
+                    };
                     quote! {
                         #[derive(Debug, Clone)]
                         pub struct Owned {
                             #(#field_defs,)*
+                        }
+
+                        impl ::baml_native_rt::FromRawVal for Owned {
+                            fn from_raw(
+                                ctx: *mut ::baml_native_rt::BamlCtx,
+                                raw: ::baml_native_rt::RawVal,
+                            ) -> Self {
+                                let _ = (ctx, raw);
+                                Self {
+                                    #(#from_fields,)*
+                                }
+                            }
+                        }
+
+                        impl ::baml_native_rt::ToRawVal for Owned {
+                            fn to_raw(
+                                self,
+                                ctx: *mut ::baml_native_rt::BamlCtx,
+                            ) -> ::baml_native_rt::RawVal {
+                                #to_raw_body
+                            }
+                        }
+
+                        impl ::baml_native_rt::IntoThrownRawVal for Owned {
+                            fn into_thrown_raw(
+                                self,
+                                ctx: *mut ::baml_native_rt::BamlCtx,
+                            ) -> (::baml_native_rt::RawVal, bool) {
+                                (::baml_native_rt::ToRawVal::to_raw(self, ctx), false)
+                            }
                         }
                     }
                 });
@@ -300,19 +465,26 @@ fn render_common_node(crate_root: &TokenStream, node: &CommonModuleNode<'_>) -> 
                             cx: &mut ::baml_native_rt::Scope<'s>,
                             value: T,
                         ) -> ::baml_native_rt::Root<'s, Instance> {
-                            ::baml_native_rt::__glue::alloc_rust_instance(cx, value)
+                            ::baml_native_rt::__glue::alloc_rust_instance(
+                                cx,
+                                #runtime_pkg,
+                                #runtime_name,
+                                value,
+                            )
                         }
 
                         pub fn state<'s, T: ::core::marker::Send + ::core::marker::Sync + 'static>(
+                            cx: &::baml_native_rt::Scope<'s>,
                             instance: ::baml_native_rt::Root<'s, Instance>,
                         ) -> &'s T {
-                            ::baml_native_rt::__glue::get_rust_state(instance)
+                            ::baml_native_rt::__glue::get_rust_state(cx, instance)
                         }
 
                         pub fn share<'s, T: ::core::marker::Send + ::core::marker::Sync + 'static>(
+                            cx: &::baml_native_rt::Scope<'s>,
                             instance: ::baml_native_rt::Root<'s, Instance>,
                         ) -> ::std::sync::Arc<T> {
-                            ::baml_native_rt::__glue::share_rust_state(instance)
+                            ::baml_native_rt::__glue::share_rust_state(cx, instance)
                         }
                     }
                 });
@@ -324,14 +496,73 @@ fn render_common_node(crate_root: &TokenStream, node: &CommonModuleNode<'_>) -> 
                     }
                 });
             }
-            PlannedTypeDef::Enum { path, variants } => {
+            PlannedTypeDef::Enum {
+                path,
+                runtime_pkg,
+                runtime_name,
+                variants,
+            } => {
                 let enum_ident = rust_ident(&path.name);
-                let var_idents = variants.iter().map(|v| rust_ident(v));
+                let var_idents: Vec<proc_macro2::Ident> =
+                    variants.iter().map(|v| rust_ident(v)).collect();
+                let from_body = if var_idents.is_empty() {
+                    quote! { unreachable!("empty enum {}", #runtime_name) }
+                } else {
+                    let arms = var_idents.iter().enumerate().map(|(idx, v_ident)| {
+                        let disc = i64::try_from(idx).expect("enum discriminant fits i64");
+                        quote! { #disc => Self::#v_ident }
+                    });
+                    quote! {
+                        match ::baml_native_rt::__glue::enum_discriminant(raw) {
+                            #(#arms,)*
+                            other => panic!("invalid enum discriminant {other} for {}", #runtime_name),
+                        }
+                    }
+                };
+                let to_body = if var_idents.is_empty() {
+                    quote! { match self {} }
+                } else {
+                    quote! {
+                        ::baml_native_rt::__glue::alloc_enum(
+                            ctx,
+                            #runtime_pkg,
+                            #runtime_name,
+                            self as i64,
+                        )
+                    }
+                };
                 items.push(quote! {
                     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
                     #[repr(i64)]
                     pub enum #enum_ident {
                         #(#var_idents,)*
+                    }
+
+                    impl ::baml_native_rt::FromRawVal for #enum_ident {
+                        fn from_raw(
+                            _ctx: *mut ::baml_native_rt::BamlCtx,
+                            raw: ::baml_native_rt::RawVal,
+                        ) -> Self {
+                            #from_body
+                        }
+                    }
+
+                    impl ::baml_native_rt::ToRawVal for #enum_ident {
+                        fn to_raw(
+                            self,
+                            ctx: *mut ::baml_native_rt::BamlCtx,
+                        ) -> ::baml_native_rt::RawVal {
+                            #to_body
+                        }
+                    }
+
+                    impl ::baml_native_rt::IntoThrownRawVal for #enum_ident {
+                        fn into_thrown_raw(
+                            self,
+                            ctx: *mut ::baml_native_rt::BamlCtx,
+                        ) -> (::baml_native_rt::RawVal, bool) {
+                            (::baml_native_rt::ToRawVal::to_raw(self, ctx), false)
+                        }
                     }
                 });
             }

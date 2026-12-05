@@ -23,49 +23,52 @@ pub extern "C" fn __baml_rust_F_7_my_upkg_1_4_math_9_fast_umul(
 #[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_M_7_my_upkg_0_5_Point_8_dist_usq(
     ctx: *mut BamlCtx,
-    arg_0: RawVal,
-) -> RawVal {
-    let val_0 = __glue::take_owned(ctx, arg_0);
+    argv: *const RawVal,
+    out: *mut RawVal,
+) {
+    let val_0 = ::baml_native_rt::FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize));
     let res = <::baml_user_crate::Natives as ::baml_bindings::Point::Rust>::dist_sq(
         val_0,
     );
-    __glue::return_owned(ctx, res)
+    __glue::write_owned(ctx, out, res);
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_M_7_my_upkg_1_4_math_7_Counter_3_new(
     ctx: *mut BamlCtx,
-    arg_0: i64,
-) -> RawVal {
+    argv: *const RawVal,
+    out: *mut RawVal,
+) {
+    let val_0 = ::baml_native_rt::FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize));
     let res = <::baml_user_crate::math::Counter as ::baml_bindings::math::Counter::Rust>::new(
-        arg_0,
+        val_0,
     );
-    __glue::box_rust_class(ctx, res)
+    __glue::write_rust_class(ctx, out, "my_pkg", "math.Counter", res);
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_M_7_my_upkg_1_4_math_7_Counter_3_inc(
     ctx: *mut BamlCtx,
-    self_raw: RawVal,
-    arg_0: i64,
-) -> RawVal {
+    argv: *const RawVal,
+    out: *mut RawVal,
+) {
     let this_ref: &::baml_user_crate::math::Counter = __glue::borrow_rust_class(
-        self_raw,
+        __glue::arg(argv, 0usize),
     );
+    let val_0 = ::baml_native_rt::FromRawVal::from_raw(ctx, __glue::arg(argv, 1usize));
     let res = <::baml_user_crate::math::Counter as ::baml_bindings::math::Counter::Rust>::inc(
         this_ref,
-        arg_0,
+        val_0,
     );
-    __glue::return_owned(ctx, res)
+    __glue::write_owned(ctx, out, res);
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_M_7_my_upkg_1_4_math_7_Counter_4_load(
     ctx: *mut BamlCtx,
-    self_raw: RawVal,
-    arg_0: RawVal,
-) -> RawVal {
+    argv: *const RawVal,
+) -> *mut ::core::ffi::c_void {
     let this_arc: ::std::sync::Arc<::baml_user_crate::math::Counter> = __glue::share_rust_class(
-        self_raw,
+        __glue::arg(argv, 0usize),
     );
-    let val_0 = __glue::take_owned(ctx, arg_0);
+    let val_0 = ::baml_native_rt::FromRawVal::from_raw(ctx, __glue::arg(argv, 1usize));
     __glue::spawn_owned_async_result(
         ctx,
         async move {
