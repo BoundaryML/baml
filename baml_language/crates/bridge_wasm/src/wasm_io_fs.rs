@@ -234,6 +234,18 @@ impl io::IoNamespaceFs for WasmIoFs {
             message: "Native installation operations are not supported by this host".into(),
         })
     }
+    fn make_temp_dir(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        _prefix: String,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<String> {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "filesystem".into(),
+            message: "Native installation operations are not supported by this host".into(),
+        })
+    }
     fn lock(
         &self,
         _heap: &Arc<BexHeap>,

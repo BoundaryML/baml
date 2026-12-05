@@ -2,6 +2,8 @@
 source: crates/baml_cli/src/describe_command_tests.rs
 expression: output
 ---
+function         ai.internal.transcript_text      <builtin>/ai/ns_internal/harness.baml:8
+function         ai.internal.tool_protocol        <builtin>/ai/ns_internal/harness.baml:58
 class            ai.internal.SpecCtx              <builtin>/ai/ns_internal/helpers.baml:88
 function         ai.internal.assemble_prompt      <builtin>/ai/ns_internal/helpers.baml:122
 function         ai.internal.assemble_llm_prompt  <builtin>/ai/ns_internal/helpers.baml:131

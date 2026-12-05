@@ -179,7 +179,7 @@ test "degrade_tool_media_keeps_carried_media_in_place" {
 // The Claude Code CLI folds the journal into one text prompt: every turn
 // renders through `text()`, media as a readable placeholder, in order.
 function claude_code_transcript_with_media() -> string {
-    claude_code.internal.transcript_text(
+    ai.internal.transcript_text(
         root.llm_mock.media_journal("claude-code/opus", root.llm_mock.media_png()),
     )
 }
@@ -226,7 +226,7 @@ function claude_code_tool_call_json() -> json {
             },
         ],
     };
-    let text = claude_code.internal.transcript_text(j);
+    let text = ai.internal.transcript_text(j);
     baml.json.parse(text.split("assistant tool_call: ")[1])
 }
 

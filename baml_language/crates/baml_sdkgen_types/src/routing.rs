@@ -21,7 +21,8 @@ const fn at_sdk_root(package: LangPackage) -> bool {
         | LangPackage::Google
         | LangPackage::Aws
         | LangPackage::Vercel
-        | LangPackage::ClaudeCode => false,
+        | LangPackage::ClaudeCode
+        | LangPackage::Codex => false,
     }
 }
 
