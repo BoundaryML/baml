@@ -200,7 +200,9 @@ rpi/
 # Local developer-docs planning artifacts
 /DEVELOPER_DOCS_*.md
 
-# Pinned telemetry clock dependency (source and license only).
+# Pinned vendored dependencies (source and license only).
 !/baml_language/vendor/
 /baml_language/vendor/*
 !/baml_language/vendor/quanta/
+!/baml_language/vendor/cranelift-codegen/
+!/baml_language/vendor/cranelift-codegen-meta/
