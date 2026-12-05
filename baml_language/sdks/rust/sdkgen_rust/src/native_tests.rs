@@ -299,7 +299,7 @@ fn unknown_crosses_as_a_dynamic_value() {
 }
 
 #[test]
-fn union_parameters_are_sent_self_describing_and_read_by_index() {
+fn union_parameters_name_their_member_and_are_read_by_index() {
     let f = name("user", &[], "pick");
     let mut pool = SymbolPool::new();
     let union = Ty::Union(vec![Ty::Int, Ty::String].into());
@@ -308,16 +308,25 @@ fn union_parameters_are_sent_self_describing_and_read_by_index() {
         Symbol::Function(function(&f, vec![("x", union.clone())], union)),
     );
     let lib = flat(text(&generate(&pool), "src/lib.rs"));
+    // Host to library, typed or self-describing, the member is named:
+    // tag 16, its index, its typed value.
     assert!(
         lib.contains(&flat(
-            "impl ::baml_bridge::codec::EncodeDynamic for IntOrString {
-            fn encode_dynamic(&self, w: &mut ::baml_bridge::Writer<'_>) {
-                match self {
-                    Self::Int(__value) => { w.u8(::baml_bridge::tag::INT); w.i64(*__value); }
-                    Self::String(__value) => { w.u8(::baml_bridge::tag::STRING); w.str(__value); }
-                }
-            }
-        }"
+            "w.u8(::baml_bridge::tag::MEMBER);
+            w.u32(::baml_bridge::codec::EncodeMember::member(self));
+            ::baml_bridge::codec::EncodeMember::encode_member_value(self, w);"
+        )),
+        "{lib}"
+    );
+    assert!(
+        lib.contains(&flat(
+            "match self { Self::Int(__value) => 0u32, Self::String(__value) => 1u32, }"
+        )),
+        "{lib}"
+    );
+    assert!(
+        lib.contains(&flat(
+            "match self { Self::Int(__value) => { w.i64(*__value); } Self::String(__value) => { w.str(__value); } }"
         )),
         "{lib}"
     );
@@ -686,11 +695,16 @@ fn a_union_with_a_nullable_member_carries_its_own_presence_byte() {
             "<<crate::OIS as ::baml_bridge::codec::NullableUnion>::Inner as ::baml_bridge::codec::DecodeMember>::decode_member({i}u32, r,)?"
         ))), "{lib}");
     }
-    // Encode: `OIS(None)` is an absent value.
+    // Encode: `OIS(None)` is the absent value; a present one names its
+    // member after the presence byte.
     assert!(
         lib.contains(&flat(
-            "Self::OIS(::std::option::Option::None) => w.bool(false),"
+            "if ::baml_bridge::codec::Nullable::is_null(self) { w.bool(false); } else { w.bool(true); w.u8(::baml_bridge::tag::MEMBER);"
         )),
+        "{lib}"
+    );
+    assert!(
+        lib.contains(&flat("Self::OIS(::std::option::Option::None) => true,")),
         "{lib}"
     );
     // The shape is the flat optional union (the runtime accepts the

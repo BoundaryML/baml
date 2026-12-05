@@ -1074,11 +1074,11 @@ fn calls_callbacks_handles_and_methods() {
     let failed: Vec<&str> = out
         .lines()
         .filter(|l| l.contains(": FAIL"))
-        // Pending the library's next tip: reply status 3 (a panic forwarded
-        // from a nested call), and a union result naming the member the
-        // value was built as.
+        // Pending the library's next tip: a PANIC reply that passes back
+        // the panic exactly as the library handed it (tag 13), and the
+        // member named library to host in self-describing values.
         .filter(|l| !l.starts_with("nested panic leaves the call as that panic"))
-        .filter(|l| !l.contains("keep its members") && !l.contains("keeps its member"))
+        .filter(|l| !l.starts_with("empty list through a function value keeps its member"))
         .collect();
     assert!(failed.is_empty(), "{}", out);
     assert!(out.contains("everything released: ok"), "{out}");

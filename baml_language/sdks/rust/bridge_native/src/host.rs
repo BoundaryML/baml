@@ -38,7 +38,6 @@ use crate::{
     function::Handle,
     library::Linked,
     tag,
-    value::Value,
 };
 
 /// Reply statuses (`baml_lib.h`).
@@ -456,7 +455,6 @@ impl Reply {
     ) -> Result<Self, String> {
         let mut bytes = Vec::new();
         let mut w = Writer::new(&mut bytes, linked);
-        w.self_describing_unions();
         let status = write(&mut w);
         match w.finish_sent() {
             Ok(sent) => Ok(Self {
@@ -526,19 +524,34 @@ impl Reply {
     }
 
     /// A value BAML threw or panicked with in a nested call, sent back as
-    /// such.
+    /// such: a panic as the very bytes the library gave (the library takes
+    /// back exactly the panic value it handed out), a throw as its value.
     fn forward(thrown: &ThrownValue, linked: &Arc<Linked>) -> Self {
-        let status = if thrown.is_panic() {
-            REPLY_PANIC
-        } else {
-            REPLY_THREW
-        };
-        let value = match thrown.value() {
-            // Cancelled and TimedOut carry no value; a panic must be a
-            // string or a panic instance.
-            Value::Null if thrown.is_panic() => Value::String(thrown.message().to_string()),
-            other => other.clone(),
-        };
+        if thrown.is_panic() {
+            let bytes = match thrown.bytes() {
+                Some(bytes) => bytes.to_vec(),
+                // Cancelled or TimedOut: no bytes came; the panic class
+                // the caller would see, as an instance with no field.
+                None => {
+                    let class = match thrown.message() {
+                        m if m.contains("time") => "baml.panics.Timeout",
+                        _ => "baml.panics.Cancelled",
+                    };
+                    let mut out = vec![tag::UNLISTED_INSTANCE];
+                    out.extend_from_slice(&u32::try_from(class.len()).unwrap_or(0).to_le_bytes());
+                    out.extend_from_slice(class.as_bytes());
+                    out.extend_from_slice(&0u32.to_le_bytes());
+                    out
+                }
+            };
+            return Self {
+                status: REPLY_PANIC,
+                bytes,
+                sent: Sent::default(),
+            };
+        }
+        let status = REPLY_THREW;
+        let value = thrown.value().clone();
         Self::build(linked, |w| {
             crate::value::encode_dynamic(&value, w);
             status

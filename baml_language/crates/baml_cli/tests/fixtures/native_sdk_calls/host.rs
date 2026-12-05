@@ -351,11 +351,27 @@ fn union_cases() {
             == Some(IntStringTupleOrStringIntTuple::StringIntTuple(("a".into(), 1))),
         (),
     );
-    // Pending a library fix: tag 16 in a host reply.
+    // A callback's result names its member too.
     let r = lists_cb_sync(|| StringListOrIntList::IntList(vec![]));
-    println!(
-        "empty list from a callback (pending library tag 16 in replies): {}",
-        if r.as_ref().ok() == Some(&StringListOrIntList::IntList(vec![])) { "ok" } else { "refused" }
+    check(
+        "empty list from a callback keeps its member",
+        r.as_ref().ok() == Some(&StringListOrIntList::IntList(vec![])),
+        &r,
+    );
+    // A function value's argument names its member too.
+    let echo = make_list_echo_sync().unwrap();
+    let r = echo.call_sync((StringListOrIntList::IntList(vec![]),));
+    check(
+        "empty list through a function value keeps its member",
+        r.as_ref().ok() == Some(&StringListOrIntList::IntList(vec![])),
+        &r,
+    );
+    // The other member of the same union.
+    let r = pick_lists_sync(StringListOrIntList::StringList(vec![]));
+    check(
+        "empty string list keeps its member",
+        r.as_ref().ok() == Some(&StringListOrIntList::StringList(vec![])),
+        &r,
     );
 }
 

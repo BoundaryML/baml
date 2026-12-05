@@ -1342,7 +1342,7 @@ pub(crate) fn call_target_sync<T, E>(
             buffers.out.resize(16 * 1024, 0);
         }
         let Buffers { args, out } = buffers;
-        let sent = encode_args(args, linked, kind, encode)?;
+        let sent = encode_args(args, linked, encode)?;
         if !sent.host_fns.is_empty()
             && let Err(e) = shared.start_reader()
         {
@@ -1438,14 +1438,9 @@ pub(crate) fn call_target_sync<T, E>(
 fn encode_args(
     args: &mut Vec<u8>,
     linked: &Arc<Linked>,
-    kind: u32,
     encode: impl FnOnce(&mut Writer<'_>) -> Result<(), ArgumentError>,
 ) -> Result<crate::host::Sent, ArgumentError> {
     let mut w = Writer::new(args, linked);
-    if kind == TARGET_CALLABLE {
-        // A call through a function value is self-describing.
-        w.self_describing_unions();
-    }
     let encoded = encode(&mut w);
     match (encoded, w.finish_sent()) {
         (Ok(()), Ok(sent)) => Ok(sent),
@@ -1499,7 +1494,7 @@ async fn call_target_inner<T, E>(
     };
     let window = Window::open();
     let mut args = Vec::new();
-    let sent = encode_args(&mut args, &linked, kind, encode)?;
+    let sent = encode_args(&mut args, &linked, encode)?;
     if let Err(e) = shared.start_reader() {
         sent.undo();
         return Err(Error::Sdk(e));
@@ -1571,7 +1566,7 @@ fn finish<T, E>(
             let message = value.message();
             Err(Error::Panic {
                 class_name: value.class_name().map(str::to_string),
-                thrown: ThrownValue::panic(value, &message),
+                thrown: ThrownValue::panic(value, &message).with_bytes(bytes),
                 message,
                 trace: Vec::new(),
             })

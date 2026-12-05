@@ -153,6 +153,9 @@ pub struct ThrownValue {
     /// The call ended `Panicked` (or `Cancelled`, `TimedOut`), not `Threw`.
     panic: bool,
     message: Arc<str>,
+    /// The panic as the library wrote it (self-describing), passed back
+    /// unchanged by a callback that forwards it.
+    bytes: Option<Arc<[u8]>>,
 }
 
 impl ThrownValue {
@@ -162,6 +165,7 @@ impl ThrownValue {
             value: Arc::new(value),
             panic: false,
             message,
+            bytes: None,
         }
     }
 
@@ -170,7 +174,17 @@ impl ThrownValue {
             value: Arc::new(value),
             panic: true,
             message: message.into(),
+            bytes: None,
         }
+    }
+
+    pub(crate) fn with_bytes(mut self, bytes: &[u8]) -> Self {
+        self.bytes = Some(bytes.into());
+        self
+    }
+
+    pub(crate) fn bytes(&self) -> Option<&[u8]> {
+        self.bytes.as_deref()
     }
 
     pub fn value(&self) -> &Value {

@@ -230,6 +230,10 @@ function pick_box(b: ListsBox) -> ListsBox { b }
 
 function pick_list_items(xs: (string[] | int[])[]) -> (string[] | int[])[] { xs }
 
+function make_list_echo() -> (x: string[] | int[]) -> string[] | int[] throws never {
+  (x: string[] | int[]) -> string[] | int[] { x }
+}
+
 // ── the collector ──
 
 function collect() -> int {

@@ -1685,6 +1685,21 @@ pub(crate) fn union_impls(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStrea
         w.u32(::baml_bridge::codec::EncodeMember::member(self));
         ::baml_bridge::codec::EncodeMember::encode_member_value(self, w);
     };
+    // A union whose members are all one type for the library has no
+    // member form: its value's own tag. A nullable one's null is tag 0.
+    let dyn_body = if arity == 1 {
+        quote! { match self { #(#dyn_arms)* } }
+    } else if wire_optional {
+        quote! {
+            if ::baml_bridge::codec::Nullable::is_null(self) {
+                w.u8(::baml_bridge::tag::NULL);
+            } else {
+                #member_form
+            }
+        }
+    } else {
+        member_form.clone()
+    };
     let (encode_body, decode_body, union_impl) = if wire_optional {
         let null_value = null_value.expect("a wire-optional union has a nullable member");
         (
@@ -1692,11 +1707,9 @@ pub(crate) fn union_impls(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStrea
                 quote! {
                     if ::baml_bridge::codec::Nullable::is_null(self) {
                         w.bool(false);
-                    } else if w.member_form() {
+                    } else {
                         w.bool(true);
                         #member_form
-                    } else {
-                        match self { #(#typed_arms)* }
                     }
                 }
             }),
@@ -1743,15 +1756,7 @@ pub(crate) fn union_impls(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStrea
             }
         });
         (
-            single_encode.unwrap_or_else(|| {
-                quote! {
-                    if w.member_form() {
-                        #member_form
-                    } else {
-                        ::baml_bridge::codec::EncodeDynamic::encode_dynamic(self, w);
-                    }
-                }
-            }),
+            single_encode.unwrap_or_else(|| quote! { #member_form }),
             quote! {
                 let __index = #read_index;
                 <Self as ::baml_bridge::codec::DecodeMember>::decode_member(__index, r)
@@ -1769,16 +1774,17 @@ pub(crate) fn union_impls(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStrea
     };
     quote! {
         impl ::baml_bridge::codec::EncodeDynamic for #ident {
+            /// Self-describing, the member is named too (tag 16): the value
+            /// alone does not always say it (`[]` under `int[] | string[]`).
             fn encode_dynamic(&self, w: &mut ::baml_bridge::Writer<'_>) {
-                match self { #(#dyn_arms)* }
+                #dyn_body
             }
         }
 
         impl ::baml_bridge::codec::Encode for #ident {
             /// From host to library a union names its member (tag 16 and the
             /// index in its flat member list, after its own presence byte when
-            /// a member is nullable), or is self-describing where the library
-            /// does not take the member form.
+            /// a member is nullable).
             fn encode(&self, w: &mut ::baml_bridge::Writer<'_>) {
                 #encode_body
             }
@@ -1787,6 +1793,14 @@ pub(crate) fn union_impls(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStrea
         impl ::baml_bridge::codec::FromDynamic for #ident {
             fn from_dynamic(r: &mut ::baml_bridge::Reader<'_>) -> ::std::result::Result<::std::option::Option<Self>, ::baml_bridge::DecodeError> {
                 let __start = r.position();
+                // The library names the member where the declared type is
+                // this union (tag 16, the index, the member's typed form);
+                // otherwise the first arm the value is.
+                if r.u8()? == ::baml_bridge::tag::MEMBER {
+                    let __index = r.u32()?;
+                    return <Self as ::baml_bridge::codec::DecodeMember>::decode_member(__index, r)
+                        .map(::std::option::Option::Some);
+                }
                 #(#from_dyn_arms)*
                 ::std::result::Result::Ok(::std::option::Option::None)
             }

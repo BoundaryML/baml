@@ -47,11 +47,6 @@ pub struct Writer<'a> {
     /// What the bytes hand over to the library (host values, host
     /// functions, pinned handles).
     pub(crate) sent: Sent,
-    /// Whether a union names its member (tag 16). The library takes that
-    /// form in the typed arguments of an exported function; elsewhere (a
-    /// host reply, a call through a function value) unions are
-    /// self-describing for now.
-    member_form: bool,
     /// Nesting depth of the value being written (classes and dynamic
     /// values count; see [`Writer::enter`]).
     depth: usize,
@@ -68,7 +63,6 @@ impl<'a> Writer<'a> {
             linked,
             error: None,
             sent: Sent::default(),
-            member_form: true,
             depth: 0,
         }
     }
@@ -101,16 +95,6 @@ impl<'a> Writer<'a> {
         self.fail(EncodeError::WrongValue {
             expected: expected.to_string(),
         });
-    }
-
-    /// Whether a union names its member here (see the field).
-    #[inline]
-    pub fn member_form(&self) -> bool {
-        self.member_form
-    }
-
-    pub(crate) fn self_describing_unions(&mut self) {
-        self.member_form = false;
     }
 
     /// The first error, and what the bytes sent: on an error the caller
