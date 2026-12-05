@@ -173,9 +173,11 @@ extern "C" {
    added while 5 was unreleased) it names the member that is the value's run-time type in:
    the arguments of a host call (BAML_LIB_EVENT_HOST_CALL / BAML_LIB_HOST_CALL bytes), the
    result and thrown value of a call with target kind 1, the thrown value of an exported
-   function (status THREW), list and tuple items and map keys and values inside those, and
-   the fields of an unlisted instance (tag 13). A value no member takes is written plain;
-   under `unknown` or a non-union type it never appears. To the library: README.md. */
+   function (status THREW), and list and tuple items and map keys and values inside those:
+   only where the host can read the declared type in describe. Never inside an unlisted
+   instance (tag 13, a class describe does not list: its fields are plain at any depth).
+   A value no member takes is written plain; under `unknown` or a non-union type it never
+   appears. To the library: README.md. */
 #define BAML_LIB_TAG_MEMBER 16
 
 /* Self-describing tag of a host value (format 5): then a u64 token the host chose.
