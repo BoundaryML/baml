@@ -95,7 +95,7 @@ name = "baml"
 # `fmt` is the formatter, `baml_fmt`, and its browser build, `baml_fmt_wasm`.
 # `syntax` is the typed syntax tree (`baml_syntax`, `baml_syntax_macros`) and
 # `parser` the lexer+parser that builds it; both are foundational, like `baml_type`.
-approved_prefixes = ["compiler", "builtins", "builtins2", "compiler2", "type", "query", "fmt", "syntax", "parser"]
+approved_prefixes = ["compiler", "builtins", "builtins2", "compiler2", "type", "query", "fmt", "syntax", "parser", "native", "rust"]
 # The type provider crate: `hir_ty` is one name (rust-analyzer's crate of
 # the same shape), not a prefix + word.
 approved_suffixes = ["artifact", "bcu", "compiler2_hir_ty", "mir_linker", "project_root", "test_support"]
