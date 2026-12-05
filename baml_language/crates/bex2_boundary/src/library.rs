@@ -871,7 +871,8 @@ impl Library {
         );
         let accepted_sig = self.accepted_sig(&target);
         // Decoded later on a worker: pin the handles in the arguments.
-        let pinned = self.pin_arg_handles(&target, accepted_sig, args);
+        let mut pinned = self.pin_arg_handles(&target, accepted_sig, args);
+        pinned.extend(self.pin_target(&target));
         let req = Box::new(Request {
             lib: Arc::clone(self),
             call,
@@ -951,8 +952,9 @@ impl Library {
             },
         );
         let accepted_sig = self.accepted_sig(&target);
-        // Decoded before `call_sync` returns: nothing to pin.
-        let pinned = Vec::new();
+        // The arguments are decoded before `call_sync` returns: only the
+        // target is pinned (another thread may release it meanwhile).
+        let pinned = self.pin_target(&target);
         let req = Box::new(Request {
             lib: Arc::clone(self),
             call,
@@ -1069,6 +1071,17 @@ impl Library {
         }
         let found = scan::reply_tokens(&self.program, status, slot.reply_type(status), bytes);
         self.handles.pin(found.handles)
+    }
+
+    /// Pins the handle a call through a function value names as its target,
+    /// so the host may release it once the call function returned: the
+    /// library resolves the target later (on a worker, or after a wait). The
+    /// pin goes with the arguments' pins, once they are decoded or dropped.
+    fn pin_target(&self, target: &Target) -> Vec<u64> {
+        match target {
+            Target::Callable(h) => self.handles.pin(vec![*h]),
+            Target::Export(..) => Vec::new(),
+        }
     }
 
     /// Pins the handles in the arguments of an async call (when its types
@@ -1957,8 +1970,9 @@ struct Request {
     /// when the call was accepted, which the arguments are scanned against
     /// if they are never decoded (the handle may be released meanwhile).
     accepted_sig: Option<&'static FnSig>,
-    /// Handles in the arguments pinned when the call was accepted, given
-    /// back once the arguments are decoded or dropped.
+    /// Handles pinned when the call was accepted (those in the arguments,
+    /// and a function value target), given back once the arguments are
+    /// decoded (the target then resolved) or dropped.
     pinned: Vec<u64>,
 }
 
