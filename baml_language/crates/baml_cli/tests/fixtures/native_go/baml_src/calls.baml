@@ -439,3 +439,92 @@ function tokens_from_callback(f: (i: int) -> baml.spawn.CancelToken, check: (n: 
   }
   check(c)
 }
+
+// A BAML error a callback gets from a nested call and returns is thrown on
+// as the callback declares it: the nested function's union lists the
+// members in another order, lacks one, or is not a union.
+class FwdA {
+  code int
+}
+
+class FwdB {
+  code int
+}
+
+class FwdC {
+  v int | string
+}
+
+function fwd_inner(k: int) -> int throws FwdB | FwdA {
+  if (k == 0) {
+    throw FwdA { code: 1 };
+  }
+  throw FwdB { code: 2 };
+}
+
+function fwd_outer(cb: (k: int) -> int throws FwdA | FwdB, k: int) -> string {
+  let r = {
+    let v = cb(k);
+    `ok ${v}`
+  } catch (e) {
+    FwdA => `FwdA ${e.code}`,
+    FwdB => `FwdB ${e.code}`,
+  };
+  r
+}
+
+function fwd_inner_num(k: int) -> int throws int | float {
+  if (k == 0) {
+    throw 7;
+  }
+  throw 2.5;
+}
+
+function fwd_outer_num(cb: (k: int) -> int throws float | int, k: int) -> string {
+  let r = {
+    let v = cb(k);
+    `ok ${v}`
+  } catch (e) {
+    int => `int ${e}`,
+    float => `float ${e}`,
+  };
+  r
+}
+
+function fwd_outer_lacks(cb: (k: int) -> int throws FwdA | FwdC, k: int) -> string {
+  let r = {
+    let v = cb(k);
+    `ok ${v}`
+  } catch (e) {
+    FwdA => `FwdA ${e.code}`,
+    FwdC => "FwdC",
+  };
+  r
+}
+
+function fwd_outer_one(cb: (k: int) -> int throws FwdA, k: int) -> string {
+  let r = {
+    let v = cb(k);
+    `ok ${v}`
+  } catch (e) {
+    FwdA => `FwdA ${e.code}`,
+  };
+  r
+}
+
+function fwd_inner_c(k: int) -> int throws FwdC {
+  if (k == 0) {
+    throw FwdC { v: 5 };
+  }
+  throw FwdC { v: "five" };
+}
+
+function fwd_outer_c(cb: (k: int) -> int throws FwdC, k: int) -> string {
+  let r = {
+    let v = cb(k);
+    `ok ${v}`
+  } catch (e) {
+    FwdC => `FwdC ${e.v}`,
+  };
+  r
+}

@@ -317,11 +317,22 @@ func TestNestedCancellationThroughACallback(t *testing.T) {
 func TestExitDoesNotWaitForCallbacks(t *testing.T) {
 	if os.Getenv("BAML_NATIVE_EXIT_CHILD") == "1" {
 		started := make(chan struct{})
-		go baml_sdk.Apply(context.Background(), func(context.Context, int64) int64 {
-			close(started)
-			select {} // never returns
-		}, 1)
-		<-started
+		failed := make(chan error, 1)
+		go func() {
+			_, err := baml_sdk.Apply(context.Background(), func(context.Context, int64) int64 {
+				close(started)
+				select {} // never returns
+			}, 1)
+			failed <- err
+		}()
+		select {
+		case <-started:
+		case err := <-failed:
+			// The call ended without calling back: say so instead of
+			// waiting for a callback that never starts.
+			fmt.Println("CALL ENDED:", err)
+			return
+		}
 		fmt.Println("CALLBACK RUNNING")
 		return // the test binary's main returns with the callback running
 	}
@@ -796,3 +807,50 @@ func TestHandlesInsideFunctionTypes(t *testing.T) {
 	}
 }
 
+// A callback that returns the BAML error a nested call threw throws it on as
+// the callback declares it: each member of a union listed in another order
+// reaches BAML as itself, a member the callback's union lacks or a class it
+// does not declare is a contract violation, and a single declared class or
+// a class with a union field passes. With the callback's context (the async
+// path) and with a background context (the direct path).
+func TestForwardedErrorsNameTheCallbacksMember(t *testing.T) {
+	ctx := context.Background()
+	for _, mode := range []string{"callback context", "background context"} {
+		pick := func(c context.Context) context.Context {
+			if mode == "background context" {
+				return context.Background()
+			}
+			return c
+		}
+		inner := func(c context.Context, k int64) (int64, error) { return baml_sdk.FwdInner(pick(c), k) }
+		cases := []struct {
+			name string
+			run  func(int64) (string, error)
+			want [2]string // per k; "" = a HostContractViolation
+		}{
+			{"union in another order", func(k int64) (string, error) { return baml_sdk.FwdOuter(ctx, inner, k) }, [2]string{"FwdA 1", "FwdB 2"}},
+			{"int | float against float | int", func(k int64) (string, error) {
+				return baml_sdk.FwdOuterNum(ctx, func(c context.Context, k int64) (int64, error) { return baml_sdk.FwdInnerNum(pick(c), k) }, k)
+			}, [2]string{"int 7", "float 2.5"}},
+			{"union lacking the member", func(k int64) (string, error) { return baml_sdk.FwdOuterLacks(ctx, inner, k) }, [2]string{"FwdA 1", ""}},
+			{"one declared class", func(k int64) (string, error) { return baml_sdk.FwdOuterOne(ctx, inner, k) }, [2]string{"FwdA 1", ""}},
+			{"class with a union field", func(k int64) (string, error) {
+				return baml_sdk.FwdOuterC(ctx, func(c context.Context, k int64) (int64, error) { return baml_sdk.FwdInnerC(pick(c), k) }, k)
+			}, [2]string{"FwdC 5", "FwdC five"}},
+		}
+		for _, tc := range cases {
+			for k, want := range tc.want {
+				got, err := tc.run(int64(k))
+				if want == "" {
+					if failure := bamlError(t, err); failure.Kind != "panic" || failure.ClassName != "baml.panics.HostContractViolation" {
+						t.Errorf("%s, %s, k=%d: %q, %#v; want a HostContractViolation", mode, tc.name, k, got, failure)
+					}
+					continue
+				}
+				if err != nil || got != want {
+					t.Errorf("%s, %s, k=%d: %q, %v; want %q", mode, tc.name, k, got, err, want)
+				}
+			}
+		}
+	}
+}

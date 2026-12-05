@@ -1871,9 +1871,12 @@ impl<'a> NativeRenderer<'a> {
                     "\t\t\tif t, ok := err.(*baml_go.ThrownValue[{thrown_go}]); ok {{\n{stmt}\t\t\t\tif err := w.Err(); err != nil {{\n\t\t\t\t\treturn w.ContractViolation({NATIVE}.Program, \"the callable's thrown value does not inhabit its declared type: \"+err.Error())\n\t\t\t\t}}\n\t\t\t\treturn {LIB}.ReplyThrew\n\t\t\t}}\n"
                 );
             }
+            // A BAML error thrown on names its union member as this
+            // callback declares it (the site of its throws type).
+            let throws_site = self.new_site(&place.step("x"), None);
             let _ = writeln!(
                 body,
-                "\t\t\treturn w.Failure({NATIVE}.Program, err)\n\t\t}}"
+                "\t\t\treturn w.FailureAt({NATIVE}.Program, err, {throws_site})\n\t\t}}"
             );
         }
         match key.returns() {

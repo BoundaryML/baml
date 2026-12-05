@@ -46,7 +46,11 @@ func (p *Program) statusErrorAt(ctx context.Context, status uint32, data []byte,
 		if p.m.NewError != nil {
 			// The bytes are kept (a copy: data may be a reused buffer), so a
 			// callback that returns this error throws the same value on.
-			return p.m.NewError(kind, className, message, value, append([]byte(nil), data...), r.held)
+			held := &forwardHeld{values: r.held}
+			if status == StatusThrew {
+				held.throws = throws
+			}
+			return p.m.NewError(kind, className, message, value, append([]byte(nil), data...), held)
 		}
 		return fmt.Errorf("BAML %s: %s: %s", kind, className, message)
 	case StatusExited:

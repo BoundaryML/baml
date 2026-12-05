@@ -123,7 +123,7 @@ func (l *Library) invoke(ctx context.Context, fnID uint64, fn *hostFn, args []by
 				// BAML error it received by panicking with it: thrown on.
 				// Any other panic is the host's own.
 				if err, ok := recovered.(error); ok && fn != nil {
-					if status, ok = fn.prog.forward(w, err); ok {
+					if status, ok = fn.prog.forward(w, err, -1); ok {
 						break
 					}
 					w.discard()
@@ -232,8 +232,15 @@ func panicClassWritable(t *TypeDesc) bool {
 // value thrown as another Go type is sent as thrown (the library refuses it
 // as a contract violation), and anything else is a host error.
 func (w *Writer) Failure(p *Program, err error) uint32 {
+	return w.FailureAt(p, err, -1)
+}
+
+// FailureAt is Failure for a callback whose declared throws type is at
+// union site throwsSite (the site of the function type's "x" step): a BAML
+// error thrown on names its union member as the callback declares it.
+func (w *Writer) FailureAt(p *Program, err error, throwsSite int) uint32 {
 	w.discard()
-	if status, ok := p.forward(w, err); ok {
+	if status, ok := p.forward(w, err, throwsSite); ok {
 		return status
 	}
 	w.discard()
@@ -242,18 +249,30 @@ func (w *Writer) Failure(p *Program, err error) uint32 {
 
 // forward writes err when the manifest classifies it as a BAML error to
 // throw on, or a value thrown as another Go type.
-func (p *Program) forward(w *Writer, err error) (uint32, bool) {
+func (p *Program) forward(w *Writer, err error, throwsSite int) (uint32, bool) {
 	if p == nil || p.m.Classify == nil || err == nil {
 		return 0, false
 	}
 	f := p.m.Classify(err)
 	switch f.Kind {
 	case FailForward:
-		w.B = append(w.B, f.Payload...)
-		if held, ok := f.Held.([]heldValue); ok {
-			for _, h := range held {
-				w.retainToken(h.token, h.value)
-			}
+		// The bytes came from the library, under the nested call's declared
+		// throws type: rewritten for this site (forward.go).
+		var nested, declared *TypeNode
+		var held []heldValue
+		if info, ok := f.Held.(*forwardHeld); ok && info != nil {
+			nested, held = info.throws, info.values
+		}
+		if !f.Panic && throwsSite >= 0 && throwsSite < len(p.sites) && p.sites[throwsSite].err == nil {
+			declared = p.sites[throwsSite].node
+		}
+		out, rerr := p.retargetThrown(f.Payload, nested, declared)
+		if rerr != nil {
+			return w.ContractViolation(p, "the BAML error the callable returned cannot be thrown on: "+rerr.Error()), true
+		}
+		w.B = append(w.B, out...)
+		for _, h := range held {
+			w.retainToken(h.token, h.value)
 		}
 		if f.Panic {
 			// A panic stays a panic, whatever the callback declares.
