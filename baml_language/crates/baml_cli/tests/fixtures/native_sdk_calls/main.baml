@@ -288,3 +288,11 @@ function spawn_then_return(f: (int) -> int, g: (int) -> int, x: int, ms: int) ->
   baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
   0
 }
+
+class DurBox {
+  d baml.time.Duration
+}
+
+function throw_duration(ms: int) -> int throws DurBox {
+  throw DurBox { d: baml.time.Duration.from_milliseconds(ms) }
+}

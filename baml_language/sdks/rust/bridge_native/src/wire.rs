@@ -260,6 +260,9 @@ pub struct Reader<'a> {
     /// The declared type of the value being read, where generated code
     /// cannot know the library's member order (a thrown value).
     declared: Option<&'a crate::value::DescribedTy>,
+    /// Handles already read from these bytes by another reader (a thrown
+    /// value is read twice): one owner per handle id, shared.
+    handles: Option<&'a std::cell::RefCell<std::collections::HashMap<u64, Handle>>>,
 }
 
 impl<'a> Reader<'a> {
@@ -269,7 +272,17 @@ impl<'a> Reader<'a> {
             pos: 0,
             linked,
             declared: None,
+            handles: None,
         }
+    }
+
+    /// Shares the handles read with every reader given the same table.
+    pub(crate) fn with_handles(
+        mut self,
+        handles: &'a std::cell::RefCell<std::collections::HashMap<u64, Handle>>,
+    ) -> Self {
+        self.handles = Some(handles);
+        self
     }
 
     pub(crate) fn with_declared(mut self, ty: Option<&'a crate::value::DescribedTy>) -> Self {
@@ -433,7 +446,15 @@ impl<'a> Reader<'a> {
                 got: "0",
             });
         }
-        Ok(Handle::new(id, self.linked.release_fn()))
+        let release = self.linked.release_fn();
+        Ok(match self.handles {
+            Some(handles) => handles
+                .borrow_mut()
+                .entry(id)
+                .or_insert_with(|| Handle::new(id, release))
+                .clone(),
+            None => Handle::new(id, release),
+        })
     }
 
     /// A `baml.host.Value` (tag 17 and its token).

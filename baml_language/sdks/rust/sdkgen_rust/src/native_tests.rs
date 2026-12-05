@@ -562,6 +562,49 @@ fn shapes_carry_literals_parameter_names_and_each_class_once() {
 }
 
 #[test]
+fn a_class_holding_a_handle_class_has_no_serde() {
+    // `Secret { _id int }` is a handle natively (no serde impls), so
+    // `Envelope { secret Secret }` cannot derive serde; `Plain { n int }`
+    // still does.
+    let secret = name("user", &[], "Secret");
+    let envelope = name("user", &[], "Envelope");
+    let plain = name("user", &[], "Plain");
+    let f = name("user", &[], "open");
+    let mut pool = SymbolPool::new();
+    pool.insert(secret.clone(), class(&secret, vec![("_id", Ty::Int)]));
+    pool.insert(
+        envelope.clone(),
+        class(
+            &envelope,
+            vec![
+                ("secret", Ty::Class(secret, Box::new([]))),
+                ("plain", Ty::Class(plain.clone(), Box::new([]))),
+            ],
+        ),
+    );
+    pool.insert(plain.clone(), class(&plain, vec![("n", Ty::Int)]));
+    pool.insert(
+        f.clone(),
+        Symbol::Function(function(
+            &f,
+            vec![("e", Ty::Class(envelope.clone(), Box::new([])))],
+            Ty::Class(envelope, Box::new([])),
+        )),
+    );
+    let generated = generate(&pool);
+    let lib = text(&generated, "src/lib.rs");
+    let derives_before = |item: &str| {
+        let at = lib
+            .find(item)
+            .unwrap_or_else(|| panic!("no `{item}` in {lib}"));
+        let start = lib[..at].rfind("\n\n").unwrap_or(0);
+        lib[start..at].contains("::serde::Serialize")
+    };
+    assert!(!derives_before("pub struct Envelope"), "{lib}");
+    assert!(derives_before("pub struct Plain"), "{lib}");
+}
+
+#[test]
 fn a_skipped_alias_is_named_as_skipped_not_recursive() {
     // `type G = Missing`: the alias is skipped (it references a type the
     // pool lacks); a function taking it says that, not "recursive alias".

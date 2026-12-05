@@ -218,6 +218,36 @@ fn error_cases() {
     );
     let r = rethrow_sync(|x: i64| x + 1, 1);
     check("effect infallible", r.ok() == Some(2), ());
+    // A thrown value holding a handle: the typed error keeps it when the
+    // dynamic copy is dropped, and the other way round.
+    let kept = match throw_duration_sync(250) {
+        Err(rt::Error::Thrown { value, thrown, .. }) => {
+            drop(thrown);
+            Some(value)
+        }
+        _ => None,
+    };
+    check(
+        "thrown handle kept by the typed error",
+        kept.as_ref().is_some_and(|v| duration_ms_sync(&v.d).ok() == Some(250.into())),
+        kept.is_some(),
+    );
+    let before = stats()["handles"].as_i64();
+    let kept = match throw_duration_sync(125) {
+        Err(rt::Error::Thrown { value, thrown, .. }) => {
+            drop(value);
+            Some(thrown)
+        }
+        _ => None,
+    };
+    let held = stats()["handles"].as_i64();
+    drop(kept);
+    let after = stats()["handles"].as_i64();
+    check(
+        "thrown handle kept by the dynamic copy",
+        held.zip(before).is_some_and(|(h, b)| h == b + 1) && after == before,
+        (before, held, after),
+    );
     // A callback that panics: `SdkPanic`, as today's back end.
     let r = apply_sync(|_x: i64| -> i64 { panic!("callback panicked") }, 1);
     check(
@@ -374,7 +404,7 @@ fn union_cases() {
         let items = pick_list_items_sync(vec![value.clone(), value.clone()]);
         check(
             &format!("{label} keeps its member as a list element"),
-            items.as_ref().is_ok_and(|v| v.iter().all(|x| *x == value)),
+            items.as_ref().is_ok_and(|v| v.len() == 2 && v.iter().all(|x| *x == value)),
             &items,
         );
     }
@@ -532,6 +562,28 @@ impl Future for SelfWaking {
         cx.waker().wake_by_ref();
         Poll::Pending
     }
+}
+
+/// Counts its drops.
+struct CountDrop(Arc<AtomicUsize>);
+impl Drop for CountDrop {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+fn sync_host_values_released() {
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let mut sent = true;
+    for _ in 0..20 {
+        let v = rt::HostValue::new(CountDrop(Arc::clone(&dropped)));
+        sent &= echo_host_value_sync(v.clone()).map(|x| x == v).ok() == Some(true);
+    }
+    check(
+        "host values of sync calls only are let go",
+        sent && wait_until(10, || dropped.load(Ordering::SeqCst) == 20),
+        (dropped.load(Ordering::SeqCst), rt::held()),
+    );
 }
 
 /// A value whose `Drop` panics.
@@ -894,6 +946,9 @@ fn main() {
     init_with_path(std::path::Path::new(&lib)).unwrap();
     let errors = library_handle().unwrap().link_errors();
     check("links", errors.is_empty(), &errors);
+    // First, before anything starts the event thread: host values sent by
+    // sync calls only (no host functions) are let go once BAML drops them.
+    sync_host_values_released();
 
     sync_cases();
     error_cases();

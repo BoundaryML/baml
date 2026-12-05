@@ -239,6 +239,8 @@ pub(crate) fn analyze_for(
     // Classes a `baml_bridge` type represents: a reference to one is
     // representable though the class itself emits nothing.
     let mut bridged: HashSet<Name> = HashSet::new();
+    // Native handle classes: no serde impls (their fields are never read).
+    let mut native_handles: HashSet<Name> = HashSet::new();
     for (name, class) in &classes {
         // `$`-named types are not representable as Rust identifiers —
         // same filter the function emitter applies.
@@ -291,6 +293,7 @@ pub(crate) fn analyze_for(
             }
         }
         if native_handle {
+            native_handles.insert((*name).clone());
             deps.insert(name, Vec::new());
             alive.insert((*name).clone());
             continue;
@@ -449,7 +452,7 @@ pub(crate) fn analyze_for(
                 .iter()
                 .map(|(name, alias)| (*name, vec![&alias.resolves_to])),
         )
-        .filter(|(name, _)| emitted.contains(*name))
+        .filter(|(name, _)| emitted.contains(*name) && !native_handles.contains(*name))
         .collect();
     let mut serde: HashSet<Name> = serde_candidates
         .iter()

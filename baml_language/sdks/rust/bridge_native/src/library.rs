@@ -1390,12 +1390,17 @@ fn call_target_sync_inner<T, E>(
         }
         let Buffers { args, out } = buffers;
         let sent = encode_args(args, linked, encode)?;
-        if !sent.host_fns.is_empty()
-            && let Err(e) = shared.start_reader()
-        {
-            // Late host calls and drop notices need the event thread.
-            sent.undo();
-            return Err(Error::Sdk(e));
+        if !sent.host_fns.is_empty() {
+            if let Err(e) = shared.start_reader() {
+                // Late host calls and drop notices need the event thread.
+                sent.undo();
+                return Err(Error::Sdk(e));
+            }
+        } else if !sent.tokens.is_empty() {
+            // Host values only: their drop notices come as events, which
+            // only the event thread reads. Where it cannot start (not
+            // Unix), the call still runs and the values stay held.
+            let _ = shared.start_reader();
         }
         let mut res = CallResult::default();
         // A callback still running at the call's deadline is given up (an
@@ -1605,13 +1610,19 @@ fn finish<T, E>(
             Ok(value)
         }
         THREW => {
+            // The bytes are read twice (the dynamic value, the typed
+            // error): a handle in them gets one owner, shared by both.
+            let handles = std::cell::RefCell::new(HashMap::new());
+            let mut first = Reader::new(bytes, linked).with_handles(&handles);
             let value = match throws {
                 // At its declared throws type, where a union names its member.
-                Some(ty) => crate::value::decode_declared(&mut Reader::new(bytes, linked), ty)
-                    .unwrap_or_else(|e| Value::String(format!("<undecodable: {e}>"))),
-                None => dynamic(linked, bytes),
-            };
-            let mut r = Reader::new(bytes, linked).with_declared(throws);
+                Some(ty) => crate::value::decode_declared(&mut first, ty),
+                None => decode_dynamic(&mut first),
+            }
+            .unwrap_or_else(|e| Value::String(format!("<undecodable: {e}>")));
+            let mut r = Reader::new(bytes, linked)
+                .with_declared(throws)
+                .with_handles(&handles);
             match thrown(&mut r) {
                 Ok(Some(e)) if r.finish().is_ok() => Err(Error::Thrown {
                     value: Box::new(e),
