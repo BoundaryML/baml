@@ -439,6 +439,10 @@ pub enum TirTypeError {
     InvalidTraceHook {
         message: String,
     },
+    /// A `//baml:trust_me_bro` function body is not a single string literal.
+    InvalidTrustMeBroBody {
+        message: String,
+    },
     /// Type mismatch: expected vs actual.
     TypeMismatch {
         expected: Ty,
@@ -1680,7 +1684,8 @@ impl TirTypeError {
         let f = &mut out;
         let written: fmt::Result = (|| -> fmt::Result {
             match self {
-                TirTypeError::InvalidTraceHook { message } => f.write_str(message),
+                TirTypeError::InvalidTraceHook { message }
+                | TirTypeError::InvalidTrustMeBroBody { message } => f.write_str(message),
                 TirTypeError::TypeMismatch { expected, got } => {
                     write!(
                         f,

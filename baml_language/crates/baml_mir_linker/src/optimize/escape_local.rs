@@ -14,8 +14,9 @@ use baml_base::LangPackage;
 use baml_bcu::{
     FuncId, FuncKey, LocalTypeDecl, LocalTypeDef, TypeDefId,
     mir::{
-        AggregateKind, BuiltinKind, CellId, Constant, IntrinsicOp, MirFunctionBody,
-        MirFunctionKind, Operand, Place, RuntimeTy, Rvalue, StatementKind, Terminator,
+        AggregateKind, BuiltinKind, CellId, Constant, HeapEscapeEffect, HeapEscapeReturn,
+        IntrinsicOp, MirFunctionBody, MirFunctionKind, Operand, Place, RuntimeTy, Rvalue,
+        StatementKind, Terminator,
     },
 };
 use baml_type::Literal;
@@ -186,7 +187,7 @@ fn walk_terminator(
                 .and_then(|f| env.builtin_effects.get(f.as_usize()).copied().flatten())
                 .filter(|effect| positional && matches_builtin(types, effect, values))
             {
-                let result = graph.apply_builtin(effect, values);
+                let result = graph.apply_builtin(effect.as_heap_effect(), values);
                 graph.write(destination, result);
             } else {
                 graph.unknown(args, destination, Some(callee));
@@ -201,6 +202,28 @@ fn walk_terminator(
         Terminator::VirtualCall {
             args, destination, ..
         } => graph.unknown(args, destination, None),
+        Terminator::HeapCall {
+            op,
+            type_args,
+            args,
+            destination,
+            ..
+        } => {
+            if let Some(effect) = op.escape_effect()
+                && matches_heap_effect(types, effect, op.value_arity(), args)
+            {
+                for arg in type_args {
+                    graph.leak(arg);
+                }
+                let result = graph.apply_builtin(effect, args);
+                graph.write(destination, result);
+            } else {
+                for arg in type_args {
+                    graph.leak(arg);
+                }
+                graph.unknown(args, destination, None);
+            }
+        }
         Terminator::Spawn { plan, future, .. } => {
             graph.leak(plan);
             graph.write_shared(future);
@@ -244,6 +267,26 @@ fn matches_builtin(types: &LocalTypes<'_>, effect: &Effect, args: &[Operand]) ->
         return false;
     };
     args.len() == effect.arity && (!effect.compares_keys || types.primitive_map_keys(receiver))
+}
+
+fn matches_heap_effect(
+    types: &LocalTypes<'_>,
+    effect: HeapEscapeEffect,
+    arity: usize,
+    args: &[Operand],
+) -> bool {
+    if args.len() != arity || args.is_empty() {
+        return false;
+    }
+    if effect.compares_keys {
+        let Some(Operand::Copy(receiver) | Operand::Move(receiver)) = args.first() else {
+            return false;
+        };
+        if !types.primitive_map_keys(receiver) {
+            return false;
+        }
+    }
+    true
 }
 
 struct LocalTypes<'a> {
@@ -571,6 +614,18 @@ impl<'a> Graph<'a> {
             | Rvalue::LoadType { .. }
             | Rvalue::CurrentPackage
             | Rvalue::TraceHookSettings { .. } => Some(self.shared()),
+            Rvalue::Heap { op, args } => {
+                if let Some(effect) = op.escape_effect()
+                    && matches_heap_effect(self.types, effect, op.value_arity(), args)
+                {
+                    self.apply_builtin(effect, args)
+                } else {
+                    for arg in args {
+                        self.leak(arg);
+                    }
+                    Some(self.shared())
+                }
+            }
             Rvalue::BinaryOp { .. }
             | Rvalue::UnaryOp { .. }
             | Rvalue::Convert { .. }
@@ -585,7 +640,7 @@ impl<'a> Graph<'a> {
         }
     }
 
-    fn apply_builtin(&mut self, effect: &Effect, args: &[Operand]) -> Option<usize> {
+    fn apply_builtin(&mut self, effect: HeapEscapeEffect, args: &[Operand]) -> Option<usize> {
         let receiver = self.operand(&args[0]);
         let contents = receiver.map(|receiver| self.contents_of(Some(receiver)));
         if effect.leaks_contents
@@ -601,14 +656,14 @@ impl<'a> Graph<'a> {
                 self.leak(&args[kept]);
             }
         }
-        match &effect.returns {
-            Returns::Nothing => None,
-            Returns::Element => contents,
-            Returns::Fresh(sources) => {
+        match effect.returns {
+            HeapEscapeReturn::Nothing => None,
+            HeapEscapeReturn::Element => contents,
+            HeapEscapeReturn::Fresh(sources) => {
                 let copy = self.fresh();
                 let copy_contents = Some(self.contents_of(Some(copy)));
                 self.flow(copy_contents, contents);
-                for &source in *sources {
+                for &source in sources {
                     let source = self.operand(&args[source]);
                     let source_contents = Some(self.contents_of(source));
                     self.flow(copy_contents, source_contents);
@@ -685,6 +740,21 @@ pub(crate) struct Effect {
     returns: Returns,
     compares_keys: bool,
     leaks_contents: bool,
+}
+
+impl Effect {
+    const fn as_heap_effect(&self) -> HeapEscapeEffect {
+        HeapEscapeEffect {
+            keeps: self.keeps,
+            returns: match self.returns {
+                Returns::Nothing => HeapEscapeReturn::Nothing,
+                Returns::Element => HeapEscapeReturn::Element,
+                Returns::Fresh(sources) => HeapEscapeReturn::Fresh(sources),
+            },
+            compares_keys: self.compares_keys,
+            leaks_contents: self.leaks_contents,
+        }
+    }
 }
 
 #[derive(Debug)]

@@ -651,6 +651,9 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
             Rvalue::MakeClosure { captures, .. } => captures
                 .iter()
                 .any(|operand| self.operand_reads_spawn_captured_local(operand, seen)),
+            Rvalue::Heap { args, .. } => args
+                .iter()
+                .any(|operand| self.operand_reads_spawn_captured_local(operand, seen)),
         }
     }
 
@@ -2190,10 +2193,107 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
             self.set_operand(inst, OperandMeta::Field(field.to_string()));
             return;
         }
+        if let Rvalue::Heap { op, args } = rvalue {
+            let call_span = self.current_debug_span;
+            let (kind, native_key) =
+                baml_bcu::mir::legacy_vm_bridge::inline_op_legacy_vm_builtin(*op);
+            self.emit_heap_op_call(
+                op.name(),
+                kind,
+                native_key,
+                op.value_arity(),
+                &[],
+                args,
+                call_span,
+            );
+            return;
+        }
         // `MakeGenericFunction` needs no special handling here (it has no value
         // captures) — `walk_rvalue_pull` emits it uniformly for both the direct
         // and inlined paths.
         unwrap_infallible(pull_semantics::walk_rvalue_pull(self, rvalue));
+    }
+
+    /// Emit a legacy VM call (`CallIndirect`) for an [`baml_bcu::mir::InlineHeapOp`]
+    /// or [`baml_bcu::mir::CallHeapOp`].
+    ///
+    /// Bridges `Rvalue::Heap` and `Terminator::HeapCall` to the untouched
+    /// `bex_vm` by minting (and deduplicating) the corresponding builtin
+    /// `Object::Function` in the object pool, optionally specializing it with
+    /// `type_args` via `MakeGenericFunctionFromValue`, and invoking it via
+    /// `CallIndirect`.
+    #[allow(clippy::too_many_arguments)]
+    fn emit_heap_op_call(
+        &mut self,
+        op_name: &'static str,
+        kind: baml_bcu::mir::BuiltinKind,
+        native_key: &'static str,
+        arity: usize,
+        type_args: &[Operand],
+        args: &[Operand],
+        call_span: Option<baml_base::Span>,
+    ) -> usize {
+        debug_assert_eq!(
+            args.len(),
+            arity,
+            "heap op `{op_name}` expects {arity} value args, got {}",
+            args.len(),
+        );
+        // Push value args first (bottom of the `CallIndirect` frame).
+        for arg in args {
+            self.emit_operand_pull(arg);
+        }
+        // If generic type args are present, push them beneath the callable so
+        // `MakeGenericFunctionFromValue` pops callable then type args and leaves
+        // the specialized closure on top of the value args.
+        for ty_arg in type_args {
+            self.emit_operand_pull(ty_arg);
+        }
+        let expected_sys_op = (kind == baml_bcu::mir::BuiltinKind::Io).then(|| {
+            bex_vm_types::sys_op_for_path(native_key)
+                .unwrap_or_else(|| panic!("unknown sys_op path: {native_key}"))
+        });
+        let existing = self
+            .objects
+            .iter()
+            .position(|o| match o {
+                Object::Function(f) => match (&f.kind, expected_sys_op) {
+                    (FunctionKind::SysOp(s), Some(exp)) => *s == exp && f.arity == arity,
+                    (FunctionKind::NativeUnresolved, None) => {
+                        f.native_key.as_deref() == Some(native_key) && f.arity == arity
+                    }
+                    _ => false,
+                },
+                _ => false,
+            })
+            .map(|local| self.objects_base + local);
+        let pool_idx = match existing {
+            Some(idx) => idx,
+            None => {
+                let identity = bex_vm_types::types::FunctionIdentity::Declared(
+                    bex_vm_types::types::FnPath::Free(bex_vm_types::types::LocalName::new(
+                        Vec::new(),
+                        baml_base::Name::new(native_key),
+                    )),
+                );
+                let func = crate::builtin_emit_function(kind, identity, native_key, arity)
+                    .unwrap_or_else(|| panic!("non-callable heap op builtin `{native_key}`"));
+                self.mint_object(Object::Function(Box::new(func)))
+            }
+        };
+        let const_idx = self.add_constant(ConstValue::Object(ObjectIndex::from_raw(pool_idx)));
+        let load_inst = self.emit(Instruction::LoadConst(const_idx));
+        self.set_operand(load_inst, OperandMeta::Callable(native_key.to_string()));
+        if !type_args.is_empty() {
+            let ntypeargs =
+                u16::try_from(type_args.len()).expect("heap op type_args count fits in u16");
+            self.emit(Instruction::MakeGenericFunctionFromValue { ntypeargs });
+        }
+        self.set_debug_span(call_span, false);
+        let inst = self.emit(Instruction::CallIndirect);
+        self.record_call_layout(inst, &baml_type::CallLayout(vec![None; arity]));
+        self.set_operand(inst, OperandMeta::Callable(native_key.to_string()));
+        inst
     }
 
     /// Push a function reference as a value: a pooled, interned
@@ -2882,6 +2982,30 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                 self.restore_debug_span(throw_span);
                 self.terminator_pc = Some(self.emit(Instruction::Rethrow));
             }
+            Terminator::HeapCall {
+                op,
+                type_args,
+                args,
+                destination,
+                target,
+                unwind: _,
+            } => {
+                let call_span = self.current_debug_span;
+                let (kind, native_key) =
+                    baml_bcu::mir::legacy_vm_bridge::call_op_legacy_vm_builtin(*op);
+                let inst = self.emit_heap_op_call(
+                    op.name(),
+                    kind,
+                    native_key,
+                    op.value_arity(),
+                    type_args,
+                    args,
+                    call_span,
+                );
+                self.terminator_pc = Some(inst);
+                self.emit_store_place(destination);
+                self.emit_jump_unless_fallthrough(*target);
+            }
         }
     }
 
@@ -3327,6 +3451,15 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
             UnaryOp::Not => Instruction::UnaryOp(VmUnaryOp::Not),
             UnaryOp::Neg(_) => Instruction::UnaryOp(VmUnaryOp::Neg),
             UnaryOp::Truthy => Instruction::UnaryOp(VmUnaryOp::Truthy),
+            UnaryOp::FloatAbs => Instruction::UnaryOp(VmUnaryOp::FloatAbs),
+            UnaryOp::FloatSqrt => Instruction::UnaryOp(VmUnaryOp::FloatSqrt),
+            UnaryOp::FloatFloor => Instruction::UnaryOp(VmUnaryOp::FloatFloor),
+            UnaryOp::FloatCeil => Instruction::UnaryOp(VmUnaryOp::FloatCeil),
+            UnaryOp::FloatTrunc => Instruction::UnaryOp(VmUnaryOp::FloatTrunc),
+            UnaryOp::FloatTruncToInt => Instruction::UnaryOp(VmUnaryOp::FloatTruncToInt),
+            UnaryOp::IntClz => Instruction::UnaryOp(VmUnaryOp::IntClz),
+            UnaryOp::IntCtz => Instruction::UnaryOp(VmUnaryOp::IntCtz),
+            UnaryOp::IntPopcnt => Instruction::UnaryOp(VmUnaryOp::IntPopcnt),
         }
     }
 
@@ -3467,6 +3600,7 @@ impl<T: EmitTarget> PullSink for StackifyCodegen<'_, '_, T> {
                         | Rvalue::MakeVirtualBoundMethod { .. }
                         | Rvalue::MakeVirtualFunction { .. }
                         | Rvalue::VirtualFieldAccess { .. }
+                        | Rvalue::Heap { .. }
                         | Rvalue::Aggregate {
                             kind: baml_compiler2_mir::AggregateKind::Class { .. },
                             ..

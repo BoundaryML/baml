@@ -57,8 +57,15 @@ implement<T extends root.ops.Compare> Sortable for T[] {
 /// It tests runtime *values* rather than type arguments because a BAML-level
 /// `is`-test on a `T`-typed value constant-folds to false, and frame type args
 /// are not reliable across every call path into a blanket impl.
-//rust:gc
-rust function _is_primitive_array<T extends root.ops.Compare>(arr: T[]) -> bool throws never
+//baml:trust_me_bro
+function _is_primitive_array<T extends root.ops.Compare>(arr: T[]) -> bool throws never {
+    `
+        bb0: {
+            _0 = heap.array_is_primitive(copy _1);
+            return;
+        }
+    `
+}
 
 /// Sorts a primitive array (`int`/`bigint`/`string`/`float`) in place by its
 /// natural order and returns it (the same array object — no copy). Total and
@@ -75,6 +82,14 @@ rust function _is_primitive_array<T extends root.ops.Compare>(arr: T[]) -> bool 
 /// would be deconstructed to a slice and re-allocated on return. The
 /// `may_yield` directive is likewise glue-shaping only (raw receiver + error
 /// channel); the comparator is pure Rust and never yields to BAML.
-//rust:gc
-//rust:async
-rust function _rust_sort<A>(arr: A) -> A throws never
+//baml:trust_me_bro
+function _rust_sort<A>(arr: A) -> A throws never {
+    `
+        bb0: {
+            _0 = do_not_use_heap_call array_primitive_sort(copy _1) -> [bb1];
+        }
+        bb1: {
+            return;
+        }
+    `
+}

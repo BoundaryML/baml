@@ -2613,7 +2613,10 @@ pub fn signature_lowering_diagnostics<'db>(
             baml_compiler2_hir::body::function_body(db, function).as_ref(),
             baml_compiler2_hir::body::FunctionBody::Missing
                 | baml_compiler2_hir::body::FunctionBody::Builtin(_)
-        ) {
+        ) || baml_compiler2_hir::item_data::function_data(db, function)
+            .trust_me_bro
+            .is_some()
+        {
             let plain_throws = reject_holes(&lowered);
             let panic_members = crate::layout::collect_panic_members(db, &scope_env, &plain_throws);
             if !panic_members.is_empty() {

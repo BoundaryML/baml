@@ -269,11 +269,6 @@ impl Continuation for MapDriver {
 }
 
 impl BamlClassMap for PackageBamlImpl {
-    #[allow(clippy::cast_possible_wrap)]
-    fn length(map: MapView<'_>) -> i64 {
-        map.len() as i64
-    }
-
     /// `[key0, value0, key1, value1, ...]`. The glue hands this one view of
     /// the map, read under its lock, so every key is beside the value it had
     /// in that state: the one snapshot a map spread copies from.

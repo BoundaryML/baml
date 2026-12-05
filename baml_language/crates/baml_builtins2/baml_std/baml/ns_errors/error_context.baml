@@ -26,6 +26,15 @@ class Context {
         }
     }
 
-    //rust:gc
-    rust function _to_string_impl(self) -> string throws never
+    //baml:trust_me_bro
+    function _to_string_impl(self) -> string throws never {
+        `
+            bb0: {
+                _0 = do_not_use_heap_call error_context_to_string(copy _1) -> [bb1];
+            }
+            bb1: {
+                return;
+            }
+        `
+    }
 }

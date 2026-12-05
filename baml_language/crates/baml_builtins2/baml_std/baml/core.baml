@@ -6,8 +6,15 @@
 /// independent copies. `Future` is the exception — a future is a handle onto
 /// live async state the runtime owns, not a value with contents to clone, so a
 /// future nested inside `value` is shared, not duplicated.
-//rust:gc
-rust function deep_copy<T>(value: T) -> T throws never
+//baml:trust_me_bro
+function deep_copy<T>(value: T) -> T throws never {
+    `
+        bb0: {
+            _0 = heap.deep_copy(copy _1);
+            return;
+        }
+    `
+}
 
 /// Implemented by all concrete types.
 ///

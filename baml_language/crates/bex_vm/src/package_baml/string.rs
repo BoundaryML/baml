@@ -191,13 +191,6 @@ impl BamlClassString for PackageBamlImpl {
         string.char_rfind(search.as_str()).map(|i| i as i64)
     }
 
-    fn at(string: &BexStr, index: i64) -> Option<BexStr> {
-        // Codepoint-indexed, not byte-indexed. A negative index counts from the
-        // end; an index still outside the string after that yields `null`, so a
-        // non-null result is always exactly one codepoint.
-        resolve_index(index, string.char_len()).map(|i| string.char_slice(i..i + 1))
-    }
-
     fn code_point_at(string: &BexStr, index: i64) -> Option<i64> {
         // The numeric counterpart of `at`: same codepoint-indexing and bounds
         // rules (negative counts from the end, out of range yields `null`), but
@@ -207,11 +200,6 @@ impl BamlClassString for PackageBamlImpl {
         resolve_index(index, string.char_len())
             .and_then(|i| string.char_at(i))
             .map(|c| i64::from(u32::from(c)))
-    }
-
-    fn repeat(string: &BexStr, count: i64) -> BexStr {
-        let count = usize::try_from(count.max(0)).unwrap_or(0);
-        string.repeat(count)
     }
 
     fn _replace_all_literal(string: &BexStr, search: &BexStr, replacement: &BexStr) -> BexStr {

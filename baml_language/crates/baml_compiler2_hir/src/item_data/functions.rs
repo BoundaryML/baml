@@ -38,6 +38,8 @@ pub struct FunctionData {
     pub header_title: Option<String>,
     /// Set when the fn def had a `//baml:tagged_string` marker.
     pub is_tagged_template_tag: bool,
+    /// Set when the fn def had a `//baml:trust_me_bro` or `//baml:trust_me_bro(suspend)` directive.
+    pub trust_me_bro: Option<ast::TrustMeBroKind>,
 }
 
 /// Spans for a `Function`, parallel to [`FunctionData`].
@@ -459,6 +461,7 @@ fn lower<'db>(
             docstring: data.docstring.clone(),
             header_title: data.header_title.clone(),
             is_tagged_template_tag: data.is_tagged_template_tag,
+            trust_me_bro: data.trust_me_bro,
         },
         FunctionSourceMap {
             span: data.span,

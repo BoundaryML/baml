@@ -22,23 +22,51 @@
 /// ```
 rust class CancelToken {
     /// Create a fresh, un-cancelled token.
-    //rust:gc
-    rust function new() -> CancelToken throws never
+    //baml:trust_me_bro
+    function new() -> CancelToken throws never {
+        `
+            bb0: {
+                _0 = heap.cancel_token_new();
+                return;
+            }
+        `
+    }
 
     /// A new token that fires when ANY of `tokens` fires. Cancelling the
     /// returned token does not propagate back to the inputs (one-directional),
     /// so token composition cannot form cycles.
-    //rust:gc
-    rust function any(tokens: CancelToken[]) -> CancelToken throws never
+    //baml:trust_me_bro
+    function any(tokens: CancelToken[]) -> CancelToken throws never {
+        `
+            bb0: {
+                _0 = heap.cancel_token_any(copy _1);
+                return;
+            }
+        `
+    }
 
     /// Request cancellation. Returns `1` if this call transitioned the token
     /// from un-cancelled to cancelled, `0` if it was already cancelled.
-    //rust:gc
-    rust function cancel(self) -> int throws never
+    //baml:trust_me_bro
+    function cancel(self) -> int throws never {
+        `
+            bb0: {
+                _0 = heap.cancel_token_cancel(copy _1);
+                return;
+            }
+        `
+    }
 
     /// `true` if this token has been cancelled.
-    //rust:gc
-    rust function is_cancelled(self) -> bool throws never
+    //baml:trust_me_bro
+    function is_cancelled(self) -> bool throws never {
+        `
+            bb0: {
+                _0 = heap.cancel_token_is_cancelled(copy _1);
+                return;
+            }
+        `
+    }
 }
 
 /// A value written after `with` in a `spawn`: it transforms the spawn's

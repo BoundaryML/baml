@@ -29,9 +29,9 @@ use baml_type::Literal;
 use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use crate::{
-    BcuLookup, BcuResolver, Constant, FuncId, IntrinsicOp, Local, MirFunction, MirFunctionBody,
-    MirFunctionKind, Operand, OptLevel, Place, RuntimeTy, Rvalue, StatementKind, Terminator,
-    TypeDefId,
+    BcuLookup, BcuResolver, CallHeapOp, Constant, FallibleHeapOp, FuncId, HeapEscapeEffect,
+    HeapEscapeReturn, IntrinsicOp, Local, MirFunction, MirFunctionBody, MirFunctionKind, Operand,
+    OptLevel, Place, RuntimeTy, Rvalue, StatementKind, Terminator, TypeDefId,
 };
 
 /// Locality mask of a node that is shared whatever the caller passes.
@@ -752,6 +752,12 @@ fn terminator_places(terminator: &Terminator) -> (Vec<&Operand>, Vec<&Place>) {
         } => (Vec::new(), vec![future, destination]),
         Terminator::Throw { value } => (vec![value], Vec::new()),
         Terminator::Rethrow { value, context } => (vec![value, context], Vec::new()),
+        Terminator::HeapCall {
+            type_args,
+            args,
+            destination,
+            ..
+        } => (type_args.iter().chain(args).collect(), vec![destination]),
     }
 }
 
@@ -1098,6 +1104,13 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Walker<'a, 'db, L> {
                 graph.leak(value);
                 graph.leak(context);
             }
+            Terminator::HeapCall {
+                op,
+                type_args,
+                args,
+                destination,
+                ..
+            } => graph.apply_heap_call(*op, type_args, args, destination),
         }
     }
 
@@ -1207,6 +1220,22 @@ pub enum Returns {
     /// A new container of the receiver's elements and those of these
     /// arguments.
     Fresh(&'static [usize]),
+}
+
+impl Effect {
+    fn from_heap(arity: usize, effect: HeapEscapeEffect) -> Self {
+        Self {
+            arity,
+            keeps: effect.keeps,
+            returns: match effect.returns {
+                HeapEscapeReturn::Nothing => Returns::Nothing,
+                HeapEscapeReturn::Element => Returns::Element,
+                HeapEscapeReturn::Fresh(sources) => Returns::Fresh(sources),
+            },
+            compares_keys: effect.compares_keys,
+            leaks_contents: effect.leaks_contents,
+        }
+    }
 }
 
 /// Effects by native key, with argument 0 the receiver. `keeps` flows the
@@ -1862,7 +1891,80 @@ impl<'a, T: TypeInfo + ?Sized> Graph<'a, T> {
             | Rvalue::IsOmitted(_)
             | Rvalue::ConcatStrings(_)
             | Rvalue::SatisfiesBound { .. } => None,
+            Rvalue::Heap { op, args } => {
+                if let Some(effect) = op
+                    .escape_effect()
+                    .map(|effect| Effect::from_heap(op.value_arity(), effect))
+                    && self.matches_heap_effect(&effect, args)
+                {
+                    self.apply_builtin(&effect, args)
+                } else {
+                    for arg in args {
+                        self.leak(arg);
+                    }
+                    Some(self.shared())
+                }
+            }
         }
+    }
+
+    /// Whether `args` satisfy a heap op's escape effect preconditions: exact
+    /// arity, non-empty receiver, and (when `compares_keys` is set) primitive
+    /// map keys on a receiver place so no user `Hash`/`Equals` runs.
+    fn matches_heap_effect(&self, effect: &Effect, args: &[Operand]) -> bool {
+        if args.len() != effect.arity || args.is_empty() {
+            return false;
+        }
+        if effect.compares_keys {
+            let Some(Operand::Copy(receiver) | Operand::Move(receiver)) = args.first() else {
+                return false;
+            };
+            if !self.types.primitive_map_keys(receiver) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn operand_is_immutable(&self, value: &Operand) -> bool {
+        match value {
+            Operand::Constant(Constant::GlobalItem(_)) => false,
+            Operand::Constant(_) => true,
+            Operand::Copy(place) | Operand::Move(place) => self.types.immutable(place),
+        }
+    }
+
+    /// Apply a [`Terminator::HeapCall`]'s escape effect (if modeled) or fall
+    /// back conservatively to leaking its operands and writing a shared result.
+    fn apply_heap_call(
+        &mut self,
+        op: CallHeapOp,
+        type_args: &[Operand],
+        args: &[Operand],
+        destination: &Place,
+    ) {
+        if type_args.is_empty()
+            && op == CallHeapOp::Fallible(FallibleHeapOp::EqualsEquals)
+            && args.len() == 2
+            && args.iter().any(|value| self.operand_is_immutable(value))
+        {
+            // Reads both operands; the result is a bool.
+            return;
+        }
+        if type_args.is_empty()
+            && let Some(effect) = op
+                .escape_effect()
+                .map(|effect| Effect::from_heap(op.value_arity(), effect))
+            && self.matches_heap_effect(&effect, args)
+        {
+            let result = self.apply_builtin(&effect, args);
+            self.write(destination, result);
+            return;
+        }
+        for ta in type_args {
+            self.leak(ta);
+        }
+        self.unknown(args, destination, None);
     }
 
     /// Apply a builtin's effect to arguments [`Walker::matches_builtin`]
@@ -2290,6 +2392,13 @@ impl<O: EscapeOracle + ?Sized> OracleWalker<'_, O> {
                 graph.leak(value);
                 graph.leak(context);
             }
+            Terminator::HeapCall {
+                op,
+                type_args,
+                args,
+                destination,
+                ..
+            } => graph.apply_heap_call(*op, type_args, args, destination),
         }
     }
 
