@@ -305,6 +305,17 @@ size_t baml_lib_stats(uint8_t *out, size_t cap);
  * returned). Using it afterwards is refused. Returns BAML_LIB_OK, or
  * BAML_LIB_UNKNOWN_HANDLE for an unknown or already released handle. Handles
  * never released live until baml_lib_shutdown.
+ *
+ * A handle named in bytes the library accepted (a call that got a call id, a
+ * reply that got OK) stays valid until the library has read those bytes or
+ * dropped them, whatever the host does to it meanwhile. The host may release
+ * such a handle as soon as the call that handed over the bytes has returned
+ * (baml_lib_call, baml_lib_host_reply; for baml_lib_call_sync and
+ * baml_lib_reply_sync the bytes are read before they return, or kept by the
+ * library as above). The release then takes effect when the library is done
+ * with the bytes: until then the slot and its object stay (stats "handles"
+ * counts it), and while they stay the id still resolves; a host must not
+ * rely on that. A second release returns BAML_LIB_UNKNOWN_HANDLE at once.
  */
 int32_t baml_lib_release(uint64_t handle);
 

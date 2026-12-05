@@ -44,6 +44,7 @@ pub fn reply_tokens(program: &Program, status: u32, ty: *const TypeObject, bytes
     Found {
         tokens: s.tokens,
         fns: s.fns,
+        handles: s.handles,
     }
 }
 
@@ -67,6 +68,7 @@ pub fn export_arg_tokens(program: &Program, func_id: u32, bytes: &[u8]) -> Found
     Found {
         tokens: s.tokens,
         fns: s.fns,
+        handles: s.handles,
     }
 }
 
@@ -91,6 +93,7 @@ pub fn callable_arg_tokens(
     Found {
         tokens: s.tokens,
         fns: s.fns,
+        handles: s.handles,
     }
 }
 
@@ -100,6 +103,9 @@ pub fn callable_arg_tokens(
 pub struct Found {
     pub tokens: Vec<u64>,
     pub fns: Vec<u64>,
+    /// Handle ids (any kind), so the library can pin them while it holds
+    /// the bytes.
+    pub handles: Vec<u64>,
 }
 
 struct Scan<'p, 'a> {
@@ -107,6 +113,7 @@ struct Scan<'p, 'a> {
     r: Reader<'a>,
     tokens: Vec<u64>,
     fns: Vec<u64>,
+    handles: Vec<u64>,
 }
 
 type Step = Result<(), ()>;
@@ -118,6 +125,7 @@ impl<'p, 'a> Scan<'p, 'a> {
             r: Reader::new(bytes),
             tokens: Vec::new(),
             fns: Vec::new(),
+            handles: Vec::new(),
         }
     }
 
@@ -147,6 +155,12 @@ impl<'p, 'a> Scan<'p, 'a> {
 
     fn count(&mut self) -> Result<usize, ()> {
         self.r.count().map(|(n, _)| n).map_err(|_| ())
+    }
+
+    fn handle(&mut self) -> Step {
+        let h = self.r.u64().map_err(|_| ())?;
+        self.handles.push(h);
+        Ok(())
     }
 
     fn token(&mut self) -> Step {
@@ -251,7 +265,10 @@ impl<'p, 'a> Scan<'p, 'a> {
                 self.class(class, depth)
             }
             dyn_tag::ENUM => self.skip(8),
-            dyn_tag::HANDLE => self.skip(9),
+            dyn_tag::HANDLE => {
+                self.handle()?;
+                self.skip(1)
+            }
             dyn_tag::HOST_FUNCTION => {
                 let id = self.r.u64().map_err(|_| ())?;
                 self.fns.push(id);
@@ -277,7 +294,7 @@ impl<'p, 'a> Scan<'p, 'a> {
         // SAFETY: a static class object of the program.
         let cls = unsafe { &*class };
         if is_opaque_class(cls) {
-            return self.skip(8);
+            return self.handle();
         }
         for fd in class_fields(cls) {
             self.typed(fd.ty, depth + 1)?;
@@ -364,10 +381,12 @@ impl<'p, 'a> Scan<'p, 'a> {
                 let id = self.r.u64().map_err(|_| ())?;
                 if kind == FUNCTION_ARG_HOST {
                     self.fns.push(id);
+                } else {
+                    self.handles.push(id);
                 }
                 Ok(())
             }
-            TypeKind::Future => self.skip(8),
+            TypeKind::Future => self.handle(),
             TypeKind::Type
             | TypeKind::Never
             | TypeKind::Unknown

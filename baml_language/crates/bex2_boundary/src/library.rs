@@ -255,7 +255,9 @@ impl ReplySlot {
 
 #[derive(Default)]
 struct ReplyState {
-    result: Option<(u32, Vec<u8>)>,
+    /// The answer: status, bytes, and the handles in them the library
+    /// pinned until the task reads them.
+    result: Option<(u32, Vec<u8>, Vec<u64>)>,
     /// The task stopped waiting (cancelled, or the deadline passed).
     abandoned: bool,
 }
@@ -275,7 +277,7 @@ impl ReplySlot {
 
     /// The host's answer, when it has come.
     #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
-    pub fn take_result(&self) -> Option<(u32, Vec<u8>)> {
+    pub fn take_result(&self) -> Option<(u32, Vec<u8>, Vec<u64>)> {
         self.lock().result.take()
     }
 
@@ -284,13 +286,20 @@ impl ReplySlot {
     /// wait (and start another) before the wake has landed. A wake is never
     /// left over for a later wait. Returns `false` when the task had stopped
     /// waiting: the answer was not stored, and the caller reports its tokens.
-    #[must_use]
-    fn answer(&self, runtime: &Arc<bex2_heap::Runtime>, status: u32, bytes: &[u8]) -> bool {
+    /// `pins` (the handles in the bytes, pinned) are stored with the answer,
+    /// or handed back with `Err` when it is not stored.
+    fn answer(
+        &self,
+        runtime: &Arc<bex2_heap::Runtime>,
+        status: u32,
+        bytes: &[u8],
+        pins: Vec<u64>,
+    ) -> Result<(), Vec<u64>> {
         let mut st = self.lock();
         if st.abandoned {
-            return false;
+            return Err(pins);
         }
-        st.result = Some((status, bytes.to_vec()));
+        st.result = Some((status, bytes.to_vec(), pins));
         debug_delay(DebugPoint::ReplyWake);
         // SAFETY: the runtime and its scheduler are alive (the caller is
         // counted in `active`); the wake is generation-checked, safe from any
@@ -298,7 +307,16 @@ impl ReplySlot {
         unsafe {
             bex2_scheduler::wake_task_from_io(Arc::as_ptr(runtime), self.task, self.generation);
         }
-        true
+        Ok(())
+    }
+
+    /// The declared type an answer with `status` is read against.
+    fn reply_type(&self, status: u32) -> *const TypeObject {
+        match status {
+            0 => self.ret,
+            1 => self.throws,
+            _ => std::ptr::null(),
+        }
     }
 }
 
@@ -852,6 +870,8 @@ impl Library {
             },
         );
         let accepted_sig = self.accepted_sig(&target);
+        // Decoded later on a worker: pin the handles in the arguments.
+        let pinned = self.pin_arg_handles(&target, accepted_sig, args);
         let req = Box::new(Request {
             lib: Arc::clone(self),
             call,
@@ -862,6 +882,7 @@ impl Library {
             ctl,
             args_read: false,
             accepted_sig,
+            pinned,
         });
         self.sched().submit_service_call(req, token);
         call
@@ -930,6 +951,8 @@ impl Library {
             },
         );
         let accepted_sig = self.accepted_sig(&target);
+        // Decoded before `call_sync` returns: nothing to pin.
+        let pinned = Vec::new();
         let req = Box::new(Request {
             lib: Arc::clone(self),
             call,
@@ -940,6 +963,7 @@ impl Library {
             ctl,
             args_read: false,
             accepted_sig,
+            pinned,
         });
         self.start_sync(req, token);
         drop(active);
@@ -1026,11 +1050,49 @@ impl Library {
         };
         let slot = self.take_reply(reply, false)?;
         debug_delay(DebugPoint::Race);
-        if !slot.answer(&self.runtime, status, bytes) {
+        let pins = self.pin_reply_handles(&slot, status, bytes);
+        if let Err(pins) = slot.answer(&self.runtime, status, bytes, pins) {
             // Accepted, but the task stopped waiting: nothing will read it.
+            self.handles.unpin(&pins);
             self.report_tokens(slot.unread_tokens(&self.program, status, bytes), slot.call);
         }
         Ok(())
+    }
+
+    /// Pins the handles in a host reply (when its declared type can hold
+    /// one), so the host may release them as soon as the reply function
+    /// returns: the task reads the reply later. Panic and host-error replies
+    /// hold none the library takes.
+    fn pin_reply_handles(&self, slot: &ReplySlot, status: u32, bytes: &[u8]) -> Vec<u64> {
+        if status > 1 || !self.program.carries_handles(slot.reply_type(status)) {
+            return Vec::new();
+        }
+        let found = scan::reply_tokens(&self.program, status, slot.reply_type(status), bytes);
+        self.handles.pin(found.handles)
+    }
+
+    /// Pins the handles in the arguments of an async call (when its types
+    /// can hold one): the call decodes them later, on a worker.
+    fn pin_arg_handles(
+        &self,
+        target: &Target,
+        accepted_sig: Option<&FnSig>,
+        args: &[u8],
+    ) -> Vec<u64> {
+        let found = match target {
+            Target::Export(_, id) if self.program.args_carry_handles(*id) => {
+                scan::export_arg_tokens(&self.program, *id, args)
+            }
+            Target::Callable(_) => {
+                let params = accepted_sig.map(crate::program::sig_params);
+                if params.is_some_and(|ps| !ps.iter().any(|&p| self.program.carries_handles(p))) {
+                    return Vec::new();
+                }
+                scan::callable_arg_tokens(&self.program, params, args)
+            }
+            Target::Export(..) => return Vec::new(),
+        };
+        self.handles.pin(found.handles)
     }
 
     /// Reports what a scan found in bytes the library accepted and will not
@@ -1116,7 +1178,14 @@ impl Library {
             // After a cancel or a passed deadline nobody waits for the answer;
             // the call's end is still collected below, and the answer's
             // tokens are reported.
-            let delivered = slot.answer(&self.runtime, status, bytes);
+            let pins = self.pin_reply_handles(&slot, status, bytes);
+            let delivered = match slot.answer(&self.runtime, status, bytes, pins) {
+                Ok(()) => true,
+                Err(pins) => {
+                    self.handles.unpin(&pins);
+                    false
+                }
+            };
             (slot, delivered)
         };
         let (slot, delivered) = slot;
@@ -1220,7 +1289,8 @@ impl Library {
             st.result.take()
         };
         // An answer stored as the cancel landed: accepted, never read.
-        if let Some((status, bytes)) = unread {
+        if let Some((status, bytes, pins)) = unread {
+            self.handles.unpin(&pins);
             self.report_tokens(slot.unread_tokens(&self.program, status, &bytes), slot.call);
         }
         if !slot.sync {
@@ -1887,6 +1957,9 @@ struct Request {
     /// when the call was accepted, which the arguments are scanned against
     /// if they are never decoded (the handle may be released meanwhile).
     accepted_sig: Option<&'static FnSig>,
+    /// Handles in the arguments pinned when the call was accepted, given
+    /// back once the arguments are decoded or dropped.
+    pinned: Vec<u64>,
 }
 
 impl Request {
@@ -1894,6 +1967,8 @@ impl Request {
     /// call was cancelled, timed out or refused before it started, or shut
     /// down): the host's count for them balances (see `scan`).
     fn settle_args(&mut self) {
+        let pinned = std::mem::take(&mut self.pinned);
+        self.lib.handles.unpin(&pinned);
         if std::mem::replace(&mut self.args_read, true) {
             return;
         }
@@ -2092,6 +2167,10 @@ impl ServiceCall for Request {
             }
         }));
         self.args_read = started;
+        // Decoded or refused: the values are in the call's argument slots
+        // (or gone), so the pins go.
+        let pinned = std::mem::take(&mut self.pinned);
+        self.lib.handles.unpin(&pinned);
         match decoded {
             Ok(r) => r,
             Err(_) => {
