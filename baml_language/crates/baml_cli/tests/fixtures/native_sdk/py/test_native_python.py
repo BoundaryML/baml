@@ -377,3 +377,24 @@ def test_a_stopped_event_pump_fails_waiting_and_later_calls():
         asyncio.run(main())
     finally:
         st.broken = None  # let the other tests of this process go on
+
+
+def test_a_function_type_is_read_from_any_site_the_library_exports():
+    # v2 leaves out site_a_cb and site_a_fn, the first sites of two function
+    # types; site_b_cb and site_b_fn share them and must still read the
+    # member the library names (tag 16) at their union positions.
+    import os
+    v2 = os.environ.get("BAML_NATIVE_LIBRARY_V2")
+    if not v2:
+        pytest.skip("BAML_NATIVE_LIBRARY_V2 (the library packed from the changed program) not set")
+    code = (
+        "import baml_sdk as s\n"
+        "seen = []\n"
+        "assert s.site_b_cb_sync(lambda m: seen.append(dict(m)) or 1) == 2\n"
+        "assert seen == [{'k': 2}, {'s': 'v'}], seen\n"
+        "f = s.site_b_fn_sync()\n"
+        "assert dict(f.call_sync(True)) == {'k': 2} and dict(f.call_sync(False)) == {'s': 'w'}\n"
+        "print('ok')\n"
+    )
+    r = _run(code, v2)
+    assert r.returncode == 0 and "ok" in r.stdout, r.stderr

@@ -824,9 +824,9 @@ class FnSpec:
     and how a function value's arguments are written (a count, then each
     argument self-describing)."""
 
-    __slots__ = ("names", "ret", "throws", "args", "key", "site")
+    __slots__ = ("names", "ret", "throws", "args", "key", "sites")
 
-    def __init__(self, names, ret, throws, args, key, site=None):
+    def __init__(self, names, ret, throws, args, key, sites=None):
         self.names = names
         self.ret = ret
         # A writer, None when the type declares no `throws` (any value is
@@ -834,13 +834,14 @@ class FnSpec:
         self.throws = throws
         self.args = args
         self.key = key
-        # One site of this function type: a function's describe name and a
+        # Every site of this function type: a function's describe name and a
         # parameter index (-1 for the result). The runtime binds the type to
-        # the describe type at that site, where union members are in the
-        # order the library indexes them (a key sorts them: two function
-        # types that differ only in member order share a key).
-        self.site = site
-        if site is not None:
+        # the describe type at the first site the library exports, where
+        # union members are in the order the library indexes them (a key
+        # sorts them: two function types that differ only in member order
+        # share a key).
+        self.sites = sites
+        if sites is not None:
             _FN_SPECS.append(self)
 
 
@@ -1506,16 +1507,18 @@ class _State:
                 funcs[self.types[owner]["qualified_name"] + "." + f["name"].rpartition(".")[2]] = f
             else:
                 funcs[f["name"]] = f
-        # Each function type in full, from its own site (see FnSpec.site).
+        # Each function type in full, from the first of its own sites the
+        # library exports (see FnSpec.sites).
         self.fn_types, self.fn_results = {}, {}
         for spec in _FN_SPECS:
-            f = funcs.get(spec.site[0])
-            if f is None:
-                continue
-            pos = spec.site[1]
-            t = f["returns"] if pos < 0 else (f["params"][pos]["type"] if pos < len(f["params"]) else None)
-            if t is not None and t.get("kind") == "function" and "params" in t and self.ckey(t) == spec.key:
-                self.fn_types[spec] = t
+            for name, pos in spec.sites:
+                f = funcs.get(name)
+                if f is None:
+                    continue
+                t = f["returns"] if pos < 0 else (f["params"][pos]["type"] if pos < len(f["params"]) else None)
+                if t is not None and t.get("kind") == "function" and "params" in t and self.ckey(t) == spec.key:
+                    self.fn_types[spec] = t
+                    break
         if c.FUNCS and not any(name in funcs for name in c.FUNCS):
             raise RuntimeError(
                 f"the BAML library {self.path} was not built from this program: "
