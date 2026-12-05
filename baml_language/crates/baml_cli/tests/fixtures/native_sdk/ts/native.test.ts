@@ -30,6 +30,7 @@ import { spawnSync } from "node:child_process";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as rt from "./baml_sdk/_baml_native.js";
+import * as sdk from "./baml_sdk/index.js";
 import {
   BamlAbortError,
   BamlError,
@@ -117,6 +118,29 @@ describe("native back end", () => {
     expect((err.value as MyError).code).toBe(7);
     expect(err.className).toBe("user.MyError");
     await expect(throw_my_error(8)).rejects.toBeInstanceOf(BamlError);
+  });
+
+  it("a thrown value under a union throws type names its member", async () => {
+    // The library writes it in the member form (tag 16); the runtime reads
+    // it against the declared throws type.
+    const thrown = (f: () => unknown): BamlError => {
+      try {
+        f();
+      } catch (e) {
+        expect(e).toBeInstanceOf(BamlError);
+        return e as BamlError;
+      }
+      throw new Error("did not throw");
+    };
+    const a = thrown(() => sdk.throw_union_sync(0)).value;
+    expect(a).toBeInstanceOf(MyError);
+    expect((a as MyError).code).toBe(3);
+    expect((thrown(() => sdk.throw_union_sync(1)).value as any).why).toBe("b");
+    expect([0, 1, 2, 3].map((k) => thrown(() => sdk.throw_opt_union_sync(k)).value)).toEqual([7, "s", null, true]);
+    expect(thrown(() => sdk.throw_empty_list_sync(0)).value).toEqual([]);
+    expect(thrown(() => sdk.throw_empty_list_sync(1)).value).toEqual([]);
+    expect(thrown(() => sdk.throw_nested_sync(0)).value).toEqual([1, "a"]);
+    await expect(sdk.throw_union(1)).rejects.toBeInstanceOf(BamlError);
   });
 
   it("panics", () => {

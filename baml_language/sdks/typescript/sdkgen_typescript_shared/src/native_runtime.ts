@@ -38,6 +38,7 @@ import {
   Reader,
   classNameOf,
   decAny,
+  decAt,
   instanceByName,
   own,
   registry,
@@ -254,6 +255,8 @@ export class State {
   readonly path: string;
   readonly describe: any;
   readonly fids: number[] = [];
+  /** An exported function's declared throws type, by function id. */
+  readonly throwsByFid = new Map<number, any>();
   readonly why: string[] = [];
   /** Describe name of a class or enum whose shape differs -> what differs. */
   readonly bad = new Map<string, string>();
@@ -375,7 +378,10 @@ export class State {
     const c = codecs;
     if (c === null) throw new Error("the SDK's codecs did not load (_baml_codecs.js)");
     const funcs = new Map<string, any>();
-    for (const f of this.describe.functions) funcs.set(f.name, f);
+    for (const f of this.describe.functions) {
+      funcs.set(f.name, f);
+      this.throwsByFid.set(f.id, f.throws);
+    }
     if (c.FUNCS.length > 0 && !c.FUNCS.some((n) => funcs.has(n))) {
       throw new Error(
         `the BAML library ${this.path} was not built from this program: it exports none of the SDK's functions`,
@@ -617,7 +623,7 @@ export class State {
     if (status !== RETURNED) {
       this.decoding++;
       try {
-        throwStatus(status, data, fqn);
+        throwStatus(status, data, fqn, false, fid);
       } finally {
         this.decoding--;
       }
@@ -645,7 +651,7 @@ export class State {
       Atomics.wait(sleeper, 0, 0, 1);
     }
     const [status, data] = result as [number, Buffer];
-    if (status !== RETURNED) throwStatus(status, data, fqn);
+    if (status !== RETURNED) throwStatus(status, data, fqn, false, fid);
     return new Reader(data);
   }
 
@@ -703,7 +709,7 @@ export class State {
     });
     try {
       const [status, data] = await done;
-      if (status !== RETURNED) throwStatus(status, data, fqn, true);
+      if (status !== RETURNED) throwStatus(status, data, fqn, true, fid);
       return new Reader(data);
     } finally {
       if (timer !== null) clearTimeout(timer);
@@ -811,10 +817,12 @@ function checkTimeout(timeoutMs: unknown): number {
 }
 
 /** Turns a finished call's status into the error the default back end throws. */
-function throwStatus(status: number, data: Buffer, fqn: string, asynchronous = false): never {
+function throwStatus(status: number, data: Buffer, fqn: string, asynchronous = false, fid = -1): never {
   switch (status) {
     case THREW: {
-      const value = decAny(new Reader(data));
+      // Read against the function's declared throws type, so a union member
+      // it names (tag 16) is read.
+      const value = decAt(state?.throwsByFid.get(fid), new Reader(data));
       const className = classNameOf(value);
       throw new BamlError(`${className ?? typeof value}: ${describeThrown(value)}`, { value, className });
     }

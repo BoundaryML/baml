@@ -193,6 +193,30 @@ def test_thrown_class_is_the_generated_class():
         asyncio.run(throw_my_error(8))
 
 
+def test_thrown_union_names_its_member():
+    # Under a union throws type the library writes the thrown value in the
+    # member form (tag 16); the runtime reads it against the declared type.
+    import baml_sdk as s
+
+    def thrown(f, *args):
+        with pytest.raises(BamlError) as e:
+            f(*args)
+        return e.value.value
+
+    v = thrown(s.throw_union_sync, 0)
+    assert isinstance(v, MyError) and v.code == 3
+    assert getattr(thrown(s.throw_union_sync, 1), "why") == "b"
+    for k, want in ((0, 7), (1, "s"), (2, None), (3, True)):
+        v = thrown(s.throw_opt_union_sync, k)
+        assert v == want and type(v) is type(want), (k, v)
+    assert thrown(s.throw_empty_list_sync, 0) == []
+    assert thrown(s.throw_empty_list_sync, 1) == []
+    assert thrown(s.throw_nested_sync, 0) == [1, "a"]
+    with pytest.raises(BamlError) as e:
+        asyncio.run(s.throw_union(1))
+    assert getattr(e.value.value, "why") == "b"
+
+
 def test_panics():
     with pytest.raises(BamlPanic) as e:
         do_panic_sync("kaboom")

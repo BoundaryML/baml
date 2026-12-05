@@ -706,6 +706,10 @@ class _State:
         self.host_names = None  # host class / enum -> describe name (lazy)
         self.type_by_name = {}  # describe name -> describe type
         self.bad = {}  # describe name of a class or enum -> what differs
+        # An exported function's declared throws type, by function id: under
+        # a union of two or more members a thrown value names its member
+        # (tag 16).
+        self.throws_by_fid = {f["id"]: f.get("throws") for f in self.describe["functions"]}
         self._bind(codecs)
 
     # -- binding the generated codecs to this build of the library -------------
@@ -1015,6 +1019,55 @@ class _State:
             fields[f["name"]], p = self.decode_typed(f["type"], b, p)
         return self.instance_by_name(t["qualified_name"], fields), p
 
+    def decode_at(self, t, b, p):
+        """Reads a self-describing value at a position declared `t` (a
+        describe type, None when not known). At a union position the library
+        writes tag 16: a member index into the flat member list `describe`
+        gives there, then the value in that member's typed form (an empty
+        list under `string[] | int[]` says which member it is). Other tags
+        are read as `d_any` reads them, following `t` into lists, maps and
+        tuples, whose items may be union positions too."""
+        if t is None:
+            return d_any(b, p)
+        tag = b[p]
+        k = t.get("kind")
+        if k == "optional":
+            if tag == 0:
+                return None, p + 1
+            t = t["of"]
+            k = t.get("kind")
+        if tag == 16:
+            if k != "union":
+                raise ValueError(f"tag 16 (a union member) where the declared type is {k}")
+            i = _U32u(b, p + 1)[0]
+            return self.decode_typed(t["members"][i], b, p + 5)
+        if tag == 7 and k == "list":
+            n = _U32u(b, p + 1)[0]
+            p += 5
+            out = []
+            for _ in range(n):
+                x, p = self.decode_at(t["of"], b, p)
+                out.append(x)
+            return out, p
+        if tag == 8 and k == "map":
+            n = _U32u(b, p + 1)[0]
+            p += 5
+            out = {}
+            for _ in range(n):
+                key, p = self.decode_at(t["key"], b, p)
+                out[key], p = self.decode_at(t["value"], b, p)
+            return out, p
+        if tag == 9 and k == "tuple":
+            n = _U32u(b, p + 1)[0]
+            items = t.get("items", ())
+            p += 5
+            out = []
+            for j in range(n):
+                x, p = self.decode_at(items[j] if j < len(items) else None, b, p)
+                out.append(x)
+            return tuple(out), p
+        return d_any(b, p)
+
     def decode_typed(self, t, b, p):
         """Reads a typed value against a `describe` type (for classes the SDK
         has no codec for)."""
@@ -1318,7 +1371,7 @@ class _State:
             raise RuntimeError(f"baml_lib_call_sync failed ({rc})")
         self.slots.append(slot)
         if status:
-            raise_status(status, data, fqn)
+            raise_status(status, data, fqn, fid=fid)
         return data
 
     def _start(self, fid, args, target):
@@ -1373,7 +1426,7 @@ class _State:
             raise r
         status, data = r
         if status:
-            raise_status(status, data, fqn)
+            raise_status(status, data, fqn, fid=fid)
         return data
 
     async def call_async(self, fi, args, opts, fqn):
@@ -1412,7 +1465,7 @@ class _State:
             if timer is not None:
                 timer.cancel()
         if status:
-            raise_status(status, data, fqn, asynchronous=True)
+            raise_status(status, data, fqn, asynchronous=True, fid=fid)
         return data
 
     def _time_out(self, cid, fut, timeout_ms, fqn):
@@ -1676,7 +1729,7 @@ class _Cffi:
             raise RuntimeError(f"baml_lib_call_sync failed ({rc})")
         self.slots.append((out, res))
         if status:
-            raise_status(status, data, fqn)
+            raise_status(status, data, fqn, fid=fid)
         return data
 
 
@@ -1703,10 +1756,13 @@ def _check_timeout(timeout_ms):
         raise ValueError("timeout_ms must be an integer in 0…2147483647 or None")
 
 
-def raise_status(status, data, fqn, asynchronous=False):
-    """Turns a finished call's status into the exception today's SDK raises."""
+def raise_status(status, data, fqn, asynchronous=False, fid=None):
+    """Turns a finished call's status into the exception today's SDK raises.
+    A thrown value is read against the function's declared throws type
+    (`fid`), so a union member it names (tag 16) is read."""
     if status == THREW:
-        value, _ = d_any(data, 0)
+        t = _state.throws_by_fid.get(fid) if _state is not None and fid is not None else None
+        value, _ = _state.decode_at(t, data, 0) if t is not None else d_any(data, 0)
         raise BamlError(value, class_name=_class_name(value))
     if status == PANICKED:
         value, _ = d_any(data, 0)
