@@ -343,6 +343,8 @@ function th_list_union(k: int) -> int throws (int | string)[] { throw [k, "x"] }
 function th_map_union(k: int) -> int throws map<string, int | bool> { throw {"a": k, "b": true} }
 function th_tuple_union(k: int) -> int throws (int | string, bool | int) { throw ("s", k) }
 function th_union_order(k: int) -> int throws TE | string { throw "s" }
+function th_kept(k: int) -> int throws null[] | int { throw k }
+function th_kept_list(k: int) -> int throws ("a" | string)[] { throw ["a", "z"] }
 type LitA = "a"
 function th_lit(k: int) -> int throws LitA { throw "a" }
 function th_lit_int(k: int) -> int throws 3 { throw 3 }
@@ -378,6 +380,8 @@ fn main() {
     show("th_map_union", th_map_union_sync(5));
     show("th_tuple_union", th_tuple_union_sync(5));
     show("th_union_order", th_union_order_sync(5));
+    show("th_kept", th_kept_sync(5));
+    show("th_kept_list", th_kept_list_sync(5));
     show("th_lit", th_lit_sync(5));
     show("th_lit_int", th_lit_int_sync(5));
     show("th_lit_bool", th_lit_bool_sync(5));
@@ -425,6 +429,9 @@ fn thrown_values_that_reach_a_changed_type_are_refused() {
         ("th_map_union", "Thrown({\"a\": Int(5), \"b\": Bool(true)})"),
         ("th_tuple_union", "Thrown((String(\"s\"), Int(5)))"),
         ("th_union_order", "Thrown(String(\"s\"))"),
+        // A throws union whose Rust error type keeps one member.
+        ("th_kept", "Thrown(5)"),
+        ("th_kept_list", "Thrown([\"a\", \"z\"])"),
         ("th_lit", "Thrown(\"a\")"),
         ("th_lit_int", "Thrown(3)"),
         ("th_lit_bool", "Thrown(true)"),

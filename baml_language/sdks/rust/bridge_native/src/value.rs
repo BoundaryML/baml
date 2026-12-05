@@ -153,6 +153,12 @@ impl DescribedTy {
 
 const MAX_DEPTH: usize = 256;
 
+/// Reads a value in the typed form of a described type.
+pub(crate) fn decode_typed(r: &mut Reader<'_>, ty: &DescribedTy) -> Result<Value, DecodeError> {
+    let linked = r.linked();
+    typed(r, linked, ty, 0)
+}
+
 /// Reads a self-describing value written at a position whose declared type
 /// is `ty`: where that type is a union, the library names the member (tag
 /// 16, the index in its flat member list, the member's typed form), also
