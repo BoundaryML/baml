@@ -18,11 +18,17 @@ typedef int32_t (*take_fn)(uint64_t, uint8_t *, size_t, size_t *);
 typedef int32_t (*cancel_fn)(uint64_t);
 typedef int32_t (*wake_fd_fn)(void);
 typedef int32_t (*next_event_fn)(void *, uint8_t *, size_t);
+typedef int32_t (*release_fn)(uint64_t);
+typedef int32_t (*host_reply_fn)(uint64_t, uint32_t, const uint8_t *, size_t);
+typedef int32_t (*reply_sync_fn)(uint64_t, uint32_t, const uint8_t *, size_t, uint8_t *, size_t, void *);
 
 static int32_t bl_init(void *f, const void *c, uint8_t *e, size_t n, size_t *l) { return ((init_fn)f)(c, e, n, l); }
 static size_t bl_describe(void *f, uint8_t *o, size_t n) { return ((describe_fn)f)(o, n); }
-static uint64_t bl_call(void *f, uint64_t t, const uint8_t *a, size_t n, uint64_t to) { return ((call_fn)f)(0, t, a, n, to); }
-static int32_t bl_call_sync(void *f, uint64_t t, const uint8_t *a, size_t n, uint64_t to, uint8_t *o, size_t c, void *r) { return ((call_sync_fn)f)(0, t, a, n, to, o, c, r); }
+static uint64_t bl_call(void *f, uint32_t k, uint64_t t, const uint8_t *a, size_t n, uint64_t to) { return ((call_fn)f)(k, t, a, n, to); }
+static int32_t bl_call_sync(void *f, uint32_t k, uint64_t t, const uint8_t *a, size_t n, uint64_t to, uint8_t *o, size_t c, void *r) { return ((call_sync_fn)f)(k, t, a, n, to, o, c, r); }
+static int32_t bl_release(void *f, uint64_t h) { return ((release_fn)f)(h); }
+static int32_t bl_host_reply(void *f, uint64_t id, uint32_t s, const uint8_t *b, size_t n) { return ((host_reply_fn)f)(id, s, b, n); }
+static int32_t bl_reply_sync(void *f, uint64_t id, uint32_t s, const uint8_t *b, size_t n, uint8_t *o, size_t c, void *r) { return ((reply_sync_fn)f)(id, s, b, n, o, c, r); }
 static int32_t bl_take(void *f, uint64_t id, uint8_t *o, size_t c) { return ((take_fn)f)(id, o, c, NULL); }
 static int32_t bl_cancel(void *f, uint64_t id) { return ((cancel_fn)f)(id); }
 static int32_t bl_wake_fd(void *f) { return ((wake_fd_fn)f)(); }
@@ -85,17 +91,30 @@ func (a *cgoAPI) stats(b *initBuf) uintptr {
 	return uintptr(C.bl_describe(a.sym[symStats], bytesPtr(b.out), C.size_t(len(b.out))))
 }
 
-func (a *cgoAPI) call(target uint64, b *callBuf, timeoutMs uint64) uint64 {
-	return uint64(C.bl_call(a.sym[symCall], C.uint64_t(target), bytesPtr(b.args.B), C.size_t(len(b.args.B)), C.uint64_t(timeoutMs)))
+func (a *cgoAPI) call(kind uint32, target uint64, b *callBuf, timeoutMs uint64) uint64 {
+	return uint64(C.bl_call(a.sym[symCall], C.uint32_t(kind), C.uint64_t(target), bytesPtr(b.args.B), C.size_t(len(b.args.B)), C.uint64_t(timeoutMs)))
 }
 
-func (a *cgoAPI) callSync(target uint64, b *callBuf, timeoutMs uint64) int32 {
-	return int32(C.bl_call_sync(a.sym[symCallSync], C.uint64_t(target), bytesPtr(b.args.B), C.size_t(len(b.args.B)), C.uint64_t(timeoutMs),
+func (a *cgoAPI) callSync(kind uint32, target uint64, b *callBuf, timeoutMs uint64) int32 {
+	return int32(C.bl_call_sync(a.sym[symCallSync], C.uint32_t(kind), C.uint64_t(target), bytesPtr(b.args.B), C.size_t(len(b.args.B)), C.uint64_t(timeoutMs),
 		bytesPtr(b.out), C.size_t(len(b.out)), unsafe.Pointer(&b.res)))
 }
 
-func (a *cgoAPI) take(call uint64, b *callBuf) int32 {
-	return int32(C.bl_take(a.sym[symTake], C.uint64_t(call), bytesPtr(b.out), C.size_t(len(b.out))))
+func (a *cgoAPI) take(id uint64, b *callBuf) int32 {
+	return int32(C.bl_take(a.sym[symTake], C.uint64_t(id), bytesPtr(b.out), C.size_t(len(b.out))))
+}
+
+func (a *cgoAPI) replySync(reply uint64, status uint32, b *callBuf) int32 {
+	return int32(C.bl_reply_sync(a.sym[symReplySync], C.uint64_t(reply), C.uint32_t(status), bytesPtr(b.reply.B), C.size_t(len(b.reply.B)),
+		bytesPtr(b.out), C.size_t(len(b.out)), unsafe.Pointer(&b.res)))
+}
+
+func (a *cgoAPI) hostReply(reply uint64, status uint32, b *replyBuf) int32 {
+	return int32(C.bl_host_reply(a.sym[symHostReply], C.uint64_t(reply), C.uint32_t(status), bytesPtr(b.w.B), C.size_t(len(b.w.B))))
+}
+
+func (a *cgoAPI) release(handle uint64) int32 {
+	return int32(C.bl_release(a.sym[symRelease], C.uint64_t(handle)))
 }
 
 func (a *cgoAPI) cancel(call uint64) int32 {

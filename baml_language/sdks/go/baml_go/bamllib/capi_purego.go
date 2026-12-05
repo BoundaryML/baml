@@ -66,8 +66,8 @@ func (a *puregoAPI) stats(b *initBuf) uintptr {
 	return r
 }
 
-func (a *puregoAPI) call(target uint64, b *callBuf, timeoutMs uint64) uint64 {
-	b.argv[0] = targetExport
+func (a *puregoAPI) call(kind uint32, target uint64, b *callBuf, timeoutMs uint64) uint64 {
+	b.argv[0] = uintptr(kind)
 	b.argv[1] = uintptr(target)
 	b.argv[2] = ptr(b.args.B)
 	b.argv[3] = uintptr(len(b.args.B))
@@ -77,8 +77,8 @@ func (a *puregoAPI) call(target uint64, b *callBuf, timeoutMs uint64) uint64 {
 	return uint64(r)
 }
 
-func (a *puregoAPI) callSync(target uint64, b *callBuf, timeoutMs uint64) int32 {
-	b.argv[0] = targetExport
+func (a *puregoAPI) callSync(kind uint32, target uint64, b *callBuf, timeoutMs uint64) int32 {
+	b.argv[0] = uintptr(kind)
 	b.argv[1] = uintptr(target)
 	b.argv[2] = ptr(b.args.B)
 	b.argv[3] = uintptr(len(b.args.B))
@@ -91,13 +91,41 @@ func (a *puregoAPI) callSync(target uint64, b *callBuf, timeoutMs uint64) int32 
 	return int32(r)
 }
 
-func (a *puregoAPI) take(call uint64, b *callBuf) int32 {
-	b.argv[0] = uintptr(call)
+func (a *puregoAPI) take(id uint64, b *callBuf) int32 {
+	b.argv[0] = uintptr(id)
 	b.argv[1] = ptr(b.out)
 	b.argv[2] = uintptr(len(b.out))
 	b.argv[3] = 0
 	r, _, _ := purego.SyscallN(a.sym[symTake], b.argv[:4]...)
 	runtime.KeepAlive(b)
+	return int32(r)
+}
+
+func (a *puregoAPI) replySync(reply uint64, status uint32, b *callBuf) int32 {
+	b.argv[0] = uintptr(reply)
+	b.argv[1] = uintptr(status)
+	b.argv[2] = ptr(b.reply.B)
+	b.argv[3] = uintptr(len(b.reply.B))
+	b.argv[4] = ptr(b.out)
+	b.argv[5] = uintptr(len(b.out))
+	b.argv[6] = uintptr(unsafe.Pointer(&b.res))
+	r, _, _ := purego.SyscallN(a.sym[symReplySync], b.argv[:7]...)
+	runtime.KeepAlive(b)
+	return int32(r)
+}
+
+func (a *puregoAPI) hostReply(reply uint64, status uint32, b *replyBuf) int32 {
+	b.argv[0] = uintptr(reply)
+	b.argv[1] = uintptr(status)
+	b.argv[2] = ptr(b.w.B)
+	b.argv[3] = uintptr(len(b.w.B))
+	r, _, _ := purego.SyscallN(a.sym[symHostReply], b.argv[:4]...)
+	runtime.KeepAlive(b)
+	return int32(r)
+}
+
+func (a *puregoAPI) release(handle uint64) int32 {
+	r, _, _ := purego.SyscallN(a.sym[symRelease], uintptr(handle))
 	return int32(r)
 }
 

@@ -44,7 +44,13 @@ func (p *Program) statusErrorAt(ctx context.Context, status uint32, data []byte,
 			return fmt.Errorf("BAML %s: cannot decode the thrown value: %w", kind, err)
 		}
 		if p.m.NewError != nil {
-			return p.m.NewError(kind, className, message, value)
+			// The bytes are kept (a copy: data may be a reused buffer), so a
+			// callback that returns this error throws the same value on.
+			held := &forwardHeld{values: r.held}
+			if status == StatusThrew {
+				held.throws = throws
+			}
+			return p.m.NewError(kind, className, message, value, append([]byte(nil), data...), held)
 		}
 		return fmt.Errorf("BAML %s: %s: %s", kind, className, message)
 	case StatusExited:
@@ -63,6 +69,15 @@ func (p *Program) statusErrorAt(ctx context.Context, status uint32, data []byte,
 		}
 		return context.Canceled
 	case StatusTimedOut:
+		// The library's timer and Go's can see one deadline in either
+		// order: once the call timed out, wait for the context to say so,
+		// so the error is exactly ctx.Err(), as with the default back end.
+		if done := ctx.Done(); done != nil {
+			if _, ok := ctx.Deadline(); ok {
+				<-done
+				return ctx.Err()
+			}
+		}
 		return context.DeadlineExceeded
 	case StatusRefused:
 		message := string(data)
@@ -71,7 +86,7 @@ func (p *Program) statusErrorAt(ctx context.Context, status uint32, data []byte,
 		// many calls in flight, a platform that cannot switch tasks, a result
 		// that cannot be copied) stay a RefusedError.
 		if strings.HasPrefix(message, "argument") && p.m.NewError != nil {
-			return p.m.NewError("error", "baml.errors.TypeMismatch", message, map[string]any{"message": message})
+			return p.m.NewError("error", "baml.errors.TypeMismatch", message, map[string]any{"message": message}, nil, nil)
 		}
 		return &RefusedError{Message: message}
 	default:
@@ -259,8 +274,13 @@ func (r *Reader) Any(depth int) any {
 		_ = r.String()
 		return r.String()
 	case TagHandle:
-		r.Failf("handles are not supported yet")
-		return nil
+		// A function value, future or object BAML returned inside `unknown`:
+		// Go owns the handle (released when collected).
+		h := r.Handle()
+		r.U8() // kind: 0 function, 1 future, 2 object
+		return h
+	case TagHostValue:
+		return r.hostValueToken()
 	default:
 		r.Failf("unknown self-describing tag %d", tag)
 		return nil
@@ -284,6 +304,10 @@ func (r *Reader) instance(id uint32, depth int) any {
 		return decode(r, depth+1)
 	}
 	t := &r.prog.lib.desc.Types[id]
+	if t.Kind == "opaque" {
+		// An instance of an opaque class is its handle.
+		return r.Handle()
+	}
 	out := make(map[string]any, len(t.Fields))
 	for _, f := range t.Fields {
 		out[f.Name] = r.Node(f.Type, depth+1)
@@ -486,6 +510,10 @@ func (r *Reader) Node(n *TypeNode, depth int) any {
 		return r.Node(n.Members[i], depth+1)
 	case "unknown", "interface":
 		return r.Any(depth)
+	case "host_value":
+		return r.HostValue()
+	case "function", "future":
+		return r.Handle()
 	default:
 		r.Failf("values of type %s cannot cross yet", n.Kind)
 		return nil

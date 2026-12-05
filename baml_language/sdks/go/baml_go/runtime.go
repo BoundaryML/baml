@@ -139,6 +139,9 @@ type Input struct {
 	value    *cffi.InboundValue
 	err      error
 	deferred *inputEncoder
+	// native is the owner of a handle a native library issued (an opaque
+	// instance in a package generated with `backend = "native"`).
+	native any
 }
 
 // inputEncoder is indirect so exported Input retains its original comparable
@@ -314,6 +317,8 @@ func Uint8Array(value []byte) Input {
 type Value struct {
 	value *cffi.BamlOutboundValue
 	owner *resultOwner
+	// native: see NativeOpaqueValue.
+	native any
 }
 
 // Call invokes one fully-qualified BAML callable and blocks until it returns
@@ -716,6 +721,9 @@ type BamlError struct {
 	Trace     []string
 	Value     any
 	payload   *errorPayload
+	// native is the value as a library built with `baml pack --native
+	// --shared` sent it (packages generated with `backend = "native"`).
+	native *nativePayload
 }
 
 func (failure *BamlError) Error() string { return renderBamlError(failure) }

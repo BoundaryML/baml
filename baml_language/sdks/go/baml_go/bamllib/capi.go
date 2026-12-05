@@ -32,16 +32,35 @@ var errUnsupported = errors.New("the native BAML runtime does not support this p
 
 // Return codes and statuses (baml_lib.h).
 const (
-	rcOK          = 0
-	rcTooSmall    = 1
-	rcEmpty       = 2
-	rcAlready     = 3
-	rcUnknownCall = 4
-	rcInitFailed  = -3
+	rcOK            = 0
+	rcTooSmall      = 1
+	rcEmpty         = 2
+	rcAlready       = 3
+	rcUnknownCall   = 4
+	rcUnknownHandle = 5
+	rcHostCall      = 6
+	rcUnknownReply  = 7
+	rcWrongReply    = 8
+	rcInitFailed    = -3
 
-	targetExport = 0
+	targetExport   = 0
+	targetCallable = 1
 
-	eventFinished = 1
+	eventFinished         = 1
+	eventHostCall         = 2
+	eventHostFnDropped    = 3
+	eventUnhandled        = 4
+	eventHostValueDropped = 5
+)
+
+// Statuses of a host function's answer (baml_lib.h, BAML_LIB_REPLY_*).
+const (
+	ReplyReturned  = 0
+	ReplyThrew     = 1
+	ReplyHostError = 2
+	// ReplyPanic raises one self-describing value (a string, or an instance
+	// of a baml.panics class) as a panic in the waiting task.
+	ReplyPanic = 3
 )
 
 // Call statuses (crate README, "Results").
@@ -84,13 +103,34 @@ type cEvent struct {
 
 // callBuf is everything one call hands to C: the argument bytes, room for the
 // result, the result header, and (for the pure-Go loader) the argument array.
+// reply holds a host function's answer on the sync path (reply_sync).
 type callBuf struct {
 	args   Writer
+	reply  Writer
 	out    []byte
 	res    cResult
 	argv   [8]uintptr
-	ch     chan event
+	wt     waiter
 	reader Reader
+	// discard: see waiter.discard.
+	discard func(status uint32, data []byte)
+	// read: this call's result is being read (see event.read).
+	read    epochRead
+	reading bool
+}
+
+// replyBuf is what baml_lib_host_reply receives: a host function's answer
+// to a host-call event.
+type replyBuf struct {
+	w    Writer
+	argv [8]uintptr
+}
+
+//go:noinline
+func newReplyBuf() *replyBuf {
+	b := new(replyBuf)
+	b.w.B = make([]byte, 0, 256)
+	return b
 }
 
 // eventBuf is what the event pump hands to baml_lib_next_event.
@@ -147,11 +187,18 @@ type capi interface {
 	describe(b *initBuf) uintptr
 	stats(b *initBuf) uintptr
 	// call starts an async call with the bytes in b.args.
-	call(target uint64, b *callBuf, timeoutMs uint64) uint64
+	call(kind uint32, target uint64, b *callBuf, timeoutMs uint64) uint64
 	// callSync runs a call on this thread, result into b.out and b.res.
-	callSync(target uint64, b *callBuf, timeoutMs uint64) int32
-	// take copies a kept result into b.out.
-	take(call uint64, b *callBuf) int32
+	callSync(kind uint32, target uint64, b *callBuf, timeoutMs uint64) int32
+	// take copies a kept result (or a host call's arguments, by reply id)
+	// into b.out.
+	take(id uint64, b *callBuf) int32
+	// replySync answers a host call of a sync call with b.reply and waits
+	// for the call, like callSync.
+	replySync(reply uint64, status uint32, b *callBuf) int32
+	// hostReply answers a host-call event with b.w.
+	hostReply(reply uint64, status uint32, b *replyBuf) int32
+	release(handle uint64) int32
 	cancel(call uint64) int32
 	wakeFD() int32
 	// nextEvent pops one event into b.ev and b.out.
@@ -178,6 +225,9 @@ var symbolNames = [...]string{
 	"baml_lib_cancel",
 	"baml_lib_wake_fd",
 	"baml_lib_next_event",
+	"baml_lib_release",
+	"baml_lib_host_reply",
+	"baml_lib_reply_sync",
 }
 
 const (
@@ -190,5 +240,8 @@ const (
 	symCancel
 	symWakeFD
 	symNextEvent
+	symRelease
+	symHostReply
+	symReplySync
 	symCount
 )

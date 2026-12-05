@@ -25,6 +25,7 @@ type FuncDesc struct {
 	Returns       *TypeNode   `json:"returns"`
 	Throws        *TypeNode   `json:"throws"`
 	MayWait       bool        `json:"may_wait"`
+	MethodOf      *uint32     `json:"method_of"`
 	TypeParams    int         `json:"type_params"`
 }
 
@@ -60,6 +61,12 @@ type TypeNode struct {
 	Name    string          `json:"name"`
 	// Bigint marks a bigint literal (format 4): Value is its decimal text.
 	Bigint bool `json:"bigint"`
+	// A function type written in full (a whole parameter or result, format
+	// 4): its parameter types, result and throws.
+	Params  []*TypeNode `json:"params"`
+	Returns *TypeNode   `json:"returns"`
+	Throws  *TypeNode   `json:"throws"`
+	Exact   bool        `json:"exact"`
 
 	mapValue *TypeNode // parsed Value of a map
 }
@@ -92,11 +99,8 @@ func (n *TypeNode) key(p *Program) string {
 		return "bytes"
 	case "interface":
 		return "unknown"
-	case "class", "enum":
-		if n.ID != nil && p != nil && int(*n.ID) < len(p.lib.desc.Types) {
-			return n.Kind + ":" + p.lib.desc.Types[*n.ID].QualifiedName
-		}
-		return n.Kind + ":" + n.Name
+	case "enum":
+		return n.classKey(p)
 	case "list":
 		return "list(" + n.Of.key(p) + ")"
 	case "optional":
@@ -118,6 +122,22 @@ func (n *TypeNode) key(p *Program) string {
 		}
 		sort.Strings(parts)
 		return "union(" + strings.Join(parts, ",") + ")"
+	case "function":
+		if n.Returns == nil {
+			return "function"
+		}
+		parts := make([]string, len(n.Params))
+		for i, param := range n.Params {
+			parts[i] = param.canonicalKey(p)
+		}
+		return "fn(" + strings.Join(parts, ",") + ")->" + n.Returns.canonicalKey(p)
+	case "host_value":
+		return "host_value"
+	case "class":
+		if n.ID != nil && p != nil && int(*n.ID) < len(p.lib.desc.Types) && p.lib.desc.Types[*n.ID].Kind == "host_value" {
+			return "host_value"
+		}
+		return n.classKey(p)
 	case "literal":
 		if n.Bigint {
 			var s string
@@ -128,6 +148,13 @@ func (n *TypeNode) key(p *Program) string {
 	default:
 		return n.Kind
 	}
+}
+
+func (n *TypeNode) classKey(p *Program) string {
+	if n.ID != nil && p != nil && int(*n.ID) < len(p.lib.desc.Types) {
+		return n.Kind + ":" + p.lib.desc.Types[*n.ID].QualifiedName
+	}
+	return n.Kind + ":" + n.Name
 }
 
 // literalKey renders a literal's JSON value: `lit:s:<string>`, `lit:i:<int>`,
@@ -200,6 +227,54 @@ func (n *TypeNode) canonicalKey(p *Program) string {
 	}
 }
 
+// holdsHandles reports whether a value of this type can hold a handle (a
+// function value, a future, an opaque instance, or anything inside
+// `unknown`). seen holds the classes already looked into (nil to start).
+func (n *TypeNode) holdsHandles(p *Program, seen map[uint32]bool) bool {
+	if n == nil {
+		return false
+	}
+	switch n.Kind {
+	case "function", "future", "unknown", "interface":
+		return true
+	case "class":
+		if n.ID == nil || int(*n.ID) >= len(p.lib.desc.Types) {
+			return false
+		}
+		t := &p.lib.desc.Types[*n.ID]
+		if t.Kind == "opaque" {
+			return true
+		}
+		if seen == nil {
+			seen = map[uint32]bool{}
+		}
+		if seen[*n.ID] {
+			return false
+		}
+		seen[*n.ID] = true
+		for _, f := range t.Fields {
+			if f.Type.holdsHandles(p, seen) {
+				return true
+			}
+		}
+		return false
+	}
+	if n.Of.holdsHandles(p, seen) || n.Key.holdsHandles(p, seen) || n.MapValue().holdsHandles(p, seen) {
+		return true
+	}
+	for _, item := range n.Items {
+		if item.holdsHandles(p, seen) {
+			return true
+		}
+	}
+	for _, m := range n.Members {
+		if m.holdsHandles(p, seen) {
+			return true
+		}
+	}
+	return false
+}
+
 // prepare parses what TypeNode keeps lazily (map value types), once, before
 // the description is shared between goroutines.
 func (n *TypeNode) prepare() {
@@ -208,6 +283,11 @@ func (n *TypeNode) prepare() {
 	}
 	n.Of.prepare()
 	n.Key.prepare()
+	n.Returns.prepare()
+	n.Throws.prepare()
+	for _, param := range n.Params {
+		param.prepare()
+	}
 	n.MapValue().prepare()
 	for _, item := range n.Items {
 		item.prepare()
@@ -242,6 +322,22 @@ func (d *Description) funcByName(name string) (*FuncDesc, bool) {
 	for i := range d.Functions {
 		f := &d.Functions[i]
 		if f.QualifiedName == name || (f.QualifiedName == "" && f.Name == name) {
+			return f, true
+		}
+	}
+	return nil, false
+}
+
+// methodByName finds method `method` of the class whose qualified name is
+// owner.
+func (d *Description) methodByName(owner, method string) (*FuncDesc, bool) {
+	t, ok := d.typeByName(owner)
+	if !ok {
+		return nil, false
+	}
+	for i := range d.Functions {
+		f := &d.Functions[i]
+		if f.MethodOf != nil && *f.MethodOf == t.ID && strings.HasSuffix(f.Name, "."+method) {
 			return f, true
 		}
 	}
