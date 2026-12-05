@@ -39,7 +39,10 @@ runs:
       with:
         node-version: '24'
         cache: pnpm
-        cache-dependency-path: ${{ inputs.working-directory }}/pnpm-lock.yaml
+        # Absolute: on Trunk runners the step's cwd is a different path from
+        # GITHUB_WORKSPACE, and hashFiles drops any match outside the
+        # workspace, so a relative path finds no lockfile.
+        cache-dependency-path: ${{ github.workspace }}/${{ inputs.working-directory }}/pnpm-lock.yaml
         registry-url: 'https://registry.npmjs.org'
 
     - name: Install dependencies
