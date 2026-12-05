@@ -161,6 +161,8 @@ pub(crate) struct FunctionLink {
     id: u64,
     /// The result's type, to read a result nobody takes (its handles).
     returns: Arc<DescribedTy>,
+    /// The declared throws type: a thrown value names its member there.
+    throws: Option<Arc<DescribedTy>>,
 }
 
 /// A class or enum of the loaded library.
@@ -399,9 +401,11 @@ impl Linked {
                 let id = f["id"]
                     .as_u64()
                     .ok_or_else(|| format!("`{}` has no id", decl.name))?;
+                let throws = (!f["throws"].is_null()).then(|| Arc::new(DescribedTy::parse(&f["throws"])));
                 Ok(FunctionLink {
                     id,
                     returns: Arc::new(returns),
+                    throws,
                 })
             })
             .collect();
@@ -431,7 +435,7 @@ impl Linked {
 
     /// The first type error among the library types `ids` mention, through
     /// class fields.
-    fn reached_type_error(&self, mut ids: Vec<u32>) -> Option<String> {
+    pub(crate) fn reached_type_error(&self, mut ids: Vec<u32>) -> Option<String> {
         let mut seen = std::collections::HashSet::new();
         while let Some(id) = ids.pop() {
             if !seen.insert(id) {
@@ -1266,12 +1270,14 @@ impl Library {
         decode: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
         thrown: impl FnOnce(&mut Reader<'_>) -> Result<Option<E>, DecodeError>,
     ) -> Result<T, Error<E>> {
-        let id = self.linked.function(function)?.id;
-        call_target_sync(
+        let link = self.linked.function(function)?;
+        let (id, throws) = (link.id, link.throws.clone());
+        call_target_sync_inner(
             &self.linked,
             TARGET_EXPORT,
             id,
             None,
+            throws.as_deref(),
             timeout_ms,
             encode,
             decode,
@@ -1291,13 +1297,14 @@ impl Library {
         thrown: impl FnOnce(&mut Reader<'_>) -> Result<Option<E>, DecodeError>,
     ) -> Result<T, Error<E>> {
         let link = self.linked.function(function)?;
-        let (id, returns) = (link.id, Arc::clone(&link.returns));
+        let (id, returns, throws) = (link.id, Arc::clone(&link.returns), link.throws.clone());
         call_target_inner(
             Arc::clone(&self.linked),
             TARGET_EXPORT,
             id,
             None,
             Some(returns),
+            throws,
             timeout_ms,
             encode,
             decode,
@@ -1321,9 +1328,26 @@ pub(crate) fn call_target_sync<T, E>(
     decode: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
     thrown: impl FnOnce(&mut Reader<'_>) -> Result<Option<E>, DecodeError>,
 ) -> Result<T, Error<E>> {
+    call_target_sync_inner(
+        linked, kind, target, pin, None, timeout_ms, encode, decode, thrown,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn call_target_sync_inner<T, E>(
+    linked: &Arc<Linked>,
+    kind: u32,
+    target: u64,
+    pin: Option<Handle>,
+    throws: Option<&DescribedTy>,
+    timeout_ms: Option<u32>,
+    encode: impl FnOnce(&mut Writer<'_>) -> Result<(), ArgumentError>,
+    decode: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
+    thrown: impl FnOnce(&mut Reader<'_>) -> Result<Option<E>, DecodeError>,
+) -> Result<T, Error<E>> {
     let shared = linked.shared()?;
     let Some(timeout_ms) = deadline(timeout_ms)? else {
-        return finish(linked, TIMED_OUT, &[], decode, thrown);
+        return finish(linked, TIMED_OUT, &[], throws, decode, thrown);
     };
     let api = &shared.api;
     // Results and host-call arguments of this call can carry host values.
@@ -1403,7 +1427,7 @@ pub(crate) fn call_target_sync<T, E>(
                 &out[..len.min(out.len())]
             };
             if !host_call {
-                let result = finish(linked, res.status, bytes, decode, thrown);
+                let result = finish(linked, res.status, bytes, throws, decode, thrown);
                 drop(pins);
                 return result;
             }
@@ -1471,7 +1495,7 @@ pub(crate) async fn call_target<T, E>(
     thrown: impl FnOnce(&mut Reader<'_>) -> Result<Option<E>, DecodeError>,
 ) -> Result<T, Error<E>> {
     call_target_inner(
-        linked, kind, target, pin, None, timeout_ms, encode, decode, thrown,
+        linked, kind, target, pin, None, None, timeout_ms, encode, decode, thrown,
     )
     .await
 }
@@ -1483,6 +1507,7 @@ async fn call_target_inner<T, E>(
     target: u64,
     pin: Option<Handle>,
     returns: Option<Arc<DescribedTy>>,
+    throws: Option<Arc<DescribedTy>>,
     timeout_ms: Option<u32>,
     encode: impl FnOnce(&mut Writer<'_>) -> Result<(), ArgumentError>,
     decode: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
@@ -1490,7 +1515,7 @@ async fn call_target_inner<T, E>(
 ) -> Result<T, Error<E>> {
     let shared = linked.shared()?;
     let Some(timeout_ms) = deadline(timeout_ms)? else {
-        return finish(&linked, TIMED_OUT, &[], decode, thrown);
+        return finish(&linked, TIMED_OUT, &[], throws.as_deref(), decode, thrown);
     };
     let window = Window::open();
     let mut args = Vec::new();
@@ -1522,7 +1547,7 @@ async fn call_target_inner<T, E>(
         running: Vec::new(),
     }
     .await?;
-    let result = finish(&linked, status, &bytes, decode, thrown);
+    let result = finish(&linked, status, &bytes, throws.as_deref(), decode, thrown);
     drop(window);
     result
 }
@@ -1531,6 +1556,7 @@ fn finish<T, E>(
     linked: &Arc<Linked>,
     status: u32,
     bytes: &[u8],
+    throws: Option<&DescribedTy>,
     decode: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
     thrown: impl FnOnce(&mut Reader<'_>) -> Result<Option<E>, DecodeError>,
 ) -> Result<T, Error<E>> {
@@ -1542,8 +1568,13 @@ fn finish<T, E>(
             Ok(value)
         }
         THREW => {
-            let value = dynamic(linked, bytes);
-            let mut r = Reader::new(bytes, linked);
+            let value = match throws {
+                // At its declared throws type, where a union names its member.
+                Some(ty) => crate::value::decode_declared(&mut Reader::new(bytes, linked), ty)
+                    .unwrap_or_else(|e| Value::String(format!("<undecodable: {e}>"))),
+                None => dynamic(linked, bytes),
+            };
+            let mut r = Reader::new(bytes, linked).with_declared(throws);
             match thrown(&mut r) {
                 Ok(Some(e)) if r.finish().is_ok() => Err(Error::Thrown {
                     value: Box::new(e),

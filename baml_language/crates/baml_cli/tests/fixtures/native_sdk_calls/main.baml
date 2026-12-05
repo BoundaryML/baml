@@ -230,6 +230,16 @@ function pick_box(b: ListsBox) -> ListsBox { b }
 
 function pick_list_items(xs: (string[] | int[])[]) -> (string[] | int[])[] { xs }
 
+function pass_empty_ints(f: (x: string[] | int[]) -> string) -> string {
+  let xs: int[] = [];
+  f(xs)
+}
+
+function pass_empty_int_map(f: (x: map<string, int> | map<string, string>) -> string) -> string {
+  let m: map<string, int> = {};
+  f(m)
+}
+
 function make_list_echo() -> (x: string[] | int[]) -> string[] | int[] throws never {
   (x: string[] | int[]) -> string[] | int[] { x }
 }

@@ -366,6 +366,17 @@ fn union_cases() {
         r.as_ref().ok() == Some(&StringListOrIntList::IntList(vec![])),
         &r,
     );
+    // A callback's argument names its member (the library to host).
+    let r = pass_empty_ints_sync(|x: StringListOrIntList| match x {
+        StringListOrIntList::IntList(v) => format!("ints {}", v.len()),
+        StringListOrIntList::StringList(v) => format!("strings {}", v.len()),
+    });
+    check("empty list as a callback argument keeps its member", r.as_deref().ok() == Some("ints 0"), &r);
+    let r = pass_empty_int_map_sync(|x: IntMapOrStringMap| match x {
+        IntMapOrStringMap::IntMap(m) => format!("ints {}", m.len()),
+        IntMapOrStringMap::StringMap(m) => format!("strings {}", m.len()),
+    });
+    check("empty map as a callback argument keeps its member", r.as_deref().ok() == Some("ints 0"), &r);
     // The other member of the same union.
     let r = pick_lists_sync(StringListOrIntList::StringList(vec![]));
     check(

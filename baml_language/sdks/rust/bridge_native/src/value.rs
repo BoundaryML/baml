@@ -195,6 +195,81 @@ pub(crate) fn decode_typed(r: &mut Reader<'_>, ty: &DescribedTy) -> Result<Value
     typed(r, linked, ty, 0)
 }
 
+/// Reads a self-describing value written at a position whose declared type
+/// is `ty`: where that type is a union, the library names the member (tag
+/// 16, the index in its flat member list, the member's typed form), also
+/// inside lists, tuples and map values.
+pub(crate) fn decode_declared(r: &mut Reader<'_>, ty: &DescribedTy) -> Result<Value, DecodeError> {
+    let linked = r.linked();
+    declared(r, linked, ty, 0)
+}
+
+#[allow(clippy::many_single_char_names)]
+fn declared(
+    r: &mut Reader<'_>,
+    linked: &Linked,
+    ty: &DescribedTy,
+    depth: usize,
+) -> Result<Value, DecodeError> {
+    if depth > MAX_DEPTH {
+        return Err(DecodeError::TooDeep);
+    }
+    let d = depth + 1;
+    let core = match ty {
+        DescribedTy::Optional(inner) => inner.as_ref(),
+        other => other,
+    };
+    let start = r.position();
+    Ok(match (r.u8()?, core) {
+        (tag::MEMBER, DescribedTy::Union(members)) => {
+            let index = r.u32()?;
+            let member =
+                members
+                    .get(index as usize)
+                    .ok_or(DecodeError::InvalidUnionOptionIndex {
+                        union: "union",
+                        index,
+                        arm_count: members.len(),
+                    })?;
+            typed(r, linked, member, d)?
+        }
+        (tag::LIST, DescribedTy::List(inner)) => {
+            let n = r.count()?;
+            let mut items = Vec::with_capacity(r.capacity(n));
+            for _ in 0..n {
+                items.push(declared(r, linked, inner, d)?);
+            }
+            Value::List(items)
+        }
+        (tag::MAP, DescribedTy::Map(_, value)) => {
+            let n = r.count()?;
+            let mut entries = Vec::with_capacity(r.capacity(n));
+            for _ in 0..n {
+                let k = dynamic(r, linked, d)?;
+                let v = declared(r, linked, value, d)?;
+                entries.push((k, v));
+            }
+            Value::Map(entries)
+        }
+        (tag::TUPLE, DescribedTy::Tuple(items)) => {
+            let n = r.count()?;
+            if n != items.len() {
+                r.seek(start);
+                return dynamic(r, linked, depth);
+            }
+            let mut out = Vec::with_capacity(n);
+            for item in items {
+                out.push(declared(r, linked, item, d)?);
+            }
+            Value::Tuple(out)
+        }
+        _ => {
+            r.seek(start);
+            dynamic(r, linked, depth)?
+        }
+    })
+}
+
 /// Reads a self-describing value.
 pub fn decode_dynamic(r: &mut Reader<'_>) -> Result<Value, DecodeError> {
     let linked = r.linked();

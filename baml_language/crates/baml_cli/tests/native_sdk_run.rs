@@ -1071,15 +1071,7 @@ fn calls_callbacks_handles_and_methods() {
         "tokio = { version = \"1\", features = [\"rt\", \"rt-multi-thread\", \"macros\", \"time\"] }\n",
     );
     let out = run_host_allowing_failure(&host, &lib);
-    let failed: Vec<&str> = out
-        .lines()
-        .filter(|l| l.contains(": FAIL"))
-        // Pending the library's next tip: a PANIC reply that passes back
-        // the panic exactly as the library handed it (tag 13), and the
-        // member named library to host in self-describing values.
-        .filter(|l| !l.starts_with("nested panic leaves the call as that panic"))
-        .filter(|l| !l.starts_with("empty list through a function value keeps its member"))
-        .collect();
+    let failed: Vec<&str> = out.lines().filter(|l| l.contains(": FAIL")).collect();
     assert!(failed.is_empty(), "{}", out);
     assert!(out.contains("everything released: ok"), "{out}");
 }
