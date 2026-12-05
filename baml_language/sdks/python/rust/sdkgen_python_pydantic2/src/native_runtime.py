@@ -645,12 +645,15 @@ class HandleRef:
         raise TypeError("a value the BAML library holds (a handle) cannot be pickled")
 
     def live(self, what):
-        """The handle id, pinned for the call being encoded."""
-        if self.closed or self.state is None:
-            raise ArgError(f"{what} was closed: its handle is released")
-        if self.state is not _state:
-            raise ArgError(f"{what} belongs to another load of the library")
+        """The handle id, pinned for the call being encoded. The check and
+        the pin are one step under the lock: a `close` on another thread
+        either comes first (refused here) or waits for this pin to go, so
+        the runtime never names a handle after releasing it."""
         with _pin_lock:
+            if self.closed or self.state is None:
+                raise ArgError(f"{what} was closed: its handle is released")
+            if self.state is not _state:
+                raise ArgError(f"{what} belongs to another load of the library")
             self.pins += 1
         _plist("refs").append(self)
         return self.id
