@@ -236,3 +236,23 @@ function make_maps_fn() -> (bool) -> map<string, int> | map<string, string> thro
     if (empty) { m } else { {"k": "v"} }
   }
 }
+
+// Thrown values at a union throws type (the library names the member).
+function throw_union(k: int) -> int throws MyError | string {
+  if (k == 0) { throw "zero" }
+  throw MyError { code: k, message: "u" }
+}
+
+function throw_lists(empty: bool) -> int throws string[] | int[] {
+  let xs: int[] = [];
+  if (empty) { throw xs }
+  throw ["a"]
+}
+
+function make_thrower() -> (bool) -> int throws string[] | int[] throws never {
+  (empty: bool) -> int throws string[] | int[] {
+    let xs: int[] = [];
+    if (empty) { throw xs }
+    throw [1, 2]
+  }
+}

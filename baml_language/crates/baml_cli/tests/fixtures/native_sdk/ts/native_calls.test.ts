@@ -290,6 +290,29 @@ describe("callbacks, as today's back end gives them", () => {
     expect({ ...((await maps(false)) as object) }).toEqual({ k: "v" });
   });
 
+  it("thrown values at a union throws type, from an export and from a function value", async () => {
+    // Expected values taken from today's back end.
+    const caught = async (f: () => unknown) => {
+      try {
+        await f();
+      } catch (e) {
+        return e as any;
+      }
+      throw new Error("no error");
+    };
+    let e = await caught(() => s.throw_union_sync(0));
+    expect(e).toBeInstanceOf(BamlError);
+    expect([e.value, e.className]).toEqual(["zero", undefined]);
+    e = await caught(() => s.throw_union(3));
+    expect(e.value).toBeInstanceOf(MyError);
+    expect(e.className).toBe("user.MyError");
+    expect((await caught(() => s.throw_lists_sync(true))).value).toEqual([]);
+    expect((await caught(() => s.throw_lists(false))).value).toEqual(["a"]);
+    const th = s.make_thrower_sync();
+    expect((await caught(() => th.callSync(true))).value).toEqual([]);
+    expect((await caught(() => th(false))).value).toEqual([1, 2]);
+  });
+
   it("values naming their union member (tag 16) decode against the declared type", async () => {
     const { Reader } = await import("./baml_sdk/_baml_rt.js");
     const u32 = (n: number) => [n & 255, (n >> 8) & 255, (n >> 16) & 255, n >>> 24];

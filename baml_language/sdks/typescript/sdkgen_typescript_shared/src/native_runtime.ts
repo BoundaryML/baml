@@ -323,6 +323,9 @@ export class State {
   readonly describe: any;
   readonly fids: number[] = [];
   readonly why: string[] = [];
+  /** Per function: its declared throws type in `describe` (a thrown value
+   * at a union throws type names its member, tag 16). */
+  readonly throwsTypes: any[] = [];
   /** Describe name of a class or enum whose shape differs -> what differs. */
   readonly bad = new Map<string, string>();
   broken: string | null = null;
@@ -475,6 +478,7 @@ export class State {
     c.FUNCS.forEach((name, i) => {
       index.set(name, i);
       const f = funcs.get(name);
+      this.throwsTypes.push(f?.throws ?? null);
       if (f === undefined) {
         this.fids.push(-1);
         this.why.push(
@@ -703,7 +707,7 @@ export class State {
       this.abortFrame(frame);
       throw e;
     }
-    return this.runSync(0, fid, args, frame, ctl, fqn);
+    return this.runSync(0, fid, args, frame, ctl, fqn, this.throwsTypes[fi]);
   }
 
   /** A sync call of an export (kind 0) or a function value (kind 1). */
@@ -811,7 +815,7 @@ export class State {
       this.abortFrame(frame);
       throw e;
     }
-    return this.runAsync(0, fid, args, frame, ctl, fqn, decode);
+    return this.runAsync(0, fid, args, frame, ctl, fqn, decode, this.throwsTypes[fi]);
   }
 
   async runAsync<T>(
