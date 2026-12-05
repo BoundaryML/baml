@@ -771,9 +771,9 @@ class FnSpec:
     and how a function value's arguments are written (a count, then each
     argument self-describing)."""
 
-    __slots__ = ("names", "ret", "throws", "args", "key")
+    __slots__ = ("names", "ret", "throws", "args", "key", "site")
 
-    def __init__(self, names, ret, throws, args, key):
+    def __init__(self, names, ret, throws, args, key, site=None):
         self.names = names
         self.ret = ret
         # A writer, None when the type declares no `throws` (any value is
@@ -781,6 +781,17 @@ class FnSpec:
         self.throws = throws
         self.args = args
         self.key = key
+        # One site of this function type: a function's describe name and a
+        # parameter index (-1 for the result). The runtime binds the type to
+        # the describe type at that site, where union members are in the
+        # order the library indexes them (a key sorts them: two function
+        # types that differ only in member order share a key).
+        self.site = site
+        if site is not None:
+            _FN_SPECS.append(self)
+
+
+_FN_SPECS = []
 
 
 class NativeClosure:
@@ -1389,13 +1400,10 @@ class _State:
         self.host_names = None  # host class / enum -> describe name (lazy)
         self.type_by_name = {}  # describe name -> describe type
         self.bad = {}  # describe name of a class or enum -> what differs
-        # Function types in full (whole parameters and results), by key.
+        # Function types in full, by FnSpec, bound from each one's own site
+        # when the library loads (`_bind`).
         self.fn_types = {}
-        for f in self.describe["functions"]:
-            for t in [p["type"] for p in f["params"]] + [f["returns"]]:
-                if t.get("kind") == "function" and "params" in t:
-                    self.fn_types.setdefault(self.ckey(t), t)
-        self.fn_results = {}  # function type key -> _FnResult
+        self.fn_results = {}  # FnSpec -> _FnResult
         # An exported function's declared throws type, by function id: under
         # a union of two or more members a thrown value names its member
         # (tag 16).
@@ -1422,6 +1430,16 @@ class _State:
                 funcs[self.types[owner]["qualified_name"] + "." + f["name"].rpartition(".")[2]] = f
             else:
                 funcs[f["name"]] = f
+        # Each function type in full, from its own site (see FnSpec.site).
+        self.fn_types, self.fn_results = {}, {}
+        for spec in _FN_SPECS:
+            f = funcs.get(spec.site[0])
+            if f is None:
+                continue
+            pos = spec.site[1]
+            t = f["returns"] if pos < 0 else (f["params"][pos]["type"] if pos < len(f["params"]) else None)
+            if t is not None and t.get("kind") == "function" and "params" in t and self.ckey(t) == spec.key:
+                self.fn_types[spec] = t
         if c.FUNCS and not any(name in funcs for name in c.FUNCS):
             raise RuntimeError(
                 f"the BAML library {self.path} was not built from this program: "
@@ -2344,7 +2362,7 @@ class _State:
     def _host_args(self, data, spec):
         """A host call's arguments, each read against the declared type of
         its parameter in the callback's function type."""
-        ft = self.fn_types.get(spec.key)
+        ft = self.fn_types.get(spec)
         params = ft["params"] if ft is not None else ()
         n = _U32u(data, 0)[0]
         p = 4
@@ -2358,11 +2376,11 @@ class _State:
         """The result decoder of a call through a function value of type
         `spec`: its result and thrown value read against the declared
         types."""
-        r = self.fn_results.get(spec.key)
+        r = self.fn_results.get(spec)
         if r is None:
-            ft = self.fn_types.get(spec.key)
+            ft = self.fn_types.get(spec)
             r = _FnResult(self, ft["returns"] if ft else None, ft["throws"] if ft else None)
-            self.fn_results[spec.key] = r
+            self.fn_results[spec] = r
         return r
 
     def _answer(self, h, cid, value=_MISSING, exc=None):

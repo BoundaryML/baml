@@ -490,7 +490,6 @@ def test_tag_16_reads_the_member_typed_form():
     read against the declared type of a callback's parameter and of a
     function value's result (before the library sends them)."""
     import struct
-    from types import SimpleNamespace
 
     from baml_sdk import _baml_native as rt
 
@@ -502,10 +501,10 @@ def test_tag_16_reads_the_member_typed_form():
     def is_maps(t):
         return t.get("kind") == "union" and all(m.get("kind") == "map" for m in t["members"])
 
-    cb_key = next(k for k, t in st.fn_types.items() if len(t["params"]) == 2 and is_lists(t["params"][0]) and is_maps(t["params"][1]))
-    lst_key = next(k for k, t in st.fn_types.items() if is_lists(t["returns"]))
-    map_key = next(k for k, t in st.fn_types.items() if is_maps(t["returns"]))
-    ft = st.fn_types[cb_key]
+    cb_spec = next(k for k, t in st.fn_types.items() if len(t["params"]) == 2 and is_lists(t["params"][0]) and is_maps(t["params"][1]))
+    lst_spec = next(k for k, t in st.fn_types.items() if is_lists(t["returns"]))
+    map_spec = next(k for k, t in st.fn_types.items() if is_maps(t["returns"]))
+    ft = st.fn_types[cb_spec]
     li = next(i for i, m in enumerate(ft["params"][0]["members"]) if m["of"]["kind"] == "int")
     mi = next(i for i, m in enumerate(ft["params"][1]["members"]) if m["value"]["kind"] == "int")
     u32 = lambda n: struct.pack("<I", n)  # noqa: E731
@@ -515,21 +514,21 @@ def test_tag_16_reads_the_member_typed_form():
     full_list = b"\x10" + u32(li) + u32(2) + i64(1) + i64(2)
     full_map = b"\x10" + u32(mi) + u32(1) + u32(1) + b"a" + i64(5)
 
-    args = st._host_args(u32(2) + empty_list + empty_map, SimpleNamespace(key=cb_key))
+    args = st._host_args(u32(2) + empty_list + empty_map, cb_spec)
     assert args == [[], {}]
-    args = st._host_args(u32(2) + full_list + full_map, SimpleNamespace(key=cb_key))
+    args = st._host_args(u32(2) + full_list + full_map, cb_spec)
     assert args == [[1, 2], {"a": 5}]
     # The plain form is still read.
     plain = b"\x07" + u32(0) + b"\x08" + u32(0)
-    assert st._host_args(u32(2) + plain, SimpleNamespace(key=cb_key)) == [[], {}]
+    assert st._host_args(u32(2) + plain, cb_spec) == [[], {}]
 
-    lt = st.fn_types[lst_key]["returns"]
-    mt = st.fn_types[map_key]["returns"]
+    lt = st.fn_types[lst_spec]["returns"]
+    mt = st.fn_types[map_spec]["returns"]
     li2 = next(i for i, m in enumerate(lt["members"]) if m["of"]["kind"] == "int")
     mi2 = next(i for i, m in enumerate(mt["members"]) if m["value"]["kind"] == "int")
-    assert st.fn_result(SimpleNamespace(key=lst_key))(b"\x10" + u32(li2) + u32(0)) == []
-    assert st.fn_result(SimpleNamespace(key=lst_key))(b"\x10" + u32(li2) + u32(1) + i64(9)) == [9]
-    assert st.fn_result(SimpleNamespace(key=map_key))(b"\x10" + u32(mi2) + u32(0)) == {}
+    assert st.fn_result(lst_spec)(b"\x10" + u32(li2) + u32(0)) == []
+    assert st.fn_result(lst_spec)(b"\x10" + u32(li2) + u32(1) + i64(9)) == [9]
+    assert st.fn_result(map_spec)(b"\x10" + u32(mi2) + u32(0)) == {}
     # Not a union position: tag 16 is refused.
     with pytest.raises(ValueError):
         st.decode_at({"kind": "int"}, b"\x10" + u32(0) + i64(1), 0)
@@ -545,3 +544,22 @@ def test_function_value_thrown_union_names_its_member():
     with pytest.raises(BamlError) as e:
         asyncio.run(f(1))
     assert getattr(e.value.value, "why") == "fv"
+
+
+def test_function_types_that_differ_only_in_member_order():
+    # Each function type is read with the member order of its own site: the
+    # library names a union member by its index there (tag 16).
+    seen = []
+
+    def cb(m):
+        seen.append(dict(m))
+        return 1
+
+    assert s.order_ab_sync(cb) == 2
+    assert s.order_ba_sync(cb) == 2
+    assert asyncio.run(s.order_ab(cb)) == 2
+    assert seen == [{"k": 1}, {"s": "v"}, {"k": 2}, {"s": "w"}, {"k": 1}, {"s": "v"}]
+    assert dict(s.order_fab_sync().call_sync(True)) == {"k": 1}
+    assert dict(s.order_fab_sync().call_sync(False)) == {"s": "v"}
+    assert dict(s.order_fba_sync().call_sync(True)) == {"k": 2}
+    assert dict(asyncio.run(s.order_fba_sync()(False))) == {"s": "w"}
