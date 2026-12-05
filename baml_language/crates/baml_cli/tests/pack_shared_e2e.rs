@@ -250,6 +250,7 @@ const OK: i32 = 0;
 const TOO_SMALL: i32 = 1;
 const EMPTY: i32 = 2;
 const UNKNOWN_CALL: i32 = 4;
+const UNKNOWN_HANDLE: i32 = 5;
 
 const RETURNED: u32 = 0;
 const THREW: u32 = 1;
@@ -5137,6 +5138,13 @@ function make_tickets(n: int) -> Ticket[] throws never {
     out
 }
 function ticket_n(t: Ticket) -> int throws never { t._n }
+function ticket_sum(ts: Ticket[]) -> int throws never {
+    let s = 0;
+    for (let t in ts) {
+        s += t._n;
+    }
+    s
+}
 function tk_apply(f: () -> Ticket throws never) -> int { ticket_n(f()) }
 function tk_loop(f: () -> Ticket throws never, n: int) -> int {
     let s = 0;
@@ -6910,18 +6918,41 @@ fn shared_function_value_released_while_decoding() {
 #[ignore = "run by shared_function_value_released_while_decoding"]
 fn child_released_while_decoding() {
     let h = Host::load(&pack_shared("boundary_hv_decode_delay", HV_SRC), true);
+    let start = h.live_handles();
+    // Released after the call was accepted, while the worker is held at the
+    // start of decoding: the target is pinned, so the call runs.
     let f = handle_of(&h.returned("make_uv", h.sync("make_uv", &[])));
     let args = uv_args(9_300);
     // SAFETY: valid argument buffer.
     let c = unsafe { (h.call_fn)(1, f, args.as_ptr(), args.len(), 0) };
     assert_ne!(c, 0);
-    // The worker is now held at the start of decoding.
     thread::sleep(Duration::from_millis(100));
     assert_eq!(h.release(f), OK);
     let r = h.wait(c, Duration::from_secs(60));
+    assert_eq!(r.0, RETURNED, "{}", text(&r));
+    // A sync call through a function value released from another thread
+    // while the call decodes (held by the same hook).
+    let f = handle_of(&h.returned("make_uv", h.sync("make_uv", &[])));
+    let h2 = Arc::clone(&h);
+    let releaser = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(h2.release(f), OK);
+    });
+    let r = h.call_value_sync(f, &uv_args(9_302));
+    releaser.join().unwrap();
+    assert_eq!(r.0, RETURNED, "{}", text(&r));
+    // Already released when the call is submitted: refused as before, and
+    // the token in its arguments is still counted (plain arguments: a
+    // released handle has no signature to read a member form against).
+    let f = handle_of(&h.returned("make_uv", h.sync("make_uv", &[])));
+    assert_eq!(h.release(f), OK);
+    let plain = hv(W::new().u32(2).u8(2).i64(7), 9_301).bytes();
+    // SAFETY: valid argument buffer.
+    let c = unsafe { (h.call_fn)(1, f, plain.as_ptr(), plain.len(), 0) };
+    let r = h.wait(c, Duration::from_secs(60));
     assert_eq!(r.0, REFUSED, "{}", text(&r));
-    assert!(text(&r).contains("released"), "{}", text(&r));
-    h.collect_until_dropped(&[(9_300, 1)]);
+    h.collect_until_dropped(&[(9_300, 1), (9_301, 1), (9_302, 1)]);
+    assert!(h.wait_for(Duration::from_secs(10), |h| h.live_handles() == start));
 }
 
 /// A panic reply carrying `baml.panics.Exit { code }` ends the call Exited
@@ -7181,4 +7212,254 @@ fn shared_many_reply_handles_released_at_once() {
     let r = h.run("tk_apply", &host_fn_arg(W::new(), 1703).bytes());
     let _ = h.violation(&r);
     assert!(h.wait_for(Duration::from_secs(10), |h| h.live_handles() == start));
+}
+
+/// After `baml_lib_call` returns a call id the host may release every handle
+/// the call named, its target included: a function value released right
+/// after the call, while the only worker is busy, still runs; cancelled
+/// before it is decoded, the pin goes and the arguments are counted.
+#[test]
+fn shared_function_value_target_released_after_call() {
+    let (h, _one) = pins_host();
+    let start = h.live_handles();
+    for (i, cancel) in [false, true].into_iter().enumerate() {
+        let token = 9_400 + i as u64;
+        let f = handle_of(&h.returned("make_uv", h.sync("make_uv", &[])));
+        let busy = h.call("spin", &W::new().arg().i64(1_000_000_000).bytes());
+        thread::sleep(Duration::from_millis(50));
+        let args = hv(W::new().u32(2).u8(2).i64(7), token).bytes();
+        // SAFETY: valid argument buffer.
+        let c = unsafe { (h.call_fn)(1, f, args.as_ptr(), args.len(), 0) };
+        assert_ne!(c, 0);
+        assert_eq!(h.release(f), OK);
+        assert_eq!(h.release(f), UNKNOWN_HANDLE, "a second release");
+        if cancel {
+            assert_eq!(h.cancel(c), OK);
+        }
+        let _ = h.wait(busy, Duration::from_secs(120));
+        let r = h.wait(c, Duration::from_secs(60));
+        if cancel {
+            assert_eq!(r.0, CANCELLED, "{}", text(&r));
+        } else {
+            assert_eq!(r.0, RETURNED, "{}", text(&r));
+            assert_eq!(h.dyn_dec(&mut Rd::new(&r.1)), json!(1));
+        }
+        h.collect_until_dropped(&[(token, 1)]);
+    }
+    assert!(h.wait_for(Duration::from_secs(10), |h| h.live_handles() == start));
+}
+
+impl Host {
+    /// `baml_lib_reply_sync`, the result taken in full when it is larger
+    /// than the buffer.
+    fn reply_sync_all(&self, reply: u64, status: u32, bytes: &[u8]) -> (u32, Vec<u8>) {
+        let (rc, res, out) = self.reply_sync_rc(reply, status, bytes);
+        match rc {
+            OK => (res.status, out),
+            TOO_SMALL => {
+                let mut big = vec![0u8; res.len as usize];
+                let mut n = 0usize;
+                // SAFETY: valid buffer.
+                let rc2 =
+                    unsafe { (self.take_fn)(res.call, big.as_mut_ptr(), big.len(), &raw mut n) };
+                assert_eq!(rc2, OK);
+                (res.status, big)
+            }
+            other => panic!("reply_sync returned {other}"),
+        }
+    }
+
+    /// The reply id of the host call that call `c` made (waits for it).
+    fn reply_of(&self, c: u64) -> u64 {
+        assert!(self.wait_for(Duration::from_secs(30), |h| {
+            h.seen_calls.lock().unwrap().iter().any(|x| x.0 == c)
+        }));
+        self.seen_calls
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|x| x.0 == c)
+            .unwrap()
+            .1
+    }
+
+    /// Keeps the only worker of a `pins_host` busy for about a second.
+    fn busy(&self) -> u64 {
+        let busy = self.call("spin", &W::new().arg().i64(1_000_000_000).bytes());
+        thread::sleep(Duration::from_millis(50));
+        busy
+    }
+}
+
+/// A handle the host released while bytes accepted earlier still pin it is
+/// refused wherever the host names it after the release: in new argument
+/// bytes, as a new target and in a new reply, through the sync and the async
+/// functions alike. Only the bytes accepted before the release still read it.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_released_handle_is_refused_when_named_again() {
+    let (h, _one) = pins_host();
+    let start = h.live_handles();
+    let refused = |r: &(u32, Vec<u8>), what: &str| {
+        assert_eq!(r.0, REFUSED, "{what}: {}", text(r));
+        assert!(
+            text(r).contains("unknown or released handle"),
+            "{what}: {}",
+            text(r)
+        );
+    };
+    let violation = |r: &(u32, Vec<u8>), what: &str| {
+        let v = h.violation(r);
+        assert!(
+            v.to_string().contains("unknown or released handle"),
+            "{what}: {v}"
+        );
+    };
+    // Host calls waiting for their reply, one async and one sync.
+    h.add_host_fn(1710, |_| None);
+    let hc = h.call("tk_apply", &host_fn_arg(W::new(), 1710).bytes());
+    let reply = h.reply_of(hc);
+    let (rc, res, _) = h.sync_rc("tk_apply", &host_fn_arg(W::new(), 1711).bytes(), 0);
+    assert_eq!(rc, HOST_CALL);
+    let ts = h.tickets(4);
+    for &other in &ts[..3] {
+        assert_eq!(h.release(other), OK);
+    }
+    let t = ts[3];
+    let f = handle_of(&h.returned("make_uv", h.sync("make_uv", &[])));
+    let busy = h.busy();
+    // Accepted before the release: these still read `t` and `f`.
+    let c1 = h.call("ticket_n", &W::new().arg().u64(t).bytes());
+    let args = uv_args(9_500);
+    // SAFETY: valid argument buffer.
+    let c2 = unsafe { (h.call_fn)(1, f, args.as_ptr(), args.len(), 0) };
+    assert_eq!(h.release(t), OK);
+    assert_eq!(h.release(f), OK);
+    // Named after the release, while those pins keep both slots.
+    let c3 = h.call("ticket_n", &W::new().arg().u64(t).bytes());
+    refused(
+        &h.sync("ticket_n", &W::new().arg().u64(t).bytes()),
+        "sync arguments",
+    );
+    let args = uv_args(9_501);
+    // SAFETY: valid argument buffer.
+    let c4 = unsafe { (h.call_fn)(1, f, args.as_ptr(), args.len(), 0) };
+    refused(&h.call_value_sync(f, &uv_args(9_502)), "sync target");
+    assert_eq!(h.host_reply(reply, 0, &h.ticket_reply(t)), OK);
+    violation(
+        &h.reply_sync_all(res.reply, 0, &h.ticket_reply(t)),
+        "sync reply",
+    );
+    let _ = h.wait(busy, Duration::from_secs(120));
+    assert_eq!(
+        h.returned("ticket_n", h.wait(c1, Duration::from_secs(60))),
+        json!(3)
+    );
+    let r = h.wait(c2, Duration::from_secs(60));
+    assert_eq!(r.0, RETURNED, "{}", text(&r));
+    assert_eq!(h.dyn_dec(&mut Rd::new(&r.1)), json!(1));
+    refused(&h.wait(c3, Duration::from_secs(60)), "async arguments");
+    refused(&h.wait(c4, Duration::from_secs(60)), "async target");
+    violation(&h.wait(hc, Duration::from_secs(60)), "async reply");
+    h.collect_until_dropped(&[(9_500, 1), (9_501, 1), (9_502, 1)]);
+    assert!(h.wait_for(Duration::from_secs(10), |h| h.live_handles() == start));
+}
+
+/// One handle named by several accepted buffers (and twice in one of them),
+/// released once: each buffer reads it, and the slot goes with the last.
+#[test]
+fn shared_one_handle_in_several_accepted_buffers() {
+    let (h, _one) = pins_host();
+    let start = h.live_handles();
+    let ts = h.tickets(12);
+    for &other in &ts[..11] {
+        assert_eq!(h.release(other), OK);
+    }
+    let t = ts[11];
+    let busy = h.busy();
+    let c1 = h.call("ticket_n", &W::new().arg().u64(t).bytes());
+    let c2 = h.call("ticket_n", &W::new().arg().u64(t).bytes());
+    let c3 = h.call("ticket_sum", &W::new().arg().u32(2).u64(t).u64(t).bytes());
+    assert_eq!(h.release(t), OK);
+    let _ = h.wait(busy, Duration::from_secs(120));
+    for c in [c1, c2] {
+        let v = h.returned("ticket_n", h.wait(c, Duration::from_secs(60)));
+        assert_eq!(v, json!(11));
+    }
+    let v = h.returned("ticket_sum", h.wait(c3, Duration::from_secs(60)));
+    assert_eq!(v, json!(22));
+    assert!(h.wait_for(Duration::from_secs(10), |h| h.live_handles() == start));
+}
+
+/// A handle in the self-describing handle form (tag 12) is pinned like any
+/// other: in an async call's `unknown` argument and in a host reply read
+/// against `unknown`, both released right after the call function returned.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_tag_12_handles_in_accepted_bytes_are_pinned() {
+    let (h, _one) = pins_host();
+    let start = h.live_handles();
+    let check = |name: &str, r: (u32, Vec<u8>), n: i64| {
+        assert_eq!(r.0, RETURNED, "{name}: {}", text(&r));
+        let v = h.dyn_dec(&mut Rd::new(&r.1));
+        let handle = v["handle"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{name}: {v}"));
+        let v = h.returned(
+            "ticket_n",
+            h.sync("ticket_n", &W::new().arg().u64(handle).bytes()),
+        );
+        assert_eq!(v, json!(n), "{name}");
+        assert_eq!(h.release(handle), OK);
+    };
+    // An argument.
+    let ts = h.tickets(3);
+    let busy = h.busy();
+    let c = h.call(
+        "hv_unknown",
+        &W::new().arg().u8(12).u64(ts[1]).u8(2).bytes(),
+    );
+    assert_eq!(h.release(ts[1]), OK);
+    let _ = h.wait(busy, Duration::from_secs(120));
+    check("hv_unknown", h.wait(c, Duration::from_secs(60)), 1);
+    // A reply.
+    h.add_host_fn(1712, |_| None);
+    let c = h.call("ap_unknown", &host_fn_arg(W::new(), 1712).bytes());
+    let reply = h.reply_of(c);
+    let busy = h.busy();
+    assert_eq!(
+        h.host_reply(reply, 0, &W::new().u8(12).u64(ts[2]).u8(2).bytes()),
+        OK
+    );
+    assert_eq!(h.release(ts[2]), OK);
+    let _ = h.wait(busy, Duration::from_secs(120));
+    check("ap_unknown", h.wait(c, Duration::from_secs(60)), 2);
+    assert_eq!(h.release(ts[0]), OK);
+    assert!(h.wait_for(Duration::from_secs(10), |h| h.live_handles() == start));
+}
+
+/// A reply accepted just before its task is cancelled is never read: its
+/// pins are given back when the task stops waiting, so a handle the host
+/// released right after `host_reply` goes.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_reply_abandoned_by_a_cancel_gives_its_pins_back() {
+    let (h, _one) = pins_host();
+    let start = h.live_handles();
+    let t = h.tickets(1)[0];
+    h.add_host_fn(1713, |_| None);
+    let c = h.call("tk_apply", &host_fn_arg(W::new(), 1713).bytes());
+    let reply = h.reply_of(c);
+    let busy = h.busy();
+    assert_eq!(h.host_reply(reply, 0, &h.ticket_reply(t)), OK);
+    assert_eq!(h.release(t), OK);
+    assert_eq!(h.cancel(c), OK);
+    let _ = h.wait(busy, Duration::from_secs(120));
+    let r = h.wait(c, Duration::from_secs(60));
+    assert_eq!(r.0, CANCELLED, "{}", text(&r));
+    assert!(
+        h.wait_for(Duration::from_secs(10), |h| h.live_handles() == start),
+        "handles {} after, {start} before",
+        h.live_handles()
+    );
 }

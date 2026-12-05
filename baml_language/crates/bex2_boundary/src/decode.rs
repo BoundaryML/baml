@@ -26,7 +26,7 @@ use crate::{
         ARG_OMITTED, ARG_PRESENT, FUNCTION_ARG_HANDLE, FUNCTION_ARG_HOST, MAX_DEPTH, Reader,
         dyn_tag, handle_kind,
     },
-    handles::{HandleTable, Origin},
+    handles::{Accepted, HandleTable, Origin},
     hostvalue::{new_host_value, report_unkept, report_unkept_fn},
     library::EventSink,
     program::{
@@ -214,10 +214,14 @@ enum Shape {
 /// Where values made from host bytes report: the event sink (for the drop
 /// notices of host functions and host values) and the call whose bytes
 /// these are (host functions route their host calls by it; host values name
-/// it in their drop event).
+/// it in their drop event), and when the bytes were accepted (for the
+/// handles they name).
 pub struct HostCtx {
     pub sink: Arc<EventSink>,
     pub call: u64,
+    /// When the bytes were accepted: a handle whose release is pending
+    /// resolves only for bytes accepted before the release.
+    pub at: Accepted,
 }
 
 /// Decodes one self-describing value (a host function's reply) on `worker`,
@@ -871,7 +875,7 @@ impl<'a> Decoder<'_, '_, 'a> {
     fn handle_dyn(&self, id: u64) -> Result<Dyn<'a>, String> {
         let v = self
             .handles
-            .get(id)
+            .get(id, self.host.at)
             .ok_or_else(|| format!("unknown or released handle {id:#x}"))?;
         let class = if v.type_id() == tag::INSTANCE {
             // SAFETY: a live instance (the worker is running) with a static class.
@@ -888,7 +892,7 @@ impl<'a> Decoder<'_, '_, 'a> {
         let id = self.r.u64()?;
         let (_, origin) = self
             .handles
-            .get_with_origin(id)
+            .get_with_origin(id, self.host.at)
             .ok_or_else(|| format!("unknown or released handle {id:#x}"))?;
         if depth != 0 {
             return Err(format!(
@@ -947,7 +951,7 @@ impl<'a> Decoder<'_, '_, 'a> {
     /// The value of a handle read earlier (it may have been released since).
     fn handle_value(&self, id: u64) -> Result<Value, String> {
         self.handles
-            .get(id)
+            .get(id, self.host.at)
             .ok_or_else(|| format!("handle {id:#x} was released while the call started"))
     }
 

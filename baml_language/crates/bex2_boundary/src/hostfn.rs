@@ -428,6 +428,7 @@ unsafe fn call_host(
     };
     // The handles the host named in the reply stay pinned until the value is
     // built and stored (the guard unpins as this function returns).
+    let at = pins.at;
     let _pins = PinGuard(lib.handles(), pins);
     // 4. Check and build the answer on the live worker; store or throw it
     //    before anything else allocates. Host values in it report to the
@@ -435,6 +436,7 @@ unsafe fn call_host(
     let ctx = HostCtx {
         sink: lib.events_sink(),
         call,
+        at,
     };
     let ty = match status {
         REPLY_RETURNED => sig.ret,
@@ -555,7 +557,7 @@ unsafe fn call_host(
 
 /// Gives back the pins of a host reply's handles when dropped.
 #[cfg(target_arch = "aarch64")]
-struct PinGuard<'a>(&'a crate::handles::HandleTable, Vec<u64>);
+struct PinGuard<'a>(&'a crate::handles::HandleTable, crate::handles::Pinned);
 
 #[cfg(target_arch = "aarch64")]
 impl Drop for PinGuard<'_> {
