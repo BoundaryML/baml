@@ -715,9 +715,9 @@ The type checker runs two passes:
 
 **Pass 1 — Which aliases are recursive?** A DFS walks through the alias map, following all type constructors. Any alias found in a cycle is marked recursive.
 
-**Pass 2 — Which cycles are valid?** The checker groups recursive aliases into strongly connected components and computes which aliases are productive. It starts with an empty set and repeatedly adds aliases whose bodies have a base case, using the aliases already in the set. If any alias in a cycle is still missing at the end, every alias in that component receives E0068. See [the declaration cycle check](crates/baml_type/src/decl_cycles.rs).
+**Pass 2 — Which cycles are valid?** The checker groups recursive aliases into strongly connected components. Starting with an empty set of productive aliases, it repeatedly adds aliases whose bodies satisfy the rules below. If a component still contains an unmarked alias when the set stops growing, every alias in that component receives E0068. See [the declaration cycle check](crates/baml_type/src/decl_cycles.rs).
 
-A union needs one productive arm. A tuple needs every element to be productive. Lists and maps have empty values, and an optional has `null` as a base case.
+A reference to a local alias is productive once the referenced alias is in the set. A union needs one productive arm, a tuple needs every element to be productive, and `never` is unproductive. The checker counts other types as productive immediately. Lists and maps admit empty values, and an optional admits `null`. For a class type, this check does not inspect its fields or type arguments.
 
 | Definition | Valid? | Why |
 |---|---|---|
@@ -726,6 +726,7 @@ A union needs one productive arm. A tuple needs every element to be productive. 
 | `type A = A \| string` | Valid | A string satisfies the union |
 | `type A = A[]` | Valid | The empty list satisfies the alias |
 | `type A = (int, A)` | Invalid | Constructing the second element still requires an `A` |
+| `type A = Box<A>`, with `class Box<T> { value T }` | Accepted | The class type counts as productive even with a recursive argument |
 | `type A = B[], type B = A` | Valid | The empty list is a base case for both aliases |
 | `type A = B?, type B = A` | Valid | `null` is a base case for both aliases |
 
