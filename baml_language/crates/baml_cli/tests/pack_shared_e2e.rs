@@ -292,6 +292,9 @@ struct Ev {
 /// bytes)` to reply, or `None` to never reply.
 type HostFnImpl = Arc<dyn Fn(&[u8]) -> Option<(u32, Vec<u8>)> + Send + Sync>;
 
+/// Run after the dispatcher answered a host call, with `host_reply`'s code.
+type PostReply = Arc<dyn Fn(i32) + Send + Sync>;
+
 type InitFn = unsafe extern "C" fn(*const Config, *mut u8, usize, *mut usize) -> i32;
 type DescribeFn = unsafe extern "C" fn(*mut u8, usize) -> usize;
 type CallFn = unsafe extern "C" fn(u32, u64, *const u8, usize, u64) -> u64;
@@ -328,6 +331,9 @@ struct Host {
     unhandled: Mutex<Vec<(u64, u32, Vec<u8>)>>,
     /// `(call, token)` of every `HOST_VALUE_DROPPED` event.
     hv_dropped: Mutex<Vec<(u64, u64)>>,
+    /// Run after the dispatcher's `host_reply` for a host function returns
+    /// (with its return code).
+    post_reply: Mutex<HashMap<u64, PostReply>>,
     /// Every `UNHANDLED` (4) and `HOST_VALUE_DROPPED` (5) event in arrival
     /// order: `(kind, token for 5, bytes for 4)`.
     order: Mutex<Vec<(u32, u64, Vec<u8>)>>,
@@ -401,6 +407,7 @@ impl Host {
                 unhandled: Mutex::new(Vec::new()),
                 hv_dropped: Mutex::new(Vec::new()),
                 order: Mutex::new(Vec::new()),
+                post_reply: Mutex::new(HashMap::new()),
             }
         };
         let host = Arc::new(host);
@@ -465,7 +472,12 @@ impl Host {
                                     .push((ev.call, ev.reply, ev.host_fn));
                                 let f = self.fn_impls.lock().unwrap().get(&ev.host_fn).cloned();
                                 if let Some((st, out)) = f.and_then(|f| f(&bytes)) {
-                                    self.host_reply(ev.reply, st, &out);
+                                    let rc = self.host_reply(ev.reply, st, &out);
+                                    let after =
+                                        self.post_reply.lock().unwrap().get(&ev.host_fn).cloned();
+                                    if let Some(after) = after {
+                                        after(rc);
+                                    }
                                 }
                             }
                             3 => self.dropped.lock().unwrap().push(ev.host_fn),
@@ -5112,6 +5124,29 @@ function opts_unknown() -> unknown throws never {
 function cb_writer_opts(f: (baml.csv.WriterOptions) -> int throws never) -> int {
     f(baml.csv.WriterOptions { quote_style: "all", terminator: "crlf" })
 }
+class Ticket {
+    _n: int,
+}
+function make_tickets(n: int) -> Ticket[] throws never {
+    let out: Ticket[] = [];
+    let i = 0;
+    while (i < n) {
+        out.push(Ticket { _n: i });
+        i += 1;
+    }
+    out
+}
+function ticket_n(t: Ticket) -> int throws never { t._n }
+function tk_apply(f: () -> Ticket throws never) -> int { ticket_n(f()) }
+function tk_loop(f: () -> Ticket throws never, n: int) -> int {
+    let s = 0;
+    let i = 0;
+    while (i < n) {
+        s += ticket_n(f());
+        i += 1;
+    }
+    s
+}
 function hv_nap(v: baml.host.Value, ms: int) -> int {
     baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
     ms
@@ -6968,4 +7003,182 @@ fn shared_classes_in_function_signatures_are_listed() {
     assert_eq!(arg["class"], "WriterOptions", "{arg}");
     let quote_style = &arg["fields"]["quote_style"];
     assert_eq!(quote_style["value"], "all", "{arg}");
+}
+
+// ============================================================================
+// Handles named in accepted bytes stay valid until the library reads them
+// ============================================================================
+
+/// A library with one worker, so a busy call keeps a woken task waiting.
+/// The tests using it hold the returned guard: they compare its handle count
+/// before and after, so they run one at a time.
+fn pins_host() -> (Arc<Host>, std::sync::MutexGuard<'static, ()>) {
+    static HOST: OnceLock<Arc<Host>> = OnceLock::new();
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let guard = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let h = Arc::clone(
+        HOST.get_or_init(|| Host::load_with(&pack_shared("boundary_hv_pins", HV_SRC), true, 1, 0)),
+    );
+    (h, guard)
+}
+
+impl Host {
+    fn live_handles(&self) -> u64 {
+        self.stats()["handles"].as_u64().unwrap()
+    }
+
+    /// `n` fresh `Ticket` handles (ticket `i` holds `i`).
+    fn tickets(&self, n: i64) -> Vec<u64> {
+        let r = self.sync("make_tickets", &W::new().arg().i64(n).bytes());
+        assert_eq!(r.0, RETURNED, "{}", text(&r));
+        let mut rd = Rd::new(&r.1);
+        (0..rd.u32()).map(|_| rd.u64()).collect()
+    }
+
+    /// The reply bytes for a `Ticket` result: tag 10, its type id, the handle.
+    fn ticket_reply(&self, handle: u64) -> Vec<u8> {
+        W::new()
+            .u8(10)
+            .u32(self.type_id("Ticket"))
+            .u64(handle)
+            .bytes()
+    }
+}
+
+/// The host releases a handle right after `host_reply` returned OK, while the
+/// only worker computes for about a second before the task resumes: the
+/// task still reads the object, and the slot goes once it has.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_reply_handle_released_after_host_reply() {
+    let (h, _one) = pins_host();
+    let start = h.live_handles();
+    let t = h.tickets(1)[0];
+    h.add_host_fn(1700, |_| None);
+    let c = h.call("tk_apply", &host_fn_arg(W::new(), 1700).bytes());
+    assert!(h.wait_for(Duration::from_secs(30), |h| {
+        h.seen_calls.lock().unwrap().iter().any(|x| x.0 == c)
+    }));
+    let reply = h
+        .seen_calls
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|x| x.0 == c)
+        .unwrap()
+        .1;
+    let busy = h.call("spin", &W::new().arg().i64(1_000_000_000).bytes());
+    thread::sleep(Duration::from_millis(50));
+    assert_eq!(h.host_reply(reply, 0, &h.ticket_reply(t)), OK);
+    assert_eq!(h.release(t), OK);
+    let _ = h.wait(busy, Duration::from_secs(120));
+    let v = h.returned("tk_apply", h.wait(c, Duration::from_secs(60)));
+    assert_eq!(v, json!(0));
+    assert!(h.wait_for(Duration::from_secs(10), |h| h.live_handles() == start));
+}
+
+/// The same through `reply_sync`, the release coming from another thread
+/// while `reply_sync` waits for the call.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_reply_handle_released_during_reply_sync() {
+    let (h, _one) = pins_host();
+    let start = h.live_handles();
+    let t = h.tickets(1)[0];
+    let (rc, res, _) = h.sync_rc("tk_apply", &host_fn_arg(W::new(), 1701).bytes(), 0);
+    assert_eq!(rc, HOST_CALL);
+    let busy = h.call("spin", &W::new().arg().i64(1_000_000_000).bytes());
+    thread::sleep(Duration::from_millis(50));
+    let h2 = Arc::clone(&h);
+    let releaser = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(200));
+        assert_eq!(h2.release(t), OK);
+    });
+    let (rc, res2, out) = h.reply_sync_rc(res.reply, 0, &h.ticket_reply(t));
+    releaser.join().unwrap();
+    assert_eq!(rc, OK);
+    assert_eq!(h.returned("tk_apply", (res2.status, out)), json!(0));
+    let _ = h.wait(busy, Duration::from_secs(120));
+    assert!(h.wait_for(Duration::from_secs(10), |h| h.live_handles() == start));
+}
+
+/// An async call's handle argument released right after `baml_lib_call`
+/// returned: the call, started a second later, still sees the object. A call
+/// cancelled before it decodes gives its pins back.
+#[test]
+fn shared_argument_handle_released_after_call() {
+    let (h, _one) = pins_host();
+    let start = h.live_handles();
+    let ts = h.tickets(3);
+    let busy = h.call("spin", &W::new().arg().i64(1_000_000_000).bytes());
+    thread::sleep(Duration::from_millis(50));
+    let c = h.call("ticket_n", &W::new().arg().u64(ts[2]).bytes());
+    assert_eq!(h.release(ts[2]), OK);
+    // Cancelled before it decodes: its pin goes, the handle with it.
+    let c2 = h.call("ticket_n", &W::new().arg().u64(ts[1]).bytes());
+    assert_eq!(h.release(ts[1]), OK);
+    assert_eq!(h.cancel(c2), OK);
+    assert_eq!(h.release(ts[0]), OK);
+    let _ = h.wait(busy, Duration::from_secs(120));
+    let v = h.returned("ticket_n", h.wait(c, Duration::from_secs(60)));
+    assert_eq!(v, json!(2));
+    assert_eq!(h.wait(c2, Duration::from_secs(60)).0, CANCELLED);
+    assert!(h.wait_for(Duration::from_secs(10), |h| h.live_handles() == start));
+}
+
+/// One long-lived host function answers many host calls, each with a fresh
+/// handle the host releases as soon as `host_reply` returned: the library's
+/// handle count returns to where it started (the handles do not wait for the
+/// host function to be dropped). Refused replies give their pins back too.
+#[cfg(target_arch = "aarch64")]
+#[test]
+#[allow(
+    clippy::many_single_char_names,
+    reason = "short names for the shared queues"
+)]
+fn shared_many_reply_handles_released_at_once() {
+    let (h, _one) = pins_host();
+    let start = h.live_handles();
+    let stress = std::env::var("BAML_GC_STRESS").is_ok_and(|v| v == "1");
+    let n: i64 = if stress { 10_000 } else { 100_000 };
+    let queue = Arc::new(Mutex::new(std::collections::VecDeque::from(h.tickets(n))));
+    let sent = Arc::new(Mutex::new(std::collections::VecDeque::new()));
+    let ticket_id = h.type_id("Ticket");
+    let (q, s1) = (Arc::clone(&queue), Arc::clone(&sent));
+    h.add_host_fn(1702, move |_| {
+        let t = q.lock().unwrap().pop_front().expect("a ticket per call");
+        s1.lock().unwrap().push_back(t);
+        Some((0, W::new().u8(10).u32(ticket_id).u64(t).bytes()))
+    });
+    let (h2, s2) = (Arc::clone(&h), Arc::clone(&sent));
+    h.post_reply.lock().unwrap().insert(
+        1702,
+        Arc::new(move |rc| {
+            assert_eq!(rc, OK);
+            let t = s2.lock().unwrap().pop_front().unwrap();
+            assert_eq!(h2.release(t), OK);
+        }),
+    );
+    let r = h.run("tk_loop", &host_fn_arg(W::new(), 1702).arg().i64(n).bytes());
+    let v = h.returned("tk_loop", r);
+    assert_eq!(v, json!(n * (n - 1) / 2));
+    assert!(
+        h.wait_for(Duration::from_secs(30), |h| h.live_handles() == start),
+        "handles {} after, {start} before",
+        h.live_handles()
+    );
+    // A refused reply (a handle, then trailing garbage) gives its pin back.
+    let t = h.tickets(1)[0];
+    let bytes = [h.ticket_reply(t), vec![0xff]].concat();
+    h.add_host_fn(1703, move |_| Some((0, bytes.clone())));
+    let h3 = Arc::clone(&h);
+    h.post_reply
+        .lock()
+        .unwrap()
+        .insert(1703, Arc::new(move |_| assert_eq!(h3.release(t), OK)));
+    let r = h.run("tk_apply", &host_fn_arg(W::new(), 1703).bytes());
+    let _ = h.violation(&r);
+    assert!(h.wait_for(Duration::from_secs(10), |h| h.live_handles() == start));
 }

@@ -104,6 +104,12 @@ pub struct Program {
     pub host_value: *const ClassObject,
     pub host_callable: *const ClassObject,
     pub contract_violation: *const ClassObject,
+    /// Per type object reachable from a signature (function types' insides
+    /// included): whether a value of it can hold a handle, so bytes of that
+    /// type need their handles pinned while the library holds them.
+    handle_types: HashMap<usize, bool>,
+    /// Per exported function: whether its arguments can hold a handle.
+    args_handles: Vec<bool>,
 }
 
 // SAFETY: every pointer here targets immutable static `.rodata` of the program.
@@ -235,6 +241,8 @@ impl Program {
             host_value,
             host_callable,
             contract_violation,
+            handle_types: HashMap::new(),
+            args_handles: Vec::new(),
         };
         for t in listed {
             if t.ty.is_null() {
@@ -266,9 +274,25 @@ impl Program {
                 roots.push(sig.throws);
             }
         }
-        for ty in roots {
+        for &ty in &roots {
             prog.discover(ty, &mut seen);
         }
+        for &ty in &roots {
+            prog.handle_types
+                .entry(ty as usize)
+                .or_insert_with(|| can_hold_handle(ty, &mut HashSet::new()));
+        }
+        prog.args_handles = funcs
+            .iter()
+            .map(|f| {
+                Self::params(f).iter().any(|p| {
+                    prog.handle_types
+                        .get(&(p.ty as usize))
+                        .copied()
+                        .unwrap_or(true)
+                })
+            })
+            .collect();
         prog
     }
 
@@ -342,6 +366,26 @@ impl Program {
     pub fn class_of(&self, id: u32) -> Option<*const ClassObject> {
         let t = self.types.get(id as usize)?;
         (!t.class.is_null()).then_some(t.class)
+    }
+
+    /// Whether a value of declared type `ty` can hold a handle (an opaque
+    /// object, a function value or future, or anything self-describing).
+    /// Unknown types (null, or not reachable from a signature) say yes.
+    pub fn carries_handles(&self, ty: *const TypeObject) -> bool {
+        ty.is_null()
+            || self
+                .handle_types
+                .get(&(ty as usize))
+                .copied()
+                .unwrap_or(true)
+    }
+
+    /// Whether the arguments of exported function `func_id` can hold a handle.
+    pub fn args_carry_handles(&self, func_id: u32) -> bool {
+        self.args_handles
+            .get(func_id as usize)
+            .copied()
+            .unwrap_or(true)
     }
 
     /// The class or enum with qualified name `name`, when the program emits it.
@@ -942,6 +986,41 @@ pub fn class_name(class: *const ClassObject) -> String {
         name.to_string()
     } else {
         format!("{pkg}.{name}")
+    }
+}
+
+/// Whether a value of type `ty` can hold a handle: an opaque class, a
+/// function or future, `unknown` or an interface (self-describing: tag 12),
+/// or a class, container or union reaching one. `seen` makes the walk visit
+/// each type once (a type seen before adds nothing to the answer).
+fn can_hold_handle(ty: *const TypeObject, seen: &mut HashSet<usize>) -> bool {
+    if ty.is_null() {
+        return true;
+    }
+    if !seen.insert(ty as usize) {
+        return false;
+    }
+    // SAFETY: a static type object.
+    let t = unsafe { &*ty };
+    match t.kind {
+        TypeKind::Unknown | TypeKind::Interface | TypeKind::Function | TypeKind::Future => true,
+        TypeKind::Class => {
+            if t.class.is_null() || is_host_value_class(t.class) {
+                return false;
+            }
+            // SAFETY: a static class object.
+            let cls = unsafe { &*t.class };
+            is_opaque_class(cls)
+                || class_fields(cls)
+                    .iter()
+                    .any(|fd| can_hold_handle(fd.ty, seen))
+        }
+        TypeKind::Array
+        | TypeKind::Map
+        | TypeKind::Tuple
+        | TypeKind::Optional
+        | TypeKind::Union => type_args(t).iter().any(|&a| can_hold_handle(a, seen)),
+        _ => false,
     }
 }
 
