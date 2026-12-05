@@ -251,6 +251,20 @@ impl Program {
             roots.extend(Self::params(f).iter().map(|p| p.ty));
             roots.push(f.return_ty);
             roots.push(info.throws);
+            // The types inside a whole parameter's or result's function type
+            // (`describe` writes them): a class that appears only there (a
+            // host function's parameter, a function value's result) is listed
+            // too, so a host can read it, and it crosses as tag 10.
+            for sig in info
+                .param_sigs
+                .iter()
+                .flatten()
+                .chain(info.return_sig.iter())
+            {
+                roots.extend(sig_params(sig).iter().copied());
+                roots.push(sig.ret);
+                roots.push(sig.throws);
+            }
         }
         for ty in roots {
             prog.discover(ty, &mut seen);

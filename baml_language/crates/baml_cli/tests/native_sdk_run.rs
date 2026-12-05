@@ -344,6 +344,10 @@ function th_unrel(k: int) -> int throws Unrel { throw Unrel { z: k } }
 function th_tuple(k: int) -> int throws (int, string) { throw (k, "t") }
 function th_tuples(k: int) -> int throws (Unrel, int[])[] { throw [(Unrel { z: k }, [k, k])] }
 function plain(k: int) -> int { k + 1 }
+function th_list_union(k: int) -> int throws (int | string)[] { throw [k, "x"] }
+function th_map_union(k: int) -> int throws map<string, int | bool> { throw {"a": k, "b": true} }
+function th_tuple_union(k: int) -> int throws (int | string, bool | int) { throw ("s", k) }
+function th_union_order(k: int) -> int throws TE | string { throw "s" }
 type LitA = "a"
 function th_lit(k: int) -> int throws LitA { throw "a" }
 function th_lit_int(k: int) -> int throws 3 { throw 3 }
@@ -375,6 +379,10 @@ fn main() {
     show("th_tuple", th_tuple_sync(5));
     show("th_tuples", th_tuples_sync(5));
     show("plain", plain_sync(5));
+    show("th_list_union", th_list_union_sync(5));
+    show("th_map_union", th_map_union_sync(5));
+    show("th_tuple_union", th_tuple_union_sync(5));
+    show("th_union_order", th_union_order_sync(5));
     show("th_lit", th_lit_sync(5));
     show("th_lit_int", th_lit_int_sync(5));
     show("th_lit_bool", th_lit_bool_sync(5));
@@ -416,6 +424,12 @@ fn thrown_values_that_reach_a_changed_type_are_refused() {
         ("th_tuple", "Thrown((5, \"t\"))"),
         ("th_tuples", "Thrown([(Unrel { z: 5 }, [5, 5])])"),
         ("plain", "Ok(6)"),
+        // Unions inside a thrown value name their member too (library
+        // 0a27d6e98f), in the library's member order.
+        ("th_list_union", "Thrown([Int(5), String(\"x\")])"),
+        ("th_map_union", "Thrown({\"a\": Int(5), \"b\": Bool(true)})"),
+        ("th_tuple_union", "Thrown((String(\"s\"), Int(5)))"),
+        ("th_union_order", "Thrown(String(\"s\"))"),
         ("th_lit", "Thrown(\"a\")"),
         ("th_lit_int", "Thrown(3)"),
         ("th_lit_bool", "Thrown(true)"),

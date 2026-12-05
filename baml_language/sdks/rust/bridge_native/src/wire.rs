@@ -284,18 +284,45 @@ impl<'a> Reader<'a> {
     ///
     /// A member that reaches a class or enum the library defines
     /// differently than the SDK is an error, never a value.
+    ///
+    /// `path` is where the union sits inside the declared type: `e` a
+    /// list element, `v` a map value, `tN.` tuple slot N.
     pub fn member_arm(
         &self,
         index: u32,
+        path: &str,
         arms: &[&[&str]],
     ) -> Result<Option<(usize, u32)>, DecodeError> {
-        let Some(declared) = self.declared else {
+        use crate::value::DescribedTy as D;
+        fn strip(ty: &D) -> &D {
+            match ty {
+                D::Optional(inner) => inner.as_ref(),
+                other => other,
+            }
+        }
+        let Some(mut declared) = self.declared else {
             return Ok(None);
         };
-        let core = match declared {
-            crate::value::DescribedTy::Optional(inner) => inner.as_ref(),
-            other => other,
-        };
+        let mut rest = path;
+        while let Some(c) = rest.chars().next() {
+            rest = &rest[1..];
+            declared = match (c, strip(declared)) {
+                ('e', D::List(inner)) => inner,
+                ('v', D::Map(_, value)) => value,
+                ('t', D::Tuple(items)) => {
+                    let Some((n, after)) = rest.split_once('.') else {
+                        return Ok(None);
+                    };
+                    rest = after;
+                    match n.parse::<usize>().ok().and_then(|n| items.get(n)) {
+                        Some(item) => item,
+                        None => return Ok(None),
+                    }
+                }
+                _ => return Ok(None),
+            };
+        }
+        let core = strip(declared);
         let crate::value::DescribedTy::Union(members) = core else {
             return Ok(None);
         };
