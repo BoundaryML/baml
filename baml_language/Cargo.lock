@@ -7387,6 +7387,7 @@ dependencies = [
  "baml_base",
  "baml_sdkgen_types",
  "baml_type",
+ "num-bigint",
 ]
 
 [[package]]

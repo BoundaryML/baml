@@ -1,0 +1,121 @@
+//go:build !bamllib_cgo && (darwin || linux) && (amd64 || arm64)
+
+package bamllib
+
+import (
+	"runtime"
+	"unsafe"
+
+	"github.com/ebitengine/purego"
+)
+
+// CallPath names the implementation that calls C, for tests and benchmarks.
+const CallPath = "purego"
+
+// puregoAPI calls the library's C functions with purego.SyscallN. Each call
+// fills the argument array of the heap buffer it was given and passes it as
+// the variadic slice, so SyscallN allocates nothing. The addresses in that
+// array are plain integers to the garbage collector, which is why they must
+// point into heap buffers that the caller keeps alive (runtime.KeepAlive)
+// until the call returns.
+type puregoAPI struct {
+	sym [symCount]uintptr
+}
+
+func openAPI(path string) (capi, error) {
+	// RTLD_LOCAL: every library built this way exports the same names.
+	handle, err := purego.Dlopen(path, purego.RTLD_NOW|purego.RTLD_LOCAL)
+	if err != nil {
+		return nil, err
+	}
+	api := &puregoAPI{}
+	for i, name := range symbolNames {
+		addr, err := purego.Dlsym(handle, name)
+		if err != nil {
+			return nil, err
+		}
+		api.sym[i] = addr
+	}
+	return api, nil
+}
+
+func (a *puregoAPI) init(b *initBuf) int32 {
+	b.cfg.size = uint32(unsafe.Sizeof(b.cfg))
+	b.argv[0] = uintptr(unsafe.Pointer(&b.cfg))
+	b.argv[1] = ptr(b.err)
+	b.argv[2] = uintptr(len(b.err))
+	b.argv[3] = uintptr(unsafe.Pointer(&b.errLen))
+	r, _, _ := purego.SyscallN(a.sym[symInit], b.argv[:4]...)
+	runtime.KeepAlive(b)
+	return int32(r)
+}
+
+func (a *puregoAPI) describe(b *initBuf) uintptr {
+	b.argv[0] = ptr(b.out)
+	b.argv[1] = uintptr(len(b.out))
+	r, _, _ := purego.SyscallN(a.sym[symDescribe], b.argv[:2]...)
+	runtime.KeepAlive(b)
+	return r
+}
+
+func (a *puregoAPI) stats(b *initBuf) uintptr {
+	b.argv[0] = ptr(b.out)
+	b.argv[1] = uintptr(len(b.out))
+	r, _, _ := purego.SyscallN(a.sym[symStats], b.argv[:2]...)
+	runtime.KeepAlive(b)
+	return r
+}
+
+func (a *puregoAPI) call(target uint64, b *callBuf, timeoutMs uint64) uint64 {
+	b.argv[0] = targetExport
+	b.argv[1] = uintptr(target)
+	b.argv[2] = ptr(b.args.B)
+	b.argv[3] = uintptr(len(b.args.B))
+	b.argv[4] = uintptr(timeoutMs)
+	r, _, _ := purego.SyscallN(a.sym[symCall], b.argv[:5]...)
+	runtime.KeepAlive(b)
+	return uint64(r)
+}
+
+func (a *puregoAPI) callSync(target uint64, b *callBuf, timeoutMs uint64) int32 {
+	b.argv[0] = targetExport
+	b.argv[1] = uintptr(target)
+	b.argv[2] = ptr(b.args.B)
+	b.argv[3] = uintptr(len(b.args.B))
+	b.argv[4] = uintptr(timeoutMs)
+	b.argv[5] = ptr(b.out)
+	b.argv[6] = uintptr(len(b.out))
+	b.argv[7] = uintptr(unsafe.Pointer(&b.res))
+	r, _, _ := purego.SyscallN(a.sym[symCallSync], b.argv[:8]...)
+	runtime.KeepAlive(b)
+	return int32(r)
+}
+
+func (a *puregoAPI) take(call uint64, b *callBuf) int32 {
+	b.argv[0] = uintptr(call)
+	b.argv[1] = ptr(b.out)
+	b.argv[2] = uintptr(len(b.out))
+	b.argv[3] = 0
+	r, _, _ := purego.SyscallN(a.sym[symTake], b.argv[:4]...)
+	runtime.KeepAlive(b)
+	return int32(r)
+}
+
+func (a *puregoAPI) cancel(call uint64) int32 {
+	r, _, _ := purego.SyscallN(a.sym[symCancel], uintptr(call))
+	return int32(r)
+}
+
+func (a *puregoAPI) wakeFD() int32 {
+	r, _, _ := purego.SyscallN(a.sym[symWakeFD])
+	return int32(r)
+}
+
+func (a *puregoAPI) nextEvent(b *eventBuf) int32 {
+	b.argv[0] = uintptr(unsafe.Pointer(&b.ev))
+	b.argv[1] = ptr(b.out)
+	b.argv[2] = uintptr(len(b.out))
+	r, _, _ := purego.SyscallN(a.sym[symNextEvent], b.argv[:3]...)
+	runtime.KeepAlive(b)
+	return int32(r)
+}
