@@ -2147,8 +2147,11 @@ fn shared_cancel_sleeping_call() {
     assert_eq!(h.cancel(c), UNKNOWN_CALL);
     // BAML code that catches the cancellation and returns reports what it
     // returned: the status says what ended the call.
+    // Late enough that the call is surely asleep (under GC stress with the
+    // whole suite running, 30 ms sometimes came before it started, which
+    // ends Cancelled, as documented).
     let c = h.call("nap_catch", &W::new().arg().i64(60_000).bytes());
-    thread::sleep(Duration::from_millis(30));
+    thread::sleep(Duration::from_millis(300));
     assert_eq!(h.cancel(c), OK);
     let r = h.wait(c, Duration::from_secs(30));
     assert_eq!(h.returned("nap_catch", r), json!("caught"));
@@ -5101,6 +5104,14 @@ function throw_lists(pick: bool) -> int throws string[] | int[] {
         throw ss
     }
 }
+function opts_unknown() -> unknown throws never {
+    let o = baml.csv.ReaderOptions { trim: "fields", ragged: "pad" };
+    let r: unknown = o;
+    r
+}
+function cb_writer_opts(f: (baml.csv.WriterOptions) -> int throws never) -> int {
+    f(baml.csv.WriterOptions { quote_style: "all", terminator: "crlf" })
+}
 function hv_nap(v: baml.host.Value, ms: int) -> int {
     baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
     ms
@@ -6892,4 +6903,69 @@ fn shared_panic_reply_exit_ends_the_call_exited() {
     let r = h.run("he_any", &host_fn_arg(W::new(), 1500).bytes());
     assert_eq!(r.0, EXITED, "{}", text(&r));
     assert_eq!(r.1, 3i64.to_le_bytes().to_vec());
+}
+
+/// A class `describe` does not list crosses as tag 13 (by name), and a host
+/// has no field types for it: its union-typed fields are plain, never in the
+/// member form (tag 16), at any depth.
+#[test]
+fn shared_unlisted_instance_fields_are_plain() {
+    let h = hv_host();
+    assert!(
+        !h.describe["types"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["qualified_name"] == "baml.csv.ReaderOptions"),
+        "ReaderOptions is listed; the test needs a class that is not"
+    );
+    let r = h.sync("opts_unknown", &[]);
+    assert_eq!(r.0, RETURNED, "{}", text(&r));
+    let mut rd = Rd::new(&r.1);
+    let v = h.dyn_dec(&mut rd);
+    assert!(rd.done());
+    assert_eq!(v["class"], "baml.csv.ReaderOptions", "{v}");
+    assert_eq!(v["fields"]["trim"], "fields", "{v}");
+    assert_eq!(v["fields"]["ragged"], "pad", "{v}");
+    assert!(
+        !r.1.contains(&16),
+        "a tag 16 inside an unlisted instance: {:?}",
+        r.1
+    );
+}
+
+/// A class that appears only inside a whole parameter's function type (a
+/// host function's parameter) is listed in `describe`, so the host call's
+/// argument is a tag 10 instance whose union fields a host can read.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_classes_in_function_signatures_are_listed() {
+    let h = hv_host();
+    let param = &h.func("cb_writer_opts")["params"][0]["type"]["params"][0];
+    let id = param["id"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("WriterOptions has no type id: {param}")) as u32;
+    assert_eq!(
+        h.type_def(u64::from(id))["qualified_name"],
+        "baml.csv.WriterOptions"
+    );
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let s2 = Arc::clone(&seen);
+    h.add_host_fn(1600, move |args| {
+        s2.lock().unwrap().push(args.to_vec());
+        Some((0, dyn_int(1)))
+    });
+    let v = h.returned(
+        "cb_writer_opts",
+        h.run("cb_writer_opts", &host_fn_arg(W::new(), 1600).bytes()),
+    );
+    assert_eq!(v, json!(1));
+    let args = seen.lock().unwrap()[0].clone();
+    let mut rd = Rd::new(&args);
+    assert_eq!(rd.u32(), 1);
+    let arg = h.dyn_dec(&mut rd);
+    assert!(rd.done());
+    assert_eq!(arg["class"], "WriterOptions", "{arg}");
+    let quote_style = &arg["fields"]["quote_style"];
+    assert_eq!(quote_style["value"], "all", "{arg}");
 }
