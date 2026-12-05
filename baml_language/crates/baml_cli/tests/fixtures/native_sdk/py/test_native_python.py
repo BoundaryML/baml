@@ -1,0 +1,375 @@
+"""End to end: the Python SDK generated with backend = "native" against the
+library `baml pack --native --shared` built from the same project."""
+
+import asyncio
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+
+import baml_sdk
+from baml_sdk import (
+    Address, Mood, MyError, Person, birthday, birthday_sync, counts_sync, divide_sync,
+    do_panic_sync, echo_int, echo_int_sync, echo_unknown_sync, maybe_mood_sync, nap, nap_sync,
+    pick, pick_sync, round_trip_complex_profile_sync, throw_my_error, throw_my_error_sync,
+    with_default_sync, echo_alias_union_sync, echo_lit_sync, spin, spin_sync,
+)
+from baml_sdk._baml_native import (
+    UNSET, BamlCancelledError, BamlError, BamlPanic, BamlRefusedError, BamlTimeoutError,
+)
+from profile_value import make_profile
+
+ADA = Person(name="Ada", age=36, tags=["math", "engines"], address=Address(street="12 Main St", zip=12345), nick=None)
+
+
+def test_sync_and_async_scalars():
+    assert echo_int_sync(41) == 41
+    assert echo_int_sync(-(2**63)) == -(2**63)
+    assert asyncio.run(echo_int(7)) == 7
+
+
+def test_class_round_trip_builds_the_generated_model():
+    older = birthday_sync(ADA)
+    assert isinstance(older, Person) and isinstance(older.address, Address)
+    assert older == ADA.model_copy(update={"age": 37})
+    assert older.model_dump()["address"] == {"street": "12 Main St", "zip": 12345}
+
+
+def test_nested_profile_round_trips():
+    profile = make_profile()
+    assert round_trip_complex_profile_sync(profile) == profile
+
+
+def test_many_async_calls_at_once():
+    async def main():
+        t = time.perf_counter()
+        results = await asyncio.gather(*(nap(50) for _ in range(500)))
+        return results, time.perf_counter() - t
+
+    results, elapsed = asyncio.run(main())
+    assert results == [50] * 500
+    assert elapsed < 2.0, elapsed
+
+
+def test_sync_calls_from_many_threads():
+    with ThreadPoolExecutor(8) as pool:
+        out = list(pool.map(lambda i: echo_int_sync(i) + birthday_sync(ADA).age, range(4000)))
+    assert out == [i + 37 for i in range(4000)]
+
+
+def test_async_calls_from_two_event_loops():
+    results = []
+
+    def run():
+        results.append(asyncio.run(nap(20)))
+
+    threads = [threading.Thread(target=run) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert results == [20] * 4
+
+
+def test_task_cancellation_cancels_the_library_call():
+    async def main():
+        task = asyncio.create_task(nap(5000))
+        await asyncio.sleep(0.05)
+        t = time.perf_counter()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return time.perf_counter() - t
+
+    assert asyncio.run(main()) < 0.5
+    # The library is still usable.
+    assert echo_int_sync(1) == 1
+
+
+def test_asyncio_timeout_cancels_the_call():
+    async def main():
+        t = time.perf_counter()
+        with pytest.raises(asyncio.TimeoutError):
+            async with asyncio.timeout(0.05):
+                await nap(5000)
+        return time.perf_counter() - t
+
+    assert asyncio.run(main()) < 0.5
+
+
+def test_timeout_ms_sync_and_async():
+    # As today's SDK: a sync call raises BamlCancelledError (here its
+    # BamlTimeoutError subclass) carrying baml.panics.Cancelled; an async one
+    # raises asyncio.CancelledError whose `reason` is that error.
+    t = time.perf_counter()
+    with pytest.raises(BamlTimeoutError) as e:
+        nap_sync(5000, _baml={"timeout_ms": 50})
+    assert isinstance(e.value, BamlCancelledError)
+    assert e.value.class_name == "baml.panics.Cancelled"
+    with pytest.raises(asyncio.CancelledError) as ce:
+        asyncio.run(nap(5000, _baml={"timeout_ms": 50}))
+    assert isinstance(ce.value.reason, BamlCancelledError)
+    assert time.perf_counter() - t < 1.0
+    assert nap_sync(1, _baml={"timeout_ms": 5000}) == 1
+
+
+def test_a_timeout_ends_the_wait_and_frees_the_late_result():
+    from baml_sdk import _baml_native as rt
+
+    st = rt.ensure()
+    for _ in range(5):
+        with pytest.raises(BamlTimeoutError):
+            spin_sync(20_000_000, _baml={"timeout_ms": 1})
+    # The computing calls end on their own; their late results are dropped.
+    deadline = time.monotonic() + 20
+    while (st.abandoned or st.early) and time.monotonic() < deadline:
+        nap_sync(5, _baml={"timeout_ms": 30_000})
+    assert not st.early and not st.abandoned
+
+
+def test_async_calls_of_a_computing_function_run_off_the_loop():
+    async def main():
+        ticks = 0
+
+        async def ticker():
+            nonlocal ticks
+            while True:
+                await asyncio.sleep(0.005)
+                ticks += 1
+
+        tick = asyncio.create_task(ticker())
+        results = await asyncio.gather(*(spin(3_000_000) for _ in range(4)), *(echo_int(i) for i in range(100)))
+        tick.cancel()
+        return results, ticks
+
+    results, ticks = asyncio.run(main())
+    assert results == [3_000_000] * 4 + list(range(100))
+    assert ticks > 0, "the event loop was blocked"
+
+
+def test_a_file_that_cannot_be_opened_can_be_replaced_by_another_path():
+    import os
+    code = (
+        "import os, baml_sdk as s\n"
+        "try:\n"
+        "    s.init_native('/nonexistent/lib.dylib')\n"
+        "    raise SystemExit('no error')\n"
+        "except OSError as e:\n"
+        "    assert 'cannot open' in str(e), e\n"
+        "s.init_native(os.environ['BAML_NATIVE_LIBRARY'])\n"
+        "assert s.echo_int_sync(3) == 3\n"
+        "print('ok')\n"
+    )
+    r = _run(code, os.environ["BAML_NATIVE_LIBRARY"])
+    assert r.returncode == 0 and "ok" in r.stdout, r.stderr
+
+
+def test_a_forked_child_gets_a_clear_error():
+    import os
+
+    if not hasattr(os, "fork"):
+        pytest.skip("no fork")
+    assert echo_int_sync(1) == 1
+    pid = os.fork()
+    if pid == 0:
+        code = 3
+        try:
+            echo_int_sync(1)
+        except RuntimeError as e:
+            code = 0 if "forked" in str(e) else 4
+        os._exit(code)
+    _, status = os.waitpid(pid, 0)
+    assert os.waitstatus_to_exitcode(status) == 0
+
+
+def test_thrown_class_is_the_generated_class():
+    with pytest.raises(BamlError) as e:
+        throw_my_error_sync(7)
+    assert isinstance(e.value.value, MyError)
+    assert e.value.value.code == 7 and e.value.value.message == "boom"
+    assert e.value.class_name == "user.MyError"
+    with pytest.raises(BamlError):
+        asyncio.run(throw_my_error(8))
+
+
+def test_thrown_union_names_its_member():
+    # Under a union throws type the library writes the thrown value in the
+    # member form (tag 16); the runtime reads it against the declared type.
+    import baml_sdk as s
+
+    def thrown(f, *args):
+        with pytest.raises(BamlError) as e:
+            f(*args)
+        return e.value.value
+
+    v = thrown(s.throw_union_sync, 0)
+    assert isinstance(v, MyError) and v.code == 3
+    assert getattr(thrown(s.throw_union_sync, 1), "why") == "b"
+    for k, want in ((0, 7), (1, "s"), (2, None), (3, True)):
+        v = thrown(s.throw_opt_union_sync, k)
+        assert v == want and type(v) is type(want), (k, v)
+    assert thrown(s.throw_empty_list_sync, 0) == []
+    assert thrown(s.throw_empty_list_sync, 1) == []
+    assert thrown(s.throw_nested_sync, 0) == [1, "a"]
+    with pytest.raises(BamlError) as e:
+        asyncio.run(s.throw_union(1))
+    assert getattr(e.value.value, "why") == "b"
+
+
+def test_panics():
+    with pytest.raises(BamlPanic) as e:
+        do_panic_sync("kaboom")
+    assert "kaboom" in str(e.value)
+    with pytest.raises(BamlPanic) as e:
+        divide_sync(1, 0)
+    # Runtime panics arrive as `baml.panics` classes, as today.
+    assert e.value.class_name == "baml.panics.DivisionByZero"
+
+
+def test_arguments_the_encoder_or_library_refuses():
+    # Wrong host type: caught before the call.
+    with pytest.raises(TypeError, match="echo_int"):
+        echo_int_sync("seven")
+    with pytest.raises(TypeError, match="pick"):
+        pick_sync(1.5)
+    # A required argument omitted: an InvalidArgument, as today. The library
+    # refuses a value nested too deep.
+    with pytest.raises(BamlError) as e:
+        with_default_sync(UNSET)
+    assert e.value.class_name == "baml.errors.InvalidArgument"
+    deep = 1
+    for _ in range(300):
+        deep = [deep]
+    with pytest.raises(BamlRefusedError, match="deep"):
+        echo_unknown_sync(deep)
+
+
+def test_unknown_values_cross_self_described():
+    for v in [None, True, 3, 2.5, "s", [1, "a", None], {"k": [1, 2]}, 2**70]:
+        assert echo_unknown_sync(v) == v
+    assert echo_unknown_sync(ADA) == ADA
+    assert echo_unknown_sync(Mood.Sad) is Mood.Sad
+
+
+def test_unions_optionals_defaults_maps():
+    assert pick_sync(1) == 1
+    assert pick_sync("a") == "a"
+    assert pick_sync(ADA) == ADA
+    assert asyncio.run(pick("b")) == "b"
+    assert maybe_mood_sync(Mood.Happy) is Mood.Happy
+    assert maybe_mood_sync(None) is None
+    assert with_default_sync(1) == 110
+    assert with_default_sync(1, b=2) == 102
+    assert counts_sync(["a", "bb"]) == {"a": 1, "bb": 2}
+
+
+def test_a_script_that_makes_calls_exits_by_itself():
+    import os, subprocess, sys
+    here = os.path.dirname(os.path.abspath(__file__))
+    r = subprocess.run([sys.executable, os.path.join(here, "exits.py")], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip().endswith("returned")
+
+
+def test_union_through_an_alias_is_flattened_like_the_library():
+    for v in [1, "s", True]:
+        assert echo_alias_union_sync(v) == v
+
+
+def test_literal_union_decodes_by_value():
+    assert echo_lit_sync("red") == "red"
+    assert echo_lit_sync("green") == "green"
+
+
+def _run(code, lib):
+    import os, subprocess, sys
+    here = os.path.dirname(os.path.abspath(__file__))
+    env = dict(os.environ, BAML_NATIVE_LIBRARY=lib, PYTHONPATH=here)
+    return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60, env=env)
+
+
+def test_a_library_from_another_version_of_the_program_disables_what_changed():
+    import os
+    v2 = os.environ.get("BAML_NATIVE_LIBRARY_V2")
+    if not v2:
+        pytest.skip("BAML_NATIVE_LIBRARY_V2 (the library packed from the changed program) not set")
+    # In v2, Address.zip is a float, with_default's parameters are swapped,
+    # echo_lit's members, MyError's fields and Mood's variants are reordered.
+    # Functions that reach Address or Mood in a typed position, or whose
+    # parameters differ, raise with what differs; the others work. A thrown
+    # MyError and a Mood inside `unknown` are read by name, so their values
+    # stay right (the reordered union decodes by value).
+    code = (
+        "import baml_sdk as s\n"
+        "from baml_sdk.baml import BamlError, NativeUnavailableError as N\n"
+        "assert s.echo_int_sync(1) == 1\n"
+        "assert s.echo_lit_sync('green') == 'green' and s.echo_lit_sync('red') == 'red'\n"
+        "try:\n"
+        "    s.throw_my_error_sync(7)\n"
+        "    raise SystemExit('no error')\n"
+        "except BamlError as e:\n"
+        "    assert e.value.code == 7 and e.value.message == 'boom', e.value\n"
+        "assert s.echo_unknown_sync(s.Mood.Sad) is s.Mood.Sad\n"
+        "assert s.echo_unknown_sync(s.Mood.Happy) is s.Mood.Happy\n"
+        # A changed class inside unchanged ones, and a renamed thrown field:
+        # read by name, never with the SDK's layout or class.
+        "try:\n"
+        "    s.throw_outer_sync(1)\n"
+        "    raise SystemExit('no error')\n"
+        "except BamlError as e:\n"
+        "    v = e.value\n"
+        "    assert v.inner.n == 1 and v.inner.s == 'x' and v.mood is s.Mood.Sad, v\n"
+        "o = s.make_outer_sync()\n"
+        "assert o.inner.n == 7 and o.inner.s == 'seven' and o.mood is s.Mood.Sad and o.tag == 't', o\n"
+        "try:\n"
+        "    s.throw_err3_sync(1)\n"
+        "    raise SystemExit('no error')\n"
+        "except BamlError as e:\n"
+        "    assert not isinstance(e.value, s.Err3) and e.value.new_name == 'x' and e.value.k == 1, e.value\n"
+        # An SDK instance of a class the library changed is not sent (its
+        # renamed field would arrive as null).
+        "try:\n"
+        "    s.echo_unknown_sync(s.OptRen(a=5, b='o'))\n"
+        "    raise SystemExit('no error')\n"
+        "except TypeError as e:\n"
+        "    assert 'cannot be sent' in str(e), e\n"
+        "o = s.make_optren_sync()\n"
+        "assert o.c == 1 and o.b == 'x', o\n"
+        "for f, a in [(s.birthday_sync, None), (s.with_default_sync, 1), (s.maybe_mood_sync, None)]:\n"
+        "    try:\n"
+        "        f(a)\n"
+        "        raise SystemExit('no error')\n"
+        "    except N as e:\n"
+        "        assert 'another version of the program' in str(e), e\n"
+        "print('ok')\n"
+    )
+    r = _run(code, v2)
+    assert r.returncode == 0 and "ok" in r.stdout, r.stderr
+
+
+def test_two_sdks_on_one_library_file_refuse_instead_of_losing_results():
+    import os
+    r = _run("import baml_sdk, twin_sdk\nassert baml_sdk.echo_int_sync(1) == 1\ntwin_sdk.echo_int_sync(2)", os.environ["BAML_NATIVE_LIBRARY"])
+    assert r.returncode != 0
+    assert "already initialized in this process" in r.stderr, r.stderr
+
+
+def test_a_stopped_event_pump_fails_waiting_and_later_calls():
+    from baml_sdk import _baml_native as rt
+
+    st = rt.ensure()
+    real = st._next_event
+    async def main():
+        st._next_event = lambda *a: -4  # BAML_LIB_ERR_INTERNAL
+        try:
+            with pytest.raises(RuntimeError, match="event pump stopped"):
+                await asyncio.wait_for(nap(20), 5)
+        finally:
+            st._next_event = real
+        with pytest.raises(RuntimeError, match="event pump stopped"):
+            await nap(1)
+    try:
+        asyncio.run(main())
+    finally:
+        st.broken = None  # let the other tests of this process go on
