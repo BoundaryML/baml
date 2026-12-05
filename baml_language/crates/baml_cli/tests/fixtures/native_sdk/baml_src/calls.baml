@@ -238,7 +238,7 @@ function make_maps_fn() -> (bool) -> map<string, int> | map<string, string> thro
 }
 
 // Thrown values at a union throws type (the library names the member).
-function throw_union(k: int) -> int throws MyError | string {
+function throw_err_or_str(k: int) -> int throws MyError | string {
   if (k == 0) { throw "zero" }
   throw MyError { code: k, message: "u" }
 }
@@ -254,5 +254,89 @@ function make_thrower() -> (bool) -> int throws string[] | int[] throws never {
     let xs: int[] = [];
     if (empty) { throw xs }
     throw [1, 2]
+  }
+}
+
+// Handles inside function types: as a callback's argument (before another
+// argument), as its result, as a function value's result and argument, in a
+// tuple result; through unknown; thrown.
+function cb_dur(f: (baml.time.Duration, int) -> int, ms: int) -> int {
+  f(baml.time.Duration.from_milliseconds(ms), 42)
+}
+
+function cb_dur_back(f: (baml.time.Duration) -> baml.time.Duration, ms: int) -> string {
+  let d = f(baml.time.Duration.from_milliseconds(ms));
+  baml.sys.sleep(d);
+  "slept"
+}
+
+function cb_dur_list(f: (baml.time.Duration[]) -> int, ms: int) -> int {
+  f([baml.time.Duration.from_milliseconds(ms), baml.time.Duration.from_milliseconds(ms)])
+}
+
+function mk_dur_fn() -> (int) -> baml.time.Duration throws never {
+  (ms: int) -> baml.time.Duration { baml.time.Duration.from_milliseconds(ms) }
+}
+
+function mk_dur_pair_fn() -> (int) -> (baml.time.Duration, int) throws never {
+  (ms: int) -> (baml.time.Duration, int) { (baml.time.Duration.from_milliseconds(ms), 7) }
+}
+
+function mk_nap_fn() -> (baml.time.Duration, int) -> int throws never {
+  (d: baml.time.Duration, n: int) -> int {
+    baml.sys.sleep(d);
+    n
+  }
+}
+
+function dur_in_unknown(ms: int) -> unknown {
+  baml.time.Duration.from_milliseconds(ms)
+}
+
+function nap_unknown(d: unknown) -> string {
+  "got"
+}
+
+function throw_dur(ms: int) -> int throws baml.time.Duration {
+  throw baml.time.Duration.from_milliseconds(ms)
+}
+
+function cb_map(f: (map<string, int>) -> map<string, int>, m: map<string, int>) -> int {
+  f(m).length()
+}
+
+// Union positions the library writes as tag 16 (a member index, then the
+// member's typed form): an empty list or map says which member it is only so.
+type ListsU = string[] | int[]
+type MapsU = map<string, string> | map<string, int>
+
+function cb_union_empty(f: (ListsU, MapsU) -> int, full: bool) -> int {
+  let xs: int[] = if (full) { [1, 2] } else { [] };
+  let m: map<string, int> = if (full) { {"a": 1} } else { {} };
+  f(xs, m)
+}
+
+function mk_union_list_fn() -> (bool) -> ListsU throws never {
+  (full: bool) -> ListsU {
+    let xs: int[] = if (full) { [1, 2] } else { [] };
+    xs
+  }
+}
+
+function mk_union_map_fn() -> (bool) -> MapsU throws never {
+  (full: bool) -> MapsU {
+    let m: map<string, int> = if (full) { {"a": 1} } else { {} };
+    m
+  }
+}
+
+// A call through a function value whose throws type is a union: the thrown
+// value names its member (tag 16).
+function mk_throw_union_fn() -> (int) -> int throws MyError | ErrB {
+  (k: int) -> int throws MyError | ErrB {
+    if (k == 0) {
+      throw MyError { code: 4, message: "f" }
+    }
+    throw ErrB { why: "fv" }
   }
 }

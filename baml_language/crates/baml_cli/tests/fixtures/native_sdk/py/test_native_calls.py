@@ -152,8 +152,9 @@ def test_a_callback_that_raises():
     assert e.value is raised
 
     # Caught in BAML as baml.errors.HostCallable, with the Python class name.
-    assert s.call_catch_host_sync(boom, 1) == "caught ValueError: nope"
-    assert asyncio.run(s.call_catch_host(boom, 2)) == "caught ValueError: nope"
+    # The message is the exception's display with its class name, as today.
+    assert s.call_catch_host_sync(boom, 1) == "caught ValueError: ValueError: nope"
+    assert asyncio.run(s.call_catch_host(boom, 2)) == "caught ValueError: ValueError: nope"
     assert s.call_catch_host_sync(lambda x: x, 3) == "ok 3"
 
     # Under `throws never`, or a wrong result, a contract violation, as today.
@@ -322,3 +323,225 @@ def test_failures_nobody_awaited_go_to_the_handler():
         assert isinstance(error, BamlError) and error.value.code == 9 and not cancelled
     finally:
         set_unhandled_spawn_error_handler(previous)
+
+
+# -- handles inside function types, unknown and thrown values -----------------
+
+
+def test_a_handle_as_a_callback_argument_and_result():
+    from baml_sdk.baml.time import Duration
+
+    seen = []
+
+    def cb(d, n):
+        seen.append(d)
+        return n
+
+    assert s.cb_dur_sync(cb, 5) == 42
+    assert asyncio.run(s.cb_dur(cb, 5)) == 42
+    assert all(isinstance(d, Duration) for d in seen)
+    # The callback's argument can be passed back, inside the callback too.
+    assert s.cb_dur_sync(lambda d, n: len(s.nap_for_sync(d)) + n, 6) == 47
+    # An identity callback returns the handle it was given.
+    assert s.cb_dur_back_sync(lambda d: d, 8) == "slept"
+    assert asyncio.run(s.cb_dur_back(lambda d: d, 8)) == "slept"
+    assert s.cb_dur_back_sync(lambda d: s.make_duration_sync(1), 8) == "slept"
+    assert s.cb_dur_list_sync(lambda ds: len(ds) if all(isinstance(d, Duration) for d in ds) else -1, 3) == 2
+
+
+def test_a_handle_in_a_function_value():
+    from baml_sdk.baml.time import Duration
+
+    d = s.mk_dur_fn_sync().call_sync(3)
+    assert isinstance(d, Duration) and s.nap_for_sync(d) == "slept"
+    pair = asyncio.run(s.mk_dur_pair_fn_sync()(3))
+    assert isinstance(pair[0], Duration) and pair[1] == 7
+    nap = s.mk_nap_fn_sync()
+    assert nap.call_sync(s.make_duration_sync(2), 9) == 9
+    assert asyncio.run(nap(d, 10)) == 10
+
+
+def test_a_handle_through_unknown_and_thrown():
+    from baml_sdk.baml.time import Duration
+
+    d = s.dur_in_unknown_sync(4)
+    assert isinstance(d, Duration) and s.nap_for_sync(d) == "slept"
+    assert s.nap_unknown_sync(d) == "got"
+    with pytest.raises(TypeError, match="only a value the library returned"):
+        s.nap_unknown_sync(Duration(field_nanoseconds=5))
+    with pytest.raises(BamlError) as e:
+        s.throw_dur_sync(5)
+    assert isinstance(e.value.value, Duration) and s.nap_for_sync(e.value.value) == "slept"
+    handles = stats()["handles"]
+    del d, e
+    gc.collect()
+    assert stats()["handles"] <= handles - 2
+
+
+def test_a_panic_passes_through_a_callback():
+    # A BAML panic inside a callback (a nested call that panicked) stays that
+    # panic, whatever the callback's throws type, and BAML code cannot catch it.
+    for f in (s.apply_sync, s.apply_never_sync, s.call_catch_host_sync):
+        with pytest.raises(BamlPanic) as p:
+            f(lambda x: s.do_panic_sync("inner"), 1)
+        assert p.value.class_name == "baml.panics.UserPanic", f
+
+
+def test_a_runtime_panic_passes_through_a_callback():
+    # A runtime panic arrives in the tag 13 form; sent back unchanged, the
+    # outer call ends with the same panic.
+    for f in (s.apply_sync, s.apply_never_sync, s.call_catch_host_sync):
+        with pytest.raises(BamlPanic) as p:
+            f(lambda x: s.divide_sync(1, 0), 1)
+        assert p.value.class_name == "baml.panics.DivisionByZero", f
+
+
+def test_a_panic_built_in_python_is_thrown_as_its_value():
+    # As today: a BamlPanic a callback builds itself (not one a nested BAML
+    # call raised) is thrown as its value, against the declared throws type.
+    def boom(x):
+        raise BamlPanic("p")
+
+    with pytest.raises(BamlError) as e:
+        s.apply_sync(boom, 1)
+    assert e.value.value == "p"
+    with pytest.raises(BamlPanic) as p:
+        s.apply_never_sync(boom, 1)
+    assert p.value.class_name == "baml.panics.HostContractViolation"
+
+
+def test_callback_failures_as_today():
+    # A result that cannot be written at all is a contract violation.
+    bad = Person.model_construct(name=1, age="x", tags=[], address=None, nick=None)
+    with pytest.raises(BamlPanic) as p:
+        s.apply_person_sync(lambda q: bad, ADA)
+    assert p.value.class_name == "baml.panics.HostContractViolation"
+    with pytest.raises(BamlPanic) as p:
+        s.cb_map_sync(lambda m: {1: 2}, {"a": 1})
+    assert p.value.class_name == "baml.panics.HostContractViolation"
+    # BamlError(None) is a host error, as today.
+    def none_error(x):
+        raise BamlError(None)
+
+    assert s.call_catch_host_sync(none_error, 1).startswith("caught BamlError: ")
+
+    # An async callback that raises CancelledError itself: a host error BAML
+    # code catches (only a cancelled task cancels the call).
+    async def raises_cancelled(x):
+        raise asyncio.CancelledError("mine")
+
+    assert asyncio.run(s.call_catch_host(raises_cancelled, 1)) == "caught CancelledError: CancelledError: mine"
+    # Classes are not callbacks, as today.
+    for cls in (int, str, bool):
+        with pytest.raises(TypeError):
+            s.apply_sync(cls, 3)
+
+
+def test_function_value_argument_errors_as_today():
+    greet = s.make_greeter_sync("hi")
+    with pytest.raises(BamlError) as e:
+        greet.call_sync("ada")
+    assert e.value.class_name == "baml.errors.InvalidArgument"
+
+
+def test_handle_objects_copy_and_print():
+    import copy
+    import pickle
+
+    d = s.make_duration_sync(5)
+    assert s.nap_for_sync(copy.deepcopy(d)) == "slept"
+    assert s.nap_for_sync(copy.copy(d)) == "slept"
+    with pytest.raises(TypeError, match="cannot be pickled"):
+        pickle.dumps(d)
+    t = s.new_token_sync()
+    assert repr(t) == "<CancelToken>"
+
+
+# -- union positions: tag 16 ---------------------------------------------------
+
+
+def test_empty_list_and_map_under_two_members():
+    # Today the library sends these plain; with tag 16 it names the member.
+    # Either way: a callback argument and a function value's result.
+    seen = []
+
+    def cb(xs, m):
+        seen.append((xs, m))
+        return len(xs) + len(m)
+
+    assert s.cb_union_empty_sync(cb, False) == 0
+    assert s.cb_union_empty_sync(cb, True) == 3
+
+    async def acb(xs, m):
+        seen.append((xs, m))
+        return 0
+
+    asyncio.run(s.cb_union_empty(acb, False))
+    assert seen == [([], {}), ([1, 2], {"a": 1}), ([], {})]
+    assert s.mk_union_list_fn_sync().call_sync(False) == []
+    assert s.mk_union_list_fn_sync().call_sync(True) == [1, 2]
+    assert s.mk_union_map_fn_sync().call_sync(False) == {}
+    assert asyncio.run(s.mk_union_map_fn_sync()(True)) == {"a": 1}
+
+
+def test_tag_16_reads_the_member_typed_form():
+    """The bytes the library will send at a union position: tag 16, the
+    member index into describe's flat member list, the member's typed form;
+    read against the declared type of a callback's parameter and of a
+    function value's result (before the library sends them)."""
+    import struct
+    from types import SimpleNamespace
+
+    from baml_sdk import _baml_native as rt
+
+    st = rt.ensure()
+
+    def is_lists(t):
+        return t.get("kind") == "union" and all(m.get("kind") == "list" for m in t["members"])
+
+    def is_maps(t):
+        return t.get("kind") == "union" and all(m.get("kind") == "map" for m in t["members"])
+
+    cb_key = next(k for k, t in st.fn_types.items() if len(t["params"]) == 2 and is_lists(t["params"][0]) and is_maps(t["params"][1]))
+    lst_key = next(k for k, t in st.fn_types.items() if is_lists(t["returns"]))
+    map_key = next(k for k, t in st.fn_types.items() if is_maps(t["returns"]))
+    ft = st.fn_types[cb_key]
+    li = next(i for i, m in enumerate(ft["params"][0]["members"]) if m["of"]["kind"] == "int")
+    mi = next(i for i, m in enumerate(ft["params"][1]["members"]) if m["value"]["kind"] == "int")
+    u32 = lambda n: struct.pack("<I", n)  # noqa: E731
+    i64 = lambda n: struct.pack("<q", n)  # noqa: E731
+    empty_list = b"\x10" + u32(li) + u32(0)
+    empty_map = b"\x10" + u32(mi) + u32(0)
+    full_list = b"\x10" + u32(li) + u32(2) + i64(1) + i64(2)
+    full_map = b"\x10" + u32(mi) + u32(1) + u32(1) + b"a" + i64(5)
+
+    args = st._host_args(u32(2) + empty_list + empty_map, SimpleNamespace(key=cb_key))
+    assert args == [[], {}]
+    args = st._host_args(u32(2) + full_list + full_map, SimpleNamespace(key=cb_key))
+    assert args == [[1, 2], {"a": 5}]
+    # The plain form is still read.
+    plain = b"\x07" + u32(0) + b"\x08" + u32(0)
+    assert st._host_args(u32(2) + plain, SimpleNamespace(key=cb_key)) == [[], {}]
+
+    lt = st.fn_types[lst_key]["returns"]
+    mt = st.fn_types[map_key]["returns"]
+    li2 = next(i for i, m in enumerate(lt["members"]) if m["of"]["kind"] == "int")
+    mi2 = next(i for i, m in enumerate(mt["members"]) if m["value"]["kind"] == "int")
+    assert st.fn_result(SimpleNamespace(key=lst_key))(b"\x10" + u32(li2) + u32(0)) == []
+    assert st.fn_result(SimpleNamespace(key=lst_key))(b"\x10" + u32(li2) + u32(1) + i64(9)) == [9]
+    assert st.fn_result(SimpleNamespace(key=map_key))(b"\x10" + u32(mi2) + u32(0)) == {}
+    # Not a union position: tag 16 is refused.
+    with pytest.raises(ValueError):
+        st.decode_at({"kind": "int"}, b"\x10" + u32(0) + i64(1), 0)
+
+
+def test_function_value_thrown_union_names_its_member():
+    # The thrown value of a call through a function value whose throws type
+    # is a union comes in the member form; read against the declared type.
+    f = s.mk_throw_union_fn_sync()
+    with pytest.raises(BamlError) as e:
+        f.call_sync(0)
+    assert isinstance(e.value.value, MyError) and e.value.value.code == 4
+    with pytest.raises(BamlError) as e:
+        asyncio.run(f(1))
+    assert getattr(e.value.value, "why") == "fv"

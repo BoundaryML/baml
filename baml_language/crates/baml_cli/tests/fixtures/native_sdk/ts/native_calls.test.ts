@@ -300,10 +300,10 @@ describe("callbacks, as today's back end gives them", () => {
       }
       throw new Error("no error");
     };
-    let e = await caught(() => s.throw_union_sync(0));
+    let e = await caught(() => s.throw_err_or_str_sync(0));
     expect(e).toBeInstanceOf(BamlError);
     expect([e.value, e.className]).toEqual(["zero", undefined]);
-    e = await caught(() => s.throw_union(3));
+    e = await caught(() => s.throw_err_or_str(3));
     expect(e.value).toBeInstanceOf(MyError);
     expect(e.className).toBe("user.MyError");
     expect((await caught(() => s.throw_lists_sync(true))).value).toEqual([]);
@@ -314,9 +314,9 @@ describe("callbacks, as today's back end gives them", () => {
   });
 
   it("values naming their union member (tag 16) decode against the declared type", async () => {
-    const { Reader } = await import("./baml_sdk/_baml_rt.js");
+    const { Reader, decAt } = await import("./baml_sdk/_baml_rt.js");
     const u32 = (n: number) => [n & 255, (n >> 8) & 255, (n >> 16) & 255, n >>> 24];
-    const read = (t: unknown, bytes: number[]) => rt.decDeclared(t, new Reader(Buffer.from(bytes)));
+    const read = (t: unknown, bytes: number[]) => decAt(t, new Reader(Buffer.from(bytes)));
     const lists = { kind: "union", members: [{ kind: "list", of: { kind: "string" } }, { kind: "list", of: { kind: "int" } }] };
     const maps = { kind: "union", members: [{ kind: "map", key: { kind: "string" }, value: { kind: "int" } }, { kind: "map", key: { kind: "string" }, value: { kind: "string" } }] };
     // `int[]`, empty; `int[]` with 7; an empty map named as the second member.

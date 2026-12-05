@@ -49,6 +49,7 @@ import {
   classNameOf,
   currentFrame,
   decAny,
+  decAt,
   describeValue,
   encAny,
   frameHooks,
@@ -322,10 +323,9 @@ export class State {
   readonly path: string;
   readonly describe: any;
   readonly fids: number[] = [];
+  /** An exported function's declared throws type, by function id. */
+  readonly throwsByFid = new Map<number, any>();
   readonly why: string[] = [];
-  /** Per function: its declared throws type in `describe` (a thrown value
-   * at a union throws type names its member, tag 16). */
-  readonly throwsTypes: any[] = [];
   /** Describe name of a class or enum whose shape differs -> what differs. */
   readonly bad = new Map<string, string>();
   broken: string | null = null;
@@ -468,6 +468,7 @@ export class State {
       const t = owner !== null && owner !== undefined ? this.describe.types[owner] : undefined;
       if (t !== undefined) funcs.set(`${t.qualified_name}.${String(f.name).split(".").pop()}`, f);
       else funcs.set(f.name, f);
+      this.throwsByFid.set(f.id, f.throws);
     }
     if (c.FUNCS.length > 0 && !c.FUNCS.some((n) => funcs.has(n))) {
       throw new Error(
@@ -478,7 +479,6 @@ export class State {
     c.FUNCS.forEach((name, i) => {
       index.set(name, i);
       const f = funcs.get(name);
-      this.throwsTypes.push(f?.throws ?? null);
       if (f === undefined) {
         this.fids.push(-1);
         this.why.push(
@@ -707,7 +707,7 @@ export class State {
       this.abortFrame(frame);
       throw e;
     }
-    return this.runSync(0, fid, args, frame, ctl, fqn, this.throwsTypes[fi]);
+    return this.runSync(0, fid, args, frame, ctl, fqn, this.throwsByFid.get(fid));
   }
 
   /** A sync call of an export (kind 0) or a function value (kind 1). */
@@ -815,7 +815,7 @@ export class State {
       this.abortFrame(frame);
       throw e;
     }
-    return this.runAsync(0, fid, args, frame, ctl, fqn, decode, this.throwsTypes[fi]);
+    return this.runAsync(0, fid, args, frame, ctl, fqn, decode, this.throwsByFid.get(fid));
   }
 
   async runAsync<T>(
@@ -1135,7 +1135,7 @@ export class State {
     if (status === THREW) {
       // A thrown value of a call through a function value is read against
       // the function type's throws type (it may name its union member).
-      const value = throwsType !== null ? decDeclared(throwsType, new Reader(data)) : decAny(new Reader(data));
+      const value = decAt(throwsType, new Reader(data));
       const original = hostErrorOf(this, value);
       if (original !== NONE) throw original;
       const className = classNameOf(value);
@@ -1178,49 +1178,10 @@ function hostArgs(data: Buffer, described: any): unknown[] {
   const r = new Reader(data);
   const n = r.u32();
   const out: unknown[] = new Array(n);
-  for (let i = 0; i < n; i++) out[i] = decDeclared(described?.params?.[i], r);
+  for (let i = 0; i < n; i++) out[i] = decAt(described?.params?.[i], r);
   return out;
 }
 
-/** A self-describing value the library sent where `t` (a `describe` type)
- * is declared: at a union position it may name its member (tag 16, a member
- * index into the flat member list, then that member's typed form); inside
- * lists, tuples and maps the same holds for their element types. Under
- * `unknown` (or with no declared type) it is plain self-describing. */
-export function decDeclared(t: any, r: Reader): unknown {
-  if (t === null || t === undefined) return decAny(r);
-  const tag = r.buf[r.p];
-  const u = t.kind === "optional" ? t.of : t;
-  if (tag === 16) {
-    r.p++;
-    const i = r.u32();
-    if (u.kind !== "union") throw new Error(`tag 16 where the declared type is ${u.kind}`);
-    return decodeTyped(u.members[i], r);
-  }
-  if ((tag === 7 && u.kind === "list") || (tag === 9 && u.kind === "tuple")) {
-    r.p++;
-    const n = r.u32();
-    const out: unknown[] = new Array(n);
-    for (let i = 0; i < n; i++) out[i] = decDeclared(u.kind === "list" ? u.of : u.items[i], r);
-    return out;
-  }
-  if (tag === 8 && u.kind === "map") {
-    r.p++;
-    const n = r.u32();
-    const out: Record<string, unknown> = Object.create(null);
-    for (let i = 0; i < n; i++) {
-      const k = decDeclared(u.key, r);
-      setKeyOf(out, String(k), decDeclared(u.value, r));
-    }
-    return out;
-  }
-  return decAny(r);
-}
-
-function setKeyOf(m: Record<string, unknown>, k: string, v: unknown): void {
-  if (k === "__proto__") Object.defineProperty(m, k, { value: v, enumerable: true, writable: true, configurable: true });
-  else m[k] = v;
-}
 
 /** Encodes with a frame of its own, so the host value tokens the bytes send
  * are known. */
@@ -1448,10 +1409,12 @@ function checkTimeout(timeoutMs: unknown): number {
 }
 
 /** Turns a finished call's status into the error the default back end throws. */
-function throwStatus(status: number, data: Buffer, fqn: string, asynchronous = false): never {
+function throwStatus(status: number, data: Buffer, fqn: string, asynchronous = false, fid = -1): never {
   switch (status) {
     case THREW: {
-      const value = decAny(new Reader(data));
+      // Read against the function's declared throws type, so a union member
+      // it names (tag 16) is read.
+      const value = decAt(state?.throwsByFid.get(fid), new Reader(data));
       const className = classNameOf(value);
       throw new BamlError(`${className ?? typeof value}: ${describeThrown(value)}`, { value, className });
     }
@@ -1697,7 +1660,7 @@ export function closure(spec: FnSpec, id: bigint): (...args: unknown[]) => Promi
     }
     const frame = takeArgs();
     const bytes = Buffer.from(w.bytes());
-    const ret = (r: Reader) => decDeclared(spec.described?.returns, r);
+    const ret = (r: Reader) => decAt(spec.described?.returns, r);
     if (asynchronous) return st.runAsync(1, target, bytes, frame, ctl, "BAML closure", ret, spec.described?.throws);
     const r = st.runSync(1, target, bytes, frame, ctl, "BAML closure", spec.described?.throws);
     st.decoding++;
