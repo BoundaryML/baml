@@ -130,7 +130,7 @@ function read(path: string) -> string throws root.errors.Io | root.errors.ParseE
 
 /// Writes `content` to the file at `path`, creating or truncating it. Returns the number of bytes written.
 function write(path: string, content: string) -> int throws root.errors.Io {
-    $rust_io_function
+    write_bytes(path, content.to_utf8())
 }
 
 /// Writes raw bytes `content` to the file at `path`, creating or truncating it. Returns the number of bytes written.

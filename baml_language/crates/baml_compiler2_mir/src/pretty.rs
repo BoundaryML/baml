@@ -116,7 +116,6 @@ pub fn write_function<'db>(
                 BuiltinKind::Io => "io",
                 BuiltinKind::Vm => "vm",
                 BuiltinKind::Intrinsic => "intrinsic",
-                BuiltinKind::AwaitAny => "await_any",
                 BuiltinKind::Spawn => "spawn",
             };
             writeln!(
@@ -578,20 +577,6 @@ fn write_terminator<'db>(
             unwind,
         } => {
             write!(f, "{destination} = await {future} -> [{target}")?;
-            if let Some(u) = unwind {
-                write!(f, ", unwind: {u}")?;
-            }
-            write!(f, "];")
-        }
-        Terminator::AwaitAny {
-            futures,
-            destination,
-            target,
-            unwind,
-        } => {
-            write!(f, "{destination} = await_any ")?;
-            write_operand(f, lookup, futures)?;
-            write!(f, " -> [{target}")?;
             if let Some(u) = unwind {
                 write!(f, ", unwind: {u}")?;
             }

@@ -59,8 +59,8 @@ use self::{
 };
 use crate::{
     callable::{
-        callable_builtin_kind, callable_display_name, callable_generic_frame, callable_owner_type,
-        callable_signature, callable_takes_self, callable_throws_of, callable_user_generic_params,
+        callable_display_name, callable_generic_frame, callable_owner_type, callable_signature,
+        callable_takes_self, callable_throws_of, callable_user_generic_params,
         instantiate_callable_signature,
     },
     diagnostics::{
@@ -1216,12 +1216,6 @@ enum PendingDiag<'db> {
         expr: ExprId,
         class_name: baml_type::DeclName,
     },
-    /// A builtin lowered at its call site, referenced other than as a
-    /// direct call's callee.
-    CallSiteBuiltinValue {
-        expr: ExprId,
-        reference: String,
-    },
     NotCallable {
         expr: ExprId,
         ty: Ty,
@@ -2088,9 +2082,6 @@ fn infer_body_impl<'db>(
         }
     } else if let Some(expr_body) = body.expr_body() {
         ctx.infer_expr_body(expr_body);
-    }
-    if let Some(arena) = body.expr_body() {
-        ctx.report_call_site_builtin_values(arena);
     }
     ctx.finish(body.expr_body())
 }
@@ -6412,58 +6403,6 @@ impl<'db> InferenceContext<'db> {
             message: error.message,
             offset,
         });
-    }
-
-    /// A builtin lowered where it is called (`log.info`, `baml.spawn.__spawn`,
-    /// ...) has no function value, so every reference to one that is not a
-    /// direct call's callee is refused. Judged over the resolution tables MIR
-    /// lowers from, so no value road can miss it.
-    fn report_call_site_builtin_values(&mut self, body: &ExprBody) {
-        let callees: FxHashSet<ExprId> = body
-            .exprs
-            .iter()
-            .filter_map(|(_, expr)| match expr {
-                // A specialization called through parentheses (`(f<T>)(x)`)
-                // is a value that is then called; the direct spelling puts
-                // the type arguments on the call (`f<T>(x)`).
-                Expr::Call { callee, .. }
-                    if !matches!(body.exprs[*callee], Expr::GenericApply { .. }) =>
-                {
-                    Some(*callee)
-                }
-                // A tagged template calls its tag; which functions may be
-                // tags is the template's own check.
-                Expr::Template {
-                    tag: baml_compiler2_ast::TemplateTag::Custom { tag, .. },
-                    ..
-                } => Some(*tag),
-                _ => None,
-            })
-            .collect();
-        let resolutions = self.result.member_resolutions.iter().chain(
-            self.result
-                .path_resolutions
-                .iter()
-                .filter_map(|(expr, path)| Some((expr, path.final_member_resolution()?))),
-        );
-        let mut values: Vec<ExprId> = resolutions
-            .filter(|(expr, _)| !callees.contains(expr))
-            .filter(|(_, resolution)| {
-                resolution
-                    .callable(self.db)
-                    .and_then(|callable| callable_builtin_kind(self.db, callable))
-                    .is_some_and(baml_compiler2_ast::BuiltinKind::lowers_at_call_site)
-            })
-            .map(|(&expr, _)| expr)
-            .collect();
-        values.sort_unstable();
-        values.dedup();
-        for expr in values {
-            self.report(PendingDiag::CallSiteBuiltinValue {
-                expr,
-                reference: body.display_expr(expr),
-            });
-        }
     }
 
     fn report_mounted_reserved_call(&mut self, call: ExprId, callee: ExprId) {
@@ -14160,9 +14099,6 @@ impl<'db> InferenceContext<'db> {
                         TirTypeError::CannotConstructOpaqueClass { class_name },
                         expr,
                     ),
-                    PendingDiag::CallSiteBuiltinValue { expr, reference } => {
-                        (TirTypeError::CallSiteBuiltinValue { reference }, expr)
-                    }
                     PendingDiag::CannotConstructBuiltinCompanion {
                         expr,
                         class_name,

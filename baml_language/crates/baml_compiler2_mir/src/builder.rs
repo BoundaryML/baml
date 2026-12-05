@@ -711,21 +711,6 @@ impl MirBuilder {
         });
     }
 
-    /// BEP-034: emit an `await_any` terminator — suspend until the first of
-    /// the `futures` array settles and bind its `int` index into `destination`.
-    pub(crate) fn await_any(&mut self, futures: Operand, destination: Place, target: BlockId) {
-        debug_assert!(
-            matches!(destination, Place::Local(_)),
-            "AwaitAny destination must be a local place"
-        );
-        self.set_terminator(Terminator::AwaitAny {
-            futures,
-            destination,
-            target,
-            unwind: self.current_unwind,
-        });
-    }
-
     /// Emit a spawn terminator — start `plan` as a new task and bind its
     /// `Future<T, E>` handle into `future`.
     pub(crate) fn spawn(&mut self, plan: Operand, future: Place, resume: BlockId) {
@@ -796,7 +781,6 @@ impl MirBuilder {
             body_meta: None,
             trace_passthrough: false,
             has_trace_hook: false,
-            loop_form: None,
             inline_scopes: Vec::new(),
         }
     }

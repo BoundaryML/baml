@@ -11,7 +11,7 @@ use super::{BcuLookup, BcuResolver, ModuleInterner, intern::DeltaRemap};
 /// in local/capture types for `dst`'s `TypeDefId` order.
 ///
 /// Only touches the executable `MirFunctionBody` — skips `signature`,
-/// `loop_form`, `span`, and `lambdas` so unused foreign imports are never
+/// `span`, and `lambdas` so unused foreign imports are never
 /// pulled into `dst`.
 pub(crate) fn remap_mir_body<'db>(
     body: &bcu_mir::MirFunctionBody,
@@ -292,17 +292,6 @@ impl Remapper<'_, '_, '_> {
                 unwind,
             } => bcu_mir::Terminator::Await {
                 future: future.clone(),
-                destination: destination.clone(),
-                target: *target,
-                unwind: *unwind,
-            },
-            bcu_mir::Terminator::AwaitAny {
-                futures,
-                destination,
-                target,
-                unwind,
-            } => bcu_mir::Terminator::AwaitAny {
-                futures: self.remap_operand(futures),
                 destination: destination.clone(),
                 target: *target,
                 unwind: *unwind,
@@ -590,7 +579,7 @@ pub(super) fn remap_local_func_in_place(
 }
 
 /// Remap every worker-local import ID (`>= base.*`) inside a [`MirFunction`]
-/// (including nested `lambdas`, `signature`, `loop_form`, and `inline_scopes`)
+/// (including nested `lambdas`, `signature`, and `inline_scopes`)
 /// into the main interner's ID space in place.
 pub(super) fn remap_mir_function_in_place(
     func: &mut bcu_mir::MirFunction,
@@ -791,9 +780,6 @@ impl DeltaInPlaceRemapper<'_, '_> {
         if let Some(sig) = &mut func.signature {
             self.remap_signature(sig);
         }
-        if let Some(lf) = &mut func.loop_form {
-            *lf = self.remap.func(*lf);
-        }
         for scope in &mut func.inline_scopes {
             self.remap_inline_callee(&mut scope.callee);
             self.remap_span(&mut scope.call_span);
@@ -893,7 +879,6 @@ impl DeltaInPlaceRemapper<'_, '_> {
                 }
             }
             bcu_mir::Terminator::Spawn { plan, .. } => self.remap_operand(plan),
-            bcu_mir::Terminator::AwaitAny { futures, .. } => self.remap_operand(futures),
             bcu_mir::Terminator::Throw { value } => self.remap_operand(value),
             bcu_mir::Terminator::Rethrow { value, context } => {
                 self.remap_operand(value);

@@ -340,9 +340,11 @@ function _to<T>(j: json, aliased: bool) -> T throws DecodeError {
 /// field read. The cost is that an absent key and a present `null` one look
 /// the same — when you need that distinction, narrow and use `map.has`
 /// yourself.
-//baml:mut_vm
 function field(j: json, key: string) -> json throws never {
-    $rust_function
+    match (j) {
+        let obj: map<string, json> => obj.get(key),
+        _ => null,
+    }
 }
 
 /// A `path` selector that is malformed, does not resolve, or selects a leaf
@@ -359,9 +361,154 @@ class PathError {
 
 /// (internal) The node `selector` picks out of `j`: the walk `path` runs
 /// before it decodes the leaf. Use `path`.
-//baml:mut_vm
 function _path(j: json, selector: string) -> json throws PathError {
-    $rust_function
+    if (!selector.starts_with(".") && !selector.starts_with("[")) {
+        throw PathError {
+            message: `selector must start with '.' or '[' (jq style), got '${selector}'`,
+            selector: selector,
+        };
+    }
+    let chars = selector.chars();
+    let n = chars.length();
+    let current = j;
+    let i = 0;
+    while (i < n) {
+        if (chars[i] == ".") {
+            // A dot step runs to the next `.` or `[`; a bare `.` selects
+            // nothing.
+            i += 1;
+            let start = i;
+            while (i < n && chars[i] != "." && chars[i] != "[") {
+                i += 1;
+            }
+            if (i > start) {
+                let key = selector.slice(start, i);
+                current = match (current) {
+                    let obj: map<string, json> => {
+                        if (!obj.has(key)) {
+                            throw PathError {
+                                message: `missing field '${key}'`,
+                                selector: selector,
+                            };
+                        }
+                        obj.get(key)
+                    },
+                    _ => {
+                        throw PathError {
+                            message: `field access '.${key}' on a non-object`,
+                            selector: selector,
+                        };
+                    },
+                };
+            }
+            continue;
+        }
+        if (chars[i] != "[") {
+            throw PathError {
+                message: `expected '.' or '[' at offset ${i}`,
+                selector: selector,
+            };
+        }
+        i += 1;
+        if (i >= n) {
+            throw PathError {
+                message: "unterminated '[' segment",
+                selector: selector,
+            };
+        }
+        let first = chars[i];
+        if (first == "\"" || first == "'") {
+            // A quoted key; `\` takes the next character as written.
+            i += 1;
+            let key_parts: string[] = [];
+            let closed = false;
+            while (i < n) {
+                let ch = chars[i];
+                if (ch == "\\") {
+                    if (i + 1 >= n) {
+                        throw PathError {
+                            message: "unterminated escape in quoted bracket key",
+                            selector: selector,
+                        };
+                    }
+                    key_parts.push(chars[i + 1]);
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+                if (ch == first) {
+                    closed = true;
+                    break;
+                }
+                key_parts.push(ch);
+            }
+            if (!closed || i >= n || chars[i] != "]") {
+                throw PathError {
+                    message: "unterminated quoted bracket key",
+                    selector: selector,
+                };
+            }
+            i += 1;
+            let key = key_parts.join("");
+            current = match (current) {
+                let obj: map<string, json> => {
+                    if (!obj.has(key)) {
+                        throw PathError {
+                            message: `missing field '${key}'`,
+                            selector: selector,
+                        };
+                    }
+                    obj.get(key)
+                },
+                _ => {
+                    throw PathError {
+                        message: `field access '.${key}' on a non-object`,
+                        selector: selector,
+                    };
+                },
+            };
+            continue;
+        }
+        let start = i;
+        while (i < n && chars[i] != "]") {
+            i += 1;
+        }
+        if (i >= n) {
+            throw PathError {
+                message: "unterminated '[' segment",
+                selector: selector,
+            };
+        }
+        let token = selector.slice(start, i);
+        i += 1;
+        let index = int.parse(token) catch (_) {
+            root.errors.ParseError => {
+                throw PathError {
+                    message: `bad bracket token '[${token}]'`,
+                    selector: selector,
+                };
+            },
+        };
+        current = match (current) {
+            let arr: json[] => {
+                let len = arr.length();
+                if (index < 0 || index >= len) {
+                    throw PathError {
+                        message: `index [${index}] out of bounds (length ${len})`,
+                        selector: selector,
+                    };
+                }
+                arr[index]
+            },
+            _ => {
+                throw PathError {
+                    message: `index [${index}] on a non-array`,
+                    selector: selector,
+                };
+            },
+        };
+    }
+    current
 }
 
 /// Navigates a jq-style selector into a `json` value and coerces the leaf to

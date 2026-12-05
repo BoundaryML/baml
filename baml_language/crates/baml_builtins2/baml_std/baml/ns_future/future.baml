@@ -41,25 +41,37 @@ class Future<T, E> {
     /// `true` if the future has reached a terminal state (Ready, Error,
     /// or Cancelled). Once `true`, this method's result never changes.
     function is_settled(self) -> bool throws never {
-        $rust_function
+        match (self.state()) {
+            State.Pending => false,
+            _ => true,
+        }
     }
 
     /// `true` if the future was cancelled before producing a value.
     /// Implies `is_settled() == true`.
     function is_cancelled(self) -> bool throws never {
-        $rust_function
+        match (self.state()) {
+            State.Cancelled => true,
+            _ => false,
+        }
     }
 
     /// `true` if the future settled with a successful value. Implies
     /// `is_settled() == true`.
     function is_result(self) -> bool throws never {
-        $rust_function
+        match (self.state()) {
+            State.Ready => true,
+            _ => false,
+        }
     }
 
     /// `true` if the future settled with an error. Implies
     /// `is_settled() == true`.
     function is_error(self) -> bool throws never {
-        $rust_function
+        match (self.state()) {
+            State.Error => true,
+            _ => false,
+        }
     }
 
     /// Return the current state of the future as a [`State`]
@@ -223,12 +235,13 @@ class AllFailed<E> {
 
 /// (internal) BEP-034 internal primitive: suspend until the FIRST of `futures` settles —
 /// whether it succeeds, fails, or is cancelled — and return its index in input
-/// order. Compiles to a dedicated `AwaitAny` suspend point (it is `await` over
-/// many futures), and is the building block for `race` and `any`. The inputs
-/// are already running, so this only decides *which* settled first; it never
-/// re-throws (callers `await futures[i]` to observe the value or error).
+/// order. The inputs are already running, so this only decides *which* settled
+/// first; it never re-throws (callers `await futures[i]` to observe the value
+/// or error).
+//baml:mut_vm
+//baml:may_yield
 function __await_any<T, E>(futures: root.future.Future<T, E>[]) -> int throws never {
-    $await_any
+    $rust_function
 }
 
 /// Settle with the FIRST future to settle, whether it succeeds or fails; the

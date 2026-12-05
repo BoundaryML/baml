@@ -9,9 +9,7 @@
 //! - `string` — `BamlClassString` (length, trim, split, ...)
 //! - `map` — `BamlClassMap` (length, has, keys, values, ...)
 //! - `media` — `BamlClassMedia{Pdf,Audio,Video,Image}` + `BamlNamespaceMedia`
-//! - `ops` — `BamlClassOps*` (`Equals`/`Compare` for primitives + containers)
-//! - `ops_math` — `BamlClassOps*` (`Add`/`Subtract`/`Multiply`/`Divide`/
-//!   `Remainder`/`Negate` for the numeric primitives)
+//! - `ops` — `BamlClassOps*` (`Equals` for `uint8array` + operator dispatch drivers)
 //! - `regex` — `BamlClassRegexRegex` + `BamlNamespaceRegex` (pattern
 //!   compilation, matching, splitting, template replacement)
 //! - `root` — `BamlPackageBaml` (`deep_copy`, the numeric-array
@@ -39,8 +37,6 @@ mod map;
 pub mod media;
 mod ops;
 pub(crate) use ops::{EnumEqualsMemo, equals_without_driver};
-mod ops_bitwise;
-mod ops_math;
 mod prompt;
 mod random;
 mod regex;
@@ -104,6 +100,13 @@ pub enum NativeCallResult {
         type_args: Vec<bex_vm_types::RealizedTy>,
         continuation: Box<dyn Continuation>,
     },
+    /// Park the VM in `state` (e.g. `VmExecState::AwaitAny` or
+    /// `VmExecState::Checkpoint`), resuming by calling `continuation` with
+    /// `Value::NULL` once the engine resumes the VM.
+    Park {
+        state: crate::VmExecState,
+        continuation: Box<dyn Continuation>,
+    },
 }
 
 impl From<VmRustFnError> for NativeCallResult {
@@ -143,6 +146,16 @@ pub(super) fn chain(
             callee,
             args,
             type_args,
+            continuation: Box::new(ChainedContinuation {
+                inner: continuation,
+                next,
+            }),
+        },
+        NativeCallResult::Park {
+            state,
+            continuation,
+        } => NativeCallResult::Park {
+            state,
             continuation: Box::new(ChainedContinuation {
                 inner: continuation,
                 next,

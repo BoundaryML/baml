@@ -143,11 +143,6 @@ pub enum BuiltinKind {
     /// Compiler intrinsic — lowered to `StatementKind::Intrinsic` in MIR,
     /// not compiled as a callable function.
     Intrinsic,
-    /// BEP-034 `baml.future.__await_any` — lowered to a `Terminator::AwaitAny`
-    /// suspend point (like `await`), not a normal call. The single argument is
-    /// the array of futures; the result is the `int` index of the first to
-    /// settle.
-    AwaitAny,
     /// `baml.spawn.__spawn` — lowered to a `Terminator::Spawn` suspend point,
     /// not a normal call. The single argument is the `baml.spawn.Plan<T, E>`
     /// to run; the result is the new task's `Future<T, E>`.
@@ -156,12 +151,12 @@ pub enum BuiltinKind {
 
 impl BuiltinKind {
     /// Whether the builtin is lowered where it is called instead of compiled
-    /// into a callable: it has no function value, so it may only be the callee
-    /// of a direct call.
+    /// into a callable: direct calls lower inline, and first-class value
+    /// references synthesize a MIR thunk.
     pub const fn lowers_at_call_site(self) -> bool {
         match self {
             BuiltinKind::Vm | BuiltinKind::Io => false,
-            BuiltinKind::Intrinsic | BuiltinKind::AwaitAny | BuiltinKind::Spawn => true,
+            BuiltinKind::Intrinsic | BuiltinKind::Spawn => true,
         }
     }
 }

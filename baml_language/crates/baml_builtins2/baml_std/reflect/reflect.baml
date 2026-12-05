@@ -193,6 +193,21 @@ function _as_field_rows(
     rows
 }
 
+/// (internal) Shallow copy of an optional `map<string, string>`, defaulting to `{}`.
+function _copy_string_map(other: map<string, string>?) -> map<string, string> throws never {
+    let copied: map<string, string> = {};
+    if let src: map<string, string> = other {
+        // NOTE: an index loop, not `for ... in`; see `AnyClass.get_field`.
+        for (let i = 0; i < src.length(); i += 1) {
+            let pair: (string, string) = src._entry_at(i) else {
+                continue;
+            };
+            copied[pair.0] = pair.1;
+        }
+    }
+    copied
+}
+
 /// The closed set of reflection views for a runtime `type` value.
 type TypeKind = root.Class
     | root.Enum
@@ -491,14 +506,19 @@ class Package {
     ///
     /// - `reflect.errors.NotFound` if the package exports no class called
     ///   `name`.
-    //baml:mut_vm
     function get_class(self, name: string) -> root.Class throws root.errors.NotFound {
-        $rust_function
+        let found: root.Class = self.find_class(name) else {
+            throw root.errors.NotFound {
+                message: "no class named " + name + " in this package",
+            };
+        };
+        found
     }
 
     /// The exported class called `name`, or `null` if the package exports
     /// none.
     //baml:mut_vm
+    //baml:fallible
     function find_class(self, name: string) -> root.Class? throws never {
         $rust_function
     }
@@ -511,13 +531,18 @@ class Package {
     ///
     /// - `reflect.errors.NotFound` if the package exports no enum called
     ///   `name`.
-    //baml:mut_vm
     function get_enum(self, name: string) -> root.Enum throws root.errors.NotFound {
-        $rust_function
+        let found: root.Enum = self.find_enum(name) else {
+            throw root.errors.NotFound {
+                message: "no enum named " + name + " in this package",
+            };
+        };
+        found
     }
 
     /// The exported enum called `name`, or `null` if the package exports none.
     //baml:mut_vm
+    //baml:fallible
     function find_enum(self, name: string) -> root.Enum? throws never {
         $rust_function
     }
@@ -530,14 +555,19 @@ class Package {
     ///
     /// - `reflect.errors.NotFound` if the package exports no interface called
     ///   `name`.
-    //baml:mut_vm
     function get_interface(self, name: string) -> root.Interface throws root.errors.NotFound {
-        $rust_function
+        let found: root.Interface = self.find_interface(name) else {
+            throw root.errors.NotFound {
+                message: "no interface named " + name + " in this package",
+            };
+        };
+        found
     }
 
     /// The exported interface called `name`, or `null` if the package exports
     /// none.
     //baml:mut_vm
+    //baml:fallible
     function find_interface(self, name: string) -> root.Interface? throws never {
         $rust_function
     }
@@ -571,7 +601,6 @@ class Package {
     {
         $rust_function
     }
-    //baml:mut_vm
     /// Extract an exported function through an ordinary function-type contract.
     /// `find_function` returns `null` for a missing name instead of throwing.
     ///
@@ -587,7 +616,14 @@ class Package {
     function get_function<F>(self, name: string) -> F
         throws root.errors.NotFound | root.errors.CompilationError
     {
-        $rust_function
+        match (self.find_function<F>(name)) {
+            null => {
+                throw root.errors.NotFound {
+                    message: "no function named " + name + " in this package",
+                };
+            },
+            let fn_val => fn_val,
+        }
     }
 
     //baml:mut_vm

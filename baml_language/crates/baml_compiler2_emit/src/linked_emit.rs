@@ -878,14 +878,10 @@ impl EmitTarget for LinkedEmitTarget<'_> {
     fn inline_frame_info(&mut self, scope: &InlineScope) -> InlineFrameInfo {
         let root_fid = scope.callee.root_func();
         let (callee_pkg, callee_lf) = self.linked.func(root_fid);
-        let source_file = if scope.native {
-            String::new()
-        } else {
-            callee_lf
-                .file
-                .map(|fid| self.linked.file(fid).path.clone())
-                .unwrap_or_default()
-        };
+        let source_file = callee_lf
+            .file
+            .map(|fid| self.linked.file(fid).path.clone())
+            .unwrap_or_default();
         let package = (*callee_pkg != self.pkg_idx)
             .then(|| self.linked.package(*callee_pkg).display_name.clone());
         let function = linked_inline_callee_identity(self.linked, self.layout, &scope.callee);

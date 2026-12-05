@@ -172,19 +172,16 @@ class Enum {
         docstring: string? = null,
         other: map<string, string>? = null,
     ) -> root.enum.Value throws never {
-        Enum._value(name, alias, description, docstring, other)
-    }
-
-    /// (internal) The native backing `value`; every argument is materialized.
-    //baml:mut_vm
-    function _value(
-        name: string,
-        alias: string?,
-        description: string?,
-        docstring: string?,
-        other: map<string, string>?,
-    ) -> root.enum.Value throws never {
-        $rust_function
+        root.enum.Value {
+            name: name,
+            meta: root.Meta {
+                alias: alias,
+                description: description,
+                docstring: docstring,
+                other: root._copy_string_map(other),
+                skip: false,
+            },
+        }
     }
 
     /// Mint a fresh runtime enum definition. Every evaluation has distinct type
