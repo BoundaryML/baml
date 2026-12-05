@@ -812,11 +812,6 @@ fn wake(waker: Waker) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| waker.wake()));
 }
 
-/// Handles in replies to host calls of calls that already returned: the
-/// library reads a reply in the waiting task after `baml_lib_host_reply`
-/// returns, so they are kept a while (the event thread lets them go).
-static LATE_PINS: Mutex<Vec<(std::time::Instant, Vec<Handle>)>> = Mutex::new(Vec::new());
-
 impl Shared {
     /// The shared state of the library at `path`, loading and starting it
     /// the first time this process sees that image.
@@ -1033,7 +1028,6 @@ impl Shared {
             // generation is what tells.
             if rc == 0 || checked.elapsed() >= CHECK {
                 checked = std::time::Instant::now();
-                release_late_pins(false);
                 // SAFETY: plain query; -1 once the library shut down.
                 if unsafe { (self.api.wake_fd)() } != fd {
                     return "the library shut down".to_string();
@@ -1118,21 +1112,14 @@ impl Shared {
         drop(window);
         crate::host::ORPHANS.spawn(async move {
             let reply_value = future.await;
-            let mut pins = Vec::new();
-            self.send_reply(reply, reply_value, &mut pins);
-            if !pins.is_empty() {
-                LATE_PINS
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push((std::time::Instant::now(), pins));
-            }
+            self.send_reply(reply, host_fn, reply_value);
         });
     }
 
     /// Answers a host call that came as an event. A reply the library does
     /// not take (the call ended meanwhile) gives back what it sent; the
-    /// handles in one it takes are kept in `pins`.
-    fn send_reply(&self, reply: u64, answer: crate::host::Reply, pins: &mut Vec<Handle>) {
+    /// handles in one it takes are kept until the host function is dropped.
+    fn send_reply(&self, reply: u64, host_fn: u64, answer: crate::host::Reply) {
         // SAFETY: `bytes` is valid for its length during the call.
         let rc = unsafe {
             (self.api.host_reply)(
@@ -1143,7 +1130,7 @@ impl Shared {
             )
         };
         if rc == OK {
-            pins.extend(answer.sent.pins);
+            crate::host::keep_reply_pins(host_fn, answer.sent.pins);
         } else {
             answer.sent.undo();
         }
@@ -1203,28 +1190,7 @@ impl Shared {
         for waker in wakers {
             wake(waker);
         }
-        release_late_pins(true);
     }
-}
-
-/// Lets go of reply handles kept for host calls of returned calls: those
-/// older than a few seconds, or all of them.
-fn release_late_pins(all: bool) {
-    let mut late = LATE_PINS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let keep = std::time::Duration::from_secs(5);
-    let old: Vec<_> = if all {
-        std::mem::take(&mut *late)
-    } else {
-        let (old, young) = std::mem::take(&mut *late)
-            .into_iter()
-            .partition(|(at, _)| at.elapsed() >= keep);
-        *late = young;
-        old
-    };
-    drop(late);
-    drop(old);
 }
 
 /// One SDK's view of a loaded library: the shared image, and the SDK's
@@ -1432,7 +1398,7 @@ fn call_target_sync_inner<T, E>(
                 return result;
             }
             let answer = crate::host::block_on(crate::host::dispatch(res.host_fn, bytes, linked));
-            let reply = res.reply;
+            let (reply, host_fn) = (res.reply, res.host_fn);
             // SAFETY: the reply's bytes and `out` are valid for their
             // lengths during the call.
             rc = unsafe {
@@ -1452,7 +1418,7 @@ fn call_target_sync_inner<T, E>(
                     "baml_lib_reply_sync returned {rc}"
                 ))));
             }
-            pins.extend(answer.sent.pins);
+            crate::host::keep_reply_pins(host_fn, answer.sent.pins);
         }
     })
 }
@@ -1682,10 +1648,14 @@ struct CallFuture {
     /// Host values and host functions the arguments sent, until the call
     /// starts (given back when it does not).
     sent: Option<crate::host::Sent>,
-    /// Handles the arguments and the replies sent, kept until the call ends.
+    /// Handles the arguments sent (and the function value called), kept
+    /// until the call ends: the library reads an async call's arguments
+    /// after `baml_lib_call` returns.
+    #[allow(dead_code)]
     pins: Vec<Handle>,
-    /// Host calls being answered: (reply id, the answer's future).
-    running: Vec<(u64, crate::host::HostFuture)>,
+    /// Host calls being answered: (reply id, host function, the answer's
+    /// future).
+    running: Vec<(u64, u64, crate::host::HostFuture)>,
 }
 
 impl CallFuture {
@@ -1740,9 +1710,9 @@ impl CallFuture {
     fn poll_host_calls(&mut self, cx: &mut Context<'_>) {
         let mut i = 0;
         while i < self.running.len() {
-            if let Poll::Ready(answer) = self.running[i].1.as_mut().poll(cx) {
-                let (reply, _) = self.running.swap_remove(i);
-                self.shared.send_reply(reply, answer, &mut self.pins);
+            if let Poll::Ready(answer) = self.running[i].2.as_mut().poll(cx) {
+                let (reply, host_fn, _) = self.running.swap_remove(i);
+                self.shared.send_reply(reply, host_fn, answer);
             } else {
                 i += 1;
             }
@@ -1796,7 +1766,8 @@ impl Future for CallFuture {
                 let future =
                     crate::host::dispatch(host_call.host_fn, &host_call.bytes, &this.drain.linked);
                 drop(host_call.window);
-                this.running.push((host_call.reply, future));
+                this.running
+                    .push((host_call.reply, host_call.host_fn, future));
             }
             this.poll_host_calls(cx);
             // More host calls may have arrived (or the call finished) while

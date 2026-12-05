@@ -615,6 +615,10 @@ pub type ErasedCall =
 pub(crate) struct HostFn {
     call: ErasedCall,
     linked: Arc<Linked>,
+    /// Handles in replies to calls of it: the library reads a reply when
+    /// the waiting BAML task resumes, which can be long after the reply,
+    /// so they are kept until the closure is dropped (`HOST_FN_DROPPED`).
+    pins: Mutex<Vec<Handle>>,
 }
 
 struct HostFns {
@@ -635,6 +639,7 @@ pub(crate) fn register(call: ErasedCall, linked: &Arc<Linked>) -> u64 {
         Arc::new(HostFn {
             call,
             linked: Arc::clone(linked),
+            pins: Mutex::new(Vec::new()),
         }),
     );
     id
@@ -646,6 +651,22 @@ pub(crate) fn linked_of(id: u64) -> Option<Arc<Linked>> {
         .get(&id)
         .map(|f| Arc::clone(&f.linked))
 }
+
+/// Keeps the handles a reply to host function `id` sent until that host
+/// function is dropped. One already dropped (a host call it still had,
+/// answered late) keeps them for the life of the process: never too early.
+pub(crate) fn keep_reply_pins(id: u64, pins: Vec<Handle>) {
+    if pins.is_empty() {
+        return;
+    }
+    let f = lock(&HOST_FNS.table).get(&id).cloned();
+    match f {
+        Some(f) => lock(&f.pins).extend(pins),
+        None => lock(&UNOWNED_PINS).extend(pins),
+    }
+}
+
+static UNOWNED_PINS: Mutex<Vec<Handle>> = Mutex::new(Vec::new());
 
 /// `HOST_FN_DROPPED`: host calls already running hold their own reference.
 pub(crate) fn host_fn_dropped(id: u64) {
