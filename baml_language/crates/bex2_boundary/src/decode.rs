@@ -58,10 +58,18 @@ pub unsafe fn decode_arguments(
     let func: &'static ExportedFunc = program
         .func(func_id)
         .ok_or_else(|| format!("no function with id {func_id}"))?;
-    let mut d = Decoder::new(program, handles, host, true, worker, bytes);
+    let mut d = Decoder::new(
+        program,
+        handles,
+        host,
+        true,
+        worker,
+        bytes,
+        Shape::Export(func_id),
+    );
     // SAFETY: forwarded contract.
     let r = unsafe { d.arguments(func_id, func, args) };
-    d.report_unkept_tokens(r.is_err(), Shape::Export(func_id));
+    d.report_unkept_tokens(r.is_err());
     r
 }
 
@@ -139,10 +147,18 @@ pub unsafe fn decode_callable_arguments(
     args: *mut Value,
     skip: usize,
 ) -> Result<(), String> {
-    let mut d = Decoder::new(program, handles, host, false, worker, bytes);
+    let mut d = Decoder::new(
+        program,
+        handles,
+        host,
+        false,
+        worker,
+        bytes,
+        Shape::Callable(std::ptr::from_ref(sig)),
+    );
     // SAFETY: forwarded contract.
     let r = unsafe { d.callable_arguments(sig, args, skip) };
-    d.report_unkept_tokens(r.is_err(), Shape::Callable(sig));
+    d.report_unkept_tokens(r.is_err());
     r
 }
 
@@ -187,9 +203,10 @@ impl Decoder<'_, '_, '_> {
 
 /// The layout of the bytes a decoder reads, for the scan of refused bytes.
 #[derive(Clone, Copy)]
-enum Shape<'s> {
+enum Shape {
     Export(u32),
-    Callable(&'s FnSig),
+    /// A static signature.
+    Callable(*const FnSig),
     /// A reply's status and the declared type its value is read against.
     Reply(u32, *const TypeObject),
 }
@@ -215,7 +232,15 @@ pub fn decode_result_value(
     bytes: &[u8],
     ty: *const TypeObject,
 ) -> Result<Value, String> {
-    let mut d = Decoder::new(program, handles, host, false, worker, bytes);
+    let mut d = Decoder::new(
+        program,
+        handles,
+        host,
+        false,
+        worker,
+        bytes,
+        Shape::Reply(0, ty),
+    );
     let r = (|| {
         let dv = d.read_dyn_as(ty, 0)?;
         if d.r.remaining() != 0 {
@@ -224,7 +249,7 @@ pub fn decode_result_value(
         // SAFETY: a running worker; the caller stores the value before allocating again.
         unsafe { d.build(&dv, ty, 0) }
     })();
-    d.report_unkept_tokens(r.is_err(), Shape::Reply(0, ty));
+    d.report_unkept_tokens(r.is_err());
     r
 }
 
@@ -250,7 +275,15 @@ pub fn decode_host_error(
     bytes: &[u8],
     throws: *const TypeObject,
 ) -> Result<Value, HostErrorRefused> {
-    let mut d = Decoder::new(program, handles, host, false, worker, bytes);
+    let mut d = Decoder::new(
+        program,
+        handles,
+        host,
+        false,
+        worker,
+        bytes,
+        Shape::Reply(2, std::ptr::null()),
+    );
     let refused = |why: String| HostErrorRefused {
         why,
         class_name: None,
@@ -306,7 +339,7 @@ pub fn decode_host_error(
             language: field("language"),
         })
     })();
-    d.report_unkept_tokens(r.is_err(), Shape::Reply(2, std::ptr::null()));
+    d.report_unkept_tokens(r.is_err());
     r
 }
 
@@ -322,23 +355,43 @@ pub fn decode_panic_reply(
     worker: &mut OSWorker,
     bytes: &[u8],
 ) -> Result<Value, String> {
-    let mut d = Decoder::new(program, handles, host, false, worker, bytes);
+    let mut d = Decoder::new(
+        program,
+        handles,
+        host,
+        false,
+        worker,
+        bytes,
+        Shape::Reply(3, std::ptr::null()),
+    );
     let r = (|| {
+        // A panic the library reports as an unlisted instance (tag 13: a
+        // runtime panic the runtime raised as a marked message string) is
+        // taken back in that form and raised as the runtime raised it, so a
+        // host passes on a panic it received unchanged.
+        let marked_string = |d: &mut Decoder<'_, '_, '_>, s: &str| {
+            let v = d.worker.alloc_string(s);
+            if let Some(p) = v.as_ptr() {
+                let hdr = p.cast::<bex2_heap_types::value::ObjectHeader>();
+                // SAFETY: a fresh string object starting with its header;
+                // nothing allocated since.
+                unsafe { *hdr = (*hdr).with_panic() };
+            }
+            v
+        };
+        if d.r.peek_u8() == Some(dyn_tag::UNLISTED_INSTANCE) {
+            let msg = d.read_runtime_panic()?;
+            if d.r.remaining() != 0 {
+                return Err(format!("{} trailing bytes", d.r.remaining()));
+            }
+            return Ok(marked_string(&mut d, &msg));
+        }
         let dv = d.read_dyn(0)?;
         if d.r.remaining() != 0 {
             return Err(format!("{} trailing bytes", d.r.remaining()));
         }
         match &dv {
-            Dyn::Str(s) => {
-                let v = d.worker.alloc_string(s);
-                if let Some(p) = v.as_ptr() {
-                    let hdr = p.cast::<bex2_heap_types::value::ObjectHeader>();
-                    // SAFETY: a fresh string object starting with its header;
-                    // nothing allocated since.
-                    unsafe { *hdr = (*hdr).with_panic() };
-                }
-                Ok(v)
-            }
+            Dyn::Str(s) => Ok(marked_string(&mut d, s)),
             // SAFETY: a listed class object (checked when read).
             Dyn::Instance(c, _) if unsafe { (**c).is_panic } != 0 => {
                 // SAFETY: a running worker; the caller stores the value
@@ -351,7 +404,7 @@ pub fn decode_panic_reply(
             )),
         }
     })();
-    d.report_unkept_tokens(r.is_err(), Shape::Reply(3, std::ptr::null()));
+    d.report_unkept_tokens(r.is_err());
     r
 }
 
@@ -443,6 +496,19 @@ struct Decoder<'p, 'w, 'a> {
     /// Every host function id read, and whether its closure was made (the
     /// same rule as `tokens`, with `HOST_FN_DROPPED`).
     fns: Vec<(u64, bool)>,
+    /// The layout of the input, for the scan of refused bytes.
+    shape: Shape,
+    /// The tokens were reported (else `Drop` reports them: a Rust panic
+    /// while decoding unwinds through it).
+    reported: bool,
+}
+
+impl Drop for Decoder<'_, '_, '_> {
+    fn drop(&mut self) {
+        // Normally reported already; after a Rust panic in the decoder, as
+        // refused bytes (the objects it made are dropped by the collector).
+        self.report_unkept_tokens(true);
+    }
 }
 
 fn arg(t: &TypeObject, i: usize) -> *const TypeObject {
@@ -473,6 +539,7 @@ impl<'p, 'w, 'a> Decoder<'p, 'w, 'a> {
         host_fns: bool,
         worker: &'w mut OSWorker,
         bytes: &'a [u8],
+        shape: Shape,
     ) -> Self {
         Self {
             program,
@@ -485,6 +552,8 @@ impl<'p, 'w, 'a> Decoder<'p, 'w, 'a> {
             param: Origin::UNKNOWN,
             tokens: Vec::new(),
             fns: Vec::new(),
+            shape,
+            reported: false,
         }
     }
 
@@ -492,12 +561,17 @@ impl<'p, 'w, 'a> Decoder<'p, 'w, 'a> {
     /// When the bytes were refused (`failed`), also every token after the
     /// point where decoding stopped, found by a scan of the whole input (it
     /// reads the same layout, so its first tokens are the ones read here).
-    fn report_unkept_tokens(&mut self, failed: bool, shape: Shape) {
+    fn report_unkept_tokens(&mut self, failed: bool) {
+        if std::mem::replace(&mut self.reported, true) {
+            return;
+        }
         let found = if failed {
-            match shape {
+            match self.shape {
                 Shape::Export(id) => scan::export_arg_tokens(self.program, id, self.bytes),
                 Shape::Callable(sig) => {
-                    scan::callable_arg_tokens(self.program, Some(sig_params(sig)), self.bytes)
+                    // SAFETY: a static signature.
+                    let params = unsafe { sig.as_ref() }.map(sig_params);
+                    scan::callable_arg_tokens(self.program, params, self.bytes)
                 }
                 Shape::Reply(status, ty) => {
                     scan::reply_tokens(self.program, status, ty, self.bytes)
@@ -507,7 +581,8 @@ impl<'p, 'w, 'a> Decoder<'p, 'w, 'a> {
             scan::Found::default()
         };
         debug_assert!(
-            found.tokens.len() < self.tokens.len()
+            std::thread::panicking()
+                || found.tokens.len() < self.tokens.len()
                 || found
                     .tokens
                     .iter()
@@ -947,6 +1022,47 @@ impl<'a> Decoder<'_, '_, 'a> {
         let out = self.worker.get_root(r_inst);
         self.worker.pop_roots_to(mark);
         Ok(out)
+    }
+
+    /// Reads a panic in the tag 13 form the library reports runtime panics in
+    /// (class name, then named fields) and returns the runtime's message
+    /// string for it. Only a listed `baml.panics` class with exactly the
+    /// fields the library reports for it (`DivisionByZero` with none,
+    /// `StackOverflow` with `message`) is taken.
+    fn read_runtime_panic(&mut self) -> Result<String, String> {
+        self.enter(0)?;
+        let _ = self.r.u8()?;
+        let name = self.r.str()?;
+        let (n, _) = self.r.count()?;
+        let mut fields: Vec<(&'a str, &'a str)> = Vec::new();
+        for _ in 0..n {
+            let field = self.r.str()?;
+            match self.read_dyn(1)? {
+                Dyn::Str(s) => fields.push((field, s)),
+                other => {
+                    return Err(format!(
+                        "field `{field}` of a `{name}` panic: expected a string, found {}",
+                        other.kind()
+                    ));
+                }
+            }
+        }
+        let class = self
+            .program
+            .class_named(name)
+            .filter(|&c| self.program.type_id_of(c).is_some())
+            .ok_or_else(|| format!("`{name}` is not a listed class"))?;
+        // SAFETY: a static class object of the program.
+        if unsafe { (*class).is_panic } == 0 {
+            return Err(format!("`{name}` is not a `baml.panics` class"));
+        }
+        crate::encode::runtime_panic_message(name, &fields).ok_or_else(|| {
+            format!(
+                "a `{name}` panic with fields {:?} is not one the library reports in this \
+                 form (send it as an instance, tag 10)",
+                fields.iter().map(|(f, _)| *f).collect::<Vec<_>>()
+            )
+        })
     }
 
     /// Reads one self-describing value whose declared type is `ty` (a host
