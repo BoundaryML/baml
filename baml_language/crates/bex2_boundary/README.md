@@ -143,6 +143,11 @@ Methods of the project's classes are exported as `Class.method`, where
 `Class` is the class's qualified name in `describe` (`namespace.Class.method`
 for a class in a namespace), so two classes of one name in two namespaces
 give their methods distinct names; `method_of` holds the class's type id.
+A free function in a namespace named like a class (`alpha.Greeter.who` in
+namespace `alpha.Greeter`) can still have the same `name` as a method of
+that class: a host keys functions by `id`, and resolves a method by
+`method_of` and its method name, never by `name` alone. (The library calls
+by id only; nothing in it resolves names.)
 An instance method's first parameter is `self`, sent in its typed form (a
 handle for an opaque class).
 
@@ -229,7 +234,10 @@ So a host passes on a panic it got from a nested call by sending its bytes
 back unchanged, and the outer call ends Panicked with the same value. The library
 raises a panic in the waiting task marked as one, so ordinary catch arms
 skip it and `catch_all_panics` catches it, like any runtime panic; uncaught,
-it ends the call Panicked with that value, whatever the throws type. A host
+it ends the call Panicked with that value, whatever the throws type
+(`baml.panics.Exit { code }` ends it Exited with that code, as
+`baml.sys.exit` does, and as today's back end does when a callback lets an
+exit through). A host
 uses it to pass on a panic from a nested call into BAML (a `DivisionByZero`
 it got back), or to report a result it cannot encode (an instance of
 `baml.panics.HostContractViolation` it builds itself).

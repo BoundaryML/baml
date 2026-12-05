@@ -4884,9 +4884,11 @@ fn shared_sync_deadline_drops_queued_host_calls() {
     let h = main_host();
     // A deadline long enough for the first host call to arrive under the
     // stress modes; the sleep takes the call past it.
-    let (rc, res, _) = h.sync_rc("two_hosts", &host_fn_arg(W::new(), 682).bytes(), 3_000);
+    // (8 s: under GC stress with the whole suite running in parallel, 3 s
+    // was sometimes too short for the first host call.)
+    let (rc, res, _) = h.sync_rc("two_hosts", &host_fn_arg(W::new(), 682).bytes(), 8_000);
     assert_eq!(rc, HOST_CALL);
-    thread::sleep(Duration::from_millis(3_500));
+    thread::sleep(Duration::from_millis(8_500));
     let (rc, res2, _) = h.reply_sync_rc(res.reply, 0, &dyn_int(1));
     assert_eq!(
         (rc, res2.status, res2.kind),
@@ -5074,6 +5076,9 @@ function make_nested_echo() -> (((string | int)[]) -> (string | int)[] throws ne
 }
 function make_pick_echo() -> ((Pick) -> Pick throws never) throws never {
     (x: Pick) -> Pick throws never { x }
+}
+function make_uv() -> ((string | int, baml.host.Value) -> int throws never) throws never {
+    (u: string | int, v: baml.host.Value) -> int throws never { 1 }
 }
 function make_unknown_echo() -> ((unknown) -> unknown throws never) throws never {
     (x: unknown) -> unknown throws never { x }
@@ -6795,4 +6800,96 @@ fn shared_member_form_from_the_library() {
     assert_eq!(r.1, member(index_of("int"), W::new().u32(0)));
     let r = h.sync("throw_lists", &W::new().arg().u8(0).bytes());
     assert_eq!(r.1, member(index_of("string"), W::new().u32(1).str("a")));
+}
+
+/// Arguments of a call through `make_uv`'s function value: a union in the
+/// member form, then host value `token`.
+fn uv_args(token: u64) -> Vec<u8> {
+    let mut w = W::new().u32(2);
+    w.0.extend(member(1, W::new().i64(7)));
+    hv(w, token).bytes()
+}
+
+/// MJ2: a call through a function value whose handle is released, then
+/// cancelled before it starts, scans its arguments against the signature it
+/// was accepted under: the token after a member-form argument is reported
+/// (against the released handle's missing type the scan stopped at tag 16).
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_released_function_value_arguments_are_counted() {
+    let h = Host::load_with(&pack_shared("boundary_hv_one", HV_SRC), true, 1, 0);
+    let mut sent = Vec::new();
+    for (i, how) in ["cancel", "deadline"].into_iter().enumerate() {
+        let token = 9_200 + i as u64;
+        let f = handle_of(&h.returned("make_uv", h.sync("make_uv", &[])));
+        // The only worker computes, so the call waits to start.
+        let busy = h.call("spin", &W::new().arg().i64(1_000_000_000).bytes());
+        thread::sleep(Duration::from_millis(50));
+        let args = uv_args(token);
+        let timeout = if how == "deadline" { 20 } else { 0 };
+        // SAFETY: valid argument buffer.
+        let c = unsafe { (h.call_fn)(1, f, args.as_ptr(), args.len(), timeout) };
+        assert_ne!(c, 0);
+        assert_eq!(h.release(f), OK);
+        if how == "cancel" {
+            assert_eq!(h.cancel(c), OK);
+        }
+        let _ = h.wait(busy, Duration::from_secs(120));
+        let r = h.wait(c, Duration::from_secs(60));
+        assert!(
+            matches!(r.0, CANCELLED | TIMED_OUT | REFUSED),
+            "{how}: {}",
+            text(&r)
+        );
+        sent.push(token);
+    }
+    h.collect_until_dropped(&sent.iter().map(|&t| (t, 1)).collect::<Vec<_>>());
+}
+
+/// MJ1: the handle released after the call found its entry but before it
+/// decoded its arguments (a debug hook holds the decoder back): the call is
+/// refused and its tokens are reported.
+#[cfg(all(target_arch = "aarch64", debug_assertions))]
+#[test]
+fn shared_function_value_released_while_decoding() {
+    run_child_test(
+        "child_released_while_decoding",
+        &[("BAML_LIB_DEBUG_DELAY_DECODE_US", "300000")],
+        false,
+    );
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+#[ignore = "run by shared_function_value_released_while_decoding"]
+fn child_released_while_decoding() {
+    let h = Host::load(&pack_shared("boundary_hv_decode_delay", HV_SRC), true);
+    let f = handle_of(&h.returned("make_uv", h.sync("make_uv", &[])));
+    let args = uv_args(9_300);
+    // SAFETY: valid argument buffer.
+    let c = unsafe { (h.call_fn)(1, f, args.as_ptr(), args.len(), 0) };
+    assert_ne!(c, 0);
+    // The worker is now held at the start of decoding.
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(h.release(f), OK);
+    let r = h.wait(c, Duration::from_secs(60));
+    assert_eq!(r.0, REFUSED, "{}", text(&r));
+    assert!(text(&r).contains("released"), "{}", text(&r));
+    h.collect_until_dropped(&[(9_300, 1)]);
+}
+
+/// A panic reply carrying `baml.panics.Exit { code }` ends the call Exited
+/// with that code, as `baml.sys.exit` does and as today's back end does when
+/// a callback lets an exit through.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_panic_reply_exit_ends_the_call_exited() {
+    let h = hv_host();
+    let exit = h.type_id("Exit");
+    h.add_host_fn(1500, move |_| {
+        Some((3, W::new().u8(10).u32(exit).i64(3).bytes()))
+    });
+    let r = h.run("he_any", &host_fn_arg(W::new(), 1500).bytes());
+    assert_eq!(r.0, EXITED, "{}", text(&r));
+    assert_eq!(r.1, 3i64.to_le_bytes().to_vec());
 }

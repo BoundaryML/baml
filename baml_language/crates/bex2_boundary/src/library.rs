@@ -315,6 +315,8 @@ pub enum DebugPoint {
     ReplyWake = 1,
     /// In `cancel` and the reply functions, once they hold their target.
     Race = 2,
+    /// When a call starts decoding its arguments (after its entry was found).
+    Decode = 3,
 }
 
 /// Debug builds only: sleeps the microseconds named by
@@ -326,7 +328,7 @@ pub enum DebugPoint {
 pub fn debug_delay(point: DebugPoint) {
     #[cfg(debug_assertions)]
     {
-        static DELAYS: std::sync::OnceLock<[u64; 3]> = std::sync::OnceLock::new();
+        static DELAYS: std::sync::OnceLock<[u64; 4]> = std::sync::OnceLock::new();
         let d = DELAYS.get_or_init(|| {
             let read = |name: &str| {
                 std::env::var(name)
@@ -338,6 +340,7 @@ pub fn debug_delay(point: DebugPoint) {
                 read("BAML_LIB_DEBUG_DELAY_POST_US"),
                 read("BAML_LIB_DEBUG_DELAY_REPLY_WAKE_US"),
                 read("BAML_LIB_DEBUG_DELAY_RACE_US"),
+                read("BAML_LIB_DEBUG_DELAY_DECODE_US"),
             ]
         })[point as usize];
         if d != 0 {
@@ -848,6 +851,7 @@ impl Library {
                 sync: None,
             },
         );
+        let accepted_sig = self.accepted_sig(&target);
         let req = Box::new(Request {
             lib: Arc::clone(self),
             call,
@@ -857,6 +861,7 @@ impl Library {
             delivery: Some(Delivery::Queue),
             ctl,
             args_read: false,
+            accepted_sig,
         });
         self.sched().submit_service_call(req, token);
         call
@@ -924,6 +929,7 @@ impl Library {
                 sync: Some(Arc::clone(&slot)),
             },
         );
+        let accepted_sig = self.accepted_sig(&target);
         let req = Box::new(Request {
             lib: Arc::clone(self),
             call,
@@ -933,6 +939,7 @@ impl Library {
             delivery: Some(Delivery::Waiter(Arc::clone(&slot))),
             ctl,
             args_read: false,
+            accepted_sig,
         });
         self.start_sync(req, token);
         drop(active);
@@ -1038,6 +1045,19 @@ impl Library {
         }
     }
 
+    /// The signature a call through a function value is accepted under (the
+    /// one its handle carries now); null for an exported function.
+    fn accepted_sig(&self, target: &Target) -> Option<&'static FnSig> {
+        match target {
+            // SAFETY: a non-null signature is static `.rodata`.
+            Target::Callable(h) => self
+                .handles
+                .origin(*h)
+                .and_then(|o| unsafe { o.sig.as_ref() }),
+            Target::Export(..) => None,
+        }
+    }
+
     /// Reports the tokens in the argument bytes of a call that got a call id
     /// but whose arguments are never decoded (refused before it started,
     /// cancelled or timed out first, shut down). An unknown function id or
@@ -1075,6 +1095,20 @@ impl Library {
                 return Err(ReplyError::Unknown);
             };
             let slot = self.take_reply(reply, true)?;
+            // The call this thread then waits for must still be known before
+            // the answer is delivered: otherwise nothing is delivered (the
+            // reply stays answerable) and the host is told UNKNOWN_REPLY,
+            // which keeps "OK means the bytes were accepted" true.
+            let known = self
+                .running
+                .lock()
+                .unwrap()
+                .get(&slot.call)
+                .is_some_and(|e| e.sync.is_some());
+            if !known {
+                self.replies.lock().unwrap().insert(reply, slot);
+                return Err(ReplyError::Unknown);
+            }
             // Arguments `call_sync` kept for `take` (too big for the buffer)
             // are not needed once the host call is answered.
             let forgotten = self.kept.lock().unwrap().remove(&reply);
@@ -1849,6 +1883,10 @@ struct Request {
     /// The arguments were decoded (or their tokens reported): a call that
     /// ends without decoding them reports their tokens instead.
     args_read: bool,
+    /// For a call through a function value: the signature its handle had
+    /// when the call was accepted, which the arguments are scanned against
+    /// if they are never decoded (the handle may be released meanwhile).
+    accepted_sig: Option<&'static FnSig>,
 }
 
 impl Request {
@@ -1859,12 +1897,17 @@ impl Request {
         if std::mem::replace(&mut self.args_read, true) {
             return;
         }
-        let (kind, target) = match self.target {
-            Target::Export(_, id) => (TARGET_EXPORT, u64::from(id)),
-            Target::Callable(h) => (TARGET_CALLABLE, h),
-        };
-        self.lib
-            .report_unread_args(self.call, kind, target, &self.args);
+        match self.target {
+            Target::Export(_, id) => {
+                self.lib
+                    .report_unread_args(self.call, TARGET_EXPORT, u64::from(id), &self.args);
+            }
+            Target::Callable(_) => {
+                let params = self.accepted_sig.map(crate::program::sig_params);
+                let found = scan::callable_arg_tokens(&self.lib.program, params, &self.args);
+                self.lib.report_tokens(found, self.call);
+            }
+        }
     }
 }
 
@@ -1981,8 +2024,12 @@ impl ServiceCall for Request {
         args: *mut Value,
         _argc: usize,
     ) -> Result<(), String> {
-        // The decoder reports the tokens it reads, or those it cannot keep.
-        self.args_read = true;
+        // Once decoding starts, the decoder reports the tokens it reads, or
+        // those it cannot keep (also on a Rust panic, as it unwinds). A call
+        // that stops before (its handle released meanwhile) leaves them to
+        // `settle_args`.
+        let mut started = false;
+        debug_delay(DebugPoint::Decode);
         let (mark, ext_mark) = (worker.root_mark(), worker.external_root_mark());
         let (lib, bytes, layout) = (&*self.lib, &self.args, self.callable);
         let host = HostCtx {
@@ -1997,15 +2044,18 @@ impl ServiceCall for Request {
         // RUNNING_BAML worker outside any task.
         let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
             match (target, layout) {
-                (Ok(func), _) => decode_arguments(
-                    &lib.program,
-                    &lib.handles,
-                    &host,
-                    &mut *worker,
-                    func,
-                    bytes,
-                    args,
-                ),
+                (Ok(func), _) => {
+                    started = true;
+                    decode_arguments(
+                        &lib.program,
+                        &lib.handles,
+                        &host,
+                        &mut *worker,
+                        func,
+                        bytes,
+                        args,
+                    )
+                }
                 (Err(handle), Some(layout)) => {
                     let mut skip = 0;
                     if layout.closure || layout.bound {
@@ -2026,6 +2076,7 @@ impl ServiceCall for Request {
                         *args = first;
                         skip = 1;
                     }
+                    started = true;
                     decode_callable_arguments(
                         &lib.program,
                         &lib.handles,
@@ -2040,6 +2091,7 @@ impl ServiceCall for Request {
                 (Err(_), None) => Err("call layout missing".to_string()),
             }
         }));
+        self.args_read = started;
         match decoded {
             Ok(r) => r,
             Err(_) => {
