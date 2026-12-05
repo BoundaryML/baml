@@ -667,6 +667,30 @@ describe("review B of #5875 (values from today's back end)", () => {
   });
 });
 
+describe("handles in accepted bytes (library guarantee)", () => {
+  it("a kept callback that returned 100,000 handles holds none of them once the library has read the replies", async () => {
+    gc();
+    const base = stats().handles;
+    let peak = 0;
+    let n = 0;
+    const k = await s.keep_dur_cb((_i) => {
+      // The JS side drops each handle at once; the SDK lets go of it as soon
+      // as the library accepted the reply.
+      if (++n % 1000 === 0) {
+        gc();
+        peak = Math.max(peak, stats().handles - base);
+      }
+      return s.make_duration_sync(1);
+    });
+    expect(await s.run_dur_keeper(k, 100_000)).toBe(100_000);
+    expect(peak).toBeLessThanOrEqual(2000);
+    // Back to base while the callback is still registered (k is alive).
+    expect(await until(() => stats().handles <= base + 5)).toBe(true);
+    expect(st().hostFns.size).toBeGreaterThan(0);
+    expect(k).toBeInstanceOf(s.DurKeeper);
+  }, 120_000);
+});
+
 describe("accounting", () => {
   it("everything returns to zero", async () => {
     gc();

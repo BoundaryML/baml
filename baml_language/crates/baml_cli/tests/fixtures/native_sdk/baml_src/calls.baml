@@ -350,3 +350,23 @@ function throw_dur_or_str(ms: int) -> int throws baml.time.Duration | string {
 function cb_bigint(f: () -> bigint) -> bigint {
   f()
 }
+
+// A callback BAML keeps (in a private field) that returns a fresh handle
+// each time it is called.
+class DurKeeper {
+  _f: (int) -> baml.time.Duration throws never,
+}
+
+function keep_dur_cb(f: (int) -> baml.time.Duration throws never) -> DurKeeper throws never {
+  DurKeeper { _f: f }
+}
+
+function run_dur_keeper(k: DurKeeper, n: int) -> int {
+  let g = k._f;
+  let i = 0;
+  while (i < n) {
+    let _d = g(i);
+    i += 1;
+  }
+  n
+}

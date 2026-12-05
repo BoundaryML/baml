@@ -467,6 +467,8 @@ export interface ArgFrame {
   pins: any[];
   /** Host value tokens these bytes send (counted when the library takes them). */
   tokens: bigint[];
+  /** Handle owners pinned until the call ends (a function value's target). */
+  keep?: any[];
 }
 
 const frames: ArgFrame[] = [];

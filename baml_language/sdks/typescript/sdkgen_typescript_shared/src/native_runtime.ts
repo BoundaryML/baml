@@ -255,10 +255,6 @@ type HostFn = {
   spec: FnSpec;
   resource: AsyncResource | null;
   name: string;
-  /** Handles its replies sent, pinned until the library drops the function
-   * (it reads a reply when the BAML task resumes, possibly long after
-   * `host_reply` returned). */
-  replyPins?: any[];
 };
 
 /** Throws on an option key the function does not declare. */
@@ -804,7 +800,7 @@ export class State {
         if (rc < 0 || rc === 7 || rc === 8) for (const t of answer.tokens) this.dropToken(t);
       }
     } finally {
-      this.endFrame(frame);
+      this.finishFrame(frame);
     }
     if (refusal !== null) throw refusal;
     const status = res.readUInt32LE(8);
@@ -875,6 +871,9 @@ export class State {
         return;
       }
       this.commitTokens(frame);
+      // A handle named in bytes the library accepted stays valid until it
+      // has read them (library guarantee): the arguments' pins go now.
+      this.endFrame(frame);
       // Host functions these arguments registered run in this call's async
       // context once it has returned (a task it started calls back).
       const resource = new AsyncResource("BamlCall");
@@ -926,7 +925,7 @@ export class State {
     if (f.hostFns.length > 0) this.updateRef();
     for (const t of f.tokens) if (!this.hostValues.has(t)) pendingTokenValues.delete(t);
     f.hostFns.length = 0;
-    this.endFrame(f);
+    this.finishFrame(f);
     f.tokens.length = 0;
   }
 
@@ -934,6 +933,14 @@ export class State {
   endFrame(f: ArgFrame): void {
     for (const ref of f.pins) ref.unpin();
     f.pins.length = 0;
+  }
+
+  /** The call that sent these arguments has ended: what it kept pinned to
+   * its end (a function value's target) is let go too. */
+  finishFrame(f: ArgFrame): void {
+    this.endFrame(f);
+    for (const ref of f.keep ?? []) ref.unpin();
+    if (f.keep !== undefined) f.keep.length = 0;
   }
 
   /** The library took the bytes: each host value token in them counts once. */
@@ -1012,7 +1019,7 @@ export class State {
     const running = [...this.running.values()];
     this.running.clear();
     for (const r of running) {
-      this.endFrame(r.frame);
+      this.finishFrame(r.frame);
       r.waiter?.reject(new Error(`the BAML library cannot be used: ${why}`));
     }
     this.socket?.unref();
@@ -1066,7 +1073,7 @@ export class State {
           const r = this.running.get(cid);
           if (r === undefined) return;
           this.running.delete(cid);
-          this.endFrame(r.frame);
+          this.finishFrame(r.frame);
           const result: [number, Buffer] = [ev.readUInt32LE(12), Buffer.from(this.evbuf.subarray(0, n))];
           if (r.waiter !== null) r.waiter.resolve(result);
           else dropLate(r, result);
@@ -1080,9 +1087,7 @@ export class State {
           // (a host call to it still running holds it itself).
           {
             const id = Number(readU64(ev, 32));
-            const gone = this.hostFns.get(id);
             this.hostFns.delete(id);
-            for (const ref of gone?.replyPins ?? []) ref.unpin();
             if (this.hostFns.size === 0) this.updateRef();
           }
           return;
@@ -1123,19 +1128,12 @@ export class State {
       const rc = this.lib.hostReply(reply, a.status, a.bytes, a.bytes.length);
       // The tokens count once the library took the reply (a call cancelled
       // meanwhile refuses it).
-      if (rc === OK) {
-        for (const t of a.tokens) this.countToken(t);
-        // Handles in the reply stay valid until the library drops the
-        // function (or, for one it no longer knows, are let go now).
-        if (a.pins !== undefined && a.pins.length > 0) {
-          const live = h !== undefined ? this.hostFns.get(hid) : undefined;
-          if (live !== undefined) (live.replyPins ??= []).push(...a.pins);
-          else for (const ref of a.pins) ref.unpin();
-        }
-      } else {
-        for (const t of a.tokens) pendingTokenValues.delete(t);
-        for (const ref of a.pins ?? []) ref.unpin();
-      }
+      if (rc === OK) for (const t of a.tokens) this.countToken(t);
+      else for (const t of a.tokens) pendingTokenValues.delete(t);
+      // A handle in a reply the library accepted stays valid until it has
+      // read the reply, whatever the host does meanwhile (library
+      // guarantee): the SDK's pins go now, accepted or not.
+      for (const ref of a.pins ?? []) ref.unpin();
     };
     if (h === undefined) {
       send(() => hostErrorBytes(this, new Error(`host function ${hid} is not known (it was released)`)));
@@ -1787,7 +1785,6 @@ export function closure(spec: FnSpec, id: bigint): (...args: unknown[]) => Promi
     let target: bigint;
     try {
       spec.args(values, w);
-      target = owners.get(f)!.live("this BAML closure");
     } catch (e) {
       const fr = takeArgs();
       st.abortFrame(fr);
@@ -1795,6 +1792,17 @@ export function closure(spec: FnSpec, id: bigint): (...args: unknown[]) => Promi
       throw e;
     }
     const frame = takeArgs();
+    // The function value itself stays pinned until the call ends (its
+    // arguments' handles only until the library accepted the bytes).
+    try {
+      target = owners.get(f)!.live("this BAML closure");
+    } catch (e) {
+      st.abortFrame(frame);
+      throw e instanceof ArgError ? new TypeError(e.message) : e;
+    }
+    const tref = owners.get(f)!;
+    tref.pins += 1;
+    (frame.keep ??= []).push(tref);
     const bytes = Buffer.from(w.bytes());
     const ret = (r: Reader) => decAt(spec.described?.returns, r);
     if (asynchronous) return st.runAsync(1, target, bytes, frame, ctl, "BAML closure", ret, spec.described?.throws);
