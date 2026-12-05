@@ -504,13 +504,20 @@ export class State {
       }
     });
     registry.types = this.describe.types;
-    // Each function type in full, from its own site: union members are in
-    // the order the library indexes them there (keys sort them, so two
-    // function types that differ only in member order share a key).
+    // Each function type in full, from the first of its own sites the
+    // library exports: union members are in the order the library indexes
+    // them there (keys sort them, so two function types that differ only in
+    // member order share a key).
     for (const spec of fnSpecs) {
-      const f = funcs.get(spec.site[0]);
-      const t = f === undefined ? undefined : spec.site[1] < 0 ? f.returns : f.params[spec.site[1]]?.type;
-      spec.described = t?.kind === "function" && t.params !== undefined && this.ckey(t) === spec.key ? t : null;
+      spec.described = null;
+      for (const [name, pos] of spec.sites) {
+        const f = funcs.get(name);
+        const t = f === undefined ? undefined : pos < 0 ? f.returns : f.params[pos]?.type;
+        if (t?.kind === "function" && t.params !== undefined && this.ckey(t) === spec.key) {
+          spec.described = t;
+          break;
+        }
+      }
     }
     resetDerived();
     const byName = new Map<string, any>();
@@ -783,6 +790,10 @@ export class State {
         // host error carrying that refusal, so the library holds nothing for
         // it, and the call goes on to its end; whatever that end is, the
         // caller gets the refusal.
+        // The host call's reply id, read before anything can run user code
+        // (formatting the refusal's stack can call a `prepareStackTrace` hook
+        // that makes a sync BAML call, which reuses `res`).
+        const replyId = readU64(res, 24);
         const err = refusal ?? sdkPanic(`VM internal error: bridge failure: ${SYNC_RETAINED_CALLBACK}`);
         refusal = err;
         let answer: Answer;
@@ -796,7 +807,7 @@ export class State {
         // ended drops the reply unread: its token then stays counted, a few
         // bytes for the rest of the process.)
         for (const t of answer.tokens) this.countToken(t);
-        rc = this.lib.replySync(readU64(res, 24), REPLY_HOST_ERROR, answer.bytes, answer.bytes.length, out, OUT_CAP, res);
+        rc = this.lib.replySync(replyId, REPLY_HOST_ERROR, answer.bytes, answer.bytes.length, out, OUT_CAP, res);
         if (rc < 0 || rc === 7 || rc === 8) for (const t of answer.tokens) this.dropToken(t);
       }
     } finally {
@@ -1693,9 +1704,9 @@ export interface FnSpec {
   readonly throws: ((v: unknown, w: Writer) => void) | null | false;
   readonly args: (xs: unknown[], w: Writer) => void;
   readonly key: string;
-  /** One site of it: a function's describe name and a parameter index (-1
-   * for the result). */
-  readonly site: [string, number];
+  /** Every site of it: a function's describe name and a parameter index
+   * (-1 for the result). */
+  readonly sites: readonly [string, number][];
   /** The function type as `describe` writes it in full (parameter types,
    * result, throws), bound at load: values the library sends at a union
    * position may name their member (tag 16), read against these types. */
@@ -1711,9 +1722,9 @@ export function fnSpec(
   throws: FnSpec["throws"],
   args: FnSpec["args"],
   key: string,
-  site: [string, number],
+  sites: readonly [string, number][],
 ): FnSpec {
-  const spec: FnSpec = { names, ret, throws, args, key, site, described: null };
+  const spec: FnSpec = { names, ret, throws, args, key, sites, described: null };
   fnSpecs.push(spec);
   return spec;
 }
@@ -1841,7 +1852,9 @@ export class BamlHandle {
   }
   /** Another wrapper of the same host value (as today's `clone()`). */
   clone(): BamlHandle {
-    return new BamlHandle(this.token, this.value);
+    const c = new BamlHandle(this.token, this.value);
+    if (issued.has(this)) issued.add(c);
+    return c;
   }
   get isHostValue(): boolean {
     return true;
@@ -1852,6 +1865,9 @@ export class BamlHandle {
 export { BamlHandle as HostValue };
 const HostValue: typeof BamlHandle = BamlHandle;
 type HostValue = BamlHandle;
+
+/** Host value wrappers BAML gave the host (and their clones). */
+const issued = new WeakSet<object>();
 
 let nextToken = BigInt(1);
 /** Values of tokens being sent, until the library takes them. */
@@ -1867,7 +1883,9 @@ function newToken(value: unknown): bigint {
 /** A `baml.host.Value`: tag 17 and its token, counted when the library takes
  * the bytes. Only one BAML gave can be sent, as today. */
 export function hostValueBytes(v: unknown, w: Writer): void {
-  if (!(v instanceof HostValue)) {
+  // Only a wrapper BAML gave (or a clone of one): one built in JS would name
+  // a token the host never sent, or another value's.
+  if (!(v instanceof HostValue) || !issued.has(v)) {
     throw new ArgError("baml.host.Value is built only by BAML; pass the instance you received");
   }
   const st = state ?? ensure();
@@ -1885,7 +1903,9 @@ export function hostValueOf(r: Reader): HostValue {
 
 function hostValueOfToken(token: bigint): HostValue {
   const e = state?.hostValues.get(token);
-  return new HostValue(token, e === undefined ? undefined : e[0]);
+  const hv = new HostValue(token, e === undefined ? undefined : e[0]);
+  issued.add(hv);
+  return hv;
 }
 
 hooks.handleObj = handleObj;

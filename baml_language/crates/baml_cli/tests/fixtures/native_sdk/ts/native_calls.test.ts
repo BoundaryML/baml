@@ -525,8 +525,11 @@ describe("unhappy paths leave nothing behind", () => {
       const ctl = new AbortController();
       let go!: () => void;
       const gate = new Promise<void>((r) => (go = r));
-      const p = s.apply(async () => { await gate; throw new Error("late"); }, 1, { $baml: { signal: ctl.signal } });
-      await sleep(1);
+      let entered!: () => void;
+      const entry = new Promise<void>((r) => (entered = r));
+      const p = s.apply(async () => { entered(); await gate; throw new Error("late"); }, 1, { $baml: { signal: ctl.signal } });
+      // The callback is running before the abort: its error comes late.
+      await entry;
       ctl.abort();
       await expect(p).rejects.toBeInstanceOf(BamlAbortError);
       go();
@@ -689,6 +692,37 @@ describe("handles in accepted bytes (library guarantee)", () => {
     expect(st().hostFns.size).toBeGreaterThan(0);
     expect(k).toBeInstanceOf(s.DurKeeper);
   }, 120_000);
+});
+
+describe("CodeRabbit on #5875", () => {
+  it("a stack formatter that calls BAML while a retained callback is refused leaves the library clean", async () => {
+    const h = await s.make_holder((x) => x);
+    const E = Error as any;
+    const prev = E.prepareStackTrace;
+    // V8 formats a stack when it is first read, calling this hook: here a
+    // sync BAML call in the middle of the refusal's reply.
+    E.prepareStackTrace = () => {
+      s.echo_int_sync(1);
+      return "formatted";
+    };
+    let e: any;
+    try {
+      s.holder_run_sync(h, 1);
+    } catch (x) {
+      e = x;
+    } finally {
+      E.prepareStackTrace = prev;
+    }
+    expect(e).toBeInstanceOf(BamlPanic);
+    expect(e.className).toBe("baml.panics.SdkPanic");
+    expect(stats().host_calls_waiting).toBe(0);
+    expect(stats().calls_in_flight).toBe(0);
+  });
+
+  it("a host value built in JS is refused, as today", () => {
+    expect(() => s.echo_unknown_sync(new rt.BamlHandle(1n, "forged") as any)).toThrow(/built only by BAML/);
+    expect(() => s.echo_unknown_sync(new rt.BamlHandle(1n, "forged").clone() as any)).toThrow(/built only by BAML/);
+  });
 });
 
 describe("accounting", () => {
