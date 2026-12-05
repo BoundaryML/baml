@@ -37,6 +37,8 @@ struct HandleInner {
 
 impl Drop for HandleInner {
     fn drop(&mut self) {
+        // Counted here, where the last clone goes, exactly once.
+        live_handles(-1);
         if let Some(release) = self.release {
             // SAFETY: plain call; an unknown or released handle, or a
             // library that shut down, only returns an error code.
@@ -56,14 +58,6 @@ impl Handle {
     /// The library's number for it.
     pub fn id(&self) -> u64 {
         self.0.id
-    }
-}
-
-impl Drop for Handle {
-    fn drop(&mut self) {
-        if Arc::strong_count(&self.0) == 1 {
-            live_handles(-1);
-        }
     }
 }
 

@@ -239,6 +239,11 @@ fn check_in(
         Ty::TypeAlias(name) if translate_ty::is_canonical_json(name) => Err(unsupported(
             "`json` (a recursive alias) has no form in the library's byte format yet",
         )),
+        // An alias left unresolved here was skipped (a recursive alias is
+        // skipped too, with its own warning): say so, not why.
+        Ty::TypeAlias(name) if !analysis.is_emitted(name) => {
+            Err(unsupported(format!("references skipped type `{name}`")))
+        }
         Ty::TypeAlias(name) => Err(unsupported(format!("recursive alias `{name}`"))),
         Ty::Media(kind) => Err(unsupported(format!(
             "media ({kind}) does not compile natively yet"

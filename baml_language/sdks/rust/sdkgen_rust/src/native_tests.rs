@@ -562,6 +562,37 @@ fn shapes_carry_literals_parameter_names_and_each_class_once() {
 }
 
 #[test]
+fn a_skipped_alias_is_named_as_skipped_not_recursive() {
+    // `type G = Missing`: the alias is skipped (it references a type the
+    // pool lacks); a function taking it says that, not "recursive alias".
+    let g = name("user", &[], "G");
+    let f = name("user", &[], "takes_g");
+    let mut pool = SymbolPool::new();
+    pool.insert(
+        g.clone(),
+        Symbol::TypeAlias(baml_sdkgen_types::TypeAlias {
+            name: g.clone(),
+            resolves_to: Ty::Class(name("user", &[], "Missing"), Box::new([])),
+            recursive: false,
+            origin: origin(),
+        }),
+    );
+    pool.insert(
+        f.clone(),
+        Symbol::Function(function(&f, vec![("x", Ty::TypeAlias(g))], Ty::Int)),
+    );
+    let generated = generate(&pool);
+    let reason = generated
+        .warnings
+        .iter()
+        .find(|w| w.fqn.ends_with("takes_g"))
+        .map(|w| w.reason.clone())
+        .unwrap_or_else(|| panic!("no skip for takes_g: {:?}", generated.warnings));
+    assert!(reason.contains("references skipped type `"), "{reason}");
+    assert!(!reason.contains("recursive"), "{reason}");
+}
+
+#[test]
 fn a_union_behind_an_alias_is_flattened_like_the_library() {
     // `type AB = A | B; f(x: AB | C)`: the library lists the members A, B, C.
     let (a, b, c) = (

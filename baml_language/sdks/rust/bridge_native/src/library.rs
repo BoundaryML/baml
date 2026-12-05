@@ -44,7 +44,7 @@ use crate::{
     check,
     error::{ArgumentError, DecodeError, Error, SdkError, ThrownValue},
     function::{Handle, ReleaseFn},
-    host::Window,
+    host::{CANCELLED_CLASS, CANCELLED_MESSAGE, Window},
     value::{DescribedTy, Value, decode_dynamic},
     wire::{Reader, Writer},
 };
@@ -740,9 +740,11 @@ enum Slot {
         waker: Option<Waker>,
         host_calls: Vec<QueuedHostCall>,
     },
-    /// The result, and the decode window opened when it arrived: the
-    /// library's drop notice for a host value in it comes after it.
-    Done(u32, Vec<u8>, Window),
+    /// The result, the decode window opened when it arrived (the library's
+    /// drop notice for a host value in it comes after it), and the host
+    /// calls still queued then: they come from tasks the call spawned,
+    /// which outlive it, and are answered all the same.
+    Done(u32, Vec<u8>, Window, Vec<QueuedHostCall>),
     /// The event thread stopped before the call finished.
     Failed(String),
     /// The future was dropped before the call finished (and the call was
@@ -792,6 +794,9 @@ pub(crate) struct Shared {
     api: Api,
     calls: Mutex<Calls>,
     lib: libloading::Library,
+    /// The first SDK's tables linked to this image: they encode the answer
+    /// to a host call whose host function is already gone.
+    fallback: std::sync::OnceLock<Arc<Linked>>,
 }
 
 /// Every library image this process loaded, keyed by the address of its
@@ -879,6 +884,7 @@ impl Shared {
             api,
             calls: Mutex::new(Calls::default()),
             lib,
+            fallback: std::sync::OnceLock::new(),
         }));
         loaded.push(shared);
         Ok(shared)
@@ -979,6 +985,7 @@ impl Shared {
     /// flight fails with the reason and no async call starts after that.
     #[cfg(unix)]
     fn run_reader(&'static self, fd: c_int, generation: Option<u64>) {
+        crate::host::mark_event_thread();
         let reason = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.read_events(fd, generation)
         })) {
@@ -1071,9 +1078,10 @@ impl Shared {
 
     /// A host call that came as an event: the future of the async call
     /// running the code answers it, in its caller's task. A host call of a
-    /// call that already returned (a task it left running) runs on the
-    /// host-call thread; one of a call whose future was dropped (cancelled)
-    /// is not run.
+    /// call that already returned (a task it left running), or of a sync
+    /// call's spawned task, runs on the host-call threads; one of a call
+    /// whose future was dropped (cancelled) is answered as cancelled. Every
+    /// host call gets one reply, and no user code runs on this thread.
     #[cfg(unix)]
     fn host_call(&'static self, call: u64, reply: u64, host_fn: u64, bytes: &[u8]) {
         let window = Window::open();
@@ -1089,10 +1097,18 @@ impl Shared {
                     });
                     waker.take()
                 }
-                Some(Slot::Abandoned(_)) => return,
+                // The caller gave the call up (and cancelled it): the host
+                // call is answered as cancelled, no closure runs.
+                Some(Slot::Abandoned(drain)) => {
+                    let linked = Arc::clone(&drain.linked);
+                    drop(calls);
+                    drop(window);
+                    self.send_reply(reply, host_fn, crate::host::Reply::cancelled(&linked));
+                    return;
+                }
                 _ => {
                     drop(calls);
-                    self.orphan(reply, host_fn, bytes, window);
+                    self.orphan(reply, host_fn, bytes.to_vec(), window);
                     return;
                 }
             }
@@ -1102,20 +1118,39 @@ impl Shared {
         }
     }
 
-    /// Runs a host call of a call that already returned.
-    fn orphan(&'static self, reply: u64, host_fn: u64, bytes: &[u8], window: Window) {
-        let Some(linked) = crate::host::linked_of(host_fn) else {
-            // Released: answered by `dispatch` with a contract violation,
-            // which needs some program's tables; without one the call is
-            // gone anyway.
+    /// Runs a host call of a call that already returned, on the host-call
+    /// threads: the closure (a sync one runs there), then its future.
+    fn orphan(&'static self, reply: u64, host_fn: u64, bytes: Vec<u8>, window: Window) {
+        let Some(linked) = crate::host::linked_of(host_fn).or_else(|| self.fallback.get().cloned())
+        else {
+            // No SDK linked to this image: nothing registered a host
+            // function, so the library has no host call to wait for.
             return;
         };
-        let future = crate::host::dispatch(host_fn, bytes, &linked);
-        drop(window);
         crate::host::ORPHANS.spawn(async move {
-            let reply_value = future.await;
-            self.send_reply(reply, host_fn, reply_value);
+            let future = crate::host::dispatch(host_fn, &bytes, &linked);
+            drop(window);
+            let answer = future.await;
+            self.send_reply(reply, host_fn, answer);
         });
+    }
+
+    /// Answers host calls of a call that ended on the host-call threads:
+    /// queued ones are dispatched there, running ones polled there.
+    fn orphan_all(
+        &'static self,
+        queued: Vec<QueuedHostCall>,
+        running: Vec<(u64, u64, crate::host::HostFuture)>,
+    ) {
+        for q in queued {
+            self.orphan(q.reply, q.host_fn, q.bytes, q.window);
+        }
+        for (reply, host_fn, future) in running {
+            crate::host::ORPHANS.spawn(async move {
+                let answer = future.await;
+                self.send_reply(reply, host_fn, answer);
+            });
+        }
     }
 
     /// Answers a host call that came as an event. A reply the library does
@@ -1146,17 +1181,15 @@ impl Shared {
         let waker = {
             let mut calls = self.calls();
             match calls.slots.get_mut(&call) {
-                Some(slot @ Slot::Pending { .. }) => {
-                    match std::mem::replace(slot, Slot::Done(status, bytes, Window::open())) {
-                        // Host calls still queued go with the call (dropped
-                        // outside the lock, below).
-                        Slot::Pending { waker, host_calls } => {
-                            drop(calls);
-                            drop(host_calls);
-                            waker
-                        }
-                        _ => None,
-                    }
+                Some(Slot::Pending { waker, host_calls }) => {
+                    // Host calls still queued stay with the result: the
+                    // call's future answers them.
+                    let host_calls = std::mem::take(host_calls);
+                    let waker = waker.take();
+                    calls
+                        .slots
+                        .insert(call, Slot::Done(status, bytes, Window::open(), host_calls));
+                    waker
                 }
                 Some(Slot::Abandoned(_)) => {
                     if let Some(Slot::Abandoned(drain)) = calls.slots.remove(&call) {
@@ -1228,9 +1261,9 @@ impl Library {
     pub fn load(path: &Path, program: &'static Program) -> Result<Self, SdkError> {
         let shared = Shared::get(path)?;
         let doc = shared.describe()?;
-        Ok(Self {
-            linked: Arc::new(Linked::new(program, &doc, Some(shared))),
-        })
+        let linked = Arc::new(Linked::new(program, &doc, Some(shared)));
+        let _ = shared.fallback.set(Arc::clone(&linked));
+        Ok(Self { linked })
     }
 
     /// The library's counters as JSON (`calls_in_flight`, ...).
@@ -1365,6 +1398,10 @@ fn call_target_sync_inner<T, E>(
             return Err(Error::Sdk(e));
         }
         let mut res = CallResult::default();
+        // A callback still running at the call's deadline is given up (an
+        // async one: a sync closure runs to its end on this thread).
+        let give_up = (timeout_ms > 0)
+            .then(|| std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms));
         // SAFETY: `args` and `out` are valid for their lengths during the call.
         let mut rc = unsafe {
             (api.call_sync)(
@@ -1423,7 +1460,11 @@ fn call_target_sync_inner<T, E>(
                 drop(pins);
                 return result;
             }
-            let answer = crate::host::block_on(crate::host::dispatch(res.host_fn, bytes, linked));
+            // Past the deadline the answer is the Cancelled panic: the
+            // library then ends the call as timed out, as today does.
+            let answer =
+                crate::host::block_on(crate::host::dispatch(res.host_fn, bytes, linked), give_up)
+                    .unwrap_or_else(|| crate::host::Reply::cancelled(linked));
             let (reply, host_fn) = (res.reply, res.host_fn);
             // SAFETY: the reply's bytes and `out` are valid for their
             // lengths during the call.
@@ -1581,7 +1622,7 @@ fn finish<T, E>(
                 // a value of the SDK's type.
                 Err(e @ DecodeError::TypeMismatch { .. }) => Err(Error::Decode(e)),
                 _ => Err(Error::Runtime {
-                    class_name: value.class_name().map(str::to_string),
+                    class_name: value.error_class_name(),
                     message: value.message(),
                     trace: Vec::new(),
                     thrown: ThrownValue::new(value),
@@ -1592,7 +1633,7 @@ fn finish<T, E>(
             let value = dynamic(linked, bytes);
             let message = value.message();
             Err(Error::Panic {
-                class_name: value.class_name().map(str::to_string),
+                class_name: value.error_class_name(),
                 thrown: ThrownValue::panic(value, &message).with_bytes(bytes),
                 message,
                 trace: Vec::new(),
@@ -1606,17 +1647,22 @@ fn finish<T, E>(
             #[allow(clippy::exit)]
             std::process::exit(i32::try_from(code).unwrap_or(1))
         }
-        CANCELLED => Err(Error::Panic {
-            class_name: Some("baml.panics.Cancelled".to_string()),
-            message: "the call was cancelled".to_string(),
+        // A cancel and a deadline are both today's Cancelled panic, with
+        // today's message.
+        CANCELLED | TIMED_OUT => Err(Error::Panic {
+            class_name: Some(CANCELLED_CLASS.to_string()),
+            message: CANCELLED_MESSAGE.to_string(),
             trace: Vec::new(),
-            thrown: ThrownValue::panic(Value::Null, "the call was cancelled"),
-        }),
-        TIMED_OUT => Err(Error::Panic {
-            class_name: Some("baml.panics.Timeout".to_string()),
-            message: "the call ran out of time".to_string(),
-            trace: Vec::new(),
-            thrown: ThrownValue::panic(Value::Null, "the call ran out of time"),
+            thrown: ThrownValue::panic(
+                Value::Instance {
+                    class: CANCELLED_CLASS.to_string(),
+                    fields: vec![(
+                        "message".to_string(),
+                        Value::String(CANCELLED_MESSAGE.to_string()),
+                    )],
+                },
+                CANCELLED_MESSAGE,
+            ),
         }),
         REFUSED => Err(Error::Refused {
             message: String::from_utf8_lossy(bytes).into_owned(),
@@ -1661,8 +1707,11 @@ thread_local! {
 /// The future of one async call. The call starts on the first poll. Host
 /// calls of the call that arrive as events run here, in the caller's task:
 /// their futures are polled with this future's waker, and their replies
-/// go out from here. When the call ends, host calls still running are
-/// dropped (their replies could not reach anything).
+/// go out from here. When the call ends, host calls still queued or
+/// running belong to tasks the call spawned, which outlive it: each is
+/// polled once more here, then answered on the host-call threads. When the
+/// future is dropped before the call ends (a cancel), they are answered as
+/// cancelled.
 ///
 /// A future that is polled and then leaked (`mem::forget`) keeps its slot,
 /// and so its result and waker, for the life of the process: forgetting it
@@ -1736,6 +1785,27 @@ impl CallFuture {
         Ok(())
     }
 
+    /// The call ended with host calls of its spawned tasks still queued or
+    /// running: each is dispatched or polled once more here, in the
+    /// caller's task (so what a future binds to on its first poll, a
+    /// runtime's timer, is the caller's), and those not done are answered
+    /// on the host-call threads.
+    fn hand_over(&mut self, queued: Vec<QueuedHostCall>, cx: &mut Context<'_>) {
+        for host_call in queued {
+            let future =
+                crate::host::dispatch(host_call.host_fn, &host_call.bytes, &self.drain.linked);
+            drop(host_call.window);
+            self.running
+                .push((host_call.reply, host_call.host_fn, future));
+        }
+        if self.running.is_empty() {
+            return;
+        }
+        self.poll_host_calls(cx);
+        self.shared
+            .orphan_all(Vec::new(), std::mem::take(&mut self.running));
+    }
+
     /// Polls the host calls being answered; replies to those done.
     fn poll_host_calls(&mut self, cx: &mut Context<'_>) {
         let mut i = 0;
@@ -1776,14 +1846,18 @@ impl Future for CallFuture {
                     let slot = calls.slots.remove(&call);
                     drop(calls);
                     this.call = None;
-                    this.running.clear();
                     return match slot {
-                        Some(Slot::Done(status, bytes, window)) => {
+                        Some(Slot::Done(status, bytes, window, queued)) => {
+                            this.hand_over(queued, cx);
                             Poll::Ready(Ok((status, bytes, window)))
                         }
-                        Some(Slot::Failed(reason)) => Poll::Ready(Err(SdkError::new(format!(
-                            "the BAML library's event thread stopped: {reason}"
-                        )))),
+                        Some(Slot::Failed(reason)) => {
+                            // The library is gone: nothing waits for these.
+                            this.running.clear();
+                            Poll::Ready(Err(SdkError::new(format!(
+                                "the BAML library's event thread stopped: {reason}"
+                            ))))
+                        }
                         _ => unreachable!("matched a finished slot above"),
                     };
                 }
@@ -1821,24 +1895,41 @@ impl Drop for CallFuture {
         let Some(call) = self.call else { return };
         let mut calls = self.shared.calls();
         match calls.slots.remove(&call) {
-            Some(pending @ Slot::Pending { .. }) => {
+            Some(Slot::Pending { host_calls, .. }) => {
                 // The result is read when it comes, only to release what it
                 // holds.
                 calls
                     .slots
                     .insert(call, Slot::Abandoned(self.drain.clone()));
                 drop(calls);
-                drop(pending);
                 // SAFETY: plain call; an already finished call returns
                 // BAML_LIB_UNKNOWN_CALL, which is fine.
                 unsafe {
                     (self.shared.api.cancel)(call);
                 }
+                // The cancel ends their waits; should the call have ended
+                // first, the answer reaches a task it left running.
+                let linked = &self.drain.linked;
+                for q in host_calls {
+                    self.shared.send_reply(
+                        q.reply,
+                        q.host_fn,
+                        crate::host::Reply::cancelled(linked),
+                    );
+                }
+                for (reply, host_fn, future) in std::mem::take(&mut self.running) {
+                    drop(future);
+                    self.shared
+                        .send_reply(reply, host_fn, crate::host::Reply::cancelled(linked));
+                }
             }
-            Some(Slot::Done(status, bytes, window)) => {
+            Some(Slot::Done(status, bytes, window, queued)) => {
                 drop(calls);
                 self.drain.run(status, &bytes);
                 drop(window);
+                // The call ended: its spawned tasks still wait for these.
+                self.shared
+                    .orphan_all(queued, std::mem::take(&mut self.running));
             }
             other => {
                 drop(calls);

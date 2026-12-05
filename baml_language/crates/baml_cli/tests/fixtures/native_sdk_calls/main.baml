@@ -277,3 +277,14 @@ function fail_unawaited(code: int) -> int {
 }
 
 function nested_divide(f: (int) -> int, x: int) -> int { f(x) }
+
+// A task the call spawned calls f while the call still runs, then g with
+// f's answer after the call returned.
+function spawn_then_return(f: (int) -> int, g: (int) -> int, x: int, ms: int) -> int {
+  let _t = spawn {
+    let v = f(x);
+    g(v)
+  };
+  baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
+  0
+}

@@ -85,17 +85,40 @@ impl Value {
         }
     }
 
-    /// A message for people: a string's text, an instance's `message` field,
-    /// or a short rendering.
+    /// A message for people, as today's back end words it: a string's
+    /// text, an instance's `message` field, else `<qualified class>`, and
+    /// `<non-class error value>` for any other value.
     pub(crate) fn message(&self) -> String {
         match self {
             Value::String(s) => s.clone(),
-            Value::Instance { .. } => match self.field("message").and_then(Value::as_str) {
+            Value::Instance { class, .. } => match self.field("message").and_then(Value::as_str) {
                 Some(m) => m.to_string(),
-                None => format!("{self:?}"),
+                None => format!("<{}>", error_class(class)),
             },
-            other => format!("{other:?}"),
+            Value::Object { class, .. } => format!("<{}>", error_class(class)),
+            _ => "<non-class error value>".to_string(),
         }
+    }
+
+    /// The class name an error reports, as today's back end names it: only
+    /// for a class instance, with the program's own types under `user.`.
+    pub(crate) fn error_class_name(&self) -> Option<String> {
+        match self {
+            Value::Instance { class, .. } | Value::Object { class, .. } => Some(error_class(class)),
+            _ => None,
+        }
+    }
+}
+
+/// A class's fully qualified name as today's back end gives it: the
+/// library's types keep their package (`baml.panics.DivisionByZero`); the
+/// library names the program's own types without one (`OtherError`,
+/// `ns.Name`), and today's back end puts them under `user.`.
+fn error_class(class: &str) -> String {
+    if class.starts_with("baml.") || class.starts_with("user.") {
+        class.to_string()
+    } else {
+        format!("user.{class}")
     }
 }
 

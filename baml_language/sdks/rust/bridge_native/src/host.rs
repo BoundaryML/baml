@@ -26,9 +26,10 @@ use std::{
     pin::Pin,
     sync::{
         Arc, LazyLock, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     task::{Context, Poll, Wake, Waker},
+    time::Instant,
 };
 
 use crate::{
@@ -45,6 +46,10 @@ pub(crate) const REPLY_RETURNED: u32 = 0;
 pub(crate) const REPLY_THREW: u32 = 1;
 pub(crate) const REPLY_HOST_ERROR: u32 = 2;
 pub(crate) const REPLY_PANIC: u32 = 3;
+
+/// A deadline or a cancel: today's class and message.
+pub(crate) const CANCELLED_CLASS: &str = "baml.panics.Cancelled";
+pub(crate) const CANCELLED_MESSAGE: &str = "operation cancelled";
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -79,7 +84,7 @@ impl Sent {
                     .filter_map(|id| fns.remove(id))
                     .collect()
             };
-            drop(gone);
+            dispose(gone);
         }
     }
 }
@@ -97,8 +102,10 @@ pub(crate) struct Window(u64);
 struct Windows {
     next: u64,
     open: BTreeMap<u64, usize>,
-    /// Values whose count reached zero, with the window number current then.
-    graveyard: Vec<(u64, Arc<HostValueInner>)>,
+    /// Values whose count reached zero: the window number current then, the
+    /// token they were let go under (a later send of the same value takes
+    /// a new token), and the value.
+    graveyard: Vec<(u64, u64, Arc<HostValueInner>)>,
 }
 
 static WINDOWS: LazyLock<Mutex<Windows>> = LazyLock::new(Mutex::default);
@@ -125,7 +132,7 @@ impl Drop for Window {
             }
             take_free(&mut w)
         };
-        drop(freed);
+        dispose_host_values(freed);
     }
 }
 
@@ -133,7 +140,7 @@ impl Drop for Window {
 fn take_free(w: &mut Windows) -> Vec<Arc<HostValueInner>> {
     let oldest = w.open.keys().next().copied().unwrap_or(u64::MAX);
     let mut freed = Vec::new();
-    w.graveyard.retain(|(at, inner)| {
+    w.graveyard.retain(|(at, _, inner)| {
         if oldest >= *at {
             freed.push(Arc::clone(inner));
             false
@@ -142,6 +149,44 @@ fn take_free(w: &mut Windows) -> Vec<Arc<HostValueInner>> {
         }
     });
     freed
+}
+
+// ───────────── where user values are dropped ─────────────
+
+thread_local! {
+    /// Set on the library's event thread, where no user code may run.
+    static EVENT_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Marks the calling thread as the event thread.
+pub(crate) fn mark_event_thread() {
+    EVENT_THREAD.with(|c| c.set(true));
+}
+
+/// Drops a value that can hold user values (closures and their captures,
+/// host values): inside `catch_unwind`, so a `Drop` that panics fails
+/// nothing else, and never on the event thread (it goes to the host-call
+/// threads instead), so a `Drop` that blocks or panics never holds up
+/// results or drop notices.
+pub(crate) fn dispose<T: Send + 'static>(value: T) {
+    if EVENT_THREAD.with(std::cell::Cell::get) {
+        ORPHANS.spawn(async move { drop_user(value) });
+    } else {
+        drop_user(value);
+    }
+}
+
+fn drop_user<T>(value: T) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(value)));
+}
+
+/// Host values let go: only those this crate held the last reference to
+/// carry a user `Drop` here (elsewhere the user's own clone drops last).
+fn dispose_host_values(freed: Vec<Arc<HostValueInner>>) {
+    let last: Vec<HostValueInner> = freed.into_iter().filter_map(Arc::into_inner).collect();
+    if !last.is_empty() {
+        dispose(last);
+    }
 }
 
 // ───────────── host values ─────────────
@@ -167,26 +212,27 @@ static HOST_VALUES: LazyLock<HostValues> = LazyLock::new(|| HostValues {
 /// A `HOST_VALUE_DROPPED` (or a send the library never took): one send of
 /// `token` fewer. At zero the value waits for the windows open now.
 pub(crate) fn host_value_dropped(token: u64) {
-    let gone = {
+    let freed = {
         let mut table = lock(&HOST_VALUES.table);
         match table.get_mut(&token) {
             Some((_, count)) if *count > 1 => {
                 *count -= 1;
-                None
+                return;
             }
-            Some(_) => table.remove(&token).map(|(inner, _)| inner),
-            None => None,
+            Some(_) => {}
+            None => return,
         }
-    };
-    if let Some(inner) = gone {
-        let freed = {
-            let mut w = lock(&WINDOWS);
-            let at = w.next;
-            w.graveyard.push((at, inner));
-            take_free(&mut w)
+        let Some((inner, _)) = table.remove(&token) else {
+            return;
         };
-        drop(freed);
-    }
+        // Into the graveyard before the table's lock is let go: a decode
+        // that misses the token in the table then finds it there.
+        let mut w = lock(&WINDOWS);
+        let at = w.next;
+        w.graveyard.push((at, token, inner));
+        take_free(&mut w)
+    };
+    dispose_host_values(freed);
 }
 
 /// How many tokens the registry holds, and how many values wait for a
@@ -262,13 +308,15 @@ impl HostValue {
         if let Some((inner, _)) = lock(&HOST_VALUES.table).get(&token) {
             return Ok(Self(Arc::clone(inner)));
         }
-        // Let go at zero, but kept for a window still open.
+        // Let go at zero, but kept for a window still open: found by the
+        // token it was let go under, which the value itself no longer
+        // holds once it was sent again.
         lock(&WINDOWS)
             .graveyard
             .iter()
             .rev()
-            .find(|(_, inner)| *lock(&inner.token) == Some(token))
-            .map(|(_, inner)| Self(Arc::clone(inner)))
+            .find(|(_, t, _)| *t == token)
+            .map(|(_, _, inner)| Self(Arc::clone(inner)))
             .ok_or(DecodeError::DeadHostValue { token })
     }
 }
@@ -538,7 +586,9 @@ impl Reply {
                 Some(bytes) => bytes.to_vec(),
                 // A nested call's cancel or deadline (no bytes came): the
                 // outer call ends as the Cancelled panic, as today.
-                None => Self::cancelled_panic(thrown.message(), linked),
+                None => {
+                    Self::panic_bytes(CANCELLED_CLASS, thrown.message(), linked).unwrap_or_default()
+                }
             };
             return Self {
                 status: REPLY_PANIC,
@@ -557,26 +607,41 @@ impl Reply {
         })
     }
 
-    /// `baml.panics.Cancelled { message }`: tag 10 when the library lists
-    /// the class, else by name (tag 13).
-    fn cancelled_panic(message: &str, linked: &Arc<Linked>) -> Vec<u8> {
-        const CLASS: &str = "baml.panics.Cancelled";
+    /// A `baml.panics` class with one field, `message`: tag 10 when the
+    /// library lists the class, else `None` for `SdkPanic` (the library
+    /// takes a tag 13 panic only in the forms it reports itself) and the
+    /// tag 13 form for `Cancelled`.
+    fn panic_bytes(class: &str, message: &str, linked: &Arc<Linked>) -> Option<Vec<u8>> {
         let mut bytes = Vec::new();
         let mut w = Writer::new(&mut bytes, linked);
-        if let Some(id) = linked.type_id_by_name(CLASS) {
+        if let Some(id) = linked.type_id_by_name(class) {
             w.u8(tag::INSTANCE);
             w.u32(id);
             w.str(message);
-        } else {
+        } else if class == CANCELLED_CLASS {
             w.u8(tag::UNLISTED_INSTANCE);
-            w.str(CLASS);
+            w.str(class);
             w.count(1);
             w.str("message");
             w.u8(tag::STRING);
             w.str(message);
+        } else {
+            return None;
         }
         let _ = w.finish_sent();
-        bytes
+        Some(bytes)
+    }
+
+    /// The answer to a host call the host gave up on: the call ran out of
+    /// time while the callback had not finished, or its future was dropped.
+    /// The library ends the call as it does for a reply that comes too late.
+    pub(crate) fn cancelled(linked: &Arc<Linked>) -> Self {
+        Self {
+            status: REPLY_PANIC,
+            bytes: Self::panic_bytes(CANCELLED_CLASS, CANCELLED_MESSAGE, linked)
+                .unwrap_or_default(),
+            sent: Sent::default(),
+        }
     }
 
     /// A panic of the host's own: an instance of
@@ -606,14 +671,27 @@ impl Reply {
         }
     }
 
-    /// The callback panicked.
-    fn panicked(payload: &(dyn Any + Send), linked: &Arc<Linked>) -> Self {
+    /// The callback panicked: `baml.panics.SdkPanic`, as today, with
+    /// today's message (less the async runtime's task number), when the
+    /// library lists the class; else a contract violation.
+    fn panicked(payload: &(dyn Any + Send), what: &str, linked: &Arc<Linked>) -> Self {
         let text = payload
             .downcast_ref::<&str>()
             .map(|s| (*s).to_string())
-            .or_else(|| payload.downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "a panic".to_string());
-        Self::contract_violation(&format!("the host callable panicked: {text}"), linked)
+            .or_else(|| payload.downcast_ref::<String>().cloned());
+        let detail = match text {
+            Some(text) => format!("panicked with message {text:?}"),
+            None => "panicked".to_string(),
+        };
+        let message = format!("VM internal error: bridge failure: {what}: {detail}");
+        match Self::panic_bytes("baml.panics.SdkPanic", &message, linked) {
+            Some(bytes) => Self {
+                status: REPLY_PANIC,
+                bytes,
+                sent: Sent::default(),
+            },
+            None => Self::contract_violation(&message, linked),
+        }
     }
 }
 
@@ -668,7 +746,15 @@ pub(crate) fn linked_of(id: u64) -> Option<Arc<Linked>> {
 /// `HOST_FN_DROPPED`: host calls already running hold their own reference.
 pub(crate) fn host_fn_dropped(id: u64) {
     let gone = lock(&HOST_FNS.table).remove(&id);
-    drop(gone);
+    dispose_host_fn(gone);
+}
+
+/// A host function let go: its closure is dropped by [`dispose`] when this
+/// was the last reference (a host call still running holds another).
+fn dispose_host_fn(f: Option<Arc<HostFn>>) {
+    if let Some(f) = f.and_then(Arc::into_inner) {
+        dispose(f);
+    }
 }
 
 /// How many host functions are registered.
@@ -694,6 +780,7 @@ pub(crate) fn dispatch(host_fn: u64, args: &[u8], fallback: &Arc<Linked>) -> Hos
         let mut r = Reader::new(args, &linked);
         (f.call)(&mut r, &linked)
     }));
+    dispose_host_fn(Some(f));
     match ran {
         Ok(Ok(future)) => Box::pin(CatchPanic {
             future: Some(future),
@@ -703,7 +790,11 @@ pub(crate) fn dispatch(host_fn: u64, args: &[u8], fallback: &Arc<Linked>) -> Hos
             &format!("host callable arguments refused: {fault}"),
             &linked,
         ))),
-        Err(payload) => Box::pin(std::future::ready(Reply::panicked(&*payload, &linked))),
+        Err(payload) => Box::pin(std::future::ready(Reply::panicked(
+            &*payload,
+            "host callable panicked during invocation",
+            &linked,
+        ))),
     }
 }
 
@@ -736,7 +827,7 @@ impl Future for CatchPanic {
             Ok(Poll::Ready(reply)) => reply,
             Err(payload) => {
                 let linked = this.linked.take().expect("polled after it finished");
-                Reply::panicked(&*payload, &linked)
+                Reply::panicked(&*payload, "host callable panicked", &linked)
             }
         };
         drop_quietly(this.future.take());
@@ -751,25 +842,49 @@ impl Drop for CatchPanic {
 }
 
 /// Runs a future to its end on the calling thread (a host call of a sync
-/// call: the calling thread waits for the answer anyway).
-pub(crate) fn block_on<F: Future>(future: F) -> F::Output {
-    struct Unpark(std::thread::Thread);
-    impl Wake for Unpark {
+/// call: the calling thread waits for the answer anyway), or until
+/// `deadline` (`None` when it passed first; the future is dropped).
+///
+/// Each run has its own wake flag: a nested run on the same thread (a
+/// callback that makes another sync call) takes the thread's unpark token
+/// too, so the flag, not the token, says whether this future was woken.
+pub(crate) fn block_on<F: Future>(future: F, deadline: Option<Instant>) -> Option<F::Output> {
+    struct Signal {
+        thread: std::thread::Thread,
+        woken: AtomicBool,
+    }
+    impl Wake for Signal {
         fn wake(self: Arc<Self>) {
-            self.0.unpark();
+            self.wake_by_ref();
         }
         fn wake_by_ref(self: &Arc<Self>) {
-            self.0.unpark();
+            self.woken.store(true, Ordering::Release);
+            self.thread.unpark();
         }
     }
-    let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
+    let signal = Arc::new(Signal {
+        thread: std::thread::current(),
+        woken: AtomicBool::new(false),
+    });
+    let waker = Waker::from(Arc::clone(&signal));
     let mut cx = Context::from_waker(&waker);
     let mut future = std::pin::pin!(future);
     loop {
         if let Poll::Ready(out) = future.as_mut().poll(&mut cx) {
-            return out;
+            return Some(out);
         }
-        std::thread::park();
+        while !signal.woken.swap(false, Ordering::Acquire) {
+            match deadline {
+                None => std::thread::park(),
+                Some(at) => {
+                    let now = Instant::now();
+                    if now >= at {
+                        return None;
+                    }
+                    std::thread::park_timeout(at - now);
+                }
+            }
+        }
     }
 }
 
@@ -1010,69 +1125,183 @@ impl_host_callback!(8; A1 0, A2 1, A3 2, A4 3, A5 4, A6 5, A7 6, A8 7);
 
 // ───────────── host calls of finished calls ─────────────
 
-/// Host calls whose call has already returned (tasks it left running) run
-/// here: one thread, started on first use, polls their futures; each wakes
-/// it through its own waker. Bounded: one thread whatever the number.
+/// Host calls whose call has already returned (tasks it left running), and
+/// user values dropped off the event thread, run here: a pool of threads,
+/// started on demand. A task woken goes to an idle thread, or to a new one
+/// when none is idle, so a callback that blocks holds only its own thread;
+/// a thread idle for [`IDLE_EXIT`] ends. A task waiting on its future
+/// holds no thread.
 pub(crate) struct Orphans {
-    queue: Mutex<Vec<Arc<OrphanTask>>>,
-    thread: std::sync::OnceLock<std::thread::Thread>,
+    /// Threads waiting for a task.
+    idle: Mutex<Vec<Arc<Worker>>>,
+    /// Tasks no thread could be started for: the next thread to finish a
+    /// task takes them.
+    backlog: Mutex<Vec<Arc<OrphanTask>>>,
 }
 
+const IDLE_EXIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+struct Worker {
+    thread: std::sync::OnceLock<std::thread::Thread>,
+    task: Mutex<Option<Arc<OrphanTask>>>,
+}
+
+type OrphanFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+/// One task: its future (taken out while polled) and its phase.
 struct OrphanTask {
-    future: Mutex<Option<Pin<Box<dyn Future<Output = ()> + Send>>>>,
+    state: Mutex<TaskState>,
+}
+
+struct TaskState {
+    future: Option<OrphanFuture>,
+    phase: Phase,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    /// Waiting for a wake.
+    Idle,
+    /// Handed to a thread, not yet polled.
+    Scheduled,
+    /// Being polled.
+    Running,
+    /// Woken while polled: the same thread polls again.
+    Notified,
+    Done,
 }
 
 struct OrphanWaker(Arc<OrphanTask>);
 
 impl Wake for OrphanWaker {
     fn wake(self: Arc<Self>) {
-        ORPHANS.push(Arc::clone(&self.0));
+        OrphanTask::schedule(&self.0);
+    }
+    fn wake_by_ref(self: &Arc<Self>) {
+        OrphanTask::schedule(&self.0);
     }
 }
 
 pub(crate) static ORPHANS: LazyLock<Orphans> = LazyLock::new(|| Orphans {
-    queue: Mutex::new(Vec::new()),
-    thread: std::sync::OnceLock::new(),
+    idle: Mutex::new(Vec::new()),
+    backlog: Mutex::new(Vec::new()),
 });
 
+impl OrphanTask {
+    fn schedule(task: &Arc<Self>) {
+        {
+            let mut st = lock(&task.state);
+            match st.phase {
+                Phase::Idle => st.phase = Phase::Scheduled,
+                Phase::Running => {
+                    st.phase = Phase::Notified;
+                    return;
+                }
+                Phase::Scheduled | Phase::Notified | Phase::Done => return,
+            }
+        }
+        ORPHANS.push(Arc::clone(task));
+    }
+
+    /// Polls the future until it is pending with no wake in between, or
+    /// done. User code runs with no lock of this crate held.
+    fn run(task: &Arc<Self>) {
+        let Some(mut future) = ({
+            let mut st = lock(&task.state);
+            let future = st.future.take();
+            if future.is_some() {
+                st.phase = Phase::Running;
+            }
+            future
+        }) else {
+            return;
+        };
+        let waker = Waker::from(Arc::new(OrphanWaker(Arc::clone(task))));
+        let mut cx = Context::from_waker(&waker);
+        loop {
+            let polled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                future.as_mut().poll(&mut cx)
+            }));
+            let mut st = lock(&task.state);
+            if matches!(polled, Ok(Poll::Pending)) {
+                if st.phase == Phase::Notified {
+                    st.phase = Phase::Running;
+                    continue;
+                }
+                st.phase = Phase::Idle;
+                st.future = Some(future);
+                return;
+            }
+            st.phase = Phase::Done;
+            drop(st);
+            drop_user(future);
+            return;
+        }
+    }
+}
+
 impl Orphans {
-    /// Runs `future` on the orphan thread.
+    /// Runs `future` on a host-call thread.
     pub(crate) fn spawn(&'static self, future: impl Future<Output = ()> + Send + 'static) {
         self.push(Arc::new(OrphanTask {
-            future: Mutex::new(Some(Box::pin(future))),
+            state: Mutex::new(TaskState {
+                future: Some(Box::pin(future)),
+                phase: Phase::Scheduled,
+            }),
         }));
     }
 
+    /// Hands a scheduled task to an idle thread, or to a new one.
     fn push(&'static self, task: Arc<OrphanTask>) {
-        lock(&self.queue).push(task);
-        let thread = self.thread.get_or_init(|| {
-            std::thread::Builder::new()
-                .name("baml-native-host-calls".to_string())
-                .spawn(move || self.run())
-                .map(|h| h.thread().clone())
-                .unwrap_or_else(|e| panic!("cannot start the host-call thread: {e}"))
+        let idle = lock(&self.idle).pop();
+        if let Some(worker) = idle {
+            *lock(&worker.task) = Some(task);
+            if let Some(thread) = worker.thread.get() {
+                thread.unpark();
+            }
+            return;
+        }
+        let worker = Arc::new(Worker {
+            thread: std::sync::OnceLock::new(),
+            task: Mutex::new(None),
         });
-        thread.unpark();
+        let first = Arc::clone(&task);
+        let started = std::thread::Builder::new()
+            .name("baml-native-host-calls".to_string())
+            .spawn(move || self.work(&worker, first));
+        if started.is_err() {
+            lock(&self.backlog).push(task);
+        }
     }
 
-    fn run(&'static self) {
+    fn work(&'static self, me: &Arc<Worker>, first: Arc<OrphanTask>) {
+        let _ = me.thread.set(std::thread::current());
+        let mut next = Some(first);
         loop {
-            let ready = std::mem::take(&mut *lock(&self.queue));
-            if ready.is_empty() {
-                std::thread::park();
-                continue;
+            while let Some(task) = next.take() {
+                OrphanTask::run(&task);
+                next = lock(&self.backlog).pop();
             }
-            for task in ready {
-                let waker = Waker::from(Arc::new(OrphanWaker(Arc::clone(&task))));
-                let mut cx = Context::from_waker(&waker);
-                // Taken out of its slot while polled: user code runs with
-                // no lock of this crate held.
-                let Some(mut future) = lock(&task.future).take() else {
-                    continue;
-                };
-                if future.as_mut().poll(&mut cx).is_pending() {
-                    *lock(&task.future) = Some(future);
+            lock(&self.idle).push(Arc::clone(me));
+            let until = Instant::now() + IDLE_EXIT;
+            loop {
+                if let Some(task) = lock(&me.task).take() {
+                    next = Some(task);
+                    break;
                 }
+                let now = Instant::now();
+                if now < until {
+                    std::thread::park_timeout(until - now);
+                    continue;
+                }
+                let mut idle = lock(&self.idle);
+                if let Some(at) = idle.iter().position(|w| Arc::ptr_eq(w, me)) {
+                    idle.remove(at);
+                    return;
+                }
+                drop(idle);
+                // Taken from the idle list just now: its task is on the way.
+                std::thread::park();
             }
         }
     }

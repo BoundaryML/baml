@@ -6,10 +6,13 @@
 #![allow(clippy::print_stdout, clippy::unwrap_used)]
 
 use std::{
+    future::Future,
+    pin::Pin,
     sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc, Barrier, Mutex,
+        atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering},
     },
+    task::{Context, Poll, Waker},
     time::{Duration, Instant},
 };
 
@@ -37,6 +40,12 @@ impl std::error::Error for ValueError {}
 
 fn stats() -> rt::serde_json::Value {
     rt::serde_json::from_str(&library_handle().unwrap().stats()).unwrap()
+}
+
+/// A deadline's error: today's Cancelled panic and message.
+fn is_deadline<E: std::fmt::Debug, T: std::fmt::Debug>(r: &Result<T, rt::Error<E>>) -> bool {
+    matches!(r, Err(rt::Error::Panic { class_name, message, .. })
+        if class_name.as_deref() == Some("baml.panics.Cancelled") && message == "operation cancelled")
 }
 
 fn panic_class<E: std::fmt::Debug, T: std::fmt::Debug>(r: &Result<T, rt::Error<E>>) -> Option<String> {
@@ -209,18 +218,49 @@ fn error_cases() {
     );
     let r = rethrow_sync(|x: i64| x + 1, 1);
     check("effect infallible", r.ok() == Some(2), ());
-    // A callback that panics: a contract violation, as today's back end.
+    // A callback that panics: `SdkPanic`, as today's back end.
     let r = apply_sync(|_x: i64| -> i64 { panic!("callback panicked") }, 1);
     check(
         "panicking callback",
-        panic_class(&r).as_deref() == Some("baml.panics.HostContractViolation"),
+        panic_class(&r).as_deref() == Some("baml.panics.SdkPanic")
+            && matches!(&r, Err(rt::Error::Panic { message, .. })
+                if message.ends_with("host callable panicked during invocation: panicked with message \"callback panicked\"")),
         &r,
     );
-    // A runtime panic keeps its class.
+    let r = apply_sync(
+        |x: i64| async move {
+            if x > 0 {
+                panic!("future panicked");
+            }
+            x
+        },
+        1,
+    );
+    check(
+        "panicking callback future",
+        panic_class(&r).as_deref() == Some("baml.panics.SdkPanic"),
+        &r,
+    );
+    // A runtime panic keeps its class, and its message is today's.
     let r = divide_sync(1, 0);
     check(
         "panic with a class",
-        panic_class(&r).as_deref() == Some("baml.panics.DivisionByZero"),
+        panic_class(&r).as_deref() == Some("baml.panics.DivisionByZero")
+            && matches!(&r, Err(rt::Error::Panic { message, .. }) if message == "<baml.panics.DivisionByZero>"),
+        &r,
+    );
+    // A class of the program's own thrown through a callback where it is
+    // not declared: named as today, under `user.`.
+    let r = nested_divide_sync(
+        |x: i64| -> Result<i64, rt::Error<MyError>> {
+            call_typed_sync(|y: i64| -> Result<i64, MyError> { Err(MyError::new(y, "inner".into())) }, x)
+        },
+        4,
+    );
+    check(
+        "undeclared class keeps its qualified name",
+        matches!(&r, Err(rt::Error::Runtime { class_name, message, .. })
+            if class_name.as_deref() == Some("user.MyError") && message == "inner"),
         &r,
     );
     // A nested call's deadline passed through: the Cancelled panic, as today.
@@ -230,11 +270,7 @@ fn error_cases() {
         },
         2000,
     );
-    check(
-        "nested deadline leaves the call as Cancelled",
-        panic_class(&r).as_deref() == Some("baml.panics.Cancelled"),
-        &r,
-    );
+    check("nested deadline leaves the call as Cancelled", is_deadline(&r), &r);
     // A BAML panic in a nested call, forwarded by the callback, stays a
     // panic (reply status 3).
     let r = nested_divide_sync(
@@ -263,7 +299,7 @@ fn function_value_cases() {
     let r = napper.call_sync_with_options((2000,), BamlOptions::new().timeout_ms(50));
     check(
         "function value with a deadline",
-        panic_class(&r).as_deref() == Some("baml.panics.Timeout"),
+        is_deadline(&r),
         &r,
     );
 }
@@ -403,11 +439,11 @@ fn deadline_cases() {
     let r = nap_sync_with_options(5000, BamlOptions::new().timeout_ms(50));
     check(
         "deadline ends a waiting call",
-        panic_class(&r).as_deref() == Some("baml.panics.Timeout") && start.elapsed() < Duration::from_secs(3),
+        is_deadline(&r) && start.elapsed() < Duration::from_secs(3),
         (&r, start.elapsed()),
     );
     let r = apply_sync_with_options(|_x: i64| -> i64 { panic!("must not run") }, 1, BamlOptions::new().timeout_ms(0));
-    check("zero deadline does not run", panic_class(&r).as_deref() == Some("baml.panics.Timeout"), &r);
+    check("zero deadline does not run", is_deadline(&r), &r);
     let r = echo_int_sync_with_options(1, BamlOptions::new().timeout_ms(2_147_483_648));
     check("deadline over the limit refused", matches!(r, Err(rt::Error::Sdk(_))), &r);
     check(
@@ -427,9 +463,333 @@ fn deadline_cases() {
     );
     check(
         "deadline during a sync callback",
-        panic_class(&r).as_deref() == Some("baml.panics.Timeout"),
+        is_deadline(&r),
         (&r, start.elapsed()),
     );
+}
+
+/// Runs `f` on its own thread; `None` when it has not finished after
+/// `secs` (the thread is left behind: a hang fails the check, not the run).
+fn within<T: Send + 'static>(secs: u64, f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx.recv_timeout(Duration::from_secs(secs)).ok()
+}
+
+/// A future ready after `ms`, timed by a plain thread (no runtime).
+struct ThreadSleep {
+    done: Arc<AtomicBool>,
+    waker: Arc<Mutex<Option<Waker>>>,
+    started: bool,
+    ms: u64,
+}
+
+fn thread_sleep(ms: u64) -> ThreadSleep {
+    ThreadSleep {
+        done: Arc::new(AtomicBool::new(false)),
+        waker: Arc::new(Mutex::new(None)),
+        started: false,
+        ms,
+    }
+}
+
+impl Future for ThreadSleep {
+    type Output = ();
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        *self.waker.lock().unwrap() = Some(cx.waker().clone());
+        if !self.started {
+            self.started = true;
+            let (done, waker, ms) = (Arc::clone(&self.done), Arc::clone(&self.waker), self.ms);
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(ms));
+                done.store(true, Ordering::SeqCst);
+                if let Some(w) = waker.lock().unwrap().take() {
+                    w.wake();
+                }
+            });
+        }
+        if self.done.load(Ordering::SeqCst) { Poll::Ready(()) } else { Poll::Pending }
+    }
+}
+
+/// A value whose `Drop` panics.
+struct PanicOnDrop;
+impl Drop for PanicOnDrop {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            panic!("a Drop that panics");
+        }
+    }
+}
+
+/// Concurrency and lifetime cases: host calls of tasks a call left
+/// running, late callbacks off the event thread, host values resent while
+/// a result waits, deadlines on the sync path, user `Drop`s that panic,
+/// nested sync calls, concurrent handle drops.
+fn lifetime_cases() {
+    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+
+    // A result holding a host value, received before the value's drop
+    // notice, decoded after the same value was sent again.
+    let v = rt::HostValue::new(String::from("payload"));
+    let mut first = Box::pin(echo_host_value(v.clone()));
+    let waker = futures::task::noop_waker();
+    let mut cx = Context::from_waker(&waker);
+    let started = first.as_mut().poll(&mut cx).is_pending();
+    std::thread::sleep(Duration::from_millis(200));
+    for _ in 0..5 {
+        let _ = collect_sync();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let again = echo_host_value_sync(v.clone());
+    let decoded = match first.as_mut().poll(&mut cx) {
+        Poll::Ready(r) => Some(r.map(|x| x == v).map_err(|e| e.to_string())),
+        Poll::Pending => None,
+    };
+    check(
+        "host value result decoded after the value was sent again",
+        started && again.map(|x| x == v).ok() == Some(true) && decoded == Some(Ok(true)),
+        decoded,
+    );
+    drop(first);
+
+    // One host value sent by many concurrent calls while BAML collects:
+    // every result decodes to it (a drop notice racing a decode).
+    let v = rt::HostValue::new(42u64);
+    let stop = Arc::new(AtomicBool::new(false));
+    let s2 = Arc::clone(&stop);
+    let collector = std::thread::spawn(move || {
+        while !s2.load(Ordering::SeqCst) {
+            let _ = collect_sync();
+        }
+    });
+    let (mut total, mut bad) = (0usize, Vec::new());
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_secs(3) {
+        let results = rt.block_on(futures::future::join_all((0..200).map(|i| {
+            let v = v.clone();
+            async move {
+                if i % 2 == 0 {
+                    echo_host_value(v.clone()).await.map(|x| x == v)
+                } else {
+                    host_value_through_callback(|x: rt::HostValue| async move { x }, v.clone())
+                        .await
+                        .map(|x| x == v)
+                }
+            }
+        })));
+        for r in results {
+            total += 1;
+            if !matches!(r, Ok(true)) && bad.len() < 3 {
+                bad.push(r.map_err(|e| e.to_string()));
+            }
+        }
+    }
+    stop.store(true, Ordering::SeqCst);
+    collector.join().unwrap();
+    check("one host value in concurrent calls while BAML collects", bad.is_empty(), (total, bad));
+
+    // Clones of one handle dropped on many threads at once: counted once.
+    let before = rt::held().handles;
+    let rounds = 5000;
+    let start = Arc::new(Barrier::new(9));
+    let end = Arc::new(Barrier::new(9));
+    let senders: Vec<_> = (0..8)
+        .map(|_| {
+            let (tx, rx) = std::sync::mpsc::channel::<BamlDuration>();
+            let (start, end) = (Arc::clone(&start), Arc::clone(&end));
+            std::thread::spawn(move || {
+                for clone in rx {
+                    start.wait();
+                    drop(clone);
+                    end.wait();
+                }
+            });
+            tx
+        })
+        .collect();
+    for _ in 0..rounds {
+        let d = make_duration_sync(1).unwrap();
+        for tx in &senders {
+            tx.send(d.clone()).unwrap();
+        }
+        start.wait();
+        drop(d);
+        end.wait();
+    }
+    drop(senders);
+    check(
+        "concurrent drops of one handle's clones counted once",
+        rt::held().handles == before,
+        (before, rt::held().handles),
+    );
+    // A sync call's async callback joins a channel with a nested sync call
+    // whose own async callback waits: the outer wake comes while the
+    // nested call waits on the same thread.
+    let r = within(10, || {
+        apply_sync(
+            |x: i64| async move {
+                let (tx, rx) = futures::channel::oneshot::channel::<i64>();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(50));
+                    let _ = tx.send(5);
+                });
+                let nested = async {
+                    apply_sync(
+                        |y: i64| async move {
+                            thread_sleep(200).await;
+                            y
+                        },
+                        1,
+                    )
+                };
+                let (a, b) = futures::join!(rx, nested);
+                x + a.unwrap() + b.unwrap()
+            },
+            100,
+        )
+        .ok()
+    });
+    check("nested sync calls with async callbacks", r == Some(Some(106)), r);
+
+    // A sync call whose async callback never finishes ends at its deadline.
+    let r = within(10, || {
+        let start = Instant::now();
+        let r = apply_sync_with_options(
+            |_x: i64| async move { std::future::pending::<i64>().await },
+            1,
+            BamlOptions::new().timeout_ms(300),
+        );
+        (is_deadline(&r), start.elapsed())
+    });
+    check(
+        "deadline of a sync call whose async callback never finishes",
+        matches!(r, Some((true, t)) if t < Duration::from_secs(2)),
+        r,
+    );
+
+    // A spawned task's async callback still running when the call returns
+    // is answered; the task goes on and calls `g`.
+    let got = Arc::new(AtomicI64::new(-1));
+    let g_got = Arc::clone(&got);
+    let r = rt.block_on(spawn_then_return(
+        |x: i64| async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            x + 1
+        },
+        move |v: i64| {
+            g_got.store(v, Ordering::SeqCst);
+            v
+        },
+        7,
+        20,
+    ));
+    check(
+        "callback of a spawned task running when the call returns",
+        r.ok() == Some(0) && wait_until(10, || got.load(Ordering::SeqCst) == 8),
+        got.load(Ordering::SeqCst),
+    );
+
+    // A late sync callback that blocks runs off the event thread: async
+    // calls meanwhile are not held up.
+    let started = Arc::new(AtomicBool::new(false));
+    let s2 = Arc::clone(&started);
+    let thread_name = Arc::new(Mutex::new(String::new()));
+    let n2 = Arc::clone(&thread_name);
+    let worst = rt.block_on(async {
+        let _ = call_later(
+            move |ms: i64| {
+                *n2.lock().unwrap() = std::thread::current().name().unwrap_or("").to_string();
+                s2.store(true, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(1500));
+                ms
+            },
+            10,
+        )
+        .await;
+        while !started.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        let mut worst = Duration::ZERO;
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_millis(1000) {
+            let c = Instant::now();
+            let _ = tokio::time::timeout(Duration::from_secs(3), echo_int(1)).await;
+            worst = worst.max(c.elapsed());
+        }
+        worst
+    });
+    check(
+        "a blocking late callback holds up no async call",
+        worst < Duration::from_millis(500) && *thread_name.lock().unwrap() != "baml-native-events",
+        (worst, thread_name.lock().unwrap().clone()),
+    );
+
+    // Two blocking late callbacks run side by side.
+    let done = Arc::new(AtomicUsize::new(0));
+    let start = Instant::now();
+    for _ in 0..2 {
+        let d = Arc::clone(&done);
+        let _ = call_later_sync(
+            move |ms: i64| {
+                std::thread::sleep(Duration::from_millis(800));
+                d.fetch_add(1, Ordering::SeqCst);
+                ms
+            },
+            10,
+        );
+    }
+    let both = wait_until(10, || done.load(Ordering::SeqCst) == 2);
+    check(
+        "blocking late callbacks do not wait for each other",
+        both && start.elapsed() < Duration::from_millis(1500),
+        start.elapsed(),
+    );
+
+    // A late sync callback that waits for an async BAML call.
+    let nested = Arc::new(AtomicI64::new(-1));
+    let n2 = Arc::clone(&nested);
+    let _ = rt.block_on(call_later(
+        move |ms: i64| {
+            let v = futures::executor::block_on(echo_int(ms * 2)).unwrap();
+            n2.store(v, Ordering::SeqCst);
+            v
+        },
+        10,
+    ));
+    let later = rt.block_on(async { tokio::time::timeout(Duration::from_secs(3), echo_int(5)).await });
+    check(
+        "a late callback awaits BAML",
+        wait_until(10, || nested.load(Ordering::SeqCst) == 20) && matches!(later, Ok(Ok(5))),
+        (nested.load(Ordering::SeqCst), later),
+    );
+
+    // A capture and a host value whose `Drop` panics, let go by BAML: later
+    // async calls still work.
+    let guard = PanicOnDrop;
+    let r = apply_sync(
+        move |x: i64| {
+            let _ = &guard;
+            x + 1
+        },
+        1,
+    );
+    let hv = rt::HostValue::new(PanicOnDrop);
+    let echoed = echo_host_value_sync(hv.clone()).map(|x| x == hv);
+    drop(hv);
+    for _ in 0..10 {
+        let _ = collect_sync();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let later = rt.block_on(async { tokio::time::timeout(Duration::from_secs(3), echo_int(5)).await });
+    check(
+        "a Drop that panics stops nothing",
+        r.ok() == Some(2) && echoed.ok() == Some(true) && matches!(later, Ok(Ok(5))),
+        later,
+    );
+
 }
 
 async fn async_cases(flavour: &str) {
@@ -478,7 +838,7 @@ async fn async_cases(flavour: &str) {
         BamlOptions::new().timeout_ms(50),
     )
     .await;
-    check(&label("deadline during an async callback"), panic_class(&r).as_deref() == Some("baml.panics.Timeout"), &r);
+    check(&label("deadline during an async callback"), is_deadline(&r), &r);
 }
 
 fn main() {
@@ -495,6 +855,7 @@ fn main() {
     host_value_cases();
     union_cases();
     deadline_cases();
+    lifetime_cases();
 
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
