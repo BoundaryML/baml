@@ -143,3 +143,41 @@ class OptRen {
 function make_optren() -> unknown {
   OptRen { a: 1, b: "x" }
 }
+
+// Thrown values under a union throws type name their member (tag 16).
+class ErrB {
+  why string
+}
+
+function throw_union(k: int) -> int throws MyError | ErrB {
+  if (k == 0) {
+    throw MyError { code: 3, message: "a" }
+  }
+  throw ErrB { why: "b" }
+}
+
+function throw_opt_union(k: int) -> int throws (int | string)? | bool {
+  if (k == 0) {
+    throw 7
+  }
+  if (k == 1) {
+    throw "s"
+  }
+  if (k == 2) {
+    throw null
+  }
+  throw true
+}
+
+function throw_empty_list(k: int) -> int throws int[] | string[] {
+  if (k == 0) {
+    let xs: int[] = [];
+    throw xs
+  }
+  let ys: string[] = [];
+  throw ys
+}
+
+function throw_nested(k: int) -> int throws (int | string)[] {
+  throw [1, "a"]
+}

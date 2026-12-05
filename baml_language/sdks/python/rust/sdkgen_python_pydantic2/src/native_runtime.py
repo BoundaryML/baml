@@ -1396,6 +1396,10 @@ class _State:
                 if t.get("kind") == "function" and "params" in t:
                     self.fn_types.setdefault(self.ckey(t), t)
         self.fn_results = {}  # function type key -> _FnResult
+        # An exported function's declared throws type, by function id: under
+        # a union of two or more members a thrown value names its member
+        # (tag 16).
+        self.throws_by_fid = {f["id"]: f.get("throws") for f in self.describe["functions"]}
         self._bind(codecs)
 
     # -- binding the generated codecs to this build of the library -------------
@@ -3021,10 +3025,13 @@ def _check_timeout(timeout_ms):
         raise ValueError("timeout_ms must be an integer in 0…2147483647 or None")
 
 
-def raise_status(status, data, fqn, asynchronous=False, timeout_ms=None):
-    """Turns a finished call's status into the exception today's SDK raises."""
+def raise_status(status, data, fqn, asynchronous=False, timeout_ms=None, fid=None):
+    """Turns a finished call's status into the exception today's SDK raises.
+    A thrown value is read against the function's declared throws type
+    (`fid`), so a union member it names (tag 16) is read."""
     if status == THREW:
-        value, _ = d_any(data, 0)
+        t = _state.throws_by_fid.get(fid) if _state is not None and fid is not None else None
+        value, _ = _state.decode_at(t, data, 0) if t is not None else d_any(data, 0)
         raise BamlError(value, class_name=_class_name(value))
     if status == PANICKED:
         value, _ = d_any(data, 0)

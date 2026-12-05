@@ -675,6 +675,58 @@ export function decAny(r: Reader): unknown {
   throw new Error(`unknown self-describing tag ${tag}`);
 }
 
+/** Reads a self-describing value at a position declared `t` (a describe
+ * type, undefined when not known). At a union position the library writes
+ * tag 16: a member index into the flat member list `describe` gives there,
+ * then the value in that member's typed form (an empty list under
+ * `string[] | int[]` says which member it is). Other tags are read as
+ * `decAny` reads them, following `t` into lists, maps and tuples, whose
+ * items may be union positions too. */
+export function decAt(t: any, r: Reader): unknown {
+  if (t === undefined || t === null) return decAny(r);
+  const tag = r.buf[r.p];
+  let k = t.kind;
+  if (k === "optional") {
+    if (tag === 0) {
+      r.p++;
+      return null;
+    }
+    t = t.of;
+    k = t.kind;
+  }
+  if (tag === 16) {
+    if (k !== "union") throw new Error(`tag 16 (a union member) where the declared type is ${k}`);
+    r.p++;
+    return decodeTyped(t.members[r.u32()], r);
+  }
+  if (tag === 7 && k === "list") {
+    r.p++;
+    const n = r.u32();
+    const out: unknown[] = new Array(n);
+    for (let i = 0; i < n; i++) out[i] = decAt(t.of, r);
+    return out;
+  }
+  if (tag === 8 && k === "map") {
+    r.p++;
+    const n = r.u32();
+    const out: Record<string, unknown> = Object.create(null);
+    for (let i = 0; i < n; i++) {
+      const key = decAt(t.key, r);
+      setKey(out, String(key), decAt(t.value, r));
+    }
+    return out;
+  }
+  if (tag === 9 && k === "tuple") {
+    r.p++;
+    const n = r.u32();
+    const items = t.items ?? [];
+    const out: unknown[] = new Array(n);
+    for (let i = 0; i < n; i++) out[i] = decAt(items[i], r);
+    return out;
+  }
+  return decAny(r);
+}
+
 export function decodeInstance(tid: number, r: Reader): unknown {
   const dec = registry.classDec.get(tid);
   if (dec !== undefined) return dec(r);

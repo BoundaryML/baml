@@ -50,6 +50,21 @@ pub enum PanicField {
 ///
 /// Returns the class and the fields the message carries (fields it does not
 /// carry, such as `DivisionByZero.dividend`, are left out).
+/// The runtime's message string for a panic it reports as a tag 13 instance:
+/// the inverse of [`runtime_panic`], so a host that passes such a panic back
+/// (a panic reply) gets the same value raised, and reported again the same way.
+pub fn runtime_panic_message(class: &str, fields: &[(&str, &str)]) -> Option<String> {
+    match (class, fields) {
+        ("baml.panics.DivisionByZero", []) => {
+            Some("panic: DivisionByZero: integer division by zero".to_string())
+        }
+        ("baml.panics.StackOverflow", [("message", m)]) => {
+            Some(format!("panic: StackOverflow: {m}"))
+        }
+        _ => None,
+    }
+}
+
 pub fn runtime_panic(msg: &str) -> Option<(&'static str, Vec<(&'static str, PanicField)>)> {
     let rest = msg.strip_prefix("panic: ")?;
     if rest.starts_with("DivisionByZero") {
@@ -325,46 +340,8 @@ impl<'a> Encoder<'a> {
                     // SAFETY: forwarded contract.
                     return unsafe { self.encode(v, *only, depth + 1) };
                 }
-                let mut why = None;
-                // The member that is exactly the value's run-time type goes
-                // first (a list or map built under a member's element types,
-                // an instance's own class): the value comes back as the arm
-                // it was built under. Then the first member that accepts it.
-                // SAFETY: `v` is live; static types; nothing allocates.
-                let exact = unsafe { exact_member(v, flat.members.as_slice()) };
-                let order = exact
-                    .into_iter()
-                    .chain((0..flat.members.len()).filter(move |&j| Some(j) != exact));
-                for i in order {
-                    let m = flat.members.as_slice()[i];
-                    // SAFETY: `is_type` reads the value and static types; it does not allocate.
-                    if !unsafe { is_type(self.worker, v, m) } {
-                        continue;
-                    }
-                    // `is_type` does not see bigint literal values (`[2n]` passes
-                    // as a `1n[]`): the encoding checks them at every depth, and
-                    // a member it refuses is undone before the next is tried.
-                    let (mark, handles, pins) = (self.out.len(), self.added.len(), self.pins.len());
-                    self.out.put_u32(u32::try_from(i).unwrap_or(u32::MAX));
-                    // SAFETY: forwarded contract.
-                    match unsafe { self.encode(v, m, depth + 1) } {
-                        Ok(()) => return Ok(()),
-                        Err(e) => {
-                            self.out.truncate(mark);
-                            self.pins.truncate(pins);
-                            for h in self.added.drain(handles..) {
-                                self.handles.release(h);
-                            }
-                            why = Some(e);
-                        }
-                    }
-                }
-                Err(why.unwrap_or_else(|| {
-                    format!(
-                        "value (tag {}) matches no member of its union type",
-                        v.type_id()
-                    )
-                }))
+                // SAFETY: forwarded contract.
+                unsafe { self.encode_union_member(v, flat.members.as_slice(), depth) }
             }
             TypeKind::Array => {
                 if v.type_id() != tag::ARRAY {
@@ -373,7 +350,7 @@ impl<'a> Encoder<'a> {
                 let elem = type_args(t).first().copied().unwrap_or(std::ptr::null());
                 self.enter(v, depth)?;
                 // SAFETY: `v` is a live array.
-                let r = unsafe { self.encode_array(v, Some(elem), depth) };
+                let r = unsafe { self.encode_array(v, Elem::Typed(elem), depth) };
                 self.leave();
                 r
             }
@@ -386,7 +363,7 @@ impl<'a> Encoder<'a> {
                 let val = args.get(1).copied().unwrap_or(std::ptr::null());
                 self.enter(v, depth)?;
                 // SAFETY: `v` is a live map.
-                let r = unsafe { self.encode_map(v, Some((k, val)), depth) };
+                let r = unsafe { self.encode_map(v, (Elem::Typed(k), Elem::Typed(val)), depth) };
                 self.leave();
                 r
             }
@@ -397,7 +374,7 @@ impl<'a> Encoder<'a> {
                 let items = type_args(t);
                 self.enter(v, depth)?;
                 // SAFETY: `v` is a live tuple.
-                let r = unsafe { self.encode_tuple(v, Some(items), depth) };
+                let r = unsafe { self.encode_tuple(v, Items::Typed(items), depth) };
                 self.leave();
                 r
             }
@@ -431,6 +408,149 @@ impl<'a> Encoder<'a> {
                 kind_name(t.kind)
             )),
             TypeKind::Never => Err("a value of type `never` cannot exist".to_string()),
+        }
+    }
+
+    /// Writes the flat member index of `v` among `members` (two or more),
+    /// then `v` in that member's typed form. The member that is exactly the
+    /// value's run-time type goes first, then the first member that accepts
+    /// it. Nothing is left written when no member takes it.
+    ///
+    /// # Safety
+    /// `v` is a live value; `members` are static type objects.
+    unsafe fn encode_union_member(
+        &mut self,
+        v: Value,
+        members: &[*const TypeObject],
+        depth: usize,
+    ) -> Result<(), String> {
+        let mut why = None;
+        // The member that is exactly the value's run-time type goes
+        // first (a list or map built under a member's element types,
+        // an instance's own class): the value comes back as the arm
+        // it was built under. Then the first member that accepts it.
+        // SAFETY: `v` is live; static types; nothing allocates.
+        let exact = unsafe { exact_member(v, members) };
+        let order = exact
+            .into_iter()
+            .chain((0..members.len()).filter(move |&j| Some(j) != exact));
+        for i in order {
+            let m = members[i];
+            // SAFETY: `is_type` reads the value and static types; it does not allocate.
+            if !unsafe { is_type(self.worker, v, m) } {
+                continue;
+            }
+            // `is_type` does not see bigint literal values (`[2n]` passes
+            // as a `1n[]`): the encoding checks them at every depth, and
+            // a member it refuses is undone before the next is tried.
+            let (mark, handles, pins) = (self.out.len(), self.added.len(), self.pins.len());
+            self.out.put_u32(u32::try_from(i).unwrap_or(u32::MAX));
+            // SAFETY: forwarded contract.
+            match unsafe { self.encode(v, m, depth + 1) } {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    self.out.truncate(mark);
+                    self.pins.truncate(pins);
+                    for h in self.added.drain(handles..) {
+                        self.handles.release(h);
+                    }
+                    why = Some(e);
+                }
+            }
+        }
+        Err(why.unwrap_or_else(|| {
+            format!(
+                "value (tag {}) matches no member of its union type",
+                v.type_id()
+            )
+        }))
+    }
+
+    /// Encodes `v` in the self-describing form at a position whose declared
+    /// type is `ty` (a host function's argument, the result or thrown value
+    /// of a call through a function value, an exported function's thrown
+    /// value, and the positions nested in those that the self-describing
+    /// form reaches: list elements, map keys and values, tuple items, the
+    /// fields of an unlisted instance). Where that type is a union with two
+    /// or more flat members, the value is written in the member form (tag
+    /// 16, the run-time member's index, its typed form): the form the library
+    /// takes from a host. A value no member takes, and any position whose
+    /// type is `unknown` or not a union, is written as `encode_dynamic` does.
+    ///
+    /// # Safety
+    /// `v` must be a live heap value or an immediate.
+    pub unsafe fn encode_dynamic_as(
+        &mut self,
+        v: Value,
+        ty: *const TypeObject,
+        depth: usize,
+    ) -> Result<(), String> {
+        // SAFETY: a non-null type pointer is a static type object.
+        let Some(t) = (unsafe { ty.as_ref() }) else {
+            // SAFETY: forwarded contract.
+            return unsafe { self.encode_dynamic(v, depth) };
+        };
+        if depth >= MAX_DEPTH {
+            return Err(format!("value is nested deeper than {MAX_DEPTH} levels"));
+        }
+        match (t.kind, v.type_id()) {
+            (TypeKind::Optional | TypeKind::Union, _) if !v.is_null() => {
+                let flat = flatten(t);
+                match flat.members.as_slice() {
+                    // SAFETY: forwarded contract.
+                    [only] => unsafe { self.encode_dynamic_as(v, *only, depth) },
+                    ms @ [_, _, ..] => {
+                        let (mark, handles, pins) =
+                            (self.out.len(), self.added.len(), self.pins.len());
+                        self.out.put_u8(dyn_tag::MEMBER);
+                        // SAFETY: forwarded contract.
+                        if unsafe { self.encode_union_member(v, ms, depth) }.is_ok() {
+                            return Ok(());
+                        }
+                        // No member takes it (an error the throws type does
+                        // not name, raised by the runtime): as it is.
+                        self.out.truncate(mark);
+                        self.pins.truncate(pins);
+                        for h in self.added.drain(handles..) {
+                            self.handles.release(h);
+                        }
+                        // SAFETY: forwarded contract.
+                        unsafe { self.encode_dynamic(v, depth) }
+                    }
+                    // SAFETY: forwarded contract.
+                    [] => unsafe { self.encode_dynamic(v, depth) },
+                }
+            }
+            (TypeKind::Array, tag::ARRAY) => {
+                self.out.put_u8(dyn_tag::LIST);
+                let elem = type_args(t).first().copied().unwrap_or(std::ptr::null());
+                self.enter(v, depth)?;
+                // SAFETY: `v` is a live array.
+                let r = unsafe { self.encode_array(v, Elem::As(elem), depth) };
+                self.leave();
+                r
+            }
+            (TypeKind::Map, tag::MAP) => {
+                self.out.put_u8(dyn_tag::MAP);
+                let args = type_args(t);
+                let k = args.first().copied().unwrap_or(std::ptr::null());
+                let val = args.get(1).copied().unwrap_or(std::ptr::null());
+                self.enter(v, depth)?;
+                // SAFETY: `v` is a live map.
+                let r = unsafe { self.encode_map(v, (Elem::As(k), Elem::As(val)), depth) };
+                self.leave();
+                r
+            }
+            (TypeKind::Tuple, tag::TUPLE) => {
+                self.out.put_u8(dyn_tag::TUPLE);
+                self.enter(v, depth)?;
+                // SAFETY: `v` is a live tuple.
+                let r = unsafe { self.encode_tuple(v, Items::As(type_args(t)), depth) };
+                self.leave();
+                r
+            }
+            // SAFETY: forwarded contract.
+            _ => unsafe { self.encode_dynamic(v, depth) },
         }
     }
 
@@ -483,7 +603,7 @@ impl<'a> Encoder<'a> {
                 self.out.put_u8(dyn_tag::LIST);
                 self.enter(v, depth)?;
                 // SAFETY: `v` is a live array.
-                let r = unsafe { self.encode_array(v, None, depth) };
+                let r = unsafe { self.encode_array(v, Elem::Dyn, depth) };
                 self.leave();
                 r
             }
@@ -491,7 +611,7 @@ impl<'a> Encoder<'a> {
                 self.out.put_u8(dyn_tag::MAP);
                 self.enter(v, depth)?;
                 // SAFETY: `v` is a live map.
-                let r = unsafe { self.encode_map(v, None, depth) };
+                let r = unsafe { self.encode_map(v, (Elem::Dyn, Elem::Dyn), depth) };
                 self.leave();
                 r
             }
@@ -499,7 +619,7 @@ impl<'a> Encoder<'a> {
                 self.out.put_u8(dyn_tag::TUPLE);
                 self.enter(v, depth)?;
                 // SAFETY: `v` is a live tuple.
-                let r = unsafe { self.encode_tuple(v, None, depth) };
+                let r = unsafe { self.encode_tuple(v, Items::Dyn, depth) };
                 self.leave();
                 r
             }
@@ -649,7 +769,7 @@ impl<'a> Encoder<'a> {
             // SAFETY: as above.
             let fv = unsafe { atomic_load_value_relaxed(slots.add(generic + i)) };
             // SAFETY: reachable from a live instance.
-            if let Err(e) = unsafe { self.encode_dynamic(fv, depth + 1) } {
+            if let Err(e) = unsafe { self.encode_dynamic_as(fv, fd.ty, depth + 1) } {
                 self.leave();
                 return Err(format!("field `{name}`: {e}"));
             }
@@ -659,12 +779,7 @@ impl<'a> Encoder<'a> {
     }
 
     /// `elem = None` means self-describing elements.
-    unsafe fn encode_array(
-        &mut self,
-        v: Value,
-        elem: Option<*const TypeObject>,
-        depth: usize,
-    ) -> Result<(), String> {
+    unsafe fn encode_array(&mut self, v: Value, elem: Elem, depth: usize) -> Result<(), String> {
         let arr = v.as_ptr_unchecked().cast::<ArrayObject>();
         // SAFETY: `(len, storage)` is published with one 128-bit store; the snapshot is consistent.
         let (len, storage) = unsafe { snapshot_array_len_and_storage(arr) };
@@ -684,12 +799,7 @@ impl<'a> Encoder<'a> {
             // SAFETY: `i < len <= cap`.
             let x = unsafe { atomic_load_value_relaxed(data.add(i)) };
             // SAFETY: reachable from a live array.
-            let r = unsafe {
-                match elem {
-                    Some(t) => self.encode(x, t, depth + 1),
-                    None => self.encode_dynamic(x, depth + 1),
-                }
-            };
+            let r = unsafe { self.encode_elem(x, elem, depth + 1) };
             r.map_err(|e| format!("[{i}]: {e}"))?;
         }
         Ok(())
@@ -698,7 +808,7 @@ impl<'a> Encoder<'a> {
     unsafe fn encode_map(
         &mut self,
         v: Value,
-        kv: Option<(*const TypeObject, *const TypeObject)>,
+        (kt, vt): (Elem, Elem),
         depth: usize,
     ) -> Result<(), String> {
         let map = v.as_ptr_unchecked().cast::<MapObject>();
@@ -741,16 +851,8 @@ impl<'a> Encoder<'a> {
         for (key, val) in occupied {
             // SAFETY: reachable from a live map (no allocation happened since the read).
             unsafe {
-                match kv {
-                    Some((kt, vt)) => {
-                        self.encode(key, kt, depth + 1)?;
-                        self.encode(val, vt, depth + 1)?;
-                    }
-                    None => {
-                        self.encode_dynamic(key, depth + 1)?;
-                        self.encode_dynamic(val, depth + 1)?;
-                    }
-                }
+                self.encode_elem(key, kt, depth + 1)?;
+                self.encode_elem(val, vt, depth + 1)?;
             }
         }
         Ok(())
@@ -759,7 +861,7 @@ impl<'a> Encoder<'a> {
     unsafe fn encode_tuple(
         &mut self,
         v: Value,
-        items: Option<&[*const TypeObject]>,
+        items: Items<'_>,
         depth: usize,
     ) -> Result<(), String> {
         let tup = v.as_ptr_unchecked().cast::<TupleObject>();
@@ -768,7 +870,7 @@ impl<'a> Encoder<'a> {
         // SAFETY: the tuple holds `len` slots.
         let slots = unsafe { TupleObject::slots_ptr(tup) };
         match items {
-            Some(items) => {
+            Items::Typed(items) => {
                 if items.len() != len {
                     return Err(format!(
                         "tuple has {len} items, its type has {}",
@@ -780,17 +882,59 @@ impl<'a> Encoder<'a> {
                     unsafe { self.encode(atomic_load_value_relaxed(slots.add(i)), t, depth + 1) }?;
                 }
             }
-            None => {
+            Items::Dyn | Items::As(_) => {
                 self.out.put_count(len)?;
                 for i in 0..len {
+                    let elem = match items {
+                        Items::As(types) => {
+                            Elem::As(types.get(i).copied().unwrap_or(std::ptr::null()))
+                        }
+                        _ => Elem::Dyn,
+                    };
                     // SAFETY: as above.
                     unsafe {
-                        self.encode_dynamic(atomic_load_value_relaxed(slots.add(i)), depth + 1)
+                        self.encode_elem(atomic_load_value_relaxed(slots.add(i)), elem, depth + 1)
                     }?;
                 }
             }
         }
         Ok(())
+    }
+}
+
+/// How the elements of a container are written.
+#[derive(Clone, Copy)]
+enum Elem {
+    /// The typed form of this type.
+    Typed(*const TypeObject),
+    /// Self-describing.
+    Dyn,
+    /// Self-describing, guided by this declared type (see `encode_dynamic_as`).
+    As(*const TypeObject),
+}
+
+/// How the items of a tuple are written.
+#[derive(Clone, Copy)]
+enum Items<'t> {
+    Typed(&'t [*const TypeObject]),
+    Dyn,
+    As(&'t [*const TypeObject]),
+}
+
+impl Encoder<'_> {
+    /// One element in the form `elem` says.
+    ///
+    /// # Safety
+    /// `x` is a live value.
+    unsafe fn encode_elem(&mut self, x: Value, elem: Elem, depth: usize) -> Result<(), String> {
+        // SAFETY: forwarded contract.
+        unsafe {
+            match elem {
+                Elem::Typed(t) => self.encode(x, t, depth),
+                Elem::Dyn => self.encode_dynamic(x, depth),
+                Elem::As(t) => self.encode_dynamic_as(x, t, depth),
+            }
+        }
     }
 }
 
