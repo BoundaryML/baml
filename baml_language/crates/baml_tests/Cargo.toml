@@ -44,6 +44,7 @@ syn = { workspace = true }
 walkdir = { workspace = true }
 
 [dev-dependencies]
+baml_bcu = { workspace = true }
 baml_builtins2 = { workspace = true }
 baml_builtins2_codegen = { workspace = true }
 baml_cli = { workspace = true }
@@ -54,6 +55,7 @@ baml_exec = { workspace = true }
 baml_fmt = { workspace = true }
 baml_linker = { workspace = true }
 baml_linker_types = { workspace = true }
+baml_mir_linker = { workspace = true }
 baml_parser = { workspace = true }
 baml_syntax = { workspace = true }
 bex_events = { workspace = true }

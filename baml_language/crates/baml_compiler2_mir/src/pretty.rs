@@ -25,26 +25,46 @@ use std::fmt::{self, Write};
 use baml_compiler2_hir_ty::render::Viewpoint;
 
 use crate::{
-    AggregateKind, BasicBlock, BuiltinKind, Constant, IntrinsicOp, Local, LocalDecl, LogLevel,
-    MirFunction, MirFunctionBody, MirFunctionKind, Operand, RuntimeTy, Rvalue, Statement,
-    StatementKind, SwitchKey, Terminator, TyTemplate, TyTemplateInterface,
+    AggregateKind, BasicBlock, BcuLookup, BuiltinKind, Constant, InlineCallee, InlineScope,
+    IntrinsicOp, Local, LocalDecl, LogLevel, MirFunction, MirFunctionBody, MirFunctionKind,
+    Operand, ResolvedFunc, RuntimeTy, Rvalue, Statement, StatementKind, SwitchKey, SyntheticKind,
+    Terminator, TyTemplate, TyTemplateInterface, TypeDefId,
 };
 
-/// MIR's heads are identities; a dump names them canonically
+/// MIR's heads are module-local [`TypeDefId`]s; a dump resolves them to
+/// [`baml_type::DeclName`] via [`BcuLookup`] and names them canonically
 /// ([`Viewpoint::wire_head`]). The one place a MIR type becomes text.
-struct Names<'a>(Viewpoint<'a>);
+struct Names<'a, 'db, L: BcuLookup<'db> + ?Sized> {
+    viewpoint: Viewpoint<'db>,
+    lookup: &'a L,
+}
 
-impl<'a> Names<'a> {
-    fn of(db: &'a dyn crate::Db) -> Self {
-        Self(Viewpoint::canonical(db))
+impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Names<'a, 'db, L> {
+    fn of(lookup: &'a L) -> Self {
+        Self {
+            viewpoint: Viewpoint::canonical(lookup.db()),
+            lookup,
+        }
+    }
+
+    fn head(&self, id: TypeDefId) -> baml_type::TypeName {
+        let decl = self
+            .lookup
+            .resolve_type_def(id)
+            .unwrap_or_else(|| panic!("unresolved TypeDefId({})", id.raw()));
+        self.viewpoint.wire_head(&decl)
     }
 
     fn ty(&self, ty: &RuntimeTy) -> baml_type::RuntimeTy {
-        ty.map_heads(&mut |decl| self.0.wire_head(decl))
+        ty.map_heads(&mut |id| self.head(*id))
+    }
+
+    fn realized(&self, ty: &crate::RealizedTy) -> baml_type::RealizedTy {
+        ty.map_heads(&mut |id| self.head(*id))
     }
 
     fn template(&self, template: &TyTemplate) -> baml_type::TyTemplate {
-        template.map_heads(&mut |decl| self.0.wire_head(decl))
+        template.map_heads(&mut |id| self.head(*id))
     }
 
     fn templates(&self, templates: &[TyTemplate]) -> String {
@@ -57,7 +77,7 @@ impl<'a> Names<'a> {
 
     fn interface(&self, interface: &TyTemplateInterface) -> baml_type::TyTemplateInterface {
         baml_type::TyTemplateInterface {
-            name: self.0.wire_head(&interface.name),
+            name: self.head(interface.name),
             generics: interface
                 .generics
                 .iter()
@@ -73,20 +93,25 @@ impl<'a> Names<'a> {
 }
 
 /// Pretty print a MIR function.
-pub fn display_function(db: &dyn crate::Db, func: &MirFunction<'_>) -> String {
+pub fn display_function<'db>(
+    lookup: &(impl BcuLookup<'db> + ?Sized),
+    callee: &InlineCallee,
+    func: &MirFunction,
+) -> String {
     let mut output = String::new();
-    let _ = write_function(&mut output, db, func);
+    let _ = write_function(&mut output, lookup, callee, func);
     output
 }
 
 /// Write a MIR function to a formatter.
-pub fn write_function(
+pub fn write_function<'db>(
     f: &mut impl Write,
-    db: &dyn crate::Db,
-    func: &MirFunction<'_>,
+    lookup: &(impl BcuLookup<'db> + ?Sized),
+    callee: &InlineCallee,
+    func: &MirFunction,
 ) -> fmt::Result {
     match &func.kind {
-        MirFunctionKind::Builtin(kind) => {
+        MirFunctionKind::Builtin { kind, .. } => {
             let kind_str = match kind {
                 BuiltinKind::Io => "io",
                 BuiltinKind::Vm => "vm",
@@ -97,22 +122,23 @@ pub fn write_function(
             writeln!(
                 f,
                 "fn {} = builtin({kind_str})",
-                func.identity.display_name(db)
+                lookup.inline_callee_display_name(callee)
             )
         }
-        MirFunctionKind::Bytecode(body) => write_bytecode_function(f, db, func, body),
+        MirFunctionKind::Bytecode(body) => write_bytecode_function(f, lookup, callee, func, body),
     }
 }
 
 /// Write the bytecode body of a MIR function.
-fn write_bytecode_function(
+fn write_bytecode_function<'db>(
     f: &mut impl Write,
-    db: &dyn crate::Db,
-    func: &MirFunction<'_>,
-    body: &MirFunctionBody<'_>,
+    lookup: &(impl BcuLookup<'db> + ?Sized),
+    callee: &InlineCallee,
+    func: &MirFunction,
+    body: &MirFunctionBody,
 ) -> fmt::Result {
     // Function header
-    write!(f, "fn {}(", func.identity.display_name(db))?;
+    write!(f, "fn {}(", lookup.inline_callee_display_name(callee))?;
 
     // Parameters (_1 through _arity)
     for i in 1..=func.arity {
@@ -126,9 +152,9 @@ fn write_bytecode_function(
             // from another local.
             match func.layout.0.get(i - 1) {
                 Some(Some(name)) if local.name.is_none() => {
-                    write!(f, "{name}: {}", Names::of(db).ty(&local.ty))?;
+                    write!(f, "{name}: {}", Names::of(lookup).ty(&local.ty))?;
                 }
-                _ => write_local_decl_inline(f, db, Local(i), local)?,
+                _ => write_local_decl_inline(f, lookup, Local(i), local)?,
             }
         } else {
             write!(f, "_{i}: <missing>")?;
@@ -139,17 +165,21 @@ fn write_bytecode_function(
     write!(f, ")")?;
     if !body.locals.is_empty() {
         let ret = &body.locals[0];
-        write!(f, " -> {}", Names::of(db).ty(&ret.ty))?;
+        write!(f, " -> {}", Names::of(lookup).ty(&ret.ty))?;
     }
     writeln!(f, " {{")?;
-    write_body(f, db, body, func.arity)?;
+    write_body(f, lookup, body, &func.inline_scopes, func.arity)?;
     writeln!(f, "}}")?;
 
     // Recursively display child lambda functions, labeled by index.
     for (idx, lambda) in func.lambdas.iter().enumerate() {
         writeln!(f)?;
         writeln!(f, "// lambda[{idx}]")?;
-        write_function(f, db, lambda)?;
+        let (kind, ordinal) = lambda
+            .synthetic
+            .unwrap_or((SyntheticKind::Lambda, u32::try_from(idx).unwrap_or(0)));
+        let lambda_callee = InlineCallee::synthetic(callee.clone(), kind, ordinal);
+        write_function(f, lookup, &lambda_callee, lambda)?;
     }
 
     Ok(())
@@ -157,22 +187,28 @@ fn write_bytecode_function(
 
 /// Pretty print a function body on its own: its locals and blocks, without
 /// the signature header.
-pub fn display_body(db: &dyn crate::Db, body: &MirFunctionBody<'_>, arity: usize) -> String {
+pub fn display_body<'db>(
+    lookup: &(impl BcuLookup<'db> + ?Sized),
+    body: &MirFunctionBody,
+    inline_scopes: &[InlineScope],
+    arity: usize,
+) -> String {
     let mut output = String::new();
-    let _ = write_body(&mut output, db, body, arity);
+    let _ = write_body(&mut output, lookup, body, inline_scopes, arity);
     output
 }
 
 /// Write a body's locals and blocks.
-fn write_body(
+fn write_body<'db>(
     f: &mut impl Write,
-    db: &dyn crate::Db,
-    body: &MirFunctionBody<'_>,
+    lookup: &(impl BcuLookup<'db> + ?Sized),
+    body: &MirFunctionBody,
+    inline_scopes: &[InlineScope],
     arity: usize,
 ) -> fmt::Result {
     writeln!(f, "    // Locals:")?;
     for (i, local) in body.locals.iter().enumerate() {
-        write!(f, "    let _{i}: {}", Names::of(db).ty(&local.ty))?;
+        write!(f, "    let _{i}: {}", Names::of(lookup).ty(&local.ty))?;
         if local.maybe_omitted {
             write!(f, " [maybe omitted]")?;
         }
@@ -195,7 +231,7 @@ fn write_body(
     writeln!(f)?;
 
     for (i, block) in body.blocks.iter().enumerate() {
-        write_block(f, db, block)?;
+        write_block(f, lookup, inline_scopes, block)?;
         if i + 1 < body.blocks.len() {
             writeln!(f)?;
         }
@@ -203,13 +239,13 @@ fn write_body(
     Ok(())
 }
 
-fn write_local_decl_inline(
+fn write_local_decl_inline<'db>(
     f: &mut impl Write,
-    db: &dyn crate::Db,
+    lookup: &(impl BcuLookup<'db> + ?Sized),
     id: Local,
     decl: &LocalDecl,
 ) -> fmt::Result {
-    let ty = Names::of(db).ty(&decl.ty);
+    let ty = Names::of(lookup).ty(&decl.ty);
     if let Some(name) = &decl.name {
         write!(f, "{name}: {ty}")
     } else {
@@ -217,7 +253,12 @@ fn write_local_decl_inline(
     }
 }
 
-fn write_block(f: &mut impl Write, db: &dyn crate::Db, block: &BasicBlock<'_>) -> fmt::Result {
+fn write_block<'db>(
+    f: &mut impl Write,
+    lookup: &(impl BcuLookup<'db> + ?Sized),
+    inline_scopes: &[InlineScope],
+    block: &BasicBlock,
+) -> fmt::Result {
     write!(f, "    {}", block.id)?;
     if let Some(landing) = block.landing {
         write!(
@@ -235,13 +276,13 @@ fn write_block(f: &mut impl Write, db: &dyn crate::Db, block: &BasicBlock<'_>) -
     if block.shielded {
         write!(f, " [shielded]")?;
     }
-    if let Some(scope) = &block.inline {
+    if let Some(scope_id) = block.inline {
         // Outermost call first, as a stack trace reads.
-        let mut chain: Vec<_> = scope.chain().collect();
+        let mut chain: Vec<_> = crate::inline_scope_chain(inline_scopes, scope_id).collect();
         chain.reverse();
         write!(f, " [inlined")?;
         for (depth, scope) in chain.into_iter().enumerate() {
-            let name = scope.callee.display_name(db);
+            let name = lookup.inline_callee_display_name(&scope.callee);
             write!(f, "{}{name}", if depth == 0 { " " } else { " > " })?;
         }
         write!(f, "]")?;
@@ -250,13 +291,13 @@ fn write_block(f: &mut impl Write, db: &dyn crate::Db, block: &BasicBlock<'_>) -
 
     for stmt in &block.statements {
         write!(f, "        ")?;
-        write_statement(f, db, stmt)?;
+        write_statement(f, lookup, stmt)?;
         writeln!(f)?;
     }
 
     if let Some(term) = &block.terminator {
         write!(f, "        ")?;
-        write_terminator(f, db, term)?;
+        write_terminator(f, lookup, term)?;
         writeln!(f)?;
     } else {
         writeln!(f, "        // unterminated")?;
@@ -266,11 +307,15 @@ fn write_block(f: &mut impl Write, db: &dyn crate::Db, block: &BasicBlock<'_>) -
     Ok(())
 }
 
-fn write_statement(f: &mut impl Write, db: &dyn crate::Db, stmt: &Statement<'_>) -> fmt::Result {
+fn write_statement<'db>(
+    f: &mut impl Write,
+    lookup: &(impl BcuLookup<'db> + ?Sized),
+    stmt: &Statement,
+) -> fmt::Result {
     match &stmt.kind {
         StatementKind::Assign { destination, value } => {
             write!(f, "{destination} = ")?;
-            write_rvalue(f, db, value)?;
+            write_rvalue(f, lookup, value)?;
             write!(f, ";")
         }
         StatementKind::VirtualFieldStore {
@@ -280,22 +325,22 @@ fn write_statement(f: &mut impl Write, db: &dyn crate::Db, stmt: &Statement<'_>)
             field,
             value,
         } => {
-            write_operand(f, db, receiver)?;
+            write_operand(f, lookup, receiver)?;
             write!(
                 f,
                 ".{field}#{field_index} as {} = ",
-                Names::of(db).interface(iface)
+                Names::of(lookup).interface(iface)
             )?;
-            write_operand(f, db, value)?;
+            write_operand(f, lookup, value)?;
             write!(f, ";")
         }
         StatementKind::StoreGlobal { global, value } => {
-            write!(
-                f,
-                "store_global {} = ",
-                crate::lower::global_display_name(db, *global)
-            )?;
-            write_operand(f, db, value)?;
+            let name = lookup
+                .resolve_global(*global)
+                .map(|g| crate::lower::global_display_name(lookup.db(), g))
+                .unwrap_or_else(|| format!("<unresolved_global_{}>", global.raw()));
+            write!(f, "store_global {name} = ")?;
+            write_operand(f, lookup, value)?;
             write!(f, ";")
         }
         StatementKind::Drop(place) => {
@@ -327,7 +372,7 @@ fn write_statement(f: &mut impl Write, db: &dyn crate::Db, stmt: &Statement<'_>)
                     write!(f, "bind_type({slot}")?;
                     for arg in args {
                         write!(f, ", ")?;
-                        write_operand(f, db, arg)?;
+                        write_operand(f, lookup, arg)?;
                     }
                     return write!(f, ");");
                 }
@@ -337,7 +382,7 @@ fn write_statement(f: &mut impl Write, db: &dyn crate::Db, stmt: &Statement<'_>)
                 if i > 0 {
                     write!(f, ", ")?;
                 }
-                write_operand(f, db, arg)?;
+                write_operand(f, lookup, arg)?;
             }
             write!(f, ");")
         }
@@ -347,7 +392,12 @@ fn write_statement(f: &mut impl Write, db: &dyn crate::Db, stmt: &Statement<'_>)
     }
 }
 
-fn write_terminator(f: &mut impl Write, db: &dyn crate::Db, term: &Terminator<'_>) -> fmt::Result {
+fn write_terminator<'db>(
+    f: &mut impl Write,
+    lookup: &(impl BcuLookup<'db> + ?Sized),
+    term: &Terminator,
+) -> fmt::Result {
+    let db = lookup.db();
     match term {
         Terminator::Goto { target } => {
             write!(f, "goto -> {target};")
@@ -358,7 +408,7 @@ fn write_terminator(f: &mut impl Write, db: &dyn crate::Db, term: &Terminator<'_
             else_block,
         } => {
             write!(f, "branch ")?;
-            write_operand(f, db, condition)?;
+            write_operand(f, lookup, condition)?;
             write!(f, " -> [{then_block}, {else_block}];")
         }
         Terminator::NarrowBind {
@@ -369,11 +419,11 @@ fn write_terminator(f: &mut impl Write, db: &dyn crate::Db, term: &Terminator<'_
             else_block,
         } => {
             write!(f, "{destination} = narrow_bind ")?;
-            write_operand(f, db, source)?;
+            write_operand(f, lookup, source)?;
             write!(
                 f,
                 " as {:?} -> [{then_block}, {else_block}];",
-                Names::of(db).template(&test.template(db))
+                Names::of(lookup).template(&test.template())
             )
         }
         Terminator::Switch {
@@ -384,11 +434,11 @@ fn write_terminator(f: &mut impl Write, db: &dyn crate::Db, term: &Terminator<'_
             arm_names,
         } => {
             // Build name lookup for symbolic display
-            let name_map: std::collections::HashMap<SwitchKey<'_>, &str> =
+            let name_map: std::collections::HashMap<SwitchKey, &str> =
                 arm_names.iter().map(|(k, n)| (*k, n.as_str())).collect();
 
             write!(f, "switch ")?;
-            write_operand(f, db, discriminant)?;
+            write_operand(f, lookup, discriminant)?;
             write!(f, " [")?;
             for (i, (key, target)) in arms.iter().enumerate() {
                 if i > 0 {
@@ -398,7 +448,11 @@ fn write_terminator(f: &mut impl Write, db: &dyn crate::Db, term: &Terminator<'_
                     (Some(name), _) => write!(f, "{name}: {target}")?,
                     (None, SwitchKey::Int(val)) => write!(f, "{val}: {target}")?,
                     (None, SwitchKey::Class(class)) => {
-                        write!(f, "{}: {target}", crate::class_display_name(db, *class))?;
+                        let name = lookup
+                            .resolve_class(*class)
+                            .map(|c| crate::class_display_name(db, c))
+                            .unwrap_or_else(|| format!("<unresolved_class_{}>", class.raw()));
+                        write!(f, "{name}: {target}")?;
                     }
                 }
             }
@@ -421,24 +475,27 @@ fn write_terminator(f: &mut impl Write, db: &dyn crate::Db, term: &Terminator<'_
             ..
         } => {
             write!(f, "{destination} = call ")?;
-            write_operand(f, db, callee)?;
+            write_operand(f, lookup, callee)?;
             if *ntypeargs > 0 {
                 write!(f, "<")?;
                 for (i, arg) in args.iter().take(*ntypeargs).enumerate() {
                     if i > 0 {
                         write!(f, ", ")?;
                     }
-                    write_operand(f, db, arg)?;
+                    write_operand(f, lookup, arg)?;
                 }
                 write!(f, ">")?;
             }
             let layout = match callee {
                 Operand::Constant(
                     Constant::Function(func) | Constant::GenericFunction { func, .. },
-                ) => crate::function_layout(db, *func),
+                ) => lookup
+                    .resolve_function_ref(*func)
+                    .map(|f| crate::function_layout(db, f))
+                    .unwrap_or_default(),
                 _ => baml_type::CallLayout::default(),
             };
-            write_value_args(f, db, &args[*ntypeargs..], &layout)?;
+            write_value_args(f, lookup, &args[*ntypeargs..], &layout)?;
             write!(f, " -> [{target}")?;
             if let Some(u) = unwind {
                 write!(f, ", unwind: {u}")?;
@@ -455,8 +512,8 @@ fn write_terminator(f: &mut impl Write, db: &dyn crate::Db, term: &Terminator<'_
             ..
         } => {
             write!(f, "{destination} = call_value ")?;
-            write_operand(f, db, callee)?;
-            write_value_args(f, db, args, layout)?;
+            write_operand(f, lookup, callee)?;
+            write_value_args(f, lookup, args, layout)?;
             write!(f, " -> [{target}")?;
             if let Some(u) = unwind {
                 write!(f, ", unwind: {u}")?;
@@ -478,7 +535,7 @@ fn write_terminator(f: &mut impl Write, db: &dyn crate::Db, term: &Terminator<'_
             write!(
                 f,
                 "{destination} = virtual_call {method} as {}",
-                Names::of(db).interface(iface)
+                Names::of(lookup).interface(iface)
             )?;
             if *ntypeargs > 0 {
                 write!(f, "<")?;
@@ -486,11 +543,11 @@ fn write_terminator(f: &mut impl Write, db: &dyn crate::Db, term: &Terminator<'_
                     if i > 0 {
                         write!(f, ", ")?;
                     }
-                    write_operand(f, db, arg)?;
+                    write_operand(f, lookup, arg)?;
                 }
                 write!(f, ">")?;
             }
-            write_value_args(f, db, &args[*ntypeargs..], layout)?;
+            write_value_args(f, lookup, &args[*ntypeargs..], layout)?;
             // The receiver position is the norm; only a dispatch elsewhere
             // is worth a word.
             if *self_arg != 0 {
@@ -511,7 +568,7 @@ fn write_terminator(f: &mut impl Write, db: &dyn crate::Db, term: &Terminator<'_
             resume,
         } => {
             write!(f, "{future} = spawn ")?;
-            write_operand(f, db, plan)?;
+            write_operand(f, lookup, plan)?;
             write!(f, " -> {resume};")
         }
         Terminator::Await {
@@ -533,7 +590,7 @@ fn write_terminator(f: &mut impl Write, db: &dyn crate::Db, term: &Terminator<'_
             unwind,
         } => {
             write!(f, "{destination} = await_any ")?;
-            write_operand(f, db, futures)?;
+            write_operand(f, lookup, futures)?;
             write!(f, " -> [{target}")?;
             if let Some(u) = unwind {
                 write!(f, ", unwind: {u}")?;
@@ -542,14 +599,14 @@ fn write_terminator(f: &mut impl Write, db: &dyn crate::Db, term: &Terminator<'_
         }
         Terminator::Throw { value } => {
             write!(f, "throw ")?;
-            write_operand(f, db, value)?;
+            write_operand(f, lookup, value)?;
             write!(f, ";")
         }
         Terminator::Rethrow { value, context } => {
             write!(f, "rethrow ")?;
-            write_operand(f, db, value)?;
+            write_operand(f, lookup, value)?;
             write!(f, " with ")?;
-            write_operand(f, db, context)?;
+            write_operand(f, lookup, context)?;
             write!(f, ";")
         }
     }
@@ -558,10 +615,10 @@ fn write_terminator(f: &mut impl Write, db: &dyn crate::Db, term: &Terminator<'_
 /// A call's value arguments in parentheses, each one in a named slot of
 /// `layout` written `name: value`. Operands past the layout (a trace
 /// attachment, an I/O function's trailing type arguments) are positional.
-fn write_value_args(
+fn write_value_args<'db>(
     f: &mut impl Write,
-    db: &dyn crate::Db,
-    values: &[Operand<'_>],
+    lookup: &(impl BcuLookup<'db> + ?Sized),
+    values: &[Operand],
     layout: &baml_type::CallLayout,
 ) -> fmt::Result {
     write!(f, "(")?;
@@ -572,24 +629,29 @@ fn write_value_args(
         if let Some(Some(name)) = layout.0.get(index) {
             write!(f, "{name}: ")?;
         }
-        write_operand(f, db, value)?;
+        write_operand(f, lookup, value)?;
     }
     write!(f, ")")
 }
 
-fn write_rvalue(f: &mut impl Write, db: &dyn crate::Db, rvalue: &Rvalue<'_>) -> fmt::Result {
+fn write_rvalue<'db>(
+    f: &mut impl Write,
+    lookup: &(impl BcuLookup<'db> + ?Sized),
+    rvalue: &Rvalue,
+) -> fmt::Result {
+    let db = lookup.db();
     match rvalue {
         Rvalue::TraceHookSettings { with_settings } => {
             write!(f, "trace_hook_settings({with_settings})")
         }
-        Rvalue::Use(operand) => write_operand(f, db, operand),
+        Rvalue::Use(operand) => write_operand(f, lookup, operand),
         Rvalue::Narrow(operand) => {
             write!(f, "narrow ")?;
-            write_operand(f, db, operand)
+            write_operand(f, lookup, operand)
         }
         Rvalue::Widen(operand) => {
             write!(f, "widen ")?;
-            write_operand(f, db, operand)
+            write_operand(f, lookup, operand)
         }
         Rvalue::IsOmitted(place) => write!(f, "is_omitted({place})"),
         Rvalue::Take(place) => write!(f, "take({place})"),
@@ -599,11 +661,11 @@ fn write_rvalue(f: &mut impl Write, db: &dyn crate::Db, rvalue: &Rvalue<'_>) -> 
             field_index,
             field,
         } => {
-            write_operand(f, db, receiver)?;
+            write_operand(f, lookup, receiver)?;
             write!(
                 f,
                 ".{field}#{field_index} as {}",
-                Names::of(db).interface(iface)
+                Names::of(lookup).interface(iface)
             )
         }
         Rvalue::BinaryOp {
@@ -616,17 +678,17 @@ fn write_rvalue(f: &mut impl Write, db: &dyn crate::Db, rvalue: &Rvalue<'_>) -> 
                 Some(name) => write!(f, "{name} ")?,
                 None => write!(f, "{kind}_{op:?} ")?,
             }
-            write_operand(f, db, left)?;
+            write_operand(f, lookup, left)?;
             write!(f, ", ")?;
-            write_operand(f, db, right)
+            write_operand(f, lookup, right)
         }
         Rvalue::UnaryOp { op, operand } => {
             write!(f, "{op} ")?;
-            write_operand(f, db, operand)
+            write_operand(f, lookup, operand)
         }
         Rvalue::Convert { from, to, operand } => {
             write!(f, "{from}_to_{to} ")?;
-            write_operand(f, db, operand)
+            write_operand(f, lookup, operand)
         }
         Rvalue::ConcatStrings(parts) => {
             write!(f, "concat(")?;
@@ -634,7 +696,7 @@ fn write_rvalue(f: &mut impl Write, db: &dyn crate::Db, rvalue: &Rvalue<'_>) -> 
                 if i > 0 {
                     write!(f, ", ")?;
                 }
-                write_operand(f, db, part)?;
+                write_operand(f, lookup, part)?;
             }
             write!(f, ")")
         }
@@ -644,11 +706,11 @@ fn write_rvalue(f: &mut impl Write, db: &dyn crate::Db, rvalue: &Rvalue<'_>) -> 
                 if i > 0 {
                     write!(f, ", ")?;
                 }
-                write_operand(f, db, elem)?;
+                write_operand(f, lookup, elem)?;
             }
             // Show the emitted element-type template so MIR snapshots can catch a
             // wrong array element type (not just the later bytecode `load_type`).
-            write!(f, "]: {}[]", Names::of(db).template(element_template))
+            write!(f, "]: {}[]", Names::of(lookup).template(element_template))
         }
         Rvalue::Uint8Array(bytes) => write!(f, "b\"<{} bytes>\"", bytes.len()),
         Rvalue::Map(key_template, value_template, entries) => {
@@ -657,15 +719,15 @@ fn write_rvalue(f: &mut impl Write, db: &dyn crate::Db, rvalue: &Rvalue<'_>) -> 
                 if i > 0 {
                     write!(f, ", ")?;
                 }
-                write_operand(f, db, key)?;
+                write_operand(f, lookup, key)?;
                 write!(f, ": ")?;
-                write_operand(f, db, value)?;
+                write_operand(f, lookup, value)?;
             }
             write!(
                 f,
                 " }}: map<{}, {}>",
-                Names::of(db).template(key_template),
-                Names::of(db).template(value_template)
+                Names::of(lookup).template(key_template),
+                Names::of(lookup).template(value_template)
             )
         }
         Rvalue::Aggregate { kind, fields } => {
@@ -676,13 +738,21 @@ fn write_rvalue(f: &mut impl Write, db: &dyn crate::Db, rvalue: &Rvalue<'_>) -> 
                     type_arg_templates,
                     ..
                 } => {
-                    write!(f, "{}", crate::lower::class_display_name(db, *class))?;
+                    let name = lookup
+                        .resolve_class(*class)
+                        .map(|c| crate::lower::class_display_name(db, c))
+                        .unwrap_or_else(|| format!("<unresolved_class_{}>", class.raw()));
+                    write!(f, "{name}")?;
                     if !type_arg_templates.is_empty() {
-                        write!(f, "<{}>", Names::of(db).templates(type_arg_templates))?;
+                        write!(f, "<{}>", Names::of(lookup).templates(type_arg_templates))?;
                     }
                 }
                 AggregateKind::Tuple { element_templates } => {
-                    write!(f, "tuple({})", Names::of(db).templates(element_templates))?;
+                    write!(
+                        f,
+                        "tuple({})",
+                        Names::of(lookup).templates(element_templates)
+                    )?;
                 }
             }
             write!(f, " {{ ")?;
@@ -690,7 +760,7 @@ fn write_rvalue(f: &mut impl Write, db: &dyn crate::Db, rvalue: &Rvalue<'_>) -> 
                 if i > 0 {
                     write!(f, ", ")?;
                 }
-                write_operand(f, db, field)?;
+                write_operand(f, lookup, field)?;
             }
             write!(f, " }}")
         }
@@ -705,17 +775,17 @@ fn write_rvalue(f: &mut impl Write, db: &dyn crate::Db, rvalue: &Rvalue<'_>) -> 
         }
         Rvalue::IsType { operand, test } => {
             write!(f, "is_type(")?;
-            write_operand(f, db, operand)?;
-            write!(f, ", {})", Names::of(db).template(&test.template(db)))
+            write_operand(f, lookup, operand)?;
+            write!(f, ", {})", Names::of(lookup).template(&test.template()))
         }
         Rvalue::SatisfiesBound { ty, bound } => {
             write!(f, "satisfies_bound(")?;
-            write_operand(f, db, ty)?;
-            write!(f, ", {})", Names::of(db).interface(bound))
+            write_operand(f, lookup, ty)?;
+            write!(f, ", {})", Names::of(lookup).interface(bound))
         }
         Rvalue::IsTypeTag { operand, tag } => {
             write!(f, "is_type_tag(")?;
-            write_operand(f, db, operand)?;
+            write_operand(f, lookup, operand)?;
             write!(f, ", {})", type_tag_name(*tag))
         }
         Rvalue::MakeClosure {
@@ -732,7 +802,7 @@ fn write_rvalue(f: &mut impl Write, db: &dyn crate::Db, rvalue: &Rvalue<'_>) -> 
                 if i > 0 {
                     write!(f, ", ")?;
                 }
-                write_operand(f, db, cap)?;
+                write_operand(f, lookup, cap)?;
             }
             write!(f, ")")
         }
@@ -741,16 +811,12 @@ fn write_rvalue(f: &mut impl Write, db: &dyn crate::Db, rvalue: &Rvalue<'_>) -> 
             receiver,
             frame,
         } => {
-            write!(
-                f,
-                "make_bound_method {}",
-                crate::lower::function_display_name(db, *func)
-            )?;
+            write!(f, "make_bound_method {}", lookup.func_display_name(*func))?;
             if let crate::BoundFrame::Explicit(type_arg_templates) = frame {
-                write!(f, "<{}>", Names::of(db).templates(type_arg_templates))?;
+                write!(f, "<{}>", Names::of(lookup).templates(type_arg_templates))?;
             }
             write!(f, "(")?;
-            write_operand(f, db, receiver)?;
+            write_operand(f, lookup, receiver)?;
             write!(f, ")")
         }
         Rvalue::MakeVirtualBoundMethod {
@@ -759,7 +825,7 @@ fn write_rvalue(f: &mut impl Write, db: &dyn crate::Db, rvalue: &Rvalue<'_>) -> 
             receiver,
             type_args,
         } => {
-            let names = Names::of(db);
+            let names = Names::of(lookup);
             write!(
                 f,
                 "make_virtual_bound_method {}.{method}",
@@ -769,7 +835,7 @@ fn write_rvalue(f: &mut impl Write, db: &dyn crate::Db, rvalue: &Rvalue<'_>) -> 
                 write!(f, "<{}>", names.templates(type_args))?;
             }
             write!(f, "(")?;
-            write_operand(f, db, receiver)?;
+            write_operand(f, lookup, receiver)?;
             write!(f, ")")
         }
         Rvalue::MakeVirtualFunction {
@@ -781,8 +847,8 @@ fn write_rvalue(f: &mut impl Write, db: &dyn crate::Db, rvalue: &Rvalue<'_>) -> 
             write!(
                 f,
                 "make_virtual_function ({} as {}).{method}",
-                Names::of(db).template(self_ty),
-                Names::of(db).interface(iface)
+                Names::of(lookup).template(self_ty),
+                Names::of(lookup).interface(iface)
             )?;
             if !type_args.is_empty() {
                 write!(f, "<")?;
@@ -790,14 +856,14 @@ fn write_rvalue(f: &mut impl Write, db: &dyn crate::Db, rvalue: &Rvalue<'_>) -> 
                     if index > 0 {
                         write!(f, ", ")?;
                     }
-                    write_operand(f, db, arg)?;
+                    write_operand(f, lookup, arg)?;
                 }
                 write!(f, ">")?;
             }
             Ok(())
         }
         Rvalue::LoadType { template, .. } => {
-            write!(f, "load_type({})", Names::of(db).template(template))
+            write!(f, "load_type({})", Names::of(lookup).template(template))
         }
         Rvalue::CurrentPackage => f.write_str("current_package"),
         Rvalue::MakeGenericFunction {
@@ -807,8 +873,8 @@ fn write_rvalue(f: &mut impl Write, db: &dyn crate::Db, rvalue: &Rvalue<'_>) -> 
             write!(
                 f,
                 "make_generic_function {}<{}>",
-                crate::lower::function_display_name(db, *func),
-                Names::of(db).templates(type_arg_templates)
+                lookup.func_display_name(*func),
+                Names::of(lookup).templates(type_arg_templates)
             )
         }
         Rvalue::MakeGenericFunctionFromValue {
@@ -816,8 +882,8 @@ fn write_rvalue(f: &mut impl Write, db: &dyn crate::Db, rvalue: &Rvalue<'_>) -> 
             type_arg_templates,
         } => {
             write!(f, "make_generic_function_from_value(")?;
-            write_operand(f, db, value)?;
-            write!(f, ")<{}>", Names::of(db).templates(type_arg_templates))
+            write_operand(f, lookup, value)?;
+            write!(f, ")<{}>", Names::of(lookup).templates(type_arg_templates))
         }
     }
 }
@@ -848,15 +914,24 @@ fn type_tag_name(tag: i64) -> std::borrow::Cow<'static, str> {
     })
 }
 
-fn write_operand(f: &mut impl Write, db: &dyn crate::Db, operand: &Operand<'_>) -> fmt::Result {
+fn write_operand<'db>(
+    f: &mut impl Write,
+    lookup: &(impl BcuLookup<'db> + ?Sized),
+    operand: &Operand,
+) -> fmt::Result {
     match operand {
         Operand::Copy(place) => write!(f, "copy {place}"),
         Operand::Move(place) => write!(f, "move {place}"),
-        Operand::Constant(c) => write_constant(f, db, c),
+        Operand::Constant(c) => write_constant(f, lookup, c),
     }
 }
 
-fn write_constant(f: &mut impl Write, db: &dyn crate::Db, constant: &Constant<'_>) -> fmt::Result {
+fn write_constant<'db>(
+    f: &mut impl Write,
+    lookup: &(impl BcuLookup<'db> + ?Sized),
+    constant: &Constant,
+) -> fmt::Result {
+    let db = lookup.db();
     match constant {
         Constant::Int(n) => write!(f, "const {n}_i64"),
         Constant::Bigint(n) => write!(f, "const {n}n"),
@@ -866,53 +941,49 @@ fn write_constant(f: &mut impl Write, db: &dyn crate::Db, constant: &Constant<'_
         Constant::Null => write!(f, "const null"),
         Constant::OmittedArg => write!(f, "<omitted>"),
         Constant::Function(func) => {
-            write!(
-                f,
-                "const fn {}",
-                crate::lower::function_display_name(db, *func)
-            )
+            write!(f, "const fn {}", lookup.func_display_name(*func))
         }
         Constant::GlobalItem(binding) => {
-            write!(
-                f,
-                "const item {}",
-                crate::lower::global_display_name(db, *binding)
-            )
+            let name = lookup
+                .resolve_global(*binding)
+                .map(|g| crate::lower::global_display_name(db, g))
+                .unwrap_or_else(|| format!("<unresolved_global_{}>", binding.raw()));
+            write!(f, "const item {name}")
         }
-        Constant::GlobalInitializer(binding) => write!(
-            f,
-            "const init {}",
-            crate::lower::definition_display_name(
-                db,
-                baml_compiler2_hir::contributions::Definition::Let(*binding),
-            )
-        ),
+        Constant::GlobalInitializer(func_id) => {
+            let name = match lookup.resolve_func(*func_id) {
+                Some(ResolvedFunc::GlobalInit(g)) => crate::lower::global_display_name(db, g),
+                _ => lookup.func_display_name(*func_id),
+            };
+            write!(f, "const init {name}")
+        }
         Constant::GenericFunction { func, type_args } => {
-            let spelling = Names::of(db);
+            let spelling = Names::of(lookup);
             let args: Vec<String> = type_args
                 .iter()
-                .map(|ty| {
-                    ty.map_heads(&mut |decl| spelling.0.wire_head(decl))
-                        .to_string()
-                })
+                .map(|ty| spelling.realized(ty).to_string())
                 .collect();
             write!(
                 f,
                 "const fn {}<{}>",
-                crate::lower::function_display_name(db, *func),
+                lookup.func_display_name(*func),
                 args.join(", ")
             )
         }
         Constant::EnumVariant { enum_ref, index } => {
-            let variants = baml_compiler2_hir_ty::layout::enum_variants(db, *enum_ref);
-            let variant = variants
-                .get(usize::try_from(*index).expect("u32 fits usize"))
-                .map_or_else(|| format!("#{index}"), ToString::to_string);
-            write!(
-                f,
-                "const {}.{variant}",
-                crate::lower::enum_display_name(db, *enum_ref)
-            )
+            if let Some(resolved_enum) = lookup.resolve_enum(*enum_ref) {
+                let variants = baml_compiler2_hir_ty::layout::enum_variants(db, resolved_enum);
+                let variant = variants
+                    .get(usize::try_from(*index).expect("u32 fits usize"))
+                    .map_or_else(|| format!("#{index}"), ToString::to_string);
+                write!(
+                    f,
+                    "const {}.{variant}",
+                    crate::lower::enum_display_name(db, resolved_enum)
+                )
+            } else {
+                write!(f, "const <unresolved_enum_{}>.#{index}", enum_ref.raw())
+            }
         }
     }
 }

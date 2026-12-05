@@ -10,24 +10,30 @@
 
 use std::collections::HashSet;
 
-use baml_base::{Name, SourceRoot};
+use baml_base::Name;
+#[cfg(test)]
+use baml_base::SourceRoot;
+#[cfg(test)]
+use baml_compiler2_hir::package::located_head;
 use baml_compiler2_hir::{
     contributions::Definition,
     item_data::{
         ClassData, FieldData, class_data, enum_data, function_data, interface_data, type_alias_data,
     },
     loc::{ClassLoc, DeclRef, EnumLoc, FunctionLoc, LetLoc, TypeAliasLoc},
-    package::{located_head, owns_no_slot},
+    package::owns_no_slot,
 };
 use baml_compiler2_hir_ty::{layout, lower::qualify_def};
 use baml_compiler2_mir::{
-    ImplRule, MirFunctionKind, RuntimeInterfaceBound, RuntimeLowering, definition_display_name,
-    lower_global_initializer, lower_package_init, tir2_to_template,
+    BcuLookup, BcuModule, FuncId, ImplRule, InlineCallee, MirFunctionKind, ResolvedFunc,
+    RuntimeInterfaceBound, RuntimeLowering, tir2_to_template,
 };
 use baml_type::{DeclName, typetag::TypeTag};
+#[cfg(test)]
+use bex_vm_types::SpelledBound;
 use bex_vm_types::{
-    Class, ClassField, Enum, EnumVariant, Function, InterfaceBound, ObjectPool, SpelledBound,
-    TyTemplate, types::TypeAliasDef,
+    Class, ClassField, Enum, EnumVariant, Function, InterfaceBound, ObjectPool, TyTemplate,
+    types::TypeAliasDef,
 };
 
 use crate::{
@@ -213,7 +219,7 @@ pub(crate) fn build_alias_object<'db>(
         "only recursive aliases are pooled"
     );
     let value = cache.convert(&cache.aliases.aliases[&head]);
-    let definition = baml_compiler2_mir::RealizedTy::try_from(&value).map_err(|e| {
+    let definition = baml_type::RealizedTy::<DeclName>::try_from(&value).map_err(|e| {
         LoweringError::Internal(format!(
             "type alias `{}` lowered to a non-realized type (`{}`); aliases cannot be \
              generic, so this is a compiler bug",
@@ -255,7 +261,7 @@ pub(crate) fn build_interface_def(
     resolved: &RuntimeLowering<'_>,
     anchor: &mut PackageRefs<'_, '_>,
 ) -> bex_vm_types::types::InterfaceDef {
-    use baml_compiler2_mir::RuntimeTy;
+    type RuntimeTy = baml_type::RuntimeTy<DeclName>;
     type RuntimeInterface = baml_type::RuntimeInterface<DeclName>;
     use bex_vm_types::types::{InterfaceDef, InterfaceFieldDef, InterfaceMethodDef};
 
@@ -485,83 +491,98 @@ pub(crate) struct ImplRuleParts<'db> {
 }
 
 /// A rule's bound located from `body_root`: its wire-key form.
-pub(crate) fn located_bound(
-    db: &dyn baml_compiler2_hir::Db,
+#[cfg(test)]
+pub(crate) fn located_bound<'db>(
+    lookup: &(impl BcuLookup<'db> + ?Sized),
     body_root: SourceRoot,
     bound: &RuntimeInterfaceBound,
 ) -> SpelledBound {
-    let mut locate = |decl: &DeclName| located_head(db, body_root, decl);
+    let db = lookup.db();
+    let mut locate_id = |id: &baml_compiler2_mir::TypeDefId| {
+        let decl = lookup
+            .resolve_type_def(*id)
+            .unwrap_or_else(|| unreachable!("unresolved TypeDefId({})", id.raw()));
+        located_head(db, body_root, &decl)
+    };
     SpelledBound {
-        interface: locate(&bound.interface),
+        interface: locate_id(&bound.interface),
         args: bound
             .args
             .iter()
-            .map(|arg| arg.map_heads(&mut locate))
+            .map(|arg| arg.map_heads(&mut locate_id))
             .collect(),
         assoc: bound
             .assoc
             .iter()
-            .map(|(name, ty)| (name.clone(), ty.map_heads(&mut locate)))
+            .map(|(name, ty)| (name.clone(), ty.map_heads(&mut locate_id)))
             .collect(),
     }
 }
 
 /// One declared bound at a lane's head.
-pub(crate) fn anchor_bound(
-    anchor: &mut PackageRefs<'_, '_>,
+pub(crate) fn anchor_bound<'db>(
+    lookup: &(impl BcuLookup<'db> + ?Sized),
+    anchor: &mut PackageRefs<'_, 'db>,
     bound: &RuntimeInterfaceBound,
 ) -> InterfaceBound {
     InterfaceBound {
-        interface: anchor.head(&bound.interface),
+        interface: anchor.head_id(lookup, bound.interface),
         args: bound
             .args
             .iter()
-            .map(|arg| anchor.anchor_template(arg))
+            .map(|arg| anchor.anchor_mir_template(lookup, arg))
             .collect(),
         assoc: bound
             .assoc
             .iter()
-            .map(|(name, ty)| (name.clone(), anchor.anchor_template(ty)))
+            .map(|(name, ty)| (name.clone(), anchor.anchor_mir_template(lookup, ty)))
             .collect(),
     }
 }
 
 /// One block's rule at the lane's heads.
 pub(crate) fn anchor_impl_rule<'db>(
-    db: &'db dyn baml_compiler2_mir::Db,
-    rule: &ImplRule<'db>,
-    anchor: &mut PackageRefs<'_, '_>,
+    lookup: &(impl BcuLookup<'db> + ?Sized),
+    rule: &ImplRule,
+    anchor: &mut PackageRefs<'_, 'db>,
 ) -> ImplRuleParts<'db> {
+    let db = lookup.db();
     let frame = (0..u32::try_from(rule.generic_arity).expect("generic arity fits u32"))
         .map(TyTemplate::TypeArgRef)
         .collect();
     let methods = rule
         .methods
         .iter()
-        .filter(|(_, method)| !owns_no_slot(db, *method))
-        .cloned()
+        .filter_map(|(name, method_id)| {
+            let Some(ResolvedFunc::Function(DeclRef::Source(method))) =
+                lookup.resolve_func(*method_id)
+            else {
+                unreachable!("local impl method FuncId({}) must resolve", method_id.raw());
+            };
+            (!owns_no_slot(db, method)).then(|| (name.clone(), method))
+        })
         .collect();
     ImplRuleParts {
-        for_ty_pattern: anchor.anchor_template(&rule.for_ty_pattern),
+        for_ty_pattern: anchor.anchor_mir_template(lookup, &rule.for_ty_pattern),
         generic_param_bounds: rule
             .generic_param_bounds
             .iter()
             .map(|bounds| {
                 bounds
                     .iter()
-                    .map(|bound| anchor_bound(anchor, bound))
+                    .map(|bound| anchor_bound(lookup, anchor, bound))
                     .collect()
             })
             .collect(),
         interface_args: rule
             .interface_args
             .iter()
-            .map(|arg| anchor.anchor_template(arg))
+            .map(|arg| anchor.anchor_mir_template(lookup, arg))
             .collect(),
         interface_assoc: rule
             .interface_assoc
             .iter()
-            .map(|(name, ty)| (name.clone(), anchor.anchor_template(ty)))
+            .map(|(name, ty)| (name.clone(), anchor.anchor_mir_template(lookup, ty)))
             .collect(),
         frame,
         methods,
@@ -572,46 +593,41 @@ pub(crate) fn anchor_impl_rule<'db>(
 // ── Initializers and `$init` ─────────────────────────────────────────────────
 
 /// The zero-arg helper `$init_let.<global>` that evaluates one top-level
-/// `let`'s initializer: the MIR initializer
-/// ([`baml_compiler2_mir::lower_global_initializer`]) compiled like any body,
+/// `let`'s initializer: the MIR initializer compiled like any body,
 /// its lambda children pooled into `objects` first. Its identity is the
 /// binding it initializes, so a trace through a failing initializer names
 /// the global, not a position. The helper itself is the caller's to pool
 /// and slot.
-///
-/// # Errors
-///
-/// The initializer failed to lower (an internal error, attributed to the
-/// `let`'s file).
+#[expect(clippy::too_many_arguments)]
 pub(crate) fn compile_let_helper<'db>(
-    db: &'db dyn baml_compiler2_mir::Db,
+    lookup: &dyn BcuLookup<'db>,
+    module: &BcuModule,
+    func_id: FuncId,
     binding: LetLoc<'db>,
     refs: &mut PackageRefs<'_, 'db>,
     class_fields: &ClassFieldSnapshot<'db>,
     objects: &mut ObjectPool,
     objects_base: usize,
     opt: OptLevel,
-) -> Result<Function, LoweringError> {
+) -> Function {
+    let db = lookup.db();
     let file = binding.file(db);
-    let mir = lower_global_initializer(db, binding, opt)
-        .as_ref()
-        .map_err(|error| {
-            crate::internal_lowering_error(
-                db,
-                file,
-                &definition_display_name(db, Definition::Let(binding)),
-                error,
-            )
-        })?;
+    let mir = &module
+        .funcs
+        .get_local(func_id)
+        .unwrap_or_else(|| unreachable!("global initializer FuncId({}) missing", func_id.raw()))
+        .body;
     let MirFunctionKind::Bytecode(mir_body) = &mir.kind else {
         unreachable!("an initializer has a body")
     };
-    let identity = crate::refs::function_identity(db, &mir.identity);
+    let callee = InlineCallee::Func(func_id);
+    let identity = crate::refs::function_identity(lookup, &callee);
     let line_starts = crate::build_line_starts(file.text(db));
     let source_file = crate::relative_source_path(db, file);
     let empty_spawn_capture_indices = HashSet::new();
     let lambda_info = crate::compile_lambdas(
-        db,
+        lookup,
+        &callee,
         &mir.lambdas,
         Some(mir_body),
         &empty_spawn_capture_indices,
@@ -626,7 +642,7 @@ pub(crate) fn compile_let_helper<'db>(
     let lambda_object_indices: Vec<usize> = lambda_info.iter().map(|(idx, _)| *idx).collect();
     let lambda_names: Vec<String> = lambda_info.iter().map(|(_, name)| name.clone()).collect();
     let ctx = MirCodegenContext {
-        db,
+        lookup,
         refs,
         class_fields,
         objects,
@@ -635,43 +651,44 @@ pub(crate) fn compile_let_helper<'db>(
         lambda_names: &lambda_names,
         spawn_capture_indices: &empty_spawn_capture_indices,
     };
-    let mut helper = compile_mir_function(mir_body, 0, identity, None, &line_starts, ctx, opt);
+    let mut helper = compile_mir_function(
+        mir_body,
+        &mir.inline_scopes,
+        0,
+        identity,
+        None,
+        &line_starts,
+        ctx,
+        opt,
+    );
     helper.source_file = source_file;
     helper.arity = 0;
-    Ok(helper)
+    helper
 }
 
-/// A package's `$init`: the MIR `$init`
-/// ([`baml_compiler2_mir::lower_package_init`]) compiled like any body. Each
+/// A package's `$init`: the MIR `$init` compiled like any body. Each
 /// initializer it calls must already be placed in `refs.initializers`.
 /// `None` for a package without globals.
-///
-/// # Errors
-///
-/// `$init` failed to lower (an internal error).
 pub(crate) fn compile_package_init<'db>(
-    db: &'db dyn baml_compiler2_mir::Db,
-    root: SourceRoot,
+    lookup: &dyn BcuLookup<'db>,
+    module: &BcuModule,
     refs: &mut PackageRefs<'_, 'db>,
     class_fields: &ClassFieldSnapshot<'db>,
     objects: &mut ObjectPool,
     opt: OptLevel,
-) -> Result<Option<Function>, LoweringError> {
-    let mir = match lower_package_init(db, root) {
-        Ok(Some(mir)) => mir,
-        Ok(None) => return Ok(None),
-        Err(error) => {
-            return Err(LoweringError::Internal(format!(
-                "lowering `$init`: {error}"
-            )));
-        }
-    };
+) -> Option<Function> {
+    let init_func_id = module.init_func?;
+    let mir = &module
+        .funcs
+        .get_local(init_func_id)
+        .unwrap_or_else(|| unreachable!("package `$init` FuncId({}) missing", init_func_id.raw()))
+        .body;
     let MirFunctionKind::Bytecode(body) = &mir.kind else {
         unreachable!("a package's `$init` has a body")
     };
     let empty_spawn_capture_indices = HashSet::new();
     let ctx = MirCodegenContext {
-        db,
+        lookup,
         refs,
         class_fields,
         objects,
@@ -680,20 +697,24 @@ pub(crate) fn compile_package_init<'db>(
         lambda_names: &[],
         spawn_capture_indices: &empty_spawn_capture_indices,
     };
-    let identity = crate::refs::function_identity(db, &mir.identity);
-    Ok(Some(compile_mir_function(
+    let callee = InlineCallee::Func(init_func_id);
+    let identity = crate::refs::function_identity(lookup, &callee);
+    Some(compile_mir_function(
         body,
+        &mir.inline_scopes,
         0,
         identity,
         None,
         &[],
         ctx,
         opt,
-    )))
+    ))
 }
 
 #[cfg(test)]
 mod tests {
+    use baml_compiler2_mir::{BcuResolver, OptLevel, lower_package};
+
     use crate::tests::TestDb;
 
     /// MIR sorts a rule's bounds by the `Debug` rendering of its own copy of
@@ -725,16 +746,17 @@ mod tests {
             ),
         );
         let root = baml_compiler2_hir::file_package::file_package(&db, file).root;
-        let block = baml_compiler2_hir::item_data::file_impls(&db, file)[0];
-        let rule = baml_compiler2_mir::impl_rule(&db, block)
+        let module = lower_package(&db, root, OptLevel::Zero)
             .as_ref()
-            .expect("the block has a rule");
+            .expect("package lowers");
+        let resolver = BcuResolver::new(&db, root, module).expect("resolver binds");
+        let rule = &module.impl_rules[0];
         let bounds: Vec<_> = rule.generic_param_bounds.iter().flatten().collect();
         assert_eq!(bounds.len(), 2, "{bounds:?}");
         for bound in bounds {
             assert_eq!(
-                baml_compiler2_mir::bound_sort_key(&db, root, bound),
-                format!("{:?}", super::located_bound(&db, root, bound)),
+                baml_compiler2_mir::bound_sort_key(&resolver, root, bound),
+                format!("{:?}", super::located_bound(&resolver, root, bound)),
             );
         }
     }
