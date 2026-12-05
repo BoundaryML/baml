@@ -927,7 +927,7 @@ fn telemetry_shutdown_timeout() -> Option<std::time::Duration> {
         Some(duration) => Some(duration),
         None => {
             warn_host(&format!(
-                "ignoring invalid {BAML_TELEMETRY_SHUTDOWN_TIMEOUT} `{text}`: expected a number with a unit of ms, s or m (for example `15s`)"
+                "ignoring invalid {BAML_TELEMETRY_SHUTDOWN_TIMEOUT}: expected a number with a unit of ms, s or m, or `0` (for example `15s`)"
             ));
             None
         }
@@ -936,9 +936,13 @@ fn telemetry_shutdown_timeout() -> Option<std::time::Duration> {
 
 /// The `<number><ms|s|m>` duration syntax `--shutdown-timeout` accepts
 /// (`500ms`, `15s`, `2m`), without its `none`: an unbounded drain is the
-/// failure this variable exists to bound.
+/// failure this variable exists to bound. A bare `0` means drop pending
+/// uploads as soon as draining starts, as TELEMETRY.md documents.
 fn parse_shutdown_timeout(raw: &str) -> Option<std::time::Duration> {
     let text = raw.trim().to_ascii_lowercase();
+    if text == "0" {
+        return Some(std::time::Duration::ZERO);
+    }
     let split = text.find(|c: char| !c.is_ascii_digit())?;
     let (digits, unit) = text.split_at(split);
     let amount: u64 = digits.parse().ok()?;

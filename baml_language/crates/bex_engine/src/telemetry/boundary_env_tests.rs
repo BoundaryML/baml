@@ -137,7 +137,8 @@ fn from_boundary_env() {
 
 #[test]
 /// The shutdown-timeout parser accepts the `--shutdown-timeout` units and
-/// rejects everything else, including `none` (an unbounded drain).
+/// bare `0` (drop pending uploads when draining starts), and rejects
+/// everything else, including `none` (an unbounded drain).
 fn shutdown_timeout_parses_like_the_flag() {
     assert_eq!(
         parse_shutdown_timeout("500ms"),
@@ -147,8 +148,9 @@ fn shutdown_timeout_parses_like_the_flag() {
     assert_eq!(parse_shutdown_timeout("2m"), Some(Duration::from_secs(120)));
     assert_eq!(parse_shutdown_timeout(" 3S "), Some(Duration::from_secs(3)));
     assert_eq!(parse_shutdown_timeout("0s"), Some(Duration::ZERO));
+    assert_eq!(parse_shutdown_timeout("0"), Some(Duration::ZERO));
     for raw in [
-        "", "15", "s", "1.5s", "-1s", "10h", "abc", "5 s", "0", "none", "NONE",
+        "", "15", "s", "1.5s", "-1s", "10h", "abc", "5 s", "none", "NONE",
     ] {
         assert_eq!(parse_shutdown_timeout(raw), None, "{raw:?}");
     }
@@ -161,12 +163,13 @@ fn shutdown_timeout_env() {
     const CASE: &str = "BAML_SHUTDOWN_TIMEOUT_TEST_CASE";
     const URL: &str = "https://example.invalid/publisher/";
     const KEY: &str = "bml_test_key";
-    let cases: [(Option<&str>, Duration); 7] = [
+    let cases: [(Option<&str>, Duration); 8] = [
         (None, Duration::from_secs(5)),
         (Some("500ms"), Duration::from_millis(500)),
         (Some("15s"), Duration::from_secs(15)),
         (Some("2m"), Duration::from_secs(120)),
         (Some("0s"), Duration::ZERO),
+        (Some("0"), Duration::ZERO),
         (Some("bogus"), Duration::from_secs(5)),
         (Some("none"), Duration::from_secs(5)),
     ];
