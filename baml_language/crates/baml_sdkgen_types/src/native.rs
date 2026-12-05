@@ -238,7 +238,11 @@ pub struct NFunction {
     pub defaults: Vec<bool>,
     pub ret: NTy,
     pub kind: FnKind,
-    /// Its name in `describe` (`raises_test.Parse`, `Greeter.create`).
+    /// The key a runtime finds it by in `describe`: a free function by its
+    /// name (`raises_test.Parse`), a method by its class's qualified name and
+    /// its own name (`methods_on_classes.Greeter.create`). Runtimes match a
+    /// method through `method_of` (the class's type id) and the method's
+    /// name, never by how `describe` spells the class in the method's name.
     pub describe_name: String,
 }
 

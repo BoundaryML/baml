@@ -25,7 +25,9 @@ use std::{
 };
 
 use baml_base::Literal;
-use baml_sdkgen_types::{DTy, NClass, NTy, Name, NativePlan, Symbol, SymbolPool, describe_name};
+use baml_sdkgen_types::{
+    DTy, NClass, NFn, NThrows, NTy, Name, NativePlan, Symbol, SymbolPool, describe_name,
+};
 
 use crate::{
     emit::{
@@ -57,7 +59,9 @@ pub(crate) struct NativeCtx {
 
 impl NativeCtx {
     pub(crate) fn build(pool: &SymbolPool) -> Self {
-        let plan = NativePlan::build(pool, baml_sdkgen_types::NativeCaps::NONE);
+        // TypeScript implements everything the library has. Python does too;
+        // the switch is per generator, so each says what its runtime handles.
+        let plan = NativePlan::build(pool, baml_sdkgen_types::NativeCaps::ALL);
         let mut functions = Vec::new();
         let mut function_index = BTreeMap::new();
         let mut local = HashMap::new();
@@ -73,13 +77,11 @@ impl NativeCtx {
                 }
             }
         }
-        let mut keys: Vec<&Name> = pool.keys().collect();
-        keys.sort();
-        for name in keys {
-            let fqn = name.to_string();
-            if let Ok(f) = plan.function(&fqn) {
+        // Free functions and methods, by FQN (methods as `<class>.<name>`).
+        for (fqn, f) in &plan.functions {
+            if let Ok(f) = f {
                 function_index.insert(fqn.clone(), functions.len());
-                functions.push((fqn, describe_name(name), f.params.len()));
+                functions.push((fqn.clone(), f.describe_name.clone(), f.params.len()));
             }
         }
         let class_index = plan
@@ -276,23 +278,65 @@ pub(crate) fn render_function(
 ) -> Option<String> {
     let fi = *ctx.function_index.get(&f.baml_fqn)?;
     let required = f.arg_defaults.iter().take_while(|d| d.is_none()).count();
+    Some(native_body(
+        fi,
+        &f.baml_fqn,
+        f.mode,
+        required,
+        &f.param_names[required..],
+        false,
+        sig,
+    ))
+}
+
+/// The right-hand side of a method binding the library can run, in place of
+/// `defineFunction(...)` (static) or `defineInstanceFunction(...).bind(this)`
+/// (instance: the class-field arrow function reads `this`, the receiver).
+pub(crate) fn render_method(
+    m: &crate::emit::method::TypeScriptMethodBinding,
+    sig: &str,
+    ctx: &NativeCtx,
+) -> Option<String> {
+    let fi = *ctx.function_index.get(&m.baml_fqn)?;
+    let optional = m.optional_names();
+    Some(native_body(
+        fi,
+        &m.baml_fqn,
+        m.mode,
+        m.required_args.len(),
+        &optional,
+        matches!(m.kind, crate::emit::method::MethodKind::Instance),
+        sig,
+    ))
+}
+
+fn native_body(
+    fi: usize,
+    baml_fqn: &str,
+    mode: SyncAsync,
+    required: usize,
+    optional: &[String],
+    receiver: bool,
+    sig: &str,
+) -> String {
     let mut params: Vec<String> = (0..required).map(|i| format!("a{i}: any")).collect();
     params.push("$opts?: any".to_string());
-    let mut args: Vec<String> = (0..required).map(|i| format!("a{i}")).collect();
+    let mut args: Vec<String> = Vec::new();
+    if receiver {
+        args.push("this".to_string());
+    }
+    args.extend((0..required).map(|i| format!("a{i}")));
     // Own properties only: an option named `toString` must not read the
     // inherited function.
-    for name in &f.param_names[required..] {
+    for name in optional {
         args.push(format!("$rt.own($opts, {})", ts_string(name)));
     }
-    let fqn = ts_string(&f.baml_fqn);
+    let fqn = ts_string(baml_fqn);
     let args = args.join(", ");
     let params = params.join(", ");
     // Option keys the function does not declare are an error, as on the
     // default back end.
-    let keys: Vec<String> = f.param_names[required..]
-        .iter()
-        .map(|n| ts_string(n))
-        .collect();
+    let keys: Vec<String> = optional.iter().map(|n| ts_string(n)).collect();
     // The options and their `$baml` controls are read and checked before the
     // arguments are encoded: once the bytes are written, no user code (a
     // getter that calls BAML) may run before they reach the library.
@@ -300,14 +344,14 @@ pub(crate) fn render_function(
         "const $b = $rt.controls($opts, [{}], {fqn});",
         keys.join(", ")
     );
-    Some(match f.mode {
+    match mode {
         SyncAsync::Sync => format!(
             "(({params}) => {{ {ctl} return $rt.callSyncDecode({fi}, $c.a{fi}({args}), $b, {fqn}, $c.r{fi}); }}) as {sig}"
         ),
         SyncAsync::Async => format!(
-            "(async ({params}) => {{ {ctl} return $c.r{fi}(await $rt.callAsync({fi}, $c.a{fi}({args}), $b, {fqn})); }}) as {sig}"
+            "(async ({params}) => {{ {ctl} return await $rt.callAsync({fi}, $c.a{fi}({args}), $b, {fqn}, $c.r{fi}); }}) as {sig}"
         ),
-    })
+    }
 }
 
 /// Renders `_baml_codecs.ts`.
@@ -352,8 +396,8 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
          // function ids and union member orders belong to one build of the library,\n\
          // so they are looked up when it loads (`bindClasses`, `bindUnions`), never\n\
          // written here.\n\n\
-         import { ArgError, Reader, Writer, badArgument, decAny, describeValue, encAny, own, registry } from \"./_baml_rt.js\";\n\
-         import { prepare, registerCodecs, type State } from \"./_baml_native.js\";\n",
+         import { ArgError, Reader, Writer, badArgument, decAny, describeValue, encAny, own, registry, beginArgs, abortArgs } from \"./_baml_rt.js\";\n\
+         import { prepare, registerCodecs, type State, fnSpec, encFn, closure, handleObj, handleOf, hostValueBytes, hostValueOf, HostValue } from \"./_baml_native.js\";\n",
     );
     for (leaf, alias) in &modules {
         let spec = if leaf.segments.is_empty() {
@@ -446,7 +490,43 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
         )
         .unwrap();
     }
-    out.push_str("\nfunction bindClasses(st: State, byName: Map<string, any>): void {\n  let t: number | null;\n");
+    for (i, h) in plan.handles.iter().enumerate() {
+        writeln!(
+            out,
+            "let H{i}: any = null; // {h}\nlet P_h{i}: Uint8Array | null = null;"
+        )
+        .unwrap();
+    }
+    out.push_str("\nfunction bindClasses(st: State, byName: Map<string, any>): void {\n  let t: number | null;\n  let d: any;\n");
+    // Classes whose values are handles: the host class, and (when the library
+    // lists it as opaque) the tag 10 prefix of the self-describing form.
+    for (i, h) in plan.handles.iter().enumerate() {
+        let Some((leaf, tc)) = classes.get(h) else {
+            continue;
+        };
+        writeln!(
+            out,
+            "  H{i} = {}[{}];\n  d = byName.get({});\n  if (d !== undefined && d.kind === \"opaque\") {{\n    P_h{i} = prefix(10, d.id);\n    registry.handleClass.set(d.id, H{i});\n    registry.handleTid.set(H{i}, d.id);\n  }}",
+            module_of(leaf),
+            ts_string(&tc.name),
+            ts_string(&describe_name(h)),
+        )
+        .unwrap();
+        if ctx.with_instance_methods.contains(h) {
+            writeln!(out, "  registry.handleWithMethods.add(H{i});").unwrap();
+        }
+        // A class with a private field crosses as a handle: its declared
+        // fields are not given by the library, and reading one says so.
+        if !tc.properties.is_empty() {
+            let names: Vec<String> = tc.properties.iter().map(|p| ts_string(&p.name)).collect();
+            writeln!(
+                out,
+                "  registry.handleFields.set(H{i}, [{}]);",
+                names.join(", ")
+            )
+            .unwrap();
+        }
+    }
     for (i, c) in plan.classes.iter().enumerate() {
         let Some((leaf, tc)) = classes.get(&c.name) else {
             continue;
@@ -479,16 +559,50 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
     }
     out.push_str("}\n\n");
 
+    // Every function type a supported function takes or returns whole, with
+    // every site of it (describe name, parameter index or -1 for the result):
+    // the runtime binds it to the describe type at the first site the
+    // library exports, where union members are in the order the library
+    // indexes them (a key sorts them).
+    let mut fn_specs: Vec<NFn> = Vec::new();
+    let mut fn_sites: Vec<Vec<(String, Option<usize>)>> = Vec::new();
+    for (fqn, dname, _) in &ctx.functions {
+        let f = plan.function(fqn).expect("supported");
+        let positions = f
+            .params
+            .iter()
+            .enumerate()
+            .map(|(i, (_, t))| (Some(i), t))
+            .chain([(None, &f.ret)]);
+        for (pos, t) in positions {
+            if let NTy::Function(sig) = t {
+                match fn_specs.iter().position(|s| s == &**sig) {
+                    Some(k) => fn_sites[k].push((dname.clone(), pos)),
+                    None => {
+                        fn_specs.push((**sig).clone());
+                        fn_sites.push(vec![(dname.clone(), pos)]);
+                    }
+                }
+            }
+        }
+    }
     let mut g = Gen {
         ctx,
         out: String::new(),
         n: 0,
+        fn_specs: &fn_specs,
+        fn_sites: &fn_sites,
     };
     for (i, c) in plan.classes.iter().enumerate() {
         g.class_codec(i, c);
     }
     for i in 0..plan.unions.len() {
         g.union_encoder(i);
+    }
+    // Function types: how a host function's result and thrown value are
+    // written, and a function value's arguments (all self-describing).
+    for (k, sig) in fn_specs.iter().enumerate() {
+        g.fn_spec(k, sig);
     }
     let mut occurrences: BTreeMap<usize, Vec<DTy>> = BTreeMap::new();
     for shapes in plan.class_fields.values() {
@@ -589,6 +703,10 @@ struct Gen<'a> {
     ctx: &'a NativeCtx,
     out: String,
     n: usize,
+    /// Function types whole parameters and results have (`F{k}`).
+    fn_specs: &'a [NFn],
+    /// Every site of each (describe name, parameter index or -1).
+    fn_sites: &'a [Vec<(String, Option<usize>)>],
 }
 
 impl Gen<'_> {
@@ -835,10 +953,84 @@ impl Gen<'_> {
             }
             NTy::Union(i) => self.line(ind, &format!("s_u{i}({expr}, w);")),
             NTy::Any => self.line(ind, &format!("encAny({expr}, w);")),
-            NTy::Handle(_) | NTy::Function(_) | NTy::HostValue => {
-                unreachable!("handles and function types need capabilities")
+            NTy::Handle(n) => {
+                let i = self.handle_idx(n);
+                self.line(
+                    ind,
+                    &format!("w.u64(handleOf({expr}, H{i}, {}));", ts_string(n.name())),
+                );
             }
+            NTy::Function(sig) => {
+                let k = self.fn_idx(sig);
+                self.line(ind, &format!("encFn({expr}, w, F{k});"));
+            }
+            // Tag 17 and the token, in typed positions too.
+            NTy::HostValue => self.line(ind, &format!("hostValueBytes({expr}, w);")),
         }
+    }
+
+    fn handle_idx(&self, n: &Name) -> usize {
+        self.ctx
+            .plan
+            .handles
+            .iter()
+            .position(|h| h == n)
+            .expect("a handle class of the plan")
+    }
+
+    fn fn_idx(&self, sig: &NFn) -> usize {
+        self.fn_specs
+            .iter()
+            .position(|s| s == sig)
+            .expect("a function type of the plan")
+    }
+
+    /// `F{k}`: a function type's writers. A host function's result and
+    /// thrown value, and a function value's arguments, are self-describing.
+    fn fn_spec(&mut self, k: usize, sig: &NFn) {
+        self.n = 0;
+        writeln!(self.out, "function fr{k}(v: any, w: Writer): void {{").unwrap();
+        self.sd(&sig.ret, "v", 1);
+        self.out.push_str("}\n");
+        let throws = match &sig.throws {
+            NThrows::Undeclared => "null".to_string(),
+            NThrows::Never => "false".to_string(),
+            NThrows::Ty(t) => {
+                self.n = 0;
+                writeln!(self.out, "function ft{k}(v: any, w: Writer): void {{").unwrap();
+                self.sd(t, "v", 1);
+                self.out.push_str("}\n");
+                format!("ft{k}")
+            }
+        };
+        self.n = 0;
+        writeln!(self.out, "function fa{k}(xs: any[], w: Writer): void {{").unwrap();
+        self.line(1, &format!("w.u32({});", sig.params.len()));
+        for (j, (_, t)) in sig.params.iter().enumerate() {
+            self.sd(t, &format!("xs[{j}]"), 1);
+        }
+        self.out.push_str("}\n");
+        let names: Vec<String> = sig
+            .params
+            .iter()
+            .enumerate()
+            .map(|(j, (n, _))| ts_string(n.as_deref().unwrap_or(&format!("arg{j}"))))
+            .collect();
+        let sites: Vec<String> = self.fn_sites[k]
+            .iter()
+            .map(|(site, pos)| {
+                let pos = pos.map_or_else(|| "-1".to_string(), |i| i.to_string());
+                format!("[{}, {pos}]", ts_string(site))
+            })
+            .collect();
+        writeln!(
+            self.out,
+            "const F{k} = fnSpec([{}], fr{k}, {throws}, fa{k}, {}, [{}]);\n",
+            names.join(", "),
+            ts_string(&NTy::Function(Box::new(sig.clone())).key(&self.ctx.plan)),
+            sites.join(", "),
+        )
+        .unwrap();
     }
 
     fn sd(&mut self, t: &NTy, expr: &str, ind: usize) {
@@ -983,9 +1175,22 @@ impl Gen<'_> {
             }
             NTy::Union(i) => self.line(ind, &format!("s_u{i}({expr}, w);")),
             NTy::Any => self.line(ind, &format!("encAny({expr}, w);")),
-            NTy::Handle(_) | NTy::Function(_) | NTy::HostValue => {
-                unreachable!("handles and function types need capabilities")
+            NTy::Handle(n) => {
+                let i = self.handle_idx(n);
+                let what = ts_string(n.name());
+                self.line(
+                    ind,
+                    &format!(
+                        "w.raw(listed(P_h{i}, {what})); w.u64(handleOf({expr}, H{i}, {what}));"
+                    ),
+                );
             }
+            // Function types are only whole parameters and results: never
+            // self-described.
+            NTy::Function(_) => {
+                self.line(ind, "throw new ArgError(\"a function cannot cross here\");");
+            }
+            NTy::HostValue => self.line(ind, &format!("hostValueBytes({expr}, w);")),
         }
     }
 
@@ -1086,12 +1291,10 @@ impl Gen<'_> {
                 }
             }
             NTy::Tuple(items) => format!("(Array.isArray({v}) && {v}.length === {})", items.len()),
-            NTy::Union(_) => return None,
+            NTy::Union(_) | NTy::Function(_) => return None,
             NTy::Any => "true".into(),
-            // This runtime passes no capabilities: the plan never makes these.
-            NTy::Handle(_) | NTy::Function(_) | NTy::HostValue => {
-                unreachable!("handles and function types need capabilities")
-            }
+            NTy::Handle(n) => format!("{v} instanceof H{}", self.handle_idx(n)),
+            NTy::HostValue => format!("{v} instanceof HostValue"),
         })
     }
 
@@ -1109,8 +1312,17 @@ impl Gen<'_> {
         self.line(1, "let first: Error | null = null;");
         let lists = members.iter().filter(|m| matches!(m, NTy::List(_))).count();
         let maps = members.iter().filter(|m| matches!(m, NTy::Map(..))).count();
+        // Today's JavaScript SDK lets a tuple member take an array before a
+        // list member does (`bridge_encode`: JavaScript has no tuples): so
+        // tuple members are tried first, and written with tag 9, which tells
+        // the library it is the tuple.
+        let order: Vec<&NTy> = members
+            .iter()
+            .filter(|m| matches!(m, NTy::Tuple(_)))
+            .chain(members.iter().filter(|m| !matches!(m, NTy::Tuple(_))))
+            .collect();
         for exact in [true, false] {
-            for m in &members {
+            for m in order.iter().copied() {
                 if matches!(m, NTy::Any) && exact {
                     continue;
                 }
@@ -1177,6 +1389,15 @@ impl Gen<'_> {
                 NTy::Enum(n) | NTy::EnumLit(n, _) => {
                     let i = self.enum_idx(n);
                     self.bind(ind, &format!("E{i}_V[r.u32()]"))
+                }
+                NTy::Handle(n) => {
+                    let i = self.handle_idx(n);
+                    self.bind(ind, &format!("handleObj(H{i}, r.u64())"))
+                }
+                NTy::HostValue => self.bind(ind, "hostValueOf(r)"),
+                NTy::Function(sig) => {
+                    let k = self.fn_idx(sig);
+                    self.bind(ind, &format!("closure(F{k}, r.u64())"))
                 }
                 _ => {
                     let v = self.var("a");
@@ -1259,6 +1480,9 @@ impl Gen<'_> {
             &format!("if (!OK[{fi}]) prepare({fi}, {});", ts_string(fqn)),
         );
         self.line(1, "const w = writing++ === 0 ? W.reset() : new Writer(64);");
+        // Host functions and handles the arguments send are collected for
+        // the call (a frame of their own: a getter can start another call).
+        self.line(1, "beginArgs();");
         self.line(1, "try {");
         for (i, ((_, t), defaulted)) in f.params.iter().zip(&f.defaults).enumerate() {
             if *defaulted {
@@ -1283,6 +1507,7 @@ impl Gen<'_> {
         }
         self.line(2, "return w.bytes();");
         self.line(1, "} catch (e) {");
+        self.line(2, "abortArgs();");
         self.line(2, &format!("throw badArgument({}, e);", ts_string(fqn)));
         self.line(1, "} finally {");
         self.line(2, "writing--;");
@@ -1485,6 +1710,159 @@ mod tests {
                 .iter()
                 .any(|s| s.fqn == "user.Extract" && s.local)
         );
+    }
+
+    /// A pool with what the capabilities make available: a class with a
+    /// static and an instance method, an opaque class, a function taking a
+    /// callback over it, one returning a function value, and a union of a
+    /// list and a tuple.
+    fn calls_pool() -> SymbolPool {
+        let mut pool = pool();
+        let counter = || Ty::Class(name("Counter"), Box::new([]));
+        let tok = || Ty::Class(name("Tok"), Box::new([]));
+        let method = |n: &str, args: Vec<FunctionArgument>, ret: Ty| Function {
+            name: BaseName::new(n),
+            generic_params: vec![],
+            docstring: None,
+            arguments: args,
+            return_type: ret,
+            throws: None,
+            watchers: vec![],
+            origin: origin(50),
+        };
+        pool.insert(
+            name("Counter"),
+            Symbol::Class(Class {
+                name: name("Counter"),
+                generic_params: vec![],
+                docstring: None,
+                properties: vec![ClassProperty {
+                    name: BaseName::new("n"),
+                    docstring: None,
+                    ty: Ty::Int,
+                    json_rename: None,
+                    json_flatten: false,
+                    json_fallback: false,
+                }],
+                crossing: ClassCrossing::Fields,
+                json_omit_nulls: false,
+                static_methods: vec![method("zero", vec![], counter())],
+                instance_methods: vec![method(
+                    "bump",
+                    vec![arg("by", Ty::Int, None, false)],
+                    counter(),
+                )],
+                origin: origin(40),
+            }),
+        );
+        pool.insert(
+            name("Tok"),
+            Symbol::Class(Class {
+                name: name("Tok"),
+                generic_params: vec![],
+                docstring: None,
+                properties: vec![],
+                crossing: ClassCrossing::Opaque,
+                json_omit_nulls: false,
+                static_methods: vec![],
+                instance_methods: vec![],
+                origin: origin(60),
+            }),
+        );
+        let callback = Ty::Function {
+            params: vec![
+                baml_sdkgen_types::CallableParam::required(None, tok()),
+                baml_sdkgen_types::CallableParam::required(None, Ty::Int),
+            ]
+            .into(),
+            ret: Box::new(Ty::Int),
+            throws: Box::new(Ty::Never),
+        };
+        pool.insert(name("make_tok"), func("make_tok", vec![], tok(), 70));
+        pool.insert(
+            name("apply"),
+            func(
+                "apply",
+                vec![
+                    arg("f", callback.clone(), None, false),
+                    arg("x", Ty::Int, None, false),
+                ],
+                Ty::Int,
+                80,
+            ),
+        );
+        pool.insert(name("make_fn"), func("make_fn", vec![], callback, 90));
+        pool.insert(
+            name("lt"),
+            func(
+                "lt",
+                vec![arg(
+                    "x",
+                    Ty::Union(
+                        vec![
+                            Ty::List(Box::new(Ty::Int)),
+                            Ty::Tuple(vec![Ty::Int, Ty::Int].into()),
+                        ]
+                        .into(),
+                    ),
+                    None,
+                    false,
+                )],
+                Ty::Int,
+                100,
+            ),
+        );
+        pool
+    }
+
+    #[test]
+    fn methods_get_bodies_that_call_the_library() {
+        let sdk = generate(&calls_pool());
+        let root = file(&sdk, "index.ts");
+        // A static method: a class field with a body.
+        assert!(
+            root.contains("  static zero_sync = (($opts?: any) => { const $b = $rt.controls($opts, [], \"user.Counter.zero\"); return $rt.callSyncDecode("),
+            "{root}"
+        );
+        // An instance method sends `this` as `self`.
+        assert!(
+            root.contains("  bump_sync = ((a0: any, $opts?: any) => {"),
+            "{root}"
+        );
+        assert!(
+            root.contains("(this, a0), $b, \"user.Counter.bump\""),
+            "{root}"
+        );
+        // Async: the runtime decodes (a late result of a call given up too).
+        assert!(root.contains("return await $rt.callAsync("), "{root}");
+        assert!(
+            !root.contains("defineInstanceFunction(\"user.Counter.bump\""),
+            "{root}"
+        );
+    }
+
+    #[test]
+    fn handles_function_types_and_unions_have_codecs() {
+        let sdk = generate(&calls_pool());
+        let codecs = file(&sdk, "_baml_codecs.ts");
+        // An opaque class's value is a handle owned by an object of its class.
+        assert!(codecs.contains("handleObj(H0, r.u64())"), "{codecs}");
+        assert!(
+            codecs.contains("registry.handleClass.set(d.id, H0);"),
+            "{codecs}"
+        );
+        // A callback over it: a JS function or a function value, with the
+        // function type's writers (the handle is self-described: tag 10).
+        assert!(codecs.contains("encFn(a0, w, F0);"), "{codecs}");
+        assert!(codecs.contains("const F0 = fnSpec([\"arg0\", \"arg1\"], fr0, false, fa0, \"fn(class:Tok,int)->int!null\", [[\"apply\", 0], [\"make_fn\", -1]]);"), "{codecs}");
+        assert!(codecs.contains("closure(F0, r.u64())"), "{codecs}");
+        // A tuple member takes an array before a list member (today's JS rule).
+        let lt = &codecs[codecs
+            .find("// list(int) | tuple(int,int)")
+            .expect("lt union")..];
+        let tuple = lt.find("v.length === 2").expect("tuple test");
+        let list = lt.find("Array.isArray(v)) {").expect("list test");
+        assert!(tuple < list, "{lt}");
     }
 
     #[test]

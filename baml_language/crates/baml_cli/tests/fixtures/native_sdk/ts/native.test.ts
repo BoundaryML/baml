@@ -153,7 +153,8 @@ describe("native back end", () => {
     expect(() => echo_int_sync("seven" as any)).toThrow(/echo_int: invalid argument/);
     expect(() => pick_sync(1.5 as any)).toThrow(TypeError);
     // The library refuses: a required argument omitted, a value nested too deep.
-    expect(() => (with_default_sync as any)(undefined)).toThrow(BamlRefusedError);
+    // An omitted required argument is today's InvalidArgument error.
+    expect(() => (with_default_sync as any)(undefined)).toThrow(rt.BamlInvalidArgumentError);
     let deep: unknown = 1;
     for (let i = 0; i < 300; i++) deep = [deep];
     expect(() => echo_unknown_sync(deep)).toThrow(BamlRefusedError);
@@ -210,6 +211,26 @@ describe("native back end", () => {
       "for (const [f, a] of [[s.birthday_sync, null], [s.with_default_sync, 1], [s.maybe_mood_sync, null]]) {",
       "  try { f(a); throw new Error('no error'); } catch (e) { if (!/another version of the program/.test(String(e))) throw e; }",
       "}",
+      "console.log('ok');",
+    ].join("\n");
+    const r = spawnSync("node", ["--input-type=module", "-e", code], { env: { ...process.env, BAML_NATIVE_LIBRARY: v2 }, encoding: "utf8" });
+    expect(r.stderr).toBe("");
+    expect(r.stdout).toContain("ok");
+  });
+
+  it("a function type is read from any site the library exports", () => {
+    // v2 leaves out site_a_cb and site_a_fn, the first sites of two function
+    // types; site_b_cb and site_b_fn share them and must still read the
+    // member the library names (tag 16) at their union positions.
+    const v2 = process.env.BAML_NATIVE_LIBRARY_V2;
+    if (!v2) return;
+    const code = [
+      "const s = await import('./ts_js/baml_sdk/index.js');",
+      "const seen = [];",
+      "if (await s.site_b_cb((m) => (seen.push({ ...m }), 1)) !== 2) throw new Error('cb');",
+      "if (JSON.stringify(seen) !== JSON.stringify([{ k: 2 }, { s: 'v' }])) throw new Error('seen ' + JSON.stringify(seen));",
+      "const f = s.site_b_fn_sync();",
+      "if (JSON.stringify({ ...f.callSync(true) }) !== '{\"k\":2}' || JSON.stringify({ ...(await f(false)) }) !== '{\"s\":\"w\"}') throw new Error('fn');",
       "console.log('ok');",
     ].join("\n");
     const r = spawnSync("node", ["--input-type=module", "-e", code], { env: { ...process.env, BAML_NATIVE_LIBRARY: v2 }, encoding: "utf8" });

@@ -14,10 +14,10 @@ export interface NativeLib {
   /** Returns the `baml_lib_init` code; writes the message length to `errLen`. */
   init(config: Buffer, err: Buffer, errLen: Buffer): number;
   describe(out: Buffer | null, cap: number): number;
-  call(kind: number, target: number, args: Uint8Array, len: number, timeoutMs: number): number;
+  call(kind: number, target: number | bigint, args: Uint8Array, len: number, timeoutMs: number): number;
   callSync(
     kind: number,
-    target: number,
+    target: number | bigint,
     args: Uint8Array,
     len: number,
     timeoutMs: number,
@@ -29,6 +29,23 @@ export interface NativeLib {
   cancel(call: number): number;
   wakeFd(): number;
   nextEvent(ev: Buffer, out: Buffer, cap: number): number;
+  /** Forgets a handle the library issued. */
+  release(handle: bigint): number;
+  /** Answers a host call that came as an event. */
+  hostReply(reply: bigint, status: number, bytes: Uint8Array, len: number): number;
+  /** Answers a host call `callSync` / `replySync` returned, then waits for
+   * the call as `callSync` does. */
+  replySync(
+    reply: bigint,
+    status: number,
+    bytes: Uint8Array,
+    len: number,
+    out: Buffer,
+    cap: number,
+    result: Buffer,
+  ): number;
+  /** The library's counters (JSON), for tests and monitoring. */
+  stats(): any;
 }
 
 /** The library file could not be opened (koffi missing, no such file, not
@@ -79,6 +96,12 @@ export function loadLibrary(libPath: string, packageDir: string): NativeLib {
   const cancel = f("int32 baml_lib_cancel(uint64 call)");
   const wakeFd = f("int32 baml_lib_wake_fd()");
   const nextEvent = f("int32 baml_lib_next_event(void *ev, void *out, size_t cap)");
+  const release = f("int32 baml_lib_release(uint64 handle)");
+  const hostReply = f("int32 baml_lib_host_reply(uint64 reply, uint32 status, void *bytes, size_t len)");
+  const replySync = f(
+    "int32 baml_lib_reply_sync(uint64 reply, uint32 status, void *bytes, size_t len, void *out, size_t cap, void *result)",
+  );
+  const stats = f("size_t baml_lib_stats(void *out, size_t cap)");
   return {
     init: (config, err, errLen) => init(config, err, err.length, errLen),
     describe: (out, cap) => Number(describe(out, cap)),
@@ -88,5 +111,15 @@ export function loadLibrary(libPath: string, packageDir: string): NativeLib {
     cancel: (c) => cancel(c),
     wakeFd: () => wakeFd(),
     nextEvent,
+    release: (h) => release(h),
+    hostReply: (reply, status, bytes, len) => hostReply(reply, status, bytes, len),
+    replySync,
+    stats: () => {
+      for (let cap = 1024; ; cap *= 2) {
+        const out = Buffer.alloc(cap);
+        const n = Number(stats(out, cap));
+        if (n <= cap) return JSON.parse(out.toString("utf8", 0, n));
+      }
+    },
   };
 }

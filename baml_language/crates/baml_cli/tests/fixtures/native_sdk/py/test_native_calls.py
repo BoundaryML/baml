@@ -645,3 +645,38 @@ def test_a_baml_call_made_while_arguments_are_encoded_keeps_to_its_own():
     for x in (RefusedInside(4), CallsInside(4)):
         assert s.apply_sync(lambda v: v * 10, x) == 40
         assert asyncio.run(s.apply(lambda v: v * 10, x)) == 40
+
+
+def _ord_callbacks(inner_sync, inner_async):
+    # The callback calls the nested function sync, or awaits it.
+    async def awaiting(x):
+        return await inner_async(x)
+
+    return (lambda x: inner_sync(x), awaiting)
+
+
+def test_an_error_forwarded_through_a_callback_names_the_member_at_the_callbacks_site():
+    # throw_order.baml: the nested function throws OrdB | OrdA (int | float),
+    # the callback declares OrdA | OrdB (float | int). The SDK re-encodes the
+    # decoded value against the callback's throws type, so BAML gets the
+    # member at the callback's site. Expected values from today's back end.
+    for cb in _ord_callbacks(s.ord_inner_sync, s.ord_inner):
+        assert s.ord_outer_sync(cb, 0) == "OrdA x"
+        assert s.ord_outer_sync(cb, 1) == "OrdB 7"
+        assert asyncio.run(s.ord_outer(cb, 0)) == "OrdA x"
+        assert asyncio.run(s.ord_outer(cb, 1)) == "OrdB 7"
+    for cb in _ord_callbacks(s.ord_num_inner_sync, s.ord_num_inner):
+        for k, want in ((0, "int 3"), (1, "float 2.5"), (2, "float 2")):
+            assert s.ord_num_outer_sync(cb, k) == want, (k, want)
+            assert asyncio.run(s.ord_num_outer(cb, k)) == want, (k, want)
+
+
+def test_a_forwarded_member_the_callbacks_throws_union_lacks_is_a_contract_violation():
+    for cb in _ord_callbacks(s.ord_inner_sync, s.ord_inner):
+        assert s.ord_lacks_outer_sync(cb, 0) == "OrdA x"
+        with pytest.raises(BamlPanic) as e:
+            s.ord_lacks_outer_sync(cb, 1)
+        assert e.value.class_name == "baml.panics.HostContractViolation"
+        with pytest.raises(BamlPanic) as e:
+            asyncio.run(s.ord_lacks_outer(cb, 1))
+        assert e.value.class_name == "baml.panics.HostContractViolation"

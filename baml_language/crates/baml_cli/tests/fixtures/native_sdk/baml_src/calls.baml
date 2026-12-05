@@ -165,6 +165,98 @@ function pass_host_error(f: (int) -> int throws baml.errors.HostCallable, x: int
   f(x)
 }
 
+// Handles inside function types: a callback that takes one and returns one,
+// and function values that take and return one.
+function apply_dur(f: (baml.time.Duration, int) -> int, ms: int) -> int {
+  f(baml.time.Duration.from_milliseconds(ms), 7) + f(baml.time.Duration.from_milliseconds(ms), 8)
+}
+
+function dur_from_callback(f: (int) -> baml.time.Duration, x: int) -> string {
+  let d = f(x);
+  let e = f(x + 1);
+  baml.sys.sleep(d);
+  baml.sys.sleep(e);
+  "slept"
+}
+
+function make_dur_taker() -> (baml.time.Duration, int) -> int throws never {
+  (d: baml.time.Duration, x: int) -> int { x + 1 }
+}
+
+function make_dur_maker() -> (int) -> baml.time.Duration throws never {
+  (ms: int) -> baml.time.Duration { baml.time.Duration.from_milliseconds(ms) }
+}
+
+// A panic in BAML code the callback calls (a nested call) that the callback
+// does not handle.
+function apply_catch_all(f: (int) -> int, x: int) -> string {
+  let r = {
+    let v = f(x);
+    `ok ${v}`
+  } catch (e) {
+    _ => "caught",
+  };
+  r
+}
+
+// What BAML code sees of a host error.
+function host_error_fields(f: (int) -> int throws baml.errors.HostCallable, x: int) -> string {
+  let r = {
+    let v = f(x);
+    `ok ${v}`
+  } catch (e) {
+    _ => {
+      let tb = "none";
+      if (e.traceback != null) { tb = "some"; }
+      `${e.class_name}|${e.message}|${e.language}|${tb}`
+    },
+  };
+  r
+}
+
+// Values at a union position that only the member tells apart (an empty
+// list under two list members, an empty map under two map members): a
+// callback's arguments and a function value's result.
+function lists_to_callback(f: (string[] | int[], map<string, int> | map<string, string>) -> int) -> int {
+  let xs: int[] = [];
+  let m: map<string, string> = {};
+  f(xs, m) + f(["a"], {"k": 1})
+}
+
+function make_lists_fn() -> (bool) -> string[] | int[] throws never {
+  (empty: bool) -> string[] | int[] {
+    let xs: int[] = [];
+    if (empty) { xs } else { [1, 2] }
+  }
+}
+
+function make_maps_fn() -> (bool) -> map<string, int> | map<string, string> throws never {
+  (empty: bool) -> map<string, int> | map<string, string> {
+    let m: map<string, string> = {};
+    if (empty) { m } else { {"k": "v"} }
+  }
+}
+
+// Thrown values at a union throws type (the library names the member).
+function throw_err_or_str(k: int) -> int throws MyError | string {
+  if (k == 0) { throw "zero" }
+  throw MyError { code: k, message: "u" }
+}
+
+function throw_lists(empty: bool) -> int throws string[] | int[] {
+  let xs: int[] = [];
+  if (empty) { throw xs }
+  throw ["a"]
+}
+
+function make_thrower() -> (bool) -> int throws string[] | int[] throws never {
+  (empty: bool) -> int throws string[] | int[] {
+    let xs: int[] = [];
+    if (empty) { throw xs }
+    throw [1, 2]
+  }
+}
+
 // Handles inside function types: as a callback's argument (before another
 // argument), as its result, as a function value's result and argument, in a
 // tuple result; through unknown; thrown.
@@ -247,4 +339,34 @@ function mk_throw_union_fn() -> (int) -> int throws MyError | ErrB {
     }
     throw ErrB { why: "fv" }
   }
+}
+
+// A thrown value at a union throws type that holds a handle, from a call
+// that computes without waiting (so it ends Threw even when given up).
+function throw_dur_or_str(ms: int) -> int throws baml.time.Duration | string {
+  throw baml.time.Duration.from_milliseconds(ms)
+}
+
+function cb_bigint(f: () -> bigint) -> bigint {
+  f()
+}
+
+// A callback BAML keeps (in a private field) that returns a fresh handle
+// each time it is called.
+class DurKeeper {
+  _f: (int) -> baml.time.Duration throws never,
+}
+
+function keep_dur_cb(f: (int) -> baml.time.Duration throws never) -> DurKeeper throws never {
+  DurKeeper { _f: f }
+}
+
+function run_dur_keeper(k: DurKeeper, n: int) -> int {
+  let g = k._f;
+  let i = 0;
+  while (i < n) {
+    let _d = g(i);
+    i += 1;
+  }
+  n
 }
