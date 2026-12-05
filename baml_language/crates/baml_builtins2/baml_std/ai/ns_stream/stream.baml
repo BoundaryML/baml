@@ -865,17 +865,19 @@ class Stream<T> {
         }
     }
 
-    /// Release stream resources and end any still-open tracing lifetime.
-    /// Abandonment does not imply cancellation or successful parsing.
-    function cleanup(self) -> void {
-        self._finished = true;
-        (self._release)() catch_all (e) {
-            _ => {
-                self._span.close();
-                throw e;
-            },
-        };
-        self._span.close();
+    implements baml.Cleanup {
+        /// Release stream resources and end any still-open tracing lifetime.
+        /// Abandonment does not imply cancellation or successful parsing.
+        function cleanup(self) -> void throws never {
+            self._finished = true;
+            (self._release)() catch_all (e) {
+                _ => {
+                    self._span.close();
+                    throw e;
+                },
+            };
+            self._span.close();
+        }
     }
 }
 

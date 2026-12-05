@@ -623,8 +623,10 @@ class Resource<T> {
     self.id
   }
 
-  function cleanup(self) -> null throws never {
-    null
+  implements baml.Cleanup {
+    function cleanup(self) -> null throws never {
+      null
+    }
   }
 }
 
