@@ -693,3 +693,38 @@ def test_user_code_that_raises_fails_only_its_own_host_call():
     assert s.cs_call_many_sync(lambda x: x, 3) == 3
     assert asyncio.run(s.cs_call_many(lambda x: x, 3)) == 3
     assert settle(lambda: quiet() and not st.host_values)
+
+
+def test_a_handle_released_while_its_call_is_encoded_is_never_named():
+    # A release on another thread lands between the encoder's "is it still
+    # open" check and its pin: the check and the pin are one step, so the
+    # call refuses the closed value itself, and never names a handle the
+    # runtime already released (which the library refuses, since 2d7a79548e).
+    box = s.cs_box_sync(lambda x: x + 1)
+    ref = rt.handle_ref(box)
+    real = rt._pin_lock
+    main = threading.current_thread()
+    fired = []
+
+    class CloseOnFirstPin:
+        """The pin lock, which runs `close` on another thread when this
+        thread first takes it."""
+
+        def __enter__(self):
+            if not fired and threading.current_thread() is main:
+                fired.append(True)
+                t = threading.Thread(target=ref.close)
+                t.start()
+                t.join()
+            return real.__enter__()
+
+        def __exit__(self, *exc):
+            return real.__exit__(*exc)
+
+    rt._pin_lock = CloseOnFirstPin()
+    try:
+        with pytest.raises(TypeError, match="was closed"):
+            s.cs_unbox_sync(box, 1)
+    finally:
+        rt._pin_lock = real
+    assert fired and ref.closed and ref.pins == 0
