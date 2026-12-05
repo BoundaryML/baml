@@ -313,6 +313,20 @@ describe("callbacks, as today's back end gives them", () => {
     expect((await caught(() => th(false))).value).toEqual([1, 2]);
   });
 
+  it("function types that differ only in union member order keep their own order", async () => {
+    // Each function type is read with the member order of its own site: the
+    // library names a union member by its index there (tag 16).
+    const seen: unknown[] = [];
+    const cb = (m: Record<string, unknown>) => (seen.push({ ...m }), 1);
+    expect(await s.order_ab(cb)).toBe(2);
+    expect(await s.order_ba(cb)).toBe(2);
+    expect(seen).toEqual([{ k: 1 }, { s: "v" }, { k: 2 }, { s: "w" }]);
+    expect({ ...(s.order_fab_sync().callSync(true) as object) }).toEqual({ k: 1 });
+    expect({ ...((await s.order_fab_sync()(false)) as object) }).toEqual({ s: "v" });
+    expect({ ...(s.order_fba_sync().callSync(true) as object) }).toEqual({ k: 2 });
+    expect({ ...((await s.order_fba_sync()(false)) as object) }).toEqual({ s: "w" });
+  });
+
   it("values naming their union member (tag 16) decode against the declared type", async () => {
     const { Reader, decAt } = await import("./baml_sdk/_baml_rt.js");
     const u32 = (n: number) => [n & 255, (n >> 8) & 255, (n >> 16) & 255, n >>> 24];
@@ -354,6 +368,33 @@ describe("callbacks, as today's back end gives them", () => {
     await sleep(400);
     expect(after).toBe("finished");
     expect(stats().host_calls_waiting).toBe(0);
+  });
+
+  it("the time an argument takes to encode counts against the deadline, as today", async () => {
+    const busy = (ms: number) => {
+      const t = performance.now();
+      while (performance.now() - t < ms);
+    };
+    const slow = () =>
+      ({ get name() { busy(120); return "Ada"; }, age: 1, tags: [], address: new Address({ street: "x", zip: 1 }), nick: null }) as any;
+    expect(() => s.birthday_sync(slow(), { $baml: { timeoutMs: 50 } })).toThrow(BamlAbortError);
+    await expect(s.birthday(slow(), { $baml: { timeoutMs: 50 } })).rejects.toBeInstanceOf(BamlAbortError);
+    expect(s.birthday_sync(slow(), { $baml: { timeoutMs: 5000 } }).age).toBe(2);
+  });
+
+  it("a handle a callback returns stays valid until the library has read it, then is released", async () => {
+    const handles = stats().handles;
+    for (let i = 0; i < 30; i++) {
+      // The JS side lets go of the handle as soon as the callback returns.
+      expect(
+        await s.dur_from_callback((x) => {
+          const d = s.make_duration_sync(x);
+          queueMicrotask(() => rt.release(d));
+          return d;
+        }, 1),
+      ).toBe("slept");
+    }
+    expect(await until(() => stats().handles <= handles + 5)).toBe(true);
   });
 
   it("a deadline of 0 ends the call before it runs", async () => {

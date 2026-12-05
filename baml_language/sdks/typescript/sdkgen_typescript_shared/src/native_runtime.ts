@@ -252,6 +252,10 @@ type HostFn = {
   spec: FnSpec;
   resource: AsyncResource | null;
   name: string;
+  /** Handles its replies sent, pinned until the library drops the function
+   * (it reads a reply when the BAML task resumes, possibly long after
+   * `host_reply` returned). */
+  replyPins?: any[];
 };
 
 /** Throws on an option key the function does not declare. */
@@ -273,6 +277,17 @@ export function checkOptions(opts: object, keys: readonly string[], fqn: string)
 export interface Controls {
   readonly timeoutMs: number | null;
   readonly signal: AbortSignal | null;
+  /** When the options were read (`performance.now()`): as today, a call's
+   * deadline counts from there, the argument encode included. */
+  readonly started: number;
+}
+
+/** What is left of a call's deadline, in whole milliseconds: null when it
+ * has none, 0 when it has passed. */
+function remaining(ctl: Controls | null): number | null {
+  if (ctl === null || ctl.timeoutMs === null) return null;
+  if (ctl.timeoutMs === 0) return 0;
+  return Math.max(0, Math.ceil(ctl.timeoutMs - (performance.now() - ctl.started)));
 }
 
 /** `AbortSignal`'s own `aborted` getter: a subclass cannot run code here. */
@@ -306,7 +321,7 @@ export function controls(opts: unknown, keys: readonly string[], fqn: string): C
   const timeoutMs = timeout === null || timeout === undefined ? null : checkTimeout(timeout);
   if ((signal ?? null) === null && timeoutMs === null) return null;
   if (signal && ABORTED.call(signal)) throw abortError(fqn, "aborted before the call started");
-  return { timeoutMs, signal: signal ?? null };
+  return { timeoutMs, signal: signal ?? null, started: performance.now() };
 }
 
 /** Options a call reads from `$baml`. */
@@ -493,14 +508,14 @@ export class State {
       }
     });
     registry.types = this.describe.types;
-    // Function types in full, by key, from every whole parameter and result.
-    const fnTypes = new Map<string, any>();
-    for (const f of this.describe.functions) {
-      for (const t of [...f.params.map((p: any) => p.type), f.returns]) {
-        if (t?.kind === "function" && t.params !== undefined) fnTypes.set(this.ckey(t), t);
-      }
+    // Each function type in full, from its own site: union members are in
+    // the order the library indexes them there (keys sort them, so two
+    // function types that differ only in member order share a key).
+    for (const spec of fnSpecs) {
+      const f = funcs.get(spec.site[0]);
+      const t = f === undefined ? undefined : spec.site[1] < 0 ? f.returns : f.params[spec.site[1]]?.type;
+      spec.described = t?.kind === "function" && t.params !== undefined && this.ckey(t) === spec.key ? t : null;
     }
-    for (const spec of fnSpecs) spec.described = fnTypes.get(spec.key) ?? null;
     resetDerived();
     const byName = new Map<string, any>();
     for (const t of this.describe.types) byName.set(t.qualified_name, t);
@@ -731,7 +746,7 @@ export class State {
       this.abortFrame(frame);
       throw abortError(fqn, "aborted before the call started");
     }
-    const timeoutMs = ctl?.timeoutMs ?? null;
+    const timeoutMs = remaining(ctl);
     if (timeoutMs === 0) {
       // The library reads 0 as "no deadline"; a deadline of 0 ms has passed.
       this.abortFrame(frame);
@@ -835,7 +850,7 @@ export class State {
       );
     }
     const signal = ctl?.signal ?? null;
-    const timeoutMs = ctl?.timeoutMs ?? null;
+    const timeoutMs = remaining(ctl);
     if (timeoutMs === 0) {
       this.abortFrame(frame);
       throw timeoutError(fqn, 0);
@@ -1043,7 +1058,12 @@ export class State {
         case EVENT_HOST_FN_DROPPED:
           // The library let go of the closure: the JS function is released
           // (a host call to it still running holds it itself).
-          this.hostFns.delete(Number(readU64(ev, 32)));
+          {
+            const id = Number(readU64(ev, 32));
+            const gone = this.hostFns.get(id);
+            this.hostFns.delete(id);
+            for (const ref of gone?.replyPins ?? []) ref.unpin();
+          }
           continue;
         case EVENT_HOST_VALUE_DROPPED:
           this.dropToken(readU64(ev, 32));
@@ -1079,8 +1099,19 @@ export class State {
       const rc = this.lib.hostReply(reply, a.status, a.bytes, a.bytes.length);
       // The tokens count once the library took the reply (a call cancelled
       // meanwhile refuses it).
-      if (rc === OK) for (const t of a.tokens) this.countToken(t);
-      else for (const t of a.tokens) pendingTokenValues.delete(t);
+      if (rc === OK) {
+        for (const t of a.tokens) this.countToken(t);
+        // Handles in the reply stay valid until the library drops the
+        // function (or, for one it no longer knows, are let go now).
+        if (a.pins !== undefined && a.pins.length > 0) {
+          const live = h !== undefined ? this.hostFns.get(hid) : undefined;
+          if (live !== undefined) (live.replyPins ??= []).push(...a.pins);
+          else for (const ref of a.pins) ref.unpin();
+        }
+      } else {
+        for (const t of a.tokens) pendingTokenValues.delete(t);
+        for (const ref of a.pins ?? []) ref.unpin();
+      }
     };
     if (h === undefined) {
       send(() => hostErrorBytes(this, new Error(`host function ${hid} is not known (it was released)`)));
@@ -1162,7 +1193,7 @@ function dropLate(r: Running, [status, data]: [number, Buffer]): void {
 // Host functions: answers
 // ---------------------------------------------------------------------------
 
-type Answer = { status: number; bytes: Uint8Array; tokens: bigint[] };
+type Answer = { status: number; bytes: Uint8Array; tokens: bigint[]; pins?: any[] };
 
 function readU64(b: Buffer, at: number): bigint {
   return (BigInt(b.readUInt32LE(at + 4)) << BigInt(32)) | BigInt(b.readUInt32LE(at));
@@ -1185,7 +1216,7 @@ function hostArgs(data: Buffer, described: any): unknown[] {
 
 /** Encodes with a frame of its own, so the host value tokens the bytes send
  * are known. */
-function withTokens(write: (w: Writer) => void): { bytes: Uint8Array; tokens: bigint[] } {
+function withTokens(write: (w: Writer) => void): { bytes: Uint8Array; tokens: bigint[]; pins: any[] } {
   const w = new Writer(64);
   beginArgs();
   try {
@@ -1193,10 +1224,11 @@ function withTokens(write: (w: Writer) => void): { bytes: Uint8Array; tokens: bi
   } catch (e) {
     const f = takeArgs();
     for (const t of f.tokens) pendingTokenValues.delete(t);
+    for (const ref of f.pins) ref.unpin();
     throw e;
   }
   const f = takeArgs();
-  return { bytes: Buffer.from(w.bytes()), tokens: f.tokens };
+  return { bytes: Buffer.from(w.bytes()), tokens: f.tokens, pins: f.pins };
 }
 
 /** The answer for a value a JS function returned: written against the
@@ -1563,6 +1595,9 @@ export interface FnSpec {
   readonly throws: ((v: unknown, w: Writer) => void) | null | false;
   readonly args: (xs: unknown[], w: Writer) => void;
   readonly key: string;
+  /** One site of it: a function's describe name and a parameter index (-1
+   * for the result). */
+  readonly site: [string, number];
   /** The function type as `describe` writes it in full (parameter types,
    * result, throws), bound at load: values the library sends at a union
    * position may name their member (tag 16), read against these types. */
@@ -1578,8 +1613,9 @@ export function fnSpec(
   throws: FnSpec["throws"],
   args: FnSpec["args"],
   key: string,
+  site: [string, number],
 ): FnSpec {
-  const spec: FnSpec = { names, ret, throws, args, key, described: null };
+  const spec: FnSpec = { names, ret, throws, args, key, site, described: null };
   fnSpecs.push(spec);
   return spec;
 }

@@ -548,15 +548,26 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
     }
     out.push_str("}\n\n");
 
-    // Every function type a supported function takes or returns whole.
+    // Every function type a supported function takes or returns whole, with
+    // one site of it (describe name, parameter index or -1 for the result):
+    // the runtime binds it to the describe type at that site, where union
+    // members are in the order the library indexes them (a key sorts them).
     let mut fn_specs: Vec<NFn> = Vec::new();
-    for (fqn, _, _) in &ctx.functions {
+    let mut fn_sites: Vec<(String, Option<usize>)> = Vec::new();
+    for (fqn, dname, _) in &ctx.functions {
         let f = plan.function(fqn).expect("supported");
-        for t in f.params.iter().map(|(_, t)| t).chain([&f.ret]) {
+        let positions = f
+            .params
+            .iter()
+            .enumerate()
+            .map(|(i, (_, t))| (Some(i), t))
+            .chain([(None, &f.ret)]);
+        for (pos, t) in positions {
             if let NTy::Function(sig) = t
                 && !fn_specs.contains(sig)
             {
                 fn_specs.push((**sig).clone());
+                fn_sites.push((dname.clone(), pos));
             }
         }
     }
@@ -565,6 +576,7 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
         out: String::new(),
         n: 0,
         fn_specs: &fn_specs,
+        fn_sites: &fn_sites,
     };
     for (i, c) in plan.classes.iter().enumerate() {
         g.class_codec(i, c);
@@ -678,6 +690,8 @@ struct Gen<'a> {
     n: usize,
     /// Function types whole parameters and results have (`F{k}`).
     fn_specs: &'a [NFn],
+    /// One site of each (describe name, parameter index or -1).
+    fn_sites: &'a [(String, Option<usize>)],
 }
 
 impl Gen<'_> {
@@ -987,11 +1001,14 @@ impl Gen<'_> {
             .enumerate()
             .map(|(j, (n, _))| ts_string(n.as_deref().unwrap_or(&format!("arg{j}"))))
             .collect();
+        let (site, pos) = &self.fn_sites[k];
+        let pos = pos.map_or_else(|| "-1".to_string(), |i| i.to_string());
         writeln!(
             self.out,
-            "const F{k} = fnSpec([{}], fr{k}, {throws}, fa{k}, {});\n",
+            "const F{k} = fnSpec([{}], fr{k}, {throws}, fa{k}, {}, [{}, {pos}]);\n",
             names.join(", "),
-            ts_string(&NTy::Function(Box::new(sig.clone())).key(&self.ctx.plan))
+            ts_string(&NTy::Function(Box::new(sig.clone())).key(&self.ctx.plan)),
+            ts_string(site),
         )
         .unwrap();
     }
@@ -1817,7 +1834,7 @@ mod tests {
         // A callback over it: a JS function or a function value, with the
         // function type's writers (the handle is self-described: tag 10).
         assert!(codecs.contains("encFn(a0, w, F0);"), "{codecs}");
-        assert!(codecs.contains("const F0 = fnSpec([\"arg0\", \"arg1\"], fr0, false, fa0, \"fn(class:Tok,int)->int!null\");"), "{codecs}");
+        assert!(codecs.contains("const F0 = fnSpec([\"arg0\", \"arg1\"], fr0, false, fa0, \"fn(class:Tok,int)->int!null\", [\"apply\", 0]);"), "{codecs}");
         assert!(codecs.contains("closure(F0, r.u64())"), "{codecs}");
         // A tuple member takes an array before a list member (today's JS rule).
         let lt = &codecs[codecs
