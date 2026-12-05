@@ -41,6 +41,8 @@ type HostFn func(ctx context.Context, args *Reader, w *Writer) uint32
 type hostFn struct {
 	fn   HostFn
 	prog *Program
+	// pins: handles its replies sent, kept until the closure is dropped.
+	pins []*Handle
 }
 
 func (l *Library) hostFn(id uint64) *hostFn {
@@ -62,11 +64,19 @@ func (l *Library) unregisterHostFns(ids []uint64) {
 	if len(ids) == 0 {
 		return
 	}
+	var pins []*Handle
 	l.fnMu.Lock()
 	for _, id := range ids {
+		if fn := l.hostFns[id]; fn != nil {
+			pins = append(pins, fn.pins...)
+			fn.pins = nil
+		}
 		delete(l.hostFns, id)
 	}
 	l.fnMu.Unlock()
+	for _, h := range pins {
+		h.unpin()
+	}
 }
 
 // HostFnCount is the number of host functions the library still holds (for
@@ -89,12 +99,7 @@ func (l *Library) answerEvent(ctx context.Context, call, reply, fnID uint64, fn 
 		rc := l.api.hostReply(reply, status, rb)
 		if rc == rcOK {
 			rb.w.commit()
-			pins := append([]*Handle(nil), rb.w.pins...)
-			for i := range rb.w.pins {
-				rb.w.pins[i] = nil
-			}
-			rb.w.pins = rb.w.pins[:0]
-			l.keepPins(call, pins)
+			l.keepPins(fnID, rb.w.takePins())
 		} else {
 			// Nothing was delivered: the host values it carried count no
 			// send, and its handles are not held.
@@ -131,7 +136,7 @@ func (l *Library) invoke(ctx context.Context, fnID uint64, fn *hostFn, args []by
 					}
 					w.discard()
 				}
-				status = l.writeHostError(w, &PanicError{Value: recovered}, string(debug.Stack()))
+				status = l.writeHostError(w, &panicError{value: recovered}, string(debug.Stack()))
 			default:
 				// runtime.Goexit: recover returns nil while deferred
 				// functions run.
@@ -145,16 +150,24 @@ func (l *Library) invoke(ctx context.Context, fnID uint64, fn *hostFn, args []by
 		finished = true
 		return
 	}
+	// As with the default back end, the callback gets a context of its own,
+	// cancelled (context.Canceled) when the call running the BAML code ends
+	// early: by a cancel or a deadline.
+	cbctx, cancel := context.WithCancel(context.Background())
+	stop := context.AfterFunc(ctx, cancel)
+	defer stop()
+	defer cancel()
 	r := Reader{B: args, prog: fn.prog}
-	status = fn.fn(ctx, &r, w)
+	status = fn.fn(cbctx, &r, w)
 	finished = true
 }
 
-// PanicError is a panic of a Go host function, raised in BAML as
-// baml.errors.HostCallable.
-type PanicError struct{ Value any }
+// panicError is a panic of a Go host function, raised in BAML as
+// baml.errors.HostCallable. Unexported, so its class name is "Error", as
+// with the default back end.
+type panicError struct{ value any }
 
-func (e *PanicError) Error() string { return fmt.Sprintf("Go host callable panicked: %v", e.Value) }
+func (e *panicError) Error() string { return fmt.Sprintf("Go host callable panicked: %v", e.value) }
 
 // ArgumentError is what a generated adapter reports when it cannot read a
 // host call's arguments (a count or a value that is not what the function

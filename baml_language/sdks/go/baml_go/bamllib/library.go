@@ -10,7 +10,6 @@ import (
 	"runtime"
 	"sync"
 	"sync/atomic"
-	"time"
 )
 
 // Library is one loaded shared library: its C functions, its description,
@@ -73,6 +72,8 @@ type waiter struct {
 	// discard reads the result of a call nobody waits for any more, so the
 	// handles in it are released (nil: it cannot hold any).
 	discard func(status uint32, data []byte)
+	// fns: the host functions a detached call's arguments registered.
+	fns []uint64
 }
 
 // event is one finished async call, or the pump's failure.
@@ -265,9 +266,9 @@ func (l *Library) drain(eb *eventBuf) {
 				read := l.hv.beginRead()
 				go l.answerEvent(ctx, ev.call, ev.reply, ev.hostFn, fn, data, read)
 			case eventHostFnDropped:
-				l.fnMu.Lock()
-				delete(l.hostFns, ev.hostFn)
-				l.fnMu.Unlock()
+				// Forgets the function and lets go of the handles its
+				// replies kept.
+				l.unregisterHostFns([]uint64{ev.hostFn})
 			case eventHostValueDropped:
 				l.hv.drop(ev.hostFn)
 			case eventUnhandled:
@@ -303,6 +304,11 @@ func (l *Library) deliver(call uint64, ev event) {
 			h.unpin()
 			w.pins[i] = nil
 		}
+		if w.fns != nil && ev.status == StatusRefused {
+			// A detached call the library refused: no BAML closure holds
+			// its host functions (review m2).
+			l.unregisterHostFns(w.fns)
+		}
 		if w.discard != nil {
 			// Nobody reads this result (the caller gave up): read it here,
 			// so its handles are owned, and released, by Go.
@@ -324,11 +330,17 @@ func (l *Library) settle(w *Writer, status uint32) {
 // callContext is the context of a running async call, or Background for a
 // call that has finished (a task it left running makes the host call).
 func (l *Library) callContext(call uint64) context.Context {
+	// The waiter may be the pooled waiter of a call whose caller just gave
+	// up and is starting its next call: its context is read under the lock,
+	// while the pump can still reach it (review C1).
 	l.mu.Lock()
-	w, ok := l.waiters[call]
+	var ctx context.Context
+	if w, ok := l.waiters[call]; ok {
+		ctx = w.ctx
+	}
 	l.mu.Unlock()
-	if ok && w.ctx != nil {
-		return w.ctx
+	if ctx != nil {
+		return ctx
 	}
 	return context.Background()
 }
@@ -339,7 +351,10 @@ func (l *Library) callContext(call uint64) context.Context {
 // path) and stay valid until b goes back to the pool. timeoutMs > 0 is the
 // call's deadline in the library.
 func (l *Library) call(ctx context.Context, kind uint32, target uint64, mayWait bool, timeoutMs uint64, b *callBuf) (uint32, []byte, error) {
-	if !mayWait && l.syncPath {
+	// The direct path holds the call on this thread until it ends; a
+	// context that can end must be able to end the wait at once (as with
+	// the default back end), so it takes the async path.
+	if !mayWait && l.syncPath && ctx.Done() == nil {
 		select {
 		case l.syncSlots <- struct{}{}:
 			status, data, err := l.callSync(ctx, kind, target, timeoutMs, b)
@@ -352,6 +367,11 @@ func (l *Library) call(ctx context.Context, kind uint32, target uint64, mayWait 
 			// both paths report a passed deadline alike; the work is done.
 			if err == nil {
 				if cerr := ctx.Err(); cerr != nil {
+					// The result is dropped: read it, so the handles in it
+					// are released (review M1).
+					if b.discard != nil {
+						b.discard(status, data)
+					}
 					return 0, nil, cerr
 				}
 			}
@@ -426,7 +446,13 @@ func (l *Library) call(ctx context.Context, kind uint32, target uint64, mayWait 
 		l.mu.Lock()
 		_, registered := l.waiters[callID]
 		if registered {
-			l.waiters[callID] = &waiter{ch: b.wt.ch, pins: append([]*Handle(nil), b.wt.pins...), discard: b.discard}
+			l.waiters[callID] = &waiter{
+				ch:      b.wt.ch,
+				ctx:     ctx, // ended: host calls the call still makes see it
+				pins:    append([]*Handle(nil), b.wt.pins...),
+				discard: b.discard,
+				fns:     append([]uint64{}, b.args.fns...),
+			}
 		}
 		l.mu.Unlock()
 		if registered {
@@ -439,6 +465,9 @@ func (l *Library) call(ctx context.Context, kind uint32, target uint64, mayWait 
 			ev := <-b.wt.ch
 			if b.discard != nil {
 				go b.discard(ev.status, ev.data)
+			}
+			if ev.status == StatusRefused {
+				l.unregisterHostFns(b.args.fns)
 			}
 		}
 		b.wt.ctx, b.wt.pins = nil, nil
@@ -491,31 +520,29 @@ func (l *Library) callSync(ctx context.Context, kind uint32, target uint64, time
 		status := <-done
 		w.commit()
 		rc = l.api.replySync(reply, status, b)
-		// reply_sync returned once the library took the answer: the
-		// handles it carried can go.
-		w.unpinAll()
+		// The library reads the reply when the task resumes, which can be
+		// after reply_sync returns (with another task's host call).
+		l.keepPins(fnID, w.takePins())
 	}
 }
 
-// keepPins keeps the handles a host reply carried until the call that
-// made the host call ends (the library reads the reply when the waiting
-// task resumes). A call that already ended (a task it left running made
-// the host call) keeps them for a while instead.
-func (l *Library) keepPins(call uint64, pins []*Handle) {
+// keepPins keeps the handles a host reply carried until the library says
+// the host function's closure is gone (HOST_FN_DROPPED): the library reads
+// a reply only when the waiting task resumes, possibly much later, and the
+// closure lives at least that long. No timer stands in for it (review C2).
+func (l *Library) keepPins(fnID uint64, pins []*Handle) {
 	if len(pins) == 0 {
 		return
 	}
-	l.mu.Lock()
-	w, ok := l.waiters[call]
-	if ok {
-		w.pins = append(w.pins, pins...)
+	l.fnMu.Lock()
+	fn := l.hostFns[fnID]
+	if fn != nil {
+		fn.pins = append(fn.pins, pins...)
 	}
-	l.mu.Unlock()
-	if !ok {
-		time.AfterFunc(10*time.Second, func() {
-			for _, h := range pins {
-				h.unpin()
-			}
-		})
+	l.fnMu.Unlock()
+	if fn == nil {
+		for _, h := range pins {
+			h.unpin()
+		}
 	}
 }

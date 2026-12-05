@@ -362,3 +362,54 @@ function make_lists_maker() -> (which: int) -> string[] | int[] throws never {
     }
   }
 }
+
+// Lifetimes under load (review A of pull request 5873).
+
+// A task left running calls f after a nap, reads the token f returns, and
+// reports what it saw.
+function later_token(f: (ms: int) -> baml.spawn.CancelToken, report: (s: string) -> null, ms: int) -> int {
+  let _t = spawn {
+    baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
+    let r = {
+      let t = f(ms);
+      if (t.is_cancelled()) { "fired" } else { "live" }
+    } catch (e) {
+      _ => "caught",
+    };
+    report(r);
+  };
+  0
+}
+
+// Waits first, so it goes through baml_lib_call and holds a worker while it
+// spins.
+function spin_wait(n: int) -> int {
+  baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
+  let i = 0;
+  while (i < n) {
+    i += 1;
+  }
+  i
+}
+
+// Computes, then returns handles (it never waits).
+function spin_tokens(n: int, k: int) -> baml.spawn.CancelToken[] throws never {
+  let i = 0;
+  while (i < n) {
+    i += 1;
+  }
+  let out: baml.spawn.CancelToken[] = [];
+  for (let j = 0; j < k; j += 1) {
+    out.push(baml.spawn.CancelToken.new());
+  }
+  out
+}
+
+// Computes, then returns a function value.
+function spin_adder(n: int, a: int) -> (x: int) -> int throws never {
+  let i = 0;
+  while (i < n) {
+    i += 1;
+  }
+  (x: int) -> int { x + a }
+}

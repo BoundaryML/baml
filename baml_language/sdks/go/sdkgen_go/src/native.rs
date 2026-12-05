@@ -3194,6 +3194,12 @@ impl<'a> NativeRenderer<'a> {
              \t\t\treturn _bamllib.Failure{Kind: _bamllib.FailThrown, GoType: goType}\n\
              \t\t}\n\
              \t\treturn _bamllib.Failure{}\n\
+             \t},\n\
+             \tHostValue: func(value any) any {\n\
+             \t\tif v, ok := value.(baml_go.HostValue); ok {\n\
+             \t\t\treturn v\n\
+             \t\t}\n\
+             \t\treturn baml_go.NewHostValue(value)\n\
              \t},\n})\n",
         );
         out

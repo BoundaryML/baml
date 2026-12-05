@@ -34,6 +34,9 @@ type Manifest struct {
 	NewError func(kind, className, message string, value any, payload []byte, held any) error
 	// Classify tells a callback's error apart (see Failure).
 	Classify func(err error) Failure
+	// HostValue wraps a value Go sent as a host value in the Go type
+	// generated code and errors expose (baml_go.HostValue).
+	HostValue func(value any) any
 }
 
 // FuncSpec names one function as `describe` lists it, with the canonical
@@ -115,6 +118,8 @@ type funcSlot struct {
 	id      uint32
 	mayWait bool
 	err     error
+	// discard reads a result nobody will (nil: it cannot hold a handle).
+	discard func(uint32, []byte)
 }
 
 type site struct {
@@ -322,7 +327,7 @@ func (p *Program) checkFunc(spec FuncSpec) funcSlot {
 	if got := f.Returns.canonicalKey(p); got != spec.Returns {
 		return funcSlot{err: mismatch("%s returns %s in the library, %s here", spec.Name, got, spec.Returns)}
 	}
-	return funcSlot{id: f.ID, mayWait: f.MayWait}
+	return funcSlot{id: f.ID, mayWait: f.MayWait, discard: p.discardFor(targetExport, uint64(f.ID))}
 }
 
 // checkType compares a class's fields, or an enum's variants, with the manifest.
@@ -571,6 +576,8 @@ type Call struct {
 	cancel    context.CancelFunc
 	value     *Handle // the function value a BeginValue call calls
 	throws    *TypeNode // the declared throws type of a function value
+	// optionDeadline: the deadline sent is the WithOptions timeout's.
+	optionDeadline bool
 	read      epochRead
 	reading   bool
 }
@@ -608,6 +615,7 @@ func (p *Program) Begin(ctx context.Context, fn int, timeout time.Duration) (*Ca
 	}
 	c := p.newCall(ctx, timeout)
 	c.kind, c.target, c.mayWait = targetExport, uint64(slot.id), slot.mayWait
+	c.discard = slot.discard
 	return c, nil
 }
 
@@ -626,6 +634,7 @@ func (p *Program) BeginValue(ctx context.Context, h *Handle, timeout time.Durati
 	}
 	c := p.newCall(ctx, timeout)
 	c.kind, c.target, c.mayWait = targetCallable, h.id, true
+	c.discard = p.discardFor(targetCallable, 0)
 	c.value = h
 	return c, nil
 }
@@ -634,19 +643,29 @@ func (p *Program) newCall(ctx context.Context, timeout time.Duration) *Call {
 	c := callPool.Get().(*Call)
 	c.p = p
 	c.args.lib = p.lib
-	if timeout > 0 {
-		c.ctx, c.cancel = context.WithTimeout(ctx, timeout)
-	} else {
-		c.ctx = ctx
-	}
+	// A WithOptions timeout is the call's own deadline in the library, kept
+	// apart from the caller's context, as with the default back end: when
+	// it ends the call, the call fails with the panic baml.panics.Cancelled,
+	// and a call that computes past it returns its value. The context's own
+	// deadline, when it is earlier, ends the call with ctx.Err().
+	c.ctx = ctx
 	c.timeoutMs = 0
-	if deadline, ok := c.ctx.Deadline(); ok {
-		left := time.Until(deadline)
-		ms := (left + time.Millisecond - 1) / time.Millisecond
-		if ms < 1 {
-			ms = 1
+	c.optionDeadline = false
+	ms := func(left time.Duration) uint64 {
+		m := (left + time.Millisecond - 1) / time.Millisecond
+		if m < 1 {
+			m = 1
 		}
-		c.timeoutMs = uint64(ms)
+		return uint64(m)
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		c.timeoutMs = ms(time.Until(deadline))
+	}
+	if timeout > 0 {
+		if o := ms(timeout); c.timeoutMs == 0 || o < c.timeoutMs {
+			c.timeoutMs = o
+			c.optionDeadline = true
+		}
 	}
 	return c
 }
@@ -696,9 +715,6 @@ func (c *Call) Run() (*Reader, error) {
 	lib := c.p.lib
 	c.read = lib.hv.beginRead()
 	c.reading = true
-	if c.mayWait || !lib.syncPath {
-		c.discard = c.p.discardFor(c.kind, c.target)
-	}
 	status, data, err := lib.call(c.ctx, c.kind, c.target, c.mayWait, c.timeoutMs, &c.callBuf)
 	if err != nil {
 		c.release()
@@ -716,6 +732,12 @@ func (c *Call) Run() (*Reader, error) {
 		if d := &c.p.lib.desc; c.target < uint64(len(d.Functions)) {
 			throws = d.Functions[c.target].Throws
 		}
+	}
+	if status == StatusTimedOut && c.optionDeadline && c.p.m.NewError != nil {
+		// The WithOptions timeout ended the call: today's error.
+		err = c.p.m.NewError("panic", "baml.panics.Cancelled", "operation cancelled", map[string]any{"message": "operation cancelled"}, nil, nil)
+		c.release()
+		return nil, err
 	}
 	err = c.p.statusErrorAt(c.ctx, status, data, throws)
 	c.release()

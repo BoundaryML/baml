@@ -2,11 +2,13 @@ package sdk_test
 
 // The Go native back end end to end (see ../baml_src/calls.baml): run by
 // baml_cli's native_go_e2e test against a library packed from that project,
-// with the pure-Go loader, with cgo, and under the race detector.
+// with the pure-Go loader, with cgo, and under the race detector. These tests
+// also pass against the default back end (today's), generated from the same
+// project; the ones that read native-only counters are in
+// native_only_test.go.
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -14,16 +16,13 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	baml_sdk "baml.local/sdk/baml_sdk"
 	"baml.local/sdk/baml_sdk/baml"
-	"baml.local/sdk/baml_sdk/native"
 	baml_go "github.com/boundaryml/baml-go"
-	"github.com/boundaryml/baml-go/bamllib"
 )
 
 func bamlError(t *testing.T, err error) *baml_go.BamlError {
@@ -50,16 +49,6 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
-
-func lib(t *testing.T) *bamllib.Library {
-	t.Helper()
-	if _, err := baml_sdk.EchoInt(context.Background(), 1); err != nil {
-		t.Fatal(err)
-	}
-	return native.Program.Library()
-}
-
-// ---------------------------------------------------------------- callbacks
 
 func TestCallbackPrimitive(t *testing.T) {
 	ctx := context.Background()
@@ -118,11 +107,14 @@ func TestCallbackStructuredValues(t *testing.T) {
 	}
 }
 
-func TestCallbackGetsTheCallsContext(t *testing.T) {
+// As with the default back end, a callback gets a context of its own: not
+// the caller's (its values do not reach it), cancelled when the call ends
+// early.
+func TestCallbackGetsAContextOfItsOwn(t *testing.T) {
 	type key struct{}
 	ctx := context.WithValue(context.Background(), key{}, "mine")
 	got, err := baml_sdk.Apply(ctx, func(inner context.Context, x int64) int64 {
-		if inner.Value(key{}) != "mine" {
+		if inner == nil || inner.Value(key{}) != nil || inner.Err() != nil {
 			return -1
 		}
 		return x
@@ -218,6 +210,8 @@ func TestCallbackGoErrorIsAHostCallable(t *testing.T) {
 	}
 	if value, ok := failure.Value.(map[string]any); !ok || value["class_name"] != "PathError" || value["language"] != "go" {
 		t.Fatalf("HostCallable fields = %#v", failure.Value)
+	} else if _, ok := value["_handle"].(baml_go.HostValue); !ok {
+		t.Fatalf("HostCallable._handle = %T, want a baml_go.HostValue", value["_handle"])
 	}
 }
 
@@ -228,10 +222,12 @@ func TestCallbackPanics(t *testing.T) {
 	if err != nil || got != "caught" {
 		t.Fatalf("CallOpen = %q, %v", got, err)
 	}
-	// Uncaught: the call fails with it.
+	// Uncaught: the call fails with it; a panic's class name is "Error".
 	_, err = baml_sdk.Apply(ctx, func(context.Context, int64) int64 { panic("exploded") }, 1)
 	if failure := bamlError(t, err); failure.ClassName != "baml.errors.HostCallable" {
 		t.Fatalf("uncaught panic = %#v", failure)
+	} else if value, _ := failure.Value.(map[string]any); value["class_name"] != "Error" {
+		t.Fatalf("panic class name = %v", value["class_name"])
 	}
 	// runtime.Goexit ends only the callback's goroutine.
 	_, err = baml_sdk.Apply(ctx, func(context.Context, int64) int64 {
@@ -295,26 +291,14 @@ func TestDeadlineDuringACallbackStopsIt(t *testing.T) {
 	}
 	select {
 	case err := <-stopped:
-		if !errors.Is(err, context.DeadlineExceeded) {
+		// The callback's own context is cancelled, as today.
+		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("callback context ended with %v", err)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the callback's context was not ended by the deadline")
 	}
 }
-
-func TestHostFunctionsAreReleased(t *testing.T) {
-	l := lib(t)
-	before := l.HostFnCount()
-	for i := 0; i < 50; i++ {
-		if _, err := baml_sdk.Apply(context.Background(), func(_ context.Context, x int64) int64 { return x }, int64(i)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	waitFor(t, "host functions to be released", func() bool { return l.HostFnCount() <= before })
-}
-
-// -------------------------------------------------------- function values
 
 func TestFunctionValues(t *testing.T) {
 	ctx := context.Background()
@@ -375,23 +359,6 @@ func TestFunctionValueWaitsAndIsCancelled(t *testing.T) {
 		t.Fatalf("the deadline took %s", elapsed)
 	}
 }
-
-func TestFunctionValueHandlesAreReleased(t *testing.T) {
-	l := lib(t)
-	before := l.HandleCount()
-	for i := 0; i < 200; i++ {
-		add, err := baml_sdk.MakeAdder(context.Background(), int64(i))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := add.Call(context.Background(), 1); got != int64(i)+1 {
-			t.Fatalf("add = %d", got)
-		}
-	}
-	waitFor(t, "function value handles to be released", func() bool { return l.HandleCount() <= before })
-}
-
-// ------------------------------------------------------------------ methods
 
 func TestMethods(t *testing.T) {
 	ctx := context.Background()
@@ -497,18 +464,6 @@ func TestHostValues(t *testing.T) {
 	}
 }
 
-func TestHostValuesAreForgotten(t *testing.T) {
-	l := lib(t)
-	for i := 0; i < 100; i++ {
-		if _, err := baml_sdk.EchoHost(context.Background(), baml_go.NewHostValue(i)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	waitFor(t, "host values to be forgotten", func() bool { return l.HostValueCount() == 0 })
-}
-
-// --------------------------------------------------- deadlines and panics
-
 func TestDeadlines(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
@@ -520,10 +475,28 @@ func TestDeadlines(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Fatalf("the deadline took %s", elapsed)
 	}
-	// A WithOptions timeout bounds the call the same way.
+	// A WithOptions timeout is the call's own deadline: when it ends the
+	// call, the call fails with the panic baml.panics.Cancelled, as today.
 	_, err = baml_sdk.SleepMs(context.Background(), 5000, baml_sdk.WithOptions(baml_sdk.BamlOptions{Timeout: 50 * time.Millisecond}))
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("WithOptions timeout = %v", err)
+	if failure := bamlError(t, err); failure.Kind != "panic" || failure.ClassName != "baml.panics.Cancelled" {
+		t.Fatalf("WithOptions timeout = %#v", failure)
+	}
+	// A call that only computes past a WithOptions timeout returns its
+	// value, as today.
+	n, err := baml_sdk.Spin(context.Background(), 30_000_000, baml_sdk.WithOptions(baml_sdk.BamlOptions{Timeout: time.Millisecond}))
+	if err != nil || n != 30_000_000 {
+		t.Fatalf("Spin past a WithOptions timeout = %d, %v", n, err)
+	}
+	// A context deadline or cancel ends the wait for a call that only
+	// computes at once, as today.
+	short, cancelShort := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancelShort()
+	start = time.Now()
+	if _, err := baml_sdk.Spin(short, 3_000_000_000); err != short.Err() || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Spin past a context deadline = %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("a context deadline took %s to end a computing call", elapsed)
 	}
 	// A call that ends before its deadline returns its value.
 	got, err := baml_sdk.SleepMs(context.Background(), 1, baml_sdk.WithOptions(baml_sdk.BamlOptions{Timeout: 5 * time.Second}))
@@ -657,82 +630,6 @@ func TestUnhandledFailureEndsTheProcess(t *testing.T) {
 
 // ------------------------------------------------------------------- stress
 
-func TestManyCallbacksFromManyConcurrentCalls(t *testing.T) {
-	l := lib(t)
-	const calls, each = 200, 50
-	var total atomic.Int64
-	var wg sync.WaitGroup
-	errs := make(chan error, calls)
-	for i := 0; i < calls; i++ {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			got, err := baml_sdk.CallMany(context.Background(), func(_ context.Context, x int64) int64 {
-				total.Add(1)
-				return x
-			}, each)
-			if err != nil {
-				errs <- err
-				return
-			}
-			if want := int64(each * (each - 1) / 2); got != want {
-				errs <- fmt.Errorf("call %d: %d, want %d", i, got, want)
-			}
-		}(i)
-	}
-	wg.Wait()
-	close(errs)
-	for err := range errs {
-		t.Error(err)
-	}
-	if total.Load() != calls*each {
-		t.Fatalf("%d callbacks ran, want %d", total.Load(), calls*each)
-	}
-	waitFor(t, "host functions to be released", func() bool { return l.HostFnCount() == 0 })
-}
-
-func TestCancelledCallsLeaveNothingBehind(t *testing.T) {
-	l := lib(t)
-	var wg sync.WaitGroup
-	for i := 0; i < 300; i++ {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			_, err := baml_sdk.Apply(ctx, func(_ context.Context, x int64) int64 {
-				if i%3 == 0 {
-					cancel()
-					time.Sleep(time.Millisecond)
-				}
-				return x
-			}, int64(i))
-			if i%3 != 0 && err != nil {
-				t.Errorf("call %d: %v", i, err)
-			}
-			if i%3 == 0 && err != nil && !errors.Is(err, context.Canceled) {
-				t.Errorf("call %d cancelled: %v", i, err)
-			}
-		}(i)
-	}
-	wg.Wait()
-	waitFor(t, "everything to be released", func() bool {
-		return l.HostFnCount() == 0 && l.HostValueCount() == 0
-	})
-}
-
-// ------------------------------------------------------------------ handles
-
-func handleOf(t *testing.T, token baml.SpawnCancelToken) *bamllib.Handle {
-	t.Helper()
-	owner, ok := baml_go.NativeOpaqueInputOwner(token.BAMLInput())
-	h, _ := owner.(*bamllib.Handle)
-	if !ok || h == nil {
-		t.Fatalf("token %#v holds no native handle", token)
-	}
-	return h
-}
-
 func TestHandles(t *testing.T) {
 	ctx := context.Background()
 	token, err := baml_sdk.NewToken(ctx)
@@ -760,34 +657,6 @@ func TestHandles(t *testing.T) {
 	// A wrapper the library did not issue is refused before the call.
 	if _, err := baml_sdk.TokenFired(ctx, baml.SpawnCancelToken{}); err == nil {
 		t.Fatal("a zero token was accepted")
-	}
-}
-
-func TestHandleReleasedWhileACallUsesIt(t *testing.T) {
-	ctx := context.Background()
-	token, err := baml_sdk.NewToken(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := baml_sdk.FireToken(ctx, token); err != nil {
-		t.Fatal(err)
-	}
-	h := handleOf(t, token)
-	done := make(chan error, 1)
-	go func() {
-		fired, err := baml_sdk.TokenFiredLater(ctx, token, 100)
-		if err == nil && !fired {
-			err = errors.New("the token was not fired")
-		}
-		done <- err
-	}()
-	time.Sleep(20 * time.Millisecond)
-	h.Release() // waits for the call
-	if err := <-done; err != nil {
-		t.Fatalf("a handle released while a call uses it: %v", err)
-	}
-	if _, err := baml_sdk.TokenFired(ctx, token); err == nil {
-		t.Fatal("a released handle was accepted")
 	}
 }
 
@@ -834,36 +703,3 @@ func TestHandlesInsideFunctionTypes(t *testing.T) {
 	}
 }
 
-func TestHandlesAreReleased(t *testing.T) {
-	l := lib(t)
-	before := l.HandleCount()
-	for i := 0; i < 100; i++ {
-		if _, err := baml_sdk.Tokens(context.Background(), 5); err != nil {
-			t.Fatal(err)
-		}
-	}
-	waitFor(t, "handles to be released", func() bool { return l.HandleCount() <= before })
-}
-
-// ------------------------------------------------------------ the counts
-
-// Runs last (file order): after everything above, every count is back to
-// zero once Go and BAML have collected: host functions, host values and
-// handles Go holds, and the library's own handles, waiting host calls and
-// calls in flight.
-func TestEverythingReturnsToZero(t *testing.T) {
-	l := lib(t)
-	stats := func() map[string]any {
-		var m map[string]any
-		if err := json.Unmarshal(l.Stats(), &m); err != nil {
-			t.Fatal(err)
-		}
-		return m
-	}
-	waitFor(t, "every count to return to zero", func() bool {
-		s := stats()
-		return l.HostFnCount() == 0 && l.HostValueCount() == 0 && l.HandleCount() == 0 &&
-			s["handles"] == float64(0) && s["host_calls_waiting"] == float64(0) && s["calls_in_flight"] == float64(0)
-	})
-	t.Logf("host functions %d, host values %d, handles %d, library %v", l.HostFnCount(), l.HostValueCount(), l.HandleCount(), stats())
-}

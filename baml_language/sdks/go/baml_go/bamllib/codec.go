@@ -79,7 +79,12 @@ func (w *Writer) HostFn(p *Program, fn HostFn) {
 // Handle writes a handle the library issued (an instance of an opaque
 // class), and keeps it valid until the call ends.
 func (w *Writer) Handle(h *Handle) {
-	if h == nil || h.ID() == 0 || h.lib != w.lib || !h.pin() {
+	if h == nil {
+		// A zero wrapper: today's text.
+		w.Failf("uninitialized BAML opaque handle")
+		return
+	}
+	if h.ID() == 0 || h.lib != w.lib || !h.pin() {
 		w.Failf("only a value the BAML library returned (and that is not released) can be sent back")
 		return
 	}
@@ -148,6 +153,16 @@ func (w *Writer) rollback() {
 	w.fns = w.fns[:0]
 	w.tokens = w.tokens[:0]
 	w.unpinAll()
+}
+
+// takePins hands over the handles this write pinned (they stay pinned).
+func (w *Writer) takePins() []*Handle {
+	pins := append([]*Handle(nil), w.pins...)
+	for i := range w.pins {
+		w.pins[i] = nil
+	}
+	w.pins = w.pins[:0]
+	return pins
 }
 
 func (w *Writer) unpinAll() {
@@ -606,6 +621,9 @@ func (r *Reader) hostValueToken() any {
 		return nil
 	}
 	r.held = append(r.held, heldValue{token: token, value: v})
+	if r.prog.m.HostValue != nil {
+		return r.prog.m.HostValue(v)
+	}
 	return v
 }
 
