@@ -592,3 +592,35 @@ def test_a_changed_panic_is_sent_as_changed():
     with pytest.raises(BamlError) as e:
         s.apply_sync(cb, 1)
     assert e.value.value == "changed"
+
+
+def test_an_exception_whose_class_has_no_usable_name():
+    # The caller gets the same object back and BAML reads a message (today's
+    # back end panicked here and lost the object).
+    class Meta(type):
+        def __getattribute__(cls, k):
+            if k in ("__qualname__", "__name__"):
+                raise RuntimeError("no name")
+            return super().__getattribute__(k)
+
+    class NoName(Exception, metaclass=Meta):
+        pass
+
+    err = NoName("z")
+
+    def cb(x):
+        raise err
+
+    assert s.call_catch_host_sync(cb, 1) == "caught <unknown exception type>: <unknown exception type>: z"
+    with pytest.raises(NoName) as e:
+        s.pass_host_error_sync(cb, 1)
+    assert e.value is err
+
+
+def test_a_nested_error_outside_the_callback_throws_type_is_a_contract_violation():
+    # As today: a callback lets through a BamlError whose value its declared
+    # throws type (HostCallable) does not hold: an uncatchable panic, not a
+    # host error BAML code could catch.
+    with pytest.raises(BamlPanic) as e:
+        s.call_catch_host_sync(lambda x: s.throw_my_error_sync(1), 1)
+    assert e.value.class_name == "baml.panics.HostContractViolation"

@@ -138,6 +138,24 @@ def test_values_that_cross_as_handles_come_only_from_the_library():
         s.with_secret_sync(s.Secret(name="n", field_token="t"))
 
 
+
+def test_fields_of_a_handle_value_raise_a_clear_error():
+    # A class with a private field crosses as a handle: reading one of its
+    # public fields on the value the library returned says so, and never
+    # gives None or a stale value. It can still be sent back.
+    from baml_sdk._baml_native import NativeUnavailableError
+
+    x = s.make_secret_sync("n")
+    with pytest.raises(NativeUnavailableError, match="not available with the native back end"):
+        x.name
+    with pytest.raises(AttributeError):
+        x.name
+    assert not hasattr(x, "name")
+    assert s.with_secret_sync(x) == "n"
+    # One built in Python still has its fields.
+    assert s.Secret(name="m", field_token="t").name == "m"
+
+
 def test_bigint_literals_are_checked_on_the_host():
     # The library reads any bigint for a bigint literal; today's back end
     # refuses another value, and so does this one.

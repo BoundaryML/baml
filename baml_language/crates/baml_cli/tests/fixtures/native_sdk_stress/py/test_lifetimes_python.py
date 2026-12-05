@@ -629,3 +629,67 @@ def test_a_finalizer_that_calls_baml_does_not_deadlock():
         timeout=90,
     )
     assert r.returncode == 0 and "ok" in r.stdout, r.stderr[-2000:]
+
+
+
+def test_handles_a_kept_callback_returns_are_released_at_each_reply():
+    # The library keeps the handles of a reply it accepted until it has read
+    # it, so the runtime lets go of them as soon as the reply is handed over:
+    # 100,000 handles returned by a callback that stays registered do not
+    # pile up, during the call or after it.
+    gc.collect()
+    base = stats()["handles"]
+    peak = [0]
+
+    def inc(x):
+        return x + 1
+
+    def make(k):
+        if k % 10_000 == 0:
+            gc.collect()
+            peak[0] = max(peak[0], stats()["handles"] - base)
+        return s.cs_box_sync(inc)
+
+    holder = s.cs_holder_sync(make)
+    assert s.cs_holder_run_sync(holder, 100_000) == 100_000
+    assert peak[0] < 2_000, peak[0]
+    # The holder (one handle) still holds the callback.
+    assert settle(lambda: stats()["handles"] <= base + 1), stats()["handles"] - base
+    del holder
+
+
+def test_user_code_that_raises_fails_only_its_own_host_call():
+    # Whatever a callback's result or a coroutine raises (a result whose
+    # __class__ or attribute lookup raises, BaseException subclasses) fails
+    # that one host call; the event reader and other calls go on.
+    class BadClass:
+        @property
+        def __class__(self):
+            raise RuntimeError("no class")
+
+    class BadAttr:
+        def __getattribute__(self, k):
+            raise KeyboardInterrupt("attr")
+
+    st = rt.ensure()
+    for v in (BadClass(), BadAttr()):
+        with pytest.raises(BaseException):
+            s.cs_call_many_sync(lambda x, v=v: v, 1)
+        with pytest.raises(BaseException):
+            asyncio.run(s.cs_call_many(lambda x, v=v: v, 1))
+    for exc in (KeyboardInterrupt("k"), SystemExit(3), GeneratorExit(), asyncio.CancelledError("c")):
+        async def coro(x, exc=exc):
+            raise exc
+
+        def plain(x, exc=exc):
+            raise exc
+
+        for run in (lambda: asyncio.run(s.cs_call_many(coro, 1)), lambda: s.cs_call_many_sync(coro, 1),
+                    lambda: s.cs_call_many_sync(plain, 1)):
+            with pytest.raises(BaseException) as e:
+                run()
+            assert e.type is type(exc) or isinstance(e.value, asyncio.CancelledError), (exc, e.value)
+    assert st.broken is None
+    assert s.cs_call_many_sync(lambda x: x, 3) == 3
+    assert asyncio.run(s.cs_call_many(lambda x: x, 3)) == 3
+    assert settle(lambda: quiet() and not st.host_values)

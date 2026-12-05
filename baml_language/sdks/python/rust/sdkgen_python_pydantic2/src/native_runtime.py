@@ -686,6 +686,8 @@ def handle_obj(cls, hid):
     o = object.__new__(cls)
     ref = HandleRef(hid, _state)
     if not issubclass(cls, BamlOpaque):
+        if cls not in _field_guarded:
+            _guard_fields(cls)
         object.__setattr__(o, "__dict__", {})
         object.__setattr__(o, "__pydantic_fields_set__", set())
         object.__setattr__(o, "__pydantic_extra__", None)
@@ -693,6 +695,47 @@ def handle_obj(cls, hid):
     else:
         object.__setattr__(o, "_baml_handle", ref)
     return o
+
+
+class NativeFieldUnavailableError(NativeUnavailableError, AttributeError):
+    """A field of a class with a private field: such a value crosses as a
+    handle on the native back end, and the library does not give its
+    fields. An `AttributeError` too, so `hasattr` and `getattr` with a
+    default behave as for any missing attribute."""
+
+
+_field_guarded = set()
+
+
+def _guard_fields(cls):
+    """A class with a private field crosses as a handle: its instances from
+    the library have no field values. Reading one raises a clear error
+    (never None or a stale value). Set at run time, so type checkers see
+    the generated class unchanged."""
+    fields = set(getattr(cls, "model_fields", {}))
+    previous = cls.__dict__.get("__getattr__")
+    inherited = getattr(cls, "__getattr__", None)
+
+    def __getattr__(self, item):
+        if item in fields:
+            try:
+                private = object.__getattribute__(self, "__pydantic_private__")
+            except AttributeError:
+                private = None
+            if private and "_baml_handle" in private:
+                raise NativeFieldUnavailableError(
+                    f"{cls.__name__}.{item} is not available with the native back end: "
+                    f"{cls.__name__} has a private field, so it crosses as a handle and the "
+                    "library does not give its fields"
+                )
+        if previous is not None:
+            return previous(self, item)
+        if inherited is not None:
+            return inherited(self, item)
+        raise AttributeError(item)
+
+    setattr(cls, "__getattr__", __getattr__)
+    _field_guarded.add(cls)
 
 
 class NativeHandle:
@@ -909,14 +952,13 @@ class _HostFn:
     the call runs, else on a thread of their own). `ctx` is the context at
     the call."""
 
-    __slots__ = ("fn", "spec", "loop", "ctx", "name", "pins")
+    __slots__ = ("fn", "spec", "loop", "ctx", "name")
 
     def __init__(self, fn, spec):
         self.fn = fn
         self.spec = spec
         self.loop = None
         self.ctx = None
-        self.pins = []
         self.name = getattr(fn, "__qualname__", None) or type(fn).__name__
 
 
@@ -1129,10 +1171,22 @@ def _host_error_bytes(exc):
     # As today (pyo3's `PyErr` display): `<qualified class name>: <str>`.
     try:
         shown = str(exc)
-    except Exception:  # noqa: BLE001 - as pyo3 writes it
+    except BaseException:  # noqa: BLE001 - as pyo3 writes it
         shown = "<exception str() failed>"
-    message = f"{type(exc).__qualname__}: {shown}"
-    for text in (message, type(exc).__name__, "python"):
+    try:
+        qualname = type(exc).__qualname__
+        if not isinstance(qualname, str):
+            raise TypeError
+    except BaseException:  # noqa: BLE001 - a class with no usable name
+        qualname = "<unknown exception type>"
+    try:
+        name = type(exc).__name__
+        if not isinstance(name, str):
+            raise TypeError
+    except BaseException:  # noqa: BLE001
+        name = qualname
+    message = f"{qualname}: {shown}"
+    for text in (message, name, "python"):
         b = text.encode("utf-8", "backslashreplace")
         w += _U32p(len(b))
         w += b
@@ -1390,11 +1444,6 @@ class _State:
         self.pool_threads = 0
         self.pool_idle = 0
         self.pool_queued = 0
-        # call id -> handles the replies of its host calls sent, released
-        # when the call ends (`_hold_reply_pins`).
-        self.reply_pins = {}
-        # ids of the sync calls in flight that made host calls.
-        self.live_sync = set()
         self.call_task_adds = 0
         self._reply_sync = lib.baml_lib_reply_sync
         self._host_reply = lib.baml_lib_host_reply
@@ -2210,40 +2259,8 @@ class _State:
             raise RuntimeError("the BAML library refused the call (it is not initialized)") from None
         finally:
             self._close(call.seq)
-            if call.cids:
-                self._end_sync(call.cids)
             if pins:
                 _unpin(pins)
-
-    def _sync_host_call(self, call, cid):
-        """A host call of the sync call `call` (id `cid`): replies it sends
-        keep their handles until the call ends."""
-        if cid not in call.cids:
-            call.cids.add(cid)
-            with self.lock:
-                self.live_sync.add(cid)
-
-    def _end_sync(self, cids):
-        held = []
-        with self.lock:
-            for cid in cids:
-                self.live_sync.discard(cid)
-                held.extend(self.reply_pins.pop(cid, ()))
-        if held:
-            _unpin(held)
-
-    def _hold_reply_pins(self, h, cid, pins):
-        """Handles a reply sends must stay valid until the library has read
-        the reply, which it does on the BAML task after the reply is handed
-        over. They are released when the call that made the host call ends
-        (its tasks have read their replies by then); for a call that has
-        already ended (a task it started calls back), when the library
-        drops the host function."""
-        with self.lock:
-            if cid in self.running or cid in self.live_sync:
-                self.reply_pins.setdefault(cid, []).extend(pins)
-            else:
-                h.pins.extend(pins)
 
     def _ctypes_loop(self, st, kind, target, args, timeout, call):
         try:
@@ -2270,15 +2287,21 @@ class _State:
                     raise RuntimeError(f"baml_lib_call_sync failed ({rc})")
                 if res.kind != _EVENT_HOST_CALL:
                     return res.status, data, res.call
-                self._sync_host_call(call, res.call)
-                status, answer, tokens = self.run_host_call_here(res.host_fn, res.call, data, call)
+                status, answer, tokens, rpins = self.run_host_call_here(res.host_fn, res.call, data, call)
                 if tokens:
                     _commit_tokens(self, tokens)
                 # The library runs the call again: bytes it hands back from
                 # here on are covered (see `run_host_call_here`).
                 self._close(call.seq)
                 call.seq = self._open()
-                rc = self._reply_sync(res.reply, status, answer, len(answer), slot.buf, _SLOT_CAP, slot.pres)
+                try:
+                    rc = self._reply_sync(res.reply, status, answer, len(answer), slot.buf, _SLOT_CAP, slot.pres)
+                finally:
+                    # Accepted, the library keeps the reply's handles until it
+                    # has read it ("Handles in accepted bytes"); refused, it
+                    # never reads them.
+                    if rpins:
+                        _unpin(rpins)
                 if rc in (_UNKNOWN_REPLY, _WRONG_REPLY) and tokens:
                     _uncommit_tokens(self, tokens)
                 if rc < 0 or rc in (_UNKNOWN_REPLY, _WRONG_REPLY):
@@ -2401,6 +2424,11 @@ class _State:
             if isinstance(e, _NotAccepted):
                 raise RuntimeError("the BAML library is not initialized") from None
             raise
+        # The call has an id: the library keeps the handles its arguments
+        # name until it has read them ("Handles in accepted bytes").
+        if pins:
+            _unpin(pins)
+            pins = ()
         if r is not None:
             fut.set_result(r)
         try:
@@ -2466,8 +2494,10 @@ class _State:
     def _answer(self, h, cid, value=_MISSING, exc=None):
         """The reply to a host call: (status, bytes, host value sends). It
         never fails: whatever goes wrong while building it (the text, the
-        traceback, the encoding) still gives a reply. Handles the reply sends
-        stay pinned until the library has read it (`_hold_reply_pins`)."""
+        traceback, the encoding) still gives a reply: (status, bytes, host
+        value sends, pinned handles). The sender lets go of the pins once the
+        reply function returned: the library keeps the handles of a reply it
+        accepted until it has read it ("Handles in accepted bytes")."""
         _unpin(_take_reply()[0])
         try:
             status, data = self._reply(h, value, exc)
@@ -2482,9 +2512,7 @@ class _State:
                 e_any("a Python callback failed, and its error could not be described", w)
                 status, data = _REPLY_THREW, bytes(w)
         pins, tokens = _take_reply()
-        if pins:
-            self._hold_reply_pins(h, cid, pins)
-        return status, data, tokens
+        return status, data, tokens, pins
 
     def _reply(self, h, value, exc):
         """As today's back end:
@@ -2588,12 +2616,18 @@ class _State:
             return self._answer(h, cid, exc=e)
         return self._answer(h, cid, v)
 
-    def _send_reply(self, reply, status, answer, tokens):
+    def _send_reply(self, reply, status, answer, tokens, pins=()):
         """Answers a host-call event. The host values the reply sends are
-        counted first, and uncounted when the library did not take it."""
+        counted first, and uncounted when the library did not take it; its
+        handles are let go of once `host_reply` returned (accepted, the
+        library keeps them until it has read the reply)."""
         if tokens:
             _commit_tokens(self, tokens)
-        rc = self._host_reply(reply, status, answer, len(answer))
+        try:
+            rc = self._host_reply(reply, status, answer, len(answer))
+        finally:
+            if pins:
+                _unpin(pins)
         if rc != _OK and tokens:
             _uncommit_tokens(self, tokens)
 
@@ -2611,19 +2645,21 @@ class _State:
             # passed the function.
             where = (h.loop, h.ctx)
         p = _Payload(self, 0, data, functools.partial(self._host_call_lost, h, hid, reply, cid))
-        if h is not None and where is not None and where[0].is_running():
+        if h is not None and where is not None:
+            # A loop object is user code: whatever it raises sends this host
+            # call to a thread, never out of the event reader.
             try:
-                where[0].call_soon_threadsafe(self._dispatch_on_loop, h, reply, cid, p, where[1])
-                return
-            except RuntimeError:
-                pass  # closed meanwhile: run it on a thread
+                if where[0].is_running():
+                    where[0].call_soon_threadsafe(self._dispatch_on_loop, h, reply, cid, p, where[1])
+                    return
+            except Exception:  # noqa: BLE001 - closed meanwhile, or a loop that fails
+                pass
         try:
             self._submit(self._dispatch_on_thread, h, hid, reply, cid, p)
         except BaseException as e:  # noqa: BLE001 - one host call, not the pump
             _, _, seq = p.take()
             try:
-                status, answer, tokens = self._answer(h or _HostFn(None, _NO_SPEC), cid, exc=e)
-                self._send_reply(reply, status, answer, tokens)
+                self._send_reply(reply, *self._answer(h or _HostFn(None, _NO_SPEC), cid, exc=e))
             finally:
                 self._close(seq)
 
@@ -2683,7 +2719,7 @@ class _State:
         _, data, seq = p.take()
         try:
             if h is None:
-                status, answer, tokens = self._answer(
+                out = self._answer(
                     _HostFn(None, _NO_SPEC), cid, exc=RuntimeError(f"host function {hid} is not known (it was released)")
                 )
             else:
@@ -2691,12 +2727,12 @@ class _State:
                 def run():
                     return self.run_host_call_here(hid, cid, data)
 
-                status, answer, tokens = h.ctx.copy().run(run) if h.ctx is not None else run()
+                out = h.ctx.copy().run(run) if h.ctx is not None else run()
         except BaseException as e:  # noqa: BLE001 - a reply always goes out
-            status, answer, tokens = self._answer(h or _HostFn(None, _NO_SPEC), cid, exc=e)
+            out = self._answer(h or _HostFn(None, _NO_SPEC), cid, exc=e)
         finally:
             self._close(seq)
-        self._send_reply(reply, status, answer, tokens)
+        self._send_reply(reply, *out)
 
     def _dispatch_on_loop(self, h, reply, cid, p, call_ctx):
         """On the event loop of the call that is running the function: a
@@ -2706,8 +2742,7 @@ class _State:
         try:
             args = self._host_args(data, h.spec)
         except BaseException as e:  # noqa: BLE001
-            status, answer, tokens = self._answer(h, cid, exc=e)
-            self._send_reply(reply, status, answer, tokens)
+            self._send_reply(reply, *self._answer(h, cid, exc=e))
             return
         finally:
             self._close(seq)
@@ -2864,12 +2899,7 @@ class _State:
                 # The library let go of the closure: the Python function is
                 # released once no host call to it is still running (those
                 # hold it themselves), with the handles its replies pinned.
-                h = self.host_fns.pop(ev.host_fn, None)
-                if h is not None:
-                    with self.lock:
-                        held, h.pins = h.pins, []
-                    if held:
-                        _unpin(held)
+                self.host_fns.pop(ev.host_fn, None)
                 continue
             if kind == _EVENT_UNHANDLED:
                 _report_unhandled(ev.status, buf[: ev.len])
@@ -2884,15 +2914,11 @@ class _State:
                 self.running.pop(cid, None)
                 target = self.pending.pop(cid, None)
                 dec = self.decoders.pop(cid, None)
-                # The call ended: its tasks have read their replies.
-                held = self.reply_pins.pop(cid, None)
                 if target is None:
                     gone = self.abandoned.pop(cid, None)
                     if gone is None:
                         self.early[cid] = _Payload(self, status, data, functools.partial(self._discard_with, None))
                         early = True
-            if held:
-                _unpin(held)
             if early:
                 continue
             if gone is not None:
@@ -2908,8 +2934,8 @@ class _State:
             else:
                 try:
                     target.get_loop().call_soon_threadsafe(_set_result_or_discard, self, target, r, dec)
-                except RuntimeError:
-                    _set_result_or_discard(self, None, r, dec)  # its loop is closed
+                except Exception:  # noqa: BLE001 - its loop is closed (or fails): one result, not the reader
+                    _set_result_or_discard(self, None, r, dec)
 
 
 class _NotAccepted(Exception):
@@ -2921,14 +2947,12 @@ _POOL_MAX = min(32, (os.cpu_count() or 4) * 2)
 
 class _SyncCall:
     """A sync call in flight: its open sequence number while the library
-    runs it (None while one of its callbacks runs), and the call ids its
-    host calls came with."""
+    runs it (None while one of its callbacks runs)."""
 
-    __slots__ = ("seq", "cids")
+    __slots__ = ("seq",)
 
     def __init__(self, seq):
         self.seq = seq
-        self.cids = set()
 
 
 class _Payload:
@@ -3231,13 +3255,16 @@ class _Cffi:
                     raise RuntimeError(f"baml_lib_call_sync failed ({rc})")
                 if res.kind != _EVENT_HOST_CALL:
                     return res.status, data, res.call
-                st._sync_host_call(call, res.call)
-                status, answer, tokens = st.run_host_call_here(res.host_fn, res.call, data, call)
+                status, answer, tokens, rpins = st.run_host_call_here(res.host_fn, res.call, data, call)
                 if tokens:
                     _commit_tokens(st, tokens)
                 st._close(call.seq)
                 call.seq = st._open()
-                rc = self.reply(res.reply, status, answer, len(answer), out, _SLOT_CAP, res)
+                try:
+                    rc = self.reply(res.reply, status, answer, len(answer), out, _SLOT_CAP, res)
+                finally:
+                    if rpins:
+                        _unpin(rpins)
                 if rc in (_UNKNOWN_REPLY, _WRONG_REPLY) and tokens:
                     _uncommit_tokens(st, tokens)
                 if rc < 0 or rc in (_UNKNOWN_REPLY, _WRONG_REPLY):
