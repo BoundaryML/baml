@@ -4018,12 +4018,22 @@ fn shared_unions_cross_flat() {
     );
     assert_eq!(returned("null_nested", arg(vec![0])), vec![0]);
 
-    // Thrown: the self-describing form, whatever the declared type.
+    // Thrown: self-describing, and under a union throws type in the member
+    // form (tag 16, one index into the flat members, the typed form).
     assert_eq!(h.func("throw_ou")["throws"], flat3);
     for (value, thrown) in [
-        (cat(&[vec![1], dyn_int(7)]), dyn_int(7)),
-        (cat(&[vec![1], dyn_str("a")]), dyn_str("a")),
-        (cat(&[vec![1], dyn_bool(true)]), dyn_bool(true)),
+        (
+            cat(&[vec![1], dyn_int(7)]),
+            cat(&[vec![16], w32(0), w64(7)]),
+        ),
+        (
+            cat(&[vec![1], dyn_str("a")]),
+            cat(&[vec![16], w32(1), W::new().str("a").bytes()]),
+        ),
+        (
+            cat(&[vec![1], dyn_bool(true)]),
+            cat(&[vec![16], w32(2), vec![1]]),
+        ),
     ] {
         let r = h.sync("throw_ou", &arg(value));
         assert_eq!(r.0, THREW, "{}", text(&r));
@@ -5053,6 +5063,39 @@ function pn_user() -> int {
     baml.sys.panic("bad")
 }
 function pn_shift(n: int) -> int { 1 << n }
+function make_list_echo() -> ((string[] | int[]) -> string[] | int[] throws never) throws never {
+    (x: string[] | int[]) -> string[] | int[] throws never { x }
+}
+function make_map_echo() -> ((map<string, int> | map<string, string>) -> map<string, int> | map<string, string> throws never) throws never {
+    (x: map<string, int> | map<string, string>) -> map<string, int> | map<string, string> throws never { x }
+}
+function make_nested_echo() -> (((string | int)[]) -> (string | int)[] throws never) throws never {
+    (x: (string | int)[]) -> (string | int)[] throws never { x }
+}
+function make_pick_echo() -> ((Pick) -> Pick throws never) throws never {
+    (x: Pick) -> Pick throws never { x }
+}
+function make_unknown_echo() -> ((unknown) -> unknown throws never) throws never {
+    (x: unknown) -> unknown throws never { x }
+}
+function hf_union(f: (string[] | int[]) -> int throws never, pick: bool) -> int {
+    if (pick) {
+        let xs: int[] = [];
+        f(xs)
+    } else {
+        let ss: string[] = [];
+        f(ss)
+    }
+}
+function throw_lists(pick: bool) -> int throws string[] | int[] {
+    if (pick) {
+        let xs: int[] = [];
+        throw xs
+    } else {
+        let ss: string[] = ["a"];
+        throw ss
+    }
+}
 function hv_nap(v: baml.host.Value, ms: int) -> int {
     baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
     ms
@@ -6653,4 +6696,103 @@ fn shared_panic_replies_pass_on_what_the_library_reports() {
             "{v}"
         );
     }
+}
+
+/// Library to host, a self-describing value under a declared union names its
+/// member (tag 16, the run-time member, its typed form), as a host names one
+/// to the library: a function value's result, a host function's argument, an
+/// exported function's thrown value, and positions nested in them. Under
+/// `unknown` the value stays plain.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shared_member_form_from_the_library() {
+    let h = hv_host();
+    let call = |make: &str, arg: Vec<u8>| -> Vec<u8> {
+        let f = handle_of(&h.returned(make, h.sync(make, &[])));
+        let mut args = W::new().u32(1);
+        args.0.extend(arg);
+        let r = h.call_value_sync(f, &args.bytes());
+        assert_eq!(r.0, RETURNED, "{make}: {}", text(&r));
+        assert_eq!(h.release(f), OK);
+        r.1
+    };
+    // Lists, empty and not, as each member.
+    for (m, typed) in [
+        (0u32, W::new().u32(0)),
+        (1, W::new().u32(0)),
+        (0, W::new().u32(1).str("a")),
+        (1, W::new().u32(2).i64(4).i64(5)),
+    ] {
+        let sent = member(m, typed);
+        assert_eq!(
+            call("make_list_echo", sent.clone()),
+            sent,
+            "list member {m}"
+        );
+    }
+    // Maps, empty and not.
+    for (m, typed) in [
+        (0u32, W::new().u32(0)),
+        (1, W::new().u32(0)),
+        (0, W::new().u32(1).str("k").i64(1)),
+        (1, W::new().u32(1).str("k").str("v")),
+    ] {
+        let sent = member(m, typed);
+        assert_eq!(call("make_map_echo", sent.clone()), sent, "map member {m}");
+    }
+    // Nested: the elements of a list of unions.
+    let mut list = W::new().u8(7).u32(2);
+    list.0.extend(member(1, W::new().i64(5)));
+    list.0.extend(member(0, W::new().str("a")));
+    let list = list.bytes();
+    assert_eq!(call("make_nested_echo", list.clone()), list);
+    // A class field: a listed class is typed, its union field an index.
+    let pick = h.type_id("Pick");
+    let mut sent = W::new().u8(10).u32(pick);
+    sent.0.extend(member(1, W::new().i64(3)));
+    let sent = sent.i64(9).bytes();
+    let back = W::new().u8(10).u32(pick).u32(1).i64(3).i64(9).bytes();
+    assert_eq!(call("make_pick_echo", sent), back);
+    // Under `unknown`: plain.
+    let empty = W::new().u8(7).u32(0).bytes();
+    assert_eq!(call("make_unknown_echo", empty.clone()), empty);
+    // A host function called with each member.
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let s2 = Arc::clone(&seen);
+    h.add_host_fn(1400, move |args| {
+        s2.lock().unwrap().push(args.to_vec());
+        Some((0, dyn_int(0)))
+    });
+    for pick in [true, false] {
+        let v = h.returned(
+            "hf_union",
+            h.run(
+                "hf_union",
+                &host_fn_arg(W::new(), 1400).arg().u8(u8::from(pick)).bytes(),
+            ),
+        );
+        assert_eq!(v, json!(0));
+    }
+    let seen = seen.lock().unwrap().clone();
+    let mut want_int = W::new().u32(1);
+    want_int.0.extend(member(1, W::new().u32(0)));
+    let mut want_str = W::new().u32(1);
+    want_str.0.extend(member(0, W::new().u32(0)));
+    assert_eq!(seen, vec![want_int.bytes(), want_str.bytes()]);
+    // An exported function's thrown value (indices into the flat members
+    // `describe` gives for its throws type).
+    let throws = &h.func("throw_lists")["throws"]["members"];
+    let index_of = |of: &str| {
+        throws
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|m| m["of"]["kind"] == of)
+            .unwrap_or_else(|| panic!("no {of}[] in {throws}")) as u32
+    };
+    let r = h.sync("throw_lists", &W::new().arg().u8(1).bytes());
+    assert_eq!(r.0, THREW, "{}", text(&r));
+    assert_eq!(r.1, member(index_of("int"), W::new().u32(0)));
+    let r = h.sync("throw_lists", &W::new().arg().u8(0).bytes());
+    assert_eq!(r.1, member(index_of("string"), W::new().u32(1).str("a")));
 }

@@ -1407,7 +1407,7 @@ impl Library {
         &self,
         worker: &mut OSWorker,
         task: *mut BexTask,
-        return_ty: *const TypeObject,
+        declared: Declared,
         origin: Origin,
         cause: u8,
         ctl: &CallControl,
@@ -1432,7 +1432,14 @@ impl Library {
         if t.has_exception == 0 {
             // SAFETY: `boot_out` is the rooted result; encoding does not allocate
             // (a null type means the self-describing form).
-            return match unsafe { enc.encode(t.boot_out, return_ty, 0) } {
+            let r = if declared.self_describing {
+                // SAFETY: as above.
+                unsafe { enc.encode_dynamic_as(t.boot_out, declared.ret, 0) }
+            } else {
+                // SAFETY: as above.
+                unsafe { enc.encode(t.boot_out, declared.ret, 0) }
+            };
+            return match r {
                 Ok(()) => {
                     *pins = std::mem::take(&mut enc.pins);
                     (Status::Returned, enc.out)
@@ -1463,7 +1470,14 @@ impl Library {
             Status::Threw
         };
         // SAFETY: as above.
-        match unsafe { enc.encode_dynamic(e, 0) } {
+        // A thrown value against the declared throws type (a union names its
+        // member); a panic is no value of it.
+        let throws = if status == Status::Threw {
+            declared.throws
+        } else {
+            std::ptr::null()
+        };
+        match unsafe { enc.encode_dynamic_as(e, throws, 0) } {
             Ok(()) => {
                 *pins = std::mem::take(&mut enc.pins);
                 (status, enc.out)
@@ -1477,6 +1491,16 @@ impl Library {
             }
         }
     }
+}
+
+/// What a finished call's result and thrown value are declared as.
+#[derive(Clone, Copy)]
+struct Declared {
+    ret: *const TypeObject,
+    /// The result crosses self-describing (a call through a function value),
+    /// read against `ret`; else in the typed form of `ret`.
+    self_describing: bool,
+    throws: *const TypeObject,
 }
 
 /// The status of a call that a cause ended (cancel, deadline, refused host
@@ -2048,9 +2072,25 @@ impl ServiceCall for Request {
             ServiceOutcome::Refused(why) => ended_by(&self.lib.program, cause, &self.ctl)
                 .unwrap_or((Status::Refused, why.into_bytes())),
             ServiceOutcome::Completed => {
-                let return_ty = match self.target {
-                    Target::Export(f, _) => f.return_ty,
-                    Target::Callable(_) => std::ptr::null(),
+                // An exported function's result is typed; a function value's
+                // is self-describing. Both thrown values are self-describing,
+                // read against the declared throws type.
+                let declared = match (&self.target, self.callable) {
+                    (&Target::Export(f, id), _) => Declared {
+                        ret: f.return_ty,
+                        self_describing: false,
+                        throws: self.lib.program.info(id).throws,
+                    },
+                    (&Target::Callable(_), Some(layout)) => Declared {
+                        ret: layout.sig.ret,
+                        self_describing: true,
+                        throws: layout.sig.throws,
+                    },
+                    (&Target::Callable(_), None) => Declared {
+                        ret: std::ptr::null(),
+                        self_describing: true,
+                        throws: std::ptr::null(),
+                    },
                 };
                 // A function value or future returned as the whole result is
                 // issued under the declared return type (so it can be passed back).
@@ -2067,7 +2107,7 @@ impl ServiceCall for Request {
                 // SAFETY: forwarded scheduler contract (live slot, no parking).
                 unsafe {
                     self.lib
-                        .outcome(worker, task, return_ty, origin, cause, &self.ctl, &mut pins)
+                        .outcome(worker, task, declared, origin, cause, &self.ctl, &mut pins)
                 }
             }
         };

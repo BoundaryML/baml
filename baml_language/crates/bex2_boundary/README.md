@@ -121,7 +121,7 @@ A tag byte, then:
 | 11 | value of a listed enum | `u32` type id, `u32` variant index |
 | 12 | handle | `u64` handle, then `u8` kind: `0` function, `1` future, `2` object. Same layout both ways; the library ignores the kind it receives. Host → library, a function or future handle is refused here (it carries no type to check, see Handles). Instances of listed opaque classes use tag 10 instead (type id, then the handle) |
 | 15 | host function | `u64` host function id. Host → library only, and refused wherever the value is self-describing (it has no declared function type there) |
-| 16 | union member | `u32` index into the flat member list (see Unions and optionals), then the value in that member's typed form. Host → library only, and only where the declared type has two or more flat members (see the typed form) |
+| 16 | union member | `u32` index into the flat member list (see Unions and optionals), then the value in that member's typed form. Both directions, and only where the declared type has two or more flat members. Host → library: in a typed argument, a host function's result or thrown value, an argument of a call through a function value (see the typed form and Host functions). Library → host: wherever the library writes a self-describing value whose declared type is such a union, naming the member that is the value's run-time type: a host call's arguments, the result and thrown value of a call through a function value, an exported function's thrown value, the positions the self-describing form reaches inside those (list and tuple items, map keys and values), and the fields of an unlisted instance (tag 13). A value no member takes (an error the runtime raises that the throws type does not name) is written as it is. Under `unknown`, or where the type is not a union, it is never written |
 | 17 | host value | `u64` token (see Host values). Both directions |
 | 13 | instance of a class that is not listed | class name (`len`, UTF-8), `len` field count, then per field: name (`len`, UTF-8) and the value self-describing. Library → host only (thrown runtime errors, for example) |
 | 14 | value of an enum that is not listed | enum name, variant name (each `len`, UTF-8). Library → host only |
@@ -424,8 +424,11 @@ Worked examples. `i64(7)` is the 8 bytes of 7, `u32(n)` the 4 bytes of n,
 | | `null` | `00` | `00` |
 | `string[] \| int[]` | `[]` | self-describing `07 u32(0)` is ambiguous and refused; `10 u32(1) u32(0)` names `int[]` | `u32(0) u32(0)` for a list BAML built as a `string[]` or with no element type; `u32(1) u32(0)` for one built as an `int[]` (the member that is its run-time type) |
 
-A thrown value is always self-describing, whatever its declared type: `7`
-thrown from a function that `throws (int | string)? | bool` is `02 i64(7)`.
+A thrown value is always self-describing. Under a declared throws type that
+is a union of two or more flat members it is written in the member form:
+`7` thrown from a function that `throws (int | string)? | bool` is
+`10 u32(0) i64(7)`; under `throws unknown` (or none declared) it is
+`02 i64(7)`.
 
 ## Arguments
 

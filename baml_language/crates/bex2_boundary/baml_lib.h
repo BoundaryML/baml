@@ -163,6 +163,17 @@ extern "C" {
                                            Panicked with that value, whatever the throws
                                            type. Any other value is a contract violation */
 
+/* Self-describing tag of a union member (both directions): then the u32 index into the
+   flat member list describe gives, then the value in that member's typed form. Only where
+   the declared type is a union of two or more flat members. From the library (format 5,
+   added while 5 was unreleased) it names the member that is the value's run-time type in:
+   the arguments of a host call (BAML_LIB_EVENT_HOST_CALL / BAML_LIB_HOST_CALL bytes), the
+   result and thrown value of a call with target kind 1, the thrown value of an exported
+   function (status THREW), list and tuple items and map keys and values inside those, and
+   the fields of an unlisted instance (tag 13). A value no member takes is written plain;
+   under `unknown` or a non-union type it never appears. To the library: README.md. */
+#define BAML_LIB_TAG_MEMBER 16
+
 /* Self-describing tag of a host value (format 5): then a u64 token the host chose.
    The same 9 bytes in the typed form, wherever the declared type is baml.host.Value. */
 #define BAML_LIB_TAG_HOST_VALUE 17
