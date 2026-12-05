@@ -9,8 +9,8 @@ import { submitSignup } from './action';
 
 export const metadata = createMetadata({
   description:
-    'Join weekly live onboarding or request an engineering session for your team.',
-  ogTitle: 'Get started with Boundary',
+    'Preview Boundary Cloud early access and optional live onboarding.',
+  ogTitle: 'Boundary Cloud early access',
   path: '/eap',
   title: 'Early Access',
 });

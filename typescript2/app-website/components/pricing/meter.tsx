@@ -4,17 +4,8 @@ import { type ReactNode, useLayoutEffect, useRef, useState } from 'react';
 import { LAMB_PATHS } from '@/components/home/lamb';
 import { ScenePlayer } from '@/components/home/scene-player';
 
-// How the meter keeps the bill down, shown as the mechanism itself rather than told: on the left
-// what a program records, on the right what Boundary Cloud stores, and the bill under both.
-//
-// - Repeated values: every value is stored under a hash of its content, so the same value sent again
-//   finds itself already stored and adds nothing. Values are content-addressed in BCS today; billing
-//   a repeat once is the founders' decision, not yet in its billing code.
-// - Field names: a class's definition is stored once and never billed; each value points at it with
-//   short IDs, so a field's name never reaches the bill. That's the runtime's size model
-//   (`logical_bytes_approx_v1`, baml_language/crates/btel_snapshot/src/logical_bytes.rs).
-//
-// Sizes are kept round enough to follow; the hashes are made up.
+// The Cloud usage ledger counts each capture. Storage can reuse objects with the same fingerprint.
+// The sizes and fingerprints shown here are illustrative.
 
 const size = (bytes: number) =>
   bytes >= 1_000_000
@@ -23,18 +14,15 @@ const size = (bytes: number) =>
       ? `${(bytes / 1000).toFixed(1)} KB`
       : `${bytes} B`;
 
-// Billed is purple, free is green, both bright: what you don't pay for should be as easy to see as
-// what you do.
-const FREE = '#4ade80';
-const FREE_BG = 'rgba(74,222,128,0.14)';
+const INCLUDED = '#4ade80';
+const INCLUDED_BG = 'rgba(74,222,128,0.14)';
 
-/** A recorded value: purple when it's billed, green when it's free. */
 function Chip({
-  billed,
+  counted,
   children,
   on,
 }: {
-  billed: boolean;
+  counted: boolean;
   children: string;
   on: boolean;
 }) {
@@ -44,10 +32,14 @@ function Chip({
       style={{
         background: !on
           ? 'transparent'
-          : billed
+          : counted
             ? 'rgba(202,170,242,0.18)'
-            : FREE_BG,
-        color: !on ? 'var(--color-ink)' : billed ? 'var(--color-clover)' : FREE,
+            : INCLUDED_BG,
+        color: !on
+          ? 'var(--color-ink)'
+          : counted
+            ? 'var(--color-clover)'
+            : INCLUDED,
       }}
     >
       {children}
@@ -55,7 +47,6 @@ function Chip({
   );
 }
 
-/** The tag at the end of a line: the price, or "free" in green. */
 function Tag({
   bytes,
   on,
@@ -69,11 +60,11 @@ function Tag({
     <span
       className="shrink-0 font-sans text-[12px] transition-opacity duration-300"
       style={{
-        color: bytes ? 'var(--color-clover)' : FREE,
+        color: bytes ? 'var(--color-clover)' : INCLUDED,
         opacity: on ? 1 : 0,
       }}
     >
-      {bytes ? `+${size(bytes)}` : (text ?? 'free')}
+      {bytes ? `+${size(bytes)}` : (text ?? 'included')}
     </span>
   );
 }
@@ -128,11 +119,11 @@ function Repeated({ step }: { step: number }) {
   // The row that just matched an existing hash, to flash it.
   const hit = step > 0 && !isNew(step - 1) ? SENT[step - 1].hash : null;
   const sent = seen.reduce((sum, s) => sum + s.bytes, 0);
-  const billed = stored.reduce((sum, s) => sum + s.bytes, 0);
+  const storedBytes = stored.reduce((sum, s) => sum + s.bytes, 0);
   return (
     <Scene
-      billed={billed}
-      free={sent - billed}
+      primary={{ label: 'Captured data', value: size(sent) }}
+      secondary={{ label: 'Stored once', value: size(storedBytes) }}
       left={
         <Pane title="What your program sends">
           {SENT.map((s, i) => {
@@ -148,14 +139,14 @@ function Repeated({ step }: { step: number }) {
                     {s.label === 'prompt' ? `call ${s.call}  ` : '        '}
                     {s.label}:{' '}
                   </span>
-                  <Chip billed={isNew(i)} on={on}>
+                  <Chip counted={isNew(i)} on={on}>
                     {s.value}
                   </Chip>
                 </span>
                 <Tag
                   bytes={isNew(i) ? s.bytes : undefined}
                   on={on}
-                  text="free, already stored"
+                  text="already stored"
                 />
               </div>
             );
@@ -175,13 +166,13 @@ function Repeated({ step }: { step: number }) {
                 <span className="text-ink">{s.value}</span>
               </span>
               <span className="shrink-0 font-sans text-[12px] text-muted">
-                {hit === s.hash ? 'match, free' : size(s.bytes)}
+                {hit === s.hash ? 'match' : size(s.bytes)}
               </span>
             </div>
           ))}
         </Pane>
       }
-      say="We fingerprint every value by its content. Send the same prompt again and the fingerprint matches what’s stored, so it isn’t billed again."
+      say="A repeated prompt reuses the stored copy. Each capture of that prompt counts toward your data allowance."
     />
   );
 }
@@ -286,7 +277,7 @@ function Images({ step }: { step: number }) {
   const stored = seen.filter((_, i) => first(i)).map((s) => s.pic);
   const hit = step > 0 && !first(step - 1) ? SHOTS[step - 1].pic : null;
   const sent = seen.reduce((sum, s) => sum + PICS[s.pic].bytes, 0);
-  const billed = stored.reduce((sum, p) => sum + PICS[p].bytes, 0);
+  const storedBytes = stored.reduce((sum, p) => sum + PICS[p].bytes, 0);
   // When an image matches one already stored, an arrow runs from it to the stored copy.
   const box = useRef<HTMLDivElement>(null);
   const [arrow, setArrow] = useState<{
@@ -360,20 +351,20 @@ function Images({ step }: { step: number }) {
           >
             <span className="flex h-full items-center justify-center">
               <span className="whitespace-nowrap rounded-full bg-clover px-2 py-0.5 font-sans text-[11px] font-medium text-black">
-                same fingerprint #{arrow.hash} · $0
+                same fingerprint #{arrow.hash}
               </span>
             </span>
           </foreignObject>
         </svg>
       )}
       <Scene
-        billed={billed}
-        free={sent - billed}
+        primary={{ label: 'Captured data', value: size(sent) }}
+        secondary={{ label: 'Stored once', value: size(storedBytes) }}
         left={
           <Pane title="What your program sends">
             {CALLS.map((images, call) => (
               <div
-                className="flex items-center gap-4 pt-1 pb-9"
+                className="flex items-center gap-2 pt-1 pb-9 sm:gap-4"
                 // biome-ignore lint/suspicious/noArrayIndexKey: fixed calls
                 key={call}
               >
@@ -400,7 +391,7 @@ function Images({ step }: { step: number }) {
                       <span
                         className="absolute top-full left-1/2 mt-1 -translate-x-1/2 text-center font-sans text-[10px] leading-tight transition-opacity"
                         style={{
-                          color: fresh ? 'var(--color-clover)' : FREE,
+                          color: fresh ? 'var(--color-clover)' : INCLUDED,
                           opacity: on ? 1 : 0,
                         }}
                       >
@@ -408,7 +399,7 @@ function Images({ step }: { step: number }) {
                           #{PICS[pic].hash}
                         </span>
                         <span className="block whitespace-nowrap">
-                          {fresh ? `+${size(PICS[pic].bytes)}` : 'free'}
+                          {fresh ? `+${size(PICS[pic].bytes)}` : 'match'}
                         </span>
                       </span>
                     </span>
@@ -437,52 +428,45 @@ function Images({ step }: { step: number }) {
                   </span>
                 </span>
                 <span className="shrink-0 font-sans text-[12px] text-muted">
-                  {hit === pic ? 'match, free' : size(PICS[pic].bytes)}
+                  {hit === pic ? 'match' : size(PICS[pic].bytes)}
                 </span>
               </div>
             ))}
           </Pane>
         }
-        say="We fingerprint every image by its content. The same logo on every call has the same fingerprint, so it’s stored once and billed once."
+        say="The logo has the same fingerprint on every call, so Cloud stores it once. Each capture counts toward your data allowance."
       />
     </div>
   );
 }
 
-// ---------- what you pay for ----------
+// ---------- what counts toward usage ----------
 
-// Everything one call records, in the order it lands. Free lines are the call's identity and timing
-// and the type it uses; billed lines are a field's value, and that field's name rides along free.
-// The free sizes are rough: enough to show how much comes along at no charge.
 type Rec =
-  | { bytes: number; key: string; kind: 'call' }
+  | { key: string; kind: 'call' }
   | {
       bytes: number;
       kind: 'field';
       name: string;
-      nameBytes: number;
       value: string;
     };
 
 const RECORD: Rec[] = [
-  { bytes: 19, key: 'function  draft_reply(ticket)', kind: 'call' },
-  { bytes: 16, key: 'started   10:42:07.118', kind: 'call' },
-  { bytes: 8, key: 'took      1.84s', kind: 'call' },
-  { bytes: 64, key: 'type info class Ticket { … }', kind: 'call' },
-  { bytes: 4, kind: 'field', name: 'ticket_id', nameBytes: 9, value: '4812' },
+  { key: 'function  draft_reply(ticket)', kind: 'call' },
+  { key: 'started   10:42:07.118', kind: 'call' },
+  { key: 'took      1.84s', kind: 'call' },
+  { bytes: 4, kind: 'field', name: 'ticket_id', value: '4812' },
   {
     bytes: 11,
     kind: 'field',
     name: 'customer_email',
-    nameBytes: 14,
     value: '"sam@acme.co"',
   },
-  { bytes: 4, kind: 'field', name: 'priority', nameBytes: 8, value: 'High' },
+  { bytes: 4, kind: 'field', name: 'priority', value: 'High' },
   {
     bytes: 21,
     kind: 'field',
     name: 'body',
-    nameBytes: 4,
     value: '"My refund came twice."',
   },
 ];
@@ -491,19 +475,12 @@ const COUNT_STEPS = RECORD.length;
 
 function Counts({ step }: { step: number }) {
   const seen = RECORD.slice(0, step);
-  const billed = seen.reduce(
-    (sum, r) => sum + (r.kind === 'field' ? r.bytes : 0),
-    0,
-  );
-  const free = seen.reduce(
-    (sum, r) => sum + (r.kind === 'call' ? r.bytes : r.nameBytes),
-    0,
-  );
   const fieldsSeen = seen.filter((r) => r.kind === 'field');
+  const capturedBytes = fieldsSeen.reduce((sum, field) => sum + field.bytes, 0);
   return (
     <Scene
-      billed={billed}
-      free={free}
+      primary={{ label: 'Captured data', value: size(capturedBytes) }}
+      secondary={{ label: 'Span', value: step > 0 ? 'Included' : '—' }}
       left={
         <Pane title="What one call records">
           {RECORD.map((r, i) => {
@@ -516,7 +493,7 @@ function Counts({ step }: { step: number }) {
                   style={{ opacity: on ? 1 : 0.25 }}
                 >
                   <span className="min-w-0 truncate whitespace-pre">
-                    <Chip billed={false} on={on}>
+                    <Chip counted={false} on={on}>
                       {r.key}
                     </Chip>
                   </span>
@@ -531,10 +508,8 @@ function Counts({ step }: { step: number }) {
                 style={{ opacity: on ? 1 : 0.25 }}
               >
                 <span className="min-w-0 truncate whitespace-pre">
-                  <Chip billed={false} on={on}>
-                    {`${name}:`}
-                  </Chip>{' '}
-                  <Chip billed on={on}>
+                  <span className="text-muted">{name}:</span>{' '}
+                  <Chip counted on={on}>
                     {r.value}
                   </Chip>
                 </span>
@@ -545,40 +520,37 @@ function Counts({ step }: { step: number }) {
         </Pane>
       }
       right={
-        <Pane title="What we store">
+        <Pane title="What counts">
           <p
             className="font-sans text-[11px] uppercase tracking-[0.08em]"
-            style={{ color: FREE }}
+            style={{ color: INCLUDED }}
           >
-            Free
+            Included separately
           </p>
           <ul className="font-sans text-[13px] leading-relaxed text-ink-2">
-            {[
-              ['The call: name, start, duration', step >= 3],
-              ['Type information, stored once for every call', step >= 4],
-              ['Field names, as short IDs', fieldsSeen.length > 0],
-            ].map(([text, on]) => (
-              <li
-                className="flex items-center gap-2 transition-opacity duration-500"
-                key={String(text)}
-                style={{ opacity: on ? 1 : 0.25 }}
-              >
-                <span style={{ color: FREE }}>✓</span>
-                {text}
-              </li>
-            ))}
+            {RECORD.slice(0, 3).map(
+              (entry, i) =>
+                entry.kind === 'call' && (
+                  <li
+                    className="flex items-center gap-2 transition-opacity duration-500"
+                    key={entry.key}
+                    style={{ opacity: i < step ? 1 : 0.25 }}
+                  >
+                    <span style={{ color: INCLUDED }}>✓</span>
+                    {entry.key}
+                  </li>
+                ),
+            )}
           </ul>
           <p className="mt-4 font-sans text-[11px] uppercase tracking-[0.08em] text-clover">
-            Billed
+            Counts toward the allowance
           </p>
           <div className="break-words">
             <span className="text-muted">{'{ '}</span>
             {fieldsSeen.map((r, i) => (
-              <span key={r.kind === 'field' ? r.name : i}>
+              <span key={r.name}>
                 <span className="text-ink-2">{i + 1}:</span>
-                <span className="text-clover">
-                  {r.kind === 'field' ? r.value : ''}
-                </span>
+                <span className="text-clover">{r.value}</span>
                 {i < fieldsSeen.length - 1 && (
                   <span className="text-muted">, </span>
                 )}
@@ -588,7 +560,7 @@ function Counts({ step }: { step: number }) {
           </div>
         </Pane>
       }
-      say="You pay for the values. The call’s name, timing, type information and every field name come along free."
+      say="The captured ticket fields count toward the allowance. The call’s span and timing are included separately. Sizes are illustrative."
     />
   );
 }
@@ -596,14 +568,14 @@ function Counts({ step }: { step: number }) {
 // ---------- the frame ----------
 
 function Scene({
-  billed,
-  free,
+  primary,
+  secondary,
   left,
   right,
   say,
 }: {
-  billed: number;
-  free: number;
+  primary: { label: string; value: string };
+  secondary: { label: string; value: string };
   left: ReactNode;
   right: ReactNode;
   say: string;
@@ -616,18 +588,18 @@ function Scene({
       </div>
       <div className="grid grid-cols-2 gap-4 border-t border-rule bg-white/[0.02] px-5 py-4 sm:grid-cols-[9.5rem_9.5rem_minmax(0,1fr)] sm:items-center sm:gap-6">
         <div>
-          <p className="text-[12px] text-muted">Billed</p>
+          <p className="text-[12px] text-muted">{primary.label}</p>
           <p className="mt-0.5 font-display text-[32px] leading-none font-medium text-clover tabular-nums">
-            {size(billed)}
+            {primary.value}
           </p>
         </div>
         <div>
-          <p className="text-[12px] text-muted">Free</p>
+          <p className="text-[12px] text-muted">{secondary.label}</p>
           <p
             className="mt-0.5 font-display text-[32px] leading-none font-medium tabular-nums"
-            style={{ color: FREE }}
+            style={{ color: INCLUDED }}
           >
-            {size(free)}
+            {secondary.value}
           </p>
         </div>
         {/* Fixed widths and height, so nothing shifts as the numbers count up or the line changes. */}
@@ -640,12 +612,12 @@ function Scene({
 }
 
 const SCENES = [
-  { steps: COUNT_STEPS, title: 'What you pay for', View: Counts },
+  { steps: COUNT_STEPS, title: 'What counts', View: Counts },
   { steps: SHOTS.length, title: 'Images', View: Images },
   { steps: SENT.length, title: 'Repeated values', View: Repeated },
 ];
 
-/** The billing scenes, in the shared player. */
+/** Captured-data examples in the shared player. */
 export function Meter() {
   return <ScenePlayer scenes={SCENES} />;
 }
