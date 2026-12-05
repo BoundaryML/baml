@@ -17,7 +17,7 @@ use crate::{BlockId, MirFunctionBody, Terminator};
 /// Check that `body`'s CFG is reducible. On failure, returns the blocks left
 /// once every acyclic part is peeled away: a cycle with more than one entry,
 /// and what only it reaches.
-pub(crate) fn check(body: &MirFunctionBody<'_>) -> Result<(), Vec<BlockId>> {
+pub(crate) fn check(body: &MirFunctionBody) -> Result<(), Vec<BlockId>> {
     let succs: Vec<Vec<usize>> = body
         .blocks
         .iter()

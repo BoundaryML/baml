@@ -100,7 +100,7 @@ approved_prefixes = ["compiler", "builtins", "builtins2", "compiler2", "type", "
 # the same shape), not a prefix + word.
 # `test_impact` is one name: `baml_test_impact`, the test-selection analysis
 # behind `baml test --since REV --incremental`.
-approved_suffixes = ["artifact", "bcu", "compiler2_hir_ty", "project_root", "test_impact", "test_support"]
+approved_suffixes = ["artifact", "bcu", "compiler2_hir_ty", "mir_linker", "project_root", "test_impact", "test_support"]
 test_crate_exceptions = ["baml_tests"]
 embed_crates = ["bex_project"]
 # The Rust SDK runtime crate keeps the `bridge_rust` folder (mirroring

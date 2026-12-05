@@ -7,9 +7,9 @@ use baml_type::{DeclName, ParamTy, Ty};
 
 use super::decide::{Arm, Decision, Resolved, decide_dispatch, decide_type_keyed, frame_params};
 use crate::{
-    BasicBlock, BlockId, Constant, Local, LocalDecl, MirFunctionBody, Operand, Place,
-    RuntimeLowering, RuntimeTy, Rvalue, Statement, StatementKind, Terminator, TyTemplate, TypeTest,
-    optimize::contract,
+    BasicBlock, BcuLookup, BlockId, Constant, DeclRuntimeTy, Local, LocalDecl, MirFunctionBody,
+    ModuleInterner, Operand, Place, RuntimeLowering, RuntimeTy, Rvalue, Statement, StatementKind,
+    Terminator, TyTemplate, TypeTest, optimize::contract,
 };
 
 /// The value arguments of a call laid out as `layout` (positional when
@@ -21,10 +21,10 @@ use crate::{
 pub(crate) fn arguments_for_callee<'db>(
     db: &'db dyn crate::Db,
     func: FunctionRef<'db>,
-    values: &[Operand<'db>],
+    values: &[Operand],
     layout: Option<&baml_type::CallLayout>,
     has_trace: bool,
-) -> Vec<Operand<'db>> {
+) -> Vec<Operand> {
     let native = crate::function_layout(db, func);
     let (values, trace) = if has_trace {
         let (trace, values) = values
@@ -44,7 +44,7 @@ pub(crate) fn arguments_for_callee<'db>(
                 crate::function_display_name(db, func)
             )
         });
-    let mut arguments: Vec<Operand<'db>> = slots
+    let mut arguments: Vec<Operand> = slots
         .into_iter()
         .map(|slot| match slot {
             Some(index) => values[index].clone(),
@@ -81,21 +81,30 @@ impl<'a> Frame<'a> {
         &self.params
     }
 
-    pub(crate) fn template(&self, ty: &Ty<DeclName>) -> TyTemplate {
+    pub(crate) fn decl_template(&self, ty: &Ty<DeclName>) -> baml_type::TyTemplate<DeclName> {
         crate::tir2_to_template(ty, &self.runtime, &self.params)
+    }
+
+    pub(crate) fn template(
+        &self,
+        interner: &mut ModuleInterner<'_>,
+        ty: &Ty<DeclName>,
+    ) -> TyTemplate {
+        let decl = self.decl_template(ty);
+        interner.intern_template(&decl)
     }
 }
 
 /// Apply [`decide`] at every dispatch of `body`. Whether anything changed.
-pub(crate) fn resolve_dispatches<'db>(
-    db: &'db dyn crate::Db,
+pub(crate) fn resolve_dispatches(
+    interner: &mut ModuleInterner<'_>,
     frame: &Frame<'_>,
-    body: &mut MirFunctionBody<'db>,
+    body: &mut MirFunctionBody,
 ) -> bool {
     let mut changed = false;
     let mut block = 0;
     while block < body.blocks.len() {
-        changed |= resolve_block(db, frame, body, BlockId(block));
+        changed |= resolve_block(interner, frame, body, BlockId(block));
         block += 1;
     }
     changed
@@ -105,25 +114,25 @@ pub(crate) fn resolve_dispatches<'db>(
 /// blocks appended to the body, and a statement's continuation moves to one,
 /// so a caller walking the blocks by index reaches the rest. Whether the
 /// block changed.
-pub(crate) fn resolve_block<'db>(
-    db: &'db dyn crate::Db,
+pub(crate) fn resolve_block(
+    interner: &mut ModuleInterner<'_>,
     frame: &Frame<'_>,
-    body: &mut MirFunctionBody<'db>,
+    body: &mut MirFunctionBody,
     block: BlockId,
 ) -> bool {
     let mut changed = false;
     let mut index = 0;
     while index < body.blocks[block.0].statements.len() {
-        changed |= resolve_statement(db, frame, body, block, index);
+        changed |= resolve_statement(interner, frame, body, block, index);
         index += 1;
     }
-    resolve_terminator(db, frame, body, block) || changed
+    resolve_terminator(interner, frame, body, block) || changed
 }
 
-fn resolve_terminator<'db>(
-    db: &'db dyn crate::Db,
+fn resolve_terminator(
+    interner: &mut ModuleInterner<'_>,
     frame: &Frame<'_>,
-    body: &mut MirFunctionBody<'db>,
+    body: &mut MirFunctionBody,
     block: BlockId,
 ) -> bool {
     let Some(call) = body.blocks[block.0].terminator.clone() else {
@@ -142,33 +151,42 @@ fn resolve_terminator<'db>(
     };
     let receiver = &args[ntypeargs + self_arg];
     let Some((receiver_ty, decision)) =
-        decide_dispatch(db, &frame.params, body, receiver, iface, method)
+        decide_dispatch(interner, &frame.params, body, receiver, iface, method)
     else {
         return false;
     };
     match decision {
         Decision::Stays => false,
         Decision::Direct(resolved) => {
-            let direct = direct_call(db, frame, body, block, &resolved, &call, receiver.clone());
+            let direct = direct_call(
+                interner,
+                frame,
+                body,
+                block,
+                &resolved,
+                &call,
+                receiver.clone(),
+            );
             body.blocks[block.0].terminator = Some(direct);
             true
         }
         Decision::Split(arms) => {
-            let tests = arm_tests(db, frame, &arms);
-            let receiver = receiver_local(db, body, block, receiver, receiver_ty);
+            let tests = arm_tests(interner, frame, &arms);
+            let receiver_bcu_ty = interner.intern_runtime_ty(&receiver_ty);
+            let receiver = receiver_local(interner, body, block, receiver, receiver_bcu_ty);
             split(
-                db,
+                interner,
                 frame,
                 body,
                 block,
                 receiver,
                 &arms,
                 tests,
-                &mut |body, at, decision, narrowed, _| {
+                &mut |interner, body, at, decision, narrowed, _| {
                     let receiver = Operand::Copy(Place::Local(narrowed));
                     let terminator = match decision {
                         Decision::Direct(resolved) => {
-                            direct_call(db, frame, body, at, resolved, &call, receiver)
+                            direct_call(interner, frame, body, at, resolved, &call, receiver)
                         }
                         _ => with_receiver(&call, receiver),
                     };
@@ -181,9 +199,9 @@ fn resolve_terminator<'db>(
 }
 
 fn resolve_statement<'db>(
-    db: &'db dyn crate::Db,
+    interner: &mut ModuleInterner<'db>,
     frame: &Frame<'_>,
-    body: &mut MirFunctionBody<'db>,
+    body: &mut MirFunctionBody,
     block: BlockId,
     index: usize,
 ) -> bool {
@@ -200,26 +218,31 @@ fn resolve_statement<'db>(
             type_args,
         } => {
             let Some((receiver_ty, decision)) =
-                decide_dispatch(db, &frame.params, body, &receiver, &iface, &method)
+                decide_dispatch(interner, &frame.params, body, &receiver, &iface, &method)
             else {
                 return false;
             };
             // The value one arm binds, on `receiver` declared `receiver_ty`.
-            let bound = |decision: &Decision<'db>,
-                         receiver: Operand<'db>,
-                         receiver_ty: &RuntimeTy| match decision {
-                Decision::Direct(resolved) => crate::lower::bound_method(
-                    resolved.func,
-                    receiver,
-                    Some(receiver_ty),
-                    |ty| frame.template(ty),
-                    resolved
+            let bound = |interner: &mut ModuleInterner<'db>,
+                         decision: &Decision<'db>,
+                         receiver: Operand,
+                         receiver_ty: &DeclRuntimeTy| match decision {
+                Decision::Direct(resolved) => {
+                    let explicit_templates: Vec<TyTemplate> = resolved
                         .frame
                         .iter()
-                        .map(|ty| frame.template(ty))
+                        .map(|ty| frame.template(interner, ty))
                         .chain(type_args.iter().cloned())
-                        .collect(),
-                ),
+                        .collect();
+                    crate::lower::bound_method(
+                        interner,
+                        resolved.func,
+                        receiver,
+                        Some(receiver_ty),
+                        |interner, ty| frame.template(interner, ty),
+                        explicit_templates,
+                    )
+                }
                 _ => Rvalue::MakeVirtualBoundMethod {
                     iface: iface.clone(),
                     method: method.clone(),
@@ -230,25 +253,27 @@ fn resolve_statement<'db>(
             match &decision {
                 Decision::Stays => false,
                 Decision::Direct(_) => {
-                    let value = bound(&decision, receiver, &receiver_ty);
+                    let value = bound(interner, &decision, receiver, &receiver_ty);
                     set_value(body, block, index, value);
                     true
                 }
                 Decision::Split(arms) => {
-                    let tests = arm_tests(db, frame, arms);
+                    let tests = arm_tests(interner, frame, arms);
                     let continuation = split_block_after(body, block, index);
-                    let receiver = receiver_local(db, body, block, &receiver, receiver_ty);
+                    let receiver_bcu_ty = interner.intern_runtime_ty(&receiver_ty);
+                    let receiver =
+                        receiver_local(interner, body, block, &receiver, receiver_bcu_ty);
                     split(
-                        db,
+                        interner,
                         frame,
                         body,
                         block,
                         receiver,
                         arms,
                         tests,
-                        &mut |body, at, decision, narrowed, narrowed_ty| {
+                        &mut |interner, body, at, decision, narrowed, narrowed_ty| {
                             let receiver = Operand::Copy(Place::Local(narrowed));
-                            let value = bound(decision, receiver, narrowed_ty);
+                            let value = bound(interner, decision, receiver, narrowed_ty);
                             assign(body, at, destination.clone(), value);
                             body.blocks[at.0].terminator = Some(Terminator::Goto {
                                 target: continuation,
@@ -264,7 +289,7 @@ fn resolve_statement<'db>(
             iface,
             method,
             type_args,
-        } => match decide_type_keyed(db, &frame.params, &self_ty, &iface, &method) {
+        } => match decide_type_keyed(interner, &frame.params, &self_ty, &iface, &method) {
             Decision::Stays => false,
             // Lowering names a type-keyed reference whose `Self` decides it,
             // own type arguments included, and the inliner copies none whose
@@ -275,13 +300,14 @@ fn resolve_statement<'db>(
                     "internal compiler error: the type-keyed reference to {method} is \
                      decided but holds its own type arguments as operands"
                 );
-                let templates = resolved.frame.iter().map(|ty| frame.template(ty)).collect();
-                set_value(
-                    body,
-                    block,
-                    index,
-                    crate::lower::resolved_function_value(resolved.func, templates),
-                );
+                let templates = resolved
+                    .frame
+                    .iter()
+                    .map(|ty| frame.template(interner, ty))
+                    .collect();
+                let value =
+                    crate::lower::resolved_function_value(interner, resolved.func, templates);
+                set_value(body, block, index, value);
                 true
             }
             Decision::Split(_) => {
@@ -297,14 +323,14 @@ fn resolve_statement<'db>(
 /// owner frame loaded there, then the call's own type arguments, then its
 /// value arguments in the callee's parameter order.
 pub(crate) fn direct_call<'db>(
-    db: &'db dyn crate::Db,
+    interner: &mut ModuleInterner<'db>,
     frame: &Frame<'_>,
-    body: &mut MirFunctionBody<'db>,
+    body: &mut MirFunctionBody,
     at: BlockId,
     resolved: &Resolved<'db>,
-    call: &Terminator<'db>,
-    receiver: Operand<'db>,
-) -> Terminator<'db> {
+    call: &Terminator,
+    receiver: Operand,
+) -> Terminator {
     let Terminator::VirtualCall {
         has_trace,
         layout,
@@ -319,17 +345,18 @@ pub(crate) fn direct_call<'db>(
     else {
         unreachable!("only a `virtual_call` becomes a direct call")
     };
-    let mut type_args: Vec<Operand<'db>> = resolved
+    let mut type_args: Vec<Operand> = resolved
         .frame
         .iter()
         .map(|ty| {
-            let local = push_local(db, body, RuntimeTy::type_type());
+            let local = push_local(interner, body, RuntimeTy::type_type());
+            let template = frame.template(interner, ty);
             assign(
                 body,
                 at,
                 Place::Local(local),
                 Rvalue::LoadType {
-                    template: frame.template(ty),
+                    template,
                     scoped_ty: None,
                 },
             );
@@ -338,19 +365,21 @@ pub(crate) fn direct_call<'db>(
         .collect();
     type_args.extend(args[..ntypeargs].iter().cloned());
     let values = arguments_for_callee(
-        db,
+        interner.db(),
         resolved.func,
         &args[ntypeargs..],
         Some(&layout),
         has_trace,
     );
     debug_assert!(self_arg < values.len(), "the receiver is a value argument");
-    let callee = Operand::Constant(Constant::Function(resolved.func));
-    let (args, ntypeargs) = crate::signature::direct_call_operands(db, &callee, type_args, values);
+    let func_id = interner.intern_func(resolved.func);
+    let callee = Operand::Constant(Constant::Function(func_id));
+    let (args, ntypeargs) =
+        crate::signature::direct_call_operands(interner, &callee, type_args, values);
     // The function named may return `never` where the interface's method
     // does not.
     let (destination, target) =
-        never_continuation(db, body, at, resolved.func, destination, target);
+        never_continuation(interner, body, at, resolved.func, destination, target);
     Terminator::Call {
         has_trace,
         callee,
@@ -367,22 +396,25 @@ pub(crate) fn direct_call<'db>(
 /// return `never` writes a `never` local and continues nowhere, whatever the
 /// replaced call's callee type said: a new local and an `unreachable` block.
 /// Any other call keeps `destination` and `target`.
-pub(crate) fn never_continuation(
-    db: &dyn crate::Db,
-    body: &mut MirFunctionBody<'_>,
+pub(crate) fn never_continuation<'db>(
+    lookup: &(impl BcuLookup<'db> + ?Sized),
+    body: &mut MirFunctionBody,
     at: BlockId,
-    function: FunctionRef<'_>,
+    function: FunctionRef<'db>,
     destination: Place,
     target: BlockId,
 ) -> (Place, BlockId) {
-    if !returns_never(db, function)
+    if !returns_never(lookup.db(), function)
         || matches!(&destination, Place::Local(local) if matches!(body.locals[local.0].ty, RuntimeTy::Never))
     {
         return (destination, target);
     }
     let dead = push_block_like(body, at);
     body.blocks[dead.0].terminator = Some(Terminator::Unreachable);
-    (Place::Local(push_local(db, body, RuntimeTy::Never)), dead)
+    (
+        Place::Local(push_local(lookup, body, RuntimeTy::Never)),
+        dead,
+    )
 }
 
 /// Whether `function` is declared to return `never`, once the aliases of
@@ -393,14 +425,14 @@ pub(crate) fn returns_never(db: &dyn crate::Db, function: FunctionRef<'_>) -> bo
         baml_type::Ty::Never => true,
         baml_type::Ty::TypeAlias(head) => matches!(
             crate::RuntimeLowering::of(db, head.root()).convert(ty),
-            RuntimeTy::Never
+            crate::DeclRuntimeTy::Never
         ),
         _ => false,
     }
 }
 
 /// `call`, a `virtual_call`, dispatching on `receiver` instead.
-fn with_receiver<'db>(call: &Terminator<'db>, receiver: Operand<'db>) -> Terminator<'db> {
+fn with_receiver(call: &Terminator, receiver: Operand) -> Terminator {
     let mut call = call.clone();
     let Terminator::VirtualCall {
         args,
@@ -417,16 +449,16 @@ fn with_receiver<'db>(call: &Terminator<'db>, receiver: Operand<'db>) -> Termina
 
 /// The test of each arm but the last, worked out before the body changes:
 /// what a `match` arm `let v: Member` tests ([`crate::lower::arm_test_template`]).
-fn arm_tests<'db>(
-    db: &'db dyn crate::Db,
+fn arm_tests(
+    interner: &mut ModuleInterner<'_>,
     frame: &Frame<'_>,
     arms: &[Arm<'_>],
-) -> Vec<TypeTest<'db>> {
+) -> Vec<TypeTest> {
     arms[..arms.len() - 1]
         .iter()
         .map(|arm| {
             crate::lower::arm_test_template(&arm.member, &frame.runtime, &frame.params)
-                .and_then(|template| crate::lower::type_test_of(db, template))
+                .and_then(|template| crate::lower::type_test_of(interner, template))
                 .unwrap_or_else(|| {
                     panic!(
                         "internal compiler error: a union member `{:?}` the dispatch decides \
@@ -440,17 +472,17 @@ fn arm_tests<'db>(
 
 /// The local `receiver` is, or a new one declared `ty` holding it, copied at
 /// the end of `block`.
-fn receiver_local<'db>(
-    db: &dyn crate::Db,
-    body: &mut MirFunctionBody<'db>,
+fn receiver_local(
+    interner: &ModuleInterner<'_>,
+    body: &mut MirFunctionBody,
     block: BlockId,
-    receiver: &Operand<'db>,
+    receiver: &Operand,
     ty: RuntimeTy,
 ) -> Local {
     if let Operand::Copy(Place::Local(local)) | Operand::Move(Place::Local(local)) = receiver {
         return *local;
     }
-    let local = push_local(db, body, ty);
+    let local = push_local(interner, body, ty);
     assign(
         body,
         block,
@@ -460,22 +492,32 @@ fn receiver_local<'db>(
     local
 }
 
+type SplitArmFn<'a, 'db> = &'a mut dyn FnMut(
+    &mut ModuleInterner<'db>,
+    &mut MirFunctionBody,
+    BlockId,
+    &Decision<'db>,
+    Local,
+    &DeclRuntimeTy,
+);
+
 /// Make `block` end in the per-member test of `receiver` and give each arm a
-/// block: `arm(body, arm_block, decision, narrowed, narrowed_ty)` fills it,
+/// block: `arm(interner, body, arm_block, decision, narrowed, narrowed_ty)` fills it,
 /// where `narrowed` holds the value as the arm's member. `tests` are the
 /// tests of every arm but the last ([`arm_tests`]); the last arm takes what
 /// is left.
 #[expect(clippy::too_many_arguments)]
 fn split<'db>(
-    db: &'db dyn crate::Db,
+    interner: &mut ModuleInterner<'db>,
     frame: &Frame<'_>,
-    body: &mut MirFunctionBody<'db>,
+    body: &mut MirFunctionBody,
     block: BlockId,
     receiver: Local,
     arms: &[Arm<'db>],
-    tests: Vec<TypeTest<'db>>,
-    arm: &mut dyn FnMut(&mut MirFunctionBody<'db>, BlockId, &Decision<'db>, Local, &RuntimeTy),
+    tests: Vec<TypeTest>,
+    arm: SplitArmFn<'_, 'db>,
 ) {
+    let db = interner.db();
     let union_ty = body.local(receiver).ty.clone();
     let mut current = block;
     let mut tests = tests.into_iter();
@@ -484,7 +526,7 @@ fn split<'db>(
         let source = match tests.next() {
             Some(test) => {
                 let next = push_block_like(body, block);
-                let snapshot = push_local(db, body, union_ty.clone());
+                let snapshot = push_local(interner, body, union_ty.clone());
                 assign(
                     body,
                     current,
@@ -506,15 +548,17 @@ fn split<'db>(
                 receiver
             }
         };
-        let narrowed_ty = crate::canonical_ty(db, frame.runtime.convert(&member.member));
+        let narrowed_decl_ty =
+            crate::ir::canonical_decl_ty(db, frame.runtime.convert(&member.member));
         // The arm's test, or the arms before it, have shown the value is of
         // the member's type; when the member is not a subtype of the union
         // (a literal's primitive), through the union's members it covers.
-        let source_ty = body.local(source).ty.clone();
+        let source_decl_ty = interner.resolve_runtime_ty(&body.local(source).ty);
         let facts = baml_compiler2_hir_ty::facts::Facts::new(db);
-        let source = match contract::meet(db, &facts, &source_ty, &narrowed_ty) {
-            Some(meet) => {
-                let covered = push_local(db, body, meet);
+        let source = match contract::meet(db, &facts, &source_decl_ty, &narrowed_decl_ty) {
+            Some(meet_decl) => {
+                let meet_bcu = interner.intern_runtime_ty(&meet_decl);
+                let covered = push_local(interner, body, meet_bcu);
                 let value = Operand::Copy(Place::Local(source));
                 assign(
                     body,
@@ -526,20 +570,32 @@ fn split<'db>(
             }
             None => source,
         };
-        let narrowed = push_local(db, body, narrowed_ty.clone());
+        let narrowed_bcu_ty = interner.intern_runtime_ty(&narrowed_decl_ty);
+        let narrowed = push_local(interner, body, narrowed_bcu_ty);
         let value = Operand::Copy(Place::Local(source));
-        let from = body.local(source).ty.clone();
-        let value = contract::type_change(db, &facts, value, &from, &narrowed_ty);
+        let from_decl = interner.resolve_runtime_ty(&body.local(source).ty);
+        let value = contract::type_change(interner, &facts, value, &from_decl, &narrowed_decl_ty);
         assign(body, arm_block, Place::Local(narrowed), value);
-        arm(body, arm_block, &member.decision, narrowed, &narrowed_ty);
+        arm(
+            interner,
+            body,
+            arm_block,
+            &member.decision,
+            narrowed,
+            &narrowed_decl_ty,
+        );
     }
 }
 
-fn push_local(db: &dyn crate::Db, body: &mut MirFunctionBody<'_>, ty: RuntimeTy) -> Local {
+fn push_local<'db>(
+    lookup: &(impl BcuLookup<'db> + ?Sized),
+    body: &mut MirFunctionBody,
+    ty: RuntimeTy,
+) -> Local {
     let local = Local(body.locals.len());
     body.locals.push(LocalDecl {
         name: None,
-        ty: crate::canonical_ty(db, ty),
+        ty: crate::canonical_ty(lookup, ty),
         span: None,
         scope_span: None,
         is_captured: false,
@@ -550,7 +606,7 @@ fn push_local(db: &dyn crate::Db, body: &mut MirFunctionBody<'_>, ty: RuntimeTy)
 }
 
 /// A new block under the same handler, shielding and inline scope as `like`.
-fn push_block_like(body: &mut MirFunctionBody<'_>, like: BlockId) -> BlockId {
+fn push_block_like(body: &mut MirFunctionBody, like: BlockId) -> BlockId {
     let id = BlockId(body.blocks.len());
     let model = &body.blocks[like.0];
     let mut block = BasicBlock::new(id);
@@ -559,12 +615,12 @@ fn push_block_like(body: &mut MirFunctionBody<'_>, like: BlockId) -> BlockId {
     block.unwind = model.unwind;
     block.handling = model.handling;
     block.shielded = model.shielded;
-    block.inline.clone_from(&model.inline);
+    block.inline = model.inline;
     body.blocks.push(block);
     id
 }
 
-fn assign<'db>(body: &mut MirFunctionBody<'db>, block: BlockId, place: Place, value: Rvalue<'db>) {
+fn assign(body: &mut MirFunctionBody, block: BlockId, place: Place, value: Rvalue) {
     body.blocks[block.0].statements.push(Statement {
         kind: StatementKind::Assign {
             destination: place,
@@ -574,7 +630,7 @@ fn assign<'db>(body: &mut MirFunctionBody<'db>, block: BlockId, place: Place, va
     });
 }
 
-fn set_value<'db>(body: &mut MirFunctionBody<'db>, block: BlockId, index: usize, new: Rvalue<'db>) {
+fn set_value(body: &mut MirFunctionBody, block: BlockId, index: usize, new: Rvalue) {
     if let StatementKind::Assign { value, .. } = &mut body.blocks[block.0].statements[index].kind {
         *value = new;
     }
@@ -583,7 +639,7 @@ fn set_value<'db>(body: &mut MirFunctionBody<'db>, block: BlockId, index: usize,
 /// Move what follows statement `index` of `block`, its terminator included,
 /// to a new block, and drop the statement itself; `block` is left without a
 /// terminator. The new block.
-fn split_block_after(body: &mut MirFunctionBody<'_>, block: BlockId, index: usize) -> BlockId {
+fn split_block_after(body: &mut MirFunctionBody, block: BlockId, index: usize) -> BlockId {
     let continuation = push_block_like(body, block);
     let rest = body.blocks[block.0].statements.split_off(index + 1);
     body.blocks[block.0].statements.truncate(index);

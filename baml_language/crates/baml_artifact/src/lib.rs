@@ -249,6 +249,8 @@ pub enum ArtifactKind {
     /// (`baml_sdkgen_types::ProgramDescriptor`). Never written to an
     /// artifact header; it only names the payload in embedded-decode errors.
     ProgramDescriptor,
+    /// A package's compiled MIR module (`.bcu`, `baml_bcu::BcuModule`).
+    BcuModule,
 }
 
 impl ArtifactKind {
@@ -258,6 +260,7 @@ impl ArtifactKind {
             Self::PackageInterface => "package interface",
             Self::PackedProgram => "packed program",
             Self::ProgramDescriptor => "program descriptor",
+            Self::BcuModule => "compilation unit",
         }
     }
 
@@ -266,7 +269,7 @@ impl ArtifactKind {
             Self::Program | Self::ProgramDescriptor => {
                 "regenerate baml_sdk and rebuild the bridge from the same commit"
             }
-            Self::PackageInterface => {
+            Self::PackageInterface | Self::BcuModule => {
                 "recompile the package and runtime with the same BAML toolchain"
             }
             Self::PackedProgram => "re-run baml pack with the matching BAML toolchain",
@@ -750,6 +753,21 @@ mod tests {
         assert!(matches!(
             decode::<String>(ArtifactKind::PackageInterface, b"not an artifact"),
             Err(Error::Truncated { .. })
+        ));
+    }
+
+    #[test]
+    fn bcu_module_round_trips_and_rejects_wrong_kind() {
+        let artifact = encode(ArtifactKind::BcuModule, &"module-payload").unwrap();
+        let decoded: String = decode(ArtifactKind::BcuModule, &artifact).unwrap();
+        assert_eq!(decoded, "module-payload");
+
+        assert!(matches!(
+            decode::<String>(ArtifactKind::PackageInterface, &artifact),
+            Err(Error::WrongKind {
+                expected: ArtifactKind::PackageInterface,
+                actual: ArtifactKind::BcuModule,
+            })
         ));
     }
 }

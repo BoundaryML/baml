@@ -378,7 +378,9 @@ dependencies = [
  "baml_version",
  "borsh",
  "indexmap",
+ "num-bigint",
  "sha2 0.10.9",
+ "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -518,12 +520,14 @@ version = "0.0.0-beta"
 dependencies = [
  "baml_artifact",
  "baml_base",
+ "baml_bcu",
  "baml_builtins2",
  "baml_compiler2_ast",
  "baml_compiler2_hir",
  "baml_compiler2_hir_ty",
  "baml_compiler2_mir",
  "baml_linker_types",
+ "baml_mir_linker",
  "baml_type",
  "baml_type_runtime",
  "bex_vm_types",
@@ -533,6 +537,7 @@ dependencies = [
  "rayon",
  "rustc-hash 2.1.2",
  "salsa",
+ "text-size",
 ]
 
 [[package]]
@@ -601,7 +606,10 @@ dependencies = [
 name = "baml_compiler2_mir"
 version = "0.0.0-beta"
 dependencies = [
+ "baml_artifact",
  "baml_base",
+ "baml_bcu",
+ "baml_builtins2",
  "baml_compiler2_ast",
  "baml_compiler2_hir",
  "baml_compiler2_hir_ty",
@@ -610,10 +618,13 @@ dependencies = [
  "baml_type_runtime",
  "indexmap",
  "num-bigint",
+ "rayon",
  "rustc-hash 2.1.2",
  "salsa",
  "smol_str",
  "subenum",
+ "text-size",
+ "toml 0.8.23",
 ]
 
 [[package]]
@@ -646,6 +657,7 @@ version = "0.0.0-beta"
 dependencies = [
  "baml_artifact",
  "baml_base",
+ "baml_bcu",
  "baml_builtins2",
  "baml_compiler2_ast",
  "baml_compiler2_emit",
@@ -655,6 +667,7 @@ dependencies = [
  "baml_compiler_diagnostics",
  "baml_linker",
  "baml_linker_types",
+ "baml_mir_linker",
  "baml_parser",
  "baml_project_root",
  "baml_type",
@@ -860,6 +873,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "baml_mir_linker"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_artifact",
+ "baml_base",
+ "baml_bcu",
+ "baml_type",
+ "indexmap",
+ "rayon",
+ "rustc-hash 2.1.2",
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "baml_pack_host"
 version = "0.0.0-beta"
 dependencies = [
@@ -1026,6 +1053,7 @@ version = "0.0.0-beta"
 dependencies = [
  "baml_artifact",
  "baml_base",
+ "baml_bcu",
  "baml_builtins2",
  "baml_builtins2_codegen",
  "baml_cli",
@@ -1041,6 +1069,7 @@ dependencies = [
  "baml_fmt",
  "baml_linker",
  "baml_linker_types",
+ "baml_mir_linker",
  "baml_parser",
  "baml_syntax",
  "baml_test_support",

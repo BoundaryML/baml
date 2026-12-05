@@ -142,9 +142,11 @@ pub fn prime_file_indexes_parallel(db: &ProjectDatabase) {
     rayon::scope(move |s| {
         for (chunk, db) in chunks.into_iter().zip(handles) {
             s.spawn(move |_| {
-                for file in chunk {
-                    let _ = baml_compiler2_hir::file_semantic_index(&db, *file);
-                }
+                salsa::attach_allow_change(&db, || {
+                    for file in chunk {
+                        let _ = baml_compiler2_hir::file_semantic_index(&db, *file);
+                    }
+                });
             });
         }
     });
@@ -224,8 +226,9 @@ pub fn check_files_parallel(db: &ProjectDatabase, files: &[SourceFile]) -> Vec<V
         for ((chunk_index, chunk), db) in chunks.into_iter().zip(handles) {
             let tx = tx.clone();
             s.spawn(move |_| {
-                let out: Vec<Vec<Diagnostic>> =
-                    chunk.iter().map(|file| check_file(&db, *file)).collect();
+                let out: Vec<Vec<Diagnostic>> = salsa::attach_allow_change(&db, || {
+                    chunk.iter().map(|file| check_file(&db, *file)).collect()
+                });
                 // Receiver outlives the scope; a send only fails if it
                 // dropped early, which would mean a panic elsewhere.
                 let _ = tx.send((chunk_index, out));

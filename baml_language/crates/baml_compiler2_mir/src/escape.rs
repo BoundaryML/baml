@@ -26,11 +26,12 @@ use baml_base::{LangPackage, SourceRoot, SourceRootKind};
 use baml_compiler2_hir::loc::{DeclRef, FunctionLoc};
 use baml_compiler2_hir_ty::extern_loc::{ClassRef, FunctionRef};
 use baml_type::Literal;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use crate::{
-    Constant, IntrinsicOp, Local, MirFunction, MirFunctionBody, MirFunctionKind, Operand, OptLevel,
-    Place, RuntimeTy, Rvalue, StatementKind, Terminator,
+    BcuLookup, BcuResolver, Constant, FuncId, IntrinsicOp, Local, MirFunction, MirFunctionBody,
+    MirFunctionKind, Operand, OptLevel, Place, RuntimeTy, Rvalue, StatementKind, Terminator,
+    TypeDefId,
 };
 
 /// Locality mask of a node that is shared whatever the caller passes.
@@ -109,7 +110,7 @@ impl EscapeFacts {
     /// The parameters `operand`'s value and everything reachable from it are
     /// thread-local given, the condition for passing it as a thread-local
     /// argument. `0` for a value that is no object.
-    pub fn operand_needs(&self, operand: &Operand<'_>) -> u64 {
+    pub fn operand_needs(&self, operand: &Operand) -> u64 {
         let (Operand::Copy(place) | Operand::Move(place)) = operand else {
             return 0;
         };
@@ -141,16 +142,16 @@ impl EscapeFacts {
 
 /// Classify every object `body` names. `arity` is the parameter count;
 /// parameters are `_1..=_arity`. Calls to functions with a summary
-/// ([`escape_summary`]) in `root` or the stdlib are seen through, at `opt`.
+/// ([`escape_summary`]) in `lookup.root()` or the stdlib are seen through, at `opt`.
 pub fn analyze<'db>(
-    db: &'db dyn crate::Db,
-    root: SourceRoot,
-    body: &MirFunctionBody<'db>,
+    lookup: &(impl BcuLookup<'db> + ?Sized),
+    body: &MirFunctionBody,
     arity: usize,
     opt: OptLevel,
 ) -> EscapeFacts {
-    let types = Types::new(db, root, body);
-    let mut facts = build(db, body, opt, None, &types).finish(arity);
+    let db = lookup.db();
+    let types = Types::new(lookup, body);
+    let mut facts = build(lookup, body, opt, None, &types).finish(arity);
     let builtins = Builtins::new(db);
     let calls: Vec<_> = body
         .blocks
@@ -171,7 +172,7 @@ pub fn analyze<'db>(
         .map(|call| match call {
             Some((callee, values))
                 if builtins
-                    .effect(callee)
+                    .effect(lookup, callee)
                     .is_some_and(|effect| effect.arity > 0) =>
             {
                 match values.first() {
@@ -188,10 +189,10 @@ pub fn analyze<'db>(
         .iter()
         .map(|call| {
             let (callee, values) = call.as_ref()?;
-            let Some(DeclRef::Source(_)) = static_callee(callee) else {
+            let Some(DeclRef::Source(_)) = static_callee(lookup, callee) else {
                 return None;
             };
-            if builtins.effect(callee).is_some() {
+            if builtins.effect(lookup, callee).is_some() {
                 return None;
             }
             let needs: Box<[u64]> = values
@@ -214,15 +215,14 @@ pub fn analyze<'db>(
 /// Usable while lowering is still in progress, where a callee's summary would
 /// ask for MIR that depends on this body.
 pub fn analyze_local<'db>(
-    db: &'db dyn crate::Db,
-    root: SourceRoot,
-    body: &MirFunctionBody<'db>,
+    lookup: &(impl BcuLookup<'db> + ?Sized),
+    body: &MirFunctionBody,
     arity: usize,
     opt: OptLevel,
 ) -> EscapeFacts {
-    let types = Types::new(db, root, body);
+    let types = Types::new(lookup, body);
     let mut graph = Graph::new(body.locals.len(), &types);
-    walk(&mut graph, db, body, opt, Callees::Opaque);
+    walk(&mut graph, lookup, body, opt, Callees::Opaque);
     graph.finish(arity)
 }
 
@@ -230,24 +230,36 @@ pub fn analyze_local<'db>(
 /// its graph, restricted to what its parameters and return value reach, with
 /// parameters assumed thread-local. `None` when the analysis cannot see the
 /// body (a builtin, or lowering failed), so callers treat the call as opaque.
-#[salsa::tracked(returns(ref), cycle_result = escape_summary_cycle)]
 pub fn escape_summary<'db>(
     db: &'db dyn crate::Db,
     function: FunctionLoc<'db>,
     opt: OptLevel,
+) -> &'db Option<Summary> {
+    escape_summary_tracked(db, function, opt.as_u8())
+}
+
+#[salsa::tracked(returns(ref), cycle_result = escape_summary_cycle)]
+fn escape_summary_tracked<'db>(
+    db: &'db dyn crate::Db,
+    function: FunctionLoc<'db>,
+    opt_raw: u8,
 ) -> Option<Summary> {
+    let opt = OptLevel::from_u8(opt_raw);
     let root = function.file(db).source_root(db);
     if let Some(&component) = recursive_functions(db, root, opt).get(&function) {
-        return component_summaries(db, root, opt, component)
+        return component_summaries_tracked(db, root, opt_raw, component)
             .get(&function)
             .cloned();
     }
-    let mir = crate::lower_function(db, function, opt).as_ref().ok()?;
+    let module = crate::lower_package(db, root, opt).as_ref().ok()?;
+    let func_id = crate::func_id_for_function(db, root, function)?;
+    let mir = &module.funcs.get_local(func_id)?.body;
     let MirFunctionKind::Bytecode(body) = &mir.kind else {
         return None;
     };
-    let types = Types::new(db, root, body);
-    Some(build(db, body, opt, Some(function), &types).summary(0, mir.arity))
+    let resolver = BcuResolver::new(db, root, module).ok()?;
+    let types = Types::new(&resolver, body);
+    Some(build(&resolver, body, opt, Some(function), &types).summary(0, mir.arity))
 }
 
 /// The summaries of one component of [`recursive_functions`], from one graph
@@ -256,32 +268,37 @@ pub fn escape_summary<'db>(
 /// every call of that callee in the component does. A member whose body the
 /// analysis cannot see has no summary, and calls to it are opaque.
 #[salsa::tracked(returns(ref))]
-fn component_summaries<'db>(
+fn component_summaries_tracked<'db>(
     db: &'db dyn crate::Db,
     root: SourceRoot,
-    opt: OptLevel,
+    opt_raw: u8,
     component: usize,
 ) -> FxHashMap<FunctionLoc<'db>, Summary> {
-    let mut members: Vec<(
-        FunctionLoc<'db>,
-        &'db MirFunction<'db>,
-        &'db MirFunctionBody<'db>,
-    )> = recursive_functions(db, root, opt)
-        .iter()
-        .filter(|&(_, &id)| id == component)
-        .filter_map(|(&function, _)| {
-            let mir = crate::lower_function(db, function, opt).as_ref().ok()?;
-            let MirFunctionKind::Bytecode(body) = &mir.kind else {
-                return None;
-            };
-            Some((function, mir, body))
-        })
-        .collect();
+    let opt = OptLevel::from_u8(opt_raw);
+    let Ok(module) = crate::lower_package(db, root, opt) else {
+        return FxHashMap::default();
+    };
+    let Ok(resolver) = BcuResolver::new(db, root, module) else {
+        return FxHashMap::default();
+    };
+    let mut members: Vec<(FunctionLoc<'db>, &MirFunction, &MirFunctionBody)> =
+        recursive_functions(db, root, opt)
+            .iter()
+            .filter(|&(_, &id)| id == component)
+            .filter_map(|(&function, _)| {
+                let func_id = crate::func_id_for_function(db, root, function)?;
+                let mir = &module.funcs.get_local(func_id)?.body;
+                let MirFunctionKind::Bytecode(body) = &mir.kind else {
+                    return None;
+                };
+                Some((function, mir, body))
+            })
+            .collect();
     // Node numbering, and so the summaries, must not depend on map order.
     members.sort_by_key(|&(function, ..)| salsa::plumbing::AsId::as_id(&function));
-    let types: Vec<Types<'_, 'db>> = members
+    let types: Vec<Types<'_, 'db, BcuResolver<'_, 'db>>> = members
         .iter()
-        .map(|&(_, _, body)| Types::new(db, root, body))
+        .map(|&(_, _, body)| Types::new(&resolver, body))
         .collect();
     let mut offsets = FxHashMap::default();
     let mut total = 0;
@@ -300,7 +317,7 @@ fn component_summaries<'db>(
             current: None,
             component: Some(&offsets),
         };
-        walk(&mut graph, db, body, opt, callees);
+        walk(&mut graph, &resolver, body, opt, callees);
     }
     members
         .iter()
@@ -314,7 +331,7 @@ fn escape_summary_cycle<'db>(
     _db: &'db dyn crate::Db,
     _id: salsa::Id,
     _function: FunctionLoc<'db>,
-    _opt: OptLevel,
+    _opt_raw: u8,
 ) -> Option<Summary> {
     None
 }
@@ -322,31 +339,41 @@ fn escape_summary_cycle<'db>(
 /// The functions of `root` that can reach themselves through direct calls,
 /// by strongly connected component. A call within one component is opaque
 /// to [`escape_summary`], so summaries never depend on themselves.
-#[salsa::tracked(returns(ref))]
-pub fn recursive_functions<'db>(
-    db: &'db dyn crate::Db,
+pub fn recursive_functions(
+    db: &dyn crate::Db,
     root: SourceRoot,
     opt: OptLevel,
+) -> &FxHashMap<FunctionLoc<'_>, usize> {
+    recursive_functions_tracked(db, root, opt.as_u8())
+}
+
+#[salsa::tracked(returns(ref))]
+fn recursive_functions_tracked<'db>(
+    db: &'db dyn crate::Db,
+    root: SourceRoot,
+    opt_raw: u8,
 ) -> FxHashMap<FunctionLoc<'db>, usize> {
-    let mut functions = Vec::new();
-    for &file in root.files(db) {
-        functions.extend(
-            baml_compiler2_hir::item_data::file_functions(db, file)
-                .iter()
-                .copied(),
-        );
+    let opt = OptLevel::from_u8(opt_raw);
+    let Ok(module) = crate::lower_package(db, root, opt) else {
+        return FxHashMap::default();
+    };
+    let Ok(resolver) = BcuResolver::new(db, root, module) else {
+        return FxHashMap::default();
+    };
+    let functions = baml_compiler2_hir::package::package_functions(db, root);
+    let mut index: FxHashMap<FunctionLoc<'db>, usize> =
+        FxHashMap::with_capacity_and_hasher(functions.len(), FxBuildHasher);
+    for (i, &function) in functions.iter().enumerate() {
+        index.insert(function, i);
     }
-    let index: FxHashMap<FunctionLoc<'db>, usize> = functions
-        .iter()
-        .enumerate()
-        .map(|(i, &function)| (function, i))
-        .collect();
     let edges: Vec<Vec<usize>> = functions
         .iter()
-        .map(|&function| {
+        .enumerate()
+        .map(|(idx, _)| {
             let mut callees = Vec::new();
-            if let Ok(mir) = crate::lower_function(db, function, opt) {
-                direct_callees(mir, &mut |callee| {
+            let func_id = crate::FuncId::new(u32::try_from(idx).expect("funcs fit u32"));
+            if let Some(local_func) = module.funcs.get_local(func_id) {
+                direct_callees(&resolver, &local_func.body, &mut |callee| {
                     if callee.file(db).source_root(db) == root
                         && let Some(&callee) = index.get(&callee)
                     {
@@ -361,33 +388,37 @@ pub fn recursive_functions<'db>(
         .into_iter()
         .enumerate()
         .filter(|(_, component)| component.len() > 1 || edges[component[0]].contains(&component[0]))
-        .flat_map(|(id, component)| {
-            let functions = &functions;
-            component.into_iter().map(move |f| (functions[f], id))
-        })
+        .flat_map(|(id, component)| component.into_iter().map(move |f| (functions[f], id)))
         .collect()
 }
 
 /// Every source function `function`'s body or lambdas call directly.
-fn direct_callees<'db>(function: &MirFunction<'db>, visit: &mut impl FnMut(FunctionLoc<'db>)) {
+fn direct_callees<'db>(
+    lookup: &(impl BcuLookup<'db> + ?Sized),
+    function: &MirFunction,
+    visit: &mut impl FnMut(FunctionLoc<'db>),
+) {
     if let MirFunctionKind::Bytecode(body) = &function.kind {
         for block in &body.blocks {
             if let Some(Terminator::Call { callee, .. }) = &block.terminator
-                && let Some(DeclRef::Source(callee)) = static_callee(callee)
+                && let Some(DeclRef::Source(callee)) = static_callee(lookup, callee)
             {
                 visit(callee);
             }
         }
     }
     for lambda in &function.lambdas {
-        direct_callees(lambda, visit);
+        direct_callees(lookup, lambda, visit);
     }
 }
 
-fn static_callee<'db>(callee: &Operand<'db>) -> Option<FunctionRef<'db>> {
+fn static_callee<'db>(
+    lookup: &(impl BcuLookup<'db> + ?Sized),
+    callee: &Operand,
+) -> Option<FunctionRef<'db>> {
     match callee {
         Operand::Constant(Constant::Function(func) | Constant::GenericFunction { func, .. }) => {
-            Some(*func)
+            lookup.resolve_function_ref(*func)
         }
         _ => None,
     }
@@ -432,19 +463,19 @@ pub(crate) fn may_finalize(db: &dyn crate::Db, caller: SourceRoot, class: &Class
 }
 
 /// The constraint graph of one body, before its parameters are classified.
-fn build<'a, 'db>(
-    db: &'db dyn crate::Db,
-    body: &'a MirFunctionBody<'db>,
+fn build<'a, 'db, L: BcuLookup<'db> + ?Sized>(
+    lookup: &'a L,
+    body: &'a MirFunctionBody,
     opt: OptLevel,
     current: Option<FunctionLoc<'db>>,
-    types: &'a Types<'a, 'db>,
-) -> Graph<'a, 'db> {
+    types: &'a Types<'a, 'db, L>,
+) -> Graph<'a, Types<'a, 'db, L>> {
     let mut graph = Graph::new(body.locals.len(), types);
     let callees = Callees::Summarized {
         current,
         component: None,
     };
-    walk(&mut graph, db, body, opt, callees);
+    walk(&mut graph, lookup, body, opt, callees);
     graph
 }
 
@@ -468,20 +499,20 @@ enum Callees<'a, 'db> {
 
 /// Add `body`'s constraints to `graph`, whose locals for it start at
 /// `graph.offset` and whose types are `body`'s.
-fn walk<'a, 'db>(
-    graph: &mut Graph<'a, 'db>,
-    db: &'db dyn crate::Db,
-    body: &'a MirFunctionBody<'db>,
+fn walk<'a, 'db, L: BcuLookup<'db> + ?Sized>(
+    graph: &mut Graph<'_, Types<'a, 'db, L>>,
+    lookup: &'a L,
+    body: &'a MirFunctionBody,
     opt: OptLevel,
     callees: Callees<'_, 'db>,
 ) {
-    let builtins = Builtins::new(db);
+    let builtins = Builtins::new(lookup.db());
     let (current, component, summaries) = match callees {
         Callees::Opaque => (None, None, false),
         Callees::Summarized { current, component } => (current, component, true),
     };
     let walker = Walker {
-        db,
+        lookup,
         opt,
         current,
         component,
@@ -570,28 +601,27 @@ pub enum AccessKind {
 /// classifies it, with the reason for each shared one. For measuring the
 /// analysis, not for compiling.
 pub fn coverage<'db>(
-    db: &'db dyn crate::Db,
-    root: SourceRoot,
-    body: &MirFunctionBody<'db>,
+    lookup: &(impl BcuLookup<'db> + ?Sized),
+    body: &MirFunctionBody,
     arity: usize,
     opt: OptLevel,
 ) -> Vec<Access> {
-    let types = Types::new(db, root, body);
-    let mut graph = build(db, body, opt, None, &types);
+    let types = Types::new(lookup, body);
+    let mut graph = build(lookup, body, opt, None, &types);
     for local in 1..=arity.min(body.locals.len().saturating_sub(1)) {
         graph.mark_shared(local);
     }
     let resolved = graph.resolve();
     // The same graph with its parameters left unclassified: union-find roots
     // do not depend on sharing, so its nodes are this graph's nodes.
-    let facts = build(db, body, opt, None, &types).finish(arity);
-    let builtins = Builtins::new(db);
+    let facts = build(lookup, body, opt, None, &types).finish(arity);
+    let builtins = Builtins::new(lookup.db());
     let mut accesses = Vec::new();
     let mut record = |kind: AccessKind, node: Option<usize>| {
         let thread_local = node.is_some_and(|node| !facts.shared[node]);
         let needs = node.map_or(NEVER, |node| facts.needs[node]);
         let shared_because = (!thread_local).then(|| match node {
-            Some(node) => describe(db, root, body, opt, resolved.reasons[node]),
+            Some(node) => describe(lookup, body, opt, resolved.reasons[node]),
             None => "not an object the analysis tracks".to_string(),
         });
         accesses.push(Access {
@@ -657,7 +687,7 @@ pub fn coverage<'db>(
                 args,
                 ntypeargs,
                 ..
-            } if builtins.effect(callee).is_some() => {
+            } if builtins.effect(lookup, callee).is_some() => {
                 let receiver = args.get(*ntypeargs).and_then(|receiver| match receiver {
                     Operand::Copy(receiver) | Operand::Move(receiver) => {
                         facts.object_node(receiver)
@@ -691,9 +721,7 @@ fn projections(place: &Place, visit: &mut impl FnMut(AccessKind, &Place)) {
 }
 
 /// The operands a terminator reads and the places it writes.
-fn terminator_places<'a, 'db>(
-    terminator: &'a Terminator<'db>,
-) -> (Vec<&'a Operand<'db>>, Vec<&'a Place>) {
+fn terminator_places(terminator: &Terminator) -> (Vec<&Operand>, Vec<&Place>) {
     match terminator {
         Terminator::Goto { .. } | Terminator::Return | Terminator::Unreachable => {
             (Vec::new(), Vec::new())
@@ -736,12 +764,13 @@ fn terminator_places<'a, 'db>(
 }
 
 fn describe<'db>(
-    db: &'db dyn crate::Db,
-    root: SourceRoot,
-    body: &MirFunctionBody<'db>,
+    lookup: &(impl BcuLookup<'db> + ?Sized),
+    body: &MirFunctionBody,
     opt: OptLevel,
     reason: Reason,
 ) -> String {
+    let db = lookup.db();
+    let root = lookup.root();
     let (block, statement) = match reason {
         Reason::Parameter => return "parameter".into(),
         Reason::Captured => return "captured by a closure".into(),
@@ -774,13 +803,13 @@ fn describe<'db>(
             | StatementKind::Nop => "runtime value".into(),
         };
     }
-    let name = |callee: &Operand<'db>| match static_callee(callee) {
+    let name = |callee: &Operand| match static_callee(lookup, callee) {
         Some(func) => crate::function_display_name(db, func),
         None => "a function value".into(),
     };
     match block.terminator.as_ref() {
         Some(Terminator::Call { callee, .. } | Terminator::CallValue { callee, .. }) => {
-            match static_callee(callee) {
+            match static_callee(lookup, callee) {
                 Some(func) if crate::is_io_function(db, func) => format!("sys-op {}", name(callee)),
                 Some(DeclRef::Source(loc))
                     if can_summarize(db, root, loc) && escape_summary(db, loc, opt).is_some() =>
@@ -810,28 +839,53 @@ pub struct Summary {
     ret: usize,
 }
 
-/// Static types of a body's places, as far as escape analysis needs them.
-struct Types<'a, 'db> {
-    db: &'db dyn crate::Db,
-    body: &'a MirFunctionBody<'db>,
-    /// Package owning this body, including lambdas and initializers.
-    root: SourceRoot,
-    /// Per class-typed local: its class's field types, by slot.
-    fields: std::cell::RefCell<FxHashMap<usize, Option<Vec<baml_type::Ty>>>>,
+/// Minimal type-classification oracle shared by [`Graph`] across both the
+/// Salsa per-package lane ([`Types`]) and the Salsa-free linked lane
+/// ([`OracleTypes`]).
+trait TypeInfo {
+    fn may_finalize(&self, class: TypeDefId) -> bool;
+    fn immutable(&self, place: &Place) -> bool;
+    fn primitive_map_keys(&self, place: &Place) -> bool;
 }
 
-impl<'a, 'db> Types<'a, 'db> {
-    /// [`may_finalize`] for a class built in this body.
-    fn may_finalize(&self, class: &ClassRef<'_>) -> bool {
-        may_finalize(self.db, self.root, class)
+impl<'db, L: BcuLookup<'db> + ?Sized> TypeInfo for Types<'_, 'db, L> {
+    fn may_finalize(&self, class: TypeDefId) -> bool {
+        Types::may_finalize(self, class)
     }
 
-    fn new(db: &'db dyn crate::Db, root: SourceRoot, body: &'a MirFunctionBody<'db>) -> Self {
+    fn immutable(&self, place: &Place) -> bool {
+        Types::immutable(self, place)
+    }
+
+    fn primitive_map_keys(&self, place: &Place) -> bool {
+        Types::primitive_map_keys(self, place)
+    }
+}
+
+/// Static types of a body's places, as far as escape analysis needs them.
+struct Types<'a, 'db, L: BcuLookup<'db> + ?Sized> {
+    lookup: &'a L,
+    body: &'a MirFunctionBody,
+    /// Per class-typed local: its class's field types, by slot.
+    fields: std::cell::RefCell<FxHashMap<usize, Option<Vec<baml_type::Ty>>>>,
+    _db: std::marker::PhantomData<&'db ()>,
+}
+
+impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Types<'a, 'db, L> {
+    /// [`may_finalize`] for a class built in this body.
+    fn may_finalize(&self, class: TypeDefId) -> bool {
+        let Some(class_ref) = self.lookup.resolve_class(class) else {
+            return true;
+        };
+        may_finalize(self.lookup.db(), self.lookup.root(), &class_ref)
+    }
+
+    fn new(lookup: &'a L, body: &'a MirFunctionBody) -> Self {
         Self {
-            db,
+            lookup,
             body,
-            root,
             fields: std::cell::RefCell::default(),
+            _db: std::marker::PhantomData,
         }
     }
 
@@ -885,16 +939,16 @@ impl<'a, 'db> Types<'a, 'db> {
         let Place::Local(local) = base else {
             return None;
         };
-        let RuntimeTy::Class(name, _) = self.local_ty(base)? else {
+        let RuntimeTy::Class(class_id, _) = self.local_ty(base)? else {
             return None;
         };
         self.fields
             .borrow_mut()
             .entry(local.0)
             .or_insert_with(|| {
-                let class = baml_compiler2_hir_ty::layout::class_ref_of(self.db, name)?;
+                let class = self.lookup.resolve_class(*class_id)?;
                 Some(
-                    baml_compiler2_hir_ty::layout::class_fields(self.db, class)
+                    baml_compiler2_hir_ty::layout::class_fields(self.lookup.db(), class)
                         .into_iter()
                         .map(|(_, ty)| ty)
                         .collect(),
@@ -959,8 +1013,8 @@ fn primitive_ty(ty: &baml_type::Ty) -> bool {
     }
 }
 
-struct Walker<'a, 'db> {
-    db: &'db dyn crate::Db,
+struct Walker<'a, 'db, L: BcuLookup<'db> + ?Sized> {
+    lookup: &'a L,
     opt: OptLevel,
     /// The function whose summary is being built, if any: calls within its
     /// recursive component are opaque.
@@ -970,12 +1024,12 @@ struct Walker<'a, 'db> {
     component: Option<&'a FxHashMap<FunctionLoc<'db>, (usize, usize)>>,
     /// Whether calls to source functions are seen through their summaries.
     summaries: bool,
-    types: &'a Types<'a, 'db>,
+    types: &'a Types<'a, 'db, L>,
     builtins: &'a Builtins<'db>,
 }
 
-impl<'a, 'db> Walker<'a, 'db> {
-    fn terminator(&self, graph: &mut Graph<'_, 'db>, terminator: &Terminator<'db>) {
+impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Walker<'a, 'db, L> {
+    fn terminator<T: TypeInfo + ?Sized>(&self, graph: &mut Graph<'_, T>, terminator: &Terminator) {
         match terminator {
             Terminator::Goto { .. }
             | Terminator::Branch { .. }
@@ -1006,7 +1060,7 @@ impl<'a, 'db> Walker<'a, 'db> {
                     // Reads both operands; the result is a bool.
                 } else if let Some(effect) = self
                     .builtins
-                    .effect(callee)
+                    .effect(self.lookup, callee)
                     .filter(|effect| positional && self.matches_builtin(effect, values))
                 {
                     let result = graph.apply_builtin(effect, values);
@@ -1065,8 +1119,8 @@ impl<'a, 'db> Walker<'a, 'db> {
 
     /// The offset and arity of a call's target within this graph, when it is
     /// a body of the component being analyzed together.
-    fn component_member(&self, callee: &Operand<'db>) -> Option<&'a (usize, usize)> {
-        let DeclRef::Source(callee) = static_callee(callee)? else {
+    fn component_member(&self, callee: &Operand) -> Option<&'a (usize, usize)> {
+        let DeclRef::Source(callee) = static_callee(self.lookup, callee)? else {
             return None;
         };
         self.component?.get(&callee)
@@ -1074,14 +1128,15 @@ impl<'a, 'db> Walker<'a, 'db> {
 
     /// The summary of a call's target, unless it is opaque or in the same
     /// recursive component as the function being summarized.
-    fn summary(&self, callee: &Operand<'db>) -> Option<&'db Summary> {
+    fn summary(&self, callee: &Operand) -> Option<&'db Summary> {
         if !self.summaries {
             return None;
         }
-        let DeclRef::Source(callee) = static_callee(callee)? else {
+        let DeclRef::Source(callee) = static_callee(self.lookup, callee)? else {
             return None;
         };
-        if !can_summarize(self.db, self.types.root, callee) {
+        let db = self.lookup.db();
+        if !can_summarize(db, self.lookup.root(), callee) {
             return None;
         }
         // A component member the call could not join is opaque: its summary
@@ -1093,8 +1148,8 @@ impl<'a, 'db> Walker<'a, 'db> {
             return None;
         }
         if let Some(current) = self.current {
-            let root = current.file(self.db).source_root(self.db);
-            let components = recursive_functions(self.db, root, self.opt);
+            let root = current.file(db).source_root(db);
+            let components = recursive_functions(db, root, self.opt);
             if callee == current
                 || components
                     .get(&current)
@@ -1103,14 +1158,15 @@ impl<'a, 'db> Walker<'a, 'db> {
                 return None;
             }
         }
-        escape_summary(self.db, callee, self.opt).as_ref()
+        escape_summary(db, callee, self.opt).as_ref()
     }
 
     /// `a == b` through `baml.ops.equals_equals` with an immutable operand:
     /// operands of different kinds compare unequal and only two instances of
     /// one class run a user `Equals`, so it runs no user code.
-    fn compares_against_immutable(&self, callee: &Operand<'db>, values: &[Operand<'db>]) -> bool {
-        static_callee(callee).is_some_and(|func| Some(func) == self.builtins.equals_equals)
+    fn compares_against_immutable(&self, callee: &Operand, values: &[Operand]) -> bool {
+        static_callee(self.lookup, callee)
+            .is_some_and(|func| Some(func) == self.builtins.equals_equals)
             && values.len() == 2
             && values.iter().any(|value| match value {
                 Operand::Constant(Constant::GlobalItem(_)) => false,
@@ -1121,7 +1177,7 @@ impl<'a, 'db> Walker<'a, 'db> {
 
     /// Whether a call's value arguments fit `effect`: the declared arity and
     /// a receiver place, whose keys, when it compares them, are primitive.
-    fn matches_builtin(&self, effect: &Effect, args: &[Operand<'db>]) -> bool {
+    fn matches_builtin(&self, effect: &Effect, args: &[Operand]) -> bool {
         let Some(Operand::Copy(receiver) | Operand::Move(receiver)) = args.first() else {
             return false;
         };
@@ -1520,8 +1576,12 @@ impl<'db> Builtins<'db> {
         }
     }
 
-    fn effect(&self, callee: &Operand<'db>) -> Option<&'static Effect> {
-        let func = static_callee(callee)?;
+    fn effect(
+        &self,
+        lookup: &(impl BcuLookup<'db> + ?Sized),
+        callee: &Operand,
+    ) -> Option<&'static Effect> {
+        let func = static_callee(lookup, callee)?;
         *self.effects.borrow_mut().entry(func).or_insert_with(|| {
             let key = match func {
                 DeclRef::Source(loc) => {
@@ -1549,9 +1609,9 @@ impl<'db> Builtins<'db> {
 }
 
 /// Union-find over abstract nodes, each with a shared bit and a contents node.
-struct Graph<'a, 'db> {
+struct Graph<'a, T: TypeInfo + ?Sized> {
     /// Static types: values of immutable types need no tracking.
-    types: &'a Types<'a, 'db>,
+    types: &'a T,
     parent: Vec<usize>,
     shared: Vec<bool>,
     contents: Vec<Option<usize>>,
@@ -1565,8 +1625,8 @@ struct Graph<'a, 'db> {
     offset: usize,
 }
 
-impl<'a, 'db> Graph<'a, 'db> {
-    fn new(locals: usize, types: &'a Types<'a, 'db>) -> Self {
+impl<'a, T: TypeInfo + ?Sized> Graph<'a, T> {
+    fn new(locals: usize, types: &'a T) -> Self {
         Self {
             types,
             parent: (0..locals).collect(),
@@ -1642,7 +1702,7 @@ impl<'a, 'db> Graph<'a, 'db> {
     }
 
     /// The node an operand's value belongs to; `None` when it is no object.
-    fn operand(&mut self, operand: &Operand<'_>) -> Option<usize> {
+    fn operand(&mut self, operand: &Operand) -> Option<usize> {
         match operand {
             Operand::Copy(place) | Operand::Move(place) => {
                 (!self.types.immutable(place)).then(|| self.read(place))
@@ -1698,7 +1758,7 @@ impl<'a, 'db> Graph<'a, 'db> {
     }
 
     /// `operand`'s value may now be reachable from anywhere.
-    fn leak(&mut self, operand: &Operand<'_>) {
+    fn leak(&mut self, operand: &Operand) {
         let value = self.operand(operand);
         let shared = self.shared();
         self.flow(Some(shared), value);
@@ -1706,14 +1766,14 @@ impl<'a, 'db> Graph<'a, 'db> {
 
     /// A call the analysis cannot see through: its arguments and callee leak,
     /// and its result comes from anywhere.
-    fn unknown(&mut self, args: &[Operand<'_>], destination: &Place, callee: Option<&Operand<'_>>) {
+    fn unknown(&mut self, args: &[Operand], destination: &Place, callee: Option<&Operand>) {
         for arg in args.iter().chain(callee) {
             self.leak(arg);
         }
         self.write_shared(destination);
     }
 
-    fn statement(&mut self, kind: &StatementKind<'_>) {
+    fn statement(&mut self, kind: &StatementKind) {
         match kind {
             StatementKind::Assign { destination, value } => {
                 let value = self.rvalue(value);
@@ -1749,7 +1809,7 @@ impl<'a, 'db> Graph<'a, 'db> {
     }
 
     /// The node an rvalue's result belongs to; `None` when it is no object.
-    fn rvalue(&mut self, rvalue: &Rvalue<'_>) -> Option<usize> {
+    fn rvalue(&mut self, rvalue: &Rvalue) -> Option<usize> {
         match rvalue {
             Rvalue::Use(operand) | Rvalue::Narrow(operand) | Rvalue::Widen(operand) => {
                 self.operand(operand)
@@ -1787,7 +1847,7 @@ impl<'a, 'db> Graph<'a, 'db> {
                 // of its own, while the task that built the instance may
                 // still hold what its fields hold.
                 if let crate::AggregateKind::Class { class, .. } = kind
-                    && self.types.may_finalize(class)
+                    && self.types.may_finalize(*class)
                 {
                     let shared = self.shared();
                     self.flow(Some(shared), contents);
@@ -1834,7 +1894,7 @@ impl<'a, 'db> Graph<'a, 'db> {
 
     /// Apply a builtin's effect to arguments [`Walker::matches_builtin`]
     /// accepted, returning the node its result belongs to.
-    fn apply_builtin(&mut self, effect: &Effect, args: &[Operand<'_>]) -> Option<usize> {
+    fn apply_builtin(&mut self, effect: &Effect, args: &[Operand]) -> Option<usize> {
         // An immutable receiver (a string) holds no objects: no contents.
         let receiver = self.operand(&args[0]);
         let contents = receiver.map(|receiver| self.contents_of(Some(receiver)));
@@ -1904,7 +1964,7 @@ impl<'a, 'db> Graph<'a, 'db> {
 
     /// A call to a summarized callee: a fresh copy of its graph, joined to the
     /// arguments and the destination.
-    fn apply_summary(&mut self, summary: &Summary, args: &[Operand<'_>], destination: &Place) {
+    fn apply_summary(&mut self, summary: &Summary, args: &[Operand], destination: &Place) {
         let copies: Vec<usize> = summary
             .nodes
             .iter()
@@ -2040,4 +2100,458 @@ impl Resolved {
         }
         needs
     }
+}
+
+// ============================================================================
+// Salsa-Free Linked Escape Analysis (`EscapeOracle`)
+// ============================================================================
+
+/// Read-only, Salsa-free oracle supplying the type and callee metadata
+/// escape analysis needs across a linked MIR program.
+pub trait EscapeOracle {
+    /// Whether an instance of `class` may have a `cleanup` finalizer.
+    fn class_may_finalize(&self, class: TypeDefId) -> bool;
+
+    /// Whether slot `field` of `class` holds an immutable value.
+    fn field_is_immutable(&self, class: TypeDefId, field: usize) -> bool;
+
+    /// Whether slot `field` of `class` holds a map with primitive keys.
+    fn field_has_primitive_map_keys(&self, class: TypeDefId, field: usize) -> bool;
+
+    /// The declared builtin effect of `func`, if it is a modeled VM builtin.
+    fn builtin_effect(&self, func: FuncId) -> Option<&'static Effect>;
+
+    /// Whether `func` is `baml.ops.equals_equals`.
+    fn is_equals_equals(&self, func: FuncId) -> bool;
+
+    /// Whether `func` is a compiled bytecode function (eligible for locality
+    /// mask arguments at call sites).
+    fn is_bytecode_function(&self, func: FuncId) -> bool;
+}
+
+/// Look up the declared escape effect for a VM builtin's `native_key`.
+pub fn lookup_effect(native_key: &str) -> Option<&'static Effect> {
+    EFFECTS
+        .iter()
+        .find(|(name, _)| *name == native_key)
+        .map(|(_, effect)| effect)
+}
+
+/// Whether a class field's lowered runtime type holds only immutable values
+/// (matching `immutable_ty(&baml_type::Ty)`).
+pub fn field_ty_is_immutable(ty: &RuntimeTy) -> bool {
+    immutable_value(ty)
+}
+
+/// Whether a class field's lowered runtime type is a map with primitive keys.
+pub fn field_ty_has_primitive_map_keys(ty: &RuntimeTy) -> bool {
+    matches!(ty, RuntimeTy::Map { key, .. } if is_primitive(key))
+}
+
+struct OracleTypes<'a, O: EscapeOracle + ?Sized> {
+    oracle: &'a O,
+    body: &'a MirFunctionBody,
+}
+
+impl<'a, O: EscapeOracle + ?Sized> OracleTypes<'a, O> {
+    fn local_ty(&self, place: &Place) -> Option<&'a RuntimeTy> {
+        match place {
+            Place::Local(local) if !self.body.locals[local.0].is_captured => {
+                Some(&self.body.locals[local.0].ty)
+            }
+            _ => None,
+        }
+    }
+}
+
+impl<O: EscapeOracle + ?Sized> TypeInfo for OracleTypes<'_, O> {
+    fn may_finalize(&self, class: TypeDefId) -> bool {
+        self.oracle.class_may_finalize(class)
+    }
+
+    fn immutable(&self, place: &Place) -> bool {
+        match place {
+            Place::Local(local) => {
+                let decl = &self.body.locals[local.0];
+                !decl.is_captured && immutable(&decl.ty)
+            }
+            Place::Deref(crate::CellId::Local(local)) => immutable(&self.body.locals[local.0].ty),
+            Place::Field { base, field } => {
+                if let Place::Local(_) = base.as_ref()
+                    && let Some(RuntimeTy::Class(class_id, _)) = self.local_ty(base)
+                {
+                    self.oracle.field_is_immutable(*class_id, *field)
+                } else {
+                    false
+                }
+            }
+            Place::Index { base, .. } => match self.local_ty(base) {
+                Some(RuntimeTy::List(element)) => immutable(element),
+                Some(RuntimeTy::Map { value, .. }) => immutable(value),
+                _ => false,
+            },
+            Place::Capture(_) | Place::Deref(crate::CellId::Capture(_)) => false,
+        }
+    }
+
+    fn primitive_map_keys(&self, place: &Place) -> bool {
+        match place {
+            Place::Field { base, field } => {
+                if let Place::Local(_) = base.as_ref()
+                    && let Some(RuntimeTy::Class(class_id, _)) = self.local_ty(base)
+                {
+                    self.oracle.field_has_primitive_map_keys(*class_id, *field)
+                } else {
+                    false
+                }
+            }
+            _ => {
+                matches!(self.local_ty(place), Some(RuntimeTy::Map { key, .. }) if is_primitive(key))
+            }
+        }
+    }
+}
+
+fn static_callee_id(callee: &Operand) -> Option<FuncId> {
+    match callee {
+        Operand::Constant(Constant::Function(func) | Constant::GenericFunction { func, .. }) => {
+            Some(*func)
+        }
+        _ => None,
+    }
+}
+
+fn direct_callee_ids(function: &MirFunction, visit: &mut impl FnMut(FuncId)) {
+    if let MirFunctionKind::Bytecode(body) = &function.kind {
+        for block in &body.blocks {
+            if let Some(Terminator::Call { callee, .. }) = &block.terminator
+                && let Some(fid) = static_callee_id(callee)
+            {
+                visit(fid);
+            }
+        }
+    }
+    for lambda in &function.lambdas {
+        direct_callee_ids(lambda, visit);
+    }
+}
+
+struct OracleWalker<'a, O: EscapeOracle + ?Sized> {
+    oracle: &'a O,
+    summaries: &'a [Option<Summary>],
+    component: Option<&'a FxHashMap<FuncId, (usize, usize)>>,
+    types: &'a OracleTypes<'a, O>,
+}
+
+impl<O: EscapeOracle + ?Sized> OracleWalker<'_, O> {
+    fn terminator<T: TypeInfo + ?Sized>(&self, graph: &mut Graph<'_, T>, terminator: &Terminator) {
+        match terminator {
+            Terminator::Goto { .. }
+            | Terminator::Branch { .. }
+            | Terminator::Switch { .. }
+            | Terminator::Return
+            | Terminator::Unreachable => {}
+            Terminator::NarrowBind {
+                source,
+                destination,
+                ..
+            } => {
+                let value = graph.operand(source);
+                let destination = graph.local(destination.0);
+                graph.flow(Some(destination), value);
+            }
+            Terminator::Call {
+                has_trace,
+                callee,
+                args,
+                ntypeargs,
+                destination,
+                ..
+            } => {
+                let positional = !has_trace;
+                let values = args.get(*ntypeargs..).unwrap_or_default();
+                let fid = static_callee_id(callee);
+                if positional && self.compares_against_immutable(fid, values) {
+                    // Reads both operands; the result is a bool.
+                } else if let Some(effect) = fid
+                    .and_then(|f| self.oracle.builtin_effect(f))
+                    .filter(|effect| positional && self.matches_builtin(effect, values))
+                {
+                    let result = graph.apply_builtin(effect, values);
+                    graph.write(destination, result);
+                } else if let Some(&(offset, arity)) = fid
+                    .and_then(|f| self.component?.get(&f))
+                    .filter(|&&(_, arity)| positional && arity == values.len())
+                {
+                    for (index, value) in values.iter().take(arity).enumerate() {
+                        let value = graph.operand(value);
+                        graph.flow(Some(offset + 1 + index), value);
+                    }
+                    graph.write(destination, Some(offset));
+                } else if let Some(summary) = fid
+                    .filter(|f| self.component.is_none_or(|c| !c.contains_key(f)))
+                    .and_then(|f| self.summaries.get(f.as_usize())?.as_ref())
+                    .filter(|summary| positional && summary.params.len() == values.len())
+                {
+                    graph.apply_summary(summary, values, destination);
+                } else {
+                    graph.unknown(args, destination, Some(callee));
+                }
+            }
+            Terminator::CallValue {
+                callee,
+                args,
+                destination,
+                ..
+            } => graph.unknown(args, destination, Some(callee)),
+            Terminator::VirtualCall {
+                args, destination, ..
+            } => graph.unknown(args, destination, None),
+            Terminator::Spawn { plan, future, .. } => {
+                graph.leak(plan);
+                graph.write_shared(future);
+            }
+            Terminator::Await { destination, .. } => graph.write_shared(destination),
+            Terminator::AwaitAny {
+                futures,
+                destination,
+                ..
+            } => {
+                graph.leak(futures);
+                graph.write_shared(destination);
+            }
+            Terminator::Throw { value } => graph.leak(value),
+            Terminator::Rethrow { value, context } => {
+                graph.leak(value);
+                graph.leak(context);
+            }
+        }
+    }
+
+    fn compares_against_immutable(&self, fid: Option<FuncId>, values: &[Operand]) -> bool {
+        fid.is_some_and(|f| self.oracle.is_equals_equals(f))
+            && values.len() == 2
+            && values.iter().any(|value| match value {
+                Operand::Constant(Constant::GlobalItem(_)) => false,
+                Operand::Constant(_) => true,
+                Operand::Copy(place) | Operand::Move(place) => self.types.immutable(place),
+            })
+    }
+
+    fn matches_builtin(&self, effect: &Effect, args: &[Operand]) -> bool {
+        let Some(Operand::Copy(receiver) | Operand::Move(receiver)) = args.first() else {
+            return false;
+        };
+        args.len() == effect.arity
+            && (!effect.compares_keys || self.types.primitive_map_keys(receiver))
+    }
+}
+
+fn walk_oracle<'a, O: EscapeOracle + ?Sized>(
+    graph: &mut Graph<'a, OracleTypes<'a, O>>,
+    oracle: &'a O,
+    summaries: &'a [Option<Summary>],
+    body: &'a MirFunctionBody,
+    component: Option<&'a FxHashMap<FuncId, (usize, usize)>>,
+) {
+    let walker = OracleWalker {
+        oracle,
+        summaries,
+        component,
+        types: graph.types,
+    };
+    graph.cause = Reason::Captured;
+    for (index, decl) in body.locals.iter().enumerate() {
+        if decl.is_captured {
+            let node = graph.local(index);
+            graph.mark_shared(node);
+        }
+    }
+    graph.cause = Reason::Handler;
+    for (_, landing) in body.handlers() {
+        let (error, context) = (
+            graph.local(landing.error_local.0),
+            graph.local(landing.context_local.0),
+        );
+        graph.mark_shared(error);
+        graph.mark_shared(context);
+    }
+    for (block_index, block) in body.blocks.iter().enumerate() {
+        for (statement_index, statement) in block.statements.iter().enumerate() {
+            graph.cause = Reason::At {
+                block: block_index,
+                statement: Some(statement_index),
+            };
+            graph.statement(&statement.kind);
+        }
+        if let Some(terminator) = &block.terminator {
+            graph.cause = Reason::At {
+                block: block_index,
+                statement: None,
+            };
+            walker.terminator(graph, terminator);
+        }
+    }
+    graph.cause = Reason::Parameter;
+}
+
+/// Compute bottom-up interprocedural escape [`Summary`] values for all
+/// `FuncId(0..num_funcs)` in a linked MIR program with zero Salsa queries.
+///
+/// Strongly connected components are visited in reverse topological order
+/// (callees before callers); recursive components are solved together in one
+/// shared unification graph, matching `component_summaries_tracked`.
+pub fn compute_linked_summaries<'a, O: EscapeOracle + ?Sized>(
+    num_funcs: usize,
+    get_func: impl Fn(FuncId) -> Option<&'a MirFunction>,
+    oracle: &O,
+) -> Vec<Option<Summary>> {
+    let edges: Vec<Vec<usize>> = (0..num_funcs)
+        .map(|idx| {
+            let fid = FuncId::new(u32::try_from(idx).expect("funcs fit u32"));
+            let mut callees = Vec::new();
+            if let Some(mir) = get_func(fid) {
+                direct_callee_ids(mir, &mut |callee| {
+                    let target = callee.as_usize();
+                    if target < num_funcs {
+                        callees.push(target);
+                    }
+                });
+            }
+            callees
+        })
+        .collect();
+
+    let sccs = baml_compiler2_hir_ty::globals::strongly_connected_components(&edges);
+    let mut summaries: Vec<Option<Summary>> = vec![None; num_funcs];
+
+    for mut scc in sccs {
+        let is_recursive = scc.len() > 1 || edges[scc[0]].contains(&scc[0]);
+        if !is_recursive {
+            let idx = scc[0];
+            let fid = FuncId::new(u32::try_from(idx).expect("funcs fit u32"));
+            let Some(mir) = get_func(fid) else {
+                continue;
+            };
+            let MirFunctionKind::Bytecode(body) = &mir.kind else {
+                continue;
+            };
+            let types = OracleTypes { oracle, body };
+            let mut graph = Graph::new(body.locals.len(), &types);
+            walk_oracle(&mut graph, oracle, &summaries, body, None);
+            summaries[idx] = Some(graph.summary(0, mir.arity));
+            continue;
+        }
+
+        // Deterministic node numbering inside multi-function recursive SCCs.
+        scc.sort_unstable();
+        let members: Vec<(FuncId, &MirFunction, &MirFunctionBody)> = scc
+            .iter()
+            .filter_map(|&idx| {
+                let fid = FuncId::new(u32::try_from(idx).expect("funcs fit u32"));
+                let mir = get_func(fid)?;
+                let MirFunctionKind::Bytecode(body) = &mir.kind else {
+                    return None;
+                };
+                Some((fid, mir, body))
+            })
+            .collect();
+        if members.is_empty() {
+            continue;
+        }
+
+        let types: Vec<OracleTypes<'_, O>> = members
+            .iter()
+            .map(|&(_, _, body)| OracleTypes { oracle, body })
+            .collect();
+        let mut offsets: FxHashMap<FuncId, (usize, usize)> =
+            FxHashMap::with_capacity_and_hasher(members.len(), FxBuildHasher);
+        let mut total = 0;
+        for &(fid, mir, body) in &members {
+            offsets.insert(fid, (total, mir.arity));
+            total += body.locals.len();
+        }
+        let mut graph = Graph::new(total, &types[0]);
+        for (index, &(fid, _, body)) in members.iter().enumerate() {
+            graph.offset = offsets[&fid].0;
+            graph.types = &types[index];
+            walk_oracle(&mut graph, oracle, &summaries, body, Some(&offsets));
+        }
+        let component_results: Vec<(usize, Summary)> = members
+            .iter()
+            .map(|&(fid, mir, _)| (fid.as_usize(), graph.summary(offsets[&fid].0, mir.arity)))
+            .collect();
+        for (idx, summary) in component_results {
+            summaries[idx] = Some(summary);
+        }
+    }
+
+    summaries
+}
+
+/// Salsa-free counterpart to [`analyze`] for emitting a linked MIR program.
+pub fn analyze_with_oracle<O: EscapeOracle + ?Sized>(
+    oracle: &O,
+    summaries: &[Option<Summary>],
+    body: &MirFunctionBody,
+    arity: usize,
+) -> EscapeFacts {
+    let types = OracleTypes { oracle, body };
+    let mut graph = Graph::new(body.locals.len(), &types);
+    walk_oracle(&mut graph, oracle, summaries, body, None);
+    let mut facts = graph.finish(arity);
+
+    let calls: Vec<_> = body
+        .blocks
+        .iter()
+        .map(|block| match &block.terminator {
+            Some(Terminator::Call {
+                has_trace: false,
+                callee,
+                args,
+                ntypeargs,
+                ..
+            }) => Some((callee, args.get(*ntypeargs..).unwrap_or_default())),
+            _ => None,
+        })
+        .collect();
+    facts.twin_needs = calls
+        .iter()
+        .map(|call| match call {
+            Some((callee, values))
+                if static_callee_id(callee)
+                    .and_then(|f| oracle.builtin_effect(f))
+                    .is_some_and(|effect| effect.arity > 0) =>
+            {
+                match values.first() {
+                    Some(Operand::Copy(receiver) | Operand::Move(receiver)) => {
+                        facts.object_needs(receiver)
+                    }
+                    _ => NEVER,
+                }
+            }
+            _ => NEVER,
+        })
+        .collect();
+    facts.call_args = calls
+        .iter()
+        .map(|call| {
+            let (callee, values) = call.as_ref()?;
+            let fid = static_callee_id(callee)?;
+            if !oracle.is_bytecode_function(fid) || oracle.builtin_effect(fid).is_some() {
+                return None;
+            }
+            let needs: Box<[u64]> = values
+                .iter()
+                .map(|value| match value {
+                    Operand::Copy(place) | Operand::Move(place) if !types.immutable(place) => {
+                        facts.operand_needs(value)
+                    }
+                    _ => NEVER,
+                })
+                .collect();
+            needs.iter().any(|&needs| needs != NEVER).then_some(needs)
+        })
+        .collect();
+    facts
 }

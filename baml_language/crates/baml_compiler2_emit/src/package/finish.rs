@@ -5,17 +5,15 @@ use std::collections::HashMap;
 
 use baml_base::{SourceFile, SourceRoot, SourceRootKind};
 use baml_compiler2_hir::{
-    item_data::{
-        class_data, file_classes, file_impls, file_interfaces, function_data, interface_data,
-    },
-    loc::FunctionLoc,
+    item_data::{class_data, file_classes, file_interfaces, function_data, interface_data},
+    loc::{DeclRef, FunctionLoc},
     package::edge_table,
 };
 use baml_compiler2_hir_ty::{
     cleanup::{CleanupMethod, cleanup_method},
     package_interface::{COMPILER_VERSION, export_interface, interface_digest},
 };
-use baml_compiler2_mir::impl_rule;
+use baml_compiler2_mir::{BcuLookup, BcuModule};
 use baml_linker_types::{
     CompilationUnit, EmittedPackage, ExportTable, InitTail, LocalRef, PackageRecord,
     ProgramImplRuleFrag, ProgramMethodImplFrag,
@@ -32,7 +30,7 @@ use super::{
     bodies::{BodyPass, RefTables},
 };
 use crate::{
-    ClassFieldSnapshot, LoweringError, OptLevel,
+    ClassFieldSnapshot, OptLevel,
     items::{anchor_impl_rule, compile_let_helper, compile_package_init},
     refs::{LocalTables, Own, PackageRefs},
 };
@@ -41,11 +39,13 @@ use crate::{
 /// pooled, the rules, the record, the tail, and the tables.
 pub(super) fn finish<'db>(
     db: &'db dyn crate::Db,
+    resolver: &dyn BcuLookup<'db>,
+    module: &BcuModule,
     class_fields: &ClassFieldSnapshot<'db>,
     types: TypePass<'db>,
     bodies: BodyPass<'db>,
     opt: OptLevel,
-) -> Result<EmittedPackage, LoweringError> {
+) -> EmittedPackage {
     let TypePass {
         root,
         files,
@@ -71,8 +71,8 @@ pub(super) fn finish<'db>(
     fill_interface_defaults(db, &files, &tables, &mut interfaces, &placed);
     fill_class_methods(db, &files, &tables, &mut classes, &placed);
     let mut refs = refs.attach(db, root, Own::Unit(&tables));
-    let impl_rules = bake_rules(db, &files, &offsets, &mut refs);
-    let tail = emit_tail(db, class_fields, root, opt)?
+    let impl_rules = bake_rules(resolver, module, &offsets, &mut refs);
+    let tail = emit_tail(db, resolver, module, class_fields, root, opt)
         .map(|parts| seal_tail(db, (parts.tail, parts.refs)));
 
     let unit = CompilationUnit {
@@ -89,7 +89,7 @@ pub(super) fn finish<'db>(
     };
     let record = package_record(db, root, &unit, tail.as_ref());
 
-    Ok(EmittedPackage { unit, record, tail })
+    EmittedPackage { unit, record, tail }
 }
 
 /// Where each compiled function sits in the unit's object space.
@@ -219,48 +219,48 @@ fn fill_class_methods<'db>(
 /// The `implements` rules, each against its interface's object — local or
 /// imported — and its provided bodies' code offsets.
 fn bake_rules<'db>(
-    db: &'db dyn crate::Db,
-    files: &[SourceFile],
+    lookup: &dyn BcuLookup<'db>,
+    module: &BcuModule,
     offsets: &HashMap<FunctionLoc<'db>, u32>,
     refs: &mut PackageRefs<'_, 'db>,
 ) -> Vec<ProgramImplRuleFrag> {
     let mut rules = Vec::new();
-    for &file in files {
-        for &block in file_impls(db, file) {
-            let Some(block_rule) = impl_rule(db, block) else {
-                continue;
-            };
-            let rule = anchor_impl_rule(db, block_rule, refs);
-            // Intern the interface only once the block is known to have a
-            // rule: a block without one must not leave an orphan import
-            // behind it.
-            let interface_head = refs.interface(block_rule.interface);
-            let methods = rule
-                .methods
-                .iter()
-                .map(|(name, body)| {
-                    let code_offset = offsets.get(body).copied().unwrap_or_else(|| {
-                        unreachable!("impl method `{name}` has no pooled function object")
-                    });
-                    (
-                        name.clone(),
-                        ProgramMethodImplFrag {
-                            code_offset,
-                            frame: rule.frame.clone(),
-                        },
-                    )
-                })
-                .collect();
-            rules.push(ProgramImplRuleFrag {
-                interface_head,
-                for_ty_pattern: rule.for_ty_pattern,
-                generic_param_bounds: rule.generic_param_bounds,
-                interface_args: rule.interface_args,
-                interface_assoc: rule.interface_assoc,
-                methods,
-                field_links: rule.field_links,
+    for block_rule in &module.impl_rules {
+        let rule = anchor_impl_rule(lookup, block_rule, refs);
+        let interface = lookup
+            .resolve_interface(block_rule.interface)
+            .unwrap_or_else(|| {
+                unreachable!(
+                    "impl rule interface TypeDefId({}) must resolve",
+                    block_rule.interface.raw()
+                )
             });
-        }
+        let interface_head = refs.interface(interface);
+        let methods = rule
+            .methods
+            .iter()
+            .map(|(name, body)| {
+                let code_offset = offsets.get(body).copied().unwrap_or_else(|| {
+                    unreachable!("impl method `{name}` has no pooled function object")
+                });
+                (
+                    name.clone(),
+                    ProgramMethodImplFrag {
+                        code_offset,
+                        frame: rule.frame.clone(),
+                    },
+                )
+            })
+            .collect();
+        rules.push(ProgramImplRuleFrag {
+            interface_head,
+            for_ty_pattern: rule.for_ty_pattern,
+            generic_param_bounds: rule.generic_param_bounds,
+            interface_args: rule.interface_args,
+            interface_assoc: rule.interface_assoc,
+            methods,
+            field_links: rule.field_links,
+        });
     }
     rules
 }
@@ -352,10 +352,12 @@ struct TailParts {
 /// `None` when the package has no `let`s.
 fn emit_tail<'db>(
     db: &'db dyn crate::Db,
+    lookup: &dyn BcuLookup<'db>,
+    module: &BcuModule,
     class_fields: &ClassFieldSnapshot<'db>,
     root: SourceRoot,
     opt: OptLevel,
-) -> Result<Option<TailParts>, LoweringError> {
+) -> Option<TailParts> {
     let mut refs = PackageRefs::new(db, root, Own::Tail);
     let mut objects = ObjectPool::default();
     let mut slot_objects: Vec<u32> = Vec::new();
@@ -371,21 +373,35 @@ fn emit_tail<'db>(
     // `baml_compiler2_hir_ty::globals`), then `$init`, which calls them. A
     // cycle is a reported compile error; its members are still placed, so
     // emit never fails on one.
-    let order = &baml_compiler2_hir_ty::globals::package_global_init_plan(db, root).order;
-    for &binding in order {
-        let helper =
-            compile_let_helper(db, binding, &mut refs, class_fields, &mut objects, 0, opt)?;
+    for &(init_func_id, global_id) in &module.global_init_order {
+        let Some(DeclRef::Source(binding)) = lookup.resolve_global(global_id) else {
+            unreachable!(
+                "local global init GlobalId({}) must resolve to a source let",
+                global_id.raw()
+            );
+        };
+        let helper = compile_let_helper(
+            lookup,
+            module,
+            init_func_id,
+            binding,
+            &mut refs,
+            class_fields,
+            &mut objects,
+            0,
+            opt,
+        );
         let (_, helper_slot) = pool(&mut objects, &mut slot_objects, helper);
         refs.initializers
             .insert(binding, GlobalIndex::from_raw(helper_slot as usize));
     }
-    let init = compile_package_init(db, root, &mut refs, class_fields, &mut objects, opt)?
+    let init = compile_package_init(lookup, module, &mut refs, class_fields, &mut objects, opt)
         .map(|init| pool(&mut objects, &mut slot_objects, init).0);
 
     if objects.is_empty() {
-        return Ok(None);
+        return None;
     }
-    Ok(Some(TailParts {
+    Some(TailParts {
         tail: InitTail {
             dependencies: Vec::new(),
             objects: objects.into_iter().collect(),
@@ -395,5 +411,5 @@ fn emit_tail<'db>(
             init,
         },
         refs: RefTables::of(refs),
-    }))
+    })
 }

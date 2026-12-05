@@ -7,8 +7,8 @@ use baml_compiler2_hir::{
     loc::DeclRef,
 };
 use baml_compiler2_mir::{
-    Constant, MirFunctionKind, Operand, OptLevel, Terminator, lower_function,
-    pretty::display_function,
+    BcuLookup, BcuResolver, Constant, InlineCallee, MirFunctionKind, Operand, OptLevel, Terminator,
+    func_id_for_function, lower_package, pretty::display_function,
 };
 use baml_db::{ProjectDatabase, testing::assert_no_diagnostic_errors};
 use baml_tests::engine::{TestDbExt, run_compiled};
@@ -45,29 +45,38 @@ fn lowered_in(files: &[(&str, &str)], function: &str, opt: OptLevel) -> (String,
                 .map(|&loc| (file, loc))
         })
         .unwrap_or_else(|| panic!("no function `{function}`"));
-    let mir = lower_function(&db, loc, opt)
+    let root = file.source_root(&db);
+    let module = lower_package(&db, root, opt)
         .as_ref()
         .unwrap_or_else(|error| panic!("MIR lowering failed: {error}"));
+    let resolver = BcuResolver::new(&db, root, module).expect("resolver binds");
+    let func_id = func_id_for_function(&db, root, loc).expect("function has FuncId");
+    let mir = &module.funcs.get_local(func_id).unwrap().body;
     let MirFunctionKind::Bytecode(body) = &mir.kind else {
         panic!("`{function}` has no bytecode body")
     };
     let calls = body
         .blocks
         .iter()
-        .filter(|block| {
-            matches!(
-                &block.terminator,
-                Some(Terminator::Call {
-                    callee: Operand::Constant(
-                        Constant::Function(DeclRef::Source(callee))
-                        | Constant::GenericFunction { func: DeclRef::Source(callee), .. }
+        .filter(|block| match &block.terminator {
+            Some(Terminator::Call {
+                callee:
+                    Operand::Constant(
+                        Constant::Function(func_id)
+                        | Constant::GenericFunction { func: func_id, .. },
                     ),
-                    ..
-                }) if callee.file(&db) == file
-            )
+                ..
+            }) => matches!(
+                resolver.resolve_function_ref(*func_id),
+                Some(DeclRef::Source(callee)) if callee.file(&db) == file
+            ),
+            _ => false,
         })
         .count();
-    (display_function(&db, mir), calls)
+    (
+        display_function(&resolver, &InlineCallee::Func(func_id), mir),
+        calls,
+    )
 }
 
 /// How many calls of the program's own functions `function` still makes
