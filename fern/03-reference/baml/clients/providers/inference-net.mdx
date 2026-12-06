@@ -1,0 +1,39 @@
+---
+title: Inference.net
+---
+
+[Inference.net](https://inference.net/) exposes an OpenAI-compatible API at `https://api.inference.net/v1`, so you can call its hosted models in BAML with the [`openai-generic`](/ref/llm-client-providers/openai-generic) provider.
+
+## Configuration
+
+Set `base_url` to `https://api.inference.net/v1` and pass your API key via `INFERENCE_API_KEY`:
+
+```baml BAML
+client<llm> InferenceNetClient {
+  provider "openai-generic"
+  options {
+    base_url "https://api.inference.net/v1"
+    api_key env.INFERENCE_API_KEY
+    model "deepseek-v4.1-flash"
+  }
+}
+
+function ExtractInfo(text: string) -> string {
+  client InferenceNetClient
+  prompt #"Extract the key facts from: {{ text }}"#
+}
+```
+
+## Supported models
+
+You can query the live catalog at `https://api.inference.net/v1/models` or browse [Inference.net Models](https://inference.net/models/). Common model IDs include:
+
+| Model ID | Context Window | Typical Use |
+| --- | --- | --- |
+| `deepseek-v4.1-flash` | 1,040,000 | Fast general and structured extraction |
+| `glm-5.3` | 1,048,576 | Complex reasoning and coding |
+| `glm-5.3-flash` | 1,048,576 | Low-latency high-throughput tasks |
+| `moonshotai/kimi-k3` | 1,048,576 | Long-context reasoning and tool use |
+| `inference-net/schematron-v2-turbo` | 128,000 | HTML-to-JSON structured extraction |
+
+Inference.net also supports `/v1/responses` and `/v1/messages` in addition to `/v1/chat/completions`. See the [Inference.net API documentation](https://inference.net/docs/) for authentication and endpoint details.
