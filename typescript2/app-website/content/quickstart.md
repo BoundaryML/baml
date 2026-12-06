@@ -136,7 +136,7 @@ baml playground
 
 We recommend your AI workflows or agents. Write the prompts, the tools, and the steps between them as BAML functions, and leave the rest of your app in the language it is in.
 
-BAML generates a typed SDK for most languages, so your existing code calls those functions like its own. The three ways to adopt BAML are described at https://boundaryml.com/adopt#incremental.
+BAML generates a typed SDK for most languages, so your existing code calls those functions like its own. See the incremental adoption guide at https://boundaryml.com/adopt#incremental.
 
 ## 6. Install the BAML code quality action
 

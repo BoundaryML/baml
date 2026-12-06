@@ -3,9 +3,8 @@
 import { useState } from 'react';
 import { section } from './analytics';
 import { DIAGRAM_STYLES } from './hero-languages-styled';
-import { SIGNUP } from './links';
 import Tracker from './tracker';
-import { Button } from './ui';
+import { Button, LINKS } from './ui';
 
 // Glass is the pick, without its shadows and glow (v4.css removes them on this page). The style
 // button is hidden, not removed, in case we compare again: set SHOW_STYLES to bring it back.
@@ -36,20 +35,27 @@ export default function Hero() {
         </h1>
         <div className="flex flex-wrap items-end justify-between gap-x-12 gap-y-6 mt-5 md:mt-7">
           <p className="grow basis-[26rem] max-w-[36rem] v4-body text-ink-2">
-            BAML is a programming language with built-in telemetry. Replace 10+
-            separate tools with one toolchain that helps agents test, trace,
-            query data, build alerts, and more.
+            BAML is one toolchain for the full software development lifecycle.
+            Build, test, and ship, then use production traces, dashboards, and
+            alerts to guide your next change.
           </p>
-          {/* A new language raises the rewrite question on the first screen, so the second button
-              goes straight to the three ways to adopt. */}
-          <div className="flex flex-wrap gap-2.5">
-            <Button href={SIGNUP}>Get early access</Button>
-            <Button href="#adopt" variant="secondary">
-              Start in your existing codebase
-              <span aria-hidden className="ml-2">
-                →
-              </span>
-            </Button>
+          {/* Link directly to the adoption paths from the first screen. */}
+          <div>
+            <p className="mb-3 text-sm text-ink-2">
+              <strong className="font-semibold text-head">
+                BAML is free and open source.
+              </strong>{' '}
+              Run it locally without an account.
+            </p>
+            <div className="flex flex-wrap gap-2.5">
+              <Button href={LINKS.quickstart}>Install BAML for free</Button>
+              <Button href="#adopt" variant="secondary">
+                Start in your existing codebase
+                <span aria-hidden className="ml-2">
+                  →
+                </span>
+              </Button>
+            </div>
           </div>
         </div>
 

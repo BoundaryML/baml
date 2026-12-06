@@ -5,15 +5,14 @@ import { PageShell } from '@/components/home/page-shell';
 
 export const metadata = createMetadata({
   description:
-    'Adopt BAML incrementally, rewrite your stack in BAML, or send your OpenTelemetry traces to Boundary Cloud.',
+    'Adopt BAML one function at a time or write new services in BAML, with hyperobservability in production through Boundary Cloud.',
   ogSubtitle: 'Incrementally adoptable.',
   ogTitle: 'Adopting Boundary and BAML',
   path: '/adopt',
   title: 'Adopting Boundary and BAML',
 });
 
-// Where the homepage's adoption cards lead: why not to rewrite, the three ways in (each with an
-// anchor the cards link to). How BAML works is its own page.
+// Each homepage adoption card links to its route here. How BAML works is its own page.
 
 export default async function Page() {
   const html = await highlightAll();

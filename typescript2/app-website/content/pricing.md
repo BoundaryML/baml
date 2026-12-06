@@ -1,56 +1,32 @@
-# BAML Pricing
+# BAML is free and open source.
 
-> BAML is free and open source. Boundary Cloud has Starter at $0 a month and Volume at $250 a month, billed annually.
+Build, test, and ship with the BAML toolchain. Use production data in Boundary Cloud to guide your next change.
 
 Web page: https://boundaryml.com/pricing
 
-## Local BAML
+## BAML toolchain
 
-The BAML language and local toolchain are free and open source. BAML runs on your machine and does not call Boundary's servers.
-
-You can install the toolchain, write and run BAML programs, generate SDKs, use the local playground, and integrate BAML into an existing application without purchasing a hosted service.
-
-[Install BAML](https://boundaryml.com/quickstart.md).
+Install the language, compiler, and developer tools. Run tests, generate typed SDKs, and inspect traces locally without an account. [Install BAML](https://boundaryml.com/quickstart.md).
 
 ## Boundary Cloud
 
-Boundary Cloud is in early access.
+Hyperobservability for BAML. Explore production traces and profiles with SQL or `baml query`, and use dashboards and alerts to track what matters to your team.
 
-| | Starter | Volume |
-| --- | --- | --- |
-| Price | $0 a month | $250 a month, billed annually |
-| **Data** | | |
-| Included | 1 GB a month, kept 30 days | 5 GB a month, kept 30 days |
-| Ingestion past that | $4 per GB | $3 per GB |
-| Retention past 30 days | No | $0.10 per GB per 30 days |
-| Usage caps | Coming soon | Coming soon |
-| **Team and security** | | |
-| Members | Unlimited | Unlimited |
-| Projects and environments | Unlimited | Unlimited |
-| SSO with Google | Coming soon | Coming soon |
-| SAML and OIDC single sign-on | No | Coming soon |
-| SCIM directory sync | No | Coming soon |
-| Audit logs | No | Add-on, coming soon |
-| **Deployment** | | |
-| Hosted by Boundary | Included | Included |
-| Bring your own cloud | No | Add-on |
+### Hosted Cloud free tier
 
-Free on both plans: unlimited spans, profiles, dashboards, alerts, members, projects and environments, and unlimited queries (SQL or `baml query`), up to 90 seconds each.
+- 1 GB of captured data per month included in the free tier
+- Unlimited spans and profiles
+- SQL queries, dashboards, and alerts
+- Unlimited members, projects, and environments
 
-Every Boundary Cloud plan comes with a 60-day money-back guarantee. [Get early access](https://boundaryml.com/eap).
+No credit card required. [Get started with the free tier](https://boundaryml.com/eap).
 
-### How ingestion is billed
+### Bring Your Own Cloud (BYOC)
 
-Billed: function inputs and outputs, logs, network requests and responses, process and thread context.
+Deploy Boundary Cloud in your own AWS, Google Cloud, or Microsoft Azure environment. [Request early access](https://boundaryml.com/eap).
 
-Never billed: spans and their timings, profiles, function names, source and types and a value your programs record again.
+## What counts toward the data allowance?
 
-A lot of our engineering goes into shrinking what you send over the wire. A few examples of many:
+Captured function inputs and outputs, log messages and captured process context, and captured network request and response data count toward the allowance. Spans, their timings, and profiles are included separately.
 
-- What you pay for: the content of your values, like `4812`, not the field name `ticket_id`. A class's schema is stored once and never billed, and so is each call's timing and identity.
-- Images: images are fingerprinted by their content, so the same logo on every call is stored and billed once.
-- Repeated values: every value is fingerprinted by its content, so a prompt sent again matches what's stored and isn't billed again.
-
-## Source and license
-
-The BAML source code and repository license are available on [GitHub](https://github.com/boundaryml/baml).
+Boundary Cloud fingerprints values and images so it can reuse a stored copy. The allowance measures captured data each time it’s recorded, including repeated values. [See the interactive examples](https://boundaryml.com/pricing#billing).
