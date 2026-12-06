@@ -16,6 +16,8 @@ crate-type = [ "rlib", "staticlib" ]
 default = [  ]
 # Enables strict GC and value-tag invariant assertions.
 checks = [ "bex2_heap/checks", "bex2_scheduler/checks" ]
+# Enables full-heap generational GC invariant verification and dead-memory poisoning.
+gc_verifier = [ "bex2_heap/gc_verifier", "bex2_scheduler/gc_verifier" ]
 # Exports the C `main` entrypoint forwarding to `baml_rt_main` for linked executables.
 entry = [  ]
 

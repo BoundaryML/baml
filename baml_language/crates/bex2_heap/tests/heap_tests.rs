@@ -16,10 +16,10 @@ use std::{
 
 use baml_type::RealizedTy;
 use bex2_heap::{
-    GcStats, Heap, LINEAR_GROWTH_THRESHOLD, Mutator, ONE_MIB, PackageArenaBuilder,
-    PackageArenaSizer, RootVisitor, SafepointCoordinator, StackMaps, class_alloc_size,
-    instance_to_value, map_entries_hashes_ptr, next_space_size_for, read_string_object_str,
-    read_string_str, rust_instance_to_value,
+    GcStats, Heap, ImmediateValue, LINEAR_GROWTH_THRESHOLD, LOS_THRESHOLD, Mutator, ONE_MIB,
+    PackageArenaBuilder, PackageArenaSizer, RootVisitor, SafepointCoordinator, StackMaps,
+    class_alloc_size, instance_to_value, map_entries_hashes_ptr, next_space_size_for,
+    read_string_object_str, read_string_str, rust_instance_to_value,
 };
 use bex2_heap_types::{
     ArenaList, ArenaMap, ArrayObject, BigIntObject, BoundMethodObject, BytesObject, CalleeLayout,
@@ -330,8 +330,11 @@ fn smol_string_shared_string_slice_and_bytes_sweep() {
     let _dead_slice = mutator.alloc_string_slice("dead-slice-backing-0123456789");
     let _dead_bytes = mutator.alloc_bytes(&vec![0xCDu8; 4096]);
 
-    // First flip must relocate live objects into the other semi-space.
+    // First Major GC promotes live Nursery objects into Old-Gen Immix.
     let smol_addr_before = mutator.get_root(r_smol).as_ptr().unwrap().addr();
+    let smol_was_nursery = mutator
+        .heap()
+        .in_nursery(smol_addr_before.as_ptr() as usize);
     let report = mutator.collect(0);
     assert!(report.ran_collection);
     if !mutator.heap().is_stress_gc() {
@@ -339,10 +342,11 @@ fn smol_string_shared_string_slice_and_bytes_sweep() {
     } else {
         assert!(report.stats.freed_droppable_count >= 1);
     }
-    assert_ne!(
-        mutator.get_root(r_smol).as_ptr().unwrap().addr(),
-        smol_addr_before
-    );
+    let smol_addr_after = mutator.get_root(r_smol).as_ptr().unwrap().addr();
+    if smol_was_nursery {
+        assert_ne!(smol_addr_after, smol_addr_before);
+    }
+    assert!(!mutator.heap().in_nursery(smol_addr_after.as_ptr() as usize));
     mutator.collect(0);
 
     unsafe {
@@ -430,6 +434,9 @@ fn open_world_type_tags_and_panic_flag_survive_gc_forwarding() {
     let addr1_before = mutator.get_root(r1).as_ptr().unwrap().addr();
     let addr2_before = mutator.get_root(r2).as_ptr().unwrap().addr();
     let addr3_before = mutator.get_root(r3).as_ptr().unwrap().addr();
+    let was_nursery1 = mutator.heap().in_nursery(addr1_before.as_ptr() as usize);
+    let was_nursery2 = mutator.heap().in_nursery(addr2_before.as_ptr() as usize);
+    let was_nursery3 = mutator.heap().in_nursery(addr3_before.as_ptr() as usize);
 
     mutator.collect(0);
     mutator.collect(0);
@@ -439,12 +446,16 @@ fn open_world_type_tags_and_panic_flag_survive_gc_forwarding() {
     let after2 = mutator.get_root(r2);
     let after3 = mutator.get_root(r3);
 
-    assert_ne!(after1.as_ptr().unwrap().addr(), addr1_before);
+    if was_nursery1 {
+        assert_ne!(after1.as_ptr().unwrap().addr(), addr1_before);
+    }
     assert_eq!(after1.type_tag(), tag_1000);
     assert!(!after1.is_panic());
     assert_eq!(unsafe { read_string_str(after1) }, Some("tag-1000-string"));
 
-    assert_ne!(after2.as_ptr().unwrap().addr(), addr2_before);
+    if was_nursery2 {
+        assert_ne!(after2.as_ptr().unwrap().addr(), addr2_before);
+    }
     assert_eq!(after2.type_tag(), tag_max_minus_1);
     assert!(after2.is_panic());
     assert_eq!(
@@ -452,7 +463,9 @@ fn open_world_type_tags_and_panic_flag_survive_gc_forwarding() {
         Some("tag-max-minus-1-panic-string-exceeding-29-bytes-for-heap")
     );
 
-    assert_ne!(after3.as_ptr().unwrap().addr(), addr3_before);
+    if was_nursery3 {
+        assert_ne!(after3.as_ptr().unwrap().addr(), addr3_before);
+    }
     assert_eq!(after3.type_tag(), tag_trunc_class);
     assert!(after3.is_panic());
     unsafe {
@@ -608,6 +621,8 @@ fn closure_8b_captures_trace_both_type_objects_and_cells() {
 
     let ty0_old = ty0_cur.addr();
     let c0_old = c0_cur.addr();
+    let ty0_was_nursery = mutator.heap().in_nursery(ty0_old.as_ptr() as usize);
+    let c0_was_nursery = mutator.heap().in_nursery(c0_old.as_ptr() as usize);
 
     mutator.collect(0);
     unsafe {
@@ -617,8 +632,12 @@ fn closure_8b_captures_trace_both_type_objects_and_cells() {
             .unwrap()
             .cast::<ClosureObject>();
         let caps1 = clo_gc1.as_ref().captures();
-        assert_ne!(caps1[0].generic.addr(), ty0_old);
-        assert_ne!(caps1[2].cell.addr(), c0_old);
+        if ty0_was_nursery {
+            assert_ne!(caps1[0].generic.addr(), ty0_old);
+        }
+        if c0_was_nursery {
+            assert_ne!(caps1[2].cell.addr(), c0_old);
+        }
     }
     mutator.collect(0);
 
@@ -715,6 +734,10 @@ fn host_closure_traces_return_throws_params_and_entombs_handle() {
     let throws_old = throws_cur.addr();
     let p0_old = p0_cur.addr();
     let p1_old = p1_cur.addr();
+    let ret_nursery = mutator.heap().in_nursery(ret_old.as_ptr() as usize);
+    let throws_nursery = mutator.heap().in_nursery(throws_old.as_ptr() as usize);
+    let p0_nursery = mutator.heap().in_nursery(p0_old.as_ptr() as usize);
+    let p1_nursery = mutator.heap().in_nursery(p1_old.as_ptr() as usize);
 
     mutator.collect(0);
     unsafe {
@@ -724,10 +747,18 @@ fn host_closure_traces_return_throws_params_and_entombs_handle() {
             .unwrap()
             .cast::<HostClosureObject>()
             .as_ref();
-        assert_ne!(hc_gc1.return_ty().addr(), ret_old);
-        assert_ne!(hc_gc1.throws_ty().addr(), throws_old);
-        assert_ne!(hc_gc1.params()[0].addr(), p0_old);
-        assert_ne!(hc_gc1.params()[1].addr(), p1_old);
+        if ret_nursery {
+            assert_ne!(hc_gc1.return_ty().addr(), ret_old);
+        }
+        if throws_nursery {
+            assert_ne!(hc_gc1.throws_ty().addr(), throws_old);
+        }
+        if p0_nursery {
+            assert_ne!(hc_gc1.params()[0].addr(), p0_old);
+        }
+        if p1_nursery {
+            assert_ne!(hc_gc1.params()[1].addr(), p1_old);
+        }
     }
     mutator.collect(0);
 
@@ -795,18 +826,27 @@ fn all_heap_layouts_survive_cheney_copy_and_tombstone_forwarding() {
         mutator.alloc_rust_instance(ri_cls, payload, &[])
     };
     unsafe {
-        let mut arr_mut = mutator
+        let arr_ptr = mutator
             .get_root(r_arr)
             .as_ptr()
             .unwrap()
             .cast::<ArrayObject>()
-            .as_mut();
-        let storage = arr_mut.ptr;
+            .addr()
+            .as_ptr()
+            .cast::<ArrayObject>();
+        let storage = (*arr_ptr).ptr;
         let data = storage.as_ref().data();
-        data[0].store_pub(mutator.get_root(r_s0));
+        let no_gc = mutator.no_gc();
+        mutator
+            .heap()
+            .store_slot(no_gc, &data[0], mutator.get_root(r_s0));
         // Slot 1 is past `arr.len` -> GC must clear it to NULL and drop `dead_tail_ri`!
-        data[1].store_pub(rust_instance_to_value(dead_tail_ri));
-        arr_mut.len = 1;
+        mutator
+            .heap()
+            .store_slot(no_gc, &data[1], rust_instance_to_value(dead_tail_ri));
+        mutator
+            .heap()
+            .publish_array_len_and_storage(no_gc, arr_ptr, 1, storage);
     }
     mutator.pop_roots_to(r_arr + 1);
 
@@ -826,8 +866,13 @@ fn all_heap_layouts_survive_cheney_copy_and_tombstone_forwarding() {
         assert!(map_mut.index.is_some());
         let entries = map_mut.entries;
         let records = entries.as_ref().records();
-        records[0].key.store_pub(mutator.get_root(r_k));
-        records[0].value.store_pub(val_obj(v_obj));
+        let no_gc = mutator.no_gc();
+        mutator
+            .heap()
+            .store_slot(no_gc, &records[0].key, mutator.get_root(r_k));
+        mutator
+            .heap()
+            .store_slot(no_gc, &records[0].value, val_obj(v_obj));
         *map_entries_hashes_ptr(entries).add(0) = 0x1234_5678;
         map_mut.len = 1;
         map_mut.used = 1;
@@ -880,8 +925,12 @@ fn all_heap_layouts_survive_cheney_copy_and_tombstone_forwarding() {
             .addr()
             .as_ptr()
             .cast::<FutureObject>();
-        (*fut_ptr).value.store_pub(mutator.get_root(r_fres));
-        (*fut_ptr).trace = Some(fut_trace);
+        mutator.heap().write_future_settlement(
+            mutator.no_gc(),
+            fut_ptr,
+            mutator.get_root(r_fres),
+            Some(fut_trace),
+        );
     }
 
     // 5. BigInt.
@@ -1210,16 +1259,22 @@ fn package_arena_global_consts_are_gc_roots_and_owned_arena_releases_on_heap_dro
 
         let old_s_addr = s_val.as_ptr().unwrap().addr();
         let old_arr_addr = arr_val.as_ptr().unwrap().addr();
+        let s_nursery = mutator.heap().in_nursery(old_s_addr.as_ptr() as usize);
+        let arr_nursery = mutator.heap().in_nursery(old_arr_addr.as_ptr() as usize);
 
-        // First GC must move both objects into the other semi-space and update
+        // First GC promotes Nursery objects into Old-Gen and updates
         // `PackageObject.global_consts` in-place!
         mutator.collect(0);
         unsafe {
             let arena_ref = arena.as_ref().get();
             let pkg_ref = pkg.as_ref();
             let entries = pkg_ref.global_consts.entries(arena_ref).unwrap();
-            assert_ne!(entries[0].1.as_ptr().unwrap().addr(), old_s_addr);
-            assert_ne!(entries[1].1.as_ptr().unwrap().addr(), old_arr_addr);
+            if s_nursery {
+                assert_ne!(entries[0].1.as_ptr().unwrap().addr(), old_s_addr);
+            }
+            if arr_nursery {
+                assert_ne!(entries[1].1.as_ptr().unwrap().addr(), old_arr_addr);
+            }
         }
 
         // Second GC flips back (reusing spare) and keeps both intact!
@@ -1280,6 +1335,7 @@ fn stack_maps_roundtrip_and_extra_root_visitor() {
     let s = mutator.alloc_string("extra-visitor-rooted-string-over-29-bytes");
     let ext = ExternalSlot(val_obj(s));
     let old_addr = ext.0.as_ptr().unwrap().addr();
+    let old_nursery = mutator.heap().in_nursery(old_addr.as_ptr() as usize);
 
     unsafe {
         mutator
@@ -1289,7 +1345,9 @@ fn stack_maps_roundtrip_and_extra_root_visitor() {
     mutator.collect(0);
     mutator.safepoint().clear_extra_root_visitors();
 
-    assert_ne!(ext.0.as_ptr().unwrap().addr(), old_addr);
+    if old_nursery {
+        assert_ne!(ext.0.as_ptr().unwrap().addr(), old_addr);
+    }
     assert_eq!(
         unsafe { read_string_str(ext.0) },
         Some("extra-visitor-rooted-string-over-29-bytes")
@@ -1516,4 +1574,435 @@ fn in_native_and_idle_mutators_are_pinned_without_blocking_stw() {
         t_native.join().unwrap();
         t_idle.join().unwrap();
     });
+}
+
+// ============================================================================
+// 12. GenImmix, LOS, Conditional Card Table, Proofs, Defrag & Generic STW
+// ============================================================================
+
+#[test]
+fn gen_immix_age_mark_promotion_and_noscan_pool() {
+    let mut mutator = Mutator::standalone(64 * 1024);
+    mutator.heap().set_stress_gc(false);
+
+    let cell = mutator.alloc_cell(Value::int(42));
+    let r_cell = mutator.push_root(val_obj(cell));
+    let bi = mutator.alloc_bigint_i128(123_456_789_012_345_678_901);
+    let r_bi = mutator.push_root(val_obj(bi));
+
+    let cell_addr0 = mutator.get_root(r_cell).as_ptr().unwrap().addr().as_ptr() as usize;
+    let bi_addr0 = mutator.get_root(r_bi).as_ptr().unwrap().addr().as_ptr() as usize;
+    assert!(mutator.heap().in_nursery(cell_addr0));
+    assert!(mutator.heap().in_nursery(bi_addr0));
+
+    // 1st Minor GC: objects younger than `age_mark` stay in Nursery (copied to next slot).
+    let rep1 = mutator.collect_minor(0);
+    assert!(!rep1.stats.is_major);
+    assert_eq!(rep1.stats.minor_collections, 1);
+    assert_eq!(rep1.stats.major_collections, 0);
+    assert_eq!(rep1.stats.promoted_bytes, 0);
+
+    let cell_addr1 = mutator.get_root(r_cell).as_ptr().unwrap().addr().as_ptr() as usize;
+    let bi_addr1 = mutator.get_root(r_bi).as_ptr().unwrap().addr().as_ptr() as usize;
+    assert_ne!(cell_addr1, cell_addr0);
+    assert!(mutator.heap().in_nursery(cell_addr1));
+    assert!(mutator.heap().in_nursery(bi_addr1));
+
+    // 2nd Minor GC: survivors below `age_mark` promote into Old-Gen Immix!
+    let rep2 = mutator.collect_minor(0);
+    assert!(!rep2.stats.is_major);
+    assert!(rep2.stats.promoted_bytes >= 64);
+    assert!(rep2.stats.old_live_bytes >= 64);
+
+    let cell_addr2 = mutator.get_root(r_cell).as_ptr().unwrap().addr().as_ptr() as usize;
+    let bi_addr2 = mutator.get_root(r_bi).as_ptr().unwrap().addr().as_ptr() as usize;
+    assert!(mutator.heap().in_old(cell_addr2));
+    assert!(mutator.heap().in_old(bi_addr2));
+    // Scan object (Cell) and noscan object (BigInt) live in distinct 32 KiB Immix blocks!
+    assert_ne!(cell_addr2 >> 15, bi_addr2 >> 15);
+    unsafe {
+        let cell_ref = mutator
+            .get_root(r_cell)
+            .as_ptr()
+            .unwrap()
+            .cast::<CellObject>()
+            .as_ref();
+        assert_eq!(cell_ref.value.get_relaxed().as_int(), Some(42));
+    }
+}
+
+#[test]
+fn gen_immix_old_to_young_card_barrier_and_card_cleanup() {
+    let mut mutator = Mutator::standalone(64 * 1024);
+    mutator.heap().set_stress_gc(false);
+
+    // Promote a CellObject into Old-Gen Immix.
+    let cell = mutator.alloc_cell(Value::NULL);
+    let r_cell = mutator.push_root(val_obj(cell));
+    let maj = mutator.collect_major(0);
+    assert!(maj.stats.is_major);
+    let old_cell_addr = mutator.get_root(r_cell).as_ptr().unwrap().addr().as_ptr() as usize;
+    assert!(mutator.heap().in_old(old_cell_addr));
+
+    // Allocate a fresh Young SmolString and store it in the Old-Gen Cell via proof-gated `store_slot`.
+    let young_str = mutator.alloc_string("young-in-old-cell");
+    let young_addr0 = young_str.addr().as_ptr() as usize;
+    assert!(mutator.heap().in_nursery(young_addr0));
+
+    unsafe {
+        let cell_ref = mutator
+            .get_root(r_cell)
+            .as_ptr()
+            .unwrap()
+            .cast::<CellObject>()
+            .as_ref();
+        mutator
+            .heap()
+            .store_slot(mutator.no_gc(), &cell_ref.value, val_obj(young_str));
+    }
+
+    // Minor GC #1: dirty card keeps `young_str` alive, copies it to next Nursery slot,
+    // updates `old_cell.value`, and keeps card dirty because target is still Young!
+    let rep1 = mutator.collect_minor(0);
+    assert!(rep1.stats.dirty_cards_scanned >= 1);
+    let str_after1 = unsafe {
+        mutator
+            .get_root(r_cell)
+            .as_ptr()
+            .unwrap()
+            .cast::<CellObject>()
+            .as_ref()
+            .value
+            .get_relaxed()
+    };
+    let young_addr1 = str_after1.as_ptr().unwrap().addr().as_ptr() as usize;
+    assert_ne!(young_addr1, young_addr0);
+    assert!(mutator.heap().in_nursery(young_addr1));
+    assert_eq!(
+        unsafe { read_string_str(str_after1) },
+        Some("young-in-old-cell")
+    );
+
+    // Minor GC #2: `young_str` is promoted to Old-Gen; card becomes clean!
+    let rep2 = mutator.collect_minor(0);
+    assert!(rep2.stats.dirty_cards_scanned >= 1);
+    let str_after2 = unsafe {
+        mutator
+            .get_root(r_cell)
+            .as_ptr()
+            .unwrap()
+            .cast::<CellObject>()
+            .as_ref()
+            .value
+            .get_relaxed()
+    };
+    assert!(
+        mutator
+            .heap()
+            .in_old(str_after2.as_ptr().unwrap().addr().as_ptr() as usize)
+    );
+    assert_eq!(
+        unsafe { read_string_str(str_after2) },
+        Some("young-in-old-cell")
+    );
+
+    // Minor GC #3: zero dirty cards should remain!
+    let rep3 = mutator.collect_minor(0);
+    assert_eq!(rep3.stats.dirty_cards_scanned, 0);
+
+    // Proof-gated `store_immediate` writes NULL with zero card dirtying!
+    unsafe {
+        let cell_ref = mutator
+            .get_root(r_cell)
+            .as_ptr()
+            .unwrap()
+            .cast::<CellObject>()
+            .as_ref();
+        mutator
+            .heap()
+            .store_immediate(mutator.no_gc(), &cell_ref.value, ImmediateValue::NULL);
+    }
+    let rep4 = mutator.collect_minor(0);
+    assert_eq!(rep4.stats.dirty_cards_scanned, 0);
+}
+
+#[cfg(feature = "gc_verifier")]
+#[test]
+#[should_panic(expected = "MISSED WRITE BARRIER")]
+fn gc_verifier_catches_missed_write_barrier_on_old_to_young_store() {
+    let mut mutator = Mutator::standalone(64 * 1024);
+    mutator.heap().set_stress_gc(false);
+
+    let cell = mutator.alloc_cell(Value::NULL);
+    let r_cell = mutator.push_root(val_obj(cell));
+    mutator.collect_major(0);
+
+    let young = mutator.alloc_string("unbarriered-young-ref");
+    // Deliberately bypass `heap.store_slot(...)` to prove `gc_verifier` catches it!
+    unsafe {
+        let cell_ref = mutator
+            .get_root(r_cell)
+            .as_ptr()
+            .unwrap()
+            .cast::<CellObject>()
+            .as_ref();
+        cell_ref.value.store_pub_unbarriered(val_obj(young));
+    }
+    mutator.collect_minor(0);
+}
+
+#[test]
+fn gen_immix_los_large_objects_never_move_and_reclaim_on_major() {
+    let mut mutator = Mutator::standalone(64 * 1024);
+    mutator.heap().set_stress_gc(false);
+    let unknown_ty = mutator.sentinels().unknown_type;
+
+    // 1024 slots * 16B = 16 KiB > LOS_THRESHOLD (8 KiB) -> allocates in LOS.
+    const { assert!(1024 * 16 > LOS_THRESHOLD) };
+    let arr = mutator.alloc_array_with_capacity(unknown_ty, 1024);
+    let r_arr = mutator.push_root(val_obj(arr));
+    let los_storage_addr0 = unsafe {
+        let arr_ptr = mutator
+            .get_root(r_arr)
+            .as_ptr()
+            .unwrap()
+            .cast::<ArrayObject>()
+            .addr()
+            .as_ptr()
+            .cast::<ArrayObject>();
+        let st = (*arr_ptr).ptr;
+        mutator
+            .heap()
+            .publish_array_len_and_storage(mutator.no_gc(), arr_ptr, 1024, st);
+        st.addr().as_ptr() as usize
+    };
+    assert!(mutator.heap().in_los(los_storage_addr0));
+    assert!(!mutator.heap().in_nursery(los_storage_addr0));
+
+    // Promote ArrayObject header + clean initial LOS cards.
+    mutator.collect_major(0);
+
+    // Store a Young string at slot 900 via `store_slot` (only dirties 1 card in the 16 KiB LOS object).
+    let young = mutator.alloc_string("in-los-slot-900");
+    unsafe {
+        let arr_ref = mutator
+            .get_root(r_arr)
+            .as_ptr()
+            .unwrap()
+            .cast::<ArrayObject>()
+            .as_ref();
+        let data = arr_ref.ptr.as_ref().data();
+        mutator
+            .heap()
+            .store_slot(mutator.no_gc(), &data[900], val_obj(young));
+    }
+
+    let rep_min = mutator.collect_minor(0);
+    assert!(rep_min.stats.dirty_cards_scanned >= 1);
+    assert!(rep_min.stats.los_live_bytes >= 16 * 1024);
+
+    // LOS backing storage must NOT move across Minor or Major GC, and slot 900 must stay intact!
+    let rep_maj = mutator.collect_major(0);
+    assert!(rep_maj.stats.los_live_bytes >= 16 * 1024);
+    unsafe {
+        let arr_ref = mutator
+            .get_root(r_arr)
+            .as_ptr()
+            .unwrap()
+            .cast::<ArrayObject>()
+            .as_ref();
+        assert_eq!(arr_ref.ptr.addr().as_ptr() as usize, los_storage_addr0);
+        let v900 = arr_ref.ptr.as_ref().data()[900].get_relaxed();
+        assert_eq!(read_string_str(v900), Some("in-los-slot-900"));
+    }
+
+    // Drop root to the LOS array -> Major GC must reclaim LOS back to 0 bytes!
+    mutator.pop_roots_to(0);
+    let rep_reclaim = mutator.collect_major(0);
+    assert_eq!(rep_reclaim.stats.los_live_bytes, 0);
+}
+
+#[test]
+fn gen_immix_bounded_defrag_evacuates_swiss_cheese_blocks() {
+    let mut mutator = Mutator::standalone(128 * 1024);
+    mutator.heap().set_stress_gc(false);
+
+    // Allocate 3200 CellObjects (~100 KiB -> ~4 Immix blocks of 32 KiB) and promote all to Old-Gen.
+    let mut roots = Vec::with_capacity(3200);
+    for i in 0..3200i64 {
+        let c = mutator.alloc_cell(Value::int(i));
+        roots.push((i, mutator.push_root(val_obj(c))));
+    }
+    let maj1 = mutator.collect_major(0);
+    let committed_before = maj1.stats.old_committed_bytes;
+    assert!(committed_before >= 3 * 32 * 1024);
+
+    // Keep only 1 in every 64 cells (~1.5% live occupancy -> Swiss-cheese blocks below 25% threshold).
+    let mut kept = Vec::new();
+    for (i, r) in &roots {
+        if i % 64 == 0 {
+            kept.push((*i, mutator.get_root(*r)));
+        }
+    }
+    mutator.pop_roots_to(0);
+    let mut kept_roots = Vec::with_capacity(kept.len());
+    for (i, v) in kept {
+        kept_roots.push((i, mutator.push_root(v)));
+    }
+
+    // Major GC #1 marks & sweeps -> computes low live_bytes on those sparse blocks.
+    let maj2 = mutator.collect_major(0);
+    // Major GC #2 (or #1 if blocks already eligible) evacuates sparse blocks!
+    let maj3 = mutator.collect_major(0);
+    let total_evacuated = maj2.stats.defrag_blocks_evacuated + maj3.stats.defrag_blocks_evacuated;
+    assert!(
+        total_evacuated >= 1,
+        "expected bounded Immix defrag to evacuate sparse blocks (maj2={}, maj3={})",
+        maj2.stats.defrag_blocks_evacuated,
+        maj3.stats.defrag_blocks_evacuated
+    );
+
+    // Every surviving cell must still hold its exact integer value after evacuation!
+    for (expected, r) in kept_roots {
+        let v = mutator.get_root(r);
+        let actual = unsafe {
+            v.as_ptr()
+                .unwrap()
+                .cast::<CellObject>()
+                .as_ref()
+                .value
+                .get_relaxed()
+                .as_int()
+        };
+        assert_eq!(actual, Some(expected));
+    }
+}
+
+#[test]
+fn gen_immix_generational_droppables_skip_old_on_minor_and_reclaim_on_major() {
+    static YOUNG_DROPPED: AtomicBool = AtomicBool::new(false);
+    static OLD_DROPPED: AtomicBool = AtomicBool::new(false);
+    unsafe extern "C" fn set_flag(ptr: *mut c_void) {
+        unsafe { (*(ptr.cast::<AtomicBool>())).store(true, Ordering::SeqCst) };
+    }
+    YOUNG_DROPPED.store(false, Ordering::SeqCst);
+    OLD_DROPPED.store(false, Ordering::SeqCst);
+
+    let mut mutator = Mutator::standalone(64 * 1024);
+    mutator.heap().set_stress_gc(false);
+
+    let (arena, cls) = build_test_class_in_arena(
+        "GenDropClass",
+        0,
+        0,
+        ClassKind::RUST,
+        TypeTag::from_raw(9900),
+        None,
+    );
+    unsafe { mutator.heap().register_owned_arena(arena, None) };
+
+    // Allocate an Old-Gen droppable and promote it via Major GC.
+    let old_ri = unsafe {
+        let payload = RustInstanceData::new(
+            (&raw const OLD_DROPPED).cast_mut().cast::<c_void>(),
+            Some(set_flag),
+        );
+        mutator.alloc_rust_instance(cls, payload, &[])
+    };
+    let r_old = mutator.push_root(unsafe { rust_instance_to_value(old_ri) });
+    mutator.collect_major(0);
+    assert!(!OLD_DROPPED.load(Ordering::SeqCst));
+
+    // Allocate an unreachable Young droppable in Nursery, then run Minor GC:
+    // ONLY the Young droppable must be entombed!
+    let _dead_young = unsafe {
+        let payload = RustInstanceData::new(
+            (&raw const YOUNG_DROPPED).cast_mut().cast::<c_void>(),
+            Some(set_flag),
+        );
+        mutator.alloc_rust_instance(cls, payload, &[])
+    };
+    let _ = r_old;
+    mutator.collect_minor(0);
+    assert!(YOUNG_DROPPED.load(Ordering::SeqCst));
+    assert!(!OLD_DROPPED.load(Ordering::SeqCst));
+
+    // Now drop root to the Old-Gen droppable: Minor GC must NOT touch old_droppables!
+    mutator.pop_roots_to(0);
+    mutator.collect_minor(0);
+    assert!(
+        !OLD_DROPPED.load(Ordering::SeqCst),
+        "Minor GC must not sweep Old-Gen droppables"
+    );
+
+    // Major GC sweeps Old-Gen and entombs the dead Old-Gen droppable post-STW!
+    mutator.collect_major(0);
+    assert!(
+        OLD_DROPPED.load(Ordering::SeqCst),
+        "Major GC must entomb dead Old-Gen droppables"
+    );
+}
+
+#[test]
+fn stw_generic_primitive_with_stop_the_world_pauses_peer_workers() {
+    let heap = Arc::new(Heap::with_initial_size(64 * 1024));
+    let safepoint = Arc::new(SafepointCoordinator::new());
+
+    let ready = Arc::new(Barrier::new(3));
+    let done = Arc::new(AtomicBool::new(false));
+    let peer_iters = Arc::new(AtomicUsize::new(0));
+    let peer_polls = Arc::new(AtomicUsize::new(0));
+
+    let mut handles = Vec::new();
+    for _ in 0..2 {
+        let peer_heap = Arc::clone(&heap);
+        let peer_sp = Arc::clone(&safepoint);
+        let peer_ready = Arc::clone(&ready);
+        let peer_done = Arc::clone(&done);
+        let iters = Arc::clone(&peer_iters);
+        let polls = Arc::clone(&peer_polls);
+        handles.push(thread::spawn(move || {
+            let mut mutator = Mutator::new(peer_heap, peer_sp);
+            mutator.in_native(|| {
+                peer_ready.wait();
+            });
+            while !peer_done.load(Ordering::Relaxed) {
+                iters.fetch_add(1, Ordering::Relaxed);
+                #[allow(clippy::cast_possible_wrap)]
+                if (mutator.stack_limit().load(Ordering::Relaxed) as isize) < 0 {
+                    polls.fetch_add(1, Ordering::Relaxed);
+                    mutator.poll_safepoint();
+                }
+                std::hint::spin_loop();
+            }
+        }));
+    }
+
+    let mut coord = Mutator::new(Arc::clone(&heap), Arc::clone(&safepoint));
+    coord.in_native(|| {
+        ready.wait();
+    });
+
+    // Invoke the generic STW primitive (used for future hot-swapping / diagnostics)
+    // and verify it cleanly pauses peers, passes `&mut StwGuard`, and returns `R`.
+    let mut sum = 0usize;
+    for i in 1..=5 {
+        let prev = peer_iters.load(Ordering::Relaxed);
+        while peer_iters.load(Ordering::Relaxed) == prev {
+            std::hint::spin_loop();
+        }
+        let sp = Arc::clone(&safepoint);
+        let res = sp.with_stop_the_world(&mut coord, |_stw| i * 10);
+        assert_eq!(res, Some(i * 10));
+        sum += res.unwrap();
+    }
+    assert_eq!(sum, 150);
+
+    done.store(true, Ordering::Relaxed);
+    coord.in_native(|| {
+        for h in handles {
+            h.join().unwrap();
+        }
+    });
+    assert!(peer_polls.load(Ordering::Relaxed) >= 5);
 }

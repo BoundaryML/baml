@@ -341,6 +341,7 @@ impl PackageInitTable {
             if !has_exc {
                 unsafe {
                     future_settle(
+                        &scheduler.runtime.heap,
                         future_ptr,
                         FUTURE_READY,
                         Value::NULL,
@@ -352,6 +353,7 @@ impl PackageInitTable {
             } else {
                 unsafe {
                     future_settle(
+                        &scheduler.runtime.heap,
                         future_ptr,
                         FUTURE_ERROR,
                         error,
@@ -741,6 +743,7 @@ impl PackageInitTable {
             if !has_exc {
                 unsafe {
                     future_settle(
+                        &scheduler.runtime.heap,
                         future_ptr,
                         FUTURE_READY,
                         Value::NULL,
@@ -752,6 +755,7 @@ impl PackageInitTable {
             } else {
                 unsafe {
                     future_settle(
+                        &scheduler.runtime.heap,
                         future_ptr,
                         FUTURE_ERROR,
                         error,

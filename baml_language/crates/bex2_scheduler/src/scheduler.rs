@@ -1016,6 +1016,7 @@ impl Scheduler {
             t.set_state(TASK_RUNNING, Ordering::Release);
             t.has_switch_frame = false;
             t.switch_frame_has_result_value = false;
+            t.gc_nursery_dirty.store(2, Ordering::Relaxed);
             worker.ext.current_task = task.cast::<c_void>();
             t.current_worker = ptr::from_mut(worker).cast::<c_void>();
             worker.header.anchor_head = t.saved_anchor_head;
@@ -1044,6 +1045,7 @@ impl Scheduler {
             worker.ext.current_task = ptr::null_mut();
             t.current_worker = ptr::null_mut();
             worker.set_task_stack_limit(ptr::null_mut());
+            t.gc_nursery_dirty.store(2, Ordering::Relaxed);
             if op != PARK_OP_COMPLETE {
                 t.has_switch_frame = true;
             }
@@ -1106,6 +1108,7 @@ impl Scheduler {
                 if let Some(fut) = value_as_future(t.future) {
                     unsafe {
                         future_settle(
+                            &self.runtime.heap,
                             fut,
                             FUTURE_ERROR,
                             msg,
@@ -1129,6 +1132,7 @@ impl Scheduler {
         if let Some(fut) = value_as_future(t.future) {
             unsafe {
                 future_settle(
+                    &self.runtime.heap,
                     fut,
                     FUTURE_CANCELLED,
                     exc,
@@ -1488,14 +1492,23 @@ impl Scheduler {
                     FUTURE_ERROR
                 };
                 unsafe {
-                    future_settle(fut, status, exc, ctx, &self.waiters, |w, g| {
-                        self.wake_task(w, g);
-                    });
+                    future_settle(
+                        &self.runtime.heap,
+                        fut,
+                        status,
+                        exc,
+                        ctx,
+                        &self.waiters,
+                        |w, g| {
+                            self.wake_task(w, g);
+                        },
+                    );
                 }
             } else {
                 let res = t.boot_out;
                 unsafe {
                     future_settle(
+                        &self.runtime.heap,
                         fut,
                         FUTURE_READY,
                         res,
@@ -2070,7 +2083,9 @@ impl Scheduler {
             let slot_count = usize::from(*inst.type_args()) + usize::from(*inst.fields());
             if slot_count >= 1 {
                 let slots = unsafe { instance_slots_ptr(inst_raw) };
-                unsafe { (*slots.add(0)).store_pub(msg_val) };
+                worker
+                    .heap()
+                    .store_slot(worker.no_gc(), unsafe { &*slots.add(0) }, msg_val);
             }
             cur_inst
         } else {

@@ -703,8 +703,13 @@ pub unsafe extern "C" fn baml_rt_main(
         }
     }
 
-    let mut stdout = std::io::stdout().lock();
-    let mut stderr = std::io::stderr().lock();
+    // Pass unlocked `Stdout`/`Stderr` handles (each write locks briefly and
+    // releases) rather than holding `StdoutLock`/`StderrLock` on the main
+    // thread across `Scheduler::run_root_task`, which would deadlock any
+    // worker thread writing to stdout/stderr (e.g. `baml_rt_eprintln` or
+    // `BAML_GC_STATS=1`).
+    let mut stdout = std::io::stdout();
+    let mut stderr = std::io::stderr();
     unsafe {
         run_packed_cli(
             &args,

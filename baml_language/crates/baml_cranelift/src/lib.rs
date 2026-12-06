@@ -1351,7 +1351,9 @@ mod tests {
                         local_decl(RuntimeTy::Int, false),
                         local_decl(RuntimeTy::Class(class_id, Box::new([])), false),
                         local_decl(RuntimeTy::Int, true),
-                        local_decl(RuntimeTy::Int, false),
+                        // Kept `Unknown` (boxed GC-tracked `I128`) so the test verifies
+                        // `atomic_load.i128` values live across safepoints enter `stack_map`.
+                        local_decl(RuntimeTy::Unknown, false),
                         local_decl(RuntimeTy::Unknown, false),
                         local_decl(RuntimeTy::Unknown, false),
                         local_decl(RuntimeTy::Int, false),

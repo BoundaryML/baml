@@ -164,9 +164,18 @@ impl SharedValue {
         unsafe { Value::from_words(slot::swap(self.0.get().cast(), new)) }
     }
 
-    /// Tear-free, publication-safe 128-bit store (orders prior object-init stores before publishing).
+    /// Low-level, **unbarriered** tear-free, publication-safe 128-bit store.
+    ///
+    /// # Safety
+    /// This method does **not** run the generational GC card-table write barrier.
+    /// Mutations to GC-heap slots MUST go through `bex2_heap::Heap::store_slot`,
+    /// `store_immediate`, or `init_nursery_slot` so Old→Young and LOS→Young edges
+    /// dirty their 512B card. Call `store_pub_unbarriered` directly ONLY when:
+    /// - implementing a write barrier that dirties the card immediately after,
+    /// - writing an immediate non-object value, or
+    /// - writing to a non-GC-heap slot (e.g. a stack/test `SharedValue`).
     #[expect(unsafe_code)]
-    pub fn store_pub(&self, value: Value) {
+    pub unsafe fn store_pub_unbarriered(&self, value: Value) {
         let new = value.to_words();
         debug_assert!(
             new[0] & Value::BUSY_WORD == 0,
@@ -789,7 +798,7 @@ mod tests {
         let slot = SharedValue::new(value(1));
         assert_eq!(tag_of(slot.get_relaxed()), 1);
 
-        slot.store_pub(value(2));
+        unsafe { slot.store_pub_unbarriered(value(2)) };
         assert_eq!(tag_of(slot.get_relaxed()), 2);
 
         let err = slot.compare_exchange(value(1), value(3)).unwrap_err();

@@ -26,16 +26,18 @@ use bex2_heap_types::{
 
 use crate::{
     collector::{
-        CleanupInstance, CollectOutcome, ExtraRootVisitorFn, MutatorRootSet, RootVisitor,
-        StopTheWorldRoots, collect_stop_the_world,
+        CleanupInstance, CollectOutcome, ExtraRootVisitorFn, GcMode, MutatorRootSet, RootVisitor,
+        StopTheWorldRoots, collect_stop_the_world_with_mode,
     },
-    heap::{Heap, OVERSIZED_ALLOC_THRESHOLD, compute_tlab_size},
+    heap::{Heap, compute_tlab_size},
     layout::{
         VALUE_ALIGN, array_storage_alloc_size, bigint_alloc_size, bound_method_alloc_size,
         checked_align_up_16, closure_alloc_size, host_closure_alloc_size, instance_alloc_size,
         instance_to_value, map_entries_alloc_size, map_index_alloc_size, prefix_mut,
         realized_function_alloc_size, rust_instance_alloc_size, thin_from_raw, tuple_alloc_size,
     },
+    los::LOS_THRESHOLD,
+    proofs::{NoGc, StwGuard},
     sentinels::Sentinels,
     stack_maps::{AnchorSegment, ROOT_IS_VALUE, StackMaps},
 };
@@ -66,10 +68,20 @@ fn monotonic_ticks() -> u64 {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GcStats {
     pub collections: u64,
+    pub minor_collections: u64,
+    pub major_collections: u64,
+    pub is_major: bool,
     pub live_bytes: usize,
     pub heap_size: usize,
+    pub promoted_bytes: usize,
+    pub old_live_bytes: usize,
+    pub old_committed_bytes: usize,
+    pub los_live_bytes: usize,
+    pub dirty_cards_scanned: usize,
+    pub defrag_blocks_evacuated: usize,
     pub freed_droppable_count: usize,
     pub revived_cleanup_count: usize,
+    pub pause_ns: u64,
 }
 
 /// Optional callback invoked **after** resuming the world from Stop-The-World GC.
@@ -121,33 +133,41 @@ pub struct CollectReport {
     pub cleanup_instances: Vec<CleanupInstance>,
 }
 
-/// Minimal 32-byte `#[repr(C, align(16))]` GC fast-path prefix embedded at
-/// offset 0 of every [`Mutator`].
+/// Minimal 48-byte `#[repr(C, align(16))]` GC fast-path prefix embedded at
+/// offset 0 of every [`Mutator`] (fits inside a single 64-byte cache line!).
 ///
-/// Contains ONLY the four fields touched directly by compiled fast paths:
-/// - `tlab_bump` (+0): next free byte in the mutator's private TLAB
-/// - `tlab_limit` (+8): exclusive end of the mutator's private TLAB
+/// Contains ONLY the hot fields touched directly by compiled fast paths:
+/// - `tlab_bump` (+0): next free byte in the mutator's private Nursery TLAB
+/// - `tlab_limit` (+8): exclusive end of the mutator's private Nursery TLAB
 /// - `stack_limit` (+16): active fiber stack-overflow limit, or `usize::MAX` when STW is active
 /// - `anchor_head` (+24): head of active C->BAML [`AnchorSegment`] linked list
+/// - `card_table_bias` (+32): biased 512B card-table base (`card = bias + (slot >> 9)`)
+/// - `_reserved` (+40): reserved for future concurrent-marking flags (keeps 16B alignment)
 #[repr(C, align(16))]
+#[expect(clippy::pub_underscore_fields)]
 pub struct MutatorHeader {
     pub tlab_bump: *mut u8,
     pub tlab_limit: *mut u8,
     pub stack_limit: AtomicUsize,
     pub anchor_head: *mut AnchorSegment,
+    pub card_table_bias: *mut u8,
+    pub _reserved: usize,
 }
 
 pub const MUTATOR_TLAB_BUMP_OFFSET: usize = offset_of!(MutatorHeader, tlab_bump);
 pub const MUTATOR_TLAB_LIMIT_OFFSET: usize = offset_of!(MutatorHeader, tlab_limit);
 pub const MUTATOR_STACK_LIMIT_OFFSET: usize = offset_of!(MutatorHeader, stack_limit);
 pub const MUTATOR_ANCHOR_HEAD_OFFSET: usize = offset_of!(MutatorHeader, anchor_head);
+pub const MUTATOR_CARD_TABLE_BIAS_OFFSET: usize = offset_of!(MutatorHeader, card_table_bias);
 pub const MUTATOR_HEADER_SIZE: usize = size_of::<MutatorHeader>();
 
 const _: () = assert!(MUTATOR_TLAB_BUMP_OFFSET == 0);
 const _: () = assert!(MUTATOR_TLAB_LIMIT_OFFSET == 8);
 const _: () = assert!(MUTATOR_STACK_LIMIT_OFFSET == 16);
 const _: () = assert!(MUTATOR_ANCHOR_HEAD_OFFSET == 24);
-const _: () = assert!(MUTATOR_HEADER_SIZE == 32);
+// SYNC: `baml_native_rt::__glue::CARD_TABLE_BIAS_OFFSET` mirrors `+32` (asserted in `bex2_runtime/tests/runtime_tests.rs`).
+const _: () = assert!(MUTATOR_CARD_TABLE_BIAS_OFFSET == 32);
+const _: () = assert!(MUTATOR_HEADER_SIZE == 48);
 const _: () = assert!(align_of::<MutatorHeader>() == 16);
 
 /// Type-erased handle to a live [`Mutator<Ext>`] registered with [`SafepointCoordinator`].
@@ -457,6 +477,112 @@ impl SafepointCoordinator {
         self.enter_safepoint_slow(mutator);
     }
 
+    /// General-purpose Stop-The-World primitive (for future hot-swapping, code
+    /// grafting, heap snapshots, and exclusive VM operations).
+    ///
+    /// Parks or pins all peer mutators, invokes `op(&mut stw_guard)` while the
+    /// world is stopped, then unpoisons and resumes all peers.
+    pub fn with_stop_the_world<Ext: MutatorExt, R>(
+        &self,
+        initiator: &mut Mutator<Ext>,
+        op: impl FnOnce(&mut StwGuard<'_>) -> R,
+    ) -> Option<R> {
+        let initiator_id = ptr::from_mut(initiator).cast::<u8>();
+        let mut guard = self.state_lock.lock().unwrap();
+        if guard.active {
+            while guard.active {
+                initiator
+                    .safepoint_state
+                    .store(SAFEPOINT_AT_SAFEPOINT, Ordering::Release);
+                self.all_stopped_cv.notify_all();
+                guard = self.stw_done_cv.wait(guard).unwrap();
+            }
+            initiator.restore_stack_limit();
+            initiator
+                .safepoint_state
+                .store(SAFEPOINT_RUNNING, Ordering::Release);
+            return None;
+        }
+
+        guard.active = true;
+        self.stw_requested.store(true, Ordering::SeqCst);
+        for peer in &guard.mutators {
+            if peer.identity != initiator_id {
+                unsafe {
+                    (*peer.header)
+                        .stack_limit
+                        .store(usize::MAX, Ordering::SeqCst);
+                }
+            }
+        }
+        loop {
+            let mut all_stopped = true;
+            for peer in &guard.mutators {
+                if peer.identity == initiator_id {
+                    continue;
+                }
+                let state_atom = unsafe { &*peer.safepoint_state };
+                loop {
+                    let s = state_atom.load(Ordering::SeqCst);
+                    if s == SAFEPOINT_AT_SAFEPOINT || (s & SAFEPOINT_STW_HOLD) != 0 {
+                        break;
+                    }
+                    if s == SAFEPOINT_IN_NATIVE || s == SAFEPOINT_IDLE {
+                        if state_atom
+                            .compare_exchange_weak(
+                                s,
+                                s | SAFEPOINT_STW_HOLD,
+                                Ordering::AcqRel,
+                                Ordering::Acquire,
+                            )
+                            .is_ok()
+                        {
+                            break;
+                        }
+                        continue;
+                    }
+                    all_stopped = false;
+                    break;
+                }
+            }
+            if all_stopped {
+                break;
+            }
+            guard = self.all_stopped_cv.wait(guard).unwrap();
+        }
+
+        let mut stw = unsafe { StwGuard::new() };
+        let res = op(&mut stw);
+
+        for m in &guard.mutators {
+            unsafe {
+                (*m.header)
+                    .stack_limit
+                    .store(*m.saved_stack_limit, Ordering::Release);
+            }
+        }
+        self.stw_requested.store(false, Ordering::Release);
+        guard.active = false;
+        guard.epoch = guard.epoch.wrapping_add(1);
+        for m in &guard.mutators {
+            if m.identity != initiator_id {
+                unsafe {
+                    let state_atom = &*m.safepoint_state;
+                    let cur = state_atom.load(Ordering::Acquire);
+                    if (cur & SAFEPOINT_STW_HOLD) != 0 {
+                        state_atom.fetch_and(!SAFEPOINT_STW_HOLD, Ordering::AcqRel);
+                    }
+                }
+            }
+        }
+        initiator
+            .safepoint_state
+            .store(SAFEPOINT_RUNNING, Ordering::Release);
+        self.stw_done_cv.notify_all();
+        drop(guard);
+        Some(res)
+    }
+
     /// Initiates a Stop-The-World GC on behalf of `initiator`, or joins an
     /// already-active STW cycle as a safepointed peer.
     ///
@@ -468,6 +594,7 @@ impl SafepointCoordinator {
         heap: &Heap,
         initiator: *mut Mutator<Ext>,
         needed: usize,
+        mode: GcMode,
     ) -> Option<(
         CollectOutcome,
         GcStats,
@@ -585,7 +712,8 @@ impl SafepointCoordinator {
             extra_visitors: &extra_visitors,
         };
 
-        let outcome = unsafe { collect_stop_the_world(heap, &stw_roots, needed) };
+        let mut stw = unsafe { StwGuard::new() };
+        let outcome = collect_stop_the_world_with_mode(heap, &mut stw, &stw_roots, needed, mode);
 
         // 4. Invalidate every mutator's private TLAB, update TLAB refill size,
         // and restore `stack_limit` BEFORE releasing peers.
@@ -606,10 +734,20 @@ impl SafepointCoordinator {
 
         let stats = GcStats {
             collections: heap.collections(),
+            minor_collections: heap.minor_collections(),
+            major_collections: heap.major_collections(),
+            is_major: outcome.is_major,
             live_bytes: outcome.live_bytes,
             heap_size: new_space_size,
+            promoted_bytes: outcome.promoted_bytes,
+            old_live_bytes: outcome.old_live_bytes,
+            old_committed_bytes: outcome.old_committed_bytes,
+            los_live_bytes: outcome.los_live_bytes,
+            dirty_cards_scanned: outcome.dirty_cards_scanned,
+            defrag_blocks_evacuated: outcome.defrag_blocks_evacuated,
             freed_droppable_count: outcome.freed_droppable_count(),
             revived_cleanup_count: outcome.cleanup_instances.len(),
+            pause_ns: outcome.pause_ns,
         };
         let hook = guard.on_gc_complete;
         let cleanup_cb = guard.cleanup_callback;
@@ -683,7 +821,7 @@ pub struct Mutator<Ext: MutatorExt = ()> {
 }
 
 const _: () = assert!(offset_of!(Mutator<()>, header) == 0);
-const _: () = assert!(offset_of!(Mutator<()>, ext) == 32);
+const _: () = assert!(offset_of!(Mutator<()>, ext) == 48);
 const _: () = assert!(align_of::<Mutator<()>>() == 128);
 
 /// RAII guard returned by [`Mutator::native_guard`] that transitions a mutator
@@ -734,12 +872,15 @@ impl<Ext: MutatorExt> Mutator<Ext> {
     /// `safepoint` (automatically unregistered on `Drop`).
     pub fn with_ext(heap: Arc<Heap>, safepoint: Arc<SafepointCoordinator>, ext: Ext) -> Box<Self> {
         let space_size = heap.space_size();
+        let card_table_bias = heap.card_table_bias();
         let mut mutator = Box::new(Self {
             header: MutatorHeader {
                 tlab_bump: ptr::null_mut(),
                 tlab_limit: ptr::null_mut(),
                 stack_limit: AtomicUsize::new(0),
                 anchor_head: ptr::null_mut(),
+                card_table_bias,
+                _reserved: 0,
             },
             ext,
             saved_stack_limit: 0,
@@ -772,6 +913,15 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         mutator.id = mutator_id;
         mutator.tlab_size = compute_tlab_size(mutator.heap.space_size(), num_mutators);
         mutator
+    }
+
+    /// Returns a zero-cost compile-time [`NoGc`] proof witnessing that no GC,
+    /// allocation, or safepoint can run on this mutator for the returned borrow.
+    #[inline]
+    pub fn no_gc(&self) -> NoGc<'_> {
+        // SAFETY: `&self` statically prevents calling any `&mut self` allocating
+        // or safepoint-polling method while the proof is alive.
+        unsafe { NoGc::new() }
     }
 
     /// Returns the shared [`Heap`].
@@ -977,18 +1127,30 @@ impl<Ext: MutatorExt> Mutator<Ext> {
     // Stop-The-World Collection & Lock-Free TLAB Carving
     // ========================================================================
 
-    /// Triggers a Stop-The-World Cheney GC cycle, ensuring at least `needed`
-    /// bytes remain free in the shared [`Heap`].
-    ///
-    /// Uniform post-STW `entomb()` drops (for unreachable `String`, `StringSlice`,
-    /// `Bytes`, `RustInstance`, `HostClosure`, dynamic `Type`), cleanup callbacks,
-    /// and the optional `on_gc_complete` hook all run **after** resuming the world.
+    /// Triggers a Stop-The-World full (`GcMode::Major`) collection across
+    /// Nursery, Old-Gen Immix, and LOS, ensuring at least `needed` bytes remain
+    /// free in the Nursery.
     pub fn collect(&mut self, needed: usize) -> CollectReport {
+        self.collect_with_mode(needed, GcMode::Major)
+    }
+
+    /// Triggers a fast Stop-The-World Minor GC (`GcMode::Minor`), automatically
+    /// escalating to Major GC only when Old-Gen/LOS growth crosses `major_gc_trigger`.
+    pub fn collect_minor(&mut self, needed: usize) -> CollectReport {
+        self.collect_with_mode(needed, GcMode::Minor)
+    }
+
+    /// Triggers a Stop-The-World Major GC (`GcMode::Major`) across all spaces.
+    pub fn collect_major(&mut self, needed: usize) -> CollectReport {
+        self.collect_with_mode(needed, GcMode::Major)
+    }
+
+    fn collect_with_mode(&mut self, needed: usize, mode: GcMode) -> CollectReport {
         let heap = Arc::clone(&self.heap);
         let sp = Arc::clone(&self.safepoint);
         let self_ptr = ptr::from_mut(self);
         let Some((mut outcome, stats, start_ticks, end_ticks, hook, cleanup_cb)) =
-            sp.request_stop_the_world(&heap, self_ptr, needed)
+            sp.request_stop_the_world(&heap, self_ptr, needed, mode)
         else {
             return CollectReport::default();
         };
@@ -1007,11 +1169,13 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         }
 
         // Run uniform post-STW `Mut::entomb()` on all unreachable droppable
-        // objects inside `in_native` so slow native drops never block peer STWs.
-        if !outcome.pending_entombs.is_empty() {
+        // objects (and emit any `BAML_GC_STATS=1` line) inside `in_native` so
+        // slow native drops or stderr locking never block or deadlock peer STWs.
+        if !outcome.pending_entombs.is_empty() || outcome.stats_line.is_some() {
             let heap_ref = Arc::clone(&self.heap);
             self.in_native(|| {
                 outcome.run_post_stw_entombs(&heap_ref);
+                outcome.print_stats_line();
             });
         }
 
@@ -1073,13 +1237,27 @@ impl<Ext: MutatorExt> Mutator<Ext> {
     }
 
     /// Allocates `size` bytes (rounded up to 16), zero-initialized, from this
-    /// mutator's private TLAB (fast path) or the shared [`Heap`] (oversized
-    /// direct carving, TLAB CAS refill, and Stop-The-World GC slow path).
+    /// mutator's private Nursery TLAB (fast path), the non-moving Large Object
+    /// Space (`> 8 KiB`), or triggers Minor GC on Nursery exhaustion.
     pub fn alloc_raw(&mut self, size: usize) -> *mut u8 {
+        self.alloc_raw_with_noscan(size, false)
+    }
+
+    /// Like [`Self::alloc_raw`], tagging `> 8 KiB` LOS allocations with `is_noscan`
+    /// so pointer-free leaves (`MapIndex`, `BigInt`) skip card scanning & grey queuing.
+    pub fn alloc_raw_with_noscan(&mut self, size: usize, is_noscan: bool) -> *mut u8 {
         let aligned = checked_align_up_16(size.max(VALUE_ALIGN)).expect("allocation size overflow");
 
         if self.safepoint.is_stw_requested() {
             self.poll_safepoint();
+        }
+
+        // Large Object Space (> 8 KiB): never enters Nursery, never copied!
+        if aligned > LOS_THRESHOLD {
+            if self.heap.is_stress_gc() {
+                self.collect_minor(0);
+            }
+            return self.heap.alloc_los(aligned, is_noscan);
         }
 
         let mut did_pressure_gc = false;
@@ -1090,10 +1268,10 @@ impl<Ext: MutatorExt> Mutator<Ext> {
                     || self.heap.should_collect_for_external())
             {
                 did_pressure_gc = true;
-                self.collect(aligned);
+                self.collect_minor(aligned);
             }
 
-            // 1. Fast path: bump inside this mutator's private TLAB.
+            // 1. Fast path: bump inside this mutator's private Nursery TLAB.
             let cur = self.header.tlab_bump as usize;
             let lim = self.header.tlab_limit as usize;
             if cur != 0 && cur.saturating_add(aligned) <= lim {
@@ -1105,25 +1283,13 @@ impl<Ext: MutatorExt> Mutator<Ext> {
                 return result;
             }
 
-            // 2. Oversized request: carve directly from `heap.bump` without
-            // discarding the mutator's active TLAB.
-            let tlab_size = self.tlab_size;
-            if aligned > OVERSIZED_ALLOC_THRESHOLD || (tlab_size > 0 && aligned > tlab_size / 4) {
-                if let Some(result) = self.heap.try_carve(aligned) {
-                    unsafe { ptr::write_bytes(result, 0, aligned) };
-                    return result;
-                }
-                self.collect(aligned);
-                continue;
-            }
-
-            // 3. Refill private TLAB via lock-free CAS on `heap.bump`.
+            // 2. Refill private Nursery TLAB via lock-free CAS on `heap.bump`.
             if self.refill_tlab(aligned) {
                 continue;
             }
 
-            // 4. Shared semi-space exhausted: trigger Stop-The-World GC and retry.
-            self.collect(aligned);
+            // 3. Nursery exhausted: trigger fast Minor GC (escalates to Major only on Old pressure).
+            self.collect_minor(aligned);
         }
     }
 
@@ -1180,7 +1346,8 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             self.push_root(v);
         }
 
-        let raw = self.alloc_raw(instance_alloc_size(slot_count));
+        let alloc_sz = instance_alloc_size(slot_count);
+        let raw = self.alloc_raw(alloc_sz);
 
         let class = unsafe { ThinPtr::from_addr(NonNull::new_unchecked(class_word as *mut ())) };
         let prefix = prefix_mut!(raw, InstanceObject);
@@ -1199,6 +1366,9 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             }
             inst
         };
+        if !self.heap.in_nursery(raw as usize) {
+            self.heap.dirty_card_range(raw as usize, alloc_sz);
+        }
 
         self.pop_roots_to(mark);
         self.pop_external_roots_to(ext_mark);
@@ -1280,7 +1450,8 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             unsafe { self.push_external_word_root(&raw mut *w) };
         }
 
-        let raw = self.alloc_raw(rust_instance_alloc_size(arg_words.len()));
+        let alloc_sz = rust_instance_alloc_size(arg_words.len());
+        let raw = self.alloc_raw(alloc_sz);
         self.pop_external_roots_to(ext_mark);
 
         let class = unsafe { ThinPtr::from_addr(NonNull::new_unchecked(class_word as *mut ())) };
@@ -1299,6 +1470,9 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             }
             ri
         };
+        if !self.heap.in_nursery(raw as usize) {
+            self.heap.dirty_card_range(raw as usize, alloc_sz);
+        }
 
         self.local_droppables
             .push(unsafe { obj_ptr.cast::<Object>() });
@@ -1411,6 +1585,11 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             for (i, slot) in storage_mut.data_mut().iter_mut().enumerate() {
                 *slot.get_mut() = self.get_root(mark + i);
             }
+            let st_addr = storage.addr().as_ptr() as usize;
+            if !self.heap.in_nursery(st_addr) {
+                self.heap
+                    .dirty_card_range(st_addr, array_storage_alloc_size(elements.len()));
+            }
             raw.cast::<ArrayObject>()
                 .write(ArrayObject::new(ty, elements.len() as u64, storage));
         }
@@ -1444,7 +1623,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         } else {
             slot_count.max(2).next_power_of_two()
         };
-        let raw = self.alloc_raw(map_index_alloc_size(normalized));
+        let raw = self.alloc_raw_with_noscan(map_index_alloc_size(normalized), true);
         let prefix = prefix_mut!(raw, MapIndexObject);
         unsafe {
             write_header(raw, ObjectLayout::MapIndex);
@@ -1659,7 +1838,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             }
         }
         let actual_len = len.max(1);
-        let raw = self.alloc_raw(bigint_alloc_size(actual_len));
+        let raw = self.alloc_raw_with_noscan(bigint_alloc_size(actual_len), true);
         let prefix = prefix_mut!(raw, BigIntObject);
         unsafe {
             write_header(raw, ObjectLayout::BigInt);
@@ -1692,7 +1871,8 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         for &e in elems {
             self.push_root(e);
         }
-        let raw = self.alloc_raw(tuple_alloc_size(elems.len()));
+        let alloc_sz = tuple_alloc_size(elems.len());
+        let raw = self.alloc_raw(alloc_sz);
         let len_u32 = u32::try_from(elems.len()).expect("TupleObject len > u32");
         let unknown_ty = self.heap.sentinels().unknown_type;
         let prefix = prefix_mut!(raw, TupleObject);
@@ -1709,6 +1889,9 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             }
             t
         };
+        if !self.heap.in_nursery(raw as usize) {
+            self.heap.dirty_card_range(raw as usize, alloc_sz);
+        }
         self.pop_roots_to(mark);
         tup
     }
@@ -1732,7 +1915,8 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             self.push_root(v);
         }
 
-        let raw = self.alloc_raw(tuple_alloc_size(elems.len()));
+        let alloc_sz = tuple_alloc_size(elems.len());
+        let raw = self.alloc_raw(alloc_sz);
         let len_u32 = u32::try_from(elems.len()).expect("TupleObject len > u32");
         let prefix = prefix_mut!(raw, TupleObject);
         let tup = unsafe {
@@ -1748,6 +1932,9 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             }
             t
         };
+        if !self.heap.in_nursery(raw as usize) {
+            self.heap.dirty_card_range(raw as usize, alloc_sz);
+        }
         self.pop_roots_to(mark);
         self.pop_external_roots_to(ext_mark);
         tup
@@ -1834,12 +2021,13 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         }
 
         let total_captures = ty_words.len() + cell_words.len();
-        let raw = self.alloc_raw(closure_alloc_size(total_captures));
+        let alloc_sz = closure_alloc_size(total_captures);
+        let raw = self.alloc_raw(alloc_sz);
         self.pop_external_roots_to(ext_mark);
 
         let function = unsafe { ThinPtr::from_addr(NonNull::new_unchecked(fn_word as *mut ())) };
         let prefix = prefix_mut!(raw, ClosureObject);
-        unsafe {
+        let clo = unsafe {
             write_header(raw, ObjectLayout::Closure);
             (&raw mut (*prefix).layout).write(layout);
             (&raw mut (*prefix).entry).write(entry);
@@ -1858,7 +2046,11 @@ impl<Ext: MutatorExt> Mutator<Ext> {
                 };
             }
             clo
+        };
+        if !self.heap.in_nursery(raw as usize) {
+            self.heap.dirty_card_range(raw as usize, alloc_sz);
         }
+        clo
     }
 
     /// Allocates a [`BoundMethodObject`] binding `receiver` and `type_args`
@@ -1912,14 +2104,15 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         }
         let r_recv = self.push_root(receiver);
 
-        let raw = self.alloc_raw(bound_method_alloc_size(arg_words.len()));
+        let alloc_sz = bound_method_alloc_size(arg_words.len());
+        let raw = self.alloc_raw(alloc_sz);
         let relocated_recv = self.get_root(r_recv);
         self.pop_roots_to(mark);
         self.pop_external_roots_to(ext_mark);
 
         let function = unsafe { ThinPtr::from_addr(NonNull::new_unchecked(fn_word as *mut ())) };
         let prefix = prefix_mut!(raw, BoundMethodObject);
-        unsafe {
+        let bm = unsafe {
             write_header(raw, ObjectLayout::BoundMethod);
             (&raw mut (*prefix).layout).write(layout);
             (&raw mut (*prefix).entry).write(entry);
@@ -1931,7 +2124,11 @@ impl<Ext: MutatorExt> Mutator<Ext> {
                 *dst = ThinPtr::from_addr(NonNull::new_unchecked(w as *mut ()));
             }
             bm
+        };
+        if !self.heap.in_nursery(raw as usize) {
+            self.heap.dirty_card_range(raw as usize, alloc_sz);
         }
+        bm
     }
 
     /// Allocates a [`RealizedFunctionObject`] applying `type_args` to `function`.
@@ -1980,12 +2177,13 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             unsafe { self.push_external_word_root(&raw mut *w) };
         }
 
-        let raw = self.alloc_raw(realized_function_alloc_size(arg_words.len()));
+        let alloc_sz = realized_function_alloc_size(arg_words.len());
+        let raw = self.alloc_raw(alloc_sz);
         self.pop_external_roots_to(ext_mark);
 
         let function = unsafe { ThinPtr::from_addr(NonNull::new_unchecked(fn_word as *mut ())) };
         let prefix = prefix_mut!(raw, RealizedFunctionObject);
-        unsafe {
+        let rf = unsafe {
             write_header(raw, ObjectLayout::RealizedFunction);
             (&raw mut (*prefix).layout).write(layout);
             (&raw mut (*prefix).entry).write(entry);
@@ -1996,7 +2194,11 @@ impl<Ext: MutatorExt> Mutator<Ext> {
                 *dst = ThinPtr::from_addr(NonNull::new_unchecked(w as *mut ()));
             }
             rf
+        };
+        if !self.heap.in_nursery(raw as usize) {
+            self.heap.dirty_card_range(raw as usize, alloc_sz);
         }
+        rf
     }
 
     /// Allocates a 64-byte [`FutureObject`] associated with `task`.
@@ -2033,7 +2235,8 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             unsafe { self.push_external_word_root(&raw mut *w) };
         }
 
-        let raw = self.alloc_raw(host_closure_alloc_size(param_words.len()));
+        let alloc_sz = host_closure_alloc_size(param_words.len());
+        let raw = self.alloc_raw(alloc_sz);
         self.pop_external_roots_to(ext_mark);
 
         let return_ty = unsafe { ThinPtr::from_addr(NonNull::new_unchecked(ret_word as *mut ())) };
@@ -2055,6 +2258,9 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             }
             obj
         };
+        if !self.heap.in_nursery(raw as usize) {
+            self.heap.dirty_card_range(raw as usize, alloc_sz);
+        }
         self.local_droppables.push(unsafe { hc.cast::<Object>() });
         hc
     }

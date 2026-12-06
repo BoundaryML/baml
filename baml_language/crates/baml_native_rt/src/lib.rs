@@ -541,7 +541,7 @@ impl<'s> Scope<'s> {
         field_idx: usize,
         val: bex2_heap_types::Value,
     ) {
-        __glue::instance_set_field(self.raw_value(root), field_idx, val);
+        __glue::instance_set_field(self.__ctx_ptr(), self.raw_value(root), field_idx, val);
     }
 
     /// Returns the number of elements in a rooted BAML tuple with zero FFI overhead.
@@ -2104,8 +2104,16 @@ pub mod __glue {
         }
     }
 
+    /// Byte offset of `MutatorHeader::card_table_bias` inside `OSWorker` (`*mut BamlCtx`).
+    /// SYNC: must match `bex2_abi::OS_WORKER_CARD_TABLE_BIAS_OFFSET` (verified in `bex2_runtime/tests/runtime_tests.rs`).
+    pub const CARD_TABLE_BIAS_OFFSET: usize = 32;
+
+    /// Log2 of the 512-byte generational GC card size (`slot_addr >> CARD_SHIFT`).
+    /// SYNC: must match `bex2_heap::CARD_SHIFT` (verified in `bex2_runtime/tests/runtime_tests.rs`).
+    pub const CARD_SHIFT: usize = 9;
+
     #[inline]
-    pub fn instance_set_field(raw: RawVal, idx: usize, val: RawVal) {
+    pub fn instance_set_field(ctx: *mut BamlCtx, raw: RawVal, idx: usize, val: RawVal) {
         if value_layout(raw) != Some(ObjectLayout::Instance) {
             return;
         }
@@ -2120,7 +2128,24 @@ pub mod __glue {
         let slot_idx = type_args + idx;
         if slot_idx < total {
             let slots = unsafe { instance_slots_ptr(ptr) };
-            unsafe { (*slots.add(slot_idx)).store_pub(val) };
+            let slot_ptr = unsafe { slots.add(slot_idx) };
+            unsafe { (*slot_ptr).store_pub_unbarriered(val) };
+            // Generational 512B conditional card-table write barrier:
+            // SYNC: `OSWorker` (`MutatorHeader`) stores `card_table_bias` at `CARD_TABLE_BIAS_OFFSET` (+32).
+            if val.is_object() && !ctx.is_null() {
+                unsafe {
+                    let ct_bias = *ctx
+                        .cast::<u8>()
+                        .add(CARD_TABLE_BIAS_OFFSET)
+                        .cast::<*mut u8>();
+                    if !ct_bias.is_null() {
+                        let card = ct_bias.add((slot_ptr as usize) >> CARD_SHIFT);
+                        if *card != 0 {
+                            *card = 0;
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -2929,9 +2954,9 @@ mod tests {
                 as *mut ArrayStorageObject;
             (&raw mut (*prefix).capacity).write(3);
             let data = __glue::array_storage_data_ptr(st_raw);
-            (*data.add(0)).store_pub(Value::int(10));
-            (*data.add(1)).store_pub(Value::int(20));
-            (*data.add(2)).store_pub(Value::int(30));
+            (*data.add(0)).store_pub_unbarriered(Value::int(10));
+            (*data.add(1)).store_pub_unbarriered(Value::int(20));
+            (*data.add(2)).store_pub_unbarriered(Value::int(30));
         }
         let st_ptr = unsafe {
             ThinPtr::<ArrayStorageObject>::from_addr(NonNull::new_unchecked(st_raw.cast()))
@@ -3112,15 +3137,15 @@ mod tests {
             (&raw mut (*prefix).type_args).write(1);
             (&raw mut (*prefix).fields).write(2);
             let slots = __glue::instance_slots_ptr(inst_raw);
-            (*slots.add(0)).store_pub(Value::NULL); // type arg 0
-            (*slots.add(1)).store_pub(Value::int(41)); // field 0
-            (*slots.add(2)).store_pub(Value::int(99)); // field 1
+            (*slots.add(0)).store_pub_unbarriered(Value::NULL); // type arg 0
+            (*slots.add(1)).store_pub_unbarriered(Value::int(41)); // field 0
+            (*slots.add(2)).store_pub_unbarriered(Value::int(99)); // field 1
         }
         let inst_val = obj_val(inst_raw);
         assert_eq!(__glue::instance_get_field(inst_val, 0).as_int(), Some(41));
         assert_eq!(__glue::instance_get_field(inst_val, 1).as_int(), Some(99));
         assert!(__glue::instance_get_field(inst_val, 2).is_null());
-        __glue::instance_set_field(inst_val, 0, Value::int(42));
+        __glue::instance_set_field(ptr::null_mut(), inst_val, 0, Value::int(42));
         assert_eq!(__glue::instance_get_field(inst_val, 0).as_int(), Some(42));
         unsafe { dealloc(inst_raw, inst_layout) };
 

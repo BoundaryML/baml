@@ -224,11 +224,13 @@ fn future_object_and_waiter_node_refcounting_await_any_no_uaf() {
     let mut worker = OSWorker::new(Arc::clone(&rt));
     let pool = WaiterPool::new();
 
-    // Allocate 2 pending FutureObjects.
+    // Allocate 2 pending FutureObjects (rooted across allocations for `BAML_GC_STRESS=1`).
     let f1_val = worker.alloc_future_val(ptr::without_provenance_mut(101));
+    let r_f1 = worker.push_root(f1_val);
     let f2_val = worker.alloc_future_val(ptr::without_provenance_mut(102));
-    let f1 = value_as_raw_ptr(f1_val).cast::<FutureObject>();
-    let f2 = value_as_raw_ptr(f2_val).cast::<FutureObject>();
+    let r_f2 = worker.push_root(f2_val);
+    let f1 = value_as_raw_ptr(worker.get_root(r_f1)).cast::<FutureObject>();
+    let f2 = value_as_raw_ptr(worker.get_root(r_f2)).cast::<FutureObject>();
 
     // Register an AwaitAnyGroup across both futures.
     let fake_task = 0x1000usize as *mut BexTask;
@@ -247,6 +249,7 @@ fn future_object_and_waiter_node_refcounting_await_any_no_uaf() {
     let mut woken = Vec::new();
     let settled = unsafe {
         future_settle(
+            worker.heap(),
             f2,
             FUTURE_READY,
             Value::int(999),
@@ -272,6 +275,7 @@ fn future_object_and_waiter_node_refcounting_await_any_no_uaf() {
     woken.clear();
     let settled_f1 = unsafe {
         future_settle(
+            worker.heap(),
             f1,
             FUTURE_CANCELLED,
             Value::NULL,
@@ -544,11 +548,14 @@ fn future_id_is_invariant_across_settlement_and_gc_relocation() {
     assert_ne!(id2_pending, 0);
     assert_ne!(id1_pending, id2_pending);
 
-    // Relocate across Cheney GC while still pending.
+    // Relocate across GC while still pending.
     let addr1_before = value_as_raw_ptr(worker.get_root(r1));
+    let f1_was_nursery = worker.heap().in_nursery(addr1_before as usize);
     worker.collect(0);
     let f1_moved = worker.get_root(r1);
-    assert_ne!(value_as_raw_ptr(f1_moved), addr1_before);
+    if f1_was_nursery {
+        assert_ne!(value_as_raw_ptr(f1_moved), addr1_before);
+    }
     let (h1m, p1m) = value_to_parts(f1_moved);
     assert_eq!(unsafe { baml_rt_future_id(h1m, p1m) }, id1_pending);
 
@@ -556,6 +563,7 @@ fn future_id_is_invariant_across_settlement_and_gc_relocation() {
     let fut1_ptr = value_as_raw_ptr(f1_moved).cast::<FutureObject>();
     assert!(unsafe {
         future_settle(
+            worker.heap(),
             fut1_ptr,
             FUTURE_READY,
             Value::int(123),
