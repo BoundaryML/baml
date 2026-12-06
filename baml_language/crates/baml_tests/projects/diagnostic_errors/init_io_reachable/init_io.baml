@@ -189,6 +189,30 @@ function blocked_reflection_before_alias(f: (string) -> string) -> string {
     } catch (e) { _ => "" }
 }
 
+function reflect_through_local_arguments(f: (string) -> string) -> string {
+    let alias = f;
+    let args: map<string, unknown> = { "name": "HOME" };
+    {
+        reflect.call_any(alias, args);
+        reflect.call_any(f, args)
+    } catch (e) { _ => "" }
+}
+
+function blocked_by_local_arguments(f: (string) -> string) -> string {
+    let alias = f;
+    let args: map<string, unknown> = {};
+    {
+        reflect.call_any(alias, args);
+        reflect.call_any(f, { "name": "HOME" })
+    } catch (e) { _ => "" }
+}
+
+function reflected_after_local_mutation(f: (string) -> string) -> string {
+    let args: map<string, unknown> = { "name": "HOME" };
+    args.delete("name");
+    reflect.call_any(f, args) catch (e) { _ => "" }
+}
+
 function handled_reflection(f: (string) -> string) -> string {
     let _ = reflect.call_any(f, {}) catch (e) { _ => "" };
     reflect.call_any(f, { "name": "HOME" }) catch (e) { _ => "" }
@@ -215,6 +239,9 @@ function default_lambda_arena(callback: () -> int = () -> {
 const BlockedByReflectValidation = blocked_reflection(read_reflected_key);
 const BlockedByAliasValidation = blocked_reflection_through_alias(read_reflected_key);
 const AliasBlockedByValidation = blocked_reflection_before_alias(read_reflected_key);
+const ReflectedWithLocalArguments = reflect_through_local_arguments(read_reflected_key);
+const BlockedByLocalArguments = blocked_by_local_arguments(read_reflected_key);
+const InvalidAfterLocalMutation = reflected_after_local_mutation(read_reflected_key);
 const ReachedAfterHandledValidation = handled_reflection(read_reflected_key);
 const ReflectedAfterWrapper = reflected_wrapper_then_callback(read_reflected_key);
 const SeparateDefaultLambdaArena = default_lambda_arena();

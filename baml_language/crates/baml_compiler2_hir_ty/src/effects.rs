@@ -2167,15 +2167,7 @@ impl<'db> Walker<'_, 'db> {
         if reassigned.contains(&binding) {
             return None;
         }
-        while let Some(local) = self.index.local_binding(binding)
-            && let DefinitionSite::Statement(stmt) = local.site
-            && let Some(&scope) = self.stmt_scope.get(&stmt)
-            && let Stmt::Let {
-                pattern,
-                initializer: Some(source),
-                ..
-            } = self.body.stmts[stmt]
-            && matches!(self.body.patterns[pattern], Pattern::Bind { .. })
+        while let Some((source, scope)) = self.local_initializer(binding)
             && let Some(source) = self.direct_binding(source, scope)
             && !reassigned.contains(&source)
         {
@@ -2184,24 +2176,67 @@ impl<'db> Walker<'_, 'db> {
         Some(binding)
     }
 
+    fn local_initializer(&self, binding: BindingId) -> Option<(ExprId, FileScopeId)> {
+        let local = self.index.local_binding(binding)?;
+        let DefinitionSite::Statement(stmt) = local.site else {
+            return None;
+        };
+        let scope = *self.stmt_scope.get(&stmt)?;
+        match self.body.stmts[stmt] {
+            Stmt::Let {
+                pattern,
+                initializer: Some(source),
+                ..
+            } if matches!(self.body.patterns[pattern], Pattern::Bind { .. }) => {
+                Some((source, scope))
+            }
+            _ => None,
+        }
+    }
+
     fn reflective_arguments(
         &self,
         expr: ExprId,
         scope: FileScopeId,
     ) -> Option<ReflectiveArguments> {
         let expr = self.peel(expr);
-        if let Some(binding) = self.path_binding(expr, scope)
-            && binding.scope == self.owner_scope
+        if let Some(args) = literal_reflective_arguments(self.body, self.inference, expr) {
+            return Some(ReflectiveArguments::Known(args));
+        }
+        let binding = self.direct_binding(expr, scope)?;
+        // Other uses can mutate or expose the map. Reusing it as the argument
+        // map to call_any is safe because reflection only reads its entries.
+        if self.scope_of.iter().any(|(&other, &scope)| {
+            other != expr
+                && self.path_binding(other, scope) == Some(binding)
+                && !self.is_reflective_map_argument(other)
+        }) {
+            return None;
+        }
+        if binding.scope == self.owner_scope
             && let Some(name) = self.param_name(binding)
-            // Another use could mutate the map or pass it to code that does.
-            && !self.scope_of.iter().any(|(&other, &scope)| {
-                other != expr && self.path_binding(other, scope) == Some(binding)
-            })
         {
             return Some(ReflectiveArguments::Parameter(name));
         }
-        literal_reflective_arguments(self.body, self.inference, expr)
-            .map(ReflectiveArguments::Known)
+        let (initializer, scope) = self.local_initializer(binding)?;
+        self.reflective_arguments(initializer, scope)
+    }
+
+    fn is_reflective_map_argument(&self, expr: ExprId) -> bool {
+        self.inference.call_plans.iter().any(|(&call, plan)| {
+            if provided_argument(plan, 1).is_none_or(|arg| self.peel(arg) != expr) {
+                return false;
+            }
+            let (Expr::Call { callee, .. } | Expr::OptionalCall { callee, .. }) =
+                self.body.exprs[call]
+            else {
+                return false;
+            };
+            self.inference
+                .callee_resolution(self.peel(callee))
+                .and_then(crate::init_io::resolved_function)
+                .is_some_and(|func| is_reflect_call_any(self.db, func))
+        })
     }
 
     /// The expression a call passes for the callee's parameter `name`: its
