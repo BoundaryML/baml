@@ -58,7 +58,6 @@ impl Registration {
                     }),
                     source_hash: hex::encode(build.source_hash),
                     compilation_unit_hash: hex::encode(build.compilation_unit_hash),
-                    parent_build_id: build.parent_build_id.map(hex::encode),
                 },
                 package: wire::Package {
                     compilation_unit_hash: hex::encode(package.compilation_unit_hash),
