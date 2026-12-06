@@ -252,11 +252,11 @@ fn the_selected_tests_run_and_the_others_do_not() {
 fn the_cli_state_directory_is_not_a_change() {
     let tmp = tempfile::tempdir().unwrap();
     create_project(tmp.path());
-    // A full run writes telemetry under `.baml/`, which this project does not
-    // ignore.
-    let output = run(tmp.path(), &["test", "--all"]);
-    assert!(output.status.success());
-    assert!(tmp.path().join(".baml").exists());
+    // The project doesn't gitignore CLI state. Seed it independently of
+    // whether telemetry is enabled for the test process.
+    let state = tmp.path().join(".baml/btel");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("query.sqlite"), []).unwrap();
     assert_eq!(listed(tmp.path()), Vec::<String>::new());
     edit(tmp.path(), "math.baml", "a + b", "b + a");
     assert_eq!(names(&listed(tmp.path())), ["adds"]);

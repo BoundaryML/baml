@@ -283,8 +283,8 @@ pub(crate) fn resolved_function<'db>(
 
 /// The fully-qualified name of `func` when calling it yields a sysop (its
 /// effects carry [`EffectTag::RustIo`](baml_compiler2_ast::EffectTag::RustIo)),
-/// else `None`. `baml.sync._wait` never runs in `$init`, so it carries none
-/// ([`crate::effects::builtin_effect_tags`]).
+/// else `None`. `baml.sync._wait` never runs in `$init`, so it does not carry
+/// `RustIo` ([`crate::effects::builtin_effect_tags`]).
 fn io_sysop_of<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     viewer: baml_base::SourceRoot,

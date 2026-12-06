@@ -29,7 +29,7 @@
 //! "The code it runs" follows [`ExprBody::reachable_excluding_lambdas`]:
 //! creating a closure has no effect; calling it does. Panics are not effects
 //! and `catch` removes none. Mutually recursive functions are solved together,
-//! by iterating to a fixpoint in a fixed order ([`effect_graph`]).
+//! by iterating to a fixpoint in a fixed order in the package's effect graph.
 //!
 //! # Function values
 //!
@@ -374,10 +374,9 @@ fn function_analysis_cycle_initial<'db>(
     Arc::default()
 }
 
-/// The analysis of `function`'s body. A function in no cycle of its
-/// package's [`effect_graph`] is analyzed here, from its callees' final
-/// analyses; one in a cycle takes its entry of its cycle's
-/// [`cycle_analysis`].
+/// The analysis of `function`'s body. An acyclic function uses its callees'
+/// final analyses. A recursive function uses the result of analyzing its
+/// cycle as a group.
 #[salsa::tracked(returns(ref), cycle_initial = function_analysis_cycle_initial)]
 pub fn function_analysis<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
@@ -1098,6 +1097,7 @@ fn unconditional_nodes(body: &ExprBody, root: ExprId) -> Vec<BodyNode> {
     let mut pending = vec![BodyNode::Expr(root)];
     let mut out = Vec::new();
     let mut children = Vec::new();
+    let mut early_exits = HashMap::new();
     while let Some(node) = pending.pop() {
         if !seen.insert(node) {
             continue;
@@ -1132,6 +1132,20 @@ fn unconditional_nodes(body: &ExprBody, root: ExprId) -> Vec<BodyNode> {
                     children.push(BodyNode::Expr(*condition));
                 }
                 Expr::OptionalChain { .. } => {}
+                Expr::Block { stmts, tail_expr } => {
+                    let mut falls_through = true;
+                    for &stmt in stmts {
+                        let child = BodyNode::Stmt(stmt);
+                        children.push(child);
+                        if may_exit_early(body, child, &mut early_exits) {
+                            falls_through = false;
+                            break;
+                        }
+                    }
+                    if falls_through {
+                        children.extend(tail_expr.map(BodyNode::Expr));
+                    }
+                }
                 _ => body.expr_children(expr, &mut children),
             },
             BodyNode::Stmt(stmt) => match &body.stmts[stmt] {
@@ -1156,6 +1170,38 @@ fn unconditional_nodes(body: &ExprBody, root: ExprId) -> Vec<BodyNode> {
         pending.extend(children.iter().rev().copied());
     }
     out
+}
+
+/// Explicit control transfers can make the rest of a block conditional.
+/// Conservatively stop at a possible exit, including one nested in a branch.
+fn may_exit_early(body: &ExprBody, node: BodyNode, memo: &mut HashMap<BodyNode, bool>) -> bool {
+    if let Some(&exit) = memo.get(&node) {
+        return exit;
+    }
+    let mut children = Vec::new();
+    let direct_exit = match node {
+        BodyNode::Expr(expr) => match &body.exprs[expr] {
+            Expr::Return { .. } | Expr::Throw { .. } => true,
+            _ => {
+                body.expr_children(expr, &mut children);
+                false
+            }
+        },
+        BodyNode::Stmt(stmt) => match &body.stmts[stmt] {
+            Stmt::Return(_) | Stmt::Throw { .. } | Stmt::Break | Stmt::Continue => true,
+            Stmt::Defer { .. } => false,
+            _ => {
+                body.stmt_children(stmt, &mut children);
+                false
+            }
+        },
+    };
+    let exit = direct_exit
+        || children
+            .into_iter()
+            .any(|child| may_exit_early(body, child, memo));
+    memo.insert(node, exit);
+    exit
 }
 
 struct Walker<'a, 'db> {

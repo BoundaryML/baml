@@ -827,7 +827,7 @@ fn clients_couple_the_tests_that_use_them() {
     // A client is a mutable object (a round-robin client keeps a counter), so
     // every test reaching it shares state with every other.
     let base = r#"
-client Model = openai.ResponsesClient.new(
+const Model = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = "test-key",
     base_url = "http://localhost:1234",
@@ -2088,7 +2088,7 @@ fn swapping_two_classes_selects_tests_listing_the_package() {
 class Beta { b int }
 
 test "order" {
-    let names = reflect.Package.current().classes().keys();
+    let names = reflect.Package.current().classes().keys().collect();
     assert.equal(names[0], "root.Alpha")
 }
 

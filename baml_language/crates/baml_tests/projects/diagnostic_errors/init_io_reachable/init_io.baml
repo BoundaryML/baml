@@ -166,6 +166,13 @@ function maybe_apply(run: bool, f: () -> string throws never) -> string {
     if (run) { f() } else { "literal" }
 }
 
+function maybe_apply_after_guard(run: bool, f: () -> string throws never) -> string {
+    if (!run) {
+        return "literal";
+    }
+    f()
+}
+
 function make_safe(f: () -> string throws never) -> () -> string throws never {
     () -> { "literal" }
 }
@@ -176,6 +183,7 @@ function use_factory(f: () -> string throws never) -> string {
 }
 
 const ConditionalCallback = maybe_apply(false, () -> { baml.env.get_or_panic("HOME") catch (e) { _ => "" } });
+const GuardedCallback = maybe_apply_after_guard(false, () -> { baml.env.get_or_panic("HOME") catch (e) { _ => "" } });
 const IgnoredCallback = use_factory(() -> { baml.env.get_or_panic("HOME") catch (e) { _ => "" } });
 
 function identity_factory(f: () -> string throws never) -> () -> string throws never { f }

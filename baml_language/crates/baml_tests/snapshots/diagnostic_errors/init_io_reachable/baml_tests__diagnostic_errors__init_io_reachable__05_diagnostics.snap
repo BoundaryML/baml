@@ -87,8 +87,8 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × global `AliasedCallback` reaches `baml.env.get`, which performs io, through `baml.env.get_or_panic` — top-level declarations are evaluated at startup (`$init`), where io is unavailable; resolve
   │ at request time instead — e.g. `env.X`, a late-bound reference read only when the request is made
-     ╭─[init_io.baml:189:48]
- 189 │ const AliasedCallback = alias_callback(() -> { baml.env.get_or_panic("HOME") catch (e) { _ => "" } });
+     ╭─[init_io.baml:197:48]
+ 197 │ const AliasedCallback = alias_callback(() -> { baml.env.get_or_panic("HOME") catch (e) { _ => "" } });
      ·                                                ─────────────────────
      ╰────
 
@@ -96,7 +96,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × global `FromInlineLambda` reaches `baml.env.get`, which performs io, through `baml.env.get_or_panic` — top-level declarations are evaluated at startup (`$init`), where io is unavailable; resolve
   │ at request time instead — e.g. `env.X`, a late-bound reference read only when the request is made
-     ╭─[init_io.baml:196:47]
- 196 │ const FromInlineLambda = apply_inline(() -> { baml.env.get_or_panic("HOME") });
+     ╭─[init_io.baml:204:47]
+ 204 │ const FromInlineLambda = apply_inline(() -> { baml.env.get_or_panic("HOME") });
      ·                                               ─────────────────────
      ╰────
