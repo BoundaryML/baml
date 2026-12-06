@@ -254,7 +254,7 @@ Most incremental testing libraries require you to sacrifice some degree of relia
 framework does not. Thanks to the power of having total control over the programming stack your agents
 are writing tests in, we are able to deliver these performance gains without losing safety in our [war on AI slop](/blog/teaching-agents-to-write-maintainable-code).
 
-If you update your BAML GitHub CI action, you will automatically benefit from the speedups of incremental testing.
+Set `incremental: true` in the BAML GitHub Action to use incremental testing in CI when the base commit has passed the same project and test profile.
 
 {/* TODO: migrate the demo repo to BoundaryML org */}
 Want to play with it yourself and understand how it works? Grab the latest BAML update and take a look at the [demo repository](https://github.com/peblair/baml-test-runner-demo)!

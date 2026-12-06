@@ -74,15 +74,15 @@ use std::{
 use baml_base::Name;
 use baml_compiler2_ast::{
     ArrayExprElement, BodyNode, BuiltinKind, CallArg, EffectTag, EffectTags, Expr, ExprBody,
-    ExprId, MapExprMember, PatId, Stmt, StmtId,
+    ExprId, MapExprMember, PatId, Pattern, Stmt, StmtId,
 };
 use baml_compiler2_hir::{
     body::{BodyOwnerId, FunctionBody, OwnerBody},
     loc::{DeclRef, FunctionLoc, LetLoc},
     scope::FileScopeId,
     semantic_index::{
-        BindingId, BindingKind, ExprMetadataKey, ExprMetadataScope, FileSemanticIndex,
-        PathResolution,
+        BindingId, BindingKind, DefinitionSite, ExprMetadataKey, ExprMetadataScope,
+        FileSemanticIndex, PathResolution,
     },
 };
 
@@ -1990,13 +1990,11 @@ impl<'db> Walker<'_, 'db> {
                     else {
                         continue;
                     };
-                    let binding = self.direct_binding(callback, scope);
                     let prior_validations = prior_calls
                         .get(&call)
                         .into_iter()
                         .flatten()
-                        .filter(|&&(candidate, _, _)| Some(candidate) == binding)
-                        .map(|&(_, arguments, scope)| self.reflective_arguments(arguments, scope))
+                        .map(|&(arguments, scope)| self.reflective_arguments(arguments, scope))
                         .collect::<Option<Vec<_>>>();
                     let Some(prior_validations) = prior_validations else {
                         continue;
@@ -2089,7 +2087,7 @@ impl<'db> Walker<'_, 'db> {
     fn prior_reflective_calls(
         &self,
         nodes: &[BodyNode],
-    ) -> HashMap<ExprId, Vec<(BindingId, ExprId, FileScopeId)>> {
+    ) -> HashMap<ExprId, Vec<(ExprId, FileScopeId)>> {
         let reassigned: HashSet<_> = self
             .stmt_scope
             .iter()
@@ -2118,7 +2116,7 @@ impl<'db> Walker<'_, 'db> {
                     } => Some(expr),
                     _ => None,
                 });
-            let mut preceding = Vec::new();
+            let mut preceding: HashMap<_, Vec<_>> = HashMap::new();
             for expr in statements.chain(*tail_expr) {
                 // A call caught in its own expression does not guard later
                 // statements. Only consider calls that can exit this block.
@@ -2145,20 +2143,45 @@ impl<'db> Walker<'_, 'db> {
                 ) else {
                     continue;
                 };
-                if !preceding.is_empty() {
-                    out.insert(expr, preceding.clone());
-                }
-                // An effect mentioning a parameter does not identify its
-                // callable. For example, a wrapper can invoke that parameter
-                // while accepting a different argument map itself.
-                if let Some(binding) = self.direct_binding(callback, scope)
-                    && !reassigned.contains(&binding)
-                {
-                    preceding.push((binding, arguments, scope));
+                if let Some(binding) = self.callback_identity(callback, scope, &reassigned) {
+                    let prior = preceding.entry(binding).or_default();
+                    if !prior.is_empty() {
+                        out.insert(expr, prior.clone());
+                    }
+                    prior.push((arguments, scope));
                 }
             }
         }
         out
+    }
+
+    /// An immutable let alias keeps the callable's identity. A wrapper can
+    /// invoke that callable while accepting a different argument map itself.
+    fn callback_identity(
+        &self,
+        expr: ExprId,
+        scope: FileScopeId,
+        reassigned: &HashSet<BindingId>,
+    ) -> Option<BindingId> {
+        let mut binding = self.direct_binding(expr, scope)?;
+        if reassigned.contains(&binding) {
+            return None;
+        }
+        while let Some(local) = self.index.local_binding(binding)
+            && let DefinitionSite::Statement(stmt) = local.site
+            && let Some(&scope) = self.stmt_scope.get(&stmt)
+            && let Stmt::Let {
+                pattern,
+                initializer: Some(source),
+                ..
+            } = self.body.stmts[stmt]
+            && matches!(self.body.patterns[pattern], Pattern::Bind { .. })
+            && let Some(source) = self.direct_binding(source, scope)
+            && !reassigned.contains(&source)
+        {
+            binding = source;
+        }
+        Some(binding)
     }
 
     fn reflective_arguments(

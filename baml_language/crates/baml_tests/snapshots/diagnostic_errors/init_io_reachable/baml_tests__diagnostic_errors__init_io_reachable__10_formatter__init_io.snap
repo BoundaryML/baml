@@ -198,6 +198,27 @@ function blocked_reflection(f: (string) -> string) -> string {
     }
 }
 
+function blocked_reflection_through_alias(f: (string) -> string) -> string {
+    let alias = f;
+    let copy = alias;
+    {
+        reflect.call_any(copy, {});
+        reflect.call_any(f, { "name": "HOME" })
+    } catch (e) {
+        _ => "",
+    }
+}
+
+function blocked_reflection_before_alias(f: (string) -> string) -> string {
+    let alias = f;
+    {
+        reflect.call_any(f, {});
+        reflect.call_any(alias, { "name": "HOME" })
+    } catch (e) {
+        _ => "",
+    }
+}
+
 function handled_reflection(f: (string) -> string) -> string {
     let _ = reflect.call_any(f, {}) catch (e) {
         _ => "",
@@ -229,6 +250,8 @@ function default_lambda_arena(callback: () -> int = () -> {
 }
 
 const BlockedByReflectValidation = blocked_reflection(read_reflected_key);
+const BlockedByAliasValidation = blocked_reflection_through_alias(read_reflected_key);
+const AliasBlockedByValidation = blocked_reflection_before_alias(read_reflected_key);
 const ReachedAfterHandledValidation = handled_reflection(read_reflected_key);
 const ReflectedAfterWrapper = reflected_wrapper_then_callback(read_reflected_key);
 const SeparateDefaultLambdaArena = default_lambda_arena();

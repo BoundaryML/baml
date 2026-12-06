@@ -206,8 +206,6 @@ jobs:
         uses: ./packaging/github-actions/baml-action
         with:
           toolchain: nightly
-          # Fixtures don't change between commits: run all their tests.
-          incremental: false
           project: packaging/github-actions/baml-action/test/fixtures/passing
           # Only one matrix leg posts, so the comment isn't rewritten three times.
           comment: ${{ matrix.os == 'ubuntu-latest' }}
@@ -234,8 +232,6 @@ jobs:
         uses: ./packaging/github-actions/baml-action
         with:
           toolchain: nightly
-          # Fixtures don't change between commits: run all their tests.
-          incremental: false
           project: packaging/github-actions/baml-action/test/fixtures/failing
           comment: false
 
@@ -245,8 +241,6 @@ jobs:
         uses: ./packaging/github-actions/baml-action
         with:
           toolchain: nightly
-          # Fixtures don't change between commits: run all their tests.
-          incremental: false
           project: packaging/github-actions/baml-action/test/fixtures/invalid
           test: false
           fmt: false
@@ -258,8 +252,6 @@ jobs:
         uses: ./packaging/github-actions/baml-action
         with:
           toolchain: nightly
-          # Fixtures don't change between commits: run all their tests.
-          incremental: false
           project: packaging/github-actions/baml-action/test/fixtures/empty
           comment: false
 

@@ -51,14 +51,13 @@ ensure_commit() {
 
 # Adds to `args` the `baml test` arguments that pick what to compare with.
 # Toolchains with `--all` run only the tests a change can affect, compared with
-# `HEAD` by default, which in CI is the commit under test: pass the pull
-# request's base, or on a push the previous tip, and run everything when there
-# is neither.
+# `HEAD` by default. Run the full suite unless the workflow opts in and
+# supplies a usable pull request base or previous push tip.
 add_since_args() {
   local help
   help="$(cd "$project" && baml test --help 2>/dev/null || true)"
   [[ "$help" == *--all* ]] || return 0
-  if [[ "${INPUT_INCREMENTAL:-true}" != true ]]; then
+  if [[ "${INPUT_INCREMENTAL:-false}" != true ]]; then
     args+=(--all)
   elif [[ -n "${PR_BASE_SHA:-}" ]] && ensure_commit "$PR_BASE_SHA"; then
     args+=(--since "$PR_BASE_SHA")

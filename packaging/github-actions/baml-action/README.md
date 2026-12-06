@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | check | `baml check` | the project has compiler errors |
 | fmt | `baml fmt --check` | any file is not formatted |
-| test | `baml test --since <base>` | any test fails |
+| test | `baml test --all` | any test fails |
 | codequality | `baml codequality` | never; it only reports |
 
 `codequality` needs a toolchain from 2026-10-28 or later (a nightly, until the next release) and is skipped with a warning on older ones; `fmt` needs one with `baml fmt --check` and fails without it.
@@ -48,7 +48,7 @@ jobs:
 | `check` | `true` | Run `baml check`. |
 | `fmt` | `true` | Run `baml fmt --check`. |
 | `test` | `true` | Run `baml test`. A project with no tests passes with a notice. |
-| `incremental` | `true` | Run only the tests the change can affect, and stop soon after a failure. On a pull request the change is everything since its base; on a push, since the previous commit. Other events, and `false`, run every test. Needs a toolchain with `baml test --all`; older ones run every test. |
+| `incremental` | `false` | Set to `true` to run affected tests only when the baseline has passed the same project and test profile. The baseline is the pull request base or, for a push, the previous commit. Missing baselines, other events, and older toolchains run every test. |
 | `test-profile` | | Test profile from `baml.toml`, passed as `baml test --profile`. |
 | `codequality` | `true` | Run `baml codequality`. |
 | `comment` | `true` | On pull requests, post a code health summary. |
