@@ -200,17 +200,21 @@ pub struct Heap {
     pub(crate) old_droppables: Mutex<Vec<ThinPtr<Object>>>,
     /// Droppable objects residing in LOS (swept ONLY on Major GC!).
     pub(crate) los_droppables: Mutex<Vec<ThinPtr<Object>>>,
-    /// Number of `RustInstanceObject`s allocated since the last GC.
+    /// Number of `RustInstanceObject`s allocated since the last GC (Minor or Major).
     pub(crate) owned_since_gc: AtomicUsize,
-    /// Number of `RustInstanceObject`s that survived the last GC.
+    /// Number of `RustInstanceObject`s promoted to Old-Gen or allocated in LOS since the last Major GC.
+    pub(crate) old_owned_since_major: AtomicUsize,
+    /// Number of `RustInstanceObject`s that survived the last Major GC.
     pub(crate) owned_live_after_gc: AtomicUsize,
     /// Cleanup-registered instances residing in Nursery (checked on Minor GC).
     pub(crate) young_cleanup_instances: Mutex<Vec<ThinPtr<InstanceObject>>>,
     /// Cleanup-registered instances residing in Old-Gen / LOS (checked on Major GC).
     pub(crate) old_cleanup_instances: Mutex<Vec<ThinPtr<InstanceObject>>>,
-    /// Off-heap bytes allocated via `BytesObject` / `StringObject` since last GC.
+    /// Off-heap bytes allocated via `BytesObject` / `StringObject` since the last GC (Minor or Major).
     pub(crate) external_bytes_since_gc: AtomicUsize,
-    /// Off-heap bytes that survived the last GC.
+    /// Off-heap bytes promoted to Old-Gen or allocated in LOS since the last Major GC.
+    pub(crate) old_external_bytes_since_major: AtomicUsize,
+    /// Off-heap bytes that survived the last Major GC.
     pub(crate) external_bytes_live: AtomicUsize,
     /// Registered `PackageArena`s (for GC root tracing and teardown release).
     pub(crate) arenas: Mutex<Vec<RegisteredArena>>,
@@ -294,10 +298,12 @@ impl Heap {
             old_droppables: Mutex::new(Vec::new()),
             los_droppables: Mutex::new(Vec::new()),
             owned_since_gc: AtomicUsize::new(0),
+            old_owned_since_major: AtomicUsize::new(0),
             owned_live_after_gc: AtomicUsize::new(0),
             young_cleanup_instances: Mutex::new(Vec::new()),
             old_cleanup_instances: Mutex::new(Vec::new()),
             external_bytes_since_gc: AtomicUsize::new(0),
+            old_external_bytes_since_major: AtomicUsize::new(0),
             external_bytes_live: AtomicUsize::new(0),
             arenas: Mutex::new(Vec::new()),
             sentinels: Sentinels::new(),
@@ -566,7 +572,8 @@ impl Heap {
         self.external_bytes_since_gc.load(Ordering::Relaxed) >= limit
     }
 
-    /// Returns `true` if Old-Gen + LOS growth since the last Major GC warrants
+    /// Returns `true` if Old-Gen + LOS growth (or promoted off-heap external
+    /// bytes / `RustInstanceObject`s) since the last Major GC warrants
     /// escalating to a Major GC.
     pub(crate) fn should_run_major_after_minor(&self, stw: &StwGuard<'_>) -> bool {
         let _ = stw;
@@ -576,7 +583,17 @@ impl Heap {
             .immix
             .bytes_promoted_since_major
             .saturating_add(los_since);
-        total_since >= spaces.major_gc_trigger
+        if total_since >= spaces.major_gc_trigger {
+            return true;
+        }
+        let ext_live = self.external_bytes_live.load(Ordering::Relaxed);
+        let ext_limit = EXTERNAL_BYTES_GC_THRESHOLD.max(ext_live.saturating_mul(2));
+        if self.old_external_bytes_since_major.load(Ordering::Relaxed) >= ext_limit {
+            return true;
+        }
+        let owned_live = self.owned_live_after_gc.load(Ordering::Relaxed);
+        let owned_limit = OWNED_GC_THRESHOLD.max(owned_live.saturating_mul(2));
+        self.old_owned_since_major.load(Ordering::Relaxed) >= owned_limit
     }
 
     /// Allocates a `> LOS_THRESHOLD` object directly in the non-moving Large
@@ -792,15 +809,25 @@ impl Heap {
 
     #[inline]
     pub fn register_rust_instance(&self, obj: ThinPtr<RustInstanceObject>) {
-        self.register_droppable(unsafe { obj.cast::<Object>() });
+        let raw = unsafe { obj.cast::<Object>() };
+        let addr = raw.addr().as_ptr() as usize;
+        self.register_droppable(raw);
         self.owned_since_gc.fetch_add(1, Ordering::Relaxed);
+        if self.in_los(addr) || self.in_old(addr) {
+            self.old_owned_since_major.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     #[inline]
     pub fn register_external_bytes(&self, obj: ThinPtr<Object>, byte_len: usize) {
+        let addr = obj.addr().as_ptr() as usize;
         self.register_droppable(obj);
         self.external_bytes_since_gc
             .fetch_add(byte_len, Ordering::Relaxed);
+        if self.in_los(addr) || self.in_old(addr) {
+            self.old_external_bytes_since_major
+                .fetch_add(byte_len, Ordering::Relaxed);
+        }
     }
 
     #[inline]

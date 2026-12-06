@@ -5082,52 +5082,9 @@ impl<'a> FuncLowerer<'a, '_> {
         let rt = &self.symbols.runtime;
         match sub {
             AllocHeapOp::StringChars => {
-                let s_val = self.heap_arg(name, args, 0)?;
-                let (sh, sp) = self.unpack_val(s_val);
-                let lref = self.func_ref(rt.string_len.call_target());
-                let lcall = self.builder.ins().call(lref, &[sh, sp]);
-                let len = self.builder.inst_results(lcall)[0];
-                let null_ty = self.builder.ins().iconst(types::I64, 0);
-                let m_arr = self.mutator();
-                let arr = self.call_rt_out(rt.alloc_array.call_target(), &[m_arr, len, null_ty]);
-
-                let idx_var = self.builder.declare_var(types::I64);
-                let zero = self.builder.ins().iconst(types::I64, 0);
-                self.builder.def_var(idx_var, zero);
-
-                let loop_hdr = self.builder.create_block();
-                let loop_body = self.builder.create_block();
-                let loop_exit = self.builder.create_block();
-                self.builder.ins().jump(loop_hdr, &[]);
-
-                self.builder.switch_to_block(loop_hdr);
-                let cur_i = self.builder.use_var(idx_var);
-                let cond = self.builder.ins().icmp(IntCC::SignedLessThan, cur_i, len);
-                self.builder
-                    .ins()
-                    .brif(cond, loop_body, &[], loop_exit, &[]);
-
-                self.builder.switch_to_block(loop_body);
-                let next_i = self.builder.ins().iadd_imm_s(cur_i, 1);
-                let (sh2, sp2) = self.unpack_val(s_val);
-                let m_sl = self.mutator();
-                let ch = self.call_rt_out(
-                    rt.string_slice.call_target(),
-                    &[m_sl, sh2, sp2, cur_i, next_i],
-                );
-                let (ah, ap) = self.unpack_val(arr);
-                let (ch_h, ch_p) = self.unpack_val(ch);
-                let m_push = self.mutator();
-                let push_ref = self.func_ref(rt.array_push.call_target());
-                let _ = self
-                    .builder
-                    .ins()
-                    .call(push_ref, &[m_push, ah, ap, ch_h, ch_p]);
-                self.builder.def_var(idx_var, next_i);
-                self.builder.ins().jump(loop_hdr, &[]);
-
-                self.builder.switch_to_block(loop_exit);
-                Ok(arr)
+                let (sh, sp) = self.unpack_val(self.heap_arg(name, args, 0)?);
+                let m = self.mutator();
+                Ok(self.call_rt_out(rt.string_chars.call_target(), &[m, sh, sp]))
             }
             AllocHeapOp::StringSlice => {
                 let (sh, sp) = self.unpack_val(self.heap_arg(name, args, 0)?);

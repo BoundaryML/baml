@@ -281,10 +281,7 @@ pub fn collect_stop_the_world_with_mode(
     let mut outcome = match mode {
         GcMode::Minor => {
             let minor_out = collect_minor_stw(heap, stw, roots, needed);
-            if heap.should_run_major_after_minor(stw)
-                || heap.should_collect_for_owned()
-                || heap.should_collect_for_external()
-            {
+            if heap.should_run_major_after_minor(stw) {
                 let mut major_out = collect_major_stw(heap, stw, roots, needed, minor_out);
                 major_out.is_major = true;
                 major_out
@@ -1146,6 +1143,8 @@ fn collect_minor_stw(
 
     // 5. Sweep ONLY `young_droppables` + `mutator.local_droppables` (`old_droppables` untouched!).
     let mut dead_young_droppables = Vec::new();
+    let mut promoted_ext_bytes = 0usize;
+    let mut promoted_owned = 0usize;
     {
         let mut young_drops = heap.young_droppables.lock().unwrap();
         let mut old_drops = heap.old_droppables.lock().unwrap();
@@ -1160,14 +1159,17 @@ fn collect_minor_stw(
                     if copier.in_to(fwd_addr) {
                         surviving_young.push(fwd);
                     } else {
+                        account_live_droppable(fwd, &mut promoted_ext_bytes, &mut promoted_owned);
                         old_drops.push(fwd);
                     }
                 } else {
                     dead_young_droppables.push(old_ptr);
                 }
             } else if heap.in_los(addr) {
+                account_live_droppable(old_ptr, &mut promoted_ext_bytes, &mut promoted_owned);
                 los_drops.push(old_ptr);
             } else if heap.in_old(addr) {
+                account_live_droppable(old_ptr, &mut promoted_ext_bytes, &mut promoted_owned);
                 old_drops.push(old_ptr);
             } else {
                 surviving_young.push(old_ptr);
@@ -1185,6 +1187,19 @@ fn collect_minor_stw(
             }
         }
         *young_drops = surviving_young;
+    }
+
+    // All young droppables were just swept: clear young pressure counters and
+    // charge only droppables promoted into Old-Gen/LOS toward Major escalation.
+    heap.owned_since_gc.store(0, Ordering::Relaxed);
+    heap.external_bytes_since_gc.store(0, Ordering::Relaxed);
+    if promoted_owned > 0 {
+        heap.old_owned_since_major
+            .fetch_add(promoted_owned, Ordering::Relaxed);
+    }
+    if promoted_ext_bytes > 0 {
+        heap.old_external_bytes_since_major
+            .fetch_add(promoted_ext_bytes, Ordering::Relaxed);
     }
 
     let young_live = copier.to_alloc.saturating_sub(to_start);
@@ -1619,9 +1634,12 @@ fn collect_major_stw(
     heap.owned_live_after_gc
         .store(live_owned, Ordering::Relaxed);
     heap.owned_since_gc.store(0, Ordering::Relaxed);
+    heap.old_owned_since_major.store(0, Ordering::Relaxed);
     heap.external_bytes_live
         .store(live_ext_bytes, Ordering::Relaxed);
     heap.external_bytes_since_gc.store(0, Ordering::Relaxed);
+    heap.old_external_bytes_since_major
+        .store(0, Ordering::Relaxed);
 
     // 5. Sync `object_start_bitmap = mark_bitmap` on every live Immix block
     //    (erases ALL dead objects, even those sharing a 128B line with a live neighbor!).

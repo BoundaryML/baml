@@ -620,6 +620,37 @@ pub unsafe fn string_concat(w: &mut OSWorker, a: Value, b: Value) -> Value {
     w.alloc_string_val(&combined)
 }
 
+/// Reads a `SMOL_STRING`, `STRING`, or `STRING_SLICE` value as `(&str, char_count)`,
+/// using the stored `char_len` for heap strings/slices and an ASCII fast path for `SmolString`.
+#[inline]
+unsafe fn read_str_and_char_len<'a>(val: Value) -> Option<(&'a str, usize)> {
+    let layout = unsafe { value_layout(val) }?;
+    let ptr = value_as_raw_ptr(val);
+    match layout {
+        ObjectLayout::SmolString => {
+            let s = unsafe { smol_string_as_str(&*ptr.cast::<SmolStringObject>()) };
+            let char_len = if s.is_ascii() {
+                s.len()
+            } else {
+                s.chars().count()
+            };
+            Some((s, char_len))
+        }
+        ObjectLayout::String => {
+            let obj = unsafe { &*ptr.cast::<StringObject>() };
+            let s = string_object_as_str(obj);
+            #[allow(clippy::cast_possible_truncation)]
+            Some((s, obj.char_len as usize))
+        }
+        ObjectLayout::StringSlice => {
+            let obj = unsafe { &*ptr.cast::<StringSliceObject>() };
+            let s = string_slice_as_str(obj);
+            Some((s, obj.char_len as usize))
+        }
+        _ => None,
+    }
+}
+
 /// Returns the UTF-8 character count of a BAML string.
 pub unsafe fn string_len(val: Value) -> i64 {
     let Some(layout) = (unsafe { value_layout(val) }) else {
@@ -629,8 +660,12 @@ pub unsafe fn string_len(val: Value) -> i64 {
     #[allow(clippy::cast_possible_wrap)]
     match layout {
         ObjectLayout::SmolString => {
-            let s = unsafe { &*ptr.cast::<SmolStringObject>() };
-            smol_string_as_str(s).chars().count() as i64
+            let s = unsafe { smol_string_as_str(&*ptr.cast::<SmolStringObject>()) };
+            if s.is_ascii() {
+                s.len() as i64
+            } else {
+                s.chars().count() as i64
+            }
         }
         ObjectLayout::String => {
             let s = unsafe { &*ptr.cast::<StringObject>() };
@@ -671,12 +706,12 @@ pub unsafe fn string_byte_len(val: Value) -> i64 {
 /// Slices a BAML string by UTF-8 character indices `[start, end)`.
 ///
 /// Allocates a `SmolStringObject` for slices `<= 29` bytes, or a `StringSliceObject`
-/// sharing the parent's `SharedStr` otherwise.
+/// sharing the parent's `SharedStr` otherwise. Pure ASCII strings slice in O(1)
+/// using the stored `char_len == byte_len` invariant.
 pub unsafe fn string_slice(w: &mut OSWorker, val: Value, start: i64, end: i64) -> Value {
-    let Some(s) = (unsafe { read_str(val) }) else {
+    let Some((s, char_count)) = (unsafe { read_str_and_char_len(val) }) else {
         return w.alloc_string_val("");
     };
-    let char_count = s.chars().count();
     #[allow(clippy::cast_possible_wrap)]
     let clamp = |idx: i64| -> usize {
         if idx < 0 {
@@ -690,11 +725,22 @@ pub unsafe fn string_slice(w: &mut OSWorker, val: Value, start: i64, end: i64) -
     let c_end = clamp(end).max(c_start);
     let char_len = c_end - c_start;
 
-    let byte_start = s
-        .char_indices()
-        .nth(c_start)
-        .map_or(s.len(), |(idx, _)| idx);
-    let byte_end = s.char_indices().nth(c_end).map_or(s.len(), |(idx, _)| idx);
+    let (byte_start, byte_end) = if char_count == s.len() {
+        // Pure ASCII: 1 char == 1 byte, O(1) with zero UTF-8 scans.
+        (c_start, c_end)
+    } else if char_len == 0 {
+        (0, 0)
+    } else {
+        let byte_start = s
+            .char_indices()
+            .nth(c_start)
+            .map_or(s.len(), |(idx, _)| idx);
+        let rel_end = s[byte_start..]
+            .char_indices()
+            .nth(char_len)
+            .map_or(s.len() - byte_start, |(idx, _)| idx);
+        (byte_start, byte_start + rel_end)
+    };
     let byte_len = byte_end - byte_start;
 
     if byte_len <= SmolStringObject::MAX_LEN {
@@ -740,6 +786,64 @@ pub unsafe fn string_slice(w: &mut OSWorker, val: Value, start: i64, end: i64) -
             w.alloc_string_val(&owned)
         }
     }
+}
+
+/// Splits a BAML string into an array of single-character `SmolStringObject`s in O(N).
+pub unsafe fn string_chars(w: &mut OSWorker, val: Value) -> Value {
+    let Some((_, char_count)) = (unsafe { read_str_and_char_len(val) }) else {
+        return w.alloc_array_val(0, None);
+    };
+    if char_count == 0 {
+        return w.alloc_array_val(0, None);
+    }
+
+    let mark = w.root_mark();
+    let r_str = w.push_root(val);
+    let arr_val = w.alloc_array_val(char_count, None);
+    let r_arr = w.push_root(arr_val);
+
+    let mut byte_off = 0usize;
+    let mut i = 0usize;
+    while i < char_count {
+        let cur_str = w.get_root(r_str);
+        let Some(s) = (unsafe { read_str(cur_str) }) else {
+            break;
+        };
+        let mut buf = [0u8; 4];
+        let ch_len = if let Some(&b) = s.as_bytes().get(byte_off) {
+            if b < 0x80 {
+                buf[0] = b;
+                1
+            } else if let Some(ch) = s[byte_off..].chars().next() {
+                ch.encode_utf8(&mut buf).len()
+            } else {
+                break;
+            }
+        } else {
+            break;
+        };
+        byte_off += ch_len;
+        // SAFETY: `buf[..ch_len]` is either a 1-byte ASCII scalar or produced by `char::encode_utf8`.
+        let ch_str = unsafe { std::str::from_utf8_unchecked(&buf[..ch_len]) };
+        let ch_val = w.alloc_string_val(ch_str);
+
+        let cur_arr = w.get_root(r_arr);
+        let arr_obj = value_as_raw_ptr(cur_arr).cast::<ArrayObject>();
+        let st_ptr = unsafe { (*arr_obj).ptr };
+        let dst = unsafe { array_storage_data_ptr(st_ptr.addr().as_ptr().cast::<u8>()) };
+        w.heap()
+            .store_slot(w.no_gc(), unsafe { &*dst.add(i) }, ch_val);
+        // Publish `len = i + 1` before the next allocation safepoint so GC scans
+        // all populated prefix elements (`arr_obj` is freshly allocated and unshared).
+        unsafe {
+            (*arr_obj).len = (i + 1) as u64;
+        }
+        i += 1;
+    }
+
+    let out = w.get_root(r_arr);
+    w.pop_roots_to(mark);
+    out
 }
 
 /// Compares two BAML strings for UTF-8 byte equality.
@@ -4558,6 +4662,20 @@ pub unsafe extern "C" fn baml_rt_string_slice(
     out: *mut Value,
 ) {
     let val = unsafe { string_slice(&mut *worker, value_from_parts(val_hdr, val_pay), start, end) };
+    if !out.is_null() {
+        unsafe { *out = val };
+    }
+}
+
+/// Splits a BAML string into an array of single-character strings into `out`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_string_chars(
+    worker: *mut OSWorker,
+    val_hdr: usize,
+    val_pay: usize,
+    out: *mut Value,
+) {
+    let val = unsafe { string_chars(&mut *worker, value_from_parts(val_hdr, val_pay)) };
     if !out.is_null() {
         unsafe { *out = val };
     }
