@@ -185,3 +185,39 @@ test "mounted bounded impl method as a value rejects an unbounded argument" {
         packages = { "sizing": sizing },
     )
 }
+
+test "associated type inference uses implementations from a mounted package" {
+    let source = reflect.Package.compile({ "source.baml": `
+        interface Source { type Item }
+        implement<T> Source for T[] { type Item = T }
+    ` });
+    let package = reflect.Package.compile({ "main.baml": `
+        function items<T>(values: source.Source<Item = T>) -> int { 1 }
+        function main() -> int { items(["value"]) }
+    ` }, packages = { "source": source });
+    assert.equal(package.get_function<() -> int>("main")(), 1)
+}
+
+test "iterator chain infers the standard library array implementation at runtime" {
+    let package = reflect.Package.compile({ "main.baml": `
+        function main() -> int { [1].iter().chain([2, 3]).count() }
+    ` });
+    assert.equal(package.get_function<() -> int>("main")(), 3)
+}
+
+test "multiple mounted implementations leave the interface argument ambiguous" {
+    let evidence = reflect.Package.compile({ "dep.baml": `
+        interface Evidence<T> {}
+        class Both {}
+        implement Evidence<int> for Both {}
+        implement Evidence<string> for Both {}
+    ` });
+    root.compiler.AssertHasMessage(
+        { "main.baml": `
+            function accept<T>(value: dep.Evidence<T>) -> int { 1 }
+            function main() -> int { accept(dep.Both {}) }
+        ` },
+        "more than one implementation",
+        packages = { "dep": evidence },
+    )
+}
