@@ -250,6 +250,22 @@ impl ReflectiveArguments {
 struct ReflectiveCallback {
     callback: Name,
     arguments: ReflectiveArguments,
+    /// Earlier unchecked validations of this callback in the same block.
+    /// Reaching this call requires each of them to succeed.
+    prior_validations: Vec<ReflectiveArguments>,
+}
+
+impl ReflectiveCallback {
+    fn is_invoked(
+        &self,
+        argument: impl Fn(&Name) -> Option<ReflectiveArgs>,
+        accepts: impl Fn(&ReflectiveArgs) -> bool,
+    ) -> bool {
+        self.prior_validations
+            .iter()
+            .chain(std::iter::once(&self.arguments))
+            .all(|args| args.bind(&argument).is_some_and(|bound| accepts(&bound)))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -265,7 +281,8 @@ struct VirtualCallback {
     method: Name,
     slot: VirtualSlot,
     callback: Name,
-    argument_maps: BTreeMap<VirtualSlot, ReflectiveArguments>,
+    // An absent entry is omitted. A present None is supplied but untraced.
+    argument_maps: BTreeMap<VirtualSlot, Option<ReflectiveArguments>>,
 }
 
 /// Required slots pair by position and optional slots by name, as in the
@@ -1902,7 +1919,9 @@ impl<'db> Walker<'_, 'db> {
     ) -> (HashSet<VirtualCallback>, HashSet<ReflectiveCallback>) {
         let mut out = HashSet::new();
         let mut reflective = HashSet::new();
-        for node in unconditional_nodes(self.body, root) {
+        let nodes = unconditional_nodes(self.body, root);
+        let prior_calls = self.prior_reflective_calls(&nodes);
+        for node in nodes {
             let BodyNode::Expr(call) = node else { continue };
             let Expr::Call { callee, .. } = &self.body.exprs[call] else {
                 continue;
@@ -1936,7 +1955,7 @@ impl<'db> Walker<'_, 'db> {
                 };
                 let receivers = self.dispatch_receivers(recv, scope, recv == callee);
                 let argument_maps: BTreeMap<_, _> = virtual_arguments(plan, *receiver)
-                    .filter_map(|(slot, arg)| Some((slot, self.reflective_arguments(arg, scope)?)))
+                    .map(|(slot, arg)| (slot, self.reflective_arguments(arg, scope)))
                     .collect();
                 for (slot, arg) in virtual_arguments(plan, *receiver) {
                     for callback in param_holes(self.value(arg, scope)) {
@@ -1963,21 +1982,40 @@ impl<'db> Walker<'_, 'db> {
                     else {
                         continue;
                     };
-                    reflective.extend(param_holes(self.value(callback, scope)).into_iter().map(
-                        |callback| ReflectiveCallback {
+                    for callback in param_holes(self.value(callback, scope)) {
+                        let prior_validations = prior_calls
+                            .get(&call)
+                            .into_iter()
+                            .flatten()
+                            .filter(|&&(arg, _, scope)| {
+                                param_holes(self.value(arg, scope)).contains(&callback)
+                            })
+                            .map(|&(_, arguments, scope)| {
+                                self.reflective_arguments(arguments, scope)
+                            })
+                            .collect::<Option<Vec<_>>>();
+                        let Some(prior_validations) = prior_validations else {
+                            continue;
+                        };
+                        reflective.insert(ReflectiveCallback {
                             callback,
                             arguments: arguments.clone(),
-                        },
-                    ));
+                            prior_validations,
+                        });
+                    }
                     continue;
                 }
                 let receiver = self.receiver_kind(callee);
                 let forwarded_analysis = self.table.function(self.db, func);
                 let forwarded_arguments = |arguments: &ReflectiveArguments| match arguments {
                     ReflectiveArguments::Known(_) => Some(arguments.clone()),
-                    ReflectiveArguments::Parameter(name) => self
-                        .argument_for(call, func, receiver, callee, name)
-                        .and_then(|expr| self.reflective_arguments(expr, scope)),
+                    ReflectiveArguments::Parameter(name) => {
+                        match self.argument_for(call, func, receiver, callee, name) {
+                            Some(expr) => self.reflective_arguments(expr, scope),
+                            None => literal_default_map(self.db, func, name)
+                                .map(ReflectiveArguments::Known),
+                        }
+                    }
                 };
                 for forwarded in &forwarded_analysis.reflective_callbacks {
                     let Some(arg) =
@@ -1986,10 +2024,19 @@ impl<'db> Walker<'_, 'db> {
                         continue;
                     };
                     if let Some(arguments) = forwarded_arguments(&forwarded.arguments) {
+                        let Some(prior_validations) = forwarded
+                            .prior_validations
+                            .iter()
+                            .map(forwarded_arguments)
+                            .collect::<Option<Vec<_>>>()
+                        else {
+                            continue;
+                        };
                         reflective.extend(param_holes(self.value(arg, scope)).into_iter().map(
                             |callback| ReflectiveCallback {
                                 callback,
                                 arguments: arguments.clone(),
+                                prior_validations: prior_validations.clone(),
                             },
                         ));
                     }
@@ -2013,8 +2060,11 @@ impl<'db> Walker<'_, 'db> {
                     let argument_maps: BTreeMap<_, _> = forwarded
                         .argument_maps
                         .iter()
-                        .filter_map(|(slot, arguments)| {
-                            Some((slot.clone(), forwarded_arguments(arguments)?))
+                        .map(|(slot, arguments)| {
+                            (
+                                slot.clone(),
+                                arguments.as_ref().and_then(forwarded_arguments),
+                            )
                         })
                         .collect();
                     for callback in param_holes(self.value(arg, scope)) {
@@ -2029,6 +2079,64 @@ impl<'db> Walker<'_, 'db> {
             }
         }
         (out, reflective)
+    }
+
+    fn prior_reflective_calls(
+        &self,
+        nodes: &[BodyNode],
+    ) -> HashMap<ExprId, Vec<(ExprId, ExprId, FileScopeId)>> {
+        let mut out = HashMap::new();
+        for &node in nodes {
+            let BodyNode::Expr(block) = node else {
+                continue;
+            };
+            let Expr::Block { stmts, tail_expr } = &self.body.exprs[block] else {
+                continue;
+            };
+            let statements = stmts
+                .iter()
+                .filter_map(|&stmt| match self.body.stmts[stmt] {
+                    Stmt::Expr(expr)
+                    | Stmt::Let {
+                        initializer: Some(expr),
+                        ..
+                    } => Some(expr),
+                    _ => None,
+                });
+            let mut preceding = Vec::new();
+            for expr in statements.chain(*tail_expr) {
+                // A call caught in its own expression does not guard later
+                // statements. Only consider calls that can exit this block.
+                let Expr::Call { callee, .. } = self.body.exprs[expr] else {
+                    continue;
+                };
+                let Some(func) = self
+                    .inference
+                    .callee_resolution(callee)
+                    .and_then(crate::init_io::resolved_function)
+                else {
+                    continue;
+                };
+                if !is_reflect_call_any(self.db, func) {
+                    continue;
+                }
+                let Some(plan) = self.inference.call_plans.get(&expr) else {
+                    continue;
+                };
+                let (Some(callback), Some(arguments), Some(&scope)) = (
+                    provided_argument(plan, 0),
+                    provided_argument(plan, 1),
+                    self.scope_of.get(&expr),
+                ) else {
+                    continue;
+                };
+                if !preceding.is_empty() {
+                    out.insert(expr, preceding.clone());
+                }
+                preceding.push((callback, arguments, scope));
+            }
+        }
+        out
     }
 
     fn reflective_arguments(
@@ -2672,7 +2780,7 @@ struct VirtualInvocation<'db> {
     implementation: FunctionLoc<'db>,
     concrete: baml_type::Ty,
     slot: VirtualSlot,
-    argument_maps: BTreeMap<VirtualSlot, ReflectiveArgs>,
+    argument_maps: BTreeMap<VirtualSlot, Option<ReflectiveArgs>>,
 }
 
 fn implementation_calls<'db>(
@@ -2716,19 +2824,16 @@ fn implementation_calls<'db>(
             continue;
         };
         let supplied_map = |name: &Name| {
-            parameter_slots
-                .get(name)
-                .and_then(|slot| argument_maps.get(slot))
-                .cloned()
+            let slot = parameter_slots.get(name)?;
+            match argument_maps.get(slot) {
+                Some(arguments) => arguments.clone(),
+                None => literal_default_map(db, implementation, name),
+            }
         };
         let analysis = function_analysis(db, implementation);
         if analysis.called_params.contains(param)
             || analysis.reflective_callbacks.iter().any(|forwarded| {
-                forwarded.callback == *param
-                    && forwarded
-                        .arguments
-                        .bind(supplied_map)
-                        .is_some_and(|arguments| accepts(&arguments))
+                forwarded.callback == *param && forwarded.is_invoked(supplied_map, &accepts)
             })
         {
             return true;
@@ -2759,8 +2864,11 @@ fn implementation_calls<'db>(
                     argument_maps: forwarded
                         .argument_maps
                         .iter()
-                        .filter_map(|(slot, arguments)| {
-                            Some((slot.clone(), arguments.bind(supplied_map)?))
+                        .map(|(slot, arguments)| {
+                            (
+                                slot.clone(),
+                                arguments.as_ref().and_then(|args| args.bind(supplied_map)),
+                            )
                         })
                         .collect(),
                 });
@@ -2797,6 +2905,7 @@ pub fn callback_arguments<'db>(
     call: ExprId,
     callee: ExprId,
     args: &[CallArg],
+    resolve_local: impl Fn(ExprId) -> ExprId,
 ) -> Vec<Callback> {
     let Some(resolution) = inference.callee_resolution(callee) else {
         return Vec::new();
@@ -2825,9 +2934,7 @@ pub fn callback_arguments<'db>(
             return Vec::new();
         };
         let argument_maps: BTreeMap<_, _> = virtual_arguments(plan, receiver)
-            .filter_map(|(slot, arg)| {
-                Some((slot, literal_reflective_arguments(body, inference, arg)?))
-            })
+            .map(|(slot, arg)| (slot, literal_reflective_arguments(body, inference, arg)))
             .collect();
         return virtual_arguments(plan, receiver)
             .filter_map(|(slot, arg)| {
@@ -2838,7 +2945,7 @@ pub fn callback_arguments<'db>(
                     argument_maps: argument_maps.clone(),
                 };
                 implementation_calls(db, initial, |arguments| {
-                    accepts_reflective_arguments(db, inference, peel(body, arg), arguments)
+                    accepts_reflective_arguments(db, body, inference, resolve_local(arg), arguments)
                 })
                 .then_some(Callback::Arg(arg))
             })
@@ -2853,8 +2960,14 @@ pub fn callback_arguments<'db>(
                 let callback = peel(body, provided_argument(plan, 0)?);
                 let arguments =
                     literal_reflective_arguments(body, inference, provided_argument(plan, 1)?)?;
-                accepts_reflective_arguments(db, inference, callback, &arguments)
-                    .then_some(callback)
+                accepts_reflective_arguments(
+                    db,
+                    body,
+                    inference,
+                    resolve_local(callback),
+                    &arguments,
+                )
+                .then_some(callback)
             })
             .map(Callback::Arg)
             .into_iter()
@@ -2900,18 +3013,18 @@ pub fn callback_arguments<'db>(
             None => bound_receiver(body, callee),
         }
     };
-    let literal_arg = |name: &Name| {
-        bound_arg(name).and_then(|expr| literal_reflective_arguments(body, inference, expr))
+    let literal_arg = |name: &Name| match bound_arg(name) {
+        Some(expr) => literal_reflective_arguments(body, inference, expr),
+        None => literal_default_map(db, func, name),
     };
     let mut callbacks = analysis.called_params.clone();
     for invocation in &analysis.reflective_callbacks {
         let Some(callback) = bound_arg(&invocation.callback) else {
             continue;
         };
-        let Some(arguments) = invocation.arguments.bind(literal_arg) else {
-            continue;
-        };
-        if accepts_reflective_arguments(db, inference, peel(body, callback), &arguments) {
+        if invocation.is_invoked(literal_arg, |arguments| {
+            accepts_reflective_arguments(db, body, inference, resolve_local(callback), arguments)
+        }) {
             callbacks.insert(invocation.callback.clone());
         }
     }
@@ -2934,12 +3047,17 @@ pub fn callback_arguments<'db>(
             argument_maps: virtual_call
                 .argument_maps
                 .iter()
-                .filter_map(|(slot, arguments)| Some((slot.clone(), arguments.bind(literal_arg)?)))
+                .map(|(slot, arguments)| {
+                    (
+                        slot.clone(),
+                        arguments.as_ref().and_then(|args| args.bind(literal_arg)),
+                    )
+                })
                 .collect(),
         };
         if implementation_calls(db, initial, |arguments| {
             bound_arg(&virtual_call.callback).is_some_and(|arg| {
-                accepts_reflective_arguments(db, inference, peel(body, arg), arguments)
+                accepts_reflective_arguments(db, body, inference, resolve_local(arg), arguments)
             })
         }) {
             callbacks.insert(virtual_call.callback.clone());
@@ -2997,13 +3115,48 @@ fn literal_reflective_arguments(
     Some(arguments)
 }
 
+fn literal_default_map<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    function: FunctionLoc<'db>,
+    name: &Name,
+) -> Option<ReflectiveArgs> {
+    let signature = crate::lower::function_signature(db, function);
+    let index = signature
+        .params
+        .iter()
+        .position(|param| param.name == *name)?;
+    let defaults = baml_compiler2_hir::signature::function_parameter_defaults(db, function);
+    let expr = defaults.param_default(index)?.expr.expr();
+    let inference = crate::infer::infer_body(db, BodyOwnerId::ParameterDefaults(function));
+    literal_reflective_arguments(&defaults.defaults.exprs, inference, expr)
+}
+
 /// Reflective dispatch validates all arguments before invoking its callback.
 fn accepts_reflective_arguments<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
+    body: &ExprBody,
     inference: &InferenceResult<'db>,
     callback: ExprId,
     arguments: &ReflectiveArgs,
 ) -> bool {
+    if let Expr::Lambda(lambda) = &body.exprs[callback] {
+        let Some(baml_type::Ty::Function { params, .. }) = inference.type_of_expr.get(&callback)
+        else {
+            return false;
+        };
+        return lambda.params.len() == params.len()
+            && accepts_named_arguments(
+                db,
+                arguments,
+                lambda
+                    .params
+                    .iter()
+                    .zip(params)
+                    .map(|(declared, inferred)| {
+                        (&declared.name, &inferred.ty, declared.default.is_some())
+                    }),
+            );
+    }
     let Some(MemberResolution::Free {
         func: DeclRef::Source(function),
     }) = inference.callee_resolution(callback)
@@ -3011,17 +3164,32 @@ fn accepts_reflective_arguments<'db>(
         return false;
     };
     let signature = crate::lower::function_signature(db, *function);
+    accepts_named_arguments(
+        db,
+        arguments,
+        signature
+            .params
+            .iter()
+            .map(|param| (&param.name, &param.ty, param.has_default)),
+    )
+}
+
+fn accepts_named_arguments<'a>(
+    db: &dyn baml_compiler2_hir::Db,
+    arguments: &ReflectiveArgs,
+    params: impl IntoIterator<Item = (&'a Name, &'a baml_type::Ty, bool)>,
+) -> bool {
     let facts = crate::facts::Facts::new(db);
     let mut remaining = arguments.len();
-    for param in &signature.params {
-        if let Some(ty) = arguments.get(param.name.as_str()) {
-            if !baml_type::normalize::is_subtype(ty, &param.ty, &facts)
-                && !widens_reflective_integer(ty, &param.ty)
+    for (name, expected, defaulted) in params {
+        if let Some(ty) = arguments.get(name.as_str()) {
+            if !baml_type::normalize::is_subtype(ty, expected, &facts)
+                && !widens_reflective_integer(ty, expected)
             {
                 return false;
             }
             remaining -= 1;
-        } else if !param.has_default {
+        } else if !defaulted {
             return false;
         }
     }

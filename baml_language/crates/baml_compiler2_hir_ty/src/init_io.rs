@@ -60,13 +60,14 @@
 //! cannot be determined are skipped. When the concrete receiver is available at
 //! the call site, a virtual call can contribute callback arguments too.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use baml_base::Name;
-use baml_compiler2_ast::{BodyNode, BuiltinKind, Expr, ExprBody, ExprId};
+use baml_compiler2_ast::{BodyNode, BuiltinKind, Expr, ExprBody, ExprId, Pattern, Stmt};
 use baml_compiler2_hir::{
     body::{BodyOwnerId, FunctionBody, LetBody, OwnerBody},
     loc::{FunctionLoc, LetLoc},
+    semantic_index::{BindingKind, ExprMetadataScope, PathResolution},
 };
 use text_size::TextRange;
 
@@ -161,6 +162,15 @@ fn evaluated_calls_impl<'db>(
     };
 
     let inference = crate::infer::infer_body(db, owner);
+    let local_callables = local_callable_initializers(db, owner, body);
+    let resolve_local = |expr| {
+        let mut expr = crate::effects::peel(body, expr);
+        // Resolved let initializers can only refer to earlier declarations.
+        while let Some(&initializer) = local_callables.get(&expr) {
+            expr = crate::effects::peel(body, initializer);
+        }
+        expr
+    };
 
     // Callee expressions on the evaluated path. Walking from the root with
     // lambdas excluded is the "what actually runs" filter; immediately-invoked
@@ -210,13 +220,19 @@ fn evaluated_calls_impl<'db>(
             // So does a callback the callee calls (BEP-91: its effect variable
             // is instantiated at this call): a lambda's body, or a function
             // named as the argument, walked like a callee.
-            for callback in
-                crate::effects::callback_arguments(db, body, inference, id, callee, args)
-            {
+            for callback in crate::effects::callback_arguments(
+                db,
+                body,
+                inference,
+                id,
+                callee,
+                args,
+                resolve_local,
+            ) {
                 let crate::effects::Callback::Arg(arg) = callback else {
                     continue;
                 };
-                let arg = crate::effects::peel(body, arg);
+                let arg = resolve_local(arg);
                 match &body.exprs[arg] {
                     Expr::Lambda(lambda) => {
                         if let Some(lambda_body) = lambda.body
@@ -245,6 +261,84 @@ fn evaluated_calls_impl<'db>(
     awaits.sort();
     awaits.dedup();
     EvaluatedCalls { calls: out, awaits }
+}
+
+/// Same-body callable values with a single, statically identified initializer.
+/// Reassigned bindings are left unresolved, including those written in a closure.
+fn local_callable_initializers<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    owner: BodyOwnerId<'db>,
+    body: &ExprBody,
+) -> HashMap<ExprId, ExprId> {
+    let initializers: HashMap<_, _> = body
+        .stmts
+        .iter()
+        .filter_map(|(_, stmt)| {
+            let Stmt::Let {
+                pattern,
+                initializer: Some(initializer),
+                ..
+            } = stmt
+            else {
+                return None;
+            };
+            let expr = crate::effects::peel(body, *initializer);
+            (matches!(body.patterns[*pattern], Pattern::Bind { .. })
+                && matches!(&body.exprs[expr], Expr::Lambda(_) | Expr::Path(_)))
+            .then_some((*pattern, expr))
+        })
+        .collect();
+    if initializers.is_empty() {
+        return HashMap::new();
+    }
+    let Some(scope) = baml_compiler2_hir::body::body_scope(db, owner) else {
+        return HashMap::new();
+    };
+    let owner_scope = scope.file_scope_id(db);
+    let index = baml_compiler2_hir::file_semantic_index(db, owner.file(db));
+    let descendants = &index.scopes[owner_scope.index() as usize].descendants;
+    let reads: HashMap<_, _> = index
+        .path_resolutions
+        .iter()
+        .filter_map(|(key, resolution)| {
+            let (ExprMetadataScope::Body(scope), PathResolution::Local(binding)) =
+                (key.scope, resolution)
+            else {
+                return None;
+            };
+            (scope == owner_scope || descendants.contains(&scope)).then_some((key.expr, *binding))
+        })
+        .collect();
+    let reassigned: HashSet<_> = body
+        .stmts
+        .iter()
+        .filter_map(|(_, stmt)| match stmt {
+            Stmt::Assign { target, .. } | Stmt::AssignOp { target, .. } => {
+                reads.get(target).copied()
+            }
+            _ => None,
+        })
+        .collect();
+    reads
+        .into_iter()
+        .filter_map(|(expr, binding)| {
+            let BindingKind::Local(ordinal) = binding.kind else {
+                return None;
+            };
+            if reassigned.contains(&binding)
+                || !matches!(&body.exprs[expr], Expr::Path(path) if path.len() == 1)
+            {
+                return None;
+            }
+            let pattern = index
+                .scope_bindings
+                .get(binding.scope.index() as usize)?
+                .bindings
+                .get(ordinal as usize)?
+                .pattern;
+            Some((expr, *initializers.get(&pattern)?))
+        })
+        .collect()
 }
 
 /// The statically-known callee behind a member resolution, when there is one.

@@ -172,15 +172,63 @@ const InvalidThroughHelper = reflected_with_args(read_reflected_key, {});
 const MutatedThroughHelper = reflected_after_mutation(read_reflected_key, { "name": "HOME" });
 const ReflectedNoargThroughHelper = reflected_noarg(read_noarg_reflected_key);
 
+const ReflectedInlineLambda = reflect
+    .call_any(() -> { baml.env.get_or_panic("HOME") }, {}) catch (e) {
+        _ => "",
+    };
+
+const ReflectedLocalLambda = {
+    let callback = (key: string) -> { baml.env.get_or_panic(key) };
+    reflect.call_any(callback, { "key": "HOME" }) catch (e) {
+        _ => "",
+    }
+};
+
+const ReflectedInvalidLambda = reflect
+    .call_any((key: string) -> { baml.env.get_or_panic(key) }, {}) catch (e) {
+        _ => "",
+    };
+
+function blocked_reflection(f: (string) -> string) -> string {
+    {
+        reflect.call_any(f, {});
+        reflect.call_any(f, { "name": "HOME" })
+    } catch (e) {
+        _ => "",
+    }
+}
+
+function handled_reflection(f: (string) -> string) -> string {
+    let _ = reflect.call_any(f, {}) catch (e) {
+        _ => "",
+    };
+    reflect.call_any(f, { "name": "HOME" }) catch (e) {
+        _ => "",
+    }
+}
+
+const BlockedByReflectValidation = blocked_reflection(read_reflected_key);
+const ReachedAfterHandledValidation = handled_reflection(read_reflected_key);
+
 interface ReflectiveRegistry {
-    function invoke(self, f: (string) -> string, args: map<string, unknown>) -> string throws never;
+    function invoke(
+        self,
+        f: (string) -> string throws unknown,
+        args: map<string, unknown> = { "name": "HOME" },
+    ) -> string throws never {
+        reflect.call_any(f, args) catch (e) {
+            _ => "",
+        }
+    }
 }
 
 class ReflectingRegistry {
     implements ReflectiveRegistry {
-        function invoke(self, f: (string) -> string, args: map<string, unknown>) -> string
-            throws never
-        {
+        function invoke(
+            self,
+            f: (string) -> string throws unknown,
+            args: map<string, unknown> = { "name": "HOME" },
+        ) -> string throws never {
             reflect.call_any(f, args) catch (e) {
                 _ => "",
             }
@@ -190,10 +238,12 @@ class ReflectingRegistry {
 
 class ForwardingReflectiveRegistry {
     implements ReflectiveRegistry {
-        function invoke(self, f: (string) -> string, args: map<string, unknown>) -> string
-            throws never
-        {
-            ReflectiveRegistry.invoke(ReflectingRegistry {}, f, args)
+        function invoke(
+            self,
+            f: (string) -> string throws unknown,
+            args: map<string, unknown> = { "name": "HOME" },
+        ) -> string throws never {
+            ReflectiveRegistry.invoke(ReflectingRegistry {}, f, args = args)
         }
     }
 }
@@ -203,14 +253,16 @@ function invoke_reflectively(
     f: (string) -> string,
     args: map<string, unknown>,
 ) -> string {
-    registry.invoke(f, args)
+    registry.invoke(f, args = args)
 }
 
 const ReflectiveVirtualDirect = ReflectiveRegistry.invoke(
     ReflectingRegistry {},
     read_reflected_key,
-    { "name": "HOME" },
+    args = { "name": "HOME" },
 );
+const ReflectiveVirtualDefault =
+    ReflectiveRegistry.invoke(ReflectingRegistry {}, read_reflected_key);
 const ReflectiveVirtualForwarded = invoke_reflectively(
     ForwardingReflectiveRegistry {},
     read_reflected_key,

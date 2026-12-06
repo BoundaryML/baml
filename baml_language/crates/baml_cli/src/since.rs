@@ -256,7 +256,7 @@ fn analyze(resolved: &ResolvedProject, rev: &str, assumptions: &Assumptions) -> 
         }
         return Ok(all(format!("`{path}` changed and is not a `.baml` source")));
     }
-    if let Some(reason) = hidden_edits(&top, &pathspec, &commit, &head)? {
+    if let Some(reason) = hidden_edits(&top, &pathspec, &commit, &head, &changes)? {
         return Ok(all(reason));
     }
 
@@ -414,6 +414,7 @@ fn hidden_edits(
     pathspec: &str,
     commit: &str,
     loaded: &BTreeMap<PathBuf, &str>,
+    changes: &BTreeMap<String, Change>,
 ) -> Result<Option<String>> {
     let listing = git(
         top,
@@ -433,7 +434,7 @@ fn hidden_edits(
         };
         let path = String::from_utf8_lossy(rest.strip_prefix(b" ").unwrap_or(rest)).into_owned();
         let absolute = top.join(&path);
-        if loaded.contains_key(&absolute) {
+        if loaded.contains_key(&absolute) || changes.contains_key(&path) {
             continue;
         }
         if tag.is_ascii_lowercase() || tag == b'S' {
@@ -470,6 +471,7 @@ fn hidden_edits(
             "text",
             "eol",
             "working-tree-encoding",
+            "crlf",
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -514,29 +516,58 @@ fn hidden_edits(
             converted.insert(std::str::from_utf8(path).context("git printed a non-UTF-8 path")?);
         }
     }
-    if let Some(path) = converted.iter().find(|path| path.contains('\n')) {
-        return Ok(Some(format!(
-            "`{}` has a newline in its name",
-            path.escape_debug()
-        )));
-    }
-    if converted.is_empty() {
-        return Ok(None);
-    }
-    let blobs = git_blobs(top, commit, converted.iter().copied())?;
-    for (path, blob) in converted.into_iter().zip(blobs) {
-        let file = top.join(path);
-        let bytes = std::fs::symlink_metadata(&file)
-            .ok()
-            .filter(std::fs::Metadata::is_file)
-            .and_then(|_| std::fs::read(file).ok());
-        if bytes.is_none() || bytes != blob {
+    for path in converted {
+        if !matches_base_checkout(top, commit, path)? {
             return Ok(Some(format!(
                 "`{path}` differs byte for byte despite Git's text conversion"
             )));
         }
     }
     Ok(None)
+}
+
+/// Compare with the bytes Git would check out from this revision using the
+/// current attributes. Stream one file at a time and stop at the first mismatch.
+fn matches_base_checkout(top: &Path, commit: &str, path: &str) -> Result<bool> {
+    let path_on_disk = top.join(path);
+    if !std::fs::symlink_metadata(&path_on_disk).is_ok_and(|meta| meta.is_file()) {
+        return Ok(false);
+    }
+    let mut file = std::fs::File::open(path_on_disk)?;
+    let mut child = git_command(top)
+        .args(["cat-file", "--filters", &format!("{commit}:{path}")])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("could not run git cat-file")?;
+    let mut expected = child.stdout.take().expect("piped stdout");
+    let mut checkout = [0; 8192];
+    let mut worktree = [0; 8192];
+    let result = (|| -> std::io::Result<bool> {
+        loop {
+            let n = expected.read(&mut checkout)?;
+            if n == 0 {
+                return Ok(file.read(&mut worktree[..1])? == 0);
+            }
+            if let Err(err) = file.read_exact(&mut worktree[..n]) {
+                return if err.kind() == std::io::ErrorKind::UnexpectedEof {
+                    Ok(false)
+                } else {
+                    Err(err)
+                };
+            }
+            if checkout[..n] != worktree[..n] {
+                return Ok(false);
+            }
+        }
+    })();
+    drop(expected);
+    if !matches!(result, Ok(true)) {
+        let _ = child.kill();
+    }
+    let status = child.wait()?;
+    Ok(result? && status.success())
 }
 
 /// One entry of a tree at a commit.

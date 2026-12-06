@@ -83,6 +83,8 @@ fn run_env(dir: &Path, args: &[&str], env: &[(&str, &Path)]) -> std::process::Ou
     common::isolate_git(&mut Command::new(common::baml_cli()))
         .args(args)
         .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("BAML_CLI_ALLOW_DIRECT", "1")
         .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
         .env("BAML_HOME", home)
@@ -368,23 +370,31 @@ fn a_changed_tracked_input_in_the_cli_state_directory_runs_all_tests() {
 
 #[test]
 fn a_line_ending_change_in_a_tracked_input_runs_all_tests() {
-    let tmp = tempfile::tempdir().unwrap();
-    create_project(tmp.path());
-    let input = tmp.path().join("fixture.txt");
-    std::fs::write(
-        tmp.path().join(".gitattributes"),
-        "fixture.txt text eol=lf\n",
-    )
-    .unwrap();
-    std::fs::write(&input, "fixture\n").unwrap();
-    git(tmp.path(), &["add", ".gitattributes", "fixture.txt"]);
-    git(
-        tmp.path(),
-        &["commit", "--quiet", "-m", "track normalized input"],
-    );
-    assert!(listed(tmp.path()).is_empty());
-    std::fs::write(&input, "fixture\r\n").unwrap();
-    assert_eq!(listed(tmp.path()).len(), 5);
+    for (attributes, checkout, changed) in [
+        ("text eol=lf", "fixture\n", "fixture\r\n"),
+        ("text eol=crlf", "fixture\r\n", "fixture\n"),
+        ("crlf", "fixture\n", "fixture\r\n"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        create_project(tmp.path());
+        git(tmp.path(), &["config", "core.autocrlf", "false"]);
+        git(tmp.path(), &["config", "core.eol", "lf"]);
+        let input = tmp.path().join("fixture.txt");
+        std::fs::write(
+            tmp.path().join(".gitattributes"),
+            format!("fixture.txt {attributes}\n"),
+        )
+        .unwrap();
+        std::fs::write(&input, checkout).unwrap();
+        git(tmp.path(), &["add", ".gitattributes", "fixture.txt"]);
+        git(
+            tmp.path(),
+            &["commit", "--quiet", "-m", "track normalized input"],
+        );
+        assert!(listed(tmp.path()).is_empty(), "{attributes}");
+        std::fs::write(&input, changed).unwrap();
+        assert_eq!(listed(tmp.path()).len(), 5, "{attributes}");
+    }
 }
 
 #[test]
@@ -754,6 +764,7 @@ fn a_new_source_directory_runs_every_test() {
 fn a_deleted_source_selects_nothing_else() {
     let tmp = tempfile::tempdir().unwrap();
     create_project(tmp.path());
+    git(tmp.path(), &["config", "core.autocrlf", "input"]);
     std::fs::remove_file(tmp.path().join("baml_src/state.baml")).unwrap();
     assert_eq!(listed_with_reason(tmp.path()).0, Vec::<String>::new());
 }

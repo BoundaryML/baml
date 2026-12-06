@@ -493,6 +493,13 @@ fn collect_tests(
                     place(spans.expr_span(expr), target);
                 }
             }
+            let call_types = inference.call_plans.iter().flat_map(|(&expr, plan)| {
+                let span = spans.expr_span(expr);
+                plan.type_args
+                    .iter()
+                    .chain(plan.slots.iter().map(|arg| &arg.ty))
+                    .map(move |ty| (span, ty))
+            });
             let type_spans = inference
                 .type_of_expr
                 .iter()
@@ -502,7 +509,8 @@ fn collect_tests(
                         .type_of_pat
                         .iter()
                         .map(|(&pat, ty)| (spans.pattern_span(pat), ty)),
-                );
+                )
+                .chain(call_types);
             let mut type_nodes = HashMap::new();
             for (span, ty) in type_spans {
                 for_each_nominal_type(ty, &mut |name| {
@@ -830,12 +838,16 @@ testset "siblings" {
     test "type annotation" {
         let _ = (widget: Widget) -> int { 0 };
     }
+    test "reflected type" {
+        let _ = reflect.Type.of<Widget>();
+    }
 }
 "#;
         let p = priorities(base, &base.replace("value: 1", "value: 3"));
         assert!(p["root::siblings::method"] > 0.0, "{p:?}");
         assert!(p["root::siblings::constructor"] > 0.0, "{p:?}");
         assert!(p["root::siblings::type annotation"] > 0.0, "{p:?}");
+        assert!(p["root::siblings::reflected type"] > 0.0, "{p:?}");
     }
 
     #[test]
