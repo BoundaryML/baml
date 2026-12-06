@@ -35,7 +35,11 @@ class Bigint {
     /// (3n).abs()          // 3n
     /// ```
     function abs(self) -> bigint throws never {
-        $rust_function
+        if (self < 0n) {
+            -self
+        } else {
+            self
+        }
     }
 
     // `min` / `max` / `clamp` are NOT declared here. They come from

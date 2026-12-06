@@ -1120,7 +1120,67 @@ function to_markdown_records(
     headers: string[]? = null,
     max_rows: int = 100,
 ) -> string throws never {
-    _to_markdown_records(records, headers = headers, max_rows = max_rows)
+    let limit = if (max_rows > 0) { max_rows } else { 0 };
+    let total_rows = records.length();
+    let count = if (total_rows < limit) {
+        total_rows
+    } else {
+        limit
+    };
+    let width = 0;
+    let i = 0;
+    while (i < count) {
+        let rlen = records[i].length();
+        if (rlen > width) {
+            width = rlen;
+        }
+        i += 1;
+    }
+    let header_names: string[] = match (headers) {
+        let hs: string[] => hs,
+        null => {
+            let generated: string[] = [];
+            let c = 1;
+            while (c <= width) {
+                generated.push(`col${c}`);
+                c += 1;
+            }
+            generated
+        },
+    };
+    if (header_names.length() == 0 && count == 0) {
+        return "";
+    }
+    let escape = (cell: string) -> string throws never {
+        cell
+            .replace_all("|", "\\|")
+            .replace_all("\n", " ")
+            .replace_all("\r", " ")
+    };
+    let lines: string[] = [];
+    let header_parts: string[] = ["|"];
+    for (let h in header_names) {
+        header_parts.push(" " + escape(h) + " |");
+    }
+    lines.push(header_parts.join(""));
+    let sep_parts: string[] = ["|"];
+    for (let _ in header_names) {
+        sep_parts.push(" --- |");
+    }
+    lines.push(sep_parts.join(""));
+    let r = 0;
+    while (r < count) {
+        let row_parts: string[] = ["|"];
+        for (let cell in records[r]) {
+            row_parts.push(" " + escape(cell) + " |");
+        }
+        lines.push(row_parts.join(""));
+        r += 1;
+    }
+    if (total_rows > count) {
+        lines.push(`… (${total_rows - count} more rows)`);
+    }
+    lines.join("\n")
 }
 
 // ─── Internal natives ───────────────────────────────────────────────────────
@@ -1199,15 +1259,6 @@ function _encode_rows<T>(w: Writer, rows: T[]) -> string throws Error {
 /// (internal) Render typed rows as a Markdown table. Use `to_markdown`.
 //baml:mut_vm
 function _to_markdown<T>(rows: T[], max_rows: int) -> string throws never {
-    $rust_function
-}
-
-/// (internal) Render raw records as a Markdown table. Use
-/// `to_markdown_records`.
-//baml:mut_vm
-function _to_markdown_records(records: string[][], headers: string[]?, max_rows: int) -> string
-    throws never
-{
     $rust_function
 }
 

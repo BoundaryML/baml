@@ -170,18 +170,13 @@ class PendingType {
         docstring: string? = null,
         other: map<string, string>? = null,
     ) -> root.WithMeta<PendingType> throws never {
-        self._meta(alias, description, docstring, other)
-    }
-
-    /// (internal) The native backing `meta`; every argument is materialized.
-    //baml:mut_vm
-    function _meta(
-        self,
-        alias: string?,
-        description: string?,
-        docstring: string?,
-        other: map<string, string>?,
-    ) -> root.WithMeta<PendingType> throws never {
-        $rust_function
+        let wrapped: root.WithMeta<PendingType> = root.WithMeta {
+            ty: self,
+            alias: alias,
+            description: description,
+            docstring: docstring,
+            other: root._copy_string_map(other),
+        };
+        wrapped
     }
 }

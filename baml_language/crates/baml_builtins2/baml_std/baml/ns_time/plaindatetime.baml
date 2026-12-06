@@ -51,37 +51,11 @@ class PlainDateTime {
         microsecond: int = 0,
         nanosecond: int = 0,
     ) -> PlainDateTime throws root.errors.InvalidArgument {
-        PlainDateTime._from_components(
-            year,
-            month,
-            day,
-            hour,
-            minute,
-            second,
-            millisecond,
-            microsecond,
-            nanosecond,
-        )
-    }
-    /// (internal) all-required native behind `from_components` (native
-    /// functions have no BAML prologue to fill defaulted parameters).
-    ///
-    /// # Throws
-    ///
-    /// - `baml.errors.InvalidArgument` if a component is out of range.
-    //baml:mut_vm
-    function _from_components(
-        year: int,
-        month: int,
-        day: int,
-        hour: int,
-        minute: int,
-        second: int,
-        millisecond: int,
-        microsecond: int,
-        nanosecond: int,
-    ) -> PlainDateTime throws root.errors.InvalidArgument {
-        $rust_function
+        let date = PlainDate.from_components(year, month, day);
+        let time_ns = _clock_nanos(hour, minute, second, millisecond, microsecond, nanosecond);
+        PlainDateTime {
+            _nanoseconds: (0n + date._days) * 86400000000000n + time_ns,
+        }
     }
 
     /// Parses a zoneless ISO 8601 string: `1979-05-27T07:32:00`,
@@ -97,9 +71,27 @@ class PlainDateTime {
     ///
     /// - `baml.errors.ParseError` if `s` is not a zoneless ISO 8601 datetime,
     ///   or names a component out of range.
-    //baml:mut_vm
     function parse(s: string) -> PlainDateTime throws root.errors.ParseError {
-        $rust_function
+        let sep: int = s.index_of("T") else {
+            throw root.errors.ParseError {
+                message: `PlainDateTime.parse: cannot parse "${s}" as a zoneless ISO 8601 datetime`,
+            };
+        };
+        let date_str = s.slice(0, sep);
+        let time_str = s.slice(sep + 1, s.length());
+        let days: int = _parse_date_days(date_str) else {
+            throw root.errors.ParseError {
+                message: `PlainDateTime.parse: cannot parse "${s}" as a zoneless ISO 8601 datetime`,
+            };
+        };
+        let time_ns: int = _parse_time_nanos(time_str) else {
+            throw root.errors.ParseError {
+                message: `PlainDateTime.parse: cannot parse "${s}" as a zoneless ISO 8601 datetime`,
+            };
+        };
+        PlainDateTime {
+            _nanoseconds: (0n + days) * 86400000000000n + time_ns,
+        }
     }
 
     implements root.ToString {
@@ -134,7 +126,9 @@ class PlainDateTime {
     ///   `baml.ToString.to_string` turns that into a panic, while `to_json`
     ///   surfaces it as a `baml.json.SerializationError`.
     function _to_string_impl(self) -> string throws root.errors.InvalidArgument {
-        $rust_function
+        let (let days, let time_ns) =
+            _split_civil_nanos(self._nanoseconds, "PlainDateTime.to_string");
+        _format_date(days, "PlainDateTime.to_string") + "T" + _format_clock(time_ns)
     }
 
     /// Locates this wall-clock reading in a timezone, producing an absolute
@@ -271,18 +265,32 @@ class PlainDateTime {
     ///
     /// - `baml.errors.InvalidArgument` if the reading is too far from the epoch
     ///   for its day count to be computed.
-    //baml:mut_vm
     function to_plain_date(self) -> PlainDate throws root.errors.InvalidArgument {
-        $rust_function
+        let day_ns = 86400000000000n;
+        let rem = self._nanoseconds % day_ns;
+        let days_big = if (rem < 0n) {
+            self._nanoseconds / day_ns - 1n
+        } else {
+            self._nanoseconds / day_ns
+        };
+        let days = days_big.to_int() catch (_) {
+            root.errors.InvalidArgument => {
+                throw root.errors.InvalidArgument {
+                    message: "PlainDateTime.to_plain_date: value is outside the supported year range",
+                };
+            },
+        };
+        PlainDate { _days: days }
     }
     /// Drops the calendar date, keeping the time-of-day. The inverse of
     /// `PlainTime.to_plain_datetime`.
     ///
     /// Total: the time-of-day is the reading modulo one day, which is defined
     /// for every value the type can hold, however far from the epoch.
-    //baml:mut_vm
     function to_plain_time(self) -> PlainTime throws never {
-        $rust_function
+        PlainTime {
+            _nanoseconds: _wrap_into_day(self._nanoseconds),
+        }
     }
 
     /// The calendar year. Negative years follow ISO 8601's astronomical
@@ -292,7 +300,9 @@ class PlainDateTime {
     ///
     /// - `baml.errors.InvalidArgument` if the reading is outside ±9999.
     function year(self) -> int throws root.errors.InvalidArgument {
-        $rust_function
+        let (let days, _) = _split_civil_nanos(self._nanoseconds, "PlainDateTime.year");
+        let (let y, _, _) = _civil_from_days(days, "PlainDateTime.year");
+        y
     }
     /// The calendar month, in `[1, 12]`. January is 1, not 0.
     ///
@@ -300,7 +310,9 @@ class PlainDateTime {
     ///
     /// - `baml.errors.InvalidArgument` if the reading is outside ±9999.
     function month(self) -> int throws root.errors.InvalidArgument {
-        $rust_function
+        let (let days, _) = _split_civil_nanos(self._nanoseconds, "PlainDateTime.month");
+        let (_, let m, _) = _civil_from_days(days, "PlainDateTime.month");
+        m
     }
     /// The day of the month, in `[1, 31]`.
     ///
@@ -308,7 +320,9 @@ class PlainDateTime {
     ///
     /// - `baml.errors.InvalidArgument` if the reading is outside ±9999.
     function day(self) -> int throws root.errors.InvalidArgument {
-        $rust_function
+        let (let days, _) = _split_civil_nanos(self._nanoseconds, "PlainDateTime.day");
+        let (_, _, let d) = _civil_from_days(days, "PlainDateTime.day");
+        d
     }
     /// The hour of the day, in `[0, 23]`. A 24-hour clock.
     ///
@@ -316,7 +330,8 @@ class PlainDateTime {
     ///
     /// - `baml.errors.InvalidArgument` if the reading is outside ±9999.
     function hour(self) -> int throws root.errors.InvalidArgument {
-        $rust_function
+        let (_, let time_ns) = _split_civil_nanos(self._nanoseconds, "PlainDateTime.hour");
+        time_ns / 3600000000000
     }
     /// The minute of the hour, in `[0, 59]`.
     ///
@@ -324,7 +339,8 @@ class PlainDateTime {
     ///
     /// - `baml.errors.InvalidArgument` if the reading is outside ±9999.
     function minute(self) -> int throws root.errors.InvalidArgument {
-        $rust_function
+        let (_, let time_ns) = _split_civil_nanos(self._nanoseconds, "PlainDateTime.minute");
+        time_ns / 60000000000 % 60
     }
     /// The second of the minute, in `[0, 59]`.
     ///
@@ -332,7 +348,8 @@ class PlainDateTime {
     ///
     /// - `baml.errors.InvalidArgument` if the reading is outside ±9999.
     function second(self) -> int throws root.errors.InvalidArgument {
-        $rust_function
+        let (_, let time_ns) = _split_civil_nanos(self._nanoseconds, "PlainDateTime.second");
+        time_ns / 1000000000 % 60
     }
     /// The millisecond of the second, in `[0, 999]`.
     ///
@@ -343,7 +360,8 @@ class PlainDateTime {
     ///
     /// - `baml.errors.InvalidArgument` if the reading is outside ±9999.
     function millisecond(self) -> int throws root.errors.InvalidArgument {
-        $rust_function
+        let (_, let time_ns) = _split_civil_nanos(self._nanoseconds, "PlainDateTime.millisecond");
+        time_ns / 1000000 % 1000
     }
 
     implements root.FromJson {
@@ -465,4 +483,36 @@ implement root.ops.Subtract<PlainDateTime> for PlainDateTime {
             _nanoseconds: self._nanoseconds - other._nanoseconds,
         }
     }
+}
+
+/// (internal) Euclidean split of civil nanoseconds into `(days, time_ns)`,
+/// rejecting readings outside `[-9999-01-01, 9999-12-31]`.
+function _split_civil_nanos(civil_ns: bigint, what: string) -> (int, int)
+    throws root.errors.InvalidArgument
+{
+    let day_ns = 86400000000000n;
+    let rem = civil_ns % day_ns;
+    let days_big = civil_ns / day_ns;
+    let time_big = if (rem < 0n) {
+        days_big = days_big - 1n;
+        rem + day_ns
+    } else {
+        rem
+    };
+    let days = days_big.to_int() catch (_) {
+        root.errors.InvalidArgument => {
+            throw root.errors.InvalidArgument {
+                message: `${what}: value is outside the supported year range`,
+            };
+        },
+    };
+    if (days < -4371587 || days > 2932896) {
+        throw root.errors.InvalidArgument {
+            message: `${what}: value is outside the supported year range`,
+        };
+    }
+    let time_ns = time_big.to_int() catch (_) {
+        root.errors.InvalidArgument => 0,
+    };
+    (days, time_ns)
 }

@@ -2398,48 +2398,6 @@ impl BamlNamespaceCsv for PackageBamlImpl {
 
         bex_str::BexStr::from(render_markdown(&headers, &row_cells, rows.len()).as_str())
     }
-
-    fn _to_markdown_records(
-        vm: &mut BexVm,
-        records: &[Value],
-        headers: Option<&[Value]>,
-        max_rows: i64,
-    ) -> bex_str::BexStr {
-        let max = usize::try_from(max_rows).unwrap_or(0);
-        let mut width = 0usize;
-        let rows: Vec<Vec<String>> = records
-            .iter()
-            .take(max)
-            .map(|rec| match vm.as_array(rec) {
-                Ok(cells) => cells
-                    .iter()
-                    .map(|c| match vm.as_string(c) {
-                        Ok(s) => s.as_str().to_string(),
-                        Err(_) => "<unrepresentable>".to_string(),
-                    })
-                    .collect(),
-                Err(_) => Vec::new(),
-            })
-            .collect();
-        for r in &rows {
-            width = width.max(r.len());
-        }
-
-        let header_names: Vec<String> = match headers {
-            Some(hs) => hs
-                .iter()
-                .map(|h| match vm.as_string(h) {
-                    Ok(s) => s.as_str().to_string(),
-                    Err(_) => String::new(),
-                })
-                .collect(),
-            None => (1..=width).map(|i| format!("col{i}")).collect(),
-        };
-        if header_names.is_empty() && rows.is_empty() {
-            return bex_str::BexStr::from("");
-        }
-        bex_str::BexStr::from(render_markdown(&header_names, &rows, records.len()).as_str())
-    }
 }
 
 #[cfg(test)]

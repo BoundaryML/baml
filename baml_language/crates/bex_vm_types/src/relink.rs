@@ -151,7 +151,6 @@ macro_rules! visit_bytecode_index_operands {
             | I::StoreMapElement
             | I::Spawn
             | I::Await
-            | I::AwaitAny
             | I::CallIndirect
             | I::BeginTraceHook(_)
             | I::EndTraceHook

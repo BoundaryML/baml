@@ -165,17 +165,6 @@ impl IoNamespaceIo for WasmIo {
         self.write_output(call_id, OutputStream::Stdout, s);
         SysOpOutput::ok(())
     }
-    fn println(
-        &self,
-        _heap: &Arc<BexHeap>,
-        call_id: CallId,
-        mut s: String,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<()> {
-        s.push('\n');
-        self.write_output(call_id, OutputStream::Stdout, s);
-        SysOpOutput::ok(())
-    }
     fn eprint(
         &self,
         _heap: &Arc<BexHeap>,
@@ -183,17 +172,6 @@ impl IoNamespaceIo for WasmIo {
         s: String,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<()> {
-        self.write_output(call_id, OutputStream::Stderr, s);
-        SysOpOutput::ok(())
-    }
-    fn eprintln(
-        &self,
-        _heap: &Arc<BexHeap>,
-        call_id: CallId,
-        mut s: String,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<()> {
-        s.push('\n');
         self.write_output(call_id, OutputStream::Stderr, s);
         SysOpOutput::ok(())
     }

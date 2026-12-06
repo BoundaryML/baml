@@ -1876,7 +1876,6 @@ impl<'db> SemanticIndexBuilder<'db> {
                     ast::BuiltinKind::Vm => "$rust_function",
                     ast::BuiltinKind::Io => "$rust_io_function",
                     ast::BuiltinKind::Intrinsic => "$compiler_intrinsic",
-                    ast::BuiltinKind::AwaitAny => "$await_any",
                     ast::BuiltinKind::Spawn => "$spawn",
                 };
                 self.diagnostics.push(Hir2Diagnostic::BuiltinOnlySyntax {

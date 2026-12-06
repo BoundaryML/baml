@@ -428,28 +428,24 @@ async fn an_escaping_error_reports_the_caller_and_the_closure() {
     insta::assert_snapshot!(both("escape_map").await.unwrap_err(), @r#"
     Traceback (most recent call last):
       File "test.baml", line 245, in user.escape_map
-      File "", line 0, in baml.Array.map
       File "test.baml", line 247, in .<lambda(escape_map, 0)>
     uncaught throw: "two"
     "#);
     insta::assert_snapshot!(both("escape_sort_by").await.unwrap_err(), @r#"
     Traceback (most recent call last):
       File "test.baml", line 254, in user.escape_sort_by
-      File "", line 0, in baml.Array.sort_by
       File "test.baml", line 255, in .<lambda(escape_sort_by, 0)>
     uncaught throw: "compare"
     "#);
     insta::assert_snapshot!(both("escape_reduce").await.unwrap_err(), @r#"
     Traceback (most recent call last):
       File "test.baml", line 260, in user.escape_reduce
-      File "", line 0, in baml.Array.reduce
       File "test.baml", line 262, in .<lambda(escape_reduce, 0)>
     uncaught throw: "two"
     "#);
     insta::assert_snapshot!(both("escape_find").await.unwrap_err(), @r#"
     Traceback (most recent call last):
       File "test.baml", line 269, in user.escape_find
-      File "", line 0, in baml.Array.find
       File "test.baml", line 270, in .<lambda(escape_find, 1)>
     uncaught throw: "found"
     "#);

@@ -3,17 +3,17 @@ source: crates/baml_tests/src/compiler2_tir/phase5.rs
 expression: output
 ---
 namespace baml:
-  class Array<T> { methods: [filled, generate, length, at, push, pop, remove_at, concat, for_each, filter, _inlined_filter, _copy, _truncate, filter_map, reverse, sort_by, sort_by_key, slice, join, map, _inlined_map, _results, some, _inlined_some, every, _inlined_every, find, _inlined_find, find_index, _inlined_find_index, find_last, find_last_index, includes, index_of, last_index_of, reduce, _inlined_reduce, flat_map, clear, shift, unshift, insert, splice] }
+  class Array<T> { methods: [filled, generate, length, at, push, pop, remove_at, concat, for_each, filter, filter_map, reverse, sort_by, sort_by_key, slice, join, map, some, every, find, find_index, find_last, find_last_index, includes, index_of, last_index_of, reduce, flat_map, clear, shift, unshift, insert, splice] }
   class Bigint { methods: [abs, isqrt, pow, ilog, to_int, parse, random, _random_byte_count, _random_in_range] }
   class Bool { methods: [random] }
   type Cleanup
   type Concrete
-  class Float { methods: [is_nan, is_infinite, is_finite, abs, signum, floor, ceil, round, trunc, fract, ifloor, iceil, iround, itrunc, sqrt, pow, log, exp, ln, log2, log10, cbrt, hypot, sin, cos, tan, asin, acos, atan, atan2, sinh, cosh, tanh, asinh, acosh, atanh, to_radians, to_degrees, parse, random, _unit_from_draw, pi, e, golden_ratio, nan, inf, max_finite, min_finite, epsilon] }
+  class Float { methods: [is_nan, is_infinite, is_finite, abs, signum, floor, ceil, round, trunc, fract, ifloor, iceil, iround, itrunc, sqrt, pow, log, exp, ln, log2, log10, cbrt, hypot, sin, cos, tan, asin, acos, atan, atan2, sinh, cosh, tanh, asinh, acosh, atanh, to_radians, to_degrees, parse, random, pi, e, golden_ratio, nan, inf, max_finite, min_finite, epsilon] }
   type FloatStats
   type FromJson
   type FromLlmOutput
   type Hash
-  class Int { methods: [abs, isqrt, pow, ilog, leading_zeros, leading_ones, trailing_zeros, trailing_ones, count_zeros, count_ones, parse, random, _random_in_range, max_value, min_value] }
+  class Int { methods: [abs, isqrt, pow, ilog, leading_zeros, leading_ones, trailing_zeros, trailing_ones, count_zeros, count_ones, parse, random, max_value, min_value] }
   class Map<K, V> { methods: [length, has, keys, values, _entries, entries, _entry_at, from_entries, set, get, index, delete, get_or_insert, clear] }
   class Null { methods: [] }
   type Sortable
@@ -26,13 +26,11 @@ namespace baml:
   function _cleanup_begin
   function _compare_structural_default
   function _equals_structural_default
+  function _float_to_int
   function _from_json_structural_default<T>
   function _hash_structural_default
   function _is_primitive_array<T>
-  function _median_float
   function _rust_sort<A>
-  function _sum_float
-  function _sum_int
   function _to_json_default<T>
   function _to_string_default<T>
   function _to_string_primitive
@@ -77,7 +75,6 @@ namespace baml.csv:
   function _error
   function _reader
   function _to_markdown<T>
-  function _to_markdown_records
   function _try_decode<T>
   function _validate_columns<T>
   function _writer
@@ -399,13 +396,25 @@ namespace baml.time:
   type Disambiguation
   class Duration { methods: [abs, from_nanoseconds, from_microseconds, from_milliseconds, from_seconds, from_minutes, from_hours, to_nanoseconds, to_microseconds, to_milliseconds, to_seconds, to_minutes, to_hours] }
   class Instant { methods: [now, elapsed, parse, _to_string_impl, max, min, abs_diff, from_timestamp_nanoseconds, from_timestamp_microseconds, from_timestamp_milliseconds, from_timestamp_seconds, to_timestamp_nanoseconds, to_timestamp_microseconds, to_timestamp_milliseconds, to_timestamp_seconds, epoch] }
-  class PlainDate { methods: [from_components, parse, _to_string_impl, to_plain_datetime, _to_plain_datetime, year, month, day] }
-  class PlainDateTime { methods: [from_components, _from_components, parse, _to_string_impl, to_zoned, max, min, to_plain_date, to_plain_time, year, month, day, hour, minute, second, millisecond] }
-  class PlainTime { methods: [from_components, _from_components, parse, _to_string_impl, to_plain_datetime, hour, minute, second, millisecond] }
+  class PlainDate { methods: [from_components, parse, _to_string_impl, to_plain_datetime, year, month, day] }
+  class PlainDateTime { methods: [from_components, parse, _to_string_impl, to_zoned, max, min, to_plain_date, to_plain_time, year, month, day, hour, minute, second, millisecond] }
+  class PlainTime { methods: [from_components, parse, _to_string_impl, to_plain_datetime, hour, minute, second, millisecond] }
   class TimeZoneOffset { methods: [utc, new, from_timezone, local, from_duration, to_duration, hours, minutes] }
   class UnknownTimezoneError { methods: [] }
   class ZonedDateTime { methods: [now, now_in, from_instant, to_instant, from_components, parse, max, min, with_timezone, timezone, timezone_offset, to_plain, year, month, day, hour, minute, second, millisecond] }
+  function _civil_from_days
+  function _clock_nanos
+  function _days_from_civil
+  function _days_in_month
+  function _format_clock
+  function _format_date
   function _format_zoned
+  function _is_leap_year
+  function _pad2
+  function _pad4
+  function _parse_date_days
+  function _parse_time_nanos
+  function _split_civil_nanos
   function _tz_offset_at
   function _tz_to_instant
   function _wrap_into_day

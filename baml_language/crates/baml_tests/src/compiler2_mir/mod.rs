@@ -671,14 +671,14 @@ function map_key(value: map<Record, int>) -> string { value.to_string() }
 }
 
 #[test]
-fn mounted_await_any_kind_is_trusted_only_for_precompiled_packages() {
+fn mounted_spawn_kind_is_trusted_only_for_precompiled_packages() {
     let mut dependency = make_db();
     dependency.dependency("dependency");
     dependency.file(
         "<builtin>/dependency/native.baml",
         r#"
-function untrusted_await_any<T, E>(futures: baml.future.Future<T, E>[]) -> int throws never {
-  $await_any
+function untrusted_spawn<T, E>(plan: baml.spawn.Plan<T, E>) -> baml.future.Future<T, E> throws never {
+  $spawn
 }
 "#,
     );
@@ -689,8 +689,8 @@ function untrusted_await_any<T, E>(futures: baml.future.Future<T, E>[]) -> int t
         .functions
         .values_mut()
         .flat_map(|namespace| namespace.values_mut())
-        .find(|function| function.name.as_str() == "untrusted_await_any")
-        .expect("exported await-any builtin");
+        .find(|function| function.name.as_str() == "untrusted_spawn")
+        .expect("exported spawn builtin");
     // Model a hostile/corrupt mounted blob that widens its own linkability.
     // The builtin marker must still not grant compiler-owned lowering trust.
     exported.linkability = ExternalLinkability::Linkable;
@@ -703,8 +703,8 @@ function untrusted_await_any<T, E>(futures: baml.future.Future<T, E>[]) -> int t
     let file = db.file(
         "test.baml",
         r#"
-function main<T, E>(futures: baml.future.Future<T, E>[]) -> int throws never {
-  dependency.untrusted_await_any(futures)
+function main<T, E>(plan: baml.spawn.Plan<T, E>) -> baml.future.Future<T, E> throws never {
+  dependency.untrusted_spawn(plan)
 }
 "#,
     );
@@ -735,8 +735,8 @@ function main<T, E>(futures: baml.future.Future<T, E>[]) -> int throws never {
         !body
             .blocks
             .iter()
-            .any(|block| matches!(block.terminator, Some(Terminator::AwaitAny { .. }))),
-        "untrusted mounted await-any marker selected compiler-owned lowering: {}",
+            .any(|block| matches!(block.terminator, Some(Terminator::Spawn { .. }))),
+        "untrusted mounted spawn marker selected compiler-owned lowering: {}",
         display_function(&resolver, &main_callee, mir)
     );
 }

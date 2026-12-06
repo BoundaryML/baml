@@ -140,15 +140,13 @@ function _options(mode: Mode?) -> Options throws never {
 }
 
 /// Omit this invocation. Descendants can still be traced.
-//baml:mut_vm
 function hidden() -> Options throws never {
-    $rust_function
+    _options(Mode.Hidden)
 }
 
 /// Collect timing and outcome statistics without forcing an individual span.
-//baml:mut_vm
 function timing() -> Options throws never {
-    $rust_function
+    _options(Mode.Timing)
 }
 
 /// Record this invocation individually, capturing its inputs, output and error

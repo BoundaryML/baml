@@ -339,7 +339,9 @@ fn done(result: NativeCallResult) -> Value {
     match result {
         NativeCallResult::Done(value) => value,
         NativeCallResult::Error(e) => panic!("errored: {e:?}"),
-        NativeCallResult::YieldToCall { .. } => panic!("unexpectedly yielded"),
+        NativeCallResult::YieldToCall { .. } | NativeCallResult::Park { .. } => {
+            panic!("unexpectedly yielded")
+        }
     }
 }
 

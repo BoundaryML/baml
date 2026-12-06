@@ -137,7 +137,22 @@ class Instant {
     ///   `baml.ToString.to_string` turns that into a panic, while `to_json`
     ///   surfaces it as a `baml.json.SerializationError`.
     function _to_string_impl(self) -> string throws root.errors.InvalidArgument {
-        $rust_function
+        let (let days, let time_ns) = _split_civil_nanos(
+            self._nanoseconds,
+            "Instant.to_string",
+        ) catch (_) {
+            root.errors.InvalidArgument => {
+                throw root.errors.InvalidArgument {
+                    message: "Could not serialize Instant with year out of Rfc3339 timestamp range.",
+                };
+            },
+        };
+        if (days < -719528) {
+            throw root.errors.InvalidArgument {
+                message: "Could not serialize Instant with year out of Rfc3339 timestamp range.",
+            };
+        }
+        _format_date(days, "Instant.to_string") + "T" + _format_clock(time_ns) + "Z"
     }
     implements root.FromJson {
         /// Decodes an `Instant` from a JSON string, accepting exactly what

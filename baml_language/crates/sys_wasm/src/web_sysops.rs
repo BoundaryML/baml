@@ -459,16 +459,6 @@ impl IoNamespaceFs for WebFs {
         )
     }
 
-    fn write(
-        &self,
-        _h: &Arc<BexHeap>,
-        _c: CallId,
-        _path: String,
-        _content: String,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<i64> {
-        host_unavailable("filesystem")
-    }
     fn write_bytes(
         &self,
         _h: &Arc<BexHeap>,

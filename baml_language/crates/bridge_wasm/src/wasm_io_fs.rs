@@ -377,29 +377,6 @@ impl io::IoNamespaceFs for WasmIoFs {
         }
     }
 
-    fn write(
-        &self,
-        _h: &Arc<BexHeap>,
-        _c: CallId,
-        path: String,
-        content: String,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<i64> {
-        let data = content.into_bytes();
-        let Ok(len) = i64::try_from(data.len()) else {
-            return SysOpOutput::err(VmInternalError::BridgeFailure {
-                message: format!("write size {} exceeds i64::MAX", data.len()),
-            });
-        };
-        let uint8 = Uint8Array::from(data.as_slice());
-        match self.vfs().vfs_write_file(&path, &uint8) {
-            Ok(()) => SysOpOutput::ok(len),
-            Err(e) => SysOpOutput::err(VmBamlError::Io {
-                message: format!("{e:?}"),
-            }),
-        }
-    }
-
     fn write_bytes(
         &self,
         _h: &Arc<BexHeap>,
