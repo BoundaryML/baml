@@ -15,7 +15,7 @@ class ScanOptions {
 }
 
 /// A compiled glob pattern. Create one with `baml.glob.new(pattern)`.
-rust class Glob {
+rust "std_glob" class Glob {
     /// Scans the filesystem and returns all paths matching this glob pattern.
     /// Pass a `string` start path or a `ScanOptions` object for more control.
     //rust:async
@@ -35,4 +35,4 @@ rust class Glob {
 ///
 /// - `ParseError` if `pattern` is not a well-formed glob.
 //rust:async
-rust function new(pattern: string) -> Glob throws root.errors.ParseError
+rust "std_glob" function new(pattern: string) -> Glob throws root.errors.ParseError

@@ -184,7 +184,7 @@ class ZonedDateTime {
     /// - `baml.errors.ParseError` if `s` is not an RFC 3339 timestamp, or its
     ///   bracketed annotation is empty.
     //rust:gc
-    rust function parse(s: string) -> ZonedDateTime throws root.errors.ParseError
+    rust "std_time" function parse(s: string) -> ZonedDateTime throws root.errors.ParseError
 
     implements root.ToString {
         /// Serializes the way Temporal does: RFC 9557 with the bracketed

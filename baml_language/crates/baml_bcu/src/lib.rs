@@ -20,7 +20,9 @@ pub use ids::{
     BcuFileId, BcuSpan, Func, FuncId, Global, GlobalId, GlobalRef, Id, SymbolTable, TableEntry,
     TypeDef, TypeDefId, TypeDefRef, WireRef,
 };
-pub use mangle::{mangle_rust_free_fn, mangle_rust_method};
+pub use mangle::{
+    mangle_class_symbol, mangle_enum_symbol, mangle_rust_free_fn, mangle_rust_method,
+};
 pub use meta::{
     BcuMeta, COMPILER_VERSION, ExportedAssociatedType, ExportedClassBody, ExportedFieldAttrs,
     ExportedFunction, ExportedImpl, ExportedImplOrigin, ExportedType, ExportedValue,

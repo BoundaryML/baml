@@ -8,8 +8,8 @@ expression: "&ws1.generated_files[Path::new(\"generated/bindings_fast/src/lib.rs
 #[doc(hidden)]
 pub use ::baml_common_bindings_my_pkg::__rt;
 pub use ::baml_common_bindings_my_pkg::{
-    Any, Array, AsyncScope, BigInt, Bigint, Bytes, Func, GcThrow, Map, OwnedPanic,
-    OwnedThrow, Panic, Ref, Root, Scope, Str, Thrown, Type,
+    Any, Array, AsyncScope, BigInt, Bigint, Bytes, Func, GcScope, GcThrow, Map,
+    OwnedPanic, OwnedThrow, Panic, Ref, Root, RustClassBacking, Scope, Str, Thrown, Type,
 };
 pub use ::baml_common_bindings_my_pkg::Boxed;
 pub use ::baml_common_bindings_my_pkg::IoError;

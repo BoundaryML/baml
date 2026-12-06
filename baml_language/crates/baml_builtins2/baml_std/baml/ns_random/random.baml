@@ -44,11 +44,11 @@ class SystemRandom {
 
     /// (internal) The Rust implementation of `random`.
     //rust:async
-    rust function _random(self, bytes: int) -> uint8array throws never
+    rust "std_random" function _random(self, bytes: int) -> uint8array throws never
 
     /// (internal) The Rust implementation of `random_int`.
     //rust:async
-    rust function _random_int(self) -> int throws never
+    rust "std_random" function _random_int(self) -> int throws never
 
     implements Rng {
         function random(self, bytes: int) -> uint8array throws never {
@@ -70,7 +70,7 @@ class SystemRandom {
 ///
 /// `baml.deep_copy` forks the generator: the copy starts from the original's
 /// current state, so both go on to draw the same values.
-rust class Xoshiro256PlusPlus {
+rust "std_random" class Xoshiro256PlusPlus {
     /// Creates a new `Xoshiro256PlusPlus` pseudo-random number generator.
     ///
     /// # Parameters
@@ -119,7 +119,7 @@ rust class Xoshiro256PlusPlus {
 /// `baml.deep_copy` forks the generator: the copy starts from the original's
 /// current state, so both go on to draw the same values. Anything drawn from
 /// one is known to whoever holds the other; never draw secrets from both.
-rust class ChaCha20 {
+rust "std_random" class ChaCha20 {
     /// Creates a new `ChaCha20` pseudo-random number generator.
     ///
     /// # Parameters

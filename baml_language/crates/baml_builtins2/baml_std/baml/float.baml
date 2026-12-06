@@ -118,7 +118,7 @@ class Float {
     /// (-float.inf()).signum() // -1.0
     /// float.nan().signum()    // 1.0
     /// ```
-    rust function signum(self) -> float throws never
+    rust "std_core" function signum(self) -> float throws never
 
     // ─── Rounding (returns float) ─────────────────────────────────────────────
     //
@@ -175,7 +175,7 @@ class Float {
     /// (1.4).round()    // 1.0
     /// (1.6).round()    // 2.0
     /// ```
-    rust function round(self) -> float throws never
+    rust "std_core" function round(self) -> float throws never
 
     /// Returns the integer part of `self`, discarding the fraction — that is,
     /// `self` rounded toward zero.
@@ -292,7 +292,7 @@ class Float {
     /// (2.0).pow(0.5)          // sqrt(2)
     /// (-1.0).pow(0.5)         // NaN
     /// ```
-    rust function pow(self, exp: float) -> float throws never
+    rust "std_core" function pow(self, exp: float) -> float throws never
 
     /// Returns the logarithm of `self` in the given `base`, computed as
     /// `ln(self) / ln(base)`.
@@ -328,7 +328,7 @@ class Float {
     /// (2.0).log(1.0)       // +infinity
     /// (1.0).log(1.0)       // NaN
     /// ```
-    rust function log(self, base: float) -> float throws never
+    rust "std_core" function log(self, base: float) -> float throws never
 
     /// Returns `e ** self`, the natural exponential of `self`.
     ///
@@ -397,7 +397,7 @@ class Float {
     /// (1.0).log10()     // 0.0
     /// (0.0).log10()     // -infinity
     /// ```
-    rust function log10(self) -> float throws never
+    rust "std_core" function log10(self) -> float throws never
 
     /// Returns the real cube root of `self`.
     ///
@@ -414,7 +414,7 @@ class Float {
     /// (1000.0).cbrt()   // 10.0
     /// (0.0).cbrt()      // 0.0
     /// ```
-    rust function cbrt(self) -> float throws never
+    rust "std_core" function cbrt(self) -> float throws never
 
     /// Returns the Euclidean distance `sqrt(self² + other²)`, computed so that
     /// large magnitudes do not overflow along the way.
@@ -425,7 +425,7 @@ class Float {
     /// (3.0).hypot(4.0)    // 5.0
     /// (0.0).hypot(0.0)    // 0.0
     /// ```
-    rust function hypot(self, other: float) -> float throws never
+    rust "std_core" function hypot(self, other: float) -> float throws never
 
     // ─── Trigonometry (radians) ───────────────────────────────────────────────
     //
@@ -433,22 +433,22 @@ class Float {
     // to convert from degrees (or `to_degrees()` to convert results back).
 
     /// Sine of `self`, in radians.
-    rust function sin(self) -> float throws never
+    rust "std_core" function sin(self) -> float throws never
 
     /// Cosine of `self`, in radians.
-    rust function cos(self) -> float throws never
+    rust "std_core" function cos(self) -> float throws never
 
     /// Tangent of `self`, in radians. Very large near odd multiples of π/2.
-    rust function tan(self) -> float throws never
+    rust "std_core" function tan(self) -> float throws never
 
     /// Inverse sine, in `[-π/2, π/2]`. NaN if `self` is outside `[-1, 1]`.
-    rust function asin(self) -> float throws never
+    rust "std_core" function asin(self) -> float throws never
 
     /// Inverse cosine, in `[0, π]`. NaN if `self` is outside `[-1, 1]`.
-    rust function acos(self) -> float throws never
+    rust "std_core" function acos(self) -> float throws never
 
     /// Inverse tangent, in `(-π/2, π/2)`.
-    rust function atan(self) -> float throws never
+    rust "std_core" function atan(self) -> float throws never
 
     /// Returns the angle in radians from the positive x-axis to the point
     /// `(x = other, y = self)`, in `[-π, π]`.
@@ -460,26 +460,26 @@ class Float {
     /// (1.0).atan2(0.0)        // π/2    (90°, due north)
     /// (0.0).atan2(-1.0)       // π      (180°, due west)
     /// ```
-    rust function atan2(self, other: float) -> float throws never
+    rust "std_core" function atan2(self, other: float) -> float throws never
 
     /// Hyperbolic sine.
-    rust function sinh(self) -> float throws never
+    rust "std_core" function sinh(self) -> float throws never
 
     /// Hyperbolic cosine.
-    rust function cosh(self) -> float throws never
+    rust "std_core" function cosh(self) -> float throws never
 
     /// Hyperbolic tangent, bounded to `(-1, 1)`.
-    rust function tanh(self) -> float throws never
+    rust "std_core" function tanh(self) -> float throws never
 
     /// Inverse hyperbolic sine, defined for every real.
-    rust function asinh(self) -> float throws never
+    rust "std_core" function asinh(self) -> float throws never
 
     /// Inverse hyperbolic cosine, defined on `[1, ∞)`. NaN for `self < 1`.
-    rust function acosh(self) -> float throws never
+    rust "std_core" function acosh(self) -> float throws never
 
     /// Inverse hyperbolic tangent, defined on `(-1, 1)`. `±∞` at the
     /// endpoints, NaN outside them.
-    rust function atanh(self) -> float throws never
+    rust "std_core" function atanh(self) -> float throws never
 
     // ─── Angle conversions ────────────────────────────────────────────────────
 
@@ -521,7 +521,7 @@ class Float {
     /// float.parse("hello")      // throws — non-numeric
     /// float.parse(" 1.0 ")      // throws — whitespace; trim first
     /// ```
-    rust function parse(text: string) -> float throws root.errors.ParseError
+    rust "std_core" function parse(text: string) -> float throws root.errors.ParseError
 
     /// Returns a uniformly distributed random float in the half-open range
     /// `[0.0, 1.0)`, drawn from `rng`.

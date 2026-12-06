@@ -237,7 +237,7 @@ class Uint8Array {
     /// ```baml
     /// uint8array.from_hex("deadbeef")  // [222, 173, 190, 239]
     /// ```
-    rust function from_hex(hex: string) -> uint8array throws root.errors.InvalidArgument
+    rust "std_core" function from_hex(hex: string) -> uint8array throws root.errors.InvalidArgument
 
     /// Encodes the bytes as a lowercase hexadecimal string, two characters per
     /// byte. Python's [`bytes.hex`](https://docs.python.org/3/library/stdtypes.html#bytes.hex).
@@ -247,7 +247,7 @@ class Uint8Array {
     /// ```baml
     /// uint8array.from_hex("deadbeef").to_hex()  // "deadbeef"
     /// ```
-    rust function to_hex(self) -> string throws never
+    rust "std_core" function to_hex(self) -> string throws never
 
     /// Decodes a Base64-encoded string into bytes.
     ///
@@ -263,7 +263,8 @@ class Uint8Array {
     /// ```baml
     /// uint8array.from_base64("aGVsbG8=")   // [104, 101, 108, 108, 111]  ("hello")
     /// ```
-    rust function from_base64(base64: string) -> uint8array throws root.errors.InvalidArgument
+    rust "std_core" function from_base64(base64: string) -> uint8array
+        throws root.errors.InvalidArgument
 
     /// Encodes the bytes as a standard Base64 string, with `=` padding. Python's
     /// [`base64.b64encode`](https://docs.python.org/3/library/base64.html#base64.b64encode).
@@ -273,7 +274,7 @@ class Uint8Array {
     /// ```baml
     /// "hello".to_utf8().to_base64()   // "aGVsbG8="
     /// ```
-    rust function to_base64(self) -> string throws never
+    rust "std_core" function to_base64(self) -> string throws never
 
     implements root.ToString {
         /// Lossily decodes the bytes as UTF-8.

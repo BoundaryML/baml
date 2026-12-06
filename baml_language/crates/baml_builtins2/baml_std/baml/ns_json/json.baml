@@ -96,7 +96,7 @@ class SerializationError {
 /// - `baml.json.ParseError` if `s` is not valid JSON, or holds a number with
 ///   a fraction or exponent too large for a `float`.
 //rust:gc
-rust function parse(s: string) -> json throws ParseError
+rust "std_json" function parse(s: string) -> json throws ParseError
 
 /// Parses JSON text and decodes it into `T`.
 ///
@@ -673,4 +673,5 @@ function schema(t: reflect.Type, naming: Naming = Naming.Declared) -> json
 
 /// `schema`, with `naming` as a flag: aliased names when `aliased` holds.
 //rust:async
-rust function _schema(t: reflect.Type, aliased: bool) -> json throws root.errors.Unsupported
+rust "std_json" function _schema(t: reflect.Type, aliased: bool) -> json
+    throws root.errors.Unsupported

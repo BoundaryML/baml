@@ -1,5 +1,7 @@
 //! Shared Rust type rendering from [`PlannedTy`] for all emitters.
 
+use std::collections::BTreeMap;
+
 use proc_macro2::TokenStream;
 use quote::quote;
 
@@ -8,6 +10,21 @@ use crate::{
     plan::{CallMode, PlannedRustFn, PlannedTy, ThrowsPlan, TypePath},
 };
 
+/// How owned-mode same-crate `rust class` types are rendered in Rust signatures.
+#[derive(Clone, Copy)]
+pub(crate) enum RustClassRender<'a> {
+    /// Same-crate `rust class`es are not allowed in this context (e.g. `common_bindings`).
+    Forbidden,
+    /// Single-crate mode / scaffolds: render directly under `user_root` (e.g. `crate::fs::File`).
+    DirectCrate(&'a TokenStream),
+    /// Multi-crate `bindings_<crate>` trait definition: render own enclosing class as `Self`,
+    /// and any other same-crate `rust class` as `Self::<Assoc>`.
+    TraitAssoc {
+        enclosing: Option<&'a TypePath>,
+        assoc_names: &'a BTreeMap<TypePath, String>,
+    },
+}
+
 /// Render a [`TypePath`] under `root` (e.g. `crate` or `baml_bindings`).
 pub(crate) fn render_type_path(root: &TokenStream, path: &TypePath) -> TokenStream {
     let mods = path.modules.iter().map(|m| rust_ident(m));
@@ -15,17 +32,80 @@ pub(crate) fn render_type_path(root: &TokenStream, path: &TypePath) -> TokenStre
     quote! { #root #(::#mods)* ::#name }
 }
 
-/// Render a [`PlannedTy`] in its **owned sync parameter** form (zero-copy `&str` / `&[u8]`).
-pub(crate) fn render_owned_sync_param_ty(root: &TokenStream, ty: &PlannedTy) -> TokenStream {
-    match ty {
-        PlannedTy::String => quote! { &str },
-        PlannedTy::Uint8Array => quote! { &[u8] },
-        other => render_owned_ty(root, other),
+fn render_rust_class_ty(rc_render: RustClassRender<'_>, path: &TypePath) -> TokenStream {
+    match rc_render {
+        RustClassRender::Forbidden => {
+            unreachable!("rust class reached forbidden owned render context: {path:?}")
+        }
+        RustClassRender::DirectCrate(user_root) => render_type_path(user_root, path),
+        RustClassRender::TraitAssoc {
+            enclosing,
+            assoc_names,
+        } => {
+            if enclosing == Some(path) {
+                quote! { Self }
+            } else {
+                let assoc = assoc_names
+                    .get(path)
+                    .unwrap_or_else(|| panic!("missing associated type for rust class {path:?}"));
+                let assoc_ident = rust_ident(assoc);
+                quote! { Self::#assoc_ident }
+            }
+        }
     }
 }
 
-/// Render a [`PlannedTy`] in its **owned** form (return type & `//rust:async` param).
-pub(crate) fn render_owned_ty(root: &TokenStream, ty: &PlannedTy) -> TokenStream {
+/// Render a [`PlannedTy`] in its **owned parameter** form (`is_sync_top_level` enables
+/// zero-copy `&str`, `&[u8]`, and `&RustClass` borrows; nested/async `rust class`es use `Arc<T>`).
+pub(crate) fn render_owned_param_ty(
+    root: &TokenStream,
+    rc_render: RustClassRender<'_>,
+    is_sync_top_level: bool,
+    ty: &PlannedTy,
+) -> TokenStream {
+    match ty {
+        PlannedTy::String if is_sync_top_level => quote! { &str },
+        PlannedTy::Uint8Array if is_sync_top_level => quote! { &[u8] },
+        PlannedTy::Class {
+            path,
+            is_rust_class: true,
+            ..
+        } => {
+            let cls_ty = render_rust_class_ty(rc_render, path);
+            if is_sync_top_level {
+                quote! { &#cls_ty }
+            } else {
+                quote! { ::std::sync::Arc<#cls_ty> }
+            }
+        }
+        PlannedTy::List(inner) => {
+            let inner_ty = render_owned_param_ty(root, rc_render, false, inner);
+            quote! { ::std::vec::Vec<#inner_ty> }
+        }
+        PlannedTy::Map { key, value } => {
+            let k = render_owned_param_ty(root, rc_render, false, key);
+            let v = render_owned_param_ty(root, rc_render, false, value);
+            quote! { ::std::vec::Vec<(#k, #v)> }
+        }
+        PlannedTy::Tuple(elems) => render_tuple(
+            elems
+                .iter()
+                .map(|e| render_owned_param_ty(root, rc_render, false, e)),
+        ),
+        PlannedTy::Option(inner) => {
+            let inner_ty = render_owned_param_ty(root, rc_render, false, inner);
+            quote! { ::core::option::Option<#inner_ty> }
+        }
+        other => render_owned_ty(root, rc_render, other),
+    }
+}
+
+/// Render a [`PlannedTy`] in its **owned** form (return type & `Owned` struct fields).
+pub(crate) fn render_owned_ty(
+    root: &TokenStream,
+    rc_render: RustClassRender<'_>,
+    ty: &PlannedTy,
+) -> TokenStream {
     match ty {
         PlannedTy::Int => quote! { i64 },
         PlannedTy::Float => quote! { f64 },
@@ -36,22 +116,29 @@ pub(crate) fn render_owned_ty(root: &TokenStream, ty: &PlannedTy) -> TokenStream
         PlannedTy::Uint8Array => quote! { ::std::vec::Vec<u8> },
         PlannedTy::Bigint => quote! { #root::__rt::BigInt },
         PlannedTy::Enum(path) => render_type_path(root, path),
+        PlannedTy::Class {
+            path,
+            is_rust_class: true,
+            ..
+        } => render_rust_class_ty(rc_render, path),
         PlannedTy::Class { path, .. } => {
             let p = render_type_path(root, path);
             quote! { #p::Owned }
         }
         PlannedTy::List(inner) => {
-            let inner_ty = render_owned_ty(root, inner);
+            let inner_ty = render_owned_ty(root, rc_render, inner);
             quote! { ::std::vec::Vec<#inner_ty> }
         }
         PlannedTy::Map { key, value } => {
-            let k = render_owned_ty(root, key);
-            let v = render_owned_ty(root, value);
+            let k = render_owned_ty(root, rc_render, key);
+            let v = render_owned_ty(root, rc_render, value);
             quote! { ::std::vec::Vec<(#k, #v)> }
         }
-        PlannedTy::Tuple(elems) => render_tuple(elems.iter().map(|e| render_owned_ty(root, e))),
+        PlannedTy::Tuple(elems) => {
+            render_tuple(elems.iter().map(|e| render_owned_ty(root, rc_render, e)))
+        }
         PlannedTy::Option(inner) => {
-            let inner_ty = render_owned_ty(root, inner);
+            let inner_ty = render_owned_ty(root, rc_render, inner);
             quote! { ::core::option::Option<#inner_ty> }
         }
         PlannedTy::TypeHandle | PlannedTy::Func { .. } | PlannedTy::Any => {
@@ -127,6 +214,7 @@ pub(crate) fn render_rooted_ty(root: &TokenStream, ty: &PlannedTy) -> TokenStrea
 /// (e.g. empty inside the trait's own module, or `baml_bindings::ns` inside a scaffold).
 pub(crate) fn render_trait_method_signature(
     root: &TokenStream,
+    rc_render: RustClassRender<'_>,
     error_enum_prefix: Option<&TokenStream>,
     func: &PlannedRustFn,
     for_scaffold_async_fn: bool,
@@ -163,8 +251,8 @@ pub(crate) fn render_trait_method_signature(
     for param in &func.params {
         let p_ident = rust_ident(&param.name);
         let p_ty = match func.mode {
-            CallMode::OwnedSync { .. } => render_owned_sync_param_ty(root, &param.ty),
-            CallMode::OwnedAsync => render_owned_ty(root, &param.ty),
+            CallMode::OwnedSync { .. } => render_owned_param_ty(root, rc_render, true, &param.ty),
+            CallMode::OwnedAsync => render_owned_param_ty(root, rc_render, false, &param.ty),
             CallMode::GcSync | CallMode::GcAsync => render_rooted_ty(root, &param.ty),
         };
         params_ts.push(quote! { #p_ident: #p_ty });
@@ -175,7 +263,7 @@ pub(crate) fn render_trait_method_signature(
     } else if is_gc {
         render_rooted_ty(root, &func.return_ty)
     } else {
-        render_owned_ty(root, &func.return_ty)
+        render_owned_ty(root, rc_render, &func.return_ty)
     };
 
     let output_ty = match (is_gc, &func.throws) {
@@ -184,7 +272,7 @@ pub(crate) fn render_trait_method_signature(
             quote! { ::core::result::Result<#ok_ty, #root::Panic<'s>> }
         }
         (false, ThrowsPlan::Single(err_ty)) => {
-            let e = render_owned_ty(root, err_ty);
+            let e = render_owned_ty(root, RustClassRender::Forbidden, err_ty);
             quote! { ::core::result::Result<#ok_ty, #root::OwnedThrow<#e>> }
         }
         (true, ThrowsPlan::Single(err_ty)) => {
@@ -232,5 +320,228 @@ fn render_tuple(mut iter: impl ExactSizeIterator<Item = TokenStream>) -> TokenSt
             quote! { (#only,) }
         }
         _ => quote! { (#(#iter),*) },
+    }
+}
+
+/// Whether `ty` contains a `Map` (which shares Rust type `Vec<(K, V)>` with
+/// `List<(K, V)>`), a tuple of arity `> 2`, or a same-crate `rust class`,
+/// requiring explicit structural marshaling instead of bare `FromRawVal`/`ToRawVal`
+/// trait dispatch.
+pub(crate) fn needs_custom_marshal(ty: &PlannedTy) -> bool {
+    match ty {
+        PlannedTy::Map { .. }
+        | PlannedTy::Class {
+            is_rust_class: true,
+            ..
+        } => true,
+        PlannedTy::List(inner) | PlannedTy::Option(inner) => needs_custom_marshal(inner),
+        PlannedTy::Tuple(elems) => elems.len() > 2 || elems.iter().any(needs_custom_marshal),
+        _ => false,
+    }
+}
+
+/// Render an expression decoding `raw_expr: RawVal` into an owned Rust value of `ty`.
+pub(crate) fn render_from_raw_expr(
+    ty: &PlannedTy,
+    user_root: Option<&TokenStream>,
+    ctx_expr: &TokenStream,
+    raw_expr: &TokenStream,
+) -> TokenStream {
+    if !needs_custom_marshal(ty) {
+        return quote! { ::baml_native_rt::FromRawVal::from_raw(#ctx_expr, #raw_expr) };
+    }
+    let c = quote! { __ctx };
+    let r = quote! { __raw };
+    match ty {
+        PlannedTy::Class {
+            path,
+            is_rust_class: true,
+            ..
+        } => {
+            let root = user_root.expect("user_root required to decode same-crate rust class");
+            let cls_path = render_type_path(root, path);
+            quote! {
+                ::baml_native_rt::__glue::share_rust_class::<#cls_path>(#raw_expr)
+            }
+        }
+        PlannedTy::Map { key, value } => {
+            let k = render_from_raw_expr(key, user_root, &c, &r);
+            let v = render_from_raw_expr(value, user_root, &c, &r);
+            quote! {
+                ::baml_native_rt::__glue::take_map_with(
+                    #ctx_expr,
+                    #raw_expr,
+                    |__ctx, __raw| #k,
+                    |__ctx, __raw| #v,
+                )
+            }
+        }
+        PlannedTy::List(inner) => {
+            let inner_expr = render_from_raw_expr(inner, user_root, &c, &r);
+            quote! {
+                ::baml_native_rt::__glue::take_list_with(
+                    #ctx_expr,
+                    #raw_expr,
+                    |__ctx, __raw| #inner_expr,
+                )
+            }
+        }
+        PlannedTy::Option(inner) => {
+            let inner_expr = render_from_raw_expr(inner, user_root, ctx_expr, &r);
+            quote! {
+                {
+                    let __raw = #raw_expr;
+                    if __raw.is_null() {
+                        ::core::option::Option::None
+                    } else {
+                        ::core::option::Option::Some(#inner_expr)
+                    }
+                }
+            }
+        }
+        PlannedTy::Tuple(elems) => {
+            if elems.is_empty() {
+                quote! { () }
+            } else if elems.len() == 1 {
+                let e0 = render_from_raw_expr(&elems[0], user_root, ctx_expr, &r);
+                quote! {
+                    {
+                        let __tup = #raw_expr;
+                        let __raw = ::baml_native_rt::__glue::tuple_get(__tup, 0usize);
+                        (#e0,)
+                    }
+                }
+            } else {
+                let items = elems.iter().enumerate().map(|(i, e)| {
+                    let e_expr = render_from_raw_expr(e, user_root, ctx_expr, &r);
+                    quote! {
+                        {
+                            let __raw = ::baml_native_rt::__glue::tuple_get(__tup, #i);
+                            #e_expr
+                        }
+                    }
+                });
+                quote! {
+                    {
+                        let __tup = #raw_expr;
+                        (#(#items),*)
+                    }
+                }
+            }
+        }
+        _ => quote! { ::baml_native_rt::FromRawVal::from_raw(#ctx_expr, #raw_expr) },
+    }
+}
+
+/// Render an expression encoding `val_expr` of owned Rust type `ty` into a `RawVal`.
+pub(crate) fn render_to_raw_expr(
+    ty: &PlannedTy,
+    user_root: Option<&TokenStream>,
+    ctx_expr: &TokenStream,
+    val_expr: &TokenStream,
+) -> TokenStream {
+    if !needs_custom_marshal(ty) {
+        return quote! { ::baml_native_rt::ToRawVal::to_raw(#val_expr, #ctx_expr) };
+    }
+    let c = quote! { __ctx };
+    let v = quote! { __val };
+    match ty {
+        PlannedTy::Class {
+            path,
+            is_rust_class: true,
+            symbol_name,
+            ..
+        } => {
+            let root = user_root.expect("user_root required to encode same-crate rust class");
+            let cls_path = render_type_path(root, path);
+            let cls_sym = rust_ident(symbol_name);
+            quote! {
+                {
+                    unsafe extern "C" {
+                        static #cls_sym: *const u8;
+                    }
+                    let __rc_val: #cls_path = #val_expr;
+                    ::baml_native_rt::__glue::box_rust_class_by_class(
+                        #ctx_expr,
+                        unsafe { #cls_sym },
+                        __rc_val,
+                    )
+                }
+            }
+        }
+        PlannedTy::Map { key, value } => {
+            let k = render_to_raw_expr(key, user_root, &c, &v);
+            let val = render_to_raw_expr(value, user_root, &c, &v);
+            quote! {
+                ::baml_native_rt::__glue::alloc_map_with(
+                    #ctx_expr,
+                    #val_expr,
+                    |__ctx, __val| #k,
+                    |__ctx, __val| #val,
+                )
+            }
+        }
+        PlannedTy::List(inner) => {
+            let inner_expr = render_to_raw_expr(inner, user_root, &c, &v);
+            quote! {
+                ::baml_native_rt::__glue::alloc_list_with(
+                    #ctx_expr,
+                    #val_expr,
+                    |__ctx, __val| #inner_expr,
+                )
+            }
+        }
+        PlannedTy::Option(inner) => {
+            let inner_expr = render_to_raw_expr(inner, user_root, ctx_expr, &v);
+            quote! {
+                match #val_expr {
+                    ::core::option::Option::Some(__val) => #inner_expr,
+                    ::core::option::Option::None => ::baml_native_rt::RawVal::NULL,
+                }
+            }
+        }
+        PlannedTy::Tuple(elems) => {
+            if elems.is_empty() {
+                quote! { ::baml_native_rt::RawVal::NULL }
+            } else {
+                let elem_idents: Vec<proc_macro2::Ident> = (0..elems.len())
+                    .map(|i| rust_ident(&format!("__t{i}")))
+                    .collect();
+                let slot_idents: Vec<proc_macro2::Ident> = (0..elems.len())
+                    .map(|i| rust_ident(&format!("__s{i}")))
+                    .collect();
+                let pattern = if elems.len() == 1 {
+                    let e0 = &elem_idents[0];
+                    quote! { (#e0,) }
+                } else {
+                    quote! { (#(#elem_idents),*) }
+                };
+                let push_stmts = elems.iter().enumerate().map(|(i, e)| {
+                    let ei = &elem_idents[i];
+                    let si = &slot_idents[i];
+                    let conv = render_to_raw_expr(e, user_root, &quote! { __ctx }, &quote! { #ei });
+                    quote! {
+                        let __v = #conv;
+                        let #si = ::baml_native_rt::__glue::push_root_raw(__ctx, __v);
+                    }
+                });
+                let read_exprs = slot_idents.iter().map(|si| {
+                    quote! { ::baml_native_rt::__glue::get_root_raw(__ctx, #si) }
+                });
+                quote! {
+                    {
+                        let __ctx = #ctx_expr;
+                        let #pattern = #val_expr;
+                        let __mark = ::baml_native_rt::__glue::root_mark(__ctx);
+                        #(#push_stmts)*
+                        let __elems = [#(#read_exprs),*];
+                        let __out = ::baml_native_rt::__glue::alloc_tuple(__ctx, &__elems);
+                        ::baml_native_rt::__glue::pop_roots_to(__ctx, __mark);
+                        __out
+                    }
+                }
+            }
+        }
+        _ => quote! { ::baml_native_rt::ToRawVal::to_raw(#val_expr, #ctx_expr) },
     }
 }

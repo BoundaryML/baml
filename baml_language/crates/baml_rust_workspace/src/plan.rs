@@ -11,7 +11,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use baml_base::{LangPackage, Name, RustDirective};
 use baml_bcu::{
     BcuMeta, BcuModule, ExportedClassBody, ExportedType, FuncKey, LocalClassDecl, LocalTypeDecl,
-    LocalTypeDef, RustFnMeta, TypeDefId, TypeDefRef, mangle_rust_free_fn, mangle_rust_method,
+    LocalTypeDef, RustFnMeta, TypeDefId, TypeDefRef, mangle_class_symbol, mangle_enum_symbol,
+    mangle_rust_free_fn, mangle_rust_method,
     mir::{MirFunctionKind, RuntimeSignature, TyTemplate},
 };
 use baml_type::{
@@ -66,6 +67,10 @@ pub enum PlannedTy {
         path: TypePath,
         is_rust_class: bool,
         has_owned: bool,
+        /// Owning crate name when `is_rust_class` is `true` for a local `rust class`.
+        rust_class_crate: Option<String>,
+        /// Linker-resolved `__baml_class_*` descriptor symbol for this class.
+        symbol_name: String,
     },
     List(Box<PlannedTy>),
     Map {
@@ -99,6 +104,34 @@ impl PlannedTy {
             Self::List(inner) | Self::Option(inner) => inner.has_owned(),
             Self::Map { key, value } => key.has_owned() && value.has_owned(),
             Self::Tuple(elems) => elems.iter().all(Self::has_owned),
+            Self::TypeHandle | Self::Func { .. } | Self::Any => false,
+        }
+    }
+
+    /// Whether this type has an owned Rust representation inside `crate_name`
+    /// (treating `rust class`es owned by `crate_name` as owned-eligible).
+    pub fn has_owned_in_crate(&self, crate_name: &str) -> bool {
+        match self {
+            Self::Int
+            | Self::Float
+            | Self::Bool
+            | Self::Null
+            | Self::Never
+            | Self::String
+            | Self::Uint8Array
+            | Self::Bigint
+            | Self::Enum(_) => true,
+            Self::Class {
+                has_owned,
+                is_rust_class,
+                rust_class_crate,
+                ..
+            } => *has_owned || (*is_rust_class && rust_class_crate.as_deref() == Some(crate_name)),
+            Self::List(inner) | Self::Option(inner) => inner.has_owned_in_crate(crate_name),
+            Self::Map { key, value } => {
+                key.has_owned_in_crate(crate_name) && value.has_owned_in_crate(crate_name)
+            }
+            Self::Tuple(elems) => elems.iter().all(|e| e.has_owned_in_crate(crate_name)),
             Self::TypeHandle | Self::Func { .. } | Self::Any => false,
         }
     }
@@ -157,13 +190,22 @@ impl PlannedTy {
 pub enum PlannedTypeDef {
     Class {
         path: TypePath,
+        /// Linker-resolved `__baml_class_*` descriptor pointer symbol from `baml_bcu::mangle`.
+        symbol_name: String,
         is_rust_class: bool,
         is_panic: bool,
         /// `Some(fields)` iff `C::Owned` should be generated.
         owned_fields: Option<Vec<(String, PlannedTy)>>,
+        /// `Some(fields)` for every non-`rust`, non-generic class so a safe
+        /// `C::alloc(cx, ...)` builder is generated even when `C::Owned` is not.
+        alloc_fields: Option<Vec<(String, PlannedTy)>>,
     },
     Enum {
         path: TypePath,
+        /// Linker-resolved `__baml_enum_*` descriptor pointer symbol from `baml_bcu::mangle`.
+        symbol_name: String,
+        /// Human-readable dotted `namespace.name` for panic messages.
+        runtime_name: String,
         variants: Vec<String>,
     },
 }
@@ -253,6 +295,9 @@ pub struct PlannedRustFn {
     /// True iff this is a static/instance method on a `rust class` whose non-GC return
     /// type is the enclosing `rust class` itself (returns `Self` in owned mode).
     pub returns_own_rust_class: bool,
+    /// When `returns_own_rust_class` is true, the linker-resolved `__baml_class_*`
+    /// symbol name of the enclosing `rust class` for `box_rust_class_by_class`.
+    pub own_rust_class_symbol: Option<String>,
     /// In-scope generic type parameter names (passed as `Type<'s>` args under `//rust:gc`).
     pub type_param_names: Vec<String>,
     /// Regular parameters (for a plain class `self` method, `this` is param 0;
@@ -269,6 +314,9 @@ pub struct PlannedRustFn {
 pub struct TraitPlan {
     pub owner: TraitOwner,
     pub methods: Vec<PlannedRustFn>,
+    /// Associated type names for same-crate `rust class`es (excluding `Self`)
+    /// referenced in owned-mode methods of this trait (used in multi-crate mode).
+    pub same_crate_rust_classes: BTreeMap<TypePath, String>,
 }
 
 /// Everything belonging to a single target crate (`"default"`, `"http"`, ...).
@@ -322,6 +370,7 @@ pub fn build_plan(
 enum RawTypeInfo {
     LocalClass {
         path: TypePath,
+        symbol_name: String,
         is_rust_class: bool,
         is_panic: bool,
         generic_param_count: u32,
@@ -329,10 +378,13 @@ enum RawTypeInfo {
     },
     LocalEnum {
         path: TypePath,
+        symbol_name: String,
+        runtime_name: String,
         variants: Vec<String>,
     },
     ImportedClass {
         path: TypePath,
+        symbol_name: String,
         dep_idx: usize,
         is_rust_class: bool,
         is_panic: bool,
@@ -341,6 +393,8 @@ enum RawTypeInfo {
     },
     ImportedEnum {
         path: TypePath,
+        symbol_name: String,
+        runtime_name: String,
         variants: Vec<String>,
     },
 }
@@ -365,6 +419,10 @@ struct Planner<'a> {
     class_has_owned: HashMap<TypePath, bool>,
     /// Resolved `is_rust_class` flag per `TypePath` (classes).
     class_is_rust: HashMap<TypePath, bool>,
+    /// Owning crate name per local `rust class` `TypePath`.
+    class_rust_crate: HashMap<TypePath, String>,
+    /// Linker-resolved `__baml_class_*` symbol per class `TypePath`.
+    class_symbol: HashMap<TypePath, String>,
 
     /// Finalized common type definitions.
     common_types: BTreeMap<TypePath, PlannedTypeDef>,
@@ -428,6 +486,8 @@ impl<'a> Planner<'a> {
             type_def_paths: HashMap::new(),
             class_has_owned: HashMap::new(),
             class_is_rust: HashMap::new(),
+            class_rust_crate: HashMap::new(),
+            class_symbol: HashMap::new(),
             common_types: BTreeMap::new(),
             panics: Vec::new(),
             crates: BTreeMap::new(),
@@ -439,11 +499,23 @@ impl<'a> Planner<'a> {
         for (local_idx, def) in self.bcu.type_defs.locals().iter().enumerate() {
             let td_id = TypeDefId::new(u32::try_from(local_idx).expect("TypeDefId fits u32"));
             let path = local_type_path(def);
+            let ns_strs: Vec<&str> = def.namespace.iter().map(Name::as_str).collect();
+            let runtime_name = path.display_dotted();
             match &def.decl {
                 LocalTypeDecl::Class(cls) => {
                     let is_rust_class = cls.rust.is_some();
+                    let symbol_name =
+                        mangle_class_symbol(self.pkg_name, &ns_strs, def.name.as_str());
                     self.type_def_paths.insert(td_id, path.clone());
                     self.class_is_rust.insert(path.clone(), is_rust_class);
+                    self.class_symbol.insert(path.clone(), symbol_name.clone());
+                    if let Some(rust_cls) = &cls.rust {
+                        let crate_name = rust_cls.crate_name.as_ref().map_or_else(
+                            || DEFAULT_CRATE_NAME.to_string(),
+                            |n| n.as_str().to_string(),
+                        );
+                        self.class_rust_crate.insert(path.clone(), crate_name);
+                    }
                     let fields = cls
                         .fields
                         .iter()
@@ -453,6 +525,7 @@ impl<'a> Planner<'a> {
                         path.clone(),
                         RawTypeInfo::LocalClass {
                             path,
+                            symbol_name,
                             is_rust_class,
                             is_panic: cls.is_panic,
                             generic_param_count: cls.generic_param_count,
@@ -461,14 +534,23 @@ impl<'a> Planner<'a> {
                     );
                 }
                 LocalTypeDecl::Enum(enm) => {
+                    let symbol_name =
+                        mangle_enum_symbol(self.pkg_name, &ns_strs, def.name.as_str());
                     self.type_def_paths.insert(td_id, path.clone());
                     let variants = enm
                         .variants
                         .iter()
                         .map(|v| v.name.as_str().to_string())
                         .collect();
-                    self.raw_types
-                        .insert(path.clone(), RawTypeInfo::LocalEnum { path, variants });
+                    self.raw_types.insert(
+                        path.clone(),
+                        RawTypeInfo::LocalEnum {
+                            path,
+                            symbol_name,
+                            runtime_name,
+                            variants,
+                        },
+                    );
                 }
                 LocalTypeDecl::Interface(_) | LocalTypeDecl::RecursiveTypeAlias { .. } => {}
             }
@@ -477,9 +559,12 @@ impl<'a> Planner<'a> {
         // 2. All imported types from `dep_metas` (including every visible `is_panic` class)
         //    and map every `bcu.type_defs.imports()` `TypeDefId` to its `TypePath`.
         for (dep_idx, meta) in self.dep_metas.iter().enumerate() {
+            let runtime_pkg = dep_package_name(&self.bcu.dependencies[dep_idx], meta);
             for (ns, items) in &meta.rows.types {
+                let ns_strs: Vec<&str> = ns.iter().map(Name::as_str).collect();
                 for (name, exported) in items {
                     let path = self.imported_type_path(dep_idx, ns, name);
+                    let runtime_name = dotted_ns_name(ns, name);
                     match exported {
                         ExportedType::Class {
                             body,
@@ -488,7 +573,10 @@ impl<'a> Planner<'a> {
                             ..
                         } => {
                             let is_rust_class = matches!(body, ExportedClassBody::RustType(_));
+                            let symbol_name =
+                                mangle_class_symbol(&runtime_pkg, &ns_strs, name.as_str());
                             self.class_is_rust.insert(path.clone(), is_rust_class);
+                            self.class_symbol.insert(path.clone(), symbol_name.clone());
                             let fields = match body {
                                 ExportedClassBody::Fields(fields) => fields
                                     .iter()
@@ -500,6 +588,7 @@ impl<'a> Planner<'a> {
                                 path.clone(),
                                 RawTypeInfo::ImportedClass {
                                     path,
+                                    symbol_name,
                                     dep_idx,
                                     is_rust_class,
                                     is_panic: *is_panic,
@@ -509,10 +598,19 @@ impl<'a> Planner<'a> {
                             );
                         }
                         ExportedType::Enum { variants, .. } => {
+                            let symbol_name =
+                                mangle_enum_symbol(&runtime_pkg, &ns_strs, name.as_str());
                             let variants =
                                 variants.iter().map(|v| v.as_str().to_string()).collect();
-                            self.raw_types
-                                .insert(path.clone(), RawTypeInfo::ImportedEnum { path, variants });
+                            self.raw_types.insert(
+                                path.clone(),
+                                RawTypeInfo::ImportedEnum {
+                                    path,
+                                    symbol_name,
+                                    runtime_name,
+                                    variants,
+                                },
+                            );
                         }
                         ExportedType::TypeAlias { .. } | ExportedType::Interface { .. } => {}
                     }
@@ -580,19 +678,26 @@ impl<'a> Planner<'a> {
             match info {
                 RawTypeInfo::LocalClass {
                     path,
+                    symbol_name,
                     is_rust_class,
                     is_panic,
+                    generic_param_count,
                     fields,
-                    ..
                 } => {
                     let has_owned = self.class_has_owned.get(&path).copied().unwrap_or(false);
+                    let lowered_fields: Option<Vec<(String, PlannedTy)>> =
+                        if !is_rust_class && generic_param_count == 0 {
+                            Some(
+                                fields
+                                    .iter()
+                                    .map(|(fname, tmpl)| (fname.clone(), self.lower_template(tmpl)))
+                                    .collect(),
+                            )
+                        } else {
+                            None
+                        };
                     let owned_fields = if has_owned {
-                        Some(
-                            fields
-                                .iter()
-                                .map(|(fname, tmpl)| (fname.clone(), self.lower_template(tmpl)))
-                                .collect(),
-                        )
+                        lowered_fields.clone()
                     } else {
                         None
                     };
@@ -600,22 +705,27 @@ impl<'a> Planner<'a> {
                         path.clone(),
                         PlannedTypeDef::Class {
                             path,
+                            symbol_name,
                             is_rust_class,
                             is_panic,
                             owned_fields,
+                            alloc_fields: lowered_fields,
                         },
                     );
                 }
                 RawTypeInfo::ImportedClass {
                     path,
+                    symbol_name,
                     dep_idx,
                     is_rust_class,
                     is_panic,
+                    generic_param_count,
                     fields,
-                    ..
                 } => {
                     let has_owned = self.class_has_owned.get(&path).copied().unwrap_or(false);
-                    let owned_fields = if has_owned {
+                    let lowered_fields: Option<Vec<(String, PlannedTy)>> = if !is_rust_class
+                        && generic_param_count == 0
+                    {
                         Some(
                             fields
                                 .iter()
@@ -625,20 +735,44 @@ impl<'a> Planner<'a> {
                     } else {
                         None
                     };
+                    let owned_fields = if has_owned {
+                        lowered_fields.clone()
+                    } else {
+                        None
+                    };
                     self.common_types.insert(
                         path.clone(),
                         PlannedTypeDef::Class {
                             path,
+                            symbol_name,
                             is_rust_class,
                             is_panic,
                             owned_fields,
+                            alloc_fields: lowered_fields,
                         },
                     );
                 }
-                RawTypeInfo::LocalEnum { path, variants }
-                | RawTypeInfo::ImportedEnum { path, variants } => {
-                    self.common_types
-                        .insert(path.clone(), PlannedTypeDef::Enum { path, variants });
+                RawTypeInfo::LocalEnum {
+                    path,
+                    symbol_name,
+                    runtime_name,
+                    variants,
+                }
+                | RawTypeInfo::ImportedEnum {
+                    path,
+                    symbol_name,
+                    runtime_name,
+                    variants,
+                } => {
+                    self.common_types.insert(
+                        path.clone(),
+                        PlannedTypeDef::Enum {
+                            path,
+                            symbol_name,
+                            runtime_name,
+                            variants,
+                        },
+                    );
                 }
             }
         }
@@ -845,10 +979,14 @@ impl<'a> Planner<'a> {
                 };
                 let is_rust_class = self.class_is_rust.get(&path).copied().unwrap_or(false);
                 let has_owned = self.class_has_owned.get(&path).copied().unwrap_or(false);
+                let rust_class_crate = self.class_rust_crate.get(&path).cloned();
+                let symbol_name = self.class_symbol.get(&path).cloned().unwrap_or_default();
                 PlannedTy::Class {
                     path,
                     is_rust_class,
                     has_owned,
+                    rust_class_crate,
+                    symbol_name,
                 }
             }
             TyTemplate::List(inner) => PlannedTy::List(Box::new(self.lower_template(inner))),
@@ -921,10 +1059,14 @@ impl<'a> Planner<'a> {
                 };
                 let is_rust_class = self.class_is_rust.get(&path).copied().unwrap_or(false);
                 let has_owned = self.class_has_owned.get(&path).copied().unwrap_or(false);
+                let rust_class_crate = self.class_rust_crate.get(&path).cloned();
+                let symbol_name = self.class_symbol.get(&path).cloned().unwrap_or_default();
                 PlannedTy::Class {
                     path,
                     is_rust_class,
                     has_owned,
+                    rust_class_crate,
+                    symbol_name,
                 }
             }
             Ty::List(inner) => PlannedTy::List(Box::new(self.lower_wire_ty(dep_idx, inner))),
@@ -1050,10 +1192,24 @@ impl<'a> Planner<'a> {
                 continue;
             };
 
-            let crate_name = rust_meta.crate_name.as_ref().map_or_else(
-                || DEFAULT_CRATE_NAME.to_string(),
-                |n| n.as_str().to_string(),
-            );
+            let inherited_class_crate = if rust_meta.crate_name.is_none()
+                && let FuncKey::Method { class, .. } = &local_func.key
+                && self.bcu.type_defs.is_local(*class)
+                && let LocalTypeDecl::Class(cls_decl) =
+                    &self.bcu.type_defs.locals()[class.as_usize()].decl
+            {
+                cls_decl.rust.as_ref().and_then(|r| r.crate_name.as_ref())
+            } else {
+                None
+            };
+            let crate_name = rust_meta
+                .crate_name
+                .as_ref()
+                .or(inherited_class_crate)
+                .map_or_else(
+                    || DEFAULT_CRATE_NAME.to_string(),
+                    |n| n.as_str().to_string(),
+                );
             if self.opts.external_crates.contains(crate_name.as_str()) {
                 continue;
             }
@@ -1131,6 +1287,7 @@ impl<'a> Planner<'a> {
                 };
 
             let planned_fn = self.plan_rust_fn(
+                &crate_name,
                 &owner,
                 fn_name,
                 display_path,
@@ -1160,7 +1317,15 @@ impl<'a> Planner<'a> {
             let traits_map = crate_traits.remove(&crate_name).unwrap_or_default();
             let traits: Vec<TraitPlan> = traits_map
                 .into_iter()
-                .map(|(owner, methods)| TraitPlan { owner, methods })
+                .map(|(owner, methods)| {
+                    let same_crate_rust_classes =
+                        collect_trait_same_crate_rust_classes(&owner, &methods);
+                    TraitPlan {
+                        owner,
+                        methods,
+                        same_crate_rust_classes,
+                    }
+                })
                 .collect();
 
             let needs_natives_struct = traits.iter().any(|t| {
@@ -1199,6 +1364,7 @@ impl<'a> Planner<'a> {
     #[allow(clippy::too_many_arguments)]
     fn plan_rust_fn(
         &self,
+        crate_name: &str,
         owner: &TraitOwner,
         fn_name: String,
         display_path: String,
@@ -1261,7 +1427,7 @@ impl<'a> Planner<'a> {
             }
             if gc_reason.is_none() {
                 for p in &params {
-                    if !p.ty.has_owned() {
+                    if !p.ty.has_owned_in_crate(crate_name) {
                         gc_reason = Some(format!(
                             "parameter `{}` has no owned Rust form (requires //rust:gc)",
                             p.name
@@ -1270,7 +1436,10 @@ impl<'a> Planner<'a> {
                     }
                 }
             }
-            if gc_reason.is_none() && !returns_own_rust_class && !return_ty.has_owned() {
+            if gc_reason.is_none()
+                && !returns_own_rust_class
+                && !return_ty.has_owned_in_crate(crate_name)
+            {
                 gc_reason = Some("return type has no owned Rust form (requires //rust:gc)".into());
             }
             if gc_reason.is_none() {
@@ -1321,7 +1490,9 @@ impl<'a> Planner<'a> {
                 let bare_scalar = !is_rust_class_self_method
                     && !returns_own_rust_class
                     && matches!(throws, ThrowsPlan::Never)
-                    && params.iter().all(|p| p.ty.is_ffi_scalar())
+                    && params.iter().all(|p| {
+                        matches!(p.ty, PlannedTy::Int | PlannedTy::Float | PlannedTy::Bool)
+                    })
                     && return_ty.is_ffi_scalar();
                 CallMode::OwnedSync { bare_scalar }
             }
@@ -1329,6 +1500,12 @@ impl<'a> Planner<'a> {
 
         // Under GC mode, `returns_own_rust_class` is false (returns `Root<'s, C::Instance>`).
         let returns_own_rust_class = !mode.is_gc() && returns_own_rust_class;
+        let own_rust_class_symbol = if returns_own_rust_class {
+            enclosing_rust_class
+                .map(|cls| mangle_class_symbol(self.pkg_name, &cls.modules, cls.name.as_str()))
+        } else {
+            None
+        };
 
         Ok(PlannedRustFn {
             name: fn_name,
@@ -1337,6 +1514,7 @@ impl<'a> Planner<'a> {
             mode,
             is_rust_class_self_method,
             returns_own_rust_class,
+            own_rust_class_symbol,
             type_param_names: sig.type_param_names.clone(),
             params,
             return_ty,
@@ -1461,6 +1639,20 @@ fn local_type_path(def: &LocalTypeDef) -> TypePath {
     )
 }
 
+fn dotted_ns_name(ns: &[Name], name: &Name) -> String {
+    if ns.is_empty() {
+        name.as_str().to_string()
+    } else {
+        let mut s = String::new();
+        for seg in ns {
+            s.push_str(seg.as_str());
+            s.push('.');
+        }
+        s.push_str(name.as_str());
+        s
+    }
+}
+
 fn dep_package_name(loc: &Locator, meta: &BcuMeta) -> String {
     if let Some(name) = &meta.claimed.name {
         return name.clone();
@@ -1513,6 +1705,88 @@ fn is_string_literal_union_ty(members: &[Ty<WireName>]) -> bool {
         && members
             .iter()
             .all(|m| matches!(m, Ty::Literal(baml_type::Literal::String(_), _)))
+}
+
+fn collect_trait_same_crate_rust_classes(
+    owner: &TraitOwner,
+    methods: &[PlannedRustFn],
+) -> BTreeMap<TypePath, String> {
+    let enclosing = match owner {
+        TraitOwner::Class {
+            path,
+            is_rust_class: true,
+        } => Some(path),
+        _ => None,
+    };
+    let mut paths: BTreeSet<TypePath> = BTreeSet::new();
+    for m in methods {
+        if m.mode.is_gc() {
+            continue;
+        }
+        for p in &m.params {
+            collect_rust_classes_in_ty(&p.ty, enclosing, &mut paths);
+        }
+        if !m.returns_own_rust_class {
+            collect_rust_classes_in_ty(&m.return_ty, enclosing, &mut paths);
+        }
+    }
+    if paths.is_empty() {
+        return BTreeMap::new();
+    }
+
+    let mut short_counts: HashMap<String, usize> = HashMap::new();
+    for path in &paths {
+        *short_counts.entry(to_pascal_case(&path.name)).or_default() += 1;
+    }
+
+    let mut used: HashSet<String> = HashSet::new();
+    let mut result = BTreeMap::new();
+    for path in paths {
+        let short = to_pascal_case(&path.name);
+        let mut assoc = if short_counts.get(&short).copied().unwrap_or(0) == 1 {
+            short
+        } else {
+            let mut parts: Vec<String> = path.modules.iter().map(|m| to_pascal_case(m)).collect();
+            parts.push(to_pascal_case(&path.name));
+            parts.join("")
+        };
+        while !used.insert(assoc.clone()) {
+            assoc.push('_');
+        }
+        result.insert(path, assoc);
+    }
+    result
+}
+
+fn collect_rust_classes_in_ty(
+    ty: &PlannedTy,
+    enclosing: Option<&TypePath>,
+    out: &mut BTreeSet<TypePath>,
+) {
+    match ty {
+        PlannedTy::Class {
+            path,
+            is_rust_class: true,
+            ..
+        } => {
+            if enclosing != Some(path) {
+                out.insert(path.clone());
+            }
+        }
+        PlannedTy::List(inner) | PlannedTy::Option(inner) => {
+            collect_rust_classes_in_ty(inner, enclosing, out);
+        }
+        PlannedTy::Map { key, value } => {
+            collect_rust_classes_in_ty(key, enclosing, out);
+            collect_rust_classes_in_ty(value, enclosing, out);
+        }
+        PlannedTy::Tuple(elems) => {
+            for e in elems {
+                collect_rust_classes_in_ty(e, enclosing, out);
+            }
+        }
+        _ => {}
+    }
 }
 
 #[allow(dead_code)]

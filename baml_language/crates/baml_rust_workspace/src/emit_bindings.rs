@@ -17,7 +17,10 @@ use crate::{
         CratePlan, PlannedRustFn, PlannedTypeDef, RustWorkspacePlan, ThrowsPlan, TraitOwner,
         TraitPlan,
     },
-    ty_render::{render_owned_ty, render_rooted_ty, render_trait_method_signature},
+    ty_render::{
+        RustClassRender, render_owned_ty, render_rooted_ty, render_to_raw_expr,
+        render_trait_method_signature,
+    },
 };
 
 #[derive(Default)]
@@ -96,8 +99,28 @@ pub(crate) fn emit_bindings_cargo_toml(
 
 /// Emit `generated/bindings_<crate>/src/lib.rs`.
 pub(crate) fn emit_bindings_lib_rs(plan: &RustWorkspacePlan, crate_plan: &CratePlan) -> String {
-    let common_ident = rust_ident(&plan.common_pkg_name);
-    let crate_root = quote! { crate };
+    emit_bindings_lib_rs_with_roots(
+        plan,
+        crate_plan,
+        &quote! { crate },
+        None,
+        &plan.common_pkg_name,
+        false,
+    )
+}
+
+/// Emit a bindings module with explicit `bindings_root` (e.g. `crate::bindings`),
+/// optional `user_root` (e.g. `Some(crate)` in single-crate mode), and
+/// `common_crate_name` (e.g. `"std_common_bindings"`).
+pub(crate) fn emit_bindings_lib_rs_with_roots(
+    plan: &RustWorkspacePlan,
+    crate_plan: &CratePlan,
+    crate_root: &TokenStream,
+    user_root: Option<&TokenStream>,
+    common_crate_name: &str,
+    allow_workspace_lints: bool,
+) -> String {
+    let common_ident = rust_ident(common_crate_name);
 
     let mut root_node = MergedNode::default();
 
@@ -125,7 +148,12 @@ pub(crate) fn emit_bindings_lib_rs(plan: &RustWorkspacePlan, crate_plan: &CrateP
 
     root_node.deduplicate();
 
-    let body = render_merged_node(&crate_root, &quote! { ::#common_ident }, &root_node);
+    let body = render_merged_node(
+        crate_root,
+        user_root,
+        &quote! { ::#common_ident },
+        &root_node,
+    );
 
     let root_claimed: BTreeSet<&str> = root_node
         .submodules
@@ -141,6 +169,7 @@ pub(crate) fn emit_bindings_lib_rs(plan: &RustWorkspacePlan, crate_plan: &CrateP
         "Bigint",
         "Bytes",
         "Func",
+        "GcScope",
         "GcThrow",
         "Map",
         "OwnedPanic",
@@ -148,6 +177,7 @@ pub(crate) fn emit_bindings_lib_rs(plan: &RustWorkspacePlan, crate_plan: &CrateP
         "Panic",
         "Ref",
         "Root",
+        "RustClassBacking",
         "Scope",
         "Str",
         "Thrown",
@@ -158,14 +188,36 @@ pub(crate) fn emit_bindings_lib_rs(plan: &RustWorkspacePlan, crate_plan: &CrateP
     .map(rust_ident)
     .collect();
 
+    let allow_attr = if allow_workspace_lints {
+        quote! {
+            #![allow(
+                non_snake_case,
+                non_camel_case_types,
+                dead_code,
+                unused_imports,
+                unused_variables,
+                unsafe_code,
+                unreachable_pub,
+                clippy::all,
+                clippy::pedantic,
+                clippy::empty_structs_with_brackets,
+                clippy::redundant_clone
+            )]
+        }
+    } else {
+        quote! {
+            #![allow(
+                non_snake_case,
+                non_camel_case_types,
+                dead_code,
+                unused_imports,
+                clippy::all
+            )]
+        }
+    };
+
     let tokens = quote! {
-        #![allow(
-            non_snake_case,
-            non_camel_case_types,
-            dead_code,
-            unused_imports,
-            clippy::all
-        )]
+        #allow_attr
 
         #[doc(hidden)]
         pub use ::#common_ident::__rt;
@@ -183,6 +235,7 @@ pub(crate) fn emit_bindings_lib_rs(plan: &RustWorkspacePlan, crate_plan: &CrateP
 
 fn render_merged_node(
     crate_root: &TokenStream,
+    user_root: Option<&TokenStream>,
     common_path: &TokenStream,
     node: &MergedNode<'_>,
 ) -> TokenStream {
@@ -204,13 +257,13 @@ fn render_merged_node(
                 items.push(err_enum);
             }
         }
-        items.push(render_trait_def(crate_root, tp));
+        items.push(render_trait_def(crate_root, user_root, tp));
     }
 
     for (sub_name, sub_node) in &node.submodules {
         let sub_ident = rust_ident(sub_name);
         let child_common_path = quote! { #common_path::#sub_ident };
-        let sub_body = render_merged_node(crate_root, &child_common_path, sub_node);
+        let sub_body = render_merged_node(crate_root, user_root, &child_common_path, sub_node);
         items.push(quote! {
             pub mod #sub_ident {
                 #sub_body
@@ -221,29 +274,59 @@ fn render_merged_node(
     quote! { #(#items)* }
 }
 
-fn render_trait_def(crate_root: &TokenStream, tp: &TraitPlan) -> TokenStream {
-    let is_rust_class = matches!(
-        tp.owner,
+fn render_trait_def(
+    crate_root: &TokenStream,
+    user_root: Option<&TokenStream>,
+    tp: &TraitPlan,
+) -> TokenStream {
+    let enclosing_rust_class = match &tp.owner {
         TraitOwner::Class {
+            path,
             is_rust_class: true,
-            ..
+        } => Some(path),
+        _ => None,
+    };
+    let is_rust_class = enclosing_rust_class.is_some();
+
+    let (rc_render, assoc_types) = match user_root {
+        Some(ur) => (RustClassRender::DirectCrate(ur), Vec::new()),
+        None => {
+            let assoc_types: Vec<TokenStream> = tp
+                .same_crate_rust_classes
+                .values()
+                .map(|assoc_name| {
+                    let assoc_ident = rust_ident(assoc_name);
+                    quote! {
+                        type #assoc_ident: ::core::marker::Send + ::core::marker::Sync + 'static;
+                    }
+                })
+                .collect();
+            (
+                RustClassRender::TraitAssoc {
+                    enclosing: enclosing_rust_class,
+                    assoc_names: &tp.same_crate_rust_classes,
+                },
+                assoc_types,
+            )
         }
-    );
+    };
 
     let method_sigs = tp.methods.iter().map(|func| {
-        let sig = render_trait_method_signature(crate_root, None, func, false);
+        let sig = render_trait_method_signature(crate_root, rc_render, None, func, false);
         quote! { #sig; }
     });
 
     if is_rust_class {
         quote! {
             pub trait Rust: ::core::marker::Sized + ::core::marker::Send + ::core::marker::Sync + 'static {
+                #(#assoc_types)*
                 #(#method_sigs)*
             }
         }
     } else {
         quote! {
             pub trait Rust {
+                #(#assoc_types)*
                 #(#method_sigs)*
             }
         }
@@ -266,6 +349,7 @@ fn render_error_enum(crate_root: &TokenStream, func: &PlannedRustFn) -> Option<T
     if is_gc {
         let mut variant_defs: Vec<TokenStream> = Vec::new();
         let mut from_impls: Vec<TokenStream> = Vec::new();
+        let mut thrown_arms: Vec<TokenStream> = Vec::new();
 
         for v in variants {
             let v_ident = rust_ident(&v.variant_name);
@@ -278,6 +362,9 @@ fn render_error_enum(crate_root: &TokenStream, func: &PlannedRustFn) -> Option<T
                     }
                 }
             });
+            thrown_arms.push(quote! {
+                Self::#v_ident(err) => (::baml_native_rt::ToRawVal::to_raw(err, ctx), false)
+            });
         }
         if *has_dynamic {
             variant_defs.push(quote! { Dynamic(::baml_native_rt::Thrown<'s>) });
@@ -288,6 +375,9 @@ fn render_error_enum(crate_root: &TokenStream, func: &PlannedRustFn) -> Option<T
                     }
                 }
             });
+            thrown_arms.push(quote! {
+                Self::Dynamic(err) => ::baml_native_rt::IntoThrownRawVal::into_thrown_raw(err, ctx)
+            });
         }
         variant_defs.push(quote! { Panic(#crate_root::Panic<'s>) });
         from_impls.push(quote! {
@@ -297,6 +387,9 @@ fn render_error_enum(crate_root: &TokenStream, func: &PlannedRustFn) -> Option<T
                 }
             }
         });
+        thrown_arms.push(quote! {
+            Self::Panic(panic) => ::baml_native_rt::IntoThrownRawVal::into_thrown_raw(panic, ctx)
+        });
 
         Some(quote! {
             #[derive(Debug)]
@@ -304,14 +397,27 @@ fn render_error_enum(crate_root: &TokenStream, func: &PlannedRustFn) -> Option<T
                 #(#variant_defs,)*
             }
             #(#from_impls)*
+
+            impl ::baml_native_rt::IntoThrownRawVal for #enum_ident<'_> {
+                fn into_thrown_raw(
+                    self,
+                    ctx: *mut ::baml_native_rt::BamlCtx,
+                ) -> (::baml_native_rt::RawVal, bool) {
+                    match self {
+                        #(#thrown_arms,)*
+                    }
+                }
+            }
         })
     } else {
         let mut variant_defs: Vec<TokenStream> = Vec::new();
         let mut from_impls: Vec<TokenStream> = Vec::new();
+        let mut thrown_arms: Vec<TokenStream> = Vec::new();
 
         for v in variants {
             let v_ident = rust_ident(&v.variant_name);
-            let v_ty = render_owned_ty(crate_root, &v.ty);
+            let v_ty = render_owned_ty(crate_root, RustClassRender::Forbidden, &v.ty);
+            let to_raw = render_to_raw_expr(&v.ty, None, &quote! { ctx }, &quote! { err });
             variant_defs.push(quote! { #v_ident(#v_ty) });
             from_impls.push(quote! {
                 impl ::core::convert::From<#v_ty> for #enum_ident {
@@ -319,6 +425,9 @@ fn render_error_enum(crate_root: &TokenStream, func: &PlannedRustFn) -> Option<T
                         Self::#v_ident(err)
                     }
                 }
+            });
+            thrown_arms.push(quote! {
+                Self::#v_ident(err) => (#to_raw, false)
             });
         }
         variant_defs.push(quote! { Panic(#crate_root::OwnedPanic) });
@@ -329,6 +438,9 @@ fn render_error_enum(crate_root: &TokenStream, func: &PlannedRustFn) -> Option<T
                 }
             }
         });
+        thrown_arms.push(quote! {
+            Self::Panic(panic) => ::baml_native_rt::IntoThrownRawVal::into_thrown_raw(panic, ctx)
+        });
 
         Some(quote! {
             #[derive(Debug)]
@@ -336,6 +448,17 @@ fn render_error_enum(crate_root: &TokenStream, func: &PlannedRustFn) -> Option<T
                 #(#variant_defs,)*
             }
             #(#from_impls)*
+
+            impl ::baml_native_rt::IntoThrownRawVal for #enum_ident {
+                fn into_thrown_raw(
+                    self,
+                    ctx: *mut ::baml_native_rt::BamlCtx,
+                ) -> (::baml_native_rt::RawVal, bool) {
+                    match self {
+                        #(#thrown_arms,)*
+                    }
+                }
+            }
         })
     }
 }

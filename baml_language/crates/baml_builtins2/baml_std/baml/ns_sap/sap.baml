@@ -5,7 +5,7 @@
 
 /// (internal) Cached type and assertion data used by incremental schema-aligned
 /// parsing.
-rust class _ParseCache<T> {
+rust "std_sap" class _ParseCache<T> {
     /// (internal) Final SAP operation shared by streams and public SAP.
     //rust:gc
     //rust:async
@@ -45,14 +45,14 @@ class _Rejected {
 /// operand slots the call site never fills. Instance methods on a generic
 /// class (`_parse_final`, `_parse_partial`) are threaded correctly.
 //rust:gc
-rust function _new_parse_cache<T>() -> _ParseCache<T> throws root.errors.ParseError
+rust "std_sap" function _new_parse_cache<T>() -> _ParseCache<T> throws root.errors.ParseError
 
 /// (internal) Whether a model writes some part of `T` as a
 /// `baml.FromLlmOutput` shape. Then JSON that is already a value of `T` may
 /// still read as another one: for `baml.time.Instant | string`, the string
 /// `"2026-01-01T00:00:00Z"` reads as an `Instant`.
 //rust:gc
-rust function _reads_shapes<T>() -> bool throws never
+rust "std_sap" function _reads_shapes<T>() -> bool throws never
 
 /// Parse an LLM's raw text output into `T` with Schema-Aligned Parsing.
 ///
@@ -113,4 +113,4 @@ function parse_type(t: reflect.Type, text: string) -> unknown throws root.errors
 ///   with a `@skip` field whose type has no value to fill in.
 //rust:gc
 //rust:async
-rust function coerce<T>(value: root.json.json) -> T throws root.errors.ParseError
+rust "std_sap" function coerce<T>(value: root.json.json) -> T throws root.errors.ParseError

@@ -1,0 +1,19 @@
+[package]
+name = "bex2_io_core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+tokio = { workspace = true, features = [ "net", "rt", "rt-multi-thread", "sync", "time" ] }
+
+[package.metadata.ci]
+wasm_support = false
