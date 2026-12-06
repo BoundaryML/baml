@@ -365,6 +365,47 @@ pub fn panic_interface_head(db: &dyn baml_compiler2_hir::Db) -> Option<DeclName>
     )
 }
 
+/// The `baml.Cleanup` finalizer interface head, if the `baml` package is installed.
+pub fn cleanup_interface_head(db: &dyn baml_compiler2_hir::Db) -> Option<DeclName> {
+    DeclName::of_lang_item(
+        baml_compiler2_hir::package::lang_roots(db),
+        baml_base::CLEANUP_INTERFACE,
+    )
+}
+
+/// Find the in-body `implements <interface_head>` block declared directly inside
+/// `class`, if any. Reads only `class`'s own declaration (never global impl
+/// resolution), so callers cannot introduce inference or coherence cycles.
+fn class_in_body_impl_for<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    class: baml_compiler2_hir::loc::ClassLoc<'db>,
+    interface_head: &DeclName,
+) -> Option<baml_compiler2_hir::loc::ImplLoc<'db>> {
+    let file = class.file(db);
+    let pkg = baml_compiler2_hir::file_package::file_package(db, file);
+    let pkg_items = baml_compiler2_hir::package::package_items(db, pkg.root);
+    for &impl_loc in baml_compiler2_hir::item_data::class_impls(db, class) {
+        let block = baml_compiler2_hir::item_data::impl_block_data(db, impl_loc);
+        if block.origin != baml_compiler2_ast::ImplOrigin::InBody {
+            continue;
+        }
+        if baml_compiler2_hir::item_data::impl_enclosing_class(db, impl_loc) != Some(class) {
+            continue;
+        }
+        if let Some(target) = crate::interfaces::resolve_ref_to_interface_name(
+            db,
+            &block.type_refs,
+            block.interface_target,
+            pkg_items,
+            &pkg.namespace_path,
+        ) && target == *interface_head
+        {
+            return Some(impl_loc);
+        }
+    }
+    None
+}
+
 /// Whether `class` is a panic class: true iff the class's own declaration
 /// carries an in-body `implements baml.errors.Panic {}` (or its `.bmeta` row
 /// records `is_panic: true` for imported classes).
@@ -384,32 +425,55 @@ fn source_class_is_panic<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     class: baml_compiler2_hir::loc::ClassLoc<'db>,
 ) -> bool {
-    let Some(panic_head) = panic_interface_head(db) else {
+    panic_interface_head(db).is_some_and(|head| class_in_body_impl_for(db, class, &head).is_some())
+}
+
+/// The `cleanup` finalizer method of `class`, if it declares an in-body
+/// `implements baml.Cleanup { function cleanup(self) ... }` (BEP-042 / BEP-093).
+pub fn class_cleanup_method<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    class: baml_compiler2_hir::loc::ClassLoc<'db>,
+) -> Option<baml_compiler2_hir::loc::FunctionLoc<'db>> {
+    *source_class_cleanup_method(db, class)
+}
+
+#[salsa::tracked]
+fn source_class_cleanup_method<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    class: baml_compiler2_hir::loc::ClassLoc<'db>,
+) -> Option<baml_compiler2_hir::loc::FunctionLoc<'db>> {
+    let cleanup_head = cleanup_interface_head(db)?;
+    let impl_loc = class_in_body_impl_for(db, class, &cleanup_head)?;
+    let block = baml_compiler2_hir::item_data::impl_block_data(db, impl_loc);
+    block.methods.iter().copied().find(|&method| {
+        baml_compiler2_hir::item_data::function_data(db, method)
+            .name
+            .as_str()
+            == baml_base::CLEANUP_METHOD
+    })
+}
+
+/// Whether `function` is a class's `baml.Cleanup.cleanup` finalizer method.
+pub fn is_cleanup_finalizer<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    function: baml_compiler2_hir::loc::FunctionLoc<'db>,
+) -> bool {
+    if baml_compiler2_hir::item_data::function_data(db, function)
+        .name
+        .as_str()
+        != baml_base::CLEANUP_METHOD
+    {
+        return false;
+    }
+    let Some(baml_compiler2_hir::item_data::MethodOwner::Impl(impl_loc)) =
+        baml_compiler2_hir::item_data::method_owner(db, function)
+    else {
         return false;
     };
-    let file = class.file(db);
-    let pkg = baml_compiler2_hir::file_package::file_package(db, file);
-    let pkg_items = baml_compiler2_hir::package::package_items(db, pkg.root);
-    for &impl_loc in baml_compiler2_hir::item_data::class_impls(db, class) {
-        let block = baml_compiler2_hir::item_data::impl_block_data(db, impl_loc);
-        if block.origin != baml_compiler2_ast::ImplOrigin::InBody {
-            continue;
-        }
-        if baml_compiler2_hir::item_data::impl_enclosing_class(db, impl_loc) != Some(class) {
-            continue;
-        }
-        if let Some(target) = crate::interfaces::resolve_ref_to_interface_name(
-            db,
-            &block.type_refs,
-            block.interface_target,
-            pkg_items,
-            &pkg.namespace_path,
-        ) && target == panic_head
-        {
-            return true;
-        }
-    }
-    false
+    let Some(class) = baml_compiler2_hir::item_data::impl_enclosing_class(db, impl_loc) else {
+        return false;
+    };
+    class_cleanup_method(db, class) == Some(function)
 }
 
 /// Whether the class named `head` is a panic class.

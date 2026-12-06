@@ -272,13 +272,13 @@ impl Program {
 
         for (index, pooled) in self.objects.iter().enumerate() {
             if let Object::Class(class) = pooled
-                && let Some(position) = class.cleanup
-                && position >= class.methods.len()
+                && let Some(cleanup) = &class.cleanup
             {
-                return Err(invalid(format!(
-                    "class object {index} places its finalizer at method {position} of {}",
-                    class.methods.len()
-                )));
+                function(
+                    cleanup.function,
+                    &format!("class object {index} finalizer"),
+                    true,
+                )?;
             }
             if let Object::Function(function) = pooled
                 && matches!(function.identity, FunctionIdentity::Entry(_))

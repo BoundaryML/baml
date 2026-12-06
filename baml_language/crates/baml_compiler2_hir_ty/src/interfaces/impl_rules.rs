@@ -1051,12 +1051,17 @@ pub fn validate_impl_signatures<'db>(
             // A successful loc-free resolution with no source `InterfaceLoc`
             // should mean exactly a mounted interface. Keep this guard
             // fail-closed if another unresolved source shape is introduced.
-            if !matches!(
-                crate::package_interface::mounted_type_row(db, &interface.name),
-                Some(crate::package_interface::ExportedType::Interface { .. })
-            ) {
+            let Some(crate::package_interface::ExportedType::Interface {
+                self_param: iface_self_param,
+                generic_params: iface_generic_params,
+                fields: iface_fields,
+                required_methods,
+                default_methods,
+                ..
+            }) = crate::package_interface::mounted_type_row(db, &interface.name)
+            else {
                 return diags;
-            }
+            };
             if out_of_body {
                 match orphan_check(
                     current_package,
@@ -1095,7 +1100,7 @@ pub fn validate_impl_signatures<'db>(
                     )
                 })
                 .collect();
-            let ctx = crate::facts::Facts::with_bounds(db, bounds.into_iter().collect());
+            let ctx = crate::facts::Facts::with_bounds(db, bounds.clone().into_iter().collect());
             // E0125: mounted interface exports carry their transitive
             // `requires` closure in symbolic form. Realize that closure with
             // this impl's receiver and interface arguments, normalize any
@@ -1161,6 +1166,192 @@ pub fn validate_impl_signatures<'db>(
                             },
                             ImplDiagnosticLocation::AssociatedBinding(binding.name.clone()),
                         ));
+                    }
+                }
+            }
+
+            // E0116: field-type conformance (in-body impls of mounted interfaces).
+            if !iface_fields.is_empty()
+                && !out_of_body
+                && let Some(class) =
+                    baml_compiler2_hir::item_data::impl_enclosing_class(db, impl_loc)
+            {
+                let class_fields = crate::lower::resolve_class_fields(db, class);
+                let mut field_bindings =
+                    baml_type::unify::bind_type_vars(iface_generic_params, &interface.generics);
+                field_bindings.insert(iface_self_param.clone(), for_ty.clone());
+                for (iface_field_name, iface_field_ty, _) in iface_fields {
+                    let class_field_name = block
+                        .field_links
+                        .iter()
+                        .find(|l| l.interface_field == *iface_field_name)
+                        .map_or(iface_field_name, |l| &l.class_field);
+                    let Some((_, class_field_ty, _)) =
+                        class_fields.iter().find(|(n, _, _)| n == class_field_name)
+                    else {
+                        continue;
+                    };
+                    let declared = baml_type::normalize::normalize(
+                        &substitute_ty(iface_field_ty, &field_bindings),
+                        &ctx,
+                    );
+                    if !baml_type::normalize::equivalent(&declared, class_field_ty, &ctx) {
+                        diags.push((
+                            TirTypeError::InterfaceFieldTypeMismatch {
+                                interface: interface.name.clone(),
+                                field: iface_field_name.clone(),
+                                expected: declared,
+                                got: class_field_ty.clone(),
+                            },
+                            ImplDiagnosticLocation::InterfaceTarget,
+                        ));
+                    }
+                }
+            }
+
+            // E0120 / E0153: method signature & generic-bound conformance against
+            // the mounted interface's exported method signatures.
+            let pkg_items = baml_compiler2_hir::package::package_items(db, pkg_id);
+            let impl_generic_names: Vec<ParamTy> = facts
+                .generic_params
+                .iter()
+                .map(|(n, _)| n.clone())
+                .collect();
+            let iface_bindings =
+                baml_type::unify::bind_type_vars(iface_generic_params, &interface.generics);
+            let self_bound = baml_type::Interface::new(
+                interface.name.clone(),
+                interface.generics.clone(),
+                Box::new([]),
+            );
+            let no_bindings = TypeBindings::default();
+
+            for &method_loc in &block.methods {
+                let method_name = function_data(db, method_loc).name.clone();
+
+                if !function_data(db, method_loc).generic_params.is_empty()
+                    && matches!(
+                        baml_compiler2_hir::body::function_body(db, method_loc).as_ref(),
+                        baml_compiler2_hir::body::FunctionBody::Builtin(
+                            baml_compiler2_ast::BuiltinKind::Io
+                        )
+                    )
+                {
+                    diags.push((
+                        TirTypeError::GenericSysOpMethodInInterfaceImpl {
+                            interface: interface.name.clone(),
+                            method: method_name.clone(),
+                        },
+                        ImplDiagnosticLocation::Method(method_name.clone()),
+                    ));
+                    continue;
+                }
+
+                let Some(exported_method) = required_methods
+                    .iter()
+                    .chain(default_methods.iter())
+                    .find(|m| m.name == method_name)
+                else {
+                    continue; // unknown member → E0115
+                };
+
+                let mut d = Vec::new();
+                let impl_spec = InterfaceMethodSpec::from_default(db, method_loc);
+                let impl_scope_generics =
+                    super::append_params(&impl_generic_names, &impl_spec.generic_param_names());
+                let impl_method_params = &impl_scope_generics[impl_generic_names.len()..];
+                let mut impl_fn = realize_with_symbolic_self(
+                    db,
+                    pkg_items,
+                    &pkg_info.namespace_path,
+                    &impl_scope_generics,
+                    iface_self_param,
+                    &bounds,
+                    &self_bound,
+                    &for_ty,
+                    &no_bindings,
+                    |scope| impl_spec.to_function_ty(scope, &mut d),
+                );
+                if let Ty::Function { throws, .. } = &mut impl_fn {
+                    **throws = crate::callable::callable_throws(db, method_loc).0.clone();
+                }
+
+                let method_generic_arity_matches =
+                    impl_method_params.len() == exported_method.generic_params.len();
+                let mut iface_method_bindings = iface_bindings.clone();
+                iface_method_bindings.insert(iface_self_param.clone(), for_ty.clone());
+                if method_generic_arity_matches {
+                    iface_method_bindings.extend(
+                        exported_method
+                            .generic_params
+                            .iter()
+                            .zip(impl_method_params)
+                            .map(|(iface_param, impl_param)| {
+                                (iface_param.clone(), Ty::TypeVar(impl_param.clone()))
+                            }),
+                    );
+                }
+                let raw_iface_fn = Ty::Function {
+                    params: exported_method.params.clone().into(),
+                    ret: Box::new(exported_method.return_type.clone()),
+                    throws: Box::new(exported_method.callable_throws.clone()),
+                };
+                let iface_fn = baml_type::normalize::normalize(
+                    &substitute_ty(&raw_iface_fn, &iface_method_bindings),
+                    &ctx,
+                );
+
+                if !method_generic_arity_matches
+                    || !baml_type::normalize::is_subtype(&impl_fn, &iface_fn, &ctx)
+                {
+                    diags.push((
+                        TirTypeError::InterfaceMethodSignatureMismatch {
+                            interface: interface.name.clone(),
+                            method: method_name.clone(),
+                            expected: iface_fn,
+                            got: impl_fn,
+                        },
+                        ImplDiagnosticLocation::Method(method_name.clone()),
+                    ));
+                }
+
+                let impl_bounds = method_generic_bound_interfaces(
+                    db,
+                    pkg_items,
+                    &pkg_info.namespace_path,
+                    &impl_scope_generics,
+                    &impl_spec,
+                );
+                let iface_method_bounds: Vec<Vec<baml_type::Interface>> = exported_method
+                    .generic_param_bounds
+                    .iter()
+                    .map(|bs| {
+                        bs.iter()
+                            .map(|bound| {
+                                bound.map_tys(|ty| substitute_ty(ty, &iface_method_bindings))
+                            })
+                            .collect()
+                    })
+                    .collect();
+                for (i, (param, impl_conjunction)) in impl_bounds.iter().enumerate() {
+                    let iface_conjunction =
+                        iface_method_bounds.get(i).map(Vec::as_slice).unwrap_or(&[]);
+                    for impl_bound in impl_conjunction {
+                        let entailed = iface_conjunction.iter().any(|iface_bound| {
+                            super::carried_bound_satisfies(&ctx, iface_bound, impl_bound)
+                                || ctx.interface_requires(iface_bound, impl_bound)
+                        });
+                        if !entailed {
+                            diags.push((
+                                TirTypeError::InterfaceMethodAddsGenericBound {
+                                    interface: interface.name.clone(),
+                                    method: method_name.clone(),
+                                    param: param.clone(),
+                                    bound: impl_bound.clone(),
+                                },
+                                ImplDiagnosticLocation::Method(method_name.clone()),
+                            ));
+                        }
                     }
                 }
             }

@@ -20,12 +20,13 @@ pub use lang::*;
 pub use language::*;
 pub use qualified_name::{BAML_STD_PREFIX, Namespace, QualifiedName};
 
-/// The reserved method name of a class's finalizer (BEP-042): a
-/// `cleanup(self) -> void` the collector runs when an instance dies. The
-/// compiler recognizes the shape by this name and records the method's
-/// position in the class's table (`Class::cleanup`); the runtime reads the
-/// position, never the name.
+/// The method name of the `baml.Cleanup` finalizer interface (BEP-042 / BEP-093).
 pub const CLEANUP_METHOD: &str = "cleanup";
+
+/// The `baml.Cleanup` finalizer interface language item (BEP-093). Any class
+/// declaring an in-body `implements baml.Cleanup { function cleanup(self) -> void throws never { ... } }`
+/// registers that `cleanup` method as its run-once destructor and GC finalizer.
+pub const CLEANUP_INTERFACE: LangItem = lang_item!(Baml: Cleanup);
 
 /// The `baml.errors.Panic` marker interface language item. Any class declaring
 /// an in-body `implements baml.errors.Panic {}` is a panic class.

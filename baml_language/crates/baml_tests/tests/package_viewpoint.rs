@@ -247,8 +247,10 @@ async fn a_finalizer_runs_for_a_class_no_host_name_reaches() {
         r#"
 class Deep {
   log string[]
-  function cleanup(self) -> void {
-    self.log.push("core");
+  implements baml.Cleanup {
+    function cleanup(self) -> void throws never {
+      self.log.push("core");
+    }
   }
 }
 function make(log: string[]) -> Deep { Deep { log: log } }
@@ -259,8 +261,10 @@ function make(log: string[]) -> Deep { Deep { log: log } }
         r#"
 class Near {
   log string[]
-  function cleanup(self) -> void {
-    self.log.push("lib");
+  implements baml.Cleanup {
+    function cleanup(self) -> void throws never {
+      self.log.push("lib");
+    }
   }
 }
 function make(log: string[]) -> Near { Near { log: log } }
