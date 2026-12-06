@@ -489,6 +489,10 @@ pub(crate) fn walk_rvalue_pull<S: PullSink>(sink: &mut S, rvalue: &Rvalue) -> Re
             // Handled specially in emit_rvalue_pull before this function is called.
             unreachable!("VirtualFieldAccess must be handled in emit_rvalue_pull")
         }
+        Rvalue::Heap { .. } => {
+            // Handled specially in emit_rvalue_pull before this function is called.
+            unreachable!("Heap must be handled in emit_rvalue_pull")
+        }
         Rvalue::MakeGenericFunction {
             func,
             type_arg_templates,

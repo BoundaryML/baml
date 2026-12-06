@@ -337,7 +337,7 @@ impl GenericFunctionInterner {
 /// kinds that never become callable objects: intrinsics (call sites lower to
 /// `StatementKind::Intrinsic`) and BEP-034 `__await_any` (call sites lower to
 /// a `Terminator::AwaitAny` suspend point).
-fn builtin_emit_function(
+pub(crate) fn builtin_emit_function(
     kind: BuiltinKind,
     identity: bex_vm_types::types::FunctionIdentity,
     native_path: &str,

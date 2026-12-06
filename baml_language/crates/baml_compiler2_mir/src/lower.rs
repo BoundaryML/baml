@@ -4938,7 +4938,9 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     /// The type-argument templates of an object literal: its written type
     /// args as TIR resolved them (the call plan keyed at the expression), or,
     /// for `Box { … }`, the class type TIR inferred for it. Never re-lowered
-    /// from syntax — see `check_type_of_intrinsic`.
+    /// from syntax (TIR binds each `T` at its lexical position so `defer`
+    /// bodies replayed under shadowing `let type` bindings keep their
+    /// original `ParamTy`).
     fn object_class_type_arg_templates(&mut self, expr_id: AstExprId) -> Vec<TyTemplate> {
         if let Some(plan) = self.tir_call_plan(expr_id).cloned()
             && !plan.slots.is_empty()
@@ -5237,6 +5239,48 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             if param.name.as_str() == "self" {
                 self.self_binding = Some(BindingId::parameter(self.current_scope, param_idx));
             }
+        }
+
+        if let Some(tmb_kind) = func_data.trust_me_bro {
+            let mir_text = extract_trust_me_bro_text(&self.body).ok_or_else(|| {
+                MirInternalError {
+                    message: format!(
+                        "`//baml:trust_me_bro` function `{}` body must be a single string or plain backtick literal",
+                        func_data.name
+                    ),
+                    span: Some(baml_base::Span::new(self.file.file_id(self.db), func_span)),
+                }
+            })?;
+            let frame_params = self.enclosing_generic_params();
+            let type_param_names: Vec<String> = baml_type::RuntimeGenericLayout::new(&frame_params)
+                .params()
+                .iter()
+                .map(|param| param.name().to_string())
+                .collect();
+            let preseeded_locals = self.builder.take_locals();
+            let parsed_body =
+                crate::parse::parse_mir_body_text(&mir_text, preseeded_locals, &type_param_names)
+                    .and_then(|body| {
+                        crate::parse::validate_trust_me_bro_kind(&body, tmb_kind)?;
+                        Ok(body)
+                    })
+                    .map_err(|err| MirInternalError {
+                        message: format!(
+                            "invalid `//baml:trust_me_bro` MIR in `{}`: {err}",
+                            func_data.name
+                        ),
+                        span: Some(baml_base::Span::new(self.file.file_id(self.db), func_span)),
+                    })?;
+            let callee = self.builder.callee().clone();
+            let dummy = MirBuilder::new(callee.clone(), 0);
+            let builder = std::mem::replace(&mut self.builder, dummy);
+            let mut mir = builder.build_from_body(
+                self.interner,
+                crate::function_layout(self.db, DeclRef::Source(func_loc)),
+                parsed_body,
+            );
+            optimize::optimize_function(self.interner, &callee, &mut mir, self.opt);
+            return Ok(mir);
         }
 
         // Entry and exit blocks
@@ -8197,24 +8241,22 @@ impl LoweringContext<'_, '_> {
         }
         // Ordering dispatches `baml.ops.Compare` on the receiver (`bool`, an
         // enum or class implementing `Compare`, or a type variable / `Self` /
-        // projection that realizes to one). Unlike the arithmetic and bitwise
-        // operators this needs no `__union_*` driver: `Compare` is *single*
-        // dispatch (`other: Self`), so the receiver alone picks the impl.
+        // projection that realizes to one): `Compare` is *single* dispatch
+        // (`other: Self`), so the receiver alone picks the impl.
         if let Some(method) = Self::ordering_method(op) {
             return self.lower_ordering_via_virtual_call(method, lhs, rhs, dest);
         }
         // Arithmetic and bitwise operators on anything else (a user type, or
         // a union / interface-existential / type variable involving one)
-        // dispatch through the matching `baml.ops` interface, resolved at
-        // runtime from both operands' concrete types by its `__union_*` driver.
-        let Some(driver) = Self::operator_driver(mir_op) else {
-            return Err(self.internal_error("unsupported binary op", expr_id));
-        };
+        // dispatch through `baml.ops.<Iface><Rhs>` via `VirtualCall` (with
+        // `IsType` dispatch for union `rhs`, and `baml.ops.__dispatch_binary`
+        // only when `rhs` has an open member).
         let lhs_op = self.lower_to_operand(lhs)?;
         let rhs_op = self.lower_to_operand(rhs)?;
         let result_ty = self.expr_ty(expr_id)?;
-        self.lower_via_ops_driver(driver, vec![lhs_op, rhs_op], &result_ty, dest);
-        Ok(())
+        self.lower_binary_via_interface(
+            expr_id, mir_op, lhs_op, rhs_op, rhs, &rhs_ty, &result_ty, dest,
+        )
     }
 
     /// The kind of the typed instruction `left op right` is, from the
@@ -8322,23 +8364,304 @@ impl LoweringContext<'_, '_> {
         self.assign_typed(dest, value, &RuntimeTy::Bool);
     }
 
-    /// The `baml.ops` driver that dispatches an arithmetic or bitwise
-    /// operator on both operands' runtime types, or `None` for a
+    /// The `baml.ops` interface name, method name, and `__dispatch_binary`
+    /// `op_tag` for an arithmetic or bitwise binary operator, or `None` for a
     /// comparison.
-    fn operator_driver(op: BinOp) -> Option<&'static str> {
+    ///
+    /// The `op_tag` values (`0..=9`) must stay in sync with
+    /// `baml.ops.__dispatch_binary` in `bex_vm/src/package_baml/ops.rs`.
+    fn binary_op_interface(op: BinOp) -> Option<(&'static str, &'static str, i64)> {
         Some(match op {
-            BinOp::Add => "__union_add",
-            BinOp::Sub => "__union_sub",
-            BinOp::Mul => "__union_mul",
-            BinOp::Div => "__union_div",
-            BinOp::Mod => "__union_rem",
-            BinOp::BitAnd => "__union_bit_and",
-            BinOp::BitOr => "__union_bit_or",
-            BinOp::BitXor => "__union_bit_xor",
-            BinOp::Shl => "__union_shl",
-            BinOp::Shr => "__union_shr",
+            BinOp::Add => ("Add", "add", 0),
+            BinOp::Sub => ("Subtract", "sub", 1),
+            BinOp::Mul => ("Multiply", "mul", 2),
+            BinOp::Div => ("Divide", "div", 3),
+            BinOp::Mod => ("Remainder", "rem", 4),
+            BinOp::BitAnd => ("BitAnd", "bit_and", 5),
+            BinOp::BitOr => ("BitOr", "bit_or", 6),
+            BinOp::BitXor => ("BitXor", "bit_xor", 7),
+            BinOp::Shl => ("ShiftLeft", "shl", 8),
+            BinOp::Shr => ("ShiftRight", "shr", 9),
             BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => return None,
         })
+    }
+
+    /// Whether a normalized (literal/variant/primitive-class widened) `rhs`
+    /// member type can be named statically as the `Rhs` type argument of
+    /// `baml.ops.<Iface><Rhs>` and tested with `IsType` when needed.
+    fn is_statically_dispatchable_rhs_member(ty: &Tir2Ty, generic_params: &[ParamTy]) -> bool {
+        let concrete_head = matches!(
+            ty,
+            Tir2Ty::Int
+                | Tir2Ty::Bigint
+                | Tir2Ty::Float
+                | Tir2Ty::String
+                | Tir2Ty::Bool
+                | Tir2Ty::Null
+                | Tir2Ty::Uint8Array
+                | Tir2Ty::Type
+                | Tir2Ty::Resource
+                | Tir2Ty::PromptAst
+                | Tir2Ty::Class(..)
+                | Tir2Ty::Enum(_)
+                | Tir2Ty::List(_)
+                | Tir2Ty::Map { .. }
+                | Tir2Ty::Tuple(_)
+                | Tir2Ty::TypeVar(_)
+        );
+        if !concrete_head {
+            return false;
+        }
+        !baml_type::contains_ty_where(ty, &|sub| match sub {
+            Tir2Ty::TypeVar(param) => !generic_params.contains(param),
+            Tir2Ty::AssociatedTypeProjection { .. } | Tir2Ty::Error => true,
+            _ => false,
+        })
+    }
+
+    /// Unfold aliases and unions on `rhs_expr`'s TIR type, returning
+    /// `(dispatchable_members, has_open)`.
+    fn collect_rhs_dispatch_members(
+        &self,
+        rhs_expr: AstExprId,
+        generic_params: &[ParamTy],
+    ) -> (Vec<Tir2Ty>, bool) {
+        let Some(raw_ty) = self.tir_expr_type(rhs_expr) else {
+            return (Vec::new(), true);
+        };
+        let normalized = self.resolve_ty_projections(raw_ty);
+        let mut members = Vec::new();
+        let mut has_open = false;
+        let mut seen_aliases = Vec::new();
+        self.collect_rhs_dispatch_members_rec(
+            &normalized,
+            generic_params,
+            &mut seen_aliases,
+            &mut members,
+            &mut has_open,
+        );
+        (members, has_open)
+    }
+
+    fn collect_rhs_dispatch_members_rec(
+        &self,
+        ty: &Tir2Ty,
+        generic_params: &[ParamTy],
+        seen_aliases: &mut Vec<DeclName>,
+        members: &mut Vec<Tir2Ty>,
+        has_open: &mut bool,
+    ) {
+        match ty {
+            Tir2Ty::Union(parts) => {
+                if parts.is_empty() {
+                    *has_open = true;
+                    return;
+                }
+                for part in parts {
+                    self.collect_rhs_dispatch_members_rec(
+                        part,
+                        generic_params,
+                        seen_aliases,
+                        members,
+                        has_open,
+                    );
+                }
+            }
+            Tir2Ty::TypeAlias(name) => {
+                if seen_aliases.contains(name) {
+                    *has_open = true;
+                    return;
+                }
+                let Some(target) = self.resolved_aliases.aliases.get(name) else {
+                    *has_open = true;
+                    return;
+                };
+                seen_aliases.push(name.clone());
+                let unfolded = self.resolve_ty_projections(target);
+                self.collect_rhs_dispatch_members_rec(
+                    &unfolded,
+                    generic_params,
+                    seen_aliases,
+                    members,
+                    has_open,
+                );
+                seen_aliases.pop();
+            }
+            other => {
+                let widened = match other {
+                    Tir2Ty::Literal(lit, _) => {
+                        Tir2Ty::from_primitive(baml_type::PrimitiveType::from_literal(lit))
+                    }
+                    Tir2Ty::EnumVariant(head, _) => Tir2Ty::Enum(head.clone()),
+                    Tir2Ty::Class(head, args) if args.is_empty() => {
+                        match head.builtin_primitive(self.lang()) {
+                            Some(prim) => Tir2Ty::from_primitive(prim),
+                            None => other.clone(),
+                        }
+                    }
+                    _ => other.clone(),
+                };
+                if Self::is_statically_dispatchable_rhs_member(&widened, generic_params) {
+                    if !members.contains(&widened) {
+                        members.push(widened);
+                    }
+                } else {
+                    *has_open = true;
+                }
+            }
+        }
+    }
+
+    /// Lower a binary arithmetic/bitwise operator (or compound assignment)
+    /// through `Terminator::VirtualCall` on `baml.ops.<Iface><Rhs>`.
+    ///
+    /// - Single dispatchable `rhs` member (not open): emits `VirtualCall`
+    ///   directly; `dispatch/rewrite.rs` devirtualizes concrete/union `lhs`
+    ///   into direct calls automatically.
+    /// - Closed union of dispatchable `rhs` members: emits `IsType` checks on
+    ///   `rhs` with a `VirtualCall` per member.
+    /// - Open `rhs` (or union containing an open member): emits `IsType`
+    ///   fast-path arms for any concrete members, falling back to
+    ///   `baml.ops.__dispatch_binary(op_tag, lhs, rhs)` in the `else` arm.
+    #[expect(clippy::too_many_arguments)]
+    fn lower_binary_via_interface(
+        &mut self,
+        at: AstExprId,
+        mir_op: BinOp,
+        lhs_op: Operand,
+        rhs_op: Operand,
+        rhs_expr: AstExprId,
+        rhs_ty: &RuntimeTy,
+        result_ty: &RuntimeTy,
+        dest: Place,
+    ) -> Lowered<()> {
+        let Some((iface_name, method_name, op_tag)) = Self::binary_op_interface(mir_op) else {
+            return Err(self.internal_error("unsupported binary op", at));
+        };
+        let generic_params = self.enclosing_generic_params();
+        let (members, has_open) = self.collect_rhs_dispatch_members(rhs_expr, &generic_params);
+
+        // Case 1: single dispatchable `Rhs` member, closed.
+        if !has_open && let [member] = members.as_slice() {
+            let iface = tir2_interface_to_template(
+                &self.baml_decl("ops", iface_name),
+                std::slice::from_ref(member),
+                &[],
+                &self.runtime(),
+                &generic_params,
+            );
+            let call_dest = self.call_destination(&dest, result_ty);
+            self.emit_virtual_call_with_operands(
+                iface,
+                method_name,
+                vec![lhs_op, rhs_op],
+                /* ntypeargs */ 0,
+                /* self_arg */ 0,
+                /* argument_layout */ None,
+                /* has_trace */ false,
+                result_ty.clone(),
+                call_dest.clone(),
+            )?;
+            if call_dest != dest && !self.builder.is_current_terminated() {
+                self.assign_value(dest, Operand::Copy(call_dest), result_ty);
+            }
+            return Ok(());
+        }
+
+        // Case 3a: purely open `Rhs` (no concrete members to fast-path).
+        if members.is_empty() {
+            self.lower_via_ops_driver(
+                "__dispatch_binary",
+                vec![Operand::Constant(Constant::Int(op_tag)), lhs_op, rhs_op],
+                result_ty,
+                dest,
+            );
+            return Ok(());
+        }
+
+        // Case 2 (closed union `Rhs`) & Case 3b (mixed union `Rhs` with open fallback):
+        // dispatch on `rhs`'s runtime type with `IsType` branches, emitting a
+        // `VirtualCall` on `baml.ops.<Iface><member>` in each concrete arm and
+        // falling back to `__dispatch_binary` when `has_open`.
+        let rhs_local = self.operand_to_local(rhs_op, rhs_ty.clone());
+        let call_dest = self.call_destination(&dest, result_ty);
+        let bb_join = self.builder.create_block();
+        let iface_decl = self.baml_decl("ops", iface_name);
+
+        for (i, member) in members.iter().enumerate() {
+            let is_last_closed = !has_open && i + 1 == members.len();
+            let bb_next = if is_last_closed {
+                None
+            } else {
+                let bb_arm = self.builder.create_block();
+                let bb_next = self.builder.create_block();
+                let template = tir2_to_template(member, &self.runtime(), &generic_params);
+                let test = self.type_test(template)?;
+                let cond = self.temp(RuntimeTy::Bool);
+                self.builder.assign(
+                    Place::local(cond),
+                    Rvalue::IsType {
+                        operand: Operand::Copy(Place::local(rhs_local)),
+                        test,
+                    },
+                );
+                self.builder
+                    .branch(Operand::Copy(Place::local(cond)), bb_arm, bb_next);
+                self.builder.set_current_block(bb_arm);
+                Some(bb_next)
+            };
+
+            let member_runtime_ty = self.runtime().convert(member);
+            let narrowed_rhs =
+                Operand::Copy(self.value_at(Place::local(rhs_local), member_runtime_ty));
+            let iface = tir2_interface_to_template(
+                &iface_decl,
+                std::slice::from_ref(member),
+                &[],
+                &self.runtime(),
+                &generic_params,
+            );
+            self.emit_virtual_call_with_operands(
+                iface,
+                method_name,
+                vec![lhs_op.clone(), narrowed_rhs],
+                /* ntypeargs */ 0,
+                /* self_arg */ 0,
+                /* argument_layout */ None,
+                /* has_trace */ false,
+                result_ty.clone(),
+                call_dest.clone(),
+            )?;
+            if !self.builder.is_current_terminated() {
+                self.builder.goto(bb_join);
+            }
+
+            if let Some(bb_next) = bb_next {
+                self.builder.set_current_block(bb_next);
+            }
+        }
+
+        if has_open {
+            self.lower_via_ops_driver(
+                "__dispatch_binary",
+                vec![
+                    Operand::Constant(Constant::Int(op_tag)),
+                    lhs_op,
+                    Operand::Copy(Place::local(rhs_local)),
+                ],
+                result_ty,
+                call_dest.clone(),
+            );
+            if !self.builder.is_current_terminated() {
+                self.builder.goto(bb_join);
+            }
+        }
+
+        self.builder.set_current_block(bb_join);
+        if call_dest != dest {
+            self.assign_value(dest, Operand::Copy(call_dest), result_ty);
+        }
+        Ok(())
     }
 
     /// Lower `==`/`!=` through the `baml.ops.equals_equals` driver — the general
@@ -8421,8 +8744,8 @@ impl LoweringContext<'_, '_> {
         Ok(())
     }
 
-    /// Emit `dest = baml.ops.<driver>(args)` — the shared shape of the operator
-    /// dispatch drivers (`equals_equals`, `__union_add`, …, `__union_neg`). A
+    /// Emit `dest = baml.ops.<driver>(args)` — the shared shape of the runtime
+    /// operator dispatch drivers (`equals_equals`, `__dispatch_binary`). A
     /// driver may yield (it can call user bytecode), so the call splits the block
     /// and lowering resumes in a fresh one. The call writes where
     /// [`Self::call_destination`] says.
@@ -8543,20 +8866,14 @@ impl LoweringContext<'_, '_> {
     }
 
     /// Lower `a OP b` for `<`/`<=`/`>`/`>=` through `baml.ops.Compare`, resolving
-    /// the impl at runtime from the receiver's concrete type. Like the
-    /// arithmetic operators' calls, but dispatched directly instead of through
-    /// a `baml.ops` driver function.
+    /// the impl at runtime from the receiver's concrete type.
     ///
-    /// A driver earns its keep when the compiler cannot *name* the interface to
-    /// dispatch on: `equals_equals` because `==` spans operand pairs that share
-    /// no interface at all, and `__union_add` and friends because `Add<Rhs>` is
-    /// generic in an `Rhs` that may be statically erased. `Compare` is neither —
-    /// it is single dispatch (`other: Self`), non-generic, and its methods return
-    /// plain `bool` rather than an associated type — so the interface, the
-    /// method, and the result type are all statically known and the receiver
-    /// alone picks the impl. (Single dispatch is necessary but not sufficient:
-    /// `Negate` is single dispatch too, yet returns `Self.Output`, which is why
-    /// it still goes through `__union_neg`.)
+    /// A driver earns its keep only when the compiler cannot statically name the
+    /// interface to dispatch on: `equals_equals` because `==` spans operand pairs
+    /// that share no interface at all, and `__dispatch_binary` when a binary
+    /// operator's `Rhs` is statically open. `Compare` is single dispatch
+    /// (`other: Self`), non-generic, and returns `bool`, so the receiver alone
+    /// picks the impl.
     ///
     /// Each operator dispatches its *own* method rather than deriving the other
     /// three from `lt` (or from `cmp`): rewriting `a > b` as `b.lt(a)` would
@@ -8608,17 +8925,38 @@ impl LoweringContext<'_, '_> {
         Ok(())
     }
 
-    /// Lower `-a` through the `baml.ops.__union_neg` driver (single dispatch on
-    /// `a`'s runtime type).
-    fn lower_negate_via_driver(
+    /// Lower `-a` through `baml.ops.Negate.neg` (single dispatch on `a`'s
+    /// runtime type via `Terminator::VirtualCall`).
+    fn lower_negate_via_virtual_call(
         &mut self,
         expr_id: AstExprId,
         operand: AstExprId,
         dest: Place,
     ) -> Lowered<()> {
         let operand_op = self.lower_to_operand(operand)?;
+        let iface = tir2_interface_to_template(
+            &self.baml_decl("ops", "Negate"),
+            &[],
+            &[],
+            &self.runtime(),
+            &[],
+        );
         let result_ty = self.expr_ty(expr_id)?;
-        self.lower_via_ops_driver("__union_neg", vec![operand_op], &result_ty, dest);
+        let call_dest = self.call_destination(&dest, &result_ty);
+        self.emit_virtual_call_with_operands(
+            iface,
+            "neg",
+            vec![operand_op],
+            /* ntypeargs */ 0,
+            /* self_arg */ 0,
+            /* argument_layout */ None,
+            /* has_trace */ false,
+            result_ty.clone(),
+            call_dest.clone(),
+        )?;
+        if call_dest != dest && !self.builder.is_current_terminated() {
+            self.assign_value(dest, Operand::Copy(call_dest), &result_ty);
+        }
         Ok(())
     }
 
@@ -8802,7 +9140,8 @@ impl LoweringContext<'_, '_> {
     /// lowerings (plain and `?.`-chain targets), exactly like the
     /// binary-expression form (`v += w` and `v = v + w` must agree): the
     /// typed instruction when the operands are primitives
-    /// ([`Self::typed_operator`]), else the operator's `__union_*` driver.
+    /// ([`Self::typed_operator`]), else interface dispatch via
+    /// [`Self::lower_binary_via_interface`].
     fn emit_assign_op(
         &mut self,
         place: Place,
@@ -8841,15 +9180,12 @@ impl LoweringContext<'_, '_> {
                     kind,
                     [(current, &target_ty), (rhs, &value_ty)],
                 );
+                Ok(())
             }
-            None => {
-                let driver = Self::operator_driver(mir_op).ok_or_else(|| {
-                    self.internal_error("a compound assignment that compares", target)
-                })?;
-                self.lower_via_ops_driver(driver, vec![current, rhs], &target_ty, place);
-            }
+            None => self.lower_binary_via_interface(
+                target, mir_op, current, rhs, value, &value_ty, &target_ty, place,
+            ),
         }
-        Ok(())
     }
 
     /// Lower `obj?.member` — null-check obj, then access member or produce null.
@@ -9065,7 +9401,7 @@ impl LoweringContext<'_, '_> {
                 // union / existential / type variable involving one)
                 // dispatches through `baml.ops.Negate`, resolved at runtime
                 // from the operand's concrete type.
-                _ => self.lower_negate_via_driver(expr_id, expr, dest)?,
+                _ => self.lower_negate_via_virtual_call(expr_id, expr, dest)?,
             },
         }
         Ok(())
@@ -9528,22 +9864,7 @@ impl<'db> LoweringContext<'_, 'db> {
         }
 
         // Call-site-lowered builtins (`log.*`, `__spawn`, `reflect.Package.current`)
-        // plus direct-call folding for `reflect.Type.of<T>()` must be intercepted
-        // before lowering/interning `callee`.
-        if let Some(template) = self.check_type_of_intrinsic(callee, expr_id) {
-            let target = self.builder.create_block();
-            let bcu_template = self.intern_template(&template);
-            self.builder.assign(
-                dest,
-                Rvalue::LoadType {
-                    template: bcu_template,
-                    scoped_ty: None,
-                },
-            );
-            self.builder.goto(target);
-            self.builder.set_current_block(target);
-            return Ok(());
-        }
+        // must be intercepted before lowering/interning `callee`.
         if let Some(op) = self.check_intrinsic(callee) {
             let arg_operands = self.lower_call_arg_operands(expr_id, args)?;
             let target = self.builder.create_block();
@@ -10310,118 +10631,6 @@ impl<'db> LoweringContext<'_, 'db> {
             LoweredCallee::Direct(func)
                 if self.is_lang_method(*func, baml_base::LangPackage::Reflect, "Package", "current")
         )
-    }
-
-    /// Detect a `reflect.Type.of<T>()` call and, if found, return the
-    /// `TyTemplate` of its written type argument: a realized type as a
-    /// constant, a frame type variable as a `TypeArgRef`.
-    ///
-    /// Returns `None` when the callee is not `reflect.Type.of`, or when the
-    /// call writes no type argument — then the ordinary call path seeds the
-    /// callee frame from the inferred instantiation.
-    fn check_type_of_intrinsic(
-        &mut self,
-        callee: AstExprId,
-        call_expr_id: AstExprId,
-    ) -> Option<TyTemplate> {
-        use baml_compiler2_ast::BuiltinKind;
-
-        // ── 1. Check the callee resolves to `reflect.Type.of` ──────────
-        let external_type_of = self.trusted_external_callee(callee).is_some_and(
-            |(external, row)| {
-                row.builtin_kind == Some(BuiltinKind::Vm)
-                    && matches!(
-                        external.slot(self.db),
-                        baml_compiler2_hir_ty::callable::ExternalCallTarget::Method { class, name }
-                            if class.is_lang_root_type(
-                                baml_compiler2_hir::package::lang_roots(self.db),
-                                baml_base::LangPackage::Reflect,
-                                "Type",
-                            ) && name.as_str() == "of"
-                    )
-            },
-        );
-        let func_loc = (!external_type_of)
-            .then(|| {
-                if let AstExpr::Path(segments) = &self.body.exprs[callee] {
-                    if segments.len() == 1 {
-                        let span_start = self
-                            .source_map
-                            .as_ref()
-                            .map(|sm| sm.expr_span(callee).start())
-                            .unwrap_or_default();
-                        let resolved = resolve_name_at_in_scope(
-                            self.db,
-                            self.file,
-                            span_start,
-                            &segments[0],
-                            self.scope_func_name.as_ref(),
-                        );
-                        match resolved {
-                            ResolvedName::Builtin(
-                                baml_compiler2_hir::contributions::Definition::Function(fl),
-                            ) => Some(fl),
-                            ResolvedName::Item(
-                                baml_compiler2_hir::contributions::Definition::Function(fl),
-                            ) => Some(fl),
-                            _ => None,
-                        }
-                    } else {
-                        let from_pmr = self
-                            .tir_path_final_resolution(callee)
-                            .and_then(|res| resolution_func_loc(res));
-                        if from_pmr.is_some() {
-                            from_pmr
-                        } else {
-                            self.tir_resolution(callee)
-                                .and_then(|res| resolution_func_loc(res))
-                        }
-                    }
-                } else {
-                    None
-                }
-            })
-            .flatten();
-
-        if !external_type_of {
-            let func_loc = func_loc?;
-            let body = baml_compiler2_hir::body::function_body(self.db, func_loc);
-            if !matches!(
-                body.as_ref(),
-                baml_compiler2_hir::body::FunctionBody::Builtin(BuiltinKind::Vm)
-            ) {
-                return None;
-            }
-            if !self.is_lang_method(
-                DeclRef::Source(func_loc),
-                baml_base::LangPackage::Reflect,
-                "Type",
-                "of",
-            ) {
-                return None;
-            }
-        }
-
-        // ── 2. The written type argument, as TIR resolved it ────────────────
-        // Read from the call plan, never re-resolved from syntax: TIR bound
-        // the written `T` at its lexical position to a `ParamTy` carrying its
-        // identity, so a `defer` body replayed under a shadowing
-        // `let type T = …` still names the parameter written at the defer site.
-        let AstExpr::Call { type_args, .. } = &self.body.exprs[call_expr_id] else {
-            return None;
-        };
-        if type_args.is_empty() {
-            return None;
-        }
-        let emission_ty = self
-            .tir_call_plan(call_expr_id)
-            .and_then(|plan| plan.slots.first())
-            .map(|slot| slot.emission_ty.clone())
-            .unwrap_or_else(|| {
-                unreachable!("TIR records a call plan for a call with a written type argument")
-            });
-        let generic_params = self.enclosing_generic_params();
-        Some(self.ty_to_template(&emission_ty, &generic_params))
     }
 
     /// Recursively convert a `Tir2Ty` to a `TyTemplate`.
@@ -17580,6 +17789,40 @@ pub(crate) fn lower_function_direct<'db>(
                 inline_scopes: Vec::new(),
             })
         }
+    }
+}
+
+fn extract_trust_me_bro_text(body: &AstExprBody) -> Option<String> {
+    let root = body.root_expr?;
+    let baml_compiler2_ast::Expr::Block {
+        stmts,
+        tail_expr: Some(tail),
+        ..
+    } = &body.exprs[root]
+    else {
+        return None;
+    };
+    if !stmts.is_empty() {
+        return None;
+    }
+    match &body.exprs[*tail] {
+        baml_compiler2_ast::Expr::Literal(baml_compiler2_ast::Literal::String(s)) => {
+            Some(s.clone())
+        }
+        baml_compiler2_ast::Expr::Template {
+            tag: baml_compiler2_ast::TemplateTag::Default { .. },
+            segments,
+        } => {
+            let mut out = String::new();
+            for seg in segments {
+                match seg {
+                    baml_compiler2_ast::TemplateSegment::Text(t) => out.push_str(t),
+                    _ => return None,
+                }
+            }
+            Some(out)
+        }
+        _ => None,
     }
 }
 

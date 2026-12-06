@@ -20,11 +20,20 @@
 ///
 /// `handle` is the host closure being called: the VM passes it, never a
 /// program.
-//rust:async
-rust function _call_host_value<T, E>(
+//baml:trust_me_bro(suspend)
+function _call_host_value<T, E>(
     handle: reflect.AnyFunction<Returns = T, Throws = E>,
     args: unknown[],
-) -> T throws E
+) -> T throws E {
+    `
+        bb0: {
+            _0 = do_not_use_heap_call call_host_value(copy _1, copy _2) -> [bb1];
+        }
+        bb1: {
+            return;
+        }
+    `
+}
 
 /// A value the host owns, held by the host's reference to it: the host that
 /// sent it resolves it back to its own object, so it round-trips as itself.

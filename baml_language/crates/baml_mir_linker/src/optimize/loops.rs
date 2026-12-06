@@ -100,7 +100,8 @@ fn find_rotation(body: &MirFunctionBody) -> Option<Rotation> {
                 Some(
                     Terminator::Call { target, .. }
                     | Terminator::CallValue { target, .. }
-                    | Terminator::VirtualCall { target, .. },
+                    | Terminator::VirtualCall { target, .. }
+                    | Terminator::HeapCall { target, .. },
                 ) => {
                     statements += 1;
                     target
@@ -218,6 +219,10 @@ fn rotate(body: &mut MirFunctionBody, arity: usize, rotation: &Rotation) {
             ..
         }
         | Terminator::VirtualCall {
+            destination: Place::Local(local),
+            ..
+        }
+        | Terminator::HeapCall {
             destination: Place::Local(local),
             ..
         } = terminator

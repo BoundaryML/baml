@@ -1,5 +1,7 @@
 # Standard Library Conventions
 
+> **Adding or changing a stdlib function?** Read the [Standard Library Implementation Rubric](./STDLIB_RUBRIC.md) first to choose between pure BAML, `builtin function`, `//baml:trust_me_bro` (`UnaryOp` / `HeapOp`), and `rust function`.
+
 ## Naming
 
 Name casing convention in idiomatic BAML essentially follows Rust:

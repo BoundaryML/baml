@@ -83,6 +83,7 @@ impl ItemTreeBuilder {
                 docstring: f.docstring.clone(),
                 header_title: f.header_title.clone(),
                 is_tagged_template_tag: f.is_tagged_template_tag,
+                trust_me_bro: f.trust_me_bro,
                 trace_hook: f.trace_hook.clone(),
                 span: f.span,
             },
@@ -290,6 +291,7 @@ impl ItemTreeBuilder {
                 // An interface's method signature has no `//#` title.
                 header_title: None,
                 is_tagged_template_tag: false,
+                trust_me_bro: None,
                 trace_hook: None,
                 span: m.span,
             },

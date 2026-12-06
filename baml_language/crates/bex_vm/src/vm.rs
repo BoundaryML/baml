@@ -14802,6 +14802,75 @@ impl BexVm {
                         let value = self.int_to_float(val)?;
                         self.push_stack(value)?;
                     }
+                    OpCode::FloatAbs
+                    | OpCode::FloatSqrt
+                    | OpCode::FloatFloor
+                    | OpCode::FloatCeil
+                    | OpCode::FloatTrunc => {
+                        let val = self.stack.ensure_pop();
+                        let Some(f) = val.as_float() else {
+                            let unary_op = match op {
+                                OpCode::FloatAbs => UnaryOp::FloatAbs,
+                                OpCode::FloatSqrt => UnaryOp::FloatSqrt,
+                                OpCode::FloatFloor => UnaryOp::FloatFloor,
+                                OpCode::FloatCeil => UnaryOp::FloatCeil,
+                                OpCode::FloatTrunc => UnaryOp::FloatTrunc,
+                                _ => unreachable!(),
+                            };
+                            return Err(VmInternalError::CannotApplyUnaryOp {
+                                op: unary_op,
+                                value: self.type_of(&val),
+                            }
+                            .into());
+                        };
+                        let res = match op {
+                            OpCode::FloatAbs => f.abs(),
+                            OpCode::FloatSqrt => f.sqrt(),
+                            OpCode::FloatFloor => f.floor(),
+                            OpCode::FloatCeil => f.ceil(),
+                            OpCode::FloatTrunc => f.trunc(),
+                            _ => unreachable!(),
+                        };
+                        let v = self.float_value(res);
+                        push_operand!(v);
+                    }
+                    OpCode::FloatTruncToInt => {
+                        let val = self.stack.ensure_pop();
+                        let Some(f) = val.as_float() else {
+                            return Err(VmInternalError::CannotApplyUnaryOp {
+                                op: UnaryOp::FloatTruncToInt,
+                                value: self.type_of(&val),
+                            }
+                            .into());
+                        };
+                        #[allow(clippy::cast_possible_truncation)]
+                        let v = self.int_value(f as i64);
+                        push_operand!(v);
+                    }
+                    OpCode::IntClz | OpCode::IntCtz | OpCode::IntPopcnt => {
+                        let val = self.stack.ensure_pop();
+                        let Some(n) = val.as_int() else {
+                            let unary_op = match op {
+                                OpCode::IntClz => UnaryOp::IntClz,
+                                OpCode::IntCtz => UnaryOp::IntCtz,
+                                OpCode::IntPopcnt => UnaryOp::IntPopcnt,
+                                _ => unreachable!(),
+                            };
+                            return Err(VmInternalError::CannotApplyUnaryOp {
+                                op: unary_op,
+                                value: self.type_of(&val),
+                            }
+                            .into());
+                        };
+                        let count = match op {
+                            OpCode::IntClz => i64::from(n.leading_zeros()),
+                            OpCode::IntCtz => i64::from(n.trailing_zeros()),
+                            OpCode::IntPopcnt => i64::from(n.count_ones()),
+                            _ => unreachable!(),
+                        };
+                        let v = self.int_value(count);
+                        push_operand!(v);
+                    }
                     // `==`: decide the pair in place when no driver is needed,
                     // otherwise call the driver exactly as `Call` would.
                     OpCode::CallEquals => {

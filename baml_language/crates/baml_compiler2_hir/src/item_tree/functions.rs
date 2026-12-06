@@ -37,6 +37,8 @@ pub struct Function {
     /// Mirrors `ast::FunctionDef::is_tagged_template_tag` so TIR can validate
     /// tagged-template tags without re-reading the CST.
     pub is_tagged_template_tag: bool,
+    /// Set when the function has a `//baml:trust_me_bro` or `//baml:trust_me_bro(suspend)` directive.
+    pub trust_me_bro: Option<ast::TrustMeBroKind>,
     pub trace_hook: Option<ast::TraceHookDirective>,
     /// Full source span of the function.
     pub span: TextRange,

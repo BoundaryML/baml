@@ -55,28 +55,30 @@ test "shift_left" {
 // `ops_shl` takes its operands at runtime so the VM's shift opcode is
 // exercised; the literal forms next to it go through the constant folder, and
 // the two must agree.
-function ops_shl(x: int, n: int) -> int { x << n }
+function ops_shl(x: int, n: int) -> int {
+    x << n
+}
 
 test "shift_left_truncates" {
-    assert.equal(ops_shl(1, 61), 2305843009213693952)
-    assert.equal(1 << 61, 2305843009213693952)
+    assert.equal(ops_shl(1, 61), 2305843009213693952);
+    assert.equal(1 << 61, 2305843009213693952);
 
-    assert.equal(ops_shl(1, 62), 4611686018427387904)
-    assert.equal(1 << 62, 4611686018427387904)
+    assert.equal(ops_shl(1, 62), 4611686018427387904);
+    assert.equal(1 << 62, 4611686018427387904);
 
     // Bit 63 is the sign bit, so `1 << 63` is `int.min_value()`.
-    assert.equal(ops_shl(1, 63), int.min_value())
-    assert.equal(1 << 63, int.min_value())
+    assert.equal(ops_shl(1, 63), int.min_value());
+    assert.equal(1 << 63, int.min_value());
 
     // Every bit is gone at 64 and beyond, whatever the left operand.
-    assert.equal(ops_shl(1, 64), 0)
-    assert.equal(1 << 64, 0)
-    assert.equal(ops_shl(-1, 100), 0)
-    assert.equal((-1) << 100, 0)
+    assert.equal(ops_shl(1, 64), 0);
+    assert.equal(1 << 64, 0);
+    assert.equal(ops_shl(-1, 100), 0);
+    assert.equal((-1) << 100, 0);
 
     // Truncation keeps the low bits: `-1` is all-ones, so shifting it left by
     // one clears bit 0 and leaves the rest, i.e. `-2`.
-    assert.equal(ops_shl(-1, 1), -2)
+    assert.equal(ops_shl(-1, 1), -2);
     assert.equal((-1) << 1, -2)
 }
 
@@ -88,36 +90,40 @@ test "shift_right" {
 // count at or past the 64-bit width saturates to the sign bit: 0 for a
 // non-negative operand, -1 for a negative one. Regression for a VM arm that
 // returned 0 for both, which disagreed with the constant folder.
-function ops_shr(x: int, n: int) -> int { x >> n }
+function ops_shr(x: int, n: int) -> int {
+    x >> n
+}
 
 test "shift_right_saturates_to_sign" {
-    assert.equal(ops_shr(-1, 64), -1)
-    assert.equal((-1) >> 64, -1)
-    assert.equal(ops_shr(-1, 200), -1)
-    assert.equal((-1) >> 200, -1)
+    assert.equal(ops_shr(-1, 64), -1);
+    assert.equal((-1) >> 64, -1);
+    assert.equal(ops_shr(-1, 200), -1);
+    assert.equal((-1) >> 200, -1);
 
-    assert.equal(ops_shr(1, 64), 0)
-    assert.equal(1 >> 64, 0)
-    assert.equal(ops_shr(int.max_value(), 62), 1)
-    assert.equal(int.max_value() >> 62, 1)
-    assert.equal(ops_shr(1, 200), 0)
-    assert.equal(1 >> 200, 0)
+    assert.equal(ops_shr(1, 64), 0);
+    assert.equal(1 >> 64, 0);
+    assert.equal(ops_shr(int.max_value(), 62), 1);
+    assert.equal(int.max_value() >> 62, 1);
+    assert.equal(ops_shr(1, 200), 0);
+    assert.equal(1 >> 200, 0);
 
     // Below the width the sign still propagates: -8 >> 2 is -2, not a large
     // positive value.
-    assert.equal(ops_shr(-8, 2), -2)
-    assert.equal((-8) >> 2, -2)
+    assert.equal(ops_shr(-8, 2), -2);
+    assert.equal((-8) >> 2, -2);
 
-    let negative = ops_shr(1, 0 - 1) catch (e) { baml.panics.NegativeBitShift => 7 };
+    let negative = ops_shr(1, 0 - 1) catch (e) {
+        baml.panics.NegativeBitShift => 7,
+    };
     assert.equal(negative, 7)
 }
 
 // Bitwise NOT (`~`) is two's-complement complement: `~x == -x - 1`. Regression
 // for B-766, where `~` silently lowered to the identity (`~x == x`).
 test "bitwise_not" {
-    assert.equal(~0, -1)
-    assert.equal(~1, -2)
-    assert.equal(~255, -256)
+    assert.equal(~0, -1);
+    assert.equal(~1, -2);
+    assert.equal(~255, -256);
     assert.equal(~(-1), 0)
 }
 
@@ -284,18 +290,24 @@ test "assign_bitwise_xor" {
 // resolved at runtime from the operands' concrete types.
 
 class Vec2 {
-    x int
-    y int
+    x: int,
+    y: int,
     implements baml.ops.Add<Vec2> {
-        type Output = Vec2
+        type Output = Vec2;
         function add(self, rhs: Vec2) -> Vec2 throws never {
-            Vec2 { x: self.x + rhs.x, y: self.y + rhs.y }
+            Vec2 {
+                x: self.x + rhs.x,
+                y: self.y + rhs.y,
+            }
         }
     }
     implements baml.ops.Negate {
-        type Output = Vec2
+        type Output = Vec2;
         function neg(self) -> Vec2 throws never {
-            Vec2 { x: -self.x, y: -self.y }
+            Vec2 {
+                x: -self.x,
+                y: -self.y,
+            }
         }
     }
 }
@@ -309,7 +321,10 @@ function ops_neg_vec(a: Vec2) -> Vec2 {
 }
 
 test "operator_add_user_class" {
-    assert.equal(ops_add_vecs(Vec2 { x: 1, y: 2 }, Vec2 { x: 3, y: 4 }), Vec2 { x: 4, y: 6 })
+    assert.equal(
+        ops_add_vecs(Vec2 { x: 1, y: 2 }, Vec2 { x: 3, y: 4 }),
+        Vec2 { x: 4, y: 6 },
+    )
 }
 
 test "operator_negate_user_class" {
@@ -318,9 +333,9 @@ test "operator_negate_user_class" {
 
 // Left operand is a union: the impl is chosen from its runtime concrete type.
 class Meters {
-    v int
+    v: int,
     implements baml.ops.Add<int> {
-        type Output = Meters
+        type Output = Meters;
         function add(self, rhs: int) -> Meters throws never {
             Meters { v: self.v + rhs }
         }
@@ -328,9 +343,9 @@ class Meters {
 }
 
 class Feet {
-    v int
+    v: int,
     implements baml.ops.Add<int> {
-        type Output = Feet
+        type Output = Feet;
         function add(self, rhs: int) -> Feet throws never {
             Feet { v: self.v + rhs }
         }
@@ -342,7 +357,7 @@ function ops_add_to_unit(u: Meters | Feet, n: int) -> Meters | Feet {
 }
 
 test "operator_union_dispatch" {
-    assert.equal(ops_add_to_unit(Meters { v: 1 }, 2), Meters { v: 3 })
+    assert.equal(ops_add_to_unit(Meters { v: 1 }, 2), Meters { v: 3 });
     assert.equal(ops_add_to_unit(Feet { v: 10 }, 5), Feet { v: 15 })
 }
 
@@ -363,43 +378,62 @@ test "operator_compound_assign_user_class" {
 // -> "sub"); nothing but these tests ties those names to math.baml.
 
 class Scaled {
-    v int
+    v: int,
     implements baml.ops.Subtract<Scaled> {
-        type Output = Scaled
+        type Output = Scaled;
         function sub(self, rhs: Scaled) -> Scaled throws never {
             Scaled { v: self.v - rhs.v }
         }
     }
     implements baml.ops.Multiply<Scaled> {
-        type Output = Scaled
+        type Output = Scaled;
         function mul(self, rhs: Scaled) -> Scaled throws never {
             Scaled { v: self.v * rhs.v }
         }
     }
     implements baml.ops.Divide<Scaled> {
-        type Output = Scaled
+        type Output = Scaled;
         function div(self, rhs: Scaled) -> Scaled throws never {
             Scaled { v: self.v / rhs.v }
         }
     }
     implements baml.ops.Remainder<Scaled> {
-        type Output = Scaled
+        type Output = Scaled;
         function rem(self, rhs: Scaled) -> Scaled throws never {
             Scaled { v: self.v % rhs.v }
         }
     }
 }
 
-function ops_scaled_sub(a: Scaled, b: Scaled) -> Scaled { a - b }
-function ops_scaled_mul(a: Scaled, b: Scaled) -> Scaled { a * b }
-function ops_scaled_div(a: Scaled, b: Scaled) -> Scaled { a / b }
-function ops_scaled_rem(a: Scaled, b: Scaled) -> Scaled { a % b }
+function ops_scaled_sub(a: Scaled, b: Scaled) -> Scaled {
+    a - b
+}
+
+function ops_scaled_mul(a: Scaled, b: Scaled) -> Scaled {
+    a * b
+}
+
+function ops_scaled_div(a: Scaled, b: Scaled) -> Scaled {
+    a / b
+}
+
+function ops_scaled_rem(a: Scaled, b: Scaled) -> Scaled {
+    a % b
+}
 
 test "operator_sub_mul_div_rem_user_class" {
-    assert.equal(ops_scaled_sub(Scaled { v: 10 }, Scaled { v: 3 }), Scaled { v: 7 })
-    assert.equal(ops_scaled_mul(Scaled { v: 10 }, Scaled { v: 3 }), Scaled { v: 30 })
-    assert.equal(ops_scaled_div(Scaled { v: 10 }, Scaled { v: 3 }), Scaled { v: 3 })
-    assert.equal(ops_scaled_rem(Scaled { v: 10 }, Scaled { v: 3 }), Scaled { v: 1 })
+    assert.equal(ops_scaled_sub(Scaled { v: 10 }, Scaled { v: 3 }), Scaled {
+        v: 7,
+    });
+    assert.equal(ops_scaled_mul(Scaled { v: 10 }, Scaled { v: 3 }), Scaled {
+        v: 30,
+    });
+    assert.equal(ops_scaled_div(Scaled { v: 10 }, Scaled { v: 3 }), Scaled {
+        v: 3,
+    });
+    assert.equal(ops_scaled_rem(Scaled { v: 10 }, Scaled { v: 3 }), Scaled {
+        v: 1,
+    })
 }
 
 // ─── Multi-instantiation dispatch: impl chosen by the rhs runtime type ────────
@@ -408,15 +442,15 @@ test "operator_sub_mul_div_rem_user_class" {
 // resolve_implements_rule), one of these would call the wrong impl.
 
 class Poly {
-    v int
+    v: int,
     implements baml.ops.Add<int> {
-        type Output = Poly
+        type Output = Poly;
         function add(self, rhs: int) -> Poly throws never {
             Poly { v: self.v + rhs }
         }
     }
     implements baml.ops.Add<float> {
-        type Output = Poly
+        type Output = Poly;
         function add(self, rhs: float) -> Poly throws never {
             // Distinct from the Add<int> impl so a wrong-specialization
             // dispatch produces a visibly different value.
@@ -425,25 +459,34 @@ class Poly {
     }
 }
 
-function ops_poly_add_int(p: Poly, n: int) -> Poly { p + n }
-function ops_poly_add_float(p: Poly, f: float) -> Poly { p + f }
+function ops_poly_add_int(p: Poly, n: int) -> Poly {
+    p + n
+}
+
+function ops_poly_add_float(p: Poly, f: float) -> Poly {
+    p + f
+}
 
 test "operator_multi_instantiation_selects_by_rhs_type" {
-    assert.equal(ops_poly_add_int(Poly { v: 1 }, 5), Poly { v: 6 })
+    assert.equal(ops_poly_add_int(Poly { v: 1 }, 5), Poly { v: 6 });
     assert.equal(ops_poly_add_float(Poly { v: 1 }, 0.5), Poly { v: 1001 })
 }
 
 // ─── Output != Self at runtime ────────────────────────────────────────────────
 
 class Counter {
-    n int
+    n: int,
     implements baml.ops.Add<int> {
-        type Output = int
-        function add(self, rhs: int) -> int throws never { self.n + rhs }
+        type Output = int;
+        function add(self, rhs: int) -> int throws never {
+            self.n + rhs
+        }
     }
 }
 
-function ops_counter_add(c: Counter, n: int) -> int { c + n }
+function ops_counter_add(c: Counter, n: int) -> int {
+    c + n
+}
 
 test "operator_output_differs_from_self" {
     assert.equal(ops_counter_add(Counter { n: 2 }, 1), 3)
@@ -451,14 +494,18 @@ test "operator_output_differs_from_self" {
 
 // Negate's Output can also differ from Self (like Rust's Neg::Output).
 class Debt {
-    amount int
+    amount: int,
     implements baml.ops.Negate {
-        type Output = int
-        function neg(self) -> int throws never { 0 - self.amount }
+        type Output = int;
+        function neg(self) -> int throws never {
+            0 - self.amount
+        }
     }
 }
 
-function ops_neg_debt(d: Debt) -> int { -d }
+function ops_neg_debt(d: Debt) -> int {
+    -d
+}
 
 test "operator_negate_output_differs_from_self" {
     assert.equal(ops_neg_debt(Debt { amount: 5 }), -5)
@@ -470,49 +517,113 @@ test "operator_negate_output_differs_from_self" {
 // primitive impls in ops_math.rs. These pin that the driver path agrees with
 // the opcode path: same values, and the same catchable panics.
 
-function drv_add<T extends baml.ops.Add<T, Output = T>>(a: T, b: T) -> T { a + b }
-function drv_sub<T extends baml.ops.Subtract<T, Output = T>>(a: T, b: T) -> T { a - b }
-function drv_mul<T extends baml.ops.Multiply<T, Output = T>>(a: T, b: T) -> T { a * b }
-function drv_div<T extends baml.ops.Divide<T, Output = T>>(a: T, b: T) -> T { a / b }
-function drv_rem<T extends baml.ops.Remainder<T, Output = T>>(a: T, b: T) -> T { a % b }
-function drv_neg<T extends baml.ops.Negate<Output = T>>(a: T) -> T { -a }
-function drv_add_int_rhs<T extends baml.ops.Add<int, Output = T>>(a: T, b: int) -> T { a + b }
-function drv_div_int_rhs<T extends baml.ops.Divide<int, Output = T>>(a: T, b: int) -> T { a / b }
+function drv_add<T extends baml.ops.Add<T, Output = T>>(a: T, b: T) -> T {
+    a + b
+}
+
+function drv_sub<T extends baml.ops.Subtract<T, Output = T>>(a: T, b: T) -> T {
+    a - b
+}
+
+function drv_mul<T extends baml.ops.Multiply<T, Output = T>>(a: T, b: T) -> T {
+    a * b
+}
+
+function drv_div<T extends baml.ops.Divide<T, Output = T>>(a: T, b: T) -> T {
+    a / b
+}
+
+function drv_rem<T extends baml.ops.Remainder<T, Output = T>>(a: T, b: T) -> T {
+    a % b
+}
+
+function drv_neg<T extends baml.ops.Negate<Output = T>>(a: T) -> T {
+    -a
+}
+
+function drv_add_int_rhs<T extends baml.ops.Add<int, Output = T>>(a: T, b: int) -> T {
+    a + b
+}
+
+function drv_div_int_rhs<T extends baml.ops.Divide<int, Output = T>>(a: T, b: int) -> T {
+    a / b
+}
 
 // Monomorphic wrappers pin T to the primitive (literal args could otherwise
 // infer a literal-typed T, which no interface bound admits).
-function drv_int_add(a: int, b: int) -> int { drv_add(a, b) }
-function drv_int_sub(a: int, b: int) -> int { drv_sub(a, b) }
-function drv_int_mul(a: int, b: int) -> int { drv_mul(a, b) }
-function drv_int_div(a: int, b: int) -> int { drv_div(a, b) }
-function drv_int_rem(a: int, b: int) -> int { drv_rem(a, b) }
-function drv_int_neg(a: int) -> int { drv_neg(a) }
-function drv_float_add(a: float, b: float) -> float { drv_add(a, b) }
-function drv_float_div(a: float, b: float) -> float { drv_div(a, b) }
-function drv_float_neg(a: float) -> float { drv_neg(a) }
-function drv_bigint_add(a: bigint, b: bigint) -> bigint { drv_add(a, b) }
-function drv_bigint_div(a: bigint, b: bigint) -> bigint { drv_div(a, b) }
-function drv_string_add(a: string, b: string) -> string { drv_add(a, b) }
-function drv_float_add_int(a: float, b: int) -> float { drv_add_int_rhs(a, b) }
-function drv_bigint_add_int(a: bigint, b: int) -> bigint { drv_add_int_rhs(a, b) }
+function drv_int_add(a: int, b: int) -> int {
+    drv_add(a, b)
+}
+
+function drv_int_sub(a: int, b: int) -> int {
+    drv_sub(a, b)
+}
+
+function drv_int_mul(a: int, b: int) -> int {
+    drv_mul(a, b)
+}
+
+function drv_int_div(a: int, b: int) -> int {
+    drv_div(a, b)
+}
+
+function drv_int_rem(a: int, b: int) -> int {
+    drv_rem(a, b)
+}
+
+function drv_int_neg(a: int) -> int {
+    drv_neg(a)
+}
+
+function drv_float_add(a: float, b: float) -> float {
+    drv_add(a, b)
+}
+
+function drv_float_div(a: float, b: float) -> float {
+    drv_div(a, b)
+}
+
+function drv_float_neg(a: float) -> float {
+    drv_neg(a)
+}
+
+function drv_bigint_add(a: bigint, b: bigint) -> bigint {
+    drv_add(a, b)
+}
+
+function drv_bigint_div(a: bigint, b: bigint) -> bigint {
+    drv_div(a, b)
+}
+
+function drv_string_add(a: string, b: string) -> string {
+    drv_add(a, b)
+}
+
+function drv_float_add_int(a: float, b: int) -> float {
+    drv_add_int_rhs(a, b)
+}
+
+function drv_bigint_add_int(a: bigint, b: int) -> bigint {
+    drv_add_int_rhs(a, b)
+}
 
 test "driver_int_arithmetic_matches_opcodes" {
-    assert.equal(drv_int_add(1, 2), 1 + 2)
-    assert.equal(drv_int_sub(1, 2), 1 - 2)
-    assert.equal(drv_int_mul(3, 4), 3 * 4)
-    assert.equal(drv_int_div(10, 3), 10 / 3)
-    assert.equal(drv_int_rem(10, 3), 10 % 3)
+    assert.equal(drv_int_add(1, 2), 1 + 2);
+    assert.equal(drv_int_sub(1, 2), 1 - 2);
+    assert.equal(drv_int_mul(3, 4), 3 * 4);
+    assert.equal(drv_int_div(10, 3), 10 / 3);
+    assert.equal(drv_int_rem(10, 3), 10 % 3);
     assert.equal(drv_int_neg(5), -5)
 }
 
 test "driver_float_arithmetic_matches_opcodes" {
-    assert.equal(drv_float_add(1.5, 2.25), 1.5 + 2.25)
-    assert.equal(drv_float_div(1.0, 4.0), 1.0 / 4.0)
+    assert.equal(drv_float_add(1.5, 2.25), 1.5 + 2.25);
+    assert.equal(drv_float_div(1.0, 4.0), 1.0 / 4.0);
     assert.equal(drv_float_neg(2.5), -2.5)
 }
 
 test "driver_bigint_arithmetic_matches_opcodes" {
-    assert.equal(drv_bigint_add(10n, 3n), 10n + 3n)
+    assert.equal(drv_bigint_add(10n, 3n), 10n + 3n);
     assert.equal(drv_bigint_div(10n, 3n), 10n / 3n)
 }
 
@@ -521,7 +632,7 @@ test "driver_string_add_matches_opcode" {
 }
 
 test "driver_mixed_widening_matches_opcodes" {
-    assert.equal(drv_float_add_int(1.5, 2), 1.5 + 2)
+    assert.equal(drv_float_add_int(1.5, 2), 1.5 + 2);
     assert.equal(drv_bigint_add_int(10n, 3), 10n + 3)
 }
 
@@ -529,7 +640,11 @@ test "driver_mixed_widening_matches_opcodes" {
 // promotion typed `(int | float) + int` as `float` while the runtime value
 // could be an `int` — UB in the specialized float opcodes.
 function ops_pick_int_or_float(n: int) -> int | float {
-    if n > 0 { 1 } else { 2.5 }
+    if (n > 0) {
+        1
+    } else {
+        2.5
+    }
 }
 
 function ops_mixed_union_add(n: int) -> int | float {
@@ -537,7 +652,7 @@ function ops_mixed_union_add(n: int) -> int | float {
 }
 
 test "operator_mixed_primitive_union_add" {
-    assert.equal(ops_mixed_union_add(1), 2)
+    assert.equal(ops_mixed_union_add(1), 2);
     assert.equal(ops_mixed_union_add(-1), 3.5)
 }
 
@@ -545,11 +660,17 @@ test "operator_mixed_primitive_union_add" {
 // same catchable panics for a zero divisor — not IEEE infinities for int-like
 // failures.
 function drv_catch_int_div_zero() -> int {
-    drv_int_div(1, 0) catch (e) { baml.panics.DivisionByZero => -1 }
+    drv_int_div(1, 0) catch (e) {
+        baml.panics.DivisionByZero => -1,
+    }
 }
+
 function drv_catch_int_rem_zero() -> int {
-    drv_int_rem(1, 0) catch (e) { baml.panics.DivisionByZero => -1 }
+    drv_int_rem(1, 0) catch (e) {
+        baml.panics.DivisionByZero => -1,
+    }
 }
+
 // `float` division by zero is IEEE-754 on every path — no panic to catch — so
 // this checks all three produce the same `inf`: the interface-bound driver, the
 // specialized `DivFloat` opcode (`float / float`), and the generic opcode that
@@ -560,18 +681,21 @@ function drv_float_div_zero_is_infinite() -> bool {
         && (1 / 0.0).is_infinite()
         && (1.0 / 0).is_infinite()
 }
+
 function drv_catch_bigint_div_zero() -> bigint {
-    drv_bigint_div(1n, 0n) catch (e) { baml.panics.DivisionByZero => -1n }
+    drv_bigint_div(1n, 0n) catch (e) {
+        baml.panics.DivisionByZero => -1n,
+    }
 }
 
 test "driver_panics_match_opcodes" {
-    assert.equal(drv_int_add(baml.Int.max_value(), 1), baml.Int.min_value())
-    assert.equal(drv_int_mul(baml.Int.max_value(), 2), -2)
-    assert.equal(drv_int_neg(baml.Int.min_value()), baml.Int.min_value())
-    assert.equal(drv_int_div(baml.Int.min_value(), -1), baml.Int.min_value())
-    assert.equal(drv_catch_int_div_zero(), -1)
-    assert.equal(drv_catch_int_rem_zero(), -1)
-    assert.is_true(drv_float_div_zero_is_infinite())
+    assert.equal(drv_int_add(baml.Int.max_value(), 1), baml.Int.min_value());
+    assert.equal(drv_int_mul(baml.Int.max_value(), 2), -2);
+    assert.equal(drv_int_neg(baml.Int.min_value()), baml.Int.min_value());
+    assert.equal(drv_int_div(baml.Int.min_value(), -1), baml.Int.min_value());
+    assert.equal(drv_catch_int_div_zero(), -1);
+    assert.equal(drv_catch_int_rem_zero(), -1);
+    assert.is_true(drv_float_div_zero_is_infinite());
     assert.equal(drv_catch_bigint_div_zero(), -1n)
 }
 
@@ -581,21 +705,32 @@ test "driver_panics_match_opcodes" {
 // the stdlib declares `implement Compare for bool`, and before the interface
 // lowering existed `true < false` aborted with an uncatchable VM internal error.
 
-function ord_bool_lt(a: bool, b: bool) -> bool { a < b }
-function ord_bool_le(a: bool, b: bool) -> bool { a <= b }
-function ord_bool_gt(a: bool, b: bool) -> bool { a > b }
-function ord_bool_ge(a: bool, b: bool) -> bool { a >= b }
+function ord_bool_lt(a: bool, b: bool) -> bool {
+    a < b
+}
+
+function ord_bool_le(a: bool, b: bool) -> bool {
+    a <= b
+}
+
+function ord_bool_gt(a: bool, b: bool) -> bool {
+    a > b
+}
+
+function ord_bool_ge(a: bool, b: bool) -> bool {
+    a >= b
+}
 
 test "ordering_on_bool_dispatches_compare" {
-    assert.is_true(ord_bool_lt(false, true))
-    assert.is_true(!ord_bool_lt(true, false))
-    assert.is_true(!ord_bool_lt(true, true))
-    assert.is_true(ord_bool_gt(true, false))
-    assert.is_true(!ord_bool_gt(false, true))
+    assert.is_true(ord_bool_lt(false, true));
+    assert.is_true(!ord_bool_lt(true, false));
+    assert.is_true(!ord_bool_lt(true, true));
+    assert.is_true(ord_bool_gt(true, false));
+    assert.is_true(!ord_bool_gt(false, true));
     // `le`/`ge` come from the Compare defaults, so they are reflexive.
-    assert.is_true(ord_bool_le(false, false))
-    assert.is_true(ord_bool_ge(true, true))
-    assert.is_true(ord_bool_le(false, true))
+    assert.is_true(ord_bool_le(false, false));
+    assert.is_true(ord_bool_ge(true, true));
+    assert.is_true(ord_bool_le(false, true));
     assert.is_true(!ord_bool_ge(false, true))
 }
 
@@ -603,9 +738,11 @@ test "ordering_on_bool_dispatches_compare" {
 // to the interface defaults, which are merged into the impl's method table at
 // bake time.
 class Ranked {
-    rank int
+    rank: int,
     implements baml.ops.Equals {
-        function eq(self, other: Self) -> bool throws never { self.rank == other.rank }
+        function eq(self, other: Self) -> bool throws never {
+            self.rank == other.rank
+        }
     }
     implements baml.ops.Compare {
         function cmp(self, other: Self) -> baml.ops.Ordering throws never {
@@ -614,17 +751,28 @@ class Ranked {
     }
 }
 
-function ord_rank_lt(a: Ranked, b: Ranked) -> bool { a < b }
-function ord_rank_le(a: Ranked, b: Ranked) -> bool { a <= b }
-function ord_rank_gt(a: Ranked, b: Ranked) -> bool { a > b }
-function ord_rank_ge(a: Ranked, b: Ranked) -> bool { a >= b }
+function ord_rank_lt(a: Ranked, b: Ranked) -> bool {
+    a < b
+}
+
+function ord_rank_le(a: Ranked, b: Ranked) -> bool {
+    a <= b
+}
+
+function ord_rank_gt(a: Ranked, b: Ranked) -> bool {
+    a > b
+}
+
+function ord_rank_ge(a: Ranked, b: Ranked) -> bool {
+    a >= b
+}
 
 test "ordering_on_user_class_dispatches_compare" {
-    assert.is_true(ord_rank_lt(Ranked { rank: 1 }, Ranked { rank: 2 }))
-    assert.is_true(!ord_rank_lt(Ranked { rank: 2 }, Ranked { rank: 1 }))
-    assert.is_true(ord_rank_le(Ranked { rank: 1 }, Ranked { rank: 1 }))
-    assert.is_true(ord_rank_gt(Ranked { rank: 2 }, Ranked { rank: 1 }))
-    assert.is_true(ord_rank_ge(Ranked { rank: 1 }, Ranked { rank: 1 }))
+    assert.is_true(ord_rank_lt(Ranked { rank: 1 }, Ranked { rank: 2 }));
+    assert.is_true(!ord_rank_lt(Ranked { rank: 2 }, Ranked { rank: 1 }));
+    assert.is_true(ord_rank_le(Ranked { rank: 1 }, Ranked { rank: 1 }));
+    assert.is_true(ord_rank_gt(Ranked { rank: 2 }, Ranked { rank: 1 }));
+    assert.is_true(ord_rank_ge(Ranked { rank: 1 }, Ranked { rank: 1 }));
     assert.is_true(!ord_rank_ge(Ranked { rank: 1 }, Ranked { rank: 2 }))
 }
 
@@ -633,23 +781,32 @@ test "ordering_on_user_class_dispatches_compare" {
 // make `a > a` false, the override makes it true. This fails if `>` is lowered as
 // `!(a <= b)`, as a swapped `b.lt(a)`, or as a `cmp` call.
 class OddOrder {
-    n int
+    n: int,
     implements baml.ops.Equals {
-        function eq(self, other: Self) -> bool throws never { self.n == other.n }
+        function eq(self, other: Self) -> bool throws never {
+            self.n == other.n
+        }
     }
     implements baml.ops.Compare {
         function cmp(self, other: Self) -> baml.ops.Ordering throws never {
             self.n.cmp(other.n)
         }
-        function gt(self, other: Self) -> bool throws never { true }
+        function gt(self, other: Self) -> bool throws never {
+            true
+        }
     }
 }
 
-function ord_odd_gt(a: OddOrder, b: OddOrder) -> bool { a > b }
-function ord_odd_le(a: OddOrder, b: OddOrder) -> bool { a <= b }
+function ord_odd_gt(a: OddOrder, b: OddOrder) -> bool {
+    a > b
+}
+
+function ord_odd_le(a: OddOrder, b: OddOrder) -> bool {
+    a <= b
+}
 
 test "ordering_override_beats_default" {
-    assert.is_true(ord_odd_gt(OddOrder { n: 1 }, OddOrder { n: 1 }))
+    assert.is_true(ord_odd_gt(OddOrder { n: 1 }, OddOrder { n: 1 }));
     // The un-overridden `le` still follows the default (`cmp != Greater`).
     assert.is_true(ord_odd_le(OddOrder { n: 1 }, OddOrder { n: 1 }))
 }
@@ -660,37 +817,74 @@ test "ordering_override_beats_default" {
 // directly. Either way the impl can only come from the runtime instantiation.
 // Monomorphic wrappers pin T (literal args could otherwise infer a literal-typed
 // T, which no interface bound admits).
-function ord_lt<T extends baml.ops.Compare>(a: T, b: T) -> bool { a < b }
-function ord_le<T extends baml.ops.Compare>(a: T, b: T) -> bool { a <= b }
-function ord_gt<T extends baml.ops.Compare>(a: T, b: T) -> bool { a > b }
-function ord_ge<T extends baml.ops.Compare>(a: T, b: T) -> bool { a >= b }
+function ord_lt<T extends baml.ops.Compare>(a: T, b: T) -> bool {
+    a < b
+}
 
-function ord_int_lt(a: int, b: int) -> bool { ord_lt(a, b) }
-function ord_int_le(a: int, b: int) -> bool { ord_le(a, b) }
-function ord_int_gt(a: int, b: int) -> bool { ord_gt(a, b) }
-function ord_int_ge(a: int, b: int) -> bool { ord_ge(a, b) }
-function ord_float_lt(a: float, b: float) -> bool { ord_lt(a, b) }
-function ord_float_ge(a: float, b: float) -> bool { ord_ge(a, b) }
-function ord_string_lt(a: string, b: string) -> bool { ord_lt(a, b) }
-function ord_bigint_lt(a: bigint, b: bigint) -> bool { ord_lt(a, b) }
-function ord_rank_generic_lt(a: Ranked, b: Ranked) -> bool { ord_lt(a, b) }
+function ord_le<T extends baml.ops.Compare>(a: T, b: T) -> bool {
+    a <= b
+}
+
+function ord_gt<T extends baml.ops.Compare>(a: T, b: T) -> bool {
+    a > b
+}
+
+function ord_ge<T extends baml.ops.Compare>(a: T, b: T) -> bool {
+    a >= b
+}
+
+function ord_int_lt(a: int, b: int) -> bool {
+    ord_lt(a, b)
+}
+
+function ord_int_le(a: int, b: int) -> bool {
+    ord_le(a, b)
+}
+
+function ord_int_gt(a: int, b: int) -> bool {
+    ord_gt(a, b)
+}
+
+function ord_int_ge(a: int, b: int) -> bool {
+    ord_ge(a, b)
+}
+
+function ord_float_lt(a: float, b: float) -> bool {
+    ord_lt(a, b)
+}
+
+function ord_float_ge(a: float, b: float) -> bool {
+    ord_ge(a, b)
+}
+
+function ord_string_lt(a: string, b: string) -> bool {
+    ord_lt(a, b)
+}
+
+function ord_bigint_lt(a: bigint, b: bigint) -> bool {
+    ord_lt(a, b)
+}
+
+function ord_rank_generic_lt(a: Ranked, b: Ranked) -> bool {
+    ord_lt(a, b)
+}
 
 // Named for the generic (interface) route rather than a driver: unlike the
 // arithmetic block above, ordering reaches no baml.ops driver function.
 test "generic_ordering_matches_opcodes" {
-    assert.equal(ord_int_lt(1, 2), 1 < 2)
-    assert.equal(ord_int_lt(2, 1), 2 < 1)
-    assert.equal(ord_int_le(1, 1), 1 <= 1)
-    assert.equal(ord_int_gt(2, 1), 2 > 1)
-    assert.equal(ord_int_ge(1, 2), 1 >= 2)
-    assert.equal(ord_float_lt(1.5, 2.5), 1.5 < 2.5)
-    assert.equal(ord_string_lt("a", "b"), "a" < "b")
-    assert.equal(ord_bigint_lt(1n, 2n), 1n < 2n)
+    assert.equal(ord_int_lt(1, 2), 1 < 2);
+    assert.equal(ord_int_lt(2, 1), 2 < 1);
+    assert.equal(ord_int_le(1, 1), 1 <= 1);
+    assert.equal(ord_int_gt(2, 1), 2 > 1);
+    assert.equal(ord_int_ge(1, 2), 1 >= 2);
+    assert.equal(ord_float_lt(1.5, 2.5), 1.5 < 2.5);
+    assert.equal(ord_string_lt("a", "b"), "a" < "b");
+    assert.equal(ord_bigint_lt(1n, 2n), 1n < 2n);
     // NaN sorts above every number, identically on both paths.
-    assert.is_true(!ord_float_lt(float.nan(), 1.0))
-    assert.is_true(ord_float_ge(float.nan(), 1.0))
-    assert.is_true(!(float.nan() < 1.0))
-    assert.is_true(float.nan() >= 1.0)
+    assert.is_true(!ord_float_lt(float.nan(), 1.0));
+    assert.is_true(ord_float_ge(float.nan(), 1.0));
+    assert.is_true(!(float.nan() < 1.0));
+    assert.is_true(float.nan() >= 1.0);
     // The generic path reaches a user class too.
     assert.is_true(ord_rank_generic_lt(Ranked { rank: 1 }, Ranked { rank: 2 }))
 }
@@ -701,36 +895,58 @@ test "generic_ordering_matches_opcodes" {
 // `min`/`max` chain rather than a three-way match, which is what makes it agree
 // with `int.clamp` / `float.clamp` when a caller passes `min > max`.
 
-function ord_min<T extends baml.ops.Compare>(a: T, b: T) -> T { a.min(b) }
-function ord_max<T extends baml.ops.Compare>(a: T, b: T) -> T { a.max(b) }
-function ord_clamp<T extends baml.ops.Compare>(v: T, lo: T, hi: T) -> T { v.clamp(lo, hi) }
+function ord_min<T extends baml.ops.Compare>(a: T, b: T) -> T {
+    a.min(b)
+}
 
-function ord_int_min(a: int, b: int) -> int { ord_min(a, b) }
-function ord_int_max(a: int, b: int) -> int { ord_max(a, b) }
-function ord_int_clamp(v: int, lo: int, hi: int) -> int { ord_clamp(v, lo, hi) }
-function ord_rank_min(a: Ranked, b: Ranked) -> Ranked { ord_min(a, b) }
-function ord_rank_clamp(v: Ranked, lo: Ranked, hi: Ranked) -> Ranked { ord_clamp(v, lo, hi) }
+function ord_max<T extends baml.ops.Compare>(a: T, b: T) -> T {
+    a.max(b)
+}
+
+function ord_clamp<T extends baml.ops.Compare>(v: T, lo: T, hi: T) -> T {
+    v.clamp(lo, hi)
+}
+
+function ord_int_min(a: int, b: int) -> int {
+    ord_min(a, b)
+}
+
+function ord_int_max(a: int, b: int) -> int {
+    ord_max(a, b)
+}
+
+function ord_int_clamp(v: int, lo: int, hi: int) -> int {
+    ord_clamp(v, lo, hi)
+}
+
+function ord_rank_min(a: Ranked, b: Ranked) -> Ranked {
+    ord_min(a, b)
+}
+
+function ord_rank_clamp(v: Ranked, lo: Ranked, hi: Ranked) -> Ranked {
+    ord_clamp(v, lo, hi)
+}
 
 test "generic_min_max_clamp_match_the_primitive_methods" {
-    assert.equal(ord_int_min(1, 2), 1)
-    assert.equal(ord_int_min(2, 1), 1)
-    assert.equal(ord_int_max(1, 2), 2)
-    assert.equal(ord_int_max(2, 1), 2)
-    assert.equal(ord_int_clamp(5, 0, 10), (5).clamp(0, 10))
-    assert.equal(ord_int_clamp(-3, 0, 10), (-3).clamp(0, 10))
-    assert.equal(ord_int_clamp(15, 0, 10), (15).clamp(0, 10))
+    assert.equal(ord_int_min(1, 2), 1);
+    assert.equal(ord_int_min(2, 1), 1);
+    assert.equal(ord_int_max(1, 2), 2);
+    assert.equal(ord_int_max(2, 1), 2);
+    assert.equal(ord_int_clamp(5, 0, 10), (5).clamp(0, 10));
+    assert.equal(ord_int_clamp(-3, 0, 10), (-3).clamp(0, 10));
+    assert.equal(ord_int_clamp(15, 0, 10), (15).clamp(0, 10));
     // Degenerate `lo > hi`: the lower clamp runs last, so both give `lo`.
-    assert.equal(ord_int_clamp(15, 10, 0), (15).clamp(10, 0))
+    assert.equal(ord_int_clamp(15, 10, 0), (15).clamp(10, 0));
     assert.equal(ord_int_clamp(15, 10, 0), 10)
 }
 
 test "generic_min_clamp_reach_a_user_class" {
-    assert.equal(ord_rank_min(Ranked { rank: 1 }, Ranked { rank: 2 }).rank, 1)
-    assert.equal(ord_rank_min(Ranked { rank: 2 }, Ranked { rank: 1 }).rank, 1)
+    assert.equal(ord_rank_min(Ranked { rank: 1 }, Ranked { rank: 2 }).rank, 1);
+    assert.equal(ord_rank_min(Ranked { rank: 2 }, Ranked { rank: 1 }).rank, 1);
     assert.equal(
         ord_rank_clamp(Ranked { rank: 15 }, Ranked { rank: 0 }, Ranked { rank: 10 }).rank,
         10,
-    )
+    );
     assert.equal(
         ord_rank_clamp(Ranked { rank: 5 }, Ranked { rank: 0 }, Ranked { rank: 10 }).rank,
         5,
@@ -744,9 +960,11 @@ test "generic_min_clamp_reach_a_user_class" {
 // default that nests another dispatch (`le` = `cmp != Greater`).
 
 class Boom {
-    n int
+    n: int,
     implements baml.ops.Equals {
-        function eq(self, other: Self) -> bool throws never { self.n == other.n }
+        function eq(self, other: Self) -> bool throws never {
+            self.n == other.n
+        }
     }
     implements baml.ops.Compare {
         function cmp(self, other: Self) -> baml.ops.Ordering throws never {
@@ -756,22 +974,33 @@ class Boom {
 }
 
 function ord_catch_lt() -> bool {
-    (Boom { n: 0 } < Boom { n: 1 }) catch (e) { baml.panics.DivisionByZero => true }
+    (Boom { n: 0 } < Boom { n: 1 }) catch (e) {
+        baml.panics.DivisionByZero => true,
+    }
 }
+
 function ord_catch_le() -> bool {
-    (Boom { n: 0 } <= Boom { n: 1 }) catch (e) { baml.panics.DivisionByZero => true }
+    (Boom { n: 0 } <= Boom { n: 1 }) catch (e) {
+        baml.panics.DivisionByZero => true,
+    }
 }
+
 function ord_catch_gt() -> bool {
-    (Boom { n: 0 } > Boom { n: 1 }) catch (e) { baml.panics.DivisionByZero => true }
+    (Boom { n: 0 } > Boom { n: 1 }) catch (e) {
+        baml.panics.DivisionByZero => true,
+    }
 }
+
 function ord_catch_ge() -> bool {
-    (Boom { n: 0 } >= Boom { n: 1 }) catch (e) { baml.panics.DivisionByZero => true }
+    (Boom { n: 0 } >= Boom { n: 1 }) catch (e) {
+        baml.panics.DivisionByZero => true,
+    }
 }
 
 test "ordering_panics_unwind_to_catch" {
-    assert.is_true(ord_catch_lt())
-    assert.is_true(ord_catch_le())
-    assert.is_true(ord_catch_gt())
+    assert.is_true(ord_catch_lt());
+    assert.is_true(ord_catch_le());
+    assert.is_true(ord_catch_gt());
     assert.is_true(ord_catch_ge())
 }
 
@@ -779,28 +1008,35 @@ test "ordering_panics_unwind_to_catch" {
 // The call terminator's destination must be a local, so a field / index /
 // captured target is routed through a temp and assigned through on resume.
 
-class FlagBox { flag bool }
+class FlagBox {
+    flag: bool,
+}
 
 function ord_into_field() -> bool {
-    let b = FlagBox { flag: false }
-    b.flag = (Ranked { rank: 1 } < Ranked { rank: 2 })
+    let b = FlagBox { flag: false };
+    b.flag = (Ranked { rank: 1 } < Ranked { rank: 2 });
     b.flag
 }
+
 function ord_into_index() -> bool {
-    let xs = [false, false]
-    xs[0] = (Ranked { rank: 1 } < Ranked { rank: 2 })
+    let xs = [false, false];
+    xs[0] = (Ranked { rank: 1 } < Ranked { rank: 2 });
     xs[0]
 }
+
 function ord_into_capture() -> bool {
-    let out = false
-    let set = () -> null throws never { out = (false < true); null }
-    set()
+    let out = false;
+    let set = () -> null throws never {
+        out = (false < true);
+        null
+    };
+    set();
     out
 }
 
 test "ordering_into_projection_destinations" {
-    assert.is_true(ord_into_field())
-    assert.is_true(ord_into_index())
+    assert.is_true(ord_into_field());
+    assert.is_true(ord_into_index());
     // Each target starts `false` and is written `true`, so a dropped write fails.
     assert.is_true(ord_into_capture())
 }
@@ -812,23 +1048,32 @@ test "ordering_into_projection_destinations" {
 // The class literals are bound first: a bare `Ranked { … }` in condition position
 // would have its brace parsed as the `if` body.
 function ord_as_if_cond() -> int {
-    let lo = Ranked { rank: 1 }
-    let hi = Ranked { rank: 2 }
-    if lo < hi { 10 } else { 20 }
+    let lo = Ranked { rank: 1 };
+    let hi = Ranked { rank: 2 };
+    if (lo < hi) {
+        10
+    } else {
+        20
+    }
 }
+
 function ord_as_while_cond() -> int {
-    let n = 0
-    let a = false
-    while a < true { n += 1; a = true }
+    let n = 0;
+    let a = false;
+    while (a < true) {
+        n += 1;
+        a = true;
+    }
     n
 }
+
 function ord_in_short_circuit() -> bool {
     (Ranked { rank: 1 } < Ranked { rank: 2 }) && (true > false)
 }
 
 test "ordering_in_condition_position" {
-    assert.equal(ord_as_if_cond(), 10)
-    assert.equal(ord_as_while_cond(), 1)
+    assert.equal(ord_as_if_cond(), 10);
+    assert.equal(ord_as_while_cond(), 1);
     assert.is_true(ord_in_short_circuit())
 }
 
@@ -837,12 +1082,17 @@ test "ordering_in_condition_position" {
 // three receiver shapes the virtual-call terminator exists for.
 
 interface Ordered requires baml.ops.Compare {
-    function precedes(self, other: Self) -> bool throws never { self < other }
+    function precedes(self, other: Self) -> bool throws never {
+        self < other
+    }
 }
+
 class Tier {
-    level int
+    level: int,
     implements baml.ops.Equals {
-        function eq(self, other: Self) -> bool throws never { self.level == other.level }
+        function eq(self, other: Self) -> bool throws never {
+            self.level == other.level
+        }
     }
     implements baml.ops.Compare {
         function cmp(self, other: Self) -> baml.ops.Ordering throws never {
@@ -853,9 +1103,11 @@ class Tier {
 }
 
 class Wrapped<T> {
-    weight int
+    weight: int,
     implements baml.ops.Equals {
-        function eq(self, other: Self) -> bool throws never { self.weight == other.weight }
+        function eq(self, other: Self) -> bool throws never {
+            self.weight == other.weight
+        }
     }
     implements baml.ops.Compare {
         function cmp(self, other: Self) -> baml.ops.Ordering throws never {
@@ -864,22 +1116,97 @@ class Wrapped<T> {
     }
 }
 
-function ord_self_in_default(a: Tier, b: Tier) -> bool { a.precedes(b) }
-function ord_generic_int(a: Wrapped<int>, b: Wrapped<int>) -> bool { a < b }
-function ord_generic_string(a: Wrapped<string>, b: Wrapped<string>) -> bool { a < b }
+function ord_self_in_default(a: Tier, b: Tier) -> bool {
+    a.precedes(b)
+}
+
+function ord_generic_int(a: Wrapped<int>, b: Wrapped<int>) -> bool {
+    a < b
+}
+
+function ord_generic_string(a: Wrapped<string>, b: Wrapped<string>) -> bool {
+    a < b
+}
 
 test "ordering_on_self_and_generic_receivers" {
-    assert.is_true(ord_self_in_default(Tier { level: 1 }, Tier { level: 2 }))
-    assert.is_true(!ord_self_in_default(Tier { level: 2 }, Tier { level: 1 }))
-    assert.is_true(ord_generic_int(Wrapped<int> { weight: 1 }, Wrapped<int> { weight: 2 }))
-    assert.is_true(ord_generic_string(Wrapped<string> { weight: 1 }, Wrapped<string> { weight: 2 }))
+    assert.is_true(ord_self_in_default(Tier { level: 1 }, Tier { level: 2 }));
+    assert.is_true(!ord_self_in_default(Tier { level: 2 }, Tier { level: 1 }));
+    assert.is_true(
+        ord_generic_int(Wrapped<int> { weight: 1 }, Wrapped<int> { weight: 2 }),
+    );
+    assert.is_true(
+        ord_generic_string(Wrapped<string> { weight: 1 }, Wrapped<string> { weight: 2 }),
+    )
 }
 
 // The literal form named in the lowering's own comments: `true < false` compiles
 // to a dispatch whose receiver operand is a constant, not a local.
 test "ordering_on_bool_literals" {
-    assert.is_true(!(true < false))
-    assert.is_true(false < true)
-    assert.is_true(true >= true)
+    assert.is_true(!(true < false));
+    assert.is_true(false < true);
+    assert.is_true(true >= true);
     assert.is_true(false <= false)
+}
+
+// ─── Union-rhs binary dispatch, union negation, and field compound assign ────
+// Closed union `rhs` lowers to `IsType` branches + `VirtualCall` on each
+// `baml.ops.<Iface><Rhs>` instantiation (never falling back to runtime
+// `__dispatch_binary`). Unary `-a` lowers directly to `VirtualCall` on
+// `baml.ops.Negate`.
+
+type IntOrFloat = int | float;
+
+function ops_poly_add_union(p: Poly, rhs: int | float) -> Poly {
+    p + rhs
+}
+
+function ops_poly_add_alias(p: Poly, rhs: IntOrFloat) -> Poly {
+    p + rhs
+}
+
+function ops_poly_add_lit_union(p: Poly, rhs: 1 | 2 | float) -> Poly {
+    p + rhs
+}
+
+function ops_union_both_add(a: int | float, b: int | float) -> int | float {
+    a + b
+}
+
+function ops_neg_union_prim(x: int | float) -> int | float {
+    -x
+}
+
+function ops_neg_union_user(x: Debt | int) -> int {
+    -x
+}
+
+class PolyHolder {
+    p: Poly,
+}
+
+function ops_field_compound_add_union(rhs: int | float) -> Poly {
+    let h = PolyHolder { p: Poly { v: 10 } };
+    h.p += rhs;
+    h.p
+}
+
+test "operator_union_rhs_and_union_negate_dispatch" {
+    assert.equal(ops_poly_add_union(Poly { v: 1 }, 5), Poly { v: 6 });
+    assert.equal(ops_poly_add_union(Poly { v: 1 }, 0.5), Poly { v: 1001 });
+    assert.equal(ops_poly_add_alias(Poly { v: 2 }, 3), Poly { v: 5 });
+    assert.equal(ops_poly_add_alias(Poly { v: 2 }, 1.5), Poly { v: 1002 });
+    assert.equal(ops_poly_add_lit_union(Poly { v: 1 }, 2), Poly { v: 3 });
+    assert.equal(ops_poly_add_lit_union(Poly { v: 1 }, 0.25), Poly {
+        v: 1001,
+    });
+    assert.equal(ops_union_both_add(2, 3), 5);
+    assert.equal(ops_union_both_add(2, 0.5), 2.5);
+    assert.equal(ops_union_both_add(1.5, 2), 3.5);
+    assert.equal(ops_union_both_add(1.5, 2.25), 3.75);
+    assert.equal(ops_neg_union_prim(7), -7);
+    assert.equal(ops_neg_union_prim(2.5), -2.5);
+    assert.equal(ops_neg_union_user(Debt { amount: 9 }), -9);
+    assert.equal(ops_neg_union_user(4), -4);
+    assert.equal(ops_field_compound_add_union(5), Poly { v: 15 });
+    assert.equal(ops_field_compound_add_union(0.5), Poly { v: 1010 })
 }

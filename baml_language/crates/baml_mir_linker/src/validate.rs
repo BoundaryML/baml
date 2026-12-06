@@ -868,6 +868,37 @@ impl Validator<'_> {
                 Self::validate_place(future, local_count, capture_count, ctx)?;
                 Self::validate_place(destination, local_count, capture_count, ctx)?;
             }
+            Terminator::HeapCall {
+                op,
+                type_args,
+                args,
+                destination,
+                ..
+            } => {
+                if type_args.len() != op.type_arity() {
+                    return Err(fail(format!(
+                        "{ctx}: HeapCall `{}` expects {} type args, got {}",
+                        op.name(),
+                        op.type_arity(),
+                        type_args.len()
+                    )));
+                }
+                if args.len() != op.value_arity() {
+                    return Err(fail(format!(
+                        "{ctx}: HeapCall `{}` expects {} value args, got {}",
+                        op.name(),
+                        op.value_arity(),
+                        args.len()
+                    )));
+                }
+                for arg in type_args {
+                    self.validate_operand(arg, local_count, capture_count, ctx)?;
+                }
+                for arg in args {
+                    self.validate_operand(arg, local_count, capture_count, ctx)?;
+                }
+                Self::validate_place(destination, local_count, capture_count, ctx)?;
+            }
             Terminator::Throw { value } => {
                 self.validate_operand(value, local_count, capture_count, ctx)?;
             }
@@ -914,6 +945,19 @@ impl Validator<'_> {
             Rvalue::ConcatStrings(parts) => {
                 for part in parts {
                     self.validate_operand(part, local_count, capture_count, ctx)?;
+                }
+            }
+            Rvalue::Heap { op, args } => {
+                if args.len() != op.value_arity() {
+                    return Err(fail(format!(
+                        "{ctx}: Rvalue::Heap `{}` expects {} value args, got {}",
+                        op.name(),
+                        op.value_arity(),
+                        args.len()
+                    )));
+                }
+                for arg in args {
+                    self.validate_operand(arg, local_count, capture_count, ctx)?;
                 }
             }
             Rvalue::Array(elem_ty, elems) => {

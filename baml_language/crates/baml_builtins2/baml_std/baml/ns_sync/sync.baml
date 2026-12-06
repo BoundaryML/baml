@@ -89,25 +89,55 @@ function atomic<R, E>(key: reflect.AnyClass | reflect.AnyClass[], fn: () -> R th
 
 /// (internal) `key` itself, or a copy of a list key: what the block holds,
 /// whatever `fn` does to the list.
-//rust:gc
-rust function _held<K>(key: K) -> K throws never
+//baml:trust_me_bro
+function _held<K>(key: K) -> K throws never {
+    `
+        bb0: {
+            _0 = heap.sync_held(copy _1);
+            return;
+        }
+    `
+}
 
 /// (internal) Takes `key`'s objects, or re-enters those this task holds;
 /// returns null. When another task holds any of the rest, queues this one and
 /// returns its place in line.
-//rust:gc
-rust function _enter(key: reflect.AnyClass | reflect.AnyClass[]) -> Ticket? throws never
+//baml:trust_me_bro
+function _enter(key: reflect.AnyClass | reflect.AnyClass[]) -> Ticket? throws never {
+    `
+        bb0: {
+            _0 = heap.sync_enter(copy _1);
+            return;
+        }
+    `
+}
 
 /// (internal) Waits until the keys queued for by `_enter` are this task's.
-//rust:async
-rust function _wait(ticket: Ticket) -> null throws never
+//baml:trust_me_bro(suspend)
+function _wait(ticket: Ticket) -> null throws never {
+    `
+        bb0: {
+            _0 = do_not_use_heap_call sync_wait(copy _1) -> [bb1];
+        }
+        bb1: {
+            return;
+        }
+    `
+}
 
 /// (internal) A task's place in line for the keys `_enter` queued it for.
 rust class Ticket {}
 
 /// (internal) Undoes one `_enter` of `key` by this task.
-//rust:gc
-rust function _exit(key: reflect.AnyClass | reflect.AnyClass[]) -> void throws never
+//baml:trust_me_bro
+function _exit(key: reflect.AnyClass | reflect.AnyClass[]) -> void throws never {
+    `
+        bb0: {
+            _0 = heap.sync_exit(copy _1);
+            return;
+        }
+    `
+}
 
 /// A pool of `capacity` slots: at most that many holders run at once.
 ///
@@ -139,20 +169,50 @@ rust class Semaphore {
     /// # Throws
     ///
     /// `InvalidArgument` if `capacity` is not positive.
-    //rust:gc
-    rust function new(capacity: int) -> Semaphore throws root.errors.InvalidArgument
+    //baml:trust_me_bro
+    function new(capacity: int) -> Semaphore throws root.errors.InvalidArgument {
+        `
+            bb0: {
+                _0 = do_not_use_heap_call semaphore_new(copy _1) -> [bb1];
+            }
+            bb1: {
+                return;
+            }
+        `
+    }
 
     /// How many slots this semaphore has.
-    //rust:gc
-    rust function capacity(self) -> int throws never
+    //baml:trust_me_bro
+    function capacity(self) -> int throws never {
+        `
+            bb0: {
+                _0 = heap.semaphore_capacity(copy _1);
+                return;
+            }
+        `
+    }
 
     /// How many slots are held right now.
-    //rust:gc
-    rust function active_count(self) -> int throws never
+    //baml:trust_me_bro
+    function active_count(self) -> int throws never {
+        `
+            bb0: {
+                _0 = heap.semaphore_active_count(copy _1);
+                return;
+            }
+        `
+    }
 
     /// How many holders are waiting for a slot right now.
-    //rust:gc
-    rust function queued_count(self) -> int throws never
+    //baml:trust_me_bro
+    function queued_count(self) -> int throws never {
+        `
+            bb0: {
+                _0 = heap.semaphore_queued_count(copy _1);
+                return;
+            }
+        `
+    }
 
     /// Waits for a free slot, and returns the permit that releases it.
     ///
@@ -201,8 +261,15 @@ rust class Semaphore {
 
     /// (internal) Takes a free slot, or queues for one, and returns the
     /// permit for it.
-    //rust:gc
-    rust function _admit(self) -> Permit throws never
+    //baml:trust_me_bro
+    function _admit(self) -> Permit throws never {
+        `
+            bb0: {
+                _0 = heap.semaphore_admit(copy _1);
+                return;
+            }
+        `
+    }
 }
 
 /// One slot of a [`Semaphore`], from `Semaphore.acquire`.
@@ -213,8 +280,15 @@ rust class Semaphore {
 rust class Permit {
     /// Releases this slot, or withdraws it from the queue if it has not been
     /// granted yet. Releasing it again does nothing.
-    //rust:gc
-    rust function release(self) -> void throws never
+    //baml:trust_me_bro
+    function release(self) -> void throws never {
+        `
+            bb0: {
+                _0 = heap.permit_release(copy _1);
+                return;
+            }
+        `
+    }
 }
 
 implement<T, E> root.spawn.Modifier<T, E> for Semaphore {
@@ -227,9 +301,25 @@ implement<T, E> root.spawn.Modifier<T, E> for Semaphore {
 }
 
 /// (internal) Whether the permit from `Semaphore._admit` has its slot.
-//rust:gc
-rust function _admitted(permit: Permit) -> bool throws never
+//baml:trust_me_bro
+function _admitted(permit: Permit) -> bool throws never {
+    `
+        bb0: {
+            _0 = heap.sync_admitted(copy _1);
+            return;
+        }
+    `
+}
 
 /// (internal) Waits until the permit from `Semaphore._admit` has its slot.
-//rust:async
-rust function _wait_permit(permit: Permit) -> null throws never
+//baml:trust_me_bro(suspend)
+function _wait_permit(permit: Permit) -> null throws never {
+    `
+        bb0: {
+            _0 = do_not_use_heap_call sync_wait_permit(copy _1) -> [bb1];
+        }
+        bb1: {
+            return;
+        }
+    `
+}

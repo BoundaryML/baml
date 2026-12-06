@@ -280,6 +280,11 @@ fn collect_place_bound_locals(body: &MirFunctionBody) -> FxHashSet<Local> {
                     scan_operand(v, set);
                 }
             }
+            Rvalue::Heap { args, .. } => {
+                for a in args {
+                    scan_operand(a, set);
+                }
+            }
             Rvalue::Discriminant(p)
             | Rvalue::TypeTag(p)
             | Rvalue::Len(p)
@@ -340,6 +345,20 @@ fn collect_place_bound_locals(body: &MirFunctionBody) -> FxHashSet<Local> {
                 Terminator::VirtualCall {
                     args, destination, ..
                 } => {
+                    for a in args {
+                        scan_operand(a, &mut set);
+                    }
+                    scan_place(destination, &mut set);
+                }
+                Terminator::HeapCall {
+                    type_args,
+                    args,
+                    destination,
+                    ..
+                } => {
+                    for a in type_args {
+                        scan_operand(a, &mut set);
+                    }
                     for a in args {
                         scan_operand(a, &mut set);
                     }
@@ -639,7 +658,8 @@ pub(crate) fn eliminate_dead_locals(body: &mut MirFunctionBody, arity: usize) {
                 Terminator::Call { destination, .. }
                 | Terminator::CallValue { destination, .. }
                 | Terminator::VirtualCall { destination, .. }
-                | Terminator::Await { destination, .. } => destination.base_local(),
+                | Terminator::Await { destination, .. }
+                | Terminator::HeapCall { destination, .. } => destination.base_local(),
                 Terminator::Spawn { future, .. } => future.base_local(),
                 Terminator::NarrowBind { destination, .. } => Some(*destination),
                 _ => None,

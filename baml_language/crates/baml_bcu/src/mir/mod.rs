@@ -5,11 +5,18 @@
 //! ([`TypeDefId`], [`GlobalId`], [`FuncId`]) and every `baml_base::Span`
 //! replaced by [`BcuSpan`].
 
+pub mod heap_op;
+pub mod legacy_vm_bridge;
+
 use std::fmt;
 
 use baml_base::Name;
 pub use baml_type::{BuiltinKind, CallLayout, ClassCrossing, StructuralInterface};
 use borsh::{BorshDeserialize, BorshSerialize};
+pub use heap_op::{
+    AllocHeapOp, CallHeapOp, FallibleHeapOp, HeapEscapeEffect, HeapEscapeReturn,
+    InPlaceMutAllocHeapOp, InPlaceMutHeapOp, InlineHeapOp, PureHeapOp, SuspendHeapOp,
+};
 
 use crate::ids::{BcuSpan, FuncId, GlobalId, TypeDefId};
 
@@ -781,6 +788,16 @@ pub enum Terminator {
 
     /// Re-throw a caught error value with the context it was caught with.
     Rethrow { value: Operand, context: Operand },
+
+    /// Direct heap/runtime operation that may throw or suspend.
+    HeapCall {
+        op: CallHeapOp,
+        type_args: Vec<Operand>,
+        args: Vec<Operand>,
+        destination: Place,
+        target: BlockId,
+        unwind: Option<BlockId>,
+    },
 }
 
 impl Terminator {
@@ -813,7 +830,8 @@ impl Terminator {
             Terminator::Call { target, unwind, .. }
             | Terminator::CallValue { target, unwind, .. }
             | Terminator::VirtualCall { target, unwind, .. }
-            | Terminator::Await { target, unwind, .. } => {
+            | Terminator::Await { target, unwind, .. }
+            | Terminator::HeapCall { target, unwind, .. } => {
                 let mut succs = vec![*target];
                 if let Some(u) = unwind {
                     succs.push(*u);
@@ -1090,6 +1108,12 @@ pub enum Rvalue {
 
     /// Reify the package lexically enclosing this call site.
     CurrentPackage,
+
+    /// Direct non-unwinding heap/runtime operation.
+    Heap {
+        op: InlineHeapOp,
+        args: Vec<Operand>,
+    },
 }
 
 impl Rvalue {
@@ -1158,7 +1182,20 @@ impl Rvalue {
                     && operand(right)
             }
             Self::UnaryOp { op, operand: arg } => {
-                matches!(op, UnaryOp::Not | UnaryOp::Truthy) && operand(arg)
+                matches!(
+                    op,
+                    UnaryOp::Not
+                        | UnaryOp::Truthy
+                        | UnaryOp::FloatAbs
+                        | UnaryOp::FloatSqrt
+                        | UnaryOp::FloatFloor
+                        | UnaryOp::FloatCeil
+                        | UnaryOp::FloatTrunc
+                        | UnaryOp::FloatTruncToInt
+                        | UnaryOp::IntClz
+                        | UnaryOp::IntCtz
+                        | UnaryOp::IntPopcnt
+                ) && operand(arg)
             }
             Self::Convert { operand: arg, .. }
             | Self::IsType { operand: arg, .. }
@@ -1196,6 +1233,7 @@ impl Rvalue {
             Self::MakeVirtualBoundMethod { .. }
             | Self::MakeVirtualFunction { .. }
             | Self::MakeGenericFunctionFromValue { .. } => false,
+            Self::Heap { op, args } => !op.has_side_effects() && args.iter().all(operand),
         }
     }
 }
@@ -1502,6 +1540,24 @@ pub enum UnaryOp {
     Neg(OperandKind),
     /// Truthiness coercion: `bool(value)`.
     Truthy,
+    /// `float_abs`: IEEE-754 `f64::abs` (`float -> float`).
+    FloatAbs,
+    /// `float_sqrt`: IEEE-754 `f64::sqrt` (`float -> float`).
+    FloatSqrt,
+    /// `float_floor`: IEEE-754 `f64::floor` (`float -> float`).
+    FloatFloor,
+    /// `float_ceil`: IEEE-754 `f64::ceil` (`float -> float`).
+    FloatCeil,
+    /// `float_trunc`: IEEE-754 `f64::trunc` (`float -> float`).
+    FloatTrunc,
+    /// `float_trunc_to_int`: saturating truncation toward zero (`float -> int`, NaN -> `0`).
+    FloatTruncToInt,
+    /// `int_clz`: count leading zero bits (`int -> int`).
+    IntClz,
+    /// `int_ctz`: count trailing zero bits (`int -> int`).
+    IntCtz,
+    /// `int_popcnt`: count one bits (`int -> int`).
+    IntPopcnt,
 }
 
 impl fmt::Display for UnaryOp {
@@ -1510,6 +1566,15 @@ impl fmt::Display for UnaryOp {
             UnaryOp::Not => f.write_str("bool_not"),
             UnaryOp::Neg(kind) => write!(f, "{kind}_neg"),
             UnaryOp::Truthy => f.write_str("truthy"),
+            UnaryOp::FloatAbs => f.write_str("float_abs"),
+            UnaryOp::FloatSqrt => f.write_str("float_sqrt"),
+            UnaryOp::FloatFloor => f.write_str("float_floor"),
+            UnaryOp::FloatCeil => f.write_str("float_ceil"),
+            UnaryOp::FloatTrunc => f.write_str("float_trunc"),
+            UnaryOp::FloatTruncToInt => f.write_str("float_trunc_to_int"),
+            UnaryOp::IntClz => f.write_str("int_clz"),
+            UnaryOp::IntCtz => f.write_str("int_ctz"),
+            UnaryOp::IntPopcnt => f.write_str("int_popcnt"),
         }
     }
 }

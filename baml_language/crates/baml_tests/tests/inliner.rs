@@ -310,13 +310,32 @@ function main() -> int { target(1) }
     );
 }
 
+#[tokio::test]
+async fn a_generic_call_with_types_from_the_callers_frame_is_inlined() {
+    // `B` is slot #1 in `forward`, while `T` is slot #0 in `target`: inlining
+    // rewrites the callee's `#0` to the caller's `#1`.
+    let source = r#"
+function target<T>(x: T) -> T[] { [x] }
+function forward<A, B>(a: A, b: B) -> B[] { target(b) }
+function main() -> bool {
+  let xs = forward(1, "hi")
+  reflect.Type.of_value(xs) == reflect.Type.of<string[]>() && xs[0] == "hi"
+}
+"#;
+    let (mir, calls) = lowered(source, "forward", OptLevel::Two);
+    assert_eq!(calls, 0, "{mir}");
+    assert!(mir.contains("[inlined user.target]"), "{mir}");
+    assert!(mir.contains("#1[]"), "{mir}");
+    assert_eq!(run(source).await, Ok(BexExternalValue::Bool(true)));
+}
+
 #[test]
-fn a_generic_call_with_types_from_the_callers_frame_stays_a_call() {
-    // `U` is only known when `main` runs.
+fn a_generic_call_testing_a_frame_type_stays_a_call() {
+    // A type test against a frame type (`x is T`) keeps its call.
     assert_not_inlined(
         r#"
-function target<T>(x: T) -> T[] { [x] }
-function main<U>(x: U) -> U[] { target(x) }
+function target<T>(x: unknown) -> bool { x is T }
+function main<U>(x: unknown) -> bool { target<U>(x) }
 "#,
     );
 }
