@@ -18,6 +18,7 @@ class ScanOptions {
 class Glob {
     /// Scans the filesystem and returns all paths matching this glob pattern.
     /// Pass a `string` start path or a `ScanOptions` object for more control.
+    //baml:effects FsRead
     function scan(self, start: string | ScanOptions) -> string[] throws root.errors.Io {
         $rust_io_function
     }
@@ -26,6 +27,7 @@ class Glob {
     ///
     /// Pure pattern matching against the already-compiled pattern — it touches
     /// no filesystem, so there is nothing for it to throw.
+    //baml:effects none
     function matches(self, path: string) -> bool throws never {
         $rust_io_function
     }
@@ -38,6 +40,7 @@ class Glob {
 /// # Throws
 ///
 /// - `ParseError` if `pattern` is not a well-formed glob.
+//baml:effects none
 function new(pattern: string) -> Glob throws root.errors.ParseError {
     $rust_io_function
 }

@@ -43,9 +43,11 @@ class SystemRandom {
     }
 
     implements Rng {
+        //baml:effects Random
         function random(self, bytes: int) -> uint8array throws never {
             $rust_io_function
         }
+        //baml:effects Random
         function random_int(self) -> int throws never {
             $rust_io_function
         }

@@ -290,6 +290,7 @@ implement ShiftRight<bigint> for bigint {
 /// parameters and result mean.
 //baml:mut_vm
 //baml:may_yield
+//baml:dispatches bit_and
 function __union_bit_and(a: unknown, b: unknown) -> unknown throws never {
     $rust_function
 }
@@ -298,6 +299,7 @@ function __union_bit_and(a: unknown, b: unknown) -> unknown throws never {
 /// See `baml.ops.__union_bit_and`.
 //baml:mut_vm
 //baml:may_yield
+//baml:dispatches bit_or
 function __union_bit_or(a: unknown, b: unknown) -> unknown throws never {
     $rust_function
 }
@@ -306,6 +308,7 @@ function __union_bit_or(a: unknown, b: unknown) -> unknown throws never {
 /// See `baml.ops.__union_bit_and`.
 //baml:mut_vm
 //baml:may_yield
+//baml:dispatches bit_xor
 function __union_bit_xor(a: unknown, b: unknown) -> unknown throws never {
     $rust_function
 }
@@ -314,6 +317,7 @@ function __union_bit_xor(a: unknown, b: unknown) -> unknown throws never {
 /// `baml.ops.ShiftLeft`. See `baml.ops.__union_bit_and`.
 //baml:mut_vm
 //baml:may_yield
+//baml:dispatches shl
 function __union_shl(a: unknown, b: unknown) -> unknown throws never {
     $rust_function
 }
@@ -322,6 +326,7 @@ function __union_shl(a: unknown, b: unknown) -> unknown throws never {
 /// `baml.ops.ShiftRight`. See `baml.ops.__union_bit_and`.
 //baml:mut_vm
 //baml:may_yield
+//baml:dispatches shr
 function __union_shr(a: unknown, b: unknown) -> unknown throws never {
     $rust_function
 }

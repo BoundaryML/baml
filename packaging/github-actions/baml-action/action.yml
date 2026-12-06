@@ -26,6 +26,10 @@ inputs:
     description: Run `baml test`. A project with no tests passes with a notice.
     required: false
     default: "true"
+  incremental:
+    description: Run only tests affected by the change. Enable when the pull request base (or branch tip before the push) passed with the same project, test profile, and compiler version. By default, run every test.
+    required: false
+    default: "false"
   test-profile:
     description: Test profile from baml.toml, passed as `baml test --profile`.
     required: false
@@ -87,6 +91,9 @@ runs:
       env:
         INPUT_PROJECT: ${{ inputs.project }}
         INPUT_TEST_PROFILE: ${{ inputs.test-profile }}
+        INPUT_INCREMENTAL: ${{ inputs.incremental }}
+        PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        PUSH_BEFORE: ${{ github.event.before }}
       run: bash "$GITHUB_ACTION_PATH/scripts/step.sh" test
 
     - name: baml codequality

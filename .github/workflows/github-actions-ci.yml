@@ -166,7 +166,11 @@ jobs:
       # as it does when the action runs it.
       - name: Test comment rendering
         working-directory: packaging/github-actions/baml-action/codequality
-        run: env -u BAML_TOOLCHAIN baml --agent-skill-check off --color never test
+        # Toolchains with `--all` otherwise run only what changed since HEAD.
+        run: |
+          all=()
+          if env -u BAML_TOOLCHAIN baml test --help | grep -q -- --all; then all=(--all); fi
+          env -u BAML_TOOLCHAIN baml --agent-skill-check off --color never test "${all[@]}"
 
       - name: Lint Bash
         working-directory: packaging/github-actions/baml-action

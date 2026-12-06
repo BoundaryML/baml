@@ -535,7 +535,9 @@ fn alloc_docs(p: &mut Parser<'_, '_>, docs: Vec<DocPart>, owner: DocOwner<'_>) -
                         | DirectiveKind::Fallible
                         | DirectiveKind::TaggedString
                         | DirectiveKind::LocalTwin
-                        | DirectiveKind::RuntimeOnly,
+                        | DirectiveKind::RuntimeOnly
+                        | DirectiveKind::Effects(_)
+                        | DirectiveKind::Dispatches(_),
                     ) => format!("`{text}` can only be attached to function definitions."),
                     DocPart::Invalid(_, DocProblem::UnknownDirective) => {
                         format!("unknown directive `{text}`")

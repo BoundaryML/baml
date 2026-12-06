@@ -78,7 +78,7 @@ fn run_baml_tests(project: &str, telemetry: &str) -> Vec<String> {
     std::fs::create_dir_all(&home).unwrap();
     std::fs::write(home.join("config.toml"), "[update]\nauto_check = false\n").unwrap();
     let status = std::process::Command::new(env!("CARGO_BIN_EXE_baml-cli"))
-        .args(["test", "--project-dir", project])
+        .args(["test", "--all", "--project-dir", project])
         .env("BAML_CLI_ALLOW_DIRECT", "1")
         .env("BAML_TELEMETRY", telemetry)
         .env("BAML_HOME", &home)

@@ -3,6 +3,7 @@ source: crates/baml_cli/src/describe_command_tests.rs
 expression: output
 ---
 function info  (log.info)  <builtin>/log/log.baml:7-9
+effects: none
 
 /// Log an info-level event with any BAML value.
 ///

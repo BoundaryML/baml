@@ -12,7 +12,10 @@ export interface Author {
 
 export interface Post {
   title: string;
+  /** Plain text, for cards, meta tags and RSS. */
   description: string;
+  /** The description as written, where `__text__` marks text to underline in the post's header. */
+  descriptionMarked: string;
   slug: string;
   date: string;
   tags: string[];
@@ -106,6 +109,8 @@ async function readPostsFromDirectory(directory: string, type: Post['type']) {
         return {
           ...data,
           body: matterContent.content,
+          description: (data.description ?? '').replaceAll('__', ''),
+          descriptionMarked: data.description ?? '',
           firstImage: extractFirstImage(matterContent.content),
           isPublished,
           lastModified: 0,

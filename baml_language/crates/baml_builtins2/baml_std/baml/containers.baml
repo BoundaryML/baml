@@ -171,6 +171,7 @@ class Array<T> {
     /// For a lazy version, use `iter().filter(predicate)`.
     //baml:mut_vm
     //baml:may_yield
+    //baml:dispatches none
     function filter<E>(self, predicate: (T) -> bool throws E) -> T[] throws E {
         $rust_function
     }
@@ -201,6 +202,7 @@ class Array<T> {
     /// element type.
     //baml:mut_vm
     //baml:may_yield
+    //baml:dispatches none
     function _copy(self) -> T[] throws never {
         $rust_function
     }
@@ -281,6 +283,7 @@ class Array<T> {
     /// ```
     //baml:mut_vm
     //baml:may_yield
+    //baml:dispatches none
     //baml:mut_self
     function sort_by<E>(self, compare: (T, T) -> root.ops.Ordering throws E) -> T[] throws E {
         $rust_function
@@ -364,6 +367,7 @@ class Array<T> {
     /// ```
     //baml:mut_vm
     //baml:may_yield
+    //baml:dispatches to_string
     function join(self, separator: string) -> string throws never {
         $rust_function
     }
@@ -382,6 +386,7 @@ class Array<T> {
     /// ```
     //baml:mut_vm
     //baml:may_yield
+    //baml:dispatches none
     function map<U, E>(self, f: (T) -> U throws E) -> U[] throws E {
         $rust_function
     }
@@ -406,6 +411,7 @@ class Array<T> {
     /// before anything else can read the array.
     //baml:mut_vm
     //baml:may_yield
+    //baml:dispatches none
     function _results<U>(self) -> U[] throws never {
         $rust_function
     }
@@ -427,6 +433,7 @@ class Array<T> {
     /// ```
     //baml:mut_vm
     //baml:may_yield
+    //baml:dispatches none
     function some<E>(self, predicate: (T) -> bool throws E) -> bool throws E {
         $rust_function
     }
@@ -461,6 +468,7 @@ class Array<T> {
     /// ```
     //baml:mut_vm
     //baml:may_yield
+    //baml:dispatches none
     function every<E>(self, predicate: (T) -> bool throws E) -> bool throws E {
         $rust_function
     }
@@ -494,6 +502,7 @@ class Array<T> {
     /// ```
     //baml:mut_vm
     //baml:may_yield
+    //baml:dispatches none
     function find<E>(self, predicate: (T) -> bool throws E) -> T? throws E {
         $rust_function
     }
@@ -528,6 +537,7 @@ class Array<T> {
     /// ```
     //baml:mut_vm
     //baml:may_yield
+    //baml:dispatches none
     function find_index<E>(self, predicate: (T) -> bool throws E) -> int? throws E {
         $rust_function
     }
@@ -560,6 +570,7 @@ class Array<T> {
     /// ```
     //baml:mut_vm
     //baml:may_yield
+    //baml:dispatches none
     function find_last<E>(self, predicate: (T) -> bool throws E) -> T? throws E {
         $rust_function
     }
@@ -576,6 +587,7 @@ class Array<T> {
     /// ```
     //baml:mut_vm
     //baml:may_yield
+    //baml:dispatches none
     function find_last_index<E>(self, predicate: (T) -> bool throws E) -> int? throws E {
         $rust_function
     }
@@ -652,6 +664,7 @@ class Array<T> {
     /// ```
     //baml:mut_vm
     //baml:may_yield
+    //baml:dispatches none
     function reduce<A, E>(self, reducer: (A, T) -> A throws E, initial: A) -> A throws E {
         $rust_function
     }
@@ -686,6 +699,7 @@ class Array<T> {
     /// ```
     //baml:mut_vm
     //baml:may_yield
+    //baml:dispatches none
     function flat_map<U, E>(self, f: (T) -> U[] throws E) -> U[] throws E {
         $rust_function
     }
@@ -838,6 +852,7 @@ class Map<K extends root.Hash & root.ops.Equals, V> {
     /// but `get` cannot say so.
     //baml:mut_vm
     //baml:may_yield
+    //baml:dispatches hash eq
     //baml:local_twin
     function has(self, key: K) -> bool throws never {
         $rust_function
@@ -925,6 +940,7 @@ class Map<K extends root.Hash & root.ops.Equals, V> {
     /// ```
     //baml:mut_vm
     //baml:may_yield
+    //baml:dispatches hash eq
     //baml:mut_self
     //baml:local_twin
     function set(self, key: K, value: V) -> V? throws never {
@@ -944,6 +960,7 @@ class Map<K extends root.Hash & root.ops.Equals, V> {
     /// ```
     //baml:mut_vm
     //baml:may_yield
+    //baml:dispatches hash eq
     //baml:local_twin
     function get(self, key: K) -> V? throws never {
         $rust_function
@@ -952,6 +969,7 @@ class Map<K extends root.Hash & root.ops.Equals, V> {
     /// Reads `key`, raising `baml.panics.MapKeyNotFound` if it is absent.
     //baml:mut_vm
     //baml:may_yield
+    //baml:dispatches hash eq
     //baml:local_twin
     function index(self, key: K) -> V throws never {
         $rust_function
@@ -973,6 +991,7 @@ class Map<K extends root.Hash & root.ops.Equals, V> {
     /// ```
     //baml:mut_vm
     //baml:may_yield
+    //baml:dispatches hash eq
     //baml:mut_self
     //baml:local_twin
     function delete(self, key: K) -> V? throws never {
@@ -998,6 +1017,7 @@ class Map<K extends root.Hash & root.ops.Equals, V> {
     /// ```
     //baml:mut_vm
     //baml:may_yield
+    //baml:dispatches hash eq
     //baml:mut_self
     //baml:local_twin
     function get_or_insert(self, key: K, default: V) -> V throws never {

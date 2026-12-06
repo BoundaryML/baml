@@ -17,6 +17,7 @@ class TcpStream {
     }
 
     /// (internal)
+    //baml:effects Net
     function _connect(addr: string, timeout_nanos: bigint) -> TcpStream
         throws root.errors.Io | root.errors.Timeout
     {
@@ -25,6 +26,7 @@ class TcpStream {
 
     implements root.io.Read {
         /// Read at most `limit` bytes. Blocks until data or EOF is available.
+        //baml:effects Net
         function read(self, limit: int) -> uint8array? throws root.errors.Io {
             $rust_io_function
         }
@@ -32,6 +34,7 @@ class TcpStream {
 
     implements root.io.Write {
         /// Attempt one write and return the number of bytes accepted.
+        //baml:effects Net
         function write_some(self, data: uint8array) -> int throws root.errors.Io {
             $rust_io_function
         }
@@ -41,6 +44,7 @@ class TcpStream {
     }
 
     /// Closes the connection.
+    //baml:effects Net
     function close(self) -> null throws root.errors.Io {
         $rust_io_function
     }
@@ -66,15 +70,18 @@ class TcpStream {
 class TcpListener {
     /// Binds to `addr` (e.g. `"127.0.0.1:8080"`) and returns a listener ready to
     /// accept incoming connections.
+    //baml:effects Net
     function bind(addr: string) -> TcpListener throws root.errors.Io {
         $rust_io_function
     }
 
     /// Waits for the next incoming connection and returns it as a `TcpStream`.
+    //baml:effects Net
     function accept(self) -> TcpStream throws root.errors.Io {
         $rust_io_function
     }
 
+    //baml:effects Net
     function close(self) -> null throws root.errors.Io {
         $rust_io_function
     }
@@ -87,6 +94,7 @@ class TcpListener {
 class UdpSocket {
     /// Binds to `addr` (e.g. `"0.0.0.0:0"` for an OS-assigned ephemeral port) and
     /// returns the socket.
+    //baml:effects Net
     function bind(addr: string) -> UdpSocket throws root.errors.Io {
         $rust_io_function
     }
@@ -105,6 +113,7 @@ class UdpSocket {
     }
 
     /// (internal)
+    //baml:effects Net
     function _send_to(self, data: uint8array, addr: string, timeout_nanos: bigint) -> int
         throws root.errors.Io | root.errors.Timeout
     {
@@ -124,6 +133,7 @@ class UdpSocket {
     }
 
     /// (internal)
+    //baml:effects Net
     function _recv_from(self, timeout_nanos: bigint) -> Datagram
         throws root.errors.Io | root.errors.Timeout
     {
@@ -131,6 +141,7 @@ class UdpSocket {
     }
 
     /// Closes the socket.
+    //baml:effects Net
     function close(self) -> null throws root.errors.Io {
         $rust_io_function
     }

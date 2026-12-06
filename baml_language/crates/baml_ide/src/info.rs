@@ -183,6 +183,9 @@ pub enum TypeInfo {
         /// For members: the owning item's path (`baml.errors.Io`); `None`
         /// for locals and parameters.
         owner: Option<String>,
+        /// For a local or parameter that can hold a function: what calling
+        /// what it holds can do (BEP-91).
+        note: Option<String>,
     },
     /// A declaration or resolved expression already rendered as canonical BAML.
     Symbol {
@@ -543,6 +546,7 @@ fn target_type_info(
                 name: field.name.as_str().to_string(),
                 ty,
                 is_let: false,
+                note: None,
                 owner: Some(render::display_ty_canonical_for_file(
                     db,
                     cursor_file,
@@ -607,6 +611,7 @@ fn target_type_info(
                 name: field.name.as_str().to_string(),
                 ty: render::display_type_ref(&iface_data.type_refs, field.type_ref),
                 is_let: false,
+                note: None,
                 owner: Some(render::addressable_path_for_file(db, cursor_file, &qtn)),
             })
         }
@@ -624,6 +629,7 @@ fn target_type_info(
                 name: name.as_str().to_string(),
                 ty: render::display_ty_canonical_for_file(db, cursor_file, ty),
                 is_let: false,
+                note: None,
                 owner: Some(render::addressable_path_for_file(
                     db,
                     cursor_file,
@@ -665,6 +671,7 @@ fn target_type_info(
                 name: name.as_str().to_string(),
                 ty: render::display_ty_canonical_for_file(db, cursor_file, ty),
                 is_let: false,
+                note: None,
                 owner: Some(render::addressable_path_for_file(
                     db,
                     cursor_file,
@@ -707,12 +714,17 @@ fn local_target_type_info(
                         name: name.as_str().to_string(),
                         ty: render::PENDING_INFERENCE.to_string(),
                         is_let: false,
+                        note: binding_effects_note(db, owner, binding, None),
                         owner: None,
                     });
                 }
             };
             let data = item_data::function_data(db, func);
             let param = data.params.get(idx)?;
+            let sig_ty = baml_compiler2_hir_ty::lower::function_signature(db, func)
+                .params
+                .get(idx)
+                .map(|p| p.ty.clone());
             let ty = param
                 .type_ref
                 .map(|id| data.type_refs.display(id).to_string())
@@ -727,6 +739,7 @@ fn local_target_type_info(
                 name: param.name.as_str().to_string(),
                 ty,
                 is_let: false,
+                note: binding_effects_note(db, owner, binding, sig_ty.as_ref()),
                 owner: None,
             })
         }
@@ -737,13 +750,17 @@ fn local_target_type_info(
             // `bind_pattern` is the per-name identity inference keys binding
             // types on; the ancestor-scope walk keeps `PatId` lookups inside
             // the use-site's own arena.
-            let ty = find_binding_ty_in_scopes(db, index, binding.scope, local.bind_pattern)
-                .map(|ty| render::display_ty_for_file(db, file, &ty))
+            let binding_ty =
+                find_binding_ty_in_scopes(db, index, binding.scope, local.bind_pattern);
+            let ty = binding_ty
+                .as_ref()
+                .map(|ty| render::display_ty_for_file(db, file, ty))
                 .unwrap_or_else(|| render::PENDING_INFERENCE.to_string());
             Some(TypeInfo::LocalVar {
                 name: local.name.as_str().to_string(),
                 ty,
                 is_let: true,
+                note: binding_effects_note(db, owner, binding, binding_ty.as_ref()),
                 owner: None,
             })
         }
@@ -1004,6 +1021,7 @@ fn template_frame_param_info(
         name: name.as_str().to_string(),
         ty: render::display_ty_canonical_for_file(db, file, &param.ty),
         is_let: false,
+        note: None,
         owner: None,
     })
 }
@@ -1250,7 +1268,10 @@ fn type_info_for_source_definition(
                 params,
                 return_type,
                 throws,
-                note: callback_forwarding_note(exported),
+                note: join_notes(
+                    callback_forwarding_note(exported),
+                    Some(effects_note(db, func_loc)),
+                ),
                 owner: Some(owning_path(db, reader.viewer(), file)),
                 docstring: data.docstring.clone(),
             }
@@ -1574,6 +1595,146 @@ fn function_param_matches_effect_slot(
         }
         _ => false,
     }
+}
+
+fn join_notes(a: Option<String>, b: Option<String>) -> Option<String> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(format!("{a}\n\n{b}")),
+        (a, b) => a.or(b),
+    }
+}
+
+/// BEP-91: what calling the function can do outside the engine.
+fn effects_note(
+    db: &dyn baml_compiler2_hir::Db,
+    func: baml_compiler2_hir::loc::FunctionLoc<'_>,
+) -> String {
+    format!("effects: {}", effects_text(db, func))
+}
+
+/// What calling the function can do outside the engine: `FsRead`,
+/// `whatever `cb` does`, `unknown`, `none`, ...
+pub(crate) fn effects_text(
+    db: &dyn baml_compiler2_hir::Db,
+    func: baml_compiler2_hir::loc::FunctionLoc<'_>,
+) -> String {
+    let effects = baml_compiler2_hir_ty::effects::function_effects(db, func);
+    render_effects(effects, None).unwrap_or_else(|| "none".to_string())
+}
+
+/// BEP-91: what calling whatever a local or parameter holds can do, when it
+/// can hold a function and that says more than "whatever it holds".
+fn binding_effects_note(
+    db: &dyn baml_compiler2_hir::Db,
+    owner: baml_compiler2_hir::body::BodyOwnerId<'_>,
+    binding: baml_compiler2_hir::semantic_index::BindingId,
+    ty: Option<&baml_type::Ty>,
+) -> Option<String> {
+    let analysis = baml_compiler2_hir_ty::effects::body_analysis(db, owner)?;
+    let effects = analysis.bindings.get(&binding)?;
+    let index = baml_compiler2_hir::file_semantic_index(db, owner.file(db));
+    let own_name = match binding.kind {
+        baml_compiler2_hir::semantic_index::BindingKind::Parameter(idx) => index
+            .scope_bindings
+            .get(binding.scope.index() as usize)?
+            .params
+            .iter()
+            .find(|(_, i)| *i == idx)
+            .map(|(name, _)| name.clone()),
+        baml_compiler2_hir::semantic_index::BindingKind::Local(_) => None,
+    };
+    // A list, map or class can't be called; its value effect is what the
+    // functions it holds do. An unknown type (a lambda parameter) reads as
+    // callable.
+    let label = if ty.is_none_or(|ty| is_callable(db, ty)) {
+        "effects when called"
+    } else {
+        "effects of functions it holds"
+    };
+    Some(format!(
+        "{label}: {}",
+        render_effects(effects, own_name.as_ref())?
+    ))
+}
+
+/// Whether a value of type `ty` is itself a function (optionally null), as
+/// opposed to a container holding some.
+fn is_callable(db: &dyn baml_compiler2_hir::Db, ty: &baml_type::Ty) -> bool {
+    use baml_type::Ty;
+    match ty {
+        Ty::Function { .. } => true,
+        Ty::Interface(name, ..) => name.is_lang_root_type(
+            baml_compiler2_hir::package::lang_roots(db),
+            baml_base::LangPackage::Reflect,
+            "AnyFunction",
+        ),
+        Ty::Union(members) => members
+            .iter()
+            .all(|m| matches!(m, Ty::Null) || is_callable(db, m)),
+        _ => false,
+    }
+}
+
+/// The known tags, then each hole that names where the rest is decided (a
+/// parameter, an interface method); if a hole says only that
+/// the analysis cannot tell (an untraced function value, unseen code), all of
+/// that is wrapped as `unknown (including …)`.
+/// `None` when nothing is left (`skip_param`, a parameter's own variable,
+/// says nothing about itself).
+fn render_effects(
+    effects: &baml_compiler2_hir_ty::effects::Effects<'_>,
+    skip_param: Option<&baml_base::Name>,
+) -> Option<String> {
+    use baml_compiler2_ast::EffectTag;
+    use baml_compiler2_hir_ty::effects::Hole;
+
+    // `RustIo` says how a builtin runs, not what it touches.
+    let mut parts: Vec<String> = effects
+        .tags
+        .iter()
+        .filter(|tag| *tag != EffectTag::RustIo)
+        .map(|tag| tag.name().to_string())
+        .collect();
+    let mut params = Vec::new();
+    let mut methods = Vec::new();
+    let mut unknown = false;
+    for hole in &effects.holes {
+        match hole {
+            Hole::Param(name) if Some(name) == skip_param => {}
+            Hole::Param(name) => params.push(format!("whatever `{name}` does")),
+            Hole::InterfaceMethod { method, .. } | Hole::Dispatch(method) => {
+                methods.push(format!("`{method}`"));
+            }
+            Hole::Indirect | Hole::Top => unknown = true,
+        }
+    }
+    params.sort();
+    if !methods.is_empty() {
+        methods.sort();
+        methods.dedup();
+        params.push(format!(
+            "whatever {} implementations do",
+            methods.join(", ")
+        ));
+    }
+    // After anything else, a hole adds to it: `FsRead, plus whatever …`.
+    for phrase in params {
+        if parts.is_empty() {
+            parts.push(phrase);
+        } else {
+            parts.push(format!("plus {phrase}"));
+        }
+    }
+    // `unknown` absorbs everything else, so what is known is only a floor:
+    // `unknown (including FsRead, plus whatever `f` does)`.
+    if unknown {
+        return Some(if parts.is_empty() {
+            "unknown".to_string()
+        } else {
+            format!("unknown (including {})", parts.join(", "))
+        });
+    }
+    (!parts.is_empty()).then(|| parts.join(", "))
 }
 
 fn callback_forwarding_note(
@@ -2375,7 +2536,93 @@ mod tests {
         };
         assert_eq!(
             note.as_deref(),
-            Some("Forwards whatever callback `cb` throws.")
+            Some("Forwards whatever callback `cb` throws.\n\neffects: whatever `cb` does")
+        );
+    }
+
+    #[test]
+    fn function_info_shows_inferred_effects() {
+        let test = CursorTest::new(
+            r#"function <[CURSOR]load(path: string) -> string {
+  baml.io.println(path);
+  baml.fs.read(path)
+}"#,
+        );
+        let TypeInfo::Function { note, .. } = info_at(&test) else {
+            panic!("function info expected");
+        };
+        assert_eq!(note.as_deref(), Some("effects: FsRead, Console"));
+    }
+
+    #[test]
+    fn function_info_reads_a_call_through_call_any_as_the_function_called() {
+        let test = CursorTest::new(
+            r#"function read_something() -> string { baml.fs.read("x") catch (e) { _ => "" } }
+function <[CURSOR]xxx() -> int {
+    let tools = [read_something];
+    tools.push(() -> { baml.http.fetch("http://x") catch (e) { _ => null }; "" });
+    reflect.call_any(tools[0], {}) catch (e) { _ => null };
+    0
+}"#,
+        );
+        let TypeInfo::Function { note, .. } = info_at(&test) else {
+            panic!("function info expected");
+        };
+        assert_eq!(note.as_deref(), Some("effects: FsRead, Net"));
+    }
+
+    #[test]
+    fn function_info_adds_holes_to_known_effects_with_plus() {
+        let test = CursorTest::new(
+            r#"function <[CURSOR]run(f: () -> int) -> int {
+  baml.io.println("x");
+  f()
+}"#,
+        );
+        let TypeInfo::Function { note, .. } = info_at(&test) else {
+            panic!("function info expected");
+        };
+        assert_eq!(
+            note.as_deref(),
+            Some(
+                "Forwards whatever callback `f` throws.\n\neffects: Console, plus whatever `f` does"
+            )
+        );
+    }
+
+    #[test]
+    fn local_info_shows_what_calling_its_value_does() {
+        let test = CursorTest::new(
+            r#"function fa() -> string { "a" }
+function read_something() -> string { baml.fs.read("x") catch (e) { _ => "" } }
+function main() -> string {
+    let fs = [fa, read_something];
+    let <[CURSOR]x = fs[0];
+    x()
+}"#,
+        );
+        let TypeInfo::LocalVar { note, .. } = info_at(&test) else {
+            panic!("local info expected");
+        };
+        assert_eq!(note.as_deref(), Some("effects when called: FsRead"));
+    }
+
+    #[test]
+    fn local_info_wraps_known_effects_in_unknown() {
+        let test = CursorTest::new(
+            r#"function read_something() -> string { baml.fs.read("x") catch (e) { _ => "" } }
+function main(tools: reflect.AnyFunction[]) -> int {
+    let <[CURSOR]my_tools: reflect.AnyFunction[] = [read_something];
+    tools.for_each((x) -> { my_tools.push(x); });
+    0
+}"#,
+        );
+        let TypeInfo::LocalVar { note, .. } = info_at(&test) else {
+            panic!("local info expected");
+        };
+        assert_eq!(
+            note.as_deref(),
+            Some("effects of functions it holds: unknown (including FsRead)")
         );
     }
 

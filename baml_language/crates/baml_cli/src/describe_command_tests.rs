@@ -792,6 +792,23 @@ fn render_describe_function_with_docstring() {
     insta::assert_snapshot!(output);
 }
 
+#[test]
+fn describe_shows_what_calling_a_function_can_do() {
+    let db = make_db(&[(
+        "io.baml",
+        "function load(p: string) -> string {\n    baml.fs.read(p)\n}\n\nfunction apply(cb: () -> int) -> int {\n    cb()\n}\n",
+    )]);
+    let files = baml_compiler2_hir::compiler2_all_files(&db);
+    for (name, effects) in [
+        ("load", "effects: FsRead"),
+        ("apply", "effects: whatever `cb` does"),
+    ] {
+        let descs = baml_ide::describe(&db, package(&db), &files, name);
+        let output = capture_description(&db, &descs[0], 30);
+        assert_eq!(output.lines().nth(1), Some(effects), "{output}");
+    }
+}
+
 // ── Dot-notation describe_by_definition tests ───────────────────────────────
 
 #[test]

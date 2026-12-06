@@ -100,12 +100,14 @@ class Future<T, E> {
 /// task, every task it waits on, directly or through others, and any deadlock
 /// among them, as the stuck-task report prints them. Empty when no task
 /// settles it. The engine answers it, pausing every task to read it.
+//baml:effects Env
 function _task_report(future_id: int) -> string throws never {
     $rust_io_function
 }
 
 /// (internal) The stack of the task settling future `future_id`, or `null`
 /// when no task does. The engine answers it, pausing every task to read it.
+//baml:effects Env
 function _task_stack(future_id: int) -> root.errors.StackTrace? throws never {
     $rust_io_function
 }

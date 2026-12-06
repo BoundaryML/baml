@@ -3,6 +3,7 @@ source: crates/baml_cli/src/describe_command_tests.rs
 expression: output
 ---
 function deep_copy  (baml.deep_copy)  <builtin>/baml/core.baml:11-13
+effects: none
 
 /// Returns a deep copy of `value`: nested arrays, maps, and class instances
 /// are cloned recursively.

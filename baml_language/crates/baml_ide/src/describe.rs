@@ -70,6 +70,9 @@ pub struct SymbolDescription {
     pub dependencies: Vec<DepRef>,
     /// Sites where this symbol is used.
     pub references: Vec<RefSite>,
+    /// What calling it can do outside the engine (`FsRead`, `whatever `cb`
+    /// does`, `none`, ...), for a function or a concrete type's method.
+    pub effects: Option<String>,
 }
 
 /// A described symbol's kind, carrying exactly the payload that kind of
@@ -727,6 +730,10 @@ fn describe_top_level(
         resolved_type,
         dependencies,
         references,
+        effects: match definition {
+            Some(Definition::Function(func_loc)) => Some(crate::info::effects_text(db, func_loc)),
+            _ => None,
+        },
     })
 }
 
@@ -808,6 +815,7 @@ fn describe_member(
         resolved_type,
         dependencies: Vec::new(),
         references,
+        effects: None,
     })
 }
 
@@ -889,6 +897,7 @@ fn describe_locals(
                     resolved_type: Some(type_str),
                     dependencies: vec![make_function_dep(db, func_loc, &func_name)],
                     references: param_refs,
+                    effects: None,
                 });
             }
 
@@ -999,6 +1008,7 @@ fn describe_locals(
                         resolved_type: Some(type_str),
                         dependencies: vec![make_function_dep(db, func_loc, &func_name)],
                         references: binding_refs,
+                        effects: None,
                     });
                 }
             }
@@ -1499,6 +1509,7 @@ fn describe_interface_member(
             resolved_type: Some(signature),
             dependencies: Vec::new(),
             references,
+            effects: None,
         });
     }
 
@@ -1548,6 +1559,7 @@ fn describe_interface_member(
             resolved_type: Some(declaration),
             dependencies: Vec::new(),
             references,
+            effects: None,
         });
     }
 
@@ -1726,6 +1738,7 @@ fn describe_type_method_at(
         resolved_type: Some(signature),
         dependencies: Vec::new(),
         references,
+        effects: Some(crate::info::effects_text(db, method_loc)),
     }
 }
 

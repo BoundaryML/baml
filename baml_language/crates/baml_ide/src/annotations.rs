@@ -642,7 +642,12 @@ fn is_synthetic_registration(body: &ExprBody, callee: ExprId) -> bool {
     };
     matches!(
         name,
-        "register_test" | "register_test_set" | "register_test_at" | "register_test_set_at"
+        "register_test"
+            | "register_test_set"
+            | "_register_test"
+            | "_register_test_set"
+            | "register_test_at"
+            | "register_test_set_at"
     )
 }
 

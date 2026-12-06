@@ -29,6 +29,7 @@ pub mod cleanup;
 pub mod coherence;
 pub mod defaults;
 pub mod diagnostics;
+pub mod effects;
 pub mod exhaustiveness;
 pub mod extern_loc;
 pub mod facts;

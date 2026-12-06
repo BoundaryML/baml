@@ -29,7 +29,7 @@ test "adds two ints" {
 }
 ```
 
-Run it with `target/debug/baml-cli test --project-dir crates/baml_tests/baml_src`
+Run it with `target/debug/baml-cli test --all --project-dir crates/baml_tests/baml_src`
 (add `-i "<name>"` to select one). See `crates/baml_tests/README.md` for the
 corpus layout and the "END-TO-END TESTING" section below for the CLI workflow
 and the language traps worth knowing.
@@ -185,7 +185,7 @@ cargo nextest run -p baml_tests
 cargo nextest run -p baml_tests --lib -E 'test(/corpus_/)'
 
 # Execute the BAML corpus the way CI does
-target/debug/baml-cli test --project-dir crates/baml_tests/baml_src
+target/debug/baml-cli test --all --project-dir crates/baml_tests/baml_src
 
 # Run the editor-surface tests
 cargo nextest run -p baml_ide -p baml_lsp -p baml_lsp_server

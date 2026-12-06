@@ -119,6 +119,7 @@ class SpecCtx {
 /// remains structural until a provider lowers the prompt.
 //baml:mut_vm
 //baml:may_yield
+//baml:dispatches to_string
 function assemble_prompt(parts: string[], values: unknown[]) -> root.Prompt throws never {
     $rust_function
 }

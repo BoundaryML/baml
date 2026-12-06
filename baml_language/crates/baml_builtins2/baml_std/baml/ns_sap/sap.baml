@@ -8,6 +8,7 @@
 class _ParseCache<T> {
     //baml:mut_vm
     //baml:may_yield
+    //baml:dispatches from_json from_llm_output
     /// (internal) Final SAP operation shared by streams and public SAP.
     function _parse_final(self, json: string) -> T throws root.errors.LlmClient {
         $rust_function
@@ -15,6 +16,7 @@ class _ParseCache<T> {
 
     //baml:mut_vm
     //baml:may_yield
+    //baml:dispatches from_json from_llm_output
     /// (internal) Partial SAP operation used by `ai.stream.Stream`.
     function _parse_partial(self, json: string) -> T | _NoYield throws root.errors.LlmClient {
         $rust_function
@@ -125,6 +127,7 @@ function parse_type(t: reflect.Type, text: string) -> unknown throws root.errors
 ///   with a `@skip` field whose type has no value to fill in.
 //baml:mut_vm
 //baml:may_yield
+//baml:dispatches from_json from_llm_output
 function coerce<T>(value: root.json.json) -> T throws root.errors.ParseError {
     $rust_function
 }

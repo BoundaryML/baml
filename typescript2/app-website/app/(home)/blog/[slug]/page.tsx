@@ -134,7 +134,22 @@ export default async function BlogPost({ params }: BlogPostPageProps) {
                   )}
                 </span>
                 <h1 className="v4-h2">{post.title}</h1>
-                <p className="v4-body text-body">{post.description}</p>
+                <p className="v4-body text-body">
+                  {/* Odd parts were wrapped in __...__ in the frontmatter. */}
+                  {post.descriptionMarked.split('__').map((part, i) =>
+                    i % 2 ? (
+                      <u
+                        className="decoration-accent decoration-1 underline-offset-[3px]"
+                        // biome-ignore lint/suspicious/noArrayIndexKey: parts have no identity
+                        key={i}
+                      >
+                        {part}
+                      </u>
+                    ) : (
+                      part
+                    ),
+                  )}
+                </p>
                 {post.quickstart && (
                   <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
                     <Button href={LINKS.quickstart}>BAML quickstart</Button>

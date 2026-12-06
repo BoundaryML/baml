@@ -79,6 +79,7 @@ function _is_primitive_array<T extends root.ops.Compare>(arr: T[]) -> bool throw
 /// channel); the comparator is pure Rust and never yields to BAML.
 //baml:mut_vm
 //baml:may_yield
+//baml:dispatches cmp
 function _rust_sort<A>(arr: A) -> A throws never {
     $rust_function
 }

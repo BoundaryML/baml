@@ -9,6 +9,7 @@ class WebSocket {
     ///
     /// - `baml.errors.Io` if the connection is already closed, or the send
     ///   fails.
+    //baml:effects Net
     function send(self, data: string | uint8array) -> void throws root.errors.Io {
         $rust_io_function
     }
@@ -24,6 +25,7 @@ class WebSocket {
     /// # Throws
     ///
     /// - `baml.errors.Io` if the connection fails while receiving.
+    //baml:effects Net
     function next(self) -> string | uint8array | CloseEvent throws root.errors.Io {
         $rust_io_function
     }
@@ -39,6 +41,7 @@ class WebSocket {
     ///   send (RFC 6455: 1000-1003, 1007-1013, 3000-3999, 4000-4999; not the
     ///   undefined codes or the inferred-only 1004/1005/1006/1015), or if
     ///   `reason` exceeds 123 bytes, the most a close frame can carry.
+    //baml:effects Net
     function close(self, code: int, reason: string) -> void throws root.errors.InvalidArgument {
         $rust_io_function
     }
@@ -71,6 +74,7 @@ function connect(
     _connect(url, headers, timeout.to_nanoseconds())
 }
 
+//baml:effects Net
 function _connect(url: string, headers: map<string, string>, timeout_nanos: bigint) -> WebSocket
     throws root.errors.Io | root.errors.Timeout
 {

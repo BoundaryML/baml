@@ -136,6 +136,50 @@ pub fn lower_file(
     (out, items.diags, items.env_var_refs)
 }
 
+/// A top-level `test`/`testset` declaration that registers: the declarations
+/// the file's `$init_test_<key>` registrar registers, in registration order,
+/// so the `i`-th is the one whose site key is
+/// [`crate::lower_cst::test_site_key`]`(key, i)`. One with no name or no body
+/// (both parse errors) registers nothing and is left out, as in [`lower_file`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TestDecl {
+    /// The whole declaration, keyword to closing brace.
+    pub range: TextRange,
+    /// The name expression.
+    pub name_range: TextRange,
+    /// The `with` runner clause, if any.
+    pub runner_range: Option<TextRange>,
+    /// The body block.
+    pub body_range: TextRange,
+    /// A `testset` rather than a `test`.
+    pub is_set: bool,
+}
+
+/// The registering top-level `test`/`testset` declarations of `tree`, in
+/// registration order (see [`TestDecl`]).
+pub fn test_decls(tree: &FileTree) -> Vec<TestDecl> {
+    let v = View::new(tree);
+    v.tree
+        .list(v.node(v.tree.root()).items)
+        .iter()
+        .filter_map(|&item| {
+            let AnyItem::Test(id) = item else {
+                return None;
+            };
+            let def = *v.node(id);
+            let name = def.name.ok()?;
+            let body = def.body.ok()?;
+            Some(TestDecl {
+                range: v.range_of(id),
+                name_range: v.range_any(&name),
+                runner_range: def.with.map(|with| v.range_of(with)),
+                body_range: v.range_of(body),
+                is_set: v.tree.tokens().kind(def.kw.idx) == TokenKind::Testset,
+            })
+        })
+        .collect()
+}
+
 /// The file being lowered and what the lowering collects.
 struct Items<'t> {
     v: View<'t>,
@@ -232,11 +276,51 @@ impl<'t> Items<'t> {
                 DirectiveKind::RuntimeOnly => ast::NativeDirective::RuntimeOnly,
                 DirectiveKind::TaggedString
                 | DirectiveKind::TracePassthrough
-                | DirectiveKind::Trace => continue,
+                | DirectiveKind::Trace
+                | DirectiveKind::Effects(_)
+                | DirectiveKind::Dispatches(_) => continue,
             };
             directives = directives.with(directive);
         }
         directives
+    }
+
+    /// The tags of the declaration's `//baml:effects` directive, if any.
+    fn effect_tags(&self, docs: List<AnyDoc>) -> Option<ast::EffectTags> {
+        self.v.tree.list(docs).iter().find_map(|doc| match doc {
+            AnyDoc::Directive(id) => match self.v.node(*id).kind {
+                DirectiveKind::Effects(tags) => Some(tags),
+                _ => None,
+            },
+            _ => None,
+        })
+    }
+
+    /// The methods of the declaration's `//baml:dispatches` directive, if any.
+    fn dispatch_methods(&self, docs: List<AnyDoc>) -> Option<ast::DispatchMethods> {
+        self.v.tree.list(docs).iter().find_map(|doc| match doc {
+            AnyDoc::Directive(id) => match self.v.node(*id).kind {
+                DirectiveKind::Dispatches(methods) => Some(methods),
+                _ => None,
+            },
+            _ => None,
+        })
+    }
+
+    /// How many `//baml:effects` and `//baml:dispatches` directives the
+    /// declaration has; the readers above take only the first of each.
+    fn payload_directive_counts(&self, docs: List<AnyDoc>) -> [(&'static str, usize); 2] {
+        let mut counts = [("effects", 0), ("dispatches", 0)];
+        for doc in self.v.tree.list(docs) {
+            if let AnyDoc::Directive(id) = doc {
+                match self.v.node(*id).kind {
+                    DirectiveKind::Effects(_) => counts[0].1 += 1,
+                    DirectiveKind::Dispatches(_) => counts[1].1 += 1,
+                    _ => {}
+                }
+            }
+        }
+        counts
     }
 
     /// Whether a `//baml:<kind>` directive is among the declaration's docs.
@@ -469,6 +553,30 @@ impl<'t> Items<'t> {
         let header_title = self.header_title(func.docs);
         let is_tagged_template_tag = self.has_directive(func.docs, DirectiveKind::TaggedString);
         let directives = self.native_directives(func.docs);
+        let effects = self.effect_tags(func.docs);
+        let dispatches = self.dispatch_methods(func.docs);
+        for (directive, count) in self.payload_directive_counts(func.docs) {
+            if count > 1 {
+                self.diags.push(LoweringDiagnostic::DuplicateDirective {
+                    directive,
+                    span: name_span,
+                });
+            }
+        }
+        // A native that can call back into BAML code says what it calls back
+        // for; one that cannot has nothing to say.
+        if directives.has(ast::NativeDirective::MayYield) != dispatches.is_some() {
+            self.diags
+                .push(LoweringDiagnostic::MayYieldWithoutDispatches {
+                    span: name_span,
+                    may_yield: directives.has(ast::NativeDirective::MayYield),
+                });
+        }
+        if effects.is_none() && matches!(body, Some(FunctionBodyDef::Builtin(ast::BuiltinKind::Io)))
+        {
+            self.diags
+                .push(LoweringDiagnostic::IoBuiltinWithoutEffects { span: name_span });
+        }
         let trace_hook = self.trace_hook(func.docs);
         let explicit_trace_passthrough =
             self.has_directive(func.docs, DirectiveKind::TracePassthrough);
@@ -492,6 +600,8 @@ impl<'t> Items<'t> {
             header_title,
             is_tagged_template_tag,
             directives,
+            effects,
+            dispatches,
             trace_hook,
             span,
             name_span,

@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use baml_base::{Name, Path};
+pub use baml_syntax::nodes::{DispatchMethods, EffectTag, EffectTags};
 use la_arena::{Arena, Idx};
 use text_size::TextRange;
 
@@ -1840,6 +1841,11 @@ pub struct FunctionDef {
     pub is_tagged_template_tag: bool,
     /// The `//baml:` directives a native function is declared with.
     pub directives: NativeDirectives,
+    /// The `//baml:effects` declaration of a `$rust_io_function` (BEP-91).
+    pub effects: Option<EffectTags>,
+    /// The `//baml:dispatches` declaration of a `//baml:may_yield` native
+    /// (BEP-91).
+    pub dispatches: Option<DispatchMethods>,
     /// Declaration-only trace policy; resolved in the declaration scope.
     pub trace_hook: Option<TraceHookDirective>,
     pub span: TextRange,
