@@ -172,6 +172,53 @@ const InvalidThroughHelper = reflected_with_args(read_reflected_key, {});
 const MutatedThroughHelper = reflected_after_mutation(read_reflected_key, { "name": "HOME" });
 const ReflectedNoargThroughHelper = reflected_noarg(read_noarg_reflected_key);
 
+interface ReflectiveRegistry {
+    function invoke(self, f: (string) -> string, args: map<string, unknown>) -> string throws never;
+}
+
+class ReflectingRegistry {
+    implements ReflectiveRegistry {
+        function invoke(self, f: (string) -> string, args: map<string, unknown>) -> string
+            throws never
+        {
+            reflect.call_any(f, args) catch (e) {
+                _ => "",
+            }
+        }
+    }
+}
+
+class ForwardingReflectiveRegistry {
+    implements ReflectiveRegistry {
+        function invoke(self, f: (string) -> string, args: map<string, unknown>) -> string
+            throws never
+        {
+            ReflectiveRegistry.invoke(ReflectingRegistry {}, f, args)
+        }
+    }
+}
+
+function invoke_reflectively(
+    registry: ReflectiveRegistry,
+    f: (string) -> string,
+    args: map<string, unknown>,
+) -> string {
+    registry.invoke(f, args)
+}
+
+const ReflectiveVirtualDirect = ReflectiveRegistry.invoke(
+    ReflectingRegistry {},
+    read_reflected_key,
+    { "name": "HOME" },
+);
+const ReflectiveVirtualForwarded = invoke_reflectively(
+    ForwardingReflectiveRegistry {},
+    read_reflected_key,
+    { "name": "HOME" },
+);
+const ReflectiveVirtualInvalid =
+    invoke_reflectively(ForwardingReflectiveRegistry {}, read_reflected_key, {});
+
 // A user function that calls its callback is the same.
 function apply_now(f: () -> string) -> string {
     f()

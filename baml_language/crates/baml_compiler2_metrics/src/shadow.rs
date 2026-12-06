@@ -28,6 +28,7 @@ use baml_compiler2_hir::{
     item_data::{file_functions, function_data},
 };
 use baml_test_impact::{EdgeKind, ImpactGraph};
+use baml_type::{DeclName, Ty};
 use text_size::TextRange;
 
 /// Probability the walker follows a call rather than jumping back.
@@ -432,8 +433,7 @@ fn collect_tests(
             let mut by_leaf: HashMap<ExprId, HashSet<usize>> = HashMap::new();
             let mut shared: HashMap<usize, HashSet<usize>> = HashMap::new();
             let mut leaf_targets: HashMap<usize, HashSet<usize>> = HashMap::new();
-            let mut place = |expr, target| {
-                let span = spans.expr_span(expr);
+            let mut place = |span: TextRange, target| {
                 let Some(parent) = graph.node_at(file, span) else {
                     return;
                 };
@@ -473,13 +473,13 @@ fn collect_tests(
                 };
             for (&expr, resolution) in &inference.member_resolutions {
                 if let Some(target) = add_resolution(resolution) {
-                    place(expr, target);
+                    place(spans.expr_span(expr), target);
                 }
             }
             for (&expr, path) in &inference.path_resolutions {
                 for segment in &path.segments {
                     if let Some(target) = segment.resolution.as_ref().and_then(add_resolution) {
-                        place(expr, target);
+                        place(spans.expr_span(expr), target);
                     }
                 }
             }
@@ -490,21 +490,29 @@ fn collect_tests(
                         baml_compiler2_hir::item_data::let_source_map(db, global).span,
                     )
                 {
-                    place(expr, target);
+                    place(spans.expr_span(expr), target);
                 }
             }
-            for (&expr, ty) in &inference.type_of_expr {
-                if matches!(body.exprs[expr], Expr::Object { .. })
-                    && let baml_type::Ty::Class(name, _) = ty
-                    && let Some(baml_compiler2_hir::contributions::Definition::Class(class)) =
-                        baml_compiler2_hir_ty::facts::definition_of(db, name)
-                    && let Some(target) = graph.node_at(
-                        class.file(db),
-                        baml_compiler2_hir::item_data::class_source_map(db, class).name_span,
-                    )
-                {
-                    place(expr, target);
-                }
+            let type_spans = inference
+                .type_of_expr
+                .iter()
+                .map(|(&expr, ty)| (spans.expr_span(expr), ty))
+                .chain(
+                    inference
+                        .type_of_pat
+                        .iter()
+                        .map(|(&pat, ty)| (spans.pattern_span(pat), ty)),
+                );
+            let mut type_nodes = HashMap::new();
+            for (span, ty) in type_spans {
+                for_each_nominal_type(ty, &mut |name| {
+                    if let Some(target) = *type_nodes
+                        .entry(name.clone())
+                        .or_insert_with(|| graph.node_for_type(db, name))
+                    {
+                        place(span, target);
+                    }
+                });
             }
 
             for (span, block) in blocks {
@@ -545,6 +553,18 @@ fn collect_tests(
     tests
 }
 
+fn for_each_nominal_type(ty: &Ty, visit: &mut impl FnMut(&DeclName)) {
+    match ty {
+        Ty::Class(name, _)
+        | Ty::Interface(name, _, _)
+        | Ty::Enum(name)
+        | Ty::EnumVariant(name, _)
+        | Ty::TypeAlias(name) => visit(name),
+        _ => {}
+    }
+    ty.visit_children(&mut |child| for_each_nominal_type(child, visit));
+}
+
 /// How strongly a link carries reach: a call or a function value fully, a
 /// dispatch or a global read partly, a mentioned type or a name matched by
 /// text barely. A link of several kinds counts as its strongest.
@@ -569,6 +589,21 @@ struct Graph {
 }
 
 impl Graph {
+    fn node_for_type(&self, db: &dyn baml_compiler2_hir::Db, name: &DeclName) -> Option<usize> {
+        use baml_compiler2_hir::{contributions::Definition, item_data};
+        let definition = baml_compiler2_hir_ty::facts::definition_of(db, name)?;
+        let span = match definition {
+            Definition::Class(class) => item_data::class_source_map(db, class).name_span,
+            Definition::Enum(enumeration) => item_data::enum_source_map(db, enumeration).name_span,
+            Definition::Interface(interface) => {
+                item_data::interface_source_map(db, interface).name_span
+            }
+            Definition::TypeAlias(alias) => item_data::type_alias_source_map(db, alias).name_span,
+            _ => return None,
+        };
+        self.node_at(definition.file(db), span)
+    }
+
     /// The graph of the package `files` belong to, restricted to `files`.
     fn new(db: &dyn baml_compiler2_hir::Db, files: &[SourceFile]) -> Self {
         let Some(&first) = files.first() else {
@@ -792,11 +827,15 @@ class Widget {
 testset "siblings" {
     test "method" { assert.equal(Widget.make().value, 1) }
     test "constructor" { assert.equal(Widget { value: 2 }.value, 2) }
+    test "type annotation" {
+        let _ = (widget: Widget) -> int { 0 };
+    }
 }
 "#;
         let p = priorities(base, &base.replace("value: 1", "value: 3"));
         assert!(p["root::siblings::method"] > 0.0, "{p:?}");
         assert!(p["root::siblings::constructor"] > 0.0, "{p:?}");
+        assert!(p["root::siblings::type annotation"] > 0.0, "{p:?}");
     }
 
     #[test]

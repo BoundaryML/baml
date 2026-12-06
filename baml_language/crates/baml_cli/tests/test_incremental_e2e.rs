@@ -367,6 +367,27 @@ fn a_changed_tracked_input_in_the_cli_state_directory_runs_all_tests() {
 }
 
 #[test]
+fn a_line_ending_change_in_a_tracked_input_runs_all_tests() {
+    let tmp = tempfile::tempdir().unwrap();
+    create_project(tmp.path());
+    let input = tmp.path().join("fixture.txt");
+    std::fs::write(
+        tmp.path().join(".gitattributes"),
+        "fixture.txt text eol=lf\n",
+    )
+    .unwrap();
+    std::fs::write(&input, "fixture\n").unwrap();
+    git(tmp.path(), &["add", ".gitattributes", "fixture.txt"]);
+    git(
+        tmp.path(),
+        &["commit", "--quiet", "-m", "track normalized input"],
+    );
+    assert!(listed(tmp.path()).is_empty());
+    std::fs::write(&input, "fixture\r\n").unwrap();
+    assert_eq!(listed(tmp.path()).len(), 5);
+}
+
+#[test]
 fn a_test_that_reads_the_environment_runs_with_no_change() {
     let tmp = tempfile::tempdir().unwrap();
     create_project(tmp.path());

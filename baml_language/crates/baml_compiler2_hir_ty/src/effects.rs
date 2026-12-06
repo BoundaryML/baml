@@ -234,6 +234,18 @@ enum ReflectiveArguments {
     Parameter(Name),
 }
 
+impl ReflectiveArguments {
+    fn bind(
+        &self,
+        argument: impl FnOnce(&Name) -> Option<ReflectiveArgs>,
+    ) -> Option<ReflectiveArgs> {
+        match self {
+            Self::Known(arguments) => Some(arguments.clone()),
+            Self::Parameter(name) => argument(name),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct ReflectiveCallback {
     callback: Name,
@@ -253,14 +265,27 @@ struct VirtualCallback {
     method: Name,
     slot: VirtualSlot,
     callback: Name,
+    argument_maps: BTreeMap<VirtualSlot, ReflectiveArguments>,
 }
 
 /// Required slots pair by position and optional slots by name, as in the
 /// runtime's call-layout mapping. The receiver is outside this numbering.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 enum VirtualSlot {
     Required(usize),
     Optional(Name),
+}
+
+fn virtual_arguments(
+    plan: &crate::infer::CallPlan,
+    receiver: Receiver,
+) -> impl Iterator<Item = (VirtualSlot, ExprId)> + '_ {
+    plan.bindings.iter().filter_map(move |binding| {
+        let ParamBinding::Provided { param_index, arg } = binding else {
+            return None;
+        };
+        Some((VirtualSlot::from_call(plan, receiver, *param_index)?, *arg))
+    })
 }
 
 impl VirtualSlot {
@@ -1910,20 +1935,18 @@ impl<'db> Walker<'_, 'db> {
                     continue;
                 };
                 let receivers = self.dispatch_receivers(recv, scope, recv == callee);
-                for binding in &plan.bindings {
-                    let ParamBinding::Provided { param_index, arg } = binding else {
-                        continue;
-                    };
-                    let Some(slot) = VirtualSlot::from_call(plan, *receiver, *param_index) else {
-                        continue;
-                    };
-                    for callback in param_holes(self.value(*arg, scope)) {
+                let argument_maps: BTreeMap<_, _> = virtual_arguments(plan, *receiver)
+                    .filter_map(|(slot, arg)| Some((slot, self.reflective_arguments(arg, scope)?)))
+                    .collect();
+                for (slot, arg) in virtual_arguments(plan, *receiver) {
+                    for callback in param_holes(self.value(arg, scope)) {
                         out.extend(receivers.iter().cloned().map(|receiver| VirtualCallback {
                             receiver,
                             view: view.clone(),
                             method: method.clone(),
                             slot: slot.clone(),
                             callback: callback.clone(),
+                            argument_maps: argument_maps.clone(),
                         }));
                     }
                 }
@@ -1950,19 +1973,19 @@ impl<'db> Walker<'_, 'db> {
                 }
                 let receiver = self.receiver_kind(callee);
                 let forwarded_analysis = self.table.function(self.db, func);
+                let forwarded_arguments = |arguments: &ReflectiveArguments| match arguments {
+                    ReflectiveArguments::Known(_) => Some(arguments.clone()),
+                    ReflectiveArguments::Parameter(name) => self
+                        .argument_for(call, func, receiver, callee, name)
+                        .and_then(|expr| self.reflective_arguments(expr, scope)),
+                };
                 for forwarded in &forwarded_analysis.reflective_callbacks {
                     let Some(arg) =
                         self.argument_for(call, func, receiver, callee, &forwarded.callback)
                     else {
                         continue;
                     };
-                    let arguments = match &forwarded.arguments {
-                        ReflectiveArguments::Known(_) => Some(forwarded.arguments.clone()),
-                        ReflectiveArguments::Parameter(name) => self
-                            .argument_for(call, func, receiver, callee, name)
-                            .and_then(|expr| self.reflective_arguments(expr, scope)),
-                    };
-                    if let Some(arguments) = arguments {
+                    if let Some(arguments) = forwarded_arguments(&forwarded.arguments) {
                         reflective.extend(param_holes(self.value(arg, scope)).into_iter().map(
                             |callback| ReflectiveCallback {
                                 callback,
@@ -1987,10 +2010,18 @@ impl<'db> Walker<'_, 'db> {
                         }
                         DispatchReceiver::Concrete(_) => vec![forwarded.receiver.clone()],
                     };
+                    let argument_maps: BTreeMap<_, _> = forwarded
+                        .argument_maps
+                        .iter()
+                        .filter_map(|(slot, arguments)| {
+                            Some((slot.clone(), forwarded_arguments(arguments)?))
+                        })
+                        .collect();
                     for callback in param_holes(self.value(arg, scope)) {
                         out.extend(receivers.iter().cloned().map(|receiver| VirtualCallback {
                             receiver,
                             callback: callback.clone(),
+                            argument_maps: argument_maps.clone(),
                             ..forwarded.clone()
                         }));
                     }
@@ -2636,33 +2667,74 @@ fn source_implementation<'db>(
     Some(func)
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct VirtualInvocation<'db> {
+    implementation: FunctionLoc<'db>,
+    concrete: baml_type::Ty,
+    slot: VirtualSlot,
+    argument_maps: BTreeMap<VirtualSlot, ReflectiveArgs>,
+}
+
 fn implementation_calls<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
-    implementation: FunctionLoc<'db>,
-    concrete: &baml_type::Ty,
-    slot: &VirtualSlot,
+    initial: VirtualInvocation<'db>,
+    accepts: impl Fn(&ReflectiveArgs) -> bool,
 ) -> bool {
-    let mut pending = vec![(implementation, concrete.clone(), slot.clone())];
+    let mut pending = vec![initial];
     let mut seen = HashSet::new();
-    while let Some((implementation, concrete, slot)) = pending.pop() {
-        if !seen.insert((implementation, concrete.clone(), slot.clone())) {
+    while let Some(invocation) = pending.pop() {
+        if !seen.insert(invocation.clone()) {
             continue;
         }
+        let VirtualInvocation {
+            implementation,
+            concrete,
+            slot,
+            argument_maps,
+        } = invocation;
         let signature = crate::lower::function_signature(db, implementation);
-        let params = signature.params.iter().skip(1);
-        let param = match &slot {
-            VirtualSlot::Required(index) => params.filter(|param| !param.has_default).nth(*index),
-            VirtualSlot::Optional(name) => params
-                .filter(|param| param.has_default)
-                .find(|param| param.name == *name),
+        let mut required = 0;
+        let parameter_slots: HashMap<_, _> = signature
+            .params
+            .iter()
+            .skip(1)
+            .map(|param| {
+                let slot = if param.has_default {
+                    VirtualSlot::Optional(param.name.clone())
+                } else {
+                    let slot = VirtualSlot::Required(required);
+                    required += 1;
+                    slot
+                };
+                (&param.name, slot)
+            })
+            .collect();
+        let Some((&param, _)) = parameter_slots
+            .iter()
+            .find(|(_, candidate)| **candidate == slot)
+        else {
+            continue;
         };
-        let Some(param) = param else { continue };
+        let supplied_map = |name: &Name| {
+            parameter_slots
+                .get(name)
+                .and_then(|slot| argument_maps.get(slot))
+                .cloned()
+        };
         let analysis = function_analysis(db, implementation);
-        if analysis.called_params.contains(&param.name) {
+        if analysis.called_params.contains(param)
+            || analysis.reflective_callbacks.iter().any(|forwarded| {
+                forwarded.callback == *param
+                    && forwarded
+                        .arguments
+                        .bind(supplied_map)
+                        .is_some_and(|arguments| accepts(&arguments))
+            })
+        {
             return true;
         }
         for forwarded in &analysis.virtual_callbacks {
-            if forwarded.callback != param.name {
+            if forwarded.callback != *param {
                 continue;
             }
             let receiver = match &forwarded.receiver {
@@ -2680,7 +2752,18 @@ fn implementation_calls<'db>(
             if let Some(next) =
                 source_implementation(db, receiver, &forwarded.view, &forwarded.method)
             {
-                pending.push((next, receiver.clone(), forwarded.slot.clone()));
+                pending.push(VirtualInvocation {
+                    implementation: next,
+                    concrete: receiver.clone(),
+                    slot: forwarded.slot.clone(),
+                    argument_maps: forwarded
+                        .argument_maps
+                        .iter()
+                        .filter_map(|(slot, arguments)| {
+                            Some((slot.clone(), arguments.bind(supplied_map)?))
+                        })
+                        .collect(),
+                });
             }
         }
     }
@@ -2741,16 +2824,23 @@ pub fn callback_arguments<'db>(
         let Some(implementation) = source_implementation(db, concrete, view, method) else {
             return Vec::new();
         };
-        return plan
-            .bindings
-            .iter()
-            .filter_map(|binding| {
-                let ParamBinding::Provided { param_index, arg } = binding else {
-                    return None;
+        let argument_maps: BTreeMap<_, _> = virtual_arguments(plan, receiver)
+            .filter_map(|(slot, arg)| {
+                Some((slot, literal_reflective_arguments(body, inference, arg)?))
+            })
+            .collect();
+        return virtual_arguments(plan, receiver)
+            .filter_map(|(slot, arg)| {
+                let initial = VirtualInvocation {
+                    implementation,
+                    concrete: concrete.clone(),
+                    slot,
+                    argument_maps: argument_maps.clone(),
                 };
-                let slot = VirtualSlot::from_call(plan, receiver, *param_index)?;
-                implementation_calls(db, implementation, concrete, &slot)
-                    .then_some(Callback::Arg(*arg))
+                implementation_calls(db, initial, |arguments| {
+                    accepts_reflective_arguments(db, inference, peel(body, arg), arguments)
+                })
+                .then_some(Callback::Arg(arg))
             })
             .collect();
     }
@@ -2810,25 +2900,18 @@ pub fn callback_arguments<'db>(
             None => bound_receiver(body, callee),
         }
     };
+    let literal_arg = |name: &Name| {
+        bound_arg(name).and_then(|expr| literal_reflective_arguments(body, inference, expr))
+    };
     let mut callbacks = analysis.called_params.clone();
     for invocation in &analysis.reflective_callbacks {
         let Some(callback) = bound_arg(&invocation.callback) else {
             continue;
         };
-        let literal;
-        let arguments = match &invocation.arguments {
-            ReflectiveArguments::Known(arguments) => arguments,
-            ReflectiveArguments::Parameter(name) => {
-                let Some(arguments) = bound_arg(name)
-                    .and_then(|expr| literal_reflective_arguments(body, inference, expr))
-                else {
-                    continue;
-                };
-                literal = arguments;
-                &literal
-            }
+        let Some(arguments) = invocation.arguments.bind(literal_arg) else {
+            continue;
         };
-        if accepts_reflective_arguments(db, inference, peel(body, callback), arguments) {
+        if accepts_reflective_arguments(db, inference, peel(body, callback), &arguments) {
             callbacks.insert(invocation.callback.clone());
         }
     }
@@ -2838,11 +2921,27 @@ pub fn callback_arguments<'db>(
             DispatchReceiver::Parameter(name) => bound_arg(name)
                 .and_then(|expr| concrete_receiver_type(body, inference, expr, expr == callee)),
         };
-        if let Some(concrete) = concrete
-            && let Some(implementation) =
-                source_implementation(db, concrete, &virtual_call.view, &virtual_call.method)
-            && implementation_calls(db, implementation, concrete, &virtual_call.slot)
-        {
+        let Some(concrete) = concrete else { continue };
+        let Some(implementation) =
+            source_implementation(db, concrete, &virtual_call.view, &virtual_call.method)
+        else {
+            continue;
+        };
+        let initial = VirtualInvocation {
+            implementation,
+            concrete: concrete.clone(),
+            slot: virtual_call.slot.clone(),
+            argument_maps: virtual_call
+                .argument_maps
+                .iter()
+                .filter_map(|(slot, arguments)| Some((slot.clone(), arguments.bind(literal_arg)?)))
+                .collect(),
+        };
+        if implementation_calls(db, initial, |arguments| {
+            bound_arg(&virtual_call.callback).is_some_and(|arg| {
+                accepts_reflective_arguments(db, inference, peel(body, arg), arguments)
+            })
+        }) {
             callbacks.insert(virtual_call.callback.clone());
         }
     }

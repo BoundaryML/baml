@@ -256,7 +256,7 @@ fn analyze(resolved: &ResolvedProject, rev: &str, assumptions: &Assumptions) -> 
         }
         return Ok(all(format!("`{path}` changed and is not a `.baml` source")));
     }
-    if let Some(reason) = hidden_edits(&top, &pathspec, &head)? {
+    if let Some(reason) = hidden_edits(&top, &pathspec, &commit, &head)? {
         return Ok(all(reason));
     }
 
@@ -407,12 +407,12 @@ fn analyze(resolved: &ResolvedProject, rev: &str, assumptions: &Assumptions) -> 
 
 /// Why git may not report an edit to a file the compiler does not load:
 /// `assume-unchanged` and `skip-worktree` index flags (sparse checkouts set
-/// the latter), and `filter` or `ident` attributes, which make git compare
-/// clean-converted content. Loaded files are skipped: they are compared
-/// byte for byte. `None` when no such file exists.
+/// the latter), and clean conversion. Compare bytes when Git can normalize
+/// line endings or recode text. Loaded files are compared separately.
 fn hidden_edits(
     top: &Path,
     pathspec: &str,
+    commit: &str,
     loaded: &BTreeMap<PathBuf, &str>,
 ) -> Result<Option<String>> {
     let listing = git(
@@ -446,8 +446,31 @@ fn hidden_edits(
     if paths.is_empty() {
         return Ok(None);
     }
+    let autocrlf = git_command(top)
+        .args(["config", "--get", "core.autocrlf"])
+        .output()?;
+    let normalizes_text = match autocrlf.status.code() {
+        Some(0) => matches!(
+            String::from_utf8_lossy(&autocrlf.stdout)
+                .trim()
+                .to_ascii_lowercase()
+                .as_str(),
+            "true" | "yes" | "on" | "1" | "input"
+        ),
+        Some(1) => false,
+        _ => bail!("`git config --get core.autocrlf` failed"),
+    };
     let mut child = git_command(top)
-        .args(["check-attr", "-z", "--stdin", "filter", "ident"])
+        .args([
+            "check-attr",
+            "-z",
+            "--stdin",
+            "filter",
+            "ident",
+            "text",
+            "eol",
+            "working-tree-encoding",
+        ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -474,14 +497,42 @@ fn hidden_edits(
         bail!("`git check-attr` failed");
     }
     let fields: Vec<&[u8]> = output.split(|&b| b == 0).collect();
+    let mut converted = std::collections::BTreeSet::new();
     for triple in fields.chunks(3) {
-        if let [path, attribute, value] = triple
-            && !matches!(*value, b"unspecified" | b"unset")
-        {
+        let [path, attribute, value] = triple else {
+            continue;
+        };
+        let active = !matches!(*value, b"unspecified" | b"unset");
+        if active && matches!(*attribute, b"filter" | b"ident") {
             return Ok(Some(format!(
                 "`{}` has the git attribute `{}`, so git compares converted content",
                 String::from_utf8_lossy(path),
                 String::from_utf8_lossy(attribute)
+            )));
+        }
+        if active || (*attribute == b"text" && *value == b"unspecified" && normalizes_text) {
+            converted.insert(std::str::from_utf8(path).context("git printed a non-UTF-8 path")?);
+        }
+    }
+    if let Some(path) = converted.iter().find(|path| path.contains('\n')) {
+        return Ok(Some(format!(
+            "`{}` has a newline in its name",
+            path.escape_debug()
+        )));
+    }
+    if converted.is_empty() {
+        return Ok(None);
+    }
+    let blobs = git_blobs(top, commit, converted.iter().copied())?;
+    for (path, blob) in converted.into_iter().zip(blobs) {
+        let file = top.join(path);
+        let bytes = std::fs::symlink_metadata(&file)
+            .ok()
+            .filter(std::fs::Metadata::is_file)
+            .and_then(|_| std::fs::read(file).ok());
+        if bytes.is_none() || bytes != blob {
+            return Ok(Some(format!(
+                "`{path}` differs byte for byte despite Git's text conversion"
             )));
         }
     }

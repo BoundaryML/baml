@@ -60,6 +60,13 @@ mod demo {
                 .filter(|key| !after.contains_key(*key))
                 .collect();
             let spans: BTreeMap<_, _> = graph.spans().into_iter().collect();
+            let decls: Vec<_> = spans
+                .iter()
+                .filter_map(|(key, span)| {
+                    let (file, _) = key.split_once("::")?;
+                    Some(json!({"key": key, "file": file, "start": span.start, "end": span.end}))
+                })
+                .collect();
             let selection = baml_test_impact::select(&self.base, &head, &Assumptions::default());
             let all = match &selection {
                 Selection::All { reasons } => Some(reasons),
@@ -113,7 +120,7 @@ mod demo {
                 })
                 .collect();
             Ok(
-                json!({"tests": tests, "changed": changed, "removed": removed, "all": all})
+                json!({"tests": tests, "decls": decls, "changed": changed, "removed": removed, "all": all})
                     .to_string(),
             )
         }
