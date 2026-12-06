@@ -166,6 +166,7 @@ stdlib_packages!(
     "vercel",
     "claude_code",
     "codex",
+    "antigravity",
 );
 
 /// All builtin `.baml` files, in registration order. Namespaces derived from
@@ -319,6 +320,9 @@ pub const ALL: &[BuiltinFile] = &[
     builtin!("codex", "cli.baml"),
     builtin!("codex", "ns_internal/cli.baml"),
     builtin!("codex", "ns_internal/content.baml"),
+    builtin!("antigravity", "cli.baml"),
+    builtin!("antigravity", "ns_internal/cli.baml"),
+    builtin!("antigravity", "ns_internal/content.baml"),
     // ai.mcp: MCP servers as ordinary ai tools (part of the ai package).
     builtin!("ai", "ns_mcp/mcp.baml"),
     builtin!("ai", "ns_internal/mcp.baml"),

@@ -274,7 +274,7 @@ fn user.fixtures.llm_quoted_prompt.QuotedPrompt@spec(topic: string) -> ai.Functi
 
     bb2: {
         _11 = make_closure lambda[1]();
-        _12 = [const "openai", const "openai-chat", const "openai-decisions", const "openai-images", const "ollama", const "openrouter", const "anthropic", const "typesafeai", const "google", const "vertex", const "bedrock", const "ai-gateway-images", const "claude-code", const "codex"]: string[];
+        _12 = [const "openai", const "openai-chat", const "openai-decisions", const "openai-images", const "ollama", const "openrouter", const "anthropic", const "typesafeai", const "google", const "vertex", const "bedrock", const "ai-gateway-images", const "claude-code", const "codex", const "antigravity"]: string[];
         _13 = load_type(never);
         _10 = call const fn ai.clients.resolve<copy _13>(const item user.fixtures.llm_quoted_prompt.QuotedPromptClient, copy _11, copy _12) -> [bb3];
     }
@@ -354,7 +354,7 @@ fn .<lambda(QuotedPrompt@spec, 1)>(prefix: string, model: string) -> null | ai.C
     let _0: null | ai.Client // _0 // return
     let _1: string // prefix // param
     let _2: string // model // param
-    let _3: null | openai.ChatClient | openai.DecisionsClient | openai.ImageClient | openai.OllamaClient | openai.OpenRouterClient | openai.ResponsesClient | anthropic.Client | typesafeai.Client | google.GeminiClient | google.VertexClient | aws.BedrockClient | vercel.AiGatewayImageClient | claude_code.ClaudeCodeClient | codex.CodexClient
+    let _3: null | openai.ChatClient | openai.DecisionsClient | openai.ImageClient | openai.OllamaClient | openai.OpenRouterClient | openai.ResponsesClient | anthropic.Client | typesafeai.Client | google.GeminiClient | google.VertexClient | aws.BedrockClient | vercel.AiGatewayImageClient | claude_code.ClaudeCodeClient | codex.CodexClient | antigravity.AntigravityClient
     let _4: bool
     let _5: openai.ResponsesClient
     let _6: bool
@@ -383,209 +383,225 @@ fn .<lambda(QuotedPrompt@spec, 1)>(prefix: string, model: string) -> null | ai.C
     let _29: claude_code.ClaudeCodeClient
     let _30: bool
     let _31: codex.CodexClient
+    let _32: bool
+    let _33: antigravity.AntigravityClient
 
     bb0: {
         _4 = is_type(copy _1, "openai");
-        branch copy _4 -> [bb41, bb1];
+        branch copy _4 -> [bb44, bb1];
     }
 
     bb1: {
         _6 = is_type(copy _1, "openai-chat");
-        branch copy _6 -> [bb39, bb2];
+        branch copy _6 -> [bb42, bb2];
     }
 
     bb2: {
         _8 = is_type(copy _1, "openai-decisions");
-        branch copy _8 -> [bb37, bb3];
+        branch copy _8 -> [bb40, bb3];
     }
 
     bb3: {
         _10 = is_type(copy _1, "openai-images");
-        branch copy _10 -> [bb35, bb4];
+        branch copy _10 -> [bb38, bb4];
     }
 
     bb4: {
         _12 = is_type(copy _1, "ollama");
-        branch copy _12 -> [bb33, bb5];
+        branch copy _12 -> [bb36, bb5];
     }
 
     bb5: {
         _14 = is_type(copy _1, "openrouter");
-        branch copy _14 -> [bb31, bb6];
+        branch copy _14 -> [bb34, bb6];
     }
 
     bb6: {
         _16 = is_type(copy _1, "anthropic");
-        branch copy _16 -> [bb29, bb7];
+        branch copy _16 -> [bb32, bb7];
     }
 
     bb7: {
         _18 = is_type(copy _1, "typesafeai");
-        branch copy _18 -> [bb27, bb8];
+        branch copy _18 -> [bb30, bb8];
     }
 
     bb8: {
         _20 = is_type(copy _1, "google");
-        branch copy _20 -> [bb25, bb9];
+        branch copy _20 -> [bb28, bb9];
     }
 
     bb9: {
         _22 = is_type(copy _1, "vertex");
-        branch copy _22 -> [bb23, bb10];
+        branch copy _22 -> [bb26, bb10];
     }
 
     bb10: {
         _24 = is_type(copy _1, "bedrock");
-        branch copy _24 -> [bb21, bb11];
+        branch copy _24 -> [bb24, bb11];
     }
 
     bb11: {
         _26 = is_type(copy _1, "ai-gateway-images");
-        branch copy _26 -> [bb19, bb12];
+        branch copy _26 -> [bb22, bb12];
     }
 
     bb12: {
         _28 = is_type(copy _1, "claude-code");
-        branch copy _28 -> [bb17, bb13];
+        branch copy _28 -> [bb20, bb13];
     }
 
     bb13: {
         _30 = is_type(copy _1, "codex");
-        branch copy _30 -> [bb15, bb14];
+        branch copy _30 -> [bb18, bb14];
     }
 
     bb14: {
-        _3 = widen const null;
-        goto -> bb43;
+        _32 = is_type(copy _1, "antigravity");
+        branch copy _32 -> [bb16, bb15];
     }
 
     bb15: {
-        _31 = call const fn codex.CodexClient.new(model: copy _2, executable: <omitted>, cwd: <omitted>, timeout_ms: <omitted>, sandbox: <omitted>, mcp_servers: <omitted>, capture_wire: <omitted>) -> [bb16];
+        _3 = widen const null;
+        goto -> bb46;
     }
 
     bb16: {
-        _3 = widen copy _31;
-        goto -> bb43;
+        _33 = call const fn antigravity.AntigravityClient.new(model: copy _2, executable: <omitted>, cwd: <omitted>, timeout_ms: <omitted>, sandbox: <omitted>, mode: <omitted>, effort: <omitted>, add_dirs: <omitted>, settings: <omitted>, capture_wire: <omitted>) -> [bb17];
     }
 
     bb17: {
-        _29 = call const fn claude_code.ClaudeCodeClient.new(model: copy _2, executable: <omitted>, cwd: <omitted>, timeout_ms: <omitted>, permission_mode: <omitted>, harness_tools: <omitted>, mcp_servers: <omitted>, capture_wire: <omitted>) -> [bb18];
+        _3 = widen copy _33;
+        goto -> bb46;
     }
 
     bb18: {
-        _3 = widen copy _29;
-        goto -> bb43;
+        _31 = call const fn codex.CodexClient.new(model: copy _2, executable: <omitted>, cwd: <omitted>, timeout_ms: <omitted>, sandbox: <omitted>, mcp_servers: <omitted>, capture_wire: <omitted>) -> [bb19];
     }
 
     bb19: {
-        _27 = call const fn vercel.AiGatewayImageClient.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, n: <omitted>, size: <omitted>, aspect_ratio: <omitted>, seed: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, capture_wire: <omitted>, timeout: <omitted>) -> [bb20];
+        _3 = widen copy _31;
+        goto -> bb46;
     }
 
     bb20: {
-        _3 = widen copy _27;
-        goto -> bb43;
+        _29 = call const fn claude_code.ClaudeCodeClient.new(model: copy _2, executable: <omitted>, cwd: <omitted>, timeout_ms: <omitted>, permission_mode: <omitted>, harness_tools: <omitted>, mcp_servers: <omitted>, capture_wire: <omitted>) -> [bb21];
     }
 
     bb21: {
-        _25 = call const fn aws.BedrockClient.new(copy _2, region: <omitted>, profile: <omitted>, access_key_id: <omitted>, secret_access_key: <omitted>, session_token: <omitted>, endpoint_url: <omitted>, max_tokens: <omitted>, temperature: <omitted>, top_p: <omitted>, stop_sequences: <omitted>, tool_choice: <omitted>, cache_system_prompt: <omitted>, cache_tools: <omitted>, additional_model_request_fields: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, capture_wire: <omitted>, timeout: <omitted>) -> [bb22];
+        _3 = widen copy _29;
+        goto -> bb46;
     }
 
     bb22: {
-        _3 = widen copy _25;
-        goto -> bb43;
+        _27 = call const fn vercel.AiGatewayImageClient.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, n: <omitted>, size: <omitted>, aspect_ratio: <omitted>, seed: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, capture_wire: <omitted>, timeout: <omitted>) -> [bb23];
     }
 
     bb23: {
-        _23 = call const fn google.VertexClient.new(model: copy _2, project_id: <omitted>, location: <omitted>, credentials_json: <omitted>, credentials_file: <omitted>, api_key: <omitted>, base_url: <omitted>, timeout: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, temperature: <omitted>, max_output_tokens: <omitted>, top_p: <omitted>, top_k: <omitted>, stop_sequences: <omitted>, response_modalities: <omitted>, safety_settings: <omitted>, capture_wire: <omitted>) -> [bb24];
+        _3 = widen copy _27;
+        goto -> bb46;
     }
 
     bb24: {
-        _3 = widen copy _23;
-        goto -> bb43;
+        _25 = call const fn aws.BedrockClient.new(copy _2, region: <omitted>, profile: <omitted>, access_key_id: <omitted>, secret_access_key: <omitted>, session_token: <omitted>, endpoint_url: <omitted>, max_tokens: <omitted>, temperature: <omitted>, top_p: <omitted>, stop_sequences: <omitted>, tool_choice: <omitted>, cache_system_prompt: <omitted>, cache_tools: <omitted>, additional_model_request_fields: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, capture_wire: <omitted>, timeout: <omitted>) -> [bb25];
     }
 
     bb25: {
-        _21 = call const fn google.GeminiClient.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, temperature: <omitted>, max_output_tokens: <omitted>, top_p: <omitted>, top_k: <omitted>, stop_sequences: <omitted>, response_modalities: <omitted>, safety_settings: <omitted>, capture_wire: <omitted>, timeout: <omitted>) -> [bb26];
+        _3 = widen copy _25;
+        goto -> bb46;
     }
 
     bb26: {
-        _3 = widen copy _21;
-        goto -> bb43;
+        _23 = call const fn google.VertexClient.new(model: copy _2, project_id: <omitted>, location: <omitted>, credentials_json: <omitted>, credentials_file: <omitted>, api_key: <omitted>, base_url: <omitted>, timeout: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, temperature: <omitted>, max_output_tokens: <omitted>, top_p: <omitted>, top_k: <omitted>, stop_sequences: <omitted>, response_modalities: <omitted>, safety_settings: <omitted>, capture_wire: <omitted>) -> [bb27];
     }
 
     bb27: {
-        _19 = call const fn typesafeai.Client.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, timeout: <omitted>, capture_wire: <omitted>, long_context: <omitted>, headers: <omitted>) -> [bb28];
+        _3 = widen copy _23;
+        goto -> bb46;
     }
 
     bb28: {
-        _3 = widen copy _19;
-        goto -> bb43;
+        _21 = call const fn google.GeminiClient.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, temperature: <omitted>, max_output_tokens: <omitted>, top_p: <omitted>, top_k: <omitted>, stop_sequences: <omitted>, response_modalities: <omitted>, safety_settings: <omitted>, capture_wire: <omitted>, timeout: <omitted>) -> [bb29];
     }
 
     bb29: {
-        _17 = call const fn anthropic.Client.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, timeout: <omitted>, max_tokens: <omitted>, temperature: <omitted>, top_p: <omitted>, top_k: <omitted>, stop_sequences: <omitted>, thinking: <omitted>, tool_choice: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, capture_wire: <omitted>) -> [bb30];
+        _3 = widen copy _21;
+        goto -> bb46;
     }
 
     bb30: {
-        _3 = widen copy _17;
-        goto -> bb43;
+        _19 = call const fn typesafeai.Client.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, timeout: <omitted>, capture_wire: <omitted>, long_context: <omitted>, headers: <omitted>) -> [bb31];
     }
 
     bb31: {
-        _15 = call const fn openai.OpenRouterClient.new(copy _2, api_key: <omitted>, base_url: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, temperature: <omitted>, max_tokens: <omitted>, top_p: <omitted>, stop: <omitted>, seed: <omitted>, capture_wire: <omitted>, timeout: <omitted>) -> [bb32];
+        _3 = widen copy _19;
+        goto -> bb46;
     }
 
     bb32: {
-        _3 = widen copy _15;
-        goto -> bb43;
+        _17 = call const fn anthropic.Client.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, timeout: <omitted>, max_tokens: <omitted>, temperature: <omitted>, top_p: <omitted>, top_k: <omitted>, stop_sequences: <omitted>, thinking: <omitted>, tool_choice: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, capture_wire: <omitted>) -> [bb33];
     }
 
     bb33: {
-        _13 = call const fn openai.OllamaClient.new(copy _2, base_url: <omitted>, api_key: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, temperature: <omitted>, max_tokens: <omitted>, top_p: <omitted>, stop: <omitted>, seed: <omitted>, capture_wire: <omitted>, timeout: <omitted>) -> [bb34];
+        _3 = widen copy _17;
+        goto -> bb46;
     }
 
     bb34: {
-        _3 = widen copy _13;
-        goto -> bb43;
+        _15 = call const fn openai.OpenRouterClient.new(copy _2, api_key: <omitted>, base_url: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, temperature: <omitted>, max_tokens: <omitted>, top_p: <omitted>, stop: <omitted>, seed: <omitted>, capture_wire: <omitted>, timeout: <omitted>) -> [bb35];
     }
 
     bb35: {
-        _11 = call const fn openai.ImageClient.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, n: <omitted>, size: <omitted>, quality: <omitted>, background: <omitted>, output_format: <omitted>, output_compression: <omitted>, moderation: <omitted>, style: <omitted>, user: <omitted>, response_format: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, capture_wire: <omitted>, timeout: <omitted>) -> [bb36];
+        _3 = widen copy _15;
+        goto -> bb46;
     }
 
     bb36: {
-        _3 = widen copy _11;
-        goto -> bb43;
+        _13 = call const fn openai.OllamaClient.new(copy _2, base_url: <omitted>, api_key: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, temperature: <omitted>, max_tokens: <omitted>, top_p: <omitted>, stop: <omitted>, seed: <omitted>, capture_wire: <omitted>, timeout: <omitted>) -> [bb37];
     }
 
     bb37: {
-        _9 = call const fn openai.DecisionsClient.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, timeout: <omitted>, capture_wire: <omitted>) -> [bb38];
+        _3 = widen copy _13;
+        goto -> bb46;
     }
 
     bb38: {
-        _3 = widen copy _9;
-        goto -> bb43;
+        _11 = call const fn openai.ImageClient.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, n: <omitted>, size: <omitted>, quality: <omitted>, background: <omitted>, output_format: <omitted>, output_compression: <omitted>, moderation: <omitted>, style: <omitted>, user: <omitted>, response_format: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, capture_wire: <omitted>, timeout: <omitted>) -> [bb39];
     }
 
     bb39: {
-        _7 = call const fn openai.ChatClient.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, timeout: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, temperature: <omitted>, max_tokens: <omitted>, max_completion_tokens: <omitted>, top_p: <omitted>, stop: <omitted>, seed: <omitted>, capture_wire: <omitted>, structured_output: <omitted>, inline_pdf_urls: <omitted>) -> [bb40];
+        _3 = widen copy _11;
+        goto -> bb46;
     }
 
     bb40: {
-        _3 = widen copy _7;
-        goto -> bb43;
+        _9 = call const fn openai.DecisionsClient.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, timeout: <omitted>, capture_wire: <omitted>) -> [bb41];
     }
 
     bb41: {
-        _5 = call const fn openai.ResponsesClient.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, timeout: <omitted>, temperature: <omitted>, top_p: <omitted>, max_output_tokens: <omitted>, reasoning_effort: <omitted>, reasoning_summary: <omitted>, verbosity: <omitted>, parallel_tool_calls: <omitted>, store: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, capture_wire: <omitted>, structured_output: <omitted>) -> [bb42];
+        _3 = widen copy _9;
+        goto -> bb46;
     }
 
     bb42: {
-        _3 = widen copy _5;
-        goto -> bb43;
+        _7 = call const fn openai.ChatClient.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, timeout: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, temperature: <omitted>, max_tokens: <omitted>, max_completion_tokens: <omitted>, top_p: <omitted>, stop: <omitted>, seed: <omitted>, capture_wire: <omitted>, structured_output: <omitted>, inline_pdf_urls: <omitted>) -> [bb43];
     }
 
     bb43: {
+        _3 = widen copy _7;
+        goto -> bb46;
+    }
+
+    bb44: {
+        _5 = call const fn openai.ResponsesClient.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, timeout: <omitted>, temperature: <omitted>, top_p: <omitted>, max_output_tokens: <omitted>, reasoning_effort: <omitted>, reasoning_summary: <omitted>, verbosity: <omitted>, parallel_tool_calls: <omitted>, store: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, capture_wire: <omitted>, structured_output: <omitted>) -> [bb45];
+    }
+
+    bb45: {
+        _3 = widen copy _5;
+        goto -> bb46;
+    }
+
+    bb46: {
         _0 = widen copy _3;
         return;
     }
@@ -935,7 +951,7 @@ fn user.fixtures.llm_quoted_prompt.BacktickPrompt@spec(topic: string) -> ai.Func
 
     bb2: {
         _12 = make_closure lambda[1]();
-        _13 = [const "openai", const "openai-chat", const "openai-decisions", const "openai-images", const "ollama", const "openrouter", const "anthropic", const "typesafeai", const "google", const "vertex", const "bedrock", const "ai-gateway-images", const "claude-code", const "codex"]: string[];
+        _13 = [const "openai", const "openai-chat", const "openai-decisions", const "openai-images", const "ollama", const "openrouter", const "anthropic", const "typesafeai", const "google", const "vertex", const "bedrock", const "ai-gateway-images", const "claude-code", const "codex", const "antigravity"]: string[];
         _14 = load_type(never);
         _11 = call const fn ai.clients.resolve<copy _14>(const item user.fixtures.llm_quoted_prompt.QuotedPromptClient, copy _12, copy _13) -> [bb3];
     }
@@ -1070,7 +1086,7 @@ fn .<lambda(BacktickPrompt@spec, 1)>(prefix: string, model: string) -> null | ai
     let _0: null | ai.Client // _0 // return
     let _1: string // prefix // param
     let _2: string // model // param
-    let _3: null | openai.ChatClient | openai.DecisionsClient | openai.ImageClient | openai.OllamaClient | openai.OpenRouterClient | openai.ResponsesClient | anthropic.Client | typesafeai.Client | google.GeminiClient | google.VertexClient | aws.BedrockClient | vercel.AiGatewayImageClient | claude_code.ClaudeCodeClient | codex.CodexClient
+    let _3: null | openai.ChatClient | openai.DecisionsClient | openai.ImageClient | openai.OllamaClient | openai.OpenRouterClient | openai.ResponsesClient | anthropic.Client | typesafeai.Client | google.GeminiClient | google.VertexClient | aws.BedrockClient | vercel.AiGatewayImageClient | claude_code.ClaudeCodeClient | codex.CodexClient | antigravity.AntigravityClient
     let _4: bool
     let _5: openai.ResponsesClient
     let _6: bool
@@ -1099,209 +1115,225 @@ fn .<lambda(BacktickPrompt@spec, 1)>(prefix: string, model: string) -> null | ai
     let _29: claude_code.ClaudeCodeClient
     let _30: bool
     let _31: codex.CodexClient
+    let _32: bool
+    let _33: antigravity.AntigravityClient
 
     bb0: {
         _4 = is_type(copy _1, "openai");
-        branch copy _4 -> [bb41, bb1];
+        branch copy _4 -> [bb44, bb1];
     }
 
     bb1: {
         _6 = is_type(copy _1, "openai-chat");
-        branch copy _6 -> [bb39, bb2];
+        branch copy _6 -> [bb42, bb2];
     }
 
     bb2: {
         _8 = is_type(copy _1, "openai-decisions");
-        branch copy _8 -> [bb37, bb3];
+        branch copy _8 -> [bb40, bb3];
     }
 
     bb3: {
         _10 = is_type(copy _1, "openai-images");
-        branch copy _10 -> [bb35, bb4];
+        branch copy _10 -> [bb38, bb4];
     }
 
     bb4: {
         _12 = is_type(copy _1, "ollama");
-        branch copy _12 -> [bb33, bb5];
+        branch copy _12 -> [bb36, bb5];
     }
 
     bb5: {
         _14 = is_type(copy _1, "openrouter");
-        branch copy _14 -> [bb31, bb6];
+        branch copy _14 -> [bb34, bb6];
     }
 
     bb6: {
         _16 = is_type(copy _1, "anthropic");
-        branch copy _16 -> [bb29, bb7];
+        branch copy _16 -> [bb32, bb7];
     }
 
     bb7: {
         _18 = is_type(copy _1, "typesafeai");
-        branch copy _18 -> [bb27, bb8];
+        branch copy _18 -> [bb30, bb8];
     }
 
     bb8: {
         _20 = is_type(copy _1, "google");
-        branch copy _20 -> [bb25, bb9];
+        branch copy _20 -> [bb28, bb9];
     }
 
     bb9: {
         _22 = is_type(copy _1, "vertex");
-        branch copy _22 -> [bb23, bb10];
+        branch copy _22 -> [bb26, bb10];
     }
 
     bb10: {
         _24 = is_type(copy _1, "bedrock");
-        branch copy _24 -> [bb21, bb11];
+        branch copy _24 -> [bb24, bb11];
     }
 
     bb11: {
         _26 = is_type(copy _1, "ai-gateway-images");
-        branch copy _26 -> [bb19, bb12];
+        branch copy _26 -> [bb22, bb12];
     }
 
     bb12: {
         _28 = is_type(copy _1, "claude-code");
-        branch copy _28 -> [bb17, bb13];
+        branch copy _28 -> [bb20, bb13];
     }
 
     bb13: {
         _30 = is_type(copy _1, "codex");
-        branch copy _30 -> [bb15, bb14];
+        branch copy _30 -> [bb18, bb14];
     }
 
     bb14: {
-        _3 = widen const null;
-        goto -> bb43;
+        _32 = is_type(copy _1, "antigravity");
+        branch copy _32 -> [bb16, bb15];
     }
 
     bb15: {
-        _31 = call const fn codex.CodexClient.new(model: copy _2, executable: <omitted>, cwd: <omitted>, timeout_ms: <omitted>, sandbox: <omitted>, mcp_servers: <omitted>, capture_wire: <omitted>) -> [bb16];
+        _3 = widen const null;
+        goto -> bb46;
     }
 
     bb16: {
-        _3 = widen copy _31;
-        goto -> bb43;
+        _33 = call const fn antigravity.AntigravityClient.new(model: copy _2, executable: <omitted>, cwd: <omitted>, timeout_ms: <omitted>, sandbox: <omitted>, mode: <omitted>, effort: <omitted>, add_dirs: <omitted>, settings: <omitted>, capture_wire: <omitted>) -> [bb17];
     }
 
     bb17: {
-        _29 = call const fn claude_code.ClaudeCodeClient.new(model: copy _2, executable: <omitted>, cwd: <omitted>, timeout_ms: <omitted>, permission_mode: <omitted>, harness_tools: <omitted>, mcp_servers: <omitted>, capture_wire: <omitted>) -> [bb18];
+        _3 = widen copy _33;
+        goto -> bb46;
     }
 
     bb18: {
-        _3 = widen copy _29;
-        goto -> bb43;
+        _31 = call const fn codex.CodexClient.new(model: copy _2, executable: <omitted>, cwd: <omitted>, timeout_ms: <omitted>, sandbox: <omitted>, mcp_servers: <omitted>, capture_wire: <omitted>) -> [bb19];
     }
 
     bb19: {
-        _27 = call const fn vercel.AiGatewayImageClient.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, n: <omitted>, size: <omitted>, aspect_ratio: <omitted>, seed: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, capture_wire: <omitted>, timeout: <omitted>) -> [bb20];
+        _3 = widen copy _31;
+        goto -> bb46;
     }
 
     bb20: {
-        _3 = widen copy _27;
-        goto -> bb43;
+        _29 = call const fn claude_code.ClaudeCodeClient.new(model: copy _2, executable: <omitted>, cwd: <omitted>, timeout_ms: <omitted>, permission_mode: <omitted>, harness_tools: <omitted>, mcp_servers: <omitted>, capture_wire: <omitted>) -> [bb21];
     }
 
     bb21: {
-        _25 = call const fn aws.BedrockClient.new(copy _2, region: <omitted>, profile: <omitted>, access_key_id: <omitted>, secret_access_key: <omitted>, session_token: <omitted>, endpoint_url: <omitted>, max_tokens: <omitted>, temperature: <omitted>, top_p: <omitted>, stop_sequences: <omitted>, tool_choice: <omitted>, cache_system_prompt: <omitted>, cache_tools: <omitted>, additional_model_request_fields: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, capture_wire: <omitted>, timeout: <omitted>) -> [bb22];
+        _3 = widen copy _29;
+        goto -> bb46;
     }
 
     bb22: {
-        _3 = widen copy _25;
-        goto -> bb43;
+        _27 = call const fn vercel.AiGatewayImageClient.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, n: <omitted>, size: <omitted>, aspect_ratio: <omitted>, seed: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, capture_wire: <omitted>, timeout: <omitted>) -> [bb23];
     }
 
     bb23: {
-        _23 = call const fn google.VertexClient.new(model: copy _2, project_id: <omitted>, location: <omitted>, credentials_json: <omitted>, credentials_file: <omitted>, api_key: <omitted>, base_url: <omitted>, timeout: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, temperature: <omitted>, max_output_tokens: <omitted>, top_p: <omitted>, top_k: <omitted>, stop_sequences: <omitted>, response_modalities: <omitted>, safety_settings: <omitted>, capture_wire: <omitted>) -> [bb24];
+        _3 = widen copy _27;
+        goto -> bb46;
     }
 
     bb24: {
-        _3 = widen copy _23;
-        goto -> bb43;
+        _25 = call const fn aws.BedrockClient.new(copy _2, region: <omitted>, profile: <omitted>, access_key_id: <omitted>, secret_access_key: <omitted>, session_token: <omitted>, endpoint_url: <omitted>, max_tokens: <omitted>, temperature: <omitted>, top_p: <omitted>, stop_sequences: <omitted>, tool_choice: <omitted>, cache_system_prompt: <omitted>, cache_tools: <omitted>, additional_model_request_fields: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, capture_wire: <omitted>, timeout: <omitted>) -> [bb25];
     }
 
     bb25: {
-        _21 = call const fn google.GeminiClient.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, temperature: <omitted>, max_output_tokens: <omitted>, top_p: <omitted>, top_k: <omitted>, stop_sequences: <omitted>, response_modalities: <omitted>, safety_settings: <omitted>, capture_wire: <omitted>, timeout: <omitted>) -> [bb26];
+        _3 = widen copy _25;
+        goto -> bb46;
     }
 
     bb26: {
-        _3 = widen copy _21;
-        goto -> bb43;
+        _23 = call const fn google.VertexClient.new(model: copy _2, project_id: <omitted>, location: <omitted>, credentials_json: <omitted>, credentials_file: <omitted>, api_key: <omitted>, base_url: <omitted>, timeout: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, temperature: <omitted>, max_output_tokens: <omitted>, top_p: <omitted>, top_k: <omitted>, stop_sequences: <omitted>, response_modalities: <omitted>, safety_settings: <omitted>, capture_wire: <omitted>) -> [bb27];
     }
 
     bb27: {
-        _19 = call const fn typesafeai.Client.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, timeout: <omitted>, capture_wire: <omitted>, long_context: <omitted>, headers: <omitted>) -> [bb28];
+        _3 = widen copy _23;
+        goto -> bb46;
     }
 
     bb28: {
-        _3 = widen copy _19;
-        goto -> bb43;
+        _21 = call const fn google.GeminiClient.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, temperature: <omitted>, max_output_tokens: <omitted>, top_p: <omitted>, top_k: <omitted>, stop_sequences: <omitted>, response_modalities: <omitted>, safety_settings: <omitted>, capture_wire: <omitted>, timeout: <omitted>) -> [bb29];
     }
 
     bb29: {
-        _17 = call const fn anthropic.Client.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, timeout: <omitted>, max_tokens: <omitted>, temperature: <omitted>, top_p: <omitted>, top_k: <omitted>, stop_sequences: <omitted>, thinking: <omitted>, tool_choice: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, capture_wire: <omitted>) -> [bb30];
+        _3 = widen copy _21;
+        goto -> bb46;
     }
 
     bb30: {
-        _3 = widen copy _17;
-        goto -> bb43;
+        _19 = call const fn typesafeai.Client.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, timeout: <omitted>, capture_wire: <omitted>, long_context: <omitted>, headers: <omitted>) -> [bb31];
     }
 
     bb31: {
-        _15 = call const fn openai.OpenRouterClient.new(copy _2, api_key: <omitted>, base_url: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, temperature: <omitted>, max_tokens: <omitted>, top_p: <omitted>, stop: <omitted>, seed: <omitted>, capture_wire: <omitted>, timeout: <omitted>) -> [bb32];
+        _3 = widen copy _19;
+        goto -> bb46;
     }
 
     bb32: {
-        _3 = widen copy _15;
-        goto -> bb43;
+        _17 = call const fn anthropic.Client.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, timeout: <omitted>, max_tokens: <omitted>, temperature: <omitted>, top_p: <omitted>, top_k: <omitted>, stop_sequences: <omitted>, thinking: <omitted>, tool_choice: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, capture_wire: <omitted>) -> [bb33];
     }
 
     bb33: {
-        _13 = call const fn openai.OllamaClient.new(copy _2, base_url: <omitted>, api_key: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, temperature: <omitted>, max_tokens: <omitted>, top_p: <omitted>, stop: <omitted>, seed: <omitted>, capture_wire: <omitted>, timeout: <omitted>) -> [bb34];
+        _3 = widen copy _17;
+        goto -> bb46;
     }
 
     bb34: {
-        _3 = widen copy _13;
-        goto -> bb43;
+        _15 = call const fn openai.OpenRouterClient.new(copy _2, api_key: <omitted>, base_url: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, temperature: <omitted>, max_tokens: <omitted>, top_p: <omitted>, stop: <omitted>, seed: <omitted>, capture_wire: <omitted>, timeout: <omitted>) -> [bb35];
     }
 
     bb35: {
-        _11 = call const fn openai.ImageClient.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, n: <omitted>, size: <omitted>, quality: <omitted>, background: <omitted>, output_format: <omitted>, output_compression: <omitted>, moderation: <omitted>, style: <omitted>, user: <omitted>, response_format: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, capture_wire: <omitted>, timeout: <omitted>) -> [bb36];
+        _3 = widen copy _15;
+        goto -> bb46;
     }
 
     bb36: {
-        _3 = widen copy _11;
-        goto -> bb43;
+        _13 = call const fn openai.OllamaClient.new(copy _2, base_url: <omitted>, api_key: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, temperature: <omitted>, max_tokens: <omitted>, top_p: <omitted>, stop: <omitted>, seed: <omitted>, capture_wire: <omitted>, timeout: <omitted>) -> [bb37];
     }
 
     bb37: {
-        _9 = call const fn openai.DecisionsClient.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, timeout: <omitted>, capture_wire: <omitted>) -> [bb38];
+        _3 = widen copy _13;
+        goto -> bb46;
     }
 
     bb38: {
-        _3 = widen copy _9;
-        goto -> bb43;
+        _11 = call const fn openai.ImageClient.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, n: <omitted>, size: <omitted>, quality: <omitted>, background: <omitted>, output_format: <omitted>, output_compression: <omitted>, moderation: <omitted>, style: <omitted>, user: <omitted>, response_format: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, capture_wire: <omitted>, timeout: <omitted>) -> [bb39];
     }
 
     bb39: {
-        _7 = call const fn openai.ChatClient.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, timeout: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, temperature: <omitted>, max_tokens: <omitted>, max_completion_tokens: <omitted>, top_p: <omitted>, stop: <omitted>, seed: <omitted>, capture_wire: <omitted>, structured_output: <omitted>, inline_pdf_urls: <omitted>) -> [bb40];
+        _3 = widen copy _11;
+        goto -> bb46;
     }
 
     bb40: {
-        _3 = widen copy _7;
-        goto -> bb43;
+        _9 = call const fn openai.DecisionsClient.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, timeout: <omitted>, capture_wire: <omitted>) -> [bb41];
     }
 
     bb41: {
-        _5 = call const fn openai.ResponsesClient.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, timeout: <omitted>, temperature: <omitted>, top_p: <omitted>, max_output_tokens: <omitted>, reasoning_effort: <omitted>, reasoning_summary: <omitted>, verbosity: <omitted>, parallel_tool_calls: <omitted>, store: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, capture_wire: <omitted>, structured_output: <omitted>) -> [bb42];
+        _3 = widen copy _9;
+        goto -> bb46;
     }
 
     bb42: {
-        _3 = widen copy _5;
-        goto -> bb43;
+        _7 = call const fn openai.ChatClient.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, timeout: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, temperature: <omitted>, max_tokens: <omitted>, max_completion_tokens: <omitted>, top_p: <omitted>, stop: <omitted>, seed: <omitted>, capture_wire: <omitted>, structured_output: <omitted>, inline_pdf_urls: <omitted>) -> [bb43];
     }
 
     bb43: {
+        _3 = widen copy _7;
+        goto -> bb46;
+    }
+
+    bb44: {
+        _5 = call const fn openai.ResponsesClient.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, timeout: <omitted>, temperature: <omitted>, top_p: <omitted>, max_output_tokens: <omitted>, reasoning_effort: <omitted>, reasoning_summary: <omitted>, verbosity: <omitted>, parallel_tool_calls: <omitted>, store: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, capture_wire: <omitted>, structured_output: <omitted>) -> [bb45];
+    }
+
+    bb45: {
+        _3 = widen copy _5;
+        goto -> bb46;
+    }
+
+    bb46: {
         _0 = widen copy _3;
         return;
     }
