@@ -31,4 +31,4 @@ wasm-bindgen = { workspace = true }
 
 [[example]]
 name = "impact_wasm"
-crate-type = ["cdylib"]
+crate-type = [ "cdylib" ]
