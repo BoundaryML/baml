@@ -132,17 +132,26 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × global `ReachedAfterHandledValidation` reaches `baml.env.get`, which performs io, through `read_reflected_key` — top-level declarations are evaluated at startup (`$init`), where io is
   │ unavailable; resolve at request time instead — e.g. `env.X`, a late-bound reference read only when the request is made
-     ╭─[init_io.baml:181:58]
- 181 │ const ReachedAfterHandledValidation = handled_reflection(read_reflected_key);
+     ╭─[init_io.baml:199:58]
+ 199 │ const ReachedAfterHandledValidation = handled_reflection(read_reflected_key);
      ·                                                          ──────────────────
+     ╰────
+
+  [type] E0163
+
+  × global `ReflectedAfterWrapper` reaches `baml.env.get`, which performs io, through `read_reflected_key` — top-level declarations are evaluated at startup (`$init`), where io is unavailable;
+  │ resolve at request time instead — e.g. `env.X`, a late-bound reference read only when the request is made
+     ╭─[init_io.baml:200:63]
+ 200 │ const ReflectedAfterWrapper = reflected_wrapper_then_callback(read_reflected_key);
+     ·                                                               ──────────────────
      ╰────
 
   [type] E0163
 
   × global `ReflectiveVirtualDirect` reaches `baml.env.get`, which performs io, through `read_reflected_key` — top-level declarations are evaluated at startup (`$init`), where io is unavailable;
   │ resolve at request time instead — e.g. `env.X`, a late-bound reference read only when the request is made
-     ╭─[init_io.baml:213:82]
- 213 │ const ReflectiveVirtualDirect = ReflectiveRegistry.invoke(ReflectingRegistry {}, read_reflected_key, args = { "name": "HOME" });
+     ╭─[init_io.baml:233:82]
+ 233 │ const ReflectiveVirtualDirect = ReflectiveRegistry.invoke(ReflectingRegistry {}, read_reflected_key, args = { "name": "HOME" });
      ·                                                                                  ──────────────────
      ╰────
 
@@ -150,8 +159,8 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × global `ReflectiveVirtualDefault` reaches `baml.env.get`, which performs io, through `read_reflected_key` — top-level declarations are evaluated at startup (`$init`), where io is unavailable;
   │ resolve at request time instead — e.g. `env.X`, a late-bound reference read only when the request is made
-     ╭─[init_io.baml:214:83]
- 214 │ const ReflectiveVirtualDefault = ReflectiveRegistry.invoke(ReflectingRegistry {}, read_reflected_key);
+     ╭─[init_io.baml:234:83]
+ 234 │ const ReflectiveVirtualDefault = ReflectiveRegistry.invoke(ReflectingRegistry {}, read_reflected_key);
      ·                                                                                   ──────────────────
      ╰────
 
@@ -159,8 +168,8 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × global `ReflectiveVirtualForwarded` reaches `baml.env.get`, which performs io, through `read_reflected_key` — top-level declarations are evaluated at startup (`$init`), where io is unavailable;
   │ resolve at request time instead — e.g. `env.X`, a late-bound reference read only when the request is made
-     ╭─[init_io.baml:215:89]
- 215 │ const ReflectiveVirtualForwarded = invoke_reflectively(ForwardingReflectiveRegistry {}, read_reflected_key, { "name": "HOME" });
+     ╭─[init_io.baml:235:89]
+ 235 │ const ReflectiveVirtualForwarded = invoke_reflectively(ForwardingReflectiveRegistry {}, read_reflected_key, { "name": "HOME" });
      ·                                                                                         ──────────────────
      ╰────
 
@@ -168,16 +177,16 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × global `FromHelperCallback` reaches `baml.env.get`, which performs io, through `baml.env.get_or_panic` — top-level declarations are evaluated at startup (`$init`), where io is unavailable;
   │ resolve at request time instead — e.g. `env.X`, a late-bound reference read only when the request is made
-     ╭─[init_io.baml:221:46]
- 221 │ const FromHelperCallback = apply_now(() -> { baml.env.get_or_panic("HOME") });
+     ╭─[init_io.baml:241:46]
+ 241 │ const FromHelperCallback = apply_now(() -> { baml.env.get_or_panic("HOME") });
      ·                                              ─────────────────────
      ╰────
 
   [type] E0167
 
   ⚠ this condition is always falsy: a value of type `false` can never be truthy
-     ╭─[init_io.baml:250:17]
- 250 │             if (false) { f().length() } else { 0 }
+     ╭─[init_io.baml:270:17]
+ 270 │             if (false) { f().length() } else { 0 }
      ·                 ─────  ────────┬───────
      ·                   │            ╰── this branch is unreachable
      ╰────
@@ -186,8 +195,8 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × global `InvokedCallback` reaches `baml.env.get`, which performs io, through `baml.env.get_or_panic` — top-level declarations are evaluated at startup (`$init`), where io is unavailable; resolve
   │ at request time instead — e.g. `env.X`, a late-bound reference read only when the request is made
-     ╭─[init_io.baml:274:13]
- 274 │     () -> { baml.env.get_or_panic("HOME") catch (e) { _ => "" } },
+     ╭─[init_io.baml:294:13]
+ 294 │     () -> { baml.env.get_or_panic("HOME") catch (e) { _ => "" } },
      ·             ─────────────────────
      ╰────
 
@@ -195,8 +204,8 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × global `ForwardedVirtualCallback` reaches `baml.env.get`, which performs io, through `baml.env.get_or_panic` — top-level declarations are evaluated at startup (`$init`), where io is unavailable;
   │ resolve at request time instead — e.g. `env.X`, a late-bound reference read only when the request is made
-     ╭─[init_io.baml:284:13]
- 284 │     () -> { baml.env.get_or_panic("HOME") catch (e) { _ => "" } },
+     ╭─[init_io.baml:304:13]
+ 304 │     () -> { baml.env.get_or_panic("HOME") catch (e) { _ => "" } },
      ·             ─────────────────────
      ╰────
 
@@ -204,8 +213,8 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × global `AliasedCallback` reaches `baml.env.get`, which performs io, through `baml.env.get_or_panic` — top-level declarations are evaluated at startup (`$init`), where io is unavailable; resolve
   │ at request time instead — e.g. `env.X`, a late-bound reference read only when the request is made
-     ╭─[init_io.baml:320:48]
- 320 │ const AliasedCallback = alias_callback(() -> { baml.env.get_or_panic("HOME") catch (e) { _ => "" } });
+     ╭─[init_io.baml:340:48]
+ 340 │ const AliasedCallback = alias_callback(() -> { baml.env.get_or_panic("HOME") catch (e) { _ => "" } });
      ·                                                ─────────────────────
      ╰────
 
@@ -213,8 +222,8 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × global `FromInlineLambda` reaches `baml.env.get`, which performs io, through `baml.env.get_or_panic` — top-level declarations are evaluated at startup (`$init`), where io is unavailable; resolve
   │ at request time instead — e.g. `env.X`, a late-bound reference read only when the request is made
-     ╭─[init_io.baml:327:47]
- 327 │ const FromInlineLambda = apply_inline(() -> { baml.env.get_or_panic("HOME") });
+     ╭─[init_io.baml:347:47]
+ 347 │ const FromInlineLambda = apply_inline(() -> { baml.env.get_or_panic("HOME") });
      ·                                               ─────────────────────
      ╰────
 
@@ -222,7 +231,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × global `CalledAfterLoop` reaches `baml.env.get`, which performs io, through `baml.env.get_or_panic` — top-level declarations are evaluated at startup (`$init`), where io is unavailable; resolve
   │ at request time instead — e.g. `env.X`, a late-bound reference read only when the request is made
-     ╭─[init_io.baml:336:49]
- 336 │ const CalledAfterLoop = call_after_loop(() -> { baml.env.get_or_panic("HOME") catch (e) { _ => "" } });
+     ╭─[init_io.baml:356:49]
+ 356 │ const CalledAfterLoop = call_after_loop(() -> { baml.env.get_or_panic("HOME") catch (e) { _ => "" } });
      ·                                                 ─────────────────────
      ╰────

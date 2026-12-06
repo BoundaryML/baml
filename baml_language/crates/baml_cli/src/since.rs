@@ -54,8 +54,15 @@ pub(crate) fn spawn(
         // Analysis recurses over syntax trees as deep as the compiler does.
         .stack_size(64 * 1024 * 1024)
         .spawn(move || {
-            let selection = analyze(&resolved, &rev, &assumptions)
-                .with_context(|| format!("could not select the tests changed since `{rev}`"))?;
+            let baseline = (|| {
+                let root = dunce_canonical(&resolved.root)?;
+                let (top, commit) = resolve(&root, &rev)?;
+                Ok::<_, anyhow::Error>((root, top, commit))
+            })()
+            .with_context(|| format!("could not select the tests changed since `{rev}`"))?;
+            let (root, top, commit) = baseline;
+            let selection = analyze(&resolved, &rev, &assumptions, &root, &top, &commit)
+                .unwrap_or_else(|err| all(format!("could not compare with `{rev}`: {err:#}")));
             Ok(Impact {
                 rev,
                 selection,
@@ -146,10 +153,14 @@ fn resolve(root: &Path, rev: &str) -> Result<(PathBuf, String)> {
     Ok((top, commit))
 }
 
-fn analyze(resolved: &ResolvedProject, rev: &str, assumptions: &Assumptions) -> Result<Selection> {
-    let root = dunce_canonical(&resolved.root)?;
-    let (top, commit) = resolve(&root, rev)?;
-
+fn analyze(
+    resolved: &ResolvedProject,
+    rev: &str,
+    assumptions: &Assumptions,
+    root: &Path,
+    top: &Path,
+    commit: &str,
+) -> Result<Selection> {
     let pathspec = root.to_string_lossy().into_owned();
     let telemetry_dir = root.join(".baml/btel");
     let recordings_dir = telemetry_dir.join("recordings");
@@ -166,14 +177,14 @@ fn analyze(resolved: &ResolvedProject, rev: &str, assumptions: &Assumptions) -> 
     // (ignored files, index flags, clean filters, submodules).
     let mut changes: BTreeMap<String, Change> = BTreeMap::new();
     let diff = git(
-        &top,
+        top,
         &[
             "--literal-pathspecs",
             "diff",
             "--name-status",
             "--no-renames",
             "-z",
-            &commit,
+            commit,
             "--",
             &pathspec,
         ],
@@ -198,7 +209,7 @@ fn analyze(resolved: &ResolvedProject, rev: &str, assumptions: &Assumptions) -> 
         changes.insert(path, change);
     }
     let untracked = git(
-        &top,
+        top,
         &[
             "--literal-pathspecs",
             "ls-files",
@@ -238,7 +249,7 @@ fn analyze(resolved: &ResolvedProject, rev: &str, assumptions: &Assumptions) -> 
     let source_dir = if root.join("baml_src").is_dir() {
         root.join("baml_src")
     } else {
-        root.clone()
+        root.to_path_buf()
     };
     for (path, change) in &changes {
         let absolute = top.join(path);
@@ -256,16 +267,19 @@ fn analyze(resolved: &ResolvedProject, rev: &str, assumptions: &Assumptions) -> 
         }
         return Ok(all(format!("`{path}` changed and is not a `.baml` source")));
     }
-    if let Some(reason) = hidden_edits(&top, &pathspec, &commit, &head, &changes)? {
+    if let Some(reason) = changed_ancestor_attributes(root, top, commit)? {
+        return Ok(all(reason));
+    }
+    if let Some(reason) = hidden_edits(top, &pathspec, commit, &head, &changes)? {
         return Ok(all(reason));
     }
 
     // The project's files at `commit`.
     let project = root
-        .strip_prefix(&top)
+        .strip_prefix(top)
         .map(|p| p.to_string_lossy().replace('\\', "/"))
         .unwrap_or_default();
-    let tree = git_tree(&top, &commit, &project)?;
+    let tree = git_tree(top, commit, &project)?;
     if let Some((path, _)) = tree.iter().find(|(_, entry)| entry.mode == "160000") {
         return Ok(all(format!(
             "`{path}` is a submodule, whose changes git does not fully report"
@@ -299,7 +313,7 @@ fn analyze(resolved: &ResolvedProject, rev: &str, assumptions: &Assumptions) -> 
     // (absolute, repo-relative, the loaded text if the compiler loaded it)
     let mut wanted: Vec<(PathBuf, String, Option<&str>)> = Vec::new();
     for (absolute, text) in &head {
-        let Ok(rel) = absolute.strip_prefix(&top) else {
+        let Ok(rel) = absolute.strip_prefix(top) else {
             return Ok(all(format!(
                 "`{}` is loaded from outside the repository",
                 absolute.display()
@@ -346,7 +360,7 @@ fn analyze(resolved: &ResolvedProject, rev: &str, assumptions: &Assumptions) -> 
             rel.escape_debug()
         )));
     }
-    let blobs = git_blobs(&top, &commit, wanted.iter().map(|(_, rel, _)| rel.as_str()))?;
+    let blobs = git_blobs(top, commit, wanted.iter().map(|(_, rel, _)| rel.as_str()))?;
     for ((absolute, rel, loaded), blob) in wanted.into_iter().zip(blobs) {
         let Some(blob) = blob else {
             return Ok(all(format!("`{rel}` is missing from `{rev}`")));
@@ -370,7 +384,7 @@ fn analyze(resolved: &ResolvedProject, rev: &str, assumptions: &Assumptions) -> 
     // New files are not in the base.
     base.retain(|absolute, _| {
         absolute
-            .strip_prefix(&top)
+            .strip_prefix(top)
             .map(|rel| !added.contains(rel.to_string_lossy().replace('\\', "/").as_str()))
             .unwrap_or(true)
     });
@@ -403,6 +417,59 @@ fn analyze(resolved: &ResolvedProject, rev: &str, assumptions: &Assumptions) -> 
         &head_snapshot,
         assumptions,
     ))
+}
+
+/// A nested project inherits attributes from its ancestors, which are outside
+/// the project diff. Read the files directly so untracked rules are covered too.
+fn changed_ancestor_attributes(root: &Path, top: &Path, commit: &str) -> Result<Option<String>> {
+    let paths: Vec<_> = root
+        .ancestors()
+        .skip(1)
+        .map_while(|dir| dir.strip_prefix(top).ok())
+        .map(|dir| {
+            dir.join(".gitattributes")
+                .to_string_lossy()
+                .replace('\\', "/")
+        })
+        .collect();
+    if paths.is_empty() {
+        return Ok(None);
+    }
+    if let Some(path) = paths.iter().find(|path| path.contains('\n')) {
+        return Ok(Some(format!(
+            "`{}` has a newline in its name",
+            path.escape_debug()
+        )));
+    }
+    let base = git_blobs(top, commit, paths.iter().map(String::as_str))?;
+    for (path, base) in paths.into_iter().zip(base) {
+        let absolute = top.join(&path);
+        let current = match std::fs::symlink_metadata(&absolute) {
+            Ok(meta) if meta.is_file() => Some(std::fs::read(&absolute)?),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(err) => return Err(err.into()),
+            Ok(_) => return Ok(Some(format!("`{path}` is not a regular file"))),
+        };
+        let unchanged = match (current.as_deref(), base.as_deref()) {
+            (Some(current), Some(base)) => attribute_lines(current).eq(attribute_lines(base)),
+            (None, None) => true,
+            _ => false,
+        };
+        if !unchanged {
+            return Ok(Some(format!(
+                "`{path}` changed the project's Git attributes"
+            )));
+        }
+    }
+    Ok(None)
+}
+
+fn attribute_lines(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
+    bytes.split_inclusive(|&byte| byte == b'\n').map(|line| {
+        line.strip_suffix(b"\r\n")
+            .or_else(|| line.strip_suffix(b"\n"))
+            .unwrap_or(line)
+    })
 }
 
 /// Why git may not report an edit to a file the compiler does not load:

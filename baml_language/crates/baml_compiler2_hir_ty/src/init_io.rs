@@ -67,7 +67,7 @@ use baml_compiler2_ast::{BodyNode, BuiltinKind, Expr, ExprBody, ExprId, Pattern,
 use baml_compiler2_hir::{
     body::{BodyOwnerId, FunctionBody, LetBody, OwnerBody},
     loc::{FunctionLoc, LetLoc},
-    semantic_index::{BindingKind, ExprMetadataScope, PathResolution},
+    semantic_index::{BindingKind, ExprMetadataKey, ExprMetadataScope, PathResolution},
 };
 use text_size::TextRange;
 
@@ -162,7 +162,7 @@ fn evaluated_calls_impl<'db>(
     };
 
     let inference = crate::infer::infer_body(db, owner);
-    let local_callables = local_callable_initializers(db, owner, body);
+    let local_callables = local_callable_initializers(db, owner, body, root);
     let resolve_local = |expr| {
         let mut expr = crate::effects::peel(body, expr);
         // Resolved let initializers can only refer to earlier declarations.
@@ -269,6 +269,7 @@ fn local_callable_initializers<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     owner: BodyOwnerId<'db>,
     body: &ExprBody,
+    root: ExprId,
 ) -> HashMap<ExprId, ExprId> {
     let initializers: HashMap<_, _> = body
         .stmts
@@ -294,21 +295,32 @@ fn local_callable_initializers<'db>(
     let Some(scope) = baml_compiler2_hir::body::body_scope(db, owner) else {
         return HashMap::new();
     };
-    let owner_scope = scope.file_scope_id(db);
     let index = baml_compiler2_hir::file_semantic_index(db, owner.file(db));
-    let descendants = &index.scopes[owner_scope.index() as usize].descendants;
-    let reads: HashMap<_, _> = index
-        .path_resolutions
-        .iter()
-        .filter_map(|(key, resolution)| {
-            let (ExprMetadataScope::Body(scope), PathResolution::Local(binding)) =
-                (key.scope, resolution)
-            else {
-                return None;
-            };
-            (scope == owner_scope || descendants.contains(&scope)).then_some((key.expr, *binding))
-        })
-        .collect();
+    let mut reads = HashMap::new();
+    // Follow this arena's lambda expressions, rather than all descendant
+    // scopes, which also include lambdas defined in separate default arenas.
+    let mut roots = vec![(root, scope.file_scope_id(db))];
+    while let Some((root, scope)) = roots.pop() {
+        for node in body.reachable_excluding_lambdas(root) {
+            let BodyNode::Expr(expr) = node else { continue };
+            let key = ExprMetadataKey::new(ExprMetadataScope::Body(scope), expr);
+            match &body.exprs[expr] {
+                Expr::Path(_) => {
+                    if let Some(PathResolution::Local(binding)) = index.path_resolution(key) {
+                        reads.insert(expr, binding);
+                    }
+                }
+                Expr::Lambda(lambda) => {
+                    if let Some(lambda_body) = lambda.body
+                        && let Some(lambda_scope) = index.lambda_scope(key)
+                    {
+                        roots.push((lambda_body, lambda_scope));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
     let reassigned: HashSet<_> = body
         .stmts
         .iter()

@@ -398,6 +398,33 @@ fn a_line_ending_change_in_a_tracked_input_runs_all_tests() {
 }
 
 #[test]
+fn changed_ancestor_attributes_run_all_tests_for_a_nested_project() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path();
+    let project = repo.join("parent/project");
+    std::fs::create_dir_all(&project).unwrap();
+    write_project(&project);
+    let input = project.join("fixture.txt");
+    let attrs = repo.join("parent/.gitattributes");
+    std::fs::write(&input, "fixture\n").unwrap();
+    std::fs::write(&attrs, "project/fixture.txt -text\n").unwrap();
+    git(repo, &["init", "--quiet", "--initial-branch=main"]);
+    git(repo, &["add", "."]);
+    git(repo, &["commit", "--quiet", "-m", "LF checkout"]);
+    assert!(listed(&project).is_empty());
+
+    std::fs::write(&attrs, "project/fixture.txt text eol=crlf\n").unwrap();
+    std::fs::write(&input, "fixture\r\n").unwrap();
+    let (selected, stderr) = list_with(&project, &["--since", "HEAD", "--incremental"]);
+    assert_eq!(selected.len(), 5);
+    assert!(stderr.contains("parent/.gitattributes"), "{stderr}");
+
+    git(repo, &["add", "parent/.gitattributes"]);
+    git(repo, &["commit", "--quiet", "-m", "CRLF checkout"]);
+    assert!(listed(&project).is_empty());
+}
+
+#[test]
 fn a_test_that_reads_the_environment_runs_with_no_change() {
     let tmp = tempfile::tempdir().unwrap();
     create_project(tmp.path());
@@ -532,6 +559,21 @@ fn an_unknown_revision_is_an_error() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[test]
+fn an_unreadable_index_runs_the_full_registry() {
+    let tmp = tempfile::tempdir().unwrap();
+    create_project(tmp.path());
+    std::fs::write(tmp.path().join(".git/index"), b"invalid").unwrap();
+    let output = run(tmp.path(), &["test", "--since", "HEAD", "--incremental"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(stderr.contains("could not compare"), "{stderr}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for name in ["adds", "multiplies", "writes", "reads", "alone"] {
+        assert!(stdout.contains(name), "{stdout}");
+    }
 }
 
 /// The test names a `baml test --list` with `args` prints, and its standard

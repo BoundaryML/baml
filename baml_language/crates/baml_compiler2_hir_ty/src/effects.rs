@@ -1476,6 +1476,14 @@ impl<'db> Walker<'_, 'db> {
         }
     }
 
+    fn direct_binding(&self, expr: ExprId, scope: FileScopeId) -> Option<BindingId> {
+        let expr = self.peel(expr);
+        match &self.body.exprs[expr] {
+            Expr::Path(parts) if parts.len() == 1 => self.path_binding(expr, scope),
+            _ => None,
+        }
+    }
+
     /// The classes of the locals `expr` reads (outside lambda bodies): the
     /// values that can end up wherever `expr`'s value goes.
     fn mentions(&self, expr: ExprId, scope: FileScopeId) -> Vec<usize> {
@@ -1982,25 +1990,22 @@ impl<'db> Walker<'_, 'db> {
                     else {
                         continue;
                     };
+                    let binding = self.direct_binding(callback, scope);
+                    let prior_validations = prior_calls
+                        .get(&call)
+                        .into_iter()
+                        .flatten()
+                        .filter(|&&(candidate, _, _)| Some(candidate) == binding)
+                        .map(|&(_, arguments, scope)| self.reflective_arguments(arguments, scope))
+                        .collect::<Option<Vec<_>>>();
+                    let Some(prior_validations) = prior_validations else {
+                        continue;
+                    };
                     for callback in param_holes(self.value(callback, scope)) {
-                        let prior_validations = prior_calls
-                            .get(&call)
-                            .into_iter()
-                            .flatten()
-                            .filter(|&&(arg, _, scope)| {
-                                param_holes(self.value(arg, scope)).contains(&callback)
-                            })
-                            .map(|&(_, arguments, scope)| {
-                                self.reflective_arguments(arguments, scope)
-                            })
-                            .collect::<Option<Vec<_>>>();
-                        let Some(prior_validations) = prior_validations else {
-                            continue;
-                        };
                         reflective.insert(ReflectiveCallback {
                             callback,
                             arguments: arguments.clone(),
-                            prior_validations,
+                            prior_validations: prior_validations.clone(),
                         });
                     }
                     continue;
@@ -2084,7 +2089,17 @@ impl<'db> Walker<'_, 'db> {
     fn prior_reflective_calls(
         &self,
         nodes: &[BodyNode],
-    ) -> HashMap<ExprId, Vec<(ExprId, ExprId, FileScopeId)>> {
+    ) -> HashMap<ExprId, Vec<(BindingId, ExprId, FileScopeId)>> {
+        let reassigned: HashSet<_> = self
+            .stmt_scope
+            .iter()
+            .filter_map(|(&stmt, &scope)| match self.body.stmts[stmt] {
+                Stmt::Assign { target, .. } | Stmt::AssignOp { target, .. } => {
+                    self.direct_binding(target, scope)
+                }
+                _ => None,
+            })
+            .collect();
         let mut out = HashMap::new();
         for &node in nodes {
             let BodyNode::Expr(block) = node else {
@@ -2133,7 +2148,14 @@ impl<'db> Walker<'_, 'db> {
                 if !preceding.is_empty() {
                     out.insert(expr, preceding.clone());
                 }
-                preceding.push((callback, arguments, scope));
+                // An effect mentioning a parameter does not identify its
+                // callable. For example, a wrapper can invoke that parameter
+                // while accepting a different argument map itself.
+                if let Some(binding) = self.direct_binding(callback, scope)
+                    && !reassigned.contains(&binding)
+                {
+                    preceding.push((binding, arguments, scope));
+                }
             }
         }
         out

@@ -207,8 +207,31 @@ function handled_reflection(f: (string) -> string) -> string {
     }
 }
 
+function reflected_wrapper_then_callback(f: (string) -> string) -> string {
+    {
+        reflect.call_any(() -> { f("HOME") }, {});
+        reflect.call_any(f, { "name": "HOME" })
+    } catch (e) {
+        _ => "",
+    }
+}
+
+function default_lambda_arena(callback: () -> int = () -> {
+        let first = 1;
+        let second = first + 2;
+        let third = second + 3;
+        let fourth = third + 4;
+        fourth
+    }) -> int
+{
+    let local = () -> { 1 };
+    local()
+}
+
 const BlockedByReflectValidation = blocked_reflection(read_reflected_key);
 const ReachedAfterHandledValidation = handled_reflection(read_reflected_key);
+const ReflectedAfterWrapper = reflected_wrapper_then_callback(read_reflected_key);
+const SeparateDefaultLambdaArena = default_lambda_arena();
 
 interface ReflectiveRegistry {
     function invoke(
