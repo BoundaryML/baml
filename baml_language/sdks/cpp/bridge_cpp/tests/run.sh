@@ -43,9 +43,14 @@ clone_pinned https://github.com/protocolbuffers/protobuf.git v31.1 target/cpp-pr
 clone_pinned https://github.com/abseil/abseil-cpp.git 20250127.0 target/cpp-absl-src
 
 build_dir="target/bridge-cpp-smoke"
-cmake -B "$build_dir" -S "$bridge_cpp_dir/tests" \
-    -DFETCHCONTENT_SOURCE_DIR_PROTOBUF="$PWD/target/cpp-protobuf-src" \
-    -DFETCHCONTENT_SOURCE_DIR_ABSL="$PWD/target/cpp-absl-src" > /dev/null
+configure() {
+    cmake -B "$build_dir" -S "$bridge_cpp_dir/tests" \
+        -DFETCHCONTENT_SOURCE_DIR_PROTOBUF="$PWD/target/cpp-protobuf-src" \
+        -DFETCHCONTENT_SOURCE_DIR_ABSL="$PWD/target/cpp-absl-src" > /dev/null
+}
+# CMake refuses a cache configured at another path, which is what a target/
+# tree reused from a different checkout location holds. Start that build over.
+configure || { rm -rf "$build_dir" && configure; }
 cmake --build "$build_dir" --target runtime_smoke \
     -j "$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)" > /dev/null
 

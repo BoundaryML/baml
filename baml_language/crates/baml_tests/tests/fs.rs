@@ -109,6 +109,29 @@ async fn fs_chmod_sets_the_exact_mode() {
     assert_eq!(mode & 0o7777, 0o644, "mode was {mode:#o}");
 }
 
+/// Only the current user can enter a temporary directory, whatever the umask.
+#[cfg(unix)]
+#[tokio::test]
+async fn fs_make_temp_dir_is_private() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let output = baml_test!(
+        r#"
+            function main() -> string {
+                baml.fs.make_temp_dir("baml_fs_private_")
+            }
+        "#
+    );
+
+    let Ok(BexExternalValue::String(path)) = output.result else {
+        panic!("expected a path, got {:?}", output.result);
+    };
+    let path = path.to_string();
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+    std::fs::remove_dir(&path).unwrap();
+    assert_eq!(mode & 0o7777, 0o700, "mode was {mode:#o}");
+}
+
 /// A mode the kernel would silently mask (here the `S_IFREG` bits of a `stat`
 /// result) is rejected before any syscall, so the file keeps its old mode.
 #[cfg(unix)]
