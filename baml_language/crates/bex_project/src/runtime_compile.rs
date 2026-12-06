@@ -316,6 +316,7 @@ fn projected_interface(
                 methods: Vec::new(),
                 generic_params: Vec::new(),
                 generic_param_bounds: Vec::new(),
+                is_panic: false,
             },
         )?;
     }

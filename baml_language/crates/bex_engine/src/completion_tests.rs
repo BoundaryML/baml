@@ -150,6 +150,60 @@ async fn conversion_errors_and_terminal_outcomes_finalize() {
 }
 
 #[tokio::test]
+async fn user_defined_panic_records_panicked_outcome_while_error_records_errored() {
+    for (source, expected_outcome, expect_is_panic) in [
+        (
+            r#"
+class MyPanic {
+    message: string,
+    implements baml.errors.Panic {}
+}
+function Main() -> int throws never {
+    throw MyPanic { message: "user boom" };
+}
+"#,
+            InvocationOutcome::Panicked,
+            true,
+        ),
+        (
+            r#"
+class MyError {
+    message: string,
+}
+function Main() -> int throws MyError {
+    throw MyError { message: "ordinary error" };
+}
+"#,
+            InvocationOutcome::Errored,
+            false,
+        ),
+    ] {
+        let engine = engine(source);
+        let cancel = CancellationToken::new();
+        let thread = entry(&engine, &cancel, &[]).await;
+        let id = thread.vm.thread_id.get();
+        let result = engine
+            .run_thread_event_loop(
+                engine.hold_ty(bex_vm_types::RealizedTy::Int),
+                None,
+                thread,
+                CallId::next(),
+                None,
+                true,
+            )
+            .await;
+        match result {
+            Err(EngineError::UnhandledThrow { is_panic, .. }) => {
+                assert_eq!(is_panic, expect_is_panic);
+            }
+            Err(other) => panic!("expected UnhandledThrow, got Err({other:?})"),
+            Ok(_) => panic!("expected UnhandledThrow, got Ok"),
+        }
+        assert_completed(&engine, &[(id, expected_outcome)]);
+    }
+}
+
+#[tokio::test]
 async fn ready_and_suspended_sysop_failures_finalize() {
     for suspended in [false, true] {
         let mut ops = sys_native::SysOps::native();

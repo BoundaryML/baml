@@ -267,6 +267,7 @@ pub struct ClassRow<'db> {
     pub methods: &'db [ExportedFunction],
     pub generic_params: &'db [ParamTy],
     pub generic_param_bounds: &'db [Vec<baml_type::Interface>],
+    pub is_panic: bool,
 }
 
 /// What an extern class holds: its fields, or the `@@rust_type` kind of the
@@ -306,6 +307,7 @@ pub struct InterfaceRow<'db> {
     pub fields: &'db [(Name, baml_type::Ty, ExportedFieldAttrs)],
     pub required_methods: &'db [ExportedFunction],
     pub default_methods: &'db [ExportedFunction],
+    pub in_class_only: bool,
 }
 
 fn no_type_row(db: &dyn baml_compiler2_hir::Db, kind: &str, head: &DeclName) -> ! {
@@ -329,6 +331,7 @@ pub fn extern_class_row<'db>(
             methods,
             generic_params,
             generic_param_bounds,
+            is_panic,
         }) => ClassRow {
             body: match body {
                 ExportedClassBody::Fields(fields) => ClassRowBody::Fields(fields),
@@ -337,6 +340,7 @@ pub fn extern_class_row<'db>(
             methods,
             generic_params,
             generic_param_bounds,
+            is_panic: *is_panic,
         },
         Some(
             ExportedType::Enum { .. }
@@ -381,6 +385,7 @@ pub fn extern_interface_row<'db>(
             fields,
             required_methods,
             default_methods,
+            in_class_only,
         }) => InterfaceRow {
             self_param,
             generic_params,
@@ -390,6 +395,7 @@ pub fn extern_interface_row<'db>(
             fields,
             required_methods,
             default_methods,
+            in_class_only: *in_class_only,
         },
         Some(
             ExportedType::Class { .. } | ExportedType::Enum { .. } | ExportedType::TypeAlias { .. },

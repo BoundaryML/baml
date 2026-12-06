@@ -2068,6 +2068,9 @@ pub struct InterfaceDef {
     pub required_methods: Vec<MethodSigDef>,
     /// Default methods (with body). Implementing classes inherit unless they override.
     pub default_methods: Vec<FunctionDef>,
+    /// True when this interface is preceded by `//baml:in_class_only`,
+    /// forbidding out-of-body `implement` blocks.
+    pub in_class_only: bool,
     pub attributes: Vec<RawAttribute>,
     pub docstring: Option<std::string::String>,
     pub span: TextRange,

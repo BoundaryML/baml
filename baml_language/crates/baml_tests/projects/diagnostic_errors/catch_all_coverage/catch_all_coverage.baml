@@ -68,7 +68,7 @@ function PanicsMissingError() -> string {
     greet(1) catch_all_panics (e) {
         int => "int",
         string => "string",
-        baml.panics.Panic => "panic",
+        baml.errors.Panic => "panic",
     }
 }
 

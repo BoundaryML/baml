@@ -36,6 +36,8 @@ pub struct InterfaceData<'db> {
     /// shape (type refs in the interface's shared store). Derived, never
     /// authored; deleted with TIR at the S16 cutover.
     pub required_methods: Vec<InterfaceMethodSigData>,
+    /// True when this interface carries `//baml:in_class_only`.
+    pub in_class_only: bool,
     pub docstring: Option<String>,
 }
 
@@ -212,6 +214,7 @@ fn lower<'db>(
                 .map(|&method| FunctionLoc::new(db, file, method))
                 .collect(),
             required_methods,
+            in_class_only: data.in_class_only,
             docstring: data.docstring.clone(),
         },
         InterfaceSourceMap {

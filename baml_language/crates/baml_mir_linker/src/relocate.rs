@@ -905,6 +905,7 @@ impl Relocator<'_> {
                 docstring: c.docstring.clone(),
                 stream_done: c.stream_done,
                 redact: c.redact,
+                is_panic: c.is_panic,
                 declared_crossing: c.declared_crossing,
                 media: c.media,
                 rust_type: c.rust_type,
@@ -928,6 +929,7 @@ impl Relocator<'_> {
                         )
                     })
                     .collect(),
+                in_class_only: i.in_class_only,
                 requires: i
                     .requires
                     .iter()

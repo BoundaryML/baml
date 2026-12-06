@@ -370,10 +370,13 @@ pub fn impl_data<'db>(
                 ImplDiagnosticLocation::InterfaceTarget,
             ));
         }
-        if matches!(origin, InterfaceImplOrigin::OutOfBody) && !iface_data.fields.is_empty() {
+        if matches!(origin, InterfaceImplOrigin::OutOfBody)
+            && (iface_data.in_class_only || !iface_data.fields.is_empty())
+        {
             conformance_diags.push((
-                TirTypeError::OutOfBodyImplementsFieldInterface {
+                TirTypeError::OutOfBodyImplementsInClassOnlyInterface {
                     interface: iface_qtn.clone(),
+                    in_class_only: iface_data.in_class_only,
                 },
                 ImplDiagnosticLocation::InterfaceTarget,
             ));

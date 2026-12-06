@@ -1,10 +1,12 @@
-// Panics are RAISED, not thrown: a `baml.panics.*` value travels the ordinary
-// unwind path but is excluded from three places — the `throws` contract, what a
-// `_` catch arm traps, and `catch_all` exhaustiveness.
+// Panics are RAISED, not thrown: an instance of any class declaring an in-body
+// `implements baml.errors.Panic {}` travels the ordinary unwind path but is
+// excluded from three places — the `throws` contract, what a `_` catch arm
+// traps, and `catch_all` exhaustiveness.
 //
-// Classification is purely the namespace (`panics`, of the installed `baml`
-// package — `DeclName::is_panic_type`), so `throw baml.panics.X` raises exactly as
-// `baml.sys.panic` does and contributes nothing to the channel.
+// Classification is driven by the `baml.errors.Panic` marker interface (both
+// stdlib `baml.panics.*` classes and user-defined panic classes), so throwing
+// any panic raises exactly as `baml.sys.panic` does and contributes nothing to
+// the throws channel.
 
 // A `throw` of a panic class leaves the clause `never` — it raised, it did not
 // throw. Declaring it would be extraneous (E0097).
