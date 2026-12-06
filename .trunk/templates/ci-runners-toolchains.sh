@@ -6,7 +6,7 @@ set -euo pipefail
 
 # Build at the job's path, not at /workspace/baml. Cargo keeps absolute paths in its
 # output, so a tree built at another path is stale or wrong in the job.
-SRC=/opt/actions-runner/_work/baml/baml
+SRC=/home/runner/work/baml/baml
 cd "${SRC}/baml_language"
 
 # Runs a download step at most 3 times, each under a 5-minute limit, as the CI jobs do for the
