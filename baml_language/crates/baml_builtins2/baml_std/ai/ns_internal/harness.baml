@@ -1,4 +1,4 @@
-// Shared by the harness clients (`claude_code`, `codex`): coding-agent CLIs
+// Shared by the harness clients (`claude_code`, `codex`, `antigravity`): coding-agent CLIs
 // that run one model turn per process. Each takes a single prompt, so the
 // conversation folds into one message, and BAML tools ride an `outcome` envelope in
 // the CLI's structured output rather than the CLI's own tool calling.

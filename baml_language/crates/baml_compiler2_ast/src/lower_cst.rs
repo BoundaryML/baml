@@ -196,6 +196,10 @@ pub const SHORTHAND_PROVIDERS: &[(&str, Path)] = &[
         compiler_path!(claude_code.ClaudeCodeClient.new),
     ),
     ("codex", compiler_path!(codex.CodexClient.new)),
+    (
+        "antigravity",
+        compiler_path!(antigravity.AntigravityClient.new),
+    ),
 ];
 
 /// Why a literal `client: "azure/<model>"` is rejected. `ai.clients.resolve`

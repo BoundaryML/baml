@@ -83,6 +83,19 @@ function LiveSmokeCodexImage(picture: image) -> LiveSmokeColor {
     `
 }
 
+// Antigravity model ids change too often to pin one here, so this leaves the
+// model to the local `agy` configuration.
+const LiveSmokeAntigravityClient = antigravity.AntigravityClient.new();
+
+// Text only: `agy` accepts only text blocks on its stream-json stdin.
+function LiveSmokeAntigravityColor(fruit: string) -> LiveSmokeColor {
+    client: LiveSmokeAntigravityClient
+    prompt: `
+        ${role("user")}
+        What color is a ripe ${fruit}? Answer with one lowercase word.
+    `
+}
+
 // Deliberately weak assertions: these prove the wire path (auth, request shape,
 // response parse) works against the real endpoint, not what the model says.
 function live_openai_answers() -> bool {
@@ -114,6 +127,10 @@ function live_codex_sees_image() -> bool {
     LiveSmokeCodexImage(red).color.to_lower_case().includes("red")
 }
 
+function live_antigravity_structured() -> bool {
+    LiveSmokeAntigravityColor("banana").color.to_lower_case().includes("yellow")
+}
+
 // The Claude Code client authenticates through the local `claude` CLI, not an
 // API key, so its gate is whether that CLI runs.
 function claude_cli_available() -> bool {
@@ -128,6 +145,17 @@ function claude_cli_available() -> bool {
 // Like `claude`, the Codex client authenticates through its local CLI.
 function codex_cli_available() -> bool {
     let out = baml.sys.run("codex", args = ["--version"], capture_output = true) catch_all (e) {
+        _ => {
+            return false;
+        },
+    };
+    out.exit_code == 0
+}
+
+// Like `claude` and `codex`, the Antigravity client authenticates through its
+// local CLI.
+function agy_cli_available() -> bool {
+    let out = baml.sys.run("agy", args = ["--version"], capture_output = true) catch_all (e) {
         _ => {
             return false;
         },
@@ -179,5 +207,13 @@ testset "live" with testing.Sequential() {
         }
     } else {
         log.warn("live::codex_image not registered: the `codex` CLI is not on PATH")
+    }
+
+    if (agy_cli_available()) {
+        test "antigravity_structured" {
+            assert.is_true(live_antigravity_structured())
+        }
+    } else {
+        log.warn("live::antigravity_structured not registered: the `agy` CLI is not on PATH")
     }
 }
