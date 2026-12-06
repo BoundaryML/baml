@@ -141,8 +141,17 @@ function _run_children_sequential(children: TestSetChild[], fail_fast: bool) -> 
                 run.release();
                 continue;
             }
-        } else if (!(child.admit)()) {
-            continue;
+        } else {
+            // Transfer the reservation to the nested testset before it expands.
+            if (run.schedule.priorities.length() > 0) {
+                run.reserve(child.name, child.priority)
+            } else {
+                null
+            }
+            if (!(child.admit)()) {
+                run.unreserve(child.name);
+                continue;
+            }
         }
         let report = (child.run)();
         if (leaf) {

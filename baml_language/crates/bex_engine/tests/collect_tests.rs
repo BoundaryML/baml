@@ -1488,6 +1488,34 @@ async fn run_filtered_keeps_sequential_order() {
     );
 }
 
+/// A Sequential runner transfers its reservation to an expanding child
+/// testset so another branch cannot take the slot while it expands.
+#[tokio::test]
+async fn run_filtered_keeps_a_reservation_for_a_nested_sequential_child() {
+    let source = r#"
+        class StartOrder {
+            high_started: bool,
+        }
+        const Order = StartOrder { high_started: false };
+
+        testset "outer" with testing.Sequential() {
+            testset "inner" {
+                baml.sys.sleep(baml.time.Duration.from_milliseconds(100));
+                test "high" { Order.high_started = true; }
+            }
+        }
+        test "low" { assert.is_true(Order.high_started) }
+    "#;
+    let report = scheduled(
+        source,
+        &[("root::outer::inner::high", 0.9), ("root::low", 0.5)],
+        "off",
+        1,
+    )
+    .await;
+    assert_eq!(int_field(&report, "passed"), 2, "{report:?}");
+}
+
 /// Throwing and failing bodies all hand their slot back: with one slot, a
 /// suite of them still finishes.
 #[tokio::test]
