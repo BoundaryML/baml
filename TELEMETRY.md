@@ -155,3 +155,7 @@ The baseline is the environment information automatically added to ordinary capt
 | [Swift / Apple](https://github.com/PostHog/posthog-ios/blob/d237d54a4a411966d99f95e54d7149e0d9ba1932/PostHog/PostHogContext.swift) | OS, app/bundle version, device/model, SDK identity/version; locale/timezone and screen/network details where available. | Native BAML gets OS/version, BAML identity/version, and the declared `package.version` as application version. OS bundle versions, device, display and UI properties require the platform-specific SDK and are outside the native engine collector. |
 
 The extra CI and harness fields are BAML-specific. This is native environment parity with explicit gaps, not a claim that all PostHog SDKs collect the same fields or that BAML reproduces browser/mobile analytics.
+
+## Cloud recording shutdown bound
+
+Cloud recordings resolved from the environment (`BOUNDARY_API_KEY`, `BOUNDARY_PROJECT`, `BOUNDARY_API_URL`) or an artifact telemetry policy bound their shutdown drain with `BAML_TELEMETRY_SHUTDOWN_TIMEOUT`. The value uses the `--shutdown-timeout` duration syntax (`500ms`, `15s`, `2m`); `0` drops pending uploads as soon as draining starts, and no queued upload is sent after draining begins. Unset or invalid values keep the default bound, and an invalid value is ignored with a warning so a typo cannot fail a run. Recordings constructed directly with their own `DeliveryConfig` are unaffected.
