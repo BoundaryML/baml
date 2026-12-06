@@ -38,10 +38,10 @@ class TestCollector {
     test_counts: map<string, int>,
     testset_counts: map<string, int>,
 
-    function new(prefix: string, source_site: string? = null) -> TestCollector {
+    function new(prefix: string) -> TestCollector {
         TestCollector {
             prefix: prefix,
-            source_site: source_site,
+            source_site: null,
             tests: [],
             testsets: [],
             test_counts: {},
@@ -49,12 +49,16 @@ class TestCollector {
         }
     }
 
-    function register_test(
+    function register_test(self, name: string, body: TestBody, runner: TestRunner?) -> void {
+        self._register_test(name, body, runner, null)
+    }
+
+    function _register_test(
         self,
         name: string,
         body: TestBody,
         runner: TestRunner?,
-        declaration_offset: int? = null,
+        declaration_offset: int?,
     ) -> void {
         let full_name = root._qualified_test_name("test", self.prefix, name);
         let _ = self.tests.push(TestRegistration {
@@ -70,7 +74,16 @@ class TestCollector {
         name: string,
         collector: TestSetBody,
         runner: TestSetRunner?,
-        declaration_offset: int? = null,
+    ) -> void {
+        self._register_test_set(name, collector, runner, null)
+    }
+
+    function _register_test_set(
+        self,
+        name: string,
+        collector: TestSetBody,
+        runner: TestSetRunner?,
+        declaration_offset: int?,
     ) -> void {
         let full_name = root._qualified_test_name("testset", self.prefix, name);
         let _ = self.testsets.push(TestSetRegistration {
@@ -90,7 +103,7 @@ class TestCollector {
 
     /// Compiler-only top-level registration entry points. The owner is derived
     /// from the declaring file (`root` plus its BAML namespaces); nested items use
-    /// the ordinary methods above and inherit this canonical prefix. `site`
+    /// the compiler's nested methods above and inherit this canonical prefix. `site`
     /// names the declaration statically (`<file key>#<index>`), so a caller can
     /// keep a subset of declarations without knowing their runtime names (see
     /// `TestRegistry.retain_sites`).
@@ -482,7 +495,8 @@ class TestRegistry {
             let existing: TestRegistry => existing,
             null => {
                 let start = baml.time.Instant.now();
-                let sub_collector = TestCollector.new(ts.name, source_site = ts.site);
+                let sub_collector = TestCollector.new(ts.name);
+                sub_collector.source_site = ts.site;
                 (ts.collector)(sub_collector);
                 // `loading_time_ms` is an `int`, so narrowing the bigint millisecond
                 // count is declared fallible. An expansion would have to run for

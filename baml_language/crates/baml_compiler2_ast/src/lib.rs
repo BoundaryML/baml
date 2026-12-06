@@ -2659,7 +2659,7 @@ mod traverse_coverage_tests {
 mod testset_nesting_tests {
     use crate::ast::{Expr, FunctionBodyDef, Item, Stmt};
 
-    /// Count `<collector>.register_test` / `register_test_set` calls in a body.
+    /// Count the compiler's test and testset registration calls in a body.
     ///
     /// Lambda bodies share this arena, so the flat scan already covers the
     /// registration lambdas the test/testset wrappers introduce.
@@ -2668,7 +2668,7 @@ mod testset_nesting_tests {
         for (_, expr) in body.exprs.iter() {
             if let Expr::Call { callee, .. } = expr {
                 if let Expr::MemberAccess { member, .. } = &body.exprs[*callee]
-                    && matches!(member.as_str(), "register_test" | "register_test_set")
+                    && matches!(member.as_str(), "_register_test" | "_register_test_set")
                 {
                     n += 1;
                 }

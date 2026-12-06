@@ -121,8 +121,16 @@ fn registrations(
         let Some(method) = method.map(Name::as_str) else {
             continue;
         };
-        let is_set = matches!(method, "register_test_set" | "register_test_set_at");
-        if !is_set && !matches!(method, "register_test" | "register_test_at") {
+        let is_set = matches!(
+            method,
+            "register_test_set" | "_register_test_set" | "register_test_set_at"
+        );
+        if !is_set
+            && !matches!(
+                method,
+                "register_test" | "_register_test" | "register_test_at"
+            )
+        {
             continue;
         }
         // `(owner?, name, lambda, runner)`: the name is the argument before
