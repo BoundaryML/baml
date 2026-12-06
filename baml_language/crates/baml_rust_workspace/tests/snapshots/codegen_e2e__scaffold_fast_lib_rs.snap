@@ -1,0 +1,39 @@
+---
+source: crates/baml_rust_workspace/tests/codegen_e2e.rs
+expression: "&ws1.scaffold_files[Path::new(\"crates/fast/src/lib.rs\")]"
+---
+#![allow(non_snake_case, non_camel_case_types)]
+pub struct Natives;
+pub mod math {
+    pub struct Counter;
+}
+#[allow(unused_variables)]
+impl ::baml_bindings::math::Rust for Natives {
+    fn fast_mul(a: i64, b: i64) -> i64 {
+        todo!("implement my_pkg.math.fast_mul")
+    }
+}
+#[allow(unused_variables)]
+impl ::baml_bindings::Point::Rust for Natives {
+    fn dist_sq(this: ::baml_bindings::Point::Owned) -> i64 {
+        todo!("implement my_pkg.Point.dist_sq")
+    }
+}
+#[allow(unused_variables)]
+impl ::baml_bindings::math::Counter::Rust for crate::math::Counter {
+    fn new(start: i64) -> Self {
+        todo!("implement my_pkg.math.Counter.new")
+    }
+    fn inc(&self, delta: i64) -> i64 {
+        todo!("implement my_pkg.math.Counter.inc")
+    }
+    async fn load(
+        &self,
+        tag: ::std::string::String,
+    ) -> ::core::result::Result<
+        ::std::string::String,
+        ::baml_bindings::OwnedThrow<::baml_bindings::IoError::Owned>,
+    > {
+        todo!("implement my_pkg.math.Counter.load")
+    }
+}
