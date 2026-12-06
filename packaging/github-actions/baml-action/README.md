@@ -48,7 +48,7 @@ jobs:
 | `check` | `true` | Run `baml check`. |
 | `fmt` | `true` | Run `baml fmt --check`. |
 | `test` | `true` | Run `baml test`. A project with no tests passes with a notice. |
-| `incremental` | `false` | Set to `true` to run affected tests only when the baseline has passed the same project and test profile. The baseline is the pull request’s base commit or, on a push, the branch tip before the push. Keep a full-suite check if tests read files outside the project. Missing baselines, other events, and older toolchains run every test. |
+| `incremental` | `false` | Set to `true` when the baseline passed with the same project, test profile, and resolved compiler version. The baseline is the pull request’s base commit or, on a push, the branch tip before the push. Run the full suite when the compiler version changes, including updates to floating toolchains such as `nightly`. Keep a full-suite check for tests that read files outside the project or Git-ignored fixtures inside it. Missing baselines, other events, and older toolchains run every test. |
 | `test-profile` | | Test profile from `baml.toml`, passed as `baml test --profile`. |
 | `codequality` | `true` | Run `baml codequality`. |
 | `comment` | `true` | On pull requests, post a code health summary. |

@@ -27,7 +27,7 @@ inputs:
     required: false
     default: "true"
   incremental:
-    description: Run only tests affected by the change. Enable when the pull request base (or previous push commit) passed the same project and test profile. By default, run every test.
+    description: Run only tests affected by the change. Enable when the pull request base (or branch tip before the push) passed with the same project, test profile, and compiler version. By default, run every test.
     required: false
     default: "false"
   test-profile:

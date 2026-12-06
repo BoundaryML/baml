@@ -254,7 +254,7 @@ Most incremental testing libraries require you to sacrifice some degree of relia
 framework does not. Thanks to the power of having total control over the programming stack your agents
 are writing tests in, we are able to deliver these performance gains without losing safety in our [war on AI slop](/blog/teaching-agents-to-write-maintainable-code).
 
-Set `incremental: true` in the BAML GitHub Action when the baseline has passed the same project and test profile. The baseline is the pull request’s base commit or, on a push, the branch tip before the push. Keep a full-suite check if your tests read files outside the project.
+Set `incremental: true` in the BAML GitHub Action when the baseline passed with the same project, test profile, and compiler version. The baseline is the pull request’s base commit or, on a push, the branch tip before the push. Run the full suite when the compiler version changes, or when tests read files outside the project or Git-ignored fixtures inside it.
 
 {/* TODO: migrate the demo repo to BoundaryML org */}
 Want to play with it yourself and understand how it works? Grab the latest BAML update and take a look at the [demo repository](https://github.com/peblair/baml-test-runner-demo)!

@@ -29,7 +29,7 @@ ignore_effects = ["FsRead", "Clock", "Process", "Random"]
 
 Set `assume_isolated_globals` only if tests cannot affect one another through global state. List an effect in `ignore_effects` only if it cannot change a test's result between runs or let one test affect another. Omit any setting whose conditions your suite does not meet.
 
-Run `baml test --all` periodically to validate the full suite if you use these options. The Git comparison covers loaded source files and tracked project inputs. Keep a full-suite check for tests that read files outside the project. Interference through CPU, memory, or timing can still affect results. An external BAML dependency that Git cannot inspect triggers a full run.
+Run `baml test --all` periodically to validate the full suite if you use these options. The Git comparison covers loaded source files and Git-visible project inputs, including untracked files that Git reports. Keep a full-suite check for tests that read files outside the project or Git-ignored fixtures inside it. Interference through CPU, memory, or timing can still affect results. An external BAML dependency that Git cannot inspect triggers a full run.
 
 <div className="docs-card-grid">
   <DocsCard description="Install Canary, create a project, and run a function." href="/baml/get-started" title="Get started with BAML" />
