@@ -174,7 +174,7 @@ function compiles() -> reflect.Package {
 }
 "#,
             &[
-                ("compiles", &["Dispatch(to_string)", "RustIo", "Top"]),
+                ("compiles", &["RustIo", "Top"]),
                 (
                     "from_source",
                     &[

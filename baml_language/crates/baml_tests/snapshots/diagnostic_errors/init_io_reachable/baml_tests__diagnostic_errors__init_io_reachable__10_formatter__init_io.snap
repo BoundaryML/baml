@@ -1,6 +1,5 @@
 ---
 source: crates/baml_tests/src/generated_tests.rs
-assertion_line: 16403
 ---
 // E0163 — io reachable from `$init`.
 //
@@ -129,8 +128,7 @@ const KeptCallback = keep(() -> {
     }
 });
 
-// A callback handed to an interface method, which may only store it: the
-// implementation is not known here, so it does not count as called now.
+// The selected implementation determines whether the callback runs.
 interface CallbackRegistry {
     function add(self, f: () -> string throws never) -> int throws never;
 }
@@ -139,6 +137,14 @@ class StoringRegistry {
     implements CallbackRegistry {
         function add(self, f: () -> string throws never) -> int throws never {
             0
+        }
+    }
+}
+
+class CallingRegistry {
+    implements CallbackRegistry {
+        function add(self, f: () -> string throws never) -> int throws never {
+            f().length()
         }
     }
 }
@@ -153,9 +159,74 @@ const RegisteredCallback = register(StoringRegistry {}, () -> {
     }
 });
 
+const InvokedCallback = register(CallingRegistry {}, () -> {
+    baml.env.get_or_panic("HOME") catch (e) {
+        _ => "",
+    }
+});
+
+// A conditional call and a factory that ignores its argument are both clean.
+function maybe_apply(run: bool, f: () -> string throws never) -> string {
+    if (run) {
+        f()
+    } else {
+        "literal"
+    }
+}
+
+function make_safe(f: () -> string throws never) -> () -> string throws never {
+    () -> { "literal" }
+}
+
+function use_factory(f: () -> string throws never) -> string {
+    let key = make_safe(f);
+    key()
+}
+
+const ConditionalCallback = maybe_apply(false, () -> {
+    baml.env.get_or_panic("HOME") catch (e) {
+        _ => "",
+    }
+});
+const IgnoredCallback = use_factory(() -> {
+    baml.env.get_or_panic("HOME") catch (e) {
+        _ => "",
+    }
+});
+
+function identity_factory(f: () -> string throws never) -> () -> string throws never {
+    f
+}
+
+function alias_callback(f: () -> string throws never) -> string {
+    let copy = f;
+    let key = identity_factory(copy);
+    key()
+}
+
+const AliasedCallback = alias_callback(() -> {
+    baml.env.get_or_panic("HOME") catch (e) {
+        _ => "",
+    }
+});
+
 // ── Tainted: a lambda called in place calls the callback it is handed ────────
 function apply_inline(f: () -> string) -> string {
     ((g) -> { g() })(f)
 }
 
 const FromInlineLambda = apply_inline(() -> { baml.env.get_or_panic("HOME") });
+
+function apply_inline_named(f: () -> string throws never) -> string {
+    let safe = () -> { "literal" };
+    ((run: () -> string throws never, store: () -> string throws never) -> string { run() })(
+        store = f,
+        run = safe,
+    )
+}
+
+const StoredInlineCallback = apply_inline_named(() -> {
+    baml.env.get_or_panic("HOME") catch (e) {
+        _ => "",
+    }
+});

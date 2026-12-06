@@ -183,7 +183,10 @@ pub fn prime_inference_parallel(db: &ProjectDatabase) {
                                 .map(|&binding| BodyOwnerId::Let(binding)),
                         );
                     for owner in owners {
-                        if baml_compiler2_hir::body::body(&db, owner).expr_body().is_some() {
+                        if baml_compiler2_hir::body::body(&db, owner)
+                            .expr_body()
+                            .is_some()
+                        {
                             let _ = baml_compiler2_hir_ty::infer::infer_body(&db, owner);
                         }
                     }

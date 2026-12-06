@@ -1175,13 +1175,16 @@ function b(n: int) -> int { baml.io.println("b"); a(n) }
 function top() -> int { a(1) + other() }
 "#,
     );
-    let leaf = test_db.db_mut().file("leaf.baml", "function other() -> int { 2 }\n");
+    let leaf = test_db
+        .db_mut()
+        .file("leaf.baml", "function other() -> int { 2 }\n");
     let files = [cycle, leaf];
 
     // The first run also analyzes the standard library functions called.
     test_db.assert_executed(|db| query_effects(db, &files), &[("cycle_analysis", 1)]);
 
-    leaf.set_text(test_db.db_mut()).to("function other() -> int { 3 }\n".to_string());
+    leaf.set_text(test_db.db_mut())
+        .to("function other() -> int { 3 }\n".to_string());
     test_db.assert_executed(
         |db| query_effects(db, &files),
         &[("function_analysis", 1), ("cycle_analysis", 0)],

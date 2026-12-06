@@ -7,8 +7,8 @@
 //!   selection agree on what a test reaches, through values as well as calls
 //!   (`c` reaches `b` when `c` calls `a()[0]()` and `a` returns `[b]`). A
 //!   walker starts on what a test links to, follows a link with probability
-//!   [`ALPHA`], chosen among the current declaration's links in proportion to
-//!   their [`weight`] (a call outweighs a mentioned type), and otherwise (or
+//!   `ALPHA`, chosen among the current declaration's links in proportion to
+//!   their weight (a call outweighs a mentioned type), and otherwise (or
 //!   at a declaration that links to nothing) jumps back to the test's
 //!   targets. `r_t(f)` is its stationary distribution, so reach decays with
 //!   distance and is diluted by dispatchers. Only the package's own
@@ -27,9 +27,8 @@ use baml_compiler2_hir::{
     body::{FunctionBody, function_body, function_body_source_map},
     item_data::{file_functions, function_data},
 };
-use text_size::TextRange;
-
 use baml_test_impact::{EdgeKind, ImpactGraph};
+use text_size::TextRange;
 
 /// Probability the walker follows a call rather than jumping back.
 const ALPHA: f64 = 0.85;

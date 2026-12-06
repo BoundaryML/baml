@@ -162,31 +162,31 @@ const InvokedCallback = register(
 );
 
 // A conditional call and a factory that ignores its argument are both clean.
-function maybe_apply(run: bool, f: () -> string) -> string {
+function maybe_apply(run: bool, f: () -> string throws never) -> string {
     if (run) { f() } else { "literal" }
 }
 
-function make_safe(f: () -> string) -> () -> string {
+function make_safe(f: () -> string throws never) -> () -> string throws never {
     () -> { "literal" }
 }
 
-function use_factory(f: () -> string) -> string {
+function use_factory(f: () -> string throws never) -> string {
     let key = make_safe(f);
     key()
 }
 
-const ConditionalCallback = maybe_apply(false, () -> { baml.env.get_or_panic("HOME") });
-const IgnoredCallback = use_factory(() -> { baml.env.get_or_panic("HOME") });
+const ConditionalCallback = maybe_apply(false, () -> { baml.env.get_or_panic("HOME") catch (e) { _ => "" } });
+const IgnoredCallback = use_factory(() -> { baml.env.get_or_panic("HOME") catch (e) { _ => "" } });
 
-function identity_factory(f: () -> string) -> () -> string { f }
+function identity_factory(f: () -> string throws never) -> () -> string throws never { f }
 
-function alias_callback(f: () -> string) -> string {
+function alias_callback(f: () -> string throws never) -> string {
     let copy = f;
     let key = identity_factory(copy);
     key()
 }
 
-const AliasedCallback = alias_callback(() -> { baml.env.get_or_panic("HOME") });
+const AliasedCallback = alias_callback(() -> { baml.env.get_or_panic("HOME") catch (e) { _ => "" } });
 
 // ── Tainted: a lambda called in place calls the callback it is handed ────────
 function apply_inline(f: () -> string) -> string {
@@ -195,9 +195,9 @@ function apply_inline(f: () -> string) -> string {
 
 const FromInlineLambda = apply_inline(() -> { baml.env.get_or_panic("HOME") });
 
-function apply_inline_named(f: () -> string) -> string {
+function apply_inline_named(f: () -> string throws never) -> string {
     let safe = () -> { "literal" };
-    ((run: () -> string, store: () -> string) -> string { run() })(store = f, run = safe)
+    ((run: () -> string throws never, store: () -> string throws never) -> string { run() })(store = f, run = safe)
 }
 
-const StoredInlineCallback = apply_inline_named(() -> { baml.env.get_or_panic("HOME") });
+const StoredInlineCallback = apply_inline_named(() -> { baml.env.get_or_panic("HOME") catch (e) { _ => "" } });

@@ -2,9 +2,9 @@
 //! (default `HEAD`) can affect, against a real git repository.
 
 mod common;
-use common::git;
-
 use std::{path::Path, process::Command};
+
+use common::git;
 
 const MATH: &str = r#"
 function add(a: int, b: int) -> int {
@@ -79,7 +79,6 @@ fn run(dir: &Path, args: &[&str]) -> std::process::Output {
 fn run_env(dir: &Path, args: &[&str], env: &[(&str, &Path)]) -> std::process::Output {
     let home = dir.join(".baml-home");
     std::fs::create_dir_all(&home).unwrap();
-    common::share_build_cache(&home);
     std::fs::write(home.join("config.toml"), "[update]\nauto_check = false\n").unwrap();
     common::isolate_git(&mut Command::new(common::baml_cli()))
         .args(args)

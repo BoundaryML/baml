@@ -38,13 +38,13 @@ source: crates/baml_tests/src/generated_tests.rs
     ·               ───────────────
     ╰────
 
-  [type] E0183
+  [type] E0163
 
-  ⚠ global `InvokedThunk` can throw `baml.errors.Io | baml.errors.ParseError` while it is initialized — globals are evaluated once, at startup, and an uncaught throw there stops the program from
-  │ starting; if that is not intended, handle it in the initializer with `catch`
-    ╭─[init_io.baml:46:7]
- 46 │ const InvokedThunk = openai.ResponsesClient.new(
-    ·       ────────────
+  × global `InvokedThunk` reaches `baml.env.get`, which performs io, through `baml.env.get_or_panic` — top-level declarations are evaluated at startup (`$init`), where io is unavailable; resolve at
+  │ request time instead — e.g. `env.X`, a late-bound reference read only when the request is made
+    ╭─[init_io.baml:48:24]
+ 48 │     api_key = (() -> { baml.env.get_or_panic("OPENAI_API_KEY") })(),
+    ·                        ─────────────────────
     ╰────
 
   [type] E0163
@@ -55,3 +55,48 @@ source: crates/baml_tests/src/generated_tests.rs
  62 │     api_key = spawned_secret(),
     ·               ──────────────
     ╰────
+
+  [type] E0163
+
+  × global `FromMapCallback` reaches `baml.env.get`, which performs io, through `baml.env.get_or_panic` — top-level declarations are evaluated at startup (`$init`), where io is unavailable; resolve
+  │ at request time instead — e.g. `env.X`, a late-bound reference read only when the request is made
+     ╭─[init_io.baml:119:50]
+ 119 │ const FromMapCallback = ["HOME"].map((name) -> { baml.env.get_or_panic(name) });
+     ·                                                  ─────────────────────
+     ╰────
+
+  [type] E0163
+
+  × global `FromHelperCallback` reaches `baml.env.get`, which performs io, through `baml.env.get_or_panic` — top-level declarations are evaluated at startup (`$init`), where io is unavailable;
+  │ resolve at request time instead — e.g. `env.X`, a late-bound reference read only when the request is made
+     ╭─[init_io.baml:124:46]
+ 124 │ const FromHelperCallback = apply_now(() -> { baml.env.get_or_panic("HOME") });
+     ·                                              ─────────────────────
+     ╰────
+
+  [type] E0163
+
+  × global `InvokedCallback` reaches `baml.env.get`, which performs io, through `baml.env.get_or_panic` — top-level declarations are evaluated at startup (`$init`), where io is unavailable; resolve
+  │ at request time instead — e.g. `env.X`, a late-bound reference read only when the request is made
+     ╭─[init_io.baml:161:13]
+ 161 │     () -> { baml.env.get_or_panic("HOME") catch (e) { _ => "" } },
+     ·             ─────────────────────
+     ╰────
+
+  [type] E0163
+
+  × global `AliasedCallback` reaches `baml.env.get`, which performs io, through `baml.env.get_or_panic` — top-level declarations are evaluated at startup (`$init`), where io is unavailable; resolve
+  │ at request time instead — e.g. `env.X`, a late-bound reference read only when the request is made
+     ╭─[init_io.baml:189:48]
+ 189 │ const AliasedCallback = alias_callback(() -> { baml.env.get_or_panic("HOME") catch (e) { _ => "" } });
+     ·                                                ─────────────────────
+     ╰────
+
+  [type] E0163
+
+  × global `FromInlineLambda` reaches `baml.env.get`, which performs io, through `baml.env.get_or_panic` — top-level declarations are evaluated at startup (`$init`), where io is unavailable; resolve
+  │ at request time instead — e.g. `env.X`, a late-bound reference read only when the request is made
+     ╭─[init_io.baml:196:47]
+ 196 │ const FromInlineLambda = apply_inline(() -> { baml.env.get_or_panic("HOME") });
+     ·                                               ─────────────────────
+     ╰────

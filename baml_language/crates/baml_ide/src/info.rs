@@ -1712,7 +1712,10 @@ fn render_effects(
     if !methods.is_empty() {
         methods.sort();
         methods.dedup();
-        params.push(format!("whatever {} implementations do", methods.join(", ")));
+        params.push(format!(
+            "whatever {} implementations do",
+            methods.join(", ")
+        ));
     }
     // After anything else, a hole adds to it: `FsRead, plus whatever …`.
     for phrase in params {
@@ -2581,7 +2584,9 @@ function <[CURSOR]xxx() -> int {
         };
         assert_eq!(
             note.as_deref(),
-            Some("Forwards whatever callback `f` throws.\n\neffects: Console, plus whatever `f` does")
+            Some(
+                "Forwards whatever callback `f` throws.\n\neffects: Console, plus whatever `f` does"
+            )
         );
     }
 

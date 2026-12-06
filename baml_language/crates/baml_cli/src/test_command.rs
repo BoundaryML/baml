@@ -1319,8 +1319,9 @@ fn avoidable_selection(
     selected: &baml_test_impact::SelectedTests,
     assumptions: &baml_test_impact::Assumptions,
 ) -> Option<String> {
-    use baml_test_impact::Reason;
     use std::collections::BTreeMap;
+
+    use baml_test_impact::Reason;
     let mut avoidable = 0usize;
     let mut globals = 0usize;
     let mut effects: BTreeMap<&str, usize> = BTreeMap::new();
@@ -1654,6 +1655,35 @@ mod tests {
 
     fn int(value: i64) -> BexExternalValue {
         BexExternalValue::Int(value)
+    }
+
+    #[test]
+    fn attaches_priorities_beneath_computed_testset_names() {
+        let mut report = TestReport {
+            tests: [
+                "root::outer 1::inner 2::leaf",
+                "root::outer 1::inner 3::leaf#1",
+                "root::outer 1::inner 2::other",
+            ]
+            .into_iter()
+            .map(|id| TestResult {
+                id: id.to_string(),
+                status: Some(TestStatus::Pass),
+                duration_ms: None,
+                priority: None,
+            })
+            .collect(),
+            ..TestReport::default()
+        };
+        attach_priorities(
+            &mut report,
+            &[
+                ("root::*::*::leaf".to_string(), 0.8),
+                ("root::outer 1::inner 2::leaf".to_string(), 0.4),
+            ],
+        );
+        let priorities: Vec<_> = report.tests.iter().map(|test| test.priority).collect();
+        assert_eq!(priorities, [Some(0.4), Some(0.8), Some(0.0)]);
     }
 
     fn array(items: Vec<BexExternalValue>) -> BexExternalValue {

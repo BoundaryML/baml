@@ -234,8 +234,28 @@ struct VirtualCallback {
     receiver: DispatchReceiver,
     view: baml_type::Ty,
     method: Name,
-    slot: usize,
+    slot: VirtualSlot,
     callback: Name,
+}
+
+/// Required slots pair by position and optional slots by name, as in the
+/// runtime's call-layout mapping. The receiver is outside this numbering.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum VirtualSlot {
+    Required(usize),
+    Optional(Name),
+}
+
+impl VirtualSlot {
+    fn from_call(plan: &crate::infer::CallPlan, receiver: Receiver, index: usize) -> Option<Self> {
+        let layout = &plan.argument_layout.0;
+        let start = usize::from(receiver == Receiver::Unbound);
+        let required_before = layout.get(start..index)?;
+        Some(match layout.get(index)? {
+            Some(name) => Self::Optional(name.clone()),
+            None => Self::Required(required_before.iter().filter(|slot| slot.is_none()).count()),
+        })
+    }
 }
 
 // SAFETY: as for `Effects`.
@@ -501,7 +521,7 @@ fn effect_graph<'db>(
                     }
                 }
                 Node::Let(binding) => {
-                    named_nodes(db, BodyOwnerId::Let(binding), &index, &mut reads)
+                    named_nodes(db, BodyOwnerId::Let(binding), &index, &mut reads);
                 }
                 Node::Package => reads.extend((0..nodes.len()).filter(|&j| j != i)),
             }
@@ -1071,7 +1091,7 @@ fn param_holes(effects: Effects<'_>) -> HashSet<Name> {
 
 /// Walk only the children evaluated regardless of branch or loop decisions.
 /// Lambda bodies are entered separately when the lambda is actually called.
-pub(crate) fn unconditional_nodes(body: &ExprBody, root: ExprId) -> Vec<BodyNode> {
+fn unconditional_nodes(body: &ExprBody, root: ExprId) -> Vec<BodyNode> {
     use baml_compiler2_ast::BinaryOp;
 
     let mut seen = HashSet::new();
@@ -1770,6 +1790,12 @@ impl<'db> Walker<'_, 'db> {
                 continue;
             };
             let callee = self.peel(*callee);
+            if let Expr::Lambda(lambda) = &self.body.exprs[callee]
+                && let Some(body) = lambda.body
+                && let Some(inner) = self.index.lambda_scope(self.key(scope, callee))
+            {
+                out.extend(self.virtual_callbacks(body, inner));
+            }
             let Some(resolution) = self.inference.callee_resolution(callee) else {
                 continue;
             };
@@ -1789,21 +1815,19 @@ impl<'db> Walker<'_, 'db> {
                     continue;
                 };
                 let receivers = self.dispatch_receivers(recv, scope, recv == callee);
-                let offset = usize::from(*receiver == Receiver::Bound);
                 for binding in &plan.bindings {
                     let ParamBinding::Provided { param_index, arg } = binding else {
                         continue;
                     };
-                    let slot = param_index + offset;
-                    if slot == 0 {
+                    let Some(slot) = VirtualSlot::from_call(plan, *receiver, *param_index) else {
                         continue;
-                    }
+                    };
                     for callback in param_holes(self.value(*arg, scope)) {
                         out.extend(receivers.iter().cloned().map(|receiver| VirtualCallback {
                             receiver,
                             view: view.clone(),
                             method: method.clone(),
-                            slot,
+                            slot: slot.clone(),
                             callback: callback.clone(),
                         }));
                     }
@@ -2433,17 +2457,24 @@ fn source_implementation<'db>(
 fn implementation_may_call(
     db: &dyn baml_compiler2_hir::Db,
     implementation: FunctionLoc<'_>,
-    slot: usize,
+    slot: &VirtualSlot,
 ) -> bool {
-    crate::lower::function_signature(db, implementation)
+    let params = crate::lower::function_signature(db, implementation)
         .params
-        .get(slot)
-        .is_some_and(|param| {
-            function_analysis(db, implementation)
-                .effects
-                .holes
-                .contains(&Hole::Param(param.name.clone()))
-        })
+        .iter()
+        .skip(1);
+    let param = match slot {
+        VirtualSlot::Required(index) => params.filter(|param| !param.has_default).nth(*index),
+        VirtualSlot::Optional(name) => params
+            .filter(|param| param.has_default)
+            .find(|param| param.name == *name),
+    };
+    param.is_some_and(|param| {
+        function_analysis(db, implementation)
+            .effects
+            .holes
+            .contains(&Hole::Param(param.name.clone()))
+    })
 }
 
 /// What a call hands a callee for one of its callback variables.
@@ -2498,18 +2529,15 @@ pub fn callback_arguments<'db>(
         let Some(implementation) = implementation else {
             return Vec::new();
         };
-        let offset = usize::from(receiver == Receiver::Bound);
         return plan
             .bindings
             .iter()
-            .filter_map(|binding| match binding {
-                ParamBinding::Provided { param_index, arg }
-                    if param_index + offset > 0
-                        && implementation_may_call(db, implementation, param_index + offset) =>
-                {
-                    Some(Callback::Arg(*arg))
-                }
-                _ => None,
+            .filter_map(|binding| {
+                let ParamBinding::Provided { param_index, arg } = binding else {
+                    return None;
+                };
+                let slot = VirtualSlot::from_call(plan, receiver, *param_index)?;
+                implementation_may_call(db, implementation, &slot).then_some(Callback::Arg(*arg))
             })
             .collect();
     }
@@ -2544,7 +2572,7 @@ pub fn callback_arguments<'db>(
         };
         if let Some(implementation) = concrete
             .and_then(|ty| source_implementation(db, ty, &virtual_call.view, &virtual_call.method))
-            && implementation_may_call(db, implementation, virtual_call.slot)
+            && implementation_may_call(db, implementation, &virtual_call.slot)
         {
             callbacks.insert(virtual_call.callback.clone());
         }

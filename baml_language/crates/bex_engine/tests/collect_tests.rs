@@ -1666,9 +1666,22 @@ async fn run_filtered_names_skips_after_a_verdict_only_failure() {
 #[tokio::test]
 async fn run_filtered_sequential_testsets_share_the_slot_budget() {
     let source = r#"
+        class RunningLeaves {
+            count: int,
+        }
+        const Running = RunningLeaves { count: 0 };
+
         function slow() -> null {
-            baml.sys.sleep(baml.time.Duration.from_milliseconds(300));
-            null
+            let active = baml.sync.atomic(Running, () -> int {
+                Running.count += 1;
+                Running.count
+            });
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(100));
+            baml.sync.atomic(Running, () -> null {
+                Running.count -= 1;
+                null
+            });
+            assert.equal(active, 1)
         }
         testset "one" with testing.Sequential() {
             test "a" { slow() }
@@ -1679,19 +1692,8 @@ async fn run_filtered_sequential_testsets_share_the_slot_budget() {
             test "d" { slow() }
         }
     "#;
-    let engine = make_engine(source);
-    let registry = collect_tests(&engine)
-        .await
-        .expect("collect_tests should succeed");
-    let started = std::time::Instant::now();
-    let report = run_scheduled(&engine, registry, &[], "off", 1).await;
+    let report = scheduled(source, &[], "off", 1).await;
     assert_eq!(int_field(&report, "passed"), 4, "{report:?}");
-    // Four 300ms leaves, one at a time.
-    assert!(
-        started.elapsed() >= std::time::Duration::from_millis(1100),
-        "{:?}",
-        started.elapsed()
-    );
 }
 
 /// A testset a custom runner starts after the cutoff does not expand or run

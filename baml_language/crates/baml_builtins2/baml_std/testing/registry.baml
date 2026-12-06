@@ -475,7 +475,9 @@ function _testset_children(
 ) -> TestSetChild[] {
     let children: TestSetChild[] = [];
     for (let t in registry.collector.tests) {
-        children.push(root._test_child(t.name, t.body, t.runner, run, under_runner))
+        children.push(
+            root._test_child(t.name, t.body, t.runner, run, under_runner),
+        )
     }
     for (let ts in registry.collector.testsets) {
         children.push(root._testset_child(registry, ts, run, under_runner))
@@ -492,7 +494,9 @@ function _testset_children_selected(
     let children: TestSetChild[] = [];
     for (let t in registry.collector.tests) {
         if (names.includes(t.name)) {
-            children.push(root._test_child(t.name, t.body, t.runner, run, under_runner))
+            children.push(
+                root._test_child(t.name, t.body, t.runner, run, under_runner),
+            )
         } else {
             null
         }

@@ -3,11 +3,11 @@ source: crates/baml_cli/src/describe_command_tests.rs
 expression: output
 ---
 class            ai.internal.SpecCtx              <builtin>/ai/ns_internal/helpers.baml:88
-function         ai.internal.assemble_prompt      <builtin>/ai/ns_internal/helpers.baml:122
-function         ai.internal.assemble_llm_prompt  <builtin>/ai/ns_internal/helpers.baml:131
-function         ai.internal.total_input_tokens   <builtin>/ai/ns_internal/helpers.baml:175
-function         ai.internal.uncached_input_tokens <builtin>/ai/ns_internal/helpers.baml:185
-function         ai.internal.with_own_call        <builtin>/ai/ns_internal/helpers.baml:205
+function         ai.internal.assemble_prompt      <builtin>/ai/ns_internal/helpers.baml:123
+function         ai.internal.assemble_llm_prompt  <builtin>/ai/ns_internal/helpers.baml:132
+function         ai.internal.total_input_tokens   <builtin>/ai/ns_internal/helpers.baml:176
+function         ai.internal.uncached_input_tokens <builtin>/ai/ns_internal/helpers.baml:186
+function         ai.internal.with_own_call        <builtin>/ai/ns_internal/helpers.baml:206
 function         ai.internal.modality             <builtin>/ai/ns_internal/media_resolve.baml:160
 function         ai.internal.validate_output_type <builtin>/ai/ns_internal/prompt.baml:9
 function         ai.internal.render_output_format <builtin>/ai/ns_internal/prompt.baml:44

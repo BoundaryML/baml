@@ -6,13 +6,13 @@
 // failure.
 
 mod common;
-use common::git;
-
 use std::{
     io::{BufRead as _, BufReader, Read as _},
     path::Path,
     process::{Command, Output, Stdio},
 };
+
+use common::git;
 
 // ============================================================================
 // Helpers
