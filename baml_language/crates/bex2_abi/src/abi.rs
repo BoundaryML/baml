@@ -316,16 +316,58 @@ pub const unsafe fn array_storage_data_ptr(raw: *mut u8) -> *mut bex2_heap_types
     unsafe { raw.add(bex2_heap::ARRAY_STORAGE_DATA_OFFSET).cast() }
 }
 
+/// Lifetime-bound [`bex2_heap::NoGc`] view of an [`bex2_heap_types::ArrayStorageObject`]'s
+/// element slice (`0..len`). Because the returned slice borrows `'h` from `NoGc<'h>`,
+/// Rust's borrow checker forbids calling any `&mut Mutator` allocator or GC while
+/// this slice is live.
+#[inline]
+pub unsafe fn array_storage_data(
+    _no_gc: bex2_heap::NoGc<'_>,
+    raw: *const u8,
+    len: usize,
+) -> &[bex2_heap_types::SharedValue] {
+    let ptr = unsafe { raw.add(bex2_heap::ARRAY_STORAGE_DATA_OFFSET).cast() };
+    unsafe { std::slice::from_raw_parts(ptr, len) }
+}
+
 /// Returns a raw pointer to the first [`bex2_heap_types::SharedValue`] slot of an [`InstanceObject`].
 #[inline]
 pub const unsafe fn instance_slots_ptr(raw: *mut u8) -> *mut bex2_heap_types::SharedValue {
     unsafe { raw.add(bex2_heap::INSTANCE_SLOTS_OFFSET).cast() }
 }
 
+/// Lifetime-bound [`bex2_heap::NoGc`] view of an [`InstanceObject`]'s `[type_args ++ fields]`
+/// slot slice. Holding this slice statically prevents any allocation or GC on the mutator.
+#[inline]
+pub unsafe fn instance_slots(
+    _no_gc: bex2_heap::NoGc<'_>,
+    raw: *const u8,
+) -> &[bex2_heap_types::SharedValue] {
+    let inst = unsafe {
+        ThinPtr::<InstanceObject>::from_addr(ptr::NonNull::new_unchecked(raw.cast_mut().cast()))
+            .as_ref()
+    };
+    let total = usize::from(*inst.type_args()) + usize::from(*inst.fields());
+    let ptr = unsafe { raw.add(bex2_heap::INSTANCE_SLOTS_OFFSET).cast() };
+    unsafe { std::slice::from_raw_parts(ptr, total) }
+}
+
 /// Returns a raw pointer to the first [`bex2_heap_types::MapRecord`] of a [`bex2_heap_types::MapEntriesObject`].
 #[inline]
 pub const unsafe fn map_entries_records_ptr(raw: *mut u8) -> *mut bex2_heap_types::MapRecord {
     unsafe { raw.add(bex2_heap::MAP_ENTRIES_RECORDS_OFFSET).cast() }
+}
+
+/// Lifetime-bound [`bex2_heap::NoGc`] view of a [`bex2_heap_types::MapEntriesObject`]'s
+/// record slice (`0..len`). Holding this slice statically prevents any allocation or GC.
+#[inline]
+pub unsafe fn map_entries_records(
+    _no_gc: bex2_heap::NoGc<'_>,
+    raw: *const u8,
+    len: usize,
+) -> &[bex2_heap_types::MapRecord] {
+    let ptr = unsafe { raw.add(bex2_heap::MAP_ENTRIES_RECORDS_OFFSET).cast() };
+    unsafe { std::slice::from_raw_parts(ptr, len) }
 }
 
 /// Returns a raw pointer to the first `u64` slot of a [`bex2_heap_types::MapIndexObject`].

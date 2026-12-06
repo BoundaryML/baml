@@ -7,7 +7,7 @@ use std::{
     ptr,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
     },
 };
 
@@ -323,6 +323,11 @@ pub struct BexTask {
     pub is_root: bool,
     /// `true` if `SwitchFrame.(res_hdr, res_pay)` holds a valid GC-traced [`Value`].
     pub switch_frame_has_result_value: bool,
+    /// Generational Minor-GC suspended-stack filter (`2` = ran or result updated
+    /// since last GC; `1` = scanned once while parked and may still hold age-0
+    /// Nursery pointers; `0` = all reachable stack pointers have been promoted
+    /// to Old-Gen/LOS, so Minor GC can skip walking this parked stack).
+    pub gc_nursery_dirty: AtomicU8,
     /// Monotonic timestamp (ns) when this task last parked (for `bex2_telemetry`).
     pub parked_at: u64,
     /// Optional per-task `bex2_telemetry` state pointer (null when telemetry is off).
@@ -415,6 +420,7 @@ impl BexTask {
             has_switch_frame: false,
             is_root: false,
             switch_frame_has_result_value: false,
+            gc_nursery_dirty: AtomicU8::new(2),
             parked_at: 0,
             telemetry_state: ptr::null_mut(),
             current_worker: ptr::null_mut(),
@@ -489,6 +495,7 @@ impl BexTask {
         let frame = unsafe { &mut *(self.sp as *mut SwitchFrame) };
         frame.set_result(val);
         self.switch_frame_has_result_value = true;
+        self.gc_nursery_dirty.store(2, Ordering::Relaxed);
     }
 
     /// Initializes `self.stack` with a sentinel frame record and initial
@@ -528,6 +535,7 @@ impl BexTask {
         self.stack = Some(stack);
         self.has_switch_frame = true;
         self.switch_frame_has_result_value = false;
+        self.gc_nursery_dirty.store(2, Ordering::Relaxed);
     }
 
     /// Resets all per-invocation fields before returning this slab slot to the free list.
@@ -549,6 +557,7 @@ impl BexTask {
         self.has_switch_frame = false;
         self.is_root = false;
         self.switch_frame_has_result_value = false;
+        self.gc_nursery_dirty.store(2, Ordering::Relaxed);
         self.parked_at = 0;
         self.telemetry_state = ptr::null_mut();
         self.current_worker = ptr::null_mut();
@@ -719,6 +728,16 @@ unsafe fn visit_single_task_roots(
             return;
         }
 
+        // Generational Minor-GC fast skip: if this suspended task has already had
+        // all of its Nursery stack pointers promoted (`gc_nursery_dirty == 0`) and
+        // has not resumed since, its stack contains zero Nursery references.
+        let dirty = (*task).gc_nursery_dirty.load(Ordering::Relaxed);
+        if visitor.is_minor_gc() && dirty == 0 {
+            #[cfg(feature = "gc_verifier")]
+            verify_parked_task_has_no_nursery_refs(task, stack_maps, visitor);
+            return;
+        }
+
         let sp = (*task).sp;
         if sp == 0 {
             return;
@@ -764,6 +783,99 @@ unsafe fn visit_single_task_roots(
                     (*seg).anchor_fp,
                     (*seg).stop_fp,
                     visitor,
+                );
+                seg = (*seg).prev.cast_const();
+            }
+        }
+
+        // Update generational nursery-dirty countdown for this suspended stack:
+        // - Major GC promotes ALL Nursery objects to Old-Gen (`-> 0`).
+        // - Minor GC promotes objects older than `age_mark`, so after 2 Minor GCs
+        //   without running (`2 -> 1 -> 0`), zero Nursery pointers remain.
+        if visitor.is_minor_gc() {
+            (*task)
+                .gc_nursery_dirty
+                .store(dirty.saturating_sub(1), Ordering::Relaxed);
+        } else {
+            (*task).gc_nursery_dirty.store(0, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Read-only `gc_verifier` check that proves a skipped suspended [`BexTask`]
+/// (`gc_nursery_dirty == 0`) truly contains zero Nursery pointers in its
+/// `SwitchFrame` or compiled stack frames.
+#[cfg(feature = "gc_verifier")]
+unsafe fn verify_parked_task_has_no_nursery_refs(
+    task: *mut BexTask,
+    stack_maps: &StackMaps,
+    parent_visitor: &dyn RootVisitor,
+) {
+    struct VerifyNoNurseryVisitor<'a> {
+        parent: &'a dyn RootVisitor,
+        slab_index: u32,
+    }
+    impl RootVisitor for VerifyNoNurseryVisitor<'_> {
+        unsafe fn visit_word(&mut self, slot: *mut usize) {
+            let addr = unsafe { *slot };
+            assert!(
+                !self.parent.is_nursery_addr(addr),
+                "gc_verifier: skipped BexTask(slab={}) with gc_nursery_dirty==0 still holds Nursery word pointer {addr:#x} at {slot:p}!",
+                self.slab_index,
+            );
+        }
+
+        unsafe fn visit_value(&mut self, slot: *mut Value, _in_frame: bool) {
+            let val = unsafe { *slot };
+            if let Some(obj) = val.as_ptr() {
+                let addr = obj.addr().as_ptr() as usize;
+                assert!(
+                    !self.parent.is_nursery_addr(addr),
+                    "gc_verifier: skipped BexTask(slab={}) with gc_nursery_dirty==0 still holds Nursery Value pointer {addr:#x} at {slot:p}!",
+                    self.slab_index,
+                );
+            }
+        }
+    }
+
+    unsafe {
+        let sp = (*task).sp;
+        if sp == 0 {
+            return;
+        }
+        let mut checker = VerifyNoNurseryVisitor {
+            parent: parent_visitor,
+            slab_index: (*task).slab_index,
+        };
+        let frame = &*(sp as *const SwitchFrame);
+        if (*task).switch_frame_has_result_value {
+            let mut val = frame.result_value();
+            checker.visit_value(&raw mut val, false);
+        }
+        let top_seg = (*task).saved_anchor_head;
+        let top_stop_fp = if !top_seg.is_null() {
+            (*top_seg).stop_fp
+        } else {
+            (*task).boot_fp
+        };
+        walk_compiled_segment(
+            stack_maps,
+            sp + SWITCH_FRAME_SIZE,
+            frame.ret_pc,
+            frame.saved_fp,
+            top_stop_fp,
+            &mut checker,
+        );
+        if !top_seg.is_null() {
+            let mut seg = (*top_seg).prev.cast_const();
+            while !seg.is_null() {
+                walk_compiled_segment(
+                    stack_maps,
+                    (*seg).anchor_sp,
+                    (*seg).anchor_pc,
+                    (*seg).anchor_fp,
+                    (*seg).stop_fp,
+                    &mut checker,
                 );
                 seg = (*seg).prev.cast_const();
             }

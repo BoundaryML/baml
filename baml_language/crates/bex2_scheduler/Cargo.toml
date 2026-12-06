@@ -16,6 +16,7 @@ crate-type = [ "rlib" ]
 default = [  ]
 c_abi = [  ]
 checks = [ "bex2_heap/checks" ]
+gc_verifier = [ "bex2_heap/gc_verifier" ]
 
 [lints]
 workspace = true

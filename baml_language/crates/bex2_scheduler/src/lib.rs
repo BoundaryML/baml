@@ -351,7 +351,8 @@ pub unsafe extern "C" fn baml_rt_semaphore_new(
             let slot_count = usize::from(*inst.type_args()) + usize::from(*inst.fields());
             if slot_count >= 1 {
                 let slots = unsafe { instance_slots_ptr(inst_raw) };
-                unsafe { (*slots.add(0)).store_pub(msg) };
+                w.heap()
+                    .store_slot(w.no_gc(), unsafe { &*slots.add(0) }, msg);
             }
             w.set_exception(cur_err);
         } else {
@@ -555,9 +556,10 @@ pub unsafe extern "C" fn baml_rt_sync_held(
                 unsafe { array_storage_data_ptr(src_storage.addr().as_ptr().cast::<u8>()) };
             let dst_data =
                 unsafe { array_storage_data_ptr(dst_storage.addr().as_ptr().cast::<u8>()) };
+            let no_gc = w.no_gc();
             for i in 0..copy_len {
                 let v = unsafe { (*src_data.add(i)).get_relaxed() };
-                unsafe { (*dst_data.add(i)).store_pub(v) };
+                w.heap().store_slot(no_gc, unsafe { &*dst_data.add(i) }, v);
             }
             unsafe { (*dst_arr).len = copy_len as u64 };
         }

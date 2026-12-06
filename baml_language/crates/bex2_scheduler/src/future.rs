@@ -12,6 +12,7 @@ use std::{
 };
 
 use bex2_abi::{FUTURE_PENDING, object_to_value, value_layout};
+use bex2_heap::Heap;
 use bex2_heap_types::{
     FUTURE_CANCELLED, FUTURE_ERROR, FUTURE_READY, FUTURE_SETTLED, FutureFlags, FutureObject,
     ObjectLayout, Value,
@@ -298,6 +299,7 @@ pub unsafe fn future_try_push_waiter(
 /// Returns `true` if this call performed the settlement transition, `false` if
 /// `future` was already settled.
 pub unsafe fn future_settle(
+    heap: &Heap,
     future: *mut FutureObject,
     new_status: u64,
     value: Value,
@@ -322,10 +324,14 @@ pub unsafe fn future_settle(
     }
 
     // Sole writer of `value` and `trace`: publish both BEFORE transitioning `state`
-    // (readers SeqCst/Acquire-load `state`).
+    // (readers SeqCst/Acquire-load `state`) and dirty `future`'s cards for the
+    // generational write barrier.
     unsafe {
-        (*future).value.store_pub(value);
+        (*future).value.store_pub_unbarriered(value);
         (*future).trace = context.as_ptr();
+        if value.is_object() || context.is_object() {
+            heap.dirty_card_range(future as usize, size_of::<FutureObject>());
+        }
     }
 
     // Single compare_exchange loop atomically transitions pending/waiters -> `new_status`

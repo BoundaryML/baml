@@ -24,18 +24,19 @@ use baml_bcu::{
 use baml_mir_linker::LinkedMirProgram;
 use baml_type::typetag;
 use bex2_abi::{
-    ARRAY_LEN_OFFSET, BOUND_METHOD_ENTRY_OFFSET, BOUND_METHOD_RECEIVER_OFFSET, BYTES_LEN_OFFSET,
-    CELL_VALUE_OFFSET, CLOSURE_CAPTURES_OFFSET, CLOSURE_ENTRY_OFFSET, ENUM_VARIANT_INDEX_OFFSET,
-    FUTURE_STATE_OFFSET, FUTURE_VALUE_OFFSET, INSTANCE_CLASS_OFFSET, INSTANCE_IDENTITY_ID_OFFSET,
-    INSTANCE_SLOTS_OFFSET, INSTANCE_TYPE_ARGS_OFFSET, INSTANCE_TYPE_TAG_OFFSET, MAP_LEN_OFFSET,
+    ARRAY_LEN_OFFSET, ARRAY_STORAGE_DATA_OFFSET, BOUND_METHOD_ENTRY_OFFSET,
+    BOUND_METHOD_RECEIVER_OFFSET, BYTES_LEN_OFFSET, CARD_SHIFT, CELL_VALUE_OFFSET,
+    CLOSURE_CAPTURES_OFFSET, CLOSURE_ENTRY_OFFSET, ENUM_VARIANT_INDEX_OFFSET, FUTURE_STATE_OFFSET,
+    FUTURE_VALUE_OFFSET, INSTANCE_CLASS_OFFSET, INSTANCE_IDENTITY_ID_OFFSET, INSTANCE_SLOTS_OFFSET,
+    INSTANCE_TYPE_ARGS_OFFSET, INSTANCE_TYPE_TAG_OFFSET, LOS_THRESHOLD, MAP_LEN_OFFSET,
     OBJECT_HEADER_LAYOUT_OFFSET, OS_WORKER_ALLOCATION_CURSOR_OFFSET,
-    OS_WORKER_ALLOCATION_LIMIT_OFFSET, OS_WORKER_GLOBALS_PTR_OFFSET,
-    OS_WORKER_HAS_EXCEPTION_OFFSET, OS_WORKER_STACK_LIMIT_OFFSET, OS_WORKER_THROWN_CONTEXT_OFFSET,
-    OS_WORKER_THROWN_VALUE_OFFSET, PANIC_BIT, RAW_FUNCTION_ENTRY_OFFSET,
-    RUST_INSTANCE_TYPE_TAG_OFFSET, TAG_OBJ_CELL, TAG_OBJ_FUNCTION, TAG_OBJ_STRING, TAG_OBJ_TYPE,
-    TUPLE_DATA_OFFSET, TUPLE_LEN_OFFSET, TUPLE_SLOT_SIZE, TUPLE_SLOT_VALUE_OFFSET, TYPE_ID_MASK,
-    VALUE_HEADER_OFFSET, VALUE_PAYLOAD_OFFSET, VALUE_SIZE, WORD_SIZE, instance_alloc_size,
-    truncate_class_tag, truncate_enum_tag,
+    OS_WORKER_ALLOCATION_LIMIT_OFFSET, OS_WORKER_CARD_TABLE_BIAS_OFFSET,
+    OS_WORKER_GLOBALS_PTR_OFFSET, OS_WORKER_HAS_EXCEPTION_OFFSET, OS_WORKER_STACK_LIMIT_OFFSET,
+    OS_WORKER_THROWN_CONTEXT_OFFSET, OS_WORKER_THROWN_VALUE_OFFSET, PANIC_BIT,
+    RAW_FUNCTION_ENTRY_OFFSET, RUST_INSTANCE_TYPE_TAG_OFFSET, TAG_OBJ_CELL, TAG_OBJ_FUNCTION,
+    TAG_OBJ_STRING, TAG_OBJ_TYPE, TUPLE_DATA_OFFSET, TUPLE_LEN_OFFSET, TUPLE_SLOT_SIZE,
+    TUPLE_SLOT_VALUE_OFFSET, TYPE_ID_MASK, VALUE_HEADER_OFFSET, VALUE_PAYLOAD_OFFSET, VALUE_SIZE,
+    WORD_SIZE, instance_alloc_size, truncate_class_tag, truncate_enum_tag,
 };
 use bex2_heap_types::{FUTURE_READY, ObjectLayout, TruncatedTypeTag, TypeTag};
 use cranelift_codegen::{
@@ -283,6 +284,34 @@ pub(crate) fn analyze_safepoint_points(body: &MirFunctionBody) -> SafepointPlan 
     }
 }
 
+/// Storage representation for a MIR local variable inside Cranelift SSA construction.
+///
+/// Strictly scalar, non-captured, non-omittable locals (`int`, `float`, `bool`) stay
+/// unboxed in native scalar registers with **no** GC stack-map entry, eliminating
+/// `I128` boxing/spill/reload overhead around loops and safepoints.
+#[derive(Clone, Copy)]
+enum LocalVar {
+    /// GC-tracked 16-byte `Value` (`types::I128` + `declare_var_needs_stack_map`).
+    Boxed(Variable),
+    /// Unboxed `int` (`types::I64`, no stack map).
+    Int(Variable),
+    /// Unboxed `float` (`types::F64`, no stack map).
+    Float(Variable),
+    /// Unboxed `bool` (`types::I64`, `0` or `1`, no stack map).
+    Bool(Variable),
+}
+
+/// SSA result of lowering a MIR expression before deciding whether the destination
+/// needs a boxed GC-tracked `I128` `Value` or an unboxed scalar register.
+#[derive(Clone, Copy)]
+enum LoweredVal {
+    Boxed(ir::Value),
+    Int(ir::Value),
+    Float(ir::Value),
+    /// `types::I8` or `types::I64` (`0` or `1`).
+    Bool(ir::Value),
+}
+
 struct FuncLowerer<'a, 'b> {
     program: &'a LinkedMirProgram,
     reach: &'a ReachableSet,
@@ -294,7 +323,7 @@ struct FuncLowerer<'a, 'b> {
 
     closure_var: Option<Variable>,
     type_arg_vars: Vec<Variable>,
-    local_vars: Vec<Variable>,
+    local_vars: Vec<LocalVar>,
     blocks: Vec<ir::Block>,
 
     func_refs: FxHashMap<ClFuncId, ir::FuncRef>,
@@ -656,10 +685,62 @@ impl<'a> FuncLowerer<'a, '_> {
         val
     }
 
+    /// Emits the generational 512-byte conditional card-table write barrier for
+    /// a store to a GC-heap slot at `slot_addr`.
+    ///
+    /// Nursery cards are pre-dirtied to `0x00` (`CARD_DIRTY`), so writes into
+    /// Nursery objects (and already-dirty Old/LOS cards) read `0x00` and skip
+    /// the byte store with zero cache-line invalidation.
+    fn emit_card_mark(&mut self, slot_addr: ir::Value) {
+        let mem = MemFlagsData::trusted();
+        let m = self.mutator();
+        let ct_bias = self.builder.ins().load(
+            types::I64,
+            mem,
+            m,
+            i32::try_from(OS_WORKER_CARD_TABLE_BIAS_OFFSET).unwrap(),
+        );
+        let card_idx = self
+            .builder
+            .ins()
+            .ushr_imm_s(slot_addr, i64::try_from(CARD_SHIFT).unwrap());
+        let card_ptr = self.builder.ins().iadd(ct_bias, card_idx);
+        let cur = self.builder.ins().load(types::I8, mem, card_ptr, 0);
+        let is_dirty = self.builder.ins().icmp_imm_s(IntCC::Equal, cur, 0);
+
+        let dirty_bb = self.builder.create_block();
+        let done_bb = self.builder.create_block();
+        self.builder.set_cold_block(dirty_bb);
+        self.builder
+            .ins()
+            .brif(is_dirty, done_bb, &[], dirty_bb, &[]);
+
+        self.builder.switch_to_block(dirty_bb);
+        let zero = self.builder.ins().iconst(types::I8, 0);
+        self.builder.ins().store(mem, zero, card_ptr, 0);
+        self.builder.ins().jump(done_bb, &[]);
+
+        self.builder.switch_to_block(done_bb);
+    }
+
     /// Atomically stores a 16-byte `Value` (`I128`) into a 16-byte-aligned,
-    /// writable shared heap or global slot (`atomic_store.i128` with `relaxed`
-    /// publication-safe ordering: `dmb ishst ; stp` on `AArch64` LSE2, bare
-    /// `vmovdqa` on `x86_64` `+avx`).
+    /// writable off-heap global slot (`Runtime::globals`), which is always
+    /// scanned as a GC root and lives outside the card-table VA range.
+    fn store_value_atomic_global(&mut self, base: ir::Value, byte_offset: i32, val: ir::Value) {
+        let addr = if byte_offset == 0 {
+            base
+        } else {
+            self.builder.ins().iadd_imm_s(base, i64::from(byte_offset))
+        };
+        self.builder
+            .ins()
+            .atomic_store(MemFlagsData::trusted().with_relaxed(true), val, addr);
+    }
+
+    /// Atomically stores a 16-byte `Value` (`I128`) into a 16-byte-aligned,
+    /// writable GC-heap slot (`atomic_store.i128` with `relaxed` publication-safe
+    /// ordering) followed by the generational 512B conditional card-table write
+    /// barrier.
     fn store_value_atomic(&mut self, base: ir::Value, byte_offset: i32, val: ir::Value) {
         let addr = if byte_offset == 0 {
             base
@@ -669,6 +750,7 @@ impl<'a> FuncLowerer<'a, '_> {
         self.builder
             .ins()
             .atomic_store(MemFlagsData::trusted().with_relaxed(true), val, addr);
+        self.emit_card_mark(addr);
     }
 
     /// Calls a runtime `out: *mut Value` helper via its anchor stub and loads the result.
@@ -683,6 +765,133 @@ impl<'a> FuncLowerer<'a, '_> {
         self.load_value_from_slot(out_slot)
     }
 
+    fn box_lowered_val(&mut self, val: LoweredVal) -> ir::Value {
+        match val {
+            LoweredVal::Boxed(v) => v,
+            LoweredVal::Int(n) => self.int_val(n),
+            LoweredVal::Float(f) => self.float_val(f),
+            LoweredVal::Bool(b) => self.bool_val(b),
+        }
+    }
+
+    fn read_local_val(&mut self, l: Local) -> LoweredVal {
+        match self.local_vars[l.0] {
+            LocalVar::Boxed(v) => LoweredVal::Boxed(self.builder.use_var(v)),
+            LocalVar::Int(v) => LoweredVal::Int(self.builder.use_var(v)),
+            LocalVar::Float(v) => LoweredVal::Float(self.builder.use_var(v)),
+            LocalVar::Bool(v) => LoweredVal::Bool(self.builder.use_var(v)),
+        }
+    }
+
+    fn read_local_boxed(&mut self, l: Local) -> ir::Value {
+        let lv = self.read_local_val(l);
+        self.box_lowered_val(lv)
+    }
+
+    fn read_local_i64(&mut self, l: Local) -> ir::Value {
+        match self.local_vars[l.0] {
+            LocalVar::Int(v) | LocalVar::Bool(v) => self.builder.use_var(v),
+            LocalVar::Float(v) => {
+                let f = self.builder.use_var(v);
+                self.builder
+                    .ins()
+                    .bitcast(types::I64, MemFlagsData::new(), f)
+            }
+            LocalVar::Boxed(v) => {
+                let boxed = self.builder.use_var(v);
+                self.unpack_val(boxed).1
+            }
+        }
+    }
+
+    fn read_local_f64(&mut self, l: Local) -> ir::Value {
+        match self.local_vars[l.0] {
+            LocalVar::Float(v) => self.builder.use_var(v),
+            LocalVar::Int(v) | LocalVar::Bool(v) => {
+                let bits = self.builder.use_var(v);
+                self.builder
+                    .ins()
+                    .bitcast(types::F64, MemFlagsData::new(), bits)
+            }
+            LocalVar::Boxed(v) => {
+                let boxed = self.builder.use_var(v);
+                let (_, rp) = self.unpack_val(boxed);
+                self.builder
+                    .ins()
+                    .bitcast(types::F64, MemFlagsData::new(), rp)
+            }
+        }
+    }
+
+    fn read_local_bool_i8(&mut self, l: Local) -> ir::Value {
+        match self.local_vars[l.0] {
+            LocalVar::Bool(v) => {
+                let b64 = self.builder.use_var(v);
+                self.builder.ins().ireduce(types::I8, b64)
+            }
+            LocalVar::Int(v) => {
+                let n = self.builder.use_var(v);
+                self.builder.ins().icmp_imm_s(IntCC::NotEqual, n, 0)
+            }
+            LocalVar::Float(v) => {
+                let f = self.builder.use_var(v);
+                let z = self.builder.ins().f64const(0.0);
+                self.builder.ins().fcmp(FloatCC::NotEqual, f, z)
+            }
+            LocalVar::Boxed(v) => {
+                let boxed = self.builder.use_var(v);
+                let (_, rp) = self.unpack_val(boxed);
+                self.builder.ins().ireduce(types::I8, rp)
+            }
+        }
+    }
+
+    fn write_local_boxed(&mut self, l: Local, val: ir::Value) {
+        self.write_local_val(l, LoweredVal::Boxed(val));
+    }
+
+    fn write_local_val(&mut self, l: Local, val: LoweredVal) {
+        match (self.local_vars[l.0], val) {
+            (LocalVar::Boxed(v), lv) => {
+                let boxed = self.box_lowered_val(lv);
+                self.builder.def_var(v, boxed);
+            }
+            (LocalVar::Int(v), LoweredVal::Int(n)) => {
+                self.builder.def_var(v, n);
+            }
+            (LocalVar::Int(v), lv) => {
+                let boxed = self.box_lowered_val(lv);
+                let (_, pay) = self.unpack_val(boxed);
+                self.builder.def_var(v, pay);
+            }
+            (LocalVar::Float(v), LoweredVal::Float(f)) => {
+                self.builder.def_var(v, f);
+            }
+            (LocalVar::Float(v), lv) => {
+                let boxed = self.box_lowered_val(lv);
+                let (_, pay) = self.unpack_val(boxed);
+                let f = self
+                    .builder
+                    .ins()
+                    .bitcast(types::F64, MemFlagsData::new(), pay);
+                self.builder.def_var(v, f);
+            }
+            (LocalVar::Bool(v), LoweredVal::Bool(b)) => {
+                let b64 = if self.builder.func.dfg.value_type(b) == types::I64 {
+                    b
+                } else {
+                    self.builder.ins().uextend(types::I64, b)
+                };
+                self.builder.def_var(v, b64);
+            }
+            (LocalVar::Bool(v), lv) => {
+                let boxed = self.box_lowered_val(lv);
+                let (_, pay) = self.unpack_val(boxed);
+                self.builder.def_var(v, pay);
+            }
+        }
+    }
+
     fn lower_body(&mut self) -> Result<(), UnsupportedMir> {
         // 1. Pre-create Cranelift blocks for every MIR basic block + one prologue entry block.
         let prologue = self.builder.create_block();
@@ -692,16 +901,88 @@ impl<'a> FuncLowerer<'a, '_> {
             self.blocks.push(self.builder.create_block());
         }
 
-        // 2. Declare GC-tracked `I128` variables for frame type args and MIR locals.
+        // Identify locals that must stay `LocalVar::Boxed` because they hold a
+        // `CellObject`, participate in `Rvalue::IsOmitted`, or receive landing-pad values.
+        let mut must_box = vec![false; self.body.locals.len()];
+        for bb in &self.body.blocks {
+            if let Some(landing) = bb.landing {
+                if landing.error_local.0 < must_box.len() {
+                    must_box[landing.error_local.0] = true;
+                }
+                if landing.context_local.0 < must_box.len() {
+                    must_box[landing.context_local.0] = true;
+                }
+            }
+            for stmt in &bb.statements {
+                match &stmt.kind {
+                    StatementKind::FreshCell { local, .. } => {
+                        if local.0 < must_box.len() {
+                            must_box[local.0] = true;
+                        }
+                    }
+                    StatementKind::Assign {
+                        value: Rvalue::IsOmitted(place),
+                        ..
+                    } => {
+                        let mut cur = place;
+                        loop {
+                            match cur {
+                                Place::Local(l) | Place::Deref(CellId::Local(l)) => {
+                                    if l.0 < must_box.len() {
+                                        must_box[l.0] = true;
+                                    }
+                                    break;
+                                }
+                                Place::Field { base, .. } | Place::Index { base, .. } => cur = base,
+                                Place::Capture(_) | Place::Deref(CellId::Capture(_)) => break,
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        // 2. Declare GC-tracked `I128` variables for frame type args, and either
+        // unboxed scalar (`I64`/`F64`) or GC-tracked `I128` variables for MIR locals.
         for _ in 0..self.spec.type_arity {
             let tvar = self.builder.declare_var(types::I128);
             self.builder.declare_var_needs_stack_map(tvar);
             self.type_arg_vars.push(tvar);
         }
-        for _ in 0..self.body.locals.len() {
-            let var = self.builder.declare_var(types::I128);
-            self.builder.declare_var_needs_stack_map(var);
-            self.local_vars.push(var);
+        for (idx, local) in self.body.locals.iter().enumerate() {
+            let param_allows_unbox = if idx >= 1 && idx <= self.spec.arity {
+                let p_abi = self.spec.param_abis[idx - 1];
+                matches!(
+                    (&local.ty, p_abi),
+                    (RuntimeTy::Int, CallValAbi::Int)
+                        | (RuntimeTy::Float, CallValAbi::Float)
+                        | (RuntimeTy::Bool, CallValAbi::Bool)
+                )
+            } else {
+                true
+            };
+            let lv = if !local.is_captured
+                && !local.maybe_omitted
+                && !must_box[idx]
+                && param_allows_unbox
+            {
+                match local.ty {
+                    RuntimeTy::Int => LocalVar::Int(self.builder.declare_var(types::I64)),
+                    RuntimeTy::Float => LocalVar::Float(self.builder.declare_var(types::F64)),
+                    RuntimeTy::Bool => LocalVar::Bool(self.builder.declare_var(types::I64)),
+                    _ => {
+                        let var = self.builder.declare_var(types::I128);
+                        self.builder.declare_var_needs_stack_map(var);
+                        LocalVar::Boxed(var)
+                    }
+                }
+            } else {
+                let var = self.builder.declare_var(types::I128);
+                self.builder.declare_var_needs_stack_map(var);
+                LocalVar::Boxed(var)
+            };
+            self.local_vars.push(lv);
         }
 
         // 3. Emit entry prologue.
@@ -727,41 +1008,58 @@ impl<'a> FuncLowerer<'a, '_> {
             self.builder.def_var(self.type_arg_vars[t_idx], tval);
         }
 
-        // Initialize all locals to `Value::NULL` so every stack-map slot holds a valid Value.
-        let null = self.null_val();
-        for idx in 0..self.body.locals.len() {
-            self.builder.def_var(self.local_vars[idx], null);
+        // Initialize all locals (`Value::NULL` for boxed GC slots, `0`/`0.0` for unboxed scalars).
+        let mut null_cached: Option<ir::Value> = None;
+        let mut zero_i64_cached: Option<ir::Value> = None;
+        let mut zero_f64_cached: Option<ir::Value> = None;
+        for idx in 0..self.local_vars.len() {
+            match self.local_vars[idx] {
+                LocalVar::Boxed(v) => {
+                    let null = *null_cached.get_or_insert_with(|| self.null_val());
+                    self.builder.def_var(v, null);
+                }
+                LocalVar::Int(v) | LocalVar::Bool(v) => {
+                    let z = *zero_i64_cached
+                        .get_or_insert_with(|| self.builder.ins().iconst(types::I64, 0));
+                    self.builder.def_var(v, z);
+                }
+                LocalVar::Float(v) => {
+                    let z =
+                        *zero_f64_cached.get_or_insert_with(|| self.builder.ins().f64const(0.0));
+                    self.builder.def_var(v, z);
+                }
+            }
         }
 
-        // Copy incoming arguments into `Local(1..=arity)`, boxing any unboxed
-        // call-boundary scalar parameters into uniform GC-tracked `I128` locals.
+        // Copy incoming arguments into `Local(1..=arity)`, keeping unboxed scalar
+        // parameters directly in unboxed `LocalVar`s with zero boxing.
         for p_idx in 0..self.spec.arity {
-            let val = match self.spec.param_abis[p_idx] {
+            let local_idx = 1 + p_idx;
+            let incoming = match self.spec.param_abis[p_idx] {
                 CallValAbi::Boxed => {
                     let hdr = params[param_cursor];
                     let pay = params[param_cursor + 1];
                     param_cursor += 2;
-                    self.pack_val(hdr, pay)
+                    LoweredVal::Boxed(self.pack_val(hdr, pay))
                 }
                 CallValAbi::Int => {
                     let pay = params[param_cursor];
                     param_cursor += 1;
-                    self.int_val(pay)
+                    LoweredVal::Int(pay)
                 }
                 CallValAbi::Float => {
                     let f = params[param_cursor];
                     param_cursor += 1;
-                    self.float_val(f)
+                    LoweredVal::Float(f)
                 }
                 CallValAbi::Bool => {
                     let b = params[param_cursor];
                     param_cursor += 1;
-                    self.bool_val(b)
+                    LoweredVal::Bool(b)
                 }
             };
-            let local_idx = 1 + p_idx;
             if local_idx < self.local_vars.len() {
-                self.builder.def_var(self.local_vars[local_idx], val);
+                self.write_local_val(Local(local_idx), incoming);
             }
         }
         debug_assert_eq!(param_cursor, params.len());
@@ -770,12 +1068,12 @@ impl<'a> FuncLowerer<'a, '_> {
         for p_idx in 0..self.spec.arity {
             let local_idx = 1 + p_idx;
             if local_idx < self.body.locals.len() && self.body.locals[local_idx].is_captured {
-                let incoming = self.builder.use_var(self.local_vars[local_idx]);
+                let incoming = self.read_local_boxed(Local(local_idx));
                 let (ih, ip) = self.unpack_val(incoming);
                 let m = self.mutator();
                 let cell =
                     self.call_rt_out(self.symbols.runtime.alloc_cell.call_target(), &[m, ih, ip]);
-                self.builder.def_var(self.local_vars[local_idx], cell);
+                self.write_local_boxed(Local(local_idx), cell);
             }
         }
 
@@ -991,10 +1289,8 @@ impl<'a> FuncLowerer<'a, '_> {
             let ctx_val =
                 self.load_value_at(m, i32::try_from(OS_WORKER_THROWN_CONTEXT_OFFSET).unwrap());
             if let Some(landing) = self.body.block(handler_id).landing {
-                self.builder
-                    .def_var(self.local_vars[landing.error_local.0], err_val);
-                self.builder
-                    .def_var(self.local_vars[landing.context_local.0], ctx_val);
+                self.write_local_boxed(landing.error_local, err_val);
+                self.write_local_boxed(landing.context_local, ctx_val);
             }
             // Clear pending exception on worker before entering catch handler.
             let null = self.null_val();
@@ -1046,12 +1342,12 @@ impl<'a> FuncLowerer<'a, '_> {
     ) -> Result<(), UnsupportedMir> {
         match kind {
             StatementKind::Assign { destination, value } => {
-                let val = self.lower_rvalue(value, unwind)?;
-                self.write_place(destination, val, unwind)?;
+                let val = self.lower_rvalue_val(value, unwind)?;
+                self.write_place_val(destination, val, unwind)?;
             }
             StatementKind::FreshCell { local, carry_value } => {
                 let init_val = if *carry_value {
-                    let cell_val = self.builder.use_var(self.local_vars[local.0]);
+                    let cell_val = self.read_local_boxed(*local);
                     let (_, cell_ptr) = self.unpack_val(cell_val);
                     self.load_value_atomic(cell_ptr, i32::try_from(CELL_VALUE_OFFSET).unwrap())
                 } else {
@@ -1061,7 +1357,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 let m = self.mutator();
                 let cell =
                     self.call_rt_out(self.symbols.runtime.alloc_cell.call_target(), &[m, ih, ip]);
-                self.builder.def_var(self.local_vars[local.0], cell);
+                self.write_local_boxed(*local, cell);
             }
             StatementKind::StoreGlobal { global, value } => {
                 let val = self.lower_operand(value, unwind)?;
@@ -1074,7 +1370,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     i32::try_from(OS_WORKER_GLOBALS_PTR_OFFSET).unwrap(),
                 );
                 let slot_off = i32::try_from(global.as_usize() * VALUE_SIZE).unwrap();
-                self.store_value_atomic(globals_ptr, slot_off, val);
+                self.store_value_atomic_global(globals_ptr, slot_off, val);
             }
             StatementKind::VirtualFieldStore {
                 iface,
@@ -1151,6 +1447,112 @@ impl<'a> FuncLowerer<'a, '_> {
         match op {
             Operand::Copy(place) | Operand::Move(place) => self.read_place(place, unwind),
             Operand::Constant(c) => self.lower_constant(c),
+        }
+    }
+
+    fn lower_operand_val(
+        &mut self,
+        op: &Operand,
+        unwind: Option<BlockId>,
+    ) -> Result<LoweredVal, UnsupportedMir> {
+        match op {
+            Operand::Constant(Constant::Int(n)) => {
+                Ok(LoweredVal::Int(self.builder.ins().iconst(types::I64, *n)))
+            }
+            Operand::Constant(Constant::Float(f)) => {
+                Ok(LoweredVal::Float(self.builder.ins().f64const(*f)))
+            }
+            Operand::Constant(Constant::Bool(b)) => Ok(LoweredVal::Bool(
+                self.builder.ins().iconst(types::I8, i64::from(*b)),
+            )),
+            Operand::Copy(Place::Local(l)) | Operand::Move(Place::Local(l)) => {
+                Ok(self.read_local_val(*l))
+            }
+            _ => self.lower_operand(op, unwind).map(LoweredVal::Boxed),
+        }
+    }
+
+    fn eval_operand_i64(
+        &mut self,
+        op: &Operand,
+        unwind: Option<BlockId>,
+    ) -> Result<ir::Value, UnsupportedMir> {
+        match op {
+            Operand::Constant(Constant::Int(n)) => Ok(self.builder.ins().iconst(types::I64, *n)),
+            Operand::Copy(Place::Local(l)) | Operand::Move(Place::Local(l)) => {
+                Ok(self.read_local_i64(*l))
+            }
+            _ => {
+                let v = self.lower_operand(op, unwind)?;
+                Ok(self.unpack_val(v).1)
+            }
+        }
+    }
+
+    fn eval_operand_f64(
+        &mut self,
+        op: &Operand,
+        unwind: Option<BlockId>,
+    ) -> Result<ir::Value, UnsupportedMir> {
+        match op {
+            Operand::Constant(Constant::Float(f)) => Ok(self.builder.ins().f64const(*f)),
+            Operand::Copy(Place::Local(l)) | Operand::Move(Place::Local(l)) => {
+                Ok(self.read_local_f64(*l))
+            }
+            _ => {
+                let v = self.lower_operand(op, unwind)?;
+                let (_, p) = self.unpack_val(v);
+                Ok(self
+                    .builder
+                    .ins()
+                    .bitcast(types::F64, MemFlagsData::new(), p))
+            }
+        }
+    }
+
+    fn eval_operand_bool_i8(
+        &mut self,
+        op: &Operand,
+        unwind: Option<BlockId>,
+    ) -> Result<ir::Value, UnsupportedMir> {
+        match op {
+            Operand::Constant(Constant::Bool(b)) => {
+                Ok(self.builder.ins().iconst(types::I8, i64::from(*b)))
+            }
+            Operand::Constant(Constant::Int(n)) => {
+                Ok(self.builder.ins().iconst(types::I8, i64::from(*n != 0)))
+            }
+            Operand::Constant(Constant::Float(f)) => {
+                Ok(self.builder.ins().iconst(types::I8, i64::from(*f != 0.0)))
+            }
+            Operand::Constant(Constant::Null | Constant::OmittedArg) => {
+                Ok(self.builder.ins().iconst(types::I8, 0))
+            }
+            Operand::Copy(Place::Local(l)) | Operand::Move(Place::Local(l)) => {
+                match self.local_vars[l.0] {
+                    LocalVar::Bool(v) => {
+                        let b64 = self.builder.use_var(v);
+                        Ok(self.builder.ins().icmp_imm_s(IntCC::NotEqual, b64, 0))
+                    }
+                    LocalVar::Int(v) => {
+                        let n = self.builder.use_var(v);
+                        Ok(self.builder.ins().icmp_imm_s(IntCC::NotEqual, n, 0))
+                    }
+                    LocalVar::Float(v) => {
+                        let f = self.builder.use_var(v);
+                        let z = self.builder.ins().f64const(0.0);
+                        Ok(self.builder.ins().fcmp(FloatCC::NotEqual, f, z))
+                    }
+                    LocalVar::Boxed(_) => {
+                        let v = self.lower_operand(op, unwind)?;
+                        Ok(self.lower_is_truthy_i8(v, op))
+                    }
+                }
+            }
+            _ => {
+                let v = self.lower_operand(op, unwind)?;
+                Ok(self.lower_is_truthy_i8(v, op))
+            }
         }
     }
 
@@ -1353,7 +1755,7 @@ impl<'a> FuncLowerer<'a, '_> {
     fn read_cell_ptr(&mut self, cell: CellId) -> Result<ir::Value, UnsupportedMir> {
         match cell {
             CellId::Local(l) => {
-                let cell_val = self.builder.use_var(self.local_vars[l.0]);
+                let cell_val = self.read_local_boxed(l);
                 let (_, ptr) = self.unpack_val(cell_val);
                 Ok(ptr)
             }
@@ -1388,7 +1790,7 @@ impl<'a> FuncLowerer<'a, '_> {
         unwind: Option<BlockId>,
     ) -> Result<ir::Value, UnsupportedMir> {
         match place {
-            Place::Local(l) => Ok(self.builder.use_var(self.local_vars[l.0])),
+            Place::Local(l) => Ok(self.read_local_boxed(*l)),
             Place::Capture(idx) => self.read_capture(*idx),
             Place::Deref(cell) => {
                 let cell_ptr = self.read_cell_ptr(*cell)?;
@@ -1403,21 +1805,14 @@ impl<'a> FuncLowerer<'a, '_> {
             }
             Place::Index { base, index, kind } => {
                 let base_val = self.read_place(base, unwind)?;
-                let idx_val = self.builder.use_var(self.local_vars[index.0]);
                 match kind {
                     IndexKind::Array => {
-                        let (ah, ap) = self.unpack_val(base_val);
-                        let (_, idx_i64) = self.unpack_val(idx_val);
-                        let m = self.mutator();
-                        let res = self.call_rt_out(
-                            self.symbols.runtime.array_get.call_target(),
-                            &[m, ah, ap, idx_i64],
-                        );
-                        self.emit_exception_check(unwind);
-                        Ok(res)
+                        let idx_i64 = self.read_local_i64(*index);
+                        Ok(self.emit_array_get_fast(base, base_val, idx_i64, unwind))
                     }
                     IndexKind::Map => {
                         let (mh, mp) = self.unpack_val(base_val);
+                        let idx_val = self.read_local_boxed(*index);
                         let (kh, kp) = self.unpack_val(idx_val);
                         let m = self.mutator();
                         let res = self.call_rt_out(
@@ -1429,7 +1824,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     }
                     IndexKind::Tuple => {
                         let (_, base_ptr) = self.unpack_val(base_val);
-                        let (_, idx_i64) = self.unpack_val(idx_val);
+                        let idx_i64 = self.read_local_i64(*index);
                         self.emit_tuple_bounds_check(base_ptr, idx_i64, unwind);
                         let byte_off = self
                             .builder
@@ -1447,6 +1842,112 @@ impl<'a> FuncLowerer<'a, '_> {
         }
     }
 
+    /// Inline wait-free fast path for `arr[idx]` on `ObjectLayout::Array` with
+    /// non-negative in-bounds `idx`: checks `ObjectHeader::layout == Array`,
+    /// snapshots `(len, storage_ptr)` via a single 128-bit atomic load + fence,
+    /// checks `idx < len` (unsigned), and loads `storage.data[idx]` atomically.
+    ///
+    /// Negative indices, OOB errors, `uint8array`, and any other layout fall
+    /// back to the cold `baml_rt_array_get` helper.
+    fn emit_array_get_fast(
+        &mut self,
+        base: &Place,
+        base_val: ir::Value,
+        idx_i64: ir::Value,
+        unwind: Option<BlockId>,
+    ) -> ir::Value {
+        const _: () = assert!(VALUE_SIZE == 16);
+
+        let (ah, ap) = self.unpack_val(base_val);
+        let is_array = if matches!(self.static_place_ty(base), Some(RuntimeTy::List(_))) {
+            let layout = self.builder.ins().load(
+                types::I8,
+                MemFlagsData::trusted(),
+                ap,
+                i32::try_from(OBJECT_HEADER_LAYOUT_OFFSET).unwrap(),
+            );
+            self.builder.ins().icmp_imm_s(
+                IntCC::Equal,
+                layout,
+                i64::from(ObjectLayout::Array as u8),
+            )
+        } else {
+            self.emit_is_object_with_layout(ah, ap, ObjectLayout::Array)
+        };
+
+        let bounds_bb = self.builder.create_block();
+        let load_bb = self.builder.create_block();
+        let slow_bb = self.builder.create_block();
+        let merge_bb = self.builder.create_block();
+        self.builder.set_cold_block(slow_bb);
+        let merge_val = self.builder.append_block_param(merge_bb, types::I128);
+        self.builder.declare_value_needs_stack_map(merge_val);
+
+        self.builder
+            .ins()
+            .brif(is_array, bounds_bb, &[], slow_bb, &[]);
+
+        // Wait-free 128-bit snapshot of `(len, storage_ptr)` + fence (matches
+        // `bex2_scheduler::snapshot_array_len_and_storage`).
+        self.builder.switch_to_block(bounds_bb);
+        let len_ptr_addr = self
+            .builder
+            .ins()
+            .iadd_imm_s(ap, i64::try_from(ARRAY_LEN_OFFSET).unwrap());
+        let raw_lp = self.builder.ins().atomic_load(
+            types::I128,
+            MemFlagsData::trusted().with_relaxed(true),
+            len_ptr_addr,
+        );
+        self.builder.ins().fence();
+        let (len_u64, storage_ptr) = self.builder.ins().isplit(raw_lp);
+        let in_bounds = self
+            .builder
+            .ins()
+            .icmp(IntCC::UnsignedLessThan, idx_i64, len_u64);
+        self.builder
+            .ins()
+            .brif(in_bounds, load_bb, &[], slow_bb, &[]);
+
+        // Fast wait-free element load (zero locks, zero calls, zero safepoints).
+        self.builder.switch_to_block(load_bb);
+        let byte_off = self.builder.ins().ishl_imm_u(idx_i64, 4);
+        let elem_base = self.builder.ins().iadd_imm_s(
+            storage_ptr,
+            i64::try_from(ARRAY_STORAGE_DATA_OFFSET).unwrap(),
+        );
+        let elem_addr = self.builder.ins().iadd(elem_base, byte_off);
+        let fast_val = self.load_value_atomic(elem_addr, 0);
+        self.builder.ins().jump(merge_bb, &[fast_val.into()]);
+
+        // Cold fallback: negative indices, OOB panics, `uint8array`, non-array layouts.
+        self.builder.switch_to_block(slow_bb);
+        let m = self.mutator();
+        let slow_val = self.call_rt_out(
+            self.symbols.runtime.array_get.call_target(),
+            &[m, ah, ap, idx_i64],
+        );
+        self.emit_exception_check(unwind);
+        self.builder.ins().jump(merge_bb, &[slow_val.into()]);
+
+        self.builder.switch_to_block(merge_bb);
+        merge_val
+    }
+
+    fn write_place_val(
+        &mut self,
+        place: &Place,
+        val: LoweredVal,
+        unwind: Option<BlockId>,
+    ) -> Result<(), UnsupportedMir> {
+        if let Place::Local(l) = place {
+            self.write_local_val(*l, val);
+            return Ok(());
+        }
+        let boxed = self.box_lowered_val(val);
+        self.write_place(place, boxed, unwind)
+    }
+
     fn write_place(
         &mut self,
         place: &Place,
@@ -1455,7 +1956,7 @@ impl<'a> FuncLowerer<'a, '_> {
     ) -> Result<(), UnsupportedMir> {
         match place {
             Place::Local(l) => {
-                self.builder.def_var(self.local_vars[l.0], val);
+                self.write_local_boxed(*l, val);
                 Ok(())
             }
             Place::Capture(idx) => {
@@ -1478,11 +1979,10 @@ impl<'a> FuncLowerer<'a, '_> {
             }
             Place::Index { base, index, kind } => {
                 let base_val = self.read_place(base, unwind)?;
-                let idx_val = self.builder.use_var(self.local_vars[index.0]);
                 match kind {
                     IndexKind::Array => {
                         let (ah, ap) = self.unpack_val(base_val);
-                        let (_, idx_i64) = self.unpack_val(idx_val);
+                        let idx_i64 = self.read_local_i64(*index);
                         let (vh, vp) = self.unpack_val(val);
                         let m = self.mutator();
                         let fref = self.func_ref(self.symbols.runtime.array_set.call_target());
@@ -1492,6 +1992,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     }
                     IndexKind::Map => {
                         let (mh, mp) = self.unpack_val(base_val);
+                        let idx_val = self.read_local_boxed(*index);
                         let (kh, kp) = self.unpack_val(idx_val);
                         let (vh, vp) = self.unpack_val(val);
                         let m = self.mutator();
@@ -1502,7 +2003,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     }
                     IndexKind::Tuple => {
                         let (_, base_ptr) = self.unpack_val(base_val);
-                        let (_, idx_i64) = self.unpack_val(idx_val);
+                        let idx_i64 = self.read_local_i64(*index);
                         self.emit_tuple_bounds_check(base_ptr, idx_i64, unwind);
                         let byte_off = self
                             .builder
@@ -1518,6 +2019,107 @@ impl<'a> FuncLowerer<'a, '_> {
                     }
                 }
             }
+        }
+    }
+
+    fn lower_rvalue_val(
+        &mut self,
+        rvalue: &Rvalue,
+        unwind: Option<BlockId>,
+    ) -> Result<LoweredVal, UnsupportedMir> {
+        match rvalue {
+            Rvalue::Use(op) | Rvalue::Narrow(op) | Rvalue::Widen(op) => {
+                self.lower_operand_val(op, unwind)
+            }
+            Rvalue::Take(Place::Local(l)) => Ok(self.read_local_val(*l)),
+            Rvalue::IsOmitted(place) => {
+                let v = self.read_place(place, unwind)?;
+                let (h, _) = self.unpack_val(v);
+                let tid = self
+                    .builder
+                    .ins()
+                    .band_imm_u(h, i64::try_from(TYPE_ID_MASK).unwrap());
+                let is_om = self.builder.ins().icmp_imm_s(
+                    IntCC::Equal,
+                    tid,
+                    i64::from(TruncatedTypeTag::OMITTED.raw()),
+                );
+                Ok(LoweredVal::Bool(is_om))
+            }
+            Rvalue::BinaryOp {
+                op,
+                kind,
+                left,
+                right,
+            } => self.lower_binop(*op, *kind, left, right, unwind),
+            Rvalue::UnaryOp { op, operand } => self.lower_unary(*op, operand, unwind),
+            Rvalue::Convert {
+                from: OperandKind::Int,
+                to: OperandKind::Float,
+                operand,
+            } => {
+                let pay = self.eval_operand_i64(operand, unwind)?;
+                let f = self.builder.ins().fcvt_from_sint(types::F64, pay);
+                Ok(LoweredVal::Float(f))
+            }
+            Rvalue::Convert {
+                from: OperandKind::Int,
+                to: OperandKind::Bigint,
+                operand,
+            } => {
+                let pay = self.eval_operand_i64(operand, unwind)?;
+                let m = self.mutator();
+                Ok(LoweredVal::Boxed(self.call_rt_out(
+                    self.symbols.runtime.bigint_from_i64.call_target(),
+                    &[m, pay],
+                )))
+            }
+            Rvalue::Discriminant(place) => {
+                let val = self.read_place(place, unwind)?;
+                let (_, ptr) = self.unpack_val(val);
+                let mem = MemFlagsData::trusted();
+                let disc32 = self.builder.ins().load(
+                    types::I32,
+                    mem,
+                    ptr,
+                    i32::try_from(ENUM_VARIANT_INDEX_OFFSET).unwrap(),
+                );
+                let disc64 = self.builder.ins().uextend(types::I64, disc32);
+                Ok(LoweredVal::Int(disc64))
+            }
+            Rvalue::TypeTag(place) => {
+                let val = self.read_place(place, unwind)?;
+                let t = self.emit_type_tag_i64(val);
+                Ok(LoweredVal::Int(t))
+            }
+            Rvalue::IsTypeTag {
+                operand,
+                tag: target_tag,
+            } => {
+                let val = self.lower_operand(operand, unwind)?;
+                if *target_tag == typetag::PANIC {
+                    let is_panic = self.emit_is_panic_bool(val);
+                    Ok(LoweredVal::Bool(is_panic))
+                } else {
+                    let actual = self.emit_type_tag_i64(val);
+                    let eq = self
+                        .builder
+                        .ins()
+                        .icmp_imm_s(IntCC::Equal, actual, *target_tag);
+                    Ok(LoweredVal::Bool(eq))
+                }
+            }
+            Rvalue::IsType { operand, test } => {
+                let val = self.lower_operand(operand, unwind)?;
+                let res_b = self.emit_type_test_bool(val, test)?;
+                Ok(LoweredVal::Bool(res_b))
+            }
+            Rvalue::Len(place) => {
+                let val = self.read_place(place, unwind)?;
+                let len_i64 = self.emit_len_i64(val);
+                Ok(LoweredVal::Int(len_i64))
+            }
+            _ => self.lower_rvalue(rvalue, unwind).map(LoweredVal::Boxed),
         }
     }
 
@@ -1551,8 +2153,14 @@ impl<'a> FuncLowerer<'a, '_> {
                 kind,
                 left,
                 right,
-            } => self.lower_binop(*op, *kind, left, right, unwind),
-            Rvalue::UnaryOp { op, operand } => self.lower_unary(*op, operand, unwind),
+            } => {
+                let lv = self.lower_binop(*op, *kind, left, right, unwind)?;
+                Ok(self.box_lowered_val(lv))
+            }
+            Rvalue::UnaryOp { op, operand } => {
+                let lv = self.lower_unary(*op, operand, unwind)?;
+                Ok(self.box_lowered_val(lv))
+            }
             Rvalue::Convert { from, to, operand } => {
                 let v = self.lower_operand(operand, unwind)?;
                 match (from, to) {
@@ -1989,126 +2597,133 @@ impl<'a> FuncLowerer<'a, '_> {
                 let alloc_size = instance_alloc_size(slot_count);
                 let class_ptr = self.load_class_ptr(*class);
 
-                // Finalizable instances (or classes with cleanup hooks) and `RuntimeProfile::Checked`
-                // go through the runtime slow path (`baml_rt_alloc_instance` registers cleanup
-                // finalizers and fires `BAML_GC_STRESS=1` on every alloc).
-                let inst_val =
-                    if *finalizable || has_cleanup || self.profile == RuntimeProfile::Checked {
-                        let m = self.mutator();
-                        self.call_rt_out(
-                            self.symbols.runtime.alloc_instance.call_target(),
-                            &[m, class_ptr],
-                        )
+                // Finalizable instances (or classes with cleanup hooks), oversized
+                // instances (`alloc_size > LOS_THRESHOLD`, which allocate in LOS and
+                // pre-dirty their full card range), and `RuntimeProfile::Checked` go
+                // through the runtime slow path (`baml_rt_alloc_instance` registers
+                // cleanup finalizers, dirties LOS cards, and fires `BAML_GC_STRESS=1`
+                // on every alloc). Inline TLAB bump allocation is guaranteed to stay
+                // inside Nursery (whose cards are pre-dirtied).
+                let inst_val = if *finalizable
+                    || has_cleanup
+                    || alloc_size > LOS_THRESHOLD
+                    || self.profile == RuntimeProfile::Checked
+                {
+                    let m = self.mutator();
+                    self.call_rt_out(
+                        self.symbols.runtime.alloc_instance.call_target(),
+                        &[m, class_ptr],
+                    )
+                } else {
+                    // Inline bump-allocation fast path -> `baml_anchor_alloc` slow path.
+                    // Compute `rem = limit_ptr - cur_ptr` and check `rem >= alloc_size`
+                    // (unsigned) to prevent pointer-addition overflow wrap-around.
+                    let mem = MemFlagsData::trusted();
+                    let m = self.mutator();
+                    let cur_ptr = self.builder.ins().load(
+                        types::I64,
+                        mem,
+                        m,
+                        i32::try_from(OS_WORKER_ALLOCATION_CURSOR_OFFSET).unwrap(),
+                    );
+                    let limit_ptr = self.builder.ins().load(
+                        types::I64,
+                        mem,
+                        m,
+                        i32::try_from(OS_WORKER_ALLOCATION_LIMIT_OFFSET).unwrap(),
+                    );
+                    let alloc_sz_val = self
+                        .builder
+                        .ins()
+                        .iconst(types::I64, i64::try_from(alloc_size).unwrap());
+                    let rem = self.builder.ins().isub(limit_ptr, cur_ptr);
+                    let fits = self.builder.ins().icmp(
+                        IntCC::UnsignedGreaterThanOrEqual,
+                        rem,
+                        alloc_sz_val,
+                    );
+
+                    let fast_bb = self.builder.create_block();
+                    let slow_bb = self.builder.create_block();
+                    let done_bb = self.builder.create_block();
+                    self.builder.set_cold_block(slow_bb);
+                    self.builder.append_block_param(done_bb, types::I64);
+
+                    self.builder.ins().brif(fits, fast_bb, &[], slow_bb, &[]);
+
+                    self.builder.switch_to_block(fast_bb);
+                    let next_ptr = self.builder.ins().iadd(cur_ptr, alloc_sz_val);
+                    self.builder.ins().store(
+                        mem,
+                        next_ptr,
+                        m,
+                        i32::try_from(OS_WORKER_ALLOCATION_CURSOR_OFFSET).unwrap(),
+                    );
+                    self.builder.ins().jump(done_bb, &[cur_ptr.into()]);
+
+                    self.builder.switch_to_block(slow_bb);
+                    let m_slow = self.mutator();
+                    let fref = self.func_ref(self.symbols.runtime.alloc.call_target());
+                    let call = self.builder.ins().call(fref, &[m_slow, alloc_sz_val]);
+                    let slow_ptr = self.builder.inst_results(call)[0];
+                    self.builder.ins().jump(done_bb, &[slow_ptr.into()]);
+
+                    self.builder.switch_to_block(done_bb);
+                    let raw_ptr = self.builder.block_params(done_bb)[0];
+
+                    // Initialize 32-byte `InstanceObject` prefix:
+                    // +0..+2: ObjectHeader(Instance, empty)
+                    // +2..+4: type_args (u16)
+                    // +4..+6: fields (u16)
+                    // +6..+8: 0 (pad)
+                    // +8..+16: type_tag (u64)
+                    // +16..+24: class (ThinPtr<ClassObject>)
+                    // +24..+32: identity_id (AtomicU32 = 0) + pad
+                    let type_args_u16 =
+                        u16::try_from(generic_count).expect("generic_count fits u16");
+                    let fields_u16 = u16::try_from(field_count).expect("field_count fits u16");
+                    let word0 = u64::from(ObjectLayout::Instance as u8)
+                        | (u64::from(type_args_u16) << 16)
+                        | (u64::from(fields_u16) << 32);
+                    #[allow(clippy::cast_possible_wrap)]
+                    let word0_val = self.builder.ins().iconst(types::I64, word0 as i64);
+                    self.builder.ins().store(mem, word0_val, raw_ptr, 0);
+                    #[allow(clippy::cast_possible_wrap)]
+                    let type_tag_val = self
+                        .builder
+                        .ins()
+                        .iconst(types::I64, nominal_type_tag(*class) as i64);
+                    self.builder.ins().store(
+                        mem,
+                        type_tag_val,
+                        raw_ptr,
+                        i32::try_from(INSTANCE_TYPE_TAG_OFFSET).unwrap(),
+                    );
+                    self.builder.ins().store(
+                        mem,
+                        class_ptr,
+                        raw_ptr,
+                        i32::try_from(INSTANCE_CLASS_OFFSET).unwrap(),
+                    );
+                    let zero_id = self.builder.ins().iconst(types::I64, 0);
+                    self.builder.ins().store(
+                        mem,
+                        zero_id,
+                        raw_ptr,
+                        i32::try_from(INSTANCE_IDENTITY_ID_OFFSET).unwrap(),
+                    );
+
+                    let trunc_tag =
+                        truncate_class_tag(TypeTag::from_raw(nominal_type_tag(*class))).raw();
+                    #[allow(clippy::cast_possible_wrap)]
+                    let val_hdr = if is_panic {
+                        i64::from(trunc_tag) | (PANIC_BIT as i64)
                     } else {
-                        // Inline bump-allocation fast path -> `baml_anchor_alloc` slow path.
-                        // Compute `rem = limit_ptr - cur_ptr` and check `rem >= alloc_size`
-                        // (unsigned) to prevent pointer-addition overflow wrap-around.
-                        let mem = MemFlagsData::trusted();
-                        let m = self.mutator();
-                        let cur_ptr = self.builder.ins().load(
-                            types::I64,
-                            mem,
-                            m,
-                            i32::try_from(OS_WORKER_ALLOCATION_CURSOR_OFFSET).unwrap(),
-                        );
-                        let limit_ptr = self.builder.ins().load(
-                            types::I64,
-                            mem,
-                            m,
-                            i32::try_from(OS_WORKER_ALLOCATION_LIMIT_OFFSET).unwrap(),
-                        );
-                        let alloc_sz_val = self
-                            .builder
-                            .ins()
-                            .iconst(types::I64, i64::try_from(alloc_size).unwrap());
-                        let rem = self.builder.ins().isub(limit_ptr, cur_ptr);
-                        let fits = self.builder.ins().icmp(
-                            IntCC::UnsignedGreaterThanOrEqual,
-                            rem,
-                            alloc_sz_val,
-                        );
-
-                        let fast_bb = self.builder.create_block();
-                        let slow_bb = self.builder.create_block();
-                        let done_bb = self.builder.create_block();
-                        self.builder.set_cold_block(slow_bb);
-                        self.builder.append_block_param(done_bb, types::I64);
-
-                        self.builder.ins().brif(fits, fast_bb, &[], slow_bb, &[]);
-
-                        self.builder.switch_to_block(fast_bb);
-                        let next_ptr = self.builder.ins().iadd(cur_ptr, alloc_sz_val);
-                        self.builder.ins().store(
-                            mem,
-                            next_ptr,
-                            m,
-                            i32::try_from(OS_WORKER_ALLOCATION_CURSOR_OFFSET).unwrap(),
-                        );
-                        self.builder.ins().jump(done_bb, &[cur_ptr.into()]);
-
-                        self.builder.switch_to_block(slow_bb);
-                        let m_slow = self.mutator();
-                        let fref = self.func_ref(self.symbols.runtime.alloc.call_target());
-                        let call = self.builder.ins().call(fref, &[m_slow, alloc_sz_val]);
-                        let slow_ptr = self.builder.inst_results(call)[0];
-                        self.builder.ins().jump(done_bb, &[slow_ptr.into()]);
-
-                        self.builder.switch_to_block(done_bb);
-                        let raw_ptr = self.builder.block_params(done_bb)[0];
-
-                        // Initialize 32-byte `InstanceObject` prefix:
-                        // +0..+2: ObjectHeader(Instance, empty)
-                        // +2..+4: type_args (u16)
-                        // +4..+6: fields (u16)
-                        // +6..+8: 0 (pad)
-                        // +8..+16: type_tag (u64)
-                        // +16..+24: class (ThinPtr<ClassObject>)
-                        // +24..+32: identity_id (AtomicU32 = 0) + pad
-                        let type_args_u16 =
-                            u16::try_from(generic_count).expect("generic_count fits u16");
-                        let fields_u16 = u16::try_from(field_count).expect("field_count fits u16");
-                        let word0 = u64::from(ObjectLayout::Instance as u8)
-                            | (u64::from(type_args_u16) << 16)
-                            | (u64::from(fields_u16) << 32);
-                        #[allow(clippy::cast_possible_wrap)]
-                        let word0_val = self.builder.ins().iconst(types::I64, word0 as i64);
-                        self.builder.ins().store(mem, word0_val, raw_ptr, 0);
-                        #[allow(clippy::cast_possible_wrap)]
-                        let type_tag_val = self
-                            .builder
-                            .ins()
-                            .iconst(types::I64, nominal_type_tag(*class) as i64);
-                        self.builder.ins().store(
-                            mem,
-                            type_tag_val,
-                            raw_ptr,
-                            i32::try_from(INSTANCE_TYPE_TAG_OFFSET).unwrap(),
-                        );
-                        self.builder.ins().store(
-                            mem,
-                            class_ptr,
-                            raw_ptr,
-                            i32::try_from(INSTANCE_CLASS_OFFSET).unwrap(),
-                        );
-                        let zero_id = self.builder.ins().iconst(types::I64, 0);
-                        self.builder.ins().store(
-                            mem,
-                            zero_id,
-                            raw_ptr,
-                            i32::try_from(INSTANCE_IDENTITY_ID_OFFSET).unwrap(),
-                        );
-
-                        let trunc_tag =
-                            truncate_class_tag(TypeTag::from_raw(nominal_type_tag(*class))).raw();
-                        #[allow(clippy::cast_possible_wrap)]
-                        let val_hdr = if is_panic {
-                            i64::from(trunc_tag) | (PANIC_BIT as i64)
-                        } else {
-                            i64::from(trunc_tag)
-                        };
-                        let h = self.builder.ins().iconst(types::I64, val_hdr);
-                        self.pack_val(h, raw_ptr)
+                        i64::from(trunc_tag)
                     };
+                    let h = self.builder.ins().iconst(types::I64, val_hdr);
+                    self.pack_val(h, raw_ptr)
+                };
 
                 // Write `[generics ++ fields]` into ALL `slot_count` instance slots
                 // (explicitly zero-initializing any unwritten trailing slots to `Value::NULL`
@@ -2189,39 +2804,29 @@ impl<'a> FuncLowerer<'a, '_> {
         left: &Operand,
         right: &Operand,
         unwind: Option<BlockId>,
-    ) -> Result<ir::Value, UnsupportedMir> {
-        let lv = self.lower_operand(left, unwind)?;
-        let rv = self.lower_operand(right, unwind)?;
-
+    ) -> Result<LoweredVal, UnsupportedMir> {
         match kind {
             OperandKind::Int => {
-                let (_, l) = self.unpack_val(lv);
-                let (_, r) = self.unpack_val(rv);
+                let l = self.eval_operand_i64(left, unwind)?;
+                if matches!(op, BinOp::Shl | BinOp::Shr)
+                    && let Operand::Constant(Constant::Int(k)) = right
+                    && (0..64).contains(k)
+                {
+                    let res = if op == BinOp::Shl {
+                        self.builder.ins().ishl_imm_s(l, *k)
+                    } else {
+                        self.builder.ins().sshr_imm_s(l, *k)
+                    };
+                    return Ok(LoweredVal::Int(res));
+                }
+                let r = self.eval_operand_i64(right, unwind)?;
                 match op {
-                    BinOp::Add => {
-                        let res = self.builder.ins().iadd(l, r);
-                        Ok(self.int_val(res))
-                    }
-                    BinOp::Sub => {
-                        let res = self.builder.ins().isub(l, r);
-                        Ok(self.int_val(res))
-                    }
-                    BinOp::Mul => {
-                        let res = self.builder.ins().imul(l, r);
-                        Ok(self.int_val(res))
-                    }
-                    BinOp::BitAnd => {
-                        let res = self.builder.ins().band(l, r);
-                        Ok(self.int_val(res))
-                    }
-                    BinOp::BitOr => {
-                        let res = self.builder.ins().bor(l, r);
-                        Ok(self.int_val(res))
-                    }
-                    BinOp::BitXor => {
-                        let res = self.builder.ins().bxor(l, r);
-                        Ok(self.int_val(res))
-                    }
+                    BinOp::Add => Ok(LoweredVal::Int(self.builder.ins().iadd(l, r))),
+                    BinOp::Sub => Ok(LoweredVal::Int(self.builder.ins().isub(l, r))),
+                    BinOp::Mul => Ok(LoweredVal::Int(self.builder.ins().imul(l, r))),
+                    BinOp::BitAnd => Ok(LoweredVal::Int(self.builder.ins().band(l, r))),
+                    BinOp::BitOr => Ok(LoweredVal::Int(self.builder.ins().bor(l, r))),
+                    BinOp::BitXor => Ok(LoweredVal::Int(self.builder.ins().bxor(l, r))),
                     BinOp::Shl | BinOp::Shr => {
                         // Match `baml_type::int::{shl, shr}`:
                         // - Negative shift count raises a runtime panic.
@@ -2269,7 +2874,7 @@ impl<'a> FuncLowerer<'a, '_> {
 
                         self.builder.switch_to_block(merge_bb);
                         let res = self.builder.block_params(merge_bb)[0];
-                        Ok(self.int_val(res))
+                        Ok(LoweredVal::Int(res))
                     }
                     BinOp::Div | BinOp::Mod => {
                         let is_zero = self.builder.ins().icmp_imm_s(IntCC::Equal, r, 0);
@@ -2313,7 +2918,7 @@ impl<'a> FuncLowerer<'a, '_> {
 
                         self.builder.switch_to_block(merge_bb);
                         let res = self.builder.block_params(merge_bb)[0];
-                        Ok(self.int_val(res))
+                        Ok(LoweredVal::Int(res))
                     }
                     BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                         let cc = match op {
@@ -2326,43 +2931,23 @@ impl<'a> FuncLowerer<'a, '_> {
                             _ => unreachable!(),
                         };
                         let cmp = self.builder.ins().icmp(cc, l, r);
-                        Ok(self.bool_val(cmp))
+                        Ok(LoweredVal::Bool(cmp))
                     }
                 }
             }
             OperandKind::Float => {
-                let (_, lp) = self.unpack_val(lv);
-                let (_, rp) = self.unpack_val(rv);
-                let l = self
-                    .builder
-                    .ins()
-                    .bitcast(types::F64, MemFlagsData::new(), lp);
-                let r = self
-                    .builder
-                    .ins()
-                    .bitcast(types::F64, MemFlagsData::new(), rp);
+                let l = self.eval_operand_f64(left, unwind)?;
+                let r = self.eval_operand_f64(right, unwind)?;
                 match op {
-                    BinOp::Add => {
-                        let res = self.builder.ins().fadd(l, r);
-                        Ok(self.float_val(res))
-                    }
-                    BinOp::Sub => {
-                        let res = self.builder.ins().fsub(l, r);
-                        Ok(self.float_val(res))
-                    }
-                    BinOp::Mul => {
-                        let res = self.builder.ins().fmul(l, r);
-                        Ok(self.float_val(res))
-                    }
-                    BinOp::Div => {
-                        let res = self.builder.ins().fdiv(l, r);
-                        Ok(self.float_val(res))
-                    }
+                    BinOp::Add => Ok(LoweredVal::Float(self.builder.ins().fadd(l, r))),
+                    BinOp::Sub => Ok(LoweredVal::Float(self.builder.ins().fsub(l, r))),
+                    BinOp::Mul => Ok(LoweredVal::Float(self.builder.ins().fmul(l, r))),
+                    BinOp::Div => Ok(LoweredVal::Float(self.builder.ins().fdiv(l, r))),
                     BinOp::Mod => {
                         let fref = self.func_ref(self.symbols.runtime.fmod.call_target());
                         let call = self.builder.ins().call(fref, &[l, r]);
                         let rem = self.builder.inst_results(call)[0];
-                        Ok(self.float_val(rem))
+                        Ok(LoweredVal::Float(rem))
                     }
                     BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                         // BAML float comparison is reflexive (`NaN == NaN`) and
@@ -2407,46 +2992,46 @@ impl<'a> FuncLowerer<'a, '_> {
                             }
                             _ => unreachable!(),
                         };
-                        Ok(self.bool_val(cmp))
+                        Ok(LoweredVal::Bool(cmp))
                     }
                     _ => Err(self.unsupported("BinaryOp(Float)", format!("{op:?}"))),
                 }
             }
             OperandKind::Bool => {
-                let (_, l) = self.unpack_val(lv);
-                let (_, r) = self.unpack_val(rv);
-                let lb = self.builder.ins().icmp_imm_s(IntCC::NotEqual, l, 0);
-                let rb = self.builder.ins().icmp_imm_s(IntCC::NotEqual, r, 0);
+                let lb = self.eval_operand_bool_i8(left, unwind)?;
+                let rb = self.eval_operand_bool_i8(right, unwind)?;
                 let cmp = match op {
                     BinOp::Eq => self.builder.ins().icmp(IntCC::Equal, lb, rb),
                     BinOp::Ne => self.builder.ins().icmp(IntCC::NotEqual, lb, rb),
                     _ => return Err(self.unsupported("BinaryOp(Bool)", format!("{op:?}"))),
                 };
-                Ok(self.bool_val(cmp))
+                Ok(LoweredVal::Bool(cmp))
             }
             OperandKind::String => {
+                let lv = self.lower_operand(left, unwind)?;
+                let rv = self.lower_operand(right, unwind)?;
                 let (lh, lp) = self.unpack_val(lv);
                 let (rh, rp) = self.unpack_val(rv);
                 match op {
                     BinOp::Add => {
                         let m = self.mutator();
-                        Ok(self.call_rt_out(
+                        Ok(LoweredVal::Boxed(self.call_rt_out(
                             self.symbols.runtime.string_concat.call_target(),
                             &[m, lh, lp, rh, rp],
-                        ))
+                        )))
                     }
                     BinOp::Eq => {
                         let fref = self.func_ref(self.symbols.runtime.string_eq.call_target());
                         let call = self.builder.ins().call(fref, &[lh, lp, rh, rp]);
                         let eq = self.builder.inst_results(call)[0];
-                        Ok(self.bool_val(eq))
+                        Ok(LoweredVal::Bool(eq))
                     }
                     BinOp::Ne => {
                         let fref = self.func_ref(self.symbols.runtime.string_eq.call_target());
                         let call = self.builder.ins().call(fref, &[lh, lp, rh, rp]);
                         let eq = self.builder.inst_results(call)[0];
                         let ne = self.builder.ins().icmp_imm_s(IntCC::Equal, eq, 0);
-                        Ok(self.bool_val(ne))
+                        Ok(LoweredVal::Bool(ne))
                     }
                     BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                         let fref = self.func_ref(self.symbols.runtime.string_cmp.call_target());
@@ -2460,12 +3045,14 @@ impl<'a> FuncLowerer<'a, '_> {
                             _ => unreachable!(),
                         };
                         let cmp = self.builder.ins().icmp_imm_s(cc, ord, 0);
-                        Ok(self.bool_val(cmp))
+                        Ok(LoweredVal::Bool(cmp))
                     }
                     _ => Err(self.unsupported("BinaryOp(String)", format!("{op:?}"))),
                 }
             }
             OperandKind::Bigint => {
+                let lv = self.lower_operand(left, unwind)?;
+                let rv = self.lower_operand(right, unwind)?;
                 let (lh, lp) = self.unpack_val(lv);
                 let (rh, rp) = self.unpack_val(rv);
                 match op {
@@ -2501,7 +3088,7 @@ impl<'a> FuncLowerer<'a, '_> {
                         if matches!(op, BinOp::Div | BinOp::Mod | BinOp::Shl | BinOp::Shr) {
                             self.emit_exception_check(unwind);
                         }
-                        Ok(res)
+                        Ok(LoweredVal::Boxed(res))
                     }
                     BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                         let fref = self.func_ref(self.symbols.runtime.bigint_cmp.call_target());
@@ -2517,7 +3104,7 @@ impl<'a> FuncLowerer<'a, '_> {
                             _ => unreachable!(),
                         };
                         let cmp = self.builder.ins().icmp_imm_s(cc, ord, 0);
-                        Ok(self.bool_val(cmp))
+                        Ok(LoweredVal::Bool(cmp))
                     }
                 }
             }
@@ -2652,95 +3239,72 @@ impl<'a> FuncLowerer<'a, '_> {
         op: UnaryOp,
         operand: &Operand,
         unwind: Option<BlockId>,
-    ) -> Result<ir::Value, UnsupportedMir> {
-        let v = self.lower_operand(operand, unwind)?;
-        let (h, p) = self.unpack_val(v);
+    ) -> Result<LoweredVal, UnsupportedMir> {
         match op {
             UnaryOp::Not => {
-                let t = self.lower_is_truthy_i8(v, operand);
+                let t = self.eval_operand_bool_i8(operand, unwind)?;
                 let inv = self.builder.ins().bxor_imm_u(t, 1);
-                Ok(self.bool_val(inv))
+                Ok(LoweredVal::Bool(inv))
+            }
+            UnaryOp::Truthy => {
+                let t = self.eval_operand_bool_i8(operand, unwind)?;
+                Ok(LoweredVal::Bool(t))
             }
             UnaryOp::Neg(OperandKind::Int) => {
-                let neg = self.builder.ins().ineg(p);
-                Ok(self.int_val(neg))
+                let p = self.eval_operand_i64(operand, unwind)?;
+                Ok(LoweredVal::Int(self.builder.ins().ineg(p)))
             }
             UnaryOp::Neg(OperandKind::Float) => {
-                let f = self
-                    .builder
-                    .ins()
-                    .bitcast(types::F64, MemFlagsData::new(), p);
-                let neg = self.builder.ins().fneg(f);
-                Ok(self.float_val(neg))
+                let f = self.eval_operand_f64(operand, unwind)?;
+                Ok(LoweredVal::Float(self.builder.ins().fneg(f)))
             }
             UnaryOp::Neg(OperandKind::Bigint) => {
+                let v = self.lower_operand(operand, unwind)?;
+                let (h, p) = self.unpack_val(v);
                 let m = self.mutator();
-                Ok(self.call_rt_out(self.symbols.runtime.bigint_neg.call_target(), &[m, h, p]))
+                Ok(LoweredVal::Boxed(self.call_rt_out(
+                    self.symbols.runtime.bigint_neg.call_target(),
+                    &[m, h, p],
+                )))
             }
             UnaryOp::Neg(other) => Err(self.unsupported("UnaryOp::Neg", format!("{other}"))),
             UnaryOp::FloatAbs => {
-                let f = self
-                    .builder
-                    .ins()
-                    .bitcast(types::F64, MemFlagsData::new(), p);
-                let res = self.builder.ins().fabs(f);
-                Ok(self.float_val(res))
+                let f = self.eval_operand_f64(operand, unwind)?;
+                Ok(LoweredVal::Float(self.builder.ins().fabs(f)))
             }
             UnaryOp::FloatSqrt => {
-                let f = self
-                    .builder
-                    .ins()
-                    .bitcast(types::F64, MemFlagsData::new(), p);
-                let res = self.builder.ins().sqrt(f);
-                Ok(self.float_val(res))
+                let f = self.eval_operand_f64(operand, unwind)?;
+                Ok(LoweredVal::Float(self.builder.ins().sqrt(f)))
             }
             UnaryOp::FloatFloor => {
-                let f = self
-                    .builder
-                    .ins()
-                    .bitcast(types::F64, MemFlagsData::new(), p);
-                let res = self.builder.ins().floor(f);
-                Ok(self.float_val(res))
+                let f = self.eval_operand_f64(operand, unwind)?;
+                Ok(LoweredVal::Float(self.builder.ins().floor(f)))
             }
             UnaryOp::FloatCeil => {
-                let f = self
-                    .builder
-                    .ins()
-                    .bitcast(types::F64, MemFlagsData::new(), p);
-                let res = self.builder.ins().ceil(f);
-                Ok(self.float_val(res))
+                let f = self.eval_operand_f64(operand, unwind)?;
+                Ok(LoweredVal::Float(self.builder.ins().ceil(f)))
             }
             UnaryOp::FloatTrunc => {
-                let f = self
-                    .builder
-                    .ins()
-                    .bitcast(types::F64, MemFlagsData::new(), p);
-                let res = self.builder.ins().trunc(f);
-                Ok(self.float_val(res))
+                let f = self.eval_operand_f64(operand, unwind)?;
+                Ok(LoweredVal::Float(self.builder.ins().trunc(f)))
             }
             UnaryOp::FloatTruncToInt => {
-                let f = self
-                    .builder
-                    .ins()
-                    .bitcast(types::F64, MemFlagsData::new(), p);
-                let res = self.builder.ins().fcvt_to_sint_sat(types::I64, f);
-                Ok(self.int_val(res))
+                let f = self.eval_operand_f64(operand, unwind)?;
+                Ok(LoweredVal::Int(
+                    self.builder.ins().fcvt_to_sint_sat(types::I64, f),
+                ))
             }
             UnaryOp::IntClz => {
-                let res = self.builder.ins().clz(p);
-                Ok(self.int_val(res))
+                let p = self.eval_operand_i64(operand, unwind)?;
+                Ok(LoweredVal::Int(self.builder.ins().clz(p)))
             }
             UnaryOp::IntCtz => {
-                let res = self.builder.ins().ctz(p);
-                Ok(self.int_val(res))
+                let p = self.eval_operand_i64(operand, unwind)?;
+                Ok(LoweredVal::Int(self.builder.ins().ctz(p)))
             }
             UnaryOp::IntPopcnt => {
-                let res = self.builder.ins().popcnt(p);
-                Ok(self.int_val(res))
-            }
-            UnaryOp::Truthy => {
-                let t = self.lower_is_truthy_i8(v, operand);
-                Ok(self.bool_val(t))
+                let p = self.eval_operand_i64(operand, unwind)?;
+                Ok(LoweredVal::Int(self.builder.ins().popcnt(p)))
             }
         }
     }
@@ -2944,6 +3508,35 @@ impl<'a> FuncLowerer<'a, '_> {
         val: ir::Value,
         test: &TypeTest,
     ) -> Result<ir::Value, UnsupportedMir> {
+        // Inline immediate primitive & trivial type tests (1-2 instructions, zero
+        // `baml_rt_is_type` call and zero `___baml_types_table` load); all nominal,
+        // union, container, and interface tests remain single-source-of-truth in Rust.
+        if let TypeTest::Template(tmpl) = test {
+            match tmpl {
+                TyTemplate::Unknown => return Ok(self.builder.ins().iconst(types::I8, 1)),
+                TyTemplate::Never => return Ok(self.builder.ins().iconst(types::I8, 0)),
+                TyTemplate::Null | TyTemplate::Bool | TyTemplate::Int | TyTemplate::Float => {
+                    let expected = match tmpl {
+                        TyTemplate::Null => TruncatedTypeTag::NULL.raw(),
+                        TyTemplate::Bool => TruncatedTypeTag::BOOL.raw(),
+                        TyTemplate::Int => TruncatedTypeTag::INT.raw(),
+                        TyTemplate::Float => TruncatedTypeTag::FLOAT.raw(),
+                        _ => unreachable!(),
+                    };
+                    let (vh, _) = self.unpack_val(val);
+                    let tid = self
+                        .builder
+                        .ins()
+                        .band_imm_u(vh, i64::try_from(TYPE_ID_MASK).unwrap());
+                    return Ok(self.builder.ins().icmp_imm_s(
+                        IntCC::Equal,
+                        tid,
+                        i64::from(expected),
+                    ));
+                }
+                _ => {}
+            }
+        }
         let ty_ptr = match test {
             TypeTest::Class { class, args } => {
                 let key = TypeKey::Class(
@@ -3097,8 +3690,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 then_block,
                 else_block,
             } => {
-                let cond_val = self.lower_operand(condition, block_unwind)?;
-                let is_true = self.lower_is_truthy_i8(cond_val, condition);
+                let is_true = self.eval_operand_bool_i8(condition, block_unwind)?;
                 let (then_dest, then_tramp) = self.edge_target_block(cur_bb, then_block.0);
                 let (else_dest, else_tramp) = self.edge_target_block(cur_bb, else_block.0);
                 self.builder
@@ -3124,8 +3716,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 self.fill_backedge_trampoline(else_tramp);
 
                 self.builder.switch_to_block(bind_bb);
-                self.builder
-                    .def_var(self.local_vars[destination.0], src_val);
+                self.write_local_boxed(*destination, src_val);
                 if self
                     .safepoints
                     .backedge_poll_edges
@@ -3141,8 +3732,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 otherwise,
                 ..
             } => {
-                let disc_val = self.lower_operand(discriminant, block_unwind)?;
-                let (_, disc_i64) = self.unpack_val(disc_val);
+                let disc_i64 = self.eval_operand_i64(discriminant, block_unwind)?;
 
                 for &(key, target_bb) in arms {
                     let key_i64 = match key {
@@ -3170,27 +3760,22 @@ impl<'a> FuncLowerer<'a, '_> {
             }
             Terminator::Return => {
                 self.emit_leave_shielded_if_needed();
-                let ret_val = self.builder.use_var(self.local_vars[0]);
                 match self.spec.ret_abi {
                     CallValAbi::Boxed => {
+                        let ret_val = self.read_local_boxed(Local(0));
                         let (rh, rp) = self.unpack_val(ret_val);
                         self.builder.ins().return_(&[rh, rp]);
                     }
                     CallValAbi::Int => {
-                        let (_, rp) = self.unpack_val(ret_val);
+                        let rp = self.read_local_i64(Local(0));
                         self.builder.ins().return_(&[rp]);
                     }
                     CallValAbi::Float => {
-                        let (_, rp) = self.unpack_val(ret_val);
-                        let f = self
-                            .builder
-                            .ins()
-                            .bitcast(types::F64, MemFlagsData::new(), rp);
+                        let f = self.read_local_f64(Local(0));
                         self.builder.ins().return_(&[f]);
                     }
                     CallValAbi::Bool => {
-                        let (_, rp) = self.unpack_val(ret_val);
-                        let b = self.builder.ins().ireduce(types::I8, rp);
+                        let b = self.read_local_bool_i8(Local(0));
                         self.builder.ins().return_(&[b]);
                     }
                 }
@@ -3282,11 +3867,15 @@ impl<'a> FuncLowerer<'a, '_> {
                             ));
                         }
                         let callee_val = self.lower_operand(other, eff_unwind)?;
-                        Some(self.lower_indirect_call(callee_val, value_arg_ops, eff_unwind)?)
+                        Some(LoweredVal::Boxed(self.lower_indirect_call(
+                            callee_val,
+                            value_arg_ops,
+                            eff_unwind,
+                        )?))
                     }
                 };
                 if let Some(res) = maybe_res {
-                    self.write_place(destination, res, eff_unwind)?;
+                    self.write_place_val(destination, res, eff_unwind)?;
                     self.builder.ins().jump(self.blocks[target.0], &[]);
                 }
             }
@@ -3805,8 +4394,9 @@ impl<'a> FuncLowerer<'a, '_> {
         }
     }
 
-    /// Lowers a direct `Terminator::Call`. Returns `Ok(None)` if lowered via
-    /// `return_call` (which terminates the current block).
+    /// Lowers a direct `Terminator::Call`, keeping unboxed scalar arguments and
+    /// return values in native registers without boxing. Returns `Ok(None)` if
+    /// lowered via `return_call` (which terminates the current block).
     fn lower_direct_call(
         &mut self,
         fid: FuncId,
@@ -3814,12 +4404,108 @@ impl<'a> FuncLowerer<'a, '_> {
         value_arg_ops: &[Operand],
         unwind: Option<BlockId>,
         tail_ctx: Option<(&Place, BlockId)>,
-    ) -> Result<Option<ir::Value>, UnsupportedMir> {
-        let mut eval_args = Vec::with_capacity(value_arg_ops.len());
-        for op in value_arg_ops {
-            eval_args.push(self.lower_operand(op, unwind)?);
+    ) -> Result<Option<LoweredVal>, UnsupportedMir> {
+        let (_, lf) = self.program.func(fid);
+        match &lf.body.kind {
+            MirFunctionKind::Bytecode(_) => {
+                let cfid = self.reach.compiled_func_id(fid).ok_or_else(|| {
+                    self.unsupported(
+                        "Terminator::Call",
+                        format!("callee FuncId({}) missing from reachable set", fid.raw()),
+                    )
+                })?;
+                let callee_spec = &self.reach.funcs[cfid.as_usize()];
+                let mut call_args = Vec::with_capacity(
+                    usize::from(callee_spec.is_closure)
+                        + (callee_spec.type_arity + callee_spec.arity) * 2,
+                );
+                if callee_spec.is_closure {
+                    let zero = self.builder.ins().iconst(types::I64, 0);
+                    call_args.push(zero);
+                }
+                if callee_spec.type_arity > 0 {
+                    let unknown_ptr = self.load_type_ptr(&TypeKey::Unknown);
+                    let unknown_ty = self.ptr_val(TAG_OBJ_TYPE.raw(), unknown_ptr);
+                    for ti in 0..callee_spec.type_arity {
+                        let tv = type_arg_vals.get(ti).copied().unwrap_or(unknown_ty);
+                        let (th, tp) = self.unpack_val(tv);
+                        call_args.push(th);
+                        call_args.push(tp);
+                    }
+                }
+                let mut omitted_cached: Option<ir::Value> = None;
+                for i in 0..callee_spec.arity {
+                    match callee_spec.param_abis[i] {
+                        CallValAbi::Boxed => {
+                            let av = if let Some(op) = value_arg_ops.get(i) {
+                                self.lower_operand(op, unwind)?
+                            } else {
+                                *omitted_cached.get_or_insert_with(|| self.omitted_val())
+                            };
+                            let (ah, ap) = self.unpack_val(av);
+                            call_args.push(ah);
+                            call_args.push(ap);
+                        }
+                        abi => {
+                            let Some(op) = value_arg_ops.get(i) else {
+                                return Err(self.unsupported(
+                                    "Terminator::Call",
+                                    format!(
+                                        "omitted argument {i} for unboxed parameter of `{}`",
+                                        callee_spec.display_name
+                                    ),
+                                ));
+                            };
+                            match abi {
+                                CallValAbi::Int => {
+                                    call_args.push(self.eval_operand_i64(op, unwind)?);
+                                }
+                                CallValAbi::Float => {
+                                    call_args.push(self.eval_operand_f64(op, unwind)?);
+                                }
+                                CallValAbi::Bool => {
+                                    call_args.push(self.eval_operand_bool_i8(op, unwind)?);
+                                }
+                                CallValAbi::Boxed => unreachable!(),
+                            }
+                        }
+                    }
+                }
+                let cl_id = self.symbols.internal_func_id(cfid);
+                let fref = self.func_ref(cl_id);
+
+                if let Some((dest, target)) = tail_ctx
+                    && self.is_eligible_tail_call(callee_spec, dest, target, unwind)
+                {
+                    self.builder.ins().return_call(fref, &call_args);
+                    return Ok(None);
+                }
+
+                let call = self.builder.ins().call(fref, &call_args);
+                let res = match callee_spec.ret_abi {
+                    CallValAbi::Boxed => {
+                        let rh = self.builder.inst_results(call)[0];
+                        let rp = self.builder.inst_results(call)[1];
+                        LoweredVal::Boxed(self.pack_val(rh, rp))
+                    }
+                    CallValAbi::Int => LoweredVal::Int(self.builder.inst_results(call)[0]),
+                    CallValAbi::Float => LoweredVal::Float(self.builder.inst_results(call)[0]),
+                    CallValAbi::Bool => LoweredVal::Bool(self.builder.inst_results(call)[0]),
+                };
+                if callee_spec.can_throw {
+                    self.emit_exception_check(unwind);
+                }
+                Ok(Some(res))
+            }
+            MirFunctionKind::Builtin { .. } => {
+                let mut eval_args = Vec::with_capacity(value_arg_ops.len());
+                for op in value_arg_ops {
+                    eval_args.push(self.lower_operand(op, unwind)?);
+                }
+                self.lower_direct_call_values(fid, type_arg_vals, &eval_args, unwind, tail_ctx)
+                    .map(|opt| opt.map(LoweredVal::Boxed))
+            }
         }
-        self.lower_direct_call_values(fid, type_arg_vals, &eval_args, unwind, tail_ctx)
     }
 
     /// Lowers a direct call to `fid` with already-evaluated `eval_args`.

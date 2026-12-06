@@ -16,6 +16,8 @@ crate-type = [ "rlib" ]
 default = [  ]
 # Enables strict GC and value-tag invariant assertions.
 checks = [  ]
+# Enables full-heap GC verification passes (card-table verifier, bitmap verifier, dead-memory poisoning).
+gc_verifier = [  ]
 
 [lints]
 workspace = true

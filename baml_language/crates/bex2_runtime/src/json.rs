@@ -457,9 +457,11 @@ unsafe fn decode_class(
         };
 
         let cur_raw = value_as_raw_ptr(worker.get_root(r_inst));
-        unsafe {
-            (*instance_slots_ptr(cur_raw).add(type_args + i)).store_pub(field_val);
-        }
+        worker.heap().store_slot(
+            worker.no_gc(),
+            unsafe { &*instance_slots_ptr(cur_raw).add(type_args + i) },
+            field_val,
+        );
     }
 
     let out = worker.get_root(r_inst);
@@ -1690,9 +1692,11 @@ unsafe fn throw_json_parse_error(w: &mut OSWorker, message: &str) {
     let live_inst = w.get_root(r_inst);
     let raw = value_as_raw_ptr(live_inst);
     let type_args = usize::from(*cls_ref.type_args());
-    unsafe {
-        (*instance_slots_ptr(raw).add(type_args)).store_pub(msg_val);
-    }
+    w.heap().store_slot(
+        w.no_gc(),
+        unsafe { &*instance_slots_ptr(raw).add(type_args) },
+        msg_val,
+    );
     w.set_exception(live_inst);
     w.pop_roots_to(mark);
 }
@@ -1719,8 +1723,9 @@ unsafe fn throw_json_decode_error(w: &mut OSWorker, err: DecodeErr) {
     let type_args = usize::from(*cls_ref.type_args());
     unsafe {
         let slots = instance_slots_ptr(raw).add(type_args);
-        (*slots).store_pub(live_msg);
-        (*slots.add(1)).store_pub(path_val);
+        let no_gc = w.no_gc();
+        w.heap().store_slot(no_gc, &*slots, live_msg);
+        w.heap().store_slot(no_gc, &*slots.add(1), path_val);
     }
     w.set_exception(live_inst);
     w.pop_roots_to(mark);
@@ -1757,9 +1762,10 @@ unsafe fn throw_json_serialization_error(w: &mut OSWorker, err: SerializeErr) {
     let type_args = usize::from(*cls_ref.type_args());
     unsafe {
         let slots = instance_slots_ptr(raw).add(type_args);
-        (*slots).store_pub(live_msg);
-        (*slots.add(1)).store_pub(live_path);
-        (*slots.add(2)).store_pub(reason_val);
+        let no_gc = w.no_gc();
+        w.heap().store_slot(no_gc, &*slots, live_msg);
+        w.heap().store_slot(no_gc, &*slots.add(1), live_path);
+        w.heap().store_slot(no_gc, &*slots.add(2), reason_val);
     }
     w.set_exception(live_inst);
     w.pop_roots_to(mark);

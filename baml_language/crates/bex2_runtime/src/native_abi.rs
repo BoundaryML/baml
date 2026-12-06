@@ -192,12 +192,14 @@ pub unsafe extern "C" fn baml_native_rt_alloc_array(
     if len > 0 {
         let st_ptr = unsafe { (*arr_obj).ptr };
         let dst = unsafe { array_storage_data_ptr(st_ptr.addr().as_ptr().cast::<u8>()) };
+        let no_gc = w.no_gc();
         for (i, &r_idx) in roots.iter().enumerate() {
             let v = w.get_root(r_idx);
-            unsafe { (*dst.add(i)).store_pub(v) };
+            w.heap().store_slot(no_gc, unsafe { &*dst.add(i) }, v);
         }
         unsafe {
-            (*arr_obj).len = len as u64;
+            w.heap()
+                .publish_array_len_and_storage(no_gc, arr_obj, len, st_ptr);
         }
     }
     w.pop_roots_to(mark);
@@ -295,10 +297,12 @@ pub unsafe extern "C" fn baml_native_rt_alloc_instance_by_class(
     let cls_ref = unsafe { cls.as_ref() };
     let base = usize::from(*cls_ref.type_args());
     let total = base + usize::from(*cls_ref.field_count());
+    let no_gc = w.no_gc();
     for (i, &r_idx) in roots.iter().enumerate() {
         if base + i < total {
             let v = w.get_root(r_idx);
-            unsafe { (*slots.add(base + i)).store_pub(v) };
+            w.heap()
+                .store_slot(no_gc, unsafe { &*slots.add(base + i) }, v);
         }
     }
     w.pop_roots_to(mark);
@@ -578,7 +582,8 @@ pub unsafe extern "C" fn baml_rt_unimplemented_native_stdlib(
             let base = usize::from(*cls_ref.type_args());
             if *cls_ref.field_count() > 0 {
                 let slots = unsafe { instance_slots_ptr(raw) };
-                unsafe { (*slots.add(base)).store_pub(w.get_root(r_msg)) };
+                w.heap()
+                    .store_slot(w.no_gc(), unsafe { &*slots.add(base) }, w.get_root(r_msg));
             }
             w.pop_roots_to(mark);
             inst.with_panic()

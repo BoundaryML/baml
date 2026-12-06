@@ -15,10 +15,10 @@ use std::{
 };
 
 use bex2_heap::{
-    Heap, INITIAL_SPACE_SIZE, MUTATOR_ANCHOR_HEAD_OFFSET, MUTATOR_STACK_LIMIT_OFFSET,
-    MUTATOR_TLAB_BUMP_OFFSET, MUTATOR_TLAB_LIMIT_OFFSET, Mutator, MutatorExt, PackageArenaBuilder,
-    PackageArenaSizer, RootVisitor, SafepointCoordinator, StackMaps, class_alloc_size,
-    instance_to_value, rust_instance_to_value,
+    Heap, INITIAL_SPACE_SIZE, MUTATOR_ANCHOR_HEAD_OFFSET, MUTATOR_CARD_TABLE_BIAS_OFFSET,
+    MUTATOR_STACK_LIMIT_OFFSET, MUTATOR_TLAB_BUMP_OFFSET, MUTATOR_TLAB_LIMIT_OFFSET, Mutator,
+    MutatorExt, PackageArenaBuilder, PackageArenaSizer, RootVisitor, SafepointCoordinator,
+    StackMaps, class_alloc_size, instance_to_value, rust_instance_to_value,
 };
 use bex2_heap_types::{
     ArenaList, ArenaMap, CalleeLayout, CellObject, ClassAttributes, ClassKind, ClassObject,
@@ -394,41 +394,41 @@ impl Drop for Runtime {
 }
 
 /// Fixed `#[repr(C, align(16))]` runtime/scheduler ABI extension embedded inline
-/// at offset `+32` of [`OSWorker`] (`Mutator<WorkerRuntimeHeader>`).
+/// at offset `+48` of [`OSWorker`] (`Mutator<WorkerRuntimeHeader>`).
 ///
 /// Compiled code and naked scheduler assembly access both [`bex2_heap::MutatorHeader`]
-/// (`+0..+32`) and these fields (`+32..`) off one pinned register (`x21` on aarch64,
+/// (`+0..+48`) and these fields (`+48..`) off one pinned register (`x21` on aarch64,
 /// `r15` on `x86_64`) with zero extra indirection.
 #[repr(C, align(16))]
 #[expect(clippy::pub_underscore_fields)]
 pub struct WorkerRuntimeHeader {
-    /// Cached base pointer to the shared `Runtime` global `Value` slots (`OSWorker` offset +32).
+    /// Cached base pointer to the shared `Runtime` global `Value` slots (`OSWorker` offset +48).
     pub globals_ptr: *mut Value,
-    /// Number of program global `Value` slots (`OSWorker` offset +40).
+    /// Number of program global `Value` slots (`OSWorker` offset +56).
     pub globals_len: usize,
-    /// Active thrown exception value (`OSWorker` offset +48; automatically GC-traced).
+    /// Active thrown exception value (`OSWorker` offset +64; automatically GC-traced).
     pub thrown_value: Value,
-    /// Optional context / stack-trace value attached to the exception (`OSWorker` offset +64; automatically GC-traced).
+    /// Optional context / stack-trace value attached to the exception (`OSWorker` offset +80; automatically GC-traced).
     pub thrown_context: Value,
-    /// Non-zero when an uncaught exception is pending (`OSWorker` offset +80).
+    /// Non-zero when an uncaught exception is pending (`OSWorker` offset +96).
     pub has_exception: u64,
-    /// Dense `0..N-1` worker index (`OSWorker` offset +88).
+    /// Dense `0..N-1` worker index (`OSWorker` offset +104).
     pub worker_id: u32,
-    /// Non-zero while executing inside a synchronous C->BAML callback (`OSWorker` offset +92).
+    /// Non-zero while executing inside a synchronous C->BAML callback (`OSWorker` offset +108).
     pub rust_depth: u32,
-    /// Active `*mut BexTask` pointer, or null when on `scheduler_sp` / idle (`OSWorker` offset +96).
+    /// Active `*mut BexTask` pointer, or null when on `scheduler_sp` / idle (`OSWorker` offset +112).
     pub current_task: *mut c_void,
-    /// Saved OS-thread stack pointer where Rust scheduler & GC code execute (`OSWorker` offset +104).
+    /// Saved OS-thread stack pointer where Rust scheduler & GC code execute (`OSWorker` offset +120).
     pub scheduler_sp: usize,
-    /// Back-pointer to the process-wide shared `Runtime` (`OSWorker` offset +112).
+    /// Back-pointer to the process-wide shared `Runtime` (`OSWorker` offset +128).
     pub runtime_ptr: *const c_void,
-    /// Per-worker scheduler / debug flags (`OSWorker` offset +120).
+    /// Per-worker scheduler / debug flags (`OSWorker` offset +136).
     pub park_flags: u32,
-    /// Explicit alignment padding (`OSWorker` offset +124).
+    /// Explicit alignment padding (`OSWorker` offset +140).
     pub _pad0: u32,
-    /// Per-worker optional telemetry producer pointer; null when telemetry is off (`OSWorker` offset +128).
+    /// Per-worker optional telemetry producer pointer; null when telemetry is off (`OSWorker` offset +144).
     pub telemetry_state: *mut c_void,
-    /// Windows x64 TEB save area; null on Unix (`OSWorker` offset +136).
+    /// Windows x64 TEB save area; null on Unix (`OSWorker` offset +152).
     pub scheduler_teb_save: *mut c_void,
     /// Strong handle keeping the process-wide shared [`Runtime`] alive.
     pub runtime: Arc<Runtime>,
@@ -478,10 +478,13 @@ pub type OSWorkerHeader = OSWorker;
 // Pinned OSWorker Byte Offsets (Compiled Code & Naked Scheduler Assembly)
 // ============================================================================
 
+pub use bex2_heap::{CARD_SHIFT, LOS_THRESHOLD};
+
 pub const OS_WORKER_ALLOCATION_CURSOR_OFFSET: usize = MUTATOR_TLAB_BUMP_OFFSET;
 pub const OS_WORKER_ALLOCATION_LIMIT_OFFSET: usize = MUTATOR_TLAB_LIMIT_OFFSET;
 pub const OS_WORKER_STACK_LIMIT_OFFSET: usize = MUTATOR_STACK_LIMIT_OFFSET;
 pub const OS_WORKER_ANCHOR_HEAD_OFFSET: usize = MUTATOR_ANCHOR_HEAD_OFFSET;
+pub const OS_WORKER_CARD_TABLE_BIAS_OFFSET: usize = MUTATOR_CARD_TABLE_BIAS_OFFSET;
 
 const EXT_BASE: usize = offset_of!(Mutator<WorkerRuntimeHeader>, ext);
 pub const OS_WORKER_GLOBALS_PTR_OFFSET: usize =
@@ -512,24 +515,26 @@ pub const OS_WORKER_SCHEDULER_TEB_SAVE_OFFSET: usize =
 const _: () = assert!(offset_of!(Mutator<WorkerRuntimeHeader>, header) == 0);
 const _: () = assert!(size_of::<OSWorker>() == size_of::<Mutator<WorkerRuntimeHeader>>());
 const _: () = assert!(align_of::<OSWorker>() == align_of::<Mutator<WorkerRuntimeHeader>>());
-const _: () = assert!(EXT_BASE == 32);
+const _: () = assert!(EXT_BASE == 48);
 const _: () = assert!(OS_WORKER_ALLOCATION_CURSOR_OFFSET == 0);
 const _: () = assert!(OS_WORKER_ALLOCATION_LIMIT_OFFSET == 8);
 const _: () = assert!(OS_WORKER_STACK_LIMIT_OFFSET == 16);
 const _: () = assert!(OS_WORKER_ANCHOR_HEAD_OFFSET == 24);
-const _: () = assert!(OS_WORKER_GLOBALS_PTR_OFFSET == 32);
-const _: () = assert!(OS_WORKER_GLOBALS_LEN_OFFSET == 40);
-const _: () = assert!(OS_WORKER_THROWN_VALUE_OFFSET == 48);
-const _: () = assert!(OS_WORKER_THROWN_CONTEXT_OFFSET == 64);
-const _: () = assert!(OS_WORKER_HAS_EXCEPTION_OFFSET == 80);
-const _: () = assert!(OS_WORKER_ID_OFFSET == 88);
-const _: () = assert!(OS_WORKER_RUST_DEPTH_OFFSET == 92);
-const _: () = assert!(OS_WORKER_CURRENT_TASK_OFFSET == 96);
-const _: () = assert!(OS_WORKER_SCHEDULER_SP_OFFSET == 104);
-const _: () = assert!(OS_WORKER_RUNTIME_OFFSET == 112);
-const _: () = assert!(OS_WORKER_PARK_FLAGS_OFFSET == 120);
-const _: () = assert!(OS_WORKER_TELEMETRY_STATE_OFFSET == 128);
-const _: () = assert!(OS_WORKER_SCHEDULER_TEB_SAVE_OFFSET == 136);
+// SYNC: `baml_native_rt::__glue::CARD_TABLE_BIAS_OFFSET` mirrors `+32` (asserted in `bex2_runtime/tests/runtime_tests.rs`).
+const _: () = assert!(OS_WORKER_CARD_TABLE_BIAS_OFFSET == 32);
+const _: () = assert!(OS_WORKER_GLOBALS_PTR_OFFSET == 48);
+const _: () = assert!(OS_WORKER_GLOBALS_LEN_OFFSET == 56);
+const _: () = assert!(OS_WORKER_THROWN_VALUE_OFFSET == 64);
+const _: () = assert!(OS_WORKER_THROWN_CONTEXT_OFFSET == 80);
+const _: () = assert!(OS_WORKER_HAS_EXCEPTION_OFFSET == 96);
+const _: () = assert!(OS_WORKER_ID_OFFSET == 104);
+const _: () = assert!(OS_WORKER_RUST_DEPTH_OFFSET == 108);
+const _: () = assert!(OS_WORKER_CURRENT_TASK_OFFSET == 112);
+const _: () = assert!(OS_WORKER_SCHEDULER_SP_OFFSET == 120);
+const _: () = assert!(OS_WORKER_RUNTIME_OFFSET == 128);
+const _: () = assert!(OS_WORKER_PARK_FLAGS_OFFSET == 136);
+const _: () = assert!(OS_WORKER_TELEMETRY_STATE_OFFSET == 144);
+const _: () = assert!(OS_WORKER_SCHEDULER_TEB_SAVE_OFFSET == 152);
 const _: () = assert!(align_of::<OSWorker>() == 128);
 const _: () = assert!(size_of::<WorkerRuntimeHeader>() == 128);
 

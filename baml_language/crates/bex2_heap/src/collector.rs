@@ -1,15 +1,18 @@
-//! Stop-The-World Cheney two-space copying collector redesigned cleanly around
-//! `bex2_heap_types`:
+//! Stop-The-World Generational Immix (`GenImmix`) + Large Object Space (LOS) +
+//! 512-byte Conditional Card Table collector built on `bex2_heap_types`:
 //!
-//! - Open-world [`TruncatedTypeTag`] tracing (`val.is_object()`, preserving
-//!   exact [`bex2_heap_types::ValueHeader`] including user tags `>= 33` and `IS_PANIC`).
-//! - Uniform post-STW [`bex2_heap_types::Mut::entomb`] via [`PendingEntombs`]
-//!   (ZERO drops during STW; old semi-space stays alive until entombing completes).
-//! - Cleanup-instance revival via `ClassObject::cleanup: Option<u32>`.
-//! - Accurate scanning of ALL 29 `ObjectLayout`s including 8-byte `ClosureCapture`s
-//!   and `HostClosureObject` (`return_ty`, `throws_ty`, `params`).
-//! - First-class `PackageArena` root scanning (`PackageObject::global_consts`)
-//!   plus extensible `ExtraRootVisitorFn` hooks.
+//! - **Minor GC (`GcMode::Minor`)**: Age-Mark Semi-Space Nursery Cheney copy +
+//!   512B dirty-card scanning over Old-Gen `scan_blocks` & LOS + promotion of
+//!   aged survivors (`addr < age_mark`) into Immix `scan_blocks`/`noscan_blocks`
+//!   + young-only `droppable_objects` & `cleanup_instances` sweep.
+//! - **Major GC (`GcMode::Major`)**: Promotes Nursery survivors into Immix,
+//!   marks all reachable Old-Gen & LOS objects into side bitmaps (`mark_bitmap`,
+//!   exact `line_mark_table[first..=last]`), runs optional bounded opportunistic
+//!   defragmentation of sparse Swiss-cheese blocks (`< 25%` live, capped at
+//!   4 MiB) using `TombstoneObject::forward`, sweeps `old_droppables` & LOS,
+//!   and releases empty blocks/LOS pages back to the OS via `madvise`.
+//! - **`--features gc_verifier`**: Full-heap Card-Table Verifier before Minor
+//!   GC, Bitmap/Line-Mark Verifier after Major GC, and `0xDE` dead-memory poisoning.
 
 use std::{
     ffi::c_void,
@@ -17,15 +20,6 @@ use std::{
     sync::{OnceLock, atomic::Ordering},
     time::Instant,
 };
-
-fn gc_stats_enabled() -> bool {
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        std::env::var("BAML_GC_STATS")
-            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-            .unwrap_or(false)
-    })
-}
 
 use bex2_heap_types::{
     ArrayObject, ArrayStorageObject, BoundMethodObject, BytesObject, CellObject, ClassObject,
@@ -37,18 +31,44 @@ use bex2_heap_types::{
 #[cfg(feature = "checks")]
 use bex2_heap_types::{ObjectHeaderFlags, ValueHeaderFlags};
 
+#[cfg(feature = "gc_verifier")]
+use crate::los::LosSpace;
 use crate::{
-    heap::{Heap, SPACE_PER_LIVE},
-    layout::{VALUE_ALIGN, WORD_SIZE, checked_align_up_16, prefix_mut},
-    space::{LINEAR_GROWTH_THRESHOLD, Space, next_space_size_for},
+    card_table::CARD_SIZE,
+    heap::{Heap, is_noscan_layout},
+    immix::{BlockState, DEFRAG_BUDGET_BYTES, DEFRAG_LIVE_THRESHOLD, IMMIX_BLOCK_SIZE},
+    layout::{
+        ARRAY_STORAGE_DATA_OFFSET, INSTANCE_SLOTS_OFFSET, MAP_ENTRIES_RECORDS_OFFSET,
+        TUPLE_DATA_OFFSET, VALUE_ALIGN, WORD_SIZE, prefix_mut,
+    },
+    proofs::StwGuard,
     stack_maps::{AnchorSegment, ROOT_IS_VALUE, STACK_MAP_VALUE, StackMaps},
 };
 
 const _: () = assert!(std::mem::size_of::<Option<ThinPtr<Object>>>() == WORD_SIZE);
 
+fn gc_stats_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var("BAML_GC_STATS")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false)
+    })
+}
+
+/// Requested Stop-The-World collection scope.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GcMode {
+    /// Collect Nursery (and automatically escalate to Major if Old-Gen/LOS
+    /// allocation delta exceeds `major_gc_trigger`).
+    Minor,
+    /// Force a full Major GC across Nursery, Old-Gen Immix, and LOS.
+    Major,
+}
+
 /// Visitor passed to an optional [`ExtraRootVisitorFn`] callback so external
-/// subsystems (such as `bex2_scheduler` walking suspended tasks or a runtime
-/// walking global tables) participate in Cheney copying.
+/// subsystems (such as `bex2_scheduler` walking suspended tasks or `Runtime`
+/// walking global tables) participate in STW GC.
 pub trait RootVisitor {
     /// Visits an untagged heap-pointer word (`*mut usize`).
     ///
@@ -61,6 +81,21 @@ pub trait RootVisitor {
     /// # Safety
     /// `slot` must point to a valid, 16-byte-aligned [`Value`].
     unsafe fn visit_value(&mut self, slot: *mut Value, in_frame: bool);
+
+    /// Returns `true` during a Minor GC so external root providers (such as
+    /// `bex2_scheduler`) can skip untouched sleeping tasks that hold no Nursery pointers.
+    #[inline]
+    fn is_minor_gc(&self) -> bool {
+        false
+    }
+
+    /// Returns `true` iff `addr` lies in the Nursery VA range (used by
+    /// `#[cfg(feature = "gc_verifier")]` to assert skipped parked tasks hold
+    /// zero Nursery pointers).
+    #[inline]
+    fn is_nursery_addr(&self, _addr: usize) -> bool {
+        false
+    }
 }
 
 /// Optional callback invoked during Stop-The-World GC to trace additional roots
@@ -86,220 +121,112 @@ pub struct StopTheWorldRoots<'a> {
     pub extra_visitors: &'a [(ExtraRootVisitorFn, *const c_void)],
 }
 
-/// Batch of unreachable droppable objects living in a retired semi-space
-/// (`old_space`), held alive until **after** the Stop-The-World pause resumes
-/// so every dead object can be uniformly dropped via `old_ptr.as_mut().entomb()`.
+/// Batch of unreachable droppable objects whose backing Nursery slot, Immix
+/// blocks, and/or LOS pages are held alive until **after** the STW pause
+/// resumes so every dead object is uniformly dropped via `Mut::entomb()`.
 pub struct PendingEntombs {
-    old_space: Option<Space>,
+    retired_nursery_slot: Option<usize>,
+    retired_immix_blocks: Vec<usize>,
+    retired_los_starts: Vec<usize>,
     dead: Vec<ThinPtr<Object>>,
 }
 
 unsafe impl Send for PendingEntombs {}
 
 impl PendingEntombs {
-    /// Number of dead droppable objects queued in this batch.
     #[inline]
     pub fn len(&self) -> usize {
         self.dead.len()
     }
 
-    /// Returns `true` if no dead objects are queued.
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.dead.is_empty()
     }
 
-    /// Entombs every remaining dead object (popping each before calling `entomb()`
-    /// so a panicking destructor never causes double-entombment).
     fn entomb_remaining(&mut self) {
         while let Some(obj) = self.dead.pop() {
             unsafe { obj.as_mut().entomb() };
         }
     }
 
-    /// Runs `entomb()` on every dead object in this retired semi-space and
-    /// recycles `old_space` back to `heap`.
+    /// Runs `entomb()` on every dead object in this batch outside the STW pause
+    /// and returns all retired Nursery slots / Immix blocks / LOS extents to `heap`.
     pub fn entomb_all(mut self, heap: &Heap) {
         self.entomb_remaining();
-        if let Some(space) = self.old_space.take() {
-            heap.recycle_space(space);
+        if let Some(slot) = self.retired_nursery_slot.take() {
+            heap.recycle_nursery_slot(slot);
+        }
+        if !self.retired_immix_blocks.is_empty() {
+            let blocks = std::mem::take(&mut self.retired_immix_blocks);
+            heap.recycle_immix_blocks(blocks);
+        }
+        if !self.retired_los_starts.is_empty() {
+            let starts = std::mem::take(&mut self.retired_los_starts);
+            heap.recycle_los_entries(&starts);
         }
     }
 }
 
 impl Drop for PendingEntombs {
     fn drop(&mut self) {
-        // Ensure all dead objects are entombed before `self.old_space` is freed,
-        // even if a previous destructor panicked or the caller dropped early.
         self.entomb_remaining();
-        // `self.old_space` drops automatically here.
     }
 }
 
 /// An unreachable `InstanceObject` whose `ClassObject::cleanup` was `Some(idx)`,
-/// revived into `to_space` (along with its transitive object graph) so its
-/// cleanup method can run safely post-STW.
+/// revived so its cleanup method can run safely post-STW.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CleanupInstance {
-    /// Relocated `to_space` pointer to the revived [`InstanceObject`].
     pub instance: ThinPtr<InstanceObject>,
-    /// Index into `ClassObject::methods` from `ClassObject::cleanup`.
     pub cleanup_method_index: u32,
 }
 
 /// Result of [`collect_stop_the_world`], consumed **after** resuming mutators.
 pub struct CollectOutcome {
-    /// Retired semi-space batches whose unreachable droppable objects must be
-    /// entombed post-STW via [`Self::run_post_stw_entombs`].
     pub pending_entombs: Vec<PendingEntombs>,
-    /// Revived cleanup-registered instances whose cleanup methods should run post-STW.
     pub cleanup_instances: Vec<CleanupInstance>,
-    /// Live bytes retained in the new active semi-space.
     pub live_bytes: usize,
+    pub is_major: bool,
+    pub promoted_bytes: usize,
+    pub old_live_bytes: usize,
+    pub old_committed_bytes: usize,
+    pub los_live_bytes: usize,
+    pub dirty_cards_scanned: usize,
+    pub defrag_blocks_evacuated: usize,
+    pub pause_ns: u64,
+    /// Optional preformatted `BAML_GC_STATS=1` line printed strictly **post-STW**
+    /// (inside `in_native`) so `Stderr::lock()` can never deadlock stopped peers.
+    pub stats_line: Option<String>,
 }
 
 impl CollectOutcome {
-    /// Total unreachable droppable objects queued for post-STW `entomb()`.
     pub fn freed_droppable_count(&self) -> usize {
         self.pending_entombs.iter().map(PendingEntombs::len).sum()
     }
 
-    /// Entombs all queued unreachable droppable objects outside the STW pause
-    /// and recycles their retired semi-spaces back to `heap`.
     pub fn run_post_stw_entombs(&mut self, heap: &Heap) {
         for batch in self.pending_entombs.drain(..) {
             batch.entomb_all(heap);
         }
     }
+
+    /// Prints and consumes the formatted `BAML_GC_STATS=1` summary line outside STW.
+    pub fn print_stats_line(&mut self) {
+        if let Some(line) = self.stats_line.take() {
+            #[allow(clippy::print_stderr)]
+            {
+                eprintln!("{line}");
+            }
+        }
+    }
 }
 
-/// Computes the exact 16-byte-aligned byte size of any live heap object at `addr`
-/// using [`bex2_heap_types::Ref::size_in_bytes`].
+/// Computes the exact 16-byte-aligned byte size of any live heap object at `addr`.
 #[inline]
 pub unsafe fn object_byte_size(addr: usize) -> usize {
     let ptr = unsafe { ThinPtr::<Object>::from_addr(NonNull::new_unchecked(addr as *mut ())) };
     unsafe { ptr.as_ref() }.size_in_bytes()
-}
-
-/// Runs a full Stop-The-World Cheney collection across all mutators, registered
-/// `PackageArena`s, and extra root visitors, ensuring at least `needed` bytes
-/// remain free in the new active semi-space.
-///
-/// # Safety
-/// Must ONLY be called while all [`crate::Mutator`]s are stopped at safepoints
-/// or pinned with `SAFEPOINT_STW_HOLD`.
-pub unsafe fn collect_stop_the_world(
-    heap: &Heap,
-    roots: &StopTheWorldRoots<'_>,
-    needed: usize,
-) -> CollectOutcome {
-    let mut outcome = CollectOutcome {
-        pending_entombs: Vec::new(),
-        cleanup_instances: Vec::new(),
-        live_bytes: 0,
-    };
-
-    let stats_start = gc_stats_enabled().then(Instant::now);
-    let spaces = unsafe { &mut *heap.spaces.get() };
-    let old_space_size = spaces.space.size;
-    let used = heap
-        .bump
-        .load(Ordering::Acquire)
-        .saturating_sub(spaces.space.start as usize);
-
-    let mut live = unsafe { copy_into(heap, spaces, roots, used, &mut outcome) };
-    let mut passes = 1u32;
-
-    // Compute next semi-space size (power-of-two 4x below 16 MiB live; 2x + 1 MiB
-    // steps for larger live sets to cap RAM multiplier without sacrificing hot
-    // nursery flip frequency; shrinks back toward `initial_space_size` when live drops).
-    let live_plus_needed = live.saturating_add(needed);
-    let multiplier = if live_plus_needed >= LINEAR_GROWTH_THRESHOLD / 2 {
-        2
-    } else {
-        SPACE_PER_LIVE
-    };
-    let target = live_plus_needed.saturating_mul(multiplier);
-    let rounded_target = next_space_size_for(target).max(spaces.initial_space_size);
-    if rounded_target > spaces.space.size {
-        // Growth hysteresis: step up by at least 25% so steady linear growth above
-        // `LINEAR_GROWTH_THRESHOLD` reuses `spare` across many cycles instead of
-        // `munmap`/`mmap`ing on every single GC.
-        let min_growth = spaces.space.size.saturating_add(spaces.space.size / 4);
-        spaces.next_space_size =
-            next_space_size_for(rounded_target.max(min_growth)).max(spaces.initial_space_size);
-    } else if rounded_target <= spaces.space.size / 2 {
-        spaces.next_space_size = rounded_target;
-    } else {
-        spaces.next_space_size = spaces.space.size;
-    }
-    // Immediately unmap any cached spare that can never satisfy the next GC.
-    if spaces.spare.as_ref().is_some_and(|s| {
-        s.size < spaces.next_space_size || s.size > spaces.next_space_size.saturating_mul(2)
-    }) {
-        spaces.spare = None;
-    }
-
-    if live.saturating_add(needed) > spaces.space.size {
-        passes = 2;
-        live = unsafe {
-            copy_into(
-                heap,
-                spaces,
-                roots,
-                live.saturating_add(needed),
-                &mut outcome,
-            )
-        };
-    }
-
-    if let Some(t0) = stats_start {
-        let gc_num = heap.collections();
-        let spare_sz = spaces.spare.as_ref().map_or(0, |s| s.size);
-        let pending_sz: usize = outcome
-            .pending_entombs
-            .iter()
-            .filter_map(|p| p.old_space.as_ref())
-            .map(|s| s.size)
-            .sum();
-        let dead_drop = outcome.freed_droppable_count();
-        let (mut d_str, mut d_slice, mut d_bytes, mut d_type, mut d_hclo, mut d_rust) =
-            (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
-        for batch in &outcome.pending_entombs {
-            for &obj in &batch.dead {
-                match unsafe { obj.as_ref() }.layout() {
-                    ObjectLayout::String => d_str += 1,
-                    ObjectLayout::StringSlice => d_slice += 1,
-                    ObjectLayout::Bytes => d_bytes += 1,
-                    ObjectLayout::Type => d_type += 1,
-                    ObjectLayout::HostClosure => d_hclo += 1,
-                    ObjectLayout::RustInstance => d_rust += 1,
-                    _ => {}
-                }
-            }
-        }
-        let live_drop = heap.droppable_objects.lock().unwrap().len();
-        let ext_live = heap.external_bytes_live.load(Ordering::Relaxed);
-        #[allow(clippy::print_stderr, clippy::cast_precision_loss)]
-        {
-            eprintln!(
-                "[bex2-gc #{gc_num}] passes={passes} used={:.1}M/{:.1}M -> live={:.1}M/{:.1}M (free={:.1}M, next={:.1}M, spare={:.1}M, pending={:.1}M) ext_live={:.1}M drop={live_drop} (dead={dead_drop}: str={d_str} slice={d_slice} bytes={d_bytes} type={d_type} hclo={d_hclo} rust={d_rust}) pause={:.2}ms",
-                used as f64 / 1_048_576.0,
-                old_space_size as f64 / 1_048_576.0,
-                live as f64 / 1_048_576.0,
-                spaces.space.size as f64 / 1_048_576.0,
-                spaces.space.size.saturating_sub(live) as f64 / 1_048_576.0,
-                spaces.next_space_size as f64 / 1_048_576.0,
-                spare_sz as f64 / 1_048_576.0,
-                pending_sz as f64 / 1_048_576.0,
-                ext_live as f64 / 1_048_576.0,
-                t0.elapsed().as_secs_f64() * 1000.0,
-            );
-        }
-    }
-
-    outcome.live_bytes = live;
-    outcome
 }
 
 #[inline]
@@ -328,45 +255,143 @@ unsafe fn resolve_class_ptr(
     class
 }
 
-unsafe fn copy_into(
+/// Runs a Stop-The-World full collection (`GcMode::Major`) across all mutators,
+/// registered `PackageArena`s, and extra root visitors.
+pub unsafe fn collect_stop_the_world(
     heap: &Heap,
-    spaces: &mut crate::heap::HeapSpaces,
     roots: &StopTheWorldRoots<'_>,
-    min_size: usize,
-    outcome: &mut CollectOutcome,
-) -> usize {
-    let required = checked_align_up_16(spaces.next_space_size.max(min_size).max(VALUE_ALIGN))
-        .expect("to-space size overflow");
+    needed: usize,
+) -> CollectOutcome {
+    let mut stw = unsafe { StwGuard::new() };
+    collect_stop_the_world_with_mode(heap, &mut stw, roots, needed, GcMode::Major)
+}
 
-    // Reuse a cached spare (either direct `spaces.spare` or post-entomb `recycled_spare`)
-    // when it fits without being wildly oversized (allowing shrinkage).
-    let candidate_spare = spaces
-        .spare
-        .take()
-        .or_else(|| heap.recycled_spare.lock().unwrap().take());
-    let to_space = match candidate_spare {
-        Some(spare) if spare.size >= required && spare.size <= required.saturating_mul(2) => {
-            if spare.size > LINEAR_GROWTH_THRESHOLD {
-                spare.reclaim_for_reuse();
+/// Runs a Stop-The-World `GenImmix` collection (`GcMode::Minor` or `GcMode::Major`)
+/// statically gated by [`StwGuard`].
+pub fn collect_stop_the_world_with_mode(
+    heap: &Heap,
+    stw: &mut StwGuard<'_>,
+    roots: &StopTheWorldRoots<'_>,
+    needed: usize,
+    mode: GcMode,
+) -> CollectOutcome {
+    let t0 = Instant::now();
+    heap.drain_recycled_immix_blocks(stw);
+
+    let mut outcome = match mode {
+        GcMode::Minor => {
+            let minor_out = collect_minor_stw(heap, stw, roots, needed);
+            if heap.should_run_major_after_minor(stw)
+                || heap.should_collect_for_owned()
+                || heap.should_collect_for_external()
+            {
+                let mut major_out = collect_major_stw(heap, stw, roots, needed, minor_out);
+                major_out.is_major = true;
+                major_out
+            } else {
+                minor_out
             }
-            spare
         }
-        _ => Space::new(required),
+        GcMode::Major => {
+            let empty = CollectOutcome {
+                pending_entombs: Vec::new(),
+                cleanup_instances: Vec::new(),
+                live_bytes: 0,
+                is_major: true,
+                promoted_bytes: 0,
+                old_live_bytes: 0,
+                old_committed_bytes: 0,
+                los_live_bytes: 0,
+                dirty_cards_scanned: 0,
+                defrag_blocks_evacuated: 0,
+                pause_ns: 0,
+                stats_line: None,
+            };
+            collect_major_stw(heap, stw, roots, needed, empty)
+        }
     };
 
-    let from_start = spaces.space.start as usize;
-    let from_end = from_start + spaces.space.size;
-    let to_start = to_space.start as usize;
-    let to_end = to_start + to_space.size;
+    #[allow(clippy::cast_possible_truncation)]
+    let pause_ns = t0.elapsed().as_nanos() as u64;
+    outcome.pause_ns = pause_ns;
 
-    let mut copier = Copier {
-        from_start,
-        from_end,
-        to_end,
-        to_alloc: to_start,
-    };
+    if gc_stats_enabled() {
+        let kind = if outcome.is_major { "MAJOR" } else { "minor" };
+        let gc_num = heap.collections();
+        let dead_drop = outcome.freed_droppable_count();
+        let ext_live = heap.external_bytes_live.load(Ordering::Relaxed);
+        #[allow(clippy::cast_precision_loss)]
+        {
+            outcome.stats_line = Some(format!(
+                "[bex2-gc #{gc_num} {kind}] live={:.2}M (old={:.2}M/{:.2}M los={:.2}M) promoted={:.2}M cards={} defrag_blks={} ext_live={:.2}M dead_drop={dead_drop} pause={:.2}ms",
+                outcome.live_bytes as f64 / 1_048_576.0,
+                outcome.old_live_bytes as f64 / 1_048_576.0,
+                outcome.old_committed_bytes as f64 / 1_048_576.0,
+                outcome.los_live_bytes as f64 / 1_048_576.0,
+                outcome.promoted_bytes as f64 / 1_048_576.0,
+                outcome.dirty_cards_scanned,
+                outcome.defrag_blocks_evacuated,
+                ext_live as f64 / 1_048_576.0,
+                pause_ns as f64 / 1_000_000.0,
+            ));
+        }
+    }
 
-    // 1. Walk registered `PackageArena` roots (`PackageObject::global_consts`).
+    outcome
+}
+
+// ============================================================================
+// Root Walking Helper (Shared by Minor GC, Major GC, and Defrag Fixup)
+// ============================================================================
+
+unsafe fn walk_stack_with(
+    maps: &StackMaps,
+    anchor_head: *const AnchorSegment,
+    visitor: &mut dyn RootVisitor,
+) {
+    let mut seg = anchor_head;
+    while !seg.is_null() {
+        let (stop_fp, mut sp, mut pc, mut fp) = unsafe {
+            (
+                (*seg).stop_fp,
+                (*seg).anchor_sp,
+                (*seg).anchor_pc,
+                (*seg).anchor_fp,
+            )
+        };
+        if fp != 0 {
+            while fp != 0 && fp != stop_fp {
+                if let Some(entries) = maps.slots(pc) {
+                    for &entry in entries {
+                        let entry = entry as usize;
+                        if entry & STACK_MAP_VALUE == 0 {
+                            unsafe { visitor.visit_word((sp + entry) as *mut usize) };
+                        } else {
+                            unsafe {
+                                visitor.visit_value(
+                                    (sp + (entry & !STACK_MAP_VALUE)) as *mut Value,
+                                    true,
+                                );
+                            }
+                        }
+                    }
+                }
+                sp = fp + 2 * WORD_SIZE;
+                pc = unsafe { *((fp + WORD_SIZE) as *const usize) };
+                fp = unsafe { *(fp as *const usize) };
+            }
+        }
+        seg = unsafe { (*seg).prev.cast_const() };
+    }
+}
+
+fn walk_all_roots(
+    heap: &Heap,
+    roots: &StopTheWorldRoots<'_>,
+    cleanup_instances: &mut [CleanupInstance],
+    visitor: &mut dyn RootVisitor,
+) {
+    // 1. Registered `PackageArena` roots (`PackageObject::global_consts`).
     {
         let arenas_guard = heap.arenas.lock().unwrap();
         for entry in arenas_guard.iter() {
@@ -376,24 +401,22 @@ unsafe fn copy_into(
                 let pkg_ref = unsafe { pkg_ptr.as_ref() };
                 if let Some(consts) = pkg_ref.global_consts.entries(arena_ref) {
                     for (_, val_ref) in consts {
-                        // Derive `*mut Value` from `PackageArena::data_ptr` (inside
-                        // `UnsafeCell<u8>`) so in-place relocation is sound.
                         let val_addr = (&raw const *val_ref) as usize;
                         let val_ptr = data_base.with_addr(val_addr).cast::<Value>();
-                        unsafe { copier.forward_value(val_ptr, false) };
+                        unsafe { visitor.visit_value(val_ptr, false) };
                     }
                 }
             }
         }
     }
 
-    // 2. Walk every registered Mutator's stack anchors, root_values, external_roots, and Ext roots.
+    // 2. Every registered Mutator's stack anchors, root_values, external_roots, and Ext roots.
     for mutator in roots.mutators {
-        unsafe { copier.walk_stack(roots.stack_maps, mutator.anchor_head) };
+        unsafe { walk_stack_with(roots.stack_maps, mutator.anchor_head, visitor) };
 
         if !mutator.root_values_ptr.is_null() {
             for i in 0..mutator.root_values_len {
-                unsafe { copier.forward_value(mutator.root_values_ptr.add(i), false) };
+                unsafe { visitor.visit_value(mutator.root_values_ptr.add(i), false) };
             }
         }
 
@@ -401,174 +424,291 @@ unsafe fn copy_into(
             for i in 0..mutator.external_roots_len {
                 let entry = unsafe { *mutator.external_roots_ptr.add(i) };
                 if entry & ROOT_IS_VALUE == 0 {
-                    unsafe { copier.forward_word(entry as *mut usize) };
+                    unsafe { visitor.visit_word(entry as *mut usize) };
                 } else {
-                    unsafe { copier.forward_value((entry & !ROOT_IS_VALUE) as *mut Value, false) };
+                    unsafe { visitor.visit_value((entry & !ROOT_IS_VALUE) as *mut Value, false) };
                 }
             }
         }
 
         if let Some(visit_ext) = mutator.visit_ext_roots {
-            struct ExtAdapter<'a>(&'a mut Copier);
-            impl RootVisitor for ExtAdapter<'_> {
-                unsafe fn visit_word(&mut self, slot: *mut usize) {
-                    unsafe { self.0.forward_word(slot) };
+            unsafe { visit_ext(mutator.ext_ptr, visitor) };
+        }
+    }
+
+    // 3. Optional external root visitors (Runtime globals, Scheduler suspended tasks).
+    for &(visitor_fn, ctx) in roots.extra_visitors {
+        unsafe { visitor_fn(ctx, visitor) };
+    }
+
+    // 4. Previously revived cleanup instances.
+    for ci in cleanup_instances {
+        unsafe { visitor.visit_word((&raw mut ci.instance).cast::<usize>()) };
+    }
+}
+
+// ============================================================================
+// Object Slot Scanning (Whole Object & Card-Range Clipped)
+// ============================================================================
+
+/// Pointer slot yielded by [`scan_object_slots`].
+#[derive(Clone, Copy)]
+enum SlotRef {
+    Word(*mut usize),
+    Value(*mut Value),
+}
+
+/// Scans all pointer slots of the live heap object at `addr` that overlap
+/// `[range_start, range_end)` (pass `(0, usize::MAX)` to scan the whole object).
+///
+/// For `ArrayObject`, also clears dead tail slots `storage.data[arr.len..cap]`
+/// to `Value::NULL` safely during STW GC.
+unsafe fn scan_object_slots(
+    addr: usize,
+    range_start: usize,
+    range_end: usize,
+    clear_array_tails: bool,
+    mut on_slot: impl FnMut(SlotRef),
+) -> usize {
+    let obj_ptr = unsafe { ThinPtr::<Object>::from_addr(NonNull::new_unchecked(addr as *mut ())) };
+    let layout = unsafe { obj_ptr.as_ref() }.layout();
+    let size = unsafe { obj_ptr.as_ref() }.size_in_bytes();
+
+    match layout {
+        ObjectLayout::Instance => unsafe {
+            let prefix = prefix_mut!(addr as *mut u8, InstanceObject);
+            let class_slot = (&raw mut (*prefix).class).cast::<usize>();
+            if (class_slot as usize) >= range_start && (class_slot as usize) < range_end {
+                on_slot(SlotRef::Word(class_slot));
+            }
+            let mut inst = obj_ptr.cast::<InstanceObject>().as_mut();
+            let slots = inst.slots_mut();
+            let slots_start = addr + INSTANCE_SLOTS_OFFSET;
+            let len = slots.len();
+            let first = range_start.saturating_sub(slots_start) / 16;
+            let last = if range_end == usize::MAX {
+                len
+            } else {
+                range_end.saturating_sub(slots_start).div_ceil(16).min(len)
+            };
+            if first < last {
+                for slot in &mut slots[first..last] {
+                    on_slot(SlotRef::Value(slot.as_ptr()));
                 }
-                unsafe fn visit_value(&mut self, slot: *mut Value, in_frame: bool) {
-                    unsafe { self.0.forward_value(slot, in_frame) };
-                }
             }
-            let mut adapter = ExtAdapter(&mut copier);
-            unsafe { visit_ext(mutator.ext_ptr, &mut adapter) };
-        }
-    }
-
-    // 3. Walk optional external root visitors (e.g., suspended scheduler tasks, runtime globals).
-    if !roots.extra_visitors.is_empty() {
-        struct ForwardAdapter<'a>(&'a mut Copier);
-        impl RootVisitor for ForwardAdapter<'_> {
-            unsafe fn visit_word(&mut self, slot: *mut usize) {
-                unsafe { self.0.forward_word(slot) };
+        },
+        ObjectLayout::RustInstance => unsafe {
+            let prefix = prefix_mut!(addr as *mut u8, RustInstanceObject);
+            on_slot(SlotRef::Word((&raw mut (*prefix).class).cast::<usize>()));
+            let mut ri = obj_ptr.cast::<RustInstanceObject>().as_mut();
+            for slot in ri.slots_mut() {
+                on_slot(SlotRef::Word((&raw mut *slot).cast::<usize>()));
             }
-            unsafe fn visit_value(&mut self, slot: *mut Value, in_frame: bool) {
-                unsafe { self.0.forward_value(slot, in_frame) };
-            }
-        }
-        let mut adapter = ForwardAdapter(&mut copier);
-        for &(visitor_fn, ctx) in roots.extra_visitors {
-            unsafe { visitor_fn(ctx, &mut adapter) };
-        }
-    }
-
-    // 3b. Forward any cleanup instances already revived in an earlier pass of
-    // `collect_stop_the_world` (when a second copy is needed to grow the semi-space).
-    for ci in &mut outcome.cleanup_instances {
-        unsafe { copier.forward_word((&raw mut ci.instance).cast::<usize>()) };
-    }
-
-    // 4. Cheney breadth-first scan loop over copied to-space objects.
-    let mut scan_ptr = to_start;
-    while scan_ptr < copier.to_alloc {
-        let obj_size = unsafe { copier.scan_object(scan_ptr) };
-        debug_assert!(obj_size >= VALUE_ALIGN && obj_size % VALUE_ALIGN == 0);
-        scan_ptr += obj_size;
-    }
-
-    // 4b. Revive unreachable cleanup-registered `InstanceObject`s (`ClassObject::cleanup.is_some()`)
-    // into `to_space` and Cheney-scan their transitive graphs BEFORE sweeping droppable objects.
-    // Removing them from `cleanup_instances` guarantees each instance finalizes at most once.
-    {
-        let mut cleanup_guard = heap.cleanup_instances.lock().unwrap();
-        let mut surviving_cleanup = Vec::new();
-        let mut dead_cleanups: Vec<(u32, usize)> = Vec::new();
-        for old_ptr in cleanup_guard.drain(..) {
-            let addr = old_ptr.addr().as_ptr() as usize;
-            if addr >= from_start && addr < from_end {
-                if let Some(fwd) = unsafe { read_forwarded(addr) } {
-                    surviving_cleanup.push(unsafe { fwd.cast::<InstanceObject>() });
-                } else {
-                    let class = unsafe { *old_ptr.as_ref().class() };
-                    let real_class = unsafe { resolve_class_ptr(class, from_start, from_end) };
-                    let class_ref = unsafe { real_class.as_ref() };
-                    if let Some(cleanup_method_index) = *class_ref.cleanup() {
-                        dead_cleanups.push((cleanup_method_index, addr));
+        },
+        ObjectLayout::Array => unsafe {
+            let arr = addr as *mut ArrayObject;
+            on_slot(SlotRef::Word((&raw mut (*arr).ty).cast::<usize>()));
+            on_slot(SlotRef::Word((&raw mut (*arr).ptr).cast::<usize>()));
+            if clear_array_tails {
+                let storage = (*arr).ptr;
+                #[allow(clippy::cast_possible_truncation)]
+                let len = (*arr).len as usize;
+                #[allow(clippy::cast_possible_truncation)]
+                let cap = *storage.as_ref().capacity() as usize;
+                if len < cap {
+                    let mut storage_mut = storage.as_mut();
+                    for slot in &mut storage_mut.data_mut()[len..cap] {
+                        *slot.get_mut() = Value::NULL;
                     }
                 }
-            } else {
-                surviving_cleanup.push(old_ptr);
             }
-        }
-        *cleanup_guard = surviving_cleanup;
-        drop(cleanup_guard);
-
-        for (cleanup_method_index, addr) in dead_cleanups {
-            let new_addr = unsafe { copier.copy_object(addr) };
-            let inst_ptr = unsafe {
-                ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(new_addr as *mut ()))
+        },
+        ObjectLayout::ArrayStorage => unsafe {
+            let mut storage = obj_ptr.cast::<ArrayStorageObject>().as_mut();
+            let data = storage.data_mut();
+            let data_start = addr + ARRAY_STORAGE_DATA_OFFSET;
+            let len = data.len();
+            let first = range_start.saturating_sub(data_start) / 16;
+            let last = if range_end == usize::MAX {
+                len
+            } else {
+                range_end.saturating_sub(data_start).div_ceil(16).min(len)
             };
-            outcome.cleanup_instances.push(CleanupInstance {
-                instance: inst_ptr,
-                cleanup_method_index,
-            });
-        }
-
-        while scan_ptr < copier.to_alloc {
-            let obj_size = unsafe { copier.scan_object(scan_ptr) };
-            debug_assert!(obj_size >= VALUE_ALIGN && obj_size % VALUE_ALIGN == 0);
-            scan_ptr += obj_size;
-        }
-    }
-
-    // 5. Sweep unified `droppable_objects` list (`String`, `StringSlice`, `Bytes`,
-    // `RustInstance`, `HostClosure`, dynamic `Type`): keep forwarded pointers and
-    // collect unreachable `from_space` pointers into `dead_droppables` for uniform
-    // post-STW `Mut::entomb()` (ZERO drops during STW!).
-    let mut live_ext_bytes = 0usize;
-    let mut live_owned = 0usize;
-    let mut dead_droppables = Vec::new();
-    {
-        let mut drop_guard = heap.droppable_objects.lock().unwrap();
-        let mut surviving = Vec::new();
-        let mut sweep_one = |old_ptr: ThinPtr<Object>| {
-            let addr = old_ptr.addr().as_ptr() as usize;
-            if addr >= from_start && addr < from_end {
-                if let Some(fwd) = unsafe { read_forwarded(addr) } {
-                    account_live_droppable(fwd, &mut live_ext_bytes, &mut live_owned);
-                    surviving.push(fwd);
-                } else {
-                    dead_droppables.push(old_ptr);
+            if first < last {
+                for slot in &mut data[first..last] {
+                    on_slot(SlotRef::Value(slot.as_ptr()));
                 }
+            }
+        },
+        ObjectLayout::Map => unsafe {
+            let map = addr as *mut MapObject;
+            on_slot(SlotRef::Word((&raw mut (*map).key_ty).cast::<usize>()));
+            on_slot(SlotRef::Word((&raw mut (*map).value_ty).cast::<usize>()));
+            on_slot(SlotRef::Word((&raw mut (*map).entries).cast::<usize>()));
+            on_slot(SlotRef::Word((&raw mut (*map).index).cast::<usize>()));
+        },
+        ObjectLayout::MapEntries => unsafe {
+            let mut entries = obj_ptr.cast::<MapEntriesObject>().as_mut();
+            let recs = entries.records_mut();
+            let rec_start = addr + MAP_ENTRIES_RECORDS_OFFSET;
+            let len = recs.len();
+            let first = range_start.saturating_sub(rec_start) / 32;
+            let last = if range_end == usize::MAX {
+                len
             } else {
-                account_live_droppable(old_ptr, &mut live_ext_bytes, &mut live_owned);
-                surviving.push(old_ptr);
-            }
-        };
-        for old_ptr in drop_guard.drain(..) {
-            sweep_one(old_ptr);
-        }
-        for mutator in roots.mutators {
-            if !mutator.local_droppables.is_null() {
-                for old_ptr in unsafe { (*mutator.local_droppables).drain(..) } {
-                    sweep_one(old_ptr);
+                range_end.saturating_sub(rec_start).div_ceil(32).min(len)
+            };
+            if first < last {
+                for rec in &mut recs[first..last] {
+                    on_slot(SlotRef::Value(rec.key.as_ptr()));
+                    on_slot(SlotRef::Value(rec.value.as_ptr()));
                 }
             }
+        },
+        ObjectLayout::Cell => unsafe {
+            let cell = addr as *mut CellObject;
+            on_slot(SlotRef::Value((*cell).value.as_ptr()));
+        },
+        ObjectLayout::Future => unsafe {
+            let future = addr as *mut FutureObject;
+            on_slot(SlotRef::Value((*future).value.as_ptr()));
+            on_slot(SlotRef::Word((&raw mut (*future).trace).cast::<usize>()));
+        },
+        ObjectLayout::Closure => unsafe {
+            let prefix = prefix_mut!(addr as *mut u8, ClosureObject);
+            on_slot(SlotRef::Word((&raw mut (*prefix).function).cast::<usize>()));
+            let func = (*prefix).function;
+            let func_ref = func.as_ref();
+            #[allow(clippy::cast_possible_truncation)]
+            let type_arg_count = func_ref.type_args.len() as usize;
+            let capture_count = func_ref.capture_count as usize;
+            let mut clo = obj_ptr.cast::<ClosureObject>().as_mut();
+            let captures = clo.captures_mut();
+            debug_assert_eq!(captures.len(), type_arg_count + capture_count);
+            for cap in &mut captures[..type_arg_count] {
+                on_slot(SlotRef::Word((&raw mut cap.generic).cast::<usize>()));
+            }
+            for cap in &mut captures[type_arg_count..] {
+                on_slot(SlotRef::Word((&raw mut cap.cell).cast::<usize>()));
+            }
+        },
+        ObjectLayout::BoundMethod => unsafe {
+            let prefix = prefix_mut!(addr as *mut u8, BoundMethodObject);
+            on_slot(SlotRef::Word((&raw mut (*prefix).function).cast::<usize>()));
+            on_slot(SlotRef::Value(&raw mut (*prefix).receiver));
+            let mut bm = obj_ptr.cast::<BoundMethodObject>().as_mut();
+            for ty_arg in bm.type_args_mut() {
+                on_slot(SlotRef::Word((&raw mut *ty_arg).cast::<usize>()));
+            }
+        },
+        ObjectLayout::RealizedFunction => unsafe {
+            let prefix = prefix_mut!(addr as *mut u8, RealizedFunctionObject);
+            on_slot(SlotRef::Word((&raw mut (*prefix).function).cast::<usize>()));
+            let mut rf = obj_ptr.cast::<RealizedFunctionObject>().as_mut();
+            for ty_arg in rf.type_args_mut() {
+                on_slot(SlotRef::Word((&raw mut *ty_arg).cast::<usize>()));
+            }
+        },
+        ObjectLayout::HostClosure => unsafe {
+            let prefix = prefix_mut!(addr as *mut u8, HostClosureObject);
+            on_slot(SlotRef::Word(
+                (&raw mut (*prefix).return_ty).cast::<usize>(),
+            ));
+            on_slot(SlotRef::Word(
+                (&raw mut (*prefix).throws_ty).cast::<usize>(),
+            ));
+            let mut hc = obj_ptr.cast::<HostClosureObject>().as_mut();
+            for param in hc.params_mut() {
+                on_slot(SlotRef::Word((&raw mut *param).cast::<usize>()));
+            }
+        },
+        ObjectLayout::Tuple => unsafe {
+            let mut tup = obj_ptr.cast::<TupleObject>().as_mut();
+            let data = tup.data_mut();
+            let data_start = addr + TUPLE_DATA_OFFSET;
+            let len = data.len();
+            let first = range_start.saturating_sub(data_start) / 32;
+            let last = if range_end == usize::MAX {
+                len
+            } else {
+                range_end.saturating_sub(data_start).div_ceil(32).min(len)
+            };
+            if first < last {
+                for slot in &mut data[first..last] {
+                    on_slot(SlotRef::Word((&raw mut slot.ty).cast::<usize>()));
+                    on_slot(SlotRef::Value(&raw mut slot.value));
+                }
+            }
+        },
+        ObjectLayout::EnumVariant => unsafe {
+            let ev = addr as *mut EnumVariantObject;
+            on_slot(SlotRef::Word((&raw mut (*ev).owner).cast::<usize>()));
+        },
+        ObjectLayout::SmolString
+        | ObjectLayout::String
+        | ObjectLayout::StringSlice
+        | ObjectLayout::Bytes
+        | ObjectLayout::BigInt
+        | ObjectLayout::MapIndex
+        | ObjectLayout::Type
+        | ObjectLayout::RawFunction
+        | ObjectLayout::Class
+        | ObjectLayout::Enum
+        | ObjectLayout::Interface
+        | ObjectLayout::ImplRule
+        | ObjectLayout::ImplRuleTable
+        | ObjectLayout::Package => {}
+        ObjectLayout::Tombstone => {
+            let hdr = unsafe { &*(addr as *const ObjectHeader) };
+            panic!(
+                "GC scan encountered Tombstone at {addr:#x} (header layout={:?})",
+                hdr.layout
+            );
         }
-        *drop_guard = surviving;
-    }
-    heap.owned_live_after_gc
-        .store(live_owned, Ordering::Relaxed);
-    heap.owned_since_gc.store(0, Ordering::Relaxed);
-    heap.external_bytes_live
-        .store(live_ext_bytes, Ordering::Relaxed);
-    heap.external_bytes_since_gc.store(0, Ordering::Relaxed);
-
-    // 6. Swap active semi-space.
-    // - If unreachable droppable objects exist in `old_space`, keep `old_space`
-    //   alive inside `PendingEntombs` so `entomb()` runs safely AFTER STW resumes.
-    // - Otherwise, recycle `old_space` directly into `spaces.spare` (releasing
-    //   OS physical pages if > 32 MiB).
-    let old_space = std::mem::replace(&mut spaces.space, to_space);
-    if dead_droppables.is_empty() {
-        if old_space.size > LINEAR_GROWTH_THRESHOLD {
-            old_space.release_physical_pages();
-        }
-        spaces.spare = Some(old_space);
-    } else {
-        outcome.pending_entombs.push(PendingEntombs {
-            old_space: Some(old_space),
-            dead: dead_droppables,
-        });
     }
 
-    let live_bytes = copier.to_alloc.saturating_sub(to_start);
-    unsafe {
-        heap.publish_space_after_gc(
-            spaces.space.start as usize,
-            spaces.space.size,
-            copier.to_alloc,
+    size
+}
+
+#[cfg(feature = "checks")]
+unsafe fn validate_value_slot(slot: *mut Value, val: Value, in_frame: bool) {
+    assert!(
+        !val.header().flags().contains(ValueHeaderFlags::BUSY),
+        "GC invariant violation: BUSY flag still set on Value header {:?} during STW GC at {slot:p}",
+        val.header()
+    );
+    if !val.is_object() && !in_frame {
+        assert!(
+            !val.is_omitted(),
+            "GC invariant violation: OMITTED value outside stack frame at {slot:p}"
         );
     }
-    live_bytes
+    if val.is_object() {
+        let [_, payload_word] = val.to_words();
+        #[allow(clippy::cast_possible_truncation)]
+        let addr = payload_word as usize;
+        assert!(
+            addr != 0,
+            "GC invariant violation: null payload for object tag {:?} at {slot:p}",
+            val.type_tag()
+        );
+        let target_ptr =
+            unsafe { ThinPtr::<Object>::from_addr(NonNull::new_unchecked(addr as *mut ())) };
+        let target_ref = unsafe { target_ptr.as_ref() };
+        let real_hdr = if target_ref.layout() == ObjectLayout::Tombstone {
+            let fwd = unsafe { target_ptr.cast::<TombstoneObject>().as_ref() }
+                .forward
+                .expect("GC invariant violation: freed Tombstone referenced by live Value");
+            unsafe { fwd.as_ref() }.header()
+        } else {
+            target_ref.header()
+        };
+        assert!(
+            !real_hdr.flags().contains(ObjectHeaderFlags::LOCKED),
+            "GC invariant violation: LOCKED flag still set on object header {:?} during Stop-The-World GC at {slot:p}",
+            real_hdr.layout
+        );
+    }
 }
 
 #[inline]
@@ -596,324 +736,1239 @@ fn account_live_droppable(
     }
 }
 
-struct Copier {
+// ============================================================================
+// Minor GC (Age-Mark Semi-Space Nursery + 512B Dirty-Card Scan + Immix Promote)
+// ============================================================================
+
+struct MinorCopier<'a> {
+    heap: &'a Heap,
+    stw: &'a StwGuard<'a>,
     from_start: usize,
     from_end: usize,
+    age_mark: usize,
+    to_start: usize,
     to_end: usize,
     to_alloc: usize,
+    promoted_bytes: usize,
+    promoted_scan_queue: Vec<usize>,
 }
 
-impl Copier {
+impl MinorCopier<'_> {
     #[inline]
-    fn in_from_space(&self, addr: usize) -> bool {
+    fn in_from(&self, addr: usize) -> bool {
         addr >= self.from_start && addr < self.from_end
     }
 
-    unsafe fn walk_stack(&mut self, maps: &StackMaps, anchor_head: *const AnchorSegment) {
-        let mut seg = anchor_head;
-        while !seg.is_null() {
-            let (stop_fp, mut sp, mut pc, mut fp) = unsafe {
-                (
-                    (*seg).stop_fp,
-                    (*seg).anchor_sp,
-                    (*seg).anchor_pc,
-                    (*seg).anchor_fp,
-                )
-            };
-            if fp != 0 {
-                while fp != 0 && fp != stop_fp {
-                    if let Some(entries) = maps.slots(pc) {
-                        for &entry in entries {
-                            let entry = entry as usize;
-                            if entry & STACK_MAP_VALUE == 0 {
-                                unsafe { self.forward_word((sp + entry) as *mut usize) };
-                            } else {
-                                unsafe {
-                                    self.forward_value(
-                                        (sp + (entry & !STACK_MAP_VALUE)) as *mut Value,
-                                        true,
-                                    );
-                                }
-                            }
-                        }
-                    }
-                    sp = fp + 2 * WORD_SIZE;
-                    pc = unsafe { *((fp + WORD_SIZE) as *const usize) };
-                    fp = unsafe { *(fp as *const usize) };
-                }
-            }
-            seg = unsafe { (*seg).prev.cast_const() };
-        }
-    }
-
     #[inline]
-    unsafe fn forward_word(&mut self, slot: *mut usize) {
-        let addr = unsafe { *slot };
-        if addr == 0 || !self.in_from_space(addr) {
-            return;
-        }
-        let new_addr = unsafe { self.copy_object(addr) };
-        unsafe { *slot = new_addr };
+    fn in_to(&self, addr: usize) -> bool {
+        addr >= self.to_start && addr < self.to_end
     }
 
-    #[inline]
-    unsafe fn forward_thin_ptr<T: ?Sized>(&mut self, slot: *mut ThinPtr<T>) {
-        unsafe { self.forward_word(slot.cast::<usize>()) };
-    }
-
-    #[inline]
-    unsafe fn forward_opt_thin_ptr<T: ?Sized>(&mut self, slot: *mut Option<ThinPtr<T>>) {
-        unsafe { self.forward_word(slot.cast::<usize>()) };
-    }
-
-    unsafe fn forward_value(&mut self, slot: *mut Value, in_frame: bool) {
-        let val = unsafe { *slot };
-
-        #[cfg(feature = "checks")]
-        {
-            assert!(
-                !val.header().flags().contains(ValueHeaderFlags::BUSY),
-                "GC invariant violation: BUSY flag still set on Value header {:?} during STW GC at {slot:p}",
-                val.header()
-            );
-            if !val.is_object() && !in_frame {
-                assert!(
-                    !val.is_omitted(),
-                    "GC invariant violation: OMITTED value outside stack frame at {slot:p}"
-                );
-            }
-        }
-        let _ = in_frame;
-
-        if !val.is_object() {
-            return;
-        }
-
-        let [hdr_word, payload_word] = val.to_words();
-        #[allow(clippy::cast_possible_truncation)]
-        let addr = payload_word as usize;
-
-        #[cfg(feature = "checks")]
-        assert!(
-            addr != 0,
-            "GC invariant violation: null payload for object tag {:?} at {slot:p}",
-            val.type_tag()
-        );
-        #[cfg(not(feature = "checks"))]
-        if addr == 0 {
-            return;
-        }
-
-        #[cfg(feature = "checks")]
-        {
-            let target_ptr =
-                unsafe { ThinPtr::<Object>::from_addr(NonNull::new_unchecked(addr as *mut ())) };
-            let target_ref = unsafe { target_ptr.as_ref() };
-            let real_hdr = if target_ref.layout() == ObjectLayout::Tombstone {
-                let fwd = unsafe { target_ptr.cast::<TombstoneObject>().as_ref() }
-                    .forward
-                    .expect("GC invariant violation: freed Tombstone referenced by live Value");
-                unsafe { fwd.as_ref() }.header()
-            } else {
-                target_ref.header()
-            };
-            assert!(
-                !real_hdr.flags().contains(ObjectHeaderFlags::LOCKED),
-                "GC invariant violation: LOCKED flag still set on object header {:?} during Stop-The-World GC at {slot:p}",
-                real_hdr.layout
-            );
-        }
-
-        if !self.in_from_space(addr) {
-            return;
-        }
-
-        let new_addr = unsafe { self.copy_object(addr) };
-        // Preserve the EXACT `ValueHeader` (including open-world `TruncatedTypeTag`
-        // `>= 33`, `TAG_TRUNC_CLASS`, `TAG_TRUNC_ENUM`, and `IS_PANIC` flag).
-        unsafe {
-            *slot = Value::from_words([hdr_word, new_addr as u64]);
-        }
-    }
-
-    unsafe fn copy_object(&mut self, old_addr: usize) -> usize {
+    /// Copies or promotes one object from `from_space` into `to_space` (if
+    /// `old_addr >= age_mark`) or Old-Gen Immix (if `old_addr < age_mark` or
+    /// if `to_space` cannot fit it).
+    unsafe fn scavenge_object(&mut self, old_addr: usize) -> usize {
         if let Some(fwd) = unsafe { read_forwarded(old_addr) } {
             return fwd.addr().as_ptr() as usize;
         }
 
-        let size = unsafe { object_byte_size(old_addr) };
+        let obj_ptr =
+            unsafe { ThinPtr::<Object>::from_addr(NonNull::new_unchecked(old_addr as *mut ())) };
+        let layout = unsafe { obj_ptr.as_ref() }.layout();
+        let size = unsafe { obj_ptr.as_ref() }.size_in_bytes();
         debug_assert!(size >= VALUE_ALIGN && size % VALUE_ALIGN == 0);
-        assert!(
-            self.to_alloc + size <= self.to_end,
-            "to-space overflow during Cheney copy (need {size}, avail {})",
-            self.to_end.saturating_sub(self.to_alloc)
-        );
 
-        let new_addr = self.to_alloc;
-        self.to_alloc += size;
+        let should_promote = old_addr < self.age_mark || self.to_alloc + size > self.to_end;
+
+        let new_addr = if should_promote {
+            let is_noscan = is_noscan_layout(layout);
+            let spaces = unsafe { &mut *self.heap.spaces.get() };
+            let dst = spaces.immix.alloc_for_promotion(
+                self.stw,
+                size,
+                is_noscan,
+                &self.heap.va,
+                &self.heap.cards,
+            );
+            self.promoted_bytes += size;
+            if !is_noscan {
+                self.promoted_scan_queue.push(dst);
+            }
+            dst
+        } else {
+            let dst = self.to_alloc;
+            self.to_alloc += size;
+            dst
+        };
 
         unsafe {
             ptr::copy_nonoverlapping(old_addr as *const u8, new_addr as *mut u8, size);
-            let old_obj = ThinPtr::<Object>::from_addr(NonNull::new_unchecked(old_addr as *mut ()));
             let new_obj = ThinPtr::<Object>::from_addr(NonNull::new_unchecked(new_addr as *mut ()));
-            old_obj.as_mut().forward(new_obj);
+            obj_ptr.as_mut().forward(new_obj);
         }
         new_addr
     }
 
-    /// Scans one object already residing in `to_space` and returns its byte size.
-    unsafe fn scan_object(&mut self, addr: usize) -> usize {
-        let obj_ptr =
-            unsafe { ThinPtr::<Object>::from_addr(NonNull::new_unchecked(addr as *mut ())) };
-        let layout = unsafe { obj_ptr.as_ref() }.layout();
-        let size = unsafe { obj_ptr.as_ref() }.size_in_bytes();
+    #[inline]
+    unsafe fn forward_word(&mut self, slot: *mut usize) -> bool {
+        let addr = unsafe { *slot };
+        if addr == 0 || !self.in_from(addr) {
+            return self.in_to(addr);
+        }
+        let new_addr = unsafe { self.scavenge_object(addr) };
+        unsafe { *slot = new_addr };
+        self.in_to(new_addr)
+    }
 
-        match layout {
-            ObjectLayout::Instance => unsafe {
-                let prefix = prefix_mut!(addr as *mut u8, InstanceObject);
-                self.forward_thin_ptr(&raw mut (*prefix).class);
-                let mut inst = obj_ptr.cast::<InstanceObject>().as_mut();
-                for slot in inst.slots_mut() {
-                    self.forward_value(slot.as_ptr(), false);
-                }
-            },
-            ObjectLayout::RustInstance => unsafe {
-                let prefix = prefix_mut!(addr as *mut u8, RustInstanceObject);
-                self.forward_thin_ptr(&raw mut (*prefix).class);
-                let mut ri = obj_ptr.cast::<RustInstanceObject>().as_mut();
-                for slot in ri.slots_mut() {
-                    self.forward_thin_ptr(&raw mut *slot);
-                }
-            },
-            ObjectLayout::Array => unsafe {
-                let arr = addr as *mut ArrayObject;
-                self.forward_thin_ptr(&raw mut (*arr).ty);
-                self.forward_thin_ptr(&raw mut (*arr).ptr);
+    #[inline]
+    unsafe fn forward_value(&mut self, slot: *mut Value, in_frame: bool) -> bool {
+        let val = unsafe { *slot };
+        #[cfg(feature = "checks")]
+        unsafe {
+            validate_value_slot(slot, val, in_frame);
+        }
+        let _ = in_frame;
 
-                // Clear dead tail slots `storage.data[arr.len..storage.capacity]` to
-                // `Value::NULL` during STW GC so popped elements are never kept alive
-                // past this cycle. For the empty sentinel, `capacity == 0`, so `len < cap`
-                // is always false and the immutable sentinel is never written.
-                let storage = (*arr).ptr;
-                #[allow(clippy::cast_possible_truncation)]
-                let len = (*arr).len as usize;
-                #[allow(clippy::cast_possible_truncation)]
-                let cap = *storage.as_ref().capacity() as usize;
-                if len < cap {
-                    let mut storage_mut = storage.as_mut();
-                    for slot in &mut storage_mut.data_mut()[len..cap] {
-                        *slot.get_mut() = Value::NULL;
+        if !val.is_object() {
+            return false;
+        }
+        let [hdr_word, payload_word] = val.to_words();
+        #[allow(clippy::cast_possible_truncation)]
+        let addr = payload_word as usize;
+        if addr == 0 || !self.in_from(addr) {
+            return self.in_to(addr);
+        }
+        let new_addr = unsafe { self.scavenge_object(addr) };
+        unsafe {
+            *slot = Value::from_words([hdr_word, new_addr as u64]);
+        }
+        self.in_to(new_addr)
+    }
+
+    /// Drains BOTH `nursery_to` (Cheney BFS) and `promoted_scan_queue` (newly
+    /// promoted Old-Gen objects whose child slots may point back into `nursery_to`,
+    /// dirtying those cards automatically!).
+    unsafe fn drain_queues(&mut self, nursery_scan_ptr: &mut usize) {
+        loop {
+            let mut did_work = false;
+            while *nursery_scan_ptr < self.to_alloc {
+                did_work = true;
+                let cur = *nursery_scan_ptr;
+                let size = unsafe {
+                    scan_object_slots(cur, 0, usize::MAX, true, |slot| match slot {
+                        SlotRef::Word(w) => {
+                            let _ = self.forward_word(w);
+                        }
+                        SlotRef::Value(v) => {
+                            let _ = self.forward_value(v, false);
+                        }
+                    })
+                };
+                *nursery_scan_ptr += size;
+            }
+            while let Some(old_obj) = self.promoted_scan_queue.pop() {
+                did_work = true;
+                let cards = &self.heap.cards;
+                let stw = self.stw;
+                unsafe {
+                    scan_object_slots(old_obj, 0, usize::MAX, true, |slot| match slot {
+                        SlotRef::Word(w) => {
+                            if self.forward_word(w) {
+                                cards.mark_card_dirty_stw(stw, w as usize);
+                            }
+                        }
+                        SlotRef::Value(v) => {
+                            if self.forward_value(v, false) {
+                                cards.mark_card_dirty_stw(stw, v as usize);
+                            }
+                        }
+                    });
+                }
+            }
+            if !did_work {
+                break;
+            }
+        }
+    }
+}
+
+impl RootVisitor for MinorCopier<'_> {
+    unsafe fn visit_word(&mut self, slot: *mut usize) {
+        let _ = unsafe { self.forward_word(slot) };
+    }
+
+    unsafe fn visit_value(&mut self, slot: *mut Value, in_frame: bool) {
+        let _ = unsafe { self.forward_value(slot, in_frame) };
+    }
+
+    #[inline]
+    fn is_minor_gc(&self) -> bool {
+        true
+    }
+
+    #[inline]
+    fn is_nursery_addr(&self, addr: usize) -> bool {
+        self.heap.in_nursery(addr)
+    }
+}
+
+fn collect_minor_stw(
+    heap: &Heap,
+    stw: &mut StwGuard<'_>,
+    roots: &StopTheWorldRoots<'_>,
+    needed: usize,
+) -> CollectOutcome {
+    #[cfg(feature = "gc_verifier")]
+    verify_card_table_before_minor(heap, stw);
+
+    let mut outcome = CollectOutcome {
+        pending_entombs: Vec::new(),
+        cleanup_instances: Vec::new(),
+        live_bytes: 0,
+        is_major: false,
+        promoted_bytes: 0,
+        old_live_bytes: 0,
+        old_committed_bytes: 0,
+        los_live_bytes: 0,
+        dirty_cards_scanned: 0,
+        defrag_blocks_evacuated: 0,
+        pause_ns: 0,
+        stats_line: None,
+    };
+
+    let to_slot = heap.acquire_free_nursery_slot();
+    let (from_slot, from_start, from_end, age_mark, to_start, to_size) = {
+        let spaces = heap.spaces_mut(stw);
+        let from_slot = spaces.active_slot;
+        let from_start = spaces.active_nursery_start();
+        let from_end = spaces.active_nursery_end();
+        let age_mark = spaces.age_mark;
+        // Size `to_slot` to at least current `nursery_size` (and large enough for `needed`).
+        let to_size = spaces
+            .nursery_size
+            .max(needed.next_power_of_two())
+            .min(spaces.slot_stride);
+        spaces.ensure_nursery_slot_committed(to_slot, to_size, &heap.va, &heap.cards);
+        let to_start = spaces.nursery_slots[to_slot].base;
+        (from_slot, from_start, from_end, age_mark, to_start, to_size)
+    };
+
+    let mut copier = MinorCopier {
+        heap,
+        stw,
+        from_start,
+        from_end,
+        age_mark,
+        to_start,
+        to_end: to_start + to_size,
+        to_alloc: to_start,
+        promoted_bytes: 0,
+        promoted_scan_queue: Vec::new(),
+    };
+
+    // 1. Scan all GC roots (PackageArena, Mutators, Runtime globals, dirty Scheduler tasks).
+    walk_all_roots(heap, roots, &mut outcome.cleanup_instances, &mut copier);
+
+    // 2. Scan dirty 512B cards in Old-Gen `scan_blocks` and non-`noscan` LOS objects!
+    let mut dirty_cards_scanned = 0usize;
+    {
+        // Snapshot the current committed block count (new blocks committed during promotion
+        // are scanned via `promoted_scan_queue`, not dirty cards).
+        let block_count = unsafe { &*heap.spaces.get() }.immix.blocks.len();
+        for blk_idx in 0..block_count {
+            let (blk_start, is_noscan, state) = {
+                let blk = &unsafe { &*heap.spaces.get() }.immix.blocks[blk_idx];
+                (blk.start_addr, blk.is_noscan, blk.state)
+            };
+            if is_noscan
+                || matches!(
+                    state,
+                    BlockState::Free | BlockState::Evacuating | BlockState::PendingEntomb
+                )
+            {
+                continue;
+            }
+            heap.cards.for_each_dirty_card_in(
+                stw,
+                blk_start,
+                blk_start + IMMIX_BLOCK_SIZE,
+                |card_start| {
+                    dirty_cards_scanned += 1;
+                    let card_end = card_start + CARD_SIZE;
+                    heap.cards.clean_card(stw, card_start);
+                    let mut still_has_young = false;
+
+                    // Collect live object addresses intersecting `[card_start, card_end)`
+                    // using `object_start_bitmap` (0 dead objects touched!).
+                    let mut objs_in_card: [usize; 34] = [0; 34];
+                    let mut count = 0usize;
+                    {
+                        let blk = &unsafe { &*heap.spaces.get() }.immix.blocks[blk_idx];
+                        let start_g = (card_start - blk_start) >> 4;
+                        let end_g = (card_end - blk_start) >> 4;
+                        if let Some(prev_g) = blk.find_object_start_le(start_g) {
+                            let prev_addr = blk_start + (prev_g << 4);
+                            let prev_size = unsafe { object_byte_size(prev_addr) };
+                            if prev_addr + prev_size > card_start {
+                                objs_in_card[count] = prev_addr;
+                                count += 1;
+                            }
+                        }
+                        let scan_from = if count > 0 && objs_in_card[0] == card_start {
+                            start_g + 1
+                        } else {
+                            start_g
+                        };
+                        blk.for_each_object_start_in_granules(scan_from, end_g, |addr| {
+                            if count < objs_in_card.len() {
+                                objs_in_card[count] = addr;
+                                count += 1;
+                            }
+                        });
+                    }
+
+                    for &obj_addr in &objs_in_card[..count] {
+                        unsafe {
+                            scan_object_slots(obj_addr, card_start, card_end, true, |slot| {
+                                match slot {
+                                    SlotRef::Word(w) => {
+                                        if copier.forward_word(w) {
+                                            still_has_young = true;
+                                        }
+                                    }
+                                    SlotRef::Value(v) => {
+                                        if copier.forward_value(v, false) {
+                                            still_has_young = true;
+                                        }
+                                    }
+                                }
+                            });
+                        }
+                    }
+
+                    if still_has_young {
+                        heap.cards.mark_card_dirty_stw(stw, card_start);
+                    }
+                },
+            );
+        }
+
+        // Scan dirty cards in live non-`noscan` LOS objects!
+        let los_ranges: Vec<(usize, usize)> = {
+            let los = heap.los.lock().unwrap();
+            los.objects
+                .values()
+                .filter(|e| !e.is_noscan && !e.pending_entomb)
+                .map(|e| (e.start, e.obj_size))
+                .collect()
+        };
+        for (los_start, los_size) in los_ranges {
+            heap.cards
+                .for_each_dirty_card_in(stw, los_start, los_start + los_size, |card_start| {
+                    dirty_cards_scanned += 1;
+                    let card_end = card_start + CARD_SIZE;
+                    heap.cards.clean_card(stw, card_start);
+                    let mut still_has_young = false;
+                    unsafe {
+                        scan_object_slots(
+                            los_start,
+                            card_start,
+                            card_end,
+                            true,
+                            |slot| match slot {
+                                SlotRef::Word(w) => {
+                                    if copier.forward_word(w) {
+                                        still_has_young = true;
+                                    }
+                                }
+                                SlotRef::Value(v) => {
+                                    if copier.forward_value(v, false) {
+                                        still_has_young = true;
+                                    }
+                                }
+                            },
+                        );
+                    }
+                    if still_has_young {
+                        heap.cards.mark_card_dirty_stw(stw, card_start);
+                    }
+                });
+        }
+    }
+
+    // 3. Drain Cheney BFS & newly promoted Old-Gen objects.
+    let mut nursery_scan_ptr = to_start;
+    unsafe { copier.drain_queues(&mut nursery_scan_ptr) };
+
+    // 4. Revive unreachable `young_cleanup_instances` (`old_cleanup_instances` untouched!).
+    {
+        let mut young_cu = heap.young_cleanup_instances.lock().unwrap();
+        let mut old_cu = heap.old_cleanup_instances.lock().unwrap();
+        let mut surviving_young = Vec::new();
+        let mut dead_cleanups: Vec<(u32, usize)> = Vec::new();
+        for old_ptr in young_cu.drain(..) {
+            let addr = old_ptr.addr().as_ptr() as usize;
+            if addr >= from_start && addr < from_end {
+                if let Some(fwd) = unsafe { read_forwarded(addr) } {
+                    let inst = unsafe { fwd.cast::<InstanceObject>() };
+                    if copier.in_to(fwd.addr().as_ptr() as usize) {
+                        surviving_young.push(inst);
+                    } else {
+                        old_cu.push(inst);
+                    }
+                } else {
+                    let class = unsafe { *old_ptr.as_ref().class() };
+                    let real_class = unsafe { resolve_class_ptr(class, from_start, from_end) };
+                    if let Some(idx) = unsafe { *real_class.as_ref().cleanup() } {
+                        dead_cleanups.push((idx, addr));
                     }
                 }
-            },
-            ObjectLayout::ArrayStorage => unsafe {
-                let mut storage = obj_ptr.cast::<ArrayStorageObject>().as_mut();
-                for slot in storage.data_mut() {
-                    self.forward_value(slot.as_ptr(), false);
+            } else {
+                old_cu.push(old_ptr);
+            }
+        }
+        *young_cu = surviving_young;
+        drop(old_cu);
+        drop(young_cu);
+
+        for (cleanup_method_index, addr) in dead_cleanups {
+            let new_addr = unsafe { copier.scavenge_object(addr) };
+            let inst_ptr = unsafe {
+                ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(new_addr as *mut ()))
+            };
+            outcome.cleanup_instances.push(CleanupInstance {
+                instance: inst_ptr,
+                cleanup_method_index,
+            });
+        }
+        unsafe { copier.drain_queues(&mut nursery_scan_ptr) };
+    }
+
+    // 5. Sweep ONLY `young_droppables` + `mutator.local_droppables` (`old_droppables` untouched!).
+    let mut dead_young_droppables = Vec::new();
+    {
+        let mut young_drops = heap.young_droppables.lock().unwrap();
+        let mut old_drops = heap.old_droppables.lock().unwrap();
+        let mut los_drops = heap.los_droppables.lock().unwrap();
+        let mut surviving_young = Vec::new();
+
+        let mut sweep_one = |old_ptr: ThinPtr<Object>| {
+            let addr = old_ptr.addr().as_ptr() as usize;
+            if addr >= from_start && addr < from_end {
+                if let Some(fwd) = unsafe { read_forwarded(addr) } {
+                    let fwd_addr = fwd.addr().as_ptr() as usize;
+                    if copier.in_to(fwd_addr) {
+                        surviving_young.push(fwd);
+                    } else {
+                        old_drops.push(fwd);
+                    }
+                } else {
+                    dead_young_droppables.push(old_ptr);
                 }
-            },
-            ObjectLayout::Map => unsafe {
-                let map = addr as *mut MapObject;
-                self.forward_thin_ptr(&raw mut (*map).key_ty);
-                self.forward_thin_ptr(&raw mut (*map).value_ty);
-                self.forward_thin_ptr(&raw mut (*map).entries);
-                self.forward_opt_thin_ptr(&raw mut (*map).index);
-            },
-            ObjectLayout::MapEntries => unsafe {
-                let mut entries = obj_ptr.cast::<MapEntriesObject>().as_mut();
-                for rec in entries.records_mut() {
-                    self.forward_value(rec.key.as_ptr(), false);
-                    self.forward_value(rec.value.as_ptr(), false);
+            } else if heap.in_los(addr) {
+                los_drops.push(old_ptr);
+            } else if heap.in_old(addr) {
+                old_drops.push(old_ptr);
+            } else {
+                surviving_young.push(old_ptr);
+            }
+        };
+
+        for old_ptr in young_drops.drain(..) {
+            sweep_one(old_ptr);
+        }
+        for mutator in roots.mutators {
+            if !mutator.local_droppables.is_null() {
+                for old_ptr in unsafe { (*mutator.local_droppables).drain(..) } {
+                    sweep_one(old_ptr);
                 }
-            },
-            ObjectLayout::Cell => unsafe {
-                let cell = addr as *mut CellObject;
-                self.forward_value((*cell).value.as_ptr(), false);
-            },
-            ObjectLayout::Future => unsafe {
-                let future = addr as *mut FutureObject;
-                self.forward_value((*future).value.as_ptr(), false);
-                self.forward_opt_thin_ptr(&raw mut (*future).trace);
-            },
-            ObjectLayout::Closure => unsafe {
-                let prefix = prefix_mut!(addr as *mut u8, ClosureObject);
-                self.forward_thin_ptr(&raw mut (*prefix).function);
-                let func = (*prefix).function;
-                let func_ref = func.as_ref();
-                #[allow(clippy::cast_possible_truncation)]
-                let type_arg_count = func_ref.type_args.len() as usize;
-                let capture_count = func_ref.capture_count as usize;
-                let mut clo = obj_ptr.cast::<ClosureObject>().as_mut();
-                let captures = clo.captures_mut();
-                debug_assert_eq!(captures.len(), type_arg_count + capture_count);
-                for cap in &mut captures[..type_arg_count] {
-                    self.forward_thin_ptr(&raw mut cap.generic);
+            }
+        }
+        *young_drops = surviving_young;
+    }
+
+    let young_live = copier.to_alloc.saturating_sub(to_start);
+    let promoted_bytes = copier.promoted_bytes;
+    let new_age_mark = copier.to_alloc;
+    drop(copier);
+
+    // 6. Retire `from_slot` (either into `PendingEntombs` or directly back to `free_nursery_slots`).
+    if dead_young_droppables.is_empty() {
+        heap.recycle_nursery_slot(from_slot);
+    } else {
+        outcome.pending_entombs.push(PendingEntombs {
+            retired_nursery_slot: Some(from_slot),
+            retired_immix_blocks: Vec::new(),
+            retired_los_starts: Vec::new(),
+            dead: dead_young_droppables,
+        });
+    }
+
+    // 7. Publish flipped Nursery (`to_slot`) & telemetry.
+    let (old_live, old_committed, los_live) = {
+        let spaces = heap.spaces_mut(stw);
+        spaces.active_slot = to_slot;
+        spaces.nursery_size = to_size;
+        spaces.age_mark = new_age_mark;
+        let old_live =
+            spaces.immix.live_bytes_after_major + spaces.immix.bytes_promoted_since_major;
+        let old_committed = spaces.immix.committed_bytes();
+        let los_live = heap.los.lock().unwrap().total_live_bytes();
+        (old_live, old_committed, los_live)
+    };
+
+    heap.publish_space_after_gc(stw, to_start, to_size, to_start + young_live, false);
+
+    outcome.live_bytes = young_live + old_live + los_live;
+    outcome.promoted_bytes = promoted_bytes;
+    outcome.old_live_bytes = old_live;
+    outcome.old_committed_bytes = old_committed;
+    outcome.los_live_bytes = los_live;
+    outcome.dirty_cards_scanned = dirty_cards_scanned;
+    outcome
+}
+
+// ============================================================================
+// Major GC (Full Mark + Sweep + Bounded Immix Defrag + OS Page Reclaim)
+// ============================================================================
+
+struct MajorMarker<'a> {
+    heap: &'a Heap,
+    stw: &'a StwGuard<'a>,
+    from_start: usize,
+    from_end: usize,
+    promoted_bytes: usize,
+    mark_stack: Vec<usize>,
+}
+
+impl MajorMarker<'_> {
+    #[inline]
+    fn in_from(&self, addr: usize) -> bool {
+        addr >= self.from_start && addr < self.from_end
+    }
+
+    /// Promotes a Nursery object directly into Old-Gen Immix and marks it, OR
+    /// marks an existing Old-Gen Immix / LOS object in its side bitmap.
+    unsafe fn mark_or_promote(&mut self, addr: usize) -> usize {
+        if self.in_from(addr) {
+            if let Some(fwd) = unsafe { read_forwarded(addr) } {
+                return fwd.addr().as_ptr() as usize;
+            }
+            let obj_ptr =
+                unsafe { ThinPtr::<Object>::from_addr(NonNull::new_unchecked(addr as *mut ())) };
+            let layout = unsafe { obj_ptr.as_ref() }.layout();
+            let size = unsafe { obj_ptr.as_ref() }.size_in_bytes();
+            let is_noscan = is_noscan_layout(layout);
+
+            let spaces = unsafe { &mut *self.heap.spaces.get() };
+            let dst = spaces.immix.alloc_for_promotion(
+                self.stw,
+                size,
+                is_noscan,
+                &self.heap.va,
+                &self.heap.cards,
+            );
+            unsafe {
+                ptr::copy_nonoverlapping(addr as *const u8, dst as *mut u8, size);
+                let new_obj = ThinPtr::<Object>::from_addr(NonNull::new_unchecked(dst as *mut ()));
+                obj_ptr.as_mut().forward(new_obj);
+            }
+            // Also record in `mark_bitmap` (avoiding double-counting `live_bytes`).
+            let blk_idx = spaces.immix.block_index(dst);
+            let blk = spaces.immix.block_mut(blk_idx);
+            let newly_marked = blk.mark_object(dst, size);
+            debug_assert!(newly_marked);
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                blk.live_bytes = blk.live_bytes.saturating_sub(size as u32);
+            }
+
+            self.promoted_bytes += size;
+            if !is_noscan {
+                self.mark_stack.push(dst);
+            }
+            return dst;
+        }
+
+        if self.heap.in_old(addr) {
+            let spaces = unsafe { &mut *self.heap.spaces.get() };
+            let blk_idx = spaces.immix.block_index(addr);
+            let is_noscan = spaces.immix.block(blk_idx).is_noscan;
+            let size = unsafe { object_byte_size(addr) };
+            if spaces.immix.block_mut(blk_idx).mark_object(addr, size) && !is_noscan {
+                self.mark_stack.push(addr);
+            }
+            return addr;
+        }
+
+        if self.heap.in_los(addr) {
+            let mut los = self.heap.los.lock().unwrap();
+            if let Some(is_noscan) = los.mark_object(self.stw, addr)
+                && !is_noscan
+            {
+                self.mark_stack.push(addr);
+            }
+            return addr;
+        }
+
+        // Permanent sentinel or PackageArena object (not collected).
+        addr
+    }
+
+    #[inline]
+    unsafe fn visit_word_slot(&mut self, slot: *mut usize) {
+        let addr = unsafe { *slot };
+        if addr == 0 {
+            return;
+        }
+        let new_addr = unsafe { self.mark_or_promote(addr) };
+        if new_addr != addr {
+            unsafe { *slot = new_addr };
+        }
+    }
+
+    #[inline]
+    unsafe fn visit_value_slot(&mut self, slot: *mut Value, in_frame: bool) {
+        let val = unsafe { *slot };
+        #[cfg(feature = "checks")]
+        unsafe {
+            validate_value_slot(slot, val, in_frame);
+        }
+        let _ = in_frame;
+        if !val.is_object() {
+            return;
+        }
+        let [hdr_word, payload_word] = val.to_words();
+        #[allow(clippy::cast_possible_truncation)]
+        let addr = payload_word as usize;
+        if addr == 0 {
+            return;
+        }
+        let new_addr = unsafe { self.mark_or_promote(addr) };
+        if new_addr != addr {
+            unsafe {
+                *slot = Value::from_words([hdr_word, new_addr as u64]);
+            }
+        }
+    }
+
+    unsafe fn drain_mark_stack(&mut self) {
+        while let Some(obj_addr) = self.mark_stack.pop() {
+            unsafe {
+                scan_object_slots(obj_addr, 0, usize::MAX, true, |slot| match slot {
+                    SlotRef::Word(w) => self.visit_word_slot(w),
+                    SlotRef::Value(v) => self.visit_value_slot(v, false),
+                });
+            }
+        }
+    }
+}
+
+impl RootVisitor for MajorMarker<'_> {
+    unsafe fn visit_word(&mut self, slot: *mut usize) {
+        unsafe { self.visit_word_slot(slot) };
+    }
+
+    unsafe fn visit_value(&mut self, slot: *mut Value, in_frame: bool) {
+        unsafe { self.visit_value_slot(slot, in_frame) };
+    }
+}
+
+/// Pointer-rewriting visitor used after bounded Immix defragmentation to
+/// update all references pointing into `Evacuating` blocks.
+struct DefragFixup<'a> {
+    heap: &'a Heap,
+}
+
+impl DefragFixup<'_> {
+    #[inline]
+    unsafe fn fixup_addr(&self, addr: usize) -> usize {
+        if !self.heap.in_old(addr) {
+            return addr;
+        }
+        let spaces = unsafe { &*self.heap.spaces.get() };
+        let blk_idx = spaces.immix.block_index(addr);
+        if spaces.immix.block(blk_idx).state == BlockState::Evacuating {
+            let fwd = unsafe { read_forwarded(addr) }
+                .expect("defrag fixup encountered unforwarded object in Evacuating block");
+            fwd.addr().as_ptr() as usize
+        } else {
+            addr
+        }
+    }
+
+    #[inline]
+    unsafe fn fixup_word(&self, slot: *mut usize) {
+        let addr = unsafe { *slot };
+        if addr == 0 {
+            return;
+        }
+        let new_addr = unsafe { self.fixup_addr(addr) };
+        if new_addr != addr {
+            unsafe { *slot = new_addr };
+        }
+    }
+
+    #[inline]
+    unsafe fn fixup_value(&self, slot: *mut Value) {
+        let val = unsafe { *slot };
+        if !val.is_object() {
+            return;
+        }
+        let [hdr_word, payload_word] = val.to_words();
+        #[allow(clippy::cast_possible_truncation)]
+        let addr = payload_word as usize;
+        if addr == 0 {
+            return;
+        }
+        let new_addr = unsafe { self.fixup_addr(addr) };
+        if new_addr != addr {
+            unsafe {
+                *slot = Value::from_words([hdr_word, new_addr as u64]);
+            }
+        }
+    }
+}
+
+impl RootVisitor for DefragFixup<'_> {
+    unsafe fn visit_word(&mut self, slot: *mut usize) {
+        unsafe { self.fixup_word(slot) };
+    }
+
+    unsafe fn visit_value(&mut self, slot: *mut Value, _in_frame: bool) {
+        unsafe { self.fixup_value(slot) };
+    }
+}
+
+fn collect_major_stw(
+    heap: &Heap,
+    stw: &mut StwGuard<'_>,
+    roots: &StopTheWorldRoots<'_>,
+    needed: usize,
+    mut outcome: CollectOutcome,
+) -> CollectOutcome {
+    let to_slot = heap.acquire_free_nursery_slot();
+    let (from_slot, from_start, from_end, to_start, to_size) = {
+        let spaces = heap.spaces_mut(stw);
+        let from_slot = spaces.active_slot;
+        let from_start = spaces.active_nursery_start();
+        let from_end = spaces.active_nursery_end();
+        let to_size = spaces
+            .initial_nursery_size
+            .max(needed.next_power_of_two())
+            .min(spaces.slot_stride);
+        spaces.ensure_nursery_slot_committed(to_slot, to_size, &heap.va, &heap.cards);
+        let to_start = spaces.nursery_slots[to_slot].base;
+
+        // 1. Reset Immix marks on all active/full/recyclable blocks (never touch `PendingEntomb`!).
+        spaces.immix.scan_pool.reset_active();
+        spaces.immix.scan_pool.recyclable.clear();
+        spaces.immix.noscan_pool.reset_active();
+        spaces.immix.noscan_pool.recyclable.clear();
+        for blk in &mut spaces.immix.blocks {
+            if !matches!(blk.state, BlockState::Free | BlockState::PendingEntomb) {
+                blk.clear_marks();
+            }
+        }
+        (from_slot, from_start, from_end, to_start, to_size)
+    };
+    heap.los.lock().unwrap().clear_marks(stw);
+
+    // 2. Mark all reachable objects (promoting any Nursery survivors straight to Old-Gen Immix!).
+    let mut marker = MajorMarker {
+        heap,
+        stw,
+        from_start,
+        from_end,
+        promoted_bytes: 0,
+        mark_stack: Vec::new(),
+    };
+    walk_all_roots(heap, roots, &mut outcome.cleanup_instances, &mut marker);
+    unsafe { marker.drain_mark_stack() };
+
+    // 3. Revive unreachable `young_cleanup_instances` + `old_cleanup_instances`.
+    {
+        let mut young_cu = heap.young_cleanup_instances.lock().unwrap();
+        let mut old_cu = heap.old_cleanup_instances.lock().unwrap();
+        let mut surviving_old = Vec::new();
+        let mut dead_cleanups: Vec<(u32, usize)> = Vec::new();
+
+        let is_live_or_fwd = |addr: usize| -> Option<usize> {
+            if addr >= from_start && addr < from_end {
+                unsafe { read_forwarded(addr) }.map(|p| p.addr().as_ptr() as usize)
+            } else if heap.in_old(addr) {
+                let spaces = unsafe { &*heap.spaces.get() };
+                let idx = spaces.immix.block_index(addr);
+                spaces.immix.block(idx).is_marked(addr).then_some(addr)
+            } else if heap.in_los(addr) {
+                let los = heap.los.lock().unwrap();
+                los.objects.get(&addr).filter(|e| e.marked).map(|_| addr)
+            } else {
+                Some(addr)
+            }
+        };
+
+        for old_ptr in young_cu.drain(..).chain(old_cu.drain(..)) {
+            let addr = old_ptr.addr().as_ptr() as usize;
+            if let Some(live_addr) = is_live_or_fwd(addr) {
+                surviving_old.push(unsafe {
+                    ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(
+                        live_addr as *mut (),
+                    ))
+                });
+            } else {
+                let class = unsafe { *old_ptr.as_ref().class() };
+                let real_class = unsafe { resolve_class_ptr(class, from_start, from_end) };
+                if let Some(idx) = unsafe { *real_class.as_ref().cleanup() } {
+                    dead_cleanups.push((idx, addr));
                 }
-                for cap in &mut captures[type_arg_count..] {
-                    self.forward_thin_ptr(&raw mut cap.cell);
+            }
+        }
+        *old_cu = surviving_old;
+        drop(old_cu);
+        drop(young_cu);
+
+        for (cleanup_method_index, addr) in dead_cleanups {
+            let live_addr = unsafe { marker.mark_or_promote(addr) };
+            let inst_ptr = unsafe {
+                ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(live_addr as *mut ()))
+            };
+            outcome.cleanup_instances.push(CleanupInstance {
+                instance: inst_ptr,
+                cleanup_method_index,
+            });
+        }
+        unsafe { marker.drain_mark_stack() };
+    }
+
+    let promoted_bytes = marker.promoted_bytes;
+    drop(marker);
+
+    // 4. Sweep ALL three droppable lists (`young`, `old`, `los`) + `local_droppables`.
+    let mut live_ext_bytes = 0usize;
+    let mut live_owned = 0usize;
+    let mut dead_young = Vec::new();
+    let mut dead_old = Vec::new();
+    let mut dead_los = Vec::new();
+    let mut retired_los_starts = Vec::new();
+    {
+        let mut young_drops = heap.young_droppables.lock().unwrap();
+        let mut old_drops = heap.old_droppables.lock().unwrap();
+        let mut los_drops = heap.los_droppables.lock().unwrap();
+        let mut surviving_old = Vec::new();
+        let mut surviving_los = Vec::new();
+
+        let mut process = |ptr: ThinPtr<Object>| {
+            let addr = ptr.addr().as_ptr() as usize;
+            if addr >= from_start && addr < from_end {
+                if let Some(fwd) = unsafe { read_forwarded(addr) } {
+                    account_live_droppable(fwd, &mut live_ext_bytes, &mut live_owned);
+                    surviving_old.push(fwd);
+                } else {
+                    dead_young.push(ptr);
                 }
-            },
-            ObjectLayout::BoundMethod => unsafe {
-                let prefix = prefix_mut!(addr as *mut u8, BoundMethodObject);
-                self.forward_thin_ptr(&raw mut (*prefix).function);
-                self.forward_value(&raw mut (*prefix).receiver, false);
-                let mut bm = obj_ptr.cast::<BoundMethodObject>().as_mut();
-                for ty_arg in bm.type_args_mut() {
-                    self.forward_thin_ptr(&raw mut *ty_arg);
+            } else if heap.in_old(addr) {
+                let spaces = unsafe { &mut *heap.spaces.get() };
+                let blk_idx = spaces.immix.block_index(addr);
+                if spaces.immix.block(blk_idx).is_marked(addr) {
+                    account_live_droppable(ptr, &mut live_ext_bytes, &mut live_owned);
+                    surviving_old.push(ptr);
+                } else {
+                    spaces.immix.block_mut(blk_idx).has_pending_entomb = true;
+                    dead_old.push(ptr);
                 }
-            },
-            ObjectLayout::RealizedFunction => unsafe {
-                let prefix = prefix_mut!(addr as *mut u8, RealizedFunctionObject);
-                self.forward_thin_ptr(&raw mut (*prefix).function);
-                let mut rf = obj_ptr.cast::<RealizedFunctionObject>().as_mut();
-                for ty_arg in rf.type_args_mut() {
-                    self.forward_thin_ptr(&raw mut *ty_arg);
+            } else if heap.in_los(addr) {
+                let mut los = heap.los.lock().unwrap();
+                if let Some(entry) = los.objects.get_mut(&addr) {
+                    if entry.marked {
+                        account_live_droppable(ptr, &mut live_ext_bytes, &mut live_owned);
+                        surviving_los.push(ptr);
+                    } else {
+                        entry.pending_entomb = true;
+                        retired_los_starts.push(addr);
+                        dead_los.push(ptr);
+                    }
                 }
-            },
-            ObjectLayout::HostClosure => unsafe {
-                let prefix = prefix_mut!(addr as *mut u8, HostClosureObject);
-                self.forward_thin_ptr(&raw mut (*prefix).return_ty);
-                self.forward_thin_ptr(&raw mut (*prefix).throws_ty);
-                let mut hc = obj_ptr.cast::<HostClosureObject>().as_mut();
-                for param in hc.params_mut() {
-                    self.forward_thin_ptr(&raw mut *param);
+            } else {
+                account_live_droppable(ptr, &mut live_ext_bytes, &mut live_owned);
+                surviving_old.push(ptr);
+            }
+        };
+
+        for p in young_drops.drain(..) {
+            process(p);
+        }
+        for mutator in roots.mutators {
+            if !mutator.local_droppables.is_null() {
+                for p in unsafe { (*mutator.local_droppables).drain(..) } {
+                    process(p);
                 }
-            },
-            ObjectLayout::Tuple => unsafe {
-                let mut tup = obj_ptr.cast::<TupleObject>().as_mut();
-                for slot in tup.data_mut() {
-                    self.forward_thin_ptr(&raw mut slot.ty);
-                    self.forward_value(&raw mut slot.value, false);
-                }
-            },
-            ObjectLayout::EnumVariant => unsafe {
-                let ev = addr as *mut EnumVariantObject;
-                self.forward_thin_ptr(&raw mut (*ev).owner);
-            },
-            // Pointer-free semi-space leaves and arena-resident metadata objects.
-            ObjectLayout::SmolString
-            | ObjectLayout::String
-            | ObjectLayout::StringSlice
-            | ObjectLayout::Bytes
-            | ObjectLayout::BigInt
-            | ObjectLayout::MapIndex
-            | ObjectLayout::Type
-            | ObjectLayout::RawFunction
-            | ObjectLayout::Class
-            | ObjectLayout::Enum
-            | ObjectLayout::Interface
-            | ObjectLayout::ImplRule
-            | ObjectLayout::ImplRuleTable
-            | ObjectLayout::Package => {}
-            ObjectLayout::Tombstone => {
-                let hdr = unsafe { &*(addr as *const ObjectHeader) };
-                panic!(
-                    "GC scan encountered Tombstone in to-space at {addr:#x} (header layout={:?})",
-                    hdr.layout
-                );
+            }
+        }
+        for p in old_drops.drain(..) {
+            process(p);
+        }
+        for p in los_drops.drain(..) {
+            process(p);
+        }
+
+        *old_drops = surviving_old;
+        *los_drops = surviving_los;
+    }
+
+    heap.owned_live_after_gc
+        .store(live_owned, Ordering::Relaxed);
+    heap.owned_since_gc.store(0, Ordering::Relaxed);
+    heap.external_bytes_live
+        .store(live_ext_bytes, Ordering::Relaxed);
+    heap.external_bytes_since_gc.store(0, Ordering::Relaxed);
+
+    // 5. Sync `object_start_bitmap = mark_bitmap` on every live Immix block
+    //    (erases ALL dead objects, even those sharing a 128B line with a live neighbor!).
+    let mut evac_candidates: Vec<usize> = Vec::new();
+    {
+        let spaces = heap.spaces_mut(stw);
+        let mut evac_budget_used = 0usize;
+        for (idx, blk) in spaces.immix.blocks.iter_mut().enumerate() {
+            if matches!(blk.state, BlockState::Free | BlockState::PendingEntomb) {
+                continue;
+            }
+            blk.object_start_bitmap = blk.mark_bitmap;
+            if blk.live_bytes > 0
+                && (blk.live_bytes as usize) < DEFRAG_LIVE_THRESHOLD
+                && !blk.has_pending_entomb
+                && evac_budget_used + (blk.live_bytes as usize) <= DEFRAG_BUDGET_BYTES
+            {
+                evac_candidates.push(idx);
+                evac_budget_used += blk.live_bytes as usize;
+            }
+        }
+    }
+
+    // 6. Optional Bounded Opportunistic Defragmentation (only when >= 4 sparse blocks exist).
+    let mut defrag_blocks_evacuated = 0usize;
+    if evac_candidates.len() >= 4 {
+        defrag_blocks_evacuated = evac_candidates.len();
+        {
+            let spaces = heap.spaces_mut(stw);
+            // Reset active pools so defrag allocates strictly into fresh/free blocks.
+            spaces.immix.scan_pool.reset_active();
+            spaces.immix.noscan_pool.reset_active();
+            for &idx in &evac_candidates {
+                spaces.immix.block_mut(idx).state = BlockState::Evacuating;
             }
         }
 
-        size
+        // Evacuate live objects from each `Evacuating` block into fresh Immix blocks.
+        for &src_idx in &evac_candidates {
+            let (is_noscan, live_addrs): (bool, Vec<usize>) = {
+                let spaces = unsafe { &*heap.spaces.get() };
+                let blk = spaces.immix.block(src_idx);
+                let mut addrs = Vec::new();
+                blk.for_each_marked_object(|a| addrs.push(a));
+                (blk.is_noscan, addrs)
+            };
+
+            for old_addr in live_addrs {
+                let size = unsafe { object_byte_size(old_addr) };
+                let new_addr = {
+                    let spaces = unsafe { &mut *heap.spaces.get() };
+                    spaces
+                        .immix
+                        .alloc_for_defrag(stw, size, is_noscan, &heap.va, &heap.cards)
+                };
+                unsafe {
+                    ptr::copy_nonoverlapping(old_addr as *const u8, new_addr as *mut u8, size);
+                    let old_obj =
+                        ThinPtr::<Object>::from_addr(NonNull::new_unchecked(old_addr as *mut ()));
+                    let new_obj =
+                        ThinPtr::<Object>::from_addr(NonNull::new_unchecked(new_addr as *mut ()));
+                    old_obj.as_mut().forward(new_obj);
+                }
+            }
+        }
+
+        // Fixup pass: rewrite every pointer referencing an `Evacuating` block!
+        let mut fixup = DefragFixup { heap };
+        walk_all_roots(heap, roots, &mut outcome.cleanup_instances, &mut fixup);
+
+        // Fixup `old_droppables` and `old_cleanup_instances`.
+        for p in heap.old_droppables.lock().unwrap().iter_mut() {
+            unsafe { fixup.fixup_word((&raw mut *p).cast::<usize>()) };
+        }
+        for p in heap.old_cleanup_instances.lock().unwrap().iter_mut() {
+            unsafe { fixup.fixup_word((&raw mut *p).cast::<usize>()) };
+        }
+
+        // Fixup all marked objects in non-evacuating `scan_blocks` & live non-`noscan` LOS.
+        let block_count = unsafe { &*heap.spaces.get() }.immix.blocks.len();
+        for blk_idx in 0..block_count {
+            let live_addrs: Vec<usize> = {
+                let spaces = unsafe { &*heap.spaces.get() };
+                let blk = spaces.immix.block(blk_idx);
+                if blk.is_noscan
+                    || matches!(
+                        blk.state,
+                        BlockState::Free | BlockState::Evacuating | BlockState::PendingEntomb
+                    )
+                {
+                    continue;
+                }
+                let mut addrs = Vec::new();
+                blk.for_each_marked_object(|a| addrs.push(a));
+                addrs
+            };
+            for obj_addr in live_addrs {
+                unsafe {
+                    scan_object_slots(obj_addr, 0, usize::MAX, false, |slot| match slot {
+                        SlotRef::Word(w) => fixup.fixup_word(w),
+                        SlotRef::Value(v) => fixup.fixup_value(v),
+                    });
+                }
+            }
+        }
+        let live_los: Vec<usize> = {
+            let los = heap.los.lock().unwrap();
+            los.objects
+                .values()
+                .filter(|e| e.marked && !e.is_noscan && !e.pending_entomb)
+                .map(|e| e.start)
+                .collect()
+        };
+        for los_addr in live_los {
+            unsafe {
+                scan_object_slots(los_addr, 0, usize::MAX, false, |slot| match slot {
+                    SlotRef::Word(w) => fixup.fixup_word(w),
+                    SlotRef::Value(v) => fixup.fixup_value(v),
+                });
+            }
+        }
+
+        // Reset all evacuated blocks to `Free`!
+        let spaces = heap.spaces_mut(stw);
+        for &idx in &evac_candidates {
+            spaces.immix.block_mut(idx).reset_to_free();
+            spaces.immix.free_blocks.push(idx);
+        }
+        spaces.immix.total_defrag_blocks += defrag_blocks_evacuated as u64;
+    }
+
+    // 7. Classify & sweep all Immix blocks, sweep unmarked LOS, clean all cards!
+    let mut retired_immix_blocks = Vec::new();
+    let (old_live_bytes, old_committed_bytes) = {
+        let spaces = heap.spaces_mut(stw);
+        spaces.immix.scan_pool.reset_active();
+        spaces.immix.scan_pool.recyclable.clear();
+        spaces.immix.noscan_pool.reset_active();
+        spaces.immix.noscan_pool.recyclable.clear();
+        spaces.immix.free_blocks.clear();
+
+        let mut total_old_live = 0usize;
+        for idx in 0..spaces.immix.blocks.len() {
+            let state = spaces.immix.blocks[idx].state;
+            if state == BlockState::PendingEntomb {
+                continue;
+            }
+            if spaces.immix.blocks[idx].has_pending_entomb {
+                total_old_live += spaces.immix.blocks[idx].live_bytes as usize;
+                spaces.immix.blocks[idx].state = BlockState::PendingEntomb;
+                retired_immix_blocks.push(idx);
+            } else if spaces.immix.blocks[idx].live_bytes == 0 {
+                spaces.immix.blocks[idx].reset_to_free();
+                spaces.immix.free_blocks.push(idx);
+            } else {
+                total_old_live += spaces.immix.blocks[idx].live_bytes as usize;
+                if spaces.immix.blocks[idx].has_free_lines() {
+                    #[cfg(feature = "gc_verifier")]
+                    spaces.immix.blocks[idx].poison_free_lines();
+                    spaces.immix.blocks[idx].state = BlockState::Recyclable;
+                    if spaces.immix.blocks[idx].is_noscan {
+                        spaces.immix.noscan_pool.recyclable.push(idx);
+                    } else {
+                        spaces.immix.scan_pool.recyclable.push(idx);
+                    }
+                } else {
+                    spaces.immix.blocks[idx].state = BlockState::Full;
+                }
+            }
+        }
+        spaces.immix.live_bytes_after_major = total_old_live;
+        spaces.immix.bytes_promoted_since_major = 0;
+        spaces.immix.release_surplus_free_pages(&heap.va);
+
+        // Clean ALL committed Old-Gen cards to `CARD_CLEAN` (zero Nursery pointers exist!).
+        let old_base = spaces.immix.old_base;
+        let old_committed_end = spaces.immix.committed_end();
+        let committed = spaces.immix.committed_bytes();
+        if old_committed_end > old_base {
+            heap.cards.clean_range(stw, old_base, old_committed_end);
+        }
+        (total_old_live, committed)
+    };
+
+    let (_freed_los, los_live_bytes) = {
+        let mut los = heap.los.lock().unwrap();
+        let res = los.sweep_unmarked(stw, &heap.va, &heap.cards);
+        // Clean cards of all surviving LOS objects (zero Nursery pointers exist!).
+        for entry in los.objects.values() {
+            if !entry.pending_entomb {
+                heap.cards
+                    .clean_range(stw, entry.start, entry.start + entry.mapped_len);
+            }
+        }
+        res
+    };
+
+    // 8. Queue post-STW `PendingEntombs` batches (or recycle `from_slot` immediately).
+    if dead_young.is_empty() {
+        heap.recycle_nursery_slot(from_slot);
+    } else {
+        outcome.pending_entombs.push(PendingEntombs {
+            retired_nursery_slot: Some(from_slot),
+            retired_immix_blocks: Vec::new(),
+            retired_los_starts: Vec::new(),
+            dead: dead_young,
+        });
+    }
+    if !dead_old.is_empty() || !dead_los.is_empty() {
+        let mut combined_dead = dead_old;
+        combined_dead.extend(dead_los);
+        outcome.pending_entombs.push(PendingEntombs {
+            retired_nursery_slot: None,
+            retired_immix_blocks,
+            retired_los_starts,
+            dead: combined_dead,
+        });
+    }
+
+    // 9. Publish clean empty Nursery (`to_slot`) & update next Major GC trigger!
+    {
+        let spaces = heap.spaces_mut(stw);
+        spaces.active_slot = to_slot;
+        spaces.nursery_size = to_size;
+        spaces.age_mark = to_start;
+        let total_old_los = old_live_bytes + los_live_bytes;
+        spaces.major_gc_trigger = (total_old_los / 2).max(spaces.min_major_trigger);
+    }
+    heap.publish_space_after_gc(stw, to_start, to_size, to_start, true);
+
+    #[cfg(feature = "gc_verifier")]
+    verify_immix_bitmaps_after_major(heap, stw);
+
+    outcome.is_major = true;
+    outcome.live_bytes = old_live_bytes + los_live_bytes;
+    outcome.promoted_bytes += promoted_bytes;
+    outcome.old_live_bytes = old_live_bytes;
+    outcome.old_committed_bytes = old_committed_bytes;
+    outcome.los_live_bytes = los_live_bytes;
+    outcome.defrag_blocks_evacuated += defrag_blocks_evacuated;
+    outcome
+}
+
+// ============================================================================
+// `--features gc_verifier` Full-Heap Verification Passes
+// ============================================================================
+
+/// Walks EVERY live object in Old-Gen `scan_blocks` and LOS before Minor GC and
+/// panics with full diagnostics if ANY Old→Young pointer sits on a clean (`0xFF`) card!
+#[cfg(feature = "gc_verifier")]
+fn verify_card_table_before_minor(heap: &Heap, _stw: &StwGuard<'_>) {
+    let spaces = unsafe { &*heap.spaces.get() };
+    let from_start = spaces.active_nursery_start();
+    let from_end = spaces.active_nursery_end();
+
+    let check_slot = |host_addr: usize, slot_addr: usize, target_addr: usize| {
+        if target_addr >= from_start && target_addr < from_end {
+            let card = heap.cards.get_card(slot_addr);
+            if card != crate::card_table::CARD_DIRTY {
+                let host_layout = unsafe {
+                    ThinPtr::<Object>::from_addr(NonNull::new_unchecked(host_addr as *mut ()))
+                        .as_ref()
+                        .layout()
+                };
+                panic!(
+                    "gc_verifier: MISSED WRITE BARRIER! Old->Young pointer in {host_layout:?} at host={host_addr:#x} slot={slot_addr:#x} -> young={target_addr:#x} has clean card={card:#04x}"
+                );
+            }
+        }
+    };
+
+    for blk in &spaces.immix.blocks {
+        if blk.is_noscan
+            || matches!(
+                blk.state,
+                BlockState::Free | BlockState::Evacuating | BlockState::PendingEntomb
+            )
+        {
+            continue;
+        }
+        blk.for_each_live_object(|obj_addr| unsafe {
+            scan_object_slots(obj_addr, 0, usize::MAX, false, |slot| match slot {
+                SlotRef::Word(w) => check_slot(obj_addr, w as usize, *w),
+                SlotRef::Value(v) => {
+                    let val = *v;
+                    if let Some(p) = val.as_ptr() {
+                        check_slot(obj_addr, v as usize, p.addr().as_ptr() as usize);
+                    }
+                }
+            });
+        });
+    }
+
+    let los = heap.los.lock().unwrap();
+    verify_los_cards(&los, check_slot);
+}
+
+#[cfg(feature = "gc_verifier")]
+fn verify_los_cards(los: &LosSpace, mut check_slot: impl FnMut(usize, usize, usize)) {
+    for entry in los.objects.values() {
+        if entry.is_noscan || entry.pending_entomb {
+            continue;
+        }
+        let obj_addr = entry.start;
+        unsafe {
+            scan_object_slots(obj_addr, 0, usize::MAX, false, |slot| match slot {
+                SlotRef::Word(w) => check_slot(obj_addr, w as usize, *w),
+                SlotRef::Value(v) => {
+                    let val = *v;
+                    if let Some(p) = val.as_ptr() {
+                        check_slot(obj_addr, v as usize, p.addr().as_ptr() as usize);
+                    }
+                }
+            });
+        }
+    }
+}
+
+/// Verifies after every Major GC that `mark_bitmap == object_start_bitmap` and
+/// every byte `[obj, obj + size)` of every live object lies inside marked lines!
+#[cfg(feature = "gc_verifier")]
+fn verify_immix_bitmaps_after_major(heap: &Heap, _stw: &StwGuard<'_>) {
+    let spaces = unsafe { &*heap.spaces.get() };
+    for blk in &spaces.immix.blocks {
+        if matches!(blk.state, BlockState::Free | BlockState::PendingEntomb) {
+            continue;
+        }
+        blk.for_each_live_object(|addr| {
+            assert!(
+                blk.is_marked(addr),
+                "gc_verifier: live object at {addr:#x} in block {:#x} missing mark_bitmap bit",
+                blk.start_addr
+            );
+            let size = unsafe { object_byte_size(addr) };
+            assert!(
+                addr + size <= blk.end_addr(),
+                "gc_verifier: object at {addr:#x} size={size} overflows block {:#x}",
+                blk.start_addr
+            );
+            let first_l = (addr - blk.start_addr) >> crate::immix::IMMIX_LINE_SHIFT;
+            let last_l = (addr + size - 1 - blk.start_addr) >> crate::immix::IMMIX_LINE_SHIFT;
+            for l in first_l..=last_l {
+                assert_eq!(
+                    blk.line_mark_table[l], 1,
+                    "gc_verifier: object at {addr:#x} size={size} touches unmarked line {l}"
+                );
+            }
+        });
     }
 }

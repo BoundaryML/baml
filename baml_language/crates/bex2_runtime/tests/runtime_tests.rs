@@ -654,13 +654,14 @@ fn cheney_gc_stress_cyclic_dag_and_growth() {
         let a_slots = instance_slots_ptr(value_as_raw_ptr(w.get_root(ra)));
         let b_slots = instance_slots_ptr(value_as_raw_ptr(w.get_root(rb)));
         let s_val = w.get_root(rs);
-        (*a_slots.add(0)).store_pub(Value::int(11));
-        (*a_slots.add(1)).store_pub(w.get_root(rb));
-        (*a_slots.add(2)).store_pub(s_val);
+        let no_gc = w.no_gc();
+        w.heap().store_slot(no_gc, &*a_slots.add(0), Value::int(11));
+        w.heap().store_slot(no_gc, &*a_slots.add(1), w.get_root(rb));
+        w.heap().store_slot(no_gc, &*a_slots.add(2), s_val);
 
-        (*b_slots.add(0)).store_pub(Value::int(22));
-        (*b_slots.add(1)).store_pub(w.get_root(ra));
-        (*b_slots.add(2)).store_pub(s_val);
+        w.heap().store_slot(no_gc, &*b_slots.add(0), Value::int(22));
+        w.heap().store_slot(no_gc, &*b_slots.add(1), w.get_root(ra));
+        w.heap().store_slot(no_gc, &*b_slots.add(2), s_val);
     }
 
     w.set_global(0, w.get_root(ra));
@@ -700,13 +701,13 @@ fn cheney_gc_stress_cyclic_dag_and_growth() {
         "expected multiple GC cycles"
     );
     assert!(
-        w.runtime().heap.space_size() > 512,
-        "expected semi-space to grow"
+        unsafe { w.runtime().heap.old_live_bytes() } > 512,
+        "expected live cyclic DAG + 120-element array promoted to Old-Gen (> 512B)"
     );
     assert_ne!(
         w.runtime().heap.space_start(),
         initial_space_start,
-        "active space should have moved"
+        "active nursery slot should have rotated"
     );
 
     let a = w.get_global(0);
@@ -1002,21 +1003,56 @@ fn p0_9_all_active_heap_layouts_have_valid_sizes() {
     let m = meta();
     let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 64 * 1024);
 
-    // Allocate real instances of every GC heap layout and check `object_byte_size`.
-    let values = [
-        w.alloc_string_val("smol"),
-        w.alloc_string_val("this-string-is-longer-than-29-bytes-for-heap-string-object"),
-        w.alloc_bytes_val(&[1, 2, 3]),
-        w.alloc_bigint_i128_val(42),
-        w.alloc_array_val(4, thin_type(m.ty_int)),
-        w.alloc_map_val(4, thin_type(m.ty_string), thin_type(m.ty_int)),
-        w.alloc_cell_val(Value::int(1)),
-        unsafe { w.alloc_instance_val(m.node_class) },
-        unsafe { alloc_test_rust_inst(&mut w, Some(m.rust_box_class), ptr::null_mut(), None) },
-        w.alloc_tuple_val(&[Value::int(7)]),
+    // Allocate real instances of every GC heap layout (rooted across allocations
+    // so `BAML_GC_STRESS=1` keeps each one live) and check `object_byte_size`.
+    let roots = [
+        {
+            let v = w.alloc_string_val("smol");
+            w.push_root(v)
+        },
+        {
+            let v =
+                w.alloc_string_val("this-string-is-longer-than-29-bytes-for-heap-string-object");
+            w.push_root(v)
+        },
+        {
+            let v = w.alloc_bytes_val(&[1, 2, 3]);
+            w.push_root(v)
+        },
+        {
+            let v = w.alloc_bigint_i128_val(42);
+            w.push_root(v)
+        },
+        {
+            let v = w.alloc_array_val(4, thin_type(m.ty_int));
+            w.push_root(v)
+        },
+        {
+            let v = w.alloc_map_val(4, thin_type(m.ty_string), thin_type(m.ty_int));
+            w.push_root(v)
+        },
+        {
+            let v = w.alloc_cell_val(Value::int(1));
+            w.push_root(v)
+        },
+        {
+            let v = unsafe { w.alloc_instance_val(m.node_class) };
+            w.push_root(v)
+        },
+        {
+            let v = unsafe {
+                alloc_test_rust_inst(&mut w, Some(m.rust_box_class), ptr::null_mut(), None)
+            };
+            w.push_root(v)
+        },
+        {
+            let v = w.alloc_tuple_val(&[Value::int(7)]);
+            w.push_root(v)
+        },
     ];
 
-    for val in values {
+    for r in roots {
+        let val = w.get_root(r);
         let addr = value_as_raw_ptr(val) as usize;
         let sz = unsafe { object_byte_size(addr) };
         assert!(
@@ -1254,7 +1290,11 @@ unsafe extern "C" fn custom_from_json_with_gc(
     let inst_val = w.get_root(r_inst);
     let trans_val = w.get_root(r_trans);
     unsafe {
-        (*instance_slots_ptr(value_as_raw_ptr(inst_val))).store_pub(trans_val);
+        w.heap().store_slot(
+            w.no_gc(),
+            &*instance_slots_ptr(value_as_raw_ptr(inst_val)),
+            trans_val,
+        );
         *out = inst_val;
     }
     w.pop_roots_to(mark);
@@ -1489,8 +1529,9 @@ fn bigint_json_stringify_and_parse_roundtrip() {
         let cur_lbl = w.get_root(r_lbl);
         unsafe {
             let slots = instance_slots_ptr(value_as_raw_ptr(cur_fresh));
-            (*slots.add(0)).store_pub(cur_lbl);
-            (*slots.add(1)).store_pub(bi_val);
+            let no_gc = w.no_gc();
+            w.heap().store_slot(no_gc, &*slots.add(0), cur_lbl);
+            w.heap().store_slot(no_gc, &*slots.add(1), bi_val);
         }
         let (fh, fp) = value_to_parts(w.get_root(r_fresh));
         let mut c_out = Value::NULL;
@@ -1833,9 +1874,10 @@ fn ops_strings_arrays_eq_type_tests_and_virtual_dispatch() {
     let world = w.alloc_string_val("world");
     let cur_hello = w.get_root(r_hello);
     let concat = unsafe { string_concat(&mut w, cur_hello, world) };
-    assert_eq!(unsafe { string_len(concat) }, 11);
+    let r_concat = w.push_root(concat);
+    assert_eq!(unsafe { string_len(w.get_root(r_concat)) }, 11);
     let expected = w.alloc_string_val("hello world");
-    assert!(unsafe { string_eq(concat, expected) });
+    assert!(unsafe { string_eq(w.get_root(r_concat), expected) });
 
     let arr = w.alloc_array_val(0, thin_type(m.ty_int));
     let r_arr = w.push_root(arr);
@@ -1913,10 +1955,11 @@ fn p1_8_cycle_guards_prevent_stack_overflow() {
     unsafe {
         let s1 = instance_slots_ptr(value_as_raw_ptr(w.get_root(r1)));
         let s2 = instance_slots_ptr(value_as_raw_ptr(w.get_root(r2)));
-        (*s1.add(0)).store_pub(Value::int(1));
-        (*s1.add(1)).store_pub(w.get_root(r1));
-        (*s2.add(0)).store_pub(Value::int(1));
-        (*s2.add(1)).store_pub(w.get_root(r2));
+        let no_gc = w.no_gc();
+        w.heap().store_slot(no_gc, &*s1.add(0), Value::int(1));
+        w.heap().store_slot(no_gc, &*s1.add(1), w.get_root(r1));
+        w.heap().store_slot(no_gc, &*s2.add(0), Value::int(1));
+        w.heap().store_slot(no_gc, &*s2.add(1), w.get_root(r2));
     }
 
     let v1 = w.get_root(r1);
@@ -1943,42 +1986,47 @@ fn geometric_semi_space_sizing_reuses_spare_and_shrinks_when_live_drops() {
         w.push_root(n);
     }
 
-    w.collect(0);
-    w.collect(0);
-    w.collect(0);
-
-    assert_eq!(w.runtime().heap.space_size(), 8 * 1024);
+    // Major GC promotes live nursery objects into Old-Gen Immix while keeping
+    // the nursery slot ring bounded and rotating through pre-reserved VA slots.
+    let rep1 = w.collect(0);
+    assert!(rep1.stats.old_live_bytes > 0);
     let addr_a = w.runtime().heap.space_start();
     let (addr_b, spare_size) = unsafe { w.runtime().heap.spare_info() }.expect("spare present");
-    assert_eq!(spare_size, 8 * 1024);
+    assert_eq!(spare_size, w.runtime().heap.space_size());
     assert_ne!(addr_a, addr_b);
 
     for _ in 0..7 {
         let n = unsafe { w.alloc_instance_val(m.node_class) };
         w.push_root(n);
+        let prev = w.runtime().heap.space_start();
         w.collect(0);
-        assert_eq!(w.runtime().heap.space_size(), 8 * 1024);
-        let cur = w.runtime().heap.space_start();
-        assert!(cur == addr_a || cur == addr_b);
+        assert_ne!(w.runtime().heap.space_start(), prev);
     }
 
-    // Grow much further, then drop all live roots and verify heap shrinks back toward initial size!
-    for _ in 0..200 {
+    // Allocate many long-lived objects so Old-Gen Immix grows multiple blocks,
+    // then drop all roots and verify Major GC reclaims Old-Gen back to 0 live bytes!
+    for _ in 0..800 {
         let n = unsafe { w.alloc_instance_val(m.node_class) };
         w.push_root(n);
     }
-    w.collect(0);
-    w.collect(0);
-    let peak = w.runtime().heap.space_size();
-    assert!(peak >= 64 * 1024);
+    let peak_rep = w.collect(0);
+    let peak_old_live = peak_rep.stats.old_live_bytes;
+    let peak_committed = peak_rep.stats.old_committed_bytes;
+    assert!(
+        peak_old_live >= 64 * 1024,
+        "expected >= 64 KiB promoted to Old-Gen, got {peak_old_live}"
+    );
+    assert!(peak_committed >= 64 * 1024);
 
     w.pop_roots_to(0);
-    w.collect(0);
-    w.collect(0);
-    assert!(
-        w.runtime().heap.space_size() < peak,
-        "expected heap space to shrink after live data dropped (peak={peak}, now={})",
-        w.runtime().heap.space_size()
+    let after_rep = w.collect(0);
+    assert_eq!(
+        after_rep.stats.old_live_bytes, 0,
+        "expected all Old-Gen objects to be reclaimed after dropping roots"
+    );
+    assert_eq!(
+        after_rep.stats.live_bytes, 0,
+        "expected 0 live bytes after dropping all roots"
     );
 }
 
@@ -2284,7 +2332,7 @@ fn atomic_value_128_no_tearing_under_multithreaded_contention() {
                         check_untorn(observed);
                     }
                     _ => {
-                        slot.store_pub(next);
+                        unsafe { slot.store_pub_unbarriered(next) };
                         let observed = slot.get_relaxed();
                         check_untorn(observed);
                     }
@@ -2739,5 +2787,21 @@ fn native_abi_exports_match_baml_native_rt_imports_one_to_one() {
     assert!(
         extra_exports.is_empty() && missing_exports.is_empty(),
         "baml_native_rt_* C-ABI drift detected!\n  extra exports in bex2_runtime/src/native_abi.rs: {extra_exports:?}\n  missing exports expected by baml_native_rt/Cranelift: {missing_exports:?}"
+    );
+
+    // Also verify `baml_native_rt::__glue` card-table write-barrier constants stay
+    // locked to `bex2_abi::OS_WORKER_CARD_TABLE_BIAS_OFFSET` and `bex2_abi::CARD_SHIFT`.
+    let expected_bias_line = format!(
+        "pub const CARD_TABLE_BIAS_OFFSET: usize = {};",
+        bex2_abi::OS_WORKER_CARD_TABLE_BIAS_OFFSET
+    );
+    let expected_shift_line = format!("pub const CARD_SHIFT: usize = {};", bex2_abi::CARD_SHIFT);
+    assert!(
+        native_rt_rs.contains(&expected_bias_line),
+        "baml_native_rt/src/lib.rs CARD_TABLE_BIAS_OFFSET drifted from bex2_abi ({expected_bias_line})"
+    );
+    assert!(
+        native_rt_rs.contains(&expected_shift_line),
+        "baml_native_rt/src/lib.rs CARD_SHIFT drifted from bex2_abi ({expected_shift_line})"
     );
 }

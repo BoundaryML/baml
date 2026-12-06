@@ -1,29 +1,39 @@
-//! Shared Cheney two-space heap with lock-free TLAB carving, first-class
-//! [`PackageArena`] registration, permanent [`Sentinels`], and unified
-//! droppable-object / cleanup-instance tracking.
+//! Shared STW Generational Immix (`GenImmix`) + Large Object Space (LOS) +
+//! 512-byte Conditional Card Table heap with lock-free Nursery TLAB carving,
+//! zero-cost proof-gated access ([`NoGc`], [`StwGuard`], [`FreshNursery`]),
+//! first-class [`PackageArena`] registration, permanent [`Sentinels`], and
+//! generational droppable-object / cleanup-instance tracking.
 
 use std::{
     cell::UnsafeCell,
     sync::{
-        Mutex,
+        Condvar, Mutex,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
 };
 
 use bex2_heap_types::{
-    InstanceObject, Object, PackageArena, PackageObject, RustInstanceObject, ThinPtr,
+    ArrayObject, ArrayStorageObject, FutureObject, InstanceObject, MapEntriesObject,
+    MapIndexObject, MapObject, Object, ObjectLayout, PackageArena, PackageObject,
+    RustInstanceObject, SharedValue, ThinPtr, Value, atomic_store_u128_pub,
 };
 
 use crate::{
+    card_table::{CARD_DIRTY, CardTable},
+    immix::ImmixSpace,
     layout::{VALUE_ALIGN, checked_align_up_16},
+    los::{LOS_THRESHOLD, LosSpace},
+    proofs::{FreshNursery, ImmediateValue, NoGc, StwGuard},
     sentinels::Sentinels,
-    space::{LINEAR_GROWTH_THRESHOLD, Space},
+    space::os_page_size,
+    va_arena::HeapVaLayout,
 };
 
-/// Initial semi-space size (8 MiB).
-pub const INITIAL_SPACE_SIZE: usize = 8 * 1024 * 1024;
+/// Default initial Nursery semi-space size (16 MiB for production heaps;
+/// smaller `with_initial_size` values are honored for tests).
+pub const INITIAL_SPACE_SIZE: usize = 16 * 1024 * 1024;
 
-/// Multiplier applied to `(live + needed)` when sizing the next semi-space.
+/// Legacy constant retained for API compatibility.
 pub const SPACE_PER_LIVE: usize = 4;
 
 /// Minimum number of newly allocated `RustInstanceObject`s before forcing a collection.
@@ -41,11 +51,32 @@ pub const MIN_TLAB_SIZE: usize = 16 * 1024;
 /// Maximum private TLAB refill chunk size (256 KiB).
 pub const MAX_TLAB_SIZE: usize = 256 * 1024;
 
-/// Allocations larger than 16 KiB (or `> tlab_size / 4`) carve directly from
-/// `heap.bump` without discarding the active TLAB.
-pub const OVERSIZED_ALLOC_THRESHOLD: usize = 16 * 1024;
+/// Allocations strictly larger than [`LOS_THRESHOLD`] (8 KiB) go directly to
+/// the non-moving Large Object Space (LOS) without discarding the active TLAB.
+pub const OVERSIZED_ALLOC_THRESHOLD: usize = LOS_THRESHOLD;
 
-/// Computes the per-mutator TLAB chunk size for a space of `space_size` bytes
+/// Number of Nursery VA slots carved inside `[nursery_base, nursery_end)`.
+/// Having 4 slots allows post-STW `PendingEntombs` to run concurrently in
+/// `in_native` while subsequent Minor GCs flip cleanly into another free slot.
+pub const NURSERY_SLOT_COUNT: usize = 4;
+
+/// Returns `true` if `layout` has ZERO outgoing GC pointers and should live in
+/// Old-Gen `noscan_blocks` / `noscan` LOS entries.
+#[inline]
+pub const fn is_noscan_layout(layout: ObjectLayout) -> bool {
+    matches!(
+        layout,
+        ObjectLayout::SmolString
+            | ObjectLayout::String
+            | ObjectLayout::StringSlice
+            | ObjectLayout::Bytes
+            | ObjectLayout::BigInt
+            | ObjectLayout::MapIndex
+            | ObjectLayout::Type
+    )
+}
+
+/// Computes the per-mutator TLAB chunk size for a Nursery of `space_size` bytes
 /// shared across `num_mutators` active mutators.
 #[inline]
 pub fn compute_tlab_size(space_size: usize, num_mutators: usize) -> usize {
@@ -57,12 +88,74 @@ pub fn compute_tlab_size(space_size: usize, num_mutators: usize) -> usize {
     desired & !(VALUE_ALIGN - 1)
 }
 
-/// Mutable semi-space storage mutated exclusively during Stop-The-World GC.
-pub struct HeapSpaces {
-    pub space: Space,
-    pub spare: Option<Space>,
-    pub initial_space_size: usize,
-    pub next_space_size: usize,
+/// Tracks one of the `NURSERY_SLOT_COUNT` virtual slots inside `va.nursery_base..va.nursery_end`.
+#[derive(Clone, Copy, Debug)]
+pub struct NurserySlotMeta {
+    pub base: usize,
+    pub committed_len: usize,
+    pub pages_released: bool,
+}
+
+/// Mutable Nursery & Old-Gen Immix state mutated exclusively under [`StwGuard`]
+/// (except `release_entombed_blocks`, protected by `immix_recycle_lock`).
+pub struct GenSpaces {
+    /// Active Nursery (`from_space`) slot index in `0..NURSERY_SLOT_COUNT`.
+    pub active_slot: usize,
+    /// Logical byte size of the active Nursery semi-space (`<= slot_stride`).
+    pub nursery_size: usize,
+    /// Minimum/initial logical Nursery size.
+    pub initial_nursery_size: usize,
+    /// Maximum byte stride of each Nursery VA slot.
+    pub slot_stride: usize,
+    /// Age-mark pointer inside the active Nursery: objects at `addr < age_mark`
+    /// survived at least one Minor GC and promote to Old-Gen Immix on the next Minor GC.
+    pub age_mark: usize,
+    /// Per-slot virtual address & commit metadata.
+    pub nursery_slots: [NurserySlotMeta; NURSERY_SLOT_COUNT],
+    /// Old-Gen Immix 32 KiB block space (`scan_blocks` + `noscan_blocks`).
+    pub immix: ImmixSpace,
+    /// Minimum Old-Gen + LOS allocation trigger before escalating to a Major GC.
+    pub min_major_trigger: usize,
+    /// Current Old-Gen + LOS allocation delta threshold before triggering a Major GC.
+    pub major_gc_trigger: usize,
+}
+
+impl GenSpaces {
+    #[inline]
+    pub fn active_nursery_start(&self) -> usize {
+        self.nursery_slots[self.active_slot].base
+    }
+
+    #[inline]
+    pub fn active_nursery_end(&self) -> usize {
+        self.active_nursery_start() + self.nursery_size
+    }
+
+    /// Commits (and reclaims on Darwin) `[slot.base, slot.base + size)` and
+    /// ensures Nursery cards are committed & pre-dirtied (`CARD_DIRTY = 0x00`)
+    /// so writes into Nursery objects skip `strb` in the conditional barrier!
+    pub fn ensure_nursery_slot_committed(
+        &mut self,
+        slot_idx: usize,
+        size: usize,
+        va: &HeapVaLayout,
+        cards: &CardTable,
+    ) {
+        let page = os_page_size();
+        let need_commit = ((size + page - 1) & !(page - 1)).min(self.slot_stride);
+        let slot = &mut self.nursery_slots[slot_idx];
+        if need_commit > slot.committed_len {
+            let add_start = slot.base + slot.committed_len;
+            let add_len = need_commit - slot.committed_len;
+            va.va.commit(add_start, add_len);
+            cards.commit_for_heap_range(add_start, add_len, CARD_DIRTY);
+            slot.committed_len = need_commit;
+        }
+        if slot.pages_released {
+            va.va.reclaim_physical_pages(slot.base, slot.committed_len);
+            slot.pages_released = false;
+        }
+    }
 }
 
 /// A [`PackageArena`] registered with [`Heap`] for lifetime management and
@@ -78,29 +171,43 @@ pub struct RegisteredArena {
     pub packages: Vec<ThinPtr<PackageObject>>,
 }
 
-/// Shared two-space Cheney garbage-collected heap used concurrently by all
-/// [`crate::Mutator`]s via lock-free TLAB carving.
+/// Shared Generational Immix (`GenImmix`) + Large Object Space (LOS) +
+/// 512-byte Conditional Card Table garbage-collected heap.
 pub struct Heap {
-    /// Active & spare semi-spaces (mutated ONLY during Stop-The-World GC).
-    pub(crate) spaces: UnsafeCell<HeapSpaces>,
-    /// Spare semi-space returned after post-STW `PendingEntombs` finishes entombing.
-    pub(crate) recycled_spare: Mutex<Option<Space>>,
-    /// Cached start address of the active semi-space (for lock-free `contains()`).
+    /// Contiguous OS virtual memory arena (`[Nursery | Old Immix | LOS]`).
+    pub(crate) va: HeapVaLayout,
+    /// Flat 512-byte conditional card table covering `va`.
+    pub(crate) cards: CardTable,
+    /// STW-exclusive Nursery & Old-Gen Immix state.
+    pub(crate) spaces: UnsafeCell<GenSpaces>,
+    /// Pool of available Nursery slot indices (returned by post-STW `PendingEntombs`).
+    pub(crate) free_nursery_slots: Mutex<Vec<usize>>,
+    /// Signaled whenever post-STW `PendingEntombs` returns a retired Nursery slot.
+    pub(crate) nursery_slot_cv: Condvar,
+    /// Immix block indices released by post-STW `PendingEntombs`, drained at next STW.
+    pub(crate) recycled_immix_blocks: Mutex<Vec<usize>>,
+    /// Non-moving Large Object Space (`> 8 KiB`), locked on rare LOS allocations.
+    pub(crate) los: Mutex<LosSpace>,
+    /// Cached start address of the active Nursery semi-space.
     space_start: AtomicUsize,
-    /// Cached exclusive end address of the active semi-space.
+    /// Cached exclusive end address of the active Nursery semi-space.
     space_end: AtomicUsize,
-    /// Lock-free bump cursor inside `[space_start, space_end]` for carving
-    /// TLABs and oversized allocations.
+    /// Lock-free bump cursor inside `[space_start, space_end]` for carving TLABs.
     pub(crate) bump: AtomicUsize,
-    /// All live semi-space objects whose layout owns off-heap Rust resources
-    /// (`String`, `StringSlice`, `Bytes`, `RustInstance`, `HostClosure`, dynamic `Type`).
-    pub(crate) droppable_objects: Mutex<Vec<ThinPtr<Object>>>,
+    /// Droppable objects residing in Nursery (swept on every Minor GC).
+    pub(crate) young_droppables: Mutex<Vec<ThinPtr<Object>>>,
+    /// Droppable objects residing in Old-Gen Immix (swept ONLY on Major GC!).
+    pub(crate) old_droppables: Mutex<Vec<ThinPtr<Object>>>,
+    /// Droppable objects residing in LOS (swept ONLY on Major GC!).
+    pub(crate) los_droppables: Mutex<Vec<ThinPtr<Object>>>,
     /// Number of `RustInstanceObject`s allocated since the last GC.
     pub(crate) owned_since_gc: AtomicUsize,
     /// Number of `RustInstanceObject`s that survived the last GC.
     pub(crate) owned_live_after_gc: AtomicUsize,
-    /// All live instances whose `ClassObject::cleanup.is_some()`.
-    pub(crate) cleanup_instances: Mutex<Vec<ThinPtr<InstanceObject>>>,
+    /// Cleanup-registered instances residing in Nursery (checked on Minor GC).
+    pub(crate) young_cleanup_instances: Mutex<Vec<ThinPtr<InstanceObject>>>,
+    /// Cleanup-registered instances residing in Old-Gen / LOS (checked on Major GC).
+    pub(crate) old_cleanup_instances: Mutex<Vec<ThinPtr<InstanceObject>>>,
     /// Off-heap bytes allocated via `BytesObject` / `StringObject` since last GC.
     pub(crate) external_bytes_since_gc: AtomicUsize,
     /// Off-heap bytes that survived the last GC.
@@ -109,8 +216,12 @@ pub struct Heap {
     pub(crate) arenas: Mutex<Vec<RegisteredArena>>,
     /// Permanently-live singleton objects (`EMPTY_ARRAY_STORAGE`, `EMPTY_MAP_ENTRIES`, `UNKNOWN_TYPE`).
     sentinels: Sentinels,
-    /// Total completed STW GC cycles.
+    /// Total completed STW GC cycles (minor + major).
     collections: AtomicU64,
+    /// Total completed Minor GC cycles.
+    minor_collections: AtomicU64,
+    /// Total completed Major GC cycles.
+    major_collections: AtomicU64,
     /// When `true`, triggers a GC cycle on every allocation (from `BAML_GC_STRESS=1`).
     stress_gc: AtomicBool,
 }
@@ -119,41 +230,85 @@ unsafe impl Send for Heap {}
 unsafe impl Sync for Heap {}
 
 impl Heap {
-    /// Creates a new shared heap with the specified initial semi-space size.
+    /// Creates a new shared `GenImmix` heap with the specified initial Nursery size.
     pub fn with_initial_size(initial_size: usize) -> Self {
-        let size =
-            checked_align_up_16(initial_size.max(VALUE_ALIGN)).expect("initial heap size overflow");
+        let compact = initial_size < 1024 * 1024;
+        let va = HeapVaLayout::new(initial_size);
+        let cards = CardTable::new(va.heap_base(), va.total_len());
+
+        let nursery_va_len = va.nursery_end - va.nursery_base;
+        let slot_stride = nursery_va_len / NURSERY_SLOT_COUNT;
+        let aligned_initial = checked_align_up_16(initial_size.max(VALUE_ALIGN))
+            .expect("initial heap size overflow")
+            .min(slot_stride);
+
+        let mut nursery_slots = [NurserySlotMeta {
+            base: 0,
+            committed_len: 0,
+            pages_released: false,
+        }; NURSERY_SLOT_COUNT];
+        for (i, slot) in nursery_slots.iter_mut().enumerate() {
+            slot.base = va.nursery_base + i * slot_stride;
+        }
+
+        let immix = ImmixSpace::new(va.old_base, va.old_end, compact);
+        let los = LosSpace::new(va.los_base, va.los_end);
+
+        let min_major_trigger = if compact {
+            (aligned_initial * 4).max(64 * 1024)
+        } else {
+            32 * 1024 * 1024
+        };
+
+        let mut spaces = GenSpaces {
+            active_slot: 0,
+            nursery_size: aligned_initial,
+            initial_nursery_size: aligned_initial,
+            slot_stride,
+            age_mark: nursery_slots[0].base,
+            nursery_slots,
+            immix,
+            min_major_trigger,
+            major_gc_trigger: min_major_trigger,
+        };
+        spaces.ensure_nursery_slot_committed(0, aligned_initial, &va, &cards);
+        let start = spaces.active_nursery_start();
+        let end = spaces.active_nursery_end();
+
         let stress_gc = std::env::var("BAML_GC_STRESS")
             .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
             .unwrap_or(false);
-        let space = Space::new(size);
-        let start = space.start as usize;
-        let end = start + space.size;
+
         Self {
-            spaces: UnsafeCell::new(HeapSpaces {
-                space,
-                spare: None,
-                initial_space_size: size,
-                next_space_size: size,
-            }),
-            recycled_spare: Mutex::new(None),
+            va,
+            cards,
+            spaces: UnsafeCell::new(spaces),
+            free_nursery_slots: Mutex::new(vec![3, 2, 1]),
+            nursery_slot_cv: Condvar::new(),
+            recycled_immix_blocks: Mutex::new(Vec::new()),
+            los: Mutex::new(los),
             space_start: AtomicUsize::new(start),
             space_end: AtomicUsize::new(end),
             bump: AtomicUsize::new(start),
-            droppable_objects: Mutex::new(Vec::new()),
+            young_droppables: Mutex::new(Vec::new()),
+            old_droppables: Mutex::new(Vec::new()),
+            los_droppables: Mutex::new(Vec::new()),
             owned_since_gc: AtomicUsize::new(0),
             owned_live_after_gc: AtomicUsize::new(0),
-            cleanup_instances: Mutex::new(Vec::new()),
+            young_cleanup_instances: Mutex::new(Vec::new()),
+            old_cleanup_instances: Mutex::new(Vec::new()),
             external_bytes_since_gc: AtomicUsize::new(0),
             external_bytes_live: AtomicUsize::new(0),
             arenas: Mutex::new(Vec::new()),
             sentinels: Sentinels::new(),
             collections: AtomicU64::new(0),
+            minor_collections: AtomicU64::new(0),
+            major_collections: AtomicU64::new(0),
             stress_gc: AtomicBool::new(stress_gc),
         }
     }
 
-    /// Creates a new shared heap with the default 8 MiB initial semi-space.
+    /// Creates a new shared `GenImmix` heap with the default 16 MiB Nursery.
     pub fn new() -> Self {
         Self::with_initial_size(INITIAL_SPACE_SIZE)
     }
@@ -164,13 +319,19 @@ impl Heap {
         &self.sentinels
     }
 
-    /// Returns the start address of the currently active semi-space.
+    /// Biased 512B card-table base pointer cached in `MutatorHeader::card_table_bias`.
+    #[inline]
+    pub fn card_table_bias(&self) -> *mut u8 {
+        self.cards.bias_ptr()
+    }
+
+    /// Returns the start address of the currently active Nursery semi-space.
     #[inline]
     pub fn space_start(&self) -> usize {
         self.space_start.load(Ordering::Acquire)
     }
 
-    /// Returns the byte size of the currently active semi-space.
+    /// Returns the logical byte size of the currently active Nursery semi-space.
     #[inline]
     pub fn space_size(&self) -> usize {
         let start = self.space_start.load(Ordering::Acquire);
@@ -178,28 +339,83 @@ impl Heap {
         end.saturating_sub(start)
     }
 
-    /// Returns the current byte size of `spare`, if a spare semi-space is cached.
+    /// Returns `(start, size)` of an available spare Nursery slot, if one is free.
     ///
     /// # Safety
     /// Caller must ensure no Stop-The-World GC is concurrently mutating `spaces`.
     #[inline]
     pub unsafe fn spare_info(&self) -> Option<(usize, usize)> {
         let spaces = unsafe { &*self.spaces.get() };
-        spaces.spare.as_ref().map(|s| (s.start as usize, s.size))
+        let free = self.free_nursery_slots.lock().unwrap();
+        let &slot_idx = free.last()?;
+        Some((spaces.nursery_slots[slot_idx].base, spaces.nursery_size))
     }
 
-    /// Returns `true` if `addr` lies within the currently active semi-space.
+    /// Returns `true` if `addr` lies anywhere inside this heap's managed regions
+    /// (active Nursery, Old-Gen Immix, or LOS).
     #[inline]
     pub fn contains(&self, addr: usize) -> bool {
-        let start = self.space_start.load(Ordering::Acquire);
-        let end = self.space_end.load(Ordering::Acquire);
-        addr >= start && addr < end
+        self.va.contains(addr)
     }
 
-    /// Returns the number of completed Stop-The-World GC cycles.
+    /// Returns `true` if `addr` lies inside the Nursery virtual range.
+    #[inline]
+    pub fn in_nursery(&self, addr: usize) -> bool {
+        self.va.in_nursery(addr)
+    }
+
+    /// Returns `true` if `addr` lies inside the Old-Gen Immix virtual range.
+    #[inline]
+    pub fn in_old(&self, addr: usize) -> bool {
+        self.va.in_old(addr)
+    }
+
+    /// Returns `true` if `addr` lies inside the Large Object Space virtual range.
+    #[inline]
+    pub fn in_los(&self, addr: usize) -> bool {
+        self.va.in_los(addr)
+    }
+
+    /// Returns total committed Old-Gen Immix bytes (for telemetry/tests).
+    ///
+    /// # Safety
+    /// Must only be called when no STW GC is concurrently modifying Immix blocks.
+    pub unsafe fn old_committed_bytes(&self) -> usize {
+        let spaces = unsafe { &*self.spaces.get() };
+        spaces.immix.committed_bytes()
+    }
+
+    /// Returns total live Old-Gen + LOS bytes retained after the last Major GC.
+    ///
+    /// # Safety
+    /// Must only be called when no STW GC is concurrently modifying `spaces`.
+    pub unsafe fn old_live_bytes(&self) -> usize {
+        let spaces = unsafe { &*self.spaces.get() };
+        let los_live = self.los.lock().unwrap().live_bytes_after_major;
+        spaces.immix.live_bytes_after_major + los_live
+    }
+
+    /// Returns total live LOS bytes.
+    pub fn los_live_bytes(&self) -> usize {
+        self.los.lock().unwrap().total_live_bytes()
+    }
+
+    /// Returns the total number of completed Stop-The-World GC cycles (minor + major).
     #[inline]
     pub fn collections(&self) -> u64 {
         self.collections.load(Ordering::Acquire)
+    }
+
+    /// Returns the total number of completed Minor GC cycles.
+    #[inline]
+    pub fn minor_collections(&self) -> u64 {
+        self.minor_collections.load(Ordering::Acquire)
+    }
+
+    /// Returns the total number of completed Major GC cycles.
+    #[inline]
+    pub fn major_collections(&self) -> u64 {
+        self.major_collections.load(Ordering::Acquire)
     }
 
     /// Returns whether `BAML_GC_STRESS` mode is active.
@@ -213,6 +429,125 @@ impl Heap {
     pub fn set_stress_gc(&self, enabled: bool) {
         self.stress_gc.store(enabled, Ordering::Relaxed);
     }
+
+    // ========================================================================
+    // Zero-Cost Proof-Gated Write Barriers (Rust Runtime & Scheduler API)
+    // ========================================================================
+
+    /// Marks the 512B card containing `slot_addr` dirty (`CARD_DIRTY = 0x00`).
+    #[inline]
+    pub fn dirty_card(&self, slot_addr: usize) {
+        self.cards.dirty_card(slot_addr);
+    }
+
+    /// Marks all 512B cards covering `[start, start + len)` dirty.
+    #[inline]
+    pub fn dirty_card_range(&self, start: usize, len: usize) {
+        self.cards.dirty_range(start, len);
+    }
+
+    /// Marks `slot_addr`'s card dirty ONLY if `val.is_object()`.
+    #[inline]
+    pub fn write_barrier_value(&self, slot_addr: usize, val: Value) {
+        if val.is_object() {
+            self.cards.dirty_card(slot_addr);
+        }
+    }
+
+    /// Proof-gated heap slot write: publishes `val` atomically into `slot` and
+    /// fires the conditional 512B card mark whenever `val.is_object()`.
+    #[inline]
+    pub fn store_slot(&self, _no_gc: NoGc<'_>, slot: &SharedValue, val: Value) {
+        unsafe { slot.store_pub_unbarriered(val) };
+        if val.is_object() {
+            self.cards.dirty_card(std::ptr::from_ref(slot) as usize);
+        }
+    }
+
+    /// Proof-gated immediate write (`NULL`, `bool`, `int`, `float`): publishes
+    /// `val` atomically with **zero** write barrier!
+    #[inline]
+    pub fn store_immediate(&self, _no_gc: NoGc<'_>, slot: &SharedValue, val: ImmediateValue) {
+        unsafe { slot.store_pub_unbarriered(val.into_value()) };
+    }
+
+    /// Proof-gated initializing write into a brand-new Nursery object: skips
+    /// the write barrier safely because `FreshNursery` proves the host is young.
+    #[inline]
+    pub fn init_nursery_slot(&self, _fresh: &FreshNursery<'_>, slot: &SharedValue, val: Value) {
+        unsafe { slot.store_pub_unbarriered(val) };
+    }
+
+    /// Proof-gated atomic publication of `(len, storage)` on a locked
+    /// [`ArrayObject`], dirtying `arr`'s card so Minor GC observes both new
+    /// backing pointers AND shrunk lengths (for STW dead-tail clearing).
+    #[inline]
+    pub unsafe fn publish_array_len_and_storage(
+        &self,
+        _no_gc: NoGc<'_>,
+        arr: *mut ArrayObject,
+        len: usize,
+        storage: ThinPtr<ArrayStorageObject>,
+    ) {
+        let addr = storage.addr().as_ptr() as u64;
+        let packed = u128::from(len as u64) | (u128::from(addr) << 64);
+        unsafe {
+            atomic_store_u128_pub((&raw mut (*arr).len).cast::<u128>(), packed);
+        }
+        self.cards
+            .dirty_range(arr as usize, std::mem::size_of::<ArrayObject>());
+    }
+
+    /// Proof-gated atomic publication of `(entries, index)` on a locked
+    /// [`MapObject`], dirtying `map`'s card for generational tracking.
+    #[inline]
+    pub unsafe fn publish_map_backing(
+        &self,
+        _no_gc: NoGc<'_>,
+        map: *mut MapObject,
+        entries: ThinPtr<MapEntriesObject>,
+        index: Option<ThinPtr<MapIndexObject>>,
+    ) {
+        let e_addr = entries.addr().as_ptr() as u64;
+        let i_addr = index.map_or(0u64, |p| p.addr().as_ptr() as u64);
+        let packed = u128::from(e_addr) | (u128::from(i_addr) << 64);
+        unsafe {
+            atomic_store_u128_pub((&raw mut (*map).entries).cast::<u128>(), packed);
+        }
+        self.cards
+            .dirty_range(map as usize, std::mem::size_of::<MapObject>());
+    }
+
+    /// Proof-gated settlement write of `(value, trace)` on a [`FutureObject`],
+    /// dirtying `future`'s card whenever either field holds a heap object pointer.
+    #[inline]
+    pub unsafe fn write_future_settlement(
+        &self,
+        _no_gc: NoGc<'_>,
+        future: *mut FutureObject,
+        value: Value,
+        trace: Option<ThinPtr<Object>>,
+    ) {
+        unsafe {
+            (*future).value.store_pub_unbarriered(value);
+            (*future).trace = trace;
+        }
+        if value.is_object() || trace.is_some() {
+            self.cards
+                .dirty_range(future as usize, std::mem::size_of::<FutureObject>());
+        }
+    }
+
+    /// Exclusive STW accessor for [`GenSpaces`], statically gated by [`StwGuard`].
+    #[inline]
+    pub(crate) fn spaces_mut<'a>(&'a self, _stw: &'a mut StwGuard<'_>) -> &'a mut GenSpaces {
+        // SAFETY: `&mut StwGuard` proves ALL mutators are parked or pinned.
+        unsafe { &mut *self.spaces.get() }
+    }
+
+    // ========================================================================
+    // Allocation & Pressure Heuristics
+    // ========================================================================
 
     /// Returns `true` if enough `RustInstanceObject`s have been allocated to warrant a GC.
     #[inline]
@@ -231,8 +566,29 @@ impl Heap {
         self.external_bytes_since_gc.load(Ordering::Relaxed) >= limit
     }
 
-    /// Lock-free CAS carve of an exact `aligned_size`-byte region from `heap.bump`
-    /// (used for oversized allocations without discarding the mutator's TLAB).
+    /// Returns `true` if Old-Gen + LOS growth since the last Major GC warrants
+    /// escalating to a Major GC.
+    pub(crate) fn should_run_major_after_minor(&self, stw: &StwGuard<'_>) -> bool {
+        let _ = stw;
+        let spaces = unsafe { &*self.spaces.get() };
+        let los_since = self.los.lock().unwrap().bytes_allocated_since_major;
+        let total_since = spaces
+            .immix
+            .bytes_promoted_since_major
+            .saturating_add(los_since);
+        total_since >= spaces.major_gc_trigger
+    }
+
+    /// Allocates a `> LOS_THRESHOLD` object directly in the non-moving Large
+    /// Object Space (thread-safe via `los` mutex).
+    pub fn alloc_los(&self, aligned_size: usize, is_noscan: bool) -> *mut u8 {
+        debug_assert!(aligned_size > LOS_THRESHOLD && aligned_size.is_multiple_of(VALUE_ALIGN));
+        let mut los = self.los.lock().unwrap();
+        los.alloc(aligned_size, is_noscan, &self.va, &self.cards)
+    }
+
+    /// Lock-free CAS carve of an exact `aligned_size`-byte region from the
+    /// active Nursery `bump` (for objects `<= LOS_THRESHOLD`).
     #[inline]
     pub fn try_carve(&self, aligned_size: usize) -> Option<*mut u8> {
         debug_assert!(aligned_size >= VALUE_ALIGN && aligned_size.is_multiple_of(VALUE_ALIGN));
@@ -253,7 +609,7 @@ impl Heap {
         }
     }
 
-    /// Lock-free CAS carve of a private TLAB range `[start, start + len)`
+    /// Lock-free CAS carve of a private Nursery TLAB range `[start, end)`
     /// of at least `min_bytes` and up to `desired_bytes` (aligned to 16).
     #[inline]
     pub fn try_carve_buffer(
@@ -284,19 +640,71 @@ impl Heap {
         }
     }
 
-    /// Registers a [`PackageArena`] with this heap.
-    ///
-    /// - If `owned` is `true`, [`Heap::drop`] will release `arena` via
-    ///   [`PackageArena::release`] after entombing all semi-space objects.
-    /// - Every [`PackageObject`] in `packages` has its `global_consts` map
-    ///   traced (and relocated in place) as GC roots on every collection.
-    ///
-    /// # Safety
-    /// - `arena` must point to a valid, initialized [`PackageArena`].
-    /// - If `owned` is `true`, ownership transfers to `self` and the caller
-    ///   must not call [`PackageArena::release`] on `arena`.
-    /// - Every `PackageObject` in `packages` must live inside `arena` and
-    ///   remain valid for the lifetime of `self`.
+    /// Pops a free Nursery slot index from `free_nursery_slots`, waiting if all
+    /// spare slots are temporarily held by post-STW `PendingEntombs` running in `in_native`.
+    pub(crate) fn acquire_free_nursery_slot(&self) -> usize {
+        let mut guard = self.free_nursery_slots.lock().unwrap();
+        while guard.is_empty() {
+            guard = self.nursery_slot_cv.wait(guard).unwrap();
+        }
+        guard.pop().unwrap()
+    }
+
+    /// Returns a retired Nursery slot after post-STW `PendingEntombs` finishes entombing.
+    pub(crate) fn recycle_nursery_slot(&self, slot_idx: usize) {
+        #[cfg(feature = "gc_verifier")]
+        {
+            let spaces = unsafe { &*self.spaces.get() };
+            let slot = spaces.nursery_slots[slot_idx];
+            if slot.committed_len > 0 {
+                unsafe {
+                    std::ptr::write_bytes(
+                        slot.base as *mut u8,
+                        crate::immix::POISON_BYTE,
+                        slot.committed_len,
+                    );
+                }
+            }
+        }
+        let mut guard = self.free_nursery_slots.lock().unwrap();
+        guard.push(slot_idx);
+        self.nursery_slot_cv.notify_all();
+    }
+
+    /// Returns retired Immix blocks after post-STW `PendingEntombs` finishes entombing
+    /// (queued for safe re-insertion into `free_blocks` / `recyclable` at the next STW).
+    pub(crate) fn recycle_immix_blocks(&self, blocks: Vec<usize>) {
+        if blocks.is_empty() {
+            return;
+        }
+        self.recycled_immix_blocks.lock().unwrap().extend(blocks);
+    }
+
+    /// Releases entombed LOS extents back to `LosSpace::free_extents` post-STW.
+    pub(crate) fn recycle_los_entries(&self, starts: &[usize]) {
+        if starts.is_empty() {
+            return;
+        }
+        let mut los = self.los.lock().unwrap();
+        los.release_entombed_entries(starts, &self.va, &self.cards);
+    }
+
+    /// Drains any post-STW recycled Immix blocks back into `spaces.immix` under [`StwGuard`].
+    pub(crate) fn drain_recycled_immix_blocks(&self, stw: &mut StwGuard<'_>) {
+        let pending: Vec<usize> = {
+            let mut guard = self.recycled_immix_blocks.lock().unwrap();
+            std::mem::take(&mut *guard)
+        };
+        if !pending.is_empty() {
+            let spaces = self.spaces_mut(stw);
+            spaces.immix.release_entombed_blocks(&pending, &self.va);
+        }
+    }
+
+    // ========================================================================
+    // PackageArena, Droppable, & Cleanup Registration
+    // ========================================================================
+
     pub unsafe fn register_arena(
         &self,
         arena: ThinPtr<PackageArena>,
@@ -322,11 +730,6 @@ impl Heap {
         }
     }
 
-    /// Convenience wrapper registering a dynamic heap-owned [`PackageArena`]
-    /// and optional root [`PackageObject`].
-    ///
-    /// # Safety
-    /// As for [`Self::register_arena`] with `owned = true`.
     pub unsafe fn register_owned_arena(
         &self,
         arena: ThinPtr<PackageArena>,
@@ -335,11 +738,6 @@ impl Heap {
         unsafe { self.register_arena(arena, true, package.into_iter().collect()) };
     }
 
-    /// Convenience wrapper registering a non-owned (e.g. `'static`) [`PackageArena`]
-    /// and optional root [`PackageObject`].
-    ///
-    /// # Safety
-    /// As for [`Self::register_arena`] with `owned = false`.
     pub unsafe fn register_static_arena(
         &self,
         arena: ThinPtr<PackageArena>,
@@ -348,112 +746,109 @@ impl Heap {
         unsafe { self.register_arena(arena, false, package.into_iter().collect()) };
     }
 
-    /// Returns the number of registered [`PackageArena`]s.
     pub fn arena_count(&self) -> usize {
         self.arenas.lock().unwrap().len()
     }
 
-    /// Registers any droppable semi-space object (e.g. `StringSlice`, `HostClosure`,
-    /// dynamic `Type`) for post-STW `entomb()` sweeping.
+    /// Registers a droppable heap object in the appropriate generation list.
     #[inline]
     pub fn register_droppable(&self, obj: ThinPtr<Object>) {
-        self.droppable_objects.lock().unwrap().push(obj);
+        let addr = obj.addr().as_ptr() as usize;
+        if self.in_los(addr) {
+            self.los_droppables.lock().unwrap().push(obj);
+        } else if self.in_old(addr) {
+            self.old_droppables.lock().unwrap().push(obj);
+        } else {
+            self.young_droppables.lock().unwrap().push(obj);
+        }
     }
 
-    /// Flushes a batch of mutator-local droppable pointers into the shared heap list.
+    /// Flushes a batch of mutator-local droppable pointers into the shared lists.
     #[inline]
     pub(crate) fn extend_droppables(&self, iter: impl IntoIterator<Item = ThinPtr<Object>>) {
-        self.droppable_objects.lock().unwrap().extend(iter);
+        let mut young = self.young_droppables.lock().unwrap();
+        for obj in iter {
+            let addr = obj.addr().as_ptr() as usize;
+            if self.in_los(addr) {
+                self.los_droppables.lock().unwrap().push(obj);
+            } else if self.in_old(addr) {
+                self.old_droppables.lock().unwrap().push(obj);
+            } else {
+                young.push(obj);
+            }
+        }
     }
 
-    /// Records `RustInstanceObject` allocation pressure without touching the shared
-    /// droppable mutex (object pointer is tracked in the mutator's local buffer).
     #[inline]
     pub(crate) fn record_rust_instance(&self) {
         self.owned_since_gc.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Records off-heap external byte pressure without touching the shared
-    /// droppable mutex (object pointer is tracked in the mutator's local buffer).
     #[inline]
     pub(crate) fn record_external_bytes(&self, byte_len: usize) {
         self.external_bytes_since_gc
             .fetch_add(byte_len, Ordering::Relaxed);
     }
 
-    /// Registers a heap-allocated `RustInstanceObject` for post-STW `entomb()`
-    /// sweeping and owned-object GC pressure tracking.
     #[inline]
     pub fn register_rust_instance(&self, obj: ThinPtr<RustInstanceObject>) {
-        self.droppable_objects
-            .lock()
-            .unwrap()
-            .push(unsafe { obj.cast::<Object>() });
+        self.register_droppable(unsafe { obj.cast::<Object>() });
         self.owned_since_gc.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Registers a heap-allocated `StringObject` or `BytesObject` owning `byte_len`
-    /// off-heap bytes for post-STW `entomb()` sweeping and external-memory GC
-    /// pressure tracking.
     #[inline]
     pub fn register_external_bytes(&self, obj: ThinPtr<Object>, byte_len: usize) {
-        self.droppable_objects.lock().unwrap().push(obj);
+        self.register_droppable(obj);
         self.external_bytes_since_gc
             .fetch_add(byte_len, Ordering::Relaxed);
     }
 
-    /// Registers a heap-allocated `InstanceObject` whose `ClassObject::cleanup.is_some()`.
     #[inline]
     pub fn register_cleanup_instance(&self, obj: ThinPtr<InstanceObject>) {
-        self.cleanup_instances.lock().unwrap().push(obj);
+        let addr = obj.addr().as_ptr() as usize;
+        if self.in_nursery(addr) {
+            self.young_cleanup_instances.lock().unwrap().push(obj);
+        } else {
+            self.old_cleanup_instances.lock().unwrap().push(obj);
+        }
     }
 
-    /// Drains all remaining registered cleanup instances (used during final
-    /// teardown while a mutator is still live to run BAML cleanup hooks).
+    /// Drains all remaining registered cleanup instances (used during final teardown).
     pub fn drain_cleanup_instances(&self) -> Vec<crate::collector::CleanupInstance> {
-        let mut guard = self.cleanup_instances.lock().unwrap();
-        guard
-            .drain(..)
-            .filter_map(|inst| {
-                let cleanup_idx = unsafe { *inst.as_ref().class().as_ref().cleanup() }?;
-                Some(crate::collector::CleanupInstance {
-                    instance: inst,
-                    cleanup_method_index: cleanup_idx,
-                })
-            })
-            .collect()
+        let mut out = Vec::new();
+        for list in [&self.young_cleanup_instances, &self.old_cleanup_instances] {
+            let mut guard = list.lock().unwrap();
+            for inst in guard.drain(..) {
+                if let Some(cleanup_idx) = unsafe { *inst.as_ref().class().as_ref().cleanup() } {
+                    out.push(crate::collector::CleanupInstance {
+                        instance: inst,
+                        cleanup_method_index: cleanup_idx,
+                    });
+                }
+            }
+        }
+        out
     }
 
-    /// Returns a retired semi-space back to the spare cache after post-STW
-    /// entombing finishes, advising the OS to drop physical pages if large
-    /// (or immediately unmapping it if smaller than the active semi-space).
-    pub(crate) fn recycle_space(&self, space: Space) {
-        let active_size = self.space_size();
-        if space.size < active_size {
-            // Too small to ever be reused as the next to-space; drop (`munmap`) now.
-            drop(space);
-            return;
-        }
-        if space.size > LINEAR_GROWTH_THRESHOLD {
-            space.release_physical_pages();
-        }
-        let mut guard = self.recycled_spare.lock().unwrap();
-        let replace = guard.as_ref().is_none_or(|cur| space.size >= cur.size);
-        if replace {
-            *guard = Some(space);
-        }
-    }
-
-    /// Updates cached space bounds and bump cursor during Stop-The-World GC.
-    ///
-    /// # Safety
-    /// Must only be called while the world is stopped.
+    /// Updates cached Nursery space bounds and bump cursor during Stop-The-World GC.
     #[inline]
-    pub(crate) unsafe fn publish_space_after_gc(&self, start: usize, size: usize, bump_pos: usize) {
+    pub(crate) fn publish_space_after_gc(
+        &self,
+        _stw: &StwGuard<'_>,
+        start: usize,
+        size: usize,
+        bump_pos: usize,
+        is_major: bool,
+    ) {
         self.space_start.store(start, Ordering::Release);
         self.space_end.store(start + size, Ordering::Release);
         self.bump.store(bump_pos, Ordering::Release);
         self.collections.fetch_add(1, Ordering::Release);
+        if is_major {
+            self.major_collections.fetch_add(1, Ordering::Release);
+        } else {
+            self.minor_collections.fetch_add(1, Ordering::Release);
+        }
     }
 }
 
@@ -465,9 +860,15 @@ impl Default for Heap {
 
 impl Drop for Heap {
     fn drop(&mut self) {
-        // 1. Entomb every remaining live droppable semi-space object BEFORE
-        // releasing any registered arenas or freeing `self.spaces`.
-        for obj in self.droppable_objects.get_mut().unwrap().drain(..) {
+        // 1. Entomb every remaining live droppable object across all generations
+        // BEFORE releasing registered arenas or unmapping VA reservations.
+        for obj in self.young_droppables.get_mut().unwrap().drain(..) {
+            unsafe { obj.as_mut().entomb() };
+        }
+        for obj in self.old_droppables.get_mut().unwrap().drain(..) {
+            unsafe { obj.as_mut().entomb() };
+        }
+        for obj in self.los_droppables.get_mut().unwrap().drain(..) {
             unsafe { obj.as_mut().entomb() };
         }
 
@@ -478,6 +879,6 @@ impl Drop for Heap {
                 unsafe { PackageArena::release(entry.arena) };
             }
         }
-        // 3. `self.sentinels`, `self.recycled_spare`, and `self.spaces` drop next.
+        // 3. `sentinels`, `los`, `spaces`, `cards`, and `va` drop next.
     }
 }
