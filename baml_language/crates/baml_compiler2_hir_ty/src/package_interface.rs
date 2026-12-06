@@ -897,7 +897,16 @@ fn validate_row_identities(
 /// function of `root`'s sources and its edge table alone: the same whether
 /// `root` compiles as a program's root or as a dependency, and under whatever
 /// alias a consumer mounts it.
-pub fn export_interface(db: &dyn baml_compiler2_hir::Db, root: baml_base::SourceRoot) -> BcuMeta {
+/// Memoized reference to `root`'s exported [`BcuMeta`] interface.
+///
+/// Preferred over [`export_interface`] when the caller only needs to borrow
+/// the interface (e.g. `interface_digest`, `compile_program_bcu`), avoiding
+/// duplicate dependency-table assembly and cloning.
+#[salsa::tracked(returns(ref))]
+pub fn export_interface_ref(
+    db: &dyn baml_compiler2_hir::Db,
+    root: baml_base::SourceRoot,
+) -> BcuMeta {
     let mut table = DependencyTable::new(root);
     // Every direct non-prelude edge, in edge order, named by a row or not:
     // the digest of each is what makes this blob's digest cover its closure.
@@ -918,6 +927,10 @@ pub fn export_interface(db: &dyn baml_compiler2_hir::Db, root: baml_base::Source
         dependencies,
         rows,
     }
+}
+
+pub fn export_interface(db: &dyn baml_compiler2_hir::Db, root: baml_base::SourceRoot) -> BcuMeta {
+    export_interface_ref(db, root).clone()
 }
 
 /// The digest of the interface a dependent of `root` compiles against:
@@ -945,7 +958,7 @@ pub fn interface_digest(db: &dyn baml_compiler2_hir::Db, root: baml_base::Source
                 unreachable!("a served root's interface is a valid artifact: {error}")
             });
     }
-    export_interface(db, root).payload_digest()
+    export_interface_ref(db, root).payload_digest()
 }
 
 /// A file's callable-throws fragment as the incremental cache persists it:

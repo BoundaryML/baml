@@ -14,7 +14,7 @@ use crate::analysis::{self, AnalysisResult};
 /// Intended for debug builds to catch invariant drift between MIR lowering,
 /// analysis, and emission.
 pub(crate) fn verify_mir_emit_invariants(
-    body: &MirFunctionBody<'_>,
+    body: &MirFunctionBody,
     arity: usize,
     analysis: &AnalysisResult,
 ) {
@@ -101,7 +101,7 @@ mod tests {
         }
     }
 
-    fn stmt_assign(local: Local, value: i64) -> Statement<'static> {
+    fn stmt_assign(local: Local, value: i64) -> Statement {
         Statement {
             kind: StatementKind::Assign {
                 destination: Place::Local(local),

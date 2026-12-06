@@ -890,6 +890,37 @@ impl DependencyTable {
         }
     }
 
+    /// The package the table belongs to: slot [`DepSlot::SELF`].
+    pub fn owner(&self) -> SourceRoot {
+        self.owner
+    }
+
+    /// The package bound to `slot` (`DepSlot::SELF` is [`Self::owner`]).
+    pub fn root_of(&self, slot: DepSlot) -> SourceRoot {
+        match slot.dependency_index() {
+            None => self.owner,
+            Some(idx) => self.entries[idx].0,
+        }
+    }
+
+    /// Number of external dependency slots (excluding [`DepSlot::SELF`]).
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether no external dependency slots have been interned.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Remove every dependency slot at index `>= base` and return their roots
+    /// in slot order.
+    pub fn drain_roots_from(&mut self, base: usize) -> Vec<SourceRoot> {
+        self.entries
+            .drain(base..)
+            .map(|(root, _, _)| root)
+            .collect()
+    }
     /// The slot `root` is (or becomes) bound to. A root the owner has no
     /// direct edge to is located through the nearest package that does: the
     /// path from the owner is interned hop by hop, each hop `via` its

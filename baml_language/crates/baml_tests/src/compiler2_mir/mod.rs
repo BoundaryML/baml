@@ -10,7 +10,8 @@ use std::fmt::Write;
 use baml_compiler2_hir::item_data::{file_functions, function_data, function_source_map};
 use baml_compiler2_hir_ty::{callable::ExternalLinkability, package_interface::export_interface};
 use baml_compiler2_mir::{
-    MirFunctionKind, OptLevel, StatementKind, Terminator, lower_function, pretty::display_function,
+    BcuResolver, InlineCallee, MirFunctionKind, OptLevel, StatementKind, Terminator,
+    func_id_for_function, lower_package, pretty::display_function,
 };
 use baml_db::{ProjectDatabase, testing::assert_no_diagnostic_errors};
 
@@ -47,15 +48,30 @@ fn is_structural_container_test(line: &str) -> bool {
 fn render_mir(db: &ProjectDatabase, file: baml_base::SourceFile) -> String {
     // Dump in source order (by declaration span) — intrinsic and
     // salsa-enumeration-independent, matching the generated `test_04_5_mir`.
+    let root = file.source_root(db);
+    let module = lower_package(db, root, OptLevel::Two)
+        .as_ref()
+        .unwrap_or_else(|error| panic!("MIR lowering failed: {error}"));
+    let resolver = BcuResolver::new(db, root, module).expect("resolver binds");
     let mut functions = file_functions(db, file).to_vec();
     functions.sort_by_key(|loc| function_source_map(db, *loc).span.start());
     let mut output = String::new();
 
     for func_loc in functions {
-        let mir = lower_function(db, func_loc, OptLevel::Two)
-            .as_ref()
-            .unwrap_or_else(|error| panic!("MIR lowering failed: {error}"));
-        writeln!(output, "{}", display_function(db, mir)).unwrap();
+        let Some(func_id) = func_id_for_function(db, root, func_loc) else {
+            continue;
+        };
+        let mir = &module
+            .funcs
+            .get_local(func_id)
+            .expect("local function exists")
+            .body;
+        writeln!(
+            output,
+            "{}",
+            display_function(&resolver, &InlineCallee::Func(func_id), mir)
+        )
+        .unwrap();
     }
 
     output
@@ -88,8 +104,11 @@ function generic<T>(value: T) -> map<string, T> {
     let output = render_mir(&db, file);
     assert!(output.contains("Map.index"), "{output}");
     assert!(output.contains("Map.set"), "{output}");
+    let root = file.source_root(&db);
+    let module = lower_package(&db, root, OptLevel::Two).as_ref().unwrap();
     for &loc in file_functions(&db, file) {
-        let mir = lower_function(&db, loc, OptLevel::Two).as_ref().unwrap();
+        let func_id = func_id_for_function(&db, root, loc).unwrap();
+        let mir = &module.funcs.get_local(func_id).unwrap().body;
         let MirFunctionKind::Bytecode(body) = &mir.kind else {
             panic!("test functions must have bytecode bodies")
         };
@@ -694,9 +713,14 @@ function main<T, E>(futures: baml.future.Future<T, E>[]) -> int throws never {
         .iter()
         .find(|&&loc| function_data(&db, loc).name.as_str() == "main")
         .expect("main function");
-    let mir = lower_function(&db, main_loc, OptLevel::Two)
+    let root = file.source_root(&db);
+    let module = lower_package(&db, root, OptLevel::Two)
         .as_ref()
         .unwrap_or_else(|error| panic!("MIR lowering failed: {error}"));
+    let resolver = BcuResolver::new(&db, root, module).expect("resolver binds");
+    let main_id = func_id_for_function(&db, root, main_loc).expect("main has FuncId");
+    let main_callee = InlineCallee::Func(main_id);
+    let mir = &module.funcs.get_local(main_id).unwrap().body;
     let MirFunctionKind::Bytecode(body) = &mir.kind else {
         panic!("main must lower to bytecode")
     };
@@ -705,7 +729,7 @@ function main<T, E>(futures: baml.future.Future<T, E>[]) -> int throws never {
             .iter()
             .any(|block| matches!(block.terminator, Some(Terminator::Call { .. }))),
         "untrusted mounted builtin did not lower as an ordinary call: {}",
-        display_function(&db, mir)
+        display_function(&resolver, &main_callee, mir)
     );
     assert!(
         !body
@@ -713,7 +737,7 @@ function main<T, E>(futures: baml.future.Future<T, E>[]) -> int throws never {
             .iter()
             .any(|block| matches!(block.terminator, Some(Terminator::AwaitAny { .. }))),
         "untrusted mounted await-any marker selected compiler-owned lowering: {}",
-        display_function(&db, mir)
+        display_function(&resolver, &main_callee, mir)
     );
 }
 
@@ -776,9 +800,14 @@ function main() -> reflect.Type {
         .iter()
         .find(|&&loc| function_data(&db, loc).name.as_str() == "main")
         .expect("main function");
-    let mir = lower_function(&db, main_loc, OptLevel::Two)
+    let root = file.source_root(&db);
+    let module = lower_package(&db, root, OptLevel::Two)
         .as_ref()
         .unwrap_or_else(|error| panic!("MIR lowering failed: {error}"));
+    let resolver = BcuResolver::new(&db, root, module).expect("resolver binds");
+    let main_id = func_id_for_function(&db, root, main_loc).expect("main has FuncId");
+    let main_callee = InlineCallee::Func(main_id);
+    let mir = &module.funcs.get_local(main_id).unwrap().body;
     let MirFunctionKind::Bytecode(body) = &mir.kind else {
         panic!("main must lower to bytecode")
     };
@@ -791,7 +820,7 @@ function main() -> reflect.Type {
         call_count,
         2,
         "forged intrinsics did not lower as ordinary calls: {}",
-        display_function(&db, mir)
+        display_function(&resolver, &main_callee, mir)
     );
     assert!(
         !body
@@ -800,11 +829,11 @@ function main() -> reflect.Type {
             .flat_map(|block| &block.statements)
             .any(|statement| { matches!(&statement.kind, StatementKind::Intrinsic { .. }) }),
         "forged intrinsic metadata selected compiler-owned lowering: {}",
-        display_function(&db, mir)
+        display_function(&resolver, &main_callee, mir)
     );
     // The consumer links against the rows' addresses in the mounted package;
     // the intrinsic markers select no compiler-owned symbol.
-    let rendered = display_function(&db, mir);
+    let rendered = display_function(&resolver, &main_callee, mir);
     assert!(
         rendered.contains("dependency.forged_log")
             && rendered.contains("dependency.forged_type_of"),
