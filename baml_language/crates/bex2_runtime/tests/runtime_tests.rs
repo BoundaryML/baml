@@ -2805,3 +2805,93 @@ fn native_abi_exports_match_baml_native_rt_imports_one_to_one() {
         "baml_native_rt/src/lib.rs CARD_SHIFT drifted from bex2_abi ({expected_shift_line})"
     );
 }
+
+#[test]
+fn string_slice_ascii_utf8_and_string_chars_under_gc() {
+    let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 32 * 1024);
+
+    // 1. ASCII fast-path slicing across SmolString, String, and StringSlice.
+    let smol = w.alloc_string_val("hello_world");
+    let r_smol = w.push_root(smol);
+    let cur = w.get_root(r_smol);
+    let s1 = unsafe { string_slice(&mut w, cur, 2, 7) };
+    assert_eq!(unsafe { read_str(s1) }, Some("llo_w"));
+    let cur = w.get_root(r_smol);
+    let s2 = unsafe { string_slice(&mut w, cur, -5, 100) };
+    assert_eq!(unsafe { read_str(s2) }, Some("world"));
+
+    let big_ascii_src: String = (0..80).map(|i| (b'a' + (i % 26)) as char).collect();
+    let big_ascii = w.alloc_string_val(&big_ascii_src);
+    let r_big = w.push_root(big_ascii);
+    let cur = w.get_root(r_big);
+    let big_slice = unsafe { string_slice(&mut w, cur, 5, 50) };
+    let r_big_slice = w.push_root(big_slice);
+    assert_eq!(
+        unsafe { value_layout(w.get_root(r_big_slice)) },
+        Some(ObjectLayout::StringSlice)
+    );
+    assert_eq!(
+        unsafe { read_str(w.get_root(r_big_slice)) },
+        Some(&big_ascii_src[5..50])
+    );
+    let cur = w.get_root(r_big_slice);
+    let nested = unsafe { string_slice(&mut w, cur, 3, 13) };
+    assert_eq!(unsafe { read_str(nested) }, Some(&big_ascii_src[8..18]));
+
+    // 2. Multi-byte UTF-8 slicing (single-pass char_indices from byte_start).
+    let utf8_src = "aé🚀z_héllo_🌍_world_0123456789_0123456789";
+    let utf8_val = w.alloc_string_val(utf8_src);
+    let r_utf8 = w.push_root(utf8_val);
+    let cur = w.get_root(r_utf8);
+    let u1 = unsafe { string_slice(&mut w, cur, 1, 3) };
+    assert_eq!(unsafe { read_str(u1) }, Some("é🚀"));
+    let cur = w.get_root(r_utf8);
+    let u2 = unsafe { string_slice(&mut w, cur, 5, 13) };
+    assert_eq!(unsafe { read_str(u2) }, Some("héllo_🌍_"));
+    let cur = w.get_root(r_utf8);
+    let u_empty = unsafe { string_slice(&mut w, cur, 10, 4) };
+    assert_eq!(unsafe { read_str(u_empty) }, Some(""));
+
+    // 3. O(N) `string_chars` across empty, multi-byte UTF-8, and a >600-char ASCII
+    //    string whose `ArrayStorageObject` allocates directly in LOS!
+    let empty_s = w.alloc_string_val("");
+    let empty_chars = unsafe { bex2_runtime::ops::string_chars(&mut w, empty_s) };
+    assert_eq!(unsafe { array_len(empty_chars) }, 0);
+
+    let cur = w.get_root(r_utf8);
+    let utf8_chars = unsafe { bex2_runtime::ops::string_chars(&mut w, cur) };
+    let r_uchars = w.push_root(utf8_chars);
+    let expected_utf8: Vec<String> = utf8_src.chars().map(|c| c.to_string()).collect();
+    assert_eq!(
+        unsafe { array_len(w.get_root(r_uchars)) },
+        i64::try_from(expected_utf8.len()).unwrap()
+    );
+    for (idx, exp) in expected_utf8.iter().enumerate() {
+        let cur = w.get_root(r_uchars);
+        let elem = unsafe { array_get(&mut w, cur, i64::try_from(idx).unwrap()) };
+        assert_eq!(unsafe { read_str(elem) }, Some(exp.as_str()));
+    }
+
+    // Long string: `char_count = 640` -> ArrayStorage > 8 KiB (LOS) + GC barrier coverage.
+    let long_src: String = (0..640usize)
+        .map(|i| (b'a' + u8::try_from(i % 26).unwrap()) as char)
+        .collect();
+    let long_val = w.alloc_string_val(&long_src);
+    let r_long = w.push_root(long_val);
+    let cur = w.get_root(r_long);
+    let long_chars = unsafe { bex2_runtime::ops::string_chars(&mut w, cur) };
+    let r_lchars = w.push_root(long_chars);
+    w.collect_minor(0);
+    assert_eq!(unsafe { array_len(w.get_root(r_lchars)) }, 640);
+    for idx in [0usize, 1, 127, 511, 512, 639] {
+        let cur = w.get_root(r_lchars);
+        let elem = unsafe { array_get(&mut w, cur, i64::try_from(idx).unwrap()) };
+        assert_eq!(
+            unsafe { read_str(elem) },
+            Some(&long_src[idx..=idx]),
+            "mismatch at char index {idx}"
+        );
+    }
+
+    w.pop_roots_to(0);
+}

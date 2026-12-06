@@ -2006,3 +2006,46 @@ fn stw_generic_primitive_with_stop_the_world_pauses_peer_workers() {
     });
     assert!(peer_polls.load(Ordering::Relaxed) >= 5);
 }
+
+#[test]
+fn young_external_bytes_pressure_runs_minor_gc_without_spurious_major_escalation() {
+    let mut mutator = Mutator::standalone(256 * 1024);
+    mutator.heap().set_stress_gc(false);
+
+    // Allocate > 2x EXTERNAL_BYTES_GC_THRESHOLD of short-lived young strings.
+    // Minor GCs must sweep them and reset young external-byte pressure WITHOUT
+    // escalating to a Major GC!
+    let chunk = "x".repeat(512 * 1024);
+    let iters = (bex2_heap::EXTERNAL_BYTES_GC_THRESHOLD / chunk.len()) * 2 + 4;
+    for _ in 0..iters {
+        let _dead = mutator.alloc_string(&chunk);
+    }
+
+    assert!(
+        mutator.heap().minor_collections() >= 2,
+        "expected young external-byte pressure to trigger Minor GCs, got {}",
+        mutator.heap().minor_collections()
+    );
+    assert_eq!(
+        mutator.heap().major_collections(),
+        0,
+        "dead young strings must NOT escalate Minor GC into Major GC"
+    );
+
+    // Now root > EXTERNAL_BYTES_GC_THRESHOLD of long-lived strings and promote
+    // them across two Minor GCs: once promoted to Old-Gen, external-byte pressure
+    // MUST escalate to a Major GC!
+    let live_iters = (bex2_heap::EXTERNAL_BYTES_GC_THRESHOLD / chunk.len()) + 2;
+    let mark = mutator.root_mark();
+    for _ in 0..live_iters {
+        let s = mutator.alloc_string(&chunk);
+        mutator.push_root(val_obj(s));
+    }
+    mutator.collect_minor(0);
+    mutator.collect_minor(0);
+    assert!(
+        mutator.heap().major_collections() >= 1,
+        "promoted Old-Gen external bytes above threshold must escalate to Major GC"
+    );
+    mutator.pop_roots_to(mark);
+}
