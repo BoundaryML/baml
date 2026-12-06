@@ -12,7 +12,7 @@
 //!
 //! Whatever the analysis cannot see runs everything: a changed file under the
 //! project root that is not a `.baml` source (`baml.toml`, a prompt asset, …)
-//! and not in the CLI's own state directory `.baml/`,
+//! other than known untracked CLI-generated output,
 //! a base revision that does not compile, a merge conflict, or a `.baml` file
 //! the project does not load.
 
@@ -151,7 +151,9 @@ fn analyze(resolved: &ResolvedProject, rev: &str, assumptions: &Assumptions) -> 
     let (top, commit) = resolve(&root, rev)?;
 
     let pathspec = root.to_string_lossy().into_owned();
-    let state_dir = root.join(".baml");
+    let telemetry_dir = root.join(".baml/btel");
+    let recordings_dir = telemetry_dir.join("recordings");
+    let cas_dir = telemetry_dir.join("cas");
     let head: BTreeMap<PathBuf, &str> = resolved
         .files
         .iter()
@@ -211,7 +213,21 @@ fn analyze(resolved: &ResolvedProject, rev: &str, assumptions: &Assumptions) -> 
         let path = String::from_utf8(path.to_vec()).context("git printed a non-UTF-8 path")?;
         // The CLI may write untracked output here even in a clean checkout.
         // Tracked files in the directory still appear in the diff above.
-        if top.join(&path).starts_with(&state_dir) {
+        let absolute = top.join(&path);
+        if absolute.starts_with(&recordings_dir)
+            || absolute.starts_with(&cas_dir)
+            || absolute.strip_prefix(&telemetry_dir).is_ok_and(|file| {
+                matches!(
+                    file.to_str(),
+                    Some(
+                        "query.sqlite"
+                            | "query.sqlite-wal"
+                            | "query.sqlite-shm"
+                            | "query.sqlite-journal"
+                    )
+                )
+            })
+        {
             continue;
         }
         changes.insert(path, Change::Added);

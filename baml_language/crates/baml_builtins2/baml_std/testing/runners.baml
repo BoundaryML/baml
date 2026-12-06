@@ -164,10 +164,10 @@ function _run_children_sequential(children: TestSetChild[], fail_fast: bool) -> 
             // Advertise the next eligible child while this leaf still holds
             // its slot. Its admission transfers or clears this reservation.
             if (!stop && run.schedule.priorities.length() > 0) {
-                if let end: int = child.name.last_index_of("::") {
+                if let parent: string = run.leaf_parents.get(child.name) {
                     for (let next = index + 1; next < children.length(); next += 1) {
                         if (run.schedule.admits(children[next].priority)) {
-                            run.reserve(child.name.slice(0, end), children[next].priority);
+                            run.reserve(parent, children[next].priority);
                             break;
                         }
                     }

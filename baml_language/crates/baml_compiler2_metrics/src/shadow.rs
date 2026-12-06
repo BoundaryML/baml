@@ -493,6 +493,19 @@ fn collect_tests(
                     place(expr, target);
                 }
             }
+            for (&expr, ty) in &inference.type_of_expr {
+                if matches!(body.exprs[expr], Expr::Object { .. })
+                    && let baml_type::Ty::Class(name, _) = ty
+                    && let Some(baml_compiler2_hir::contributions::Definition::Class(class)) =
+                        baml_compiler2_hir_ty::facts::definition_of(db, name)
+                    && let Some(target) = graph.node_at(
+                        class.file(db),
+                        baml_compiler2_hir::item_data::class_source_map(db, class).name_span,
+                    )
+                {
+                    place(expr, target);
+                }
+            }
 
             for (span, block) in blocks {
                 // What the test links to, as the graph sees its declaration.
@@ -767,6 +780,23 @@ testset "siblings" {
         let p = priorities(base, &base.replace("{ 3 }", "{ 4 }"));
         assert!(p["root::siblings::left"] > 0.0, "{p:?}");
         assert!(p["root::siblings::right"] > 0.0, "{p:?}");
+    }
+
+    #[test]
+    fn ranks_a_class_constructor_separately_from_a_sibling_method_call() {
+        let base = r#"
+class Widget {
+    value: int,
+    function make() -> Widget { Widget { value: 1 } }
+}
+testset "siblings" {
+    test "method" { assert.equal(Widget.make().value, 1) }
+    test "constructor" { assert.equal(Widget { value: 2 }.value, 2) }
+}
+"#;
+        let p = priorities(base, &base.replace("value: 1", "value: 3"));
+        assert!(p["root::siblings::method"] > 0.0, "{p:?}");
+        assert!(p["root::siblings::constructor"] > 0.0, "{p:?}");
     }
 
     #[test]

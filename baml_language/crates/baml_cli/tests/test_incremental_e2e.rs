@@ -359,6 +359,7 @@ fn a_changed_tracked_input_in_the_cli_state_directory_runs_all_tests() {
     let input = tmp.path().join(".baml/fixture.json");
     std::fs::create_dir_all(input.parent().unwrap()).unwrap();
     std::fs::write(&input, "1").unwrap();
+    assert_eq!(listed(tmp.path()).len(), 5, "new untracked input");
     git(tmp.path(), &["add", ".baml/fixture.json"]);
     git(tmp.path(), &["commit", "--quiet", "-m", "track input"]);
     std::fs::write(&input, "2").unwrap();

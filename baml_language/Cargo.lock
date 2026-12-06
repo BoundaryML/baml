@@ -577,6 +577,7 @@ dependencies = [
  "baml_parser",
  "baml_syntax",
  "baml_test_impact",
+ "baml_type",
  "num-bigint",
  "rayon",
  "similar",

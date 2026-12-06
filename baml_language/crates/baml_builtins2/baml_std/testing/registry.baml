@@ -526,7 +526,9 @@ function _testset_children(
 ) -> TestSetChild[] {
     let children: TestSetChild[] = [];
     for (let t in registry.collector.tests) {
-        children.push(root._test_child(t, run, under_runner))
+        children.push(
+            root._test_child(t, registry.collector.prefix, run, under_runner),
+        )
     }
     for (let ts in registry.collector.testsets) {
         children.push(root._testset_child(registry, ts, run, under_runner))
@@ -543,7 +545,9 @@ function _testset_children_selected(
     let children: TestSetChild[] = [];
     for (let t in registry.collector.tests) {
         if (names.includes(t.name)) {
-            children.push(root._test_child(t, run, under_runner))
+            children.push(
+                root._test_child(t, registry.collector.prefix, run, under_runner),
+            )
         } else {
             null
         }
@@ -571,12 +575,16 @@ function _testset_children_selected(
 /// verdict, so the failure alone does not trigger `--fail-fast`.
 function _test_child(
     registration: TestRegistration,
+    parent: string,
     run: _TestRun,
     under_runner: bool,
 ) -> TestSetChild {
     let name = registration.name;
     let schedule = run.schedule;
     let priority = schedule.priority_of(name, registration.site);
+    if (schedule.priorities.length() > 0) {
+        run.leaf_parents.set(name, parent);
+    }
     TestSetChild {
         name: name,
         run: () -> ChildReport {
@@ -844,6 +852,7 @@ class _TestRun {
     // testset is dispatched, and when it finishes.
     reserved: map<string, float>,
     schedule: _Schedule,
+    leaf_parents: map<string, string>,
 
     /// Wait for a slot for the leaf `name` at `priority`.
     function acquire(self, name: string, priority: float) -> null throws never {
@@ -1132,6 +1141,7 @@ function _test_run(max_concurrency: int, timeout_ms: int) -> _TestRun {
         timeout_ms: timeout_ms,
         waiters: [],
         reserved: {},
+        leaf_parents: {},
         schedule: root._schedule([], [], "off", 0.0),
     }
 }
@@ -1782,23 +1792,26 @@ function _flatten_with_tolerated(
         tolerated_ms: identities.tolerated_ms,
         messages: messages,
         skipped_names: [],
+        skipped_names_known: true,
         priorities: {},
     };
     // Before the verdict failure, which has no leaf name of its own.
-    flat.skipped_names = root._skipped_names(flat, selected_names);
+    let skipped_names = root._skipped_names(flat, selected_names);
+    flat.skipped_names_known = skipped_names != null;
+    flat.skipped_names = skipped_names ?? [];
     flat.failed = flat.failed + verdict_failures;
     flat.total = flat.total + verdict_failures;
     flat
 }
 
 /// (internal) The selected leaves that appear nowhere in `flat`: never run.
-/// Empty when `flat`'s identities do not account for every counted leaf (an
+/// Null when `flat`'s identities do not account for every counted leaf (an
 /// older custom runner), since then a missing name proves nothing.
-function _skipped_names(flat: FlatTestReport, selected_names: string[]) -> string[] {
+function _skipped_names(flat: FlatTestReport, selected_names: string[]) -> string[]? {
     let reported =
         flat.passed_names.length() + flat.failed_names.length() + flat.tolerated_names.length();
     if (reported != flat.passed + flat.failed + flat.tolerated) {
-        return [];
+        return null;
     }
     let ran: map<string, bool> = {};
     for (let names in [flat.passed_names, flat.failed_names, flat.tolerated_names]) {

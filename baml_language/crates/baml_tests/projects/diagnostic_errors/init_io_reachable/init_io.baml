@@ -125,6 +125,32 @@ function read_reflected_key(name: string) -> string {
 
 const InvalidReflectArguments = reflect.call_any(read_reflected_key, {}) catch (e) { _ => "" };
 const ValidReflectArguments = reflect.call_any(read_reflected_key, { "name": "HOME" }) catch (e) { _ => "" };
+const SpreadReflectArguments = reflect.call_any(read_reflected_key, { ...{ "name": "HOME" } }) catch (e) { _ => "" };
+
+function read_reflected_budget(budget: float) -> string { baml.env.get_or_panic("HOME") }
+
+const ExactReflectWidening = reflect.call_any(read_reflected_budget, { "budget": 150 }) catch (e) { _ => "" };
+const LossyReflectWidening = reflect.call_any(read_reflected_budget, { "budget": 9007199254740993 }) catch (e) { _ => "" };
+
+function read_noarg_reflected_key() -> string { baml.env.get_or_panic("HOME") }
+
+function reflected_noarg(f: () -> string) -> string {
+    reflect.call_any(f, {}) catch (e) { _ => "" }
+}
+
+function reflected_with_args(f: (string) -> string, args: map<string, unknown>) -> string {
+    reflect.call_any(f, args) catch (e) { _ => "" }
+}
+
+function reflected_after_mutation(f: (string) -> string, args: map<string, unknown>) -> string {
+    args.delete("name");
+    reflect.call_any(f, args) catch (e) { _ => "" }
+}
+
+const ReflectedThroughHelper = reflected_with_args(read_reflected_key, { "name": "HOME" });
+const InvalidThroughHelper = reflected_with_args(read_reflected_key, {});
+const MutatedThroughHelper = reflected_after_mutation(read_reflected_key, { "name": "HOME" });
+const ReflectedNoargThroughHelper = reflected_noarg(read_noarg_reflected_key);
 
 // A user function that calls its callback is the same.
 function apply_now(f: () -> string) -> string { f() }
@@ -163,6 +189,14 @@ class ConditionalRegistry {
     }
 }
 
+class ForwardingRegistry {
+    implements CallbackRegistry {
+        function add(self, f: () -> string throws never) -> int throws never {
+            CallbackRegistry.add(CallingRegistry {}, f)
+        }
+    }
+}
+
 function register(r: CallbackRegistry, f: () -> string throws never) -> int throws never {
     r.add(f)
 }
@@ -179,6 +213,11 @@ const InvokedCallback = register(
 
 const ConditionalVirtualCallback = register(
     ConditionalRegistry {},
+    () -> { baml.env.get_or_panic("HOME") catch (e) { _ => "" } },
+);
+
+const ForwardedVirtualCallback = register(
+    ForwardingRegistry {},
     () -> { baml.env.get_or_panic("HOME") catch (e) { _ => "" } },
 );
 

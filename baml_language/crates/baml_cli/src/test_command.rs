@@ -463,6 +463,8 @@ pub(crate) struct TestSummary {
     pub tolerated: usize,
     /// Selected tests that never started; not counted in `total`.
     pub skipped: usize,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub skipped_unknown: bool,
     pub total: usize,
     pub messages: Vec<String>,
 }
@@ -800,6 +802,7 @@ impl TestArgs {
             failed,
             tolerated,
             skipped,
+            skipped_unknown,
             total,
             ..
         } = summary;
@@ -807,7 +810,7 @@ impl TestArgs {
         attach_priorities(report, &priorities);
 
         // Tests that were selected but all skipped still report as skipped.
-        if total == 0 && skipped == 0 {
+        if total == 0 && skipped == 0 && !skipped_unknown {
             reporter.finish("Finished", "no tests selected");
             return Ok(crate::ExitCode::Success);
         }
@@ -825,7 +828,9 @@ impl TestArgs {
         } else {
             format!("{passed} passed, {failed} failed, {total} total")
         };
-        let line = if skipped > 0 {
+        let line = if skipped_unknown {
+            format!("{line}, skipped count unavailable")
+        } else if skipped > 0 {
             format!("{line}, {skipped} skipped")
         } else {
             line
@@ -1443,6 +1448,7 @@ fn consume_flat_report(
     summary.failed += flat.failed;
     summary.tolerated += flat.tolerated;
     summary.skipped += flat.skipped_names.len();
+    summary.skipped_unknown |= flat.skipped_unknown;
     summary.total += flat.total;
     summary.outcome = flat.outcome;
 
@@ -1502,6 +1508,7 @@ fn pluralize(n: usize, singular: &str, plural: &str) -> String {
 struct FlatReport {
     outcome: String,
     skipped_names: Vec<String>,
+    skipped_unknown: bool,
     passed: usize,
     failed: usize,
     tolerated: usize,
@@ -1568,6 +1575,10 @@ fn parse_flat_report(value: &BexExternalValue) -> Option<FlatReport> {
         .unwrap_or_default();
     Some(FlatReport {
         skipped_names,
+        skipped_unknown: matches!(
+            fields.get("skipped_names_known").map(unwrap_union),
+            Some(BexExternalValue::Bool(false))
+        ),
         outcome,
         passed,
         failed,
@@ -1809,6 +1820,7 @@ mod tests {
                 ("passed_names", array(vec![string("root::passes")])),
                 ("failed_names", array(Vec::new())),
                 ("tolerated_names", array(Vec::new())),
+                ("skipped_names_known", BexExternalValue::Bool(false)),
                 ("messages", array(Vec::new())),
             ],
         );
@@ -1817,6 +1829,7 @@ mod tests {
         assert_eq!(parsed.outcome, "pass");
         assert_eq!(parsed.total, 1);
         assert_eq!(parsed.passed_names, ["root::passes"]);
+        assert!(parsed.skipped_unknown);
     }
 
     fn consume(flat: FlatReport) -> (usize, usize, usize, usize, bool) {

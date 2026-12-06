@@ -1524,7 +1524,7 @@ async fn run_filtered_keeps_the_next_sequential_leaf_ahead_of_lower_priority_wai
         class StartOrder { second_finished: bool }
         const Order = StartOrder { second_finished: false };
         testset "seq" with testing.Sequential() {
-            test "first" {
+            test ":first" {
                 baml.sys.sleep(baml.time.Duration.from_milliseconds(100));
             }
             test "second" { Order.second_finished = true; }
@@ -1534,7 +1534,7 @@ async fn run_filtered_keeps_the_next_sequential_leaf_ahead_of_lower_priority_wai
     let report = scheduled(
         source,
         &[
-            ("root::seq::first", 1.0),
+            ("root::seq:::first", 1.0),
             ("root::seq::second", 0.9),
             ("root::low", 0.1),
         ],
