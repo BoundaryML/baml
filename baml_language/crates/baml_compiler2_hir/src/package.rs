@@ -383,7 +383,7 @@ pub fn program_order(
 }
 
 /// Whether `function` owns neither a global slot nor a pooled object. A
-/// required interface method is signature-only; a `$compiler_intrinsic` /
+/// required interface method is signature-only; a `builtin function` /
 /// `$await_any` body is never called (its call sites lower to an intrinsic
 /// statement / an await-any terminator). Every pass that enumerates
 /// functions skips exactly this set — slot assignment, the stdlib splice

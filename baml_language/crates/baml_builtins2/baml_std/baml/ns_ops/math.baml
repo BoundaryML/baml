@@ -449,52 +449,40 @@ implement Remainder<bigint> for int {
 ///
 /// - Whatever the resolved `add` raises — for a `bigint` pair, for instance,
 ///   `baml.panics.AllocFailure`.
-//baml:mut_vm
-//baml:may_yield
-function __union_add(a: unknown, b: unknown) -> unknown throws never {
-    $rust_function
-}
+//rust:gc
+//rust:async
+rust function __union_add(a: unknown, b: unknown) -> unknown throws never
 
 /// (internal) Runtime double dispatch for `a - b` through `baml.ops.Subtract`.
 /// See `baml.ops.__union_add` for why these drivers exist and what the
 /// `unknown` parameters and result mean.
-//baml:mut_vm
-//baml:may_yield
-function __union_sub(a: unknown, b: unknown) -> unknown throws never {
-    $rust_function
-}
+//rust:gc
+//rust:async
+rust function __union_sub(a: unknown, b: unknown) -> unknown throws never
 
 /// (internal) Runtime double dispatch for `a * b` through `baml.ops.Multiply`.
 /// See `baml.ops.__union_add`.
-//baml:mut_vm
-//baml:may_yield
-function __union_mul(a: unknown, b: unknown) -> unknown throws never {
-    $rust_function
-}
+//rust:gc
+//rust:async
+rust function __union_mul(a: unknown, b: unknown) -> unknown throws never
 
 /// (internal) Runtime double dispatch for `a / b` through `baml.ops.Divide`.
 /// See `baml.ops.__union_add`.
-//baml:mut_vm
-//baml:may_yield
-function __union_div(a: unknown, b: unknown) -> unknown throws never {
-    $rust_function
-}
+//rust:gc
+//rust:async
+rust function __union_div(a: unknown, b: unknown) -> unknown throws never
 
 /// (internal) Runtime double dispatch for `a % b` through `baml.ops.Remainder`.
 /// See `baml.ops.__union_add`.
-//baml:mut_vm
-//baml:may_yield
-function __union_rem(a: unknown, b: unknown) -> unknown throws never {
-    $rust_function
-}
+//rust:gc
+//rust:async
+rust function __union_rem(a: unknown, b: unknown) -> unknown throws never
 
 /// (internal) Unary `-a`: single dispatch on `a`'s runtime type through
 /// `baml.ops.Negate`.
 ///
 /// `Negate` takes no `Rhs`, so unlike the binary drivers this resolves from one
 /// operand only. See `baml.ops.__union_add` for the rest of the contract.
-//baml:mut_vm
-//baml:may_yield
-function __union_neg(a: unknown) -> unknown throws never {
-    $rust_function
-}
+//rust:gc
+//rust:async
+rust function __union_neg(a: unknown) -> unknown throws never

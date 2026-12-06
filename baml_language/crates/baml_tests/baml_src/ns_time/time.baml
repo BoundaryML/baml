@@ -4,7 +4,7 @@
 // the UNIX epoch, carried as `bigint`, so they're compared with
 // `assert.equal`; boolean results are asserted directly.
 //
-// `baml.time.Instant.now()` is a host-bound `$rust_io_function`; its value is
+// `baml.time.Instant.now()` is a host-bound async `rust function`; its value is
 // non-deterministic, so it's only sanity-checked against a lower bound.
 //
 // The parse-failure throw uses the `{ <body>; baml.sys.panic("…") } catch (e)

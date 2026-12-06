@@ -20,7 +20,7 @@
 //! # The analysis
 //!
 //! A body is **tainted** when its evaluated path performs an init-unsafe
-//! effect directly — calls an io sysop (a `$rust_io_function` builtin,
+//! effect directly — calls an io sysop (a IO `rust function` builtin,
 //! [`BuiltinKind::Io`]), launches a task (`baml.spawn.__spawn`, which `spawn
 //! { … }` lowers to), or suspends (`await`, `baml.future.__await_any`) — or
 //! calls a function that is itself tainted. Two memoized layers:
@@ -255,7 +255,7 @@ pub(crate) fn resolved_function<'db>(
 }
 
 /// The fully-qualified name of `func` when it is an io sysop
-/// (`$rust_io_function`), else `None`. `baml.sync._wait` never runs in `$init`
+/// (IO `rust function`), else `None`. `baml.sync._wait` never runs in `$init`
 /// (see [`baml_base::qualified_name::BAML_SYNC_WAIT`]), so it is not one here.
 fn io_sysop_of<'db>(
     db: &'db dyn baml_compiler2_hir::Db,

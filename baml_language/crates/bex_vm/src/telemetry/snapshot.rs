@@ -678,7 +678,7 @@ mod tests {
         RealizedTy::Null
     }
 
-    /// An instance of a bare `@@rust_type` class around `payload`.
+    /// An instance of a bare `rust class` around `payload`.
     fn foreign_instance(
         vm: &mut crate::BexVm,
         payload: Arc<dyn bex_vm_types::BexRustData>,

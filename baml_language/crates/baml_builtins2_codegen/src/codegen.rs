@@ -28,14 +28,12 @@ use crate::{
 /// `Result<T, VmError>` instead of plain `T`.
 ///
 /// A builtin is fallible (its trait method returns `Result<T, VmRustFnError>`) when
-/// it declares a non-empty `throws` clause, or is explicitly `//baml:fallible`.
-///
-/// `//baml:fallible` covers builtins that raise a *panic* (e.g. `AllocFailure`)
-/// rather than a catchable `throws` error, so `throws never` wouldn't flag them on
-/// its own. A missing `throws` clause (`None`) is rejected during extraction
+/// it declares a non-empty `throws` clause, or is `//rust:gc`: a function that
+/// reaches the heap may raise a panic (e.g. `AllocFailure`) whatever it throws.
+/// A missing `throws` clause (`None`) is rejected during extraction
 /// (`extract_native_builtins`), so here it's treated as infallible.
 fn is_fallible(b: &NativeBuiltin) -> bool {
-    b.fallible || matches!(&b.throws, Some(cats) if !cats.is_empty())
+    matches!(b.vm_usage, VmUsage::MutRef) || !b.throws.is_empty()
 }
 
 // ============================================================================
@@ -495,7 +493,7 @@ fn emit_copy_namespace_contents(out: &mut String, node: &ClassNamespaceNode, dep
     }
 }
 
-/// The `view::` struct of a `@@rust_type` class: the instance's type
+/// The `view::` struct of a `rust class`: the instance's type
 /// arguments and its payload, typed by the class's kind.
 fn emit_rust_view_struct(
     out: &mut String,
@@ -576,7 +574,7 @@ fn emit_rust_view_struct(
     writeln!(out, "{indent}}}\n").unwrap();
 }
 
-/// The `copy::` struct of a `@@rust_type` class: the payload, typed by the
+/// The `copy::` struct of a `rust class`: the payload, typed by the
 /// class's kind, and `to_value` building the instance. A generic class takes
 /// its type arguments, which only the caller knows.
 fn emit_rust_copy_struct(
@@ -855,7 +853,7 @@ pub fn generate_native_trait(builtins: &[NativeBuiltin], class_defs: &[NativeCla
 
 /// [`generate_native_trait`] for one stdlib package: emits that package's
 /// `BamlPackage<Pascal>` root trait (with its `get_native_fn` dispatcher) over
-/// the builtins extracted for it. Adding a `$rust_function` to the package's
+/// the builtins extracted for it. Adding a `rust function` to the package's
 /// `.baml` source adds a required trait method, so a missing Rust
 /// implementation is a compile error rather than a runtime lookup miss.
 pub fn generate_native_trait_for(
@@ -888,8 +886,6 @@ pub struct NativeEntry {
     pub path: String,
     /// The `Value` arguments after `vm`: the receiver, if any, then the params.
     pub arity: usize,
-    /// Whether a `{path}_local` twin takes the receiver without its lock.
-    pub local_twin: bool,
     /// Whether the builtin can pause. One that cannot returns its result as
     /// `NativeFunctionResult`; one that can returns `NativeCallResult`.
     pub may_yield: bool,
@@ -911,7 +907,6 @@ impl NativeEntry {
         Self {
             path,
             arity: entry_params(b).len(),
-            local_twin: b.local_twin,
             may_yield: b.may_yield,
             reads_type_args: b.may_yield
                 || !matches!(b.vm_usage, VmUsage::None)
@@ -1051,34 +1046,24 @@ fn push_entry(
     let impl_ty = format!("Package{}Impl", to_pascal_case(package));
     let body = modules.entry(module).or_default();
     let array_args = params.join(", ");
-    let mut twin = |suffix: &str, glue_suffix: &str, doc: &str| {
-        let (result_ty, call) = if b.may_yield {
-            (
-                "NativeCallResult",
-                format!("__entry_{glue_method}{glue_suffix}(vm{call_args})"),
-            )
-        } else {
-            (
-                "NativeFunctionResult",
-                format!("__body_{glue_method}{glue_suffix}(vm, [{array_args}])"),
-            )
-        };
-        writeln!(
-            body,
-            "/// `{path}`{doc}\n#[inline]\npub fn {name}{suffix}(vm: &mut BexVm{signature}) -> {result_ty} {{\n    \
-             <{impl_ty} as {trait_name}>::{call}\n}}",
-            path = b.path,
+    let (result_ty, call) = if b.may_yield {
+        (
+            "NativeCallResult",
+            format!("__entry_{glue_method}(vm{call_args})"),
         )
-        .unwrap();
+    } else {
+        (
+            "NativeFunctionResult",
+            format!("__body_{glue_method}(vm, [{array_args}])"),
+        )
     };
-    twin("", "", "");
-    if b.local_twin {
-        twin(
-            "_local",
-            "__local",
-            ", for a receiver escape analysis proved thread-local: it is read\n/// without its lock.",
-        );
-    }
+    writeln!(
+        body,
+        "/// `{path}`\n#[inline]\npub fn {name}(vm: &mut BexVm{signature}) -> {result_ty} {{\n    \
+         <{impl_ty} as {trait_name}>::{call}\n}}",
+        path = b.path,
+    )
+    .unwrap();
 }
 
 /// Emit `modules` as nested `pub mod` blocks below `prefix`.
@@ -1156,9 +1141,6 @@ fn emit_class_trait(
 
     for entry in entries {
         emit_glue_method(out, trait_name, &entry.rust_method_name, entry.builtin);
-        if entry.builtin.local_twin {
-            emit_thread_local_twin(out, trait_name, &entry.rust_method_name, entry.builtin);
-        }
     }
 
     writeln!(
@@ -1174,15 +1156,6 @@ fn emit_class_trait(
             entry.baml_method_name, entry.rust_method_name
         )
         .unwrap();
-        if entry.builtin.local_twin {
-            writeln!(
-                out,
-                "            {:?} => Some(<Self as {trait_name}>::__glue_{}__local),",
-                format!("{}$local", entry.baml_method_name),
-                entry.rust_method_name
-            )
-            .unwrap();
-        }
     }
     out.push_str("            _ => None,\n");
     out.push_str("        }\n");
@@ -1404,11 +1377,6 @@ fn emit_required_method(out: &mut String, method_name: &str, b: &NativeBuiltin) 
         VmUsage::None => {
             writeln!(out, "    fn {method_name}({params}) -> {return_type};").unwrap();
         }
-        VmUsage::Ref => writeln!(
-            out,
-            "    fn {method_name}(vm: &BexVm, {params}) -> {return_type};",
-        )
-        .unwrap(),
         VmUsage::MutRef => writeln!(
             out,
             "    fn {method_name}(vm: &mut BexVm, {params}) -> {return_type};",
@@ -1427,74 +1395,6 @@ fn emit_glue_method(out: &mut String, trait_name: &str, method_name: &str, b: &N
     let work = glue_work(trait_name, method_name, b);
     out.push_str(&entry_from_work(&work, trait_name, method_name, "", b));
     emit_glue_adapter(out, trait_name, method_name, "", b);
-}
-
-/// [`emit_glue_method`] for a receiver only this thread can reach: the same
-/// body, with the receiver read through the thread-local accessor, which
-/// takes no lock. Callers select it per call site, where escape analysis
-/// proves the receiver thread-local. A yielding builtin's twin entry is
-/// declared for its implementation to write.
-fn emit_thread_local_twin(
-    out: &mut String,
-    trait_name: &str,
-    method_name: &str,
-    b: &NativeBuiltin,
-) {
-    if b.may_yield {
-        // A yielding builtin's continuation re-reads its receiver, so only
-        // its implementation knows every access the twin must make lock-free.
-        writeln!(
-            out,
-            "    /// `__entry_{method_name}` for a receiver escape analysis proved thread-local.\n    fn __entry_{method_name}__local(vm: &mut BexVm{}) -> NativeCallResult;",
-            entry_signature(b)
-        )
-        .unwrap();
-        emit_glue_adapter(out, trait_name, method_name, "__local", b);
-        return;
-    }
-    let mut replaced = 0;
-    let body = [
-        (
-            "vm.as_array_mut(&args[0])?",
-            "unsafe { vm.as_array_mut_local(&args[0]) }?",
-        ),
-        (
-            "vm.as_array(&args[0])?",
-            "unsafe { vm.as_array_local(&args[0]) }?",
-        ),
-        (
-            "vm.as_map_mut(&args[0])?",
-            "unsafe { vm.as_map_mut_local(&args[0]) }?",
-        ),
-        (
-            "vm.as_map(&args[0])?",
-            "unsafe { vm.as_map_local(&args[0]) }?",
-        ),
-    ]
-    .iter()
-    .fold(
-        glue_work(trait_name, method_name, b),
-        |body, (locked, local)| {
-            replaced += body.matches(locked).count();
-            body.replace(locked, local)
-        },
-    );
-    assert_eq!(
-        replaced, 1,
-        "baml codegen error: {} has a thread-local twin but its glue reads the receiver {replaced} times",
-        b.path
-    );
-    out.push_str(
-        "    // SAFETY: selected only for a receiver escape analysis proved thread-local.\n    #[allow(unsafe_code)]\n",
-    );
-    out.push_str(&entry_from_work(
-        &body,
-        trait_name,
-        method_name,
-        "__local",
-        b,
-    ));
-    emit_glue_adapter(out, trait_name, method_name, "__local", b);
 }
 
 /// `, a: Value, b: Value`: an entry point's parameters after `vm`.
@@ -1586,16 +1486,9 @@ fn emit_glue_adapter(
 fn glue_work(trait_name: &str, method_name: &str, b: &NativeBuiltin) -> String {
     let mut work = String::new();
     let out = &mut work;
-    // When the receiver is `&mut self`, parameter extractions run BEFORE the
-    // mutable receiver extraction. If any parameter borrows VM state shared-ly
-    // (e.g. `vm.as_array(&args[i])?` for a `T[]` param), that borrow conflicts
-    // with the subsequent mutable borrow. Cloning param values up front frees
-    // the immutable borrow before the mutable one.
-    let receiver_is_mut_self = b
-        .receiver
-        .as_ref()
-        .is_some_and(|r| r.receiver_type.is_mut());
-    let needs_owned = matches!(b.vm_usage, VmUsage::MutRef) || b.may_yield || receiver_is_mut_self;
+    // A `//rust:gc` glue lends the VM mutably, so no parameter may keep a
+    // borrow of VM state: clone param values up front.
+    let needs_owned = matches!(b.vm_usage, VmUsage::MutRef) || b.may_yield;
     // Container extractions return read/write guards that borrow `vm`. If
     // the glue function's result conversion needs `&mut vm` (alloc_string /
     // alloc_array / alloc_map / alloc_uint8array), the guard's borrow would
@@ -1663,7 +1556,7 @@ fn glue_work(trait_name: &str, method_name: &str, b: &NativeBuiltin) -> String {
     };
 
     match b.vm_usage {
-        VmUsage::MutRef | VmUsage::Ref => {
+        VmUsage::MutRef => {
             write!(
                 out,
                 "{binding}<Self as {trait_name}>::{method_name}(vm, {call_args}){suffix}"
@@ -1830,7 +1723,7 @@ fn emit_immut_receiver_extraction_indented(
         // matching `receiver_input_type_with_vm_usage`.
         _ if recv.instance_backed && !needs_owned => {
             let view_path = receiver_view_path(recv);
-            // A `@@rust_type` instance is read by reference; a field-backed
+            // A `rust class` instance is read by reference; a field-backed
             // one is an `InstanceRef`, which its view borrows.
             let (as_instance, borrow) = if recv.rust_type.is_some() {
                 ("as_rust_instance", "")
@@ -1860,35 +1753,6 @@ fn emit_immut_receiver_extraction_indented(
     }
 }
 
-fn emit_mut_receiver_extraction_indented(
-    out: &mut String,
-    name: &str,
-    recv: &Receiver,
-    indent: &str,
-    pass_raw_receiver: bool,
-) {
-    if pass_raw_receiver {
-        writeln!(out, "{indent}let {name} = &args[0];").unwrap();
-        return;
-    }
-
-    let expr = match recv.builtin_name() {
-        "Array" => "vm.as_array_mut(&args[0])?".to_string(),
-        "Map" => "vm.as_map_mut(&args[0])?".to_string(),
-        "String" => "vm.as_string_mut(&args[0])?".to_string(),
-        "Uint8Array" => "vm.as_uint8array_mut(&args[0])?".to_string(),
-        _ => "vm.as_value_mut(&args[0])?".to_string(),
-    };
-    // Container receivers now return a guard rather than `&mut Vec/IndexMap`.
-    // Bind mutably so the call site can take `&mut name` and let the DerefMut
-    // impl coerce to the underlying container.
-    let mut_kw = match recv.builtin_name() {
-        "Array" | "Map" | "Uint8Array" => "mut ",
-        _ => "",
-    };
-    writeln!(out, "{indent}let {mut_kw}{name} = {expr};").unwrap();
-}
-
 /// Like `emit_arg_extractions` but uses `indent` for each line.
 fn emit_arg_extractions_indented(
     out: &mut String,
@@ -1901,16 +1765,20 @@ fn emit_arg_extractions_indented(
         .receiver
         .as_ref()
         .filter(|recv| !recv.receiver_type.is_static());
-    if let Some(recv) = receiver.filter(|recv| !recv.receiver_type.is_mut()) {
-        emit_immut_receiver_extraction_indented(
-            out,
-            &receiver_param_name(recv),
-            0,
-            recv,
-            indent,
-            needs_owned,
-            arraymap_needs_owned,
-        );
+    if let Some(recv) = receiver {
+        if receiver_is_handle(recv, b.vm_usage) {
+            writeln!(out, "{indent}let {} = &args[0];", receiver_param_name(recv)).unwrap();
+        } else {
+            emit_immut_receiver_extraction_indented(
+                out,
+                &receiver_param_name(recv),
+                0,
+                recv,
+                indent,
+                needs_owned,
+                arraymap_needs_owned,
+            );
+        }
     }
     for (i, param) in b.params.iter().enumerate() {
         emit_single_extraction_indented(
@@ -1922,15 +1790,16 @@ fn emit_arg_extractions_indented(
             arraymap_needs_owned,
         );
     }
-    if let Some(recv) = receiver.filter(|recv| recv.receiver_type.is_mut()) {
-        emit_mut_receiver_extraction_indented(
-            out,
-            &receiver_param_name(recv),
-            recv,
-            indent,
-            matches!(b.vm_usage, VmUsage::MutRef) && b.may_yield,
-        );
-    }
+}
+
+/// Whether a container receiver reaches the glue as its handle (`&Value`):
+/// a `//rust:gc` method reads and writes it through the VM it is lent.
+fn receiver_is_handle(recv: &Receiver, vm_usage: VmUsage) -> bool {
+    matches!(vm_usage, VmUsage::MutRef)
+        && matches!(
+            recv.builtin_name(),
+            "Array" | "Map" | "String" | "Uint8Array"
+        )
 }
 
 // ============================================================================
@@ -2124,18 +1993,8 @@ fn call_arg_list(b: &NativeBuiltin, needs_owned: bool, arraymap_needs_owned: boo
     if let Some(recv) = &b.receiver {
         if !recv.receiver_type.is_static() {
             let name = receiver_param_name(recv);
-            if recv.receiver_type.is_mut() {
-                // Container mut receivers are guards; take &mut name so
-                // DerefMut coerces to the underlying mutable reference.
-                let arg = if matches!(b.vm_usage, VmUsage::MutRef) && b.may_yield {
-                    name
-                } else {
-                    match recv.builtin_name() {
-                        "Array" | "Map" | "Uint8Array" => format!("&mut {name}"),
-                        _ => name,
-                    }
-                };
-                args.push(arg);
+            if receiver_is_handle(recv, b.vm_usage) {
+                args.push(name);
             } else if recv.instance_backed && !needs_owned {
                 // Instance-backed receiver extracted as a `view::<ns>::<Class>`
                 // value; the trait method takes it by reference.
@@ -2343,13 +2202,6 @@ fn reads_multiple_containers(b: &NativeBuiltin) -> bool {
             BamlType::Optional(inner) => contains_container(inner),
             _ => false,
         }
-    }
-    let receiver_is_mut = b
-        .receiver
-        .as_ref()
-        .is_some_and(|r| r.receiver_type.is_mut());
-    if receiver_is_mut {
-        return false;
     }
     let receiver_containers = usize::from(
         b.receiver
@@ -2593,10 +2445,8 @@ fn receiver_view_path(recv: &Receiver) -> String {
 fn receiver_input_type_with_vm_usage(recv: &Receiver, vm_usage: VmUsage) -> String {
     match recv.builtin_name() {
         "Array" => {
-            if recv.receiver_type.is_mut() && matches!(vm_usage, VmUsage::MutRef) {
+            if matches!(vm_usage, VmUsage::MutRef) {
                 "&Value".to_string()
-            } else if recv.receiver_type.is_mut() {
-                "&mut Vec<Value>".to_string()
             } else {
                 // A read receiver carries its element type via `ArrayView`, which
                 // derefs to `[Value]` so slice-only builtins are unaffected.
@@ -2604,10 +2454,8 @@ fn receiver_input_type_with_vm_usage(recv: &Receiver, vm_usage: VmUsage) -> Stri
             }
         }
         "Map" => {
-            if recv.receiver_type.is_mut() && matches!(vm_usage, VmUsage::MutRef) {
+            if matches!(vm_usage, VmUsage::MutRef) {
                 "&Value".to_string()
-            } else if recv.receiver_type.is_mut() {
-                "&mut bex_vm_types::MapData".to_string()
             } else {
                 // A read receiver carries its key/value types via `MapView`,
                 // which derefs to `MapData`.
@@ -2615,19 +2463,15 @@ fn receiver_input_type_with_vm_usage(recv: &Receiver, vm_usage: VmUsage) -> Stri
             }
         }
         "String" => {
-            if recv.receiver_type.is_mut() && matches!(vm_usage, VmUsage::MutRef) {
+            if matches!(vm_usage, VmUsage::MutRef) {
                 "&Value".to_string()
-            } else if recv.receiver_type.is_mut() {
-                "&mut bex_str::BexStr".to_string()
             } else {
                 "&bex_str::BexStr".to_string()
             }
         }
         "Uint8Array" => {
-            if recv.receiver_type.is_mut() && matches!(vm_usage, VmUsage::MutRef) {
+            if matches!(vm_usage, VmUsage::MutRef) {
                 "&Value".to_string()
-            } else if recv.receiver_type.is_mut() {
-                "&mut Vec<u8>".to_string()
             } else {
                 "&[u8]".to_string()
             }
@@ -2854,18 +2698,18 @@ mod tests {
     }
 
     #[test]
-    fn test_array_push_mut_receiver() {
+    fn test_array_push_gc_handle_receiver() {
+        // A `//rust:gc` method that mutates its receiver takes the VM and the
+        // receiver's handle, and mutates through the VM.
         let (builtins, _io_builtins, class_defs) = extract_native_builtins().unwrap();
         let output = generate_native_trait(&builtins, &class_defs);
         let (output, _) = output.split_once("pub mod builtins").unwrap();
 
         assert!(
-            output.contains("fn push(array: &mut Vec<Value>, item: &Value)"),
-            "Array.push should have &mut Vec<Value> receiver:\n{output}"
-        );
-        assert!(
-            !output.contains("fn push(vm: &mut BexVm,"),
-            "Array.push should NOT have vm as first param:\n{output}"
+            output.contains(
+                "fn push(vm: &mut BexVm, array: &Value, item: &Value) -> Result<i64, VmRustFnError>;"
+            ),
+            "Array.push should take the VM and the array's handle:\n{output}"
         );
     }
 
@@ -2885,7 +2729,6 @@ mod tests {
             "pub fn push(vm: &mut BexVm, array: Value, item: Value) -> NativeFunctionResult {\n            \
              <PackageBamlImpl as BamlClassArray>::__body_push(vm, [array, item])"
         ));
-        assert!(entries.contains("pub fn push_local(vm: &mut BexVm, array: Value, item: Value)"));
         let push = builtins
             .iter()
             .find(|b| b.path == "baml.Array.push")
@@ -2893,11 +2736,18 @@ mod tests {
         let entry = NativeEntry::of(push, "baml");
         assert_eq!(entry.path, "bex_vm::package_baml::builtins::Array::push");
         assert_eq!(entry.arity, 2);
-        assert!(entry.local_twin);
         assert!(!entry.may_yield);
         assert!(
-            !entry.reads_type_args,
-            "push's body takes no vm and its glue reads no type args"
+            entry.reads_type_args,
+            "push's body takes the vm, through which it can read its call's type args"
+        );
+        let length = builtins
+            .iter()
+            .find(|b| b.path == "baml.Array.length")
+            .unwrap();
+        assert!(
+            !NativeEntry::of(length, "baml").reads_type_args,
+            "length's body takes no vm and its glue reads no type args"
         );
     }
 
@@ -2914,11 +2764,6 @@ mod tests {
             // such as `Builder.type` are escaped with a trailing underscore so
             // they can also be embedded in `__glue_{name}`.
             let name = rust_method_name(baml_name);
-            let has_mut_receiver = b
-                .receiver
-                .as_ref()
-                .is_some_and(|r| r.receiver_type.is_mut());
-
             // Build the expected full signature — params AND return type —
             // to avoid false matches when multiple classes have a method
             // with the same name but different VmUsage (e.g.
@@ -2933,29 +2778,11 @@ mod tests {
             };
             let has_mut_vm =
                 output.contains(&format!("fn {name}(vm: &mut BexVm, {params}) -> {ret};"));
-            let has_ref_vm = output.contains(&format!("fn {name}(vm: &BexVm, {params}) -> {ret};"));
-
-            if has_mut_receiver && b.may_yield {
-                assert!(
-                    has_mut_vm && !has_ref_vm,
-                    "yielding mutable method {name} should have vm: &mut BexVm"
-                );
-            } else if has_mut_receiver {
-                assert!(
-                    !has_mut_vm && !has_ref_vm,
-                    "method {name} should NOT have vm param (mutable receiver)"
-                );
-            } else {
-                match b.vm_usage {
-                    VmUsage::MutRef => {
-                        assert!(has_mut_vm, "method {name} should have vm: &mut BexVm");
-                    }
-                    VmUsage::Ref => assert!(has_ref_vm, "method {name} should have vm: &BexVm"),
-                    VmUsage::None => assert!(
-                        !has_mut_vm && !has_ref_vm,
-                        "method {name} should NOT have vm param"
-                    ),
+            match b.vm_usage {
+                VmUsage::MutRef => {
+                    assert!(has_mut_vm, "method {name} should have vm: &mut BexVm");
                 }
+                VmUsage::None => assert!(!has_mut_vm, "method {name} should NOT have vm param"),
             }
         }
     }

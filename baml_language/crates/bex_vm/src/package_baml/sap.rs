@@ -82,7 +82,7 @@ impl BamlNamespaceSap for PackageBamlImpl {
         Ok(copy::sap::ParseCache { payload }.to_value(vm, bex_vm_types::ThinVec::from([target])))
     }
 
-    fn _reads_shapes(vm: &BexVm) -> Result<bool, VmRustFnError> {
+    fn _reads_shapes(vm: &mut BexVm) -> Result<bool, VmRustFnError> {
         Ok(!shapes_reached(vm, &parse_target(vm)?).is_empty())
     }
 

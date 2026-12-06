@@ -566,7 +566,7 @@ pub enum TirTypeError {
         class_name: baml_type::DeclName,
         companion: baml_type::type_kind::BuiltinCompanion,
     },
-    /// A class literal for a `@@rust_type` class. Only the class's own
+    /// A class literal for a `rust class`. Only the class's own
     /// native functions create its state.
     CannotConstructOpaqueClass {
         class_name: baml_type::DeclName,
@@ -1281,17 +1281,6 @@ pub enum TirTypeError {
         interface: DeclName,
         method: Name,
     },
-    /// A `$rust_io_function` (sys-op) method inside an `implements` block has
-    /// method-level generic parameters. An impl-block method is reached only
-    /// through interface (virtual) dispatch, which does not reconstruct the
-    /// synthetic type-argument slots a generic sys-op's glue reads off the
-    /// stack — so such a call would fail at runtime. (A generic sys-op declared
-    /// directly on a class is fine: it lowers to a direct `SysOp` instruction,
-    /// which does supply those slots.) Impl conformance.
-    GenericSysOpMethodInInterfaceImpl {
-        interface: DeclName,
-        method: Name,
-    },
     /// An interface that declares fields or is marked `//baml:in_class_only` is
     /// implemented out-of-body (`implement I for T`). Such interfaces can only be
     /// implemented inside a class body (E0126).
@@ -1890,8 +1879,8 @@ impl TirTypeError {
                 }
                 TirTypeError::CannotConstructOpaqueClass { class_name } => write!(
                     f,
-                    "class `{}` cannot be built with a class literal: it is a `@@rust_type` \
-                     class, whose state only its own functions create",
+                    "class `{}` cannot be built with a class literal: it is a `rust class`, \
+                     whose state only its own functions create",
                     class_name.spell(vp)
                 ),
                 TirTypeError::CannotConstructAlias { name, denotes } => write!(
@@ -2956,15 +2945,6 @@ impl TirTypeError {
                     write!(
                         f,
                         "missing implementation of method `{method}` required by interface `{}`",
-                        interface.spell(vp)
-                    )
-                }
-                TirTypeError::GenericSysOpMethodInInterfaceImpl { interface, method } => {
-                    write!(
-                        f,
-                        "`$rust_io_function` method `{method}` implementing interface `{}` may not \
-                     declare its own generic parameters: a sys-op reached through interface \
-                     dispatch cannot carry method-level type arguments",
                         interface.spell(vp)
                     )
                 }

@@ -909,7 +909,7 @@ impl<H: HeapPermit<BexThread>> Hydrator<'_, H> {
         Ok(Value::object(ptr))
     }
 
-    /// An instance of the standard library's `@@rust_type` class `class`
+    /// An instance of the standard library's `rust class` `class`
     /// around `payload`.
     fn rust_instance(&mut self, class: HeapPtr, payload: bex_vm_types::RustPayload) -> Value {
         Value::object(

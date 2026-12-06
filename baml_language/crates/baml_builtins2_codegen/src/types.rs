@@ -1,25 +1,14 @@
 /// Which pipeline a builtin belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuiltinPipeline {
-    /// `$rust_function` — synchronous, runs inline in VM.
+    /// A `rust function` that runs inline in the VM.
     Vm,
-    /// `$rust_io_function` — asynchronous, dispatched via engine.
-    Io(IoCallers),
+    /// A `//rust:async` `rust function` without `//rust:gc`: asynchronous,
+    /// dispatched via the engine.
+    Io,
 }
 
-/// Who calls a `$rust_io_function`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum IoCallers {
-    /// Hosts as well as the running engine: `RuntimeIo` has a method for it.
-    Hosts,
-    /// Only the running engine (`//baml:runtime_only`): it takes state only
-    /// the runtime builds as an ordinary argument, which no `RuntimeIo`
-    /// method can stand for. Codegen requires the directive of exactly such
-    /// a builtin.
-    RuntimeOnly,
-}
-
-/// A single extracted `$rust_function` or `$rust_io_function` builtin.
+/// A single extracted `rust function`.
 pub struct NativeBuiltin {
     /// Dotted path: e.g. `"baml.Array.length"`, `"baml.deep_copy"`, `"baml.sys.argv"`
     pub path: String,
@@ -45,27 +34,17 @@ pub struct NativeBuiltin {
     pub generics: Vec<String>,
     /// None for free functions; Some for methods with a `self` receiver.
     pub receiver: Option<Receiver>,
-    /// How the method uses the VM parameter, determined by `//baml:vm` or `//baml:mut_vm`
-    /// directives. Mutually exclusive with `ReceiverType::MutSelf` (enforced at extraction time).
+    /// How the method uses the VM parameter: `//rust:gc` takes it mutably.
     pub vm_usage: VmUsage,
     /// When true, the trait method returns `NativeCallResult` directly instead of
-    /// `Result<T, VmRustFnError>`. Set by `//baml:may_yield` directive.
+    /// `Result<T, VmRustFnError>`. Set by `//rust:gc` with `//rust:async`.
     pub may_yield: bool,
-    /// When true, the builtin is treated as fallible (the trait method returns
-    /// `Result<T, VmRustFnError>`) even if it declares `throws never`. Set by the
-    /// `//baml:fallible` directive — for builtins that can raise a *panic*
-    /// (e.g. `AllocFailure`) rather than a catchable `throws` error.
-    pub fallible: bool,
-    /// Generate a lock-free receiver accessor twin.
-    pub local_twin: bool,
     /// Which pipeline this builtin belongs to.
     pub pipeline: BuiltinPipeline,
-    /// The `throws` clause:
-    /// - `None` — no clause declared (a compiler error for builtins).
-    /// - `Some([])` — `throws never`: declares the builtin throws nothing.
-    /// - `Some([cats])` — error categories, e.g. `["Io", "Timeout"]`; the
-    ///   builtin is fallible.
-    pub throws: Option<Vec<String>>,
+    /// The error categories of the `throws` clause, e.g. `["Io", "Timeout"]`.
+    /// Empty for `throws never` and for an omitted clause, which on a rust
+    /// function means `throws never`.
+    pub throws: Vec<String>,
     /// Virtual path of the `.baml` source file (e.g. `"<builtin>/baml/ns_fs/fs.baml"`).
     pub source_file: String,
 }
@@ -97,9 +76,7 @@ impl NativeBuiltin {
 pub enum VmUsage {
     /// No `vm` parameter.
     None,
-    /// Immutable borrow: `vm: &BexVm` (from `//baml:vm`).
-    Ref,
-    /// Mutable borrow: `vm: &mut BexVm` (from `//baml:mut_vm`).
+    /// Mutable borrow: `vm: &mut BexVm` (from `//rust:gc`).
     MutRef,
 }
 
@@ -119,12 +96,12 @@ pub struct Receiver {
     pub namespace: String,
     /// Whether the class has a generated `view::` struct: it is backed by
     /// `Object::Instance` with declared fields (`time.Instant`, the media
-    /// classes) or by `Object::RustInstance` (a `@@rust_type` class). False for
+    /// classes) or by `Object::RustInstance` (a `rust class`). False for
     /// dedicated-variant types (`Array`/`Map`/`String`/`Uint8Array`), opaque
     /// classes (`Future`), and primitives — those keep a type-erased `&Value`
     /// receiver.
     pub instance_backed: bool,
-    /// `@@rust_type`: the receiver is an `Object::RustInstance` of this kind.
+    /// `rust class`: the receiver is an `Object::RustInstance` of this kind.
     pub rust_type: Option<baml_base::RustPayloadKind>,
     /// Generic type parameters of the class (e.g. `["T"]` for `Array<T>`).
     pub class_generics: Vec<String>,
@@ -151,18 +128,12 @@ pub enum ReceiverType {
     /// The receiver is set for dispatch routing but the generated trait method and
     /// glue should not include a receiver parameter.
     Static,
-    /// Instance method: has `&self` parameter.
+    /// Instance method: has a `self` parameter.
     RefSelf,
-    /// Instance method with `//baml:mut_self` annotation.
-    /// Rust binding gets `&mut self` parameter.
-    MutSelf,
 }
 impl ReceiverType {
     pub fn is_static(&self) -> bool {
         matches!(self, Self::Static)
-    }
-    pub fn is_mut(&self) -> bool {
-        matches!(self, Self::MutSelf)
     }
 }
 
@@ -241,12 +212,12 @@ pub struct NativeClassDef {
 pub enum NativeClassBody {
     /// Fields in declaration order.
     Fields(Vec<NativeClassField>),
-    /// `@@rust_type`: an `Object::RustInstance` whose payload is of this kind.
+    /// `rust class`: an `Object::RustInstance` whose payload is of this kind.
     RustType(baml_base::RustPayloadKind),
 }
 
 impl NativeClassDef {
-    /// The fields, of which a `@@rust_type` class has none.
+    /// The fields, of which a `rust class` has none.
     pub fn fields(&self) -> &[NativeClassField] {
         match &self.body {
             NativeClassBody::Fields(fields) => fields,
@@ -274,10 +245,8 @@ mod tests {
                 receiver: None,
                 vm_usage: super::VmUsage::None,
                 may_yield: false,
-                fallible: false,
-                local_twin: false,
                 pipeline: super::BuiltinPipeline::Vm,
-                throws: None,
+                throws: Vec::new(),
                 source_file: String::new(),
             }
             .sys_op_variant_name()

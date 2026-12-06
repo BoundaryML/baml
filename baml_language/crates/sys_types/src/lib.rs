@@ -117,7 +117,7 @@ pub mod generated {
     include!(concat!(env!("OUT_DIR"), "/io_generated.rs"));
 }
 
-/// Typed async IO trait generated from `.baml` `$rust_io_function` definitions.
+/// Typed async IO trait generated from `.baml` IO `rust function` definitions.
 ///
 /// Provides a clean async interface to all sys-ops without VM plumbing
 /// (`BexHeap`, `SysOpContext`, `CallId`). The adapter implementation lives in
@@ -399,7 +399,7 @@ pub enum OpValue {
     /// A value the engine builds from its external form and checks against
     /// the operation's declared return type.
     External(BexExternalValue),
-    /// A new instance of a `@@rust_type` class: the class, and the state the
+    /// A new instance of a `rust class`: the class, and the state the
     /// instance is built around. An instance has no external form, so this is
     /// the one way an operation hands one back, and no host can build one.
     RustInstance {
@@ -433,7 +433,7 @@ impl OpValue {
 /// A runtime type read back from the runtime's own form of a value: what a
 /// sys-op gets from a BAML callback it ran (`VmSpawner`), whose result may
 /// hold the runtime's tagged instances. Generated for every class the
-/// runtime builds (a `@@rust_type` class's state, and a class holding one).
+/// runtime builds (a `rust class`'s state, and a class holding one).
 pub trait FromOpValue: Sized {
     /// # Errors
     ///
@@ -821,7 +821,7 @@ pub struct ClassDefinition {
 pub enum ClassDefinitionBody {
     /// Its fields, `@skip` ones included, in declaration order.
     Fields(Vec<ClassFieldDefinition>),
-    /// State that is the runtime's own (a `@@rust_type` class, a capability
+    /// State that is the runtime's own (a `rust class`, a capability
     /// such as `reflect.Package`): no value has a JSON form.
     RuntimeOwned,
 }

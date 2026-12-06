@@ -18,13 +18,9 @@ fn mounted_builtin_call_stays_reserved() {
     lib_db.file(
         "<builtin>/app/native.baml",
         r#"
-function native_value() -> int throws never {
-    $rust_function
-}
+rust function native_value() -> int throws never
 
-function intrinsic_type<T>() -> reflect.Type throws never {
-    $compiler_intrinsic
-}
+builtin function intrinsic_type<T>() -> reflect.Type throws never
 "#,
     );
     assert_no_diagnostic_errors(&lib_db);

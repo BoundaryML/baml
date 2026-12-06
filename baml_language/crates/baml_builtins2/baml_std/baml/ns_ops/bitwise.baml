@@ -280,40 +280,30 @@ implement ShiftRight<bigint> for bigint {
 /// a union, an interface-existential or a type variable). See
 /// `baml.ops.__union_add` for why these drivers exist and what the `unknown`
 /// parameters and result mean.
-//baml:mut_vm
-//baml:may_yield
-function __union_bit_and(a: unknown, b: unknown) -> unknown throws never {
-    $rust_function
-}
+//rust:gc
+//rust:async
+rust function __union_bit_and(a: unknown, b: unknown) -> unknown throws never
 
 /// (internal) Runtime double dispatch for `a | b` through `baml.ops.BitOr`.
 /// See `baml.ops.__union_bit_and`.
-//baml:mut_vm
-//baml:may_yield
-function __union_bit_or(a: unknown, b: unknown) -> unknown throws never {
-    $rust_function
-}
+//rust:gc
+//rust:async
+rust function __union_bit_or(a: unknown, b: unknown) -> unknown throws never
 
 /// (internal) Runtime double dispatch for `a ^ b` through `baml.ops.BitXor`.
 /// See `baml.ops.__union_bit_and`.
-//baml:mut_vm
-//baml:may_yield
-function __union_bit_xor(a: unknown, b: unknown) -> unknown throws never {
-    $rust_function
-}
+//rust:gc
+//rust:async
+rust function __union_bit_xor(a: unknown, b: unknown) -> unknown throws never
 
 /// (internal) Runtime double dispatch for `a << b` through
 /// `baml.ops.ShiftLeft`. See `baml.ops.__union_bit_and`.
-//baml:mut_vm
-//baml:may_yield
-function __union_shl(a: unknown, b: unknown) -> unknown throws never {
-    $rust_function
-}
+//rust:gc
+//rust:async
+rust function __union_shl(a: unknown, b: unknown) -> unknown throws never
 
 /// (internal) Runtime double dispatch for `a >> b` through
 /// `baml.ops.ShiftRight`. See `baml.ops.__union_bit_and`.
-//baml:mut_vm
-//baml:may_yield
-function __union_shr(a: unknown, b: unknown) -> unknown throws never {
-    $rust_function
-}
+//rust:gc
+//rust:async
+rust function __union_shr(a: unknown, b: unknown) -> unknown throws never

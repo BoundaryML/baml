@@ -1,4 +1,4 @@
-//! What a host holds of the runtime's own. An instance of a `@@rust_type`
+//! What a host holds of the runtime's own. An instance of a `rust class`
 //! class and a standard-library capability (`reflect.Package`) cross as an
 //! opaque reference to the engine's instance, which a host holds, passes back
 //! as that same instance, and never builds.
@@ -241,7 +241,7 @@ async fn a_lock_crosses_as_a_reference_to_the_held_lock() {
 }
 
 /// A class with fields and runtime state crosses by its fields, its state a
-/// reference to the engine's `@@rust_type` instance, and works when it comes
+/// reference to the engine's `rust class` instance, and works when it comes
 /// back.
 #[tokio::test]
 async fn a_class_holding_rust_type_state_crosses_by_fields_with_a_reference() {
@@ -481,7 +481,7 @@ async fn a_host_body_cancel_token_dies_with_its_runtime() {
     host.finish(btel_types::InvocationOutcome::Ok);
 }
 
-/// An instance of a `@@rust_type` class keeps all its state in the runtime,
+/// An instance of a `rust class` keeps all its state in the runtime,
 /// so it crosses as a reference to the engine's instance.
 #[tokio::test]
 async fn a_rust_type_instance_crosses_as_a_reference() {
@@ -513,7 +513,7 @@ async fn a_rust_type_instance_comes_back_as_the_same_instance() {
     assert_ne!(after_both, only_b);
 }
 
-/// A host never builds an instance of a `@@rust_type` class: it has no
+/// A host never builds an instance of a `rust class`: it has no
 /// fields, and its state is the runtime's own.
 #[tokio::test]
 async fn a_host_never_builds_a_rust_type_instance() {

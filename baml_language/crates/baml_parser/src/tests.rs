@@ -403,7 +403,7 @@ fn template_tags_out_of_place_are_reported() {
 #[test]
 fn docs_and_directives_are_fields_of_their_declaration() {
     use baml_syntax::nodes::{AnyDoc, Directive, DirectiveKind, FunctionDef};
-    let text = "// file header\n\n/// Adds.\n// a plain comment is transparent\n/// Twice.\n//baml:mut_self\n/// baml:$trace=trace.span\nfunction f(x: int) -> int { x } // tail\n\nclass C {\n  /// The field.\n  x: int\n  @@dynamic\n}\n\n/// alias\ntype A = int;\n/// global\nlet g = 1;\n";
+    let text = "// file header\n\n/// Adds.\n// a plain comment is transparent\n/// Twice.\n//rust:gc\n/// baml:$trace=trace.span\nfunction f(x: int) -> int { x } // tail\n\nclass C {\n  /// The field.\n  x: int\n  @@dynamic\n}\n\n/// alias\ntype A = int;\n/// global\nlet g = 1;\n";
     let parse = parse(text);
     assert!(parse.errors.is_empty(), "{:?}", parse.errors);
     let t = &parse.tree;
@@ -421,7 +421,7 @@ fn docs_and_directives_are_fields_of_their_declaration() {
         [
             None,
             None,
-            Some(DirectiveKind::MutSelf),
+            Some(DirectiveKind::RustGc),
             Some(DirectiveKind::Trace)
         ]
     );
@@ -469,7 +469,7 @@ fn directives_belong_to_function_definitions() {
     // rowan lowering's check; a second trace hook and a malformed one are
     // reported by function name, or without one when the name is missing.
     insta::assert_snapshot!(tree(
-        "/// baml:$trace=hook\nclass C {\n  //baml:mut_self\n  x: int\n  /// baml:$trace=hook\n  function m(self) -> int { 1 }\n}\n//baml:trace_passthrough\nenum E {\n  //baml:vm\n  A\n}\n/// baml:$trace=bad()\ntype T = int;\ninterface I {\n  //baml:fallible\n  function s(self) -> int;\n}\n//baml:nope\nlet g = 1;\n/// baml:$trace=a\n/// baml:$trace=b\nfunction f() -> int { 1 }\n/// baml:$trace=bad()\nfunction g() -> int { 1 }\n/// baml:$trace=bad()\nfunction () -> int { 1 }\n"
+        "/// baml:$trace=hook\nclass C {\n  //rust:gc\n  x: int\n  /// baml:$trace=hook\n  function m(self) -> int { 1 }\n}\n//baml:trace_passthrough\nenum E {\n  //rust:async\n  A\n}\n/// baml:$trace=bad()\ntype T = int;\ninterface I {\n  //rust:gc\n  function s(self) -> int;\n}\n//baml:nope\nlet g = 1;\n/// baml:$trace=a\n/// baml:$trace=b\nfunction f() -> int { 1 }\n/// baml:$trace=bad()\nfunction g() -> int { 1 }\n/// baml:$trace=bad()\nfunction () -> int { 1 }\n"
     ));
 }
 

@@ -10,7 +10,7 @@ use std::fmt::Write;
 use bex_vm_types::types::Value;
 
 use super::{BamlClassErrorsContext, BamlClassErrorsStackTrace, PackageBamlImpl, view};
-use crate::BexVm;
+use crate::{BexVm, errors::VmRustFnError};
 
 /// Render a thrown error value for the chain trace. Error instances retain
 /// their qualified class name and fields so a caught-and-reported test failure
@@ -28,7 +28,11 @@ impl BamlClassErrorsContext for PackageBamlImpl {
     // Calls the generated `StackTrace::_to_string_impl` to render each link's
     // trace; the underscore prefix is the native-builtin convention.
     #[allow(clippy::used_underscore_items)]
-    fn _to_string_impl(vm: &BexVm, ctx: &view::errors::Context<'_>) -> bex_str::BexStr {
+    fn _to_string_impl(vm: &mut BexVm, ctx: &Value) -> Result<bex_str::BexStr, VmRustFnError> {
+        let instance = vm.as_instance(ctx)?;
+        let ctx = view::errors::Context {
+            instance: &instance,
+        };
         // Collect the chain head-first (newest → oldest).
         let mut links: Vec<(Value, Value)> = vec![(ctx.error(), ctx.stack_trace())];
         let mut cause = ctx.cause(vm);
@@ -50,19 +54,13 @@ impl BamlClassErrorsContext for PackageBamlImpl {
                 out.push_str(CHAIN_SEPARATOR);
             }
 
-            let st_instance = vm
-                .as_instance(stack_trace)
-                .expect("baml.errors.Context.stack_trace: expected Instance");
-            let st_view = view::errors::StackTrace {
-                instance: &st_instance,
-            };
             let trace =
-                <PackageBamlImpl as BamlClassErrorsStackTrace>::_to_string_impl(vm, &st_view);
+                <PackageBamlImpl as BamlClassErrorsStackTrace>::_to_string_impl(vm, stack_trace)?;
             let _ = write!(out, "{trace}");
 
             let _ = write!(out, "\n{}", render_error_value(vm, *error));
         }
 
-        bex_str::BexStr::from(out.trim_end().to_string())
+        Ok(bex_str::BexStr::from(out.trim_end().to_string()))
     }
 }

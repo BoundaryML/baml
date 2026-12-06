@@ -280,7 +280,7 @@ pub enum MirFunctionKind {
     /// Rust-bound builtin — `SysOp` (Io) or `NativeUnresolved` (Vm).
     Builtin {
         kind: BuiltinKind,
-        /// Native-dispatch key for `$rust_function` / `$rust_io_function`
+        /// Native-dispatch key for `rust function` / IO `rust function`
         /// bodies, carried here so backends do not need Salsa `native_key_for`.
         native_key: Option<String>,
     },
