@@ -68,7 +68,8 @@ impl EscapeProgramMeta {
             .map(|(_, lf)| match &lf.body.kind {
                 MirFunctionKind::Builtin {
                     kind: BuiltinKind::Vm,
-                    native_key: Some(key),
+                    native_key__vm_only: Some(key),
+                    ..
                 } => lookup_effect(key),
                 _ => None,
             })

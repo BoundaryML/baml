@@ -1358,12 +1358,34 @@ impl<'db> SemanticIndexBuilder<'db> {
         }
     }
 
+    fn validate_rust_crate_name(&mut self, crate_name: &Name, span: TextRange) {
+        if !Self::is_valid_rust_crate_name(crate_name.as_str()) {
+            self.diagnostics.push(Hir2Diagnostic::InvalidRustCrateName {
+                crate_name: crate_name.clone(),
+                span,
+            });
+        }
+    }
+
+    /// Valid Rust/Cargo crate identifier: non-empty ASCII `[a-z][a-z0-9_]*`.
+    fn is_valid_rust_crate_name(name: &str) -> bool {
+        let mut bytes = name.bytes();
+        let Some(first) = bytes.next() else {
+            return false;
+        };
+        first.is_ascii_lowercase()
+            && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    }
+
     fn lower_function(&mut self, f: &ast::FunctionDef) -> LocalItemId<FunctionMarker> {
         crate::attrs::reject_attributes(
             &f.attributes,
             AttributePosition::Function,
             &mut self.diagnostics,
         );
+        if let Some(ref crate_name) = f.rust_crate {
+            self.validate_rust_crate_name(crate_name, f.rust_crate_span.unwrap_or(f.span));
+        }
         let local_id = self.item_tree.alloc_function(f);
         let loc = FunctionLoc::new(self.db, self.file, local_id);
         self.reject_root_generics(&f.generic_params);
@@ -1405,13 +1427,36 @@ impl<'db> SemanticIndexBuilder<'db> {
     fn lower_class(&mut self, c: &ast::ClassDef) {
         let attrs: crate::item_tree::ClassAttrs =
             crate::attrs::lower_attributes(&c.attributes, &mut self.diagnostics);
-        if c.is_rust
-            && let Some(first) = c.fields.first()
-        {
-            self.diagnostics.push(Hir2Diagnostic::RustClassHasFields {
-                class_name: c.name.clone(),
-                span: first.name_span,
-            });
+        if c.is_rust {
+            if let Some(ref crate_name) = c.rust_crate {
+                self.validate_rust_crate_name(crate_name, c.rust_crate_span.unwrap_or(c.span));
+            }
+            if let Some(first) = c.fields.first() {
+                self.diagnostics.push(Hir2Diagnostic::RustClassHasFields {
+                    class_name: c.name.clone(),
+                    span: first.name_span,
+                });
+            }
+            let class_crate = c.rust_crate.as_deref().unwrap_or("default");
+            for method in &c.methods {
+                let is_self_method = method
+                    .params
+                    .first()
+                    .is_some_and(|p| p.name.as_str() == "self");
+                if is_self_method
+                    && let Some(ref method_crate) = method.rust_crate
+                    && method_crate.as_str() != class_crate
+                {
+                    self.diagnostics
+                        .push(Hir2Diagnostic::RustMethodCrateMismatch {
+                            class_name: c.name.clone(),
+                            method_name: method.name.clone(),
+                            class_crate: Name::new(class_crate),
+                            method_crate: method_crate.clone(),
+                            span: method.rust_crate_span.unwrap_or(method.name_span),
+                        });
+                }
+            }
         }
         let field_attrs: Vec<crate::item_tree::ClassFieldAttrs> = c
             .fields

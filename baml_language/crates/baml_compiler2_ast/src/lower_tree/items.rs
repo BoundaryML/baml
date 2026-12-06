@@ -539,6 +539,15 @@ impl<'t> Items<'t> {
             (Some(Ok(AnyFunctionBody::Bogus(_)) | Err(_)) | None, None) => (None, None),
         };
 
+        let (rust_crate, rust_crate_span) = func
+            .rust_crate
+            .map(|id| {
+                (
+                    Name::new(strip_string_delimiters(v.text(v.node(id).token.idx))),
+                    v.range_of(id),
+                )
+            })
+            .unzip();
         let attributes = Vec::new();
         let docstring = self.docstring(func.docs);
         let header_title = self.header_title(func.docs);
@@ -574,6 +583,8 @@ impl<'t> Items<'t> {
             is_tagged_template_tag,
             trust_me_bro,
             directives,
+            rust_crate,
+            rust_crate_span,
             trace_hook,
             span,
             name_span,
@@ -921,9 +932,20 @@ impl<'t> Items<'t> {
                 AnyClassMember::Bogus(_) => {}
             }
         }
+        let (rust_crate, rust_crate_span) = class
+            .rust_crate
+            .map(|id| {
+                (
+                    Name::new(strip_string_delimiters(v.text(v.node(id).token.idx))),
+                    v.range_of(id),
+                )
+            })
+            .unzip();
         let class_def = ast::ClassDef {
             name: class_name.clone(),
             is_rust: class.rust.is_some(),
+            rust_crate,
+            rust_crate_span,
             generic_params,
             fields,
             methods,

@@ -453,6 +453,8 @@ pub(crate) fn synthesize_init_test_function<R: TestRegistration>(
         is_tagged_template_tag: false,
         trust_me_bro: None,
         directives: crate::ast::RustDirectives::NONE,
+        rust_crate: None,
+        rust_crate_span: None,
         trace_hook: None,
         span,
         name_span: span,

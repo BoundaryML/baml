@@ -340,8 +340,22 @@ fn lower_one_local_func<'db>(
             mir.trace_passthrough = func_data.metadata.trace_passthrough;
             mir.has_trace_hook =
                 baml_compiler2_hir::item_data::function_trace_hook(db, func_loc).is_some();
-            if let bcu_mir::MirFunctionKind::Builtin { native_key, .. } = &mut mir.kind {
+            if let bcu_mir::MirFunctionKind::Builtin {
+                kind,
+                native_key__vm_only: native_key,
+                rust,
+            } = &mut mir.kind
+            {
                 *native_key = is_stdlib_root.then(|| native_key_for(db, func_loc));
+                *rust = match kind {
+                    bcu_mir::BuiltinKind::Vm | bcu_mir::BuiltinKind::Io => {
+                        Some(bcu_mir::RustFnMeta {
+                            crate_name: func_data.rust_crate.clone(),
+                            directives: func_data.rust_directives,
+                        })
+                    }
+                    bcu_mir::BuiltinKind::Intrinsic | bcu_mir::BuiltinKind::Spawn => None,
+                };
             }
             Ok(LocalFunc {
                 key,

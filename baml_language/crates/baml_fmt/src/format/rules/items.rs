@@ -11,7 +11,7 @@ use baml_syntax::{
         ClassDef, ClientField, DefaultValue, Directive, DocLine, EnumDef, EnumVariant, Field,
         FunctionDef, GenericParamList, HeaderLine, ImplementsBlock, ImplementsFor, InterfaceDef,
         InterfaceFieldLink, LetItem, LlmBody, MethodSig, Name, Param, ParamList, PromptField,
-        RequiresClause, ReturnType, TestDef, ThrowsClause, ToolsField, TypeAliasDef,
+        RequiresClause, ReturnType, StringLit, TestDef, ThrowsClause, ToolsField, TypeAliasDef,
         TypeAscription, WithClause,
     },
     token::{Token, TokenIdx, TokenSet},
@@ -65,6 +65,7 @@ impl FormatNode for HeaderLine {
 struct Signature {
     docs: List<AnyDoc>,
     modifier: Option<Token![FunctionModifier]>,
+    rust_crate: Option<Id<StringLit>>,
     kw: Token!["function"],
     name: Id<Name>,
     generics: Option<Id<GenericParamList>>,
@@ -74,8 +75,9 @@ struct Signature {
 }
 
 impl Signature {
-    /// `function name<G>(params) -> R throws E`, `rust` or `builtin` before
-    /// it for a bodiless function, and the docs before that (see [`signature`] for the layout).
+    /// `function name<G>(params) -> R throws E`, `rust`, `rust "<crate>"`, or
+    /// `builtin` before it for a bodiless function, and the docs before that
+    /// (see [`signature`] for the layout).
     fn doc<'a>(&self, f: &Formatter<'a>) -> Doc<'a> {
         let d = f.docs;
         let ret = AnyNodeId::of(self.ret);
@@ -92,7 +94,13 @@ impl Signature {
         d.concat([
             f.docs(self.docs, head),
             self.modifier.map_or(Doc::NIL, |modifier| {
-                d.concat([f.token(modifier), Doc::SPACE])
+                d.concat([
+                    f.token(modifier),
+                    Doc::SPACE,
+                    self.rust_crate.map_or(Doc::NIL, |crate_name| {
+                        d.concat([f.node(crate_name), Doc::SPACE])
+                    }),
+                ])
             }),
             f.token(self.kw),
             Doc::SPACE,
@@ -173,6 +181,7 @@ impl FormatNode for FunctionDef {
         let signature = Signature {
             docs: node.docs,
             modifier: node.modifier,
+            rust_crate: node.rust_crate,
             kw: node.kw,
             name: f.tree.present(node.name),
             generics: node.generics,
@@ -198,6 +207,7 @@ impl FormatNode for MethodSig {
         let signature = Signature {
             docs: node.docs,
             modifier: None,
+            rust_crate: None,
             kw: node.kw,
             name: f.tree.present(node.name),
             generics: node.generics,
@@ -389,8 +399,15 @@ impl FormatNode for ClassDef {
         let head = node.rust.map_or(node.kw.idx, |rust| rust.idx);
         f.docs.concat([
             f.docs(node.docs, head),
-            node.rust
-                .map_or(Doc::NIL, |rust| f.docs.concat([f.token(rust), Doc::SPACE])),
+            node.rust.map_or(Doc::NIL, |rust| {
+                f.docs.concat([
+                    f.token(rust),
+                    Doc::SPACE,
+                    node.rust_crate.map_or(Doc::NIL, |crate_name| {
+                        f.docs.concat([f.node(crate_name), Doc::SPACE])
+                    }),
+                ])
+            }),
             f.token(node.kw),
             Doc::SPACE,
             f.node(f.tree.present(node.name)),

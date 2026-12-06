@@ -39,6 +39,11 @@ pub struct Function {
     pub is_tagged_template_tag: bool,
     /// Set when the function has a `//baml:trust_me_bro` or `//baml:trust_me_bro(suspend)` directive.
     pub trust_me_bro: Option<ast::TrustMeBroKind>,
+    /// Optional crate name from `rust "<crate>" function ...`. `None` when
+    /// omitted (inherits from enclosing `rust class`, or defaults to `"default"`).
+    pub rust_crate: Option<Name>,
+    /// The `//rust:` directives a rust function was declared with.
+    pub rust_directives: baml_base::RustDirectives,
     pub trace_hook: Option<ast::TraceHookDirective>,
     /// Full source span of the function.
     pub span: TextRange,

@@ -592,7 +592,8 @@ impl LinkedEmitLayout {
                 .map(|(_, lf)| match &lf.body.kind {
                     MirFunctionKind::Builtin {
                         kind: BuiltinKind::Vm,
-                        native_key: Some(key),
+                        native_key__vm_only: Some(key),
+                        ..
                     } => escape::lookup_effect(key),
                     _ => None,
                 })
@@ -710,7 +711,11 @@ fn compile_linked_func(
             function.source_file = source_file;
             function
         }
-        MirFunctionKind::Builtin { kind, native_key } => {
+        MirFunctionKind::Builtin {
+            kind,
+            native_key__vm_only: native_key,
+            ..
+        } => {
             let native_path = native_key.as_deref().unwrap_or("");
             builtin_emit_function(*kind, identity, native_path, lf.body.arity)?
         }
@@ -1151,7 +1156,7 @@ fn build_linked_class(path: LocalName, cls: &LocalClassDecl, type_tag: TypeTag) 
             runtime_type: None,
         })
         .collect::<Vec<_>>();
-    let body = match cls.rust_type {
+    let body = match cls.rust_type__vm_only {
         Some(kind) => {
             debug_assert!(fields.is_empty(), "a rust class declared fields");
             bex_vm_types::ClassBody::RustType(kind)

@@ -1138,7 +1138,10 @@ impl<'db> ModuleInterner<'db> {
             is_panic: layout::class_is_panic(db, DeclRef::Source(class_loc)),
             declared_crossing: layout::class_crossing(db, DeclRef::Source(class_loc)),
             media: layout::class_media(db, class_loc),
-            rust_type: class.rust_type,
+            rust_type__vm_only: class.rust_type,
+            rust: class.rust_type.map(|_| baml_bcu::RustClassMeta {
+                crate_name: class.rust_crate.clone(),
+            }),
             generic_param_count: u32::try_from(class.generic_params.len())
                 .expect("generic_param_count fits u32"),
             methods,

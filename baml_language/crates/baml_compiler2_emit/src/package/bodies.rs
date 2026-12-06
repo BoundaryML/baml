@@ -205,7 +205,11 @@ fn emit_bodies_serial<'db>(
                 source_file,
                 opt,
             ),
-            MirFunctionKind::Builtin { kind, native_key } => {
+            MirFunctionKind::Builtin {
+                kind,
+                native_key__vm_only: native_key,
+                ..
+            } => {
                 let native_path = native_key
                     .as_deref()
                     .map(Cow::Borrowed)
@@ -413,7 +417,12 @@ fn emit_bodies_parallel<'db>(
         let mut compiled = match item {
             Some(item) => merge_item(&mut code, base, item, &mut refs, &mut intern),
             None => {
-                let MirFunctionKind::Builtin { kind, native_key } = &mir.kind else {
+                let MirFunctionKind::Builtin {
+                    kind,
+                    native_key__vm_only: native_key,
+                    ..
+                } = &mir.kind
+                else {
                     unreachable!("parallel workers compile every bytecode function")
                 };
                 let native_path = native_key
