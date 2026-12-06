@@ -121,4 +121,6 @@ class FlatTestReport {
     /// by a `FailFast` runner. Empty when the run's leaf identities are
     /// incomplete (an older custom runner), where it cannot be known.
     skipped_names: string[],
+    /// Priorities applied to registered leaves, keyed by their runtime IDs.
+    priorities: map<string, float>,
 }

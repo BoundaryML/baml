@@ -60,7 +60,7 @@
 
 use std::collections::BTreeSet;
 
-use baml_base::{LangPackage, Name, SourceFile, SourceRoot, SourceRootKind};
+use baml_base::{LangPackage, Name, SourceFile, SourceRoot, SourceRootKind, line_index::LineIndex};
 use baml_compiler2_ast::{AstSourceMap, EffectTags, FunctionOrigin};
 use baml_compiler2_hir::{
     body::BodyOwnerId,
@@ -810,6 +810,7 @@ impl<'db> Builder<'db> {
         }
         let text = file.text(db).as_str();
         let tokens = baml_syntax::lexer::lex(text);
+        let lines = LineIndex::new(text);
         let namespace = file_package(db, file).namespace_path;
 
         // Top-level declarations, with the locations that fold into them.
@@ -947,7 +948,8 @@ impl<'db> Builder<'db> {
             }
             seg.owned_start = previous_end.min(seg.span.start());
             previous_end = seg.span.end();
-            let node = self.push_node(rel, &namespace, &seg, &tokens, text, key_counts);
+            let line = lines.line(seg.span.start().into()) as usize;
+            let node = self.push_node(rel, &namespace, &seg, &tokens, (text, line), key_counts);
             self.nodes[node].file = Some(file);
             for target in targets {
                 self.place(target, node);
@@ -993,7 +995,7 @@ impl<'db> Builder<'db> {
                 header_end: None,
                 site: None,
             };
-            let node = self.push_node(rel, &namespace, &seg, &tokens, text, key_counts);
+            let node = self.push_node(rel, &namespace, &seg, &tokens, (text, 0), key_counts);
             self.nodes[node].file = Some(file);
             let (fingerprint, paths) = tokens_fingerprint(&tokens, text, &unowned);
             self.nodes[node].text = fingerprint;
@@ -1082,7 +1084,7 @@ impl<'db> Builder<'db> {
         namespace: &[Name],
         seg: &Segment,
         tokens: &baml_syntax::token::Tokens,
-        text: &str,
+        (text, line): (&str, usize),
         key_counts: &mut FxHashMap<String, usize>,
     ) -> usize {
         let base_key = format!("{rel}::{}:{}", seg.kind.tag(), seg.name);
@@ -1100,7 +1102,6 @@ impl<'db> Builder<'db> {
             let mut h = Xxh3::new();
             h.update(rel.as_bytes());
             h.update(&u32::from(seg.span.start()).to_le_bytes());
-            let line = text[..usize::from(seg.span.start())].matches('\n').count();
             h.update(&line.to_le_bytes());
             h.update(text[owned].as_bytes());
             Fingerprint(h.digest128())
@@ -1262,6 +1263,17 @@ impl<'db> Builder<'db> {
             if let Some(node) = sink(route.expr(expr)) {
                 self.nodes[node].effects.absorb(effects);
             }
+        }
+        if let BodyOwnerId::Function(function) = owner
+            && let Route::Node(node) = route
+            && let Some(hook) =
+                baml_compiler2_hir_ty::infer::trace_hooks::declaration_plan(db, function)
+        {
+            self.add_function(
+                hook.function,
+                &mut edges[*node][EdgeKind::Call as usize],
+                flags.entry(*node).or_default(),
+            );
         }
         for (node, f) in flags {
             self.nodes[node].flags.merge(f);

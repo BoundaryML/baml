@@ -302,6 +302,17 @@ fn is_collect_garbage<'db>(db: &'db dyn baml_compiler2_hir::Db, func: FunctionLo
     is_baml_function(db, func, "sys", "collect_garbage")
 }
 
+fn is_reflect_call_any(db: &dyn baml_compiler2_hir::Db, func: FunctionLoc<'_>) -> bool {
+    baml_compiler2_hir::package::lang_roots(db).is(
+        baml_base::LangPackage::Reflect,
+        func.file(db).source_root(db),
+    ) && baml_compiler2_hir::item_data::function_data(db, func)
+        .name
+        .as_str()
+        == "call_any"
+        && baml_compiler2_hir::item_data::method_owner(db, func).is_none()
+}
+
 /// Whether `func` is `baml.<namespace>.<name>`.
 fn is_baml_function<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
@@ -784,7 +795,9 @@ fn builtin_analysis<'db>(
                 .effects
                 .holes
                 .insert(Hole::Param(param.name.clone()));
-            analysis.called_params.insert(param.name.clone());
+            if !is_reflect_call_any(db, function) {
+                analysis.called_params.insert(param.name.clone());
+            }
         }
         if may_hold_callable(&param.ty) {
             analysis
@@ -812,7 +825,7 @@ fn builtin_analysis<'db>(
                 .insert(Hole::Dispatch(Name::new(method)));
         }
     }
-    if is_collect_garbage(db, function) {
+    if is_collect_garbage(db, function) || is_root_package(db, DeclRef::Source(function)) {
         analysis.effects.holes.insert(Hole::Top);
     }
     analysis.all_code = analysis.effects.clone();
@@ -1137,7 +1150,7 @@ fn unconditional_nodes(body: &ExprBody, root: ExprId) -> Vec<BodyNode> {
                     for &stmt in stmts {
                         let child = BodyNode::Stmt(stmt);
                         children.push(child);
-                        if may_exit_early(body, child, &mut early_exits) {
+                        if may_exit_early(body, child, false, &mut early_exits) {
                             falls_through = false;
                             break;
                         }
@@ -1174,8 +1187,13 @@ fn unconditional_nodes(body: &ExprBody, root: ExprId) -> Vec<BodyNode> {
 
 /// Explicit control transfers can make the rest of a block conditional.
 /// Conservatively stop at a possible exit, including one nested in a branch.
-fn may_exit_early(body: &ExprBody, node: BodyNode, memo: &mut HashMap<BodyNode, bool>) -> bool {
-    if let Some(&exit) = memo.get(&node) {
+fn may_exit_early(
+    body: &ExprBody,
+    node: BodyNode,
+    loop_local: bool,
+    memo: &mut HashMap<(BodyNode, bool), bool>,
+) -> bool {
+    if let Some(&exit) = memo.get(&(node, loop_local)) {
         return exit;
     }
     let mut children = Vec::new();
@@ -1188,7 +1206,8 @@ fn may_exit_early(body: &ExprBody, node: BodyNode, memo: &mut HashMap<BodyNode, 
             }
         },
         BodyNode::Stmt(stmt) => match &body.stmts[stmt] {
-            Stmt::Return(_) | Stmt::Throw { .. } | Stmt::Break | Stmt::Continue => true,
+            Stmt::Return(_) | Stmt::Throw { .. } => true,
+            Stmt::Break | Stmt::Continue => !loop_local,
             Stmt::Defer { .. } => false,
             _ => {
                 body.stmt_children(stmt, &mut children);
@@ -1196,11 +1215,16 @@ fn may_exit_early(body: &ExprBody, node: BodyNode, memo: &mut HashMap<BodyNode, 
             }
         },
     };
+    let child_loop_local = loop_local
+        || matches!(
+            node,
+            BodyNode::Stmt(stmt) if matches!(body.stmts[stmt], Stmt::While { .. } | Stmt::WhileLet { .. } | Stmt::For { .. })
+        );
     let exit = direct_exit
         || children
             .into_iter()
-            .any(|child| may_exit_early(body, child, memo));
-    memo.insert(node, exit);
+            .any(|child| may_exit_early(body, child, child_loop_local, memo));
+    memo.insert((node, loop_local), exit);
     exit
 }
 
@@ -2286,6 +2310,19 @@ impl<'db> Walker<'_, 'db> {
                         out.join(&self.function_value(*func));
                         out.join(&self.path_root_value(expr, scope));
                     }
+                    Some(MemberResolution::Method {
+                        callee:
+                            MethodCallee::Virtual {
+                                interface, method, ..
+                            },
+                        ..
+                    }) => {
+                        out.holes.insert(Hole::InterfaceMethod {
+                            interface: *interface,
+                            method: method.clone(),
+                        });
+                        out.join(&self.path_root_value(expr, scope));
+                    }
                     _ => out.join(&self.path_root_value(expr, scope)),
                 }
             }
@@ -2297,12 +2334,22 @@ impl<'db> Walker<'_, 'db> {
             | Expr::OptionalChain { expr: base }
             | Expr::Await { future: base } => {
                 out.join(&self.value(*base, scope));
-                if let Some(MemberResolution::Method {
-                    callee: MethodCallee::Inherent(func) | MethodCallee::Concrete { func, .. },
-                    ..
-                }) = self.inference.member_resolutions.get(&expr)
+                if let Some(MemberResolution::Method { callee, .. }) =
+                    self.inference.member_resolutions.get(&expr)
                 {
-                    out.join(&self.function_value(*func));
+                    match callee {
+                        MethodCallee::Inherent(func) | MethodCallee::Concrete { func, .. } => {
+                            out.join(&self.function_value(*func));
+                        }
+                        MethodCallee::Virtual {
+                            interface, method, ..
+                        } => {
+                            out.holes.insert(Hole::InterfaceMethod {
+                                interface: *interface,
+                                method: method.clone(),
+                            });
+                        }
+                    }
                 }
             }
             Expr::Array { elements } => {
@@ -2397,7 +2444,9 @@ impl<'db> Walker<'_, 'db> {
                 },
             ) => match func {
                 DeclRef::Source(func) => {
-                    if is_runtime_compile(self.db, DeclRef::Source(*func)) {
+                    if is_runtime_compile(self.db, DeclRef::Source(*func))
+                        || is_root_package(self.db, DeclRef::Source(*func))
+                    {
                         return Effects::hole(Hole::Top);
                     }
                     if is_current_package(self.db, DeclRef::Source(*func)) {
@@ -2500,7 +2549,7 @@ fn source_implementation<'db>(
     Some(func)
 }
 
-fn implementation_may_call(
+fn implementation_calls(
     db: &dyn baml_compiler2_hir::Db,
     implementation: FunctionLoc<'_>,
     slot: &VirtualSlot,
@@ -2517,9 +2566,8 @@ fn implementation_may_call(
     };
     param.is_some_and(|param| {
         function_analysis(db, implementation)
-            .effects
-            .holes
-            .contains(&Hole::Param(param.name.clone()))
+            .called_params
+            .contains(&param.name)
     })
 }
 
@@ -2583,13 +2631,37 @@ pub fn callback_arguments<'db>(
                     return None;
                 };
                 let slot = VirtualSlot::from_call(plan, receiver, *param_index)?;
-                implementation_may_call(db, implementation, &slot).then_some(Callback::Arg(*arg))
+                implementation_calls(db, implementation, &slot).then_some(Callback::Arg(*arg))
             })
             .collect();
     }
     let Some(func) = crate::init_io::resolved_function(resolution) else {
         return Vec::new();
     };
+    if is_reflect_call_any(db, func) {
+        return plan
+            .and_then(|plan| checked_reflect_callback(db, body, inference, plan))
+            .map(Callback::Arg)
+            .into_iter()
+            .collect();
+    }
+    if crate::callable::callable_display_name(db, DeclRef::Source(func)).as_str() == "map"
+        && crate::callable::callable_owner_type(db, DeclRef::Source(func)).is_some_and(|owner| {
+            owner.is_lang_root_type(
+                baml_compiler2_hir::package::lang_roots(db),
+                baml_base::LangPackage::Baml,
+                "Array",
+            )
+        })
+    {
+        let recv = match receiver {
+            Receiver::Bound => bound_receiver(body, callee),
+            Receiver::Unbound => plan.and_then(|plan| provided_argument(plan, 0)),
+        };
+        if recv.is_some_and(|expr| matches!(&body.exprs[peel(body, expr)], Expr::Array { elements } if elements.is_empty())) {
+            return Vec::new();
+        }
+    }
     let analysis = function_analysis(db, func);
     if analysis.called_params.is_empty() && analysis.virtual_callbacks.is_empty() {
         return Vec::new();
@@ -2618,7 +2690,7 @@ pub fn callback_arguments<'db>(
         };
         if let Some(implementation) = concrete
             .and_then(|ty| source_implementation(db, ty, &virtual_call.view, &virtual_call.method))
-            && implementation_may_call(db, implementation, &virtual_call.slot)
+            && implementation_calls(db, implementation, &virtual_call.slot)
         {
             callbacks.insert(virtual_call.callback.clone());
         }
@@ -2636,6 +2708,52 @@ pub fn callback_arguments<'db>(
             })
         })
         .collect()
+}
+
+/// The reflective dispatcher validates all arguments before invoking a
+/// callback. Prove that a direct free function and literal map pass that check.
+fn checked_reflect_callback<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    body: &ExprBody,
+    inference: &InferenceResult<'db>,
+    plan: &crate::infer::CallPlan,
+) -> Option<ExprId> {
+    let callback = peel(body, provided_argument(plan, 0)?);
+    let MemberResolution::Free {
+        func: DeclRef::Source(function),
+    } = inference.callee_resolution(callback)?
+    else {
+        return None;
+    };
+    let signature = crate::lower::function_signature(db, *function);
+    let Expr::Map { members } = &body.exprs[peel(body, provided_argument(plan, 1)?)] else {
+        return None;
+    };
+    let mut arguments = HashMap::new();
+    for member in members {
+        let MapExprMember::Entry(entry) = member else {
+            return None;
+        };
+        let Expr::Literal(baml_compiler2_ast::Literal::String(name)) =
+            &body.exprs[peel(body, entry.key)]
+        else {
+            return None;
+        };
+        arguments.insert(name.as_str(), entry.value);
+    }
+    let facts = crate::facts::Facts::new(db);
+    for param in &signature.params {
+        match arguments.remove(param.name.as_str()) {
+            Some(value)
+                if inference
+                    .type_of_expr
+                    .get(&value)
+                    .is_some_and(|ty| baml_type::normalize::is_subtype(ty, &param.ty, &facts)) => {}
+            None if param.has_default => {}
+            _ => return None,
+        }
+    }
+    arguments.is_empty().then_some(callback)
 }
 
 /// The value `expr` evaluates to, through parentheses (a block of no
@@ -2668,6 +2786,19 @@ pub fn is_runtime_compile(db: &dyn baml_compiler2_hir::Db, func: FunctionRef<'_>
 /// `reflect.Package.current()`: the package lexically enclosing the call.
 pub fn is_current_package(db: &dyn baml_compiler2_hir::Db, func: FunctionRef<'_>) -> bool {
     crate::callable::callable_display_name(db, func).as_str() == "current"
+        && crate::callable::callable_owner_type(db, func).is_some_and(|owner| {
+            owner.is_lang_root_type(
+                baml_compiler2_hir::package::lang_roots(db),
+                baml_base::LangPackage::Reflect,
+                "Package",
+            )
+        })
+}
+
+/// `reflect.Package.root()`: the host's root package, which is not necessarily
+/// the package containing this call.
+fn is_root_package(db: &dyn baml_compiler2_hir::Db, func: FunctionRef<'_>) -> bool {
+    crate::callable::callable_display_name(db, func).as_str() == "root"
         && crate::callable::callable_owner_type(db, func).is_some_and(|owner| {
             owner.is_lang_root_type(
                 baml_compiler2_hir::package::lang_roots(db),

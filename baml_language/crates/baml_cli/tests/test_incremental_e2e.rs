@@ -175,6 +175,96 @@ fn a_changed_function_selects_its_tests() {
 }
 
 #[test]
+fn repeated_registrations_keep_the_priority_of_their_declaration() {
+    let tmp = tempfile::tempdir().unwrap();
+    create_project(tmp.path());
+    let base = r#"
+testset "many" {
+    for (let i in [1, 2, 3]) {
+        test "case" { assert.is_true(i > 0) }
+    }
+    test "case" { assert.equal(4, 4) }
+}
+"#;
+    std::fs::write(tmp.path().join("baml_src/repeated.baml"), base).unwrap();
+    git(tmp.path(), &["add", "."]);
+    git(tmp.path(), &["commit", "--quiet", "-m", "repeated tests"]);
+    edit(tmp.path(), "repeated.baml", "equal(4, 4)", "equal(5, 5)");
+    for list in [false, true] {
+        let mut args = vec!["test", "--since", "HEAD", "--output-format", "jsonl"];
+        if list {
+            args.push("--list");
+        }
+        let output = run(tmp.path(), &args);
+        assert!(output.status.success(), "{output:?}");
+        let report: std::collections::HashMap<String, f64> =
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .map(|line| {
+                    serde_json::from_str::<serde_json::Value>(line).expect("JSON report line")
+                })
+                .filter_map(|line| {
+                    Some((line["id"].as_str()?.to_owned(), line["priority"].as_f64()?))
+                })
+                .collect();
+        assert!(report["root::many::case#4"] > 0.99, "{report:?}");
+        for name in ["case", "case#2", "case#3"] {
+            assert!(report[&format!("root::many::{name}")] < 1e-12, "{report:?}");
+        }
+    }
+}
+
+#[test]
+fn a_duplicate_testset_name_keeps_its_declaration_priority() {
+    let tmp = tempfile::tempdir().unwrap();
+    create_project(tmp.path());
+    let source = r#"
+test "fails first" { assert.equal(1, 1) }
+testset "sui" + "te" {
+    test "unchanged" { assert.equal(1, 1) }
+}
+testset "suite" {
+    test "also high priority" { assert.equal(2, 2) }
+}
+"#;
+    std::fs::write(tmp.path().join("baml_src/duplicate.baml"), source).unwrap();
+    git(tmp.path(), &["add", "."]);
+    git(
+        tmp.path(),
+        &["commit", "--quiet", "-m", "duplicate testsets"],
+    );
+    edit(
+        tmp.path(),
+        "duplicate.baml",
+        "equal(1, 1) }\ntestset",
+        "equal(1, 0) }\ntestset",
+    );
+    edit(tmp.path(), "duplicate.baml", "equal(2, 2)", "equal(3, 3)");
+    let output = run(
+        tmp.path(),
+        &[
+            "test",
+            "--since",
+            "HEAD",
+            "--fail-fast=tiered",
+            "--max-concurrency",
+            "1",
+            "--output-format",
+            "jsonl",
+        ],
+    );
+    assert!(!output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let target = stdout
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("JSON report line"))
+        .find(|line| line["id"] == "root::suite#2::also high priority")
+        .unwrap_or_else(|| panic!("missing test report in {output:?}"));
+    assert_eq!(target["status"], "pass", "{target:?}");
+    assert!(target["priority"].as_f64().unwrap() > 0.99, "{target:?}");
+}
+
+#[test]
 fn a_comment_selects_no_tests() {
     let tmp = tempfile::tempdir().unwrap();
     create_project(tmp.path());
@@ -260,6 +350,19 @@ fn the_cli_state_directory_is_not_a_change() {
     assert_eq!(listed(tmp.path()), Vec::<String>::new());
     edit(tmp.path(), "math.baml", "a + b", "b + a");
     assert_eq!(names(&listed(tmp.path())), ["adds"]);
+}
+
+#[test]
+fn a_changed_tracked_input_in_the_cli_state_directory_runs_all_tests() {
+    let tmp = tempfile::tempdir().unwrap();
+    create_project(tmp.path());
+    let input = tmp.path().join(".baml/fixture.json");
+    std::fs::create_dir_all(input.parent().unwrap()).unwrap();
+    std::fs::write(&input, "1").unwrap();
+    git(tmp.path(), &["add", ".baml/fixture.json"]);
+    git(tmp.path(), &["commit", "--quiet", "-m", "track input"]);
+    std::fs::write(&input, "2").unwrap();
+    assert_eq!(listed(tmp.path()).len(), 5);
 }
 
 #[test]

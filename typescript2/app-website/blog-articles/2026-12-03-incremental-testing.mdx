@@ -162,18 +162,7 @@ that the test suite will fail.
 
 Some incremental test runners compromise on this risk, putting the onus on the user to sort out whether global state
 can cause any test breakages like this. In contrast, since this is the default behavior of `baml test` the BAML compiler
-detects this possibility through the reachability graph, erring on the side of re-running tests. For some projects, like
-the [`baml-in-baml`](https://github.com/BoundaryML/baml-in-baml/) compiler, this can accidentally rope in many of your tests to each run,
-even when there have been no edits, so BAML provides an escape hatch for this via your project's `baml.toml` file:
-
-```toml
-[test.incremental]
-# Tests never affect each other through globals
-assume_isolated_globals = true
-```
-
-This is a quick fix, but we are planning to remove the need for it in the near future via better type-level guarantees
-and better test isolation.
+detects this possibility through the reachability graph, erring on the side of re-running tests. For some projects, like the [`baml-in-baml`](https://github.com/BoundaryML/baml-in-baml/) compiler, this can bring many tests into each run, even when there have been no edits.
 
 Even when that is addressed, there is another source of instability in test suites. Consider the following:
 
@@ -186,26 +175,13 @@ test "file contents are good" {
 This test is different from a simple functional unit test because it depends on _external state_. Many tests do this, directly
 or indirectly: reading/writing files, checking the time, reading environment variables, and so on. In programming languages,
 these phenomena are known as _effects_, and they are trackable in a type system. The latest release of BAML now can trace
-effects during compilation and automatically flag tests like the one above as being potentially unsafe to skip. Once again,
-when you want to be less conservative, we provide an escape hatch:
+effects during compilation and automatically flag tests like the one above as being potentially unsafe to skip.
 
-```toml
-[test.incremental]
-ignore_effects = ["FsRead", "Clock", "Process", "Random"]
-```
-
-Most incremental test libraries are written on top of older programming languages and can only guarantee so much. That's why
-they advise you to configure your CI to periodically run the entire test suite, using up a runner's capacity. In contrast, in BAML,
-if you do not use either escape hatch, we aim to guarantee that you can run the incremental test runner in place of the full
-test suite **without ever** needing to run the full test suite[^3].
+Most incremental test libraries are written on top of older programming languages and can only guarantee so much. That's why they advise you to configure your CI to periodically run the entire test suite, using up a runner's capacity. With BAML's default settings, we aim to guarantee that the incremental test runner can take the place of the full test suite[^3].
 
 If a loaded BAML dependency lives outside the Git repository, `baml test --since` runs the full suite because Git cannot tell which files in that dependency changed. The guarantee covers source changes and tracked project inputs. Changes to stray files outside the project, such as `../fixtures/x.json`, and interference through CPU, memory, or timing can still go undetected.
 
-Using an escape hatch? We also provide a simple command to periodically check for a drifted test suite:
-
-```bash
-$ baml test --all
-```
+The [CLI guide to incremental testing](https://developer.boundaryml.com/cli#configure-incremental-testing) covers the optional manifest settings, the assumptions they require, and how to run the full suite.
 
 ## Effects in action
 

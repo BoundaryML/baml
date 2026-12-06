@@ -15,6 +15,22 @@ Run `baml --version` to identify your toolchain, then select the matching refere
 
 <GeneratedReleaseCatalog />
 
+## Configure incremental testing
+
+Run `baml test --since <revision>` to compare the current project with a Git revision. Start from a revision whose suite passed. Use the same BAML compiler version for both runs.
+
+The default analysis accounts for shared globals and effects such as file reads. If your suite satisfies stronger isolation guarantees, you can declare them in `baml.toml`:
+
+```toml
+[test.incremental]
+assume_isolated_globals = true
+ignore_effects = ["FsRead", "Clock", "Process", "Random"]
+```
+
+Set `assume_isolated_globals` only if tests cannot affect one another through global state. List an effect in `ignore_effects` only if it cannot change a test's result between runs or let one test affect another. Omit any setting whose conditions your suite does not meet.
+
+Run `baml test --all` periodically to validate the full suite if you use these options. The Git comparison covers loaded source files and tracked project inputs. Inputs outside the project and interference through CPU, memory, or timing can still affect results. An external BAML dependency that Git cannot inspect triggers a full run.
+
 <div className="docs-card-grid">
   <DocsCard description="Install Canary, create a project, and run a function." href="/baml/get-started" title="Get started with BAML" />
   <DocsCard description="Review changes to the language and toolchain over time." href="https://boundaryml.com/blog?tags=release" title="Read the release notes" />

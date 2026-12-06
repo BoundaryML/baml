@@ -7,7 +7,7 @@ class TestRegistration {
     body: TestBody,
     runner: TestRunner?,
     /// The static declaration this entry was registered from (see
-    /// `TestCollector.register_test_at`); null for nested registrations.
+    /// `TestCollector.register_test_at`). Nested tests append their byte offset.
     site: string?,
 }
 
@@ -16,7 +16,7 @@ class TestSetRegistration {
     collector: TestSetBody,
     runner: TestSetRunner?,
     /// The static declaration this entry was registered from (see
-    /// `TestCollector.register_test_set_at`); null for nested registrations.
+    /// `TestCollector.register_test_set_at`). Nested testsets append their byte offset.
     site: string?,
 }
 
@@ -29,6 +29,7 @@ class InvalidTestName {
 
 class TestCollector {
     prefix: string,
+    source_site: string?,
     tests: TestRegistration[],
     testsets: TestSetRegistration[],
     // How many registered names count as duplicates of each id, for tests
@@ -37,9 +38,10 @@ class TestCollector {
     test_counts: map<string, int>,
     testset_counts: map<string, int>,
 
-    function new(prefix: string) -> TestCollector {
+    function new(prefix: string, source_site: string? = null) -> TestCollector {
         TestCollector {
             prefix: prefix,
+            source_site: source_site,
             tests: [],
             testsets: [],
             test_counts: {},
@@ -47,13 +49,19 @@ class TestCollector {
         }
     }
 
-    function register_test(self, name: string, body: TestBody, runner: TestRunner?) -> void {
+    function register_test(
+        self,
+        name: string,
+        body: TestBody,
+        runner: TestRunner?,
+        declaration_offset: int? = null,
+    ) -> void {
         let full_name = root._qualified_test_name("test", self.prefix, name);
         let _ = self.tests.push(TestRegistration {
             name: root._claim_test_name(self.test_counts, full_name),
             body: body,
             runner: runner,
-            site: null,
+            site: self._nested_site(declaration_offset),
         });
     }
 
@@ -62,14 +70,22 @@ class TestCollector {
         name: string,
         collector: TestSetBody,
         runner: TestSetRunner?,
+        declaration_offset: int? = null,
     ) -> void {
         let full_name = root._qualified_test_name("testset", self.prefix, name);
         let _ = self.testsets.push(TestSetRegistration {
             name: root._claim_test_name(self.testset_counts, full_name),
             collector: collector,
             runner: runner,
-            site: null,
+            site: self._nested_site(declaration_offset),
         });
+    }
+
+    function _nested_site(self, declaration_offset: int?) -> string? {
+        match ((self.source_site, declaration_offset)) {
+            (let base: string, let offset: int) => base + "@" + string.from(offset),
+            _ => null,
+        }
     }
 
     /// Compiler-only top-level registration entry points. The owner is derived
@@ -358,6 +374,7 @@ class TestRegistry {
             )
         };
         let flat = root._flatten_with_tolerated(report, selected_names);
+        root._collect_priorities(self, run.schedule, flat.priorities);
         flat
     }
 
@@ -421,6 +438,26 @@ class TestRegistry {
         )
     }
 
+    /// List selected leaves with their scheduling priorities.
+    function list_filtered_ranked(
+        self,
+        profile_include: string[],
+        profile_exclude: string[],
+        cli_include: string[],
+        cli_exclude: string[],
+        priority_names: string[],
+        priority_values: float[],
+    ) -> (string[], map<string, float>) {
+        let names = self.list_filtered(profile_include, profile_exclude, cli_include, cli_exclude);
+        let priorities: map<string, float> = {};
+        root._collect_priorities(
+            self,
+            root._schedule(priority_names, priority_values, "off", 0.0),
+            priorities,
+        );
+        (names, priorities)
+    }
+
     /// Expand a lazy testset by name. Searches recursively through expanded
     /// sub-registries so nested testsets can be expanded too.
     function expand_set(self, name: string) -> SerializedTestDef[] {
@@ -445,7 +482,7 @@ class TestRegistry {
             let existing: TestRegistry => existing,
             null => {
                 let start = baml.time.Instant.now();
-                let sub_collector = TestCollector.new(ts.name);
+                let sub_collector = TestCollector.new(ts.name, source_site = ts.site);
                 (ts.collector)(sub_collector);
                 // `loading_time_ms` is an `int`, so narrowing the bigint millisecond
                 // count is declared fallible. An expansion would have to run for
@@ -475,9 +512,7 @@ function _testset_children(
 ) -> TestSetChild[] {
     let children: TestSetChild[] = [];
     for (let t in registry.collector.tests) {
-        children.push(
-            root._test_child(t.name, t.body, t.runner, run, under_runner),
-        )
+        children.push(root._test_child(t, run, under_runner))
     }
     for (let ts in registry.collector.testsets) {
         children.push(root._testset_child(registry, ts, run, under_runner))
@@ -494,9 +529,7 @@ function _testset_children_selected(
     let children: TestSetChild[] = [];
     for (let t in registry.collector.tests) {
         if (names.includes(t.name)) {
-            children.push(
-                root._test_child(t.name, t.body, t.runner, run, under_runner),
-            )
+            children.push(root._test_child(t, run, under_runner))
         } else {
             null
         }
@@ -523,14 +556,13 @@ function _testset_children_selected(
 /// testset has a runner, which judges this test's failure as part of its own
 /// verdict, so the failure alone does not trigger `--fail-fast`.
 function _test_child(
-    name: string,
-    body: TestBody,
-    runner: TestRunner?,
+    registration: TestRegistration,
     run: _TestRun,
     under_runner: bool,
 ) -> TestSetChild {
+    let name = registration.name;
     let schedule = run.schedule;
-    let priority = schedule.priority_of(name);
+    let priority = schedule.priority_of(name, registration.site);
     TestSetChild {
         name: name,
         run: () -> ChildReport {
@@ -542,7 +574,7 @@ function _test_child(
                     runs: [],
                 };
             }
-            let report = root._run_test(body, runner, run.timeout_ms);
+            let report = root._run_test(registration.body, registration.runner, run.timeout_ms);
             if (!under_runner && report.outcome != "pass") {
                 schedule.signal(priority)
             } else {
@@ -567,7 +599,7 @@ function _testset_child(
     under_runner: bool,
 ) -> TestSetChild {
     let schedule = run.schedule;
-    let priority = schedule.testset_priority_of(ts.name);
+    let priority = schedule.testset_priority_of(ts.name, ts.site);
     let inner_under_runner = under_runner || ts.runner != null;
     TestSetChild {
         name: ts.name,
@@ -636,7 +668,7 @@ function _testset_child_selected(
     under_runner: bool,
 ) -> TestSetChild {
     let schedule = run.schedule;
-    let priority = schedule.testset_priority_of(ts.name);
+    let priority = schedule.testset_priority_of(ts.name, ts.site);
     let inner_under_runner = under_runner || ts.runner != null;
     TestSetChild {
         name: ts.name,
@@ -921,7 +953,7 @@ class _Schedule {
     priorities: map<string, float>,
     // "off" | "tiered" | "immediate"
     fail_fast: string,
-    // `tiered`: after a failure at priority p, only children above
+    // `tiered`: after a failure at priority p, children at or above
     // `ratio * p` still start.
     ratio: float,
     cutoff: float,
@@ -929,9 +961,14 @@ class _Schedule {
     /// A leaf's priority by its full name. 0 for a name the change analysis
     /// never saw (one only known at run time), so it starts last and is cut
     /// first.
-    function priority_of(self, name: string) -> float {
+    function priority_of(self, name: string, site: string?) -> float {
         if (self.priorities.length() == 0) {
             return 0.0;
+        }
+        if let key: string = site {
+            if let p: float = self.priorities.get("@site:" + key) {
+                return p;
+            }
         }
         if let p: float = self.priorities.get(name) {
             return p;
@@ -944,7 +981,7 @@ class _Schedule {
         }
         // A name computed at run time: the change analysis files it under a
         // pattern with a `*` segment (`root::*::inner`).
-        let best = -1.0;
+        let best = 0.0;
         for (let key in self.priorities.keys()) {
             if (key.includes("*") && root._pattern_matches(key, name, false)) {
                 let p = self.priorities.get(key) ?? 0.0;
@@ -957,16 +994,18 @@ class _Schedule {
                 null
             }
         }
-        if (best >= 0.0) {
-            return best;
-        }
-        self.testset_priority_of(name)
+        best
     }
 
     /// A testset's priority: its strongest leaf's, counting leaves filed
     /// under a computed (`*`) segment. Never the exact entry for `name`,
     /// which is a test's when a test shares the testset's name.
-    function testset_priority_of(self, name: string) -> float {
+    function testset_priority_of(self, name: string, site: string?) -> float {
+        if let key: string = site {
+            if let p: float = self.priorities.get("@set:" + key) {
+                return p;
+            }
+        }
         let prefix = name + "::";
         let best = 0.0;
         for (let key in self.priorities.keys()) {
@@ -988,7 +1027,7 @@ class _Schedule {
 
     /// Whether a child at `priority` may still start.
     function admits(self, priority: float) -> bool {
-        priority > self.cutoff
+        priority >= self.cutoff
     }
 
     /// A failure at `priority`: raise the cutoff. With no priorities, `tiered`
@@ -1475,6 +1514,28 @@ function _select_names_layered(
     out
 }
 
+// Discovery expanded the selected testsets, including those cut off before
+// execution. Read the cached registrations without invoking collectors again.
+function _collect_priorities(
+    registry: TestRegistry,
+    schedule: _Schedule,
+    priorities: map<string, float>,
+) -> null {
+    if (schedule.priorities.length() == 0) {
+        return null;
+    }
+    for (let registration in registry.collector.tests) {
+        priorities.set(
+            registration.name,
+            schedule.priority_of(registration.name, registration.site),
+        );
+    }
+    for (let child in registry.expansions.values()) {
+        root._collect_priorities(child, schedule, priorities);
+    }
+    null
+}
+
 function _collect_subtree_names_layered(
     registry: TestRegistry,
     ts: TestSetRegistration,
@@ -1707,6 +1768,7 @@ function _flatten_with_tolerated(
         tolerated_ms: identities.tolerated_ms,
         messages: messages,
         skipped_names: [],
+        priorities: {},
     };
     // Before the verdict failure, which has no leaf name of its own.
     flat.skipped_names = root._skipped_names(flat, selected_names);

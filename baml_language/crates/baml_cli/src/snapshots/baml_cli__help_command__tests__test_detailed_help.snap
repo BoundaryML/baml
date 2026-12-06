@@ -41,7 +41,8 @@ Selection options:
           Each canonical ID is valid as an `--include` or `--exclude` selector.
 
   -i, --include <INCLUDE>
-          Include tests matching a canonical-ID selector. Repeatable
+          Include tests matching a canonical-ID selector. A direct include bypasses incremental
+          pruning; a profile include filters its candidates. Repeatable
 
   -x, --exclude <EXCLUDE>
           Exclude tests matching a selector. Exclusions take precedence
@@ -79,9 +80,9 @@ Execution options:
           code it reaches, changed. A test that shares mutable global state, files or other outside
           state with a changed test also runs. A test that reads input from outside the source
           (environment variables, the clock, randomness, processes, the network) always runs. Runs
-          every test when a non-`.baml` file under the project root changed, or with `--all`. Tests
-          named with `--include` run whether or not they are affected; `--exclude` composes as
-          usual.
+          every test when a non-`.baml` file under the project root changed, or with `--all`. A
+          direct `--include` bypasses pruning. Profile includes filter the incremental selection.
+          Excludes still apply.
 
           Tests run most likely affected first: tests that are new or edited, then tests by how
           directly they call the edited functions.

@@ -209,6 +209,11 @@ fn analyze(resolved: &ResolvedProject, rev: &str, assumptions: &Assumptions) -> 
     )?;
     for path in untracked.split(|&b| b == 0).filter(|p| !p.is_empty()) {
         let path = String::from_utf8(path.to_vec()).context("git printed a non-UTF-8 path")?;
+        // The CLI may write untracked output here even in a clean checkout.
+        // Tracked files in the directory still appear in the diff above.
+        if top.join(&path).starts_with(&state_dir) {
+            continue;
+        }
         changes.insert(path, Change::Added);
     }
     // The directory the compiler loads `.baml` files from. A deleted `.baml`
@@ -228,11 +233,6 @@ fn analyze(resolved: &ResolvedProject, rev: &str, assumptions: &Assumptions) -> 
         {
             continue;
         }
-        // `<project>/.baml/` holds what the CLI itself writes (telemetry,
-        // caches). It is output, not input, and is often not git-ignored.
-        if absolute.starts_with(&state_dir) {
-            continue;
-        }
         if path.ends_with(".baml") {
             return Ok(all(format!(
                 "`{path}` changed, but the project does not load it"
@@ -240,7 +240,7 @@ fn analyze(resolved: &ResolvedProject, rev: &str, assumptions: &Assumptions) -> 
         }
         return Ok(all(format!("`{path}` changed and is not a `.baml` source")));
     }
-    if let Some(reason) = hidden_edits(&top, &pathspec, &state_dir, &head)? {
+    if let Some(reason) = hidden_edits(&top, &pathspec, &head)? {
         return Ok(all(reason));
     }
 
@@ -397,7 +397,6 @@ fn analyze(resolved: &ResolvedProject, rev: &str, assumptions: &Assumptions) -> 
 fn hidden_edits(
     top: &Path,
     pathspec: &str,
-    state_dir: &Path,
     loaded: &BTreeMap<PathBuf, &str>,
 ) -> Result<Option<String>> {
     let listing = git(
@@ -418,7 +417,7 @@ fn hidden_edits(
         };
         let path = String::from_utf8_lossy(rest.strip_prefix(b" ").unwrap_or(rest)).into_owned();
         let absolute = top.join(&path);
-        if loaded.contains_key(&absolute) || absolute.starts_with(state_dir) {
+        if loaded.contains_key(&absolute) {
             continue;
         }
         if tag.is_ascii_lowercase() || tag == b'S' {

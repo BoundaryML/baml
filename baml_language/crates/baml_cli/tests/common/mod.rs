@@ -238,6 +238,7 @@ pub fn git(dir: &std::path::Path, args: &[&str]) {
     let status = isolate_git(&mut Command::new("git"))
         .current_dir(dir)
         .args(args)
+        .env_remove("GIT_TEMPLATE_DIR")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_AUTHOR_NAME", "test")

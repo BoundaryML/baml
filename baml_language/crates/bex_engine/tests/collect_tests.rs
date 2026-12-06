@@ -1369,14 +1369,14 @@ async fn run_filtered_starts_the_highest_priority_test_first() {
     }
 }
 
-/// `tiered` keeps starting tests above half the failing test's priority.
+/// `tiered` keeps starting tests at or above half the failing test's priority.
 #[tokio::test]
 async fn run_filtered_tiered_cuts_below_the_ratio() {
     let report = scheduled(
         ALL_FAIL,
         &[
             ("root::low", 0.1),
-            ("root::mid", 0.6),
+            ("root::mid", 0.5),
             ("root::outer::high", 0.3),
             ("root::outer::inner::deep", 1.0),
         ],
@@ -1384,7 +1384,7 @@ async fn run_filtered_tiered_cuts_below_the_ratio() {
         1,
     )
     .await;
-    // `deep` fails at 1.0: `mid` (0.6) still runs; `high` (0.3) and `low` do not.
+    // `deep` fails at 1.0: `mid` (0.5) still runs; `high` (0.3) and `low` do not.
     let mut failed = names_field(&report, "failed_names");
     failed.sort();
     assert_eq!(
@@ -1499,8 +1499,10 @@ async fn run_filtered_keeps_a_reservation_for_a_nested_sequential_child() {
         const Order = StartOrder { high_started: false };
 
         testset "outer" with testing.Sequential() {
-            testset "inner" {
+            testset "inner" with (children: testing.TestSetChild[]) -> testing.TestSetReport {
                 baml.sys.sleep(baml.time.Duration.from_milliseconds(100));
+                (testing.Sequential())(children)
+            } {
                 test "high" { Order.high_started = true; }
             }
         }
@@ -1514,6 +1516,33 @@ async fn run_filtered_keeps_a_reservation_for_a_nested_sequential_child() {
     )
     .await;
     assert_eq!(int_field(&report, "passed"), 2, "{report:?}");
+}
+
+#[tokio::test]
+async fn run_filtered_keeps_the_next_sequential_leaf_ahead_of_lower_priority_waiters() {
+    let source = r#"
+        class StartOrder { second_finished: bool }
+        const Order = StartOrder { second_finished: false };
+        testset "seq" with testing.Sequential() {
+            test "first" {
+                baml.sys.sleep(baml.time.Duration.from_milliseconds(100));
+            }
+            test "second" { Order.second_finished = true; }
+        }
+        test "low" { assert.is_true(Order.second_finished) }
+    "#;
+    let report = scheduled(
+        source,
+        &[
+            ("root::seq::first", 1.0),
+            ("root::seq::second", 0.9),
+            ("root::low", 0.1),
+        ],
+        "immediate",
+        1,
+    )
+    .await;
+    assert_eq!(int_field(&report, "passed"), 3, "{report:?}");
 }
 
 /// Throwing and failing bodies all hand their slot back: with one slot, a
@@ -1548,11 +1577,7 @@ async fn run_filtered_ranks_a_testset_by_its_leaves() {
     "#;
     let report = scheduled(
         source,
-        &[
-            ("root::first", 1.0),
-            ("root::same", 0.1),
-            ("root::same::leaf", 0.9),
-        ],
+        &[("root::first", 1.0), ("root::same::leaf", 0.9)],
         "tiered",
         1,
     )
@@ -1592,15 +1617,33 @@ async fn run_filtered_fails_fast_on_a_testset_that_cannot_expand() {
 }
 
 /// A runner that calls each child itself, then reports `verdict`.
-fn manual_runner(verdict: &str, delay_ms: u32) -> String {
+fn manual_runner(verdict: &str, wait_for_cutoff: bool) -> String {
     format!(
         r#"
+        class ManualProgress {{ entered: bool, called_after_cutoff: bool }}
+        const Progress = ManualProgress {{ entered: false, called_after_cutoff: false }};
+
+        function wait_for_manual_runner() -> null {{
+            while (!Progress.entered) {{
+                baml.sys.sleep(baml.time.Duration.from_milliseconds(10));
+            }}
+            null
+        }}
+
+        function manual_called_after_cutoff() -> bool {{ Progress.called_after_cutoff }}
+
         function Manual() -> testing.TestSetRunner {{
             (children) -> testing.TestSetReport {{
-                baml.sys.sleep(baml.time.Duration.from_milliseconds({delay_ms}));
+                Progress.entered = true;
                 let results: testing.ChildReport[] = [];
                 let names: string[] = [];
                 for (let child in children) {{
+                    if ({wait_for_cutoff}) {{
+                        while (child.test_run.schedule.admits(child.priority)) {{
+                            baml.sys.sleep(baml.time.Duration.from_milliseconds(10));
+                        }}
+                        Progress.called_after_cutoff = true;
+                    }}
                     results.push((child.run)());
                     names.push(child.name);
                 }}
@@ -1619,6 +1662,34 @@ fn manual_runner(verdict: &str, delay_ms: u32) -> String {
     )
 }
 
+async fn scheduled_manual_cutoff(source: &str, child: &str) -> BexExternalValue {
+    let engine = make_engine(source);
+    let registry = collect_tests(&engine).await.expect("registry");
+    let report = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        run_scheduled(
+            &engine,
+            registry,
+            &[(child, 0.5), ("root::first", 1.0)],
+            "immediate",
+            2,
+        ),
+    )
+    .await
+    .expect("manual runner and failing leaf should both start");
+    let called = engine
+        .call_function(
+            "manual_called_after_cutoff",
+            vec![],
+            bex_engine::FunctionCallContextBuilder::new(CallId::next()).build(),
+            true,
+        )
+        .await
+        .expect("manual runner probe");
+    assert!(matches!(called, BexExternalValue::Bool(true)), "{report:?}");
+    report
+}
+
 /// A custom runner that calls a child after `--fail-fast` cut the run off
 /// gets a skip: the child does not start, and is reported skipped.
 #[tokio::test]
@@ -1629,21 +1700,15 @@ async fn run_filtered_skips_a_custom_runner_child_after_the_cutoff() {
             test "a" {{ assert.is_true(true) }}
         }}
         test "first" {{
-            baml.sys.sleep(baml.time.Duration.from_milliseconds(50));
+            wait_for_manual_runner();
             assert.is_true(false)
         }}
         "#,
-        manual_runner("pass", 400)
+        manual_runner("pass", true)
     );
     // `first` starts first and fails while `manual`'s runner waits; the child
     // the runner then calls must not start.
-    let report = scheduled(
-        &source,
-        &[("root::manual::a", 0.5), ("root::first", 1.0)],
-        "immediate",
-        2,
-    )
-    .await;
+    let report = scheduled_manual_cutoff(&source, "root::manual::a").await;
     assert_eq!(
         names_field(&report, "failed_names"),
         ["root::first"],
@@ -1672,7 +1737,7 @@ async fn run_filtered_names_skips_after_a_verdict_only_failure() {
         }}
         test "later" {{ assert.is_true(true) }}
         "#,
-        manual_runner("fail", 0)
+        manual_runner("fail", false)
     );
     let report = scheduled(
         &source,
@@ -1739,19 +1804,13 @@ async fn run_filtered_skips_a_custom_runner_testset_after_the_cutoff() {
             }}
         }}
         test "first" {{
-            baml.sys.sleep(baml.time.Duration.from_milliseconds(50));
+            wait_for_manual_runner();
             assert.is_true(false)
         }}
         "#,
-        manual_runner("pass", 400)
+        manual_runner("pass", true)
     );
-    let report = scheduled(
-        &source,
-        &[("root::manual::inner::a", 0.5), ("root::first", 1.0)],
-        "immediate",
-        2,
-    )
-    .await;
+    let report = scheduled_manual_cutoff(&source, "root::manual::inner::a").await;
     assert_eq!(int_field(&report, "tolerated"), 0, "{report:?}");
     assert_eq!(int_field(&report, "total"), 1, "{report:?}");
     assert_eq!(

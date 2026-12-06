@@ -109,6 +109,22 @@ const LockedKey = openai.ResponsesClient.new(
 // ── Tainted: a callback the callee calls runs during `$init` (BEP-91) ────────
 // `map` calls the lambda it is handed, so the read inside runs now.
 const FromMapCallback = ["HOME"].map((name) -> { baml.env.get_or_panic(name) });
+const FromEmptyMap = [].map((name: string) -> {
+    baml.env.get_or_panic(name) catch (e) {
+        _ => "",
+    }
+});
+
+function read_reflected_key(name: string) -> string {
+    baml.env.get_or_panic(name)
+}
+
+const InvalidReflectArguments = reflect.call_any(read_reflected_key, {}) catch (e) {
+    _ => "",
+};
+const ValidReflectArguments = reflect.call_any(read_reflected_key, { "name": "HOME" }) catch (e) {
+    _ => "",
+};
 
 // A user function that calls its callback is the same.
 function apply_now(f: () -> string) -> string {
@@ -149,6 +165,18 @@ class CallingRegistry {
     }
 }
 
+class ConditionalRegistry {
+    implements CallbackRegistry {
+        function add(self, f: () -> string throws never) -> int throws never {
+            if (false) {
+                f().length()
+            } else {
+                0
+            }
+        }
+    }
+}
+
 function register(r: CallbackRegistry, f: () -> string throws never) -> int throws never {
     r.add(f)
 }
@@ -160,6 +188,12 @@ const RegisteredCallback = register(StoringRegistry {}, () -> {
 });
 
 const InvokedCallback = register(CallingRegistry {}, () -> {
+    baml.env.get_or_panic("HOME") catch (e) {
+        _ => "",
+    }
+});
+
+const ConditionalVirtualCallback = register(ConditionalRegistry {}, () -> {
     baml.env.get_or_panic("HOME") catch (e) {
         _ => "",
     }
@@ -228,6 +262,19 @@ function apply_inline(f: () -> string) -> string {
 }
 
 const FromInlineLambda = apply_inline(() -> { baml.env.get_or_panic("HOME") });
+
+function call_after_loop(f: () -> string throws never) -> string {
+    for (let value in [1]) {
+        break;
+    }
+    f()
+}
+
+const CalledAfterLoop = call_after_loop(() -> {
+    baml.env.get_or_panic("HOME") catch (e) {
+        _ => "",
+    }
+});
 
 function apply_inline_named(f: () -> string throws never) -> string {
     let safe = () -> { "literal" };

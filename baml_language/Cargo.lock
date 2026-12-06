@@ -989,6 +989,7 @@ dependencies = [
  "serde",
  "serde_json",
  "text-size",
+ "wasm-bindgen",
  "xxhash-rust",
 ]
 

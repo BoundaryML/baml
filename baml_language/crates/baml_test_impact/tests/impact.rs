@@ -894,6 +894,12 @@ fn a_test_reaching_the_current_package_depends_on_every_declaration() {
 }
 
 #[test]
+fn a_test_reaching_the_host_root_package_is_selected_without_a_source_edit() {
+    let source = REFLECTION.replace("Package.current()", "Package.root()");
+    assert_eq!(selected(&source, &source), ["reflects"]);
+}
+
+#[test]
 fn a_test_reaching_the_current_package_sees_new_declarations() {
     let head = format!("{REFLECTION}\nconst ADDED = 1;\n");
     assert_eq!(selected(REFLECTION, &head), ["reflects"]);
@@ -1527,6 +1533,22 @@ test "other" {
 "#;
     let head = edit(base, "\"selected\": true", "\"selected\": false");
     assert_eq!(selected(base, &head), ["traced"]);
+}
+
+#[test]
+fn a_trace_hook_default_that_reads_the_environment_selects_its_target() {
+    let source = r#"
+function choose(settings: trace.Settings, mode: string = (baml.env.get("MODE") ?? "test") catch (e) { _ => "test" }) -> trace.Options throws never {
+    trace.context(metadata = { "mode": mode })
+}
+
+/// baml:$trace=choose
+function target() -> int { 1 }
+
+test "traced" { assert.equal(target(), 1) }
+test "other" { assert.equal(1, 1) }
+"#;
+    assert_eq!(selected(source, source), ["traced"]);
 }
 
 // ─── Deep indirection and aliasing ───────────────────────────────────────────

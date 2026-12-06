@@ -234,6 +234,14 @@ fn executed_functions_are_within_static_reach() {
     let mut test_reach: HashMap<&str, BTreeSet<String>> = HashMap::new();
 
     let all: BTreeSet<String> = graph.keys().into_iter().collect();
+    let ambient_files: BTreeSet<String> = graph
+        .ambient()
+        .into_iter()
+        .filter_map(|key| {
+            key.split_once("::synthetic:")
+                .map(|(file, _)| file.to_owned())
+        })
+        .collect();
     let mut checked = 0usize;
     let mut unowned = 0usize;
     // Checks an edge decided: the function is in another declaration.
@@ -243,6 +251,7 @@ fn executed_functions_are_within_static_reach() {
     let mut own: HashMap<&str, BTreeSet<String>> = HashMap::new();
     let mut beyond: BTreeMap<String, usize> = BTreeMap::new();
     let mut unchecked: BTreeMap<String, usize> = BTreeMap::new();
+    let mut unresolved: BTreeSet<String> = BTreeSet::new();
     let mut violations: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for record in &records {
         let lambda = record["lambda"].as_str().unwrap();
@@ -287,9 +296,12 @@ fn executed_functions_are_within_static_reach() {
                 match node_at(f, o) {
                     // Outside every declaration: the file's unowned node,
                     // which every root reaches.
-                    None => {
+                    None if ambient_files.contains(f) => {
                         unowned += 1;
                         ok = true;
+                    }
+                    None => {
+                        unresolved.insert(format!("{fqn} at {f}:{o}"));
                     }
                     Some(node) => {
                         ok |= reach.contains(node);
@@ -328,6 +340,7 @@ fn executed_functions_are_within_static_reach() {
         }
     }
     println!("unchecked (no source location): {unchecked:?}");
+    println!("unresolved source locations: {unresolved:?}");
     for line in &beyond {
         println!("beyond the closure: {line:?}");
     }
@@ -488,11 +501,15 @@ fn blast_radius() {
         .filter(|r| matches!(r.kind, RootKind::Test { .. }))
         .count();
     let ambient: BTreeSet<String> = graph.ambient().into_iter().collect();
-    // Tests that read environment variables run on every edit, with what
-    // they share state with.
+    // Tests that read external inputs or the project files run on every
+    // source edit, with what they share state with.
     let mut always = vec![0u64; words];
     for (i, r) in base.roots.iter().enumerate() {
-        if r.io(&std::collections::BTreeSet::new()).reads_environment {
+        if r.io(&std::collections::BTreeSet::new()).reads_environment
+            || r.reads_mutable
+                .iter()
+                .any(|state| state == baml_test_impact::EXTERNAL_STATE)
+        {
             for (word, add) in always.iter_mut().zip(&selects[i]) {
                 *word |= add;
             }

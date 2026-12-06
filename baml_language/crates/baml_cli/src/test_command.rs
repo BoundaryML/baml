@@ -110,7 +110,9 @@ pub struct TestArgs {
     list: bool,
 
     #[arg(long, short = 'i', help_heading = "Selection options")]
-    /// Include tests matching a canonical-ID selector. Repeatable.
+    /// Include tests matching a canonical-ID selector. A direct include
+    /// bypasses incremental pruning; a profile include filters its candidates.
+    /// Repeatable.
     pub include: Vec<String>,
 
     #[arg(long, short = 'x', help_heading = "Selection options")]
@@ -188,8 +190,8 @@ pub struct TestArgs {
     /// changed test also runs. A test that reads input from outside the source
     /// (environment variables, the clock, randomness, processes, the network)
     /// always runs. Runs every test when a non-`.baml` file under the project
-    /// root changed, or with `--all`. Tests named with `--include` run whether
-    /// or not they are affected; `--exclude` composes as usual.
+    /// root changed, or with `--all`. A direct `--include` bypasses pruning.
+    /// Profile includes filter the incremental selection. Excludes still apply.
     ///
     /// Tests run most likely affected first: tests that are new or edited,
     /// then tests by how directly they call the edited functions.
@@ -1070,7 +1072,9 @@ fn attach_priorities(report: &mut TestReport, priorities: &[(String, f64)]) {
             .unwrap_or(0.0)
     };
     for test in &mut report.tests {
-        test.priority = Some(lookup(test.id.as_str()));
+        if test.priority.is_none() {
+            test.priority = Some(lookup(test.id.as_str()));
+        }
     }
 }
 
@@ -1087,21 +1091,13 @@ fn pattern_matches(pattern: &str, id: &str) -> bool {
 }
 
 /// Record the selected `--list` IDs.
-fn list_tests(reporter: &Reporter, names: Vec<String>, report: &mut TestReport) -> ExitCode {
-    if names.is_empty() {
+fn list_tests(reporter: &Reporter, tests: Vec<TestResult>, report: &mut TestReport) -> ExitCode {
+    if tests.is_empty() {
         reporter.finish("Finished", "no tests selected");
         return ExitCode::Success;
     }
-    reporter.status("Selected", format!("{} test(s)", names.len()));
-    report.tests = names
-        .into_iter()
-        .map(|id| TestResult {
-            id,
-            status: None,
-            duration_ms: None,
-            priority: None,
-        })
-        .collect();
+    reporter.status("Selected", format!("{} test(s)", tests.len()));
+    report.tests = tests;
     ExitCode::Success
 }
 
@@ -1110,7 +1106,7 @@ fn list_tests(reporter: &Reporter, names: Vec<String>, report: &mut TestReport) 
 // concurrent execution + aggregation, returning a flat report.
 //
 // `testing.TestRegistry.run_filtered(registry, profile filters, CLI filters)` and
-// `testing.TestRegistry.list_filtered(...)` are defined in
+// `testing.TestRegistry.list_filtered_ranked(...)` are defined in
 // baml_std/testing/registry.baml. `self` is passed as the first positional
 // argument (the live registry handle).
 // ---------------------------------------------------------------------------
@@ -1182,6 +1178,7 @@ fn run_filtered_report(
     let test_timeout_ms = ctx.test_timeout.0.map_or(0, |limit| {
         i64::try_from(limit.as_millis()).unwrap_or(i64::MAX).max(1)
     });
+    let [priority_names, priority_values] = priority_arguments(ctx.priorities);
     let result = ctx.block_on_with_logs(
         ctx.engine.call_function(
             "testing.TestRegistry.run_filtered",
@@ -1193,22 +1190,8 @@ fn run_filtered_report(
                 string_array(&invocation.cli_exclude),
                 BexExternalValue::Int(max_concurrency),
                 BexExternalValue::Int(test_timeout_ms),
-                BexExternalValue::Array {
-                    element_type: WireTy::string(),
-                    items: ctx
-                        .priorities
-                        .iter()
-                        .map(|(name, _)| BexExternalValue::String(name.as_str().into()))
-                        .collect(),
-                },
-                BexExternalValue::Array {
-                    element_type: WireTy::Float,
-                    items: ctx
-                        .priorities
-                        .iter()
-                        .map(|&(_, priority)| BexExternalValue::Float(priority))
-                        .collect(),
-                },
+                priority_names,
+                priority_values,
                 BexExternalValue::String(ctx.fail_fast.as_str().into()),
                 BexExternalValue::Float(ctx.fail_fast_ratio),
             ],
@@ -1373,7 +1356,7 @@ fn avoidable_selection(
     }
     if !ignorable.is_empty() {
         advice.push(format!(
-            "if these tests' stability does not depend on the results of {}, add them to `ignore_effects`",
+            "add {} to `ignore_effects` only if tests do not depend on those effects for per-run inputs, shared external state, or source-file reads",
             ignorable.join(", ")
         ));
     }
@@ -1403,26 +1386,44 @@ fn list_selected_testset_names(
     ctx: &RunCtx,
     registry: &BexExternalValue,
     invocation: &TestInvocation,
-) -> Result<Vec<String>> {
+) -> Result<Vec<TestResult>> {
     let call_ctx = FunctionCallContextBuilder::new(CallId::next())
         .with_cancel_token(ctx.cancel.clone())
         .build();
+    let [priority_names, priority_values] = priority_arguments(ctx.priorities);
     let value = ctx
         .rt
         .block_on(ctx.engine.call_function(
-            "testing.TestRegistry.list_filtered",
+            "testing.TestRegistry.list_filtered_ranked",
             vec![
                 registry.clone(),
                 string_array(&invocation.profile_include),
                 string_array(&invocation.profile_exclude),
                 string_array(&invocation.cli_include),
                 string_array(&invocation.cli_exclude),
+                priority_names,
+                priority_values,
             ],
             call_ctx,
             true,
         ))
-        .map_err(|e| anyhow!("list_filtered failed: {e}"))?;
-    Ok(string_array_values(&value))
+        .map_err(|e| anyhow!("list_filtered_ranked failed: {e}"))?;
+    let BexExternalValue::Tuple { items, .. } = value else {
+        anyhow::bail!("expected test names and their priorities");
+    };
+    let [names, priorities] = items.as_slice() else {
+        anyhow::bail!("expected test names and their priorities");
+    };
+    let priorities = float_map_values(priorities);
+    Ok(string_array_values(names)
+        .into_iter()
+        .map(|id| TestResult {
+            priority: priorities.get(&id).copied(),
+            id,
+            status: None,
+            duration_ms: None,
+        })
+        .collect())
 }
 
 /// Fold a flat report into the test report and its summary; returns whether
@@ -1451,10 +1452,10 @@ fn consume_flat_report(
         report
             .tests
             .extend(names.into_iter().enumerate().map(|(i, id)| TestResult {
+                priority: flat.priorities.get(&id).copied(),
                 id,
                 status: Some(status),
                 duration_ms: ms.get(i).copied().filter(|ms| *ms >= 0),
-                priority: None,
             }));
     };
     record(flat.passed_names, &flat.passed_ms, TestStatus::Pass);
@@ -1516,6 +1517,7 @@ struct FlatReport {
     failed_ms: Vec<i64>,
     tolerated_ms: Vec<i64>,
     messages: Vec<String>,
+    priorities: std::collections::HashMap<String, f64>,
 }
 
 fn parse_flat_report(value: &BexExternalValue) -> Option<FlatReport> {
@@ -1578,6 +1580,10 @@ fn parse_flat_report(value: &BexExternalValue) -> Option<FlatReport> {
         failed_ms,
         tolerated_ms,
         messages,
+        priorities: fields
+            .get("priorities")
+            .map(float_map_values)
+            .unwrap_or_default(),
     })
 }
 
@@ -1593,6 +1599,38 @@ fn string_array(items: &[String]) -> BexExternalValue {
             .map(|s| BexExternalValue::String(s.as_str().into()))
             .collect(),
     }
+}
+
+fn priority_arguments(priorities: &[(String, f64)]) -> [BexExternalValue; 2] {
+    [
+        BexExternalValue::Array {
+            element_type: WireTy::string(),
+            items: priorities
+                .iter()
+                .map(|(name, _)| BexExternalValue::String(name.as_str().into()))
+                .collect(),
+        },
+        BexExternalValue::Array {
+            element_type: WireTy::Float,
+            items: priorities
+                .iter()
+                .map(|&(_, priority)| BexExternalValue::Float(priority))
+                .collect(),
+        },
+    ]
+}
+
+fn float_map_values(value: &BexExternalValue) -> std::collections::HashMap<String, f64> {
+    let BexExternalValue::Map { entries, .. } = unwrap_union(value) else {
+        return std::collections::HashMap::new();
+    };
+    entries
+        .iter()
+        .filter_map(|(name, value)| match unwrap_union(value) {
+            BexExternalValue::Float(priority) => Some((name.clone(), *priority)),
+            _ => None,
+        })
+        .collect()
 }
 
 fn int_array_values(value: &BexExternalValue) -> Vec<i64> {

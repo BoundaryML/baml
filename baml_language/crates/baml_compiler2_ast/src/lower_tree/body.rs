@@ -330,15 +330,19 @@ fn nested_test_register_call(
     );
     let lambda_arg = ctx.alloc_expr(Expr::Lambda(Box::new(lambda)), span);
     let runner_arg = test_runner(ctx, v, node.with, span);
+    let offset = i64::from(u32::from(span.start()));
+    let offset = ctx.alloc_expr(Expr::Literal(Literal::Int(offset)), span);
+    let args = vec![
+        CallArg::positional(name_expr),
+        CallArg::positional(lambda_arg),
+        CallArg::positional(runner_arg),
+        CallArg::named("declaration_offset", offset),
+    ];
     ctx.alloc_expr(
         Expr::Call {
             callee: method_target,
             type_args: vec![],
-            args: vec![
-                CallArg::positional(name_expr),
-                CallArg::positional(lambda_arg),
-                CallArg::positional(runner_arg),
-            ],
+            args,
         },
         span,
     )

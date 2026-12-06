@@ -19,7 +19,7 @@
 //! - Priority: 1 for a new or edited test, otherwise its strongest reach to an
 //!   edited declaration (see [`test_priorities`]).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use baml_base::{Name, SourceFile, line_index::LineIndex};
 use baml_compiler2_ast::{BodyNode, Expr, ExprBody, ExprId, Literal};
@@ -38,6 +38,8 @@ const ITERATIONS: usize = 50;
 /// One `test` block, found in its file's `$init_test` registrar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TestBlock {
+    /// The registration declaration, independent of runtime name numbering.
+    pub site: Option<String>,
     /// Enclosing testset names, then the test's own name, numbered as the
     /// runtime numbers repeated names (`name`, `name#2`, …). A name that is
     /// not a string literal reads [`COMPUTED_NAME`].
@@ -68,7 +70,7 @@ pub const COMPUTED_NAME: &str = "*";
 pub fn test_blocks(body: &ExprBody, counts: &mut NameCounts) -> Vec<TestBlock> {
     let mut out = Vec::new();
     if let Some(root) = body.root_expr {
-        registrations(body, root, "", &mut Vec::new(), counts, &mut out);
+        registrations(body, root, "", None, &mut Vec::new(), counts, &mut out);
     }
     out
 }
@@ -101,6 +103,7 @@ fn registrations(
     body: &ExprBody,
     root: ExprId,
     owner: &str,
+    parent_site: Option<&str>,
     prefix: &mut Vec<String>,
     counts: &mut NameCounts,
     out: &mut Vec<TestBlock>,
@@ -136,6 +139,19 @@ fn registrations(
         let Some(lambda_body) = lambda.body else {
             continue;
         };
+        let site = if method.ends_with("_at") {
+            args.last().and_then(|arg| match &body.exprs[arg.expr] {
+                Expr::Literal(Literal::String(site)) => Some(site.clone()),
+                _ => None,
+            })
+        } else {
+            parent_site
+                .zip(args.get(at + 2))
+                .and_then(|(base, arg)| match &body.exprs[arg.expr] {
+                    Expr::Literal(Literal::Int(offset)) => Some(format!("{base}@{offset}")),
+                    _ => None,
+                })
+        };
         // A top-level registration names its owner first: `(owner, name, …)`.
         let owner = match (at, args.first()) {
             (2, Some(arg)) => match &body.exprs[arg.expr] {
@@ -169,9 +185,18 @@ fn registrations(
         };
         prefix.push(name);
         if is_set {
-            registrations(body, lambda_body, owner, prefix, counts, out);
+            registrations(
+                body,
+                lambda_body,
+                owner,
+                site.as_deref(),
+                prefix,
+                counts,
+                out,
+            );
         } else {
             out.push(TestBlock {
+                site,
                 path: prefix.clone(),
                 owner: owner.to_owned(),
                 lambda: args[at].expr,
@@ -264,9 +289,10 @@ pub fn test_priorities(
         } else {
             format!("{}::{id}", test.owner)
         };
-        (id, priority)
+        (id, priority, test.site.as_deref())
     });
-    for (id, priority) in each {
+    let mut containers: BTreeMap<String, f64> = BTreeMap::new();
+    for (id, priority, site) in each {
         match at.get(&id) {
             Some(&i) => out[i].1 = out[i].1.max(priority),
             None => {
@@ -274,7 +300,22 @@ pub fn test_priorities(
                 out.push((id, priority));
             }
         }
+        if let Some(site) = site {
+            out.push((format!("@site:{site}"), priority));
+            let mut ancestor = site;
+            while let Some((parent, offset)) = ancestor.rsplit_once('@') {
+                if !offset.bytes().all(|byte| byte.is_ascii_digit()) {
+                    break;
+                }
+                containers
+                    .entry(format!("@set:{parent}"))
+                    .and_modify(|p| *p = p.max(priority))
+                    .or_insert(priority);
+                ancestor = parent;
+            }
+        }
     }
+    out.extend(containers);
     out
 }
 
@@ -345,6 +386,7 @@ struct Group {
 }
 
 struct Test {
+    site: Option<String>,
     file: SourceFile,
     path: Vec<String>,
     owner: String,
@@ -369,20 +411,107 @@ fn collect_tests(
                 continue;
             };
             let spans = function_body_source_map(db, function);
-            for block in test_blocks(body, &mut counts) {
-                let span = spans
-                    .as_ref()
-                    .map(|map| map.expr_span(block.lambda))
-                    .unwrap_or_default();
+            let Some(spans) = spans else { continue };
+            let mut blocks: Vec<_> = test_blocks(body, &mut counts)
+                .into_iter()
+                .map(|block| (spans.expr_span(block.lambda), block))
+                .collect();
+            blocks.sort_by_key(|(span, _)| span.start());
+            let inference = baml_compiler2_hir_ty::infer::infer_body(
+                db,
+                baml_compiler2_hir::body::BodyOwnerId::Function(function),
+            );
+            let mut by_leaf: HashMap<ExprId, HashSet<usize>> = HashMap::new();
+            let mut shared: HashMap<usize, HashSet<usize>> = HashMap::new();
+            let mut leaf_targets: HashMap<usize, HashSet<usize>> = HashMap::new();
+            let mut place = |expr, target| {
+                let span = spans.expr_span(expr);
+                let Some(parent) = graph.node_at(file, span) else {
+                    return;
+                };
+                let before =
+                    blocks.partition_point(|(leaf_span, _)| leaf_span.start() <= span.start());
+                if let Some((leaf_span, leaf)) = blocks[..before].last()
+                    && leaf_span.contains_range(span)
+                {
+                    by_leaf.entry(leaf.lambda).or_default().insert(target);
+                    leaf_targets.entry(parent).or_default().insert(target);
+                } else {
+                    shared.entry(parent).or_default().insert(target);
+                }
+            };
+            let add_resolution =
+                |resolution: &baml_compiler2_hir_ty::infer::MemberResolution<'_>| {
+                    use baml_compiler2_hir::loc::DeclRef;
+                    use baml_compiler2_hir_ty::infer::{MemberResolution, MethodCallee};
+                    let function = match resolution {
+                        MemberResolution::Free {
+                            func: DeclRef::Source(func),
+                        }
+                        | MemberResolution::Method {
+                            callee:
+                                MethodCallee::Inherent(DeclRef::Source(func))
+                                | MethodCallee::Concrete {
+                                    func: DeclRef::Source(func),
+                                    ..
+                                },
+                            ..
+                        } => *func,
+                        _ => return None,
+                    };
+                    let span =
+                        baml_compiler2_hir::item_data::function_source_map(db, function).name_span;
+                    graph.node_at(function.file(db), span)
+                };
+            for (&expr, resolution) in &inference.member_resolutions {
+                if let Some(target) = add_resolution(resolution) {
+                    place(expr, target);
+                }
+            }
+            for (&expr, path) in &inference.path_resolutions {
+                for segment in &path.segments {
+                    if let Some(target) = segment.resolution.as_ref().and_then(add_resolution) {
+                        place(expr, target);
+                    }
+                }
+            }
+            for (&expr, global) in &inference.global_roots {
+                if let baml_compiler2_hir::loc::DeclRef::Source(global) = global.binding
+                    && let Some(target) = graph.node_at(
+                        global.file(db),
+                        baml_compiler2_hir::item_data::let_source_map(db, global).span,
+                    )
+                {
+                    place(expr, target);
+                }
+            }
+
+            for (span, block) in blocks {
                 // What the test links to, as the graph sees its declaration.
                 let mut targets: Vec<usize> = graph
                     .node_at(file, span)
                     .filter(|&node| graph.nodes[node].kind == "test")
-                    .map(|node| graph.callees[node].iter().map(|&(t, _)| t).collect())
+                    .map(|node| {
+                        let own = by_leaf.get(&block.lambda);
+                        graph.callees[node]
+                            .iter()
+                            .filter_map(|&(target, _)| {
+                                let sibling_only = leaf_targets
+                                    .get(&node)
+                                    .is_some_and(|targets| targets.contains(&target))
+                                    && own.is_none_or(|targets| !targets.contains(&target))
+                                    && shared
+                                        .get(&node)
+                                        .is_none_or(|targets| !targets.contains(&target));
+                                (!sibling_only).then_some(target)
+                            })
+                            .collect()
+                    })
                     .unwrap_or_default();
                 targets.sort_unstable();
                 targets.dedup();
                 tests.push(Test {
+                    site: block.site,
                     file,
                     path: block.path,
                     owner: block.owner,
@@ -413,6 +542,7 @@ fn weight(kinds: &[EdgeKind]) -> f64 {
 /// The package's dependency graph, by node index.
 struct Graph {
     nodes: Vec<baml_test_impact::PackageNode>,
+    by_file: HashMap<SourceFile, Vec<usize>>,
     /// Each node's out-links, with their weights.
     callees: Vec<Vec<(usize, f64)>>,
 }
@@ -423,6 +553,7 @@ impl Graph {
         let Some(&first) = files.first() else {
             return Self {
                 nodes: Vec::new(),
+                by_file: HashMap::new(),
                 callees: Vec::new(),
             };
         };
@@ -431,9 +562,11 @@ impl Graph {
         let keep: Vec<bool> = nodes.iter().map(|n| in_files.contains(&n.file)).collect();
         let mut index = vec![usize::MAX; nodes.len()];
         let mut kept = Vec::new();
+        let mut by_file: HashMap<SourceFile, Vec<usize>> = HashMap::new();
         for (i, node) in nodes.into_iter().enumerate() {
             if keep[i] {
                 index[i] = kept.len();
+                by_file.entry(node.file).or_default().push(kept.len());
                 kept.push(node);
             }
         }
@@ -453,19 +586,19 @@ impl Graph {
         }
         Self {
             nodes: kept,
+            by_file,
             callees,
         }
     }
 
-    /// The node declaring `span` of `file`: the innermost that contains it.
+    /// The top-level declaration containing `span` of `file`. The impact
+    /// graph stores these disjoint ranges in source order within each file.
     fn node_at(&self, file: SourceFile, span: TextRange) -> Option<usize> {
         let (start, end) = (u32::from(span.start()), u32::from(span.end()));
-        self.nodes
-            .iter()
-            .enumerate()
-            .filter(|(_, n)| n.file == file && n.span.start <= start && end <= n.span.end)
-            .min_by_key(|(_, n)| n.span.end - n.span.start)
-            .map(|(i, _)| i)
+        let indices = self.by_file.get(&file)?;
+        let before = indices.partition_point(|&index| self.nodes[index].span.start <= start);
+        let &index = indices[..before].last()?;
+        (end <= self.nodes[index].span.end).then_some(index)
     }
 
     fn len(&self) -> usize {
@@ -575,6 +708,7 @@ mod tests {
         let old = old.to_owned();
         test_priorities(&db, &files, &|_| Some(old.clone()))
             .into_iter()
+            .filter(|(key, _)| !key.starts_with('@'))
             .collect()
     }
 
@@ -605,6 +739,26 @@ test \"other\" { other(); }
         assert!(p["root::leaf"] > p["root::api"], "{p:?}");
         assert!(p["root::api"] > 0.0, "{p:?}");
         assert!(p["root::other"] < 1e-12, "{p:?}");
+    }
+
+    #[test]
+    fn ranks_each_testset_leaf_by_its_own_calls() {
+        let base = r#"
+function left() -> int { 1 }
+function right() -> int { 2 }
+function setup() -> int { 3 }
+testset "siblings" {
+    let before = setup();
+    test "left" { assert.is_true(left() < before) }
+    test "right" { assert.is_true(right() < before) }
+}
+"#;
+        let p = priorities(base, &base.replace("{ 1 }", "{ 4 }"));
+        assert!(p["root::siblings::left"] > 0.0, "{p:?}");
+        assert!(p["root::siblings::right"] < 1e-12, "{p:?}");
+        let p = priorities(base, &base.replace("{ 3 }", "{ 4 }"));
+        assert!(p["root::siblings::left"] > 0.0, "{p:?}");
+        assert!(p["root::siblings::right"] > 0.0, "{p:?}");
     }
 
     #[test]
@@ -656,11 +810,8 @@ test \"other\" { other(); }
 
     #[test]
     fn deletions_mark_the_surrounding_function() {
-        let old = CHANGE.replace("    n + 1\n", "    let m = n;\n    m + 1\n");
-        let edited = old
-            .replace("    let m = n;\n", "")
-            .replace("m + 1", "n + 1");
-        let p = priorities(&old, &edited);
+        let old = CHANGE.replace("    n + 1\n", "    let unused = n;\n    n + 1\n");
+        let p = priorities(&old, CHANGE);
         assert!(p["root::leaf"] > 0.5, "{p:?}");
     }
 

@@ -1,18 +1,17 @@
 ---
 source: crates/baml_cli/src/describe_command_tests.rs
-assertion_line: 953
 expression: output
 ---
 class            testing.TestRegistration         <builtin>/testing/registry.baml:5
 class            testing.TestSetRegistration      <builtin>/testing/registry.baml:14
 class            testing.InvalidTestName          <builtin>/testing/registry.baml:26
 class            testing.TestCollector            <builtin>/testing/registry.baml:30
-class            testing.TestFile                 <builtin>/testing/registry.baml:160
-function         testing.registry                 <builtin>/testing/registry.baml:186
-class            testing.SerializedTest           <builtin>/testing/registry.baml:205
-class            testing.SerializedTestSet        <builtin>/testing/registry.baml:210
-type             testing.SerializedTestDef        <builtin>/testing/registry.baml:216
-class            testing.TestRegistry             <builtin>/testing/registry.baml:220
+class            testing.TestFile                 <builtin>/testing/registry.baml:176
+function         testing.registry                 <builtin>/testing/registry.baml:202
+class            testing.SerializedTest           <builtin>/testing/registry.baml:221
+class            testing.SerializedTestSet        <builtin>/testing/registry.baml:226
+type             testing.SerializedTestDef        <builtin>/testing/registry.baml:232
+class            testing.TestRegistry             <builtin>/testing/registry.baml:236
 function         testing.Quorum                   <builtin>/testing/runners.baml:14
 function         testing.Retry                    <builtin>/testing/runners.baml:49
 function         testing.PassRate                 <builtin>/testing/runners.baml:83
