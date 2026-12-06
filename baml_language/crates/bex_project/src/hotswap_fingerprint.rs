@@ -204,7 +204,6 @@ impl File<'_> {
             AnyItem::Enum(id) => named(tree.get(id).name.ok(), "enum", fingerprints),
             AnyItem::Interface(id) => named(tree.get(id).name.ok(), "interface", fingerprints),
             AnyItem::TypeAlias(id) => named(tree.get(id).name.ok(), "type", fingerprints),
-            AnyItem::ClientValue(id) => named(Some(tree.get(id).name), "client", fingerprints),
             // A top-level `let` or `const`. Its key is `const` either way,
             // which is how a patch names a `let` it must initialize.
             AnyItem::Let(id) => {

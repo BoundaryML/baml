@@ -62,32 +62,32 @@ impl Blob<'_> {
             Finish(crate::ObjectId, u64),
         }
         fn type_bytes(root: &crate::OwnedType) -> Option<u64> {
-            use baml_type::RealizedTy;
+            use baml_type::RecordedTy;
 
             let mut pending = vec![root];
             let mut total = 0u64;
             while let Some(ty) = pending.pop() {
                 let payload = match ty {
-                    RealizedTy::Class(_, args)
-                    | RealizedTy::Union(args)
-                    | RealizedTy::Tuple(args) => {
+                    RecordedTy::Class(_, args)
+                    | RecordedTy::Union(args)
+                    | RecordedTy::Tuple(args) => {
                         pending.extend(args.iter());
                         0
                     }
-                    RealizedTy::Interface(_, args, bindings) => {
+                    RecordedTy::Interface(_, args, bindings) => {
                         pending.extend(args.iter());
                         pending.extend(bindings.iter().map(|(_, ty)| ty));
                         8u64.checked_mul(bindings.len() as u64)?
                     }
-                    RealizedTy::List(inner) => {
+                    RecordedTy::List(inner) => {
                         pending.push(inner);
                         0
                     }
-                    RealizedTy::Map { key, value } | RealizedTy::Future(key, value) => {
+                    RecordedTy::Map { key, value } | RecordedTy::Future(key, value) => {
                         pending.extend([key.as_ref(), value.as_ref()]);
                         0
                     }
-                    RealizedTy::Function {
+                    RecordedTy::Function {
                         params,
                         ret,
                         throws,
@@ -96,28 +96,28 @@ impl Blob<'_> {
                         pending.extend([ret.as_ref(), throws.as_ref()]);
                         0
                     }
-                    RealizedTy::Literal(literal, _) => match literal {
+                    RecordedTy::Literal(literal, _) => match literal {
                         baml_type::Literal::Int(_) | baml_type::Literal::Float(_) => 8,
                         baml_type::Literal::Bool(_) => 1,
                         baml_type::Literal::String(value) => value.len() as u64,
                         baml_type::Literal::Bigint(value) => value.bits().div_ceil(8),
                     },
-                    RealizedTy::EnumVariant(_, _) => 8,
-                    RealizedTy::Int
-                    | RealizedTy::Bigint
-                    | RealizedTy::Float
-                    | RealizedTy::String
-                    | RealizedTy::Bool
-                    | RealizedTy::Null
-                    | RealizedTy::Uint8Array
-                    | RealizedTy::Media(_)
-                    | RealizedTy::Enum(_)
-                    | RealizedTy::Type
-                    | RealizedTy::Resource
-                    | RealizedTy::PromptAst
-                    | RealizedTy::TypeAlias(_)
-                    | RealizedTy::Unknown
-                    | RealizedTy::Never => 0,
+                    RecordedTy::EnumVariant(_, _) => 8,
+                    RecordedTy::Int
+                    | RecordedTy::Bigint
+                    | RecordedTy::Float
+                    | RecordedTy::String
+                    | RecordedTy::Bool
+                    | RecordedTy::Null
+                    | RecordedTy::Uint8Array
+                    | RecordedTy::Media(_)
+                    | RecordedTy::Enum(_)
+                    | RecordedTy::Type
+                    | RecordedTy::Resource
+                    | RecordedTy::PromptAst
+                    | RecordedTy::TypeAlias(_)
+                    | RecordedTy::Unknown
+                    | RecordedTy::Never => 0,
                 };
                 total = total.checked_add(8)?.checked_add(payload)?;
             }

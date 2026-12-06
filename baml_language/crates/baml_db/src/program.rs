@@ -7,12 +7,9 @@
 //! outputs it is handed; neither sees the other. A driver that emits
 //! packages in parallel across the dependency DAG changes only this file.
 
-use baml_base::{FileId, Name, SourceFile, SourceRoot};
+use baml_base::{FileId, Name, SourceRoot};
 use baml_compiler_diagnostics::{Diagnostic, Severity};
-use baml_compiler2_emit::{
-    EmittedSubmission, LoweringError, OptLevel, emit_package, emit_session_submission,
-    project_source_content_hash,
-};
+use baml_compiler2_emit::{LoweringError, OptLevel, emit_package, project_source_content_hash};
 use baml_compiler2_hir::package::{edge_table, world_files, world_roots};
 use baml_compiler2_hir_ty::render::Viewpoint;
 use baml_linker::{LinkError, LinkPackage, LinkPackageId, LinkSet, link};
@@ -176,24 +173,6 @@ impl<'db> CheckedWorld<'db> {
     /// [`LoweringError`]: the package failed to emit.
     pub fn emit_package(&self, opt: OptLevel) -> Result<EmittedPackage, LoweringError> {
         emit_package(self.db, self.root, opt)
-    }
-
-    /// The root package's output for a session submission, one of the root's
-    /// own files.
-    ///
-    /// # Errors
-    ///
-    /// [`LoweringError`]: the package failed to emit.
-    pub fn emit_session_submission(
-        &self,
-        submission: SourceFile,
-        opt: OptLevel,
-    ) -> Result<EmittedSubmission, LoweringError> {
-        debug_assert!(
-            self.root.files(self.db).contains(&submission),
-            "a session submission is a file of the world's root"
-        );
-        emit_session_submission(self.db, self.root, submission, opt)
     }
 }
 
@@ -369,44 +348,25 @@ fn compile_program_with(
     Ok(program)
 }
 
-/// The program's package order — a function of the world graph alone, so
-/// one world links to one executable however its packages were installed
-/// (a dependency from source and the same dependency mounted from its
-/// interface sit in different source-root tables): the language packages
-/// first, in table order (the stdlib's user-independent prefix of every
-/// index space), then the root and every package it reaches, breadth-first,
-/// a package's edges in name order. A package the walk does not reach (one
-/// behind a dependency that emitted no output) follows in table order.
+/// The program's package order ([`program_order`](baml_compiler2_hir::package::program_order)):
+/// the language packages first, then the root and every package it reaches,
+/// breadth-first, a package's edges in name order.
 fn program_order(
     db: &dyn baml_compiler2_hir::Db,
     root: SourceRoot,
-    packages: Vec<LinkedPackage>,
+    mut packages: Vec<LinkedPackage>,
 ) -> Vec<LinkedPackage> {
-    let is_stdlib =
-        |package: &LinkedPackage| package.root.kind(db) == baml_base::SourceRootKind::Stdlib;
-    let (mut ordered, mut rest): (Vec<_>, Vec<_>) = packages.into_iter().partition(is_stdlib);
-    let mut queue = std::collections::VecDeque::from([root]);
-    let mut seen = std::collections::HashSet::from([root]);
-    while let Some(next) = queue.pop_front() {
-        let Some(position) = rest.iter().position(|package| package.root == next) else {
-            continue;
-        };
-        let package = rest.remove(position);
-        let mut edges: Vec<&(Name, SourceRoot)> = package
-            .edges
-            .iter()
-            .filter(|(_, target)| target.kind(db) != baml_base::SourceRootKind::Stdlib)
-            .collect();
-        edges.sort_by(|(left, _), (right, _)| left.cmp(right));
-        for (_, target) in edges {
-            if seen.insert(*target) {
-                queue.push_back(*target);
-            }
-        }
-        ordered.push(package);
-    }
-    ordered.extend(rest);
-    ordered
+    let roots: Vec<SourceRoot> = packages.iter().map(|package| package.root).collect();
+    baml_compiler2_hir::package::program_order(db, root, &roots)
+        .into_iter()
+        .map(|next| {
+            let position = packages
+                .iter()
+                .position(|package| package.root == next)
+                .unwrap_or_else(|| unreachable!("the order lists only the packages given"));
+            packages.swap_remove(position)
+        })
+        .collect()
 }
 
 /// One package of the program, ready to link: its output beside the identity

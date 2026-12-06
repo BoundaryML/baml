@@ -1050,7 +1050,7 @@ async fn a_hidden_invokes_usage_reaches_its_owned_operation() {
 async fn panics_names_and_sysop_time_reach_the_tables() {
     let project = tempfile::tempdir().unwrap();
     let source = r#"
-        client DefaultClient = openai.ResponsesClient.new(
+        const DefaultClient = openai.ResponsesClient.new(
             model = "gpt-4o-mini",
             api_key = "test-key",
             base_url = "http://localhost:1234",

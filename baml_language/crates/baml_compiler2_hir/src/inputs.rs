@@ -1,7 +1,7 @@
-//! Compile-cache Salsa inputs read through [`crate::Db`] accessors.
+//! Pre-seeded Salsa inputs read through [`crate::Db`] accessors.
 //!
-//! These are owner-set inputs that let a fresh database skip work a previous
-//! compile already did (bytecode cache seeds). They live in this crate — the
+//! These are owner-set inputs that let a fresh database reuse facts a previous
+//! compile already computed. They live in this crate — the
 //! bottom of the compiler2 `Db` trait chain — because their payloads name
 //! `baml_type` types, which sit above `baml_base`. (A package served from a
 //! serialized interface instead of source is not a seed: that is the root's
@@ -10,8 +10,8 @@
 /// Input: per-file `FunctionThrowFacts` from a previous compile, keyed by
 /// the full source-file path string (`SourceFile::path` display form).
 ///
-/// Seeds outlive the compile that made them (the cache manifest persists
-/// them), so their heads are located by edge path from the file's own package
+/// Seeds outlive the compile that made them, so their heads are located by
+/// edge path from the file's own package
 /// ([`located_head`](crate::package::located_head)); the reader follows the
 /// paths back ([`resolve_located`](crate::package::resolve_located)).
 #[salsa::input]

@@ -13,7 +13,12 @@ mod tests {
     fn effects_of(db: &ProjectDatabase, file: baml_base::SourceFile, name: &str) -> Vec<String> {
         let function = *baml_compiler2_hir::item_data::file_functions(db, file)
             .iter()
-            .find(|&&loc| baml_compiler2_hir::item_data::function_data(db, loc).name.as_str() == name)
+            .find(|&&loc| {
+                baml_compiler2_hir::item_data::function_data(db, loc)
+                    .name
+                    .as_str()
+                    == name
+            })
             .unwrap_or_else(|| panic!("function `{name}` not found"));
         let effects = function_effects(db, function);
         let mut out: Vec<String> = effects.tags.iter().map(|t| t.name().to_string()).collect();
@@ -164,14 +169,22 @@ function local() -> string {
     let f = () -> { "x" };
     f()
 }
-function evals(s: reflect.Session) -> int {
-    let _ = s.eval<int>("1") catch (e) { _ => 0 };
-    1
+function compiles() -> reflect.Package {
+    reflect.Package.compile({ "f.baml": "function f() -> int { 1 }" })
 }
 "#,
             &[
-                ("evals", &["Dispatch(to_string)", "RustIo", "Top"]),
-                ("from_source", &["Console", "Indirect", "InterfaceMethod(get)", "Param(s)", "RustIo"]),
+                ("compiles", &["Dispatch(to_string)", "RustIo", "Top"]),
+                (
+                    "from_source",
+                    &[
+                        "Console",
+                        "Indirect",
+                        "InterfaceMethod(get)",
+                        "Param(s)",
+                        "RustIo",
+                    ],
+                ),
                 ("run", &["Param(r)"]),
                 ("local", &[]),
             ],
@@ -381,7 +394,10 @@ function ask() -> string { Echo("hi") }
 "#,
         );
         let effects = effects_of(&db, file, "ask");
-        assert!(effects.contains(&"InterfaceMethod(invoke)".to_string()), "{effects:?}");
+        assert!(
+            effects.contains(&"InterfaceMethod(invoke)".to_string()),
+            "{effects:?}"
+        );
         assert!(!effects.contains(&"Net".to_string()), "{effects:?}");
     }
 
@@ -471,7 +487,11 @@ function mapped(ps: Point[]) -> int[] { ps.map((p) -> { p.x }) }
                 i - 1
             ));
         }
-        source.push_str(&format!("function f{}(n: int) -> int {{ f{}(n) }}\n", N - 1, N - 2));
+        source.push_str(&format!(
+            "function f{}(n: int) -> int {{ f{}(n) }}\n",
+            N - 1,
+            N - 2
+        ));
         let names: Vec<String> = (0..N).map(|i| format!("f{i}")).collect();
         let expected: Vec<(&str, &[&str])> = names
             .iter()

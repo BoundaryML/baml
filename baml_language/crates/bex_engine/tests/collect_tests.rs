@@ -866,7 +866,7 @@ async fn collect_tests_testset_with_function_call_and_field_access() {
             prompt: `classify ${text}`
         }
 
-        client GPT4o = openai.ResponsesClient.new(model = "gpt-4o");
+        const GPT4o = openai.ResponsesClient.new(model = "gpt-4o");
 
         testset "vibes" {
             let topics: string[] = ["happy", "sad"];
@@ -898,7 +898,7 @@ async fn collect_tests_user_exact_file_full_lifecycle() {
     // NOTE: "vibes" is INSIDE "test" — the closing brace of "test" comes
     // AFTER "vibes". This is the exact structure from the user's file.
     let source = r##"
-        client GPT4o = openai.ResponsesClient.new(model = "gpt-4o");
+        const GPT4o = openai.ResponsesClient.new(model = "gpt-4o");
 
         class Sentiment {
             feeling string @description("The detected sentiment")
@@ -1679,8 +1679,12 @@ async fn run_filtered_sequential_testsets_share_the_slot_budget() {
             test "d" { slow() }
         }
     "#;
+    let engine = make_engine(source);
+    let registry = collect_tests(&engine)
+        .await
+        .expect("collect_tests should succeed");
     let started = std::time::Instant::now();
-    let report = scheduled(source, &[], "off", 1).await;
+    let report = run_scheduled(&engine, registry, &[], "off", 1).await;
     assert_eq!(int_field(&report, "passed"), 4, "{report:?}");
     // Four 300ms leaves, one at a time.
     assert!(
@@ -1718,6 +1722,8 @@ async fn run_filtered_skips_a_custom_runner_testset_after_the_cutoff() {
         2,
     )
     .await;
+    assert_eq!(int_field(&report, "tolerated"), 0, "{report:?}");
+    assert_eq!(int_field(&report, "total"), 1, "{report:?}");
     assert_eq!(
         names_field(&report, "failed_names"),
         ["root::first"],

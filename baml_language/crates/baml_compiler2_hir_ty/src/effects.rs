@@ -115,7 +115,7 @@ pub enum Hole<'db> {
     /// see. Decided by every function value of the program.
     Indirect,
     /// Code no analysis of this program can see, so it can do anything: code
-    /// compiled at run time (`Package.compile`, `Session.eval`), and calls
+    /// compiled at run time (`reflect.Package.compile`), and calls
     /// into a package served from its interface, whose bodies are not loaded.
     Top,
 }
@@ -212,16 +212,30 @@ pub struct BodyAnalysis<'db> {
     /// The same for the calls in the function's parameter defaults, which
     /// live in their own expression arena.
     pub default_call_effects: HashMap<ExprId, Effects<'db>>,
-    /// The parameters running the body calls, directly or through a callee
-    /// the analysis can see: the [`Hole::Param`]s of `effects` less those
-    /// only handed to code it cannot see (an interface method, a served
-    /// package), which may only store them. For [`callback_arguments`], where
-    /// a false positive rejects a valid program.
-    ///
-    /// Not path-sensitive: a call under a branch counts as made, and so does
-    /// one of a value the alias analysis merges with the parameter (a
-    /// factory's result built from it).
+    /// The parameters called on the body's unconditional paths, directly or
+    /// through a known callee. Used by the initializer check.
     pub called_params: HashSet<Name>,
+    /// The callback parameters captured in the function's returned callable,
+    /// proven without the may-alias unions used for the full effect summary.
+    returned_params: HashSet<Name>,
+    /// Callback invocations whose receiver implementation is selected at the
+    /// call site. Kept separate from unconditional callback invocations.
+    virtual_callbacks: HashSet<VirtualCallback>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum DispatchReceiver {
+    Parameter(Name),
+    Concrete(baml_type::Ty),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct VirtualCallback {
+    receiver: DispatchReceiver,
+    view: baml_type::Ty,
+    method: Name,
+    slot: usize,
+    callback: Name,
 }
 
 // SAFETY: as for `Effects`.
@@ -835,7 +849,6 @@ pub fn may_hold_callable(ty: &baml_type::Ty) -> bool {
         | Ty::String
         | Ty::Bool
         | Ty::Null
-        | Ty::Media(_)
         | Ty::Literal(..)
         | Ty::Enum(_)
         | Ty::EnumVariant(..)
@@ -932,18 +945,6 @@ fn analyze<'db>(
             walker.visit(root, owner_scope);
             walker.solve();
             walker.region(root, owner_scope, &mut analysis.effects);
-            walker.definite.set(true);
-            let mut definite = Effects::default();
-            walker.region(root, owner_scope, &mut definite);
-            walker.definite.set(false);
-            analysis.called_params = definite
-                .holes
-                .into_iter()
-                .filter_map(|hole| match hole {
-                    Hole::Param(name) => Some(name),
-                    _ => None,
-                })
-                .collect();
             analysis.returns = walker.value(root, owner_scope);
             for (&expr, &scope) in &walker.scope_of {
                 if scope == owner_scope
@@ -1006,7 +1007,135 @@ fn analyze<'db>(
         }
     }
     analysis.all_code.join(&analysis.effects);
+    if let Some(func) = function
+        && let OwnerBody::Function(_) = &owner_body
+        && let Some(root) = body.root_expr
+        && crate::lower::function_signature(db, func)
+            .params
+            .iter()
+            .any(|param| may_hold_callable(&param.ty))
+    {
+        walker.definite.set(true);
+        walker.class_of.clear();
+        walker.parent.clear();
+        walker.solve();
+        let mut definite = Effects::default();
+        walker.region(root, owner_scope, &mut definite);
+        analysis.called_params = param_holes(definite);
+        analysis.virtual_callbacks = walker.virtual_callbacks(root, owner_scope);
+
+        let mut returned = param_holes(walker.value(root, owner_scope));
+        for (&expr, &scope) in &walker.scope_of {
+            if scope == owner_scope
+                && let Expr::Return { value } = &body.exprs[expr]
+            {
+                returned.retain(|name| {
+                    value.is_some_and(|value| {
+                        walker
+                            .value(value, scope)
+                            .holes
+                            .contains(&Hole::Param(name.clone()))
+                    })
+                });
+            }
+        }
+        for (&stmt, &scope) in &walker.stmt_scope {
+            if scope == owner_scope
+                && let Stmt::Return(value) = &body.stmts[stmt]
+            {
+                returned.retain(|name| {
+                    value.is_some_and(|value| {
+                        walker
+                            .value(value, scope)
+                            .holes
+                            .contains(&Hole::Param(name.clone()))
+                    })
+                });
+            }
+        }
+        analysis.returned_params = returned;
+    }
     analysis
+}
+
+fn param_holes(effects: Effects<'_>) -> HashSet<Name> {
+    effects
+        .holes
+        .into_iter()
+        .filter_map(|hole| match hole {
+            Hole::Param(name) => Some(name),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Walk only the children evaluated regardless of branch or loop decisions.
+/// Lambda bodies are entered separately when the lambda is actually called.
+pub(crate) fn unconditional_nodes(body: &ExprBody, root: ExprId) -> Vec<BodyNode> {
+    use baml_compiler2_ast::BinaryOp;
+
+    let mut seen = HashSet::new();
+    let mut pending = vec![BodyNode::Expr(root)];
+    let mut out = Vec::new();
+    let mut children = Vec::new();
+    while let Some(node) = pending.pop() {
+        if !seen.insert(node) {
+            continue;
+        }
+        out.push(node);
+        children.clear();
+        match node {
+            BodyNode::Expr(expr) => match &body.exprs[expr] {
+                Expr::If { condition, .. }
+                | Expr::IfLet {
+                    scrutinee: condition,
+                    ..
+                }
+                | Expr::Match {
+                    scrutinee: condition,
+                    ..
+                }
+                | Expr::Catch {
+                    base: condition, ..
+                }
+                | Expr::Binary {
+                    op: BinaryOp::And | BinaryOp::Or | BinaryOp::NullCoalesce,
+                    lhs: condition,
+                    ..
+                }
+                | Expr::OptionalCall {
+                    callee: condition, ..
+                }
+                | Expr::OptionalIndex {
+                    base: condition, ..
+                } => {
+                    children.push(BodyNode::Expr(*condition));
+                }
+                Expr::OptionalChain { .. } => {}
+                _ => body.expr_children(expr, &mut children),
+            },
+            BodyNode::Stmt(stmt) => match &body.stmts[stmt] {
+                Stmt::While { condition, .. }
+                | Stmt::WhileLet {
+                    scrutinee: condition,
+                    ..
+                }
+                | Stmt::For {
+                    collection: condition,
+                    ..
+                }
+                | Stmt::TypeBinding {
+                    operand: condition, ..
+                } => {
+                    children.push(BodyNode::Expr(*condition));
+                }
+                Stmt::Let { initializer, .. } => children.extend(initializer.map(BodyNode::Expr)),
+                _ => body.stmt_children(stmt, &mut children),
+            },
+        }
+        pending.extend(children.iter().rev().copied());
+    }
+    out
 }
 
 struct Walker<'a, 'db> {
@@ -1238,6 +1367,7 @@ impl<'db> Walker<'_, 'db> {
         let by_pattern = self.collect_bindings();
         let mut flows: FlowList<'db> = Vec::new();
         let mut unions: Vec<(usize, usize)> = Vec::new();
+        let mut reassigned = HashSet::new();
         let bind = |flows: &mut FlowList<'db>,
                     unions: &mut Vec<(usize, usize)>,
                     this: &Self,
@@ -1247,7 +1377,9 @@ impl<'db> Walker<'_, 'db> {
                 return;
             };
             let mentions = match &flow {
-                FlowAt::Value { expr, scope, .. } => this.mentions(*expr, *scope),
+                FlowAt::Value { expr, scope, .. } if !this.definite.get() => {
+                    this.mentions(*expr, *scope)
+                }
                 _ => Vec::new(),
             };
             for binding in bindings {
@@ -1309,6 +1441,10 @@ impl<'db> Walker<'_, 'db> {
                     let target = self.peel(*target);
                     let rebinding = matches!(&self.body.exprs[target], Expr::Path(segments) if segments.len() == 1);
                     if let Some(class) = self.root_class(target, scope) {
+                        if self.definite.get() {
+                            reassigned.insert(class);
+                            continue;
+                        }
                         for other in self.mentions(*value, scope) {
                             unions.push((class, other));
                         }
@@ -1407,6 +1543,9 @@ impl<'db> Walker<'_, 'db> {
         *self.written.borrow_mut() = vec![None; classes];
         // The owner's parameters hold whatever their callers pass.
         for (&binding, &class) in &self.class_of {
+            if reassigned.contains(&class) {
+                continue;
+            }
             if binding.scope == self.owner_scope
                 && let Some(name) = self.param_name(binding)
             {
@@ -1419,6 +1558,12 @@ impl<'db> Walker<'_, 'db> {
                 let class = self.find(class);
                 self.bags.borrow_mut()[class].holes.insert(Hole::Indirect);
             }
+        }
+        if self.definite.get() {
+            flows.retain(|(class, flow)| {
+                !reassigned.contains(class) && matches!(flow, FlowAt::Value { write: false, .. })
+            });
+            self.calls.borrow_mut().take();
         }
         // Each flow again whenever a class it read has grown, from every flow
         // once, in order. Every part only grows, so this ends at the same
@@ -1495,18 +1640,24 @@ impl<'db> Walker<'_, 'db> {
             for (&binding, &class) in &self.class_of {
                 if binding.scope == inner
                     && let BindingKind::Parameter(index) = binding.kind
-                    && let Some(arg) = args.get(index)
+                    && let Some(arg) = match self.inference.call_plans.get(&call) {
+                        Some(plan) => provided_argument(plan, index),
+                        None => args.get(index).map(|arg| arg.expr),
+                    }
                 {
                     flows.push((
                         class,
                         FlowAt::Value {
-                            expr: arg.expr,
+                            expr: arg,
                             scope,
                             write: false,
                         },
                     ));
                 }
             }
+        }
+        if self.definite.get() {
+            return;
         }
         let resolution = self.inference.callee_resolution(callee);
         let mut handed: Vec<ExprId> = args.iter().map(|arg| arg.expr).collect();
@@ -1578,14 +1729,7 @@ impl<'db> Walker<'_, 'db> {
     }
 
     fn receiver_expr(&self, callee: ExprId) -> Option<ExprId> {
-        match &self.body.exprs[callee] {
-            Expr::MemberAccess { base, .. } | Expr::OptionalMemberAccess { base, .. } => {
-                Some(*base)
-            }
-            // `a.b.method`: the value is rooted at the path itself.
-            Expr::Path(segments) if segments.len() > 1 => Some(callee),
-            _ => None,
-        }
+        bound_receiver(self.body, callee)
     }
 
     fn receiver_kind(&self, callee: ExprId) -> Receiver {
@@ -1593,6 +1737,106 @@ impl<'db> Walker<'_, 'db> {
             Some(MemberResolution::Method { receiver, .. }) => *receiver,
             _ => Receiver::Unbound,
         }
+    }
+
+    fn dispatch_receivers(
+        &self,
+        expr: ExprId,
+        scope: FileScopeId,
+        path_receiver: bool,
+    ) -> Vec<DispatchReceiver> {
+        if let Some(ty) = concrete_receiver_type(self.body, self.inference, expr, path_receiver) {
+            return vec![DispatchReceiver::Concrete(ty.clone())];
+        }
+        let value = if path_receiver {
+            match &self.body.exprs[expr] {
+                Expr::Path(parts) if parts.len() == 2 => self.path_root_value(expr, scope),
+                _ => return Vec::new(),
+            }
+        } else {
+            self.value(expr, scope)
+        };
+        param_holes(value)
+            .into_iter()
+            .map(DispatchReceiver::Parameter)
+            .collect()
+    }
+
+    fn virtual_callbacks(&self, root: ExprId, scope: FileScopeId) -> HashSet<VirtualCallback> {
+        let mut out = HashSet::new();
+        for node in unconditional_nodes(self.body, root) {
+            let BodyNode::Expr(call) = node else { continue };
+            let Expr::Call { callee, .. } = &self.body.exprs[call] else {
+                continue;
+            };
+            let callee = self.peel(*callee);
+            let Some(resolution) = self.inference.callee_resolution(callee) else {
+                continue;
+            };
+            if let MemberResolution::Method {
+                callee: MethodCallee::Virtual { view, method, .. },
+                receiver,
+                ..
+            } = resolution
+            {
+                let Some(plan) = self.inference.call_plans.get(&call) else {
+                    continue;
+                };
+                let Some(recv) = (match receiver {
+                    Receiver::Bound => self.receiver_expr(callee),
+                    Receiver::Unbound => provided_argument(plan, 0),
+                }) else {
+                    continue;
+                };
+                let receivers = self.dispatch_receivers(recv, scope, recv == callee);
+                let offset = usize::from(*receiver == Receiver::Bound);
+                for binding in &plan.bindings {
+                    let ParamBinding::Provided { param_index, arg } = binding else {
+                        continue;
+                    };
+                    let slot = param_index + offset;
+                    if slot == 0 {
+                        continue;
+                    }
+                    for callback in param_holes(self.value(*arg, scope)) {
+                        out.extend(receivers.iter().cloned().map(|receiver| VirtualCallback {
+                            receiver,
+                            view: view.clone(),
+                            method: method.clone(),
+                            slot,
+                            callback: callback.clone(),
+                        }));
+                    }
+                }
+            } else if let Some(func) = crate::init_io::resolved_function(resolution) {
+                let receiver = self.receiver_kind(callee);
+                for forwarded in &self.table.function(self.db, func).virtual_callbacks {
+                    let Some(arg) =
+                        self.argument_for(call, func, receiver, callee, &forwarded.callback)
+                    else {
+                        continue;
+                    };
+                    let receivers = match &forwarded.receiver {
+                        DispatchReceiver::Parameter(name) => {
+                            let Some(recv) = self.argument_for(call, func, receiver, callee, name)
+                            else {
+                                continue;
+                            };
+                            self.dispatch_receivers(recv, scope, recv == callee)
+                        }
+                        DispatchReceiver::Concrete(_) => vec![forwarded.receiver.clone()],
+                    };
+                    for callback in param_holes(self.value(arg, scope)) {
+                        out.extend(receivers.iter().cloned().map(|receiver| VirtualCallback {
+                            receiver,
+                            callback: callback.clone(),
+                            ..forwarded.clone()
+                        }));
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// The expression a call passes for the callee's parameter `name`: its
@@ -1673,7 +1917,12 @@ impl<'db> Walker<'_, 'db> {
     /// The effects of running the code under `root`, evaluated in the
     /// callable scope `scope` (the owner's, or a lambda's).
     fn region(&self, root: ExprId, scope: FileScopeId, out: &mut Effects<'db>) {
-        for node in self.body.reachable_excluding_lambdas(root) {
+        let nodes = if self.definite.get() {
+            unconditional_nodes(self.body, root)
+        } else {
+            self.body.reachable_excluding_lambdas(root)
+        };
+        for node in nodes {
             if let Some((_, dispatch)) = self.dispatch(node) {
                 out.join(&dispatch);
             }
@@ -1686,7 +1935,8 @@ impl<'db> Walker<'_, 'db> {
                     self.lambda(id, scope, out);
                 }
                 Expr::Await { .. } => out.tags = out.tags.with(EffectTag::Suspend),
-                Expr::Call { .. } | Expr::OptionalCall { .. } => self.call(id, scope, out),
+                Expr::Call { .. } => self.call(id, scope, out),
+                Expr::OptionalCall { .. } if !self.definite.get() => self.call(id, scope, out),
                 _ => {}
             }
         }
@@ -1933,6 +2183,23 @@ impl<'db> Walker<'_, 'db> {
         {
             return Effects::default();
         }
+        if self.definite.get() {
+            return match &self.body.exprs[expr] {
+                Expr::Lambda(_) => {
+                    let mut out = Effects::default();
+                    self.lambda(expr, scope, &mut out);
+                    out
+                }
+                Expr::Path(parts) if parts.len() == 1 => self.path_root_value(expr, scope),
+                Expr::Upcast { base, .. } => self.value(*base, scope),
+                Expr::Block {
+                    tail_expr: Some(tail),
+                    ..
+                } => self.value(*tail, scope),
+                Expr::Call { callee, .. } => self.call_result(expr, self.peel(*callee), scope),
+                _ => Effects::default(),
+            };
+        }
         let mut out = Effects::default();
         match &self.body.exprs[expr] {
             Expr::Lambda(_) => self.lambda(expr, scope, &mut out),
@@ -2066,8 +2333,21 @@ impl<'db> Walker<'_, 'db> {
                     if is_current_package(self.db, DeclRef::Source(*func)) {
                         return self.table.package(self.db, self.package);
                     }
-                    let returns = &self.table.function(self.db, *func).returns;
-                    self.instantiate_at(returns, call, *func, scope)
+                    let analysis = self.table.function(self.db, *func);
+                    if self.definite.get() {
+                        let returns = Effects {
+                            tags: EffectTags::NONE,
+                            holes: analysis
+                                .returned_params
+                                .iter()
+                                .cloned()
+                                .map(Hole::Param)
+                                .collect(),
+                        };
+                        self.instantiate_at(&returns, call, *func, scope)
+                    } else {
+                        self.instantiate_at(&analysis.returns, call, *func, scope)
+                    }
                 }
                 // A served package: see `call`. TODO(BEP-91): effects on the
                 // wire would give its returns too.
@@ -2104,6 +2384,68 @@ fn clone_flow<'db>(flow: &FlowAt<'db>) -> FlowAt<'db> {
     }
 }
 
+fn provided_argument(plan: &crate::infer::CallPlan, index: usize) -> Option<ExprId> {
+    plan.bindings.iter().find_map(|binding| match binding {
+        ParamBinding::Provided { param_index, arg } if *param_index == index => Some(*arg),
+        _ => None,
+    })
+}
+
+fn concrete_receiver_type<'a>(
+    body: &ExprBody,
+    inference: &'a InferenceResult<'_>,
+    expr: ExprId,
+    path_receiver: bool,
+) -> Option<&'a baml_type::Ty> {
+    use baml_type::Ty;
+
+    let expr = peel(body, expr);
+    let ty = if path_receiver {
+        let path = inference.path_resolutions.get(&expr)?;
+        path.segments.iter().rev().nth(1).map(|segment| &segment.ty)
+    } else if let Expr::Upcast { base, .. } = &body.exprs[expr] {
+        return concrete_receiver_type(body, inference, *base, false);
+    } else {
+        inference.type_of_expr.get(&expr)
+    }?;
+    match ty {
+        Ty::Interface(..) | Ty::Union(_) | Ty::TypeVar(..) | Ty::Unknown => None,
+        _ => Some(ty),
+    }
+}
+
+fn source_implementation<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    concrete: &baml_type::Ty,
+    view: &baml_type::Ty,
+    method: &Name,
+) -> Option<FunctionLoc<'db>> {
+    let concrete = crate::impls::try_interned_ty(concrete)?;
+    let goal = baml_type::interned::InferInterface::from_constraint(&view.as_interface()?);
+    let implementation = crate::impls::resolve_impl(db, &concrete, &goal)?;
+    let (DeclRef::Source(func), _) = implementation.method_with_frame(db, &concrete, method)?
+    else {
+        return None;
+    };
+    Some(func)
+}
+
+fn implementation_may_call(
+    db: &dyn baml_compiler2_hir::Db,
+    implementation: FunctionLoc<'_>,
+    slot: usize,
+) -> bool {
+    crate::lower::function_signature(db, implementation)
+        .params
+        .get(slot)
+        .is_some_and(|param| {
+            function_analysis(db, implementation)
+                .effects
+                .holes
+                .contains(&Hole::Param(param.name.clone()))
+        })
+}
+
 /// What a call hands a callee for one of its callback variables.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Callback {
@@ -2114,57 +2456,112 @@ pub enum Callback {
     Untraced,
 }
 
-/// For each parameter `func` calls through code the analysis can see
-/// ([`BodyAnalysis::called_params`]), what the call `call` binds to it. A parameter the plan leaves unbound is an
-/// optional callback left out (`null`), which runs nothing; a call without a
-/// plan (ill-formed) hands over every argument.
+fn bound_receiver(body: &ExprBody, callee: ExprId) -> Option<ExprId> {
+    match &body.exprs[callee] {
+        Expr::MemberAccess { base, .. } | Expr::OptionalMemberAccess { base, .. } => Some(*base),
+        Expr::Path(parts) if parts.len() > 1 => Some(callee),
+        _ => None,
+    }
+}
+
+/// Resolve the initializer's callback arguments using the call plan. A virtual
+/// call can contribute callbacks when its concrete implementation is known.
 pub fn callback_arguments<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
+    body: &ExprBody,
     inference: &InferenceResult<'db>,
     call: ExprId,
+    callee: ExprId,
     args: &[CallArg],
-    func: FunctionLoc<'db>,
-    receiver: Receiver,
 ) -> Vec<Callback> {
-    let callbacks: Vec<&Name> = function_analysis(db, func).called_params.iter().collect();
-    if callbacks.is_empty() {
+    let Some(resolution) = inference.callee_resolution(callee) else {
+        return Vec::new();
+    };
+    let receiver = match resolution {
+        MemberResolution::Method { receiver, .. } => *receiver,
+        _ => Receiver::Unbound,
+    };
+    let plan = inference.call_plans.get(&call);
+    if let MemberResolution::Method {
+        callee: MethodCallee::Virtual { view, method, .. },
+        ..
+    } = resolution
+    {
+        let Some(plan) = plan else { return Vec::new() };
+        let recv = match receiver {
+            Receiver::Bound => bound_receiver(body, callee),
+            Receiver::Unbound => provided_argument(plan, 0),
+        };
+        let implementation = recv
+            .and_then(|recv| concrete_receiver_type(body, inference, recv, recv == callee))
+            .and_then(|concrete| source_implementation(db, concrete, view, method));
+        let Some(implementation) = implementation else {
+            return Vec::new();
+        };
+        let offset = usize::from(receiver == Receiver::Bound);
+        return plan
+            .bindings
+            .iter()
+            .filter_map(|binding| match binding {
+                ParamBinding::Provided { param_index, arg }
+                    if param_index + offset > 0
+                        && implementation_may_call(db, implementation, param_index + offset) =>
+                {
+                    Some(Callback::Arg(*arg))
+                }
+                _ => None,
+            })
+            .collect();
+    }
+    let Some(func) = crate::init_io::resolved_function(resolution) else {
+        return Vec::new();
+    };
+    let analysis = function_analysis(db, func);
+    if analysis.called_params.is_empty() && analysis.virtual_callbacks.is_empty() {
         return Vec::new();
     }
-    let Some(plan) = inference.call_plans.get(&call) else {
+    let Some(plan) = plan else {
         return args.iter().map(|arg| Callback::Arg(arg.expr)).collect();
     };
-    let params: Vec<Name> = crate::lower::function_signature(db, func)
-        .params
-        .iter()
-        .map(|param| param.name.clone())
-        .collect();
+    let params = &crate::lower::function_signature(db, func).params;
     // The plan's indices skip a bound receiver.
     let offset = usize::from(
         receiver == Receiver::Bound
             && crate::callable::callable_takes_self(db, DeclRef::Source(func)),
     );
-    let mut out = Vec::new();
-    for name in callbacks {
-        if offset == 1 && params.first() == Some(name) {
-            out.push(Callback::Untraced);
-            continue;
-        }
-        let binding = plan.bindings.iter().find(|binding| {
-            let index = match binding {
-                ParamBinding::Provided { param_index, .. }
-                | ParamBinding::OmittedDefault { param_index, .. } => *param_index,
-            };
-            params.get(index + offset) == Some(name)
-        });
-        match binding {
-            Some(ParamBinding::Provided { arg, .. }) => out.push(Callback::Arg(*arg)),
-            // The default's own effects are already the callee's; a callable
-            // it supplies is not spelled here.
-            Some(ParamBinding::OmittedDefault { .. }) => out.push(Callback::Untraced),
-            None => {}
+    let mut callbacks = analysis.called_params.clone();
+    for virtual_call in &analysis.virtual_callbacks {
+        let concrete = match &virtual_call.receiver {
+            DispatchReceiver::Concrete(ty) => Some(ty),
+            DispatchReceiver::Parameter(name) => params
+                .iter()
+                .position(|param| param.name == *name)
+                .and_then(|index| match index.checked_sub(offset) {
+                    Some(index) => provided_argument(plan, index),
+                    None => bound_receiver(body, callee),
+                })
+                .and_then(|expr| concrete_receiver_type(body, inference, expr, expr == callee)),
+        };
+        if let Some(implementation) = concrete
+            .and_then(|ty| source_implementation(db, ty, &virtual_call.view, &virtual_call.method))
+            && implementation_may_call(db, implementation, virtual_call.slot)
+        {
+            callbacks.insert(virtual_call.callback.clone());
         }
     }
-    out
+    params
+        .iter()
+        .enumerate()
+        .filter_map(|(index, param)| {
+            if !callbacks.contains(&param.name) {
+                return None;
+            }
+            Some(match index.checked_sub(offset) {
+                Some(index) => Callback::Arg(provided_argument(plan, index)?),
+                None => Callback::Untraced,
+            })
+        })
+        .collect()
 }
 
 /// The value `expr` evaluates to, through parentheses (a block of no
@@ -2182,17 +2579,15 @@ pub fn peel(body: &ExprBody, mut expr: ExprId) -> ExprId {
 }
 
 /// The reflection calls that run code compiled at run time, which no
-/// analysis sees: `Package.compile` and `Session.eval`, and the `_finish`
-/// step each uses to run what was compiled. `Package._compile` alone only
+/// analysis sees: `Package.compile` and its `_finish` step.
+/// `Package._compile` alone only
 /// compiles and reports diagnostics, so it is not one of them.
 pub fn is_runtime_compile(db: &dyn baml_compiler2_hir::Db, func: FunctionRef<'_>) -> bool {
     let name = crate::callable::callable_display_name(db, func);
     let lang = baml_compiler2_hir::package::lang_roots(db);
     crate::callable::callable_owner_type(db, func).is_some_and(|owner| {
-        (matches!(name.as_str(), "compile" | "_finish")
-            && owner.is_lang_root_type(lang, baml_base::LangPackage::Reflect, "Package"))
-            || (matches!(name.as_str(), "eval" | "_finish")
-                && owner.is_lang_root_type(lang, baml_base::LangPackage::Reflect, "Session"))
+        matches!(name.as_str(), "compile" | "_finish")
+            && owner.is_lang_root_type(lang, baml_base::LangPackage::Reflect, "Package")
     })
 }
 

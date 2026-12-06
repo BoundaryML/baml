@@ -1929,7 +1929,7 @@ class WireCodecTest {
         assertThrows(BamlError.class, () -> ProtoReader.decodeOutboundResult(
                 okEnvelope(ovInt(1)), BamlType.classByFqn(PKG_FQN)));
         assertThrows(BamlError.class, () -> ProtoReader.decodeOutboundResult(
-                okEnvelope(ovHandle(33L, ADT_RUNTIME_VALUE, tyClass("reflect.Session"))),
+                okEnvelope(ovHandle(33L, ADT_RUNTIME_VALUE, tyClass("reflect.CompileArtifact"))),
                 BamlType.classByFqn(PKG_FQN)));
     }
 

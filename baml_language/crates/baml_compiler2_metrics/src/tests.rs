@@ -307,12 +307,7 @@ class A {
 #[test]
 fn llm_function_measures_prompt() {
     let source = r#"
-client<llm> GPT4 {
-    provider openai
-    options {
-        model "gpt-4o"
-    }
-}
+const GPT4 = openai.ResponsesClient.new(model = "gpt-4o", api_key = "test");
 
 function shout(x: string) -> string { x }
 
@@ -347,12 +342,7 @@ function Branchy(xs: string[], flag: bool) -> string {
 #[test]
 fn prompt_lambda_calls_count() {
     let source = r#"
-client<llm> GPT4 {
-    provider openai
-    options {
-        model "gpt-4o"
-    }
-}
+const GPT4 = openai.ResponsesClient.new(model = "gpt-4o", api_key = "test");
 
 function shout(x: string) -> string { x }
 

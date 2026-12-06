@@ -28,6 +28,29 @@ test "media compare by value" {
     assert.is_true(
         baml.media.Image.from_base64("YWJj", "image/png") != baml.media.Image.from_base64("YWJk", "image/png")
     );
+    // Text that is not base64 has no content to compare: it compares as text.
+    assert.is_true(baml.media.Image.from_base64("!", null) != baml.media.Image.from_base64("?", null));
+    assert.is_true(baml.media.Image.from_base64("!", null) == baml.media.Image.from_base64("!", null));
+    let seen: map<baml.media.Image, int> = map {};
+    seen[baml.media.Image.from_base64("!", null)] = 1;
+    assert.equal(seen[baml.media.Image.from_base64("!", null)], 1);
+    assert.is_true(!seen.has(baml.media.Image.from_base64("?", null)));
+}
+
+test "media content is not shared with its caller" {
+    // `bytes()` hands out a copy of what the value keeps.
+    let img = baml.media.Image.from_base64("QQ==", null);
+    let got = img.bytes();
+    got[0] = 66;
+    assert.equal(img.bytes()[0], 65);
+    assert.equal(img.base64(), "QQ==");
+    assert.is_true(img == baml.media.Image.from_base64("QQ==", null));
+    // `from_bytes` keeps a copy of what it is given.
+    let raw = uint8array.from_base64("QQ==");
+    let built = baml.media.Image.from_bytes(raw, null);
+    raw[0] = 67;
+    assert.equal(built.bytes()[0], 65);
+    assert.equal(built.base64(), "QQ==");
 }
 
 test "a regex compares by pattern and dialect" {

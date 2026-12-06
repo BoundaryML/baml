@@ -200,3 +200,70 @@ test "direct_to_string_method_is_banned" {
         ["to_string", "baml.ToString"],
     )
 }
+
+// ─── an override after a value rendered whole ───────────────────────────────
+
+class MedMarker {
+    n: int,
+
+    implements baml.ToString {
+        function to_string(self) -> string throws never {
+            "MARKER"
+        }
+    }
+}
+
+class MedPicture {
+    _url: string?,
+    _bytes: uint8array?,
+    _base64: string?,
+    _mime_type: string?,
+    _name: string?,
+
+    implements baml.media.Media {}
+}
+
+class MedPair {
+    picture: MedPicture,
+    marker: MedMarker,
+}
+
+function MedDescribe(pair: MedPair) -> string {
+    client: "openai/gpt-4o-mini"
+    prompt: `
+        ${role("user")}
+        Describe ${pair}
+    `
+}
+
+test "an_override_after_a_media_value_is_still_used" {
+    // A `baml.media` value shows as its class alone: the `uint8array` it
+    // holds is not rendered, so it takes no override's place.
+    let image = baml.media.Image.from_bytes("hi".to_utf8(), null);
+    let marker = MedMarker { n: 1 };
+    assert.equal(string.from([image, marker]), "[Image, MARKER]");
+    assert.equal(string.from([marker, image]), "[MARKER, Image]");
+}
+
+test "an_override_after_a_media_part_of_a_prompt_is_still_used" {
+    // A prompt renders any media value as a part of its own.
+    let pair = MedPair {
+        picture: MedPicture {
+            _url: null,
+            _bytes: "hi".to_utf8(),
+            _base64: null,
+            _mime_type: "image/png",
+            _name: null,
+        },
+        marker: MedMarker { n: 1 },
+    };
+    let spec = MedDescribe@spec(pair);
+    let request = openai.ChatClient.new(api_key = "k").render(ai.ModelTurnInput {
+        prompt: spec.prompt_template,
+        journal: ai.Journal { log: [] },
+        toolbox: spec.tools(),
+        output_type: spec.output_type(),
+    });
+    assert.is_true(request.body.includes("marker: MARKER"));
+    assert.is_true(!request.body.includes("MedMarker {"));
+}

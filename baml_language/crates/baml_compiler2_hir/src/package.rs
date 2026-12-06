@@ -18,7 +18,10 @@ use baml_type::{
 use indexmap::IndexMap;
 
 use crate::{
+    body::{FunctionBody, function_body},
     contributions::Definition,
+    item_data::{file_functions, is_required_interface_method},
+    loc::FunctionLoc,
     namespace::{NameConflict, NamespaceId, NamespaceItems, namespace_items},
 };
 
@@ -49,7 +52,7 @@ impl<'db> NamespaceShadow<'db> {
             .find(|(_, c)| c.definition == def)
             .map(|(_, c)| c.name_span);
 
-        let kind = def.source_kind_name(db);
+        let kind = def.kind_name();
         let message = format!(
             "`{}` is both a root-level {kind} and the namespace `ns_{}/`",
             self.ns_name, self.ns_name
@@ -341,6 +344,75 @@ pub fn package_dependency_closure(db: &dyn crate::Db, root: SourceRoot) -> Vec<S
     order
 }
 
+/// Where each of `packages` sits in `root`'s program — a function of the
+/// world graph alone, so one world links to one executable however its
+/// packages were installed: the stdlib packages first, in the order given
+/// (the stdlib's user-independent prefix of every index space), then `root`
+/// and every package it reaches, breadth-first, a package's edges
+/// ([`edge_table`]) in name order. A package the walk does not reach (one
+/// behind a dependency missing from `packages`) follows in the order given.
+/// The rule is [`baml_base::package_order::placement_order`].
+pub fn program_order(
+    db: &dyn crate::Db,
+    root: SourceRoot,
+    packages: &[SourceRoot],
+) -> Vec<SourceRoot> {
+    let position = |target: SourceRoot| packages.iter().position(|&package| package == target);
+    let edges: Vec<Vec<usize>> = packages
+        .iter()
+        .map(|&package| {
+            let mut edges: Vec<&(Name, SourceRoot)> = edge_table(db, package)
+                .iter()
+                .filter(|(_, target)| target.kind(db) != SourceRootKind::Stdlib)
+                .collect();
+            edges.sort_by(|(left, _), (right, _)| left.cmp(right));
+            edges
+                .into_iter()
+                .filter_map(|&(_, target)| position(target))
+                .collect()
+        })
+        .collect();
+    baml_base::package_order::placement_order(
+        &edges,
+        |index| packages[index].kind(db) == SourceRootKind::Stdlib,
+        position(root),
+    )
+    .into_iter()
+    .map(|index| packages[index])
+    .collect()
+}
+
+/// Whether `function` owns neither a global slot nor a pooled object. A
+/// required interface method is signature-only; a `$compiler_intrinsic` /
+/// `$await_any` body is never called (its call sites lower to an intrinsic
+/// statement / an await-any terminator). Every pass that enumerates
+/// functions skips exactly this set — slot assignment, the stdlib splice
+/// replay, the reuse gate, rule baking — so their orders agree by
+/// construction instead of by four copies of one test.
+///
+/// The body kind is read from the span-free `function_body` firewall query,
+/// not from a lowered body's kind: fully lowering every function just to
+/// inspect that one field would double the lowering work.
+pub fn owns_no_slot<'db>(db: &'db dyn crate::Db, function: FunctionLoc<'db>) -> bool {
+    is_required_interface_method(db, function)
+        || matches!(
+            function_body(db, function).as_ref(),
+            FunctionBody::Builtin(kind) if kind.lowers_at_call_site()
+        )
+}
+
+/// Every function of `root` that owns a slot ([`owns_no_slot`] is false),
+/// in slot order: file order, each file's functions in source order. A
+/// lambda is not here: it belongs to the function it is written in.
+#[salsa::tracked(returns(ref))]
+pub fn package_functions(db: &dyn crate::Db, root: SourceRoot) -> Vec<FunctionLoc<'_>> {
+    root.files(db)
+        .iter()
+        .flat_map(|&file| file_functions(db, file).iter().copied())
+        .filter(|&function| !owns_no_slot(db, function))
+        .collect()
+}
+
 /// Whether `root` is served from its serialized compiler interface rather
 /// than from source (a runtime mount, or a precompiled stdlib package in a
 /// runtime compile). Such a package has no files: its interface is the
@@ -502,7 +574,7 @@ mod tests {
     use baml_base::{Dependency, Name, SourceRoot, SourceRootKind, SourceRootTable};
     use salsa::Setter;
 
-    use super::{PathHead, dependency_named, package_dependency_closure, path_head};
+    use super::{PathHead, dependency_named, edge_spelling, package_dependency_closure, path_head};
     use crate::Db;
 
     #[salsa::db]
@@ -601,6 +673,49 @@ mod tests {
         assert_eq!(package_dependency_closure(&db, leaf), &[]);
     }
 
+    /// Two equally short edge paths reach `l` from an app that depends on
+    /// `b` and `c`, both of which depend on `l`. The spelling is the one
+    /// whose edge names come first, whichever order the app lists its edges
+    /// in, so two databases that list them differently agree.
+    #[test]
+    fn a_tie_between_equally_short_edge_paths_is_broken_by_edge_name() {
+        let mut db = TestDb::default();
+        let leaf = db.add_root("/l", Some("l"), SourceRootKind::Dependency, Vec::new());
+        let on_leaf = || {
+            vec![Dependency {
+                name: Name::new("l"),
+                root: leaf,
+            }]
+        };
+        let b = db.add_root("/b", Some("b"), SourceRootKind::Dependency, on_leaf());
+        let c = db.add_root("/c", Some("c"), SourceRootKind::Dependency, on_leaf());
+        let edge = |name: &str, root| Dependency {
+            name: Name::new(name),
+            root,
+        };
+        let c_first = db.add_root(
+            "/app1",
+            None,
+            SourceRootKind::Workspace,
+            vec![edge("c", c), edge("b", b)],
+        );
+        let b_first = db.add_root(
+            "/app2",
+            None,
+            SourceRootKind::Workspace,
+            vec![edge("b", b), edge("c", c)],
+        );
+        let spelled = |owner| {
+            edge_spelling(&db, owner, leaf)
+                .0
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(spelled(c_first), ["b", "l"]);
+        assert_eq!(spelled(b_first), ["b", "l"]);
+    }
+
     #[test]
     fn a_path_head_is_root_an_edge_or_a_plain_name() {
         let mut db = TestDb::default();
@@ -657,8 +772,11 @@ mod tests {
 
 /// The shortest edge path from `owner` to `target`, as `(parent, edge name,
 /// child)` hops in order — breadth-first over the edge tables, so the located
-/// root is always the nearest one. `None` when no edge path from `owner`
-/// reaches `target`.
+/// root is always the nearest one. Among equally short paths it is the one
+/// whose edge names come first in name order: each package's edges are
+/// followed sorted by name, so the answer depends on the edges' names and
+/// targets alone, never on the order a database lists them in. `None` when
+/// no edge path from `owner` reaches `target`.
 pub fn edge_path(
     db: &dyn crate::Db,
     owner: SourceRoot,
@@ -670,7 +788,9 @@ pub fn edge_path(
         if current == target {
             break;
         }
-        for (edge, root) in edge_table(db, current) {
+        let mut edges: Vec<&(Name, SourceRoot)> = edge_table(db, current).iter().collect();
+        edges.sort_by(|(left, _), (right, _)| left.as_str().cmp(right.as_str()));
+        for (edge, root) in edges {
             let root = *root;
             if root == owner || parents.contains_key(&root) {
                 continue;

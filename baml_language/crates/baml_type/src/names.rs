@@ -326,8 +326,14 @@ impl QualifiedTypeName<Package> {
     }
 
     /// The user-facing display name (legacy `TypeName::display_name`): the
-    /// artifact's own package is elided, dependency packages are kept.
+    /// artifact's own package is elided, dependency packages are kept. A
+    /// `baml.media` class shows as the keyword that names it (`image`).
     pub fn display_name(&self) -> Name {
+        if let Some(alias) = crate::compiler_aliases::by_type_name(self)
+            && matches!(alias.target, crate::compiler_aliases::AliasTarget::Media(_))
+        {
+            return Name::new(alias.display_name());
+        }
         if self.is_local() {
             let parts: Vec<String> = self
                 .namespace
@@ -491,10 +497,7 @@ mod alias_tests {
             baml_qtn(&[], "String").builtin_primitive(),
             Some(PrimitiveType::String)
         );
-        assert_eq!(
-            baml_qtn(&["media"], "Image").builtin_primitive(),
-            Some(PrimitiveType::Image)
-        );
+        assert_eq!(baml_qtn(&["media"], "Image").builtin_primitive(), None);
         assert_eq!(baml_qtn(&["json"], "json").builtin_primitive(), None);
     }
 

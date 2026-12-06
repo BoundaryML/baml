@@ -10,7 +10,7 @@
 // convention every case body is a top-level `function` and the `test` block
 // only asserts.
 
-client LlmOutputTestClient = openai.ResponsesClient.new(
+const LlmOutputTestClient = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = "test-key",
     base_url = "http://localhost:1234",

@@ -911,34 +911,6 @@ fn a_test_reaching_the_current_package_shares_every_mutable_global() {
 }
 
 #[test]
-fn a_session_mounting_the_current_package_depends_on_every_declaration() {
-    let base = r#"
-function answer() -> int {
-    42
-}
-
-function other() -> int {
-    1
-}
-
-function evaluate() -> int {
-    let session = reflect.Session.new(packages = { "app": reflect.Package.current() });
-    session.eval<int>("1")
-}
-
-test "evaluates" {
-    assert.equal(evaluate(), 1)
-}
-
-test "plain" {
-    assert.equal(answer(), 42)
-}
-"#;
-    let head = edit(base, "    1\n}", "    2\n}");
-    assert_eq!(selected(base, &head), ["evaluates"]);
-}
-
-#[test]
 fn compiling_literal_source_does_not_depend_on_the_package() {
     // Without `current()`, a compiled package cannot see this one.
     let base = r#"

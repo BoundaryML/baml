@@ -21,8 +21,7 @@ use crate::message::{DiagnosticMessageHighlight, DiagnosticText};
 /// (e.g., in `baml_tests` snapshots).
 ///
 /// The Borsh derives serialize the variant as a declaration-order
-/// discriminant for the per-file diagnostics cache; reordering variants is a
-/// wire-format break gated by the cache's `FORMAT_VERSION`.
+/// discriminant; reordering variants changes the wire format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, BorshSerialize, BorshDeserialize)]
 pub enum DiagnosticPhase {
     /// Parsing phase errors (syntax errors from the parser)
@@ -39,8 +38,7 @@ pub enum DiagnosticPhase {
 /// Unique identifier for a diagnostic category.
 ///
 /// The Borsh derives serialize the variant as a declaration-order
-/// discriminant for the per-file diagnostics cache; reordering variants is a
-/// wire-format break gated by the cache's `FORMAT_VERSION`. A new variant is
+/// discriminant; reordering variants changes the wire format. A new variant is
 /// therefore appended at the end, whichever group below it belongs with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
 pub enum DiagnosticId {
@@ -63,7 +61,7 @@ pub enum DiagnosticId {
     // Name errors (E0011)
     DuplicateName,
 
-    // HIR diagnostics (E0012-E0027)
+    // HIR diagnostics (E0012-E0021)
     DuplicateField,
     DuplicateVariant,
     DuplicateMethod,
@@ -91,32 +89,6 @@ pub enum DiagnosticId {
     InvalidGeneratorPropertyValue,
     ReservedFieldName,
     FieldNameMatchesTypeName,
-    InvalidClientResponseType,
-    HttpConfigNotBlock,
-    UnknownHttpConfigField,
-    NegativeTimeout,
-    MissingProvider,
-    UnknownClientProperty,
-    /// `remap_roles` must be a map.
-    RemapRolesNotMap,
-    /// `remap_role` values must be strings.
-    RemapRoleValueNotString,
-    /// Invalid role not in `allowed_roles` list.
-    RemapRoleNotAllowed,
-    /// `allowed_roles` must not be empty.
-    AllowedRolesEmpty,
-    /// `allowed_roles` values must be strings.
-    AllowedRoleNotString,
-    /// Unknown provider in client definition.
-    UnknownProvider,
-    /// Missing required client option(s).
-    MissingClientOptions,
-    /// Composite client has empty strategy.
-    EmptyStrategy,
-    /// Unknown retry policy reference.
-    UnknownRetryPolicy,
-    /// Strategy array element is not a valid client name.
-    InvalidStrategyElement,
 
     // Pattern matching errors (E0062-E0066)
     NonExhaustiveMatch,
@@ -183,7 +155,7 @@ pub enum DiagnosticId {
     // Namespace diagnostics (E0099)
     NamespaceNameCollision,
 
-    // Lowering diagnostics (E0101-E0105)
+    // Lowering diagnostics (E0103-E0105)
     MissingName,
     UnparseableType,
     MissingConfigBlock,
@@ -436,7 +408,7 @@ pub enum DiagnosticId {
     /// function value, so it may only be called directly.
     CallSiteBuiltinValue,
     /// An assignment (`=`, `+=`, ...) targeted a top-level binding: a global
-    /// variable, a client, or a Session binding. Globals are set once, by
+    /// variable or a client. Globals are set once, by
     /// `$init`, and every request shares them, so the binding itself is
     /// immutable; what it holds can still be changed through its fields or
     /// elements.
@@ -481,6 +453,9 @@ pub enum DiagnosticId {
     /// any other member and `unknown` are all rejected: nothing is spread
     /// dynamically.
     InvalidSpreadOperand,
+    /// A function written in Rust (`$rust_function`, `$rust_io_function`)
+    /// declaring a default for a parameter: only a BAML body can compute one.
+    RustFunctionDefault,
 }
 
 impl DiagnosticId {
@@ -524,22 +499,6 @@ impl DiagnosticId {
             DiagnosticId::InvalidGeneratorPropertyValue => "E0019",
             DiagnosticId::ReservedFieldName => "E0020",
             DiagnosticId::FieldNameMatchesTypeName => "E0021",
-            DiagnosticId::InvalidClientResponseType => "E0022",
-            DiagnosticId::HttpConfigNotBlock => "E0023",
-            DiagnosticId::UnknownHttpConfigField => "E0024",
-            DiagnosticId::NegativeTimeout => "E0025",
-            DiagnosticId::MissingProvider => "E0026",
-            DiagnosticId::UnknownClientProperty => "E0027",
-            DiagnosticId::RemapRolesNotMap
-            | DiagnosticId::RemapRoleValueNotString
-            | DiagnosticId::RemapRoleNotAllowed
-            | DiagnosticId::AllowedRolesEmpty
-            | DiagnosticId::AllowedRoleNotString => "E0044",
-            DiagnosticId::UnknownProvider => "E0102",
-            DiagnosticId::MissingClientOptions => "E0101",
-            DiagnosticId::EmptyStrategy => "E0090",
-            DiagnosticId::UnknownRetryPolicy => "E0091",
-            DiagnosticId::InvalidStrategyElement => "E0092",
 
             // Pattern matching errors
             DiagnosticId::NonExhaustiveMatch => "E0062",
@@ -707,6 +666,7 @@ impl DiagnosticId {
             DiagnosticId::LoopControlInLoopHeader => "E0188",
             DiagnosticId::RustTypeClassHasFields => "E0189",
             DiagnosticId::InvalidSpreadOperand => "E0190",
+            DiagnosticId::RustFunctionDefault => "E0191",
         }
     }
 }
@@ -714,8 +674,7 @@ impl DiagnosticId {
 /// Severity level of a diagnostic.
 ///
 /// The Borsh derives serialize the variant as a declaration-order
-/// discriminant for the per-file diagnostics cache; reordering variants is a
-/// wire-format break gated by the cache's `FORMAT_VERSION`.
+/// discriminant; reordering variants changes the wire format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
 pub enum Severity {
     /// An error that prevents compilation.
@@ -1001,10 +960,9 @@ mod tests {
 
     #[test]
     fn borsh_discriminants_are_stable() {
-        // The per-file diagnostics cache serializes these fieldless enums as a
-        // declaration-order discriminant. A snapshot of the first few variants
-        // guards against a silent reorder (which must instead bump the cache's
-        // `FORMAT_VERSION`). Borsh writes enum discriminants as a single byte.
+        // Borsh serializes these fieldless enums as a declaration-order
+        // discriminant (single byte). A snapshot of representative variants
+        // guards against a silent reorder.
         assert_eq!(
             borsh::to_vec(&DiagnosticId::UnexpectedEof).unwrap(),
             vec![0]
@@ -1014,7 +972,7 @@ mod tests {
         // new variants are appended.
         assert_eq!(
             borsh::to_vec(&DiagnosticId::ScopedTypeEscapesBlock).unwrap(),
-            vec![139]
+            vec![123]
         );
         assert_eq!(borsh::to_vec(&Severity::Error).unwrap(), vec![0]);
         assert_eq!(borsh::to_vec(&Severity::Warning).unwrap(), vec![1]);
@@ -1050,17 +1008,6 @@ mod tests {
         // a formality - a new id takes a fresh code.
         const SHARED: &[(&str, &[&str])] = &[
             ("E0010", &["UnexpectedToken", "InvalidSyntax"]),
-            // One error to a reader: the role-remapping config is invalid.
-            (
-                "E0044",
-                &[
-                    "RemapRolesNotMap",
-                    "RemapRoleValueNotString",
-                    "RemapRoleNotAllowed",
-                    "AllowedRolesEmpty",
-                    "AllowedRoleNotString",
-                ],
-            ),
             ("E0093", &["DuplicateMethod", "InvalidCatchBindingType"]),
             ("E0094", &["DuplicateBinding", "NonExhaustiveCatch"]),
             ("E0112", &["IrrefutablePatternInIfLet", "UnknownInterface"]),

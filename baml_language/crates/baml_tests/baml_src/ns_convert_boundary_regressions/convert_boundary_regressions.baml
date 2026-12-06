@@ -38,7 +38,7 @@ class GenericBox<T> {
     value: T,
 }
 
-client Dummy = openai.ChatClient.new(model = "gpt-4")
+const Dummy = openai.ChatClient.new(model = "gpt-4")
 
 function GenericExtract<T>(text: string) -> GenericBox<T> {
     client: Dummy

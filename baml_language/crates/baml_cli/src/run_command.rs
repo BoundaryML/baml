@@ -351,9 +351,9 @@ impl Prepared {
 }
 
 /// A standalone source loaded into its own workspace database.
-struct StandaloneSource {
-    db: ProjectDatabase,
-    package: SourceRoot,
+pub(crate) struct StandaloneSource {
+    pub(crate) db: ProjectDatabase,
+    pub(crate) package: SourceRoot,
     file: PathBuf,
     /// The text compiled, which `--hot` compares later saves with.
     content: String,
@@ -947,52 +947,17 @@ impl RunArgs {
             return self.load_and_compile_standalone(file);
         }
 
-        let mut session = crate::project_session::ProjectSession::open(
-            self.project_dir.as_deref(),
-            crate::project_session::CacheUse::ReadWrite,
-        )?;
+        let session = crate::project_session::ProjectSession::open(self.project_dir.as_deref())?;
         if session.is_empty() {
             anyhow::bail!("no `.baml` files found in {}", session.root().display());
         }
         let needs_format_hint = session.needs_format_hint();
-
-        if let Some(program) = session.try_cached_program() {
-            if program.validate().is_ok() {
-                return Ok(Prepared {
-                    recording_root: session.root().to_path_buf(),
-                    launch_context: Default::default(),
-                    recording_sources: crate::runtime_telemetry::session_sources(&session),
-                    db: session.db,
-                    package: session.package,
-                    program,
-                    needs_format_hint,
-                });
-            }
-        }
-
-        // Seed the stdlib typed interface before the first typecheck query (a
-        // build constant, so it applies to every compile and is gated off under
-        // verify) and install the served check rows — the same warm-database
-        // setup `check` and `test` run.
-        let warmth = session.warm_prep();
-        let (served, stdlib_interface_hit) = (warmth.served, warmth.stdlib_interface_hit);
         let db = &session.db;
         let package = session.package;
-        let cache = &session.cache;
 
         // `baml run` keeps the compile phase silent; the program's output is
         // the point. Compile/count progress belongs to `check` and `generate`.
-        //
-        // With a cache, gate diagnostics through the incremental collector: it
-        // serves the check rows of an unchanged project and checks every file
-        // otherwise, returning the fresh per-file blobs to persist. Without a
-        // cache, run the honest full check (no blobs to store).
-        let (diagnostics, fresh_diagnostics) = if let Some(ctx) = cache {
-            let incremental = ctx.collect_diagnostics_incremental(db, package, served.as_ref());
-            (incremental.merged, Some(incremental.fresh_by_file))
-        } else {
-            (ProjectDiagnostics::collect(db), None)
-        };
+        let diagnostics = ProjectDiagnostics::collect(db);
         // Only errors stop the run. Warnings are deliberately not surfaced:
         // a successful execution prints only the program's output.
         let world = crate::check_command::checked_world(
@@ -1000,20 +965,9 @@ impl RunArgs {
             package,
             "cannot run: compilation errors found",
         )?;
-        let program = crate::bytecode_cache::compile_program(&world, cache.as_ref())
+        let program = world
+            .compile(crate::project_session::CLI_OPT_LEVEL)
             .map_err(|e| anyhow!("compilation failed: {e}"))?;
-        if let Some(ctx) = cache {
-            let fresh = fresh_diagnostics
-                .as_ref()
-                .expect("a cache is present, so fresh diagnostics were computed");
-            ctx.verify_and_store(
-                &session,
-                &program,
-                fresh,
-                served.as_ref(),
-                stdlib_interface_hit,
-            )?;
-        }
         Ok(Prepared {
             recording_root: session.root().to_path_buf(),
             launch_context: Default::default(),
@@ -1038,7 +992,7 @@ impl RunArgs {
             needs_format_hint,
             file,
             content,
-        } = self.load_standalone_source(file_path)?;
+        } = load_standalone_source(file_path)?;
 
         // Keep standalone compilation quiet for `baml run`; diagnostics still
         // render through the reporter when needed.
@@ -1049,7 +1003,8 @@ impl RunArgs {
                 package,
                 &format!("cannot run: compilation errors in {display}"),
             )?;
-            crate::bytecode_cache::compile_program(&world, None)
+            world
+                .compile(crate::project_session::CLI_OPT_LEVEL)
                 .map_err(|e| anyhow!("compilation failed: {e}"))?
         };
         Ok(Prepared {
@@ -1065,29 +1020,6 @@ impl RunArgs {
             } else {
                 Vec::new()
             },
-            needs_format_hint,
-        })
-    }
-
-    /// Load one standalone source into a fresh workspace database.
-    fn load_standalone_source(&self, file_path: &Path) -> Result<StandaloneSource> {
-        let canonical = resolve_standalone_file(file_path)?;
-
-        let content = std::fs::read_to_string(&canonical)
-            .with_context(|| format!("failed to read {}", canonical.display()))?;
-        let needs_format_hint = source_needs_format_hint(&content);
-
-        // Project root is the file's parent so relative imports resolve.
-        let parent = canonical.parent().unwrap_or_else(|| Path::new("."));
-
-        let (mut db, package) = workspace_db(parent);
-        db.add_or_update_file_in(package, &canonical, &content);
-        Ok(StandaloneSource {
-            db,
-            package,
-            root: parent.to_path_buf(),
-            file: canonical,
-            content,
             needs_format_hint,
         })
     }
@@ -1110,78 +1042,11 @@ impl RunArgs {
     /// from inline / `@file` / stdin by the caller. We avoid re-reading
     /// because `-e -` reads stdin once.
     fn run_expression(&self, expr_body: &str, reporter: &Reporter) -> Result<crate::ExitCode> {
-        // An explicit standalone file is always part of the expression's
-        // compilation context. Without one, preserve the isolation-first path
-        // that keeps unrelated project errors from blocking independent probes.
-        // BUG: isolation first means a path reads differently from the project
-        // it runs beside: `log.info("x")` is the stdlib here but the project's
-        // own `log` item in a function of the project (an item of the root
-        // namespace shadows the package). Compile in the project when it is
-        // found and compiles, and fall back to isolation only on its errors.
-        let standalone = self
-            .file
-            .as_deref()
-            .map(|file| self.load_standalone_source(file))
-            .transpose()?;
-        let discovered_root = if standalone.is_none() {
-            find_project_root_from(self.project_dir.as_deref())?
-        } else {
-            None
-        };
-        let isolated_root = standalone
-            .as_ref()
-            .map(|standalone| standalone.root.clone())
-            .or_else(|| discovered_root.clone())
-            .unwrap_or_else(|| std::env::temp_dir().join("baml_expr"));
-        if standalone.is_none() && discovered_root.is_none() {
-            std::fs::create_dir_all(&isolated_root).ok();
-        }
-
-        let expression_path = match standalone.as_ref() {
-            Some(source) => {
-                synthetic_expression_path(&isolated_root, std::slice::from_ref(&source.file))
-            }
-            None => synthetic_expression_path(&isolated_root, &[]),
-        };
-        let (mut expression_db, expression_workspace) = match standalone {
-            Some(standalone) => (standalone.db, standalone.package),
-            None => workspace_db(&isolated_root),
-        };
-        let synthetic = expression_source(
-            &mut expression_db,
-            expression_workspace,
-            &expression_path,
-            expr_body,
-        );
-        // The isolated compile's verdict decides whether the expression needs
-        // the surrounding project.
-        let isolated = CheckedWorld::check(
-            &ProjectDiagnostics::collect(&expression_db),
-            expression_workspace,
-        )
-        .map(|_| ());
-
-        let (db, package) = match isolated {
-            Ok(()) => (expression_db, expression_workspace),
-            Err(refused) => {
-                if discovered_root.is_none() {
-                    return Err(crate::check_command::refused_world_error(
-                        &expression_db,
-                        &refused,
-                        "cannot evaluate expression: compilation errors",
-                    ));
-                }
-                // The expression may refer to project declarations. Preserve
-                // that existing behavior by retrying with the surrounding
-                // project only when the isolated compile proves it necessary.
-                let mut project = load_project_or_default(self.project_dir.as_deref())?;
-                let expr_path = synthetic_expression_path(project.root(), &project.files);
-                project
-                    .db
-                    .add_or_update_file_in(project.package, &expr_path, &synthetic);
-                (project.db, project.package)
-            }
-        };
+        let ExpressionDb {
+            db,
+            package,
+            discovered_root,
+        } = expression_db(self.file.as_deref(), self.project_dir.as_deref(), expr_body)?;
 
         // BEP-027 §"`baml.argv`": `argv[1]` for `-e` is "the expression
         // source" — the loaded body text, not the `@path` reference. This
@@ -1196,7 +1061,8 @@ impl RunArgs {
                 package,
                 "cannot evaluate expression: compilation errors",
             )?;
-            crate::bytecode_cache::compile_program(&world, None)
+            world
+                .compile(crate::project_session::CLI_OPT_LEVEL)
                 .map_err(|e| anyhow!("compilation failed: {e}"))?
         };
         let prepared = Prepared {
@@ -1868,8 +1734,116 @@ fn surface_clap_error(err: clap::Error) -> Result<crate::ExitCode> {
     })
 }
 
+/// Load one standalone source into a fresh workspace database.
+pub(crate) fn load_standalone_source(file_path: &Path) -> Result<StandaloneSource> {
+    let canonical = resolve_standalone_file(file_path)?;
+
+    let content = std::fs::read_to_string(&canonical)
+        .with_context(|| format!("failed to read {}", canonical.display()))?;
+    let needs_format_hint = source_needs_format_hint(&content);
+
+    // Project root is the file's parent so relative imports resolve.
+    let parent = canonical.parent().unwrap_or_else(|| Path::new("."));
+
+    let (mut db, package) = workspace_db(parent);
+    db.add_or_update_file_in(package, &canonical, &content);
+    Ok(StandaloneSource {
+        db,
+        package,
+        root: parent.to_path_buf(),
+        file: canonical,
+        content,
+        needs_format_hint,
+    })
+}
+
+/// The database a `-e` expression compiles in, and the project root found
+/// for it, if any.
+pub(crate) struct ExpressionDb {
+    pub(crate) db: ProjectDatabase,
+    pub(crate) package: SourceRoot,
+    pub(crate) discovered_root: Option<PathBuf>,
+}
+
+/// Loads `expr_body` as [`expression_source`] wraps it. An explicit `file` is
+/// compiled with the expression as its standalone context. Otherwise the
+/// expression is first compiled with only the standard library in scope, so
+/// unrelated project errors cannot block an independent probe; if that fails
+/// and a project is found, it is compiled in that project so it can refer to
+/// the project's declarations. A database whose expression does not compile is
+/// returned as it is, for the caller's check to report.
+pub(crate) fn expression_db(
+    file: Option<&Path>,
+    project_dir: Option<&Path>,
+    expr_body: &str,
+) -> Result<ExpressionDb> {
+    // BUG: isolation first means a path reads differently from the project
+    // it runs beside: `log.info("x")` is the stdlib here but the project's
+    // own `log` item in a function of the project (an item of the root
+    // namespace shadows the package). Compile in the project when it is
+    // found and compiles, and fall back to isolation only on its errors.
+    let standalone = file.map(load_standalone_source).transpose()?;
+    let discovered_root = if standalone.is_none() {
+        find_project_root_from(project_dir)?
+    } else {
+        None
+    };
+    let isolated_root = standalone
+        .as_ref()
+        .map(|standalone| standalone.root.clone())
+        .or_else(|| discovered_root.clone())
+        .unwrap_or_else(|| std::env::temp_dir().join("baml_expr"));
+    if standalone.is_none() && discovered_root.is_none() {
+        std::fs::create_dir_all(&isolated_root).ok();
+    }
+
+    let expression_path = match standalone.as_ref() {
+        Some(source) => {
+            synthetic_expression_path(&isolated_root, std::slice::from_ref(&source.file))
+        }
+        None => synthetic_expression_path(&isolated_root, &[]),
+    };
+    let (mut expression_db, expression_workspace) = match standalone {
+        Some(standalone) => (standalone.db, standalone.package),
+        None => workspace_db(&isolated_root),
+    };
+    let synthetic = expression_source(
+        &mut expression_db,
+        expression_workspace,
+        &expression_path,
+        expr_body,
+    );
+    // The isolated compile's verdict decides whether the expression needs
+    // the surrounding project.
+    let isolated = CheckedWorld::check(
+        &ProjectDiagnostics::collect(&expression_db),
+        expression_workspace,
+    )
+    .is_ok();
+    if isolated || discovered_root.is_none() {
+        return Ok(ExpressionDb {
+            db: expression_db,
+            package: expression_workspace,
+            discovered_root,
+        });
+    }
+    // The expression may refer to project declarations. Preserve that
+    // existing behavior by retrying with the surrounding project only when
+    // the isolated compile proves it necessary.
+    let mut project = load_project_or_default(project_dir)?;
+    let expr_path = synthetic_expression_path(project.root(), &project.files);
+    project
+        .db
+        .add_or_update_file_in(project.package, &expr_path, &synthetic);
+    Ok(ExpressionDb {
+        db: project.db,
+        package: project.package,
+        discovered_root,
+    })
+}
+
 /// Load expression source from -e argument: inline string, @file, or - for stdin.
-fn load_expression_source(source: &str) -> Result<String> {
+pub(crate) fn load_expression_source(source: &str) -> Result<String> {
     if source == "-" {
         std::io::read_to_string(std::io::stdin()).context("failed to read expression from stdin")
     } else if let Some(path) = source.strip_prefix('@') {

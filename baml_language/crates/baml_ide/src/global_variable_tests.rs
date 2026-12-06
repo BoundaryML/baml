@@ -62,9 +62,9 @@ function f() -> int {
 }
 
 #[test]
-fn hover_on_a_client_declaration_names_it_a_client() {
+fn hover_on_a_global_with_a_client_value() {
     let test = CursorTest::new(
-        r#"client Model = openai.ChatClient.new(model = "gpt-4o-mini");
+        r#"const Model = openai.ChatClient.new(model = "gpt-4o-mini");
 
 function f() -> string {
     Mo<[CURSOR]del.model
@@ -72,7 +72,7 @@ function f() -> string {
 "#,
     );
     assert!(
-        hover(&test).to_hover_block().starts_with("client Model: "),
+        hover(&test).to_hover_block().starts_with("const Model: "),
         "{}",
         hover(&test).to_hover_block()
     );

@@ -7,7 +7,7 @@
 // and a list of `never` is only the empty list. E0164 is for a whole output
 // type a model cannot answer with at all.
 
-client OutputFormatTestClient = openai.ResponsesClient.new(
+const OutputFormatTestClient = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = "test-key",
     base_url = "http://localhost:1234",

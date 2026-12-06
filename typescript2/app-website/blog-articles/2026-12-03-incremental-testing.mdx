@@ -199,6 +199,8 @@ they advise you to configure your CI to periodically run the entire test suite, 
 if you do not use either escape hatch, we aim to guarantee that you can run the incremental test runner in place of the full
 test suite **without ever** needing to run the full test suite[^3].
 
+If a loaded BAML dependency lives outside the Git repository, `baml test --since` runs the full suite because Git cannot tell which files in that dependency changed.
+
 Using an escape hatch? We also provide a simple command to periodically check for a drifted test suite:
 
 ```bash

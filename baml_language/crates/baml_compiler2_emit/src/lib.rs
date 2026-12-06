@@ -15,30 +15,24 @@ mod verifier;
 use std::collections::{HashMap, HashSet};
 
 pub use analysis::OptLevel;
-use baml_base::{Name, Span};
-use baml_compiler2_ast::TypeExpr;
+use baml_base::Span;
 // HIR item-data firewall — enumeration + lookup queries in place of the raw
 // item tree.
-use baml_compiler2_hir::item_data::{
-    GenericParamData, class_data, function_data, function_llm_meta, interface_data,
-};
-use baml_compiler2_hir::{
-    contributions::Definition, file_package::file_package, loc::FunctionLoc, package::world_files,
-};
+use baml_compiler2_hir::item_data::{function_data, function_llm_meta};
+use baml_compiler2_hir::{contributions::Definition, loc::FunctionLoc, package::world_files};
 use baml_compiler2_mir::{
-    BuiltinKind, MirFunctionBody, MirFunctionKind, Operand, Place, RuntimeLowering, RuntimeTy,
-    Rvalue, StatementKind, definition_display_name, lower_function,
+    BuiltinKind, MirFunctionBody, MirFunctionKind, Operand, Rvalue, StatementKind,
+    definition_display_name, lower_function,
     memory::{self, CellId},
 };
-pub use baml_linker_types::EmittedSubmission;
-use baml_type::ParamTy;
 use bex_vm_types::{
     Bytecode, Function, FunctionKind, FunctionMeta, FunctionOrigin, Object, ObjectPool,
 };
 pub(crate) use emit::compile_mir_function;
-pub use items::owns_no_slot;
-pub use package::{emit_package, emit_session_submission};
-pub use refs::{function_identity, function_path};
+pub use package::emit_package;
+pub use refs::{
+    extern_function_coords, function_identity, function_path, impl_body_path, item_path,
+};
 
 /// The wire origin of an emitted function: every function of a stdlib file
 /// is a builtin, whatever its metadata says; otherwise the metadata's.
@@ -91,8 +85,6 @@ pub(crate) struct MirCodegenContext<'db, 'ctx, 'obj, 'w> {
     pub lambda_object_indices: &'ctx [usize],
     /// Lambda debug names, parallel to `lambda_object_indices`.
     pub lambda_names: &'ctx [String],
-    /// Compile-time types for captures in the function currently being emitted.
-    pub capture_types: &'ctx [RuntimeTy],
     /// Capture slots whose cells may be touched by spawned code.
     pub spawn_capture_indices: &'ctx HashSet<usize>,
 }
@@ -173,37 +165,10 @@ pub fn project_source_content_hash(db: &dyn crate::Db, root: baml_base::SourceRo
     )
 }
 
-/// The function's throws type at the runtime boundary: the types its
-/// declared or inferred `throws` clause names, in the runtime's shape. A
-/// method's is read off the method itself, like a free function's.
-fn compute_throws_type<'db>(
-    db: &'db dyn baml_compiler2_mir::Db,
-    func_loc: baml_compiler2_hir::loc::FunctionLoc<'db>,
-    cache: &RuntimeLowering<'_>,
-    frame_params: &[baml_type::ParamTy],
-) -> baml_compiler2_mir::TyTemplate {
-    let facts = baml_compiler2_hir_ty::package_interface::runtime_throw_facts(db, func_loc);
-    // An empty throw set is `never` — the empty error set — not an absent one.
-    if facts.is_empty() {
-        return baml_compiler2_mir::TyTemplate::Never;
-    }
-
-    let converted: Vec<baml_compiler2_mir::TyTemplate> = facts
-        .iter()
-        .map(|tir_ty| baml_compiler2_mir::tir2_to_template(tir_ty, cache, frame_params))
-        .collect();
-
-    if converted.len() == 1 {
-        converted.into_iter().next().unwrap()
-    } else {
-        baml_compiler2_mir::TyTemplate::Union(converted.into())
-    }
-}
-
 /// Stamp signature metadata onto a compiled `Function` — the single writer
-/// for both top-level declarations (metadata built by
-/// `compute_function_metadata`) and lambdas (metadata recorded
-/// by MIR's `lower_lambda` on `MirFunction::signature`).
+/// for both top-level declarations (MIR's `runtime_signature` query) and
+/// lambdas (metadata recorded by MIR's `lower_lambda` on
+/// `MirFunction::signature`).
 fn apply_signature_metadata(
     f: &mut Function,
     sig: &baml_compiler2_mir::RuntimeSignature,
@@ -247,444 +212,6 @@ fn apply_signature_metadata(
     f.display_return_type.clone_from(&sig.display_return_type);
 }
 
-/// A bare single-segment path type expression for `name`.
-fn type_expr_for_name(name: Name) -> TypeExpr {
-    baml_compiler2_ast::TypeExprKind::Path {
-        path: baml_base::Path::bare(name),
-        generic_args: Vec::new(),
-        associated_type_bindings: Vec::new(),
-    }
-    .at(baml_compiler2_ast::TextRange::default())
-}
-
-/// `Name<P0, P1, …>` — the declaring item applied to its own parameters as type
-/// variables. Only the parameter *names* matter; bounds are irrelevant to the
-/// synthesized path.
-fn type_expr_for_name_with_generic_args(
-    name: Name,
-    generic_params: &[GenericParamData],
-) -> TypeExpr {
-    baml_compiler2_ast::TypeExprKind::Path {
-        path: baml_base::Path::bare(name),
-        generic_args: generic_params
-            .iter()
-            .map(|param| type_expr_for_name(param.name.clone()))
-            .collect(),
-        associated_type_bindings: Vec::new(),
-    }
-    .at(baml_compiler2_ast::TextRange::default())
-}
-
-/// Extract runtime and display signature metadata for a function, off the
-/// span-free firewall (`function_data` + the enclosing owner's `*_data`).
-///
-/// Type resolution delegates to TIR's `lower_type_ref` (single source of truth)
-/// then converts via MIR's `convert_tir_ty_for_runtime` to produce runtime `baml_type::RuntimeTy`.
-/// The display fields keep generic type variables and unresolved projections
-/// intact for self-documenting surfaces like `baml run --list`.
-fn compute_function_metadata<'db>(
-    db: &'db dyn baml_compiler2_mir::Db,
-    func_loc: baml_compiler2_hir::loc::FunctionLoc<'db>,
-    parameter_defaults: &baml_compiler2_hir::signature::FunctionParameterDefaults,
-    cache: &RuntimeLowering<'_>,
-) -> baml_compiler2_mir::RuntimeSignature {
-    use baml_compiler2_hir::{
-        item_data::{MethodOwner, method_owner},
-        type_ref::{TypeRefId, TypeRefStore},
-    };
-    use baml_compiler2_hir_ty::diagnostics::TirTypeError;
-    use baml_type::{Ty, unify::substitute_ty};
-
-    /// One in-scope type variable's declared bound conjunction, as `(store, id)`
-    /// refs into whichever arena declared it — enclosing (class/interface/impl)
-    /// and function bounds live in different arenas. Empty when unbounded.
-    type BoundRef<'a> = Vec<(&'a TypeRefStore, TypeRefId)>;
-
-    /// A declaration's parameters split into parallel name and bound-ref lists,
-    /// keeping every `&`-separated conjunct.
-    fn split_declared<'a>(
-        params: &'a [GenericParamData],
-        store: &'a TypeRefStore,
-    ) -> (Vec<Name>, Vec<BoundRef<'a>>) {
-        params
-            .iter()
-            .map(|param| {
-                (
-                    param.name.clone(),
-                    param.bounds.iter().map(|&id| (store, id)).collect(),
-                )
-            })
-            .unzip()
-    }
-
-    // The display fields face a host reading the package as a whole (`baml
-    // run --list`), so they are spelled from the package's root namespace —
-    // never from the declaring file's, which would mix two viewpoints in one
-    // signature. The package is the function's own: a unit cannot know who
-    // roots the program.
-    let vp = baml_compiler2_hir_ty::render::Viewpoint::user_facing(
-        db,
-        func_loc.file(db).source_root(db),
-    );
-
-    let file = func_loc.file(db);
-    let func = function_data(db, func_loc);
-    // The arena holding this function's own signature type refs (params, return).
-    let func_store = &func.type_refs;
-
-    let param_names: Vec<String> = func.params.iter().map(|p| p.name.to_string()).collect();
-    let param_has_default: Vec<bool> = parameter_defaults
-        .params
-        .iter()
-        .map(Option::is_some)
-        .collect();
-
-    let pkg_info = file_package(db, file);
-    let pkg_id = pkg_info.root;
-    let _pkg_items = baml_compiler2_hir::package::package_items(db, pkg_id);
-
-    // The item this method belongs to, via the firewall (mirrors MIR's enclosing
-    // lookups; replaces the removed `method_owners`/`implements_for` flat fields).
-    // Each `*_data` result carries its own `TypeRefStore` for the refs read below.
-    let owner = method_owner(db, func_loc);
-    let enclosing_interface_loc = match owner {
-        Some(MethodOwner::Interface(iface_loc)) => Some(iface_loc),
-        _ => None,
-    };
-    let enclosing_interface = enclosing_interface_loc.map(|loc| interface_data(db, loc));
-
-    // For methods on generic classes/interfaces/impls, the enclosing generic
-    // params are in scope inside the method signature. Mirror
-    // `MirLowerer::enclosing_generic_params`: enclosing params come first, then
-    // function-level params. Impl-owned methods go through the uniform
-    // `impl_declared_generics` surface (the in-body-vs-free split is HIR's
-    // business, not emit's).
-    let (scoped_generic_param_names, scoped_generic_bound_refs): (Vec<Name>, Vec<BoundRef>) = {
-        let (mut names, mut bounds) = match owner {
-            Some(MethodOwner::Impl(impl_loc)) => {
-                let (params, store) =
-                    baml_compiler2_hir::item_data::impl_declared_generics(db, impl_loc);
-                split_declared(params, store)
-            }
-            Some(MethodOwner::Interface(_)) => {
-                let iface = enclosing_interface.expect("interface owner resolved above");
-                split_declared(&iface.generic_params, &iface.type_refs)
-            }
-            Some(MethodOwner::Class(class_loc)) => {
-                let class = class_data(db, class_loc);
-                split_declared(&class.generic_params, &class.type_refs)
-            }
-            None => (Vec::new(), Vec::new()),
-        };
-        let (own_names, own_bounds) = split_declared(&func.generic_params, func_store);
-        names.extend(own_names);
-        bounds.extend(own_bounds);
-        (names, bounds)
-    };
-    let enclosing_generics = baml_compiler2_hir_ty::lower::function_generic_frame(db, func_loc);
-
-    // Every type variable in scope for this signature, with its interface
-    // bounds - the one shared param env (`function_generic_bounds` covers
-    // the enclosing class/interface/impl plus the function's own params;
-    // the interface arm carries `Self`'s own bound — associated types are
-    // not slots). Threaded into every lowering below so a
-    // `T.member` projection resolves through `T`'s declared bound DURING
-    // lowering.
-    let scope_bounds = baml_compiler2_hir_ty::lower::function_generic_bounds(db, func_loc);
-
-    // A method declared inside an interface resolves its associated types
-    // (`Item`/`Error`) and `Self` against the rigid `Self` type variable, the same
-    // way the method body does. Binding each associated-type name to the projection
-    // `Self.<name>` (and `Self` to its rigid type variable) keeps a bare `Item` in a
-    // signature as a faithful `Self.Item` projection rather than an unresolved type.
-    // Empty for non-interface methods (the `receiver_ty` path below handles
-    // class/impl receivers). Only the interface's own associated types are bound;
-    // names inherited through `requires` are not (that ambiguity-aware resolution
-    // lived in the removed `interface_self_projection_bindings`).
-    let self_param = enclosing_generics
-        .iter()
-        .find(|param| param.as_str() == "Self")
-        .cloned();
-    let self_var = || {
-        Ty::TypeVar(
-            self_param
-                .clone()
-                .expect("interface method environment contains Self"),
-        )
-    };
-    let interface_signature_bindings: rustc_hash::FxHashMap<ParamTy, Ty> = match enclosing_interface
-    {
-        Some(_) => {
-            let mut bindings: rustc_hash::FxHashMap<ParamTy, Ty> = enclosing_generics
-                .iter()
-                .map(|p| (p.clone(), Ty::TypeVar(p.clone())))
-                .collect();
-            // Associated types are not frame params: signature references to
-            // them already lower as `Self.X` projections, so only `Self` and
-            // the identity bindings remain to install.
-            bindings.insert(
-                self_param
-                    .clone()
-                    .expect("interface method environment contains Self"),
-                self_var(),
-            );
-            bindings
-        }
-        None => rustc_hash::FxHashMap::default(),
-    };
-    // The interface branch's generic-param scope: every name it binds (`Self`, the
-    // interface's params, its associated types), so a bare `Item` lowers to
-    // `TypeVar(Item)` before substitution.
-    let interface_binding_params = enclosing_generics.clone();
-
-    // The concrete receiver (`ClassName<T,…>` for a class method, or a free-impl
-    // `for` target), lowered once. A non-interface method's `Self` / `Self.Assoc`
-    // then root at it through the `self_ty` channel — the same projection path the
-    // interface branch drives with its rigid `Self` type variable. `None` for a
-    // free function (no receiver in scope) and for interface methods (which bind
-    // `Self` via `interface_signature_bindings`). The class/interface receiver is a
-    // synthetic `Name<params>` path (no item-tree read); the free-impl receiver is
-    // its `for_target` ref, lowered from the impl block's arena.
-    let receiver_ty: Option<Ty> = if enclosing_interface.is_some() {
-        None
-    } else {
-        // `owner_self_ty` resolves both the class receiver (with the
-        // builtin-container sugar) and a free impl's `for` target.
-        baml_compiler2_hir_ty::lower::owner_self_ty(db, func_loc)
-    };
-
-    // Lower a signature type ref (in `store`) against this method's scope. For an
-    // interface method the associated-type / `Self` bindings are applied by lowering
-    // with their names in scope (so `Item` lowers to `TypeVar(Item)`) and then
-    // substituting; for every other method `Self` is bound to the concrete
-    // `receiver_ty` via the `self_ty` channel. In both cases `scope_bounds` drives
-    // projection resolution. Namespace-relative resolution (e.g. `MyLorem` in a
-    // signature under `ns_lorem/`) uses the file's namespace so a non-root-ns class
-    // does not erase to `unknown`.
-    let scoped_ctx = || {
-        let ctx = baml_compiler2_hir_ty::lower::lower_ctx_for_file(db, file)
-            .with_bounds(scope_bounds.clone());
-        if enclosing_interface.is_some() {
-            ctx.with_frame(interface_binding_params.clone())
-        } else {
-            ctx.with_frame(enclosing_generics.clone())
-                .with_self_ty(receiver_ty.clone())
-                .with_impl_target(baml_compiler2_hir_ty::lower::owner_impl_target(
-                    db,
-                    func_loc,
-                    &enclosing_generics,
-                ))
-        }
-    };
-    let lower_scoped =
-        |store: &TypeRefStore, id: TypeRefId, _diags: &mut Vec<TirTypeError>| -> Ty {
-            let lowered =
-                baml_compiler2_hir_ty::lower::reject_holes(&scoped_ctx().lower_type_ref(store, id));
-            let realized = if enclosing_interface.is_some() {
-                substitute_ty(&lowered, &interface_signature_bindings)
-            } else {
-                lowered
-            };
-            // Post-substitution normalization: a projection over a ground
-            // base (`(UserRepository as Repository<Record = UserRecord>)
-            // .Record`) reduces to what it IS; a rigid-var base stays
-            // symbolic (`(T as BoxLike).Item`).
-            baml_compiler2_hir_ty::package_interface::reduce_ground_projections(db, &realized, 8)
-        };
-
-    // Each scoped generic parameter's bound as a displayable `Ty`, kept only when it
-    // lowers cleanly (a bound that fails to resolve is dropped rather than shown as
-    // `unknown`). A bound is a constraint head — it pins only the associated
-    // members it writes, so lowering it existentially would mint completeness
-    // diagnostics for members the bound legitimately leaves free (and drop the
-    // bound from display). Rendered into `display_type_params` below.
-    let generic_param_bounds: HashMap<Name, Vec<Ty>> = scoped_generic_param_names
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, name)| {
-            let refs = scoped_generic_bound_refs.get(idx)?;
-            let frame = if enclosing_interface.is_some() {
-                &interface_binding_params
-            } else {
-                &enclosing_generics
-            };
-            // Each conjunct lowers independently; one that fails to lower is
-            // dropped (its declaration reported the error) without hiding the
-            // rest of the conjunction.
-            let bound_tys: Vec<Ty> = refs
-                .iter()
-                .filter_map(|&(store, id)| {
-                    let ctx = baml_compiler2_hir_ty::lower::lower_ctx_for_file(db, file)
-                        .with_bounds(scope_bounds.clone())
-                        .with_frame(frame.clone());
-                    let (lowered, diagnostics) = ctx.lower_type_ref_at_with_diagnostics(
-                        store,
-                        id,
-                        baml_compiler2_hir_ty::lower::TypePosition::ConstraintHead,
-                    );
-                    let lowered = baml_compiler2_hir_ty::lower::reject_holes(&lowered);
-                    let clean = diagnostics.is_empty();
-                    let bound_ty = if enclosing_interface.is_some() {
-                        substitute_ty(&lowered, &interface_signature_bindings)
-                    } else {
-                        lowered
-                    };
-                    clean.then_some(bound_ty)
-                })
-                .collect();
-            (!bound_tys.is_empty()).then(|| (name.clone(), bound_tys))
-        })
-        .collect();
-
-    // Projection resolution is folded into `lower_scoped` (via `scope_bounds`), so
-    // no separate resolve pass is needed. Diagnostics are discarded — the display
-    // fields keep whatever resolved.
-    let resolve_display_tir = |store: &TypeRefStore, id: TypeRefId| -> Ty {
-        let mut diags = Vec::new();
-        lower_scoped(store, id, &mut diags)
-    };
-
-    let display_type_params: Vec<String> = scoped_generic_param_names
-        .iter()
-        .map(|name| match generic_param_bounds.get(name) {
-            Some(bounds) => {
-                let rendered = bounds
-                    .iter()
-                    .map(|ty| ty.render_with(&vp))
-                    .collect::<Vec<_>>()
-                    .join(" & ");
-                format!("{} extends {rendered}", name.as_str())
-            }
-            None => name.to_string(),
-        })
-        .collect();
-
-    // The receiver type used for a `self` parameter with no written annotation. For
-    // an interface method it is the interface at its own params, resolved through
-    // the same binding path (a synthetic `Name<params>` path — no item-tree read);
-    // for every other method it is the already-lowered `receiver_ty`. The interface
-    // view is `Self`'s *bound*, so it lowers as a constraint head: associated
-    // members stay unpinned (they realize per-receiver — a default is not a pin),
-    // rather than demanding the existential's completeness.
-    let self_param_ty = || -> Option<Ty> {
-        match enclosing_interface {
-            Some(iface) => {
-                let te =
-                    type_expr_for_name_with_generic_args(iface.name.clone(), &iface.generic_params);
-                let mut builder = baml_compiler2_hir::type_ref::TypeRefBuilder::new();
-                let id = builder.lower(&te);
-                let (store, _spans) = builder.finish();
-                let lowered = baml_compiler2_hir_ty::lower::reject_holes(
-                    &baml_compiler2_hir_ty::lower::lower_ctx_for_file(db, file)
-                        .with_bounds(scope_bounds.clone())
-                        .with_frame(interface_binding_params.clone())
-                        .lower_type_ref_at(
-                            &store,
-                            id,
-                            baml_compiler2_hir_ty::lower::TypePosition::ConstraintHead,
-                        ),
-                );
-                Some(substitute_ty(&lowered, &interface_signature_bindings))
-            }
-            None => receiver_ty.clone(),
-        }
-    };
-
-    // The signature is templated over this function's own callee frame, so a
-    // *value* of it reconstructs precisely by substituting the realized args it
-    // carries. `frame_generic_params` is the same layout the body's `TypeArgRef`s
-    // and the frames callers seed use — templating against any other list would
-    // silently name the wrong types.
-    let frame_params = baml_compiler2_hir_ty::lower::function_generic_frame(db, func_loc);
-    let to_template = |tir_ty: &Ty| {
-        // Metadata shows what the type IS: a projection over a ground base
-        // (`(UserRepository as Repository<Record = UserRecord>).Record`)
-        // reduces through the oracle; a rigid-var base stays symbolic
-        // (`(T as BoxLike).Item`), rendered as written.
-        let tir_ty =
-            &baml_compiler2_hir_ty::package_interface::reduce_ground_projections(db, tir_ty, 8);
-        baml_compiler2_mir::tir2_to_template(tir_ty, cache, &frame_params)
-    };
-    let runtime_generic_param_bounds = frame_params
-        .iter()
-        .map(|param| {
-            scope_bounds
-                .get(param)
-                .into_iter()
-                .flatten()
-                .map(|bound| baml_compiler2_mir::RuntimeInterfaceBound {
-                    interface: bound.name.clone(),
-                    args: bound.generics.iter().map(to_template).collect(),
-                    assoc: bound
-                        .associated_types
-                        .iter()
-                        .map(|(name, ty)| (name.clone(), to_template(ty)))
-                        .collect(),
-                })
-                .collect()
-        })
-        .collect();
-    let null_template = || baml_compiler2_mir::TyTemplate::Null;
-
-    // Runtime parameter templates come from the ELABORATED signature — the one
-    // the checker types calls against. Only the effect differs from the raw
-    // spelling: a callback parameter with an omitted `throws` is opened to a
-    // synthetic effect parameter that each call site instantiates, which
-    // `tir2_to_template` erases to `unknown` (an open contract the host
-    // boundary accepts opaquely), whereas the raw lowering falls back to
-    // `never` — the spelling of an EXPLICIT `throws never`, a closed contract
-    // the boundary enforces. Display keeps the raw spelling the user wrote.
-    let elaborated = baml_compiler2_hir::item_data::elaborated_function_data(db, func_loc);
-    debug_assert_eq!(elaborated.params.len(), func.params.len());
-    let mut param_types = Vec::with_capacity(func.params.len());
-    let mut display_param_types = Vec::with_capacity(func.params.len());
-    for (param, elaborated_param) in func.params.iter().zip(&elaborated.params) {
-        if let Some(id) = param.type_ref {
-            display_param_types.push(resolve_display_tir(func_store, id).render_with(&vp));
-            param_types.push(to_template(&resolve_display_tir(
-                &elaborated.type_refs,
-                elaborated_param.type_ref,
-            )));
-        } else if let Some(tir_ty) = (param.name.as_str() == "self")
-            .then(self_param_ty)
-            .flatten()
-        {
-            display_param_types.push(tir_ty.render_with(&vp));
-            param_types.push(to_template(&tir_ty));
-        } else {
-            display_param_types.push("null".to_string());
-            param_types.push(null_template());
-        }
-    }
-
-    let (return_type, display_return_type) = if let Some(id) = func.return_type {
-        let tir_ty = resolve_display_tir(func_store, id);
-        (to_template(&tir_ty), tir_ty.render_with(&vp))
-    } else {
-        (null_template(), "null".to_string())
-    };
-
-    baml_compiler2_mir::RuntimeSignature {
-        param_names,
-        param_types,
-        param_has_default,
-        return_type,
-        // TIR's inferred transitive throw set — richer than the declared
-        // clause (a declared clause is a firewall the inference respects).
-        throws_type: compute_throws_type(db, func_loc, cache, &frame_params),
-        docstring: func.docstring.clone(),
-        display_type_params,
-        type_param_names: baml_type::RuntimeGenericLayout::new(&frame_params)
-            .params()
-            .iter()
-            .map(|param| param.name().to_string())
-            .collect(),
-        generic_param_bounds: runtime_generic_param_bounds,
-        display_param_types,
-        display_return_type,
-    }
-}
-
 /// Root-relative display path for `file` (our `-trimpath`).
 ///
 /// `Function::source_file` is display/metadata-only (backtraces, event
@@ -726,53 +253,12 @@ fn build_line_starts(text: &str) -> Vec<u32> {
 
 #[derive(Clone, Default)]
 struct LambdaCaptureInfo {
-    capture_types: Vec<RuntimeTy>,
     spawn_capture_indices: HashSet<usize>,
-}
-
-fn unknown_capture_ty() -> RuntimeTy {
-    RuntimeTy::Unknown
-}
-
-fn resolve_capture_operand_type<'db>(
-    body: &MirFunctionBody<'db>,
-    parent_capture_types: &[RuntimeTy],
-    operand: &Operand<'db>,
-) -> Option<RuntimeTy> {
-    match operand {
-        Operand::Constant(c) => match c {
-            baml_compiler2_mir::Constant::Int(_) => Some(RuntimeTy::int()),
-            baml_compiler2_mir::Constant::Bigint(_) => Some(RuntimeTy::bigint()),
-            baml_compiler2_mir::Constant::Float(_) => Some(RuntimeTy::float()),
-            baml_compiler2_mir::Constant::String(_) => Some(RuntimeTy::string()),
-            baml_compiler2_mir::Constant::Bool(_) => Some(RuntimeTy::bool()),
-            baml_compiler2_mir::Constant::Null => Some(RuntimeTy::null()),
-            _ => None,
-        },
-        Operand::Copy(place) | Operand::Move(place) => {
-            resolve_capture_place_type(body, parent_capture_types, place)
-        }
-    }
-}
-
-fn resolve_capture_place_type(
-    body: &MirFunctionBody<'_>,
-    parent_capture_types: &[RuntimeTy],
-    place: &Place,
-) -> Option<RuntimeTy> {
-    match place {
-        Place::Local(local) => body.locals.get(local.0).map(|decl| decl.ty.clone()),
-        Place::Capture(idx) => parent_capture_types.get(*idx).cloned(),
-        Place::Deref(CellId::Local(local)) => body.locals.get(local.0).map(|decl| decl.ty.clone()),
-        Place::Deref(CellId::Capture(idx)) => parent_capture_types.get(*idx).cloned(),
-        Place::Field { .. } | Place::Index { .. } => None,
-    }
 }
 
 fn collect_lambda_capture_infos(
     body: &MirFunctionBody<'_>,
     lambda_count: usize,
-    parent_capture_types: &[RuntimeTy],
     parent_spawn_capture_indices: &HashSet<usize>,
 ) -> Vec<LambdaCaptureInfo> {
     let mut infos = vec![LambdaCaptureInfo::default(); lambda_count];
@@ -794,14 +280,6 @@ fn collect_lambda_capture_infos(
             let Some(info) = infos.get_mut(*lambda_idx) else {
                 continue;
             };
-
-            info.capture_types = captures
-                .iter()
-                .map(|capture| {
-                    resolve_capture_operand_type(body, parent_capture_types, capture)
-                        .unwrap_or_else(unknown_capture_ty)
-                })
-                .collect();
 
             // A capture is shared with a task when this body spawns something
             // reaching its cell, or when it forwards one of this body's own
@@ -1052,17 +530,14 @@ fn builtin_emit_function(
 fn attach_function_metadata<'db>(
     db: &'db dyn baml_compiler2_mir::Db,
     func_loc: baml_compiler2_hir::loc::FunctionLoc<'db>,
-    cache: &RuntimeLowering<'_>,
     is_builtin_file: bool,
     anchor: &mut refs::PackageRefs<'_, '_>,
     compiled_fn: &mut Function,
 ) {
     let func = function_data(db, func_loc);
     // Set function metadata from signature
-    let parameter_defaults =
-        baml_compiler2_hir::signature::function_parameter_defaults(db, func_loc);
-    let signature_metadata = compute_function_metadata(db, func_loc, &parameter_defaults, cache);
-    apply_signature_metadata(compiled_fn, &signature_metadata, anchor);
+    let signature_metadata = baml_compiler2_mir::runtime_signature(db, func_loc);
+    apply_signature_metadata(compiled_fn, signature_metadata, anchor);
     compiled_fn.trace_passthrough = func.metadata.trace_passthrough;
     compiled_fn.origin = emitted_function_origin(is_builtin_file, func.metadata.origin);
 
@@ -1095,7 +570,6 @@ fn compile_lambdas<'db>(
     db: &'db dyn baml_compiler2_mir::Db,
     lambdas: &[baml_compiler2_mir::MirFunction<'db>],
     parent_body: Option<&MirFunctionBody<'db>>,
-    parent_capture_types: &[RuntimeTy],
     parent_spawn_capture_indices: &HashSet<usize>,
     line_starts: &[u32],
     source_file: &str,
@@ -1107,14 +581,7 @@ fn compile_lambdas<'db>(
 ) -> Vec<(usize, String)> {
     let capture_infos = parent_body.map_or_else(
         || vec![LambdaCaptureInfo::default(); lambdas.len()],
-        |body| {
-            collect_lambda_capture_infos(
-                body,
-                lambdas.len(),
-                parent_capture_types,
-                parent_spawn_capture_indices,
-            )
-        },
+        |body| collect_lambda_capture_infos(body, lambdas.len(), parent_spawn_capture_indices),
     );
     let mut result = Vec::with_capacity(lambdas.len());
     for (lambda_idx, lambda) in lambdas.iter().enumerate() {
@@ -1130,7 +597,6 @@ fn compile_lambdas<'db>(
                     db,
                     &lambda.lambdas,
                     Some(body),
-                    &capture_info.capture_types,
                     &capture_info.spawn_capture_indices,
                     line_starts,
                     source_file,
@@ -1152,7 +618,6 @@ fn compile_lambdas<'db>(
                     objects_base,
                     lambda_object_indices: &nested_obj_indices,
                     lambda_names: &nested_names,
-                    capture_types: &capture_info.capture_types,
                     spawn_capture_indices: &capture_info.spawn_capture_indices,
                 };
                 let mut f = compile_mir_function(
@@ -1195,8 +660,10 @@ mod tests {
         sync::atomic::{AtomicU32, Ordering},
     };
 
-    use baml_base::{FileId, SourceFile, SourceRoot, SourceRootKind, SourceRootTable};
+    use baml_base::{FileId, Name, SourceFile, SourceRoot, SourceRootKind, SourceRootTable};
     use baml_compiler2_ast::parse_string_attr_value;
+    use baml_compiler2_hir::file_package::file_package;
+    use baml_compiler2_mir::RuntimeLowering;
     use salsa::Setter;
 
     use super::*;
@@ -1257,8 +724,7 @@ mod tests {
             let root = self
                 .workspace
                 .expect("workspace root present from construction");
-            let file =
-                SourceFile::new(self, content.to_string(), path.into(), file_id, false, root);
+            let file = SourceFile::new(self, content.to_string(), path.into(), file_id, root);
             let mut files = root.files(self).clone();
             files.push(file);
             root.set_files(self).to(files);
@@ -1391,18 +857,7 @@ mod tests {
                     == "f"
             })
             .expect("test file declares `f`");
-        let parameter_defaults =
-            baml_compiler2_hir::signature::function_parameter_defaults(&db, func_loc);
-        let aliases = baml_compiler2_mir::ResolvedAliases {
-            aliases: HashMap::new(),
-            recursive: HashSet::new(),
-        };
-        let cache = RuntimeLowering {
-            aliases: &aliases,
-            db: &db,
-        };
-
-        let metadata = compute_function_metadata(&db, func_loc, &parameter_defaults, &cache);
+        let metadata = baml_compiler2_mir::runtime_signature(&db, func_loc);
 
         assert_eq!(metadata.param_has_default, vec![false, true, false]);
     }

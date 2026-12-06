@@ -1,6 +1,6 @@
-// E0158 — io reachable from `$init`.
+// E0163 — io reachable from `$init`.
 //
-// Top-level `client` declarations are evaluated by the synthesized `$init`
+// Global initializers are evaluated by the synthesized `$init`
 // chainer when the engine is created, on a path that cannot suspend. An io
 // sysop reached from one of those initializers therefore does not raise a
 // catchable BAML error — it aborts engine construction with an opaque
@@ -11,7 +11,7 @@
 // ── Tainted: a direct env read in the declaration ────────────────────────────
 // `baml.env.get_or_panic` is not itself a sysop; it calls `baml.env.get`,
 // which is. The message names the sysop AND the first hop.
-client DirectEnvRead = openai.ResponsesClient.new(
+const DirectEnvRead = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = baml.env.get_or_panic("OPENAI_API_KEY"),
 );
@@ -19,7 +19,7 @@ client DirectEnvRead = openai.ResponsesClient.new(
 // ── Tainted: the sysop itself, with no intermediate hop ──────────────────────
 // The other half of the message: with nothing between the declaration and the
 // sysop there is no "through …" clause to print.
-client RawSysop = openai.ResponsesClient.new(
+const RawSysop = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = baml.env.get("OPENAI_API_KEY") ?? "unset",
 );
@@ -29,13 +29,13 @@ function load_secret() -> string {
     baml.env.get_or_panic("OPENAI_API_KEY")
 }
 
-client ViaHelper = openai.ResponsesClient.new(
+const ViaHelper = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = load_secret(),
 );
 
 // ── Tainted: a network read, to show the rule is about io, not about env ─────
-client ViaFetch = openai.ResponsesClient.new(
+const ViaFetch = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = baml.http.fetch("https://vault.example/key").text(),
 );
@@ -43,7 +43,7 @@ client ViaFetch = openai.ResponsesClient.new(
 // ── Tainted: an IMMEDIATELY-INVOKED closure does run during `$init` ──────────
 // The counterpart to `StoredThunk` below: putting the read in a lambda only
 // helps when nothing calls the lambda. Here the call is right there.
-client InvokedThunk = openai.ResponsesClient.new(
+const InvokedThunk = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = (() -> { baml.env.get_or_panic("OPENAI_API_KEY") })(),
 );
@@ -57,7 +57,7 @@ function spawned_secret() -> string {
     await spawn { baml.env.get_or_panic("OPENAI_API_KEY") }
 }
 
-client ViaSpawn = openai.ResponsesClient.new(
+const ViaSpawn = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = spawned_secret(),
 );
@@ -67,7 +67,7 @@ client ViaSpawn = openai.ResponsesClient.new(
 // `baml.env.Ref` holding the variable's NAME. Nothing is read until the
 // credential is used at request time, so `$init` performs no io. If this ever
 // starts erroring, the whole EnvRef feature is broken.
-client LateBoundRef = openai.ResponsesClient.new(
+const LateBoundRef = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = env.OPENAI_API_KEY,
 );
@@ -84,13 +84,13 @@ function pick_eager(
     eager
 }
 
-client StoredThunk = openai.ResponsesClient.new(
+const StoredThunk = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = pick_eager("literal-key", () -> { baml.env.get_or_panic("OPENAI_API_KEY") }),
 );
 
 // ── CLEAN: a plain literal, the baseline ─────────────────────────────────────
-client LiteralKey = openai.ResponsesClient.new(
+const LiteralKey = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = "literal-key",
 );
@@ -109,7 +109,7 @@ class InitKeyStore {
     }
 }
 
-client LockedKey = openai.ResponsesClient.new(
+const LockedKey = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = InitKeyStore { key: "literal-key" }.read(),
 );
@@ -128,8 +128,7 @@ function keep(f: () -> string throws never) -> () -> string throws never { f }
 
 const KeptCallback = keep(() -> { baml.env.get_or_panic("HOME") catch (e) { _ => "" } });
 
-// A callback handed to an interface method, which may only store it: the
-// implementation is not known here, so it does not count as called now.
+// The selected implementation determines whether the callback runs.
 interface CallbackRegistry {
     function add(self, f: () -> string throws never) -> int throws never
 }
@@ -137,6 +136,14 @@ interface CallbackRegistry {
 class StoringRegistry {
     implements CallbackRegistry {
         function add(self, f: () -> string throws never) -> int throws never { 0 }
+    }
+}
+
+class CallingRegistry {
+    implements CallbackRegistry {
+        function add(self, f: () -> string throws never) -> int throws never {
+            f().length()
+        }
     }
 }
 
@@ -149,9 +156,48 @@ const RegisteredCallback = register(
     () -> { baml.env.get_or_panic("HOME") catch (e) { _ => "" } },
 );
 
+const InvokedCallback = register(
+    CallingRegistry {},
+    () -> { baml.env.get_or_panic("HOME") catch (e) { _ => "" } },
+);
+
+// A conditional call and a factory that ignores its argument are both clean.
+function maybe_apply(run: bool, f: () -> string) -> string {
+    if (run) { f() } else { "literal" }
+}
+
+function make_safe(f: () -> string) -> () -> string {
+    () -> { "literal" }
+}
+
+function use_factory(f: () -> string) -> string {
+    let key = make_safe(f);
+    key()
+}
+
+const ConditionalCallback = maybe_apply(false, () -> { baml.env.get_or_panic("HOME") });
+const IgnoredCallback = use_factory(() -> { baml.env.get_or_panic("HOME") });
+
+function identity_factory(f: () -> string) -> () -> string { f }
+
+function alias_callback(f: () -> string) -> string {
+    let copy = f;
+    let key = identity_factory(copy);
+    key()
+}
+
+const AliasedCallback = alias_callback(() -> { baml.env.get_or_panic("HOME") });
+
 // ── Tainted: a lambda called in place calls the callback it is handed ────────
 function apply_inline(f: () -> string) -> string {
     ((g) -> { g() })(f)
 }
 
 const FromInlineLambda = apply_inline(() -> { baml.env.get_or_panic("HOME") });
+
+function apply_inline_named(f: () -> string) -> string {
+    let safe = () -> { "literal" };
+    ((run: () -> string, store: () -> string) -> string { run() })(store = f, run = safe)
+}
+
+const StoredInlineCallback = apply_inline_named(() -> { baml.env.get_or_panic("HOME") });

@@ -15,10 +15,7 @@
 //! The grain is the package because the package is the unit of naming and
 //! dependency in the language — a file is not a semantic entity, and cutting
 //! a package at file boundaries would turn every intra-package reference
-//! into an import of the package itself. The one place a unit is smaller
-//! than a package is a session: each submission is a unit of the growing
-//! session package, and reaches earlier submissions' declarations as
-//! imports at [`DepSlot::SELF`].
+//! into an import of the package itself.
 //!
 //! Nothing in a unit is a rendered spelling of a foreign declaration: a
 //! declaration is addressed by *which dependency* and *which item path in
@@ -359,25 +356,4 @@ pub struct EmittedPackage {
     pub unit: CompilationUnit,
     pub record: PackageRecord,
     pub tail: Option<InitTail>,
-}
-
-/// One `let` of a session submission, as the emitter recorded it: the tail
-/// slot of the helper computing its value, and the binding it commits to.
-/// A submission's initializers are listed in execution (dependency) order;
-/// the session runs them one by one, so a throw commits the steps before it
-/// and nothing after — which is why a submission's tail carries no `$init`.
-#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
-pub struct SessionInitializer {
-    pub helper: u32,
-    pub target: ItemPath,
-}
-
-/// One session submission's compiled output: the unit holds the
-/// submission's own declarations and reaches the session package's earlier
-/// ones as imports at [`DepSlot::SELF`]; the tail holds the submission's
-/// `let` helpers, addressed by [`Self::initializers`].
-#[derive(Clone, Debug, BorshSerialize, BorshDeserialize)]
-pub struct EmittedSubmission {
-    pub package: EmittedPackage,
-    pub initializers: Vec<SessionInitializer>,
 }

@@ -26,7 +26,6 @@ pub enum AnyItem {
     Let(Id<LetItem>),
     /// A top-level `let type` parses here and is rejected by lowering.
     TypeBinding(Id<TypeBindingStmt>),
-    ClientValue(Id<ClientValueDef>),
     Test(Id<TestDef>),
     Removed(Id<RemovedItem>),
     Bogus(Id<Bogus>),
@@ -314,17 +313,6 @@ pub struct TypeAliasDef {
     pub semi: Option<Token![";"]>,
 }
 
-/// `client Name = <expr>;`
-#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ClientValueDef {
-    pub docs: List<AnyDoc>,
-    pub kw: Token!["client"],
-    pub name: Id<Name>,
-    pub eq: Token!["="],
-    pub value: Result<AnyExpr, Missing>,
-    pub semi: Option<Token![";"]>,
-}
-
 /// `test "name" with … { … }` / `testset …` — also a statement inside a
 /// testset's block.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -343,11 +331,11 @@ pub struct WithClause {
     pub items: Sep<AnyExpr, punct::Comma>,
 }
 
-/// A removed item form (`client<llm> X { … }`, `retry_policy`,
+/// A removed item form (`retry_policy`,
 /// `template_string`, `generator`, `type_builder`, `dynamic class`, a legacy
 /// `test X { functions … }`). Kept as token ranges so its diagnostic can point
 /// at it and name it; it lowers to nothing. `head` is what sits between the
-/// keyword and the name (`<llm>`, the `class` of `dynamic class`), usually
+/// keyword and the name (the `class` of `dynamic class`), usually
 /// empty; `body` is everything after the name.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RemovedItem {
@@ -733,10 +721,10 @@ impl EffectTags {
 /// the values it is handed: structural dispatch (hashing a map key, sorting,
 /// serializing) and the operator drivers.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub struct DispatchMethods(u16);
+pub struct DispatchMethods(u32);
 
 impl DispatchMethods {
-    pub const NAMES: [&'static str; 14] = [
+    pub const NAMES: [&'static str; 19] = [
         "to_string",
         "to_json",
         "from_json",
@@ -751,6 +739,11 @@ impl DispatchMethods {
         "div",
         "rem",
         "neg",
+        "bit_and",
+        "bit_or",
+        "bit_xor",
+        "shl",
+        "shr",
     ];
 
     pub const NONE: Self = Self(0);
@@ -770,7 +763,7 @@ impl DispatchMethods {
         if text == "none" {
             return Some(Self::NONE);
         }
-        let mut bits = 0u16;
+        let mut bits = 0u32;
         for word in text.split_whitespace() {
             let i = Self::NAMES.iter().position(|name| *name == word)?;
             if bits & (1 << i) != 0 {

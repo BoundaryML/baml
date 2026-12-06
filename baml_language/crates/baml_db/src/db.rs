@@ -153,7 +153,7 @@ pub struct ProjectDatabase {
     /// a query memoized while it was `None` would record no dependency and a
     /// later root on a reused database would be invisible to the memo.
     source_roots: Option<SourceRootTable>,
-    /// Per-file throw facts seeded from a previous compile (bytecode cache).
+    /// Per-file throw facts seeded from a previous compile.
     ///
     /// Same present-from-construction discipline as `source_roots`: a real
     /// `#[salsa::input]` handle created **once** (empty) in
@@ -169,15 +169,15 @@ pub struct ProjectDatabase {
     /// stdlib is installed; created once by [`Self::install_stdlib`] and
     /// re-pointed through its Salsa setter on every later install.
     lang_roots: Option<LangRootsInput>,
-    /// Stdlib packages' typed interfaces seeded from a previous compile
-    /// (bytecode cache). Same present-from-construction discipline as
+    /// Stdlib packages' typed interfaces seeded from a precomputed prefix.
+    /// Same present-from-construction discipline as
     /// `seeded_throw_facts`, so `package_interface::package_interface` reads
     /// the seed through a **tracked** dependency (an absent-then-added handle
     /// would leave a stale memo on a reused database, e.g. the LSP's
     /// long-lived `ProjectDatabase`).
     seeded_stdlib_interface: Option<SeededStdlibInterface>,
-    /// Per-function `callable_throws` values seeded from a previous compile
-    /// (bytecode cache). Same present-from-construction discipline as the
+    /// Per-function `callable_throws` values seeded from a previous compile.
+    /// Same present-from-construction discipline as the
     /// other seeds, so `callable::callable_throws` reads the seed through a
     /// **tracked** dependency.
     seeded_callable_throws: Option<SeededCallableThrows>,
@@ -903,7 +903,7 @@ impl ProjectDatabase {
     /// Mint a fresh `SourceFile` input owned by `root`.
     fn new_file(&mut self, root: SourceRoot, path: PathBuf, text: &str) -> SourceFile {
         let file_id = FileId::new(self.next_file_id.fetch_add(1, Ordering::SeqCst));
-        SourceFile::new(self, text.to_owned(), path, file_id, false, root)
+        SourceFile::new(self, text.to_owned(), path, file_id, root)
     }
 
     /// Create, revive, or update the file at `path` so that it is owned by
@@ -933,12 +933,6 @@ impl ProjectDatabase {
             if existing.text(self) != text {
                 existing.set_text(self).to(text.to_owned());
             }
-            // This is the ordinary-file path: a file that was previously a
-            // session submission (the flag is set AFTER upsert by
-            // `add_session_file`) must not keep the stale flag.
-            if existing.is_session_submission(self) {
-                existing.set_is_session_submission(self).to(false);
-            }
             let current_root = existing.source_root(self);
             if current_root == root {
                 return (existing, false);
@@ -962,11 +956,6 @@ impl ProjectDatabase {
                 Arc::make_mut(&mut self.removed_file_tombstones).remove(&path);
                 file.set_text(self).to(text.to_owned());
                 file.set_source_root(self).to(root);
-                // A revived tombstone may have been a session submission in
-                // its previous life; this path creates ordinary files.
-                if file.is_session_submission(self) {
-                    file.set_is_session_submission(self).to(false);
-                }
                 file
             }
             None => self.new_file(root, path.clone(), text),
@@ -1115,26 +1104,11 @@ impl ProjectDatabase {
         self.file_id_to_path.get(&file_id)
     }
 
-    /// Add compiler-generated source for a `Session.eval` submission to
-    /// `root`, the session's workspace. Session files use the dedicated
-    /// CST→AST lowering mode that admits persistent root bindings; ordinary
-    /// source files remain unchanged.
-    pub fn add_session_file_in(
-        &mut self,
-        root: SourceRoot,
-        path: impl AsRef<Path>,
-        content: &str,
-    ) -> SourceFile {
-        let file = self.add_or_update_file_in(root, path.as_ref(), content);
-        file.set_is_session_submission(self).to(true);
-        file
-    }
-
     // ── Seeds and mounts ─────────────────────────────────────────────────────
 
     /// Seed per-file throw facts from a previous compile of identical file
-    /// content (bytecode-cache per-file reuse); keys are full source-file path
-    /// strings, heads are located by edge path from the file's own package.
+    /// content; keys are full source-file path strings, heads are located by
+    /// edge path from the file's own package.
     ///
     /// This mutates the always-present `SeededThrowFacts` input (created in
     /// `new`) through its Salsa setter, so it bumps the revision and correctly
@@ -1792,30 +1766,6 @@ mod tests {
                 .map(|edge| edge.name.as_str())
                 .collect::<Vec<_>>()
         );
-    }
-
-    #[test]
-    fn upserts_clear_stale_session_submission_flags() {
-        let mut db = ProjectDatabase::new();
-        let workspace = db.add_source_root(workspace_spec("/ws")).unwrap();
-
-        // A live session file re-upserted as an ordinary file loses the flag
-        // (the flag is set AFTER upsert by `add_session_file`, so an
-        // ordinary upsert is the only way the file re-enters the maps).
-        let session = db.add_session_file_in(workspace, "/ws/s.baml", "let a = 1;");
-        assert!(session.is_session_submission(&db));
-        let plain = db.add_or_update_file_in(workspace, Path::new("/ws/s.baml"), "class A {}");
-        assert_eq!(plain, session, "same input, updated in place");
-        assert!(!plain.is_session_submission(&db));
-
-        // A tombstoned session file revived as an ordinary file loses the
-        // flag too.
-        let session = db.add_session_file_in(workspace, "/ws/t.baml", "let b = 2;");
-        assert!(session.is_session_submission(&db));
-        db.remove_file(Path::new("/ws/t.baml"));
-        let revived = db.add_or_update_file_in(workspace, Path::new("/ws/t.baml"), "enum E { X }");
-        assert_eq!(revived, session, "tombstone revived, not recreated");
-        assert!(!revived.is_session_submission(&db));
     }
 
     /// Revived inputs retain their identities and restore fresh-root compilation defaults.

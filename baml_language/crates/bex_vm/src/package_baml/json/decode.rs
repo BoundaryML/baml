@@ -484,7 +484,7 @@ impl Lookups {
                     .collect(),
             ),
             RealizedTy::Class(head, _) | RealizedTy::Interface(head, _, _)
-                if vm.stdlib_heads().media_kind(*head).is_some() =>
+                if super::json_media(vm, *head).is_some() =>
             {
                 (false, Vec::new())
             }
@@ -953,7 +953,7 @@ fn decode_one(
         RealizedTy::Tuple(slots) => open_tuple(vm, json, slots, path).map(Decoded::Open),
         RealizedTy::Map { key, value } => open_map(vm, json, key, value, path).map(Decoded::Open),
         RealizedTy::Class(head, _) | RealizedTy::Interface(head, _, _)
-            if vm.stdlib_heads().media_kind(*head).is_some() =>
+            if super::json_media(vm, *head).is_some() =>
         {
             decode_leaf(vm, json, ty, lookups, path).map(Decoded::Value)
         }
@@ -1627,7 +1627,7 @@ impl<'p> Structural<'p> {
             }
             RealizedTy::TypeAlias(_) => self.alias(vm, json, ty),
             RealizedTy::Class(head, type_args) => {
-                if let Some(kind) = vm.stdlib_heads().media_kind(*head) {
+                if let Some(kind) = super::json_media(vm, *head) {
                     return self.media(vm, &node, kind, *head);
                 }
                 self.class(vm, &node, *head, type_args)
@@ -1635,20 +1635,6 @@ impl<'p> Structural<'p> {
             RealizedTy::Interface(head, type_args, _) => self.class(vm, &node, *head, type_args),
             RealizedTy::Enum(head) => self.enumeration(vm, &node, *head),
             RealizedTy::EnumVariant(head, name) => self.enum_variant(vm, &node, *head, name),
-            RealizedTy::Media(kind) => {
-                let Some(kind) = kind.concrete() else {
-                    return Err(self.fail(vm, || {
-                        "cannot deserialize generic media - type must be concrete \
-                         (image|audio|video|pdf)"
-                            .into()
-                    }));
-                };
-                let wrapper = kind.wrapper_class();
-                match vm.lang_head(wrapper) {
-                    Some(head) => self.media(vm, &node, kind, head),
-                    None => Err(self.fail(vm, || format!("media class `{wrapper}` not found"))),
-                }
-            }
             RealizedTy::Uint8Array => Err(self.fail(vm, || {
                 "uint8array requires explicit encoding (use from_base64() or from_hex())".into()
             })),

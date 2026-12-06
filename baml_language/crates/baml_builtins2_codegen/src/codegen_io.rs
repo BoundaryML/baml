@@ -293,7 +293,6 @@ fn owned_rust_type(
         BamlType::Uint8Array => quote! { Vec<u8> },
         BamlType::Tuple(_)
         | BamlType::Generic(_)
-        | BamlType::Media(_)
         | BamlType::Enum(_)
         | BamlType::Union(_)
         | BamlType::StringLiteral(_) => {
@@ -546,10 +545,6 @@ fn runtime_ty_tokens(ty: &BamlType) -> TokenStream {
             let inner = runtime_ty_tokens(inner);
             quote! { baml_type::RealizedTy::optional(#inner) }
         }
-        BamlType::Media(kind) => {
-            let kind = media_kind_tokens(kind);
-            quote! { baml_type::RealizedTy::Media(#kind) }
-        }
         BamlType::Tuple(slots) => {
             let slots = slots.iter().map(runtime_ty_tokens);
             quote! { baml_type::RealizedTy::Tuple(vec![#(#slots),*].into_boxed_slice()) }
@@ -568,18 +563,6 @@ fn runtime_ty_tokens(ty: &BamlType) -> TokenStream {
         | BamlType::Generic(_) => {
             quote! { baml_type::RealizedTy::unknown() }
         }
-    }
-}
-
-/// The `baml_base::MediaKind` token for a `Media(name)` BAML type. Unknown names
-/// degrade to the catch-all `Generic` media kind (never an erased type).
-fn media_kind_tokens(name: &str) -> TokenStream {
-    match name {
-        "Image" => quote! { baml_base::MediaKind::Image },
-        "Audio" => quote! { baml_base::MediaKind::Audio },
-        "Video" => quote! { baml_base::MediaKind::Video },
-        "Pdf" => quote! { baml_base::MediaKind::Pdf },
-        _ => quote! { baml_base::MediaKind::Generic },
     }
 }
 
@@ -676,7 +659,6 @@ fn clean_rust_type(
         BamlType::Uint8Array => quote! { Vec<u8> },
         BamlType::Tuple(_)
         | BamlType::Generic(_)
-        | BamlType::Media(_)
         | BamlType::Enum(_)
         | BamlType::Union(_)
         | BamlType::StringLiteral(_) => {
@@ -1105,7 +1087,6 @@ fn mentions_runtime_built_ty(
         | BamlType::String
         | BamlType::Uint8Array
         | BamlType::Generic(_)
-        | BamlType::Media(_)
         | BamlType::Enum(_)
         | BamlType::StringLiteral(_) => false,
         BamlType::Union(members) | BamlType::Tuple(members) => members
@@ -1245,8 +1226,7 @@ impl<'a> ResourceVocab<'a> {
             BamlType::StringLiteral(_)
             | BamlType::Tuple(_)
             | BamlType::Map(..)
-            | BamlType::Generic(_)
-            | BamlType::Media(_) => panic!(
+            | BamlType::Generic(_) => panic!(
                 "`{path}`: a resource operation cannot state `{ty:?}` yet; give the type a \
                  resource-trait form"
             ),
@@ -1388,7 +1368,6 @@ impl<'a> ResourceVocab<'a> {
             | BamlType::StringLiteral(_)
             | BamlType::Map(..)
             | BamlType::Generic(_)
-            | BamlType::Media(_)
             | BamlType::Enum(_) => {}
         }
     }
@@ -1440,7 +1419,6 @@ fn union_variant(ty: &BamlType, path: &str) -> syn::Ident {
         | BamlType::Map(..)
         | BamlType::Optional(_)
         | BamlType::Generic(_)
-        | BamlType::Media(_)
         | BamlType::Union(_) => panic!("`{path}`: a resource union member `{ty:?}` has no variant"),
     }
 }
@@ -1723,7 +1701,6 @@ fn plain_value(ty: &BamlType) -> bool {
         BamlType::Tuple(_)
         | BamlType::Map(..)
         | BamlType::Generic(_)
-        | BamlType::Media(_)
         | BamlType::Named(_)
         | BamlType::Enum(_)
         | BamlType::Union(_)

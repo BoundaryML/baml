@@ -1362,7 +1362,7 @@ impl<'db> Builder<'db> {
             let lang = baml_compiler2_hir::package::lang_roots(db);
             let mut index: FxHashMap<DeclName, Vec<FunctionLoc<'db>>> = FxHashMap::default();
             for root in LangPackage::ALL.into_iter().filter_map(|p| lang.get(p)) {
-                for &block in baml_compiler2_hir_ty::interfaces::package_impl_locs(db, root) {
+                for &block in baml_compiler2_hir_ty::impls::package_impl_locs(db, root) {
                     let Ok(data) = baml_compiler2_hir_ty::interfaces::impl_data(db, block).as_ref()
                     else {
                         continue;

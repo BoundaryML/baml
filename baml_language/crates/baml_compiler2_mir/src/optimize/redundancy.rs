@@ -14,8 +14,8 @@
 use std::collections::HashMap;
 
 use crate::{
-    BlockId, Constant, Local, MirFunctionBody, Operand, Place, RuntimeTy, Rvalue, StatementKind,
-    Terminator, UnaryOp,
+    BinOp, BlockId, Constant, Local, MirFunctionBody, Operand, OperandKind, Place, RuntimeTy,
+    Rvalue, StatementKind, Terminator, UnaryOp,
     memory::{self, Resources},
 };
 
@@ -86,10 +86,12 @@ enum Value {
 /// the first evaluation did not trap, neither does the second.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Expression {
-    /// The operator by discriminant: operand types decide which operation it
-    /// is, and the same operands have the same types.
-    Binary(u8, Value, Value),
-    Unary(u8, Value),
+    /// A typed instruction, which names its operation.
+    Binary(BinOp, OperandKind, Value, Value),
+    Unary(UnaryOp, Value),
+    Convert(OperandKind, OperandKind, Value),
+    /// `is_type(_, null)`.
+    IsNull(Value),
     /// A read through a field or index projection.
     Read(Place),
     Len(Place),
@@ -124,8 +126,10 @@ impl Expression {
     /// Instructions the VM runs to evaluate this where it is used.
     fn cost(&self) -> usize {
         match self {
-            Self::Binary(_, left, right) => left.cost() + right.cost() + 1,
-            Self::Unary(_, operand) => operand.cost() + 1,
+            Self::Binary(_, _, left, right) => left.cost() + right.cost() + 1,
+            Self::Unary(_, operand) | Self::Convert(_, _, operand) | Self::IsNull(operand) => {
+                operand.cost() + 1
+            }
             Self::Read(place) => place_cost(place),
             Self::Len(place) => place_cost(place) + 1,
         }
@@ -136,11 +140,13 @@ impl Expression {
     fn reads(&self) -> Resources {
         let mut out = Resources::default();
         match self {
-            Self::Binary(_, left, right) => {
+            Self::Binary(_, _, left, right) => {
                 left.reads(&mut out);
                 right.reads(&mut out);
             }
-            Self::Unary(_, operand) => operand.reads(&mut out),
+            Self::Unary(_, operand) | Self::Convert(_, _, operand) | Self::IsNull(operand) => {
+                operand.reads(&mut out);
+            }
             Self::Read(place) => memory::place_reads(place, &mut out),
             Self::Len(place) => {
                 memory::place_reads(place, &mut out);
@@ -227,14 +233,22 @@ impl Available {
 
     fn expression(&self, rvalue: &Rvalue<'_>) -> Option<Expression> {
         match rvalue {
-            Rvalue::BinaryOp { op, left, right } => Some(Expression::Binary(
-                *op as u8,
+            Rvalue::BinaryOp {
+                op,
+                kind,
+                left,
+                right,
+            } => Some(Expression::Binary(
+                *op,
+                *kind,
                 self.value(left)?,
                 self.value(right)?,
             )),
-            Rvalue::UnaryOp { op, operand } => {
-                Some(Expression::Unary(*op as u8, self.value(operand)?))
+            Rvalue::UnaryOp { op, operand } => Some(Expression::Unary(*op, self.value(operand)?)),
+            Rvalue::Convert { from, to, operand } => {
+                Some(Expression::Convert(*from, *to, self.value(operand)?))
             }
+            Rvalue::IsType { .. } => Some(Expression::IsNull(self.value(rvalue.null_test()?)?)),
             Rvalue::Use(Operand::Copy(place @ (Place::Field { .. } | Place::Index { .. }))) => {
                 Some(Expression::Read(self.place(place)?))
             }
@@ -316,7 +330,7 @@ fn walk_block(
         let held = expression.and_then(|id| Some((id, *available.values.get(&id)?)));
         available.kill(
             expressions,
-            memory::statement_clobbers(body, model, &assignment.kind),
+            memory::statement_clobbers(model, &assignment.kind),
         );
         let StatementKind::Assign { destination, .. } = &assignment.kind else {
             continue;
@@ -514,9 +528,14 @@ fn feeds_next_evaluation(block: &crate::BasicBlock<'_>, statement: usize, holder
                 value:
                     Rvalue::Use(operand)
                     | Rvalue::UnaryOp { operand, .. }
+                    | Rvalue::Convert { operand, .. }
                     | Rvalue::BinaryOp { left: operand, .. },
                 ..
             } => reads_holder(operand),
+            StatementKind::Assign {
+                value: value @ Rvalue::IsType { operand, .. },
+                ..
+            } if value.null_test().is_some() => reads_holder(operand),
             _ => false,
         };
     }
@@ -619,9 +638,15 @@ fn reuse_available_values(body: &mut MirFunctionBody<'_>) {
         }
     }
 
-    let reuse = |body: &mut MirFunctionBody<'_>, block: usize, statement: usize, holder| {
-        if let StatementKind::Assign { value, .. } =
-            &mut body.blocks[block].statements[statement].kind
+    // A copy keeps its type: an evaluation into a local of another type
+    // than the holder's is left as it is.
+    let reuse = |body: &mut MirFunctionBody<'_>, block: usize, statement: usize, holder: Local| {
+        let holder_ty = body.locals[holder.0].ty.clone();
+        if let StatementKind::Assign {
+            destination: Place::Local(destination),
+            value,
+        } = &mut body.blocks[block].statements[statement].kind
+            && body.locals[destination.0].ty == holder_ty
         {
             *value = Rvalue::Use(Operand::Copy(Place::Local(holder)));
         }
@@ -768,6 +793,8 @@ mod tests {
             span: None,
             scope_span: None,
             is_captured: false,
+            maybe_omitted: false,
+            checked_unknown: false,
         }
     }
 
@@ -775,6 +802,7 @@ mod tests {
         MirFunctionBody {
             blocks,
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: (0..locals).map(|_| local(RuntimeTy::int())).collect(),
         }
     }
@@ -813,6 +841,7 @@ mod tests {
     fn divide(left: usize, right: usize) -> Rvalue<'static> {
         Rvalue::BinaryOp {
             op: BinOp::Div,
+            kind: OperandKind::Int,
             left: Operand::copy_local(Local(left)),
             right: Operand::copy_local(Local(right)),
         }
@@ -840,12 +869,11 @@ mod tests {
     }
 
     fn call(target: usize) -> Terminator<'static> {
-        Terminator::Call {
+        Terminator::CallValue {
             has_trace: false,
-            argument_layout: None,
+            layout: baml_type::CallLayout::default(),
             callee: Operand::copy_local(Local(1)),
             args: Vec::new(),
-            ntypeargs: 0,
             destination: Place::Local(Local(0)),
             target: BlockId(target),
             unwind: None,

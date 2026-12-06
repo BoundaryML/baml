@@ -23,9 +23,9 @@ class Invoice {
 }
 
 // Clients are ordinary values, wrapped to add retries and fallbacks.
-client Fast = openai.ResponsesClient.new(model = "gpt-6-luna", api_key = env.OPENAI_API_KEY);
+const Fast = openai.ResponsesClient.new(model = "gpt-6-luna", api_key = env.OPENAI_API_KEY);
 
-client Reliable = ai.clients.Retry.new(inner = Fast, max_attempts = 3);
+const Reliable = ai.clients.Retry.new(inner = Fast, max_attempts = 3);
 
 function Extract(raw: string) -> Invoice {
     client: Reliable

@@ -117,6 +117,11 @@ pub struct Class {
     /// [`Self::crossing`], which every crossing in either direction asks.
     pub declared_crossing: baml_type::ClassCrossing,
 
+    /// Set when the class implements `baml.media.Media`, so an instance is
+    /// media to prompts, JSON and recordings: the kind of a `baml.media`
+    /// class, `Generic` for any other.
+    pub media: Option<baml_type::MediaKind>,
+
     /// This class's head identity: assigned by the linker (`CLASS_BASE +` the
     /// class's object index in the image) or, for a runtime-created class,
     /// minted fresh by the grafter; in a unit it holds the class's own object

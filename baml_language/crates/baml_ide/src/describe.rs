@@ -19,8 +19,8 @@ use baml_compiler2_hir::{
 use baml_syntax::{
     index::TreeIndex,
     nodes::{
-        ClassDef, ClientValueDef, EnumDef, EnumVariant, Field, FileTree, FunctionDef, InterfaceDef,
-        LetItem, RemovedItem, TestDef, TypeAliasDef,
+        ClassDef, EnumDef, EnumVariant, Field, FileTree, FunctionDef, InterfaceDef, LetItem,
+        RemovedItem, TestDef, TypeAliasDef,
     },
     token::{TokenAtOffset, TokenKind},
     tree::{AnyNode as _, AnyNodeId},
@@ -111,7 +111,7 @@ pub enum SymbolKind {
         /// Impl blocks whose head names this interface.
         implementations: Vec<ImplRow>,
     },
-    /// Any other top-level item (function, enum, type alias, client, …).
+    /// Any other top-level item (function, enum, type alias, global, …).
     Item {
         kind: ItemKind,
         /// See [`SymbolKind::canonical_fqn`].
@@ -143,7 +143,6 @@ pub enum ConcreteTypeKind {
 pub enum ItemKind {
     TypeAlias,
     Function,
-    Client,
     Let,
 }
 
@@ -175,7 +174,6 @@ impl SymbolKind {
             SymbolKind::Item { kind, .. } => match kind {
                 ItemKind::TypeAlias => DefinitionKind::TypeAlias,
                 ItemKind::Function => DefinitionKind::Function,
-                ItemKind::Client => DefinitionKind::Client,
                 ItemKind::Let => DefinitionKind::Let,
             },
             SymbolKind::Member { kind, .. } => match kind {
@@ -248,7 +246,6 @@ fn classify_definition_kind(kind: DefinitionKind) -> KindClass {
         DefinitionKind::Interface => KindClass::Interface,
         DefinitionKind::TypeAlias => KindClass::Item(ItemKind::TypeAlias),
         DefinitionKind::Function => KindClass::Item(ItemKind::Function),
-        DefinitionKind::Client => KindClass::Item(ItemKind::Client),
         DefinitionKind::Let => KindClass::Item(ItemKind::Let),
         DefinitionKind::Field => KindClass::Member(MemberKind::Field),
         DefinitionKind::AssociatedType => KindClass::Member(MemberKind::AssociatedType),
@@ -1096,10 +1093,7 @@ fn is_item_node(id: AnyNodeId) -> bool {
         || id.cast::<EnumDef>().is_some()
         || id.cast::<TestDef>().is_some()
         || id.cast::<TypeAliasDef>().is_some()
-        // A global variable (file-scope `const`) and a `client Name = …`
-        // declaration: top-level bindings.
         || id.cast::<LetItem>().is_some()
-        || id.cast::<ClientValueDef>().is_some()
         || id.cast::<RemovedItem>().is_some()
 }
 

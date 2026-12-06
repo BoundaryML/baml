@@ -1,8 +1,6 @@
 //! The layout: package-major in set order — each package's buckets, then
 //! its tail — and, separately, the order the tails' `$init`s execute in.
 
-use std::collections::{BTreeMap, BTreeSet};
-
 use baml_base::Name;
 use baml_linker_types::InitTail;
 
@@ -50,8 +48,7 @@ impl LayoutOrder {
             )));
         }
         // A tail is placed only when its `$init` names it. Objects nothing
-        // names would go unplaced while operands still reached for them — the
-        // shape a session submission has, which never links statically — so
+        // names would go unplaced while operands still reached for them, so
         // the linker refuses it outright.
         if tail.init.is_none() && !(tail.objects.is_empty() && tail.slot_objects.is_empty()) {
             return Err(LinkError::invalid(format!(
@@ -91,80 +88,30 @@ impl LayoutOrder {
 /// all packages is not acyclic; only two MEMBERS that reach each other are an
 /// error ([`LinkError::InitCycle`]). Reach is transitive, so with no such
 /// pair the order it induces on the members is a strict partial order, and
-/// every member is placed.
+/// every member is placed. The rule is [`baml_base::package_order::init_order`],
+/// which every consumer that orders initialization shares.
 fn init_order(
     set: &LinkSet<'_>,
     members: &[LinkPackageId],
 ) -> Result<Vec<LinkPackageId>, LinkError> {
-    let reach = |from: LinkPackageId| -> BTreeSet<LinkPackageId> {
-        let mut reached = BTreeSet::new();
-        let mut stack = vec![from];
-        while let Some(id) = stack.pop() {
-            for edge in &set.package(id).edges {
-                if reached.insert(edge.target) {
-                    stack.push(edge.target);
-                }
-            }
-        }
-        reached
-    };
-    // Each member's prerequisites: the other members it reaches.
-    let prerequisites: BTreeMap<LinkPackageId, Vec<LinkPackageId>> = members
+    let edges: Vec<Vec<usize>> = set
+        .packages
         .iter()
-        .map(|&id| {
-            let reached = reach(id);
-            let before = members
+        .map(|package| {
+            package
+                .edges
                 .iter()
-                .copied()
-                .filter(|&other| other != id && reached.contains(&other))
-                .collect();
-            (id, before)
+                .map(|edge| edge.target.0 as usize)
+                .collect()
         })
         .collect();
-    for (&id, before) in &prerequisites {
-        if let Some(&other) = before
-            .iter()
-            .find(|&&other| other > id && prerequisites[&other].contains(&id))
-        {
-            return Err(LinkError::InitCycle {
-                package: set.name(id).clone(),
-                other: set.name(other).clone(),
-            });
-        }
-    }
-
-    let mut dependents: BTreeMap<LinkPackageId, Vec<LinkPackageId>> = BTreeMap::new();
-    let mut waiting: BTreeMap<LinkPackageId, usize> = BTreeMap::new();
-    for (&id, before) in &prerequisites {
-        waiting.insert(id, before.len());
-        for &prerequisite in before {
-            dependents.entry(prerequisite).or_default().push(id);
-        }
-    }
-    let mut ready: BTreeSet<LinkPackageId> = waiting
-        .iter()
-        .filter(|(_, count)| **count == 0)
-        .map(|(&id, _)| id)
-        .collect();
-    let mut order = Vec::with_capacity(members.len());
-    while let Some(id) = ready.pop_first() {
-        order.push(id);
-        for &dependent in dependents.get(&id).into_iter().flatten() {
-            let count = waiting
-                .get_mut(&dependent)
-                .unwrap_or_else(|| unreachable!("every dependent is a member"));
-            *count -= 1;
-            if *count == 0 {
-                ready.insert(dependent);
-            }
-        }
-    }
-    debug_assert_eq!(
-        order.len(),
-        members.len(),
-        "with no two members reaching each other, every member is placed"
-    );
-    Ok(order)
+    let members: Vec<usize> = members.iter().map(|id| id.0 as usize).collect();
+    baml_base::package_order::init_order(&edges, &members)
+        .map(|order| order.into_iter().map(LinkPackageId::of).collect())
+        .map_err(|cycle| LinkError::InitCycle {
+            package: set.name(LinkPackageId::of(cycle.package)).clone(),
+            other: set.name(LinkPackageId::of(cycle.other)).clone(),
+        })
 }
 
 /// Every unit's and tail's slot layout.

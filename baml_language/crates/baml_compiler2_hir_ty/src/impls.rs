@@ -599,7 +599,6 @@ pub(crate) fn is_concrete_receiver(ty: &Ty) -> bool {
             | InferTy::Bool
             | InferTy::Null
             | InferTy::Uint8Array
-            | InferTy::Media(..)
             | InferTy::List(..)
             | InferTy::Map { .. }
             | InferTy::Future(..)
@@ -785,6 +784,68 @@ impl<'db> ResolvedImpl<'db> {
     pub fn block(&self) -> crate::extern_loc::ImplRef<'db> {
         self.facts.block()
     }
+
+    /// The impl's generic params realized through the match, in
+    /// declaration order: the owner frame of any method the impl provides.
+    pub fn realized_frame(&self) -> Vec<Ty> {
+        self.facts
+            .generic_params()
+            .iter()
+            .map(|(param, _)| {
+                self.bindings.get(param).cloned().unwrap_or_else(|| {
+                    unreachable!("matched impl left generic `{}` unbound", param.name())
+                })
+            })
+            .collect()
+    }
+
+    /// The function that runs for method `name` on `self_ty` through this
+    /// impl, with the instantiation of that function's owner frame: the
+    /// method the impl provides, at [`Self::realized_frame`]; otherwise the
+    /// interface's default body, at `[Self = self_ty, interface
+    /// generics..]`. Source and served impls and interfaces alike. `None`
+    /// when the interface has no body for the method.
+    pub fn method_with_frame(
+        &self,
+        db: &'db dyn baml_compiler2_hir::Db,
+        self_ty: &Ty,
+        name: &Name,
+    ) -> Option<(crate::extern_loc::FunctionRef<'db>, Vec<Ty>)> {
+        if let Some(provided) = self.provided_method(db, name) {
+            return Some((provided, self.realized_frame()));
+        }
+        let implemented = self.implemented();
+        let default = interface_default_body(db, &implemented.name, name)?;
+        let mut frame = Vec::with_capacity(1 + implemented.generics.len());
+        frame.push(self_ty.clone());
+        frame.extend(implemented.generics.iter().cloned());
+        Some((default, frame))
+    }
+}
+
+/// The default body interface `interface` gives its method `name`, wherever
+/// the interface is declared; `None` for a required method or one it does
+/// not declare.
+pub fn interface_default_body<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    interface: &DeclName,
+    name: &Name,
+) -> Option<crate::extern_loc::FunctionRef<'db>> {
+    let Some(baml_compiler2_hir::contributions::Definition::Interface(source)) =
+        crate::facts::definition_of(db, interface)
+    else {
+        return crate::extern_loc::extern_interface_default(db, interface, name)
+            .map(baml_compiler2_hir::loc::DeclRef::External);
+    };
+    baml_compiler2_hir::item_data::interface_data(db, source)
+        .methods
+        .iter()
+        .copied()
+        .find(|&method| {
+            baml_compiler2_hir::item_data::function_data(db, method).name == *name
+                && baml_compiler2_hir::item_data::function_has_body(db, method)
+        })
+        .map(baml_compiler2_hir::loc::DeclRef::Source)
 }
 
 /// The realized value of associated `member` under a resolved impl: the
@@ -1274,7 +1335,7 @@ fn impls_for_type_cached<'db>(
             // `impl_facts` poisons a phantom-param header at resolution
             // (E0135's impls never produce facts), and the guard above
             // skipped candidates whose params only the interface goal could
-            // bind. Pinned because `realized_impl_frame` realizes the frame
+            // bind. Pinned because `ResolvedImpl::realized_frame` realizes the frame
             // with `unreachable!` on an absent binding.
             debug_assert!(
                 params.iter().all(|param| bindings.contains_key(param)),
@@ -2076,7 +2137,6 @@ fn collect_packages(lang: baml_base::LangRoots, ty: &Ty, out: &mut Vec<baml_base
             | InferTy::Bool
             | InferTy::Null
             | InferTy::Uint8Array
-            | InferTy::Media(..)
             | InferTy::List(..)
             | InferTy::Map { .. }
             | InferTy::Future(..)
@@ -2459,66 +2519,6 @@ pub fn matched_impl_facts<'db>(
             block,
             facts: extern_impl_facts(db, block),
         },
-    }
-}
-
-/// The `(Self, interface)` a statically matched impl's method is reached
-/// through, realized at the frame the resolution carries
-/// (`MemberDeclarer::ImplMethod::frame_type_args`, the instantiation of
-/// `func`'s owner frame). What a type-keyed virtual reference resolves the
-/// same impl from at runtime: a reference reached through a concrete type
-/// keys on the type, never on the body — coherence guarantees the same
-/// impl answers.
-///
-/// Total, in the closed vocabulary: the carried frame is plain (ground
-/// after writeback), so its image is closed by construction and so is
-/// everything realized through it.
-pub fn concrete_callee_target<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    block: crate::extern_loc::ImplRef<'db>,
-    func: crate::extern_loc::FunctionRef<'db>,
-    frame: &[baml_type::Ty],
-) -> (ClosedTy, ClosedInterface) {
-    use crate::callable::{CallableOwnerKind, callable_owner_kind};
-    let facts = matched_impl_facts(db, block);
-    match callable_owner_kind(db, func) {
-        // An adopted default: the interface's own frame, `[Self,
-        // interface generics..]`, already realized.
-        CallableOwnerKind::Interface => {
-            let Some((self_ty, interface_args)) = frame.split_first() else {
-                unreachable!("an interface method's frame opens with `Self`")
-            };
-            (
-                ClosedTy::from_plain(self_ty),
-                ClosedInterface::new(
-                    facts.interface().name.clone(),
-                    interface_args.iter().map(ClosedTy::from_plain).collect(),
-                    Box::new([]),
-                ),
-            )
-        }
-        // A provided method: the impl's generics, bound in declaration
-        // order; the for-target and interface target realize through them.
-        CallableOwnerKind::Impl => {
-            let params = facts.generic_params();
-            debug_assert_eq!(
-                params.len(),
-                frame.len(),
-                "a matched impl binds every declared generic"
-            );
-            let bindings: FxHashMap<ParamTy, ClosedTy> = params
-                .iter()
-                .zip(frame)
-                .map(|((param, _), ty)| (param.clone(), ClosedTy::from_plain(ty)))
-                .collect();
-            (
-                facts.for_ty_pattern().substitute_bindings(&bindings),
-                facts.interface().substitute_bindings(&bindings),
-            )
-        }
-        CallableOwnerKind::Free | CallableOwnerKind::Class => {
-            unreachable!("a statically matched impl's method is impl- or interface-owned")
-        }
     }
 }
 

@@ -11,7 +11,7 @@ import { SIGNUP } from '@/components/home/links';
 import { LANGS, SAMPLES } from './code';
 import { Start } from './start';
 
-// The /adopt page: the homepage's three ways in, small, then each one in full. How BAML works is
+// The /adopt page expands on the homepage's adoption paths. How BAML works is
 // its own page, /how-baml-works, linked from the contents.
 // The language picked anywhere on the page is the language everywhere on it.
 
@@ -130,12 +130,11 @@ function Incremental() {
   );
 }
 
-// ---------- the guide: three routes, the recommended one first ----------
+// ---------- the guide, with the recommended route first ----------
 
 type Step = { body: ReactNode; code?: string };
 
-/** Boundary Cloud's early access, which every route goes through: first for OTel, last for the
- *  others, where it's what gets you hyperobservability in production. */
+/** Boundary Cloud early access brings hyperobservability to production. */
 function EarlyAccess({ children }: { children: ReactNode }) {
   return (
     <a
@@ -193,32 +192,6 @@ const ROUTES: {
     steps: [],
     title: 'Adopt BAML incrementally',
     when: 'BAML generates a typed SDK for most languages, so your app calls it like its own code.',
-  },
-  {
-    id: 'otel',
-    steps: [
-      {
-        body: (
-          <>
-            Boundary Cloud is in early access.{' '}
-            <EarlyAccess>Get early access</EarlyAccess> to start.
-          </>
-        ),
-      },
-      {
-        body: 'Point the OpenTelemetry exporter your services already use at Boundary Cloud.',
-        code: 'OTEL_EXPORTER_OTLP_ENDPOINT=<your Boundary Cloud endpoint>',
-      },
-      {
-        body: 'Redeploy. No code changes, in any language.',
-      },
-    ],
-    title: 'Send your OTel traces to Boundary Cloud',
-    warning: {
-      label: 'Good to know',
-      text: 'Since it’s OTel, we can’t do much for performance or storage.',
-    },
-    when: 'Works with whatever your backend is written in.',
   },
   {
     facts: true,
@@ -308,7 +281,7 @@ function Route({ r }: { r: (typeof ROUTES)[number] }) {
   );
 }
 
-/** The /adopt page: the three ways in, each in full. `html` is every code sample, highlighted on the server (./highlight.ts). */
+/** The adoption paths and their server-highlighted code samples. */
 export function AdoptGuide({ html }: { html: Record<string, string> }) {
   const [at, setAt] = usePinnedLang();
   const [sample, setSample] = useState(0);
@@ -322,7 +295,7 @@ export function AdoptGuide({ html }: { html: Record<string, string> }) {
             </h1>
             <Start />
             <nav aria-label="On this page" className="mt-10 md:mt-14">
-              <ol className="grid gap-px overflow-hidden rounded-xl border border-rule bg-rule sm:grid-cols-2 lg:grid-cols-4">
+              <ol className="grid gap-px overflow-hidden rounded-xl border border-rule bg-rule sm:grid-cols-3">
                 {[
                   ...ROUTES.map((r) => ({
                     href: `#${r.id}`,

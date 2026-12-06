@@ -63,11 +63,7 @@ pub trait Db: salsa::Database {
     /// Per-file throw-analysis facts seeded from a previous compile.
     ///
     /// When present, `throw_inference::file_throw_facts` returns the seeded
-    /// facts for a file instead of re-walking its body — the bytecode
-    /// cache's per-file reuse sets this for files whose content is
-    /// unchanged (facts are a pure function of file content + name
-    /// resolution, and the cache's dirty-set analysis re-walks any file
-    /// whose resolution-relevant surroundings changed). Defaults to `None`:
+    /// facts for a file instead of re-walking its body. Defaults to `None`:
     /// every other database compiles honestly.
     fn seeded_throw_facts(&self) -> Option<inputs::SeededThrowFacts> {
         None
@@ -81,9 +77,9 @@ pub trait Db: salsa::Database {
     /// removing the cold-typecheck floor a fresh process otherwise pays to
     /// re-normalize every stdlib signature/class/alias before it can typecheck
     /// user code. The stdlib is a compiler-build constant (no user file can
-    /// contribute to a stdlib package), so the CLI caches this once per compiler
-    /// build under `bex_cache::stdlib_interface_key` and seeds it back on every
-    /// compile. Defaults to `None`: every other database compiles honestly.
+    /// contribute to a stdlib package), so harnesses with a precomputed stdlib
+    /// prefix can seed it once per database. Defaults to `None`: every other
+    /// database compiles honestly.
     fn seeded_stdlib_interface(&self) -> Option<inputs::SeededStdlibInterface> {
         None
     }
@@ -92,12 +88,10 @@ pub trait Db: salsa::Database {
     /// (source path, item-tree `LocalItemId`).
     ///
     /// When present, `callable::callable_throws` returns the seeded `Ty` for a
-    /// clean function instead of inferring its body — the bytecode cache sets
-    /// this for functions the per-file reuse plan proved unchanged (both their
-    /// own body and their transitive throw contributors are stable, per the
-    /// throws-taint closure). Cutting `callable_throws` removes the last cold
-    /// `infer_scope_types` pull a dirty file otherwise forces on its clean
-    /// callees. Defaults to `None`: every other database infers honestly.
+    /// clean function instead of inferring its body. Cutting `callable_throws`
+    /// removes the last cold `infer_scope_types` pull a dirty file otherwise
+    /// forces on its clean callees. Defaults to `None`: every other database
+    /// infers honestly.
     fn seeded_callable_throws(&self) -> Option<inputs::SeededCallableThrows> {
         None
     }
@@ -177,13 +171,8 @@ pub fn file_ast(db: &dyn Db, file: SourceFile) -> FileAst {
                 .join(".")
         )
     };
-    let lower = if file.is_session_submission(db) {
-        baml_compiler2_ast::lower_tree::lower_session_file
-    } else {
-        baml_compiler2_ast::lower_tree::lower_file
-    };
     let (mut items, diagnostics, env_var_refs) =
-        lower(&tree, Some(path.as_path()), Some(&test_owner));
+        baml_compiler2_ast::lower_tree::lower_file(&tree, Some(path.as_path()), Some(&test_owner));
     if package.root.exclude_tests(db) {
         // Both test forms lower into a per-file registrar and the global that
         // holds it. Remove them before
@@ -199,8 +188,7 @@ pub fn file_ast(db: &dyn Db, file: SourceFile) -> FileAst {
             ),
             _ => true,
         });
-    } else if !file.is_session_submission(db)
-        && baml_compiler2_ast::lower_tree::items::has_top_level_tests(&tree)
+    } else if baml_compiler2_ast::lower_tree::items::has_top_level_tests(&tree)
         && package_test_files(db, package.root).first() == Some(&file)
     {
         // The package's first test file also declares the package's list of
@@ -233,8 +221,7 @@ pub fn file_ast(db: &dyn Db, file: SourceFile) -> FileAst {
 
 /// The files of package `root` that declare top-level tests, ordered by
 /// root-relative path: the order the package's `$tests` lists them in, and so
-/// the order their tests are discovered in. A Session submission declares no
-/// test global and is not listed.
+/// the order their tests are discovered in.
 #[salsa::tracked(returns(ref))]
 pub fn package_test_files(db: &dyn Db, root: baml_base::SourceRoot) -> Vec<SourceFile> {
     let mut files: Vec<(std::path::PathBuf, SourceFile)> = root
@@ -242,10 +229,9 @@ pub fn package_test_files(db: &dyn Db, root: baml_base::SourceRoot) -> Vec<Sourc
         .iter()
         .copied()
         .filter(|&file| {
-            !file.is_session_submission(db)
-                && baml_compiler2_ast::lower_tree::items::has_top_level_tests(
-                    &baml_parser::typed_tree(db, file),
-                )
+            baml_compiler2_ast::lower_tree::items::has_top_level_tests(&baml_parser::typed_tree(
+                db, file,
+            ))
         })
         .map(|file| (file_package::root_relative_path(db, file), file))
         .collect();

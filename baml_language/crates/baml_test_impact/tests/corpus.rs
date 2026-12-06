@@ -170,7 +170,7 @@ fn the_corpus_is_analyzed_completely_and_narrowly() {
 /// ```
 ///
 /// A function the recording names but does not define (code compiled at run
-/// time by `reflect.Session.eval` or `Package.compile`) has no location, and
+/// time by `reflect.Package.compile`) has no location, and
 /// is counted, not checked: its source is a string inside a declaration the
 /// test reaches.
 #[test]

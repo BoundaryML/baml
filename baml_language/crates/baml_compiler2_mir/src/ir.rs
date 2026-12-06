@@ -24,6 +24,133 @@ pub type TyTemplate = baml_type::TyTemplate<DeclName>;
 pub type TyTemplateInterface = baml_type::TyTemplateInterface<DeclName>;
 use subenum::subenum;
 
+/// The union of `members` as one type, in its [canonical spelling](canonical_ty).
+pub(crate) fn union_of(
+    db: &dyn crate::Db,
+    members: impl IntoIterator<Item = RuntimeTy>,
+) -> RuntimeTy {
+    canonical_ty(db, RuntimeTy::union(members))
+}
+
+/// `ty` in the one spelling every local MIR declares has: each union, at
+/// any depth, flat, without repeats or `never`, with its members in the
+/// derived order of types, `never` when it has none, its member when it has
+/// one, and `unknown` when one of them is `unknown` (as the checker reads
+/// such a union). A recursive alias is spelled by its name: a union that
+/// holds every member of the alias's definition holds the alias instead
+/// (the checker unfolds one when it narrows), and a member the alias holds
+/// is not repeated beside it. An alias another alias's definition names
+/// counts as held once its own definition is, so the spelling does not
+/// depend on the order the aliases appear in. The checker and MIR's own constructions spell
+/// one type in different ways, and a type compared by equality has to be
+/// spelled one way.
+pub fn canonical_ty(db: &dyn crate::Db, ty: RuntimeTy) -> RuntimeTy {
+    use baml_type::{Ty, normalize::TypeContext};
+    /// The canonical spelling of `ty`, folding the definitions in `folds`
+    /// (each alias with the members of its definition) back to the alias.
+    fn canonical(ty: &Ty<DeclName>, folds: &[(DeclName, Vec<Ty<DeclName>>)]) -> Ty<DeclName> {
+        baml_type::unify::rewrite_ty(ty, &mut |node| {
+            let Ty::Union(members) = node else {
+                return None;
+            };
+            let mut flat: Vec<Ty<DeclName>> = Vec::new();
+            for member in members.iter().map(|member| canonical(member, folds)) {
+                let parts = match member {
+                    Ty::Union(parts) => parts.into_vec(),
+                    member => vec![member],
+                };
+                for part in parts {
+                    if !matches!(part, Ty::Never) && !flat.contains(&part) {
+                        flat.push(part);
+                    }
+                }
+            }
+            if flat.iter().any(|member| matches!(member, Ty::Unknown)) {
+                return Some(Ty::Unknown);
+            }
+            // The aliases the union holds: one that is a member, and one whose
+            // definition's members are all held, as members or by another
+            // held alias. Found to a fixed point over what is held, so the
+            // answer does not depend on the order the aliases are tried in.
+            let mut held: Vec<(Ty<DeclName>, &[Ty<DeclName>])> = Vec::new();
+            let mut cover = flat.clone();
+            loop {
+                let before = held.len();
+                for (name, definition) in folds {
+                    let alias = Ty::TypeAlias(name.clone());
+                    if held.iter().any(|(other, _)| *other == alias) {
+                        continue;
+                    }
+                    if cover.contains(&alias)
+                        || definition.iter().all(|member| cover.contains(member))
+                    {
+                        cover.push(alias.clone());
+                        cover.extend(definition.iter().cloned());
+                        held.push((alias, definition));
+                    }
+                }
+                if held.len() == before {
+                    break;
+                }
+            }
+            // A held alias stands for its definition's members. In the order
+            // of types, so that of two aliases that hold each other the
+            // first stays.
+            held.sort();
+            for (alias, _) in &held {
+                if !flat.contains(alias) {
+                    flat.push(alias.clone());
+                }
+            }
+            for (alias, definition) in &held {
+                if flat.contains(alias) {
+                    flat.retain(|member| member == alias || !definition.contains(member));
+                }
+            }
+            flat.sort();
+            Some(match flat.len() {
+                0 => Ty::Never,
+                1 => flat.pop().expect("one member"),
+                _ => Ty::Union(flat.into()),
+            })
+        })
+    }
+    let ty = Ty::from(ty);
+    // The recursive aliases `ty` names (an unfolded definition names its own
+    // alias inside), each with the members of its definition.
+    let mut names: Vec<DeclName> = Vec::new();
+    collect_aliases(&ty, &mut names);
+    let folds: Vec<(DeclName, Vec<Ty<DeclName>>)> = if names.is_empty() {
+        Vec::new()
+    } else {
+        let facts = baml_compiler2_hir_ty::facts::Facts::new(db);
+        names
+            .into_iter()
+            .filter_map(|name| {
+                let Ty::Union(members) = canonical(&facts.alias_def(&name)?, &[]) else {
+                    return None;
+                };
+                Some((name, members.into_vec()))
+            })
+            .collect()
+    };
+    RuntimeTy::try_from(&canonical(&ty, &folds))
+        .expect("respelling a run-time type's unions keeps it a run-time type")
+}
+
+/// Every alias `ty` names, once each.
+fn collect_aliases(ty: &baml_type::Ty<DeclName>, names: &mut Vec<DeclName>) {
+    use baml_type::Ty;
+    baml_type::unify::rewrite_ty(ty, &mut |node| {
+        if let Ty::TypeAlias(name) = node
+            && !names.contains(name)
+        {
+            names.push(name.clone());
+        }
+        None
+    });
+}
+
 // ============================================================================
 // Optimization Level
 // ============================================================================
@@ -73,6 +200,27 @@ pub struct MirFunctionBody<'db> {
     pub entry: BlockId,
     /// Local variable declarations.
     pub locals: Vec<LocalDecl>,
+    /// The declared type of the value behind each capture (`*capture[i]`)
+    /// a lambda's body reads or writes, by capture index: the captured
+    /// binding's declared type, `None` where lowering does not know it.
+    /// Empty for a body that is not a lambda's.
+    pub captures: Vec<Option<RuntimeTy>>,
+}
+
+/// The declarations a body's places are typed by: its locals and the values
+/// behind its captures.
+#[derive(Clone, Copy)]
+pub struct Declared<'a> {
+    pub locals: &'a [LocalDecl],
+    pub captures: &'a [Option<RuntimeTy>],
+}
+
+impl Declared<'static> {
+    /// No declarations: what a constant's type is read with.
+    pub const NONE: Self = Declared {
+        locals: &[],
+        captures: &[],
+    };
 }
 
 impl<'db> MirFunctionBody<'db> {
@@ -84,6 +232,14 @@ impl<'db> MirFunctionBody<'db> {
     /// Get a local declaration by ID.
     pub fn local(&self, id: Local) -> &LocalDecl {
         &self.locals[id.0]
+    }
+
+    /// The declarations this body's places are typed by.
+    pub fn declared(&self) -> Declared<'_> {
+        Declared {
+            locals: &self.locals,
+            captures: &self.captures,
+        }
     }
 
     /// The handler blocks — those some block unwinds to — with what the VM
@@ -116,9 +272,9 @@ pub enum MirFunctionKind<'db> {
 }
 
 /// Runtime signature metadata stamped onto a compiled `Function` object — the
-/// ONE shape both producers fill: top-level declarations (emit derives it from
-/// the TIR/item-tree in `compute_function_metadata_from_item_tree`) and
-/// lambdas (`lower_lambda` records it here on the `MirFunction`). Consumed by
+/// ONE shape both producers fill: top-level declarations (the
+/// [`runtime_signature`](crate::runtime_signature) query) and lambdas
+/// (`lower_lambda` records it here on the `MirFunction`). Consumed by
 /// runtime reflection (BEP-062 `reflect.signature` / `reflect.call_any`),
 /// function-value type reconstruction, and display surfaces
 /// (`baml run --list`, bytecode listings).
@@ -127,7 +283,7 @@ pub enum MirFunctionKind<'db> {
 /// spells: an unwritten position takes TIR's inferred type, so a lambda's
 /// reconstructed signature is as precise as an annotated declaration's. Both
 /// producers reconstruct the same value type for the same callable.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeSignature {
     /// Parameter names, in declaration order.
     pub param_names: Vec<String>,
@@ -166,7 +322,7 @@ pub struct RuntimeSignature {
 ///
 /// MIR owns this transport shape so the compiler layers do not depend on VM
 /// object types; emission converts it directly to `bex_vm_types::InterfaceBound`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeInterfaceBound {
     pub interface: DeclName,
     pub args: Vec<TyTemplate>,
@@ -211,10 +367,14 @@ pub struct MirFunction<'db> {
     /// Indexed by `lambda_idx` in `Rvalue::MakeClosure`.
     /// Empty until lambda lowering is implemented.
     pub lambdas: Vec<MirFunction<'db>>,
+    /// The value slots the function reads, one per declared parameter
+    /// ([`crate::function_layout`] for a declaration; a lambda's are all
+    /// required). A defaulted parameter's slot is named.
+    pub layout: baml_type::CallLayout,
     /// Runtime signature metadata, populated by `lower_lambda` for lambda
-    /// functions only. Top-level functions get theirs from TIR `func_data`
-    /// during emit; `None` there (and on synthetic adapters, which fall back
-    /// to no metadata).
+    /// functions only. A top-level function's is the
+    /// [`runtime_signature`](crate::runtime_signature) query; `None` there
+    /// (and on synthetic adapters, which fall back to no metadata).
     pub signature: Option<RuntimeSignature>,
 }
 
@@ -275,6 +435,22 @@ pub struct LocalDecl {
     /// this). Set when the local is declared, from HIR's capture analysis;
     /// nothing flips it afterwards.
     pub is_captured: bool,
+    /// The caller may have passed nothing here. Only a parameter with a
+    /// default has this, and it is read only by [`Rvalue::IsOmitted`] and
+    /// [`Rvalue::Take`]: its declared type holds only once the caller passed
+    /// something. Never captured.
+    pub maybe_omitted: bool,
+    /// Whether this local is declared `unknown` because the program gives
+    /// the value it holds the type `unknown`: the checker's type of the
+    /// expression it holds, or a declared field, element, throws or return
+    /// type. One case is conversion's, not the checker's: a function type's
+    /// omitted `throws` is a synthetic effect parameter, which has no frame
+    /// slot and converts to `unknown` (`runtime_ready_ty` in lowering); a
+    /// value of that type is recorded as the program's too. A compiler
+    /// temporary declared `unknown` without this is a type the compiler
+    /// made up, which the verifier rejects. `baml mir` prints it as
+    /// `// checked unknown`.
+    pub checked_unknown: bool,
 }
 
 // ============================================================================
@@ -418,6 +594,47 @@ pub enum IntrinsicOp {
     BuiltinTraceHook(BuiltinTraceHook),
 }
 
+/// One operand an intrinsic takes: its name and the type of every value it
+/// may be.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IntrinsicParam {
+    pub name: &'static str,
+    pub ty: RuntimeTy,
+}
+
+impl IntrinsicOp {
+    /// The operands this intrinsic takes, in order: the one statement of
+    /// them. No operand is ever `<omitted>`; a log's omitted `event_name` is
+    /// `null`. A log's level and a `BindType` slot or trace mode are part of
+    /// the op, not operands.
+    ///
+    /// What a backend and the optimizer may assume of every intrinsic:
+    /// - It does not throw, so it has no unwind edge, and it is not a
+    ///   cancellation point.
+    /// - It has a side effect: it is never removed, merged with another, or
+    ///   reordered across another side effect. A log delivers its level,
+    ///   `data`, `event_name` and site in program order, with `data` read at
+    ///   the moment of the log; how a backend delivers it is its own.
+    /// - It acts on the running frame: a body holding an intrinsic
+    ///   statement, `TraceHookSettings` or `CurrentPackage` is never inlined,
+    ///   so its site is the function being compiled: the package is that
+    ///   function's and the span is the statement's.
+    /// - It is not a value: nothing passes, stores or dispatches it.
+    pub fn signature(self) -> Vec<IntrinsicParam> {
+        let param = |name, ty| IntrinsicParam { name, ty };
+        match self {
+            IntrinsicOp::Log(_) => vec![
+                param("data", RuntimeTy::Unknown),
+                param("event_name", RuntimeTy::optional(RuntimeTy::String)),
+            ],
+            // Lowering converts any other type view with its `as_type()`.
+            IntrinsicOp::BindType(_) => vec![param("type", RuntimeTy::Type)],
+            IntrinsicOp::ApplyTraceHook => vec![param("hook_result", RuntimeTy::Unknown)],
+            IntrinsicOp::BuiltinTraceHook(_) => Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuiltinTraceHook {
     Hidden,
@@ -473,6 +690,17 @@ pub enum StatementKind<'db> {
         receiver: Operand<'db>,
         field_index: u32,
         field: Name,
+        value: Operand<'db>,
+    },
+
+    /// Write `value` into a global's slot. Only a package's `$init` stores a
+    /// global, and a `$init` body reads none, so everywhere else a read of a
+    /// global ([`Constant::GlobalItem`]) stays a constant.
+    ///
+    /// A statement rather than an `Assign` to a `Place`: every place is
+    /// rooted in a local or a capture.
+    StoreGlobal {
+        global: baml_compiler2_hir_ty::extern_loc::GlobalRef<'db>,
         value: Operand<'db>,
     },
 
@@ -603,16 +831,23 @@ pub enum Terminator<'db> {
     /// The return value should already be stored in `_0` (the return place).
     Return,
 
-    /// Call a function.
+    /// Call a function known here.
+    ///
+    /// A call to an I/O function written in Rust (a `$rust_io_function`, see
+    /// [`is_io_function`](crate::is_io_function)) is a suspension point: the engine runs
+    /// the operation and the caller resumes at `target`. The type arguments
+    /// the operation reads come after its value arguments, so `ntypeargs` is 0.
     Call {
         /// Whether the final `args` operand is an invocation trace attachment,
         /// rather than a callee parameter.
         has_trace: bool,
-        /// The value slots this site was checked against, leading type
-        /// arguments excluded. `None` only for compiler-synthesized calls,
-        /// whose operands are already in the callee's own layout.
-        argument_layout: Option<baml_type::CallLayout>,
-        /// The function to call.
+        /// The function to call: a [`Constant::Function`] (a function with
+        /// type arguments baked in is called through its value, or directly
+        /// with them as operands), or, in a package's `$init`, a global's
+        /// initializer ([`Constant::GlobalInitializer`], which takes nothing).
+        /// The value arguments are in ITS layout ([`crate::function_layout`]), one per
+        /// slot, a defaulted parameter the call does not pass getting
+        /// `<omitted>`.
         callee: Operand<'db>,
         /// Arguments to pass.
         ///
@@ -634,6 +869,29 @@ pub enum Terminator<'db> {
         unwind: Option<BlockId>,
     },
 
+    /// Call a function value: a local, a capture, a field read into a
+    /// local, or a global (`const item`). Which function runs, and so its
+    /// layout, is known only at run time, which reconciles `layout` with the
+    /// callee's own ([`baml_type::CallLayout::map_to`]). The value carries
+    /// its complete frame, so no type arguments are passed.
+    CallValue {
+        /// Whether the final `args` operand is an invocation trace attachment.
+        has_trace: bool,
+        /// The slots `args` are in: those of the function TYPE the site was
+        /// checked against.
+        layout: baml_type::CallLayout,
+        /// The function value to call.
+        callee: Operand<'db>,
+        /// One value per slot of `layout`, then the trace attachment when
+        /// `has_trace`.
+        args: Vec<Operand<'db>>,
+        destination: Place,
+        /// Block to jump to after the call returns normally.
+        target: BlockId,
+        /// Block to jump to if the call throws (for catch).
+        unwind: Option<BlockId>,
+    },
+
     /// Open-world virtual interface-method dispatch.
     ///
     /// Used when `Self`'s concrete type is not statically known — a bounded
@@ -648,9 +906,10 @@ pub enum Terminator<'db> {
     VirtualCall {
         /// Whether the final `args` operand is an invocation trace attachment.
         has_trace: bool,
-        /// The value slots this site was checked against (receiver included,
-        /// type arguments excluded); see [`Terminator::Call::argument_layout`].
-        argument_layout: Option<baml_type::CallLayout>,
+        /// The slots the value arguments are in: those of the INTERFACE
+        /// method (receiver included, type arguments excluded). At run time
+        /// they are reconciled with the implementation's.
+        layout: baml_type::CallLayout,
         /// The interface to resolve against, as a template the emitter pushes
         /// with `LoadType`. Non-generic today (`baml.ops.Equals`/`Compare`); a
         /// parameterized interface bakes its arguments into the template.
@@ -684,24 +943,6 @@ pub enum Terminator<'db> {
     /// Indicates this block should never be reached. If execution reaches
     /// an Unreachable terminator, it's a compiler bug.
     Unreachable,
-
-    /// BEP-034 phase D′: invoke a sys-op and bind its return value
-    /// directly into `destination`. Replaces the old `ScheduleFuture` +
-    /// `Await` pair that allocated a `Future` heap object just to
-    /// consume it on the next instruction.
-    ///
-    /// Suspend point — control returns to the embedder.
-    SysOp {
-        /// The sys-op global to invoke.
-        callee: Operand<'db>,
-        /// Arguments to the sys-op.
-        args: Vec<Operand<'db>>,
-        destination: Place,
-        /// Block to resume at after the sys-op returns.
-        target: BlockId,
-        /// Block to jump to if the sys-op throws (catch context).
-        unwind: Option<BlockId>,
-    },
 
     /// Launch a `baml.spawn.Plan<T, E>` as a new task and bind its
     /// `Future<T, E>` into `future`. The plan carries everything the engine
@@ -767,30 +1008,6 @@ pub enum Terminator<'db> {
         /// Its `baml.errors.Context`: the landing's context local.
         context: Operand<'db>,
     },
-
-    /// Short-circuit `&&` / `||` / `??`.
-    ///
-    /// On the short-circuit edge, assign `operand` to `destination` and go
-    /// to `join`: when false for `&&`, true for `||`, or non-null for `??`.
-    /// Otherwise, go to `eval_rhs` without assigning `destination`.
-    ///
-    /// The `eval_rhs` block must assign to `destination` and then goto `join`.
-    /// At `join`, `destination` holds the expression value. Stackification
-    /// decides whether that value lives on the operand stack or in a slot.
-    ShortCircuit {
-        operand: Operand<'db>,
-        kind: ShortCircuitKind,
-        destination: Place,
-        eval_rhs: BlockId,
-        join: BlockId,
-    },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ShortCircuitKind {
-    And,
-    Or,
-    Coalesce,
 }
 
 impl Terminator<'_> {
@@ -819,8 +1036,8 @@ impl Terminator<'_> {
             Terminator::Unreachable => vec![],
             Terminator::Spawn { resume, .. } => vec![*resume],
             Terminator::Call { target, unwind, .. }
+            | Terminator::CallValue { target, unwind, .. }
             | Terminator::VirtualCall { target, unwind, .. }
-            | Terminator::SysOp { target, unwind, .. }
             | Terminator::Await { target, unwind, .. }
             | Terminator::AwaitAny { target, unwind, .. } => {
                 let mut succs = vec![*target];
@@ -830,7 +1047,6 @@ impl Terminator<'_> {
                 succs
             }
             Terminator::Throw { .. } | Terminator::Rethrow { .. } => vec![],
-            Terminator::ShortCircuit { eval_rhs, join, .. } => vec![*eval_rhs, *join],
         }
     }
 }
@@ -969,19 +1185,58 @@ pub enum Rvalue<'db> {
     TraceHookSettings {
         with_settings: bool,
     },
-    /// Use an operand directly.
+    /// Use an operand directly. The operand's type is the destination's:
+    /// a value that changes type moves through [`Rvalue::Narrow`] or
+    /// [`Rvalue::Widen`].
     Use(Operand<'db>),
 
-    /// Binary operation: `_1 + _2`
+    /// The operand's value at the destination's declared type, which is
+    /// narrower than the operand's: a type test, or the checker's flow
+    /// typing, has proven the value is of that type. `narrow copy _1`.
+    Narrow(Operand<'db>),
+
+    /// The operand's value at the destination's declared type, which is
+    /// wider than the operand's. `widen copy _1`.
+    Widen(Operand<'db>),
+
+    /// Whether the caller passed nothing for a
+    /// [`maybe_omitted`](LocalDecl::maybe_omitted) parameter: `is_omitted(_1)`.
+    /// The place is always that parameter's local; it is a place so that
+    /// every walk over the places an rvalue reads sees it.
+    IsOmitted(Place),
+
+    /// The value of a [`maybe_omitted`](LocalDecl::maybe_omitted) parameter
+    /// the caller passed: `take(_1)`. The place is always that parameter's
+    /// local.
+    Take(Place),
+
+    /// An operator on two values of one primitive kind, read as one typed
+    /// instruction: `int_add copy _1, copy _2`, `string_eq copy _1, const "x"`.
+    /// Both operands are of `kind` ([`operand_kind`](crate::operand_kind)),
+    /// and the result is `bool` for a comparison, else a value of `kind`.
+    /// Only the pairs [`BinOp::typed_name`] names exist.
     BinaryOp {
         op: BinOp,
+        kind: OperandKind,
         left: Operand<'db>,
         right: Operand<'db>,
     },
 
-    /// Unary operation: `!_1`, `-_1`
+    /// A typed unary instruction: `int_neg copy _1`, `bool_not copy _1`,
+    /// or `truthy copy _1`.
     UnaryOp {
         op: UnaryOp,
+        operand: Operand<'db>,
+    },
+
+    /// The operand, a value of kind `from`, as the equal value of kind `to`:
+    /// `int_to_float copy _1`, `int_to_bigint copy _1`. The only conversions
+    /// are from `int` to `float` and from `int` to `bigint`
+    /// ([`OperandKind::converts_to`]); a mixed-kind operator converts its
+    /// `int` side with one before the typed instruction.
+    Convert {
+        from: OperandKind,
+        to: OperandKind,
         operand: Operand<'db>,
     },
 
@@ -1217,26 +1472,33 @@ pub enum Rvalue<'db> {
 }
 
 impl<'db> Rvalue<'db> {
-    /// For `x == null` / `x != null` (a `==`/`!=` with a `null` constant on
-    /// either side): `x`, and whether the test is negated. `null` is the one
-    /// value of its type and equals itself alone, so the comparison is a test
-    /// of `x` against the `null` word, with only `x` to evaluate.
-    pub fn null_test(&self) -> Option<(&Operand<'db>, bool)> {
-        let Self::BinaryOp { op, left, right } = self else {
-            return None;
-        };
-        let negate = match op {
-            BinOp::Eq => false,
-            BinOp::Ne => true,
-            _ => return None,
-        };
-        let is_null = |operand: &Operand<'db>| matches!(operand, Operand::Constant(Constant::Null));
-        if is_null(right) {
-            Some((left, negate))
-        } else if is_null(left) {
-            Some((right, negate))
-        } else {
-            None
+    /// The local whose value this moves unchanged, at its own type or
+    /// another: a `Use`, `Narrow` or `Widen` of a copy or move of a local.
+    pub fn moved_local(&self) -> Option<Local> {
+        match self {
+            Rvalue::Use(
+                Operand::Copy(Place::Local(source)) | Operand::Move(Place::Local(source)),
+            )
+            | Rvalue::Narrow(
+                Operand::Copy(Place::Local(source)) | Operand::Move(Place::Local(source)),
+            )
+            | Rvalue::Widen(
+                Operand::Copy(Place::Local(source)) | Operand::Move(Place::Local(source)),
+            ) => Some(*source),
+            _ => None,
+        }
+    }
+
+    /// For `is_type(x, null)`: `x`. `null` is the one value of its type, so
+    /// the test is a comparison of `x` with the `null` word, with only `x` to
+    /// evaluate.
+    pub fn null_test(&self) -> Option<&Operand<'db>> {
+        match self {
+            Self::IsType {
+                operand,
+                test: TypeTest::Template(TyTemplate::Null),
+            } => Some(operand),
+            _ => None,
         }
     }
 
@@ -1258,8 +1520,10 @@ impl<'db> Rvalue<'db> {
             Operand::Copy(place) | Operand::Move(place) => read(place, &in_bounds),
         };
         match self {
-            Self::Use(op) => operand(op),
-            Self::BinaryOp { op, left, right } => {
+            Self::Use(op) | Self::Narrow(op) | Self::Widen(op) => operand(op),
+            Self::BinaryOp {
+                op, left, right, ..
+            } => {
                 matches!(
                     op,
                     BinOp::Eq
@@ -1277,6 +1541,7 @@ impl<'db> Rvalue<'db> {
             Self::UnaryOp { op, operand: arg } => {
                 matches!(op, UnaryOp::Not | UnaryOp::Truthy) && operand(arg)
             }
+            Self::Convert { operand: arg, .. } => operand(arg),
             Self::IsType { operand: arg, .. } | Self::IsTypeTag { operand: arg, .. } => {
                 operand(arg)
             }
@@ -1288,6 +1553,8 @@ impl<'db> Rvalue<'db> {
             Self::LoadType { .. }
             | Self::CurrentPackage
             | Self::Uint8Array(_)
+            | Self::IsOmitted(_)
+            | Self::Take(_)
             | Self::MakeGenericFunction { .. } => true,
             // An instance with a finalizer is observed when it is collected.
             Self::Aggregate {
@@ -1394,10 +1661,10 @@ pub enum Constant<'db> {
     String(String),
     Bool(bool),
     Null,
-    /// Internal sentinel used for omitted defaulted function parameters.
-    ///
-    /// User BAML code cannot construct this value. Callee-entry default
-    /// prologues replace it before user body code observes the parameter.
+    /// "The caller passed nothing here": only ever a value argument of a
+    /// call, in a slot its layout names. The callee reads it only through
+    /// [`Rvalue::IsOmitted`] on a [`maybe_omitted`](LocalDecl::maybe_omitted)
+    /// parameter. User BAML code cannot construct this value.
     OmittedArg,
     /// A function reference with structured item identification.
     ///
@@ -1407,13 +1674,16 @@ pub enum Constant<'db> {
     /// items that ARE functions; a top-level `let` read is
     /// [`Constant::GlobalItem`].
     Function(baml_compiler2_hir_ty::extern_loc::FunctionRef<'db>),
-    /// A top-level `let` read (a `client` declaration is one): the value
+    /// A global variable read: the value
     /// the program's `$init` stored in the binding's global slot. Emitted as
     /// a plain `LoadGlobal`, never wrapped — the slot holds an ordinary value
     /// (an instance, a closure, ...), not a `Function` object. The only
     /// non-function item that is a value; a type declaration in value
     /// position is a checker error and never reaches here.
     GlobalItem(baml_compiler2_hir_ty::extern_loc::GlobalRef<'db>),
+    /// A global's initializer ([`MirFunctionId::Initializer`]), only ever
+    /// the callee of a call in a package's `$init`.
+    GlobalInitializer(baml_compiler2_hir::loc::LetLoc<'db>),
     /// A generic function instantiated with concrete type arguments
     /// (`foo<int>` referenced as a value). Emitted as a pooled, interned
     /// `Object::GenericFunction` so identical instantiations share one object
@@ -1444,6 +1714,12 @@ pub enum Constant<'db> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MirFunctionId<'db> {
     Declared(baml_compiler2_hir::loc::FunctionLoc<'db>),
+    /// A global's initializer: takes nothing and returns the global's value
+    /// type ([`crate::lower_global_initializer`]).
+    Initializer(baml_compiler2_hir::loc::LetLoc<'db>),
+    /// A package's `$init`: runs every initializer of the package in the
+    /// checker's order and stores each result ([`crate::lower_package_init`]).
+    PackageInit(baml_base::SourceRoot),
     /// The `ordinal`-th synthetic function of its `kind` lowered inside
     /// `parent`.
     Synthetic {
@@ -1463,21 +1739,24 @@ pub enum SyntheticKind {
 }
 
 /// Where a function body is lowered: a declared function, a top-level `let`
-/// initializer (lowered as a body, never a `MirFunction` of its own — it
-/// only ever OWNS synthetic functions), or a synthetic function.
+/// initializer, a package's `$init` (written in no file, owning no
+/// synthetic function), or a synthetic function.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FunctionOwner<'db> {
     Function(baml_compiler2_hir::loc::FunctionLoc<'db>),
     Let(baml_compiler2_hir::loc::LetLoc<'db>),
+    PackageInit(baml_base::SourceRoot),
     Synthetic(Box<MirFunctionId<'db>>),
 }
 
 impl<'db> MirFunctionId<'db> {
     /// The source file the function is written in. A synthetic function is
-    /// written inside its owner.
-    pub fn file(&self, db: &'db dyn crate::Db) -> baml_base::SourceFile {
+    /// written inside its owner; a package's `$init` is written in none.
+    pub fn file(&self, db: &'db dyn crate::Db) -> Option<baml_base::SourceFile> {
         match self {
-            MirFunctionId::Declared(function) => function.file(db),
+            MirFunctionId::Declared(function) => Some(function.file(db)),
+            MirFunctionId::Initializer(binding) => Some(binding.file(db)),
+            MirFunctionId::PackageInit(_) => None,
             MirFunctionId::Synthetic { parent, .. } => parent.file(db),
         }
     }
@@ -1494,6 +1773,12 @@ impl MirFunctionId<'_> {
                 db,
                 baml_compiler2_hir::contributions::Definition::Function(*func),
             ),
+            MirFunctionId::Initializer(_) => self.short_name(db),
+            MirFunctionId::PackageInit(root) => format!(
+                "{}.{}",
+                baml_compiler2_hir_ty::render::Viewpoint::canonical(db).display_package(*root),
+                self.short_name(db)
+            ),
             MirFunctionId::Synthetic { .. } => format!(".{}", self.short_name(db)),
         }
     }
@@ -1501,13 +1786,25 @@ impl MirFunctionId<'_> {
     /// The spelling a nested synthetic function names its owner by: the
     /// declaration's link-name tail (`definition_short_name` — `f`,
     /// `Class.m`, `Interface.m`, `<(target as iface)>.m`), or the owner's
-    /// own synthetic spelling.
+    /// own synthetic spelling. An initializer and a `$init` own no synthetic
+    /// function (a lambda in an initializer names the global through
+    /// [`FunctionOwner::short_name`], `F`); theirs only names the function
+    /// itself: `$init_let.user.ns.X` (the global in full) and `$init`.
     pub fn short_name(&self, db: &dyn crate::Db) -> String {
         match self {
             MirFunctionId::Declared(func) => crate::lower::definition_short_name(
                 db,
                 baml_compiler2_hir::contributions::Definition::Function(*func),
             ),
+            // Also `bex_vm_types::INIT_LET_HELPER_PREFIX`; the engine reads the bytecode identity.
+            MirFunctionId::Initializer(binding) => format!(
+                "$init_let.{}",
+                crate::lower::definition_display_name(
+                    db,
+                    baml_compiler2_hir::contributions::Definition::Let(*binding),
+                )
+            ),
+            MirFunctionId::PackageInit(_) => "$init".to_string(),
             MirFunctionId::Synthetic {
                 parent,
                 kind,
@@ -1542,10 +1839,11 @@ impl MirFunctionId<'_> {
 
 impl<'db> FunctionOwner<'db> {
     /// The source file the owner is written in.
-    pub fn file(&self, db: &'db dyn crate::Db) -> baml_base::SourceFile {
+    pub fn file(&self, db: &'db dyn crate::Db) -> Option<baml_base::SourceFile> {
         match self {
-            FunctionOwner::Function(function) => function.file(db),
-            FunctionOwner::Let(binding) => binding.file(db),
+            FunctionOwner::Function(function) => Some(function.file(db)),
+            FunctionOwner::Let(binding) => Some(binding.file(db)),
+            FunctionOwner::PackageInit(_) => None,
             FunctionOwner::Synthetic(id) => id.file(db),
         }
     }
@@ -1561,19 +1859,18 @@ impl<'db> FunctionOwner<'db> {
             FunctionOwner::Let(binding) => {
                 crate::lower::definition_short_name(db, Definition::Let(*binding))
             }
+            FunctionOwner::PackageInit(_) => "$init".to_string(),
             FunctionOwner::Synthetic(id) => id.short_name(db),
         }
     }
 
-    /// The identity of a function built under this owner. A `let`
-    /// initializer is lowered as a body, so it never builds one.
+    /// The identity of a function built under this owner.
     pub fn into_identity(self) -> MirFunctionId<'db> {
         match self {
             FunctionOwner::Function(func) => MirFunctionId::Declared(func),
             FunctionOwner::Synthetic(id) => *id,
-            FunctionOwner::Let(_) => {
-                unreachable!("a top-level let initializer is lowered as a body, never built")
-            }
+            FunctionOwner::Let(binding) => MirFunctionId::Initializer(binding),
+            FunctionOwner::PackageInit(root) => MirFunctionId::PackageInit(root),
         }
     }
 }
@@ -1583,7 +1880,7 @@ impl<'db> FunctionOwner<'db> {
 // ============================================================================
 
 /// Binary operations.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BinOp {
     // Arithmetic
     Add,
@@ -1606,6 +1903,88 @@ pub enum BinOp {
     BitXor,
     Shl,
     Shr,
+}
+
+impl BinOp {
+    /// Whether the operator compares, so its result is `bool`.
+    pub const fn is_comparison(self) -> bool {
+        matches!(
+            self,
+            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+        )
+    }
+
+    /// The name of the typed instruction this operator is on operands of
+    /// `kind` (`int_add`, `string_concat`, `bool_eq`), or `None` when no such
+    /// instruction exists. The one table of which (operator, kind) pairs
+    /// are instructions.
+    pub const fn typed_name(self, kind: OperandKind) -> Option<&'static str> {
+        use OperandKind::{Bigint, Bool, Float, Int, String};
+        Some(match (kind, self) {
+            (Int, BinOp::Add) => "int_add",
+            (Int, BinOp::Sub) => "int_sub",
+            (Int, BinOp::Mul) => "int_mul",
+            (Int, BinOp::Div) => "int_div",
+            (Int, BinOp::Mod) => "int_rem",
+            (Int, BinOp::BitAnd) => "int_and",
+            (Int, BinOp::BitOr) => "int_or",
+            (Int, BinOp::BitXor) => "int_xor",
+            (Int, BinOp::Shl) => "int_shl",
+            (Int, BinOp::Shr) => "int_shr",
+            (Int, BinOp::Eq) => "int_eq",
+            (Int, BinOp::Ne) => "int_ne",
+            (Int, BinOp::Lt) => "int_lt",
+            (Int, BinOp::Le) => "int_le",
+            (Int, BinOp::Gt) => "int_gt",
+            (Int, BinOp::Ge) => "int_ge",
+            (Float, BinOp::Add) => "float_add",
+            (Float, BinOp::Sub) => "float_sub",
+            (Float, BinOp::Mul) => "float_mul",
+            (Float, BinOp::Div) => "float_div",
+            (Float, BinOp::Mod) => "float_rem",
+            (Float, BinOp::Eq) => "float_eq",
+            (Float, BinOp::Ne) => "float_ne",
+            (Float, BinOp::Lt) => "float_lt",
+            (Float, BinOp::Le) => "float_le",
+            (Float, BinOp::Gt) => "float_gt",
+            (Float, BinOp::Ge) => "float_ge",
+            (Bigint, BinOp::Add) => "bigint_add",
+            (Bigint, BinOp::Sub) => "bigint_sub",
+            (Bigint, BinOp::Mul) => "bigint_mul",
+            (Bigint, BinOp::Div) => "bigint_div",
+            (Bigint, BinOp::Mod) => "bigint_rem",
+            (Bigint, BinOp::BitAnd) => "bigint_and",
+            (Bigint, BinOp::BitOr) => "bigint_or",
+            (Bigint, BinOp::BitXor) => "bigint_xor",
+            (Bigint, BinOp::Shl) => "bigint_shl",
+            (Bigint, BinOp::Shr) => "bigint_shr",
+            (Bigint, BinOp::Eq) => "bigint_eq",
+            (Bigint, BinOp::Ne) => "bigint_ne",
+            (Bigint, BinOp::Lt) => "bigint_lt",
+            (Bigint, BinOp::Le) => "bigint_le",
+            (Bigint, BinOp::Gt) => "bigint_gt",
+            (Bigint, BinOp::Ge) => "bigint_ge",
+            (String, BinOp::Add) => "string_concat",
+            (String, BinOp::Eq) => "string_eq",
+            (String, BinOp::Ne) => "string_ne",
+            (String, BinOp::Lt) => "string_lt",
+            (String, BinOp::Le) => "string_le",
+            (String, BinOp::Gt) => "string_gt",
+            (String, BinOp::Ge) => "string_ge",
+            (Bool, BinOp::Eq) => "bool_eq",
+            (Bool, BinOp::Ne) => "bool_ne",
+            _ => return None,
+        })
+    }
+
+    /// The type of the instruction's result on operands of `kind`.
+    pub fn result_ty(self, kind: OperandKind) -> RuntimeTy {
+        if self.is_comparison() {
+            RuntimeTy::Bool
+        } else {
+            kind.ty()
+        }
+    }
 }
 
 impl fmt::Display for BinOp {
@@ -1633,10 +2012,13 @@ impl fmt::Display for BinOp {
 }
 
 /// Unary operations.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum UnaryOp {
+    /// `bool_not`: the negation of a `bool`.
     Not,
-    Neg,
+    /// `int_neg`, `float_neg`, `bigint_neg`: the negation of a number of
+    /// the kind.
+    Neg(OperandKind),
     /// Truthiness coercion (B-1563): `bool(value)` - false for `false`,
     /// `null`, zero, and empty string/list/map/bytes; true otherwise.
     Truthy,
@@ -1644,11 +2026,57 @@ pub enum UnaryOp {
 
 impl fmt::Display for UnaryOp {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let s = match self {
-            UnaryOp::Not => "!",
-            UnaryOp::Neg => "-",
-            UnaryOp::Truthy => "truthy ",
-        };
-        write!(f, "{s}")
+        match self {
+            UnaryOp::Not => f.write_str("bool_not"),
+            UnaryOp::Neg(kind) => write!(f, "{kind}_neg"),
+            UnaryOp::Truthy => f.write_str("truthy"),
+        }
+    }
+}
+
+/// The primitive kind a value of a type is: a primitive, a literal of one,
+/// or a union whose members are all one primitive or its literals
+/// ([`operand_kind`](crate::operand_kind)). Only a value's own type counts,
+/// never a container's elements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OperandKind {
+    Int,
+    Bigint,
+    Float,
+    String,
+    Bool,
+}
+
+impl OperandKind {
+    /// The primitive type of this kind.
+    pub fn ty(self) -> RuntimeTy {
+        match self {
+            OperandKind::Int => RuntimeTy::Int,
+            OperandKind::Bigint => RuntimeTy::Bigint,
+            OperandKind::Float => RuntimeTy::Float,
+            OperandKind::String => RuntimeTy::String,
+            OperandKind::Bool => RuntimeTy::Bool,
+        }
+    }
+
+    /// Whether [`Rvalue::Convert`] takes a value of this kind to one of
+    /// `to`: `int` to `float` and `int` to `bigint`, nothing else.
+    pub const fn converts_to(self, to: OperandKind) -> bool {
+        matches!(
+            (self, to),
+            (OperandKind::Int, OperandKind::Float | OperandKind::Bigint)
+        )
+    }
+}
+
+impl fmt::Display for OperandKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            OperandKind::Int => "int",
+            OperandKind::Bigint => "bigint",
+            OperandKind::Float => "float",
+            OperandKind::String => "string",
+            OperandKind::Bool => "bool",
+        })
     }
 }

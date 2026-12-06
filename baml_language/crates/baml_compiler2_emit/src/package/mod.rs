@@ -26,25 +26,20 @@ use baml_base::{SourceFile, SourceRoot};
 use baml_compiler2_hir::{
     contributions::Definition,
     item_data::{
-        class_data, enum_data, file_classes, file_enums, file_functions, file_interfaces,
-        file_lets, file_type_aliases, interface_data, let_data, type_alias_data,
+        class_data, enum_data, file_classes, file_enums, file_interfaces, file_lets,
+        file_type_aliases, interface_data, let_data, type_alias_data,
     },
-    loc::{FunctionLoc, LetLoc},
-    package::visible_packages,
+    loc::FunctionLoc,
+    package::{package_functions, visible_packages},
 };
 use baml_compiler2_hir_ty::{layout, lower::qualify_def};
 use baml_compiler2_mir::RuntimeLowering;
-use baml_linker_types::{
-    EmittedPackage, EmittedSubmission, ExportTable, LocalRef, SessionInitializer,
-};
+use baml_linker_types::{EmittedPackage, ExportTable, LocalRef};
 use bex_vm_types::{DeclPath, Object};
 
 use crate::{
     ClassFieldSnapshot, LoweringError, OptLevel,
-    items::{
-        build_alias_object, build_class_object, build_enum_object, build_interface_def,
-        owns_no_slot,
-    },
+    items::{build_alias_object, build_class_object, build_enum_object, build_interface_def},
     refs::{LocalTables, Own, PackageRefs, function_path, item_path, unit_tag},
 };
 
@@ -64,75 +59,12 @@ pub fn emit_package(
     root: SourceRoot,
     opt: OptLevel,
 ) -> Result<EmittedPackage, LoweringError> {
-    let (package, initializers) = emit(db, root, Scope::Package, opt)?;
-    debug_assert!(
-        initializers.is_empty(),
-        "a package runs its `let`s from its `$init`, recording no initializers"
-    );
-    Ok(package)
-}
-
-/// Compile one submission of a session package: the submission file's
-/// declarations against the session package's earlier ones (imports at
-/// `SELF`) and the interfaces of the packages it reaches. The submission's
-/// `let`s come back as recorded initializers rather than an `$init`.
-///
-/// # Errors
-///
-/// As [`emit_package`].
-pub fn emit_session_submission(
-    db: &dyn crate::Db,
-    root: SourceRoot,
-    submission: SourceFile,
-    opt: OptLevel,
-) -> Result<EmittedSubmission, LoweringError> {
-    let (package, initializers) = emit(db, root, Scope::Submission(submission), opt)?;
-    Ok(EmittedSubmission {
-        package,
-        initializers,
-    })
-}
-
-/// Which of a package's declarations a unit holds as its own.
-#[derive(Clone, Copy)]
-pub(crate) enum Scope {
-    /// Every declaration of the package.
-    Package,
-    /// One session submission's file. The package's other declarations —
-    /// earlier submissions, live in the session package — are reached as
-    /// imports at `SELF`, and the file's `let`s are recorded as initializers.
-    Submission(SourceFile),
-}
-
-impl Scope {
-    fn files(self, db: &dyn crate::Db, root: SourceRoot) -> Vec<SourceFile> {
-        match self {
-            Self::Package => root.files(db).clone(),
-            Self::Submission(file) => vec![file],
-        }
-    }
-
-    /// How a resolver over `tables` answers the package's declarations.
-    pub(crate) fn own<'w, 'db>(self, tables: &'w LocalTables<'db>) -> Own<'w, 'db> {
-        match self {
-            Self::Package => Own::Unit(tables),
-            Self::Submission(_) => Own::Session(tables),
-        }
-    }
-}
-
-fn emit(
-    db: &dyn crate::Db,
-    root: SourceRoot,
-    scope: Scope,
-    opt: OptLevel,
-) -> Result<(EmittedPackage, Vec<SessionInitializer>), LoweringError> {
     // Every head a lowered type carries is its declaration's identity, so a
     // package emits against any packages whatever the program calls them: two
     // that share a spelling, or one reached under several names, are distinct
     // by construction. A spelling is display data only.
     let class_fields = class_field_snapshot(db, visible_packages(db, root));
-    let (types, refs) = type_pass(db, root, scope)?;
+    let (types, refs) = type_pass(db, root)?;
     let bodies = bodies::emit_bodies(db, &class_fields, &types, refs, opt)?;
     finish::finish(db, &class_fields, types, bodies, opt)
 }
@@ -166,7 +98,6 @@ pub(crate) fn class_field_snapshot<'db>(
 /// pooled, nothing compiled yet.
 pub(crate) struct TypePass<'db> {
     pub(crate) root: SourceRoot,
-    pub(crate) scope: Scope,
     pub(crate) files: Vec<SourceFile>,
     pub(crate) tables: LocalTables<'db>,
     pub(crate) classes: Vec<Object>,
@@ -176,8 +107,6 @@ pub(crate) struct TypePass<'db> {
     pub(crate) exports: ExportTable,
     /// Every slot-owning function, in slot order, with its export path.
     pub(crate) slotted: Vec<(FunctionLoc<'db>, DeclPath)>,
-    /// Every top-level `let`, in slot order.
-    pub(crate) lets: Vec<LetLoc<'db>>,
 }
 
 /// The type passes: number every declaration first — a declaration's operand
@@ -189,9 +118,8 @@ pub(crate) struct TypePass<'db> {
 fn type_pass(
     db: &dyn crate::Db,
     root: SourceRoot,
-    scope: Scope,
 ) -> Result<(TypePass<'_>, RefTables), LoweringError> {
-    let files: Vec<SourceFile> = scope.files(db, root);
+    let files: Vec<SourceFile> = root.files(db).clone();
     let lowering = RuntimeLowering::of(db, root);
     let mut tables = LocalTables::default();
     let mut exports = ExportTable::default();
@@ -199,17 +127,12 @@ fn type_pass(
     // Pass 1: slots. Functions and interface bodies first, then `let`s, each
     // in file order — the partition the export table records.
     let mut slotted = Vec::new();
-    for &file in &files {
-        for &function in file_functions(db, file) {
-            if owns_no_slot(db, function) {
-                continue;
-            }
-            let slot = u32::try_from(slotted.len()).expect("slots fit u32");
-            let path = function_path(db, function);
-            tables.function_slots.insert(function, slot);
-            exports.globals.push((path.clone(), slot));
-            slotted.push((function, path));
-        }
+    for &function in package_functions(db, root) {
+        let slot = u32::try_from(slotted.len()).expect("slots fit u32");
+        let path = function_path(db, function);
+        tables.function_slots.insert(function, slot);
+        exports.globals.push((path.clone(), slot));
+        slotted.push((function, path));
     }
     let mut lets = Vec::new();
     for &file in &files {
@@ -299,7 +222,7 @@ fn type_pass(
     // Building: every type the declarations carry resolves through the
     // completed tables. A declaration's own tag field is its operand.
     let bucket_index = |k: usize| u32::try_from(k).expect("bucket fits u32");
-    let mut refs = PackageRefs::new(db, root, scope.own(&tables));
+    let mut refs = PackageRefs::new(db, root, Own::Unit(&tables));
     let classes = class_locs
         .iter()
         .enumerate()
@@ -343,7 +266,6 @@ fn type_pass(
     Ok((
         TypePass {
             root,
-            scope,
             files,
             tables,
             classes,
@@ -352,7 +274,6 @@ fn type_pass(
             aliases,
             exports,
             slotted,
-            lets,
         },
         refs,
     ))

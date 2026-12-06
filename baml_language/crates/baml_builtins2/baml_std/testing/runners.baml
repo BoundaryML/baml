@@ -126,24 +126,23 @@ function FailFast() -> TestSetRunner {
 function _run_children_sequential(children: TestSetChild[], fail_fast: bool) -> TestSetReport {
     let named_results: _NamedChildReport[] = [];
     for (let child in children) {
-        // A child `--fail-fast` has cut off is left out of the report, as the
-        // children a fail-fast runner abandons are.
-        if (!(child.admit)()) {
-            continue;
-        }
         // A leaf holds one of the run's slots while it runs, as under the
         // parallel dispatcher, so `--max-concurrency` holds across testsets.
         let run = child.test_run;
         let leaf = !child.is_container;
         if (leaf) {
+            // Keep the parent's reservation until the leaf enters the queue.
+            if (!run.schedule.admits(child.priority)) {
+                continue;
+            }
             run.acquire(child.name, child.priority);
             // The cutoff may have risen while this leaf waited for a slot.
             if (!(child.admit)()) {
                 run.release();
                 continue;
             }
-        } else {
-            null
+        } else if (!(child.admit)()) {
+            continue;
         }
         let report = (child.run)();
         if (leaf) {

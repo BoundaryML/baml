@@ -529,10 +529,7 @@ impl TestArgs {
     fn execute(&self, cx: &CommandContext, report: &mut TestReport) -> Result<ExitCode> {
         let reporter = Reporter::new();
         // ── 1. Load project ────────────────────────────────────────────────
-        let mut session = crate::project_session::ProjectSession::open(
-            cx.project_dir.as_deref(),
-            crate::project_session::CacheUse::ReadWrite,
-        )?;
+        let session = crate::project_session::ProjectSession::open(cx.project_dir.as_deref())?;
         let invocation =
             self.resolve_invocation(session.resolved.manifest.as_deref(), session.root())?;
         crate::output::init(invocation.output)?;
@@ -544,10 +541,6 @@ impl TestArgs {
             return Ok(crate::ExitCode::Failure);
         }
 
-        // `--since` ranks tests over the call graph, so type inference runs
-        // even when the bytecode cache would otherwise skip it.
-        // ponytail: recomputed every run; cache by program key and REV tree if
-        // the inference cost shows up on warm runs.
         // Narrowing analyzes the change on its own thread while the
         // priorities are ranked and the engine compiles and starts.
         let impact = match &invocation.since {
@@ -558,109 +551,52 @@ impl TestArgs {
             )),
             _ => None,
         };
-        // The priorities are ranked on a thread of their own too, over a
-        // handle on the session's database, while the engine compiles. It
-        // starts once nothing more writes the database (`warm_prep` seeds
-        // it): salsa cancels other handles' queries at a write.
-        let rank = |session: &crate::project_session::ProjectSession| match &invocation.since {
+        let ranking = match &invocation.since {
             Some(rev) if !invocation.no_prioritization => {
-                Some(spawn_change_priorities(session, rev))
+                Some(spawn_change_priorities(&session, rev))
             }
             _ => None,
         };
-        let ranking;
 
-        let cached_program = session.try_cached_program();
+        let db = &session.db;
+        let package = session.package;
+        // ── 2. Diagnostics ─────────────────────────────────────────────
+        // Keep `baml test` quiet during the compile phase. `baml check`
+        // and `baml generate` own the compile/count progress lines.
+        let diagnostics = baml_db::ProjectDiagnostics::collect(db);
+        // A refused world renders its errors as run/pack do; `test`
+        // reports the failure through its exit code.
+        let world = match baml_db::CheckedWorld::check(&diagnostics, package) {
+            Ok(world) => world,
+            Err(refused) => {
+                let rendered =
+                    crate::check_command::render_project_diagnostics(db, refused.errors());
+                eprintln!("{rendered}");
+                return Ok(crate::ExitCode::Failure);
+            }
+        };
 
-        let cached_engine = cached_program.and_then(|mut program| {
-            // Bytecode-cache hit: the Program carries the in-VM test registry,
-            // so the database (typecheck, HIR discovery, emit) is skipped.
-            let build = crate::build_record::provider(
-                &session.db,
-                session.package,
-                &mut program,
-                btel_types::BuildOrigin::Test,
-            );
-            match crate::runtime_telemetry::create_engine(
+        // 3. Compile + engine + runtime
+        let mut program = world
+            .compile(crate::project_session::CLI_OPT_LEVEL)
+            .map_err(|e| anyhow!("compilation failed: {e}"))?;
+
+        let build = crate::build_record::provider(
+            &session.db,
+            session.package,
+            &mut program,
+            btel_types::BuildOrigin::Test,
+        );
+        let engine = Arc::new(
+            crate::runtime_telemetry::create_engine(
                 program,
                 Vec::new(),
                 session.root(),
                 crate::runtime_telemetry::session_sources(&session),
                 build,
-            ) {
-                Ok(engine) => Some(Arc::new(engine)),
-                Err(_) => None,
-            }
-        });
-
-        let engine = if let Some(hit) = cached_engine {
-            ranking = rank(&session);
-            hit
-        } else {
-            let warmth = session.warm_prep();
-            ranking = rank(&session);
-            let (served, stdlib_interface_hit) = (warmth.served, warmth.stdlib_interface_hit);
-            let db = &session.db;
-            let package = session.package;
-            let cache = &session.cache;
-            // ── 2. Diagnostics ─────────────────────────────────────────────
-            // Keep `baml test` quiet during the compile phase. `baml check`
-            // and `baml generate` own the compile/count progress lines. With a
-            // cache, gate through the incremental collector (serve the check
-            // rows of an unchanged project, check every file otherwise, and
-            // carry the fresh per-file blobs into the manifest); without one,
-            // run the honest full check. The merged set is byte-identical.
-            let (diagnostics, fresh_diagnostics) = if let Some(ctx) = cache {
-                let incremental = ctx.collect_diagnostics_incremental(db, package, served.as_ref());
-                (incremental.merged, Some(incremental.fresh_by_file))
-            } else {
-                (baml_db::ProjectDiagnostics::collect(db), None)
-            };
-            // A refused world renders its errors as run/pack do; `test`
-            // reports the failure through its exit code.
-            let world = match baml_db::CheckedWorld::check(&diagnostics, package) {
-                Ok(world) => world,
-                Err(refused) => {
-                    let rendered =
-                        crate::check_command::render_project_diagnostics(db, refused.errors());
-                    eprintln!("{rendered}");
-                    return Ok(crate::ExitCode::Failure);
-                }
-            };
-
-            // 3. Compile + engine + runtime
-            let mut program = crate::bytecode_cache::compile_program(&world, cache.as_ref())
-                .map_err(|e| anyhow!("compilation failed: {e}"))?;
-            if let Some(ctx) = cache {
-                let fresh = fresh_diagnostics
-                    .as_ref()
-                    .expect("a cache is present, so fresh diagnostics were computed");
-                ctx.verify_and_store(
-                    &session,
-                    &program,
-                    fresh,
-                    served.as_ref(),
-                    stdlib_interface_hit,
-                )?;
-            }
-
-            let build = crate::build_record::provider(
-                &session.db,
-                session.package,
-                &mut program,
-                btel_types::BuildOrigin::Test,
-            );
-            Arc::new(
-                crate::runtime_telemetry::create_engine(
-                    program,
-                    Vec::new(),
-                    session.root(),
-                    crate::runtime_telemetry::session_sources(&session),
-                    build,
-                )
-                .context("failed to create engine")?,
             )
-        };
+            .context("failed to create engine")?,
+        );
         let priorities = match ranking.map(std::thread::JoinHandle::join) {
             None => Vec::new(),
             Some(Ok(Ok(priorities))) => priorities,

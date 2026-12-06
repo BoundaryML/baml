@@ -5,12 +5,7 @@
 //!
 //! Every **top-level binding with an initializer** is evaluated once, eagerly,
 //! by the synthesized `$init` chainer that `baml_compiler2_emit` appends to the
-//! program tail. Two surfaces produce one: a global variable (`const NAME =
-//! <expr>;` at file scope) and `client Foo = <expr>;`, which
-//! `lower_client_value_def` lowers to a
-//! [`LetOrigin::Client`][baml_compiler2_ast::ast::LetOrigin] top-level let.
-//! The analysis is keyed on the *item* (every [`LetLoc`]), not on either
-//! keyword.
+//! program tail. The analysis checks each global initializer by its [`LetLoc`].
 //!
 //! `$init` runs when the engine is *created*, before any host request, on a
 //! path that cannot suspend: the VM has no scheduler turn to yield into yet.
@@ -61,9 +56,9 @@
 //! `xs.map(read_config)` in an initializer are reported.
 //!
 //! The analysis is otherwise a deliberate UNDER-approximation. It never
-//! guesses: an indirect call through a local (`let f = …; f()`) or a virtual
-//! interface method resolves to no `FunctionLoc` and is skipped. False positives here would block valid
-//! programs; a false negative merely leaves today's runtime failure in place.
+//! guesses: indirect calls through locals and virtual calls whose implementation
+//! cannot be determined are skipped. When the concrete receiver is available at
+//! the call site, a virtual call can contribute callback arguments too.
 
 use std::collections::HashSet;
 
@@ -215,18 +210,8 @@ fn evaluated_calls_impl<'db>(
             // So does a callback the callee calls (BEP-91: its effect variable
             // is instantiated at this call): a lambda's body, or a function
             // named as the argument, walked like a callee.
-            let receiver = match inference.callee_resolution(callee) {
-                Some(crate::infer::MemberResolution::Method { receiver, .. }) => *receiver,
-                _ => crate::infer::Receiver::Unbound,
-            };
-            let Some(func) = inference
-                .callee_resolution(callee)
-                .and_then(resolved_function)
-            else {
-                continue;
-            };
             for callback in
-                crate::effects::callback_arguments(db, inference, id, args, func, receiver)
+                crate::effects::callback_arguments(db, body, inference, id, callee, args)
             {
                 let crate::effects::Callback::Arg(arg) = callback else {
                     continue;
@@ -415,7 +400,6 @@ pub fn let_init_io_diagnostics<'db>(
         return Vec::new();
     };
     let data = baml_compiler2_hir::item_data::let_data(db, let_loc);
-    let is_client = matches!(data.origin, baml_compiler2_ast::ast::LetOrigin::Client);
 
     // Every offending site in the initializer, as (anchor, effect, via):
     // direct `await`s, then each call hop. The first in source order wins.
@@ -446,19 +430,16 @@ pub fn let_init_io_diagnostics<'db>(
     let error = match effect {
         InitEffect::Io(sysop) => TirTypeError::InitIoNotAllowed {
             declaration,
-            is_client,
             sysop,
             via,
         },
         InitEffect::Spawn => TirTypeError::InitSuspendNotAllowed {
             declaration,
-            is_client,
             operation: "spawn",
             via,
         },
         InitEffect::Await => TirTypeError::InitSuspendNotAllowed {
             declaration,
-            is_client,
             operation: "await",
             via,
         },

@@ -22,7 +22,6 @@ not   - [AST (Abstract Syntax Tree)](#ast-abstract-syntax-tree)
 6. [Scopes](#scopes)
 7. [Syntax-to-AST Desugaring: Detailed Examples](#syntax-to-ast-desugaring-detailed-examples)
    - [Companion Functions](#companion-functions)
-   - [Client Desugaring](#client-desugaring)
    - [Lambda Expression Bodies](#lambda-expression-bodies)
 8. [Global Let Bindings and Initialization Order](#global-let-bindings-and-initialization-order)
 9. [The Type System: Key Concepts](#the-type-system-key-concepts)
@@ -135,18 +134,17 @@ The parser produces a **typed syntax tree** (`baml_syntax::FileTree`): the canon
 
 **What lives here:**
 - **Companion function expansion** — LLM functions are expanded into the base function plus generated companions (`@spec`, `@render_prompt`, `@build_request`, `@parse`, `@stream`).
-- **Client desugaring** — `client<llm>` blocks are desugared into a top-level `Let` binding (the `Client` object) plus an optional `$new` companion function (the `PrimitiveClient` constructor).
 - **Lambda expression bodies** — A lambda's body is lowered into the enclosing function's arena and referenced by `ExprId`; the lambda gets its own scope, not its own arena.
 - **LLM function normalization** — There is no concept of "LLM function" downstream. LLM functions become regular functions with declarative metadata attached.
 - **Type expression lowering** — Source-level type syntax is converted to `TypeExpr` nodes.
-- **Config item lowering** — Config block syntax (used in clients, generators, etc.) is lowered to AST expressions.
+- **Config item lowering** — The parser preserves removed configuration items so lowering can report migration diagnostics.
 
 **What does NOT live here:**
 - Anything that requires knowing the *name* of something (that's HIR).
 - Anything that requires knowing the *type* of something (that's TIR).
 - Anything that requires knowing whether something is a class, enum, or alias (that's TIR).
 
-**Key design principle:** One syntax node can produce *multiple* AST nodes. For example, a single `client<llm> MyClient { ... }` definition produces two AST items: a `Let` and a `Function`. Conversely, some syntax constructs collapse or transform substantially. The AST is the **final syntactic form** of the program.
+A single LLM function can lower to the function and its generated companions. The AST is the final syntactic form of the program.
 
 **The AST is a pure structural lowering.** It uses no Salsa queries. It does not validate names or detect duplicates. It simply converts syntax-tree shapes into AST shapes, matching exhaustively over the `Any*` unions so a new node kind is a compile error until it is lowered.
 
@@ -335,7 +333,7 @@ Project (root)
   └─ Package
       └─ Namespace (can be nested, can span multiple files)
           └─ File
-              └─ Top-level items: Function, Class, Enum, TypeAlias, Item (client/test/etc.), Let
+              └─ Top-level items: Function, Class, Enum, TypeAlias, Item (test/etc.), Let
                   └─ Block (curly-brace blocks with let bindings)
                       └─ Lambda
                       └─ MatchArm (pattern bindings visible to arm body and guard)
@@ -381,29 +379,6 @@ Companion functions are **complete, self-contained AST items**. They flow throug
 
 **Implication for duplicate name detection:** If you have two LLM functions `Foo` and `Foo` (a duplicate), each produces six AST items (itself + five companions). All twelve items will trigger duplicate-name errors in the HIR. To prevent cascading duplicate errors, the HIR must be aware that companion-derived errors should not produce additional diagnostics beyond the root duplicate.
 
-### Client Desugaring
-
-A `client<llm>` block desugars into **two AST items**:
-
-1. **A top-level `Let` binding** — Creates a `Client` object (defined in `baml_std`) with:
-   - `name: string` — the client's name
-   - `client_type: ClientType` — `Primitive`, `Fallback`, or `RoundRobin`
-   - `sub_clients: Client[]` — for composite clients, references to sub-clients (as `Expr::Path` references enabling TIR name validation and topological dependency ordering)
-   - `retry: RetryPolicy?` — optional retry policy (also an `Expr::Path` reference)
-   - `counter: int` — for round-robin clients, the starting index
-
-2. **An optional `$new` companion function** (primitive clients only) — A function `ClientName$new` that constructs a `PrimitiveClient` from the provider and options. This function is called at runtime to create the actual LLM-capable client.
-
-**There is no `Client` type in the AST or compiler type system.** The `Client` and `PrimitiveClient` types are regular structs defined in the BAML standard library (`baml_std/baml/ns_llm/llm_types.baml`). The compiler synthesizes constructor expressions that instantiate these standard library types. This means client type-checking happens for free through the normal TIR — no special type-checking code is needed for clients.
-
-**How `Client` resolves to `PrimitiveClient` at runtime:**
-1. The `Client` object has a `get_constructor()` method that returns a Rust function pointer.
-2. This function pointer is looked up by the client's name at runtime and returns a closure that constructs a `PrimitiveClient`.
-3. The `PrimitiveClient` is the actual object that can render prompts, build requests, and parse responses.
-4. The `PrimitiveClient` is constructed every time an LLM function is called (no caching currently — this is a known optimization opportunity).
-
-**What about expressions in client definitions?** Because clients desugar to regular AST expressions, users can use arbitrary expressions in client option values. For example, a variable reference as the model name works automatically. The config block syntax uses colon-delimited key-value pairs which are parsed as a special form in the CST and lowered to expressions in the AST.
-
 ### Lambda Expression Bodies
 
 A lambda's body is lowered into the **enclosing function's** `ExprBody`, and the
@@ -433,9 +408,8 @@ A top-level `const` is a **global variable**: `const NAME = value;` or
 `const NAME: Type = value;` at file scope. A top-level `let` is an error
 (`TopLevelLetIntroducer`): `let` declares a reassignable binding, which only a
 body has. It still lowers as the global it names, so its readers resolve
-instead of cascading errors. The same item (`ast::LetDef` /
-`Definition::Let`) also carries a `client Name = value;` declaration
-(`LetOrigin::Client`) and a `Session.eval` submission's persisted binding.
+instead of cascading errors. A client value can be initialized in a `const` and
+used by an LLM function’s `client:` field.
 
 ### Semantics
 
@@ -445,7 +419,7 @@ instead of cascading errors. The same item (`ast::LetDef` /
   without one it is the initializer's type, widened like any binding site
   (`baml_compiler2_hir_ty::globals::global_value_type`).
 - **Scoping.** Globals live in the value namespace of their file's namespace,
-  alongside functions and clients (E0011 on a duplicate). A bare name reaches
+  alongside functions (E0011 on a duplicate). A bare name reaches
   the file's own namespace; elsewhere it is written in full, like any item:
   `root.ns.NAME`, or `dep.ns.NAME` from another package. Locals, parameters,
   and lambda parameters shadow globals. A type's statics and enum variants win
@@ -492,13 +466,12 @@ one by name instead of reading the placeholder.
 
 A package's interface exports its globals with their types
 (`PackageInterface::values`), so a consumer of a package served from its
-interface — a mounted package, a `Session.new(packages = …)` alias — reads
+interface — a mounted package — reads
 `dep.NAME` as an import of the slot the defining package's `$init` filled.
 
 ### Reflection
 
-`reflect.Package.globals()` lists a package's top-level bindings — global
-variables and `client` declarations alike — by package-local name with their
+`reflect.Package.globals()` lists a package's global variables by package-local name with their
 current values, read from the package's own slot table (`Package::globals`'
 `DeclPath::Let` entries). `get_global<T>` / `find_global<T>` look one up by
 name and check the value against `T` as `reflect.Class.get<T>` checks a field.

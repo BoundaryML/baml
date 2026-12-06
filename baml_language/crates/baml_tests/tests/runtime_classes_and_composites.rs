@@ -14,7 +14,7 @@ use bex_external_types::{BexExternalAdt, TaggedHeapHandleKind};
 async fn an_anonymous_class_instance_crosses_as_an_opaque_handle() {
     let output = baml_test!(
         r##"
-        client TestClient = openai.ResponsesClient.new(
+        const TestClient = openai.ResponsesClient.new(
             model = "gpt-4o-mini",
             api_key = "test-key",
             base_url = "http://localhost:1234",
@@ -66,7 +66,7 @@ async fn an_anonymous_class_instance_crosses_as_an_opaque_handle() {
 async fn a_runtime_compiled_class_instance_crosses_as_an_opaque_handle() {
     let output = baml_test!(
         r##"
-        client TestClient = openai.ResponsesClient.new(
+        const TestClient = openai.ResponsesClient.new(
             model = "gpt-4o-mini",
             api_key = "test-key",
             base_url = "http://localhost:1234",

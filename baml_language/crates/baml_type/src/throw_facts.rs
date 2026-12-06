@@ -4,18 +4,15 @@
 //! (`baml_compiler2_hir_ty::throw_facts`): everything extracted from one
 //! function's signature and body that the call-graph fixpoint needs. They
 //! are a pure function of the defining file's content plus name resolution,
-//! which is what makes them safe to persist and re-seed across compiles —
-//! the bytecode cache stores them per file in its manifest so an unchanged
-//! file's body never needs re-walking just to answer "what does the package
-//! throw".
+//! which is what makes them safe to persist and re-seed across compiles.
 //!
 //! Lives in `baml_type` (not the TIR crate) because every layer touches it:
-//! TIR extracts and solves, the workspace database carries seeds as a salsa
-//! input, and the cache manifest serializes it (hence the borsh derives).
+//! TIR extracts and solves, and the workspace database carries seeds as a
+//! salsa input.
 //!
 //! Generic over the head like the types it holds: the solver works at the
-//! compile-time head ([`DeclName`], the default), the cache
-//! manifest persists heads located by edge path from the file's own package
+//! compile-time head ([`DeclName`], the default), persisted seeds locate
+//! heads by edge path from the file's own package
 //! (`FunctionThrowFacts<PathName>`), and the seed boundary converts between
 //! them through the file's root.
 
