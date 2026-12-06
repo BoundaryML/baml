@@ -16,7 +16,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::{
-    DeclName, Freshness, Head, Interface, Name, NotRuntimeTy, RuntimeFunctionParamTy,
+    DefaultCompilerHead, Freshness, Head, Interface, Name, NotRuntimeTy, RuntimeFunctionParamTy,
     RuntimeInterface, RuntimeTy, Ty, TypeName,
 };
 
@@ -294,7 +294,7 @@ impl<N: Clone + crate::HeadDisplay> std::fmt::Display for RuntimeTy<N> {
 /// to keep opaque. Built per package by the compiler (see
 /// `baml_compiler2_mir::resolved_aliases_for_package`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ResolvedAliases<N: Head = DeclName> {
+pub struct ResolvedAliases<N: Head = DefaultCompilerHead> {
     pub aliases: HashMap<N, Ty<N>>,
     pub recursive: HashSet<N>,
 }

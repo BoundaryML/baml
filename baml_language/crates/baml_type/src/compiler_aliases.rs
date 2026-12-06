@@ -10,9 +10,13 @@
 //! a wire name ([`TypeName`]) by the package's manifest spelling. Neither
 //! lookup compares a package name string of its own.
 
-use baml_base::{LangItem, LangPackage, LangRoots, Name, Path, static_path};
+#[cfg(feature = "salsa")]
+use baml_base::LangRoots;
+use baml_base::{LangItem, LangPackage, Name, Path, static_path};
 
-use crate::{DeclName, MediaKind, PrimitiveType, QualifiedTypeName, TypeName};
+#[cfg(feature = "salsa")]
+use crate::DeclName;
+use crate::{MediaKind, PrimitiveType, QualifiedTypeName, TypeName};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AliasTarget {
@@ -59,6 +63,7 @@ impl Definition {
 
     /// The declaration's compile-time head, or `None` when `lang` has no
     /// installation of its package (a database without the standard library).
+    #[cfg(feature = "salsa")]
     pub fn decl_name(self, lang: LangRoots) -> Option<DeclName> {
         DeclName::of_lang_item(lang, self.item())
     }
@@ -82,6 +87,7 @@ impl Definition {
     }
 
     /// Whether `name` is this declaration under `lang`'s installation.
+    #[cfg(feature = "salsa")]
     pub fn matches(self, lang: LangRoots, name: &DeclName) -> bool {
         lang.is(self.package, name.root()) && self.matches_path(name)
     }
@@ -423,6 +429,7 @@ pub fn by_spelling(spelling: &str) -> Option<&'static CompilerAlias> {
 /// The entry whose carrier declaration is `name` under `lang`'s installed
 /// language packages. Keyed on the full definition path, so a user's own
 /// `class Int` and `reflect.Class` stay nominal.
+#[cfg(feature = "salsa")]
 pub fn by_definition(lang: LangRoots, name: &DeclName) -> Option<&'static CompilerAlias> {
     ALL.iter().find(|entry| {
         entry
@@ -433,6 +440,7 @@ pub fn by_definition(lang: LangRoots, name: &DeclName) -> Option<&'static Compil
 
 /// The media kind of the `baml.media` class `name` under `lang`, or `None`
 /// when `name` is not one of the four.
+#[cfg(feature = "salsa")]
 pub fn media_class(lang: LangRoots, name: &DeclName) -> Option<MediaKind> {
     match by_definition(lang, name)?.target {
         AliasTarget::Media(kind) => Some(kind),
@@ -463,7 +471,7 @@ pub fn by_definition_path(package: LangPackage, path: &[&str]) -> Option<&'stati
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "salsa"))]
 mod tests {
     use super::*;
 

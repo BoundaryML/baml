@@ -1,9 +1,13 @@
 //! Closed BEP-066 reflection-kind classification.
 
-use baml_base::{LangItem, LangPackage, LangRoots, SourceRoot, lang_item};
+use baml_base::{LangItem, lang_item};
+#[cfg(feature = "salsa")]
+use baml_base::{LangPackage, LangRoots, SourceRoot};
 
+#[cfg(feature = "salsa")]
+use crate::DeclName;
 use crate::{
-    DeclName, Name, QualifiedTypeName, RealizedTy, TypeName,
+    Name, QualifiedTypeName, RealizedTy, TypeName,
     compiler_aliases::{self, CompilerAlias, Construction},
 };
 
@@ -75,6 +79,7 @@ impl TypeKind {
     }
 
     /// [`Self::class`] in the installed `reflect` package.
+    #[cfg(feature = "salsa")]
     pub fn class_decl(self, reflect: SourceRoot) -> DeclName {
         let class = self.class();
         DeclName::in_root(reflect, class.namespace().to_vec(), class.name().clone())
@@ -119,6 +124,7 @@ pub fn is_type_kind_class(name: &QualifiedTypeName) -> bool {
 
 /// [`is_type_kind_class`] for a compile-time head: the class must live in the
 /// installed `reflect` package.
+#[cfg(feature = "salsa")]
 pub fn is_type_kind_class_decl(lang: LangRoots, name: &DeclName) -> bool {
     lang.is(LangPackage::Reflect, name.root())
         && is_type_kind_class_path(name.namespace(), name.name())
@@ -176,6 +182,7 @@ pub struct BuiltinCompanion {
 /// The set is the compiler alias registry's, keyed by the installed language
 /// package and the full definition path, so a user's own `Int` class and
 /// `reflect.class.Field` stay nominal.
+#[cfg(feature = "salsa")]
 pub fn builtin_companion_of_decl(lang: LangRoots, name: &DeclName) -> Option<BuiltinCompanion> {
     companion(compiler_aliases::by_definition(lang, name)?)
 }
@@ -201,7 +208,7 @@ fn companion(alias: &CompilerAlias) -> Option<BuiltinCompanion> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "salsa"))]
 mod tests {
     use super::*;
     use crate::test_roots;

@@ -1,0 +1,770 @@
+//! Sigil-free human-readable text printer for `.bmeta` ([`BcuMeta`]).
+//!
+//! Uses plain BAML syntax (`bmeta`, `deps { ... }`, `class`, `enum`,
+//! `interface`, `type`, `let`, `fn`, `implements`) with `root.` and
+//! dependency-edge prefixes for every nominal head.
+
+use std::fmt::{self, Write as _};
+
+use baml_base::Name;
+use baml_type::{
+    BuiltinKind, FunctionParamMode, Interface, ParamTy, Ty, TyRenderStrategy, WireName,
+    wire::{DepSlot, Digest, Locator},
+};
+
+use crate::meta::{
+    BcuMeta, ExportedClassBody, ExportedFunction, ExportedImpl, ExportedType, ExportedValue,
+    ReExport,
+};
+
+/// Format a [`BcuMeta`] into a deterministic, human-readable text string.
+pub fn format_bcu_meta(meta: &BcuMeta) -> String {
+    let mut out = String::new();
+    let _ = fmt_bcu_meta(meta, &mut out);
+    out
+}
+
+/// Write a deterministic, human-readable text view of `meta` into `f`.
+pub fn fmt_bcu_meta(meta: &BcuMeta, f: &mut impl fmt::Write) -> fmt::Result {
+    let renderer = WireTyRenderer::new(&meta.dependencies);
+
+    write!(f, "bmeta")?;
+    if let Some(label) = claimed_label(&meta.claimed) {
+        write!(f, " {label}")?;
+    }
+    writeln!(f, " (compiler {}) {{", meta.compiler_version)?;
+
+    if !meta.dependencies.is_empty() {
+        writeln!(f, "  deps {{")?;
+        for (index, locator) in meta.dependencies.iter().enumerate() {
+            let slot = DepSlot::of_dependency_index(index);
+            let prefix = renderer.slot_prefix(slot);
+            match locator {
+                Locator::Direct { digest, .. } => {
+                    writeln!(f, "    {prefix} = direct {}", hex_digest(digest))?;
+                }
+                Locator::Prelude(_) => {
+                    writeln!(f, "    {prefix} = prelude")?;
+                }
+                Locator::Transitive { via, .. } => {
+                    let parent = renderer.slot_prefix(*via);
+                    writeln!(f, "    {prefix} = transitive via {parent}")?;
+                }
+            }
+        }
+        writeln!(f, "  }}")?;
+    }
+
+    for (namespace, items) in &meta.rows.types {
+        for (name, exported) in items {
+            let item_path = root_item_path(namespace, name);
+            fmt_exported_type(exported, &item_path, &renderer, f)?;
+        }
+    }
+
+    for (namespace, items) in &meta.rows.values {
+        for (name, value) in items {
+            let item_path = root_item_path(namespace, name);
+            fmt_exported_value(value, &item_path, &renderer, f)?;
+        }
+    }
+
+    for (namespace, items) in &meta.rows.functions {
+        for (name, function) in items {
+            let item_path = root_item_path(namespace, name);
+            write!(f, "  ")?;
+            fmt_exported_function(function, &item_path, None, &renderer, f)?;
+            writeln!(f)?;
+        }
+    }
+
+    for imp in &meta.rows.impls {
+        fmt_exported_impl(imp, &renderer, f)?;
+    }
+
+    for (namespace, items) in &meta.rows.reexports {
+        for (name, reexport) in items {
+            let item_path = root_item_path(namespace, name);
+            match reexport {
+                ReExport::Type(target) => {
+                    writeln!(f, "  reexport type {item_path} = {}", renderer.qtn(target))?;
+                }
+                ReExport::Function(target) => {
+                    writeln!(f, "  reexport fn {item_path} = {}", renderer.qtn(target))?;
+                }
+            }
+        }
+    }
+
+    writeln!(f, "}}")
+}
+
+struct WireTyRenderer<'a> {
+    dependencies: &'a [Locator],
+}
+
+impl<'a> WireTyRenderer<'a> {
+    fn new(dependencies: &'a [Locator]) -> Self {
+        Self { dependencies }
+    }
+
+    fn slot_prefix(&self, slot: DepSlot) -> String {
+        self.slot_prefix_bounded(slot, self.dependencies.len() + 1)
+    }
+
+    fn slot_prefix_bounded(&self, slot: DepSlot, fuel: usize) -> String {
+        let Some(index) = slot.dependency_index() else {
+            return "root".to_owned();
+        };
+        if fuel == 0 {
+            return format!("slot_{}", slot.0);
+        }
+        let Some(locator) = self.dependencies.get(index) else {
+            return format!("slot_{}", slot.0);
+        };
+        match locator {
+            Locator::Direct { edge, .. } => edge.as_str().to_owned(),
+            Locator::Prelude(lang) => lang.manifest_name().to_owned(),
+            Locator::Transitive { via, edge } => {
+                let parent = self.slot_prefix_bounded(*via, fuel - 1);
+                format!("{parent}.{}", edge.as_str())
+            }
+        }
+    }
+
+    fn render_interface(&self, iface: &Interface<WireName>) -> String {
+        iface.to_ty().render_with(self)
+    }
+
+    fn render_ty(&self, ty: &Ty<WireName>) -> String {
+        ty.render_with(self)
+    }
+}
+
+impl TyRenderStrategy<WireName> for WireTyRenderer<'_> {
+    fn qtn(&self, qtn: &WireName) -> String {
+        let mut out = self.slot_prefix(qtn.slot());
+        for segment in qtn.namespace() {
+            out.push('.');
+            out.push_str(segment.as_str());
+        }
+        out.push('.');
+        out.push_str(qtn.name().as_str());
+        out
+    }
+
+    fn type_var(&self, name: &Name) -> String {
+        name.as_str().to_owned()
+    }
+}
+
+fn claimed_label(claimed: &baml_base::ClaimedIdentity) -> Option<String> {
+    let mut parts = Vec::new();
+    let mut pkg = String::new();
+    if let Some(registry) = &claimed.registry {
+        pkg.push_str(registry);
+        pkg.push('/');
+    }
+    if let Some(org) = &claimed.organization {
+        pkg.push_str(org);
+        pkg.push('/');
+    }
+    if let Some(name) = &claimed.name {
+        pkg.push_str(name);
+    }
+    if !pkg.is_empty() {
+        parts.push(pkg);
+    }
+    if let Some(version) = &claimed.version {
+        parts.push(version.clone());
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" "))
+    }
+}
+
+fn hex_digest(digest: &Digest) -> String {
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+fn root_item_path(namespace: &[Name], name: &Name) -> String {
+    let mut out = String::from("root");
+    for segment in namespace {
+        out.push('.');
+        out.push_str(segment.as_str());
+    }
+    out.push('.');
+    out.push_str(name.as_str());
+    out
+}
+
+fn fmt_generics(
+    params: &[ParamTy],
+    bounds: &[Vec<Interface<WireName>>],
+    renderer: &WireTyRenderer<'_>,
+    f: &mut impl fmt::Write,
+) -> fmt::Result {
+    if params.is_empty() {
+        return Ok(());
+    }
+    write!(f, "<")?;
+    for (index, param) in params.iter().enumerate() {
+        if index > 0 {
+            write!(f, ", ")?;
+        }
+        write!(f, "{}", param.as_str())?;
+        if let Some(param_bounds) = bounds.get(index)
+            && !param_bounds.is_empty()
+        {
+            write!(f, " extends ")?;
+            for (b_idx, bound) in param_bounds.iter().enumerate() {
+                if b_idx > 0 {
+                    write!(f, " & ")?;
+                }
+                write!(f, "{}", renderer.render_interface(bound))?;
+            }
+        }
+    }
+    write!(f, ">")
+}
+
+fn fmt_exported_type(
+    exported: &ExportedType<WireName>,
+    item_path: &str,
+    renderer: &WireTyRenderer<'_>,
+    f: &mut impl fmt::Write,
+) -> fmt::Result {
+    match exported {
+        ExportedType::Class {
+            body,
+            methods,
+            generic_params,
+            generic_param_bounds,
+            ..
+        } => {
+            write!(f, "  class {item_path}")?;
+            fmt_generics(generic_params, generic_param_bounds, renderer, f)?;
+            if matches!(body, ExportedClassBody::Fields(fields) if fields.is_empty())
+                && methods.is_empty()
+            {
+                writeln!(f, " {{}}")?;
+                return Ok(());
+            }
+            writeln!(f, " {{")?;
+            match body {
+                ExportedClassBody::Fields(fields) => {
+                    for (name, ty, _) in fields {
+                        writeln!(f, "    {}: {}", name.as_str(), renderer.render_ty(ty))?;
+                    }
+                }
+                ExportedClassBody::RustType(kind) => match kind.spelling() {
+                    Some(spelling) => writeln!(f, "    @@rust_type(\"{spelling}\")")?,
+                    None => writeln!(f, "    @@rust_type")?,
+                },
+            }
+            for method in methods {
+                write!(f, "    ")?;
+                fmt_exported_function(method, method.name.as_str(), None, renderer, f)?;
+                writeln!(f)?;
+            }
+            writeln!(f, "  }}")
+        }
+        ExportedType::Enum { variants, .. } => {
+            if variants.is_empty() {
+                writeln!(f, "  enum {item_path} {{}}")?;
+                return Ok(());
+            }
+            writeln!(f, "  enum {item_path} {{")?;
+            for variant in variants {
+                writeln!(f, "    {}", variant.as_str())?;
+            }
+            writeln!(f, "  }}")
+        }
+        ExportedType::TypeAlias { resolved, .. } => {
+            writeln!(f, "  type {item_path} = {}", renderer.render_ty(resolved))
+        }
+        ExportedType::Interface {
+            generic_params,
+            param_bounds,
+            requires,
+            associated_types,
+            fields,
+            required_methods,
+            default_methods,
+            ..
+        } => {
+            write!(f, "  interface {item_path}")?;
+            fmt_generics(generic_params, param_bounds, renderer, f)?;
+            if !requires.is_empty() {
+                write!(f, " requires ")?;
+                for (index, req) in requires.iter().enumerate() {
+                    if index > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{}", renderer.render_interface(req))?;
+                }
+            }
+            let empty_body = associated_types.is_empty()
+                && fields.is_empty()
+                && required_methods.is_empty()
+                && default_methods.is_empty();
+            if empty_body {
+                writeln!(f, " {{}}")?;
+                return Ok(());
+            }
+            writeln!(f, " {{")?;
+            for assoc in associated_types {
+                write!(f, "    type {}", assoc.name.as_str())?;
+                if let Some(bound) = &assoc.bound {
+                    write!(f, " extends {}", renderer.render_interface(bound))?;
+                }
+                if let Some(default) = &assoc.default {
+                    write!(f, " = {}", renderer.render_ty(default))?;
+                }
+                writeln!(f)?;
+            }
+            for (name, ty, _) in fields {
+                writeln!(f, "    {}: {}", name.as_str(), renderer.render_ty(ty))?;
+            }
+            for method in required_methods {
+                write!(f, "    ")?;
+                fmt_exported_function(method, method.name.as_str(), None, renderer, f)?;
+                writeln!(f)?;
+            }
+            for method in default_methods {
+                write!(f, "    ")?;
+                fmt_exported_function(method, method.name.as_str(), Some("default"), renderer, f)?;
+                writeln!(f)?;
+            }
+            writeln!(f, "  }}")
+        }
+    }
+}
+
+fn fmt_exported_value(
+    value: &ExportedValue<WireName>,
+    item_path: &str,
+    renderer: &WireTyRenderer<'_>,
+    f: &mut impl fmt::Write,
+) -> fmt::Result {
+    writeln!(f, "  let {item_path}: {}", renderer.render_ty(&value.ty))
+}
+
+fn fmt_exported_function(
+    function: &ExportedFunction<WireName>,
+    display_name: &str,
+    prefix: Option<&str>,
+    renderer: &WireTyRenderer<'_>,
+    f: &mut impl fmt::Write,
+) -> fmt::Result {
+    if let Some(prefix) = prefix {
+        write!(f, "{prefix} ")?;
+    }
+    write!(f, "fn {display_name}")?;
+    fmt_generics(
+        &function.generic_params,
+        &function.generic_param_bounds,
+        renderer,
+        f,
+    )?;
+    write!(f, "(")?;
+    for (index, param) in function.params.iter().enumerate() {
+        if index > 0 {
+            write!(f, ", ")?;
+        }
+        let ty = renderer.render_ty(&param.ty);
+        match (&param.name, param.mode) {
+            (Some(name), FunctionParamMode::Optional) => write!(f, "{}?: {ty}", name.as_str())?,
+            (Some(name), FunctionParamMode::Required) => write!(f, "{}: {ty}", name.as_str())?,
+            (None, _) => write!(f, "{ty}")?,
+        }
+    }
+    write!(f, ") -> {}", renderer.render_ty(&function.return_type))?;
+    if !matches!(function.callable_throws, Ty::Never) {
+        write!(
+            f,
+            " throws {}",
+            renderer.render_ty(&function.callable_throws)
+        )?;
+    }
+    if let Some(kind) = function.builtin_kind {
+        let label = match kind {
+            BuiltinKind::Vm => "vm",
+            BuiltinKind::Io => "io",
+            BuiltinKind::Intrinsic => "intrinsic",
+            BuiltinKind::AwaitAny => "await_any",
+            BuiltinKind::Spawn => "spawn",
+        };
+        write!(f, " builtin({label})")?;
+    }
+    Ok(())
+}
+
+fn fmt_exported_impl(
+    imp: &ExportedImpl<WireName>,
+    renderer: &WireTyRenderer<'_>,
+    f: &mut impl fmt::Write,
+) -> fmt::Result {
+    write!(f, "  implements")?;
+    fmt_generics(&imp.generic_params, &imp.param_bounds, renderer, f)?;
+    write!(
+        f,
+        " {} for {}",
+        renderer.render_interface(&imp.interface),
+        renderer.render_ty(&imp.for_ty_pattern)
+    )?;
+    if imp.associated_types.is_empty() && imp.field_links.is_empty() && imp.methods.is_empty() {
+        writeln!(f, " {{}}")?;
+        return Ok(());
+    }
+    writeln!(f, " {{")?;
+    for (name, ty) in &imp.associated_types {
+        writeln!(f, "    type {} = {}", name.as_str(), renderer.render_ty(ty))?;
+    }
+    for (iface_field, class_field) in &imp.field_links {
+        writeln!(
+            f,
+            "    field {} = {}",
+            iface_field.as_str(),
+            class_field.as_str()
+        )?;
+    }
+    for method in &imp.methods {
+        write!(f, "    ")?;
+        fmt_exported_function(method, method.name.as_str(), None, renderer, f)?;
+        writeln!(f)?;
+    }
+    writeln!(f, "  }}")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use baml_base::{ClaimedIdentity, LangPackage, Name};
+    use baml_type::{
+        BuiltinKind, FunctionParamMode, FunctionParamTy, Interface, ParamTy, Ty, WireName,
+        wire::{DepSlot, Locator},
+    };
+    use indexmap::IndexMap;
+
+    use crate::{
+        BcuMeta, COMPILER_VERSION, ExportedAssociatedType, ExportedClassBody, ExportedFieldAttrs,
+        ExportedFunction, ExportedImpl, ExportedImplOrigin, ExportedType, ExportedValue,
+        ExternalCallTarget, ExternalLinkability, FunctionThrowSets, PackageInterface, ReExport,
+    };
+
+    fn sample_meta() -> BcuMeta {
+        let own_user = WireName::own(Vec::new(), Name::new("User"));
+        let own_color = WireName::own(vec![Name::new("ui")], Name::new("Color"));
+        let own_show = WireName::own(Vec::new(), Name::new("Show"));
+        let own_id = WireName::own(Vec::new(), Name::new("UserId"));
+        let http_client = WireName::qualified(
+            DepSlot::of_dependency_index(0),
+            Vec::new(),
+            Name::new("Client"),
+        );
+        let net_socket = WireName::qualified(
+            DepSlot::of_dependency_index(2),
+            vec![Name::new("tcp")],
+            Name::new("Socket"),
+        );
+        let baml_image = WireName::qualified(
+            DepSlot::of_dependency_index(1),
+            vec![Name::new("media")],
+            Name::new("Image"),
+        );
+
+        let t_param = ParamTy::new(0, Name::new("T"));
+        let self_param = ParamTy::new(0, Name::new("Self"));
+        let show_iface = Interface::new(own_show.clone(), Box::new([]), Box::new([]));
+
+        let mut types: IndexMap<Vec<Name>, IndexMap<Name, ExportedType<WireName>>> =
+            IndexMap::new();
+        let root_types = types.entry(Vec::new()).or_default();
+        root_types.insert(
+            Name::new("Show"),
+            ExportedType::Interface {
+                qtn: own_show.clone(),
+                self_param,
+                generic_params: Vec::new(),
+                param_bounds: Vec::new(),
+                requires: Vec::new(),
+                associated_types: vec![ExportedAssociatedType {
+                    name: Name::new("Output"),
+                    bound: None,
+                    default: Some(Ty::String),
+                }],
+                fields: Vec::new(),
+                required_methods: vec![ExportedFunction {
+                    name: Name::new("show"),
+                    params: vec![FunctionParamTy {
+                        name: Some(Name::new("self")),
+                        ty: Ty::TypeVar(ParamTy::new(0, Name::new("Self"))),
+                        mode: FunctionParamMode::Required,
+                    }],
+                    return_type: Ty::String,
+                    callable_throws: Ty::Never,
+                    generic_params: Vec::new(),
+                    generic_param_bounds: Vec::new(),
+                    builtin_kind: None,
+                    target: ExternalCallTarget::Interface {
+                        interface: own_show.clone(),
+                        method: Name::new("show"),
+                    },
+                    linkability: ExternalLinkability::Linkable,
+                }],
+                default_methods: Vec::new(),
+            },
+        );
+        root_types.insert(
+            Name::new("User"),
+            ExportedType::Class {
+                qtn: own_user.clone(),
+                body: ExportedClassBody::Fields(vec![
+                    (Name::new("name"), Ty::String, ExportedFieldAttrs::default()),
+                    (
+                        Name::new("avatar"),
+                        Ty::Class(baml_image, Box::new([])),
+                        ExportedFieldAttrs::default(),
+                    ),
+                    (
+                        Name::new("client"),
+                        Ty::Class(http_client.clone(), Box::new([])),
+                        ExportedFieldAttrs::default(),
+                    ),
+                    (
+                        Name::new("socket"),
+                        Ty::Class(net_socket, Box::new([])),
+                        ExportedFieldAttrs::default(),
+                    ),
+                ]),
+                methods: vec![ExportedFunction {
+                    name: Name::new("id"),
+                    params: vec![FunctionParamTy {
+                        name: Some(Name::new("self")),
+                        ty: Ty::Class(own_user.clone(), Box::new([Ty::TypeVar(t_param.clone())])),
+                        mode: FunctionParamMode::Required,
+                    }],
+                    return_type: Ty::TypeVar(t_param.clone()),
+                    callable_throws: Ty::Never,
+                    generic_params: Vec::new(),
+                    generic_param_bounds: Vec::new(),
+                    builtin_kind: None,
+                    target: ExternalCallTarget::Method {
+                        class: own_user,
+                        name: Name::new("id"),
+                    },
+                    linkability: ExternalLinkability::Linkable,
+                }],
+                generic_params: vec![t_param],
+                generic_param_bounds: vec![vec![show_iface.clone()]],
+            },
+        );
+        root_types.insert(
+            Name::new("UserId"),
+            ExportedType::TypeAlias {
+                qtn: own_id,
+                resolved: Ty::Int,
+            },
+        );
+        types.entry(vec![Name::new("ui")]).or_default().insert(
+            Name::new("Color"),
+            ExportedType::Enum {
+                qtn: own_color,
+                variants: vec![Name::new("Red"), Name::new("Blue")],
+            },
+        );
+
+        let mut values: IndexMap<Vec<Name>, IndexMap<Name, ExportedValue<WireName>>> =
+            IndexMap::new();
+        values.entry(Vec::new()).or_default().insert(
+            Name::new("DEFAULT_PORT"),
+            ExportedValue {
+                name: Name::new("DEFAULT_PORT"),
+                ty: Ty::Int,
+            },
+        );
+
+        let mut functions: IndexMap<Vec<Name>, IndexMap<Name, ExportedFunction<WireName>>> =
+            IndexMap::new();
+        let parse_fn = WireName::own(Vec::new(), Name::new("parse"));
+        functions.entry(Vec::new()).or_default().insert(
+            Name::new("parse"),
+            ExportedFunction {
+                name: Name::new("parse"),
+                params: vec![
+                    FunctionParamTy {
+                        name: Some(Name::new("raw")),
+                        ty: Ty::String,
+                        mode: FunctionParamMode::Required,
+                    },
+                    FunctionParamTy {
+                        name: Some(Name::new("strict")),
+                        ty: Ty::Bool,
+                        mode: FunctionParamMode::Optional,
+                    },
+                ],
+                return_type: Ty::Int,
+                callable_throws: Ty::String,
+                generic_params: Vec::new(),
+                generic_param_bounds: Vec::new(),
+                builtin_kind: Some(BuiltinKind::Vm),
+                target: ExternalCallTarget::Free { function: parse_fn },
+                linkability: ExternalLinkability::ReservedBuiltin,
+            },
+        );
+
+        let mut reexports: IndexMap<Vec<Name>, IndexMap<Name, ReExport<WireName>>> =
+            IndexMap::new();
+        reexports
+            .entry(Vec::new())
+            .or_default()
+            .insert(Name::new("HttpClient"), ReExport::Type(http_client));
+
+        let impls = vec![ExportedImpl {
+            interface: show_iface,
+            for_ty_pattern: Ty::Int,
+            generic_params: Vec::new(),
+            param_bounds: Vec::new(),
+            associated_types: vec![(Name::new("Output"), Ty::String)],
+            field_links: Vec::new(),
+            origin: ExportedImplOrigin::OutOfBody,
+            methods: vec![ExportedFunction {
+                name: Name::new("show"),
+                params: vec![FunctionParamTy {
+                    name: Some(Name::new("self")),
+                    ty: Ty::Int,
+                    mode: FunctionParamMode::Required,
+                }],
+                return_type: Ty::String,
+                callable_throws: Ty::Never,
+                generic_params: Vec::new(),
+                generic_param_bounds: Vec::new(),
+                builtin_kind: None,
+                target: ExternalCallTarget::Interface {
+                    interface: own_show,
+                    method: Name::new("show"),
+                },
+                linkability: ExternalLinkability::Linkable,
+            }],
+        }];
+
+        BcuMeta {
+            claimed: ClaimedIdentity {
+                registry: None,
+                organization: Some("acme".to_owned()),
+                name: Some("app".to_owned()),
+                version: Some("1.2.3".to_owned()),
+            },
+            compiler_version: COMPILER_VERSION.to_owned(),
+            dependencies: vec![
+                Locator::Direct {
+                    edge: Name::new("http"),
+                    digest: [0xab; 32],
+                },
+                Locator::Prelude(LangPackage::Baml),
+                Locator::Transitive {
+                    via: DepSlot::of_dependency_index(0),
+                    edge: Name::new("net"),
+                },
+            ],
+            rows: PackageInterface {
+                types,
+                functions,
+                values,
+                throw_sets: FunctionThrowSets::default(),
+                namespaces: BTreeSet::from([Vec::new(), vec![Name::new("ui")]]),
+                impls,
+                reexports,
+            },
+        }
+    }
+
+    #[test]
+    fn borsh_and_artifact_round_trip() {
+        let meta = sample_meta();
+
+        let raw = borsh::to_vec(&meta).expect("BcuMeta serializes with borsh");
+        let from_raw = borsh::from_slice::<BcuMeta>(&raw).expect("BcuMeta deserializes from borsh");
+        assert_eq!(meta, from_raw);
+
+        let artifact = meta
+            .encode_artifact()
+            .expect("BcuMeta encodes into artifact");
+        let from_artifact =
+            BcuMeta::decode_artifact(&artifact).expect("BcuMeta decodes from artifact");
+        assert_eq!(meta, from_artifact);
+
+        let artifact_digest =
+            baml_artifact::payload_digest(baml_artifact::ArtifactKind::PackageInterface, &artifact)
+                .expect("artifact payload digest computes");
+        assert_eq!(meta.payload_digest(), artifact_digest);
+    }
+
+    #[test]
+    fn payload_digest_is_deterministic_and_sensitive_to_changes() {
+        let meta = sample_meta();
+        let digest_a = meta.payload_digest();
+        let digest_b = meta.payload_digest();
+        assert_eq!(digest_a, digest_b);
+
+        let mut modified = meta.clone();
+        modified.claimed.version = Some("1.2.4".to_owned());
+        assert_ne!(digest_a, modified.payload_digest());
+
+        let mut modified_rows = meta;
+        modified_rows.rows.values.clear();
+        assert_ne!(digest_a, modified_rows.payload_digest());
+    }
+
+    #[test]
+    fn text_formatter_renders_sigil_free_baml_syntax() {
+        let meta = sample_meta();
+        let rendered = meta.format_text();
+        assert_eq!(rendered, meta.to_string());
+
+        let expected = format!(
+            "\
+bmeta acme/app 1.2.3 (compiler {COMPILER_VERSION}) {{
+  deps {{
+    http = direct {http_digest}
+    baml = prelude
+    http.net = transitive via http
+  }}
+  interface root.Show {{
+    type Output = string
+    fn show(self: Self) -> string
+  }}
+  class root.User<T extends root.Show> {{
+    name: string
+    avatar: baml.media.Image
+    client: http.Client
+    socket: http.net.tcp.Socket
+    fn id(self: root.User<T>) -> T
+  }}
+  type root.UserId = int
+  enum root.ui.Color {{
+    Red
+    Blue
+  }}
+  let root.DEFAULT_PORT: int
+  fn root.parse(raw: string, strict?: bool) -> int throws string builtin(vm)
+  implements root.Show for int {{
+    type Output = string
+    fn show(self: int) -> string
+  }}
+  reexport type root.HttpClient = http.Client
+}}
+",
+            http_digest = "ab".repeat(32),
+        );
+        assert_eq!(rendered, expected);
+    }
+}

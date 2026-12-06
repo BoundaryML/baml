@@ -21,10 +21,10 @@ use std::collections::BTreeSet;
 use baml_base::Name;
 use borsh::{BorshDeserialize, BorshSerialize};
 
-use crate::{DeclName, Ty};
+use crate::{DefaultCompilerHead, Ty};
 
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
-pub struct FunctionThrowFacts<N: Clone + Ord = DeclName> {
+pub struct FunctionThrowFacts<N: Clone + Ord = DefaultCompilerHead> {
     /// Solver key (`throw_set_key` form: namespace-qualified short name).
     pub key: Name,
     /// Direct throw facts: declared `throws` clause (when closed) or facts

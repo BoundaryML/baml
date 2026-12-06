@@ -36,7 +36,9 @@
 use baml_type_macros::ty_family;
 use borsh::{BorshDeserialize, BorshSerialize};
 
-use crate::{DeclName, Freshness, FunctionParamMode, Literal, MediaKind, Name, ParamTy, TypeName};
+use crate::{
+    DefaultCompilerHead, Freshness, FunctionParamMode, Literal, MediaKind, Name, ParamTy, TypeName,
+};
 
 ty_family! {
     axes { concrete, abstract, literal, never, typevar, projection, lower, infer, error, special, frame, media }
@@ -46,14 +48,14 @@ ty_family! {
     // carry the `Error` sentinel — a diagnosed failure is a legitimate final
     // answer — but not an inference hole: a `_` is a question, and finalized
     // types are answers. Holes live in `LoweringTy` only.
-    type Ty                 { includes: [concrete, abstract, literal, never, typevar, projection, error, special],        child: Self, head: DeclName }
+    type Ty                 { includes: [concrete, abstract, literal, never, typevar, projection, error, special],        child: Self, head: DefaultCompilerHead }
     // The pre-inference lowering type: `Ty` plus the `_` hole (`Infer`). The
     // output vocabulary of pure type-expression lowering, consumed by the two
     // policy folds — signatures reject holes (`reject_holes`), inference
     // instantiates them as fresh table variables (`instantiate_holes`). The
     // widest plain member, so the hand-written renderer lives here and every
     // narrower member renders through its upcast.
-    type LoweringTy         { includes: [concrete, abstract, literal, never, typevar, projection, lower, error, special], child: Self, head: DeclName }
+    type LoweringTy         { includes: [concrete, abstract, literal, never, typevar, projection, lower, error, special], child: Self, head: DefaultCompilerHead }
     type RuntimeTy          { includes: [concrete, abstract, literal, never, typevar, projection, special],               child: Self }
     // A deep, generator-independent public API type. Unlike `RuntimeTy`, this
     // excludes unresolved associated-type projections; unlike `RealizedTy`, it
@@ -89,7 +91,7 @@ ty_family! {
     // by construction. Excluded from the conversion matrix and walkers; its
     // boundary conversions (total interning, fallible finalization) are
     // hand-written in `interned.rs` alongside the pool.
-    type InferTy            { includes: [concrete, abstract, literal, never, typevar, projection, infer, error, special], child: interned(crate::interned::Ty), head: DeclName }
+    type InferTy            { includes: [concrete, abstract, literal, never, typevar, projection, infer, error, special], child: interned(crate::interned::Ty), head: DefaultCompilerHead }
 
     satellite FunctionParamTy<N: Clone = TypeName> {
         pub name: Option<Name>,

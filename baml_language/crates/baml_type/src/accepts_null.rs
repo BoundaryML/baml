@@ -8,7 +8,7 @@
 //! The compiler, the JSON decoders, and `baml.json.schema` all ask
 //! [`accepts_null`], so they agree on which fields are required.
 
-use crate::{DeclName, Ty, interned};
+use crate::{DefaultCompilerHead, Ty, interned};
 
 /// One level of a type, as [`accepts_null`] reads it.
 pub enum NullForm<'t, T, H> {
@@ -38,8 +38,8 @@ impl<H: Clone> NullForms<H> for Ty<H> {
     }
 }
 
-impl NullForms<DeclName> for interned::Ty {
-    fn null_form(&self) -> NullForm<'_, Self, DeclName> {
+impl NullForms<DefaultCompilerHead> for interned::Ty {
+    fn null_form(&self) -> NullForm<'_, Self, DefaultCompilerHead> {
         match self.kind() {
             interned::InferTy::Null | interned::InferTy::Unknown => NullForm::Admits,
             interned::InferTy::Union(members) => NullForm::Union(members),
