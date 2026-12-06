@@ -24,12 +24,6 @@ pub struct Build {
     pub git: Option<Git>,
     pub source_hash: String,
     pub compilation_unit_hash: String,
-    /// The build of the code that compiled this one at run time, in the
-    /// form of `build_id`. Left out when absent: BCS refuses a key it does
-    /// not know, so a server that predates this one still takes every build
-    /// that names no parent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parent_build_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]

@@ -99,10 +99,6 @@ pub struct BuildRecord {
     pub source_hash: [u8; 32],
     /// The package this build produced.
     pub compilation_unit_hash: [u8; 32],
-    /// The build of the code that compiled this one at run time: `None`
-    /// for every origin but [`BuildOrigin::Dynamic`]. A reader walks it
-    /// from a runtime-compiled package to the program that produced it.
-    pub parent_build_id: Option<[u8; 16]>,
 }
 
 /// The package a build produced (BEP-088's `packages` row): a function of
