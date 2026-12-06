@@ -68,8 +68,6 @@ pub(crate) enum RecordingDelivery {
         recording_override: RecordingOverride,
         /// Builds registered with BCS carry their source text.
         upload_source: bool,
-        /// The build the recording's header names: the program's own.
-        program_build: Option<[u8; 16]>,
         #[cfg(feature = "telemetry_diagnostics")]
         gauges: Arc<btel_bcs::PublisherGauges>,
     },
@@ -77,21 +75,11 @@ pub(crate) enum RecordingDelivery {
 
 impl RecordingDelivery {
     /// How a package compiled at run time describes itself as a build, when
-    /// this delivery registers builds: only BCS takes them. Its parent is
-    /// `caller_build`, the build of the package that asked for the compile,
-    /// or the program's when that package is the program's own.
-    pub(crate) fn record_build(
-        &self,
-        caller_build: Option<[u8; 16]>,
-    ) -> Option<bex_vm_types::RecordBuild> {
+    /// this delivery registers builds: only BCS takes them.
+    pub(crate) fn record_build(&self) -> Option<bex_vm_types::RecordBuild> {
         match self {
-            Self::Cloud {
-                upload_source,
-                program_build,
-                ..
-            } => Some(bex_vm_types::RecordBuild {
+            Self::Cloud { upload_source, .. } => Some(bex_vm_types::RecordBuild {
                 upload_source: *upload_source,
-                parent_build_id: caller_build.or(*program_build),
             }),
             Self::Local(_) => None,
         }
@@ -817,7 +805,6 @@ impl TelemetryRecording {
         EngineError,
     > {
         delivery_config.initial_recording_id = Some(id);
-        let program_build = process.build.as_ref().map(|build| build.build_id);
         // Apply the resolved policy to every initial connection failure.
         delivery_config.terminal_initial_connection = true;
         // Telemetry observes execution. Reuse the artifact fail-open policy unless
@@ -874,7 +861,6 @@ impl TelemetryRecording {
                         delivery = Some(RecordingDelivery::Cloud {
                             delivery: Arc::new(worker),
                             upload_source,
-                            program_build,
                             initial_auth_cancel: initial_auth_cancel.clone(),
                             authorization_context: authorization_context.clone(),
                             initial_auth_error: Arc::new(OnceLock::new()),
@@ -1415,7 +1401,6 @@ mod source_privacy_tests {
                 git: None,
                 source_hash: [2; 32],
                 compilation_unit_hash: [3; 32],
-                parent_build_id: None,
             },
             package: btel_types::PackageRecord {
                 compilation_unit_hash: [3; 32],

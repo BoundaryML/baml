@@ -1906,7 +1906,6 @@ fn package_identity_and_build_provenance_are_recorded() {
                     git: None,
                     source_hash: [2; 32],
                     compilation_unit_hash: [7; 32],
-                    parent_build_id: None,
                 }),
             });
         publisher.span(
