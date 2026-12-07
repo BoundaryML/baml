@@ -5780,3 +5780,570 @@ function main_test() -> string throws baml.json.DecodeError | baml.json.ParseErr
     );
     assert_eq!(out, "true|true|false|false|100");
 }
+
+// ============================================================================
+// Step 2: Static `reflect.Type` + `kinds.baml` native Cranelift E2E tests
+// ============================================================================
+
+#[test]
+fn e2e_reflect_type_of_equality_and_of_value() {
+    let src = r#"
+enum Color {
+    Red,
+    Green,
+    Blue,
+}
+
+class User {
+    name: string,
+    age: int,
+}
+
+class Box<T> {
+    item: T,
+}
+
+type TreeA = int | TreeA[]
+type TreeB = int | TreeB[]
+type AddFn = (a: int, b: int) -> int throws never
+
+function wrap_box<T>() -> reflect.Type throws never {
+    reflect.Type.of<Box<T>>()
+}
+
+function wrap_arr<T>() -> reflect.Type throws never {
+    reflect.Type.of<T[]>()
+}
+
+function add(a: int, b: int) -> int throws never {
+    a + b
+}
+
+function spawn_val<T>(x: T) -> baml.future.Future<T, never> throws never {
+    spawn { x }
+}
+
+function main_test() -> string throws never {
+    // 1. Parametric compound `Rvalue::LoadType` via `baml_rt_eval_type_template`.
+    let p_box_int = wrap_box<int>() == reflect.Type.of<Box<int>>();
+    let p_box_neq = wrap_box<int>() != reflect.Type.of<Box<string>>();
+    let p_arr_user = wrap_arr<User>() == reflect.Type.of<User[]>();
+
+    // 2. Canonical type equivalence via `baml_type::normalize`.
+    let eq_union_order = reflect.Type.of<int | string>() == reflect.Type.of<string | int>();
+    let eq_bool_collapse = reflect.Type.of<true | false>() == reflect.Type.of<bool>();
+    let eq_opt = reflect.Type.of<string?>() == reflect.Type.of<string | null>();
+    let eq_enum_complete =
+        reflect.Type.of<Color.Red | Color.Green | Color.Blue>() == reflect.Type.of<Color>();
+    let eq_equirec = reflect.Type.of<TreeA>() == reflect.Type.of<TreeB>();
+    let eq_builder_arr = int.type().array().as_type() == reflect.Type.of<int[]>();
+    let eq_builder_opt = int.type().optional().as_type() == reflect.Type.of<int?>();
+
+    // 3. `reflect.Type.of_value` concrete runtime types (never literal types).
+    let ov_int = reflect.Type.of_value(42) == reflect.Type.of<int>();
+    let ov_str = reflect.Type.of_value("hi") == reflect.Type.of<string>();
+    let ov_bool = reflect.Type.of_value(true) == reflect.Type.of<bool>();
+    let ov_null = reflect.Type.of_value(null) == reflect.Type.of<null>();
+    let ov_float = reflect.Type.of_value(3.5) == reflect.Type.of<float>();
+    let ov_enum = reflect.Type.of_value(Color.Red) == reflect.Type.of<Color>();
+    let ov_enum_not_lit = reflect.Type.of_value(Color.Red) != reflect.Type.of<Color.Red>();
+    let ov_user = reflect.Type.of_value(User { name: "Ada", age: 36 }) == reflect.Type.of<User>();
+    let ov_generic = reflect.Type.of_value(Box { item: "hello" }) == reflect.Type.of<Box<string>>();
+    let arr: int[] = [1, 2];
+    let ov_arr = reflect.Type.of_value(arr) == reflect.Type.of<int[]>();
+    let mp: map<string, int> = { "a": 1 };
+    let ov_map = reflect.Type.of_value(mp) == reflect.Type.of<map<string, int>>();
+    let tup: (int, string) = (1, "x");
+    let ov_tup = reflect.Type.of_value(tup) == reflect.Type.of<(int, string)>();
+    let ov_fn = reflect.Type.of_value(add) == reflect.Type.of<AddFn>();
+    let ov_ty = reflect.Type.of_value(reflect.Type.of<User>()) == reflect.Type.of<reflect.Type>();
+    // 3b. `Future<T, E>` runtime type (plain spawn, generic spawn, and Plan-bearing spawn).
+    let fut_plain = spawn { 42 };
+    let fut_generic = spawn_val<string>("hi");
+    let fut_root = spawn with baml.spawn.Root.new() { true };
+    let ov_fut_plain =
+        reflect.Type.of_value(fut_plain) == reflect.Type.of<baml.future.Future<int, never>>();
+    let ov_fut_generic =
+        reflect.Type.of_value(fut_generic) == reflect.Type.of<baml.future.Future<string, never>>();
+    let ov_fut_root =
+        reflect.Type.of_value(fut_root) == reflect.Type.of<baml.future.Future<bool, never>>();
+    let ov_fut_neq =
+        reflect.Type.of_value(fut_plain) != reflect.Type.of<baml.future.Future<string, never>>();
+    let fut_opaque: unknown = fut_plain;
+    let is_fut_ok = (fut_opaque is baml.future.Future<int, never>)
+        && !(fut_opaque is baml.future.Future<string, never>);
+    let _ = await fut_plain;
+    let _ = await fut_generic;
+    let _ = await fut_root;
+
+    // 4. `baml.ToString` rendering on `reflect.Type`.
+    let rendered = reflect.Type.of<Box<User>>().to_string();
+
+    `${p_box_int}:${p_box_neq}:${p_arr_user}|${eq_union_order}:${eq_bool_collapse}:${eq_opt}:${eq_enum_complete}:${eq_equirec}:${eq_builder_arr}:${eq_builder_opt}|${ov_int}:${ov_str}:${ov_bool}:${ov_null}:${ov_float}:${ov_enum}:${ov_enum_not_lit}:${ov_user}:${ov_generic}:${ov_arr}:${ov_map}:${ov_tup}:${ov_fn}:${ov_ty}|${ov_fut_plain}:${ov_fut_generic}:${ov_fut_root}:${ov_fut_neq}:${is_fut_ok}|${rendered}`
+}
+"#;
+    let out = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_GC_STRESS", "1")],
+        CompileOptions::default(),
+    );
+    assert_eq!(
+        out,
+        "true:true:true|true:true:true:true:true:true:true|true:true:true:true:true:true:true:true:true:true:true:true:true:true|true:true:true:true:true|Box<User>"
+    );
+}
+
+#[test]
+fn e2e_reflect_kinds_views_instantiate_and_anyclass() {
+    let src = r#"
+/// Primary color enum.
+enum Color {
+    /// Crimson shade.
+    Red @alias("r") @description("red color"),
+    Green @skip,
+    Blue,
+}
+
+/// A person record.
+class Person {
+    /// Full legal name.
+    name: string @alias("full_name") @description("person name"),
+    note: string?,
+    tags: string[],
+    secret: int @skip,
+}
+
+class Box<T> {
+    value: T,
+}
+
+interface Named {
+    function label(self) -> string throws never;
+}
+
+type IntToStr = (x: int) -> string throws never
+
+function greet(who: string, times: int = 1) -> string throws never {
+    who
+}
+
+function main_test() -> string throws never {
+    // 1. All 10 kind views + `as_*` + `as_type()` roundtrips.
+    let k_cls = match (reflect.Type.of<Person>().as_class()) {
+        let v: reflect.Class => v.as_type() == reflect.Type.of<Person>() && v.name() == "Person",
+        null => false,
+    };
+    let k_en = match (reflect.Type.of<Color>().as_enum()) {
+        let v: reflect.Enum => v.as_type() == reflect.Type.of<Color>() && v.name() == "Color",
+        null => false,
+    };
+    let k_uni = match (reflect.Type.of<int | string>().as_union()) {
+        let v: reflect.Union => v.as_type() == reflect.Type.of<int | string>() && v.member_types().length() == 2,
+        null => false,
+    };
+    let k_lit = match (reflect.Type.of<"ok">().as_literal()) {
+        let v: reflect.Literal => v.as_type() == reflect.Type.of<"ok">() && v.value() == "ok",
+        null => false,
+    };
+    let k_arr = match (reflect.Type.of<int[]>().as_array()) {
+        let v: reflect.Array => v.element_type() == reflect.Type.of<int>(),
+        null => false,
+    };
+    let k_map = match (reflect.Type.of<map<string, int>>().as_map()) {
+        let v: reflect.Map => v.key_type() == reflect.Type.of<string>() && v.value_type() == reflect.Type.of<int>(),
+        null => false,
+    };
+    let k_if = match (reflect.Type.of<Named>().as_interface()) {
+        let v: reflect.Interface => v.as_type() == reflect.Type.of<Named>(),
+        null => false,
+    };
+    let k_prim = match (reflect.Type.of<int>().as_primitive()) {
+        let v: reflect.Primitive => v.as_type() == reflect.Type.of<int>(),
+        null => false,
+    };
+    let k_fn = match (reflect.Type.of<IntToStr>().as_function()) {
+        let v: reflect.Function => v.params().length() == 1 && v.params()[0].type == reflect.Type.of<int>() && v.return_type() == reflect.Type.of<string>(),
+        null => false,
+    };
+    let k_tup = match (reflect.Type.of<(int, bool)>().as_tuple()) {
+        let v: reflect.Tuple => v.element_types().length() == 2 && v.element_types()[0] == reflect.Type.of<int>() && v.element_types()[1] == reflect.Type.of<bool>(),
+        null => false,
+    };
+
+    // 2. Class fields (generic substitution + metadata) & class metadata.
+    let p_cls = match (reflect.Type.of<Person>().as_class()) {
+        let c: reflect.Class => c,
+        null => { return "fail:person_class"; },
+    };
+    let p_fields = p_cls.fields();
+    let f0_ok = p_fields.length() == 4
+        && p_fields[0].name == "name"
+        && p_fields[0].type == reflect.Type.of<string>()
+        && p_fields[0].meta.alias == "full_name"
+        && p_fields[0].meta.description == "person name"
+        && p_fields[0].meta.docstring == "Full legal name."
+        && !p_fields[0].meta.skip
+        && p_fields[3].meta.skip;
+    let p_meta_ok = p_cls.metadata().docstring == "A person record.";
+    let box_field_ok = match (reflect.Type.of<Box<int>>().as_class()) {
+        let c: reflect.Class => c.fields()[0].type == reflect.Type.of<int>(),
+        null => false,
+    };
+
+    // 3. `Class.instantiate<T>` (ordinary, nullable omission, generic, error paths).
+    let typed_tags: string[] = ["a", "b"];
+    let inst_ok = {
+        let p = reflect.Class.instantiate<Person>({
+            "name": "Grace",
+            "tags": typed_tags,
+            "secret": 7,
+        });
+        p.name == "Grace" && p.note == null && p.tags.length() == 2 && p.secret == 7
+    } catch (e) {
+        reflect.errors.InvalidArgument => false,
+    };
+    let inst_generic_ok = {
+        let b = reflect.Class.instantiate<Box<int>>({ "value": 99 });
+        b.value == 99
+    } catch (e) {
+        reflect.errors.InvalidArgument => false,
+    };
+    // Container invariance: `unknown[]` (`[]`) rejected for `string[]` field.
+    let inst_inv_err = {
+        let _ = reflect.Class.instantiate<Person>({
+            "name": "Grace",
+            "tags": [],
+            "secret": 7,
+        });
+        false
+    } catch (e) {
+        reflect.errors.InvalidArgument => true,
+    };
+    // Missing required field rejected.
+    let inst_missing_err = {
+        let _ = reflect.Class.instantiate<Person>({ "name": "Grace", "tags": typed_tags });
+        false
+    } catch (e) {
+        reflect.errors.InvalidArgument => true,
+    };
+    // Extra unknown field rejected.
+    let inst_extra_err = {
+        let _ = reflect.Class.instantiate<Box<int>>({ "value": 1, "extra": 2 });
+        false
+    } catch (e) {
+        reflect.errors.InvalidArgument => true,
+    };
+    // Non-class & reflection-kind targets rejected.
+    let inst_non_cls_err = {
+        let _ = reflect.Class.instantiate<int>({});
+        false
+    } catch (e) {
+        reflect.errors.InvalidArgument => true,
+    };
+    let inst_kind_err = {
+        let _ = reflect.Class.instantiate<reflect.Class>({ "_ty": reflect.Type.of<Person>() });
+        false
+    } catch (e) {
+        reflect.errors.InvalidArgument => true,
+    };
+
+    // 4. `Class.get_field<T>` + `reflect.AnyClass` pure-BAML surface.
+    let sample = Person { name: "Linus", note: null, tags: typed_tags, secret: 42 };
+    let gf_ok = {
+        reflect.Class.get_field<string>(sample, "name") == "Linus"
+    } catch (e) {
+        reflect.errors.CompilationError => false,
+    };
+    let gf_bad_ty = {
+        let _ = reflect.Class.get_field<int>(sample, "name");
+        false
+    } catch (e) {
+        reflect.errors.CompilationError => true,
+    };
+    let opaque_int: unknown = 42;
+    let not_any_cls = !(opaque_int is reflect.AnyClass);
+    let opaque_person: unknown = sample;
+    let any_cls_ok = match (opaque_person) {
+        let ac: reflect.AnyClass => {
+            let got_name = ac.get<string>("name") catch (e) { _ => "" };
+            let missing_ok = {
+                let _ = ac.get<string>("nope");
+                false
+            } catch (e) {
+                reflect.errors.NotFound => true,
+                _ => false,
+            };
+            let mismatch_ok = {
+                let _ = ac.get<int>("name");
+                false
+            } catch (e) {
+                reflect.errors.TypeMismatch => true,
+                _ => false,
+            };
+            let find_missing_ok = (ac.find<string>("nope") catch (e) {
+                reflect.errors.TypeMismatch => "err",
+            }) == null;
+            ac.has_field("secret")
+                && !ac.has_field("nope")
+                && got_name == "Linus"
+                && find_missing_ok
+                && missing_ok
+                && mismatch_ok
+        },
+        _ => false,
+    };
+
+    // 5. `Enum.values`, `Enum.metadata`, `Enum.get_value`, `Enum.value_of<T>`.
+    let en_view = match (reflect.Type.of<Color>().as_enum()) {
+        let e: reflect.Enum => e,
+        null => { return "fail:color_enum"; },
+    };
+    let en_vals = en_view.values();
+    let en_meta_ok = en_view.metadata().docstring == "Primary color enum."
+        && en_vals.length() == 3
+        && en_vals[0].name == "Red"
+        && en_vals[0].meta.alias == "r"
+        && en_vals[0].meta.description == "red color"
+        && en_vals[0].meta.docstring == "Crimson shade."
+        && en_vals[1].meta.skip;
+    let en_get_ok = {
+        reflect.Enum.get_value(Color.Blue) == "Blue"
+    } catch (e) {
+        reflect.errors.InvalidArgument => false,
+    };
+    let en_get_err = {
+        let _ = reflect.Enum.get_value("Blue");
+        false
+    } catch (e) {
+        reflect.errors.InvalidArgument => true,
+    };
+    let en_valof_ok = {
+        reflect.Enum.value_of<Color>("Red") == Color.Red
+            && reflect.Enum.value_of<Color>("Green") == Color.Green
+    } catch (e) {
+        reflect.errors.InvalidArgument => false,
+    };
+    let en_valof_alias_err = {
+        let _ = reflect.Enum.value_of<Color>("r");
+        false
+    } catch (e) {
+        reflect.errors.InvalidArgument => true,
+    };
+
+    // 6. `Union.new`, `Literal.new`/`value` (incl. enum variant), `Map.new`, `Tuple.new`/`instantiate`/`get_element`, `Function`.
+    let uni_new_ok = {
+        let u = reflect.Union.new([reflect.Type.of<int>(), reflect.Type.of<string>()]);
+        u.as_type() == reflect.Type.of<int | string>()
+    } catch (e) {
+        reflect.errors.CompilationError => false,
+    };
+    let uni_empty_err = {
+        let _ = reflect.Union.new([]);
+        false
+    } catch (e) {
+        reflect.errors.CompilationError => true,
+    };
+    let lit_ok = reflect.Literal.new("hi").value() == "hi"
+        && reflect.Literal.new(7).value() == 7
+        && reflect.Literal.new(true).value() == true
+        && match (reflect.Type.of<Color.Red>().as_literal()) {
+            let l: reflect.Literal => l.value() == Color.Red,
+            null => false,
+        };
+    let map_new_ok = reflect.Map.new(reflect.Type.of<string>(), reflect.Type.of<int>()).as_type()
+        == reflect.Type.of<map<string, int>>();
+    let fn_of_val_ok = match (reflect.Type.of_value(greet).as_function()) {
+        let f: reflect.Function => f.params().length() == 2 && f.params()[1].optional && f.return_type() == reflect.Type.of<string>(),
+        null => false,
+    };
+    let tup_new_ok = reflect.Tuple.new([reflect.Type.of<int>(), reflect.Type.of<string>()]).as_type()
+        == reflect.Type.of<(int, string)>();
+    let tup_inst_ok = {
+        let t = reflect.Tuple.instantiate<(int, string)>([10, "ten"]);
+        let e0 = reflect.Tuple.get_element(t, 0);
+        let e1 = reflect.Tuple.get_element(t, 1);
+        t.0 == 10 && t.1 == "ten" && e0 == 10 && e1 == "ten"
+    } catch (e) {
+        reflect.errors.InvalidArgument => false,
+    };
+    let tup_oob_err = {
+        let _ = reflect.Tuple.get_element((1, "a"), 5);
+        false
+    } catch (e) {
+        reflect.errors.InvalidArgument => true,
+    };
+
+    `${k_cls}:${k_en}:${k_uni}:${k_lit}:${k_arr}:${k_map}:${k_if}:${k_prim}:${k_fn}:${k_tup}|${f0_ok}:${p_meta_ok}:${box_field_ok}|${inst_ok}:${inst_generic_ok}:${inst_inv_err}:${inst_missing_err}:${inst_extra_err}:${inst_non_cls_err}:${inst_kind_err}|${gf_ok}:${gf_bad_ty}:${not_any_cls}:${any_cls_ok}|${en_meta_ok}:${en_get_ok}:${en_get_err}:${en_valof_ok}:${en_valof_alias_err}|${uni_new_ok}:${uni_empty_err}:${lit_ok}:${map_new_ok}:${fn_of_val_ok}:${tup_new_ok}:${tup_inst_ok}:${tup_oob_err}`
+}
+"#;
+    let out = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_GC_STRESS", "1")],
+        CompileOptions::default(),
+    );
+    assert_eq!(
+        out,
+        "true:true:true:true:true:true:true:true:true:true|true:true:true|true:true:true:true:true:true:true|true:true:true:true|true:true:true:true:true|true:true:true:true:true:true:true:true"
+    );
+}
+
+#[test]
+fn e2e_reflect_implements_to_baml_validate_renderable_and_forged_view() {
+    let src = r#"
+interface Named {
+    function label(self) -> string throws never;
+}
+
+interface Labeled {
+    function tag(self) -> string throws never;
+}
+
+interface Container {
+    type Item;
+    type Meta;
+    function first(self) -> Self.Item throws never;
+}
+
+class User {
+    name: string,
+    implements Named {
+        function label(self) -> string throws never {
+            self.name
+        }
+    }
+}
+
+class Box<T> {
+    value: T,
+}
+
+implement<T extends Named> Labeled for Box<T> {
+    function tag(self) -> string throws never {
+        self.value.label()
+    }
+}
+
+class IntBag {
+    head: int,
+    implements Container {
+        type Item = int;
+        type Meta = string;
+        function first(self) -> int throws never {
+            self.head
+        }
+    }
+}
+
+class CustomEqOnly {
+    id: int,
+    implements baml.ops.Equals {
+        function eq(self, other: CustomEqOnly) -> bool throws never {
+            self.id == other.id
+        }
+    }
+}
+
+enum Color {
+    Red,
+    Blue,
+}
+
+type Tree = int | Tree[]
+type IntFn = (a: int) -> int throws never
+
+function add(a: int, b: int) -> int throws never {
+    a + b
+}
+
+function greet(s: string) -> string throws never {
+    s
+}
+
+function main_test() -> string throws never {
+    // 1. `implements` / `implemented_by`: explicit, assoc-pinned, bounded blanket, structural Hash, AnyClass, AnyFunction, interface non-self.
+    let imp_explicit = reflect.Type.of<User>().implements(reflect.Type.of<Named>())
+        && reflect.Type.of<Named>().implemented_by(reflect.Type.of<User>())
+        && !reflect.Type.of<int>().implements(reflect.Type.of<Named>());
+    let imp_assoc = reflect.Type.of<IntBag>().implements(reflect.Type.of<Container<Item = int, Meta = string>>())
+        && !reflect.Type.of<IntBag>().implements(reflect.Type.of<Container<Item = string, Meta = string>>())
+        && !reflect.Type.of<IntBag>().implements(reflect.Type.of<Container<Item = int, Meta = int>>());
+    let imp_blanket = reflect.Type.of<Box<User>>().implements(reflect.Type.of<Labeled>())
+        && !reflect.Type.of<Box<int>>().implements(reflect.Type.of<Labeled>());
+    let imp_hash = reflect.Type.of<int>().implements(reflect.Type.of<baml.Hash>())
+        && reflect.Type.of<User>().implements(reflect.Type.of<baml.Hash>())
+        && !reflect.Type.of<CustomEqOnly>().implements(reflect.Type.of<baml.Hash>())
+        && !reflect.Type.of<IntFn>().implements(reflect.Type.of<baml.Hash>());
+    let imp_any = reflect.Type.of<User>().implements(reflect.Type.of<reflect.AnyClass>())
+        && !reflect.Type.of<int>().implements(reflect.Type.of<reflect.AnyClass>())
+        && reflect.Type.of_value(add).implements(reflect.Type.of<reflect.AnyFunction<Returns = int>>())
+        && !reflect.Type.of_value(greet).implements(reflect.Type.of<reflect.AnyFunction<Returns = int>>());
+    let imp_iface_self = !reflect.Type.of<Named>().implements(reflect.Type.of<Named>());
+
+    // 2. `to_baml()` & `_validate_renderable()`.
+    let baml_user = reflect.Type.of<User>().to_baml() catch (e) {
+        reflect.errors.CompilationError => "ERR",
+    };
+    let baml_ok = baml_user.includes("class User") && baml_user.includes("name string");
+    let valid_tree = {
+        reflect.Type.of<Tree>()._validate_renderable();
+        true
+    } catch (e) {
+        reflect.errors.CompilationError => false,
+    };
+    let reject_unknown = {
+        reflect.Type.of<unknown>()._validate_renderable();
+        false
+    } catch (e) {
+        reflect.errors.CompilationError => true,
+    };
+    let reject_iface = {
+        reflect.Type.of<Named>()._validate_renderable();
+        false
+    } catch (e) {
+        reflect.errors.CompilationError => true,
+    };
+    let reject_null = {
+        reflect.Type.of<null>()._validate_renderable();
+        false
+    } catch (e) {
+        reflect.errors.CompilationError => true,
+    };
+    let reject_bytes = {
+        reflect.Type.of<uint8array>()._validate_renderable();
+        false
+    } catch (e) {
+        reflect.errors.CompilationError => true,
+    };
+
+    // 3. Forged kind-view receiver panics cleanly (catchable as `baml.errors.Panic`).
+    let forged_panicked = {
+        let cls = match (reflect.Type.of<User>().as_class()) {
+            let c: reflect.Class => c,
+            null => { return "fail:user_class"; },
+        };
+        cls._ty = reflect.Type.of<int>();
+        let _ = cls.fields();
+        false
+    } catch (e) {
+        baml.errors.Panic => true,
+    };
+
+    `${imp_explicit}:${imp_assoc}:${imp_blanket}:${imp_hash}:${imp_any}:${imp_iface_self}|${baml_ok}:${valid_tree}:${reject_unknown}:${reject_iface}:${reject_null}:${reject_bytes}|${forged_panicked}`
+}
+"#;
+    let out = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_GC_STRESS", "1")],
+        CompileOptions::default(),
+    );
+    assert_eq!(
+        out,
+        "true:true:true:true:true:true|true:true:true:true:true:true|true"
+    );
+}

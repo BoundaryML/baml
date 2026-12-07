@@ -2203,11 +2203,47 @@ impl<Ext: MutatorExt> Mutator<Ext> {
 
     /// Allocates a 64-byte [`FutureObject`] associated with `task`.
     pub fn alloc_future(&mut self, task: *mut Task) -> ThinPtr<FutureObject> {
-        let raw = self.alloc_raw(size_of::<FutureObject>());
-        unsafe {
-            raw.cast::<FutureObject>().write(FutureObject::new(task));
-            thin_from_raw::<FutureObject>(raw)
+        self.alloc_future_typed(task, None)
+    }
+
+    /// Allocates a 64-byte [`FutureObject`] associated with `task` and realized
+    /// `Future<T, E>` runtime type `ty` (rooted across allocation).
+    pub fn alloc_future_typed(
+        &mut self,
+        task: *mut Task,
+        ty: Option<ThinPtr<TypeObject>>,
+    ) -> ThinPtr<FutureObject> {
+        let ext_mark = self.external_root_mark();
+        let mut ty_word = ty.map_or(0usize, |p| p.addr().as_ptr() as usize);
+        if ty_word != 0 {
+            unsafe { self.push_external_word_root(&raw mut ty_word) };
         }
+        let raw = self.alloc_raw(size_of::<FutureObject>());
+        let live_ty = NonNull::new(ty_word as *mut ()).map(|nn| unsafe { ThinPtr::from_addr(nn) });
+        let fut = unsafe {
+            raw.cast::<FutureObject>()
+                .write(FutureObject::with_ty(task, live_ty));
+            thin_from_raw::<FutureObject>(raw)
+        };
+        if live_ty.is_some() && !self.heap.in_nursery(raw as usize) {
+            self.heap
+                .dirty_card_range(raw as usize, size_of::<FutureObject>());
+        }
+        self.pop_external_roots_to(ext_mark);
+        fut
+    }
+
+    /// Allocates a `TypeObject` holding `RealizedTy::Future(ok_ty, err_ty)` from
+    /// two live `TypeObject` pointers (cloning their `RealizedTy` values before
+    /// allocation so GC cannot invalidate them).
+    pub fn alloc_future_ty_from_parts(
+        &mut self,
+        ok_ty: ThinPtr<TypeObject>,
+        err_ty: ThinPtr<TypeObject>,
+    ) -> ThinPtr<TypeObject> {
+        let ok = unsafe { ok_ty.as_ref().ty.clone() };
+        let err = unsafe { err_ty.as_ref().ty.clone() };
+        self.alloc_type(None, RealizedTy::Future(Box::new(ok), Box::new(err)))
     }
 
     /// Allocates a [`HostClosureObject`] owning `handle` and referencing
