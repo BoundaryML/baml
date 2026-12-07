@@ -18,6 +18,14 @@
 //! - `BAML_NATIVE_E2E_NODE_MODULES`: a `node_modules` with koffi, vitest and
 //!   typescript.
 //!
+//! Time limits: each host run (a pytest or vitest suite, tsc, a script) is
+//! killed with its process group after `BAML_NATIVE_E2E_RUN_TIMEOUT_SECS`
+//! (default 900), and each host test ends the run with its name after
+//! `BAML_NATIVE_E2E_TEST_TIMEOUT_SECS` (default 120): vitest through a
+//! watchdog thread in a setup file, pytest through pytest-timeout's thread
+//! method when the Python has pytest-timeout. A native call that never
+//! returns then fails the test with a message instead of holding the job.
+//!
 //! Functions that wait need task switching, which the native runtime has on
 //! aarch64 only.
 #![cfg(all(unix, target_arch = "aarch64"))]
@@ -29,9 +37,12 @@ mod common;
 use std::{
     fmt::Write as _,
     fs,
+    io::Read,
+    os::unix::process::CommandExt,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
     sync::OnceLock,
+    time::{Duration, Instant},
 };
 
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/native_sdk");
@@ -235,12 +246,141 @@ fn pack(dir: &Path, out: &Path) {
     );
 }
 
+/// Seconds one host run (a whole pytest or vitest suite, tsc, a script)
+/// may take: `BAML_NATIVE_E2E_RUN_TIMEOUT_SECS`, default 900.
+fn run_limit() -> Duration {
+    Duration::from_secs(
+        std::env::var("BAML_NATIVE_E2E_RUN_TIMEOUT_SECS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(900),
+    )
+}
+
+/// Seconds one host test may take before the run is ended with its name:
+/// `BAML_NATIVE_E2E_TEST_TIMEOUT_SECS`, default 120. A native call that
+/// never returns blocks the test runner's own timers, so this is enforced
+/// from outside the blocked thread (vitest: [`VITEST_WATCHDOG`]; pytest:
+/// pytest-timeout's thread method, when installed).
+fn test_limit_secs() -> u64 {
+    std::env::var("BAML_NATIVE_E2E_TEST_TIMEOUT_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(120)
+}
+
+/// Runs a host command in its own process group, with [`run_limit`]: past
+/// it the whole group is killed and the test fails with what the command
+/// printed, instead of holding the job.
 fn run(cmd: &mut Command, what: &str) {
-    let out = cmd.output().unwrap_or_else(|e| panic!("{what}: {e}"));
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.success(), "{what} failed:\n{stdout}\n{stderr}");
+    cmd.stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0);
+    let mut child = cmd.spawn().unwrap_or_else(|e| panic!("{what}: {e}"));
+    let drain = |mut pipe: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            buf
+        })
+    };
+    let out = drain(Box::new(child.stdout.take().expect("stdout")));
+    let err = drain(Box::new(child.stderr.take().expect("stderr")));
+    let limit = run_limit();
+    let start = Instant::now();
+    let status = loop {
+        if let Some(st) = child.try_wait().unwrap_or_else(|e| panic!("{what}: {e}")) {
+            break Some(st);
+        }
+        if start.elapsed() > limit {
+            let _ = Command::new("kill")
+                .args(["-KILL", &format!("-{}", child.id())])
+                .status();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let stdout = String::from_utf8_lossy(&out.join().unwrap_or_default()).into_owned();
+    let stderr = String::from_utf8_lossy(&err.join().unwrap_or_default()).into_owned();
+    match status {
+        None => panic!(
+            "{what} did not finish within {} s and was killed (a native call that never returns?):\n{stdout}\n{stderr}",
+            limit.as_secs()
+        ),
+        Some(st) => assert!(st.success(), "{what} failed:\n{stdout}\n{stderr}"),
+    }
     println!("{stdout}");
+}
+
+/// The vitest config of every host project: today's settings, plus the
+/// per-test watchdog.
+const VITEST_CONFIG: &str = "import { defineConfig } from \"vitest/config\";\nexport default defineConfig({ test: { environment: \"node\", include: [\"*.test.ts\"], testTimeout: 20000, setupFiles: [\"./native_watchdog.setup.ts\"] } });\n";
+
+/// A vitest setup file: a worker thread watches each test, and when one
+/// runs past the limit it prints the test's name and kills the process.
+/// vitest's own `testTimeout` cannot fire while a native call blocks the
+/// test's thread; the watchdog has its own thread and event loop.
+const VITEST_WATCHDOG: &str = r#"import { afterEach, beforeEach } from "vitest";
+import { Worker } from "node:worker_threads";
+
+const limit = Number(process.env.BAML_NATIVE_E2E_TEST_TIMEOUT_SECS ?? "120") * 1000;
+const dog = new Worker(
+  `const { parentPort } = require("node:worker_threads");
+const fs = require("node:fs");
+let timer;
+parentPort.on("message", (m) => {
+  clearTimeout(timer);
+  if (m.name === undefined) return;
+  timer = setTimeout(() => {
+    fs.writeSync(2, "\\n[native e2e] test did not finish within " + m.limit / 1000 + " s (a native call that never returns?): " + m.name + "\\n");
+    process.kill(process.pid, "SIGKILL");
+  }, m.limit);
+});`,
+  { eval: true },
+);
+dog.unref();
+
+function fullName(task: { name: string; suite?: { name: string; suite?: unknown } | undefined; file?: { name: string } }): string {
+  const parts: string[] = [task.name];
+  let s = task.suite as { name: string; suite?: unknown } | undefined;
+  while (s && s.name) {
+    parts.unshift(s.name);
+    s = s.suite as typeof s;
+  }
+  return (task.file ? task.file.name + " > " : "") + parts.join(" > ");
+}
+
+beforeEach((ctx) => {
+  dog.postMessage({ name: fullName(ctx.task as never), limit });
+});
+afterEach(() => {
+  dog.postMessage({});
+});
+"#;
+
+fn write_vitest_config(dir: &Path) {
+    fs::write(dir.join("vitest.config.ts"), VITEST_CONFIG).unwrap();
+    fs::write(dir.join("native_watchdog.setup.ts"), VITEST_WATCHDOG).unwrap();
+}
+
+/// pytest's per-test limit: pytest-timeout's thread method (it dumps every
+/// thread's stack and ends the run even when the main thread is blocked in
+/// a native call), when the Python has it.
+fn pytest_timeout_args(python: &str) -> Vec<String> {
+    let has = Command::new(python)
+        .args(["-c", "import pytest_timeout"])
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if has {
+        vec![
+            format!("--timeout={}", test_limit_secs()),
+            "--timeout-method=thread".to_string(),
+        ]
+    } else {
+        eprintln!("note: no pytest-timeout in {python}: only the whole run has a time limit");
+        Vec::new()
+    }
 }
 
 #[test]
@@ -261,6 +401,7 @@ fn native_python_sdk_calls_the_library() {
     run(
         Command::new(&python)
             .args(["-m", "pytest", "-q", "-p", "no:cacheprovider"])
+            .args(pytest_timeout_args(&python))
             .current_dir(&tests)
             .env("BAML_NATIVE_LIBRARY", &p.lib)
             .env("BAML_NATIVE_LIBRARY_V2", &p.lib_v2)
@@ -288,11 +429,7 @@ fn native_typescript_sdk_calls_the_library() {
         "{\"type\":\"module\",\"private\":true}",
     )
     .unwrap();
-    fs::write(
-        ts.join("vitest.config.ts"),
-        "import { defineConfig } from \"vitest/config\";\nexport default defineConfig({ test: { environment: \"node\", include: [\"*.test.ts\"], testTimeout: 20000 } });\n",
-    )
-    .unwrap();
+    write_vitest_config(&ts);
     // Compiled JS for the tests that start a fresh Node process.
     fs::write(
         ts.join("tsconfig.json"),
@@ -433,6 +570,7 @@ fn native_python_stress_project() {
     run(
         Command::new(&python)
             .args(["-m", "pytest", "-q", "-p", "no:cacheprovider"])
+            .args(pytest_timeout_args(&python))
             .current_dir(&tests)
             .env("BAML_NATIVE_LIBRARY", &p.lib)
             .env("PYTHONPATH", &tests),
@@ -459,11 +597,7 @@ fn native_typescript_stress_project() {
         "{\"type\":\"module\",\"private\":true}",
     )
     .unwrap();
-    fs::write(
-        ts.join("vitest.config.ts"),
-        "import { defineConfig } from \"vitest/config\";\nexport default defineConfig({ test: { environment: \"node\", include: [\"*.test.ts\"], testTimeout: 20000 } });\n",
-    )
-    .unwrap();
+    write_vitest_config(&ts);
     // The SDK tests' tsconfig (strict, nodenext), and a CommonJS build.
     for (module, resolution, pkg) in [
         ("nodenext", "nodenext", "module"),
@@ -707,11 +841,7 @@ fn native_packages_take_their_own_file_names_as_symbol_names() {
             &format!("tsc, {kind} names"),
         );
         fs::write(ts.join("check.test.ts"), FILE_NAMES_TS).unwrap();
-        fs::write(
-            ts.join("vitest.config.ts"),
-            "import { defineConfig } from \"vitest/config\";\nexport default defineConfig({ test: { environment: \"node\", include: [\"*.test.ts\"], testTimeout: 20000 } });\n",
-        )
-        .unwrap();
+        write_vitest_config(&ts);
         run(
             Command::new("node")
                 .args(["node_modules/vitest/vitest.mjs", "run"])
