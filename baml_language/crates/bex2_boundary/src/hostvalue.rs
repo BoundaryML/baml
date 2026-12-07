@@ -148,6 +148,44 @@ fn erased_payload(value: Value) -> Option<&'static Arc<dyn Any + Send + Sync>> {
     Some(unsafe { &*data.cast::<Arc<dyn Any + Send + Sync>>() })
 }
 
+/// The Rust payload of a host function closure's drop notice (a capture of
+/// the closure). Dropped once, when the collector frees the closure and no
+/// host call holds it any more: that posts `HOST_FN_DROPPED`.
+pub struct HostFnNotice {
+    pub host_fn: u64,
+    /// The call whose arguments brought the host function in.
+    pub call: u64,
+    sink: Option<Arc<dyn DropSink>>,
+}
+
+impl Drop for HostFnNotice {
+    fn drop(&mut self) {
+        if let Some(s) = self.sink.take() {
+            s.host_fn_dropped(self.call, self.host_fn);
+        }
+    }
+}
+
+/// A new drop notice for host function `host_fn` made by `call`: a
+/// Rust-backed object of the runtime's anonymous class. The caller stores it
+/// into a root (a closure capture) before its next allocation.
+pub fn new_host_fn_notice(cx: &mut Cx, call: u64, host_fn: u64) -> Value {
+    let payload = HostFnNotice {
+        host_fn,
+        call,
+        sink: current_sink(),
+    };
+    glue::box_rust_class_by_class(cx.ctx(), std::ptr::null(), payload)
+}
+
+/// A hold on the payload of a Rust-backed object this module made (a host
+/// value or a host function's drop notice): its notice waits while the hold
+/// lives.
+pub fn payload_hold(value: Value) -> Option<HostValueHold> {
+    let arc = erased_payload(value)?;
+    (arc.is::<HostValueToken>() || arc.is::<HostFnNotice>()).then(|| Arc::clone(arc))
+}
+
 /// The token of a `baml.host.Value` instance, or `None` for anything else.
 pub fn host_value_token(value: Value) -> Option<u64> {
     erased_payload(value)?

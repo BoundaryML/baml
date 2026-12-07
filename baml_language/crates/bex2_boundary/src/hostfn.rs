@@ -1,35 +1,66 @@
 //! Host functions called from BAML.
 //!
-//! **Seam (frozen for phase 1; filled in phase 2).** A host function passed
-//! as an argument becomes a BAML closure made by
+//! **Owned by phase 2** (track C's worker). The library calls
+//! [`HostRegistry::install`] / `uninstall`, implements [`HostSink`] and
+//! answers [`ReplySlot`]s; the decoder calls [`new_host_closure`].
+//!
+//! A host function passed as an argument becomes a BAML closure made by
 //! `bex2_scheduler::alloc_rust_task_closure`: its body is [`host_fn_entry`]
 //! (Rust, behind the runtime's migration-safe closure trampoline, which
-//! pushes a sentinel anchor and reloads the pinned worker register), its
-//! captures are the host function id, the declared signature's index and
-//! the creating call's id. Compiled code calls it like any closure.
+//! pushes a sentinel anchor and reloads the pinned worker register). Its
+//! captures are the host function id, the declared signature's index, the
+//! creating call's id, and a drop notice (a Rust-backed object whose payload
+//! posts `HOST_FN_DROPPED` when the collector frees the closure, see
+//! `hostvalue::HostFnNotice`). Compiled code calls it like any closure.
 //!
-//! When BAML calls it, [`host_fn_entry`] encodes the arguments, posts the
-//! host call through [`HostSink`] (to a waiting `call_sync` thread or the
-//! event queue), parks the task with `engine::wait_for_reply`
-//! (`task_io_wait`) until [`ReplySlot::answer`] wakes it, then decodes the
-//! reply on the live worker and returns it or throws it.
+//! When BAML calls it, [`host_fn_entry`]:
+//! 1. encodes the arguments (self-describing, member form under a union
+//!    parameter type; no heap allocation), keeping a hold on the drop notice
+//!    of the function and of every host value in them, so their dropped
+//!    events come after the host call that names them;
+//! 2. posts the host call through [`HostSink`] (to a waiting `call_sync`
+//!    thread or the event queue) and parks the task with
+//!    `engine::wait_for_reply` (`task_io_wait`) until [`ReplySlot::answer`]
+//!    wakes it from any thread; a cancel or a deadline ends the wait with the
+//!    cancellation exception, which propagates;
+//! 3. decodes the reply on the live worker against the declared function
+//!    type (`decode::decode_reply`): a returned value goes to the caller, a
+//!    thrown value or host error is thrown, a panic is raised marked as one.
 //!
-//! Phase 0 has: the closure, the post, the wait, a returned or thrown reply.
-//! Phase 2 adds: host errors, panics, contract violations, `HOST_FN_DROPPED`
-//! (a Rust-backed capture whose drop posts it), cancellation reporting.
+//! A reply the library cannot accept (a status other than 0 to 3, bytes that
+//! do not parse, a value the declared types do not take, a host error the
+//! throws type does not take, a panic that is neither a string nor a
+//! `baml.panics` instance) never reaches compiled code: the running call is
+//! ended through [`HostSink::refuse_call`] (as a cancel ends it; it then
+//! ends Panicked with [`crate::encode::contract_violation`]'s value however
+//! its code goes on), and the task gets a `baml.panics.HostContractViolation`
+//! raised as a panic, which only `catch_all_panics` catches.
+//!
+//! Every token and host function id in a reply the library accepted gets
+//! its dropped notice exactly once: from the objects the decoder makes, from
+//! the decoder for what it read and did not keep, and from [`ReplySlot`] for
+//! a reply nobody reads (its task stopped waiting).
+//!
+//! The call a host call names is the one that created the closure (its
+//! captured id): this base has no per-task call tag (the old library used
+//! the running call of the task).
 
 use std::sync::{Arc, Mutex, RwLock};
 
-use bex2_abi::OSWorker;
-use bex2_heap_types::Value;
-use bex2_scheduler::alloc_rust_task_closure;
+use bex2_abi::{OSWorker, value_layout};
+use bex2_heap_types::{
+    ClassObject, ClosureObject, ObjectHeader, ObjectLayout, PackageObject, ThinPtr, Value,
+};
+use bex2_scheduler::{BexTask, Scheduler, alloc_rust_task_closure};
 
 use crate::{
     decode::{Inputs, Reply, decode_reply},
     encode::Encoder,
     engine::{Cx, ReplyWaker, reply_waker, wait_for_reply},
-    handles::HandleTable,
-    program::{FnTy, Program},
+    handles::{HandleTable, Pinned},
+    hostvalue::{self, HostValueHold},
+    program::{FnTy, Program, RuntimeType},
+    scan,
 };
 
 /// Status of a host reply: the function returned (bytes = one self-describing value).
@@ -41,39 +72,138 @@ pub const REPLY_HOST_ERROR: u32 = 2;
 /// Status of a host reply: the host function panicked.
 pub const REPLY_PANIC: u32 = 3;
 
+/// Why a host call ended its call (see [`HostSink::refuse_call`]).
+#[derive(Clone, Debug, Default)]
+pub struct Violation {
+    /// What was wrong; names the host function.
+    pub message: String,
+    /// True: the host's reply broke the function type, the call ends
+    /// Panicked with `baml.panics.HostContractViolation` (bytes from
+    /// [`crate::encode::contract_violation`]). False: the library could not
+    /// make the host call, the call ends Refused with `message`.
+    pub violation: bool,
+    /// The host exception's class and language, for a host error the throws
+    /// type refused.
+    pub class_name: Option<String>,
+    pub language: Option<String>,
+}
+
 /// Where host calls go: implemented by the library.
 pub trait HostSink: Send + Sync {
     /// Posts a host call of `call`'s code to host function `host_fn` with the
-    /// encoded arguments; the answer arrives in `slot`. Returns the reply id.
+    /// encoded arguments; the answer arrives in `slot`. Returns the reply id
+    /// (0: the library is gone, nobody will answer).
     fn post_host_call(&self, call: u64, host_fn: u64, args: Vec<u8>, slot: Arc<ReplySlot>) -> u64;
+
+    /// Ends `call` with `why`, on the path a cancel takes: its tasks are
+    /// cancelled where they wait, and it ends with `why` however its code
+    /// goes on. False when the call is unknown or finished, or the library
+    /// cannot (then the task's raised violation ends the call if uncaught).
+    fn refuse_call(&self, _call: u64, _why: &Violation) -> bool {
+        false
+    }
 }
 
-/// One waiting host call.
-#[derive(Default)]
+/// One waiting host call: what the host answers, and what the library needs
+/// to account for an answer nobody reads.
 pub struct ReplySlot {
-    answer: Mutex<Option<(u32, Vec<u8>)>>,
-    waker: Mutex<Option<ReplyWaker>>,
+    state: Mutex<SlotState>,
+    program: Arc<Program>,
+    handles: Arc<HandleTable>,
+    fn_ty: FnTy,
+    call: u64,
+    /// Holds on the drop notices of the host function and of the host values
+    /// in the arguments: their dropped events wait while the host call can
+    /// still be named.
+    _holds: Vec<HostValueHold>,
+}
+
+#[derive(Default)]
+struct SlotState {
+    answer: Option<Answer>,
+    /// The task stopped waiting (cancelled, deadline): an answer is dropped.
+    abandoned: bool,
+    waker: Option<ReplyWaker>,
+}
+
+struct Answer {
+    status: u32,
+    bytes: Vec<u8>,
+    /// The handles the reply names, pinned until it is decoded or dropped.
+    pinned: Pinned,
+    found: scan::Found,
 }
 
 impl ReplySlot {
-    /// Delivers the host's answer and wakes the waiting task. Returns false
-    /// when it was already answered.
+    /// Delivers the host's answer and wakes the waiting task (any thread).
+    /// Returns false when it was already answered. The handles the bytes
+    /// name are pinned until they are read; when the task no longer waits,
+    /// the tokens and host function ids in them are reported dropped at once.
     pub fn answer(&self, status: u32, bytes: Vec<u8>) -> bool {
-        {
-            let mut a = self.answer.lock().unwrap();
-            if a.is_some() {
-                return false;
-            }
-            *a = Some((status, bytes));
+        let found = scan::reply(&self.program, &self.fn_ty, status, &bytes);
+        let pinned = self.handles.pin(&found.handles);
+        let mut st = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if st.answer.is_some() {
+            return false;
         }
-        if let Some(w) = self.waker.lock().unwrap().as_ref() {
+        if st.abandoned {
+            drop(st);
+            self.report(&found);
+            return true;
+        }
+        st.answer = Some(Answer {
+            status,
+            bytes,
+            pinned,
+            found,
+        });
+        if let Some(w) = st.waker.as_ref() {
             w.wake();
         }
         true
     }
 
-    fn take(&self) -> Option<(u32, Vec<u8>)> {
-        self.answer.lock().unwrap().take()
+    fn report(&self, found: &scan::Found) {
+        for &t in &found.host_values {
+            hostvalue::report_unkept_value(self.call, t);
+        }
+        for &f in &found.host_fns {
+            hostvalue::report_unkept_fn(self.call, f);
+        }
+    }
+
+    fn ready(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .answer
+            .is_some()
+    }
+
+    fn take(&self) -> Option<Answer> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .answer
+            .take()
+    }
+
+    /// The task stopped waiting: an answer already here, or arriving later,
+    /// is dropped and its ids reported.
+    fn abandon(&self) {
+        let mut st = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        st.abandoned = true;
+        st.waker = None;
+        if let Some(a) = st.answer.take() {
+            drop(st);
+            self.report(&a.found);
+        }
     }
 }
 
@@ -89,7 +219,9 @@ static REGISTRY: RwLock<Option<Arc<HostRegistry>>> = RwLock::new(None);
 
 impl HostRegistry {
     pub fn install(program: Arc<Program>, handles: Arc<HandleTable>, sink: Arc<dyn HostSink>) {
-        *REGISTRY.write().unwrap() = Some(Arc::new(Self {
+        *REGISTRY
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::new(Self {
             program,
             handles,
             sink,
@@ -98,16 +230,22 @@ impl HostRegistry {
     }
 
     pub fn uninstall() {
-        *REGISTRY.write().unwrap() = None;
+        *REGISTRY
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
     fn current() -> Option<Arc<Self>> {
-        REGISTRY.read().unwrap().clone()
+        REGISTRY
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 }
 
 /// Makes the closure for host function `host_fn` declared as `fn_ty`,
-/// passed in the bytes of call `call` (the decoder calls this).
+/// passed in the bytes of call `call` (the decoder calls this). The caller
+/// stores the result into a root before its next allocation.
 pub fn new_host_closure(
     cx: &mut Cx,
     call: u64,
@@ -116,13 +254,19 @@ pub fn new_host_closure(
 ) -> Result<Value, String> {
     let reg = HostRegistry::current().ok_or("library not initialized")?;
     let sig = {
-        let mut sigs = reg.sigs.lock().unwrap();
+        let mut sigs = reg
+            .sigs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let i = sigs.iter().position(|s| s == fn_ty).unwrap_or_else(|| {
             sigs.push(fn_ty.clone());
             sigs.len() - 1
         });
         i as i64
     };
+    // The notice is rooted by `alloc_rust_task_closure`, which roots its
+    // captures across its own allocation; nothing allocates in between.
+    let notice = hostvalue::new_host_fn_notice(cx, call, host_fn);
     Ok(alloc_rust_task_closure(
         cx.worker(),
         host_fn_entry,
@@ -130,17 +274,148 @@ pub fn new_host_closure(
             Value::int(host_fn as i64),
             Value::int(sig),
             Value::int(call as i64),
+            notice,
         ],
     ))
 }
 
-/// Reads capture `i` (after the trampoline address) of a Rust task closure.
-fn capture(closure: Value, i: usize) -> Option<i64> {
-    crate::engine::closure_capture_int(closure, i)
+/// Capture `i` (after the trampoline address) of a Rust task closure.
+fn capture(closure: Value, i: usize) -> Option<Value> {
+    // SAFETY: layout checked first; a closure's captures are cells written
+    // when it was made, read on the running worker.
+    unsafe {
+        if value_layout(closure) != Some(ObjectLayout::Closure) {
+            return None;
+        }
+        let obj = closure.as_ptr()?;
+        let clo = obj.cast::<ClosureObject>().as_ref();
+        let caps = clo.captures();
+        let cell = caps.get(i + 1)?.cell;
+        Some(cell.as_ref().value.get_relaxed())
+    }
+}
+
+/// Raises the scheduler's cancellation exception in the task on `cx`.
+fn raise_cancelled(cx: &mut Cx) -> *mut OSWorker {
+    let w = cx.worker();
+    let sched: Option<*const Scheduler> = Scheduler::from_worker(w).map(std::ptr::from_ref);
+    let exc = match sched {
+        // SAFETY: the scheduler outlives its workers.
+        Some(s) => unsafe { &*s }.alloc_cancelled_exception(w),
+        None => w.alloc_string_val("Cancelled").with_panic(),
+    };
+    w.set_exception(exc);
+    cx.worker
+}
+
+/// The task this code runs in, if any.
+fn current_task(cx: &mut Cx) -> *mut BexTask {
+    cx.worker().ext.current_task.cast::<BexTask>()
+}
+
+/// Ends the running call with `why` (through the library) and raises a
+/// `baml.panics.HostContractViolation` panic in this task (a string panic
+/// when the program has no such class), so compiled code never reads the
+/// reply. Returns the live worker.
+#[allow(clippy::needless_pass_by_value)]
+fn violation(reg: &HostRegistry, cx: &mut Cx, call: u64, why: Violation) -> *mut OSWorker {
+    let _ = reg.sink.refuse_call(call, &why);
+    let anchor = cx.worker().runtime().cancelled_class();
+    let exc = match find_class(&reg.program, anchor, "panics", "HostContractViolation") {
+        Some(class) => {
+            let ctx = cx.ctx();
+            let w = cx.worker();
+            let mark = w.root_mark();
+            let msg = w.alloc_string_val(&why.message);
+            let r_msg = w.push_root(msg);
+            let opt = |w: &mut OSWorker, s: &Option<String>| match s {
+                Some(s) => w.alloc_string_val(s),
+                None => Value::NULL,
+            };
+            let cn = opt(w, &why.class_name);
+            let r_cn = w.push_root(cn);
+            let lang = opt(w, &why.language);
+            let r_lang = w.push_root(lang);
+            let fields = [w.get_root(r_msg), w.get_root(r_cn), w.get_root(r_lang)];
+            let v = baml_native_rt::__glue::alloc_instance_by_class(
+                ctx,
+                class.addr().as_ptr().cast::<u8>(),
+                &fields,
+            );
+            cx.worker().pop_roots_to(mark);
+            v
+        }
+        None => cx
+            .worker()
+            .alloc_string_val(&format!("HostContractViolation: {}", why.message)),
+    };
+    cx.worker().set_exception(exc.with_panic());
+    cx.worker
+}
+
+/// A class of the `baml` package (`baml.<ns>.<name>`), found through the
+/// packages of the program's listed types.
+fn find_class(
+    program: &Program,
+    anchor: Option<ThinPtr<ClassObject>>,
+    ns: &str,
+    name: &str,
+) -> Option<ThinPtr<ClassObject>> {
+    let qualified = format!("baml.{ns}.{name}");
+    for t in &program.types {
+        if t.qualified_name == qualified
+            && let RuntimeType::Class(c) = t.runtime
+        {
+            return Some(c);
+        }
+    }
+    let search = |pkg: ThinPtr<PackageObject>| -> Option<ThinPtr<ClassObject>> {
+        // SAFETY: package objects live in static arenas for the program's life.
+        let p = unsafe { pkg.as_ref() };
+        // SAFETY: as above.
+        unsafe { p.classes.as_slice_unchecked() }
+            .iter()
+            .find(|(l, _)| &*l.name == name && &*l.namespace == ns)
+            .map(|(_, c)| *c)
+    };
+    // The runtime's registered `baml.panics.Cancelled` lives in the `baml`
+    // package itself.
+    // SAFETY: a static class object.
+    if let Some(pkg) = anchor.and_then(|c| *unsafe { c.as_ref() }.package())
+        && let Some(c) = search(pkg)
+    {
+        return Some(c);
+    }
+    for t in &program.types {
+        // SAFETY: class and enum objects are static; their package too.
+        let pkg = match t.runtime {
+            RuntimeType::Class(c) => *unsafe { c.as_ref() }.package(),
+            RuntimeType::Enum(e) => *unsafe { e.as_ref() }.package(),
+            RuntimeType::None => None,
+        };
+        let Some(pkg) = pkg else { continue };
+        if let Some(c) = search(pkg) {
+            return Some(c);
+        }
+        // SAFETY: as above.
+        let pref = unsafe { pkg.as_ref() };
+        // SAFETY: as above.
+        for edge in unsafe { pref.dependencies.as_slice_unchecked() } {
+            // SAFETY: an edge target starts with an object header.
+            let layout = unsafe { (*edge.target.addr().as_ptr().cast::<ObjectHeader>()).layout };
+            if layout == ObjectLayout::Package {
+                // SAFETY: checked above.
+                if let Some(c) = search(unsafe { edge.target.cast::<PackageObject>() }) {
+                    return Some(c);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// The closure body (a `RustTaskTrampolineFn`): `args[0]` is the closure,
-/// `args[1..argc]` the arguments.
+/// `args[1..argc]` the arguments. Returns the live worker.
 unsafe extern "C" fn host_fn_entry(
     worker: *mut OSWorker,
     args: *const Value,
@@ -148,65 +423,201 @@ unsafe extern "C" fn host_fn_entry(
     out: *mut Value,
 ) -> *mut OSWorker {
     let mut cx = Cx { worker };
-    let fail = |cx: &mut Cx, msg: &str| {
-        let w = cx.worker();
-        w.throw_message(msg);
-        cx.worker
-    };
-    let Some(reg) = HostRegistry::current() else {
-        return fail(&mut cx, "host function called after shutdown");
-    };
+    let task = current_task(&mut cx);
     // SAFETY: the closure call convention passes `argc` values.
-    let all = unsafe { std::slice::from_raw_parts(args, argc) };
-    let (Some(host_fn), Some(sig), Some(call)) =
-        (capture(all[0], 0), capture(all[0], 1), capture(all[0], 2))
+    let all: Vec<Value> = unsafe { std::slice::from_raw_parts(args, argc) }.to_vec();
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        call_host(&mut cx, &all, out)
+    }));
+    match r {
+        Ok(w) => w,
+        // A panic of our own, possibly after the task moved: the worker that
+        // runs it now is the one the scheduler records.
+        Err(_) => {
+            let live = if task.is_null() {
+                worker
+            } else {
+                // SAFETY: the task runs this code, so its slot is live.
+                let w = unsafe { (*task).current_worker.cast::<OSWorker>() };
+                if w.is_null() { worker } else { w }
+            };
+            let mut cx = Cx { worker: live };
+            match HostRegistry::current() {
+                Some(reg) => {
+                    let call = all
+                        .first()
+                        .and_then(|c| capture(*c, 2))
+                        .and_then(Value::as_int)
+                        .unwrap_or(0) as u64;
+                    violation(
+                        &reg,
+                        &mut cx,
+                        call,
+                        Violation {
+                            message: "the library failed while calling a host function".to_string(),
+                            ..Violation::default()
+                        },
+                    )
+                }
+                None => raise_cancelled(&mut cx),
+            }
+        }
+    }
+}
+
+fn call_host(cx: &mut Cx, all: &[Value], out: *mut Value) -> *mut OSWorker {
+    let Some(reg) = HostRegistry::current() else {
+        // Shutting down: nobody hears about this call any more.
+        return raise_cancelled(cx);
+    };
+    let Some(&closure) = all.first() else {
+        return raise_cancelled(cx);
+    };
+    let int = |i: usize| capture(closure, i).and_then(Value::as_int);
+    let (Some(host_fn), Some(sig), Some(call)) = (int(0), int(1), int(2)) else {
+        return raise_cancelled(cx);
+    };
+    let (host_fn, call) = (host_fn as u64, call as u64);
+    let Some(fn_ty) = reg
+        .sigs
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(sig as usize)
+        .cloned()
     else {
-        return fail(&mut cx, "malformed host closure");
+        return raise_cancelled(cx);
     };
-    let Some(fn_ty) = reg.sigs.lock().unwrap().get(sig as usize).cloned() else {
-        return fail(&mut cx, "unknown host function signature");
+    let refuse = |cx: &mut Cx, why: String| {
+        violation(
+            &reg,
+            cx,
+            call,
+            Violation {
+                message: format!("host function {host_fn}: {why}"),
+                ..Violation::default()
+            },
+        )
     };
+    // A cancelled task never reaches the host again (under
+    // `catch_all_panics` in a loop it would otherwise post host calls
+    // without end): it gets the cancellation here, as at its next wait.
+    let task = current_task(cx);
+    if task.is_null() {
+        return refuse(
+            cx,
+            "a host function needs a task (task switching)".to_string(),
+        );
+    }
+    // SAFETY: the running task's slot.
+    if unsafe { (*task).is_cancelled() } {
+        return raise_cancelled(cx);
+    }
+    // 1. The arguments, self-describing; holds on the function's drop
+    //    notice and the host values written.
     let enc = Encoder {
         program: &reg.program,
         handles: &reg.handles,
     };
     let mut bytes = Vec::new();
-    if let Err(e) = enc.host_args(&fn_ty.params, &all[1..], &mut bytes) {
-        return fail(&mut cx, &format!("cannot copy a host call argument: {e}"));
+    let mut holds = match enc.host_args_held(&fn_ty.params, &all[1..], &mut bytes) {
+        Ok(h) => h,
+        Err(e) => return refuse(cx, format!("cannot pass its arguments: {e}")),
+    };
+    if let Some(h) = capture(closure, 3).and_then(hostvalue::payload_hold) {
+        holds.push(h);
     }
-    let slot = Arc::new(ReplySlot::default());
-    *slot.waker.lock().unwrap() = reply_waker(&mut cx);
-    if slot.waker.lock().unwrap().is_none() {
-        return fail(&mut cx, "a host function needs task switching (aarch64)");
-    }
-    let _reply = reg
+    let slot = Arc::new(ReplySlot {
+        state: Mutex::new(SlotState::default()),
+        program: Arc::clone(&reg.program),
+        handles: Arc::clone(&reg.handles),
+        fn_ty: fn_ty.clone(),
+        call,
+        _holds: holds,
+    });
+    let Some(waker) = reply_waker(cx) else {
+        return refuse(cx, "a host function needs task switching".to_string());
+    };
+    slot.state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .waker = Some(waker);
+    // 2. Post and wait.
+    if reg
         .sink
-        .post_host_call(call as u64, host_fn as u64, bytes, Arc::clone(&slot));
-    let ready = || slot.answer.lock().unwrap().is_some();
-    if wait_for_reply(&mut cx, &ready).is_err() {
-        // Cancelled: the cancellation exception is pending on the live worker.
+        .post_host_call(call, host_fn, bytes, Arc::clone(&slot))
+        == 0
+    {
+        return raise_cancelled(cx);
+    }
+    let ready = || slot.ready();
+    if wait_for_reply(cx, &ready).is_err() {
+        // Cancelled (or the deadline passed): the exception propagates; an
+        // answer that arrives later is dropped and its ids reported.
+        slot.abandon();
         return cx.worker;
     }
-    let Some((status, reply)) = slot.take() else {
-        return fail(&mut cx, "host reply vanished");
+    let Some(answer) = slot.take() else {
+        return refuse(cx, "the host's reply vanished".to_string());
     };
+    // 3. Decode on the live worker; the reply's handles stay pinned until
+    //    the value is stored.
     let inputs = Inputs {
         program: &reg.program,
         handles: &reg.handles,
-        call: call as u64,
-        // seam change 1 (compile-only on track C's branch; phase 2 fills it)
-        at: crate::handles::Accepted::NOW,
+        call,
+        at: answer.pinned.at,
     };
-    match decode_reply(&inputs, &mut cx, &fn_ty, status, &reply) {
-        // SAFETY: `out` is the closure call's result slot.
+    let r = decode_reply(&inputs, cx, &fn_ty, answer.status, &answer.bytes);
+    match r {
+        // SAFETY: `out` is the closure call's result slot; nothing allocated
+        // since `v` was built.
         Ok(Reply::Returned(v)) => unsafe { *out = v },
         Ok(Reply::Threw(v)) => cx.worker().set_exception(v),
         Err(e) => {
-            return fail(
-                &mut cx,
-                &format!("host function {host_fn}: contract violation: {e}"),
+            let (class_name, language) = host_error_fields(&e);
+            return violation(
+                &reg,
+                cx,
+                call,
+                Violation {
+                    message: format!("host function {host_fn}: {e}"),
+                    violation: true,
+                    class_name,
+                    language,
+                },
             );
         }
     }
+    drop(answer);
     cx.worker
+}
+
+/// The host exception's class and language from a refused host error's
+/// message (`decode` writes `the host raised an error (<class>, <language>)`).
+fn host_error_fields(msg: &str) -> (Option<String>, Option<String>) {
+    let Some(rest) = msg.split("the host raised an error (").nth(1) else {
+        return (None, None);
+    };
+    let Some(inner) = rest.split(')').next() else {
+        return (None, None);
+    };
+    let mut parts = inner.splitn(2, ", ");
+    let class = parts.next().filter(|s| !s.is_empty()).map(str::to_string);
+    let lang = parts.next().filter(|s| !s.is_empty()).map(str::to_string);
+    (class, lang)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::host_error_fields;
+
+    #[test]
+    fn host_error_fields_come_from_the_message() {
+        let (c, l) = host_error_fields(
+            "the host raised an error (ValueError, python), and the function type's throws",
+        );
+        assert_eq!(c.as_deref(), Some("ValueError"));
+        assert_eq!(l.as_deref(), Some("python"));
+        assert_eq!(host_error_fields("other"), (None, None));
+    }
 }

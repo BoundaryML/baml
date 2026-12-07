@@ -29,7 +29,7 @@ use crate::{
     decode::bigint_is_literal,
     format::{MAX_DEPTH, Writer, dyn_tag, handle_kind},
     handles::{HandleTable, Origin},
-    hostvalue::host_value_token,
+    hostvalue::{HostValueHold, host_value_hold, host_value_token},
     program::{Lit, Program, RuntimeType, Ty, TypeId, TypeKind},
     scan::{flat_view, is_host_value_type, substitute},
 };
@@ -192,8 +192,109 @@ impl Encoder<'_> {
             path: Vec::new(),
             added: Vec::new(),
             origin,
+            holds: Vec::new(),
         }
     }
+
+    /// [`Self::result`], also returning a hold per host value written (keep
+    /// them with the bytes until the host has them).
+    pub fn result_held(
+        &self,
+        ty: &Ty,
+        value: Value,
+        out: &mut Vec<u8>,
+    ) -> Result<Vec<HostValueHold>, String> {
+        let mut e = self.enc(out, Origin::Typed(ty.clone()));
+        let r = e.typed(ty, value, 0);
+        e.finish(r).map(|()| std::mem::take(&mut e.holds))
+    }
+
+    /// [`Self::thrown`], also returning the holds of the host values written.
+    pub fn thrown_held(
+        &self,
+        throws: &Ty,
+        value: Value,
+        out: &mut Vec<u8>,
+    ) -> Result<Vec<HostValueHold>, String> {
+        let mut e = self.enc(out, Origin::Untyped);
+        let r = (|| {
+            if value.is_panic() && e.runtime_panic(value)? {
+                return Ok(());
+            }
+            e.dynamic_as(value, throws, 0)
+        })();
+        e.finish(r).map(|()| std::mem::take(&mut e.holds))
+    }
+
+    /// [`Self::host_args`], also returning the holds of the host values written.
+    pub fn host_args_held(
+        &self,
+        params: &[Ty],
+        args: &[Value],
+        out: &mut Vec<u8>,
+    ) -> Result<Vec<HostValueHold>, String> {
+        let mut e = self.enc(out, Origin::Untyped);
+        let r = (|| {
+            e.out.put_count(args.len())?;
+            for (i, v) in args.iter().enumerate() {
+                let ty = params.get(i).unwrap_or(&Ty::Unknown);
+                e.dynamic_as(*v, ty, 0)
+                    .map_err(|err| format!("argument {i}: {err}"))?;
+            }
+            Ok(())
+        })();
+        e.finish(r).map(|()| std::mem::take(&mut e.holds))
+    }
+}
+
+/// The panic value of a contract violation (a host reply the library could
+/// not accept): `baml.panics.HostContractViolation { message, class_name,
+/// language }`, self-describing (tag 10 when the class is listed, else tag
+/// 13). The library reports a call that ended with one as Panicked with
+/// these bytes.
+pub fn contract_violation(
+    program: &Program,
+    message: &str,
+    class_name: Option<&str>,
+    language: Option<&str>,
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    let listed = program
+        .types
+        .iter()
+        .position(|t| t.qualified_name == "baml.panics.HostContractViolation")
+        .filter(|&i| program.fields(i as TypeId).len() == 3);
+    let opt = |out: &mut Vec<u8>, s: Option<&str>, typed: bool| match (s, typed) {
+        (Some(s), true) => {
+            out.put_u8(1);
+            let _ = out.put_blob(s.as_bytes());
+        }
+        (None, true) => out.put_u8(0),
+        (Some(s), false) => {
+            out.put_u8(dyn_tag::STRING);
+            let _ = out.put_blob(s.as_bytes());
+        }
+        (None, false) => out.put_u8(dyn_tag::NULL),
+    };
+    if let Some(id) = listed {
+        out.put_u8(dyn_tag::INSTANCE);
+        out.put_u32(id as u32);
+        let _ = out.put_blob(message.as_bytes());
+        opt(&mut out, class_name, true);
+        opt(&mut out, language, true);
+    } else {
+        out.put_u8(dyn_tag::UNLISTED_INSTANCE);
+        let _ = out.put_blob(b"baml.panics.HostContractViolation");
+        out.put_u32(3);
+        let _ = out.put_blob(b"message");
+        out.put_u8(dyn_tag::STRING);
+        let _ = out.put_blob(message.as_bytes());
+        let _ = out.put_blob(b"class_name");
+        opt(&mut out, class_name, false);
+        let _ = out.put_blob(b"language");
+        opt(&mut out, language, false);
+    }
+    out
 }
 
 /// One encoding: the output, the containers on the current path (cycle
@@ -206,6 +307,9 @@ struct Enc<'o> {
     added: Vec<u64>,
     /// The origin recorded on a handle made for the top-level value.
     origin: Origin,
+    /// A hold per host value written: the bytes hold back each token's
+    /// dropped notice until they reach the host.
+    holds: Vec<HostValueHold>,
 }
 
 fn nested() -> String {
@@ -239,8 +343,9 @@ impl Enc<'_> {
 
     /// Tag 17 and the token (the typed and the self-describing form alike).
     fn put_host_value(&mut self, v: Value) -> Result<(), String> {
-        let token = host_value_token(v)
+        let (token, hold) = host_value_hold(v)
             .ok_or("a host value without its token (not made by this library)")?;
+        self.holds.push(hold);
         self.out.put_u8(dyn_tag::HOST_VALUE);
         self.out.put_u64(token);
         Ok(())
