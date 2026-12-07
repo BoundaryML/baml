@@ -71,6 +71,7 @@ extern "C" {
                                             one call_sync / reply_sync returned is answered with
                                             baml_lib_reply_sync, an event with
                                             baml_lib_host_reply; nothing was delivered */
+#define BAML_LIB_NOT_INSTANTIABLE 9      /* baml_lib_instantiate refused: message in `out` */
 #define BAML_LIB_ERR_NOT_INITIALIZED (-1)
 #define BAML_LIB_ERR_INVALID_ARGUMENT (-2) /* null pointer with a non-zero length */
 #define BAML_LIB_ERR_INIT_FAILED (-3)      /* init failed: program init threw, or a worker
@@ -274,12 +275,11 @@ void baml_lib_shutdown(void);
  * fields). When an exported signature has a function type, `unknown` or
  * baml.host.Value in it, the list also has baml.errors.HostCallable,
  * baml.host.Value and every baml.panics class, with its fields (a host can
- * build any of them for BAML_LIB_REPLY_PANIC). A host cannot send an instance of a
- * generic class ("type_params" > 0). `baml pack --shared` leaves out (with a
- * warning) every generic function, and every function whose parameters or
- * result reach, through type arguments, class fields, lists, maps, optionals,
- * tuples, unions or interface type arguments, a generic class or an erased
- * type (a recursive alias such as `json`, a resource or prompt type).
+ * build any of them for BAML_LIB_REPLY_PANIC). Generic functions, generic
+ * methods and methods of generic classes are listed with "type_params" > 0
+ * and "type_param_names"; a host calls them through baml_lib_instantiate (a
+ * derived function per list of type arguments). An instantiated generic
+ * class in a signature is {"kind": "class", "id": N, "args": [...]}.
  * Copies the JSON into `out` when `out` is non-NULL and it fits, and returns
  * its length (0 when not initialized). Call with out = NULL to ask the length.
  */
@@ -288,7 +288,8 @@ size_t baml_lib_describe(uint8_t *out, size_t cap);
 /*
  * Counters as JSON ("calls_in_flight", "max_calls", "sync_inline",
  * "sync_submitted", "refused_full", "guests", "events_queued",
- * "results_kept", "host_calls_waiting", "handles", "deadlines", "generation"),
+ * "results_kept", "host_calls_waiting", "handles", "deadlines", "generation",
+ * "derived_functions"),
  * copied like baml_lib_describe. For monitoring and tests. "deadlines" counts
  * calls whose deadline is armed (a call that finishes removes its own).
  * "generation" is the number of this library's
@@ -464,6 +465,25 @@ int32_t baml_lib_wake_fd(void);
  * can return a different one.
  */
 int32_t baml_lib_next_event(baml_lib_event *ev, uint8_t *out, size_t cap);
+
+/*
+ * Derives a function from a generic one (README.md, "Generic functions and
+ * methods"): `func` is the generic function's id from describe, `type_args`
+ * a UTF-8 JSON array with one type per type parameter, each written as
+ * describe writes types. On BAML_LIB_OK, `*derived` is the derived
+ * function's id (a call target like any function id: baml_lib_call,
+ * baml_lib_call_sync, target kind 0) and `out` holds its description: a
+ * describe function entry with the type parameters substituted, plus
+ * "instance_of" (the generic function's id) and "type_args".
+ * BAML_LIB_TOO_SMALL: `*derived` is set, `*out_len` is the description's
+ * length, nothing was copied (ask again: the id is the same).
+ * BAML_LIB_NOT_INSTANTIABLE: `*derived` is 0 and `out` holds a UTF-8 message
+ * (truncated to `out_cap`, `*out_len` its full length). The same function and
+ * type arguments give the same id every time, from any thread, until
+ * baml_lib_shutdown.
+ */
+int32_t baml_lib_instantiate(uint64_t func, const uint8_t *type_args, size_t type_args_len,
+                             uint64_t *derived, uint8_t *out, size_t out_cap, size_t *out_len);
 
 #ifdef __cplusplus
 }

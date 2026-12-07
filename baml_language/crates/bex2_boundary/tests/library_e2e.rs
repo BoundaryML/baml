@@ -561,6 +561,10 @@ impl Host {
         u64::from_le_bytes(bytes[..8].try_into().unwrap())
     }
 
+    fn func_json(&self, id: u64) -> &Json {
+        &self.describe["functions"][id as usize]
+    }
+
     fn type_id(&self, name: &str) -> u32 {
         self.describe["types"]
             .as_array()
@@ -952,6 +956,7 @@ fn exports_only_the_c_functions() {
         "baml_lib_interface_digest",
         "baml_lib_host_reply",
         "baml_lib_reply_sync",
+        "baml_lib_instantiate",
     ] {
         let found = unsafe { lib.get::<*const u8>(name.as_bytes()) }.is_ok();
         assert!(found, "{name} is not exported");
@@ -968,7 +973,7 @@ fn exports_only_the_c_functions() {
         let found = unsafe { lib.get::<*const u8>(name.as_bytes()) }.is_ok();
         assert!(!found, "{name} must not be exported");
     }
-    // Exactly 14 global symbols defined by the library.
+    // Exactly 15 global symbols defined by the library.
     let tool = "nm";
     let args: &[&str] = if cfg!(target_os = "macos") {
         &["-gU"]
@@ -986,7 +991,7 @@ fn exports_only_the_c_functions() {
             .iter()
             .filter(|n| n.trim_start_matches('_').starts_with("baml_lib_"))
             .count();
-        assert_eq!(ours, 14, "{text}");
+        assert_eq!(ours, 15, "{text}");
         let others: Vec<&&str> = names
             .iter()
             .filter(|n| {
@@ -2261,6 +2266,413 @@ fn function_values_are_refused_without_task_switching() {
     assert_eq!(r.0, REFUSED);
     assert!(text(&r).contains("cannot switch tasks"), "{}", text(&r));
     assert_eq!(h.release(add10), OK);
+}
+
+// ============================================================================
+// Generic functions (`baml_lib_instantiate`)
+// ============================================================================
+
+const NOT_INSTANTIABLE: i32 = 9;
+
+type InstFn =
+    unsafe extern "C" fn(u64, *const u8, usize, *mut u64, *mut u8, usize, *mut usize) -> i32;
+
+impl Host {
+    /// `baml_lib_instantiate`: `(rc, derived id, entry JSON or message)`.
+    fn instantiate_raw(&self, func: u64, type_args: &str) -> (i32, u64, String) {
+        let f: InstFn = unsafe { *self.lib.get(b"baml_lib_instantiate").unwrap() };
+        let mut id = 7u64;
+        let mut out = vec![0u8; 8192];
+        let mut n = 0usize;
+        let rc = unsafe {
+            f(
+                func,
+                type_args.as_ptr(),
+                type_args.len(),
+                &raw mut id,
+                out.as_mut_ptr(),
+                out.len(),
+                &raw mut n,
+            )
+        };
+        out.truncate(n.min(out.len()));
+        (rc, id, String::from_utf8_lossy(&out).to_string())
+    }
+
+    /// The derived id of `name` with `type_args`, and its entry.
+    fn instantiate(&self, name: &str, type_args: &str) -> (u64, Json) {
+        let (rc, id, out) = self.instantiate_raw(self.id(name), type_args);
+        assert_eq!(rc, OK, "{name}{type_args}: {out}");
+        (id, serde_json::from_str(&out).unwrap())
+    }
+
+    /// `call_sync` of a derived id.
+    fn sync_id(&self, id: u64, args: &[u8]) -> (u32, Vec<u8>) {
+        self.sync_raw(0, id, args, 0)
+    }
+}
+
+fn generics_host() -> Arc<Host> {
+    static HOST: OnceLock<Arc<Host>> = OnceLock::new();
+    Arc::clone(
+        HOST.get_or_init(|| Host::load(&pack("lib_generics", "library_generics.baml"), true)),
+    )
+}
+
+const INT: &str = r#"{"kind":"int"}"#;
+const STRING: &str = r#"{"kind":"string"}"#;
+
+fn ints_list(xs: &[i64]) -> W {
+    let mut w = W::new().u32(xs.len() as u32);
+    for x in xs {
+        w = w.i64(*x);
+    }
+    w
+}
+
+#[test]
+fn generic_functions_with_scalar_and_list_type_arguments() {
+    let h = generics_host();
+    let (first_int, entry) = h.instantiate("first", &format!("[{INT}]"));
+    // The entry is a describe function entry with the substituted signature.
+    assert_eq!(entry["id"], first_int);
+    assert_eq!(entry["instance_of"], h.id("first"));
+    assert_eq!(entry["type_args"], json!([{"kind": "int"}]));
+    assert_eq!(entry["type_params"], 0);
+    assert_eq!(
+        entry["params"][0]["type"],
+        json!({"kind": "list", "of": {"kind": "int"}})
+    );
+    assert_eq!(entry["returns"], json!({"kind": "int"}));
+    assert!(first_int as usize >= h.describe["functions"].as_array().unwrap().len());
+    assert_eq!(
+        h.sync_id(first_int, &ints_list(&[5, 6]).bytes_arg()),
+        (RETURNED, i64b(5))
+    );
+    // string
+    let (first_str, _) = h.instantiate("first", &format!("[{STRING}]"));
+    assert_ne!(first_str, first_int);
+    let args = W::new().arg().u32(2).str("a").str("b").bytes();
+    assert_eq!(h.sync_id(first_str, &args), (RETURNED, strb("a")));
+    // a list of lists
+    let (first_list, _) = h.instantiate("first", r#"[{"kind":"list","of":{"kind":"int"}}]"#);
+    let mut w = W::new().arg().u32(2);
+    w.0.extend(ints_list(&[1, 2]).bytes());
+    w.0.extend(ints_list(&[3]).bytes());
+    assert_eq!(
+        h.sync_id(first_list, &w.bytes()),
+        (RETURNED, ints_list(&[1, 2]).bytes())
+    );
+    // a union: each element self-describing (tag 2 int, tag 4 string), the
+    // result in the member form (member index, then the typed value)
+    let (first_u, entry) = h.instantiate(
+        "first",
+        r#"[{"kind":"union","members":[{"kind":"int"},{"kind":"string"}]}]"#,
+    );
+    assert_eq!(entry["returns"]["kind"], "union");
+    let args = W::new().arg().u32(2).u8(4).str("s").u8(2).i64(3).bytes();
+    assert_eq!(
+        h.sync_id(first_u, &args),
+        (RETURNED, W::new().u32(1).str("s").bytes())
+    );
+    // `T` only in the result
+    let (none_int, entry) = h.instantiate("nothing_of", &format!("[{INT}]"));
+    assert_eq!(
+        entry["returns"],
+        json!({"kind": "optional", "of": {"kind": "int"}})
+    );
+    assert_eq!(h.sync_id(none_int, &[]), (RETURNED, vec![0]));
+    // `T` in a list result
+    let (rep, _) = h.instantiate("repeat", &format!("[{STRING}]"));
+    let args = W::new().arg().str("x").arg().i64(3).bytes();
+    assert_eq!(
+        h.sync_id(rep, &args),
+        (RETURNED, W::new().u32(3).str("x").str("x").str("x").bytes())
+    );
+    // The same instantiation is the same id; stats count derived functions.
+    let before = h.stats()["derived_functions"].as_u64().unwrap();
+    assert_eq!(h.instantiate("first", &format!("[{INT}]")).0, first_int);
+    assert_eq!(
+        h.instantiate("first", r#"[ {"kind" : "int"} ]"#).0,
+        first_int
+    );
+    assert_eq!(h.stats()["derived_functions"].as_u64().unwrap(), before);
+    // A derived id through the async path.
+    let c = unsafe {
+        let a = ints_list(&[9]).bytes_arg();
+        (h.call_fn)(0, first_int, a.as_ptr(), a.len(), 0)
+    };
+    assert_eq!(h.wait(c, Duration::from_secs(60)), (RETURNED, i64b(9)));
+}
+
+#[test]
+fn generic_functions_with_classes_and_generic_classes() {
+    let h = generics_host();
+    let person_t = format!(r#"{{"kind":"class","id":{}}}"#, h.type_id("Person"));
+    let person = |name: &str, age: i64| W::new().str(name).i64(age);
+    // first<Person>
+    let (fp, _) = h.instantiate("first", &format!("[{person_t}]"));
+    let mut w = W::new().arg().u32(2);
+    w.0.extend(person("Ada", 36).bytes());
+    w.0.extend(person("Bob", 7).bytes());
+    assert_eq!(
+        h.sync_id(fp, &w.bytes()),
+        (RETURNED, person("Ada", 36).bytes())
+    );
+    // wrap<Person> -> Box<Person>; unwrap<int>(Box<int>)
+    let (wp, entry) = h.instantiate("wrap", &format!("[{person_t}]"));
+    assert_eq!(entry["returns"]["kind"], "class");
+    assert_eq!(entry["returns"]["args"][0]["id"], h.type_id("Person"));
+    let mut a = W::new().arg();
+    a.0.extend(person("Cy", 3).bytes());
+    assert_eq!(
+        h.sync_id(wp, &a.bytes()),
+        (RETURNED, person("Cy", 3).bytes())
+    );
+    let (ui, _) = h.instantiate("unwrap", &format!("[{INT}]"));
+    assert_eq!(
+        h.sync_id(ui, &W::new().arg().i64(41).bytes()),
+        (RETURNED, i64b(41))
+    );
+    // A generic class as a type argument: identity<Box<string>>.
+    let box_t = format!(
+        r#"{{"kind":"class","id":{},"args":[{STRING}]}}"#,
+        h.type_id("Box")
+    );
+    let (ib, _) = h.instantiate("identity", &format!("[{box_t}]"));
+    assert_eq!(
+        h.sync_id(ib, &W::new().arg().str("in a box").bytes()),
+        (RETURNED, strb("in a box"))
+    );
+    // Two type parameters, and a generic class with both.
+    let (pr, entry) = h.instantiate("pair", &format!("[{INT}, {STRING}]"));
+    assert_eq!(
+        entry["returns"]["args"],
+        json!([{"kind": "int"}, {"kind": "string"}])
+    );
+    let args = W::new().arg().i64(1).arg().str("one").bytes();
+    assert_eq!(
+        h.sync_id(pr, &args),
+        (RETURNED, W::new().i64(1).str("one").bytes())
+    );
+    let (sw, _) = h.instantiate("swap", &format!("[{INT}, {STRING}]"));
+    let args = W::new().arg().i64(2).str("two").bytes();
+    assert_eq!(
+        h.sync_id(sw, &args),
+        (RETURNED, W::new().str("two").i64(2).bytes())
+    );
+    // An enum-free union of a class and a scalar as a type argument.
+    let (iu, _) = h.instantiate(
+        "identity",
+        &format!(r#"[{{"kind":"union","members":[{person_t},{INT}]}}]"#),
+    );
+    let args = W::new().arg().u8(2).i64(5).bytes();
+    assert_eq!(
+        h.sync_id(iu, &args),
+        (RETURNED, W::new().u32(1).i64(5).bytes())
+    );
+}
+
+#[test]
+fn methods_of_generic_classes() {
+    let h = generics_host();
+    // The class's parameters come first (here its only one).
+    let peek = h.id("Stack.peek");
+    assert_eq!(h.func_json(peek)["type_params"], 1);
+    let (rc, peek_int, out) = h.instantiate_raw(peek, &format!("[{INT}]"));
+    assert_eq!(rc, OK, "{out}");
+    let entry: Json = serde_json::from_str(&out).unwrap();
+    assert_eq!(entry["params"][0]["type"]["args"], json!([{"kind": "int"}]));
+    let mut a = W::new().arg();
+    a.0.extend(ints_list(&[1, 2, 3]).bytes());
+    assert_eq!(
+        h.sync_id(peek_int, &a.bytes()),
+        (RETURNED, cat_bytes(&[vec![1], i64b(3)]))
+    );
+    let mut a = W::new().arg();
+    a.0.extend(ints_list(&[]).bytes());
+    assert_eq!(h.sync_id(peek_int, &a.bytes()), (RETURNED, vec![0]));
+    let (rc, size_int, out) = h.instantiate_raw(h.id("Stack.size"), &format!("[{INT}]"));
+    assert_eq!(rc, OK, "{out}");
+    let mut a = W::new().arg();
+    a.0.extend(ints_list(&[4, 5]).bytes());
+    assert_eq!(h.sync_id(size_int, &a.bytes()), (RETURNED, i64b(2)));
+}
+
+/// A thrown value typed by a type parameter; a callback whose type mentions
+/// the type parameters; deadline and cancel on a derived id.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn generic_functions_that_wait_throw_and_call_back() {
+    let h = generics_host();
+    // The compiler records `throws never` for `throws T` (the generic
+    // signature's throws type is lost before the library sees it), so the
+    // derived function says `never`; the thrown value still crosses,
+    // self-describing.
+    let (tt, _) = h.instantiate("throw_t", &format!("[{STRING}]"));
+    let r = h.sync_id(tt, &W::new().arg().str("oops").bytes());
+    assert_eq!(
+        r,
+        (THREW, W::new().u8(4).str("oops").bytes()),
+        "{}",
+        text(&r)
+    );
+    // apply_t<int, string>(f: (int) -> string, x: int): the host function's
+    // argument is an int, its answer a string.
+    let (ap, entry) = h.instantiate("apply_t", &format!("[{INT}, {STRING}]"));
+    assert_eq!(
+        entry["params"][0]["type"]["params"],
+        json!([{"kind": "int"}])
+    );
+    h.add_host_fn(970, |args| {
+        Some((
+            0,
+            W::new()
+                .u8(4)
+                .str(&format!("n={}", host_int_arg(args)))
+                .bytes(),
+        ))
+    });
+    let args = host_fn_arg(W::new(), 970).arg().i64(12).bytes();
+    let c = unsafe { (h.call_fn)(0, ap, args.as_ptr(), args.len(), 0) };
+    assert_eq!(h.wait(c, Duration::from_secs(60)), (RETURNED, strb("n=12")));
+    // A function value from a derived function: a handle, called back.
+    let (cf, _) = h.instantiate("const_fn", &format!("[{STRING}]"));
+    let (st, bytes) = h.sync_id(cf, &W::new().arg().str("kept").bytes());
+    assert_eq!(st, RETURNED, "{}", String::from_utf8_lossy(&bytes));
+    let f = u64::from_le_bytes(bytes[..8].try_into().unwrap());
+    assert_eq!(
+        h.call_value_sync(f, &W::new().u32(0).bytes(), 0),
+        (RETURNED, W::new().u8(4).str("kept").bytes())
+    );
+    assert_eq!(h.release(f), OK);
+    // Deadline and cancel.
+    let (slow, entry) = h.instantiate("slow_identity", &format!("[{STRING}]"));
+    assert_eq!(entry["may_wait"], true);
+    let args = |ms: i64| W::new().arg().str("s").arg().i64(ms).bytes();
+    assert_eq!(h.sync_id(slow, &args(10)), (RETURNED, strb("s")));
+    assert_eq!(h.sync_raw(0, slow, &args(60_000), 100).0, TIMED_OUT);
+    let a = args(60_000);
+    let c = unsafe { (h.call_fn)(0, slow, a.as_ptr(), a.len(), 0) };
+    thread::sleep(Duration::from_millis(50));
+    assert_eq!(h.cancel(c), OK);
+    assert_eq!(h.wait(c, Duration::from_secs(30)).0, CANCELLED);
+}
+
+/// The same instantiation from several threads at once: one id.
+#[test]
+fn instantiation_from_many_threads_gives_one_id() {
+    let h = generics_host();
+    let t = r#"[{"kind":"map","key":{"kind":"string"},"value":{"kind":"float"}}]"#;
+    let before = h.stats()["derived_functions"].as_u64().unwrap();
+    let barrier = Arc::new(std::sync::Barrier::new(8));
+    let ids: Vec<u64> = (0..8)
+        .map(|_| {
+            let (h, b) = (Arc::clone(&h), Arc::clone(&barrier));
+            thread::spawn(move || {
+                b.wait();
+                h.instantiate("identity", t).0
+            })
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+        .map(|j| j.join().unwrap())
+        .collect();
+    assert!(ids.iter().all(|&i| i == ids[0]), "{ids:?}");
+    assert_eq!(h.stats()["derived_functions"].as_u64().unwrap(), before + 1);
+    // And it is callable: a map<string, float>.
+    let args = W::new()
+        .arg()
+        .u32(1)
+        .str("pi")
+        .u64(3.5f64.to_bits())
+        .bytes();
+    assert_eq!(
+        h.sync_id(ids[0], &args),
+        (
+            RETURNED,
+            W::new().u32(1).str("pi").u64(3.5f64.to_bits()).bytes()
+        )
+    );
+}
+
+#[test]
+fn instantiation_refusals() {
+    let h = generics_host();
+    let refused = |func: u64, t: &str, want: &str| {
+        let (rc, id, msg) = h.instantiate_raw(func, t);
+        assert_eq!((rc, id), (NOT_INSTANTIABLE, 0), "{t}: {msg}");
+        assert!(msg.contains(want), "{t}: expected `{want}` in `{msg}`");
+    };
+    refused(h.id("plain"), &format!("[{INT}]"), "is not generic");
+    refused(999_999, &format!("[{INT}]"), "no function with id");
+    refused(h.id("first"), "[]", "takes 1 type argument(s) (T), got 0");
+    refused(
+        h.id("pair"),
+        &format!("[{INT}]"),
+        "takes 2 type argument(s) (A, B), got 1",
+    );
+    refused(h.id("first"), "{not json", "not JSON");
+    refused(h.id("first"), INT, "a JSON array");
+    refused(
+        h.id("first"),
+        r#"[{"kind":"class","qualified_name":"Nope"}]"#,
+        "unknown type `Nope`",
+    );
+    refused(
+        h.id("first"),
+        r#"[{"kind":"erased"}]"#,
+        "type argument 0 (`T`)",
+    );
+    // An instantiation is not instantiated again.
+    let (fi, _) = h.instantiate("first", &format!("[{INT}]"));
+    refused(fi, &format!("[{INT}]"), "already an instantiation");
+    // A derived id with bytes of the wrong type is refused like any call.
+    let r = h.sync_id(fi, &W::new().arg().u32(1).str("x").bytes());
+    assert_eq!(r.0, REFUSED, "{}", text(&r));
+    // A buffer too small for the entry: TOO_SMALL with the id and the length.
+    let f: InstFn = unsafe { *h.lib.get(b"baml_lib_instantiate").unwrap() };
+    let t = format!("[{INT}]");
+    let (mut id, mut n) = (0u64, 0usize);
+    let rc = unsafe {
+        f(
+            h.id("first"),
+            t.as_ptr(),
+            t.len(),
+            &raw mut id,
+            std::ptr::null_mut(),
+            0,
+            &raw mut n,
+        )
+    };
+    assert_eq!((rc, id), (TOO_SMALL, fi));
+    assert!(n > 20);
+    // Null out-parameters are invalid.
+    let rc = unsafe {
+        f(
+            h.id("first"),
+            t.as_ptr(),
+            t.len(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            0,
+            &raw mut n,
+        )
+    };
+    assert_eq!(rc, ERR_INVALID_ARGUMENT);
+}
+
+fn cat_bytes(parts: &[Vec<u8>]) -> Vec<u8> {
+    parts.concat()
+}
+
+impl W {
+    /// These bytes as one present argument.
+    fn bytes_arg(self) -> Vec<u8> {
+        let mut v = vec![1u8];
+        v.extend(self.0);
+        v
+    }
 }
 
 // ============================================================================

@@ -404,6 +404,9 @@ pub struct Library {
     running: Mutex<HashMap<u64, CallEntry>>,
     deadlines: Arc<DeadlineTimer>,
     kept: Mutex<HashMap<u64, (Vec<u8>, Holds)>>,
+    /// Derived functions by (generic function, type arguments as JSON):
+    /// their id and `describe` entry.
+    instances: Mutex<HashMap<InstanceKey, (FuncId, Vec<u8>)>>,
     replies: Mutex<HashMap<u64, ReplyEntry>>,
     pub generation: u64,
     max_calls: usize,
@@ -426,6 +429,10 @@ impl Drop for Library {
         ALIVE.fetch_sub(1, Ordering::SeqCst);
     }
 }
+
+/// A derived function's key: the generic function and its type arguments
+/// as `describe` JSON.
+type InstanceKey = (FuncId, String);
 
 /// Successful starts of a library in this process (`stats` "generation").
 static GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -517,6 +524,7 @@ impl Library {
             running: Mutex::new(HashMap::new()),
             deadlines,
             kept: Mutex::new(HashMap::new()),
+            instances: Mutex::new(HashMap::new()),
             replies: Mutex::new(HashMap::new()),
             generation,
             max_calls,
@@ -595,6 +603,7 @@ impl Library {
             "results_kept": lock(&self.kept).len(),
             "handles": self.handles.len(),
             "deadlines": self.deadlines.armed(),
+            "derived_functions": self.program.derived_count(),
         });
         if cfg!(debug_assertions) {
             doc["libraries_alive"] = ALIVE.load(Ordering::SeqCst).into();
@@ -734,6 +743,7 @@ impl Library {
             call,
             target,
             entry: None,
+            type_args: Vec::new(),
             args: args.to_vec(),
             ctl,
             delivery: Some(Delivery::Queue),
@@ -801,6 +811,7 @@ impl Library {
             call,
             target,
             entry: None,
+            type_args: Vec::new(),
             args: args.to_vec(),
             ctl,
             delivery: Some(Delivery::Waiter(Arc::clone(&slot))),
@@ -1031,6 +1042,99 @@ impl Library {
         ctl.cancel(&self.engine, CAUSE_CANCELLED)
     }
 
+    /// `baml_lib_instantiate`: the function derived from generic function
+    /// `func` with the type arguments in `type_args_json` (a JSON array of
+    /// types in `describe`'s form). Returns its id and its `describe` entry
+    /// (JSON). The same function and type arguments give the same id, from
+    /// any thread. `Err`: a message naming what was wrong.
+    pub fn instantiate(&self, func: u64, type_args_json: &[u8]) -> Result<(u64, Vec<u8>), String> {
+        let program = &self.program;
+        let id = u32::try_from(func).map_err(|_| format!("no function with id {func}"))?;
+        let f = program
+            .function(id)
+            .ok_or_else(|| format!("no function with id {func}"))?;
+        if f.instance_of.is_some() {
+            return Err(format!(
+                "function {func} is already an instantiation; instantiate the generic function"
+            ));
+        }
+        if f.type_params == 0 {
+            return Err(format!("function `{}` is not generic", f.qualified_name));
+        }
+        let json: serde_json::Value = serde_json::from_slice(type_args_json)
+            .map_err(|e| format!("the type arguments are not JSON: {e}"))?;
+        let items = json
+            .as_array()
+            .ok_or("the type arguments must be a JSON array of types in describe's form")?;
+        let names = &f.type_param_names;
+        if items.len() != f.type_params as usize {
+            return Err(format!(
+                "function `{}` takes {} type argument(s) ({}), got {}",
+                f.qualified_name,
+                f.type_params,
+                names.join(", "),
+                items.len()
+            ));
+        }
+        let mut tys = Vec::with_capacity(items.len());
+        for (i, j) in items.iter().enumerate() {
+            let name = names.get(i).map_or("?", String::as_str);
+            let ty = program
+                .ty_from_describe(j)
+                .map_err(|e| format!("type argument {i} (`{name}`): {e}"))?;
+            if program.realized(&ty).is_none() {
+                return Err(format!(
+                    "type argument {i} (`{name}`): `{}` cannot be realized at run time (a \
+                     type parameter, an erased type, or a type the program has no run-time \
+                     object for)",
+                    describe::ty_json(program, &ty)
+                ));
+            }
+            tys.push(ty);
+        }
+        let key = (
+            id,
+            serde_json::Value::Array(tys.iter().map(|t| describe::ty_json(program, t)).collect())
+                .to_string(),
+        );
+        let mut inst = lock(&self.instances);
+        if let Some((derived, json)) = inst.get(&key) {
+            return Ok((u64::from(*derived), json.clone()));
+        }
+        let sub = |t: &Ty| Program::substitute(t, &tys);
+        let derived_fn = crate::program::Function {
+            name: f.name.clone(),
+            qualified_name: f.qualified_name.clone(),
+            doc: f.doc.clone(),
+            params: f
+                .params
+                .iter()
+                .map(|p| crate::program::Param {
+                    name: p.name.clone(),
+                    ty: sub(&p.ty),
+                    has_default: p.has_default,
+                    default_digest: p.default_digest,
+                })
+                .collect(),
+            returns: sub(&f.returns),
+            throws: sub(&f.throws),
+            may_wait: f.may_wait,
+            method_of: f.method_of,
+            type_params: 0,
+            type_param_names: Vec::new(),
+            trampoline: f.trampoline,
+            instance_of: Some((id, tys.clone())),
+        };
+        let derived = program.add_derived(derived_fn);
+        let df = program.function(derived).expect("just added");
+        let mut entry = describe::function_json(program, derived as usize, df);
+        entry["instance_of"] = serde_json::json!(id);
+        entry["type_args"] = key.1.parse::<serde_json::Value>().unwrap_or_default();
+        let json = entry.to_string().into_bytes();
+        inst.insert(key, (derived, json.clone()));
+        Ok((u64::from(derived), json))
+    }
+
     /// Ends call `call` as refused with `why` (phase 2: a host reply the
     /// library cannot accept), on the path a cancel takes: its tasks are
     /// cancelled where they wait, and the call ends with the refusal however
@@ -1093,11 +1197,22 @@ impl Library {
             }
             // The declared type of the function value, while the handle still
             // names one with an exact type (released or not).
+            // Without one (released, freed or never a function), every
+            // value is read as `unknown`: the tokens in bytes the library
+            // took are still reported.
             TARGET_CALLABLE => match self.handles.origin(target) {
                 Some(Origin::Typed(Ty::Function(f))) => {
                     scan::callable_args(&self.program, &f, args)
                 }
-                _ => return,
+                _ => scan::callable_args(
+                    &self.program,
+                    &FnTy {
+                        params: Vec::new(),
+                        ret: Ty::Unknown,
+                        throws: Ty::Unknown,
+                    },
+                    args,
+                ),
             },
             _ => return,
         };
@@ -1259,6 +1374,8 @@ struct CallReq {
     target: Target,
     /// The function value's entry, found on the worker when the call starts.
     entry: Option<TrampolineFn>,
+    /// Type objects for a derived function's call, made by `decode`.
+    type_args: Vec<Value>,
     args: Vec<u8>,
     ctl: Arc<CallCtl>,
     /// Taken when the result is delivered; still set in `Drop` means the
@@ -1433,8 +1550,43 @@ impl CallBody for CallReq {
         };
         let r = match &self.target {
             Target::Export(func) => {
-                self.entry = lib.program.function(*func).map(|f| f.trampoline);
-                decode_arguments(&inputs, cx, *func, &self.args, args)
+                let f = lib.program.function(*func).ok_or("unknown function")?;
+                self.entry = Some(f.trampoline);
+                match &f.instance_of {
+                    None => decode_arguments(&inputs, cx, *func, &self.args, args),
+                    // A function derived from a generic one: its type
+                    // arguments as type objects, made first and rooted while
+                    // the arguments are decoded, read back after the last
+                    // allocation.
+                    Some((_, tys)) => {
+                        let mark = cx.worker().root_mark();
+                        let r = (|| {
+                            let mut slots = Vec::with_capacity(tys.len());
+                            for t in tys {
+                                let realized = lib
+                                    .program
+                                    .realized(t)
+                                    .ok_or("a type argument cannot be realized")?;
+                                let w = cx.worker();
+                                let obj = w.alloc_type(None, realized);
+                                // SAFETY: a fresh type object.
+                                let v = unsafe {
+                                    Value::object(
+                                        bex2_abi::TAG_OBJ_TYPE,
+                                        obj.cast::<bex2_heap_types::Object>(),
+                                    )
+                                };
+                                slots.push(w.push_root(v));
+                            }
+                            decode_arguments(&inputs, cx, *func, &self.args, args)?;
+                            let w = cx.worker();
+                            self.type_args = slots.iter().map(|i| w.get_root(*i)).collect();
+                            Ok::<(), String>(())
+                        })();
+                        cx.worker().pop_roots_to(mark);
+                        r
+                    }
+                }
             }
             Target::Callable(handle, fn_ty) => {
                 let handle = *handle;
@@ -1477,6 +1629,10 @@ impl CallBody for CallReq {
         if let Some(delivery) = self.delivery.take() {
             lib.deliver(self.call, &self.ctl, delivery, end);
         }
+    }
+
+    fn type_args(&mut self) -> Vec<Value> {
+        std::mem::take(&mut self.type_args)
     }
 
     fn ctl(&self) -> &Arc<CallCtl> {
