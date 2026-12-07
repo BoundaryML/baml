@@ -346,7 +346,7 @@ int32_t baml_lib_release(uint64_t handle);
  * Copies the 32-byte interface digest (SHA-256) into `out` when `out` is
  * non-NULL and cap >= 32; returns 32 (0 when not initialized). It covers
  * everything a host relies on (the content of baml_lib_describe without doc
- * comments: ids, names, types, field order, flags, and each default value's
+ * comments and without "capabilities": ids, names, types, field order, flags, and each default value's
  * expression, token by token, so reformatting it changes nothing). A
  * function a default calls is not followed: changing that function's body
  * leaves the digest unchanged. Generated code
