@@ -38,7 +38,6 @@ fn describe(
             origin,
             git: git_info(package.path(&db)),
             program: linked,
-            parent_build_id: None,
         };
         match registration(&db, package, &metadata, facts) {
             Ok(registration) => Some(registration),

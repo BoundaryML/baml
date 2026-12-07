@@ -10029,26 +10029,6 @@ impl BexVm {
         }
     }
 
-    /// The build of the code now running, when its package carries one
-    /// ([`bex_vm_types::types::Package::build_id`]): the package of the innermost
-    /// frame that is not the language's own, since a program reaches the
-    /// runtime through the standard library. `None` for a package of the
-    /// program, whose build the recording's header names.
-    #[must_use]
-    pub fn running_package_build(&self) -> Option<[u8; 16]> {
-        (0..self.frames.len()).rev().find_map(|frame| {
-            let function = self.frame_function_identity(frame)?;
-            // SAFETY: the caller holds the heap permit, and a frame roots
-            // its function.
-            let Object::Function(function) = (unsafe { function.get() }) else {
-                return None;
-            };
-            let package = function.owner;
-            (!package.is_null() && !bex_vm_types::types::package_is_language(package))
-                .then(|| bex_vm_types::types::package_build_id(package))
-        })?
-    }
-
     /// Resolve a frame's callable wrapper to the underlying function object
     /// used as stable call-path identity.
     fn frame_function_identity(&self, frame_idx: usize) -> Option<HeapPtr> {

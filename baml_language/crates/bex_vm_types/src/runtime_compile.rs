@@ -201,9 +201,6 @@ pub struct RuntimeCompileRequest {
 pub struct RecordBuild {
     /// Keep the source text with the build; without it only its hash.
     pub upload_source: bool,
-    /// The build of the code that asked for the compile, when a recorded
-    /// build produced it.
-    pub parent_build_id: Option<[u8; 16]>,
 }
 
 /// Severity retained from the compiler diagnostic stream.
