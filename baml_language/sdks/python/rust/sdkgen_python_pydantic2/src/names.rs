@@ -114,7 +114,20 @@ pub(crate) struct PythonNames {
     renames: Vec<IdentifierRename>,
     /// How each declared class crosses the boundary.
     class_crossings: HashMap<Name, ClassCrossing>,
+    /// The native back end: its generated code also binds the names in
+    /// [`NATIVE_HELPER_NAMES`], and the root exports `init_native`.
+    native: bool,
 }
+
+/// Names the native back end's generated code binds in a leaf (module
+/// aliases and the omitted-argument sentinel). Parameters and leaf symbols
+/// are allocated around them, so a BAML name can never shadow one.
+/// The runtime and codec modules the native back end adds to the package
+/// root, reserved there as symbol and namespace names.
+pub(crate) const NATIVE_MODULE_NAMES: &[&str] = &["_baml_codecs", "_baml_native"];
+
+pub(crate) const NATIVE_HELPER_NAMES: &[&str] =
+    &["_baml_c", "_baml_rt", "_baml_UNSET", "_baml_extra"];
 
 #[derive(Clone)]
 struct Entry {
@@ -156,8 +169,11 @@ fn host_control_param(spelling: &str) -> Option<IdentifierRenameReason> {
 }
 
 impl PythonNames {
-    pub(crate) fn build(pool: &SymbolPool, convention: NamingConvention) -> Self {
+    /// The names of every binding, for the native back end when `native`
+    /// (more reserved names; the default back end's names are unchanged).
+    pub(crate) fn build_for(pool: &SymbolPool, convention: NamingConvention, native: bool) -> Self {
         let mut names = Self {
+            native,
             convention,
             module_segments: HashMap::new(),
             symbol_names: HashMap::new(),
@@ -320,11 +336,23 @@ impl PythonNames {
                     }
                 })
                 .collect();
-            let reserved = if parent.is_empty() {
+            let mut reserved = if parent.is_empty() {
                 vec!["_invocation_types", "trace", "experimental", "BamlOptions"]
             } else {
                 vec![]
             };
+            if self.native {
+                // A leaf binds the helper aliases as module attributes, which
+                // a child namespace of that name would lose to; a directory
+                // named `__init__` is the package itself.
+                reserved.extend(NATIVE_HELPER_NAMES.iter().copied());
+                reserved.push("__init__");
+                if parent.is_empty() {
+                    // The root also binds the modules and the loader.
+                    reserved.extend(NATIVE_MODULE_NAMES.iter().copied());
+                    reserved.push("init_native");
+                }
+            }
             for (entry, generated, reason) in allocate(entries, &reserved, self.convention) {
                 let mut key = parent.clone();
                 key.push(entry.raw.clone());
@@ -373,6 +401,16 @@ impl PythonNames {
             let mut reserved = LEAF_HELPER_NAMES.to_vec();
             if leaf.segments.is_empty() {
                 reserved.extend(["BamlOptions", "trace", "experimental"]);
+            }
+            if self.native {
+                reserved.extend(NATIVE_HELPER_NAMES.iter().copied());
+                if leaf.segments.is_empty() {
+                    // The root binds these modules as attributes: a symbol of
+                    // that name would replace the module (`from . import
+                    // _baml_codecs` would then give the function).
+                    reserved.push("init_native");
+                    reserved.extend(NATIVE_MODULE_NAMES.iter().copied());
+                }
             }
             for (entry, generated, reason) in allocate(primaries, &reserved, self.convention) {
                 used.insert(generated.clone());
@@ -600,11 +638,14 @@ impl PythonNames {
                 }
             })
             .collect();
-        let reserved = if instance {
+        let mut reserved = if instance {
             vec!["self", "_baml", "_types"]
         } else {
             vec!["_baml", "_types"]
         };
+        if self.native {
+            reserved.extend(NATIVE_HELPER_NAMES.iter().copied());
+        }
         for (entry, generated, reason) in allocate(entries, &reserved, self.convention) {
             self.param_names
                 .insert((fqn.to_string(), entry.raw.clone()), generated.clone());
