@@ -35,7 +35,7 @@ use std::{
     collections::{HashMap, VecDeque},
     sync::{
         Arc, Condvar, Mutex, Weak,
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
     },
     thread,
     time::Duration,
@@ -534,6 +534,11 @@ unsafe fn visit_type_roots(
     }
 }
 
+/// Derived function ids handed out by earlier libraries of this copy of the
+/// code (each one's count is added at its `stop`): a derived id is never
+/// reused in the process.
+static DERIVED_IDS: AtomicU32 = AtomicU32::new(0);
+
 /// Successful starts of a library in this process (`stats` "generation").
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
@@ -595,7 +600,12 @@ impl Library {
         let engine = Engine::start(tables, config.workers as usize)?;
         // SAFETY: program init ran, so the export table's types are patched.
         let program = match unsafe { Program::new(export_table, &manifest) } {
-            Ok(p) => Arc::new(p),
+            Ok(mut p) => {
+                // Derived ids are never reused in this process: this library's
+                // start after every one handed out before a restart.
+                p.set_derived_base(DERIVED_IDS.load(Ordering::SeqCst));
+                Arc::new(p)
+            }
             Err(e) => {
                 engine.shutdown();
                 return Err(e);
@@ -673,6 +683,9 @@ impl Library {
         self.deadlines.shutdown();
         HostRegistry::uninstall();
         install_drop_sink(None);
+        // `instantiate` is counted in `active`: no derived function is added
+        // after this.
+        DERIVED_IDS.fetch_add(self.program.derived_count() as u32, Ordering::SeqCst);
         self.engine.runtime().safepoint.remove_extra_root_visitor(
             visit_type_roots,
             std::ptr::from_ref::<TypeRoots>(&self.type_roots).cast(),
@@ -733,10 +746,16 @@ impl Library {
             TARGET_EXPORT => {
                 let id =
                     u32::try_from(target).map_err(|_| format!("no function with id {target}"))?;
-                let f = self
-                    .program
-                    .function(id)
-                    .ok_or_else(|| format!("no function with id {target}"))?;
+                let f = self.program.function(id).ok_or_else(|| {
+                    if self.program.is_stale_derived(id) {
+                        format!(
+                            "no function with id {target}: it was instantiated before a restart \
+                             (baml_lib_shutdown, baml_lib_init); instantiate again"
+                        )
+                    } else {
+                        format!("no function with id {target}")
+                    }
+                })?;
                 if !Engine::can_wait() && f.may_wait {
                     return Err(format!(
                         "function `{}` can wait (sleep, await, spawn, I/O, or a call through a \
@@ -1190,6 +1209,9 @@ impl Library {
     /// (JSON). The same function and type arguments give the same id, from
     /// any thread. `Err`: a message naming what was wrong.
     pub fn instantiate(&self, func: u64, type_args_json: &[u8]) -> Result<(u64, Vec<u8>), String> {
+        // Counted: `stop` adds this library's derived ids to the process
+        // count once nothing can add another.
+        let _active = self.enter().ok_or("the library is shutting down")?;
         let program = &self.program;
         let id = u32::try_from(func).map_err(|_| format!("no function with id {func}"))?;
         let f = program

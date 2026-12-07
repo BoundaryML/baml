@@ -2596,6 +2596,46 @@ fn instantiation_from_many_threads_gives_one_id() {
     );
 }
 
+/// A derived id is never reused in the process: one from before a restart
+/// is refused as unknown, saying so, and instantiating again gives a new id.
+#[test]
+fn derived_ids_are_not_reused_after_a_restart() {
+    let h = Host::load(&pack("lib_generics_restart", "library_generics.baml"), true);
+    let (a, _) = h.instantiate("first", &format!("[{INT}]"));
+    let (b, _) = h.instantiate("first", &format!("[{STRING}]"));
+    assert_eq!(
+        h.sync_id(a, &ints_list(&[1]).bytes_arg()),
+        (RETURNED, i64b(1))
+    );
+    h.shutdown();
+    assert_eq!(h.init(), OK);
+    let r = h.sync_id(a, &ints_list(&[1]).bytes_arg());
+    assert_eq!(r.0, REFUSED);
+    assert!(
+        text(&r).contains("instantiated before a restart"),
+        "{}",
+        text(&r)
+    );
+    let (a2, _) = h.instantiate("first", &format!("[{INT}]"));
+    assert!(a2 != a && a2 != b, "{a} {b} {a2}");
+    assert_eq!(
+        h.sync_id(a2, &ints_list(&[2]).bytes_arg()),
+        (RETURNED, i64b(2))
+    );
+    let c = unsafe {
+        let x = ints_list(&[3]).bytes_arg();
+        (h.call_fn)(0, b, x.as_ptr(), x.len(), 0)
+    };
+    let r = h.wait(c, Duration::from_secs(30));
+    assert_eq!(r.0, REFUSED);
+    assert!(
+        text(&r).contains("instantiated before a restart"),
+        "{}",
+        text(&r)
+    );
+    h.shutdown();
+}
+
 #[test]
 fn instantiation_refusals() {
     let h = generics_host();

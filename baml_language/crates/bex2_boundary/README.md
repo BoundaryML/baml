@@ -201,8 +201,11 @@ derived id every time, from any thread (type arguments that are written
 differently but mean the same type, such as different spacing or a class by
 name or by id, give the same id). Ids are positions after the last function
 of `describe`, valid for this library until `baml_lib_shutdown`: after a new
-`baml_lib_init`, instantiate again. `baml_lib_stats` counts derived
-functions (`"derived_functions"`).
+`baml_lib_init`, instantiate again. **A derived id is never reused within a
+process:** one obtained before a restart (`baml_lib_shutdown`, then
+`baml_lib_init`) is refused as an unknown function, with a message saying
+it was instantiated before a restart, and never names another function.
+`baml_lib_stats` counts derived functions (`"derived_functions"`).
 
 ### Calling a derived function
 
@@ -214,6 +217,20 @@ arguments and result use the typed form of its substituted signature: for
 `first<int | string>` the elements are union members (self-describing or tag
 16) and the result is in the member form. The library passes the type
 arguments to the compiled code itself.
+
+Two limits a typed host should know:
+
+- **A union's flat member list depends on the instantiation.** Unions are
+  flattened after substitution, so `T | int` with `T = int` is just `int`,
+  and with `T = string | bool` it has three members. Member indexes (tag 16,
+  the member form of results) come from the derived function's entry, not
+  from the generic signature: a host that generates code ahead of time
+  cannot always know them statically.
+- **An instance of a generic class cannot be sent self-describing.** Tag 10
+  has no place for type arguments, so where a `Box<T>` crosses
+  self-describing (under `unknown`, in a host call's arguments) the host
+  cannot send one; in typed positions of a derived function (`Box<int>`) it
+  crosses in the typed form as usual.
 
 Type parameter bounds (`T extends Equals`) are not checked when the function
 is instantiated: the program carries no bound information. A type argument
