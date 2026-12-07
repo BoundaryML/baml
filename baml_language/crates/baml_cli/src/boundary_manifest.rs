@@ -146,14 +146,12 @@ fn names_of(linked: &LinkedMirProgram, fid: FuncId) -> Option<(String, String, O
             }
         }
         FuncKey::Method { class, name } => {
+            // `Class.method` with the class's qualified name in `describe`
+            // (`ns.Class.method` for a class in a namespace), so methods of
+            // two classes of one name in two namespaces stay distinct.
             let class_q = type_path(linked, *class);
             let q = format!("{class_q}.{name}");
-            let short = if root {
-                format!("{}.{name}", linked.type_def(*class).1.name)
-            } else {
-                q.clone()
-            };
-            Some((short, q, Some(class_q)))
+            Some((q.clone(), q, Some(class_q)))
         }
         _ => None,
     }
@@ -480,7 +478,7 @@ fn interface_targets(
 /// `for` over a list or a map (`Iterable.iter` on the container,
 /// `Iterator.next` on the iterator it returned) go straight to the
 /// standard library's own iterators.
-pub(crate) fn may_wait(linked: &LinkedMirProgram, count: usize) -> Vec<bool> {
+pub(crate) fn may_wait(linked: &LinkedMirProgram, count: usize, roots: &[FuncId]) -> Vec<bool> {
     let it = Iteration::new(linked);
     let mut waits = vec![false; count];
     let mut callers: HashMap<u32, Vec<u32>> = HashMap::new();
@@ -658,6 +656,56 @@ pub(crate) fn may_wait(linked: &LinkedMirProgram, count: usize) -> Vec<bool> {
                 }
             }
         }
+    }
+    // A class `cleanup` hook runs on the thread that ran a collection, right
+    // after it, inside whatever allocation started it: if the program can
+    // make an instance of a class whose hook can wait, every function of
+    // the program can wait. "Can make": a construction of the class in a
+    // root-package function or in one the exports reach by calls.
+    let mut callees: HashMap<u32, Vec<u32>> = HashMap::new();
+    for (callee, cs) in &callers {
+        for &c in cs {
+            callees.entry(c).or_default().push(*callee);
+        }
+    }
+    let mut reached: HashSet<u32> = HashSet::new();
+    let mut stack: Vec<u32> = roots.iter().map(|f| f.as_usize() as u32).collect();
+    for raw in 0..count as u32 {
+        if linked.func(FuncId::new(raw)).0 == linked.root_package {
+            stack.push(raw);
+        }
+    }
+    while let Some(f) = stack.pop() {
+        if reached.insert(f)
+            && let Some(cs) = callees.get(&f)
+        {
+            stack.extend(cs.iter().copied());
+        }
+    }
+    let hook_waits = |class: TypeDefId| match &linked.type_def(class).1.decl {
+        LocalTypeDecl::Class(c) => c
+            .cleanup
+            .is_some_and(|f| waits.get(f.as_usize()).copied().unwrap_or(true)),
+        _ => false,
+    };
+    let cleanup_waits = reached.iter().any(|&raw| {
+        let MirFunctionKind::Bytecode(body) = &linked.func(FuncId::new(raw)).1.body.kind else {
+            return false;
+        };
+        body.blocks.iter().any(|bb| {
+            bb.statements.iter().any(|st| {
+                matches!(&st.kind, baml_bcu::mir::StatementKind::Assign {
+                    value: baml_bcu::mir::Rvalue::Aggregate {
+                        kind: baml_bcu::mir::AggregateKind::Class { class, .. },
+                        ..
+                    },
+                    ..
+                } if hook_waits(*class))
+            })
+        })
+    });
+    if cleanup_waits {
+        waits.iter_mut().for_each(|w| *w = true);
     }
     waits
 }
@@ -848,7 +896,8 @@ fn mentions_type_arg(t: &TyTemplate) -> bool {
 /// The manifest JSON for the export plan (see `bex2_boundary::manifest`).
 pub(crate) fn manifest_json(linked: &LinkedMirProgram, plan: &ExportPlan) -> String {
     let total = linked.funcs.len();
-    let waits = may_wait(linked, total);
+    let roots: Vec<FuncId> = plan.funcs.iter().map(|(f, _)| *f).collect();
+    let waits = may_wait(linked, total, &roots);
     let functions: Vec<Json> = plan
         .funcs
         .iter()

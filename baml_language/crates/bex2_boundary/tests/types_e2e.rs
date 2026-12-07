@@ -354,9 +354,10 @@ fn methods_are_exported_with_their_class() {
         let bump = func(d, "Counter.bump");
         assert_eq!(bump["params"][0]["name"], "self");
         assert_eq!(bump["params"][0]["type"], class_ref(d, "Counter"));
-        // A class in a namespace: `name` keeps the class's short name, as
-        // format 5 does; `qualified_name` and `method_of` tell them apart.
-        let origin = func(d, "Point.origin");
+        // A class in a namespace: `name` is the class's qualified name and
+        // the method, so two classes of one name in two namespaces keep
+        // distinct methods.
+        let origin = func(d, "geo.Point.origin");
         assert_eq!(origin["qualified_name"], "geo.Point.origin");
         assert_eq!(origin["method_of"], point);
         assert_eq!(func(d, "geo.Shift")["method_of"], Json::Null);
@@ -427,8 +428,8 @@ fn exported_and_left_out() {
             "geo.Shift",
             "Counter.zero",
             "Counter.bump",
-            "Point.origin",
-            "Point.norm1",
+            "geo.Point.origin",
+            "geo.Point.norm1",
         ]
         .into_iter()
         .collect();
