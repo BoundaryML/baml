@@ -142,7 +142,13 @@ type Input struct {
 	// native is the owner of a handle a native library issued (an opaque
 	// instance in a package generated with `backend = "native"`).
 	native any
+	// callable is the adapter of a HostCallable, for the native back end's
+	// dynamic calls (NativeHostCallable); the default back end registers it
+	// through deferred.
+	callable *hostCallableSpec
 }
+
+type hostCallableSpec struct{ call HostCallableFunc }
 
 // inputEncoder is indirect so exported Input retains its original comparable
 // Go representation even when it carries deferred transactional work.

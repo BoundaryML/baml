@@ -59,6 +59,8 @@ type Library struct {
 	progs []*Program
 	// handles counts the handles alive in Go (for tests).
 	handles atomic.Int64
+	// insts caches the instantiations of generic functions (dynamic_call.go).
+	insts instances
 }
 
 // waiter is an async call waiting for its FINISHED event: the channel it
@@ -481,9 +483,9 @@ func (l *Library) call(ctx context.Context, kind uint32, target uint64, mayWait 
 		_, registered := l.waiters[callID]
 		if registered {
 			l.waiters[callID] = &waiter{
-				ch:      b.wt.ch,
-				ctx:     ctx, // ended: host calls the call still makes see it
-				pins:    append([]*Handle(nil), b.wt.pins...),
+				ch:       b.wt.ch,
+				ctx:      ctx, // ended: host calls the call still makes see it
+				pins:     append([]*Handle(nil), b.wt.pins...),
 				discard:  b.discard,
 				fns:      append([]uint64{}, b.args.fns...),
 				detached: true,
@@ -567,4 +569,3 @@ func (l *Library) callSync(ctx context.Context, kind uint32, target uint64, time
 		w.unpinAll()
 	}
 }
-

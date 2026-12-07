@@ -3,8 +3,8 @@ package bamllib
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"io"
 	"math"
 	"math/big"
 	"os"
@@ -747,8 +747,6 @@ func (p *Program) encoderFor(v any) (func(*Writer, any, int), bool) {
 	return enc, ok
 }
 
-var errShortInput = errors.New("short input")
-
 type byteReader struct {
 	b []byte
 	i int
@@ -756,7 +754,9 @@ type byteReader struct {
 
 func (b *byteReader) Read(p []byte) (int, error) {
 	if b.i >= len(b.b) {
-		return 0, errShortInput
+		// io.EOF, not an error of its own: json.Decoder needs it to end a
+		// top-level value, and fails on any other error.
+		return 0, io.EOF
 	}
 	n := copy(p, b.b[b.i:])
 	b.i += n

@@ -19,7 +19,8 @@ const CallPath = "purego"
 // point into heap buffers that the caller keeps alive (runtime.KeepAlive)
 // until the call returns.
 type puregoAPI struct {
-	sym [symCount]uintptr
+	sym  [symCount]uintptr
+	inst uintptr // baml_lib_instantiate, 0 in a library without it
 }
 
 func openAPI(path string) (capi, error) {
@@ -35,6 +36,9 @@ func openAPI(path string) (capi, error) {
 			return nil, err
 		}
 		api.sym[i] = addr
+	}
+	if addr, err := purego.Dlsym(handle, symInstantiateName); err == nil {
+		api.inst = addr
 	}
 	return api, nil
 }
@@ -146,4 +150,17 @@ func (a *puregoAPI) nextEvent(b *eventBuf) int32 {
 	r, _, _ := purego.SyscallN(a.sym[symNextEvent], b.argv[:3]...)
 	runtime.KeepAlive(b)
 	return int32(r)
+}
+
+func (a *puregoAPI) instantiate(fn uint64, typeArgs []byte, derived *uint64, out []byte, outLen *uintptr) (int32, bool) {
+	if a.inst == 0 {
+		return 0, false
+	}
+	r, _, _ := purego.SyscallN(a.inst, uintptr(fn), ptr(typeArgs), uintptr(len(typeArgs)),
+		uintptr(unsafe.Pointer(derived)), ptr(out), uintptr(len(out)), uintptr(unsafe.Pointer(outLen)))
+	runtime.KeepAlive(typeArgs)
+	runtime.KeepAlive(out)
+	runtime.KeepAlive(derived)
+	runtime.KeepAlive(outLen)
+	return int32(r), true
 }

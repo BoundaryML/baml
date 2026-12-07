@@ -20,6 +20,7 @@ typedef int32_t (*wake_fd_fn)(void);
 typedef int32_t (*next_event_fn)(void *, uint8_t *, size_t);
 typedef int32_t (*release_fn)(uint64_t);
 typedef int32_t (*host_reply_fn)(uint64_t, uint32_t, const uint8_t *, size_t);
+typedef int32_t (*instantiate_fn)(uint64_t, const uint8_t *, size_t, uint64_t *, uint8_t *, size_t, size_t *);
 typedef int32_t (*reply_sync_fn)(uint64_t, uint32_t, const uint8_t *, size_t, uint8_t *, size_t, void *);
 
 static int32_t bl_init(void *f, const void *c, uint8_t *e, size_t n, size_t *l) { return ((init_fn)f)(c, e, n, l); }
@@ -32,6 +33,7 @@ static int32_t bl_reply_sync(void *f, uint64_t id, uint32_t s, const uint8_t *b,
 static int32_t bl_take(void *f, uint64_t id, uint8_t *o, size_t c) { return ((take_fn)f)(id, o, c, NULL); }
 static int32_t bl_cancel(void *f, uint64_t id) { return ((cancel_fn)f)(id); }
 static int32_t bl_wake_fd(void *f) { return ((wake_fd_fn)f)(); }
+static int32_t bl_instantiate(void *f, uint64_t fn, const uint8_t *a, size_t n, uint64_t *d, uint8_t *o, size_t c, size_t *l) { return ((instantiate_fn)f)(fn, a, n, d, o, c, l); }
 static int32_t bl_next_event(void *f, void *e, uint8_t *o, size_t c) { return ((next_event_fn)f)(e, o, c); }
 */
 import "C"
@@ -48,7 +50,8 @@ const CallPath = "cgo"
 // library is opened at run time, as with the pure-Go loader, so the path is
 // chosen the same way and the program does not link against it.
 type cgoAPI struct {
-	sym [symCount]unsafe.Pointer
+	sym  [symCount]unsafe.Pointer
+	inst unsafe.Pointer // baml_lib_instantiate, nil in a library without it
 }
 
 func openAPI(path string) (capi, error) {
@@ -68,6 +71,9 @@ func openAPI(path string) (capi, error) {
 		}
 		api.sym[i] = addr
 	}
+	cname := C.CString(symInstantiateName)
+	api.inst = C.dlsym(handle, cname)
+	C.free(unsafe.Pointer(cname))
 	return api, nil
 }
 
@@ -127,4 +133,32 @@ func (a *cgoAPI) wakeFD() int32 {
 
 func (a *cgoAPI) nextEvent(b *eventBuf) int32 {
 	return int32(C.bl_next_event(a.sym[symNextEvent], unsafe.Pointer(&b.ev), bytesPtr(b.out), C.size_t(len(b.out))))
+}
+
+func (a *cgoAPI) instantiate(fn uint64, typeArgs []byte, derived *uint64, out []byte, outLen *uintptr) (int32, bool) {
+	if a.inst == nil {
+		return 0, false
+	}
+	// Copies in C memory: cgo forbids passing Go pointers to Go memory
+	// that holds Go pointers, and these are small and rare.
+	args := C.CBytes(typeArgs)
+	defer C.free(args)
+	var cout unsafe.Pointer
+	if len(out) > 0 {
+		cout = C.malloc(C.size_t(len(out)))
+		defer C.free(cout)
+	}
+	var d C.uint64_t
+	var l C.size_t
+	rc := int32(C.bl_instantiate(a.inst, C.uint64_t(fn), (*C.uint8_t)(args), C.size_t(len(typeArgs)), &d, (*C.uint8_t)(cout), C.size_t(len(out)), &l))
+	*derived = uint64(d)
+	*outLen = uintptr(l)
+	if cout != nil {
+		n := int(l)
+		if n > len(out) {
+			n = len(out)
+		}
+		copy(out, unsafe.Slice((*byte)(cout), n))
+	}
+	return rc, true
 }

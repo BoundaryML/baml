@@ -27,6 +27,11 @@ type FuncDesc struct {
 	MayWait       bool        `json:"may_wait"`
 	MethodOf      *uint32     `json:"method_of"`
 	TypeParams    int         `json:"type_params"`
+	// TypeParamNames name a generic function's type parameters, in order
+	// (a method of a generic class: the class's first).
+	TypeParamNames []string `json:"type_param_names"`
+	// InstanceOf is the generic function a derived function instantiates.
+	InstanceOf *uint32 `json:"instance_of"`
 }
 
 type ParamDesc struct {
@@ -42,6 +47,9 @@ type TypeDesc struct {
 	Kind          string      `json:"kind"`
 	Fields        []FieldDesc `json:"fields"`
 	Variants      []string    `json:"variants"`
+	// TypeParams is how many type parameters a generic class has; its
+	// fields name them as {"kind": "erased", "type_param": i}.
+	TypeParams int `json:"type_params"`
 }
 
 type FieldDesc struct {
@@ -67,6 +75,10 @@ type TypeNode struct {
 	Returns *TypeNode   `json:"returns"`
 	Throws  *TypeNode   `json:"throws"`
 	Exact   bool        `json:"exact"`
+	// Args are an instantiated generic class's type arguments.
+	Args []*TypeNode `json:"args"`
+	// TypeParam marks a type parameter (kind "erased") by its position.
+	TypeParam *int `json:"type_param"`
 
 	mapValue *TypeNode // parsed Value of a map
 }

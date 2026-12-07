@@ -55,6 +55,11 @@ type FuncSpec struct {
 	// reordered (or lost a default) must be refused, not called.
 	ParamNames []string
 	Defaulted  []bool
+	// Dynamic marks a function called through CallDynamic (generic, or
+	// reaching an instantiated generic class): its values are translated by
+	// the signature the library describes, so only its name, parameter
+	// names and defaults are checked at load.
+	Dynamic bool
 }
 
 // TypeSpec names one class (with its field names in declaration order and
@@ -320,11 +325,14 @@ func (p *Program) checkFunc(spec FuncSpec) funcSlot {
 		if i < len(spec.Defaulted) && f.Params[i].HasDefault != spec.Defaulted[i] {
 			return funcSlot{err: mismatch("parameter %s of %s has a default in one of the library and the package, not the other", f.Params[i].Name, spec.Name)}
 		}
+		if spec.Dynamic {
+			continue
+		}
 		if got := f.Params[i].Type.canonicalKey(p); got != want {
 			return funcSlot{err: mismatch("parameter %s of %s is %s in the library, %s here", f.Params[i].Name, spec.Name, got, want)}
 		}
 	}
-	if got := f.Returns.canonicalKey(p); got != spec.Returns {
+	if got := f.Returns.canonicalKey(p); !spec.Dynamic && got != spec.Returns {
 		return funcSlot{err: mismatch("%s returns %s in the library, %s here", spec.Name, got, spec.Returns)}
 	}
 	return funcSlot{id: f.ID, mayWait: f.MayWait, discard: p.discardFor(targetExport, uint64(f.ID))}
@@ -574,7 +582,7 @@ type Call struct {
 	timeoutMs uint64
 	ctx       context.Context
 	cancel    context.CancelFunc
-	value     *Handle // the function value a BeginValue call calls
+	value     *Handle   // the function value a BeginValue call calls
 	throws    *TypeNode // the declared throws type of a function value
 	// optionDeadline: the deadline sent is the WithOptions timeout's.
 	optionDeadline bool

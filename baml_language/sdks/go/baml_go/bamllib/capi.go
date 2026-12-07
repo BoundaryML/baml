@@ -203,6 +203,9 @@ type capi interface {
 	wakeFD() int32
 	// nextEvent pops one event into b.ev and b.out.
 	nextEvent(b *eventBuf) int32
+	// instantiate runs baml_lib_instantiate (ok false: the library has no
+	// such function).
+	instantiate(fn uint64, typeArgs []byte, derived *uint64, out []byte, outLen *uintptr) (rc int32, ok bool)
 }
 
 // ptr is the address of a byte slice's data, or 0 for an empty slice (the
@@ -229,6 +232,9 @@ var symbolNames = [...]string{
 	"baml_lib_host_reply",
 	"baml_lib_reply_sync",
 }
+
+// The symbols a library may lack (an older one): looked up separately.
+const symInstantiateName = "baml_lib_instantiate"
 
 const (
 	symInit = iota
