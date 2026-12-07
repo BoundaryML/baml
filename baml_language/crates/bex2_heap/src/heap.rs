@@ -73,6 +73,7 @@ pub const fn is_noscan_layout(layout: ObjectLayout) -> bool {
             | ObjectLayout::BigInt
             | ObjectLayout::MapIndex
             | ObjectLayout::Type
+            | ObjectLayout::TypeAlias
     )
 }
 

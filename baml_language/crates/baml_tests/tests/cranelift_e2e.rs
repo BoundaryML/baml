@@ -5363,3 +5363,420 @@ function main_test() -> string {
     );
     assert_eq!(out, "true|");
 }
+
+#[test]
+fn e2e_static_metadata_fidelity_from_real_baml() {
+    use std::{ffi::c_void, ptr};
+
+    use baml_type::{HeadDisplay, StructuralInterface, TyTemplate};
+    use bex2_abi::{StaticProgramMetadata, StaticRuntimeTables};
+    use bex2_heap_types::{Object, TypeHead, Value};
+
+    let src = r#"
+/// A generic box container.
+class Box<T> {
+    /// The boxed item.
+    value T
+
+    function describe_with<U>(self) -> string {
+        reflect.Type.of<U>().to_string()
+    }
+}
+
+type Tree = int | Tree[]
+
+class SigOnlyParam {
+    x int
+}
+
+class SigOnlyRet {
+    y string
+}
+
+interface Container {
+    type Item;
+    function first(self) -> Self.Item throws never
+}
+
+class IntBag {
+    items int[]
+
+    implements Container {
+        type Item = int;
+        function first(self) -> int throws never {
+            self.items[0]
+        }
+    }
+}
+
+const GLOBAL_NUM = 42
+
+function phantom<T>(x: int) -> int {
+    x
+}
+
+function sig_only_generic<T>(x: T) -> T {
+    x
+}
+
+function body_reads_first<T>() -> string {
+    reflect.Type.of<T>().to_string()
+}
+
+function body_reads_second<T, U>() -> string {
+    reflect.Type.of<U>().to_string()
+}
+
+function non_root_sig_user(p: SigOnlyParam) -> SigOnlyRet {
+    SigOnlyRet { y: "ok" }
+}
+
+function entry_point(b: Box<int>, t: Tree, bag: IntBag, h: baml.Hash, c: Container<Item = int>, flag: bool) -> unknown {
+    let f_ref = non_root_sig_user;
+    let desc = b.describe_with<string>();
+    let lam = (p: SigOnlyParam) -> SigOnlyRet {
+        f_ref(p)
+    };
+    let _ = t;
+    let _ = h;
+    let _ = desc;
+    let _ = c.first();
+    let _ = bag.first();
+    let _ = GLOBAL_NUM;
+    if (flag) {
+        f_ref
+    } else {
+        lam
+    }
+}
+"#;
+
+    let (serialized, root_idx) = {
+        let mut db = ProjectDatabase::new();
+        let app = db.workspace(Path::new("/cranelift-e2e-app"));
+        db.file("main.baml", src);
+        db.file("ns_sub/sub.baml", "function ns_helper() -> int { 7 }\n");
+
+        let errors: Vec<_> = collect_compiler2_diagnostics(&db)
+            .into_iter()
+            .filter(|d| d.severity == Severity::Error)
+            .collect();
+        assert!(
+            errors.is_empty(),
+            "BAML fixture should have zero diagnostics:\n{errors:#?}"
+        );
+        serialize_world_and_drop_db(db, app)
+    };
+    let linked = decode_and_link(serialized, root_idx, OptLevel::Two);
+    // Deliberately make ONLY `entry_point`, `phantom`, `sig_only_generic`,
+    // `body_reads_first`, `body_reads_second`, `ns_helper`, and `Box.describe_with`
+    // compile roots — leaving `non_root_sig_user`, the lambda, `SigOnlyParam`,
+    // and `SigOnlyRet` as non-root reachables discovered through MIR!
+    let root_pkg = linked.package(linked.root_package);
+    let root_names = [
+        "entry_point",
+        "phantom",
+        "sig_only_generic",
+        "body_reads_first",
+        "body_reads_second",
+        "ns_helper",
+    ];
+    let funcs: Vec<FuncId> = root_pkg
+        .func_range
+        .clone()
+        .map(FuncId::new)
+        .filter(|&fid| {
+            let (_, lf) = linked.func(fid);
+            match &lf.key {
+                FuncKey::Free(wn) => root_names.contains(&wn.name().as_str()),
+                FuncKey::Method { name, .. } => name.as_str() == "describe_with",
+                _ => false,
+            }
+        })
+        .collect();
+    assert_eq!(
+        funcs.len(),
+        root_names.len() + 1,
+        "expected all 7 root funcs"
+    );
+
+    let globals: Vec<_> = root_pkg
+        .global_range
+        .clone()
+        .map(baml_bcu::GlobalId::new)
+        .collect();
+    let roots = CompileRoots {
+        funcs,
+        types: Vec::new(),
+        globals,
+    };
+
+    let obj = baml_cranelift::compile(
+        &linked,
+        &roots,
+        None,
+        &TargetTriple::host(),
+        &CompileOptions::default(),
+    )
+    .expect("baml_cranelift::compile failed");
+
+    let decoded: StaticProgramMetadata =
+        borsh::from_slice(&obj.static_meta_bytes).expect("decode static_meta_bytes");
+    let fn_ptr_count = decoded
+        .functions
+        .iter()
+        .map(|f| f.entry_fn_ptr_idx as usize + 1)
+        .max()
+        .unwrap_or(1);
+
+    unsafe extern "C" fn dummy_fn(
+        _worker: *mut c_void,
+        _args: *const Value,
+        _nargs: usize,
+        out: *mut Value,
+        _ta: *const Value,
+        _nta: usize,
+    ) {
+        unsafe { *out = Value::int(0) };
+    }
+    let fn_ptrs = vec![dummy_fn as *const u8; fn_ptr_count];
+    let tables = StaticRuntimeTables {
+        classes_ptr: ptr::null_mut(),
+        class_count: 0,
+        enums_ptr: ptr::null_mut(),
+        enum_count: 0,
+        variants_ptr: ptr::null_mut(),
+        variant_count: 0,
+        interfaces_ptr: ptr::null_mut(),
+        interface_count: 0,
+        types_ptr: ptr::null_mut(),
+        type_count: 0,
+        funcs_ptr: ptr::null_mut(),
+        func_count: 0,
+        strings_ptr: ptr::null_mut(),
+        string_count: 0,
+        export_type_patches_ptr: ptr::null(),
+        export_type_patch_count: 0,
+        class_symbol_slots_ptr: ptr::null(),
+        enum_symbol_slots_ptr: ptr::null(),
+    };
+
+    let program = unsafe {
+        bex2_runtime::materialize_static_metadata(&obj.static_meta_bytes, &fn_ptrs, &tables)
+    };
+
+    // 1. Generic class `Box<T>`: docstring, field docstring, and `ClassField.ty == TypeArgRef(0)`.
+    let box_ptr = program
+        .classes()
+        .iter()
+        .copied()
+        .find(|c| unsafe { &**c.as_ref().name() } == "Box")
+        .expect("Box class materialized");
+    let box_cls = unsafe { box_ptr.as_ref() };
+    assert_eq!(
+        box_cls.docstring().as_deref(),
+        Some("A generic box container.")
+    );
+    assert_eq!(box_cls.fields().len(), 1);
+    assert_eq!(
+        box_cls.fields()[0].docstring.as_deref(),
+        Some("The boxed item.")
+    );
+    assert_eq!(box_cls.fields()[0].ty, TyTemplate::TypeArgRef(0));
+
+    // 2. `TypeHead::head_display_name` elides `user.` and keeps non-`user` package prefixes.
+    let box_head = unsafe { TypeHead::new(*box_cls.type_tag(), box_ptr.cast::<Object>()) };
+    assert_eq!(box_head.head_display_name(), "Box");
+    let hash_ptr = program
+        .interfaces()
+        .iter()
+        .copied()
+        .find(|i| unsafe { &**i.as_ref().name() } == "Hash")
+        .expect("baml.Hash interface materialized");
+    let hash_iface = unsafe { hash_ptr.as_ref() };
+    let hash_head = unsafe { TypeHead::new(*hash_iface.type_tag(), hash_ptr.cast::<Object>()) };
+    assert_eq!(hash_head.head_display_name(), "baml.Hash");
+    assert_eq!(
+        *hash_iface.structural_default(),
+        Some(StructuralInterface::Hash)
+    );
+
+    // 3. Recursive type alias `Tree` materialized as `TypeAliasObject`.
+    let tree_ptr = program
+        .type_aliases()
+        .iter()
+        .copied()
+        .find(|a| unsafe { &*a.as_ref().name == "Tree" })
+        .expect("Tree TypeAliasObject materialized");
+    let tree_alias = unsafe { tree_ptr.as_ref() };
+    let tree_head = unsafe { TypeHead::new(tree_alias.type_tag, tree_ptr.cast::<Object>()) };
+    assert_eq!(tree_head.head_display_name(), "Tree");
+
+    // 4. Exact `body_required_type_args` across phantom, sig-only, body-reading, and method generics.
+    let find_fn = |suffix: &str| {
+        program
+            .functions()
+            .iter()
+            .copied()
+            .find(|f| {
+                let func = unsafe { f.as_ref() };
+                match &func.identity {
+                    bex2_heap_types::FunctionIdentity::Free(local) => {
+                        &*local.name == suffix || local.name.ends_with(suffix)
+                    }
+                    _ => false,
+                }
+            })
+            .unwrap_or_else(|| panic!("function `{suffix}` not materialized"))
+    };
+
+    let phantom_fn = unsafe { find_fn("phantom").as_ref() };
+    assert_eq!(phantom_fn.body_required_type_args, 0);
+
+    let sig_only_fn = unsafe { find_fn("sig_only_generic").as_ref() };
+    assert_eq!(sig_only_fn.body_required_type_args, 0);
+    let sig_only_params = unsafe { sig_only_fn.value_args.as_slice_unchecked() };
+    assert_eq!(sig_only_params.len(), 1);
+    assert_eq!(sig_only_params[0].ty, TyTemplate::TypeArgRef(0));
+    let sig_only_meta = unsafe {
+        sig_only_fn
+            .signature
+            .expect("sig_only_generic signature")
+            .as_ref()
+    };
+    assert_eq!(sig_only_meta.ret_ty, TyTemplate::TypeArgRef(0));
+
+    let body_first_fn = unsafe { find_fn("body_reads_first").as_ref() };
+    assert_eq!(body_first_fn.body_required_type_args, 1);
+
+    let body_second_fn = unsafe { find_fn("body_reads_second").as_ref() };
+    assert_eq!(body_second_fn.body_required_type_args, 2);
+
+    let describe_fn = unsafe { find_fn("Box.describe_with").as_ref() };
+    assert_eq!(describe_fn.body_required_type_args, 2);
+
+    // 5. Non-root function AND lambda signatures seeded in `reach.rs` & populated in `rodata.rs`
+    //    (must resolve `SigOnlyParam` / `SigOnlyRet`, NOT fall back to `TyTemplate::Unknown`).
+    let assert_sig_only_types = |label: &str, f: &bex2_heap_types::RawFunctionObject| {
+        let params = unsafe { f.value_args.as_slice_unchecked() };
+        assert_eq!(params.len(), 1, "{label}: expected 1 param");
+        match &params[0].ty {
+            TyTemplate::Class(head, args) => {
+                assert!(args.is_empty(), "{label}: SigOnlyParam has no type args");
+                assert_eq!(head.head_display_name(), "SigOnlyParam", "{label}");
+            }
+            other => panic!("{label}: expected SigOnlyParam class param, got {other:?}"),
+        }
+        let sig = unsafe {
+            f.signature
+                .unwrap_or_else(|| panic!("{label}: missing FunctionSignatureMeta"))
+                .as_ref()
+        };
+        match &sig.ret_ty {
+            TyTemplate::Class(head, args) => {
+                assert!(args.is_empty(), "{label}: SigOnlyRet has no type args");
+                assert_eq!(head.head_display_name(), "SigOnlyRet", "{label}");
+            }
+            other => panic!("{label}: expected SigOnlyRet class return, got {other:?}"),
+        }
+    };
+
+    let non_root_fn = unsafe { find_fn("non_root_sig_user").as_ref() };
+    assert_sig_only_types("non_root_sig_user", &non_root_fn);
+
+    let lam_fn = unsafe { find_fn("entry_point#lambda_0").as_ref() };
+    assert_sig_only_types("entry_point#lambda_0", &lam_fn);
+
+    // 6. Interface associated type binding on `Container` impl rule AND on `entry_point`'s `Container<Item = int>` param.
+    let entry_fn = unsafe { find_fn("entry_point").as_ref() };
+    let entry_params = unsafe { entry_fn.value_args.as_slice_unchecked() };
+    match &entry_params[4].ty {
+        TyTemplate::Interface(head, args, assoc) => {
+            assert_eq!(head.head_display_name(), "Container");
+            assert!(args.is_empty());
+            assert_eq!(assoc.len(), 1);
+            assert_eq!(assoc[0].0.as_str(), "Item");
+            assert_eq!(assoc[0].1, TyTemplate::Int);
+        }
+        other => panic!("expected Container<Item = int> param, got {other:?}"),
+    }
+    let container_ptr = program
+        .interfaces()
+        .iter()
+        .copied()
+        .find(|i| unsafe { &**i.as_ref().name() } == "Container")
+        .expect("Container interface materialized");
+    let container_iface = unsafe { container_ptr.as_ref() };
+    let container_rules = unsafe { container_iface.static_rules().as_slice_unchecked() };
+    assert_eq!(container_rules.len(), 1);
+    let assoc = unsafe { container_rules[0].interface_assoc.as_slice_unchecked() };
+    assert_eq!(assoc.len(), 1);
+    assert_eq!(assoc[0].ty, TyTemplate::Int);
+
+    // 7. Root `PackageObject`: exact bare `LocalName`s (no double-namespace bug),
+    //    excluding `$init`/internal functions, plus `global_slots`.
+    let root_pkg_obj = unsafe { program.packages()[decoded.root_package_idx as usize].as_ref() };
+    let free_fns = unsafe { root_pkg_obj.free_functions.as_slice_unchecked() };
+    assert!(
+        free_fns
+            .iter()
+            .any(|(n, _)| &*n.name == "phantom" && n.namespace.is_empty()),
+        "root free_functions should contain bare LocalName(\"\", \"phantom\")"
+    );
+    assert!(
+        free_fns
+            .iter()
+            .any(|(n, _)| &*n.name == "ns_helper" && &*n.namespace == "sub"),
+        "root free_functions should contain LocalName(\"sub\", \"ns_helper\") without double namespace"
+    );
+    assert!(
+        !free_fns.iter().any(|(n, _)| n.name.contains("$init")),
+        "root free_functions must exclude internal/$init functions"
+    );
+    let global_slots = unsafe { root_pkg_obj.global_slots.as_slice_unchecked() };
+    assert!(
+        global_slots.iter().any(|(n, _)| &*n.name == "GLOBAL_NUM"),
+        "root global_slots should contain GLOBAL_NUM"
+    );
+
+    unsafe { program.release() };
+}
+
+#[test]
+fn e2e_recursive_type_alias_is_type_and_json_parse() {
+    let src = r#"
+type Tree = int | Tree[]
+
+function sum_tree(t: Tree) -> int {
+    match (t) {
+        let n: int => n,
+        let arr: Tree[] => {
+            let total = 0;
+            for (let child in arr) {
+                total += sum_tree(child);
+            }
+            total
+        },
+    }
+}
+
+function main_test() -> string throws baml.json.DecodeError | baml.json.ParseError {
+    let a: unknown = 42;
+    let b: unknown = [1, [2, 3]];
+    let c: unknown = "nope";
+    let d: unknown = [1, ["nope"]];
+
+    let parsed = baml.json.decode<Tree>("[10, [20, [30, 40]]]");
+    let total = sum_tree(parsed);
+    `${a is Tree}|${b is Tree}|${c is Tree}|${d is Tree}|${total}`
+}
+"#;
+    let out = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_GC_STRESS", "1")],
+        CompileOptions::default(),
+    );
+    assert_eq!(out, "true|true|false|false|100");
+}

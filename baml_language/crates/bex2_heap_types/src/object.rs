@@ -11,6 +11,7 @@ mod map;
 mod package;
 mod string;
 mod tuple;
+mod type_alias;
 mod types;
 mod uint8array;
 
@@ -32,6 +33,7 @@ pub use package::*;
 use ptr_meta::Pointee;
 pub use string::*;
 pub use tuple::*;
+pub use type_alias::*;
 pub use types::*;
 pub use uint8array::*;
 
@@ -179,6 +181,7 @@ pub enum ObjectLayout {
     ImplRule,
     ImplRuleTable,
     Package,
+    TypeAlias,
 }
 
 bitflags! {
@@ -575,6 +578,7 @@ object_layouts! {
     ImplRule,
     ImplRuleTable,
     Package,
+    TypeAlias,
 }
 
 // Rust tests: what an object releases, how long it says it is, and what is
@@ -595,7 +599,7 @@ mod tests {
     use baml_type::TyTemplate;
 
     use super::*;
-    use crate::{ArenaList, SharedValue, ThinArc, Value};
+    use crate::{ArenaList, SharedValue, ThinArc, TypeHead, Value};
 
     /// Zeroed memory to build an object in, freed when dropped.
     struct Room {
@@ -1045,7 +1049,7 @@ mod tests {
             class.fields: ClassField = field_names.iter().map(|field| ClassField {
                 name: field.clone(),
                 // Owns a box, which Miri sees if the field is not released.
-                ty: TyTemplate::List(Box::new(TyTemplate::Int)),
+                ty: TyTemplate::<TypeHead>::List(Box::new(TyTemplate::Int)),
                 docstring: None,
                 attrs: ClassFieldAttributes {
                     description: None,

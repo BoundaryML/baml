@@ -12,7 +12,7 @@ use std::{
     sync::atomic::{AtomicU32, Ordering},
 };
 
-use baml_type::{Literal, Name, QualifiedTypeName, RealizedTy, TyTemplate};
+use baml_type::{Literal, RealizedTy, TyTemplate};
 use bex2_abi::{
     OSWorker, TAG_OBJ_GENERIC, array_storage_data_ptr, enum_variant_to_value, instance_slots_ptr,
     lookup_class_from_json, lookup_class_to_json, map_entries_hashes_ptr_raw,
@@ -21,8 +21,8 @@ use bex2_abi::{
 };
 use bex2_heap_types::{
     ArrayObject, ClassKind, ClassObject, EnumObject, EnumVariantObject, InstanceObject,
-    MapEntriesObject, MapObject, Object, ObjectHeader, ObjectLayout, PackageObject,
-    RustInstanceObject, ThinPtr, TupleObject, TypeHead, TypeObject, Value,
+    MapEntriesObject, MapObject, Object, ObjectLayout, RustInstanceObject, ThinPtr, TupleObject,
+    TypeAliasObject, TypeHead, TypeObject, Value,
 };
 
 use crate::ops::{
@@ -30,98 +30,12 @@ use crate::ops::{
     map_set, read_str, snapshot_array_len_and_storage,
 };
 
-fn qtn_namespace_string(qtn: &QualifiedTypeName) -> String {
-    qtn.namespace()
-        .iter()
-        .map(Name::as_str)
-        .collect::<Vec<_>>()
-        .join(".")
-}
-
-fn resolve_class_in_packages(
-    owner_pkg: Option<ThinPtr<PackageObject>>,
-    qtn: &QualifiedTypeName,
-) -> Option<ThinPtr<ClassObject>> {
-    let owner_pkg = owner_pkg?;
-    let target_pkg = qtn.package().as_str();
-    let target_ns = qtn_namespace_string(qtn);
-    let target_name = qtn.name().as_str();
-
-    let search_pkg = |pkg: &PackageObject| -> Option<ThinPtr<ClassObject>> {
-        if &*pkg.claimed_name != target_pkg {
-            return None;
-        }
-        let entries = unsafe { pkg.classes.as_slice_unchecked() };
-        for (local, cls) in entries {
-            if &*local.name == target_name && *local.namespace == target_ns {
-                return Some(*cls);
-            }
-        }
-        None
-    };
-
-    let root_pkg = unsafe { owner_pkg.as_ref() };
-    if let Some(cls) = search_pkg(&root_pkg) {
-        return Some(cls);
-    }
-    let deps = unsafe { root_pkg.dependencies.as_slice_unchecked() };
-    for edge in deps {
-        let layout = unsafe { (*edge.target.addr().as_ptr().cast::<ObjectHeader>()).layout };
-        if layout == ObjectLayout::Package {
-            let dep_pkg = unsafe { edge.target.cast::<PackageObject>().as_ref() };
-            if let Some(cls) = search_pkg(&dep_pkg) {
-                return Some(cls);
-            }
-        }
-    }
-    None
-}
-
-fn resolve_enum_in_packages(
-    owner_pkg: Option<ThinPtr<PackageObject>>,
-    qtn: &QualifiedTypeName,
-) -> Option<ThinPtr<EnumObject>> {
-    let owner_pkg = owner_pkg?;
-    let target_pkg = qtn.package().as_str();
-    let target_ns = qtn_namespace_string(qtn);
-    let target_name = qtn.name().as_str();
-
-    let search_pkg = |pkg: &PackageObject| -> Option<ThinPtr<EnumObject>> {
-        if &*pkg.claimed_name != target_pkg {
-            return None;
-        }
-        let entries = unsafe { pkg.enums.as_slice_unchecked() };
-        for (local, en) in entries {
-            if &*local.name == target_name && *local.namespace == target_ns {
-                return Some(*en);
-            }
-        }
-        None
-    };
-
-    let root_pkg = unsafe { owner_pkg.as_ref() };
-    if let Some(en) = search_pkg(&root_pkg) {
-        return Some(en);
-    }
-    let deps = unsafe { root_pkg.dependencies.as_slice_unchecked() };
-    for edge in deps {
-        let layout = unsafe { (*edge.target.addr().as_ptr().cast::<ObjectHeader>()).layout };
-        if layout == ObjectLayout::Package {
-            let dep_pkg = unsafe { edge.target.cast::<PackageObject>().as_ref() };
-            if let Some(en) = search_pkg(&dep_pkg) {
-                return Some(en);
-            }
-        }
-    }
-    None
-}
-
 /// Unified borrowed type view spanning both realized `TypeObject::ty`
-/// (`RealizedTy<TypeHead>`) and class-field `ClassField::ty` (`TyTemplate`).
+/// (`RealizedTy<TypeHead>`) and class-field `ClassField::ty` (`TyTemplate<TypeHead>`).
 #[derive(Clone, Copy)]
 enum JsonTy<'a> {
     Realized(&'a RealizedTy<TypeHead>),
-    Template(&'a TyTemplate),
+    Template(&'a TyTemplate<TypeHead>),
     Dynamic,
 }
 
@@ -238,7 +152,7 @@ unsafe fn parse_json_value_typed(
     let node: serde_json::Value = serde_json::from_str(raw)
         .map_err(|e| ParseOrDecodeErr::Parse(format!("invalid JSON: {e}")))?;
     let jty = unsafe { ty_from_ptr(ty) };
-    unsafe { parse_serde_json_depth(worker, &node, jty, &[], None, 0, skip_top_custom_hook) }
+    unsafe { parse_serde_json_depth(worker, &node, jty, &[], 0, skip_top_custom_hook) }
         .map_err(ParseOrDecodeErr::Decode)
 }
 
@@ -270,7 +184,7 @@ pub unsafe fn parse_serde_json_value(
     ty: *const TypeObject,
 ) -> Result<Value, String> {
     let jty = unsafe { ty_from_ptr(ty) };
-    unsafe { parse_serde_json_depth(worker, node, jty, &[], None, 0, false) }
+    unsafe { parse_serde_json_depth(worker, node, jty, &[], 0, false) }
         .map_err(DecodeErr::into_display_string)
 }
 
@@ -402,7 +316,6 @@ unsafe fn decode_class(
 
     let type_args = usize::from(*cls_ref.type_args());
     let fields = cls_ref.fields();
-    let enclosing_pkg = *cls_ref.package();
 
     let mark = worker.root_mark();
     let inst = unsafe { worker.alloc_instance_val(class) };
@@ -434,7 +347,6 @@ unsafe fn decode_class(
                     field_node,
                     field_ty,
                     child_type_args,
-                    enclosing_pkg,
                     depth + 1,
                     false,
                 )
@@ -474,7 +386,6 @@ unsafe fn decode_array(
     node: &serde_json::Value,
     elem_ty: JsonTy<'_>,
     type_args: &[JsonTy<'_>],
-    enclosing_pkg: Option<ThinPtr<PackageObject>>,
     depth: usize,
 ) -> Result<Value, DecodeErr> {
     let serde_json::Value::Array(items) = node else {
@@ -487,15 +398,7 @@ unsafe fn decode_array(
 
     for (i, item) in items.iter().enumerate() {
         let elem = match unsafe {
-            parse_serde_json_depth(
-                worker,
-                item,
-                elem_ty,
-                type_args,
-                enclosing_pkg,
-                depth + 1,
-                false,
-            )
+            parse_serde_json_depth(worker, item, elem_ty, type_args, depth + 1, false)
         } {
             Ok(v) => v,
             Err(e) => {
@@ -512,14 +415,12 @@ unsafe fn decode_array(
     Ok(out)
 }
 
-#[allow(clippy::too_many_arguments)]
 unsafe fn decode_map(
     worker: &mut OSWorker,
     node: &serde_json::Value,
     key_ty: JsonTy<'_>,
     val_ty: JsonTy<'_>,
     type_args: &[JsonTy<'_>],
-    enclosing_pkg: Option<ThinPtr<PackageObject>>,
     depth: usize,
 ) -> Result<Value, DecodeErr> {
     let serde_json::Value::Object(entries) = node else {
@@ -533,33 +434,24 @@ unsafe fn decode_map(
     let r_map = worker.push_root(map);
 
     for (k, v) in entries {
-        let key_val =
-            match unsafe { parse_json_map_key(worker, k, key_ty, type_args, enclosing_pkg) } {
-                Ok(kv) => kv,
-                Err(e) => {
-                    worker.pop_roots_to(mark);
-                    return Err(DecodeErr::new(e).prepend_key(k));
-                }
-            };
-        let r_key = worker.push_root(key_val);
-
-        let val_val = match unsafe {
-            parse_serde_json_depth(
-                worker,
-                v,
-                val_ty,
-                type_args,
-                enclosing_pkg,
-                depth + 1,
-                false,
-            )
-        } {
-            Ok(vv) => vv,
+        let key_val = match unsafe { parse_json_map_key(worker, k, key_ty, type_args) } {
+            Ok(kv) => kv,
             Err(e) => {
                 worker.pop_roots_to(mark);
-                return Err(e.prepend_key(k));
+                return Err(DecodeErr::new(e).prepend_key(k));
             }
         };
+        let r_key = worker.push_root(key_val);
+
+        let val_val =
+            match unsafe { parse_serde_json_depth(worker, v, val_ty, type_args, depth + 1, false) }
+            {
+                Ok(vv) => vv,
+                Err(e) => {
+                    worker.pop_roots_to(mark);
+                    return Err(e.prepend_key(k));
+                }
+            };
         let cur_map = worker.get_root(r_map);
         let cur_key = worker.get_root(r_key);
         unsafe { map_set(worker, cur_map, cur_key, val_val) };
@@ -581,7 +473,6 @@ unsafe fn decode_tuple(
     node: &serde_json::Value,
     elem_tys: &[JsonTy<'_>],
     type_args: &[JsonTy<'_>],
-    enclosing_pkg: Option<ThinPtr<PackageObject>>,
     depth: usize,
 ) -> Result<Value, DecodeErr> {
     let serde_json::Value::Array(items) = node else {
@@ -599,15 +490,7 @@ unsafe fn decode_tuple(
     let mark = worker.root_mark();
     for (i, (item, &elem_ty)) in items.iter().zip(elem_tys.iter()).enumerate() {
         let v = match unsafe {
-            parse_serde_json_depth(
-                worker,
-                item,
-                elem_ty,
-                type_args,
-                enclosing_pkg,
-                depth + 1,
-                false,
-            )
+            parse_serde_json_depth(worker, item, elem_ty, type_args, depth + 1, false)
         } {
             Ok(v) => v,
             Err(e) => {
@@ -630,7 +513,6 @@ unsafe fn decode_union(
     node: &serde_json::Value,
     members: &[JsonTy<'_>],
     type_args: &[JsonTy<'_>],
-    enclosing_pkg: Option<ThinPtr<PackageObject>>,
     depth: usize,
 ) -> Result<Value, DecodeErr> {
     if members.is_empty() {
@@ -648,31 +530,13 @@ unsafe fn decode_union(
         .collect();
     if non_null.len() == 1 && non_null.len() < members.len() {
         return unsafe {
-            parse_serde_json_depth(
-                worker,
-                node,
-                non_null[0],
-                type_args,
-                enclosing_pkg,
-                depth + 1,
-                false,
-            )
+            parse_serde_json_depth(worker, node, non_null[0], type_args, depth + 1, false)
         };
     }
 
     let mut last_err = String::new();
     for &member in members {
-        match unsafe {
-            parse_serde_json_depth(
-                worker,
-                node,
-                member,
-                type_args,
-                enclosing_pkg,
-                depth + 1,
-                false,
-            )
-        } {
+        match unsafe { parse_serde_json_depth(worker, node, member, type_args, depth + 1, false) } {
             Ok(v) => return Ok(v),
             Err(e) => {
                 let _ = worker.take_exception();
@@ -685,13 +549,11 @@ unsafe fn decode_union(
     )))
 }
 
-#[allow(clippy::too_many_arguments)]
 unsafe fn parse_serde_json_depth(
     worker: &mut OSWorker,
     node: &serde_json::Value,
     ty: JsonTy<'_>,
     type_args: &[JsonTy<'_>],
-    enclosing_pkg: Option<ThinPtr<PackageObject>>,
     depth: usize,
     skip_top_custom_hook: bool,
 ) -> Result<Value, DecodeErr> {
@@ -736,17 +598,10 @@ unsafe fn parse_serde_json_depth(
             RealizedTy::Literal(lit, _) => decode_literal_value(worker, node, lit),
             RealizedTy::Union(members) => {
                 let m: Vec<JsonTy<'_>> = members.iter().map(JsonTy::Realized).collect();
-                unsafe { decode_union(worker, node, &m, type_args, enclosing_pkg, depth) }
+                unsafe { decode_union(worker, node, &m, type_args, depth) }
             }
             RealizedTy::List(elem) => unsafe {
-                decode_array(
-                    worker,
-                    node,
-                    JsonTy::Realized(elem),
-                    type_args,
-                    enclosing_pkg,
-                    depth,
-                )
+                decode_array(worker, node, JsonTy::Realized(elem), type_args, depth)
             },
             RealizedTy::Map { key, value } => unsafe {
                 decode_map(
@@ -755,13 +610,12 @@ unsafe fn parse_serde_json_depth(
                     JsonTy::Realized(key),
                     JsonTy::Realized(value),
                     type_args,
-                    enclosing_pkg,
                     depth,
                 )
             },
             RealizedTy::Tuple(elems) => {
                 let et: Vec<JsonTy<'_>> = elems.iter().map(JsonTy::Realized).collect();
-                unsafe { decode_tuple(worker, node, &et, type_args, enclosing_pkg, depth) }
+                unsafe { decode_tuple(worker, node, &et, type_args, depth) }
             }
             RealizedTy::Enum(head) => {
                 let serde_json::Value::String(s) = node else {
@@ -769,7 +623,7 @@ unsafe fn parse_serde_json_depth(
                         "expected JSON string for enum, got {node}"
                     )));
                 };
-                let en = unsafe { head.declaration.cast::<EnumObject>() };
+                let en = unsafe { head.declaration().cast::<EnumObject>() };
                 unsafe { parse_enum_variant_str(en, s) }.map_err(DecodeErr::new)
             }
             RealizedTy::EnumVariant(head, variant_name) => {
@@ -778,7 +632,7 @@ unsafe fn parse_serde_json_depth(
                         "expected JSON string for enum variant, got {node}"
                     )));
                 };
-                let en = unsafe { head.declaration.cast::<EnumObject>() };
+                let en = unsafe { head.declaration().cast::<EnumObject>() };
                 let val = unsafe { parse_enum_variant_str(en, s) }.map_err(DecodeErr::new)?;
                 let ev = value_as_raw_ptr(val).cast::<EnumVariantObject>();
                 if unsafe { &*(*ev).name } == variant_name.as_str() {
@@ -790,7 +644,7 @@ unsafe fn parse_serde_json_depth(
                 }
             }
             RealizedTy::Class(head, args) => {
-                let class = unsafe { head.declaration.cast::<ClassObject>() };
+                let class = unsafe { head.declaration().cast::<ClassObject>() };
                 let child_args: Vec<JsonTy<'_>> = args.iter().map(JsonTy::Realized).collect();
                 unsafe {
                     decode_class(
@@ -799,6 +653,19 @@ unsafe fn parse_serde_json_depth(
                         class,
                         &child_args,
                         depth,
+                        skip_top_custom_hook,
+                    )
+                }
+            }
+            RealizedTy::TypeAlias(head) => {
+                let alias = unsafe { head.declaration().cast::<TypeAliasObject>().as_ref() };
+                unsafe {
+                    parse_serde_json_depth(
+                        worker,
+                        node,
+                        JsonTy::Realized(&alias.definition),
+                        &[],
+                        depth + 1,
                         skip_top_custom_hook,
                     )
                 }
@@ -851,7 +718,6 @@ unsafe fn parse_serde_json_depth(
                         node,
                         resolved,
                         type_args,
-                        enclosing_pkg,
                         depth + 1,
                         skip_top_custom_hook,
                     )
@@ -859,17 +725,10 @@ unsafe fn parse_serde_json_depth(
             }
             TyTemplate::Union(members) => {
                 let m: Vec<JsonTy<'_>> = members.iter().map(JsonTy::Template).collect();
-                unsafe { decode_union(worker, node, &m, type_args, enclosing_pkg, depth) }
+                unsafe { decode_union(worker, node, &m, type_args, depth) }
             }
             TyTemplate::List(elem) => unsafe {
-                decode_array(
-                    worker,
-                    node,
-                    JsonTy::Template(elem),
-                    type_args,
-                    enclosing_pkg,
-                    depth,
-                )
+                decode_array(worker, node, JsonTy::Template(elem), type_args, depth)
             },
             TyTemplate::Map { key, value } => unsafe {
                 decode_map(
@@ -878,40 +737,29 @@ unsafe fn parse_serde_json_depth(
                     JsonTy::Template(key),
                     JsonTy::Template(value),
                     type_args,
-                    enclosing_pkg,
                     depth,
                 )
             },
             TyTemplate::Tuple(elems) => {
                 let et: Vec<JsonTy<'_>> = elems.iter().map(JsonTy::Template).collect();
-                unsafe { decode_tuple(worker, node, &et, type_args, enclosing_pkg, depth) }
+                unsafe { decode_tuple(worker, node, &et, type_args, depth) }
             }
-            TyTemplate::Enum(qtn) => {
+            TyTemplate::Enum(head) => {
                 let serde_json::Value::String(s) = node else {
                     return Err(DecodeErr::new(format!(
                         "expected JSON string for enum, got {node}"
                     )));
                 };
-                let Some(en) = resolve_enum_in_packages(enclosing_pkg, qtn) else {
-                    return Err(DecodeErr::new(format!(
-                        "enum `{}` not found in package graph",
-                        qtn.display_name()
-                    )));
-                };
+                let en = unsafe { head.declaration().cast::<EnumObject>() };
                 unsafe { parse_enum_variant_str(en, s) }.map_err(DecodeErr::new)
             }
-            TyTemplate::EnumVariant(qtn, variant_name) => {
+            TyTemplate::EnumVariant(head, variant_name) => {
                 let serde_json::Value::String(s) = node else {
                     return Err(DecodeErr::new(format!(
                         "expected JSON string for enum variant, got {node}"
                     )));
                 };
-                let Some(en) = resolve_enum_in_packages(enclosing_pkg, qtn) else {
-                    return Err(DecodeErr::new(format!(
-                        "enum `{}` not found in package graph",
-                        qtn.display_name()
-                    )));
-                };
+                let en = unsafe { head.declaration().cast::<EnumObject>() };
                 let val = unsafe { parse_enum_variant_str(en, s) }.map_err(DecodeErr::new)?;
                 let ev = value_as_raw_ptr(val).cast::<EnumVariantObject>();
                 if unsafe { &*(*ev).name } == variant_name.as_str() {
@@ -922,13 +770,8 @@ unsafe fn parse_serde_json_depth(
                     )))
                 }
             }
-            TyTemplate::Class(qtn, args) => {
-                let Some(class) = resolve_class_in_packages(enclosing_pkg, qtn) else {
-                    return Err(DecodeErr::new(format!(
-                        "class `{}` not found in package graph",
-                        qtn.display_name()
-                    )));
-                };
+            TyTemplate::Class(head, args) => {
+                let class = unsafe { head.declaration().cast::<ClassObject>() };
                 let child_args: Vec<JsonTy<'_>> = args.iter().map(JsonTy::Template).collect();
                 unsafe {
                     decode_class(
@@ -937,6 +780,19 @@ unsafe fn parse_serde_json_depth(
                         class,
                         &child_args,
                         depth,
+                        skip_top_custom_hook,
+                    )
+                }
+            }
+            TyTemplate::TypeAlias(head) => {
+                let alias = unsafe { head.declaration().cast::<TypeAliasObject>().as_ref() };
+                unsafe {
+                    parse_serde_json_depth(
+                        worker,
+                        node,
+                        JsonTy::Realized(&alias.definition),
+                        &[],
+                        depth + 1,
                         skip_top_custom_hook,
                     )
                 }
@@ -994,14 +850,13 @@ unsafe fn parse_json_map_key(
     key: &str,
     key_ty: JsonTy<'_>,
     type_args: &[JsonTy<'_>],
-    enclosing_pkg: Option<ThinPtr<PackageObject>>,
 ) -> Result<Value, String> {
     match key_ty {
         JsonTy::Dynamic => Ok(worker.alloc_string_val(key)),
         JsonTy::Realized(rty) => match rty {
             RealizedTy::String | RealizedTy::Unknown => Ok(worker.alloc_string_val(key)),
             RealizedTy::Enum(head) => {
-                let en = unsafe { head.declaration.cast::<EnumObject>() };
+                let en = unsafe { head.declaration().cast::<EnumObject>() };
                 unsafe { parse_enum_variant_str(en, key) }
             }
             RealizedTy::Int => key
@@ -1029,15 +884,8 @@ unsafe fn parse_json_map_key(
                 }
                 let mut last_err = String::new();
                 for m in members {
-                    match unsafe {
-                        parse_json_map_key(
-                            worker,
-                            key,
-                            JsonTy::Realized(m),
-                            type_args,
-                            enclosing_pkg,
-                        )
-                    } {
+                    match unsafe { parse_json_map_key(worker, key, JsonTy::Realized(m), type_args) }
+                    {
                         Ok(v) => return Ok(v),
                         Err(e) => last_err = e,
                     }
@@ -1055,15 +903,10 @@ unsafe fn parse_json_map_key(
                     .get(*idx as usize)
                     .copied()
                     .unwrap_or(JsonTy::Dynamic);
-                unsafe { parse_json_map_key(worker, key, resolved, type_args, enclosing_pkg) }
+                unsafe { parse_json_map_key(worker, key, resolved, type_args) }
             }
-            TyTemplate::Enum(qtn) => {
-                let Some(en) = resolve_enum_in_packages(enclosing_pkg, qtn) else {
-                    return Err(format!(
-                        "enum `{}` not found in package graph",
-                        qtn.display_name()
-                    ));
-                };
+            TyTemplate::Enum(head) => {
+                let en = unsafe { head.declaration().cast::<EnumObject>() };
                 unsafe { parse_enum_variant_str(en, key) }
             }
             TyTemplate::Int => key
@@ -1091,15 +934,8 @@ unsafe fn parse_json_map_key(
                 }
                 let mut last_err = String::new();
                 for m in members {
-                    match unsafe {
-                        parse_json_map_key(
-                            worker,
-                            key,
-                            JsonTy::Template(m),
-                            type_args,
-                            enclosing_pkg,
-                        )
-                    } {
+                    match unsafe { parse_json_map_key(worker, key, JsonTy::Template(m), type_args) }
+                    {
                         Ok(v) => return Ok(v),
                         Err(e) => last_err = e,
                     }

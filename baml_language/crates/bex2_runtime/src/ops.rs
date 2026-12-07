@@ -30,8 +30,8 @@ use bex2_heap_types::{
     EnumObject, EnumVariantObject, ImplRuleObject, InstanceObject, InterfaceObject,
     MapEntriesObject, MapIndexObject, MapObject, Object, ObjectHeaderFlags, ObjectLayout,
     RustInstanceObject, SmolStringObject, StringObject, StringSliceObject, ThinArc, ThinPtr,
-    TupleObject, TypeHead, TypeObject, TypeTag, Value, atomic_load_u128_relaxed, try_lock_object,
-    unlock_object,
+    TupleObject, TypeAliasObject, TypeHead, TypeObject, TypeTag, Value, atomic_load_u128_relaxed,
+    try_lock_object, unlock_object,
 };
 use num_bigint::{BigInt, Sign};
 
@@ -3294,7 +3294,7 @@ const fn is_callable_layout(layout: ObjectLayout) -> bool {
 }
 
 unsafe fn matches_class_head(val: Value, head: TypeHead) -> bool {
-    let target_cls = unsafe { head.declaration.cast::<ClassObject>() };
+    let target_cls = unsafe { head.declaration().cast::<ClassObject>() };
     match unsafe { value_layout(val) } {
         Some(ObjectLayout::Instance) => {
             let raw = value_as_raw_ptr(val);
@@ -3302,7 +3302,7 @@ unsafe fn matches_class_head(val: Value, head: TypeHead) -> bool {
                 unsafe { ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
             let inst_ref = unsafe { inst.as_ref() };
             *inst_ref.class() == target_cls
-                || (head.type_tag.raw() != 0 && *inst_ref.type_tag() == head.type_tag)
+                || (head.type_tag().raw() != 0 && *inst_ref.type_tag() == head.type_tag())
         }
         Some(ObjectLayout::RustInstance) => {
             let raw = value_as_raw_ptr(val);
@@ -3311,7 +3311,7 @@ unsafe fn matches_class_head(val: Value, head: TypeHead) -> bool {
             };
             let inst_ref = unsafe { inst.as_ref() };
             *inst_ref.class() == target_cls
-                || (head.type_tag.raw() != 0 && *inst_ref.type_tag() == head.type_tag)
+                || (head.type_tag().raw() != 0 && *inst_ref.type_tag() == head.type_tag())
         }
         _ => false,
     }
@@ -3322,9 +3322,10 @@ unsafe fn matches_enum_head(val: Value, head: TypeHead) -> bool {
         return false;
     }
     let ev = value_as_raw_ptr(val).cast::<EnumVariantObject>();
-    let target_enum = unsafe { head.declaration.cast::<EnumObject>() };
+    let target_enum = unsafe { head.declaration().cast::<EnumObject>() };
     unsafe {
-        (*ev).owner == target_enum || (head.type_tag.raw() != 0 && (*ev).type_tag == head.type_tag)
+        (*ev).owner == target_enum
+            || (head.type_tag().raw() != 0 && (*ev).type_tag == head.type_tag())
     }
 }
 
@@ -3451,8 +3452,8 @@ unsafe fn is_type_realized_decoded(
             let DecodedVal::Instance { cls, type_tag } = *decoded else {
                 return false;
             };
-            let target_cls = unsafe { head.declaration.cast::<ClassObject>() };
-            cls == target_cls || (head.type_tag.raw() != 0 && type_tag == head.type_tag)
+            let target_cls = unsafe { head.declaration().cast::<ClassObject>() };
+            cls == target_cls || (head.type_tag().raw() != 0 && type_tag == head.type_tag())
         }
         RealizedTy::Enum(head) => {
             let DecodedVal::EnumVariant {
@@ -3461,8 +3462,8 @@ unsafe fn is_type_realized_decoded(
             else {
                 return false;
             };
-            let target_enum = unsafe { head.declaration.cast::<EnumObject>() };
-            owner == target_enum || (head.type_tag.raw() != 0 && type_tag == head.type_tag)
+            let target_enum = unsafe { head.declaration().cast::<EnumObject>() };
+            owner == target_enum || (head.type_tag().raw() != 0 && type_tag == head.type_tag())
         }
         RealizedTy::EnumVariant(head, variant_name) => {
             let DecodedVal::EnumVariant {
@@ -3473,8 +3474,9 @@ unsafe fn is_type_realized_decoded(
             else {
                 return false;
             };
-            let target_enum = unsafe { head.declaration.cast::<EnumObject>() };
-            if owner != target_enum && !(head.type_tag.raw() != 0 && type_tag == head.type_tag) {
+            let target_enum = unsafe { head.declaration().cast::<EnumObject>() };
+            if owner != target_enum && !(head.type_tag().raw() != 0 && type_tag == head.type_tag())
+            {
                 return false;
             }
             (unsafe { &*(*ev).name }) == variant_name.as_str()
@@ -3510,7 +3512,11 @@ unsafe fn is_type_realized_decoded(
             _ => false,
         },
         RealizedTy::Interface(..) => unsafe { is_type_realized(w, val, ty, depth) },
-        RealizedTy::Resource | RealizedTy::PromptAst | RealizedTy::TypeAlias(..) => false,
+        RealizedTy::TypeAlias(head) => {
+            let alias = unsafe { head.declaration().cast::<TypeAliasObject>().as_ref() };
+            unsafe { is_type_realized_decoded(w, val, decoded, &alias.definition, depth + 1) }
+        }
+        RealizedTy::Resource | RealizedTy::PromptAst => false,
     }
 }
 
@@ -3551,8 +3557,11 @@ pub(crate) unsafe fn is_type_realized(
             (unsafe { &*(*ev).name }) == variant_name.as_str()
         }
         RealizedTy::Interface(head, _args, _assoc) => {
-            let iface = unsafe { head.declaration.cast::<InterfaceObject>() };
-            unsafe { resolve_interface_rule_depth(w, val, iface, depth + 1).is_some() }
+            let iface = unsafe { head.declaration().cast::<InterfaceObject>() };
+            unsafe {
+                resolve_interface_rule_depth(w, val, iface, depth + 1).is_some()
+                    || iface.as_ref().structural_default().is_some()
+            }
         }
         RealizedTy::Union(members) => {
             let decoded = unsafe { decode_val_for_type_test(val) };
@@ -3633,7 +3642,11 @@ pub(crate) unsafe fn is_type_realized(
             true
         }
         RealizedTy::Literal(lit, _) => unsafe { matches_literal(val, lit) },
-        RealizedTy::Resource | RealizedTy::PromptAst | RealizedTy::TypeAlias(..) => false,
+        RealizedTy::TypeAlias(head) => {
+            let alias = unsafe { head.declaration().cast::<TypeAliasObject>().as_ref() };
+            unsafe { is_type_realized(w, val, &alias.definition, depth + 1) }
+        }
+        RealizedTy::Resource | RealizedTy::PromptAst => false,
     }
 }
 
@@ -3674,8 +3687,11 @@ unsafe fn matches_ty_template_head(
             (unsafe { &*(*ev).name }) == variant_name.as_str()
         }
         TyTemplate::Interface(head, _args, _assoc) => {
-            let iface = unsafe { head.declaration.cast::<InterfaceObject>() };
-            unsafe { resolve_interface_rule_depth(w, val, iface, depth + 1).is_some() }
+            let iface = unsafe { head.declaration().cast::<InterfaceObject>() };
+            unsafe {
+                resolve_interface_rule_depth(w, val, iface, depth + 1).is_some()
+                    || iface.as_ref().structural_default().is_some()
+            }
         }
         TyTemplate::Union(members) => members
             .iter()
@@ -3768,10 +3784,13 @@ unsafe fn matches_ty_template_head(
             true
         }
         TyTemplate::Literal(lit, _) => unsafe { matches_literal(val, lit) },
+        TyTemplate::TypeAlias(head) => {
+            let alias = unsafe { head.declaration().cast::<TypeAliasObject>().as_ref() };
+            unsafe { is_type_realized(w, val, &alias.definition, depth + 1) }
+        }
         TyTemplate::AssociatedTypeProjection { .. }
         | TyTemplate::Resource
-        | TyTemplate::PromptAst
-        | TyTemplate::TypeAlias(..) => false,
+        | TyTemplate::PromptAst => false,
     }
 }
 
@@ -3874,10 +3893,7 @@ unsafe fn value_concrete_realized_ty(val: Value) -> RealizedTy<TypeHead> {
             let ev = value_as_raw_ptr(val).cast::<EnumVariantObject>();
             let owner = unsafe { (*ev).owner };
             let owner_ref = unsafe { owner.as_ref() };
-            let head = TypeHead {
-                type_tag: *owner_ref.type_tag(),
-                declaration: unsafe { owner.cast::<Object>() },
-            };
+            let head = unsafe { TypeHead::new(*owner_ref.type_tag(), owner.cast::<Object>()) };
             RealizedTy::Enum(head)
         }
         ObjectLayout::Instance => {
@@ -3887,10 +3903,7 @@ unsafe fn value_concrete_realized_ty(val: Value) -> RealizedTy<TypeHead> {
             let inst_ref = unsafe { inst.as_ref() };
             let cls = *inst_ref.class();
             let cls_ref = unsafe { cls.as_ref() };
-            let head = TypeHead {
-                type_tag: *cls_ref.type_tag(),
-                declaration: unsafe { cls.cast::<Object>() },
-            };
+            let head = unsafe { TypeHead::new(*cls_ref.type_tag(), cls.cast::<Object>()) };
             let ta_count = usize::from(*inst_ref.type_args());
             let mut args = Vec::with_capacity(ta_count);
             let slots = unsafe { instance_slots_ptr(raw) };
@@ -3908,10 +3921,7 @@ unsafe fn value_concrete_realized_ty(val: Value) -> RealizedTy<TypeHead> {
             let ri_ref = unsafe { ri.as_ref() };
             let cls = *ri_ref.class();
             let cls_ref = unsafe { cls.as_ref() };
-            let head = TypeHead {
-                type_tag: *cls_ref.type_tag(),
-                declaration: unsafe { cls.cast::<Object>() },
-            };
+            let head = unsafe { TypeHead::new(*cls_ref.type_tag(), cls.cast::<Object>()) };
             let args: Box<[RealizedTy<TypeHead>]> = ri_ref
                 .slots()
                 .iter()
@@ -3998,14 +4008,14 @@ fn unify_realized_ty_against_template(
             }
         }
         (RealizedTy::Class(ch, cargs), TyTemplate::Class(ph, pargs))
-            if ch.type_tag == ph.type_tag =>
+            if ch.type_tag() == ph.type_tag() =>
         {
             for (c, p) in cargs.iter().zip(pargs.iter()) {
                 unify_realized_ty_against_template(c, p, bindings);
             }
         }
         (RealizedTy::Interface(ch, cargs, _), TyTemplate::Interface(ph, pargs, _))
-            if ch.type_tag == ph.type_tag =>
+            if ch.type_tag() == ph.type_tag() =>
         {
             for (c, p) in cargs.iter().zip(pargs.iter()) {
                 unify_realized_ty_against_template(c, p, bindings);
@@ -4162,9 +4172,9 @@ unsafe fn bind_direct_type_objs_from_receiver(
                 };
                 let inst_ref = unsafe { inst.as_ref() };
                 let cls = *inst_ref.class();
-                let target_cls = unsafe { ph.declaration.cast::<ClassObject>() };
+                let target_cls = unsafe { ph.declaration().cast::<ClassObject>() };
                 if cls != target_cls
-                    && !(ph.type_tag.raw() != 0 && *inst_ref.type_tag() == ph.type_tag)
+                    && !(ph.type_tag().raw() != 0 && *inst_ref.type_tag() == ph.type_tag())
                 {
                     return pargs
                         .iter()
@@ -4203,9 +4213,9 @@ unsafe fn bind_direct_type_objs_from_receiver(
                 };
                 let ri_ref = unsafe { ri.as_ref() };
                 let cls = *ri_ref.class();
-                let target_cls = unsafe { ph.declaration.cast::<ClassObject>() };
+                let target_cls = unsafe { ph.declaration().cast::<ClassObject>() };
                 if cls != target_cls
-                    && !(ph.type_tag.raw() != 0 && *ri_ref.type_tag() == ph.type_tag)
+                    && !(ph.type_tag().raw() != 0 && *ri_ref.type_tag() == ph.type_tag())
                 {
                     return pargs
                         .iter()
@@ -4331,6 +4341,15 @@ pub unsafe fn resolve_virtual_trampoline(
                         (p, true, rule_ptr)
                     })
             }
+        } else if iface_ref.structural_default().is_some() {
+            iface_ref
+                .methods()
+                .get(idx)
+                .and_then(|m| m.default_fn)
+                .map(|f| {
+                    let p = unsafe { f.as_ref().entry.as_ptr().as_ptr().cast_const() };
+                    (p, true, ptr::null())
+                })
         } else {
             None
         };
@@ -7093,9 +7112,6 @@ unsafe fn resolve_custom_interface_method(
     let iface_ptr = iface?;
     let rule_ptr = unsafe { resolve_interface_rule(w, val, iface_ptr) }?;
     let rule = unsafe { &*rule_ptr };
-    if matches!(rule.for_ty_pattern, TyTemplate::Unknown) {
-        return None;
-    }
     let rule_methods = unsafe { rule.methods.as_slice_unchecked() };
     let rule_fn = rule_methods
         .get(method_idx)
