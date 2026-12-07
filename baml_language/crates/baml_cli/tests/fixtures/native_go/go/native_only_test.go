@@ -25,6 +25,8 @@ import (
 	"github.com/boundaryml/baml-go/bamllib"
 )
 
+func init() { unhandledEventWaitsForRuntime = true }
+
 func lib(t *testing.T) *bamllib.Library {
 	t.Helper()
 	if _, err := baml_sdk.EchoInt(context.Background(), 1); err != nil {
