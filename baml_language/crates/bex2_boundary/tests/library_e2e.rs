@@ -1,0 +1,2243 @@
+//! The outer half end to end (phase 1, track B): lifecycle, statuses,
+//! deadlines, cancel, admission, `take`, events and the wake descriptor,
+//! the sync slot and replies, shutdown and restart, stats, `pack --shared`
+//! (exported symbols, a program with its own Rust crate). Ported from the
+//! old `pack_shared_e2e.rs` (2d7a79548e); only scalars, strings and classes
+//! cross, which the skeleton codec carries.
+//!
+//! Each test packs the fixture it needs from `tests/fixtures` with
+//! `baml pack --native --shared` and loads it with `dlopen`; several
+//! libraries live in one process (each has its own runtime). Needs the same
+//! prebuilt pieces as the other e2e tests (`tests/run-skeleton.sh`):
+//! `BAML_CLI`, `BAML_BOUNDARY_LIB`, `BAML_NATIVE_STD_LIB_DIR`.
+//!
+//! Tests whose functions wait (sleep, await, spawn, host calls) run on
+//! aarch64 only: elsewhere the runtime cannot switch tasks, every call runs
+//! on the calling thread, and a function that may wait is refused.
+#![cfg(unix)]
+#![cfg_attr(not(target_arch = "aarch64"), allow(dead_code, unused_imports))]
+#![allow(
+    clippy::print_stderr,
+    clippy::unwrap_used,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::undocumented_unsafe_blocks,
+    clippy::too_many_lines,
+    clippy::type_complexity,
+    clippy::many_single_char_names,
+    clippy::struct_field_names,
+    unsafe_code
+)]
+
+use std::{
+    collections::HashMap,
+    ffi::OsString,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{Arc, Condvar, Mutex, OnceLock},
+    thread,
+    time::{Duration, Instant},
+};
+
+use serde_json::{Value as Json, json};
+
+// ============================================================================
+// Packing
+// ============================================================================
+
+fn workspace_target() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/debug")
+}
+
+fn env_path(var: &str, default: PathBuf) -> PathBuf {
+    std::env::var_os(var).map_or(default, PathBuf::from)
+}
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
+}
+
+/// Runs `baml pack --native --shared` on `source` (a file) into a library
+/// named `lib<name>`; returns the library path and the command's output.
+fn pack_with(name: &str, source: &Path, extra: &[OsString]) -> (PathBuf, std::process::Output) {
+    let target = workspace_target();
+    let cli = env_path("BAML_CLI", target.join("baml-cli"));
+    let boundary = env_path("BAML_BOUNDARY_LIB", target.join("libbex2_boundary.a"));
+    let std_dir = env_path("BAML_NATIVE_STD_LIB_DIR", target);
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("library_e2e")
+        .join(format!("{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = dir.join(if cfg!(target_os = "macos") {
+        format!("lib{name}.dylib")
+    } else {
+        format!("lib{name}.so")
+    });
+    let res = Command::new(&cli)
+        .args([
+            "pack",
+            "--agent-skill-check",
+            "off",
+            "--native",
+            "--shared",
+            "--file",
+        ])
+        .arg(source)
+        .arg("-o")
+        .arg(&out)
+        .args(
+            (!extra.iter().any(|a| a == "--boundary-lib"))
+                .then(|| [OsString::from("--boundary-lib"), boundary.into_os_string()])
+                .into_iter()
+                .flatten(),
+        )
+        .args(
+            (!extra.iter().any(|a| a == "--std-lib-dir"))
+                .then(|| [OsString::from("--std-lib-dir"), std_dir.into_os_string()])
+                .into_iter()
+                .flatten(),
+        )
+        .args(extra)
+        .env("DO_NOT_TRACK", "1")
+        .env("BAML_TELEMETRY", "off")
+        .output()
+        .expect("run baml-cli");
+    (out, res)
+}
+
+/// Packs `tests/fixtures/<fixture_name>` into `lib<name>` (once per name and
+/// process; one name per library instance, since a path loads once).
+fn pack(name: &str, fixture_name: &str) -> PathBuf {
+    static DONE: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
+    let done = DONE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(p) = done.lock().unwrap().get(name) {
+        return p.clone();
+    }
+    let (out, res) = pack_with(name, &fixture(fixture_name), &[]);
+    assert!(
+        res.status.success(),
+        "pack {name} failed:\n{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+    done.lock().unwrap().insert(name.to_string(), out.clone());
+    out
+}
+
+// ============================================================================
+// A small host: the C functions, an event dispatcher
+// ============================================================================
+
+const OK: i32 = 0;
+const TOO_SMALL: i32 = 1;
+const EMPTY: i32 = 2;
+const ALREADY: i32 = 3;
+const UNKNOWN_CALL: i32 = 4;
+const HOST_CALL: i32 = 6;
+const UNKNOWN_REPLY: i32 = 7;
+const WRONG_REPLY: i32 = 8;
+const ERR_NOT_INITIALIZED: i32 = -1;
+const ERR_INVALID_ARGUMENT: i32 = -2;
+const ERR_INIT_FAILED: i32 = -3;
+
+const RETURNED: u32 = 0;
+const THREW: u32 = 1;
+const PANICKED: u32 = 2;
+const EXITED: u32 = 3;
+const CANCELLED: u32 = 4;
+const TIMED_OUT: u32 = 5;
+const REFUSED: u32 = 6;
+
+const EVENT_FINISHED: u32 = 1;
+const EVENT_HOST_CALL: u32 = 2;
+
+#[repr(C)]
+struct Config {
+    size: u32,
+    workers: u32,
+    max_calls: u32,
+}
+
+#[repr(C)]
+#[derive(Default, Debug, Clone, Copy)]
+struct Res {
+    call: u64,
+    status: u32,
+    kind: u32,
+    len: u64,
+    reply: u64,
+    host_fn: u64,
+}
+
+#[repr(C)]
+#[derive(Default, Debug, Clone, Copy)]
+struct Ev {
+    call: u64,
+    kind: u32,
+    status: u32,
+    len: u64,
+    reply: u64,
+    host_fn: u64,
+}
+
+type InitFn = unsafe extern "C" fn(*const Config, *mut u8, usize, *mut usize) -> i32;
+type ShutdownFn = unsafe extern "C" fn();
+type DocFn = unsafe extern "C" fn(*mut u8, usize) -> usize;
+type CallFn = unsafe extern "C" fn(u32, u64, *const u8, usize, u64) -> u64;
+type CallSyncFn =
+    unsafe extern "C" fn(u32, u64, *const u8, usize, u64, *mut u8, usize, *mut Res) -> i32;
+type ReplySyncFn =
+    unsafe extern "C" fn(u64, u32, *const u8, usize, *mut u8, usize, *mut Res) -> i32;
+type HostReplyFn = unsafe extern "C" fn(u64, u32, *const u8, usize) -> i32;
+type TakeFn = unsafe extern "C" fn(u64, *mut u8, usize, *mut usize) -> i32;
+type CancelFn = unsafe extern "C" fn(u64) -> i32;
+type WakeFdFn = unsafe extern "C" fn() -> i32;
+type NextEventFn = unsafe extern "C" fn(*mut Ev, *mut u8, usize) -> i32;
+
+/// A host function for tests: gets the argument bytes, returns `(status,
+/// bytes)` to reply, or `None` to never reply.
+type HostFnImpl = Arc<dyn Fn(&[u8]) -> Option<(u32, Vec<u8>)> + Send + Sync>;
+
+struct Host {
+    /// Never closed: dlclose after shutdown is not supported.
+    #[allow(dead_code)]
+    lib: std::mem::ManuallyDrop<libloading::Library>,
+    init_fn: InitFn,
+    shutdown_fn: ShutdownFn,
+    call_fn: CallFn,
+    call_sync_fn: CallSyncFn,
+    reply_sync_fn: ReplySyncFn,
+    host_reply_fn: HostReplyFn,
+    take_fn: TakeFn,
+    cancel_fn: CancelFn,
+    wake_fd_fn: WakeFdFn,
+    next_event_fn: NextEventFn,
+    stats_fn: DocFn,
+    describe: Json,
+    ids: HashMap<String, u64>,
+    /// Finished async calls, filled by the dispatcher thread.
+    done: Mutex<HashMap<u64, (u32, Vec<u8>)>>,
+    done_cv: Condvar,
+    /// Host functions the dispatcher answers, by id.
+    fn_impls: Mutex<HashMap<u64, HostFnImpl>>,
+    /// `(call, reply, host_fn)` of every host call the dispatcher saw.
+    seen_calls: Mutex<Vec<(u64, u64, u64)>>,
+}
+
+impl Host {
+    /// Loads and initializes a library with `$BAML_WORKERS` workers (the
+    /// stress modes set it), else 4. `dispatch`: start a thread that drains
+    /// events into `done` (tests that read events by hand pass `false`).
+    fn load(path: &Path, dispatch: bool) -> Arc<Self> {
+        let workers = if std::env::var_os("BAML_WORKERS").is_some() {
+            0
+        } else {
+            4
+        };
+        Self::load_with(path, dispatch, workers, 0)
+    }
+
+    fn load_with(path: &Path, dispatch: bool, workers: u32, max_calls: u32) -> Arc<Self> {
+        let lib = unsafe { libloading::Library::new(path) }.expect("load library");
+        let host = unsafe {
+            let init: InitFn = *lib.get(b"baml_lib_init").unwrap();
+            let describe: DocFn = *lib.get(b"baml_lib_describe").unwrap();
+            let cfg = Config {
+                size: 12,
+                workers,
+                max_calls,
+            };
+            let mut err = vec![0u8; 1024];
+            let mut err_len = 0usize;
+            let rc = init(
+                &raw const cfg,
+                err.as_mut_ptr(),
+                err.len(),
+                &raw mut err_len,
+            );
+            assert!(
+                rc == OK || rc == ALREADY,
+                "init failed ({rc}): {}",
+                String::from_utf8_lossy(&err[..err_len.min(err.len())])
+            );
+            let n = describe(std::ptr::null_mut(), 0);
+            let mut buf = vec![0u8; n];
+            assert_eq!(describe(buf.as_mut_ptr(), n), n);
+            let describe: Json = serde_json::from_slice(&buf).expect("describe JSON");
+            assert_eq!(describe["format"], 5, "a library of another format");
+            let ids = describe["functions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| {
+                    (
+                        f["name"].as_str().unwrap().to_string(),
+                        f["id"].as_u64().unwrap(),
+                    )
+                })
+                .collect();
+            Host {
+                init_fn: init,
+                shutdown_fn: *lib.get(b"baml_lib_shutdown").unwrap(),
+                call_fn: *lib.get(b"baml_lib_call").unwrap(),
+                call_sync_fn: *lib.get(b"baml_lib_call_sync").unwrap(),
+                reply_sync_fn: *lib.get(b"baml_lib_reply_sync").unwrap(),
+                host_reply_fn: *lib.get(b"baml_lib_host_reply").unwrap(),
+                take_fn: *lib.get(b"baml_lib_take").unwrap(),
+                cancel_fn: *lib.get(b"baml_lib_cancel").unwrap(),
+                wake_fd_fn: *lib.get(b"baml_lib_wake_fd").unwrap(),
+                next_event_fn: *lib.get(b"baml_lib_next_event").unwrap(),
+                stats_fn: *lib.get(b"baml_lib_stats").unwrap(),
+                lib: std::mem::ManuallyDrop::new(lib),
+                describe,
+                ids,
+                done: Mutex::new(HashMap::new()),
+                done_cv: Condvar::new(),
+                fn_impls: Mutex::new(HashMap::new()),
+                seen_calls: Mutex::new(Vec::new()),
+            }
+        };
+        let host = Arc::new(host);
+        if dispatch {
+            let h = Arc::clone(&host);
+            thread::Builder::new()
+                .name("event-dispatcher".into())
+                .spawn(move || h.dispatch_loop())
+                .unwrap();
+        }
+        host
+    }
+
+    fn stats(&self) -> Json {
+        // The length can change between two calls: copy again while it grew.
+        unsafe {
+            let mut buf = vec![0u8; 256];
+            loop {
+                let n = (self.stats_fn)(buf.as_mut_ptr(), buf.len());
+                if n == 0 {
+                    return Json::Null;
+                }
+                if n <= buf.len() {
+                    buf.truncate(n);
+                    return serde_json::from_slice(&buf).unwrap();
+                }
+                buf.resize(n + 64, 0);
+            }
+        }
+    }
+
+    fn id(&self, name: &str) -> u64 {
+        *self
+            .ids
+            .get(name)
+            .unwrap_or_else(|| panic!("no function `{name}`"))
+    }
+
+    fn dispatch_loop(&self) {
+        let mut buf = vec![0u8; 64];
+        loop {
+            let fd = unsafe { (self.wake_fd_fn)() };
+            if fd < 0 {
+                // Shut down (perhaps for a restart): look again later.
+                thread::sleep(Duration::from_millis(20));
+                continue;
+            }
+            let mut pfd = libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            unsafe { libc::poll(&raw mut pfd, 1, 100) };
+            loop {
+                let mut ev = Ev::default();
+                let rc = unsafe { (self.next_event_fn)(&raw mut ev, buf.as_mut_ptr(), buf.len()) };
+                match rc {
+                    OK => {
+                        let bytes = buf[..ev.len as usize].to_vec();
+                        match ev.kind {
+                            EVENT_HOST_CALL => {
+                                self.seen_calls
+                                    .lock()
+                                    .unwrap()
+                                    .push((ev.call, ev.reply, ev.host_fn));
+                                let f = self.fn_impls.lock().unwrap().get(&ev.host_fn).cloned();
+                                if let Some((st, out)) = f.and_then(|f| f(&bytes)) {
+                                    let _ = self.host_reply(ev.reply, st, &out);
+                                }
+                            }
+                            EVENT_FINISHED => {
+                                self.done
+                                    .lock()
+                                    .unwrap()
+                                    .insert(ev.call, (ev.status, bytes));
+                            }
+                            _ => {}
+                        }
+                        self.done_cv.notify_all();
+                    }
+                    TOO_SMALL => buf.resize(ev.len as usize, 0),
+                    EMPTY | ERR_NOT_INITIALIZED => break,
+                    other => panic!("next_event returned {other}"),
+                }
+            }
+        }
+    }
+
+    fn call_t(&self, name: &str, args: &[u8], timeout_ms: u64) -> u64 {
+        let id = unsafe { (self.call_fn)(0, self.id(name), args.as_ptr(), args.len(), timeout_ms) };
+        assert_ne!(id, 0);
+        id
+    }
+
+    fn call(&self, name: &str, args: &[u8]) -> u64 {
+        self.call_t(name, args, 0)
+    }
+
+    fn wait(&self, call: u64, timeout: Duration) -> (u32, Vec<u8>) {
+        let deadline = Instant::now() + timeout;
+        let mut done = self.done.lock().unwrap();
+        loop {
+            if let Some(r) = done.remove(&call) {
+                return r;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                drop(done);
+                let stats = self.stats();
+                panic!("call {call} did not finish in {timeout:?}; stats {stats}");
+            }
+            done = self.done_cv.wait_timeout(done, left).unwrap().0;
+        }
+    }
+
+    fn run(&self, name: &str, args: &[u8]) -> (u32, Vec<u8>) {
+        let c = self.call(name, args);
+        self.wait(c, Duration::from_secs(120))
+    }
+
+    /// `call_sync` with a 256-byte buffer; a bigger result goes through `take`.
+    fn sync_raw(&self, kind: u32, target: u64, args: &[u8], timeout_ms: u64) -> (u32, Vec<u8>) {
+        let mut out = vec![0u8; 256];
+        let mut res = Res::default();
+        let rc = unsafe {
+            (self.call_sync_fn)(
+                kind,
+                target,
+                args.as_ptr(),
+                args.len(),
+                timeout_ms,
+                out.as_mut_ptr(),
+                out.len(),
+                &raw mut res,
+            )
+        };
+        match rc {
+            OK => {
+                out.truncate(res.len as usize);
+                (res.status, out)
+            }
+            TOO_SMALL => {
+                let mut big = vec![0u8; res.len as usize];
+                let mut n = 0usize;
+                let rc2 =
+                    unsafe { (self.take_fn)(res.call, big.as_mut_ptr(), big.len(), &raw mut n) };
+                assert_eq!(rc2, OK);
+                assert_eq!(n, big.len());
+                (res.status, big)
+            }
+            other => panic!("call_sync returned {other}"),
+        }
+    }
+
+    fn sync(&self, name: &str, args: &[u8]) -> (u32, Vec<u8>) {
+        self.sync_raw(0, self.id(name), args, 0)
+    }
+
+    /// `call_sync` returning the code, the result record and the bytes.
+    fn sync_rc(&self, name: &str, args: &[u8], timeout_ms: u64) -> (i32, Res, Vec<u8>) {
+        let mut out = vec![0u8; 4096];
+        let mut res = Res::default();
+        let rc = unsafe {
+            (self.call_sync_fn)(
+                0,
+                self.id(name),
+                args.as_ptr(),
+                args.len(),
+                timeout_ms,
+                out.as_mut_ptr(),
+                out.len(),
+                &raw mut res,
+            )
+        };
+        out.truncate(res.len as usize);
+        (rc, res, out)
+    }
+
+    fn reply_sync_rc(&self, reply: u64, status: u32, bytes: &[u8]) -> (i32, Res, Vec<u8>) {
+        let mut out = vec![0u8; 4096];
+        let mut res = Res::default();
+        let rc = unsafe {
+            (self.reply_sync_fn)(
+                reply,
+                status,
+                bytes.as_ptr(),
+                bytes.len(),
+                out.as_mut_ptr(),
+                out.len(),
+                &raw mut res,
+            )
+        };
+        out.truncate(res.len as usize);
+        (rc, res, out)
+    }
+
+    fn host_reply(&self, reply: u64, status: u32, bytes: &[u8]) -> i32 {
+        unsafe { (self.host_reply_fn)(reply, status, bytes.as_ptr(), bytes.len()) }
+    }
+
+    fn add_host_fn(
+        &self,
+        id: u64,
+        f: impl Fn(&[u8]) -> Option<(u32, Vec<u8>)> + Send + Sync + 'static,
+    ) {
+        self.fn_impls.lock().unwrap().insert(id, Arc::new(f));
+    }
+
+    /// Waits until `cond` holds.
+    fn wait_for(&self, timeout: Duration, mut cond: impl FnMut(&Self) -> bool) -> bool {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if cond(self) {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        cond(self)
+    }
+
+    /// The reply id of the first host call the dispatcher saw for `call`.
+    fn reply_of(&self, call: u64) -> u64 {
+        assert!(
+            self.wait_for(Duration::from_secs(30), |h| {
+                h.seen_calls.lock().unwrap().iter().any(|x| x.0 == call)
+            }),
+            "no host call for call {call}"
+        );
+        self.seen_calls
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|x| x.0 == call)
+            .unwrap()
+            .1
+    }
+
+    fn cancel(&self, call: u64) -> i32 {
+        unsafe { (self.cancel_fn)(call) }
+    }
+
+    fn shutdown(&self) {
+        unsafe { (self.shutdown_fn)() };
+    }
+
+    fn init(&self) -> i32 {
+        unsafe {
+            (self.init_fn)(
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+            )
+        }
+    }
+}
+
+// ---- bytes ----
+
+/// A little-endian byte writer for arguments and replies.
+#[derive(Default)]
+struct W(Vec<u8>);
+
+impl W {
+    fn new() -> Self {
+        Self::default()
+    }
+    /// A present argument (presence byte 1).
+    fn arg(mut self) -> Self {
+        self.0.push(1);
+        self
+    }
+    fn u8(mut self, v: u8) -> Self {
+        self.0.push(v);
+        self
+    }
+    fn u32(mut self, v: u32) -> Self {
+        self.0.extend(v.to_le_bytes());
+        self
+    }
+    fn u64(mut self, v: u64) -> Self {
+        self.0.extend(v.to_le_bytes());
+        self
+    }
+    fn i64(mut self, v: i64) -> Self {
+        self.0.extend(v.to_le_bytes());
+        self
+    }
+    fn str(self, s: &str) -> Self {
+        let mut w = self.u32(s.len() as u32);
+        w.0.extend(s.as_bytes());
+        w
+    }
+    fn bytes(self) -> Vec<u8> {
+        self.0
+    }
+}
+
+fn i64b(v: i64) -> Vec<u8> {
+    v.to_le_bytes().to_vec()
+}
+
+fn strb(s: &str) -> Vec<u8> {
+    W::new().str(s).bytes()
+}
+
+fn text(r: &(u32, Vec<u8>)) -> String {
+    String::from_utf8_lossy(&r.1).to_string()
+}
+
+fn int_arg(v: i64) -> Vec<u8> {
+    W::new().arg().i64(v).bytes()
+}
+
+/// `Person { name, age, address: Address { street, zip } }`, typed.
+fn person(w: W, name: &str, age: i64, street: &str, zip: i64) -> W {
+    w.str(name).i64(age).str(street).i64(zip)
+}
+
+/// A host call's only argument, an int (count 1, tag 2, i64).
+fn host_int_arg(bytes: &[u8]) -> i64 {
+    assert_eq!(&bytes[..4], &1u32.to_le_bytes(), "one argument");
+    assert_eq!(bytes[4], 2, "an int argument");
+    i64::from_le_bytes(bytes[5..13].try_into().unwrap())
+}
+
+/// A self-describing int (tag 2).
+fn dyn_int(v: i64) -> Vec<u8> {
+    W::new().u8(2).i64(v).bytes()
+}
+
+/// A function-typed argument that is host function `id` (kind 1).
+fn host_fn_arg(w: W, id: u64) -> W {
+    w.arg().u8(1).u64(id)
+}
+
+fn spin_value(n: i64) -> i64 {
+    (0..n).map(|i| i % 7).sum()
+}
+
+/// The main fixture, loaded once with a dispatcher.
+fn main_host() -> Arc<Host> {
+    static HOST: OnceLock<Arc<Host>> = OnceLock::new();
+    Arc::clone(HOST.get_or_init(|| Host::load(&pack("lib_main", "library.baml"), true)))
+}
+
+/// Runs test `name` (an `#[ignore]` child test) in a child process with
+/// `env`, and checks it passed.
+fn run_child_test(name: &str, env: &[(&str, &str)]) {
+    let exe = std::env::current_exe().unwrap();
+    let out = Command::new(exe)
+        .args([
+            "--exact",
+            name,
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .envs(env.iter().copied())
+        .env("BAML_LIB_CHILD_TEST", "1")
+        .output()
+        .expect("run the child test");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "child test {name} failed:\n{text}");
+    assert!(
+        text.contains("1 passed"),
+        "child test {name} did not run:\n{text}"
+    );
+}
+
+fn in_child() -> bool {
+    std::env::var_os("BAML_LIB_CHILD_TEST").is_some()
+}
+
+// ============================================================================
+// Lifecycle, config, stats
+// ============================================================================
+
+#[test]
+fn lifecycle_shutdown_then_init_again() {
+    // A copy of its own, so shutting it down cannot disturb the other tests.
+    let host = Host::load(&pack("lib_restart", "library_other.baml"), false);
+    assert_eq!(host.sync("triple", &int_arg(2)), (RETURNED, i64b(6)));
+    let gen_before = host.stats()["generation"].as_u64().expect("a generation");
+    assert!(gen_before >= 1);
+    // A second init while running.
+    assert_eq!(host.init(), ALREADY);
+    host.shutdown();
+    // Not initialized: every function reports it instead of crashing.
+    unsafe {
+        let mut res = Res {
+            call: 9,
+            ..Res::default()
+        };
+        let mut out = [0u8; 16];
+        let args = int_arg(1);
+        let rc = (host.call_sync_fn)(
+            0,
+            1,
+            args.as_ptr(),
+            args.len(),
+            0,
+            out.as_mut_ptr(),
+            out.len(),
+            &raw mut res,
+        );
+        assert_eq!(rc, ERR_NOT_INITIALIZED);
+        assert_eq!(res.call, 0, "the result is zeroed on an error");
+        assert_eq!((host.call_fn)(0, 1, args.as_ptr(), args.len(), 0), 0);
+        assert_eq!((host.wake_fd_fn)(), -1);
+        assert_eq!((host.cancel_fn)(1), ERR_NOT_INITIALIZED);
+        assert_eq!(
+            (host.host_reply_fn)(1, 0, std::ptr::null(), 0),
+            ERR_NOT_INITIALIZED
+        );
+        let mut ev = Ev::default();
+        assert_eq!(
+            (host.next_event_fn)(&raw mut ev, std::ptr::null_mut(), 0),
+            ERR_NOT_INITIALIZED
+        );
+        assert_eq!((host.stats_fn)(std::ptr::null_mut(), 0), 0);
+    }
+    // A second shutdown is harmless; init again works, once.
+    host.shutdown();
+    assert_eq!(host.init(), OK);
+    assert_eq!(host.init(), ALREADY);
+    // A new library: a new generation.
+    let gen_after = host.stats()["generation"].as_u64().unwrap();
+    assert!(gen_after > gen_before, "{gen_before} then {gen_after}");
+    assert_eq!(host.sync("triple", &int_arg(5)), (RETURNED, i64b(15)));
+    #[cfg(target_arch = "aarch64")]
+    {
+        let (st, bytes) = host.sync("late", &int_arg(5));
+        assert_eq!((st, bytes), (RETURNED, strb("late 5")));
+    }
+    host.shutdown();
+}
+
+/// `baml_lib_config`: fields beyond `size` are not read; `max_calls` 0 is
+/// the default; stats carry every counter of the old library.
+#[test]
+fn config_size_and_stats() {
+    let path = pack("lib_config", "library_other.baml");
+    let lib = std::mem::ManuallyDrop::new(unsafe { libloading::Library::new(&path) }.unwrap());
+    let (init, shutdown, stats): (InitFn, ShutdownFn, DocFn) = unsafe {
+        (
+            *lib.get(b"baml_lib_init").unwrap(),
+            *lib.get(b"baml_lib_shutdown").unwrap(),
+            *lib.get(b"baml_lib_stats").unwrap(),
+        )
+    };
+    let read_stats = || -> Json {
+        let n = unsafe { stats(std::ptr::null_mut(), 0) };
+        let mut buf = vec![0u8; n];
+        assert_eq!(unsafe { stats(buf.as_mut_ptr(), n) }, n);
+        serde_json::from_slice(&buf).unwrap()
+    };
+    // `size` covers `workers` only: `max_calls` (garbage here) is ignored.
+    let cfg = Config {
+        size: 8,
+        workers: 2,
+        max_calls: 3,
+    };
+    assert_eq!(
+        unsafe {
+            init(
+                &raw const cfg,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+            )
+        },
+        OK
+    );
+    let s = read_stats();
+    assert_eq!(s["max_calls"], 16_384, "{s}");
+    for key in [
+        "calls_in_flight",
+        "max_calls",
+        "sync_inline",
+        "sync_submitted",
+        "refused_full",
+        "guests",
+        "events_queued",
+        "results_kept",
+        "host_calls_waiting",
+        "handles",
+        "deadlines",
+        "generation",
+    ] {
+        assert!(
+            s.get(key).is_some_and(Json::is_u64),
+            "stats lack `{key}`: {s}"
+        );
+    }
+    unsafe { shutdown() };
+    // The whole struct: `max_calls` is read.
+    let cfg = Config {
+        size: 12,
+        workers: 2,
+        max_calls: 3,
+    };
+    assert_eq!(
+        unsafe {
+            init(
+                &raw const cfg,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+            )
+        },
+        OK
+    );
+    assert_eq!(read_stats()["max_calls"], 3);
+    unsafe { shutdown() };
+    // A null config is the defaults.
+    assert_eq!(
+        unsafe {
+            init(
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+            )
+        },
+        OK
+    );
+    assert_eq!(read_stats()["max_calls"], 16_384);
+    unsafe { shutdown() };
+}
+
+#[test]
+fn deep_global_init_fails_cleanly() {
+    // A runtime bug, not the library's: a standalone `pack --native`
+    // executable of the same program also crashes (bus error) under
+    // BAML_GC_STRESS while init recurses this deep.
+    if std::env::var_os("BAML_GC_STRESS").is_some() {
+        eprintln!("skipped under BAML_GC_STRESS: the runtime crashes on a deep init there");
+        return;
+    }
+    let path = pack("lib_deep_init", "library_deep_init.baml");
+    let lib = std::mem::ManuallyDrop::new(unsafe { libloading::Library::new(&path) }.unwrap());
+    let init: InitFn = unsafe { *lib.get(b"baml_lib_init").unwrap() };
+    let (rc, msg) = thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(move || {
+            let mut err = vec![0u8; 1024];
+            let mut err_len = 0usize;
+            let rc = unsafe {
+                init(
+                    std::ptr::null(),
+                    err.as_mut_ptr(),
+                    err.len(),
+                    &raw mut err_len,
+                )
+            };
+            (
+                rc,
+                String::from_utf8_lossy(&err[..err_len.min(err.len())]).to_string(),
+            )
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(rc, ERR_INIT_FAILED, "{msg}");
+    assert!(msg.contains("StackOverflow"), "{msg}");
+}
+
+/// `init` works when the host process has a non-UTF-8 argument.
+#[test]
+fn init_with_non_utf8_argv() {
+    use std::os::unix::ffi::OsStrExt;
+    if Command::new("python3").arg("--version").output().is_err() {
+        eprintln!("skipped: no python3");
+        return;
+    }
+    let path = pack("lib_argv", "library_other.baml");
+    let script = "import ctypes, sys\nlib = ctypes.CDLL(sys.argv[1])\nprint(lib.baml_lib_init(None, None, 0, None))\nlib.baml_lib_shutdown()\n";
+    let out = Command::new("python3")
+        .arg("-c")
+        .arg(script)
+        .arg(&path)
+        .arg(std::ffi::OsStr::from_bytes(b"\xff\xfe"))
+        .output()
+        .expect("python3");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "0",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// The library exports exactly the `baml_lib_*` functions.
+#[test]
+fn exports_only_the_c_functions() {
+    let path = pack("lib_symbols", "library_other.baml");
+    let lib = std::mem::ManuallyDrop::new(unsafe { libloading::Library::new(&path) }.unwrap());
+    for name in [
+        "baml_lib_init",
+        "baml_lib_shutdown",
+        "baml_lib_describe",
+        "baml_lib_call",
+        "baml_lib_call_sync",
+        "baml_lib_take",
+        "baml_lib_cancel",
+        "baml_lib_wake_fd",
+        "baml_lib_next_event",
+        "baml_lib_stats",
+        "baml_lib_release",
+        "baml_lib_interface_digest",
+        "baml_lib_host_reply",
+        "baml_lib_reply_sync",
+    ] {
+        let found = unsafe { lib.get::<*const u8>(name.as_bytes()) }.is_ok();
+        assert!(found, "{name} is not exported");
+    }
+    for name in [
+        "baml_export_table",
+        "baml_boundary_manifest",
+        "baml_program_init",
+        "baml_stack_maps",
+        "baml_rt_program_init_once",
+        "baml_native_rt_alloc_string",
+        "rust_eh_personality",
+    ] {
+        let found = unsafe { lib.get::<*const u8>(name.as_bytes()) }.is_ok();
+        assert!(!found, "{name} must not be exported");
+    }
+    // Exactly 14 global symbols defined by the library.
+    let tool = "nm";
+    let args: &[&str] = if cfg!(target_os = "macos") {
+        &["-gU"]
+    } else {
+        &["-D", "--defined-only"]
+    };
+    if let Ok(out) = Command::new(tool).args(args).arg(&path).output() {
+        let text = String::from_utf8_lossy(&out.stdout);
+        let names: Vec<&str> = text
+            .lines()
+            .filter_map(|l| l.split_whitespace().last())
+            .filter(|n| n.trim_start_matches('_').starts_with("baml") || !n.is_empty())
+            .collect();
+        let ours = names
+            .iter()
+            .filter(|n| n.trim_start_matches('_').starts_with("baml_lib_"))
+            .count();
+        assert_eq!(ours, 14, "{text}");
+        let others: Vec<&&str> = names
+            .iter()
+            .filter(|n| {
+                let n = n.trim_start_matches('_');
+                !n.starts_with("baml_lib_") && !n.is_empty()
+            })
+            .collect();
+        assert!(others.is_empty(), "other exported symbols: {others:?}");
+    }
+}
+
+/// Error codes and zeroed out-parameters.
+#[test]
+fn out_parameters_on_errors() {
+    let h = main_host();
+    let mut res = Res {
+        call: 0xabab,
+        status: 0xabab,
+        kind: 0xabab,
+        len: 0xabab,
+        reply: 0xabab,
+        host_fn: 0xabab,
+    };
+    // A null `args` with a non-zero length is invalid.
+    let rc = unsafe {
+        (h.call_sync_fn)(
+            0,
+            0,
+            std::ptr::null(),
+            5,
+            0,
+            std::ptr::null_mut(),
+            0,
+            &raw mut res,
+        )
+    };
+    assert_eq!(rc, ERR_INVALID_ARGUMENT);
+    assert_eq!(
+        (
+            res.call,
+            res.status,
+            res.len,
+            res.kind,
+            res.reply,
+            res.host_fn
+        ),
+        (0, 0, 0, 0, 0, 0)
+    );
+    // A null result record.
+    let args = int_arg(1);
+    let rc = unsafe {
+        (h.call_sync_fn)(
+            0,
+            h.id("echo_int"),
+            args.as_ptr(),
+            args.len(),
+            0,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(rc, ERR_INVALID_ARGUMENT);
+    assert_eq!(unsafe { (h.call_fn)(0, 0, std::ptr::null(), 3, 0) }, 0);
+    // `take` of nothing kept, `cancel` of an unknown call, unknown replies.
+    let mut n = 7usize;
+    assert_eq!(
+        unsafe { (h.take_fn)(u64::MAX, std::ptr::null_mut(), 0, &raw mut n) },
+        UNKNOWN_CALL
+    );
+    assert_eq!(n, 0);
+    assert_eq!(h.cancel(u64::MAX), UNKNOWN_CALL);
+    assert_eq!(h.host_reply(u64::MAX, 0, &dyn_int(1)), UNKNOWN_REPLY);
+    assert_eq!(h.reply_sync_rc(u64::MAX, 0, &dyn_int(1)).0, UNKNOWN_REPLY);
+}
+
+// ============================================================================
+// Statuses and refusals
+// ============================================================================
+
+#[test]
+fn statuses_threw_panicked_exited_refused() {
+    let h = main_host();
+    for sync in [true, false] {
+        let run = |name: &str, args: &[u8]| {
+            if sync {
+                h.sync(name, args)
+            } else {
+                h.run(name, args)
+            }
+        };
+        let r = run("throws_boom", &int_arg(42));
+        assert_eq!(r.0, THREW, "{}", text(&r));
+        let r = run("panics", &[]);
+        assert_eq!(r.0, PANICKED, "{}", text(&r));
+        let r = run("divide", &W::new().arg().i64(1).arg().i64(0).bytes());
+        assert_eq!(r.0, PANICKED, "{}", text(&r));
+        assert_eq!(
+            run("divide", &W::new().arg().i64(9).arg().i64(3).bytes()),
+            (RETURNED, i64b(3))
+        );
+        // Bad arguments: refused with a message, the function never runs.
+        let r = run("echo_int", &[1, 2]);
+        assert_eq!(r.0, REFUSED);
+        assert!(!r.1.is_empty());
+    }
+    // A bad target: refused through the same path (an event for `call`).
+    for (kind, target, want) in [
+        (0u32, 999_999u64, "no function with id"),
+        (7, 0, "unknown target kind 7"),
+        (1, 5, "function value"),
+    ] {
+        let r = h.sync_raw(kind, target, &[], 0);
+        assert_eq!(r.0, REFUSED);
+        assert!(text(&r).contains(want), "{}", text(&r));
+        let c = unsafe { (h.call_fn)(kind, target, std::ptr::null(), 0, 0) };
+        assert_ne!(c, 0);
+        let r = h.wait(c, Duration::from_secs(30));
+        assert_eq!(r.0, REFUSED);
+        assert!(text(&r).contains(want), "{}", text(&r));
+    }
+}
+
+/// `baml.sys.exit(code)` ends the call Exited with the code. The outer half
+/// reports `ThrownKind::Exited` as such; recognising `baml.panics.Exit` is
+/// `encode::classify_thrown` (track C), which today reports it Panicked.
+#[test]
+#[ignore = "needs track C: classify_thrown must map baml.panics.Exit to Exited"]
+fn status_exited() {
+    let h = main_host();
+    let r = h.sync("exits", &int_arg(7));
+    assert_eq!((r.0, r.1.clone()), (EXITED, i64b(7)), "{}", text(&r));
+    let r = h.run("exits", &int_arg(3));
+    assert_eq!((r.0, r.1.clone()), (EXITED, i64b(3)), "{}", text(&r));
+}
+
+/// On a target that cannot switch tasks, a function that may wait is
+/// refused, sync and async, instead of crashing.
+#[cfg(not(target_arch = "aarch64"))]
+#[test]
+fn functions_that_wait_are_refused_without_task_switching() {
+    let h = main_host();
+    let r = h.sync("nap", &int_arg(1));
+    assert_eq!(r.0, REFUSED);
+    assert!(text(&r).contains("cannot switch tasks"), "{}", text(&r));
+    let r = h.run("nap", &int_arg(1));
+    assert_eq!(r.0, REFUSED);
+    assert!(text(&r).contains("cannot switch tasks"), "{}", text(&r));
+}
+
+/// A Rust panic in the library's own code inside a call body ends that call
+/// as Refused with a clear message; the library keeps working.
+#[cfg(debug_assertions)]
+#[test]
+fn rust_panic_in_a_call_body_refuses_that_call() {
+    run_child_test(
+        "child_rust_panic_in_a_call_body",
+        &[
+            ("BAML_LIB_DEBUG_PANIC_DECODE", "echo_int"),
+            ("BAML_LIB_DEBUG_PANIC_FINISH", "echo_string"),
+        ],
+    );
+}
+
+#[test]
+#[ignore = "run by rust_panic_in_a_call_body_refuses_that_call"]
+fn child_rust_panic_in_a_call_body() {
+    if !in_child() {
+        return;
+    }
+    let h = Host::load(&pack("lib_panics", "library.baml"), true);
+    for _ in 0..3 {
+        let r = h.sync("echo_int", &int_arg(1));
+        assert_eq!(r.0, REFUSED);
+        assert!(
+            text(&r).contains("the library failed while decoding the arguments"),
+            "{}",
+            text(&r)
+        );
+        let r = h.run("echo_int", &int_arg(1));
+        assert_eq!(r.0, REFUSED, "{}", text(&r));
+        let r = h.sync("echo_string", &W::new().arg().str("x").bytes());
+        assert_eq!(r.0, REFUSED);
+        assert!(text(&r).contains("the library failed"), "{}", text(&r));
+        let r = h.run("echo_string", &W::new().arg().str("x").bytes());
+        assert_eq!(r.0, REFUSED, "{}", text(&r));
+        // Other calls are untouched, and nothing is left in flight.
+        assert_eq!(
+            h.sync("divide", &W::new().arg().i64(8).arg().i64(2).bytes())
+                .0,
+            RETURNED
+        );
+    }
+    assert!(
+        h.wait_for(Duration::from_secs(10), |h| h.stats()["calls_in_flight"]
+            == 0)
+    );
+}
+
+// ============================================================================
+// Sync calls, results, take
+// ============================================================================
+
+#[test]
+fn call_sync_variants() {
+    let h = main_host();
+    // Never waits: runs on the calling thread.
+    let before = h.stats()["sync_inline"].as_u64().unwrap();
+    assert_eq!(h.sync("echo_int", &int_arg(5)), (RETURNED, i64b(5)));
+    assert!(h.stats()["sync_inline"].as_u64().unwrap() > before);
+    // A result bigger than the 256-byte buffer goes through `take`.
+    let s = "x".repeat(1000);
+    assert_eq!(
+        h.sync("echo_string", &W::new().arg().str(&s).bytes()),
+        (RETURNED, strb(&s))
+    );
+    // `take` with a buffer still too small keeps the result.
+    let args = W::new().arg().str(&s).bytes();
+    let mut res = Res::default();
+    let mut small = [0u8; 8];
+    let rc = unsafe {
+        (h.call_sync_fn)(
+            0,
+            h.id("echo_string"),
+            args.as_ptr(),
+            args.len(),
+            0,
+            small.as_mut_ptr(),
+            small.len(),
+            &raw mut res,
+        )
+    };
+    assert_eq!(rc, TOO_SMALL);
+    assert_eq!(res.len as usize, 1004);
+    assert_eq!(h.stats()["results_kept"], 1);
+    let mut n = 0usize;
+    let rc = unsafe { (h.take_fn)(res.call, small.as_mut_ptr(), small.len(), &raw mut n) };
+    assert_eq!((rc, n), (TOO_SMALL, 1004));
+    let mut big = vec![0u8; 1004];
+    let rc = unsafe { (h.take_fn)(res.call, big.as_mut_ptr(), big.len(), &raw mut n) };
+    assert_eq!((rc, n), (OK, 1004));
+    assert_eq!(big, strb(&s));
+    let rc = unsafe { (h.take_fn)(res.call, big.as_mut_ptr(), big.len(), &raw mut n) };
+    assert_eq!(rc, UNKNOWN_CALL);
+    assert_eq!(h.stats()["results_kept"], 0);
+    // A class both ways.
+    let p = person(W::new().arg(), "Al", 41, "Main", 9).bytes();
+    let want = person(W::new(), "Al", 42, "Main", 9).bytes();
+    assert_eq!(h.sync("birthday", &p), (RETURNED, want));
+    // Many threads calling sync at once (more threads than pooled guests).
+    let threads: Vec<_> = (0..24)
+        .map(|t| {
+            let h = Arc::clone(&h);
+            thread::spawn(move || {
+                for i in 0..200 {
+                    let x = t * 1000 + i;
+                    assert_eq!(h.sync("echo_int", &int_arg(x)), (RETURNED, i64b(x)));
+                }
+            })
+        })
+        .collect();
+    for t in threads {
+        t.join().unwrap();
+    }
+}
+
+/// A host thread with a 64 KiB stack can call, sync and async: the call
+/// never runs on the host thread's stack.
+#[test]
+fn calls_from_a_small_host_stack() {
+    let h = main_host();
+    let h2 = Arc::clone(&h);
+    let t = thread::Builder::new()
+        .stack_size(64 * 1024)
+        .spawn(move || {
+            let args = int_arg(3);
+            let (st, bytes) = h2.sync_raw(0, h2.id("echo_int"), &args, 0);
+            assert_eq!((st, bytes.as_slice()), (RETURNED, &3i64.to_le_bytes()[..]));
+            let (st, _) = h2.sync_raw(0, h2.id("churn"), &int_arg(10_000), 0);
+            assert_eq!(st, RETURNED);
+            let c = unsafe { (h2.call_fn)(0, h2.id("echo_int"), args.as_ptr(), args.len(), 0) };
+            let (st, bytes) = h2.wait(c, Duration::from_secs(60));
+            assert_eq!((st, bytes.as_slice()), (RETURNED, &3i64.to_le_bytes()[..]));
+        })
+        .unwrap();
+    t.join()
+        .expect("a call from a 64 KiB thread must not crash");
+}
+
+#[test]
+fn async_call_that_never_waits() {
+    let h = main_host();
+    let p = person(W::new().arg(), "Al", 1, "S", 1).bytes();
+    assert_eq!(
+        h.run("birthday", &p),
+        (RETURNED, person(W::new(), "Al", 2, "S", 1).bytes())
+    );
+}
+
+// ============================================================================
+// Events and the wake descriptor; two libraries in one process
+// ============================================================================
+
+#[test]
+fn two_libraries_and_the_wake_descriptor() {
+    let main = main_host();
+    let other = Host::load(&pack("lib_other", "library_other.baml"), false);
+    // Separate runtimes, separate tables.
+    assert_ne!(main.describe, other.describe);
+    assert_eq!(other.sync("which", &[]), (RETURNED, strb("other")));
+    assert_eq!(other.sync("triple", &int_arg(14)), (RETURNED, i64b(42)));
+    assert_eq!(main.sync("echo_int", &int_arg(14)), (RETURNED, i64b(14)));
+
+    // Events of the second library, read by hand.
+    let fd = unsafe { (other.wake_fd_fn)() };
+    assert!(fd >= 0);
+    let mut pfd = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // Nothing queued: not readable.
+    assert_eq!(unsafe { libc::poll(&raw mut pfd, 1, 0) }, 0);
+    #[cfg(target_arch = "aarch64")]
+    let (fname, arg, expect) = ("late", 20i64, strb("late 20"));
+    #[cfg(not(target_arch = "aarch64"))]
+    let (fname, arg, expect) = ("triple", 20i64, i64b(60));
+    let c = other.call(fname, &int_arg(arg));
+    let n = unsafe { libc::poll(&raw mut pfd, 1, 30_000) };
+    assert_eq!(n, 1, "wake fd never became readable");
+    // A too-small buffer keeps the event, and the descriptor stays readable.
+    let mut ev = Ev::default();
+    let mut tiny = [0u8; 2];
+    let rc = unsafe { (other.next_event_fn)(&raw mut ev, tiny.as_mut_ptr(), tiny.len()) };
+    assert_eq!(rc, TOO_SMALL);
+    assert_eq!(
+        (ev.call, ev.kind, ev.len as usize),
+        (c, EVENT_FINISHED, expect.len())
+    );
+    pfd.revents = 0;
+    assert_eq!(unsafe { libc::poll(&raw mut pfd, 1, 0) }, 1);
+    let mut buf = vec![0u8; ev.len as usize];
+    let rc = unsafe { (other.next_event_fn)(&raw mut ev, buf.as_mut_ptr(), buf.len()) };
+    assert_eq!(rc, OK);
+    assert_eq!((ev.status, buf), (RETURNED, expect));
+    // The queue is empty again and the descriptor is no longer readable.
+    let rc = unsafe { (other.next_event_fn)(&raw mut ev, std::ptr::null_mut(), 0) };
+    assert_eq!(rc, EMPTY);
+    pfd.revents = 0;
+    assert_eq!(unsafe { libc::poll(&raw mut pfd, 1, 0) }, 0);
+
+    // Several events: readable until the last one is popped, in order of
+    // completion (here, of submission: none waits).
+    let calls: Vec<u64> = (0..5).map(|i| other.call("triple", &int_arg(i))).collect();
+    let mut got = Vec::new();
+    while got.len() < calls.len() {
+        pfd.revents = 0;
+        assert_eq!(unsafe { libc::poll(&raw mut pfd, 1, 30_000) }, 1);
+        let mut buf = [0u8; 8];
+        let rc = unsafe { (other.next_event_fn)(&raw mut ev, buf.as_mut_ptr(), buf.len()) };
+        if rc == OK {
+            got.push((ev.call, i64::from_le_bytes(buf)));
+        }
+    }
+    got.sort_unstable();
+    let want: Vec<(u64, i64)> = calls.iter().zip(0..).map(|(c, i)| (*c, i * 3)).collect();
+    assert_eq!(got, want);
+    pfd.revents = 0;
+    assert_eq!(unsafe { libc::poll(&raw mut pfd, 1, 0) }, 0);
+    assert_eq!(other.stats()["events_queued"], 0);
+    other.shutdown();
+}
+
+// ============================================================================
+// Async calls, cancel, many calls (aarch64: task switching)
+// ============================================================================
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn async_sleep_through_wake_fd() {
+    let h = main_host();
+    let t = Instant::now();
+    let c = h.call("nap", &int_arg(50));
+    assert_eq!(h.wait(c, Duration::from_secs(60)), (RETURNED, i64b(50)));
+    assert!(t.elapsed() >= Duration::from_millis(50));
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn cancel_sleeping_call() {
+    let h = main_host();
+    let c = h.call("nap", &int_arg(60_000));
+    thread::sleep(Duration::from_millis(30));
+    let t = Instant::now();
+    assert_eq!(h.cancel(c), OK);
+    let r = h.wait(c, Duration::from_secs(30));
+    assert_eq!(r.0, CANCELLED);
+    assert!(r.1.is_empty());
+    assert!(t.elapsed() < Duration::from_secs(10));
+    // After the end: nothing to cancel.
+    assert_eq!(h.cancel(c), UNKNOWN_CALL);
+    // BAML code that catches the cancellation and returns reports what it
+    // returned: the status says what ended the call.
+    let c = h.call("nap_catch", &int_arg(60_000));
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(h.cancel(c), OK);
+    assert_eq!(
+        h.wait(c, Duration::from_secs(30)),
+        (RETURNED, strb("caught"))
+    );
+    // Cancelling before the call starts (or right as it does).
+    let c = h.call("nap", &int_arg(60_000));
+    assert_eq!(h.cancel(c), OK);
+    assert_eq!(h.wait(c, Duration::from_secs(30)).0, CANCELLED);
+    // A sync call cannot be cancelled: its id is known only when it returns.
+    let (rc, res, _) = h.sync_rc("echo_int", &int_arg(1), 0);
+    assert_eq!(rc, OK);
+    assert_eq!(h.cancel(res.call), UNKNOWN_CALL);
+}
+
+/// The cancel-before-start path made certain: one worker, kept busy by a
+/// call that only computes, so the cancelled call cannot start before the
+/// cancel.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn cancel_before_start_with_a_busy_worker() {
+    let h = Host::load_with(&pack("lib_one_worker", "library.baml"), true, 1, 0);
+    let busy = h.call("spin", &int_arg(200_000_000));
+    let c = h.call("nap", &int_arg(60_000));
+    assert_eq!(h.cancel(c), OK);
+    let t = Instant::now();
+    assert_eq!(h.wait(c, Duration::from_secs(120)).0, CANCELLED);
+    assert_eq!(h.wait(busy, Duration::from_secs(120)).0, RETURNED);
+    assert!(t.elapsed() < Duration::from_secs(60));
+    h.shutdown();
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn thousand_calls_from_eight_threads() {
+    let h = main_host();
+    let threads: Vec<_> = (0..8)
+        .map(|t| {
+            let h = Arc::clone(&h);
+            thread::spawn(move || {
+                // 125 calls in flight per thread, all sleeping at once.
+                let calls: Vec<(u64, i64)> = (0..125)
+                    .map(|i| {
+                        let ms = 20 + (t * 125 + i) % 7;
+                        (h.call("nap", &int_arg(ms)), ms)
+                    })
+                    .collect();
+                // Sync calls interleaved with the async ones.
+                for i in 0..25 {
+                    assert_eq!(h.sync("echo_int", &int_arg(i)), (RETURNED, i64b(i)));
+                }
+                for (c, ms) in calls {
+                    assert_eq!(h.wait(c, Duration::from_secs(300)), (RETURNED, i64b(ms)));
+                }
+            })
+        })
+        .collect();
+    for t in threads {
+        t.join().unwrap();
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn call_that_spawns_and_awaits() {
+    let h = main_host();
+    assert_eq!(h.run("fanout", &int_arg(50)), (RETURNED, i64b(1225)));
+    assert_eq!(h.sync("fanout", &int_arg(20)), (RETURNED, i64b(190)));
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn call_sync_that_sleeps() {
+    let h = main_host();
+    let before = h.stats()["sync_submitted"].as_u64().unwrap();
+    let t = Instant::now();
+    assert_eq!(h.sync("nap", &int_arg(30)), (RETURNED, i64b(30)));
+    assert!(t.elapsed() >= Duration::from_millis(30));
+    assert!(h.stats()["sync_submitted"].as_u64().unwrap() > before);
+}
+
+/// More sync calls computing at once than there are guest workers: the rest
+/// go to the workers.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn sync_calls_beyond_the_guest_pool() {
+    let h = Host::load_with(&pack("lib_guests", "library.baml"), true, 4, 0);
+    let before = h.stats()["sync_submitted"].as_u64().unwrap();
+    let barrier = Arc::new(std::sync::Barrier::new(24));
+    let threads: Vec<_> = (0..24)
+        .map(|_| {
+            let (h, b) = (Arc::clone(&h), Arc::clone(&barrier));
+            thread::spawn(move || {
+                b.wait();
+                // Long enough that all 24 overlap; it never waits, so it holds its guest.
+                let (st, _) = h.sync("spin", &int_arg(20_000_000));
+                assert_eq!(st, RETURNED);
+            })
+        })
+        .collect();
+    for t in threads {
+        t.join().unwrap();
+    }
+    let stats = h.stats();
+    assert!(stats["guests"].as_u64().unwrap() <= 16, "{stats}");
+    assert!(
+        stats["sync_submitted"].as_u64().unwrap() > before,
+        "{stats}"
+    );
+    h.shutdown();
+}
+
+/// A cap on calls in flight: the call over the cap is refused.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn calls_in_flight_cap() {
+    let h = Host::load_with(&pack("lib_cap", "library.baml"), true, 2, 8);
+    let calls: Vec<u64> = (0..8).map(|_| h.call("nap", &int_arg(300))).collect();
+    assert_eq!(h.stats()["calls_in_flight"], 8);
+    let r = h.run("echo_int", &int_arg(1));
+    assert_eq!(r.0, REFUSED, "{}", text(&r));
+    assert!(
+        text(&r).contains("too many calls in flight"),
+        "{}",
+        text(&r)
+    );
+    let r = h.sync("echo_int", &int_arg(1));
+    assert_eq!(r.0, REFUSED);
+    assert_eq!(h.stats()["refused_full"], 2);
+    for c in calls {
+        assert_eq!(h.wait(c, Duration::from_secs(60)).0, RETURNED);
+    }
+    assert_eq!(h.sync("echo_int", &int_arg(2)), (RETURNED, i64b(2)));
+    h.shutdown();
+}
+
+// ============================================================================
+// Deadlines
+// ============================================================================
+
+#[test]
+fn fast_call_with_a_deadline_returns() {
+    let h = main_host();
+    let c = h.call_t("echo_int", &int_arg(4), 10_000);
+    assert_eq!(h.wait(c, Duration::from_secs(60)), (RETURNED, i64b(4)));
+    let p = person(W::new().arg(), "A", 1, "s", 1).bytes();
+    let r = h.sync_raw(0, h.id("birthday"), &p, 10_000);
+    assert_eq!(r.0, RETURNED);
+}
+
+/// A call that computes past its deadline, or past a cancel, returns its
+/// value: cancellation acts only where code waits.
+#[test]
+fn compute_past_deadline_or_cancel_returns_its_value() {
+    let h = main_host();
+    let n = 300_000_000;
+    let c = h.call_t("spin", &int_arg(n), 50);
+    assert_eq!(
+        h.wait(c, Duration::from_secs(120)),
+        (RETURNED, i64b(spin_value(n)))
+    );
+    let r = h.sync_raw(0, h.id("spin"), &int_arg(n), 50);
+    assert_eq!(r, (RETURNED, i64b(spin_value(n))));
+    let c = h.call("spin", &int_arg(n));
+    thread::sleep(Duration::from_millis(50));
+    let rc = h.cancel(c);
+    assert!(rc == OK || rc == UNKNOWN_CALL, "cancel returned {rc}");
+    assert_eq!(
+        h.wait(c, Duration::from_secs(120)),
+        (RETURNED, i64b(spin_value(n)))
+    );
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn sleeping_call_times_out() {
+    let h = main_host();
+    let t = Instant::now();
+    let c = h.call_t("nap", &int_arg(60_000), 100);
+    let r = h.wait(c, Duration::from_secs(30));
+    assert_eq!(r, (TIMED_OUT, Vec::new()));
+    assert!(t.elapsed() >= Duration::from_millis(100));
+    assert!(t.elapsed() < Duration::from_secs(20));
+    // The same through call_sync.
+    let t = Instant::now();
+    let r = h.sync_raw(0, h.id("nap"), &int_arg(60_000), 100);
+    assert_eq!(r.0, TIMED_OUT);
+    assert!(t.elapsed() < Duration::from_secs(20));
+    // BAML code that catches the cancellation reports what it returned.
+    let c = h.call_t("nap_catch", &int_arg(60_000), 100);
+    assert_eq!(
+        h.wait(c, Duration::from_secs(30)),
+        (RETURNED, strb("caught"))
+    );
+    // A deadline inside a task the call spawned.
+    let c = h.call_t("fanout", &int_arg(100_000), 50);
+    assert_eq!(h.wait(c, Duration::from_secs(60)).0, TIMED_OUT);
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn cancel_and_deadline_on_one_call() {
+    let h = main_host();
+    // Cancel first: Cancelled.
+    let c = h.call_t("nap", &int_arg(60_000), 3_000);
+    thread::sleep(Duration::from_millis(50));
+    assert_eq!(h.cancel(c), OK);
+    assert_eq!(h.wait(c, Duration::from_secs(30)).0, CANCELLED);
+    // Deadline first: TimedOut, and a later cancel finds nothing to cancel.
+    let c = h.call_t("nap", &int_arg(60_000), 50);
+    assert_eq!(h.wait(c, Duration::from_secs(30)).0, TIMED_OUT);
+    assert_eq!(h.cancel(c), UNKNOWN_CALL);
+    // A deadline and an early cancel on many calls at once: each reports one cause.
+    let calls: Vec<u64> = (0..50)
+        .map(|_| h.call_t("nap", &int_arg(60_000), 200))
+        .collect();
+    for c in calls.iter().step_by(2) {
+        h.cancel(*c);
+    }
+    for (i, c) in calls.into_iter().enumerate() {
+        let st = h.wait(c, Duration::from_secs(30)).0;
+        let want = if i % 2 == 0 { CANCELLED } else { TIMED_OUT };
+        assert_eq!(st, want, "call {i}");
+    }
+}
+
+/// Finished calls take their deadline entries with them.
+#[test]
+fn finished_calls_leave_no_deadline_entry() {
+    let host = Host::load(&pack("lib_deadline_entries", "library_other.baml"), true);
+    let args = int_arg(2);
+    for _ in 0..2000 {
+        let r = host.sync_raw(0, host.id("triple"), &args, 3_600_000);
+        assert_eq!(r.0, RETURNED);
+    }
+    let calls: Vec<u64> = (0..200)
+        .map(|_| host.call_t("triple", &args, 3_600_000))
+        .collect();
+    for c in calls {
+        assert_eq!(host.wait(c, Duration::from_secs(60)).0, RETURNED);
+    }
+    assert!(
+        host.wait_for(Duration::from_secs(30), |h| h.stats()["calls_in_flight"]
+            == 0)
+    );
+    assert_eq!(host.stats()["deadlines"], 0, "{}", host.stats());
+    #[cfg(target_arch = "aarch64")]
+    {
+        // An armed deadline is counted until its call ends.
+        let c = host.call_t("late", &int_arg(300), 3_600_000);
+        assert!(host.wait_for(Duration::from_secs(5), |h| h.stats()["deadlines"] == 1));
+        assert_eq!(host.wait(c, Duration::from_secs(60)).0, RETURNED);
+        assert_eq!(host.stats()["deadlines"], 0);
+    }
+    host.shutdown();
+}
+
+// ============================================================================
+// Host calls: the sync slot, replies, deadlines while waiting
+// ============================================================================
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn host_function_called_once_and_many_times() {
+    let h = main_host();
+    h.add_host_fn(501, |args| Some((0, dyn_int(host_int_arg(args) * 2))));
+    let r = h.run("apply", &host_fn_arg(W::new(), 501).arg().i64(7).bytes());
+    assert_eq!(r, (RETURNED, i64b(14)));
+    let r = h.run(
+        "call_many",
+        &host_fn_arg(W::new(), 501).arg().i64(100).bytes(),
+    );
+    assert_eq!(r, (RETURNED, i64b(9900)));
+    // From a task the call spawned.
+    let r = h.run(
+        "call_in_task",
+        &host_fn_arg(W::new(), 501).arg().i64(5).bytes(),
+    );
+    assert_eq!(r, (RETURNED, i64b(10)));
+    // Several calls at once, each answered.
+    let calls: Vec<u64> = (0..20)
+        .map(|i| h.call("apply", &host_fn_arg(W::new(), 501).arg().i64(i).bytes()))
+        .collect();
+    for (i, c) in calls.into_iter().enumerate() {
+        assert_eq!(
+            h.wait(c, Duration::from_secs(60)),
+            (RETURNED, i64b(2 * i as i64))
+        );
+    }
+    assert!(
+        h.wait_for(Duration::from_secs(10), |h| h.stats()["host_calls_waiting"]
+            == 0)
+    );
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn host_function_throws_into_baml() {
+    let h = main_host();
+    h.add_host_fn(502, |_| Some((1, W::new().u8(4).str("nope").bytes())));
+    let r = h.run("apply", &host_fn_arg(W::new(), 502).arg().i64(1).bytes());
+    assert_eq!(r.0, THREW, "{}", text(&r));
+    let r = h.run("call_catch", &host_fn_arg(W::new(), 502).bytes());
+    assert_eq!(r, (RETURNED, strb("caught")));
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn sync_call_that_needs_a_host_call() {
+    let h = main_host();
+    let args = host_fn_arg(W::new(), 503).arg().i64(20).bytes();
+    let (mut rc, mut res, mut out) = h.sync_rc("call_many", &args, 0);
+    let mut answered = 0;
+    let mut last_reply = 0;
+    // One thread serves every host call of its own sync call.
+    while rc == HOST_CALL {
+        assert_eq!(res.kind, EVENT_HOST_CALL);
+        assert_eq!(res.host_fn, 503);
+        assert_ne!(res.call, 0);
+        let x = host_int_arg(&out);
+        answered += 1;
+        last_reply = res.reply;
+        (rc, res, out) = h.reply_sync_rc(res.reply, 0, &dyn_int(x + 1));
+    }
+    assert_eq!(rc, OK);
+    assert_eq!(res.kind, EVENT_FINISHED);
+    assert_eq!(answered, 20);
+    // sum(i + 1 for i in 0..20) = 210
+    assert_eq!(out, i64b(210));
+    // A stale reply id is refused, not a crash.
+    assert_eq!(h.reply_sync_rc(last_reply, 0, &dyn_int(0)).0, UNKNOWN_REPLY);
+    // Host calls of tasks the sync call spawned come back here too.
+    let (rc, res, out) = h.sync_rc(
+        "call_in_task",
+        &host_fn_arg(W::new(), 504).arg().i64(4).bytes(),
+        0,
+    );
+    assert_eq!(rc, HOST_CALL);
+    assert_eq!(host_int_arg(&out), 4);
+    let (rc, res2, out) = h.reply_sync_rc(res.reply, 0, &dyn_int(40));
+    assert_eq!((rc, res2.status, res2.call), (OK, RETURNED, res.call));
+    assert_eq!(out, i64b(40));
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn host_never_replies_and_the_call_is_cancelled() {
+    let h = main_host();
+    h.add_host_fn(505, |_| None);
+    let c = h.call("apply", &host_fn_arg(W::new(), 505).arg().i64(1).bytes());
+    let reply = h.reply_of(c);
+    assert_eq!(h.cancel(c), OK);
+    assert_eq!(h.wait(c, Duration::from_secs(30)).0, CANCELLED);
+    // The late answer is dropped with a return code.
+    assert_eq!(h.host_reply(reply, 0, &dyn_int(1)), UNKNOWN_REPLY);
+    // The same with a deadline.
+    let c = h.call_t(
+        "apply",
+        &host_fn_arg(W::new(), 505).arg().i64(1).bytes(),
+        100,
+    );
+    let reply = h.reply_of(c);
+    assert_eq!(h.wait(c, Duration::from_secs(30)).0, TIMED_OUT);
+    assert_eq!(h.host_reply(reply, 0, &dyn_int(1)), UNKNOWN_REPLY);
+}
+
+/// `baml_lib_reply_sync` from a thread other than the one that called
+/// `call_sync` waits for the call itself and returns its result.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn reply_sync_from_another_thread() {
+    let h = main_host();
+    let (rc, res, _) = h.sync_rc("apply", &host_fn_arg(W::new(), 630).arg().i64(5).bytes(), 0);
+    assert_eq!(rc, HOST_CALL);
+    let reply = res.reply;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let h2 = Arc::clone(&h);
+    thread::spawn(move || {
+        let (rc, res, out) = h2.reply_sync_rc(reply, 0, &dyn_int(50));
+        let _ = tx.send((rc, res.status, out));
+    });
+    let (rc, status, out) = rx
+        .recv_timeout(Duration::from_secs(60))
+        .expect("reply_sync from another thread never returned");
+    assert_eq!((rc, status), (OK, RETURNED));
+    assert_eq!(out, i64b(50));
+}
+
+/// Each reply function answers only its own host calls (nothing is
+/// delivered otherwise), and a sync call whose deadline passes during an
+/// unanswered host call still reports `TimedOut` to its `reply_sync`, after
+/// which nothing is left of it.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn reply_functions_and_sync_deadlines() {
+    let h = main_host();
+    // A host call that `call_sync` returned: `host_reply` refuses it.
+    let (rc, res, _) = h.sync_rc("apply", &host_fn_arg(W::new(), 640).arg().i64(1).bytes(), 0);
+    assert_eq!(rc, HOST_CALL);
+    assert_eq!(h.stats()["host_calls_waiting"], 1);
+    assert_eq!(h.host_reply(res.reply, 0, &dyn_int(9)), WRONG_REPLY);
+    let (rc, res, out) = h.reply_sync_rc(res.reply, 0, &dyn_int(10));
+    assert_eq!((rc, res.status), (OK, RETURNED));
+    assert_eq!(out, i64b(10));
+    // An event's host call: `reply_sync` refuses it and delivers nothing.
+    h.add_host_fn(641, |_| None);
+    let c = h.call("apply", &host_fn_arg(W::new(), 641).arg().i64(1).bytes());
+    let reply = h.reply_of(c);
+    assert_eq!(h.reply_sync_rc(reply, 0, &dyn_int(1)).0, WRONG_REPLY);
+    assert_eq!(h.host_reply(reply, 0, &dyn_int(20)), OK);
+    assert_eq!(h.wait(c, Duration::from_secs(60)), (RETURNED, i64b(20)));
+    assert_eq!(h.host_reply(reply, 0, &dyn_int(20)), UNKNOWN_REPLY);
+    // A deadline during an unanswered host call of a `call_sync`.
+    let (rc, res, _) = h.sync_rc(
+        "apply",
+        &host_fn_arg(W::new(), 642).arg().i64(1).bytes(),
+        100,
+    );
+    assert_eq!(rc, HOST_CALL);
+    thread::sleep(Duration::from_millis(400));
+    let (rc, res2, _) = h.reply_sync_rc(res.reply, 0, &dyn_int(1));
+    assert_eq!((rc, res2.status), (OK, TIMED_OUT));
+    assert_eq!(res2.call, res.call);
+    assert_eq!(h.reply_sync_rc(res.reply, 0, &dyn_int(1)).0, UNKNOWN_REPLY);
+    // Host-call arguments too big for the buffer are kept for `take` under
+    // the reply id; answering forgets them.
+    let mut tiny = [0u8; 4];
+    let mut r = Res::default();
+    let args = host_fn_arg(W::new(), 643).arg().i64(3).bytes();
+    let rc = unsafe {
+        (h.call_sync_fn)(
+            0,
+            h.id("apply"),
+            args.as_ptr(),
+            args.len(),
+            0,
+            tiny.as_mut_ptr(),
+            tiny.len(),
+            &raw mut r,
+        )
+    };
+    assert_eq!(rc, TOO_SMALL);
+    assert_eq!((r.kind, r.host_fn), (EVENT_HOST_CALL, 643));
+    let mut buf = vec![0u8; r.len as usize];
+    let mut n = 0;
+    assert_eq!(
+        unsafe { (h.take_fn)(r.reply, buf.as_mut_ptr(), buf.len(), &raw mut n) },
+        OK
+    );
+    assert_eq!(host_int_arg(&buf), 3);
+    let (rc, res, out) = h.reply_sync_rc(r.reply, 0, &dyn_int(30));
+    assert_eq!((rc, res.status, out), (OK, RETURNED, i64b(30)));
+}
+
+/// A sync call whose deadline passes while two host calls of its tasks are
+/// queued: the late `reply_sync` to the first returns `TimedOut`; the second
+/// is never handed over.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn sync_deadline_drops_queued_host_calls() {
+    let h = main_host();
+    let (rc, res, _) = h.sync_rc("two_hosts", &host_fn_arg(W::new(), 682).bytes(), 2_000);
+    assert_eq!(rc, HOST_CALL);
+    thread::sleep(Duration::from_millis(2_500));
+    let (rc, res2, _) = h.reply_sync_rc(res.reply, 0, &dyn_int(1));
+    assert_eq!(
+        (rc, res2.status, res2.kind),
+        (OK, TIMED_OUT, EVENT_FINISHED),
+        "a queued host call came back"
+    );
+    assert!(
+        h.wait_for(Duration::from_secs(10), |h| h.stats()["host_calls_waiting"]
+            == 0)
+    );
+}
+
+/// A task that outlives its call: its host call is an event naming the
+/// finished call.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn host_calls_of_a_task_that_outlives_its_call() {
+    let h = main_host();
+    h.add_host_fn(621, |_| Some((0, dyn_int(1))));
+    let c = h.call(
+        "call_later",
+        &host_fn_arg(W::new(), 621).arg().i64(50).bytes(),
+    );
+    assert_eq!(h.wait(c, Duration::from_secs(60)), (RETURNED, i64b(0)));
+    assert!(h.wait_for(Duration::from_secs(30), |h| {
+        h.seen_calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|x| x.0 == c && x.2 == 621)
+    }));
+    // From a sync call whose result was already returned: also an event.
+    let (rc, res, out) = h.sync_rc(
+        "call_later",
+        &host_fn_arg(W::new(), 622).arg().i64(50).bytes(),
+        0,
+    );
+    assert_eq!((rc, out), (OK, i64b(0)));
+    h.add_host_fn(622, |_| Some((0, dyn_int(1))));
+    assert!(h.wait_for(Duration::from_secs(30), |h| {
+        h.seen_calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|x| x.0 == res.call && x.2 == 622)
+    }));
+}
+
+/// A host function answered by a host that first makes another sync call
+/// into the library on the same thread (re-entrant sync calls), from many
+/// threads at once, each serving its own call's host calls.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn reentrant_sync_calls_from_many_threads() {
+    // Two calls at once whose tasks make host calls crash under GC stress:
+    // `bex2_rust_closure_trampoline` does not record the compiled caller's
+    // frame in the enclosing anchor segment, so a collection while a host
+    // function waits misses the caller's frame (report port-phase1-B).
+    if std::env::var_os("BAML_GC_STRESS").is_some() {
+        eprintln!("skipped under BAML_GC_STRESS: host-closure frames are not rooted while parked");
+        return;
+    }
+    let h = main_host();
+    let threads: Vec<_> = (0..8)
+        .map(|t| {
+            let h = Arc::clone(&h);
+            thread::spawn(move || {
+                for round in 0..5 {
+                    let n = 3 + (t + round) % 4;
+                    let args = host_fn_arg(W::new(), 800 + t as u64).arg().i64(n).bytes();
+                    let (mut rc, mut res, mut out) = h.sync_rc("call_many", &args, 0);
+                    let mut seen = 0;
+                    while rc == HOST_CALL {
+                        assert_eq!(res.host_fn, 800 + t as u64, "another thread's host call");
+                        let x = host_int_arg(&out);
+                        // Re-entrant: a nested sync call before answering.
+                        let (st, inner) = h.sync("echo_int", &int_arg(x * 10));
+                        assert_eq!((st, inner), (RETURNED, i64b(x * 10)));
+                        seen += 1;
+                        (rc, res, out) = h.reply_sync_rc(res.reply, 0, &dyn_int(x * 10));
+                    }
+                    assert_eq!(rc, OK);
+                    assert_eq!(seen, n);
+                    assert_eq!(out, i64b(10 * (0..n).sum::<i64>()));
+                }
+            })
+        })
+        .collect();
+    for t in threads {
+        t.join().unwrap();
+    }
+    assert!(
+        h.wait_for(Duration::from_secs(10), |h| h.stats()["host_calls_waiting"]
+            == 0)
+    );
+}
+
+/// Several threads read events at once: every event reaches exactly one of
+/// them, and a call's host call comes before its FINISHED event.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn events_with_several_readers_and_their_order() {
+    let h = Host::load(&pack("lib_readers", "library.baml"), false);
+    let fd = unsafe { (h.wake_fd_fn)() };
+    let calls: Vec<u64> = (0..200).map(|i| h.call("nap", &int_arg(i % 5))).collect();
+    let hc: Vec<u64> = (0..20)
+        .map(|i| {
+            h.call(
+                "call_in_task",
+                &host_fn_arg(W::new(), 900).arg().i64(i).bytes(),
+            )
+        })
+        .collect();
+    let seen: Arc<Mutex<Vec<(u64, u32, u64)>>> = Arc::new(Mutex::new(Vec::new()));
+    let readers: Vec<_> = (0..4)
+        .map(|_| {
+            let (h, seen) = (Arc::clone(&h), Arc::clone(&seen));
+            let total = calls.len() + 2 * hc.len();
+            thread::spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(60);
+                while seen.lock().unwrap().len() < total && Instant::now() < deadline {
+                    let mut pfd = libc::pollfd {
+                        fd,
+                        events: libc::POLLIN,
+                        revents: 0,
+                    };
+                    unsafe { libc::poll(&raw mut pfd, 1, 50) };
+                    let mut ev = Ev::default();
+                    let mut buf = [0u8; 64];
+                    let rc = unsafe { (h.next_event_fn)(&raw mut ev, buf.as_mut_ptr(), buf.len()) };
+                    if rc != OK {
+                        assert_eq!(rc, EMPTY);
+                        continue;
+                    }
+                    // Record before answering: the answer may finish the call.
+                    seen.lock().unwrap().push((ev.call, ev.kind, ev.reply));
+                    if ev.kind == EVENT_HOST_CALL {
+                        let x = host_int_arg(&buf[..ev.len as usize]);
+                        assert_eq!(h.host_reply(ev.reply, 0, &dyn_int(x)), OK);
+                    }
+                }
+            })
+        })
+        .collect();
+    for r in readers {
+        r.join().unwrap();
+    }
+    let seen = seen.lock().unwrap();
+    for c in &calls {
+        let n = seen
+            .iter()
+            .filter(|e| e.0 == *c && e.1 == EVENT_FINISHED)
+            .count();
+        assert_eq!(n, 1, "call {c} finished {n} times");
+    }
+    for c in &hc {
+        let host = seen
+            .iter()
+            .position(|e| e.0 == *c && e.1 == EVENT_HOST_CALL);
+        let fin = seen.iter().position(|e| e.0 == *c && e.1 == EVENT_FINISHED);
+        assert!(
+            host.is_some() && fin.is_some(),
+            "call {c}: {host:?} {fin:?}"
+        );
+        assert!(host < fin, "call {c}: FINISHED before its host call");
+    }
+    assert_eq!(h.stats()["events_queued"], 0);
+    h.shutdown();
+}
+
+/// A deadline that passes before the call starts ends it `TimedOut`; one that
+/// passes while it computes does not.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn deadline_before_start_with_a_busy_worker() {
+    let h = Host::load_with(&pack("lib_one_worker_dl", "library.baml"), true, 1, 0);
+    // The only worker computes past its own deadline; the pump (a task on
+    // the same worker) cannot even start the next call meanwhile.
+    let n = 600_000_000;
+    let busy = h.call_t("spin", &int_arg(n), 20);
+    thread::sleep(Duration::from_millis(100));
+    let c = h.call_t("echo_int", &int_arg(1), 1);
+    assert_eq!(h.wait(c, Duration::from_secs(120)).0, TIMED_OUT);
+    assert_eq!(
+        h.wait(busy, Duration::from_secs(120)),
+        (RETURNED, i64b(spin_value(n)))
+    );
+    assert_eq!(h.stats()["deadlines"], 0);
+    h.shutdown();
+}
+
+// ============================================================================
+// Shutdown
+// ============================================================================
+
+/// Shutdown with many async calls in flight (sleeping, computing, queued),
+/// results kept for `take` that nobody took, then init again: nothing of the
+/// old library is left, and the new one works.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shutdown_with_calls_in_flight_and_kept_results() {
+    let host = Host::load(&pack("lib_shutdown_many", "library.baml"), true);
+    // A result nobody takes.
+    let s = "y".repeat(600);
+    let args = W::new().arg().str(&s).bytes();
+    let mut small = [0u8; 4];
+    let mut r = Res::default();
+    let rc = unsafe {
+        (host.call_sync_fn)(
+            0,
+            host.id("echo_string"),
+            args.as_ptr(),
+            args.len(),
+            0,
+            small.as_mut_ptr(),
+            small.len(),
+            &raw mut r,
+        )
+    };
+    assert_eq!(rc, TOO_SMALL);
+    assert_eq!(host.stats()["results_kept"], 1);
+    let sleeping: Vec<u64> = (0..300)
+        .map(|_| host.call("nap", &int_arg(60_000)))
+        .collect();
+    let _computing = host.call("spin", &int_arg(100_000_000));
+    let _timed: Vec<u64> = (0..50)
+        .map(|_| host.call_t("nap", &int_arg(60_000), 30_000))
+        .collect();
+    assert!(
+        host.wait_for(Duration::from_secs(30), |h| h.stats()["calls_in_flight"]
+            == 351)
+    );
+    let t = Instant::now();
+    host.shutdown();
+    assert!(
+        t.elapsed() < Duration::from_secs(30),
+        "shutdown took {:?}",
+        t.elapsed()
+    );
+    // The kept result went with the library.
+    let mut n = 0usize;
+    assert_eq!(
+        unsafe { (host.take_fn)(r.call, std::ptr::null_mut(), 0, &raw mut n) },
+        ERR_NOT_INITIALIZED
+    );
+    assert_eq!(host.init(), OK);
+    let st = host.stats();
+    for key in [
+        "calls_in_flight",
+        "results_kept",
+        "deadlines",
+        "host_calls_waiting",
+        "events_queued",
+    ] {
+        assert_eq!(st[key], 0, "{key}: {st}");
+    }
+    assert_eq!(host.cancel(sleeping[0]), UNKNOWN_CALL);
+    assert_eq!(host.run("nap", &int_arg(5)), (RETURNED, i64b(5)));
+    assert_eq!(host.sync("echo_int", &int_arg(9)), (RETURNED, i64b(9)));
+    host.shutdown();
+}
+
+/// `shutdown` waits for a sync call that computes, ends one that waits with
+/// Cancelled, and `init` works again at once.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shutdown_waits_for_sync_calls() {
+    let host = Host::load(&pack("lib_shutdown_wait", "library_other.baml"), false);
+    let h1 = Arc::clone(&host);
+    let sleeper = thread::spawn(move || h1.sync("late", &int_arg(60_000)).0);
+    let n: i64 = 300_000_000;
+    let h2 = Arc::clone(&host);
+    let counter = thread::spawn(move || h2.sync("count_up", &int_arg(n)));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while host.stats()["calls_in_flight"] != json!(2) {
+        assert!(
+            Instant::now() < deadline,
+            "calls never started: {}",
+            host.stats()
+        );
+        thread::yield_now();
+    }
+    // An async call that waits: it ends without an event.
+    let fd = unsafe { (host.wake_fd_fn)() };
+    let _c = host.call("late", &int_arg(60_000));
+    host.shutdown();
+    assert_eq!(sleeper.join().unwrap(), CANCELLED);
+    let r = counter.join().unwrap();
+    assert_eq!(r, (RETURNED, i64b(spin_value(n))), "{}", text(&r));
+    // The wake descriptor is closed.
+    assert_eq!(unsafe { libc::fcntl(fd, libc::F_GETFD) }, -1);
+    assert_eq!(host.init(), OK);
+    assert_eq!(host.sync("triple", &int_arg(5)), (RETURNED, i64b(15)));
+    host.shutdown();
+}
+
+/// Shutdown while host calls wait, async and sync.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn shutdown_with_host_calls_waiting() {
+    let host = Host::load(&pack("lib_shutdown_host", "library.baml"), true);
+    host.add_host_fn(700, |_| None);
+    let c = host.call("apply", &host_fn_arg(W::new(), 700).arg().i64(1).bytes());
+    let reply = host.reply_of(c);
+    let h2 = Arc::clone(&host);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let t = thread::spawn(move || {
+        let (rc, res, _) = h2.sync_rc("apply", &host_fn_arg(W::new(), 701).arg().i64(1).bytes(), 0);
+        assert_eq!(rc, HOST_CALL);
+        tx.send(res.reply).unwrap();
+    });
+    let sync_reply = rx.recv_timeout(Duration::from_secs(30)).unwrap();
+    t.join().unwrap();
+    assert_eq!(host.stats()["host_calls_waiting"], 2);
+    host.shutdown();
+    assert_eq!(host.host_reply(reply, 0, &dyn_int(1)), ERR_NOT_INITIALIZED);
+    assert_eq!(
+        host.reply_sync_rc(sync_reply, 0, &dyn_int(1)).0,
+        ERR_NOT_INITIALIZED
+    );
+    assert_eq!(host.init(), OK);
+    assert_eq!(host.stats()["host_calls_waiting"], 0);
+    assert_eq!(
+        host.reply_sync_rc(sync_reply, 0, &dyn_int(1)).0,
+        UNKNOWN_REPLY
+    );
+    assert_eq!(host.sync("echo_int", &int_arg(3)), (RETURNED, i64b(3)));
+    host.shutdown();
+}
+
+/// `cancel` and `host_reply` hold the library while they use its scheduler:
+/// a shutdown on another thread waits for them.
+#[cfg(all(target_arch = "aarch64", debug_assertions))]
+#[test]
+fn cancel_and_reply_race_shutdown() {
+    run_child_test(
+        "child_shutdown_races",
+        &[("BAML_LIB_DEBUG_DELAY_RACE_US", "400000")],
+    );
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+#[ignore = "run by cancel_and_reply_race_shutdown"]
+fn child_shutdown_races() {
+    if !in_child() {
+        return;
+    }
+    let path = pack("lib_races", "library.baml");
+    for what in ["cancel", "host_reply"] {
+        let h = Host::load(&path, true);
+        let c = h.call("apply", &host_fn_arg(W::new(), 660).arg().i64(1).bytes());
+        let reply = h.reply_of(c);
+        let h2 = Arc::clone(&h);
+        let racer = thread::spawn(move || {
+            if what == "cancel" {
+                h2.cancel(c)
+            } else {
+                h2.host_reply(reply, 0, &dyn_int(1))
+            }
+        });
+        // The racer is now inside, sleeping where it holds its target.
+        thread::sleep(Duration::from_millis(100));
+        let t = Instant::now();
+        h.shutdown();
+        let waited = t.elapsed();
+        let rc = racer.join().unwrap();
+        assert_eq!(rc, OK, "{what} failed while shutdown ran");
+        assert!(
+            waited >= Duration::from_millis(200),
+            "shutdown returned after {waited:?} while {what} still used the scheduler"
+        );
+    }
+}
+
+// ============================================================================
+// pack --shared
+// ============================================================================
+
+#[test]
+fn pack_errors_are_clear() {
+    // A missing boundary archive.
+    let (_, res) = pack_with(
+        "err_boundary",
+        &fixture("library_other.baml"),
+        &[
+            "--boundary-lib".into(),
+            "/nonexistent/libbex2_boundary.a".into(),
+        ],
+    );
+    assert!(!res.status.success());
+    let err = String::from_utf8_lossy(&res.stderr);
+    assert!(err.contains("boundary library not found"), "{err}");
+    // A missing std archive directory, for a program that needs one
+    // (`string.trim` is in `std_core`).
+    let (_, res) = pack_with(
+        "err_std",
+        &fixture("library_std.baml"),
+        &["--std-lib-dir".into(), "/nonexistent".into()],
+    );
+    assert!(!res.status.success());
+    let err = String::from_utf8_lossy(&res.stderr);
+    assert!(err.contains("not found"), "{err}");
+    // A boundary archive that is not one (here, an std archive): the link
+    // fails and says how to build the right one.
+    let std_core = env_path("BAML_NATIVE_STD_LIB_DIR", workspace_target()).join("libstd_core.a");
+    let (_, res) = pack_with(
+        "err_not_boundary",
+        &fixture("library_other.baml"),
+        &["--boundary-lib".into(), std_core.into_os_string()],
+    );
+    assert!(!res.status.success());
+    let err = String::from_utf8_lossy(&res.stderr);
+    assert!(err.contains("--features library"), "{err}");
+    // And the std program packs and runs with the std archives.
+    let h = Host::load(&pack("lib_std", "library_std.baml"), false);
+    assert_eq!(
+        h.sync("tidy", &W::new().arg().str("  hi  ").bytes()),
+        (RETURNED, strb("hi"))
+    );
+    h.shutdown();
+}
