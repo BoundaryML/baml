@@ -543,12 +543,16 @@ fn fmt_local_interface(
     }
     writeln!(f, " {{")?;
     for (name, bound) in &iface.assoc {
-        writeln!(
-            f,
-            "      type {} extends {}",
-            name.as_str(),
-            renderer.render_runtime_interface(bound)
-        )?;
+        if let Some(bound) = bound {
+            writeln!(
+                f,
+                "      type {} extends {}",
+                name.as_str(),
+                renderer.render_runtime_interface(bound)
+            )?;
+        } else {
+            writeln!(f, "      type {}", name.as_str())?;
+        }
     }
     for field in &iface.fields {
         writeln!(

@@ -232,6 +232,7 @@ pub const FUTURE_VALUE_OFFSET: usize = offset_of!(FutureObject, value);
 pub const FUTURE_TASK_OFFSET: usize = offset_of!(FutureObject, task);
 pub const FUTURE_FLAGS_OFFSET: usize = offset_of!(FutureObject, flags);
 pub const FUTURE_TRACE_OFFSET: usize = offset_of!(FutureObject, trace);
+pub const FUTURE_TY_OFFSET: usize = offset_of!(FutureObject, ty);
 pub const FUTURE_SIZE: usize = size_of::<FutureObject>();
 
 const _: () = assert!(FUTURE_IDENTITY_ID_OFFSET == 4);
@@ -240,6 +241,7 @@ const _: () = assert!(FUTURE_VALUE_OFFSET == 16);
 const _: () = assert!(FUTURE_TASK_OFFSET == 32);
 const _: () = assert!(FUTURE_FLAGS_OFFSET == 40);
 const _: () = assert!(FUTURE_TRACE_OFFSET == 48);
+const _: () = assert!(FUTURE_TY_OFFSET == 56);
 const _: () = assert!(FUTURE_SIZE == 64);
 
 pub const TUPLE_LEN_OFFSET: usize = offset_of!(TupleObject, len);

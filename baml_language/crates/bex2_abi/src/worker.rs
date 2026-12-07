@@ -233,6 +233,9 @@ pub struct Runtime {
     pub stack_maps: StackMaps,
     pub unwind_table: *const UnwindTable,
     pub scheduler: AtomicPtr<c_void>,
+    /// Opaque pointer to the `'static` immutable `MaterializedProgram` anchored
+    /// by `bex2_runtime` (`null` before `baml_rt_init_static_metadata`).
+    pub static_program: AtomicPtr<c_void>,
     pub well_known: WellKnownClasses,
     globals: UnsafeCell<Box<[Value]>>,
     /// Pre-allocated `(StackOverflow, Context)` pair for zero-allocation stack
@@ -305,6 +308,7 @@ impl Runtime {
             stack_maps,
             unwind_table,
             scheduler: AtomicPtr::new(ptr::null_mut()),
+            static_program: AtomicPtr::new(ptr::null_mut()),
             well_known: WellKnownClasses::new(),
             globals: UnsafeCell::new(globals),
             stack_overflow_pair: UnsafeCell::new([Value::NULL, Value::NULL]),
@@ -884,7 +888,18 @@ impl OSWorker {
     /// Allocates a `FutureObject` linked to `task`, returned as a [`Value`].
     #[inline]
     pub fn alloc_future_val(&mut self, task: *mut OpaqueBexTask) -> Value {
-        let fut = self.alloc_future(task);
+        self.alloc_future_val_typed(task, None)
+    }
+
+    /// Allocates a `FutureObject` linked to `task` with realized `Future<T, E>`
+    /// runtime type `ty`, returned as a [`Value`].
+    #[inline]
+    pub fn alloc_future_val_typed(
+        &mut self,
+        task: *mut OpaqueBexTask,
+        ty: Option<ThinPtr<TypeObject>>,
+    ) -> Value {
+        let fut = self.alloc_future_typed(task, ty);
         unsafe { Value::object(TAG_OBJ_FUTURE, fut.cast::<Object>()) }
     }
 

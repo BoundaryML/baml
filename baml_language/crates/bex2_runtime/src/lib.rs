@@ -22,6 +22,7 @@ pub mod cli_entry;
 pub mod json;
 pub mod native_abi;
 pub mod ops;
+pub mod reflect;
 pub mod resumable;
 pub mod runtime_builtins;
 pub mod static_materialize;
@@ -50,9 +51,10 @@ pub use bex2_scheduler::{
     baml_rt_semaphore_admit, baml_rt_semaphore_admit_permit, baml_rt_semaphore_admitted,
     baml_rt_semaphore_capacity, baml_rt_semaphore_new, baml_rt_semaphore_queued_count,
     baml_rt_semaphore_release_permit, baml_rt_semaphore_wait_permit, baml_rt_shield_enter,
-    baml_rt_shield_exit, baml_rt_sleep, baml_rt_spawn_closure, baml_rt_spawn_native_future,
-    baml_rt_spawn_native_future_on_gate, baml_rt_spawn_plan, baml_rt_spawn_plan_direct,
-    baml_rt_sync_atomic_wait, baml_rt_sync_enter, baml_rt_sync_exit, baml_rt_sync_held,
-    baml_rt_wake_bex_task, baml_rt_yield, ensure_package_initialized, wake_task_from_io,
+    baml_rt_shield_exit, baml_rt_sleep, baml_rt_spawn_closure, baml_rt_spawn_closure_typed,
+    baml_rt_spawn_native_future, baml_rt_spawn_native_future_on_gate, baml_rt_spawn_plan,
+    baml_rt_spawn_plan_direct, baml_rt_sync_atomic_wait, baml_rt_sync_enter, baml_rt_sync_exit,
+    baml_rt_sync_held, baml_rt_wake_bex_task, baml_rt_yield, ensure_package_initialized,
+    wake_task_from_io,
 };
 pub use static_materialize::{MaterializedProgram, materialize_static_metadata};
