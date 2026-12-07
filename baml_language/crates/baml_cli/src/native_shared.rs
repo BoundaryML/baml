@@ -191,9 +191,19 @@ pub(crate) fn link_shared_library(
         .output()
         .with_context(|| format!("failed to invoke linker `{}`", cc.to_string_lossy()))?;
     if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let hint = if stderr.contains("baml_lib_init") {
+            format!(
+                "\n`{}` does not define the `baml_lib_*` functions: build it with \
+                 `cargo build -p bex2_boundary --features library`",
+                boundary_lib.display()
+            )
+        } else {
+            String::new()
+        };
         anyhow::bail!(
-            "shared library link failed:\n{}{}",
-            String::from_utf8_lossy(&output.stderr).trim_end(),
+            "shared library link failed:\n{}{}{hint}",
+            stderr.trim_end(),
             String::from_utf8_lossy(&output.stdout).trim_end()
         );
     }
