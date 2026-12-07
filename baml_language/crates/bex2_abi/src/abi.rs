@@ -56,7 +56,7 @@ pub const STATIC_TABLES_SYMBOL: &str = "__baml_static_tables";
 // ============================================================================
 
 /// Current ABI version written into [`ExportTable::version`].
-pub const EXPORT_TABLE_VERSION: u32 = 1;
+pub const EXPORT_TABLE_VERSION: u32 = 2;
 
 /// `PackDispatch::mode` for library builds (no CLI entry point).
 pub const PACK_MODE_LIBRARY: u32 = 0;
@@ -461,6 +461,9 @@ pub struct ExportedFunc {
     pub params_ptr: *const ExportedParam,
     pub param_count: usize,
     pub return_ty: *const TypeObject,
+    /// The declared throws type (`unknown` when the source wrote no
+    /// `throws` clause on a function type; inferred for a declaration).
+    pub throws_ty: *const TypeObject,
 }
 
 // SAFETY: export tables are immutable after startup initialization.
@@ -577,6 +580,7 @@ pub const EXPORTED_FUNC_TRAMPOLINE_OFFSET: usize = offset_of!(ExportedFunc, tram
 pub const EXPORTED_FUNC_PARAMS_PTR_OFFSET: usize = offset_of!(ExportedFunc, params_ptr);
 pub const EXPORTED_FUNC_PARAM_COUNT_OFFSET: usize = offset_of!(ExportedFunc, param_count);
 pub const EXPORTED_FUNC_RETURN_TY_OFFSET: usize = offset_of!(ExportedFunc, return_ty);
+pub const EXPORTED_FUNC_THROWS_TY_OFFSET: usize = offset_of!(ExportedFunc, throws_ty);
 pub const EXPORTED_FUNC_SIZE: usize = size_of::<ExportedFunc>();
 
 const _: () = assert!(EXPORTED_FUNC_NAME_PTR_OFFSET == 0);
@@ -587,7 +591,8 @@ const _: () = assert!(EXPORTED_FUNC_TRAMPOLINE_OFFSET == 32);
 const _: () = assert!(EXPORTED_FUNC_PARAMS_PTR_OFFSET == 40);
 const _: () = assert!(EXPORTED_FUNC_PARAM_COUNT_OFFSET == 48);
 const _: () = assert!(EXPORTED_FUNC_RETURN_TY_OFFSET == 56);
-const _: () = assert!(EXPORTED_FUNC_SIZE == 64);
+const _: () = assert!(EXPORTED_FUNC_THROWS_TY_OFFSET == 64);
+const _: () = assert!(EXPORTED_FUNC_SIZE == 72);
 
 pub const EXPORTED_TYPE_NAME_PTR_OFFSET: usize = offset_of!(ExportedType, name_ptr);
 pub const EXPORTED_TYPE_NAME_LEN_OFFSET: usize = offset_of!(ExportedType, name_len);

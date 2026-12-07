@@ -2,11 +2,30 @@
 //!
 //! **Seam.** Track A owns this file. Input: [`Program`]. Output: the JSON of
 //! `baml_lib.h` (format 5) and its digest.
+//!
+//! What a format-5 SDK runtime reads is written exactly as the old library
+//! wrote it (the same keys, kinds and nesting). What this base knows more
+//! is added only as keys those runtimes ignore:
+//!
+//! | Where | Format 5 | Added |
+//! |---|---|---|
+//! | function type, whole parameter or result | `params`, `returns`, `throws`, `exact` | |
+//! | function type, anywhere else | `{"kind": "function"}` | `signature: {params, returns, throws}` |
+//! | future | `{"kind": "future"}` | `of`, `throws` |
+//! | interface | `{"kind": "interface", "name"}` | `id` |
+//! | type parameter | `{"kind": "erased"}` | `type_param: i` |
+//! | instantiated generic class | `{"kind": "class", "id", "name"}` | `args` |
+//! | enum variant type | `{"kind": "enum", "id", "name"}` | `variant` |
+//! | function | | `type_param_names` (generic only) |
+//! | top level | | `not_exported: [{name, reason}]` |
+//!
+//! (The SDK runtimes key a nested function type as plain `function`; giving
+//! it `params` there would change the key they match generated code by.)
 
 use serde_json::{Value as Json, json};
 use sha2::{Digest, Sha256};
 
-use crate::program::{Lit, Program, Ty, TypeKind};
+use crate::program::{Function, Lit, Program, Ty, TypeKind};
 
 pub const FORMAT: u32 = 5;
 
@@ -15,24 +34,7 @@ pub fn describe(program: &Program) -> Json {
         .functions
         .iter()
         .enumerate()
-        .map(|(id, f)| {
-            json!({
-                "id": id,
-                "name": f.name,
-                "qualified_name": f.qualified_name,
-                "doc": f.doc,
-                "params": f.params.iter().map(|p| json!({
-                    "name": p.name,
-                    "type": ty_json(program, &p.ty),
-                    "has_default": p.has_default,
-                })).collect::<Vec<_>>(),
-                "returns": ty_json(program, &f.returns),
-                "throws": ty_json(program, &f.throws),
-                "type_params": f.type_params,
-                "method_of": f.method_of,
-                "may_wait": f.may_wait,
-            })
-        })
+        .map(|(id, f)| function_json(program, id, f))
         .collect();
     let types: Vec<Json> = program
         .types
@@ -64,7 +66,97 @@ pub fn describe(program: &Program) -> Json {
             j
         })
         .collect();
-    json!({"format": FORMAT, "functions": functions, "types": types})
+    let mut out = json!({"format": FORMAT, "functions": functions, "types": types});
+    if !program.not_exported.is_empty() {
+        out["not_exported"] = program
+            .not_exported
+            .iter()
+            .map(|n| json!({"name": n.name, "reason": n.reason}))
+            .collect();
+    }
+    out
+}
+
+fn function_json(program: &Program, id: usize, f: &Function) -> Json {
+    let params: Vec<Json> = f
+        .params
+        .iter()
+        .map(|p| {
+            let mut j = json!({
+                "name": p.name,
+                "type": whole_json(program, &p.ty),
+                "has_default": p.has_default,
+            });
+            if let Some(d) = p.default_digest {
+                j["default_digest"] = json!(format!("{d:016x}"));
+            }
+            add_type_param_mark(&mut j, &p.ty);
+            j
+        })
+        .collect();
+    let mut j = json!({
+        "id": id,
+        "name": f.name,
+        "qualified_name": f.qualified_name,
+        "doc": f.doc,
+        "params": params,
+        "returns": whole_json(program, &f.returns),
+        "throws": ty_json(program, &f.throws),
+        "type_params": f.type_params,
+        "method_of": f.method_of,
+        "may_wait": f.may_wait,
+    });
+    let mut marks = json!({});
+    add_type_param_mark(&mut marks, &f.returns);
+    if let Some(i) = marks.get("type_param") {
+        j["returns_type_param"] = i.clone();
+    }
+    j["returns_generic"] = Json::Bool(marks.get("generic").is_some());
+    if f.type_params > 0 {
+        j["type_param_names"] = json!(f.type_param_names);
+    }
+    j
+}
+
+/// `"type_param": i` (the whole type is type parameter `i`) and/or
+/// `"generic": true` (a type parameter is somewhere in it), as format 5.
+fn add_type_param_mark(j: &mut Json, ty: &Ty) {
+    if let Ty::TypeParam(i) = ty {
+        j["type_param"] = json!(i);
+        j["generic"] = Json::Bool(true);
+    } else if mentions_type_param(ty) {
+        j["generic"] = Json::Bool(true);
+    }
+}
+
+fn mentions_type_param(t: &Ty) -> bool {
+    match t {
+        Ty::TypeParam(_) => true,
+        Ty::List(i) | Ty::Optional(i) => mentions_type_param(i),
+        Ty::Map(k, v) | Ty::Future(k, v) => mentions_type_param(k) || mentions_type_param(v),
+        Ty::Tuple(ts) | Ty::Union(ts) | Ty::Generic(_, ts) => ts.iter().any(mentions_type_param),
+        Ty::Function(f) => {
+            f.params.iter().any(mentions_type_param)
+                || mentions_type_param(&f.ret)
+                || mentions_type_param(&f.throws)
+        }
+        _ => false,
+    }
+}
+
+/// The type of a whole parameter or result: a function type in full,
+/// `{"kind": "function", "params", "returns", "throws", "exact"}`.
+pub fn whole_json(program: &Program, ty: &Ty) -> Json {
+    match ty {
+        Ty::Function(f) => json!({
+            "kind": "function",
+            "params": f.params.iter().map(|t| ty_json(program, t)).collect::<Vec<_>>(),
+            "returns": ty_json(program, &f.ret),
+            "throws": ty_json(program, &f.throws),
+            "exact": f.exact(),
+        }),
+        other => ty_json(program, other),
+    }
 }
 
 pub fn ty_json(program: &Program, ty: &Ty) -> Json {
@@ -76,7 +168,7 @@ pub fn ty_json(program: &Program, ty: &Ty) -> Json {
         Ty::Int => json!({"kind": "int"}),
         Ty::Float => json!({"kind": "float"}),
         Ty::String => json!({"kind": "string"}),
-        Ty::Bytes => json!({"kind": "uint8array"}),
+        Ty::Bytes => json!({"kind": "bytes"}),
         Ty::Bigint => json!({"kind": "bigint"}),
         Ty::Literal(l) => match l {
             Lit::Int(i) => json!({"kind": "literal", "value": i}),
@@ -85,8 +177,14 @@ pub fn ty_json(program: &Program, ty: &Ty) -> Json {
             Lit::String(s) => json!({"kind": "literal", "value": s}),
             Lit::Bool(b) => json!({"kind": "literal", "value": b}),
         },
-        Ty::Class(id) => named("class", *id),
-        Ty::Opaque(id) => named("opaque", *id),
+        // An opaque class is a class where a type names it; the type list
+        // says `"kind": "opaque"`.
+        Ty::Class(id) | Ty::Opaque(id) => named("class", *id),
+        Ty::Generic(id, args) => {
+            let mut j = named("class", *id);
+            j["args"] = args.iter().map(|t| ty_json(program, t)).collect();
+            j
+        }
         Ty::Enum(id) => named("enum", *id),
         Ty::EnumVariant(id, v) => {
             let mut j = named("enum", *id);
@@ -107,9 +205,11 @@ pub fn ty_json(program: &Program, ty: &Ty) -> Json {
         }
         Ty::Function(f) => json!({
             "kind": "function",
-            "params": f.params.iter().map(|t| ty_json(program, t)).collect::<Vec<_>>(),
-            "returns": ty_json(program, &f.ret),
-            "throws": ty_json(program, &f.throws),
+            "signature": {
+                "params": f.params.iter().map(|t| ty_json(program, t)).collect::<Vec<_>>(),
+                "returns": ty_json(program, &f.ret),
+                "throws": ty_json(program, &f.throws),
+            },
         }),
         Ty::Future(v, e) => {
             json!({"kind": "future", "of": ty_json(program, v), "throws": ty_json(program, e)})
@@ -118,20 +218,28 @@ pub fn ty_json(program: &Program, ty: &Ty) -> Json {
         Ty::Unknown => json!({"kind": "unknown"}),
         Ty::Never => json!({"kind": "never"}),
         Ty::Erased => json!({"kind": "erased"}),
+        Ty::TypeParam(i) => json!({"kind": "erased", "type_param": i}),
         Ty::Type => json!({"kind": "type"}),
     }
 }
 
-/// SHA-256 of the describe JSON without doc comments.
-// TODO(track A): include default-expression digests (from the manifest).
+/// Stable digest of everything a host relies on: the `describe` document
+/// without its doc comments (ids, names, types, field order, defaults,
+/// flags). The old library's definition: SHA-256 of the compact JSON with
+/// every `"doc"` key removed, at any depth.
 pub fn interface_digest(describe: &Json) -> [u8; 32] {
-    let mut d = describe.clone();
-    if let Some(fs) = d.get_mut("functions").and_then(Json::as_array_mut) {
-        for f in fs {
-            if let Some(o) = f.as_object_mut() {
-                o.remove("doc");
-            }
+    fn strip(v: &Json) -> Json {
+        match v {
+            Json::Object(m) => Json::Object(
+                m.iter()
+                    .filter(|(k, _)| k.as_str() != "doc")
+                    .map(|(k, v)| (k.clone(), strip(v)))
+                    .collect(),
+            ),
+            Json::Array(a) => Json::Array(a.iter().map(strip).collect()),
+            other => other.clone(),
         }
     }
-    Sha256::digest(d.to_string().as_bytes()).into()
+    let canonical = serde_json::to_vec(&strip(describe)).unwrap_or_default();
+    Sha256::digest(&canonical).into()
 }
