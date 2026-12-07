@@ -2343,3 +2343,92 @@ fn functions_reaching_unimplemented_builtins_are_left_out() {
     // the runtime has.
     assert!(h.s.ids.contains_key("dur"));
 }
+
+type InstFn =
+    unsafe extern "C" fn(u64, *const u8, usize, *mut u64, *mut u8, usize, *mut usize) -> i32;
+
+/// `baml_lib_instantiate`: `(rc, derived id, entry JSON or message)`.
+fn instantiate(h: &H, name: &str, type_args: &str) -> (i32, u64, String) {
+    // SAFETY: the signature of `baml_lib.h`.
+    let f: InstFn = unsafe { *lib().get(b"baml_lib_instantiate").unwrap() };
+    let mut id = 0u64;
+    let mut out = vec![0u8; 8192];
+    let mut n = 0usize;
+    // SAFETY: valid buffers of the given lengths.
+    let rc = unsafe {
+        f(
+            h.s.id(name),
+            type_args.as_ptr(),
+            type_args.len(),
+            &raw mut id,
+            out.as_mut_ptr(),
+            out.len(),
+            &raw mut n,
+        )
+    };
+    out.truncate(n.min(out.len()));
+    (rc, id, String::from_utf8_lossy(&out).into_owned())
+}
+
+/// `call_sync` of a derived id.
+fn sync_id(h: &H, id: u64, args: &[u8]) -> (u32, Vec<u8>) {
+    let mut out = vec![0u8; 1 << 16];
+    let mut r = LibResult::default();
+    // SAFETY: valid buffers of the given lengths.
+    let rc = unsafe {
+        (h.s.api.call_sync)(
+            0,
+            id,
+            args.as_ptr(),
+            args.len(),
+            0,
+            out.as_mut_ptr(),
+            out.len(),
+            &raw mut r,
+        )
+    };
+    assert_eq!(rc, OK, "call_sync of {id} returned {rc}");
+    out.truncate(r.len as usize);
+    (r.status, out)
+}
+
+/// A host's type argument naming a recursive alias (`{"kind": "alias"}`)
+/// goes through the alias: the derived function checks its values against
+/// json at every depth. The alias's describe form (unrolled once) is a
+/// different instantiation, and an unknown alias is refused.
+#[test]
+fn type_arguments_naming_a_recursive_alias_are_checked_at_every_depth() {
+    let (_g, h) = host();
+    let (rc, id, entry) = instantiate(
+        &h,
+        "ident",
+        r#"[{"kind": "alias", "qualified_name": "baml.json.json"}]"#,
+    );
+    assert_eq!(rc, OK, "{entry}");
+    // The short name works when one alias has it, and gives the same id.
+    let (rc, again, _) = instantiate(&h, "ident", r#"[{"kind": "alias", "name": "json"}]"#);
+    assert_eq!((rc, again), (OK, id));
+    // Its parameter reads like json's describe form.
+    let entry: Json = serde_json::from_str(&entry).unwrap();
+    assert_eq!(
+        entry["params"][0]["type"],
+        h.func("echo_json")["params"][0]["type"]
+    );
+    for depth in [0usize, 1, 3] {
+        for (what, v) in json_ok_values() {
+            let r = sync_id(&h, id, &json_arg(&in_lists(depth, &v)));
+            assert_eq!(r.0, RETURNED, "{what} at depth {depth}: {}", text(&r));
+        }
+        for (what, v) in json_bad_values(&h) {
+            let r = sync_id(&h, id, &json_arg(&in_lists(depth, &v)));
+            assert_eq!(r.0, REFUSED, "{what} at depth {depth} was accepted");
+        }
+    }
+    let unrolled = serde_json::to_string(&json!([entry["params"][0]["type"]])).unwrap();
+    let (rc, other, msg) = instantiate(&h, "ident", &unrolled);
+    assert_eq!(rc, OK, "{msg}");
+    assert_ne!(other, id, "the unrolled form is a different instantiation");
+    let (rc, _, msg) = instantiate(&h, "ident", r#"[{"kind": "alias", "name": "nope"}]"#);
+    assert_ne!(rc, OK);
+    assert!(msg.contains("unknown recursive alias `nope`"), "{msg}");
+}

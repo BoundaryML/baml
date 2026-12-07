@@ -426,6 +426,23 @@ impl Program {
             .map_or(&Ty::Unknown, |a| &a.body)
     }
 
+    /// The recursive alias with this qualified name (`baml.json.json`), or
+    /// with this short name when exactly one alias has it (`json`).
+    pub fn alias_named(&self, name: &str) -> Option<u32> {
+        if let Some(i) = self.aliases.iter().position(|a| a.qualified_name == name) {
+            return u32::try_from(i).ok();
+        }
+        let mut short = self
+            .aliases
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| a.qualified_name.rsplit('.').next() == Some(name));
+        match (short.next(), short.next()) {
+            (Some((i, _)), None) => u32::try_from(i).ok(),
+            _ => None,
+        }
+    }
+
     /// The qualified name of recursive alias `i`.
     pub fn alias_name(&self, i: u32) -> &str {
         self.aliases
@@ -522,7 +539,10 @@ impl Program {
     /// Reads a type in its `describe` form (what `describe` writes for a
     /// parameter, a field, ...): the form a host would name a type argument
     /// in. Classes and enums by `"id"` (a listed type) or by
-    /// `"qualified_name"`.
+    /// `"qualified_name"`. A recursive alias by name, `{"kind": "alias",
+    /// "qualified_name": "baml.json.json"}` (input only: `describe` writes
+    /// an alias unrolled once): its values are checked against the alias at
+    /// every depth.
     pub fn ty_from_describe(&self, j: &Json) -> Result<Ty, String> {
         let kind = j.get("kind").and_then(Json::as_str).unwrap_or("");
         let sub = |key: &str| -> Result<Ty, String> {
@@ -582,6 +602,17 @@ impl Program {
             "tuple" => Ty::Tuple(list("items")?),
             "optional" => flatten(vec![Ty::Null, sub("of")?]),
             "union" => flatten(list("members")?),
+            "alias" => {
+                let q = j
+                    .get("qualified_name")
+                    .or_else(|| j.get("name"))
+                    .and_then(Json::as_str)
+                    .unwrap_or("");
+                let i = self
+                    .alias_named(q)
+                    .ok_or_else(|| format!("unknown recursive alias `{q}`"))?;
+                Ty::Alias(i, Box::new(self.alias_body(i).clone()))
+            }
             "class" | "enum" | "interface" | "opaque" => {
                 let id = named()?;
                 let args = match j.get("args") {

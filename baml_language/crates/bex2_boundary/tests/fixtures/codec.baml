@@ -288,3 +288,6 @@ function kind_of(x: unknown) -> bool throws never {
     let t = reflect.Type.of_value(x);
     true
 }
+
+// A generic function a host instantiates with a recursive alias.
+function ident<T>(x: T) -> T throws never { x }
