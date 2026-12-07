@@ -1760,3 +1760,113 @@ fn scanner_agrees_with_the_decoder() {
     assert_eq!(r.0, RETURNED, "{}", text(&r));
     assert_eq!(h.release(d), OK);
 }
+
+// ============================================================================
+// Generic class instances with their type arguments
+// ============================================================================
+
+/// A generic instance as a whole result: its fields in the typed form
+/// (self-describing where the field's type is a parameter the skeleton's
+/// types erase).
+#[test]
+fn generic_instance_results() {
+    let (_g, h) = host();
+    let r = h.sync("box_of", &W::new().arg().i64(5).bytes());
+    assert_eq!(r.0, RETURNED, "{}", text(&r));
+    assert!(r.1.ends_with(&5i64.to_le_bytes()), "{:?}", r.1);
+}
+
+/// A host builds a generic instance under an instantiated parameter type
+/// (`Box<int>`): the library allocates it with its type arguments.
+#[test]
+#[ignore = "track A: needs Ty::Generic and Ty::TypeParam fills (seam change 1)"]
+fn generic_instances_are_built_with_their_type_arguments() {
+    let (_g, h) = host();
+    let r = h.sync("unbox", &W::new().arg().i64(41).bytes());
+    assert_eq!(r.0, RETURNED, "{}", text(&r));
+    assert_eq!(r.1, 41i64.to_le_bytes());
+    let r = h.sync("box_of", &W::new().arg().i64(5).bytes());
+    assert_eq!(r.1, 5i64.to_le_bytes());
+}
+
+// ============================================================================
+// Host replies (aarch64: host functions need task switching)
+// ============================================================================
+
+/// Starts `name(host fn 77, rest...)`, answers its one host call with
+/// `(status, reply)`, and returns how the call ended.
+#[cfg(target_arch = "aarch64")]
+fn one_host_call(h: &H, name: &str, rest: &[u8], status: u32, reply: &[u8]) -> (u32, Vec<u8>) {
+    let mut args = W::new().arg().u8(1).u64(77).bytes();
+    args.extend_from_slice(rest);
+    let id = h.s.start_call(name, &args);
+    let (ev, _) =
+        h.s.next_event(std::time::Duration::from_secs(10))
+            .expect("host call");
+    assert_eq!((ev.kind, ev.call, ev.host_fn), (EVENT_HOST_CALL, id, 77));
+    let rc = unsafe { (h.s.api.host_reply)(ev.reply, status, reply.as_ptr(), reply.len()) };
+    assert_eq!(rc, OK);
+    let (ev, bytes) =
+        h.s.next_event(std::time::Duration::from_secs(10))
+            .expect("finished");
+    assert_eq!((ev.kind, ev.call), (EVENT_FINISHED, id));
+    (ev.status, bytes)
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn host_reply_statuses() {
+    let (_g, h) = host();
+    let x = W::new().arg().i64(20).bytes();
+    // Returned.
+    let r = one_host_call(&h, "cb_apply", &x, 0, &W::new().u8(2).i64(41).bytes());
+    assert_eq!(r, (RETURNED, 41i64.to_le_bytes().to_vec()));
+    // Threw: BAML code catches it.
+    let r = one_host_call(&h, "cb_catch", &[], 1, &W::new().u8(4).str("s").bytes());
+    assert_eq!(r, (RETURNED, W::new().str("caught").bytes()));
+    // A panic: a string, raised marked as a panic (no ordinary catch takes it).
+    let boom = W::new().u8(4).str("boom").bytes();
+    let r = one_host_call(&h, "cb_apply", &x, 3, &boom);
+    assert_eq!(r, (PANICKED, boom.clone()));
+    let r = one_host_call(&h, "cb_catch", &[], 3, &boom);
+    assert_eq!(r.0, PANICKED, "{}", text(&r));
+    // A runtime panic in the tag 13 form the library reports it in passes
+    // back unchanged.
+    let dbz = W::new()
+        .u8(13)
+        .str("baml.panics.DivisionByZero")
+        .u32(0)
+        .bytes();
+    let r = one_host_call(&h, "cb_apply", &x, 3, &dbz);
+    assert_eq!(r, (PANICKED, dbz));
+    let oob = W::new()
+        .u8(13)
+        .str("baml.panics.IndexOutOfBounds")
+        .u32(2)
+        .str("index")
+        .u8(2)
+        .i64(4)
+        .str("length")
+        .u8(2)
+        .i64(1)
+        .bytes();
+    let r = one_host_call(&h, "cb_apply", &x, 3, &oob);
+    assert_eq!(r, (PANICKED, oob));
+    // A panic that is neither a string nor a `baml.panics` instance, an
+    // unknown status, or bytes that do not parse: never given to BAML code.
+    let pid = h.type_id("Person");
+    let p = person(W::new().u8(10).u32(pid), "A", 1, &[], "s", 1, None).bytes();
+    let r = one_host_call(&h, "cb_apply", &x, 3, &p);
+    assert_ne!(r.0, RETURNED);
+    assert!(
+        text(&r).contains("a panic must be a string"),
+        "{}",
+        text(&r)
+    );
+    let r = one_host_call(&h, "cb_apply", &x, 9, &[]);
+    assert_ne!(r.0, RETURNED);
+    assert!(text(&r).contains("unknown reply status 9"), "{}", text(&r));
+    let r = one_host_call(&h, "cb_apply", &x, 0, &[2, 1]);
+    assert_ne!(r.0, RETURNED);
+    assert!(text(&r).contains("contract violation"), "{}", text(&r));
+}

@@ -228,3 +228,19 @@ function box_int(n: int) -> unknown throws never {
     let b: unknown = Box<int> { value: n };
     b
 }
+
+// Generic classes with their type arguments.
+function box_of(n: int) -> Box<int> throws never { Box<int> { value: n } }
+function unbox(b: Box<int>) -> int throws never { b.value }
+
+// Host functions: what a reply turns into.
+function cb_apply(f: (int) -> int, x: int) -> int { f(x) }
+function cb_catch(f: (int) -> int) -> string {
+    let r = {
+        let _ = f(1);
+        "no"
+    } catch (e) {
+        _ => "caught",
+    };
+    r
+}
