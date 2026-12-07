@@ -139,18 +139,19 @@ fn throws_and_panics() {
             s.call_async("Thrower", &arg(i64b(7)))
         };
         assert_eq!(status, THREW);
-        // Unlisted instance (tag 13): `Boom { code: 7, why: "bad" }`.
-        let mut want = vec![13];
-        want.extend(strb("Boom"));
-        want.extend(2u32.to_le_bytes());
-        want.extend(cat(&[
-            strb("code"),
-            vec![2],
-            i64b(7),
-            strb("why"),
-            vec![4],
-            strb("bad"),
-        ]));
+        // Listed instance (tag 10, the throws type lists it):
+        // `Boom { code: 7, why: "bad" }`, type id then the fields typed.
+        let boom = s.describe["types"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["qualified_name"] == "Boom")
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap() as u32;
+        let mut want = vec![10];
+        want.extend(boom.to_le_bytes());
+        want.extend(cat(&[i64b(7), strb("bad")]));
         assert_eq!(bytes, want, "sync={sync}");
 
         let (status, bytes) = if sync {

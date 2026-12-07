@@ -1,0 +1,4729 @@
+{
+ "format": 5,
+ "functions": [
+  {
+   "doc": "",
+   "id": 0,
+   "may_wait": true,
+   "method_of": null,
+   "name": "apply",
+   "params": [
+    {
+     "has_default": false,
+     "name": "f",
+     "type": {
+      "exact": true,
+      "kind": "function",
+      "params": [
+       {
+        "kind": "int"
+       }
+      ],
+      "returns": {
+       "kind": "int"
+      },
+      "throws": {
+       "kind": "unknown"
+      }
+     }
+    },
+    {
+     "has_default": false,
+     "name": "x",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "qualified_name": "apply",
+   "returns": {
+    "kind": "int"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 1,
+   "may_wait": true,
+   "method_of": null,
+   "name": "apply_person",
+   "params": [
+    {
+     "has_default": false,
+     "name": "f",
+     "type": {
+      "exact": true,
+      "kind": "function",
+      "params": [
+       {
+        "id": 14,
+        "kind": "class",
+        "name": "Person"
+       }
+      ],
+      "returns": {
+       "id": 14,
+       "kind": "class",
+       "name": "Person"
+      },
+      "throws": {
+       "kind": "unknown"
+      }
+     }
+    },
+    {
+     "has_default": false,
+     "name": "p",
+     "type": {
+      "id": 14,
+      "kind": "class",
+      "name": "Person"
+     }
+    }
+   ],
+   "qualified_name": "apply_person",
+   "returns": {
+    "kind": "string"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 2,
+   "may_wait": true,
+   "method_of": null,
+   "name": "apply_never",
+   "params": [
+    {
+     "has_default": false,
+     "name": "f",
+     "type": {
+      "exact": true,
+      "kind": "function",
+      "params": [
+       {
+        "kind": "int"
+       }
+      ],
+      "returns": {
+       "kind": "int"
+      },
+      "throws": {
+       "kind": "never"
+      }
+     }
+    },
+    {
+     "has_default": false,
+     "name": "x",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "qualified_name": "apply_never",
+   "returns": {
+    "kind": "int"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 3,
+   "may_wait": true,
+   "method_of": null,
+   "name": "call_many",
+   "params": [
+    {
+     "has_default": false,
+     "name": "f",
+     "type": {
+      "exact": true,
+      "kind": "function",
+      "params": [
+       {
+        "kind": "int"
+       }
+      ],
+      "returns": {
+       "kind": "int"
+      },
+      "throws": {
+       "kind": "unknown"
+      }
+     }
+    },
+    {
+     "has_default": false,
+     "name": "n",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "qualified_name": "call_many",
+   "returns": {
+    "kind": "int"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 4,
+   "may_wait": true,
+   "method_of": null,
+   "name": "call_in_task",
+   "params": [
+    {
+     "has_default": false,
+     "name": "f",
+     "type": {
+      "exact": true,
+      "kind": "function",
+      "params": [
+       {
+        "kind": "int"
+       }
+      ],
+      "returns": {
+       "kind": "int"
+      },
+      "throws": {
+       "kind": "unknown"
+      }
+     }
+    },
+    {
+     "has_default": false,
+     "name": "x",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "qualified_name": "call_in_task",
+   "returns": {
+    "kind": "int"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 5,
+   "may_wait": true,
+   "method_of": null,
+   "name": "call_later",
+   "params": [
+    {
+     "has_default": false,
+     "name": "f",
+     "type": {
+      "exact": true,
+      "kind": "function",
+      "params": [
+       {
+        "kind": "int"
+       }
+      ],
+      "returns": {
+       "kind": "int"
+      },
+      "throws": {
+       "kind": "unknown"
+      }
+     }
+    },
+    {
+     "has_default": false,
+     "name": "ms",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "qualified_name": "call_later",
+   "returns": {
+    "kind": "int"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 6,
+   "may_wait": true,
+   "method_of": null,
+   "name": "call_catch",
+   "params": [
+    {
+     "has_default": false,
+     "name": "f",
+     "type": {
+      "exact": true,
+      "kind": "function",
+      "params": [
+       {
+        "kind": "int"
+       }
+      ],
+      "returns": {
+       "kind": "int"
+      },
+      "throws": {
+       "id": 15,
+       "kind": "class",
+       "name": "MyError"
+      }
+     }
+    },
+    {
+     "has_default": false,
+     "name": "x",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "qualified_name": "call_catch",
+   "returns": {
+    "kind": "string"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 7,
+   "may_wait": true,
+   "method_of": null,
+   "name": "nap_then_apply",
+   "params": [
+    {
+     "has_default": false,
+     "name": "f",
+     "type": {
+      "exact": true,
+      "kind": "function",
+      "params": [
+       {
+        "kind": "int"
+       }
+      ],
+      "returns": {
+       "kind": "int"
+      },
+      "throws": {
+       "kind": "unknown"
+      }
+     }
+    },
+    {
+     "has_default": false,
+     "name": "ms",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "qualified_name": "nap_then_apply",
+   "returns": {
+    "kind": "int"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 8,
+   "may_wait": false,
+   "method_of": null,
+   "name": "make_adder",
+   "params": [
+    {
+     "has_default": false,
+     "name": "n",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "qualified_name": "make_adder",
+   "returns": {
+    "exact": true,
+    "kind": "function",
+    "params": [
+     {
+      "kind": "int"
+     }
+    ],
+    "returns": {
+     "kind": "int"
+    },
+    "throws": {
+     "kind": "never"
+    }
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 9,
+   "may_wait": false,
+   "method_of": null,
+   "name": "make_greeter",
+   "params": [
+    {
+     "has_default": false,
+     "name": "greeting",
+     "type": {
+      "kind": "string"
+     }
+    }
+   ],
+   "qualified_name": "make_greeter",
+   "returns": {
+    "exact": true,
+    "kind": "function",
+    "params": [
+     {
+      "kind": "string"
+     },
+     {
+      "kind": "int"
+     }
+    ],
+    "returns": {
+     "kind": "string"
+    },
+    "throws": {
+     "kind": "never"
+    }
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 10,
+   "may_wait": false,
+   "method_of": null,
+   "name": "make_holder",
+   "params": [
+    {
+     "has_default": false,
+     "name": "f",
+     "type": {
+      "exact": true,
+      "kind": "function",
+      "params": [
+       {
+        "kind": "int"
+       }
+      ],
+      "returns": {
+       "kind": "int"
+      },
+      "throws": {
+       "kind": "never"
+      }
+     }
+    }
+   ],
+   "qualified_name": "make_holder",
+   "returns": {
+    "id": 0,
+    "kind": "class",
+    "name": "Holder"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 11,
+   "may_wait": true,
+   "method_of": null,
+   "name": "holder_run",
+   "params": [
+    {
+     "has_default": false,
+     "name": "h",
+     "type": {
+      "id": 0,
+      "kind": "class",
+      "name": "Holder"
+     }
+    },
+    {
+     "has_default": false,
+     "name": "x",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "qualified_name": "holder_run",
+   "returns": {
+    "kind": "int"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 12,
+   "may_wait": false,
+   "method_of": null,
+   "name": "make_duration",
+   "params": [
+    {
+     "has_default": false,
+     "name": "ms",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "qualified_name": "make_duration",
+   "returns": {
+    "id": 43,
+    "kind": "class",
+    "name": "Duration"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 13,
+   "may_wait": true,
+   "method_of": null,
+   "name": "nap_for",
+   "params": [
+    {
+     "has_default": false,
+     "name": "d",
+     "type": {
+      "id": 43,
+      "kind": "class",
+      "name": "Duration"
+     }
+    }
+   ],
+   "qualified_name": "nap_for",
+   "returns": {
+    "kind": "string"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 14,
+   "may_wait": false,
+   "method_of": null,
+   "name": "new_token",
+   "params": [],
+   "qualified_name": "new_token",
+   "returns": {
+    "id": 44,
+    "kind": "class",
+    "name": "CancelToken"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 15,
+   "may_wait": false,
+   "method_of": null,
+   "name": "fire_token",
+   "params": [
+    {
+     "has_default": false,
+     "name": "t",
+     "type": {
+      "id": 44,
+      "kind": "class",
+      "name": "CancelToken"
+     }
+    }
+   ],
+   "qualified_name": "fire_token",
+   "returns": {
+    "kind": "int"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 16,
+   "may_wait": false,
+   "method_of": null,
+   "name": "token_fired",
+   "params": [
+    {
+     "has_default": false,
+     "name": "t",
+     "type": {
+      "id": 44,
+      "kind": "class",
+      "name": "CancelToken"
+     }
+    }
+   ],
+   "qualified_name": "token_fired",
+   "returns": {
+    "kind": "bool"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 17,
+   "may_wait": true,
+   "method_of": null,
+   "name": "fail_unawaited",
+   "params": [
+    {
+     "has_default": false,
+     "name": "code",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "qualified_name": "fail_unawaited",
+   "returns": {
+    "kind": "int"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 18,
+   "may_wait": false,
+   "method_of": null,
+   "name": "collect",
+   "params": [],
+   "qualified_name": "collect",
+   "returns": {
+    "kind": "int"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 19,
+   "may_wait": false,
+   "method_of": null,
+   "name": "churn",
+   "params": [
+    {
+     "has_default": false,
+     "name": "n",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "qualified_name": "churn",
+   "returns": {
+    "kind": "int"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 20,
+   "may_wait": false,
+   "method_of": null,
+   "name": "pick_lists",
+   "params": [
+    {
+     "has_default": false,
+     "name": "x",
+     "type": {
+      "kind": "union",
+      "members": [
+       {
+        "kind": "list",
+        "of": {
+         "kind": "string"
+        }
+       },
+       {
+        "kind": "list",
+        "of": {
+         "kind": "int"
+        }
+       }
+      ]
+     }
+    }
+   ],
+   "qualified_name": "pick_lists",
+   "returns": {
+    "kind": "union",
+    "members": [
+     {
+      "kind": "list",
+      "of": {
+       "kind": "string"
+      }
+     },
+     {
+      "kind": "list",
+      "of": {
+       "kind": "int"
+      }
+     }
+    ]
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 21,
+   "may_wait": true,
+   "method_of": null,
+   "name": "call_catch_host",
+   "params": [
+    {
+     "has_default": false,
+     "name": "f",
+     "type": {
+      "exact": true,
+      "kind": "function",
+      "params": [
+       {
+        "kind": "int"
+       }
+      ],
+      "returns": {
+       "kind": "int"
+      },
+      "throws": {
+       "id": 26,
+       "kind": "class",
+       "name": "HostCallable"
+      }
+     }
+    },
+    {
+     "has_default": false,
+     "name": "x",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "qualified_name": "call_catch_host",
+   "returns": {
+    "kind": "string"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 22,
+   "may_wait": true,
+   "method_of": null,
+   "name": "pass_host_error",
+   "params": [
+    {
+     "has_default": false,
+     "name": "f",
+     "type": {
+      "exact": true,
+      "kind": "function",
+      "params": [
+       {
+        "kind": "int"
+       }
+      ],
+      "returns": {
+       "kind": "int"
+      },
+      "throws": {
+       "id": 26,
+       "kind": "class",
+       "name": "HostCallable"
+      }
+     }
+    },
+    {
+     "has_default": false,
+     "name": "x",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "qualified_name": "pass_host_error",
+   "returns": {
+    "kind": "int"
+   },
+   "returns_generic": false,
+   "throws": {
+    "id": 26,
+    "kind": "class",
+    "name": "HostCallable"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 23,
+   "may_wait": true,
+   "method_of": null,
+   "name": "apply_dur",
+   "params": [
+    {
+     "has_default": false,
+     "name": "f",
+     "type": {
+      "exact": true,
+      "kind": "function",
+      "params": [
+       {
+        "id": 43,
+        "kind": "class",
+        "name": "Duration"
+       },
+       {
+        "kind": "int"
+       }
+      ],
+      "returns": {
+       "kind": "int"
+      },
+      "throws": {
+       "kind": "unknown"
+      }
+     }
+    },
+    {
+     "has_default": false,
+     "name": "ms",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "qualified_name": "apply_dur",
+   "returns": {
+    "kind": "int"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 24,
+   "may_wait": true,
+   "method_of": null,
+   "name": "dur_from_callback",
+   "params": [
+    {
+     "has_default": false,
+     "name": "f",
+     "type": {
+      "exact": true,
+      "kind": "function",
+      "params": [
+       {
+        "kind": "int"
+       }
+      ],
+      "returns": {
+       "id": 43,
+       "kind": "class",
+       "name": "Duration"
+      },
+      "throws": {
+       "kind": "unknown"
+      }
+     }
+    },
+    {
+     "has_default": false,
+     "name": "x",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "qualified_name": "dur_from_callback",
+   "returns": {
+    "kind": "string"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 25,
+   "may_wait": false,
+   "method_of": null,
+   "name": "make_dur_taker",
+   "params": [],
+   "qualified_name": "make_dur_taker",
+   "returns": {
+    "exact": true,
+    "kind": "function",
+    "params": [
+     {
+      "id": 43,
+      "kind": "class",
+      "name": "Duration"
+     },
+     {
+      "kind": "int"
+     }
+    ],
+    "returns": {
+     "kind": "int"
+    },
+    "throws": {
+     "kind": "never"
+    }
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 26,
+   "may_wait": false,
+   "method_of": null,
+   "name": "make_dur_maker",
+   "params": [],
+   "qualified_name": "make_dur_maker",
+   "returns": {
+    "exact": true,
+    "kind": "function",
+    "params": [
+     {
+      "kind": "int"
+     }
+    ],
+    "returns": {
+     "id": 43,
+     "kind": "class",
+     "name": "Duration"
+    },
+    "throws": {
+     "kind": "never"
+    }
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 27,
+   "may_wait": true,
+   "method_of": null,
+   "name": "apply_catch_all",
+   "params": [
+    {
+     "has_default": false,
+     "name": "f",
+     "type": {
+      "exact": true,
+      "kind": "function",
+      "params": [
+       {
+        "kind": "int"
+       }
+      ],
+      "returns": {
+       "kind": "int"
+      },
+      "throws": {
+       "kind": "unknown"
+      }
+     }
+    },
+    {
+     "has_default": false,
+     "name": "x",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "qualified_name": "apply_catch_all",
+   "returns": {
+    "kind": "string"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 28,
+   "may_wait": true,
+   "method_of": null,
+   "name": "host_error_fields",
+   "params": [
+    {
+     "has_default": false,
+     "name": "f",
+     "type": {
+      "exact": true,
+      "kind": "function",
+      "params": [
+       {
+        "kind": "int"
+       }
+      ],
+      "returns": {
+       "kind": "int"
+      },
+      "throws": {
+       "id": 26,
+       "kind": "class",
+       "name": "HostCallable"
+      }
+     }
+    },
+    {
+     "has_default": false,
+     "name": "x",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "qualified_name": "host_error_fields",
+   "returns": {
+    "kind": "string"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 29,
+   "may_wait": true,
+   "method_of": null,
+   "name": "lists_to_callback",
+   "params": [
+    {
+     "has_default": false,
+     "name": "f",
+     "type": {
+      "exact": true,
+      "kind": "function",
+      "params": [
+       {
+        "kind": "union",
+        "members": [
+         {
+          "kind": "list",
+          "of": {
+           "kind": "string"
+          }
+         },
+         {
+          "kind": "list",
+          "of": {
+           "kind": "int"
+          }
+         }
+        ]
+       },
+       {
+        "kind": "union",
+        "members": [
+         {
+          "key": {
+           "kind": "string"
+          },
+          "kind": "map",
+          "value": {
+           "kind": "int"
+          }
+         },
+         {
+          "key": {
+           "kind": "string"
+          },
+          "kind": "map",
+          "value": {
+           "kind": "string"
+          }
+         }
+        ]
+       }
+      ],
+      "returns": {
+       "kind": "int"
+      },
+      "throws": {
+       "kind": "unknown"
+      }
+     }
+    }
+   ],
+   "qualified_name": "lists_to_callback",
+   "returns": {
+    "kind": "int"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 30,
+   "may_wait": false,
+   "method_of": null,
+   "name": "make_lists_fn",
+   "params": [],
+   "qualified_name": "make_lists_fn",
+   "returns": {
+    "exact": true,
+    "kind": "function",
+    "params": [
+     {
+      "kind": "bool"
+     }
+    ],
+    "returns": {
+     "kind": "union",
+     "members": [
+      {
+       "kind": "list",
+       "of": {
+        "kind": "string"
+       }
+      },
+      {
+       "kind": "list",
+       "of": {
+        "kind": "int"
+       }
+      }
+     ]
+    },
+    "throws": {
+     "kind": "never"
+    }
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 31,
+   "may_wait": false,
+   "method_of": null,
+   "name": "make_maps_fn",
+   "params": [],
+   "qualified_name": "make_maps_fn",
+   "returns": {
+    "exact": true,
+    "kind": "function",
+    "params": [
+     {
+      "kind": "bool"
+     }
+    ],
+    "returns": {
+     "kind": "union",
+     "members": [
+      {
+       "key": {
+        "kind": "string"
+       },
+       "kind": "map",
+       "value": {
+        "kind": "int"
+       }
+      },
+      {
+       "key": {
+        "kind": "string"
+       },
+       "kind": "map",
+       "value": {
+        "kind": "string"
+       }
+      }
+     ]
+    },
+    "throws": {
+     "kind": "never"
+    }
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 32,
+   "may_wait": false,
+   "method_of": null,
+   "name": "throw_err_or_str",
+   "params": [
+    {
+     "has_default": false,
+     "name": "k",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "qualified_name": "throw_err_or_str",
+   "returns": {
+    "kind": "int"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "union",
+    "members": [
+     {
+      "kind": "string"
+     },
+     {
+      "id": 15,
+      "kind": "class",
+      "name": "MyError"
+     }
+    ]
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 33,
+   "may_wait": false,
+   "method_of": null,
+   "name": "throw_lists",
+   "params": [
+    {
+     "has_default": false,
+     "name": "empty",
+     "type": {
+      "kind": "bool"
+     }
+    }
+   ],
+   "qualified_name": "throw_lists",
+   "returns": {
+    "kind": "int"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "union",
+    "members": [
+     {
+      "kind": "list",
+      "of": {
+       "kind": "int"
+      }
+     },
+     {
+      "kind": "list",
+      "of": {
+       "kind": "string"
+      }
+     }
+    ]
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 34,
+   "may_wait": false,
+   "method_of": null,
+   "name": "make_thrower",
+   "params": [],
+   "qualified_name": "make_thrower",
+   "returns": {
+    "exact": true,
+    "kind": "function",
+    "params": [
+     {
+      "kind": "bool"
+     }
+    ],
+    "returns": {
+     "kind": "int"
+    },
+    "throws": {
+     "kind": "union",
+     "members": [
+      {
+       "kind": "list",
+       "of": {
+        "kind": "string"
+       }
+      },
+      {
+       "kind": "list",
+       "of": {
+        "kind": "int"
+       }
+      }
+     ]
+    }
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 35,
+   "may_wait": true,
+   "method_of": null,
+   "name": "cb_dur",
+   "params": [
+    {
+     "has_default": false,
+     "name": "f",
+     "type": {
+      "exact": true,
+      "kind": "function",
+      "params": [
+       {
+        "id": 43,
+        "kind": "class",
+        "name": "Duration"
+       },
+       {
+        "kind": "int"
+       }
+      ],
+      "returns": {
+       "kind": "int"
+      },
+      "throws": {
+       "kind": "unknown"
+      }
+     }
+    },
+    {
+     "has_default": false,
+     "name": "ms",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "qualified_name": "cb_dur",
+   "returns": {
+    "kind": "int"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 36,
+   "may_wait": true,
+   "method_of": null,
+   "name": "cb_dur_back",
+   "params": [
+    {
+     "has_default": false,
+     "name": "f",
+     "type": {
+      "exact": true,
+      "kind": "function",
+      "params": [
+       {
+        "id": 43,
+        "kind": "class",
+        "name": "Duration"
+       }
+      ],
+      "returns": {
+       "id": 43,
+       "kind": "class",
+       "name": "Duration"
+      },
+      "throws": {
+       "kind": "unknown"
+      }
+     }
+    },
+    {
+     "has_default": false,
+     "name": "ms",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "qualified_name": "cb_dur_back",
+   "returns": {
+    "kind": "string"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 37,
+   "may_wait": true,
+   "method_of": null,
+   "name": "cb_dur_list",
+   "params": [
+    {
+     "has_default": false,
+     "name": "f",
+     "type": {
+      "exact": true,
+      "kind": "function",
+      "params": [
+       {
+        "kind": "list",
+        "of": {
+         "id": 43,
+         "kind": "class",
+         "name": "Duration"
+        }
+       }
+      ],
+      "returns": {
+       "kind": "int"
+      },
+      "throws": {
+       "kind": "unknown"
+      }
+     }
+    },
+    {
+     "has_default": false,
+     "name": "ms",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "qualified_name": "cb_dur_list",
+   "returns": {
+    "kind": "int"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 38,
+   "may_wait": false,
+   "method_of": null,
+   "name": "mk_dur_fn",
+   "params": [],
+   "qualified_name": "mk_dur_fn",
+   "returns": {
+    "exact": true,
+    "kind": "function",
+    "params": [
+     {
+      "kind": "int"
+     }
+    ],
+    "returns": {
+     "id": 43,
+     "kind": "class",
+     "name": "Duration"
+    },
+    "throws": {
+     "kind": "never"
+    }
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 39,
+   "may_wait": false,
+   "method_of": null,
+   "name": "mk_dur_pair_fn",
+   "params": [],
+   "qualified_name": "mk_dur_pair_fn",
+   "returns": {
+    "exact": true,
+    "kind": "function",
+    "params": [
+     {
+      "kind": "int"
+     }
+    ],
+    "returns": {
+     "items": [
+      {
+       "id": 43,
+       "kind": "class",
+       "name": "Duration"
+      },
+      {
+       "kind": "int"
+      }
+     ],
+     "kind": "tuple"
+    },
+    "throws": {
+     "kind": "never"
+    }
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 40,
+   "may_wait": false,
+   "method_of": null,
+   "name": "mk_nap_fn",
+   "params": [],
+   "qualified_name": "mk_nap_fn",
+   "returns": {
+    "exact": true,
+    "kind": "function",
+    "params": [
+     {
+      "id": 43,
+      "kind": "class",
+      "name": "Duration"
+     },
+     {
+      "kind": "int"
+     }
+    ],
+    "returns": {
+     "kind": "int"
+    },
+    "throws": {
+     "kind": "never"
+    }
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 41,
+   "may_wait": false,
+   "method_of": null,
+   "name": "dur_in_unknown",
+   "params": [
+    {
+     "has_default": false,
+     "name": "ms",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "qualified_name": "dur_in_unknown",
+   "returns": {
+    "kind": "unknown"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 42,
+   "may_wait": false,
+   "method_of": null,
+   "name": "nap_unknown",
+   "params": [
+    {
+     "has_default": false,
+     "name": "d",
+     "type": {
+      "kind": "unknown"
+     }
+    }
+   ],
+   "qualified_name": "nap_unknown",
+   "returns": {
+    "kind": "string"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 43,
+   "may_wait": false,
+   "method_of": null,
+   "name": "throw_dur",
+   "params": [
+    {
+     "has_default": false,
+     "name": "ms",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "qualified_name": "throw_dur",
+   "returns": {
+    "kind": "int"
+   },
+   "returns_generic": false,
+   "throws": {
+    "id": 43,
+    "kind": "class",
+    "name": "Duration"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 44,
+   "may_wait": true,
+   "method_of": null,
+   "name": "cb_map",
+   "params": [
+    {
+     "has_default": false,
+     "name": "f",
+     "type": {
+      "exact": true,
+      "kind": "function",
+      "params": [
+       {
+        "key": {
+         "kind": "string"
+        },
+        "kind": "map",
+        "value": {
+         "kind": "int"
+        }
+       }
+      ],
+      "returns": {
+       "key": {
+        "kind": "string"
+       },
+       "kind": "map",
+       "value": {
+        "kind": "int"
+       }
+      },
+      "throws": {
+       "kind": "unknown"
+      }
+     }
+    },
+    {
+     "has_default": false,
+     "name": "m",
+     "type": {
+      "key": {
+       "kind": "string"
+      },
+      "kind": "map",
+      "value": {
+       "kind": "int"
+      }
+     }
+    }
+   ],
+   "qualified_name": "cb_map",
+   "returns": {
+    "kind": "int"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 45,
+   "may_wait": true,
+   "method_of": null,
+   "name": "cb_union_empty",
+   "params": [
+    {
+     "has_default": false,
+     "name": "f",
+     "type": {
+      "exact": true,
+      "kind": "function",
+      "params": [
+       {
+        "kind": "union",
+        "members": [
+         {
+          "kind": "list",
+          "of": {
+           "kind": "string"
+          }
+         },
+         {
+          "kind": "list",
+          "of": {
+           "kind": "int"
+          }
+         }
+        ]
+       },
+       {
+        "kind": "union",
+        "members": [
+         {
+          "key": {
+           "kind": "string"
+          },
+          "kind": "map",
+          "value": {
+           "kind": "string"
+          }
+         },
+         {
+          "key": {
+           "kind": "string"
+          },
+          "kind": "map",
+          "value": {
+           "kind": "int"
+          }
+         }
+        ]
+       }
+      ],
+      "returns": {
+       "kind": "int"
+      },
+      "throws": {
+       "kind": "unknown"
+      }
+     }
+    },
+    {
+     "has_default": false,
+     "name": "full",
+     "type": {
+      "kind": "bool"
+     }
+    }
+   ],
+   "qualified_name": "cb_union_empty",
+   "returns": {
+    "kind": "int"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 46,
+   "may_wait": false,
+   "method_of": null,
+   "name": "mk_union_list_fn",
+   "params": [],
+   "qualified_name": "mk_union_list_fn",
+   "returns": {
+    "exact": true,
+    "kind": "function",
+    "params": [
+     {
+      "kind": "bool"
+     }
+    ],
+    "returns": {
+     "kind": "union",
+     "members": [
+      {
+       "kind": "list",
+       "of": {
+        "kind": "string"
+       }
+      },
+      {
+       "kind": "list",
+       "of": {
+        "kind": "int"
+       }
+      }
+     ]
+    },
+    "throws": {
+     "kind": "never"
+    }
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 47,
+   "may_wait": false,
+   "method_of": null,
+   "name": "mk_union_map_fn",
+   "params": [],
+   "qualified_name": "mk_union_map_fn",
+   "returns": {
+    "exact": true,
+    "kind": "function",
+    "params": [
+     {
+      "kind": "bool"
+     }
+    ],
+    "returns": {
+     "kind": "union",
+     "members": [
+      {
+       "key": {
+        "kind": "string"
+       },
+       "kind": "map",
+       "value": {
+        "kind": "string"
+       }
+      },
+      {
+       "key": {
+        "kind": "string"
+       },
+       "kind": "map",
+       "value": {
+        "kind": "int"
+       }
+      }
+     ]
+    },
+    "throws": {
+     "kind": "never"
+    }
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 48,
+   "may_wait": false,
+   "method_of": null,
+   "name": "mk_throw_union_fn",
+   "params": [],
+   "qualified_name": "mk_throw_union_fn",
+   "returns": {
+    "exact": true,
+    "kind": "function",
+    "params": [
+     {
+      "kind": "int"
+     }
+    ],
+    "returns": {
+     "kind": "int"
+    },
+    "throws": {
+     "kind": "union",
+     "members": [
+      {
+       "id": 15,
+       "kind": "class",
+       "name": "MyError"
+      },
+      {
+       "id": 21,
+       "kind": "class",
+       "name": "ErrB"
+      }
+     ]
+    }
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 49,
+   "may_wait": false,
+   "method_of": null,
+   "name": "throw_dur_or_str",
+   "params": [
+    {
+     "has_default": false,
+     "name": "ms",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "qualified_name": "throw_dur_or_str",
+   "returns": {
+    "kind": "int"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "union",
+    "members": [
+     {
+      "kind": "string"
+     },
+     {
+      "id": 43,
+      "kind": "class",
+      "name": "Duration"
+     }
+    ]
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 50,
+   "may_wait": true,
+   "method_of": null,
+   "name": "cb_bigint",
+   "params": [
+    {
+     "has_default": false,
+     "name": "f",
+     "type": {
+      "exact": true,
+      "kind": "function",
+      "params": [],
+      "returns": {
+       "kind": "bigint"
+      },
+      "throws": {
+       "kind": "unknown"
+      }
+     }
+    }
+   ],
+   "qualified_name": "cb_bigint",
+   "returns": {
+    "kind": "bigint"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 51,
+   "may_wait": false,
+   "method_of": null,
+   "name": "keep_dur_cb",
+   "params": [
+    {
+     "has_default": false,
+     "name": "f",
+     "type": {
+      "exact": true,
+      "kind": "function",
+      "params": [
+       {
+        "kind": "int"
+       }
+      ],
+      "returns": {
+       "id": 43,
+       "kind": "class",
+       "name": "Duration"
+      },
+      "throws": {
+       "kind": "never"
+      }
+     }
+    }
+   ],
+   "qualified_name": "keep_dur_cb",
+   "returns": {
+    "id": 2,
+    "kind": "class",
+    "name": "DurKeeper"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 52,
+   "may_wait": true,
+   "method_of": null,
+   "name": "run_dur_keeper",
+   "params": [
+    {
+     "has_default": false,
+     "name": "k",
+     "type": {
+      "id": 2,
+      "kind": "class",
+      "name": "DurKeeper"
+     }
+    },
+    {
+     "has_default": false,
+     "name": "n",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "qualified_name": "run_dur_keeper",
+   "returns": {
+    "kind": "int"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 53,
+   "may_wait": false,
+   "method_of": null,
+   "name": "round_trip_complex_profile",
+   "params": [
+    {
+     "has_default": false,
+     "name": "profile",
+     "type": {
+      "id": 12,
+      "kind": "class",
+      "name": "ComplexProfile"
+     }
+    }
+   ],
+   "qualified_name": "round_trip_complex_profile",
+   "returns": {
+    "id": 12,
+    "kind": "class",
+    "name": "ComplexProfile"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 54,
+   "may_wait": false,
+   "method_of": null,
+   "name": "echo_int",
+   "params": [
+    {
+     "has_default": false,
+     "name": "x",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "qualified_name": "echo_int",
+   "returns": {
+    "kind": "int"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 55,
+   "may_wait": false,
+   "method_of": null,
+   "name": "birthday",
+   "params": [
+    {
+     "has_default": false,
+     "name": "p",
+     "type": {
+      "id": 14,
+      "kind": "class",
+      "name": "Person"
+     }
+    }
+   ],
+   "qualified_name": "birthday",
+   "returns": {
+    "id": 14,
+    "kind": "class",
+    "name": "Person"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 56,
+   "may_wait": true,
+   "method_of": null,
+   "name": "nap",
+   "params": [
+    {
+     "has_default": false,
+     "name": "ms",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "qualified_name": "nap",
+   "returns": {
+    "kind": "int"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 57,
+   "may_wait": false,
+   "method_of": null,
+   "name": "throw_my_error",
+   "params": [
+    {
+     "has_default": false,
+     "name": "code",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "qualified_name": "throw_my_error",
+   "returns": {
+    "kind": "int"
+   },
+   "returns_generic": false,
+   "throws": {
+    "id": 15,
+    "kind": "class",
+    "name": "MyError"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 58,
+   "may_wait": false,
+   "method_of": null,
+   "name": "do_panic",
+   "params": [
+    {
+     "has_default": false,
+     "name": "message",
+     "type": {
+      "kind": "string"
+     }
+    }
+   ],
+   "qualified_name": "do_panic",
+   "returns": {
+    "kind": "int"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 59,
+   "may_wait": false,
+   "method_of": null,
+   "name": "divide",
+   "params": [
+    {
+     "has_default": false,
+     "name": "a",
+     "type": {
+      "kind": "int"
+     }
+    },
+    {
+     "has_default": false,
+     "name": "b",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "qualified_name": "divide",
+   "returns": {
+    "kind": "int"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 60,
+   "may_wait": false,
+   "method_of": null,
+   "name": "echo_unknown",
+   "params": [
+    {
+     "has_default": false,
+     "name": "x",
+     "type": {
+      "kind": "unknown"
+     }
+    }
+   ],
+   "qualified_name": "echo_unknown",
+   "returns": {
+    "kind": "unknown"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 61,
+   "may_wait": false,
+   "method_of": null,
+   "name": "pick",
+   "params": [
+    {
+     "has_default": false,
+     "name": "x",
+     "type": {
+      "kind": "union",
+      "members": [
+       {
+        "kind": "int"
+       },
+       {
+        "kind": "string"
+       },
+       {
+        "id": 14,
+        "kind": "class",
+        "name": "Person"
+       }
+      ]
+     }
+    }
+   ],
+   "qualified_name": "pick",
+   "returns": {
+    "kind": "union",
+    "members": [
+     {
+      "kind": "int"
+     },
+     {
+      "kind": "string"
+     },
+     {
+      "id": 14,
+      "kind": "class",
+      "name": "Person"
+     }
+    ]
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 62,
+   "may_wait": false,
+   "method_of": null,
+   "name": "maybe_mood",
+   "params": [
+    {
+     "has_default": false,
+     "name": "m",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "id": 25,
+       "kind": "enum",
+       "name": "Mood"
+      }
+     }
+    }
+   ],
+   "qualified_name": "maybe_mood",
+   "returns": {
+    "kind": "optional",
+    "of": {
+     "id": 25,
+     "kind": "enum",
+     "name": "Mood"
+    }
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 63,
+   "may_wait": false,
+   "method_of": null,
+   "name": "with_default",
+   "params": [
+    {
+     "has_default": false,
+     "name": "a",
+     "type": {
+      "kind": "int"
+     }
+    },
+    {
+     "default_digest": "4568c718181caeac",
+     "has_default": true,
+     "name": "b",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "qualified_name": "with_default",
+   "returns": {
+    "kind": "int"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 64,
+   "may_wait": true,
+   "method_of": null,
+   "name": "counts",
+   "params": [
+    {
+     "has_default": false,
+     "name": "words",
+     "type": {
+      "kind": "list",
+      "of": {
+       "kind": "string"
+      }
+     }
+    }
+   ],
+   "qualified_name": "counts",
+   "returns": {
+    "key": {
+     "kind": "string"
+    },
+    "kind": "map",
+    "value": {
+     "kind": "int"
+    }
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 65,
+   "may_wait": false,
+   "method_of": null,
+   "name": "echo_alias_union",
+   "params": [
+    {
+     "has_default": false,
+     "name": "x",
+     "type": {
+      "kind": "union",
+      "members": [
+       {
+        "kind": "int"
+       },
+       {
+        "kind": "string"
+       },
+       {
+        "kind": "bool"
+       }
+      ]
+     }
+    }
+   ],
+   "qualified_name": "echo_alias_union",
+   "returns": {
+    "kind": "union",
+    "members": [
+     {
+      "kind": "int"
+     },
+     {
+      "kind": "string"
+     },
+     {
+      "kind": "bool"
+     }
+    ]
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 66,
+   "may_wait": false,
+   "method_of": null,
+   "name": "echo_lit",
+   "params": [
+    {
+     "has_default": false,
+     "name": "x",
+     "type": {
+      "kind": "union",
+      "members": [
+       {
+        "kind": "literal",
+        "value": "red"
+       },
+       {
+        "kind": "literal",
+        "value": "green"
+       }
+      ]
+     }
+    }
+   ],
+   "qualified_name": "echo_lit",
+   "returns": {
+    "kind": "union",
+    "members": [
+     {
+      "kind": "literal",
+      "value": "red"
+     },
+     {
+      "kind": "literal",
+      "value": "green"
+     }
+    ]
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 67,
+   "may_wait": false,
+   "method_of": null,
+   "name": "spin",
+   "params": [
+    {
+     "has_default": false,
+     "name": "n",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "qualified_name": "spin",
+   "returns": {
+    "kind": "int"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 68,
+   "may_wait": false,
+   "method_of": null,
+   "name": "make_outer",
+   "params": [],
+   "qualified_name": "make_outer",
+   "returns": {
+    "kind": "unknown"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 69,
+   "may_wait": false,
+   "method_of": null,
+   "name": "throw_outer",
+   "params": [
+    {
+     "has_default": false,
+     "name": "x",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "qualified_name": "throw_outer",
+   "returns": {
+    "kind": "int"
+   },
+   "returns_generic": false,
+   "throws": {
+    "id": 18,
+    "kind": "class",
+    "name": "Err2"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 70,
+   "may_wait": false,
+   "method_of": null,
+   "name": "throw_err3",
+   "params": [
+    {
+     "has_default": false,
+     "name": "x",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "qualified_name": "throw_err3",
+   "returns": {
+    "kind": "int"
+   },
+   "returns_generic": false,
+   "throws": {
+    "id": 19,
+    "kind": "class",
+    "name": "Err3"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 71,
+   "may_wait": false,
+   "method_of": null,
+   "name": "make_optren",
+   "params": [],
+   "qualified_name": "make_optren",
+   "returns": {
+    "kind": "unknown"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 72,
+   "may_wait": false,
+   "method_of": null,
+   "name": "throw_union",
+   "params": [
+    {
+     "has_default": false,
+     "name": "k",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "qualified_name": "throw_union",
+   "returns": {
+    "kind": "int"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "union",
+    "members": [
+     {
+      "id": 21,
+      "kind": "class",
+      "name": "ErrB"
+     },
+     {
+      "id": 15,
+      "kind": "class",
+      "name": "MyError"
+     }
+    ]
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 73,
+   "may_wait": false,
+   "method_of": null,
+   "name": "throw_opt_union",
+   "params": [
+    {
+     "has_default": false,
+     "name": "k",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "qualified_name": "throw_opt_union",
+   "returns": {
+    "kind": "int"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "optional",
+    "of": {
+     "kind": "union",
+     "members": [
+      {
+       "kind": "int"
+      },
+      {
+       "kind": "string"
+      },
+      {
+       "kind": "bool"
+      }
+     ]
+    }
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 74,
+   "may_wait": false,
+   "method_of": null,
+   "name": "throw_empty_list",
+   "params": [
+    {
+     "has_default": false,
+     "name": "k",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "qualified_name": "throw_empty_list",
+   "returns": {
+    "kind": "int"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "union",
+    "members": [
+     {
+      "kind": "list",
+      "of": {
+       "kind": "int"
+      }
+     },
+     {
+      "kind": "list",
+      "of": {
+       "kind": "string"
+      }
+     }
+    ]
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 75,
+   "may_wait": false,
+   "method_of": null,
+   "name": "throw_nested",
+   "params": [
+    {
+     "has_default": false,
+     "name": "k",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "qualified_name": "throw_nested",
+   "returns": {
+    "kind": "int"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "list",
+    "of": {
+     "kind": "union",
+     "members": [
+      {
+       "kind": "int"
+      },
+      {
+       "kind": "string"
+      }
+     ]
+    }
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 76,
+   "may_wait": true,
+   "method_of": null,
+   "name": "site_a_cb",
+   "params": [
+    {
+     "has_default": false,
+     "name": "f",
+     "type": {
+      "exact": true,
+      "kind": "function",
+      "params": [
+       {
+        "kind": "union",
+        "members": [
+         {
+          "key": {
+           "kind": "string"
+          },
+          "kind": "map",
+          "value": {
+           "kind": "int"
+          }
+         },
+         {
+          "key": {
+           "kind": "string"
+          },
+          "kind": "map",
+          "value": {
+           "kind": "string"
+          }
+         }
+        ]
+       }
+      ],
+      "returns": {
+       "kind": "int"
+      },
+      "throws": {
+       "kind": "unknown"
+      }
+     }
+    }
+   ],
+   "qualified_name": "site_a_cb",
+   "returns": {
+    "kind": "int"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 77,
+   "may_wait": true,
+   "method_of": null,
+   "name": "site_b_cb",
+   "params": [
+    {
+     "has_default": false,
+     "name": "f",
+     "type": {
+      "exact": true,
+      "kind": "function",
+      "params": [
+       {
+        "kind": "union",
+        "members": [
+         {
+          "key": {
+           "kind": "string"
+          },
+          "kind": "map",
+          "value": {
+           "kind": "int"
+          }
+         },
+         {
+          "key": {
+           "kind": "string"
+          },
+          "kind": "map",
+          "value": {
+           "kind": "string"
+          }
+         }
+        ]
+       }
+      ],
+      "returns": {
+       "kind": "int"
+      },
+      "throws": {
+       "kind": "unknown"
+      }
+     }
+    }
+   ],
+   "qualified_name": "site_b_cb",
+   "returns": {
+    "kind": "int"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 78,
+   "may_wait": false,
+   "method_of": null,
+   "name": "site_a_fn",
+   "params": [],
+   "qualified_name": "site_a_fn",
+   "returns": {
+    "exact": true,
+    "kind": "function",
+    "params": [
+     {
+      "kind": "bool"
+     }
+    ],
+    "returns": {
+     "kind": "union",
+     "members": [
+      {
+       "key": {
+        "kind": "string"
+       },
+       "kind": "map",
+       "value": {
+        "kind": "int"
+       }
+      },
+      {
+       "key": {
+        "kind": "string"
+       },
+       "kind": "map",
+       "value": {
+        "kind": "string"
+       }
+      }
+     ]
+    },
+    "throws": {
+     "kind": "never"
+    }
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 79,
+   "may_wait": false,
+   "method_of": null,
+   "name": "site_b_fn",
+   "params": [],
+   "qualified_name": "site_b_fn",
+   "returns": {
+    "exact": true,
+    "kind": "function",
+    "params": [
+     {
+      "kind": "bool"
+     }
+    ],
+    "returns": {
+     "kind": "union",
+     "members": [
+      {
+       "key": {
+        "kind": "string"
+       },
+       "kind": "map",
+       "value": {
+        "kind": "int"
+       }
+      },
+      {
+       "key": {
+        "kind": "string"
+       },
+       "kind": "map",
+       "value": {
+        "kind": "string"
+       }
+      }
+     ]
+    },
+    "throws": {
+     "kind": "never"
+    }
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 80,
+   "may_wait": true,
+   "method_of": null,
+   "name": "order_ab",
+   "params": [
+    {
+     "has_default": false,
+     "name": "f",
+     "type": {
+      "exact": true,
+      "kind": "function",
+      "params": [
+       {
+        "kind": "union",
+        "members": [
+         {
+          "key": {
+           "kind": "string"
+          },
+          "kind": "map",
+          "value": {
+           "kind": "int"
+          }
+         },
+         {
+          "key": {
+           "kind": "string"
+          },
+          "kind": "map",
+          "value": {
+           "kind": "string"
+          }
+         }
+        ]
+       }
+      ],
+      "returns": {
+       "kind": "int"
+      },
+      "throws": {
+       "kind": "unknown"
+      }
+     }
+    }
+   ],
+   "qualified_name": "order_ab",
+   "returns": {
+    "kind": "int"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 81,
+   "may_wait": true,
+   "method_of": null,
+   "name": "order_ba",
+   "params": [
+    {
+     "has_default": false,
+     "name": "f",
+     "type": {
+      "exact": true,
+      "kind": "function",
+      "params": [
+       {
+        "kind": "union",
+        "members": [
+         {
+          "key": {
+           "kind": "string"
+          },
+          "kind": "map",
+          "value": {
+           "kind": "string"
+          }
+         },
+         {
+          "key": {
+           "kind": "string"
+          },
+          "kind": "map",
+          "value": {
+           "kind": "int"
+          }
+         }
+        ]
+       }
+      ],
+      "returns": {
+       "kind": "int"
+      },
+      "throws": {
+       "kind": "unknown"
+      }
+     }
+    }
+   ],
+   "qualified_name": "order_ba",
+   "returns": {
+    "kind": "int"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 82,
+   "may_wait": false,
+   "method_of": null,
+   "name": "order_fab",
+   "params": [],
+   "qualified_name": "order_fab",
+   "returns": {
+    "exact": true,
+    "kind": "function",
+    "params": [
+     {
+      "kind": "bool"
+     }
+    ],
+    "returns": {
+     "kind": "union",
+     "members": [
+      {
+       "key": {
+        "kind": "string"
+       },
+       "kind": "map",
+       "value": {
+        "kind": "int"
+       }
+      },
+      {
+       "key": {
+        "kind": "string"
+       },
+       "kind": "map",
+       "value": {
+        "kind": "string"
+       }
+      }
+     ]
+    },
+    "throws": {
+     "kind": "never"
+    }
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 83,
+   "may_wait": false,
+   "method_of": null,
+   "name": "order_fba",
+   "params": [],
+   "qualified_name": "order_fba",
+   "returns": {
+    "exact": true,
+    "kind": "function",
+    "params": [
+     {
+      "kind": "bool"
+     }
+    ],
+    "returns": {
+     "kind": "union",
+     "members": [
+      {
+       "key": {
+        "kind": "string"
+       },
+       "kind": "map",
+       "value": {
+        "kind": "string"
+       }
+      },
+      {
+       "key": {
+        "kind": "string"
+       },
+       "kind": "map",
+       "value": {
+        "kind": "int"
+       }
+      }
+     ]
+    },
+    "throws": {
+     "kind": "never"
+    }
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 84,
+   "may_wait": false,
+   "method_of": null,
+   "name": "ord_inner",
+   "params": [
+    {
+     "has_default": false,
+     "name": "k",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "qualified_name": "ord_inner",
+   "returns": {
+    "kind": "int"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "union",
+    "members": [
+     {
+      "id": 22,
+      "kind": "class",
+      "name": "OrdA"
+     },
+     {
+      "id": 23,
+      "kind": "class",
+      "name": "OrdB"
+     }
+    ]
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 85,
+   "may_wait": true,
+   "method_of": null,
+   "name": "ord_outer",
+   "params": [
+    {
+     "has_default": false,
+     "name": "f",
+     "type": {
+      "exact": true,
+      "kind": "function",
+      "params": [
+       {
+        "kind": "int"
+       }
+      ],
+      "returns": {
+       "kind": "int"
+      },
+      "throws": {
+       "kind": "union",
+       "members": [
+        {
+         "id": 22,
+         "kind": "class",
+         "name": "OrdA"
+        },
+        {
+         "id": 23,
+         "kind": "class",
+         "name": "OrdB"
+        }
+       ]
+      }
+     }
+    },
+    {
+     "has_default": false,
+     "name": "k",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "qualified_name": "ord_outer",
+   "returns": {
+    "kind": "string"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 86,
+   "may_wait": false,
+   "method_of": null,
+   "name": "ord_num_inner",
+   "params": [
+    {
+     "has_default": false,
+     "name": "k",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "qualified_name": "ord_num_inner",
+   "returns": {
+    "kind": "int"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "union",
+    "members": [
+     {
+      "kind": "int"
+     },
+     {
+      "kind": "float"
+     }
+    ]
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 87,
+   "may_wait": true,
+   "method_of": null,
+   "name": "ord_num_outer",
+   "params": [
+    {
+     "has_default": false,
+     "name": "f",
+     "type": {
+      "exact": true,
+      "kind": "function",
+      "params": [
+       {
+        "kind": "int"
+       }
+      ],
+      "returns": {
+       "kind": "int"
+      },
+      "throws": {
+       "kind": "union",
+       "members": [
+        {
+         "kind": "float"
+        },
+        {
+         "kind": "int"
+        }
+       ]
+      }
+     }
+    },
+    {
+     "has_default": false,
+     "name": "k",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "qualified_name": "ord_num_outer",
+   "returns": {
+    "kind": "string"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 88,
+   "may_wait": true,
+   "method_of": null,
+   "name": "ord_lacks_outer",
+   "params": [
+    {
+     "has_default": false,
+     "name": "f",
+     "type": {
+      "exact": true,
+      "kind": "function",
+      "params": [
+       {
+        "kind": "int"
+       }
+      ],
+      "returns": {
+       "kind": "int"
+      },
+      "throws": {
+       "kind": "union",
+       "members": [
+        {
+         "id": 22,
+         "kind": "class",
+         "name": "OrdA"
+        },
+        {
+         "id": 15,
+         "kind": "class",
+         "name": "MyError"
+        }
+       ]
+      }
+     }
+    },
+    {
+     "has_default": false,
+     "name": "k",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "qualified_name": "ord_lacks_outer",
+   "returns": {
+    "kind": "string"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 89,
+   "may_wait": false,
+   "method_of": 1,
+   "name": "Counter.zero",
+   "params": [],
+   "qualified_name": "Counter.zero",
+   "returns": {
+    "id": 1,
+    "kind": "class",
+    "name": "Counter"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 90,
+   "may_wait": false,
+   "method_of": 1,
+   "name": "Counter.bump",
+   "params": [
+    {
+     "has_default": false,
+     "name": "self",
+     "type": {
+      "id": 1,
+      "kind": "class",
+      "name": "Counter"
+     }
+    },
+    {
+     "has_default": false,
+     "name": "by",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "qualified_name": "Counter.bump",
+   "returns": {
+    "id": 1,
+    "kind": "class",
+    "name": "Counter"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  },
+  {
+   "doc": "",
+   "id": 91,
+   "may_wait": true,
+   "method_of": 1,
+   "name": "Counter.wait_and_read",
+   "params": [
+    {
+     "has_default": false,
+     "name": "self",
+     "type": {
+      "id": 1,
+      "kind": "class",
+      "name": "Counter"
+     }
+    },
+    {
+     "has_default": false,
+     "name": "ms",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "qualified_name": "Counter.wait_and_read",
+   "returns": {
+    "kind": "int"
+   },
+   "returns_generic": false,
+   "throws": {
+    "kind": "never"
+   },
+   "type_params": 0
+  }
+ ],
+ "types": [
+  {
+   "id": 0,
+   "kind": "opaque",
+   "name": "Holder",
+   "qualified_name": "Holder"
+  },
+  {
+   "fields": [
+    {
+     "name": "n",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "id": 1,
+   "kind": "class",
+   "name": "Counter",
+   "qualified_name": "Counter",
+   "type_params": 0
+  },
+  {
+   "id": 2,
+   "kind": "opaque",
+   "name": "DurKeeper",
+   "qualified_name": "DurKeeper"
+  },
+  {
+   "fields": [
+    {
+     "name": "lat",
+     "type": {
+      "kind": "float"
+     }
+    },
+    {
+     "name": "lng",
+     "type": {
+      "kind": "float"
+     }
+    }
+   ],
+   "id": 3,
+   "kind": "class",
+   "name": "GeoPoint",
+   "qualified_name": "GeoPoint",
+   "type_params": 0
+  },
+  {
+   "fields": [
+    {
+     "name": "line1",
+     "type": {
+      "kind": "string"
+     }
+    },
+    {
+     "name": "line2",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "kind": "string"
+      }
+     }
+    },
+    {
+     "name": "city",
+     "type": {
+      "kind": "string"
+     }
+    },
+    {
+     "name": "region",
+     "type": {
+      "kind": "string"
+     }
+    },
+    {
+     "name": "postal_code",
+     "type": {
+      "kind": "string"
+     }
+    },
+    {
+     "name": "location",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "id": 3,
+       "kind": "class",
+       "name": "GeoPoint"
+      }
+     }
+    }
+   ],
+   "id": 4,
+   "kind": "class",
+   "name": "PostalAddress",
+   "qualified_name": "PostalAddress",
+   "type_params": 0
+  },
+  {
+   "fields": [
+    {
+     "name": "label",
+     "type": {
+      "kind": "string"
+     }
+    },
+    {
+     "name": "value",
+     "type": {
+      "kind": "string"
+     }
+    },
+    {
+     "name": "verified",
+     "type": {
+      "kind": "bool"
+     }
+    }
+   ],
+   "id": 5,
+   "kind": "class",
+   "name": "ContactMethod",
+   "qualified_name": "ContactMethod",
+   "type_params": 0
+  },
+  {
+   "fields": [
+    {
+     "name": "name",
+     "type": {
+      "kind": "string"
+     }
+    },
+    {
+     "name": "primary_contact",
+     "type": {
+      "id": 5,
+      "kind": "class",
+      "name": "ContactMethod"
+     }
+    },
+    {
+     "name": "backup_contacts",
+     "type": {
+      "kind": "list",
+      "of": {
+       "id": 5,
+       "kind": "class",
+       "name": "ContactMethod"
+      }
+     }
+    }
+   ],
+   "id": 6,
+   "kind": "class",
+   "name": "ProfileOwner",
+   "qualified_name": "ProfileOwner",
+   "type_params": 0
+  },
+  {
+   "fields": [
+    {
+     "name": "brand",
+     "type": {
+      "kind": "string"
+     }
+    },
+    {
+     "name": "last4",
+     "type": {
+      "kind": "string"
+     }
+    },
+    {
+     "name": "billing_address",
+     "type": {
+      "id": 4,
+      "kind": "class",
+      "name": "PostalAddress"
+     }
+    }
+   ],
+   "id": 7,
+   "kind": "class",
+   "name": "CardPayment",
+   "qualified_name": "CardPayment",
+   "type_params": 0
+  },
+  {
+   "fields": [
+    {
+     "name": "bank_name",
+     "type": {
+      "kind": "string"
+     }
+    },
+    {
+     "name": "routing_code",
+     "type": {
+      "kind": "string"
+     }
+    },
+    {
+     "name": "reference",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "kind": "string"
+      }
+     }
+    }
+   ],
+   "id": 8,
+   "kind": "class",
+   "name": "WirePayment",
+   "qualified_name": "WirePayment",
+   "type_params": 0
+  },
+  {
+   "fields": [
+    {
+     "name": "sku",
+     "type": {
+      "kind": "string"
+     }
+    },
+    {
+     "name": "quantity",
+     "type": {
+      "kind": "int"
+     }
+    },
+    {
+     "name": "unit_price",
+     "type": {
+      "kind": "float"
+     }
+    },
+    {
+     "name": "tags",
+     "type": {
+      "kind": "list",
+      "of": {
+       "kind": "string"
+      }
+     }
+    },
+    {
+     "name": "attributes",
+     "type": {
+      "key": {
+       "kind": "string"
+      },
+      "kind": "map",
+      "value": {
+       "kind": "string"
+      }
+     }
+    }
+   ],
+   "id": 9,
+   "kind": "class",
+   "name": "LineItem",
+   "qualified_name": "LineItem",
+   "type_params": 0
+  },
+  {
+   "fields": [
+    {
+     "name": "id",
+     "type": {
+      "kind": "string"
+     }
+    },
+    {
+     "name": "status",
+     "type": {
+      "kind": "union",
+      "members": [
+       {
+        "kind": "literal",
+        "value": "draft"
+       },
+       {
+        "kind": "literal",
+        "value": "sent"
+       },
+       {
+        "kind": "literal",
+        "value": "paid"
+       }
+      ]
+     }
+    },
+    {
+     "name": "items",
+     "type": {
+      "kind": "list",
+      "of": {
+       "id": 9,
+       "kind": "class",
+       "name": "LineItem"
+      }
+     }
+    },
+    {
+     "name": "payment",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "kind": "union",
+       "members": [
+        {
+         "id": 7,
+         "kind": "class",
+         "name": "CardPayment"
+        },
+        {
+         "id": 8,
+         "kind": "class",
+         "name": "WirePayment"
+        }
+       ]
+      }
+     }
+    },
+    {
+     "name": "notes",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "kind": "string"
+      }
+     }
+    }
+   ],
+   "id": 10,
+   "kind": "class",
+   "name": "Invoice",
+   "qualified_name": "Invoice",
+   "type_params": 0
+  },
+  {
+   "fields": [
+    {
+     "name": "actor",
+     "type": {
+      "kind": "string"
+     }
+    },
+    {
+     "name": "action",
+     "type": {
+      "kind": "union",
+      "members": [
+       {
+        "kind": "literal",
+        "value": "created"
+       },
+       {
+        "kind": "literal",
+        "value": "updated"
+       },
+       {
+        "kind": "literal",
+        "value": "approved"
+       }
+      ]
+     }
+    },
+    {
+     "name": "context",
+     "type": {
+      "key": {
+       "kind": "string"
+      },
+      "kind": "map",
+      "value": {
+       "kind": "string"
+      }
+     }
+    }
+   ],
+   "id": 11,
+   "kind": "class",
+   "name": "AuditEvent",
+   "qualified_name": "AuditEvent",
+   "type_params": 0
+  },
+  {
+   "fields": [
+    {
+     "name": "id",
+     "type": {
+      "kind": "string"
+     }
+    },
+    {
+     "name": "tier",
+     "type": {
+      "id": 24,
+      "kind": "enum",
+      "name": "AccountTier"
+     }
+    },
+    {
+     "name": "owner",
+     "type": {
+      "id": 6,
+      "kind": "class",
+      "name": "ProfileOwner"
+     }
+    },
+    {
+     "name": "addresses",
+     "type": {
+      "kind": "list",
+      "of": {
+       "id": 4,
+       "kind": "class",
+       "name": "PostalAddress"
+      }
+     }
+    },
+    {
+     "name": "invoices",
+     "type": {
+      "kind": "list",
+      "of": {
+       "id": 10,
+       "kind": "class",
+       "name": "Invoice"
+      }
+     }
+    },
+    {
+     "name": "audit_trail",
+     "type": {
+      "kind": "list",
+      "of": {
+       "id": 11,
+       "kind": "class",
+       "name": "AuditEvent"
+      }
+     }
+    },
+    {
+     "name": "metadata",
+     "type": {
+      "key": {
+       "kind": "string"
+      },
+      "kind": "map",
+      "value": {
+       "kind": "string"
+      }
+     }
+    },
+    {
+     "name": "featured",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "kind": "union",
+       "members": [
+        {
+         "id": 10,
+         "kind": "class",
+         "name": "Invoice"
+        },
+        {
+         "id": 4,
+         "kind": "class",
+         "name": "PostalAddress"
+        },
+        {
+         "kind": "string"
+        }
+       ]
+      }
+     }
+    },
+    {
+     "name": "flags",
+     "type": {
+      "kind": "list",
+      "of": {
+       "kind": "union",
+       "members": [
+        {
+         "kind": "int"
+        },
+        {
+         "kind": "string"
+        },
+        {
+         "kind": "bool"
+        }
+       ]
+      }
+     }
+    }
+   ],
+   "id": 12,
+   "kind": "class",
+   "name": "ComplexProfile",
+   "qualified_name": "ComplexProfile",
+   "type_params": 0
+  },
+  {
+   "fields": [
+    {
+     "name": "street",
+     "type": {
+      "kind": "string"
+     }
+    },
+    {
+     "name": "zip",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "id": 13,
+   "kind": "class",
+   "name": "Address",
+   "qualified_name": "Address",
+   "type_params": 0
+  },
+  {
+   "fields": [
+    {
+     "name": "name",
+     "type": {
+      "kind": "string"
+     }
+    },
+    {
+     "name": "age",
+     "type": {
+      "kind": "int"
+     }
+    },
+    {
+     "name": "tags",
+     "type": {
+      "kind": "list",
+      "of": {
+       "kind": "string"
+      }
+     }
+    },
+    {
+     "name": "address",
+     "type": {
+      "id": 13,
+      "kind": "class",
+      "name": "Address"
+     }
+    },
+    {
+     "name": "nick",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "kind": "string"
+      }
+     }
+    }
+   ],
+   "id": 14,
+   "kind": "class",
+   "name": "Person",
+   "qualified_name": "Person",
+   "type_params": 0
+  },
+  {
+   "fields": [
+    {
+     "name": "code",
+     "type": {
+      "kind": "int"
+     }
+    },
+    {
+     "name": "message",
+     "type": {
+      "kind": "string"
+     }
+    }
+   ],
+   "id": 15,
+   "kind": "class",
+   "name": "MyError",
+   "qualified_name": "MyError",
+   "type_params": 0
+  },
+  {
+   "fields": [
+    {
+     "name": "n",
+     "type": {
+      "kind": "int"
+     }
+    },
+    {
+     "name": "s",
+     "type": {
+      "kind": "string"
+     }
+    }
+   ],
+   "id": 16,
+   "kind": "class",
+   "name": "Inner2",
+   "qualified_name": "Inner2",
+   "type_params": 0
+  },
+  {
+   "fields": [
+    {
+     "name": "inner",
+     "type": {
+      "id": 16,
+      "kind": "class",
+      "name": "Inner2"
+     }
+    },
+    {
+     "name": "mood",
+     "type": {
+      "id": 25,
+      "kind": "enum",
+      "name": "Mood"
+     }
+    },
+    {
+     "name": "tag",
+     "type": {
+      "kind": "string"
+     }
+    }
+   ],
+   "id": 17,
+   "kind": "class",
+   "name": "Outer2",
+   "qualified_name": "Outer2",
+   "type_params": 0
+  },
+  {
+   "fields": [
+    {
+     "name": "inner",
+     "type": {
+      "id": 16,
+      "kind": "class",
+      "name": "Inner2"
+     }
+    },
+    {
+     "name": "mood",
+     "type": {
+      "id": 25,
+      "kind": "enum",
+      "name": "Mood"
+     }
+    }
+   ],
+   "id": 18,
+   "kind": "class",
+   "name": "Err2",
+   "qualified_name": "Err2",
+   "type_params": 0
+  },
+  {
+   "fields": [
+    {
+     "name": "k",
+     "type": {
+      "kind": "int"
+     }
+    },
+    {
+     "name": "old_name",
+     "type": {
+      "kind": "string"
+     }
+    }
+   ],
+   "id": 19,
+   "kind": "class",
+   "name": "Err3",
+   "qualified_name": "Err3",
+   "type_params": 0
+  },
+  {
+   "fields": [
+    {
+     "name": "a",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "kind": "int"
+      }
+     }
+    },
+    {
+     "name": "b",
+     "type": {
+      "kind": "string"
+     }
+    }
+   ],
+   "id": 20,
+   "kind": "class",
+   "name": "OptRen",
+   "qualified_name": "OptRen",
+   "type_params": 0
+  },
+  {
+   "fields": [
+    {
+     "name": "why",
+     "type": {
+      "kind": "string"
+     }
+    }
+   ],
+   "id": 21,
+   "kind": "class",
+   "name": "ErrB",
+   "qualified_name": "ErrB",
+   "type_params": 0
+  },
+  {
+   "fields": [
+    {
+     "name": "a",
+     "type": {
+      "kind": "string"
+     }
+    }
+   ],
+   "id": 22,
+   "kind": "class",
+   "name": "OrdA",
+   "qualified_name": "OrdA",
+   "type_params": 0
+  },
+  {
+   "fields": [
+    {
+     "name": "b",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "id": 23,
+   "kind": "class",
+   "name": "OrdB",
+   "qualified_name": "OrdB",
+   "type_params": 0
+  },
+  {
+   "id": 24,
+   "kind": "enum",
+   "name": "AccountTier",
+   "qualified_name": "AccountTier",
+   "variants": [
+    "Free",
+    "Pro",
+    "Enterprise"
+   ]
+  },
+  {
+   "id": 25,
+   "kind": "enum",
+   "name": "Mood",
+   "qualified_name": "Mood",
+   "variants": [
+    "Happy",
+    "Sad"
+   ]
+  },
+  {
+   "fields": [
+    {
+     "name": "message",
+     "type": {
+      "kind": "string"
+     }
+    },
+    {
+     "name": "class_name",
+     "type": {
+      "kind": "string"
+     }
+    },
+    {
+     "name": "language",
+     "type": {
+      "kind": "string"
+     }
+    },
+    {
+     "name": "traceback",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "kind": "string"
+      }
+     }
+    },
+    {
+     "name": "_handle",
+     "type": {
+      "kind": "host_value"
+     }
+    }
+   ],
+   "id": 26,
+   "kind": "class",
+   "name": "HostCallable",
+   "qualified_name": "baml.errors.HostCallable",
+   "type_params": 0
+  },
+  {
+   "fields": [
+    {
+     "name": "dividend",
+     "type": {
+      "kind": "union",
+      "members": [
+       {
+        "kind": "int"
+       },
+       {
+        "kind": "bigint"
+       }
+      ]
+     }
+    }
+   ],
+   "id": 27,
+   "kind": "class",
+   "name": "DivisionByZero",
+   "qualified_name": "baml.panics.DivisionByZero",
+   "type_params": 0
+  },
+  {
+   "fields": [
+    {
+     "name": "index",
+     "type": {
+      "kind": "int"
+     }
+    },
+    {
+     "name": "length",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "id": 28,
+   "kind": "class",
+   "name": "IndexOutOfBounds",
+   "qualified_name": "baml.panics.IndexOutOfBounds",
+   "type_params": 0
+  },
+  {
+   "fields": [
+    {
+     "name": "field_index",
+     "type": {
+      "kind": "int"
+     }
+    },
+    {
+     "name": "field_count",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "id": 29,
+   "kind": "class",
+   "name": "InvalidFieldAccess",
+   "qualified_name": "baml.panics.InvalidFieldAccess",
+   "type_params": 0
+  },
+  {
+   "fields": [
+    {
+     "name": "key",
+     "type": {
+      "kind": "string"
+     }
+    }
+   ],
+   "id": 30,
+   "kind": "class",
+   "name": "MapKeyNotFound",
+   "qualified_name": "baml.panics.MapKeyNotFound",
+   "type_params": 0
+  },
+  {
+   "fields": [
+    {
+     "name": "message",
+     "type": {
+      "kind": "string"
+     }
+    }
+   ],
+   "id": 31,
+   "kind": "class",
+   "name": "StackOverflow",
+   "qualified_name": "baml.panics.StackOverflow",
+   "type_params": 0
+  },
+  {
+   "fields": [
+    {
+     "name": "message",
+     "type": {
+      "kind": "string"
+     }
+    }
+   ],
+   "id": 32,
+   "kind": "class",
+   "name": "AssertionFailed",
+   "qualified_name": "baml.panics.AssertionFailed",
+   "type_params": 0
+  },
+  {
+   "fields": [
+    {
+     "name": "message",
+     "type": {
+      "kind": "string"
+     }
+    }
+   ],
+   "id": 33,
+   "kind": "class",
+   "name": "Unreachable",
+   "qualified_name": "baml.panics.Unreachable",
+   "type_params": 0
+  },
+  {
+   "fields": [
+    {
+     "name": "message",
+     "type": {
+      "kind": "string"
+     }
+    }
+   ],
+   "id": 34,
+   "kind": "class",
+   "name": "Cancelled",
+   "qualified_name": "baml.panics.Cancelled",
+   "type_params": 0
+  },
+  {
+   "fields": [
+    {
+     "name": "message",
+     "type": {
+      "kind": "string"
+     }
+    }
+   ],
+   "id": 35,
+   "kind": "class",
+   "name": "UserPanic",
+   "qualified_name": "baml.panics.UserPanic",
+   "type_params": 0
+  },
+  {
+   "fields": [
+    {
+     "name": "code",
+     "type": {
+      "kind": "int"
+     }
+    }
+   ],
+   "id": 36,
+   "kind": "class",
+   "name": "Exit",
+   "qualified_name": "baml.panics.Exit",
+   "type_params": 0
+  },
+  {
+   "fields": [
+    {
+     "name": "message",
+     "type": {
+      "kind": "string"
+     }
+    }
+   ],
+   "id": 37,
+   "kind": "class",
+   "name": "AllocFailure",
+   "qualified_name": "baml.panics.AllocFailure",
+   "type_params": 0
+  },
+  {
+   "fields": [
+    {
+     "name": "resource",
+     "type": {
+      "kind": "string"
+     }
+    },
+    {
+     "name": "message",
+     "type": {
+      "kind": "string"
+     }
+    }
+   ],
+   "id": 38,
+   "kind": "class",
+   "name": "HostUnavailable",
+   "qualified_name": "baml.panics.HostUnavailable",
+   "type_params": 0
+  },
+  {
+   "fields": [
+    {
+     "name": "message",
+     "type": {
+      "kind": "string"
+     }
+    }
+   ],
+   "id": 39,
+   "kind": "class",
+   "name": "NegativeBitShift",
+   "qualified_name": "baml.panics.NegativeBitShift",
+   "type_params": 0
+  },
+  {
+   "fields": [
+    {
+     "name": "message",
+     "type": {
+      "kind": "string"
+     }
+    }
+   ],
+   "id": 40,
+   "kind": "class",
+   "name": "SdkPanic",
+   "qualified_name": "baml.panics.SdkPanic",
+   "type_params": 0
+  },
+  {
+   "fields": [
+    {
+     "name": "message",
+     "type": {
+      "kind": "string"
+     }
+    },
+    {
+     "name": "class_name",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "kind": "string"
+      }
+     }
+    },
+    {
+     "name": "language",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "kind": "string"
+      }
+     }
+    }
+   ],
+   "id": 41,
+   "kind": "class",
+   "name": "HostContractViolation",
+   "qualified_name": "baml.panics.HostContractViolation",
+   "type_params": 0
+  },
+  {
+   "id": 42,
+   "kind": "host_value",
+   "name": "Value",
+   "qualified_name": "baml.host.Value"
+  },
+  {
+   "id": 43,
+   "kind": "opaque",
+   "name": "Duration",
+   "qualified_name": "baml.time.Duration"
+  },
+  {
+   "id": 44,
+   "kind": "opaque",
+   "name": "CancelToken",
+   "qualified_name": "baml.spawn.CancelToken"
+  }
+ ],
+ "_digest": "a1b0f3ffa2e7b047223790b79c82db7d9dfb04ac410f8282057d987134a86517"
+}
