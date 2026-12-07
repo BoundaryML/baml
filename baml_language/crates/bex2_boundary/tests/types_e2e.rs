@@ -372,7 +372,7 @@ fn methods_are_exported_with_their_class() {
         assert!(
             names[first_method..]
                 .iter()
-                .all(|n| n.starts_with("Counter.") || n.starts_with("Point."))
+                .all(|n| n.starts_with("Counter.") || n.starts_with("geo.Point."))
         );
         // And they run: `Counter { n: 5 }.bump(2)`.
         let (rc, r, out) = call(
