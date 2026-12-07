@@ -557,12 +557,14 @@ pub(crate) fn value_singleton_ty(w: &OSWorker, val: Value) -> Option<RealizedTy<
 /// Exact canonical membership test using `baml_type::normalize::TypeContext::is_subtype`
 /// (zero re-implemented subtyping!).
 pub(crate) fn value_fits_ty(w: &OSWorker, val: Value, expected: &RealizedTy<TypeHead>) -> bool {
-    let ctx = RuntimeTypeContext::from_worker(w);
-    let expected_ty = Ty::from(expected);
-    match value_singleton_ty(w, val) {
-        Some(val_ty) => ctx.is_subtype(&Ty::from(&val_ty), &expected_ty),
-        None => ctx.is_subtype(&Ty::Unknown, &expected_ty),
+    if matches!(expected, RealizedTy::Unknown) {
+        return true;
     }
+    let Some(val_ty) = value_singleton_ty(w, val) else {
+        return false;
+    };
+    let ctx = RuntimeTypeContext::from_worker(w);
+    ctx.is_subtype(&Ty::from(&val_ty), &Ty::from(expected))
 }
 
 /// Reads all `(String, Value)` entries from a BAML `map<string, V>` in insertion order.

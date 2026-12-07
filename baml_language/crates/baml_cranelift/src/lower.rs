@@ -4050,13 +4050,13 @@ impl<'a> FuncLowerer<'a, '_> {
         }
         let ty_ptr = match test {
             TypeTest::Class { class, args } => {
-                let key = TypeKey::Class(
-                    *class,
-                    args.iter()
-                        .map(|a| template_to_type_key(self.program, a))
-                        .collect(),
-                );
-                self.load_type_ptr(&key)
+                if args.is_empty() {
+                    self.load_type_ptr(&TypeKey::Class(*class, Vec::new()))
+                } else {
+                    let tmpl = TyTemplate::Class(*class, args.clone().into_boxed_slice());
+                    let ty_val = self.eval_ty_template_val(&tmpl, "TypeTest::Class")?;
+                    self.unpack_val(ty_val).1
+                }
             }
             TypeTest::Enum(id) => {
                 let key = TypeKey::Enum(*id);
