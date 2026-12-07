@@ -2889,7 +2889,6 @@ fn shared_opaque_objects_cross_as_handles() {
 }
 
 #[test]
-#[ignore = "track B: calls through a function value (target kind 1) are refused by the library until track B's worker adds them"]
 fn shared_function_values_by_handle() {
     let h = main_host();
     let add10 = handle_of(&h.returned(
@@ -2936,7 +2935,6 @@ fn shared_function_values_by_handle() {
 
 /// A handle kept across collections still names the same object.
 #[test]
-#[ignore = "track B: calls through a function value (target kind 1) are refused by the library until track B's worker adds them"]
 fn shared_handles_survive_collections() {
     let h = main_host();
     let tok = handle_of(&h.returned("make_token", h.sync("make_token", &[])));
@@ -3490,7 +3488,6 @@ fn shared_host_function_dropped_notice() {
 /// function only where that type is exact, a host reply against the declared
 /// result, a call through a handle only when its signature is known exactly.
 #[test]
-#[ignore = "track B: calls through a function value (target kind 1) are refused by the library until track B's worker adds them"]
 fn shared_function_values_are_checked_against_their_types() {
     let h = main_host();
     let add10 = handle_of(&h.returned(
@@ -6170,7 +6167,6 @@ fn member(member: u32, typed: W) -> Vec<u8> {
 /// type that is not a union, tag 16 stays refused.
 #[cfg(target_arch = "aarch64")]
 #[test]
-#[ignore = "track B: calls through a function value (target kind 1) are refused by the library until track B's worker adds them"]
 fn shared_member_form_in_replies_and_function_value_arguments() {
     let h = hv_host();
     // The Go worker's case: `(int) -> string | int`, member 1 (int) 7.
@@ -6541,7 +6537,6 @@ fn member_arg(m: u32, typed: W) -> Vec<u8> {
 /// arguments, which are refused).
 #[cfg(target_arch = "aarch64")]
 #[test]
-#[ignore = "track B: calls through a function value (target kind 1) are refused by the library until track B's worker adds them"]
 fn shared_host_function_ids_are_counted_like_tokens() {
     let h = hv_host();
     let mut sent = Vec::new();
@@ -6701,7 +6696,6 @@ fn shared_panic_replies_pass_on_what_the_library_reports() {
 /// `unknown` the value stays plain.
 #[cfg(target_arch = "aarch64")]
 #[test]
-#[ignore = "track B: calls through a function value (target kind 1) are refused by the library until track B's worker adds them"]
 fn shared_member_form_from_the_library() {
     let h = hv_host();
     let call = |make: &str, arg: Vec<u8>| -> Vec<u8> {
@@ -6808,7 +6802,6 @@ fn uv_args(token: u64) -> Vec<u8> {
 /// (against the released handle's missing type the scan stopped at tag 16).
 #[cfg(target_arch = "aarch64")]
 #[test]
-#[ignore = "track B: calls through a function value (target kind 1) are refused by the library until track B's worker adds them"]
 fn shared_released_function_value_arguments_are_counted() {
     let h = Host::load_with(&pack_shared("boundary_hv_one", HV_SRC), true, 1, 0);
     let mut sent = Vec::new();
@@ -6844,7 +6837,7 @@ fn shared_released_function_value_arguments_are_counted() {
 /// refused and its tokens are reported.
 #[cfg(all(target_arch = "aarch64", debug_assertions))]
 #[test]
-#[ignore = "track B: calls through a function value (target kind 1) are refused by the library until track B's worker adds them"]
+#[ignore = "track B: a target-kind-1 call refused because its handle was released before submit must report the host value tokens in its arguments (scan::callable_args with a FnTy of no params reads them plain); token 9301 gets no HOST_VALUE_DROPPED"]
 fn shared_function_value_released_while_decoding() {
     run_child_test(
         "child_released_while_decoding",
@@ -7159,7 +7152,6 @@ fn shared_many_reply_handles_released_at_once() {
 /// after the call, while the only worker is busy, still runs; cancelled
 /// before it is decoded, the pin goes and the arguments are counted.
 #[test]
-#[ignore = "track B: calls through a function value (target kind 1) are refused by the library until track B's worker adds them"]
 fn shared_function_value_target_released_after_call() {
     let (h, _one) = pins_host();
     let start = h.live_handles();
@@ -7238,7 +7230,6 @@ impl Host {
 /// functions alike. Only the bytes accepted before the release still read it.
 #[cfg(target_arch = "aarch64")]
 #[test]
-#[ignore = "track B: calls through a function value (target kind 1) are refused by the library until track B's worker adds them"]
 fn shared_released_handle_is_refused_when_named_again() {
     let (h, _one) = pins_host();
     let start = h.live_handles();

@@ -383,6 +383,10 @@ struct Iteration {
     /// `Iterator.next` of `ArrayIterator<T>` and `MapIterator<K, V>`.
     array_next: Option<FuncId>,
     map_next: Option<FuncId>,
+    /// `Map.keys`, `Map.values` and `Map.entries`: iterators over a map's
+    /// entries whose only closures project a pair (`pair.0`, `pair.1`), so
+    /// neither the call nor iterating what it returns can wait.
+    map_projections: Vec<FuncId>,
 }
 
 impl Iteration {
@@ -405,7 +409,20 @@ impl Iteration {
             })
         };
         let is_class = |c: Option<TypeDefId>| move |t: &TyTemplate| matches!(t, TyTemplate::Class(id, _) if Some(*id) == c);
+        let map_class = find_type(linked, "baml", &[], "Map");
+        let map_projections = linked
+            .funcs
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, lf))| {
+                matches!(&lf.key, FuncKey::Method { class, name }
+                    if Some(*class) == map_class
+                        && matches!(name.as_str(), "keys" | "values" | "entries"))
+            })
+            .map(|(i, _)| FuncId::new(i as u32))
+            .collect();
         Self {
+            map_projections,
             list_iter: method(iterable, &|t| matches!(t, TyTemplate::List(_)), "iter"),
             map_iter: method(iterable, &|t| matches!(t, TyTemplate::Map { .. }), "iter"),
             array_next: method(iterator, &is_class(array_it), "next"),
@@ -416,12 +433,53 @@ impl Iteration {
     }
 }
 
+/// Every function an interface call of `method` on nominal interface
+/// `iface` can reach: each implementation's own method, or the interface's
+/// default where an implementation does not provide it. `None` when that is
+/// not known: a structural interface (it has native implementations), an
+/// interface with no implementation in the program, or a method some
+/// implementation lacks with no default.
+fn interface_targets(
+    linked: &LinkedMirProgram,
+    iface: TypeDefId,
+    method: &str,
+) -> Option<Vec<FuncId>> {
+    let LocalTypeDecl::Interface(decl) = &linked.type_def(iface).1.decl else {
+        return None;
+    };
+    if decl.structural_default.is_some() {
+        return None;
+    }
+    let default = decl
+        .methods
+        .iter()
+        .find(|m| m.name.as_str() == method)
+        .and_then(|m| m.default);
+    let mut out = Vec::new();
+    for (_, rule) in linked
+        .impl_rules
+        .iter()
+        .filter(|(_, r)| r.interface == iface)
+    {
+        let provided = rule
+            .methods
+            .iter()
+            .find(|(n, _)| n.as_str() == method)
+            .map(|(_, f)| *f);
+        out.push(provided.or(default)?);
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 /// Which functions can wait (sleep, await, spawn, do I/O, call a function
 /// value or a Rust `async` function), transitively over direct calls.
-/// Conservative: an interface call or a call through a function value counts as waiting,
-/// except the two calls of a `for` over a list or a map (`Iterable.iter` on
-/// the container, `Iterator.next` on the iterator it returned), which go to
-/// the standard library's own iterators and are followed like direct calls.
+/// Conservative: a call through a function value counts as waiting. An
+/// interface call on a nominal interface is followed to every
+/// implementation of the method in the program (and the interface's
+/// default), so it waits only when one of them can; the two calls of a
+/// `for` over a list or a map (`Iterable.iter` on the container,
+/// `Iterator.next` on the iterator it returned) go straight to the
+/// standard library's own iterators.
 pub(crate) fn may_wait(linked: &LinkedMirProgram, count: usize) -> Vec<bool> {
     let it = Iteration::new(linked);
     let mut waits = vec![false; count];
@@ -450,6 +508,43 @@ pub(crate) fn may_wait(linked: &LinkedMirProgram, count: usize) -> Vec<bool> {
                 // Locals holding an iterator a list's or a map's `iter()`
                 // returned: `Some(true)` array, `Some(false)` map.
                 let mut iterators: HashMap<usize, bool> = HashMap::new();
+                // Locals holding an iterator `Map.keys` / `values` / `entries`
+                // returned, or its `iter()` (an iterator's own), to a fixpoint.
+                let mut projections: HashSet<usize> = HashSet::new();
+                loop {
+                    let before = projections.len();
+                    for bb in &body.blocks {
+                        match &bb.terminator {
+                            Some(Terminator::Call {
+                                callee: Operand::Constant(Constant::Function(f)),
+                                destination: Place::Local(dest),
+                                ..
+                            }) if it.map_projections.contains(f) => {
+                                projections.insert(dest.0);
+                            }
+                            Some(Terminator::VirtualCall {
+                                iface,
+                                method,
+                                args,
+                                self_arg,
+                                destination: Place::Local(dest),
+                                ..
+                            }) if Some(iface.name) == it.iterable
+                                && method == "iter"
+                                && args
+                                    .get(*self_arg)
+                                    .and_then(local_of)
+                                    .is_some_and(|r| projections.contains(&r)) =>
+                            {
+                                projections.insert(dest.0);
+                            }
+                            _ => {}
+                        }
+                    }
+                    if projections.len() == before {
+                        break;
+                    }
+                }
                 for bb in &body.blocks {
                     // `iter()` already resolved to the container's impl.
                     if let Some(Terminator::Call {
@@ -498,6 +593,13 @@ pub(crate) fn may_wait(linked: &LinkedMirProgram, count: usize) -> Vec<bool> {
                             ..
                         }) => {
                             let recv = args.get(*self_arg).and_then(local_of);
+                            // `iter` / `next` on a map projection: nothing that waits.
+                            if (Some(iface.name) == it.iterable && method == "iter"
+                                || Some(iface.name) == it.iterator && method == "next")
+                                && recv.is_some_and(|r| projections.contains(&r))
+                            {
+                                continue;
+                            }
                             let target = if Some(iface.name) == it.iterable && method == "iter" {
                                 match recv.and_then(|r| body.locals.get(r)).map(|l| &l.ty) {
                                     Some(RuntimeTy::List(_)) => it.list_iter,
@@ -515,7 +617,10 @@ pub(crate) fn may_wait(linked: &LinkedMirProgram, count: usize) -> Vec<bool> {
                             };
                             match target {
                                 Some(f) => edge(f),
-                                None => w = true,
+                                None => match interface_targets(linked, iface.name, method) {
+                                    Some(fs) => fs.into_iter().for_each(&mut edge),
+                                    None => w = true,
+                                },
                             }
                         }
                         Some(
@@ -527,7 +632,11 @@ pub(crate) fn may_wait(linked: &LinkedMirProgram, count: usize) -> Vec<bool> {
                         Some(Terminator::Call {
                             callee: Operand::Constant(Constant::Function(callee)),
                             ..
-                        }) => edge(*callee),
+                        }) if !it.map_projections.contains(callee) => edge(*callee),
+                        Some(Terminator::Call {
+                            callee: Operand::Constant(Constant::Function(_)),
+                            ..
+                        }) => {}
                         Some(Terminator::Call { .. }) => w = true,
                         _ => {}
                     }
