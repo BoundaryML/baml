@@ -20,7 +20,7 @@ cargo build -q -p baml_cli "${std[@]}"
 cargo build -q -p bex2_boundary --features library
 # `cargo test` below rebuilds this archive without `library`: keep a copy.
 cp "$target/debug/libbex2_boundary.a" "$out/libbex2_boundary.a"
-cargo test -q -p bex2_boundary --test skeleton_e2e --no-run
+cargo test -q -p bex2_boundary --tests --no-run
 
 export BAML_CLI="$target/debug/baml-cli"
 export BAML_BOUNDARY_LIB="$out/libbex2_boundary.a"
@@ -29,7 +29,7 @@ export BAML_NATIVE_STD_LIB_DIR="$target/debug"
 run() {
   echo "==> mode $1"
   shift
-  env "$@" cargo test -q -p bex2_boundary --test skeleton_e2e -- --test-threads=1
+  env "$@" cargo test -q -p bex2_boundary --tests -- --test-threads=1
 }
 case "$mode" in
   plain) run plain ;;

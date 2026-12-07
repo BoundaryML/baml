@@ -434,7 +434,7 @@ impl PackArgs {
             &boundary_lib,
             target_triple,
         )?;
-        let manifest = crate::native_shared::manifest_json(linked, &funcs);
+        let manifest = crate::boundary_manifest::manifest_json(linked, &funcs);
         crate::native_shared::link_shared_library(
             &native_obj.object,
             &manifest,

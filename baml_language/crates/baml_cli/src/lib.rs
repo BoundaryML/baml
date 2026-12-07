@@ -12,6 +12,7 @@
 
 pub(crate) mod agent_command;
 pub(crate) mod auth;
+pub(crate) mod boundary_manifest;
 pub(crate) mod build_record;
 pub(crate) mod check_command;
 pub(crate) mod cloud;
