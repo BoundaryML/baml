@@ -33,6 +33,12 @@ import { isMainThread } from "node:worker_threads";
 import { loadLibrary, OpenFailed, type NativeLib } from "./_baml_ffi.js";
 import {
   ArgError,
+  abortArgs,
+  badArgument,
+  encodeTyped,
+  fqnOf,
+  hostType,
+  setKey,
   BamlAbortError,
   BamlInvalidArgumentError,
   decodeTyped,
@@ -84,6 +90,9 @@ export interface Codecs {
   FUNCS: readonly string[];
   FUNC_ARITY: readonly number[];
   WHY: Readonly<Record<string, string>>;
+  /** FQN -> describe name of each generic function (absent in SDKs
+   * generated before generics). */
+  GENERIC?: Readonly<Record<string, string>>;
   SITES: string;
   SHAPES: string;
   OK: boolean[];
@@ -116,17 +125,816 @@ function unavailableError(fqn: string): NativeUnavailableError {
 }
 
 /** The binding of a function the native library cannot run (an LLM function,
- * a stream, a method, a handle type): calling it throws, with the reason. An
- * async binding returns a rejected promise, as any other failure would. */
-export function defineFunction(fqn: string, mode?: unknown, ..._rest: unknown[]): any {
+ * a stream, a handle type): calling it throws, with the reason. An async
+ * binding returns a rejected promise, as any other failure would. A generic
+ * function or method (`generics` names type parameters) runs through
+ * `baml_lib_instantiate` instead. */
+export function defineFunction(
+  fqn: string,
+  mode?: unknown,
+  required?: readonly string[],
+  optional?: readonly string[],
+  generics?: GenericParams,
+): any {
+  if ((generics?.typeParams?.length ?? 0) > 0) {
+    // A static method binds only its own parameters: the receiver that would
+    // carry the class's does not exist.
+    const g = new GenericFn(fqn, mode, required ?? [], optional ?? [], generics!.typeParams!, [], false);
+    return g.bind(undefined);
+  }
   if (mode === "async") return async (..._args: unknown[]) => Promise.reject(unavailableError(fqn));
   return (..._args: unknown[]) => {
     throw unavailableError(fqn);
   };
 }
 
-export function defineInstanceFunction(fqn: string, ...rest: unknown[]): any {
-  return defineFunction(fqn, ...rest);
+/** An instance method: the generated class field calls `.bind(this)` on it.
+ * Its class's type arguments come from the receiver's `$types`, its own from
+ * the call's `$types` option or the values, as today. */
+export function defineInstanceFunction(
+  fqn: string,
+  mode?: unknown,
+  required?: readonly string[],
+  optional?: readonly string[],
+  generics?: GenericParams,
+): any {
+  const own0 = generics?.typeParams ?? [];
+  const cls = generics?.classTypeParams ?? [];
+  if (own0.length > 0 || cls.length > 0) {
+    const g = new GenericFn(fqn, mode, (required ?? []).slice(1), optional ?? [], own0, cls, true);
+    return { bind: (self: unknown) => g.bind(self) };
+  }
+  const f = defineFunction(fqn, mode);
+  return { bind: () => f };
+}
+
+/** Generic-binding contract of a callable, as today's back end takes it:
+ * `typeParams` are the callee's own `<...>` (the `$types` option binds
+ * them), `classTypeParams` its generic class's (bound from the receiver's
+ * `$types` field). */
+export interface GenericParams {
+  typeParams?: readonly string[];
+  classTypeParams?: readonly string[];
+}
+
+// ---------------------------------------------------------------------------
+// Generic functions: a derived function per list of type arguments
+// (`baml_lib_instantiate`), its description driving the encode and decode.
+// ---------------------------------------------------------------------------
+
+const NOT_INSTANTIABLE = 9;
+
+/** What generic calls derive from one load of the library: a new load
+ * starts afresh (derived ids belong to one library state). */
+type GenState = {
+  derived: Map<string, [number | bigint, any]>;
+  entries: Map<string, any>;
+  hostNames: Map<unknown, string> | null;
+  byQn: Map<string, any>;
+};
+const genStates: WeakMap<State, GenState> = new WeakMap();
+
+function gen(st: State): GenState {
+  let g = genStates.get(st);
+  if (g === undefined) {
+    g = { derived: new Map(), entries: new Map(), hostNames: null, byQn: new Map() };
+    for (const t of st.describe.types) g.byQn.set(t.qualified_name, t);
+    genStates.set(st, g);
+  }
+  return g;
+}
+
+/** Host class or enum -> describe name. */
+function hostNames(st: State): Map<unknown, string> {
+  const g = gen(st);
+  if (g.hostNames === null) {
+    g.hostNames = new Map();
+    for (const qn of Object.keys(registry.names)) {
+      const h = hostType(qn);
+      if (h !== undefined && h !== null && (typeof h === "function" || typeof h === "object")) g.hostNames.set(h, qn);
+    }
+  }
+  return g.hostNames;
+}
+
+/** A stable key of a describe type (equality of two types). */
+function tkey(t: any): string {
+  if (t === null || typeof t !== "object") return JSON.stringify(t);
+  if (Array.isArray(t)) return `[${t.map(tkey).join(",")}]`;
+  return `{${Object.keys(t)
+    .filter((k) => k !== "id" && k !== "name")
+    .sort()
+    .map((k) => `${JSON.stringify(k)}:${tkey(t[k])}`)
+    .join(",")}}`;
+}
+
+function unsupportedToken(token: unknown): never {
+  const rendered =
+    typeof token === "function" ? token.name || "<anonymous constructor>" : Object.prototype.toString.call(token);
+  throw new TypeError(`unsupported TypeScript type token: ${rendered}`);
+}
+
+const PRIMITIVE_TOKENS = new Set(["int", "float", "string", "bool", "null", "bytes", "bigint"]);
+
+/** A type token (`'int'`, `{ list: T }`, a generated class...) as a
+ * describe type, as `baml_lib_instantiate` takes type arguments. */
+function descOfToken(st: State, token: any): any {
+  if (token === String) return { kind: "string" };
+  if (token === Boolean) return { kind: "bool" };
+  if (token === BigInt) return { kind: "bigint" };
+  if (token === Uint8Array) return { kind: "bytes" };
+  if (typeof token === "string") {
+    if (PRIMITIVE_TOKENS.has(token)) return { kind: token };
+    return unsupportedToken(token);
+  }
+  if (typeof token === "function") return namedDesc(st, token, []);
+  if (token !== null && typeof token === "object") {
+    if ("class" in token) {
+      const args = token.args === undefined ? [] : token.args;
+      if (!Array.isArray(args)) return unsupportedToken(token);
+      return namedDesc(st, token.class, args);
+    }
+    if ("list" in token) return { kind: "list", of: descOfToken(st, token.list) };
+    if ("map" in token) {
+      if (!Array.isArray(token.map) || token.map.length !== 2) return unsupportedToken(token);
+      return { kind: "map", key: descOfToken(st, token.map[0]), value: descOfToken(st, token.map[1]) };
+    }
+    if ("optional" in token) return { kind: "optional", of: descOfToken(st, token.optional) };
+    if ("union" in token) {
+      if (!Array.isArray(token.union)) return unsupportedToken(token);
+      return { kind: "union", members: token.union.map((m: any) => descOfToken(st, m)) };
+    }
+    if ("tuple" in token) {
+      if (!Array.isArray(token.tuple) || token.tuple.length === 0) return unsupportedToken(token);
+      return { kind: "tuple", items: token.tuple.map((m: any) => descOfToken(st, m)) };
+    }
+    if (hostNames(st).has(token)) return namedDesc(st, token, []);
+  }
+  return unsupportedToken(token);
+}
+
+function namedDesc(st: State, host: unknown, args: readonly unknown[]): any {
+  const qn = hostNames(st).get(host);
+  if (qn === undefined) return unsupportedToken(host);
+  const t = gen(st).byQn.get(qn);
+  const node: any = { kind: t?.kind === "enum" ? "enum" : "class", qualified_name: qn };
+  if (args.length > 0) node.args = args.map((a) => descOfToken(st, a));
+  return node;
+}
+
+/** A describe type as today's type token (a generic instance's `$types`);
+ * undefined when it has none. */
+function tokenOfDesc(st: State, t: any): any {
+  switch (t?.kind) {
+    case "int":
+    case "float":
+    case "string":
+    case "bool":
+    case "null":
+    case "bytes":
+      return t.kind;
+    case "bigint":
+      return BigInt;
+    case "list": {
+      const of = tokenOfDesc(st, t.of);
+      return of === undefined ? undefined : { list: of };
+    }
+    case "map": {
+      const k = tokenOfDesc(st, t.key);
+      const v = tokenOfDesc(st, t.value);
+      return k === undefined || v === undefined ? undefined : { map: [k, v] };
+    }
+    case "optional": {
+      const of = tokenOfDesc(st, t.of);
+      return of === undefined ? undefined : { optional: of };
+    }
+    case "tuple":
+    case "union": {
+      const items = (t.kind === "tuple" ? t.items : t.members).map((x: any) => tokenOfDesc(st, x));
+      if (items.some((x: any) => x === undefined)) return undefined;
+      return t.kind === "tuple" ? { tuple: items } : { union: items };
+    }
+    case "class":
+    case "enum": {
+      const qn = t.id !== undefined ? st.describe.types[t.id]?.qualified_name : t.qualified_name;
+      const host = qn === undefined ? undefined : hostType(qn);
+      if (host === undefined || host === null) return undefined;
+      if (!t.args || t.args.length === 0) return host;
+      const args = t.args.map((a: any) => tokenOfDesc(st, a));
+      return args.some((a: any) => a === undefined) ? undefined : { class: host, args };
+    }
+  }
+  return undefined;
+}
+
+/** The join of describe types a position showed: one type, or a flat union
+ * of the distinct ones in order (null when there are none). */
+function join(types: any[]): any {
+  const out: any[] = [];
+  const keys = new Set<string>();
+  for (const t of types) {
+    for (const m of t.kind === "union" ? t.members : [t]) {
+      const k = tkey(m);
+      if (!keys.has(k)) {
+        keys.add(k);
+        out.push(m);
+      }
+    }
+  }
+  if (out.length === 0) return null;
+  const nullable = keys.has(tkey({ kind: "null" })) && out.length > 1;
+  const rest = nullable ? out.filter((m) => m.kind !== "null") : out;
+  const core = rest.length === 1 ? rest[0] : { kind: "union", members: rest };
+  return nullable ? { kind: "optional", of: core } : core;
+}
+
+const TWO63 = 9223372036854775808;
+
+/** The generated class of an instance (through its prototype chain) and
+ * its describe name, or undefined. */
+function classOfValue(st: State, v: object): [any, string] | undefined {
+  const names = hostNames(st);
+  for (let p = Object.getPrototypeOf(v); p !== null && p !== Object.prototype; p = Object.getPrototypeOf(p)) {
+    const ctor = Object.getOwnPropertyDescriptor(p, "constructor")?.value;
+    const qn = names.get(ctor);
+    if (qn !== undefined) return [ctor, qn];
+  }
+  return undefined;
+}
+
+/** The type a host value has, as a describe type (for inference); null
+ * when the value says nothing (an empty container, an object the library
+ * lists no class for). */
+function descOfValue(st: State, v: any): any {
+  if (v === null || v === undefined) return { kind: "null" };
+  switch (typeof v) {
+    case "boolean":
+      return { kind: "bool" };
+    case "number":
+      return Number.isInteger(v) && v >= -TWO63 && v < TWO63 ? { kind: "int" } : { kind: "float" };
+    case "string":
+      return { kind: "string" };
+    case "bigint":
+      return { kind: "bigint" };
+    case "function":
+      return null;
+  }
+  if (v instanceof Uint8Array) return { kind: "bytes" };
+  if (Array.isArray(v)) {
+    const el = join(v.map((x) => descOfValue(st, x)).filter((t) => t !== null));
+    return el === null ? null : { kind: "list", of: el };
+  }
+  const proto = Object.getPrototypeOf(v);
+  if (proto === Object.prototype || proto === null) {
+    const el = join(
+      Object.keys(v)
+        .map((k) => descOfValue(st, v[k]))
+        .filter((t) => t !== null),
+    );
+    return el === null ? null : { kind: "map", key: { kind: "string" }, value: el };
+  }
+  const found = classOfValue(st, v);
+  if (found === undefined) {
+    // As today: a host object with no BAML form is refused before the call.
+    if (v instanceof HostValue || owners.has(v)) return null;
+    throw new NoBamlType(Object.getPrototypeOf(v)?.constructor?.name || "Object");
+  }
+  const [ctor, qn] = found;
+  const entry = gen(st).byQn.get(qn);
+  const node: any = { kind: entry?.kind === "enum" ? "enum" : "class", qualified_name: qn };
+  const n = entry?.type_params ?? 0;
+  if (n > 0) {
+    // Its type arguments from `$types` when it carries them all, else from
+    // its fields, as today's engine reads them.
+    const names: readonly string[] | undefined = ctor.$generic;
+    const tys = receiverTypes(v);
+    if (names !== undefined && tys !== undefined && names.every((x) => tys[x] !== undefined)) {
+      node.args = names.map((x) => descOfToken(st, tys[x]));
+      return node;
+    }
+    const obs: [any, boolean][][] = Array.from({ length: n }, () => []);
+    for (const f of entry.fields ?? []) infer(st, f.type, own(v, f.name), obs, false);
+    const args: any[] = [];
+    for (const o of obs) {
+      const got = resolveObs(o, null);
+      if (got === null) return node;
+      args.push(got);
+    }
+    node.args = args;
+  }
+  return node;
+}
+
+/** A value inference cannot type: an object with no BAML form. */
+class NoBamlType extends TypeError {}
+
+function isParam(t: any): boolean {
+  return t?.kind === "erased" && t.type_param !== undefined;
+}
+
+/** Records, per type parameter `tmpl` mentions, the type the host value `v`
+ * shows there and whether the position is invariant (inside a container or
+ * a class argument). */
+function infer(st: State, tmpl: any, v: any, obs: [any, boolean][][], invariant: boolean): void {
+  const k = tmpl?.kind;
+  if (isParam(tmpl)) {
+    const t = descOfValue(st, v);
+    if (tmpl.type_param < obs.length && t !== null) obs[tmpl.type_param].push([t, invariant]);
+    return;
+  }
+  if (k === "optional") {
+    if (v === null || v === undefined) {
+      // A null under `T | ... | null`: the parameters only that union names
+      // bind `never` unless something else binds them.
+      const inner = tmpl.of;
+      for (const m of inner.kind === "union" ? inner.members : [inner]) {
+        if (isParam(m) && m.type_param < obs.length) obs[m.type_param].push([{ kind: "never" }, false]);
+      }
+      return;
+    }
+    return infer(st, tmpl.of, v, obs, invariant);
+  }
+  if (v === null || v === undefined) return;
+  if (k === "list" && Array.isArray(v)) {
+    const el = descOfValue(st, v);
+    if (el !== null && isParam(tmpl.of)) record(tmpl.of, el.of, obs, true);
+    else for (const x of v) infer(st, tmpl.of, x, obs, true);
+  } else if (k === "map" && typeof v === "object" && !Array.isArray(v)) {
+    const el = descOfValue(st, v);
+    if (el !== null && el.kind === "map" && isParam(tmpl.value)) record(tmpl.value, el.value, obs, true);
+    else for (const key of Object.keys(v)) infer(st, tmpl.value, v[key], obs, true);
+  } else if (k === "tuple" && Array.isArray(v)) {
+    tmpl.items.forEach((t: any, i: number) => {
+      if (i < v.length) infer(st, t, v[i], obs, invariant);
+    });
+  } else if (k === "union") {
+    const params = tmpl.members.filter(isParam);
+    // With two parameters in one union a value cannot say which it is.
+    if (params.length === 1) {
+      const got = descOfValue(st, v);
+      const concrete = new Set(tmpl.members.filter((m: any) => !isParam(m)).map(tkey));
+      if (got !== null && !concrete.has(tkey(got))) infer(st, params[0], v, obs, invariant);
+      // A concrete sibling takes the value: nothing pins the parameter,
+      // which binds `never` unless something else does.
+      else if (got !== null && params[0].type_param < obs.length) obs[params[0].type_param].push([{ kind: "never" }, false]);
+    }
+  } else if (k === "class" && tmpl.args?.length) {
+    const got = descOfValue(st, v);
+    if (got?.args) tmpl.args.forEach((t: any, i: number) => i < got.args.length && record(t, got.args[i], obs, true));
+  }
+}
+
+/** `t` (a describe type) seen where `tmpl` stands. */
+function record(tmpl: any, t: any, obs: [any, boolean][][], invariant: boolean): void {
+  if (isParam(tmpl)) {
+    if (tmpl.type_param < obs.length) obs[tmpl.type_param].push([t, invariant]);
+  } else if (tmpl?.kind === t?.kind) {
+    for (const key of ["of", "key", "value"]) {
+      if (tmpl[key] !== undefined && t[key] !== undefined) record(tmpl[key], t[key], obs, true);
+    }
+    const a = tmpl.args ?? [];
+    const b = t.args ?? [];
+    for (let i = 0; i < Math.min(a.length, b.length); i++) record(a[i], b[i], obs, true);
+  }
+}
+
+/** One type parameter's binding from its observations: the invariant ones
+ * must agree and take every covariant one; covariant ones alone join.
+ * `conflict(detail)` throws when they cannot be reconciled. */
+function resolveObs(o: [any, boolean][], conflict: ((detail: string) => never) | null): any {
+  const inv: any[] = [];
+  for (const [t, invariant] of o) if (invariant && !inv.some((x) => tkey(x) === tkey(t))) inv.push(t);
+  const cov = o.filter(([t, invariant]) => !invariant && t.kind !== "never").map(([t]) => t);
+  if (inv.length > 1) {
+    if (conflict !== null) conflict(`It was seen as ${JSON.stringify(inv[0])} and as ${JSON.stringify(inv[1])}.`);
+    return null;
+  }
+  if (inv.length === 1) {
+    const allowed = new Set((inv[0].kind === "union" ? inv[0].members : [inv[0]]).map(tkey));
+    for (const t of cov) {
+      if (tkey(t) !== tkey(inv[0]) && !allowed.has(tkey(t))) {
+        if (conflict !== null) conflict(`It was seen as ${JSON.stringify(inv[0])} and as ${JSON.stringify(t)}.`);
+        return null;
+      }
+    }
+    return inv[0];
+  }
+  if (cov.length > 0) return join(cov);
+  if (o.some(([t]) => t.kind === "never")) return { kind: "never" };
+  return null;
+}
+
+/** `t` with each type parameter `i` replaced by `args[i]` (a class's fields
+ * over its parameters). */
+function subst(t: any, args: readonly any[]): any {
+  if (Array.isArray(t)) return t.map((x) => subst(x, args));
+  if (t === null || typeof t !== "object") return t;
+  if (isParam(t) && t.type_param < args.length) return args[t.type_param];
+  const out: any = {};
+  for (const k of Object.keys(t)) out[k] = subst(t[k], args);
+  return out;
+}
+
+/** `v` in the typed form of the describe type `t`, following generic class
+ * arguments into fields. */
+function encGen(st: State, t: any, v: any, w: Writer): void {
+  switch (t.kind) {
+    case "optional":
+      if (v === null || v === undefined) return w.u8(0);
+      w.u8(1);
+      return encGen(st, t.of, v, w);
+    case "never":
+      if (v !== null && v !== undefined) throw new ArgError(`${describeValue(v)} cannot cross as never`);
+      return;
+    case "union": {
+      const i = genericMember(st, t.members, v);
+      if (i < 0) return encAny(v, w);
+      // An instance of a generic class names its member (tag 16): the
+      // self-describing form has no place for its type arguments.
+      w.u8(16);
+      w.u32(i);
+      return encGen(st, t.members[i], v, w);
+    }
+    case "list": {
+      if (!Array.isArray(v)) throw new ArgError(`expected an array, got ${describeValue(v)}`);
+      const n = v.length;
+      w.u32(n);
+      for (let i = 0; i < n; i++) encGen(st, t.of, v[i], w);
+      return;
+    }
+    case "map": {
+      const proto = v !== null && typeof v === "object" ? Object.getPrototypeOf(v) : undefined;
+      if (proto !== Object.prototype && proto !== null) throw new ArgError(`expected a map, got ${describeValue(v)}`);
+      const keys = Object.keys(v);
+      w.u32(keys.length);
+      for (const k of keys) {
+        encGen(st, t.key, k, w);
+        encGen(st, t.value, v[k], w);
+      }
+      return;
+    }
+    case "tuple": {
+      if (!Array.isArray(v) || v.length !== t.items.length) throw new ArgError(`expected a tuple of ${t.items.length}`);
+      for (let i = 0; i < t.items.length; i++) encGen(st, t.items[i], v[i], w);
+      return;
+    }
+    case "class": {
+      const entry = registry.types[t.id];
+      const host = entry === undefined ? undefined : hostType(entry.qualified_name);
+      if (!t.args || t.args.length === 0) {
+        // The SDK's own encoder of the class when it has one (it takes an
+        // instance, with its method fields, or a plain object).
+        const c = host === undefined ? undefined : registry.sdClass.get(host);
+        if (c !== undefined) return c[1](v, w);
+        return encodeTyped(t, v, w);
+      }
+      if (v === null || typeof v !== "object") throw new ArgError(`expected a ${entry.qualified_name}, got ${describeValue(v)}`);
+      const names: string[] = (entry.fields ?? []).map((f: any) => f.name);
+      // An instance's own keys include its method fields.
+      const extra = typeof host === "function" && v instanceof host ? [] : Object.keys(v).filter((k) => !names.includes(k));
+      if (registry.bad.has(entry.qualified_name) || extra.length > 0) {
+        throw new ArgError(
+          `${entry.qualified_name} cannot be sent: the library was built from another version of the program ` +
+            `(fields [${names}] in the library, [${Object.keys(v)}] in this value)`,
+        );
+      }
+      for (const f of entry.fields ?? []) {
+        const ft = subst(f.type, t.args);
+        const x = own(v, f.name);
+        if (x === undefined && ft.kind !== "optional" && ft.kind !== "null") {
+          throw new ArgError(`${entry.qualified_name} requires field \`${f.name}\``);
+        }
+        encGen(st, ft, x, w);
+      }
+      return;
+    }
+  }
+  return encodeTyped(t, v, w);
+}
+
+/** A describe type with classes and enums by qualified name (ids and
+ * display names dropped), for comparing types. */
+function normT(t: any): any {
+  if (Array.isArray(t)) return t.map(normT);
+  if (t === null || typeof t !== "object") return t;
+  const out: any = {};
+  for (const k of Object.keys(t)) if (k !== "id" && k !== "name") out[k] = normT(t[k]);
+  if (t.id !== undefined && (t.kind === "class" || t.kind === "enum")) out.qualified_name = registry.types[t.id]?.qualified_name;
+  return out;
+}
+
+/** The member index of a union that an instance of a generic class is, or
+ * -1 (anything else crosses self-describing). */
+function genericMember(st: State, members: any[], v: any): number {
+  if (v === null || typeof v !== "object" || Array.isArray(v)) return -1;
+  let got: any;
+  try {
+    got = descOfValue(st, v);
+  } catch {
+    return -1;
+  }
+  if (got?.kind !== "class" || !(gen(st).byQn.get(got.qualified_name)?.type_params > 0)) return -1;
+  const want = tkey(normT(got));
+  const same: number[] = [];
+  members.forEach((m, i) => {
+    if (m.kind === "class" && normT(m).qualified_name === got.qualified_name) same.push(i);
+  });
+  for (const i of same) if (tkey(normT(members[i])) === want) return i;
+  return same.length === 1 ? same[0] : -1;
+}
+
+/** A value in the typed form of the describe type `t` (library to host). */
+function decGen(st: State, t: any, r: Reader): unknown {
+  switch (t.kind) {
+    case "optional":
+      return r.u8() ? decGen(st, t.of, r) : null;
+    case "list": {
+      const n = r.u32();
+      const out: unknown[] = new Array(n);
+      for (let i = 0; i < n; i++) out[i] = decGen(st, t.of, r);
+      return out;
+    }
+    case "map": {
+      const n = r.u32();
+      const out: Record<string, unknown> = Object.create(null);
+      for (let i = 0; i < n; i++) {
+        const k = decGen(st, t.key, r);
+        setKey(out, String(k), decGen(st, t.value, r));
+      }
+      return out;
+    }
+    case "tuple":
+      return t.items.map((item: any) => decGen(st, item, r));
+    case "union":
+      return decGen(st, t.members[r.u32()], r);
+    case "class": {
+      if (!t.args || t.args.length === 0) break;
+      const entry = registry.types[t.id];
+      const fields: Record<string, unknown> = {};
+      for (const f of entry.fields ?? []) setKey(fields, f.name, decGen(st, subst(f.type, t.args), r));
+      const qn = entry.qualified_name;
+      const cls = registry.bad.has(qn) ? undefined : hostType(qn);
+      if (typeof cls !== "function") return new NativeObject(fqnOf(qn), fields);
+      if (!registry.classQn.has(cls)) registry.classQn.set(cls, qn);
+      // `new`, as the generated decoders build instances: a class's instance
+      // methods are fields its constructor binds.
+      const o = new cls({});
+      for (const k of Object.keys(fields)) setKey(o, k, fields[k]);
+      const names: readonly string[] | undefined = cls.$generic;
+      const tokens = t.args.map((a: any) => tokenOfDesc(st, a));
+      if (names !== undefined && names.length === tokens.length && tokens.every((x: any) => x !== undefined)) {
+        const types: Record<string, unknown> = {};
+        names.forEach((n, i) => (types[n] = tokens[i]));
+        Object.defineProperty(o, "$types", { value: types, enumerable: false, writable: true, configurable: true });
+      }
+      return o;
+    }
+  }
+  return decodeTyped(t, r);
+}
+
+/** The derived function of generic function `fid` for `targs` (describe
+ * types): its id and description, cached on the library state. */
+function instantiate(st: State, fid: number, targs: any[]): [number | bigint, any] {
+  const g = gen(st);
+  const raw = JSON.stringify(targs);
+  const key = `${fid}\u0000${raw}`;
+  const hit = g.derived.get(key);
+  if (hit !== undefined) return hit;
+  const f = st.lib.instantiate;
+  if (f === undefined) {
+    throw new NativeUnavailableError(
+      `generic functions are not available with the library ${st.path}: it has no baml_lib_instantiate (repack it with this BAML)`,
+    );
+  }
+  const args = Buffer.from(raw, "utf8");
+  const derived = Buffer.alloc(8);
+  const len = Buffer.alloc(8);
+  let cap = 1 << 14;
+  let out: Buffer;
+  let rc: number;
+  for (;;) {
+    out = Buffer.alloc(cap);
+    rc = f(fid, args, derived, out, cap, len);
+    const n = Number(len.readBigUInt64LE(0));
+    if (rc === TOO_SMALL && n > cap) {
+      cap = n;
+      continue;
+    }
+    out = out.subarray(0, Math.min(n, cap));
+    break;
+  }
+  const text = out.toString("utf8");
+  if (rc === NOT_INSTANTIABLE) throw new TypeError(text);
+  if (rc !== OK) throw new Error(`baml_lib_instantiate failed (${rc}): ${text}`);
+  const id = derived.readBigUInt64LE(0);
+  const res: [number | bigint, any] = [id <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(id) : id, JSON.parse(text)];
+  g.derived.set(key, res);
+  return res;
+}
+
+/** The generic function's describe entry: a free function by name, a
+ * method by its class (`method_of`) and its own name. */
+function genericEntry(st: State, dname: string): any {
+  const g = gen(st);
+  let e = g.entries.get(dname);
+  if (e !== undefined) return e;
+  const dot = dname.lastIndexOf(".");
+  const clsQn = dname.slice(0, dot);
+  const meth = dname.slice(dot + 1);
+  for (const f of st.describe.functions) {
+    const mo = f.method_of;
+    if (mo !== null && mo !== undefined) {
+      if (st.describe.types[mo]?.qualified_name === clsQn && String(f.name).split(".").pop() === meth) {
+        e = f;
+        break;
+      }
+    } else if (f.name === dname || f.qualified_name === dname) {
+      e = f;
+    }
+  }
+  if (e === undefined) {
+    throw new NativeUnavailableError(`\`${dname}\` is not available on the native back end: the library does not export it`);
+  }
+  g.entries.set(dname, e);
+  return e;
+}
+
+/** The `$types` field of a generic receiver (its class's type arguments by
+ * name), or undefined when it carries none. */
+function receiverTypes(self: unknown): Record<string, unknown> | undefined {
+  if (self !== null && typeof self === "object") {
+    const t = (self as { $types?: unknown }).$types;
+    if (t !== null && typeof t === "object") return t as Record<string, unknown>;
+  }
+  return undefined;
+}
+
+/** The caller's `$types` option on the callee's own parameters, in
+ * declaration order; today's checks and messages. */
+function resolveTypesOption(typesOpt: unknown, typeParams: readonly string[]): [string, unknown][] {
+  if (typeParams.length === 0) {
+    if (typesOpt !== undefined && typesOpt !== null) {
+      throw new TypeError(
+        "$types is not accepted here: this function/method declares no generic type parameters of its own",
+      );
+    }
+    return [];
+  }
+  if (typesOpt === undefined || typesOpt === null) return [];
+  const example = `{ ${JSON.stringify(typeParams[0])}: 'int' }`;
+  if (typeof typesOpt !== "object" || Array.isArray(typesOpt)) {
+    throw new TypeError(
+      `$types must be an object mapping type-parameter names to types (e.g. $types: ${example}); got ${typeof typesOpt}`,
+    );
+  }
+  const obj = typesOpt as Record<string, unknown>;
+  const extra = Object.keys(obj).filter((k) => !typeParams.includes(k));
+  if (extra.length) {
+    throw new TypeError(
+      `$types has unknown type parameter(s) ${JSON.stringify(extra)}; expected ${JSON.stringify(typeParams)}.`,
+    );
+  }
+  return typeParams.filter((n) => obj[n] !== undefined).map((n) => [n, obj[n]]);
+}
+
+/** One generic function or method: each call binds its type arguments
+ * (given, from the receiver, or inferred from the values), derives the
+ * function for them once per library state, and calls it. */
+class GenericFn {
+  readonly name: string;
+  constructor(
+    readonly fqn: string,
+    readonly mode: unknown,
+    readonly required: readonly string[],
+    readonly optional: readonly string[],
+    readonly typeParams: readonly string[],
+    readonly classTypeParams: readonly string[],
+    readonly instance: boolean,
+  ) {
+    this.name = fqn.split(".").pop()!;
+    if (mode !== "sync" && mode !== "async") throw new Error(`mode must be 'sync' or 'async', got ${JSON.stringify(mode)}`);
+  }
+
+  bind(self: unknown): (...args: unknown[]) => unknown {
+    if (this.mode === "async") {
+      return async (...args: unknown[]) => {
+        const [st, derived, bytes, frame, ctl, dec, throwsType] = this.prepare(self, args);
+        return await st.runAsync(0, derived, bytes, frame, ctl, this.fqn, dec, throwsType);
+      };
+    }
+    return (...args: unknown[]) => {
+      const [st, derived, bytes, frame, ctl, dec, throwsType] = this.prepare(self, args);
+      const r = st.runSync(0, derived, bytes, frame, ctl, this.fqn, throwsType);
+      st.decoding++;
+      try {
+        return dec(r);
+      } finally {
+        st.decoding--;
+      }
+    };
+  }
+
+  private typeArgs(st: State, entry: any, self: unknown, kwargs: Map<string, unknown>, typesOpt: unknown): any[] {
+    const names: string[] = entry.type_param_names ?? [...this.classTypeParams, ...this.typeParams];
+    const ncls = Math.max(0, names.length - this.typeParams.length);
+    const bound: any[] = new Array(names.length).fill(null);
+    const recv = this.instance && this.classTypeParams.length > 0 ? receiverTypes(self) : undefined;
+    if (recv !== undefined) {
+      for (let i = 0; i < ncls; i++) {
+        const token = recv[this.classTypeParams[i] ?? names[i]];
+        if (token !== undefined) bound[i] = descOfToken(st, token);
+      }
+    }
+    const given = resolveTypesOption(typesOpt, this.typeParams);
+    if (given.length > 0 && this.instance && this.classTypeParams.length > 0 && recv === undefined) {
+      throw new TypeError(
+        "$types on a generic method requires a generic receiver carrying its class type args (a `$types` field on the instance)",
+      );
+    }
+    for (const [n, token] of given) bound[ncls + this.typeParams.indexOf(n)] = descOfToken(st, token);
+    const obs: [any, boolean][][] = names.map(() => []);
+    for (const p of entry.params ?? []) {
+      if (!kwargs.has(p.name)) continue;
+      try {
+        infer(st, p.type, kwargs.get(p.name), obs, false);
+      } catch (e) {
+        if (!(e instanceof NoBamlType)) throw e;
+        throw new TypeError(`argument \`${p.name}\`: cannot encode ${e.message}: it has no BAML type`);
+      }
+    }
+    const conflict = (detail: string): never => {
+      throw new TypeError(`\`${this.name}\` was called with arguments whose types can't be reconciled. ${detail}`);
+    };
+    // A given type argument wins; a value that does not fit it is refused
+    // when it is encoded.
+    for (let i = 0; i < names.length; i++) if (bound[i] === null) bound[i] = resolveObs(obs[i], conflict);
+    for (let i = 0; i < ncls; i++) {
+      // A static method does not use its class's parameters.
+      if (bound[i] === null && !this.instance) bound[i] = { kind: "unknown" };
+    }
+    const missing = bound.findIndex((t) => t === null);
+    if (missing >= 0) {
+      const ph = names.map(() => "int").join(", ");
+      throw new TypeError(
+        `\`${this.name}\` is a generic BAML function, and BAML could not infer a type for its type parameter ` +
+          `\`${names[missing]}\` from the call arguments. Pass the type arguments explicitly, as ` +
+          `\`${this.name}<${ph}>(...)\` would in BAML.`,
+      );
+    }
+    return bound;
+  }
+
+  private prepare(self: unknown, args: unknown[]): [State, number | bigint, Uint8Array, ArgFrame, Controls | null, (r: Reader) => unknown, any] {
+    const limit = this.required.length;
+    if (args.length > limit + 1) {
+      throw new TypeError(
+        `got ${args.length} positional arguments but only ${limit} positional parameter names (${JSON.stringify(this.required)})`,
+      );
+    }
+    const opts = args.length > limit ? args[limit] : undefined;
+    const ctl = controls(opts, this.optional, this.fqn);
+    const typesOpt = opts === undefined ? undefined : own(opts, "$types");
+    const dname = codecs?.GENERIC?.[this.fqn];
+    if (dname === undefined) throw unavailableError(this.fqn);
+    const st = ensure();
+    const entry = genericEntry(st, dname);
+    const kwargs = new Map<string, unknown>();
+    if (this.instance) kwargs.set("self", self);
+    for (let i = 0; i < Math.min(args.length, limit); i++) {
+      if (args[i] !== undefined) kwargs.set(this.required[i], args[i]);
+    }
+    if (opts !== undefined) {
+      for (const n of this.optional) {
+        const v = own(opts, n);
+        if (v !== undefined) kwargs.set(n, v);
+      }
+    }
+    const targs = this.typeArgs(st, entry, self, kwargs, typesOpt);
+    const [derived, desc] = instantiate(st, entry.id, targs);
+    const w = new Writer(64);
+    beginArgs();
+    try {
+      for (const p of desc.params) {
+        if (kwargs.has(p.name)) {
+          w.u8(1);
+          encGen(st, p.type, kwargs.get(p.name), w);
+        } else if (p.has_default) {
+          w.u8(0);
+        } else {
+          // `undefined` for a nullable parameter is `null`, as today.
+          w.u8(1);
+          encGen(st, p.type, null, w);
+        }
+      }
+    } catch (e) {
+      abortArgs();
+      throw badArgument(this.fqn, e);
+    }
+    const frame = takeArgs();
+    const ret = desc.returns;
+    return [st, derived, w.bytes(), frame, ctl, (r: Reader) => decGen(st, ret, r), desc.throws ?? entry.throws ?? null];
+  }
 }
 
 class Placeholder {

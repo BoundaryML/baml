@@ -556,7 +556,7 @@ function describedType(qn: string): any {
 /** Writes `v` in the typed form of a describe type: for a class the SDK has
  * no codec for (one reached only through `unknown`, or one that differs in
  * the library), read by field names. */
-function encodeTyped(t: any, v: any, w: Writer): void {
+export function encodeTyped(t: any, v: any, w: Writer): void {
   switch (t.kind) {
     case "int":
       return w.i64(v);
@@ -968,7 +968,7 @@ export function decodeTyped(t: any, r: Reader): unknown {
   return decAny(r);
 }
 
-function hostType(qn: string): any {
+export function hostType(qn: string): any {
   const entry = registry.names[qn];
   if (entry === undefined) return undefined;
   try {

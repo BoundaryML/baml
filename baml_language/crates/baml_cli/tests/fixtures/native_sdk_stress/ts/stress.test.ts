@@ -92,8 +92,61 @@ describe("native stress", () => {
     expect(() => (s.p_int_sync as any)(1, { nope: 2 })).toThrow(/unknown optional argument/);
   });
 
+  it("generic functions and methods run through instantiation", async () => {
+    // The type arguments from `$types` or inferred from the values; the
+    // library's derived function is called like any other.
+    expect(s.generic_ident_sync(5)).toBe(5);
+    expect(s.generic_ident_sync("x", { $types: { T: "string" } })).toBe("x");
+    expect(s.generic_ident_sync([1, 2], { $types: { T: { list: "int" } } })).toEqual([1, 2]);
+    expect(s.generic_ident_sync({ k: [1.5] })).toEqual({ k: [1.5] });
+    expect(s.generic_ident_sync(null)).toBe(null);
+    await expect(s.generic_ident(7, { $types: { T: "int" } })).resolves.toBe(7);
+    expect(() => s.generic_ident_sync(1, { $types: { U: "int" } } as any)).toThrow(/unknown type parameter/);
+    expect(() => s.generic_ident_sync(1, { $types: { T: Symbol("x") } } as any)).toThrow(
+      /unsupported TypeScript type token/,
+    );
+    expect(() => s.generic_ident_sync("no" as any, { $types: { T: "int" } })).toThrow(/invalid argument/);
+    // A generic class: the library's instances carry their type arguments.
+    const b = s.gbox_of_sync(3);
+    expect(b).toBeInstanceOf(s.GBox);
+    expect(b.value).toBe(3);
+    expect((b as any).$types).toEqual({ T: "int" });
+    expect(b.get_sync()).toBe(3);
+    await expect(b.get()).resolves.toBe(3);
+    expect(s.gbox_value_sync(b)).toBe(3);
+    const c = b.with_other_sync("s");
+    expect(c.value).toBe("s");
+    expect((c as any).$types).toEqual({ T: "string" });
+    const m = s.GBox.make_sync([1], { $types: { V: { list: "int" } } });
+    expect(m.value).toEqual([1]);
+    expect((m as any).$types).toEqual({ T: { list: "int" } });
+    // A receiver built here: its type argument from `$types`, or its value.
+    expect(new s.GBox({ value: "h" }).get_sync()).toBe("h");
+    expect(new s.GBox({ value: 1, $types: { T: "int" } }).with_other_sync(2.5, { $types: { U: "float" } }).value).toBe(2.5);
+    expect(() => new s.GBox({ value: 1 }).with_other_sync(1, { $types: { U: "int" } })).toThrow(
+      /requires a generic receiver/,
+    );
+    // Two instances of one generic class join to a union of instances, each
+    // sent as its member.
+    const picked = (s.generic_choose_sync as any)(s.gbox_of_sync(1), s.gbox_of_sync("x"));
+    expect(picked.value).toBe(1);
+    expect((picked as any).$types).toEqual({ T: "int" });
+    // A host object with no BAML type is refused before the call, as today.
+    class HostThing {
+      n = 3;
+    }
+    expect(() => s.generic_ident_sync(new HostThing() as any)).toThrow(
+      /argument `x`: cannot encode HostThing: it has no BAML type/,
+    );
+  });
+
+  it("generic calls from many concurrent calls", async () => {
+    const xs = Array.from({ length: 400 }, (_, i) => i);
+    const got = await Promise.all(xs.map((i) => (i % 2 ? s.generic_ident(i) : s.gbox_of(i).then((b) => b.value))));
+    expect(got).toEqual(xs);
+  });
+
   for (const [name, why] of [
-    ["generic_ident", "type parameter"],
     ["recursive", "recursive alias"],
   ] as const) {
     it(`${name} says why it is not available`, async () => {

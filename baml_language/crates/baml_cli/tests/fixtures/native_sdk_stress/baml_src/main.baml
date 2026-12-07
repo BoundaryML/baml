@@ -87,8 +87,19 @@ function returns_tuples(b: bool) -> (int, int) | (string, string) {
   if (b) { (1, 2) } else { ("a", "b") }
 }
 
-// Left out by the library.
+// Generic functions and methods: called through baml_lib_instantiate.
 function generic_ident<T>(x: T) -> T { x }
+class GBox<T> {
+  value T
+  function get(self) -> T { self.value }
+  function with_other<U>(self, other: U) -> GBox<U> { GBox<U> { value: other } }
+  function make<V>(v: V) -> GBox<V> { GBox<V> { value: v } }
+}
+function gbox_of<T>(v: T) -> GBox<T> { GBox<T> { value: v } }
+function gbox_value<T>(b: GBox<T>) -> T { b.value }
+function generic_choose<T>(a: T, b: T) -> T { a }
+
+// Left out by the library.
 type Rec = int | Rec[]
 function recursive(x: Rec) -> Rec { x }
 function with_duration(d: baml.time.Duration) -> int { 1 }

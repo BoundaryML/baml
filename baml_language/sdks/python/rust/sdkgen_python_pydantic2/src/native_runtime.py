@@ -320,6 +320,10 @@ def _desc_of_pytype(st, t):
     return None
 
 
+class _NoBamlType(TypeError):
+    """A value inference cannot type: an object with no BAML form."""
+
+
 def _join(types):
     """The join of `describe` types a value position showed: one type, or a
     flat union of the distinct ones in order (None when there are none)."""
@@ -362,6 +366,10 @@ def _desc_of_value(st, v):
         el = _join([t for t in (_desc_of_value(st, x) for x in v.values()) if t is not None])
         return None if el is None else {"kind": "map", "key": {"kind": "string"}, "value": el}
     node = _desc_of_pytype(st, type(v))
+    if node is None and not callable(v) and not isinstance(v, (HostValue, NativeHandle)):
+        # As today: a host object with no BAML form is refused before the
+        # call, wherever it stands.
+        raise _NoBamlType(type(v).__name__)
     if node is not None and node.get("kind") == "class" and "args" not in node:
         # An unparametrized instance of a generic class: its arguments from
         # its fields, as today's engine reads them.
@@ -431,6 +439,10 @@ def _infer(st, tmpl, v, obs, invariant):
             concrete = [m for m in tmpl["members"] if m.get("kind") != "erased"]
             if got is not None and got not in concrete:
                 _infer(st, params[0], v, obs, invariant)
+            elif got is not None and params[0]["type_param"] < len(obs):
+                # A concrete sibling takes the value: nothing pins the
+                # parameter, which binds `never` unless something else does.
+                obs[params[0]["type_param"]].append(({"kind": "never"}, False))
     elif k == "class" and tmpl.get("args"):
         got = _desc_of_value(st, v)
         if got and got.get("args"):
@@ -580,7 +592,17 @@ def _enc_t(st, t, v, w):
             bad_value(f"a tuple of {len(items)}", v)
         for it, x in zip(items, v):
             _enc_t(st, it, x, w)
-    elif k in ("union", "unknown", "interface"):
+    elif k == "union":
+        i = _generic_member(st, t["members"], v)
+        if i is None:
+            e_any(v, w)
+        else:
+            # An instance of a generic class names its member (tag 16): the
+            # self-describing form has no place for its type arguments.
+            w.append(16)
+            w += _U32p(i)
+            _enc_t(st, t["members"][i], v, w)
+    elif k in ("unknown", "interface"):
         e_any(v, w)
     elif k == "enum":
         vals = st.enum_vals.get(t["id"])
@@ -613,6 +635,41 @@ def _enc_t(st, t, v, w):
         w += host_value_bytes(v) if callable(globals().get("host_value_bytes")) else bad_value("a host value", v)
     else:
         raise NativeUnavailableError(f"a value of kind `{k}` is not available as a generic function's argument on the native back end")
+
+
+def _norm_t(st, t):
+    """A `describe` type with classes and enums by qualified name (ids and
+    display names dropped), for comparing types."""
+    if isinstance(t, dict):
+        out = {k: _norm_t(st, x) for k, x in t.items() if k not in ("id", "name")}
+        if "id" in t and t.get("kind") in ("class", "enum") and t["id"] < len(st.types):
+            out["qualified_name"] = st.types[t["id"]]["qualified_name"]
+        return out
+    if isinstance(t, list):
+        return [_norm_t(st, x) for x in t]
+    return t
+
+
+def _generic_member(st, members, v):
+    """The member index of a union that an instance of a generic class is,
+    or None (anything else crosses self-describing)."""
+    if v is None or isinstance(v, (int, float, str, bytes, list, dict, tuple)):
+        return None
+    try:
+        got = _desc_of_value(st, v)
+    except TypeError:
+        return None
+    if not got or got.get("kind") != "class":
+        return None
+    entry = st.type_by_name.get(got.get("qualified_name"), {})
+    if not entry.get("type_params"):
+        return None
+    got = _norm_t(st, got)
+    same = [i for i, m in enumerate(members) if m.get("kind") == "class" and _norm_t(st, m).get("qualified_name") == got["qualified_name"]]
+    for i in same:
+        if _norm_t(st, members[i]) == got:
+            return i
+    return same[0] if len(same) == 1 else None
 
 
 def _dec_t(st, t, b, p):
@@ -796,7 +853,10 @@ class _GenericCall:
         obs = [[] for _ in names]
         for p in entry.get("params", []):
             if p["name"] in kw:
-                _infer(st, p["type"], kw[p["name"]], obs, False)
+                try:
+                    _infer(st, p["type"], kw[p["name"]], obs, False)
+                except _NoBamlType as e:
+                    raise TypeError(f"argument `{p['name']}`: cannot encode {e}: it has no BAML type") from None
 
         def conflict(detail):
             raise TypeError(
@@ -814,7 +874,7 @@ class _GenericCall:
                 bound[i] = {"kind": "unknown"}
         for i, t in enumerate(bound):
             if t is None:
-                ph = ", ".join(names)
+                ph = ", ".join("int" for _ in names)
                 raise TypeError(
                     f"`{self.name}` is a generic BAML function, and BAML could not infer a type for its type "
                     f"parameter `{names[i]}` from the call arguments. Pass the type arguments explicitly, as "
@@ -2723,6 +2783,18 @@ class _State:
         else:
             return False
         t = self.type_by_name.get(qn)
+        if t is not None and t.get("kind") == "enum":
+            # A value of an enum the SDK has no codec for: tag 11, by name.
+            variants = t.get("variants") or []
+            name = getattr(v, "name", None)
+            if name not in variants:
+                name = getattr(v, "value", v)
+            if name not in variants:
+                raise ArgError(f"{v!r}: the library's enum {qn} has no such variant")
+            w.append(11)
+            w += _U32p(t["id"])
+            w += _U32p(variants.index(name))
+            return True
         if t is None or t.get("kind") != "class":
             raise ArgError(f"{qn} cannot cross as a self-described value: the library does not list it")
         w.append(10)

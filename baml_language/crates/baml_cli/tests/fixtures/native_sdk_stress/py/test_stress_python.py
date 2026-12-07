@@ -121,6 +121,33 @@ def test_generic_functions_through_instantiation():
         s.generic_ident_sync[int]("not an int")
 
 
+def test_generic_classes_and_methods_through_instantiation():
+    # A generic class: the library's instances are parametrized; methods take
+    # the class's type arguments from the receiver, their own from the
+    # subscript or the values.
+    b = s.gbox_of_sync(3)
+    assert isinstance(b, s.GBox) and b.value == 3
+    assert b.get_sync() == 3
+    assert asyncio.run(b.get()) == 3
+    assert s.gbox_value_sync(b) == 3
+    assert b.with_other_sync("s").value == "s"
+    assert b.with_other_sync[float](2.5).value == 2.5
+    assert s.GBox.make_sync[list[int]]([1]).value == [1]
+    assert s.GBox(value="h").get_sync() == "h"
+    assert s.GBox[int](value=1).with_other_sync[str]("x").value == "x"
+    # Two instances of one generic class join to a union of instances, each
+    # sent as its member.
+    picked = s.generic_choose_sync(s.gbox_of_sync(1), s.gbox_of_sync("x"))
+    assert picked.value == 1
+
+    # A host object with no BAML type is refused before the call, as today.
+    class HostThing:
+        n = 3
+
+    with pytest.raises(TypeError, match="argument `x`: cannot encode HostThing: it has no BAML type"):
+        s.generic_ident_sync(HostThing())
+
+
 def test_generic_functions_from_many_threads():
     import concurrent.futures
 

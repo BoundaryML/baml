@@ -447,6 +447,13 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
         }
     }
     out.push_str("};\n\n");
+    // Generic functions the library runs once instantiated: their `describe`
+    // names (`defineFunction` binds them through `baml_lib_instantiate`).
+    out.push_str("/** FQN -> `describe` name of a generic function the library instantiates. */\nexport const GENERIC: Readonly<Record<string, string>> = {\n");
+    for (fqn, dname) in &plan.generic {
+        writeln!(out, "  {}: {},", ts_string(fqn), ts_string(dname)).unwrap();
+    }
+    out.push_str("};\n\n");
 
     // Every class and enum of the SDK, for self-described values.
     let mut names: Vec<(String, String, String)> = Vec::new();
@@ -680,7 +687,7 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
     out.push_str(&g.out);
     writeln!(
         out,
-        "const SITES = {};\nconst SHAPES = {};\n\nregisterCodecs({{ FUNCS, FUNC_ARITY, WHY, SITES, SHAPES, OK, UD, MEMBERS, bindClasses }});",
+        "const SITES = {};\nconst SHAPES = {};\n\nregisterCodecs({{ FUNCS, FUNC_ARITY, WHY, GENERIC, SITES, SHAPES, OK, UD, MEMBERS, bindClasses }});",
         ts_string(&sites),
         ts_string(&shapes)
     )
@@ -1770,7 +1777,7 @@ mod tests {
         assert!(codecs.contains(
             "  const o = Object.create(C0.prototype);\n  o[\"name\"] = v1;\n  o[\"age\"] = v2;\n  o[\"nick\"] = o3;\n  return o;\n"
         ), "{codecs}");
-        assert!(codecs.contains("registerCodecs({ FUNCS, FUNC_ARITY, WHY, SITES, SHAPES, OK, UD, MEMBERS, bindClasses });"));
+        assert!(codecs.contains("registerCodecs({ FUNCS, FUNC_ARITY, WHY, GENERIC, SITES, SHAPES, OK, UD, MEMBERS, bindClasses });"));
     }
 
     #[test]

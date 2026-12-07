@@ -46,6 +46,11 @@ export interface NativeLib {
   ): number;
   /** The library's counters (JSON), for tests and monitoring. */
   stats(): any;
+  /** Derives a function from a generic one: the `baml_lib_instantiate`
+   * code; the derived id goes to `derived` (u64), the description (or the
+   * refusal) to `out`, its length to `len` (size_t). Undefined when the
+   * library has no such function (built before generics). */
+  instantiate?: (fn: number, typeArgs: Buffer, derived: Buffer, out: Buffer, cap: number, len: Buffer) => number;
 }
 
 /** The library file could not be opened (koffi missing, no such file, not
@@ -102,6 +107,14 @@ export function loadLibrary(libPath: string, packageDir: string): NativeLib {
     "int32 baml_lib_reply_sync(uint64 reply, uint32 status, void *bytes, size_t len, void *out, size_t cap, void *result)",
   );
   const stats = f("size_t baml_lib_stats(void *out, size_t cap)");
+  let instantiate: any;
+  try {
+    instantiate = f(
+      "int32 baml_lib_instantiate(uint64 fn, void *targs, size_t len, void *derived, void *out, size_t cap, void *outLen)",
+    );
+  } catch {
+    instantiate = undefined;
+  }
   return {
     init: (config, err, errLen) => init(config, err, err.length, errLen),
     describe: (out, cap) => Number(describe(out, cap)),
@@ -114,6 +127,10 @@ export function loadLibrary(libPath: string, packageDir: string): NativeLib {
     release: (h) => release(h),
     hostReply: (reply, status, bytes, len) => hostReply(reply, status, bytes, len),
     replySync,
+    instantiate:
+      instantiate === undefined
+        ? undefined
+        : (fn, typeArgs, derived, out, cap, len) => instantiate(fn, typeArgs, typeArgs.length, derived, out, cap, len),
     stats: () => {
       for (let cap = 1024; ; cap *= 2) {
         const out = Buffer.alloc(cap);
