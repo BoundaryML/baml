@@ -1864,7 +1864,7 @@ fn host_reply_statuses() {
     );
     let r = one_host_call(&h, "cb_apply", &x, 9, &[]);
     assert_ne!(r.0, RETURNED);
-    assert!(text(&r).contains("unknown reply status 9"), "{}", text(&r));
+    assert!(text(&r).contains("unknown status 9"), "{}", text(&r));
     let r = one_host_call(&h, "cb_apply", &x, 0, &[2, 1]);
     assert_ne!(r.0, RETURNED);
     assert!(text(&r).contains("input ends early"), "{}", text(&r));
@@ -1952,5 +1952,194 @@ fn concurrent_host_calls_survive_collections() {
             want = want.i64(i * 1000 + 100 + c as i64);
         }
         assert_eq!(bytes, &want.bytes(), "call {c}");
+    }
+}
+
+/// A Rust-backed object the runtime made (a `CancelToken`), not a host
+/// value, crosses as a handle: inside `unknown` (tag 10, its type id, the
+/// handle), and as a host function's argument and result, where the host
+/// sends the same object back. (Reading such an object as a host value
+/// crashed the library: a host value is decided by its class.)
+#[test]
+fn runtime_rust_objects_cross_as_handles() {
+    let (_g, h) = host();
+    let r = h.sync("token_unknown", &[]);
+    assert_eq!(r.0, RETURNED, "{}", text(&r));
+    let v = h.dyn_dec(&mut Rd::new(&r.1));
+    assert_eq!(v["class"], "baml.spawn.CancelToken", "{v}");
+    assert_eq!(h.release(handle_of(&v)), OK);
+    #[cfg(target_arch = "aarch64")]
+    {
+        let id =
+            h.s.start_call("cb_token", &W::new().arg().u8(1).u64(90).bytes());
+        let (ev, bytes) =
+            h.s.next_event(std::time::Duration::from_secs(10))
+                .expect("host call");
+        assert_eq!((ev.kind, ev.call, ev.host_fn), (EVENT_HOST_CALL, id, 90));
+        let mut r = Rd::new(&bytes);
+        assert_eq!((r.u32(), r.u8()), (1, 10));
+        let tid = r.u32();
+        let handle = r.u64();
+        assert!(r.done());
+        assert_eq!(tid, h.type_id("baml.spawn.CancelToken"));
+        // The same object back, by its handle.
+        let reply = W::new().u8(10).u32(tid).u64(handle).bytes();
+        let rc = unsafe { (h.s.api.host_reply)(ev.reply, 0, reply.as_ptr(), reply.len()) };
+        assert_eq!(rc, OK);
+        let (ev, bytes) =
+            h.s.next_event(std::time::Duration::from_secs(10))
+                .expect("finished");
+        assert_eq!(
+            (ev.kind, ev.status),
+            (EVENT_FINISHED, RETURNED),
+            "{}",
+            String::from_utf8_lossy(&bytes)
+        );
+        assert_eq!(
+            bytes,
+            vec![1],
+            "the token cancelled through the handle is the same object"
+        );
+        assert_eq!(h.release(handle), OK);
+    }
+}
+
+// ============================================================================
+// Depth: 256 levels on every path, never a crash
+// ============================================================================
+
+/// `k` self-describing lists around an int: `k + 1` levels.
+fn nested_list(k: usize) -> Vec<u8> {
+    let mut w = W::new();
+    for _ in 0..k {
+        w = w.u8(7).u32(1);
+    }
+    w.u8(2).i64(1).bytes()
+}
+
+/// `k` self-describing maps (`{"k": ...}`) around an int: `k + 1` levels.
+fn nested_map(k: usize) -> Vec<u8> {
+    let mut w = W::new();
+    for _ in 0..k {
+        w = w.u8(8).u32(1).u8(4).str("k");
+    }
+    w.u8(2).i64(1).bytes()
+}
+
+/// A chain of `n` `Node`s in the typed form (each node is two levels: the
+/// instance and the inner value of its optional `next`).
+fn node_chain(n: usize) -> Vec<u8> {
+    let mut w = W::new();
+    for i in 0..n {
+        w = w.str("n").u8(u8::from(i + 1 < n));
+    }
+    w.bytes()
+}
+
+fn arg_of(bytes: &[u8]) -> Vec<u8> {
+    let mut a = vec![1];
+    a.extend_from_slice(bytes);
+    a
+}
+
+fn assert_deep_refused(r: &(u32, Vec<u8>), what: &str) {
+    assert_ne!(r.0, RETURNED, "{what}");
+    assert!(text(r).contains("deeper than 256"), "{what}: {}", text(r));
+}
+
+/// Arguments nested to the limit decode, one level more is refused with the
+/// depth message: on the inline sync path and on the async path (decoded on
+/// the call's task, whose stack is small), in every container kind, and the
+/// result as deep is encoded back.
+#[test]
+fn values_at_the_depth_limit_on_every_path() {
+    let (_g, h) = host();
+    let nid = h.type_id("Node");
+    let cases: Vec<(&str, Vec<u8>, Vec<u8>)> = vec![
+        ("echo_unknown", nested_list(255), nested_list(256)),
+        ("echo_unknown", nested_map(255), nested_map(256)),
+        (
+            "echo_unknown",
+            [vec![10], nid.to_le_bytes().to_vec(), node_chain(128)].concat(),
+            [vec![10], nid.to_le_bytes().to_vec(), node_chain(129)].concat(),
+        ),
+        ("echo_node", node_chain(128), node_chain(129)),
+        // A union or optional in a typed position counts one level itself
+        // (README, Conventions): one list fewer reaches the limit.
+        ("echo_tree", nested_list(254), nested_list(255)),
+        (
+            "echo_json",
+            [vec![1], nested_list(254)].concat(),
+            [vec![1], nested_list(255)].concat(),
+        ),
+    ];
+    for (f, ok, deep) in &cases {
+        for sync in [true, false] {
+            let call = |b: &[u8]| {
+                if sync {
+                    h.sync(f, &arg_of(b))
+                } else {
+                    h.run(f, &arg_of(b))
+                }
+            };
+            let r = call(ok);
+            assert_eq!(r.0, RETURNED, "{f} sync={sync}: {}", text(&r));
+            // The result is the same value, encoded as deep.
+            if *f == "echo_unknown" || *f == "echo_node" {
+                assert_eq!(&r.1, ok, "{f} sync={sync}");
+            }
+            assert_deep_refused(&call(deep), &format!("{f} sync={sync}"));
+        }
+    }
+    // A result BAML built that deep: `deep(n)` is `n` lists around 0.
+    for sync in [true, false] {
+        let call = |n: i64| {
+            let a = W::new().arg().i64(n).bytes();
+            if sync {
+                h.sync("deep", &a)
+            } else {
+                h.run("deep", &a)
+            }
+        };
+        let r = call(255);
+        assert_eq!(r.0, RETURNED, "deep(255) sync={sync}: {}", text(&r));
+        assert_eq!(
+            r.1,
+            [
+                nested_list(255)[..255 * 5].to_vec(),
+                vec![2],
+                0i64.to_le_bytes().to_vec()
+            ]
+            .concat()
+        );
+        assert_deep_refused(&call(256), &format!("deep(256) sync={sync}"));
+    }
+}
+
+/// A host function's reply nested to the limit decodes on the waiting
+/// task's (small) stack, and the call's result as deep is encoded there;
+/// one level more is a contract violation naming the depth.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn host_replies_at_the_depth_limit() {
+    let (_g, h) = host();
+    for f in ["cb_unknown", "cb_json"] {
+        // `json` is an optional union: it counts one level itself.
+        let limit = if f == "cb_json" { 254 } else { 255 };
+        for (k, ok) in [(limit, true), (limit + 1, false), (limit - 1, true)] {
+            for maps in [false, true] {
+                let reply = if maps { nested_map(k) } else { nested_list(k) };
+                let r = one_host_call(&h, f, &[], 0, &reply);
+                if ok {
+                    assert_eq!(r.0, RETURNED, "{f} {k} maps={maps}: {}", text(&r));
+                    if f == "cb_unknown" {
+                        assert_eq!(r.1, reply, "{f} {k} maps={maps}");
+                    }
+                } else {
+                    assert_eq!(r.0, PANICKED, "{f} {k} maps={maps}: {}", text(&r));
+                    assert!(text(&r).contains("deeper than 256"), "{}", text(&r));
+                }
+            }
+        }
     }
 }
