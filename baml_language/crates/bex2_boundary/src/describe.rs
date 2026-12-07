@@ -132,7 +132,7 @@ fn add_type_param_mark(j: &mut Json, ty: &Ty) {
 fn mentions_type_param(t: &Ty) -> bool {
     match t {
         Ty::TypeParam(_) => true,
-        Ty::List(i) | Ty::Optional(i) => mentions_type_param(i),
+        Ty::List(i) | Ty::Optional(i) | Ty::Alias(_, i) => mentions_type_param(i),
         Ty::Map(k, v) | Ty::Future(k, v) => mentions_type_param(k) || mentions_type_param(v),
         Ty::Tuple(ts) | Ty::Union(ts) | Ty::Generic(_, ts) => ts.iter().any(mentions_type_param),
         Ty::Function(f) => {
@@ -220,6 +220,10 @@ pub fn ty_json(program: &Program, ty: &Ty) -> Json {
         Ty::Erased => json!({"kind": "erased"}),
         Ty::TypeParam(i) => json!({"kind": "erased", "type_param": i}),
         Ty::Type => json!({"kind": "type"}),
+        // A recursive alias as the export table has it: unrolled once,
+        // `unknown` at its self-references.
+        Ty::Alias(_, body) => ty_json(program, body),
+        Ty::AliasRef(_) => json!({"kind": "unknown"}),
     }
 }
 
