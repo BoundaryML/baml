@@ -1132,6 +1132,31 @@ pub fn flatten(members: Vec<Ty>) -> Ty {
     for m in members {
         collect(m, &mut out, &mut nullable);
     }
+    // Format 5 has no enum variant type: a variant is its enum there. So a
+    // variant next to its own enum, or two variants of one enum, fold into
+    // the enum (at the first one's place), as the old compiler's union did
+    // (`Color | Color.Red` is `Color`); a lone variant stays.
+    let enum_of = |t: &Ty| match t {
+        Ty::Enum(id) | Ty::EnumVariant(id, _) => Some(*id),
+        _ => None,
+    };
+    let mut i = 0;
+    while i < out.len() {
+        if let Some(id) = enum_of(&out[i])
+            && out.iter().filter(|t| enum_of(t) == Some(id)).count() > 1
+        {
+            out[i] = Ty::Enum(id);
+            let mut j = i + 1;
+            while j < out.len() {
+                if enum_of(&out[j]) == Some(id) {
+                    out.remove(j);
+                } else {
+                    j += 1;
+                }
+            }
+        }
+        i += 1;
+    }
     let core = match out.len() {
         // README: a type left with no member at all is null.
         0 => return Ty::Null,
@@ -1238,6 +1263,19 @@ mod tests {
             Ty::Optional(Box::new(Ty::Union(vec![Ty::Int, Ty::Bool])))
         );
         assert_eq!(flatten(vec![Ty::Null]), Ty::Null);
+        // Enum variant types fold into their enum when they meet it.
+        assert_eq!(
+            flatten(vec![Ty::Enum(3), Ty::EnumVariant(3, 0)]),
+            Ty::Enum(3)
+        );
+        assert_eq!(
+            flatten(vec![Ty::Int, Ty::EnumVariant(3, 1), Ty::EnumVariant(3, 0)]),
+            Ty::Union(vec![Ty::Int, Ty::Enum(3)])
+        );
+        assert_eq!(
+            flatten(vec![Ty::EnumVariant(3, 1), Ty::Int]),
+            Ty::Union(vec![Ty::EnumVariant(3, 1), Ty::Int])
+        );
         assert_eq!(flatten(vec![Ty::Int]), Ty::Int);
     }
 
