@@ -2,7 +2,9 @@
 //! objects, delegating all type equivalence, subtyping, canonicalization, and
 //! JSON inhabitance directly to `baml_type`.
 
+pub mod callable;
 pub mod kinds;
+pub mod package;
 pub mod type_class;
 pub(crate) mod type_context;
 
@@ -30,6 +32,20 @@ use crate::{
     reflect::type_context::RuntimeTypeContext,
     static_materialize::MaterializedProgram,
 };
+
+#[inline]
+pub(crate) unsafe fn arg_at(argv: *const Value, idx: usize) -> Value {
+    if argv.is_null() {
+        Value::NULL
+    } else {
+        unsafe { *argv.add(idx) }
+    }
+}
+
+#[inline]
+pub(crate) fn read_string_arg(val: Value) -> Option<String> {
+    unsafe { read_str(val) }.map(str::to_owned)
+}
 
 #[inline]
 pub(crate) fn program_of(w: &OSWorker) -> Option<&'static MaterializedProgram> {

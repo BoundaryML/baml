@@ -38,6 +38,74 @@ unsafe fn arg_at(argv: *const Value, idx: usize) -> Value {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ContainerKind {
+    List,
+    Map,
+    Tuple(usize),
+}
+
+fn container_hint(
+    ctx: RuntimeTypeContext<'_>,
+    got: &RealizedTy<TypeHead>,
+    expected: &RealizedTy<TypeHead>,
+) -> String {
+    let (kind, rule) = match got {
+        RealizedTy::List(_) => (
+            ContainerKind::List,
+            "a list keeps the element type it was built with",
+        ),
+        RealizedTy::Map { .. } => (
+            ContainerKind::Map,
+            "a map keeps the key and value types it was built with",
+        ),
+        RealizedTy::Tuple(slots) => (
+            ContainerKind::Tuple(slots.len()),
+            "a tuple keeps the slot types it was built with",
+        ),
+        _ => return String::new(),
+    };
+    let mut wanted = Vec::new();
+    same_kind_containers(ctx, expected.as_ty(), kind, &mut Vec::new(), &mut wanted);
+    if wanted.is_empty() {
+        return String::new();
+    }
+    let wanted = wanted
+        .iter()
+        .map(|ty| format!("`{ty}`"))
+        .collect::<Vec<_>>()
+        .join(" or ");
+    format!(": {rule}; build it as {wanted} first")
+}
+
+fn same_kind_containers(
+    ctx: RuntimeTypeContext<'_>,
+    ty: &baml_type::Ty<TypeHead>,
+    kind: ContainerKind,
+    within: &mut Vec<TypeHead>,
+    out: &mut Vec<baml_type::Ty<TypeHead>>,
+) {
+    match (ty, kind) {
+        (baml_type::Ty::List(_), ContainerKind::List)
+        | (baml_type::Ty::Map { .. }, ContainerKind::Map) => out.push(ty.clone()),
+        (baml_type::Ty::Tuple(slots), ContainerKind::Tuple(arity)) if slots.len() == arity => {
+            out.push(ty.clone());
+        }
+        (baml_type::Ty::Union(members), _) => {
+            for member in members {
+                same_kind_containers(ctx, member, kind, within, out);
+            }
+        }
+        (baml_type::Ty::TypeAlias(head), _) if !within.contains(head) => {
+            within.push(*head);
+            if let Some(definition) = ctx.alias_def(head) {
+                same_kind_containers(ctx, &definition, kind, within, out);
+            }
+        }
+        _ => {}
+    }
+}
+
 macro_rules! export_as_type {
     ($fn_name:ident, $export:literal, $kind:ident) => {
         #[unsafe(export_name = $export)]
@@ -62,13 +130,18 @@ macro_rules! export_dynamic_panic_stub {
     ($fn_name:ident, $export:literal, $baml_name:literal) => {
         #[unsafe(export_name = $export)]
         pub unsafe extern "C" fn $fn_name(
-            _worker: *mut OSWorker,
+            worker: *mut OSWorker,
             _argv: *const Value,
             _out: *mut Value,
         ) {
-            panic!(
-                "dynamic reflection `{}` is not yet implemented in native AOT",
-                $baml_name
+            let w = unsafe { &mut *worker };
+            crate::reflect::throw_user_panic(
+                w,
+                concat!(
+                    "dynamic reflection `",
+                    $baml_name,
+                    "` is not yet implemented in native AOT"
+                ),
             );
         }
     };
@@ -452,14 +525,18 @@ pub unsafe extern "C" fn reflect_class_instantiate(
                 field_vals.push(*v);
             }
             Some((_, v)) => {
-                let got = value_concrete_ty(w, *v).map_or_else(
+                let got_ty = value_concrete_ty(w, *v);
+                let got = got_ty.as_ref().map_or_else(
                     || "a value with no BAML type".to_owned(),
                     |t| format!("`{t}`"),
                 );
+                let hint = got_ty
+                    .as_ref()
+                    .map_or_else(String::new, |g| container_hint(ctx, g, fty));
                 throw_invalid_argument(
                     w,
                     &format!(
-                        "reflect.Class.instantiate: field `{class_ty}.{fname}` expects `{fty}`, got {got}"
+                        "reflect.Class.instantiate: field `{class_ty}.{fname}` expects `{fty}`, got {got}{hint}"
                     ),
                 );
                 return;
@@ -530,7 +607,7 @@ pub unsafe extern "C" fn reflect_enum_get_value(
         let got = value_concrete_ty(w, val).map_or_else(|| "unknown".to_owned(), |t| t.to_string());
         throw_invalid_argument(
             w,
-            &format!("reflect.Enum.get_value expects an enum value, got `{got}`"),
+            &format!("reflect.Enum.get_value expects an enum value, got {got}"),
         );
         return;
     }
@@ -1097,16 +1174,21 @@ pub unsafe extern "C" fn reflect_tuple_instantiate(
         return;
     }
 
+    let ctx = RuntimeTypeContext::from_worker(w);
     for (idx, (val, ty)) in values.iter().zip(elem_tys.iter()).enumerate() {
         if !value_fits_ty(w, *val, ty) {
-            let got = value_concrete_ty(w, *val).map_or_else(
+            let got_ty = value_concrete_ty(w, *val);
+            let got = got_ty.as_ref().map_or_else(
                 || "a value with no BAML type".to_owned(),
                 |t| format!("`{t}`"),
             );
+            let hint = got_ty
+                .as_ref()
+                .map_or_else(String::new, |g| container_hint(ctx, g, ty));
             throw_invalid_argument(
                 w,
                 &format!(
-                    "reflect.Tuple.instantiate: slot {idx} of `{tuple_ty}` expects `{ty}`, got {got}"
+                    "reflect.Tuple.instantiate: slot {idx} of `{tuple_ty}` expects `{ty}`, got {got}{hint}"
                 ),
             );
             return;

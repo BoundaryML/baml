@@ -194,6 +194,58 @@ impl<'a> RuntimeTypeContext<'a> {
         false
     }
 
+    /// Resolves `(self_ty, iface<iface_args>, method_idx)` to `(raw_fn, frame_type_args)`
+    /// for `Rvalue::MakeVirtualFunction` / `Rvalue::MakeVirtualBoundMethod`.
+    pub(crate) fn resolve_virtual_method(
+        self,
+        self_ty: &RealizedTy<TypeHead>,
+        iface_ptr: ThinPtr<InterfaceObject>,
+        iface_args: &[RealizedTy<TypeHead>],
+        method_idx: u32,
+    ) -> Option<(
+        ThinPtr<bex2_heap_types::RawFunctionObject>,
+        Vec<RealizedTy<TypeHead>>,
+    )> {
+        let iface_ref = unsafe { iface_ptr.as_ref() };
+        let iface_head =
+            unsafe { TypeHead::new(*iface_ref.type_tag(), iface_ptr.cast::<Object>()) };
+        let idx = method_idx as usize;
+
+        if let Some((rule, bindings)) =
+            self.resolve_implements_rule(self_ty, iface_head, iface_args)
+        {
+            let rule_methods = unsafe { rule.methods.as_slice_unchecked() };
+            if let Some(Some(m)) = rule_methods.get(idx) {
+                let frame_tmpls = unsafe { m.frame.as_slice_unchecked() };
+                let mut frame = Vec::with_capacity(frame_tmpls.len());
+                for tmpl in frame_tmpls {
+                    let realized = tmpl.substitute(&bindings, &self).ok()?;
+                    frame.push(realized);
+                }
+                return Some((m.function, frame));
+            }
+            if let Some(default_fn) = iface_ref.methods().get(idx).and_then(|m| m.default_fn) {
+                let mut frame = Vec::with_capacity(1 + iface_args.len());
+                frame.push(self_ty.clone());
+                frame.extend(iface_args.iter().cloned());
+                return Some((default_fn, frame));
+            }
+            return None;
+        }
+
+        if iface_ref.structural_default().is_some()
+            && self.type_implements(self_ty, iface_head, iface_args, &[])
+            && let Some(default_fn) = iface_ref.methods().get(idx).and_then(|m| m.default_fn)
+        {
+            let mut frame = Vec::with_capacity(1 + iface_args.len());
+            frame.push(self_ty.clone());
+            frame.extend(iface_args.iter().cloned());
+            return Some((default_fn, frame));
+        }
+
+        None
+    }
+
     fn resolve_implements_rule(
         &self,
         concrete_ty: &RealizedTy<TypeHead>,

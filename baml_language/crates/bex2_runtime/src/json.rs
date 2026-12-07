@@ -1522,9 +1522,11 @@ pub(crate) unsafe fn value_to_serde_json_depth_fast(
             worker.pop_roots_to(mark);
             Ok(serde_json::Value::Object(obj))
         }
-        ObjectLayout::Bytes => {
-            Err(SerializeErr::new("uint8array", "cannot serialize `uint8array` to JSON").into())
-        }
+        ObjectLayout::Bytes => Err(SerializeErr::new(
+            "uint8array",
+            "uint8array requires explicit encoding (use to_base64() or to_hex())",
+        )
+        .into()),
         ObjectLayout::Closure
         | ObjectLayout::BoundMethod
         | ObjectLayout::RawFunction
