@@ -1,0 +1,1174 @@
+//! The Rust generator's native back end against real libraries: `baml
+//! generate` an SDK from one version of a program, `baml pack --native
+//! --shared` a library from the same or a changed version, build a small
+//! host on the SDK, run it, and compare what every call returned.
+//!
+//! Each test holds the programs of a review finding: thrown values that
+//! reach a changed class or enum (they must be refused, never decoded
+//! wrongly), thrown tuples, unions nested and repeated through aliases and
+//! optionals (format 3 lists them flat), `unknown` inside such values, and
+//! a library shut down and started again with async calls in flight.
+#![cfg(all(unix, not(target_env = "musl")))]
+#![allow(clippy::missing_panics_doc)]
+
+mod common;
+
+use std::{
+    collections::hash_map::DefaultHasher,
+    fs::{self, OpenOptions},
+    hash::{Hash, Hasher},
+    io::ErrorKind,
+    path::{Component, Path, PathBuf},
+    process::Command,
+    sync::OnceLock,
+    time::{Duration, Instant, SystemTime},
+};
+
+const BAML_TOML: &str = r#"[package]
+name = "native_run"
+
+[generator.rust]
+output_type = "rust"
+naming_convention = "preserve-case"
+backend = "native"
+output_dir = "sdk"
+"#;
+
+fn workspace_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap()
+}
+
+fn scratch(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("native_sdk_run")
+        .join(format!("{name}-{}", std::process::id()))
+}
+
+fn baml(args: &[&str]) -> std::process::Output {
+    Command::new(common::baml_cli())
+        .args(args)
+        .env("BAML_HOME", common::shared_baml_home())
+        .env("BAML_CLI_ALLOW_DIRECT", "1")
+        .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
+        .env("DO_NOT_TRACK", "1")
+        .env("BAML_TELEMETRY", "off")
+        .env_remove("BAML_BOUNDARY_LIB")
+        .env_remove("BAML_IO_LIB")
+        .output()
+        .expect("run baml-cli")
+}
+
+fn assert_ran(out: &std::process::Output, what: &str) {
+    assert!(
+        out.status.success(),
+        "{what} failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn write_project(dir: &Path, source: &str) {
+    let _ = fs::remove_dir_all(dir);
+    fs::create_dir_all(dir.join("baml_src")).unwrap();
+    fs::write(dir.join("baml.toml"), BAML_TOML).unwrap();
+    fs::write(dir.join("baml_src/main.baml"), source).unwrap();
+}
+
+/// A lock file shared by every test binary that builds the static
+/// libraries `pack --shared` links.
+struct BuildLock(PathBuf);
+
+impl BuildLock {
+    fn acquire(path: PathBuf) -> Self {
+        let deadline = Instant::now() + Duration::from_mins(15);
+        loop {
+            match OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(_) => return Self(path),
+                Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+                    if fs::metadata(&path)
+                        .and_then(|m| m.modified())
+                        .is_ok_and(|t| {
+                            SystemTime::now()
+                                .duration_since(t)
+                                .is_ok_and(|age| age > Duration::from_mins(20))
+                        })
+                    {
+                        let _ = fs::remove_file(&path);
+                        continue;
+                    }
+                    assert!(
+                        Instant::now() < deadline,
+                        "timed out waiting for the build lock"
+                    );
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                Err(err) => panic!("lock {}: {err}", path.display()),
+            }
+        }
+    }
+}
+
+impl Drop for BuildLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// The archives `pack --shared` links: `libbex2_boundary.a` (built with
+/// its `library` feature, in its own cargo invocation so it does not get
+/// `bex2_runtime`'s `entry`, then copied aside: a later build without the
+/// feature overwrites it) and the `libstd_*.a` archives of the standard
+/// library. `BAML_BOUNDARY_LIB` and `BAML_NATIVE_STD_LIB_DIR` name prebuilt
+/// ones (as `bex2_boundary/tests/run-skeleton.sh` sets them).
+struct StaticLibraries {
+    boundary: PathBuf,
+    std_dir: PathBuf,
+}
+
+const STD_CRATES: &[&str] = &[
+    "std_core",
+    "std_env",
+    "std_io",
+    "std_sys",
+    "std_process",
+    "std_fs",
+    "std_net",
+    "std_http",
+    "std_ws",
+    "std_json",
+    "std_time",
+    "std_random",
+    "std_regex",
+    "std_crypto",
+    "std_csv",
+    "std_toml",
+    "std_yaml",
+    "std_glob",
+    "std_archive",
+    "std_sap",
+];
+
+fn ensure_static_libraries() -> &'static StaticLibraries {
+    static BUILT: OnceLock<StaticLibraries> = OnceLock::new();
+    BUILT.get_or_init(|| {
+        if let (Ok(boundary), Ok(std_dir)) = (
+            std::env::var("BAML_BOUNDARY_LIB"),
+            std::env::var("BAML_NATIVE_STD_LIB_DIR"),
+        ) {
+            return StaticLibraries {
+                boundary: PathBuf::from(boundary),
+                std_dir: PathBuf::from(std_dir),
+            };
+        }
+        let bin_dir = common::baml_cli().parent().unwrap().to_path_buf();
+        let tmpdir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+        let target_root = tmpdir.parent().unwrap().canonicalize().unwrap();
+        let rel: Vec<String> = bin_dir
+            .canonicalize()
+            .unwrap()
+            .strip_prefix(&target_root)
+            .map(|rel| {
+                rel.components()
+                    .filter_map(|c| match c {
+                        Component::Normal(s) => s.to_str().map(str::to_string),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let (triple, profile) = match rel.as_slice() {
+            [profile] => (None, profile.clone()),
+            [triple, profile] => (Some(triple.clone()), profile.clone()),
+            _ => (None, "debug".to_string()),
+        };
+        let mut hasher = DefaultHasher::new();
+        bin_dir.hash(&mut hasher);
+        let _lock = BuildLock::acquire(
+            tmpdir.join(format!("baml-runtime-lib-{:016x}.lock", hasher.finish())),
+        );
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+        let build = |args: &[&str]| {
+            let mut cmd = Command::new(&cargo);
+            cmd.arg("build").args(args);
+            if let Some(t) = &triple {
+                cmd.args(["--target", t]);
+            }
+            match profile.as_str() {
+                "debug" => {}
+                "release" => {
+                    cmd.arg("--release");
+                }
+                other => {
+                    cmd.args(["--profile", other]);
+                }
+            }
+            assert!(
+                cmd.status().unwrap().success(),
+                "cargo build {args:?} failed"
+            );
+        };
+        let mut std_args = Vec::new();
+        for c in STD_CRATES {
+            std_args.extend(["-p", c]);
+        }
+        build(&std_args);
+        build(&["-p", "bex2_boundary", "--features", "library"]);
+        let aside = bin_dir.join("native-sdk-run");
+        fs::create_dir_all(&aside).unwrap();
+        let boundary = aside.join("libbex2_boundary.a");
+        fs::copy(bin_dir.join("libbex2_boundary.a"), &boundary).unwrap();
+        StaticLibraries {
+            boundary,
+            std_dir: bin_dir,
+        }
+    })
+}
+
+/// Generates the native SDK of `source` in `dir/sdk/baml_sdk`, pointed at
+/// the checkout's runtime crate; returns the generate log.
+fn generate(dir: &Path, source: &str) -> String {
+    write_project(dir, source);
+    let out = baml(&["generate", "--project-dir", dir.to_str().unwrap()]);
+    assert_ran(&out, "baml generate");
+    let manifest = dir.join("sdk/baml_sdk/Cargo.toml");
+    let text = fs::read_to_string(&manifest).unwrap();
+    let runtime = workspace_root().join("sdks/rust/bridge_native");
+    let patched: Vec<String> = text
+        .lines()
+        .map(|line| {
+            if line.starts_with("baml_bridge = { package = \"baml_native\"") {
+                format!(
+                    "baml_bridge = {{ package = \"baml_native\", path = \"{}\" }}",
+                    runtime.display()
+                )
+            } else {
+                line.to_string()
+            }
+        })
+        .collect();
+    fs::write(&manifest, patched.join("\n")).unwrap();
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+/// Packs `source` into a shared library in `dir`; returns its path.
+fn pack(dir: &Path, source: &str) -> PathBuf {
+    let libs = ensure_static_libraries();
+    write_project(dir, source);
+    let ext = if cfg!(target_os = "macos") {
+        "dylib"
+    } else {
+        "so"
+    };
+    let out_path = dir.join(format!("libnative_run.{ext}"));
+    let out = baml(&[
+        "pack",
+        "--native",
+        "--shared",
+        "--project-dir",
+        dir.to_str().unwrap(),
+        "-o",
+        out_path.to_str().unwrap(),
+        "--boundary-lib",
+        libs.boundary.to_str().unwrap(),
+        "--std-lib-dir",
+        libs.std_dir.to_str().unwrap(),
+    ]);
+    assert_ran(&out, "baml pack --native --shared");
+    out_path
+}
+
+/// Builds a host crate named `name` with `main_rs` on the SDK in `sdk_dir`;
+/// returns the binary.
+fn build_host(name: &str, sdk_dir: &Path, main_rs: &str) -> PathBuf {
+    build_host_with(name, sdk_dir, main_rs, "")
+}
+
+/// [`build_host`] with more dependency lines.
+fn build_host_with(name: &str, sdk_dir: &Path, main_rs: &str, deps: &str) -> PathBuf {
+    let krate = scratch(name);
+    let _ = fs::remove_dir_all(&krate);
+    fs::create_dir_all(krate.join("src")).unwrap();
+    fs::write(
+        krate.join("Cargo.toml"),
+        format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n\n\
+             [workspace]\n\n[dependencies]\nbaml_sdk = {{ path = \"{}\" }}\n\
+             futures = {{ version = \"0.3\", features = [\"executor\"] }}\n\
+             libloading = \"0.8\"\n{deps}",
+            sdk_dir.join("sdk/baml_sdk").display()
+        ),
+    )
+    .unwrap();
+    fs::write(krate.join("src/main.rs"), main_rs).unwrap();
+    fs::copy(
+        workspace_root().join("Cargo.lock"),
+        krate.join("Cargo.lock"),
+    )
+    .unwrap();
+    let target = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("native_sdk_run/target");
+    let build = |offline: bool| {
+        let mut cmd = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string()));
+        cmd.args(["build", "--message-format", "short"])
+            .current_dir(&krate)
+            .env("CARGO_TARGET_DIR", &target)
+            .env_remove("RUSTC_WORKSPACE_WRAPPER");
+        if offline {
+            cmd.arg("--offline");
+        }
+        cmd.output().unwrap()
+    };
+    let mut out = build(true);
+    if !out.status.success() && String::from_utf8_lossy(&out.stderr).contains("offline") {
+        out = build(false);
+    }
+    assert_ran(&out, "cargo build of the host");
+    target.join("debug").join(name)
+}
+
+/// Runs `host` on `library`; returns its output, one `label: value` line
+/// per call. The host gets 120 s.
+fn run_host(host: &Path, library: &Path) -> String {
+    run_host_with(host, library, &[])
+}
+
+/// [`run_host`] with more arguments after the library path.
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+fn run_host_with(host: &Path, library: &Path, args: &[&str]) -> String {
+    let mut child = Command::new(host)
+        .arg(library)
+        .args(args)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            let out = child.wait_with_output().unwrap();
+            panic!("the host hung:\n{}", String::from_utf8_lossy(&out.stdout));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let out = child.wait_with_output().unwrap();
+    assert_ran(&out, "the host");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// The line of `output` for `label`.
+fn line<'a>(output: &'a str, label: &str) -> &'a str {
+    let prefix = format!("{label}: ");
+    output
+        .lines()
+        .find_map(|l| l.strip_prefix(prefix.as_str()))
+        .unwrap_or_else(|| panic!("no `{label}` in:\n{output}"))
+}
+
+/// The reviewer's NC1 program (`t1`), and a thrown tuple.
+const THROWN: &str = r#"
+class Inner { a int  b int }
+class TE { i Inner }
+enum Col { X  Y }
+class TE2 { c Col }
+class TE3 { l Inner[] }
+class TE4 { m map<string, Inner> }
+class TE5 { o Inner? }
+class Wrap { w TE }
+class Unrel { z int }
+
+function th_tr(k: int) -> int throws TE { throw TE { i: Inner { a: k, b: k + 100 } } }
+function th_tr_enum(k: int) -> int throws TE2 { if (k == 0) { throw TE2 { c: Col.X } } throw TE2 { c: Col.Y } }
+function th_tr_list(k: int) -> int throws TE3 { throw TE3 { l: [Inner { a: k, b: k + 100 }] } }
+function th_tr_map(k: int) -> int throws TE4 { throw TE4 { m: { "q": Inner { a: k, b: k + 100 } } } }
+function th_tr_opt(k: int) -> int throws TE5 { throw TE5 { o: Inner { a: k, b: k + 100 } } }
+function th_tr2(k: int) -> int throws Wrap { throw Wrap { w: TE { i: Inner { a: k, b: k + 100 } } } }
+function th_list(k: int) -> int throws Inner[] { throw [Inner { a: k, b: k + 100 }] }
+function th_union(k: int) -> int throws TE | string { throw TE { i: Inner { a: k, b: k + 100 } } }
+function th_col(k: int) -> int throws Col { if (k == 0) { throw Col.X } throw Col.Y }
+function th_unrel(k: int) -> int throws Unrel { throw Unrel { z: k } }
+function th_tuple(k: int) -> int throws (int, string) { throw (k, "t") }
+function th_tuples(k: int) -> int throws (Unrel, int[])[] { throw [(Unrel { z: k }, [k, k])] }
+function plain(k: int) -> int { k + 1 }
+function th_list_union(k: int) -> int throws (int | string)[] { throw [k, "x"] }
+function th_map_union(k: int) -> int throws map<string, int | bool> { throw {"a": k, "b": true} }
+function th_tuple_union(k: int) -> int throws (int | string, bool | int) { throw ("s", k) }
+function th_union_order(k: int) -> int throws TE | string { throw "s" }
+function th_kept(k: int) -> int throws null[] | int { throw k }
+function th_kept_list(k: int) -> int throws ("a" | string)[] { throw ["a", "z"] }
+type LitA = "a"
+function th_lit(k: int) -> int throws LitA { throw "a" }
+function th_lit_int(k: int) -> int throws 3 { throw 3 }
+function th_lit_bool(k: int) -> int throws true { throw true }
+"#;
+
+const THROWN_HOST: &str = r#"
+use baml_sdk::*;
+fn show<T: std::fmt::Debug, E: std::fmt::Debug>(label: &str, r: Result<T, baml_bridge::Error<E>>) {
+    match r {
+        Ok(v) => println!("{label}: Ok({v:?})"),
+        Err(baml_bridge::Error::Thrown { value, .. }) => println!("{label}: Thrown({value:?})"),
+        Err(e) => println!("{label}: Err({e:?})"),
+    }
+}
+fn main() {
+    init_with_path(std::env::args().nth(1).unwrap()).unwrap();
+    show("th_tr", th_tr_sync(5));
+    show("th_tr async", futures::executor::block_on(th_tr(5)));
+    show("th_tr_enum", th_tr_enum_sync(0));
+    show("th_tr_list", th_tr_list_sync(5));
+    show("th_tr_map", th_tr_map_sync(5));
+    show("th_tr_opt", th_tr_opt_sync(5));
+    show("th_tr2", th_tr2_sync(5));
+    show("th_list", th_list_sync(5));
+    show("th_union", th_union_sync(5));
+    show("th_col", th_col_sync(0));
+    show("th_unrel", th_unrel_sync(5));
+    show("th_tuple", th_tuple_sync(5));
+    show("th_tuples", th_tuples_sync(5));
+    show("plain", plain_sync(5));
+    show("th_list_union", th_list_union_sync(5));
+    show("th_map_union", th_map_union_sync(5));
+    show("th_tuple_union", th_tuple_union_sync(5));
+    show("th_union_order", th_union_order_sync(5));
+    show("th_kept", th_kept_sync(5));
+    show("th_kept_list", th_kept_list_sync(5));
+    show("th_lit", th_lit_sync(5));
+    show("th_lit_int", th_lit_int_sync(5));
+    show("th_lit_bool", th_lit_bool_sync(5));
+}
+"#;
+
+#[test]
+fn thrown_values_that_reach_a_changed_type_are_refused() {
+    let sdk = scratch("thrown-sdk");
+    generate(&sdk, THROWN);
+    let same = pack(&scratch("thrown-same"), THROWN);
+    let changed_source = THROWN
+        .replace(
+            "class Inner { a int  b int }",
+            "class Inner { b int  a int }",
+        )
+        .replace("enum Col { X  Y }", "enum Col { Y  X }");
+    let changed = pack(&scratch("thrown-changed"), &changed_source);
+    let host = build_host("thrown_host", &sdk, THROWN_HOST);
+
+    // Same program: every thrown value arrives as thrown.
+    let out = run_host(&host, &same);
+    for (label, value) in [
+        ("th_tr", "Thrown(TE { i: Inner { a: 5, b: 105 } })"),
+        ("th_tr async", "Thrown(TE { i: Inner { a: 5, b: 105 } })"),
+        ("th_tr_enum", "Thrown(TE2 { c: X })"),
+        ("th_tr_list", "Thrown(TE3 { l: [Inner { a: 5, b: 105 }] })"),
+        (
+            "th_tr_opt",
+            "Thrown(TE5 { o: Some(Inner { a: 5, b: 105 }) })",
+        ),
+        (
+            "th_tr2",
+            "Thrown(Wrap { w: TE { i: Inner { a: 5, b: 105 } } })",
+        ),
+        ("th_list", "Thrown([Inner { a: 5, b: 105 }])"),
+        ("th_col", "Thrown(X)"),
+        ("th_unrel", "Thrown(Unrel { z: 5 })"),
+        ("th_tuple", "Thrown((5, \"t\"))"),
+        ("th_tuples", "Thrown([(Unrel { z: 5 }, [5, 5])])"),
+        ("plain", "Ok(6)"),
+        // Unions inside a thrown value name their member too (library
+        // 0a27d6e98f), in the library's member order.
+        ("th_list_union", "Thrown([Int(5), String(\"x\")])"),
+        ("th_map_union", "Thrown({\"a\": Int(5), \"b\": Bool(true)})"),
+        ("th_tuple_union", "Thrown((String(\"s\"), Int(5)))"),
+        ("th_union_order", "Thrown(String(\"s\"))"),
+        // A throws union whose Rust error type keeps one member.
+        ("th_kept", "Thrown(5)"),
+        ("th_kept_list", "Thrown([\"a\", \"z\"])"),
+        ("th_lit", "Thrown(\"a\")"),
+        ("th_lit_int", "Thrown(3)"),
+        ("th_lit_bool", "Thrown(true)"),
+    ] {
+        assert_eq!(line(&out, label), value, "{label}, same library:\n{out}");
+    }
+    assert!(line(&out, "th_tr_map").starts_with("Thrown(TE4"), "{out}");
+    assert!(
+        line(&out, "th_union").contains("Inner { a: 5, b: 105 }"),
+        "{out}"
+    );
+
+    // Changed `Inner` and `Col`: a thrown value that reaches either is an
+    // error naming the change, never a value; the rest is unaffected.
+    let out = run_host(&host, &changed);
+    for label in [
+        "th_tr",
+        "th_tr async",
+        "th_tr_enum",
+        "th_tr_list",
+        "th_tr_map",
+        "th_tr_opt",
+        "th_tr2",
+        "th_list",
+        "th_union",
+        "th_col",
+    ] {
+        let value = line(&out, label);
+        assert!(
+            value.starts_with("Err(Decode(TypeMismatch") && value.contains("differs"),
+            "{label} must be refused against the changed library, got {value}"
+        );
+    }
+    assert_eq!(line(&out, "th_unrel"), "Thrown(Unrel { z: 5 })", "{out}");
+    assert_eq!(line(&out, "th_tuple"), "Thrown((5, \"t\"))", "{out}");
+    assert_eq!(line(&out, "plain"), "Ok(6)", "{out}");
+}
+
+/// Unions the library lists flat: a member repeated through an alias is
+/// listed once, and a null anywhere is one presence byte, whose null is the
+/// outermost `None` (as on the bridge back end).
+const UNIONS: &str = r#"
+type A1 = int | bool
+type AN = int | null
+function rep_alias(k: int) -> A1 | bool { if (k == 0) { return true } k }
+function rep_alias_list(k: int) -> (A1 | bool)[] { [k, true] }
+function null_twice(k: int) -> AN | null { if (k == 0) { return null } k }
+function null_twice_list(k: int) -> (AN | null)[] { [null, k] }
+
+type A9 = bool | null
+class C0 { a int }
+type A12 = null | C0
+class HoldOne {
+  v A9 | bool
+  l (A12 | C0)[]
+  m map<string, A9 | bool>
+}
+function one_mk(k: int) -> A9 | bool { if (k == 0) { return null } true }
+function one_id(x: A9 | bool) -> A9 | bool { x }
+function one_cls(x: A12 | C0) -> A12 | C0 { x }
+function one_hold(h: HoldOne) -> HoldOne { h }
+function one_th(k: int) -> int throws A9 | bool { throw true }
+"#;
+
+const UNIONS_HOST: &str = r#"
+use baml_sdk::*;
+fn show<T: std::fmt::Debug, E: std::fmt::Debug>(label: &str, r: Result<T, baml_bridge::Error<E>>) {
+    match r {
+        Ok(v) => println!("{label}: Ok({v:?})"),
+        Err(baml_bridge::Error::Thrown { value, .. }) => println!("{label}: Thrown({value:?})"),
+        Err(e) => println!("{label}: Err({e:?})"),
+    }
+}
+fn main() {
+    init_with_path(std::env::args().nth(1).unwrap()).unwrap();
+    show("rep_alias true", rep_alias_sync(0));
+    show("rep_alias 5", rep_alias_sync(5));
+    show("rep_alias_list", rep_alias_list_sync(5));
+    show("null_twice null", null_twice_sync(0));
+    show("null_twice 5", null_twice_sync(5));
+    show("null_twice_list", null_twice_list_sync(5));
+    show("one_mk null", one_mk_sync(0));
+    show("one_mk true", one_mk_sync(1));
+    show("one_id bool", one_id_sync(A9OrBool::Bool(false)));
+    show("one_id null", one_id_sync(A9OrBool::A9(None)));
+    show("one_cls class", one_cls_sync(A12OrC0::C0(C0 { a: 1 })));
+    show("one_cls null", one_cls_sync(A12OrC0::A12(None)));
+    let mut m = baml_bridge::Map::new();
+    m.insert("k".to_string(), A9OrBool::Bool(false));
+    let h = HoldOne {
+        v: A9OrBool::Bool(true),
+        l: vec![A12OrC0::C0(C0 { a: 1 }), A12OrC0::A12(None)],
+        m,
+    };
+    show("one_hold", one_hold_sync(&h));
+    show("one_th", one_th_sync(0));
+}
+"#;
+
+#[test]
+fn unions_with_repeated_members_and_nested_nulls_decode() {
+    let dir = scratch("unions");
+    let log = generate(&dir, UNIONS);
+    assert!(!log.contains("skipped `"), "nothing may be skipped:\n{log}");
+    let library = pack(&scratch("unions-lib"), UNIONS);
+    let host = build_host("unions_host", &dir, UNIONS_HOST);
+    let out = run_host(&host, &library);
+    // `A1 | bool`: the library lists `int | bool`, so `true` is `A1`'s.
+    assert_eq!(line(&out, "rep_alias true"), "Ok(A1(Bool(true)))", "{out}");
+    assert_eq!(line(&out, "rep_alias 5"), "Ok(A1(Int(5)))", "{out}");
+    assert_eq!(
+        line(&out, "rep_alias_list"),
+        "Ok([A1(Int(5)), A1(Bool(true))])",
+        "{out}"
+    );
+    assert_eq!(line(&out, "null_twice null"), "Ok(None)", "{out}");
+    assert_eq!(line(&out, "null_twice 5"), "Ok(Some(Some(5)))", "{out}");
+    assert_eq!(
+        line(&out, "null_twice_list"),
+        "Ok([None, Some(Some(5))])",
+        "{out}"
+    );
+    // `A9 | bool` and `A12 | C0` are one type each for the library
+    // (`bool?`, `C0?`): no member index either way, and the first member
+    // that has the value (`A9`, `A12`) gets it, as on the bridge.
+    assert_eq!(line(&out, "one_mk null"), "Ok(A9(None))", "{out}");
+    assert_eq!(line(&out, "one_mk true"), "Ok(A9(Some(true)))", "{out}");
+    assert_eq!(line(&out, "one_id bool"), "Ok(A9(Some(false)))", "{out}");
+    assert_eq!(line(&out, "one_id null"), "Ok(A9(None))", "{out}");
+    assert_eq!(
+        line(&out, "one_cls class"),
+        "Ok(A12(Some(C0 { a: 1 })))",
+        "{out}"
+    );
+    assert_eq!(line(&out, "one_cls null"), "Ok(A12(None))", "{out}");
+    assert_eq!(
+        line(&out, "one_hold"),
+        r#"Ok(HoldOne { v: A9(Some(true)), l: [A12(Some(C0 { a: 1 })), A12(None)], m: {"k": A9(Some(false))} })"#,
+        "{out}"
+    );
+    assert!(
+        line(&out, "one_th").starts_with("Thrown(A9(Some(true)))"),
+        "{out}"
+    );
+}
+
+/// The reviewer's `n` program (unions holding optional unions, `unknown`
+/// around them), and the unions the library lists flat with a member
+/// repeated or a null deep inside.
+const NESTED: &str = r#"
+class A { x int }
+class B { x int }
+type OAB = (A | B)?
+class N { v OAB | int }
+class H { u unknown  v OAB | int }
+type OIS = (int | string)?
+type L2 = (OIS | bool)?
+type L3 = L2 | float
+
+function mk_v(k: int) -> OAB | int {
+  if (k == 0) { return A { x: 1 } }
+  if (k == 1) { return B { x: 2 } }
+  if (k == 2) { return 3 }
+  null
+}
+function mk_n(k: int) -> N { N { v: mk_v(k) } }
+function mk_h(k: int) -> H { H { u: N { v: mk_v(k) }, v: mk_v(k) } }
+function mk_hu(k: int) -> unknown { N { v: mk_v(k) } }
+function th_u(k: int) -> int throws unknown { let u: unknown = N { v: mk_v(k) }; throw u }
+function th_h(k: int) -> int throws H { throw H { u: N { v: mk_v(k) }, v: mk_v(k) } }
+function th_n(k: int) -> int throws N { throw N { v: mk_v(k) } }
+function mk_list(k: int) -> N[] { [N { v: mk_v(k) }, N { v: mk_v(k) }] }
+function mk_tuple(k: int) -> (N, OAB | int) { (N { v: mk_v(k) }, mk_v(k)) }
+function id_n(x: N) -> N { x }
+function mk_l3(k: int) -> L3 {
+  if (k == 0) { return 1 }
+  if (k == 1) { return "s" }
+  if (k == 2) { return true }
+  if (k == 3) { return 2.5 }
+  null
+}
+function id_l3(x: L3) -> L3 { x }
+function id_l3s(x: L3[]) -> L3[] { x }
+
+function rep_opt(k: int) -> (int | bool)? | bool {
+  if (k == 0) { return true }
+  if (k == 1) { return null }
+  k
+}
+function id_rep_opt(x: (int | bool)? | bool) -> (int | bool)? | bool { x }
+function deep_null(k: int) -> ((bool | null) | int) | bool {
+  if (k == 0) { return true }
+  if (k == 1) { return null }
+  k
+}
+function id_deep_null(x: ((bool | null) | int) | bool) -> ((bool | null) | int) | bool { x }
+"#;
+
+const NESTED_HOST: &str = r#"
+use baml_sdk::*;
+fn show<T: std::fmt::Debug, E: std::fmt::Debug>(label: &str, r: Result<T, baml_bridge::Error<E>>) {
+    match r {
+        Ok(v) => println!("{label}: Ok({v:?})"),
+        Err(baml_bridge::Error::Thrown { value, .. }) => println!("{label}: Thrown({value:?})"),
+        Err(e) => println!("{label}: Err({e:?})"),
+    }
+}
+fn main() {
+    init_with_path(std::env::args().nth(1).unwrap()).unwrap();
+    for k in 0..4 {
+        show(&format!("mk_v {k}"), mk_v_sync(k));
+        show(&format!("mk_n {k}"), mk_n_sync(k));
+        show(&format!("mk_h {k}"), mk_h_sync(k));
+        show(&format!("mk_h async {k}"), futures::executor::block_on(mk_h(k)));
+        show(&format!("mk_hu {k}"), mk_hu_sync(k));
+        show(&format!("th_u {k}"), th_u_sync(k));
+        show(&format!("th_h {k}"), th_h_sync(k));
+        show(&format!("th_n {k}"), th_n_sync(k));
+        show(&format!("mk_list {k}"), mk_list_sync(k));
+        show(&format!("mk_tuple {k}"), mk_tuple_sync(k));
+        let n = mk_n_sync(k).unwrap();
+        println!("id_n {k}: {}", id_n_sync(&n).unwrap() == n);
+    }
+    let mut all = Vec::new();
+    for k in 0..5 {
+        let v = mk_l3_sync(k).unwrap();
+        println!("mk_l3 {k}: {v:?}");
+        println!("id_l3 {k}: {}", id_l3_sync(v.clone()).unwrap() == v);
+        all.push(v);
+    }
+    println!("id_l3s: {}", id_l3s_sync(all.clone()).unwrap() == all);
+    for k in [0, 1, 5] {
+        let v = rep_opt_sync(k).unwrap();
+        println!("rep_opt {k}: {v:?}");
+        println!("id_rep_opt {k}: {}", id_rep_opt_sync(v.clone()).unwrap() == v);
+        let v = deep_null_sync(k).unwrap();
+        println!("deep_null {k}: {v:?}");
+        println!("id_deep_null {k}: {}", id_deep_null_sync(v.clone()).unwrap() == v);
+    }
+}
+"#;
+
+#[test]
+fn nested_and_repeated_unions_round_trip() {
+    let dir = scratch("nested");
+    let log = generate(&dir, NESTED);
+    assert!(!log.contains("skipped `"), "nothing may be skipped:\n{log}");
+    let library = pack(&scratch("nested-lib"), NESTED);
+    let host = build_host("nested_host", &dir, NESTED_HOST);
+    let out = run_host(&host, &library);
+    let v = [
+        (
+            "OAB(Some(A(A { x: 1 })))",
+            r#"Instance { class: "A", fields: [("x", Int(1))] }"#,
+        ),
+        (
+            "OAB(Some(B(B { x: 2 })))",
+            r#"Instance { class: "B", fields: [("x", Int(2))] }"#,
+        ),
+        ("Int(3)", "Int(3)"),
+        ("OAB(None)", "Null"),
+    ];
+    for (k, (typed, dynamic)) in v.iter().enumerate() {
+        let n = format!("N {{ v: {typed} }}");
+        let u = format!(r#"Instance {{ class: "N", fields: [("v", {dynamic})] }}"#);
+        assert_eq!(
+            line(&out, &format!("mk_v {k}")),
+            format!("Ok({typed})"),
+            "{out}"
+        );
+        assert_eq!(
+            line(&out, &format!("mk_n {k}")),
+            format!("Ok({n})"),
+            "{out}"
+        );
+        let h = format!("H {{ u: {u}, v: {typed} }}");
+        assert_eq!(
+            line(&out, &format!("mk_h {k}")),
+            format!("Ok({h})"),
+            "{out}"
+        );
+        assert_eq!(
+            line(&out, &format!("mk_h async {k}")),
+            format!("Ok({h})"),
+            "{out}"
+        );
+        assert_eq!(
+            line(&out, &format!("mk_hu {k}")),
+            format!("Ok({u})"),
+            "{out}"
+        );
+        assert_eq!(
+            line(&out, &format!("th_u {k}")),
+            format!("Thrown({u})"),
+            "{out}"
+        );
+        assert_eq!(
+            line(&out, &format!("th_h {k}")),
+            format!("Thrown({h})"),
+            "{out}"
+        );
+        assert_eq!(
+            line(&out, &format!("th_n {k}")),
+            format!("Thrown({n})"),
+            "{out}"
+        );
+        assert_eq!(
+            line(&out, &format!("mk_list {k}")),
+            format!("Ok([{n}, {n}])"),
+            "{out}"
+        );
+        assert_eq!(
+            line(&out, &format!("mk_tuple {k}")),
+            format!("Ok(({n}, {typed}))"),
+            "{out}"
+        );
+        assert_eq!(line(&out, &format!("id_n {k}")), "true", "{out}");
+    }
+    for (k, value) in [
+        "L2(Some(OIS(Some(Int(1)))))",
+        "L2(Some(OIS(Some(String(\"s\")))))",
+        "L2(Some(Bool(true)))",
+        "Float(2.5)",
+        "L2(None)",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_eq!(line(&out, &format!("mk_l3 {k}")), *value, "{out}");
+        assert_eq!(line(&out, &format!("id_l3 {k}")), "true", "{out}");
+    }
+    assert_eq!(line(&out, "id_l3s"), "true", "{out}");
+    for (k, rep, deep) in [
+        (0, "Some(Bool(true))", "Some(Bool(true))"),
+        (1, "None", "None"),
+        (5, "Some(Int(5))", "Some(Int(5))"),
+    ] {
+        assert_eq!(line(&out, &format!("rep_opt {k}")), rep, "{out}");
+        assert_eq!(line(&out, &format!("id_rep_opt {k}")), "true", "{out}");
+        assert_eq!(line(&out, &format!("deep_null {k}")), deep, "{out}");
+        assert_eq!(line(&out, &format!("id_deep_null {k}")), "true", "{out}");
+    }
+}
+
+/// The reviewer's `lhost`: the host shuts the library down and starts it
+/// again through the C functions (the SDK has no shutdown), with async
+/// calls in flight. Those calls must fail, not hang, and async calls must
+/// work again on the new start.
+#[cfg(target_arch = "aarch64")]
+const RESTART: &str = r#"
+function nap(ms: int) -> int { baml.sys.sleep(baml.time.Duration.from_milliseconds(ms)); ms }
+"#;
+
+#[cfg(target_arch = "aarch64")]
+const RESTART_HOST: &str = r#"
+use std::{path::PathBuf, sync::mpsc, time::{Duration, Instant}};
+type InitFn = unsafe extern "C" fn(*const u8, *mut u8, usize, *mut usize) -> i32;
+struct C { shutdown: unsafe extern "C" fn(), init: InitFn }
+fn c(lib: &PathBuf) -> C {
+    unsafe {
+        let l = libloading::Library::new(lib).unwrap();
+        let r = C { shutdown: *l.get(b"baml_lib_shutdown").unwrap(), init: *l.get(b"baml_lib_init").unwrap() };
+        std::mem::forget(l);
+        r
+    }
+}
+fn reinit(c: &C) -> i32 { unsafe { (c.init)(std::ptr::null(), std::ptr::null_mut(), 0, std::ptr::null_mut()) } }
+fn pending(n: usize, ms: i64) -> mpsc::Receiver<(Vec<bool>, Duration)> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let t = Instant::now();
+        let r = futures::executor::block_on(futures::future::join_all((0..n).map(|_| baml_sdk::nap(ms))));
+        let _ = tx.send((r.iter().map(Result::is_ok).collect(), t.elapsed()));
+    });
+    rx
+}
+fn wait(label: &str, rx: mpsc::Receiver<(Vec<bool>, Duration)>, secs: u64) {
+    match rx.recv_timeout(Duration::from_secs(secs)) {
+        Ok((ok, _)) => println!("{label}: {ok:?}"),
+        Err(_) => println!("{label}: HANG"),
+    }
+}
+fn main() {
+    let a: Vec<String> = std::env::args().collect();
+    let lib = PathBuf::from(&a[1]);
+    baml_sdk::init_with_path(&lib).unwrap();
+    let c = c(&lib);
+    assert_eq!(futures::executor::block_on(baml_sdk::nap(1)).unwrap(), 1);
+    match a[2].as_str() {
+        "fast" => {
+            let rx = pending(3, 3000);
+            std::thread::sleep(Duration::from_millis(300));
+            unsafe { (c.shutdown)() };
+            println!("init: {}", reinit(&c));
+            wait("in flight", rx, 8);
+            wait("new async", pending(1, 1), 5);
+            println!("new sync: {:?}", baml_sdk::nap_sync(1).is_ok());
+        }
+        "slow" => {
+            let rx = pending(3, 3000);
+            std::thread::sleep(Duration::from_millis(300));
+            unsafe { (c.shutdown)() };
+            wait("in flight", rx, 8);
+            std::thread::sleep(Duration::from_millis(1500));
+            println!("init: {}", reinit(&c));
+            wait("new async", pending(1, 1), 5);
+            println!("new sync: {:?}", baml_sdk::nap_sync(1).is_ok());
+        }
+        "cycles" => {
+            let mut bad = 0;
+            for _ in 0..10 {
+                let rx = pending(2, 200);
+                std::thread::sleep(Duration::from_millis(20));
+                unsafe { (c.shutdown)() };
+                let rc = reinit(&c);
+                let old = rx.recv_timeout(Duration::from_secs(5));
+                let new = pending(1, 1).recv_timeout(Duration::from_secs(5));
+                if rc != 0 || old.is_err() || !matches!(new, Ok((ref ok, _)) if ok == &[true]) {
+                    bad += 1;
+                }
+            }
+            println!("bad cycles: {bad}");
+        }
+        _ => unreachable!(),
+    }
+}
+"#;
+
+// `nap` waits, and bex2 switches tasks only on aarch64.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn a_library_shut_down_and_started_again_serves_async_calls() {
+    let dir = scratch("restart");
+    generate(&dir, RESTART);
+    let library = pack(&scratch("restart-lib"), RESTART);
+    let host = build_host("restart_host", &dir, RESTART_HOST);
+    for mode in ["fast", "slow"] {
+        let out = run_host_with(&host, &library, &[mode]);
+        assert_eq!(line(&out, "init"), "0", "{mode}:\n{out}");
+        assert_eq!(
+            line(&out, "in flight"),
+            "[false, false, false]",
+            "{mode}:\n{out}"
+        );
+        assert_eq!(line(&out, "new async"), "[true]", "{mode}:\n{out}");
+        assert_eq!(line(&out, "new sync"), "true", "{mode}:\n{out}");
+    }
+    let out = run_host_with(&host, &library, &["cycles"]);
+    assert_eq!(line(&out, "bad cycles"), "0", "{out}");
+}
+
+/// The last review's NC3 (a recursive class with an optional union field:
+/// the union is boxed) and NC4 (`type N = int?; type M = N | C0` used as a
+/// union member: the null sits in `M`'s own `N` member, and the library
+/// writes one presence byte for the whole value).
+const BOXED: &str = r#"
+class Node { v (int | Node)? }
+class P { q (int | Q)?  l (int | P)[]  m map<string, (P | string)?>  t ((P | bool)?, int) }
+class Q { p (P | bool)? }
+function mk_node(k: int) -> Node {
+  if (k == 0) { return Node { v: null } }
+  if (k == 1) { return Node { v: 5 } }
+  Node { v: Node { v: 7 } }
+}
+function id_node(x: Node) -> Node { x }
+function mk_p(k: int) -> P {
+  P { q: Q { p: P { q: k, l: [], m: {}, t: (null, 1) } }, l: [k, P { q: null, l: [], m: {}, t: (true, 2) }], m: { "a": "s", "b": null }, t: (P { q: null, l: [], m: {}, t: (null, 3) }, 4) }
+}
+function id_p(x: P) -> P { x }
+function th_node(k: int) -> int throws Node { throw mk_node(k) }
+
+class C0 { a int }
+type N = int?
+type M = N | C0
+class F { v M | string }
+function mk_m(k: int) -> M | bool {
+  if (k == 0) { return null }
+  if (k == 1) { return 3 }
+  if (k == 2) { return C0 { a: 1 } }
+  true
+}
+function id_m(x: M | bool) -> M | bool { x }
+function mk_mo(k: int) -> M? | bool {
+  if (k == 0) { return null }
+  if (k == 1) { return 3 }
+  if (k == 2) { return C0 { a: 1 } }
+  true
+}
+function id_mo(x: M? | bool) -> M? | bool { x }
+function id_ml(x: (M | bool)[]) -> (M | bool)[] { x }
+function id_mm(x: map<string, M | bool>) -> map<string, M | bool> { x }
+function id_mt(x: (M | bool, int)) -> (M | bool, int) { x }
+function mk_f(k: int) -> F {
+  if (k == 0) { return F { v: null } }
+  if (k == 1) { return F { v: 3 } }
+  if (k == 2) { return F { v: C0 { a: 1 } } }
+  F { v: "s" }
+}
+function id_f(x: F) -> F { x }
+function mk_alone(k: int) -> M { if (k == 0) { return null } 3 }
+function id_alone(x: M) -> M { x }
+function th_m(k: int) -> int throws M | bool { throw mk_m(k) }
+"#;
+
+const BOXED_HOST: &str = r#"
+use baml_sdk::*;
+fn show<T: std::fmt::Debug, E: std::fmt::Debug>(label: &str, r: Result<T, baml_bridge::Error<E>>) {
+    match r {
+        Ok(v) => println!("{label}: Ok({v:?})"),
+        Err(baml_bridge::Error::Thrown { value, .. }) => println!("{label}: Thrown({value:?})"),
+        Err(e) => println!("{label}: Err({e:?})"),
+    }
+}
+fn main() {
+    init_with_path(std::env::args().nth(1).unwrap()).unwrap();
+    for k in 0..3 {
+        let n = mk_node_sync(k).unwrap();
+        println!("mk_node {k}: {n:?}");
+        println!("id_node {k}: {}", id_node_sync(&n).unwrap() == n);
+        show(&format!("th_node {k}"), th_node_sync(k));
+    }
+    let p = mk_p_sync(9).unwrap();
+    println!("mk_p: {p:?}");
+    println!("id_p: {}", id_p_sync(&p).unwrap() == p);
+    let mut all = Vec::new();
+    for k in 0..4 {
+        let m = mk_m_sync(k).unwrap();
+        println!("mk_m {k}: {m:?}");
+        println!("id_m {k}: {}", id_m_sync(m.clone()).unwrap() == m);
+        let mo = mk_mo_sync(k).unwrap();
+        println!("mk_mo {k}: {mo:?}");
+        println!("id_mo {k}: {}", id_mo_sync(mo.clone()).unwrap() == mo);
+        let f = mk_f_sync(k).unwrap();
+        println!("mk_f {k}: {f:?}");
+        println!("id_f {k}: {}", id_f_sync(&f).unwrap() == f);
+        show(&format!("th_m {k}"), th_m_sync(k));
+        all.push(m);
+    }
+    println!("id_ml: {}", id_ml_sync(all.clone()).unwrap() == all);
+    let mut map = baml_bridge::Map::new();
+    for (i, m) in all.iter().enumerate() {
+        map.insert(format!("k{i}"), m.clone());
+    }
+    println!("id_mm: {}", id_mm_sync(map.clone()).unwrap() == map);
+    for (i, m) in all.iter().enumerate() {
+        let t = (m.clone(), i as i64);
+        println!("id_mt {i}: {}", id_mt_sync(t.clone()).unwrap() == t);
+    }
+    for k in 0..2 {
+        let a = mk_alone_sync(k).unwrap();
+        println!("mk_alone {k}: {a:?}");
+        println!("id_alone {k}: {}", id_alone_sync(a.clone()).unwrap() == a);
+    }
+}
+"#;
+
+#[test]
+fn boxed_unions_and_nulls_inside_alias_unions_round_trip() {
+    let dir = scratch("boxed");
+    let log = generate(&dir, BOXED);
+    assert!(!log.contains("skipped `"), "nothing may be skipped:\n{log}");
+    let library = pack(&scratch("boxed-lib"), BOXED);
+    let host = build_host("boxed_host", &dir, BOXED_HOST);
+    let out = run_host(&host, &library);
+    for (k, node) in [
+        "Node { v: None }",
+        "Node { v: Some(Int(5)) }",
+        "Node { v: Some(Node(Node { v: Some(Int(7)) })) }",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_eq!(line(&out, &format!("mk_node {k}")), *node, "{out}");
+        assert_eq!(line(&out, &format!("id_node {k}")), "true", "{out}");
+        assert_eq!(
+            line(&out, &format!("th_node {k}")),
+            format!("Thrown({node})"),
+            "{out}"
+        );
+    }
+    assert!(
+        line(&out, "mk_p").contains("q: Some(Q(Q { p: Some(P(P { q: Some(Int(9))"),
+        "{out}"
+    );
+    assert_eq!(line(&out, "id_p"), "true", "{out}");
+    // The library's one presence byte: null is `M(N(None))`, `M`'s own
+    // null, the first nullable member's.
+    for (k, m, mo, f) in [
+        (0, "M(N(None))", "None", "F { v: M(N(None)) }"),
+        (
+            1,
+            "M(N(Some(3)))",
+            "Some(M(N(Some(3))))",
+            "F { v: M(N(Some(3))) }",
+        ),
+        (
+            2,
+            "M(C0(C0 { a: 1 }))",
+            "Some(M(C0(C0 { a: 1 })))",
+            "F { v: M(C0(C0 { a: 1 })) }",
+        ),
+        (
+            3,
+            "Bool(true)",
+            "Some(Bool(true))",
+            "F { v: String(\"s\") }",
+        ),
+    ] {
+        assert_eq!(line(&out, &format!("mk_m {k}")), m, "{out}");
+        assert_eq!(line(&out, &format!("id_m {k}")), "true", "{out}");
+        assert_eq!(line(&out, &format!("mk_mo {k}")), mo, "{out}");
+        assert_eq!(line(&out, &format!("id_mo {k}")), "true", "{out}");
+        assert_eq!(line(&out, &format!("mk_f {k}")), f, "{out}");
+        assert_eq!(line(&out, &format!("id_f {k}")), "true", "{out}");
+        assert_eq!(line(&out, &format!("id_mt {k}")), "true", "{out}");
+    }
+    assert_eq!(line(&out, "th_m 1"), "Thrown(M(N(Some(3))))", "{out}");
+    assert_eq!(line(&out, "th_m 3"), "Thrown(Bool(true))", "{out}");
+    assert_eq!(line(&out, "id_ml"), "true", "{out}");
+    assert_eq!(line(&out, "id_mm"), "true", "{out}");
+    assert_eq!(line(&out, "mk_alone 0"), "N(None)", "{out}");
+    assert_eq!(line(&out, "mk_alone 1"), "N(Some(3))", "{out}");
+    assert_eq!(line(&out, "id_alone 0"), "true", "{out}");
+    assert_eq!(line(&out, "id_alone 1"), "true", "{out}");
+}
+
+/// Every call feature of the library against a real one: Rust closures BAML
+/// calls (sync and async, from tasks, after the call returned, re-entrant,
+/// failing, cancelled, under a deadline, thousands from many concurrent
+/// calls), function values, handles (inside function types too), methods,
+/// host values, unions that name their member, deadlines and panics, under
+/// tokio (both flavours) and `block_on`. It ends with every host function,
+/// host value, handle and call released. Host functions need task
+/// switching, which the library has on aarch64 only.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn calls_callbacks_handles_and_methods() {
+    const SOURCE: &str = include_str!("fixtures/native_sdk_calls/main.baml");
+    const HOST: &str = include_str!("fixtures/native_sdk_calls/host.rs");
+    let dir = scratch("calls");
+    let log = generate(&dir, SOURCE);
+    // Nothing of the program is skipped.
+    let skipped: Vec<&str> = log
+        .lines()
+        .filter(|l| l.contains("skipped `user."))
+        .collect();
+    assert!(skipped.is_empty(), "skipped: {skipped:?}");
+    let lib = pack(&scratch("calls_lib"), SOURCE);
+    let host = build_host_with(
+        "calls_host",
+        &dir,
+        HOST,
+        "tokio = { version = \"1\", features = [\"rt\", \"rt-multi-thread\", \"macros\", \"time\"] }\n",
+    );
+    let out = run_host_allowing_failure(&host, &lib);
+    let failed: Vec<&str> = out.lines().filter(|l| l.contains(": FAIL")).collect();
+    assert!(failed.is_empty(), "{}", out);
+    assert!(out.contains("everything released: ok"), "{out}");
+}
+
+/// Runs `host` on `library` (600 s at most: the first start of a freshly
+/// linked debug binary can wait on the system's code assessment under
+/// load); its output, whatever its exit.
+#[cfg(target_arch = "aarch64")]
+fn run_host_allowing_failure(host: &Path, library: &Path) -> String {
+    let mut child = Command::new(host)
+        .arg(library)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(600);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            let out = child.wait_with_output().unwrap();
+            panic!("the host hung:\n{}", String::from_utf8_lossy(&out.stdout));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let out = child.wait_with_output().unwrap();
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}

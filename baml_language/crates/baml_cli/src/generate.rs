@@ -12,8 +12,8 @@ use baml_db::{
     baml_compiler_diagnostics::{Diagnostic, DiagnosticId, DiagnosticPhase, Severity, render},
 };
 use baml_sdkgen_types::{
-    GeneratedOutputFile, Generator, NamingConvention, NamingSupport, OutputType, SkipWarning,
-    write_generated_output,
+    Backend, GeneratedOutputFile, Generator, NamingConvention, NamingSupport, OutputType,
+    SkipWarning, write_generated_output,
 };
 use clap::{
     Args, Subcommand,
@@ -122,6 +122,9 @@ struct GeneratorDef {
     /// another. Other generators leave this unset.
     sdk_import_path: Option<String>,
     max_typed_union_arity: usize,
+    /// `backend`: which runtime the SDK calls. Only Rust has the native
+    /// back end on this branch.
+    backend: Backend,
 }
 
 impl AddGeneratorArgs {
@@ -474,6 +477,7 @@ impl GenerateArgs {
             // only; the rust generator also ships the embedded bytecode as
             // a binary file.
             let mut identifier_renames = Vec::new();
+            let mut rust_renames: Vec<sdkgen_rust::Rename> = Vec::new();
             let generated: Vec<(PathBuf, Vec<u8>)> = match generator.output_type {
                 OutputType::PythonPydantic | OutputType::PythonPydanticV1 => {
                     let generated = sdkgen_python_pydantic2::generate_with_bytecode_and_metadata_and_source_files(
@@ -518,10 +522,10 @@ impl GenerateArgs {
                         .package_name
                         .as_deref()
                         .unwrap_or(sdkgen_rust::DEFAULT_LIB_NAME);
-                    let generated = sdkgen_rust::to_source_code_with_bytecode_and_metadata(
+                    let generated = sdkgen_rust::to_source_code_for_backend(
                         &pool,
                         &baml_bytecode,
-                        &embedded_baml_toml,
+                        Some(&embedded_baml_toml),
                         &sdkgen_rust::RustGenOptions {
                             naming_convention: generator.naming_convention,
                             package_name: crate_name.to_string(),
@@ -532,8 +536,13 @@ impl GenerateArgs {
                             manifest_extra: None,
                             edition: "2024".to_string(),
                         },
+                        match generator.backend {
+                            Backend::Bridge => sdkgen_rust::Backend::Bridge,
+                            Backend::Native => sdkgen_rust::Backend::Native,
+                        },
                     );
                     report_skipped(&reporter, "Rust", &generated.warnings, self.show_all_skips);
+                    rust_renames = generated.renames;
                     generated
                         .files
                         .into_iter()
@@ -625,10 +634,19 @@ impl GenerateArgs {
                 generated_status(
                     &generator.name,
                     count,
-                    identifier_renames.len(),
+                    identifier_renames.len() + rust_renames.len(),
                     &output_dir,
                 ),
             );
+            for rename in &rust_renames {
+                reporter.status(
+                    "Renamed",
+                    format!(
+                        "function `{}`: `{}` → `{}` ({})",
+                        rename.fqn, rename.original, rename.generated, rename.reason,
+                    ),
+                );
+            }
             for rename in &identifier_renames {
                 reporter.status(
                     "Renamed",
@@ -831,6 +849,50 @@ fn discover_generators(root: &Path) -> (Vec<GeneratorDef>, Vec<Diagnostic>) {
             }
             sdkgen_go::DEFAULT_MAX_TYPED_UNION_ARITY
         };
+        let backend = match generator.backend.as_ref() {
+            None => Backend::Bridge,
+            Some(value) => match value.get_ref().parse::<Backend>() {
+                Ok(Backend::Native) if !matches!(output_type, Some(OutputType::Rust) | None) => {
+                    diags.push(
+                        Diagnostic::error(
+                            DiagnosticId::InvalidGeneratorPropertyValue,
+                            format!(
+                                "generator `{name}`: `backend = \"native\"` is supported for \"rust\" only"
+                            ),
+                        )
+                        .with_primary(
+                            Span {
+                                file_id: manifest_file_id(),
+                                range: to_text_range(value.span()),
+                            },
+                            "use the default backend for this target",
+                        )
+                        .with_phase(DiagnosticPhase::Validation),
+                    );
+                    continue;
+                }
+                Ok(backend) => backend,
+                Err(_) => {
+                    diags.push(
+                        Diagnostic::error(
+                            DiagnosticId::InvalidGeneratorPropertyValue,
+                            format!(
+                                "generator `{name}` has an invalid `backend`; expected \"bridge\" or \"native\""
+                            ),
+                        )
+                        .with_primary(
+                            Span {
+                                file_id: manifest_file_id(),
+                                range: to_text_range(value.span()),
+                            },
+                            "expected \"bridge\" or \"native\"",
+                        )
+                        .with_phase(DiagnosticPhase::Validation),
+                    );
+                    continue;
+                }
+            },
+        };
         let package_name = match (output_type, generator.package_name.as_ref()) {
             (Some(output_type), Some(value)) => {
                 parse_package_name(name, output_type, value, &mut diags)
@@ -924,6 +986,7 @@ fn discover_generators(root: &Path) -> (Vec<GeneratorDef>, Vec<Diagnostic>) {
             naming_convention,
             sdk_import_path,
             max_typed_union_arity,
+            backend,
         });
     }
 

@@ -51,6 +51,23 @@ pub(crate) const ROOT_TYPE_NAMES: &[&str] = &[
 /// declares itself. Root BAML functions are named around them.
 pub(crate) const ROOT_VALUE_NAMES: &[&str] = &["init"];
 
+/// What the native back end's crate root declares on top of the shared
+/// root names: its loader module and the functions it re-exports. Reserved
+/// on the native back end only, so the bridge back end's names stay as they
+/// were.
+pub(crate) const NATIVE_ROOT_TYPE_NAMES: &[&str] = &["_native"];
+/// Parameter names that do not compile as Rust parameters: the prelude's
+/// variants (a parameter pattern cannot shadow a tuple variant, E0530) and
+/// `gen` (a keyword since edition 2024 that `syn` still accepts bare).
+/// Reserved on the native back end; the bridge back end has the same bug.
+pub(crate) const NATIVE_RESERVED_PARAMS: &[&str] = &["Some", "None", "Ok", "Err", "gen"];
+
+/// Field names that do not compile: `gen` (see [`NATIVE_RESERVED_PARAMS`]).
+pub(crate) const NATIVE_RESERVED_FIELDS: &[&str] = &["gen"];
+
+pub(crate) const NATIVE_ROOT_VALUE_NAMES: &[&str] =
+    &["init", "init_with_path", "library_path", "library_handle"];
+
 /// Root module names rustc treats specially: `mod lib;` finds both
 /// `src/lib.rs`, the crate root itself, and `src/lib/mod.rs` (E0761), and
 /// `mod main;` trips the `special_module_name` lint. Root BAML namespaces
@@ -132,6 +149,8 @@ pub(crate) struct RustNames {
     fields: HashMap<(Name, baml_base::Name), String>,
     variants: HashMap<(Name, baml_base::Name), String>,
     params: HashMap<(CallableId, baml_base::Name), String>,
+    /// Whether names are allocated for the native back end.
+    native: bool,
     /// Each class's generated field constructor, named after its methods.
     constructors: HashMap<Name, String>,
 }
@@ -143,11 +162,25 @@ impl RustNames {
     /// Allocate every name in `pool`. `emitted` are the types the SDK
     /// declares: only they claim a spelling a module must avoid, and they
     /// claim theirs before the types that are skipped.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn build(
         pool: &SymbolPool,
         emitted: &HashSet<Name>,
         convention: NamingConvention,
     ) -> Self {
+        Self::build_for(pool, emitted, convention, crate::Backend::Bridge)
+    }
+
+    /// [`build`](Self::build) for a back end: the native back end reserves
+    /// its own root items too ([`NATIVE_ROOT_TYPE_NAMES`],
+    /// [`NATIVE_ROOT_VALUE_NAMES`]).
+    pub(crate) fn build_for(
+        pool: &SymbolPool,
+        emitted: &HashSet<Name>,
+        convention: NamingConvention,
+        backend: crate::Backend,
+    ) -> Self {
+        let native = backend == crate::Backend::Native;
         let mut names = Self {
             modules: HashMap::new(),
             types: HashMap::new(),
@@ -155,6 +188,7 @@ impl RustNames {
             fields: HashMap::new(),
             variants: HashMap::new(),
             params: HashMap::new(),
+            native,
             constructors: HashMap::new(),
         };
         let mut symbols: Vec<(&Name, &Symbol)> = pool.iter().collect();
@@ -170,7 +204,10 @@ impl RustNames {
         // Rust puts types and modules in one namespace: the types a module
         // declares are reserved against its child modules.
         let mut emitted_types: HashMap<Vec<String>, HashSet<String>> = HashMap::new();
-        let root_types = root_reserved_types(convention);
+        let mut root_types = root_reserved_types(convention);
+        if native {
+            root_types.extend(NATIVE_ROOT_TYPE_NAMES.iter().map(|n| (*n).to_string()));
+        }
         for (path, members) in &by_path {
             let (declared, skipped): (Vec<_>, Vec<_>) = members
                 .iter()
@@ -204,14 +241,14 @@ impl RustNames {
                 )),
                 Symbol::Class(_) | Symbol::Enum(_) | Symbol::TypeAlias(_) => None,
             });
-            let reserved: &[&str] = if path.is_empty() {
-                ROOT_VALUE_NAMES
-            } else {
-                &[]
+            let reserved: &[&str] = match (path.is_empty(), native) {
+                (true, false) => ROOT_VALUE_NAMES,
+                (true, true) => NATIVE_ROOT_VALUE_NAMES,
+                (false, _) => &[],
             };
             names.allocate_callables(functions, convention, reserved);
         }
-        names.allocate_modules(by_path.keys(), &emitted_types, convention);
+        names.allocate_modules(by_path.keys(), &emitted_types, convention, native);
 
         for (name, symbol) in symbols {
             match symbol {
@@ -225,7 +262,9 @@ impl RustNames {
                             )
                         }),
                         convention,
-                        [],
+                        if native { NATIVE_RESERVED_FIELDS } else { &[] }
+                            .iter()
+                            .copied(),
                     ));
                     let methods = class
                         .static_methods
@@ -274,6 +313,13 @@ impl RustNames {
         self.types
             .get(name)
             .unwrap_or_else(|| unreachable!("every pool type has a name: `{name}`"))
+    }
+
+    /// [`binding`](Self::binding), or `None` for a callable with no names.
+    pub(crate) fn binding_if_any(&self, callable: &CallableId, binding: Binding) -> Option<&str> {
+        self.callables
+            .get(&(callable.clone(), binding))
+            .map(String::as_str)
     }
 
     pub(crate) fn binding(&self, callable: &CallableId, binding: Binding) -> &str {
@@ -374,7 +420,13 @@ impl RustNames {
                     )
                 }),
                 convention,
-                [],
+                if self.native {
+                    NATIVE_RESERVED_PARAMS
+                } else {
+                    &[]
+                }
+                .iter()
+                .copied(),
             ));
         }
     }
@@ -391,7 +443,9 @@ impl RustNames {
         leaves: impl Iterator<Item = &'a Vec<String>>,
         emitted_types: &HashMap<Vec<String>, HashSet<String>>,
         convention: NamingConvention,
+        native: bool,
     ) {
+        let native_root: &[&str] = if native { NATIVE_ROOT_TYPE_NAMES } else { &[] };
         let mut children: BTreeMap<Vec<String>, BTreeSet<String>> = BTreeMap::new();
         for leaf in leaves {
             for depth in 0..leaf.len() {
@@ -409,6 +463,7 @@ impl RustNames {
             let root_items = ROOT_TYPE_NAMES
                 .iter()
                 .chain(ROOT_SPECIAL_MODULES)
+                .chain(native_root)
                 .copied()
                 .filter(|_| parent.is_empty());
             let reserved = emitted_types

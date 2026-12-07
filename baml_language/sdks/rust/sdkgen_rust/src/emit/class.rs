@@ -85,6 +85,19 @@ pub(crate) fn emit(
         }
     }
 
+    // On the native back end a class the library treats as opaque (an
+    // opaque class, or one with a private field) is a handle.
+    if ctx.analysis.backend == crate::Backend::Native
+        && crate::native::native_opaque(name, ctx.analysis)
+    {
+        let tokens = crate::native::opaque_class(
+            name,
+            class.docstring.as_deref(),
+            &method_tokens,
+            ctx.analysis,
+        );
+        return Ok((tokens, warnings));
+    }
     let tokens = match ClassShape::of(class) {
         ClassShape::Fields(properties) => fields_struct(
             name,
@@ -318,8 +331,14 @@ fn fields_struct(
                 u.reason
             ))
         })?;
-        let field_slot =
-            wire_ty::wire_ty(&prop.ty, field_ctx, &instance_type_var).map_err(|u| {
+        let native_backend = field_ctx.analysis.backend == crate::Backend::Native;
+        let field_slot = if native_backend {
+            // The native back end writes no bridge type descriptors.
+            Ok(TokenStream::new())
+        } else {
+            wire_ty::wire_ty(&prop.ty, field_ctx, &instance_type_var)
+        }
+        .map_err(|u| {
                 SkipWarning::new(
                     name,
                     format!(
@@ -655,20 +674,10 @@ fn fields_struct(
         _ => TokenStream::new(),
     };
 
-    Ok(quote! {
-        #(#docs)*
-        #derives
-        #serde_attrs
-        pub struct #ident #bounded_generics {
-            #(#field_defs,)*
-        }
-
-        #(#literal_checks)*
-
-        #serde_impls
-
-        #methods_impl
-
+    let conversions = if field_ctx.analysis.backend == crate::Backend::Native {
+        crate::native::class_impls(name, properties, field_ctx)
+    } else {
+        quote! {
         impl #bounded_generics ::baml_bridge::baml_value::internal::__BamlValuePrivate
             for #ident #type_generics
         {
@@ -697,6 +706,24 @@ fn fields_struct(
                 ::baml_bridge::baml_value::internal::class_ty(#fqn, #wire_type_args)
             }
         }
+        }
+    };
+
+    Ok(quote! {
+        #(#docs)*
+        #derives
+        #serde_attrs
+        pub struct #ident #bounded_generics {
+            #(#field_defs,)*
+        }
+
+        #(#literal_checks)*
+
+        #serde_impls
+
+        #methods_impl
+
+        #conversions
     })
 }
 
