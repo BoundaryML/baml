@@ -84,7 +84,11 @@ pub(crate) fn route(
         |owner| matches!(&pool[owner], Symbol::Class(class) if !class.generic_params.is_empty()),
     );
     let generic = generic_owner || !function.generic_params.is_empty();
-    if !generic {
+    // Another package's function (`baml.spawn.CancelToken.new`) lives in
+    // that package's Go package, which only the default back end's renderer
+    // writes: it takes the dynamic path. The library exports the ones its
+    // `describe` lists; the others fail at the call as not available.
+    if !generic && !is_other_package(routed) {
         match skip_reason(routed, pool, projection) {
             None => return Ok(NativeRoute::Static),
             Some(reason) if !signature_reaches_generic(routed, pool, projection) => {
@@ -275,8 +279,13 @@ fn dynamic_supported(
             "a function value in a generic function's values (not a Go function for a whole parameter) is not built for the native back end yet"
                 .to_string(),
         ),
-        GoTy::HostValue | GoTy::Opaque(..) => Err(
-            "handles and host values in a generic function's values are not built for the native back end yet"
+        // An opaque instance (a cancel token) crosses as its handle.
+        GoTy::Opaque(_, arguments) if arguments.is_empty() => Ok(()),
+        GoTy::Opaque(name, _) => Err(format!(
+            "generic class `{name}` needs type arguments, which the native library does not take yet"
+        )),
+        GoTy::HostValue => Err(
+            "host values in a dynamic call's values are not built for the native back end yet"
                 .to_string(),
         ),
         GoTy::Media(_) => Err("media values do not compile natively yet".to_string()),
@@ -290,25 +299,20 @@ fn dynamic_supported(
     }
 }
 
-/// Reasons that hold for both paths: another package's function, and LLM
-/// functions.
+/// Whether `routed` belongs to another package than the project's.
+fn is_other_package(routed: &GeneratedFunction<'_>) -> bool {
+    match routed.owner_name {
+        Some(owner) => owner.package().as_str() != "user",
+        None => !routed.go_name.wire().to_string().starts_with("user."),
+    }
+}
+
+/// Reasons that hold for both paths: LLM functions, and functions the
+/// default back end's renderer answers from its own engine.
 fn common_skip_reason(routed: &GeneratedFunction<'_>) -> Option<String> {
     let function = routed.function;
-    if let Some(owner) = routed.owner_name {
-        if owner.package().as_str() != "user" {
-            return Some(format!(
-                "the native library exports the project's own functions only, not those of package `{}`",
-                owner.package()
-            ));
-        }
-    } else {
-        let wire = routed.go_name.wire().to_string();
-        if !wire.starts_with("user.") {
-            let package = wire.split('.').next().unwrap_or_default();
-            return Some(format!(
-                "the native library exports the project's own functions only, not those of package `{package}`"
-            ));
-        }
+    if routed.go_name.wire().to_string() == "trace.current_context" {
+        return Some("trace functions are not implemented by the native runtime".to_string());
     }
     if function.name.as_str().contains('@') {
         return Some("LLM spec and stream companions do not compile natively yet".to_string());
@@ -2242,7 +2246,7 @@ impl<'a> NativeRenderer<'a> {
         }
         let _ = writeln!(
             body,
-            "\t\t_, timeout, err := baml_go.NativeArguments(\"\", options_)\n\t\tif err != nil {{\n\t\t\t{}\n\t\t}}\n\t\tc, err := {NATIVE}.Program.BeginValue(ctx, h, timeout)\n\t\tif err != nil {{\n\t\t\t{}\n\t\t}}\n\t\tc.ThrowsAt({throws_site})\n\t\t\u{1}w := c.Writer()\n\t\t\u{1}w.U32({})",
+            "\t\t_, timeout, cancel, err := baml_go.NativeCallOptions(\"\", options_)\n\t\tif err != nil {{\n\t\t\t{}\n\t\t}}\n\t\tc, err := {NATIVE}.Program.BeginValue(ctx, h, timeout, cancel...)\n\t\tif err != nil {{\n\t\t\t{}\n\t\t}}\n\t\tc.ThrowsAt({throws_site})\n\t\t\u{1}w := c.Writer()\n\t\t\u{1}w.U32({})",
             fail("err"),
             fail("err"),
             params.len()
@@ -3260,12 +3264,12 @@ impl<'a> NativeRenderer<'a> {
         let opts = if has_options { "_bamlOpts_" } else { "_" };
         let _ = writeln!(
             out,
-            "\t{opts}, _bamlTimeout_, err_ := baml_go.NativeArguments({wire:?}, options_)\n\tif err_ != nil {{\n\t\t{}\n\t}}",
+            "\t{opts}, _bamlTimeout_, _bamlCancel_, err_ := baml_go.NativeCallOptions({wire:?}, options_)\n\tif err_ != nil {{\n\t\t{}\n\t}}",
             fail("err_")
         );
         let _ = writeln!(
             out,
-            "\t_bamlCall_, err_ := {NATIVE}.Program.Begin(ctx_, {index}, _bamlTimeout_)\n\tif err_ != nil {{\n\t\t{}\n\t}}",
+            "\t_bamlCall_, err_ := {NATIVE}.Program.Begin(ctx_, {index}, _bamlTimeout_, _bamlCancel_...)\n\tif err_ != nil {{\n\t\t{}\n\t}}",
             fail("err_")
         );
         if !routed.arguments.is_empty() || self_ty.is_some() {
@@ -4157,7 +4161,7 @@ mod tests {
         let generated = native(&pool);
         let functions = file(&generated, "native_functions.go");
         assert!(functions.contains("func Add("), "{functions}");
-        // Used through `baml_go.NativeArguments`, imported without an alias.
+        // Used through `baml_go.NativeCallOptions`, imported without an alias.
         assert!(
             functions.contains("\"github.com/boundaryml/baml-go\""),
             "{functions}"
@@ -4499,7 +4503,7 @@ mod tests {
             "{functions}"
         );
         assert!(
-            functions.contains("_bamlnative.Program.BeginValue(ctx, h, timeout)"),
+            functions.contains("_bamlnative.Program.BeginValue(ctx, h, timeout, cancel...)"),
             "{functions}"
         );
         if skipped
