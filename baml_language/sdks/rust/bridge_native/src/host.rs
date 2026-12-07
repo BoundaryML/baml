@@ -529,7 +529,7 @@ impl Reply {
             REPLY_RETURNED
         })
         .unwrap_or_else(|e| {
-            Self::contract_violation(
+            Self::bridge_failure(
                 &format!("the callback's result cannot be sent: {e}"),
                 linked,
             )
@@ -538,7 +538,7 @@ impl Reply {
 
     pub(crate) fn thrown<E: Throw + ?Sized>(error: &E, linked: &Arc<Linked>) -> Self {
         Self::build(linked, |w| error.throw(w)).unwrap_or_else(|e| {
-            Self::contract_violation(
+            Self::bridge_failure(
                 &format!("the callback's thrown value cannot be sent: {e}"),
                 linked,
             )
@@ -573,7 +573,7 @@ impl Reply {
             REPLY_HOST_ERROR
         })
         .unwrap_or_else(|e| {
-            Self::contract_violation(&format!("the callback's error cannot be sent: {e}"), linked)
+            Self::bridge_failure(&format!("the callback's error cannot be sent: {e}"), linked)
         })
     }
 
@@ -603,7 +603,7 @@ impl Reply {
             status
         })
         .unwrap_or_else(|e| {
-            Self::contract_violation(&format!("the forwarded error cannot be sent: {e}"), linked)
+            Self::bridge_failure(&format!("the forwarded error cannot be sent: {e}"), linked)
         })
     }
 
@@ -647,7 +647,7 @@ impl Reply {
     /// A panic of the host's own: an instance of
     /// `baml.panics.HostContractViolation` (or its message, when the
     /// library does not list the class).
-    pub(crate) fn contract_violation(message: &str, linked: &Arc<Linked>) -> Self {
+    fn contract_violation(message: &str, linked: &Arc<Linked>) -> Self {
         let mut bytes = Vec::new();
         let mut w = Writer::new(&mut bytes, linked);
         match linked.type_id_by_name("baml.panics.HostContractViolation") {
@@ -683,7 +683,15 @@ impl Reply {
             Some(text) => format!("panicked with message {text:?}"),
             None => "panicked".to_string(),
         };
-        let message = format!("VM internal error: bridge failure: {what}: {detail}");
+        Self::bridge_failure(&format!("{what}: {detail}"), linked)
+    }
+
+    /// A failure of the SDK's own (a callback that panicked, a result or
+    /// thrown value it cannot send): `baml.panics.SdkPanic` with today's
+    /// message, `VM internal error: bridge failure: …`, when the library
+    /// lists the class; else a contract violation.
+    pub(crate) fn bridge_failure(what: &str, linked: &Arc<Linked>) -> Self {
+        let message = format!("VM internal error: bridge failure: {what}");
         match Self::panic_bytes("baml.panics.SdkPanic", &message, linked) {
             Some(bytes) => Self {
                 status: REPLY_PANIC,
@@ -764,13 +772,14 @@ pub(crate) fn host_fn_count() -> usize {
 }
 
 /// The answer to one host call: the closure's future, or a reply at once
-/// when the closure is unknown, its arguments do not fit, or it panicked.
+/// when the closure is unknown, its arguments do not fit, or it panicked
+/// (each `baml.panics.SdkPanic`, a bridge failure, as today).
 /// `args` is the host call's bytes. Never fails: every host call gets a
 /// reply.
 pub(crate) fn dispatch(host_fn: u64, args: &[u8], fallback: &Arc<Linked>) -> HostFuture {
     let Some(f) = lock(&HOST_FNS.table).get(&host_fn).cloned() else {
-        let reply = Reply::contract_violation(
-            &format!("no host function {host_fn} is registered (it was released)"),
+        let reply = Reply::bridge_failure(
+            "no host callable is registered for the dispatched key",
             fallback,
         );
         return Box::pin(std::future::ready(reply));
@@ -786,7 +795,7 @@ pub(crate) fn dispatch(host_fn: u64, args: &[u8], fallback: &Arc<Linked>) -> Hos
             future: Some(future),
             linked: Some(linked),
         }),
-        Ok(Err(fault)) => Box::pin(std::future::ready(Reply::contract_violation(
+        Ok(Err(fault)) => Box::pin(std::future::ready(Reply::bridge_failure(
             &format!("host callable arguments refused: {fault}"),
             &linked,
         ))),
@@ -798,7 +807,7 @@ pub(crate) fn dispatch(host_fn: u64, args: &[u8], fallback: &Arc<Linked>) -> Hos
     }
 }
 
-/// A host call's future that answers with a contract violation when the
+/// A host call's future that answers with an `SdkPanic` when the
 /// closure's future panics, and drops it inside `catch_unwind` (a panic in
 /// its `Drop` fails nothing else).
 struct CatchPanic {

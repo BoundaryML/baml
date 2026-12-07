@@ -517,6 +517,17 @@ fn json_cases() {
     let sent = v.clone();
     let r = json_via_sync(move |x: rt::Json| { assert_eq!(x, sent); json!([x, u64::MAX]) }, v.clone());
     check("json through a callback", r.as_ref().ok() == Some(&json!([v.clone(), u64::MAX])), &r);
+    // A callback result too deep to send fails the call as today: the SDK's
+    // own failure, `baml.panics.SdkPanic`, with today's message.
+    let deep = (0..300).fold(json!(1), |inner, _| rt::Json::Array(vec![inner]));
+    let r = json_via_sync(move |_: rt::Json| deep.clone(), json!(null));
+    check(
+        "a callback result too deep to send is an SdkPanic",
+        matches!(&r, Err(rt::Error::Panic { class_name, message, .. })
+            if class_name.as_deref() == Some("baml.panics.SdkPanic")
+                && message == "VM internal error: bridge failure: the callback's result cannot be sent: the value nests deeper than 256 levels"),
+        &r,
+    );
     let r = json_kind_sync(json!({"a": [1]}));
     check("json sent by the host narrows in BAML", r.as_deref().ok() == Some("object"), &r);
     let r = json_thrown_sync(v.clone());
