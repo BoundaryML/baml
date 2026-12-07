@@ -573,7 +573,10 @@ fn main_thread(
         guest_count: AtomicUsize::new(0),
     });
     if !Engine::can_wait() {
-        // No pump: calls run inline (see `Engine::submit`).
+        // No pump: calls run inline (see `Engine::submit`). This thread's
+        // worker runs nothing from here on: it must be IDLE, or every
+        // stop-the-world collection a guest starts waits for it for ever.
+        w0.enter_idle();
         let _ = tx.send(Ok(engine));
         let (lock_, cv) = &pump.started;
         let mut g = lock(lock_);
@@ -584,6 +587,7 @@ fn main_thread(
                 .0;
         }
         drop(g);
+        w0.exit_idle();
         scheduler.detach();
         return;
     }
