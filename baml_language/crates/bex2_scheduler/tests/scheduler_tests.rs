@@ -99,10 +99,11 @@ impl Drop for TestClassBox {
 
 #[test]
 fn task_stack_guard_page_and_bounded_pool() {
-    let pool = StackPool::new(128 * 1024);
+    // 1. Guard-page hardening mode (`BAML_STACK_GUARD_PAGES=1`): per-stack guard page + bounded pool.
+    let guard_pool = StackPool::with_guard_pages(128 * 1024, 1, true);
     let mut stacks = Vec::new();
     for _ in 0..(MAX_POOLED_STACKS + 32) {
-        let s = pool.acquire_task_stack();
+        let s = guard_pool.acquire_task_stack();
         assert_eq!(s.usable_size(), 128 * 1024);
         assert_eq!((s.stack_hi() as usize) % 16, 0);
         assert_eq!(
@@ -114,20 +115,43 @@ fn task_stack_guard_page_and_bounded_pool() {
             s.stack_lo() as usize,
             (s.guard_base() as usize) + s.guard_size()
         );
+        assert!(!s.is_arena_owned());
         stacks.push(s);
     }
 
     // Releasing more than MAX_POOLED_STACKS caps the pool at MAX_POOLED_STACKS.
     for s in stacks {
-        pool.release(s);
+        guard_pool.release(s);
     }
-    assert_eq!(pool.pooled_count(), MAX_POOLED_STACKS);
+    assert_eq!(guard_pool.pooled_count(), MAX_POOLED_STACKS);
 
     // Main stack (8 MiB) is never pooled on release.
-    let main_s = pool.allocate_main_stack();
+    let main_s = guard_pool.allocate_main_stack();
     assert_eq!(main_s.usable_size(), 8 * 1024 * 1024);
-    pool.release(main_s);
-    assert_eq!(pool.pooled_count(), MAX_POOLED_STACKS);
+    guard_pool.release(main_s);
+    assert_eq!(guard_pool.pooled_count(), MAX_POOLED_STACKS);
+
+    // 2. Default slab-mapped virtual arena mode: 256 stacks per 1 OS VMA + madvise scavenging!
+    let arena_pool = StackPool::with_guard_pages(128 * 1024, 1, false);
+    let mut arena_stacks = Vec::new();
+    for _ in 0..(MAX_POOLED_STACKS + 32) {
+        let s = arena_pool.acquire_task_stack();
+        assert_eq!(s.usable_size(), 128 * 1024);
+        assert!(s.is_arena_owned());
+        assert_eq!(s.guard_size(), 0);
+        assert_eq!(
+            s.stack_limit() as usize,
+            (s.stack_lo() as usize) + RUNTIME_STACK_RESERVE
+        );
+        arena_stacks.push(s);
+    }
+    // 288 concurrent stacks require only 2 contiguous arenas (2 OS VMAs instead of 576!).
+    assert_eq!(arena_pool.arena_count(), 2);
+    for s in arena_stacks {
+        arena_pool.release(s);
+    }
+    assert_eq!(arena_pool.warm_count(), MAX_POOLED_STACKS);
+    assert_eq!(arena_pool.scavenged_count(), 32);
 
     // Explicitly verify direct BexTaskStack allocation & drop.
     let direct = BexTaskStack::allocate(64 * 1024);

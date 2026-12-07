@@ -430,6 +430,9 @@ pub struct WorkerRuntimeHeader {
     pub telemetry_state: *mut c_void,
     /// Windows x64 TEB save area; null on Unix (`OSWorker` offset +152).
     pub scheduler_teb_save: *mut c_void,
+    /// Immediate synchronous result slot for `Bep092CallAbi::Async` fast-path completion
+    /// (`OSWorker` offset +160; automatically GC-traced, cleared immediately by caller).
+    pub async_fast_result: Value,
     /// Strong handle keeping the process-wide shared [`Runtime`] alive.
     pub runtime: Arc<Runtime>,
 }
@@ -441,6 +444,7 @@ impl MutatorExt for WorkerRuntimeHeader {
         unsafe {
             visitor.visit_value(&raw mut self.thrown_value, false);
             visitor.visit_value(&raw mut self.thrown_context, false);
+            visitor.visit_value(&raw mut self.async_fast_result, false);
         }
     }
 
@@ -511,6 +515,8 @@ pub const OS_WORKER_TELEMETRY_STATE_OFFSET: usize =
     EXT_BASE + offset_of!(WorkerRuntimeHeader, telemetry_state);
 pub const OS_WORKER_SCHEDULER_TEB_SAVE_OFFSET: usize =
     EXT_BASE + offset_of!(WorkerRuntimeHeader, scheduler_teb_save);
+pub const OS_WORKER_ASYNC_FAST_RESULT_OFFSET: usize =
+    EXT_BASE + offset_of!(WorkerRuntimeHeader, async_fast_result);
 
 const _: () = assert!(offset_of!(Mutator<WorkerRuntimeHeader>, header) == 0);
 const _: () = assert!(size_of::<OSWorker>() == size_of::<Mutator<WorkerRuntimeHeader>>());
@@ -535,8 +541,9 @@ const _: () = assert!(OS_WORKER_RUNTIME_OFFSET == 128);
 const _: () = assert!(OS_WORKER_PARK_FLAGS_OFFSET == 136);
 const _: () = assert!(OS_WORKER_TELEMETRY_STATE_OFFSET == 144);
 const _: () = assert!(OS_WORKER_SCHEDULER_TEB_SAVE_OFFSET == 152);
+const _: () = assert!(OS_WORKER_ASYNC_FAST_RESULT_OFFSET == 160);
 const _: () = assert!(align_of::<OSWorker>() == 128);
-const _: () = assert!(size_of::<WorkerRuntimeHeader>() == 128);
+const _: () = assert!(size_of::<WorkerRuntimeHeader>() == 144);
 
 // ============================================================================
 // OSWorker Runtime Convenience Methods
@@ -564,6 +571,7 @@ impl OSWorker {
             _pad0: 0,
             telemetry_state: ptr::null_mut(),
             scheduler_teb_save: ptr::null_mut(),
+            async_fast_result: Value::NULL,
             runtime,
         };
         let mut mutator = Mutator::with_ext(heap, safepoint, ext);

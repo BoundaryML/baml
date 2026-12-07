@@ -210,7 +210,8 @@ const BINARY_OP_METHOD_NAMES: [&str; 10] = [
     "add", "sub", "mul", "div", "rem", "bit_and", "bit_or", "bit_xor", "shl", "shr",
 ];
 
-/// Async I/O stdlib crates that link `bex2_io_core` / Tokio (and OS networking/crypto libs).
+/// Async I/O stdlib crates that link `bex2_netpoll` / `bex2_blocking` / `bex2_async_io`
+/// (and OS networking/crypto libs). Pure-compute binaries link none of these.
 const ASYNC_IO_STD_CRATES: &[&str] = &["std_fs", "std_http", "std_net", "std_process", "std_ws"];
 
 /// Effective `rust "<crate>"` name for a `rust function`, inheriting from an
@@ -2954,6 +2955,19 @@ pub(crate) fn resolve_bep092_rust_fn_spec(
         lf.body.signature.as_ref(),
         is_enclosing_rust_class,
     );
+    // Route hot non-blocking `std_net` TCP data-plane methods to their optimistic
+    // immediate-completion fast-path shims (`0` Box, `0` Vec copy, `0` SwitchFrame
+    // when kernel buffers are ready; falls back seamlessly to the standard glue shim
+    // on `WouldBlock` or active task cancellation).
+    let symbol_name = match symbol_name.as_str() {
+        "__baml_rust_M_4_baml_1_3_net_9_TcpStream_6__uread" => {
+            "baml_std_net_tcp_read_fast".to_string()
+        }
+        "__baml_rust_M_4_baml_1_3_net_9_TcpStream_13__uwrite_usome" => {
+            "baml_std_net_tcp_write_some_fast".to_string()
+        }
+        _ => symbol_name,
+    };
     Some(Bep092RustFnSpec {
         fid,
         symbol_name,
