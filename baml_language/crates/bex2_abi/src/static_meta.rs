@@ -236,6 +236,17 @@ pub enum StaticTypeDesc {
     Type,
     /// Template placeholder for an enclosing/rule generic type parameter slot.
     TypeArgRef(u32),
+    /// A function type with its parts (export-table types only; compiled
+    /// code uses [`StaticTypeDesc::Function`]).
+    FunctionSig {
+        params: Vec<u32>,
+        ret: u32,
+        throws: u32,
+    },
+    /// `(value_ty_idx, error_ty_idx)` of a future type (export-table types only).
+    FutureOf(u32, u32),
+    /// A bigint literal type, its value in decimal (export-table types only).
+    LiteralBigint(String),
 }
 
 /// Static descriptor for a [`RawFunctionObject`].

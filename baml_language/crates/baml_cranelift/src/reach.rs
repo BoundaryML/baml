@@ -159,6 +159,19 @@ pub(crate) enum TypeKey {
     Never,
     Type,
     TypeArgRef(u32),
+    /// A function type with its parts. Only the export table's types use it
+    /// ([`export_template_to_type_key`]); compiled code keeps the bare
+    /// [`TypeKey::Function`].
+    FunctionSig {
+        params: Vec<TypeKey>,
+        ret: Box<TypeKey>,
+        throws: Box<TypeKey>,
+    },
+    /// A future type with its value and error types (export table only).
+    FutureOf(Box<TypeKey>, Box<TypeKey>),
+    /// A bigint literal type, its value in decimal (export table only;
+    /// compiled code keeps [`TypeKey::Bigint`]).
+    LiteralBigint(String),
 }
 
 /// Resolved well-known `baml.*` concurrency nominal types (when present in the
@@ -421,10 +434,10 @@ pub(crate) fn analyze(program: &LinkedMirProgram, roots: &CompileRoots) -> Reach
         let (_, lf) = program.func(fid);
         if let Some(sig) = &lf.body.signature {
             for pty in &sig.param_types {
-                state.visit_ty_template(pty);
+                state.visit_export_ty_template(pty);
             }
-            state.visit_ty_template(&sig.return_type);
-            state.visit_ty_template(&sig.throws_type);
+            state.visit_export_ty_template(&sig.return_type);
+            state.visit_export_ty_template(&sig.throws_type);
         }
     }
     for &tid in &roots.types {
@@ -454,19 +467,28 @@ pub(crate) fn analyze(program: &LinkedMirProgram, roots: &CompileRoots) -> Reach
 /// Converts a [`TyTemplate`] into its canonical [`TypeKey`].
 pub(crate) fn template_to_type_key(program: &LinkedMirProgram, ty: &TyTemplate) -> TypeKey {
     let mut visiting = FxHashSet::default();
-    template_to_type_key_inner(program, ty, &mut visiting)
+    template_to_type_key_inner(program, ty, &mut visiting, false)
+}
+
+/// Converts a [`TyTemplate`] of an exported signature into its [`TypeKey`],
+/// keeping what compiled code does not need but a caller outside the
+/// program does: function types' parameters, result and throws type, a
+/// future's value and error types, and bigint literal values.
+pub(crate) fn export_template_to_type_key(program: &LinkedMirProgram, ty: &TyTemplate) -> TypeKey {
+    let mut visiting = FxHashSet::default();
+    template_to_type_key_inner(program, ty, &mut visiting, true)
 }
 
 /// Converts a [`RuntimeTy`] into its canonical [`TypeKey`].
 pub(crate) fn runtime_ty_to_type_key(program: &LinkedMirProgram, ty: &RuntimeTy) -> TypeKey {
     let mut visiting = FxHashSet::default();
-    runtime_ty_to_type_key_inner(program, ty, &mut visiting)
+    runtime_ty_to_type_key_inner(program, ty, &mut visiting, false)
 }
 
 /// Converts a [`RealizedTy`] into its canonical [`TypeKey`].
 pub(crate) fn realized_ty_to_type_key(program: &LinkedMirProgram, ty: &RealizedTy) -> TypeKey {
     let mut visiting = FxHashSet::default();
-    realized_ty_to_type_key_inner(program, ty, &mut visiting)
+    realized_ty_to_type_key_inner(program, ty, &mut visiting, false)
 }
 
 fn normalize_union_keys(mut members: Vec<TypeKey>) -> TypeKey {
@@ -627,7 +649,7 @@ fn body_max_type_arg_slots(body: &MirFunctionBody) -> usize {
     max_slots
 }
 
-fn literal_to_type_key(lit: &Literal) -> TypeKey {
+fn literal_to_type_key(lit: &Literal, detailed: bool) -> TypeKey {
     match lit {
         Literal::Int(n) => TypeKey::LiteralInt(*n),
         Literal::Bool(b) => TypeKey::LiteralBool(*b),
@@ -636,6 +658,7 @@ fn literal_to_type_key(lit: &Literal) -> TypeKey {
             let f = s.parse::<f64>().unwrap_or(0.0);
             TypeKey::LiteralFloat(f.to_bits())
         }
+        Literal::Bigint(n) if detailed => TypeKey::LiteralBigint(n.to_string()),
         Literal::Bigint(_) => TypeKey::Bigint,
     }
 }
@@ -644,6 +667,7 @@ fn template_to_type_key_inner(
     program: &LinkedMirProgram,
     ty: &TyTemplate,
     visiting: &mut FxHashSet<TypeDefId>,
+    detailed: bool,
 ) -> TypeKey {
     match ty {
         TyTemplate::Null => TypeKey::Null,
@@ -656,7 +680,7 @@ fn template_to_type_key_inner(
         TyTemplate::Class(id, args) => TypeKey::Class(
             *id,
             args.iter()
-                .map(|a| template_to_type_key_inner(program, a, visiting))
+                .map(|a| template_to_type_key_inner(program, a, visiting, detailed))
                 .collect(),
         ),
         TyTemplate::Enum(id) => TypeKey::Enum(*id),
@@ -666,29 +690,53 @@ fn template_to_type_key_inner(
         TyTemplate::Interface(id, args, _) => TypeKey::Interface(
             *id,
             args.iter()
-                .map(|a| template_to_type_key_inner(program, a, visiting))
+                .map(|a| template_to_type_key_inner(program, a, visiting, detailed))
                 .collect(),
         ),
         TyTemplate::List(inner) => TypeKey::Array(Box::new(template_to_type_key_inner(
-            program, inner, visiting,
+            program, inner, visiting, detailed,
         ))),
         TyTemplate::Map { key, value } => TypeKey::Map(
-            Box::new(template_to_type_key_inner(program, key, visiting)),
-            Box::new(template_to_type_key_inner(program, value, visiting)),
+            Box::new(template_to_type_key_inner(program, key, visiting, detailed)),
+            Box::new(template_to_type_key_inner(
+                program, value, visiting, detailed,
+            )),
         ),
         TyTemplate::Tuple(elems) => TypeKey::Tuple(
             elems
                 .iter()
-                .map(|e| template_to_type_key_inner(program, e, visiting))
+                .map(|e| template_to_type_key_inner(program, e, visiting, detailed))
                 .collect(),
         ),
         TyTemplate::Union(members) => normalize_union_keys(
             members
                 .iter()
-                .map(|m| template_to_type_key_inner(program, m, visiting))
+                .map(|m| template_to_type_key_inner(program, m, visiting, detailed))
                 .collect(),
         ),
-        TyTemplate::Literal(lit, _) => literal_to_type_key(lit),
+        TyTemplate::Literal(lit, _) => literal_to_type_key(lit, detailed),
+        TyTemplate::Function {
+            params,
+            ret,
+            throws,
+        } if detailed => TypeKey::FunctionSig {
+            params: params
+                .iter()
+                .map(|p| template_to_type_key_inner(program, &p.ty, visiting, detailed))
+                .collect(),
+            ret: Box::new(template_to_type_key_inner(program, ret, visiting, detailed)),
+            throws: Box::new(template_to_type_key_inner(
+                program, throws, visiting, detailed,
+            )),
+        },
+        TyTemplate::Future(value, error) if detailed => TypeKey::FutureOf(
+            Box::new(template_to_type_key_inner(
+                program, value, visiting, detailed,
+            )),
+            Box::new(template_to_type_key_inner(
+                program, error, visiting, detailed,
+            )),
+        ),
         TyTemplate::Function { .. } => TypeKey::Function,
         TyTemplate::Future(_, _) => TypeKey::Future,
         TyTemplate::Never => TypeKey::Never,
@@ -699,7 +747,7 @@ fn template_to_type_key_inner(
             }
             let out = match &program.type_def(*id).1.decl {
                 LocalTypeDecl::RecursiveTypeAlias { definition } => {
-                    realized_ty_to_type_key_inner(program, definition, visiting)
+                    realized_ty_to_type_key_inner(program, definition, visiting, detailed)
                 }
                 _ => TypeKey::Unknown,
             };
@@ -718,6 +766,7 @@ fn runtime_ty_to_type_key_inner(
     program: &LinkedMirProgram,
     ty: &RuntimeTy,
     visiting: &mut FxHashSet<TypeDefId>,
+    detailed: bool,
 ) -> TypeKey {
     match ty {
         RuntimeTy::Null => TypeKey::Null,
@@ -730,7 +779,7 @@ fn runtime_ty_to_type_key_inner(
         RuntimeTy::Class(id, args) => TypeKey::Class(
             *id,
             args.iter()
-                .map(|a| runtime_ty_to_type_key_inner(program, a, visiting))
+                .map(|a| runtime_ty_to_type_key_inner(program, a, visiting, detailed))
                 .collect(),
         ),
         RuntimeTy::Enum(id) => TypeKey::Enum(*id),
@@ -740,29 +789,57 @@ fn runtime_ty_to_type_key_inner(
         RuntimeTy::Interface(id, args, _) => TypeKey::Interface(
             *id,
             args.iter()
-                .map(|a| runtime_ty_to_type_key_inner(program, a, visiting))
+                .map(|a| runtime_ty_to_type_key_inner(program, a, visiting, detailed))
                 .collect(),
         ),
         RuntimeTy::List(inner) => TypeKey::Array(Box::new(runtime_ty_to_type_key_inner(
-            program, inner, visiting,
+            program, inner, visiting, detailed,
         ))),
         RuntimeTy::Map { key, value } => TypeKey::Map(
-            Box::new(runtime_ty_to_type_key_inner(program, key, visiting)),
-            Box::new(runtime_ty_to_type_key_inner(program, value, visiting)),
+            Box::new(runtime_ty_to_type_key_inner(
+                program, key, visiting, detailed,
+            )),
+            Box::new(runtime_ty_to_type_key_inner(
+                program, value, visiting, detailed,
+            )),
         ),
         RuntimeTy::Tuple(elems) => TypeKey::Tuple(
             elems
                 .iter()
-                .map(|e| runtime_ty_to_type_key_inner(program, e, visiting))
+                .map(|e| runtime_ty_to_type_key_inner(program, e, visiting, detailed))
                 .collect(),
         ),
         RuntimeTy::Union(members) => normalize_union_keys(
             members
                 .iter()
-                .map(|m| runtime_ty_to_type_key_inner(program, m, visiting))
+                .map(|m| runtime_ty_to_type_key_inner(program, m, visiting, detailed))
                 .collect(),
         ),
-        RuntimeTy::Literal(lit, _) => literal_to_type_key(lit),
+        RuntimeTy::Literal(lit, _) => literal_to_type_key(lit, detailed),
+        RuntimeTy::Function {
+            params,
+            ret,
+            throws,
+        } if detailed => TypeKey::FunctionSig {
+            params: params
+                .iter()
+                .map(|p| runtime_ty_to_type_key_inner(program, &p.ty, visiting, detailed))
+                .collect(),
+            ret: Box::new(runtime_ty_to_type_key_inner(
+                program, ret, visiting, detailed,
+            )),
+            throws: Box::new(runtime_ty_to_type_key_inner(
+                program, throws, visiting, detailed,
+            )),
+        },
+        RuntimeTy::Future(value, error) if detailed => TypeKey::FutureOf(
+            Box::new(runtime_ty_to_type_key_inner(
+                program, value, visiting, detailed,
+            )),
+            Box::new(runtime_ty_to_type_key_inner(
+                program, error, visiting, detailed,
+            )),
+        ),
         RuntimeTy::Function { .. } => TypeKey::Function,
         RuntimeTy::Future(_, _) => TypeKey::Future,
         RuntimeTy::Never => TypeKey::Never,
@@ -773,7 +850,7 @@ fn runtime_ty_to_type_key_inner(
             }
             let out = match &program.type_def(*id).1.decl {
                 LocalTypeDecl::RecursiveTypeAlias { definition } => {
-                    realized_ty_to_type_key_inner(program, definition, visiting)
+                    realized_ty_to_type_key_inner(program, definition, visiting, detailed)
                 }
                 _ => TypeKey::Unknown,
             };
@@ -792,6 +869,7 @@ fn realized_ty_to_type_key_inner(
     program: &LinkedMirProgram,
     ty: &RealizedTy,
     visiting: &mut FxHashSet<TypeDefId>,
+    detailed: bool,
 ) -> TypeKey {
     match ty {
         RealizedTy::Null => TypeKey::Null,
@@ -804,7 +882,7 @@ fn realized_ty_to_type_key_inner(
         RealizedTy::Class(id, args) => TypeKey::Class(
             *id,
             args.iter()
-                .map(|a| realized_ty_to_type_key_inner(program, a, visiting))
+                .map(|a| realized_ty_to_type_key_inner(program, a, visiting, detailed))
                 .collect(),
         ),
         RealizedTy::Enum(id) => TypeKey::Enum(*id),
@@ -814,29 +892,57 @@ fn realized_ty_to_type_key_inner(
         RealizedTy::Interface(id, args, _) => TypeKey::Interface(
             *id,
             args.iter()
-                .map(|a| realized_ty_to_type_key_inner(program, a, visiting))
+                .map(|a| realized_ty_to_type_key_inner(program, a, visiting, detailed))
                 .collect(),
         ),
         RealizedTy::List(inner) => TypeKey::Array(Box::new(realized_ty_to_type_key_inner(
-            program, inner, visiting,
+            program, inner, visiting, detailed,
         ))),
         RealizedTy::Map { key, value } => TypeKey::Map(
-            Box::new(realized_ty_to_type_key_inner(program, key, visiting)),
-            Box::new(realized_ty_to_type_key_inner(program, value, visiting)),
+            Box::new(realized_ty_to_type_key_inner(
+                program, key, visiting, detailed,
+            )),
+            Box::new(realized_ty_to_type_key_inner(
+                program, value, visiting, detailed,
+            )),
         ),
         RealizedTy::Tuple(elems) => TypeKey::Tuple(
             elems
                 .iter()
-                .map(|e| realized_ty_to_type_key_inner(program, e, visiting))
+                .map(|e| realized_ty_to_type_key_inner(program, e, visiting, detailed))
                 .collect(),
         ),
         RealizedTy::Union(members) => normalize_union_keys(
             members
                 .iter()
-                .map(|m| realized_ty_to_type_key_inner(program, m, visiting))
+                .map(|m| realized_ty_to_type_key_inner(program, m, visiting, detailed))
                 .collect(),
         ),
-        RealizedTy::Literal(lit, _) => literal_to_type_key(lit),
+        RealizedTy::Literal(lit, _) => literal_to_type_key(lit, detailed),
+        RealizedTy::Function {
+            params,
+            ret,
+            throws,
+        } if detailed => TypeKey::FunctionSig {
+            params: params
+                .iter()
+                .map(|p| realized_ty_to_type_key_inner(program, &p.ty, visiting, detailed))
+                .collect(),
+            ret: Box::new(realized_ty_to_type_key_inner(
+                program, ret, visiting, detailed,
+            )),
+            throws: Box::new(realized_ty_to_type_key_inner(
+                program, throws, visiting, detailed,
+            )),
+        },
+        RealizedTy::Future(value, error) if detailed => TypeKey::FutureOf(
+            Box::new(realized_ty_to_type_key_inner(
+                program, value, visiting, detailed,
+            )),
+            Box::new(realized_ty_to_type_key_inner(
+                program, error, visiting, detailed,
+            )),
+        ),
         RealizedTy::Function { .. } => TypeKey::Function,
         RealizedTy::Future(_, _) => TypeKey::Future,
         RealizedTy::Never => TypeKey::Never,
@@ -847,7 +953,7 @@ fn realized_ty_to_type_key_inner(
             }
             let out = match &program.type_def(*id).1.decl {
                 LocalTypeDecl::RecursiveTypeAlias { definition } => {
-                    realized_ty_to_type_key_inner(program, definition, visiting)
+                    realized_ty_to_type_key_inner(program, definition, visiting, detailed)
                 }
                 _ => TypeKey::Unknown,
             };
@@ -1326,6 +1432,21 @@ impl<'a> ReachState<'a> {
                     self.register_type_key(e);
                 }
             }
+            TypeKey::FunctionSig {
+                params,
+                ret,
+                throws,
+            } => {
+                for p in params {
+                    self.register_type_key(p);
+                }
+                self.register_type_key(ret);
+                self.register_type_key(throws);
+            }
+            TypeKey::FutureOf(value, error) => {
+                self.register_type_key(value);
+                self.register_type_key(error);
+            }
             TypeKey::Null
             | TypeKey::Bool
             | TypeKey::Int
@@ -1337,6 +1458,7 @@ impl<'a> ReachState<'a> {
             | TypeKey::LiteralBool(_)
             | TypeKey::LiteralString(_)
             | TypeKey::LiteralFloat(_)
+            | TypeKey::LiteralBigint(_)
             | TypeKey::Function
             | TypeKey::Future
             | TypeKey::Unknown
@@ -1348,6 +1470,13 @@ impl<'a> ReachState<'a> {
 
     fn visit_ty_template(&mut self, ty: &TyTemplate) {
         let key = template_to_type_key(self.program, ty);
+        self.register_type_key(&key);
+    }
+
+    /// Registers an exported signature's type in its export-table form
+    /// ([`export_template_to_type_key`]).
+    fn visit_export_ty_template(&mut self, ty: &TyTemplate) {
+        let key = export_template_to_type_key(self.program, ty);
         self.register_type_key(&key);
     }
 
