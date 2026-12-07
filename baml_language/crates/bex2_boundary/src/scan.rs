@@ -172,7 +172,9 @@ pub fn can_hold_ids(program: &Program, ty: &Ty) -> bool {
                     .iter()
                     .any(|f| walk(program, &f.ty, seen))
             }
-            Ty::List(t) | Ty::Optional(t) => walk(program, t, seen),
+            Ty::List(t) | Ty::Optional(t) | Ty::Alias(_, t) => walk(program, t, seen),
+            // Its body is walked where the alias is unrolled.
+            Ty::AliasRef(_) => false,
             Ty::Map(k, v) => walk(program, k, seen) || walk(program, v, seen),
             Ty::Tuple(ts) | Ty::Union(ts) => ts.iter().any(|t| walk(program, t, seen)),
             _ => false,
@@ -278,6 +280,11 @@ impl<'p, 'a> Scan<'p, 'a> {
     /// 16) is taken wherever `ty` is a union of two or more flat members, at
     /// any depth the self-describing form reaches (the decoder's `read_dyn_as`).
     fn dynamic_as(&mut self, ty: &Ty, depth: usize) -> Step {
+        match ty {
+            Ty::Alias(_, body) => return self.dynamic_as(body, depth),
+            Ty::AliasRef(_) => return self.dynamic(depth),
+            _ => {}
+        }
         let next = self.r.peek_u8();
         let (members, _nullable) = flat_view(ty);
         match ty {
@@ -403,6 +410,8 @@ impl<'p, 'a> Scan<'p, 'a> {
     /// A value of declared type `ty` in the typed form (host → library).
     fn typed(&mut self, ty: &Ty, depth: usize) -> Step {
         match ty {
+            Ty::Alias(_, body) => return self.typed(body, depth),
+            Ty::AliasRef(_) => return self.dynamic(depth),
             Ty::Unknown | Ty::Interface(_) | Ty::Erased | Ty::TypeParam(_) => {
                 return self.dynamic(depth);
             }

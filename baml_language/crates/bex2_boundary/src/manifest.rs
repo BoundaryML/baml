@@ -65,6 +65,16 @@ pub struct GenericClass {
     pub fields: Vec<Json>,
 }
 
+/// A recursive type alias: its body over itself (`{"k": "alias"}` at the
+/// self-references).
+#[derive(Clone, Debug, Default)]
+pub struct AliasDef {
+    pub package: String,
+    pub namespace: String,
+    pub name: String,
+    pub body: Json,
+}
+
 /// A function `baml pack` left out of the library, and why.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NotExported {
@@ -79,6 +89,7 @@ pub struct Manifest {
     pub functions: Vec<FunctionFacts>,
     pub not_exported: Vec<NotExported>,
     pub generic_classes: Vec<GenericClass>,
+    pub aliases: Vec<AliasDef>,
     /// The standard-library coverage count of this build (for reports).
     pub coverage: Option<Json>,
 }
@@ -155,8 +166,23 @@ impl Manifest {
                     .collect()
             })
             .unwrap_or_default();
+        let aliases = j
+            .get("aliases")
+            .and_then(Json::as_array)
+            .map(|cs| {
+                cs.iter()
+                    .map(|c| AliasDef {
+                        package: str_of(c, "p").unwrap_or_default(),
+                        namespace: str_of(c, "ns").unwrap_or_default(),
+                        name: str_of(c, "n").unwrap_or_default(),
+                        body: c.get("body").cloned().unwrap_or(Json::Null),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         Ok(Self {
             generic_classes,
+            aliases,
             root_package: str_of(&j, "root_package"),
             functions,
             not_exported,

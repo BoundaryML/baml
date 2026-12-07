@@ -277,3 +277,8 @@ function echo_tree(t: DeepTree) -> DeepTree throws never { t }
 function echo_json(j: json) -> json throws never { j }
 function cb_unknown(f: () -> unknown) -> unknown { f() }
 function cb_json(f: () -> json) -> json { f() }
+
+// json at its self-reference positions: a function value taking json.
+function make_jfn() -> (json) -> json throws never {
+    (j: json) -> json { j }
+}

@@ -434,6 +434,12 @@ impl Enc<'_> {
         if depth == DEEP_DEPTH && off_deep_stack() {
             return on_deep_stack(|| self.typed(ty, v, depth));
         }
+        match ty {
+            Ty::Alias(_, body) => return self.typed(body, v, depth),
+            // `unknown` in `describe`: self-describing.
+            Ty::AliasRef(_) => return self.dynamic(v, depth),
+            _ => {}
+        }
         if depth >= MAX_DEPTH {
             return Err(nested());
         }
@@ -578,6 +584,7 @@ impl Enc<'_> {
             }
             Ty::Type => return Err("a value of type `type` cannot cross the boundary".to_string()),
             Ty::Never => return Err("a value of type `never` cannot exist".to_string()),
+            Ty::Alias(..) | Ty::AliasRef(_) => unreachable!("handled at the top of `typed`"),
         }
         Ok(())
     }
@@ -633,6 +640,11 @@ impl Enc<'_> {
     fn dynamic_as(&mut self, v: Value, ty: &Ty, depth: usize) -> Result<(), String> {
         if depth == DEEP_DEPTH && off_deep_stack() {
             return on_deep_stack(|| self.dynamic_as(v, ty, depth));
+        }
+        match ty {
+            Ty::Alias(_, body) => return self.dynamic_as(v, body, depth),
+            Ty::AliasRef(_) => return self.dynamic(v, depth),
+            _ => {}
         }
         if depth >= MAX_DEPTH {
             return Err(nested());
@@ -1132,6 +1144,8 @@ fn kind_fits(program: &Program, v: Value, m: &Ty) -> bool {
     // SAFETY: header read of a live value.
     let layout = unsafe { value_layout(v) };
     match m {
+        Ty::Alias(_, body) => kind_fits(program, v, body),
+        Ty::AliasRef(_) => true,
         Ty::Null => v.is_null(),
         Ty::Int => v.as_int().is_some(),
         Ty::Float => v.as_float().is_some(),

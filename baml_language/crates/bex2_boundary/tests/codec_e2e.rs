@@ -147,6 +147,19 @@ struct H {
 }
 
 impl H {
+    /// The next event that is not a drop notice (kinds 3 and 5).
+    fn next_event(&self) -> (LibEvent, Vec<u8>) {
+        loop {
+            let (ev, bytes) = self
+                .s
+                .next_event(std::time::Duration::from_secs(10))
+                .expect("an event");
+            if ev.kind != 3 && ev.kind != 5 {
+                return (ev, bytes);
+            }
+        }
+    }
+
     fn sync(&self, name: &str, args: &[u8]) -> (u32, Vec<u8>) {
         let (rc, r, b) = self.s.sync(name, args);
         assert_eq!(rc, OK, "{name}: call_sync returned {rc}");
@@ -1797,15 +1810,20 @@ fn one_host_call(h: &H, name: &str, rest: &[u8], status: u32, reply: &[u8]) -> (
     let mut args = W::new().arg().u8(1).u64(77).bytes();
     args.extend_from_slice(rest);
     let id = h.s.start_call(name, &args);
-    let (ev, _) =
-        h.s.next_event(std::time::Duration::from_secs(10))
-            .expect("host call");
+    // Drop notices (kinds 3 and 5) of earlier calls can come first.
+    let next = || loop {
+        let (ev, bytes) =
+            h.s.next_event(std::time::Duration::from_secs(10))
+                .expect("an event");
+        if ev.kind != 3 && ev.kind != 5 {
+            return (ev, bytes);
+        }
+    };
+    let (ev, _) = next();
     assert_eq!((ev.kind, ev.call, ev.host_fn), (EVENT_HOST_CALL, id, 77));
     let rc = unsafe { (h.s.api.host_reply)(ev.reply, status, reply.as_ptr(), reply.len()) };
     assert_eq!(rc, OK);
-    let (ev, bytes) =
-        h.s.next_event(std::time::Duration::from_secs(10))
-            .expect("finished");
+    let (ev, bytes) = next();
     assert_eq!((ev.kind, ev.call), (EVENT_FINISHED, id));
     (ev.status, bytes)
 }
@@ -1972,9 +1990,7 @@ fn runtime_rust_objects_cross_as_handles() {
     {
         let id =
             h.s.start_call("cb_token", &W::new().arg().u8(1).u64(90).bytes());
-        let (ev, bytes) =
-            h.s.next_event(std::time::Duration::from_secs(10))
-                .expect("host call");
+        let (ev, bytes) = h.next_event();
         assert_eq!((ev.kind, ev.call, ev.host_fn), (EVENT_HOST_CALL, id, 90));
         let mut r = Rd::new(&bytes);
         assert_eq!((r.u32(), r.u8()), (1, 10));
@@ -1986,9 +2002,7 @@ fn runtime_rust_objects_cross_as_handles() {
         let reply = W::new().u8(10).u32(tid).u64(handle).bytes();
         let rc = unsafe { (h.s.api.host_reply)(ev.reply, 0, reply.as_ptr(), reply.len()) };
         assert_eq!(rc, OK);
-        let (ev, bytes) =
-            h.s.next_event(std::time::Duration::from_secs(10))
-                .expect("finished");
+        let (ev, bytes) = h.next_event();
         assert_eq!(
             (ev.kind, ev.status),
             (EVENT_FINISHED, RETURNED),
@@ -2140,6 +2154,168 @@ fn host_replies_at_the_depth_limit() {
                     assert!(text(&r).contains("deeper than 256"), "{}", text(&r));
                 }
             }
+        }
+    }
+}
+
+// ============================================================================
+// json: a value is checked against json at every depth
+// ============================================================================
+
+/// `v` (self-describing) inside `k` self-describing lists.
+fn in_lists(k: usize, v: &[u8]) -> Vec<u8> {
+    let mut w = W::new();
+    for _ in 0..k {
+        w = w.u8(7).u32(1);
+    }
+    let mut b = w.bytes();
+    b.extend_from_slice(v);
+    b
+}
+
+/// The json values that are accepted, self-describing.
+fn json_ok_values() -> Vec<(&'static str, Vec<u8>)> {
+    vec![
+        ("null", vec![0]),
+        ("bool", W::new().u8(1).u8(1).bytes()),
+        ("int", W::new().u8(2).i64(7).bytes()),
+        ("bigint", W::new().u8(6).u8(0).blob(&[9]).bytes()),
+        ("float", W::new().u8(3).f64(1.5).bytes()),
+        ("string", W::new().u8(4).str("s").bytes()),
+        ("list", W::new().u8(7).u32(1).u8(2).i64(1).bytes()),
+        (
+            "map",
+            W::new().u8(8).u32(1).u8(4).str("k").u8(2).i64(1).bytes(),
+        ),
+    ]
+}
+
+/// Values that are not json, self-describing.
+fn json_bad_values(h: &H) -> Vec<(&'static str, Vec<u8>)> {
+    let aid = h.type_id("Address");
+    vec![
+        (
+            "a map with an int key",
+            W::new().u8(8).u32(1).u8(2).i64(1).u8(2).i64(1).bytes(),
+        ),
+        ("a tuple", W::new().u8(9).u32(1).u8(2).i64(1).bytes()),
+        ("bytes", W::new().u8(5).blob(&[1]).bytes()),
+        (
+            "an instance",
+            W::new().u8(10).u32(aid).str("Elm").i64(3).bytes(),
+        ),
+        ("a host value", W::new().u8(17).u64(5).bytes()),
+    ]
+}
+
+/// The typed form of a json argument: the presence byte of its optional,
+/// then the value self-describing (null is the absent optional).
+fn json_arg(v: &[u8]) -> Vec<u8> {
+    if v == [0] {
+        return vec![1, 0];
+    }
+    let mut a = vec![1, 1];
+    a.extend_from_slice(v);
+    a
+}
+
+#[test]
+fn json_values_are_checked_at_every_depth() {
+    let (_g, h) = host();
+    for depth in [0usize, 1, 3] {
+        for (what, v) in json_ok_values() {
+            let r = h.sync("echo_json", &json_arg(&in_lists(depth, &v)));
+            assert_eq!(r.0, RETURNED, "{what} at depth {depth}: {}", text(&r));
+        }
+        for (what, v) in json_bad_values(&h) {
+            let r = h.sync("echo_json", &json_arg(&in_lists(depth, &v)));
+            assert_eq!(r.0, REFUSED, "{what} at depth {depth} was accepted");
+        }
+    }
+    // The message names what was wrong.
+    let r = h.sync(
+        "echo_json",
+        &json_arg(&in_lists(1, &json_bad_values(&h)[1].1)),
+    );
+    assert!(
+        text(&r).contains("[0]: a tuple is not a `baml.json.json` value"),
+        "{}",
+        text(&r)
+    );
+    let r = h.sync(
+        "echo_json",
+        &json_arg(&in_lists(3, &json_bad_values(&h)[0].1)),
+    );
+    assert!(text(&r).contains("map key 0"), "{}", text(&r));
+}
+
+/// The same checks for a json value a function value receives (target
+/// kind 1) and, on aarch64, for a host function's json result.
+#[test]
+fn json_values_are_checked_in_function_values_and_replies() {
+    let (_g, h) = host();
+    let f = handle_of(&h.returned("make_jfn", h.sync("make_jfn", &[])));
+    let call = |v: &[u8]| {
+        let mut args = W::new().u32(1).bytes();
+        args.extend_from_slice(v);
+        let mut out = vec![0u8; 1 << 16];
+        let mut r = LibResult::default();
+        let rc = unsafe {
+            (h.s.api.call_sync)(
+                1,
+                f,
+                args.as_ptr(),
+                args.len(),
+                0,
+                out.as_mut_ptr(),
+                out.len(),
+                &raw mut r,
+            )
+        };
+        assert_eq!(rc, OK);
+        out.truncate(r.len as usize);
+        (r.status, out)
+    };
+    for depth in [0usize, 1, 3] {
+        for (what, v) in json_ok_values() {
+            let r = call(&in_lists(depth, &v));
+            assert_eq!(
+                r.0,
+                RETURNED,
+                "function value: {what} at depth {depth}: {}",
+                text(&r)
+            );
+        }
+        for (what, v) in json_bad_values(&h) {
+            let r = call(&in_lists(depth, &v));
+            assert_eq!(
+                r.0, REFUSED,
+                "function value: {what} at depth {depth} was accepted"
+            );
+        }
+    }
+    assert_eq!(h.release(f), OK);
+    #[cfg(target_arch = "aarch64")]
+    for depth in [0usize, 1, 3] {
+        for (what, v) in json_ok_values() {
+            let r = one_host_call(&h, "cb_json", &[], 0, &in_lists(depth, &v));
+            assert_eq!(
+                r.0,
+                RETURNED,
+                "reply: {what} at depth {depth}: {}",
+                text(&r)
+            );
+        }
+        for (what, v) in json_bad_values(&h) {
+            let r = one_host_call(&h, "cb_json", &[], 0, &in_lists(depth, &v));
+            assert_eq!(
+                r.0,
+                PANICKED,
+                "reply: {what} at depth {depth} was accepted: {}",
+                text(&r)
+            );
+            let v = h.dyn_dec(&mut Rd::new(&r.1));
+            assert_eq!(v["class"], "baml.panics.HostContractViolation", "{v}");
         }
     }
 }

@@ -25,8 +25,8 @@ use std::collections::{HashMap, HashSet};
 use baml_bcu::{
     FuncId, FuncKey, LocalTypeDecl, TypeDefId,
     mir::{
-        Constant, FunctionOrigin, MirFunctionKind, Operand, Place, RuntimeTy, Terminator,
-        TyTemplate,
+        Constant, FunctionOrigin, MirFunctionKind, Operand, Place, RealizedTy, RuntimeTy,
+        Terminator, TyTemplate,
     },
 };
 use baml_mir_linker::{LinkedMirProgram, PackageIdx, PackageKind};
@@ -735,7 +735,92 @@ fn template_json(linked: &LinkedMirProgram, t: &TyTemplate) -> Json {
             "of": template_json(linked, v),
             "throws": template_json(linked, e),
         }),
+        // A recursive type alias, by name: its body is in the manifest's
+        // `aliases` (the export table unrolls it once, `unknown` at the
+        // self-references; the library checks values against the alias).
+        TyTemplate::TypeAlias(id) => named("alias", *id),
         _ => json!({"k": "erased"}),
+    }
+}
+
+/// A recursive alias's body (a realized type) as template JSON.
+fn realized_json(linked: &LinkedMirProgram, t: &RealizedTy) -> Json {
+    let all = |ts: &[RealizedTy]| {
+        ts.iter()
+            .map(|t| realized_json(linked, t))
+            .collect::<Vec<_>>()
+    };
+    let named = |k: &str, id: TypeDefId| {
+        let (pkg, td) = linked.type_def(id);
+        json!({
+            "k": k,
+            "p": linked.package(*pkg).display_name.as_str(),
+            "ns": td.namespace.iter().map(baml_db::Name::as_str).collect::<Vec<_>>().join("."),
+            "n": td.name.as_str(),
+        })
+    };
+    match t {
+        RealizedTy::Null => json!({"k": "null"}),
+        RealizedTy::Bool => json!({"k": "bool"}),
+        RealizedTy::Int => json!({"k": "int"}),
+        RealizedTy::Float => json!({"k": "float"}),
+        RealizedTy::String => json!({"k": "string"}),
+        RealizedTy::Uint8Array => json!({"k": "bytes"}),
+        RealizedTy::Bigint => json!({"k": "bigint"}),
+        RealizedTy::Unknown => json!({"k": "unknown"}),
+        RealizedTy::Never => json!({"k": "never"}),
+        RealizedTy::Type => json!({"k": "type"}),
+        RealizedTy::Literal(lit, _) => match lit {
+            baml_db::Literal::Int(i) => json!({"k": "lit", "int": i}),
+            baml_db::Literal::Bigint(b) => json!({"k": "lit", "bigint": b.to_string()}),
+            baml_db::Literal::Float(f) => json!({"k": "lit", "float": f}),
+            baml_db::Literal::String(s) => json!({"k": "lit", "string": s}),
+            baml_db::Literal::Bool(b) => json!({"k": "lit", "bool": b}),
+        },
+        RealizedTy::Class(id, args) => {
+            let mut j = named("class", *id);
+            j["args"] = json!(all(args));
+            j
+        }
+        RealizedTy::Enum(id) => named("enum", *id),
+        RealizedTy::EnumVariant(id, v) => {
+            let mut j = named("variant", *id);
+            j["v"] = json!(v.as_str());
+            j
+        }
+        RealizedTy::Interface(id, _, _) => named("iface", *id),
+        RealizedTy::List(i) => json!({"k": "list", "of": realized_json(linked, i)}),
+        RealizedTy::Map { key, value } => json!({
+            "k": "map",
+            "key": realized_json(linked, key),
+            "value": realized_json(linked, value),
+        }),
+        RealizedTy::Tuple(ts) => json!({"k": "tuple", "items": all(ts)}),
+        RealizedTy::Union(ts) => json!({"k": "union", "members": all(ts)}),
+        RealizedTy::TypeAlias(id) => named("alias", *id),
+        _ => json!({"k": "erased"}),
+    }
+}
+
+/// Whether a signature or field type names a recursive alias.
+fn mentions_alias(t: &TyTemplate) -> bool {
+    match t {
+        TyTemplate::TypeAlias(_) => true,
+        TyTemplate::Class(_, a) | TyTemplate::Interface(_, a, _) => a.iter().any(mentions_alias),
+        TyTemplate::List(i) => mentions_alias(i),
+        TyTemplate::Map { key, value } => mentions_alias(key) || mentions_alias(value),
+        TyTemplate::Tuple(ts) | TyTemplate::Union(ts) => ts.iter().any(mentions_alias),
+        TyTemplate::Function {
+            params,
+            ret,
+            throws,
+        } => {
+            params.iter().any(|p| mentions_alias(&p.ty))
+                || mentions_alias(ret)
+                || mentions_alias(throws)
+        }
+        TyTemplate::Future(v, e) => mentions_alias(v) || mentions_alias(e),
+        _ => false,
     }
 }
 
@@ -779,12 +864,15 @@ pub(crate) fn manifest_json(linked: &LinkedMirProgram, plan: &ExportPlan) -> Str
                 if !sig.type_param_names.is_empty() {
                     j["type_params"] = json!(sig.type_param_names);
                 }
+                // Signature templates for generic functions, and for any
+                // signature naming a recursive alias (the export table
+                // unrolls it; the template keeps the alias).
                 let generic = !sig.type_param_names.is_empty()
                     || sig
                         .param_types
                         .iter()
                         .chain([&sig.return_type, &sig.throws_type])
-                        .any(mentions_type_arg);
+                        .any(|t| mentions_type_arg(t) || mentions_alias(t));
                 if generic {
                     j["generic"] = json!({
                         "params": sig.param_types.iter().map(|t| template_json(linked, t)).collect::<Vec<_>>(),
@@ -805,7 +893,10 @@ pub(crate) fn manifest_json(linked: &LinkedMirProgram, plan: &ExportPlan) -> Str
             let LocalTypeDecl::Class(c) = &td.decl else {
                 return None;
             };
-            c.fields.iter().any(|f| mentions_type_arg(&f.template)).then(|| {
+            c.fields
+                .iter()
+                .any(|f| mentions_type_arg(&f.template) || mentions_alias(&f.template))
+                .then(|| {
                 json!({
                     "p": linked.package(*pkg).display_name.as_str(),
                     "ns": td.namespace.iter().map(baml_db::Name::as_str).collect::<Vec<_>>().join("."),
@@ -815,11 +906,29 @@ pub(crate) fn manifest_json(linked: &LinkedMirProgram, plan: &ExportPlan) -> Str
             })
         })
         .collect();
+    // Every recursive alias: its body over itself (`{"k": "alias"}` at the
+    // self-references).
+    let aliases: Vec<Json> = linked
+        .type_defs
+        .iter()
+        .filter_map(|(pkg, td)| {
+            let LocalTypeDecl::RecursiveTypeAlias { definition } = &td.decl else {
+                return None;
+            };
+            Some(json!({
+                "p": linked.package(*pkg).display_name.as_str(),
+                "ns": td.namespace.iter().map(baml_db::Name::as_str).collect::<Vec<_>>().join("."),
+                "n": td.name.as_str(),
+                "body": realized_json(linked, definition),
+            }))
+        })
+        .collect();
     json!({
         "version": 2,
         "root_package": plan.root_package,
         "functions": functions,
         "generic_classes": generic_classes,
+        "aliases": aliases,
         "not_exported": plan.not_exported.iter().map(|(n, r)| json!({"name": n, "reason": r})).collect::<Vec<_>>(),
         "coverage": {
             "rust_functions": plan.coverage["rust_functions"],
