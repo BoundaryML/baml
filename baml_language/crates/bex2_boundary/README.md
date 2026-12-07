@@ -201,8 +201,11 @@ derived id every time, from any thread (type arguments that are written
 differently but mean the same type, such as different spacing or a class by
 name or by id, give the same id). Ids are positions after the last function
 of `describe`, valid for this library until `baml_lib_shutdown`: after a new
-`baml_lib_init`, instantiate again. `baml_lib_stats` counts derived
-functions (`"derived_functions"`).
+`baml_lib_init`, instantiate again. **A derived id is never reused within a
+process:** one obtained before a restart (`baml_lib_shutdown`, then
+`baml_lib_init`) is refused as an unknown function, with a message saying
+it was instantiated before a restart, and never names another function.
+`baml_lib_stats` counts derived functions (`"derived_functions"`).
 
 ### Calling a derived function
 
@@ -214,6 +217,20 @@ arguments and result use the typed form of its substituted signature: for
 `first<int | string>` the elements are union members (self-describing or tag
 16) and the result is in the member form. The library passes the type
 arguments to the compiled code itself.
+
+Two limits a typed host should know:
+
+- **A union's flat member list depends on the instantiation.** Unions are
+  flattened after substitution, so `T | int` with `T = int` is just `int`,
+  and with `T = string | bool` it has three members. Member indexes (tag 16,
+  the member form of results) come from the derived function's entry, not
+  from the generic signature: a host that generates code ahead of time
+  cannot always know them statically.
+- **An instance of a generic class cannot be sent self-describing.** Tag 10
+  has no place for type arguments, so where a `Box<T>` crosses
+  self-describing (under `unknown`, in a host call's arguments) the host
+  cannot send one; in typed positions of a derived function (`Box<int>`) it
+  crosses in the typed form as usual.
 
 Type parameter bounds (`T extends Equals`) are not checked when the function
 is instantiated: the program carries no bound information. A type argument
@@ -315,6 +332,72 @@ value whose declared type is exact can be called: one returned as the whole
 result of an exported function whose return type is a function type with no
 type parameter, function value or future in it. The result (status Returned)
 is one self-describing value.
+
+## Call options
+
+A call can carry options in front of its argument bytes. The host ORs
+`BAML_LIB_TARGET_OPTIONS` (`0x100`) into the target kind of `baml_lib_call`
+or `baml_lib_call_sync` (`0x100` for a function id, `0x101` for a function
+value), and the argument bytes then start with an **options block**:
+
+- `u32` option bits;
+- for each bit that is set, in bit order, that option's payload;
+- then the usual argument bytes of the target.
+
+A library refuses a call (status Refused, a message naming the bit) whose
+block sets a bit it does not know; it never skips one. `describe` says what a
+library supports in a top-level `"capabilities"` list: `"call_options"`
+means this block with the options below, `"instantiate"` means
+`baml_lib_instantiate` (see Generic functions and methods). A format-5 host
+that does not use them ignores the key; one that does checks it when it
+loads the library.
+
+### Bit 0: cancel tokens
+
+Payload: `u32` count, then that many `u64` handles of
+`baml.spawn.CancelToken` objects. Every library exports
+`baml.spawn.CancelToken.new`, `.any`, `.cancel` and `.is_cancelled` (unless
+it was packed with `BAML_BOUNDARY_EXPORT_PACKAGES=none`), so a host makes a
+token with `new`, combines tokens with `any(tokens)` (a token that fires when
+any of them fires), fires one with `cancel(self)` and reads it with
+`is_cancelled(self)`, like any exported function; a token crosses as a handle
+(an opaque class).
+
+The behaviour is today's back ends' (`_baml={"cancel": token}` in Python,
+`cancel` in the call options of the other SDKs):
+
+- the call is cancelled when **any** of its tokens fires, from any thread:
+  the host calling `cancel`, BAML code calling `t.cancel()` on the same token
+  (passed to it as an argument, for example), or a composite token made with
+  `any` whose source fires;
+- **one direction only**: cancelling the call (`baml_lib_cancel`, its
+  deadline) never fires its tokens, and a token shared by several calls
+  stays usable for the others;
+- a token that has **already fired** makes the call end Cancelled before it
+  runs, even one that never waits;
+- the status is the one `baml_lib_cancel` gives: Cancelled where the code
+  waits; a call that computes to its end without waiting again returns its
+  result (README, Results);
+- `baml_lib_call_sync` takes tokens too: a thread blocked in it returns
+  Cancelled when another thread (or BAML code) fires a token.
+
+The handles follow the rules of any handles in accepted bytes (Handles): a
+call that got a call id keeps them valid until it has read them, so the host
+may release a token handle once the call function returned; a handle that is
+unknown, released or pending release when the call is submitted is refused
+(status Refused, the message names the handle), and so is a handle that is
+not a `baml.spawn.CancelToken`. The block itself holds no host values or
+host functions.
+
+Example: `echo_int(7)` with one token, handle `0x0001000000000003`, through
+`baml_lib_call(0x100, id, bytes, len, 0)`:
+
+```
+01000000                  option bits: bit 0
+01000000                  one cancel token
+0300000000000100          its handle
+01 0700000000000000       the arguments: present, i64(7)
+```
 
 ## Host functions
 

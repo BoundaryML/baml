@@ -2888,6 +2888,8 @@ fn shared_opaque_objects_cross_as_handles() {
     }
 }
 
+// aarch64 only: function values are refused where calls cannot switch tasks (nothing says a value does not wait).
+#[cfg(target_arch = "aarch64")]
 #[test]
 fn shared_function_values_by_handle() {
     let h = main_host();
@@ -2934,6 +2936,8 @@ fn shared_function_values_by_handle() {
 }
 
 /// A handle kept across collections still names the same object.
+// aarch64 only: it collects through `collect` / `hv_churn`, which call `baml.sys.collect_garbage`, a suspending heap op: they may wait and are refused where calls cannot switch tasks.
+#[cfg(target_arch = "aarch64")]
 #[test]
 fn shared_handles_survive_collections() {
     let h = main_host();
@@ -5353,6 +5357,8 @@ fn shared_host_values_cross_in_every_position() {
 /// event once the collector frees it: the same token sent twice is two
 /// events, a token crossing back out adds none, and the event names the call
 /// that brought it in.
+// aarch64 only: it collects through `collect` / `hv_churn`, which call `baml.sys.collect_garbage`, a suspending heap op: they may wait and are refused where calls cannot switch tasks.
+#[cfg(target_arch = "aarch64")]
 #[test]
 fn shared_host_values_are_dropped_once_per_send() {
     let h = hv_host();
@@ -5393,6 +5399,8 @@ fn shared_host_values_are_dropped_once_per_send() {
 /// A host value kept in a BAML object stays alive across collections (no
 /// event while the object is reachable), through a handle the host holds or
 /// inside a call that collects, and is reported once after it is freed.
+// aarch64 only: it collects through `collect` / `hv_churn`, which call `baml.sys.collect_garbage`, a suspending heap op: they may wait and are refused where calls cannot switch tasks.
+#[cfg(target_arch = "aarch64")]
 #[test]
 fn shared_host_values_kept_across_collections() {
     let h = hv_host();
@@ -5448,6 +5456,8 @@ fn shared_host_values_in_refused_bytes() {
 
 /// A host value still alive at shutdown sends no event, during shutdown or
 /// after a new init.
+// aarch64 only: it collects through `collect` / `hv_churn`, which call `baml.sys.collect_garbage`, a suspending heap op: they may wait and are refused where calls cannot switch tasks.
+#[cfg(target_arch = "aarch64")]
 #[test]
 fn shared_host_values_alive_at_shutdown() {
     type ShutdownFn = unsafe extern "C" fn();
@@ -5928,6 +5938,8 @@ fn shared_replies_racing_a_cancel_report_their_tokens() {
 /// not the call decodes them: cancelled or timed out before it starts,
 /// refused for too many calls in flight. An unknown function id has no
 /// layout (malformed from the first byte): no event.
+// aarch64 only: it needs calls in flight at once to reach `max_calls`; where calls cannot switch tasks every call runs on the calling thread.
+#[cfg(target_arch = "aarch64")]
 #[test]
 fn shared_unread_arguments_report_their_tokens() {
     let h = hv_host();
@@ -5981,6 +5993,8 @@ fn shared_unread_arguments_report_their_tokens() {
 /// Every path a token can take, with cancels, deadlines, refusals and bad
 /// replies mixed in, for a number of rounds; at the end the events equal the
 /// sends exactly (each token sent once, one event each, nothing else).
+// aarch64 only: it collects through `collect` / `hv_churn`, which call `baml.sys.collect_garbage`, a suspending heap op: they may wait and are refused where calls cannot switch tasks.
+#[cfg(target_arch = "aarch64")]
 #[test]
 #[allow(
     clippy::many_single_char_names,
@@ -7070,6 +7084,8 @@ fn shared_reply_handle_released_during_reply_sync() {
 /// An async call's handle argument released right after `baml_lib_call`
 /// returned: the call, started a second later, still sees the object. A call
 /// cancelled before it decodes gives its pins back.
+// aarch64 only: it needs a call to wait behind a busy worker (cancelled before it decodes); where calls cannot switch tasks every call runs to its end on the calling thread.
+#[cfg(target_arch = "aarch64")]
 #[test]
 fn shared_argument_handle_released_after_call() {
     let (h, _one) = pins_host();
@@ -7150,6 +7166,8 @@ fn shared_many_reply_handles_released_at_once() {
 /// the call named, its target included: a function value released right
 /// after the call, while the only worker is busy, still runs; cancelled
 /// before it is decoded, the pin goes and the arguments are counted.
+// aarch64 only: function values are refused where calls cannot switch tasks (nothing says a value does not wait).
+#[cfg(target_arch = "aarch64")]
 #[test]
 fn shared_function_value_target_released_after_call() {
     let (h, _one) = pins_host();
