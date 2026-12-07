@@ -509,8 +509,9 @@ fn may_wait() {
         assert!(wait("Callback"));
         assert!(wait("Sleeper"));
         assert!(wait("MakeFuture"));
-        // An interface call is conservative.
-        assert!(wait("Area"));
+        // An interface call follows every implementation of the method in
+        // the program: `Shape.area` has one, `Sq`'s, which does not wait.
+        assert!(!wait("Area"));
         assert!(!wait("Scalars"));
     });
 }
