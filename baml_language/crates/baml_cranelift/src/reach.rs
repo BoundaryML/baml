@@ -2394,6 +2394,9 @@ impl<'a> ReachState<'a> {
         match test {
             TypeTest::Class { class, args } => {
                 self.enqueue_type(*class);
+                for a in args {
+                    self.visit_ty_template(a);
+                }
                 let key = TypeKey::Class(
                     *class,
                     args.iter()

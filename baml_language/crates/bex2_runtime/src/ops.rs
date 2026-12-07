@@ -30,7 +30,7 @@ use bex2_heap_types::{
     EnumObject, EnumVariantObject, ImplRuleObject, InstanceObject, InterfaceObject,
     MapEntriesObject, MapIndexObject, MapObject, Object, ObjectHeaderFlags, ObjectLayout,
     RustInstanceObject, SmolStringObject, StringObject, StringSliceObject, ThinArc, ThinPtr,
-    TupleObject, TypeAliasObject, TypeHead, TypeObject, TypeTag, Value, atomic_load_u128_relaxed,
+    TupleObject, TypeAliasObject, TypeHead, TypeObject, Value, atomic_load_u128_relaxed,
     try_lock_object, unlock_object,
 };
 use num_bigint::{BigInt, Sign};
@@ -3374,207 +3374,22 @@ unsafe fn matches_literal(val: Value, lit: &Literal) -> bool {
     }
 }
 
-/// Pre-decoded runtime shape of a [`Value`] so scanning a multi-member
-/// `RealizedTy::Union` decodes `value_layout` and nominal headers (`ClassObject` /
-/// `EnumObject` + `TypeTag`) once instead of repeating `Value::as_ptr()` per arm.
-enum DecodedVal {
-    Null,
-    Bool(bool),
-    Int(i64),
-    Float(f64),
-    Instance {
-        cls: ThinPtr<ClassObject>,
-        type_tag: TypeTag,
-    },
-    EnumVariant {
-        owner: ThinPtr<EnumObject>,
-        type_tag: TypeTag,
-        ev: *const EnumVariantObject,
-    },
-    OtherObj(ObjectLayout),
-    OtherImm,
-}
-
-#[inline]
-unsafe fn decode_val_for_type_test(val: Value) -> DecodedVal {
-    if val.is_null() {
-        return DecodedVal::Null;
-    }
-    if let Some(b) = val.as_boolean() {
-        return DecodedVal::Bool(b);
-    }
-    if let Some(i) = val.as_int() {
-        return DecodedVal::Int(i);
-    }
-    if let Some(f) = val.as_float() {
-        return DecodedVal::Float(f);
-    }
-    let Some(layout) = (unsafe { value_layout(val) }) else {
-        return DecodedVal::OtherImm;
-    };
-    match layout {
-        ObjectLayout::Instance => {
-            let raw = value_as_raw_ptr(val);
-            let inst =
-                unsafe { ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
-            let inst_ref = unsafe { inst.as_ref() };
-            DecodedVal::Instance {
-                cls: *inst_ref.class(),
-                type_tag: *inst_ref.type_tag(),
-            }
-        }
-        ObjectLayout::RustInstance => {
-            let raw = value_as_raw_ptr(val);
-            let inst = unsafe {
-                ThinPtr::<RustInstanceObject>::from_addr(NonNull::new_unchecked(raw.cast()))
-            };
-            let inst_ref = unsafe { inst.as_ref() };
-            DecodedVal::Instance {
-                cls: *inst_ref.class(),
-                type_tag: *inst_ref.type_tag(),
-            }
-        }
-        ObjectLayout::EnumVariant => {
-            let ev = value_as_raw_ptr(val).cast::<EnumVariantObject>();
-            DecodedVal::EnumVariant {
-                owner: unsafe { (*ev).owner },
-                type_tag: unsafe { (*ev).type_tag },
-                ev,
-            }
-        }
-        other => DecodedVal::OtherObj(other),
-    }
-}
-
-#[inline]
-unsafe fn is_type_realized_decoded(
-    w: &mut OSWorker,
-    val: Value,
-    decoded: &DecodedVal,
-    ty: &RealizedTy<TypeHead>,
-    depth: usize,
-) -> bool {
-    if depth >= MAX_RECURSION_DEPTH {
-        return false;
-    }
-    match ty {
-        RealizedTy::Unknown => true,
-        RealizedTy::Never => false,
-        RealizedTy::Null => matches!(decoded, DecodedVal::Null),
-        RealizedTy::Bool => matches!(decoded, DecodedVal::Bool(_)),
-        RealizedTy::Int => matches!(decoded, DecodedVal::Int(_)),
-        RealizedTy::Float => matches!(decoded, DecodedVal::Float(_)),
-        RealizedTy::String => matches!(
-            decoded,
-            DecodedVal::OtherObj(
-                ObjectLayout::SmolString | ObjectLayout::String | ObjectLayout::StringSlice
-            )
-        ),
-        RealizedTy::Uint8Array => matches!(decoded, DecodedVal::OtherObj(ObjectLayout::Bytes)),
-        RealizedTy::Bigint => matches!(decoded, DecodedVal::OtherObj(ObjectLayout::BigInt)),
-        RealizedTy::Type => matches!(decoded, DecodedVal::OtherObj(ObjectLayout::Type)),
-        RealizedTy::Function { .. } => {
-            matches!(decoded, DecodedVal::OtherObj(l) if is_callable_layout(*l))
-        }
-        RealizedTy::Future(..) => unsafe { is_type_realized(w, val, ty, depth) },
-        RealizedTy::Class(head, args) => {
-            let DecodedVal::Instance { cls, type_tag } = *decoded else {
-                return false;
-            };
-            let target_cls = unsafe { head.declaration().cast::<ClassObject>() };
-            if !(cls == target_cls || (head.type_tag().raw() != 0 && type_tag == head.type_tag())) {
-                return false;
-            }
-            if args.is_empty() {
-                return true;
-            }
-            let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
-            let Some(RealizedTy::Class(_, val_args)) = crate::reflect::value_concrete_ty(w, val)
-            else {
-                return false;
-            };
-            val_args.len() == args.len()
-                && val_args.iter().zip(args.iter()).all(|(a, b)| {
-                    baml_type::normalize::TypeContext::equivalent(&ctx, a.as_ty(), b.as_ty())
-                })
-        }
-        RealizedTy::Enum(head) => {
-            let DecodedVal::EnumVariant {
-                owner, type_tag, ..
-            } = *decoded
-            else {
-                return false;
-            };
-            let target_enum = unsafe { head.declaration().cast::<EnumObject>() };
-            owner == target_enum || (head.type_tag().raw() != 0 && type_tag == head.type_tag())
-        }
-        RealizedTy::EnumVariant(head, variant_name) => {
-            let DecodedVal::EnumVariant {
-                owner,
-                type_tag,
-                ev,
-            } = *decoded
-            else {
-                return false;
-            };
-            let target_enum = unsafe { head.declaration().cast::<EnumObject>() };
-            if owner != target_enum && !(head.type_tag().raw() != 0 && type_tag == head.type_tag())
-            {
-                return false;
-            }
-            (unsafe { &*(*ev).name }) == variant_name.as_str()
-        }
-        RealizedTy::Union(members) => members
-            .iter()
-            .any(|m| unsafe { is_type_realized_decoded(w, val, decoded, m, depth + 1) }),
-        RealizedTy::List(_) => {
-            matches!(decoded, DecodedVal::OtherObj(ObjectLayout::Array))
-                && unsafe { is_type_realized(w, val, ty, depth) }
-        }
-        RealizedTy::Map { .. } => {
-            matches!(decoded, DecodedVal::OtherObj(ObjectLayout::Map))
-                && unsafe { is_type_realized(w, val, ty, depth) }
-        }
-        RealizedTy::Tuple(_) => {
-            matches!(decoded, DecodedVal::OtherObj(ObjectLayout::Tuple))
-                && unsafe { is_type_realized(w, val, ty, depth) }
-        }
-        RealizedTy::Literal(lit, _) => match (lit, decoded) {
-            (Literal::Int(n), DecodedVal::Int(v)) => v == n,
-            (Literal::Bool(b), DecodedVal::Bool(v)) => v == b,
-            (Literal::Float(s), DecodedVal::Float(v)) => s.parse::<f64>().is_ok_and(|f| *v == f),
-            (
-                Literal::String(s),
-                DecodedVal::OtherObj(
-                    ObjectLayout::SmolString | ObjectLayout::String | ObjectLayout::StringSlice,
-                ),
-            ) => (unsafe { read_str(val) }) == Some(s.as_str()),
-            (Literal::Bigint(expected), DecodedVal::OtherObj(ObjectLayout::BigInt)) => unsafe {
-                bigint_to_num(val) == *expected
-            },
-            _ => false,
-        },
-        RealizedTy::Interface(..) => unsafe { is_type_realized(w, val, ty, depth) },
-        RealizedTy::TypeAlias(head) => {
-            let alias = unsafe { head.declaration().cast::<TypeAliasObject>().as_ref() };
-            unsafe { is_type_realized_decoded(w, val, decoded, &alias.definition, depth + 1) }
-        }
-        RealizedTy::Resource | RealizedTy::PromptAst => false,
-    }
-}
-
+/// Runtime `val is ty` membership test.
+///
+/// Mirrors `bex_vm::type_match::value_is_member`: zero-allocation fast path for
+/// primitives and non-generic nominals, and EVERY compound/generic/container/
+/// interface/union/literal/alias test delegates to the single canonical algebra
+/// (`baml_type::normalize::TypeContext::is_subtype` via `reflect::value_fits_ty`),
+/// ensuring invariant lists/maps/tuples/generics and exact union/alias absorption.
 pub(crate) unsafe fn is_type_realized(
     w: &mut OSWorker,
     val: Value,
     ty: &RealizedTy<TypeHead>,
-    depth: usize,
+    _depth: usize,
 ) -> bool {
-    if depth >= MAX_RECURSION_DEPTH {
-        return false;
-    }
     match ty {
         RealizedTy::Unknown => true,
-        RealizedTy::Never => false,
+        RealizedTy::Never | RealizedTy::Resource | RealizedTy::PromptAst => false,
         RealizedTy::Null => val.is_null(),
         RealizedTy::Bool => val.as_boolean().is_some(),
         RealizedTy::Int => val.as_int().is_some(),
@@ -3586,43 +3401,9 @@ pub(crate) unsafe fn is_type_realized(
         RealizedTy::Uint8Array => (unsafe { value_layout(val) }) == Some(ObjectLayout::Bytes),
         RealizedTy::Bigint => (unsafe { value_layout(val) }) == Some(ObjectLayout::BigInt),
         RealizedTy::Type => (unsafe { value_layout(val) }) == Some(ObjectLayout::Type),
-        RealizedTy::Function { .. } => {
-            (unsafe { value_layout(val) }).is_some_and(is_callable_layout)
-        }
-        RealizedTy::Future(ok_ty, err_ty) => {
-            if unsafe { value_layout(val) } != Some(ObjectLayout::Future) {
-                return false;
-            }
-            let fut = value_as_raw_ptr(val).cast::<bex2_heap_types::FutureObject>();
-            let Some(fut_ty_ptr) = (unsafe { (*fut).ty }) else {
-                return true;
-            };
-            let actual_ty = unsafe { &fut_ty_ptr.as_ref().ty };
-            let target_ty = RealizedTy::Future(ok_ty.clone(), err_ty.clone());
-            let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
-            baml_type::normalize::TypeContext::is_subtype(
-                &ctx,
-                actual_ty.as_ty(),
-                target_ty.as_ty(),
-            )
-        }
-        RealizedTy::Class(head, args) => {
-            if !unsafe { matches_class_head(val, *head) } {
-                return false;
-            }
-            if args.is_empty() {
-                return true;
-            }
-            let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
-            let Some(RealizedTy::Class(_, val_args)) = crate::reflect::value_concrete_ty(w, val)
-            else {
-                return false;
-            };
-            val_args.len() == args.len()
-                && val_args.iter().zip(args.iter()).all(|(a, b)| {
-                    baml_type::normalize::TypeContext::equivalent(&ctx, a.as_ty(), b.as_ty())
-                })
-        }
+        RealizedTy::Class(head, args) if args.is_empty() => unsafe {
+            matches_class_head(val, *head)
+        },
         RealizedTy::Enum(head) => unsafe { matches_enum_head(val, *head) },
         RealizedTy::EnumVariant(head, variant_name) => {
             if !unsafe { matches_enum_head(val, *head) } {
@@ -3631,104 +3412,16 @@ pub(crate) unsafe fn is_type_realized(
             let ev = value_as_raw_ptr(val).cast::<EnumVariantObject>();
             (unsafe { &*(*ev).name }) == variant_name.as_str()
         }
-        RealizedTy::Interface(head, args, assoc) => {
-            let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
-            if ctx.program().is_some()
-                && let Some(val_ty) = crate::reflect::value_concrete_ty(w, val)
-            {
-                ctx.type_implements(&val_ty, *head, args, assoc)
-            } else {
-                let iface = unsafe { head.declaration().cast::<InterfaceObject>() };
-                unsafe {
-                    resolve_interface_rule_depth(w, val, iface, depth + 1).is_some()
-                        || iface.as_ref().structural_default().is_some()
-                }
-            }
-        }
-        RealizedTy::Union(members) => {
-            let decoded = unsafe { decode_val_for_type_test(val) };
-            members
-                .iter()
-                .any(|m| unsafe { is_type_realized_decoded(w, val, &decoded, m, depth + 1) })
-        }
-        RealizedTy::List(elem_ty) => {
-            if unsafe { value_layout(val) } != Some(ObjectLayout::Array) {
-                return false;
-            }
-            let arr = value_as_raw_ptr(val).cast::<ArrayObject>();
-            let (len, st) = unsafe { snapshot_array_len_and_storage(arr) };
-            if len == 0 {
-                return true;
-            }
-            let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-            for i in 0..len {
-                let elem = unsafe { (*data.add(i)).get_relaxed() };
-                if !unsafe { is_type_realized(w, elem, elem_ty, depth + 1) } {
-                    return false;
-                }
-            }
-            true
-        }
-        RealizedTy::Map { key, value } => {
-            if unsafe { value_layout(val) } != Some(ObjectLayout::Map) {
-                return false;
-            }
-            let map = value_as_raw_ptr(val).cast::<MapObject>();
-            let (entries_ptr, _) = unsafe { snapshot_map_backing(map) };
-            let used =
-                unsafe { (&*(&raw const (*map).used).cast::<AtomicU32>()).load(Ordering::Acquire) }
-                    as usize;
-            #[allow(clippy::cast_possible_truncation)]
-            let cap = unsafe { *entries_ptr.as_ref().capacity() } as usize;
-            if cap == 0 || used == 0 {
-                return true;
-            }
-            let entries_raw = entries_ptr.addr().as_ptr().cast::<u8>();
-            let limit = used.min(cap);
-            let records = unsafe { map_entries_records_ptr(entries_raw) };
-            let hashes = unsafe { map_entries_hashes_ptr_raw(entries_raw, cap) };
-            for i in 0..limit {
-                let h = unsafe { (&*hashes.add(i).cast::<AtomicU32>()).load(Ordering::Acquire) };
-                if h == 0 {
-                    continue;
-                }
-                let rec = unsafe { &*records.add(i) };
-                let k = rec.key.get_relaxed();
-                let v = rec.value.get_relaxed();
-                if !unsafe { is_type_realized(w, k, key, depth + 1) }
-                    || !unsafe { is_type_realized(w, v, value, depth + 1) }
-                {
-                    return false;
-                }
-            }
-            true
-        }
-        RealizedTy::Tuple(elem_tys) => {
-            if unsafe { value_layout(val) } != Some(ObjectLayout::Tuple) {
-                return false;
-            }
-            let raw = value_as_raw_ptr(val);
-            let tup =
-                unsafe { ThinPtr::<TupleObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
-            let len = unsafe { *tup.as_ref().len() } as usize;
-            if len != elem_tys.len() {
-                return false;
-            }
-            let slots = unsafe { tuple_data_ptr(raw) };
-            for (i, elem_ty) in elem_tys.iter().enumerate() {
-                let elem = unsafe { (*slots.add(i)).value };
-                if !unsafe { is_type_realized(w, elem, elem_ty, depth + 1) } {
-                    return false;
-                }
-            }
-            true
-        }
-        RealizedTy::Literal(lit, _) => unsafe { matches_literal(val, lit) },
-        RealizedTy::TypeAlias(head) => {
-            let alias = unsafe { head.declaration().cast::<TypeAliasObject>().as_ref() };
-            unsafe { is_type_realized(w, val, &alias.definition, depth + 1) }
-        }
-        RealizedTy::Resource | RealizedTy::PromptAst => false,
+        RealizedTy::Class(..)
+        | RealizedTy::Interface(..)
+        | RealizedTy::List(_)
+        | RealizedTy::Map { .. }
+        | RealizedTy::Tuple(_)
+        | RealizedTy::Function { .. }
+        | RealizedTy::Future(..)
+        | RealizedTy::Union(_)
+        | RealizedTy::Literal(..)
+        | RealizedTy::TypeAlias(_) => crate::reflect::value_fits_ty(w, val, ty),
     }
 }
 
