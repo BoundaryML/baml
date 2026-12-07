@@ -355,7 +355,8 @@ pub enum DecodeError {
         /// Length of the offending value.
         len: usize,
     },
-    /// Not returned by the native back end.
+    /// A `json` value that has no JSON form (a `bigint` outside
+    /// `i64`/`u64`, a non-finite float, a class, bytes, a handle, ...).
     NotJson {
         /// What arrived instead.
         got: &'static str,

@@ -165,6 +165,17 @@ fn resolve<'a>(ty: &'a Ty, analysis: &'a Analysis) -> &'a Ty {
     ty
 }
 
+/// Whether `ty` is `baml.json.json` (directly or through user aliases):
+/// `baml_bridge::Json`, with its own codecs (`baml_native::json`).
+fn is_json(ty: &Ty, analysis: &Analysis) -> bool {
+    matches!(resolve(ty, analysis), Ty::TypeAlias(name) if translate_ty::is_canonical_json(name))
+}
+
+/// The shape of a `json` position as the library describes it: the alias
+/// unrolled one level, its self-references `unknown`, its members in
+/// source order (`baml_native::json` reads the member indexes so).
+const JSON_SHAPE: &str = "<bool|int|bigint|float|string|unknown[]|map<string,unknown>>?";
+
 /// Whether a type can cross on the native back end.
 pub(crate) fn check(ty: &Ty, analysis: &Analysis) -> Result<(), Unsupported> {
     check_in(ty, analysis, &mut std::collections::HashSet::new())
@@ -195,9 +206,17 @@ fn check_in(
             check_in(key, analysis, seen)?;
             check_in(value, analysis, seen)
         }
-        Ty::Tuple(items) | Ty::Union(items) => {
+        Ty::Union(items) => {
+            let (arms, _) = unions::strip_null(items);
+            if arms.len() > 1 && arms.iter().any(|t| is_json(t, analysis)) {
+                return Err(unsupported(
+                    "a union with a `json` member and other members (the library flattens \
+                     `json`'s own members into it)",
+                ));
+            }
             items.iter().try_for_each(|t| check_in(t, analysis, seen))
         }
+        Ty::Tuple(items) => items.iter().try_for_each(|t| check_in(t, analysis, seen)),
         Ty::Class(name, args) => {
             if !args.is_empty() {
                 return Err(unsupported(format!("generic class `{name}`")));
@@ -236,9 +255,7 @@ fn check_in(
             }
             Ok(())
         }
-        Ty::TypeAlias(name) if translate_ty::is_canonical_json(name) => Err(unsupported(
-            "`json` (a recursive alias) has no form in the library's byte format yet",
-        )),
+        Ty::TypeAlias(name) if translate_ty::is_canonical_json(name) => Ok(()),
         // An alias left unresolved here was skipped (a recursive alias is
         // skipped too, with its own warning): say so, not why.
         Ty::TypeAlias(name) if !analysis.is_emitted(name) => {
@@ -404,6 +421,12 @@ fn write_throws_shape(out: &mut String, throws: &Ty, analysis: &Analysis) {
 /// own shapes ([`type_shape`]), checked per type.
 fn write_shape(out: &mut String, ty: &Ty, analysis: &Analysis) {
     match resolve(ty, analysis) {
+        Ty::TypeAlias(name) if translate_ty::is_canonical_json(name) => out.push_str(JSON_SHAPE),
+        // `json?` is `json`: the library folds the null in.
+        Ty::Union(items) if matches!(unions::strip_null(items).0.as_slice(), [only] if is_json(only, analysis)) =>
+        {
+            out.push_str(JSON_SHAPE);
+        }
         Ty::Int => out.push_str("int"),
         Ty::Float => out.push_str("float"),
         Ty::Bool => out.push_str("bool"),
@@ -558,6 +581,9 @@ pub(crate) fn encode(ty: &Ty, place: &TokenStream, ctx: &TyCtx<'_>) -> TokenStre
             }
         }
         Ty::Unknown => quote! { ::baml_bridge::encode_dynamic(#place, w); },
+        Ty::TypeAlias(name) if translate_ty::is_canonical_json(name) => {
+            quote! { ::baml_bridge::encode_json(#place, w); }
+        }
         Ty::EnumVariant(name, variant) => {
             let path = translate_ty::type_path(name, analysis);
             let variant_ident = idents::ident(analysis.names.variant(name, variant));
@@ -598,6 +624,14 @@ pub(crate) fn encode(ty: &Ty, place: &TokenStream, ctx: &TyCtx<'_>) -> TokenStre
             let (arms, had_null) = unions::strip_null(items);
             match (arms.as_slice(), had_null) {
                 ([], _) => quote! { let _ = #place; },
+                // `json?`: `json` carries the presence byte (`None` and
+                // `Some(Json::Null)` are both null).
+                ([only], true) if is_json(only, analysis) => quote! {
+                    match #place {
+                        ::std::option::Option::Some(__some) => ::baml_bridge::encode_json(__some, w),
+                        ::std::option::Option::None => w.bool(false),
+                    }
+                },
                 // `T?` where `T` is itself a nullable union: `T` carries the
                 // presence byte (`None` and `Some(None)` are both null).
                 ([only], true) if nullable_member(only, analysis) => {
@@ -683,6 +717,9 @@ pub(crate) fn decode(ty: &Ty, ctx: &TyCtx<'_>) -> TokenStream {
         }
         Ty::Literal(lit, ..) => literal(lit),
         Ty::Unknown => quote! { ::baml_bridge::decode_dynamic(r)? },
+        Ty::TypeAlias(name) if translate_ty::is_canonical_json(name) => {
+            quote! { ::baml_bridge::decode_json(r)? }
+        }
         Ty::Class(..) | Ty::Enum(_) => {
             quote! { ::baml_bridge::codec::Decode::decode(r)? }
         }
@@ -718,6 +755,11 @@ pub(crate) fn decode(ty: &Ty, ctx: &TyCtx<'_>) -> TokenStream {
             let (arms, had_null) = unions::strip_null(items);
             match (arms.as_slice(), had_null) {
                 ([], _) => quote! { () },
+                // `json?`: BAML null is `None`, as today.
+                ([only], true) if is_json(only, analysis) => quote! {{
+                    let __json = ::baml_bridge::decode_json(r)?;
+                    if __json.is_null() { ::std::option::Option::None } else { ::std::option::Option::Some(__json) }
+                }},
                 // `T?` where `T` is itself a nullable union: one presence
                 // byte for the whole value, and its null is the outer `None`.
                 ([only], true) if nullable_member(only, analysis) => {
@@ -845,6 +887,9 @@ pub(crate) fn encode_dynamic(ty: &Ty, place: &TokenStream, ctx: &TyCtx<'_>) -> T
             }
         }
         Ty::Unknown => quote! { ::baml_bridge::encode_dynamic(#place, w); },
+        Ty::TypeAlias(name) if translate_ty::is_canonical_json(name) => {
+            quote! { ::baml_bridge::codec::EncodeDynamic::encode_dynamic(#place, w); }
+        }
         Ty::Class(..) | Ty::Enum(_) | Ty::EnumVariant(..) => {
             quote! { ::baml_bridge::codec::EncodeDynamic::encode_dynamic(#place, w); }
         }
@@ -955,6 +1000,7 @@ fn thrown_core(ty: &Ty, path: &str, ctx: &TyCtx<'_>) -> Option<TokenStream> {
             return from_dynamic(ty);
         }
         Ty::TypeVar(_) => return from_dynamic(ty),
+        Ty::TypeAlias(name) if translate_ty::is_canonical_json(name) => return from_dynamic(ty),
         Ty::Class(name, _) if analysis.crossing(name) == Some(ClassCrossing::Fields) => {
             let k = tables.type_number(name);
             quote! {
@@ -1206,7 +1252,9 @@ fn kept_member(kept: &Ty, read: &TokenStream, path: &str, ctx: &TyCtx<'_>) -> To
         _ => (kept.clone(), false),
     };
     // `unknown` and a type variable read themselves (never a member form).
-    if matches!(resolve(&inner, analysis), Ty::Unknown | Ty::TypeVar(_)) {
+    if matches!(resolve(&inner, analysis), Ty::Unknown | Ty::TypeVar(_))
+        || is_json(&inner, analysis)
+    {
         return read.clone();
     }
     let wrap = |value: TokenStream| {

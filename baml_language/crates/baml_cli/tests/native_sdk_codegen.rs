@@ -10,7 +10,8 @@
 //! a boxed alias field, every kind of union (literals, classes, lists,
 //! optional, nested, behind an alias, in fields), defaults, throws,
 //! callbacks, function values, handle classes, methods, host values, and the
-//! things the native back end skips (generics, `json`).
+//! things the native back end skips (generics, a union with a `json` arm),
+//! and `json` in every position.
 #![cfg(unix)]
 #![allow(clippy::missing_panics_doc)]
 
@@ -192,6 +193,17 @@ class Generic<T> {
 function generic_id<T>(x: T) -> T { x }
 function generic_arg(g: Generic<int>) -> int { 1 }
 function takes_json(j: json) -> json { j }
+type JsonAlias = json
+class JsonHolder {
+  payload json
+  list json[]
+  mapping map<string, json>
+  nullable json?
+  aliased JsonAlias
+}
+function json_positions(h: JsonHolder, o: json?, l: json[], m: map<string, json>) -> JsonHolder { h }
+function json_callback(f: (json) -> json, j: json) -> json { f(j) }
+function json_or_int(x: json | int) -> int { 1 }
 function takes_fn(f: (x: int) -> int) -> int { f(1) }
 "#,
     ),
@@ -735,7 +747,7 @@ fn cargo_check(krate: &Path, features: &[&[&str]]) {
 fn native_sdk_of_a_stress_project_compiles_without_warnings() {
     let (krate, log) = generate_native("stress", SOURCES);
     // The native back end says why it leaves things out.
-    for skipped in ["generic", "json"] {
+    for skipped in ["generic", "a union with a `json` member"] {
         assert!(log.contains(skipped), "no `{skipped}` skip warning:\n{log}");
     }
     // ...and which names it spelled differently than the bridge back end.
@@ -744,6 +756,13 @@ fn native_sdk_of_a_stress_project_compiles_without_warnings() {
         "no rename note:\n{log}"
     );
     let lib = fs::read_to_string(krate.join("src/lib.rs")).unwrap();
+    // `json` crosses in every position.
+    for f in ["takes_json", "json_positions", "json_callback"] {
+        assert!(
+            lib.contains(&format!("pub fn {f}_sync")),
+            "`{f}` was not generated:\n{log}"
+        );
+    }
     // The root names the native crate root declares itself are taken by
     // its own items, so the BAML functions are renamed around them.
     for root in ["library_path", "library_handle", "init_with_path", "init"] {

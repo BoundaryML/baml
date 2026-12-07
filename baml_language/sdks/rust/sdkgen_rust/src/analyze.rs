@@ -375,13 +375,6 @@ pub(crate) fn analyze_for(
         // The stdlib's recursive `json` alias maps onto `baml_bridge::Json`
         // rather than a Rust `type` of its expansion, so it is always
         // representable and depends on nothing.
-        if crate::translate_ty::is_canonical_json(name) && native {
-            warnings.push(SkipWarning::new(
-                name,
-                "native back end: `json` (a recursive alias) has no form in the library's byte format yet",
-            ));
-            continue;
-        }
         if crate::translate_ty::is_canonical_json(name) {
             deps.insert(name, Vec::new());
             alive.insert((*name).clone());
@@ -649,6 +642,18 @@ fn field_deps(
                     if let Some(reason) = crate::unions::shape_error(arms) {
                         return Err(reason);
                     }
+                    // The library flattens `json`'s own members into the
+                    // union, so its `Json` arm would stand for several.
+                    if native
+                        && arms.iter().any(
+                            |arm| matches!(arm, Ty::TypeAlias(name) if crate::translate_ty::is_canonical_json(name)),
+                        )
+                    {
+                        return Err(
+                            "native back end: a union with a `json` member and other members"
+                                .to_string(),
+                        );
+                    }
                     for arm in arms {
                         field_deps(arm, generic_params, native, deps)?;
                     }
@@ -683,16 +688,7 @@ fn field_deps(
         }
         // `baml.json.json` is `baml_bridge::Json`, with or without its
         // alias item in the pool.
-        Ty::TypeAlias(name) if crate::translate_ty::is_canonical_json(name) => {
-            if native {
-                Err(
-                    "native back end: `json` has no form in the library's byte format yet"
-                        .to_string(),
-                )
-            } else {
-                Ok(())
-            }
-        }
+        Ty::TypeAlias(name) if crate::translate_ty::is_canonical_json(name) => Ok(()),
         // Alias references: representable iff the alias item itself is
         // emitted.
         Ty::TypeAlias(name) => {

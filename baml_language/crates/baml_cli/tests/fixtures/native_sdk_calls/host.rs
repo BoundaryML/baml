@@ -490,6 +490,43 @@ fn host_value_cases() {
     check("host value after a collection", echo_host_value_sync(back.clone()).ok() == Some(v), ());
 }
 
+/// `json` (`baml_bridge::Json`, `serde_json::Value`) in every position,
+/// with today's integer rules (an `i64` is an `int`, a wider `u64` a
+/// `bigint`, an integral float stays a float).
+fn json_cases() {
+    use rt::serde_json::json;
+    let v = json!({
+        "n": null, "b": true, "i": i64::MIN, "u": u64::MAX, "f": 2.0,
+        "s": "ü", "l": [1, [2, {"x": []}]], "m": {"": {}}
+    });
+    let r = echo_json_sync(v.clone());
+    check("json argument and result", r.as_ref().ok() == Some(&v) && r.as_ref().is_ok_and(|g| g["f"].is_f64() && g["u"].is_u64()), &r);
+    let h = JsonHolder {
+        j: v.clone(),
+        js: vec![v.clone(), json!(null)],
+        jm: rt::Map::from_iter([("k".to_string(), v.clone())]),
+        o: Some(json!(null)),
+    };
+    let r = echo_json_holder_sync(h.clone());
+    // `json?` holding JSON null comes back `None` (one BAML null), as today.
+    check(
+        "json in a class, a list, a map and an optional",
+        r.as_ref().ok() == Some(&JsonHolder { o: None, ..h }),
+        &r,
+    );
+    let sent = v.clone();
+    let r = json_via_sync(move |x: rt::Json| { assert_eq!(x, sent); json!([x, u64::MAX]) }, v.clone());
+    check("json through a callback", r.as_ref().ok() == Some(&json!([v.clone(), u64::MAX])), &r);
+    let r = json_kind_sync(json!({"a": [1]}));
+    check("json sent by the host narrows in BAML", r.as_deref().ok() == Some("object"), &r);
+    let r = json_thrown_sync(v.clone());
+    check(
+        "json thrown",
+        matches!(&r, Err(rt::Error::Thrown { value, .. }) if **value == v),
+        &r,
+    );
+}
+
 fn union_cases() {
     // Host to library the member is named; library to host the member
     // must be the one the value was built as (today's back end). The
@@ -1063,6 +1100,7 @@ fn main() {
     method_cases();
     host_value_cases();
     union_cases();
+    json_cases();
     deadline_cases();
     lifetime_cases();
 

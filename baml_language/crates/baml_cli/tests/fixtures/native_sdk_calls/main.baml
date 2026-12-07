@@ -404,3 +404,27 @@ function outer_host(cb: (int) -> int throws baml.errors.HostCallable, which: int
 function mention_ab(x: ErrA | ErrB) -> int { 0 }
 function mention_ac(x: ErrA | ErrC) -> int { 0 }
 function mention_num(x: float | int) -> int { 0 }
+
+class JsonHolder {
+  j json
+  js json[]
+  jm map<string, json>
+  o json?
+}
+
+function echo_json(x: json) -> json { x }
+
+function echo_json_holder(h: JsonHolder) -> JsonHolder { h }
+
+function json_via(f: (json) -> json, x: json) -> json { f(x) }
+
+function json_kind(value: json) -> string {
+  match (value) {
+    let m: map<string, json> => "object",
+    let arr: json[] => "array",
+    let s: string => "string",
+    _ => "other",
+  }
+}
+
+function json_thrown(x: json) -> int throws json { throw x }

@@ -22,6 +22,7 @@ mod dynamic;
 pub mod error;
 mod function;
 pub mod host;
+mod json;
 mod library;
 #[cfg(test)]
 mod tests;
@@ -33,6 +34,8 @@ pub use function::{BamlFunction, CallOptions, FunctionArgs, Handle};
 pub use host::{HostCallable, HostCallback, HostValue, markers};
 // reexports
 pub use indexmap::IndexMap;
+#[doc(hidden)]
+pub use json::{decode_json, encode_json};
 pub use library::{FunctionDecl, Library, LibrarySlot, Program, TypeDecl};
 pub use num_bigint::BigInt;
 pub use serde_json;
