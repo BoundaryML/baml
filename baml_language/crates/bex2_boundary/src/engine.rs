@@ -101,9 +101,10 @@ pub trait CallBody: Send {
     fn trampoline(&self) -> TrampolineFn;
 
     /// Decodes the arguments into `args` (one slot per parameter,
-    /// `Value::OMITTED` for an omitted one). May allocate; must keep every
-    /// value it produced rooted until it returns (the engine roots `args`
-    /// from then until the trampoline takes them).
+    /// `Value::OMITTED` for an omitted one). May allocate, so it keeps every
+    /// value it made rooted until the last allocation; the values it leaves
+    /// in `args` are unrooted, and the engine hands them to the trampoline
+    /// with no allocation or safepoint in between.
     fn decode(&mut self, cx: &mut Cx, args: &mut Vec<Value>) -> Result<(), String>;
 
     /// Reports the end of the call. Runs on the worker the call ended on;

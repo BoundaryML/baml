@@ -24,12 +24,12 @@ use bex2_abi::TrampolineFn;
 use bex2_heap_types::Value;
 
 use crate::{
-    decode::decode_arguments,
+    decode::{Inputs, decode_arguments},
     describe,
     encode::{Encoder, ThrownKind, classify_thrown},
     engine::{CallBody, CallCtl, Cx, Engine, Outcome, ProgramTables},
     handles::HandleTable,
-    hostfn::{HostCtx, HostRegistry, HostSink, ReplySlot},
+    hostfn::{HostRegistry, HostSink, ReplySlot},
     manifest::Manifest,
     program::{FuncId, Program},
 };
@@ -567,8 +567,12 @@ impl CallBody for CallReq {
     }
 
     fn decode(&mut self, cx: &mut Cx, args: &mut Vec<Value>) -> Result<(), String> {
-        let host = HostCtx { call: self.call };
-        decode_arguments(&self.lib.program, cx, &host, self.func, &self.args, args)
+        let inputs = Inputs {
+            program: &self.lib.program,
+            handles: &self.lib.handles,
+            call: self.call,
+        };
+        decode_arguments(&inputs, cx, self.func, &self.args, args)
     }
 
     fn finish(self: Box<Self>, _cx: &mut Cx, outcome: Outcome) {

@@ -12,7 +12,11 @@
 //! compiled with `BAML_NATIVE_CHECKED=1` so every allocation takes the slow
 //! path) and `BAML_MIGRATE_STRESS=1` with `BAML_WORKERS>1` (every wake goes
 //! through the global queue, so tasks move between workers).
-#![cfg(all(unix, target_arch = "aarch64"))]
+//! On targets other than aarch64 the runtime cannot switch tasks: only the
+//! tests whose functions never wait run there.
+#![cfg(unix)]
+// Some helpers serve only the aarch64 tests.
+#![cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 #![allow(
     clippy::print_stderr,
     clippy::unwrap_used,
@@ -88,7 +92,11 @@ fn lib() -> &'static Library {
         let out_dir =
             std::env::temp_dir().join(format!("bex2-boundary-skel-{}", std::process::id()));
         std::fs::create_dir_all(&out_dir).unwrap();
-        let out = out_dir.join("libskel.dylib");
+        let out = out_dir.join(if cfg!(target_os = "macos") {
+            "libskel.dylib"
+        } else {
+            "libskel.so"
+        });
         let st = Command::new(&cli)
             .args([
                 "pack",
@@ -439,6 +447,7 @@ fn throws_and_panics() {
 }
 
 #[test]
+#[cfg(target_arch = "aarch64")]
 fn a_function_that_waits() {
     let _g = serial();
     let s = Session::start();
@@ -476,6 +485,7 @@ fn a_function_that_waits() {
 }
 
 #[test]
+#[cfg(target_arch = "aarch64")]
 fn host_callback() {
     let _g = serial();
     let s = Session::start();

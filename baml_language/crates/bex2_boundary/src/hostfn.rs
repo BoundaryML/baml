@@ -25,7 +25,7 @@ use bex2_heap_types::Value;
 use bex2_scheduler::alloc_rust_task_closure;
 
 use crate::{
-    decode::{Reply, decode_reply},
+    decode::{Inputs, Reply, decode_reply},
     encode::Encoder,
     engine::{Cx, ReplyWaker, reply_waker, wait_for_reply},
     handles::HandleTable,
@@ -106,39 +106,32 @@ impl HostRegistry {
     }
 }
 
-/// Per-call context the decoder uses to make host closures.
-pub struct HostCtx {
-    pub call: u64,
-}
-
-impl HostCtx {
-    /// Makes the closure for host function `host_fn` declared as `fn_ty`.
-    pub fn new_host_closure(
-        &self,
-        cx: &mut Cx,
-        _program: &Program,
-        host_fn: u64,
-        fn_ty: &FnTy,
-    ) -> Result<Value, String> {
-        let reg = HostRegistry::current().ok_or("library not initialized")?;
-        let sig = {
-            let mut sigs = reg.sigs.lock().unwrap();
-            let i = sigs.iter().position(|s| s == fn_ty).unwrap_or_else(|| {
-                sigs.push(fn_ty.clone());
-                sigs.len() - 1
-            });
-            i as i64
-        };
-        Ok(alloc_rust_task_closure(
-            cx.worker(),
-            host_fn_entry,
-            &[
-                Value::int(host_fn as i64),
-                Value::int(sig),
-                Value::int(self.call as i64),
-            ],
-        ))
-    }
+/// Makes the closure for host function `host_fn` declared as `fn_ty`,
+/// passed in the bytes of call `call` (the decoder calls this).
+pub fn new_host_closure(
+    cx: &mut Cx,
+    call: u64,
+    host_fn: u64,
+    fn_ty: &FnTy,
+) -> Result<Value, String> {
+    let reg = HostRegistry::current().ok_or("library not initialized")?;
+    let sig = {
+        let mut sigs = reg.sigs.lock().unwrap();
+        let i = sigs.iter().position(|s| s == fn_ty).unwrap_or_else(|| {
+            sigs.push(fn_ty.clone());
+            sigs.len() - 1
+        });
+        i as i64
+    };
+    Ok(alloc_rust_task_closure(
+        cx.worker(),
+        host_fn_entry,
+        &[
+            Value::int(host_fn as i64),
+            Value::int(sig),
+            Value::int(call as i64),
+        ],
+    ))
 }
 
 /// Reads capture `i` (after the trampoline address) of a Rust task closure.
@@ -197,8 +190,12 @@ unsafe extern "C" fn host_fn_entry(
     let Some((status, reply)) = slot.take() else {
         return fail(&mut cx, "host reply vanished");
     };
-    let host = HostCtx { call: call as u64 };
-    match decode_reply(&reg.program, &mut cx, &host, &fn_ty, status, &reply) {
+    let inputs = Inputs {
+        program: &reg.program,
+        handles: &reg.handles,
+        call: call as u64,
+    };
+    match decode_reply(&inputs, &mut cx, &fn_ty, status, &reply) {
         // SAFETY: `out` is the closure call's result slot.
         Ok(Reply::Returned(v)) => unsafe { *out = v },
         Ok(Reply::Threw(v)) => cx.worker().set_exception(v),

@@ -20,9 +20,18 @@ use bex2_heap_types::Value;
 use crate::{
     engine::Cx,
     format::{ARG_OMITTED, ARG_PRESENT, FUNCTION_ARG_HOST, MAX_DEPTH, Reader, dyn_tag},
-    hostfn::HostCtx,
+    handles::HandleTable,
     program::{FnTy, FuncId, Program, RuntimeType, Ty, TypeKind},
 };
+
+/// What every decode of one call reads: the program, the handle table,
+/// and the call the bytes belong to (host closures and host values made
+/// from them record it, for host calls and drop events).
+pub struct Inputs<'a> {
+    pub program: &'a Program,
+    pub handles: &'a HandleTable,
+    pub call: u64,
+}
 
 /// What a host function's reply turned into.
 pub enum Reply {
@@ -36,19 +45,19 @@ pub enum Reply {
 /// parameter, `Value::OMITTED` where omitted). The values are written to
 /// `args` with no allocation after the last one.
 pub fn decode_arguments(
-    program: &Program,
+    inputs: &Inputs<'_>,
     cx: &mut Cx,
-    host: &HostCtx,
     func: FuncId,
     bytes: &[u8],
     args: &mut Vec<Value>,
 ) -> Result<(), String> {
+    let program = inputs.program;
     let f = program
         .function(func)
         .ok_or_else(|| format!("unknown function id {func}"))?;
     let ctx = cx.ctx();
     let mark = glue::root_mark(ctx);
-    let mut d = Decoder { program, cx, host };
+    let mut d = Decoder { inputs, cx };
     let mut r = Reader::new(bytes);
     let mut slots = Vec::with_capacity(f.params.len());
     let result = (|| {
@@ -85,9 +94,8 @@ pub fn decode_arguments(
 /// Decodes the arguments of a call through a function value (target kind
 /// 1): a `u32` count, then self-describing values checked against `fn_ty`.
 pub fn decode_callable_arguments(
-    _program: &Program,
+    _inputs: &Inputs<'_>,
     _cx: &mut Cx,
-    _host: &HostCtx,
     _fn_ty: &FnTy,
     _bytes: &[u8],
     _args: &mut Vec<Value>,
@@ -98,14 +106,13 @@ pub fn decode_callable_arguments(
 /// Decodes a host function's reply (`status`, `bytes`) against the
 /// function type BAML code declared.
 pub fn decode_reply(
-    program: &Program,
+    inputs: &Inputs<'_>,
     cx: &mut Cx,
-    host: &HostCtx,
     fn_ty: &FnTy,
     status: u32,
     bytes: &[u8],
 ) -> Result<Reply, String> {
-    let mut d = Decoder { program, cx, host };
+    let mut d = Decoder { inputs, cx };
     let mut r = Reader::new(bytes);
     let v = match status {
         crate::hostfn::REPLY_RETURNED => Reply::Returned(d.dyn_as(&mut r, &fn_ty.ret, 0)?),
@@ -126,9 +133,8 @@ pub fn decode_reply(
 }
 
 struct Decoder<'p, 'c> {
-    program: &'p Program,
+    inputs: &'p Inputs<'p>,
     cx: &'c mut Cx,
-    host: &'c HostCtx,
 }
 
 impl Decoder<'_, '_> {
@@ -165,7 +171,7 @@ impl Decoder<'_, '_> {
                 out
             }
             Ty::Class(id) => {
-                let fields = self.program.fields(*id);
+                let fields = self.inputs.program.fields(*id);
                 let ctx = self.ctx();
                 let mark = glue::root_mark(ctx);
                 let mut slots = Vec::with_capacity(fields.len());
@@ -174,7 +180,7 @@ impl Decoder<'_, '_> {
                     slots.push(glue::push_root_raw(ctx, v));
                 }
                 let vals: Vec<Value> = slots.iter().map(|s| glue::get_root_raw(ctx, *s)).collect();
-                let RuntimeType::Class(class) = self.program.type_def(*id).runtime else {
+                let RuntimeType::Class(class) = self.inputs.program.type_def(*id).runtime else {
                     glue::pop_roots_to(ctx, mark);
                     return Err("class without a run-time object".to_string());
                 };
@@ -184,7 +190,7 @@ impl Decoder<'_, '_> {
             }
             Ty::Enum(id) => {
                 let idx = r.u32()?;
-                let def = self.program.type_def(*id);
+                let def = self.inputs.program.type_def(*id);
                 let n = match &def.kind {
                     TypeKind::Enum { variants } => variants.len(),
                     _ => 0,
@@ -266,8 +272,7 @@ impl Decoder<'_, '_> {
             Ty::Function(fn_ty) => match r.u8()? {
                 FUNCTION_ARG_HOST => {
                     let id = r.u64()?;
-                    self.host
-                        .new_host_closure(self.cx, self.program, id, fn_ty)?
+                    crate::hostfn::new_host_closure(self.cx, self.inputs.call, id, fn_ty)?
                 }
                 _ => return Err("function handles are not in the phase 0 skeleton".to_string()),
             },

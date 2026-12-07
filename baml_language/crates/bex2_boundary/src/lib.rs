@@ -10,10 +10,11 @@
 //!  outer half (track B)          seam                    inner half
 //!  abi.rs      C functions   ─┐                      ┌─ program.rs  type model (A)
 //!  library.rs  calls, events  ├─ engine.rs (B) ──────┤  describe.rs  JSON, digest (A)
-//!  (deadline, scan: to port) ─┘   runtime calls      ├─ manifest.rs  pack-time facts (A)
+//!  deadline.rs scan.rs  ─────┘   runtime calls      ├─ manifest.rs  pack-time facts (A)
 //!                                                    ├─ decode.rs   bytes → values (C)
 //!                                                    ├─ encode.rs   values → bytes (C)
 //!                                                    ├─ handles.rs  handle table (C)
+//!                                                    ├─ hostvalue.rs host values (C)
 //!                                                    └─ hostfn.rs   host functions (phase 2)
 //!  format.rs  byte-format primitives (shared, frozen)
 //! ```
@@ -35,6 +36,7 @@
 
 #[cfg(feature = "library")]
 pub mod abi;
+pub mod deadline;
 pub mod decode;
 pub mod describe;
 pub mod encode;
@@ -42,8 +44,10 @@ pub mod engine;
 pub mod format;
 pub mod handles;
 pub mod hostfn;
+pub mod hostvalue;
 pub mod library;
 pub mod manifest;
 pub mod program;
+pub mod scan;
 #[cfg(target_arch = "aarch64")]
 mod stack_switch;
