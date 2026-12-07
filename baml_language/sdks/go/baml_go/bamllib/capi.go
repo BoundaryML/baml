@@ -45,6 +45,11 @@ const (
 
 	targetExport   = 0
 	targetCallable = 1
+	// targetOptions (BAML_LIB_TARGET_OPTIONS), OR-ed into a target kind:
+	// the argument bytes start with an options block.
+	targetOptions = 0x100
+	// optionCancel is bit 0 of the options block: cancel tokens.
+	optionCancel = 1
 
 	eventFinished         = 1
 	eventHostCall         = 2

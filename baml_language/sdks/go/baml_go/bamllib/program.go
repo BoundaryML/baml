@@ -313,6 +313,9 @@ func (p *Program) checkFunc(spec FuncSpec) funcSlot {
 		f, ok = p.lib.desc.funcByName(spec.Name)
 	}
 	if !ok {
+		if otherPackage(spec.Name) {
+			return funcSlot{err: fmt.Errorf("%s is not available natively: this BAML library does not export it (a library exports the project's functions and baml.spawn.CancelToken; BAML_BOUNDARY_EXPORT_PACKAGES at pack time exports more)", spec.Name)}
+		}
 		return funcSlot{err: mismatch("function %s is not in the library", spec.Name)}
 	}
 	if len(f.Params) != len(spec.Params) {
@@ -586,6 +589,8 @@ type Call struct {
 	throws    *TypeNode // the declared throws type of a function value
 	// optionDeadline: the deadline sent is the WithOptions timeout's.
 	optionDeadline bool
+	// options: the arguments start with an options block (cancel tokens).
+	options bool
 }
 
 var callPool = sync.Pool{New: func() any { return newCall() }}
@@ -603,7 +608,11 @@ func newCall() *Call {
 // use. A positive timeout (from WithOptions) bounds the call like a context
 // deadline; the earlier of it and the context's deadline goes to the
 // library, which ends the call TimedOut where it waits.
-func (p *Program) Begin(ctx context.Context, fn int, timeout time.Duration) (*Call, error) {
+//
+// cancel are the owners of cancel tokens (baml.spawn.CancelToken handles of
+// this library) the call is cancelled by: when any of them fires, the call
+// ends as if cancelled (a WithOptions cancel token).
+func (p *Program) Begin(ctx context.Context, fn int, timeout time.Duration, cancel ...any) (*Call, error) {
 	if ctx == nil {
 		return nil, errors.New("BAML call: nil context")
 	}
@@ -622,13 +631,43 @@ func (p *Program) Begin(ctx context.Context, fn int, timeout time.Duration) (*Ca
 	c := p.newCall(ctx, timeout)
 	c.kind, c.target, c.mayWait = targetExport, uint64(slot.id), slot.mayWait
 	c.discard = slot.discard
+	if err := c.cancelTokens(cancel); err != nil {
+		c.release()
+		return nil, err
+	}
 	return c, nil
+}
+
+// cancelTokens writes the options block of a call cancelled by tokens (its
+// arguments follow it).
+func (c *Call) cancelTokens(cancel []any) error {
+	if len(cancel) == 0 {
+		return nil
+	}
+	if !c.p.lib.desc.has("call_options") {
+		return errors.New("this BAML library cannot take cancel tokens with a call (its describe has no call_options capability): repack it with a newer baml-cli")
+	}
+	w := &c.args
+	w.U32(optionCancel)
+	w.U32(uint32(len(cancel)))
+	for _, owner := range cancel {
+		h, ok := owner.(*Handle)
+		if !ok {
+			return fmt.Errorf("a cancel token must be a baml.spawn.CancelToken this BAML library made, got %T", owner)
+		}
+		w.Handle(h)
+		if err := w.err; err != nil {
+			return fmt.Errorf("cancel token: %w", err)
+		}
+	}
+	c.options = true
+	return nil
 }
 
 // BeginValue starts a call of a function value BAML returned. Its
 // arguments are a u32 count, then each value self-describing; its result is
 // one self-describing value. It goes through baml_lib_call (it may wait).
-func (p *Program) BeginValue(ctx context.Context, h *Handle, timeout time.Duration) (*Call, error) {
+func (p *Program) BeginValue(ctx context.Context, h *Handle, timeout time.Duration, cancel ...any) (*Call, error) {
 	if ctx == nil {
 		return nil, errors.New("BAML call: nil context")
 	}
@@ -642,6 +681,10 @@ func (p *Program) BeginValue(ctx context.Context, h *Handle, timeout time.Durati
 	c.kind, c.target, c.mayWait = targetCallable, h.id, true
 	c.discard = p.discardFor(targetCallable, 0)
 	c.value = h
+	if err := c.cancelTokens(cancel); err != nil {
+		c.release()
+		return nil, err
+	}
 	return c, nil
 }
 
@@ -734,7 +777,11 @@ func (c *Call) Run() (*Reader, error) {
 		return nil, err
 	}
 	lib := c.p.lib
-	status, data, err := lib.call(c.ctx, c.kind, c.target, c.mayWait, c.timeoutMs, &c.callBuf)
+	kind := c.kind
+	if c.options {
+		kind |= targetOptions
+	}
+	status, data, err := lib.call(c.ctx, kind, c.target, c.mayWait, c.timeoutMs, &c.callBuf)
 	if err != nil {
 		c.release()
 		return nil, err
@@ -752,7 +799,10 @@ func (c *Call) Run() (*Reader, error) {
 			throws = d.Functions[c.target].Throws
 		}
 	}
-	if status == StatusTimedOut && c.optionDeadline && c.p.m.NewError != nil {
+	// A cancel token ended the call (the context did not): today's error
+	// for a cancelled operation, as for a WithOptions timeout.
+	tokenCancelled := status == StatusCancelled && c.options && c.ctx.Err() == nil
+	if (tokenCancelled || status == StatusTimedOut && c.optionDeadline) && c.p.m.NewError != nil {
 		// The WithOptions timeout ended the call: today's error.
 		// With its bytes, so a callback that returns it passes it through
 		// as that panic, as with the default back end.
@@ -786,6 +836,7 @@ func (c *Call) release() {
 	c.reader = Reader{}
 	c.discard = nil
 	c.throws = nil
+	c.options = false
 	if c.cancel != nil {
 		c.cancel()
 		c.cancel = nil
@@ -798,4 +849,15 @@ func (c *Call) release() {
 		c.args.B = make([]byte, 0, 256)
 	}
 	callPool.Put(c)
+}
+
+// otherPackage reports whether name (as `describe` writes it) belongs to a
+// package other than the project's.
+func otherPackage(name string) bool {
+	for _, prefix := range []string{"baml.", "sys.", "ai.", "trace.", "reflect.", "openai.", "anthropic.", "vercel.", "google.", "aws."} {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
 }

@@ -171,6 +171,11 @@ type inputTransaction struct {
 	// classDepth is how many generated classes enclose the value being
 	// encoded; GeneratedClass bounds it so a cyclic Go value is refused.
 	classDepth int
+	// natives collects the owners of native library handles when the native
+	// back end encodes a dynamic call (NativeInbound): each becomes a
+	// handle node whose key is its position + 1. Nil for the default back
+	// end, which has no such handles.
+	natives *[]any
 }
 
 func (transaction *inputTransaction) own(key uint64) {
@@ -210,6 +215,12 @@ func (transaction *inputTransaction) rollback() {
 func (input Input) encodeValue(transaction *inputTransaction) (*cffi.InboundValue, error) {
 	if input.err != nil {
 		return nil, input.err
+	}
+	if input.native != nil && transaction != nil && transaction.natives != nil {
+		*transaction.natives = append(*transaction.natives, input.native)
+		return &cffi.InboundValue{Value: &cffi.InboundValue_Handle{Handle: &cffi.BamlHandle{
+			Key: uint64(len(*transaction.natives)), HandleType: cffi.BamlHandleType_ADT_RUNTIME_VALUE,
+		}}}, nil
 	}
 	if input.deferred != nil {
 		return input.deferred.encode(transaction)

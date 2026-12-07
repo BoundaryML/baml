@@ -15,6 +15,18 @@ type Description struct {
 	Format    int        `json:"format"`
 	Functions []FuncDesc `json:"functions"`
 	Types     []TypeDesc `json:"types"`
+	// Capabilities: "call_options" (cancel tokens with a call),
+	// "instantiate" (generic functions).
+	Capabilities []string `json:"capabilities"`
+}
+
+func (d *Description) has(capability string) bool {
+	for _, c := range d.Capabilities {
+		if c == capability {
+			return true
+		}
+	}
+	return false
 }
 
 type FuncDesc struct {

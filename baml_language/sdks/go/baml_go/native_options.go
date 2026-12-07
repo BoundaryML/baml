@@ -41,8 +41,19 @@ var ErrOptionNotNative = errors.New("this call option is not supported by the na
 // InvalidArgument error; a trace or cancel token in the controls is not
 // supported yet.
 func NativeArguments(function string, options []CallOption) (map[string]any, time.Duration, error) {
+	arguments, timeout, cancel, err := NativeCallOptions(function, options)
+	if err == nil && len(cancel) > 0 {
+		return nil, 0, ErrOptionNotNative
+	}
+	return arguments, timeout, err
+}
+
+// NativeCallOptions is NativeArguments with the call's cancel tokens: the
+// owners of the native library handles of the WithOptions cancel token
+// (nil when none), which the native runtime sends with the call.
+func NativeCallOptions(function string, options []CallOption) (map[string]any, time.Duration, []any, error) {
 	if len(options) == 0 {
-		return nil, 0, nil
+		return nil, 0, nil, nil
 	}
 	collected := callOptions{arguments: map[string]Input{}}
 	for _, option := range options {
@@ -51,25 +62,21 @@ func NativeArguments(function string, options []CallOption) (map[string]any, tim
 		}
 	}
 	if collected.err != nil {
-		return nil, 0, collected.err
+		return nil, 0, nil, collected.err
 	}
 	if len(collected.arguments) > 0 || len(collected.typeArgs) > 0 {
-		return nil, 0, ErrOptionNotNative
+		return nil, 0, nil, ErrOptionNotNative
 	}
-	if collected.controlsSet {
-		if inputSet(collected.controls.Trace) || inputSet(collected.controls.Cancel) {
-			return nil, 0, ErrOptionNotNative
-		}
-		if collected.controls.Timeout < 0 {
-			return nil, 0, errors.New("negative BAML invocation timeout")
-		}
+	timeout, cancel, err := nativeControls(&collected)
+	if err != nil {
+		return nil, 0, nil, err
 	}
 	var arguments map[string]any
 	for key, value := range collected.native {
 		owner, param, _ := strings.Cut(key, "\x00")
 		if owner != function {
 			message := fmt.Sprintf("extra arguments: %s (an option of %s passed to %s)", param, owner, function)
-			return nil, 0, &BamlError{
+			return nil, 0, nil, &BamlError{
 				Kind: "error", ClassName: "baml.errors.InvalidArgument",
 				Message: message, Value: map[string]any{"message": message},
 			}
@@ -79,7 +86,7 @@ func NativeArguments(function string, options []CallOption) (map[string]any, tim
 		}
 		arguments[param] = value
 	}
-	return arguments, collected.controls.Timeout, nil
+	return arguments, timeout, cancel, nil
 }
 
 // NativeArgumentTypeError is the error for an optional argument whose value

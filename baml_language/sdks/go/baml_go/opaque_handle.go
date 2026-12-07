@@ -83,6 +83,9 @@ func (value Value) OpaqueHandle(className string) (OpaqueHandle, error) {
 	if value.native != nil {
 		return OpaqueHandle{handle: &opaqueHandle{native: value.native}}, nil
 	}
+	if owner, ok := takeNativeOutbound(value); ok {
+		return OpaqueHandle{handle: &opaqueHandle{native: owner}}, nil
+	}
 	return value.runtimeValue(className, func(handle *cffi.BamlOutboundHandle) error {
 		if name := handle.GetTy().GetClassTy().GetName(); name != className {
 			return fmt.Errorf("expected BAML %s handle, got one of class %q", className, name)

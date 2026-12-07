@@ -108,12 +108,17 @@ func (e *NotInstantiableError) Error() string {
 // value. It replaces baml_go.CallWithPreparedOptions in a dynamic body.
 func (p *Program) CallDynamic(ctx context.Context, fn int, arguments map[string]baml_go.Input, prepared baml_go.PreparedCallOptions) (baml_go.Value, error) {
 	var none baml_go.Value
-	typeArgs, timeout, err := baml_go.NativePrepared(prepared)
+	typeArgs, timeout, cancel, err := baml_go.NativePrepared(prepared)
 	if err != nil {
 		return none, err
 	}
 	if ctx == nil {
 		return none, errors.New("BAML call: nil context")
+	}
+	// As the default back end: a cancel token's own methods stay usable
+	// with a context that has ended (cancelling is how a caller gives up).
+	if name := p.m.Functions[fn].Name; name == "baml.spawn.CancelToken.cancel" || name == "baml.spawn.CancelToken.is_cancelled" {
+		ctx = context.WithoutCancel(ctx)
 	}
 	if err := ctx.Err(); err != nil {
 		return none, err
@@ -141,6 +146,10 @@ func (p *Program) CallDynamic(ctx context.Context, fn int, arguments map[string]
 	c.kind, c.target, c.mayWait = targetExport, target, fd.MayWait
 	c.discard = discard
 	c.throws = fd.Throws
+	if err := c.cancelTokens(cancel); err != nil {
+		c.release()
+		return none, err
+	}
 	w := c.Writer()
 	for _, param := range fd.Params {
 		w.Arg(param.Name)
@@ -160,13 +169,15 @@ func (p *Program) CallDynamic(ctx context.Context, fn int, arguments map[string]
 			w.HostFn(p, p.hostAdapter(call, param.Type))
 			continue
 		}
-		tree, err := baml_go.NativeInbound(input)
+		tree, natives, err := baml_go.NativeInbound(input)
 		if err != nil {
 			w.Fail(err)
 			break
 		}
 		w.Present(true)
+		w.natives = natives
 		p.writeInbound(w, param.Type, tree, 0)
+		w.natives = nil
 		if w.err != nil {
 			break
 		}
@@ -629,6 +640,10 @@ func (p *Program) writeInbound(w *Writer, n *TypeNode, v *cffi.InboundValue, dep
 		td, err := p.typeDesc(n)
 		if err != nil {
 			w.Fail(err)
+			return
+		}
+		if td.Kind == "opaque" {
+			p.writeNativeHandle(w, td, v)
 			return
 		}
 		if td.Kind != "class" {
@@ -1122,6 +1137,13 @@ func (p *Program) readOutbound(r *Reader, n *TypeNode, depth int) *cffi.BamlOutb
 			r.Fail(err)
 			return nullOutbound
 		}
+		if td.Kind == "opaque" {
+			h := r.Handle()
+			if r.err != nil || h == nil {
+				return nullOutbound
+			}
+			return baml_go.NativeHandleOutbound(h, p.qualify(td.QualifiedName))
+		}
 		if td.Kind != "class" {
 			r.Failf("a value of %s cannot be received from a generic call natively yet", td.QualifiedName)
 			return nullOutbound
@@ -1266,6 +1288,18 @@ func (p *Program) readOutboundAny(r *Reader, depth int) *cffi.BamlOutboundValue 
 			return p.readOutbound(r, &TypeNode{Kind: "enum", ID: &id}, depth+1)
 		}
 		return p.readOutbound(r, p.selfDescribedClass(id), depth+1)
+	case TagHandle:
+		h := r.Handle()
+		kind := r.U8()
+		if r.err != nil || h == nil {
+			return nullOutbound
+		}
+		if kind != 2 {
+			h.Release()
+			r.Failf("a function value or future inside a value cannot be received from a dynamic call natively yet")
+			return nullOutbound
+		}
+		return baml_go.NativeHandleOutbound(h, "")
 	default:
 		r.Failf("self-describing tag %d cannot be received from a generic call natively yet", tag)
 	}
@@ -1294,10 +1328,11 @@ func (p *Program) hostAdapter(call func(context.Context, []baml_go.Value) (baml_
 		if err != nil {
 			return w.Failure(p, err)
 		}
-		tree, err := baml_go.NativeInbound(result)
+		tree, natives, err := baml_go.NativeInbound(result)
 		if err != nil {
 			return w.ContractViolation(p, "the callable's result does not inhabit its declared type: "+err.Error())
 		}
+		w.natives = natives
 		if fn.Returns == nil || fn.Returns.Kind == "null" {
 			w.U8(TagNull)
 		} else {
@@ -1465,4 +1500,26 @@ func (p *Program) selfDescribedClass(id uint32) *TypeNode {
 		}
 	}
 	return n
+}
+
+// writeNativeHandle writes an instance of opaque class td: the native
+// library handle the value tree's handle node stands for (see
+// baml_go.NativeInbound).
+func (p *Program) writeNativeHandle(w *Writer, td *TypeDesc, v *cffi.InboundValue) {
+	x, ok := v.GetValue().(*cffi.InboundValue_Handle)
+	if !ok {
+		w.FailMismatch("expected an instance of %s, got %s", td.QualifiedName, inboundKind(v))
+		return
+	}
+	key := x.Handle.GetKey()
+	if key == 0 || key > uint64(len(w.natives)) {
+		w.Failf("only a value the BAML library returned (and that is not released) can be sent back")
+		return
+	}
+	h, ok := w.natives[key-1].(*Handle)
+	if !ok {
+		w.Failf("only a value the BAML library returned (and that is not released) can be sent back")
+		return
+	}
+	w.Handle(h)
 }

@@ -376,7 +376,7 @@ func (l *Library) callContext(call uint64) context.Context {
 // result bytes. The bytes live in b (sync path) or in a fresh slice (async
 // path) and stay valid until b goes back to the pool. timeoutMs > 0 is the
 // call's deadline in the library.
-func (l *Library) call(ctx context.Context, kind uint32, target uint64, mayWait bool, timeoutMs uint64, b *callBuf) (uint32, []byte, error) {
+func (l *Library) call(ctx context.Context, kind uint32, target uint64, mayWait bool, timeoutMs uint64, b *callBuf) (status uint32, data []byte, err error) {
 	// The direct path holds the call on this thread until it ends; a
 	// context that can end must be able to end the wait at once (as with
 	// the default back end), so it takes the async path.
@@ -422,6 +422,21 @@ func (l *Library) call(ctx context.Context, kind uint32, target uint64, mayWait 
 		return 0, nil, dead
 	}
 	b.wt.ctx = ctx
+	if kind&targetOptions != 0 {
+		// A call cancel tokens can end: its callbacks follow a context that
+		// also ends when the call ends cancelled (a token fired), as with
+		// the default back end, not only the caller's. Not derived from
+		// ctx, so nothing stays registered there after the call.
+		cbctx, stopCallbacks := context.WithCancel(context.Background())
+		unlink := context.AfterFunc(ctx, stopCallbacks)
+		b.wt.ctx = cbctx
+		defer func() {
+			unlink()
+			if status == StatusCancelled || status == StatusTimedOut || err != nil {
+				stopCallbacks()
+			}
+		}()
+	}
 	// One lock across baml_lib_call and the registration of the id: the
 	// pump reads events (and host calls naming this id) on another thread.
 	l.mu.Lock()
