@@ -435,14 +435,18 @@ pub fn tag_running_call(cx: &mut Cx, call: u64) {
         return;
     }
     let w = cx.worker();
-    if let Some(s) = Scheduler::from_worker(w) {
-        let addr = std::ptr::from_ref(s) as usize;
-        if HOOKED.swap(addr, std::sync::atomic::Ordering::AcqRel) != addr {
-            s.set_telemetry_hooks(TelemetryHooks {
-                on_task_spawn: Some(on_task_spawn),
-                ..TelemetryHooks::default()
-            });
-        }
+    let sched: Option<*const Scheduler> = Scheduler::from_worker(w).map(std::ptr::from_ref);
+    if let Some(s) = sched
+        && HOOKED.swap(s as usize, std::sync::atomic::Ordering::AcqRel) != s as usize
+    {
+        // Installing waits for a running collection to end: in the native
+        // state, so that collection does not wait for this worker.
+        let _native = w.native_guard();
+        // SAFETY: the scheduler outlives its workers.
+        unsafe { &*s }.set_telemetry_hooks(TelemetryHooks {
+            on_task_spawn: Some(on_task_spawn),
+            ..TelemetryHooks::default()
+        });
     }
     tags()
         .get_or_insert_with(HashMap::new)

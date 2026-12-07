@@ -20,28 +20,36 @@
 //!   completion is plain code after the call returns.
 //! - **Sync calls** of functions that cannot wait run inline on the calling
 //!   thread through a pooled *guest* `OSWorker` (a registered mutator kept
-//!   IDLE between calls), on a stack the guest owns. Functions that may
-//!   wait go through the pump and the host thread blocks.
+//!   IDLE between calls), on a stack the guest owns. At most [`MAX_GUESTS`]
+//!   guests exist; a sync call that finds none free goes through the pump.
+//!   Functions that may wait go through the pump and the host thread blocks.
 //! - **Host functions** wait with `task_io_wait`; the reply thread wakes the
 //!   task with [`ReplyWaker::wake`].
-//! - **Cancel** fires the call task's own cancel token (each spawned task has
-//!   one, linked to the pump's).
+//! - **Cancel and deadlines** fire the call task's own cancel token (each
+//!   spawned task has one, linked to the pump's); [`CallCtl`] records the
+//!   first cause. Cancellation acts only where code parks: a call that
+//!   computes past it runs to its end.
+//! - A **Rust panic** in our own code inside a call body (decoding, encoding,
+//!   delivery) is caught in [`run_call`] and ends that one call as a refusal;
+//!   it never unwinds into the scheduler.
 //!
-//! Task switching is aarch64-only in this base: on other targets the pump
-//! cannot park, so every call runs inline and a function that waits aborts.
+//! Task switching is aarch64-only in this base: on other targets there is no
+//! pump, every call runs inline on the calling thread, and the library
+//! refuses a function that may wait before it gets here.
 
 use std::{
     collections::{HashMap, VecDeque},
     ffi::c_void,
+    panic::{AssertUnwindSafe, catch_unwind},
     ptr,
     sync::{
         Arc, Condvar, Mutex, OnceLock,
-        atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering},
     },
     thread::JoinHandle,
 };
 
-use baml_native_rt::BamlCtx;
+use baml_native_rt::{__glue as glue, BamlCtx};
 use bex2_abi::{OSWorker, ProgramInitFn, Runtime, TrampolineFn, UnwindTable, value_layout};
 use bex2_heap::StackMaps;
 use bex2_heap_types::{ClosureObject, ObjectLayout, Value};
@@ -49,6 +57,17 @@ use bex2_scheduler::{
     BexTask, BexTaskStack, CancelTokenInner, Scheduler, SchedulerWakeGate, alloc_rust_task_closure,
     call_trampoline_in_task, task_io_wait, task_spawn_simple,
 };
+
+use crate::deadline::DeadlineKey;
+
+#[cfg(target_arch = "x86_64")]
+#[path = "stack_switch.rs"]
+mod stack_switch_x86;
+#[cfg(target_arch = "x86_64")]
+use stack_switch_x86 as stack_switch;
+
+#[cfg(target_arch = "aarch64")]
+use crate::stack_switch;
 
 /// The program's linker symbols the engine starts from.
 #[derive(Clone, Copy)]
@@ -87,7 +106,8 @@ pub enum Outcome {
     /// The function threw (or raised a panic, `Value::is_panic`). `cancelled`
     /// is true when it is the scheduler's cancellation exception.
     Threw { value: Value, cancelled: bool },
-    /// The arguments were refused; the function never ran.
+    /// The arguments were refused, or the library failed before the function
+    /// ran; the function never ran.
     Refused(String),
     /// Cancelled before the function started.
     CancelledBeforeStart,
@@ -108,19 +128,47 @@ pub trait CallBody: Send {
     fn decode(&mut self, cx: &mut Cx, args: &mut Vec<Value>) -> Result<(), String>;
 
     /// Reports the end of the call. Runs on the worker the call ended on;
-    /// must not park.
+    /// must not park. If it panics, the body is dropped while unwinding: its
+    /// `Drop` must then report the call as failed.
     fn finish(self: Box<Self>, cx: &mut Cx, outcome: Outcome);
 
     /// The control block cancel and deadline use.
     fn ctl(&self) -> &Arc<CallCtl>;
 }
 
-/// Cancel state of one call, shared by the host side and the call task.
+/// No cause fired.
+pub const CAUSE_NONE: u32 = 0;
+/// The host cancelled the call (`baml_lib_cancel`).
+pub const CAUSE_CANCELLED: u32 = 1;
+/// The call's deadline passed.
+pub const CAUSE_TIMED_OUT: u32 = 2;
+/// The library refused a host function's reply (phase 2, `hostfn`): the call
+/// ends with the refusal however its code went on.
+pub const CAUSE_REFUSED: u32 = 3;
+
+/// Why a call was refused (`CAUSE_REFUSED`).
+#[derive(Clone, Default, Debug)]
+pub struct Refusal {
+    pub message: String,
+    /// A host reply broke the function type (a contract violation): the call
+    /// ends Panicked with `baml.panics.HostContractViolation`, not Refused.
+    pub violation: bool,
+    /// The host exception's class and language, for a host error the throws
+    /// type refused.
+    pub class_name: Option<String>,
+    pub language: Option<String>,
+}
+
+/// Cancel state of one call, shared by the host side, the deadline timer and
+/// the call task.
 #[derive(Default)]
 pub struct CallCtl {
     inner: Mutex<CtlState>,
-    /// Why the call was stopped: 0 none, 1 cancelled, 2 timed out.
+    /// The first cause that fired (`CAUSE_*`).
     pub cause: AtomicU32,
+    refusal: Mutex<Refusal>,
+    /// The call's entry in the deadline timer, while armed.
+    pub(crate) armed: Mutex<Option<DeadlineKey>>,
 }
 
 #[derive(Default)]
@@ -131,18 +179,24 @@ struct CtlState {
 }
 
 impl CallCtl {
-    /// Requests cancellation with `cause`. Returns false when the call
-    /// already finished.
+    fn state(&self) -> std::sync::MutexGuard<'_, CtlState> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Requests cancellation with `cause` (the first cause that fires is the
+    /// one recorded). Returns false when the call already finished.
     pub fn cancel(&self, engine: &Engine, cause: u32) -> bool {
         let tok = {
-            let mut st = self.inner.lock().unwrap();
+            let mut st = self.state();
             if st.finished {
                 return false;
             }
             st.requested = true;
-            let _ = self
-                .cause
-                .compare_exchange(0, cause, Ordering::AcqRel, Ordering::Acquire);
+            let _ =
+                self.cause
+                    .compare_exchange(CAUSE_NONE, cause, Ordering::AcqRel, Ordering::Acquire);
             st.token.clone()
         };
         if let Some(tok) = tok {
@@ -151,16 +205,50 @@ impl CallCtl {
         true
     }
 
-    /// Called by the call task when it starts. Returns false if a cancel
-    /// arrived first.
+    /// Ends the call as refused with `why` (through the call's token, as a
+    /// cancel does), unless another cause came first. Returns false when the
+    /// call already finished.
+    pub fn refuse(&self, engine: &Engine, why: Refusal) -> bool {
+        {
+            let mut cur = self
+                .refusal
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if self.cause() == CAUSE_NONE && cur.message.is_empty() {
+                *cur = why;
+            }
+        }
+        self.cancel(engine, CAUSE_REFUSED)
+    }
+
+    /// Why the call was refused (`CAUSE_REFUSED`).
+    pub fn refusal(&self) -> Refusal {
+        self.refusal
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The first cause that fired.
+    pub fn cause(&self) -> u32 {
+        self.cause.load(Ordering::Acquire)
+    }
+
+    /// Whether the call's body has finished (cancels no longer reach it).
+    pub fn is_finished(&self) -> bool {
+        self.state().finished
+    }
+
+    /// Called by the call when it starts, with its task's token (none for an
+    /// inline call). Returns false if a cancel arrived first.
     fn start(&self, token: Option<Arc<CancelTokenInner>>) -> bool {
-        let mut st = self.inner.lock().unwrap();
+        let mut st = self.state();
         st.token = token;
         !st.requested
     }
 
     fn finish(&self) {
-        let mut st = self.inner.lock().unwrap();
+        let mut st = self.state();
         st.finished = true;
         st.token = None;
     }
@@ -242,6 +330,10 @@ struct Pump {
     started: (Mutex<bool>, Condvar),
 }
 
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 impl Pump {
     fn wake(&self) {
         if let Some(gate) = self.gate.get() {
@@ -261,7 +353,10 @@ struct Guest {
 unsafe impl Send for Guest {}
 
 const GUEST_STACK: usize = 4 * 1024 * 1024;
-const MAX_GUESTS: usize = 16;
+/// Most guest workers the engine keeps registered. Each registered worker
+/// adds a mutator every collection stops; beyond this, sync calls go through
+/// the pump (on targets with task switching).
+pub const MAX_GUESTS: usize = 16;
 
 /// The running runtime.
 pub struct Engine {
@@ -270,6 +365,8 @@ pub struct Engine {
     pump: Arc<Pump>,
     main: Mutex<Option<JoinHandle<()>>>,
     guests: Mutex<Vec<Guest>>,
+    /// Guest workers registered now (pooled or in use).
+    guest_count: AtomicUsize,
 }
 
 // SAFETY: every field is thread-safe or behind a lock.
@@ -284,12 +381,12 @@ impl Engine {
         let (tx, rx) = std::sync::mpsc::channel::<Result<Arc<Self>, String>>();
         let handle = std::thread::Builder::new()
             .name("baml-lib-main".to_string())
-            .stack_size(16 * 1024 * 1024)
+            .stack_size(MAIN_STACK)
             .spawn(move || main_thread(tables, workers, &tx))
             .map_err(|e| format!("cannot start the library thread: {e}"))?;
         match rx.recv() {
             Ok(Ok(engine)) => {
-                *engine.main.lock().unwrap() = Some(handle);
+                *lock(&engine.main) = Some(handle);
                 Ok(engine)
             }
             Ok(Err(e)) => {
@@ -307,31 +404,58 @@ impl Engine {
         &self.scheduler
     }
 
-    /// Starts a call on the runtime's workers. Returns at once.
+    pub fn runtime(&self) -> &Arc<Runtime> {
+        &self.runtime
+    }
+
+    /// Guest workers registered now (`baml_lib_stats` "guests").
+    pub fn guests(&self) -> usize {
+        self.guest_count.load(Ordering::Relaxed)
+    }
+
+    /// Whether calls can wait (park) on this target.
+    pub const fn can_wait() -> bool {
+        cfg!(target_arch = "aarch64")
+    }
+
+    /// Starts a call on the runtime's workers. Returns at once (on targets
+    /// without task switching it runs the call on this thread first).
     pub fn submit(&self, body: Box<dyn CallBody>) {
-        if cfg!(not(target_arch = "aarch64")) {
-            // No task switching: run it on this thread.
-            self.run_inline(body);
+        if !Self::can_wait() {
+            // No task switching: run it on this thread (the library refused
+            // every function that may wait).
+            let _ = self.run_inline(body);
             return;
         }
         let id = self.pump.next.fetch_add(1, Ordering::Relaxed);
-        self.pump.bodies.lock().unwrap().insert(id, body);
-        self.pump.queue.lock().unwrap().push_back(id);
+        lock(&self.pump.bodies).insert(id, body);
+        lock(&self.pump.queue).push_back(id);
         self.pump.wake();
     }
 
     /// Runs a call of a function that cannot wait on the calling thread,
-    /// through a guest worker, and returns when `finish` has run.
-    pub fn run_inline(&self, body: Box<dyn CallBody>) {
-        let pooled = self.guests.lock().unwrap().pop();
-        let mut guest = pooled.unwrap_or_else(|| {
-            let mut worker = OSWorker::new(Arc::clone(&self.runtime));
-            worker.enter_idle();
-            Guest {
-                worker,
-                stack: BexTaskStack::allocate(GUEST_STACK),
+    /// through a guest worker, and returns when `finish` has run. Gives the
+    /// body back when no guest is free and [`MAX_GUESTS`] are registered
+    /// (only where calls can wait: elsewhere a temporary guest runs it).
+    pub fn run_inline(&self, body: Box<dyn CallBody>) -> Result<(), Box<dyn CallBody>> {
+        let pooled = lock(&self.guests).pop();
+        let mut guest = match pooled {
+            Some(g) => g,
+            None => {
+                let n = self.guest_count.fetch_add(1, Ordering::Relaxed);
+                if n >= MAX_GUESTS && Self::can_wait() {
+                    self.guest_count.fetch_sub(1, Ordering::Relaxed);
+                    return Err(body);
+                }
+                let mut worker = OSWorker::new(Arc::clone(&self.runtime));
+                // A new worker starts RUNNING; a pooled guest must be IDLE.
+                worker.enter_idle();
+                Guest {
+                    worker,
+                    stack: BexTaskStack::allocate(GUEST_STACK),
+                }
             }
-        });
+        };
         guest.worker.exit_idle();
         let worker: *mut OSWorker = &raw mut *guest.worker;
         let limit = guest.stack.stack_limit();
@@ -345,36 +469,51 @@ impl Engine {
             }
             unsafe { (*worker).set_task_stack_limit(ptr::null_mut()) };
         };
-        #[cfg(target_arch = "aarch64")]
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
         // SAFETY: the guest's stack is used by this thread only.
-        let ok = unsafe { crate::stack_switch::run_on_stack(top, &mut run) };
-        #[cfg(not(target_arch = "aarch64"))]
+        let ok = unsafe { stack_switch::run_on_stack(top, &mut run) };
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
         let ok = {
             let _ = top;
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(&mut run)).is_ok()
+            catch_unwind(AssertUnwindSafe(&mut run)).is_ok()
         };
         guest.worker.enter_idle();
-        if ok {
-            let mut pool = self.guests.lock().unwrap();
-            if pool.len() < MAX_GUESTS {
-                pool.push(guest);
-            }
+        let mut pool = lock(&self.guests);
+        if ok && pool.len() < MAX_GUESTS {
+            pool.push(guest);
+        } else {
+            // A guest whose call panicked outside the body's own catch has an
+            // unknown state, and a temporary one beyond the cap is not kept.
+            drop(pool);
+            self.guest_count.fetch_sub(1, Ordering::Relaxed);
+            drop(guest);
         }
-        // A guest whose call panicked is dropped: its state is unknown.
+        Ok(())
     }
 
-    /// Stops the pump and the workers and frees the runtime. Calls still
-    /// waiting are abandoned (their `finish` never runs).
+    /// Stops the pump and the workers and frees the runtime. A task that is
+    /// computing runs until it parks or ends first; calls still waiting are
+    /// abandoned (their `finish` never runs), and bodies never started are
+    /// dropped.
     pub fn shutdown(&self) {
         self.pump.stop.store(true, Ordering::SeqCst);
         self.pump.wake();
-        if let Some(h) = self.main.lock().unwrap().take() {
+        if let Some(h) = lock(&self.main).take() {
             let _ = h.join();
         }
-        self.guests.lock().unwrap().clear();
-        self.pump.bodies.lock().unwrap().clear();
+        let guests = std::mem::take(&mut *lock(&self.guests));
+        self.guest_count.fetch_sub(guests.len(), Ordering::Relaxed);
+        drop(guests);
+        let bodies: Vec<Box<dyn CallBody>> =
+            lock(&self.pump.bodies).drain().map(|(_, b)| b).collect();
+        lock(&self.pump.queue).clear();
+        drop(bodies);
     }
 }
+
+/// Stack of the library's main thread (worker slot 0; program init runs on
+/// it where calls cannot switch tasks).
+const MAIN_STACK: usize = 16 * 1024 * 1024;
 
 fn main_thread(
     tables: ProgramTables,
@@ -390,14 +529,29 @@ fn main_thread(
     } else {
         Scheduler::with_worker_count(Arc::clone(&runtime), workers)
     };
+    // Where calls cannot switch tasks, init runs on this thread's own stack:
+    // give it a limit, so a too-deep initializer fails with StackOverflow
+    // instead of crashing the process (on aarch64 it runs as a task).
+    if !Engine::can_wait() {
+        /// Below the first frame of the thread: the part of its stack above
+        /// this frame, and the guard page, are well within this.
+        const SLACK: usize = 256 * 1024;
+        let here = 0u8;
+        let top = std::ptr::addr_of!(here) as usize;
+        let limit = top - MAIN_STACK + SLACK + bex2_scheduler::RUNTIME_STACK_RESERVE;
+        w0.set_task_stack_limit(limit as *mut u8);
+    }
     // SAFETY: w0 is this thread's worker.
     unsafe { scheduler.run_program_init_once(&mut w0, tables.init) };
+    if !Engine::can_wait() {
+        w0.set_task_stack_limit(ptr::null_mut());
+    }
     if let Some((exc, _ctx)) = w0.take_exception() {
         // SAFETY: `exc` is live until the next allocation.
         let msg = unsafe { bex2_runtime::ops::format_value_to_string(&mut w0, exc) }
-            .unwrap_or_else(|| "program init threw".to_string());
+            .unwrap_or_else(|| "<unprintable exception>".to_string());
         scheduler.detach();
-        let _ = tx.send(Err(msg));
+        let _ = tx.send(Err(format!("program initialization failed: {msg}")));
         return;
     }
     let pump = Arc::new(Pump {
@@ -416,16 +570,17 @@ fn main_thread(
         pump: Arc::clone(&pump),
         main: Mutex::new(None),
         guests: Mutex::new(Vec::new()),
+        guest_count: AtomicUsize::new(0),
     });
-    if cfg!(not(target_arch = "aarch64")) {
+    if !Engine::can_wait() {
         // No pump: calls run inline (see `Engine::submit`).
         let _ = tx.send(Ok(engine));
-        let (lock, cv) = &pump.started;
-        let mut g = lock.lock().unwrap();
+        let (lock_, cv) = &pump.started;
+        let mut g = lock(lock_);
         while !pump.stop.load(Ordering::SeqCst) {
             g = cv
                 .wait_timeout(g, std::time::Duration::from_millis(50))
-                .unwrap()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .0;
         }
         drop(g);
@@ -436,10 +591,12 @@ fn main_thread(
     let tx2 = tx.clone();
     let engine2 = Arc::clone(&engine);
     let notifier = std::thread::spawn(move || {
-        let (lock, cv) = &engine2.pump.started;
-        let mut started = lock.lock().unwrap();
+        let (lock_, cv) = &engine2.pump.started;
+        let mut started = lock(lock_);
         while !*started {
-            started = cv.wait(started).unwrap();
+            started = cv
+                .wait(started)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
         let _ = tx2.send(Ok(Arc::clone(&engine2)));
     });
@@ -469,8 +626,8 @@ unsafe extern "C" fn pump_entry(
         let _ = pump.gate.set(s.wake_gate());
     }
     {
-        let (lock, cv) = &pump.started;
-        *lock.lock().unwrap() = true;
+        let (lock_, cv) = &pump.started;
+        *lock(lock_) = true;
         cv.notify_all();
     }
     let pump_addr = Value::int(args as usize as i64);
@@ -480,7 +637,7 @@ unsafe extern "C" fn pump_entry(
             break;
         }
         loop {
-            let next = pump.queue.lock().unwrap().pop_front();
+            let next = lock(&pump.queue).pop_front();
             let Some(id) = next else { break };
             // SAFETY: on our task's live worker; nothing allocates between
             // making the closure and spawning it.
@@ -492,7 +649,7 @@ unsafe extern "C" fn pump_entry(
             let (w2, _future) = unsafe { task_spawn_simple(w, clo) };
             w = w2;
         }
-        if pump.queue.lock().unwrap().is_empty() && !pump.stop.load(Ordering::SeqCst) {
+        if lock(&pump.queue).is_empty() && !pump.stop.load(Ordering::SeqCst) {
             w = unsafe { task_io_wait(w, 0, 0) };
             let _ = unsafe { (*w).take_exception() };
         }
@@ -535,7 +692,7 @@ unsafe extern "C" fn call_entry(
     };
     // SAFETY: the pump outlives every call task (shutdown joins the pump's thread).
     let pump = unsafe { &*(pump_addr as usize as *const Pump) };
-    let Some(body) = pump.bodies.lock().unwrap().remove(&(id as u64)) else {
+    let Some(body) = lock(&pump.bodies).remove(&(id as u64)) else {
         return worker;
     };
     run_call(worker, body, true)
@@ -543,6 +700,11 @@ unsafe extern "C" fn call_entry(
 
 /// Decodes, runs and finishes one call on `worker`. `in_task`: the call
 /// runs in a task (it may park); otherwise on a guest worker.
+///
+/// A Rust panic in `decode` or `finish` (a bug in the library) is caught
+/// here: the roots it left are popped and the call ends as a refusal (for
+/// `finish`, by the body's `Drop` as it unwinds). Nothing unwinds into the
+/// scheduler or the compiled code.
 fn run_call(worker: *mut OSWorker, body: Box<dyn CallBody>, in_task: bool) -> *mut OSWorker {
     let mut cx = Cx { worker };
     let ctl = Arc::clone(body.ctl());
@@ -557,14 +719,28 @@ fn run_call(worker: *mut OSWorker, body: Box<dyn CallBody>, in_task: bool) -> *m
     };
     if !ctl.start(token) {
         ctl.finish();
-        body.finish(&mut cx, Outcome::CancelledBeforeStart);
+        finish_guarded(&mut cx, body, Outcome::CancelledBeforeStart);
         return cx.worker;
     }
     let mut body = body;
     let mut args: Vec<Value> = Vec::new();
-    if let Err(why) = body.decode(&mut cx, &mut args) {
+    let mark = glue::root_mark(cx.ctx());
+    let decoded = catch_unwind(AssertUnwindSafe(|| body.decode(&mut cx, &mut args)));
+    let refused = match decoded {
+        Ok(Ok(())) => None,
+        Ok(Err(why)) => Some(why),
+        Err(panic) => {
+            glue::pop_roots_to(cx.ctx(), mark);
+            let _ = cx.worker().take_exception();
+            Some(format!(
+                "the library failed while decoding the arguments: {}",
+                panic_message(&panic)
+            ))
+        }
+    };
+    if let Some(why) = refused {
         ctl.finish();
-        body.finish(&mut cx, Outcome::Refused(why));
+        finish_guarded(&mut cx, body, Outcome::Refused(why));
         return cx.worker;
     }
     let tramp = body.trampoline();
@@ -598,6 +774,28 @@ fn run_call(worker: *mut OSWorker, body: Box<dyn CallBody>, in_task: bool) -> *m
         None => Outcome::Returned(out),
     };
     ctl.finish();
-    body.finish(&mut cx, outcome);
+    finish_guarded(&mut cx, body, outcome);
     cx.worker
+}
+
+/// `body.finish(outcome)`, with a Rust panic caught: the body was moved into
+/// the call, so it drops while unwinding and reports the call as failed.
+fn finish_guarded(cx: &mut Cx, body: Box<dyn CallBody>, outcome: Outcome) {
+    let mark = glue::root_mark(cx.ctx());
+    let r = catch_unwind(AssertUnwindSafe(|| body.finish(cx, outcome)));
+    if r.is_err() {
+        glue::pop_roots_to(cx.ctx(), mark);
+        let _ = cx.worker().take_exception();
+    }
+}
+
+/// The message of a caught panic, for a refusal.
+pub fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = panic.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = panic.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "a Rust panic".to_string()
+    }
 }

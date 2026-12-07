@@ -256,3 +256,16 @@ function cb_many(f: (int) -> int, n: int) -> int[] {
     }
     out
 }
+
+// Runtime Rust-backed objects (not made by the library) cross as handles:
+// as a host function's argument and result, and inside `unknown`.
+function cb_token(f: (baml.spawn.CancelToken) -> baml.spawn.CancelToken) -> bool {
+    let t = baml.spawn.CancelToken.new();
+    let back = f(t);
+    let _ = back.cancel();
+    t.is_cancelled()
+}
+function token_unknown() -> unknown throws never {
+    let t: unknown = baml.spawn.CancelToken.new();
+    t
+}

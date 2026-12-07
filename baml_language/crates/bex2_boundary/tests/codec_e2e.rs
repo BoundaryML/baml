@@ -1954,3 +1954,52 @@ fn concurrent_host_calls_survive_collections() {
         assert_eq!(bytes, &want.bytes(), "call {c}");
     }
 }
+
+/// A Rust-backed object the runtime made (a `CancelToken`), not a host
+/// value, crosses as a handle: inside `unknown` (tag 10, its type id, the
+/// handle), and as a host function's argument and result, where the host
+/// sends the same object back. (Reading such an object as a host value
+/// crashed the library: a host value is decided by its class.)
+#[test]
+fn runtime_rust_objects_cross_as_handles() {
+    let (_g, h) = host();
+    let r = h.sync("token_unknown", &[]);
+    assert_eq!(r.0, RETURNED, "{}", text(&r));
+    let v = h.dyn_dec(&mut Rd::new(&r.1));
+    assert_eq!(v["class"], "baml.spawn.CancelToken", "{v}");
+    assert_eq!(h.release(handle_of(&v)), OK);
+    #[cfg(target_arch = "aarch64")]
+    {
+        let id =
+            h.s.start_call("cb_token", &W::new().arg().u8(1).u64(90).bytes());
+        let (ev, bytes) =
+            h.s.next_event(std::time::Duration::from_secs(10))
+                .expect("host call");
+        assert_eq!((ev.kind, ev.call, ev.host_fn), (EVENT_HOST_CALL, id, 90));
+        let mut r = Rd::new(&bytes);
+        assert_eq!((r.u32(), r.u8()), (1, 10));
+        let tid = r.u32();
+        let handle = r.u64();
+        assert!(r.done());
+        assert_eq!(tid, h.type_id("baml.spawn.CancelToken"));
+        // The same object back, by its handle.
+        let reply = W::new().u8(10).u32(tid).u64(handle).bytes();
+        let rc = unsafe { (h.s.api.host_reply)(ev.reply, 0, reply.as_ptr(), reply.len()) };
+        assert_eq!(rc, OK);
+        let (ev, bytes) =
+            h.s.next_event(std::time::Duration::from_secs(10))
+                .expect("finished");
+        assert_eq!(
+            (ev.kind, ev.status),
+            (EVENT_FINISHED, RETURNED),
+            "{}",
+            String::from_utf8_lossy(&bytes)
+        );
+        assert_eq!(
+            bytes,
+            vec![1],
+            "the token cancelled through the handle is the same object"
+        );
+        assert_eq!(h.release(handle), OK);
+    }
+}

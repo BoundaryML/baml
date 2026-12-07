@@ -19,7 +19,7 @@ use bex2_abi::{ExportTable, UnwindTable};
 
 use crate::{
     engine::ProgramTables,
-    library::{EventHeader, Library, ReplyError, SyncOutcome},
+    library::{Config, EventHeader, Library, ReplyError, SyncOutcome},
 };
 
 pub const BAML_LIB_OK: i32 = 0;
@@ -184,13 +184,16 @@ pub unsafe extern "C" fn baml_lib_init(
         if !LIB.load(Ordering::Acquire).is_null() {
             return BAML_LIB_ALREADY;
         }
-        let mut workers = 0u32;
+        let mut cfg = Config::default();
         if !config.is_null() {
             // SAFETY: caller contract; a field is read only when `size` covers it.
             unsafe {
                 let size = (*config).size as usize;
                 if size >= std::mem::offset_of!(BamlLibConfig, workers) + 4 {
-                    workers = (*config).workers;
+                    cfg.workers = (*config).workers;
+                }
+                if size >= std::mem::offset_of!(BamlLibConfig, max_calls) + 4 {
+                    cfg.max_calls = (*config).max_calls;
                 }
             }
         }
@@ -210,7 +213,7 @@ pub unsafe extern "C" fn baml_lib_init(
         };
         // SAFETY: defined by the program object linked into this library.
         let table: &'static ExportTable = unsafe { &baml_export_table };
-        match Library::start(tables, table, manifest, workers as usize) {
+        match Library::start(tables, table, manifest, cfg) {
             Ok(lib) => {
                 LIB.store(Arc::into_raw(lib).cast_mut(), Ordering::SeqCst);
                 BAML_LIB_OK
@@ -387,11 +390,12 @@ unsafe fn report_sync(
     buf: &mut [u8],
     result: *mut BamlLibResult,
 ) -> i32 {
-    let (res, data, keep_id, ok) = match outcome {
+    let (res, data, holds, keep_id, ok) = match outcome {
         SyncOutcome::Finished {
             call,
             status,
             bytes,
+            holds,
         } => (
             BamlLibResult {
                 call,
@@ -402,6 +406,7 @@ unsafe fn report_sync(
                 host_fn: 0,
             },
             bytes,
+            holds,
             call,
             BAML_LIB_OK,
         ),
@@ -415,6 +420,7 @@ unsafe fn report_sync(
                 host_fn: msg.host_fn,
             },
             msg.bytes,
+            Vec::new(),
             msg.reply,
             BAML_LIB_HOST_CALL,
         ),
@@ -423,9 +429,11 @@ unsafe fn report_sync(
     unsafe { *result = res };
     if data.len() <= buf.len() {
         buf[..data.len()].copy_from_slice(&data);
+        // The host has the bytes: the host values they name may now be dropped.
+        drop(holds);
         ok
     } else {
-        lib.keep(keep_id, data);
+        lib.keep(keep_id, data, holds);
         BAML_LIB_TOO_SMALL
     }
 }

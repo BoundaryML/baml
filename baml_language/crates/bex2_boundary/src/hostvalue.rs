@@ -207,14 +207,27 @@ pub fn new_host_fn_notice(cx: &mut Cx, call: u64, host_fn: u64) -> Value {
 
 /// A hold on the payload of a Rust-backed object this module made (a host
 /// value or a host function's drop notice): its notice waits while the hold
-/// lives.
+/// lives. Only for a value known to be one of ours (a host closure's notice
+/// capture); the drop-function check guards the rest.
 pub fn payload_hold(value: Value) -> Option<HostValueHold> {
     let arc = erased_payload(value)?;
     (arc.is::<HostValueToken>() || arc.is::<HostFnNotice>()).then(|| Arc::clone(arc))
 }
 
+/// Whether `value` is an instance of the program's `baml.host.Value` class
+/// (what makes it a host value: its class, never its layout; every other
+/// Rust-backed instance is an opaque object, a handle).
+fn is_host_value_instance(value: Value) -> bool {
+    let class = CLASS.load(std::sync::atomic::Ordering::Acquire);
+    !class.is_null()
+        && crate::encode::class_of(value).is_some_and(|c| c.addr().as_ptr().cast::<u8>() == class)
+}
+
 /// The token of a `baml.host.Value` instance, or `None` for anything else.
 pub fn host_value_token(value: Value) -> Option<u64> {
+    if !is_host_value_instance(value) {
+        return None;
+    }
     erased_payload(value)?
         .downcast_ref::<HostValueToken>()
         .map(|p| p.token)
@@ -222,6 +235,9 @@ pub fn host_value_token(value: Value) -> Option<u64> {
 
 /// The token of a host value with a hold on its payload (see [`HostValueHold`]).
 pub fn host_value_hold(value: Value) -> Option<(u64, HostValueHold)> {
+    if !is_host_value_instance(value) {
+        return None;
+    }
     let arc = erased_payload(value)?;
     let token = arc.downcast_ref::<HostValueToken>()?.token;
     Some((token, Arc::clone(arc)))
