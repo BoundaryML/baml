@@ -31,6 +31,7 @@ pub const BAML_LIB_UNKNOWN_HANDLE: i32 = 5;
 pub const BAML_LIB_HOST_CALL: i32 = 6;
 pub const BAML_LIB_UNKNOWN_REPLY: i32 = 7;
 pub const BAML_LIB_WRONG_REPLY: i32 = 8;
+pub const BAML_LIB_NOT_INSTANTIABLE: i32 = 9;
 pub const BAML_LIB_ERR_NOT_INITIALIZED: i32 = -1;
 pub const BAML_LIB_ERR_INVALID_ARGUMENT: i32 = -2;
 pub const BAML_LIB_ERR_INIT_FAILED: i32 = -3;
@@ -653,5 +654,72 @@ pub unsafe extern "C" fn baml_lib_interface_digest(out: *mut u8, cap: usize) -> 
         let Some(lib) = lib_arc() else { return 0 };
         // SAFETY: caller contract.
         unsafe { copy_doc(lib.digest(), out, cap) }
+    })
+}
+
+/// Derives a function from generic function `func` with the type arguments
+/// in `type_args` (a JSON array of types in `describe`'s form). On
+/// `BAML_LIB_OK`, `*derived` is the derived function's id (a call target
+/// like any function id) and `out` holds its `describe` entry (JSON);
+/// `BAML_LIB_TOO_SMALL`: `*derived` is set, `*out_len` is the entry's length,
+/// nothing copied (ask again with a bigger buffer: the id is the same);
+/// `BAML_LIB_NOT_INSTANTIABLE`: `*derived` is 0 and `out` holds a UTF-8
+/// message (truncated to `out_cap`; `*out_len` is its full length).
+///
+/// # Safety
+/// `type_args` is null (with `type_args_len == 0`) or that many readable
+/// bytes; `derived` and `out_len` are writable; `out` is null (with
+/// `out_cap == 0`) or `out_cap` writable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_lib_instantiate(
+    func: u64,
+    type_args: *const u8,
+    type_args_len: usize,
+    derived: *mut u64,
+    out: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+) -> i32 {
+    if !derived.is_null() {
+        // SAFETY: caller contract.
+        unsafe { *derived = 0 };
+    }
+    if !out_len.is_null() {
+        // SAFETY: caller contract.
+        unsafe { *out_len = 0 };
+    }
+    guard(BAML_LIB_ERR_INTERNAL, || {
+        let Some(lib) = lib_arc() else {
+            return BAML_LIB_ERR_NOT_INITIALIZED;
+        };
+        if derived.is_null() || out_len.is_null() {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        }
+        // SAFETY: caller contract.
+        let (Some(json), Some(buf)) = (unsafe { input(type_args, type_args_len) }, unsafe {
+            output(out, out_cap)
+        }) else {
+            return BAML_LIB_ERR_INVALID_ARGUMENT;
+        };
+        match lib.instantiate(func, json) {
+            Ok((id, entry)) => {
+                // SAFETY: caller contract.
+                unsafe {
+                    *derived = id;
+                    *out_len = entry.len();
+                }
+                if entry.len() <= buf.len() {
+                    buf[..entry.len()].copy_from_slice(&entry);
+                    BAML_LIB_OK
+                } else {
+                    BAML_LIB_TOO_SMALL
+                }
+            }
+            Err(msg) => {
+                // SAFETY: caller contract.
+                unsafe { write_message(&msg, out, out_cap, out_len) };
+                BAML_LIB_NOT_INSTANTIABLE
+            }
+        }
     })
 }
