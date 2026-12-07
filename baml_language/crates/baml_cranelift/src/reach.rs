@@ -65,6 +65,7 @@ pub(crate) struct CompiledFuncSpec {
     pub display_name: String,
     pub is_closure: bool,
     pub type_arity: usize,
+    pub body_required_type_args: u16,
     pub arity: usize,
     pub param_abis: Vec<CallValAbi>,
     pub ret_abi: CallValAbi,
@@ -144,7 +145,8 @@ pub(crate) enum TypeKey {
     Class(TypeDefId, Vec<TypeKey>),
     Enum(TypeDefId),
     EnumVariant(TypeDefId, String),
-    Interface(TypeDefId, Vec<TypeKey>),
+    Interface(TypeDefId, Vec<TypeKey>, Vec<(String, TypeKey)>),
+    TypeAlias(TypeDefId),
     Array(Box<TypeKey>),
     Map(Box<TypeKey>, Box<TypeKey>),
     Tuple(Vec<TypeKey>),
@@ -154,12 +156,24 @@ pub(crate) enum TypeKey {
     LiteralBool(bool),
     LiteralString(String),
     LiteralFloat(u64),
-    Function,
-    Future,
+    LiteralBigint(String),
+    Function(
+        Vec<(Option<String>, TypeKey, baml_type::FunctionParamMode)>,
+        Box<TypeKey>,
+        Box<TypeKey>,
+    ),
+    Future(Box<TypeKey>, Box<TypeKey>),
+    Resource,
+    PromptAst,
     Unknown,
     Never,
     Type,
     TypeArgRef(u32),
+    AssociatedTypeProjection {
+        base: Box<TypeKey>,
+        iface: TypeDefId,
+        member: String,
+    },
 }
 
 /// Resolved well-known `baml.*` concurrency nominal types (when present in the
@@ -427,15 +441,7 @@ pub(crate) fn analyze(program: &LinkedMirProgram, roots: &CompileRoots) -> Reach
     for &fid in &roots.funcs {
         state.enqueue_func(fid);
         state.mark_needs_trampoline_top(fid);
-        // Seed signature types of every exported root function.
-        let (_, lf) = program.func(fid);
-        if let Some(sig) = &lf.body.signature {
-            for pty in &sig.param_types {
-                state.visit_ty_template(pty);
-            }
-            state.visit_ty_template(&sig.return_type);
-            state.visit_ty_template(&sig.throws_type);
-        }
+        state.raw_func_values.insert(fid);
     }
     for &tid in &roots.types {
         state.enqueue_type(tid);
@@ -462,21 +468,18 @@ pub(crate) fn analyze(program: &LinkedMirProgram, roots: &CompileRoots) -> Reach
 }
 
 /// Converts a [`TyTemplate`] into its canonical [`TypeKey`].
-pub(crate) fn template_to_type_key(program: &LinkedMirProgram, ty: &TyTemplate) -> TypeKey {
-    let mut visiting = FxHashSet::default();
-    template_to_type_key_inner(program, ty, &mut visiting)
+pub(crate) fn template_to_type_key(_program: &LinkedMirProgram, ty: &TyTemplate) -> TypeKey {
+    template_to_type_key_inner(ty)
 }
 
 /// Converts a [`RuntimeTy`] into its canonical [`TypeKey`].
-pub(crate) fn runtime_ty_to_type_key(program: &LinkedMirProgram, ty: &RuntimeTy) -> TypeKey {
-    let mut visiting = FxHashSet::default();
-    runtime_ty_to_type_key_inner(program, ty, &mut visiting)
+pub(crate) fn runtime_ty_to_type_key(_program: &LinkedMirProgram, ty: &RuntimeTy) -> TypeKey {
+    runtime_ty_to_type_key_inner(ty)
 }
 
 /// Converts a [`RealizedTy`] into its canonical [`TypeKey`].
-pub(crate) fn realized_ty_to_type_key(program: &LinkedMirProgram, ty: &RealizedTy) -> TypeKey {
-    let mut visiting = FxHashSet::default();
-    realized_ty_to_type_key_inner(program, ty, &mut visiting)
+pub(crate) fn realized_ty_to_type_key(_program: &LinkedMirProgram, ty: &RealizedTy) -> TypeKey {
+    realized_ty_to_type_key_inner(ty)
 }
 
 fn push_flattened_member(member: TypeKey, has_null: &mut bool, non_null: &mut Vec<TypeKey>) {
@@ -526,21 +529,30 @@ fn normalize_union_keys(mut members: Vec<TypeKey>) -> TypeKey {
     }
 }
 
-fn max_type_arg_slot_in_template(ty: &TyTemplate) -> usize {
+fn max_type_arg_slot_below(ty: &TyTemplate, limit: usize) -> usize {
     match ty {
-        TyTemplate::TypeArgRef(slot) => (*slot as usize) + 1,
-        TyTemplate::Class(_, args) | TyTemplate::Interface(_, args, _) => args
+        TyTemplate::TypeArgRef(slot) => {
+            let idx = *slot as usize;
+            if idx < limit { idx + 1 } else { 0 }
+        }
+        TyTemplate::Class(_, args) => args
             .iter()
-            .map(max_type_arg_slot_in_template)
+            .map(|a| max_type_arg_slot_below(a, limit))
             .max()
             .unwrap_or(0),
-        TyTemplate::List(inner) => max_type_arg_slot_in_template(inner),
+        TyTemplate::Interface(_, args, assoc) => args
+            .iter()
+            .map(|a| max_type_arg_slot_below(a, limit))
+            .chain(assoc.iter().map(|(_, t)| max_type_arg_slot_below(t, limit)))
+            .max()
+            .unwrap_or(0),
+        TyTemplate::List(inner) => max_type_arg_slot_below(inner, limit),
         TyTemplate::Map { key, value } => {
-            max_type_arg_slot_in_template(key).max(max_type_arg_slot_in_template(value))
+            max_type_arg_slot_below(key, limit).max(max_type_arg_slot_below(value, limit))
         }
         TyTemplate::Tuple(elems) | TyTemplate::Union(elems) => elems
             .iter()
-            .map(max_type_arg_slot_in_template)
+            .map(|e| max_type_arg_slot_below(e, limit))
             .max()
             .unwrap_or(0),
         TyTemplate::Function {
@@ -549,46 +561,102 @@ fn max_type_arg_slot_in_template(ty: &TyTemplate) -> usize {
             throws,
         } => params
             .iter()
-            .map(|p| max_type_arg_slot_in_template(&p.ty))
+            .map(|p| max_type_arg_slot_below(&p.ty, limit))
             .max()
             .unwrap_or(0)
-            .max(max_type_arg_slot_in_template(ret))
-            .max(max_type_arg_slot_in_template(throws)),
+            .max(max_type_arg_slot_below(ret, limit))
+            .max(max_type_arg_slot_below(throws, limit)),
         TyTemplate::Future(ok, err) => {
-            max_type_arg_slot_in_template(ok).max(max_type_arg_slot_in_template(err))
+            max_type_arg_slot_below(ok, limit).max(max_type_arg_slot_below(err, limit))
         }
-        _ => 0,
+        TyTemplate::AssociatedTypeProjection {
+            base, interface, ..
+        } => max_type_arg_slot_below(base, limit)
+            .max(
+                interface
+                    .generics
+                    .iter()
+                    .map(|g| max_type_arg_slot_below(g, limit))
+                    .max()
+                    .unwrap_or(0),
+            )
+            .max(
+                interface
+                    .associated_types
+                    .iter()
+                    .map(|(_, t)| max_type_arg_slot_below(t, limit))
+                    .max()
+                    .unwrap_or(0),
+            ),
+        TyTemplate::Null
+        | TyTemplate::Bool
+        | TyTemplate::Int
+        | TyTemplate::Float
+        | TyTemplate::String
+        | TyTemplate::Uint8Array
+        | TyTemplate::Bigint
+        | TyTemplate::Literal(_, _)
+        | TyTemplate::Enum(_)
+        | TyTemplate::EnumVariant(_, _)
+        | TyTemplate::TypeAlias(_)
+        | TyTemplate::Resource
+        | TyTemplate::PromptAst
+        | TyTemplate::Type
+        | TyTemplate::Never
+        | TyTemplate::Unknown => 0,
     }
 }
 
-fn body_max_type_arg_slots(body: &MirFunctionBody) -> usize {
-    let mut max_slots = 0usize;
+fn for_each_iface_template(
+    iface: &baml_bcu::mir::TyTemplateInterface,
+    f: &mut impl FnMut(&TyTemplate),
+) {
+    for g in &iface.generics {
+        f(g);
+    }
+    for (_, t) in &iface.associated_types {
+        f(t);
+    }
+}
+
+fn for_each_type_test_template(test: &TypeTest, f: &mut impl FnMut(&TyTemplate)) {
+    match test {
+        TypeTest::Template(t) => f(t),
+        TypeTest::Class { args, .. } => {
+            for a in args {
+                f(a);
+            }
+        }
+        TypeTest::Enum(_) => {}
+    }
+}
+
+fn for_each_body_template(body: &MirFunctionBody, f: &mut impl FnMut(&TyTemplate)) {
     for bb in &body.blocks {
         for stmt in &bb.statements {
             match &stmt.kind {
-                StatementKind::Intrinsic {
-                    op: baml_bcu::mir::IntrinsicOp::BindType(slot),
-                    ..
-                } => {
-                    max_slots = max_slots.max((*slot as usize) + 1);
-                }
                 StatementKind::Assign { value, .. } => match value {
-                    Rvalue::LoadType { template: t, .. } | Rvalue::Array(t, _) => {
-                        max_slots = max_slots.max(max_type_arg_slot_in_template(t));
-                    }
+                    Rvalue::LoadType { template: t, .. } | Rvalue::Array(t, _) => f(t),
                     Rvalue::Map(k, v, _) => {
-                        max_slots = max_slots
-                            .max(max_type_arg_slot_in_template(k))
-                            .max(max_type_arg_slot_in_template(v));
+                        f(k);
+                        f(v);
                     }
-                    Rvalue::Aggregate {
-                        kind:
-                            AggregateKind::Class {
-                                type_arg_templates, ..
-                            },
-                        ..
-                    }
-                    | Rvalue::MakeClosure {
+                    Rvalue::Aggregate { kind, .. } => match kind {
+                        AggregateKind::Class {
+                            type_arg_templates, ..
+                        } => {
+                            for t in type_arg_templates {
+                                f(t);
+                            }
+                        }
+                        AggregateKind::Tuple { element_templates } => {
+                            for t in element_templates {
+                                f(t);
+                            }
+                        }
+                        AggregateKind::Array => {}
+                    },
+                    Rvalue::MakeClosure {
                         type_arg_templates, ..
                     }
                     | Rvalue::MakeGenericFunction {
@@ -598,46 +666,112 @@ fn body_max_type_arg_slots(body: &MirFunctionBody) -> usize {
                         type_arg_templates, ..
                     } => {
                         for t in type_arg_templates {
-                            max_slots = max_slots.max(max_type_arg_slot_in_template(t));
+                            f(t);
                         }
                     }
-                    Rvalue::IsType { test, .. } => match test {
-                        TypeTest::Template(t) => {
-                            max_slots = max_slots.max(max_type_arg_slot_in_template(t));
-                        }
-                        TypeTest::Class { args, .. } => {
-                            for a in args {
-                                max_slots = max_slots.max(max_type_arg_slot_in_template(a));
+                    Rvalue::MakeBoundMethod { frame, .. } => {
+                        if let baml_bcu::mir::BoundFrame::Explicit(templates) = frame {
+                            for t in templates {
+                                f(t);
                             }
                         }
-                        TypeTest::Enum(_) => {}
-                    },
-                    _ => {}
+                    }
+                    Rvalue::MakeVirtualBoundMethod {
+                        iface, type_args, ..
+                    } => {
+                        for_each_iface_template(iface, f);
+                        for t in type_args {
+                            f(t);
+                        }
+                    }
+                    Rvalue::MakeVirtualFunction { self_ty, iface, .. } => {
+                        f(self_ty);
+                        for_each_iface_template(iface, f);
+                    }
+                    Rvalue::VirtualFieldAccess { iface, .. } => {
+                        for_each_iface_template(iface, f);
+                    }
+                    Rvalue::SatisfiesBound { bound, .. } => {
+                        for_each_iface_template(bound, f);
+                    }
+                    Rvalue::IsType { test, .. } => for_each_type_test_template(test, f),
+                    Rvalue::TraceHookSettings { .. }
+                    | Rvalue::Use(_)
+                    | Rvalue::Narrow(_)
+                    | Rvalue::Widen(_)
+                    | Rvalue::IsOmitted(_)
+                    | Rvalue::Take(_)
+                    | Rvalue::BinaryOp { .. }
+                    | Rvalue::UnaryOp { .. }
+                    | Rvalue::Convert { .. }
+                    | Rvalue::ConcatStrings(_)
+                    | Rvalue::Uint8Array(_)
+                    | Rvalue::Discriminant(_)
+                    | Rvalue::TypeTag(_)
+                    | Rvalue::Len(_)
+                    | Rvalue::IsTypeTag { .. }
+                    | Rvalue::CurrentPackage
+                    | Rvalue::Heap { .. } => {}
                 },
-                _ => {}
+                StatementKind::VirtualFieldStore { iface, .. } => {
+                    for_each_iface_template(iface, f);
+                }
+                StatementKind::Drop(_)
+                | StatementKind::FreshCell { .. }
+                | StatementKind::Intrinsic { .. }
+                | StatementKind::StoreGlobal { .. }
+                | StatementKind::Nop => {}
             }
         }
-        match &bb.terminator {
-            Some(Terminator::NarrowBind { test, .. }) => match test {
-                TypeTest::Template(t) => {
-                    max_slots = max_slots.max(max_type_arg_slot_in_template(t));
-                }
-                TypeTest::Class { args, .. } => {
-                    for a in args {
-                        max_slots = max_slots.max(max_type_arg_slot_in_template(a));
-                    }
-                }
-                TypeTest::Enum(_) => {}
-            },
-            Some(Terminator::VirtualCall { iface, .. }) => {
-                for g in &iface.generics {
-                    max_slots = max_slots.max(max_type_arg_slot_in_template(g));
-                }
+        if let Some(term) = &bb.terminator {
+            match term {
+                Terminator::NarrowBind { test, .. } => for_each_type_test_template(test, f),
+                Terminator::VirtualCall { iface, .. } => for_each_iface_template(iface, f),
+                Terminator::Goto { .. }
+                | Terminator::Branch { .. }
+                | Terminator::Switch { .. }
+                | Terminator::Return
+                | Terminator::Call { .. }
+                | Terminator::CallValue { .. }
+                | Terminator::Unreachable
+                | Terminator::Spawn { .. }
+                | Terminator::Await { .. }
+                | Terminator::Throw { .. }
+                | Terminator::Rethrow { .. }
+                | Terminator::HeapCall { .. } => {}
             }
-            _ => {}
         }
     }
+}
+
+fn body_max_type_arg_slots(body: &MirFunctionBody) -> usize {
+    let mut max_slots = 0usize;
+    for bb in &body.blocks {
+        for stmt in &bb.statements {
+            if let StatementKind::Intrinsic {
+                op: baml_bcu::mir::IntrinsicOp::BindType(slot),
+                ..
+            } = &stmt.kind
+            {
+                max_slots = max_slots.max((*slot as usize) + 1);
+            }
+        }
+    }
+    for_each_body_template(body, &mut |t| {
+        max_slots = max_slots.max(max_type_arg_slot_below(t, usize::MAX));
+    });
     max_slots
+}
+
+fn body_required_type_args(body: &MirFunctionBody, sig_type_params: usize) -> u16 {
+    if sig_type_params == 0 {
+        return 0;
+    }
+    let mut required = 0usize;
+    for_each_body_template(body, &mut |t| {
+        required = required.max(max_type_arg_slot_below(t, sig_type_params));
+    });
+    u16::try_from(required).expect("body_required_type_args fits u16")
 }
 
 fn literal_to_type_key(lit: &Literal) -> TypeKey {
@@ -649,15 +783,11 @@ fn literal_to_type_key(lit: &Literal) -> TypeKey {
             let f = s.parse::<f64>().unwrap_or(0.0);
             TypeKey::LiteralFloat(f.to_bits())
         }
-        Literal::Bigint(_) => TypeKey::Bigint,
+        Literal::Bigint(s) => TypeKey::LiteralBigint(s.to_string()),
     }
 }
 
-fn template_to_type_key_inner(
-    program: &LinkedMirProgram,
-    ty: &TyTemplate,
-    visiting: &mut FxHashSet<TypeDefId>,
-) -> TypeKey {
+fn template_to_type_key_inner(ty: &TyTemplate) -> TypeKey {
     match ty {
         TyTemplate::Null => TypeKey::Null,
         TyTemplate::Bool => TypeKey::Bool,
@@ -666,72 +796,75 @@ fn template_to_type_key_inner(
         TyTemplate::String => TypeKey::String,
         TyTemplate::Uint8Array => TypeKey::Bytes,
         TyTemplate::Bigint => TypeKey::Bigint,
-        TyTemplate::Class(id, args) => TypeKey::Class(
-            *id,
-            args.iter()
-                .map(|a| template_to_type_key_inner(program, a, visiting))
-                .collect(),
-        ),
+        TyTemplate::Class(id, args) => {
+            TypeKey::Class(*id, args.iter().map(template_to_type_key_inner).collect())
+        }
         TyTemplate::Enum(id) => TypeKey::Enum(*id),
         TyTemplate::EnumVariant(id, variant) => {
             TypeKey::EnumVariant(*id, variant.as_str().to_owned())
         }
-        TyTemplate::Interface(id, args, _) => TypeKey::Interface(
+        TyTemplate::Interface(id, args, assoc) => TypeKey::Interface(
             *id,
-            args.iter()
-                .map(|a| template_to_type_key_inner(program, a, visiting))
+            args.iter().map(template_to_type_key_inner).collect(),
+            assoc
+                .iter()
+                .map(|(n, t)| (n.as_str().to_owned(), template_to_type_key_inner(t)))
                 .collect(),
         ),
-        TyTemplate::List(inner) => TypeKey::Array(Box::new(template_to_type_key_inner(
-            program, inner, visiting,
-        ))),
+        TyTemplate::List(inner) => TypeKey::Array(Box::new(template_to_type_key_inner(inner))),
         TyTemplate::Map { key, value } => TypeKey::Map(
-            Box::new(template_to_type_key_inner(program, key, visiting)),
-            Box::new(template_to_type_key_inner(program, value, visiting)),
+            Box::new(template_to_type_key_inner(key)),
+            Box::new(template_to_type_key_inner(value)),
         ),
-        TyTemplate::Tuple(elems) => TypeKey::Tuple(
-            elems
-                .iter()
-                .map(|e| template_to_type_key_inner(program, e, visiting))
-                .collect(),
-        ),
-        TyTemplate::Union(members) => normalize_union_keys(
-            members
-                .iter()
-                .map(|m| template_to_type_key_inner(program, m, visiting))
-                .collect(),
-        ),
+        TyTemplate::Tuple(elems) => {
+            TypeKey::Tuple(elems.iter().map(template_to_type_key_inner).collect())
+        }
+        TyTemplate::Union(members) => {
+            normalize_union_keys(members.iter().map(template_to_type_key_inner).collect())
+        }
         TyTemplate::Literal(lit, _) => literal_to_type_key(lit),
-        TyTemplate::Function { .. } => TypeKey::Function,
-        TyTemplate::Future(_, _) => TypeKey::Future,
+        TyTemplate::Function {
+            params,
+            ret,
+            throws,
+        } => TypeKey::Function(
+            params
+                .iter()
+                .map(|p| {
+                    (
+                        p.name.as_ref().map(|n| n.as_str().to_owned()),
+                        template_to_type_key_inner(&p.ty),
+                        p.mode,
+                    )
+                })
+                .collect(),
+            Box::new(template_to_type_key_inner(ret)),
+            Box::new(template_to_type_key_inner(throws)),
+        ),
+        TyTemplate::Future(ok, err) => TypeKey::Future(
+            Box::new(template_to_type_key_inner(ok)),
+            Box::new(template_to_type_key_inner(err)),
+        ),
         TyTemplate::Never => TypeKey::Never,
         TyTemplate::Type => TypeKey::Type,
-        TyTemplate::TypeAlias(id) => {
-            if !visiting.insert(*id) {
-                return TypeKey::Unknown;
-            }
-            let out = match &program.type_def(*id).1.decl {
-                LocalTypeDecl::RecursiveTypeAlias { definition } => {
-                    realized_ty_to_type_key_inner(program, definition, visiting)
-                }
-                _ => TypeKey::Unknown,
-            };
-            visiting.remove(id);
-            out
-        }
+        TyTemplate::TypeAlias(id) => TypeKey::TypeAlias(*id),
         TyTemplate::TypeArgRef(slot) => TypeKey::TypeArgRef(*slot),
-        TyTemplate::AssociatedTypeProjection { .. }
-        | TyTemplate::Resource
-        | TyTemplate::PromptAst
-        | TyTemplate::Unknown => TypeKey::Unknown,
+        TyTemplate::AssociatedTypeProjection {
+            base,
+            interface,
+            member,
+        } => TypeKey::AssociatedTypeProjection {
+            base: Box::new(template_to_type_key_inner(base)),
+            iface: interface.name,
+            member: member.as_str().to_owned(),
+        },
+        TyTemplate::Resource => TypeKey::Resource,
+        TyTemplate::PromptAst => TypeKey::PromptAst,
+        TyTemplate::Unknown => TypeKey::Unknown,
     }
 }
 
-fn runtime_ty_to_type_key_inner(
-    program: &LinkedMirProgram,
-    ty: &RuntimeTy,
-    visiting: &mut FxHashSet<TypeDefId>,
-) -> TypeKey {
+fn runtime_ty_to_type_key_inner(ty: &RuntimeTy) -> TypeKey {
     match ty {
         RuntimeTy::Null => TypeKey::Null,
         RuntimeTy::Bool => TypeKey::Bool,
@@ -740,72 +873,67 @@ fn runtime_ty_to_type_key_inner(
         RuntimeTy::String => TypeKey::String,
         RuntimeTy::Uint8Array => TypeKey::Bytes,
         RuntimeTy::Bigint => TypeKey::Bigint,
-        RuntimeTy::Class(id, args) => TypeKey::Class(
-            *id,
-            args.iter()
-                .map(|a| runtime_ty_to_type_key_inner(program, a, visiting))
-                .collect(),
-        ),
+        RuntimeTy::Class(id, args) => {
+            TypeKey::Class(*id, args.iter().map(runtime_ty_to_type_key_inner).collect())
+        }
         RuntimeTy::Enum(id) => TypeKey::Enum(*id),
         RuntimeTy::EnumVariant(id, variant) => {
             TypeKey::EnumVariant(*id, variant.as_str().to_owned())
         }
-        RuntimeTy::Interface(id, args, _) => TypeKey::Interface(
+        RuntimeTy::Interface(id, args, assoc) => TypeKey::Interface(
             *id,
-            args.iter()
-                .map(|a| runtime_ty_to_type_key_inner(program, a, visiting))
+            args.iter().map(runtime_ty_to_type_key_inner).collect(),
+            assoc
+                .iter()
+                .map(|(n, t)| (n.as_str().to_owned(), runtime_ty_to_type_key_inner(t)))
                 .collect(),
         ),
-        RuntimeTy::List(inner) => TypeKey::Array(Box::new(runtime_ty_to_type_key_inner(
-            program, inner, visiting,
-        ))),
+        RuntimeTy::List(inner) => TypeKey::Array(Box::new(runtime_ty_to_type_key_inner(inner))),
         RuntimeTy::Map { key, value } => TypeKey::Map(
-            Box::new(runtime_ty_to_type_key_inner(program, key, visiting)),
-            Box::new(runtime_ty_to_type_key_inner(program, value, visiting)),
+            Box::new(runtime_ty_to_type_key_inner(key)),
+            Box::new(runtime_ty_to_type_key_inner(value)),
         ),
-        RuntimeTy::Tuple(elems) => TypeKey::Tuple(
-            elems
-                .iter()
-                .map(|e| runtime_ty_to_type_key_inner(program, e, visiting))
-                .collect(),
-        ),
-        RuntimeTy::Union(members) => normalize_union_keys(
-            members
-                .iter()
-                .map(|m| runtime_ty_to_type_key_inner(program, m, visiting))
-                .collect(),
-        ),
+        RuntimeTy::Tuple(elems) => {
+            TypeKey::Tuple(elems.iter().map(runtime_ty_to_type_key_inner).collect())
+        }
+        RuntimeTy::Union(members) => {
+            normalize_union_keys(members.iter().map(runtime_ty_to_type_key_inner).collect())
+        }
         RuntimeTy::Literal(lit, _) => literal_to_type_key(lit),
-        RuntimeTy::Function { .. } => TypeKey::Function,
-        RuntimeTy::Future(_, _) => TypeKey::Future,
+        RuntimeTy::Function {
+            params,
+            ret,
+            throws,
+        } => TypeKey::Function(
+            params
+                .iter()
+                .map(|p| {
+                    (
+                        p.name.as_ref().map(|n| n.as_str().to_owned()),
+                        runtime_ty_to_type_key_inner(&p.ty),
+                        p.mode,
+                    )
+                })
+                .collect(),
+            Box::new(runtime_ty_to_type_key_inner(ret)),
+            Box::new(runtime_ty_to_type_key_inner(throws)),
+        ),
+        RuntimeTy::Future(ok, err) => TypeKey::Future(
+            Box::new(runtime_ty_to_type_key_inner(ok)),
+            Box::new(runtime_ty_to_type_key_inner(err)),
+        ),
         RuntimeTy::Never => TypeKey::Never,
         RuntimeTy::Type => TypeKey::Type,
-        RuntimeTy::TypeAlias(id) => {
-            if !visiting.insert(*id) {
-                return TypeKey::Unknown;
-            }
-            let out = match &program.type_def(*id).1.decl {
-                LocalTypeDecl::RecursiveTypeAlias { definition } => {
-                    realized_ty_to_type_key_inner(program, definition, visiting)
-                }
-                _ => TypeKey::Unknown,
-            };
-            visiting.remove(id);
-            out
+        RuntimeTy::TypeAlias(id) => TypeKey::TypeAlias(*id),
+        RuntimeTy::Resource => TypeKey::Resource,
+        RuntimeTy::PromptAst => TypeKey::PromptAst,
+        RuntimeTy::TypeVar(_) | RuntimeTy::AssociatedTypeProjection { .. } | RuntimeTy::Unknown => {
+            TypeKey::Unknown
         }
-        RuntimeTy::TypeVar(_)
-        | RuntimeTy::AssociatedTypeProjection { .. }
-        | RuntimeTy::Resource
-        | RuntimeTy::PromptAst
-        | RuntimeTy::Unknown => TypeKey::Unknown,
     }
 }
 
-fn realized_ty_to_type_key_inner(
-    program: &LinkedMirProgram,
-    ty: &RealizedTy,
-    visiting: &mut FxHashSet<TypeDefId>,
-) -> TypeKey {
+fn realized_ty_to_type_key_inner(ty: &RealizedTy) -> TypeKey {
     match ty {
         RealizedTy::Null => TypeKey::Null,
         RealizedTy::Bool => TypeKey::Bool,
@@ -816,58 +944,60 @@ fn realized_ty_to_type_key_inner(
         RealizedTy::Bigint => TypeKey::Bigint,
         RealizedTy::Class(id, args) => TypeKey::Class(
             *id,
-            args.iter()
-                .map(|a| realized_ty_to_type_key_inner(program, a, visiting))
-                .collect(),
+            args.iter().map(realized_ty_to_type_key_inner).collect(),
         ),
         RealizedTy::Enum(id) => TypeKey::Enum(*id),
         RealizedTy::EnumVariant(id, variant) => {
             TypeKey::EnumVariant(*id, variant.as_str().to_owned())
         }
-        RealizedTy::Interface(id, args, _) => TypeKey::Interface(
+        RealizedTy::Interface(id, args, assoc) => TypeKey::Interface(
             *id,
-            args.iter()
-                .map(|a| realized_ty_to_type_key_inner(program, a, visiting))
+            args.iter().map(realized_ty_to_type_key_inner).collect(),
+            assoc
+                .iter()
+                .map(|(n, t)| (n.as_str().to_owned(), realized_ty_to_type_key_inner(t)))
                 .collect(),
         ),
-        RealizedTy::List(inner) => TypeKey::Array(Box::new(realized_ty_to_type_key_inner(
-            program, inner, visiting,
-        ))),
+        RealizedTy::List(inner) => TypeKey::Array(Box::new(realized_ty_to_type_key_inner(inner))),
         RealizedTy::Map { key, value } => TypeKey::Map(
-            Box::new(realized_ty_to_type_key_inner(program, key, visiting)),
-            Box::new(realized_ty_to_type_key_inner(program, value, visiting)),
+            Box::new(realized_ty_to_type_key_inner(key)),
+            Box::new(realized_ty_to_type_key_inner(value)),
         ),
-        RealizedTy::Tuple(elems) => TypeKey::Tuple(
-            elems
-                .iter()
-                .map(|e| realized_ty_to_type_key_inner(program, e, visiting))
-                .collect(),
-        ),
-        RealizedTy::Union(members) => normalize_union_keys(
-            members
-                .iter()
-                .map(|m| realized_ty_to_type_key_inner(program, m, visiting))
-                .collect(),
-        ),
+        RealizedTy::Tuple(elems) => {
+            TypeKey::Tuple(elems.iter().map(realized_ty_to_type_key_inner).collect())
+        }
+        RealizedTy::Union(members) => {
+            normalize_union_keys(members.iter().map(realized_ty_to_type_key_inner).collect())
+        }
         RealizedTy::Literal(lit, _) => literal_to_type_key(lit),
-        RealizedTy::Function { .. } => TypeKey::Function,
-        RealizedTy::Future(_, _) => TypeKey::Future,
+        RealizedTy::Function {
+            params,
+            ret,
+            throws,
+        } => TypeKey::Function(
+            params
+                .iter()
+                .map(|p| {
+                    (
+                        p.name.as_ref().map(|n| n.as_str().to_owned()),
+                        realized_ty_to_type_key_inner(&p.ty),
+                        p.mode,
+                    )
+                })
+                .collect(),
+            Box::new(realized_ty_to_type_key_inner(ret)),
+            Box::new(realized_ty_to_type_key_inner(throws)),
+        ),
+        RealizedTy::Future(ok, err) => TypeKey::Future(
+            Box::new(realized_ty_to_type_key_inner(ok)),
+            Box::new(realized_ty_to_type_key_inner(err)),
+        ),
         RealizedTy::Never => TypeKey::Never,
         RealizedTy::Type => TypeKey::Type,
-        RealizedTy::TypeAlias(id) => {
-            if !visiting.insert(*id) {
-                return TypeKey::Unknown;
-            }
-            let out = match &program.type_def(*id).1.decl {
-                LocalTypeDecl::RecursiveTypeAlias { definition } => {
-                    realized_ty_to_type_key_inner(program, definition, visiting)
-                }
-                _ => TypeKey::Unknown,
-            };
-            visiting.remove(id);
-            out
-        }
-        RealizedTy::Resource | RealizedTy::PromptAst | RealizedTy::Unknown => TypeKey::Unknown,
+        RealizedTy::TypeAlias(id) => TypeKey::TypeAlias(*id),
+        RealizedTy::Resource => TypeKey::Resource,
+        RealizedTy::PromptAst => TypeKey::PromptAst,
+        RealizedTy::Unknown => TypeKey::Unknown,
     }
 }
 
@@ -1326,18 +1456,41 @@ impl<'a> ReachState<'a> {
         }
     }
 
+    fn visit_mir_signature(&mut self, func: &MirFunction) {
+        if let Some(sig) = &func.signature {
+            for pty in &sig.param_types {
+                self.visit_ty_template(pty);
+            }
+            self.visit_ty_template(&sig.return_type);
+            self.visit_ty_template(&sig.throws_type);
+        }
+    }
+
     fn enqueue_lambda(&mut self, root: FuncId, path: Vec<usize>) {
         let key = CompiledFuncKey::Lambda { root, path };
         if self.seen_funcs.insert(key.clone()) {
             self.func_queue.push_back(key.clone());
         }
-        self.trampoline_keys.insert(key);
+        if self.trampoline_keys.insert(key.clone()) {
+            let CompiledFuncKey::Lambda { root, path } = &key else {
+                unreachable!();
+            };
+            let program = self.program;
+            let mut f = &program.func(*root).1.body;
+            for &idx in path {
+                f = &f.lambdas[idx];
+            }
+            self.visit_mir_signature(f);
+        }
     }
 
     fn mark_needs_trampoline_top(&mut self, fid: FuncId) {
-        let (_, lf) = self.program.func(fid);
-        if matches!(lf.body.kind, MirFunctionKind::Bytecode(_)) {
-            self.trampoline_keys.insert(CompiledFuncKey::TopLevel(fid));
+        let program = self.program;
+        let (_, lf) = program.func(fid);
+        if matches!(lf.body.kind, MirFunctionKind::Bytecode(_))
+            && self.trampoline_keys.insert(CompiledFuncKey::TopLevel(fid))
+        {
+            self.visit_mir_signature(&lf.body);
         }
     }
 
@@ -1370,19 +1523,28 @@ impl<'a> ReachState<'a> {
             return;
         }
         match key {
-            TypeKey::Class(tid, args) | TypeKey::Interface(tid, args) => {
+            TypeKey::Class(tid, args) => {
                 self.enqueue_type(*tid);
                 for a in args {
                     self.register_type_key(a);
                 }
             }
-            TypeKey::Enum(tid) | TypeKey::EnumVariant(tid, _) => {
+            TypeKey::Interface(tid, args, assoc) => {
+                self.enqueue_type(*tid);
+                for a in args {
+                    self.register_type_key(a);
+                }
+                for (_, t) in assoc {
+                    self.register_type_key(t);
+                }
+            }
+            TypeKey::Enum(tid) | TypeKey::EnumVariant(tid, _) | TypeKey::TypeAlias(tid) => {
                 self.enqueue_type(*tid);
             }
             TypeKey::Array(inner) | TypeKey::Optional(inner) => {
                 self.register_type_key(inner);
             }
-            TypeKey::Map(k, v) => {
+            TypeKey::Map(k, v) | TypeKey::Future(k, v) => {
                 self.register_type_key(k);
                 self.register_type_key(v);
             }
@@ -1390,6 +1552,17 @@ impl<'a> ReachState<'a> {
                 for e in elems {
                     self.register_type_key(e);
                 }
+            }
+            TypeKey::Function(params, ret, throws) => {
+                for (_, pty, _) in params {
+                    self.register_type_key(pty);
+                }
+                self.register_type_key(ret);
+                self.register_type_key(throws);
+            }
+            TypeKey::AssociatedTypeProjection { base, iface, .. } => {
+                self.register_type_key(base);
+                self.enqueue_type(*iface);
             }
             TypeKey::Null
             | TypeKey::Bool
@@ -1402,8 +1575,9 @@ impl<'a> ReachState<'a> {
             | TypeKey::LiteralBool(_)
             | TypeKey::LiteralString(_)
             | TypeKey::LiteralFloat(_)
-            | TypeKey::Function
-            | TypeKey::Future
+            | TypeKey::LiteralBigint(_)
+            | TypeKey::Resource
+            | TypeKey::PromptAst
             | TypeKey::Unknown
             | TypeKey::Never
             | TypeKey::Type
@@ -1465,7 +1639,7 @@ impl<'a> ReachState<'a> {
                 self.activate_impl_rules_for_nominal(tid);
             }
             LocalTypeDecl::Interface(iface) => {
-                self.register_type_key(&TypeKey::Interface(tid, Vec::new()));
+                self.register_type_key(&TypeKey::Interface(tid, Vec::new(), Vec::new()));
                 for f in &iface.fields {
                     self.visit_runtime_ty(&f.ty);
                 }
@@ -1504,6 +1678,7 @@ impl<'a> ReachState<'a> {
                 }
             }
             LocalTypeDecl::RecursiveTypeAlias { definition } => {
+                self.register_type_key(&TypeKey::TypeAlias(tid));
                 self.visit_realized_ty(definition);
             }
         }
@@ -1668,6 +1843,25 @@ impl<'a> ReachState<'a> {
         self.visit_ty_template(&rule.for_ty_pattern);
         for arg in &rule.interface_args {
             self.visit_ty_template(arg);
+        }
+        for (_, assoc_ty) in &rule.interface_assoc {
+            self.visit_ty_template(assoc_ty);
+        }
+        for param_bounds in &rule.generic_param_bounds {
+            for bound in param_bounds {
+                self.enqueue_type(bound.interface);
+                for arg in &bound.args {
+                    self.visit_ty_template(arg);
+                }
+                for (_, assoc_ty) in &bound.assoc {
+                    self.visit_ty_template(assoc_ty);
+                }
+            }
+        }
+        for slot in 0..rule.generic_arity {
+            self.register_type_key(&TypeKey::TypeArgRef(
+                u32::try_from(slot).expect("rule generic_arity fits u32"),
+            ));
         }
         for &(_, mfid) in &rule.methods {
             self.enqueue_func(mfid);
@@ -2237,7 +2431,11 @@ impl<'a> ReachState<'a> {
                 }
             };
 
-            let (block_count, stmt_count, body_type_slots, param_abis, ret_abi) =
+            let sig_type_params = mir_func
+                .signature
+                .as_ref()
+                .map_or(0, |s| s.type_param_names.len());
+            let (block_count, stmt_count, body_type_slots, body_req_type_args, param_abis, ret_abi) =
                 match &mir_func.kind {
                     MirFunctionKind::Bytecode(body) => {
                         let (param_abis, ret_abi) =
@@ -2246,6 +2444,7 @@ impl<'a> ReachState<'a> {
                             body.blocks.len(),
                             body.blocks.iter().map(|b| b.statements.len()).sum(),
                             body_max_type_arg_slots(body),
+                            body_required_type_args(body, sig_type_params),
                             param_abis,
                             ret_abi,
                         )
@@ -2254,14 +2453,11 @@ impl<'a> ReachState<'a> {
                         0,
                         0,
                         0,
+                        u16::try_from(sig_type_params).expect("sig_type_params fits u16"),
                         vec![CallValAbi::Boxed; mir_func.arity],
                         CallValAbi::Boxed,
                     ),
                 };
-            let sig_type_params = mir_func
-                .signature
-                .as_ref()
-                .map_or(0, |s| s.type_param_names.len());
             let type_arity = sig_type_params.max(body_type_slots);
 
             func_id_map.insert(key.clone(), id);
@@ -2272,6 +2468,7 @@ impl<'a> ReachState<'a> {
                 display_name,
                 is_closure,
                 type_arity,
+                body_required_type_args: body_req_type_args,
                 arity: mir_func.arity,
                 param_abis,
                 ret_abi,

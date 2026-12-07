@@ -39,18 +39,17 @@ use bex2_abi::{
 use bex2_heap_types::{
     ArrayObject, CellObject, ClassObject, EnumObject, EnumVariantObject, InstanceObject,
     InterfaceObject, MapEntriesObject, MapObject, Object, ObjectLayout, PackageObject,
-    RustInstanceData, RustInstanceObject, RustPayloadVTable, ThinPtr, TupleObject, TypeHead,
-    TypeObject, Value,
+    RustInstanceData, RustInstanceObject, RustPayloadVTable, ThinPtr, TupleObject,
+    TypeAliasObject, TypeHead, TypeObject, Value,
 };
 
 use crate::{
     json::{
         DecodeErr, FastDecodeErr, FastSerializeErr, JsonTy, SerializeErr,
         extract_decode_error_instance, json_node_to_dynamic_value, parse_json_map_key,
-        parse_serde_json_depth_fast, parse_serde_json_fast, resolve_class_in_packages,
-        stringify_json_value_fast, throw_json_decode_error, throw_json_parse_error,
-        throw_json_serialization_error, ty_accepts_null, ty_is_null, unwrap_nullable_jty,
-        value_to_serde_json_depth_fast,
+        parse_serde_json_depth_fast, parse_serde_json_fast, stringify_json_value_fast,
+        throw_json_decode_error, throw_json_parse_error, throw_json_serialization_error,
+        ty_accepts_null, ty_is_null, unwrap_nullable_jty, value_to_serde_json_depth_fast,
     },
     ops::{
         DispatchBinaryFast, FORMAT_MAX_NODES, FastHashErr, MAX_RECURSION_DEPTH, NeedsResumable,
@@ -2547,7 +2546,7 @@ impl HashStructuralDriver {
 #[derive(Clone)]
 enum OwnedJsonTy {
     Realized(RealizedTy<TypeHead>),
-    Template(TyTemplate),
+    Template(TyTemplate<TypeHead>),
     Dynamic,
 }
 
@@ -2939,13 +2938,7 @@ impl JsonDecodeDriver {
                         let borrowed_args: Vec<JsonTy<'_>> =
                             type_args.iter().map(OwnedJsonTy::as_borrowed).collect();
                         let kv = match unsafe {
-                            parse_json_map_key(
-                                w,
-                                &k,
-                                key_ty.as_borrowed(),
-                                &borrowed_args,
-                                *enclosing_pkg,
-                            )
+                            parse_json_map_key(w, &k, key_ty.as_borrowed(), &borrowed_args)
                         } {
                             Ok(kv) => kv,
                             Err(e) => {
@@ -3059,7 +3052,6 @@ impl JsonDecodeDriver {
                 &node,
                 eff_ty.as_borrowed(),
                 &borrowed_args,
-                enclosing_pkg,
                 self.frames.len(),
                 skip_top_custom_hook,
             )
@@ -3075,16 +3067,15 @@ impl JsonDecodeDriver {
             Err(FastDecodeErr::NeedsResumable) => {}
         }
 
-        // Only compound/hooked types (Class, List, Map, Tuple, Union) can return `NeedsResumable`.
+        // Only compound/hooked types (Class, List, Map, Tuple, Union, TypeAlias) can return `NeedsResumable`.
         match eff_ty {
             OwnedJsonTy::Realized(RealizedTy::Class(head, args)) => {
-                let class = unsafe { head.declaration.cast::<ClassObject>() };
+                let class = unsafe { head.declaration().cast::<ClassObject>() };
                 let child_args = args.into_iter().map(OwnedJsonTy::Realized).collect();
                 self.start_class(w, pool, node, class, child_args, skip_top_custom_hook)
             }
-            OwnedJsonTy::Template(TyTemplate::Class(qtn, args)) => {
-                let class = resolve_class_in_packages(enclosing_pkg, &qtn)
-                    .expect("parse_serde_json_depth_fast already validated Class");
+            OwnedJsonTy::Template(TyTemplate::Class(head, args)) => {
+                let class = unsafe { head.declaration().cast::<ClassObject>() };
                 let child_args: Vec<OwnedJsonTy> = args
                     .into_iter()
                     .map(|a| match a {
@@ -3096,6 +3087,18 @@ impl JsonDecodeDriver {
                     })
                     .collect();
                 self.start_class(w, pool, node, class, child_args, skip_top_custom_hook)
+            }
+            OwnedJsonTy::Realized(RealizedTy::TypeAlias(head))
+            | OwnedJsonTy::Template(TyTemplate::TypeAlias(head)) => {
+                let alias = unsafe { head.declaration().cast::<TypeAliasObject>().as_ref() };
+                self.pending_task = Some(DecodeTask {
+                    node,
+                    ty: OwnedJsonTy::Realized(alias.definition.clone()),
+                    type_args: Vec::new(),
+                    enclosing_pkg,
+                    skip_top_custom_hook,
+                });
+                None
             }
             OwnedJsonTy::Realized(RealizedTy::List(elem)) => {
                 self.start_array(
