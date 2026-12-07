@@ -417,6 +417,16 @@ pub struct Library {
     stat_refused_full: AtomicU64,
 }
 
+/// Libraries of this copy of the code not yet freed (debug builds report it
+/// in `stats` as `libraries_alive`, for the shutdown tests).
+static ALIVE: AtomicUsize = AtomicUsize::new(0);
+
+impl Drop for Library {
+    fn drop(&mut self) {
+        ALIVE.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// Successful starts of a library in this process (`stats` "generation").
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
@@ -496,6 +506,7 @@ impl Library {
             config.max_calls as usize
         };
         GENERATION.store(generation, Ordering::SeqCst);
+        ALIVE.fetch_add(1, Ordering::SeqCst);
         let lib = Arc::new(Self {
             engine,
             program: Arc::clone(&program),
@@ -571,7 +582,7 @@ impl Library {
     /// Counters for monitoring and tests, as JSON (every field of the old
     /// `baml_lib_stats`).
     pub fn stats(&self) -> Vec<u8> {
-        serde_json::json!({
+        let mut doc = serde_json::json!({
             "calls_in_flight": self.in_flight.load(Ordering::Relaxed),
             "max_calls": self.max_calls,
             "sync_inline": self.stat_sync_inline.load(Ordering::Relaxed),
@@ -584,9 +595,11 @@ impl Library {
             "results_kept": lock(&self.kept).len(),
             "handles": self.handles.len(),
             "deadlines": self.deadlines.armed(),
-        })
-        .to_string()
-        .into_bytes()
+        });
+        if cfg!(debug_assertions) {
+            doc["libraries_alive"] = ALIVE.load(Ordering::SeqCst).into();
+        }
+        doc.to_string().into_bytes()
     }
 
     /// Checks the target; returns what the call runs.
@@ -717,7 +730,7 @@ impl Library {
         // release them once this returns.
         let pinned = self.pin_call(&target, args);
         self.engine.submit(Box::new(CallReq {
-            lib: Arc::clone(self),
+            lib: Arc::downgrade(self),
             call,
             target,
             entry: None,
@@ -784,7 +797,7 @@ impl Library {
             Target::Callable(..) => (true, Some(self.pin_call(&target, args))),
         };
         let req: Box<dyn CallBody> = Box::new(CallReq {
-            lib: Arc::clone(self),
+            lib: Arc::downgrade(self),
             call,
             target,
             entry: None,
@@ -1238,7 +1251,10 @@ enum Target {
 }
 
 struct CallReq {
-    lib: Arc<Library>,
+    /// Weak: a task parked at shutdown is never resumed, so the call body on
+    /// its stack is never dropped; a strong reference would keep the whole
+    /// library (engine, scheduler, heap) alive for ever.
+    lib: Weak<Library>,
     call: u64,
     target: Target,
     /// The function value's entry, found on the worker when the call starts.
@@ -1263,25 +1279,26 @@ impl CallReq {
         if std::mem::replace(&mut self.args_read, true) {
             return;
         }
-        if self.lib.stopped.load(Ordering::SeqCst) {
+        let Some(lib) = self.lib.upgrade() else {
+            return;
+        };
+        if lib.stopped.load(Ordering::SeqCst) {
             // Objects alive at shutdown send no dropped events.
             return;
         }
-        self.lib
-            .report_unread_target_args(self.call, &self.target, &self.args);
+        lib.report_unread_target_args(self.call, &self.target, &self.args);
     }
 
     /// The function's name, for the debug hooks.
-    fn debug_name(&self) -> Option<&str> {
+    fn debug_name(&self, lib: &Library) -> Option<String> {
         match self.target {
-            Target::Export(f) => self.lib.program.function(f).map(|f| f.name.as_str()),
+            Target::Export(f) => lib.program.function(f).map(|f| f.name.clone()),
             Target::Callable(..) => None,
         }
     }
 
     /// Status, bytes and holds of a finished call (README, "Results").
-    fn status_of(&self, outcome: Outcome) -> (Status, Vec<u8>, Holds) {
-        let lib = &self.lib;
+    fn status_of(&self, lib: &Library, outcome: Outcome) -> (Status, Vec<u8>, Holds) {
         let program = &lib.program;
         let cause = self.ctl.cause();
         // An export's result is typed; a function value's is self-describing,
@@ -1368,14 +1385,18 @@ impl Drop for CallReq {
         let Some(delivery) = self.delivery.take() else {
             return;
         };
-        if self.lib.stopped.load(Ordering::SeqCst) {
+        let lib = self.lib.upgrade();
+        if lib
+            .as_ref()
+            .is_none_or(|l| l.stopped.load(Ordering::SeqCst))
+        {
             // Shutdown: only a blocked `call_sync` thread hears about it.
             if let Delivery::Waiter(slot) = delivery {
                 slot.shut_down();
             }
             return;
         }
-        self.lib.deliver(
+        lib.expect("checked above").deliver(
             self.call,
             &self.ctl,
             delivery,
@@ -1390,42 +1411,37 @@ impl Drop for CallReq {
 
 impl CallBody for CallReq {
     fn trampoline(&self) -> TrampolineFn {
-        match self.target {
-            Target::Export(f) => {
-                self.lib
-                    .program
-                    .function(f)
-                    .expect("checked at submit")
-                    .trampoline
-            }
-            Target::Callable(..) => self.entry.expect("set when the arguments were decoded"),
-        }
+        self.entry.expect("set when the arguments were decoded")
     }
 
     fn decode(&mut self, cx: &mut Cx, args: &mut Vec<Value>) -> Result<(), String> {
         self.args_read = true;
         debug_delay(DebugPoint::Decode);
+        let lib = self.lib.upgrade().ok_or("the library is shutting down")?;
         if cfg!(debug_assertions)
-            && let Some(name) = self.debug_name()
+            && let Some(name) = self.debug_name(&lib)
         {
-            debug_panic(false, name);
+            debug_panic(false, &name);
         }
         // Async arguments are read as of their pin; sync ones as they are named.
         let at = self.pinned.as_ref().map_or(Accepted::NOW, |p| p.at);
         let inputs = Inputs {
-            program: &self.lib.program,
-            handles: &self.lib.handles,
+            program: &lib.program,
+            handles: &lib.handles,
             call: self.call,
             at,
         };
         let r = match &self.target {
-            Target::Export(func) => decode_arguments(&inputs, cx, *func, &self.args, args),
+            Target::Export(func) => {
+                self.entry = lib.program.function(*func).map(|f| f.trampoline);
+                decode_arguments(&inputs, cx, *func, &self.args, args)
+            }
             Target::Callable(handle, fn_ty) => {
                 let handle = *handle;
                 decode_callable_arguments(&inputs, cx, fn_ty, &self.args, args).and_then(|()| {
                     // Read after the last allocation of decoding, so the value
                     // is where the collector last put it.
-                    let (value, _) = self.lib.handles.resolve(handle, at).ok_or(
+                    let (value, _) = lib.handles.resolve(handle, at).ok_or(
                         "the function value's handle was released before the call started",
                     )?;
                     let (entry, first) = callable_entry(value)?;
@@ -1446,14 +1462,20 @@ impl CallBody for CallReq {
     fn finish(mut self: Box<Self>, _cx: &mut Cx, outcome: Outcome) {
         // Arguments never decoded (cancelled, timed out or refused first).
         self.settle_args();
+        let Some(lib) = self.lib.upgrade() else {
+            // The library is gone (cannot happen while a worker runs this,
+            // shutdown joins the workers first); nothing to deliver to.
+            drop(self.delivery.take());
+            return;
+        };
         if cfg!(debug_assertions)
-            && let Some(name) = self.debug_name()
+            && let Some(name) = self.debug_name(&lib)
         {
-            debug_panic(true, name);
+            debug_panic(true, &name);
         }
-        let end = self.status_of(outcome);
+        let end = self.status_of(&lib, outcome);
         if let Some(delivery) = self.delivery.take() {
-            self.lib.deliver(self.call, &self.ctl, delivery, end);
+            lib.deliver(self.call, &self.ctl, delivery, end);
         }
     }
 

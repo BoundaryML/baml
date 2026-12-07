@@ -2327,6 +2327,11 @@ fn shutdown_with_calls_in_flight_and_kept_results() {
         assert_eq!(st[key], 0, "{key}: {st}");
     }
     assert_eq!(host.cancel(sleeping[0]), UNKNOWN_CALL);
+    // The tasks parked at shutdown keep nothing of the old library alive:
+    // its engine, scheduler and heap were freed (debug builds count them).
+    if cfg!(debug_assertions) {
+        assert_eq!(host.stats()["libraries_alive"], 1, "{}", host.stats());
+    }
     assert_eq!(host.run("nap", &int_arg(5)), (RETURNED, i64b(5)));
     assert_eq!(host.sync("echo_int", &int_arg(9)), (RETURNED, i64b(9)));
     host.shutdown();
