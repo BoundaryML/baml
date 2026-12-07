@@ -151,7 +151,9 @@ pub(crate) struct RuntimeFuncs {
     pub shield_enter: RuntimeCallSpec,
     pub shield_exit: RuntimeCallSpec,
 
-    pub spawn_plan: RuntimeCallSpec,
+    pub spawn_closure: RuntimeCallSpec,
+    pub spawn_plan_direct: RuntimeCallSpec,
+    pub yield_task: RuntimeCallSpec,
     pub await_slow: RuntimeCallSpec,
     pub await_any: RuntimeCallSpec,
     pub sleep: RuntimeCallSpec,
@@ -183,12 +185,11 @@ pub(crate) struct RuntimeFuncs {
     pub native_abi: Option<NativeAbiRuntimeFuncs>,
 }
 
-/// Optional BEP-092 async C-ABI hooks exported by `bex2_runtime/src/native_abi.rs`.
+/// Optional BEP-092 async C-ABI hooks exported by `bex2_scheduler` / `bex2_runtime`.
 #[derive(Debug, Clone)]
 pub(crate) struct NativeAbiRuntimeFuncs {
-    pub io_wait: RuntimeCallSpec,
-    pub async_poll: RuntimeCallSpec,
-    pub async_drop: RuntimeCallSpec,
+    /// Stack-safe naked stub switching to `OSWorker.scheduler_sp` before polling.
+    pub async_await: RuntimeCallSpec,
 }
 
 /// Constructs a C-ABI [`AbiParam`], attaching `uext` (`ArgumentExtension::Uext`)
@@ -247,14 +248,7 @@ impl RuntimeFuncs {
 
         // Naked `return_to_scheduler` stubs: NEVER wrapped in anchor stubs so
         // SwitchFrame sits directly below the compiled BAML caller frame!
-        let spawn_plan = decl_raw(
-            module,
-            c_conv,
-            "baml_rt_spawn_plan",
-            &[p, p, p],
-            &[p, p],
-            false,
-        )?;
+        let yield_task = decl_raw(module, c_conv, "baml_rt_yield", &[], &[], false)?;
         let await_slow = decl_raw(
             module,
             c_conv,
@@ -300,21 +294,12 @@ impl RuntimeFuncs {
 
         let native_abi = if needs_native_async {
             Some(NativeAbiRuntimeFuncs {
-                io_wait: decl_raw(module, c_conv, "baml_rt_io_wait", &[p, p], &[p, p], false)?,
-                async_poll: decl_raw(
+                async_await: decl_raw(
                     module,
                     c_conv,
-                    "baml_native_rt_async_poll",
-                    &[p, p, p],
-                    &[p],
-                    true,
-                )?,
-                async_drop: decl_raw(
-                    module,
-                    c_conv,
-                    "baml_native_rt_async_drop",
-                    &[p],
-                    &[],
+                    "baml_rt_async_await",
+                    &[p, p],
+                    &[p, p],
                     false,
                 )?,
             })
@@ -364,8 +349,8 @@ impl RuntimeFuncs {
                 true,
             )?,
             collect: decl("baml_rt_collect", &[p], None, true)?,
-            safepoint_or_overflow: decl("baml_rt_safepoint_or_overflow", &[p], None, true)?,
-            safepoint_poll: decl("baml_rt_safepoint_poll", &[p], None, true)?,
+            safepoint_or_overflow: decl("baml_rt_safepoint_or_overflow", &[p], Some(i8_t), true)?,
+            safepoint_poll: decl("baml_rt_safepoint_poll", &[p], Some(i8_t), true)?,
 
             string_concat: decl("baml_rt_string_concat", &[p, p, p, p, p, p], None, true)?,
             string_len: decl("baml_rt_string_len", &[p, p], Some(p), false)?,
@@ -526,7 +511,9 @@ impl RuntimeFuncs {
             shield_enter: decl("baml_rt_shield_enter", &[p], None, false)?,
             shield_exit: decl("baml_rt_shield_exit", &[p], None, false)?,
 
-            spawn_plan,
+            spawn_closure: decl("baml_rt_spawn_closure", &[p, p, p, p], None, true)?,
+            spawn_plan_direct: decl("baml_rt_spawn_plan_direct", &[p, p, p, p, p], None, true)?,
+            yield_task,
             await_slow,
             await_any,
             sleep,
@@ -662,6 +649,8 @@ impl RuntimeFuncs {
             &self.bigint_binop,
             &self.bigint_cmp,
             &self.bigint_neg,
+            &self.spawn_closure,
+            &self.spawn_plan_direct,
             &self.cancel_token_new,
             &self.cancel_token_any,
             &self.semaphore_new,
@@ -669,16 +658,9 @@ impl RuntimeFuncs {
             &self.sync_held,
             &self.sync_enter,
         ];
-        let mut specs: Vec<&RuntimeCallSpec> = all
-            .into_iter()
+        all.into_iter()
             .filter(|s| s.anchor_func_id.is_some())
-            .collect();
-        if let Some(native) = &self.native_abi
-            && native.async_poll.anchor_func_id.is_some()
-        {
-            specs.push(&native.async_poll);
-        }
-        specs
+            .collect()
     }
 }
 

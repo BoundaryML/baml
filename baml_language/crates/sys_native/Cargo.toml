@@ -54,7 +54,7 @@ futures = { workspace = true }
 getrandom = { workspace = true }
 http-body-util = { workspace = true, optional = true }
 hyper = { workspace = true, optional = true }
-hyper-util = { workspace = true, optional = true }
+hyper-util = { workspace = true, optional = true, features = [ "server", "server-auto", "tokio" ] }
 indexmap = { workspace = true }
 jiff = { workspace = true }
 libc = { workspace = true }

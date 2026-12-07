@@ -17,4 +17,8 @@ workspace = true
 
 [dependencies]
 baml_native_rt = { workspace = true }
+bex2_blocking = { workspace = true }
 std_common_bindings = { workspace = true }
+
+[dev-dependencies]
+bex2_runtime = { workspace = true }

@@ -30,13 +30,14 @@ use bex2_abi::{
     FUTURE_VALUE_OFFSET, INSTANCE_CLASS_OFFSET, INSTANCE_IDENTITY_ID_OFFSET, INSTANCE_SLOTS_OFFSET,
     INSTANCE_TYPE_ARGS_OFFSET, INSTANCE_TYPE_TAG_OFFSET, LARGE_OBJECT_THRESHOLD, MAP_LEN_OFFSET,
     OBJECT_HEADER_LAYOUT_OFFSET, OS_WORKER_ALLOCATION_CURSOR_OFFSET,
-    OS_WORKER_ALLOCATION_LIMIT_OFFSET, OS_WORKER_CARD_TABLE_BIAS_OFFSET,
-    OS_WORKER_GLOBALS_PTR_OFFSET, OS_WORKER_HANDLING_CTX_OFFSET, OS_WORKER_HAS_EXCEPTION_OFFSET,
-    OS_WORKER_STACK_LIMIT_OFFSET, OS_WORKER_THROWN_CONTEXT_OFFSET, OS_WORKER_THROWN_VALUE_OFFSET,
-    PANIC_BIT, RAW_FUNCTION_ENTRY_OFFSET, RUST_INSTANCE_TYPE_TAG_OFFSET, RtTrap, TAG_OBJ_CELL,
-    TAG_OBJ_FUNCTION, TAG_OBJ_STRING, TAG_OBJ_TYPE, TUPLE_DATA_OFFSET, TUPLE_LEN_OFFSET,
-    TUPLE_SLOT_SIZE, TUPLE_SLOT_VALUE_OFFSET, TYPE_ID_MASK, VALUE_HEADER_OFFSET,
-    VALUE_PAYLOAD_OFFSET, VALUE_SIZE, WORD_SIZE, instance_alloc_size, truncate_enum_tag,
+    OS_WORKER_ALLOCATION_LIMIT_OFFSET, OS_WORKER_ASYNC_FAST_RESULT_OFFSET,
+    OS_WORKER_CARD_TABLE_BIAS_OFFSET, OS_WORKER_GLOBALS_PTR_OFFSET, OS_WORKER_HANDLING_CTX_OFFSET,
+    OS_WORKER_HAS_EXCEPTION_OFFSET, OS_WORKER_STACK_LIMIT_OFFSET, OS_WORKER_THROWN_CONTEXT_OFFSET,
+    OS_WORKER_THROWN_VALUE_OFFSET, PANIC_BIT, RAW_FUNCTION_ENTRY_OFFSET,
+    RUST_INSTANCE_TYPE_TAG_OFFSET, RtTrap, TAG_OBJ_CELL, TAG_OBJ_FUNCTION, TAG_OBJ_STRING,
+    TAG_OBJ_TYPE, TUPLE_DATA_OFFSET, TUPLE_LEN_OFFSET, TUPLE_SLOT_SIZE, TUPLE_SLOT_VALUE_OFFSET,
+    TYPE_ID_MASK, VALUE_HEADER_OFFSET, VALUE_PAYLOAD_OFFSET, VALUE_SIZE, WORD_SIZE,
+    instance_alloc_size, truncate_enum_tag,
 };
 use bex2_heap_types::{FUTURE_READY, ObjectLayout, TruncatedTypeTag, TypeTag};
 use cranelift_codegen::{
@@ -1151,12 +1152,27 @@ impl<'a> FuncLowerer<'a, '_> {
             self.emit_sync_handling_ctx(mir_bb.handling);
             let unwind = self.validate_unwind(mir_bb.unwind)?;
 
-            for stmt in &mir_bb.statements {
+            // Detect modifier-free plain `spawn { body }` where `Plan.new` was
+            // inlined into `Aggregate::Class(Plan, [body, _, [], [], false])`:
+            // skip the dead Plan & empty-array allocations and emit direct C-ABI
+            // `baml_rt_spawn_closure(worker, body_hdr, body_pay, out_ptr)`.
+            let plain_spawn = self.try_match_plain_spawn_in_block(bb_idx);
+
+            for (stmt_idx, stmt) in mir_bb.statements.iter().enumerate() {
+                if let Some(ps) = &plain_spawn
+                    && ps.skip_stmts.contains(&stmt_idx)
+                {
+                    continue;
+                }
                 self.lower_statement(&stmt.kind, unwind)?;
             }
 
             if let Some(term) = &mir_bb.terminator {
-                self.lower_terminator(bb_idx, term, unwind)?;
+                if let (Some(ps), Terminator::Spawn { future, resume, .. }) = (&plain_spawn, term) {
+                    self.lower_plain_spawn_closure(&ps.body_operand, future, *resume, unwind)?;
+                } else {
+                    self.lower_terminator(bb_idx, term, unwind)?;
+                }
             } else {
                 self.builder.ins().trap(ir::TrapCode::unwrap_user(1));
             }
@@ -1193,8 +1209,22 @@ impl<'a> FuncLowerer<'a, '_> {
         self.builder.switch_to_block(slow_bb);
         let w_slow = self.mutator();
         let fref = self.func_ref(self.symbols.runtime.safepoint_or_overflow.call_target());
-        let _ = self.builder.ins().call(fref, &[w_slow]);
+        let call = self.builder.ins().call(fref, &[w_slow]);
+        let should_yield = self.builder.inst_results(call)[0];
         self.emit_exception_check(None);
+        let do_yield = self
+            .builder
+            .ins()
+            .icmp_imm_s(IntCC::NotEqual, should_yield, 0);
+        let yield_bb = self.builder.create_block();
+        self.builder.set_cold_block(yield_bb);
+        self.builder
+            .ins()
+            .brif(do_yield, yield_bb, &[], cont_bb, &[]);
+
+        self.builder.switch_to_block(yield_bb);
+        let yfref = self.func_ref(self.symbols.runtime.yield_task.call_target());
+        let _ = self.builder.ins().call(yfref, &[]);
         self.builder.ins().jump(cont_bb, &[]);
 
         self.builder.switch_to_block(cont_bb);
@@ -1204,7 +1234,9 @@ impl<'a> FuncLowerer<'a, '_> {
     /// tests the sign bit of `worker.stack_limit` (`limit < 0` signed -> cold call
     /// `baml_rt_safepoint_poll`). Poisoning `stack_limit = usize::MAX` sets bit 63
     /// without disturbing positive user-space stack limits, and `baml_rt_safepoint_poll`
-    /// never throws `StackOverflow`.
+    /// never throws `StackOverflow`. If cooperative preemption was requested, the cold
+    /// block calls naked `baml_rt_yield()` directly from compiled code (zero Rust frames
+    /// on `BexTaskStack`).
     fn emit_backedge_safepoint_poll(&mut self) {
         let mem = MemFlagsData::trusted();
         let w = self.mutator();
@@ -1229,7 +1261,21 @@ impl<'a> FuncLowerer<'a, '_> {
         self.builder.switch_to_block(poll_bb);
         let w_slow = self.mutator();
         let fref = self.func_ref(self.symbols.runtime.safepoint_poll.call_target());
-        let _ = self.builder.ins().call(fref, &[w_slow]);
+        let call = self.builder.ins().call(fref, &[w_slow]);
+        let should_yield = self.builder.inst_results(call)[0];
+        let do_yield = self
+            .builder
+            .ins()
+            .icmp_imm_s(IntCC::NotEqual, should_yield, 0);
+        let yield_bb = self.builder.create_block();
+        self.builder.set_cold_block(yield_bb);
+        self.builder
+            .ins()
+            .brif(do_yield, yield_bb, &[], cont_bb, &[]);
+
+        self.builder.switch_to_block(yield_bb);
+        let yfref = self.func_ref(self.symbols.runtime.yield_task.call_target());
+        let _ = self.builder.ins().call(yfref, &[]);
         self.builder.ins().jump(cont_bb, &[]);
 
         self.builder.switch_to_block(cont_bb);
@@ -4268,10 +4314,11 @@ impl<'a> FuncLowerer<'a, '_> {
                     .builder
                     .ins()
                     .iconst(types::I64, packed_slots.cast_signed());
-                let fref = self.func_ref(self.symbols.runtime.spawn_plan.call_target());
-                let call = self.builder.ins().call(fref, &[ph, pp, packed_val]);
-                let results = self.builder.inst_results(call);
-                let fut_val = self.pack_val(results[0], results[1]);
+                let m = self.mutator();
+                let fut_val = self.call_rt_out(
+                    self.symbols.runtime.spawn_plan_direct.call_target(),
+                    &[m, ph, pp, packed_val],
+                );
                 self.emit_exception_check(eff_unwind);
                 self.write_place(future, fut_val, eff_unwind)?;
                 self.builder.ins().jump(self.blocks[resume.0], &[]);
@@ -4373,7 +4420,7 @@ impl<'a> FuncLowerer<'a, '_> {
 
     /// Dynamically resolves `baml.spawn.Plan<T, E>` slot indices (`body`,
     /// `semaphores`, `cancel_tokens`, `root`) from its `LocalClassDecl`, packing
-    /// them into 4 x `u16` fields inside one `u64` for `baml_rt_spawn_plan`.
+    /// them into 4 x `u16` fields inside one `u64` for `baml_rt_spawn_plan_direct`.
     fn resolve_plan_packed_slots(&self) -> Result<u64, UnsupportedMir> {
         let Some(plan_tid) = self.reach.concurrency_types.plan_class else {
             return Err(self.unsupported(
@@ -4409,6 +4456,348 @@ impl<'a> FuncLowerer<'a, '_> {
             | ((sem_slot & 0xFFFF) << 16)
             | ((tok_slot & 0xFFFF) << 32)
             | ((root_slot & 0xFFFF) << 48))
+    }
+
+    /// Detects a modifier-free `spawn { body }` where `Plan.new` was inlined in
+    /// `bb_idx` as `AggregateKind::Class(Plan, [body, _, [], [], false])` and
+    /// immediately consumed by `Terminator::Spawn { plan, .. }` with no other
+    /// references to the `Plan` local (or its empty `[]` array locals) in the function.
+    fn try_match_plain_spawn_in_block(&self, bb_idx: usize) -> Option<PlainSpawnMatch> {
+        let mir_bb = &self.body.blocks[bb_idx];
+        let Some(Terminator::Spawn { plan, .. }) = &mir_bb.terminator else {
+            return None;
+        };
+        let plan_local = match plan {
+            Operand::Copy(Place::Local(l)) | Operand::Move(Place::Local(l)) => *l,
+            _ => return None,
+        };
+
+        let plan_tid = self.reach.concurrency_types.plan_class?;
+        let (_, td) = self.program.type_def(plan_tid);
+        let LocalTypeDecl::Class(cls) = &td.decl else {
+            return None;
+        };
+        let body_idx = cls.fields.iter().position(|f| f.name.as_str() == "body")?;
+        let sem_idx = cls
+            .fields
+            .iter()
+            .position(|f| f.name.as_str() == "semaphores")?;
+        let tok_idx = cls
+            .fields
+            .iter()
+            .position(|f| f.name.as_str() == "cancel_tokens")?;
+        let root_idx = cls.fields.iter().position(|f| f.name.as_str() == "root")?;
+
+        // Find the `Plan` construction statement in `bb_idx`, ensuring only `Nop`/`Drop`
+        // statements follow it so evaluating `body_operand` at terminator time is exact.
+        let mut plan_stmt_idx = None;
+        for (i, stmt) in mir_bb.statements.iter().enumerate().rev() {
+            match &stmt.kind {
+                StatementKind::Nop | StatementKind::Drop(_) => {}
+                StatementKind::Assign {
+                    destination: Place::Local(l),
+                    value:
+                        Rvalue::Aggregate {
+                            kind: AggregateKind::Class { class, .. },
+                            fields,
+                        },
+                } if *l == plan_local
+                    && *class == plan_tid
+                    && fields.len() > body_idx.max(sem_idx).max(tok_idx).max(root_idx) =>
+                {
+                    plan_stmt_idx = Some(i);
+                    break;
+                }
+                _ => return None,
+            }
+        }
+        let plan_stmt_idx = plan_stmt_idx?;
+        let StatementKind::Assign {
+            value: Rvalue::Aggregate { fields, .. },
+            ..
+        } = &mir_bb.statements[plan_stmt_idx].kind
+        else {
+            return None;
+        };
+
+        // `plan_local` must be mentioned ONLY by its definition (`plan_stmt_idx`) and
+        // by `bb_idx`'s `Terminator::Spawn` (and optionally `Drop(plan_local)`).
+        if self.count_local_non_drop_mentions(plan_local) != 2 {
+            return None;
+        }
+
+        // Verify `root == false`.
+        let mut skip_stmts = vec![plan_stmt_idx];
+        let is_root_false = match &fields[root_idx] {
+            Operand::Constant(Constant::Bool(false)) => true,
+            Operand::Copy(Place::Local(rl)) | Operand::Move(Place::Local(rl)) => {
+                if let Some(s_idx) =
+                    self.find_single_use_bool_false_stmt(bb_idx, plan_stmt_idx, *rl)
+                {
+                    skip_stmts.push(s_idx);
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        };
+        if !is_root_false {
+            return None;
+        }
+
+        // Verify `semaphores == []` and `cancel_tokens == []`.
+        for arr_op in [&fields[sem_idx], &fields[tok_idx]] {
+            let (Operand::Copy(Place::Local(al)) | Operand::Move(Place::Local(al))) = arr_op else {
+                return None;
+            };
+            let arr_stmt_idx = self.find_single_use_empty_array_stmt(bb_idx, plan_stmt_idx, *al)?;
+            skip_stmts.push(arr_stmt_idx);
+        }
+
+        Some(PlainSpawnMatch {
+            body_operand: fields[body_idx].clone(),
+            skip_stmts,
+        })
+    }
+
+    fn find_single_use_empty_array_stmt(
+        &self,
+        bb_idx: usize,
+        before_stmt: usize,
+        target: Local,
+    ) -> Option<usize> {
+        if self.count_local_non_drop_mentions(target) != 2 {
+            return None;
+        }
+        let mir_bb = &self.body.blocks[bb_idx];
+        for i in (0..before_stmt).rev() {
+            match &mir_bb.statements[i].kind {
+                StatementKind::Assign {
+                    destination: Place::Local(l),
+                    value:
+                        Rvalue::Aggregate {
+                            kind: AggregateKind::Array,
+                            fields,
+                        },
+                } if *l == target && fields.is_empty() => return Some(i),
+                StatementKind::Assign {
+                    destination: Place::Local(l),
+                    value: Rvalue::Array(_, elems),
+                } if *l == target && elems.is_empty() => return Some(i),
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn find_single_use_bool_false_stmt(
+        &self,
+        bb_idx: usize,
+        before_stmt: usize,
+        target: Local,
+    ) -> Option<usize> {
+        if self.count_local_non_drop_mentions(target) != 2 {
+            return None;
+        }
+        let mir_bb = &self.body.blocks[bb_idx];
+        for i in (0..before_stmt).rev() {
+            if let StatementKind::Assign {
+                destination: Place::Local(l),
+                value: Rvalue::Use(Operand::Constant(Constant::Bool(false))),
+            } = &mir_bb.statements[i].kind
+                && *l == target
+            {
+                return Some(i);
+            }
+        }
+        None
+    }
+
+    fn count_local_non_drop_mentions(&self, target: Local) -> usize {
+        fn count_place(p: &Place, target: Local) -> usize {
+            match p {
+                Place::Local(l) => usize::from(*l == target),
+                Place::Capture(_) => 0,
+                Place::Deref(cell) => usize::from(cell.local() == Some(target)),
+                Place::Field { base, .. } => count_place(base, target),
+                Place::Index { base, index, .. } => {
+                    count_place(base, target) + usize::from(*index == target)
+                }
+            }
+        }
+        fn count_op(op: &Operand, target: Local) -> usize {
+            match op {
+                Operand::Copy(p) | Operand::Move(p) => count_place(p, target),
+                Operand::Constant(_) => 0,
+            }
+        }
+        let mut count = 0usize;
+        for bb in &self.body.blocks {
+            for stmt in &bb.statements {
+                match &stmt.kind {
+                    StatementKind::Nop | StatementKind::Drop(_) => {}
+                    StatementKind::FreshCell { local, .. } => {
+                        count += usize::from(*local == target);
+                    }
+                    StatementKind::StoreGlobal { value, .. } => {
+                        count += count_op(value, target);
+                    }
+                    StatementKind::VirtualFieldStore {
+                        receiver, value, ..
+                    } => {
+                        count += count_op(receiver, target) + count_op(value, target);
+                    }
+                    StatementKind::Intrinsic { args, .. } => {
+                        for a in args {
+                            count += count_op(a, target);
+                        }
+                    }
+                    StatementKind::Assign { destination, value } => {
+                        count += count_place(destination, target);
+                        match value {
+                            Rvalue::Use(op)
+                            | Rvalue::Narrow(op)
+                            | Rvalue::Widen(op)
+                            | Rvalue::UnaryOp { operand: op, .. }
+                            | Rvalue::Convert { operand: op, .. }
+                            | Rvalue::IsType { operand: op, .. }
+                            | Rvalue::IsTypeTag { operand: op, .. }
+                            | Rvalue::SatisfiesBound { ty: op, .. }
+                            | Rvalue::MakeBoundMethod { receiver: op, .. }
+                            | Rvalue::MakeVirtualBoundMethod { receiver: op, .. }
+                            | Rvalue::VirtualFieldAccess { receiver: op, .. }
+                            | Rvalue::MakeGenericFunctionFromValue { value: op, .. } => {
+                                count += count_op(op, target);
+                            }
+                            Rvalue::IsOmitted(p)
+                            | Rvalue::Take(p)
+                            | Rvalue::Discriminant(p)
+                            | Rvalue::TypeTag(p)
+                            | Rvalue::Len(p) => {
+                                count += count_place(p, target);
+                            }
+                            Rvalue::BinaryOp { left, right, .. } => {
+                                count += count_op(left, target) + count_op(right, target);
+                            }
+                            Rvalue::ConcatStrings(ops)
+                            | Rvalue::Array(_, ops)
+                            | Rvalue::Aggregate { fields: ops, .. }
+                            | Rvalue::MakeClosure { captures: ops, .. }
+                            | Rvalue::MakeVirtualFunction { type_args: ops, .. }
+                            | Rvalue::Heap { args: ops, .. } => {
+                                for o in ops {
+                                    count += count_op(o, target);
+                                }
+                            }
+                            Rvalue::Map(_, _, entries) => {
+                                for (k, v) in entries {
+                                    count += count_op(k, target) + count_op(v, target);
+                                }
+                            }
+                            Rvalue::TraceHookSettings { .. }
+                            | Rvalue::Uint8Array(_)
+                            | Rvalue::MakeGenericFunction { .. }
+                            | Rvalue::LoadType { .. }
+                            | Rvalue::CurrentPackage => {}
+                        }
+                    }
+                }
+            }
+            if let Some(term) = &bb.terminator {
+                match term {
+                    Terminator::Goto { .. } | Terminator::Return | Terminator::Unreachable => {}
+                    Terminator::Branch { condition, .. } => count += count_op(condition, target),
+                    Terminator::NarrowBind {
+                        source,
+                        destination,
+                        ..
+                    } => {
+                        count += count_op(source, target) + usize::from(*destination == target);
+                    }
+                    Terminator::Switch { discriminant, .. } => {
+                        count += count_op(discriminant, target);
+                    }
+                    Terminator::Throw { value } => count += count_op(value, target),
+                    Terminator::Rethrow { value, context } => {
+                        count += count_op(value, target) + count_op(context, target);
+                    }
+                    Terminator::Call {
+                        callee,
+                        args,
+                        destination,
+                        ..
+                    }
+                    | Terminator::CallValue {
+                        callee,
+                        args,
+                        destination,
+                        ..
+                    } => {
+                        count += count_op(callee, target) + count_place(destination, target);
+                        for a in args {
+                            count += count_op(a, target);
+                        }
+                    }
+                    Terminator::VirtualCall {
+                        args, destination, ..
+                    } => {
+                        count += count_place(destination, target);
+                        for a in args {
+                            count += count_op(a, target);
+                        }
+                    }
+                    Terminator::Spawn { plan, future, .. } => {
+                        count += count_op(plan, target) + count_place(future, target);
+                    }
+                    Terminator::Await {
+                        future,
+                        destination,
+                        ..
+                    } => {
+                        count += count_place(future, target) + count_place(destination, target);
+                    }
+                    Terminator::HeapCall {
+                        type_args,
+                        args,
+                        destination,
+                        ..
+                    } => {
+                        count += count_place(destination, target);
+                        for ta in type_args {
+                            count += count_op(ta, target);
+                        }
+                        for a in args {
+                            count += count_op(a, target);
+                        }
+                    }
+                }
+            }
+        }
+        count
+    }
+
+    /// Lowers a modifier-free `spawn { body }` directly to C-ABI
+    /// `baml_rt_spawn_closure(worker, body_hdr, body_pay, out_ptr)` (zero `Plan`
+    /// allocation, zero `SwitchFrame` context switch!).
+    fn lower_plain_spawn_closure(
+        &mut self,
+        body_operand: &Operand,
+        future: &Place,
+        resume: BlockId,
+        eff_unwind: Option<ValidUnwindTarget>,
+    ) -> Result<(), UnsupportedMir> {
+        let body_val = self.lower_operand(body_operand, eff_unwind)?;
+        let (bh, bp) = self.unpack_val(body_val);
+        let m = self.mutator();
+        let fut_val = self.call_rt_out(
+            self.symbols.runtime.spawn_closure.call_target(),
+            &[m, bh, bp],
+        );
+        self.emit_exception_check(eff_unwind);
+        self.write_place(future, fut_val, eff_unwind)?;
+        self.builder.ins().jump(self.blocks[resume.0], &[]);
+        Ok(())
     }
 
     fn optional_class_ptr(&mut self, tid: Option<TypeDefId>) -> ir::Value {
@@ -6021,77 +6410,53 @@ impl<'a> FuncLowerer<'a, '_> {
                 let op_ptr = self.builder.inst_results(start_call)[0];
                 self.emit_exception_check(unwind);
 
+                // Optimistic immediate-completion fast path: if the start shim completed
+                // synchronously (e.g., ready non-blocking `TcpStream._write_some` or
+                // keep-alive `TcpStream._read`), it writes the result to
+                // `worker.ext.async_fast_result` and returns null `op_ptr`, bypassing
+                // `baml_rt_async_await` and `SwitchFrame` entirely!
+                let fast_blk = self.builder.create_block();
+                let slow_blk = self.builder.create_block();
+                let done_blk = self.builder.create_block();
+                self.builder.append_block_param(done_blk, types::I128);
+
+                self.builder
+                    .ins()
+                    .brif(op_ptr, slow_blk, &[], fast_blk, &[]);
+
+                self.builder.switch_to_block(fast_blk);
+                self.builder.seal_block(fast_blk);
+                let fast_off = i32::try_from(OS_WORKER_ASYNC_FAST_RESULT_OFFSET).unwrap();
+                let fast_val = self.load_value_at(w, fast_off);
+                let null_val = self.null_val();
+                self.store_value_at(w, fast_off, null_val);
+                self.builder.ins().jump(done_blk, &[fast_val.into()]);
+
+                self.builder.switch_to_block(slow_blk);
+                self.builder.seal_block(slow_blk);
+                // Single stack-safe naked call: immediately switches to `OSWorker.scheduler_sp`
+                // (8 MiB OS stack) BEFORE polling the Rust `Future` so `BexTaskStack` stays
+                // 100% free of Rust frames and re-polls directly on `scheduler_sp` across wakeups!
                 let native_rt = self
                     .symbols
                     .runtime
                     .native_abi
                     .as_ref()
                     .expect("native_abi runtime symbols declared");
-                let poll_target = native_rt.async_poll.call_target();
-                let wait_target = native_rt.io_wait.call_target();
-                let drop_target = native_rt.async_drop.call_target();
-
-                let out_slot = self.alloc_value_slot();
-                let poll_bb = self.builder.create_block();
-                let not_done_bb = self.builder.create_block();
-                let threw_bb = self.builder.create_block();
-                let wait_bb = self.builder.create_block();
-                let cancel_bb = self.builder.create_block();
-                let done_bb = self.builder.create_block();
-                self.builder.set_cold_block(threw_bb);
-                self.builder.set_cold_block(cancel_bb);
-
-                self.builder.ins().jump(poll_bb, &[]);
-
-                self.builder.switch_to_block(poll_bb);
-                let w_poll = self.mutator();
-                let out_addr = self.builder.ins().stack_addr(types::I64, out_slot, 0);
-                let poll_fref = self.func_ref(poll_target);
-                let poll_call = self
-                    .builder
-                    .ins()
-                    .call(poll_fref, &[w_poll, op_ptr, out_addr]);
-                let status = self.builder.inst_results(poll_call)[0];
-                let is_done = self.builder.ins().icmp_imm_s(IntCC::Equal, status, 0);
-                self.builder
-                    .ins()
-                    .brif(is_done, done_bb, &[], not_done_bb, &[]);
-
-                self.builder.switch_to_block(not_done_bb);
-                let is_threw = self.builder.ins().icmp_imm_s(IntCC::Equal, status, 2);
-                self.builder
-                    .ins()
-                    .brif(is_threw, threw_bb, &[], wait_bb, &[]);
-
-                self.builder.switch_to_block(threw_bb);
-                self.emit_unwind_transfer(unwind);
-
-                self.builder.switch_to_block(wait_bb);
                 let shielded_imm = self
                     .builder
                     .ins()
                     .iconst(types::I64, i64::from(self.current_block_shielded));
-                let wait_fref = self.func_ref(wait_target);
-                let _ = self.builder.ins().call(wait_fref, &[op_ptr, shielded_imm]);
-                let w_after = self.mutator();
-                let has_exc = self.builder.ins().load(
-                    types::I64,
-                    MemFlagsData::trusted(),
-                    w_after,
-                    i32::try_from(OS_WORKER_HAS_EXCEPTION_OFFSET).unwrap(),
-                );
-                let did_cancel = self.builder.ins().icmp_imm_s(IntCC::NotEqual, has_exc, 0);
-                self.builder
-                    .ins()
-                    .brif(did_cancel, cancel_bb, &[], poll_bb, &[]);
+                let await_fref = self.func_ref(native_rt.async_await.call_target());
+                let call = self.builder.ins().call(await_fref, &[op_ptr, shielded_imm]);
+                let results = self.builder.inst_results(call);
+                let res_val = self.pack_val(results[0], results[1]);
+                self.emit_exception_check(unwind);
+                self.builder.ins().jump(done_blk, &[res_val.into()]);
 
-                self.builder.switch_to_block(cancel_bb);
-                let drop_fref = self.func_ref(drop_target);
-                let _ = self.builder.ins().call(drop_fref, &[op_ptr]);
-                self.emit_unwind_transfer(unwind);
-
-                self.builder.switch_to_block(done_bb);
-                Ok(self.load_value_from_slot(out_slot))
+                self.builder.switch_to_block(done_blk);
+                self.builder.seal_block(done_blk);
+                Ok(self.builder.block_params(done_blk)[0])
             }
         }
     }
@@ -6135,4 +6500,9 @@ impl<'a> FuncLowerer<'a, '_> {
         }
         Ok(base)
     }
+}
+
+struct PlainSpawnMatch {
+    body_operand: Operand,
+    skip_stmts: Vec<usize>,
 }

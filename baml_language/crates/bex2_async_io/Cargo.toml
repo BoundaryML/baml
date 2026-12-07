@@ -1,0 +1,51 @@
+[package]
+name = "bex2_async_io"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+repository.workspace = true
+license.workspace = true
+description = "Zero-Tokio async sockets, optional sans-IO rustls TlsStream, and optional hyper 1.x Executor/Timer over bex2_netpoll & bex2_scheduler"
+
+[lib]
+crate-type = [ "rlib" ]
+
+[[test]]
+name = "async_io_tests"
+required-features = [ "tls", "hyper" ]
+
+[lints]
+workspace = true
+
+[features]
+default = [  ]
+hyper = [ "dep:hyper" ]
+tls = [ "hyper", "dep:rustls", "dep:rustls-pki-types" ]
+
+[dependencies]
+bex2_blocking = { workspace = true }
+bex2_netpoll = { workspace = true }
+hyper = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true, features = [ "aws_lc_rs", "std", "tls12" ] }
+rustls-pki-types = { workspace = true, optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[dev-dependencies]
+bex2_abi = { workspace = true }
+bex2_heap = { workspace = true }
+bex2_heap_types = { workspace = true }
+bex2_runtime = { workspace = true }
+bex2_scheduler = { workspace = true }
+bytes = { workspace = true }
+http = { workspace = true }
+http-body-util = { workspace = true }
+hyper = { workspace = true, features = [ "client", "server", "http1", "http2" ] }
+rustls-pemfile = { workspace = true }
+
+[package.metadata.ci]
+wasm_support = false
