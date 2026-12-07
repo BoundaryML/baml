@@ -134,12 +134,91 @@ own types.
 
 ## Generic functions and methods
 
-Generic functions, and methods of generic classes, are not exported: compiled
-code assumes the type arguments of its caller, which a host cannot pass yet,
-so their type parameters are erased types (see the typed form). `baml pack
---shared` leaves them out with a warning. `describe` still has the fields
-for them (`type_params`, `type_param`, `generic`, `returns_type_param`,
-`returns_generic`).
+A generic function (`function first<T>(items: T[]) -> T`), a generic method,
+or a method of a generic class is exported and listed in `describe` like any
+function, with `"type_params"` (how many) and `"type_param_names"` (their
+names, in order). For a method of a generic class the class's parameters come
+first, then the method's own: `Stack<T>.peek` has one, `T`; a method `map<U>`
+of `Stack<T>` has two, `T` then `U`. In its signature a type parameter shows
+as `{"kind": "erased", "type_param": i}` where it is the whole type (and the
+parameter or the function carries `"type_param": i` / `"returns_type_param":
+i`), and anything that mentions one is marked `"generic": true`. Such a
+function cannot be called as it is: its arguments have no type a host can
+encode.
+
+A host calls it in two steps: it **instantiates** the function once with its
+type arguments, which gives a **derived function**, then calls the derived
+function like any other.
+
+### `baml_lib_instantiate`
+
+```c
+int32_t baml_lib_instantiate(uint64_t func, const uint8_t *type_args, size_t type_args_len,
+                             uint64_t *derived, uint8_t *out, size_t out_cap, size_t *out_len);
+```
+
+- `func`: the generic function's id from `describe`.
+- `type_args`: UTF-8 JSON, an array with one type per type parameter, in
+  order, each written exactly as `describe` writes types. Examples, for
+  `first<T>`: `[{"kind": "int"}]`, `[{"kind": "string"}]`,
+  `[{"kind": "class", "id": 3}]` (a listed class or enum by its type id, or
+  by `"qualified_name"` instead of `"id"`), `[{"kind": "list", "of":
+  {"kind": "int"}}]`, `[{"kind": "union", "members": [{"kind": "int"},
+  {"kind": "string"}]}]`, `[{"kind": "optional", "of": ...}]`, `[{"kind":
+  "map", "key": ..., "value": ...}]`, `[{"kind": "tuple", "items": [...]}]`,
+  and an instantiated generic class: `{"kind": "class", "id": 5, "args":
+  [{"kind": "string"}]}` (`Box<string>`). For a function with two type
+  parameters, two types: `[{"kind": "int"}, {"kind": "string"}]`.
+- Returns `BAML_LIB_OK` (0): `*derived` is the derived function's id and
+  `out` holds its description, `*out_len` its length.
+- `BAML_LIB_TOO_SMALL` (1): the description did not fit; `*derived` is set,
+  `*out_len` is the length needed, nothing was copied. Call again with a
+  bigger buffer (or `out = NULL`, `out_cap = 0` to ask the length first): the
+  id is the same.
+- `BAML_LIB_NOT_INSTANTIABLE` (9): refused; `*derived` is 0 and `out` holds a
+  UTF-8 message naming what was wrong (truncated to `out_cap`; `*out_len` is
+  its full length): not a generic function (or already a derived one), an
+  unknown function id, the wrong number of type arguments (the message names
+  the parameters), JSON that does not parse or is not an array, or a type
+  argument the library cannot use (an unknown type, an erased type, a type
+  the program has no run-time object for); the message names the argument by
+  position and name.
+- `BAML_LIB_ERR_NOT_INITIALIZED`, `BAML_LIB_ERR_INVALID_ARGUMENT` (a null
+  `derived` or `out_len`, or a null pointer with a non-zero length) as
+  elsewhere.
+
+The description is one function entry in the form of `describe`'s
+`"functions"` list, with every type parameter replaced by its argument:
+`"id"` (the derived id), `"name"`, `"qualified_name"`, `"params"` (with
+their substituted types), `"returns"`, `"throws"`, `"may_wait"`,
+`"method_of"`, `"type_params": 0`, and two more fields: `"instance_of"`
+(the generic function's id) and `"type_args"` (the type arguments, as the
+library read them). A host binds its encoders and decoders to that entry
+exactly as it does to an entry of `describe`.
+
+The same generic function with the same type arguments gives the same
+derived id every time, from any thread (type arguments that are written
+differently but mean the same type, such as different spacing or a class by
+name or by id, give the same id). Ids are positions after the last function
+of `describe`, valid for this library until `baml_lib_shutdown`: after a new
+`baml_lib_init`, instantiate again. `baml_lib_stats` counts derived
+functions (`"derived_functions"`).
+
+### Calling a derived function
+
+A derived id is a function id like those of `describe`: `baml_lib_call` and
+`baml_lib_call_sync` with target kind 0, with a deadline, cancel, host
+functions, handles and function values, exactly as for any function. Its
+arguments and result use the typed form of its substituted signature: for
+`first<int>` the argument is a `list<int>` and the result an `int`; for
+`first<int | string>` the elements are union members (self-describing or tag
+16) and the result is in the member form. The library passes the type
+arguments to the compiled code itself.
+
+Type parameter bounds (`T extends Equals`) are not checked when the function
+is instantiated: the program carries no bound information. A type argument
+that does not meet a bound fails where compiled code relies on it, as a
+panic in the call.
 
 Methods of the project's classes are exported as `Class.method`, where
 `Class` is the class's qualified name in `describe` (`namespace.Class.method`

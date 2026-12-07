@@ -77,7 +77,7 @@ pub fn describe(program: &Program) -> Json {
     out
 }
 
-fn function_json(program: &Program, id: usize, f: &Function) -> Json {
+pub fn function_json(program: &Program, id: usize, f: &Function) -> Json {
     let params: Vec<Json> = f
         .params
         .iter()
