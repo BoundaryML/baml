@@ -2319,3 +2319,27 @@ fn json_values_are_checked_in_function_values_and_replies() {
         }
     }
 }
+
+/// A function that surely reaches a `rust function` the native runtime does
+/// not implement is not exported: `describe`'s `not_exported` names the
+/// builtin. One that reaches an implemented rust function stays.
+#[test]
+fn functions_reaching_unimplemented_builtins_are_left_out() {
+    let (_g, h) = host();
+    assert!(
+        !h.s.ids.contains_key("kind_of"),
+        "kind_of must not be exported"
+    );
+    let left: Vec<&Json> = h.s.describe["not_exported"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["name"] == "kind_of")
+        .collect();
+    assert_eq!(left.len(), 1, "{}", h.s.describe["not_exported"]);
+    let why = left[0]["reason"].as_str().unwrap();
+    assert!(why.contains("reflect.Type.of_value"), "{why}");
+    // `dur` calls `baml.time.Duration.from_milliseconds`, a rust function
+    // the runtime has.
+    assert!(h.s.ids.contains_key("dur"));
+}

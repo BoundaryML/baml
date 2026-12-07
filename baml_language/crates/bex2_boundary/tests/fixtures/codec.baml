@@ -282,3 +282,9 @@ function cb_json(f: () -> json) -> json { f() }
 function make_jfn() -> (json) -> json throws never {
     (j: json) -> json { j }
 }
+
+// Reaches a builtin the native runtime does not implement: not exported.
+function kind_of(x: unknown) -> bool throws never {
+    let t = reflect.Type.of_value(x);
+    true
+}

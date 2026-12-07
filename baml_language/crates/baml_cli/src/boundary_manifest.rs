@@ -189,6 +189,7 @@ pub(crate) fn plan_exports(linked: &LinkedMirProgram) -> ExportPlan {
         root_package: linked.package(root).display_name.to_string(),
         coverage: coverage(linked),
     };
+    let mut unimplemented = UnimplementedReach::new(linked);
     let mut ordered: Vec<(u8, FuncId, String, String, Option<String>)> = Vec::new();
     for pkg_idx in packages {
         let pkg = linked.package(pkg_idx);
@@ -236,6 +237,23 @@ pub(crate) fn plan_exports(linked: &LinkedMirProgram) -> ExportPlan {
             }
             if !matches!(lf.body.kind, MirFunctionKind::Bytecode(_)) {
                 left_out(&mut plan, WHY_RUST);
+                continue;
+            }
+            // A function that surely reaches (through static calls) a
+            // `rust function` the native runtime does not implement would
+            // panic when called: left out, naming the builtin.
+            if let Some(builtin) = unimplemented.reach(fid) {
+                if is_root {
+                    plan.not_exported.push((
+                        qualified.clone(),
+                        format!(
+                            "not available natively: reaches `{builtin}`, which the native \
+                             runtime does not implement"
+                        ),
+                    ));
+                } else {
+                    *plan.others_left_out.entry(WHY_UNIMPLEMENTED).or_default() += 1;
+                }
                 continue;
             }
             // The root package's methods after its free functions, as the
@@ -986,6 +1004,115 @@ pub(crate) fn manifest_json(linked: &LinkedMirProgram, plan: &ExportPlan) -> Str
         },
     })
     .to_string()
+}
+
+/// Why a function of another package was left out: it reaches an
+/// unimplemented builtin.
+const WHY_UNIMPLEMENTED: &str = "reaches a builtin the native runtime does not implement";
+
+/// The first `rust function` the native runtime does not implement that a
+/// function surely reaches through static calls (direct or transitive), if
+/// any. A call through an interface or a function value is not followed:
+/// the target is not known, so such a function stays exported.
+struct UnimplementedReach<'l> {
+    linked: &'l LinkedMirProgram,
+    /// Settled answers.
+    memo: HashMap<u32, Option<String>>,
+    /// Functions on the current DFS path, with their depth on it.
+    open: HashMap<u32, usize>,
+    /// Functions this query finished without finding anything but whose
+    /// answer leaned on an open function (a call cycle), with the lowest
+    /// depth they leaned on. Settled to "nothing" when the whole query
+    /// finds nothing; dropped otherwise.
+    unsettled: HashMap<u32, usize>,
+}
+
+impl<'l> UnimplementedReach<'l> {
+    fn new(linked: &'l LinkedMirProgram) -> Self {
+        Self {
+            linked,
+            memo: HashMap::new(),
+            open: HashMap::new(),
+            unsettled: HashMap::new(),
+        }
+    }
+
+    fn reach(&mut self, fid: FuncId) -> Option<String> {
+        let (found, _) = self.walk(fid);
+        let unsettled = std::mem::take(&mut self.unsettled);
+        if found.is_none() {
+            // Everything the query visited reaches only what it reached.
+            for raw in unsettled.into_keys() {
+                self.memo.insert(raw, None);
+            }
+        }
+        found
+    }
+
+    /// The answer, and the lowest depth of an open function it leaned on
+    /// (`usize::MAX` for none).
+    fn walk(&mut self, fid: FuncId) -> (Option<String>, usize) {
+        let raw = fid.as_usize() as u32;
+        if let Some(r) = self.memo.get(&raw) {
+            return (r.clone(), usize::MAX);
+        }
+        if let Some(&depth) = self.open.get(&raw) {
+            return (None, depth);
+        }
+        if let Some(&low) = self.unsettled.get(&raw) {
+            return (None, low);
+        }
+        let linked = self.linked;
+        let (pkg, lf) = linked.func(fid);
+        let (found, low) = match &lf.body.kind {
+            MirFunctionKind::Builtin {
+                rust: Some(meta), ..
+            } => (
+                (!runs_natively(linked, *pkg, lf, meta).0).then(|| {
+                    names_of(linked, fid).map_or_else(|| format!("#{raw}"), |(_, q, _)| q)
+                }),
+                usize::MAX,
+            ),
+            MirFunctionKind::Bytecode(body) => {
+                let callees: Vec<FuncId> = body
+                    .blocks
+                    .iter()
+                    .filter_map(|bb| match &bb.terminator {
+                        Some(Terminator::Call {
+                            callee: Operand::Constant(Constant::Function(f)),
+                            ..
+                        }) => Some(*f),
+                        _ => None,
+                    })
+                    .collect();
+                let depth = self.open.len();
+                self.open.insert(raw, depth);
+                let mut low = usize::MAX;
+                let mut found = None;
+                for f in callees {
+                    let (r, l) = self.walk(f);
+                    low = low.min(l);
+                    if r.is_some() {
+                        found = r;
+                        break;
+                    }
+                }
+                self.open.remove(&raw);
+                // Leaning only on itself (or deeper) is no leaning.
+                (found, if low >= depth { usize::MAX } else { low })
+            }
+            _ => (None, usize::MAX),
+        };
+        // A found builtin is certain, and so is "nothing" that leaned on
+        // no open function.
+        let settled = found.is_some() || low == usize::MAX;
+        if settled {
+            self.memo.insert(raw, found.clone());
+        } else {
+            self.unsettled.insert(raw, low);
+        }
+        (found, if settled { usize::MAX } else { low })
+    }
 }
 
 /// How a `rust function` runs in a native program: the rule of
