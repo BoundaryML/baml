@@ -95,9 +95,18 @@ impl std::fmt::Debug for Handle {
 
 /// Per-call options of a call through a function value (`timeout_ms`).
 /// Generated code converts the SDK's `BamlOptions` into it.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct CallOptions {
     timeout_ms: Option<u32>,
+    /// `baml.spawn.CancelToken` handles: the call is cancelled when any of
+    /// them fires (sent in the call's options block).
+    cancel: Vec<Handle>,
+}
+
+/// A value that is a `baml.spawn.CancelToken` (the generated type).
+#[doc(hidden)]
+pub trait CancelHandle {
+    fn cancel_handle(&self) -> &Handle;
 }
 
 impl CallOptions {
@@ -111,15 +120,27 @@ impl CallOptions {
         self
     }
 
+    /// Cancels the call when `token` fires (one more token each time).
+    #[must_use]
+    pub fn cancel(mut self, token: &impl CancelHandle) -> Self {
+        self.cancel.push(token.cancel_handle().clone());
+        self
+    }
+
     #[doc(hidden)]
     pub fn timeout_ms_value(&self) -> Option<u32> {
         self.timeout_ms
+    }
+
+    #[doc(hidden)]
+    pub fn cancel_handles(&self) -> &[Handle] {
+        &self.cancel
     }
 }
 
 impl From<&CallOptions> for CallOptions {
     fn from(value: &CallOptions) -> Self {
-        *value
+        value.clone()
     }
 }
 
@@ -233,13 +254,12 @@ where
         args: Args,
         options: impl Into<CallOptions>,
     ) -> Result<Ret, Error<Throws>> {
-        let timeout = options.into().timeout_ms_value();
         crate::library::call_target(
             Arc::clone(&self.linked),
             crate::library::TARGET_CALLABLE,
             self.handle.id(),
             Some(self.handle.clone()),
-            timeout,
+            options.into(),
             |w| {
                 write_args(w, &args);
                 Ok(())
@@ -262,13 +282,12 @@ where
         args: Args,
         options: impl Into<CallOptions>,
     ) -> Result<Ret, Error<Throws>> {
-        let timeout = options.into().timeout_ms_value();
         crate::library::call_target_sync(
             &self.linked,
             crate::library::TARGET_CALLABLE,
             self.handle.id(),
             Some(self.handle.clone()),
-            timeout,
+            options.into(),
             |w| {
                 write_args(w, &args);
                 Ok(())

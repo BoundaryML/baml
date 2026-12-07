@@ -70,6 +70,10 @@ const REFUSED: u32 = 6;
 
 const TARGET_EXPORT: u32 = 0;
 pub(crate) const TARGET_CALLABLE: u32 = 1;
+/// OR-ed into a target kind: the arguments start with an options block.
+const TARGET_OPTIONS: u32 = 0x100;
+/// Option bit 0: cancel tokens.
+const OPTION_CANCEL: u32 = 1;
 #[cfg_attr(not(unix), allow(dead_code))]
 const EVENT_FINISHED: u32 = 1;
 const EVENT_HOST_CALL: u32 = 2;
@@ -157,6 +161,11 @@ pub struct FunctionDecl {
     /// load time: a function whose shape differs is never called, because its
     /// straight-line codec would read the bytes wrongly.
     pub shape: &'static str,
+    /// A function of the program's own package. One of another package
+    /// (`baml.spawn.CancelToken.new`) is callable when the library exports
+    /// it, and "not available natively" otherwise, which is not a link
+    /// error.
+    pub local: bool,
 }
 
 /// A function of the SDK linked to the library.
@@ -193,6 +202,9 @@ pub struct Linked {
     shared: Option<&'static Shared>,
     program: &'static Program,
     functions: Vec<Result<FunctionLink, String>>,
+    /// Per function: of another package and not exported by the library
+    /// (expected: left out of [`Linked::link_errors`]).
+    unexported: Vec<bool>,
     /// The SDK type number of every library type listed under an SDK
     /// type's name, whatever its shape.
     sdk_index_of_lib: HashMap<u32, usize>,
@@ -207,6 +219,8 @@ pub struct Linked {
     /// type arguments' Rust types), with the library generation they were
     /// made in: a derived id does not survive a restart.
     derived: Mutex<DerivedCache>,
+    /// `describe` lists the `call_options` capability (cancel tokens).
+    pub(crate) call_options: bool,
 }
 
 impl Linked {
@@ -292,6 +306,7 @@ impl Linked {
             shared,
             program,
             functions: Vec::new(),
+            unexported: Vec::new(),
             type_errors: vec![None; type_ids.len()],
             sdk_index_of_lib: HashMap::new(),
             type_ids,
@@ -299,6 +314,9 @@ impl Linked {
             described,
             by_name,
             derived: Mutex::new(HashMap::new()),
+            call_options: describe["capabilities"]
+                .as_array()
+                .is_some_and(|c| c.iter().any(|v| v.as_str() == Some("call_options"))),
         };
         // Every SDK type the library lists under its name, whatever its shape.
         linked.sdk_index_of_lib = linked
@@ -363,12 +381,30 @@ impl Linked {
                         .is_some_and(|(_, m)| m == method)
             })
         };
+        linked.unexported = program
+            .functions
+            .iter()
+            .map(|decl| {
+                !decl.local
+                    && method(decl.name)
+                        .or_else(|| library_functions.get(decl.name).copied())
+                        .is_none()
+            })
+            .collect();
         linked.functions = program
             .functions
             .iter()
             .map(|decl| {
                 let Some(f) = method(decl.name).or_else(|| library_functions.get(decl.name).copied())
                 else {
+                    if !decl.local {
+                        return Err(format!(
+                            "`{}` is not available natively: the library does not export it (a \
+                             function of another package is exported only when the library is \
+                             packed with that package)",
+                            decl.name
+                        ));
+                    }
                     return Err(format!(
                         "the library has no function `{}` (it was built from another version of the program)",
                         decl.name
@@ -486,7 +522,9 @@ impl Linked {
     pub(crate) fn link_errors(&self) -> Vec<String> {
         self.functions
             .iter()
-            .filter_map(|f| f.as_ref().err().cloned())
+            .zip(&self.unexported)
+            .filter(|(_, unexported)| !**unexported)
+            .filter_map(|(f, _)| f.as_ref().err().cloned())
             .chain(self.type_errors().map(str::to_string))
             .collect()
     }
@@ -1421,7 +1459,7 @@ impl Library {
     pub fn call_sync<T, E>(
         &self,
         function: usize,
-        timeout_ms: Option<u32>,
+        options: crate::CallOptions,
         encode: impl FnOnce(&mut Writer<'_>) -> Result<(), ArgumentError>,
         decode: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
         thrown: impl FnOnce(&mut Reader<'_>) -> Result<Option<E>, DecodeError>,
@@ -1434,7 +1472,7 @@ impl Library {
             id,
             None,
             throws.as_deref(),
-            timeout_ms,
+            options,
             encode,
             decode,
             thrown,
@@ -1449,7 +1487,7 @@ impl Library {
         &self,
         function: usize,
         type_args: &[crate::TypeArg],
-        timeout_ms: Option<u32>,
+        options: crate::CallOptions,
         encode: impl FnOnce(&mut Writer<'_>) -> Result<(), ArgumentError>,
         decode: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
         thrown: impl FnOnce(&mut Reader<'_>) -> Result<Option<E>, DecodeError>,
@@ -1461,7 +1499,7 @@ impl Library {
             link.id,
             None,
             link.throws.as_deref(),
-            timeout_ms,
+            options,
             encode,
             decode,
             thrown,
@@ -1475,7 +1513,7 @@ impl Library {
         &'static self,
         function: usize,
         type_args: &[crate::TypeArg],
-        timeout_ms: Option<u32>,
+        options: crate::CallOptions,
         encode: impl FnOnce(&mut Writer<'_>) -> Result<(), ArgumentError>,
         decode: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
         thrown: impl FnOnce(&mut Reader<'_>) -> Result<Option<E>, DecodeError>,
@@ -1488,7 +1526,7 @@ impl Library {
             None,
             Some(Arc::clone(&link.returns)),
             link.throws.clone(),
-            timeout_ms,
+            options,
             encode,
             decode,
             thrown,
@@ -1502,7 +1540,7 @@ impl Library {
     pub async fn call<T, E>(
         &'static self,
         function: usize,
-        timeout_ms: Option<u32>,
+        options: crate::CallOptions,
         encode: impl FnOnce(&mut Writer<'_>) -> Result<(), ArgumentError>,
         decode: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
         thrown: impl FnOnce(&mut Reader<'_>) -> Result<Option<E>, DecodeError>,
@@ -1516,7 +1554,7 @@ impl Library {
             None,
             Some(returns),
             throws,
-            timeout_ms,
+            options,
             encode,
             decode,
             thrown,
@@ -1534,30 +1572,31 @@ pub(crate) fn call_target_sync<T, E>(
     kind: u32,
     target: u64,
     pin: Option<Handle>,
-    timeout_ms: Option<u32>,
+    options: crate::CallOptions,
     encode: impl FnOnce(&mut Writer<'_>) -> Result<(), ArgumentError>,
     decode: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
     thrown: impl FnOnce(&mut Reader<'_>) -> Result<Option<E>, DecodeError>,
 ) -> Result<T, Error<E>> {
     call_target_sync_inner(
-        linked, kind, target, pin, None, timeout_ms, encode, decode, thrown,
+        linked, kind, target, pin, None, options, encode, decode, thrown,
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::needless_pass_by_value)]
 fn call_target_sync_inner<T, E>(
     linked: &Arc<Linked>,
     kind: u32,
     target: u64,
     pin: Option<Handle>,
     throws: Option<&DescribedTy>,
-    timeout_ms: Option<u32>,
+    options: crate::CallOptions,
     encode: impl FnOnce(&mut Writer<'_>) -> Result<(), ArgumentError>,
     decode: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
     thrown: impl FnOnce(&mut Reader<'_>) -> Result<Option<E>, DecodeError>,
 ) -> Result<T, Error<E>> {
     let shared = linked.shared()?;
-    let Some(timeout_ms) = deadline(timeout_ms)? else {
+    let (kind, encode) = apply_options(linked, &options, kind, encode)?;
+    let Some(timeout_ms) = deadline(options.timeout_ms_value())? else {
         return finish(linked, TIMED_OUT, &[], throws, decode, thrown);
     };
     let api = &shared.api;
@@ -1718,13 +1757,13 @@ pub(crate) async fn call_target<T, E>(
     kind: u32,
     target: u64,
     pin: Option<Handle>,
-    timeout_ms: Option<u32>,
+    options: crate::CallOptions,
     encode: impl FnOnce(&mut Writer<'_>) -> Result<(), ArgumentError>,
     decode: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
     thrown: impl FnOnce(&mut Reader<'_>) -> Result<Option<E>, DecodeError>,
 ) -> Result<T, Error<E>> {
     call_target_inner(
-        linked, kind, target, pin, None, None, timeout_ms, encode, decode, thrown,
+        linked, kind, target, pin, None, None, options, encode, decode, thrown,
     )
     .await
 }
@@ -1737,13 +1776,14 @@ async fn call_target_inner<T, E>(
     pin: Option<Handle>,
     returns: Option<Arc<DescribedTy>>,
     throws: Option<Arc<DescribedTy>>,
-    timeout_ms: Option<u32>,
+    options: crate::CallOptions,
     encode: impl FnOnce(&mut Writer<'_>) -> Result<(), ArgumentError>,
     decode: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
     thrown: impl FnOnce(&mut Reader<'_>) -> Result<Option<E>, DecodeError>,
 ) -> Result<T, Error<E>> {
     let shared = linked.shared()?;
-    let Some(timeout_ms) = deadline(timeout_ms)? else {
+    let (kind, encode) = apply_options(&linked, &options, kind, encode)?;
+    let Some(timeout_ms) = deadline(options.timeout_ms_value())? else {
         return finish(&linked, TIMED_OUT, &[], throws.as_deref(), decode, thrown);
     };
     let mut args = Vec::new();
@@ -1876,6 +1916,41 @@ fn finish<T, E>(
 fn dynamic(linked: &Arc<Linked>, bytes: &[u8]) -> Value {
     let mut r = Reader::new(bytes, linked);
     decode_dynamic(&mut r).unwrap_or_else(|e| Value::String(format!("<undecodable: {e}>")))
+}
+
+/// What writes a call's argument bytes.
+type ArgumentWriter<'a> = Box<dyn FnOnce(&mut Writer<'_>) -> Result<(), ArgumentError> + 'a>;
+
+/// The options block of a call (`BAML_LIB_TARGET_OPTIONS`): written in
+/// front of the arguments when a cancel token is given, and the flag OR-ed
+/// into the target kind. A library without `call_options` cannot take it.
+pub(crate) fn apply_options<'a>(
+    linked: &Linked,
+    options: &crate::CallOptions,
+    kind: u32,
+    encode: impl FnOnce(&mut Writer<'_>) -> Result<(), ArgumentError> + 'a,
+) -> Result<(u32, ArgumentWriter<'a>), SdkError> {
+    let tokens: Vec<Handle> = options.cancel_handles().to_vec();
+    if tokens.is_empty() {
+        return Ok((kind, Box::new(encode)));
+    }
+    if !linked.call_options {
+        return Err(SdkError::new(
+            "the BAML library cannot take a cancel token with a call (its `describe` lists no \
+             `call_options` capability); repack it with a newer toolchain",
+        ));
+    }
+    Ok((
+        kind | TARGET_OPTIONS,
+        Box::new(move |w: &mut Writer<'_>| {
+            w.u32(OPTION_CANCEL);
+            w.count(tokens.len());
+            for token in &tokens {
+                w.handle(token);
+            }
+            encode(w)
+        }),
+    ))
 }
 
 /// The deadline a call's `timeout_ms` option gives the library (0: none),

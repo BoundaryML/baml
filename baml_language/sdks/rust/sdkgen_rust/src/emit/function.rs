@@ -570,6 +570,7 @@ fn emit_binding(
             &converts,
             &control,
             &native_type_params,
+            local,
             &gctx,
         );
         return Ok(quote! {

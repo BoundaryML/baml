@@ -596,6 +596,110 @@ async fn generic_async_cases(label: impl Fn(&str) -> String) {
     check(&label("generic async: an async callback of T and U"), r.as_ref().ok() == Some(&42), &r);
 }
 
+fn is_cancelled<T: std::fmt::Debug, E: std::fmt::Debug>(r: &Result<T, rt::Error<E>>) -> bool {
+    panic_class(r).as_deref() == Some("baml.panics.Cancelled")
+}
+
+/// Cancel tokens (`baml.spawn.CancelToken`, exported by the library) passed
+/// with a call: `BamlOptions::new().cancel(token)` or the token itself as
+/// the options, as today.
+fn cancel_cases() {
+    use baml::spawn::CancelToken;
+    let fresh = || CancelToken::new_sync().unwrap();
+    // Already fired: the call ends Cancelled before it runs, even one that
+    // never waits.
+    let t = fresh();
+    t.cancel_sync().unwrap();
+    let r = quick_sync_with_options(1, &t);
+    check("cancel: a token fired before the call", is_cancelled(&r), &r);
+    let r = t.is_cancelled_sync();
+    check("cancel: is_cancelled reads it", r.as_ref().ok() == Some(&true), &r);
+    // Fired during a wait, from another thread, through the token's own
+    // method.
+    let t = fresh();
+    let started = Instant::now();
+    let r = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(50));
+            t.cancel_sync().unwrap();
+        });
+        nap_sync_with_options(60_000, BamlOptions::new().cancel(t.clone()))
+    });
+    check(
+        "cancel: a token fired during a wait, from another thread",
+        is_cancelled(&r) && started.elapsed() < Duration::from_secs(5),
+        (&r, started.elapsed()),
+    );
+    // Fired while a callback runs: the call ends Cancelled.
+    let t = fresh();
+    let r = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(50));
+            t.cancel_sync().unwrap();
+        });
+        apply_sync_with_options(
+            |x: i64| {
+                std::thread::sleep(Duration::from_millis(300));
+                x
+            },
+            1,
+            &t,
+        )
+    });
+    check("cancel: a token fired during a callback", is_cancelled(&r), &r);
+    // Fired by BAML code, on the token the call carries.
+    let t = fresh();
+    let r = cancel_own_sync_with_options(&t, 60_000, &t);
+    check("cancel: a token fired by BAML code", is_cancelled(&r), &r);
+    // One token shared by several calls: firing it cancels them all.
+    let t = fresh();
+    let rt_ = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+    let rs = rt_.block_on(async {
+        let calls = (0..3).map(|_| nap_with_options(60_000, &t));
+        let fire = async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            t.cancel().await.unwrap();
+        };
+        let (rs, ()) = tokio::join!(futures::future::join_all(calls), fire);
+        rs
+    });
+    check("cancel: a token shared by three calls", rs.iter().all(is_cancelled), &rs);
+    // Two tokens on one call: either fires it. Through `any` (today's
+    // surface), and as two tokens in the options of a function value call.
+    let (a, b) = (fresh(), fresh());
+    let both = CancelToken::any_sync(vec![a.clone(), b.clone()]).unwrap();
+    let r = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(50));
+            b.cancel_sync().unwrap();
+        });
+        nap_sync_with_options(60_000, &both)
+    });
+    check("cancel: a composite token (any) fired by one source", is_cancelled(&r), &r);
+    check("cancel: the other source stays unfired", a.is_cancelled_sync().ok() == Some(false), ());
+    let (a, b) = (fresh(), fresh());
+    let napper = make_napper_sync().unwrap();
+    let r = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(50));
+            b.cancel_sync().unwrap();
+        });
+        napper.call_sync_with_options((60_000,), rt::CallOptions::new().cancel(&a).cancel(&b))
+    });
+    check("cancel: a call with two tokens, the second fires", is_cancelled(&r), &r);
+    // A call cancelled by itself (its future dropped, its deadline) never
+    // fires its token, which stays usable.
+    let t = fresh();
+    let r = rt_.block_on(async { tokio::time::timeout(Duration::from_millis(50), nap_with_options(60_000, &t)).await });
+    let r2 = nap_sync_with_options(60_000, BamlOptions::new().cancel(t.clone()).timeout_ms(50));
+    let r3 = nap_sync_with_options(5, &t);
+    check(
+        "cancel: a call cancelled by itself leaves its token untouched",
+        r.is_err() && is_deadline(&r2) && t.is_cancelled_sync().ok() == Some(false) && r3.as_ref().ok() == Some(&5),
+        (&r2, &r3),
+    );
+}
+
 fn union_cases() {
     // Host to library the member is named; library to host the member
     // must be the one the value was built as (today's back end). The
@@ -1172,6 +1276,7 @@ fn main() {
     union_cases();
     json_cases();
     generic_cases();
+    cancel_cases();
     deadline_cases();
     lifetime_cases();
 

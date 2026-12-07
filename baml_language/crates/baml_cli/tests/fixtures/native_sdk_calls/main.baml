@@ -482,3 +482,13 @@ function g_slow<T>(x: T, ms: int) -> T {
 }
 
 function g_throw<T>(x: T) -> int throws T { throw x }
+
+// Cancels the token it is given (the one the call carries), then waits:
+// the call is cancelled from BAML code.
+function cancel_own(t: baml.spawn.CancelToken, ms: int) -> int {
+  t.cancel();
+  baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
+  ms
+}
+
+function quick(x: int) -> int { x + 1 }

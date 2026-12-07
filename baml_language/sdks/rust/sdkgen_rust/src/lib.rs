@@ -586,7 +586,7 @@ pub fn to_source_code_for_backend(
         let item_tokens: Vec<TokenStream> = items.into_iter().map(|i| i.tokens).collect();
 
         let (file_path, tokens) = if path.is_empty() && native_backend {
-            let native_root = native::root_items();
+            let native_root = native::root_items(&analysis);
             (
                 PathBuf::from("src/lib.rs"),
                 quote! {

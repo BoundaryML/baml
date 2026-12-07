@@ -40,8 +40,9 @@ pub(crate) struct Tables {
     /// The same types by their pool names, for their shapes.
     type_names: Vec<Name>,
     type_index: HashMap<Name, usize>,
-    /// (qualified library name, shape) per called function, by number.
-    functions: RefCell<Vec<(String, String)>>,
+    /// (qualified library name, shape, of the program's own package) per
+    /// called function, by number.
+    functions: RefCell<Vec<(String, String, bool)>>,
     /// Fields of every class crossing by its fields, and the variants of
     /// every enum, for shapes.
     class_fields: HashMap<Name, Vec<ClassProperty>>,
@@ -148,9 +149,9 @@ impl Tables {
         self.class_params.get(name).map_or(&[], Vec::as_slice)
     }
 
-    fn add_function(&self, name: String, shape: String) -> usize {
+    fn add_function(&self, name: String, shape: String, local: bool) -> usize {
         let mut functions = self.functions.borrow_mut();
-        functions.push((name, shape));
+        functions.push((name, shape, local));
         functions.len() - 1
     }
 }
@@ -1686,6 +1687,15 @@ pub(crate) fn opaque_class(
 ) -> TokenStream {
     let class_name = analysis.names.type_name(name);
     let ident = idents::ident(class_name);
+    let cancel_handle = if name.to_string() == "baml.spawn.CancelToken" {
+        quote! {
+            impl ::baml_bridge::CancelHandle for #ident {
+                fn cancel_handle(&self) -> &::baml_bridge::Handle { &self.0 }
+            }
+        }
+    } else {
+        TokenStream::new()
+    };
     let qualified = library_name(name);
     let k = analysis.native.type_number(name);
     let note = format!(
@@ -1720,6 +1730,8 @@ pub(crate) fn opaque_class(
                 formatter.debug_tuple(#class_name).field(&self.0).finish()
             }
         }
+
+        #cancel_handle
 
         impl ::baml_bridge::codec::BamlType for #ident {
             fn baml_type() -> ::baml_bridge::serde_json::Value {
@@ -2376,6 +2388,7 @@ pub(crate) fn function_bodies(
     converts: &[TokenStream],
     control: &proc_macro2::Ident,
     type_params: &[String],
+    local: bool,
     ctx: &TyCtx<'_>,
 ) -> Bodies {
     let analysis = ctx.analysis;
@@ -2401,7 +2414,9 @@ pub(crate) fn function_bodies(
     }
     shape_params.extend(params.iter().map(|p| (p.baml_name, p.ty, p.has_default)));
     let shape = function_shape(&shape_params, ret, type_params, analysis);
-    let number = analysis.native.add_function(library_fqn.to_string(), shape);
+    let number = analysis
+        .native
+        .add_function(library_fqn.to_string(), shape, local);
 
     // Every argument is bound to a local whose name the generator owns
     // (`__baml_arg_0`, ...; the prefix grows while any parameter starts with
@@ -2530,19 +2545,19 @@ pub(crate) fn function_bodies(
         #(#binds)*
         crate::_native::library()
             .map_err(::baml_bridge::Error::Sdk)?
-            .#call_sync(#number, #generic_args ::std::option::Option::None, #args)
+            .#call_sync(#number, #generic_args ::baml_bridge::CallOptions::new(), #args)
     };
     let async_ = quote! {
         #(#converts)*
         #(#binds)*
         crate::_native::library()
             .map_err(::baml_bridge::Error::Sdk)?
-            .#call_async(#number, #generic_args ::std::option::Option::None, #args)
+            .#call_async(#number, #generic_args ::baml_bridge::CallOptions::new(), #args)
             .await
     };
     let sync_with = quote! {
         #(#converts)*
-        let #timeout = ::std::convert::Into::<crate::BamlOptions>::into(#control).timeout_ms_value();
+        let #timeout: ::baml_bridge::CallOptions = ::std::convert::Into::<crate::BamlOptions>::into(#control).into();
         #(#binds)*
         crate::_native::library()
             .map_err(::baml_bridge::Error::Sdk)?
@@ -2550,7 +2565,7 @@ pub(crate) fn function_bodies(
     };
     let async_with = quote! {
         #(#converts)*
-        let #timeout = ::std::convert::Into::<crate::BamlOptions>::into(#control).timeout_ms_value();
+        let #timeout: ::baml_bridge::CallOptions = ::std::convert::Into::<crate::BamlOptions>::into(#control).into();
         #(#binds)*
         crate::_native::library()
             .map_err(::baml_bridge::Error::Sdk)?
@@ -2571,8 +2586,8 @@ pub(crate) fn function_bodies(
 pub(crate) fn render_native_module(analysis: &Analysis, lib_name: &str) -> String {
     let tables = &analysis.native;
     let functions = tables.functions.borrow();
-    let function_entries = functions.iter().map(|(name, shape)| {
-        quote! { ::baml_bridge::FunctionDecl { name: #name, shape: #shape } }
+    let function_entries = functions.iter().map(|(name, shape, local)| {
+        quote! { ::baml_bridge::FunctionDecl { name: #name, shape: #shape, local: #local } }
     });
     let types = tables
         .types
@@ -2638,7 +2653,50 @@ pub(crate) fn render_native_module(analysis: &Analysis, lib_name: &str) -> Strin
 
 /// The root items the native back end declares in place of the bridge's
 /// invocation facade: `BamlOptions` with the per-call timeout.
-pub(crate) fn root_items() -> TokenStream {
+pub(crate) fn root_items(analysis: &Analysis) -> TokenStream {
+    // `cancel(token)` as today, when the program has `baml.spawn.CancelToken`
+    // (every program does, through the standard library).
+    let token = analysis
+        .emitted
+        .iter()
+        .find(|name| name.to_string() == "baml.spawn.CancelToken")
+        .map(|name| translate_ty::type_path(name, analysis));
+    let (cancel_field, cancel_method, cancel_from, cancel_into) = match &token {
+        Some(path) => (
+            quote! { cancel: ::std::option::Option<#path>, },
+            quote! {
+                /// Cancels the call when `token` fires (cancelling the call
+                /// never fires the token).
+                pub fn cancel(mut self, token: #path) -> Self { self.cancel = ::std::option::Option::Some(token); self }
+            },
+            quote! {
+                impl ::std::convert::From<#path> for BamlOptions {
+                    fn from(value: #path) -> Self { Self::new().cancel(value) }
+                }
+                impl ::std::convert::From<&#path> for BamlOptions {
+                    fn from(value: &#path) -> Self { Self::new().cancel(::std::clone::Clone::clone(value)) }
+                }
+                /// A token as the options of a call through a function value.
+                impl ::std::convert::From<#path> for ::baml_bridge::CallOptions {
+                    fn from(value: #path) -> Self { ::baml_bridge::CallOptions::new().cancel(&value) }
+                }
+                impl ::std::convert::From<&#path> for ::baml_bridge::CallOptions {
+                    fn from(value: &#path) -> Self { ::baml_bridge::CallOptions::new().cancel(value) }
+                }
+            },
+            quote! {
+                if let ::std::option::Option::Some(token) = &value.cancel {
+                    options = options.cancel(token);
+                }
+            },
+        ),
+        None => (
+            TokenStream::new(),
+            TokenStream::new(),
+            TokenStream::new(),
+            TokenStream::new(),
+        ),
+    };
     quote! {
         mod _native;
         pub use _native::{init, init_with_path, library_handle, library_path};
@@ -2647,27 +2705,33 @@ pub(crate) fn root_items() -> TokenStream {
         #[doc(inline)]
         pub use ::baml_bridge;
 
-        /// Per-call options. On the native back end only the timeout exists.
+        /// Per-call options: a timeout and a cancel token.
         #[derive(Debug, Clone, Default)]
         pub struct BamlOptions {
             timeout_ms: ::std::option::Option<::core::primitive::u32>,
+            #cancel_field
         }
         impl BamlOptions {
             pub fn new() -> Self { Self::default() }
             pub fn timeout_ms(mut self, timeout: ::core::primitive::u32) -> Self { self.timeout_ms = ::std::option::Option::Some(timeout); self }
+            #cancel_method
             #[doc(hidden)]
             pub fn timeout_ms_value(&self) -> ::std::option::Option<::core::primitive::u32> { self.timeout_ms }
         }
         impl ::std::convert::From<&BamlOptions> for BamlOptions {
             fn from(value: &BamlOptions) -> Self { value.clone() }
         }
-        /// The options of a call through a function value BAML returned.
+        #cancel_from
+        /// The options of a call (and of a call through a function value).
         impl ::std::convert::From<BamlOptions> for ::baml_bridge::CallOptions {
+            #[allow(unused_mut)]
             fn from(value: BamlOptions) -> Self {
-                match value.timeout_ms {
+                let mut options = match value.timeout_ms {
                     ::std::option::Option::Some(timeout) => ::baml_bridge::CallOptions::new().timeout_ms(timeout),
                     ::std::option::Option::None => ::baml_bridge::CallOptions::new(),
-                }
+                };
+                #cancel_into
+                options
             }
         }
         impl ::std::convert::From<&BamlOptions> for ::baml_bridge::CallOptions {
@@ -2688,12 +2752,10 @@ pub(crate) fn function_skip(
     receiver_generic: bool,
     analysis: &Analysis,
 ) -> Option<String> {
-    if !local {
-        return Some(
-            "native back end: the library exports only the program's own functions".to_string(),
-        );
-    }
-    let _ = (is_method, receiver_generic);
+    // A function of another package is generated: it is callable when the
+    // library exports it (`baml.spawn.CancelToken` by default), and says
+    // "not available natively" otherwise.
+    let _ = (local, is_method, receiver_generic);
     if fqn.contains('@') {
         return Some(
             "native back end: streaming and spec companions do not compile natively yet"

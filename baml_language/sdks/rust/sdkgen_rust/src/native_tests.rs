@@ -233,10 +233,10 @@ fn function_bodies_call_the_library_by_number_with_a_checked_shape() {
         "{lib}"
     );
     assert!(lib.contains(&flat(
-        "crate::_native::library().map_err(::baml_bridge::Error::Sdk)?.call_sync(0usize, ::std::option::Option::None,"
+        "crate::_native::library().map_err(::baml_bridge::Error::Sdk)?.call_sync(0usize, ::baml_bridge::CallOptions::new(),"
     )));
     assert!(lib.contains(&flat("pub async fn birthday(")));
-    assert!(lib.contains(&flat(".call(0usize, ::std::option::Option::None,")));
+    assert!(lib.contains(&flat(".call(0usize, ::baml_bridge::CallOptions::new(),")));
     assert!(lib.contains(&flat(
         "|r: &mut ::baml_bridge::Reader<'_>| ::baml_bridge::codec::Decode::decode(r),"
     )));
@@ -386,7 +386,15 @@ fn what_the_library_cannot_run_is_skipped_with_a_reason_and_generics_are_not() {
     };
     assert!(reason("extract").contains("LLM functions do not compile natively yet"));
     assert!(reason("extract@stream").contains("streaming"));
-    assert!(reason("now_ms").contains("exports only the program's own functions"));
+    // A function of another package is generated: callable when the library
+    // exports it, "not available natively" otherwise.
+    assert!(
+        generated
+            .warnings
+            .iter()
+            .all(|w| !w.fqn.ends_with("now_ms"))
+    );
+    assert!(text(&generated, "src/baml/time/mod.rs").contains("now_ms_sync"));
     let lib = text(&generated, "src/lib.rs");
     assert!(!lib.contains("fn extract"));
     // A generic function is generated: instantiated with its Rust type

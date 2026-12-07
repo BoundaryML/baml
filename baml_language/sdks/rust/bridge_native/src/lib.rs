@@ -31,7 +31,7 @@ mod value;
 mod wire;
 
 pub use error::{ArgumentError, DecodeError, EncodeError, Error, SdkError, ThrownValue};
-pub use function::{BamlFunction, CallOptions, FunctionArgs, Handle};
+pub use function::{BamlFunction, CallOptions, CancelHandle, FunctionArgs, Handle};
 pub use host::{HostCallable, HostCallback, HostValue, markers};
 // reexports
 pub use indexmap::IndexMap;

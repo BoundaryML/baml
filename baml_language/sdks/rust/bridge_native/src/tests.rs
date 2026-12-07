@@ -53,7 +53,11 @@ fn linked_with(
     let functions: &'static [FunctionDecl] = Box::leak(
         functions
             .into_iter()
-            .map(|(name, shape)| FunctionDecl { name, shape })
+            .map(|(name, shape)| FunctionDecl {
+                name,
+                shape,
+                local: true,
+            })
             .collect::<Vec<_>>()
             .into_boxed_slice(),
     );
@@ -400,4 +404,51 @@ fn a_class_that_reaches_a_changed_class_or_enum_is_unusable() {
     );
     let te2 = l.type_error(5).unwrap();
     assert!(te2.contains("`Col` differs"), "{te2}");
+}
+
+/// A cancel token goes in the options block (`BAML_LIB_TARGET_OPTIONS`),
+/// only to a library whose `describe` lists the `call_options` capability.
+#[test]
+fn a_cancel_token_is_sent_in_the_options_block_when_the_library_takes_it() {
+    struct Token(crate::Handle);
+    impl crate::CancelHandle for Token {
+        fn cancel_handle(&self) -> &crate::Handle {
+            &self.0
+        }
+    }
+    let token = Token(crate::Handle::new(7, None));
+    let with_token = crate::CallOptions::new().cancel(&token);
+    let program: &'static Program = Box::leak(Box::new(Program {
+        functions: &[],
+        types: &[],
+    }));
+    // No `call_options`: refused with a clear error; without a token the
+    // call goes as before.
+    let old = Arc::new(Linked::new(program, &describe(), None));
+    let err = crate::library::apply_options(&old, &with_token, 0, |_| Ok(()))
+        .err()
+        .expect("a library without call_options refuses a cancel token");
+    assert!(err.to_string().contains("call_options"), "{err}");
+    let (kind, _) =
+        crate::library::apply_options(&old, &crate::CallOptions::new(), 0, |_| Ok(())).unwrap();
+    assert_eq!(kind, 0);
+    // With it: the flag, then bit 0, one token, its handle, the arguments.
+    let mut doc = describe();
+    doc["capabilities"] = serde_json::json!(["call_options", "instantiate"]);
+    let new = Arc::new(Linked::new(program, &doc, None));
+    let (kind, encode) = crate::library::apply_options(&new, &with_token, 1, |w| {
+        w.u8(0xAA);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(kind, 0x101);
+    let mut bytes = Vec::new();
+    let mut w = crate::wire::Writer::new(&mut bytes, &new);
+    encode(&mut w).unwrap();
+    drop(w);
+    assert_eq!(
+        bytes,
+        [1, 0, 0, 0, 1, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 0xAA],
+        "options block"
+    );
 }
