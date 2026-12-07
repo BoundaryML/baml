@@ -143,12 +143,15 @@ def test_async_calls_of_a_computing_function_run_off_the_loop():
                 ticks += 1
 
         tick = asyncio.create_task(ticker())
-        results = await asyncio.gather(*(spin(3_000_000) for _ in range(4)), *(echo_int(i) for i in range(100)))
+        # Enough work that each call outlasts several 5 ms ticks: a native
+        # spin(3_000_000) takes about 1.4 ms, so 100,000,000 takes ~45 ms.
+        results = await asyncio.gather(*(spin(SPIN) for _ in range(4)), *(echo_int(i) for i in range(100)))
         tick.cancel()
         return results, ticks
 
+    SPIN = 100_000_000
     results, ticks = asyncio.run(main())
-    assert results == [3_000_000] * 4 + list(range(100))
+    assert results == [SPIN] * 4 + list(range(100))
     assert ticks > 0, "the event loop was blocked"
 
 

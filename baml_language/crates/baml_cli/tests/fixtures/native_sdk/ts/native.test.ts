@@ -282,9 +282,12 @@ describe("native back end", () => {
     expect(await p).toBe(4);
     let ticks = 0;
     const timer = setInterval(() => ticks++, 2);
-    const results = await Promise.all([spin(3_000_000), spin(3_000_000), ...Array.from({ length: 100 }, (_, i) => echo_int(i))]);
+    // Enough work that each call outlasts several ticks: a native
+    // spin(3_000_000) takes about 1.4 ms, so 100,000,000 takes ~45 ms.
+    const n = 100_000_000;
+    const results = await Promise.all([spin(n), spin(n), ...Array.from({ length: 100 }, (_, i) => echo_int(i))]);
     clearInterval(timer);
-    expect(results).toEqual([3_000_000, 3_000_000, ...Array.from({ length: 100 }, (_, i) => i)]);
+    expect(results).toEqual([n, n, ...Array.from({ length: 100 }, (_, i) => i)]);
     expect(ticks).toBeGreaterThan(0);
   });
 
