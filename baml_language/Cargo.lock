@@ -918,7 +918,13 @@ name = "baml_native_rt"
 version = "0.0.0-beta"
 dependencies = [
  "baml_type",
+ "bex2_abi",
+ "bex2_heap",
  "bex2_heap_types",
+ "bex2_runtime",
+ "bex2_scheduler",
+ "bex2_tokio_compat",
+ "tokio",
 ]
 
 [[package]]
@@ -1271,6 +1277,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "bex2_async_io"
+version = "0.0.0-beta"
+dependencies = [
+ "bex2_abi",
+ "bex2_blocking",
+ "bex2_heap",
+ "bex2_heap_types",
+ "bex2_netpoll",
+ "bex2_runtime",
+ "bex2_scheduler",
+ "bytes",
+ "http",
+ "http-body-util",
+ "hyper",
+ "libc",
+ "rustls",
+ "rustls-pemfile",
+ "rustls-pki-types",
+]
+
+[[package]]
+name = "bex2_blocking"
+version = "0.0.0-beta"
+dependencies = [
+ "bex2_runtime",
+]
+
+[[package]]
 name = "bex2_heap"
 version = "0.0.0-beta"
 dependencies = [
@@ -1302,7 +1336,21 @@ dependencies = [
 name = "bex2_io_core"
 version = "0.0.0-beta"
 dependencies = [
+ "bex2_tokio_compat",
  "tokio",
+]
+
+[[package]]
+name = "bex2_netpoll"
+version = "0.0.0-beta"
+dependencies = [
+ "bex2_abi",
+ "bex2_heap",
+ "bex2_heap_types",
+ "bex2_runtime",
+ "bex2_scheduler",
+ "libc",
+ "loom",
 ]
 
 [[package]]
@@ -1328,6 +1376,14 @@ dependencies = [
  "bex2_heap",
  "bex2_heap_types",
  "libc",
+ "loom",
+]
+
+[[package]]
+name = "bex2_tokio_compat"
+version = "0.0.0-beta"
+dependencies = [
+ "tokio",
 ]
 
 [[package]]
@@ -7960,11 +8016,10 @@ name = "std_fs"
 version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
- "bex2_io_core",
+ "bex2_blocking",
  "bex2_runtime",
  "std_common_bindings",
  "tempfile",
- "tokio",
 ]
 
 [[package]]
@@ -7982,12 +8037,23 @@ name = "std_http"
 version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
- "bex2_io_core",
+ "bex2_abi",
+ "bex2_async_io",
+ "bex2_heap",
+ "bex2_heap_types",
+ "bex2_netpoll",
  "bex2_runtime",
- "reqwest",
+ "bex2_scheduler",
+ "bytes",
+ "http",
+ "http-body-util",
+ "hyper",
  "rustls",
+ "rustls-native-certs",
+ "rustls-pki-types",
  "std_common_bindings",
- "tokio",
+ "url",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -7995,6 +8061,8 @@ name = "std_io"
 version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
+ "bex2_blocking",
+ "bex2_runtime",
  "std_common_bindings",
 ]
 
@@ -8013,10 +8081,14 @@ name = "std_net"
 version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
- "bex2_io_core",
+ "bex2_abi",
+ "bex2_async_io",
+ "bex2_heap",
+ "bex2_heap_types",
+ "bex2_netpoll",
  "bex2_runtime",
+ "bex2_scheduler",
  "std_common_bindings",
- "tokio",
 ]
 
 [[package]]
@@ -8024,10 +8096,16 @@ name = "std_process"
 version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
- "bex2_io_core",
+ "bex2_abi",
+ "bex2_async_io",
+ "bex2_blocking",
+ "bex2_heap",
+ "bex2_heap_types",
+ "bex2_netpoll",
  "bex2_runtime",
+ "bex2_scheduler",
+ "libc",
  "std_common_bindings",
- "tokio",
 ]
 
 [[package]]
@@ -8099,13 +8177,22 @@ name = "std_ws"
 version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
- "bex2_io_core",
+ "bex2_abi",
+ "bex2_async_io",
+ "bex2_heap",
+ "bex2_heap_types",
+ "bex2_netpoll",
  "bex2_runtime",
- "futures",
+ "bex2_scheduler",
+ "http",
+ "hyper",
  "rustls",
+ "rustls-native-certs",
+ "rustls-pki-types",
  "std_common_bindings",
- "tokio",
- "tokio-tungstenite",
+ "tungstenite",
+ "url",
+ "webpki-roots",
 ]
 
 [[package]]

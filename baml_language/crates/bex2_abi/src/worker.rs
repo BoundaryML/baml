@@ -538,6 +538,9 @@ pub struct WorkerRuntimeHeader {
     pub transfer_target: Value,
     /// Handler `baml.errors.Context` paired with `transfer_target` (`OSWorker` offset +192; GC-traced).
     pub transfer_ctx: Value,
+    /// Immediate synchronous result slot for `Bep092CallAbi::Async` fast-path completion
+    /// (`OSWorker` offset +208; automatically GC-traced, cleared immediately by caller).
+    pub async_fast_result: Value,
     /// Strong handle keeping the process-wide shared [`Runtime`] alive.
     pub runtime: Arc<Runtime>,
     /// Fallback intrusive head of active BEP-092 `NativeAsyncOp`s when `current_task` is null
@@ -555,6 +558,7 @@ impl MutatorExt for WorkerRuntimeHeader {
             visitor.visit_value(&raw mut self.handling_ctx, false);
             visitor.visit_value(&raw mut self.transfer_target, false);
             visitor.visit_value(&raw mut self.transfer_ctx, false);
+            visitor.visit_value(&raw mut self.async_fast_result, false);
             visit_active_async_op_roots(self.active_async_op, visitor);
         }
     }
@@ -632,6 +636,8 @@ pub const OS_WORKER_TRANSFER_TARGET_OFFSET: usize =
     EXT_BASE + offset_of!(WorkerRuntimeHeader, transfer_target);
 pub const OS_WORKER_TRANSFER_CTX_OFFSET: usize =
     EXT_BASE + offset_of!(WorkerRuntimeHeader, transfer_ctx);
+pub const OS_WORKER_ASYNC_FAST_RESULT_OFFSET: usize =
+    EXT_BASE + offset_of!(WorkerRuntimeHeader, async_fast_result);
 
 const _: () = assert!(offset_of!(Mutator<WorkerRuntimeHeader>, header) == 0);
 const _: () = assert!(size_of::<OSWorker>() == size_of::<Mutator<WorkerRuntimeHeader>>());
@@ -659,8 +665,9 @@ const _: () = assert!(OS_WORKER_SCHEDULER_TEB_SAVE_OFFSET == 152);
 const _: () = assert!(OS_WORKER_HANDLING_CTX_OFFSET == 160);
 const _: () = assert!(OS_WORKER_TRANSFER_TARGET_OFFSET == 176);
 const _: () = assert!(OS_WORKER_TRANSFER_CTX_OFFSET == 192);
+const _: () = assert!(OS_WORKER_ASYNC_FAST_RESULT_OFFSET == 208);
 const _: () = assert!(align_of::<OSWorker>() == 128);
-const _: () = assert!(size_of::<WorkerRuntimeHeader>() == 176);
+const _: () = assert!(size_of::<WorkerRuntimeHeader>() == 192);
 
 // ============================================================================
 // OSWorker Runtime Convenience Methods
@@ -691,6 +698,7 @@ impl OSWorker {
             handling_ctx: Value::NULL,
             transfer_target: Value::NULL,
             transfer_ctx: Value::NULL,
+            async_fast_result: Value::NULL,
             runtime,
             active_async_op: ptr::null_mut(),
         };

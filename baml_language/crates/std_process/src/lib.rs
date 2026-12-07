@@ -1,4 +1,4 @@
-#![allow(non_snake_case, non_camel_case_types)]
+#![allow(non_snake_case, non_camel_case_types, clippy::unused_async_trait_impl)]
 
 pub mod bindings;
 #[cfg(not(test))]
@@ -18,15 +18,22 @@ mod test_backing {
 }
 
 use std::{
-    future::{Future as _, poll_fn},
-    process::Stdio,
-    sync::{Arc, Mutex, PoisonError},
-    task::Poll,
+    future::{Future, poll_fn},
+    io,
+    pin::Pin,
+    process::{Child, Command, ExitStatus, Stdio},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
+    task::{Context, Poll, Waker},
     time::Duration,
 };
 
 use baml_native_rt::{Array, AsyncCx, AsyncGc, AsyncRoot, BigInt, Ref, Str, ValueKind};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use bex2_async_io::{spawn_native, timeout};
+#[cfg(unix)]
+use bex2_netpoll::{BexNetPoller, Interest};
 
 use crate::bindings::{
     OwnedThrow,
@@ -44,8 +51,6 @@ const MAX_READ_CHUNK: usize = 16 * 1024 * 1024;
 
 pub struct Natives;
 
-type KillRequest = tokio::sync::oneshot::Sender<Result<(), String>>;
-
 #[derive(Clone)]
 struct ProcessExitData {
     exit_code: i64,
@@ -61,42 +66,520 @@ impl From<ProcessExitData> for ProcessExit::Owned {
     }
 }
 
-pub(crate) enum ChildReadPipe {
-    Stdout(tokio::process::ChildStdout),
-    Stderr(tokio::process::ChildStderr),
-}
+// ============================================================================
+// Non-Blocking OS Pipes Registered on `BexNetPoller` (Unix) + Blocking Fallback
+// ============================================================================
 
-impl ChildReadPipe {
-    async fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        match self {
-            Self::Stdout(pipe) => pipe.read(buf).await,
-            Self::Stderr(pipe) => pipe.read(buf).await,
+#[cfg(unix)]
+#[allow(unsafe_code)]
+mod os_pipe {
+    use std::{
+        future::Future,
+        io,
+        os::fd::RawFd,
+        pin::Pin,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+        task::{Context, Poll},
+    };
+
+    use bex2_netpoll::{BexNetPoller, Interest, PollDesc, PollMode};
+
+    fn configure_pipe_fd(fd: RawFd, is_write: bool) -> io::Result<()> {
+        // SAFETY: Valid owned pipe `fd`.
+        let fl = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        if fl < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: Valid owned pipe `fd`.
+        if unsafe { libc::fcntl(fd, libc::F_SETFL, fl | libc::O_NONBLOCK) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: Valid owned pipe `fd`.
+        let fd_fl = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        if fd_fl >= 0 {
+            // SAFETY: Valid owned pipe `fd`.
+            let _ = unsafe { libc::fcntl(fd, libc::F_SETFD, fd_fl | libc::FD_CLOEXEC) };
+        }
+        #[cfg(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "freebsd",
+            target_os = "netbsd",
+            target_os = "openbsd",
+            target_os = "dragonfly"
+        ))]
+        if is_write {
+            // SAFETY: Valid write pipe `fd`; disables SIGPIPE on broken pipe writes.
+            let _ = unsafe { libc::fcntl(fd, libc::F_SETNOSIGPIPE, 1) };
+        }
+        #[cfg(not(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "freebsd",
+            target_os = "netbsd",
+            target_os = "openbsd",
+            target_os = "dragonfly"
+        )))]
+        let _ = is_write;
+        Ok(())
+    }
+
+    struct InFlightGuard<'a> {
+        poller: &'a BexNetPoller,
+        pd: *mut PollDesc,
+    }
+
+    impl Drop for InFlightGuard<'_> {
+        #[inline]
+        fn drop(&mut self) {
+            self.poller.decref(self.pd);
+        }
+    }
+
+    pub(crate) struct AsyncPipeState {
+        poller: &'static BexNetPoller,
+        pd: *mut PollDesc,
+        closed: AtomicBool,
+        pub(crate) label: String,
+    }
+
+    // SAFETY: `PollDesc` is a non-moving slab pointer with atomic synchronization.
+    unsafe impl Send for AsyncPipeState {}
+    // SAFETY: All accesses synchronize via `PollDesc` atomics and `closed`.
+    unsafe impl Sync for AsyncPipeState {}
+
+    impl Drop for AsyncPipeState {
+        fn drop(&mut self) {
+            self.poller.deregister_and_close(self.pd);
+        }
+    }
+
+    impl AsyncPipeState {
+        pub(crate) fn from_into_fd<T: std::os::fd::IntoRawFd>(
+            pipe: T,
+            interest: Interest,
+            label: String,
+        ) -> io::Result<Arc<Self>> {
+            let fd = pipe.into_raw_fd();
+            let is_write = matches!(interest, Interest::WriteOnly | Interest::ReadWrite);
+            if let Err(e) = configure_pipe_fd(fd, is_write) {
+                // SAFETY: Not registered yet; close owned `fd`.
+                unsafe { libc::close(fd) };
+                return Err(e);
+            }
+            let poller = BexNetPoller::global();
+            let pd = match poller.register_fd_interest(fd, interest) {
+                Ok(pd) => pd,
+                Err(e) => {
+                    // SAFETY: Registration failed; close owned `fd`.
+                    unsafe { libc::close(fd) };
+                    return Err(e);
+                }
+            };
+            Ok(Arc::new(Self {
+                poller,
+                pd,
+                closed: AtomicBool::new(false),
+                label,
+            }))
+        }
+
+        #[inline]
+        pub(crate) fn is_closed(&self) -> bool {
+            self.closed.load(Ordering::Acquire)
+        }
+
+        pub(crate) fn close(&self) {
+            if !self.closed.swap(true, Ordering::AcqRel) {
+                self.poller.deregister_and_close(self.pd);
+            }
+        }
+
+        fn acquire_in_flight(&self) -> Option<(RawFd, InFlightGuard<'_>)> {
+            if self.is_closed() || !BexNetPoller::try_incref(self.pd) {
+                return None;
+            }
+            // SAFETY: Holding `in_flight` ref pins `pd` and its `fd`.
+            let fd = unsafe { (*self.pd).raw_fd() };
+            #[allow(clippy::cast_possible_truncation)]
+            Some((
+                fd as RawFd,
+                InFlightGuard {
+                    poller: self.poller,
+                    pd: self.pd,
+                },
+            ))
+        }
+
+        pub(crate) fn try_read(&self, buf: &mut [u8]) -> io::Result<usize> {
+            let Some((fd, _g)) = self.acquire_in_flight() else {
+                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "pipe is closed"));
+            };
+            BexNetPoller::prepare_read(self.pd);
+            loop {
+                // SAFETY: Holding `in_flight` ref; `buf` is valid writable memory.
+                let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+                if n >= 0 {
+                    #[allow(clippy::cast_sign_loss)]
+                    return Ok(n as usize);
+                }
+                let err = io::Error::last_os_error();
+                if err.kind() != io::ErrorKind::Interrupted {
+                    return Err(err);
+                }
+            }
+        }
+
+        pub(crate) fn try_write(&self, buf: &[u8]) -> io::Result<usize> {
+            let Some((fd, _g)) = self.acquire_in_flight() else {
+                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "pipe is closed"));
+            };
+            BexNetPoller::prepare_write(self.pd);
+            loop {
+                // SAFETY: Holding `in_flight` ref; `buf` is valid readable memory.
+                let n = unsafe { libc::write(fd, buf.as_ptr().cast(), buf.len()) };
+                if n >= 0 {
+                    #[allow(clippy::cast_sign_loss)]
+                    return Ok(n as usize);
+                }
+                let err = io::Error::last_os_error();
+                if err.kind() != io::ErrorKind::Interrupted {
+                    return Err(err);
+                }
+            }
+        }
+
+        pub(crate) async fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
+            PipeReadFuture {
+                pipe: self,
+                buf,
+                registered_waker: 0,
+            }
+            .await
+        }
+
+        pub(crate) async fn read_to_end(&self) -> io::Result<Vec<u8>> {
+            let mut out = Vec::new();
+            let mut chunk = [0u8; 8192];
+            loop {
+                let n = self.read(&mut chunk).await?;
+                if n == 0 {
+                    return Ok(out);
+                }
+                out.extend_from_slice(&chunk[..n]);
+            }
+        }
+
+        pub(crate) async fn write(&self, buf: &[u8]) -> io::Result<usize> {
+            PipeWriteFuture {
+                pipe: self,
+                buf,
+                registered_waker: 0,
+            }
+            .await
+        }
+
+        pub(crate) async fn write_all(&self, mut buf: &[u8]) -> io::Result<()> {
+            while !buf.is_empty() {
+                let n = self.write(buf).await?;
+                if n == 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WriteZero,
+                        "failed to write whole pipe buffer",
+                    ));
+                }
+                buf = &buf[n..];
+            }
+            Ok(())
+        }
+    }
+
+    struct PipeReadFuture<'a> {
+        pipe: &'a AsyncPipeState,
+        buf: &'a mut [u8],
+        registered_waker: u64,
+    }
+
+    impl Future for PipeReadFuture<'_> {
+        type Output = io::Result<usize>;
+
+        fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+            let this = self.as_mut().get_mut();
+            loop {
+                match this.pipe.try_read(this.buf) {
+                    Ok(n) => {
+                        this.registered_waker = 0;
+                        return Poll::Ready(Ok(n));
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        let (res, tagged) =
+                            this.pipe.poller.poll_read_ready_tracked(this.pipe.pd, cx);
+                        this.registered_waker = tagged;
+                        match res {
+                            Poll::Ready(Ok(())) => continue,
+                            Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
+                            Poll::Pending => return Poll::Pending,
+                        }
+                    }
+                    Err(e) => {
+                        this.registered_waker = 0;
+                        return Poll::Ready(Err(e));
+                    }
+                }
+            }
+        }
+    }
+
+    impl Drop for PipeReadFuture<'_> {
+        fn drop(&mut self) {
+            if self.registered_waker != 0 {
+                let _ = self.pipe.poller.clear_waker(
+                    self.pipe.pd,
+                    PollMode::Read,
+                    self.registered_waker,
+                );
+            }
+        }
+    }
+
+    struct PipeWriteFuture<'a> {
+        pipe: &'a AsyncPipeState,
+        buf: &'a [u8],
+        registered_waker: u64,
+    }
+
+    impl Future for PipeWriteFuture<'_> {
+        type Output = io::Result<usize>;
+
+        fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+            let this = self.as_mut().get_mut();
+            loop {
+                match this.pipe.try_write(this.buf) {
+                    Ok(n) => {
+                        this.registered_waker = 0;
+                        return Poll::Ready(Ok(n));
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        let (res, tagged) =
+                            this.pipe.poller.poll_write_ready_tracked(this.pipe.pd, cx);
+                        this.registered_waker = tagged;
+                        match res {
+                            Poll::Ready(Ok(())) => continue,
+                            Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
+                            Poll::Pending => return Poll::Pending,
+                        }
+                    }
+                    Err(e) => {
+                        this.registered_waker = 0;
+                        return Poll::Ready(Err(e));
+                    }
+                }
+            }
+        }
+    }
+
+    impl Drop for PipeWriteFuture<'_> {
+        fn drop(&mut self) {
+            if self.registered_waker != 0 {
+                let _ = self.pipe.poller.clear_waker(
+                    self.pipe.pd,
+                    PollMode::Write,
+                    self.registered_waker,
+                );
+            }
         }
     }
 }
 
-pub(crate) struct ReadPipeState {
-    reader: tokio::sync::Mutex<Option<ChildReadPipe>>,
-    close_tx: tokio::sync::watch::Sender<bool>,
-    label: String,
+#[cfg(not(unix))]
+mod os_pipe {
+    use std::{
+        io::{self, Read as _, Write as _},
+        process::{ChildStderr, ChildStdin, ChildStdout},
+        sync::{
+            Arc, Mutex, PoisonError,
+            atomic::{AtomicBool, Ordering},
+        },
+    };
+
+    pub(crate) enum BlockingPipe {
+        Stdout(ChildStdout),
+        Stderr(ChildStderr),
+        Stdin(ChildStdin),
+    }
+
+    pub(crate) struct AsyncPipeState {
+        pipe: Mutex<Option<BlockingPipe>>,
+        closed: AtomicBool,
+        pub(crate) label: String,
+    }
+
+    impl AsyncPipeState {
+        pub(crate) fn from_stdout(p: ChildStdout, label: String) -> Arc<Self> {
+            Arc::new(Self {
+                pipe: Mutex::new(Some(BlockingPipe::Stdout(p))),
+                closed: AtomicBool::new(false),
+                label,
+            })
+        }
+
+        pub(crate) fn from_stderr(p: ChildStderr, label: String) -> Arc<Self> {
+            Arc::new(Self {
+                pipe: Mutex::new(Some(BlockingPipe::Stderr(p))),
+                closed: AtomicBool::new(false),
+                label,
+            })
+        }
+
+        pub(crate) fn from_stdin(p: ChildStdin, label: String) -> Arc<Self> {
+            Arc::new(Self {
+                pipe: Mutex::new(Some(BlockingPipe::Stdin(p))),
+                closed: AtomicBool::new(false),
+                label,
+            })
+        }
+
+        #[inline]
+        pub(crate) fn is_closed(&self) -> bool {
+            self.closed.load(Ordering::Acquire)
+        }
+
+        pub(crate) fn close(&self) {
+            self.closed.store(true, Ordering::Release);
+            let _ = self
+                .pipe
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+        }
+
+        pub(crate) async fn read_vec(self: &Arc<Self>, cap: usize) -> io::Result<Option<Vec<u8>>> {
+            let this = Arc::clone(self);
+            bex2_blocking::spawn_blocking(move || {
+                let mut guard = this.pipe.lock().unwrap_or_else(PoisonError::into_inner);
+                let Some(pipe) = guard.as_mut() else {
+                    return Err(io::Error::new(io::ErrorKind::BrokenPipe, "pipe is closed"));
+                };
+                let mut buf = vec![0u8; cap];
+                let n = match pipe {
+                    BlockingPipe::Stdout(s) => s.read(&mut buf)?,
+                    BlockingPipe::Stderr(s) => s.read(&mut buf)?,
+                    BlockingPipe::Stdin(_) => {
+                        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not readable"));
+                    }
+                };
+                if n == 0 {
+                    Ok(None)
+                } else {
+                    buf.truncate(n);
+                    Ok(Some(buf))
+                }
+            })
+            .await
+        }
+
+        pub(crate) async fn read_to_end(self: &Arc<Self>) -> io::Result<Vec<u8>> {
+            let this = Arc::clone(self);
+            bex2_blocking::spawn_blocking(move || {
+                let mut guard = this.pipe.lock().unwrap_or_else(PoisonError::into_inner);
+                let Some(pipe) = guard.as_mut() else {
+                    return Ok(Vec::new());
+                };
+                let mut out = Vec::new();
+                match pipe {
+                    BlockingPipe::Stdout(s) => s.read_to_end(&mut out)?,
+                    BlockingPipe::Stderr(s) => s.read_to_end(&mut out)?,
+                    BlockingPipe::Stdin(_) => 0,
+                };
+                Ok(out)
+            })
+            .await
+        }
+
+        pub(crate) async fn write_owned(self: &Arc<Self>, data: Vec<u8>) -> io::Result<usize> {
+            let this = Arc::clone(self);
+            bex2_blocking::spawn_blocking(move || {
+                let mut guard = this.pipe.lock().unwrap_or_else(PoisonError::into_inner);
+                let Some(BlockingPipe::Stdin(s)) = guard.as_mut() else {
+                    return Err(io::Error::new(io::ErrorKind::BrokenPipe, "pipe is closed"));
+                };
+                s.write(&data)
+            })
+            .await
+        }
+
+        pub(crate) async fn write_all(self: &Arc<Self>, data: &[u8]) -> io::Result<()> {
+            let owned = data.to_vec();
+            let this = Arc::clone(self);
+            bex2_blocking::spawn_blocking(move || {
+                let mut guard = this.pipe.lock().unwrap_or_else(PoisonError::into_inner);
+                let Some(BlockingPipe::Stdin(s)) = guard.as_mut() else {
+                    return Err(io::Error::new(io::ErrorKind::BrokenPipe, "pipe is closed"));
+                };
+                s.write_all(&owned)
+            })
+            .await
+        }
+    }
 }
 
-pub(crate) struct WritePipeState {
-    writer: tokio::sync::Mutex<Option<tokio::process::ChildStdin>>,
-    close_tx: tokio::sync::watch::Sender<bool>,
-    label: String,
+use os_pipe::AsyncPipeState;
+
+struct ExitSlot {
+    status: Option<Result<ProcessExitData, String>>,
+    waiters: Vec<Waker>,
 }
 
 pub(crate) struct LiveProcessState {
-    kill_tx: Mutex<Option<tokio::sync::mpsc::UnboundedSender<KillRequest>>>,
-    exit_rx: tokio::sync::watch::Receiver<Option<Result<ProcessExitData, String>>>,
+    child: Mutex<Option<Child>>,
+    exit: Mutex<ExitSlot>,
+    closed: AtomicBool,
     label: String,
+}
+
+impl LiveProcessState {
+    fn set_exit(&self, result: Result<ProcessExitData, String>) {
+        let waiters = {
+            let mut slot = self.exit.lock().unwrap_or_else(PoisonError::into_inner);
+            if slot.status.is_some() {
+                return;
+            }
+            slot.status = Some(result);
+            std::mem::take(&mut slot.waiters)
+        };
+        for w in waiters {
+            w.wake();
+        }
+    }
+
+    fn cached_exit(&self) -> Option<Result<ProcessExitData, String>> {
+        self.exit
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .status
+            .clone()
+    }
+
+    async fn wait_exit(&self) -> Result<ProcessExitData, String> {
+        poll_fn(|cx| {
+            let mut slot = self.exit.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(res) = slot.status.clone() {
+                return Poll::Ready(res);
+            }
+            slot.waiters.push(cx.waker().clone());
+            Poll::Pending
+        })
+        .await
+    }
 }
 
 pub mod sys {
     use std::sync::Arc;
 
-    use crate::{ChildReadPipe, LiveProcessState, ReadPipeState, WritePipeState};
+    use crate::{AsyncPipeState, LiveProcessState};
 
     pub struct _SubprocessState {
         pub(crate) inner: Arc<LiveProcessState>,
@@ -109,36 +592,22 @@ pub mod sys {
     }
 
     pub struct ReadPipe {
-        pub(crate) inner: Arc<ReadPipeState>,
+        pub(crate) inner: Arc<AsyncPipeState>,
     }
 
     impl ReadPipe {
-        pub(crate) fn new(reader: ChildReadPipe, label: String) -> Self {
-            let (close_tx, _close_rx) = tokio::sync::watch::channel(false);
-            Self {
-                inner: Arc::new(ReadPipeState {
-                    reader: tokio::sync::Mutex::new(Some(reader)),
-                    close_tx,
-                    label,
-                }),
-            }
+        pub(crate) fn new(inner: Arc<AsyncPipeState>) -> Self {
+            Self { inner }
         }
     }
 
     pub struct WritePipe {
-        pub(crate) inner: Arc<WritePipeState>,
+        pub(crate) inner: Arc<AsyncPipeState>,
     }
 
     impl WritePipe {
-        pub(crate) fn new(writer: tokio::process::ChildStdin, label: String) -> Self {
-            let (close_tx, _close_rx) = tokio::sync::watch::channel(false);
-            Self {
-                inner: Arc::new(WritePipeState {
-                    writer: tokio::sync::Mutex::new(Some(writer)),
-                    close_tx,
-                    label,
-                }),
-            }
+        pub(crate) fn new(inner: Arc<AsyncPipeState>) -> Self {
+            Self { inner }
         }
     }
 }
@@ -183,7 +652,7 @@ fn parse_wait_timeout(nanos: Option<&BigInt>) -> Result<Option<Duration>, String
     Ok(Some(Duration::from_nanos(u64::from_le_bytes(buf))))
 }
 
-fn process_exit_from_status(status: std::process::ExitStatus) -> ProcessExitData {
+fn process_exit_from_status(status: ExitStatus) -> ProcessExitData {
     #[cfg(unix)]
     let (exit_code, signal) = {
         use std::os::unix::process::ExitStatusExt as _;
@@ -337,10 +806,7 @@ fn parse_stdio(mode: &str) -> Result<Stdio, String> {
     }
 }
 
-fn configure_command(
-    cmd: &mut tokio::process::Command,
-    opts: &ProcessOptionsOwned,
-) -> Result<(), String> {
+fn configure_command(cmd: &mut Command, opts: &ProcessOptionsOwned) -> Result<(), String> {
     if opts.forward_signals {
         return Err("forward_signals = true is not supported on the native backend yet".to_owned());
     }
@@ -369,51 +835,117 @@ fn configure_command(
     };
     cmd.stdin(stdin_cfg)
         .stdout(parse_stdio(&opts.stdout)?)
-        .stderr(parse_stdio(&opts.stderr)?)
-        .kill_on_drop(false);
+        .stderr(parse_stdio(&opts.stderr)?);
     if opts.detached {
         #[cfg(unix)]
-        cmd.process_group(0);
+        {
+            use std::os::unix::process::CommandExt as _;
+            cmd.process_group(0);
+        }
         #[cfg(windows)]
-        cmd.creation_flags(0x0000_0008 | 0x0000_0200);
+        {
+            use std::os::windows::process::CommandExt as _;
+            cmd.creation_flags(0x0000_0008 | 0x0000_0200);
+        }
     }
     Ok(())
 }
 
-enum WaitOrKill {
-    Exited(std::io::Result<std::process::ExitStatus>),
-    Kill(Option<KillRequest>),
-}
-
-async fn wait_child_with_kill_channel(
-    mut child: tokio::process::Child,
-    mut kill_rx: tokio::sync::mpsc::UnboundedReceiver<KillRequest>,
-) -> std::io::Result<std::process::ExitStatus> {
-    loop {
-        let next = {
-            let mut wait_fut = Box::pin(child.wait());
-            poll_fn(|cx| {
-                if let Poll::Ready(req) = kill_rx.poll_recv(cx) {
-                    return Poll::Ready(WaitOrKill::Kill(req));
+/// Awaits child exit using `BexNetPoller::register_proc_exit` (`EVFILT_PROC`/`pidfd_open`)
+/// on Unix, with clean `bex2_blocking` fallback if registration is unavailable or on Windows.
+async fn await_child_exit(state: Arc<LiveProcessState>, pid: u32) {
+    #[cfg(unix)]
+    {
+        if let Ok(proc_handle) = BexNetPoller::global().register_proc_exit(pid) {
+            loop {
+                // Reap check before parking on `ProcExitHandle`.
+                let check = {
+                    let mut guard = state.child.lock().unwrap_or_else(PoisonError::into_inner);
+                    match guard.as_mut() {
+                        Some(child) => match child.try_wait() {
+                            Ok(Some(status)) => {
+                                guard.take();
+                                Some(Ok(process_exit_from_status(status)))
+                            }
+                            Ok(None) => None,
+                            Err(e) => Some(Err(format!("Failed to wait on process: {e}"))),
+                        },
+                        None => return,
+                    }
+                };
+                if let Some(res) = check {
+                    state.set_exit(res);
+                    return;
                 }
-                if let Poll::Ready(res) = wait_fut.as_mut().poll(cx) {
-                    return Poll::Ready(WaitOrKill::Exited(res));
+                if proc_handle.already_exited() {
+                    // Process exited just before `register_proc_exit`; reap via `wait()` on blocking pool.
+                    break;
                 }
-                Poll::Pending
-            })
-            .await
-        };
-        match next {
-            WaitOrKill::Exited(res) => return res,
-            WaitOrKill::Kill(Some(ack)) => {
-                let res = child
-                    .start_kill()
-                    .map_err(|e| format!("Failed to terminate process: {e}"));
-                let _ = ack.send(res);
+                let ready = poll_fn(|cx| proc_handle.poll_exit(cx)).await;
+                if ready.is_err() {
+                    break;
+                }
+                // After kernel reports process exit, a brief reap loop handles any tiny kernel
+                // race between `EVFILT_PROC` delivery and `waitpid(WNOHANG)` visibility.
+                let mut reaped = None;
+                for _ in 0..8 {
+                    let check = {
+                        let mut guard = state.child.lock().unwrap_or_else(PoisonError::into_inner);
+                        match guard.as_mut() {
+                            Some(child) => match child.try_wait() {
+                                Ok(Some(status)) => {
+                                    guard.take();
+                                    Some(Ok(process_exit_from_status(status)))
+                                }
+                                Ok(None) => None,
+                                Err(e) => Some(Err(format!("Failed to wait on process: {e}"))),
+                            },
+                            None => return,
+                        }
+                    };
+                    if check.is_some() {
+                        reaped = check;
+                        break;
+                    }
+                    bex2_async_io::sleep(Duration::from_millis(1)).await;
+                }
+                if let Some(res) = reaped {
+                    state.set_exit(res);
+                    return;
+                }
             }
-            WaitOrKill::Kill(None) => return child.wait().await,
         }
     }
+
+    #[cfg(not(unix))]
+    let _ = pid;
+
+    // Fallback: blocking `waitpid` / `WaitForSingleObject` on `BlockingPool`.
+    let state_bg = Arc::clone(&state);
+    let res = bex2_blocking::spawn_blocking(move || {
+        loop {
+            let mut guard = state_bg
+                .child
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let Some(child) = guard.as_mut() else {
+                return Err("Process handle was dropped before exit".to_string());
+            };
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    guard.take();
+                    return Ok(process_exit_from_status(status));
+                }
+                Ok(None) => {
+                    drop(guard);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => return Err(format!("Failed to wait on process: {e}")),
+            }
+        }
+    })
+    .await;
+    state.set_exit(res);
 }
 
 enum RunOutcomeError {
@@ -422,12 +954,44 @@ enum RunOutcomeError {
     Timeout { message: String, duration: Duration },
 }
 
+#[cfg(unix)]
+fn wrap_stdout(p: std::process::ChildStdout, label: String) -> io::Result<Arc<AsyncPipeState>> {
+    AsyncPipeState::from_into_fd(p, Interest::ReadOnly, label)
+}
+
+#[cfg(not(unix))]
+fn wrap_stdout(p: std::process::ChildStdout, label: String) -> io::Result<Arc<AsyncPipeState>> {
+    Ok(AsyncPipeState::from_stdout(p, label))
+}
+
+#[cfg(unix)]
+fn wrap_stderr(p: std::process::ChildStderr, label: String) -> io::Result<Arc<AsyncPipeState>> {
+    AsyncPipeState::from_into_fd(p, Interest::ReadOnly, label)
+}
+
+#[cfg(not(unix))]
+fn wrap_stderr(p: std::process::ChildStderr, label: String) -> io::Result<Arc<AsyncPipeState>> {
+    Ok(AsyncPipeState::from_stderr(p, label))
+}
+
+#[cfg(unix)]
+fn wrap_stdin(p: std::process::ChildStdin, label: String) -> io::Result<Arc<AsyncPipeState>> {
+    AsyncPipeState::from_into_fd(p, Interest::WriteOnly, label)
+}
+
+#[cfg(not(unix))]
+fn wrap_stdin(p: std::process::ChildStdin, label: String) -> io::Result<Arc<AsyncPipeState>> {
+    Ok(AsyncPipeState::from_stdin(p, label))
+}
+
+type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+
 async fn run_command_async(
     program: String,
     args: Vec<String>,
     opts: ProcessOptionsOwned,
 ) -> Result<ProcessOutput::Owned, RunOutcomeError> {
-    let mut cmd = tokio::process::Command::new(&program);
+    let mut cmd = Command::new(&program);
     cmd.args(&args);
     configure_command(&mut cmd, &opts).map_err(RunOutcomeError::InvalidArgument)?;
 
@@ -435,97 +999,158 @@ async fn run_command_async(
         .spawn()
         .map_err(|e| RunOutcomeError::Io(format!("Failed to spawn '{program}': {e}")))?;
 
-    let stdin_pipe = child.stdin.take();
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
+    let pid = child.id();
+    let stdin_pipe = child
+        .stdin
+        .take()
+        .map(|p| wrap_stdin(p, format!("{program} stdin")))
+        .transpose()
+        .map_err(|e| RunOutcomeError::Io(format!("Failed to configure stdin pipe: {e}")))?;
+    let stdout_pipe = child
+        .stdout
+        .take()
+        .map(|p| wrap_stdout(p, format!("{program} stdout")))
+        .transpose()
+        .map_err(|e| RunOutcomeError::Io(format!("Failed to configure stdout pipe: {e}")))?;
+    let stderr_pipe = child
+        .stderr
+        .take()
+        .map(|p| wrap_stderr(p, format!("{program} stderr")))
+        .transpose()
+        .map_err(|e| RunOutcomeError::Io(format!("Failed to configure stderr pipe: {e}")))?;
     let input_bytes = opts.input;
 
-    let (kill_tx, kill_rx) = tokio::sync::mpsc::unbounded_channel::<KillRequest>();
-    let (status_tx, status_rx) = tokio::sync::oneshot::channel();
-    tokio::spawn(async move {
-        let status = wait_child_with_kill_channel(child, kill_rx).await;
-        let _ = status_tx.send(status);
+    let state = Arc::new(LiveProcessState {
+        child: Mutex::new(Some(child)),
+        exit: Mutex::new(ExitSlot {
+            status: None,
+            waiters: Vec::new(),
+        }),
+        closed: AtomicBool::new(false),
+        label: program.clone(),
+    });
+
+    // Spawn native exit monitor task (`EVFILT_PROC` / `pidfd_open`) on `BexScheduler`.
+    let monitor_state = Arc::clone(&state);
+    let _monitor = spawn_native(async move {
+        await_child_exit(monitor_state, pid).await;
     });
 
     let prog_for_io = program.clone();
+    let state_for_wait = Arc::clone(&state);
+
+    // Concurrently drive stdin write, stdout drain, stderr drain, and exit wait inside
+    // one composite `poll_fn` (zero extra threads, zero deadlock on full pipe buffers!).
     let io_and_wait = async move {
-        let stdin_task = tokio::spawn(async move {
-            if let (Some(bytes), Some(mut stdin)) = (input_bytes, stdin_pipe) {
+        let mut stdin_fut: Option<BoxFuture<Result<(), String>>> = Some(Box::pin(async move {
+            if let (Some(bytes), Some(stdin)) = (input_bytes, stdin_pipe) {
                 if let Err(e) = stdin.write_all(&bytes).await
                     && !matches!(
                         e.kind(),
-                        std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
+                        io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
                     )
                 {
+                    stdin.close();
                     return Err(format!("Failed to write stdin: {e}"));
                 }
-                let _ = stdin.shutdown().await;
+                stdin.close();
             }
-            Ok::<(), String>(())
-        });
+            Ok(())
+        }));
+        let mut stdout_fut: Option<BoxFuture<Result<Vec<u8>, String>>> =
+            Some(Box::pin(async move {
+                if let Some(stdout) = stdout_pipe {
+                    stdout
+                        .read_to_end()
+                        .await
+                        .map_err(|e| format!("Failed to read stdout: {e}"))
+                } else {
+                    Ok(Vec::new())
+                }
+            }));
+        let mut stderr_fut: Option<BoxFuture<Result<Vec<u8>, String>>> =
+            Some(Box::pin(async move {
+                if let Some(stderr) = stderr_pipe {
+                    stderr
+                        .read_to_end()
+                        .await
+                        .map_err(|e| format!("Failed to read stderr: {e}"))
+                } else {
+                    Ok(Vec::new())
+                }
+            }));
+        let mut exit_fut: Option<BoxFuture<Result<ProcessExitData, String>>> =
+            Some(Box::pin(async move { state_for_wait.wait_exit().await }));
 
-        let stdout_task = tokio::spawn(async move {
-            let mut buf = Vec::new();
-            if let Some(mut stdout) = stdout_pipe {
-                stdout
-                    .read_to_end(&mut buf)
-                    .await
-                    .map_err(|e| format!("Failed to read stdout: {e}"))?;
+        let mut stdin_res: Option<Result<(), String>> = None;
+        let mut stdout_res: Option<Result<Vec<u8>, String>> = None;
+        let mut stderr_res: Option<Result<Vec<u8>, String>> = None;
+        let mut exit_res: Option<Result<ProcessExitData, String>> = None;
+
+        poll_fn(|cx: &mut Context<'_>| {
+            if let Some(f) = stdin_fut.as_mut()
+                && let Poll::Ready(r) = f.as_mut().poll(cx)
+            {
+                stdin_res = Some(r);
+                stdin_fut = None;
             }
-            Ok::<Vec<u8>, String>(buf)
-        });
-
-        let stderr_task = tokio::spawn(async move {
-            let mut buf = Vec::new();
-            if let Some(mut stderr) = stderr_pipe {
-                stderr
-                    .read_to_end(&mut buf)
-                    .await
-                    .map_err(|e| format!("Failed to read stderr: {e}"))?;
+            if let Some(f) = stdout_fut.as_mut()
+                && let Poll::Ready(r) = f.as_mut().poll(cx)
+            {
+                stdout_res = Some(r);
+                stdout_fut = None;
             }
-            Ok::<Vec<u8>, String>(buf)
-        });
+            if let Some(f) = stderr_fut.as_mut()
+                && let Poll::Ready(r) = f.as_mut().poll(cx)
+            {
+                stderr_res = Some(r);
+                stderr_fut = None;
+            }
+            if let Some(f) = exit_fut.as_mut()
+                && let Poll::Ready(r) = f.as_mut().poll(cx)
+            {
+                exit_res = Some(r);
+                exit_fut = None;
+            }
+            if stdin_res.is_some()
+                && stdout_res.is_some()
+                && stderr_res.is_some()
+                && exit_res.is_some()
+            {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
 
-        let stdin_res = stdin_task.await.map_err(|e| {
-            RunOutcomeError::Io(format!("stdin task failed for '{prog_for_io}': {e}"))
-        })?;
-        stdin_res.map_err(|e| RunOutcomeError::Io(format!("'{prog_for_io}': {e}")))?;
-
-        let stdout_buf = stdout_task
-            .await
-            .map_err(|e| {
-                RunOutcomeError::Io(format!("stdout task failed for '{prog_for_io}': {e}"))
-            })?
+        stdin_res
+            .unwrap()
             .map_err(|e| RunOutcomeError::Io(format!("'{prog_for_io}': {e}")))?;
-
-        let stderr_buf = stderr_task
-            .await
-            .map_err(|e| {
-                RunOutcomeError::Io(format!("stderr task failed for '{prog_for_io}': {e}"))
-            })?
+        let stdout_buf = stdout_res
+            .unwrap()
             .map_err(|e| RunOutcomeError::Io(format!("'{prog_for_io}': {e}")))?;
-
-        let status = status_rx
-            .await
-            .map_err(|_| {
-                RunOutcomeError::Io(format!(
-                    "Process reaper for '{prog_for_io}' stopped before reporting completion"
-                ))
-            })?
+        let stderr_buf = stderr_res
+            .unwrap()
+            .map_err(|e| RunOutcomeError::Io(format!("'{prog_for_io}': {e}")))?;
+        let exit = exit_res
+            .unwrap()
             .map_err(|e| RunOutcomeError::Io(format!("Process '{prog_for_io}' failed: {e}")))?;
 
-        Ok::<(Vec<u8>, Vec<u8>, std::process::ExitStatus), RunOutcomeError>((
-            stdout_buf, stderr_buf, status,
-        ))
+        Ok::<(Vec<u8>, Vec<u8>, ProcessExitData), RunOutcomeError>((stdout_buf, stderr_buf, exit))
     };
 
-    let (stdout, stderr, status) = if let Some(limit) = opts.timeout {
-        match tokio::time::timeout(limit, io_and_wait).await {
+    let (stdout, stderr, exit) = if let Some(limit) = opts.timeout {
+        match timeout(limit, io_and_wait).await {
             Ok(res) => res?,
             Err(_) => {
-                let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
-                if kill_tx.send(ack_tx).is_ok() {
-                    let _ = ack_rx.await;
+                if let Some(child) = state
+                    .child
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .as_mut()
+                {
+                    let _ = child.kill();
                 }
                 return Err(RunOutcomeError::Timeout {
                     message: format!(
@@ -540,7 +1165,6 @@ async fn run_command_async(
         io_and_wait.await?
     };
 
-    let exit = process_exit_from_status(status);
     Ok(ProcessOutput::Owned {
         stdout,
         stderr,
@@ -562,13 +1186,13 @@ enum SubprocessSpawnError {
     Io(String),
 }
 
-fn spawn_subprocess_on_reactor(
+fn spawn_subprocess_native(
     program: String,
     args: &[String],
     opts: ProcessOptionsOwned,
 ) -> Result<SpawnedSubprocess, SubprocessSpawnError> {
     let expose_stdin = opts.stdin == "pipe";
-    let mut cmd = tokio::process::Command::new(&program);
+    let mut cmd = Command::new(&program);
     cmd.args(args);
     configure_command(&mut cmd, &opts).map_err(SubprocessSpawnError::InvalidArgument)?;
 
@@ -576,100 +1200,71 @@ fn spawn_subprocess_on_reactor(
         .spawn()
         .map_err(|e| SubprocessSpawnError::Io(format!("Failed to spawn '{program}': {e}")))?;
 
-    let pid =
-        i64::from(child.id().ok_or_else(|| {
-            SubprocessSpawnError::Io(format!("Missing child PID for '{program}'"))
-        })?);
+    let pid_u32 = child.id();
+    let pid = i64::from(pid_u32);
 
-    let raw_stdin = child.stdin.take();
+    let raw_stdin = child
+        .stdin
+        .take()
+        .map(|p| wrap_stdin(p, format!("{program} stdin")))
+        .transpose()
+        .map_err(|e| SubprocessSpawnError::Io(format!("Failed to configure stdin pipe: {e}")))?;
     let stdout = child
         .stdout
         .take()
-        .map(|p| crate::sys::ReadPipe::new(ChildReadPipe::Stdout(p), format!("{program} stdout")));
+        .map(|p| wrap_stdout(p, format!("{program} stdout")))
+        .transpose()
+        .map_err(|e| SubprocessSpawnError::Io(format!("Failed to configure stdout pipe: {e}")))?
+        .map(crate::sys::ReadPipe::new);
     let stderr = child
         .stderr
         .take()
-        .map(|p| crate::sys::ReadPipe::new(ChildReadPipe::Stderr(p), format!("{program} stderr")));
+        .map(|p| wrap_stderr(p, format!("{program} stderr")))
+        .transpose()
+        .map_err(|e| SubprocessSpawnError::Io(format!("Failed to configure stderr pipe: {e}")))?
+        .map(crate::sys::ReadPipe::new);
 
     let stdin = match (raw_stdin, opts.input) {
         (Some(pipe), Some(data)) if expose_stdin => {
-            let write_pipe = crate::sys::WritePipe::new(pipe, format!("{program} stdin"));
-            let pipe_inner = Arc::clone(&write_pipe.inner);
-            tokio::spawn(async move {
-                let mut closed = pipe_inner.close_tx.subscribe();
-                let mut guard = pipe_inner.writer.lock().await;
-                if *closed.borrow() {
-                    guard.take();
-                    return;
-                }
-                if let Some(mut writer) = guard.take() {
-                    let _ = race_close(&mut closed, writer.write_all(&data)).await;
-                }
+            let write_pipe = crate::sys::WritePipe::new(Arc::clone(&pipe));
+            let _bg = spawn_native(async move {
+                let _ = pipe.write_all(&data).await;
             });
             Some(write_pipe)
         }
-        (Some(mut pipe), Some(data)) => {
-            tokio::spawn(async move {
+        (Some(pipe), Some(data)) => {
+            let _bg = spawn_native(async move {
                 let _ = pipe.write_all(&data).await;
-                let _ = pipe.shutdown().await;
+                pipe.close();
             });
             None
         }
-        (Some(pipe), None) if expose_stdin => {
-            Some(crate::sys::WritePipe::new(pipe, format!("{program} stdin")))
-        }
+        (Some(pipe), None) if expose_stdin => Some(crate::sys::WritePipe::new(pipe)),
         _ => None,
     };
 
-    let (kill_tx, kill_rx) = tokio::sync::mpsc::unbounded_channel::<KillRequest>();
-    let (exit_tx, exit_rx) = tokio::sync::watch::channel(None);
-    tokio::spawn(async move {
-        let result = wait_child_with_kill_channel(child, kill_rx)
-            .await
-            .map(process_exit_from_status)
-            .map_err(|e| format!("Failed to wait on process: {e}"));
-        let _ = exit_tx.send(Some(result));
+    let live = Arc::new(LiveProcessState {
+        child: Mutex::new(Some(child)),
+        exit: Mutex::new(ExitSlot {
+            status: None,
+            waiters: Vec::new(),
+        }),
+        closed: AtomicBool::new(false),
+        label: program,
     });
 
-    let state = crate::sys::_SubprocessState::new(Arc::new(LiveProcessState {
-        kill_tx: Mutex::new(Some(kill_tx)),
-        exit_rx,
-        label: program,
-    }));
+    let monitor_live = Arc::clone(&live);
+    let _monitor = spawn_native(async move {
+        await_child_exit(monitor_live, pid_u32).await;
+    });
 
     Ok(SpawnedSubprocess {
-        state,
+        state: crate::sys::_SubprocessState::new(live),
         pid,
         stdin,
         stdout,
         stderr,
     })
-}
-
-enum CloseRace<T> {
-    Closed,
-    Completed(T),
-}
-
-async fn race_close<F>(
-    close_rx: &mut tokio::sync::watch::Receiver<bool>,
-    fut: F,
-) -> CloseRace<F::Output>
-where
-    F: std::future::Future,
-{
-    let mut fut = Box::pin(fut);
-    let mut changed = Box::pin(close_rx.changed());
-    poll_fn(|cx| {
-        if changed.as_mut().poll(cx).is_ready() {
-            return Poll::Ready(CloseRace::Closed);
-        }
-        if let Poll::Ready(val) = fut.as_mut().poll(cx) {
-            return Poll::Ready(CloseRace::Completed(val));
-        }
-        Poll::Pending
-    })
-    .await
 }
 
 fn alloc_subprocess<'s>(
@@ -695,20 +1290,6 @@ fn extract_string_array(arr: Ref<'_, Array<Str>>) -> Vec<String> {
     out
 }
 
-async fn receive_process_exit(
-    mut exit_rx: tokio::sync::watch::Receiver<Option<Result<ProcessExitData, String>>>,
-) -> Result<ProcessExitData, String> {
-    loop {
-        if let Some(result) = exit_rx.borrow().clone() {
-            return result;
-        }
-        exit_rx
-            .changed()
-            .await
-            .map_err(|_| "Process monitor stopped before reporting an exit status".to_string())?;
-    }
-}
-
 impl crate::bindings::sys::Rust for Natives {
     async fn _run<'s>(
         cx: &mut AsyncCx<'s>,
@@ -731,7 +1312,7 @@ impl crate::bindings::sys::Rust for Natives {
             }
         };
 
-        let res = bex2_io_core::spawn(run_command_async(program, args, opts)).await;
+        let res = run_command_async(program, args, opts).await;
         cx.with_gc(|gc| match res {
             Ok(output) => Ok(gc.alloc_async(output)),
             Err(RunOutcomeError::InvalidArgument(message)) => Err(RunError::InvalidArgument(
@@ -774,7 +1355,7 @@ impl crate::bindings::sys::Rust for Natives {
         #[cfg(not(windows))]
         let (program, args) = ("sh".to_string(), vec!["-c".to_string(), command]);
 
-        let res = bex2_io_core::spawn(run_command_async(program, args, opts)).await;
+        let res = run_command_async(program, args, opts).await;
         cx.with_gc(|gc| match res {
             Ok(output) => Ok(gc.alloc_async(output)),
             Err(RunOutcomeError::InvalidArgument(message)) => Err(ShellError::InvalidArgument(
@@ -814,9 +1395,7 @@ impl crate::bindings::sys::Rust for Natives {
             }
         };
 
-        let res =
-            bex2_io_core::spawn(async move { spawn_subprocess_on_reactor(program, &args, opts) })
-                .await;
+        let res = spawn_subprocess_native(program, &args, opts);
         cx.with_gc(|gc| match res {
             Ok(spawned) => Ok(alloc_subprocess(gc, spawned)),
             Err(SubprocessSpawnError::InvalidArgument(message)) => {
@@ -833,237 +1412,252 @@ impl crate::bindings::sys::Rust for Natives {
 
 impl crate::bindings::sys::ReadPipe::Rust for crate::sys::ReadPipe {
     async fn close(&self) -> Result<(), OwnedThrow<Io::Owned>> {
-        let inner = Arc::clone(&self.inner);
-        bex2_io_core::spawn(async move {
-            inner.close_tx.send_replace(true);
-            inner.reader.lock().await.take();
-            Ok(())
-        })
-        .await
+        self.inner.close();
+        Ok(())
     }
 
     async fn _read(&self, limit: i64) -> Result<Option<Vec<u8>>, OwnedThrow<Io::Owned>> {
         if limit <= 0 {
             return Ok(Some(Vec::new()));
         }
+        if self.inner.is_closed() {
+            return Err(io_owned(format!(
+                "Read pipe for '{}' is closed",
+                self.inner.label
+            )));
+        }
         let cap = usize::try_from(limit)
             .unwrap_or(MAX_READ_CHUNK)
             .min(MAX_READ_CHUNK);
-        let inner = Arc::clone(&self.inner);
-        bex2_io_core::spawn(async move {
-            let mut close_rx = inner.close_tx.subscribe();
-            if *close_rx.borrow() {
-                return Err(io_owned(format!(
-                    "Read pipe for '{}' is closed",
-                    inner.label
-                )));
-            }
-            let mut guard = inner.reader.lock().await;
-            if *close_rx.borrow() {
-                return Err(io_owned(format!(
-                    "Read pipe for '{}' is closed",
-                    inner.label
-                )));
-            }
-            let Some(reader) = guard.as_mut() else {
-                return Err(io_owned(format!(
-                    "Read pipe for '{}' is closed",
-                    inner.label
-                )));
-            };
+
+        #[cfg(unix)]
+        {
             let mut buf = vec![0u8; cap];
-            match race_close(&mut close_rx, reader.read(&mut buf)).await {
-                CloseRace::Closed => {
-                    guard.take();
-                    Err(io_owned(format!(
-                        "Read pipe for '{}' is closed",
-                        inner.label
-                    )))
-                }
-                CloseRace::Completed(Ok(0)) => Ok(None),
-                CloseRace::Completed(Ok(n)) => {
+            match self.inner.read(&mut buf).await {
+                Ok(0) => Ok(None),
+                Ok(n) => {
                     buf.truncate(n);
                     Ok(Some(buf))
                 }
-                CloseRace::Completed(Err(e)) => Err(io_owned(format!(
-                    "Failed to read from '{}': {e}",
-                    inner.label
-                ))),
+                Err(e) => {
+                    if self.inner.is_closed() {
+                        Err(io_owned(format!(
+                            "Read pipe for '{}' is closed",
+                            self.inner.label
+                        )))
+                    } else {
+                        Err(io_owned(format!(
+                            "Failed to read from '{}': {e}",
+                            self.inner.label
+                        )))
+                    }
+                }
             }
-        })
-        .await
+        }
+        #[cfg(not(unix))]
+        {
+            self.inner.read_vec(cap).await.map_err(|e| {
+                if self.inner.is_closed() {
+                    io_owned(format!("Read pipe for '{}' is closed", self.inner.label))
+                } else {
+                    io_owned(format!("Failed to read from '{}': {e}", self.inner.label))
+                }
+            })
+        }
     }
 }
 
 impl crate::bindings::sys::WritePipe::Rust for crate::sys::WritePipe {
     async fn close(&self) -> Result<(), OwnedThrow<Io::Owned>> {
-        let inner = Arc::clone(&self.inner);
-        bex2_io_core::spawn(async move {
-            inner.close_tx.send_replace(true);
-            inner.writer.lock().await.take();
-            Ok(())
-        })
-        .await
+        self.inner.close();
+        Ok(())
     }
 
     async fn _write_some(&self, data: Vec<u8>) -> Result<i64, OwnedThrow<Io::Owned>> {
-        let inner = Arc::clone(&self.inner);
-        bex2_io_core::spawn(async move {
-            let mut close_rx = inner.close_tx.subscribe();
-            if *close_rx.borrow() {
-                return Err(io_owned(format!(
-                    "Write pipe for '{}' is closed",
-                    inner.label
-                )));
-            }
-            let mut guard = inner.writer.lock().await;
-            if *close_rx.borrow() {
-                return Err(io_owned(format!(
-                    "Write pipe for '{}' is closed",
-                    inner.label
-                )));
-            }
-            let Some(writer) = guard.as_mut() else {
-                return Err(io_owned(format!(
-                    "Write pipe for '{}' is closed",
-                    inner.label
-                )));
-            };
-            match race_close(&mut close_rx, writer.write(&data)).await {
-                CloseRace::Closed => {
-                    guard.take();
+        if self.inner.is_closed() {
+            return Err(io_owned(format!(
+                "Write pipe for '{}' is closed",
+                self.inner.label
+            )));
+        }
+        #[cfg(unix)]
+        let res = self.inner.write(&data).await;
+        #[cfg(not(unix))]
+        let res = self.inner.write_owned(data).await;
+
+        match res {
+            Ok(n) => Ok(i64::try_from(n).unwrap_or(i64::MAX)),
+            Err(e) => {
+                if self.inner.is_closed() {
                     Err(io_owned("Write pipe closed".to_string()))
+                } else {
+                    Err(io_owned(format!(
+                        "Failed to write to '{}': {e}",
+                        self.inner.label
+                    )))
                 }
-                CloseRace::Completed(Ok(n)) => Ok(i64::try_from(n).unwrap_or(i64::MAX)),
-                CloseRace::Completed(Err(e)) => Err(io_owned(format!(
-                    "Failed to write to '{}': {e}",
-                    inner.label
-                ))),
             }
-        })
-        .await
+        }
     }
 
     async fn _flush(&self) -> Result<(), OwnedThrow<Io::Owned>> {
-        let inner = Arc::clone(&self.inner);
-        bex2_io_core::spawn(async move {
-            let mut close_rx = inner.close_tx.subscribe();
-            if *close_rx.borrow() {
-                return Err(io_owned(format!(
-                    "Write pipe for '{}' is closed",
-                    inner.label
-                )));
-            }
-            let mut guard = inner.writer.lock().await;
-            if *close_rx.borrow() {
-                return Err(io_owned(format!(
-                    "Write pipe for '{}' is closed",
-                    inner.label
-                )));
-            }
-            let Some(writer) = guard.as_mut() else {
-                return Err(io_owned(format!(
-                    "Write pipe for '{}' is closed",
-                    inner.label
-                )));
-            };
-            match race_close(&mut close_rx, writer.flush()).await {
-                CloseRace::Closed => {
-                    guard.take();
-                    Err(io_owned("Write pipe closed".to_string()))
-                }
-                CloseRace::Completed(Ok(())) => Ok(()),
-                CloseRace::Completed(Err(e)) => {
-                    Err(io_owned(format!("Failed to flush '{}': {e}", inner.label)))
-                }
-            }
-        })
-        .await
+        if self.inner.is_closed() {
+            return Err(io_owned(format!(
+                "Write pipe for '{}' is closed",
+                self.inner.label
+            )));
+        }
+        // OS pipes are unbuffered once bytes are written to the kernel pipe buffer.
+        Ok(())
     }
 }
 
 impl crate::bindings::sys::_SubprocessState::Rust for crate::sys::_SubprocessState {
     async fn wait(&self, timeout_nanos: Option<BigInt>) -> Result<ProcessExit::Owned, WaitError> {
-        let timeout = parse_wait_timeout(timeout_nanos.as_ref())
+        let limit_opt = parse_wait_timeout(timeout_nanos.as_ref())
             .map_err(|message| WaitError::InvalidArgument(InvalidArgument::Owned { message }))?;
-        let inner = Arc::clone(&self.inner);
-        bex2_io_core::spawn(async move {
-            if let Some(result) = inner.exit_rx.borrow().clone() {
-                return result
-                    .map(ProcessExit::Owned::from)
-                    .map_err(|message| WaitError::Io(Io::Owned { message }));
-            }
-            let exit = if let Some(limit) = timeout {
-                match tokio::time::timeout(limit, receive_process_exit(inner.exit_rx.clone())).await
-                {
-                    Ok(Ok(exit)) => exit,
-                    Ok(Err(message)) => return Err(WaitError::Io(Io::Owned { message })),
-                    Err(_) => {
-                        return Err(WaitError::Timeout(Timeout::Owned {
-                            message: format!(
-                                "Command '{}' timed out after {}ms",
-                                inner.label,
-                                limit.as_millis()
-                            ),
-                            duration: Some(duration_to_owned(limit)),
-                            timeout_type: "timeout".to_string(),
-                        }));
-                    }
+
+        if let Some(result) = self.inner.cached_exit() {
+            return result
+                .map(ProcessExit::Owned::from)
+                .map_err(|message| WaitError::Io(Io::Owned { message }));
+        }
+
+        let exit = if let Some(limit) = limit_opt {
+            match timeout(limit, self.inner.wait_exit()).await {
+                Ok(Ok(exit)) => exit,
+                Ok(Err(message)) => return Err(WaitError::Io(Io::Owned { message })),
+                Err(_) => {
+                    return Err(WaitError::Timeout(Timeout::Owned {
+                        message: format!(
+                            "Command '{}' timed out after {}ms",
+                            self.inner.label,
+                            limit.as_millis()
+                        ),
+                        duration: Some(duration_to_owned(limit)),
+                        timeout_type: "timeout".to_string(),
+                    }));
                 }
-            } else {
-                receive_process_exit(inner.exit_rx.clone())
-                    .await
-                    .map_err(|message| WaitError::Io(Io::Owned { message }))?
-            };
-            Ok(exit.into())
-        })
-        .await
+            }
+        } else {
+            self.inner
+                .wait_exit()
+                .await
+                .map_err(|message| WaitError::Io(Io::Owned { message }))?
+        };
+        Ok(exit.into())
     }
 
     async fn kill(&self) -> Result<(), OwnedThrow<Io::Owned>> {
-        let inner = Arc::clone(&self.inner);
-        bex2_io_core::spawn(async move {
-            if inner.exit_rx.borrow().is_some() {
-                return Ok(());
-            }
-            let tx = inner
-                .kill_tx
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone();
-            let Some(tx) = tx else {
-                return Err(io_owned("Subprocess handle is closed".to_string()));
-            };
-            let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
-            if tx.send(ack_tx).is_ok()
-                && let Ok(Err(message)) = ack_rx.await
+        if self.inner.cached_exit().is_some() {
+            return Ok(());
+        }
+        if self.inner.closed.load(Ordering::Acquire) {
+            return Err(io_owned("Subprocess handle is closed".to_string()));
+        }
+        let mut guard = self
+            .inner
+            .child
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(child) = guard.as_mut() {
+            if let Err(e) = child.kill()
+                && e.kind() != io::ErrorKind::InvalidInput
             {
-                return Err(io_owned(message));
+                return Err(io_owned(format!("Failed to terminate process: {e}")));
             }
-            Ok(())
-        })
-        .await
+        }
+        Ok(())
     }
 
     async fn close(&self) {
-        let _ = self
-            .inner
-            .kill_tx
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+        self.inner.closed.store(true, Ordering::Release);
     }
 }
 
 #[cfg(test)]
-#[allow(clippy::used_underscore_items)]
+#[allow(
+    clippy::used_underscore_items,
+    clippy::items_after_statements,
+    unsafe_code
+)]
 mod tests {
     extern crate bex2_runtime;
+
+    use std::{
+        ptr,
+        sync::{
+            Condvar,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
+
+    use bex2_abi::{OSWorker, Runtime};
+    use bex2_heap::StackMaps;
+    use bex2_heap_types::Value;
+    use bex2_scheduler::{BexScheduler, task_sleep_ns};
 
     use super::*;
     use crate::bindings::sys::{
         _SubprocessState::Rust as _, ReadPipe::Rust as _, WritePipe::Rust as _,
     };
+
+    static TEST_SCHED_LOCK: Mutex<()> = Mutex::new(());
+    static STOP_FLAG_PTR: AtomicUsize = AtomicUsize::new(0);
+
+    fn run_on_bex_scheduler<F, T>(workers: usize, fut: F) -> T
+    where
+        F: Future<Output = T> + Send + 'static,
+        T: Send + 'static,
+    {
+        let _guard = TEST_SCHED_LOCK.lock().unwrap();
+        let _ = bex2_netpoll::BexNetPoller::global();
+
+        let done = Arc::new((Mutex::new(None::<T>), Condvar::new()));
+        let done_bg = Arc::clone(&done);
+        let stop_root = Arc::new(AtomicBool::new(false));
+        let stop_root_bg = Arc::clone(&stop_root);
+
+        let rt = Runtime::new(1, StackMaps::empty(), ptr::null());
+        let sched = BexScheduler::with_worker_count(Arc::clone(&rt), workers);
+        let mut main_worker = OSWorker::new(Arc::clone(&rt));
+
+        let _handle = sched.spawn_native_future(async move {
+            let val = fut.await;
+            {
+                let (lock, cv) = &*done_bg;
+                *lock.lock().unwrap() = Some(val);
+                cv.notify_all();
+            }
+            stop_root_bg.store(true, Ordering::Release);
+        });
+
+        STOP_FLAG_PTR.store(Arc::as_ptr(&stop_root) as usize, Ordering::Release);
+
+        unsafe extern "C" fn wait_root(
+            mut worker: *mut OSWorker,
+            _args: *const Value,
+            _argc: usize,
+            out: *mut Value,
+        ) -> *mut OSWorker {
+            let flag = unsafe { &*(STOP_FLAG_PTR.load(Ordering::Acquire) as *const AtomicBool) };
+            while !flag.load(Ordering::Acquire) {
+                worker = unsafe { task_sleep_ns(worker, 2_000_000, false) };
+            }
+            if !out.is_null() {
+                unsafe { *out = Value::NULL };
+            }
+            worker
+        }
+
+        let _ = unsafe { sched.run_rust_root_task(&mut main_worker, wait_root, ptr::null(), 0) };
+
+        let (lock, _) = &*done;
+        lock.lock()
+            .unwrap()
+            .take()
+            .expect("future completed before root exited")
+    }
 
     fn default_opts() -> ProcessOptionsOwned {
         ProcessOptionsOwned {
@@ -1082,7 +1676,7 @@ mod tests {
 
     #[test]
     fn run_command_captures_stdout_and_stdin() {
-        bex2_io_core::runtime_handle().block_on(async {
+        run_on_bex_scheduler(2, async {
             let mut opts = default_opts();
             opts.input = Some(b"hello process".to_vec());
             #[cfg(windows)]
@@ -1105,7 +1699,7 @@ mod tests {
 
     #[test]
     fn subprocess_pipes_wait_and_kill() {
-        bex2_io_core::runtime_handle().block_on(async {
+        run_on_bex_scheduler(2, async {
             let mut opts = default_opts();
             opts.stdin = "pipe".to_string();
             opts.stdout = "pipe".to_string();
@@ -1119,8 +1713,8 @@ mod tests {
             #[cfg(not(windows))]
             let (prog, args) = ("cat".to_string(), Vec::new());
 
-            let Ok(child) = spawn_subprocess_on_reactor(prog, &args, opts) else {
-                panic!("spawn_subprocess_on_reactor failed");
+            let Ok(child) = spawn_subprocess_native(prog, &args, opts) else {
+                panic!("spawn_subprocess_native failed");
             };
             assert!(child.pid > 0);
             let stdin = child.stdin.expect("stdin piped");
@@ -1154,7 +1748,7 @@ mod tests {
 
     #[test]
     fn subprocess_wait_timeout_and_kill() {
-        bex2_io_core::runtime_handle().block_on(async {
+        run_on_bex_scheduler(2, async {
             let opts = default_opts();
             #[cfg(windows)]
             let (prog, args) = (
@@ -1164,7 +1758,7 @@ mod tests {
             #[cfg(not(windows))]
             let (prog, args) = ("sleep".to_string(), vec!["10".to_string()]);
 
-            let Ok(child) = spawn_subprocess_on_reactor(prog, &args, opts) else {
+            let Ok(child) = spawn_subprocess_native(prog, &args, opts) else {
                 panic!("spawn sleep failed");
             };
 
