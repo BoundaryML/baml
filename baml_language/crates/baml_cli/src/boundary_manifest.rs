@@ -8,7 +8,8 @@
 //! - the root package's free functions and the methods of its classes;
 //! - functions and methods of other packages, the standard library included
 //!   (`baml.spawn.CancelToken.new`), under their qualified names, as
-//!   `BAML_BOUNDARY_EXPORT_PACKAGES` selects: `none` (the default), `all`
+//!   `BAML_BOUNDARY_EXPORT_PACKAGES` selects: unset, the fixed list
+//!   [`DEFAULT_OTHER_PACKAGES`] (`baml.spawn.CancelToken`); `none`; `all`
 //!   (every public function of every linked package: about 620 more
 //!   functions, a library 7.7 times larger and a `describe` 15 times
 //!   larger), or a comma-separated list of qualified-name prefixes
@@ -35,10 +36,17 @@ use serde_json::{Value as Json, json};
 const EXPORT_PACKAGES_ENV: &str = "BAML_BOUNDARY_EXPORT_PACKAGES";
 const PLAN_OUT_ENV: &str = "BAML_BOUNDARY_PLAN_OUT";
 
+/// Functions of other packages every library exports unless
+/// `BAML_BOUNDARY_EXPORT_PACKAGES` says otherwise: what the SDKs' own
+/// surface needs whatever the program is. `baml.spawn.CancelToken` (`new`,
+/// `any`, `cancel`, `is_cancelled`): a cancel token passed as a call option
+/// is made and fired through these.
+pub(crate) const DEFAULT_OTHER_PACKAGES: &[&str] = &["baml.spawn.CancelToken"];
+
 /// Which functions of other packages are exported
 /// (`BAML_BOUNDARY_EXPORT_PACKAGES`).
 enum OtherPackages {
-    /// `none` (the default): only the root package.
+    /// `none`: only the root package.
     None,
     /// `all`: every public function of every linked package.
     All,
@@ -53,7 +61,13 @@ impl OtherPackages {
             .and_then(|v| v.into_string().ok())
             .unwrap_or_default();
         match v.trim() {
-            "" | "none" => Self::None,
+            "" => Self::Prefixes(
+                DEFAULT_OTHER_PACKAGES
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+            ),
+            "none" => Self::None,
             "all" => Self::All,
             list => Self::Prefixes(
                 list.split(',')

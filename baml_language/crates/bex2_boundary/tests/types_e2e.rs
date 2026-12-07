@@ -361,12 +361,14 @@ fn methods_are_exported_with_their_class() {
         assert_eq!(origin["qualified_name"], "geo.Point.origin");
         assert_eq!(origin["method_of"], point);
         assert_eq!(func(d, "geo.Shift")["method_of"], Json::Null);
-        // The root package's methods follow its free functions.
+        // The root package's methods follow its free functions (other
+        // packages' functions, exported by default, come after them).
         let names: Vec<&str> = d["functions"]
             .as_array()
             .unwrap()
             .iter()
             .map(|f| f["name"].as_str().unwrap())
+            .filter(|n| !n.starts_with("baml."))
             .collect();
         let first_method = names.iter().position(|n| n.contains("Counter.")).unwrap();
         assert!(
@@ -430,6 +432,11 @@ fn exported_and_left_out() {
             "Counter.bump",
             "geo.Point.origin",
             "geo.Point.norm1",
+            // Every library exports these by default (DEFAULT_OTHER_PACKAGES).
+            "baml.spawn.CancelToken.new",
+            "baml.spawn.CancelToken.any",
+            "baml.spawn.CancelToken.cancel",
+            "baml.spawn.CancelToken.is_cancelled",
         ]
         .into_iter()
         .collect();
@@ -568,13 +575,14 @@ fn generics() {
 }
 
 /// The old library's definition: SHA-256 of the compact JSON without any
-/// `"doc"` key.
+/// `"doc"` key (and without the top-level `"capabilities"`, which says what
+/// the library supports, not what the program is).
 fn digest_of(d: &Json) -> [u8; 32] {
     fn strip(v: &Json) -> Json {
         match v {
             Json::Object(m) => Json::Object(
                 m.iter()
-                    .filter(|(k, _)| k.as_str() != "doc" && k.as_str() != "_digest")
+                    .filter(|(k, _)| !matches!(k.as_str(), "doc" | "_digest" | "capabilities"))
                     .map(|(k, v)| (k.clone(), strip(v)))
                     .collect(),
             ),
@@ -748,7 +756,12 @@ fn diff_describes(old: &Json, new: &Json) -> Vec<String> {
 
 #[test]
 fn old_sources_describe_as_the_old_library() {
-    let p = packed("native_sdk", "types_native_sdk", &[]);
+    // The old library exported no other package's functions.
+    let p = packed(
+        "native_sdk",
+        "types_native_sdk",
+        &[("BAML_BOUNDARY_EXPORT_PACKAGES", "none")],
+    );
     let old = old_describe();
     with_library(p, |d, _, _| {
         let diffs = diff_describes(&old, d);
