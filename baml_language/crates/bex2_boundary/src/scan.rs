@@ -172,7 +172,9 @@ pub fn can_hold_ids(program: &Program, ty: &Ty) -> bool {
                     .iter()
                     .any(|f| walk(program, &f.ty, seen))
             }
-            Ty::List(t) | Ty::Optional(t) => walk(program, t, seen),
+            Ty::List(t) | Ty::Optional(t) | Ty::Alias(_, t) => walk(program, t, seen),
+            // Its body is walked where the alias is unrolled.
+            Ty::AliasRef(_) => false,
             Ty::Map(k, v) => walk(program, k, seen) || walk(program, v, seen),
             Ty::Tuple(ts) | Ty::Union(ts) => ts.iter().any(|t| walk(program, t, seen)),
             _ => false,
@@ -181,29 +183,17 @@ pub fn can_hold_ids(program: &Program, ty: &Ty) -> bool {
     walk(program, ty, &mut HashSet::new())
 }
 
-/// `ty` with every `TypeParam(i)` replaced by `args[i]` (left as it is when
-/// `args` has no such entry).
+/// `ty` with every `TypeParam(i)` replaced by `args[i]`: the one
+/// substitution of the library ([`Program::substitute`]), which normalises
+/// as the README's flat rules say (an optional of an optional is one
+/// optional, a union that collapses to one member is that member), so the
+/// codec and the scanner read an instantiated type exactly as `describe`
+/// and derived functions state it.
 pub fn substitute(ty: &Ty, args: &[Ty]) -> Ty {
     if args.is_empty() {
         return ty.clone();
     }
-    let s = |t: &Ty| substitute(t, args);
-    match ty {
-        Ty::TypeParam(i) => args.get(*i as usize).cloned().unwrap_or(Ty::TypeParam(*i)),
-        Ty::List(t) => Ty::List(Box::new(s(t))),
-        Ty::Optional(t) => Ty::Optional(Box::new(s(t))),
-        Ty::Map(k, v) => Ty::Map(Box::new(s(k)), Box::new(s(v))),
-        Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(s).collect()),
-        Ty::Union(ts) => crate::program::flatten(ts.iter().map(s).collect()),
-        Ty::Generic(id, a) => Ty::Generic(*id, a.iter().map(s).collect()),
-        Ty::Function(f) => Ty::Function(Box::new(FnTy {
-            params: f.params.iter().map(s).collect(),
-            ret: s(&f.ret),
-            throws: s(&f.throws),
-        })),
-        Ty::Future(v, e) => Ty::Future(Box::new(s(v)), Box::new(s(e))),
-        other => other.clone(),
-    }
+    Program::substitute(ty, args)
 }
 
 struct Scan<'p, 'a> {
@@ -278,6 +268,11 @@ impl<'p, 'a> Scan<'p, 'a> {
     /// 16) is taken wherever `ty` is a union of two or more flat members, at
     /// any depth the self-describing form reaches (the decoder's `read_dyn_as`).
     fn dynamic_as(&mut self, ty: &Ty, depth: usize) -> Step {
+        match ty {
+            Ty::Alias(_, body) => return self.dynamic_as(body, depth),
+            Ty::AliasRef(_) => return self.dynamic(depth),
+            _ => {}
+        }
         let next = self.r.peek_u8();
         let (members, _nullable) = flat_view(ty);
         match ty {
@@ -403,6 +398,8 @@ impl<'p, 'a> Scan<'p, 'a> {
     /// A value of declared type `ty` in the typed form (host → library).
     fn typed(&mut self, ty: &Ty, depth: usize) -> Step {
         match ty {
+            Ty::Alias(_, body) => return self.typed(body, depth),
+            Ty::AliasRef(_) => return self.dynamic(depth),
             Ty::Unknown | Ty::Interface(_) | Ty::Erased | Ty::TypeParam(_) => {
                 return self.dynamic(depth);
             }
@@ -501,5 +498,35 @@ pub fn flat_view(ty: &Ty) -> (&[Ty], bool) {
         Ty::Union(ms) => (ms.as_slice(), false),
         Ty::Null => (&[], true),
         other => (std::slice::from_ref(other), false),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The scanner's substitution is the library's: one presence byte for
+    /// `T?` with T = `int?`, a collapsed union for `T | int` with T = `int`.
+    #[test]
+    fn substitution_normalises_like_the_type_model() {
+        let opt = |t: Ty| Ty::Optional(Box::new(t));
+        let t = opt(Ty::TypeParam(0));
+        assert_eq!(substitute(&t, &[opt(Ty::Int)]), opt(Ty::Int));
+        let u = Ty::Union(vec![Ty::TypeParam(0), Ty::Int]);
+        assert_eq!(substitute(&u, &[Ty::Int]), Ty::Int);
+        let l = Ty::List(Box::new(Ty::TypeParam(0)));
+        let union = Ty::Union(vec![Ty::Int, Ty::String]);
+        assert_eq!(
+            substitute(&l, std::slice::from_ref(&union)),
+            Ty::List(Box::new(union))
+        );
+        for ty in [t, u, l] {
+            for arg in [opt(Ty::Int), Ty::Int, opt(opt(Ty::String))] {
+                assert_eq!(
+                    substitute(&ty, std::slice::from_ref(&arg)),
+                    Program::substitute(&ty, &[arg])
+                );
+            }
+        }
     }
 }
