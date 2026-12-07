@@ -64,36 +64,85 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
-/// Builds `libbex2_boundary.a` and `libbex2_io.a` next to `baml-cli`, where
-/// `pack --shared` looks for them (`BAML_BOUNDARY_LIB_PREBUILT=1`: already
-/// there).
-fn ensure_libs() {
-    let bin_dir = common::baml_cli().parent().expect("bin dir").to_path_buf();
-    let prebuilt = std::env::var("BAML_BOUNDARY_LIB_PREBUILT").is_ok_and(|v| v == "1");
-    if !(prebuilt
-        && bin_dir.join("libbex2_boundary.a").is_file()
-        && bin_dir.join("libbex2_io.a").is_file())
-    {
+struct Libs {
+    boundary: PathBuf,
+    std_dir: PathBuf,
+}
+
+const STD_CRATES: &[&str] = &[
+    "std_core",
+    "std_env",
+    "std_io",
+    "std_sys",
+    "std_process",
+    "std_fs",
+    "std_net",
+    "std_http",
+    "std_ws",
+    "std_json",
+    "std_time",
+    "std_random",
+    "std_regex",
+    "std_crypto",
+    "std_csv",
+    "std_toml",
+    "std_yaml",
+    "std_glob",
+    "std_archive",
+    "std_sap",
+];
+
+/// The static libraries `pack --shared` links: `libbex2_boundary.a` (built
+/// with `library` in its own cargo invocation and copied aside, since a later
+/// build without the feature overwrites it) and the `libstd_*.a` archives.
+/// `BAML_BOUNDARY_LIB` and `BAML_NATIVE_STD_LIB_DIR` name prebuilt ones.
+fn ensure_libs() -> &'static Libs {
+    static LIBS: OnceLock<Libs> = OnceLock::new();
+    LIBS.get_or_init(|| {
+        let bin_dir = common::baml_cli().parent().expect("bin dir").to_path_buf();
+        if let (Ok(b), Ok(s)) = (
+            std::env::var("BAML_BOUNDARY_LIB"),
+            std::env::var("BAML_NATIVE_STD_LIB_DIR"),
+        ) {
+            return Libs {
+                boundary: PathBuf::from(b),
+                std_dir: PathBuf::from(s),
+            };
+        }
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
-        for (pkg, features) in [("bex2_boundary", "library,checks"), ("bex2_io", "checks")] {
+        let build = |args: &[&str]| {
             let mut cmd = Command::new(&cargo);
-            cmd.args(["build", "-p", pkg, "--features", features]);
+            cmd.arg("build").args(args);
             if !cfg!(debug_assertions) {
                 cmd.arg("--release");
             }
             assert!(
                 cmd.status().expect("spawn cargo").success(),
-                "cargo build -p {pkg} failed"
+                "cargo build {args:?} failed"
             );
+        };
+        let mut std_args = Vec::new();
+        for c in STD_CRATES {
+            std_args.extend(["-p", c]);
         }
-    }
+        build(&std_args);
+        build(&["-p", "bex2_boundary", "--features", "library"]);
+        let aside = bin_dir.join("native-go-e2e");
+        fs::create_dir_all(&aside).unwrap();
+        let boundary = aside.join("libbex2_boundary.a");
+        fs::copy(bin_dir.join("libbex2_boundary.a"), &boundary).unwrap();
+        Libs {
+            boundary,
+            std_dir: bin_dir,
+        }
+    })
 }
 
 /// Generates the Go package, packs the library and lays out the Go module,
 /// once.
 fn project() -> &'static Project {
     PROJECT.get_or_init(|| {
-        ensure_libs();
+        let libs = ensure_libs();
         let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
             .join("native_go_e2e")
             .join(std::process::id().to_string());
@@ -127,6 +176,10 @@ fn project() -> &'static Project {
             d,
             "-o",
             lib.to_str().unwrap(),
+            "--boundary-lib",
+            libs.boundary.to_str().unwrap(),
+            "--std-lib-dir",
+            libs.std_dir.to_str().unwrap(),
         ]);
         assert!(
             out.status.success(),
