@@ -77,6 +77,9 @@ pub fn decode_arguments(
     bytes: &[u8],
     args: &mut Vec<Value>,
 ) -> Result<(), String> {
+    if needs_deep_stack(bytes) {
+        return on_deep_stack(|| decode_arguments(inputs, cx, func, bytes, args));
+    }
     inputs.handles.attach_from_worker(cx.worker());
     // Host calls from this call's task (and the tasks it spawns) name it.
     crate::hostfn::tag_running_call(cx, inputs.call);
@@ -140,6 +143,9 @@ pub fn decode_callable_arguments(
     bytes: &[u8],
     args: &mut Vec<Value>,
 ) -> Result<(), String> {
+    if needs_deep_stack(bytes) {
+        return on_deep_stack(|| decode_callable_arguments(inputs, cx, fn_ty, bytes, args));
+    }
     inputs.handles.attach_from_worker(cx.worker());
     crate::hostfn::tag_running_call(cx, inputs.call);
     let mut d = Decoder::new(inputs, cx, bytes, false, Shape::Callable(fn_ty.clone()));
@@ -193,6 +199,9 @@ pub fn decode_reply(
     status: u32,
     bytes: &[u8],
 ) -> Result<Reply, String> {
+    if needs_deep_stack(bytes) {
+        return on_deep_stack(|| decode_reply(inputs, cx, fn_ty, status, bytes));
+    }
     let mut d = Decoder::new(
         inputs,
         cx,
@@ -214,6 +223,78 @@ pub fn decode_reply(
     })();
     d.report_unkept(r.is_err());
     r
+}
+
+// ----------------------------------------------------------------------------
+// Depth and the task stack
+// ----------------------------------------------------------------------------
+//
+// The decoder, the encoder and the scanner recurse once per nesting level of
+// the value (at most 256, the format's limit). A BAML task's stack is small
+// (256 KiB by default) and a debug build's frames are large, so a value nested
+// a few dozen levels deep would overflow it. Deep work runs instead on a
+// large stack of this thread's own (16 MiB, demand-paged, a guard page
+// below), entered with the crate's stack switch: the decoder and the scanner
+// when the input is longer than `DEEP_INPUT` bytes (a shorter one cannot nest
+// more than 16 levels: every level costs at least 4 bytes), the encoder when
+// it reaches depth `DEEP_DEPTH`. Nothing parks while it runs, so the task
+// cannot move to another thread meanwhile; the collector walks compiled
+// frames through their anchors, never the Rust frames, so the stack the Rust
+// code runs on does not matter to it. Only aarch64 runs code on task stacks:
+// elsewhere every call runs inline on a 4 MiB guest stack.
+
+/// Inputs longer than this decode (and scan) on the deep stack.
+const DEEP_INPUT: usize = 64;
+/// The encoder moves to the deep stack at this depth.
+pub(crate) const DEEP_DEPTH: usize = 16;
+/// Size of a thread's deep stack.
+const DEEP_STACK: usize = 16 * 1024 * 1024;
+
+thread_local! {
+    static DEEP: std::cell::RefCell<Option<bex2_scheduler::BexTaskStack>> =
+        const { std::cell::RefCell::new(None) };
+    static ON_DEEP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether decoding (or scanning) `bytes` should move to the deep stack.
+pub(crate) fn needs_deep_stack(bytes: &[u8]) -> bool {
+    cfg!(target_arch = "aarch64") && bytes.len() > DEEP_INPUT && !ON_DEEP.with(std::cell::Cell::get)
+}
+
+/// Whether the code runs on a stack too small for deep work (see above).
+pub(crate) fn off_deep_stack() -> bool {
+    cfg!(target_arch = "aarch64") && !ON_DEEP.with(std::cell::Cell::get)
+}
+
+/// Runs `f` on this thread's deep stack (allocated on first use). A panic in
+/// `f` panics again here, on the caller's stack.
+pub(crate) fn on_deep_stack<R>(f: impl FnOnce() -> R) -> R {
+    #[cfg(target_arch = "aarch64")]
+    {
+        let top = DEEP.with(|d| {
+            d.borrow_mut()
+                .get_or_insert_with(|| bex2_scheduler::BexTaskStack::allocate(DEEP_STACK))
+                .stack_hi()
+        });
+        let mut f = Some(f);
+        let mut out = None;
+        let mut run = || {
+            ON_DEEP.with(|o| o.set(true));
+            if let Some(f) = f.take() {
+                out = Some(f());
+            }
+        };
+        // SAFETY: this thread's own stack, used by nothing else while `f`
+        // runs (re-entry stays on it: `ON_DEEP`).
+        let ok = unsafe { crate::stack_switch::run_on_stack(top, &mut run) };
+        ON_DEEP.with(|o| o.set(false));
+        match out {
+            Some(r) if ok => r,
+            _ => panic!("the library panicked on its deep stack"),
+        }
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    f()
 }
 
 /// The layout of the bytes a decoder reads, for the scan of refused bytes.

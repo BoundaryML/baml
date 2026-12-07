@@ -2003,3 +2003,143 @@ fn runtime_rust_objects_cross_as_handles() {
         assert_eq!(h.release(handle), OK);
     }
 }
+
+// ============================================================================
+// Depth: 256 levels on every path, never a crash
+// ============================================================================
+
+/// `k` self-describing lists around an int: `k + 1` levels.
+fn nested_list(k: usize) -> Vec<u8> {
+    let mut w = W::new();
+    for _ in 0..k {
+        w = w.u8(7).u32(1);
+    }
+    w.u8(2).i64(1).bytes()
+}
+
+/// `k` self-describing maps (`{"k": ...}`) around an int: `k + 1` levels.
+fn nested_map(k: usize) -> Vec<u8> {
+    let mut w = W::new();
+    for _ in 0..k {
+        w = w.u8(8).u32(1).u8(4).str("k");
+    }
+    w.u8(2).i64(1).bytes()
+}
+
+/// A chain of `n` `Node`s in the typed form (each node is two levels: the
+/// instance and the inner value of its optional `next`).
+fn node_chain(n: usize) -> Vec<u8> {
+    let mut w = W::new();
+    for i in 0..n {
+        w = w.str("n").u8(u8::from(i + 1 < n));
+    }
+    w.bytes()
+}
+
+fn arg_of(bytes: &[u8]) -> Vec<u8> {
+    let mut a = vec![1];
+    a.extend_from_slice(bytes);
+    a
+}
+
+fn assert_deep_refused(r: &(u32, Vec<u8>), what: &str) {
+    assert_ne!(r.0, RETURNED, "{what}");
+    assert!(text(r).contains("deeper than 256"), "{what}: {}", text(r));
+}
+
+/// Arguments nested to the limit decode, one level more is refused with the
+/// depth message: on the inline sync path and on the async path (decoded on
+/// the call's task, whose stack is small), in every container kind, and the
+/// result as deep is encoded back.
+#[test]
+fn values_at_the_depth_limit_on_every_path() {
+    let (_g, h) = host();
+    let nid = h.type_id("Node");
+    let cases: Vec<(&str, Vec<u8>, Vec<u8>)> = vec![
+        ("echo_unknown", nested_list(255), nested_list(256)),
+        ("echo_unknown", nested_map(255), nested_map(256)),
+        (
+            "echo_unknown",
+            [vec![10], nid.to_le_bytes().to_vec(), node_chain(128)].concat(),
+            [vec![10], nid.to_le_bytes().to_vec(), node_chain(129)].concat(),
+        ),
+        ("echo_node", node_chain(128), node_chain(129)),
+        // A union or optional in a typed position counts one level itself
+        // (README, Conventions): one list fewer reaches the limit.
+        ("echo_tree", nested_list(254), nested_list(255)),
+        (
+            "echo_json",
+            [vec![1], nested_list(254)].concat(),
+            [vec![1], nested_list(255)].concat(),
+        ),
+    ];
+    for (f, ok, deep) in &cases {
+        for sync in [true, false] {
+            let call = |b: &[u8]| {
+                if sync {
+                    h.sync(f, &arg_of(b))
+                } else {
+                    h.run(f, &arg_of(b))
+                }
+            };
+            let r = call(ok);
+            assert_eq!(r.0, RETURNED, "{f} sync={sync}: {}", text(&r));
+            // The result is the same value, encoded as deep.
+            if *f == "echo_unknown" || *f == "echo_node" {
+                assert_eq!(&r.1, ok, "{f} sync={sync}");
+            }
+            assert_deep_refused(&call(deep), &format!("{f} sync={sync}"));
+        }
+    }
+    // A result BAML built that deep: `deep(n)` is `n` lists around 0.
+    for sync in [true, false] {
+        let call = |n: i64| {
+            let a = W::new().arg().i64(n).bytes();
+            if sync {
+                h.sync("deep", &a)
+            } else {
+                h.run("deep", &a)
+            }
+        };
+        let r = call(255);
+        assert_eq!(r.0, RETURNED, "deep(255) sync={sync}: {}", text(&r));
+        assert_eq!(
+            r.1,
+            [
+                nested_list(255)[..255 * 5].to_vec(),
+                vec![2],
+                0i64.to_le_bytes().to_vec()
+            ]
+            .concat()
+        );
+        assert_deep_refused(&call(256), &format!("deep(256) sync={sync}"));
+    }
+}
+
+/// A host function's reply nested to the limit decodes on the waiting
+/// task's (small) stack, and the call's result as deep is encoded there;
+/// one level more is a contract violation naming the depth.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn host_replies_at_the_depth_limit() {
+    let (_g, h) = host();
+    for f in ["cb_unknown", "cb_json"] {
+        // `json` is an optional union: it counts one level itself.
+        let limit = if f == "cb_json" { 254 } else { 255 };
+        for (k, ok) in [(limit, true), (limit + 1, false), (limit - 1, true)] {
+            for maps in [false, true] {
+                let reply = if maps { nested_map(k) } else { nested_list(k) };
+                let r = one_host_call(&h, f, &[], 0, &reply);
+                if ok {
+                    assert_eq!(r.0, RETURNED, "{f} {k} maps={maps}: {}", text(&r));
+                    if f == "cb_unknown" {
+                        assert_eq!(r.1, reply, "{f} {k} maps={maps}");
+                    }
+                } else {
+                    assert_eq!(r.0, PANICKED, "{f} {k} maps={maps}: {}", text(&r));
+                    assert!(text(&r).contains("deeper than 256"), "{}", text(&r));
+                }
+            }
+        }
+    }
+}

@@ -269,3 +269,11 @@ function token_unknown() -> unknown throws never {
     let t: unknown = baml.spawn.CancelToken.new();
     t
 }
+
+// Values nested up to the format's depth limit (256), on every path.
+function echo_node(n: Node) -> Node throws never { n }
+type DeepTree = int | DeepTree[];
+function echo_tree(t: DeepTree) -> DeepTree throws never { t }
+function echo_json(j: json) -> json throws never { j }
+function cb_unknown(f: () -> unknown) -> unknown { f() }
+function cb_json(f: () -> json) -> json { f() }

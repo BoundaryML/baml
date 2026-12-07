@@ -42,6 +42,9 @@ impl Found {
 /// The argument bytes of export `func` (a presence byte, then the typed
 /// form, per parameter). An unknown function has no known layout: nothing.
 pub fn export_args(program: &Program, func: FuncId, bytes: &[u8]) -> Found {
+    if crate::decode::needs_deep_stack(bytes) {
+        return crate::decode::on_deep_stack(|| export_args(program, func, bytes));
+    }
     let mut s = Scan::new(program, bytes);
     if let Some(f) = program.function(func) {
         for p in &f.params {
@@ -61,6 +64,9 @@ pub fn export_args(program: &Program, func: FuncId, bytes: &[u8]) -> Found {
 /// The argument bytes of a call through a function value of type `fn_ty`
 /// (`u32` count, then self-describing values read against the parameters).
 pub fn callable_args(program: &Program, fn_ty: &FnTy, bytes: &[u8]) -> Found {
+    if crate::decode::needs_deep_stack(bytes) {
+        return crate::decode::on_deep_stack(|| callable_args(program, fn_ty, bytes));
+    }
     let mut s = Scan::new(program, bytes);
     if let Ok(n) = s.r.u32() {
         for i in 0..n as usize {
@@ -76,6 +82,9 @@ pub fn callable_args(program: &Program, fn_ty: &FnTy, bytes: &[u8]) -> Found {
 /// A host reply with `status` to a host function of type `fn_ty`. An
 /// unknown status has no known layout: nothing.
 pub fn reply(program: &Program, fn_ty: &FnTy, status: u32, bytes: &[u8]) -> Found {
+    if crate::decode::needs_deep_stack(bytes) {
+        return crate::decode::on_deep_stack(|| reply(program, fn_ty, status, bytes));
+    }
     let mut s = Scan::new(program, bytes);
     let _ = match status {
         REPLY_RETURNED => s.dynamic_as(&fn_ty.ret, 0),
