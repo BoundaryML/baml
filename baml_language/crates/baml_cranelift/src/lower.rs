@@ -2540,11 +2540,13 @@ impl<'a> FuncLowerer<'a, '_> {
             }
             Rvalue::Array(elem_ty, elems) => {
                 let elem_ty_val = self.eval_ty_template_val(elem_ty, "Rvalue::Array")?;
-                let (_, elem_ty_ptr) = self.unpack_val(elem_ty_val);
                 let mut eval_elems = Vec::with_capacity(elems.len());
                 for op in elems {
                     eval_elems.push(self.lower_operand(op, unwind)?);
                 }
+                // Unpack `elem_ty_val` ONLY after lowering all element operands so
+                // Cranelift stack maps keep it rooted across any element GC safepoint.
+                let (_, elem_ty_ptr) = self.unpack_val(elem_ty_val);
                 let cap = self
                     .builder
                     .ins()
@@ -2566,14 +2568,16 @@ impl<'a> FuncLowerer<'a, '_> {
             Rvalue::Map(key_ty, val_ty, entries) => {
                 let k_val = self.eval_ty_template_val(key_ty, "Rvalue::Map")?;
                 let v_val = self.eval_ty_template_val(val_ty, "Rvalue::Map")?;
-                let (_, k_ptr) = self.unpack_val(k_val);
-                let (_, v_ptr) = self.unpack_val(v_val);
                 let mut eval_entries = Vec::with_capacity(entries.len());
                 for (k, v) in entries {
                     let kv = self.lower_operand(k, unwind)?;
                     let vv = self.lower_operand(v, unwind)?;
                     eval_entries.push((kv, vv));
                 }
+                // Unpack `k_val` and `v_val` ONLY after lowering all entry operands so
+                // Cranelift stack maps keep both rooted across any entry GC safepoint.
+                let (_, k_ptr) = self.unpack_val(k_val);
+                let (_, v_ptr) = self.unpack_val(v_val);
                 let cap = self
                     .builder
                     .ins()
@@ -2767,24 +2771,6 @@ impl<'a> FuncLowerer<'a, '_> {
                     )
                 })?;
                 let target_spec = &self.reach.funcs[compiled_func_id.0 as usize];
-                match frame {
-                    baml_bcu::mir::BoundFrame::Explicit(ts) if !ts.is_empty() => {
-                        return Err(self.unsupported(
-                            "Rvalue::MakeBoundMethod",
-                            "generic bound methods with explicit type arguments are not yet supported in AOT",
-                        ));
-                    }
-                    baml_bcu::mir::BoundFrame::Receiver if target_spec.type_arity > 0 => {
-                        return Err(self.unsupported(
-                            "Rvalue::MakeBoundMethod",
-                            "generic bound methods carrying receiver type frames are not yet supported in AOT",
-                        ));
-                    }
-                    _ => {}
-                }
-                let tramp_cl_id = self.symbols.trampolines[&compiled_func_id];
-                let tramp_fref = self.func_ref(tramp_cl_id);
-                let fn_ptr = self.builder.ins().func_addr(types::I64, tramp_fref);
                 let raw_fn_ptr = self.load_raw_func_ptr(*func).ok_or_else(|| {
                     self.unsupported(
                         "Rvalue::MakeBoundMethod",
@@ -2792,13 +2778,57 @@ impl<'a> FuncLowerer<'a, '_> {
                     )
                 })?;
                 let recv = self.lower_operand(receiver, unwind)?;
-                let (rh, rp) = self.unpack_val(recv);
-                let layout_id = self.builder.ins().iconst(types::I64, 0);
-                let m = self.mutator();
-                Ok(self.call_rt_out(
-                    self.symbols.runtime.alloc_bound_method.call_target(),
-                    &[m, fn_ptr, raw_fn_ptr, layout_id, rh, rp],
-                ))
+
+                match frame {
+                    baml_bcu::mir::BoundFrame::Explicit(ts) if !ts.is_empty() => {
+                        let mut eval_tas = Vec::with_capacity(ts.len());
+                        for tmpl in ts {
+                            eval_tas
+                                .push(self.eval_ty_template_val(tmpl, "Rvalue::MakeBoundMethod")?);
+                        }
+                        // Unpack `recv` and spill `eval_tas` ONLY after all allocating
+                        // `eval_ty_template_val` calls so Cranelift stack maps keep every
+                        // `I128` `Value` rooted across GC safepoints.
+                        let (rh, rp) = self.unpack_val(recv);
+                        let slot = self.alloc_value_array_slot(eval_tas.len());
+                        let base = self.builder.ins().stack_addr(types::I64, slot, 0);
+                        for (i, &tv) in eval_tas.iter().enumerate() {
+                            self.store_value_at(base, i32::try_from(i * VALUE_SIZE).unwrap(), tv);
+                        }
+                        let nta = self
+                            .builder
+                            .ins()
+                            .iconst(types::I64, i64::try_from(eval_tas.len()).unwrap());
+                        let use_recv = self.builder.ins().iconst(types::I8, 0);
+                        let m = self.mutator();
+                        Ok(self.call_rt_out(
+                            self.symbols.runtime.alloc_bound_method_typed.call_target(),
+                            &[m, raw_fn_ptr, rh, rp, base, nta, use_recv],
+                        ))
+                    }
+                    baml_bcu::mir::BoundFrame::Receiver if target_spec.type_arity > 0 => {
+                        let (rh, rp) = self.unpack_val(recv);
+                        let zero = self.builder.ins().iconst(types::I64, 0);
+                        let use_recv = self.builder.ins().iconst(types::I8, 1);
+                        let m = self.mutator();
+                        Ok(self.call_rt_out(
+                            self.symbols.runtime.alloc_bound_method_typed.call_target(),
+                            &[m, raw_fn_ptr, rh, rp, zero, zero, use_recv],
+                        ))
+                    }
+                    _ => {
+                        let (rh, rp) = self.unpack_val(recv);
+                        let tramp_cl_id = self.symbols.trampolines[&compiled_func_id];
+                        let tramp_fref = self.func_ref(tramp_cl_id);
+                        let fn_ptr = self.builder.ins().func_addr(types::I64, tramp_fref);
+                        let layout_id = self.builder.ins().iconst(types::I64, 0);
+                        let m = self.mutator();
+                        Ok(self.call_rt_out(
+                            self.symbols.runtime.alloc_bound_method.call_target(),
+                            &[m, fn_ptr, raw_fn_ptr, layout_id, rh, rp],
+                        ))
+                    }
+                }
             }
             Rvalue::VirtualFieldAccess {
                 iface,
@@ -2862,13 +2892,37 @@ impl<'a> FuncLowerer<'a, '_> {
                 value,
                 type_arg_templates,
             } => {
-                if !type_arg_templates.is_empty() {
-                    return Err(self.unsupported(
-                        "Rvalue::MakeGenericFunctionFromValue",
-                        "runtime generic function instantiation with type arguments not yet supported in AOT",
-                    ));
+                let val = self.lower_operand(value, unwind)?;
+                if type_arg_templates.is_empty() {
+                    Ok(val)
+                } else {
+                    let mut eval_tas = Vec::with_capacity(type_arg_templates.len());
+                    for tmpl in type_arg_templates {
+                        eval_tas.push(
+                            self.eval_ty_template_val(
+                                tmpl,
+                                "Rvalue::MakeGenericFunctionFromValue",
+                            )?,
+                        );
+                    }
+                    let slot = self.alloc_value_array_slot(eval_tas.len());
+                    let base = self.builder.ins().stack_addr(types::I64, slot, 0);
+                    for (i, &tv) in eval_tas.iter().enumerate() {
+                        self.store_value_at(base, i32::try_from(i * VALUE_SIZE).unwrap(), tv);
+                    }
+                    let nta = self
+                        .builder
+                        .ins()
+                        .iconst(types::I64, i64::try_from(eval_tas.len()).unwrap());
+                    let (vh, vp) = self.unpack_val(val);
+                    let m = self.mutator();
+                    let res = self.call_rt_out(
+                        self.symbols.runtime.specialize_callable.call_target(),
+                        &[m, vh, vp, base, nta],
+                    );
+                    self.emit_exception_check(unwind);
+                    Ok(res)
                 }
-                self.lower_operand(value, unwind)
             }
             Rvalue::Uint8Array(bytes) => {
                 let len = self
@@ -2887,23 +2941,30 @@ impl<'a> FuncLowerer<'a, '_> {
                     &[m, data_ptr, len],
                 ))
             }
-            Rvalue::SatisfiesBound { .. } => Err(self.unsupported(
-                "Rvalue::SatisfiesBound",
-                "runtime bound check not yet supported",
-            )),
-            Rvalue::MakeVirtualBoundMethod { .. } => Err(self.unsupported(
-                "Rvalue::MakeVirtualBoundMethod",
-                "virtual bound methods not yet supported",
-            )),
-            Rvalue::MakeVirtualFunction {
-                self_ty,
+            Rvalue::SatisfiesBound { ty, bound } => {
+                let ty_val = self.lower_operand(ty, unwind)?;
+                let bound_tmpl = TyTemplate::Interface(
+                    bound.name,
+                    bound.generics.clone(),
+                    bound.associated_types.clone(),
+                );
+                let bound_val = self.eval_ty_template_val(&bound_tmpl, "Rvalue::SatisfiesBound")?;
+                // Unpack AFTER `eval_ty_template_val` so `ty_val` stays GC-rooted across GC.
+                let (th, tp) = self.unpack_val(ty_val);
+                let (bh, bp) = self.unpack_val(bound_val);
+                let m = self.mutator();
+                let fref = self.func_ref(self.symbols.runtime.satisfies_bound.call_target());
+                let call = self.builder.ins().call(fref, &[m, th, tp, bh, bp]);
+                let res_b = self.builder.inst_results(call)[0];
+                Ok(self.bool_val(res_b))
+            }
+            Rvalue::MakeVirtualBoundMethod {
                 iface,
                 method,
+                receiver,
                 type_args,
             } => {
-                let self_ty_val =
-                    self.eval_ty_template_val(self_ty, "Rvalue::MakeVirtualFunction")?;
-                let (sh, sp) = self.unpack_val(self_ty_val);
+                let recv = self.lower_operand(receiver, unwind)?;
                 let iface_ptr = self.load_interface_ptr(iface.name);
                 let method_idx = self.resolve_interface_method_index(iface.name, method)?;
                 let midx_val = self.builder.ins().iconst(types::I32, i64::from(method_idx));
@@ -2911,8 +2972,17 @@ impl<'a> FuncLowerer<'a, '_> {
                 let mut eval_iface_args = Vec::with_capacity(iface.generics.len());
                 for tmpl in &iface.generics {
                     eval_iface_args
-                        .push(self.eval_ty_template_val(tmpl, "Rvalue::MakeVirtualFunction")?);
+                        .push(self.eval_ty_template_val(tmpl, "Rvalue::MakeVirtualBoundMethod")?);
                 }
+                let mut eval_tas = Vec::with_capacity(type_args.len());
+                for tmpl in type_args {
+                    eval_tas
+                        .push(self.eval_ty_template_val(tmpl, "Rvalue::MakeVirtualBoundMethod")?);
+                }
+
+                // Unpack `recv` and spill both arrays ONLY after all allocating
+                // `eval_ty_template_val` calls so every `I128` `Value` stays GC-rooted.
+                let (rh, rp) = self.unpack_val(recv);
                 let (iface_buf_ptr, n_iface_val) = if eval_iface_args.is_empty() {
                     let zero = self.builder.ins().iconst(types::I64, 0);
                     (zero, zero)
@@ -2928,11 +2998,80 @@ impl<'a> FuncLowerer<'a, '_> {
                         .iconst(types::I64, i64::try_from(eval_iface_args.len()).unwrap());
                     (base, n)
                 };
+                let (ta_buf_ptr, n_ta_val) = if eval_tas.is_empty() {
+                    let zero = self.builder.ins().iconst(types::I64, 0);
+                    (zero, zero)
+                } else {
+                    let slot = self.alloc_value_array_slot(eval_tas.len());
+                    let base = self.builder.ins().stack_addr(types::I64, slot, 0);
+                    for (i, &tv) in eval_tas.iter().enumerate() {
+                        self.store_value_at(base, i32::try_from(i * VALUE_SIZE).unwrap(), tv);
+                    }
+                    let n = self
+                        .builder
+                        .ins()
+                        .iconst(types::I64, i64::try_from(eval_tas.len()).unwrap());
+                    (base, n)
+                };
 
+                let m = self.mutator();
+                let val = self.call_rt_out(
+                    self.symbols.runtime.make_virtual_bound_method.call_target(),
+                    &[
+                        m,
+                        rh,
+                        rp,
+                        iface_ptr,
+                        iface_buf_ptr,
+                        n_iface_val,
+                        midx_val,
+                        ta_buf_ptr,
+                        n_ta_val,
+                    ],
+                );
+                self.emit_exception_check(unwind);
+                Ok(val)
+            }
+            Rvalue::MakeVirtualFunction {
+                self_ty,
+                iface,
+                method,
+                type_args,
+            } => {
+                let self_ty_val =
+                    self.eval_ty_template_val(self_ty, "Rvalue::MakeVirtualFunction")?;
+                let iface_ptr = self.load_interface_ptr(iface.name);
+                let method_idx = self.resolve_interface_method_index(iface.name, method)?;
+                let midx_val = self.builder.ins().iconst(types::I32, i64::from(method_idx));
+
+                let mut eval_iface_args = Vec::with_capacity(iface.generics.len());
+                for tmpl in &iface.generics {
+                    eval_iface_args
+                        .push(self.eval_ty_template_val(tmpl, "Rvalue::MakeVirtualFunction")?);
+                }
                 let mut eval_tas = Vec::with_capacity(type_args.len());
                 for op in type_args {
                     eval_tas.push(self.lower_operand(op, unwind)?);
                 }
+
+                // Unpack `self_ty_val` and spill both arrays ONLY after all allocating
+                // calls so every `I128` `Value` stays GC-rooted across GC safepoints.
+                let (sh, sp) = self.unpack_val(self_ty_val);
+                let (iface_buf_ptr, n_iface_val) = if eval_iface_args.is_empty() {
+                    let zero = self.builder.ins().iconst(types::I64, 0);
+                    (zero, zero)
+                } else {
+                    let slot = self.alloc_value_array_slot(eval_iface_args.len());
+                    let base = self.builder.ins().stack_addr(types::I64, slot, 0);
+                    for (i, &iv) in eval_iface_args.iter().enumerate() {
+                        self.store_value_at(base, i32::try_from(i * VALUE_SIZE).unwrap(), iv);
+                    }
+                    let n = self
+                        .builder
+                        .ins()
+                        .iconst(types::I64, i64::try_from(eval_iface_args.len()).unwrap());
+                    (base, n)
+                };
                 let (ta_buf_ptr, n_ta_val) = if eval_tas.is_empty() {
                     let zero = self.builder.ins().iconst(types::I64, 0);
                     (zero, zero)
@@ -5314,6 +5453,53 @@ impl<'a> FuncLowerer<'a, '_> {
                     )
                 })?;
                 let callee_spec = &self.reach.funcs[compiled_func_id.as_usize()];
+                // Evaluate ALL value operands FIRST while `type_arg_vals` and earlier
+                // boxed arguments remain `I128` SSA `Value`s tracked in Cranelift GC
+                // stack maps (an operand such as `Constant::GenericFunction` or
+                // `Constant::Bigint` may allocate and trigger GC!).
+                let mut evaluated_args: Vec<LoweredVal> = Vec::with_capacity(callee_spec.arity);
+                let mut omitted_cached: Option<ir::Value> = None;
+                for i in 0..callee_spec.arity {
+                    match callee_spec.param_abis[i] {
+                        CallValAbi::Boxed => {
+                            let av = if let Some(op) = value_arg_ops.get(i) {
+                                self.lower_operand(op, unwind)?
+                            } else {
+                                *omitted_cached.get_or_insert_with(|| self.omitted_val())
+                            };
+                            evaluated_args.push(LoweredVal::Boxed(av));
+                        }
+                        abi => {
+                            let Some(op) = value_arg_ops.get(i) else {
+                                return Err(self.unsupported(
+                                    "Terminator::Call",
+                                    format!(
+                                        "omitted argument {i} for unboxed parameter of `{}`",
+                                        callee_spec.display_name
+                                    ),
+                                ));
+                            };
+                            match abi {
+                                CallValAbi::Int => {
+                                    evaluated_args
+                                        .push(LoweredVal::Int(self.eval_operand_i64(op, unwind)?));
+                                }
+                                CallValAbi::Float => {
+                                    evaluated_args.push(LoweredVal::Float(
+                                        self.eval_operand_f64(op, unwind)?,
+                                    ));
+                                }
+                                CallValAbi::Bool => {
+                                    evaluated_args.push(LoweredVal::Bool(
+                                        self.eval_operand_bool_i8(op, unwind)?,
+                                    ));
+                                }
+                                CallValAbi::Boxed => unreachable!(),
+                            }
+                        }
+                    }
+                }
+
                 let mut call_args = Vec::with_capacity(
                     usize::from(callee_spec.is_closure)
                         + (callee_spec.type_arity + callee_spec.arity) * 2,
@@ -5335,41 +5521,15 @@ impl<'a> FuncLowerer<'a, '_> {
                         call_args.push(tp);
                     }
                 }
-                let mut omitted_cached: Option<ir::Value> = None;
-                for i in 0..callee_spec.arity {
-                    match callee_spec.param_abis[i] {
-                        CallValAbi::Boxed => {
-                            let av = if let Some(op) = value_arg_ops.get(i) {
-                                self.lower_operand(op, unwind)?
-                            } else {
-                                *omitted_cached.get_or_insert_with(|| self.omitted_val())
-                            };
+                for ev in evaluated_args {
+                    match ev {
+                        LoweredVal::Boxed(av) => {
                             let (ah, ap) = self.unpack_val(av);
                             call_args.push(ah);
                             call_args.push(ap);
                         }
-                        abi => {
-                            let Some(op) = value_arg_ops.get(i) else {
-                                return Err(self.unsupported(
-                                    "Terminator::Call",
-                                    format!(
-                                        "omitted argument {i} for unboxed parameter of `{}`",
-                                        callee_spec.display_name
-                                    ),
-                                ));
-                            };
-                            match abi {
-                                CallValAbi::Int => {
-                                    call_args.push(self.eval_operand_i64(op, unwind)?);
-                                }
-                                CallValAbi::Float => {
-                                    call_args.push(self.eval_operand_f64(op, unwind)?);
-                                }
-                                CallValAbi::Bool => {
-                                    call_args.push(self.eval_operand_bool_i8(op, unwind)?);
-                                }
-                                CallValAbi::Boxed => unreachable!(),
-                            }
+                        LoweredVal::Int(v) | LoweredVal::Float(v) | LoweredVal::Bool(v) => {
+                            call_args.push(v);
                         }
                     }
                 }
