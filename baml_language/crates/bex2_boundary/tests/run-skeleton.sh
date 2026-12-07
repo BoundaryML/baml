@@ -4,8 +4,16 @@
 #
 #   modes: plain | gc (BAML_GC_STRESS=1, program compiled checked) |
 #          migrate (BAML_MIGRATE_STRESS=1, 4 workers) | one (1 worker) | all
+#   tests/run-skeleton.sh [mode] [test-file] [-- test args]: `test-file`
+#   (e.g. library_e2e) runs that test binary only; args after `--` go to it.
 set -euo pipefail
 mode="${1:-all}"
+only="${2:-}"
+shift $(( $# > 2 ? 2 : $# ))
+[ "${1:-}" = "--" ] && shift
+extra_args=("$@")
+targets=(--tests)
+[ -n "$only" ] && targets=(--test "$only")
 root="$(cd "$(dirname "$0")/../../.." && pwd -P)"
 cd "$root"
 target="${CARGO_TARGET_DIR:-$root/target}"
@@ -20,7 +28,7 @@ cargo build -q -p baml_cli "${std[@]}"
 cargo build -q -p bex2_boundary --features library
 # `cargo test` below rebuilds this archive without `library`: keep a copy.
 cp "$target/debug/libbex2_boundary.a" "$out/libbex2_boundary.a"
-cargo test -q -p bex2_boundary --tests --no-run
+cargo test -q -p bex2_boundary "${targets[@]}" --no-run
 
 export BAML_CLI="$target/debug/baml-cli"
 export BAML_BOUNDARY_LIB="$out/libbex2_boundary.a"
@@ -29,7 +37,7 @@ export BAML_NATIVE_STD_LIB_DIR="$target/debug"
 run() {
   echo "==> mode $1"
   shift
-  env "$@" cargo test -q -p bex2_boundary --tests -- --test-threads=1
+  env "$@" cargo test -q -p bex2_boundary "${targets[@]}" -- --test-threads=1 ${extra_args[@]+"${extra_args[@]}"}
 }
 case "$mode" in
   plain) run plain ;;
