@@ -5652,7 +5652,7 @@ function entry_point(b: Box<int>, t: Tree, bag: IntBag, h: baml.Hash, c: Contain
     let body_second_fn = unsafe { find_fn("body_reads_second").as_ref() };
     assert_eq!(body_second_fn.body_required_type_args, 2);
 
-    let describe_fn = unsafe { find_fn("Box.describe_with").as_ref() };
+    let describe_fn = unsafe { find_fn("describe_with").as_ref() };
     assert_eq!(describe_fn.body_required_type_args, 2);
 
     // 5. Non-root function AND lambda signatures seeded in `reach.rs` & populated in `rodata.rs`
@@ -6346,4 +6346,379 @@ function main_test() -> string throws never {
         out,
         "true:true:true:true:true:true|true:true:true:true:true:true|true"
     );
+}
+
+/// Loads real BAML test files from `crates/baml_tests/baml_src/<rel>` with
+/// their exact relative paths (preserving `ns_*` namespaces), compiles them
+/// together with a tiny driver that invokes the standard pure-BAML
+/// `testing.registry().run_filtered(...)` runner, links a native executable,
+/// and runs it under `BAML_GC_STRESS=1`.
+fn run_baml_src_test_suite(suite_name: &str, rel_files: &[&str], excludes: &[&str]) -> String {
+    let baml_src_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("baml_src");
+    let excludes_literal: String = excludes
+        .iter()
+        .map(|pat| format!("{pat:?}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let driver = format!(
+        r#"
+function __cranelift_run_tests() -> string {{
+    let excludes: string[] = [{excludes_literal}];
+    let report = testing.registry().run_filtered([], [], [], excludes, 1, 30000);
+    let summary = "passed=" + report.passed.to_string()
+        + " failed=" + report.failed.to_string()
+        + " total=" + report.total.to_string();
+    if (report.total == 0) {{
+        throw ("NO TESTS DISCOVERED: " + summary);
+    }}
+    if (report.failed > 0) {{
+        let details = "";
+        for (let name in report.failed_names) {{
+            details = details + "\nFAILED: " + name;
+        }}
+        for (let msg in report.messages) {{
+            details = details + "\n" + msg;
+        }}
+        throw (summary + details);
+    }}
+    summary
+}}
+"#
+    );
+
+    let (serialized, root_idx) = {
+        let mut db = ProjectDatabase::new();
+        let app = db.workspace(Path::new("/cranelift-baml-suite"));
+        for &rel in rel_files {
+            let full = baml_src_root.join(rel);
+            let content = std::fs::read_to_string(&full)
+                .unwrap_or_else(|e| panic!("failed to read {}: {e}", full.display()));
+            db.file(rel, &content);
+        }
+        db.file("__cranelift_test_driver.baml", &driver);
+
+        let errors: Vec<_> = collect_compiler2_diagnostics(&db)
+            .into_iter()
+            .filter(|d| d.severity == Severity::Error)
+            .collect();
+        assert!(
+            errors.is_empty(),
+            "BAML suite `{suite_name}` should have zero compile diagnostics:\n{errors:#?}"
+        );
+        serialize_world_and_drop_db(db, app)
+    };
+
+    let options = CompileOptions::default();
+    let program = decode_and_link(serialized, root_idx, options.opt_level);
+    let roots = CompileRoots::root_package(&program);
+    let target_fid = find_root_func(&program, "__cranelift_run_tests");
+    let func_index = roots
+        .funcs
+        .iter()
+        .position(|&f| f == target_fid)
+        .expect("__cranelift_run_tests in roots");
+    let pack = PackMode::Single {
+        func_index: u32::try_from(func_index).expect("func_index fits u32"),
+        display_name: "__cranelift_run_tests".to_string(),
+    };
+    let obj = baml_cranelift::compile(
+        &program,
+        &roots,
+        Some(&pack),
+        &TargetTriple::host(),
+        &options,
+    )
+    .unwrap_or_else(|e| panic!("baml_cranelift::compile failed for `{suite_name}`: {e:?}"));
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let bin = link_executable(tmp.path(), suite_name, &obj);
+    let output = run_binary(&bin, &[], &[("BAML_GC_STRESS", "1")]);
+    #[cfg(unix)]
+    let sig_info = {
+        use std::os::unix::process::ExitStatusExt;
+        output.status.signal()
+    };
+    #[cfg(not(unix))]
+    let sig_info: Option<i32> = None;
+    assert!(
+        output.status.success(),
+        "BAML suite `{suite_name}` failed (exit {:?}, signal {:?}):\nstdout:\n{}\nstderr:\n{}",
+        output.status.code(),
+        sig_info,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+#[test]
+fn e2e_baml_suite_reflect_type_of() {
+    let summary = run_baml_src_test_suite(
+        "ns_reflect_type_of",
+        &["ns_reflect_type_of/reflect_type_of.baml"],
+        &[],
+    );
+    eprintln!("ns_reflect_type_of: {summary}");
+}
+
+#[test]
+fn e2e_baml_suite_reflect_type_of_generic() {
+    let summary = run_baml_src_test_suite(
+        "ns_reflect_type_of_generic",
+        &["ns_reflect_type_of_generic/reflect_type_of_generic.baml"],
+        &[],
+    );
+    eprintln!("ns_reflect_type_of_generic: {summary}");
+}
+
+#[test]
+fn e2e_baml_suite_type_kinds() {
+    let summary = run_baml_src_test_suite(
+        "ns_type_kinds",
+        &["ns_type_kinds/type_kinds.baml"],
+        // Dynamic reflection tests (`Enum.new`, `Class.new`, `Package.compile`) are deferred.
+        &[
+            "*runtime_package_*",
+            "*enum_rebuilt_from_reflected_rows_keeps_skip*",
+            "*nested_views_of_a_runtime_type_keep_its_definitions*",
+            "*map_key_type_view_keeps_runtime_definitions*",
+        ],
+    );
+    eprintln!("ns_type_kinds: {summary}");
+}
+
+#[test]
+fn e2e_baml_suite_reflect_type_method() {
+    let summary = run_baml_src_test_suite(
+        "ns_reflect_type_method",
+        &[
+            "ns_reflect_type_method/reflect_type_method.baml",
+            "ns_reflect_type_method/ns_models/models.baml",
+        ],
+        // Dynamic `Class.builder` test is deferred.
+        &["*class.Builder.type()*"],
+    );
+    eprintln!("ns_reflect_type_method: {summary}");
+}
+
+#[test]
+fn e2e_baml_suite_reflect_instantiate() {
+    let summary = run_baml_src_test_suite(
+        "ns_reflect_instantiate",
+        &["ns_reflect_instantiate/reflect_instantiate.baml"],
+        // Dynamic `Class.new` / `Enum.new` tests are deferred.
+        &[
+            "*instantiate builds a class created at runtime*",
+            "*value_of works on an enum created at runtime*",
+        ],
+    );
+    eprintln!("ns_reflect_instantiate: {summary}");
+}
+
+#[test]
+fn e2e_baml_suite_reflect_shadowing() {
+    let summary = run_baml_src_test_suite(
+        "ns_reflect_shadowing",
+        &["ns_reflect_shadowing/main.baml"],
+        &[],
+    );
+    eprintln!("ns_reflect_shadowing: {summary}");
+}
+
+#[test]
+fn e2e_baml_suite_tuples_reflection() {
+    let summary = run_baml_src_test_suite(
+        "ns_tuples_reflection",
+        &["ns_tuples/reflection.baml"],
+        // Dynamic `Class.new` / `Interface.implementation` tests are deferred.
+        &[
+            "*tuple_to_baml_spells_nested_runtime_classes*",
+            "*witness_*",
+            "*non_equivalent_same_name_classes_in_tuple_slots_fail_before_render*",
+            "*equivalent_same_name_classes_behind_tuple_fields_still_render*",
+            "*open_interface_in_a_tuple_slot_is_rejected*",
+        ],
+    );
+    eprintln!("ns_tuples_reflection: {summary}");
+}
+
+#[test]
+fn e2e_baml_suite_type_reflection() {
+    let summary = run_baml_src_test_suite(
+        "ns_type_reflection",
+        &["ns_type_reflection/type_reflection.baml"],
+        // These 4 tests call `ai.internal.get_return_type` (LLM package, not `reflect.*`).
+        &["*eq_type_values_*", "*neq_type_values_*"],
+    );
+    eprintln!("ns_type_reflection: {summary}");
+}
+
+#[test]
+fn e2e_baml_suite_reflect_call_any_and_signature() {
+    let summary = run_baml_src_test_suite(
+        "ns_reflect_call_any_phase1",
+        &[
+            "ns_reflect_call_any_phase1/ns_call_any_absent_optional_fires_callee_default/call_any_absent_optional_fires_callee_default.baml",
+            "ns_reflect_call_any_phase1/ns_call_any_accepts_a_value_of_a_literal_type/call_any_accepts_a_value_of_a_literal_type.baml",
+            "ns_reflect_call_any_phase1/ns_call_any_accepts_a_variant_of_its_variant_type/call_any_accepts_a_variant_of_its_variant_type.baml",
+            "ns_reflect_call_any_phase1/ns_call_any_bound_method_callee/call_any_bound_method_callee.baml",
+            "ns_reflect_call_any_phase1/ns_call_any_dispatches_named_args/call_any_dispatches_named_args.baml",
+            "ns_reflect_call_any_phase1/ns_call_any_heterogeneous_tool_map_dispatch/call_any_heterogeneous_tool_map_dispatch.baml",
+            "ns_reflect_call_any_phase1/ns_call_any_inferred_and_explicit_class_returns_match/call_any_inferred_and_explicit_class_returns_match.baml",
+            "ns_reflect_call_any_phase1/ns_call_any_inferred_and_explicit_list_returns_match/call_any_inferred_and_explicit_list_returns_match.baml",
+            "ns_reflect_call_any_phase1/ns_call_any_inferred_and_explicit_map_returns_match/call_any_inferred_and_explicit_map_returns_match.baml",
+            "ns_reflect_call_any_phase1/ns_call_any_inferred_and_explicit_throws_match/call_any_inferred_and_explicit_throws_match.baml",
+            "ns_reflect_call_any_phase1/ns_call_any_infers_pins_from_function_value/call_any_infers_pins_from_function_value.baml",
+            "ns_reflect_call_any_phase1/ns_call_any_invalid_argument_error_carries_types/call_any_invalid_argument_error_carries_types.baml",
+            "ns_reflect_call_any_phase1/ns_call_any_lambda_callee/call_any_lambda_callee.baml",
+            "ns_reflect_call_any_phase1/ns_call_any_propagates_callee_typed_throw/call_any_propagates_callee_typed_throw.baml",
+            "ns_reflect_call_any_phase1/ns_call_any_rejects_missing_key_and_type_mismatches/call_any_rejects_missing_key_and_type_mismatches.baml",
+            "ns_reflect_call_any_phase1/ns_call_any_still_invokes_a_non_generic_companion/call_any_still_invokes_a_non_generic_companion.baml",
+            "ns_reflect_call_any_phase1/ns_call_any_widens_int_for_float_param/call_any_widens_int_for_float_param.baml",
+            "ns_reflect_call_any_phase1/ns_get_function_refuses_an_unspecialized_generic_companion/get_function_refuses_an_unspecialized_generic_companion.baml",
+            "ns_reflect_call_any_phase1/ns_get_function_refuses_an_unspecialized_generic_through_any_function/get_function_refuses_an_unspecialized_generic_through_any_function.baml",
+            "ns_reflect_call_any_phase1/ns_get_function_still_extracts_a_non_generic_companion/get_function_still_extracts_a_non_generic_companion.baml",
+            "ns_reflect_call_any_phase1/ns_instantiated_generic_function_reflects_precisely_and_dispatches/instantiated_generic_function_reflects_precisely_and_dispatches.baml",
+            "ns_reflect_call_any_phase1/ns_json_rejects_unknown_uint8array_call_any_results/json_rejects_unknown_uint8array_call_any_results.baml",
+            "ns_reflect_call_any_phase1/ns_json_serializes_unknown_call_any_results_by_runtime_value/json_serializes_unknown_call_any_results_by_runtime_value.baml",
+            "ns_reflect_call_any_phase1/ns_pinned_any_function_specializes_a_generic_value/pinned_any_function_specializes_a_generic_value.baml",
+            "ns_reflect_call_any_phase1/ns_pinned_call_any_runs_the_inferred_instantiation/pinned_call_any_runs_the_inferred_instantiation.baml",
+            "ns_reflect_call_any_phase1/ns_signature_bound_method_drops_receiver/signature_bound_method_drops_receiver.baml",
+            "ns_reflect_call_any_phase1/ns_signature_object_literal_construction/signature_object_literal_construction.baml",
+            "ns_reflect_call_any_phase1/ns_signature_reports_types_and_param_split/signature_reports_types_and_param_split.baml",
+        ],
+        // These 2 tests invoke `@render_prompt` (LLM `ai` package prompt renderer, not `reflect.*`).
+        &[
+            "*call_any_still_invokes_a_non_generic_companion*",
+            "*get_function_still_extracts_a_non_generic_companion*",
+        ],
+    );
+    eprintln!("ns_reflect_call_any_phase1: {summary}");
+}
+
+#[test]
+fn e2e_reflect_package_and_async_call_any() {
+    let src = r#"
+class Item {
+    label: string,
+    count: int,
+}
+
+enum Priority {
+    Low,
+    High,
+}
+
+interface Named {
+    function name(self) -> string throws never;
+}
+
+const APP_VERSION: string = "1.2.3";
+const APP_COUNT: int = 42;
+
+function async_compute(base: int, bonus: int = 5) -> int throws never {
+    let a = spawn {
+        baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
+        base * 2
+    };
+    let b = spawn {
+        baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
+        bonus + 1
+    };
+    await a + await b
+}
+
+class AsyncErr {
+    code: int,
+}
+
+function async_fail(code: int) -> int throws AsyncErr {
+    let f = spawn {
+        baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
+        code + 10
+    };
+    let c = await f;
+    throw AsyncErr { code: c }
+}
+
+type AnyIntNever = reflect.AnyFunction<Returns = int, Throws = never>;
+
+function main_test() -> string {
+    let cur = reflect.Package.current();
+    let rt = reflect.Package.root();
+
+    // 1. Package lookups & enumerations.
+    let cls_ok = cur.find_class("Item") != null
+        && rt.find_class("root.Item") != null
+        && cur.find_class("NoSuchClass") == null
+        && cur.classes().has("root.Item");
+    let enum_ok = cur.find_enum("Priority") != null
+        && cur.find_enum("NoSuchEnum") == null
+        && cur.enums().has("root.Priority");
+    let iface_ok = cur.find_interface("Named") != null
+        && cur.find_interface("NoSuchInterface") == null
+        && cur.interfaces().has("root.Named");
+    let diag_ok = cur.diagnostics().length() == 0;
+
+    // 2. Globals: globals(), get_global<T>, find_global<T>, NotFound & TypeMismatch.
+    let globals_map = cur.globals();
+    let glob_ok = globals_map.has("root.APP_VERSION")
+        && cur.find_global<string>("APP_VERSION") == "1.2.3"
+        && cur.find_global<int>("root.APP_COUNT") == 42
+        && cur.find_global<int>("MISSING_GLOBAL") == null;
+    let glob_not_found = {
+        let _ = cur.get_global<int>("MISSING_GLOBAL");
+        false
+    } catch (e) {
+        reflect.errors.NotFound => true,
+        reflect.errors.TypeMismatch => false,
+    };
+    let glob_mismatch = {
+        let _ = cur.get_global<int>("APP_VERSION");
+        false
+    } catch (e) {
+        reflect.errors.TypeMismatch => true,
+        reflect.errors.NotFound => false,
+    };
+
+    // 3. Package.find_function<F> & scheduler-safe async reflect.call_any (spawn + sleep + await + GC).
+    let fn_val = cur.find_function<AnyIntNever>("async_compute") catch (e) {
+        reflect.errors.CompilationError => null,
+    };
+    let async_val = match (fn_val) {
+        null => -1,
+        let f => reflect.call_any<int, never>(f, { "base": 10 }) catch (e) {
+            reflect.InvalidArgumentError => -2,
+            reflect.errors.CompilationError => -3,
+        },
+    };
+    // 10*2 + (5+1) = 26 (also exercises default optional `bonus = 5`!)
+    let async_override = match (fn_val) {
+        null => -1,
+        let f => reflect.call_any<int, never>(f, { "base": 10, "bonus": 10 }) catch (e) {
+            reflect.InvalidArgumentError => -2,
+            reflect.errors.CompilationError => -3,
+        },
+    };
+    // 10*2 + (10+1) = 31
+
+    // 4. Async typed throw unwinding through reflect.call_any (ZERO Rust frames on BexTaskStack).
+    let fail_code = reflect.call_any<int, AsyncErr>(async_fail, { "code": 7 }) catch (e) {
+        AsyncErr { code } => code,
+        reflect.InvalidArgumentError => -1,
+        reflect.errors.CompilationError => -2,
+    };
+    // 7 + 10 = 17
+
+    `${cls_ok}:${enum_ok}:${iface_ok}:${diag_ok}|${glob_ok}:${glob_not_found}:${glob_mismatch}|${async_val}:${async_override}:${fail_code}`
+}
+"#;
+    let out = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_GC_STRESS", "1")],
+        CompileOptions::default(),
+    );
+    assert_eq!(out, "true:true:true:true|true:true:true|26:31:17");
 }

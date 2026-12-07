@@ -1469,7 +1469,7 @@ unsafe fn value_to_serde_json_depth(
         }
         ObjectLayout::Bytes => Err(SerializeErr::new(
             "uint8array",
-            "cannot serialize `uint8array` to JSON",
+            "uint8array requires explicit encoding (use to_base64() or to_hex())",
         )),
         ObjectLayout::Closure
         | ObjectLayout::BoundMethod
