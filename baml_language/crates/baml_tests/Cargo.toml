@@ -60,6 +60,9 @@ baml_mir_linker = { workspace = true }
 baml_parser = { workspace = true }
 baml_rust_workspace = { workspace = true }
 baml_syntax = { workspace = true }
+bex2_abi = { workspace = true }
+bex2_heap_types = { workspace = true }
+bex2_runtime = { workspace = true }
 bex_events = { workspace = true }
 bex_external_types = { workspace = true }
 btel_clock = { workspace = true }

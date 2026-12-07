@@ -1,4 +1,9 @@
-use crate::{Object, ThinPtr};
+use std::{fmt, hash};
+
+use crate::{
+    ClassObject, EnumObject, InterfaceObject, Object, ObjectHeader, ObjectLayout, PackageObject,
+    ThinPtr, TypeAliasObject,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(transparent)]
@@ -71,8 +76,113 @@ impl TruncatedTypeTag {
 
 #[derive(Clone, Copy, Debug)]
 pub struct TypeHead {
-    pub type_tag: TypeTag,
-    pub declaration: ThinPtr<Object>,
+    type_tag: TypeTag,
+    declaration: ThinPtr<Object>,
+}
+
+impl TypeHead {
+    /// Creates a [`TypeHead`] binding `type_tag` to a live, non-moving
+    /// declaration object in a [`PackageArena`](crate::PackageArena).
+    ///
+    /// # Safety
+    ///
+    /// - `declaration` must point to an initialized [`ClassObject`],
+    ///   [`EnumObject`], [`InterfaceObject`], or [`TypeAliasObject`] whose
+    ///   owning [`PackageArena`](crate::PackageArena) outlives every read of
+    ///   this [`TypeHead`] (including any [`TypeObject`](crate::TypeObject)
+    ///   carrying it).
+    #[expect(unsafe_code)]
+    pub const unsafe fn new(type_tag: TypeTag, declaration: ThinPtr<Object>) -> Self {
+        Self {
+            type_tag,
+            declaration,
+        }
+    }
+
+    pub const fn type_tag(self) -> TypeTag {
+        self.type_tag
+    }
+
+    pub const fn declaration(self) -> ThinPtr<Object> {
+        self.declaration
+    }
+}
+
+/// Formats a declaration's compact display name matching `bex_vm_types::TypeHead`:
+/// elides the implicit `user.` package prefix while preserving namespaces and
+/// non-`user` package prefixes (`ns.Foo`, `pkg.ns.Foo`).
+fn format_declaration_display_name(
+    package: Option<ThinPtr<PackageObject>>,
+    namespace_path: Option<&str>,
+    name: &str,
+) -> String {
+    // SAFETY: `PackageObject` lives in a non-moving `PackageArena` whose
+    // lifetime dominates the declaration holding this pointer.
+    #[expect(unsafe_code)]
+    let pkg_ref = package.map(|p| unsafe { p.as_ref() });
+    let pkg_prefix = pkg_ref.as_ref().and_then(|pkg| {
+        let claimed: &str = &pkg.claimed_name;
+        (claimed != "user" && !claimed.is_empty()).then_some(claimed)
+    });
+    let ns = namespace_path.filter(|s| !s.is_empty());
+    match (pkg_prefix, ns) {
+        (Some(pkg), Some(ns)) => format!("{pkg}.{ns}.{name}"),
+        (Some(pkg), None) => format!("{pkg}.{name}"),
+        (None, Some(ns)) => format!("{ns}.{name}"),
+        (None, None) => name.to_owned(),
+    }
+}
+
+impl baml_type::HeadDisplay for TypeHead {
+    fn head_display_name(&self) -> String {
+        // SAFETY: `TypeHead::new`'s safety contract guarantees `self.declaration`
+        // points to a live, non-moving declaration object in a `PackageArena`.
+        #[expect(unsafe_code)]
+        unsafe {
+            let layout = (*self.declaration.addr().as_ptr().cast::<ObjectHeader>()).layout;
+            match layout {
+                ObjectLayout::Class => {
+                    let cls = self.declaration.cast::<ClassObject>().as_ref();
+                    format_declaration_display_name(
+                        *cls.package(),
+                        cls.namespace_path().as_deref(),
+                        cls.name(),
+                    )
+                }
+                ObjectLayout::Enum => {
+                    let enm = self.declaration.cast::<EnumObject>().as_ref();
+                    format_declaration_display_name(
+                        *enm.package(),
+                        enm.namespace_path().as_deref(),
+                        enm.name(),
+                    )
+                }
+                ObjectLayout::Interface => {
+                    let iface = self.declaration.cast::<InterfaceObject>().as_ref();
+                    format_declaration_display_name(
+                        Some(*iface.package()),
+                        iface.namespace_path().as_deref(),
+                        iface.name(),
+                    )
+                }
+                ObjectLayout::TypeAlias => {
+                    let alias = self.declaration.cast::<TypeAliasObject>().as_ref();
+                    format_declaration_display_name(
+                        alias.package,
+                        alias.namespace_path.as_deref(),
+                        &alias.name,
+                    )
+                }
+                _ => format!("<type #{}>", self.type_tag.raw()),
+            }
+        }
+    }
+}
+
+impl fmt::Display for TypeHead {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&baml_type::HeadDisplay::head_display_name(self))
+    }
 }
 
 impl PartialEq for TypeHead {
@@ -90,5 +200,11 @@ impl PartialOrd for TypeHead {
 impl Ord for TypeHead {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         self.type_tag.cmp(&other.type_tag)
+    }
+}
+
+impl hash::Hash for TypeHead {
+    fn hash<H: hash::Hasher>(&self, state: &mut H) {
+        self.type_tag.hash(state);
     }
 }

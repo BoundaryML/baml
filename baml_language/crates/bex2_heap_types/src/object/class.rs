@@ -3,7 +3,7 @@ use bitflags::bitflags;
 
 use crate::{
     ObjectHeader, ObjectTail, PackageObject, RawFunctionObject, SharedStr, ThinAccess, ThinPtr,
-    TypeTag, arena::ArenaMap,
+    TypeHead, TypeTag, arena::ArenaMap,
 };
 
 #[derive(ThinAccess)]
@@ -23,6 +23,7 @@ pub struct ClassObject {
     ///
     /// For `pkg.path1.path2.MyClass` this is `"path1.path2"`
     pub namespace_path: Option<SharedStr>,
+    pub docstring: Option<SharedStr>,
     /// While a `ClassObject` may live outside an arena,
     /// those that do (built via `reflect.Class` and friends) cannot have methods.
     ///
@@ -40,7 +41,7 @@ pub struct ClassObject {
 #[repr(C)]
 pub struct ClassField {
     pub name: SharedStr,
-    pub ty: TyTemplate,
+    pub ty: TyTemplate<TypeHead>,
     pub docstring: Option<SharedStr>,
     pub attrs: ClassFieldAttributes,
 }

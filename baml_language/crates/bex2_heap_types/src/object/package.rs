@@ -1,6 +1,6 @@
 use crate::{
     ClassObject, EnumObject, ImplRuleObject, InterfaceObject, Object, ObjectHeader, ObjectLayout,
-    RawFunctionObject, SharedStr, ThinPtr, TypeObject, Value,
+    RawFunctionObject, SharedStr, ThinPtr, TypeAliasObject, Value,
     arena::{ArenaList, ArenaMap, PackageArena},
 };
 
@@ -18,8 +18,10 @@ pub struct PackageObject {
     pub free_functions: ArenaMap<LocalName, ThinPtr<RawFunctionObject>>,
     pub interfaces: ArenaMap<LocalName, ThinPtr<InterfaceObject>>,
     pub impl_rules: ArenaMap<ThinPtr<InterfaceObject>, ArenaList<ImplRuleObject>>,
-    pub type_aliases: ArenaMap<LocalName, ThinPtr<TypeObject>>,
+    pub type_aliases: ArenaMap<LocalName, ThinPtr<TypeAliasObject>>,
     pub global_consts: ArenaMap<LocalName, Value>,
+    /// Static global variable slots indexing into per-`Runtime` GC-traced `Runtime::globals`.
+    pub global_slots: ArenaMap<LocalName, u32>,
     /// TODO: surface for dependent compilers
     pub surface: Option<()>,
     /// TODO: telemetry metadata BEP-085 look at `bex_vm_types`
@@ -39,8 +41,9 @@ impl PackageObject {
         free_functions: ArenaMap<LocalName, ThinPtr<RawFunctionObject>>,
         interfaces: ArenaMap<LocalName, ThinPtr<InterfaceObject>>,
         impl_rules: ArenaMap<ThinPtr<InterfaceObject>, ArenaList<ImplRuleObject>>,
-        type_aliases: ArenaMap<LocalName, ThinPtr<TypeObject>>,
+        type_aliases: ArenaMap<LocalName, ThinPtr<TypeAliasObject>>,
         global_consts: ArenaMap<LocalName, Value>,
+        global_slots: ArenaMap<LocalName, u32>,
         surface: Option<()>,
         metadata: Option<()>,
     ) -> Self {
@@ -58,6 +61,7 @@ impl PackageObject {
             impl_rules,
             type_aliases,
             global_consts,
+            global_slots,
             surface,
             metadata,
         }

@@ -75,6 +75,16 @@ impl PackageArenaSizer {
         }
     }
 
+    /// Reserves space for a single sized Rust value `T` (not necessarily a
+    /// `bex2_heap_types` heap object with an `ObjectHeader`), plus an
+    /// [`ArenaDrop::list`] node of length 1 if `needs_drop::<T>()`.
+    pub fn reserve_value<T>(&mut self) {
+        self.reserve_raw(size_of::<T>(), align_of::<T>());
+        if const { needs_drop::<T>() } {
+            self.reserve_drop();
+        }
+    }
+
     /// Reserves space for an [`ArenaList<T>`] of `len` elements (and its
     /// [`ArenaDrop`] node if `len > 0 && needs_drop::<T>()`).
     pub fn reserve_slice<T>(&mut self, len: usize) {
@@ -241,6 +251,21 @@ impl PackageArenaBuilder {
                 self.register_object_drop(thin.cast());
             }
             thin
+        }
+    }
+
+    /// Allocates and writes a single sized Rust value `T` inside this arena,
+    /// automatically registering an [`ArenaDrop::list`] node of length 1 when
+    /// `needs_drop::<T>()`. Unlike [`Self::write_object`], `T` does not need an
+    /// `ObjectHeader`.
+    pub fn write_value<T>(&mut self, val: T) -> ThinPtr<T> {
+        let slot = self.reserve_slot::<T>();
+        unsafe {
+            slot.write(val);
+            if const { needs_drop::<T>() } {
+                self.register_list_drop(slot, 1);
+            }
+            ThinPtr::<T>::from_addr(slot.cast())
         }
     }
 
