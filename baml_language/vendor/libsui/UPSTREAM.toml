@@ -7,7 +7,9 @@ license = "MIT"
 # appended PT_LOAD segment to the binary's largest existing PT_LOAD p_align
 # (floor 0x10000 on aarch64, 0x1000 elsewhere) instead of a hardcoded 0x1000
 # so 16 KiB / 64 KiB kernels (e.g. aarch64 Linux) never overlap the read-only
-# note segment with .bss.
+# note segment with .bss. Because the placement now follows the host's own
+# p_align, it is computed with checked arithmetic and an oversized layout is
+# rejected with InvalidObject.
 # Packaging omits upstream Markdown, CLI binary, experiment.rs, CI, and
 # integration test fixture binaries. Drop this vendored copy once upstream
 # libsui publishes the fix.

@@ -1348,16 +1348,47 @@ impl<'a> Elf<'a> {
         // so the resulting vaddr still clears every existing segment.
         let new_phnum = e_phnum + 2;
         let phdr_table_size = new_phnum * e_phentsize;
-        let mut new_phoff = align_up(data.len(), seg_align);
+        // BAML patch (BoundaryML/baml#5865): the placement follows the host's
+        // own `p_align` and `p_memsz`, so compute it with checked arithmetic
+        // and reject a host that would put the note beyond the largest buffer
+        // this process can hold, instead of panicking in the allocation below.
+        let too_large = || Error::InvalidObject("ELF layout too large");
+        let max_len = isize::MAX as usize;
+        let checked_align_up = |value: usize, align: usize| -> Option<usize> {
+            if align <= 1 {
+                Some(value)
+            } else {
+                value.checked_add(align - 1).map(|v| v & !(align - 1))
+            }
+        };
+        let mut new_phoff = checked_align_up(data.len(), seg_align)
+            .filter(|&off| off <= max_len)
+            .ok_or_else(too_large)?;
         // Keep the note's vaddr past the last mapped page (including .bss) at
         // the binary's largest PT_LOAD page granularity.
-        let min_load_vaddr = align_up(max_vaddr_end as usize, page) as i64;
-        if new_phoff as i64 + first_load_bias < min_load_vaddr {
+        let min_load_vaddr = usize::try_from(max_vaddr_end)
+            .ok()
+            .and_then(|end| checked_align_up(end, page))
+            .filter(|&vaddr| vaddr <= max_len)
+            .ok_or_else(too_large)? as i64;
+        let biased_phoff = (new_phoff as i64)
+            .checked_add(first_load_bias)
+            .ok_or_else(too_large)?;
+        if biased_phoff < min_load_vaddr {
             // `min_load_vaddr` is `page`-aligned (hence `seg_align`-aligned) and
             // `first_load_bias` is `seg_align`-aligned, so the adjusted
             // `new_phoff` stays `seg_align`-aligned (and past EOF).
-            new_phoff = (min_load_vaddr - first_load_bias) as usize;
+            new_phoff = min_load_vaddr
+                .checked_sub(first_load_bias)
+                .and_then(|off| usize::try_from(off).ok())
+                .ok_or_else(too_large)?;
         }
+        new_phoff
+            .checked_add(phdr_table_size)
+            .and_then(|end| end.checked_add(note.len()))
+            .and_then(|end| end.checked_add(4))
+            .filter(|&end| end <= max_len)
+            .ok_or_else(too_large)?;
         let note_file_off = align_up(new_phoff + phdr_table_size, 4);
         let load_vaddr = (new_phoff as i64 + first_load_bias) as u64;
         let note_vaddr = load_vaddr + (note_file_off - new_phoff) as u64;
@@ -1976,6 +2007,7 @@ mod tests {
         bytes: &[u8],
         expected_max_align: u64,
         expected_appended_align: u64,
+        expect_phdr_and_sections: bool,
         label: &str,
     ) {
         const PT_LOAD: u32 = 1;
@@ -2061,6 +2093,10 @@ mod tests {
             "{label}: AT_PHDR first_load_bias"
         );
 
+        if expect_phdr_and_sections {
+            assert!(pt_phdr.is_some(), "{label}: packed output dropped PT_PHDR");
+            assert!(e_shoff != 0 && e_shnum > 0, "{label}: packed output dropped the section table");
+        }
         if let Some(phdr) = pt_phdr {
             assert_eq!(phdr.1, appended.1, "{label}: PT_PHDR p_offset");
             assert_eq!(phdr.2, appended.2, "{label}: PT_PHDR p_vaddr");
@@ -2114,7 +2150,7 @@ mod tests {
             let mut out = Vec::new();
             Elf::new(&host).append("BAML_PACK", b"test-payload", &mut out).unwrap();
             assert_eq!(out[18..20], e_machine.to_le_bytes(), "{label}: e_machine");
-            assert_elf_pt_loads_disjoint_at_max_align(&out, align, expected_align, label);
+            assert_elf_pt_loads_disjoint_at_max_align(&out, align, expected_align, with_sections, label);
         }
     }
 
@@ -2135,7 +2171,7 @@ mod tests {
             }
             let mut out = Vec::new();
             Elf::new(&host).append("BAML_PACK", b"test-payload", &mut out).unwrap();
-            assert_elf_pt_loads_disjoint_at_max_align(&out, expected_align, expected_align, label);
+            assert_elf_pt_loads_disjoint_at_max_align(&out, expected_align, expected_align, false, label);
         }
     }
 
@@ -2155,6 +2191,26 @@ mod tests {
 
         let mut out = Vec::new();
         Elf::new(&host).append("BAML_PACK", b"test-payload", &mut out).unwrap();
-        assert_elf_pt_loads_disjoint_at_max_align(&out, 0x10000, 0x1000, "mixed-bias");
+        assert_elf_pt_loads_disjoint_at_max_align(&out, 0x10000, 0x1000, false, "mixed-bias");
+    }
+
+    #[test]
+    fn elf_append_rejects_layouts_too_large_to_write() {
+        // The second PT_LOAD of the stripped fixture starts at byte 64 + 56.
+        let rw = 64 + 56;
+        for (label, field, value) in [
+            ("huge p_align", rw + 48, 1u64 << 63),
+            ("huge p_memsz", rw + 40, 1u64 << 63),
+        ] {
+            let mut host = build_synthetic_elf64(EM_AARCH64, 0, 0x10000, 0x3dd8, false);
+            host[field..field + 8].copy_from_slice(&value.to_le_bytes());
+            let mut out = Vec::new();
+            let result = Elf::new(&host).append("BAML_PACK", b"test-payload", &mut out);
+            assert!(
+                matches!(result, Err(Error::InvalidObject("ELF layout too large"))),
+                "{label}: expected a layout error"
+            );
+            assert!(out.is_empty(), "{label}: nothing is written on error");
+        }
     }
 }

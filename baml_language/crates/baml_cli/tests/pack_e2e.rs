@@ -1299,7 +1299,14 @@ struct ElfPhdr {
 
 /// Statically verify a packed ELF64 binary's `PT_LOAD` layout and relocated
 /// program/section metadata at the file's largest `PT_LOAD` `p_align`.
-fn assert_packed_elf_layout(bytes: &[u8], expected_min_align: u64, label: &str) {
+/// `expect_metadata` requires the `PT_PHDR` entry and section table of a host
+/// that has them to survive packing; without it they are checked if present.
+fn assert_packed_elf_layout(
+    bytes: &[u8],
+    expected_min_align: u64,
+    expect_metadata: bool,
+    label: &str,
+) {
     assert!(bytes.len() >= 64 && &bytes[0..4] == b"\x7fELF" && bytes[4] == 2 && bytes[5] == 1);
 
     let r16 = |off: usize| u16::from_le_bytes(bytes[off..off + 2].try_into().unwrap());
@@ -1415,6 +1422,16 @@ fn assert_packed_elf_layout(bytes: &[u8], expected_min_align: u64, label: &str) 
         "{label}: appended PT_LOAD must preserve first_load_bias for AT_PHDR"
     );
 
+    if expect_metadata {
+        assert!(
+            phdrs.iter().any(|p| p.p_type == ELF_PT_PHDR),
+            "{label}: packed output dropped PT_PHDR"
+        );
+        assert!(
+            e_shoff != 0 && e_shnum > 0,
+            "{label}: packed output dropped the section table"
+        );
+    }
     if let Some(pt_phdr) = phdrs.iter().find(|p| p.p_type == ELF_PT_PHDR) {
         assert_eq!(
             pt_phdr.p_offset, appended.p_offset,
@@ -1558,14 +1575,15 @@ fn pack_e2e_elf_pt_load_segments_do_not_overlap_at_max_page_size() {
         );
 
         let packed_bytes = std::fs::read(&out_path).unwrap();
-        assert_packed_elf_layout(&packed_bytes, 0x1_0000, label);
+        // Only the PIE fixture carries `PT_PHDR` and a section table.
+        assert_packed_elf_layout(&packed_bytes, 0x1_0000, pie, label);
     }
 
     #[cfg(target_os = "linux")]
     {
         let native_bin = pack(built, tmp.path(), &["main"]);
         let native_bytes = std::fs::read(&native_bin).unwrap();
-        assert_packed_elf_layout(&native_bytes, 0x1000, "native-linux");
+        assert_packed_elf_layout(&native_bytes, 0x1000, false, "native-linux");
         let out = run(&native_bin, &[]);
         assert!(
             out.status.success(),
