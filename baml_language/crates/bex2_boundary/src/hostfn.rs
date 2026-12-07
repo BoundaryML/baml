@@ -194,6 +194,8 @@ unsafe extern "C" fn host_fn_entry(
         program: &reg.program,
         handles: &reg.handles,
         call: call as u64,
+        // seam change 1 (compile-only on track C's branch; phase 2 fills it)
+        at: crate::handles::Accepted::NOW,
     };
     match decode_reply(&inputs, &mut cx, &fn_ty, status, &reply) {
         // SAFETY: `out` is the closure call's result slot.

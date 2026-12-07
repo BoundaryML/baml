@@ -119,6 +119,9 @@ pub fn ty_json(program: &Program, ty: &Ty) -> Json {
         Ty::Never => json!({"kind": "never"}),
         Ty::Erased => json!({"kind": "erased"}),
         Ty::Type => json!({"kind": "type"}),
+        // seam change 1: stub, the owner's file wins at merge
+        Ty::TypeParam(_) => json!({"kind": "erased"}),
+        Ty::Generic(id, _) => named("class", *id),
     }
 }
 

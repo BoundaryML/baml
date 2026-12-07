@@ -1,0 +1,230 @@
+// Track C's codec fixture: every value kind in both forms, the union rules,
+// refusals, depth, bigints, enums, tuples, maps, thrown values, handles and
+// host values. Most functions come from the old library's test program
+// (`baml_cli/tests/pack_shared_e2e.rs`, MAIN_SRC).
+
+class Address {
+    street: string,
+    zip: int,
+}
+
+class Person {
+    name: string,
+    age: int,
+    tags: string[],
+    address: Address,
+    nick: string?,
+}
+
+enum Color {
+    Red
+    Green
+    Blue
+}
+
+class Boom {
+    code: int,
+    msg: string,
+}
+
+class Node {
+    label: string,
+    next: Node?,
+}
+
+function echo_int(x: int) -> int throws never { x }
+function echo_float(x: float) -> float throws never { x }
+function echo_bool(x: bool) -> bool throws never { x }
+function echo_string(x: string) -> string throws never { x }
+function echo_bytes(x: uint8array) -> uint8array throws never { x }
+function echo_bigint(x: bigint) -> bigint throws never { x }
+function bigint_double(x: bigint) -> bigint throws never { x * 2n }
+function echo_null(x: null) -> null throws never { x }
+function echo_person(p: Person) -> Person throws never { p }
+function birthday(p: Person) -> Person throws never {
+    Person { name: p.name, age: p.age + 1, tags: p.tags, address: p.address, nick: p.nick }
+}
+function echo_color(c: Color) -> Color throws never { c }
+function next_color(c: Color) -> Color throws never {
+    match (c) {
+        Color.Red => Color.Green,
+        Color.Green => Color.Blue,
+        Color.Blue => Color.Red,
+    }
+}
+function echo_opt(x: int?) -> int? throws never { x }
+function echo_list(xs: int[]) -> int[] throws never { xs }
+function echo_people(xs: Person[]) -> Person[] throws never { xs }
+function echo_map(m: map<string, int>) -> map<string, int> throws never { m }
+function echo_color_map(m: map<Color, int>) -> map<Color, int> throws never { m }
+function echo_tuple(t: (int, string)) -> (int, string) throws never { t }
+function echo_union(x: int | string | Person) -> int | string | Person throws never { x }
+function pick(flag: bool) -> int | string throws never {
+    if (flag) { 1 } else { "one" }
+}
+function echo_unknown(x: unknown) -> unknown throws never { x }
+function make_unknown() -> unknown throws never {
+    let m: map<string, unknown> = { "n": 1, "s": "two", "c": Color.Blue };
+    let xs: unknown[] = [1, 2.5, true, null, "x", m, Address { street: "Main", zip: 7 }];
+    xs
+}
+function with_default(a: int, b: int = 10) -> int throws never { a + b }
+function throws_boom(code: int) -> int throws Boom {
+    throw Boom { code: code, msg: "kaboom" }
+}
+function panics() -> int {
+    baml.sys.panic("bad")
+}
+function divide(a: int, b: int) -> int {
+    a / b
+}
+function exits(code: int) -> int {
+    baml.sys.exit(code)
+}
+function deep(n: int) -> unknown {
+    let v: unknown = 0;
+    let i = 0;
+    while (i < n) {
+        let next: unknown[] = [v];
+        v = next;
+        i += 1;
+    }
+    v
+}
+function cyclic() -> unknown {
+    let xs: unknown[] = [];
+    xs.push(xs);
+    xs
+}
+function chain(n: int) -> Node {
+    let head = Node { label: "0", next: null };
+    let i = 1;
+    while (i < n) {
+        head = Node { label: `${i}`, next: head };
+        i += 1;
+    }
+    head
+}
+
+class Note {
+    text: string,
+    meta: string?,
+}
+class Tag {
+    text: string,
+}
+class Ua {
+    n: int,
+}
+class Ub {
+    n: int,
+}
+function u_int_float(x: int | float) -> int | float throws never { x }
+function u_float_str(x: float | string) -> float | string throws never { x }
+function u_list_str(x: int[] | string) -> int[] | string throws never { x }
+function u_float_unknown(x: float | unknown) -> float | unknown throws never { x }
+function u_lists(x: int[] | float[]) -> int[] | float[] throws never { x }
+function u_note_tag(x: Note | Tag) -> Note | Tag throws never { x }
+function u_amb(x: Ua | Ub) -> Ua | Ub throws never { x }
+function u_str_lists(x: int[] | string[]) -> int[] | string[] throws never { x }
+function u_color_int(x: Color | int) -> Color | int throws never { x }
+function u_opts(x: int? | string?) -> int? | string? throws never { x }
+class Cm {
+    v: int | string,
+}
+function u_cm(x: Cm | bool) -> Cm | bool throws never { x }
+function u_fl_is(x: float[] | (int | string)[]) -> float[] | (int | string)[] throws never { x }
+function u_is_fl(x: (int | string)[] | float[]) -> (int | string)[] | float[] throws never { x }
+function u_if_fl(x: (int | float)[] | float[]) -> (int | float)[] | float[] throws never { x }
+function u_fl_if(x: float[] | (int | float)[]) -> float[] | (int | float)[] throws never { x }
+function u_is_i(x: (int | string)[] | int[]) -> (int | string)[] | int[] throws never { x }
+function u_nat_lists(x: (int | string)[] | (int | string | bool)[]) -> (int | string)[] | (int | string | bool)[] throws never { x }
+function u_lt(x: int[] | (int, int)) -> int[] | (int, int) throws never { x }
+function u_tl(x: (int, int) | int[]) -> (int, int) | int[] throws never { x }
+class Hlt {
+    v: int[] | (int, int),
+}
+function u_lt_field(h: Hlt) -> Hlt throws never { h }
+function u_lt_elems(xs: (int[] | (int, int))[]) -> (int[] | (int, int))[] throws never { xs }
+
+function echo_lists(x: string[] | int[]) -> string[] | int[] throws never { x }
+function lit_big(x: 5n) -> 5n throws never { x }
+function big_lit() -> bigint throws never { 9223372036854775808n }
+function big_neg_lit() -> bigint throws never { -170141183460469231731687303715884105727n }
+function pick_big(flag: bool) -> 1n | 2n throws never {
+    if (flag) { 1n } else { 2n }
+}
+function oob(i: int) -> int {
+    let a = [1, 2, 3];
+    a[i]
+}
+function throw_str(s: string) -> int { throw s }
+function missing_key(k: string) -> int {
+    let m: map<string, int> = { "a": 1 };
+    m[k]
+}
+
+function opt_union(x: (int | string)?) -> (int | string)? throws never { x }
+function union_opt_member(x: (int | string)? | bool) -> (int | string)? | bool throws never { x }
+type OptUnionOrBool = (int | string)? | bool;
+function alias_ou(x: OptUnionOrBool) -> OptUnionOrBool throws never { x }
+class HoldsOU {
+    v: (int | string)? | bool,
+}
+function holds_ou(h: HoldsOU) -> HoldsOU throws never { h }
+function list_ou(xs: ((int | string)? | bool)[]) -> ((int | string)? | bool)[] throws never { xs }
+function dup_member(x: (int | bool)? | bool) -> (int | bool)? | bool throws never { x }
+type A1 = int | bool;
+function alias_dup(x: A1 | bool) -> A1 | bool throws never { x }
+function null_nested(x: ((bool | null) | int) | bool) -> ((bool | null) | int) | bool throws never { x }
+function throw_ou(x: (int | string)? | bool) -> int throws (int | string)? | bool { throw x }
+function throw_lists(flag: bool) -> int throws string[] | int[] {
+    if (flag) {
+        let xs: int[] = [];
+        throw xs
+    } else {
+        throw ["a"]
+    }
+}
+
+// Lists and maps keep the element types they were built under.
+function rt_lists(x: int[] | (int?)[]) -> int[] | (int?)[] throws never { x }
+function rt_maps(x: map<string, int> | map<string, int?>) -> map<string, int> | map<string, int?> throws never { x }
+function rt_built() -> int[] | (int?)[] throws never {
+    let xs: (int?)[] = [1, 2];
+    xs
+}
+
+// Handles: opaque and Rust-backed objects.
+function dur(ms: int) -> baml.time.Duration throws never {
+    baml.time.Duration.from_milliseconds(ms)
+}
+function dur_ns(d: baml.time.Duration) -> bigint throws never { d.to_nanoseconds() }
+function durs(n: int) -> baml.time.Duration[] throws never {
+    let out: baml.time.Duration[] = [];
+    let i = 0;
+    while (i < n) {
+        out.push(baml.time.Duration.from_milliseconds(i));
+        i += 1;
+    }
+    out
+}
+function dur_unknown(ms: int) -> unknown throws never {
+    let d: unknown = baml.time.Duration.from_milliseconds(ms);
+    d
+}
+
+// Host values.
+function hv_echo(v: baml.host.Value) -> baml.host.Value throws never { v }
+function hv_list(vs: baml.host.Value[]) -> baml.host.Value[] throws never { vs }
+function hv_opt(v: baml.host.Value?) -> baml.host.Value? throws never { v }
+function hv_count(vs: baml.host.Value[]) -> int throws never { vs.length() }
+
+// Generic classes, read by the library.
+class Box<T> {
+    value: T,
+}
+function box_int(n: int) -> unknown throws never {
+    let b: unknown = Box<int> { value: n };
+    b
+}

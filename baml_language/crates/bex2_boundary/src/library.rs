@@ -571,6 +571,8 @@ impl CallBody for CallReq {
             program: &self.lib.program,
             handles: &self.lib.handles,
             call: self.call,
+            // seam change 1 (compile-only on track C's branch; track B's edit wins at merge)
+            at: crate::handles::Accepted::NOW,
         };
         decode_arguments(&inputs, cx, self.func, &self.args, args)
     }

@@ -79,6 +79,12 @@ pub enum Ty {
     Erased,
     /// `reflect.Type`: refused in both directions.
     Type,
+    // seam change 1: stub, the owner's file wins at merge
+    /// The i-th type parameter of the enclosing generic declaration.
+    TypeParam(u32),
+    // seam change 1: stub, the owner's file wins at merge
+    /// An instantiated generic class with its type arguments.
+    Generic(TypeId, Vec<Ty>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
