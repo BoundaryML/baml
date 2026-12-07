@@ -211,13 +211,10 @@ fn supported(
         | GoTy::Literal(_)
         | GoTy::Enum(_)
         | GoTy::EnumVariant(..) => Ok(()),
-        // `json` is a recursive alias: its self-reference is an erased type,
-        // and `baml pack --native --shared` leaves out every function whose
-        // signature reaches one (bex2_boundary README, "erased").
-        GoTy::Json => Err(
-            "`baml.json.json` is a recursive alias, and the native library leaves out functions that reach one"
-                .to_string(),
-        ),
+        // `json` is a recursive alias: the library exports functions that
+        // take or return it, with `unknown` at its self-references
+        // ([`JSON_KEY`]); values cross self-described.
+        GoTy::Json => Ok(()),
         GoTy::Media(_) => Err("media values do not compile natively yet".to_string()),
         GoTy::ReflectedType => Err(
             "`type` values need handles, which the native library does not support yet".to_string(),
@@ -2037,6 +2034,13 @@ impl<'a> NativeRenderer<'a> {
         depth: &str,
         place: Option<&Place>,
     ) -> String {
+        // `json` is a union whose member the library names (tag 16), at
+        // any depth: read against the type `describe` gives at this site.
+        if let (GoTy::Json, Some(place)) = (ty, place) {
+            self.lib_import();
+            let site = self.new_site(place, None);
+            return format!("\u{1}r.AnySite({site}, {depth})");
+        }
         let simple = match ty {
             GoTy::String => Some("\u{1}r.SDString()".to_string()),
             GoTy::Int => Some("\u{1}r.SDInt()".to_string()),
@@ -3745,13 +3749,12 @@ mod tests {
             generated.warnings
         );
         assert!(reason("user.hello").is_none());
-        assert!(
-            reason("user.parse").is_some_and(|w| w.reason.contains("recursive alias")),
-            "{:?}",
-            generated.warnings
-        );
+        // `json` crosses self-described: the library exports it with
+        // `unknown` at its self-references.
+        assert!(reason("user.parse").is_none(), "{:?}", generated.warnings);
         let functions = file(&generated, "native_functions.go");
         assert!(functions.contains("func Hello("));
+        assert!(functions.contains("func Parse("));
         assert!(!functions.contains("func Extract("));
         assert!(!functions.contains("func DescribeImage("));
     }

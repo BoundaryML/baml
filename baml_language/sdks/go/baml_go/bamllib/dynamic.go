@@ -404,6 +404,14 @@ func (r *Reader) Dynamic(siteIndex int, depth int) any {
 	return r.Node(r.prog.sites[siteIndex].node, depth)
 }
 
+// AnySite reads a self-describing value (a host call's argument, a function
+// value's result) at a description-driven site (a `json` value): the type the
+// library describes there tells its union positions, where the value can be
+// in the member form (tag 16).
+func (r *Reader) AnySite(siteIndex int, depth int) any {
+	return r.AnyAt(r.prog.sites[siteIndex].node, depth)
+}
+
 // Node reads a value in the typed form of type n.
 func (r *Reader) Node(n *TypeNode, depth int) any {
 	if !r.Enter(depth) || n == nil {
