@@ -3768,46 +3768,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         }
     }
 
-    /// Lower a method-signature type expression (a parameter or return type) to
-    /// a runtime type, in the owner's declaration environment.
-    ///
-    /// The environment is `hir_ty`'s, not one rebuilt here: `owner_self_ty` and
-    /// `owner_impl_target` are what resolve `Self` and, through it, each
-    /// `Self.Assoc` projection. Synthesizing a symbolic `Self` instead gives it
-    /// a `ParamTy` identity absent from `function_generic_bounds`, so the
-    /// projection cannot determine its declaring interface and lowers to
-    /// `Ty::Error` — which then trips the runtime lowering boundary.
-    fn lower_signature_runtime_ty(
-        &self,
-        te: &baml_compiler2_ast::TypeExpr,
-        pkg_items: &baml_compiler2_hir::package::PackageItems<'_>,
-        ns_context: &[baml_base::Name],
-    ) -> RuntimeTy {
-        let generic_params = self.enclosing_generic_params();
-        let generic_param_bounds = self.enclosing_generic_param_bounds();
-        let (self_ty, impl_target) = match self.func_loc {
-            Some(func_loc) => (
-                baml_compiler2_hir_ty::lower::owner_self_ty(self.db, func_loc),
-                baml_compiler2_hir_ty::lower::owner_impl_target(self.db, func_loc, &generic_params),
-            ),
-            None => (None, None),
-        };
-        let mut builder = baml_compiler2_hir::type_ref::TypeRefBuilder::new();
-        let id = builder.lower(te);
-        let (store, _spans) = builder.finish();
-        let ctx = baml_compiler2_hir_ty::lower::lower_ctx_for_package(
-            self.db,
-            pkg_items,
-            ns_context.to_vec(),
-        )
-        .with_frame(generic_params)
-        .with_bounds(generic_param_bounds)
-        .with_self_ty(self_ty)
-        .with_impl_target(impl_target);
-        let tir_ty = baml_compiler2_hir_ty::lower::reject_holes(&ctx.lower_type_ref(&store, id));
-        self.convert_tir_ty_for_runtime(&tir_ty)
-    }
-
     /// The interface *view* a receiver of this static type dispatches through, for
     /// the `member` being accessed — its own for an existential, its bound's for a
     /// type variable, its resolved bound's for a projection. `None` for concrete
@@ -4981,6 +4941,19 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             })
     }
 
+    /// The checker's type for a pattern node. It records one for every
+    /// pattern it lowers, so a missing entry is an internal inconsistency.
+    fn checked_pat_type(&self, pat_id: AstPatId) -> Lowered<&'db Tir2Ty> {
+        self.tir_pat_type(pat_id).ok_or_else(|| MirInternalError {
+            message: "no type recorded for pattern".to_string(),
+            span: self.span_for_pat(pat_id).or_else(|| {
+                self.builder
+                    .current_source_span
+                    .and_then(|s| self.interner.resolve_span(s))
+            }),
+        })
+    }
+
     /// Get the TIR-inferred root segment type for a multi-segment Path expression.
     /// Returns `None` if no root type was recorded (e.g. single-segment paths).
     fn path_root_ty(&self, expr_id: AstExprId) -> Option<RuntimeTy> {
@@ -5062,40 +5035,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             .map(|ty| self.convert_tir_ty_for_runtime(ty))
     }
 
-    /// Resolve a `TypeExpr` annotation directly to a `baml_type::RuntimeTy`.
-    /// Used for `TypedBinding` patterns where TIR may not have populated the
-    /// bindings map (e.g. catch arm and match arm patterns).
-    fn resolve_type_annotation(&self, ty_expr: &baml_compiler2_ast::TypeExpr) -> RuntimeTy {
-        // Lower with the enclosing function's generic params in scope so a type
-        // variable in the annotation (`let item: T => …`) resolves faithfully
-        // to a `TypeVar` rather than an unresolved `Unknown`. Erasing generics
-        // here would make a `: T` pattern a constant-false test, violating the
-        // type contract.
-        self.runtime()
-            .convert(&self.lower_type_annotation_tir(ty_expr))
-    }
-
-    /// Lower a pattern's type annotation to TIR with the enclosing function's
-    /// generic params in scope, so `TypeVar`s survive and a typed pattern test
-    /// lowers to a `TypeArgRef` template (dynamic dispatch on the realized type
-    /// argument).
-    fn lower_type_annotation_tir(&self, ty_expr: &baml_compiler2_ast::TypeExpr) -> Tir2Ty {
-        let generic_params = self.enclosing_generic_params();
-        let generic_param_bounds = self.enclosing_generic_param_bounds();
-        let pkg_info = file_package(self.db, self.file);
-        let pkg_id = pkg_info.root;
-        let pkg_items = package_items(self.db, pkg_id);
-        lower_expr_in_scope(
-            self.db,
-            ty_expr,
-            pkg_items,
-            &pkg_info.namespace_path,
-            &generic_params,
-            &generic_param_bounds,
-            self.body_self_tir_ty(),
-        )
-    }
-
     /// Build a `Span` from an expression's source range.
     /// Returns `None` if no source map is available (e.g. synthesized bodies).
     fn span_for_expr(&self, expr_id: AstExprId) -> Option<baml_base::Span> {
@@ -5127,22 +5066,14 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         let func_loc = self
             .func_loc
             .expect("lower_function_body called on non-function LoweringContext");
-        let sig = baml_compiler2_hir::signature::function_signature(self.db, func_loc);
+        // The checker's signature is the one lowering of every written
+        // parameter, return and `self` type; MIR declares its locals from it.
+        let signature = baml_compiler2_hir_ty::lower::function_signature(self.db, func_loc);
 
         // Return place _0
-        let pkg_info = file_package(self.db, self.file);
-        let pkg_id = pkg_info.root;
-        let pkg_items = package_items(self.db, pkg_id);
-
-        let ret_ty = sig
-            .return_type
-            .as_ref()
-            .map(|te| self.lower_signature_runtime_ty(te, pkg_items, &pkg_info.namespace_path))
-            .unwrap_or(RuntimeTy::Null);
+        let ret_ty = self.convert_tir_ty_for_runtime(&signature.ret);
         let ret = self.declare_local(Some(Name::new("_0")), ret_ty, None);
 
-        // Detect enclosing class for `self` parameter resolution
-        let index = file_semantic_index(self.db, self.file);
         let func_data = baml_compiler2_hir::item_data::function_data(self.db, func_loc);
         let func_span = baml_compiler2_hir::item_data::function_source_map(self.db, func_loc).span;
         // Set the function-level span on the builder so MirFunction::span is populated.
@@ -5152,91 +5083,14 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         {
             self.builder.set_span(bcu_span);
         }
-        let func_scope_id = baml_compiler2_hir::item_data::function_scope(self.db, func_loc)
-            .expect("every item-tree function has a recorded scope")
-            .file_scope_id(self.db);
-        let func_scope = &index.scopes[func_scope_id.index() as usize];
-        let method_owner = baml_compiler2_hir::item_data::method_owner(self.db, func_loc);
-        // A method no declaration owns but that sits in a class's scope.
-        let scope_class = func_scope
-            .parent
-            .and_then(|parent_idx| {
-                let parent = &index.scopes[parent_idx.index() as usize];
-                if matches!(parent.kind, baml_compiler2_hir::scope::ScopeKind::Class) {
-                    parent.name.as_ref()
-                } else {
-                    None
-                }
-            })
-            .and_then(
-                |name| match pkg_items.lookup_type(&pkg_info.namespace_path, name) {
-                    Some(Definition::Class(class)) => Some(class),
-                    _ => None,
-                },
-            );
-        let enclosing_impl = match method_owner {
-            Some(baml_compiler2_hir::item_data::MethodOwner::Impl(impl_loc)) => Some(
-                baml_compiler2_hir::item_data::impl_block_data(self.db, impl_loc),
-            ),
-            _ => None,
-        };
 
         let parameter_defaults =
             baml_compiler2_hir::signature::function_parameter_defaults(self.db, func_loc);
 
         // Parameter locals _1..=_n
-        // For `self` with no annotation, use the active rule receiver pattern
-        // for out-of-body implementations, otherwise the enclosing class type.
         let mut takes_never = false;
-        for (param_idx, param) in sig.params.iter().enumerate() {
-            let param_ty = if param.name.as_str() == "self"
-                && matches!(param.ty.kind, baml_compiler2_ast::TypeExprKind::Missing)
-            {
-                if let Some(imp) = enclosing_impl {
-                    let generic_params = self.enclosing_generic_params();
-                    let generic_param_bounds = self.enclosing_generic_param_bounds();
-                    let tir_ty = lower_ref_in_scope(
-                        self.db,
-                        &imp.type_refs,
-                        imp.for_target,
-                        pkg_items,
-                        &pkg_info.namespace_path,
-                        &generic_params,
-                        &generic_param_bounds,
-                        None,
-                    );
-                    self.convert_tir_ty_for_runtime(&tir_ty)
-                } else if matches!(
-                    method_owner,
-                    Some(
-                        baml_compiler2_hir::item_data::MethodOwner::Class(_)
-                            | baml_compiler2_hir::item_data::MethodOwner::Interface(_)
-                    )
-                ) {
-                    // The checker's own type for `self`, from the item-tree
-                    // owner (an `implements` block's methods sit in the
-                    // block's scope, not the class's). In a class it is the
-                    // class at its own generic parameters, a builtin's
-                    // carrier being the builtin (`self` in `class Float` is
-                    // a `float`, in `class Array<T>` a `T[]`); in an
-                    // interface's default method it is the method's `Self`
-                    // parameter, bound by each call.
-                    baml_compiler2_hir_ty::lower::function_signature(self.db, func_loc)
-                        .params
-                        .iter()
-                        .find(|checked| checked.name.as_str() == "self")
-                        .map_or(RuntimeTy::Null, |checked| {
-                            self.convert_tir_ty_for_runtime(&checked.ty)
-                        })
-                } else {
-                    scope_class.map_or(RuntimeTy::Null, |class| {
-                        self.runtime()
-                            .convert(&baml_compiler2_hir_ty::lower::class_self_ty(self.db, class))
-                    })
-                }
-            } else {
-                self.lower_signature_runtime_ty(&param.ty, pkg_items, &pkg_info.namespace_path)
-            };
+        for (param_idx, param) in signature.params.iter().enumerate() {
+            let param_ty = self.convert_tir_ty_for_runtime(&param.ty);
             takes_never |= matches!(param_ty, RuntimeTy::Never);
             if parameter_defaults.param_default(param_idx).is_some() {
                 // The caller may pass nothing here: the prologue binds the
@@ -14112,36 +13966,6 @@ impl<'db> LoweringContext<'_, 'db> {
             MethodOwner::Class(_) | MethodOwner::Interface(_) => None,
         }
     }
-
-    /// What a *body-position* `Self` denotes in the function being lowered —
-    /// the rigid `Self` type variable for an interface-owned body (carried at
-    /// frame slot 0), or the enclosing implements-block's subject, statically
-    /// substituted. Mirrors TIR's `body_self_ty` (`inference.rs`), so MIR's
-    /// re-lowering of written body type expressions (explicit type args,
-    /// pattern annotations) resolves `Self` to the same type TIR checked.
-    /// `None` for plain class methods and free functions, where a body
-    /// `Self` is an unresolved name TIR already diagnosed.
-    fn body_self_tir_ty(&self) -> Option<Tir2Ty> {
-        use baml_compiler2_hir::item_data::{MethodOwner, method_interface_target, method_owner};
-        let fl = self.func_loc?;
-        match method_owner(self.db, fl)? {
-            MethodOwner::Interface(iface_loc) => {
-                let self_param = baml_compiler2_hir_ty::lower::interface_frame(self.db, iface_loc)
-                    .into_iter()
-                    .next()
-                    .expect("interface frame starts with Self");
-                Some(Tir2Ty::TypeVar(self_param))
-            }
-            MethodOwner::Class(_) => {
-                debug_assert!(
-                    method_interface_target(self.db, fl).is_none(),
-                    "interface targets are recorded on impl-block methods, which are Impl-owned"
-                );
-                None
-            }
-            MethodOwner::Impl(_) => self.implements_subject_tir_ty(),
-        }
-    }
 }
 
 // ─── Statement lowering ───────────────────────────────────────────────────────
@@ -16347,16 +16171,12 @@ impl LoweringContext<'_, '_> {
         &mut self,
         scrutinee: Local,
         pat_id: AstPatId,
-    ) -> Option<(RuntimeTy, TyTemplate)> {
+    ) -> Lowered<Option<(RuntimeTy, TyTemplate)>> {
         use baml_type::normalize::TypeContext;
-        let AstPattern::Type(annotation) = &self.body.patterns[pat_id] else {
-            return None;
-        };
-        let annotation = annotation.clone();
-        let tested = self
-            .tir_pat_type(pat_id)
-            .cloned()
-            .unwrap_or_else(|| self.lower_type_annotation_tir(&annotation));
+        if !matches!(self.body.patterns[pat_id], AstPattern::Type(_)) {
+            return Ok(None);
+        }
+        let tested = self.checked_pat_type(pat_id)?.clone();
         let ty = self.runtime().convert(&tested);
         let declared = self.local_decl_ty(scrutinee);
         let by_tag = self
@@ -16375,14 +16195,14 @@ impl LoweringContext<'_, '_> {
                 .hir_facts()
                 .is_subtype(&Tir2Ty::from(&ty), &Tir2Ty::from(&declared))
         {
-            return None;
+            return Ok(None);
         }
         let template = if baml_type_runtime::contains_typevar(&tested) {
             arm_test_template(&tested, &self.runtime(), &self.enclosing_generic_params())
         } else {
             ty_to_pattern_template_from_resolved_ty(&ty)
-        }?;
-        Some((ty, template))
+        };
+        Ok(template.map(|template| (ty, template)))
     }
 
     /// Whether `scrutinee`'s declared type already says it is a `ty`, which
@@ -16470,7 +16290,7 @@ impl LoweringContext<'_, '_> {
         {
             // One test decides it: `narrow_bind` reads the value once, and on
             // success writes it into a local of the type the test proved.
-            if let Some((ty, template)) = self.one_test_binding(scrutinee, *sp) {
+            if let Some((ty, template)) = self.one_test_binding(scrutinee, *sp)? {
                 let test = self.type_test(template)?;
                 let bound = self.checked_temp(ty);
                 self.tested_pattern_values
@@ -16499,21 +16319,13 @@ impl LoweringContext<'_, '_> {
         // Array `: T` ascription emits an `is_type` test before the
         // structural shape test below.
         if let AstPattern::Array {
-            ascription: Some(ty_expr),
+            ascription: Some(_),
             ..
         } = &pat
         {
             let after_ascription = self.builder.create_block();
-            if let Some(tir_ty) = self
-                .tir_pat_type(pat_id)
-                .filter(|ty| !matches!(ty, Tir2Ty::Never))
-                .cloned()
-            {
-                self.emit_type_pattern_test(scrutinee, &tir_ty, after_ascription, failure)?;
-            } else {
-                let annotation_ty = self.resolve_type_annotation(ty_expr);
-                self.emit_is_type_branch(scrutinee, annotation_ty, after_ascription, failure)?;
-            }
+            let tir_ty = self.checked_pat_type(pat_id)?.clone();
+            self.emit_type_pattern_test(scrutinee, &tir_ty, after_ascription, failure)?;
             self.builder.set_current_block(after_ascription);
             // Fall through to the array shape test below.
         }
@@ -16577,14 +16389,7 @@ impl LoweringContext<'_, '_> {
                     self.emit_is_type_branch(scrutinee, variant, success, failure)?;
                 }
                 _ => {
-                    // The annotated-bind recursion (`let e: T => …` recurses
-                    // into its Type subpattern) has no `pat_types` entry for
-                    // the subpattern, so fall back to lowering the annotation
-                    // itself with the enclosing generic params in scope.
-                    let pat_tir_ty = self
-                        .tir_pat_type(pat_id)
-                        .cloned()
-                        .unwrap_or_else(|| self.lower_type_annotation_tir(ty_expr));
+                    let pat_tir_ty = self.checked_pat_type(pat_id)?.clone();
                     self.emit_type_pattern_test(scrutinee, &pat_tir_ty, success, failure)?;
                 }
             },
@@ -16912,8 +16717,9 @@ impl LoweringContext<'_, '_> {
                 // same type. If you ever loosen that TIR invariant, switch
                 // this lookup to `root` so we don't over-narrow.
                 let narrow = self.pattern_narrow_type(narrow_root);
-                let ty = if let Some(narrow) = &narrow {
-                    self.resolve_type_annotation(narrow)
+                let ty = if narrow.is_some() {
+                    // An ascribed binding records its written type.
+                    self.runtime().convert(self.checked_pat_type(pat_id)?)
                 } else {
                     self.tir_pat_type(pat_id)
                         .map(|ty| self.runtime().convert(ty))
@@ -17310,28 +17116,17 @@ impl LoweringContext<'_, '_> {
         {
             return None;
         }
-        // Bind/Array patterns may carry a `:T` type ascription; resolve
-        // via the ascription's TypeExpr if present. For Bind, the
-        // ascription is the sub-pattern when it's a `Type(...)` shape.
-        let ascription_ty = match &pat {
+        // A Bind whose sub-pattern is a type, or an Array with a `: T`
+        // ascription, is keyed by the type the checker recorded for it.
+        let ascribed = match &pat {
             AstPattern::Bind {
                 subpat: Some(sp), ..
-            } => match &self.body.patterns[*sp] {
-                AstPattern::Type(t) => Some(t.clone()),
-                _ => None,
-            },
-            AstPattern::Array {
-                ascription: Some(t),
-                ..
-            } => Some(t.clone()),
-            _ => None,
+            } => matches!(self.body.patterns[*sp], AstPattern::Type(_)),
+            AstPattern::Array { ascription, .. } => ascription.is_some(),
+            _ => false,
         };
-        if let Some(ty_expr) = ascription_ty {
-            if let Some(tir_ty) = self.tir_pat_type(pat_id) {
-                let resolved = self.runtime().convert(tir_ty);
-                return self.ty_to_type_tags_for_switch(&resolved, scrutinee_static_ty);
-            }
-            let resolved = self.resolve_type_annotation(&ty_expr);
+        if ascribed {
+            let resolved = self.runtime().convert(self.tir_pat_type(pat_id)?);
             return self.ty_to_type_tags_for_switch(&resolved, scrutinee_static_ty);
         }
         match &pat {
@@ -17342,15 +17137,8 @@ impl LoweringContext<'_, '_> {
                 self.ty_to_type_tags_for_switch(&resolved, scrutinee_static_ty)
             }
             AstPattern::Type(_) => {
-                if let Some(tir_ty) = self.tir_pat_type(pat_id) {
-                    let resolved = self.runtime().convert(tir_ty);
-                    return self.ty_to_type_tags_for_switch(&resolved, scrutinee_static_ty);
-                }
-                if let AstPattern::Type(ty_expr) = &pat {
-                    let resolved = self.resolve_type_annotation(ty_expr);
-                    return self.ty_to_type_tags_for_switch(&resolved, scrutinee_static_ty);
-                }
-                None
+                let resolved = self.runtime().convert(self.tir_pat_type(pat_id)?);
+                self.ty_to_type_tags_for_switch(&resolved, scrutinee_static_ty)
             }
             _ => None,
         }
