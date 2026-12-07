@@ -1194,10 +1194,14 @@ impl<'a> Elf<'a> {
         writer: &mut W,
     ) -> Result<(), Error> {
         // BAML patch (BoundaryML/baml#5865): use the binary's largest existing
-        // PT_LOAD p_align (floor 4 KiB) instead of a fixed 4 KiB so the
-        // appended read-only PT_LOAD cannot share a 16 KiB / 64 KiB page with
-        // an earlier RW segment's .bss tail.
+        // PT_LOAD p_align instead of a fixed 4 KiB so the appended read-only
+        // PT_LOAD cannot share a 16 KiB / 64 KiB page with an earlier RW
+        // segment's .bss tail. The floor is the machine's largest page size:
+        // 64 KiB on aarch64, whose kernels run 4, 16 or 64 KiB pages whatever
+        // alignment the host declares, and 4 KiB elsewhere.
         const MIN_PAGE: usize = 0x1000;
+        const MIN_PAGE_AARCH64: usize = 0x1_0000;
+        const EM_AARCH64: u16 = 183;
         // Program/segment header type and flag constants (ELF64).
         const PT_LOAD: u32 = 1;
         const PT_NOTE: u32 = 4;
@@ -1278,7 +1282,12 @@ impl<'a> Elf<'a> {
         // address (so the note lands above everything), the PT_PHDR entry, and
         // the first PT_LOAD's `p_vaddr - p_offset` bias.
         let mut max_vaddr_end = 0u64;
-        let mut max_load_align = MIN_PAGE as u64;
+        let min_page = if r16(&data[0x12..0x14]) == EM_AARCH64 {
+            MIN_PAGE_AARCH64
+        } else {
+            MIN_PAGE
+        };
+        let mut max_load_align = min_page as u64;
         let mut pt_phdr_index = None;
         let mut first_load_bias: Option<i64> = None;
         for i in 0..e_phnum {
@@ -1840,7 +1849,11 @@ mod tests {
     }
 
     // BAML patch (BoundaryML/baml#5865): regression tests for ELF PT_LOAD max-page-size alignment.
+    const EM_X86_64: u16 = 62;
+    const EM_AARCH64: u16 = 183;
+
     fn build_synthetic_elf64(
+        e_machine: u16,
         base_vaddr: u64,
         pt_load_align: u64,
         rw_memsz: u64,
@@ -1945,7 +1958,7 @@ mod tests {
         buf[6] = 1; // EV_CURRENT
         let e_type: u16 = if base_vaddr == 0 { 3 } else { 2 }; // ET_DYN / ET_EXEC
         buf[16..18].copy_from_slice(&e_type.to_le_bytes());
-        buf[18..20].copy_from_slice(&183u16.to_le_bytes()); // EM_AARCH64
+        buf[18..20].copy_from_slice(&e_machine.to_le_bytes());
         buf[20..24].copy_from_slice(&1u32.to_le_bytes());
         buf[24..32].copy_from_slice(&(base_vaddr + 0x1000).to_le_bytes());
         buf[32..40].copy_from_slice(&(EHDR_SIZE as u64).to_le_bytes());
@@ -2092,15 +2105,37 @@ mod tests {
 
     #[test]
     fn elf_append_aligns_pt_load_to_max_existing_page_size() {
-        for (label, base_vaddr, align, rw_memsz, with_sections, expected_align) in [
-            ("aarch64-pie", 0u64, 0x10000u64, 0x3dd8u64, true, 0x10000u64),
-            ("aarch64-exec", 0x40_0000u64, 0x10000u64, 0x6ba0u64, false, 0x10000u64),
-            ("x86_64-pie", 0u64, 0x1000u64, 0x1800u64, true, 0x1000u64),
+        for (label, e_machine, base_vaddr, align, rw_memsz, with_sections, expected_align) in [
+            ("aarch64-pie", EM_AARCH64, 0u64, 0x10000u64, 0x3dd8u64, true, 0x10000u64),
+            ("aarch64-exec", EM_AARCH64, 0x40_0000u64, 0x10000u64, 0x6ba0u64, false, 0x10000u64),
+            ("x86_64-pie", EM_X86_64, 0u64, 0x1000u64, 0x1800u64, true, 0x1000u64),
         ] {
-            let host = build_synthetic_elf64(base_vaddr, align, rw_memsz, with_sections);
+            let host = build_synthetic_elf64(e_machine, base_vaddr, align, rw_memsz, with_sections);
             let mut out = Vec::new();
             Elf::new(&host).append("BAML_PACK", b"test-payload", &mut out).unwrap();
+            assert_eq!(out[18..20], e_machine.to_le_bytes(), "{label}: e_machine");
             assert_elf_pt_loads_disjoint_at_max_align(&out, align, expected_align, label);
+        }
+    }
+
+    #[test]
+    fn elf_append_floors_alignment_at_the_machines_largest_page_size() {
+        // A host laid out for 64 KiB pages whose PT_LOADs declare only 4 KiB
+        // alignment. On aarch64 a kernel may still run 16 KiB or 64 KiB pages,
+        // so the appended PT_LOAD must clear the 64 KiB page holding .bss; on
+        // x86_64 the same host keeps the 4 KiB layout.
+        for (label, e_machine, expected_align) in [
+            ("aarch64-4k-align", EM_AARCH64, 0x10000u64),
+            ("x86_64-4k-align", EM_X86_64, 0x1000u64),
+        ] {
+            let mut host = build_synthetic_elf64(e_machine, 0, 0x10000, 0x3dd8, false);
+            for load in 0..2 {
+                let p_align = 64 + load * 56 + 48;
+                host[p_align..p_align + 8].copy_from_slice(&0x1000u64.to_le_bytes());
+            }
+            let mut out = Vec::new();
+            Elf::new(&host).append("BAML_PACK", b"test-payload", &mut out).unwrap();
+            assert_elf_pt_loads_disjoint_at_max_align(&out, expected_align, expected_align, label);
         }
     }
 
@@ -2109,7 +2144,7 @@ mod tests {
         // First PT_LOAD has bias 0x1000 (4 KiB-aligned), second PT_LOAD has p_align 0x10000.
         // Appended PT_LOAD must clear the 64 KiB page containing .bss while still satisfying
         // both `load_vaddr - new_phoff == first_load_bias` and `p_vaddr % p_align == p_offset % p_align`.
-        let mut host = build_synthetic_elf64(0x1000, 0x10000, 0x3dd8, false);
+        let mut host = build_synthetic_elf64(EM_AARCH64, 0x1000, 0x10000, 0x3dd8, false);
         // Set first PT_LOAD p_align to 0x1000 (so input is valid for bias 0x1000).
         host[64 + 48..64 + 56].copy_from_slice(&0x1000u64.to_le_bytes());
         // Keep second PT_LOAD valid for p_align 0x10000: p_vaddr % 0x10000 == p_offset % 0x10000.

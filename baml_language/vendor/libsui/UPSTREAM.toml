@@ -5,8 +5,9 @@ license = "MIT"
 # Source and LICENSE/LICENSE-editpe copied verbatim except the isolated ELF
 # PT_LOAD page-alignment patch in lib.rs (BoundaryML/baml#5865): align the
 # appended PT_LOAD segment to the binary's largest existing PT_LOAD p_align
-# (floor 0x1000) instead of a hardcoded 0x1000 so 16 KiB / 64 KiB kernels
-# (e.g. aarch64 Linux) never overlap the read-only note segment with .bss.
+# (floor 0x10000 on aarch64, 0x1000 elsewhere) instead of a hardcoded 0x1000
+# so 16 KiB / 64 KiB kernels (e.g. aarch64 Linux) never overlap the read-only
+# note segment with .bss.
 # Packaging omits upstream Markdown, CLI binary, experiment.rs, CI, and
 # integration test fixture binaries. Drop this vendored copy once upstream
 # libsui publishes the fix.

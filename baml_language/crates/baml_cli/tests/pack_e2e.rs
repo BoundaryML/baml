@@ -1170,14 +1170,14 @@ const ELF_PHENT_SIZE: usize = 56;
 const ELF_SHENT_SIZE: usize = 64;
 
 /// Build a minimal little-endian 64-bit aarch64 ELF whose `PT_LOAD` segments
-/// use 64 KiB alignment (`p_align = 0x10000`) and whose RW segment has a `.bss`
-/// tail (`p_memsz > p_filesz`) ending mid-16 KiB-page.
+/// are laid out 64 KiB apart, declare `p_align = load_align`, and whose RW
+/// segment has a `.bss` tail (`p_memsz > p_filesz`) ending mid-16 KiB-page.
 ///
 /// - `pie = true` models `aarch64-unknown-linux-gnu` (`ET_DYN`, bias 0,
 ///   `PT_PHDR`, minimal section table with `.shstrtab`).
 /// - `pie = false` models `aarch64-unknown-linux-musl` (`ET_EXEC`, bias
 ///   `0x40_0000`, no `PT_PHDR`, stripped).
-fn synthetic_aarch64_elf(pie: bool) -> Vec<u8> {
+fn synthetic_aarch64_elf(pie: bool, load_align: u64) -> Vec<u8> {
     const ALIGN_64K: u64 = 0x1_0000;
 
     let base_vaddr: u64 = if pie { 0 } else { 0x40_0000 };
@@ -1231,7 +1231,7 @@ fn synthetic_aarch64_elf(pie: bool) -> Vec<u8> {
         base_vaddr,
         rw_offset,
         rw_offset,
-        ALIGN_64K,
+        load_align,
     );
     ph_cursor += ELF_PHENT_SIZE;
     write_phdr(
@@ -1242,7 +1242,7 @@ fn synthetic_aarch64_elf(pie: bool) -> Vec<u8> {
         rw_vaddr,
         rw_filesz,
         rw_memsz,
-        ALIGN_64K,
+        load_align,
     );
 
     let (e_shoff, e_shentsize, e_shnum, e_shstrndx) = if pie {
@@ -1503,20 +1503,38 @@ fn assert_packed_elf_layout(bytes: &[u8], expected_min_align: u64, label: &str) 
 
 /// Regression test for BoundaryML/baml#5865: `baml pack` for aarch64 Linux must
 /// align its appended `PT_LOAD` segment to the host's maximum `PT_LOAD`
-/// alignment (64 KiB on aarch64) rather than 4 KiB, so the read-only note
-/// segment never shares a 16 KiB or 64 KiB page with the RW segment's `.bss`.
+/// alignment, and to at least 64 KiB on aarch64 whatever the host declares,
+/// rather than 4 KiB, so the read-only note segment never shares a 16 KiB or
+/// 64 KiB page with the RW segment's `.bss`.
 #[test]
 fn pack_e2e_elf_pt_load_segments_do_not_overlap_at_max_page_size() {
     let built = common::ensure_built();
     let tmp = tempfile::tempdir().unwrap();
     common::write_project(tmp.path(), "function main() -> int { 42 }\n");
 
-    for (label, target, pie) in [
-        ("aarch64-gnu-pie", "aarch64-unknown-linux-gnu", true),
-        ("aarch64-musl-exec", "aarch64-unknown-linux-musl", false),
+    for (label, target, pie, load_align) in [
+        (
+            "aarch64-gnu-pie",
+            "aarch64-unknown-linux-gnu",
+            true,
+            0x1_0000,
+        ),
+        (
+            "aarch64-musl-exec",
+            "aarch64-unknown-linux-musl",
+            false,
+            0x1_0000,
+        ),
+        // A host that declares only 4 KiB alignment still gets a 64 KiB one.
+        (
+            "aarch64-gnu-pie-4k-align",
+            "aarch64-unknown-linux-gnu",
+            true,
+            0x1000,
+        ),
     ] {
         let host_path = tmp.path().join(format!("host-{label}"));
-        std::fs::write(&host_path, synthetic_aarch64_elf(pie)).unwrap();
+        std::fs::write(&host_path, synthetic_aarch64_elf(pie, load_align)).unwrap();
         let out_path = tmp.path().join(format!("packed-{label}"));
 
         let output = command(&built.baml_cli)
