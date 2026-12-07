@@ -118,6 +118,7 @@ pub(crate) struct RuntimeFuncs {
     pub deep_copy: RuntimeCallSpec,
     pub is_truthy: RuntimeCallSpec,
     pub is_type: RuntimeCallSpec,
+    pub eval_type_template: RuntimeCallSpec,
     pub virtual_resolve: RuntimeCallSpec,
     pub virtual_field_get: RuntimeCallSpec,
     pub virtual_field_set: RuntimeCallSpec,
@@ -318,7 +319,7 @@ impl RuntimeFuncs {
             alloc_string: decl("baml_rt_alloc_string", &[p, p, p, p], None, true)?,
             alloc_array: decl("baml_rt_alloc_array", &[p, p, p, p], None, true)?,
             alloc_map: decl("baml_rt_alloc_map", &[p, p, p, p, p], None, true)?,
-            alloc_tuple: decl("baml_rt_alloc_tuple", &[p, p, p, p], None, true)?,
+            alloc_tuple: decl("baml_rt_alloc_tuple", &[p, p, p, p, p], None, true)?,
             alloc_closure: decl(
                 "baml_rt_alloc_closure",
                 &[p, p, p, p, p, p, p, p, p],
@@ -419,6 +420,7 @@ impl RuntimeFuncs {
             deep_copy: decl("baml_rt_deep_copy", &[p, p, p, p], None, true)?,
             is_truthy: decl("baml_rt_is_truthy", &[p, p], Some(i8_t), false)?,
             is_type: decl("baml_rt_is_type", &[p, p, p, p], Some(i8_t), false)?,
+            eval_type_template: decl("baml_rt_eval_type_template", &[p, p, p, p, p], None, true)?,
             virtual_resolve: decl(
                 "baml_rt_virtual_resolve",
                 &[p, p, p, p, p, p, i32_t, p, p, p],
@@ -494,7 +496,12 @@ impl RuntimeFuncs {
             shield_enter: decl("baml_rt_shield_enter", &[p], None, false)?,
             shield_exit: decl("baml_rt_shield_exit", &[p], None, false)?,
 
-            spawn_closure: decl("baml_rt_spawn_closure", &[p, p, p, p], None, true)?,
+            spawn_closure: decl(
+                "baml_rt_spawn_closure_typed",
+                &[p, p, p, p, p, p],
+                None,
+                true,
+            )?,
             spawn_plan_direct: decl("baml_rt_spawn_plan_direct", &[p, p, p, p, p], None, true)?,
             yield_task,
             await_slow,
@@ -611,6 +618,7 @@ impl RuntimeFuncs {
             &self.deep_copy,
             &self.is_truthy,
             &self.is_type,
+            &self.eval_type_template,
             &self.virtual_resolve,
             &self.virtual_field_get,
             &self.virtual_field_set,

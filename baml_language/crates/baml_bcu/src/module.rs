@@ -198,8 +198,8 @@ pub struct LocalInterfaceDecl {
     pub args: Vec<(Name, Vec<RuntimeInterface>)>,
     /// Direct `requires` targets.
     pub requires: Vec<RuntimeInterface>,
-    /// Associated-type bounds.
-    pub assoc: Vec<(Name, RuntimeInterface)>,
+    /// Declared associated types in declaration order, with optional interface bound.
+    pub assoc: Vec<(Name, Option<RuntimeInterface>)>,
     /// Declared fields in dispatch-index order.
     pub fields: Vec<LocalInterfaceField>,
     /// Required methods followed by default methods, each group in declaration order.
@@ -876,7 +876,9 @@ impl Validator<'_> {
                     self.check_runtime_interface(req, context)?;
                 }
                 for (_, assoc_bound) in &iface.assoc {
-                    self.check_runtime_interface(assoc_bound, context)?;
+                    if let Some(assoc_bound) = assoc_bound {
+                        self.check_runtime_interface(assoc_bound, context)?;
+                    }
                 }
                 for field in &iface.fields {
                     self.check_runtime_ty(&field.ty, context)?;

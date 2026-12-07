@@ -939,7 +939,7 @@ impl Relocator<'_> {
                 assoc: i
                     .assoc
                     .iter()
-                    .map(|(n, r)| (n.clone(), self.runtime_interface(r)))
+                    .map(|(n, r)| (n.clone(), r.as_ref().map(|r| self.runtime_interface(r))))
                     .collect(),
                 fields: i
                     .fields
