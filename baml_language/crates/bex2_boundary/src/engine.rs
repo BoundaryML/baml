@@ -127,6 +127,14 @@ pub trait CallBody: Send {
     /// with no allocation or safepoint in between.
     fn decode(&mut self, cx: &mut Cx, args: &mut Vec<Value>) -> Result<(), String>;
 
+    /// The type arguments to pass to the trampoline (type objects; a call of
+    /// a function derived from a generic one), taken right after `decode`
+    /// succeeded. Unrooted, like the arguments: `decode` makes them before
+    /// its last allocation is over and nothing allocates until the call.
+    fn type_args(&mut self) -> Vec<Value> {
+        Vec::new()
+    }
+
     /// Reports the end of the call. Runs on the worker the call ended on;
     /// must not park. If it panics, the body is dropped while unwinding: its
     /// `Drop` must then report the call as failed.
@@ -748,12 +756,18 @@ fn run_call(worker: *mut OSWorker, body: Box<dyn CallBody>, in_task: bool) -> *m
         return cx.worker;
     }
     let tramp = body.trampoline();
+    let type_args = body.type_args();
     let mut out = Value::NULL;
-    if in_task {
+    if in_task && type_args.is_empty() {
         // SAFETY: inside a task on its worker; `args` were produced by
         // `decode` with no allocation since.
         cx.worker = unsafe {
             call_trampoline_in_task(cx.worker, tramp, args.as_ptr(), args.len(), &raw mut out)
+        };
+    } else if in_task {
+        // SAFETY: as above; the type objects too.
+        cx.worker = unsafe {
+            call_typed_trampoline_in_task(cx.worker, tramp, &args, &type_args, &raw mut out)
         };
     } else {
         // SAFETY: a registered RUNNING guest worker on a library stack.
@@ -763,12 +777,17 @@ fn run_call(worker: *mut OSWorker, body: Box<dyn CallBody>, in_task: bool) -> *m
                 args.as_ptr(),
                 args.len(),
                 &raw mut out,
-                ptr::null(),
-                0,
+                if type_args.is_empty() {
+                    ptr::null()
+                } else {
+                    type_args.as_ptr()
+                },
+                type_args.len(),
             );
         }
     }
     drop(args);
+    drop(type_args);
     let outcome = match cx.worker().take_exception() {
         Some((value, _ctx)) => {
             let cancelled = Scheduler::from_worker(cx.worker())
@@ -780,6 +799,103 @@ fn run_call(worker: *mut OSWorker, body: Box<dyn CallBody>, in_task: bool) -> *m
     ctl.finish();
     finish_guarded(&mut cx, body, outcome);
     cx.worker
+}
+
+/// `call_trampoline_in_task` with type arguments (the scheduler's bridge
+/// passes none): calls `tramp` with the worker in the pinned register, as
+/// `bex2_scheduler`'s `bridge_call_trampoline` does, and returns the live
+/// worker (the task may have moved while the call parked).
+///
+/// # Safety
+/// Inside a task, on its worker; `args` and `type_args` are values with no
+/// allocation since they were made.
+unsafe fn call_typed_trampoline_in_task(
+    worker: *mut OSWorker,
+    tramp: TrampolineFn,
+    args: &[Value],
+    type_args: &[Value],
+    out: *mut Value,
+) -> *mut OSWorker {
+    // SAFETY: our own running task.
+    let task = unsafe { (&*worker).ext.current_task.cast::<BexTask>() };
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: forwarded contract.
+    let post = unsafe {
+        typed_bridge::bridge(
+            worker,
+            tramp,
+            args.as_ptr(),
+            args.len(),
+            out,
+            type_args.as_ptr(),
+            type_args.len(),
+        )
+    };
+    #[cfg(not(target_arch = "aarch64"))]
+    let post = {
+        // SAFETY: forwarded contract.
+        unsafe {
+            tramp(
+                worker.cast::<c_void>(),
+                args.as_ptr(),
+                args.len(),
+                out,
+                type_args.as_ptr(),
+                type_args.len(),
+            );
+        }
+        worker
+    };
+    // The live worker, as the scheduler's `reload_live_worker` reads it.
+    if !task.is_null() {
+        // SAFETY: our own task slot.
+        let cur = unsafe { (*task).current_worker.cast::<OSWorker>() };
+        if !cur.is_null() {
+            return cur;
+        }
+    }
+    post
+}
+
+#[cfg(target_arch = "aarch64")]
+mod typed_bridge {
+    use bex2_abi::{OSWorker, TrampolineFn};
+    use bex2_heap_types::Value;
+
+    /// `x0` worker, `x1` trampoline, `x2` args, `x3` argc, `x4` out, `x5`
+    /// type args, `x6` their count. Sets `x21` (the pinned worker register)
+    /// to the worker, calls `x1(x0, x2, x3, x4, x5, x6)` and returns `x21`,
+    /// which compiled code leaves holding the live worker.
+    #[unsafe(naked)]
+    pub(super) unsafe extern "C" fn bridge(
+        _worker: *mut OSWorker,
+        _trampoline: TrampolineFn,
+        _args: *const Value,
+        _argc: usize,
+        _out: *mut Value,
+        _type_args: *const Value,
+        _ntypeargs: usize,
+    ) -> *mut OSWorker {
+        core::arch::naked_asm!(
+            "sub sp, sp, #32",
+            "stp x29, x30, [sp, #0]",
+            "stp x19, x21, [sp, #16]",
+            "mov x29, sp",
+            "mov x19, x1",
+            "mov x21, x0",
+            "mov x1, x2",
+            "mov x2, x3",
+            "mov x3, x4",
+            "mov x4, x5",
+            "mov x5, x6",
+            "blr x19",
+            "mov x0, x21",
+            "ldp x19, x21, [sp, #16]",
+            "ldp x29, x30, [sp, #0]",
+            "add sp, sp, #32",
+            "ret",
+        );
+    }
 }
 
 /// `body.finish(outcome)`, with a Rust panic caught: the body was moved into
