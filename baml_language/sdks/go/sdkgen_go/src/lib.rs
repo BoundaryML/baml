@@ -358,16 +358,23 @@ fn render_source_code_with_backend(
         // The native back end renders its own function bodies (into the
         // root package's native_functions.go); this package's functions.go
         // keeps only the codecs its types' methods use.
+        let mut native_dynamic = HashMap::new();
         let functions = match native_renderer.as_mut() {
             None => functions,
             Some(renderer) => {
-                for routed in &functions {
-                    match native::skip_reason(routed, pool, &projection) {
-                        Some(reason) => warnings.push(native_skip_warning(routed, reason)),
-                        None => renderer.render_function(routed),
+                let mut dynamic = Vec::new();
+                for routed in functions {
+                    match native::route(&routed, pool, &projection) {
+                        Err(reason) => warnings.push(native_skip_warning(&routed, reason)),
+                        Ok(native::NativeRoute::Static) => renderer.render_function(&routed),
+                        Ok(native::NativeRoute::Dynamic) => {
+                            let index = renderer.register_dynamic(&routed);
+                            native_dynamic.insert(routed.go_name.wire().to_string(), index);
+                            dynamic.push(routed);
+                        }
                     }
                 }
-                Vec::new()
+                dynamic
             }
         };
         let classes = generated_classes(pool, &names, package, &renderable_classes);
@@ -417,6 +424,7 @@ fn render_source_code_with_backend(
                         packages: &packages,
                         sdk_import_path: &root_import_path,
                         projection: &projection,
+                        native_dynamic: native_renderer.is_some().then_some(&native_dynamic),
                     },
                 ),
             );
@@ -2257,6 +2265,11 @@ struct FunctionRenderContext<'a> {
     packages: &'a GoPackages,
     sdk_import_path: &'a str,
     projection: &'a GoTypeProjection<'a>,
+    /// The native back end's dynamic path (`native::NativeRoute::Dynamic`):
+    /// each function's index in the native manifest, by wire name. The body
+    /// is the default back end's, with no engine to start and the call going
+    /// to `Program.CallDynamic` of the generated `native` package.
+    native_dynamic: Option<&'a HashMap<String, usize>>,
 }
 
 fn render_functions(
@@ -2293,7 +2306,12 @@ fn render_functions(
     if !functions.is_empty() {
         imports.add_generator(context_package, "context");
     }
-    if !functions.is_empty() {
+    if !functions.is_empty() && render.native_dynamic.is_some() {
+        imports.add_package(
+            &GoPackageName::new("_bamlnative"),
+            &format!("{sdk_import_path}/native"),
+        );
+    } else if !functions.is_empty() {
         imports.add_generator(
             bootstrap_package,
             &format!("{sdk_import_path}/internal/bootstrap"),
@@ -2671,17 +2689,18 @@ fn render_functions(
                 )
             );
         }
+        let mut ensure = String::new();
         let _ = writeln!(
-            out,
+            ensure,
             "\tif {error_local} := {bootstrap_package}.Ensure(); {error_local} != nil {{"
         );
         if function_returns_only_error(&function.return_type) {
-            let _ = writeln!(out, "\t\treturn {error_local}\n\t}}");
+            let _ = writeln!(ensure, "\t\treturn {error_local}\n\t}}");
         } else if let Some(zeros) = &expanded_zeros {
-            let _ = writeln!(out, "\t\treturn {zeros}, {error_local}\n\t}}");
+            let _ = writeln!(ensure, "\t\treturn {zeros}, {error_local}\n\t}}");
         } else {
             let _ = writeln!(
-                out,
+                ensure,
                 "\t\tvar {zero_local} {}",
                 function_return_go_type(
                     &function.return_type,
@@ -2692,7 +2711,11 @@ fn render_functions(
                     type_var_scope,
                 )
             );
-            let _ = writeln!(out, "\t\treturn {zero_local}, {error_local}\n\t}}");
+            let _ = writeln!(ensure, "\t\treturn {zero_local}, {error_local}\n\t}}");
+        }
+
+        if render.native_dynamic.is_none() {
+            out.push_str(&ensure);
         }
 
         if routed.go_name.wire().to_string() == "trace.current_context" {
@@ -2775,22 +2798,37 @@ fn render_functions(
             );
         }
         let _ = writeln!(out, "}}, {options_parameter}...)");
+        let call_target = if render.native_dynamic.is_some() {
+            "_bamlnative.Program.CallDynamic".to_string()
+        } else {
+            format!("{runtime_package}.CallWithPreparedOptions")
+        };
         if function_returns_only_error(&function.return_type) {
             let _ = write!(
                 out,
-                "\t_, {error_local} := {runtime_package}.CallWithPreparedOptions({context_parameter}, "
+                "\t_, {error_local} := {call_target}({context_parameter}, "
             );
         } else {
             let _ = write!(
                 out,
-                "\t{result_local}, {error_local} := {runtime_package}.CallWithPreparedOptions({context_parameter}, "
+                "\t{result_local}, {error_local} := {call_target}({context_parameter}, "
             );
         }
-        let _ = write!(
-            out,
-            "{:?}, {arguments_local}, {type_arguments_local}",
-            routed.go_name.wire().to_string()
-        );
+        match render.native_dynamic {
+            None => {
+                let _ = write!(
+                    out,
+                    "{:?}, {arguments_local}, {type_arguments_local}",
+                    routed.go_name.wire().to_string()
+                );
+            }
+            Some(indices) => {
+                let index = indices
+                    .get(&routed.go_name.wire().to_string())
+                    .expect("dynamic function registered in the native manifest");
+                let _ = write!(out, "{index}, {arguments_local}, {type_arguments_local}");
+            }
+        }
         out.push_str(")\n");
         if function.return_type.is_unit() {
             let _ = writeln!(out, "\treturn {error_local}");

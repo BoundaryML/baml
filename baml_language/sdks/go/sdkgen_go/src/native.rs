@@ -59,7 +59,267 @@ const NATIVE: &str = "_bamlnative";
 const WRITER: &str = "\u{1}w";
 const READER: &str = "\u{1}r";
 
-/// Why the native library cannot run `routed`, or `None` when it can.
+/// How the native back end calls a function.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NativeRoute {
+    /// Generated codecs written against the library's byte format
+    /// ([`NativeRenderer::render_function`]).
+    Static,
+    /// The default back end's body, with its call going to
+    /// `Program.CallDynamic`: generic functions and methods (instantiated
+    /// with the type arguments the body states), and functions whose values
+    /// reach an instantiated generic class. Their values are translated by
+    /// the signature the library describes.
+    Dynamic,
+}
+
+/// How the native library runs `routed`, or why it cannot.
+pub(crate) fn route(
+    routed: &GeneratedFunction<'_>,
+    pool: &SymbolPool,
+    projection: &GoTypeProjection<'_>,
+) -> Result<NativeRoute, String> {
+    let function = routed.function;
+    let generic_owner = routed.owner_name.is_some_and(
+        |owner| matches!(&pool[owner], Symbol::Class(class) if !class.generic_params.is_empty()),
+    );
+    let generic = generic_owner || !function.generic_params.is_empty();
+    if !generic {
+        match skip_reason(routed, pool, projection) {
+            None => return Ok(NativeRoute::Static),
+            Some(reason) if !signature_reaches_generic(routed, pool, projection) => {
+                return Err(reason);
+            }
+            Some(_) => {}
+        }
+    }
+    dynamic_skip_reason(routed, pool, projection).map_or(Ok(NativeRoute::Dynamic), Err)
+}
+
+/// The types of `routed`'s receiver, parameters and result.
+fn signature_tys(
+    routed: &GeneratedFunction<'_>,
+    projection: &GoTypeProjection<'_>,
+) -> Vec<(String, GoTy)> {
+    let function = routed.function;
+    let mut tys = Vec::new();
+    if let Some(receiver) = &routed.receiver {
+        tys.push(("receiver".to_string(), projection.project(&receiver.ty())));
+    }
+    for argument in &function.arguments {
+        tys.push((
+            format!("parameter `{}`", argument.name),
+            projection.project(&argument.ty),
+        ));
+    }
+    if !matches!(function.return_type, Ty::Never) && !function.return_type.is_unit() {
+        tys.push((
+            "return type".to_string(),
+            projection.project(&function.return_type),
+        ));
+    }
+    tys
+}
+
+/// Whether a value of `routed` reaches a type parameter or an instantiated
+/// generic class (also through the fields of classes).
+fn signature_reaches_generic(
+    routed: &GeneratedFunction<'_>,
+    pool: &SymbolPool,
+    projection: &GoTypeProjection<'_>,
+) -> bool {
+    let mut visiting = BTreeSet::new();
+    signature_tys(routed, projection)
+        .iter()
+        .any(|(_, ty)| reaches_generic(ty, pool, projection, &mut visiting))
+}
+
+fn reaches_generic(
+    ty: &GoTy,
+    pool: &SymbolPool,
+    projection: &GoTypeProjection<'_>,
+    visiting: &mut BTreeSet<Name>,
+) -> bool {
+    match ty {
+        GoTy::TypeVar(_) => true,
+        GoTy::Class(name, arguments) => {
+            if !arguments.is_empty() {
+                return true;
+            }
+            if !visiting.insert(name.clone()) {
+                return false;
+            }
+            let Symbol::Class(class) = &pool[name] else {
+                return false;
+            };
+            class.properties.iter().any(|property| {
+                reaches_generic(
+                    &projection.project(&property.ty),
+                    pool,
+                    projection,
+                    visiting,
+                )
+            })
+        }
+        GoTy::List(inner) | GoTy::Optional(inner) => {
+            reaches_generic(inner, pool, projection, visiting)
+        }
+        GoTy::Map { key, value } => {
+            reaches_generic(key, pool, projection, visiting)
+                || reaches_generic(value, pool, projection, visiting)
+        }
+        GoTy::TypedUnion(key) | GoTy::DynamicUnion { key, .. } => key
+            .members()
+            .iter()
+            .any(|member| reaches_generic(member, pool, projection, visiting)),
+        GoTy::Tuple(key) => key
+            .slots()
+            .iter()
+            .any(|slot| reaches_generic(slot, pool, projection, visiting)),
+        _ => false,
+    }
+}
+
+/// Why the dynamic path cannot call `routed` (it translates the default back
+/// end's value trees, so values that need that back end's engine, such as
+/// host functions, host values and handles, are not built for it).
+fn dynamic_skip_reason(
+    routed: &GeneratedFunction<'_>,
+    pool: &SymbolPool,
+    projection: &GoTypeProjection<'_>,
+) -> Option<String> {
+    if let Some(reason) = common_skip_reason(routed) {
+        return Some(reason);
+    }
+    let mut visiting = BTreeSet::new();
+    for (place, ty) in signature_tys(routed, projection) {
+        // A Go function for a whole parameter crosses as a host function,
+        // its arguments and result translated by the function type the
+        // library describes for the instantiation.
+        let checked = match &ty {
+            GoTy::Function(key) if place.starts_with("parameter") => {
+                if key.has_optional_params() {
+                    Err(
+                        "a function type with optional parameters does not compile natively"
+                            .to_string(),
+                    )
+                } else {
+                    key.component_tys()
+                        .try_for_each(|component| {
+                            dynamic_supported(component, pool, projection, &mut visiting)
+                        })
+                        .map_err(|reason| format!("function type: {reason}"))
+                }
+            }
+            _ => dynamic_supported(&ty, pool, projection, &mut visiting),
+        };
+        if let Err(reason) = checked {
+            return Some(format!("{place}: {reason}"));
+        }
+    }
+    None
+}
+
+fn dynamic_supported(
+    ty: &GoTy,
+    pool: &SymbolPool,
+    projection: &GoTypeProjection<'_>,
+    visiting: &mut BTreeSet<Name>,
+) -> Result<(), String> {
+    match ty {
+        GoTy::String
+        | GoTy::Int
+        | GoTy::Bigint
+        | GoTy::Float
+        | GoTy::Bool
+        | GoTy::Null
+        | GoTy::Uint8Array
+        | GoTy::Literal(_)
+        | GoTy::Enum(_)
+        | GoTy::EnumVariant(..)
+        | GoTy::TypeVar(_)
+        | GoTy::Json => Ok(()),
+        GoTy::List(inner) | GoTy::Optional(inner) => dynamic_supported(inner, pool, projection, visiting),
+        GoTy::Map { key, value } => {
+            dynamic_supported(key, pool, projection, visiting)?;
+            dynamic_supported(value, pool, projection, visiting)
+        }
+        GoTy::Tuple(key) => key
+            .slots()
+            .iter()
+            .try_for_each(|slot| dynamic_supported(slot, pool, projection, visiting)),
+        GoTy::TypedUnion(key) | GoTy::DynamicUnion { key, .. } => key
+            .members()
+            .iter()
+            .try_for_each(|member| dynamic_supported(member, pool, projection, visiting)),
+        GoTy::Class(name, arguments) => {
+            for argument in arguments {
+                dynamic_supported(argument, pool, projection, visiting)?;
+            }
+            if !visiting.insert(name.clone()) {
+                return Ok(());
+            }
+            let Symbol::Class(class) = &pool[name] else {
+                return Err(format!("`{name}` is not a class"));
+            };
+            if class.crossing != ClassCrossing::Fields {
+                return Err(format!("`{name}` does not cross by its fields"));
+            }
+            for property in &class.properties {
+                dynamic_supported(&projection.project(&property.ty), pool, projection, visiting)
+                    .map_err(|reason| format!("field `{name}.{}`: {reason}", property.name))?;
+            }
+            Ok(())
+        }
+        GoTy::Function(_) => Err(
+            "a function value in a generic function's values (not a Go function for a whole parameter) is not built for the native back end yet"
+                .to_string(),
+        ),
+        GoTy::HostValue | GoTy::Opaque(..) => Err(
+            "handles and host values in a generic function's values are not built for the native back end yet"
+                .to_string(),
+        ),
+        GoTy::Media(_) => Err("media values do not compile natively yet".to_string()),
+        GoTy::ReflectedType => Err(
+            "`type` values need handles, which the native library does not support yet".to_string(),
+        ),
+        GoTy::Prompt(_) | GoTy::FunctionSpec { .. } | GoTy::Stream { .. } => {
+            Err("LLM values do not compile natively yet".to_string())
+        }
+        GoTy::Unsupported => Err("the type has no Go representation".to_string()),
+    }
+}
+
+/// Reasons that hold for both paths: another package's function, and LLM
+/// functions.
+fn common_skip_reason(routed: &GeneratedFunction<'_>) -> Option<String> {
+    let function = routed.function;
+    if let Some(owner) = routed.owner_name {
+        if owner.package().as_str() != "user" {
+            return Some(format!(
+                "the native library exports the project's own functions only, not those of package `{}`",
+                owner.package()
+            ));
+        }
+    } else {
+        let wire = routed.go_name.wire().to_string();
+        if !wire.starts_with("user.") {
+            let package = wire.split('.').next().unwrap_or_default();
+            return Some(format!(
+                "the native library exports the project's own functions only, not those of package `{package}`"
+            ));
+        }
+    }
+    if function.name.as_str().contains('@') {
+        return Some("LLM spec and stream companions do not compile natively yet".to_string());
+    }
+    if function.arguments.iter().any(|argument| argument.injected) {
+        return Some("LLM functions do not compile natively yet".to_string());
+    }
+    None
+}
+
+/// Why the static path cannot call `routed`, or `None` when it can.
 pub(crate) fn skip_reason(
     routed: &GeneratedFunction<'_>,
     pool: &SymbolPool,
@@ -77,10 +337,7 @@ pub(crate) fn skip_reason(
         if let Symbol::Class(class) = &pool[owner]
             && !class.generic_params.is_empty()
         {
-            return Some(
-                "methods of generic classes need type arguments, which the native library does not take yet"
-                    .to_string(),
-            );
+            return Some("methods of generic classes go through the dynamic path".to_string());
         }
         if let Some(receiver) = &routed.receiver {
             let mut visiting = BTreeSet::new();
@@ -625,6 +882,8 @@ struct FuncOut {
     /// position, so a reordered library must be refused.
     param_names: Vec<String>,
     defaulted: Vec<bool>,
+    /// Called through `Program.CallDynamic` (see [`NativeRoute::Dynamic`]).
+    dynamic: bool,
 }
 
 /// Renders the root package's native file and the manifest.
@@ -2737,6 +2996,42 @@ impl<'a> NativeRenderer<'a> {
     // ------------------------------------------------------------ functions
 
     /// Renders one function: its option setters and its body.
+    /// Lists a function of the dynamic path in the manifest and returns its
+    /// index there (the body is the default back end's, see
+    /// [`NativeRoute::Dynamic`]). Only its name, parameter names and defaults
+    /// are checked at load: its values go by the library's description.
+    pub(crate) fn register_dynamic(&mut self, routed: &GeneratedFunction<'_>) -> usize {
+        let function = routed.function;
+        let index = self.funcs.len();
+        let wire = routed.go_name.wire().to_string();
+        let name = match routed.owner_name {
+            Some(owner) => format!("{}.{}", describe_name(owner), function.name),
+            None => wire.strip_prefix("user.").unwrap_or(&wire).to_string(),
+        };
+        let receiver = routed.receiver.is_some();
+        let param_names: Vec<String> = receiver
+            .then(|| "self".to_string())
+            .into_iter()
+            .chain(function.arguments.iter().map(|a| a.name.to_string()))
+            .collect();
+        let defaulted: Vec<bool> = receiver
+            .then_some(false)
+            .into_iter()
+            .chain(function.arguments.iter().map(|a| a.default.is_some()))
+            .collect();
+        self.funcs.push(FuncOut {
+            owner: routed.owner_name.map(describe_name),
+            name,
+            params: vec!["dynamic".to_string(); param_names.len()],
+            returns: "dynamic".to_string(),
+            types: Vec::new(),
+            param_names,
+            defaulted,
+            dynamic: true,
+        });
+        index
+    }
+
     pub(crate) fn render_function(&mut self, routed: &GeneratedFunction<'_>) {
         let function = routed.function;
         let root = self.root_baml.clone();
@@ -2800,6 +3095,7 @@ impl<'a> NativeRenderer<'a> {
                         .map(|argument| argument.default.is_some()),
                 )
                 .collect(),
+            dynamic: false,
         });
         self.lib_import();
         self.native_import();
@@ -3154,9 +3450,14 @@ impl<'a> NativeRenderer<'a> {
                 .as_ref()
                 .map(|owner| format!("Owner: {owner:?}, "))
                 .unwrap_or_default();
+            let dynamic = if function.dynamic {
+                ", Dynamic: true"
+            } else {
+                ""
+            };
             let _ = writeln!(
                 out,
-                "\t\t{{Name: {:?}, {owner}Params: []string{{{}}}, Returns: {:?}, Types: []int{{{types}}}, ParamNames: []string{{{}}}, Defaulted: []bool{{{defaulted}}}}},",
+                "\t\t{{Name: {:?}, {owner}Params: []string{{{}}}, Returns: {:?}, Types: []int{{{types}}}, ParamNames: []string{{{}}}, Defaulted: []bool{{{defaulted}}}{dynamic}}},",
                 function.name,
                 quoted(&function.params),
                 function.returns,
@@ -3501,6 +3802,70 @@ mod tests {
                 Ty::Int,
             ),
         ])
+    }
+
+    /// Generic functions, and functions whose values reach an instantiated
+    /// generic class, keep the default back end's body with the call going
+    /// to `Program.CallDynamic`, and are listed as dynamic in the manifest.
+    #[test]
+    fn generic_functions_take_the_dynamic_path() {
+        let t = || Ty::TypeVar(baml_sdkgen_types::ParamTy::new(0, BaseName::new("T")));
+        let boxed = user("Box");
+        let mut box_class = class(&boxed, vec![("value", t())]);
+        if let Symbol::Class(class) = &mut box_class.1 {
+            class.generic_params = vec![BaseName::new("T")];
+        }
+        let mut identity = function(&user("identity"), vec![argument("x", t())], t());
+        if let Symbol::Function(function) = &mut identity.1 {
+            function.generic_params = vec![BaseName::new("T")];
+        }
+        let int_box = function(
+            &user("int_box"),
+            vec![],
+            Ty::Class(boxed, vec![Ty::Int].into()),
+        );
+        let mut callback = function(
+            &user("apply"),
+            vec![
+                argument("x", t()),
+                argument("f", callable(vec![(None, t())], t(), Ty::Never)),
+            ],
+            t(),
+        );
+        if let Symbol::Function(function) = &mut callback.1 {
+            function.generic_params = vec![BaseName::new("T")];
+        }
+        let pool = SymbolPool::from([
+            box_class,
+            identity,
+            int_box,
+            callback,
+            function(&user("plain"), vec![argument("x", Ty::Int)], Ty::Int),
+        ]);
+        let generated = native(&pool);
+        assert!(
+            generated
+                .warnings
+                .iter()
+                .all(|w| !w.fqn.starts_with("user.")),
+            "{:?}",
+            generated.warnings
+        );
+        let functions = file(&generated, "functions.go");
+        assert!(functions.contains("func Identity[T any]("), "{functions}");
+        assert!(
+            functions.contains("_bamlnative.Program.CallDynamic(ctx_, "),
+            "{functions}"
+        );
+        assert!(functions.contains("baml_go.TypeOf[T]()"), "{functions}");
+        assert!(functions.contains("func IntBox("), "{functions}");
+        assert!(functions.contains("func Apply[T any]("), "{functions}");
+        assert!(!functions.contains("bootstrap"), "{functions}");
+        let native_functions = file(&generated, "native_functions.go");
+        assert!(native_functions.contains("func Plain("));
+        assert!(!native_functions.contains("func Identity"));
+        let manifest = file(&generated, "native/native.go");
+        assert!(manifest.contains(r#"{Name: "identity", Params: []string{"dynamic"}, Returns: "dynamic", Types: []int{}, ParamNames: []string{"x"}, Defaulted: []bool{false}, Dynamic: true}"#), "{manifest}");
     }
 
     #[test]
