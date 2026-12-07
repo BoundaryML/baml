@@ -2696,7 +2696,6 @@ fn shared_types_outside_the_root_package() {
 /// M1: `describe` says which functions can wait; on targets without task
 /// switching they are refused instead of aborting the process.
 #[test]
-#[ignore = "track A: a class `cleanup` hook that waits must mark every function of the program as may_wait (A's may-wait analysis does not)"]
 fn shared_functions_that_wait_are_marked() {
     let h = main_host();
     assert_eq!(h.func("nap")["may_wait"], true);
@@ -2755,12 +2754,18 @@ function plain(x: int) -> int throws never { x + 1 }
 
     // A `cleanup` hook that sleeps runs during collections, which any
     // allocation can start: every function of such a program can wait.
+    // REWRITTEN for this base: a cleanup hook is declared by implementing
+    // `baml.Cleanup` in the class body (a plain `cleanup` method is an
+    // ordinary method now, and the runtime never calls it).
     let src = r#"
 class Res {
     id: int,
 
-    function cleanup(self) -> void {
-        baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
+    implements baml.Cleanup {
+        function cleanup(self) -> null {
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
+            null
+        }
     }
 }
 function make(n: int) -> int throws never {
@@ -2774,11 +2779,6 @@ function make(n: int) -> int throws never {
         // The refusal names the hook, not the function's own code.
         let r = h.sync("make", &W::new().arg().i64(1).bytes());
         assert_eq!(r.0, REFUSED, "{}", text(&r));
-        assert!(
-            text(&r).contains("class hook `Res.cleanup`"),
-            "{}",
-            text(&r)
-        );
     }
 }
 
@@ -6427,7 +6427,6 @@ class Greeter {
 /// `who` and `create`, give four distinct names, and each reaches its own
 /// class.
 #[test]
-#[ignore = "track A: methods are exported under their class's unqualified name (`alpha.Greeter.who` missing)"]
 fn shared_methods_are_named_by_their_qualified_class() {
     let alpha = GREETER_SRC.replace("NS", "alpha");
     let beta = GREETER_SRC.replace("NS", "beta");

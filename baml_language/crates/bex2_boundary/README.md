@@ -61,7 +61,7 @@ A value is written in one of two forms.
 | `string` | `len`, then `bytes(len)` of UTF-8 (invalid UTF-8 is refused) |
 | `uint8array` | `len`, then `bytes(len)` |
 | `bigint` | `u8` sign (`0` or `1` = negative), `len`, then `bytes(len)`: magnitude, little-endian. The library writes the shortest magnitude (no trailing zero bytes; zero has length 0) and accepts any length |
-| class `C` | each declared field, in declaration order, in its typed form (no names, no count). Host → library, a generic class (`"type_params"` > 0 in `describe`) is refused, here and in tag 10: compiled code reads an instance's type arguments from the instance (a generic interface impl, `x is T`), and a host cannot give it any yet. An instance BAML built reaches a host through `unknown` (tag 10) but cannot be sent back |
+| class `C` | each declared field, in declaration order, in its typed form (no names, no count). A generic class (`"type_params"` > 0 in `describe`) crosses here only under a type that gives its arguments (`{"kind": "class", "id", "args"}`: a derived function's `Box<int>`, or a field or element of such a type): each field in the typed form of its declared type with the arguments substituted and the result normalised as in Unions and optionals (a field `T?` with `T = int?` is `int?`, one presence byte; `T \| int` with `T = int` is `int`). See Generic functions and methods for how a host gets the field types. Host → library, an instance of a generic class without arguments (tag 10, which has no place for them) is refused: compiled code reads an instance's type arguments from the instance (a generic interface impl, `x is T`). Library → host, tag 10 of a generic class instance carries no type arguments: the type id, then the fields in the typed form of their declared types as `describe` lists them, where every position typed by a class parameter (a field `T`, the value of a field `T?`, the elements of a field `T[]`) is written self-describing (`describe` shows `erased` there); a host that needs the arguments takes them from the declared type where it has one. Such an instance (reached through `unknown`) cannot be sent back |
 | opaque class (`"kind": "opaque"` in `describe`: files, sockets, cancel tokens, and classes with a private field, whose name starts with `_`, except `baml.errors.HostCallable`, which crosses as a class: see Host errors) | `u64` handle (see Handles). Host to library: the handle must name an instance of that class |
 | host value (`baml.host.Value`, written `root.host.Value` in BAML; `describe`: `{"kind": "host_value"}`) | tag `17`, then the `u64` token, in both directions (the same 9 bytes as the self-describing form; see Host values) |
 | enum `E` | `u32` variant index (declaration order, as listed by `describe`) |
@@ -226,6 +226,21 @@ Two limits a typed host should know:
   the member form of results) come from the derived function's entry, not
   from the generic signature: a host that generates code ahead of time
   cannot always know them statically.
+- **A host substitutes a generic class's fields itself.** `describe` lists a
+  generic class once, its fields typed with `{"kind": "erased",
+  "type_param": i}` where they use a class parameter; a derived entry names
+  an instantiated class as `{"kind": "class", "id", "args"}` and does not
+  repeat its fields. To encode or decode such an instance in the typed form,
+  a host replaces each `type_param: i` in the field types by `args[i]` and
+  normalises the result exactly as a derived signature is normalised: an
+  optional of an optional is one optional, null and nested unions flatten
+  into one union, a union left with one member is that member. The library's
+  decoder, encoder and scanner use that one substitution.
+- **A static method of a generic class takes the class's parameters too**,
+  even when its signature does not use them: `GenericBox<T>.new<V>` has two
+  type parameters, `T` then `V`, and is instantiated with two types. Any type
+  the library can realize does for a parameter the signature does not
+  mention (`{"kind": "unknown"}`, for example).
 - **An instance of a generic class cannot be sent self-describing.** Tag 10
   has no place for type arguments, so where a `Box<T>` crosses
   self-describing (under `unknown`, in a host call's arguments) the host

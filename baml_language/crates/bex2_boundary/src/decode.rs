@@ -812,6 +812,12 @@ impl<'a, 'c> Decoder<'a, 'c> {
     /// form reaches (list and tuple items, map keys and values), it also
     /// takes the member form (tag 16, then the member's typed form).
     fn read_dyn_as(&mut self, ty: &Ty, depth: usize) -> Result<Dyn<'a>, String> {
+        match ty {
+            Ty::Alias(_, body) => return self.read_dyn_as(body, depth),
+            // Self-describing and plain, as `describe` says `unknown` there.
+            Ty::AliasRef(_) => return self.read_dyn(depth),
+            _ => {}
+        }
         let next = self.r.peek_u8();
         match ty {
             Ty::Optional(_) | Ty::Union(_) => {
@@ -994,6 +1000,8 @@ impl<'a, 'c> Decoder<'a, 'c> {
     /// Reads a value of declared type `ty` in the typed form.
     fn read_typed_dyn(&mut self, ty: &Ty, depth: usize) -> Result<Dyn<'a>, String> {
         match ty {
+            Ty::Alias(_, body) => return self.read_typed_dyn(body, depth),
+            Ty::AliasRef(_) => return self.read_dyn(depth),
             Ty::Unknown => return self.read_dyn(depth),
             Ty::Interface(_) => return self.read_dyn(depth),
             Ty::Erased | Ty::TypeParam(_) => return Err(refuse_erased()),
@@ -1119,7 +1127,9 @@ impl<'a, 'c> Decoder<'a, 'c> {
             | Ty::TypeParam(_)
             | Ty::Interface(_)
             | Ty::Optional(_)
-            | Ty::Union(_) => unreachable!("handled before the typed form"),
+            | Ty::Union(_)
+            | Ty::Alias(..)
+            | Ty::AliasRef(_) => unreachable!("handled before the typed form"),
         })
     }
 
@@ -1173,6 +1183,48 @@ impl<'a, 'c> Decoder<'a, 'c> {
         if depth >= MAX_DEPTH {
             return Err(nested());
         }
+        // A recursive alias: the value is checked against the alias itself
+        // at every depth, a self-describing tag taken at its word.
+        match ty {
+            Ty::Alias(i, body) => {
+                alias_tuple_check(self.program, d, *i, body)?;
+                return self.build(d, body, depth);
+            }
+            Ty::AliasRef(i) => {
+                let program = self.program;
+                let body = program.alias_body(*i);
+                alias_tuple_check(program, d, *i, body)?;
+                // Read where `describe` says `unknown`: no level of its own.
+                let (members, nullable) = flat_view(body);
+                if matches!(d, Dyn::Null) && (nullable || members.is_empty()) {
+                    return Ok(Value::NULL);
+                }
+                let member = match members {
+                    [] => {
+                        return Err(format!(
+                            "expected a `{}` value, found {}",
+                            program.alias_name(*i),
+                            value_text(program, d)
+                        ));
+                    }
+                    [only] => only,
+                    _ => match pick_member(program, d, members, depth) {
+                        Ok((m, _)) => m,
+                        Err(e) => match closest_member(program, d, members, depth, &e) {
+                            Some(m) => m,
+                            None => {
+                                return Err(format!(
+                                    "not a `{}` value: {e}",
+                                    program.alias_name(*i)
+                                ));
+                            }
+                        },
+                    },
+                };
+                return self.build(d, member, depth);
+            }
+            _ => {}
+        }
         // A union value given with its member index into the flat members.
         if let Dyn::Member(idx, inner) = d {
             return match ty {
@@ -1200,7 +1252,12 @@ impl<'a, 'c> Decoder<'a, 'c> {
                 let member = match members {
                     [] => return Err(mismatch("null".to_string())),
                     [only] => only.clone(),
-                    _ => pick_member(program, d, members, depth)?.0.clone(),
+                    _ => match pick_member(program, d, members, depth) {
+                        Ok((m, _)) => m.clone(),
+                        Err(e) => closest_member(program, d, members, depth, &e)
+                            .ok_or(e)?
+                            .clone(),
+                    },
                 };
                 self.build(d, &member, depth + 1)
             }
@@ -1782,6 +1839,20 @@ fn rank(program: &Program, d: &Dyn<'_>, m: &Ty, depth: usize) -> Option<Rank> {
     if depth > MAX_DEPTH {
         return None;
     }
+    match m {
+        Ty::Alias(i, body) => {
+            return alias_tuple_check(program, d, *i, body)
+                .ok()
+                .and_then(|()| rank(program, d, body, depth + 1));
+        }
+        Ty::AliasRef(i) => {
+            let body = program.alias_body(*i);
+            return alias_tuple_check(program, d, *i, body)
+                .ok()
+                .and_then(|()| rank(program, d, body, depth + 1));
+        }
+        _ => {}
+    }
     match (d, m) {
         (_, Ty::Unknown | Ty::Interface(_)) => Some(Rank::Open),
         (Dyn::Member(idx, inner), Ty::Optional(_) | Ty::Union(_)) => {
@@ -1851,6 +1922,18 @@ fn fits(program: &Program, d: &Dyn<'_>, ty: &Ty, depth: usize) -> Option<usize> 
     let all = |items: &[Dyn<'_>], ty: &Ty| -> Option<usize> {
         items.iter().map(|x| fits(program, x, ty, depth + 1)).sum()
     };
+    match ty {
+        Ty::Alias(i, body) => {
+            alias_tuple_check(program, d, *i, body).ok()?;
+            return fits(program, d, body, depth + 1);
+        }
+        Ty::AliasRef(i) => {
+            let body = program.alias_body(*i);
+            alias_tuple_check(program, d, *i, body).ok()?;
+            return fits(program, d, body, depth + 1);
+        }
+        _ => {}
+    }
     match (d, ty) {
         (_, Ty::Unknown) => Some(0),
         (_, Ty::Interface(_)) => Some(0),
@@ -1964,6 +2047,10 @@ fn planned(program: &Program, d: &Dyn<'_>, m: &Ty, depth: usize) -> String {
 /// (or a map's values) the union of its elements' natural types.
 fn natural(program: &Program, d: &Dyn<'_>, m: &Ty, depth: usize) -> bool {
     if depth >= MAX_DEPTH {
+        return false;
+    }
+    // No single value's natural type is an alias (a union).
+    if matches!(m, Ty::Alias(..) | Ty::AliasRef(_)) {
         return false;
     }
     match (d, m) {
@@ -2120,6 +2207,28 @@ fn pick_member<'m>(
     Err(format!("a {} is not one of the union's members", d.kind()))
 }
 
+/// When no member fits all the way down, the member whose shape the value
+/// has (the best rank), so that building it reports the nested reason
+/// (`[0]: a tuple is not a json value`) instead of "not one of the members".
+/// `None` for an ambiguous value or one whose shape fits no member.
+fn closest_member<'m>(
+    program: &Program,
+    d: &Dyn<'_>,
+    members: &'m [Ty],
+    depth: usize,
+    why: &str,
+) -> Option<&'m Ty> {
+    if why.contains("fits more than one") {
+        return None;
+    }
+    members
+        .iter()
+        .enumerate()
+        .filter_map(|(i, m)| rank(program, d, m, depth).map(|r| (r, i, m)))
+        .min_by_key(|(r, i, _)| (*r, *i))
+        .map(|(_, _, m)| m)
+}
+
 /// A short description of a value (never the value itself).
 fn value_text(program: &Program, d: &Dyn<'_>) -> String {
     match d {
@@ -2142,6 +2251,7 @@ pub fn type_text(program: &Program, ty: &Ty, depth: usize) -> String {
     let t = |x: &Ty| type_text(program, x, depth + 1);
     let name = |id: TypeId| program.type_def(id).qualified_name.clone();
     match ty {
+        Ty::Alias(i, _) | Ty::AliasRef(i) => program.alias_name(*i).to_string(),
         Ty::Null => "null".to_string(),
         Ty::Bool => "bool".to_string(),
         Ty::Int => "int".to_string(),
@@ -2203,7 +2313,25 @@ fn kind_text(program: &Program, ty: &Ty) -> String {
 
 /// Whether a type accepts `null`.
 fn accepts_null(ty: &Ty) -> bool {
-    matches!(ty, Ty::Null | Ty::Optional(_) | Ty::Unknown)
+    match ty {
+        Ty::Alias(_, body) => accepts_null(body),
+        // Checked when the value is built.
+        Ty::AliasRef(_) => true,
+        _ => matches!(ty, Ty::Null | Ty::Optional(_) | Ty::Unknown),
+    }
+}
+
+/// A self-describing tag is taken at its word: a tuple (tag 9) is not a
+/// value of a recursive alias that has no tuple member (`json`'s lists are
+/// lists).
+fn alias_tuple_check(program: &Program, d: &Dyn<'_>, i: u32, body: &Ty) -> Result<(), String> {
+    if matches!(d, Dyn::Tuple(_)) && !flat_view(body).0.iter().any(|m| matches!(m, Ty::Tuple(_))) {
+        return Err(format!(
+            "a tuple is not a `{}` value (a list is sent as a list, tag 7)",
+            program.alias_name(i)
+        ));
+    }
+    Ok(())
 }
 
 /// Every key of a map that should become a class is a string naming a field.

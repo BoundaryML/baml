@@ -112,6 +112,22 @@ pub enum Ty {
     /// `TypeDef` has `type_params > 0`) and its type arguments, as many as
     /// the class has parameters ([`Ty::Erased`] where one is not known).
     Generic(TypeId, Vec<Ty>),
+    /// An occurrence of recursive type alias `i` (`json`, ...) that the
+    /// export table expands: on the wire and in `describe` it is `body`
+    /// (the alias unrolled once, its self-references [`Ty::AliasRef`]); the
+    /// codec checks a value there against the alias, at every depth.
+    Alias(u32, Box<Ty>),
+    /// A self-reference of recursive alias `i` inside its own expansion:
+    /// self-describing on the wire and `unknown` in `describe`, as the export
+    /// table has it, and checked against the alias ([`Program::alias_body`]).
+    AliasRef(u32),
+}
+
+/// A recursive type alias of the program.
+pub struct AliasDef {
+    pub qualified_name: String,
+    /// The alias unrolled once, its self-references [`Ty::AliasRef`].
+    pub body: Ty,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -243,6 +259,8 @@ pub struct Program {
     by_enum: HashMap<usize, TypeId>,
     by_name: HashMap<String, TypeId>,
     interfaces: HashMap<TypeId, ThinPtr<InterfaceObject>>,
+    /// The program's recursive aliases, by [`Ty::Alias`] index.
+    pub aliases: Vec<AliasDef>,
     /// Derived functions (`baml_lib_instantiate`), ids `functions.len()..`.
     /// Append-only: a function, once added, stays at its address until the
     /// program is dropped, so `function()` can hand out references to it.
@@ -279,6 +297,16 @@ impl Program {
     pub unsafe fn new(table: &'static ExportTable, manifest: &Manifest) -> Result<Self, String> {
         let mut b = Builder {
             root_package: manifest.root_package.clone(),
+            alias_templates: manifest
+                .aliases
+                .iter()
+                .map(|a| {
+                    (
+                        (a.package.clone(), a.namespace.clone(), a.name.clone()),
+                        a.body.clone(),
+                    )
+                })
+                .collect(),
             generic_fields: manifest
                 .generic_classes
                 .iter()
@@ -354,6 +382,28 @@ impl Program {
             });
         }
         b.finish_pending();
+        // Every alias met, unrolled once on its own (what an `AliasRef`
+        // stands for); a body can name classes and aliases not met yet.
+        let mut bodies: Vec<Ty> = Vec::new();
+        while bodies.len() < b.alias_keys.len() {
+            let i = bodies.len();
+            let key = b.alias_keys[i].clone();
+            let tpl = b.alias_templates.get(&key).cloned().unwrap_or(Json::Null);
+            b.alias_stack = vec![i as u32];
+            let body = b.template_json(&tpl);
+            b.alias_stack.clear();
+            bodies.push(body);
+            b.finish_pending();
+        }
+        let aliases = b
+            .alias_keys
+            .iter()
+            .zip(bodies)
+            .map(|((p, ns, n), body)| AliasDef {
+                qualified_name: b.qualified_alias_name(p, ns, n),
+                body,
+            })
+            .collect();
         let by_name = b
             .types
             .iter()
@@ -368,9 +418,41 @@ impl Program {
             by_enum: b.by_enum,
             by_name,
             interfaces: b.interfaces,
+            aliases,
             derived: std::sync::Mutex::new(Vec::new()),
             derived_base: 0,
         })
+    }
+
+    /// The body of recursive alias `i` (see [`Ty::AliasRef`]).
+    pub fn alias_body(&self, i: u32) -> &Ty {
+        self.aliases
+            .get(i as usize)
+            .map_or(&Ty::Unknown, |a| &a.body)
+    }
+
+    /// The recursive alias with this qualified name (`baml.json.json`), or
+    /// with this short name when exactly one alias has it (`json`).
+    pub fn alias_named(&self, name: &str) -> Option<u32> {
+        if let Some(i) = self.aliases.iter().position(|a| a.qualified_name == name) {
+            return u32::try_from(i).ok();
+        }
+        let mut short = self
+            .aliases
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| a.qualified_name.rsplit('.').next() == Some(name));
+        match (short.next(), short.next()) {
+            (Some((i, _)), None) => u32::try_from(i).ok(),
+            _ => None,
+        }
+    }
+
+    /// The qualified name of recursive alias `i`.
+    pub fn alias_name(&self, i: u32) -> &str {
+        self.aliases
+            .get(i as usize)
+            .map_or("a recursive alias", |a| a.qualified_name.as_str())
     }
 
     pub fn function(&self, id: FuncId) -> Option<&Function> {
@@ -477,7 +559,10 @@ impl Program {
     /// Reads a type in its `describe` form (what `describe` writes for a
     /// parameter, a field, ...): the form a host would name a type argument
     /// in. Classes and enums by `"id"` (a listed type) or by
-    /// `"qualified_name"`.
+    /// `"qualified_name"`. A recursive alias by name, `{"kind": "alias",
+    /// "qualified_name": "baml.json.json"}` (input only: `describe` writes
+    /// an alias unrolled once): its values are checked against the alias at
+    /// every depth.
     pub fn ty_from_describe(&self, j: &Json) -> Result<Ty, String> {
         let kind = j.get("kind").and_then(Json::as_str).unwrap_or("");
         let sub = |key: &str| -> Result<Ty, String> {
@@ -537,6 +622,17 @@ impl Program {
             "tuple" => Ty::Tuple(list("items")?),
             "optional" => flatten(vec![Ty::Null, sub("of")?]),
             "union" => flatten(list("members")?),
+            "alias" => {
+                let q = j
+                    .get("qualified_name")
+                    .or_else(|| j.get("name"))
+                    .and_then(Json::as_str)
+                    .unwrap_or("");
+                let i = self
+                    .alias_named(q)
+                    .ok_or_else(|| format!("unknown recursive alias `{q}`"))?;
+                Ty::Alias(i, Box::new(self.alias_body(i).clone()))
+            }
             "class" | "enum" | "interface" | "opaque" => {
                 let id = named()?;
                 let args = match j.get("args") {
@@ -600,6 +696,8 @@ impl Program {
     pub fn realized(&self, ty: &Ty) -> Option<RealizedTy<TypeHead>> {
         let r = |t: &Ty| self.realized(t);
         Some(match ty {
+            Ty::Alias(_, body) => return self.realized(body),
+            Ty::AliasRef(_) => RealizedTy::Unknown,
             Ty::Null => RealizedTy::Null,
             Ty::Bool => RealizedTy::Bool,
             Ty::Int => RealizedTy::Int,
@@ -726,6 +824,12 @@ struct Builder {
     /// Classes listed but whose fields are not read yet (fields can name
     /// classes that are listed later, and themselves).
     pending: Vec<(TypeId, ThinPtr<ClassObject>)>,
+    /// Recursive alias bodies from the manifest, by (package, namespace, name).
+    alias_templates: HashMap<(String, String, String), Json>,
+    /// The aliases met, in `Ty::Alias` index order.
+    alias_keys: Vec<(String, String, String)>,
+    /// The aliases being unrolled (a name met again is a self-reference).
+    alias_stack: Vec<u32>,
 }
 
 fn layout_of(obj: ThinPtr<Object>) -> ObjectLayout {
@@ -946,6 +1050,28 @@ impl Builder {
                 throws: sub(self, "throws"),
             })),
             "future" => Ty::Future(Box::new(sub(self, "of")), Box::new(sub(self, "throws"))),
+            "alias" => {
+                let s = |key: &str| j.get(key).and_then(Json::as_str).unwrap_or("").to_string();
+                let key = (s("p"), s("ns"), s("n"));
+                let Some(tpl) = self.alias_templates.get(&key).cloned() else {
+                    return Ty::Erased;
+                };
+                let id = match self.alias_keys.iter().position(|k| *k == key) {
+                    Some(i) => i as u32,
+                    None => {
+                        self.alias_keys.push(key);
+                        (self.alias_keys.len() - 1) as u32
+                    }
+                };
+                if self.alias_stack.contains(&id) {
+                    return Ty::AliasRef(id);
+                }
+                // Unrolled once here, as the export table does.
+                self.alias_stack.push(id);
+                let body = self.template_json(&tpl);
+                self.alias_stack.pop();
+                Ty::Alias(id, Box::new(body))
+            }
             "class" | "enum" | "variant" | "iface" => {
                 let want = match k {
                     "class" => Want::Class,
@@ -975,6 +1101,21 @@ impl Builder {
             }
             _ => Ty::Erased,
         }
+    }
+
+    /// `ns.Name` for the root package's aliases, `pkg.ns.Name` for others.
+    fn qualified_alias_name(&self, p: &str, ns: &str, n: &str) -> String {
+        let mut out = String::new();
+        if self.root_package.as_deref() != Some(p) && !p.is_empty() {
+            out.push_str(p);
+            out.push('.');
+        }
+        if !ns.is_empty() {
+            out.push_str(ns);
+            out.push('.');
+        }
+        out.push_str(n);
+        out
     }
 
     fn note_package(&mut self, pkg: Option<ThinPtr<PackageObject>>) {
@@ -1157,6 +1298,8 @@ impl Builder {
                 .collect();
             self.types[id as usize].kind = TypeKind::Class { fields };
         }
+        // Done: a later call (aliases met afterwards) reads only new ones.
+        self.pending.clear();
     }
 }
 
@@ -1391,6 +1534,7 @@ mod tests {
             by_enum: HashMap::default(),
             by_name,
             interfaces: HashMap::default(),
+            aliases: Vec::new(),
             derived: std::sync::Mutex::new(Vec::new()),
             derived_base: 0,
         }

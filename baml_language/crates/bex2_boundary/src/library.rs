@@ -1256,11 +1256,13 @@ impl Library {
             }
             tys.push(ty);
         }
-        let key = (
-            id,
-            serde_json::Value::Array(tys.iter().map(|t| describe::ty_json(program, t)).collect())
-                .to_string(),
-        );
+        let type_args =
+            serde_json::Value::Array(tys.iter().map(|t| describe::ty_json(program, t)).collect());
+        // Keyed by the types themselves, not their describe form: a
+        // recursive alias named by the host (checked at every depth) and
+        // its describe form (unrolled once, `unknown` below) read alike
+        // but are different instantiations.
+        let key = (id, format!("{tys:?}"));
         let mut inst = lock(&self.instances);
         if let Some((derived, json)) = inst.get(&key) {
             return Ok((u64::from(*derived), json.clone()));
@@ -1293,7 +1295,7 @@ impl Library {
         let df = program.function(derived).expect("just added");
         let mut entry = describe::function_json(program, derived as usize, df);
         entry["instance_of"] = serde_json::json!(id);
-        entry["type_args"] = key.1.parse::<serde_json::Value>().unwrap_or_default();
+        entry["type_args"] = type_args;
         let json = entry.to_string().into_bytes();
         inst.insert(key, (derived, json.clone()));
         Ok((u64::from(derived), json))
