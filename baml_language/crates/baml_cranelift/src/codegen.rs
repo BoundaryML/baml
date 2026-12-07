@@ -508,6 +508,7 @@ pub(crate) fn compile_program_with_isa_overrides(
 
     Ok(NativeObject {
         object,
+        static_meta_bytes: symbols.static_meta_plan.meta_bytes,
         target: target.clone(),
         functions: function_count,
         needs_io_runtime: reach.needs_io_runtime,

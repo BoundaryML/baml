@@ -654,7 +654,8 @@ unsafe fn scan_object_slots(
         | ObjectLayout::Interface
         | ObjectLayout::ImplRule
         | ObjectLayout::ImplRuleTable
-        | ObjectLayout::Package => {}
+        | ObjectLayout::Package
+        | ObjectLayout::TypeAlias => {}
         ObjectLayout::Tombstone => {
             let hdr = unsafe { &*(addr as *const ObjectHeader) };
             panic!(

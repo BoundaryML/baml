@@ -55,6 +55,7 @@ fn alloc_anonymous_rust_class(heap: &Heap) -> ThinPtr<ClassObject> {
         (&raw mut (*prefix).name).write(SharedStr::from("$rust_type"));
         (&raw mut (*prefix).package).write(None);
         (&raw mut (*prefix).namespace_path).write(None);
+        (&raw mut (*prefix).docstring).write(None);
         (&raw mut (*prefix).methods).write(ArenaMap::empty());
         (&raw mut (*prefix).cleanup).write(None);
         (&raw mut (*prefix).attrs).write(ClassAttributes {
@@ -263,6 +264,7 @@ impl Runtime {
             ArenaMap::empty(),
             ArenaMap::empty(),
             ArenaMap::empty(),
+            ArenaMap::empty(),
             None,
             None,
         ));
@@ -280,7 +282,9 @@ impl Runtime {
             None,
             type_args,
             ArenaList::empty(),
+            None,
             capture_count,
+            0,
         ));
         let arena = builder.finish();
         unsafe { self.heap.register_owned_arena(arena, None) };

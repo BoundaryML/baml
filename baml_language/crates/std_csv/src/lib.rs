@@ -20,11 +20,10 @@ use std::{
 
 use baml_native_rt::{
     __glue, Array, Bytes, Map, RawVal,
-    baml_type::{Literal, Name, QualifiedTypeName, RealizedTy, TyTemplate},
+    baml_type::{HeadDisplay, Literal, RealizedTy, TyTemplate},
     heap::{
-        ClassKind, ClassObject, EnumObject, EnumVariantObject, InstanceObject, InterfaceObject,
-        LangPackage, ObjectHeader, ObjectLayout, PackageKind, PackageObject, RustInstanceObject,
-        ThinPtr, TypeHead, TypeObject,
+        ClassKind, ClassObject, EnumObject, EnumVariantObject, InstanceObject, LangPackage,
+        ObjectHeader, ObjectLayout, PackageKind, RustInstanceObject, ThinPtr, TypeHead, TypeObject,
     },
 };
 use num_bigint::BigInt;
@@ -1370,7 +1369,7 @@ struct CellTy {
 #[derive(Clone, Copy)]
 enum CsvTy<'a> {
     Realized(&'a RealizedTy<TypeHead>),
-    Template(&'a TyTemplate),
+    Template(&'a TyTemplate<TypeHead>),
 }
 
 #[allow(unsafe_code)]
@@ -1382,30 +1381,12 @@ fn enum_display_name(en: ThinPtr<EnumObject>) -> String {
 #[inline]
 #[allow(unsafe_code)]
 fn decl_layout(head: &TypeHead) -> ObjectLayout {
-    // SAFETY: `head.declaration` points to a live static object whose header starts with `ObjectHeader`.
-    unsafe { (*head.declaration.addr().as_ptr().cast::<ObjectHeader>()).layout }
+    // SAFETY: `head.declaration()` points to a live static object whose header starts with `ObjectHeader`.
+    unsafe { (*head.declaration().addr().as_ptr().cast::<ObjectHeader>()).layout }
 }
 
-#[allow(unsafe_code)]
 fn type_head_display_name(head: &TypeHead) -> String {
-    match decl_layout(head) {
-        ObjectLayout::Class => {
-            // SAFETY: layout checked as `Class`.
-            let cls = unsafe { head.declaration.cast::<ClassObject>() };
-            class_display_name(cls)
-        }
-        ObjectLayout::Enum => {
-            // SAFETY: layout checked as `Enum`.
-            let en = unsafe { head.declaration.cast::<EnumObject>() };
-            enum_display_name(en)
-        }
-        ObjectLayout::Interface => {
-            // SAFETY: layout checked as `Interface`.
-            let iface = unsafe { head.declaration.cast::<InterfaceObject>() };
-            strip_user_prefix(unsafe { iface.as_ref() }.name())
-        }
-        _ => "<unknown>".to_owned(),
-    }
+    head.head_display_name()
 }
 
 fn format_literal(lit: &Literal) -> String {
@@ -1461,7 +1442,7 @@ fn display_realized_ty(ty: &RealizedTy<TypeHead>) -> String {
     }
 }
 
-fn display_template_ty(ty: &TyTemplate, type_args: &[RealizedTy<TypeHead>]) -> String {
+fn display_template_ty(ty: &TyTemplate<TypeHead>, type_args: &[RealizedTy<TypeHead>]) -> String {
     match ty {
         TyTemplate::Null => "null".to_owned(),
         TyTemplate::Bool => "bool".to_owned(),
@@ -1470,12 +1451,12 @@ fn display_template_ty(ty: &TyTemplate, type_args: &[RealizedTy<TypeHead>]) -> S
         TyTemplate::String => "string".to_owned(),
         TyTemplate::Uint8Array => "uint8array".to_owned(),
         TyTemplate::Bigint => "bigint".to_owned(),
-        TyTemplate::Class(qtn, _)
-        | TyTemplate::Enum(qtn)
-        | TyTemplate::Interface(qtn, _, _)
-        | TyTemplate::TypeAlias(qtn) => strip_user_prefix(&qtn.display_name()),
-        TyTemplate::EnumVariant(qtn, variant) => {
-            format!("{}.{variant}", strip_user_prefix(&qtn.display_name()))
+        TyTemplate::Class(head, _)
+        | TyTemplate::Enum(head)
+        | TyTemplate::Interface(head, _, _)
+        | TyTemplate::TypeAlias(head) => type_head_display_name(head),
+        TyTemplate::EnumVariant(head, variant) => {
+            format!("{}.{variant}", type_head_display_name(head))
         }
         TyTemplate::TypeArgRef(idx) => type_args
             .get(*idx as usize)
@@ -1520,71 +1501,6 @@ fn display_csv_ty(ty: CsvTy<'_>, type_args: &[RealizedTy<TypeHead>]) -> String {
         CsvTy::Realized(r) => display_realized_ty(r),
         CsvTy::Template(t) => display_template_ty(t, type_args),
     }
-}
-
-fn time_class_for_qtn(qtn: &QualifiedTypeName) -> Option<TimeClass> {
-    if qtn.key().as_name().as_str() != "baml" {
-        return None;
-    }
-    if qtn.namespace().len() == 1 && qtn.namespace()[0].as_str() == "time" {
-        return match qtn.name().as_str() {
-            "Instant" => Some(TimeClass::Instant),
-            "PlainDate" => Some(TimeClass::PlainDate),
-            "PlainDateTime" => Some(TimeClass::PlainDateTime),
-            _ => None,
-        };
-    }
-    None
-}
-
-#[allow(unsafe_code)]
-fn resolve_enum_in_packages(
-    owner_pkg: Option<ThinPtr<PackageObject>>,
-    qtn: &QualifiedTypeName,
-) -> Option<ThinPtr<EnumObject>> {
-    let owner_pkg = owner_pkg?;
-    let target_pkg = qtn.key().as_name().as_str();
-    let target_ns = qtn
-        .namespace()
-        .iter()
-        .map(Name::as_str)
-        .collect::<Vec<_>>()
-        .join(".");
-    let target_name = qtn.name().as_str();
-
-    let search_pkg = |pkg: &PackageObject| -> Option<ThinPtr<EnumObject>> {
-        if &*pkg.claimed_name != target_pkg {
-            return None;
-        }
-        // SAFETY: `pkg.enums` is stored in the live static `PackageArena`.
-        let entries = unsafe { pkg.enums.as_slice_unchecked() };
-        for (local, en) in entries {
-            if &*local.name == target_name && *local.namespace == target_ns {
-                return Some(*en);
-            }
-        }
-        None
-    };
-
-    // SAFETY: `owner_pkg` points to a live static `PackageObject`.
-    let root_pkg = unsafe { owner_pkg.as_ref() };
-    if let Some(en) = search_pkg(&root_pkg) {
-        return Some(en);
-    }
-    // SAFETY: `root_pkg.dependencies` is stored in the live static `PackageArena`.
-    let deps = unsafe { root_pkg.dependencies.as_slice_unchecked() };
-    for edge in deps {
-        // SAFETY: `edge.target` points to a live static object in the program arena.
-        let layout = unsafe { (*edge.target.addr().as_ptr().cast::<ObjectHeader>()).layout };
-        if layout == ObjectLayout::Package {
-            // SAFETY: layout checked as `Package`.
-            let dep_pkg = unsafe { edge.target.cast::<PackageObject>().as_ref() };
-            if let Some(en) = search_pkg(&dep_pkg) {
-                return Some(en);
-            }
-        }
-    }
-    None
 }
 
 fn unwrap_nullable_csv_ty<'a>(
@@ -1646,11 +1562,7 @@ fn unwrap_nullable_csv_ty<'a>(
 }
 
 #[allow(unsafe_code)]
-fn classify_csv_ty(
-    ty: CsvTy<'_>,
-    type_args: &[RealizedTy<TypeHead>],
-    owner_pkg: Option<ThinPtr<PackageObject>>,
-) -> Result<CellTy, String> {
+fn classify_csv_ty(ty: CsvTy<'_>, type_args: &[RealizedTy<TypeHead>]) -> Result<CellTy, String> {
     let (nullable, base) = unwrap_nullable_csv_ty(ty, type_args);
     let target = match base {
         CsvTy::Realized(r) => match r {
@@ -1667,7 +1579,7 @@ fn classify_csv_ty(
                     ));
                 }
                 // SAFETY: layout checked as `Enum`.
-                let en = unsafe { head.declaration.cast::<EnumObject>() };
+                let en = unsafe { head.declaration().cast::<EnumObject>() };
                 Target::Enum(en)
             }
             RealizedTy::Class(head, _) => {
@@ -1678,7 +1590,7 @@ fn classify_csv_ty(
                     ));
                 }
                 // SAFETY: layout checked as `Class`.
-                let cls = unsafe { head.declaration.cast::<ClassObject>() };
+                let cls = unsafe { head.declaration().cast::<ClassObject>() };
                 match time_class_for(cls) {
                     Some(tc) => Target::Time(tc),
                     None => {
@@ -1702,24 +1614,36 @@ fn classify_csv_ty(
             TyTemplate::Bigint => Target::Bigint,
             TyTemplate::Float => Target::Float,
             TyTemplate::Bool => Target::Bool,
-            TyTemplate::Enum(qtn) => match resolve_enum_in_packages(owner_pkg, qtn) {
-                Some(en) => Target::Enum(en),
-                None => {
+            TyTemplate::Enum(head) => {
+                if decl_layout(head) != ObjectLayout::Enum {
                     return Err(format!(
                         "type `{}` is not cell-decodable",
                         display_csv_ty(base, type_args)
                     ));
                 }
-            },
-            TyTemplate::Class(qtn, _) => match time_class_for_qtn(qtn) {
-                Some(tc) => Target::Time(tc),
-                None => {
+                // SAFETY: layout checked as `Enum`.
+                let en = unsafe { head.declaration().cast::<EnumObject>() };
+                Target::Enum(en)
+            }
+            TyTemplate::Class(head, _) => {
+                if decl_layout(head) != ObjectLayout::Class {
                     return Err(format!(
                         "type `{}` is not cell-decodable",
                         display_csv_ty(base, type_args)
                     ));
                 }
-            },
+                // SAFETY: layout checked as `Class`.
+                let cls = unsafe { head.declaration().cast::<ClassObject>() };
+                match time_class_for(cls) {
+                    Some(tc) => Target::Time(tc),
+                    None => {
+                        return Err(format!(
+                            "type `{}` is not cell-decodable",
+                            display_csv_ty(base, type_args)
+                        ));
+                    }
+                }
+            }
             _ => {
                 return Err(format!(
                     "type `{}` is not cell-decodable",
@@ -1735,7 +1659,7 @@ fn classify_cell_ty(ty: Option<&TypeObject>) -> Result<CellTy, String> {
     let Some(ty) = ty else {
         return Err("type `unknown` is not cell-decodable".to_owned());
     };
-    classify_csv_ty(CsvTy::Realized(&ty.ty), &[], None)
+    classify_csv_ty(CsvTy::Realized(&ty.ty), &[])
 }
 
 enum Conv<'s> {
@@ -1919,21 +1843,20 @@ fn decode_record_to_instance<'s>(
         ));
     }
     // SAFETY: layout checked as `Class`.
-    let class = unsafe { head.declaration.cast::<ClassObject>() };
+    let class = unsafe { head.declaration().cast::<ClassObject>() };
     // SAFETY: `class` points to a live static `ClassObject`.
     let cls_ref = unsafe { class.as_ref() };
     let key = class_display_name(class);
     if cls_ref.kind().contains(ClassKind::RUST) {
         return Err(ErrInfo::new(ErrorKind::Options, runtime_owned_target(&key)));
     }
-    let owner_pkg = *cls_ref.package();
     let fields = cls_ref.fields();
 
     let mut field_roots: Vec<Root<'s, Any>> = Vec::with_capacity(fields.len());
 
     for (fi, fd) in fields.iter().enumerate() {
         let fname: &str = &fd.name;
-        let cell_ty = match classify_csv_ty(CsvTy::Template(&fd.ty), type_args, owner_pkg) {
+        let cell_ty = match classify_csv_ty(CsvTy::Template(&fd.ty), type_args) {
             Ok(ct) => ct,
             Err(msg) => {
                 return Err(ErrInfo::new(
@@ -2656,7 +2579,7 @@ impl crate::bindings::csv::Rust for Natives {
         }
 
         // SAFETY: layout checked as `Class`.
-        let cls = unsafe { head.declaration.cast::<ClassObject>() };
+        let cls = unsafe { head.declaration().cast::<ClassObject>() };
         // SAFETY: `cls` points to a live static `ClassObject`.
         let cls_ref = unsafe { cls.as_ref() };
         let key = class_display_name(cls);
@@ -2667,12 +2590,11 @@ impl crate::bindings::csv::Rust for Natives {
             ));
         }
 
-        let owner_pkg = *cls_ref.package();
         let header = reader_state_of(cx, &r).and_then(|st| st.0.lock().header.clone());
 
         for fd in cls_ref.fields() {
             let fname: &str = &fd.name;
-            let cell_ty = match classify_csv_ty(CsvTy::Template(&fd.ty), type_args, owner_pkg) {
+            let cell_ty = match classify_csv_ty(CsvTy::Template(&fd.ty), type_args) {
                 Ok(c) => c,
                 Err(msg) => {
                     return Err(throw_info(
@@ -2902,7 +2824,7 @@ impl crate::bindings::csv::Rust for Natives {
             .and_then(|ty_obj| match &ty_obj.ty {
                 RealizedTy::Class(head, _) if decl_layout(head) == ObjectLayout::Class => {
                     // SAFETY: layout checked as `Class`.
-                    let cls = unsafe { head.declaration.cast::<ClassObject>() };
+                    let cls = unsafe { head.declaration().cast::<ClassObject>() };
                     // SAFETY: `cls` points to a live static `ClassObject`.
                     let cls_ref = unsafe { cls.as_ref() };
                     if cls_ref.kind().contains(ClassKind::RUST) {
