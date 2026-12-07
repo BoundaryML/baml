@@ -279,6 +279,32 @@ fn error_cases() {
             && matches!(&r, Err(rt::Error::Panic { message, .. }) if message == "<baml.panics.DivisionByZero>"),
         &r,
     );
+    // An index out of range and a missing map key are panics of their
+    // `baml.panics` classes, with their fields, as today.
+    let r = index_of_sync(vec![1, 2], 5);
+    check(
+        "index out of range is a panic with a class",
+        panic_class(&r).as_deref() == Some("baml.panics.IndexOutOfBounds")
+            && matches!(&r, Err(rt::Error::Panic { message, thrown, .. })
+                if message == "<baml.panics.IndexOutOfBounds>"
+                    && *thrown.value() == rt::Value::Instance {
+                        class: "baml.panics.IndexOutOfBounds".into(),
+                        fields: vec![("index".into(), rt::Value::Int(5)), ("length".into(), rt::Value::Int(2))],
+                    }),
+        &r,
+    );
+    let r = value_at_sync(Default::default(), "zz".into());
+    check(
+        "missing map key is a panic with a class",
+        panic_class(&r).as_deref() == Some("baml.panics.MapKeyNotFound")
+            && matches!(&r, Err(rt::Error::Panic { message, thrown, .. })
+                if message == "<baml.panics.MapKeyNotFound>"
+                    && *thrown.value() == rt::Value::Instance {
+                        class: "baml.panics.MapKeyNotFound".into(),
+                        fields: vec![("key".into(), rt::Value::String("zz".into()))],
+                    }),
+        &r,
+    );
     // A class of the program's own thrown through a callback where it is
     // not declared: named as today, under `user.`.
     let r = nested_divide_sync(

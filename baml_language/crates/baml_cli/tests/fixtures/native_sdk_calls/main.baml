@@ -17,6 +17,10 @@ function echo_int(x: int) -> int throws never { x }
 
 function divide(a: int, b: int) -> int { a / b }
 
+function index_of(xs: int[], i: int) -> int { xs[i] }
+
+function value_at(m: map<string, int>, k: string) -> int { m[k] }
+
 function nap(ms: int) -> int {
   baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
   ms
