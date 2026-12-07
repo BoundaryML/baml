@@ -203,6 +203,11 @@ pub struct Function {
     pub type_param_names: Vec<String>,
     /// The uniform C-ABI entry the engine calls.
     pub trampoline: TrampolineFn,
+    /// A derived function (`baml_lib_instantiate`): the generic function it
+    /// instantiates and its type arguments, passed as type objects to the
+    /// generic's `trampoline` at every call. Its own signature is already
+    /// substituted and its `type_params` is 0.
+    pub instance_of: Option<(FuncId, Vec<Ty>)>,
 }
 
 pub enum TypeKind {
@@ -256,6 +261,14 @@ pub struct Program {
     interfaces: HashMap<TypeId, ThinPtr<InterfaceObject>>,
     /// The program's recursive aliases, by [`Ty::Alias`] index.
     pub aliases: Vec<AliasDef>,
+    /// Derived functions (`baml_lib_instantiate`), ids `functions.len()..`.
+    /// Append-only: a function, once added, stays at its address until the
+    /// program is dropped, so `function()` can hand out references to it.
+    #[allow(
+        clippy::vec_box,
+        reason = "each function keeps its address while the list grows (`function` hands out references)"
+    )]
+    derived: std::sync::Mutex<Vec<Box<Function>>>,
 }
 
 // SAFETY: every pointer here targets immutable static objects of the program.
@@ -361,6 +374,7 @@ impl Program {
                 type_params: type_param_names.len() as u32,
                 type_param_names,
                 trampoline: f.trampoline,
+                instance_of: None,
             });
         }
         b.finish_pending();
@@ -401,6 +415,7 @@ impl Program {
             by_name,
             interfaces: b.interfaces,
             aliases,
+            derived: std::sync::Mutex::new(Vec::new()),
         })
     }
 
@@ -419,7 +434,36 @@ impl Program {
     }
 
     pub fn function(&self, id: FuncId) -> Option<&Function> {
-        self.functions.get(id as usize)
+        if let Some(f) = self.functions.get(id as usize) {
+            return Some(f);
+        }
+        let i = (id as usize).checked_sub(self.functions.len())?;
+        let derived = self
+            .derived
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let f: *const Function = &raw const **derived.get(i)?;
+        // SAFETY: derived functions are boxed and never removed or moved
+        // before the program is dropped (see `derived`).
+        Some(unsafe { &*f })
+    }
+
+    /// Adds a derived function; returns its id.
+    pub fn add_derived(&self, f: Function) -> FuncId {
+        let mut derived = self
+            .derived
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        derived.push(Box::new(f));
+        (self.functions.len() + derived.len() - 1) as FuncId
+    }
+
+    /// How many derived functions exist.
+    pub fn derived_count(&self) -> usize {
+        self.derived
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
     }
 
     pub fn type_def(&self, id: TypeId) -> &TypeDef {
@@ -1440,6 +1484,7 @@ mod tests {
             by_name,
             interfaces: HashMap::default(),
             aliases: Vec::new(),
+            derived: std::sync::Mutex::new(Vec::new()),
         }
     }
 

@@ -37,6 +37,7 @@ pub(crate) const BOUNDARY_EXPORTS: &[&str] = &[
     "baml_lib_interface_digest",
     "baml_lib_host_reply",
     "baml_lib_reply_sync",
+    "baml_lib_instantiate",
 ];
 
 /// `--boundary-lib`, then `BAML_BOUNDARY_LIB`, then next to the runtime library.

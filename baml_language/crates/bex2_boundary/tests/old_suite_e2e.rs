@@ -6836,7 +6836,6 @@ fn shared_released_function_value_arguments_are_counted() {
 /// refused and its tokens are reported.
 #[cfg(all(target_arch = "aarch64", debug_assertions))]
 #[test]
-#[ignore = "track B: a target-kind-1 call refused because its handle was released before submit must report the host value tokens in its arguments (scan::callable_args with a FnTy of no params reads them plain); token 9301 gets no HOST_VALUE_DROPPED"]
 fn shared_function_value_released_while_decoding() {
     run_child_test(
         "child_released_while_decoding",
