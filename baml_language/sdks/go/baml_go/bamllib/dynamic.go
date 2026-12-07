@@ -618,6 +618,59 @@ func (w *Writer) Any(p *Program, v any, depth int) {
 	}
 }
 
+// JSON writes v, a value at a `json` site, in the self-describing form, as
+// Any does, after refusing a NaN or an infinity anywhere in it with today's
+// Go back end's message (`baml_go.JSON`): JSON has no such numbers.
+func (w *Writer) JSON(p *Program, v any, depth int) {
+	if msg := nonFiniteJSON(reflect.ValueOf(v), "$", depth); msg != "" {
+		w.Failf("%s", msg)
+		return
+	}
+	w.Any(p, v, depth)
+}
+
+// nonFiniteJSON finds the first NaN or infinity in v, a Go JSON value, and
+// says where, in today's words; "" when there is none. Deeper than MaxDepth
+// it stops: Any refuses that.
+func nonFiniteJSON(v reflect.Value, path string, depth int) string {
+	if !v.IsValid() || depth >= MaxDepth {
+		return ""
+	}
+	switch v.Kind() {
+	case reflect.Interface, reflect.Pointer:
+		if v.IsNil() {
+			return ""
+		}
+		return nonFiniteJSON(v.Elem(), path, depth+1)
+	case reflect.Float32, reflect.Float64:
+		if f := v.Float(); math.IsNaN(f) || math.IsInf(f, 0) {
+			return fmt.Sprintf("encode baml.json.json at %s: non-finite float %v is not JSON", path, f)
+		}
+	case reflect.Slice, reflect.Array:
+		if v.Kind() == reflect.Slice && v.Type().Elem().Kind() == reflect.Uint8 {
+			return ""
+		}
+		for i := 0; i < v.Len(); i++ {
+			if msg := nonFiniteJSON(v.Index(i), fmt.Sprintf("%s[%d]", path, i), depth+1); msg != "" {
+				return msg
+			}
+		}
+	case reflect.Map:
+		keys := v.MapKeys()
+		sort.Slice(keys, func(i, j int) bool { return fmt.Sprint(keys[i].Interface()) < fmt.Sprint(keys[j].Interface()) })
+		for _, k := range keys {
+			at := fmt.Sprintf("%s[%v]", path, k.Interface())
+			if k.Kind() == reflect.String {
+				at = fmt.Sprintf("%s[%q]", path, k.String())
+			}
+			if msg := nonFiniteJSON(v.MapIndex(k), at, depth+1); msg != "" {
+				return msg
+			}
+		}
+	}
+	return ""
+}
+
 func (w *Writer) anyUint(x uint64) {
 	if x > math.MaxInt64 {
 		w.U8(TagBigint)

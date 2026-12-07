@@ -1193,8 +1193,14 @@ impl<'a> NativeRenderer<'a> {
                 if let GoTy::DynamicUnion { key, .. } = ty {
                     self.register_members(key.members(), owner);
                 }
+                // A `json` value refuses NaN and infinities, as today.
+                let write = if matches!(ty, GoTy::Json) {
+                    "JSON"
+                } else {
+                    "Any"
+                };
                 format!(
-                    "{tabs}if {value} == nil {{\n{tabs}\t\u{1}w.Present(false)\n{tabs}}} else {{\n{tabs}\t\u{1}w.Present(true)\n{tabs}\t\u{1}w.Any({NATIVE}.Program, {value}, {depth})\n{tabs}}}\n"
+                    "{tabs}if {value} == nil {{\n{tabs}\t\u{1}w.Present(false)\n{tabs}}} else {{\n{tabs}\t\u{1}w.Present(true)\n{tabs}\t\u{1}w.{write}({NATIVE}.Program, {value}, {depth})\n{tabs}}}\n"
                 )
             }
             GoTy::DynamicUnion { key, .. } if collapses(key.members()) => {
@@ -2319,7 +2325,12 @@ impl<'a> NativeRenderer<'a> {
             GoTy::Bigint | GoTy::Literal(GoLiteral::Bigint(_)) => {
                 tagged("TagBigint", format!("\u{1}w.Bigint({value})"))
             }
-            GoTy::Json | GoTy::DynamicUnion { .. } => {
+            GoTy::Json => {
+                // NaN and infinities are refused, as today.
+                self.native_import();
+                format!("{tabs}\u{1}w.JSON({NATIVE}.Program, {value}, {depth})\n")
+            }
+            GoTy::DynamicUnion { .. } => {
                 self.native_import();
                 format!("{tabs}\u{1}w.Any({NATIVE}.Program, {value}, {depth})\n")
             }
@@ -3737,7 +3748,15 @@ mod tests {
                 BaseName::new("json"),
             )),
         );
-        let pool = SymbolPool::from([llm, media, literal, json]);
+        let json_ty = || {
+            Ty::TypeAlias(Name::new(
+                BaseName::new("baml"),
+                vec![BaseName::new("json")],
+                BaseName::new("json"),
+            ))
+        };
+        let keep = function(&user("keep"), vec![argument("j", json_ty())], Ty::Int);
+        let pool = SymbolPool::from([llm, media, literal, json, keep]);
         let generated = native(&pool);
         let reason = |fqn: &str| -> Option<&SkipWarning> {
             generated.warnings.iter().find(|warning| warning.fqn == fqn)
@@ -3755,6 +3774,8 @@ mod tests {
         let functions = file(&generated, "native_functions.go");
         assert!(functions.contains("func Hello("));
         assert!(functions.contains("func Parse("));
+        // A json argument refuses NaN and infinities, as today.
+        assert!(functions.contains(".JSON("), "{functions}");
         assert!(!functions.contains("func Extract("));
         assert!(!functions.contains("func DescribeImage("));
     }
