@@ -12,8 +12,8 @@ use baml_db::{
     baml_compiler_diagnostics::{Diagnostic, DiagnosticId, DiagnosticPhase, Severity, render},
 };
 use baml_sdkgen_types::{
-    GeneratedOutputFile, Generator, NamingConvention, NamingSupport, OutputType, SkipWarning,
-    write_generated_output,
+    Backend, GeneratedOutputFile, Generator, NamingConvention, NamingSupport, OutputType,
+    SkipWarning, write_generated_output,
 };
 use clap::{
     Args, Subcommand,
@@ -122,6 +122,9 @@ struct GeneratorDef {
     /// another. Other generators leave this unset.
     sdk_import_path: Option<String>,
     max_typed_union_arity: usize,
+    /// `backend`: which runtime the SDK calls. Only Go has the native back
+    /// end.
+    backend: Backend,
 }
 
 impl AddGeneratorArgs {
@@ -541,10 +544,14 @@ impl GenerateArgs {
                         .collect()
                 }
                 OutputType::Go => {
-                    let generated = sdkgen_go::try_to_source_code_with_bytecode_and_metadata_and_options(
+                    // `baml pack --native --shared` names the library after the
+                    // project; the native package looks for that name.
+                    let library_name =
+                        crate::project_load::resolve_project_name(cx.project_dir.as_deref()).ok();
+                    let generated = sdkgen_go::try_to_source_code_with_backend(
                         &pool,
                         &baml_bytecode,
-                        &embedded_baml_toml,
+                        Some(&embedded_baml_toml),
                         &sdkgen_go::GoGenOptions {
                             naming_convention: generator.naming_convention,
                             sdk_import_path: generator
@@ -557,6 +564,8 @@ impl GenerateArgs {
                                 .unwrap_or(sdkgen_go::DEFAULT_PACKAGE_NAME),
                             max_typed_union_arity: generator.max_typed_union_arity,
                         },
+                        generator.backend,
+                        library_name.as_deref(),
                     )
                     .map_err(|error| anyhow!("failed to generate Go SDK: {error}"))?;
                     report_skipped(&reporter, "Go", &generated.warnings, self.show_all_skips);
@@ -831,6 +840,50 @@ fn discover_generators(root: &Path) -> (Vec<GeneratorDef>, Vec<Diagnostic>) {
             }
             sdkgen_go::DEFAULT_MAX_TYPED_UNION_ARITY
         };
+        let backend = match generator.backend.as_ref() {
+            None => Backend::Bridge,
+            Some(value) => match value.get_ref().parse::<Backend>() {
+                Ok(Backend::Native) if !matches!(output_type, Some(OutputType::Go) | None) => {
+                    diags.push(
+                        Diagnostic::error(
+                            DiagnosticId::InvalidGeneratorPropertyValue,
+                            format!(
+                                "generator `{name}`: `backend = \"native\"` is supported for \"go\" only"
+                            ),
+                        )
+                        .with_primary(
+                            Span {
+                                file_id: manifest_file_id(),
+                                range: to_text_range(value.span()),
+                            },
+                            "use the default backend for this target",
+                        )
+                        .with_phase(DiagnosticPhase::Validation),
+                    );
+                    continue;
+                }
+                Ok(backend) => backend,
+                Err(_) => {
+                    diags.push(
+                        Diagnostic::error(
+                            DiagnosticId::InvalidGeneratorPropertyValue,
+                            format!(
+                                "generator `{name}` has an invalid `backend`; expected \"bridge\" or \"native\""
+                            ),
+                        )
+                        .with_primary(
+                            Span {
+                                file_id: manifest_file_id(),
+                                range: to_text_range(value.span()),
+                            },
+                            "expected \"bridge\" or \"native\"",
+                        )
+                        .with_phase(DiagnosticPhase::Validation),
+                    );
+                    continue;
+                }
+            },
+        };
         let package_name = match (output_type, generator.package_name.as_ref()) {
             (Some(output_type), Some(value)) => {
                 parse_package_name(name, output_type, value, &mut diags)
@@ -924,6 +977,7 @@ fn discover_generators(root: &Path) -> (Vec<GeneratorDef>, Vec<Diagnostic>) {
             naming_convention,
             sdk_import_path,
             max_typed_union_arity,
+            backend,
         });
     }
 

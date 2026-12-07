@@ -177,6 +177,32 @@ pub fn run_go_test(fixture: &str) {
     );
 }
 
+/// Type-check the fixture's package generated with `backend = "native"`
+/// (`generated/native_sdk`), with cgo off: it must build with no C compiler.
+pub fn run_go_vet_native(fixture: &str) {
+    let manifest = PathBuf::from(
+        env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR not set; run via `cargo test`"),
+    );
+    let dir = manifest.join(fixture).join("generated");
+    let workspace_root = workspace_root_from_manifest(&manifest);
+    let go = resolve_mise_tool("go").unwrap_or_else(|_| PathBuf::from("go"));
+
+    run_command(
+        Command::new(&go)
+            .args(["vet", "./native_sdk/..."])
+            .current_dir(&dir)
+            .env_remove("GOROOT")
+            .env("CGO_ENABLED", "0")
+            .env("GOCACHE", workspace_root.join("target/go-build-cache"))
+            .env("GOMODCACHE", workspace_root.join("target/go-mod-cache"))
+            .env("GOFLAGS", "-modcacherw"),
+        &format!(
+            "fixture `{fixture}` `{}` vet ./native_sdk/...",
+            go.display()
+        ),
+    );
+}
+
 fn go_runtime_library(workspace_root: &Path) -> PathBuf {
     let filename = if cfg!(target_os = "macos") {
         "libbridge_cffi.dylib"
@@ -1119,6 +1145,13 @@ pub mod go {
                     fn go_test() {
                         $crate::run_go_test(stringify!($name));
                     }
+
+                    /// The full fixture generated with `backend = "native"`
+                    /// type-checks (no library needed).
+                    #[test]
+                    fn native_vet() {
+                        $crate::run_go_vet_native(stringify!($name));
+                    }
                 }
             )+
 
@@ -1130,6 +1163,14 @@ pub mod go {
                     }
                 }
             )*
+
+            /// The synthetic native fixture type-checks too.
+            mod native_edges_vet {
+                #[test]
+                fn native_vet() {
+                    $crate::run_go_vet_native("native_edges");
+                }
+            }
         };
     }
 
