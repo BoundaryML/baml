@@ -1197,11 +1197,22 @@ impl Library {
             }
             // The declared type of the function value, while the handle still
             // names one with an exact type (released or not).
+            // Without one (released, freed or never a function), every
+            // value is read as `unknown`: the tokens in bytes the library
+            // took are still reported.
             TARGET_CALLABLE => match self.handles.origin(target) {
                 Some(Origin::Typed(Ty::Function(f))) => {
                     scan::callable_args(&self.program, &f, args)
                 }
-                _ => return,
+                _ => scan::callable_args(
+                    &self.program,
+                    &FnTy {
+                        params: Vec::new(),
+                        ret: Ty::Unknown,
+                        throws: Ty::Unknown,
+                    },
+                    args,
+                ),
             },
             _ => return,
         };
