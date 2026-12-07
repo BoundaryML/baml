@@ -49,11 +49,11 @@ use crate::{
     deadline::DeadlineTimer,
     decode::{Inputs, decode_arguments},
     describe,
-    encode::{Encoder, ThrownKind, classify_thrown},
-    engine::{CallBody, CallCtl, Cx, Engine, Outcome, ProgramTables},
-    handles::{HandleTable, Pinned},
-    hostfn::{HostRegistry, HostSink, ReplySlot},
-    hostvalue::DropSink,
+    encode::{Encoder, ThrownKind, classify_thrown, contract_violation},
+    engine::{CallBody, CallCtl, Cx, Engine, Outcome, ProgramTables, Refusal},
+    handles::{Accepted, HandleTable, Pinned},
+    hostfn::{HostRegistry, HostSink, ReplySlot, Violation},
+    hostvalue::{DropSink, HostValueHold, install_drop_sink},
     manifest::Manifest,
     program::{FuncId, Program},
     scan,
@@ -97,6 +97,10 @@ pub const EVENT_UNHANDLED: u32 = 4;
 /// The library let go of a host value (`host_fn` = its token).
 pub const EVENT_HOST_VALUE_DROPPED: u32 = 5;
 
+/// Holds on the host values a result's bytes name: their dropped events
+/// wait until the host has the bytes (README, "Host values").
+pub type Holds = Vec<HostValueHold>;
+
 pub struct Event {
     pub call: u64,
     pub kind: u32,
@@ -104,10 +108,16 @@ pub struct Event {
     pub bytes: Vec<u8>,
     pub reply: u64,
     pub host_fn: u64,
+    /// Dropped once the event is popped (outside the queue lock).
+    pub holds: Holds,
 }
 
 impl Event {
     pub fn finished(call: u64, status: Status, bytes: Vec<u8>) -> Self {
+        Self::finished_held(call, status, bytes, Vec::new())
+    }
+
+    pub fn finished_held(call: u64, status: Status, bytes: Vec<u8>, holds: Holds) -> Self {
         Self {
             call,
             kind: EVENT_FINISHED,
@@ -115,6 +125,7 @@ impl Event {
             bytes,
             reply: 0,
             host_fn: 0,
+            holds,
         }
     }
 
@@ -243,6 +254,7 @@ impl DropSink for EventSink {
             bytes: Vec::new(),
             reply: 0,
             host_fn: token,
+            holds: Vec::new(),
         });
     }
 
@@ -254,6 +266,7 @@ impl DropSink for EventSink {
             bytes: Vec::new(),
             reply: 0,
             host_fn,
+            holds: Vec::new(),
         });
     }
 }
@@ -272,13 +285,14 @@ pub enum SyncOutcome {
         call: u64,
         status: Status,
         bytes: Vec<u8>,
+        holds: Holds,
     },
     HostCall(HostCallMsg),
 }
 
 #[derive(Default)]
 struct SyncState {
-    result: Option<(Status, Vec<u8>)>,
+    result: Option<(Status, Vec<u8>, Holds)>,
     host_calls: VecDeque<HostCallMsg>,
     /// Shutdown ended the call: the waiter returns at once.
     shut_down: bool,
@@ -303,14 +317,18 @@ pub struct SyncSlot {
 }
 
 impl SyncSlot {
-    fn fill(&self, status: Status, bytes: Vec<u8>, cut: bool) {
+    fn fill(&self, status: Status, bytes: Vec<u8>, holds: Holds, cut: bool) {
         let mut st = lock(&self.state);
-        if st.result.is_none() && !st.done {
-            st.result = Some((status, bytes));
-        }
+        let unused = if st.result.is_none() && !st.done {
+            st.result = Some((status, bytes, holds));
+            None
+        } else {
+            Some(holds)
+        };
         st.cut |= cut;
         let wake = st.waiters != 0;
         drop(st);
+        drop(unused);
         if wake {
             self.cv.notify_all();
         }
@@ -330,7 +348,7 @@ impl SyncSlot {
         let mut st = lock(&self.state);
         st.shut_down = true;
         if st.result.is_none() {
-            st.result = Some((Status::Cancelled, Vec::new()));
+            st.result = Some((Status::Cancelled, Vec::new(), Vec::new()));
         }
         drop(st);
         self.cv.notify_all();
@@ -385,7 +403,7 @@ pub struct Library {
     pub events: Arc<EventSink>,
     running: Mutex<HashMap<u64, CallEntry>>,
     deadlines: Arc<DeadlineTimer>,
-    kept: Mutex<HashMap<u64, Vec<u8>>>,
+    kept: Mutex<HashMap<u64, (Vec<u8>, Holds)>>,
     replies: Mutex<HashMap<u64, ReplyEntry>>,
     pub generation: u64,
     max_calls: usize,
@@ -419,6 +437,21 @@ impl HostSink for Router {
             return 0;
         };
         lib.post_host_call(call, host_fn, args, slot)
+    }
+
+    fn refuse_call(&self, call: u64, why: &Violation) -> bool {
+        let Some(lib) = self.0.upgrade() else {
+            return false;
+        };
+        lib.refuse_call(
+            call,
+            Refusal {
+                message: why.message.clone(),
+                violation: why.violation,
+                class_name: why.class_name.clone(),
+                language: why.language.clone(),
+            },
+        )
     }
 }
 
@@ -484,6 +517,7 @@ impl Library {
             stat_refused_full: AtomicU64::new(0),
         });
         HostRegistry::install(program, handles, Arc::new(Router(Arc::downgrade(&lib))));
+        install_drop_sink(Some(Arc::clone(&lib.events) as Arc<dyn DropSink>));
         Ok(lib)
     }
 
@@ -507,6 +541,7 @@ impl Library {
         }
         self.deadlines.shutdown();
         HostRegistry::uninstall();
+        install_drop_sink(None);
         self.engine.shutdown();
         // Every call still in the table is waiting (or was never started):
         // a blocked sync thread returns Cancelled; async calls end without
@@ -684,6 +719,7 @@ impl Library {
             call,
             status: Status::Refused,
             bytes: why.into_bytes(),
+            holds: Vec::new(),
         };
         // Counted until the call is handed over or its inline run returns:
         // `stop` waits for that, so it never stops a call that computes.
@@ -748,24 +784,28 @@ impl Library {
         let mut st = lock(&slot.state);
         loop {
             if st.shut_down {
-                let (status, bytes) = st.result.take().unwrap_or((Status::Cancelled, Vec::new()));
+                let (status, bytes, holds) =
+                    st.result
+                        .take()
+                        .unwrap_or((Status::Cancelled, Vec::new(), Vec::new()));
                 return SyncOutcome::Finished {
                     call,
                     status,
                     bytes,
+                    holds,
                 };
             }
             if let Some(msg) = self.next_host_call(slot, &mut st) {
                 return SyncOutcome::HostCall(msg);
             }
-            if let Some((status, bytes)) = st.result.take() {
+            if let Some((status, bytes, holds)) = st.result.take() {
                 drop(st);
                 // Stop routing host calls here, then serve any that slipped in
                 // (they are pushed under the `running` lock).
                 let entry = lock(&self.running).remove(&call);
                 let mut st = lock(&slot.state);
                 if let Some(msg) = self.next_host_call(slot, &mut st) {
-                    st.result = Some((status, bytes));
+                    st.result = Some((status, bytes, holds));
                     drop(st);
                     if let Some(entry) = entry {
                         lock(&self.running).insert(call, entry);
@@ -782,6 +822,7 @@ impl Library {
                     call,
                     status,
                     bytes,
+                    holds,
                 };
             }
             if st.done {
@@ -789,6 +830,7 @@ impl Library {
                     call,
                     status: Status::Refused,
                     bytes: b"another thread waiting for this call took its result".to_vec(),
+                    holds: Vec::new(),
                 };
             }
             st.waiters += 1;
@@ -839,7 +881,8 @@ impl Library {
                 return Err(ReplyError::Unknown);
             }
             // Arguments kept for `take` are not needed once answered.
-            drop(lock(&self.kept).remove(&reply));
+            let forgotten = lock(&self.kept).remove(&reply);
+            drop(forgotten);
             // After a cause ended the call nobody reads the answer; the
             // call's end is still collected below.
             let _ = entry.slot.answer(status, bytes.to_vec());
@@ -912,6 +955,7 @@ impl Library {
             bytes: msg.bytes,
             reply,
             host_fn,
+            holds: Vec::new(),
         });
         reply
     }
@@ -950,21 +994,25 @@ impl Library {
         ctl.is_some_and(|c| c.refuse(&self.engine, why))
     }
 
-    /// Keeps a `call_sync` result (or host call arguments) that did not fit.
-    pub fn keep(&self, id: u64, bytes: Vec<u8>) {
-        lock(&self.kept).insert(id, bytes);
+    /// Keeps a `call_sync` result (or host call arguments) that did not fit,
+    /// with the holds on the host values it names.
+    pub fn keep(&self, id: u64, bytes: Vec<u8>, holds: Holds) {
+        let old = lock(&self.kept).insert(id, (bytes, holds));
+        drop(old);
     }
 
     /// `baml_lib_take`: `Some(Ok(len))` copied, `Some(Err(len))` too small.
     pub fn take(&self, id: u64, out: &mut [u8]) -> Option<Result<usize, usize>> {
         let mut k = lock(&self.kept);
-        let bytes = k.get(&id)?;
+        let (bytes, _) = k.get(&id)?;
         if bytes.len() > out.len() {
             return Some(Err(bytes.len()));
         }
-        let bytes = k.remove(&id).expect("present");
+        let (bytes, holds) = k.remove(&id).expect("present");
+        // The holds go after the lock: a last one posts a dropped event.
         drop(k);
         out[..bytes.len()].copy_from_slice(&bytes);
+        drop(holds);
         Some(Ok(bytes.len()))
     }
 
@@ -1002,21 +1050,21 @@ impl Library {
         call: u64,
         ctl: &CallCtl,
         delivery: Delivery,
-        status: Status,
-        bytes: Vec<u8>,
+        (status, bytes, holds): (Status, Vec<u8>, Holds),
     ) {
         self.in_flight.fetch_sub(1, Ordering::AcqRel);
         // The call is over: its deadline entry goes now, not when it is due.
         self.deadlines.disarm(ctl);
         let cut = ctl.cause() != CAUSE_NONE;
         match delivery {
-            Delivery::Waiter(slot) => slot.fill(status, bytes, cut),
+            Delivery::Waiter(slot) => slot.fill(status, bytes, holds, cut),
             Delivery::Queue => {
                 lock(&self.running).remove(&call);
                 if cut {
                     self.forget_event_replies(call);
                 }
-                self.events.push(Event::finished(call, status, bytes));
+                self.events
+                    .push(Event::finished_held(call, status, bytes, holds));
             }
         }
     }
@@ -1083,14 +1131,28 @@ fn debug_panic(finish: bool, func: &str) {
     let _ = (finish, func);
 }
 
-/// The status of a call that a cause ended, whatever its task did after.
-fn ended_by(cause: u32, ctl: &CallCtl) -> Option<(Status, Vec<u8>)> {
+/// The status of a call that a cause ended, whatever its task did after. A
+/// host reply that broke the function type (a contract violation) ends it
+/// Panicked with `baml.panics.HostContractViolation`; any other refusal ends
+/// it Refused with the message.
+fn ended_by(cause: u32, ctl: &CallCtl, program: &Program) -> Option<(Status, Vec<u8>, Holds)> {
     match cause {
-        CAUSE_CANCELLED => Some((Status::Cancelled, Vec::new())),
-        CAUSE_TIMED_OUT => Some((Status::TimedOut, Vec::new())),
-        // Phase 2 makes a contract violation a `HostContractViolation`
-        // instance (status Panicked); until then the message.
-        CAUSE_REFUSED => Some((Status::Refused, ctl.refusal().message.into_bytes())),
+        CAUSE_CANCELLED => Some((Status::Cancelled, Vec::new(), Vec::new())),
+        CAUSE_TIMED_OUT => Some((Status::TimedOut, Vec::new(), Vec::new())),
+        CAUSE_REFUSED => {
+            let r = ctl.refusal();
+            Some(if r.violation {
+                let bytes = contract_violation(
+                    program,
+                    &r.message,
+                    r.class_name.as_deref(),
+                    r.language.as_deref(),
+                );
+                (Status::Panicked, bytes, Vec::new())
+            } else {
+                (Status::Refused, r.message.into_bytes(), Vec::new())
+            })
+        }
         _ => None,
     }
 }
@@ -1128,65 +1190,66 @@ impl CallReq {
             .report_unread_args(self.call, TARGET_EXPORT, u64::from(self.func), &self.args);
     }
 
-    /// Status and bytes of a finished call (README, "Results").
-    fn status_of(&self, outcome: Outcome) -> (Status, Vec<u8>) {
+    /// Status, bytes and holds of a finished call (README, "Results").
+    fn status_of(&self, outcome: Outcome) -> (Status, Vec<u8>, Holds) {
         let lib = &self.lib;
+        let program = &lib.program;
         let cause = self.ctl.cause();
-        let f = lib.program.function(self.func).expect("checked at submit");
+        let f = program.function(self.func).expect("checked at submit");
         let enc = Encoder {
-            program: &lib.program,
+            program,
             handles: &lib.handles,
         };
+        let refused = |why: String| (Status::Refused, why.into_bytes(), Vec::new());
         // A refused host reply ends the call whatever its code did after.
         if cause == CAUSE_REFUSED
-            && let Some(end) = ended_by(cause, &self.ctl)
+            && let Some(end) = ended_by(cause, &self.ctl, program)
         {
             return end;
         }
         match outcome {
-            Outcome::CancelledBeforeStart => {
-                ended_by(cause, &self.ctl).unwrap_or((Status::Cancelled, Vec::new()))
-            }
+            Outcome::CancelledBeforeStart => ended_by(cause, &self.ctl, program).unwrap_or((
+                Status::Cancelled,
+                Vec::new(),
+                Vec::new(),
+            )),
             // A cancel that reached the call before its arguments were
             // refused still ends it Cancelled.
             Outcome::Refused(why) => {
-                ended_by(cause, &self.ctl).unwrap_or((Status::Refused, why.into_bytes()))
+                ended_by(cause, &self.ctl, program).unwrap_or_else(|| refused(why))
             }
             Outcome::Returned(v) => {
                 let mut out = Vec::new();
-                match enc.result(&f.returns, v, &mut out) {
-                    Ok(()) => (Status::Returned, out),
-                    Err(e) => (
-                        Status::Refused,
-                        format!("cannot copy the result: {e}").into_bytes(),
-                    ),
+                match enc.result_held(&f.returns, v, &mut out) {
+                    Ok(holds) => (Status::Returned, out, holds),
+                    Err(e) => refused(format!("cannot copy the result: {e}")),
                 }
             }
             // The cancellation a cause raised where the code waited ended it.
             Outcome::Threw {
                 cancelled: true, ..
-            } if cause != CAUSE_NONE => {
-                ended_by(cause, &self.ctl).unwrap_or((Status::Cancelled, Vec::new()))
-            }
+            } if cause != CAUSE_NONE => ended_by(cause, &self.ctl, program).unwrap_or((
+                Status::Cancelled,
+                Vec::new(),
+                Vec::new(),
+            )),
             Outcome::Threw { value, .. } => {
                 let kind = classify_thrown(value);
                 if let ThrownKind::Exited(code) = kind {
-                    return (Status::Exited, code.to_le_bytes().to_vec());
+                    return (Status::Exited, code.to_le_bytes().to_vec(), Vec::new());
                 }
                 let mut out = Vec::new();
-                match enc.thrown(&f.throws, value, &mut out) {
-                    Ok(()) => (
+                match enc.thrown_held(&f.throws, value, &mut out) {
+                    Ok(holds) => (
                         if kind == ThrownKind::Panicked {
                             Status::Panicked
                         } else {
                             Status::Threw
                         },
                         out,
+                        holds,
                     ),
-                    Err(e) => (
-                        Status::Refused,
-                        format!("cannot copy the thrown value: {e}").into_bytes(),
-                    ),
+                    Err(e) => refused(format!("cannot copy the thrown value: {e}")),
                 }
             }
         }
@@ -1210,8 +1273,11 @@ impl Drop for CallReq {
             self.call,
             &self.ctl,
             delivery,
-            Status::Refused,
-            b"the library failed while running this call".to_vec(),
+            (
+                Status::Refused,
+                b"the library failed while running this call".to_vec(),
+                Vec::new(),
+            ),
         );
     }
 }
@@ -1233,12 +1299,13 @@ impl CallBody for CallReq {
         {
             debug_panic(false, &f.name);
         }
+        // Async arguments are read as of their pin; sync ones as they are named.
+        let at = self.pinned.as_ref().map_or(Accepted::NOW, |p| p.at);
         let inputs = Inputs {
             program: &self.lib.program,
             handles: &self.lib.handles,
             call: self.call,
-            // seam change 1 (compile-only on track C's branch; track B's edit wins at merge)
-            at: crate::handles::Accepted::NOW,
+            at,
         };
         let r = decode_arguments(&inputs, cx, self.func, &self.args, args);
         // Decoded or refused: the values are in the argument slots (or
@@ -1255,10 +1322,9 @@ impl CallBody for CallReq {
         {
             debug_panic(true, &f.name);
         }
-        let (status, bytes) = self.status_of(outcome);
+        let end = self.status_of(outcome);
         if let Some(delivery) = self.delivery.take() {
-            self.lib
-                .deliver(self.call, &self.ctl, delivery, status, bytes);
+            self.lib.deliver(self.call, &self.ctl, delivery, end);
         }
     }
 

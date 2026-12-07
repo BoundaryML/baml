@@ -390,11 +390,12 @@ unsafe fn report_sync(
     buf: &mut [u8],
     result: *mut BamlLibResult,
 ) -> i32 {
-    let (res, data, keep_id, ok) = match outcome {
+    let (res, data, holds, keep_id, ok) = match outcome {
         SyncOutcome::Finished {
             call,
             status,
             bytes,
+            holds,
         } => (
             BamlLibResult {
                 call,
@@ -405,6 +406,7 @@ unsafe fn report_sync(
                 host_fn: 0,
             },
             bytes,
+            holds,
             call,
             BAML_LIB_OK,
         ),
@@ -418,6 +420,7 @@ unsafe fn report_sync(
                 host_fn: msg.host_fn,
             },
             msg.bytes,
+            Vec::new(),
             msg.reply,
             BAML_LIB_HOST_CALL,
         ),
@@ -426,9 +429,11 @@ unsafe fn report_sync(
     unsafe { *result = res };
     if data.len() <= buf.len() {
         buf[..data.len()].copy_from_slice(&data);
+        // The host has the bytes: the host values they name may now be dropped.
+        drop(holds);
         ok
     } else {
-        lib.keep(keep_id, data);
+        lib.keep(keep_id, data, holds);
         BAML_LIB_TOO_SMALL
     }
 }

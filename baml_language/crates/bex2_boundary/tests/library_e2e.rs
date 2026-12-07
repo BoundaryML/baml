@@ -1073,11 +1073,8 @@ fn statuses_threw_panicked_exited_refused() {
     }
 }
 
-/// `baml.sys.exit(code)` ends the call Exited with the code. The outer half
-/// reports `ThrownKind::Exited` as such; recognising `baml.panics.Exit` is
-/// `encode::classify_thrown` (track C), which today reports it Panicked.
+/// `baml.sys.exit(code)` ends the call Exited with the code, sync and async.
 #[test]
-#[ignore = "needs track C: classify_thrown must map baml.panics.Exit to Exited"]
 fn status_exited() {
     let h = main_host();
     let r = h.sync("exits", &int_arg(7));
@@ -1873,14 +1870,6 @@ fn host_calls_of_a_task_that_outlives_its_call() {
 #[cfg(target_arch = "aarch64")]
 #[test]
 fn reentrant_sync_calls_from_many_threads() {
-    // Two calls at once whose tasks make host calls crash under GC stress:
-    // `bex2_rust_closure_trampoline` does not record the compiled caller's
-    // frame in the enclosing anchor segment, so a collection while a host
-    // function waits misses the caller's frame (report port-phase1-B).
-    if std::env::var_os("BAML_GC_STRESS").is_some() {
-        eprintln!("skipped under BAML_GC_STRESS: host-closure frames are not rooted while parked");
-        return;
-    }
     let h = main_host();
     let threads: Vec<_> = (0..8)
         .map(|t| {
