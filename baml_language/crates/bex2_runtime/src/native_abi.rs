@@ -42,17 +42,27 @@ pub static baml_abi_v5_9f3c7a1d: u8 = 0;
 
 type StaticMetaInitKey = (usize, usize, usize, usize);
 
-static MATERIALIZED_PROGRAMS: Mutex<Vec<MaterializedProgram>> = Mutex::new(Vec::new());
-static INITIALIZED_STATIC_META: Mutex<Vec<(StaticMetaInitKey, MaterializedWellKnown)>> =
+#[expect(
+    dead_code,
+    reason = "keeps the materialized Box<MaterializedProgram> alive for the process"
+)]
+struct AnchoredProgram(Box<MaterializedProgram>);
+
+static MATERIALIZED_PROGRAMS: Mutex<Vec<AnchoredProgram>> = Mutex::new(Vec::new());
+static INITIALIZED_STATIC_META: Mutex<Vec<(StaticMetaInitKey, MaterializedWellKnown, usize)>> =
     Mutex::new(Vec::new());
 
-fn install_well_known(worker: *mut OSWorker, wk: MaterializedWellKnown) {
+fn install_well_known(worker: *mut OSWorker, wk: MaterializedWellKnown, program_addr: usize) {
     if worker.is_null() {
         return;
     }
     let w = unsafe { &mut *worker };
     {
         let rt = w.runtime();
+        if program_addr != 0 {
+            rt.static_program
+                .store(program_addr as *mut c_void, Ordering::Release);
+        }
         for kind in WellKnownClass::ALL {
             if let Some(cls) = wk.classes[kind.index()] {
                 rt.set_well_known_class(kind, Some(cls));
@@ -91,9 +101,9 @@ pub unsafe extern "C" fn baml_rt_init_static_metadata(
         tables as usize,
     );
     if let Ok(inited) = INITIALIZED_STATIC_META.lock()
-        && let Some(&(_, wk)) = inited.iter().find(|(k, _)| *k == init_key)
+        && let Some(&(_, wk, prog_addr)) = inited.iter().find(|(k, _, _)| *k == init_key)
     {
-        install_well_known(worker, wk);
+        install_well_known(worker, wk, prog_addr);
         return;
     }
     let meta_slice = unsafe { std::slice::from_raw_parts(meta_ptr, meta_len) };
@@ -102,15 +112,16 @@ pub unsafe extern "C" fn baml_rt_init_static_metadata(
     } else {
         unsafe { std::slice::from_raw_parts(fn_ptrs, fn_ptr_count) }
     };
-    let program = unsafe { materialize_static_metadata(meta_slice, fn_slice, &*tables) };
+    let program = Box::new(unsafe { materialize_static_metadata(meta_slice, fn_slice, &*tables) });
     let wk = program.well_known();
-    install_well_known(worker, wk);
+    let prog_addr = std::ptr::from_ref::<MaterializedProgram>(&*program) as usize;
+    install_well_known(worker, wk, prog_addr);
 
     if let Ok(mut inited) = INITIALIZED_STATIC_META.lock() {
-        inited.push((init_key, wk));
+        inited.push((init_key, wk, prog_addr));
     }
     if let Ok(mut programs) = MATERIALIZED_PROGRAMS.lock() {
-        programs.push(program);
+        programs.push(AnchoredProgram(program));
     }
 }
 

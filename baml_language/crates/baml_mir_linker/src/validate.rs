@@ -494,7 +494,9 @@ impl Validator<'_> {
                     self.check_runtime_interface(req, ctx)?;
                 }
                 for (_, assoc_bound) in &i.assoc {
-                    self.check_runtime_interface(assoc_bound, ctx)?;
+                    if let Some(assoc_bound) = assoc_bound {
+                        self.check_runtime_interface(assoc_bound, ctx)?;
+                    }
                 }
                 for field in &i.fields {
                     self.check_runtime_ty(&field.ty, ctx)?;

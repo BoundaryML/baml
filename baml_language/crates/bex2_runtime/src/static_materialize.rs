@@ -47,13 +47,23 @@ impl Default for MaterializedWellKnown {
 /// Live materialized static program objects anchored in a single [`PackageArena`].
 pub struct MaterializedProgram {
     arena: ThinPtr<PackageArena>,
+    root_package_idx: usize,
+    reflect_package: Option<ThinPtr<PackageObject>>,
     packages: Vec<ThinPtr<PackageObject>>,
     classes: Vec<ThinPtr<ClassObject>>,
     enums: Vec<ThinPtr<EnumObject>>,
     variants: Vec<ThinPtr<EnumVariantObject>>,
     interfaces: Vec<ThinPtr<InterfaceObject>>,
+    /// Sorted by `iface_ptr.addr() as usize` for O(log N) lock-free lookup of
+    /// associated type names (indexed by [`AssocIndex`]).
+    interface_assoc_names: Vec<(usize, Box<[baml_type::Name]>)>,
     type_aliases: Vec<ThinPtr<TypeAliasObject>>,
     types: Vec<ThinPtr<TypeObject>>,
+    /// Non-ground `TyTemplate<TypeHead>`s parallel to [`Self::types`] (`Some`
+    /// only when the template contains `TypeArgRef` or `AssociatedTypeProjection`),
+    /// enabling `baml_rt_eval_type_template` to instantiate compound generic types
+    /// via `baml_type::TyTemplate::substitute`.
+    type_templates: Vec<Option<TyTemplate<TypeHead>>>,
     functions: Vec<ThinPtr<RawFunctionObject>>,
     strings: Vec<ThinPtr<StringObject>>,
     well_known: MaterializedWellKnown,
@@ -68,6 +78,62 @@ impl MaterializedProgram {
     /// Returns well-known builtin class/enum descriptors found in the `baml` package.
     pub const fn well_known(&self) -> MaterializedWellKnown {
         self.well_known
+    }
+
+    /// Returns the root user [`PackageObject`], if present.
+    pub fn root_package(&self) -> Option<ThinPtr<PackageObject>> {
+        self.packages.get(self.root_package_idx).copied()
+    }
+
+    /// Returns the `reflect` language [`PackageObject`], if materialized.
+    pub const fn reflect_package(&self) -> Option<ThinPtr<PackageObject>> {
+        self.reflect_package
+    }
+
+    /// Looks up a class declared in the `reflect` language package by `(namespace, name)`.
+    pub fn find_reflect_class(&self, namespace: &str, name: &str) -> Option<ThinPtr<ClassObject>> {
+        let pkg = unsafe { self.reflect_package?.as_ref() };
+        let entries = unsafe { pkg.classes.as_slice_unchecked() };
+        entries
+            .iter()
+            .find(|(local, _)| &*local.namespace == namespace && &*local.name == name)
+            .map(|(_, cls)| *cls)
+    }
+
+    /// Looks up an interface declared in the `reflect` language package by `(namespace, name)`.
+    pub fn find_reflect_interface(
+        &self,
+        namespace: &str,
+        name: &str,
+    ) -> Option<ThinPtr<InterfaceObject>> {
+        let pkg = unsafe { self.reflect_package?.as_ref() };
+        let entries = unsafe { pkg.interfaces.as_slice_unchecked() };
+        entries
+            .iter()
+            .find(|(local, _)| &*local.namespace == namespace && &*local.name == name)
+            .map(|(_, iface)| *iface)
+    }
+
+    /// Returns the declared associated-type names of `iface` (indexed by `AssocIndex`).
+    pub fn interface_assoc_names(&self, iface: ThinPtr<InterfaceObject>) -> &[baml_type::Name] {
+        let key = iface.addr().as_ptr() as usize;
+        match self
+            .interface_assoc_names
+            .binary_search_by_key(&key, |(k, _)| *k)
+        {
+            Ok(i) => &self.interface_assoc_names[i].1,
+            Err(_) => &[],
+        }
+    }
+
+    /// Returns the non-ground `TyTemplate<TypeHead>` at `ty_idx`, if any.
+    pub fn type_template(&self, ty_idx: usize) -> Option<&TyTemplate<TypeHead>> {
+        self.type_templates.get(ty_idx).and_then(Option::as_ref)
+    }
+
+    /// Returns the static `TypeObject` at `ty_idx`, if any.
+    pub fn type_object(&self, ty_idx: usize) -> Option<ThinPtr<TypeObject>> {
+        self.types.get(ty_idx).copied()
     }
 
     pub fn packages(&self) -> &[ThinPtr<PackageObject>] {
@@ -1195,17 +1261,82 @@ pub unsafe fn materialize_static_metadata(
         }
     }
 
+    let reflect_package = meta.packages.iter().enumerate().find_map(|(i, p)| {
+        matches!(
+            p.kind,
+            bex2_abi::StaticPackageKind::Language(bex2_abi::StaticLangPackage::Reflect)
+        )
+        .then_some(pkg_ptrs[i])
+    });
+
+    let mut interface_assoc_names: Vec<(usize, Box<[baml_type::Name]>)> = meta
+        .interfaces
+        .iter()
+        .enumerate()
+        .filter(|(_, iface)| !iface.assoc_names.is_empty())
+        .map(|(i, iface)| {
+            let names: Box<[baml_type::Name]> = iface
+                .assoc_names
+                .iter()
+                .map(|s| baml_type::Name::new(s.as_str()))
+                .collect();
+            (iface_ptrs[i].addr().as_ptr() as usize, names)
+        })
+        .collect();
+    interface_assoc_names.sort_unstable_by_key(|(k, _)| *k);
+
+    let type_templates: Vec<Option<TyTemplate<TypeHead>>> = (0..meta.types.len())
+        .map(|idx| {
+            let tmpl = ctx
+                .build_ty_template_head(u32::try_from(idx).expect("static type table exceeds u32"));
+            template_is_parametric(&tmpl).then_some(tmpl)
+        })
+        .collect();
+
     MaterializedProgram {
         arena,
+        root_package_idx: meta.root_package_idx as usize,
+        reflect_package,
         packages: pkg_ptrs,
         classes: class_ptrs,
         enums: enum_ptrs,
         variants: variant_ptrs,
         interfaces: iface_ptrs,
+        interface_assoc_names,
         type_aliases: alias_ptrs,
         types: type_ptrs,
+        type_templates,
         functions: func_ptrs,
         strings: string_ptrs,
         well_known,
+    }
+}
+
+fn template_is_parametric(tmpl: &TyTemplate<TypeHead>) -> bool {
+    match tmpl {
+        TyTemplate::TypeArgRef(_) | TyTemplate::AssociatedTypeProjection { .. } => true,
+        TyTemplate::Class(_, args) => args.iter().any(template_is_parametric),
+        TyTemplate::Interface(_, args, assoc) => {
+            args.iter().any(template_is_parametric)
+                || assoc.iter().any(|(_, t)| template_is_parametric(t))
+        }
+        TyTemplate::List(inner) => template_is_parametric(inner),
+        TyTemplate::Map { key, value } => {
+            template_is_parametric(key) || template_is_parametric(value)
+        }
+        TyTemplate::Tuple(elems) | TyTemplate::Union(elems) => {
+            elems.iter().any(template_is_parametric)
+        }
+        TyTemplate::Function {
+            params,
+            ret,
+            throws,
+        } => {
+            params.iter().any(|p| template_is_parametric(&p.ty))
+                || template_is_parametric(ret)
+                || template_is_parametric(throws)
+        }
+        TyTemplate::Future(ok, err) => template_is_parametric(ok) || template_is_parametric(err),
+        _ => false,
     }
 }

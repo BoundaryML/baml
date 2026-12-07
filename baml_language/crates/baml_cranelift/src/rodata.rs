@@ -620,6 +620,11 @@ pub(crate) fn prepare_static_metadata(
             });
         }
 
+        let assoc_names: Vec<String> = iface
+            .assoc
+            .iter()
+            .map(|(n, _)| n.as_str().to_owned())
+            .collect();
         interfaces.push(StaticInterfaceDesc {
             pkg_idx: pkg_idx.raw(),
             name: td.name.as_str().to_owned(),
@@ -627,7 +632,8 @@ pub(crate) fn prepare_static_metadata(
             type_tag: nominal_type_tag(tid),
             type_args: u16::try_from(iface.args.len()).expect("interface type_args fits u16"),
             field_count: u16::try_from(iface.fields.len()).expect("interface field_count fits u16"),
-            assoc_count: u16::try_from(iface.assoc.len()).expect("interface assoc_count fits u16"),
+            assoc_count: u16::try_from(assoc_names.len()).expect("interface assoc_count fits u16"),
+            assoc_names,
             structural_default: iface.structural_default.map(|(kind, _)| kind),
             method_names,
             default_fn_indices,

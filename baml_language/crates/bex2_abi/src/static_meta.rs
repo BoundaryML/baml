@@ -388,6 +388,8 @@ pub struct StaticInterfaceDesc {
     pub type_args: u16,
     pub field_count: u16,
     pub assoc_count: u16,
+    /// Declared associated type names in declaration order (indexed by `AssocIndex`).
+    pub assoc_names: Vec<String>,
     pub structural_default: Option<StructuralInterface>,
     pub method_names: Vec<String>,
     /// Per-method default function index into [`StaticProgramMetadata::functions`].

@@ -278,11 +278,33 @@ fn classify_bep092_dispatch<'a>(
             Some(name) => Bep092Dispatch::ExternalCrate(name),
             None => {
                 if lang == baml_base::LangPackage::Reflect
-                    && let FuncKey::Method { class, name } = &lf.key
-                    && program.type_def(*class).1.name.as_str() == "Type"
-                    && name.as_str() == "_to_string_impl"
+                    && let FuncKey::Method { class, .. } = &lf.key
                 {
-                    Bep092Dispatch::RuntimeBuiltin
+                    let (_, td) = program.type_def(*class);
+                    let ns: Vec<&str> = td.namespace.iter().map(baml_base::Name::as_str).collect();
+                    let supported = matches!(
+                        (ns.as_slice(), td.name.as_str()),
+                        (
+                            [],
+                            "Type"
+                                | "Class"
+                                | "Enum"
+                                | "Union"
+                                | "Literal"
+                                | "Array"
+                                | "Map"
+                                | "Interface"
+                                | "Primitive"
+                                | "Function"
+                                | "Tuple"
+                        ) | (["class"], "Builder" | "PendingType")
+                            | (["interface"], "Implementation")
+                    );
+                    if supported {
+                        Bep092Dispatch::RuntimeBuiltin
+                    } else {
+                        Bep092Dispatch::NotBep092
+                    }
                 } else {
                     Bep092Dispatch::NotBep092
                 }
@@ -526,6 +548,35 @@ fn normalize_union_keys(mut members: Vec<TypeKey>) -> TypeKey {
             1 => deduped.pop().expect("len == 1"),
             _ => TypeKey::Union(deduped),
         }
+    }
+}
+
+pub(crate) fn template_is_parametric(ty: &TyTemplate) -> bool {
+    match ty {
+        TyTemplate::TypeArgRef(_) | TyTemplate::AssociatedTypeProjection { .. } => true,
+        TyTemplate::Class(_, args) => args.iter().any(template_is_parametric),
+        TyTemplate::Interface(_, args, assoc) => {
+            args.iter().any(template_is_parametric)
+                || assoc.iter().any(|(_, t)| template_is_parametric(t))
+        }
+        TyTemplate::List(inner) => template_is_parametric(inner),
+        TyTemplate::Map { key, value } => {
+            template_is_parametric(key) || template_is_parametric(value)
+        }
+        TyTemplate::Tuple(elems) | TyTemplate::Union(elems) => {
+            elems.iter().any(template_is_parametric)
+        }
+        TyTemplate::Function {
+            params,
+            ret,
+            throws,
+        } => {
+            params.iter().any(|p| template_is_parametric(&p.ty))
+                || template_is_parametric(ret)
+                || template_is_parametric(throws)
+        }
+        TyTemplate::Future(ok, err) => template_is_parametric(ok) || template_is_parametric(err),
+        _ => false,
     }
 }
 
@@ -1199,6 +1250,7 @@ struct ReachState<'a> {
     ops_types: OpsTypes,
     needs_native_async: bool,
     seeded_panics_for_native: bool,
+    seeded_reflect_types: bool,
     needed_rust_crates: BTreeSet<String>,
     seeded_rust_crates: FxHashSet<(baml_mir_linker::PackageIdx, String)>,
     bep092_rust_fns: BTreeSet<FuncId>,
@@ -1231,6 +1283,7 @@ impl<'a> ReachState<'a> {
             ops_types,
             needs_native_async: false,
             seeded_panics_for_native: false,
+            seeded_reflect_types: false,
             needed_rust_crates: BTreeSet::new(),
             seeded_rust_crates: FxHashSet::default(),
             bep092_rust_fns: BTreeSet::new(),
@@ -1327,6 +1380,52 @@ impl<'a> ReachState<'a> {
                             .insert((*pkg_idx, crate_name.clone()))
                         {
                             self.seed_rust_crate_types(*pkg_idx, &crate_name);
+                        }
+                    } else if matches!(
+                        self.program.package(*pkg_idx).kind,
+                        PackageKind::Language(baml_base::LangPackage::Reflect)
+                    ) && !self.seeded_reflect_types
+                    {
+                        self.seeded_reflect_types = true;
+                        let type_range = self.program.package(*pkg_idx).type_def_range.clone();
+                        for raw in type_range {
+                            let tid = TypeDefId::new(raw);
+                            let (_, td) = self.program.type_def(tid);
+                            let ns: Vec<&str> =
+                                td.namespace.iter().map(baml_base::Name::as_str).collect();
+                            let keep = matches!(
+                                (ns.as_slice(), td.name.as_str()),
+                                (
+                                    [],
+                                    "Type"
+                                        | "Class"
+                                        | "Enum"
+                                        | "Union"
+                                        | "Literal"
+                                        | "Array"
+                                        | "Map"
+                                        | "Interface"
+                                        | "Primitive"
+                                        | "Function"
+                                        | "Tuple"
+                                        | "Meta"
+                                        | "Diagnostic"
+                                        | "AnyClass"
+                                        | "AnyFunction"
+                                ) | (["class"], "Field")
+                                    | (["enum"], "Value")
+                                    | (["function"], "Parameter")
+                                    | (
+                                        ["errors"],
+                                        "InvalidArgument"
+                                            | "CompilationError"
+                                            | "NotFound"
+                                            | "TypeMismatch"
+                                    )
+                            );
+                            if keep {
+                                self.enqueue_type(tid);
+                            }
                         }
                     }
                 }
@@ -1967,6 +2066,15 @@ impl<'a> ReachState<'a> {
                         self.enqueue_type(*class);
                         for t in type_arg_templates {
                             self.visit_ty_template(t);
+                        }
+                        if self.concurrency_types.plan_class == Some(*class)
+                            && type_arg_templates.len() >= 2
+                        {
+                            let fut_tmpl = TyTemplate::Future(
+                                Box::new(type_arg_templates[0].clone()),
+                                Box::new(type_arg_templates[1].clone()),
+                            );
+                            self.visit_ty_template(&fut_tmpl);
                         }
                     }
                     AggregateKind::Tuple { element_templates } => {

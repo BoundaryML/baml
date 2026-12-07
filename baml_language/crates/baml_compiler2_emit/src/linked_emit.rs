@@ -1255,7 +1255,11 @@ fn build_linked_interface(
         assoc: iface
             .assoc
             .iter()
-            .map(|(name, bound)| (name.clone(), anchor_provisional_interface(bound)))
+            .filter_map(|(name, bound)| {
+                bound
+                    .as_ref()
+                    .map(|b| (name.clone(), anchor_provisional_interface(b)))
+            })
             .collect(),
         fields: iface
             .fields

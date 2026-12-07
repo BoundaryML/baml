@@ -1329,7 +1329,13 @@ impl<'a> FuncLowerer<'a, '_> {
 
             if let Some(term) = &mir_bb.terminator {
                 if let (Some(ps), Terminator::Spawn { future, resume, .. }) = (&plain_spawn, term) {
-                    self.lower_plain_spawn_closure(&ps.body_operand, future, *resume, unwind)?;
+                    self.lower_plain_spawn_closure(
+                        &ps.body_operand,
+                        ps.future_ty_template.as_ref(),
+                        future,
+                        *resume,
+                        unwind,
+                    )?;
                 } else {
                     self.lower_terminator(bb_idx, term, unwind)?;
                 }
@@ -3087,29 +3093,46 @@ impl<'a> FuncLowerer<'a, '_> {
 
                 Ok(inst_val)
             }
-            AggregateKind::Tuple { .. } => {
+            AggregateKind::Tuple { element_templates } => {
                 let mut eval_elems = Vec::with_capacity(fields.len());
                 for f in fields {
                     eval_elems.push(self.lower_operand(f, unwind)?);
+                }
+                let mut eval_tys = Vec::with_capacity(fields.len());
+                for i in 0..fields.len() {
+                    let tv = if let Some(tmpl) = element_templates.get(i) {
+                        self.eval_ty_template_val(tmpl, "AggregateKind::Tuple")?
+                    } else {
+                        self.eval_ty_template_val(&TyTemplate::Unknown, "AggregateKind::Tuple")?
+                    };
+                    eval_tys.push(tv);
                 }
                 let len_val = self
                     .builder
                     .ins()
                     .iconst(types::I64, i64::try_from(eval_elems.len()).unwrap());
-                let elems_ptr = if eval_elems.is_empty() {
-                    self.builder.ins().iconst(types::I64, 0)
+                let (elems_ptr, tys_ptr) = if eval_elems.is_empty() {
+                    (
+                        self.builder.ins().iconst(types::I64, 0),
+                        self.builder.ins().iconst(types::I64, 0),
+                    )
                 } else {
-                    let slot = self.alloc_value_array_slot(eval_elems.len());
-                    let base = self.builder.ins().stack_addr(types::I64, slot, 0);
+                    let elem_slot = self.alloc_value_array_slot(eval_elems.len());
+                    let elem_base = self.builder.ins().stack_addr(types::I64, elem_slot, 0);
                     for (i, ev) in eval_elems.iter().enumerate() {
-                        self.store_value_at(base, i32::try_from(i * VALUE_SIZE).unwrap(), *ev);
+                        self.store_value_at(elem_base, i32::try_from(i * VALUE_SIZE).unwrap(), *ev);
                     }
-                    base
+                    let ty_slot = self.alloc_value_array_slot(eval_tys.len());
+                    let ty_base = self.builder.ins().stack_addr(types::I64, ty_slot, 0);
+                    for (i, tv) in eval_tys.iter().enumerate() {
+                        self.store_value_at(ty_base, i32::try_from(i * VALUE_SIZE).unwrap(), *tv);
+                    }
+                    (elem_base, ty_base)
                 };
                 let m = self.mutator();
                 Ok(self.call_rt_out(
                     self.symbols.runtime.alloc_tuple.call_target(),
-                    &[m, elems_ptr, len_val],
+                    &[m, elems_ptr, tys_ptr, len_val],
                 ))
             }
             AggregateKind::Array => {
@@ -3840,9 +3863,43 @@ impl<'a> FuncLowerer<'a, '_> {
             };
             return Ok(self.builder.use_var(var));
         }
-        // Note: compound templates containing `TypeArgRef` (e.g. `Success<T> | Failure<E>`)
-        // map `TypeArgRef` to `TypeKey::Unknown` via `template_to_type_key`, matching `reach.rs`.
         let key = template_to_type_key(self.program, tmpl);
+        if crate::reach::template_is_parametric(tmpl) {
+            let ty_idx = self.reach.type_index(&key);
+            let nta = self.type_arg_vars.len();
+            let ta_ptr = if nta == 0 {
+                self.builder.ins().iconst(types::I64, 0)
+            } else {
+                let slot = self.alloc_value_array_slot(nta);
+                let base = self.builder.ins().stack_addr(types::I64, slot, 0);
+                for i in 0..nta {
+                    let tv = self.builder.use_var(self.type_arg_vars[i]);
+                    self.store_value_at(
+                        base,
+                        i32::try_from(i * VALUE_SIZE).expect("type_arg offset fits i32"),
+                        tv,
+                    );
+                }
+                base
+            };
+            let out_slot = self.alloc_value_slot();
+            let out_ptr = self.builder.ins().stack_addr(types::I64, out_slot, 0);
+            let m = self.mutator();
+            let idx_v = self
+                .builder
+                .ins()
+                .iconst(types::I64, i64::try_from(ty_idx).expect("ty_idx fits i64"));
+            let nta_v = self
+                .builder
+                .ins()
+                .iconst(types::I64, i64::try_from(nta).expect("nta fits i64"));
+            let fref = self.func_ref(self.symbols.runtime.eval_type_template.call_target());
+            let _ = self
+                .builder
+                .ins()
+                .call(fref, &[m, idx_v, ta_ptr, nta_v, out_ptr]);
+            return Ok(self.load_value_from_slot(out_slot));
+        }
         let ptr = self.load_type_ptr(&key);
         Ok(self.ptr_val(TAG_OBJ_TYPE.raw(), ptr))
     }
@@ -4678,12 +4735,25 @@ impl<'a> FuncLowerer<'a, '_> {
         }
         let plan_stmt_idx = plan_stmt_idx?;
         let StatementKind::Assign {
-            value: Rvalue::Aggregate { fields, .. },
+            value:
+                Rvalue::Aggregate {
+                    kind:
+                        AggregateKind::Class {
+                            type_arg_templates, ..
+                        },
+                    fields,
+                },
             ..
         } = &mir_bb.statements[plan_stmt_idx].kind
         else {
             return None;
         };
+        let future_ty_template = (type_arg_templates.len() >= 2).then(|| {
+            TyTemplate::Future(
+                Box::new(type_arg_templates[0].clone()),
+                Box::new(type_arg_templates[1].clone()),
+            )
+        });
 
         // `plan_local` must be mentioned ONLY by its definition (`plan_stmt_idx`) and
         // by `bb_idx`'s `Terminator::Spawn` (and optionally `Drop(plan_local)`).
@@ -4722,6 +4792,7 @@ impl<'a> FuncLowerer<'a, '_> {
 
         Some(PlainSpawnMatch {
             body_operand: fields[body_idx].clone(),
+            future_ty_template,
             skip_stmts,
         })
     }
@@ -4943,21 +5014,28 @@ impl<'a> FuncLowerer<'a, '_> {
     }
 
     /// Lowers a modifier-free `spawn { body }` directly to C-ABI
-    /// `baml_rt_spawn_closure(worker, body_hdr, body_pay, out_ptr)` (zero `Plan`
-    /// allocation, zero `SwitchFrame` context switch!).
+    /// `baml_rt_spawn_closure_typed(worker, body_hdr, body_pay, ty_hdr, ty_pay, out_ptr)`
+    /// (zero `Plan` allocation, zero `SwitchFrame` context switch!).
     fn lower_plain_spawn_closure(
         &mut self,
         body_operand: &Operand,
+        future_ty_template: Option<&TyTemplate>,
         future: &Place,
         resume: BlockId,
         eff_unwind: Option<ValidUnwindTarget>,
     ) -> Result<(), UnsupportedMir> {
         let body_val = self.lower_operand(body_operand, eff_unwind)?;
+        let ty_val = if let Some(tmpl) = future_ty_template {
+            self.eval_ty_template_val(tmpl, "Terminator::Spawn")?
+        } else {
+            self.null_val()
+        };
         let (bh, bp) = self.unpack_val(body_val);
+        let (th, tp) = self.unpack_val(ty_val);
         let m = self.mutator();
         let fut_val = self.call_rt_out(
             self.symbols.runtime.spawn_closure.call_target(),
-            &[m, bh, bp],
+            &[m, bh, bp, th, tp],
         );
         self.emit_exception_check(eff_unwind);
         self.write_place(future, fut_val, eff_unwind)?;
@@ -6704,5 +6782,6 @@ impl<'a> FuncLowerer<'a, '_> {
 
 struct PlainSpawnMatch {
     body_operand: Operand,
+    future_ty_template: Option<TyTemplate>,
     skip_stmts: Vec<usize>,
 }

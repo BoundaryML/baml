@@ -1734,7 +1734,7 @@ impl MapOpDriver {
                             }
                             if !unsafe { map_key_needs_custom_eq(pool.get(w, self.r_key), 0) } {
                                 let cur_key = pool.get(w, self.r_key);
-                                let probe_res = unsafe { map_probe_locked(obj, cur_key, hash) };
+                                let probe_res = unsafe { map_probe_locked(w, obj, cur_key, hash) };
                                 if let Some(done) =
                                     self.apply_mut_locked(w, pool, tr_map, obj, hash, probe_res)
                                 {
