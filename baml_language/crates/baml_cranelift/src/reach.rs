@@ -2191,6 +2191,12 @@ impl<'a> ReachState<'a> {
             Rvalue::SatisfiesBound { ty, bound } => {
                 self.visit_operand(ty);
                 self.enqueue_type(bound.name);
+                let bound_tmpl = TyTemplate::Interface(
+                    bound.name,
+                    bound.generics.clone(),
+                    bound.associated_types.clone(),
+                );
+                self.visit_ty_template(&bound_tmpl);
             }
             Rvalue::MakeClosure {
                 lambda_idx,
@@ -2207,17 +2213,26 @@ impl<'a> ReachState<'a> {
                     self.visit_ty_template(t);
                 }
             }
-            Rvalue::MakeBoundMethod { func, receiver, .. } => {
+            Rvalue::MakeBoundMethod {
+                func,
+                receiver,
+                frame,
+            } => {
                 self.enqueue_func(*func);
                 self.mark_needs_trampoline_top(*func);
                 self.raw_func_values.insert(*func);
                 self.visit_operand(receiver);
+                if let baml_bcu::mir::BoundFrame::Explicit(ts) = frame {
+                    for t in ts {
+                        self.visit_ty_template(t);
+                    }
+                }
             }
             Rvalue::MakeVirtualBoundMethod {
                 iface,
                 method,
                 receiver,
-                ..
+                type_args,
             } => {
                 self.enqueue_type(iface.name);
                 if self
@@ -2227,6 +2242,12 @@ impl<'a> ReachState<'a> {
                     .insert(method.clone())
                 {
                     self.enqueue_interface_default_method(iface.name, method);
+                }
+                for g in &iface.generics {
+                    self.visit_ty_template(g);
+                }
+                for t in type_args {
+                    self.visit_ty_template(t);
                 }
                 self.visit_operand(receiver);
             }

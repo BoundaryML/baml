@@ -840,3 +840,350 @@ pub unsafe extern "C" fn baml_rt_make_virtual_func(
         unsafe { *out = val };
     }
 }
+
+/// Extracts the receiver's class/container type arguments (matching
+/// `bex_vm::BexVm::receiver_type_args`).
+fn receiver_type_args(w: &OSWorker, receiver: Value) -> Vec<RealizedTy<TypeHead>> {
+    match value_concrete_ty(w, receiver) {
+        Some(RealizedTy::Class(_, args)) => args.into_vec(),
+        Some(RealizedTy::List(elem)) => vec![*elem],
+        Some(RealizedTy::Map { key, value }) => vec![*key, *value],
+        Some(RealizedTy::Future(ok, err)) => vec![*ok, *err],
+        _ => Vec::new(),
+    }
+}
+
+/// `Rvalue::SatisfiesBound`: checks whether `ty_val` is a concrete type (in
+/// canonical form) that implements interface `bound_val` (with its generic args
+/// and pinned associated types). Zero allocations.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_satisfies_bound(
+    worker: *mut OSWorker,
+    ty_hdr: usize,
+    ty_pay: usize,
+    bound_hdr: usize,
+    bound_pay: usize,
+) -> u8 {
+    let w = unsafe { &*worker };
+    let ty_val = value_from_parts(ty_hdr, ty_pay);
+    let bound_val = value_from_parts(bound_hdr, bound_pay);
+    let Some(ty) = read_type_ty(ty_val) else {
+        return 0;
+    };
+    let Some(RealizedTy::Interface(iface_head, iface_args, iface_assoc)) = read_type_ty(bound_val)
+    else {
+        return 0;
+    };
+    let ctx = RuntimeTypeContext::from_worker(w);
+    if !baml_type::normalize::normalize(ty.as_ty(), &ctx).is_concrete() {
+        return 0;
+    }
+    u8::from(ctx.type_implements(&ty, iface_head, &iface_args, &iface_assoc))
+}
+
+/// Allocates a [`BoundMethodObject`] carrying receiver-curried or explicit type
+/// arguments (`Rvalue::MakeBoundMethod` with `BoundFrame::Receiver` when
+/// `type_arity > 0` or `BoundFrame::Explicit`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_alloc_bound_method_typed(
+    worker: *mut OSWorker,
+    raw_fn_ptr: *const RawFunctionObject,
+    recv_hdr: usize,
+    recv_pay: usize,
+    ta_ptr: *const Value,
+    nta: usize,
+    use_receiver_tas: u8,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let Some(raw_nn) = NonNull::new(raw_fn_ptr.cast_mut().cast::<()>()) else {
+        if !out.is_null() {
+            unsafe { *out = Value::NULL };
+        }
+        return;
+    };
+    let raw_fn = unsafe { ThinPtr::<RawFunctionObject>::from_addr(raw_nn) };
+    let expected_ta = usize::try_from(unsafe { raw_fn.as_ref().type_args.len() }).unwrap_or(0);
+    let recv = value_from_parts(recv_hdr, recv_pay);
+
+    let mark = w.root_mark();
+    let r_recv = w.push_root(recv);
+    let unknown_ty = w.sentinels().unknown_type;
+
+    let mut ta_roots: Vec<usize> = Vec::with_capacity(expected_ta);
+    if use_receiver_tas != 0 {
+        let recv_tas = receiver_type_args(w, w.get_root(r_recv));
+        for ty in recv_tas.into_iter().take(expected_ta) {
+            let tv = alloc_type_val(w, ty);
+            ta_roots.push(w.push_root(tv));
+        }
+    } else if nta > 0 && !ta_ptr.is_null() {
+        let slice = unsafe { std::slice::from_raw_parts(ta_ptr, nta) };
+        for &tv in slice.iter().take(expected_ta) {
+            ta_roots.push(w.push_root(tv));
+        }
+    }
+
+    let mut ta_ptrs: Vec<ThinPtr<TypeObject>> = Vec::with_capacity(expected_ta);
+    for &r in &ta_roots {
+        let tv = w.get_root(r);
+        let ptr = if unsafe { value_layout(tv) } == Some(ObjectLayout::Type) {
+            let p = value_as_raw_ptr(tv);
+            unsafe { ThinPtr::<TypeObject>::from_addr(NonNull::new_unchecked(p.cast())) }
+        } else {
+            unknown_ty
+        };
+        ta_ptrs.push(ptr);
+    }
+    while ta_ptrs.len() < expected_ta {
+        ta_ptrs.push(unknown_ty);
+    }
+
+    let live_recv = w.get_root(r_recv);
+    let bm = unsafe { w.alloc_bound_method(raw_fn, live_recv, &ta_ptrs) };
+    w.pop_roots_to(mark);
+    let val = unsafe { Value::object(TAG_OBJ_FUNCTION, bm.cast::<Object>()) };
+    if !out.is_null() {
+        unsafe { *out = val };
+    }
+}
+
+/// Resolves `Rvalue::MakeVirtualBoundMethod`: looks up `iface<iface_args>::method_idx`
+/// for `receiver`'s concrete runtime type and returns a [`BoundMethodObject`] carrying
+/// `receiver` and `[impl_frame..., method_ta...]`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_make_virtual_bound_method(
+    worker: *mut OSWorker,
+    recv_hdr: usize,
+    recv_pay: usize,
+    iface_ptr_raw: *const std::ffi::c_void,
+    iface_args_ptr: *const Value,
+    n_iface_args: usize,
+    method_idx: u32,
+    method_ta_ptr: *const Value,
+    n_method_ta: usize,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let recv = value_from_parts(recv_hdr, recv_pay);
+    let Some(self_ty) = value_concrete_ty(w, recv) else {
+        throw_user_panic(
+            w,
+            "MakeVirtualBoundMethod: receiver has no concrete BAML type",
+        );
+        return;
+    };
+    let Some(iface_nn) = NonNull::new(iface_ptr_raw.cast_mut().cast::<()>()) else {
+        throw_user_panic(w, "MakeVirtualBoundMethod: null interface pointer");
+        return;
+    };
+    let iface_ptr = unsafe { ThinPtr::<bex2_heap_types::InterfaceObject>::from_addr(iface_nn) };
+
+    let iface_arg_slice = if n_iface_args == 0 || iface_args_ptr.is_null() {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(iface_args_ptr, n_iface_args) }
+    };
+    let mut iface_args = Vec::with_capacity(iface_arg_slice.len());
+    for &av in iface_arg_slice {
+        iface_args.push(read_type_ty(av).unwrap_or(RealizedTy::Unknown));
+    }
+
+    let method_ta_slice = if n_method_ta == 0 || method_ta_ptr.is_null() {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(method_ta_ptr, n_method_ta) }
+    };
+    let mut method_tas = Vec::with_capacity(method_ta_slice.len());
+    for &tv in method_ta_slice {
+        method_tas.push(read_type_ty(tv).unwrap_or(RealizedTy::Unknown));
+    }
+
+    let ctx = RuntimeTypeContext::from_worker(w);
+    let Some((raw_fn, mut frame)) =
+        ctx.resolve_virtual_method(&self_ty, iface_ptr, &iface_args, method_idx)
+    else {
+        let iface_name: &str = unsafe { iface_ptr.as_ref().name() };
+        throw_user_panic(
+            w,
+            &format!(
+                "MakeVirtualBoundMethod: no implementation of `{iface_name}` method #{method_idx} for `{self_ty}`"
+            ),
+        );
+        return;
+    };
+    frame.extend(method_tas);
+
+    let expected_ta = usize::try_from(unsafe { raw_fn.as_ref().type_args.len() }).unwrap_or(0);
+    let mark = w.root_mark();
+    let r_recv = w.push_root(recv);
+    let mut ta_roots = Vec::with_capacity(expected_ta);
+    for i in 0..expected_ta {
+        let ty = frame.get(i).cloned().unwrap_or(RealizedTy::Unknown);
+        let tv = alloc_type_val(w, ty);
+        ta_roots.push(w.push_root(tv));
+    }
+    let unknown_ty = w.sentinels().unknown_type;
+    let ta_ptrs: Vec<ThinPtr<TypeObject>> = ta_roots
+        .iter()
+        .map(|&r| {
+            let tv = w.get_root(r);
+            if unsafe { value_layout(tv) } == Some(ObjectLayout::Type) {
+                let p = value_as_raw_ptr(tv);
+                unsafe { ThinPtr::<TypeObject>::from_addr(NonNull::new_unchecked(p.cast())) }
+            } else {
+                unknown_ty
+            }
+        })
+        .collect();
+    let live_recv = w.get_root(r_recv);
+    let bm = unsafe { w.alloc_bound_method(raw_fn, live_recv, &ta_ptrs) };
+    w.pop_roots_to(mark);
+    let val = unsafe { Value::object(TAG_OBJ_FUNCTION, bm.cast::<Object>()) };
+    if !out.is_null() {
+        unsafe { *out = val };
+    }
+}
+
+/// `Rvalue::MakeGenericFunctionFromValue`: specializes a runtime callable value
+/// (`RawFunction`, `BoundMethod`, or `Closure`) with `ta_ptr[0..nta]`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_specialize_callable(
+    worker: *mut OSWorker,
+    val_hdr: usize,
+    val_pay: usize,
+    ta_ptr: *const Value,
+    nta: usize,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let val = value_from_parts(val_hdr, val_pay);
+    if nta == 0 || ta_ptr.is_null() {
+        if !out.is_null() {
+            unsafe { *out = val };
+        }
+        return;
+    }
+    let new_ta_slice = unsafe { std::slice::from_raw_parts(ta_ptr, nta) };
+    let Some(layout) = (unsafe { value_layout(val) }) else {
+        throw_user_panic(w, "MakeGenericFunctionFromValue: value is not callable");
+        return;
+    };
+    let raw = value_as_raw_ptr(val);
+    let unknown_ty = w.sentinels().unknown_type;
+
+    let mark = w.root_mark();
+    let new_ta_roots: Vec<usize> = new_ta_slice.iter().map(|&tv| w.push_root(tv)).collect();
+    let resolve_ta = |w: &OSWorker, r: usize| -> ThinPtr<TypeObject> {
+        let tv = w.get_root(r);
+        if unsafe { value_layout(tv) } == Some(ObjectLayout::Type) {
+            let p = value_as_raw_ptr(tv);
+            unsafe { ThinPtr::<TypeObject>::from_addr(NonNull::new_unchecked(p.cast())) }
+        } else {
+            unknown_ty
+        }
+    };
+
+    let result = match layout {
+        ObjectLayout::RawFunction => {
+            let raw_fn = unsafe {
+                ThinPtr::<RawFunctionObject>::from_addr(NonNull::new_unchecked(raw.cast()))
+            };
+            let expected_ta =
+                usize::try_from(unsafe { raw_fn.as_ref().type_args.len() }).unwrap_or(0);
+            let mut ta_ptrs: Vec<ThinPtr<TypeObject>> = new_ta_roots
+                .iter()
+                .take(expected_ta)
+                .map(|&r| resolve_ta(w, r))
+                .collect();
+            while ta_ptrs.len() < expected_ta {
+                ta_ptrs.push(unknown_ty);
+            }
+            let rf = unsafe { w.alloc_realized_function(raw_fn, &ta_ptrs) };
+            unsafe { Value::object(TAG_OBJ_FUNCTION, rf.cast::<Object>()) }
+        }
+        ObjectLayout::BoundMethod => {
+            let bm = unsafe {
+                ThinPtr::<BoundMethodObject>::from_addr(NonNull::new_unchecked(raw.cast()))
+            };
+            let bm_ref = unsafe { bm.as_ref() };
+            let raw_fn = *bm_ref.function();
+            let recv = *bm_ref.receiver();
+            let expected_ta =
+                usize::try_from(unsafe { raw_fn.as_ref().type_args.len() }).unwrap_or(0);
+            // Leading receiver/impl/interface type args occupy `0..prefix_len`; the newly
+            // supplied method-level type args fill the trailing `new_ta_roots.len()` slots.
+            let prefix_len = expected_ta
+                .saturating_sub(new_ta_roots.len())
+                .min(bm_ref.type_args().len());
+            let existing_prefix: Vec<Value> = bm_ref.type_args()[..prefix_len]
+                .iter()
+                .map(|&tp| unsafe { Value::object(bex2_abi::TAG_OBJ_TYPE, tp.cast::<Object>()) })
+                .collect();
+            let r_recv = w.push_root(recv);
+            let prefix_roots: Vec<usize> =
+                existing_prefix.iter().map(|&tv| w.push_root(tv)).collect();
+
+            let mut ta_ptrs: Vec<ThinPtr<TypeObject>> = Vec::with_capacity(expected_ta);
+            for &r in &prefix_roots {
+                ta_ptrs.push(resolve_ta(w, r));
+            }
+            for &r in &new_ta_roots {
+                if ta_ptrs.len() < expected_ta {
+                    ta_ptrs.push(resolve_ta(w, r));
+                }
+            }
+            while ta_ptrs.len() < expected_ta {
+                ta_ptrs.push(unknown_ty);
+            }
+            let live_recv = w.get_root(r_recv);
+            let new_bm = unsafe { w.alloc_bound_method(raw_fn, live_recv, &ta_ptrs) };
+            unsafe { Value::object(TAG_OBJ_FUNCTION, new_bm.cast::<Object>()) }
+        }
+        ObjectLayout::Closure => {
+            let cl =
+                unsafe { ThinPtr::<ClosureObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
+            let cl_ref = unsafe { cl.as_ref() };
+            let raw_fn = *cl_ref.function();
+            let entry = *cl_ref.entry();
+            let clo_layout = *cl_ref.layout();
+            let func_ref = unsafe { raw_fn.as_ref() };
+            let total_ta = usize::try_from(func_ref.type_args.len()).unwrap_or(0);
+            let cap_count = func_ref.capture_count as usize;
+            let prefix_len = total_ta.saturating_sub(new_ta_roots.len());
+            let captures = cl_ref.captures();
+
+            let mut ta_ptrs: Vec<ThinPtr<TypeObject>> = Vec::with_capacity(total_ta);
+            for cap in captures.iter().take(prefix_len) {
+                ta_ptrs.push(unsafe { cap.generic });
+            }
+            for &r in &new_ta_roots {
+                if ta_ptrs.len() < total_ta {
+                    ta_ptrs.push(resolve_ta(w, r));
+                }
+            }
+            while ta_ptrs.len() < total_ta {
+                ta_ptrs.push(unknown_ty);
+            }
+            let mut cell_ptrs: Vec<ThinPtr<bex2_heap_types::CellObject>> =
+                Vec::with_capacity(cap_count);
+            for cap in captures.iter().skip(total_ta).take(cap_count) {
+                cell_ptrs.push(unsafe { cap.cell });
+            }
+            let new_clo = unsafe {
+                w.alloc_closure_with_entry(clo_layout, entry, raw_fn, &ta_ptrs, &cell_ptrs)
+            };
+            unsafe { Value::object(TAG_OBJ_FUNCTION, new_clo.cast::<Object>()) }
+        }
+        _ => {
+            w.pop_roots_to(mark);
+            throw_user_panic(w, "MakeGenericFunctionFromValue: value is not callable");
+            return;
+        }
+    };
+
+    w.pop_roots_to(mark);
+    if !out.is_null() {
+        unsafe { *out = result };
+    }
+}
