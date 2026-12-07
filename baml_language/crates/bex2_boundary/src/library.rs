@@ -459,6 +459,8 @@ pub struct Library {
     running: Mutex<HashMap<u64, CallEntry>>,
     deadlines: Arc<DeadlineTimer>,
     kept: Mutex<HashMap<u64, (Vec<u8>, Holds)>>,
+    /// Type objects of derived functions, rooted for every collection.
+    type_roots: Box<TypeRoots>,
     /// Derived functions by (generic function, type arguments as JSON):
     /// their id and `describe` entry.
     instances: Mutex<HashMap<InstanceKey, (FuncId, Vec<u8>)>>,
@@ -488,6 +490,49 @@ impl Drop for Library {
 /// A derived function's key: the generic function and its type arguments
 /// as `describe` JSON.
 type InstanceKey = (FuncId, String);
+
+/// The type objects of derived functions (their type arguments), one list
+/// per derived function, made on first call and kept for the library's
+/// life. A root of every collection (`visit_type_roots`): a collection moves
+/// them and updates the lists, so a call reads them after its last
+/// allocation.
+#[derive(Default)]
+struct TypeRoots(Mutex<HashMap<FuncId, Vec<Value>>>);
+
+impl TypeRoots {
+    fn get(&self, id: FuncId) -> Option<Vec<Value>> {
+        lock(&self.0).get(&id).cloned()
+    }
+
+    /// Keeps the first list made for `id` (two calls may race to make one).
+    fn insert(&self, id: FuncId, vals: Vec<Value>) {
+        lock(&self.0).entry(id).or_insert(vals);
+    }
+}
+
+// SAFETY: type objects are heap values only touched on workers; the map is
+// behind a mutex.
+unsafe impl Send for TypeRoots {}
+unsafe impl Sync for TypeRoots {}
+
+/// The collector's visitor of [`TypeRoots`] (all mutators are stopped).
+///
+/// # Safety
+/// `context` is the library's boxed `TypeRoots`, registered in `start` and
+/// removed in `stop`.
+unsafe fn visit_type_roots(
+    context: *const std::ffi::c_void,
+    visitor: &mut dyn bex2_heap::RootVisitor,
+) {
+    // SAFETY: caller contract.
+    let roots = unsafe { &*context.cast::<TypeRoots>() };
+    for vals in lock(&roots.0).values_mut() {
+        for v in vals {
+            // SAFETY: a live value slot of ours.
+            unsafe { visitor.visit_value(std::ptr::from_mut(v), false) };
+        }
+    }
+}
 
 /// Successful starts of a library in this process (`stats` "generation").
 static GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -583,6 +628,7 @@ impl Library {
             deadlines,
             kept: Mutex::new(HashMap::new()),
             instances: Mutex::new(HashMap::new()),
+            type_roots: Box::default(),
             replies: Mutex::new(HashMap::new()),
             generation,
             max_calls,
@@ -594,6 +640,14 @@ impl Library {
             stat_refused_full: AtomicU64::new(0),
         });
         HostRegistry::install(program, handles, Arc::new(Router(Arc::downgrade(&lib))));
+        // SAFETY: the roots are boxed (a stable address) and removed in
+        // `stop`, before the library and its box go.
+        unsafe {
+            lib.engine.runtime().safepoint.add_extra_root_visitor(
+                visit_type_roots,
+                std::ptr::from_ref::<TypeRoots>(&lib.type_roots).cast(),
+            );
+        }
         install_drop_sink(Some(Arc::clone(&lib.events) as Arc<dyn DropSink>));
         Ok(lib)
     }
@@ -619,6 +673,10 @@ impl Library {
         self.deadlines.shutdown();
         HostRegistry::uninstall();
         install_drop_sink(None);
+        self.engine.runtime().safepoint.remove_extra_root_visitor(
+            visit_type_roots,
+            std::ptr::from_ref::<TypeRoots>(&self.type_roots).cast(),
+        );
         self.engine.shutdown();
         // Every call still in the table is waiting (or was never started):
         // a blocked sync thread returns Cancelled; async calls end without
@@ -1672,15 +1730,20 @@ impl CallBody for CallReq {
                     // arguments as type objects, made first and rooted while
                     // the arguments are decoded, read back after the last
                     // allocation.
+                    // A function derived from a generic one: its type
+                    // arguments as type objects, made once per derived
+                    // function and kept in the library's type roots; read
+                    // after the last allocation of decoding.
                     Some((_, tys)) => {
-                        let mark = cx.worker().root_mark();
-                        let r = (|| {
-                            let mut slots = Vec::with_capacity(tys.len());
+                        let id = *func;
+                        if lib.type_roots.get(id).is_none() {
+                            let mut vals = Vec::with_capacity(tys.len());
+                            let mark = cx.worker().root_mark();
                             for t in tys {
-                                let realized = lib
-                                    .program
-                                    .realized(t)
-                                    .ok_or("a type argument cannot be realized")?;
+                                let Some(realized) = lib.program.realized(t) else {
+                                    cx.worker().pop_roots_to(mark);
+                                    return Err("a type argument cannot be realized".to_string());
+                                };
                                 let w = cx.worker();
                                 let obj = w.alloc_type(None, realized);
                                 // SAFETY: a fresh type object.
@@ -1690,15 +1753,16 @@ impl CallBody for CallReq {
                                         obj.cast::<bex2_heap_types::Object>(),
                                     )
                                 };
-                                slots.push(w.push_root(v));
+                                vals.push(w.push_root(v));
                             }
-                            decode_arguments(&inputs, cx, *func, &self.args, args)?;
                             let w = cx.worker();
-                            self.type_args = slots.iter().map(|i| w.get_root(*i)).collect();
-                            Ok::<(), String>(())
-                        })();
-                        cx.worker().pop_roots_to(mark);
-                        r
+                            let made: Vec<Value> = vals.iter().map(|i| w.get_root(*i)).collect();
+                            lib.type_roots.insert(id, made);
+                            w.pop_roots_to(mark);
+                        }
+                        decode_arguments(&inputs, cx, *func, &self.args, args)?;
+                        self.type_args = lib.type_roots.get(id).unwrap_or_default();
+                        Ok(())
                     }
                 }
             }
