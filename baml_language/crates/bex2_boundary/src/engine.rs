@@ -177,6 +177,9 @@ pub struct CallCtl {
     refusal: Mutex<Refusal>,
     /// The call's entry in the deadline timer, while armed.
     pub(crate) armed: Mutex<Option<DeadlineKey>>,
+    /// Cancel tokens the host passed with the call (a call option): the
+    /// call's own token is their child, so any of them cancels the call.
+    linked: Mutex<Vec<Arc<CancelTokenInner>>>,
 }
 
 #[derive(Default)]
@@ -240,6 +243,51 @@ impl CallCtl {
     /// The first cause that fired.
     pub fn cause(&self) -> u32 {
         self.cause.load(Ordering::Acquire)
+    }
+
+    /// The cause that ended (or will end) the call: the recorded one, or
+    /// cancelled when a cancel token passed with the call fired (it fires
+    /// the call's token directly, without going through `cancel`).
+    pub fn effective_cause(&self) -> u32 {
+        match self.cause() {
+            CAUSE_NONE
+                if self
+                    .linked
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .iter()
+                    .any(|t| t.is_cancelled()) =>
+            {
+                CAUSE_CANCELLED
+            }
+            c => c,
+        }
+    }
+
+    /// Ties the call to cancel tokens the host passed with it: the call's
+    /// own token becomes a child of each (one direction: cancelling the call
+    /// never cancels them). Returns false when one has already fired: the
+    /// call is then cancelled before it runs (cause recorded). Called once
+    /// the call has started (`start` stored its token).
+    pub fn link_tokens(&self, engine: &Engine, tokens: Vec<Arc<CancelTokenInner>>) -> bool {
+        if tokens.iter().any(|t| t.is_cancelled()) {
+            self.cancel(engine, CAUSE_CANCELLED);
+            return false;
+        }
+        let own = self.state().token.clone();
+        if let Some(own) = own {
+            for t in &tokens {
+                // A token that fires meanwhile fires `own` here; the only
+                // task on `own` is this one, running now, so nothing needs a
+                // wake: it sees the cancellation where it next waits.
+                let _ = CancelTokenInner::link_child(t, &own);
+            }
+        }
+        *self
+            .linked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = tokens;
+        true
     }
 
     /// Whether the call's body has finished (cancels no longer reach it).

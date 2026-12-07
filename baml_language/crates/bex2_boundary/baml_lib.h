@@ -93,6 +93,13 @@ extern "C" {
                                       u32 count then self-describing values; the result is
                                       self-describing (see README.md, "Calls through a
                                       function value") */
+#define BAML_LIB_TARGET_OPTIONS 0x100 /* OR-ed into a target kind: the argument bytes start with
+                                       an options block: u32 option bits, then the payload of
+                                       each option that is set, in bit order (README.md, "Call
+                                       options"). An unknown bit is refused */
+#define BAML_LIB_OPTION_CANCEL_TOKENS 1 /* bit 0: u32 count, then u64 handles of
+                                         baml.spawn.CancelToken objects; any of them firing
+                                         cancels the call (never the other way) */
 
 /* Event kinds (also `baml_lib_result.kind`). */
 #define BAML_LIB_EVENT_FINISHED 1       /* a call finished: status and bytes as in README.md */
@@ -280,6 +287,9 @@ void baml_lib_shutdown(void);
  * and "type_param_names"; a host calls them through baml_lib_instantiate (a
  * derived function per list of type arguments). An instantiated generic
  * class in a signature is {"kind": "class", "id": N, "args": [...]}.
+ * A top-level "capabilities" list names what the library supports beyond
+ * format 5 ("instantiate": baml_lib_instantiate; "call_options":
+ * BAML_LIB_TARGET_OPTIONS); it is not part of the interface digest.
  * Copies the JSON into `out` when `out` is non-NULL and it fits, and returns
  * its length (0 when not initialized). Call with out = NULL to ask the length.
  */
@@ -336,7 +346,7 @@ int32_t baml_lib_release(uint64_t handle);
  * Copies the 32-byte interface digest (SHA-256) into `out` when `out` is
  * non-NULL and cap >= 32; returns 32 (0 when not initialized). It covers
  * everything a host relies on (the content of baml_lib_describe without doc
- * comments: ids, names, types, field order, flags, and each default value's
+ * comments and without "capabilities": ids, names, types, field order, flags, and each default value's
  * expression, token by token, so reformatting it changes nothing). A
  * function a default calls is not followed: changing that function's body
  * leaves the digest unchanged. Generated code

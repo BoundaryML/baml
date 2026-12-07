@@ -251,6 +251,10 @@ pub struct Program {
         reason = "each function keeps its address while the list grows (`function` hands out references)"
     )]
     derived: std::sync::Mutex<Vec<Box<Function>>>,
+    /// Derived ids start at `functions.len() + derived_base`: ids below
+    /// that were handed out by earlier libraries of this process (before a
+    /// restart) and stay unknown.
+    derived_base: u32,
 }
 
 // SAFETY: every pointer here targets immutable static objects of the program.
@@ -365,6 +369,7 @@ impl Program {
             by_name,
             interfaces: b.interfaces,
             derived: std::sync::Mutex::new(Vec::new()),
+            derived_base: 0,
         })
     }
 
@@ -372,7 +377,9 @@ impl Program {
         if let Some(f) = self.functions.get(id as usize) {
             return Some(f);
         }
-        let i = (id as usize).checked_sub(self.functions.len())?;
+        let i = (id as usize)
+            .checked_sub(self.functions.len())?
+            .checked_sub(self.derived_base as usize)?;
         let derived = self
             .derived
             .lock()
@@ -390,7 +397,20 @@ impl Program {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         derived.push(Box::new(f));
-        (self.functions.len() + derived.len() - 1) as FuncId
+        (self.functions.len() + self.derived_base as usize + derived.len() - 1) as FuncId
+    }
+
+    /// Derived ids of this program start after `base` ids handed out before
+    /// (set once, before the program is shared).
+    pub fn set_derived_base(&mut self, base: u32) {
+        self.derived_base = base;
+    }
+
+    /// Whether `id` is a derived id of an earlier program (before a restart).
+    pub fn is_stale_derived(&self, id: FuncId) -> bool {
+        (id as usize)
+            .checked_sub(self.functions.len())
+            .is_some_and(|i| i < self.derived_base as usize)
     }
 
     /// How many derived functions exist.
@@ -1372,6 +1392,7 @@ mod tests {
             by_name,
             interfaces: HashMap::default(),
             derived: std::sync::Mutex::new(Vec::new()),
+            derived_base: 0,
         }
     }
 
