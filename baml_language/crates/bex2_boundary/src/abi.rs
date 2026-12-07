@@ -19,7 +19,7 @@ use bex2_abi::{ExportTable, UnwindTable};
 
 use crate::{
     engine::ProgramTables,
-    library::{EventHeader, Library, ReplyError, SyncOutcome},
+    library::{Config, EventHeader, Library, ReplyError, SyncOutcome},
 };
 
 pub const BAML_LIB_OK: i32 = 0;
@@ -184,13 +184,16 @@ pub unsafe extern "C" fn baml_lib_init(
         if !LIB.load(Ordering::Acquire).is_null() {
             return BAML_LIB_ALREADY;
         }
-        let mut workers = 0u32;
+        let mut cfg = Config::default();
         if !config.is_null() {
             // SAFETY: caller contract; a field is read only when `size` covers it.
             unsafe {
                 let size = (*config).size as usize;
                 if size >= std::mem::offset_of!(BamlLibConfig, workers) + 4 {
-                    workers = (*config).workers;
+                    cfg.workers = (*config).workers;
+                }
+                if size >= std::mem::offset_of!(BamlLibConfig, max_calls) + 4 {
+                    cfg.max_calls = (*config).max_calls;
                 }
             }
         }
@@ -210,7 +213,7 @@ pub unsafe extern "C" fn baml_lib_init(
         };
         // SAFETY: defined by the program object linked into this library.
         let table: &'static ExportTable = unsafe { &baml_export_table };
-        match Library::start(tables, table, manifest, workers as usize) {
+        match Library::start(tables, table, manifest, cfg) {
             Ok(lib) => {
                 LIB.store(Arc::into_raw(lib).cast_mut(), Ordering::SeqCst);
                 BAML_LIB_OK
