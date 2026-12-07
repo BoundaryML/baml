@@ -535,6 +535,43 @@ impl Host {
             .1
     }
 
+    fn release(&self, handle: u64) -> i32 {
+        unsafe {
+            let f: unsafe extern "C" fn(u64) -> i32 = *self.lib.get(b"baml_lib_release").unwrap();
+            f(handle)
+        }
+    }
+
+    /// A call through a function value (target kind 1), sync.
+    fn call_value_sync(&self, handle: u64, args: &[u8], timeout_ms: u64) -> (u32, Vec<u8>) {
+        self.sync_raw(1, handle, args, timeout_ms)
+    }
+
+    /// A call through a function value, async: its call id.
+    fn call_value(&self, handle: u64, args: &[u8], timeout_ms: u64) -> u64 {
+        let id = unsafe { (self.call_fn)(1, handle, args.as_ptr(), args.len(), timeout_ms) };
+        assert_ne!(id, 0);
+        id
+    }
+
+    /// A handle returned as the whole (typed) result of `name`.
+    fn handle_from(&self, name: &str, args: &[u8]) -> u64 {
+        let (st, bytes) = self.sync(name, args);
+        assert_eq!(st, RETURNED, "{name}: {}", String::from_utf8_lossy(&bytes));
+        u64::from_le_bytes(bytes[..8].try_into().unwrap())
+    }
+
+    fn type_id(&self, name: &str) -> u32 {
+        self.describe["types"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap_or_else(|| panic!("no type `{name}`"))["id"]
+            .as_u64()
+            .unwrap() as u32
+    }
+
     fn cancel(&self, call: u64) -> i32 {
         unsafe { (self.cancel_fn)(call) }
     }
@@ -1997,6 +2034,231 @@ fn deadline_before_start_with_a_busy_worker() {
     );
     assert_eq!(h.stats()["deadlines"], 0);
     h.shutdown();
+}
+
+// ============================================================================
+// Function values and futures as handles (target kind 1)
+// ============================================================================
+
+const UNKNOWN_HANDLE: i32 = 5;
+
+/// Self-describing arguments of a call through a function value: a count,
+/// then each int with tag 2.
+fn dyn_ints(xs: &[i64]) -> Vec<u8> {
+    let mut w = W::new().u32(xs.len() as u32);
+    for x in xs {
+        w = w.u8(2).i64(*x);
+    }
+    w.bytes()
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn function_values_by_handle() {
+    let h = main_host();
+    let add10 = h.handle_from("make_adder", &int_arg(10));
+    // Self-describing arguments and result, sync and async.
+    assert_eq!(
+        h.call_value_sync(add10, &dyn_ints(&[5]), 0),
+        (RETURNED, dyn_int(15))
+    );
+    let c = h.call_value(add10, &dyn_ints(&[7]), 0);
+    assert_eq!(h.wait(c, Duration::from_secs(60)), (RETURNED, dyn_int(17)));
+    // The wrong number of arguments, or a wrong type, is refused.
+    let r = h.call_value_sync(add10, &dyn_ints(&[5, 6]), 0);
+    assert_eq!(r.0, REFUSED);
+    assert!(text(&r).contains("takes 1 arguments"), "{}", text(&r));
+    let r = h.call_value_sync(add10, &W::new().u32(1).u8(4).str("x").bytes(), 0);
+    assert_eq!(r.0, REFUSED, "{}", text(&r));
+    // Passed back as a whole parameter of its exact type (kind 0 = handle).
+    let args = W::new().arg().u8(0).u64(add10).arg().i64(7).bytes();
+    assert_eq!(h.sync("apply", &args), (RETURNED, i64b(17)));
+    assert_eq!(h.run("apply", &args), (RETURNED, i64b(17)));
+    // A top-level function as a value.
+    let f = h.handle_from("get_add2", &[]);
+    assert_eq!(
+        h.call_value_sync(f, &dyn_ints(&[40, 2]), 0),
+        (RETURNED, dyn_int(42))
+    );
+    // A class argument and result, self-describing (tag 10, type id, typed fields).
+    let pf = h.handle_from("make_person_fn", &[]);
+    let person_dyn = |age: i64| {
+        person(
+            W::new().u8(10).u32(h.type_id("Person")),
+            "Ada",
+            age,
+            "Main",
+            3,
+        )
+    };
+    let args = W::new()
+        .u32(1)
+        .bytes()
+        .into_iter()
+        .chain(person_dyn(20).bytes())
+        .collect::<Vec<u8>>();
+    assert_eq!(
+        h.call_value_sync(pf, &args, 0),
+        (RETURNED, person_dyn(40).bytes())
+    );
+    // A function value that throws: Threw, the value self-describing.
+    let failer = h.handle_from("make_failer", &[]);
+    let r = h.call_value_sync(failer, &dyn_ints(&[9]), 0);
+    assert_eq!(r.0, THREW, "{}", text(&r));
+    // A non-function handle is refused as a target.
+    let tok = h.handle_from("make_token", &[]);
+    let r = h.call_value_sync(tok, &W::new().u32(0).bytes(), 0);
+    assert_eq!(r.0, REFUSED);
+    assert!(
+        text(&r).contains("does not name a function"),
+        "{}",
+        text(&r)
+    );
+    // A function value inside another value has no exact type: it can be
+    // released, not called.
+    let (st, bytes) = h.sync("make_adders", &int_arg(1));
+    assert_eq!(st, RETURNED);
+    assert_eq!(&bytes[..4], &2u32.to_le_bytes());
+    let inner = u64::from_le_bytes(bytes[4..12].try_into().unwrap());
+    let r = h.call_value_sync(inner, &dyn_ints(&[1]), 0);
+    assert_eq!(r.0, REFUSED);
+    assert!(text(&r).contains("not known exactly"), "{}", text(&r));
+    // Released: refused, sync and async, never a crash; a second release
+    // is UNKNOWN_HANDLE.
+    for x in [
+        add10,
+        f,
+        pf,
+        failer,
+        tok,
+        inner,
+        u64::from_le_bytes(bytes[12..20].try_into().unwrap()),
+    ] {
+        assert_eq!(h.release(x), OK);
+        assert_eq!(h.release(x), UNKNOWN_HANDLE);
+    }
+    let r = h.call_value_sync(add10, &dyn_ints(&[5]), 0);
+    assert_eq!(r.0, REFUSED);
+    assert!(text(&r).contains("released"), "{}", text(&r));
+    let c = h.call_value(add10, &dyn_ints(&[5]), 0);
+    assert_eq!(h.wait(c, Duration::from_secs(60)).0, REFUSED);
+    let r = h.sync(
+        "apply",
+        &W::new().arg().u8(0).u64(add10).arg().i64(7).bytes(),
+    );
+    assert_eq!(r.0, REFUSED, "{}", text(&r));
+}
+
+/// Deadlines and cancel reach a call through a function value where it
+/// waits; a host closure returned to the host can be called back.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn function_values_wait_cancel_and_host_closures() {
+    let h = main_host();
+    let napper = h.handle_from("make_napper", &[]);
+    assert_eq!(
+        h.call_value_sync(napper, &dyn_ints(&[20]), 0),
+        (RETURNED, dyn_int(20))
+    );
+    let r = h.call_value_sync(napper, &dyn_ints(&[60_000]), 100);
+    assert_eq!(r.0, TIMED_OUT);
+    let c = h.call_value(napper, &dyn_ints(&[60_000]), 100);
+    assert_eq!(h.wait(c, Duration::from_secs(30)).0, TIMED_OUT);
+    let c = h.call_value(napper, &dyn_ints(&[60_000]), 0);
+    thread::sleep(Duration::from_millis(50));
+    assert_eq!(h.cancel(c), OK);
+    assert_eq!(h.wait(c, Duration::from_secs(30)).0, CANCELLED);
+    // A host function passed in and returned: a handle to the library's
+    // closure; calling it makes a host call.
+    h.add_host_fn(950, |args| Some((0, dyn_int(host_int_arg(args) * 3))));
+    let hf = h.handle_from("echo_fn", &host_fn_arg(W::new(), 950).bytes());
+    let c = h.call_value(hf, &dyn_ints(&[5]), 0);
+    assert_eq!(h.wait(c, Duration::from_secs(60)), (RETURNED, dyn_int(15)));
+    for x in [napper, hf] {
+        assert_eq!(h.release(x), OK);
+    }
+}
+
+/// The target and the handles a call names stay valid until the library
+/// has read them: the host may release them as soon as the call function
+/// returns. A released handle is refused when named again, even while
+/// accepted bytes still pin it.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn function_value_target_released_after_call() {
+    let h = Host::load_with(&pack("lib_one_worker_fv", "library.baml"), true, 1, 0);
+    let start = h.stats()["handles"].as_u64().unwrap();
+    for cancel in [false, true] {
+        let f = h.handle_from("make_adder", &int_arg(1));
+        let g = h.handle_from("make_adder", &int_arg(100));
+        // The only worker computes: the calls below cannot start yet.
+        let busy = h.call("spin", &int_arg(300_000_000));
+        thread::sleep(Duration::from_millis(50));
+        let c = h.call_value(f, &dyn_ints(&[7]), 0);
+        let c2 = h.call("apply", &W::new().arg().u8(0).u64(g).arg().i64(1).bytes());
+        assert_eq!(h.release(f), OK);
+        assert_eq!(h.release(g), OK);
+        assert_eq!(h.release(f), UNKNOWN_HANDLE, "a second release");
+        // Named again after the release: refused at once, sync and async.
+        let r = h.call_value_sync(f, &dyn_ints(&[1]), 0);
+        assert_eq!(r.0, REFUSED, "{}", text(&r));
+        let r = h.sync("apply", &W::new().arg().u8(0).u64(g).arg().i64(1).bytes());
+        assert_eq!(r.0, REFUSED, "{}", text(&r));
+        if cancel {
+            assert_eq!(h.cancel(c), OK);
+        }
+        assert_eq!(h.wait(busy, Duration::from_secs(120)).0, RETURNED);
+        let r = h.wait(c, Duration::from_secs(60));
+        if cancel {
+            assert_eq!(r.0, CANCELLED, "{}", text(&r));
+        } else {
+            assert_eq!(r, (RETURNED, dyn_int(8)));
+        }
+        assert_eq!(h.wait(c2, Duration::from_secs(60)), (RETURNED, i64b(101)));
+    }
+    assert!(h.wait_for(
+        Duration::from_secs(10),
+        |h| h.stats()["handles"].as_u64().unwrap() == start
+    ));
+    h.shutdown();
+}
+
+/// A future crosses as a handle and can be passed back, and released.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn future_handles() {
+    let h = main_host();
+    let fut = h.handle_from("start_nap", &int_arg(20));
+    assert_eq!(
+        h.run("await_nap", &W::new().arg().u64(fut).bytes()),
+        (RETURNED, i64b(20))
+    );
+    let fut2 = h.handle_from("start_nap", &int_arg(5));
+    assert_eq!(
+        h.sync("await_nap", &W::new().arg().u64(fut2).bytes()),
+        (RETURNED, i64b(5))
+    );
+    // A future is not a function: refused as a target.
+    let r = h.call_value_sync(fut, &W::new().u32(0).bytes(), 0);
+    assert_eq!(r.0, REFUSED);
+    for x in [fut, fut2] {
+        assert_eq!(h.release(x), OK);
+    }
+    let r = h.sync("await_nap", &W::new().arg().u64(fut).bytes());
+    assert_eq!(r.0, REFUSED, "{}", text(&r));
+}
+
+/// Where calls cannot switch tasks, a call through a function value is
+/// refused (nothing says the value does not wait).
+#[cfg(not(target_arch = "aarch64"))]
+#[test]
+fn function_values_are_refused_without_task_switching() {
+    let h = main_host();
+    let add10 = h.handle_from("make_adder", &int_arg(10));
+    let r = h.call_value_sync(add10, &dyn_ints(&[5]), 0);
+    assert_eq!(r.0, REFUSED);
+    assert!(text(&r).contains("cannot switch tasks"), "{}", text(&r));
+    assert_eq!(h.release(add10), OK);
 }
 
 // ============================================================================

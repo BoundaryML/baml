@@ -138,3 +138,44 @@ function churn(n: int) -> int throws never {
     }
     total
 }
+
+// Function values and futures as handles (calls with target kind 1).
+
+function add2(a: int, b: int) -> int throws never { a + b }
+
+function make_adder(n: int) -> (int) -> int throws never {
+    (x: int) -> int { x + n }
+}
+
+function get_add2() -> (int, int) -> int throws never { add2 }
+
+function make_failer() -> (int) -> int throws Boom {
+    (x: int) -> int throws Boom { throw Boom { code: x, msg: "from a value" } }
+}
+
+function make_napper() -> (int) -> int throws never {
+    (ms: int) -> int {
+        baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
+        ms
+    }
+}
+
+function make_adders(n: int) -> ((int) -> int throws never)[] throws never {
+    [(x: int) -> int { x + n }, (x: int) -> int { x + n + 1 }]
+}
+
+function echo_fn(f: (int) -> int throws never) -> (int) -> int throws never { f }
+
+function make_person_fn() -> (Person) -> Person throws never {
+    (p: Person) -> Person { Person { name: p.name, age: p.age * 2, address: p.address } }
+}
+
+function make_token() -> baml.spawn.CancelToken throws never {
+    baml.spawn.CancelToken.new()
+}
+
+function start_nap(ms: int) -> baml.future.Future<int, never> {
+    spawn { nap(ms) }
+}
+
+function await_nap(f: baml.future.Future<int, never>) -> int { await f }
