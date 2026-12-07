@@ -186,6 +186,9 @@ pub struct Session {
     pub api: Api,
     pub ids: std::collections::HashMap<String, u64>,
     pub describe: serde_json::Value,
+    /// Events a helper stepped over while waiting for another (drop notices
+    /// `call_async` skipped), in arrival order: `next_event` returns them first.
+    pending: Mutex<std::collections::VecDeque<(LibEvent, Vec<u8>)>>,
 }
 
 impl Session {
@@ -211,7 +214,12 @@ impl Session {
                 )
             })
             .collect();
-        Self { api, ids, describe }
+        Self {
+            api,
+            ids,
+            describe,
+            pending: Mutex::new(std::collections::VecDeque::new()),
+        }
     }
 
     pub fn id(&self, name: &str) -> u64 {
@@ -246,6 +254,14 @@ impl Session {
 
     /// Waits on the wake fd for the next event (at most `timeout`).
     pub fn next_event(&self, timeout: Duration) -> Option<(LibEvent, Vec<u8>)> {
+        if let Some(ev) = self.pending.lock().unwrap().pop_front() {
+            return Some(ev);
+        }
+        self.next_library_event(timeout)
+    }
+
+    /// The next event from the library itself (not the pending buffer).
+    fn next_library_event(&self, timeout: Duration) -> Option<(LibEvent, Vec<u8>)> {
         let fd = unsafe { (self.api.wake_fd)() };
         assert!(fd >= 0);
         let deadline = Instant::now() + timeout;
@@ -272,12 +288,22 @@ impl Session {
     }
 
     /// Runs an async call to its FINISHED event (answering no host calls).
+    /// Drop notices (`HOST_FN_DROPPED`, `HOST_VALUE_DROPPED`) that arrive
+    /// first are stepped over and kept, in order, for `next_event`.
     pub fn call_async(&self, name: &str, args: &[u8]) -> (u32, Vec<u8>) {
         let id = self.start_call(name, args);
-        let (ev, bytes) = self.next_event(Duration::from_secs(30)).expect("event");
-        assert_eq!(ev.kind, EVENT_FINISHED);
-        assert_eq!(ev.call, id);
-        (ev.status, bytes)
+        loop {
+            let (ev, bytes) = self
+                .next_library_event(Duration::from_secs(30))
+                .expect("event");
+            if ev.kind == 3 || ev.kind == 5 {
+                self.pending.lock().unwrap().push_back((ev, bytes));
+                continue;
+            }
+            assert_eq!(ev.kind, EVENT_FINISHED);
+            assert_eq!(ev.call, id);
+            return (ev.status, bytes);
+        }
     }
 }
 

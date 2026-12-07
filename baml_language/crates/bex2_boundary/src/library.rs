@@ -1,60 +1,105 @@
-//! The library's state: calls in flight, the event queue and its wake pipe,
-//! sync slots, host-call routing, kept results.
+//! The library's state: calls in flight, admission, deadlines, the event
+//! queue and its wake pipe, sync slots, host-call routing, kept results,
+//! shutdown.
 //!
 //! **Seam.** Track B owns this file and `abi.rs` (the outer half). It calls
-//! the inner half only through `decode::decode_arguments` /
-//! `decode_callable_arguments`, `encode::{Encoder, classify_thrown}`,
-//! `handles::HandleTable`, `program::Program`, `describe`, `hostfn` and the
-//! runtime only through `engine`.
+//! the inner half only through `decode::decode_arguments`,
+//! `encode::{Encoder, classify_thrown}`, `handles::HandleTable` (pins),
+//! `scan` (tokens of bytes nobody decodes), `program::Program`, `describe`,
+//! `hostfn` and the runtime only through `engine`.
 //!
-//! Phase 0 is deliberately thin: no deadlines, no handle pins, no host
-//! value / host function drop counting, no `max_calls` refusal, no stats
-//! beyond a few counters. The old `library.rs` (2d7a79548e) is the
-//! reference for all of them; they port unchanged on top of this seam.
+//! Ported from the old `library.rs` (2d7a79548e) onto the new engine. The
+//! rules it keeps (README "Results", `baml_lib.h`):
+//!
+//! - **The status says what ended the call.** A call whose code ran to its
+//!   end reports its value, whatever cancel or deadline fired meanwhile
+//!   (cancellation acts only where code waits). `Cancelled` and `TimedOut` mean
+//!   the cancellation the cancel or the deadline raised ended it; the first
+//!   cause decides.
+//! - **Admission.** At most `max_calls` calls in flight (16,384 by default);
+//!   one over the cap ends Refused. Tasks a call spawns are not counted.
+//! - **A call that got an id always ends**, with an event (async) or the
+//!   sync slot, unless shutdown abandons it (async: no event; sync: the
+//!   blocked thread gets Cancelled).
+//! - **Sync calls**: host calls of the call's code come back to the thread
+//!   in `call_sync` / `reply_sync` until it has taken the result; the call's
+//!   end is kept until then (a deadline during an unanswered host call is
+//!   returned by the late `reply_sync`); host calls still queued when a
+//!   cause ended the call are dropped, never handed over.
+//! - **Shutdown** refuses new calls at once, waits until no thread is
+//!   admitting a call or running one inline (a computing sync call ends
+//!   first), stops the workers (a computing task runs until it parks or
+//!   ends), then ends every sync call still waiting with Cancelled.
 
 use std::{
     collections::{HashMap, VecDeque},
     sync::{
         Arc, Condvar, Mutex, Weak,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
+    thread,
+    time::Duration,
 };
 
 use bex2_abi::TrampolineFn;
 use bex2_heap_types::Value;
 
+pub use crate::engine::{CAUSE_CANCELLED, CAUSE_NONE, CAUSE_REFUSED, CAUSE_TIMED_OUT};
 use crate::{
+    deadline::DeadlineTimer,
     decode::{Inputs, decode_arguments},
     describe,
-    encode::{Encoder, ThrownKind, classify_thrown},
-    engine::{CallBody, CallCtl, Cx, Engine, Outcome, ProgramTables},
-    handles::HandleTable,
-    hostfn::{HostRegistry, HostSink, ReplySlot},
+    encode::{Encoder, ThrownKind, classify_thrown, contract_violation},
+    engine::{CallBody, CallCtl, Cx, Engine, Outcome, ProgramTables, Refusal},
+    handles::{Accepted, HandleTable, Pinned},
+    hostfn::{HostRegistry, HostSink, ReplySlot, Violation},
+    hostvalue::{DropSink, HostValueHold, install_drop_sink},
     manifest::Manifest,
     program::{FuncId, Program},
+    scan,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
 pub enum Status {
+    /// The function returned; bytes = the result in the typed form.
     Returned = 0,
+    /// The function threw; bytes = the thrown value, self-describing.
     Threw = 1,
+    /// The function panicked; bytes = the panic value, self-describing.
     Panicked = 2,
+    /// `baml.sys.exit(code)`; bytes = the code as `i64`.
     Exited = 3,
+    /// The host cancelled the call (or shutdown ended a waiting sync call).
     Cancelled = 4,
+    /// The call's deadline passed.
     TimedOut = 5,
+    /// The library did not run the call, or could not copy its result;
+    /// bytes = a UTF-8 message.
     Refused = 6,
 }
 
 pub const TARGET_EXPORT: u32 = 0;
 pub const TARGET_CALLABLE: u32 = 1;
 
-pub const EVENT_FINISHED: u32 = 1;
-pub const EVENT_HOST_CALL: u32 = 2;
+/// Default cap on calls in flight (`baml_lib_config.max_calls = 0`).
+pub const DEFAULT_MAX_CALLS: usize = 16_384;
 
-/// Cancel causes (`CallCtl::cause`).
-pub const CAUSE_CANCELLED: u32 = 1;
-pub const CAUSE_TIMED_OUT: u32 = 2;
+/// Event kinds. Part of the C ABI.
+pub const EVENT_FINISHED: u32 = 1;
+/// BAML called a host function; the host answers with `host_reply`.
+pub const EVENT_HOST_CALL: u32 = 2;
+/// The library let go of a host function (`host_fn`).
+pub const EVENT_HOST_FN_DROPPED: u32 = 3;
+/// A task a call started ended with an error nobody awaited (phase 2:
+/// the runtime has no hook for it yet, so it is never posted).
+pub const EVENT_UNHANDLED: u32 = 4;
+/// The library let go of a host value (`host_fn` = its token).
+pub const EVENT_HOST_VALUE_DROPPED: u32 = 5;
+
+/// Holds on the host values a result's bytes name: their dropped events
+/// wait until the host has the bytes (README, "Host values").
+pub type Holds = Vec<HostValueHold>;
 
 pub struct Event {
     pub call: u64,
@@ -63,19 +108,27 @@ pub struct Event {
     pub bytes: Vec<u8>,
     pub reply: u64,
     pub host_fn: u64,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct EventHeader {
-    pub call: u64,
-    pub kind: u32,
-    pub status: u32,
-    pub len: u64,
-    pub reply: u64,
-    pub host_fn: u64,
+    /// Dropped once the event is popped (outside the queue lock).
+    pub holds: Holds,
 }
 
 impl Event {
+    pub fn finished(call: u64, status: Status, bytes: Vec<u8>) -> Self {
+        Self::finished_held(call, status, bytes, Vec::new())
+    }
+
+    pub fn finished_held(call: u64, status: Status, bytes: Vec<u8>, holds: Holds) -> Self {
+        Self {
+            call,
+            kind: EVENT_FINISHED,
+            status,
+            bytes,
+            reply: 0,
+            host_fn: 0,
+            holds,
+        }
+    }
+
     fn header(&self) -> EventHeader {
         EventHeader {
             call: self.call,
@@ -88,48 +141,133 @@ impl Event {
     }
 }
 
-/// The event queue and its wake pipe.
+#[derive(Clone, Copy, Debug)]
+pub struct EventHeader {
+    pub call: u64,
+    pub kind: u32,
+    pub status: u32,
+    pub len: u64,
+    pub reply: u64,
+    pub host_fn: u64,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The event queue and its wake pipe. Shared (`Arc`) so drop notices from
+/// the collector can be posted while the library shuts down; once closed,
+/// nothing is queued and the pipe is gone.
 pub struct EventSink {
-    events: Mutex<VecDeque<Event>>,
-    wake: WakePipe,
+    events: Mutex<Queue>,
+}
+
+struct Queue {
+    events: VecDeque<Event>,
+    /// `None` once the library stopped (the descriptors are closed).
+    wake: Option<WakePipe>,
 }
 
 impl EventSink {
-    pub fn push(&self, ev: Event) {
-        let mut q = self.events.lock().unwrap();
-        let was_empty = q.is_empty();
-        q.push_back(ev);
-        if was_empty {
-            self.wake.signal();
+    fn new(wake: WakePipe) -> Self {
+        Self {
+            events: Mutex::new(Queue {
+                events: VecDeque::new(),
+                wake: Some(wake),
+            }),
         }
+    }
+
+    pub fn push(&self, ev: Event) {
+        let mut q = lock(&self.events);
+        let Some(wake) = q.wake.as_ref() else {
+            return;
+        };
+        let was_empty = q.events.is_empty();
+        if was_empty {
+            // Under the queue lock, so "pipe readable" tracks "queue non-empty".
+            wake.signal();
+        }
+        q.events.push_back(ev);
     }
 
     /// Pops the next event when its bytes fit `out`. `Ok(None)`: no event.
     /// `Err(header)`: too small; the event stays queued.
     pub fn next(&self, out: &mut [u8]) -> Result<Option<EventHeader>, EventHeader> {
-        let mut q = self.events.lock().unwrap();
-        let Some(front) = q.front() else {
-            self.wake.drain();
+        let mut q = lock(&self.events);
+        let Some(front) = q.events.front() else {
+            if let Some(w) = q.wake.as_ref() {
+                w.drain();
+            }
             return Ok(None);
         };
         let header = front.header();
         if front.bytes.len() > out.len() {
             return Err(header);
         }
-        let ev = q.pop_front().expect("front exists");
+        let ev = q.events.pop_front().expect("front exists");
         out[..ev.bytes.len()].copy_from_slice(&ev.bytes);
-        if q.is_empty() {
-            self.wake.drain();
+        if q.events.is_empty()
+            && let Some(w) = q.wake.as_ref()
+        {
+            w.drain();
         }
+        drop(q);
+        drop(ev);
         Ok(Some(header))
     }
 
     pub fn len(&self) -> usize {
-        self.events.lock().unwrap().len()
+        lock(&self.events).events.len()
     }
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    fn read_fd(&self) -> i32 {
+        lock(&self.events)
+            .wake
+            .as_ref()
+            .map_or(-1, WakePipe::read_fd)
+    }
+
+    /// Drops the queued events and closes the pipe (shutdown).
+    fn close(&self) {
+        let mut q = lock(&self.events);
+        let wake = q.wake.take();
+        let events = std::mem::take(&mut q.events);
+        drop(q);
+        drop(wake);
+        drop(events);
+    }
+}
+
+/// Drop notices of host values and host functions (`hostvalue`, phase 2)
+/// become events of the call that brought them in.
+impl DropSink for EventSink {
+    fn host_value_dropped(&self, call: u64, token: u64) {
+        self.push(Event {
+            call,
+            kind: EVENT_HOST_VALUE_DROPPED,
+            status: Status::Returned,
+            bytes: Vec::new(),
+            reply: 0,
+            host_fn: token,
+            holds: Vec::new(),
+        });
+    }
+
+    fn host_fn_dropped(&self, call: u64, host_fn: u64) {
+        self.push(Event {
+            call,
+            kind: EVENT_HOST_FN_DROPPED,
+            status: Status::Returned,
+            bytes: Vec::new(),
+            reply: 0,
+            host_fn,
+            holds: Vec::new(),
+        });
     }
 }
 
@@ -147,48 +285,113 @@ pub enum SyncOutcome {
         call: u64,
         status: Status,
         bytes: Vec<u8>,
+        holds: Holds,
     },
     HostCall(HostCallMsg),
 }
 
 #[derive(Default)]
 struct SyncState {
-    result: Option<(Status, Vec<u8>)>,
+    result: Option<(Status, Vec<u8>, Holds)>,
     host_calls: VecDeque<HostCallMsg>,
+    /// Shutdown ended the call: the waiter returns at once.
+    shut_down: bool,
+    /// A waiting thread took the result: a second thread waiting for the
+    /// same call (two `reply_sync` at once) must not wait for ever.
+    done: bool,
+    /// Threads blocked on the condition variable: a call that finishes
+    /// before its thread waits (most sync calls) skips the notification.
+    waiters: usize,
+    /// A cause (cancel, deadline, refused reply) ended the call: host calls
+    /// still queued belong to cancelled tasks and are not handed over.
+    cut: bool,
 }
 
-/// Where a `call_sync`'s result and host calls go.
-#[derive(Default)]
+/// Result slot of one `call_sync`, and the host calls it must serve. Any
+/// thread may wait on it: the one in `call_sync`, or one that later calls
+/// `reply_sync` for this call.
 pub struct SyncSlot {
     state: Mutex<SyncState>,
     cv: Condvar,
+    ctl: Arc<CallCtl>,
 }
 
 impl SyncSlot {
-    fn fill(&self, status: Status, bytes: Vec<u8>) {
-        let mut st = self.state.lock().unwrap();
-        if st.result.is_none() {
-            st.result = Some((status, bytes));
+    fn fill(&self, status: Status, bytes: Vec<u8>, holds: Holds, cut: bool) {
+        let mut st = lock(&self.state);
+        let unused = if st.result.is_none() && !st.done {
+            st.result = Some((status, bytes, holds));
+            None
+        } else {
+            Some(holds)
+        };
+        st.cut |= cut;
+        let wake = st.waiters != 0;
+        drop(st);
+        drop(unused);
+        if wake {
+            self.cv.notify_all();
         }
+    }
+
+    fn push_host_call(&self, msg: HostCallMsg) {
+        let mut st = lock(&self.state);
+        st.host_calls.push_back(msg);
+        let wake = st.waiters != 0;
+        drop(st);
+        if wake {
+            self.cv.notify_all();
+        }
+    }
+
+    fn shut_down(&self) {
+        let mut st = lock(&self.state);
+        st.shut_down = true;
+        if st.result.is_none() {
+            st.result = Some((Status::Cancelled, Vec::new(), Vec::new()));
+        }
+        drop(st);
         self.cv.notify_all();
     }
 }
 
+/// A call in flight: an async call until it finishes, a `call_sync` until
+/// its thread has taken the result.
 struct CallEntry {
     ctl: Arc<CallCtl>,
     sync: Option<Arc<SyncSlot>>,
 }
 
+/// Where a finished call's result goes.
+enum Delivery {
+    /// The event queue (an async `call`).
+    Queue,
+    /// A host thread blocked in `call_sync`.
+    Waiter(Arc<SyncSlot>),
+}
+
 struct ReplyEntry {
     slot: Arc<ReplySlot>,
     call: u64,
+    /// Handed to a sync thread: answered with `reply_sync`.
     sync: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub enum ReplyError {
+    /// No host call waits for this reply id.
     Unknown,
+    /// The host call belongs to the other reply function.
     Wrong,
+}
+
+/// Settings from `baml_lib_config`.
+#[derive(Default, Clone, Copy, Debug)]
+pub struct Config {
+    /// Worker threads; 0 = the runtime's default.
+    pub workers: u32,
+    /// Cap on calls in flight; 0 = [`DEFAULT_MAX_CALLS`].
+    pub max_calls: u32,
 }
 
 pub struct Library {
@@ -198,17 +401,32 @@ pub struct Library {
     describe: Vec<u8>,
     digest: [u8; 32],
     pub events: Arc<EventSink>,
-    calls: Mutex<HashMap<u64, CallEntry>>,
-    next_call: AtomicU64,
-    kept: Mutex<HashMap<u64, Vec<u8>>>,
+    running: Mutex<HashMap<u64, CallEntry>>,
+    deadlines: Arc<DeadlineTimer>,
+    kept: Mutex<HashMap<u64, (Vec<u8>, Holds)>>,
     replies: Mutex<HashMap<u64, ReplyEntry>>,
-    next_reply: AtomicU64,
     pub generation: u64,
-    sync_inline: AtomicUsize,
-    sync_submitted: AtomicUsize,
+    max_calls: usize,
+    in_flight: AtomicUsize,
+    /// Threads admitting a call, running one inline, or using the
+    /// scheduler (cancel, replies). `stop` waits for zero.
+    active: AtomicUsize,
+    stopped: AtomicBool,
+    stat_sync_inline: AtomicU64,
+    stat_sync_submitted: AtomicU64,
+    stat_refused_full: AtomicU64,
 }
 
+/// Successful starts of a library in this process (`stats` "generation").
 static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// Process-wide call and reply ids: they never repeat across shutdown and
+/// init, so a stale id never names a new call.
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+fn new_id() -> u64 {
+    NEXT_ID.fetch_add(1, Ordering::Relaxed)
+}
 
 /// Routes host calls back into the library (weak: closures can outlive it).
 struct Router(Weak<Library>);
@@ -220,6 +438,30 @@ impl HostSink for Router {
         };
         lib.post_host_call(call, host_fn, args, slot)
     }
+
+    fn refuse_call(&self, call: u64, why: &Violation) -> bool {
+        let Some(lib) = self.0.upgrade() else {
+            return false;
+        };
+        lib.refuse_call(
+            call,
+            Refusal {
+                message: why.message.clone(),
+                violation: why.violation,
+                class_name: why.class_name.clone(),
+                language: why.language.clone(),
+            },
+        )
+    }
+}
+
+/// Counts a thread in [`Library::active`] while it lives.
+struct Active<'a>(&'a Library);
+
+impl Drop for Active<'_> {
+    fn drop(&mut self) {
+        self.0.active.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl Library {
@@ -228,10 +470,12 @@ impl Library {
         tables: ProgramTables,
         export_table: &'static bex2_abi::ExportTable,
         manifest_bytes: &[u8],
-        workers: usize,
+        config: Config,
     ) -> Result<Arc<Self>, String> {
+        // Everything that can fail comes first.
         let manifest = Manifest::parse(manifest_bytes)?;
-        let engine = Engine::start(tables, workers)?;
+        let wake = WakePipe::new()?;
+        let engine = Engine::start(tables, config.workers as usize)?;
         // SAFETY: program init ran, so the export table's types are patched.
         let program = match unsafe { Program::new(export_table, &manifest) } {
             Ok(p) => Arc::new(p),
@@ -242,41 +486,74 @@ impl Library {
         };
         let describe_json = describe::describe(&program);
         let digest = describe::interface_digest(&describe_json);
-        let wake = WakePipe::new()?;
-        let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+        // Inits are serialized: this is the number this one gets if it succeeds.
+        let generation = GENERATION.load(Ordering::SeqCst) + 1;
         let handles = Arc::new(HandleTable::new(generation as u16));
+        let deadlines = DeadlineTimer::new(&engine);
+        let max_calls = if config.max_calls == 0 {
+            DEFAULT_MAX_CALLS
+        } else {
+            config.max_calls as usize
+        };
+        GENERATION.store(generation, Ordering::SeqCst);
         let lib = Arc::new(Self {
             engine,
             program: Arc::clone(&program),
             handles: Arc::clone(&handles),
             describe: describe_json.to_string().into_bytes(),
             digest,
-            events: Arc::new(EventSink {
-                events: Mutex::new(VecDeque::new()),
-                wake,
-            }),
-            calls: Mutex::new(HashMap::new()),
-            next_call: AtomicU64::new(1),
+            events: Arc::new(EventSink::new(wake)),
+            running: Mutex::new(HashMap::new()),
+            deadlines,
             kept: Mutex::new(HashMap::new()),
             replies: Mutex::new(HashMap::new()),
-            next_reply: AtomicU64::new(1),
             generation,
-            sync_inline: AtomicUsize::new(0),
-            sync_submitted: AtomicUsize::new(0),
+            max_calls,
+            in_flight: AtomicUsize::new(0),
+            active: AtomicUsize::new(0),
+            stopped: AtomicBool::new(false),
+            stat_sync_inline: AtomicU64::new(0),
+            stat_sync_submitted: AtomicU64::new(0),
+            stat_refused_full: AtomicU64::new(0),
         });
         HostRegistry::install(program, handles, Arc::new(Router(Arc::downgrade(&lib))));
+        install_drop_sink(Some(Arc::clone(&lib.events) as Arc<dyn DropSink>));
         Ok(lib)
     }
 
+    /// Counts the caller in `active` unless the library is stopping.
+    fn enter(&self) -> Option<Active<'_>> {
+        // SeqCst on both sides: either this sees `stopped`, or `stop` sees the count.
+        self.active.fetch_add(1, Ordering::SeqCst);
+        if self.stopped.load(Ordering::SeqCst) {
+            self.active.fetch_sub(1, Ordering::SeqCst);
+            return None;
+        }
+        Some(Active(self))
+    }
+
+    /// Stops the library (see the module doc). Called once, by
+    /// `baml_lib_shutdown`; any other function may run meanwhile.
     pub fn stop(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        while self.active.load(Ordering::SeqCst) != 0 {
+            thread::sleep(Duration::from_micros(200));
+        }
+        self.deadlines.shutdown();
         HostRegistry::uninstall();
+        install_drop_sink(None);
         self.engine.shutdown();
-        let calls: Vec<CallEntry> = self.calls.lock().unwrap().drain().map(|(_, e)| e).collect();
+        // Every call still in the table is waiting (or was never started):
+        // a blocked sync thread returns Cancelled; async calls end without
+        // an event.
+        let calls: Vec<CallEntry> = lock(&self.running).drain().map(|(_, e)| e).collect();
         for e in calls {
             if let Some(s) = e.sync {
-                s.fill(Status::Cancelled, Vec::new());
+                s.shut_down();
             }
         }
+        lock(&self.replies).clear();
+        self.events.close();
     }
 
     pub fn describe(&self) -> &[u8] {
@@ -288,48 +565,91 @@ impl Library {
     }
 
     pub fn wake_fd(&self) -> i32 {
-        self.events.wake.read_fd()
+        self.events.read_fd()
     }
 
+    /// Counters for monitoring and tests, as JSON (every field of the old
+    /// `baml_lib_stats`).
     pub fn stats(&self) -> Vec<u8> {
         serde_json::json!({
-            "calls_in_flight": self.calls.lock().unwrap().len(),
-            "sync_inline": self.sync_inline.load(Ordering::Relaxed),
-            "sync_submitted": self.sync_submitted.load(Ordering::Relaxed),
-            "events_queued": self.events.len(),
-            "results_kept": self.kept.lock().unwrap().len(),
-            "host_calls_waiting": self.replies.lock().unwrap().len(),
-            "handles": self.handles.len(),
+            "calls_in_flight": self.in_flight.load(Ordering::Relaxed),
+            "max_calls": self.max_calls,
+            "sync_inline": self.stat_sync_inline.load(Ordering::Relaxed),
+            "sync_submitted": self.stat_sync_submitted.load(Ordering::Relaxed),
+            "refused_full": self.stat_refused_full.load(Ordering::Relaxed),
             "generation": self.generation,
+            "guests": self.engine.guests(),
+            "events_queued": self.events.len(),
+            "host_calls_waiting": lock(&self.replies).len(),
+            "results_kept": lock(&self.kept).len(),
+            "handles": self.handles.len(),
+            "deadlines": self.deadlines.armed(),
         })
         .to_string()
         .into_bytes()
     }
 
-    fn new_call(
-        self: &Arc<Self>,
-        func: FuncId,
-        args: &[u8],
-        sync: Option<Arc<SyncSlot>>,
-    ) -> (u64, Box<CallReq>) {
-        let call = self.next_call.fetch_add(1, Ordering::Relaxed);
+    /// Checks the target; returns the function to run.
+    fn resolve(&self, target_kind: u32, target: u64) -> Result<FuncId, String> {
+        match target_kind {
+            TARGET_EXPORT => {
+                let id =
+                    u32::try_from(target).map_err(|_| format!("no function with id {target}"))?;
+                let f = self
+                    .program
+                    .function(id)
+                    .ok_or_else(|| format!("no function with id {target}"))?;
+                if !Engine::can_wait() && f.may_wait {
+                    return Err(format!(
+                        "function `{}` can wait (sleep, await, spawn, I/O, or a call through a \
+                         function value), and this platform cannot switch tasks yet",
+                        f.qualified_name
+                    ));
+                }
+                Ok(id)
+            }
+            // Calls through a function value join in phase 2 (they need the
+            // function value's exact type and the handle table).
+            TARGET_CALLABLE => Err(
+                "calls through a function value (target kind 1) are not supported by this \
+                 library yet"
+                    .to_string(),
+            ),
+            other => Err(format!("unknown target kind {other}")),
+        }
+    }
+
+    /// Admits one more call, or refuses it when `max_calls` are in flight.
+    fn admit(&self) -> Result<(), String> {
+        let n = self.in_flight.fetch_add(1, Ordering::AcqRel);
+        if n >= self.max_calls {
+            self.in_flight.fetch_sub(1, Ordering::AcqRel);
+            self.stat_refused_full.fetch_add(1, Ordering::Relaxed);
+            return Err(format!(
+                "too many calls in flight ({} allowed); retry when some finish",
+                self.max_calls
+            ));
+        }
+        Ok(())
+    }
+
+    /// Resolves, admits, and arms the deadline of a new call.
+    fn accept(
+        &self,
+        target_kind: u32,
+        target: u64,
+        timeout_ms: u64,
+    ) -> Result<(FuncId, Arc<CallCtl>), String> {
+        let func = self.resolve(target_kind, target)?;
+        self.admit()?;
         let ctl = Arc::new(CallCtl::default());
-        self.calls.lock().unwrap().insert(
-            call,
-            CallEntry {
-                ctl: Arc::clone(&ctl),
-                sync: sync.clone(),
-            },
-        );
-        let req = Box::new(CallReq {
-            lib: Arc::clone(self),
-            call,
-            func,
-            args: args.to_vec(),
-            ctl,
-            sync,
-        });
-        (call, req)
+        if timeout_ms != 0
+            && let Err(why) = self.deadlines.arm(&ctl, Duration::from_millis(timeout_ms))
+        {
+            self.in_flight.fetch_sub(1, Ordering::AcqRel);
+            return Err(why);
+        }
+        Ok((func, ctl))
     }
 
     /// `baml_lib_call`. Returns the call id; the result arrives as an event.
@@ -338,123 +658,260 @@ impl Library {
         target_kind: u32,
         target: u64,
         args: &[u8],
-        _timeout_ms: u64,
+        timeout_ms: u64,
     ) -> u64 {
-        match self.check_target(target_kind, target) {
-            Ok(func) => {
-                let (call, req) = self.new_call(func, args, None);
-                self.engine.submit(req);
-                call
-            }
-            Err(why) => {
-                let call = self.next_call.fetch_add(1, Ordering::Relaxed);
-                self.events.push(Event {
-                    call,
-                    kind: EVENT_FINISHED,
-                    status: Status::Refused,
-                    bytes: why.into_bytes(),
-                    reply: 0,
-                    host_fn: 0,
-                });
-                call
-            }
-        }
-    }
-
-    fn check_target(&self, target_kind: u32, target: u64) -> Result<FuncId, String> {
-        if target_kind != TARGET_EXPORT {
-            return Err(format!(
-                "target kind {target_kind} is not in the phase 0 skeleton"
+        let call = new_id();
+        let Some(_active) = self.enter() else {
+            self.report_unread_args(call, target_kind, target, args);
+            self.events.push(Event::finished(
+                call,
+                Status::Refused,
+                b"the library is shutting down".to_vec(),
             ));
-        }
-        let id = u32::try_from(target).map_err(|_| format!("unknown function id {target}"))?;
-        self.program
-            .function(id)
-            .map(|_| id)
-            .ok_or_else(|| format!("unknown function id {target}"))
+            return call;
+        };
+        let (func, ctl) = match self.accept(target_kind, target, timeout_ms) {
+            Ok(t) => t,
+            Err(why) => {
+                self.report_unread_args(call, target_kind, target, args);
+                self.events
+                    .push(Event::finished(call, Status::Refused, why.into_bytes()));
+                return call;
+            }
+        };
+        lock(&self.running).insert(
+            call,
+            CallEntry {
+                ctl: Arc::clone(&ctl),
+                sync: None,
+            },
+        );
+        // Decoded later, on a worker: the handles in the arguments are pinned
+        // until then, so the host may release them once this returns.
+        let pinned = self
+            .handles
+            .pin(&scan::export_args(&self.program, func, args).handles);
+        self.engine.submit(Box::new(CallReq {
+            lib: Arc::clone(self),
+            call,
+            func,
+            args: args.to_vec(),
+            ctl,
+            delivery: Some(Delivery::Queue),
+            pinned: Some(pinned),
+            args_read: false,
+        }));
+        call
     }
 
-    /// `baml_lib_call_sync`.
+    /// `baml_lib_call_sync`: runs the call on this thread when its function
+    /// cannot wait (else on the workers), then waits for its result or its
+    /// first host call.
     pub fn call_sync(
         self: &Arc<Self>,
         target_kind: u32,
         target: u64,
         args: &[u8],
-        _timeout_ms: u64,
+        timeout_ms: u64,
     ) -> SyncOutcome {
-        let func = match self.check_target(target_kind, target) {
-            Ok(f) => f,
+        let call = new_id();
+        let refused = |why: String| SyncOutcome::Finished {
+            call,
+            status: Status::Refused,
+            bytes: why.into_bytes(),
+            holds: Vec::new(),
+        };
+        // Counted until the call is handed over or its inline run returns:
+        // `stop` waits for that, so it never stops a call that computes.
+        let Some(active) = self.enter() else {
+            self.report_unread_args(call, target_kind, target, args);
+            return refused("the library is shutting down".to_string());
+        };
+        let (func, ctl) = match self.accept(target_kind, target, timeout_ms) {
+            Ok(t) => t,
             Err(why) => {
-                return SyncOutcome::Finished {
-                    call: self.next_call.fetch_add(1, Ordering::Relaxed),
-                    status: Status::Refused,
-                    bytes: why.into_bytes(),
-                };
+                self.report_unread_args(call, target_kind, target, args);
+                return refused(why);
             }
         };
-        let slot = Arc::new(SyncSlot::default());
-        let (call, req) = self.new_call(func, args, Some(Arc::clone(&slot)));
+        let slot = Arc::new(SyncSlot {
+            state: Mutex::new(SyncState::default()),
+            cv: Condvar::new(),
+            ctl: Arc::clone(&ctl),
+        });
+        lock(&self.running).insert(
+            call,
+            CallEntry {
+                ctl: Arc::clone(&ctl),
+                sync: Some(Arc::clone(&slot)),
+            },
+        );
+        // The arguments are decoded before this returns: nothing to pin.
+        let req: Box<dyn CallBody> = Box::new(CallReq {
+            lib: Arc::clone(self),
+            call,
+            func,
+            args: args.to_vec(),
+            ctl,
+            delivery: Some(Delivery::Waiter(Arc::clone(&slot))),
+            pinned: None,
+            args_read: false,
+        });
         let may_wait = self.program.function(func).is_none_or(|f| f.may_wait);
-        if may_wait {
-            self.sync_submitted.fetch_add(1, Ordering::Relaxed);
+        if may_wait && Engine::can_wait() {
+            self.stat_sync_submitted.fetch_add(1, Ordering::Relaxed);
             self.engine.submit(req);
         } else {
-            self.sync_inline.fetch_add(1, Ordering::Relaxed);
-            self.engine.run_inline(req);
+            match self.engine.run_inline(req) {
+                Ok(()) => {
+                    self.stat_sync_inline.fetch_add(1, Ordering::Relaxed);
+                }
+                Err(req) => {
+                    // Every guest is busy: the workers run it.
+                    self.stat_sync_submitted.fetch_add(1, Ordering::Relaxed);
+                    self.engine.submit(req);
+                }
+            }
         }
-        Self::wait_sync(call, &slot)
+        drop(active);
+        self.wait_sync(call, &slot)
     }
 
-    fn wait_sync(call: u64, slot: &SyncSlot) -> SyncOutcome {
-        let mut st = slot.state.lock().unwrap();
+    /// Waits on the calling thread until the sync call finishes or needs a
+    /// host function, whichever comes first (host calls first: they hold a
+    /// task).
+    fn wait_sync(&self, call: u64, slot: &Arc<SyncSlot>) -> SyncOutcome {
+        let mut st = lock(&slot.state);
         loop {
-            if let Some(msg) = st.host_calls.pop_front() {
-                return SyncOutcome::HostCall(msg);
-            }
-            if let Some((status, bytes)) = st.result.take() {
+            if st.shut_down {
+                let (status, bytes, holds) =
+                    st.result
+                        .take()
+                        .unwrap_or((Status::Cancelled, Vec::new(), Vec::new()));
                 return SyncOutcome::Finished {
                     call,
                     status,
                     bytes,
+                    holds,
                 };
             }
-            st = slot.cv.wait(st).unwrap();
+            if let Some(msg) = self.next_host_call(slot, &mut st) {
+                return SyncOutcome::HostCall(msg);
+            }
+            if let Some((status, bytes, holds)) = st.result.take() {
+                drop(st);
+                // Stop routing host calls here, then serve any that slipped in
+                // (they are pushed under the `running` lock).
+                let entry = lock(&self.running).remove(&call);
+                let mut st = lock(&slot.state);
+                if let Some(msg) = self.next_host_call(slot, &mut st) {
+                    st.result = Some((status, bytes, holds));
+                    drop(st);
+                    if let Some(entry) = entry {
+                        lock(&self.running).insert(call, entry);
+                    }
+                    return SyncOutcome::HostCall(msg);
+                }
+                st.done = true;
+                let wake = st.waiters != 0;
+                drop(st);
+                if wake {
+                    slot.cv.notify_all();
+                }
+                return SyncOutcome::Finished {
+                    call,
+                    status,
+                    bytes,
+                    holds,
+                };
+            }
+            if st.done {
+                return SyncOutcome::Finished {
+                    call,
+                    status: Status::Refused,
+                    bytes: b"another thread waiting for this call took its result".to_vec(),
+                    holds: Vec::new(),
+                };
+            }
+            st.waiters += 1;
+            st = slot
+                .cv
+                .wait(st)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            st.waiters -= 1;
         }
     }
 
-    /// `baml_lib_reply_sync`: answers, then keeps waiting for that call.
+    /// The next queued host call that may be handed over. Once a cause ended
+    /// the call (or fired: the call's tasks may not have noticed it yet),
+    /// queued host calls belong to cancelled tasks: they are forgotten, and
+    /// the call's end is returned instead.
+    fn next_host_call(&self, slot: &SyncSlot, st: &mut SyncState) -> Option<HostCallMsg> {
+        while let Some(msg) = st.host_calls.pop_front() {
+            let cut = st.cut || slot.ctl.cause() != CAUSE_NONE;
+            if !cut && lock(&self.replies).contains_key(&msg.reply) {
+                return Some(msg);
+            }
+            // Lock order: a slot, then `replies` (nothing takes them the other way).
+            lock(&self.replies).remove(&msg.reply);
+        }
+        None
+    }
+
+    /// `baml_lib_reply_sync`: answers, then waits for that call on this thread.
     pub fn reply_sync(
         &self,
         reply: u64,
         status: u32,
         bytes: &[u8],
     ) -> Result<SyncOutcome, ReplyError> {
-        let entry = self.take_reply(reply, true)?;
-        let _ = entry.slot.answer(status, bytes.to_vec());
-        let slot = self
-            .calls
-            .lock()
-            .unwrap()
-            .get(&entry.call)
-            .and_then(|e| e.sync.clone());
-        match slot {
-            Some(s) => Ok(Self::wait_sync(entry.call, &s)),
-            None => Err(ReplyError::Unknown),
-        }
+        let call = {
+            let Some(_active) = self.enter() else {
+                return Err(ReplyError::Unknown);
+            };
+            let entry = self.take_reply(reply, true)?;
+            // The call this thread then waits for must still be known before
+            // the answer is delivered: otherwise nothing is delivered (the
+            // reply stays answerable) and the host is told UNKNOWN_REPLY.
+            let known = lock(&self.running)
+                .get(&entry.call)
+                .is_some_and(|e| e.sync.is_some());
+            if !known {
+                lock(&self.replies).insert(reply, entry);
+                return Err(ReplyError::Unknown);
+            }
+            // Arguments kept for `take` are not needed once answered.
+            let forgotten = lock(&self.kept).remove(&reply);
+            drop(forgotten);
+            // After a cause ended the call nobody reads the answer; the
+            // call's end is still collected below.
+            let _ = entry.slot.answer(status, bytes.to_vec());
+            entry.call
+        };
+        // Not counted while waiting (as in `call_sync`): `stop` ends the wait.
+        let sync = lock(&self.running).get(&call).and_then(|e| e.sync.clone());
+        let Some(sync) = sync else {
+            return Err(ReplyError::Unknown);
+        };
+        Ok(self.wait_sync(call, &sync))
     }
 
     /// `baml_lib_host_reply`.
     pub fn host_reply(&self, reply: u64, status: u32, bytes: &[u8]) -> Result<(), ReplyError> {
+        // Counted: the wake uses the scheduler, which `stop` frees.
+        let Some(_active) = self.enter() else {
+            return Err(ReplyError::Unknown);
+        };
         let entry = self.take_reply(reply, false)?;
-        if entry.slot.answer(status, bytes.to_vec()) {
-            Ok(())
-        } else {
-            Err(ReplyError::Unknown)
-        }
+        debug_delay(DebugPoint::Race);
+        let _ = entry.slot.answer(status, bytes.to_vec());
+        Ok(())
     }
 
+    /// Removes reply `reply` if it belongs to the reply function asking
+    /// (`sync`: `reply_sync`).
     fn take_reply(&self, reply: u64, sync: bool) -> Result<ReplyEntry, ReplyError> {
-        let mut r = self.replies.lock().unwrap();
+        let mut r = lock(&self.replies);
         match r.get(&reply) {
             None => Err(ReplyError::Unknown),
             Some(e) if e.sync != sync => Err(ReplyError::Wrong),
@@ -462,99 +919,367 @@ impl Library {
         }
     }
 
+    /// Registers a waiting host call of `call`'s code and posts it: to that
+    /// call's thread when it is a `call_sync` whose result the thread has not
+    /// taken yet, else as an event carrying `call` (which may name a call
+    /// that already returned: tasks outlive the call that started them).
     fn post_host_call(&self, call: u64, host_fn: u64, args: Vec<u8>, slot: Arc<ReplySlot>) -> u64 {
-        let reply = self.next_reply.fetch_add(1, Ordering::Relaxed);
-        let sync_slot = self
-            .calls
-            .lock()
-            .unwrap()
-            .get(&call)
-            .and_then(|e| e.sync.clone());
-        // A sync call whose result is not out yet gets its host calls on its thread.
-        let to_sync = sync_slot.filter(|s| s.state.lock().unwrap().result.is_none());
-        self.replies.lock().unwrap().insert(
+        let reply = new_id();
+        let running = lock(&self.running);
+        let sync = running.get(&call).and_then(|e| e.sync.clone());
+        lock(&self.replies).insert(
             reply,
             ReplyEntry {
                 slot,
                 call,
-                sync: to_sync.is_some(),
+                sync: sync.is_some(),
             },
         );
-        match to_sync {
-            Some(s) => {
-                let mut st = s.state.lock().unwrap();
-                st.host_calls.push_back(HostCallMsg {
-                    call,
-                    reply,
-                    host_fn,
-                    bytes: args,
-                });
-                s.cv.notify_all();
-            }
-            None => self.events.push(Event {
-                call,
-                kind: EVENT_HOST_CALL,
-                status: Status::Returned,
-                bytes: args,
-                reply,
-                host_fn,
-            }),
+        let msg = HostCallMsg {
+            call,
+            reply,
+            host_fn,
+            bytes: args,
+        };
+        if let Some(sync) = sync {
+            // Under the `running` lock: `wait_sync` removes the entry under it
+            // before its last look at the slot.
+            sync.push_host_call(msg);
+            return reply;
         }
+        drop(running);
+        self.events.push(Event {
+            call,
+            kind: EVENT_HOST_CALL,
+            status: Status::Returned,
+            bytes: msg.bytes,
+            reply,
+            host_fn,
+            holds: Vec::new(),
+        });
         reply
     }
 
-    /// `baml_lib_cancel`.
-    pub fn cancel(&self, call: u64) -> bool {
-        let ctl = self
-            .calls
-            .lock()
-            .unwrap()
-            .get(&call)
-            .map(|e| Arc::clone(&e.ctl));
-        ctl.is_some_and(|c| c.cancel(&self.engine, CAUSE_CANCELLED))
+    /// Forgets the event host calls of `call` (a cause ended it: its tasks
+    /// were cancelled and stopped waiting), so a late `host_reply` gets
+    /// `UNKNOWN_REPLY`.
+    fn forget_event_replies(&self, call: u64) {
+        lock(&self.replies).retain(|_, e| e.sync || e.call != call);
     }
 
-    pub fn keep(&self, id: u64, bytes: Vec<u8>) {
-        self.kept.lock().unwrap().insert(id, bytes);
+    /// `baml_lib_cancel`: fires the call's token. False when the call is
+    /// unknown, a `call_sync`, or already finished.
+    pub fn cancel(&self, call: u64) -> bool {
+        // Counted: the token wakes tasks through the scheduler, which `stop` frees.
+        let Some(_active) = self.enter() else {
+            return false;
+        };
+        let ctl = match lock(&self.running).get(&call) {
+            Some(CallEntry { ctl, sync: None }) => Arc::clone(ctl),
+            _ => return false,
+        };
+        debug_delay(DebugPoint::Race);
+        ctl.cancel(&self.engine, CAUSE_CANCELLED)
+    }
+
+    /// Ends call `call` as refused with `why` (phase 2: a host reply the
+    /// library cannot accept), on the path a cancel takes: its tasks are
+    /// cancelled where they wait, and the call ends with the refusal however
+    /// its code goes on. False when the call is unknown or already finished.
+    pub fn refuse_call(&self, call: u64, why: crate::engine::Refusal) -> bool {
+        let Some(_active) = self.enter() else {
+            return false;
+        };
+        let ctl = lock(&self.running).get(&call).map(|e| Arc::clone(&e.ctl));
+        ctl.is_some_and(|c| c.refuse(&self.engine, why))
+    }
+
+    /// Keeps a `call_sync` result (or host call arguments) that did not fit,
+    /// with the holds on the host values it names.
+    pub fn keep(&self, id: u64, bytes: Vec<u8>, holds: Holds) {
+        let old = lock(&self.kept).insert(id, (bytes, holds));
+        drop(old);
     }
 
     /// `baml_lib_take`: `Some(Ok(len))` copied, `Some(Err(len))` too small.
     pub fn take(&self, id: u64, out: &mut [u8]) -> Option<Result<usize, usize>> {
-        let mut k = self.kept.lock().unwrap();
-        let bytes = k.get(&id)?;
+        let mut k = lock(&self.kept);
+        let (bytes, _) = k.get(&id)?;
         if bytes.len() > out.len() {
             return Some(Err(bytes.len()));
         }
-        let bytes = k.remove(&id).expect("present");
+        let (bytes, holds) = k.remove(&id).expect("present");
+        // The holds go after the lock: a last one posts a dropped event.
+        drop(k);
         out[..bytes.len()].copy_from_slice(&bytes);
+        drop(holds);
         Some(Ok(bytes.len()))
     }
 
-    fn deliver(&self, call: u64, status: Status, bytes: Vec<u8>) {
-        let entry = self.calls.lock().unwrap().remove(&call);
-        match entry.and_then(|e| e.sync) {
-            Some(slot) => slot.fill(status, bytes),
-            None => self.events.push(Event {
-                call,
-                kind: EVENT_FINISHED,
-                status,
-                bytes,
-                reply: 0,
-                host_fn: 0,
-            }),
+    /// Reports what a scan found in accepted bytes the library will not
+    /// decode: each host value token as `HOST_VALUE_DROPPED`, each host
+    /// function id as `HOST_FN_DROPPED`, for `call` (README, "Host values").
+    fn report_tokens(&self, found: &scan::Found, call: u64) {
+        for &t in &found.host_values {
+            self.events.host_value_dropped(call, t);
+        }
+        for &f in &found.host_fns {
+            self.events.host_fn_dropped(call, f);
+        }
+    }
+
+    /// Reports the tokens in the arguments of a call that got an id but
+    /// whose arguments are never decoded. An unknown function id or target
+    /// kind has no known layout: nothing is reported.
+    fn report_unread_args(&self, call: u64, target_kind: u32, target: u64, args: &[u8]) {
+        if target_kind != TARGET_EXPORT {
+            return;
+        }
+        let Ok(id) = u32::try_from(target) else {
+            return;
+        };
+        if self.program.function(id).is_none() {
+            return;
+        }
+        self.report_tokens(&scan::export_args(&self.program, id, args), call);
+    }
+
+    /// Routes a finished call's result to its waiter or the event queue.
+    fn deliver(
+        &self,
+        call: u64,
+        ctl: &CallCtl,
+        delivery: Delivery,
+        (status, bytes, holds): (Status, Vec<u8>, Holds),
+    ) {
+        self.in_flight.fetch_sub(1, Ordering::AcqRel);
+        // The call is over: its deadline entry goes now, not when it is due.
+        self.deadlines.disarm(ctl);
+        let cut = ctl.cause() != CAUSE_NONE;
+        match delivery {
+            Delivery::Waiter(slot) => slot.fill(status, bytes, holds, cut),
+            Delivery::Queue => {
+                lock(&self.running).remove(&call);
+                if cut {
+                    self.forget_event_replies(call);
+                }
+                self.events
+                    .push(Event::finished_held(call, status, bytes, holds));
+            }
         }
     }
 }
 
-/// One call, as the engine runs it.
+/// Points where debug builds can sleep, to widen races in tests.
+#[derive(Clone, Copy)]
+pub enum DebugPoint {
+    /// In `cancel` and the reply functions, once they hold their target.
+    Race = 0,
+    /// When a call starts decoding its arguments.
+    Decode = 1,
+}
+
+/// Debug builds only: sleeps the microseconds named by
+/// `BAML_LIB_DEBUG_DELAY_{RACE,DECODE}_US` (read once). Compiled out of
+/// release builds.
+#[allow(clippy::missing_const_for_fn)]
+pub fn debug_delay(point: DebugPoint) {
+    #[cfg(debug_assertions)]
+    {
+        static DELAYS: std::sync::OnceLock<[u64; 2]> = std::sync::OnceLock::new();
+        let d = DELAYS.get_or_init(|| {
+            let read = |name: &str| {
+                std::env::var(name)
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0)
+            };
+            [
+                read("BAML_LIB_DEBUG_DELAY_RACE_US"),
+                read("BAML_LIB_DEBUG_DELAY_DECODE_US"),
+            ]
+        })[point as usize];
+        if d != 0 {
+            thread::sleep(Duration::from_micros(d));
+        }
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = point;
+}
+
+/// Debug builds only: a Rust panic in the library's own code inside a call
+/// body, for calls of the function named by `BAML_LIB_DEBUG_PANIC_DECODE`
+/// (while decoding) or `BAML_LIB_DEBUG_PANIC_FINISH` (while reporting the
+/// end), read once. Tests check the call ends Refused and nothing else breaks.
+#[allow(clippy::missing_const_for_fn)]
+fn debug_panic(finish: bool, func: &str) {
+    #[cfg(debug_assertions)]
+    {
+        static NAMES: std::sync::OnceLock<[Option<String>; 2]> = std::sync::OnceLock::new();
+        let names = NAMES.get_or_init(|| {
+            [
+                std::env::var("BAML_LIB_DEBUG_PANIC_DECODE").ok(),
+                std::env::var("BAML_LIB_DEBUG_PANIC_FINISH").ok(),
+            ]
+        });
+        assert!(
+            names[usize::from(finish)].as_deref() != Some(func),
+            "debug panic in `{func}`"
+        );
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = (finish, func);
+}
+
+/// The status of a call that a cause ended, whatever its task did after. A
+/// host reply that broke the function type (a contract violation) ends it
+/// Panicked with `baml.panics.HostContractViolation`; any other refusal ends
+/// it Refused with the message.
+fn ended_by(cause: u32, ctl: &CallCtl, program: &Program) -> Option<(Status, Vec<u8>, Holds)> {
+    match cause {
+        CAUSE_CANCELLED => Some((Status::Cancelled, Vec::new(), Vec::new())),
+        CAUSE_TIMED_OUT => Some((Status::TimedOut, Vec::new(), Vec::new())),
+        CAUSE_REFUSED => {
+            let r = ctl.refusal();
+            Some(if r.violation {
+                let bytes = contract_violation(
+                    program,
+                    &r.message,
+                    r.class_name.as_deref(),
+                    r.language.as_deref(),
+                );
+                (Status::Panicked, bytes, Vec::new())
+            } else {
+                (Status::Refused, r.message.into_bytes(), Vec::new())
+            })
+        }
+        _ => None,
+    }
+}
+
+/// One call, as the engine runs it. Plain data: no BAML values.
 struct CallReq {
     lib: Arc<Library>,
     call: u64,
     func: FuncId,
     args: Vec<u8>,
     ctl: Arc<CallCtl>,
-    #[allow(dead_code)]
-    sync: Option<Arc<SyncSlot>>,
+    /// Taken when the result is delivered; still set in `Drop` means the
+    /// call never finished normally (a panic in `finish`, or shutdown).
+    delivery: Option<Delivery>,
+    /// Handles in the arguments of an async call, pinned until decoded.
+    pinned: Option<Pinned>,
+    /// The arguments were decoded (or refused while decoding): a call that
+    /// ends without decoding them reports their tokens instead.
+    args_read: bool,
+}
+
+impl CallReq {
+    /// Unpins the arguments' handles, and reports their tokens if they were
+    /// never decoded (cancelled, timed out or refused first, or dropped).
+    fn settle_args(&mut self) {
+        drop(self.pinned.take());
+        if std::mem::replace(&mut self.args_read, true) {
+            return;
+        }
+        if self.lib.stopped.load(Ordering::SeqCst) {
+            // Objects alive at shutdown send no dropped events.
+            return;
+        }
+        self.lib
+            .report_unread_args(self.call, TARGET_EXPORT, u64::from(self.func), &self.args);
+    }
+
+    /// Status, bytes and holds of a finished call (README, "Results").
+    fn status_of(&self, outcome: Outcome) -> (Status, Vec<u8>, Holds) {
+        let lib = &self.lib;
+        let program = &lib.program;
+        let cause = self.ctl.cause();
+        let f = program.function(self.func).expect("checked at submit");
+        let enc = Encoder {
+            program,
+            handles: &lib.handles,
+        };
+        let refused = |why: String| (Status::Refused, why.into_bytes(), Vec::new());
+        // A refused host reply ends the call whatever its code did after.
+        if cause == CAUSE_REFUSED
+            && let Some(end) = ended_by(cause, &self.ctl, program)
+        {
+            return end;
+        }
+        match outcome {
+            Outcome::CancelledBeforeStart => ended_by(cause, &self.ctl, program).unwrap_or((
+                Status::Cancelled,
+                Vec::new(),
+                Vec::new(),
+            )),
+            // A cancel that reached the call before its arguments were
+            // refused still ends it Cancelled.
+            Outcome::Refused(why) => {
+                ended_by(cause, &self.ctl, program).unwrap_or_else(|| refused(why))
+            }
+            Outcome::Returned(v) => {
+                let mut out = Vec::new();
+                match enc.result_held(&f.returns, v, &mut out) {
+                    Ok(holds) => (Status::Returned, out, holds),
+                    Err(e) => refused(format!("cannot copy the result: {e}")),
+                }
+            }
+            // The cancellation a cause raised where the code waited ended it.
+            Outcome::Threw {
+                cancelled: true, ..
+            } if cause != CAUSE_NONE => ended_by(cause, &self.ctl, program).unwrap_or((
+                Status::Cancelled,
+                Vec::new(),
+                Vec::new(),
+            )),
+            Outcome::Threw { value, .. } => {
+                let kind = classify_thrown(value);
+                if let ThrownKind::Exited(code) = kind {
+                    return (Status::Exited, code.to_le_bytes().to_vec(), Vec::new());
+                }
+                let mut out = Vec::new();
+                match enc.thrown_held(&f.throws, value, &mut out) {
+                    Ok(holds) => (
+                        if kind == ThrownKind::Panicked {
+                            Status::Panicked
+                        } else {
+                            Status::Threw
+                        },
+                        out,
+                        holds,
+                    ),
+                    Err(e) => refused(format!("cannot copy the thrown value: {e}")),
+                }
+            }
+        }
+    }
+}
+
+impl Drop for CallReq {
+    fn drop(&mut self) {
+        self.settle_args();
+        let Some(delivery) = self.delivery.take() else {
+            return;
+        };
+        if self.lib.stopped.load(Ordering::SeqCst) {
+            // Shutdown: only a blocked `call_sync` thread hears about it.
+            if let Delivery::Waiter(slot) = delivery {
+                slot.shut_down();
+            }
+            return;
+        }
+        self.lib.deliver(
+            self.call,
+            &self.ctl,
+            delivery,
+            (
+                Status::Refused,
+                b"the library failed while running this call".to_vec(),
+                Vec::new(),
+            ),
+        );
+    }
 }
 
 impl CallBody for CallReq {
@@ -567,68 +1292,40 @@ impl CallBody for CallReq {
     }
 
     fn decode(&mut self, cx: &mut Cx, args: &mut Vec<Value>) -> Result<(), String> {
+        self.args_read = true;
+        debug_delay(DebugPoint::Decode);
+        if cfg!(debug_assertions)
+            && let Some(f) = self.lib.program.function(self.func)
+        {
+            debug_panic(false, &f.name);
+        }
+        // Async arguments are read as of their pin; sync ones as they are named.
+        let at = self.pinned.as_ref().map_or(Accepted::NOW, |p| p.at);
         let inputs = Inputs {
             program: &self.lib.program,
             handles: &self.lib.handles,
             call: self.call,
+            at,
         };
-        decode_arguments(&inputs, cx, self.func, &self.args, args)
+        let r = decode_arguments(&inputs, cx, self.func, &self.args, args);
+        // Decoded or refused: the values are in the argument slots (or
+        // gone), so the pins go.
+        drop(self.pinned.take());
+        r
     }
 
-    fn finish(self: Box<Self>, _cx: &mut Cx, outcome: Outcome) {
-        let lib = &self.lib;
-        let f = lib.program.function(self.func).expect("checked at submit");
-        let enc = Encoder {
-            program: &lib.program,
-            handles: &lib.handles,
-        };
-        let stopped = || {
-            if self.ctl.cause.load(Ordering::Acquire) == CAUSE_TIMED_OUT {
-                Status::TimedOut
-            } else {
-                Status::Cancelled
-            }
-        };
-        let (status, bytes) = match outcome {
-            Outcome::Returned(v) => {
-                let mut out = Vec::new();
-                match enc.result(&f.returns, v, &mut out) {
-                    Ok(()) => (Status::Returned, out),
-                    Err(e) => (
-                        Status::Refused,
-                        format!("cannot copy the result: {e}").into_bytes(),
-                    ),
-                }
-            }
-            Outcome::Threw {
-                cancelled: true, ..
-            }
-            | Outcome::CancelledBeforeStart => (stopped(), Vec::new()),
-            Outcome::Threw { value, .. } => {
-                let kind = classify_thrown(value);
-                if let ThrownKind::Exited(code) = kind {
-                    (Status::Exited, code.to_le_bytes().to_vec())
-                } else {
-                    let mut out = Vec::new();
-                    match enc.thrown(&f.throws, value, &mut out) {
-                        Ok(()) => (
-                            if kind == ThrownKind::Panicked {
-                                Status::Panicked
-                            } else {
-                                Status::Threw
-                            },
-                            out,
-                        ),
-                        Err(e) => (
-                            Status::Refused,
-                            format!("cannot copy the thrown value: {e}").into_bytes(),
-                        ),
-                    }
-                }
-            }
-            Outcome::Refused(why) => (Status::Refused, why.into_bytes()),
-        };
-        lib.deliver(self.call, status, bytes);
+    fn finish(mut self: Box<Self>, _cx: &mut Cx, outcome: Outcome) {
+        // Arguments never decoded (cancelled, timed out or refused first).
+        self.settle_args();
+        if cfg!(debug_assertions)
+            && let Some(f) = self.lib.program.function(self.func)
+        {
+            debug_panic(true, &f.name);
+        }
+        let end = self.status_of(outcome);
+        if let Some(delivery) = self.delivery.take() {
+            self.lib.deliver(self.call, &self.ctl, delivery, end);
+        }
     }
 
     fn ctl(&self) -> &Arc<CallCtl> {
@@ -675,7 +1372,8 @@ impl WakePipe {
 
     fn signal(&self) {
         let b = 1u8;
-        // SAFETY: one byte from a valid buffer to our own pipe; EAGAIN is fine.
+        // SAFETY: one byte from a valid buffer to our own pipe; a full pipe
+        // (EAGAIN) is fine: it is already readable.
         let _ = unsafe { libc::write(self.write, (&raw const b).cast(), 1) };
     }
 
@@ -713,6 +1411,8 @@ impl WakePipe {
     fn read_fd(&self) -> i32 {
         self.read
     }
-    fn signal(&self) {}
+    fn signal(&self) {
+        let _ = self.write;
+    }
     fn drain(&self) {}
 }

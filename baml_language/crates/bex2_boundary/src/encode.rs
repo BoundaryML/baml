@@ -1,26 +1,37 @@
 //! BAML values → bytes (library to host).
 //!
-//! **Seam (frozen for phase 1).** Track C owns this file. The library calls
-//! only [`Encoder::result`], [`Encoder::thrown`], [`Encoder::host_args`] and
+//! **Seam.** Track C owns this file. The library calls only
+//! [`Encoder::result`], [`Encoder::thrown`], [`Encoder::host_args`] and
 //! [`classify_thrown`]. Encoding never allocates on the BAML heap and never
-//! parks, so values read here stay where they are for the whole encode.
+//! parks, so values read here stay where they are for the whole encode (a
+//! collection waits for the worker running it).
 //!
-//! Reads go through `baml_native_rt::__glue` and read-only object layouts of
-//! `bex2_heap_types` (an instance's class, a value's layout).
+//! Reads go through `baml_native_rt::__glue` (strings, bytes, bigints,
+//! lists, maps, tuples, fields, enum discriminants) and read-only object
+//! layouts of `bex2_heap_types` (an instance's class, a list's or map's
+//! run-time element types, an enum variant's owner and name). Lists and
+//! maps are read through `native_rt`'s snapshot accessors, so a value
+//! shared with tasks the call left running gives a stale or mixed snapshot,
+//! never an out-of-bounds read. Nesting is limited to [`MAX_DEPTH`] and a
+//! value that contains itself is refused.
 //!
-//! Skeleton coverage: null, bool, int, float, string, bytes, classes,
-//! enums, lists, maps, tuples, optionals, unions (member index by the
-//! value's run-time kind or class), the self-describing form of scalars,
-//! listed and unlisted instances, and runtime panic strings.
+//! The old `encode.rs` (2d7a79548e) is the specification of every rule.
 
 use baml_native_rt::__glue as glue;
-use bex2_abi::value_layout;
-use bex2_heap_types::{ClassObject, InstanceObject, ObjectLayout, ThinPtr, Value};
+use baml_type::{Literal, RealizedTy};
+use bex2_abi::{value_as_raw_ptr, value_layout};
+use bex2_heap_types::{
+    ArrayObject, ClassKind, ClassObject, EnumObject, EnumVariantObject, InstanceObject, MapObject,
+    ObjectLayout, PackageObject, RustInstanceObject, ThinPtr, TypeHead, Value,
+};
 
 use crate::{
-    format::{MAX_DEPTH, Writer, dyn_tag},
-    handles::HandleTable,
-    program::{Lit, Program, RuntimeType, Ty},
+    decode::bigint_is_literal,
+    format::{MAX_DEPTH, Writer, dyn_tag, handle_kind},
+    handles::{HandleTable, Origin},
+    hostvalue::{HostValueHold, host_value_hold, host_value_token},
+    program::{Lit, Program, RuntimeType, Ty, TypeId, TypeKind},
+    scan::{flat_view, is_host_value_type, substitute},
 };
 
 /// Status a thrown value ends a call with.
@@ -32,14 +43,94 @@ pub enum ThrownKind {
     Exited(i64),
 }
 
-/// How a thrown value ends the call (README, "Results").
+/// How a thrown value ends the call (README, "Results"): a value the
+/// runtime marked as a panic, or an instance of a `baml.panics` class, is a
+/// panic (`baml.panics.Exit` ends the call Exited with its code); anything
+/// else was thrown.
 pub fn classify_thrown(value: Value) -> ThrownKind {
+    if let Some(class) = class_of(value) {
+        // SAFETY: a static class object.
+        let c = unsafe { class.as_ref() };
+        if qualified_class_name(class) == "baml.panics.Exit" {
+            return ThrownKind::Exited(glue::instance_get_field(value, 0).as_int().unwrap_or(0));
+        }
+        if c.kind().contains(ClassKind::PANIC) {
+            return ThrownKind::Panicked;
+        }
+    }
     if value.is_panic() {
         ThrownKind::Panicked
     } else {
-        // TODO(track C): panic-class instances (ClassKind::PANIC), Exit.
         ThrownKind::Threw
     }
+}
+
+/// The runtime's message string for a panic the library reports as an
+/// instance (tag 13) from a message string: the inverse of
+/// [`runtime_panic`], so a host that passes such a panic back (a panic
+/// reply) gets the same value raised, and reported again the same way.
+pub fn runtime_panic_message(class: &str, fields: &[(&str, &str)]) -> Option<String> {
+    let mut f = fields.to_vec();
+    f.sort_by_key(|(k, _)| *k);
+    match (class, f.as_slice()) {
+        ("baml.panics.DivisionByZero", []) => {
+            Some("DivisionByZero: integer division by zero".to_string())
+        }
+        ("baml.panics.StackOverflow", [("message", m)]) => Some(format!("StackOverflow: {m}")),
+        ("baml.panics.IndexOutOfBounds", [("index", i), ("length", n)]) => Some(format!(
+            "IndexOutOfBounds: index {i} out of range for length {n}"
+        )),
+        ("baml.panics.MapKeyNotFound", [("key", k)]) => {
+            Some(format!("MapKeyNotFound: key `{k}` not found"))
+        }
+        _ => None,
+    }
+}
+
+/// A field of a runtime panic, as reported to the host.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PanicField {
+    Str(String),
+    Int(i64),
+}
+
+/// A panic the runtime raises as a message string marked as a panic, not as
+/// an instance of its `baml.panics` class: `DivisionByZero: ...`,
+/// `StackOverflow: ...`, `IndexOutOfBounds: index 5 out of range for length
+/// 2`, `MapKeyNotFound: key ...`. Only a string the runtime
+/// marked is read this way: a string user code throws stays a string,
+/// whatever it says. Returns the class and the fields the message carries
+/// (`DivisionByZero.dividend` is not in the message, so it is left out).
+pub fn runtime_panic(msg: &str) -> Option<(&'static str, Vec<(&'static str, PanicField)>)> {
+    let msg = msg.strip_prefix("panic: ").unwrap_or(msg);
+    if msg.starts_with("DivisionByZero") {
+        return Some(("baml.panics.DivisionByZero", Vec::new()));
+    }
+    if let Some(m) = msg.strip_prefix("StackOverflow") {
+        let m = m.strip_prefix(": ").unwrap_or(m);
+        return Some((
+            "baml.panics.StackOverflow",
+            vec![("message", PanicField::Str(m.to_string()))],
+        ));
+    }
+    if let Some(rest) = msg.strip_prefix("IndexOutOfBounds: index ") {
+        let (i, n) = rest.split_once(" out of range for length ")?;
+        return Some((
+            "baml.panics.IndexOutOfBounds",
+            vec![
+                ("index", PanicField::Int(i.trim().parse().ok()?)),
+                ("length", PanicField::Int(n.trim().parse().ok()?)),
+            ],
+        ));
+    }
+    if let Some(rest) = msg.strip_prefix("MapKeyNotFound: key `") {
+        let key = rest.strip_suffix("` not found")?;
+        return Some((
+            "baml.panics.MapKeyNotFound",
+            vec![("key", PanicField::Str(key.to_string()))],
+        ));
+    }
+    None
 }
 
 pub struct Encoder<'a> {
@@ -48,37 +139,28 @@ pub struct Encoder<'a> {
 }
 
 impl Encoder<'_> {
-    /// The result of an export, in the typed form of its return type.
+    /// The result of an export, in the typed form of its return type. A
+    /// function value or future returned as the whole result is issued
+    /// under the return type (it can be passed back where that type is).
     pub fn result(&self, ty: &Ty, value: Value, out: &mut Vec<u8>) -> Result<(), String> {
-        self.typed(ty, value, out, 0)
+        let mut e = self.enc(out, Origin::Typed(ty.clone()));
+        let r = e.typed(ty, value, 0);
+        e.finish(r)
     }
 
     /// A thrown or panic value, self-describing (in the member form when
-    /// `throws` is a union of two or more flat members).
+    /// `throws` is a union of two or more flat members). A runtime panic
+    /// raised as a message string crosses as an instance of its
+    /// `baml.panics` class.
     pub fn thrown(&self, throws: &Ty, value: Value, out: &mut Vec<u8>) -> Result<(), String> {
-        if value.is_panic()
-            && let Some(s) = Self::str_of(value)
-        {
-            // Runtime panics are message strings; the runtime ones the README
-            // names cross as tag 13 instances of their class.
-            let msg = s.strip_prefix("panic: ").unwrap_or(s);
-            if msg.starts_with("DivisionByZero") {
-                out.put_u8(dyn_tag::UNLISTED_INSTANCE);
-                out.put_blob(b"baml.panics.DivisionByZero")?;
-                out.put_count(0)?;
+        let mut e = self.enc(out, Origin::Untyped);
+        let r = (|| {
+            if value.is_panic() && e.runtime_panic(value)? {
                 return Ok(());
             }
-            out.put_u8(dyn_tag::STRING);
-            return out.put_blob(msg.as_bytes());
-        }
-        if let Ty::Union(members) = throws
-            && let Some(i) = self.member_of(members, value)
-        {
-            out.put_u8(dyn_tag::MEMBER);
-            out.put_u32(i as u32);
-            return self.typed(&members[i], value, out, 1);
-        }
-        self.dynamic(value, out, 0)
+            e.dynamic_as(value, throws, 0)
+        })();
+        e.finish(r)
     }
 
     /// The arguments of a host call: a `u32` count, then each value
@@ -89,168 +171,1231 @@ impl Encoder<'_> {
         args: &[Value],
         out: &mut Vec<u8>,
     ) -> Result<(), String> {
-        out.put_count(args.len())?;
-        for (i, v) in args.iter().enumerate() {
-            match params.get(i) {
-                Some(Ty::Union(members)) if let Some(m) = self.member_of(members, *v) => {
-                    out.put_u8(dyn_tag::MEMBER);
-                    out.put_u32(m as u32);
-                    self.typed(&members[m], *v, out, 1)?;
-                }
-                _ => self.dynamic(*v, out, 0)?,
+        let mut e = self.enc(out, Origin::Untyped);
+        let r = (|| {
+            e.out.put_count(args.len())?;
+            for (i, v) in args.iter().enumerate() {
+                let ty = params.get(i).unwrap_or(&Ty::Unknown);
+                e.dynamic_as(*v, ty, 0)
+                    .map_err(|err| format!("argument {i}: {err}"))?;
             }
-        }
-        Ok(())
+            Ok(())
+        })();
+        e.finish(r)
     }
 
-    fn str_of(v: Value) -> Option<&'static str> {
-        match unsafe { value_layout(v) } {
-            Some(ObjectLayout::String | ObjectLayout::SmolString | ObjectLayout::StringSlice) => {
-                Some(glue::borrow_str(v))
-            }
-            _ => None,
+    fn enc<'o>(&'o self, out: &'o mut Vec<u8>, origin: Origin) -> Enc<'o> {
+        Enc {
+            program: self.program,
+            handles: self.handles,
+            out,
+            path: Vec::new(),
+            added: Vec::new(),
+            origin,
+            holds: Vec::new(),
         }
     }
 
-    fn typed(&self, ty: &Ty, v: Value, out: &mut Vec<u8>, depth: usize) -> Result<(), String> {
-        if depth > MAX_DEPTH {
-            return Err("value nested deeper than 256 levels".to_string());
-        }
-        match ty {
-            Ty::Null | Ty::Literal(Lit::Int(_) | Lit::Bool(_) | Lit::String(_) | Lit::Float(_)) => {
-            }
-            Ty::Bool => out.put_u8(u8::from(v.as_boolean().ok_or("expected a bool")?)),
-            Ty::Int => out.put_u64(v.as_int().ok_or("expected an int")? as u64),
-            Ty::Float => out.put_u64(v.as_float().ok_or("expected a float")?.to_bits()),
-            Ty::String => out.put_blob(Self::str_of(v).ok_or("expected a string")?.as_bytes())?,
-            Ty::Bytes => out.put_blob(glue::borrow_bytes(v))?,
-            Ty::Class(id) => {
-                for (i, f) in self.program.fields(*id).iter().enumerate() {
-                    self.typed(&f.ty, glue::instance_get_field(v, i), out, depth + 1)?;
-                }
-            }
-            Ty::Enum(_) => out.put_u32(glue::enum_discriminant(v) as u32),
-            Ty::List(elem) => {
-                let n = glue::array_len(v);
-                out.put_count(n)?;
-                for i in 0..n {
-                    let e = glue::array_get(v, i).unwrap_or(Value::NULL);
-                    self.typed(elem, e, out, depth + 1)?;
-                }
-            }
-            Ty::Map(kt, vt) => {
-                let n = glue::map_len(v);
-                out.put_count(n)?;
-                for i in 0..n {
-                    let (k, val) = glue::map_entry(v, i).ok_or("map changed while copied")?;
-                    self.typed(kt, k, out, depth + 1)?;
-                    self.typed(vt, val, out, depth + 1)?;
-                }
-            }
-            Ty::Tuple(items) => {
-                for (i, t) in items.iter().enumerate() {
-                    self.typed(t, glue::tuple_get(v, i), out, depth + 1)?;
-                }
-            }
-            Ty::Optional(inner) => {
-                if v.is_null() {
-                    out.put_u8(0);
-                } else {
-                    out.put_u8(1);
-                    self.typed(inner, v, out, depth + 1)?;
-                }
-            }
-            Ty::Union(members) => {
-                let i = self
-                    .member_of(members, v)
-                    .ok_or("no union member takes the value")?;
-                out.put_u32(i as u32);
-                self.typed(&members[i], v, out, depth + 1)?;
-            }
-            Ty::Unknown | Ty::Erased => self.dynamic(v, out, depth)?,
-            other => return Err(format!("type {other:?} is not in the phase 0 skeleton")),
-        }
-        Ok(())
+    /// [`Self::result`], also returning a hold per host value written (keep
+    /// them with the bytes until the host has them).
+    pub fn result_held(
+        &self,
+        ty: &Ty,
+        value: Value,
+        out: &mut Vec<u8>,
+    ) -> Result<Vec<HostValueHold>, String> {
+        let mut e = self.enc(out, Origin::Typed(ty.clone()));
+        let r = e.typed(ty, value, 0);
+        e.finish(r).map(|()| std::mem::take(&mut e.holds))
     }
 
-    /// The flat member that is exactly the value's run-time type.
-    fn member_of(&self, members: &[Ty], v: Value) -> Option<usize> {
-        let class = instance_class(v);
-        // SAFETY: reads the value's header only.
-        let layout = unsafe { value_layout(v) };
-        members.iter().position(|m| match m {
-            Ty::Int => v.as_int().is_some(),
-            Ty::Float => v.as_float().is_some(),
-            Ty::Bool => v.as_boolean().is_some(),
-            Ty::String => Self::str_of(v).is_some(),
-            Ty::Bytes => layout == Some(ObjectLayout::Bytes),
-            Ty::List(_) => layout == Some(ObjectLayout::Array),
-            Ty::Map(..) => layout == Some(ObjectLayout::Map),
-            Ty::Class(id) => match (class, self.program.type_def(*id).runtime) {
-                (Some(c), RuntimeType::Class(want)) => c == want,
-                _ => false,
-            },
-            Ty::Enum(_) => layout == Some(ObjectLayout::EnumVariant),
-            _ => false,
-        })
+    /// [`Self::thrown`], also returning the holds of the host values written.
+    pub fn thrown_held(
+        &self,
+        throws: &Ty,
+        value: Value,
+        out: &mut Vec<u8>,
+    ) -> Result<Vec<HostValueHold>, String> {
+        let mut e = self.enc(out, Origin::Untyped);
+        let r = (|| {
+            if value.is_panic() && e.runtime_panic(value)? {
+                return Ok(());
+            }
+            e.dynamic_as(value, throws, 0)
+        })();
+        e.finish(r).map(|()| std::mem::take(&mut e.holds))
     }
 
-    /// The self-describing form.
-    fn dynamic(&self, v: Value, out: &mut Vec<u8>, depth: usize) -> Result<(), String> {
-        if depth > MAX_DEPTH {
-            return Err("value nested deeper than 256 levels".to_string());
-        }
-        if v.is_null() {
-            out.put_u8(dyn_tag::NULL);
-        } else if let Some(b) = v.as_boolean() {
-            out.put_u8(dyn_tag::BOOL);
-            out.put_u8(u8::from(b));
-        } else if let Some(i) = v.as_int() {
-            out.put_u8(dyn_tag::INT);
-            out.put_u64(i as u64);
-        } else if let Some(f) = v.as_float() {
-            out.put_u8(dyn_tag::FLOAT);
-            out.put_u64(f.to_bits());
-        } else if let Some(s) = Self::str_of(v) {
-            out.put_u8(dyn_tag::STRING);
-            out.put_blob(s.as_bytes())?;
-        } else if let Some(class) = instance_class(v) {
-            match self.program.class_id(class) {
-                Some(id)
-                    if matches!(
-                        self.program.type_def(id).kind,
-                        crate::program::TypeKind::Class { .. }
-                    ) =>
-                {
-                    out.put_u8(dyn_tag::INSTANCE);
-                    out.put_u32(id);
-                    self.typed(&Ty::Class(id), v, out, depth + 1)?;
-                }
-                _ => {
-                    let c = unsafe { class.as_ref() };
-                    out.put_u8(dyn_tag::UNLISTED_INSTANCE);
-                    out.put_blob(c.name().as_bytes())?;
-                    let fields = c.fields();
-                    out.put_count(fields.len())?;
-                    for (i, f) in fields.iter().enumerate() {
-                        out.put_blob(f.name.as_bytes())?;
-                        self.dynamic(glue::instance_get_field(v, i), out, depth + 1)?;
-                    }
-                }
+    /// [`Self::host_args`], also returning the holds of the host values written.
+    pub fn host_args_held(
+        &self,
+        params: &[Ty],
+        args: &[Value],
+        out: &mut Vec<u8>,
+    ) -> Result<Vec<HostValueHold>, String> {
+        let mut e = self.enc(out, Origin::Untyped);
+        let r = (|| {
+            e.out.put_count(args.len())?;
+            for (i, v) in args.iter().enumerate() {
+                let ty = params.get(i).unwrap_or(&Ty::Unknown);
+                e.dynamic_as(*v, ty, 0)
+                    .map_err(|err| format!("argument {i}: {err}"))?;
             }
-        } else {
-            return Err("value kind is not in the phase 0 skeleton".to_string());
-        }
-        Ok(())
+            Ok(())
+        })();
+        e.finish(r).map(|()| std::mem::take(&mut e.holds))
     }
 }
 
-/// The class of an instance value, if it is one.
-pub fn instance_class(v: Value) -> Option<ThinPtr<ClassObject>> {
-    if unsafe { value_layout(v) } != Some(ObjectLayout::Instance) {
+/// The panic value of a contract violation (a host reply the library could
+/// not accept): `baml.panics.HostContractViolation { message, class_name,
+/// language }`, self-describing (tag 10 when the class is listed, else tag
+/// 13). The library reports a call that ended with one as Panicked with
+/// these bytes.
+pub fn contract_violation(
+    program: &Program,
+    message: &str,
+    class_name: Option<&str>,
+    language: Option<&str>,
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    let listed = program
+        .types
+        .iter()
+        .position(|t| t.qualified_name == "baml.panics.HostContractViolation")
+        .filter(|&i| program.fields(i as TypeId).len() == 3);
+    let opt = |out: &mut Vec<u8>, s: Option<&str>, typed: bool| match (s, typed) {
+        (Some(s), true) => {
+            out.put_u8(1);
+            let _ = out.put_blob(s.as_bytes());
+        }
+        (None, true) => out.put_u8(0),
+        (Some(s), false) => {
+            out.put_u8(dyn_tag::STRING);
+            let _ = out.put_blob(s.as_bytes());
+        }
+        (None, false) => out.put_u8(dyn_tag::NULL),
+    };
+    if let Some(id) = listed {
+        out.put_u8(dyn_tag::INSTANCE);
+        out.put_u32(id as u32);
+        let _ = out.put_blob(message.as_bytes());
+        opt(&mut out, class_name, true);
+        opt(&mut out, language, true);
+    } else {
+        out.put_u8(dyn_tag::UNLISTED_INSTANCE);
+        let _ = out.put_blob(b"baml.panics.HostContractViolation");
+        out.put_u32(3);
+        let _ = out.put_blob(b"message");
+        out.put_u8(dyn_tag::STRING);
+        let _ = out.put_blob(message.as_bytes());
+        let _ = out.put_blob(b"class_name");
+        opt(&mut out, class_name, false);
+        let _ = out.put_blob(b"language");
+        opt(&mut out, language, false);
+    }
+    out
+}
+
+/// One encoding: the output, the containers on the current path (cycle
+/// check) and the handles issued (released again if the encoding fails).
+struct Enc<'o> {
+    program: &'o Program,
+    handles: &'o HandleTable,
+    out: &'o mut Vec<u8>,
+    path: Vec<usize>,
+    added: Vec<u64>,
+    /// The origin recorded on a handle made for the top-level value.
+    origin: Origin,
+    /// A hold per host value written: the bytes hold back each token's
+    /// dropped notice until they reach the host.
+    holds: Vec<HostValueHold>,
+}
+
+fn nested() -> String {
+    format!("value is nested deeper than {MAX_DEPTH} levels")
+}
+
+impl Enc<'_> {
+    fn finish(&mut self, r: Result<(), String>) -> Result<(), String> {
+        if r.is_err() {
+            for h in self.added.drain(..) {
+                self.handles.release(h);
+            }
+        }
+        r
+    }
+
+    /// Undoes the output and handles written after `(mark, handles)`.
+    fn roll_back(&mut self, mark: usize, handles: usize) {
+        self.out.truncate(mark);
+        for h in self.added.drain(handles..) {
+            self.handles.release(h);
+        }
+    }
+
+    fn put_handle(&mut self, v: Value, origin: Origin) -> Result<(), String> {
+        let h = self.handles.issue(v, origin)?;
+        self.added.push(h);
+        self.out.put_u64(h);
+        Ok(())
+    }
+
+    /// Tag 17 and the token (the typed and the self-describing form alike).
+    fn put_host_value(&mut self, v: Value) -> Result<(), String> {
+        let (token, hold) = host_value_hold(v)
+            .ok_or("a host value without its token (not made by this library)")?;
+        self.holds.push(hold);
+        self.out.put_u8(dyn_tag::HOST_VALUE);
+        self.out.put_u64(token);
+        Ok(())
+    }
+
+    /// Enters a container: checks the depth and that the container is not
+    /// already on the path (a cycle).
+    fn enter(&mut self, v: Value, depth: usize) -> Result<(), String> {
+        if depth >= MAX_DEPTH {
+            return Err(nested());
+        }
+        let addr = value_as_raw_ptr(v) as usize;
+        if self.path.contains(&addr) {
+            return Err("value contains itself (a cycle); it cannot be copied".to_string());
+        }
+        self.path.push(addr);
+        Ok(())
+    }
+
+    fn leave(&mut self) {
+        self.path.pop();
+    }
+
+    /// If `v` is a runtime panic raised as a message string, writes it as an
+    /// instance of its `baml.panics` class and returns true: tag 10 with the
+    /// typed fields when the class is listed and the message carries every
+    /// field, else tag 13 with the fields the message carries.
+    fn runtime_panic(&mut self, v: Value) -> Result<bool, String> {
+        let Some(s) = str_of(v) else {
+            return Ok(false);
+        };
+        let Some((class, fields)) = runtime_panic(s) else {
+            return Ok(false);
+        };
+        let listed = self
+            .program
+            .types
+            .iter()
+            .position(|t| t.qualified_name == class)
+            .map(|i| i as TypeId);
+        if let Some(id) = listed
+            && let TypeKind::Class { fields: descs } = &self.program.type_def(id).kind
+        {
+            let mut bytes = Vec::new();
+            let all = descs.iter().all(|d| {
+                let Some((_, f)) = fields.iter().find(|(n, _)| *n == d.name) else {
+                    return false;
+                };
+                match (f, &d.ty) {
+                    (PanicField::Int(i), Ty::Int) => {
+                        bytes.put_u64(*i as u64);
+                        true
+                    }
+                    (PanicField::Str(s), Ty::String) => bytes.put_blob(s.as_bytes()).is_ok(),
+                    _ => false,
+                }
+            });
+            if all {
+                self.out.put_u8(dyn_tag::INSTANCE);
+                self.out.put_u32(id);
+                self.out.extend_from_slice(&bytes);
+                return Ok(true);
+            }
+        }
+        self.out.put_u8(dyn_tag::UNLISTED_INSTANCE);
+        self.out.put_blob(class.as_bytes())?;
+        self.out.put_count(fields.len())?;
+        for (name, value) in fields {
+            self.out.put_blob(name.as_bytes())?;
+            match value {
+                PanicField::Str(s) => {
+                    self.out.put_u8(dyn_tag::STRING);
+                    self.out.put_blob(s.as_bytes())?;
+                }
+                PanicField::Int(i) => {
+                    self.out.put_u8(dyn_tag::INT);
+                    self.out.put_u64(i as u64);
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// `v` as a value of declared type `ty`, in the typed form.
+    fn typed(&mut self, ty: &Ty, v: Value, depth: usize) -> Result<(), String> {
+        if depth >= MAX_DEPTH {
+            return Err(nested());
+        }
+        let program = self.program;
+        match ty {
+            Ty::Int => {
+                let i = v.as_int().ok_or_else(|| mismatch("int", v))?;
+                self.out.put_u64(i as u64);
+            }
+            Ty::Float => {
+                #[allow(clippy::cast_precision_loss)]
+                let f = v
+                    .as_float()
+                    .or_else(|| v.as_int().map(|i| i as f64))
+                    .ok_or_else(|| mismatch("float", v))?;
+                self.out.put_u64(f.to_bits());
+            }
+            Ty::Bool => {
+                let b = v.as_boolean().ok_or_else(|| mismatch("bool", v))?;
+                self.out.put_u8(u8::from(b));
+            }
+            Ty::Literal(Lit::Bigint(lit)) => {
+                let (neg, mag) = bigint_of(v).ok_or_else(|| mismatch("bigint", v))?;
+                let limbs = limbs_of(&mag);
+                if !bigint_is_literal(lit, neg, &limbs) {
+                    return Err(format!("expected the literal {lit}n"));
+                }
+                self.put_bigint(neg, &mag)?;
+            }
+            Ty::Null | Ty::Literal(_) => {}
+            Ty::String => {
+                let s = str_of(v).ok_or_else(|| mismatch("string", v))?;
+                self.out.put_blob(s.as_bytes())?;
+            }
+            Ty::Bytes => {
+                // SAFETY: header read of a live value.
+                if unsafe { value_layout(v) } != Some(ObjectLayout::Bytes) {
+                    return Err(mismatch("bytes", v));
+                }
+                self.out.put_blob(glue::borrow_bytes(v))?;
+            }
+            Ty::Bigint => {
+                let (neg, mag) = bigint_of(v).ok_or_else(|| mismatch("bigint", v))?;
+                self.put_bigint(neg, &mag)?;
+            }
+            Ty::Class(id) | Ty::Generic(id, _) if is_host_value_type(program, *id) => {
+                self.put_host_value(v)?;
+            }
+            Ty::Opaque(id) if is_host_value_type(program, *id) => self.put_host_value(v)?,
+            Ty::HostValue => self.put_host_value(v)?,
+            Ty::Class(id) | Ty::Generic(id, _) => {
+                let args: &[Ty] = match ty {
+                    Ty::Generic(_, a) => a,
+                    _ => &[],
+                };
+                if class_of(v).is_none() {
+                    return Err(mismatch("class instance", v));
+                }
+                self.instance_fields(*id, args, v, depth)?;
+            }
+            Ty::Opaque(_) => {
+                if class_of(v).is_none() {
+                    return Err(mismatch("class instance", v));
+                }
+                self.put_handle(v, Origin::Object)?;
+            }
+            Ty::Enum(_) | Ty::EnumVariant(..) => {
+                // SAFETY: header read of a live value.
+                if unsafe { value_layout(v) } != Some(ObjectLayout::EnumVariant) {
+                    return Err(mismatch("enum value", v));
+                }
+                self.out.put_u32(glue::enum_discriminant(v) as u32);
+            }
+            Ty::Optional(_) | Ty::Union(_) => {
+                let (members, nullable) = flat_view(ty);
+                if members.is_empty() {
+                    return if v.is_null() {
+                        Ok(())
+                    } else {
+                        Err(mismatch("null", v))
+                    };
+                }
+                if nullable {
+                    if v.is_null() {
+                        self.out.put_u8(0);
+                        return Ok(());
+                    }
+                    self.out.put_u8(1);
+                }
+                if let [only] = members {
+                    return self.typed(only, v, depth + 1);
+                }
+                self.union_member(v, members, depth)?;
+            }
+            Ty::List(elem) => {
+                // SAFETY: header read of a live value.
+                if unsafe { value_layout(v) } != Some(ObjectLayout::Array) {
+                    return Err(mismatch("list", v));
+                }
+                self.enter(v, depth)?;
+                let r = self.list(v, Elem::Typed(elem), depth);
+                self.leave();
+                r?;
+            }
+            Ty::Map(k, val) => {
+                // SAFETY: header read of a live value.
+                if unsafe { value_layout(v) } != Some(ObjectLayout::Map) {
+                    return Err(mismatch("map", v));
+                }
+                self.enter(v, depth)?;
+                let r = self.map(v, (Elem::Typed(k), Elem::Typed(val)), depth);
+                self.leave();
+                r?;
+            }
+            Ty::Tuple(items) => {
+                // SAFETY: header read of a live value.
+                if unsafe { value_layout(v) } != Some(ObjectLayout::Tuple) {
+                    return Err(mismatch("tuple", v));
+                }
+                self.enter(v, depth)?;
+                let r = self.tuple(v, Items::Typed(items), depth);
+                self.leave();
+                r?;
+            }
+            Ty::Unknown | Ty::Erased | Ty::TypeParam(_) | Ty::Interface(_) => {
+                self.dynamic(v, depth)?;
+            }
+            Ty::Function(_) => {
+                if !is_callable(v) {
+                    return Err(mismatch("function", v));
+                }
+                let origin = self.top_origin(depth);
+                self.put_handle(v, origin)?;
+            }
+            Ty::Future(..) => {
+                // SAFETY: header read of a live value.
+                if unsafe { value_layout(v) } != Some(ObjectLayout::Future) {
+                    return Err(mismatch("future", v));
+                }
+                let origin = self.top_origin(depth);
+                self.put_handle(v, origin)?;
+            }
+            Ty::Type => return Err("a value of type `type` cannot cross the boundary".to_string()),
+            Ty::Never => return Err("a value of type `never` cannot exist".to_string()),
+        }
+        Ok(())
+    }
+
+    /// The origin of a handle at `depth`: only a top-level value has a
+    /// known declared type.
+    fn top_origin(&self, depth: usize) -> Origin {
+        if depth == 0 {
+            self.origin.clone()
+        } else {
+            Origin::Untyped
+        }
+    }
+
+    /// Writes the flat member index of `v` among `members` (two or more),
+    /// then `v` in that member's typed form. The member that is exactly the
+    /// value's run-time type goes first, then the first member that takes
+    /// it. Nothing is left written when no member takes it.
+    fn union_member(&mut self, v: Value, members: &[Ty], depth: usize) -> Result<(), String> {
+        let exact = exact_member(self.program, v, members);
+        let order = exact
+            .into_iter()
+            .chain((0..members.len()).filter(move |&j| Some(j) != exact));
+        let mut why = None;
+        for i in order {
+            if !kind_fits(self.program, v, &members[i]) {
+                continue;
+            }
+            let (mark, handles) = (self.out.len(), self.added.len());
+            self.out.put_u32(i as u32);
+            match self.typed(&members[i], v, depth + 1) {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    self.roll_back(mark, handles);
+                    why = Some(e);
+                }
+            }
+        }
+        Err(why.unwrap_or_else(|| {
+            format!(
+                "a {} matches no member of its union type",
+                value_kind_name(v)
+            )
+        }))
+    }
+
+    /// `v` self-describing at a position whose declared type is `ty`: where
+    /// that type is a union with two or more flat members, in the member
+    /// form (tag 16, the run-time member's index, its typed form); at list
+    /// items, tuple items and map keys and values, guided by the declared
+    /// element types; anywhere else (and a value no member takes) as
+    /// [`Self::dynamic`] writes it.
+    fn dynamic_as(&mut self, v: Value, ty: &Ty, depth: usize) -> Result<(), String> {
+        if depth >= MAX_DEPTH {
+            return Err(nested());
+        }
+        // SAFETY: header read of a live value.
+        let layout = unsafe { value_layout(v) };
+        match ty {
+            Ty::Optional(_) | Ty::Union(_) if !v.is_null() => {
+                let (members, _) = flat_view(ty);
+                match members {
+                    [only] => self.dynamic_as(v, only, depth),
+                    ms @ [_, _, ..] => {
+                        let (mark, handles) = (self.out.len(), self.added.len());
+                        self.out.put_u8(dyn_tag::MEMBER);
+                        if self.union_member(v, ms, depth).is_ok() {
+                            return Ok(());
+                        }
+                        // No member takes it (an error the throws type does
+                        // not name, raised by the runtime): as it is.
+                        self.roll_back(mark, handles);
+                        self.dynamic(v, depth)
+                    }
+                    [] => self.dynamic(v, depth),
+                }
+            }
+            Ty::List(elem) if layout == Some(ObjectLayout::Array) => {
+                self.out.put_u8(dyn_tag::LIST);
+                self.enter(v, depth)?;
+                let r = self.list(v, Elem::As(elem), depth);
+                self.leave();
+                r
+            }
+            Ty::Map(k, val) if layout == Some(ObjectLayout::Map) => {
+                self.out.put_u8(dyn_tag::MAP);
+                self.enter(v, depth)?;
+                let r = self.map(v, (Elem::As(k), Elem::As(val)), depth);
+                self.leave();
+                r
+            }
+            Ty::Tuple(items) if layout == Some(ObjectLayout::Tuple) => {
+                self.out.put_u8(dyn_tag::TUPLE);
+                self.enter(v, depth)?;
+                let r = self.tuple(v, Items::As(items), depth);
+                self.leave();
+                r
+            }
+            _ => self.dynamic(v, depth),
+        }
+    }
+
+    /// `v` in the self-describing form.
+    fn dynamic(&mut self, v: Value, depth: usize) -> Result<(), String> {
+        if depth >= MAX_DEPTH {
+            return Err(nested());
+        }
+        if v.is_null() {
+            self.out.put_u8(dyn_tag::NULL);
+            return Ok(());
+        }
+        if let Some(b) = v.as_boolean() {
+            self.out.put_u8(dyn_tag::BOOL);
+            self.out.put_u8(u8::from(b));
+            return Ok(());
+        }
+        if let Some(i) = v.as_int() {
+            self.out.put_u8(dyn_tag::INT);
+            self.out.put_u64(i as u64);
+            return Ok(());
+        }
+        if let Some(f) = v.as_float() {
+            self.out.put_u8(dyn_tag::FLOAT);
+            self.out.put_u64(f.to_bits());
+            return Ok(());
+        }
+        // SAFETY: header read of a live value.
+        let layout = unsafe { value_layout(v) };
+        match layout {
+            Some(ObjectLayout::String | ObjectLayout::SmolString | ObjectLayout::StringSlice) => {
+                self.out.put_u8(dyn_tag::STRING);
+                self.out.put_blob(glue::borrow_str(v).as_bytes())
+            }
+            Some(ObjectLayout::Bytes) => {
+                self.out.put_u8(dyn_tag::BYTES);
+                self.out.put_blob(glue::borrow_bytes(v))
+            }
+            Some(ObjectLayout::BigInt) => {
+                self.out.put_u8(dyn_tag::BIGINT);
+                let (neg, mag) = bigint_of(v).ok_or("unreadable bigint")?;
+                self.put_bigint(neg, &mag)
+            }
+            Some(ObjectLayout::Array) => {
+                self.out.put_u8(dyn_tag::LIST);
+                self.enter(v, depth)?;
+                let r = self.list(v, Elem::Dyn, depth);
+                self.leave();
+                r
+            }
+            Some(ObjectLayout::Map) => {
+                self.out.put_u8(dyn_tag::MAP);
+                self.enter(v, depth)?;
+                let r = self.map(v, (Elem::Dyn, Elem::Dyn), depth);
+                self.leave();
+                r
+            }
+            Some(ObjectLayout::Tuple) => {
+                self.out.put_u8(dyn_tag::TUPLE);
+                self.enter(v, depth)?;
+                let r = self.tuple(v, Items::Dyn, depth);
+                self.leave();
+                r
+            }
+            Some(ObjectLayout::Instance | ObjectLayout::RustInstance) => {
+                let class = class_of(v).ok_or("an instance without a class")?;
+                if host_value_token(v).is_some() {
+                    return self.put_host_value(v);
+                }
+                match self.program.class_id(class) {
+                    Some(id) if is_host_value_type(self.program, id) => self.put_host_value(v),
+                    Some(id) => match self.program.type_def(id).kind {
+                        TypeKind::Class { .. } => {
+                            self.out.put_u8(dyn_tag::INSTANCE);
+                            self.out.put_u32(id);
+                            // Fields typed by a class parameter stay
+                            // self-describing: `describe` says `erased`
+                            // there, and a host has no type arguments.
+                            self.instance_fields(id, &[], v, depth)
+                        }
+                        _ => {
+                            // A listed opaque class: tag 10, the type id, the handle.
+                            self.out.put_u8(dyn_tag::INSTANCE);
+                            self.out.put_u32(id);
+                            self.put_handle(v, Origin::Object)
+                        }
+                    },
+                    None => self.unlisted_instance(v, class, depth),
+                }
+            }
+            Some(ObjectLayout::EnumVariant) => {
+                let ev = value_as_raw_ptr(v).cast::<EnumVariantObject>();
+                // SAFETY: enum variants are static objects.
+                let (owner, idx, name) = unsafe { ((*ev).owner, (*ev).index, &*(*ev).name) };
+                match self.program.enum_id(owner) {
+                    Some(id) => {
+                        self.out.put_u8(dyn_tag::ENUM);
+                        self.out.put_u32(id);
+                        self.out.put_u32(idx);
+                        Ok(())
+                    }
+                    None => {
+                        self.out.put_u8(dyn_tag::UNLISTED_ENUM);
+                        self.out.put_blob(qualified_enum_name(owner).as_bytes())?;
+                        self.out.put_blob(name.as_bytes())
+                    }
+                }
+            }
+            Some(
+                ObjectLayout::Closure
+                | ObjectLayout::BoundMethod
+                | ObjectLayout::RawFunction
+                | ObjectLayout::RealizedFunction
+                | ObjectLayout::HostClosure,
+            ) => {
+                self.out.put_u8(dyn_tag::HANDLE);
+                self.put_handle(v, Origin::Untyped)?;
+                self.out.put_u8(handle_kind::FUNCTION);
+                Ok(())
+            }
+            Some(ObjectLayout::Future) => {
+                self.out.put_u8(dyn_tag::HANDLE);
+                self.put_handle(v, Origin::Untyped)?;
+                self.out.put_u8(handle_kind::FUTURE);
+                Ok(())
+            }
+            Some(ObjectLayout::Type) => {
+                Err("a value of kind `type` cannot cross the boundary".to_string())
+            }
+            _ => Err(format!(
+                "a value of kind `{}` cannot cross the boundary",
+                value_kind_name(v)
+            )),
+        }
+    }
+
+    /// The typed fields of an instance of listed class `id`, in declaration
+    /// order (a handle for an opaque class, tag 17 for a host value).
+    fn instance_fields(
+        &mut self,
+        id: TypeId,
+        args: &[Ty],
+        v: Value,
+        depth: usize,
+    ) -> Result<(), String> {
+        let program = self.program;
+        let def = program.type_def(id);
+        if let (Some(c), RuntimeType::Class(want)) = (class_of(v), def.runtime)
+            && c != want
+        {
+            return Err(format!(
+                "expected a `{}`, found another class",
+                def.qualified_name
+            ));
+        }
+        match &def.kind {
+            TypeKind::Opaque => self.put_handle(v, Origin::Object),
+            TypeKind::HostValue => self.put_host_value(v),
+            TypeKind::Class { fields } => {
+                self.enter(v, depth)?;
+                for (i, f) in fields.iter().enumerate() {
+                    let fv = glue::instance_get_field(v, i);
+                    let fty = substitute(&f.ty, args);
+                    if let Err(e) = self.typed(&fty, fv, depth + 1) {
+                        self.leave();
+                        return Err(format!("field `{}`: {e}", f.name));
+                    }
+                }
+                self.leave();
+                Ok(())
+            }
+            _ => Err(format!("`{}` is not a class", def.qualified_name)),
+        }
+    }
+
+    /// Tag 13: class name, field count, then named self-describing fields
+    /// (plain at any depth: a host has no field types for a class `describe`
+    /// does not list). An opaque or Rust-backed class crosses as a handle.
+    fn unlisted_instance(
+        &mut self,
+        v: Value,
+        class: ThinPtr<ClassObject>,
+        depth: usize,
+    ) -> Result<(), String> {
+        // SAFETY: a static class object.
+        let c = unsafe { class.as_ref() };
+        let opaque = c.kind().contains(ClassKind::RUST)
+            || c.fields().iter().any(|f| f.name.starts_with('_'))
+                && qualified_class_name(class) != "baml.errors.HostCallable";
+        // SAFETY: header read.
+        if opaque || unsafe { value_layout(v) } == Some(ObjectLayout::RustInstance) {
+            self.out.put_u8(dyn_tag::HANDLE);
+            self.put_handle(v, Origin::Object)?;
+            self.out.put_u8(handle_kind::OBJECT);
+            return Ok(());
+        }
+        self.out.put_u8(dyn_tag::UNLISTED_INSTANCE);
+        self.out.put_blob(qualified_class_name(class).as_bytes())?;
+        let fields = c.fields();
+        self.out.put_count(fields.len())?;
+        self.enter(v, depth)?;
+        for (i, f) in fields.iter().enumerate() {
+            if let Err(e) = self.out.put_blob(f.name.as_bytes()) {
+                self.leave();
+                return Err(e);
+            }
+            let fv = glue::instance_get_field(v, i);
+            if let Err(e) = self.dynamic(fv, depth + 1) {
+                self.leave();
+                return Err(format!("field `{}`: {e}", &*f.name));
+            }
+        }
+        self.leave();
+        Ok(())
+    }
+
+    fn put_bigint(&mut self, neg: bool, mag: &[u8]) -> Result<(), String> {
+        self.out.put_u8(u8::from(neg && !mag.is_empty()));
+        self.out.put_blob(mag)
+    }
+
+    fn list(&mut self, v: Value, elem: Elem<'_>, depth: usize) -> Result<(), String> {
+        let n = glue::array_len(v);
+        let mut items = Vec::with_capacity(n);
+        for i in 0..n {
+            match glue::array_get(v, i) {
+                Some(x) => items.push(x),
+                None => break,
+            }
+        }
+        self.out.put_count(items.len())?;
+        for (i, x) in items.into_iter().enumerate() {
+            self.elem(x, elem, depth + 1)
+                .map_err(|e| format!("[{i}]: {e}"))?;
+        }
+        Ok(())
+    }
+
+    fn map(
+        &mut self,
+        v: Value,
+        (kt, vt): (Elem<'_>, Elem<'_>),
+        depth: usize,
+    ) -> Result<(), String> {
+        let n = glue::map_len(v);
+        let mut entries = Vec::with_capacity(n);
+        for i in 0..n {
+            match glue::map_entry(v, i) {
+                Some(e) => entries.push(e),
+                None => break,
+            }
+        }
+        self.out.put_count(entries.len())?;
+        for (k, val) in entries {
+            self.elem(k, kt, depth + 1)?;
+            self.elem(val, vt, depth + 1)?;
+        }
+        Ok(())
+    }
+
+    fn tuple(&mut self, v: Value, items: Items<'_>, depth: usize) -> Result<(), String> {
+        let len = glue::tuple_len(v);
+        match items {
+            Items::Typed(types) => {
+                if types.len() != len {
+                    return Err(format!(
+                        "tuple has {len} items, its type has {}",
+                        types.len()
+                    ));
+                }
+                for (i, t) in types.iter().enumerate() {
+                    self.typed(t, glue::tuple_get(v, i), depth + 1)?;
+                }
+            }
+            Items::Dyn | Items::As(_) => {
+                self.out.put_count(len)?;
+                for i in 0..len {
+                    let elem = match items {
+                        Items::As(types) => Elem::As(types.get(i).unwrap_or(&Ty::Unknown)),
+                        _ => Elem::Dyn,
+                    };
+                    self.elem(glue::tuple_get(v, i), elem, depth + 1)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn elem(&mut self, x: Value, elem: Elem<'_>, depth: usize) -> Result<(), String> {
+        match elem {
+            Elem::Typed(t) => self.typed(t, x, depth),
+            Elem::Dyn => self.dynamic(x, depth),
+            Elem::As(t) => self.dynamic_as(x, t, depth),
+        }
+    }
+}
+
+/// How the elements of a container are written.
+#[derive(Clone, Copy)]
+enum Elem<'t> {
+    /// The typed form of this type.
+    Typed(&'t Ty),
+    /// Self-describing.
+    Dyn,
+    /// Self-describing, guided by this declared type (see `dynamic_as`).
+    As(&'t Ty),
+}
+
+/// How the items of a tuple are written.
+#[derive(Clone, Copy)]
+enum Items<'t> {
+    Typed(&'t [Ty]),
+    Dyn,
+    As(&'t [Ty]),
+}
+
+/// The string a value holds, if it is one.
+fn str_of(v: Value) -> Option<&'static str> {
+    // SAFETY: header read of a live value.
+    match unsafe { value_layout(v) } {
+        Some(ObjectLayout::String | ObjectLayout::SmolString | ObjectLayout::StringSlice) => {
+            Some(glue::borrow_str(v))
+        }
+        _ => None,
+    }
+}
+
+/// `(negative, shortest little-endian magnitude bytes)` of a bigint (or an int).
+fn bigint_of(v: Value) -> Option<(bool, Vec<u8>)> {
+    // SAFETY: header read of a live value.
+    if v.as_int().is_none() && unsafe { value_layout(v) } != Some(ObjectLayout::BigInt) {
         return None;
     }
-    let obj = v.as_ptr()?;
-    // SAFETY: an instance's header and class pointer are immutable.
-    Some(*unsafe { obj.cast::<InstanceObject>().as_ref() }.class())
+    let mut b = glue::read_bigint_le_bytes(v);
+    let neg = b.last().is_some_and(|top| top & 0x80 != 0);
+    if neg {
+        // Two's complement → magnitude: invert and add one.
+        let mut carry = true;
+        for x in &mut b {
+            let (r, c) = (!*x).overflowing_add(u8::from(carry));
+            *x = r;
+            carry = c;
+        }
+    }
+    while b.last() == Some(&0) {
+        b.pop();
+    }
+    Some((neg && !b.is_empty(), b))
+}
+
+/// Magnitude bytes as `u64` limbs.
+fn limbs_of(mag: &[u8]) -> Vec<u64> {
+    mag.chunks(8)
+        .map(|c| {
+            let mut a = [0u8; 8];
+            a[..c.len()].copy_from_slice(c);
+            u64::from_le_bytes(a)
+        })
+        .collect()
+}
+
+fn is_callable(v: Value) -> bool {
+    // SAFETY: header read of a live value.
+    matches!(
+        unsafe { value_layout(v) },
+        Some(
+            ObjectLayout::Closure
+                | ObjectLayout::BoundMethod
+                | ObjectLayout::RawFunction
+                | ObjectLayout::RealizedFunction
+                | ObjectLayout::HostClosure
+        )
+    )
+}
+
+/// The class of an instance value (plain or Rust-backed), if it is one.
+pub fn class_of(v: Value) -> Option<ThinPtr<ClassObject>> {
+    // SAFETY: header read of a live value; an instance's class pointer is
+    // immutable.
+    let layout = unsafe { value_layout(v) };
+    let nn = std::ptr::NonNull::new(value_as_raw_ptr(v).cast::<()>())?;
+    match layout {
+        Some(ObjectLayout::Instance) => {
+            // SAFETY: a live instance.
+            let p = unsafe { ThinPtr::<InstanceObject>::from_addr(nn) };
+            Some(*unsafe { p.as_ref() }.class())
+        }
+        Some(ObjectLayout::RustInstance) => {
+            // SAFETY: a live Rust instance.
+            let p = unsafe { ThinPtr::<RustInstanceObject>::from_addr(nn) };
+            Some(*unsafe { p.as_ref() }.class())
+        }
+        _ => None,
+    }
+}
+
+/// The class of a (plain) instance value, if it is one.
+pub fn instance_class(v: Value) -> Option<ThinPtr<ClassObject>> {
+    class_of(v)
+}
+
+fn package_prefix(pkg: Option<&ThinPtr<PackageObject>>) -> &'static str {
+    match pkg {
+        // SAFETY: a static package object.
+        Some(p) if &*unsafe { p.as_ref() }.claimed_name == "baml" => "baml.",
+        _ => "",
+    }
+}
+
+fn join_name(prefix: &str, ns: Option<&str>, name: &str) -> String {
+    let mut out = prefix.to_string();
+    if let Some(ns) = ns
+        && !ns.is_empty()
+    {
+        out.push_str(ns);
+        out.push('.');
+    }
+    out.push_str(name);
+    out
+}
+
+/// `package.namespace.Name` for library classes, `namespace.Name` for the
+/// program's own (the names tags 13 and 14 carry).
+pub fn qualified_class_name(class: ThinPtr<ClassObject>) -> String {
+    // SAFETY: a static class object.
+    let c = unsafe { class.as_ref() };
+    join_name(
+        package_prefix(c.package().as_ref()),
+        c.namespace_path().as_deref(),
+        c.name(),
+    )
+}
+
+fn qualified_enum_name(en: ThinPtr<EnumObject>) -> String {
+    // SAFETY: a static enum object.
+    let e = unsafe { en.as_ref() };
+    join_name(
+        package_prefix(e.package().as_ref()),
+        e.namespace_path().as_deref(),
+        e.name(),
+    )
+}
+
+/// Whether `v`'s run-time kind can be a value of member `m` (a cheap
+/// filter before trying to write it; the typed write checks the rest).
+fn kind_fits(program: &Program, v: Value, m: &Ty) -> bool {
+    // SAFETY: header read of a live value.
+    let layout = unsafe { value_layout(v) };
+    match m {
+        Ty::Null => v.is_null(),
+        Ty::Int => v.as_int().is_some(),
+        Ty::Float => v.as_float().is_some(),
+        Ty::Bool => v.as_boolean().is_some(),
+        Ty::Literal(Lit::Int(i)) => v.as_int() == Some(*i),
+        Ty::Literal(Lit::Bool(b)) => v.as_boolean() == Some(*b),
+        Ty::Literal(Lit::Float(f)) => v
+            .as_float()
+            .zip(f.parse::<f64>().ok())
+            .is_some_and(|(a, b)| a.to_bits() == b.to_bits()),
+        Ty::Literal(Lit::String(s)) => str_of(v) == Some(s.as_str()),
+        Ty::Literal(Lit::Bigint(_)) | Ty::Bigint => layout == Some(ObjectLayout::BigInt),
+        Ty::String => str_of(v).is_some(),
+        Ty::Bytes => layout == Some(ObjectLayout::Bytes),
+        Ty::List(_) => layout == Some(ObjectLayout::Array),
+        Ty::Map(..) => layout == Some(ObjectLayout::Map),
+        Ty::Tuple(ts) => layout == Some(ObjectLayout::Tuple) && glue::tuple_len(v) == ts.len(),
+        Ty::Class(id) | Ty::Generic(id, _) | Ty::Opaque(id) => {
+            if is_host_value_type(program, *id) {
+                return host_value_token(v).is_some();
+            }
+            match (class_of(v), program.type_def(*id).runtime) {
+                (Some(c), RuntimeType::Class(want)) => c == want,
+                _ => false,
+            }
+        }
+        Ty::HostValue => host_value_token(v).is_some(),
+        Ty::Enum(id) => enum_owner(v).is_some_and(|o| program.enum_id(o) == Some(*id)),
+        Ty::EnumVariant(id, i) => {
+            enum_owner(v).is_some_and(|o| program.enum_id(o) == Some(*id))
+                && glue::enum_discriminant(v) == i64::from(*i)
+        }
+        Ty::Function(_) => is_callable(v),
+        Ty::Future(..) => layout == Some(ObjectLayout::Future),
+        Ty::Unknown | Ty::Erased | Ty::TypeParam(_) | Ty::Interface(_) => true,
+        Ty::Optional(_) | Ty::Union(_) => true,
+        Ty::Type | Ty::Never => false,
+    }
+}
+
+fn enum_owner(v: Value) -> Option<ThinPtr<EnumObject>> {
+    // SAFETY: header read of a live value; enum variants are static.
+    if unsafe { value_layout(v) } != Some(ObjectLayout::EnumVariant) {
+        return None;
+    }
+    Some(unsafe { (*value_as_raw_ptr(v).cast::<EnumVariantObject>()).owner })
+}
+
+/// The index of the union member that is exactly `v`'s run-time type: for a
+/// list, the member `T[]` whose element type is the list's own; for a map,
+/// the member `map<K, V>` with the map's key and value types; for an
+/// instance or enum value, the member naming its class or enum. `None` for
+/// any other value (scalars carry no type beyond their kind).
+fn exact_member(program: &Program, v: Value, members: &[Ty]) -> Option<usize> {
+    // SAFETY: header read of a live value.
+    match unsafe { value_layout(v) } {
+        Some(ObjectLayout::Array) => {
+            let arr = value_as_raw_ptr(v).cast::<ArrayObject>();
+            // SAFETY: a live array; its element type never changes.
+            let elem = unsafe { &(*arr).ty.as_ref().ty };
+            if matches!(elem, RealizedTy::Unknown) {
+                return None;
+            }
+            members
+                .iter()
+                .position(|m| matches!(m, Ty::List(e) if realized_is(program, elem, e, 0)))
+        }
+        Some(ObjectLayout::Map) => {
+            let map = value_as_raw_ptr(v).cast::<MapObject>();
+            // SAFETY: a live map; its key and value types never change.
+            let (k, val) = unsafe { (&(*map).key_ty.as_ref().ty, &(*map).value_ty.as_ref().ty) };
+            if matches!(k, RealizedTy::Unknown) && matches!(val, RealizedTy::Unknown) {
+                return None;
+            }
+            members.iter().position(|m| {
+                matches!(m, Ty::Map(mk, mv)
+                    if realized_is(program, k, mk, 0) && realized_is(program, val, mv, 0))
+            })
+        }
+        Some(ObjectLayout::Instance | ObjectLayout::RustInstance) => {
+            let class = class_of(v)?;
+            members.iter().position(|m| match m {
+                Ty::Class(id) | Ty::Generic(id, _) | Ty::Opaque(id) => {
+                    matches!(program.type_def(*id).runtime, RuntimeType::Class(c) if c == class)
+                }
+                _ => false,
+            })
+        }
+        Some(ObjectLayout::EnumVariant) => {
+            let owner = enum_owner(v)?;
+            let id = program.enum_id(owner)?;
+            members
+                .iter()
+                .position(|m| matches!(m, Ty::Enum(e) if *e == id))
+        }
+        _ => None,
+    }
+}
+
+fn head_is(program: &Program, head: &TypeHead, id: TypeId) -> bool {
+    let addr = head.declaration.addr().as_ptr() as usize;
+    match program.type_def(id).runtime {
+        RuntimeType::Class(c) => c.addr().as_ptr() as usize == addr,
+        RuntimeType::Enum(e) => e.addr().as_ptr() as usize == addr,
+        RuntimeType::Interface(_) | RuntimeType::None => false,
+    }
+}
+
+/// Whether run-time type `r` is the declared type `t`.
+fn realized_is(program: &Program, r: &RealizedTy<TypeHead>, t: &Ty, depth: usize) -> bool {
+    if depth > 64 {
+        return false;
+    }
+    match ty_of_realized(program, r, depth) {
+        Some(x) => &x == t,
+        None => false,
+    }
+}
+
+/// A run-time type as a declared type, where the program lists what it
+/// names (`None` otherwise).
+fn ty_of_realized(program: &Program, r: &RealizedTy<TypeHead>, depth: usize) -> Option<Ty> {
+    if depth > 64 {
+        return None;
+    }
+    let rec = |x: &RealizedTy<TypeHead>| ty_of_realized(program, x, depth + 1);
+    let class_id = |head: &TypeHead| {
+        program
+            .types
+            .iter()
+            .enumerate()
+            .find(|(i, _)| head_is(program, head, *i as TypeId))
+            .map(|(i, _)| i as TypeId)
+    };
+    Some(match r {
+        RealizedTy::Null => Ty::Null,
+        RealizedTy::Bool => Ty::Bool,
+        RealizedTy::Int => Ty::Int,
+        RealizedTy::Float => Ty::Float,
+        RealizedTy::String => Ty::String,
+        RealizedTy::Uint8Array => Ty::Bytes,
+        RealizedTy::Bigint => Ty::Bigint,
+        RealizedTy::Literal(lit, _) => Ty::Literal(match lit {
+            Literal::Int(i) => Lit::Int(*i),
+            Literal::Bigint(b) => Lit::Bigint(b.to_string()),
+            Literal::Float(f) => Lit::Float(f.clone()),
+            Literal::String(s) => Lit::String(s.clone()),
+            Literal::Bool(b) => Lit::Bool(*b),
+        }),
+        RealizedTy::Class(head, args) => {
+            let id = class_id(head)?;
+            let def = program.type_def(id);
+            if args.is_empty() || def.type_params == 0 {
+                match def.kind {
+                    TypeKind::Opaque => Ty::Opaque(id),
+                    _ => Ty::Class(id),
+                }
+            } else {
+                Ty::Generic(id, args.iter().map(rec).collect::<Option<Vec<_>>>()?)
+            }
+        }
+        RealizedTy::Enum(head) => Ty::Enum(class_id(head)?),
+        RealizedTy::List(e) => Ty::List(Box::new(rec(e)?)),
+        RealizedTy::Map { key, value } => Ty::Map(Box::new(rec(key)?), Box::new(rec(value)?)),
+        RealizedTy::Tuple(ts) => Ty::Tuple(ts.iter().map(rec).collect::<Option<Vec<_>>>()?),
+        RealizedTy::Union(ms) => {
+            crate::program::flatten(ms.iter().map(rec).collect::<Option<Vec<_>>>()?)
+        }
+        RealizedTy::Unknown => Ty::Unknown,
+        RealizedTy::Never => Ty::Never,
+        _ => return None,
+    })
+}
+
+fn value_kind_name(v: Value) -> &'static str {
+    if v.is_null() {
+        return "null";
+    }
+    if v.as_boolean().is_some() {
+        return "bool";
+    }
+    if v.as_int().is_some() {
+        return "int";
+    }
+    if v.as_float().is_some() {
+        return "float";
+    }
+    // SAFETY: header read of a live value.
+    match unsafe { value_layout(v) } {
+        Some(ObjectLayout::String | ObjectLayout::SmolString | ObjectLayout::StringSlice) => {
+            "string"
+        }
+        Some(ObjectLayout::Instance) => "class instance",
+        Some(ObjectLayout::RustInstance) => "native object",
+        Some(ObjectLayout::EnumVariant) => "enum value",
+        Some(ObjectLayout::Array) => "list",
+        Some(ObjectLayout::Map) => "map",
+        Some(ObjectLayout::Tuple) => "tuple",
+        Some(ObjectLayout::BigInt) => "bigint",
+        Some(ObjectLayout::Bytes) => "bytes",
+        Some(ObjectLayout::Future) => "future",
+        Some(
+            ObjectLayout::Closure
+            | ObjectLayout::BoundMethod
+            | ObjectLayout::RawFunction
+            | ObjectLayout::RealizedFunction,
+        ) => "function",
+        Some(ObjectLayout::HostClosure) => "host function",
+        Some(ObjectLayout::Type) => "type",
+        _ => "runtime object",
+    }
+}
+
+fn mismatch(expected: &str, found: Value) -> String {
+    format!("expected {expected}, found a {}", value_kind_name(found))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runtime_panic_messages_become_classes() {
+        let (c, f) = runtime_panic("DivisionByZero: integer division by zero").unwrap();
+        assert_eq!((c, f.len()), ("baml.panics.DivisionByZero", 0));
+        let (c, f) = runtime_panic("panic: StackOverflow: call stack limit exceeded").unwrap();
+        assert_eq!(c, "baml.panics.StackOverflow");
+        assert_eq!(
+            f,
+            vec![(
+                "message",
+                PanicField::Str("call stack limit exceeded".into())
+            )]
+        );
+        let (c, f) = runtime_panic("IndexOutOfBounds: index 5 out of range for length 2").unwrap();
+        assert_eq!(c, "baml.panics.IndexOutOfBounds");
+        assert_eq!(
+            f,
+            vec![
+                ("index", PanicField::Int(5)),
+                ("length", PanicField::Int(2))
+            ]
+        );
+        let (c, f) = runtime_panic("MapKeyNotFound: key `zz` not found").unwrap();
+        assert_eq!(c, "baml.panics.MapKeyNotFound");
+        assert_eq!(f, vec![("key", PanicField::Str("zz".into()))]);
+        assert!(runtime_panic("boom").is_none());
+        assert!(runtime_panic("IndexOutOfBounds: expected array").is_none());
+    }
+
+    #[test]
+    fn runtime_panic_messages_round_trip() {
+        for msg in [
+            "DivisionByZero: integer division by zero",
+            "StackOverflow: call stack limit exceeded",
+            "IndexOutOfBounds: index 5 out of range for length 2",
+            "MapKeyNotFound: key `zz` not found",
+        ] {
+            let (c, f) = runtime_panic(msg).unwrap();
+            let strs: Vec<(&str, String)> = f
+                .iter()
+                .map(|(n, v)| {
+                    (
+                        *n,
+                        match v {
+                            PanicField::Str(s) => s.clone(),
+                            PanicField::Int(i) => i.to_string(),
+                        },
+                    )
+                })
+                .collect();
+            let refs: Vec<(&str, &str)> = strs.iter().map(|(n, v)| (*n, v.as_str())).collect();
+            assert_eq!(runtime_panic_message(c, &refs).as_deref(), Some(msg));
+        }
+    }
 }

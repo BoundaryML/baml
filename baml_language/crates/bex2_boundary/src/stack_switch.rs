@@ -1,10 +1,14 @@
 //! Runs a closure on another stack.
 //!
-//! `call_sync` runs a call's first step (argument decoding, the scheduler step,
-//! and result encoding when the call completes inline) on the calling host
-//! thread. Host threads may have small stacks (128 KiB on musl), so that work
-//! runs on a stack the guest worker owns. The host stack only holds this
-//! module's small frame.
+//! `call_sync` runs a call (argument decoding, the compiled function and
+//! result encoding) on the calling host thread. Host threads may have small
+//! stacks (128 KiB on musl), so that work runs on a stack the guest worker
+//! owns, with the runtime's stack limit set for it. The host stack only holds
+//! this module's small frame.
+//!
+//! Compiled as `crate::stack_switch` on aarch64 (from `lib.rs`) and as
+//! `engine::stack_switch_x86` on x86-64 (from `engine.rs`, so the frozen
+//! module list stays as it is).
 
 use std::{
     ffi::c_void,
@@ -17,7 +21,6 @@ use std::{
 /// # Safety
 /// `stack_top` must be the top of a writable stack big enough for `f`, used by
 /// no other thread while `f` runs.
-#[cfg(target_arch = "aarch64")]
 pub unsafe fn run_on_stack(stack_top: *mut u8, f: &mut dyn FnMut()) -> bool {
     let mut ctx = Ctx { f, ok: false };
     // SAFETY: `ctx` outlives the call; `trampoline` never unwinds (it catches
@@ -26,13 +29,11 @@ pub unsafe fn run_on_stack(stack_top: *mut u8, f: &mut dyn FnMut()) -> bool {
     ctx.ok
 }
 
-#[cfg(target_arch = "aarch64")]
 struct Ctx<'a> {
     f: &'a mut dyn FnMut(),
     ok: bool,
 }
 
-#[cfg(target_arch = "aarch64")]
 unsafe extern "C" fn trampoline(arg: *mut c_void) {
     // SAFETY: `arg` is the `Ctx` passed by `run_on_stack`, alive for this call.
     let ctx = unsafe { &mut *arg.cast::<Ctx<'_>>() };
@@ -60,6 +61,35 @@ unsafe extern "C" fn switch_and_call(
         "ldp x3, x29, [sp], #16",
         "mov sp, x3",
         "ldp x29, x30, [sp], #16",
+        "ret",
+    );
+}
+
+/// System V: `rdi` = argument, `rsi` = function, `rdx` = new stack top.
+/// Saves the frame pointer and the old stack pointer (on the new stack),
+/// calls `rsi(rdi)` with the stack 16-byte aligned at the call, then
+/// restores both.
+#[cfg(target_arch = "x86_64")]
+#[unsafe(naked)]
+unsafe extern "C" fn switch_and_call(
+    _arg: *mut c_void,
+    _f: unsafe extern "C" fn(*mut c_void),
+    _stack_top: *mut u8,
+) {
+    core::arch::naked_asm!(
+        "push rbp",
+        "mov rbp, rsp",
+        "mov rax, rsp",
+        "mov rsp, rdx",
+        // Old stack pointer and frame pointer on the new stack: 16 bytes,
+        // so the stack stays 16-byte aligned for the call.
+        "push rax",
+        "push rbp",
+        "call rsi",
+        "pop rbp",
+        "pop rax",
+        "mov rsp, rax",
+        "pop rbp",
         "ret",
     );
 }

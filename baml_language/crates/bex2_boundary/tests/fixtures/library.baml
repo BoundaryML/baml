@@ -1,0 +1,140 @@
+// The outer half's end-to-end fixture (tests/library_e2e.rs): lifecycle,
+// statuses, deadlines, cancel, admission, take, events, the sync slot and
+// replies, shutdown. Only scalars, strings and classes cross.
+
+class Address {
+    street: string,
+    zip: int,
+}
+
+class Person {
+    name: string,
+    age: int,
+    address: Address,
+}
+
+class Boom {
+    code: int,
+    msg: string,
+}
+
+function echo_int(x: int) -> int throws never { x }
+
+function echo_string(x: string) -> string throws never { x }
+
+function birthday(p: Person) -> Person throws never {
+    Person { name: p.name, age: p.age + 1, address: p.address }
+}
+
+function throws_boom(code: int) -> int throws Boom {
+    throw Boom { code: code, msg: "kaboom" }
+}
+
+function panics() -> int {
+    baml.sys.panic("bad")
+}
+
+function divide(a: int, b: int) -> int {
+    a / b
+}
+
+function exits(code: int) -> int {
+    baml.sys.exit(code)
+}
+
+function spin(n: int) -> int throws never {
+    let i = 0;
+    let s = 0;
+    while (i < n) {
+        s += i % 7;
+        i += 1;
+    }
+    s
+}
+
+function nap(ms: int) -> int {
+    baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
+    ms
+}
+
+function nap_catch(ms: int) -> string {
+    let r = {
+        baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
+        "slept"
+    } catch_all_panics (e) {
+        _ => "caught",
+    };
+    r
+}
+
+function fanout(n: int) -> int {
+    let fs: baml.future.Future<int, never>[] = [];
+    let i = 0;
+    while (i < n) {
+        let k = i;
+        fs.push(spawn {
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
+            k
+        });
+        i += 1;
+    }
+    let total = 0;
+    let j = 0;
+    while (j < n) {
+        total += await fs[j];
+        j += 1;
+    }
+    total
+}
+
+function apply(f: (int) -> int, x: int) -> int { f(x) }
+
+function call_many(f: (int) -> int, n: int) -> int {
+    let i = 0;
+    let s = 0;
+    while (i < n) {
+        s += f(i);
+        i += 1;
+    }
+    s
+}
+
+function call_in_task(f: (int) -> int, x: int) -> int {
+    let fut = spawn { f(x) };
+    await fut
+}
+
+function call_catch(f: (int) -> int) -> string {
+    let r = {
+        let _ = f(1);
+        "no"
+    } catch (e) {
+        _ => "caught",
+    };
+    r
+}
+
+function two_hosts(f: (int) -> int throws never) -> int {
+    let a = spawn { f(1) };
+    let b = spawn { f(2) };
+    (await a) + (await b)
+}
+
+function call_later(f: (int) -> int throws never, ms: int) -> int {
+    let _t = spawn {
+        baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
+        f(1)
+    };
+    0
+}
+
+function churn(n: int) -> int throws never {
+    let i = 0;
+    let total = 0;
+    while (i < n) {
+        let xs = [i, i + 1, i + 2];
+        total += xs.length();
+        i += 1;
+    }
+    total
+}

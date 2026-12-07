@@ -1,18 +1,60 @@
 //! Handles: values that cross as numbers (function values, futures,
-//! instances of opaque classes).
+//! instances of opaque and Rust-backed classes).
 //!
-//! **Seam (frozen for phase 1).** Track C owns this file; track B's outer
-//! half calls `pin`/`unpin` (bytes accepted before a release keep the slot),
+//! **Seam.** Track C owns this file; track B's outer half calls `pin`
+//! (bytes accepted before a release keep the slot; the guard unpins),
 //! `release` and `len`; the codec calls `issue` and `resolve`.
 //!
-//! Rooting: the table's values are roots of every collection through a
-//! visitor the library registers with
-//! `Runtime::safepoint.add_extra_root_visitor` (public API, no change in
-//! the collector). Ids carry the library tag, a per-slot counter and the
-//! slot index (README, "Handles"); the old `handles.rs` is the reference.
+//! A handle is a number, never a pointer. The table is a GC root: the
+//! collector visits every live slot through a visitor registered with
+//! `SafepointCoordinator::add_extra_root_visitor` (public API, no change in
+//! the collector), and updates it when it moves the object, so a handle
+//! names the same object for as long as it lives. The table registers the
+//! visitor itself the first time a decoder runs on the runtime
+//! ([`HandleTable::attach`]); it removes it when dropped.
 //!
-//! Phase 0 issues no handles: the skeleton's signatures carry none.
+//! Safety with the collector:
+//! - only workers insert or read values (encode, decode); they never
+//!   allocate on the heap while holding the table lock, so a collection never
+//!   waits for a lock its own stopped workers hold;
+//! - host threads only release (clear a slot) under the same lock, without
+//!   touching the heap;
+//! - the collector's visitor takes the lock, so it never races a writer.
+//!
+//! Handle ids: `tag << 40 | counter << 24 | (index + 1)`, 24 + 16 + 24 bits.
+//! - `tag` is the library's: a mix of the address of this copy of the code
+//!   (two loaded libraries differ) and the number of its successful init. An
+//!   id from another library, or from before a shutdown and init, matches no
+//!   slot.
+//! - `counter` changes each time a slot is freed, so a stale id is refused,
+//!   never resolved to another object. A slot whose counter would wrap is
+//!   retired instead of reused.
+//! - at most 2^24 - 1 handles are live at once.
+//!
+//! Handles named in accepted bytes: when the library accepts bytes it reads
+//! later (an async call's arguments, a host reply), it pins the slot of every
+//! handle in them ([`HandleTable::pin`]). A release of a pinned slot is
+//! deferred: the host's id stops being releasable at once, but the slot (and
+//! its object) stays until the last pin goes (the [`Pinned`] guard drops).
+//!
+//! A handle whose release is pending resolves only for bytes accepted before
+//! the release: every pin and every deferred release takes the next number of
+//! one clock (under the lock), the bytes keep their pin's number
+//! ([`Accepted`]), and a pending slot resolves for a reader whose number is
+//! lower than its release's. Anything that names the id after the release
+//! (new bytes, a new reply, a new target) is refused, as for a freed slot.
+//!
+//! The old `handles.rs` (2d7a79548e) is the reference; this is it on the new
+//! heap, with the origin of a function value or future carried as its
+//! declared [`Ty`].
 
+use std::{
+    ffi::c_void,
+    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
+};
+
+use bex2_abi::{OSWorker, Runtime};
+use bex2_heap::{RootVisitor, SafepointCoordinator};
 use bex2_heap_types::Value;
 
 use crate::program::Ty;
@@ -25,6 +67,20 @@ pub enum Origin {
     Object,
     /// A function value or future, issued under this declared type.
     Typed(Ty),
+    /// A function value or future returned inside another value (or in a
+    /// self-describing position): it can be released, not passed back.
+    Untyped,
+}
+
+/// When the bytes being read were accepted: the number of the pin taken for
+/// them, or [`Accepted::NOW`] for bytes read as they are named (nothing was
+/// pinned for them). A handle whose release is pending resolves only for
+/// bytes accepted before that release.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Accepted(u64);
+
+impl Accepted {
+    pub const NOW: Self = Self(0);
 }
 
 /// Handles named in accepted bytes, pinned until those bytes are read or
@@ -32,47 +88,460 @@ pub enum Origin {
 #[derive(Default)]
 pub struct Pinned {
     pub ids: Vec<u64>,
+    /// When the bytes were accepted (give it to the decoder of these bytes).
+    pub at: Accepted,
+    table: Option<Arc<HandleTable>>,
 }
 
+impl std::fmt::Debug for Pinned {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pinned")
+            .field("ids", &self.ids)
+            .field("at", &self.at)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for Pinned {
+    fn drop(&mut self) {
+        if let Some(t) = self.table.take() {
+            t.unpin(&self.ids);
+        }
+    }
+}
+
+struct Slot {
+    value: Value,
+    counter: u16,
+    used: bool,
+    origin: Origin,
+    /// Pins from accepted bytes that name this handle and are not read yet.
+    pins: u32,
+    /// The host released the handle while it was pinned: the slot is freed
+    /// when the last pin goes.
+    release_pending: bool,
+    /// The clock's number at that release.
+    released_at: u64,
+}
+
+impl Slot {
+    /// Whether id `counter` names this slot for bytes accepted at `at`.
+    fn resolves(&self, counter: u16, at: Accepted) -> bool {
+        self.used
+            && self.counter == counter
+            && (!self.release_pending || (at != Accepted::NOW && self.released_at > at.0))
+    }
+}
+
+const INDEX_BITS: u32 = 24;
+const COUNTER_BITS: u32 = 16;
+const MAX_SLOTS: usize = (1 << INDEX_BITS) - 1;
+
 #[derive(Default)]
+struct Inner {
+    slots: Vec<Slot>,
+    free: Vec<u32>,
+    live: usize,
+    /// Numbers pins and deferred releases, in the order they happen.
+    clock: u64,
+}
+
 pub struct HandleTable {
-    _private: (),
+    inner: Mutex<Inner>,
+    /// This library's tag (24 bits), in every id it issues.
+    tag: u64,
+    /// The collector this table is a root of, once attached.
+    attached: OnceLock<Arc<SafepointCoordinator>>,
+}
+
+impl Default for HandleTable {
+    fn default() -> Self {
+        Self::new(0)
+    }
 }
 
 impl HandleTable {
-    pub fn new(_library_tag: u16) -> Self {
-        Self::default()
+    /// A table for the library started as successful init number `library_tag`.
+    pub fn new(library_tag: u16) -> Self {
+        static HERE: u8 = 0;
+        // FNV-1a over the address of a static of this copy of the code.
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in (std::ptr::addr_of!(HERE) as usize).to_le_bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        let tag = ((h >> 40) ^ h).wrapping_add(u64::from(library_tag)) & ((1 << INDEX_BITS) - 1);
+        Self {
+            inner: Mutex::new(Inner::default()),
+            tag,
+            attached: OnceLock::new(),
+        }
     }
 
-    /// A new handle for `value` (rooted by the table from now on).
-    pub fn issue(&self, _value: Value, _origin: Origin) -> Result<u64, String> {
-        Err("handles are not in the phase 0 skeleton".to_string())
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The value behind `id`, if it is live and was not released.
-    pub fn resolve(&self, _id: u64) -> Option<(Value, Origin)> {
-        None
+    fn id(&self, counter: u16, index: usize) -> u64 {
+        (self.tag << (INDEX_BITS + COUNTER_BITS))
+            | (u64::from(counter) << INDEX_BITS)
+            | (index as u64 + 1)
+    }
+
+    /// `(index, counter)` of an id this table could have issued.
+    fn split(&self, handle: u64) -> Option<(usize, u16)> {
+        if handle >> (INDEX_BITS + COUNTER_BITS) != self.tag {
+            return None;
+        }
+        let index = (handle & ((1 << INDEX_BITS) - 1)).checked_sub(1)?;
+        let counter = (handle >> INDEX_BITS) as u16;
+        Some((usize::try_from(index).ok()?, counter))
+    }
+
+    /// Makes the table a root of `runtime`'s collector (once; later calls do
+    /// nothing). Called on a worker that holds no unrooted value: it waits
+    /// for a running collection, so it parks the worker in the native state
+    /// meanwhile.
+    pub fn attach_from_worker(&self, worker: &mut OSWorker) {
+        if self.attached.get().is_some() {
+            return;
+        }
+        let sp = Arc::clone(worker.safepoint());
+        let _native = worker.native_guard();
+        self.attach(&sp);
+    }
+
+    /// Makes the table a root of the collector of `safepoint` (once). From
+    /// a thread that is not a running mutator (or one in the native state).
+    pub fn attach(&self, safepoint: &Arc<SafepointCoordinator>) {
+        let mut first = false;
+        self.attached.get_or_init(|| {
+            first = true;
+            Arc::clone(safepoint)
+        });
+        if first {
+            // SAFETY: the table removes the visitor in `Drop`, before its
+            // memory goes; the context is this table's stable address.
+            unsafe {
+                safepoint.add_extra_root_visitor(visit_table, std::ptr::from_ref(self).cast());
+            }
+        }
+    }
+
+    /// Makes the table a root of `runtime`'s collector (once), from a thread
+    /// that is not a running mutator.
+    pub fn attach_runtime(&self, runtime: &Runtime) {
+        self.attach(&runtime.safepoint);
+    }
+
+    /// A new handle for `value` (rooted by the table from now on). Call on a
+    /// running worker with `value` live and no allocation since it was read.
+    pub fn issue(&self, value: Value, origin: Origin) -> Result<u64, String> {
+        let mut t = self.lock();
+        if let Some(index) = t.free.pop() {
+            t.live += 1;
+            let slot = &mut t.slots[index as usize];
+            slot.value = value;
+            slot.used = true;
+            slot.origin = origin;
+            slot.pins = 0;
+            slot.release_pending = false;
+            slot.released_at = 0;
+            let counter = slot.counter;
+            return Ok(self.id(counter, index as usize));
+        }
+        let index = t.slots.len();
+        if index >= MAX_SLOTS {
+            return Err("too many live handles (2^24 - 1): release some".to_string());
+        }
+        t.live += 1;
+        t.slots.push(Slot {
+            value,
+            counter: 1,
+            used: true,
+            origin,
+            pins: 0,
+            release_pending: false,
+            released_at: 0,
+        });
+        Ok(self.id(1, index))
+    }
+
+    /// The value behind `id` and where it came from, for bytes accepted at
+    /// `at`, if it is live and was not released (or its release is pending
+    /// and the bytes were accepted before it). On a running worker: store the
+    /// value into a root before the next allocation.
+    pub fn resolve(&self, id: u64, at: Accepted) -> Option<(Value, Origin)> {
+        let (index, counter) = self.split(id)?;
+        let t = self.lock();
+        let slot = t.slots.get(index)?;
+        slot.resolves(counter, at)
+            .then(|| (slot.value, slot.origin.clone()))
+    }
+
+    /// The declared type a live handle was issued under, its release pending
+    /// or not (Rust data only: any thread may ask).
+    pub fn origin(&self, id: u64) -> Option<Origin> {
+        let (index, counter) = self.split(id)?;
+        let t = self.lock();
+        let slot = t.slots.get(index)?;
+        (slot.used && slot.counter == counter).then(|| slot.origin.clone())
+    }
+
+    /// Whether a host may name a handle now: live and not released (any
+    /// thread; reads no heap memory).
+    pub fn contains(&self, id: u64) -> bool {
+        let Some((index, counter)) = self.split(id) else {
+            return false;
+        };
+        self.lock()
+            .slots
+            .get(index)
+            .is_some_and(|s| s.resolves(counter, Accepted::NOW))
     }
 
     /// Releases `id` for the host. False for an unknown or released id.
-    pub fn release(&self, _id: u64) -> bool {
-        false
+    pub fn release(&self, id: u64) -> bool {
+        let Some((index, counter)) = self.split(id) else {
+            return false;
+        };
+        let mut t = self.lock();
+        let Some(slot) = t.slots.get_mut(index) else {
+            return false;
+        };
+        if !slot.used || slot.counter != counter || slot.release_pending {
+            return false;
+        }
+        if slot.pins > 0 {
+            // Bytes the library accepted still name it: freed when they are
+            // read or dropped. Bytes accepted from now on do not resolve it.
+            slot.release_pending = true;
+            t.clock += 1;
+            let now = t.clock;
+            t.slots[index].released_at = now;
+            return true;
+        }
+        Self::free_slot(&mut t, index);
+        true
     }
 
-    /// Pins every id in `ids` that is live; the returned guard unpins.
-    pub fn pin(&self, ids: &[u64]) -> Pinned {
-        Pinned { ids: ids.to_vec() }
+    /// Frees slot `index` (used, unpinned) under the lock.
+    fn free_slot(t: &mut Inner, index: usize) {
+        let slot = &mut t.slots[index];
+        slot.used = false;
+        slot.release_pending = false;
+        slot.value = Value::NULL;
+        slot.origin = Origin::Object;
+        // A counter that would wrap retires the slot: an old id must never
+        // name a new object.
+        let reuse = slot.counter.checked_add(1).map(|next| slot.counter = next);
+        t.live -= 1;
+        if reuse.is_some() {
+            t.free.push(u32::try_from(index).expect("index fits u32"));
+        }
+    }
+
+    /// Pins every id in `ids` that is live and not released (an unknown,
+    /// stale or released id is skipped: the decoder refuses it); the returned
+    /// guard unpins, and carries when the bytes were accepted, for reading
+    /// them. Any thread; reads no heap memory.
+    pub fn pin(self: &Arc<Self>, ids: &[u64]) -> Pinned {
+        if ids.is_empty() {
+            return Pinned::default();
+        }
+        let mut pinned = ids.to_vec();
+        let at = {
+            let mut t = self.lock();
+            t.clock += 1;
+            let at = Accepted(t.clock);
+            pinned.retain(|&h| {
+                let Some((index, counter)) = self.split(h) else {
+                    return false;
+                };
+                match t.slots.get_mut(index) {
+                    Some(slot) if slot.used && slot.counter == counter && !slot.release_pending => {
+                        slot.pins = slot.pins.saturating_add(1);
+                        true
+                    }
+                    _ => false,
+                }
+            });
+            at
+        };
+        Pinned {
+            ids: pinned,
+            at,
+            table: Some(Arc::clone(self)),
+        }
+    }
+
+    /// Gives back pins taken by [`Self::pin`]; a slot whose release was
+    /// deferred is freed with its last pin. Any thread.
+    fn unpin(&self, ids: &[u64]) {
+        if ids.is_empty() {
+            return;
+        }
+        let mut t = self.lock();
+        for &h in ids {
+            let Some((index, counter)) = self.split(h) else {
+                continue;
+            };
+            let Some(slot) = t.slots.get_mut(index) else {
+                continue;
+            };
+            if !slot.used || slot.counter != counter || slot.pins == 0 {
+                continue;
+            }
+            slot.pins -= 1;
+            if slot.pins == 0 && slot.release_pending {
+                Self::free_slot(&mut t, index);
+            }
+        }
     }
 
     /// Live slots (for `baml_lib_stats`).
     pub fn len(&self) -> usize {
-        0
+        self.lock().live
     }
 
     pub fn is_empty(&self) -> bool {
-        true
+        self.len() == 0
     }
 
     /// Visits every rooted value (called from the collector's root visitor).
-    pub fn visit_roots(&self, _visit: &mut dyn FnMut(*mut Value)) {}
+    pub fn visit_roots(&self, visit: &mut dyn FnMut(*mut Value)) {
+        let mut t = self.lock();
+        for slot in t.slots.iter_mut().filter(|s| s.used) {
+            visit(&raw mut slot.value);
+        }
+    }
+}
+
+impl Drop for HandleTable {
+    fn drop(&mut self) {
+        if let Some(sp) = self.attached.get() {
+            sp.remove_extra_root_visitor(visit_table, std::ptr::from_ref(self).cast());
+        }
+    }
+}
+
+/// The root visitor registered with the collector.
+///
+/// # Safety
+/// `ctx` points to a live `HandleTable`; called only during a collection.
+unsafe fn visit_table(ctx: *const c_void, visitor: &mut dyn RootVisitor) {
+    // SAFETY: caller contract (the table unregisters before it is freed).
+    let table = unsafe { &*ctx.cast::<HandleTable>() };
+    table.visit_roots(&mut |slot| {
+        // SAFETY: the slot holds a live value; the collector updates it in place.
+        unsafe { visitor.visit_value(slot, false) };
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn get(t: &HandleTable, id: u64, at: Accepted) -> Option<i64> {
+        t.resolve(id, at).and_then(|(v, _)| v.as_int())
+    }
+
+    #[test]
+    fn a_pinned_release_is_deferred() {
+        let t = Arc::new(HandleTable::new(3));
+        let a = t.issue(Value::int(1), Origin::Object).unwrap();
+        let first = t.pin(&[a, a, 12345]);
+        assert_eq!(first.ids, vec![a, a]);
+        let second = t.pin(&[a]);
+        assert!(t.release(a));
+        // Released for the host (a second release is refused), still alive
+        // for the bytes accepted before the release.
+        assert!(!t.release(a));
+        assert_eq!(get(&t, a, first.at), Some(1));
+        assert_eq!(get(&t, a, second.at), Some(1));
+        assert_eq!(t.len(), 1);
+        // Anything naming it after the release is refused: new bytes cannot
+        // pin it or read it, and it is no longer a target.
+        let late = t.pin(&[a]);
+        assert!(late.ids.is_empty());
+        assert_eq!(get(&t, a, late.at), None);
+        assert_eq!(get(&t, a, Accepted::NOW), None);
+        assert!(!t.contains(a));
+        let second_at = second.at;
+        drop(first);
+        assert_eq!(t.len(), 1);
+        assert_eq!(get(&t, a, second_at), Some(1));
+        drop(second);
+        assert_eq!(t.len(), 0);
+        assert_eq!(get(&t, a, second_at), None);
+        let b = t.issue(Value::int(2), Origin::Object).unwrap();
+        assert_ne!(a, b);
+        assert_eq!(get(&t, a, Accepted::NOW), None);
+        assert_eq!(get(&t, b, Accepted::NOW), Some(2));
+    }
+
+    #[test]
+    fn stale_and_unknown_handles_are_refused() {
+        let t = HandleTable::new(1);
+        let a = t.issue(Value::int(1), Origin::Object).unwrap();
+        assert_eq!(get(&t, a, Accepted::NOW), Some(1));
+        assert!(t.release(a));
+        assert!(!t.release(a));
+        assert_eq!(get(&t, a, Accepted::NOW), None);
+        // The slot is reused under a new counter; the old id stays dead.
+        let b = t.issue(Value::int(2), Origin::Object).unwrap();
+        assert_ne!(a, b);
+        assert_eq!(a & 0xff_ffff, b & 0xff_ffff, "same slot");
+        assert_eq!(get(&t, a, Accepted::NOW), None);
+        assert_eq!(get(&t, b, Accepted::NOW), Some(2));
+        assert_eq!(get(&t, 0, Accepted::NOW), None);
+        assert_eq!(get(&t, u64::MAX, Accepted::NOW), None);
+        assert!(!t.release(12345));
+        assert_eq!(t.len(), 1);
+    }
+
+    #[test]
+    fn ids_of_another_init_or_library_are_refused() {
+        let first = HandleTable::new(1);
+        let second = HandleTable::new(2);
+        let a = first.issue(Value::int(1), Origin::Object).unwrap();
+        let b = second.issue(Value::int(2), Origin::Object).unwrap();
+        // Same slot, same counter: only the tag differs.
+        assert_eq!(a & 0xff_ffff_ffff, b & 0xff_ffff_ffff);
+        assert_eq!(get(&second, a, Accepted::NOW), None);
+        assert!(!second.release(a));
+        assert_eq!(get(&second, b, Accepted::NOW), Some(2));
+    }
+
+    #[test]
+    fn a_slot_whose_counter_would_wrap_is_retired() {
+        let t = HandleTable::new(7);
+        let first = t.issue(Value::int(0), Origin::Object).unwrap();
+        let mut last = first;
+        for i in 1..u32::from(u16::MAX) {
+            assert!(t.release(last));
+            last = t.issue(Value::int(i64::from(i)), Origin::Object).unwrap();
+            assert_ne!(last, first, "an id came back after {i} reuses");
+        }
+        // The slot is retired after its last counter: a new slot is used.
+        assert!(t.release(last));
+        let next = t.issue(Value::int(-1), Origin::Object).unwrap();
+        assert_eq!(next & 0xff_ffff, 2, "index of the second slot");
+        assert_eq!(get(&t, first, Accepted::NOW), None);
+        assert_eq!(get(&t, last, Accepted::NOW), None);
+    }
+
+    #[test]
+    fn origins_are_kept() {
+        let t = HandleTable::new(9);
+        let f = t
+            .issue(
+                Value::int(5),
+                Origin::Typed(Ty::Future(Box::new(Ty::Int), Box::new(Ty::Never))),
+            )
+            .unwrap();
+        assert!(matches!(t.origin(f), Some(Origin::Typed(Ty::Future(..)))));
+        assert!(t.release(f));
+        assert!(t.origin(f).is_none());
+    }
 }
