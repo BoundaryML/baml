@@ -5762,13 +5762,15 @@ function sum_tree(t: Tree) -> int {
 
 function main_test() -> string throws baml.json.DecodeError | baml.json.ParseError {
     let a: unknown = 42;
-    let b: unknown = [1, [2, 3]];
+    let t: Tree = [1, [2, 3]];
+    let b: unknown = t;
+    let b_unannotated: unknown = [1, [2, 3]];
     let c: unknown = "nope";
     let d: unknown = [1, ["nope"]];
 
     let parsed = baml.json.decode<Tree>("[10, [20, [30, 40]]]");
     let total = sum_tree(parsed);
-    `${a is Tree}|${b is Tree}|${c is Tree}|${d is Tree}|${total}`
+    `${a is Tree}|${b is Tree}|${b_unannotated is Tree}|${c is Tree}|${d is Tree}|${total}`
 }
 "#;
     let out = compile_and_run_single(
@@ -5778,7 +5780,7 @@ function main_test() -> string throws baml.json.DecodeError | baml.json.ParseErr
         &[("BAML_GC_STRESS", "1")],
         CompileOptions::default(),
     );
-    assert_eq!(out, "true|true|false|false|100");
+    assert_eq!(out, "true|true|false|false|false|100");
 }
 
 // ============================================================================
@@ -6905,117 +6907,165 @@ fn e2e_baml_typesys_interfaces_class_generics() {
     eprintln!("ns_interfaces_class_generics: {summary}");
 }
 
-// ============================================================================
-// Explicit `UnsupportedMir` Trackers (Fail Loudly Once Implemented in AOT!)
-// ============================================================================
-
-fn assert_unsupported_mir(source: &str, entry_fn: &str, expected_construct: &str) {
-    let options = CompileOptions::default();
-    let program = link_single_package(source, options.opt_level);
-    let roots = CompileRoots::root_package(&program);
-    let target_fid = find_root_func(&program, entry_fn);
-    let func_index = roots
-        .funcs
-        .iter()
-        .position(|&f| f == target_fid)
-        .expect("entry_fn in roots");
-    let pack = PackMode::Single {
-        func_index: u32::try_from(func_index).expect("func_index fits u32"),
-        display_name: entry_fn.to_string(),
-    };
-    let err = baml_cranelift::compile(
-        &program,
-        &roots,
-        Some(&pack),
-        &TargetTriple::host(),
-        &options,
-    )
-    .expect_err("expected UnsupportedMir — if this now compiles, promote this tracker to a real execution test!");
-    match err {
-        baml_cranelift::CompileError::UnsupportedMir(u) => {
-            assert_eq!(
-                u.construct, expected_construct,
-                "unexpected UnsupportedMir construct: {u:?}"
-            );
-        }
-        other => panic!("expected UnsupportedMir({expected_construct}), got {other:?}"),
-    }
+#[test]
+fn e2e_baml_typesys_bound_method_assignment() {
+    let summary = run_baml_src_test_suite(
+        "ns_bound_method_assignment",
+        &["ns_bound_method_assignment/main.baml"],
+        &[],
+    );
+    eprintln!("ns_bound_method_assignment: {summary}");
 }
 
 #[test]
-fn e2e_mir_tracker_make_bound_method_generic_receiver() {
-    // Tracked: `Rvalue::MakeBoundMethod` with `BoundFrame::Receiver` (`target_spec.type_arity > 0`).
-    // Blocks `ns_bound_method_assignment` & `ns_generic_function_values`.
+fn e2e_baml_typesys_generic_function_values() {
+    let summary = run_baml_src_test_suite(
+        "ns_generic_function_values",
+        &["ns_generic_function_values/generic_function_values.baml"],
+        &[],
+    );
+    eprintln!("ns_generic_function_values: {summary}");
+}
+
+#[test]
+fn e2e_baml_typesys_let_type_bounds() {
+    let summary = run_baml_src_test_suite(
+        "ns_let_type_bounds",
+        &["ns_let_type_bounds/let_type_bounds.baml"],
+        &[
+            // Dynamic `reflect.Class.new` (deferred Step 4)
+            "a runtime class extracts through a bounded generic function",
+        ],
+    );
+    eprintln!("ns_let_type_bounds: {summary}");
+}
+
+#[test]
+fn e2e_baml_typesys_kind_views_as_types() {
+    let summary = run_baml_src_test_suite(
+        "ns_kind_views_as_types",
+        &[
+            "ns_kind_views_as_types/implements_any_type.baml",
+            "ns_kind_views_as_types/kind_views_as_types.baml",
+            "ns_kind_views_as_types/user_type_views.baml",
+        ],
+        &[
+            // Dynamic `reflect.Class.new` / `reflect.Enum.new` / `reflect.Class.builder` / `reflect.Package.compile` (deferred Step 4)
+            "a class kind and an array of it are field types",
+            "a builder field and a pending union take kinds",
+            "class and enum kinds are named like their type",
+            "a class field takes a user view",
+            "extends takes a user view for a field",
+            "a builder field and a pending union take user views",
+            "with_types mounts a user view",
+            "a user view of int behaves like reflect.Type.of<int>()",
+        ],
+    );
+    eprintln!("ns_kind_views_as_types: {summary}");
+}
+
+// ============================================================================
+// Newly Implemented MIR Rvalues: Bound Methods, Virtual Bound Methods,
+// Generic Function Specialization, and Runtime `let type T extends I` Bounds
+// ============================================================================
+
+#[test]
+fn e2e_mir_make_bound_method_and_specialize_callable() {
     let src = r#"
 class Box<T> {
     v: T,
     function get(self) -> T throws never { self.v }
-}
-function main_test() -> int throws never {
-    let b = Box<int> { v: 7 };
-    let m = b.get;
-    m()
-}
-"#;
-    assert_unsupported_mir(src, "main_test", "Rvalue::MakeBoundMethod");
+    function pair<U>(self, u: U) -> string throws never {
+        `${reflect.Type.of<T>().to_string()}:${self.v.to_string()}:${reflect.Type.of<U>().to_string()}:${u.to_string()}`
+    }
 }
 
-#[test]
-fn e2e_mir_tracker_make_bound_method_explicit_type_args() {
-    // Tracked: `Rvalue::MakeBoundMethod` with `BoundFrame::Explicit(non_empty)`.
-    let src = r#"
 class Echo {
     function id<T>(self, x: T) -> T throws never { x }
 }
-function main_test() -> int throws never {
-    let e = Echo {};
-    let m: (x: int) -> int throws never = e.id<int>;
-    m(9)
-}
-"#;
-    assert_unsupported_mir(src, "main_test", "Rvalue::MakeBoundMethod");
-}
 
-#[test]
-fn e2e_mir_tracker_make_virtual_bound_method() {
-    // Tracked: `Rvalue::MakeVirtualBoundMethod` (bound method on interface existential).
-    let src = r#"
 interface Area {
     function area(self) -> int throws never;
+    function scale<T>(self, factor: int, tag: T) -> string throws never {
+        `${self.area() * factor}:${reflect.Type.of<T>().to_string()}:${tag.to_string()}`
+    }
 }
+
 class Sq {
     s: int,
     implements Area {
         function area(self) -> int throws never { self.s * self.s }
     }
 }
-function main_test() -> int throws never {
-    let a: Area = Sq { s: 4 };
-    let m = a.area;
-    m()
-}
-"#;
-    assert_unsupported_mir(src, "main_test", "Rvalue::MakeVirtualBoundMethod");
-}
 
-#[test]
-fn e2e_mir_tracker_satisfies_bound() {
-    // Tracked: `Rvalue::SatisfiesBound` (runtime `let type T extends I = ty else { ... }`).
-    // Blocks `ns_let_type_bounds` & `ns_kind_views_as_types`.
-    let src = r#"
 interface Marker {
     function tag(self) -> string throws never;
 }
-function main_test() -> bool throws never {
-    let t = int.type();
+
+class Marked {
+    label: string,
+    implements Marker {
+        function tag(self) -> string throws never { self.label }
+    }
+}
+
+function check_bound(t: reflect.Type) -> bool throws never {
     let type T extends Marker = t else {
         return false;
     };
     let _ = reflect.Type.of<T>();
     true
 }
+
+type IntGetter = () -> int throws never;
+type IntId = (x: int) -> int throws never;
+type StrPair = (u: string) -> string throws never;
+
+function main_test() -> string {
+    // 1. Generic receiver bound method (`BoundFrame::Receiver`).
+    let b = Box<int> { v: 7 };
+    let m_get = b.get;
+    let r1 = m_get();
+    let r1_ty = reflect.Type.of_value(m_get) == reflect.Type.of<IntGetter>();
+    let r1_call = reflect.call_any<int, never>(m_get, {});
+
+    // 2. Generic method on non-generic receiver (`MakeBoundMethod` + `MakeGenericFunctionFromValue`).
+    let e = Echo {};
+    let m_id: IntId = e.id<int>;
+    let r2 = m_id(9);
+    let r2_ty = reflect.Type.of_value(m_id) == reflect.Type.of<IntId>();
+    let r2_call = reflect.call_any<int, never>(m_id, { "x": 11 });
+
+    // 3. Generic method on generic receiver (receiver `T=int` + method `U=string`).
+    let m_pair: StrPair = b.pair<string>;
+    let r3 = m_pair("hi");
+    let r3_sig = reflect.signature(m_pair).returns == reflect.Type.of<string>();
+
+    // 4. Virtual bound method on interface existential (regular + generic default method).
+    let a: Area = Sq { s: 4 };
+    let m_area = a.area;
+    let r4 = m_area();
+    let m_scale: (factor: int, tag: bool) -> string throws never = a.scale<bool>;
+    let r4_scale = m_scale(3, true);
+
+    // 5. `Rvalue::SatisfiesBound`.
+    let r5_miss = check_bound(int.type());
+    let r5_hit = check_bound(Marked.type());
+
+    `${r1}:${r1_ty}:${r1_call}|${r2}:${r2_ty}:${r2_call}|${r3}:${r3_sig}|${r4}:${r4_scale}|${r5_miss}:${r5_hit}`
+}
 "#;
-    assert_unsupported_mir(src, "main_test", "Rvalue::SatisfiesBound");
+    let out = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_GC_STRESS", "1")],
+        CompileOptions::default(),
+    );
+    assert_eq!(
+        out,
+        "7:true:7|9:true:11|int:7:string:hi:true|16:48:bool:true|false:true"
+    );
 }
 
 // ============================================================================
@@ -7322,5 +7372,494 @@ function main_test() -> string {
     assert_eq!(
         String::from_utf8_lossy(&output.stdout).trim(),
         "true:true:true:true"
+    );
+}
+
+// ============================================================================
+// Additional Static Type-System Suites (Aliases, Intersections, Inferred Generics)
+// ============================================================================
+
+#[test]
+fn e2e_baml_typesys_alias_bounds() {
+    let summary = run_baml_src_test_suite(
+        "ns_alias_bounds",
+        &["ns_alias_bounds/alias_bounds.baml"],
+        &[],
+    );
+    eprintln!("ns_alias_bounds: {summary}");
+}
+
+#[test]
+fn e2e_baml_typesys_intersection_bounds() {
+    let summary = run_baml_src_test_suite(
+        "ns_intersection_bounds",
+        &["ns_intersection_bounds/intersection_bounds.baml"],
+        &[],
+    );
+    eprintln!("ns_intersection_bounds: {summary}");
+}
+
+#[test]
+fn e2e_baml_typesys_inferred_generic_type_args() {
+    let summary = run_baml_src_test_suite(
+        "ns_inferred_generic_type_args",
+        &["ns_inferred_generic_type_args/inferred_generic_type_args.baml"],
+        &[],
+    );
+    eprintln!("ns_inferred_generic_type_args: {summary}");
+}
+
+#[test]
+fn e2e_baml_typesys_optional_chain_type_args() {
+    let summary = run_baml_src_test_suite(
+        "ns_optional_chain_type_args",
+        &["ns_optional_chain_type_args/optional_chain_type_args.baml"],
+        &[],
+    );
+    eprintln!("ns_optional_chain_type_args: {summary}");
+}
+
+// ============================================================================
+// Deep Second-Wave Reflection Edge-Case E2E Suites
+// ============================================================================
+
+#[test]
+fn e2e_reflect_forged_receivers_all_kinds() {
+    let src = r#"
+class C { x: int }
+enum E { A }
+interface I { function f(self) -> int throws never; }
+type FnT = (x: int) -> int throws never;
+
+function main_test() -> string {
+    let bad_ty = int.type();
+    let bad_cls_ty = C.type();
+
+    let c = C.type().as_class() ?? throw "c";
+    c._ty = bad_ty;
+    let c_panics = { let _ = c.fields(); false } catch (e) { baml.errors.Panic => true };
+    let c_name_panics = { let _ = c.name(); false } catch (e) { baml.errors.Panic => true };
+
+    let en = E.type().as_enum() ?? throw "e";
+    en._ty = bad_ty;
+    let e_panics = { let _ = en.values(); false } catch (e) { baml.errors.Panic => true };
+
+    let u = reflect.Type.of<int | string>().as_union() ?? throw "u";
+    u._ty = bad_ty;
+    let u_panics = { let _ = u.member_types(); false } catch (e) { baml.errors.Panic => true };
+
+    let l = reflect.Type.of<"hi">().as_literal() ?? throw "l";
+    l._ty = bad_ty;
+    let l_panics = { let _ = l.value(); false } catch (e) { baml.errors.Panic => true };
+
+    let a = reflect.Type.of<int[]>().as_array() ?? throw "a";
+    a._ty = bad_ty;
+    let a_panics = { let _ = a.element_type(); false } catch (e) { baml.errors.Panic => true };
+
+    let m = reflect.Type.of<map<string, int>>().as_map() ?? throw "m";
+    m._ty = bad_ty;
+    let m_panics = { let _ = m.key_type(); false } catch (e) { baml.errors.Panic => true };
+
+    let i = reflect.Type.of<I>().as_interface() ?? throw "i";
+    i._ty = bad_ty;
+    let i_panics = { let _ = i.as_type(); false } catch (e) { baml.errors.Panic => true };
+
+    let p = int.type().as_primitive() ?? throw "p";
+    p._ty = bad_cls_ty;
+    let p_panics = { let _ = p.as_type(); false } catch (e) { baml.errors.Panic => true };
+
+    let f = reflect.Type.of<FnT>().as_function() ?? throw "f";
+    f._ty = bad_ty;
+    let f_panics = { let _ = f.return_type(); false } catch (e) { baml.errors.Panic => true };
+
+    let t = reflect.Type.of<(int, string)>().as_tuple() ?? throw "t";
+    t._ty = bad_ty;
+    let t_panics = { let _ = t.element_types(); false } catch (e) { baml.errors.Panic => true };
+
+    let pkg_panics = { let _ = reflect.Package { _inner: 123 }.find_class("C"); false } catch (e) { baml.errors.Panic => true };
+    let pkg_list_panics = { let _ = reflect.Package { _inner: "bogus" }.classes(); false } catch (e) { baml.errors.Panic => true };
+
+    `${c_panics}:${c_name_panics}:${e_panics}:${u_panics}:${l_panics}:${a_panics}:${m_panics}:${i_panics}:${p_panics}:${f_panics}:${t_panics}:${pkg_panics}:${pkg_list_panics}`
+}
+"#;
+    let out = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_GC_STRESS", "1")],
+        CompileOptions::default(),
+    );
+    assert_eq!(
+        out,
+        "true:true:true:true:true:true:true:true:true:true:true:true:true"
+    );
+}
+
+#[test]
+fn e2e_reflect_anyclass_field_and_metadata_deep() {
+    let src = r#"
+/// Point docs
+class Point {
+    /// X coord
+    x: int @alias("x_coord") @description("horizontal"),
+    y: string?,
+
+    @@alias("point_alias")
+    @@description("2D point")
+}
+
+/// Color docs
+enum Color {
+    /// Red doc
+    Red @alias("r") @description("crimson"),
+    Blue,
+
+    @@alias("color_alias")
+    @@description("palette")
+}
+
+class Box<T> {
+    value: T,
+}
+
+interface Tagged requires reflect.AnyClass {
+    function tag(self) -> string throws never;
+}
+
+implements Tagged for Point {
+    function tag(self) -> string throws never { `pt:${self.x}` }
+}
+
+interface Wrapped {
+    function wrapped(self) -> string throws never;
+}
+
+implements<T extends reflect.AnyClass> Wrapped for Box<T> {
+    function wrapped(self) -> string throws never { `wrapped:${self.value.name()}` }
+}
+
+class ShadowFields {
+    name: string,
+    type: int,
+    attributes: string,
+}
+
+type Callback = (value: int) -> string throws never;
+
+function narrows_anyclass(v: unknown) -> bool throws never {
+    let c: reflect.AnyClass = v else { return false; };
+    c.type() == reflect.Type.of_value(v)
+}
+
+function main_test() -> string {
+    // 1. AnyClass narrowing: classes + all 10 kind views narrow; primitives/enums/containers do not.
+    let pt = Point { x: 7, y: "ok" };
+    let narrow_ok = narrows_anyclass(pt)
+        && narrows_anyclass(Point.type().as_class() ?? throw "c")
+        && narrows_anyclass(Color.type().as_enum() ?? throw "e")
+        && narrows_anyclass(reflect.Type.of<int | string>().as_union() ?? throw "u")
+        && narrows_anyclass(reflect.Type.of<"lit">().as_literal() ?? throw "l")
+        && narrows_anyclass(reflect.Type.of<int[]>().as_array() ?? throw "a")
+        && narrows_anyclass(reflect.Type.of<map<string, int>>().as_map() ?? throw "m")
+        && narrows_anyclass(reflect.Type.of<Tagged>().as_interface() ?? throw "i")
+        && narrows_anyclass(int.type().as_primitive() ?? throw "p")
+        && narrows_anyclass(reflect.Type.of<Callback>().as_function() ?? throw "f")
+        && narrows_anyclass(reflect.Type.of<(int, string)>().as_tuple() ?? throw "t")
+        && !narrows_anyclass(1)
+        && !narrows_anyclass("s")
+        && !narrows_anyclass(Color.Red)
+        && !narrows_anyclass([1, 2])
+        && !narrows_anyclass({ "a": 1 });
+
+    // 2. `requires reflect.AnyClass` and blanket `implements<T extends reflect.AnyClass>`.
+    let boxed = Box<Point> { value: pt };
+    let req_blanket_ok = pt.tag() == "pt:7"
+        && boxed.wrapped() == "wrapped:Point"
+        && Point.type().implements(reflect.Type.of<Tagged>())
+        && Box<Point>.type().implements(reflect.Type.of<Wrapped>())
+        && !reflect.Type.of<Box<int>>().implements(reflect.Type.of<Wrapped>());
+
+    // 3. Concrete member precedence over AnyClass methods until explicitly narrowed.
+    let sf = ShadowFields { name: "fn", type: 42, attributes: "fa" };
+    let sf_any: reflect.AnyClass = sf else { throw "sf"; };
+    let shadow_ok = sf.name == "fn"
+        && sf.type == 42
+        && sf.attributes == "fa"
+        && sf_any.name() == "ShadowFields"
+        && sf_any.get<string>("name") == "fn"
+        && sf_any.get<int>("type") == 42;
+
+    // 4. `AnyClass` field inspection: `get`, `find`, `get_field`, `find_field`, `has_field`, `Field.value<T>()`.
+    let pt_any: reflect.AnyClass = pt else { throw "pt"; };
+    let f_x = pt_any.find_field("x") ?? throw "x";
+    let type_side_f = (Point.type().as_class() ?? throw "pt_cls").fields()[0];
+    let get_miss_ok = { let _ = pt_any.get<int>("nope"); false } catch (e) {
+        reflect.errors.NotFound => true,
+        reflect.errors.TypeMismatch => false,
+    };
+    let get_mismatch_ok = { let _ = pt_any.get<string>("x"); false } catch (e) {
+        reflect.errors.TypeMismatch => true,
+        reflect.errors.NotFound => false,
+    };
+    let field_val_mismatch = { let _ = f_x.value<string>(); false } catch (e) {
+        reflect.errors.TypeMismatch => true,
+    };
+    let fields_ok = pt_any.has_field("x")
+        && !pt_any.has_field("missing")
+        && pt_any.find<int>("x") == 7
+        && pt_any.find<int>("missing") == null
+        && f_x.value<int>() == 7
+        && type_side_f.value<int>() == null
+        && get_miss_ok
+        && get_mismatch_ok
+        && field_val_mismatch;
+
+    // 5. Generic class instance through `AnyClass`.
+    let box_i: reflect.AnyClass = Box<int> { value: 9 } else { throw "bi"; };
+    let box_s: reflect.AnyClass = Box<string> { value: "hi" } else { throw "bs"; };
+    let gen_any_ok = box_i.name() == "Box<int>"
+        && box_s.name() == "Box<string>"
+        && box_i.get_field("value").type == int.type()
+        && box_s.get_field("value").type == string.type()
+        && box_i.get<int>("value") == 9
+        && box_s.get<string>("value") == "hi";
+
+    // 6. Full `@alias`, `@description`, and docstring metadata on class, field, enum, variant.
+    let pt_meta = pt_any.attributes();
+    let en_cls = Color.type().as_enum() ?? throw "en";
+    let en_meta = en_cls.metadata();
+    let red_meta = en_cls.values()[0].meta;
+    let meta_ok = pt_meta.alias == "point_alias"
+        && pt_meta.description == "2D point"
+        && pt_meta.docstring == "Point docs"
+        && f_x.meta.alias == "x_coord"
+        && f_x.meta.description == "horizontal"
+        && f_x.meta.docstring == "X coord"
+        && en_meta.alias == "color_alias"
+        && en_meta.description == "palette"
+        && en_meta.docstring == "Color docs"
+        && red_meta.alias == "r"
+        && red_meta.description == "crimson"
+        && red_meta.docstring == "Red doc";
+
+    `${narrow_ok}:${req_blanket_ok}:${shadow_ok}:${fields_ok}:${gen_any_ok}:${meta_ok}`
+}
+"#;
+    let out = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_GC_STRESS", "1")],
+        CompileOptions::default(),
+    );
+    assert_eq!(out, "true:true:true:true:true:true");
+}
+
+#[test]
+fn e2e_reflect_function_kinds_and_call_any_deep() {
+    let src = r#"
+/// Adds two numbers with an optional step.
+function add_step(a: int, step: int = 1) -> int throws string {
+    if (a < 0) { throw "neg"; }
+    a + step
+}
+
+function id_generic<T>(x: T) -> T throws never { x }
+
+type AddFn = (a: int, step: int?) -> int throws string;
+
+function main_test() -> string {
+    // 1. `reflect.Function` kind view: `params()` & `return_type()`.
+    let fn_ty = reflect.Type.of_value(add_step);
+    let fn_kind = fn_ty.as_function() ?? throw "fn_kind";
+    let ps = fn_kind.params();
+    let kind_ok = ps.length() == 2
+        && ps[0].name == "a"
+        && ps[0].type == int.type()
+        && !ps[0].optional
+        && ps[1].name == "step"
+        && ps[1].type == int.type()
+        && ps[1].optional
+        && fn_kind.return_type() == int.type();
+
+    // 2. `reflect.signature`: name, args, opts, returns, errors, docstring.
+    let sig = reflect.signature(add_step);
+    let sig_ok = sig.name == "add_step"
+        && sig.args.length() == 1
+        && sig.args[0].name == "a"
+        && sig.opts.length() == 1
+        && sig.returns == int.type()
+        && sig.errors == string.type()
+        && sig.docstring == "Adds two numbers with an optional step.";
+
+    // 3. `call_any`: missing required arg -> `InvalidArgumentError(argument="a", expected=int, got=never)`.
+    let missing_ok = {
+        let _ = reflect.call_any<int, string>(add_step, {});
+        false
+    } catch (e) {
+        let err: reflect.InvalidArgumentError =>
+            err.argument == "a" && err.expected == int.type() && err.got == reflect.Type.of<never>(),
+        _ => false,
+    };
+
+    // 4. `call_any`: extra unknown arg -> `InvalidArgumentError(argument="bogus")`.
+    let extra_ok = {
+        let _ = reflect.call_any<int, string>(add_step, { "a": 1, "bogus": true });
+        false
+    } catch (e) {
+        let err: reflect.InvalidArgumentError =>
+            err.argument == "bogus" && err.got == bool.type(),
+        _ => false,
+    };
+
+    // 5. `call_any`: wrong argument type -> `InvalidArgumentError(argument="a", expected=int, got=string)`.
+    let wrong_arg_ok = {
+        let _ = reflect.call_any<int, string>(add_step, { "a": "oops" });
+        false
+    } catch (e) {
+        let err: reflect.InvalidArgumentError =>
+            err.argument == "a" && err.expected == int.type() && err.got == string.type(),
+        _ => false,
+    };
+
+    // 6. `call_any` through bare `reflect.AnyFunction` + async suspension across `spawn`/`await`!
+    let bare_any: reflect.AnyFunction = add_step;
+    let bare_ok = (reflect.call_any(bare_any, { "a": 5 }) catch (e) { _ => -1 }) == 6;
+    let async_fn = (x: int) -> int throws never {
+        let fut = spawn { x * 3 };
+        await fut
+    };
+    let async_ok = reflect.call_any<int, never>(async_fn, { "x": 14 }) == 42;
+
+    // 7. `call_any`: callee throws declared error `string` -> propagates natively!
+    let throws_ok = {
+        let _ = reflect.call_any<int, string>(add_step, { "a": -1 });
+        false
+    } catch (e) {
+        let s: string => s == "neg",
+        _ => false,
+    };
+
+    // 8. `Package.get_function<reflect.AnyFunction>` refuses an unspecialized generic with CompilationError (E0165),
+    //    while pinned `AnyFunction<Returns = int, Throws = never>` specializes `id_generic<int>`!
+    let unspec_ok = {
+        let _ = reflect.Package.current().get_function<reflect.AnyFunction>("id_generic");
+        false
+    } catch (e) {
+        let ce: reflect.errors.CompilationError => ce.diagnostics.length() > 0 && ce.diagnostics[0].code == "E0165",
+        _ => false,
+    };
+    let pinned_gen: reflect.AnyFunction<Returns = int, Throws = never> = id_generic;
+    let pinned_gen_ok = reflect.call_any<int, never>(pinned_gen, { "x": 33 }) == 33;
+
+    // 9. `call_any`: explicitly realized generic function succeeds!
+    let realized: (x: int) -> int throws never = id_generic<int>;
+    let realized_ok = reflect.call_any<int, never>(realized, { "x": 77 }) == 77;
+
+    `${kind_ok}:${sig_ok}:${missing_ok}:${extra_ok}:${wrong_arg_ok}:${bare_ok}:${async_ok}:${throws_ok}:${unspec_ok}:${pinned_gen_ok}:${realized_ok}`
+}
+"#;
+    let out = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_GC_STRESS", "1")],
+        CompileOptions::default(),
+    );
+    assert_eq!(
+        out,
+        "true:true:true:true:true:true:true:true:true:true:true"
+    );
+}
+
+#[test]
+fn e2e_reflect_instantiate_enum_tuple_and_to_baml_deep() {
+    let src = r#"
+class Profile {
+    name: string,
+    bio: string?,
+}
+
+class Holder<T> {
+    items: T[],
+}
+
+enum Status {
+    Active @alias("on"),
+    Inactive,
+}
+
+interface OpenIface {
+    function ping(self) -> int throws never;
+}
+
+type Node = int | Node[];
+type MyFn = (x: int) -> int throws never;
+type MyFut = baml.future.Future<int, never>;
+
+function main_test() -> string {
+    // 1. `Class.instantiate`: omitted nullable defaults to `null`; missing required / extra / wrong type / non-class / kind-class rejected.
+    let p = reflect.Class.instantiate<Profile>({ "name": "Ada" });
+    let omit_null_ok = p.name == "Ada" && p.bio == null;
+    let miss_req = { let _ = reflect.Class.instantiate<Profile>({}); false } catch (e) { reflect.errors.InvalidArgument => true };
+    let extra_fld = { let _ = reflect.Class.instantiate<Profile>({ "name": "A", "z": 1 }); false } catch (e) { reflect.errors.InvalidArgument => true };
+    let non_cls = { let _ = reflect.Class.instantiate<int>({}); false } catch (e) { reflect.errors.InvalidArgument => true };
+    let kind_cls = { let _ = reflect.Class.instantiate<reflect.Class>({ "_ty": int.type() }); false } catch (e) { reflect.errors.InvalidArgument => true };
+    let invar_list_err = {
+        let xs: unknown[] = [1];
+        let _ = reflect.Class.instantiate<Holder<int>>({ "items": xs });
+        false
+    } catch (e) {
+        reflect.errors.InvalidArgument => true,
+    };
+
+    // 2. `Enum.value_of`: valid declared name, missing variant, alias is NOT accepted as variant name, non-enum rejected.
+    let e_ok = reflect.Enum.value_of<Status>("Active") == Status.Active;
+    let e_miss = { let _ = reflect.Enum.value_of<Status>("Nope"); false } catch (e) { reflect.errors.InvalidArgument => true };
+    let e_alias_rej = { let _ = reflect.Enum.value_of<Status>("on"); false } catch (e) { reflect.errors.InvalidArgument => true };
+    let e_non_enum = { let _ = reflect.Enum.value_of<int>("Active"); false } catch (e) { reflect.errors.InvalidArgument => true };
+
+    // 3. `Tuple.instantiate` & `Tuple.get_element`: valid, negative/OOB index, non-tuple rejected.
+    let tup = reflect.Tuple.instantiate<(int, string)>([42, "hi"]);
+    let tup_ok = reflect.Tuple.get_element(tup, 0) == 42 && reflect.Tuple.get_element(tup, 1) == "hi";
+    let tup_neg = { let _ = reflect.Tuple.get_element(tup, -1); false } catch (e) { reflect.errors.InvalidArgument => true };
+    let tup_oob = { let _ = reflect.Tuple.get_element(tup, 2); false } catch (e) { reflect.errors.InvalidArgument => true };
+    let tup_non = { let _ = reflect.Tuple.get_element(123, 0); false } catch (e) { reflect.errors.InvalidArgument => true };
+
+    // 4. `to_baml()` rendering + `_validate_renderable()` JSON-inhabitance checks.
+    let baml_ok = reflect.Type.of<Profile>().to_baml().includes("bio string?")
+        && reflect.Type.of<Holder<int>>().to_baml().includes("items int[]")
+        && reflect.Type.of<Node>().to_baml().includes("Node")
+        && reflect.Type.of<map<string, int>>().to_baml().includes("map<string, int>")
+        && reflect.Type.of<(int, string)>().to_baml().includes("(int, string)");
+    let valid_ok = {
+        reflect.Type.of<Profile>()._validate_renderable();
+        reflect.Type.of<Holder<int>>()._validate_renderable();
+        reflect.Type.of<Status>()._validate_renderable();
+        true
+    } catch (e) {
+        reflect.errors.CompilationError => false,
+    };
+    let rej_unknown = { reflect.Type.of<unknown>()._validate_renderable(); false } catch (e) { reflect.errors.CompilationError => true };
+    let rej_never = { reflect.Type.of<never>()._validate_renderable(); false } catch (e) { reflect.errors.CompilationError => true };
+    let rej_null = { reflect.Type.of<null>()._validate_renderable(); false } catch (e) { reflect.errors.CompilationError => true };
+    let rej_bytes = { reflect.Type.of<uint8array>()._validate_renderable(); false } catch (e) { reflect.errors.CompilationError => true };
+    let rej_iface = { reflect.Type.of<OpenIface>()._validate_renderable(); false } catch (e) { reflect.errors.CompilationError => true };
+    let rej_fn = { reflect.Type.of<MyFn>()._validate_renderable(); false } catch (e) { reflect.errors.CompilationError => true };
+    let rej_fut = { reflect.Type.of<MyFut>()._validate_renderable(); false } catch (e) { reflect.errors.CompilationError => true };
+
+    `${omit_null_ok}:${miss_req}:${extra_fld}:${non_cls}:${kind_cls}:${invar_list_err}|${e_ok}:${e_miss}:${e_alias_rej}:${e_non_enum}|${tup_ok}:${tup_neg}:${tup_oob}:${tup_non}|${baml_ok}:${valid_ok}:${rej_unknown}:${rej_never}:${rej_null}:${rej_bytes}:${rej_iface}:${rej_fn}:${rej_fut}`
+}
+"#;
+    let out = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_GC_STRESS", "1")],
+        CompileOptions::default(),
+    );
+    assert_eq!(
+        out,
+        "true:true:true:true:true:true|true:true:true:true|true:true:true:true|true:true:true:true:true:true:true:true:true"
     );
 }
