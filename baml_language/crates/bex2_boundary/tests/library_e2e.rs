@@ -1097,7 +1097,7 @@ fn statuses_threw_panicked_exited_refused() {
     for (kind, target, want) in [
         (0u32, 999_999u64, "no function with id"),
         (7, 0, "unknown target kind 7"),
-        (1, 5, "function value"),
+        (1, 5, "unknown or released handle"),
     ] {
         let r = h.sync_raw(kind, target, &[], 0);
         assert_eq!(r.0, REFUSED);
@@ -2199,14 +2199,16 @@ fn function_value_target_released_after_call() {
         assert_eq!(h.release(f), OK);
         assert_eq!(h.release(g), OK);
         assert_eq!(h.release(f), UNKNOWN_HANDLE, "a second release");
-        // Named again after the release: refused at once, sync and async.
+        if cancel {
+            assert_eq!(h.cancel(c), OK);
+        }
+        // Named again after the release: refused, sync and async (as a
+        // target at once; in the bytes of `apply`, which may wait and so
+        // runs on the busy worker, when it is decoded).
         let r = h.call_value_sync(f, &dyn_ints(&[1]), 0);
         assert_eq!(r.0, REFUSED, "{}", text(&r));
         let r = h.sync("apply", &W::new().arg().u8(0).u64(g).arg().i64(1).bytes());
         assert_eq!(r.0, REFUSED, "{}", text(&r));
-        if cancel {
-            assert_eq!(h.cancel(c), OK);
-        }
         assert_eq!(h.wait(busy, Duration::from_secs(120)).0, RETURNED);
         let r = h.wait(c, Duration::from_secs(60));
         if cancel {
