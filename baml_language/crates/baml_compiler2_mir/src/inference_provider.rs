@@ -58,24 +58,15 @@ impl<'db> InferenceTables<'db> {
         tables
     }
 
-    /// The results `root` was typed in.
-    pub(crate) fn of(&self, root: InferenceRoot) -> Option<&'db InferenceResult<'db>> {
-        match root {
-            InferenceRoot::Body => Some(self.body),
-            InferenceRoot::ParameterDefaults => self.defaults,
-        }
+    /// The body's results.
+    pub(crate) fn body(&self) -> &'db InferenceResult<'db> {
+        self.body
     }
-}
 
-/// Which of an owner's two arenas is being lowered, and so which inference
-/// result types its expressions. The metadata scope cannot say: a lambda
-/// keeps a scope of its own wherever it is written, so one inside a
-/// parameter default is keyed like any other lambda and typed with the
-/// defaults.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum InferenceRoot {
-    Body,
-    ParameterDefaults,
+    /// The parameter defaults' results; `None` for a `let`.
+    pub(crate) fn parameter_defaults(&self) -> Option<&'db InferenceResult<'db>> {
+        self.defaults
+    }
 }
 
 /// Code generation's probe of what it is about to read: lowering runs only
