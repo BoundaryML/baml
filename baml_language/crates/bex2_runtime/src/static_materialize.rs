@@ -7,7 +7,10 @@ use std::{
     sync::RwLock,
 };
 
-use baml_type::{Freshness, Literal, Name, Package, QualifiedTypeName, RealizedTy, TyTemplate};
+use baml_type::{
+    Freshness, Literal, Name, Package, QualifiedTypeName, RealizedFunctionParamTy, RealizedTy,
+    TyTemplate, TyTemplateFunctionParamTy,
+};
 use bex2_abi::{StaticProgramMetadata, StaticRuntimeTables, StaticTypeDesc, fnv1a_32};
 use bex2_heap::{
     PackageArenaBuilder, PackageArenaSizer, class_alloc_size, enum_alloc_size, interface_alloc_size,
@@ -210,7 +213,37 @@ fn build_ty_template_named(meta: &StaticProgramMetadata, ty_idx: u32) -> TyTempl
         StaticTypeDesc::Never => TyTemplate::Never,
         StaticTypeDesc::Type => TyTemplate::Type,
         StaticTypeDesc::TypeArgRef(slot) => TyTemplate::TypeArgRef(*slot),
+        StaticTypeDesc::FunctionSig {
+            params,
+            ret,
+            throws,
+        } => TyTemplate::Function {
+            params: params
+                .iter()
+                .map(|&p| {
+                    TyTemplateFunctionParamTy::required(None, build_ty_template_named(meta, p))
+                })
+                .collect(),
+            ret: Box::new(build_ty_template_named(meta, *ret)),
+            throws: Box::new(build_ty_template_named(meta, *throws)),
+        },
+        StaticTypeDesc::FutureOf(value, error) => TyTemplate::Future(
+            Box::new(build_ty_template_named(meta, *value)),
+            Box::new(build_ty_template_named(meta, *error)),
+        ),
+        StaticTypeDesc::LiteralBigint(digits) => bigint_literal(digits)
+            .map_or(TyTemplate::Bigint, |l| {
+                TyTemplate::Literal(l, Freshness::Regular)
+            }),
     }
+}
+
+/// A bigint literal type's value from its decimal digits.
+fn bigint_literal(digits: &str) -> Option<Literal> {
+    digits
+        .parse::<num_bigint::BigInt>()
+        .ok()
+        .map(Literal::Bigint)
 }
 
 fn class_type_head(
@@ -332,6 +365,39 @@ fn build_realized_ty(
         StaticTypeDesc::Unknown | StaticTypeDesc::TypeArgRef(_) => RealizedTy::Unknown,
         StaticTypeDesc::Never => RealizedTy::Never,
         StaticTypeDesc::Type => RealizedTy::Type,
+        StaticTypeDesc::FunctionSig {
+            params,
+            ret,
+            throws,
+        } => RealizedTy::Function {
+            params: params
+                .iter()
+                .map(|&p| {
+                    RealizedFunctionParamTy::required(
+                        None,
+                        build_realized_ty(meta, class_ptrs, enum_ptrs, iface_ptrs, p),
+                    )
+                })
+                .collect(),
+            ret: Box::new(build_realized_ty(
+                meta, class_ptrs, enum_ptrs, iface_ptrs, *ret,
+            )),
+            throws: Box::new(build_realized_ty(
+                meta, class_ptrs, enum_ptrs, iface_ptrs, *throws,
+            )),
+        },
+        StaticTypeDesc::FutureOf(value, error) => RealizedTy::Future(
+            Box::new(build_realized_ty(
+                meta, class_ptrs, enum_ptrs, iface_ptrs, *value,
+            )),
+            Box::new(build_realized_ty(
+                meta, class_ptrs, enum_ptrs, iface_ptrs, *error,
+            )),
+        ),
+        StaticTypeDesc::LiteralBigint(digits) => bigint_literal(digits)
+            .map_or(RealizedTy::Bigint, |l| {
+                RealizedTy::Literal(l, Freshness::Regular)
+            }),
     }
 }
 
@@ -420,6 +486,39 @@ fn build_ty_template_head(
         StaticTypeDesc::Never => TyTemplate::Never,
         StaticTypeDesc::Type => TyTemplate::Type,
         StaticTypeDesc::TypeArgRef(slot) => TyTemplate::TypeArgRef(*slot),
+        StaticTypeDesc::FunctionSig {
+            params,
+            ret,
+            throws,
+        } => TyTemplate::Function {
+            params: params
+                .iter()
+                .map(|&p| {
+                    TyTemplateFunctionParamTy::required(
+                        None,
+                        build_ty_template_head(meta, class_ptrs, enum_ptrs, iface_ptrs, p),
+                    )
+                })
+                .collect(),
+            ret: Box::new(build_ty_template_head(
+                meta, class_ptrs, enum_ptrs, iface_ptrs, *ret,
+            )),
+            throws: Box::new(build_ty_template_head(
+                meta, class_ptrs, enum_ptrs, iface_ptrs, *throws,
+            )),
+        },
+        StaticTypeDesc::FutureOf(value, error) => TyTemplate::Future(
+            Box::new(build_ty_template_head(
+                meta, class_ptrs, enum_ptrs, iface_ptrs, *value,
+            )),
+            Box::new(build_ty_template_head(
+                meta, class_ptrs, enum_ptrs, iface_ptrs, *error,
+            )),
+        ),
+        StaticTypeDesc::LiteralBigint(digits) => bigint_literal(digits)
+            .map_or(TyTemplate::Bigint, |l| {
+                TyTemplate::Literal(l, Freshness::Regular)
+            }),
     }
 }
 
