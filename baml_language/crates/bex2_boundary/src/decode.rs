@@ -28,10 +28,10 @@
 use std::borrow::Cow;
 
 use baml_native_rt::__glue as glue;
-use baml_type::{Freshness, Literal, RealizedTy};
+use baml_type::RealizedTy;
 use bex2_abi::{OSWorker, TAG_OBJ_TYPE, value_as_raw_ptr, value_layout};
 use bex2_heap::instance_to_value;
-use bex2_heap_types::{ClassObject, Object, ObjectLayout, ThinPtr, TypeHead, TypeObject, Value};
+use bex2_heap_types::{ClassObject, Object, ObjectLayout, ThinPtr, TypeObject, Value};
 
 use crate::{
     encode::class_of,
@@ -908,7 +908,8 @@ impl<'a, 'c> Decoder<'a, 'c> {
     fn read_typed_dyn(&mut self, ty: &Ty, depth: usize) -> Result<Dyn<'a>, String> {
         match ty {
             Ty::Unknown => return self.read_dyn(depth),
-            Ty::Erased | Ty::TypeParam(_) | Ty::Interface(_) => return Err(refuse_erased()),
+            Ty::Interface(_) => return self.read_dyn(depth),
+            Ty::Erased | Ty::TypeParam(_) => return Err(refuse_erased()),
             Ty::Optional(_) | Ty::Union(_) => {
                 // The flat view: a presence byte when null is in the type,
                 // then the one member's typed form, or the member form (tag
@@ -1102,7 +1103,8 @@ impl<'a, 'c> Decoder<'a, 'c> {
         let mismatch = |want: String| format!("expected {want}, found {}", value_text(program, d));
         match ty {
             Ty::Unknown => self.build_dynamic(d, depth),
-            Ty::Erased | Ty::TypeParam(_) | Ty::Interface(_) => Err(refuse_erased()),
+            Ty::Interface(id) => self.build_interface(d, *id, depth),
+            Ty::Erased | Ty::TypeParam(_) => Err(refuse_erased()),
             Ty::Optional(_) | Ty::Union(_) => {
                 let (members, nullable) = flat_view(ty);
                 if matches!(d, Dyn::Null) && (nullable || members.is_empty()) {
@@ -1319,8 +1321,37 @@ impl<'a, 'c> Decoder<'a, 'c> {
 
     /// A run-time type object for `ty` (rooted by the caller), or `None`
     /// when `ty` is `unknown` or has no run-time form here.
+    /// A self-describing value under an interface type: built as its own
+    /// type, then checked to implement the interface (the runtime's `is`).
+    #[allow(clippy::many_single_char_names)]
+    fn build_interface(&mut self, d: &Dyn<'a>, id: TypeId, depth: usize) -> Result<Value, String> {
+        let Some(realized) = self.program.realized(&Ty::Interface(id)) else {
+            return Err(refuse_erased());
+        };
+        let v = self.build_dynamic(d, depth)?;
+        let w = self.w();
+        let mark = w.root_mark();
+        let r = w.push_root(v);
+        let t = w.alloc_type(None, realized);
+        let v = w.get_root(r);
+        // SAFETY: a live value and a fresh type object; the check reads both.
+        let ok =
+            unsafe { bex2_runtime::ops::is_type(w, v, t.addr().as_ptr().cast::<TypeObject>()) };
+        let v = w.get_root(r);
+        w.pop_roots_to(mark);
+        if ok {
+            Ok(v)
+        } else {
+            Err(format!(
+                "a {} does not implement `{}`",
+                d.kind(),
+                self.program.type_def(id).qualified_name
+            ))
+        }
+    }
+
     fn type_object(&mut self, ty: &Ty) -> Option<Value> {
-        let realized = to_realized(self.program, ty, 0)?;
+        let realized = self.program.realized(ty)?;
         if matches!(realized, RealizedTy::Unknown) {
             return None;
         }
@@ -1626,89 +1657,6 @@ fn fn_ty_exact(f: &FnTy) -> bool {
     f.params.iter().all(exact) && exact(&f.ret) && exact(&f.throws)
 }
 
-/// `ty` as a run-time type (`None` for what has no run-time form here).
-fn to_realized(program: &Program, ty: &Ty, depth: usize) -> Option<RealizedTy<TypeHead>> {
-    if depth > 64 {
-        return None;
-    }
-    let r = |t: &Ty| to_realized(program, t, depth + 1);
-    let class_head = |id: TypeId| -> Option<TypeHead> {
-        match program.type_def(id).runtime {
-            RuntimeType::Class(c) => Some(TypeHead {
-                // SAFETY: a static class object.
-                type_tag: *unsafe { c.as_ref() }.type_tag(),
-                // SAFETY: the same object.
-                declaration: unsafe { c.cast::<Object>() },
-            }),
-            RuntimeType::Enum(e) => Some(TypeHead {
-                // SAFETY: a static enum object.
-                type_tag: *unsafe { e.as_ref() }.type_tag(),
-                // SAFETY: the same object.
-                declaration: unsafe { e.cast::<Object>() },
-            }),
-            RuntimeType::None => None,
-        }
-    };
-    Some(match ty {
-        Ty::Null => RealizedTy::Null,
-        Ty::Bool => RealizedTy::Bool,
-        Ty::Int => RealizedTy::Int,
-        Ty::Float => RealizedTy::Float,
-        Ty::String => RealizedTy::String,
-        Ty::Bytes => RealizedTy::Uint8Array,
-        Ty::Bigint | Ty::Literal(Lit::Bigint(_)) => RealizedTy::Bigint,
-        Ty::Literal(Lit::Int(i)) => RealizedTy::Literal(Literal::Int(*i), Freshness::Regular),
-        Ty::Literal(Lit::Bool(b)) => RealizedTy::Literal(Literal::Bool(*b), Freshness::Regular),
-        Ty::Literal(Lit::String(s)) => {
-            RealizedTy::Literal(Literal::String(s.clone()), Freshness::Regular)
-        }
-        Ty::Literal(Lit::Float(f)) => {
-            RealizedTy::Literal(Literal::Float(f.clone()), Freshness::Regular)
-        }
-        Ty::Class(id) | Ty::Opaque(id) => RealizedTy::Class(class_head(*id)?, Box::new([])),
-        Ty::Generic(id, args) => RealizedTy::Class(
-            class_head(*id)?,
-            args.iter()
-                .map(r)
-                .collect::<Option<Vec<_>>>()?
-                .into_boxed_slice(),
-        ),
-        Ty::Enum(id) => RealizedTy::Enum(class_head(*id)?),
-        Ty::List(t) => RealizedTy::List(Box::new(r(t)?)),
-        Ty::Map(k, v) => RealizedTy::Map {
-            key: Box::new(r(k)?),
-            value: Box::new(r(v)?),
-        },
-        Ty::Tuple(ts) => RealizedTy::Tuple(
-            ts.iter()
-                .map(r)
-                .collect::<Option<Vec<_>>>()?
-                .into_boxed_slice(),
-        ),
-        Ty::Optional(t) => {
-            let mut ms = vec![RealizedTy::Null];
-            match &**t {
-                Ty::Union(us) => {
-                    for u in us {
-                        ms.push(r(u)?);
-                    }
-                }
-                other => ms.push(r(other)?),
-            }
-            RealizedTy::Union(ms.into_boxed_slice())
-        }
-        Ty::Union(ts) => RealizedTy::Union(
-            ts.iter()
-                .map(r)
-                .collect::<Option<Vec<_>>>()?
-                .into_boxed_slice(),
-        ),
-        Ty::Never => RealizedTy::Never,
-        Ty::Type => RealizedTy::Type,
-        _ => RealizedTy::Unknown,
-    })
-}
-
 // ----------------------------------------------------------------------------
 // The union rule (README "Union arguments"), on `Ty`
 // ----------------------------------------------------------------------------
@@ -1818,7 +1766,8 @@ fn fits(program: &Program, d: &Dyn<'_>, ty: &Ty, depth: usize) -> Option<usize> 
     };
     match (d, ty) {
         (_, Ty::Unknown) => Some(0),
-        (_, Ty::Interface(_) | Ty::Erased | Ty::TypeParam(_)) => None,
+        (_, Ty::Interface(_)) => Some(0),
+        (_, Ty::Erased | Ty::TypeParam(_)) => None,
         (Dyn::Member(idx, inner), Ty::Optional(_) | Ty::Union(_)) => {
             let m = flat_view(ty).0.get(*idx as usize)?;
             fits(program, inner, m, depth + 1)

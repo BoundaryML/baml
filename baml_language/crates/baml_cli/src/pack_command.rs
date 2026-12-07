@@ -383,11 +383,8 @@ impl PackArgs {
     /// `--native --shared`: every user-callable function of the root package
     /// as an export of a shared library (see [`crate::native_shared`]).
     fn run_native_shared(&self, reporter: &Reporter, linked: &LinkedMirProgram) -> Result<()> {
-        let funcs: Vec<(FuncId, String)> = collect_native_callables(linked)
-            .into_iter()
-            .filter(|t| t.is_root_pkg)
-            .map(|t| (t.func_id, t.display_name))
-            .collect();
+        let plan = crate::boundary_manifest::plan_exports(linked);
+        let funcs = plan.funcs.clone();
         let target_triple = self.resolved_target_triple()?;
         let basename = self.resolve_output_basename()?;
         let ext = if target_triple.contains("apple-darwin") {
@@ -407,7 +404,7 @@ impl PackArgs {
         )?;
         let roots = baml_cranelift::CompileRoots {
             funcs: funcs.iter().map(|(f, _)| *f).collect(),
-            types: baml_cranelift::CompileRoots::root_package(linked).types,
+            types: plan.types.clone(),
             globals: Vec::new(),
         };
         let options = baml_cranelift::CompileOptions {
@@ -434,7 +431,7 @@ impl PackArgs {
             &boundary_lib,
             target_triple,
         )?;
-        let manifest = crate::boundary_manifest::manifest_json(linked, &funcs);
+        let manifest = crate::boundary_manifest::manifest_json(linked, &plan);
         crate::native_shared::link_shared_library(
             &native_obj.object,
             &manifest,

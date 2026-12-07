@@ -17,9 +17,10 @@ use bex2_abi::{
     EXPORT_TYPE_PATCH_TYPE_IDX_OFFSET, EXPORTED_FUNC_DOC_LEN_OFFSET, EXPORTED_FUNC_DOC_PTR_OFFSET,
     EXPORTED_FUNC_NAME_LEN_OFFSET, EXPORTED_FUNC_NAME_PTR_OFFSET, EXPORTED_FUNC_PARAM_COUNT_OFFSET,
     EXPORTED_FUNC_PARAMS_PTR_OFFSET, EXPORTED_FUNC_RETURN_TY_OFFSET, EXPORTED_FUNC_SIZE,
-    EXPORTED_FUNC_TRAMPOLINE_OFFSET, EXPORTED_GLOBAL_NAME_LEN_OFFSET,
-    EXPORTED_GLOBAL_NAME_PTR_OFFSET, EXPORTED_GLOBAL_SIZE, EXPORTED_GLOBAL_SLOT_INDEX_OFFSET,
-    EXPORTED_GLOBAL_TY_OFFSET, EXPORTED_PARAM_HAS_DEFAULT_OFFSET, EXPORTED_PARAM_NAME_LEN_OFFSET,
+    EXPORTED_FUNC_THROWS_TY_OFFSET, EXPORTED_FUNC_TRAMPOLINE_OFFSET,
+    EXPORTED_GLOBAL_NAME_LEN_OFFSET, EXPORTED_GLOBAL_NAME_PTR_OFFSET, EXPORTED_GLOBAL_SIZE,
+    EXPORTED_GLOBAL_SLOT_INDEX_OFFSET, EXPORTED_GLOBAL_TY_OFFSET,
+    EXPORTED_PARAM_HAS_DEFAULT_OFFSET, EXPORTED_PARAM_NAME_LEN_OFFSET,
     EXPORTED_PARAM_NAME_PTR_OFFSET, EXPORTED_PARAM_SIZE, EXPORTED_PARAM_TY_OFFSET,
     EXPORTED_TYPE_NAME_LEN_OFFSET, EXPORTED_TYPE_NAME_PTR_OFFSET, EXPORTED_TYPE_SIZE,
     EXPORTED_TYPE_TY_OFFSET, PACK_DISPATCH_MODE_OFFSET, PACK_DISPATCH_PROGRAM_NAME_LEN_OFFSET,
@@ -48,8 +49,8 @@ use rustc_hash::FxHashMap;
 use crate::{
     CompileError, CompileRoots, PackMode,
     reach::{
-        CompiledFuncId, ReachableSet, TypeKey, format_func_display_name, runtime_ty_to_type_key,
-        template_to_type_key,
+        CompiledFuncId, ReachableSet, TypeKey, export_template_to_type_key,
+        format_func_display_name, runtime_ty_to_type_key, template_to_type_key,
     },
     symbols::{ClassHookFuncs, CompiledSymbols},
 };
@@ -570,6 +571,23 @@ pub(crate) fn prepare_static_metadata(
             TypeKey::Never => StaticTypeDesc::Never,
             TypeKey::Type => StaticTypeDesc::Type,
             TypeKey::TypeArgRef(slot) => StaticTypeDesc::TypeArgRef(*slot),
+            TypeKey::FunctionSig {
+                params,
+                ret,
+                throws,
+            } => StaticTypeDesc::FunctionSig {
+                params: params
+                    .iter()
+                    .map(|p| u32::try_from(reach.type_index(p)).expect("type index fits u32"))
+                    .collect(),
+                ret: u32::try_from(reach.type_index(ret)).expect("type index fits u32"),
+                throws: u32::try_from(reach.type_index(throws)).expect("type index fits u32"),
+            },
+            TypeKey::FutureOf(value, error) => StaticTypeDesc::FutureOf(
+                u32::try_from(reach.type_index(value)).expect("type index fits u32"),
+                u32::try_from(reach.type_index(error)).expect("type index fits u32"),
+            ),
+            TypeKey::LiteralBigint(digits) => StaticTypeDesc::LiteralBigint(digits.clone()),
         })
         .collect();
 
@@ -1052,10 +1070,9 @@ fn emit_export_table<M: Module>(
                             pbase + EXPORTED_PARAM_NAME_LEN_OFFSET,
                             &sig.param_names[p_idx],
                         )?;
-                        let pty_key = sig
-                            .param_types
-                            .get(p_idx)
-                            .map_or(TypeKey::Unknown, |t| template_to_type_key(program, t));
+                        let pty_key = sig.param_types.get(p_idx).map_or(TypeKey::Unknown, |t| {
+                            export_template_to_type_key(program, t)
+                        });
                         let pty_idx = u32::try_from(reach.type_index(&pty_key))
                             .expect("param type index fits u32");
                         patches.push(PendingExportPatch {
@@ -1072,7 +1089,7 @@ fn emit_export_table<M: Module>(
                     fw.write_usize(base + EXPORTED_FUNC_PARAM_COUNT_OFFSET, param_count);
                 }
 
-                let ret_key = template_to_type_key(program, &sig.return_type);
+                let ret_key = export_template_to_type_key(program, &sig.return_type);
                 let ret_idx =
                     u32::try_from(reach.type_index(&ret_key)).expect("return type index fits u32");
                 patches.push(PendingExportPatch {
@@ -1081,15 +1098,28 @@ fn emit_export_table<M: Module>(
                         .expect("offset fits i64"),
                     type_idx: ret_idx,
                 });
+                let throws_key = export_template_to_type_key(program, &sig.throws_type);
+                let throws_idx = u32::try_from(reach.type_index(&throws_key))
+                    .expect("throws type index fits u32");
+                patches.push(PendingExportPatch {
+                    target_data: funcs_did,
+                    target_offset: i64::try_from(base + EXPORTED_FUNC_THROWS_TY_OFFSET)
+                        .expect("offset fits i64"),
+                    type_idx: throws_idx,
+                });
             } else {
                 let unknown_idx = u32::try_from(reach.type_index(&TypeKey::Unknown))
                     .expect("type index fits u32");
-                patches.push(PendingExportPatch {
-                    target_data: funcs_did,
-                    target_offset: i64::try_from(base + EXPORTED_FUNC_RETURN_TY_OFFSET)
-                        .expect("offset fits i64"),
-                    type_idx: unknown_idx,
-                });
+                for offset in [
+                    EXPORTED_FUNC_RETURN_TY_OFFSET,
+                    EXPORTED_FUNC_THROWS_TY_OFFSET,
+                ] {
+                    patches.push(PendingExportPatch {
+                        target_data: funcs_did,
+                        target_offset: i64::try_from(base + offset).expect("offset fits i64"),
+                        type_idx: unknown_idx,
+                    });
+                }
             }
         }
 

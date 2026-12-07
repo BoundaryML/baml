@@ -1,44 +1,62 @@
 //! The type model: every fact about the program's functions and types that
 //! the rest of the library reads, built once at `baml_lib_init`.
 //!
-//! **Seam (frozen for phase 1).** Track A owns this file and `describe.rs`;
-//! the decoder, the encoder, the library and the host functions read types
-//! only through [`Program`], [`Function`], [`TypeDef`] and [`Ty`]. Nobody
-//! outside this file looks at `TypeObject`, `RealizedTy`, `TyTemplate` or
-//! the export table.
+//! **Seam (frozen for phase 1, plus seam change 1).** Track A owns this file
+//! and `describe.rs`; the decoder, the encoder, the library and the host
+//! functions read types only through [`Program`], [`Function`], [`TypeDef`]
+//! and [`Ty`]. Nobody outside this file looks at `TypeObject`, `RealizedTy`,
+//! `TyTemplate` or the export table.
 //!
-//! Sources, in this base (`3686e0dca9`):
+//! Sources:
 //! - the run-time export table `baml_export_table` (`bex2_abi::ExportTable`):
-//!   function names, docs, parameter names and types, `has_default`, the
-//!   result type, the trampoline; every type there is a `TypeObject` whose
-//!   `ty` is a `RealizedTy<TypeHead>` (class and enum heads point at their
-//!   `ClassObject` / `EnumObject`);
+//!   the types it lists (the root package's, then the classes `baml pack`
+//!   keeps for hosts: `baml.errors.HostCallable`, `baml.host.Value`, the
+//!   `baml.panics` classes), function names, docs, parameter names and
+//!   types, `has_default`, the result and throws types, the trampoline.
+//!   Every type there is a `TypeObject` whose `ty` is a
+//!   `RealizedTy<TypeHead>`; class, enum and interface heads point at their
+//!   run-time objects;
 //! - the class and enum objects themselves: fields in order (their types are
-//!   `TyTemplate`s naming classes by qualified name, resolved here through the
-//!   owning package and its dependencies, as `bex2_runtime::json` does),
+//!   `TyTemplate`s naming classes by qualified name, resolved here through
+//!   the owning package and its dependencies, as `bex2_runtime::json` does),
 //!   variants in order;
-//! - the pack-time manifest (`manifest.rs`): what the table does not carry
-//!   (throws types, may-wait, methods, type parameters, default digests).
+//! - the pack-time manifest (`manifest.rs`): qualified names, may-wait,
+//!   which class a method belongs to, type parameters (a `TypeObject` cannot
+//!   hold a type variable, so a generic function's signature comes from the
+//!   manifest's templates), what was left out of the library and why.
 //!
 //! Unions are flattened here, once, by the rule of the README ("Unions and
 //! optionals"): a [`Ty`] never holds a union inside a union, and null is
 //! always one [`Ty::Optional`] around the rest.
+//!
+//! Type ids: first the types the export table lists, in its order, then
+//! every other class, enum or interface a signature reaches, in the order
+//! the walk over functions (parameters, result, throws, in function order)
+//! and then over class fields meets them. Stable for one build.
 
 use std::collections::HashMap;
 
-use baml_type::{Literal, RealizedTy, TyTemplate};
-use bex2_abi::{ExportTable, ExportedFunc, ExportedParam, TrampolineFn};
+use baml_type::{Literal, RealizedFunctionParamTy, RealizedTy, TyTemplate};
+use bex2_abi::{ExportTable, ExportedFunc, ExportedParam, ExportedType, TrampolineFn};
 use bex2_heap_types::{
-    ClassObject, EnumObject, Object, ObjectHeader, ObjectLayout, PackageObject, ThinPtr, TypeHead,
-    TypeObject,
+    ClassObject, EnumObject, InterfaceObject, Object, ObjectHeader, ObjectLayout, PackageObject,
+    ThinPtr, TypeHead, TypeObject,
 };
+use serde_json::Value as Json;
 
-use crate::manifest::Manifest;
+use crate::manifest::{Manifest, NotExported};
 
 /// Index into [`Program::functions`]: the function id of the C API.
 pub type FuncId = u32;
 /// Index into [`Program::types`]: the type id of the C API.
 pub type TypeId = u32;
+
+/// Qualified name of the class whose instances hold a host value.
+pub const HOST_VALUE_CLASS: &str = "baml.host.Value";
+/// Qualified name of the class a host error becomes.
+pub const HOST_CALLABLE_CLASS: &str = "baml.errors.HostCallable";
+/// Qualified name of the panic a host reply the library cannot accept becomes.
+pub const CONTRACT_VIOLATION_CLASS: &str = "baml.panics.HostContractViolation";
 
 /// A declared type, as the byte format sees it (flat unions, one optional).
 #[derive(Clone, Debug, PartialEq)]
@@ -53,7 +71,7 @@ pub enum Ty {
     /// A literal type: the bytes carry nothing (a bigint literal carries the
     /// bigint), the type says the value.
     Literal(Lit),
-    /// A class `describe` lists with its fields.
+    /// A class `describe` lists with its fields, not generic.
     Class(TypeId),
     /// A class that crosses as a handle (private field, Rust-backed, ...).
     Opaque(TypeId),
@@ -74,23 +92,34 @@ pub enum Ty {
     HostValue,
     Unknown,
     Never,
-    /// A type parameter, the self-reference of a recursive alias, a resource
-    /// or prompt type: no value is accepted from a host there.
+    /// The self-reference of a recursive alias, a resource or prompt type, a
+    /// type the library cannot name: no value is accepted from a host there.
     Erased,
     /// `reflect.Type`: refused in both directions.
     Type,
-    // seam change 1: stub, the owner's file wins at merge
-    /// The i-th type parameter of the enclosing generic declaration.
+    /// Seam change 1. The i-th type parameter of the enclosing generic
+    /// declaration:
+    /// - in a function's signature, slot `i` of the function's frame, as
+    ///   listed by [`Function::type_param_names`]. For a method of a generic
+    ///   class the frame's slots are the class's parameters first, then the
+    ///   method's own (the order the compiler gives the callee frame);
+    /// - in the fields of a generic class's [`TypeDef`], the class's i-th
+    ///   parameter.
+    ///
+    /// With no enclosing instantiation the codec treats it as [`Ty::Erased`].
     TypeParam(u32),
-    // seam change 1: stub, the owner's file wins at merge
-    /// An instantiated generic class with its type arguments.
+    /// Seam change 1. An instantiated generic class: the class (whose
+    /// `TypeDef` has `type_params > 0`) and its type arguments, as many as
+    /// the class has parameters ([`Ty::Erased`] where one is not known).
     Generic(TypeId, Vec<Ty>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Lit {
     Int(i64),
+    /// Decimal digits, `-` when negative.
     Bigint(String),
+    /// The literal as written in the source.
     Float(String),
     String(String),
     Bool(bool),
@@ -105,14 +134,41 @@ pub struct FnTy {
     pub throws: Ty,
 }
 
+impl FnTy {
+    /// Every type in it can be checked at run time (no type parameter,
+    /// function value, future, erased or `reflect.Type` type anywhere), so a
+    /// host function or a function handle is accepted there (`"exact"` in
+    /// `describe`).
+    pub fn exact(&self) -> bool {
+        self.params.iter().all(checkable) && checkable(&self.ret) && checkable(&self.throws)
+    }
+}
+
+/// See [`FnTy::exact`].
+fn checkable(t: &Ty) -> bool {
+    match t {
+        Ty::Function(_) | Ty::Future(..) | Ty::TypeParam(_) | Ty::Erased | Ty::Type => false,
+        Ty::List(i) | Ty::Optional(i) => checkable(i),
+        Ty::Map(k, v) => checkable(k) && checkable(v),
+        Ty::Tuple(ts) | Ty::Union(ts) | Ty::Generic(_, ts) => ts.iter().all(checkable),
+        _ => true,
+    }
+}
+
 pub struct Param {
     pub name: String,
     pub ty: Ty,
     pub has_default: bool,
+    /// Digest of the default expression (`default_digest` in `describe`).
+    /// `None` on this base: the linked program keeps no default expression.
+    pub default_digest: Option<u64>,
 }
 
 /// One exported function.
 pub struct Function {
+    /// The export table's name: `name`, `ns.name`, `Class.method` (the
+    /// class's short name, as format 5 writes it), `baml.pkg.name` for a
+    /// function of another package.
     pub name: String,
     pub qualified_name: String,
     pub doc: String,
@@ -124,7 +180,11 @@ pub struct Function {
     /// host thread.
     pub may_wait: bool,
     pub method_of: Option<TypeId>,
+    /// Number of type parameters (frame slots), `type_param_names.len()`.
     pub type_params: u32,
+    /// Names of the frame's type-parameter slots, in slot order (see
+    /// [`Ty::TypeParam`]).
+    pub type_param_names: Vec<String>,
     /// The uniform C-ABI entry the engine calls.
     pub trampoline: TrampolineFn,
 }
@@ -158,6 +218,9 @@ pub struct TypeDef {
 pub enum RuntimeType {
     Class(ThinPtr<ClassObject>),
     Enum(ThinPtr<EnumObject>),
+    /// An interface: what a value is checked against (`RealizedTy::Interface`
+    /// with this head, see [`Program::realized`]).
+    Interface(ThinPtr<InterfaceObject>),
     None,
 }
 
@@ -169,8 +232,24 @@ unsafe impl Sync for RuntimeType {}
 pub struct Program {
     pub functions: Vec<Function>,
     pub types: Vec<TypeDef>,
+    /// Functions `baml pack` left out of the library, with the reason.
+    pub not_exported: Vec<NotExported>,
     by_class: HashMap<usize, TypeId>,
     by_enum: HashMap<usize, TypeId>,
+    by_name: HashMap<String, TypeId>,
+    interfaces: HashMap<TypeId, ThinPtr<InterfaceObject>>,
+}
+
+// SAFETY: every pointer here targets immutable static objects of the program.
+unsafe impl Send for Program {}
+unsafe impl Sync for Program {}
+
+unsafe fn slice<'a, T>(ptr: *const T, len: usize) -> &'a [T] {
+    if ptr.is_null() || len == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(ptr, len) }
+    }
 }
 
 impl Program {
@@ -181,21 +260,56 @@ impl Program {
     /// `baml_rt_init_static_metadata` patched its type pointers (that is,
     /// after program init ran).
     pub unsafe fn new(table: &'static ExportTable, manifest: &Manifest) -> Result<Self, String> {
-        let mut b = Builder::default();
-        let funcs: &[ExportedFunc] = if table.func_count == 0 || table.funcs_ptr.is_null() {
-            &[]
-        } else {
-            unsafe { std::slice::from_raw_parts(table.funcs_ptr, table.func_count) }
+        let mut b = Builder {
+            root_package: manifest.root_package.clone(),
+            generic_fields: manifest
+                .generic_classes
+                .iter()
+                .map(|c| {
+                    (
+                        (c.package.clone(), c.namespace.clone(), c.name.clone()),
+                        c.fields.clone(),
+                    )
+                })
+                .collect(),
+            ..Builder::default()
         };
+        // 1. The types the table lists, in its order.
+        let listed: &[ExportedType] = unsafe { slice(table.types_ptr, table.type_count) };
+        for t in listed {
+            if !t.ty.is_null() {
+                let _ = unsafe { b.type_object(t.ty) };
+            }
+        }
+        // 2. Functions.
+        let funcs: &[ExportedFunc] = unsafe { slice(table.funcs_ptr, table.func_count) };
         let mut functions = Vec::with_capacity(funcs.len());
         for (i, f) in funcs.iter().enumerate() {
-            let params: &[ExportedParam] = if f.param_count == 0 || f.params_ptr.is_null() {
-                &[]
-            } else {
-                unsafe { std::slice::from_raw_parts(f.params_ptr, f.param_count) }
-            };
-            let name = unsafe { raw_str(f.name_ptr, f.name_len) }.to_string();
+            let params: &[ExportedParam] = unsafe { slice(f.params_ptr, f.param_count) };
             let facts = manifest.function(i);
+            let name = facts
+                .and_then(|m| m.name.clone())
+                .unwrap_or_else(|| unsafe { raw_str(f.name_ptr, f.name_len) }.to_string());
+            // The run-time types first: they register every class the
+            // signature names, which a generic signature's template then
+            // finds by name.
+            let mut param_tys: Vec<Ty> = params
+                .iter()
+                .map(|p| unsafe { b.type_object(p.ty) })
+                .collect();
+            let mut returns = unsafe { b.type_object(f.return_ty) };
+            let mut throws = unsafe { b.type_object(f.throws_ty) };
+            let type_param_names = facts.map(|m| m.type_params.clone()).unwrap_or_default();
+            if let Some(g) = facts.and_then(|m| m.generic.as_ref()) {
+                for (slot, t) in param_tys.iter_mut().zip(&g.params) {
+                    *slot = b.template_json(t);
+                }
+                returns = b.template_json(&g.returns);
+                throws = b.template_json(&g.throws);
+            }
+            let method_of = facts
+                .and_then(|m| m.method_of.as_deref())
+                .and_then(|q| b.class_by_qualified_name(q));
             functions.push(Function {
                 qualified_name: facts
                     .and_then(|m| m.qualified_name.clone())
@@ -204,27 +318,38 @@ impl Program {
                 doc: unsafe { raw_str(f.doc_ptr, f.doc_len) }.to_string(),
                 params: params
                     .iter()
-                    .map(|p| Param {
+                    .zip(param_tys)
+                    .map(|(p, ty)| Param {
                         name: unsafe { raw_str(p.name_ptr, p.name_len) }.to_string(),
-                        ty: unsafe { b.type_object(p.ty) },
+                        ty,
                         has_default: p.has_default != 0,
+                        default_digest: None,
                     })
                     .collect(),
-                returns: unsafe { b.type_object(f.return_ty) },
-                // TODO(track A): the throws type is not in the export table.
-                throws: Ty::Unknown,
+                returns,
+                throws,
                 may_wait: facts.is_none_or(|m| m.may_wait),
-                method_of: None,
-                type_params: 0,
+                method_of,
+                type_params: type_param_names.len() as u32,
+                type_param_names,
                 trampoline: f.trampoline,
             });
         }
         b.finish_pending();
+        let by_name = b
+            .types
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (t.qualified_name.clone(), i as TypeId))
+            .collect();
         Ok(Self {
             functions,
             types: b.types,
+            not_exported: manifest.not_exported.clone(),
             by_class: b.by_class,
             by_enum: b.by_enum,
+            by_name,
+            interfaces: b.interfaces,
         })
     }
 
@@ -248,13 +373,267 @@ impl Program {
         self.by_enum.get(&(en.addr().as_ptr() as usize)).copied()
     }
 
-    /// Fields of a listed class (empty for anything else).
+    /// The listed type with this qualified name (`baml.panics.UserPanic`,
+    /// `ns.Person`).
+    pub fn type_named(&self, qualified_name: &str) -> Option<TypeId> {
+        self.by_name.get(qualified_name).copied()
+    }
+
+    /// Fields of a listed class (empty for anything else). The fields of a
+    /// generic class use [`Ty::TypeParam`] for its parameters.
     pub fn fields(&self, id: TypeId) -> &[Field] {
         match &self.type_def(id).kind {
             TypeKind::Class { fields } => fields,
             _ => &[],
         }
     }
+
+    /// `ty` with every [`Ty::TypeParam`] replaced by its argument (an index
+    /// past `args` stays as it is), unions flattened again.
+    pub fn substitute(ty: &Ty, args: &[Ty]) -> Ty {
+        let s = |t: &Ty| Self::substitute(t, args);
+        match ty {
+            Ty::TypeParam(i) => args.get(*i as usize).cloned().unwrap_or_else(|| ty.clone()),
+            Ty::List(t) => Ty::List(Box::new(s(t))),
+            Ty::Map(k, v) => Ty::Map(Box::new(s(k)), Box::new(s(v))),
+            Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(s).collect()),
+            Ty::Optional(t) => flatten(vec![Ty::Null, s(t)]),
+            Ty::Union(ts) => flatten(ts.iter().map(s).collect()),
+            Ty::Generic(id, ts) => Ty::Generic(*id, ts.iter().map(s).collect()),
+            Ty::Function(f) => Ty::Function(Box::new(FnTy {
+                params: f.params.iter().map(s).collect(),
+                ret: s(&f.ret),
+                throws: s(&f.throws),
+            })),
+            Ty::Future(v, e) => Ty::Future(Box::new(s(v)), Box::new(s(e))),
+            other => other.clone(),
+        }
+    }
+
+    /// Reads a type in its `describe` form (what `describe` writes for a
+    /// parameter, a field, ...): the form a host would name a type argument
+    /// in. Classes and enums by `"id"` (a listed type) or by
+    /// `"qualified_name"`.
+    pub fn ty_from_describe(&self, j: &Json) -> Result<Ty, String> {
+        let kind = j.get("kind").and_then(Json::as_str).unwrap_or("");
+        let sub = |key: &str| -> Result<Ty, String> {
+            self.ty_from_describe(j.get(key).ok_or_else(|| format!("{kind}: no `{key}`"))?)
+        };
+        let list = |key: &str| -> Result<Vec<Ty>, String> {
+            j.get(key)
+                .and_then(Json::as_array)
+                .ok_or_else(|| format!("{kind}: no `{key}`"))?
+                .iter()
+                .map(|t| self.ty_from_describe(t))
+                .collect()
+        };
+        let named = || -> Result<TypeId, String> {
+            if let Some(id) = j.get("id").and_then(Json::as_u64) {
+                return u32::try_from(id)
+                    .ok()
+                    .filter(|&id| (id as usize) < self.types.len())
+                    .ok_or_else(|| format!("unknown type id {id}"));
+            }
+            let q = j
+                .get("qualified_name")
+                .or_else(|| j.get("name"))
+                .and_then(Json::as_str)
+                .unwrap_or("");
+            self.type_named(q)
+                .ok_or_else(|| format!("unknown type `{q}`"))
+        };
+        Ok(match kind {
+            "null" => Ty::Null,
+            "bool" => Ty::Bool,
+            "int" => Ty::Int,
+            "float" => Ty::Float,
+            "string" => Ty::String,
+            "bytes" | "uint8array" => Ty::Bytes,
+            "bigint" => Ty::Bigint,
+            "unknown" => Ty::Unknown,
+            "never" => Ty::Never,
+            "host_value" => Ty::HostValue,
+            "literal" => {
+                let v = j.get("value").ok_or("literal: no `value`")?;
+                Ty::Literal(match v {
+                    Json::String(s) if j.get("bigint").and_then(Json::as_bool) == Some(true) => {
+                        Lit::Bigint(s.clone())
+                    }
+                    Json::String(s) => Lit::String(s.clone()),
+                    Json::Bool(b) => Lit::Bool(*b),
+                    Json::Number(n) => match n.as_i64() {
+                        Some(i) => Lit::Int(i),
+                        None => Lit::Float(n.to_string()),
+                    },
+                    _ => return Err("literal: bad `value`".to_string()),
+                })
+            }
+            "list" => Ty::List(Box::new(sub("of")?)),
+            "map" => Ty::Map(Box::new(sub("key")?), Box::new(sub("value")?)),
+            "tuple" => Ty::Tuple(list("items")?),
+            "optional" => flatten(vec![Ty::Null, sub("of")?]),
+            "union" => flatten(list("members")?),
+            "class" | "enum" | "interface" | "opaque" => {
+                let id = named()?;
+                let args = match j.get("args") {
+                    Some(_) => list("args")?,
+                    None => Vec::new(),
+                };
+                self.ty_of_def(id, args, j.get("variant").and_then(Json::as_u64))
+            }
+            "function" => {
+                let sig = j.get("signature").unwrap_or(j);
+                let f = FnTy {
+                    params: sig
+                        .get("params")
+                        .and_then(Json::as_array)
+                        .ok_or("function: no `params`")?
+                        .iter()
+                        .map(|t| self.ty_from_describe(t))
+                        .collect::<Result<_, _>>()?,
+                    ret: self
+                        .ty_from_describe(sig.get("returns").ok_or("function: no `returns`")?)?,
+                    throws: match sig.get("throws") {
+                        Some(t) => self.ty_from_describe(t)?,
+                        None => Ty::Unknown,
+                    },
+                };
+                Ty::Function(Box::new(f))
+            }
+            "future" => Ty::Future(
+                Box::new(sub("of")?),
+                Box::new(match j.get("throws") {
+                    Some(t) => self.ty_from_describe(t)?,
+                    None => Ty::Unknown,
+                }),
+            ),
+            other => return Err(format!("cannot build a type of kind `{other}`")),
+        })
+    }
+
+    fn ty_of_def(&self, id: TypeId, args: Vec<Ty>, variant: Option<u64>) -> Ty {
+        let def = self.type_def(id);
+        match &def.kind {
+            TypeKind::Opaque => Ty::Opaque(id),
+            TypeKind::HostValue => Ty::HostValue,
+            TypeKind::Interface => Ty::Interface(id),
+            TypeKind::Enum { .. } => match variant {
+                Some(v) => Ty::EnumVariant(id, v as u32),
+                None => Ty::Enum(id),
+            },
+            TypeKind::Class { .. } if def.type_params > 0 => {
+                Ty::Generic(id, pad(args, def.type_params))
+            }
+            TypeKind::Class { .. } => Ty::Class(id),
+        }
+    }
+
+    /// The run-time form of a concrete type, for a `TypeObject` (a type
+    /// argument of a generic call: allocate it with
+    /// `OSWorker::alloc_type(None, ..)`). `None` when `ty` is not concrete
+    /// (a type parameter, an erased type) or names something the program
+    /// has no run-time object for.
+    pub fn realized(&self, ty: &Ty) -> Option<RealizedTy<TypeHead>> {
+        let r = |t: &Ty| self.realized(t);
+        Some(match ty {
+            Ty::Null => RealizedTy::Null,
+            Ty::Bool => RealizedTy::Bool,
+            Ty::Int => RealizedTy::Int,
+            Ty::Float => RealizedTy::Float,
+            Ty::String => RealizedTy::String,
+            Ty::Bytes => RealizedTy::Uint8Array,
+            Ty::Bigint => RealizedTy::Bigint,
+            Ty::Unknown => RealizedTy::Unknown,
+            Ty::Never => RealizedTy::Never,
+            Ty::Type => RealizedTy::Type,
+            Ty::Literal(l) => RealizedTy::Literal(
+                match l {
+                    Lit::Int(i) => Literal::Int(*i),
+                    Lit::Bigint(d) => Literal::Bigint(d.parse().ok()?),
+                    Lit::Float(f) => Literal::Float(f.clone()),
+                    Lit::String(s) => Literal::String(s.clone()),
+                    Lit::Bool(b) => Literal::Bool(*b),
+                },
+                baml_type::Freshness::Regular,
+            ),
+            Ty::Class(id) | Ty::Opaque(id) => {
+                RealizedTy::Class(self.class_head(*id)?, Box::new([]))
+            }
+            Ty::HostValue => RealizedTy::Class(
+                self.class_head(self.type_named(HOST_VALUE_CLASS)?)?,
+                Box::new([]),
+            ),
+            Ty::Generic(id, args) => RealizedTy::Class(
+                self.class_head(*id)?,
+                args.iter().map(r).collect::<Option<_>>()?,
+            ),
+            Ty::Enum(id) => RealizedTy::Enum(self.enum_head(*id)?),
+            Ty::EnumVariant(id, v) => {
+                let TypeKind::Enum { variants } = &self.type_def(*id).kind else {
+                    return None;
+                };
+                RealizedTy::EnumVariant(
+                    self.enum_head(*id)?,
+                    baml_type::Name::new(variants.get(*v as usize)?),
+                )
+            }
+            Ty::Interface(id) => {
+                let iface = *self.interfaces.get(id)?;
+                RealizedTy::Interface(
+                    TypeHead {
+                        type_tag: *unsafe { iface.as_ref() }.type_tag(),
+                        declaration: unsafe { iface.cast::<Object>() },
+                    },
+                    Box::new([]),
+                    Box::new([]),
+                )
+            }
+            Ty::List(t) => RealizedTy::List(Box::new(r(t)?)),
+            Ty::Map(k, v) => RealizedTy::Map {
+                key: Box::new(r(k)?),
+                value: Box::new(r(v)?),
+            },
+            Ty::Tuple(ts) => RealizedTy::Tuple(ts.iter().map(r).collect::<Option<_>>()?),
+            Ty::Optional(t) => RealizedTy::optional(r(t)?),
+            Ty::Union(ts) => RealizedTy::Union(ts.iter().map(r).collect::<Option<_>>()?),
+            Ty::Function(f) => RealizedTy::Function {
+                params: f
+                    .params
+                    .iter()
+                    .map(|p| Some(RealizedFunctionParamTy::required(None, r(p)?)))
+                    .collect::<Option<_>>()?,
+                ret: Box::new(r(&f.ret)?),
+                throws: Box::new(r(&f.throws)?),
+            },
+            Ty::Future(v, e) => RealizedTy::Future(Box::new(r(v)?), Box::new(r(e)?)),
+            Ty::Erased | Ty::TypeParam(_) => return None,
+        })
+    }
+
+    fn class_head(&self, id: TypeId) -> Option<TypeHead> {
+        let RuntimeType::Class(c) = self.type_def(id).runtime else {
+            return None;
+        };
+        Some(TypeHead {
+            type_tag: *unsafe { c.as_ref() }.type_tag(),
+            declaration: unsafe { c.cast::<Object>() },
+        })
+    }
+
+    fn enum_head(&self, id: TypeId) -> Option<TypeHead> {
+        let RuntimeType::Enum(e) = self.type_def(id).runtime else {
+            return None;
+        };
+        Some(TypeHead {
+            type_tag: *unsafe { e.as_ref() }.type_tag(),
+            declaration: unsafe { e.cast::<Object>() },
+        })
+    }
+}
+
+fn pad(mut args: Vec<Ty>, n: u32) -> Vec<Ty> {
+    args.resize(n as usize, Ty::Erased);
+    args
 }
 
 /// Reads a `(ptr, len)` UTF-8 slice of the static tables.
@@ -270,12 +649,23 @@ pub unsafe fn raw_str(ptr: *const u8, len: usize) -> &'static str {
 
 #[derive(Default)]
 struct Builder {
+    root_package: Option<String>,
+    /// Field templates of generic classes, by (package, namespace, name).
+    generic_fields: HashMap<(String, String, String), Vec<Json>>,
     types: Vec<TypeDef>,
     by_class: HashMap<usize, TypeId>,
     by_enum: HashMap<usize, TypeId>,
+    by_iface: HashMap<usize, TypeId>,
+    interfaces: HashMap<TypeId, ThinPtr<InterfaceObject>>,
+    /// Every package met (owners of listed types), for name lookups.
+    packages: Vec<ThinPtr<PackageObject>>,
     /// Classes listed but whose fields are not read yet (fields can name
     /// classes that are listed later, and themselves).
     pending: Vec<(TypeId, ThinPtr<ClassObject>)>,
+}
+
+fn layout_of(obj: ThinPtr<Object>) -> ObjectLayout {
+    unsafe { (*obj.addr().as_ptr().cast::<ObjectHeader>()).layout }
 }
 
 impl Builder {
@@ -296,20 +686,16 @@ impl Builder {
             RealizedTy::Uint8Array => Ty::Bytes,
             RealizedTy::Bigint => Ty::Bigint,
             RealizedTy::Literal(lit, _) => Ty::Literal(lit_of(lit)),
-            RealizedTy::Class(head, _args) => unsafe { self.class_head(*head) },
-            RealizedTy::Enum(head) => unsafe { self.enum_head(*head) },
-            RealizedTy::EnumVariant(head, variant) => match unsafe { self.enum_head(*head) } {
-                Ty::Enum(id) => {
-                    let idx = match &self.types[id as usize].kind {
-                        TypeKind::Enum { variants } => {
-                            variants.iter().position(|v| v == variant.as_str())
-                        }
-                        _ => None,
-                    };
-                    idx.map_or(Ty::Erased, |i| Ty::EnumVariant(id, i as u32))
-                }
-                other => other,
-            },
+            RealizedTy::Class(head, args) => {
+                let args = args.iter().map(|a| unsafe { self.realized(a) }).collect();
+                unsafe { self.head(*head, args) }
+            }
+            RealizedTy::Enum(head) => unsafe { self.head(*head, Vec::new()) },
+            RealizedTy::EnumVariant(head, variant) => {
+                let en = unsafe { self.head(*head, Vec::new()) };
+                self.variant(en, variant.as_str())
+            }
+            RealizedTy::Interface(head, _, _) => unsafe { self.head(*head, Vec::new()) },
             RealizedTy::List(inner) => Ty::List(Box::new(unsafe { self.realized(inner) })),
             RealizedTy::Map { key, value } => Ty::Map(
                 Box::new(unsafe { self.realized(key) }),
@@ -318,13 +704,12 @@ impl Builder {
             RealizedTy::Tuple(items) => {
                 Ty::Tuple(items.iter().map(|t| unsafe { self.realized(t) }).collect())
             }
-            RealizedTy::Union(members) => {
-                let tys: Vec<Ty> = members
+            RealizedTy::Union(members) => flatten(
+                members
                     .iter()
                     .map(|t| unsafe { self.realized(t) })
-                    .collect();
-                flatten(tys)
-            }
+                    .collect(),
+            ),
             RealizedTy::Function {
                 params,
                 ret,
@@ -344,13 +729,36 @@ impl Builder {
             RealizedTy::Unknown => Ty::Unknown,
             RealizedTy::Never => Ty::Never,
             RealizedTy::Type => Ty::Type,
-            // TODO(track A): interfaces get a type id; recursive aliases stay erased.
             _ => Ty::Erased,
         }
     }
 
+    /// A class, enum or interface head (by its declaration's layout).
+    unsafe fn head(&mut self, head: TypeHead, args: Vec<Ty>) -> Ty {
+        match layout_of(head.declaration) {
+            ObjectLayout::Class => unsafe { self.class_obj(head.declaration.cast(), args) },
+            ObjectLayout::Enum => unsafe { self.enum_obj(head.declaration.cast()) },
+            ObjectLayout::Interface => unsafe { self.iface_obj(head.declaration.cast()) },
+            _ => Ty::Erased,
+        }
+    }
+
+    fn variant(&self, en: Ty, variant: &str) -> Ty {
+        match en {
+            Ty::Enum(id) => {
+                let idx = match &self.types[id as usize].kind {
+                    TypeKind::Enum { variants } => variants.iter().position(|v| v == variant),
+                    _ => None,
+                };
+                idx.map_or(Ty::Erased, |i| Ty::EnumVariant(id, i as u32))
+            }
+            other => other,
+        }
+    }
+
     /// A field type: a template naming classes by qualified name, resolved
-    /// through `pkg` and its dependencies.
+    /// through `pkg` and its dependencies; `TypeArgRef(i)` is the class's
+    /// i-th type parameter.
     unsafe fn template(&mut self, ty: &TyTemplate, pkg: Option<ThinPtr<PackageObject>>) -> Ty {
         match ty {
             TyTemplate::Null => Ty::Null,
@@ -361,14 +769,33 @@ impl Builder {
             TyTemplate::Uint8Array => Ty::Bytes,
             TyTemplate::Bigint => Ty::Bigint,
             TyTemplate::Literal(lit, _) => Ty::Literal(lit_of(lit)),
-            TyTemplate::Class(qtn, _args) => match unsafe { resolve(pkg, qtn, Want::Class) } {
-                Some(obj) => unsafe { self.class_obj(obj.cast()) },
-                None => Ty::Erased,
-            },
+            TyTemplate::Class(qtn, args) => {
+                let args = args
+                    .iter()
+                    .map(|a| unsafe { self.template(a, pkg) })
+                    .collect();
+                match unsafe { resolve(pkg, qtn, Want::Class) } {
+                    Some(obj) => unsafe { self.class_obj(obj.cast(), args) },
+                    None => Ty::Erased,
+                }
+            }
             TyTemplate::Enum(qtn) => match unsafe { resolve(pkg, qtn, Want::Enum) } {
                 Some(obj) => unsafe { self.enum_obj(obj.cast()) },
                 None => Ty::Erased,
             },
+            TyTemplate::EnumVariant(qtn, v) => match unsafe { resolve(pkg, qtn, Want::Enum) } {
+                Some(obj) => {
+                    let en = unsafe { self.enum_obj(obj.cast()) };
+                    self.variant(en, v.as_str())
+                }
+                None => Ty::Erased,
+            },
+            TyTemplate::Interface(qtn, _, _) => {
+                match unsafe { resolve(pkg, qtn, Want::Interface) } {
+                    Some(obj) => unsafe { self.iface_obj(obj.cast()) },
+                    None => Ty::Erased,
+                }
+            }
             TyTemplate::List(inner) => Ty::List(Box::new(unsafe { self.template(inner, pkg) })),
             TyTemplate::Map { key, value } => Ty::Map(
                 Box::new(unsafe { self.template(key, pkg) }),
@@ -380,64 +807,201 @@ impl Builder {
                     .map(|t| unsafe { self.template(t, pkg) })
                     .collect(),
             ),
-            TyTemplate::Union(members) => {
-                let tys: Vec<Ty> = members
+            TyTemplate::Union(members) => flatten(
+                members
                     .iter()
                     .map(|t| unsafe { self.template(t, pkg) })
-                    .collect();
-                flatten(tys)
-            }
+                    .collect(),
+            ),
+            TyTemplate::Function {
+                params,
+                ret,
+                throws,
+            } => Ty::Function(Box::new(FnTy {
+                params: params
+                    .iter()
+                    .map(|p| unsafe { self.template(&p.ty, pkg) })
+                    .collect(),
+                ret: unsafe { self.template(ret, pkg) },
+                throws: unsafe { self.template(throws, pkg) },
+            })),
+            TyTemplate::Future(v, e) => Ty::Future(
+                Box::new(unsafe { self.template(v, pkg) }),
+                Box::new(unsafe { self.template(e, pkg) }),
+            ),
+            TyTemplate::TypeArgRef(i) => Ty::TypeParam(*i),
             TyTemplate::Unknown => Ty::Unknown,
             TyTemplate::Never => Ty::Never,
-            // TODO(track A): function, future, interface, enum-variant fields.
+            TyTemplate::Type => Ty::Type,
             _ => Ty::Erased,
         }
     }
 
-    unsafe fn class_head(&mut self, head: TypeHead) -> Ty {
-        unsafe { self.class_obj(head.declaration.cast()) }
-    }
-
-    unsafe fn enum_head(&mut self, head: TypeHead) -> Ty {
-        let layout = unsafe { (*head.declaration.addr().as_ptr().cast::<ObjectHeader>()).layout };
-        if layout != ObjectLayout::Enum {
-            return Ty::Erased;
-        }
-        unsafe { self.enum_obj(head.declaration.cast()) }
-    }
-
-    unsafe fn class_obj(&mut self, class: ThinPtr<ClassObject>) -> Ty {
-        let key = class.addr().as_ptr() as usize;
-        if let Some(&id) = self.by_class.get(&key) {
-            return self.class_ty(id);
-        }
-        let c = unsafe { class.as_ref() };
-        let name = c.name().to_string();
-        let qualified_name = qualified(c.package().as_ref(), c.namespace_path().as_deref(), &name);
-        let opaque = c.kind().contains(bex2_heap_types::ClassKind::RUST)
-            || c.fields().iter().any(|f| f.name.starts_with('_'));
-        let id = self.types.len() as TypeId;
-        self.types.push(TypeDef {
-            name,
-            qualified_name,
-            kind: if opaque {
-                TypeKind::Opaque
+    /// A signature type from the manifest's template JSON (see
+    /// `baml_cli/src/boundary_manifest.rs`, `template_json`): classes,
+    /// enums and interfaces by package, namespace and name.
+    fn template_json(&mut self, j: &Json) -> Ty {
+        let k = j.get("k").and_then(Json::as_str).unwrap_or("");
+        let sub = |b: &mut Self, key: &str| b.template_json(j.get(key).unwrap_or(&Json::Null));
+        let all = |b: &mut Self, key: &str| -> Vec<Ty> {
+            j.get(key)
+                .and_then(Json::as_array)
+                .map(|ts| ts.iter().map(|t| b.template_json(t)).collect())
+                .unwrap_or_default()
+        };
+        match k {
+            "null" => Ty::Null,
+            "bool" => Ty::Bool,
+            "int" => Ty::Int,
+            "float" => Ty::Float,
+            "string" => Ty::String,
+            "bytes" => Ty::Bytes,
+            "bigint" => Ty::Bigint,
+            "unknown" => Ty::Unknown,
+            "never" => Ty::Never,
+            "type" => Ty::Type,
+            "tp" => Ty::TypeParam(j.get("i").and_then(Json::as_u64).unwrap_or(0) as u32),
+            "lit" => Ty::Literal(if let Some(i) = j.get("int").and_then(Json::as_i64) {
+                Lit::Int(i)
+            } else if let Some(d) = j.get("bigint").and_then(Json::as_str) {
+                Lit::Bigint(d.to_string())
+            } else if let Some(f) = j.get("float").and_then(Json::as_str) {
+                Lit::Float(f.to_string())
+            } else if let Some(s) = j.get("string").and_then(Json::as_str) {
+                Lit::String(s.to_string())
             } else {
-                TypeKind::Class { fields: Vec::new() }
-            },
-            type_params: u32::from(*c.type_args()),
-            runtime: RuntimeType::Class(class),
-        });
-        self.by_class.insert(key, id);
-        if !opaque {
-            self.pending.push((id, class));
+                Lit::Bool(j.get("bool").and_then(Json::as_bool).unwrap_or(false))
+            }),
+            "list" => Ty::List(Box::new(sub(self, "of"))),
+            "map" => Ty::Map(Box::new(sub(self, "key")), Box::new(sub(self, "value"))),
+            "tuple" => Ty::Tuple(all(self, "items")),
+            "union" => flatten(all(self, "members")),
+            "fn" => Ty::Function(Box::new(FnTy {
+                params: all(self, "params"),
+                ret: sub(self, "ret"),
+                throws: sub(self, "throws"),
+            })),
+            "future" => Ty::Future(Box::new(sub(self, "of")), Box::new(sub(self, "throws"))),
+            "class" | "enum" | "variant" | "iface" => {
+                let want = match k {
+                    "class" => Want::Class,
+                    "iface" => Want::Interface,
+                    _ => Want::Enum,
+                };
+                let s = |key: &str| j.get(key).and_then(Json::as_str).unwrap_or("");
+                let found =
+                    self.packages.clone().into_iter().find_map(|p| unsafe {
+                        find_in(&p.as_ref(), s("p"), s("ns"), s("n"), want)
+                    });
+                let Some(obj) = found else {
+                    return Ty::Erased;
+                };
+                match k {
+                    "class" => {
+                        let args = all(self, "args");
+                        unsafe { self.class_obj(obj.cast(), args) }
+                    }
+                    "iface" => unsafe { self.iface_obj(obj.cast()) },
+                    "variant" => {
+                        let en = unsafe { self.enum_obj(obj.cast()) };
+                        self.variant(en, s("v"))
+                    }
+                    _ => unsafe { self.enum_obj(obj.cast()) },
+                }
+            }
+            _ => Ty::Erased,
         }
-        self.class_ty(id)
     }
 
-    fn class_ty(&self, id: TypeId) -> Ty {
-        match self.types[id as usize].kind {
+    fn note_package(&mut self, pkg: Option<ThinPtr<PackageObject>>) {
+        let Some(p) = pkg else { return };
+        if self.packages.iter().any(|q| q.addr() == p.addr()) {
+            return;
+        }
+        self.packages.push(p);
+        let pkg = unsafe { p.as_ref() };
+        let deps: Vec<ThinPtr<Object>> = unsafe { pkg.dependencies.as_slice_unchecked() }
+            .iter()
+            .map(|e| e.target)
+            .filter(|t| layout_of(*t) == ObjectLayout::Package)
+            .collect();
+        for d in deps {
+            self.note_package(Some(unsafe { d.cast::<PackageObject>() }));
+        }
+    }
+
+    fn class_by_qualified_name(&self, q: &str) -> Option<TypeId> {
+        self.types
+            .iter()
+            .position(|t| t.qualified_name == q)
+            .map(|i| i as TypeId)
+    }
+
+    fn qualified(
+        &self,
+        pkg: Option<&ThinPtr<PackageObject>>,
+        ns: Option<&str>,
+        name: &str,
+    ) -> String {
+        let mut out = String::new();
+        if let Some(p) = pkg {
+            let pkg_name: &str = &unsafe { p.as_ref() }.claimed_name;
+            if self.root_package.as_deref() != Some(pkg_name) {
+                out.push_str(pkg_name);
+                out.push('.');
+            }
+        }
+        if let Some(ns) = ns
+            && !ns.is_empty()
+        {
+            out.push_str(ns);
+            out.push('.');
+        }
+        out.push_str(name);
+        out
+    }
+
+    unsafe fn class_obj(&mut self, class: ThinPtr<ClassObject>, args: Vec<Ty>) -> Ty {
+        let key = class.addr().as_ptr() as usize;
+        let id = match self.by_class.get(&key) {
+            Some(&id) => id,
+            None => {
+                let c = unsafe { class.as_ref() };
+                self.note_package(*c.package());
+                let name = c.name().to_string();
+                let qualified_name =
+                    self.qualified(c.package().as_ref(), c.namespace_path().as_deref(), &name);
+                let host_value = qualified_name == HOST_VALUE_CLASS;
+                let opaque = !host_value
+                    && qualified_name != HOST_CALLABLE_CLASS
+                    && (c.kind().contains(bex2_heap_types::ClassKind::RUST)
+                        || c.fields().iter().any(|f| f.name.starts_with('_')));
+                let id = self.types.len() as TypeId;
+                self.types.push(TypeDef {
+                    name,
+                    qualified_name,
+                    kind: if host_value {
+                        TypeKind::HostValue
+                    } else if opaque {
+                        TypeKind::Opaque
+                    } else {
+                        TypeKind::Class { fields: Vec::new() }
+                    },
+                    type_params: u32::from(*c.type_args()),
+                    runtime: RuntimeType::Class(class),
+                });
+                self.by_class.insert(key, id);
+                if !opaque && !host_value {
+                    self.pending.push((id, class));
+                }
+                id
+            }
+        };
+        let def = &self.types[id as usize];
+        match def.kind {
             TypeKind::Opaque => Ty::Opaque(id),
+            TypeKind::HostValue => Ty::HostValue,
+            _ if def.type_params > 0 => Ty::Generic(id, pad(args, def.type_params)),
             _ => Ty::Class(id),
         }
     }
@@ -448,8 +1012,10 @@ impl Builder {
             return Ty::Enum(id);
         }
         let e = unsafe { en.as_ref() };
+        self.note_package(*e.package());
         let name = e.name().to_string();
-        let qualified_name = qualified(e.package().as_ref(), e.namespace_path().as_deref(), &name);
+        let qualified_name =
+            self.qualified(e.package().as_ref(), e.namespace_path().as_deref(), &name);
         let variants = e
             .variants()
             .iter()
@@ -467,16 +1033,62 @@ impl Builder {
         Ty::Enum(id)
     }
 
+    unsafe fn iface_obj(&mut self, iface: ThinPtr<InterfaceObject>) -> Ty {
+        let key = iface.addr().as_ptr() as usize;
+        if let Some(&id) = self.by_iface.get(&key) {
+            return Ty::Interface(id);
+        }
+        let i = unsafe { iface.as_ref() };
+        self.note_package(Some(*i.package()));
+        let name = i.name().to_string();
+        let qualified_name =
+            self.qualified(Some(i.package()), i.namespace_path().as_deref(), &name);
+        let id = self.types.len() as TypeId;
+        self.types.push(TypeDef {
+            name,
+            qualified_name,
+            kind: TypeKind::Interface,
+            type_params: u32::from(*i.type_args()),
+            runtime: RuntimeType::Interface(iface),
+        });
+        self.by_iface.insert(key, id);
+        self.interfaces.insert(id, iface);
+        Ty::Interface(id)
+    }
+
     fn finish_pending(&mut self) {
-        while let Some((id, class)) = self.pending.pop() {
+        // In listing order, so ids discovered through fields follow the
+        // order of the classes that name them.
+        let mut next = 0;
+        while next < self.pending.len() {
+            let (id, class) = self.pending[next];
+            next += 1;
             let c = unsafe { class.as_ref() };
             let pkg = *c.package();
+            let key = (
+                pkg.map(|p| unsafe { p.as_ref() }.claimed_name.to_string())
+                    .unwrap_or_default(),
+                c.namespace_path()
+                    .as_deref()
+                    .map(str::to_string)
+                    .unwrap_or_default(),
+                c.name().to_string(),
+            );
+            let templates = self
+                .generic_fields
+                .get(&key)
+                .filter(|t| t.len() == c.fields().len())
+                .cloned();
             let fields = c
                 .fields()
                 .iter()
-                .map(|f| Field {
+                .enumerate()
+                .map(|(i, f)| Field {
                     name: f.name.to_string(),
-                    ty: unsafe { self.template(&f.ty, pkg) },
+                    ty: match &templates {
+                        Some(t) => self.template_json(&t[i]),
+                        None => unsafe { self.template(&f.ty, pkg) },
+                    },
                 })
                 .collect();
             self.types[id as usize].kind = TypeKind::Class { fields };
@@ -521,6 +1133,7 @@ pub fn flatten(members: Vec<Ty>) -> Ty {
         collect(m, &mut out, &mut nullable);
     }
     let core = match out.len() {
+        // README: a type left with no member at all is null.
         0 => return Ty::Null,
         1 => out.pop().unwrap_or(Ty::Null),
         _ => Ty::Union(out),
@@ -532,33 +1145,42 @@ pub fn flatten(members: Vec<Ty>) -> Ty {
     }
 }
 
-fn qualified(pkg: Option<&ThinPtr<PackageObject>>, ns: Option<&str>, name: &str) -> String {
-    let mut out = String::new();
-    if let Some(p) = pkg {
-        let p = unsafe { p.as_ref() };
-        let pkg_name: &str = &p.claimed_name;
-        if pkg_name == "baml" {
-            out.push_str("baml.");
-        }
-    }
-    if let Some(ns) = ns
-        && !ns.is_empty()
-    {
-        out.push_str(ns);
-        out.push('.');
-    }
-    out.push_str(name);
-    out
-}
-
 #[derive(Clone, Copy)]
 enum Want {
     Class,
     Enum,
+    Interface,
 }
 
-/// Finds a class or enum by qualified name in `owner` and its dependencies
-/// (the lookup `bex2_runtime::json` does for field types).
+/// Finds a class, enum or interface by name in one package.
+unsafe fn find_in(
+    pkg: &PackageObject,
+    pkg_name: &str,
+    ns: &str,
+    name: &str,
+    want: Want,
+) -> Option<ThinPtr<Object>> {
+    if &*pkg.claimed_name != pkg_name {
+        return None;
+    }
+    match want {
+        Want::Class => unsafe { pkg.classes.as_slice_unchecked() }
+            .iter()
+            .find(|(l, _)| &*l.name == name && *l.namespace == *ns)
+            .map(|(_, c)| unsafe { c.cast() }),
+        Want::Enum => unsafe { pkg.enums.as_slice_unchecked() }
+            .iter()
+            .find(|(l, _)| &*l.name == name && *l.namespace == *ns)
+            .map(|(_, e)| unsafe { e.cast() }),
+        Want::Interface => unsafe { pkg.interfaces.as_slice_unchecked() }
+            .iter()
+            .find(|(l, _)| &*l.name == name && *l.namespace == *ns)
+            .map(|(_, i)| unsafe { i.cast() }),
+    }
+}
+
+/// Finds a class, enum or interface by qualified name in `owner` and its
+/// dependencies (the lookup `bex2_runtime::json` does for field types).
 unsafe fn resolve(
     owner: Option<ThinPtr<PackageObject>>,
     qtn: &baml_type::TypeName,
@@ -573,33 +1195,181 @@ unsafe fn resolve(
         .collect::<Vec<_>>()
         .join(".");
     let target_name = qtn.name().as_str();
-    let search = |pkg: &PackageObject| -> Option<ThinPtr<Object>> {
-        if &*pkg.claimed_name != target_pkg {
-            return None;
-        }
-        match want {
-            Want::Class => unsafe { pkg.classes.as_slice_unchecked() }
-                .iter()
-                .find(|(l, _)| &*l.name == target_name && *l.namespace == *target_ns)
-                .map(|(_, c)| unsafe { c.cast() }),
-            Want::Enum => unsafe { pkg.enums.as_slice_unchecked() }
-                .iter()
-                .find(|(l, _)| &*l.name == target_name && *l.namespace == *target_ns)
-                .map(|(_, e)| unsafe { e.cast() }),
-        }
-    };
     let root = unsafe { owner.as_ref() };
-    if let Some(found) = search(&root) {
+    if let Some(found) = unsafe { find_in(&root, target_pkg, &target_ns, target_name, want) } {
         return Some(found);
     }
     for edge in unsafe { root.dependencies.as_slice_unchecked() } {
-        let layout = unsafe { (*edge.target.addr().as_ptr().cast::<ObjectHeader>()).layout };
-        if layout == ObjectLayout::Package {
+        if layout_of(edge.target) == ObjectLayout::Package {
             let dep = unsafe { edge.target.cast::<PackageObject>().as_ref() };
-            if let Some(found) = search(&dep) {
+            if let Some(found) = unsafe { find_in(&dep, target_pkg, &target_ns, target_name, want) }
+            {
                 return Some(found);
             }
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::{FnTy, Program, Ty, flatten};
+
+    #[test]
+    fn flatten_follows_the_readme() {
+        // `(int | string)? | bool`
+        let t = flatten(vec![
+            flatten(vec![flatten(vec![Ty::Int, Ty::String]), Ty::Null]),
+            Ty::Bool,
+        ]);
+        assert_eq!(
+            t,
+            Ty::Optional(Box::new(Ty::Union(vec![Ty::Int, Ty::String, Ty::Bool])))
+        );
+        // `(int | bool)? | bool`
+        let t = flatten(vec![
+            Ty::Optional(Box::new(Ty::Union(vec![Ty::Int, Ty::Bool]))),
+            Ty::Bool,
+        ]);
+        assert_eq!(
+            t,
+            Ty::Optional(Box::new(Ty::Union(vec![Ty::Int, Ty::Bool])))
+        );
+        assert_eq!(flatten(vec![Ty::Null]), Ty::Null);
+        assert_eq!(flatten(vec![Ty::Int]), Ty::Int);
+    }
+
+    #[test]
+    fn substitute_flattens_again() {
+        // `T? | int` with T = `int | string`
+        let t = Ty::Optional(Box::new(Ty::Union(vec![Ty::TypeParam(0), Ty::Int])));
+        let got = Program::substitute(&t, &[Ty::Union(vec![Ty::Int, Ty::String])]);
+        assert_eq!(
+            got,
+            Ty::Optional(Box::new(Ty::Union(vec![Ty::Int, Ty::String])))
+        );
+        // A parameter with no argument stays.
+        assert_eq!(
+            Program::substitute(&Ty::TypeParam(3), &[]),
+            Ty::TypeParam(3)
+        );
+    }
+
+    fn toy() -> Program {
+        let def = |name: &str, kind, type_params| super::TypeDef {
+            name: name.to_string(),
+            qualified_name: name.to_string(),
+            kind,
+            type_params,
+            runtime: super::RuntimeType::None,
+        };
+        let types = vec![
+            def("Person", super::TypeKind::Class { fields: Vec::new() }, 0),
+            def("Box", super::TypeKind::Class { fields: Vec::new() }, 1),
+            def(
+                "Mood",
+                super::TypeKind::Enum {
+                    variants: vec!["Happy".to_string()],
+                },
+                0,
+            ),
+        ];
+        let by_name = types
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (t.qualified_name.clone(), i as u32))
+            .collect();
+        Program {
+            functions: Vec::new(),
+            types,
+            not_exported: Vec::new(),
+            by_class: HashMap::default(),
+            by_enum: HashMap::default(),
+            by_name,
+            interfaces: HashMap::default(),
+        }
+    }
+
+    #[test]
+    fn types_from_describe() {
+        let p = toy();
+        let t = |j: serde_json::Value| p.ty_from_describe(&j).unwrap();
+        assert_eq!(
+            t(
+                serde_json::json!({"kind": "list", "of": {"kind": "optional", "of": {"kind": "int"}}})
+            ),
+            Ty::List(Box::new(Ty::Optional(Box::new(Ty::Int))))
+        );
+        assert_eq!(
+            t(serde_json::json!({"kind": "class", "id": 0, "name": "Person"})),
+            Ty::Class(0)
+        );
+        assert_eq!(
+            t(
+                serde_json::json!({"kind": "class", "qualified_name": "Box", "args": [{"kind": "string"}]})
+            ),
+            Ty::Generic(1, vec![Ty::String])
+        );
+        // A generic class named without arguments: erased arguments.
+        assert_eq!(
+            t(serde_json::json!({"kind": "class", "id": 1})),
+            Ty::Generic(1, vec![Ty::Erased])
+        );
+        assert_eq!(t(serde_json::json!({"kind": "enum", "id": 2})), Ty::Enum(2));
+        assert_eq!(
+            t(
+                serde_json::json!({"kind": "union", "members": [{"kind": "int"}, {"kind": "null"}, {"kind": "string"}]})
+            ),
+            Ty::Optional(Box::new(Ty::Union(vec![Ty::Int, Ty::String])))
+        );
+        assert_eq!(
+            t(serde_json::json!({"kind": "literal", "value": "5", "bigint": true})),
+            Ty::Literal(super::Lit::Bigint("5".to_string()))
+        );
+        assert_eq!(
+            t(
+                serde_json::json!({"kind": "function", "params": [{"kind": "int"}], "returns": {"kind": "bool"}, "throws": {"kind": "never"}})
+            ),
+            Ty::Function(Box::new(FnTy {
+                params: vec![Ty::Int],
+                ret: Ty::Bool,
+                throws: Ty::Never
+            }))
+        );
+        assert!(
+            p.ty_from_describe(&serde_json::json!({"kind": "class", "id": 9}))
+                .is_err()
+        );
+        assert!(
+            p.ty_from_describe(&serde_json::json!({"kind": "erased"}))
+                .is_err()
+        );
+        // Substitution of a host's type arguments into a generic signature.
+        let sig = Ty::Generic(1, vec![Ty::List(Box::new(Ty::TypeParam(0)))]);
+        assert_eq!(
+            Program::substitute(&sig, &[t(serde_json::json!({"kind": "int"}))]),
+            Ty::Generic(1, vec![Ty::List(Box::new(Ty::Int))])
+        );
+    }
+
+    #[test]
+    fn exact_function_types() {
+        let f = |params: Vec<Ty>, ret: Ty| FnTy {
+            params,
+            ret,
+            throws: Ty::Unknown,
+        };
+        assert!(f(vec![Ty::Int], Ty::List(Box::new(Ty::String))).exact());
+        assert!(!f(vec![Ty::TypeParam(0)], Ty::Int).exact());
+        assert!(
+            !f(
+                vec![Ty::Int],
+                Ty::Future(Box::new(Ty::Int), Box::new(Ty::Never))
+            )
+            .exact()
+        );
+        assert!(!f(vec![Ty::List(Box::new(Ty::Erased))], Ty::Int).exact());
+    }
 }

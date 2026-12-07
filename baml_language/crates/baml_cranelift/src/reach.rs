@@ -159,6 +159,19 @@ pub(crate) enum TypeKey {
     Never,
     Type,
     TypeArgRef(u32),
+    /// A function type with its parts. Only the export table's types use it
+    /// ([`export_template_to_type_key`]); compiled code keeps the bare
+    /// [`TypeKey::Function`].
+    FunctionSig {
+        params: Vec<TypeKey>,
+        ret: Box<TypeKey>,
+        throws: Box<TypeKey>,
+    },
+    /// A future type with its value and error types (export table only).
+    FutureOf(Box<TypeKey>, Box<TypeKey>),
+    /// A bigint literal type, its value in decimal (export table only;
+    /// compiled code keeps [`TypeKey::Bigint`]).
+    LiteralBigint(String),
 }
 
 /// Resolved well-known `baml.*` concurrency nominal types (when present in the
@@ -421,10 +434,10 @@ pub(crate) fn analyze(program: &LinkedMirProgram, roots: &CompileRoots) -> Reach
         let (_, lf) = program.func(fid);
         if let Some(sig) = &lf.body.signature {
             for pty in &sig.param_types {
-                state.visit_ty_template(pty);
+                state.visit_export_ty_template(pty);
             }
-            state.visit_ty_template(&sig.return_type);
-            state.visit_ty_template(&sig.throws_type);
+            state.visit_export_ty_template(&sig.return_type);
+            state.visit_export_ty_template(&sig.throws_type);
         }
     }
     for &tid in &roots.types {
@@ -454,62 +467,79 @@ pub(crate) fn analyze(program: &LinkedMirProgram, roots: &CompileRoots) -> Reach
 /// Converts a [`TyTemplate`] into its canonical [`TypeKey`].
 pub(crate) fn template_to_type_key(program: &LinkedMirProgram, ty: &TyTemplate) -> TypeKey {
     let mut visiting = FxHashSet::default();
-    template_to_type_key_inner(program, ty, &mut visiting)
+    template_to_type_key_inner(program, ty, &mut visiting, false)
+}
+
+/// Converts a [`TyTemplate`] of an exported signature into its [`TypeKey`],
+/// keeping what compiled code does not need but a caller outside the
+/// program does: function types' parameters, result and throws type, a
+/// future's value and error types, and bigint literal values.
+pub(crate) fn export_template_to_type_key(program: &LinkedMirProgram, ty: &TyTemplate) -> TypeKey {
+    let mut visiting = FxHashSet::default();
+    template_to_type_key_inner(program, ty, &mut visiting, true)
 }
 
 /// Converts a [`RuntimeTy`] into its canonical [`TypeKey`].
 pub(crate) fn runtime_ty_to_type_key(program: &LinkedMirProgram, ty: &RuntimeTy) -> TypeKey {
     let mut visiting = FxHashSet::default();
-    runtime_ty_to_type_key_inner(program, ty, &mut visiting)
+    runtime_ty_to_type_key_inner(program, ty, &mut visiting, false)
 }
 
 /// Converts a [`RealizedTy`] into its canonical [`TypeKey`].
 pub(crate) fn realized_ty_to_type_key(program: &LinkedMirProgram, ty: &RealizedTy) -> TypeKey {
     let mut visiting = FxHashSet::default();
-    realized_ty_to_type_key_inner(program, ty, &mut visiting)
+    realized_ty_to_type_key_inner(program, ty, &mut visiting, false)
 }
 
-fn normalize_union_keys(mut members: Vec<TypeKey>) -> TypeKey {
-    let mut has_null = false;
-    let mut non_null = Vec::with_capacity(members.len());
-    for m in members.drain(..) {
+/// Builds the canonical key of the union of `members`.
+///
+/// The type checker treats `(int | string)? | bool`, `(int | string | bool)?` and
+/// `int | string | bool | null` as the same type, so they must get the same key (and
+/// so the same static type object). Every `Optional` and `Union` found in a member, at
+/// any depth, is spliced into one flat member list (depth first, declaration order),
+/// null is hoisted out, and duplicates are dropped keeping the first occurrence. The
+/// result is one of `Never`, `Null`, a single type, `Optional(single type)`,
+/// `Union[2+ members]` or `Optional(Union[2+ members])`, where no union member is
+/// `Null`, `Optional` or `Union`.
+///
+/// Keeping the first occurrence preserves first-match order for the runtime, which
+/// tests and decodes union members in order.
+fn normalize_union_keys(members: Vec<TypeKey>) -> TypeKey {
+    fn splice(m: TypeKey, has_null: &mut bool, out: &mut Vec<TypeKey>) {
         match m {
-            TypeKey::Null => has_null = true,
+            TypeKey::Null => *has_null = true,
             TypeKey::Optional(inner) => {
-                has_null = true;
-                non_null.push(*inner);
+                *has_null = true;
+                splice(*inner, has_null, out);
             }
             TypeKey::Union(sub) => {
                 for s in sub {
-                    if s == TypeKey::Null {
-                        has_null = true;
-                    } else {
-                        non_null.push(s);
-                    }
+                    splice(s, has_null, out);
                 }
             }
-            other => non_null.push(other),
+            other => {
+                if !out.contains(&other) {
+                    out.push(other);
+                }
+            }
         }
     }
-    // Deduplicate while preserving order.
-    let mut deduped = Vec::with_capacity(non_null.len());
-    for m in non_null {
-        if !deduped.contains(&m) {
-            deduped.push(m);
-        }
+
+    let mut has_null = false;
+    let mut flat = Vec::with_capacity(members.len());
+    for m in members {
+        splice(m, &mut has_null, &mut flat);
     }
-    if has_null {
-        match deduped.len() {
-            0 => TypeKey::Null,
-            1 => TypeKey::Optional(Box::new(deduped.pop().expect("len == 1"))),
-            _ => TypeKey::Optional(Box::new(TypeKey::Union(deduped))),
-        }
-    } else {
-        match deduped.len() {
-            0 => TypeKey::Never,
-            1 => deduped.pop().expect("len == 1"),
-            _ => TypeKey::Union(deduped),
-        }
+    let single = match flat.len() {
+        0 => None,
+        1 => flat.pop(),
+        _ => Some(TypeKey::Union(flat)),
+    };
+    match (has_null, single) {
+        (false, None) => TypeKey::Never,
+        (true, None) => TypeKey::Null,
+        (false, Some(ty)) => ty,
+        (true, Some(ty)) => TypeKey::Optional(Box::new(ty)),
     }
 }
 
@@ -627,7 +657,7 @@ fn body_max_type_arg_slots(body: &MirFunctionBody) -> usize {
     max_slots
 }
 
-fn literal_to_type_key(lit: &Literal) -> TypeKey {
+fn literal_to_type_key(lit: &Literal, detailed: bool) -> TypeKey {
     match lit {
         Literal::Int(n) => TypeKey::LiteralInt(*n),
         Literal::Bool(b) => TypeKey::LiteralBool(*b),
@@ -636,6 +666,7 @@ fn literal_to_type_key(lit: &Literal) -> TypeKey {
             let f = s.parse::<f64>().unwrap_or(0.0);
             TypeKey::LiteralFloat(f.to_bits())
         }
+        Literal::Bigint(n) if detailed => TypeKey::LiteralBigint(n.to_string()),
         Literal::Bigint(_) => TypeKey::Bigint,
     }
 }
@@ -644,6 +675,7 @@ fn template_to_type_key_inner(
     program: &LinkedMirProgram,
     ty: &TyTemplate,
     visiting: &mut FxHashSet<TypeDefId>,
+    detailed: bool,
 ) -> TypeKey {
     match ty {
         TyTemplate::Null => TypeKey::Null,
@@ -656,7 +688,7 @@ fn template_to_type_key_inner(
         TyTemplate::Class(id, args) => TypeKey::Class(
             *id,
             args.iter()
-                .map(|a| template_to_type_key_inner(program, a, visiting))
+                .map(|a| template_to_type_key_inner(program, a, visiting, detailed))
                 .collect(),
         ),
         TyTemplate::Enum(id) => TypeKey::Enum(*id),
@@ -666,29 +698,53 @@ fn template_to_type_key_inner(
         TyTemplate::Interface(id, args, _) => TypeKey::Interface(
             *id,
             args.iter()
-                .map(|a| template_to_type_key_inner(program, a, visiting))
+                .map(|a| template_to_type_key_inner(program, a, visiting, detailed))
                 .collect(),
         ),
         TyTemplate::List(inner) => TypeKey::Array(Box::new(template_to_type_key_inner(
-            program, inner, visiting,
+            program, inner, visiting, detailed,
         ))),
         TyTemplate::Map { key, value } => TypeKey::Map(
-            Box::new(template_to_type_key_inner(program, key, visiting)),
-            Box::new(template_to_type_key_inner(program, value, visiting)),
+            Box::new(template_to_type_key_inner(program, key, visiting, detailed)),
+            Box::new(template_to_type_key_inner(
+                program, value, visiting, detailed,
+            )),
         ),
         TyTemplate::Tuple(elems) => TypeKey::Tuple(
             elems
                 .iter()
-                .map(|e| template_to_type_key_inner(program, e, visiting))
+                .map(|e| template_to_type_key_inner(program, e, visiting, detailed))
                 .collect(),
         ),
         TyTemplate::Union(members) => normalize_union_keys(
             members
                 .iter()
-                .map(|m| template_to_type_key_inner(program, m, visiting))
+                .map(|m| template_to_type_key_inner(program, m, visiting, detailed))
                 .collect(),
         ),
-        TyTemplate::Literal(lit, _) => literal_to_type_key(lit),
+        TyTemplate::Literal(lit, _) => literal_to_type_key(lit, detailed),
+        TyTemplate::Function {
+            params,
+            ret,
+            throws,
+        } if detailed => TypeKey::FunctionSig {
+            params: params
+                .iter()
+                .map(|p| template_to_type_key_inner(program, &p.ty, visiting, detailed))
+                .collect(),
+            ret: Box::new(template_to_type_key_inner(program, ret, visiting, detailed)),
+            throws: Box::new(template_to_type_key_inner(
+                program, throws, visiting, detailed,
+            )),
+        },
+        TyTemplate::Future(value, error) if detailed => TypeKey::FutureOf(
+            Box::new(template_to_type_key_inner(
+                program, value, visiting, detailed,
+            )),
+            Box::new(template_to_type_key_inner(
+                program, error, visiting, detailed,
+            )),
+        ),
         TyTemplate::Function { .. } => TypeKey::Function,
         TyTemplate::Future(_, _) => TypeKey::Future,
         TyTemplate::Never => TypeKey::Never,
@@ -699,7 +755,7 @@ fn template_to_type_key_inner(
             }
             let out = match &program.type_def(*id).1.decl {
                 LocalTypeDecl::RecursiveTypeAlias { definition } => {
-                    realized_ty_to_type_key_inner(program, definition, visiting)
+                    realized_ty_to_type_key_inner(program, definition, visiting, detailed)
                 }
                 _ => TypeKey::Unknown,
             };
@@ -718,6 +774,7 @@ fn runtime_ty_to_type_key_inner(
     program: &LinkedMirProgram,
     ty: &RuntimeTy,
     visiting: &mut FxHashSet<TypeDefId>,
+    detailed: bool,
 ) -> TypeKey {
     match ty {
         RuntimeTy::Null => TypeKey::Null,
@@ -730,7 +787,7 @@ fn runtime_ty_to_type_key_inner(
         RuntimeTy::Class(id, args) => TypeKey::Class(
             *id,
             args.iter()
-                .map(|a| runtime_ty_to_type_key_inner(program, a, visiting))
+                .map(|a| runtime_ty_to_type_key_inner(program, a, visiting, detailed))
                 .collect(),
         ),
         RuntimeTy::Enum(id) => TypeKey::Enum(*id),
@@ -740,29 +797,57 @@ fn runtime_ty_to_type_key_inner(
         RuntimeTy::Interface(id, args, _) => TypeKey::Interface(
             *id,
             args.iter()
-                .map(|a| runtime_ty_to_type_key_inner(program, a, visiting))
+                .map(|a| runtime_ty_to_type_key_inner(program, a, visiting, detailed))
                 .collect(),
         ),
         RuntimeTy::List(inner) => TypeKey::Array(Box::new(runtime_ty_to_type_key_inner(
-            program, inner, visiting,
+            program, inner, visiting, detailed,
         ))),
         RuntimeTy::Map { key, value } => TypeKey::Map(
-            Box::new(runtime_ty_to_type_key_inner(program, key, visiting)),
-            Box::new(runtime_ty_to_type_key_inner(program, value, visiting)),
+            Box::new(runtime_ty_to_type_key_inner(
+                program, key, visiting, detailed,
+            )),
+            Box::new(runtime_ty_to_type_key_inner(
+                program, value, visiting, detailed,
+            )),
         ),
         RuntimeTy::Tuple(elems) => TypeKey::Tuple(
             elems
                 .iter()
-                .map(|e| runtime_ty_to_type_key_inner(program, e, visiting))
+                .map(|e| runtime_ty_to_type_key_inner(program, e, visiting, detailed))
                 .collect(),
         ),
         RuntimeTy::Union(members) => normalize_union_keys(
             members
                 .iter()
-                .map(|m| runtime_ty_to_type_key_inner(program, m, visiting))
+                .map(|m| runtime_ty_to_type_key_inner(program, m, visiting, detailed))
                 .collect(),
         ),
-        RuntimeTy::Literal(lit, _) => literal_to_type_key(lit),
+        RuntimeTy::Literal(lit, _) => literal_to_type_key(lit, detailed),
+        RuntimeTy::Function {
+            params,
+            ret,
+            throws,
+        } if detailed => TypeKey::FunctionSig {
+            params: params
+                .iter()
+                .map(|p| runtime_ty_to_type_key_inner(program, &p.ty, visiting, detailed))
+                .collect(),
+            ret: Box::new(runtime_ty_to_type_key_inner(
+                program, ret, visiting, detailed,
+            )),
+            throws: Box::new(runtime_ty_to_type_key_inner(
+                program, throws, visiting, detailed,
+            )),
+        },
+        RuntimeTy::Future(value, error) if detailed => TypeKey::FutureOf(
+            Box::new(runtime_ty_to_type_key_inner(
+                program, value, visiting, detailed,
+            )),
+            Box::new(runtime_ty_to_type_key_inner(
+                program, error, visiting, detailed,
+            )),
+        ),
         RuntimeTy::Function { .. } => TypeKey::Function,
         RuntimeTy::Future(_, _) => TypeKey::Future,
         RuntimeTy::Never => TypeKey::Never,
@@ -773,7 +858,7 @@ fn runtime_ty_to_type_key_inner(
             }
             let out = match &program.type_def(*id).1.decl {
                 LocalTypeDecl::RecursiveTypeAlias { definition } => {
-                    realized_ty_to_type_key_inner(program, definition, visiting)
+                    realized_ty_to_type_key_inner(program, definition, visiting, detailed)
                 }
                 _ => TypeKey::Unknown,
             };
@@ -792,6 +877,7 @@ fn realized_ty_to_type_key_inner(
     program: &LinkedMirProgram,
     ty: &RealizedTy,
     visiting: &mut FxHashSet<TypeDefId>,
+    detailed: bool,
 ) -> TypeKey {
     match ty {
         RealizedTy::Null => TypeKey::Null,
@@ -804,7 +890,7 @@ fn realized_ty_to_type_key_inner(
         RealizedTy::Class(id, args) => TypeKey::Class(
             *id,
             args.iter()
-                .map(|a| realized_ty_to_type_key_inner(program, a, visiting))
+                .map(|a| realized_ty_to_type_key_inner(program, a, visiting, detailed))
                 .collect(),
         ),
         RealizedTy::Enum(id) => TypeKey::Enum(*id),
@@ -814,29 +900,57 @@ fn realized_ty_to_type_key_inner(
         RealizedTy::Interface(id, args, _) => TypeKey::Interface(
             *id,
             args.iter()
-                .map(|a| realized_ty_to_type_key_inner(program, a, visiting))
+                .map(|a| realized_ty_to_type_key_inner(program, a, visiting, detailed))
                 .collect(),
         ),
         RealizedTy::List(inner) => TypeKey::Array(Box::new(realized_ty_to_type_key_inner(
-            program, inner, visiting,
+            program, inner, visiting, detailed,
         ))),
         RealizedTy::Map { key, value } => TypeKey::Map(
-            Box::new(realized_ty_to_type_key_inner(program, key, visiting)),
-            Box::new(realized_ty_to_type_key_inner(program, value, visiting)),
+            Box::new(realized_ty_to_type_key_inner(
+                program, key, visiting, detailed,
+            )),
+            Box::new(realized_ty_to_type_key_inner(
+                program, value, visiting, detailed,
+            )),
         ),
         RealizedTy::Tuple(elems) => TypeKey::Tuple(
             elems
                 .iter()
-                .map(|e| realized_ty_to_type_key_inner(program, e, visiting))
+                .map(|e| realized_ty_to_type_key_inner(program, e, visiting, detailed))
                 .collect(),
         ),
         RealizedTy::Union(members) => normalize_union_keys(
             members
                 .iter()
-                .map(|m| realized_ty_to_type_key_inner(program, m, visiting))
+                .map(|m| realized_ty_to_type_key_inner(program, m, visiting, detailed))
                 .collect(),
         ),
-        RealizedTy::Literal(lit, _) => literal_to_type_key(lit),
+        RealizedTy::Literal(lit, _) => literal_to_type_key(lit, detailed),
+        RealizedTy::Function {
+            params,
+            ret,
+            throws,
+        } if detailed => TypeKey::FunctionSig {
+            params: params
+                .iter()
+                .map(|p| realized_ty_to_type_key_inner(program, &p.ty, visiting, detailed))
+                .collect(),
+            ret: Box::new(realized_ty_to_type_key_inner(
+                program, ret, visiting, detailed,
+            )),
+            throws: Box::new(realized_ty_to_type_key_inner(
+                program, throws, visiting, detailed,
+            )),
+        },
+        RealizedTy::Future(value, error) if detailed => TypeKey::FutureOf(
+            Box::new(realized_ty_to_type_key_inner(
+                program, value, visiting, detailed,
+            )),
+            Box::new(realized_ty_to_type_key_inner(
+                program, error, visiting, detailed,
+            )),
+        ),
         RealizedTy::Function { .. } => TypeKey::Function,
         RealizedTy::Future(_, _) => TypeKey::Future,
         RealizedTy::Never => TypeKey::Never,
@@ -847,7 +961,7 @@ fn realized_ty_to_type_key_inner(
             }
             let out = match &program.type_def(*id).1.decl {
                 LocalTypeDecl::RecursiveTypeAlias { definition } => {
-                    realized_ty_to_type_key_inner(program, definition, visiting)
+                    realized_ty_to_type_key_inner(program, definition, visiting, detailed)
                 }
                 _ => TypeKey::Unknown,
             };
@@ -1326,6 +1440,21 @@ impl<'a> ReachState<'a> {
                     self.register_type_key(e);
                 }
             }
+            TypeKey::FunctionSig {
+                params,
+                ret,
+                throws,
+            } => {
+                for p in params {
+                    self.register_type_key(p);
+                }
+                self.register_type_key(ret);
+                self.register_type_key(throws);
+            }
+            TypeKey::FutureOf(value, error) => {
+                self.register_type_key(value);
+                self.register_type_key(error);
+            }
             TypeKey::Null
             | TypeKey::Bool
             | TypeKey::Int
@@ -1337,6 +1466,7 @@ impl<'a> ReachState<'a> {
             | TypeKey::LiteralBool(_)
             | TypeKey::LiteralString(_)
             | TypeKey::LiteralFloat(_)
+            | TypeKey::LiteralBigint(_)
             | TypeKey::Function
             | TypeKey::Future
             | TypeKey::Unknown
@@ -1348,6 +1478,13 @@ impl<'a> ReachState<'a> {
 
     fn visit_ty_template(&mut self, ty: &TyTemplate) {
         let key = template_to_type_key(self.program, ty);
+        self.register_type_key(&key);
+    }
+
+    /// Registers an exported signature's type in its export-table form
+    /// ([`export_template_to_type_key`]).
+    fn visit_export_ty_template(&mut self, ty: &TyTemplate) {
+        let key = export_template_to_type_key(self.program, ty);
         self.register_type_key(&key);
     }
 
@@ -3004,4 +3141,180 @@ fn resolve_bep092_abi(
     }
 
     Bep092CallAbi::MarshaledSync { type_arity }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The three callers convert each member first, so every member they pass
+    //! is already a normalised key: a plain type, `Null`, `Optional(plain)`,
+    //! `Optional(Union[plain..])` or `Union[plain..]`. The `real_*` tests use
+    //! only those shapes. The first five of them fail on the old normaliser,
+    //! which kept an `Optional(Union)` member's union as one member; the last
+    //! three (`int? | string?`, `int? | int`, flat unions) pass there too and
+    //! guard what already worked. The `defensive_*` tests pass shapes the
+    //! callers never produce (a union holding null or an optional,
+    //! `Optional(Null)`, a one-member union): the function must still return a
+    //! canonical key for them.
+
+    use super::{TypeKey, normalize_union_keys};
+
+    fn opt(inner: TypeKey) -> TypeKey {
+        TypeKey::Optional(Box::new(inner))
+    }
+
+    fn union(members: &[TypeKey]) -> TypeKey {
+        TypeKey::Union(members.to_vec())
+    }
+
+    #[test]
+    fn real_optional_union_member_is_spliced() {
+        // `(int | string)? | bool`
+        let key = normalize_union_keys(vec![
+            opt(union(&[TypeKey::Int, TypeKey::String])),
+            TypeKey::Bool,
+        ]);
+        assert_eq!(
+            key,
+            opt(union(&[TypeKey::Int, TypeKey::String, TypeKey::Bool]))
+        );
+    }
+
+    #[test]
+    fn real_optional_union_member_after_a_plain_member() {
+        // `bool | (int | string)?`
+        let key = normalize_union_keys(vec![
+            TypeKey::Bool,
+            opt(union(&[TypeKey::Int, TypeKey::String])),
+        ]);
+        assert_eq!(
+            key,
+            opt(union(&[TypeKey::Bool, TypeKey::Int, TypeKey::String]))
+        );
+    }
+
+    #[test]
+    fn real_optional_union_member_duplicate_is_dropped() {
+        // `(int | bool)? | bool`
+        let key = normalize_union_keys(vec![
+            opt(union(&[TypeKey::Int, TypeKey::Bool])),
+            TypeKey::Bool,
+        ]);
+        assert_eq!(key, opt(union(&[TypeKey::Int, TypeKey::Bool])));
+    }
+
+    #[test]
+    fn real_union_and_optional_union_members() {
+        // `(int | string) | (float | bool)?`
+        let key = normalize_union_keys(vec![
+            union(&[TypeKey::Int, TypeKey::String]),
+            opt(union(&[TypeKey::Float, TypeKey::Bool])),
+        ]);
+        assert_eq!(
+            key,
+            opt(union(&[
+                TypeKey::Int,
+                TypeKey::String,
+                TypeKey::Float,
+                TypeKey::Bool,
+            ]))
+        );
+    }
+
+    #[test]
+    fn real_three_levels_built_like_the_callers() {
+        // `((int | (string | float?)?) | bool)?`, each level normalised before
+        // it becomes a member of the next, as the recursive callers do.
+        let float_opt = normalize_union_keys(vec![TypeKey::Float, TypeKey::Null]);
+        let level1 = normalize_union_keys(vec![
+            normalize_union_keys(vec![TypeKey::String, float_opt]),
+            TypeKey::Null,
+        ]);
+        let level2 = normalize_union_keys(vec![TypeKey::Int, level1]);
+        let level3 = normalize_union_keys(vec![level2, TypeKey::Bool]);
+        let key = normalize_union_keys(vec![level3, TypeKey::Null]);
+        assert_eq!(
+            key,
+            opt(union(&[
+                TypeKey::Int,
+                TypeKey::String,
+                TypeKey::Float,
+                TypeKey::Bool,
+            ]))
+        );
+    }
+
+    #[test]
+    fn real_two_optionals_share_one_null() {
+        // `int? | string?`
+        let key = normalize_union_keys(vec![opt(TypeKey::Int), opt(TypeKey::String)]);
+        assert_eq!(key, opt(union(&[TypeKey::Int, TypeKey::String])));
+    }
+
+    #[test]
+    fn real_optional_and_its_inner_type() {
+        // `int? | int`
+        let key = normalize_union_keys(vec![opt(TypeKey::Int), TypeKey::Int]);
+        assert_eq!(key, opt(TypeKey::Int));
+    }
+
+    #[test]
+    fn real_flat_union_is_unchanged() {
+        let flat = vec![TypeKey::Int, TypeKey::String, TypeKey::Bool];
+        assert_eq!(normalize_union_keys(flat.clone()), TypeKey::Union(flat));
+        let with_null = vec![TypeKey::Int, TypeKey::Null, TypeKey::String];
+        assert_eq!(
+            normalize_union_keys(with_null),
+            opt(union(&[TypeKey::Int, TypeKey::String]))
+        );
+        assert_eq!(normalize_union_keys(vec![]), TypeKey::Never);
+        assert_eq!(normalize_union_keys(vec![TypeKey::Null]), TypeKey::Null);
+        assert_eq!(normalize_union_keys(vec![TypeKey::Int]), TypeKey::Int);
+    }
+
+    #[test]
+    fn defensive_union_holding_null_and_optionals() {
+        // `((bool | null) | int) | bool`, the inner unions left un-normalised.
+        let key = normalize_union_keys(vec![
+            union(&[union(&[TypeKey::Bool, TypeKey::Null]), TypeKey::Int]),
+            TypeKey::Bool,
+        ]);
+        assert_eq!(key, opt(union(&[TypeKey::Bool, TypeKey::Int])));
+        // `(int | null) | int`
+        let key = normalize_union_keys(vec![union(&[TypeKey::Int, TypeKey::Null]), TypeKey::Int]);
+        assert_eq!(key, opt(TypeKey::Int));
+    }
+
+    #[test]
+    fn defensive_three_levels_un_normalised() {
+        // `((int | (string | float?)?) | bool | int)?` with every level raw.
+        let key = normalize_union_keys(vec![opt(union(&[
+            union(&[
+                TypeKey::Int,
+                opt(union(&[TypeKey::String, opt(TypeKey::Float)])),
+            ]),
+            TypeKey::Bool,
+            TypeKey::Int,
+        ]))]);
+        assert_eq!(
+            key,
+            opt(union(&[
+                TypeKey::Int,
+                TypeKey::String,
+                TypeKey::Float,
+                TypeKey::Bool,
+            ]))
+        );
+    }
+
+    #[test]
+    fn defensive_degenerate_members() {
+        assert_eq!(
+            normalize_union_keys(vec![TypeKey::Null, opt(TypeKey::Null)]),
+            TypeKey::Null
+        );
+        assert_eq!(
+            normalize_union_keys(vec![union(&[TypeKey::Int]), TypeKey::Int]),
+            TypeKey::Int
+        );
+    }
 }

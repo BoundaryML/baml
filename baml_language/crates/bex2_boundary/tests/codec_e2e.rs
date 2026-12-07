@@ -321,14 +321,14 @@ impl H {
             10 => {
                 let def = self.type_def(u64::from(r.u32())).clone();
                 if def["kind"] == "opaque" {
-                    json!({ "class": def["name"], "handle": r.u64() })
+                    json!({ "class": def["qualified_name"], "handle": r.u64() })
                 } else {
-                    json!({ "class": def["name"], "fields": self.dec_fields(r, &def) })
+                    json!({ "class": def["qualified_name"], "fields": self.dec_fields(r, &def) })
                 }
             }
             11 => {
                 let def = self.type_def(u64::from(r.u32())).clone();
-                json!({ "enum": def["name"], "variant": def["variants"][r.u32() as usize] })
+                json!({ "enum": def["qualified_name"], "variant": def["variants"][r.u32() as usize] })
             }
             12 => {
                 let h = r.u64();
@@ -1052,7 +1052,6 @@ fn runtime_panics_are_classes() {
 /// A thrown value is self-describing, in the member form under a throws
 /// type with two or more flat members.
 #[test]
-#[ignore = "track A: needs throws types in the export table (skeleton reports `unknown`)"]
 fn thrown_values_in_the_member_form() {
     let (_g, h) = host();
     let r = h.sync("throw_ou", &W::new().arg().u8(1).u8(2).i64(7).bytes());
@@ -1480,7 +1479,6 @@ fn big_bigint_literals() {
 }
 
 #[test]
-#[ignore = "track A: needs bigint literal types in the export table (skeleton reports `bigint`)"]
 fn bigint_literal_types() {
     let (_g, h) = host();
     assert_eq!(
@@ -1575,7 +1573,7 @@ fn opaque_objects_cross_as_handles() {
         h.sync("dur_unknown", &W::new().arg().i64(4).bytes()),
     );
     let d4 = handle_of(&v);
-    assert_eq!(v["class"], "Duration", "{v}");
+    assert_eq!(v["class"], "baml.time.Duration", "{v}");
     let v = h.returned(
         "echo_unknown",
         h.sync("echo_unknown", &W::new().arg().u8(12).u64(d4).u8(2).bytes()),
@@ -1779,7 +1777,6 @@ fn generic_instance_results() {
 /// A host builds a generic instance under an instantiated parameter type
 /// (`Box<int>`): the library allocates it with its type arguments.
 #[test]
-#[ignore = "track A: needs Ty::Generic and Ty::TypeParam fills (seam change 1)"]
 fn generic_instances_are_built_with_their_type_arguments() {
     let (_g, h) = host();
     let r = h.sync("unbox", &W::new().arg().i64(41).bytes());
@@ -1848,7 +1845,12 @@ fn host_reply_statuses() {
         .i64(1)
         .bytes();
     let r = one_host_call(&h, "cb_apply", &x, 3, &oob);
-    assert_eq!(r, (PANICKED, oob));
+    // The class is listed (a program with function types keeps the
+    // `baml.panics` classes): it comes back as tag 10.
+    let id = h.type_id("baml.panics.IndexOutOfBounds");
+    assert_eq!(r, (PANICKED, W::new().u8(10).u32(id).i64(4).i64(1).bytes()));
+    let r = one_host_call(&h, "cb_apply", &x, 3, &r.1);
+    assert_eq!(r, (PANICKED, W::new().u8(10).u32(id).i64(4).i64(1).bytes()));
     // A panic that is neither a string nor a `baml.panics` instance, an
     // unknown status, or bytes that do not parse: never given to BAML code.
     let pid = h.type_id("Person");
@@ -1876,7 +1878,6 @@ fn host_reply_statuses() {
 /// clause (it should be `unknown`), so the throw is a contract violation.
 #[cfg(target_arch = "aarch64")]
 #[test]
-#[ignore = "track A: function types without a throws clause must read as `throws unknown`"]
 fn host_reply_threw_is_caught() {
     let (_g, h) = host();
     let r = one_host_call(&h, "cb_catch", &[], 1, &W::new().u8(4).str("s").bytes());
@@ -1889,7 +1890,6 @@ fn host_reply_threw_is_caught() {
 /// until then the library raises the violation as a panic string.
 #[cfg(target_arch = "aarch64")]
 #[test]
-#[ignore = "track A: pack must keep the baml.panics classes when a signature has a function type"]
 fn contract_violations_are_instances() {
     let (_g, h) = host();
     let x = W::new().arg().i64(20).bytes();
@@ -1905,4 +1905,52 @@ fn contract_violations_are_instances() {
         "{v}"
     );
     assert_eq!(v["fields"]["class_name"], Json::Null, "{v}");
+}
+
+/// Several tasks at once, each making repeated host calls and keeping every
+/// answer. While one task waits for its reply, the others allocate (under
+/// `BAML_GC_STRESS` every allocation collects), so the waiting task's
+/// compiled caller frame must be walked: its closure moves. Each call checks
+/// every value it got back.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn concurrent_host_calls_survive_collections() {
+    const CALLS: u64 = 4;
+    const N: i64 = 40;
+    let (_g, h) = host();
+    let mut ids = Vec::new();
+    for c in 0..CALLS {
+        let args = W::new().arg().u8(1).u64(100 + c).arg().i64(N).bytes();
+        ids.push(h.s.start_call("cb_many", &args));
+    }
+    let mut done = std::collections::HashMap::new();
+    while done.len() < ids.len() {
+        let (ev, bytes) =
+            h.s.next_event(std::time::Duration::from_secs(60))
+                .expect("an event");
+        match ev.kind {
+            EVENT_HOST_CALL => {
+                // `u32` count 1, tag 2, the int.
+                let mut r = Rd::new(&bytes);
+                assert_eq!((r.u32(), r.u8()), (1, 2));
+                let x = r.i64();
+                let reply = W::new().u8(2).i64(x * 1000 + ev.host_fn as i64).bytes();
+                let rc = unsafe { (h.s.api.host_reply)(ev.reply, 0, reply.as_ptr(), reply.len()) };
+                assert_eq!(rc, OK);
+            }
+            EVENT_FINISHED => {
+                done.insert(ev.call, (ev.status, bytes));
+            }
+            _ => {}
+        }
+    }
+    for (c, id) in ids.iter().enumerate() {
+        let (status, bytes) = &done[id];
+        assert_eq!(*status, RETURNED, "{}", String::from_utf8_lossy(bytes));
+        let mut want = W::new().u32(N as u32);
+        for i in 0..N {
+            want = want.i64(i * 1000 + 100 + c as i64);
+        }
+        assert_eq!(bytes, &want.bytes(), "call {c}");
+    }
 }

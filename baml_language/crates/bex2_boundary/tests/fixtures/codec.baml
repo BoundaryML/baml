@@ -244,3 +244,15 @@ function cb_catch(f: (int) -> int) -> string {
     };
     r
 }
+
+// Repeated host calls from one task, every answer kept (GC stress moves the
+// closure in the caller's frame while the task waits).
+function cb_many(f: (int) -> int, n: int) -> int[] {
+    let out: int[] = [];
+    let i = 0;
+    while (i < n) {
+        out.push(f(i));
+        i += 1;
+    }
+    out
+}

@@ -749,8 +749,10 @@ impl Enc<'_> {
                         TypeKind::Class { .. } => {
                             self.out.put_u8(dyn_tag::INSTANCE);
                             self.out.put_u32(id);
-                            let args = self.instance_type_args(id, v);
-                            self.instance_fields(id, &args, v, depth)
+                            // Fields typed by a class parameter stay
+                            // self-describing: `describe` says `erased`
+                            // there, and a host has no type arguments.
+                            self.instance_fields(id, &[], v, depth)
                         }
                         _ => {
                             // A listed opaque class: tag 10, the type id, the handle.
@@ -808,41 +810,6 @@ impl Enc<'_> {
         }
     }
 
-    /// The type arguments a generic instance carries, as declared types
-    /// (empty for a class that is not generic, or arguments with no `Ty`).
-    fn instance_type_args(&self, id: TypeId, v: Value) -> Vec<Ty> {
-        let n = self.program.type_def(id).type_params as usize;
-        if n == 0 {
-            return Vec::new();
-        }
-        // SAFETY: header read of a live value.
-        if unsafe { value_layout(v) } != Some(ObjectLayout::Instance) {
-            return Vec::new();
-        }
-        // SAFETY: a live instance; its first `type_args` slots are type objects.
-        let slots = unsafe { bex2_abi::instance_slots_ptr(value_as_raw_ptr(v)) };
-        let mut out = Vec::with_capacity(n);
-        for i in 0..n {
-            // SAFETY: `i < type_args`.
-            let tv = unsafe { (*slots.add(i)).get_relaxed() };
-            // SAFETY: header read.
-            if unsafe { value_layout(tv) } != Some(ObjectLayout::Type) {
-                return Vec::new();
-            }
-            // SAFETY: a type object.
-            let t = unsafe {
-                tv.as_object()
-                    .cast::<bex2_heap_types::TypeObject>()
-                    .as_ref()
-            };
-            match ty_of_realized(self.program, &t.ty, 0) {
-                Some(ty) => out.push(ty),
-                None => return Vec::new(),
-            }
-        }
-        out
-    }
-
     /// The typed fields of an instance of listed class `id`, in declaration
     /// order (a handle for an opaque class, tag 17 for a host value).
     fn instance_fields(
@@ -866,15 +833,6 @@ impl Enc<'_> {
             TypeKind::Opaque => self.put_handle(v, Origin::Object),
             TypeKind::HostValue => self.put_host_value(v),
             TypeKind::Class { fields } => {
-                // A generic instance read under its class alone: its own
-                // type arguments, when it carries them.
-                let own;
-                let args = if args.is_empty() && def.type_params > 0 {
-                    own = self.instance_type_args(id, v);
-                    own.as_slice()
-                } else {
-                    args
-                };
                 self.enter(v, depth)?;
                 for (i, f) in fields.iter().enumerate() {
                     let fv = glue::instance_get_field(v, i);
@@ -1269,7 +1227,7 @@ fn head_is(program: &Program, head: &TypeHead, id: TypeId) -> bool {
     match program.type_def(id).runtime {
         RuntimeType::Class(c) => c.addr().as_ptr() as usize == addr,
         RuntimeType::Enum(e) => e.addr().as_ptr() as usize == addr,
-        RuntimeType::None => false,
+        RuntimeType::Interface(_) | RuntimeType::None => false,
     }
 }
 
