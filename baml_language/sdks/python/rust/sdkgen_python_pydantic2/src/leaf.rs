@@ -36,6 +36,9 @@ pub(crate) struct LeafBody {
     pub(crate) leaf: LeafPath,
     pub(crate) symbols: Vec<(EmittedSymbol, SortKey)>,
     pub(crate) names: Option<Rc<PythonNames>>,
+    /// Set for the native back end: functions the library can run get a
+    /// body instead of a `_define_function(...)` line.
+    pub(crate) native: Option<Rc<crate::native::NativeCtx>>,
 }
 
 impl LeafBody {
@@ -894,6 +897,7 @@ fn group_and_sort_inner(
                 leaf,
                 symbols,
                 names: names.cloned(),
+                native: None,
             },
         );
     }
@@ -1310,6 +1314,7 @@ fn build_method_line_views(
     methods: &[PyMethodBinding],
     class_py_name: &str,
     class_wire_generic_params: &[String],
+    native: Option<&crate::native::NativeCtx>,
 ) -> Vec<MethodLineView> {
     let mut out = Vec::with_capacity(methods.len());
     let mut prev_root: Option<&str> = None;
@@ -1320,7 +1325,11 @@ fn build_method_line_views(
             Some(p) => p == root,
         };
         out.push(MethodLineView {
-            line: render_method_binding(m, class_py_name, class_wire_generic_params),
+            line: native
+                .and_then(|ctx| crate::native::render_method(m, ctx))
+                .unwrap_or_else(|| {
+                    render_method_binding(m, class_py_name, class_wire_generic_params)
+                }),
             tight_to_prev,
         });
         prev_root = Some(root);
@@ -1329,7 +1338,12 @@ fn build_method_line_views(
 }
 
 /// Render one symbol into its `.py` source block, including trailing `\n`.
-fn render_symbol(s: &EmittedSymbol, leaf: &LeafPath, names: Option<Rc<PythonNames>>) -> String {
+fn render_symbol(
+    s: &EmittedSymbol,
+    leaf: &LeafPath,
+    names: Option<Rc<PythonNames>>,
+    native: Option<&crate::native::NativeCtx>,
+) -> String {
     use askama::Template;
     let ctx = TranslateCtx {
         current_leaf: leaf.clone(),
@@ -1394,11 +1408,13 @@ fn render_symbol(s: &EmittedSymbol, leaf: &LeafPath, names: Option<Rc<PythonName
                     &c.static_methods,
                     &c.py_name,
                     &c.wire_generic_params,
+                    native,
                 ),
                 instance_methods: build_method_line_views(
                     &c.instance_methods,
                     &c.py_name,
                     &c.wire_generic_params,
+                    native,
                 ),
             }
             .render()
@@ -1442,8 +1458,14 @@ fn render_symbol(s: &EmittedSymbol, leaf: &LeafPath, names: Option<Rc<PythonName
             out
         }
         EmittedSymbol::Function(f) => {
-            let mut out = render_factory_binding(f);
-            out.push('\n');
+            let mut out = match native.and_then(|ctx| crate::native::render_function(f, ctx)) {
+                Some(body) => body,
+                None => {
+                    let mut line = render_factory_binding(f);
+                    line.push('\n');
+                    line
+                }
+            };
             // 32d: free functions get a runtime `__doc__` trailer carrying the
             // `Raises:` block (the factory binding itself has no docstring
             // slot). Gated on `raises_names` so non-throwing functions keep no
@@ -1845,6 +1867,21 @@ pub(crate) fn render_leaf_body(body: &LeafBody, callable_child_names: &BTreeSet<
         }
     }
 
+    if let Some(ctx) = body.native.as_deref()
+        && body.symbols.iter().any(|(s, _)| match s {
+            EmittedSymbol::Function(f) => ctx.function_index.contains_key(&f.baml_fqn),
+            EmittedSymbol::Class(c) => c
+                .static_methods
+                .iter()
+                .chain(&c.instance_methods)
+                .any(|m| ctx.function_index.contains_key(&m.baml_fqn)),
+            _ => false,
+        })
+    {
+        out.push('\n');
+        out.push_str(&crate::native::leaf_imports(body.leaf.segments.len()));
+    }
+
     // The `BamlError` / `BamlPanic` wrappers and optional-argument sentinel
     // are defined in `baml_bridge` and
     // re-exported on the top-level `baml` builtins package so user code can
@@ -1868,7 +1905,12 @@ pub(crate) fn render_leaf_body(body: &LeafBody, callable_child_names: &BTreeSet<
     if !runtime_reexports.is_empty() {
         out.push('\n');
         for (symbol, _) in runtime_reexports {
-            out.push_str(&render_symbol(symbol, &body.leaf, body.names.clone()));
+            out.push_str(&render_symbol(
+                symbol,
+                &body.leaf,
+                body.names.clone(),
+                body.native.as_deref(),
+            ));
         }
     }
 
@@ -1887,7 +1929,7 @@ pub(crate) fn render_leaf_body(body: &LeafBody, callable_child_names: &BTreeSet<
         if is_media_reexport(sym) {
             continue;
         }
-        let body_text = render_symbol(sym, &body.leaf, body.names.clone());
+        let body_text = render_symbol(sym, &body.leaf, body.names.clone(), body.native.as_deref());
         if body_text.is_empty() {
             continue;
         }

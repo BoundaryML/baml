@@ -1,0 +1,160 @@
+package baml_go
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// A package generated with `backend = "native"` keeps the call surface of
+// the default back end, including `...CallOption` parameters and the
+// `With<Function><Param>` setters of optional arguments. Its setters record
+// the typed Go value with NativeArgument instead of an Input, and its
+// function bodies read them back with NativeArguments. Options only the
+// default back end understands (WithTypeArg, WithArgument,
+// WithInvocationOptions with a trace or cancel token) are reported as
+// errors rather than ignored; a WithInvocationOptions timeout becomes a
+// deadline of the call.
+
+// NativeArgument records the value of optional argument param of function
+// (its BAML name, `user.f`) for a package generated with the native back
+// end. The option belongs to that function: NativeArguments of another
+// function reports it.
+func NativeArgument(function, param string, value any) CallOption {
+	return func(options *callOptions) {
+		if options.native == nil {
+			options.native = map[string]any{}
+		}
+		options.native[function+"\x00"+param] = value
+	}
+}
+
+// ErrOptionNotNative is returned for a call option the native back end
+// cannot honour.
+var ErrOptionNotNative = errors.New("this call option is not supported by the native BAML back end")
+
+// NativeArguments applies options for a call of function and returns the
+// optional arguments they set, by parameter name, and the timeout of a
+// WithInvocationOptions (zero when none). nil options are skipped, like the
+// default back end does. An option of another function is a BAML
+// InvalidArgument error; a trace or cancel token in the controls is not
+// supported yet.
+func NativeArguments(function string, options []CallOption) (map[string]any, time.Duration, error) {
+	arguments, timeout, cancel, err := NativeCallOptions(function, options)
+	if err == nil && len(cancel) > 0 {
+		return nil, 0, ErrOptionNotNative
+	}
+	return arguments, timeout, err
+}
+
+// NativeCallOptions is NativeArguments with the call's cancel tokens: the
+// owners of the native library handles of the WithOptions cancel token
+// (nil when none), which the native runtime sends with the call.
+func NativeCallOptions(function string, options []CallOption) (map[string]any, time.Duration, []any, error) {
+	if len(options) == 0 {
+		return nil, 0, nil, nil
+	}
+	collected := callOptions{arguments: map[string]Input{}}
+	for _, option := range options {
+		if option != nil {
+			option(&collected)
+		}
+	}
+	if collected.err != nil {
+		return nil, 0, nil, collected.err
+	}
+	if len(collected.arguments) > 0 || len(collected.typeArgs) > 0 {
+		return nil, 0, nil, ErrOptionNotNative
+	}
+	timeout, cancel, err := nativeControls(&collected)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	var arguments map[string]any
+	for key, value := range collected.native {
+		owner, param, _ := strings.Cut(key, "\x00")
+		if owner != function {
+			message := fmt.Sprintf("extra arguments: %s (an option of %s passed to %s)", param, owner, function)
+			return nil, 0, nil, &BamlError{
+				Kind: "error", ClassName: "baml.errors.InvalidArgument",
+				Message: message, Value: map[string]any{"message": message},
+			}
+		}
+		if arguments == nil {
+			arguments = map[string]any{}
+		}
+		arguments[param] = value
+	}
+	return arguments, timeout, cancel, nil
+}
+
+// NativeArgumentTypeError is the error for an optional argument whose value
+// does not have the parameter's Go type (an option built for another
+// function's parameter of the same name).
+func NativeArgumentTypeError(function, param string, value any) error {
+	message := fmt.Sprintf("argument %q of %s: a Go %T does not have the parameter's type", param, function, value)
+	return &BamlError{
+		Kind: "error", ClassName: "baml.errors.TypeMismatch",
+		Message: message, Value: map[string]any{"message": message},
+	}
+}
+
+func inputSet(value Input) bool {
+	return value.value != nil || value.deferred != nil || value.err != nil
+}
+
+// nativePayload is a thrown BAML value as the native library sent it
+// (self-describing bytes) and the host values it carries.
+type nativePayload struct {
+	bytes []byte
+	held  any
+}
+
+// NewNativeBamlError is the error a package generated with the native back
+// end returns for a thrown or panicking BAML value. It keeps the value's
+// bytes, so a callback that returns the error (or panics with it) throws the
+// same value on, as with the default back end.
+func NewNativeBamlError(kind, className, message string, value any, payload []byte, held any) error {
+	failure := &BamlError{Kind: kind, ClassName: className, Message: message, Value: value}
+	if payload != nil {
+		failure.native = &nativePayload{bytes: payload, held: held}
+	}
+	return failure
+}
+
+// NativeErrorPayload reports the bytes, host values and kind ("error" or
+// "panic") of a BAML error the native back end returned (err itself, or an
+// error type embedding BamlError, as the default back end tells them apart).
+func NativeErrorPayload(err error) ([]byte, any, string, bool) {
+	carrier, ok := err.(bamlErrorCarrier)
+	if !ok {
+		return nil, nil, "", false
+	}
+	failure := carrier.bamlError()
+	if failure == nil || failure.native == nil {
+		return nil, nil, "", false
+	}
+	return failure.native.bytes, failure.native.held, failure.Kind, true
+}
+
+// NativeThrownType reports the Go type of the value of an error made by
+// Throw (the native back end checks the declared type itself).
+func NativeThrownType(err error) (string, bool) {
+	thrown, ok := err.(thrownByCallback)
+	if !ok {
+		return "", false
+	}
+	return thrown.thrownGoType().String(), true
+}
+
+// NativeOpaqueValue is a Value holding the owner of a handle a native
+// library issued, for the BAMLDecode method of a generated opaque wrapper
+// (which keeps it as its OpaqueHandle).
+func NativeOpaqueValue(owner any) Value { return Value{native: owner} }
+
+// NativeOpaqueInputOwner reports the owner of a native handle that an
+// opaque wrapper's BAMLInput carries.
+func NativeOpaqueInputOwner(input Input) (any, bool) {
+	return input.native, input.native != nil
+}

@@ -122,8 +122,8 @@ struct GeneratorDef {
     /// another. Other generators leave this unset.
     sdk_import_path: Option<String>,
     max_typed_union_arity: usize,
-    /// `backend`: which runtime the SDK calls. Only Rust has the native
-    /// back end on this branch.
+    /// `backend`: which runtime the SDK calls. Python, TypeScript (Node), Go
+    /// and Rust have the native back end.
     backend: Backend,
 }
 
@@ -479,6 +479,22 @@ impl GenerateArgs {
             let mut identifier_renames = Vec::new();
             let mut rust_renames: Vec<sdkgen_rust::Rename> = Vec::new();
             let generated: Vec<(PathBuf, Vec<u8>)> = match generator.output_type {
+                OutputType::PythonPydantic | OutputType::PythonPydanticV1
+                    if generator.backend == Backend::Native =>
+                {
+                    let generated = sdkgen_python_pydantic2::generate_native(
+                        &pool,
+                        &user_baml_files,
+                        generator.naming_convention,
+                    );
+                    identifier_renames = generated.renames;
+                    report_skipped(&reporter, "Python (native)", &generated.skipped, self.show_all_skips);
+                    generated
+                        .files
+                        .into_iter()
+                        .map(|(path, content)| (path, content.into_bytes()))
+                        .collect()
+                }
                 OutputType::PythonPydantic | OutputType::PythonPydanticV1 => {
                     let generated = sdkgen_python_pydantic2::generate_with_bytecode_and_metadata_and_source_files(
                         &pool,
@@ -492,6 +508,23 @@ impl GenerateArgs {
                     .into_iter()
                     .map(|(path, content)| (path, content.into_bytes()))
                     .collect()
+                }
+                OutputType::TypescriptNode if generator.backend == Backend::Native => {
+                    let generated = sdkgen_typescript_shared::sdkgen_typescript::generate_native(
+                        &pool,
+                        generator.naming_convention,
+                    );
+                    report_skipped(
+                        &reporter,
+                        "TypeScript (native)",
+                        &generated.skipped,
+                        self.show_all_skips,
+                    );
+                    generated
+                        .files
+                        .into_iter()
+                        .map(|(path, content)| (path, content.into_bytes()))
+                        .collect()
                 }
                 OutputType::TypescriptNode => {
                     sdkgen_typescript_shared::sdkgen_typescript::to_source_code_with_bytecode_and_metadata(
@@ -550,10 +583,14 @@ impl GenerateArgs {
                         .collect()
                 }
                 OutputType::Go => {
-                    let generated = sdkgen_go::try_to_source_code_with_bytecode_and_metadata_and_options(
+                    // `baml pack --native --shared` names the library after the
+                    // project; the native package looks for that name.
+                    let library_name =
+                        crate::project_load::resolve_project_name(cx.project_dir.as_deref()).ok();
+                    let generated = sdkgen_go::try_to_source_code_with_backend(
                         &pool,
                         &baml_bytecode,
-                        &embedded_baml_toml,
+                        Some(&embedded_baml_toml),
                         &sdkgen_go::GoGenOptions {
                             naming_convention: generator.naming_convention,
                             sdk_import_path: generator
@@ -566,6 +603,8 @@ impl GenerateArgs {
                                 .unwrap_or(sdkgen_go::DEFAULT_PACKAGE_NAME),
                             max_typed_union_arity: generator.max_typed_union_arity,
                         },
+                        generator.backend,
+                        library_name.as_deref(),
                     )
                     .map_err(|error| anyhow!("failed to generate Go SDK: {error}"))?;
                     report_skipped(&reporter, "Go", &generated.warnings, self.show_all_skips);
@@ -852,12 +891,23 @@ fn discover_generators(root: &Path) -> (Vec<GeneratorDef>, Vec<Diagnostic>) {
         let backend = match generator.backend.as_ref() {
             None => Backend::Bridge,
             Some(value) => match value.get_ref().parse::<Backend>() {
-                Ok(Backend::Native) if !matches!(output_type, Some(OutputType::Rust) | None) => {
+                Ok(Backend::Native)
+                    if !matches!(
+                        output_type,
+                        Some(
+                            OutputType::PythonPydantic
+                                | OutputType::PythonPydanticV1
+                                | OutputType::TypescriptNode
+                                | OutputType::Go
+                                | OutputType::Rust
+                        ) | None
+                    ) =>
+                {
                     diags.push(
                         Diagnostic::error(
                             DiagnosticId::InvalidGeneratorPropertyValue,
                             format!(
-                                "generator `{name}`: `backend = \"native\"` is supported for \"rust\" only"
+                                "generator `{name}`: `backend = \"native\"` is supported for \"python/pydantic\", \"typescript/node\", \"go\" and \"rust\" only"
                             ),
                         )
                         .with_primary(
