@@ -41,18 +41,25 @@
 //! the decoder for what it read and did not keep, and from [`ReplySlot`] for
 //! a reply nobody reads (its task stopped waiting).
 //!
-//! The call a host call names is the one that created the closure (its
-//! captured id): this base has no per-task call tag (the old library used
-//! the running call of the task).
+//! The call a host call names is the call running the code: the call whose
+//! task, or a task it spawned, calls the host function, whichever call
+//! created the closure. This base has no per-task call tag, so the library
+//! keeps one: the decoder tags a call's task when it reads its arguments
+//! ([`tag_running_call`]), and the scheduler's spawn hook gives every child
+//! its parent's tag. A task with no tag (none can call a host function
+//! today) falls back to the call that created the closure.
 
-use std::sync::{Arc, Mutex, RwLock};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, RwLock},
+};
 
 use bex2_abi::{OSWorker, value_layout};
 use bex2_heap_types::{
     CalleeLayout, ClassObject, ClosureObject, EntryPoint, ObjectHeader, ObjectLayout,
     PackageObject, ThinPtr, Value,
 };
-use bex2_scheduler::{BexTask, Scheduler};
+use bex2_scheduler::{BexTask, Scheduler, TelemetryHooks};
 
 use crate::{
     decode::{Inputs, Reply, decode_reply},
@@ -395,6 +402,66 @@ fn capture(closure: Value, i: usize) -> Option<Value> {
     }
 }
 
+/// The call each task runs code for, by task slot address (see the module doc).
+static TAGS: Mutex<Option<HashMap<usize, u64>>> = Mutex::new(None);
+/// The scheduler the spawn hook is installed on (its address).
+static HOOKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn tags() -> std::sync::MutexGuard<'static, Option<HashMap<usize, u64>>> {
+    TAGS.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The spawn hook: a child runs code for its parent's call.
+fn on_task_spawn(parent: *mut BexTask, child: *mut BexTask) {
+    let mut t = tags();
+    let map = t.get_or_insert_with(HashMap::new);
+    match map.get(&(parent as usize)).copied() {
+        Some(call) => {
+            map.insert(child as usize, call);
+        }
+        None => {
+            map.remove(&(child as usize));
+        }
+    }
+}
+
+/// Tags the task running on `cx` (a call's own task, when the decoder reads
+/// its arguments) as running code for `call`, and makes sure the spawn hook
+/// that passes the tag on to its children is installed.
+pub fn tag_running_call(cx: &mut Cx, call: u64) {
+    let task = current_task(cx);
+    if task.is_null() {
+        return;
+    }
+    let w = cx.worker();
+    let sched: Option<*const Scheduler> = Scheduler::from_worker(w).map(std::ptr::from_ref);
+    if let Some(s) = sched
+        && HOOKED.swap(s as usize, std::sync::atomic::Ordering::AcqRel) != s as usize
+    {
+        // Installing waits for a running collection to end: in the native
+        // state, so that collection does not wait for this worker.
+        let _native = w.native_guard();
+        // SAFETY: the scheduler outlives its workers.
+        unsafe { &*s }.set_telemetry_hooks(TelemetryHooks {
+            on_task_spawn: Some(on_task_spawn),
+            ..TelemetryHooks::default()
+        });
+    }
+    tags()
+        .get_or_insert_with(HashMap::new)
+        .insert(task as usize, call);
+}
+
+/// The call the task on `cx` runs code for, if tagged.
+fn running_call(cx: &mut Cx) -> Option<u64> {
+    let task = current_task(cx);
+    if task.is_null() {
+        return None;
+    }
+    tags().as_ref()?.get(&(task as usize)).copied()
+}
+
 /// Raises the scheduler's cancellation exception in the task on `cx`.
 fn raise_cancelled(cx: &mut Cx) -> *mut OSWorker {
     let w = cx.worker();
@@ -577,7 +644,8 @@ fn call_host(cx: &mut Cx, all: &[Value], out: *mut Value) -> *mut OSWorker {
     let (Some(host_fn), Some(sig), Some(call)) = (int(0), int(1), int(2)) else {
         return raise_cancelled(cx);
     };
-    let (host_fn, call) = (host_fn as u64, call as u64);
+    let host_fn = host_fn as u64;
+    let call = running_call(cx).unwrap_or(call as u64);
     let Some(fn_ty) = reg
         .sigs
         .lock()
@@ -667,7 +735,35 @@ fn call_host(cx: &mut Cx, all: &[Value], out: *mut Value) -> *mut OSWorker {
         call,
         at: answer.pinned.at,
     };
-    let r = decode_reply(&inputs, cx, &fn_ty, answer.status, &answer.bytes);
+    if answer.status == REPLY_THREW && fn_ty.throws == crate::program::Ty::Never {
+        // Accepted bytes never decoded: their ids are reported.
+        slot.report(&answer.found);
+        return violation(
+            &reg,
+            cx,
+            call,
+            Violation {
+                message: format!(
+                    "host function {host_fn}: the host threw, and the function type declares \
+                     no throws"
+                ),
+                violation: true,
+                ..Violation::default()
+            },
+        );
+    }
+    let r = decode_reply(&inputs, cx, &fn_ty, answer.status, &answer.bytes).map_err(|e| {
+        // What was refused, in the old library's words.
+        match answer.status {
+            REPLY_RETURNED => format!("the host's result does not fit the declared type: {e}"),
+            REPLY_THREW => {
+                format!("the host's thrown value does not fit the declared type: {e}")
+            }
+            REPLY_PANIC => format!("the host's panic: {e}"),
+            REPLY_HOST_ERROR => e,
+            other => format!("the host replied with unknown status {other}"),
+        }
+    });
     match r {
         // SAFETY: `out` is the closure call's result slot; nothing allocated
         // since `v` was built.

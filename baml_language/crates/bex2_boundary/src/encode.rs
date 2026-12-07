@@ -26,7 +26,7 @@ use bex2_heap_types::{
 };
 
 use crate::{
-    decode::bigint_is_literal,
+    decode::{DEEP_DEPTH, bigint_is_literal, off_deep_stack, on_deep_stack},
     format::{MAX_DEPTH, Writer, dyn_tag, handle_kind},
     handles::{HandleTable, Origin},
     hostvalue::{HostValueHold, host_value_hold, host_value_token},
@@ -431,6 +431,9 @@ impl Enc<'_> {
 
     /// `v` as a value of declared type `ty`, in the typed form.
     fn typed(&mut self, ty: &Ty, v: Value, depth: usize) -> Result<(), String> {
+        if depth == DEEP_DEPTH && off_deep_stack() {
+            return on_deep_stack(|| self.typed(ty, v, depth));
+        }
         if depth >= MAX_DEPTH {
             return Err(nested());
         }
@@ -628,6 +631,9 @@ impl Enc<'_> {
     /// element types; anywhere else (and a value no member takes) as
     /// [`Self::dynamic`] writes it.
     fn dynamic_as(&mut self, v: Value, ty: &Ty, depth: usize) -> Result<(), String> {
+        if depth == DEEP_DEPTH && off_deep_stack() {
+            return on_deep_stack(|| self.dynamic_as(v, ty, depth));
+        }
         if depth >= MAX_DEPTH {
             return Err(nested());
         }
@@ -679,6 +685,9 @@ impl Enc<'_> {
 
     /// `v` in the self-describing form.
     fn dynamic(&mut self, v: Value, depth: usize) -> Result<(), String> {
+        if depth == DEEP_DEPTH && off_deep_stack() {
+            return on_deep_stack(|| self.dynamic(v, depth));
+        }
         if depth >= MAX_DEPTH {
             return Err(nested());
         }
