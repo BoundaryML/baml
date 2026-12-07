@@ -291,3 +291,14 @@ function kind_of(x: unknown) -> bool throws never {
 
 // A generic function a host instantiates with a recursive alias.
 function ident<T>(x: T) -> T throws never { x }
+
+// Generic signatures a host instantiates: the scanner reads them as the
+// decoder does (`T?` with T = `int?` is one presence byte).
+function g_opt<T>(n: int, x: T?, h: unknown) -> T? throws never { x }
+function g_or_int<T>(n: int, x: T | int, h: unknown) -> T | int throws never { x }
+function g_list<T>(n: int, x: T[], h: unknown) -> T[] throws never { x }
+function g_box<T>(n: int, x: Box<T>, h: unknown) -> Box<T> throws never { x }
+class OptBox<T> {
+    value: T?,
+}
+function g_optbox<T>(n: int, x: OptBox<T>, h: unknown) -> OptBox<T> throws never { x }

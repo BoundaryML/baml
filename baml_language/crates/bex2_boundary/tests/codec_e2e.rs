@@ -89,6 +89,11 @@ impl W {
     fn str(self, s: &str) -> Self {
         self.blob(s.as_bytes())
     }
+    /// Bytes as they are (an encoded value).
+    fn raw(mut self, b: &[u8]) -> Self {
+        self.0.extend_from_slice(b);
+        self
+    }
     fn bytes(self) -> Vec<u8> {
         self.0
     }
@@ -2431,4 +2436,87 @@ fn type_arguments_naming_a_recursive_alias_are_checked_at_every_depth() {
     let (rc, _, msg) = instantiate(&h, "ident", r#"[{"kind": "alias", "name": "nope"}]"#);
     assert_ne!(rc, OK);
     assert!(msg.contains("unknown recursive alias `nope`"), "{msg}");
+}
+
+/// Instantiated signatures: the scanner and the decoder substitute alike
+/// (the README's flat rules: `T?` with T = `int?` is one presence byte, `T |
+/// int` with T = `int` is `int`). Accepted calls run the debug cross check
+/// with a host value token after the instantiated value; a call refused at
+/// its first argument reports that token only if the scanner walked the
+/// instantiated value as the decoder would have.
+#[test]
+fn scanner_agrees_with_the_decoder_on_instantiated_signatures() {
+    let (_g, h) = host();
+    let int = r#"{"kind": "int"}"#;
+    let opt_int = r#"{"kind": "optional", "of": {"kind": "int"}}"#;
+    let union = r#"{"kind": "union", "members": [{"kind": "int"}, {"kind": "string"}]}"#;
+    let cases: Vec<(&str, String, Vec<u8>)> = vec![
+        // T? with T = int?: present, then absent.
+        (
+            "g_opt",
+            format!("[{opt_int}]"),
+            W::new().u8(1).i64(7).bytes(),
+        ),
+        ("g_opt", format!("[{opt_int}]"), vec![0]),
+        // T | int with T = int: a plain int.
+        ("g_or_int", format!("[{int}]"), W::new().i64(9).bytes()),
+        // T[] with T = int | string: members self-describing.
+        (
+            "g_list",
+            format!("[{union}]"),
+            W::new().u32(2).u8(2).i64(1).u8(4).str("s").bytes(),
+        ),
+        // Box<T> with T = int?: its field is one presence byte.
+        (
+            "g_box",
+            format!("[{opt_int}]"),
+            W::new().u8(1).i64(5).bytes(),
+        ),
+        ("g_box", format!("[{opt_int}]"), vec![0]),
+        // OptBox<T> (field `T?`) with T = int?: still one presence byte.
+        (
+            "g_optbox",
+            format!("[{opt_int}]"),
+            W::new().u8(1).i64(6).bytes(),
+        ),
+        ("g_optbox", format!("[{opt_int}]"), vec![0]),
+    ];
+    for (i, (name, targs, x)) in cases.into_iter().enumerate() {
+        let (rc, id, msg) = instantiate(&h, name, &targs);
+        assert_eq!(rc, OK, "{name}{targs}: {msg}");
+        let args = |token: u64, n_present: bool| {
+            let mut w = if n_present {
+                W::new().arg().i64(1)
+            } else {
+                W::new().omit()
+            };
+            w = w.arg().raw(&x).arg().u8(17).u64(token);
+            w.bytes()
+        };
+        let r = sync_id(&h, id, &args(100 + i as u64, true));
+        assert_eq!(r.0, RETURNED, "{name}{targs} case {i}: {}", text(&r));
+        // Results write a union member in the member-index form.
+        let want = if name == "g_list" {
+            W::new().u32(2).u32(0).i64(1).u32(1).str("s").bytes()
+        } else {
+            x.clone()
+        };
+        assert_eq!(r.1, want, "{name}{targs} case {i}: the value comes back");
+        // Refused at its first argument: the scanner finds the token after
+        // the instantiated value.
+        let token = 200 + i as u64;
+        let r = sync_id(&h, id, &args(token, false));
+        assert_eq!(r.0, REFUSED, "{name}{targs} case {i}");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut seen = false;
+        while !seen && std::time::Instant::now() < deadline {
+            if let Some((ev, _)) = h.s.next_event(std::time::Duration::from_millis(200)) {
+                seen = ev.kind == 5 && ev.host_fn == token;
+            }
+        }
+        assert!(
+            seen,
+            "{name}{targs} case {i}: token {token} of a refused call not reported"
+        );
+    }
 }

@@ -183,29 +183,17 @@ pub fn can_hold_ids(program: &Program, ty: &Ty) -> bool {
     walk(program, ty, &mut HashSet::new())
 }
 
-/// `ty` with every `TypeParam(i)` replaced by `args[i]` (left as it is when
-/// `args` has no such entry).
+/// `ty` with every `TypeParam(i)` replaced by `args[i]`: the one
+/// substitution of the library ([`Program::substitute`]), which normalises
+/// as the README's flat rules say (an optional of an optional is one
+/// optional, a union that collapses to one member is that member), so the
+/// codec and the scanner read an instantiated type exactly as `describe`
+/// and derived functions state it.
 pub fn substitute(ty: &Ty, args: &[Ty]) -> Ty {
     if args.is_empty() {
         return ty.clone();
     }
-    let s = |t: &Ty| substitute(t, args);
-    match ty {
-        Ty::TypeParam(i) => args.get(*i as usize).cloned().unwrap_or(Ty::TypeParam(*i)),
-        Ty::List(t) => Ty::List(Box::new(s(t))),
-        Ty::Optional(t) => Ty::Optional(Box::new(s(t))),
-        Ty::Map(k, v) => Ty::Map(Box::new(s(k)), Box::new(s(v))),
-        Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(s).collect()),
-        Ty::Union(ts) => crate::program::flatten(ts.iter().map(s).collect()),
-        Ty::Generic(id, a) => Ty::Generic(*id, a.iter().map(s).collect()),
-        Ty::Function(f) => Ty::Function(Box::new(FnTy {
-            params: f.params.iter().map(s).collect(),
-            ret: s(&f.ret),
-            throws: s(&f.throws),
-        })),
-        Ty::Future(v, e) => Ty::Future(Box::new(s(v)), Box::new(s(e))),
-        other => other.clone(),
-    }
+    Program::substitute(ty, args)
 }
 
 struct Scan<'p, 'a> {
@@ -510,5 +498,35 @@ pub fn flat_view(ty: &Ty) -> (&[Ty], bool) {
         Ty::Union(ms) => (ms.as_slice(), false),
         Ty::Null => (&[], true),
         other => (std::slice::from_ref(other), false),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The scanner's substitution is the library's: one presence byte for
+    /// `T?` with T = `int?`, a collapsed union for `T | int` with T = `int`.
+    #[test]
+    fn substitution_normalises_like_the_type_model() {
+        let opt = |t: Ty| Ty::Optional(Box::new(t));
+        let t = opt(Ty::TypeParam(0));
+        assert_eq!(substitute(&t, &[opt(Ty::Int)]), opt(Ty::Int));
+        let u = Ty::Union(vec![Ty::TypeParam(0), Ty::Int]);
+        assert_eq!(substitute(&u, &[Ty::Int]), Ty::Int);
+        let l = Ty::List(Box::new(Ty::TypeParam(0)));
+        let union = Ty::Union(vec![Ty::Int, Ty::String]);
+        assert_eq!(
+            substitute(&l, std::slice::from_ref(&union)),
+            Ty::List(Box::new(union))
+        );
+        for ty in [t, u, l] {
+            for arg in [opt(Ty::Int), Ty::Int, opt(opt(Ty::String))] {
+                assert_eq!(
+                    substitute(&ty, std::slice::from_ref(&arg)),
+                    Program::substitute(&ty, &[arg])
+                );
+            }
+        }
     }
 }
