@@ -2596,6 +2596,46 @@ fn instantiation_from_many_threads_gives_one_id() {
     );
 }
 
+/// A derived id is never reused in the process: one from before a restart
+/// is refused as unknown, saying so, and instantiating again gives a new id.
+#[test]
+fn derived_ids_are_not_reused_after_a_restart() {
+    let h = Host::load(&pack("lib_generics_restart", "library_generics.baml"), true);
+    let (a, _) = h.instantiate("first", &format!("[{INT}]"));
+    let (b, _) = h.instantiate("first", &format!("[{STRING}]"));
+    assert_eq!(
+        h.sync_id(a, &ints_list(&[1]).bytes_arg()),
+        (RETURNED, i64b(1))
+    );
+    h.shutdown();
+    assert_eq!(h.init(), OK);
+    let r = h.sync_id(a, &ints_list(&[1]).bytes_arg());
+    assert_eq!(r.0, REFUSED);
+    assert!(
+        text(&r).contains("instantiated before a restart"),
+        "{}",
+        text(&r)
+    );
+    let (a2, _) = h.instantiate("first", &format!("[{INT}]"));
+    assert!(a2 != a && a2 != b, "{a} {b} {a2}");
+    assert_eq!(
+        h.sync_id(a2, &ints_list(&[2]).bytes_arg()),
+        (RETURNED, i64b(2))
+    );
+    let c = unsafe {
+        let x = ints_list(&[3]).bytes_arg();
+        (h.call_fn)(0, b, x.as_ptr(), x.len(), 0)
+    };
+    let r = h.wait(c, Duration::from_secs(30));
+    assert_eq!(r.0, REFUSED);
+    assert!(
+        text(&r).contains("instantiated before a restart"),
+        "{}",
+        text(&r)
+    );
+    h.shutdown();
+}
+
 #[test]
 fn instantiation_refusals() {
     let h = generics_host();
@@ -2673,6 +2713,241 @@ impl W {
         v.extend(self.0);
         v
     }
+}
+
+// ============================================================================
+// Call options: cancel tokens (target kind | 0x100)
+// ============================================================================
+
+const TARGET_OPTIONS: u32 = 0x100;
+
+/// An options block with cancel tokens (bit 0), then `args`.
+fn with_tokens(tokens: &[u64], args: &[u8]) -> Vec<u8> {
+    let mut w = W::new().u32(1).u32(tokens.len() as u32);
+    for t in tokens {
+        w = w.u64(*t);
+    }
+    let mut v = w.bytes();
+    v.extend_from_slice(args);
+    v
+}
+
+impl Host {
+    fn new_token(&self) -> u64 {
+        self.handle_from("baml.spawn.CancelToken.new", &[])
+    }
+
+    fn cancel_token(&self, token: u64) {
+        let (st, _) = self.sync(
+            "baml.spawn.CancelToken.cancel",
+            &W::new().arg().u64(token).bytes(),
+        );
+        assert_eq!(st, RETURNED);
+    }
+
+    fn token_cancelled(&self, token: u64) -> bool {
+        let (st, b) = self.sync(
+            "baml.spawn.CancelToken.is_cancelled",
+            &W::new().arg().u64(token).bytes(),
+        );
+        assert_eq!(st, RETURNED);
+        b == [1]
+    }
+
+    /// `call` of `name` with cancel tokens.
+    fn call_with_tokens(&self, name: &str, tokens: &[u64], args: &[u8]) -> u64 {
+        let a = with_tokens(tokens, args);
+        let id = unsafe { (self.call_fn)(TARGET_OPTIONS, self.id(name), a.as_ptr(), a.len(), 0) };
+        assert_ne!(id, 0);
+        id
+    }
+
+    fn sync_with_tokens(&self, name: &str, tokens: &[u64], args: &[u8]) -> (u32, Vec<u8>) {
+        self.sync_raw(TARGET_OPTIONS, self.id(name), &with_tokens(tokens, args), 0)
+    }
+}
+
+#[test]
+fn describe_lists_capabilities_and_the_cancel_token() {
+    let h = main_host();
+    assert_eq!(
+        h.describe["capabilities"],
+        json!(["instantiate", "call_options"])
+    );
+    for m in ["new", "any", "cancel", "is_cancelled"] {
+        assert!(
+            h.ids.contains_key(&format!("baml.spawn.CancelToken.{m}")),
+            "{m}"
+        );
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn a_cancel_token_cancels_the_calls_passed_with_it() {
+    let h = main_host();
+    // Async: cancelling the token (its own BAML method) cancels the call.
+    let t = h.new_token();
+    let c = h.call_with_tokens("nap", &[t], &int_arg(60_000));
+    thread::sleep(Duration::from_millis(50));
+    let start = Instant::now();
+    h.cancel_token(t);
+    assert_eq!(h.wait(c, Duration::from_secs(30)), (CANCELLED, Vec::new()));
+    assert!(start.elapsed() < Duration::from_secs(5));
+    // Sync, cancelled from another thread while call_sync blocks.
+    let t2 = h.new_token();
+    let h2 = Arc::clone(&h);
+    let timer = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(50));
+        h2.cancel_token(t2);
+    });
+    let start = Instant::now();
+    assert_eq!(
+        h.sync_with_tokens("nap", &[t2], &int_arg(60_000)).0,
+        CANCELLED
+    );
+    assert!(start.elapsed() < Duration::from_secs(5));
+    timer.join().unwrap();
+    // One token for several calls: all are cancelled.
+    let t3 = h.new_token();
+    let cs: Vec<u64> = (0..5)
+        .map(|_| h.call_with_tokens("nap", &[t3], &int_arg(60_000)))
+        .collect();
+    thread::sleep(Duration::from_millis(50));
+    h.cancel_token(t3);
+    for c in cs {
+        assert_eq!(h.wait(c, Duration::from_secs(30)).0, CANCELLED);
+    }
+    // A token already cancelled: the call starts cancelled, sync and async,
+    // even one that never waits.
+    assert_eq!(
+        h.sync_with_tokens("echo_int", &[t], &int_arg(1)).0,
+        CANCELLED
+    );
+    let c = h.call_with_tokens("echo_int", &[t], &int_arg(1));
+    assert_eq!(h.wait(c, Duration::from_secs(30)).0, CANCELLED);
+    // One direction only: cancelling the call leaves the token as it was.
+    let t4 = h.new_token();
+    let c = h.call_with_tokens("nap", &[t4], &int_arg(60_000));
+    thread::sleep(Duration::from_millis(50));
+    assert_eq!(h.cancel(c), OK);
+    assert_eq!(h.wait(c, Duration::from_secs(30)).0, CANCELLED);
+    assert!(!h.token_cancelled(t4));
+    // A composite token (CancelToken.any) and two tokens on one call: any
+    // source cancels the call; the call's token cancels none of them.
+    let (a, b) = (h.new_token(), h.new_token());
+    let any = h.handle_from(
+        "baml.spawn.CancelToken.any",
+        &W::new().arg().u32(2).u64(a).u64(b).bytes(),
+    );
+    let c1 = h.call_with_tokens("nap", &[any], &int_arg(60_000));
+    let c2 = h.call_with_tokens("nap", &[t4, b], &int_arg(60_000));
+    thread::sleep(Duration::from_millis(50));
+    h.cancel_token(b);
+    assert_eq!(h.wait(c1, Duration::from_secs(30)).0, CANCELLED);
+    assert_eq!(h.wait(c2, Duration::from_secs(30)).0, CANCELLED);
+    assert!(!h.token_cancelled(a));
+    assert!(!h.token_cancelled(t4));
+    // Cancelling from BAML code (a function that cancels the token it gets)
+    // reaches a call passed the same token.
+    let t5 = h.new_token();
+    let c = h.call_with_tokens("nap", &[t5], &int_arg(60_000));
+    thread::sleep(Duration::from_millis(50));
+    assert_eq!(
+        h.sync("cancel_it", &W::new().arg().u64(t5).bytes()).0,
+        RETURNED
+    );
+    assert_eq!(h.wait(c, Duration::from_secs(30)).0, CANCELLED);
+    // A call that computes past the token's cancellation returns its value.
+    let t6 = h.new_token();
+    let n = 300_000_000;
+    let c = h.call_with_tokens("spin", &[t6], &int_arg(n));
+    thread::sleep(Duration::from_millis(50));
+    h.cancel_token(t6);
+    assert_eq!(
+        h.wait(c, Duration::from_secs(120)),
+        (RETURNED, i64b(spin_value(n)))
+    );
+    // A function value called with a token.
+    let napper = h.handle_from("make_napper", &[]);
+    let t7 = h.new_token();
+    let bytes = with_tokens(&[t7], &dyn_ints(&[60_000]));
+    let c = unsafe { (h.call_fn)(1 | TARGET_OPTIONS, napper, bytes.as_ptr(), bytes.len(), 0) };
+    thread::sleep(Duration::from_millis(50));
+    h.cancel_token(t7);
+    assert_eq!(h.wait(c, Duration::from_secs(30)).0, CANCELLED);
+    // The token handle may be released once the call function returned.
+    let t8 = h.new_token();
+    let c = h.call_with_tokens("nap", &[t8], &int_arg(20));
+    assert_eq!(h.release(t8), OK);
+    assert_eq!(h.wait(c, Duration::from_secs(30)), (RETURNED, i64b(20)));
+    for x in [t, t2, t3, t4, a, b, any, t5, t6, napper, t7] {
+        assert_eq!(h.release(x), OK);
+    }
+}
+
+#[test]
+fn call_option_refusals() {
+    let h = main_host();
+    let t = h.new_token();
+    // Options with no cancel token: an ordinary call.
+    let plain = W::new()
+        .u32(0)
+        .bytes()
+        .into_iter()
+        .chain(int_arg(4))
+        .collect::<Vec<u8>>();
+    assert_eq!(
+        h.sync_raw(TARGET_OPTIONS, h.id("echo_int"), &plain, 0),
+        (RETURNED, i64b(4))
+    );
+    let refused = |bytes: Vec<u8>, want: &str| {
+        let r = h.sync_raw(TARGET_OPTIONS, h.id("echo_int"), &bytes, 0);
+        assert_eq!(r.0, REFUSED, "{want}");
+        assert!(
+            text(&r).contains(want),
+            "expected `{want}` in `{}`",
+            text(&r)
+        );
+        let c = unsafe {
+            (h.call_fn)(
+                TARGET_OPTIONS,
+                h.id("echo_int"),
+                bytes.as_ptr(),
+                bytes.len(),
+                0,
+            )
+        };
+        let r = h.wait(c, Duration::from_secs(30));
+        assert_eq!(r.0, REFUSED, "{want}");
+        assert!(
+            text(&r).contains(want),
+            "expected `{want}` in `{}`",
+            text(&r)
+        );
+    };
+    // An option bit the library does not know is refused, never skipped.
+    refused(
+        W::new().u32(0b101).bytes(),
+        "call option bit 2 is not known",
+    );
+    refused(W::new().u32(1).bytes(), "cancel token count");
+    refused(W::new().u32(1).u32(3).u64(t).bytes(), "do not fit");
+    // A handle that is not a CancelToken, or a released one.
+    let f = h.handle_from("make_adder", &int_arg(1));
+    refused(
+        with_tokens(&[f], &int_arg(1)),
+        "is not a baml.spawn.CancelToken",
+    );
+    let gone = h.new_token();
+    assert_eq!(h.release(gone), OK);
+    refused(with_tokens(&[gone], &int_arg(1)), "unknown or released");
+    refused(
+        with_tokens(&[0x1234_5678], &int_arg(1)),
+        "unknown or released",
+    );
+    assert_eq!(h.release(f), OK);
+    assert_eq!(h.release(t), OK);
 }
 
 // ============================================================================
