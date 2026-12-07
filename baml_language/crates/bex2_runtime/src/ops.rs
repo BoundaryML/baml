@@ -3726,12 +3726,26 @@ unsafe fn is_type_realized_decoded(
             matches!(decoded, DecodedVal::OtherObj(l) if is_callable_layout(*l))
         }
         RealizedTy::Future(..) => unsafe { is_type_realized(w, val, ty, depth) },
-        RealizedTy::Class(head, _args) => {
+        RealizedTy::Class(head, args) => {
             let DecodedVal::Instance { cls, type_tag } = *decoded else {
                 return false;
             };
             let target_cls = unsafe { head.declaration().cast::<ClassObject>() };
-            cls == target_cls || (head.type_tag().raw() != 0 && type_tag == head.type_tag())
+            if !(cls == target_cls || (head.type_tag().raw() != 0 && type_tag == head.type_tag())) {
+                return false;
+            }
+            if args.is_empty() {
+                return true;
+            }
+            let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
+            let Some(RealizedTy::Class(_, val_args)) = crate::reflect::value_concrete_ty(w, val)
+            else {
+                return false;
+            };
+            val_args.len() == args.len()
+                && val_args.iter().zip(args.iter()).all(|(a, b)| {
+                    baml_type::normalize::TypeContext::equivalent(&ctx, a.as_ty(), b.as_ty())
+                })
         }
         RealizedTy::Enum(head) => {
             let DecodedVal::EnumVariant {
@@ -3841,7 +3855,23 @@ pub(crate) unsafe fn is_type_realized(
                 target_ty.as_ty(),
             )
         }
-        RealizedTy::Class(head, _args) => unsafe { matches_class_head(val, *head) },
+        RealizedTy::Class(head, args) => {
+            if !unsafe { matches_class_head(val, *head) } {
+                return false;
+            }
+            if args.is_empty() {
+                return true;
+            }
+            let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
+            let Some(RealizedTy::Class(_, val_args)) = crate::reflect::value_concrete_ty(w, val)
+            else {
+                return false;
+            };
+            val_args.len() == args.len()
+                && val_args.iter().zip(args.iter()).all(|(a, b)| {
+                    baml_type::normalize::TypeContext::equivalent(&ctx, a.as_ty(), b.as_ty())
+                })
+        }
         RealizedTy::Enum(head) => unsafe { matches_enum_head(val, *head) },
         RealizedTy::EnumVariant(head, variant_name) => {
             if !unsafe { matches_enum_head(val, *head) } {

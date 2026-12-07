@@ -1913,18 +1913,31 @@ impl<'a> FuncLowerer<'a, '_> {
                 func: fid,
                 type_args,
             } => {
-                if !type_args.is_empty() {
+                let Some(ptr) = self.load_raw_func_ptr(*fid) else {
                     return Err(self.unsupported(
                         "Constant::GenericFunction",
-                        "specialized generic function values are not yet supported as first-class values in AOT",
+                        format!("function FuncId({}) has no RawFunctionObject", fid.raw()),
                     ));
-                }
-                if let Some(ptr) = self.load_raw_func_ptr(*fid) {
+                };
+                if type_args.is_empty() {
                     Ok(self.ptr_val(TAG_OBJ_FUNCTION.raw(), ptr))
                 } else {
-                    Err(self.unsupported(
-                        "Constant::GenericFunction",
-                        format!("function FuncId({}) has no RawFunctionObject", fid.raw()),
+                    let ta_slot = self.alloc_value_array_slot(type_args.len());
+                    let ta_base = self.builder.ins().stack_addr(types::I64, ta_slot, 0);
+                    for (i, ty) in type_args.iter().enumerate() {
+                        let key = realized_ty_to_type_key(self.program, ty);
+                        let tptr = self.load_type_ptr(&key);
+                        let tv = self.ptr_val(TAG_OBJ_TYPE.raw(), tptr);
+                        self.store_value_at(ta_base, i32::try_from(i * VALUE_SIZE).unwrap(), tv);
+                    }
+                    let nta = self
+                        .builder
+                        .ins()
+                        .iconst(types::I64, i64::try_from(type_args.len()).unwrap());
+                    let m = self.mutator();
+                    Ok(self.call_rt_out(
+                        self.symbols.runtime.alloc_realized_func.call_target(),
+                        &[m, ptr, ta_base, nta],
                     ))
                 }
             }
@@ -2815,18 +2828,33 @@ impl<'a> FuncLowerer<'a, '_> {
                 func,
                 type_arg_templates,
             } => {
-                if !type_arg_templates.is_empty() {
+                let Some(ptr) = self.load_raw_func_ptr(*func) else {
                     return Err(self.unsupported(
                         "Rvalue::MakeGenericFunction",
-                        "runtime generic function instantiation with type arguments not yet supported in AOT",
+                        format!("function FuncId({}) has no RawFunctionObject", func.raw()),
                     ));
-                }
-                if let Some(ptr) = self.load_raw_func_ptr(*func) {
+                };
+                if type_arg_templates.is_empty() {
                     Ok(self.ptr_val(TAG_OBJ_FUNCTION.raw(), ptr))
                 } else {
-                    Err(self.unsupported(
-                        "Rvalue::MakeGenericFunction",
-                        format!("function FuncId({}) has no RawFunctionObject", func.raw()),
+                    let mut eval_tas = Vec::with_capacity(type_arg_templates.len());
+                    for tmpl in type_arg_templates {
+                        eval_tas
+                            .push(self.eval_ty_template_val(tmpl, "Rvalue::MakeGenericFunction")?);
+                    }
+                    let ta_slot = self.alloc_value_array_slot(eval_tas.len());
+                    let ta_base = self.builder.ins().stack_addr(types::I64, ta_slot, 0);
+                    for (i, &tv) in eval_tas.iter().enumerate() {
+                        self.store_value_at(ta_base, i32::try_from(i * VALUE_SIZE).unwrap(), tv);
+                    }
+                    let nta = self
+                        .builder
+                        .ins()
+                        .iconst(types::I64, i64::try_from(eval_tas.len()).unwrap());
+                    let m = self.mutator();
+                    Ok(self.call_rt_out(
+                        self.symbols.runtime.alloc_realized_func.call_target(),
+                        &[m, ptr, ta_base, nta],
                     ))
                 }
             }
@@ -2867,14 +2895,96 @@ impl<'a> FuncLowerer<'a, '_> {
                 "Rvalue::MakeVirtualBoundMethod",
                 "virtual bound methods not yet supported",
             )),
-            Rvalue::MakeVirtualFunction { .. } => Err(self.unsupported(
-                "Rvalue::MakeVirtualFunction",
-                "virtual functions not yet supported",
-            )),
-            Rvalue::CurrentPackage => Err(self.unsupported(
-                "Rvalue::CurrentPackage",
-                "reflect.Package.current() not yet supported in AOT",
-            )),
+            Rvalue::MakeVirtualFunction {
+                self_ty,
+                iface,
+                method,
+                type_args,
+            } => {
+                let self_ty_val =
+                    self.eval_ty_template_val(self_ty, "Rvalue::MakeVirtualFunction")?;
+                let (sh, sp) = self.unpack_val(self_ty_val);
+                let iface_ptr = self.load_interface_ptr(iface.name);
+                let method_idx = self.resolve_interface_method_index(iface.name, method)?;
+                let midx_val = self.builder.ins().iconst(types::I32, i64::from(method_idx));
+
+                let mut eval_iface_args = Vec::with_capacity(iface.generics.len());
+                for tmpl in &iface.generics {
+                    eval_iface_args
+                        .push(self.eval_ty_template_val(tmpl, "Rvalue::MakeVirtualFunction")?);
+                }
+                let (iface_buf_ptr, n_iface_val) = if eval_iface_args.is_empty() {
+                    let zero = self.builder.ins().iconst(types::I64, 0);
+                    (zero, zero)
+                } else {
+                    let slot = self.alloc_value_array_slot(eval_iface_args.len());
+                    let base = self.builder.ins().stack_addr(types::I64, slot, 0);
+                    for (i, &iv) in eval_iface_args.iter().enumerate() {
+                        self.store_value_at(base, i32::try_from(i * VALUE_SIZE).unwrap(), iv);
+                    }
+                    let n = self
+                        .builder
+                        .ins()
+                        .iconst(types::I64, i64::try_from(eval_iface_args.len()).unwrap());
+                    (base, n)
+                };
+
+                let mut eval_tas = Vec::with_capacity(type_args.len());
+                for op in type_args {
+                    eval_tas.push(self.lower_operand(op, unwind)?);
+                }
+                let (ta_buf_ptr, n_ta_val) = if eval_tas.is_empty() {
+                    let zero = self.builder.ins().iconst(types::I64, 0);
+                    (zero, zero)
+                } else {
+                    let slot = self.alloc_value_array_slot(eval_tas.len());
+                    let base = self.builder.ins().stack_addr(types::I64, slot, 0);
+                    for (i, &tv) in eval_tas.iter().enumerate() {
+                        self.store_value_at(base, i32::try_from(i * VALUE_SIZE).unwrap(), tv);
+                    }
+                    let n = self
+                        .builder
+                        .ins()
+                        .iconst(types::I64, i64::try_from(eval_tas.len()).unwrap());
+                    (base, n)
+                };
+
+                let m = self.mutator();
+                let val = self.call_rt_out(
+                    self.symbols.runtime.make_virtual_func.call_target(),
+                    &[
+                        m,
+                        sh,
+                        sp,
+                        iface_ptr,
+                        iface_buf_ptr,
+                        n_iface_val,
+                        midx_val,
+                        ta_buf_ptr,
+                        n_ta_val,
+                    ],
+                );
+                self.emit_exception_check(unwind);
+                Ok(val)
+            }
+            Rvalue::CurrentPackage => {
+                let root_fid = match &self.spec.key {
+                    CompiledFuncKey::TopLevel(fid) => *fid,
+                    CompiledFuncKey::Lambda { root, .. } => *root,
+                };
+                let (pkg_idx, _) = self.program.func(root_fid);
+                let idx_val = self
+                    .builder
+                    .ins()
+                    .iconst(types::I64, i64::from(pkg_idx.raw()));
+                let m = self.mutator();
+                let val = self.call_rt_out(
+                    self.symbols.runtime.current_package.call_target(),
+                    &[m, idx_val],
+                );
+                self.emit_exception_check(unwind);
+                Ok(val)
+            }
             Rvalue::Heap { op, args } => {
                 let mut eval_args = Vec::with_capacity(args.len());
                 for a in args {
@@ -5418,7 +5528,10 @@ impl<'a> FuncLowerer<'a, '_> {
                 native_key__vm_only,
                 ..
             } => {
-                if self.reach.bep092_rust_fn_map.contains_key(&fid) {
+                if self.is_reflect_call_any(fid) {
+                    self.lower_reflect_call_any(type_arg_vals, eval_args, unwind)
+                        .map(Some)
+                } else if self.reach.bep092_rust_fn_map.contains_key(&fid) {
                     self.lower_bep092_rust_call(fid, type_arg_vals, eval_args, unwind)
                         .map(Some)
                 } else if self.reach.unmapped_bep092_rust_fns.contains(&fid) {
@@ -5448,6 +5561,106 @@ impl<'a> FuncLowerer<'a, '_> {
                 }
             }
         }
+    }
+
+    /// Returns `true` if `fid` is the `reflect.call_any` builtin function.
+    fn is_reflect_call_any(&self, fid: FuncId) -> bool {
+        let (pkg_idx, lf) = self.program.func(fid);
+        matches!(
+            self.program.package(*pkg_idx).kind,
+            baml_mir_linker::PackageKind::Language(baml_base::LangPackage::Reflect)
+        ) && matches!(
+            &lf.key,
+            baml_bcu::FuncKey::Free(ln)
+                if ln.namespace().is_empty() && ln.name().as_str() == "call_any"
+        )
+    }
+
+    /// Lowers `reflect.call_any<R, E>(f, args)` via our scheduler-safe 3-step sequence
+    /// (ZERO Rust frames on `BexTaskStack` while `f` executes, so `spawn`/`await`/`sleep`/GC
+    /// and `E` exception unwinding all work natively!):
+    /// 1. `baml_rt_call_any_prepare(m, f, args, &out_args_arr, &out_ta_arr) -> trampoline_ptr`
+    /// 2. Direct Cranelift `call_indirect(trampoline_sig, trampoline_ptr, &[m, argv_ptr, argc, &out_ret, ta_ptr, nta])`
+    /// 3. `baml_rt_call_any_check_ret(m, out_ret, expected_R)`
+    fn lower_reflect_call_any(
+        &mut self,
+        type_arg_vals: &[ir::Value],
+        eval_args: &[ir::Value],
+        unwind: Option<BlockId>,
+    ) -> Result<ir::Value, UnsupportedMir> {
+        let f_val = *eval_args
+            .first()
+            .ok_or_else(|| self.unsupported("reflect.call_any", "missing callee argument `f`"))?;
+        let args_val = *eval_args
+            .get(1)
+            .ok_or_else(|| self.unsupported("reflect.call_any", "missing `args` map argument"))?;
+        let expected_r = type_arg_vals.first().copied().unwrap_or_else(|| {
+            let up = self.load_type_ptr(&TypeKey::Unknown);
+            self.ptr_val(TAG_OBJ_TYPE.raw(), up)
+        });
+
+        let args_arr_slot = self.alloc_value_slot();
+        let args_arr_addr = self.builder.ins().stack_addr(types::I64, args_arr_slot, 0);
+        let ta_arr_slot = self.alloc_value_slot();
+        let ta_arr_addr = self.builder.ins().stack_addr(types::I64, ta_arr_slot, 0);
+        let (fh, fp) = self.unpack_val(f_val);
+        let (ah, ap) = self.unpack_val(args_val);
+        let m1 = self.mutator();
+        let prep_fref = self.func_ref(self.symbols.runtime.call_any_prepare.call_target());
+        let prep_call = self
+            .builder
+            .ins()
+            .call(prep_fref, &[m1, fh, fp, ah, ap, args_arr_addr, ta_arr_addr]);
+        let trampoline_ptr = self.builder.inst_results(prep_call)[0];
+        self.emit_exception_check(unwind);
+
+        let args_arr_val = self.load_value_from_slot(args_arr_slot);
+        let ta_arr_val = self.load_value_from_slot(ta_arr_slot);
+        let argc_slot = self.builder.create_sized_stack_slot(StackSlotData::new(
+            StackSlotKind::ExplicitSlot,
+            8,
+            3,
+        ));
+        let argc_addr = self.builder.ins().stack_addr(types::I64, argc_slot, 0);
+        let nta_slot = self.builder.create_sized_stack_slot(StackSlotData::new(
+            StackSlotKind::ExplicitSlot,
+            8,
+            3,
+        ));
+        let nta_addr = self.builder.ins().stack_addr(types::I64, nta_slot, 0);
+
+        let slice_fref = self.func_ref(self.symbols.runtime.array_raw_slice.call_target());
+        let (aah, aap) = self.unpack_val(args_arr_val);
+        let argv_call = self.builder.ins().call(slice_fref, &[aah, aap, argc_addr]);
+        let argv_ptr = self.builder.inst_results(argv_call)[0];
+        let mem = MemFlagsData::trusted();
+        let argc = self.builder.ins().load(types::I64, mem, argc_addr, 0);
+
+        let (tah, tap) = self.unpack_val(ta_arr_val);
+        let ta_call = self.builder.ins().call(slice_fref, &[tah, tap, nta_addr]);
+        let ta_ptr = self.builder.inst_results(ta_call)[0];
+        let nta = self.builder.ins().load(types::I64, mem, nta_addr, 0);
+
+        let out_ret_slot = self.alloc_value_slot();
+        let out_ret_addr = self.builder.ins().stack_addr(types::I64, out_ret_slot, 0);
+        let sig_ref = self.trampoline_sig_ref();
+        let m2 = self.mutator();
+        let _ = self.builder.ins().call_indirect(
+            sig_ref,
+            trampoline_ptr,
+            &[m2, argv_ptr, argc, out_ret_addr, ta_ptr, nta],
+        );
+        self.emit_exception_check(unwind);
+
+        let ret_val = self.load_value_from_slot(out_ret_slot);
+        let (rh, rp) = self.unpack_val(ret_val);
+        let (eh, ep) = self.unpack_val(expected_r);
+        let m3 = self.mutator();
+        let check_fref = self.func_ref(self.symbols.runtime.call_any_check_ret.call_target());
+        let _ = self.builder.ins().call(check_fref, &[m3, rh, rp, eh, ep]);
+        self.emit_exception_check(unwind);
+
+        Ok(ret_val)
     }
 
     /// Resolves a virtual method's `TrampolineFn` pointer AND unified leading
@@ -5634,6 +5847,8 @@ impl<'a> FuncLowerer<'a, '_> {
         value_arg_ops: &[Operand],
         unwind: Option<ValidUnwindTarget>,
     ) -> Result<ir::Value, UnsupportedMir> {
+        const MAX_CALLABLE_TYPE_ARGS: usize = 16;
+
         let mut eval_args = Vec::with_capacity(value_arg_ops.len());
         for op in value_arg_ops {
             eval_args.push(self.lower_operand(op, unwind)?);
@@ -5651,6 +5866,12 @@ impl<'a> FuncLowerer<'a, '_> {
         // Reserve a stack buffer big enough for `[prefix_arg, args...]` (max `eval_args.len() + 1`).
         let buf_slot = self.alloc_value_array_slot(eval_args.len() + 1);
         let buf_base = self.builder.ins().stack_addr(types::I64, buf_slot, 0);
+        let ta_slot = self.alloc_value_array_slot(MAX_CALLABLE_TYPE_ARGS);
+        let ta_base = self.builder.ins().stack_addr(types::I64, ta_slot, 0);
+        let ta_cap = self
+            .builder
+            .ins()
+            .iconst(types::I64, i64::try_from(MAX_CALLABLE_TYPE_ARGS).unwrap());
         let out_slot = self.alloc_value_slot();
         let out_addr = self.builder.ins().stack_addr(types::I64, out_slot, 0);
         let (type_buf_base, type_arg_count_val) = if type_arg_vals.is_empty() {
@@ -5716,7 +5937,7 @@ impl<'a> FuncLowerer<'a, '_> {
         );
         self.builder.ins().jump(done_bb, &[]);
 
-        // BOUND_METHOD: `args = [bm.receiver, eval_args...]`
+        // BOUND_METHOD: `args = [bm.receiver, eval_args...]` + bound `type_args`
         self.builder.switch_to_block(bm_check_bb);
         let is_bm = self.builder.ins().icmp_imm_s(
             IntCC::Equal,
@@ -5731,6 +5952,9 @@ impl<'a> FuncLowerer<'a, '_> {
         for (i, &av) in eval_args.iter().enumerate() {
             self.store_value_at(buf_base, i32::try_from((i + 1) * VALUE_SIZE).unwrap(), av);
         }
+        let ta_fref_bm = self.func_ref(self.symbols.runtime.callable_type_args.call_target());
+        let bm_ta_call = self.builder.ins().call(ta_fref_bm, &[cp, ta_base, ta_cap]);
+        let bm_nta = self.builder.inst_results(bm_ta_call)[0];
         let bm_fn = self.builder.ins().load(
             types::I64,
             mem,
@@ -5741,26 +5965,36 @@ impl<'a> FuncLowerer<'a, '_> {
             .builder
             .ins()
             .iconst(types::I64, i64::try_from(eval_args.len() + 1).unwrap());
+        let (bm_ta_ptr, bm_ta_len) = if type_arg_vals.is_empty() {
+            (ta_base, bm_nta)
+        } else {
+            let has_bound = self.builder.ins().icmp_imm(IntCC::NotEqual, bm_nta, 0);
+            let ptr = self
+                .builder
+                .ins()
+                .select(has_bound, ta_base, type_buf_base);
+            let len = self
+                .builder
+                .ins()
+                .select(has_bound, bm_nta, type_arg_count_val);
+            (ptr, len)
+        };
         let m_bm = self.mutator();
         let _ = self.builder.ins().call_indirect(
             sig_ref,
             bm_fn,
-            &[
-                m_bm,
-                buf_base,
-                bm_arg_count,
-                out_addr,
-                type_buf_base,
-                type_arg_count_val,
-            ],
+            &[m_bm, buf_base, bm_arg_count, out_addr, bm_ta_ptr, bm_ta_len],
         );
         self.builder.ins().jump(done_bb, &[]);
 
-        // RAW_FUNCTION / REALIZED_FUNCTION: `args = [eval_args...]`
+        // RAW_FUNCTION / REALIZED_FUNCTION: `args = [eval_args...]` + bound `type_args`
         self.builder.switch_to_block(raw_bb);
         for (i, &av) in eval_args.iter().enumerate() {
             self.store_value_at(buf_base, i32::try_from(i * VALUE_SIZE).unwrap(), av);
         }
+        let ta_fref_raw = self.func_ref(self.symbols.runtime.callable_type_args.call_target());
+        let raw_ta_call = self.builder.ins().call(ta_fref_raw, &[cp, ta_base, ta_cap]);
+        let raw_nta = self.builder.inst_results(raw_ta_call)[0];
         let raw_fn = self.builder.ins().load(
             types::I64,
             mem,
@@ -5771,6 +6005,20 @@ impl<'a> FuncLowerer<'a, '_> {
             .builder
             .ins()
             .iconst(types::I64, i64::try_from(eval_args.len()).unwrap());
+        let (raw_ta_ptr, raw_ta_len) = if type_arg_vals.is_empty() {
+            (ta_base, raw_nta)
+        } else {
+            let has_bound = self.builder.ins().icmp_imm(IntCC::NotEqual, raw_nta, 0);
+            let ptr = self
+                .builder
+                .ins()
+                .select(has_bound, ta_base, type_buf_base);
+            let len = self
+                .builder
+                .ins()
+                .select(has_bound, raw_nta, type_arg_count_val);
+            (ptr, len)
+        };
         let m_raw = self.mutator();
         let _ = self.builder.ins().call_indirect(
             sig_ref,
@@ -5780,8 +6028,8 @@ impl<'a> FuncLowerer<'a, '_> {
                 buf_base,
                 raw_arg_count,
                 out_addr,
-                type_buf_base,
-                type_arg_count_val,
+                raw_ta_ptr,
+                raw_ta_len,
             ],
         );
         self.builder.ins().jump(done_bb, &[]);

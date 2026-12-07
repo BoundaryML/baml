@@ -520,7 +520,7 @@ fn render_baml_source(
                 let fty =
                     f.ty.substitute(&key.args, &ctx)
                         .unwrap_or(RealizedTy::Unknown);
-                let _ = writeln!(buf, "  {} {fty}", &*f.name);
+                let _ = writeln!(buf, "  {} {}", &*f.name, render_ty_source(&fty));
             }
             buf.push('}');
             sections.push(buf);
@@ -531,14 +531,58 @@ fn render_baml_source(
             sections.push(format!(
                 "type {} = {}",
                 alias_head.head_display_name(),
-                alias.definition
+                render_ty_source(&alias.definition)
             ));
         }
     }
 
-    if sections.is_empty() {
-        Ok(ty.to_string())
-    } else {
-        Ok(sections.join("\n\n"))
+    let root_is_declared = matches!(ty, RealizedTy::Class(..) | RealizedTy::Enum(..));
+    if !root_is_declared {
+        sections.push(format!("type RuntimeType = {}", render_ty_source(ty)));
+    }
+    Ok(sections.join("\n\n"))
+}
+
+fn render_ty_source(ty: &RealizedTy<TypeHead>) -> String {
+    match ty {
+        RealizedTy::Union(members) => {
+            let mut non_null: Vec<_> = members.iter().filter(|m| !m.is_null()).collect();
+            let has_null = non_null.len() != members.len();
+            if has_null && non_null.len() == 1 {
+                let member = non_null.pop().expect("length checked");
+                let rendered = render_ty_source(member);
+                if matches!(member, RealizedTy::Function { .. }) {
+                    format!("({rendered})?")
+                } else {
+                    format!("{rendered}?")
+                }
+            } else {
+                let mut rendered: Vec<String> =
+                    non_null.into_iter().map(render_ty_source).collect();
+                if has_null {
+                    rendered.push("null".to_owned());
+                }
+                rendered.join(" | ")
+            }
+        }
+        RealizedTy::List(element) => {
+            let rendered = render_ty_source(element);
+            if matches!(element.as_ref(), RealizedTy::Union(..)) {
+                format!("({rendered})[]")
+            } else {
+                format!("{rendered}[]")
+            }
+        }
+        RealizedTy::Map { key, value, .. } => {
+            format!(
+                "map<{}, {}>",
+                render_ty_source(key),
+                render_ty_source(value)
+            )
+        }
+        RealizedTy::Tuple(elements) => {
+            baml_type::render_tuple(&elements.iter().map(render_ty_source).collect::<Vec<_>>())
+        }
+        other => other.to_string(),
     }
 }

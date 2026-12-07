@@ -438,6 +438,9 @@ pub(crate) fn prepare_static_metadata(
                 format_namespace_path(wn.namespace()),
                 lf.body.origin != baml_bcu::mir::FunctionOrigin::Internal,
             ),
+            FuncKey::Method { name, .. }
+            | FuncKey::InterfaceDefault { name, .. }
+            | FuncKey::ImplMethod { name, .. } => (name.as_str().to_owned(), None, false),
             _ => (
                 format_func_display_name(program, *pkg_idx, &lf.key),
                 None,

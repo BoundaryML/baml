@@ -277,33 +277,44 @@ fn classify_bep092_dispatch<'a>(
             Some("baml_runtime") => Bep092Dispatch::NotBep092,
             Some(name) => Bep092Dispatch::ExternalCrate(name),
             None => {
-                if lang == baml_base::LangPackage::Reflect
-                    && let FuncKey::Method { class, .. } = &lf.key
-                {
-                    let (_, td) = program.type_def(*class);
-                    let ns: Vec<&str> = td.namespace.iter().map(baml_base::Name::as_str).collect();
-                    let supported = matches!(
-                        (ns.as_slice(), td.name.as_str()),
-                        (
-                            [],
-                            "Type"
-                                | "Class"
-                                | "Enum"
-                                | "Union"
-                                | "Literal"
-                                | "Array"
-                                | "Map"
-                                | "Interface"
-                                | "Primitive"
-                                | "Function"
-                                | "Tuple"
-                        ) | (["class"], "Builder" | "PendingType")
-                            | (["interface"], "Implementation")
-                    );
-                    if supported {
-                        Bep092Dispatch::RuntimeBuiltin
-                    } else {
-                        Bep092Dispatch::NotBep092
+                if lang == baml_base::LangPackage::Reflect {
+                    match &lf.key {
+                        FuncKey::Method { class, name } => {
+                            let (_, td) = program.type_def(*class);
+                            let ns: Vec<&str> =
+                                td.namespace.iter().map(baml_base::Name::as_str).collect();
+                            let supported = matches!(
+                                (ns.as_slice(), td.name.as_str()),
+                                (
+                                    [],
+                                    "Type"
+                                        | "Class"
+                                        | "Enum"
+                                        | "Union"
+                                        | "Literal"
+                                        | "Array"
+                                        | "Map"
+                                        | "Interface"
+                                        | "Primitive"
+                                        | "Function"
+                                        | "Tuple"
+                                )
+                            ) || (ns.is_empty()
+                                && td.name.as_str() == "Package"
+                                && !matches!(name.as_str(), "_compile" | "_finish"));
+                            if supported {
+                                Bep092Dispatch::RuntimeBuiltin
+                            } else {
+                                Bep092Dispatch::NotBep092
+                            }
+                        }
+                        FuncKey::Free(ln)
+                            if ln.namespace().is_empty()
+                                && matches!(ln.name().as_str(), "signature" | "_render_cause") =>
+                        {
+                            Bep092Dispatch::RuntimeBuiltin
+                        }
+                        _ => Bep092Dispatch::NotBep092,
                     }
                 } else {
                     Bep092Dispatch::NotBep092
@@ -484,6 +495,24 @@ pub(crate) fn analyze(program: &LinkedMirProgram, roots: &CompileRoots) -> Reach
 
     // 3. Fixed-point reachability traversal.
     state.run_worklist();
+
+    // 3b. If any package had its exports seeded for reflection (`reflect.Package.root()`
+    //     or `reflect.Package.current()`), include its `test_init` (if any) in `init_funcs`
+    //     so `$tests` globals are populated before `testing.registry()` / `Package.globals()`.
+    let mut added_test_init = false;
+    for &pkg_idx in &program.init_order {
+        if state.seeded_packages.contains(&pkg_idx)
+            && let Some(test_init) = program.package(pkg_idx).test_init
+            && !init_funcs.contains(&test_init)
+        {
+            init_funcs.push(test_init);
+            state.enqueue_func(test_init);
+            added_test_init = true;
+        }
+    }
+    if added_test_init {
+        state.run_worklist();
+    }
 
     // 4. Finalize deterministic sorted tables.
     state.finish(init_funcs)
@@ -1251,6 +1280,7 @@ struct ReachState<'a> {
     needs_native_async: bool,
     seeded_panics_for_native: bool,
     seeded_reflect_types: bool,
+    seeded_packages: FxHashSet<baml_mir_linker::PackageIdx>,
     needed_rust_crates: BTreeSet<String>,
     seeded_rust_crates: FxHashSet<(baml_mir_linker::PackageIdx, String)>,
     bep092_rust_fns: BTreeSet<FuncId>,
@@ -1284,6 +1314,7 @@ impl<'a> ReachState<'a> {
             needs_native_async: false,
             seeded_panics_for_native: false,
             seeded_reflect_types: false,
+            seeded_packages: FxHashSet::default(),
             needed_rust_crates: BTreeSet::new(),
             seeded_rust_crates: FxHashSet::default(),
             bep092_rust_fns: BTreeSet::new(),
@@ -1384,47 +1415,14 @@ impl<'a> ReachState<'a> {
                     } else if matches!(
                         self.program.package(*pkg_idx).kind,
                         PackageKind::Language(baml_base::LangPackage::Reflect)
-                    ) && !self.seeded_reflect_types
-                    {
-                        self.seeded_reflect_types = true;
-                        let type_range = self.program.package(*pkg_idx).type_def_range.clone();
-                        for raw in type_range {
-                            let tid = TypeDefId::new(raw);
-                            let (_, td) = self.program.type_def(tid);
-                            let ns: Vec<&str> =
-                                td.namespace.iter().map(baml_base::Name::as_str).collect();
-                            let keep = matches!(
-                                (ns.as_slice(), td.name.as_str()),
-                                (
-                                    [],
-                                    "Type"
-                                        | "Class"
-                                        | "Enum"
-                                        | "Union"
-                                        | "Literal"
-                                        | "Array"
-                                        | "Map"
-                                        | "Interface"
-                                        | "Primitive"
-                                        | "Function"
-                                        | "Tuple"
-                                        | "Meta"
-                                        | "Diagnostic"
-                                        | "AnyClass"
-                                        | "AnyFunction"
-                                ) | (["class"], "Field")
-                                    | (["enum"], "Value")
-                                    | (["function"], "Parameter")
-                                    | (
-                                        ["errors"],
-                                        "InvalidArgument"
-                                            | "CompilationError"
-                                            | "NotFound"
-                                            | "TypeMismatch"
-                                    )
-                            );
-                            if keep {
-                                self.enqueue_type(tid);
+                    ) {
+                        self.seed_reflect_types_for_pkg(*pkg_idx);
+                        if let FuncKey::Method { class, name } = &lf.key
+                            && name.as_str() == "root"
+                        {
+                            let (_, td) = self.program.type_def(*class);
+                            if td.namespace.is_empty() && td.name.as_str() == "Package" {
+                                self.seed_package_exports(self.program.root_package);
                             }
                         }
                     }
@@ -1434,9 +1432,107 @@ impl<'a> ReachState<'a> {
                 native_key__vm_only,
                 ..
             } => {
-                let sym = unimplemented_builtin_symbol(native_key__vm_only.as_deref());
-                self.register_raw_bytes(sym.as_bytes());
+                if matches!(
+                    self.program.package(*pkg_idx).kind,
+                    PackageKind::Language(baml_base::LangPackage::Reflect)
+                ) && let FuncKey::Free(ln) = &lf.key
+                    && ln.namespace().is_empty()
+                    && ln.name().as_str() == "call_any"
+                {
+                    self.seed_reflect_types_for_pkg(*pkg_idx);
+                } else {
+                    let sym = unimplemented_builtin_symbol(native_key__vm_only.as_deref());
+                    self.register_raw_bytes(sym.as_bytes());
+                }
             }
+        }
+    }
+
+    fn seed_reflect_types_for_pkg(&mut self, reflect_pkg_idx: baml_mir_linker::PackageIdx) {
+        if self.seeded_reflect_types {
+            return;
+        }
+        self.seeded_reflect_types = true;
+        let type_range = self.program.package(reflect_pkg_idx).type_def_range.clone();
+        for raw in type_range {
+            let tid = TypeDefId::new(raw);
+            let (_, td) = self.program.type_def(tid);
+            let ns: Vec<&str> = td.namespace.iter().map(baml_base::Name::as_str).collect();
+            let keep = matches!(
+                (ns.as_slice(), td.name.as_str()),
+                (
+                    [],
+                    "Type"
+                        | "Class"
+                        | "Enum"
+                        | "Union"
+                        | "Literal"
+                        | "Array"
+                        | "Map"
+                        | "Interface"
+                        | "Primitive"
+                        | "Function"
+                        | "Tuple"
+                        | "Meta"
+                        | "Diagnostic"
+                        | "AnyClass"
+                        | "AnyFunction"
+                        | "Package"
+                        | "Arg"
+                        | "Signature"
+                        | "InvalidArgumentError"
+                ) | (["class"], "Field")
+                    | (["enum"], "Value")
+                    | (["function"], "Parameter")
+                    | (
+                        ["errors"],
+                        "InvalidArgument" | "CompilationError" | "NotFound" | "TypeMismatch"
+                    )
+            );
+            if keep {
+                self.enqueue_type(tid);
+            }
+        }
+    }
+
+    fn seed_package_exports(&mut self, pkg_idx: baml_mir_linker::PackageIdx) {
+        if !self.seeded_packages.insert(pkg_idx) {
+            return;
+        }
+        if let Some(reflect_pkg_idx) =
+            self.program.packages.iter().enumerate().find_map(|(i, p)| {
+                matches!(
+                    p.kind,
+                    PackageKind::Language(baml_base::LangPackage::Reflect)
+                )
+                .then_some(baml_mir_linker::PackageIdx::new(
+                    u32::try_from(i).expect("pkg idx fits u32"),
+                ))
+            })
+        {
+            self.seed_reflect_types_for_pkg(reflect_pkg_idx);
+        }
+        let pkg = self.program.package(pkg_idx);
+        let type_range = pkg.type_def_range.clone();
+        let func_range = pkg.func_range.clone();
+        let global_range = pkg.global_range.clone();
+
+        for raw in type_range {
+            self.enqueue_type(TypeDefId::new(raw));
+        }
+        for raw in func_range {
+            let fid = FuncId::new(raw);
+            let (_, lf) = self.program.func(fid);
+            if matches!(lf.key, FuncKey::Free(_))
+                && !matches!(lf.body.origin, baml_bcu::mir::FunctionOrigin::Internal)
+            {
+                self.enqueue_func(fid);
+                self.mark_needs_trampoline_top(fid);
+                self.raw_func_values.insert(fid);
+            }
+        }
+        for raw in global_range {
+            self.enqueue_global(GlobalId::new(raw));
         }
     }
 
@@ -2118,19 +2214,41 @@ impl<'a> ReachState<'a> {
                 self.visit_operand(receiver);
             }
             Rvalue::MakeVirtualBoundMethod {
-                iface, receiver, ..
+                iface,
+                method,
+                receiver,
+                ..
             } => {
                 self.enqueue_type(iface.name);
+                if self
+                    .called_iface_methods
+                    .entry(iface.name)
+                    .or_default()
+                    .insert(method.clone())
+                {
+                    self.enqueue_interface_default_method(iface.name, method);
+                }
                 self.visit_operand(receiver);
             }
             Rvalue::MakeVirtualFunction {
                 self_ty,
                 iface,
+                method,
                 type_args,
-                ..
             } => {
                 self.visit_ty_template(self_ty);
                 self.enqueue_type(iface.name);
+                if self
+                    .called_iface_methods
+                    .entry(iface.name)
+                    .or_default()
+                    .insert(method.clone())
+                {
+                    self.enqueue_interface_default_method(iface.name, method);
+                }
+                for g in &iface.generics {
+                    self.visit_ty_template(g);
+                }
                 for a in type_args {
                     self.visit_operand(a);
                 }
@@ -2167,13 +2285,16 @@ impl<'a> ReachState<'a> {
             Rvalue::Uint8Array(bytes) => {
                 self.register_raw_bytes(bytes);
             }
+            Rvalue::CurrentPackage => {
+                let (pkg_idx, _) = self.program.func(root_fid);
+                self.seed_package_exports(*pkg_idx);
+            }
             Rvalue::TraceHookSettings { .. }
             | Rvalue::IsOmitted(_)
             | Rvalue::Take(_)
             | Rvalue::Discriminant(_)
             | Rvalue::TypeTag(_)
-            | Rvalue::Len(_)
-            | Rvalue::CurrentPackage => {}
+            | Rvalue::Len(_) => {}
             Rvalue::Heap { op, args } => {
                 self.visit_inline_heap_op(*op);
                 for a in args {
