@@ -179,3 +179,5 @@ function start_nap(ms: int) -> baml.future.Future<int, never> {
 }
 
 function await_nap(f: baml.future.Future<int, never>) -> int { await f }
+
+function cancel_it(t: baml.spawn.CancelToken) -> int throws never { t.cancel() }

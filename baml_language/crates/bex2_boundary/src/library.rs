@@ -43,6 +43,7 @@ use std::{
 
 use bex2_abi::TrampolineFn;
 use bex2_heap_types::Value;
+use bex2_scheduler::CancelTokenInner;
 
 pub use crate::engine::{CAUSE_CANCELLED, CAUSE_NONE, CAUSE_REFUSED, CAUSE_TIMED_OUT};
 use crate::{
@@ -81,6 +82,60 @@ pub enum Status {
 
 pub const TARGET_EXPORT: u32 = 0;
 pub const TARGET_CALLABLE: u32 = 1;
+/// OR-ed into a target kind: the argument bytes start with an options block
+/// (README, "Call options").
+pub const TARGET_OPTIONS: u32 = 0x100;
+/// Option bit 0: cancel tokens (`u32` count, then that many `u64` handles).
+pub const OPTION_CANCEL_TOKENS: u32 = 1;
+/// Option bits this library knows.
+const KNOWN_OPTIONS: u32 = OPTION_CANCEL_TOKENS;
+
+/// `describe`'s `"capabilities"`: what this library supports beyond format 5.
+pub const CAPABILITIES: &[&str] = &["instantiate", "call_options"];
+
+/// The options block of a call whose target kind has [`TARGET_OPTIONS`]:
+/// returns the plain target kind, the argument bytes after the block, and
+/// the cancel token handles. An option bit this library does not know is a
+/// refusal naming it, never skipped.
+fn split_call_options(kind: u32, bytes: &[u8]) -> Result<(u32, &[u8], Vec<u64>), String> {
+    if kind & TARGET_OPTIONS == 0 {
+        return Ok((kind, bytes, Vec::new()));
+    }
+    let mut pos = 0usize;
+    let u32_at = |pos: &mut usize, what: &str| -> Result<u32, String> {
+        let b = bytes
+            .get(*pos..*pos + 4)
+            .ok_or_else(|| format!("call options: the bytes end before {what}"))?;
+        *pos += 4;
+        Ok(u32::from_le_bytes(b.try_into().expect("4 bytes")))
+    };
+    let bits = u32_at(&mut pos, "the option bits")?;
+    let unknown = bits & !KNOWN_OPTIONS;
+    if unknown != 0 {
+        return Err(format!(
+            "call option bit {} is not known to this library",
+            unknown.trailing_zeros()
+        ));
+    }
+    let mut tokens = Vec::new();
+    if bits & OPTION_CANCEL_TOKENS != 0 {
+        let n = u32_at(&mut pos, "the cancel token count")? as usize;
+        let need = n
+            .checked_mul(8)
+            .filter(|need| pos + need <= bytes.len())
+            .ok_or_else(|| {
+                format!("call options: {n} cancel token handles do not fit the bytes")
+            })?;
+        tokens = bytes[pos..pos + need]
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|c| u64::from_le_bytes(*c))
+            .collect();
+        pos += need;
+    }
+    Ok((kind & !TARGET_OPTIONS, &bytes[pos..], tokens))
+}
 
 /// Default cap on calls in flight (`baml_lib_config.max_calls = 0`).
 pub const DEFAULT_MAX_CALLS: usize = 16_384;
@@ -501,8 +556,11 @@ impl Library {
                 return Err(e);
             }
         };
-        let describe_json = describe::describe(&program);
+        let mut describe_json = describe::describe(&program);
         let digest = describe::interface_digest(&describe_json);
+        // What this library supports beyond format 5 itself (not part of the
+        // interface digest; a format-5 SDK runtime ignores the key).
+        describe_json["capabilities"] = serde_json::json!(CAPABILITIES);
         // Inits are serialized: this is the number this one gets if it succeeds.
         let generation = GENERATION.load(Ordering::SeqCst) + 1;
         let handles = Arc::new(HandleTable::new(generation as u16));
@@ -687,8 +745,18 @@ impl Library {
         target_kind: u32,
         target: u64,
         timeout_ms: u64,
+        cancel_tokens: &[u64],
     ) -> Result<(Target, Arc<CallCtl>), String> {
         let func = self.resolve(target_kind, target)?;
+        // Named by the host now: a released token handle is refused, even
+        // while bytes accepted earlier still pin its slot. That it is a
+        // `baml.spawn.CancelToken` is checked on the worker (it reads the
+        // object).
+        if let Some(h) = cancel_tokens.iter().find(|h| !self.handles.contains(**h)) {
+            return Err(format!(
+                "call options: cancel token handle {h:#x} is unknown or released"
+            ));
+        }
         self.admit()?;
         let ctl = Arc::new(CallCtl::default());
         if timeout_ms != 0
@@ -709,6 +777,15 @@ impl Library {
         timeout_ms: u64,
     ) -> u64 {
         let call = new_id();
+        let (target_kind, args, cancel_tokens) = match split_call_options(target_kind, args) {
+            Ok(t) => t,
+            Err(why) => {
+                // Malformed bytes: nothing in them is reported.
+                self.events
+                    .push(Event::finished(call, Status::Refused, why.into_bytes()));
+                return call;
+            }
+        };
         let Some(_active) = self.enter() else {
             self.report_unread_args(call, target_kind, target, args);
             self.events.push(Event::finished(
@@ -718,7 +795,7 @@ impl Library {
             ));
             return call;
         };
-        let (target, ctl) = match self.accept(target_kind, target, timeout_ms) {
+        let (target, ctl) = match self.accept(target_kind, target, timeout_ms, &cancel_tokens) {
             Ok(t) => t,
             Err(why) => {
                 self.report_unread_args(call, target_kind, target, args);
@@ -737,13 +814,14 @@ impl Library {
         // Decoded later, on a worker: the handles in the arguments (and a
         // function value target) are pinned until then, so the host may
         // release them once this returns.
-        let pinned = self.pin_call(&target, args);
+        let pinned = self.pin_call(&target, args, &cancel_tokens);
         self.engine.submit(Box::new(CallReq {
             lib: Arc::downgrade(self),
             call,
             target,
             entry: None,
             type_args: Vec::new(),
+            cancel_tokens,
             args: args.to_vec(),
             ctl,
             delivery: Some(Delivery::Queue),
@@ -770,13 +848,17 @@ impl Library {
             bytes: why.into_bytes(),
             holds: Vec::new(),
         };
+        let (target_kind, args, cancel_tokens) = match split_call_options(target_kind, args) {
+            Ok(t) => t,
+            Err(why) => return refused(why),
+        };
         // Counted until the call is handed over or its inline run returns:
         // `stop` waits for that, so it never stops a call that computes.
         let Some(active) = self.enter() else {
             self.report_unread_args(call, target_kind, target, args);
             return refused("the library is shutting down".to_string());
         };
-        let (target, ctl) = match self.accept(target_kind, target, timeout_ms) {
+        let (target, ctl) = match self.accept(target_kind, target, timeout_ms, &cancel_tokens) {
             Ok(t) => t,
             Err(why) => {
                 self.report_unread_args(call, target_kind, target, args);
@@ -799,12 +881,13 @@ impl Library {
         // named: nothing to pin. A call through a function value runs on
         // the workers: its target and the handles in its arguments are
         // pinned, against a release from another thread meanwhile.
+        // Cancel token handles are pinned the same way.
         let (may_wait, pinned) = match &target {
             Target::Export(func) => (
                 self.program.function(*func).is_none_or(|f| f.may_wait),
-                None,
+                (!cancel_tokens.is_empty()).then(|| self.handles.pin(&cancel_tokens)),
             ),
-            Target::Callable(..) => (true, Some(self.pin_call(&target, args))),
+            Target::Callable(..) => (true, Some(self.pin_call(&target, args, &cancel_tokens))),
         };
         let req: Box<dyn CallBody> = Box::new(CallReq {
             lib: Arc::downgrade(self),
@@ -812,6 +895,7 @@ impl Library {
             target,
             entry: None,
             type_args: Vec::new(),
+            cancel_tokens,
             args: args.to_vec(),
             ctl,
             delivery: Some(Delivery::Waiter(Arc::clone(&slot))),
@@ -908,7 +992,7 @@ impl Library {
     /// the call's end is returned instead.
     fn next_host_call(&self, slot: &SyncSlot, st: &mut SyncState) -> Option<HostCallMsg> {
         while let Some(msg) = st.host_calls.pop_front() {
-            let cut = st.cut || slot.ctl.cause() != CAUSE_NONE;
+            let cut = st.cut || slot.ctl.effective_cause() != CAUSE_NONE;
             if !cut && lock(&self.replies).contains_key(&msg.reply) {
                 return Some(msg);
             }
@@ -1231,7 +1315,7 @@ impl Library {
     /// Pins the handles a call reads later: those in its arguments, and a
     /// function value target. One pin for both: the call reads them as the
     /// bytes accepted at this moment.
-    fn pin_call(&self, target: &Target, args: &[u8]) -> Pinned {
+    fn pin_call(&self, target: &Target, args: &[u8], cancel_tokens: &[u64]) -> Pinned {
         let mut ids = match target {
             Target::Export(id) => scan::export_args(&self.program, *id, args).handles,
             Target::Callable(_, f) => scan::callable_args(&self.program, f, args).handles,
@@ -1239,6 +1323,7 @@ impl Library {
         if let Target::Callable(h, _) = target {
             ids.push(*h);
         }
+        ids.extend_from_slice(cancel_tokens);
         self.handles.pin(&ids)
     }
 
@@ -1253,7 +1338,7 @@ impl Library {
         self.in_flight.fetch_sub(1, Ordering::AcqRel);
         // The call is over: its deadline entry goes now, not when it is due.
         self.deadlines.disarm(ctl);
-        let cut = ctl.cause() != CAUSE_NONE;
+        let cut = ctl.effective_cause() != CAUSE_NONE;
         match delivery {
             Delivery::Waiter(slot) => slot.fill(status, bytes, holds, cut),
             Delivery::Queue => {
@@ -1376,6 +1461,8 @@ struct CallReq {
     entry: Option<TrampolineFn>,
     /// Type objects for a derived function's call, made by `decode`.
     type_args: Vec<Value>,
+    /// Handles of the cancel tokens passed with the call (a call option).
+    cancel_tokens: Vec<u64>,
     args: Vec<u8>,
     ctl: Arc<CallCtl>,
     /// Taken when the result is delivered; still set in `Drop` means the
@@ -1417,7 +1504,7 @@ impl CallReq {
     /// Status, bytes and holds of a finished call (README, "Results").
     fn status_of(&self, lib: &Library, outcome: Outcome) -> (Status, Vec<u8>, Holds) {
         let program = &lib.program;
-        let cause = self.ctl.cause();
+        let cause = self.ctl.effective_cause();
         // An export's result is typed; a function value's is self-describing,
         // read against its declared result type (a union names its member).
         // Both thrown values are self-describing against the throws type.
@@ -1532,9 +1619,36 @@ impl CallBody for CallReq {
     }
 
     fn decode(&mut self, cx: &mut Cx, args: &mut Vec<Value>) -> Result<(), String> {
+        let lib = self.lib.upgrade().ok_or("the library is shutting down")?;
+        // Cancel tokens first (their arguments, still unread, are reported
+        // if this refuses the call).
+        if !self.cancel_tokens.is_empty() {
+            let at = self.pinned.as_ref().map_or(Accepted::NOW, |p| p.at);
+            let mut tokens = Vec::with_capacity(self.cancel_tokens.len());
+            for &h in &self.cancel_tokens {
+                let (v, _) = lib.handles.resolve(h, at).ok_or_else(|| {
+                    format!("call options: cancel token handle {h:#x} was released")
+                })?;
+                let is_token = crate::encode::class_of(v).is_some_and(|c| {
+                    crate::encode::qualified_class_name(c) == "baml.spawn.CancelToken"
+                });
+                let inner = is_token
+                    .then(|| bex2_scheduler::extract_rust_handle_arc::<CancelTokenInner>(v))
+                    .flatten()
+                    .ok_or_else(|| {
+                        format!("call options: handle {h:#x} is not a baml.spawn.CancelToken")
+                    })?;
+                tokens.push(inner);
+            }
+            if !self.ctl.link_tokens(&lib.engine, tokens) {
+                return Err(
+                    "cancelled before it started: a cancel token passed with it had fired"
+                        .to_string(),
+                );
+            }
+        }
         self.args_read = true;
         debug_delay(DebugPoint::Decode);
-        let lib = self.lib.upgrade().ok_or("the library is shutting down")?;
         if cfg!(debug_assertions)
             && let Some(name) = self.debug_name(&lib)
         {
