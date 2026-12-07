@@ -78,6 +78,8 @@ pub fn decode_arguments(
     args: &mut Vec<Value>,
 ) -> Result<(), String> {
     inputs.handles.attach_from_worker(cx.worker());
+    // Host calls from this call's task (and the tasks it spawns) name it.
+    crate::hostfn::tag_running_call(cx, inputs.call);
     let Some(f) = inputs.program.function(func) else {
         return Err(format!("no function with id {func}"));
     };
@@ -139,6 +141,7 @@ pub fn decode_callable_arguments(
     args: &mut Vec<Value>,
 ) -> Result<(), String> {
     inputs.handles.attach_from_worker(cx.worker());
+    crate::hostfn::tag_running_call(cx, inputs.call);
     let mut d = Decoder::new(inputs, cx, bytes, false, Shape::Callable(fn_ty.clone()));
     let mark = d.w().root_mark();
     let r = (|| {
@@ -556,13 +559,16 @@ impl<'a, 'c> Decoder<'a, 'c> {
         for _ in 0..n {
             let field = self.r.str()?;
             let v = self.read_dyn(1)?;
+            // The fields the library reports: `index` and `length` are
+            // ints, `message` and `key` strings.
+            let int_field = matches!(field, "index" | "length");
             let text = match v {
-                Dyn::Str(s) => s.into_owned(),
-                Dyn::Int(i) => i.to_string(),
+                Dyn::Str(s) if !int_field => s.into_owned(),
+                Dyn::Int(i) if int_field => i.to_string(),
                 other => {
                     return Err(format!(
-                        "field `{field}` of a `{name}` panic: expected a string or an int, \
-                         found {}",
+                        "field `{field}` of a `{name}` panic: expected {}, found {}",
+                        if int_field { "an int" } else { "a string" },
                         other.kind()
                     ));
                 }

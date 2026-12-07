@@ -1864,7 +1864,7 @@ fn host_reply_statuses() {
     );
     let r = one_host_call(&h, "cb_apply", &x, 9, &[]);
     assert_ne!(r.0, RETURNED);
-    assert!(text(&r).contains("unknown reply status 9"), "{}", text(&r));
+    assert!(text(&r).contains("unknown status 9"), "{}", text(&r));
     let r = one_host_call(&h, "cb_apply", &x, 0, &[2, 1]);
     assert_ne!(r.0, RETURNED);
     assert!(text(&r).contains("input ends early"), "{}", text(&r));

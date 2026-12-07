@@ -124,12 +124,26 @@ pub fn new_host_value_of(cx: &mut Cx, class: *const u8, call: u64, token: u64) -
         call,
         sink: current_sink(),
     };
-    glue::box_rust_class_by_class(cx.ctx(), class, payload)
+    learn_drop_fn(glue::box_rust_class_by_class(cx.ctx(), class, payload))
 }
 
 /// The boxed `Arc` behind a Rust-backed instance (`baml_native_rt`'s
 /// representation), if `value` is one.
 fn erased_payload(value: Value) -> Option<&'static Arc<dyn Any + Send + Sync>> {
+    let (data, drop_fn) = raw_payload(value)?;
+    // Only an object `box_rust_class_by_class` made has that layout: other
+    // Rust-backed classes (the runtime's own, `alloc_rust_handle`) box their
+    // payload differently. Its drop function says which.
+    let ours = OUR_DROP_FN.load(std::sync::atomic::Ordering::Acquire);
+    if data.is_null() || ours == 0 || drop_fn != ours {
+        return None;
+    }
+    // SAFETY: `baml_native_rt` boxes an `Arc<dyn Any + Send + Sync>` there.
+    Some(unsafe { &*data.cast::<Arc<dyn Any + Send + Sync>>() })
+}
+
+/// The payload pointer and drop function of a Rust-backed instance.
+fn raw_payload(value: Value) -> Option<(*mut std::ffi::c_void, usize)> {
     // SAFETY: reads the header of a live value only.
     if unsafe { value_layout(value) } != Some(ObjectLayout::RustInstance) {
         return None;
@@ -138,14 +152,23 @@ fn erased_payload(value: Value) -> Option<&'static Arc<dyn Any + Send + Sync>> {
     // SAFETY: a live Rust instance; its payload is set at allocation and
     // freed only when the collector entombs the object, after it became
     // unreachable (the caller holds the value on a running worker).
-    let data = unsafe { ThinPtr::<RustInstanceObject>::from_addr(nn).as_ref() }
-        .payload()
-        .data;
-    if data.is_null() {
-        return None;
+    let obj = unsafe { ThinPtr::<RustInstanceObject>::from_addr(nn).as_ref() };
+    let p = obj.payload();
+    Some((p.data, p.drop_fn.map_or(0, |f| f as usize)))
+}
+
+/// The drop function `baml_native_rt` gives the objects
+/// `box_rust_class_by_class` makes, learnt from the first one this module
+/// makes (0 before).
+static OUR_DROP_FN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn learn_drop_fn(made: Value) -> Value {
+    if let Some((_, f)) = raw_payload(made)
+        && f != 0
+    {
+        OUR_DROP_FN.store(f, std::sync::atomic::Ordering::Release);
     }
-    // SAFETY: `baml_native_rt` boxes an `Arc<dyn Any + Send + Sync>` there.
-    Some(unsafe { &*data.cast::<Arc<dyn Any + Send + Sync>>() })
+    made
 }
 
 /// The Rust payload of a host function closure's drop notice (a capture of
@@ -175,7 +198,11 @@ pub fn new_host_fn_notice(cx: &mut Cx, call: u64, host_fn: u64) -> Value {
         call,
         sink: current_sink(),
     };
-    glue::box_rust_class_by_class(cx.ctx(), std::ptr::null(), payload)
+    learn_drop_fn(glue::box_rust_class_by_class(
+        cx.ctx(),
+        std::ptr::null(),
+        payload,
+    ))
 }
 
 /// A hold on the payload of a Rust-backed object this module made (a host
