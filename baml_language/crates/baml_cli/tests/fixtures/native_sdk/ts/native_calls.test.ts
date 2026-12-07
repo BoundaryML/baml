@@ -10,7 +10,8 @@ import * as s from "./baml_sdk/index.js";
 import { Address, Counter, MyError, Person } from "./baml_sdk/index.js";
 import { Duration } from "./baml_sdk/baml/time/index.js";
 import * as rt from "./baml_sdk/_baml_native.js";
-import { BamlAbortError, BamlError, BamlPanic, BamlRefusedError, BamlTimeoutError } from "./baml_sdk/_baml_native.js";
+import { CancelToken } from "./baml_sdk/baml/spawn/index.js";
+import { BamlAbortError, BamlCancelledError, BamlError, BamlPanic, BamlRefusedError, BamlTimeoutError } from "./baml_sdk/_baml_native.js";
 
 v8.setFlagsFromString("--expose-gc");
 const gc: () => void = vm.runInNewContext("gc");
@@ -767,5 +768,116 @@ describe("accounting", () => {
           stats().calls_in_flight === 0,
       ),
     ).toBe(true);
+  });
+});
+
+describe("cancel tokens ($baml.cancel)", () => {
+  const cancelled = (e: unknown) => {
+    expect(e).toBeInstanceOf(BamlAbortError);
+    expect((e as any).reason).toBeInstanceOf(BamlCancelledError);
+  };
+
+  it("CancelToken is the library's own", async () => {
+    // Bound from the library's describe: made, fired and read from JS, and
+    // the same object as BAML code's.
+    const t = CancelToken.new_sync();
+    expect(t.is_cancelled_sync()).toBe(false);
+    expect(s.token_fired_sync(t)).toBe(false);
+    expect(t.cancel_sync()).toBe(1);
+    expect(t.cancel_sync()).toBe(0);
+    expect(s.token_fired_sync(t)).toBe(true);
+    const u = s.new_token_sync();
+    expect(u).toBeInstanceOf(CancelToken);
+    expect(u.is_cancelled_sync()).toBe(false);
+    expect((await CancelToken.new()).is_cancelled_sync()).toBe(false);
+    expect(() => s.nap_sync(1, { $baml: { cancel: {} as any } })).toThrow(/cancel must be a generated baml.spawn.CancelToken/);
+  });
+
+  it("a token fired before the call cancels it before it runs, sync too", async () => {
+    const t = CancelToken.new_sync();
+    t.cancel_sync();
+    let err: unknown;
+    try {
+      s.churn_sync(10, { $baml: { cancel: t } });
+    } catch (e) {
+      err = e;
+    }
+    cancelled(err);
+    // Fired by BAML code: the same.
+    const u = CancelToken.new_sync();
+    s.fire_token_sync(u);
+    cancelled(await s.nap(10, { $baml: { cancel: u } }).catch((e) => e));
+    expect(s.nap_sync(1)).toBe(1);
+  });
+
+  it("a token fired during a wait, through its own method", async () => {
+    const t = CancelToken.new_sync();
+    const start = performance.now();
+    const p = s.nap(5000, { $baml: { cancel: t } }).catch((e) => e);
+    await sleep(50);
+    await t.cancel();
+    cancelled(await p);
+    expect(performance.now() - start).toBeLessThan(2500);
+  });
+
+  it("a token fired during a callback", async () => {
+    const t = CancelToken.new_sync();
+    let entered!: () => void;
+    const inside = new Promise<void>((r) => (entered = r));
+    const p = s
+      .apply(
+        (x) => {
+          entered();
+          return new Promise<number>(() => void x);
+        },
+        1,
+        { $baml: { cancel: t } },
+      )
+      .catch((e) => e);
+    await inside;
+    t.cancel_sync();
+    cancelled(await p);
+    expect(await s.apply((x) => x, 2)).toBe(2);
+    expect(await until(() => stats().host_calls_waiting === 0)).toBe(true);
+  });
+
+  it("a token shared by several calls", async () => {
+    const t = CancelToken.new_sync();
+    const ps = Array.from({ length: 5 }, () => s.nap(5000, { $baml: { cancel: t } }).catch((e) => e));
+    const other = s.nap(50);
+    await sleep(50);
+    t.cancel_sync();
+    for (const p of ps) cancelled(await p);
+    expect(await other).toBe(50);
+  });
+
+  it("a call with two tokens", async () => {
+    // Today's option takes one token; `CancelToken.any` combines two, and the
+    // call ends when either fires.
+    const a = CancelToken.new_sync();
+    const b = CancelToken.new_sync();
+    const both = CancelToken.any_sync([a, b]);
+    const p = s.nap(5000, { $baml: { cancel: both } }).catch((e) => e);
+    await sleep(50);
+    b.cancel_sync();
+    cancelled(await p);
+    expect(a.is_cancelled_sync()).toBe(false);
+    expect(b.is_cancelled_sync()).toBe(true);
+  });
+
+  it("cancelling the call leaves its token untouched", async () => {
+    // The call cancelled on its own (its signal, a deadline): its token does
+    // not fire, and stays usable for other calls.
+    const t = CancelToken.new_sync();
+    const ctl = new AbortController();
+    const p = s.nap(5000, { $baml: { cancel: t, signal: ctl.signal } }).catch((e) => e);
+    await sleep(50);
+    ctl.abort();
+    expect(await p).toBeInstanceOf(BamlAbortError);
+    expect(t.is_cancelled_sync()).toBe(false);
+    const late = await s.nap(5000, { $baml: { cancel: t, timeoutMs: 30 } }).catch((e) => e);
+    expect(late.reason).toBeInstanceOf(BamlTimeoutError);
+    expect(t.is_cancelled_sync()).toBe(false);
+    expect(await s.nap(1, { $baml: { cancel: t } })).toBe(1);
   });
 });

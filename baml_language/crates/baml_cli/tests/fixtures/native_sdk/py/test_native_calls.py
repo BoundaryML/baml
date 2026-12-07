@@ -680,3 +680,143 @@ def test_a_forwarded_member_the_callbacks_throws_union_lacks_is_a_contract_viola
         with pytest.raises(BamlPanic) as e:
             asyncio.run(s.ord_lacks_outer(cb, 1))
         assert e.value.class_name == "baml.panics.HostContractViolation"
+
+
+# -- cancel tokens (`_baml={"cancel": token}`) ----------------------------------
+
+
+def test_cancel_tokens_are_the_librarys_own():
+    # `baml.spawn.CancelToken` is bound from the library's describe: made,
+    # fired and read from Python, and the same object as BAML code's.
+    from baml_sdk.baml.spawn import CancelToken
+
+    t = CancelToken.new_sync()
+    assert t.is_cancelled_sync() is False
+    assert s.token_fired_sync(t) is False
+    assert t.cancel_sync() == 1
+    assert t.cancel_sync() == 0
+    assert s.token_fired_sync(t) is True
+    u = s.new_token_sync()
+    assert isinstance(u, CancelToken) and u.is_cancelled_sync() is False
+    assert asyncio.run(CancelToken.new()).is_cancelled_sync() is False
+    with pytest.raises(TypeError, match="cancel must be a generated baml.spawn.CancelToken"):
+        s.nap_sync(1, _baml={"cancel": object()})
+
+
+def test_a_token_fired_before_the_call_cancels_it_before_it_runs():
+    from baml_sdk.baml.spawn import CancelToken
+
+    t = CancelToken.new_sync()
+    t.cancel_sync()
+    with pytest.raises(BamlCancelledError):
+        s.churn_sync(10, _baml={"cancel": t})
+    # Fired by BAML code: the same.
+    u = CancelToken.new_sync()
+    s.fire_token_sync(u)
+    with pytest.raises(asyncio.CancelledError) as e:
+        asyncio.run(s.nap(10, _baml={"cancel": u}))
+    assert isinstance(e.value.reason, BamlCancelledError)
+    assert s.nap_sync(1) == 1
+
+
+def test_a_token_fired_during_a_wait_from_another_thread():
+    # Through the token's own method, from a timer thread; sync and async.
+    from baml_sdk.baml.spawn import CancelToken
+
+    t = CancelToken.new_sync()
+    timer = threading.Timer(0.05, t.cancel_sync)
+    start = time.monotonic()
+    timer.start()
+    try:
+        with pytest.raises(BamlCancelledError):
+            s.nap_sync(5000, _baml={"cancel": t})
+    finally:
+        timer.cancel()
+    assert time.monotonic() - start < 2.5
+
+    async def main():
+        u = CancelToken.new_sync()
+        threading.Timer(0.05, u.cancel_sync).start()
+        with pytest.raises(asyncio.CancelledError) as e:
+            await s.nap(5000, _baml={"cancel": u})
+        assert isinstance(e.value.reason, BamlCancelledError)
+
+    asyncio.run(main())
+
+
+def test_a_token_fired_during_a_callback():
+    from baml_sdk.baml.spawn import CancelToken
+
+    async def main():
+        t = CancelToken.new_sync()
+        entered, exited = asyncio.Event(), asyncio.Event()
+
+        async def cb(x):
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                exited.set()
+
+        task = asyncio.create_task(s.apply(cb, 1, _baml={"cancel": t}))
+        await asyncio.wait_for(entered.wait(), 10)
+        await t.cancel()
+        with pytest.raises(asyncio.CancelledError) as e:
+            await task
+        assert isinstance(e.value.reason, BamlCancelledError)
+        await asyncio.wait_for(exited.wait(), 10)
+        assert await s.apply(lambda x: x, 2) == 2
+
+    asyncio.run(main())
+
+
+def test_a_token_shared_by_several_calls():
+    from baml_sdk.baml.spawn import CancelToken
+
+    async def main():
+        t = CancelToken.new_sync()
+        tasks = [asyncio.create_task(s.nap(5000, _baml={"cancel": t})) for _ in range(5)]
+        other = asyncio.create_task(s.nap(50))
+        await asyncio.sleep(0.05)
+        t.cancel_sync()
+        for task in tasks:
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        assert await other == 50
+
+    asyncio.run(main())
+
+
+def test_a_call_with_two_tokens():
+    # Today's option takes one token; `CancelToken.any` combines two, and
+    # the call ends when either fires.
+    from baml_sdk.baml.spawn import CancelToken
+
+    a, b = CancelToken.new_sync(), CancelToken.new_sync()
+    both = CancelToken.any_sync([a, b])
+    threading.Timer(0.05, b.cancel_sync).start()
+    with pytest.raises(BamlCancelledError):
+        s.nap_sync(5000, _baml={"cancel": both})
+    assert a.is_cancelled_sync() is False and b.is_cancelled_sync() is True
+
+
+def test_cancelling_the_call_leaves_its_token_untouched():
+    # The call cancelled on its own (the task, a deadline): its token does
+    # not fire, and stays usable for other calls.
+    from baml_sdk.baml.spawn import CancelToken
+
+    async def main():
+        t = CancelToken.new_sync()
+        task = asyncio.create_task(s.nap(5000, _baml={"cancel": t}))
+        await asyncio.sleep(0.05)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert t.is_cancelled_sync() is False
+        with pytest.raises(asyncio.CancelledError) as e:
+            await s.nap(5000, _baml={"cancel": t, "timeout_ms": 30})
+        assert isinstance(e.value.reason, BamlTimeoutError)
+        assert t.is_cancelled_sync() is False
+        assert await s.nap(1, _baml={"cancel": t}) == 1
+
+    asyncio.run(main())

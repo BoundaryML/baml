@@ -117,7 +117,7 @@ export type BamlTypeToken = unknown;
 function unavailableError(fqn: string): NativeUnavailableError {
   let why = codecs?.WHY[fqn];
   if (why === undefined && !fqn.startsWith("user.")) {
-    why = "the native library exports the project's own functions only";
+    why = "generic functions of other packages are not bound natively";
   }
   return new NativeUnavailableError(
     `\`${fqn}\` is not available on the native back end${why ? `: ${why}` : ""}`,
@@ -142,6 +142,9 @@ export function defineFunction(
     const g = new GenericFn(fqn, mode, required ?? [], optional ?? [], generics!.typeParams!, [], false);
     return g.bind(undefined);
   }
+  if (!fqn.startsWith("user.") && (generics?.classTypeParams?.length ?? 0) === 0) {
+    return new DescribedFn(fqn, mode, required ?? [], optional ?? [], false).bind(undefined);
+  }
   if (mode === "async") return async (..._args: unknown[]) => Promise.reject(unavailableError(fqn));
   return (..._args: unknown[]) => {
     throw unavailableError(fqn);
@@ -164,8 +167,136 @@ export function defineInstanceFunction(
     const g = new GenericFn(fqn, mode, (required ?? []).slice(1), optional ?? [], own0, cls, true);
     return { bind: (self: unknown) => g.bind(self) };
   }
+  if (!fqn.startsWith("user.")) {
+    const d = new DescribedFn(fqn, mode, (required ?? []).slice(1), optional ?? [], true);
+    return { bind: (self: unknown) => d.bind(self) };
+  }
   const f = defineFunction(fqn, mode);
   return { bind: () => f };
+}
+
+/** A function of another package: the library exports it (by default
+ * `baml.spawn.CancelToken`; a library packed with
+ * `BAML_BOUNDARY_EXPORT_PACKAGES` exports more), bound from `describe` at
+ * its first call, its arguments and result coded from `describe`. */
+class DescribedFn {
+  constructor(
+    readonly fqn: string,
+    readonly mode: unknown,
+    readonly required: readonly string[],
+    readonly optional: readonly string[],
+    readonly instance: boolean,
+  ) {}
+
+  bind(self: unknown): (...args: unknown[]) => unknown {
+    if (this.mode === "async") {
+      return async (...args: unknown[]) => {
+        const [st, fid, bytes, frame, ctl, dec, throwsType] = this.prepare(self, args);
+        return await st.runAsync(0, fid, bytes, frame, ctl, this.fqn, dec, throwsType);
+      };
+    }
+    return (...args: unknown[]) => {
+      const [st, fid, bytes, frame, ctl, dec, throwsType] = this.prepare(self, args);
+      const r = st.runSync(0, fid, bytes, frame, ctl, this.fqn, throwsType);
+      st.decoding++;
+      try {
+        return dec(r);
+      } finally {
+        st.decoding--;
+      }
+    };
+  }
+
+  private prepare(self: unknown, args: unknown[]): [State, number, Uint8Array, ArgFrame, Controls | null, (r: Reader) => unknown, any] {
+    const limit = this.required.length;
+    if (args.length > limit + 1) {
+      throw new TypeError(
+        `got ${args.length} positional arguments but only ${limit} positional parameter names (${JSON.stringify(this.required)})`,
+      );
+    }
+    const opts = args.length > limit ? args[limit] : undefined;
+    const ctl = controls(opts, this.optional, this.fqn);
+    resolveTypesOption(opts === undefined ? undefined : own(opts, "$types"), []);
+    const st = ensure();
+    const entry = describedEntry(st, this.fqn);
+    if (entry === undefined) {
+      throw new NativeUnavailableError(
+        `\`${this.fqn}\` is not available on the native back end: the library does not export it ` +
+          "(of other packages a library exports `baml.spawn.CancelToken` unless it is packed with BAML_BOUNDARY_EXPORT_PACKAGES)",
+      );
+    }
+    if ((entry.type_params ?? 0) > 0) {
+      throw new NativeUnavailableError(
+        `\`${this.fqn}\` is not available on the native back end: generic functions of other packages are not bound`,
+      );
+    }
+    const kwargs = new Map<string, unknown>();
+    if (this.instance) kwargs.set("self", self);
+    for (let i = 0; i < Math.min(args.length, limit); i++) {
+      if (args[i] !== undefined) kwargs.set(this.required[i], args[i]);
+    }
+    if (opts !== undefined) {
+      for (const n of this.optional) {
+        const v = own(opts, n);
+        if (v !== undefined) kwargs.set(n, v);
+      }
+    }
+    const [bytes, frame] = encodeParams(st, this.fqn, entry.params, kwargs);
+    const ret = entry.returns;
+    return [st, entry.id, bytes, frame, ctl, (r: Reader) => decGen(st, ret, r), entry.throws ?? null];
+  }
+}
+
+/** The describe entry of a function of another package, by qualified name
+ * (a method by its class, `method_of`, and its own name); undefined when
+ * the library does not export it. */
+function describedEntry(st: State, fqn: string): any {
+  const g = gen(st);
+  const key = `described:${fqn}`;
+  if (g.entries.has(key)) return g.entries.get(key);
+  const dot = fqn.lastIndexOf(".");
+  const clsQn = fqn.slice(0, dot);
+  const meth = fqn.slice(dot + 1);
+  let e: any;
+  for (const f of st.describe.functions) {
+    const mo = f.method_of;
+    if (mo !== null && mo !== undefined) {
+      if (st.describe.types[mo]?.qualified_name === clsQn && String(f.name).split(".").pop() === meth) {
+        e = f;
+        break;
+      }
+    } else if (f.qualified_name === fqn || f.name === fqn) {
+      e = f;
+      break;
+    }
+  }
+  g.entries.set(key, e);
+  return e;
+}
+
+/** Argument bytes from describe parameter types, with the frame of what
+ * they send (handles pinned, host functions registered). */
+function encodeParams(st: State, fqn: string, params: any[], kwargs: Map<string, unknown>): [Uint8Array, ArgFrame] {
+  const w = new Writer(64);
+  beginArgs();
+  try {
+    for (const p of params) {
+      if (kwargs.has(p.name)) {
+        w.u8(1);
+        encGen(st, p.type, kwargs.get(p.name), w);
+      } else if (p.has_default) {
+        w.u8(0);
+      } else {
+        // `undefined` for a nullable parameter is `null`, as today.
+        w.u8(1);
+        encGen(st, p.type, null, w);
+      }
+    }
+  } catch (e) {
+    abortArgs();
+    throw badArgument(fqn, e);
+  }
+  return [w.bytes(), takeArgs()];
 }
 
 /** Generic-binding contract of a callable, as today's back end takes it:
@@ -183,6 +314,9 @@ export interface GenericParams {
 // ---------------------------------------------------------------------------
 
 const NOT_INSTANTIABLE = 9;
+/** OR-ed into a call's target kind: its argument bytes start with an
+ * options block. */
+const TARGET_OPTIONS = 0x100;
 
 /** What generic calls derive from one load of the library: a new load
  * starts afresh (derived ids belong to one library state). */
@@ -668,7 +802,17 @@ function decGen(st: State, t: any, r: Reader): unknown {
     case "union":
       return decGen(st, t.members[r.u32()], r);
     case "class": {
-      if (!t.args || t.args.length === 0) break;
+      if (!t.args || t.args.length === 0) {
+        // An opaque class the SDK's codecs never reached (a `CancelToken`
+        // of a function bound from describe): its handle, as its class.
+        const e = registry.types[t.id];
+        if (e?.kind === "opaque" && !registry.handleClass.has(t.id)) {
+          const cls = hostType(e.qualified_name);
+          const id = r.u64();
+          return typeof cls === "function" ? handleObj(cls, id) : hooks.untypedHandle(id, 2);
+        }
+        break;
+      }
       const entry = registry.types[t.id];
       const fields: Record<string, unknown> = {};
       for (const f of entry.fields ?? []) setKey(fields, f.name, decGen(st, subst(f.type, t.args), r));
@@ -912,28 +1056,9 @@ class GenericFn {
     }
     const targs = this.typeArgs(st, entry, self, kwargs, typesOpt);
     const [derived, desc] = instantiate(st, entry.id, targs);
-    const w = new Writer(64);
-    beginArgs();
-    try {
-      for (const p of desc.params) {
-        if (kwargs.has(p.name)) {
-          w.u8(1);
-          encGen(st, p.type, kwargs.get(p.name), w);
-        } else if (p.has_default) {
-          w.u8(0);
-        } else {
-          // `undefined` for a nullable parameter is `null`, as today.
-          w.u8(1);
-          encGen(st, p.type, null, w);
-        }
-      }
-    } catch (e) {
-      abortArgs();
-      throw badArgument(this.fqn, e);
-    }
-    const frame = takeArgs();
+    const [bytes, frame] = encodeParams(st, this.fqn, desc.params, kwargs);
     const ret = desc.returns;
-    return [st, derived, w.bytes(), frame, ctl, (r: Reader) => decGen(st, ret, r), desc.throws ?? entry.throws ?? null];
+    return [st, derived, bytes, frame, ctl, (r: Reader) => decGen(st, ret, r), desc.throws ?? entry.throws ?? null];
   }
 }
 
@@ -1084,6 +1209,9 @@ export function checkOptions(opts: object, keys: readonly string[], fqn: string)
 export interface Controls {
   readonly timeoutMs: number | null;
   readonly signal: AbortSignal | null;
+  /** `$baml.cancel`: a `baml.spawn.CancelToken` the library returned (sent
+   * as the call's options block), or null. */
+  readonly cancel?: object | null;
   /** When the options were read (`performance.now()`): as today, a call's
    * deadline counts from there, the argument encode included. */
   readonly started: number;
@@ -1118,7 +1246,12 @@ export function controls(opts: unknown, keys: readonly string[], fqn: string): C
   const trace = own(b, "trace");
   const signal = own(b, "signal");
   const timeout = own(b, "timeoutMs");
-  if (cancel !== null && cancel !== undefined) unavailable("`$baml.cancel` (cancel tokens are handles)");
+  if (cancel !== null && cancel !== undefined) {
+    const Token = hostType("baml.spawn.CancelToken");
+    if (typeof Token !== "function" || !(cancel instanceof Token)) {
+      throw new TypeError("cancel must be a generated baml.spawn.CancelToken");
+    }
+  }
   if (trace !== null && trace !== undefined) {
     throw new TypeError("$baml.trace must be a trace context (the native back end has none yet: trace.current_context is not available)");
   }
@@ -1126,9 +1259,9 @@ export function controls(opts: unknown, keys: readonly string[], fqn: string): C
     throw new TypeError("$baml.signal must be an AbortSignal");
   }
   const timeoutMs = timeout === null || timeout === undefined ? null : checkTimeout(timeout);
-  if ((signal ?? null) === null && timeoutMs === null) return null;
+  if ((signal ?? null) === null && timeoutMs === null && (cancel ?? null) === null) return null;
   if (signal && ABORTED.call(signal)) throw abortError(fqn, "aborted before the call started");
-  return { timeoutMs, signal: signal ?? null, started: performance.now() };
+  return { timeoutMs, signal: signal ?? null, cancel: cancel ?? null, started: performance.now() };
 }
 
 /** Options a call reads from `$baml`. */
@@ -1536,6 +1669,36 @@ export class State {
     return this.runSync(0, fid, args, frame, ctl, fqn, this.throwsByFid.get(fid));
   }
 
+  /** `kind` and `args` with the call's options block in front (`$baml.cancel`:
+   * option bit 0, one token handle, pinned with the call's arguments), or
+   * unchanged when it has none. */
+  private withOptions(kind: number, args: Uint8Array, frame: ArgFrame, ctl: Controls | null): [number, Uint8Array] {
+    const token = ctl?.cancel ?? null;
+    if (token === null) return [kind, args];
+    if (!(this.describe.capabilities ?? []).includes("call_options")) {
+      throw new NativeUnavailableError(
+        `\`$baml.cancel\` is not available with the BAML library ${this.path}: it takes no call options (no \`call_options\` in its capabilities); repack it with this BAML`,
+      );
+    }
+    const ref = owners.get(token);
+    if (ref === undefined) {
+      throw new TypeError("$baml.cancel: a CancelToken crosses as a handle: only a token the library returned can be sent");
+    }
+    // Pinned with this call's own frame (the frame being encoded, if any,
+    // belongs to an outer call).
+    if (ref.closed) throw new TypeError("$baml.cancel: this CancelToken was released: its handle is gone");
+    if (ref.st !== state) throw new TypeError("$baml.cancel: this CancelToken belongs to another load of the library");
+    ref.pins += 1;
+    frame.pins.push(ref);
+    const id = ref.id;
+    const w = new Writer(20 + args.length);
+    w.u32(1);
+    w.u32(1);
+    w.u64(id);
+    w.raw(args);
+    return [kind | TARGET_OPTIONS, w.bytes()];
+  }
+
   /** A sync call of an export (kind 0) or a function value (kind 1). */
   runSync(
     kind: number,
@@ -1566,6 +1729,12 @@ export class State {
     if (this.broken !== null) {
       this.abortFrame(frame);
       throw new Error(`the BAML library cannot be used: ${this.broken}`);
+    }
+    try {
+      [kind, args] = this.withOptions(kind, args, frame, ctl);
+    } catch (e) {
+      this.abortFrame(frame);
+      throw e;
     }
     const res = this.res;
     const out = this.decoding > 0 ? Buffer.allocUnsafe(OUT_CAP) : this.out;
@@ -1678,6 +1847,12 @@ export class State {
     if (this.broken !== null) {
       this.abortFrame(frame);
       throw new Error(`the BAML library cannot be used: ${this.broken}`);
+    }
+    try {
+      [kind, args] = this.withOptions(kind, args, frame, ctl);
+    } catch (e) {
+      this.abortFrame(frame);
+      throw e;
     }
     let onAbort: (() => void) | null = null;
     let cid = 0;
@@ -1935,9 +2110,13 @@ export class State {
     // Every host call gets exactly one reply, whatever fails while it is
     // built (a reply that cannot be built is a panic saying why).
     let replied = false;
+    // The callback's own async resource, destroyed once it has answered (as
+    // today: `destroy` comes when the execution ends, not at collection).
+    let execution: AsyncResource | null = null;
     const send = (make: () => Answer) => {
       if (replied) return;
       replied = true;
+      queueMicrotask(() => execution?.emitDestroy());
       let a: Answer;
       try {
         a = make();
@@ -2002,7 +2181,10 @@ export class State {
     };
     // Each execution gets a child context of the call's, as today: a store a
     // callback enters (`enterWith`) stays its own.
-    const child = () => new AsyncResource("BamlHostCallback").runInAsyncScope(run);
+    const child = () => {
+      execution = new AsyncResource("BamlHostCallback");
+      return execution.runInAsyncScope(run);
+    };
     try {
       if (resource !== null) resource.runInAsyncScope(child);
       else child();
@@ -2028,7 +2210,9 @@ export class State {
       throw new BamlError(`${className ?? typeof value}: ${describeThrown(value)}`, { value, className });
     }
     if (status === TIMED_OUT) throw timeoutError(fqn, ctl?.timeoutMs ?? 0);
-    throwStatus(status, data, fqn, asynchronous);
+    // A call its cancel token ended rejects with `BamlAbortError`, sync too,
+    // as today.
+    throwStatus(status, data, fqn, asynchronous || (status === CANCELLED && (ctl?.cancel ?? null) !== null));
   }
 }
 

@@ -786,6 +786,100 @@ def _instantiate(st, fid, targs):
     return out
 
 
+def _described_entry(st, fqn):
+    """The `describe` entry of a function of another package, by qualified
+    name (a method by its class, `method_of`, and its own name)."""
+    cache = st.__dict__.setdefault("_described", {})
+    if fqn in cache:
+        return cache[fqn]
+    e = None
+    cls_qn, _, meth = fqn.rpartition(".")
+    for f in st.describe["functions"]:
+        mo = f.get("method_of")
+        if mo is not None and mo < len(st.types):
+            if st.types[mo]["qualified_name"] == cls_qn and f["name"].rpartition(".")[2] == meth:
+                e = f
+                break
+        elif f.get("qualified_name") == fqn or f["name"] == fqn:
+            e = f
+            break
+    cache[fqn] = e
+    return e
+
+
+def _encode_params(st, fqn, name, params, kw):
+    """Argument bytes from `describe` parameter types."""
+    w = bytearray()
+    for p in params:
+        if p["name"] in kw:
+            w.append(1)
+            try:
+                _enc_t(st, p["type"], kw[p["name"]], w)
+            except (ArgError, TypeError, ValueError) as e:
+                raise TypeError(f"{fqn}: invalid argument: {e}") from None
+        elif p.get("has_default"):
+            w.append(0)
+        else:
+            raise TypeError(f"{name}() missing required argument {p['name']!r}")
+    return bytes(w)
+
+
+class _DescribedCall:
+    """A function of another package: the library exports it (by default
+    `baml.spawn.CancelToken`; a library packed with
+    `BAML_BOUNDARY_EXPORT_PACKAGES` exports more), and its arguments and
+    result are coded from `describe`."""
+
+    def __init__(self, fqn, mode, required, optional, aliases, name):
+        self.fqn, self.mode, self.name = fqn, mode, name
+        self.required, self.optional = list(required), list(optional or ())
+        self.aliases = dict(aliases or {})
+
+    def _prepare(self, args, kwargs):
+        opts = kwargs.pop("_baml", None)
+        st = ensure()
+        entry = _described_entry(st, self.fqn)
+        if entry is None:
+            raise NativeUnavailableError(
+                f"`{self.fqn}` is not available on the native back end: the library does not export it "
+                "(of other packages a library exports `baml.spawn.CancelToken` unless it is packed with "
+                "BAML_BOUNDARY_EXPORT_PACKAGES)"
+            )
+        if entry.get("type_params"):
+            raise NativeUnavailableError(
+                f"`{self.fqn}` is not available on the native back end: generic functions of other packages are not bound"
+            )
+        names = self.required + self.optional
+        if len(args) > len(names):
+            raise TypeError(f"{self.name}() takes {len(names)} positional argument(s), got {len(args)}")
+        kw = dict(zip(names, args))
+        for k, v in kwargs.items():
+            k = self.aliases.get(k, k)
+            if k not in names:
+                raise TypeError(f"{self.name}() got an unexpected keyword argument {k!r}")
+            kw[k] = v
+        opts = start(opts)
+        try:
+            data = _encode_params(st, self.fqn, self.name, entry["params"], kw)
+        except BaseException:
+            _drop_pending()
+            raise
+        dec = lambda b, t=entry["returns"]: _dec_t(st, t, b, 0)[0]
+        dec.throws = entry.get("throws")
+        return st, entry["id"], data, opts, dec
+
+    def call(self, args, kwargs):
+        if self.mode == "async":
+
+            async def run():
+                st, fid, data, opts, dec = self._prepare(args, dict(kwargs))
+                return await st.run_async(0, fid, data, opts, self.fqn, dec)
+
+            return run()
+        st, fid, data, opts, dec = self._prepare(args, dict(kwargs))
+        return st.run_sync(0, fid, data, opts, self.fqn, dec)
+
+
 def _generic_entry(st, dname, instance):
     """The generic function's entry in `describe`: a free function by name, a
     method by its class (`method_of`) and its own name."""
@@ -988,7 +1082,7 @@ def define_function(fqn, mode="sync", *args, **kwargs):
 
         reason = _baml_codecs.WHY.get(fqn)
         if reason is None and not fqn.startswith("user."):
-            reason = "the native library exports the project's own functions only"
+            reason = "generic functions of other packages are not bound natively"
         return NativeUnavailableError(
             f"`{fqn}` is not available on the native back end" + (f": {reason}" if reason else "")
         )
@@ -1006,6 +1100,25 @@ def define_function(fqn, mode="sync", *args, **kwargs):
     unavailable.__name__ = kwargs.get("binding_name", fqn.rpartition(".")[2])
     params = kwargs.get("type_params")
     class_params = kwargs.get("class_type_params")
+    if not fqn.startswith("user.") and not (params or class_params):
+        # A function of another package: bound from the library's
+        # `describe` when the library exports it (by default
+        # `baml.spawn.CancelToken`), at its first call.
+        required = args[0] if args and isinstance(args[0], list) else []
+        optional = args[1] if len(args) > 1 and isinstance(args[1], list) else []
+        call = _DescribedCall(fqn, mode, required, optional, kwargs.get("param_aliases"), unavailable.__name__)
+        if mode == "async":
+
+            async def described(*a, **k):
+                return await call.call(a, k)
+
+        else:
+
+            def described(*a, **k):
+                return call.call(a, k)
+
+        described.__name__ = unavailable.__name__
+        return described
     if params or class_params:
         required = args[0] if args and isinstance(args[0], list) else []
         optional = args[1] if len(args) > 1 and isinstance(args[1], list) else []
@@ -3050,6 +3163,11 @@ class _State:
             except BaseException:
                 _drop_pending()
                 raise
+            try:
+                kind, args = _call_options(self, kind, args, opts)
+            except BaseException:
+                _drop_pending()
+                raise
         if self.pump_thread is None:
             # Failures nobody awaited, late host calls and drop notices need
             # a reader also in a program with no event loop.
@@ -3058,7 +3176,7 @@ class _State:
         self._bind_host_fns(None, ids)
         if tokens:
             _commit_tokens(self, tokens)
-        call = _SyncCall(self._open())
+        call = _SyncCall(self._open(), opts.get("cancel") if opts is not None else None)
         try:
             loop = self._cffi.loop if self._cffi is not None else self._ctypes_loop
             status, data, cid = loop(self, kind, target, args, timeout, call)
@@ -3216,6 +3334,11 @@ class _State:
             except _ExpiredDeadline:
                 _drop_pending()
                 raise_status(TIMED_OUT, b"", fqn, asynchronous=True, timeout_ms=opts.timeout)
+            except BaseException:
+                _drop_pending()
+                raise
+            try:
+                kind, args = _call_options(self, kind, args, opts)
             except BaseException:
                 _drop_pending()
                 raise
@@ -3423,7 +3546,7 @@ class _State:
                     call.seq = None
             v = h.fn(*args)
             if asyncio.iscoroutine(v):
-                v = _run_coroutine_elsewhere(v, contextvars.copy_context())
+                v = _run_coroutine_elsewhere(v, contextvars.copy_context(), call.cancel if call is not None else None)
         except BaseException as e:  # noqa: BLE001 - every failure is the callback's
             return self._answer(h, cid, exc=e)
         return self._answer(h, cid, v)
@@ -3761,10 +3884,13 @@ class _SyncCall:
     """A sync call in flight: its open sequence number while the library
     runs it (None while one of its callbacks runs)."""
 
-    __slots__ = ("seq",)
+    __slots__ = ("seq", "cancel")
 
-    def __init__(self, seq):
+    def __init__(self, seq, cancel=None):
         self.seq = seq
+        # The call's cancel token: a coroutine callback the call waits on
+        # is cancelled when it fires.
+        self.cancel = cancel
 
 
 class _Payload:
@@ -3809,22 +3935,45 @@ def _set_result_or_discard(st, fut, r, dec):
         fut.set_result(r)
 
 
-def _run_coroutine_elsewhere(coro, ctx):
+def _run_coroutine_elsewhere(coro, ctx, cancel=None):
     """Runs a coroutine a host function returned during a sync call to
     completion on an event loop of its own, on a thread of its own, in a
-    copy of the call's context (as today's back end does)."""
+    copy of the call's context (as today's back end does). When the call
+    has a cancel token, the coroutine is cancelled once the token fires (the
+    library does not tell a thread that waits in a callback that its call
+    ended), as today's back end cancels it."""
     out = []
+    started = []
+
+    async def guarded():
+        started.append((asyncio.get_running_loop(), asyncio.current_task()))
+        return await coro
 
     def main():
         try:
             run = (ctx.copy() if ctx is not None else contextvars.copy_context()).run
-            out.append((True, run(asyncio.run, coro)))
+            out.append((True, run(asyncio.run, guarded())))
         except BaseException as e:  # noqa: BLE001
             out.append((False, e))
 
     t = threading.Thread(target=main, name="baml-native-callback", daemon=True)
     t.start()
-    t.join()
+    if cancel is None:
+        t.join()
+    else:
+        fired = False
+        while True:
+            t.join(0.01)
+            if not t.is_alive():
+                break
+            if not fired and started:
+                try:
+                    fired = bool(cancel.is_cancelled_sync())
+                except BaseException:  # noqa: BLE001 - a released token cannot fire
+                    fired = False
+                if fired:
+                    loop, task = started[0]
+                    loop.call_soon_threadsafe(task.cancel)
     ok, v = out[0]
     if not ok:
         raise v
@@ -3914,8 +4063,9 @@ def _check_options(opts):
     the call's deadline in the library: the call ends TimedOut where it
     next waits (sleep, I/O, await, a host call); code that only computes
     runs on. `trace` is accepted and ignored (tracing is not wired to the
-    native library). A `cancel` token is a BAML `CancelToken`, which the
-    call API of the library does not take."""
+    native library). `cancel` is a `baml.spawn.CancelToken` the library
+    returned: it goes with the call as its options block, and the call ends
+    Cancelled when the token fires."""
     if not isinstance(opts, dict):
         raise TypeError("_baml must be a dictionary or None")
     unknown = opts.keys() - _OPTIONS
@@ -3924,8 +4074,43 @@ def _check_options(opts):
     trace = opts.get("trace")
     if trace is not None and not hasattr(trace, "model_fields"):
         raise TypeError("_baml['trace'] must be trace.Options, trace.ReservedSpan or None")
-    if opts.get("cancel") is not None:
-        _unavailable("`_baml={'cancel': ...}` (cancel tokens are handles)")
+    cancel = opts.get("cancel")
+    if cancel is not None:
+        cls = _cancel_token_class()
+        if cls is None or not isinstance(cancel, cls):
+            raise TypeError("cancel must be a generated baml.spawn.CancelToken")
+
+
+def _cancel_token_class():
+    """The SDK's `baml.spawn.CancelToken` (None when it has none)."""
+    try:
+        import importlib
+
+        return importlib.import_module((__package__ or "") + ".baml.spawn").CancelToken
+    except (ImportError, AttributeError):
+        return None
+
+
+_TARGET_OPTIONS = 0x100
+
+
+def _call_options(st, kind, args, opts):
+    """`kind` and `args` with the call's options block in front (today: the
+    `cancel` token, option bit 0), or unchanged when it has none. The
+    token's handle is pinned with the call's arguments."""
+    token = opts.get("cancel") if opts is not None else None
+    if token is None:
+        return kind, args
+    if "call_options" not in (st.describe.get("capabilities") or ()):
+        raise NativeUnavailableError(
+            f"`_baml={{'cancel': ...}}` is not available with the BAML library {st.path}: it takes no call "
+            "options (no `call_options` in its capabilities); repack it with this BAML"
+        )
+    try:
+        h = handle_of(token, _cancel_token_class())
+    except ArgError as e:
+        raise TypeError(f"_baml['cancel']: {e}") from None
+    return kind | _TARGET_OPTIONS, _U32p(1) + _U32p(1) + _U64p(h) + bytes(args)
 
 
 def unknown_arguments(fqn, extra):
