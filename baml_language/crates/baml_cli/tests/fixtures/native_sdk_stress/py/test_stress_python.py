@@ -92,7 +92,6 @@ def test_names_that_collide():
 @pytest.mark.parametrize(
     "fn, why",
     [
-        (s.generic_ident_sync, "type parameter"),
         (s.recursive_sync, "recursive alias"),
     ],
 )
@@ -102,9 +101,34 @@ def test_unavailable_functions_say_why(fn, why):
 
 
 def test_unavailable_async_binding_raises_when_awaited():
-    coro = s.generic_ident(1)
+    coro = s.recursive(1)
     with pytest.raises(NativeUnavailableError):
         asyncio.run(coro)
+
+
+def test_generic_functions_through_instantiation():
+    # A generic function: the type argument from the subscript or inferred
+    # from the value, the library's derived function called like any other.
+    assert s.generic_ident_sync(5) == 5
+    assert s.generic_ident_sync[str]("x") == "x"
+    assert s.generic_ident_sync[list[int]]([1, 2]) == [1, 2]
+    assert s.generic_ident_sync({"k": [1.5]}) == {"k": [1.5]}
+    assert s.generic_ident_sync(None) is None
+    assert asyncio.run(s.generic_ident[int](7)) == 7
+    with pytest.raises(TypeError, match="expected 1 type argument"):
+        s.generic_ident_sync[int, str](1)
+    with pytest.raises(TypeError, match="invalid argument"):
+        s.generic_ident_sync[int]("not an int")
+
+
+def test_generic_functions_from_many_threads():
+    import concurrent.futures
+
+    def one(i):
+        return s.generic_ident_sync(i) + s.generic_ident_sync[str](str(i)).__len__() * 0
+
+    with concurrent.futures.ThreadPoolExecutor(8) as ex:
+        assert sorted(ex.map(one, range(400))) == list(range(400))
 
 
 def test_unions_of_two_lists_maps_or_tuples_pick_as_today():

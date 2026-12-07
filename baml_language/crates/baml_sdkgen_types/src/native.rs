@@ -286,6 +286,12 @@ pub struct NativePlan {
     pub union_occurrences: usize,
     /// What the generator's runtime implements.
     pub caps: NativeCaps,
+    /// Functions whose only obstacle is a type parameter (their own, or
+    /// their class's for a method of a generic class), by FQN: the
+    /// `describe` name a runtime finds them by. The library runs them
+    /// after `baml_lib_instantiate` with the call's type arguments; a
+    /// runtime binds its codecs to the derived function's description.
+    pub generic: BTreeMap<String, String>,
 }
 
 /// The name `describe` gives a function or type of the program: the
@@ -822,13 +828,24 @@ impl Builder<'_> {
         if f.arguments.iter().any(|a| a.injected) {
             return Err("LLM functions do not compile natively yet".into());
         }
-        if !f.generic_params.is_empty() {
-            return Err(GENERIC.into());
-        }
         let describe_name = match kind {
             FnKind::Free => describe_name(name),
             FnKind::Static(c) | FnKind::Instance(c) => format!("{}.{}", describe_name(c), f.name),
         };
+        let class_generic = match kind {
+            FnKind::Free => false,
+            FnKind::Static(c) | FnKind::Instance(c) => {
+                matches!(self.pool.get(c), Some(Symbol::Class(cl)) if !cl.generic_params.is_empty())
+            }
+        };
+        if !f.generic_params.is_empty() || (class_generic && matches!(kind, FnKind::Instance(_))) {
+            let fqn = match kind {
+                FnKind::Free => name.to_string(),
+                _ => format!("{name}.{}", f.name),
+            };
+            self.plan.generic.insert(fqn, describe_name);
+            return Err(GENERIC.into());
+        }
         // Lower into a scratch copy first, so a function that fails halfway
         // leaves no classes or unions behind for the emitters.
         let snapshot = (

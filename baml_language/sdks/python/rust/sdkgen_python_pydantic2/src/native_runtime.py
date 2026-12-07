@@ -237,6 +237,686 @@ class TraceUsageError(Exception):
     pass
 
 
+# -- generic functions --------------------------------------------------------
+#
+# The library runs a generic function after `baml_lib_instantiate` with the
+# call's type arguments (in `describe`'s type syntax): a derived function with
+# the substituted signature, called like any other. Its arguments and result
+# are encoded and decoded here from that description (`_enc_t`, `_dec_t`),
+# not by generated codecs. Type arguments come, as on today's back end, from
+# the subscript (`f[int](...)`), from a parametrized receiver
+# (`GenericBox[int](...).get()`), and otherwise from the values.
+
+_NOT_INSTANTIABLE = 9
+
+
+def _type_of_qn(st, qn):
+    return st.host_type(qn)
+
+
+def _qn_of_class(st, cls):
+    """The `describe` name of a generated class or enum (unparametrized)."""
+    meta = getattr(cls, "__pydantic_generic_metadata__", None)
+    if meta and meta.get("origin") is not None:
+        cls = meta["origin"]
+    qn = st.class_qn.get(cls)
+    if qn is not None:
+        return qn
+    for name in st.codecs.NAMES:
+        if st.host_type(name) is cls:
+            return name
+    return None
+
+
+def _desc_of_pytype(st, t):
+    """A Python type (as written in `f[...]` or a pydantic parametrization)
+    as a `describe` type, or None when it has no BAML form."""
+    import typing as _ty
+
+    if t is int:
+        return {"kind": "int"}
+    if t is float:
+        return {"kind": "float"}
+    if t is str:
+        return {"kind": "string"}
+    if t is bool:
+        return {"kind": "bool"}
+    if t is bytes:
+        return {"kind": "bytes"}
+    if t is type(None) or t is None:
+        return {"kind": "null"}
+    if t is list:
+        return {"kind": "list", "of": {"kind": "unknown"}}
+    if t is dict:
+        return {"kind": "map", "key": {"kind": "string"}, "value": {"kind": "unknown"}}
+    if t is _ty.Any or t is object:
+        return {"kind": "unknown"}
+    origin = _ty.get_origin(t)
+    args = _ty.get_args(t)
+    if origin in (list, _ty.List):
+        return {"kind": "list", "of": _desc_of_pytype(st, args[0]) if args else {"kind": "unknown"}}
+    if origin in (dict, _ty.Dict):
+        return {"kind": "map", "key": _desc_of_pytype(st, args[0]), "value": _desc_of_pytype(st, args[1])}
+    if origin in (tuple, _ty.Tuple):
+        return {"kind": "tuple", "items": [_desc_of_pytype(st, a) for a in args]}
+    if origin is _ty.Union or (hasattr(__import__("types"), "UnionType") and isinstance(t, __import__("types").UnionType)):
+        members = [a for a in args if a is not type(None)]
+        core = _desc_of_pytype(st, members[0]) if len(members) == 1 else {"kind": "union", "members": [_desc_of_pytype(st, a) for a in members]}
+        return {"kind": "optional", "of": core} if len(members) < len(args) else core
+    if origin is _ty.Literal:
+        if len(args) == 1:
+            return {"kind": "literal", "value": args[0]}
+        return {"kind": "union", "members": [{"kind": "literal", "value": a} for a in args]}
+    if isinstance(t, type):
+        meta = getattr(t, "__pydantic_generic_metadata__", None)
+        qn = _qn_of_class(st, t)
+        if qn is not None:
+            entry = st.type_by_name.get(qn) if hasattr(st, "type_by_name") else None
+            kind = (entry or {}).get("kind", "class")
+            node = {"kind": "enum" if kind == "enum" else "class", "qualified_name": qn}
+            if meta and meta.get("args"):
+                node["args"] = [_desc_of_pytype(st, a) for a in meta["args"]]
+            return node
+    return None
+
+
+def _join(types):
+    """The join of `describe` types a value position showed: one type, or a
+    flat union of the distinct ones in order (None when there are none)."""
+    out = []
+    for t in types:
+        for m in (t["members"] if t.get("kind") == "union" else [t]):
+            if m not in out:
+                out.append(m)
+    if not out:
+        return None
+    nullable = {"kind": "null"} in out and len(out) > 1
+    if nullable:
+        out = [m for m in out if m != {"kind": "null"}]
+    core = out[0] if len(out) == 1 else {"kind": "union", "members": out}
+    return {"kind": "optional", "of": core} if nullable else core
+
+
+def _desc_of_value(st, v):
+    """The type a host value has, as a `describe` type (for inference), or
+    None when the value says nothing (an empty container)."""
+    if v is None:
+        return {"kind": "null"}
+    if isinstance(v, bool):
+        return {"kind": "bool"}
+    if isinstance(v, int) and not isinstance(v, enum.Enum):
+        return {"kind": "int"} if -(1 << 63) <= v < (1 << 63) else {"kind": "bigint"}
+    if isinstance(v, float):
+        return {"kind": "float"}
+    if isinstance(v, str) and not isinstance(v, enum.Enum):
+        return {"kind": "string"}
+    if isinstance(v, (bytes, bytearray)):
+        return {"kind": "bytes"}
+    if isinstance(v, list):
+        el = _join([t for t in (_desc_of_value(st, x) for x in v) if t is not None])
+        return None if el is None else {"kind": "list", "of": el}
+    if isinstance(v, tuple):
+        items = [_desc_of_value(st, x) for x in v]
+        return None if any(i is None for i in items) else {"kind": "tuple", "items": items}
+    if isinstance(v, Mapping):
+        el = _join([t for t in (_desc_of_value(st, x) for x in v.values()) if t is not None])
+        return None if el is None else {"kind": "map", "key": {"kind": "string"}, "value": el}
+    node = _desc_of_pytype(st, type(v))
+    if node is not None and node.get("kind") == "class" and "args" not in node:
+        # An unparametrized instance of a generic class: its arguments from
+        # its fields, as today's engine reads them.
+        entry = st.type_by_name.get(node.get("qualified_name"), {})
+        n = entry.get("type_params", 0) or 0
+        if n:
+            obs = [[] for _ in range(n)]
+            for fd in entry.get("fields", ()):
+                _infer(st, fd["type"], getattr(v, fd["name"], None), obs, False)
+            args = []
+            for o in obs:
+                got = _resolve_obs(o, None)
+                if got is None:
+                    return node
+                args.append(got)
+            node = dict(node, args=args)
+    return node
+
+
+def _infer(st, tmpl, v, obs, invariant):
+    """Records, per type parameter `tmpl` mentions (`{"kind": "erased",
+    "type_param": i}`), the type the host value `v` shows there and whether
+    the position is invariant (inside a container or a class argument)."""
+    k = tmpl.get("kind")
+    if k == "erased" and "type_param" in tmpl:
+        i = tmpl["type_param"]
+        t = _desc_of_value(st, v)
+        if i < len(obs) and t is not None:
+            obs[i].append((t, invariant))
+        return
+    if k == "optional":
+        if v is None:
+            # A null under `T | ... | null`: the parameters only that union
+            # names bind `never` unless something else binds them.
+            inner = tmpl["of"]
+            members = inner.get("members", [inner]) if inner.get("kind") == "union" else [inner]
+            for m in members:
+                if m.get("kind") == "erased" and "type_param" in m and m["type_param"] < len(obs):
+                    obs[m["type_param"]].append(({"kind": "never"}, False))
+            return
+        _infer(st, tmpl["of"], v, obs, invariant)
+        return
+    if v is None:
+        return
+    if k == "list" and isinstance(v, (list, tuple)):
+        el = _desc_of_value(st, v)
+        if el is not None and tmpl["of"].get("kind") == "erased":
+            _record(tmpl["of"], el["of"], obs, True)
+        else:
+            for x in v:
+                _infer(st, tmpl["of"], x, obs, True)
+    elif k == "map" and isinstance(v, Mapping):
+        el = _desc_of_value(st, v)
+        if el is not None and tmpl["value"].get("kind") == "erased":
+            _record(tmpl["value"], el["value"], obs, True)
+        else:
+            for x in v.values():
+                _infer(st, tmpl["value"], x, obs, True)
+    elif k == "tuple" and isinstance(v, (list, tuple)):
+        for t, x in zip(tmpl["items"], v):
+            _infer(st, t, x, obs, invariant)
+    elif k == "union":
+        params = [m for m in tmpl["members"] if m.get("kind") == "erased"]
+        # With two parameters in one union a value cannot say which it is.
+        if len(params) == 1:
+            got = _desc_of_value(st, v)
+            concrete = [m for m in tmpl["members"] if m.get("kind") != "erased"]
+            if got is not None and got not in concrete:
+                _infer(st, params[0], v, obs, invariant)
+    elif k == "class" and tmpl.get("args"):
+        got = _desc_of_value(st, v)
+        if got and got.get("args"):
+            for t, a in zip(tmpl["args"], got["args"]):
+                _record(t, a, obs, True)
+
+
+def _record(tmpl, t, obs, invariant):
+    """`t` (a `describe` type) seen where `tmpl` stands."""
+    if tmpl.get("kind") == "erased" and "type_param" in tmpl:
+        i = tmpl["type_param"]
+        if i < len(obs):
+            obs[i].append((t, invariant))
+    elif tmpl.get("kind") == t.get("kind"):
+        for key in ("of", "key", "value"):
+            if key in tmpl and key in t:
+                _record(tmpl[key], t[key], obs, True)
+        for a, b in zip(tmpl.get("args") or (), t.get("args") or ()):
+            _record(a, b, obs, True)
+
+
+def _resolve_obs(o, conflict):
+    """One type parameter's binding from its observations: the invariant
+    ones must agree and take every covariant one; covariant ones alone join.
+    `conflict(detail)` raises when they cannot be reconciled."""
+    inv = []
+    for t, invariant in o:
+        if invariant and t not in inv:
+            inv.append(t)
+    cov = [t for t, invariant in o if not invariant and t.get("kind") != "never"]
+    if len(inv) > 1:
+        if conflict is not None:
+            conflict(f"It was seen as {json.dumps(inv[0])} and as {json.dumps(inv[1])}.")
+        return None
+    if inv:
+        allowed = inv[0]["members"] if inv[0].get("kind") == "union" else [inv[0]]
+        for t in cov:
+            if t != inv[0] and t not in allowed:
+                if conflict is not None:
+                    conflict(f"It was seen as {json.dumps(inv[0])} and as {json.dumps(t)}.")
+                return None
+        return inv[0]
+    if cov:
+        return _join(cov)
+    if any(t.get("kind") == "never" for t, _ in o):
+        return {"kind": "never"}
+    return None
+
+
+def _subst_t(t, args):
+    """`t` with each `{"kind": "erased", "type_param": i}` replaced by
+    `args[i]` (a class's fields over its parameters)."""
+    if isinstance(t, dict):
+        if t.get("kind") == "erased" and "type_param" in t and t["type_param"] < len(args):
+            return args[t["type_param"]]
+        return {k: _subst_t(x, args) for k, x in t.items()}
+    if isinstance(t, list):
+        return [_subst_t(x, args) for x in t]
+    return t
+
+
+def _pytype_of_desc(st, t):
+    """The Python type a `describe` type stands for (to parametrize a
+    generic class's instance as today's back end returns it)."""
+    import typing as _ty
+
+    k = t.get("kind")
+    simple = {"int": int, "bigint": int, "float": float, "string": str, "bool": bool, "bytes": bytes, "null": type(None)}
+    if k in simple:
+        return simple[k]
+    if k == "list":
+        return list[_pytype_of_desc(st, t["of"])]
+    if k == "map":
+        return dict[_pytype_of_desc(st, t["key"]), _pytype_of_desc(st, t["value"])]
+    if k == "optional":
+        return _ty.Optional[_pytype_of_desc(st, t["of"])]
+    if k == "tuple":
+        return tuple[tuple(_pytype_of_desc(st, x) for x in t["items"])]
+    if k == "union":
+        return _ty.Union[tuple(_pytype_of_desc(st, x) for x in t["members"])]
+    if k in ("class", "enum"):
+        cls = st.host_type(st.types[t["id"]]["qualified_name"]) if "id" in t else None
+        if cls is not None and t.get("args"):
+            try:
+                cls = cls[tuple(_pytype_of_desc(st, a) for a in t["args"])]
+            except TypeError:
+                pass
+        return cls if cls is not None else _ty.Any
+    return _ty.Any
+
+
+def _enc_t(st, t, v, w):
+    """`v` in the typed form of the `describe` type `t` (host to library)."""
+    k = t.get("kind")
+    if k == "int":
+        if type(v) is bool or not isinstance(v, int):
+            bad_value("an int", v)
+        w += _I64p(v)
+    elif k == "float":
+        if type(v) is bool or not isinstance(v, (int, float)):
+            bad_value("a float", v)
+        w += _F64p(float(v))
+    elif k == "bool":
+        if type(v) is not bool:
+            bad_value("a bool", v)
+        w.append(1 if v else 0)
+    elif k == "string":
+        if not isinstance(v, str):
+            bad_value("a str", v)
+        b = v.encode()
+        w += _U32p(len(b))
+        w += b
+    elif k == "bytes":
+        if not isinstance(v, (bytes, bytearray)):
+            bad_value("bytes", v)
+        w += _U32p(len(v))
+        w += bytes(v)
+    elif k == "bigint" or (k == "literal" and t.get("bigint")):
+        if type(v) is bool or not isinstance(v, int):
+            bad_value("an int", v)
+        e_bigint(v, w)
+    elif k in ("null", "never", "literal"):
+        if k == "literal" and v != t.get("value"):
+            bad_value(repr(t.get("value")), v)
+    elif k == "optional":
+        if v is None:
+            w.append(0)
+        else:
+            w.append(1)
+            _enc_t(st, t["of"], v, w)
+    elif k == "list":
+        if not isinstance(v, (list, tuple)):
+            bad_value("a list", v)
+        w += _U32p(len(v))
+        for x in v:
+            _enc_t(st, t["of"], x, w)
+    elif k == "map":
+        if not isinstance(v, Mapping):
+            bad_value("a dict", v)
+        w += _U32p(len(v))
+        for a, b in v.items():
+            _enc_t(st, t["key"], a, w)
+            _enc_t(st, t["value"], b, w)
+    elif k == "tuple":
+        items = t["items"]
+        if not isinstance(v, (list, tuple)) or len(v) != len(items):
+            bad_value(f"a tuple of {len(items)}", v)
+        for it, x in zip(items, v):
+            _enc_t(st, it, x, w)
+    elif k in ("union", "unknown", "interface"):
+        e_any(v, w)
+    elif k == "enum":
+        vals = st.enum_vals.get(t["id"])
+        if vals is None:
+            cls = st.host_type(st.types[t["id"]]["qualified_name"])
+            vals = tuple(cls) if cls is not None else ()
+        for i, m in enumerate(vals):
+            if v is m or v == m or (isinstance(v, str) and getattr(m, "value", None) == v):
+                w += _U32p(i)
+                break
+        else:
+            bad_value(f"a member of {st.types[t['id']]['qualified_name']}", v)
+    elif k == "class":
+        entry = st.types[t["id"]]
+        if entry.get("kind") == "opaque":
+            cls = st.host_type(entry["qualified_name"])
+            w += _U64p(handle_of(v, cls))
+            return
+        cls = st.host_type(entry["qualified_name"])
+        if cls is not None and isinstance(v, Mapping):
+            v = class_arg(cls, v)
+        args = t.get("args") or ()
+        for fd in entry.get("fields", ()):
+            name = fd["name"]
+            x = getattr(v, name, NOFIELD)
+            if x is NOFIELD:
+                missing_field(name)
+            _enc_t(st, _subst_t(fd["type"], args) if args else fd["type"], x, w)
+    elif k == "host_value":
+        w += host_value_bytes(v) if callable(globals().get("host_value_bytes")) else bad_value("a host value", v)
+    else:
+        raise NativeUnavailableError(f"a value of kind `{k}` is not available as a generic function's argument on the native back end")
+
+
+def _dec_t(st, t, b, p):
+    """A value in the typed form of the `describe` type `t` (library to host)."""
+    k = t.get("kind")
+    if k == "int":
+        return d_int(b, p)
+    if k == "float":
+        return d_float(b, p)
+    if k == "bool":
+        return d_bool(b, p)
+    if k == "string":
+        return d_str(b, p)
+    if k == "bytes":
+        n = _U32u(b, p)[0]
+        return bytes(b[p + 4 : p + 4 + n]), p + 4 + n
+    if k == "bigint" or (k == "literal" and t.get("bigint")):
+        return d_bigint(b, p)
+    if k == "literal":
+        return t.get("value"), p
+    if k in ("null", "never"):
+        return None, p
+    if k == "optional":
+        if not b[p]:
+            return None, p + 1
+        return _dec_t(st, t["of"], b, p + 1)
+    if k == "list":
+        n = _U32u(b, p)[0]
+        p += 4
+        out = []
+        for _ in range(n):
+            x, p = _dec_t(st, t["of"], b, p)
+            out.append(x)
+        return out, p
+    if k == "map":
+        n = _U32u(b, p)[0]
+        p += 4
+        out = {}
+        for _ in range(n):
+            a, p = _dec_t(st, t["key"], b, p)
+            x, p = _dec_t(st, t["value"], b, p)
+            out[a] = x
+        return out, p
+    if k == "tuple":
+        out = []
+        for it in t["items"]:
+            x, p = _dec_t(st, it, b, p)
+            out.append(x)
+        return tuple(out), p
+    if k == "union":
+        i = _U32u(b, p)[0]
+        return _dec_t(st, t["members"][i], b, p + 4)
+    if k in ("unknown", "interface"):
+        return d_any(b, p)
+    if k == "enum":
+        i = _U32u(b, p)[0]
+        vals = st.enum_vals.get(t["id"])
+        if vals is None:
+            cls = st.host_type(st.types[t["id"]]["qualified_name"])
+            vals = tuple(cls) if cls is not None else ()
+        return vals[i], p + 4
+    if k == "class":
+        entry = st.types[t["id"]]
+        if entry.get("kind") == "opaque":
+            cls = st.host_type(entry["qualified_name"])
+            return handle_obj(cls, _U64u(b, p)[0]), p + 8
+        args = t.get("args") or ()
+        if not args and t["id"] in st.class_dec:
+            return st.class_dec[t["id"]](b, p)
+        vals = {}
+        for fd in entry.get("fields", ()):
+            x, p = _dec_t(st, _subst_t(fd["type"], args) if args else fd["type"], b, p)
+            vals[fd["name"]] = x
+        cls = _pytype_of_desc(st, t)
+        if not isinstance(cls, type):
+            return vals, p
+        return cls.model_construct(**vals), p
+    raise NativeUnavailableError(f"a result of kind `{k}` is not available from a generic function on the native back end")
+
+
+def _instantiate(st, fid, targs):
+    """The derived function of generic function `fid` for `targs` (a list of
+    `describe` types): `(derived id, description)`, cached on the library
+    state (a new `baml_lib_init` starts a new cache)."""
+    key = (fid, json.dumps(targs, sort_keys=True))
+    cache = st.__dict__.setdefault("_derived", {})
+    hit = cache.get(key)
+    if hit is not None:
+        return hit
+    f = st.lib.baml_lib_instantiate
+    f.restype = ctypes.c_int32
+    f.argtypes = [
+        ctypes.c_uint64, ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_uint64),
+        ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t),
+    ]
+    raw = json.dumps(targs).encode()
+    derived = ctypes.c_uint64(0)
+    n = ctypes.c_size_t(0)
+    cap = 1 << 14
+    while True:
+        buf = ctypes.create_string_buffer(cap)
+        rc = f(fid, raw, len(raw), ctypes.byref(derived), buf, cap, ctypes.byref(n))
+        if rc == 1 and n.value > cap:  # TOO_SMALL
+            cap = n.value
+            continue
+        break
+    text = buf.raw[: min(n.value, cap)].decode("utf-8", "replace")
+    if rc == _NOT_INSTANTIABLE:
+        raise TypeError(text)
+    if rc != 0:
+        raise RuntimeError(f"baml_lib_instantiate failed ({rc}): {text}")
+    out = (derived.value, json.loads(text))
+    cache[key] = out
+    return out
+
+
+def _generic_entry(st, dname, instance):
+    """The generic function's entry in `describe`: a free function by name, a
+    method by its class (`method_of`) and its own name."""
+    cache = st.__dict__.setdefault("_generic_entries", {})
+    e = cache.get(dname)
+    if e is not None:
+        return e
+    cls_qn, _, meth = dname.rpartition(".")
+    for f in st.describe["functions"]:
+        mo = f.get("method_of")
+        if mo is not None and mo < len(st.types):
+            if st.types[mo]["qualified_name"] == cls_qn and f["name"].rpartition(".")[2] == meth:
+                e = f
+                break
+        elif f["name"] == dname or f.get("qualified_name") == dname:
+            e = f
+    if e is None:
+        raise NativeUnavailableError(f"`{dname}` is not available on the native back end: the library does not export it")
+    cache[dname] = e
+    return e
+
+
+class _GenericCall:
+    """One generic function's binding: `f(...)` infers its type arguments
+    from the values; `f[T, ...](...)` gives its own ones; a method's class
+    arguments come from a parametrized receiver."""
+
+    def __init__(self, fqn, mode, required, optional, type_params, class_type_params, aliases, name):
+        self.fqn, self.mode = fqn, mode
+        self.required, self.optional = list(required), list(optional or ())
+        self.type_params = list(type_params or ())
+        self.class_type_params = list(class_type_params or ())
+        self.aliases = dict(aliases or {})
+        self.name = name
+
+    def _type_args(self, st, entry, kw, explicit, named):
+        names = entry.get("type_param_names") or (self.class_type_params + self.type_params)
+        bound = [None] * len(names)
+        ncls = len(names) - len(self.type_params) if len(names) >= len(self.type_params) else 0
+        instance = "self" in self.required[:1]
+        recv = kw.get("self")
+        if self.class_type_params and recv is not None:
+            meta = getattr(type(recv), "__pydantic_generic_metadata__", None)
+            margs = (meta or {}).get("args") or ()
+            for i, a in enumerate(margs[:ncls]):
+                bound[i] = _desc_of_pytype(st, a)
+            if (explicit is not None or named) and ncls and not margs:
+                raise TypeError(
+                    "_types= on a generic method requires a receiver that carries its class "
+                    "type args (a reference, or a parameterized Pydantic instance)"
+                )
+        if explicit is not None:
+            for j, t in enumerate(explicit):
+                d = _desc_of_pytype(st, t)
+                if d is None:
+                    raise TypeError(f"{t!r} has no BAML type")
+                bound[ncls + j] = d
+        for n, t in (named or {}).items():
+            if n not in names:
+                raise TypeError(f"`{self.name}` has no type parameter {n!r} (it has {names!r})")
+            d = _desc_of_pytype(st, t)
+            if d is None:
+                raise TypeError(f"{t!r} has no BAML type")
+            bound[names.index(n)] = d
+        obs = [[] for _ in names]
+        for p in entry.get("params", []):
+            if p["name"] in kw:
+                _infer(st, p["type"], kw[p["name"]], obs, False)
+
+        def conflict(detail):
+            raise TypeError(
+                f"`{self.name}` was called with arguments whose types can't be reconciled. {detail}"
+            )
+
+        for i in range(len(names)):
+            # A given type argument wins; a value that does not fit it is
+            # refused when it is encoded.
+            if bound[i] is None:
+                bound[i] = _resolve_obs(obs[i], conflict)
+        for i, t in enumerate(bound):
+            if t is None and i < ncls and not instance:
+                # A static method does not use its class's parameters.
+                bound[i] = {"kind": "unknown"}
+        for i, t in enumerate(bound):
+            if t is None:
+                ph = ", ".join(names)
+                raise TypeError(
+                    f"`{self.name}` is a generic BAML function, and BAML could not infer a type for its type "
+                    f"parameter `{names[i]}` from the call arguments. Pass the type arguments explicitly, as "
+                    f"`{self.name}<{ph}>(...)` would in BAML."
+                )
+        return bound
+
+    def _prepare(self, args, kwargs, explicit):
+        from . import _baml_codecs
+
+        opts = kwargs.pop("_baml", None)
+        named = kwargs.pop("_types", None)
+        if named is not None and not isinstance(named, Mapping):
+            raise TypeError("_types= takes a dict of type parameter names to types")
+        dname = _baml_codecs.GENERIC.get(self.fqn)
+        st = ensure()
+        if dname is None:
+            reason = _baml_codecs.WHY.get(self.fqn)
+            raise NativeUnavailableError(
+                f"`{self.fqn}` is not available on the native back end" + (f": {reason}" if reason else "")
+            )
+        kw = {}
+        names = self.required + self.optional
+        if len(args) > len(names):
+            raise TypeError(f"{self.name}() takes {len(names)} positional argument(s), got {len(args)}")
+        for n, v in zip(names, args):
+            kw[n] = v
+        for k, v in kwargs.items():
+            k = self.aliases.get(k, k)
+            if k not in names:
+                raise TypeError(f"{self.name}() got an unexpected keyword argument {k!r}")
+            kw[k] = v
+        for n in self.required:
+            if n not in kw:
+                raise TypeError(f"{self.name}() missing required argument {n!r}")
+        entry = _generic_entry(st, dname, "self" in self.required[:1])
+        targs = self._type_args(st, entry, kw, explicit, named)
+        derived, desc = _instantiate(st, entry["id"], targs)
+        opts = start(opts)
+        w = bytearray()
+        try:
+            for p in desc["params"]:
+                if p["name"] in kw:
+                    w.append(1)
+                    try:
+                        _enc_t(st, p["type"], kw[p["name"]], w)
+                    except (ArgError, TypeError, ValueError) as e:
+                        raise TypeError(f"{self.fqn}: invalid argument: {e}") from None
+                elif p.get("has_default"):
+                    w.append(0)
+                else:
+                    raise TypeError(f"{self.name}() missing required argument {p['name']!r}")
+        except BaseException:
+            _drop_pending()
+            raise
+        dec = lambda data, t=desc["returns"]: _dec_t(st, t, data, 0)[0]
+        return st, derived, bytes(w), opts, dec
+
+    def call(self, args, kwargs, explicit=None):
+        if self.mode == "async":
+            async def run():
+                st, derived, data, opts, dec = self._prepare(args, dict(kwargs), explicit)
+                return await st.run_async(0, derived, data, opts, self.fqn, dec)
+
+            return run()
+        st, derived, data, opts, dec = self._prepare(args, dict(kwargs), explicit)
+        return st.run_sync(0, derived, data, opts, self.fqn, dec)
+
+
+class _GenericBinding(staticmethod):
+    """`f[...]` for a generic function or method (a `staticmethod`, which
+    pydantic leaves alone in a class body); its `__get__` binds an instance
+    method's receiver, as today's back end does."""
+
+    def __new__(cls, call, owner=None):
+        return super().__new__(cls, call.call)
+
+    def __init__(self, call, owner=None):
+        super().__init__(call.call)
+        self._call = call
+        self._owner = owner
+        self.__name__ = call.name
+
+    def __get__(self, obj, objtype=None):
+        if obj is None or "self" not in self._call.required[:1]:
+            return self
+        return _GenericBinding(self._call, obj)
+
+    def _pre(self, args):
+        return ((self._owner,) + tuple(args)) if self._owner is not None else tuple(args)
+
+    def __call__(self, *args, **kwargs):
+        return self._call.call(self._pre(args), kwargs)
+
+    def __getitem__(self, key):
+        types = key if isinstance(key, tuple) else (key,)
+        own = self._call.type_params
+        if len(types) != len(own):
+            raise TypeError(f"expected {len(own)} type argument(s) for {own!r}, got {len(types)}")
+        return lambda *a, **k: self._call.call(self._pre(a), k, types)
+
+
 def define_function(fqn, mode="sync", *args, **kwargs):
     """The binding of a function the native library cannot run (an LLM
     function, a stream, a method, a handle type): calling it raises, with the
@@ -265,6 +945,29 @@ def define_function(fqn, mode="sync", *args, **kwargs):
 
     unavailable.__name__ = kwargs.get("binding_name", fqn.rpartition(".")[2])
     params = kwargs.get("type_params")
+    class_params = kwargs.get("class_type_params")
+    if params or class_params:
+        required = args[0] if args and isinstance(args[0], list) else []
+        optional = args[1] if len(args) > 1 and isinstance(args[1], list) else []
+        call = _GenericCall(
+            fqn, mode, required, optional, params, class_params, kwargs.get("param_aliases"),
+            unavailable.__name__,
+        )
+        if params:
+            return _GenericBinding(call)
+        # Only the class's parameters (from the receiver): a plain method.
+        if mode == "async":
+
+            async def method(*a, **k):
+                return await call.call(a, k)
+
+        else:
+
+            def method(*a, **k):
+                return call.call(a, k)
+
+        method.__name__ = unavailable.__name__
+        return method
     # `f[T]` for a free generic function and a static method (its binding is
     # wrapped in `staticmethod`, which hands back any object). An instance
     # method (`self` first) stays a plain function: a pydantic class body

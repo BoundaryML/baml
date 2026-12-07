@@ -384,6 +384,15 @@ pub(crate) fn render_codecs(
         }
     }
     out.push_str("}\n\n");
+    // Generic functions the library runs once instantiated: their `describe`
+    // names (`_define_function` binds them through `baml_lib_instantiate`).
+    out.push_str(
+        "# FQN -> `describe` name of a generic function the library instantiates.\nGENERIC = {\n",
+    );
+    for (fqn, dname) in &plan.generic {
+        writeln!(out, "    {}: {},", py_string(fqn), py_string(dname)).unwrap();
+    }
+    out.push_str("}\n\n");
 
     // Every class and enum of the SDK, for self-described values.
     out.push_str(
