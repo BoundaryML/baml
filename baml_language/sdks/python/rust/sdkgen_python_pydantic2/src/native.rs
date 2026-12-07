@@ -52,7 +52,7 @@ pub(crate) struct NativeCtx {
     pub(crate) function_index: BTreeMap<String, usize>,
     /// `(FQN, describe name, parameter count)` in index order.
     functions: Vec<(String, String, usize)>,
-    class_index: HashMap<Name, usize>,
+    class_index: HashMap<(Name, Vec<NTy>), usize>,
     enum_index: HashMap<Name, usize>,
     /// FQN of every function and method → whether it is the project's own.
     local: HashMap<String, bool>,
@@ -84,7 +84,7 @@ impl NativeCtx {
             .classes
             .iter()
             .enumerate()
-            .map(|(i, c)| (c.name.clone(), i))
+            .map(|(i, c)| ((c.name.clone(), c.args.clone()), i))
             .collect();
         let enum_index = plan
             .enums
@@ -349,9 +349,10 @@ pub(crate) fn render_codecs(
          # function ids and union member orders belong to one build of the library,\n\
          # so they are looked up when it loads (`_bind_*`), never written here.\n\n\
          import importlib\n\
+         import typing\n\
          from enum import Enum as _Enum\n\n\
          from . import _baml_native as _rt\n\
-         from ._baml_native import (\n    MISMATCH, UNSET as _UNSET, ArgError, BamlError, as_float, as_int, as_str, bad_argument, bad_value,\n    NOFIELD, class_arg, d_any, is_int, is_mapping, is_str, missing_field,\n    d_bigint, d_bool, d_bytes, d_float, d_int, d_null, d_str, e_any, e_bigint, literal_decoder,\n    _F64p, _F64u, _I64p, _I64u, _U32p, _U32u, _U64p, _U64u,\n    FnSpec, closure, enc_fn, handle_obj, handle_of, HostValue, host_value_bytes, host_value_of,\n)\n\n\
+         from ._baml_native import (\n    MISMATCH, UNSET as _UNSET, ArgError, BamlError, as_float, as_int, as_str, bad_argument, bad_value,\n    NOFIELD, check_json, class_arg, d_any, is_int, is_mapping, is_str, missing_field,\n    d_bigint, d_bool, d_bytes, d_float, d_int, d_null, d_str, e_any, e_bigint, literal_decoder,\n    _F64p, _F64u, _I64p, _I64u, _U32p, _U32u, _U64p, _U64u,\n    FnSpec, closure, enc_fn, handle_obj, handle_of, HostValue, host_value_bytes, host_value_of,\n)\n\n\
          # Per function: True once the library is loaded, its tables are bound\n\
          # and the library can run it (the runtime sets it).\n_OK = []\n\n\
          _new = object.__new__\n_osa = object.__setattr__\n_BOOL = {True: b\"\\x01\", False: b\"\\x00\"}\n",
@@ -423,6 +424,9 @@ pub(crate) fn render_codecs(
     let mut binds = String::new();
     for (i, c) in plan.classes.iter().enumerate() {
         writeln!(out, "C{i} = None  # {}", c.name).unwrap();
+        if !c.args.is_empty() {
+            writeln!(out, "O{i} = None").unwrap();
+        }
     }
     for (i, e) in plan.enums.iter().enumerate() {
         writeln!(out, "E{i} = None  # {}", e.name).unwrap();
@@ -442,6 +446,9 @@ pub(crate) fn render_codecs(
     for i in 0..plan.classes.len() {
         globals.push(format!("C{i}"));
         globals.push(format!("P_c{i}"));
+        if !plan.classes[i].args.is_empty() {
+            globals.push(format!("O{i}"));
+        }
     }
     for i in 0..plan.enums.len() {
         globals.extend([
@@ -477,12 +484,16 @@ pub(crate) fn render_codecs(
             py_tuple_items(fields.iter().cloned())
         )
         .unwrap();
-        writeln!(
-            out,
-            "    if t is not None:\n        P_c{i} = b\"\\x0a\" + _U32p(t)\n        SD_CLASS[C{i}] = (P_c{i}, e_c{i})\n        st.class_dec[t] = d_c{i}\n        st.class_qn[C{i}] = {}",
-            py_string(&describe_name(&c.name))
-        )
-        .unwrap();
+        // An instance of a generic class is not registered for the
+        // self-describing form: one type id stands for every instantiation.
+        if c.args.is_empty() {
+            writeln!(
+                out,
+                "    if t is not None:\n        P_c{i} = b\"\\x0a\" + _U32p(t)\n        SD_CLASS[C{i}] = (P_c{i}, e_c{i})\n        st.class_dec[t] = d_c{i}\n        st.class_qn[C{i}] = {}",
+                py_string(&describe_name(&c.name))
+            )
+            .unwrap();
+        }
         let _ = &mut binds;
     }
     for (i, e) in plan.enums.iter().enumerate() {
@@ -547,6 +558,27 @@ pub(crate) fn render_codecs(
         )
         .unwrap();
     }
+    // An instance of a generic class is the parametrized class
+    // (`GenericBox[int]`), as today's back end returns it; bound after the
+    // classes, enums and handles its arguments name.
+    for (i, c) in plan.classes.iter().enumerate() {
+        if c.args.is_empty() || !classes.contains_key(&c.name) {
+            continue;
+        }
+        // The unparametrized class: an instance of any parametrization of it
+        // (`Wrapper[List[int]]` for `Wrapper[list[int]]`) is accepted, its
+        // fields checked against the arguments.
+        writeln!(out, "    O{i} = C{i}").unwrap();
+        let args: Option<Vec<String>> = c.args.iter().map(|a| py_type_expr(plan, a)).collect();
+        if let Some(args) = args {
+            writeln!(
+                out,
+                "    try:\n        C{i} = C{i}[{}]\n    except TypeError:\n        pass",
+                args.join(", ")
+            )
+            .unwrap();
+        }
+    }
     out.push_str("    return None\n\n");
 
     // Every function type a supported function takes or returns whole, with
@@ -610,7 +642,7 @@ pub(crate) fn render_codecs(
 
     // Union decoders, one table per occurrence.
     let mut occurrences: BTreeMap<usize, Vec<DTy>> = BTreeMap::new();
-    for shapes in plan.class_fields.values() {
+    for shapes in &plan.class_fields {
         for d in shapes {
             collect_occurrences(d, &mut occurrences);
         }
@@ -731,8 +763,10 @@ impl Gen<'_> {
         self.out.push('\n');
     }
 
-    fn class_idx(&self, n: &Name) -> usize {
-        self.ctx.class_index[n]
+    /// The codec of class `n` with type arguments `args` (empty when the
+    /// class is not generic).
+    fn class_idx(&self, n: &Name, args: &[NTy]) -> usize {
+        self.ctx.class_index[&(n.clone(), args.to_vec())]
     }
 
     fn enum_idx(&self, n: &Name) -> usize {
@@ -777,10 +811,17 @@ impl Gen<'_> {
         writeln!(self.out, "def e_c{i}(v, w):  # {}", c.name).unwrap();
         // An instance (or a subclass), or a dict validated into the class,
         // as today; an unrelated object with the right attributes is not.
-        self.line(
-            1,
-            &format!("if type(v) is not C{i}: v = class_arg(C{i}, v)"),
-        );
+        if c.args.is_empty() {
+            self.line(
+                1,
+                &format!("if type(v) is not C{i}: v = class_arg(C{i}, v)"),
+            );
+        } else {
+            self.line(
+                1,
+                &format!("if not isinstance(v, O{i}): v = class_arg(C{i}, v)"),
+            );
+        }
         let before = self.out.len();
         for ((wire, t), h) in c.fields.iter().zip(&host) {
             // A missing field is the SDK's refusal (an ArgError), as today,
@@ -804,7 +845,7 @@ impl Gen<'_> {
         )
         .unwrap();
         writeln!(self.out, "def d_c{i}(b, p):").unwrap();
-        let shapes = self.ctx.plan.class_fields[&c.name].clone();
+        let shapes = self.ctx.plan.class_fields[i].clone();
         let mut vals = Vec::new();
         for d in &shapes {
             vals.push(self.dec(d, 1));
@@ -941,8 +982,8 @@ impl Gen<'_> {
                     ),
                 );
             }
-            NTy::Class(n) => {
-                let i = self.class_idx(n);
+            NTy::Class(n, targs) => {
+                let i = self.class_idx(n, targs);
                 self.line(ind, &format!("e_c{i}({expr}, w)"));
             }
             NTy::Enum(n) => {
@@ -1198,8 +1239,8 @@ impl Gen<'_> {
                 };
                 self.sd(&base, &x, ind);
             }
-            NTy::Class(n) => {
-                let i = self.class_idx(n);
+            NTy::Class(n, targs) => {
+                let i = self.class_idx(n, targs);
                 self.line(ind, &format!("w += P_c{i}; e_c{i}({expr}, w)"));
             }
             NTy::Enum(n) | NTy::EnumLit(n, _) => {
@@ -1294,9 +1335,11 @@ impl Gen<'_> {
             }
             NTy::BigintLit(vals) => format!("type({v}) is int and {v} in ({},)", vals.join(", ")),
             NTy::Bytes => format!("isinstance({v}, (bytes, bytearray))"),
-            NTy::Class(n) => {
-                let i = self.class_idx(n);
-                if exact {
+            NTy::Class(n, targs) => {
+                let i = self.class_idx(n, targs);
+                // An instance of a generic class is of a parametrized
+                // subclass (`Box[int]`), never exactly `Box`.
+                if exact && targs.is_empty() {
                     format!("type({v}) is C{i}")
                 } else {
                     // A subclass, or a dict validated into the class (as today).
@@ -1362,6 +1405,11 @@ impl Gen<'_> {
         self.n = 0;
         let keys: Vec<String> = members.iter().map(|m| m.key(&self.ctx.plan)).collect();
         writeln!(self.out, "def s_u{i}(v, w):  # {}", keys.join(" | ")).unwrap();
+        if self.ctx.plan.unions[i].json {
+            // `baml.json.json`: json kinds only, string keys, no NaN or
+            // infinity, as today's back end checks.
+            self.line(1, "check_json(v)");
+        }
         self.line(1, "p0 = len(w)");
         // A member that fails after registering a host function, pinning a
         // handle or sending a host value rolls back to here too.
@@ -1457,8 +1505,8 @@ impl Gen<'_> {
                     }
                     NTy::Null => "None".into(),
                     NTy::Literal(lit) => py_literal(lit),
-                    NTy::Class(n) => {
-                        let i = self.class_idx(n);
+                    NTy::Class(n, targs) => {
+                        let i = self.class_idx(n, targs);
                         let v = self.var("c");
                         self.line(ind, &format!("{v}, p = d_c{i}(b, p)"));
                         v
@@ -1618,6 +1666,40 @@ impl Gen<'_> {
         self.line(1, &format!("return {v}"));
         self.out.push('\n');
     }
+}
+
+/// The Python type a type argument stands for, as the generated classes
+/// are parametrized (`int`, `str`, `list[int]`, `C3` for a bound class),
+/// or `None` when there is no plain one (the class then stays
+/// unparametrized).
+fn py_type_expr(plan: &NativePlan, t: &NTy) -> Option<String> {
+    Some(match t {
+        NTy::Int | NTy::Bigint => "int".into(),
+        NTy::Float => "float".into(),
+        NTy::String => "str".into(),
+        NTy::Bool => "bool".into(),
+        NTy::Bytes => "bytes".into(),
+        NTy::Null => "type(None)".into(),
+        NTy::Class(n, a) => format!("C{}", plan.class_index(n, a)?),
+        NTy::Enum(n) => format!("E{}", plan.enums.iter().position(|e| &e.name == n)?),
+        NTy::Handle(n) => format!("H{}", plan.handles.iter().position(|h| h == n)?),
+        NTy::List(t) => format!("list[{}]", py_type_expr(plan, t)?),
+        NTy::Map(k, v) => format!(
+            "dict[{}, {}]",
+            py_type_expr(plan, k)?,
+            py_type_expr(plan, v)?
+        ),
+        NTy::Optional(t) => format!("typing.Optional[{}]", py_type_expr(plan, t)?),
+        NTy::Tuple(items) => format!(
+            "tuple[{}]",
+            items
+                .iter()
+                .map(|t| py_type_expr(plan, t))
+                .collect::<Option<Vec<_>>>()?
+                .join(", ")
+        ),
+        _ => return None,
+    })
 }
 
 #[cfg(test)]

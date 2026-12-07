@@ -48,7 +48,7 @@ pub(crate) struct NativeCtx {
     pub(crate) function_index: BTreeMap<String, usize>,
     /// `(FQN, describe name, parameter count)` in index order.
     functions: Vec<(String, String, usize)>,
-    class_index: HashMap<Name, usize>,
+    class_index: HashMap<(Name, Vec<NTy>), usize>,
     enum_index: HashMap<Name, usize>,
     /// FQN of every function and method → whether it is the project's own.
     local: HashMap<String, bool>,
@@ -88,7 +88,7 @@ impl NativeCtx {
             .classes
             .iter()
             .enumerate()
-            .map(|(i, c)| (c.name.clone(), i))
+            .map(|(i, c)| ((c.name.clone(), c.args.clone()), i))
             .collect();
         let enum_index = plan
             .enums
@@ -396,7 +396,7 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
          // function ids and union member orders belong to one build of the library,\n\
          // so they are looked up when it loads (`bindClasses`, `bindUnions`), never\n\
          // written here.\n\n\
-         import { ArgError, Reader, Writer, badArgument, decAny, describeValue, encAny, own, registry, beginArgs, abortArgs } from \"./_baml_rt.js\";\n\
+         import { ArgError, Reader, Writer, badArgument, checkJson, decAny, describeValue, encAny, own, registry, beginArgs, abortArgs } from \"./_baml_rt.js\";\n\
          import { prepare, registerCodecs, type State, fnSpec, encFn, closure, handleObj, handleOf, hostValueBytes, hostValueOf, HostValue } from \"./_baml_native.js\";\n",
     );
     for (leaf, alias) in &modules {
@@ -481,6 +481,9 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
     for (i, c) in plan.classes.iter().enumerate() {
         writeln!(out, "let C{i}: any = null; // {}", c.name).unwrap();
         writeln!(out, "let P_c{i}: Uint8Array | null = null;").unwrap();
+        if !c.args.is_empty() {
+            writeln!(out, "let T_c{i}: any = undefined;").unwrap();
+        }
     }
     for (i, e) in plan.enums.iter().enumerate() {
         writeln!(out, "let E{i}_V: readonly any[] = []; // {}", e.name).unwrap();
@@ -533,9 +536,18 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
         };
         let qn = ts_string(&describe_name(&c.name));
         let fields: Vec<String> = c.fields.iter().map(|(n, _)| ts_string(n)).collect();
+        // An instance of a generic class is not registered for the
+        // self-describing form: one type id stands for every instantiation.
+        let register = if c.args.is_empty() {
+            format!(
+                "\n  if (t !== null) {{\n    P_c{i} = prefix(10, t);\n    registry.sdClass.set(C{i}, [P_c{i}, e_c{i}]);\n    registry.classDec.set(t, d_c{i});\n    registry.classQn.set(C{i}, {qn});\n  }}"
+            )
+        } else {
+            String::new()
+        };
         writeln!(
             out,
-            "  C{i} = {}[{}];\n  t = st.checkClass(byName, {qn}, [{}]);\n  if (t !== null) {{\n    P_c{i} = prefix(10, t);\n    registry.sdClass.set(C{i}, [P_c{i}, e_c{i}]);\n    registry.classDec.set(t, d_c{i});\n    registry.classQn.set(C{i}, {qn});\n  }}",
+            "  C{i} = {}[{}];\n  t = st.checkClass(byName, {qn}, [{}]);{register}",
             module_of(leaf),
             ts_string(&tc.name),
             fields.join(", ")
@@ -556,6 +568,23 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
             variants.join(", ")
         )
         .unwrap();
+    }
+    // An instance of a generic class carries its type arguments as today's
+    // back end gives them (`$types`, non-enumerable), bound once here.
+    for (i, c) in plan.classes.iter().enumerate() {
+        if c.args.is_empty() {
+            continue;
+        }
+        let tokens: Option<Vec<String>> = c.args.iter().map(|a| ts_type_token(plan, a)).collect();
+        if let Some(tokens) = tokens {
+            let entries: Vec<String> = c
+                .params
+                .iter()
+                .zip(&tokens)
+                .map(|(p, t)| format!("{}: {t}", ts_string(p)))
+                .collect();
+            writeln!(out, "  T_c{i} = {{ {} }};", entries.join(", ")).unwrap();
+        }
     }
     out.push_str("}\n\n");
 
@@ -605,7 +634,7 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
         g.fn_spec(k, sig);
     }
     let mut occurrences: BTreeMap<usize, Vec<DTy>> = BTreeMap::new();
-    for shapes in plan.class_fields.values() {
+    for shapes in &plan.class_fields {
         for d in shapes {
             collect_occurrences(d, &mut occurrences);
         }
@@ -723,8 +752,10 @@ impl Gen<'_> {
         self.out.push('\n');
     }
 
-    fn class_idx(&self, n: &Name) -> usize {
-        self.ctx.class_index[n]
+    /// The codec of class `n` with type arguments `args` (empty when the
+    /// class is not generic).
+    fn class_idx(&self, n: &Name, args: &[NTy]) -> usize {
+        self.ctx.class_index[&(n.clone(), args.to_vec())]
     }
 
     fn enum_idx(&self, n: &Name) -> usize {
@@ -812,7 +843,7 @@ impl Gen<'_> {
         self.out.push_str("}\n");
         self.n = 0;
         writeln!(self.out, "function d_c{i}(r: Reader): any {{").unwrap();
-        let shapes = self.ctx.plan.class_fields[&c.name].clone();
+        let shapes = self.ctx.plan.class_fields[i].clone();
         let mut vals = Vec::new();
         for d in &shapes {
             vals.push(self.dec(d, 1));
@@ -825,7 +856,10 @@ impl Gen<'_> {
                 .zip(&vals)
                 .map(|((n, _), v)| format!("{}: {v}", ts_string(n)))
                 .collect();
-            self.line(1, &format!("return new C{i}({{ {} }});", init.join(", ")));
+            self.line(
+                1,
+                &format!("const o = new C{i}({{ {} }});", init.join(", ")),
+            );
         } else {
             // Built without the constructor (`Object.assign(this, init)`):
             // the fields are set in declaration order on an object of the
@@ -834,8 +868,14 @@ impl Gen<'_> {
             for ((n, _), v) in c.fields.iter().zip(&vals) {
                 self.line(1, &format!("o[{}] = {v};", ts_string(n)));
             }
-            self.line(1, "return o;");
         }
+        if !c.args.is_empty() {
+            self.line(
+                1,
+                &format!("if (T_c{i} !== undefined) Object.defineProperty(o, \"$types\", {{ value: T_c{i}, enumerable: false, writable: true, configurable: true }});"),
+            );
+        }
+        self.line(1, "return o;");
         self.out.push_str("}\n\n");
     }
 
@@ -881,8 +921,8 @@ impl Gen<'_> {
                     &format!("if ({test}) throw new ArgError({});", ts_string(&format!("expected {lit}"))),
                 );
             }
-            NTy::Class(n) => {
-                let i = self.class_idx(n);
+            NTy::Class(n, targs) => {
+                let i = self.class_idx(n, targs);
                 self.line(ind, &format!("e_c{i}({expr}, w);"));
             }
             NTy::Enum(n) => {
@@ -1091,8 +1131,8 @@ impl Gen<'_> {
                 };
                 self.sd(&base, expr, ind);
             }
-            NTy::Class(n) => {
-                let i = self.class_idx(n);
+            NTy::Class(n, targs) => {
+                let i = self.class_idx(n, targs);
                 let what = ts_string(&n.to_string());
                 self.line(
                     ind,
@@ -1232,8 +1272,8 @@ impl Gen<'_> {
             NTy::Literal(lit) => format!("{v} === {}", ts_literal(lit)),
             NTy::BigintLit(vals) => format!("({})", bigint_lit_test(v, vals)),
             NTy::Bytes => format!("{v} instanceof Uint8Array"),
-            NTy::Class(n) => {
-                let i = self.class_idx(n);
+            NTy::Class(n, targs) => {
+                let i = self.class_idx(n, targs);
                 if exact {
                     // The prototype decides, never an own `constructor`.
                     format!("{v} instanceof C{i}")
@@ -1308,6 +1348,11 @@ impl Gen<'_> {
             keys.join(" | ")
         )
         .unwrap();
+        if self.ctx.plan.unions[i].json {
+            // `baml.json.json`: json kinds only, string keys, no NaN or
+            // infinity, as today's back end checks.
+            self.line(1, "checkJson(v);");
+        }
         self.line(1, "const p0 = w.p;");
         self.line(1, "let first: Error | null = null;");
         let lists = members.iter().filter(|m| matches!(m, NTy::List(_))).count();
@@ -1380,8 +1425,8 @@ impl Gen<'_> {
                 NTy::Bigint | NTy::BigintLit(_) => self.bind(ind, "r.bigint()"),
                 NTy::Null => "null".into(),
                 NTy::Literal(lit) => ts_literal(lit),
-                NTy::Class(n) => {
-                    let i = self.class_idx(n);
+                NTy::Class(n, targs) => {
+                    let i = self.class_idx(n, targs);
                     let v = self.var("c");
                     self.line(ind, &format!("const {v} = d_c{i}(r);"));
                     v
@@ -1521,6 +1566,47 @@ impl Gen<'_> {
         self.line(1, &format!("return {v};"));
         self.out.push_str("}\n\n");
     }
+}
+
+/// Today's type token of a type argument (`"int"`, `{ tuple: [...] }`, a
+/// class), as a generic instance's `$types` holds it; `None` when there is
+/// none (the instance then has no `$types`).
+fn ts_type_token(plan: &NativePlan, t: &NTy) -> Option<String> {
+    Some(match t {
+        NTy::Int => "\"int\"".into(),
+        NTy::Float => "\"float\"".into(),
+        NTy::String => "\"string\"".into(),
+        NTy::Bool => "\"bool\"".into(),
+        NTy::Null => "\"null\"".into(),
+        NTy::Bytes => "\"bytes\"".into(),
+        NTy::Bigint => "BigInt".into(),
+        NTy::Class(n, a) if a.is_empty() => format!("C{}", plan.class_index(n, a)?),
+        NTy::Class(n, a) => format!(
+            "{{ class: C{}, args: [{}] }}",
+            plan.class_index(n, &[])
+                .or_else(|| plan.class_index(n, a))?,
+            a.iter()
+                .map(|t| ts_type_token(plan, t))
+                .collect::<Option<Vec<_>>>()?
+                .join(", ")
+        ),
+        NTy::List(t) => format!("{{ list: {} }}", ts_type_token(plan, t)?),
+        NTy::Map(k, v) => format!(
+            "{{ map: [{}, {}] }}",
+            ts_type_token(plan, k)?,
+            ts_type_token(plan, v)?
+        ),
+        NTy::Optional(t) => format!("{{ optional: {} }}", ts_type_token(plan, t)?),
+        NTy::Tuple(items) => format!(
+            "{{ tuple: [{}] }}",
+            items
+                .iter()
+                .map(|t| ts_type_token(plan, t))
+                .collect::<Option<Vec<_>>>()?
+                .join(", ")
+        ),
+        _ => return None,
+    })
 }
 
 #[cfg(test)]

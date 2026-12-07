@@ -57,7 +57,10 @@ pub enum NTy {
     /// A literal type: no bytes, the type says the value.
     Literal(Literal),
     /// A class crossing by its fields: each field in declaration order.
-    Class(Name),
+    /// A generic class carries its (concrete) type arguments: each
+    /// instantiation is a codec of its own, its fields substituted; empty
+    /// for a class that is not generic.
+    Class(Name, Vec<NTy>),
     /// An enum: a `u32` variant index in declaration order.
     Enum(Name),
     /// Variants of an enum as literal types (`E0.A`), sorted and unique:
@@ -187,6 +190,10 @@ pub enum FnKind {
 #[derive(Clone, Debug)]
 pub struct NUnion {
     pub members: Vec<NTy>,
+    /// The union is `baml.json.json` (the library's flat form of it): a
+    /// host value written through it must be json (json kinds only, string
+    /// keys, no NaN or infinity), as today's back end checks.
+    pub json: bool,
 }
 
 /// A shape on the decoding side (library to host), where each union
@@ -216,7 +223,15 @@ pub enum DTy {
 #[derive(Clone, Debug)]
 pub struct NClass {
     pub name: Name,
-    /// `(BAML field name, shape)` in declaration order.
+    /// The type arguments of this instantiation of a generic class (empty
+    /// for a class that is not generic). The library describes the generic
+    /// class once (its fields over its parameters) and sends an instance's
+    /// fields with the arguments substituted.
+    pub args: Vec<NTy>,
+    /// The generic class's parameter names, in order (empty when `args` is).
+    pub params: Vec<String>,
+    /// `(BAML field name, shape)` in declaration order, arguments
+    /// substituted.
     pub fields: Vec<(String, NTy)>,
 }
 
@@ -264,8 +279,9 @@ pub struct NativePlan {
     pub handles: Vec<Name>,
     /// Decoding shapes of each supported function's result, by FQN.
     pub returns: BTreeMap<String, DTy>,
-    /// Decoding shapes of each class's fields, in declaration order.
-    pub class_fields: BTreeMap<Name, Vec<DTy>>,
+    /// Decoding shapes of each class's fields, in declaration order,
+    /// parallel to [`Self::classes`].
+    pub class_fields: Vec<Vec<DTy>>,
     /// Number of union occurrences on the decoding side (ids `0..n`).
     pub union_occurrences: usize,
     /// What the generator's runtime implements.
@@ -331,20 +347,15 @@ impl NativePlan {
 
     fn assign_decode_shapes(&mut self) {
         let mut next = 0usize;
-        let classes: Vec<(Name, Vec<NTy>)> = self
+        let classes: Vec<Vec<NTy>> = self
             .classes
             .iter()
-            .map(|c| {
-                (
-                    c.name.clone(),
-                    c.fields.iter().map(|(_, t)| t.clone()).collect(),
-                )
-            })
+            .map(|c| c.fields.iter().map(|(_, t)| t.clone()).collect())
             .collect();
-        for (name, fields) in classes {
-            let shapes = fields.iter().map(|t| self.dty(t, &mut next)).collect();
-            self.class_fields.insert(name, shapes);
-        }
+        self.class_fields = classes
+            .iter()
+            .map(|fields| fields.iter().map(|t| self.dty(t, &mut next)).collect())
+            .collect();
         let returns: Vec<(String, NTy)> = self
             .functions
             .iter()
@@ -394,10 +405,15 @@ impl NativePlan {
     /// `describe` names; only shapes with a union are listed.
     pub fn sites_json(&self, function_describe_name: impl Fn(&str) -> Option<String>) -> String {
         let mut sites = Vec::new();
-        for (name, fields) in &self.class_fields {
+        for (c, fields) in self.classes.iter().zip(&self.class_fields) {
+            // An instance of a generic class has no union in its arguments
+            // (the plan leaves those out), so no union occurrence to build.
+            if !c.args.is_empty() {
+                continue;
+            }
             for (i, d) in fields.iter().enumerate() {
                 if let Some(shape) = self.shape_json(d) {
-                    sites.push(serde_json::json!([["f", describe_name(name), i], shape]));
+                    sites.push(serde_json::json!([["f", describe_name(&c.name), i], shape]));
                 }
             }
         }
@@ -490,8 +506,19 @@ impl NativePlan {
         }
     }
 
-    pub fn class(&self, name: &Name) -> Option<&NClass> {
-        self.classes.iter().find(|c| &c.name == name)
+    /// The codec of class `name` with type arguments `args` (empty when
+    /// it is not generic).
+    pub fn class(&self, name: &Name, args: &[NTy]) -> Option<&NClass> {
+        self.classes
+            .iter()
+            .find(|c| &c.name == name && c.args == args)
+    }
+
+    /// The index in [`Self::classes`] of class `name` with arguments `args`.
+    pub fn class_index(&self, name: &Name, args: &[NTy]) -> Option<usize> {
+        self.classes
+            .iter()
+            .position(|c| &c.name == name && c.args == args)
     }
 
     pub fn enum_(&self, name: &Name) -> Option<&NEnum> {
@@ -509,39 +536,54 @@ impl NativePlan {
     /// The classes and enums (by `describe` name) a type reaches, through
     /// class fields.
     fn reach(&self, t: &NTy, out: &mut BTreeSet<String>) {
+        self.reach_from(t, out, &mut HashSet::new());
+    }
+
+    /// [`Self::reach`], visiting each class codec (a class with its type
+    /// arguments) once: an instance can reach itself through its fields.
+    fn reach_from(
+        &self,
+        t: &NTy,
+        out: &mut BTreeSet<String>,
+        seen: &mut HashSet<(Name, Vec<NTy>)>,
+    ) {
         match t {
-            NTy::Class(n) => {
-                if out.insert(describe_name(n))
-                    && let Some(c) = self.class(n)
+            NTy::Class(n, args) => {
+                for a in args {
+                    self.reach_from(a, out, seen);
+                }
+                out.insert(describe_name(n));
+                if seen.insert((n.clone(), args.clone()))
+                    && let Some(c) = self.class(n, args)
                 {
                     for (_, f) in &c.fields {
-                        self.reach(f, out);
+                        self.reach_from(f, out, seen);
                     }
                 }
             }
             NTy::Enum(n) | NTy::EnumLit(n, _) => {
                 out.insert(describe_name(n));
             }
-            NTy::Optional(t) | NTy::List(t) => self.reach(t, out),
+            NTy::Optional(t) | NTy::List(t) => self.reach_from(t, out, seen),
             NTy::Map(k, v) => {
-                self.reach(k, out);
-                self.reach(v, out);
+                self.reach_from(k, out, seen);
+                self.reach_from(v, out, seen);
             }
-            NTy::Tuple(items) => items.iter().for_each(|t| self.reach(t, out)),
+            NTy::Tuple(items) => items.iter().for_each(|t| self.reach_from(t, out, seen)),
             NTy::Union(i) => self.unions[*i]
                 .members
                 .iter()
-                .for_each(|t| self.reach(t, out)),
+                .for_each(|t| self.reach_from(t, out, seen)),
             NTy::Handle(n) => {
                 out.insert(describe_name(n));
             }
             NTy::Function(f) => {
                 for (_, t) in &f.params {
-                    self.reach(t, out);
+                    self.reach_from(t, out, seen);
                 }
-                self.reach(&f.ret, out);
+                self.reach_from(&f.ret, out, seen);
                 if let NThrows::Ty(t) = &f.throws {
-                    self.reach(t, out);
+                    self.reach_from(t, out, seen);
                 }
             }
             _ => {}
@@ -555,9 +597,13 @@ impl NativePlan {
     /// that reach it; a function whose signature differs is disabled; the
     /// rest of the library stays usable.
     pub fn shapes_json(&self, function_describe_name: impl Fn(&str) -> Option<String>) -> String {
+        // A generic class is checked by its field names when it binds (its
+        // `describe` fields are over its parameters, which no instance's
+        // keys show).
         let classes: Vec<serde_json::Value> = self
             .classes
             .iter()
+            .filter(|c| c.args.is_empty())
             .map(|c| {
                 serde_json::json!([
                     describe_name(&c.name),
@@ -634,7 +680,9 @@ impl NTy {
             NTy::Null => "null".into(),
             NTy::Any => "unknown".into(),
             NTy::Literal(lit) => literal_key(lit),
-            NTy::Class(n) => format!("class:{}", describe_name(n)),
+            // `describe` names an instance by its class (the arguments are
+            // an extra key the runtimes do not read).
+            NTy::Class(n, _) => format!("class:{}", describe_name(n)),
             NTy::Enum(n) | NTy::EnumLit(n, _) => format!("enum:{}", describe_name(n)),
             NTy::Optional(t) => format!("opt({})", t.key(plan)),
             NTy::List(t) => format!("list({})", t.key(plan)),
@@ -721,9 +769,9 @@ struct Builder<'a> {
     plan: NativePlan,
     /// Class → its outcome; `Visiting` while its fields are being lowered
     /// (a recursive reference is fine: the class is a named codec).
-    class_state: HashMap<Name, Result<State, String>>,
+    class_state: HashMap<(Name, Vec<NTy>), Result<State, String>>,
     enum_index: HashMap<Name, usize>,
-    union_index: HashMap<Vec<NTy>, usize>,
+    union_index: HashMap<(Vec<NTy>, bool), usize>,
 }
 
 /// How many members of a union the library cannot tell apart by a value's
@@ -795,7 +843,7 @@ impl Builder<'_> {
                 // The receiver, in its typed form (a handle for an opaque
                 // class).
                 let t = self
-                    .class(class)
+                    .class(class, &[])
                     .map_err(|e| format!("its class (`self`): {e}"))?;
                 params.push(("self".to_string(), t));
                 defaults.push(false);
@@ -936,11 +984,11 @@ impl Builder<'_> {
             NTy::Optional(t) | NTy::List(t) => self.ambiguous(t, seen),
             NTy::Map(k, v) => self.ambiguous(k, seen).or_else(|| self.ambiguous(v, seen)),
             NTy::Tuple(items) => items.iter().find_map(|t| self.ambiguous(t, seen)),
-            NTy::Class(n) => {
+            NTy::Class(n, args) => {
                 if !seen.insert(n.clone()) {
                     return None;
                 }
-                let c = self.plan.classes.iter().find(|c| &c.name == n)?;
+                let c = self.plan.class(n, args)?;
                 c.fields.iter().find_map(|(_, t)| self.ambiguous(t, seen))
             }
             _ => None,
@@ -949,14 +997,14 @@ impl Builder<'_> {
 
     fn rollback(&mut self, (classes, enums, unions): (usize, usize, usize)) {
         for c in self.plan.classes.drain(classes..) {
-            self.class_state.remove(&c.name);
+            self.class_state.remove(&(c.name, c.args));
         }
         for e in self.plan.enums.drain(enums..) {
             self.enum_index.remove(&e.name);
         }
         let dropped: Vec<NUnion> = self.plan.unions.drain(unions..).collect();
         for u in dropped {
-            self.union_index.remove(&u.members);
+            self.union_index.remove(&(u.members, u.json));
         }
     }
 
@@ -1025,7 +1073,7 @@ impl Builder<'_> {
             Ty::Literal(Literal::Bigint(n), _) => NTy::BigintLit(vec![n.to_string()]),
             Ty::Literal(lit, _) => NTy::Literal(lit.clone()),
             Ty::Media(_) => return Err("media values do not cross the native library yet".into()),
-            Ty::Class(name, _) => self.class(name)?,
+            Ty::Class(name, args) => self.class(name, args)?,
             Ty::Enum(name) => self.enum_(name)?,
             // One variant as a type: the library carries the enum; the host
             // checks the variant.
@@ -1061,8 +1109,30 @@ impl Builder<'_> {
             Ty::Union(members) => {
                 let mut nullable = false;
                 let mut out = Vec::new();
+                let mut lowered = Vec::new();
                 for m in members {
-                    let m = self.lower(m)?;
+                    lowered.push(self.lower(m)?);
+                }
+                // `json` keeps its own union (it is checked as json): `json?`
+                // is `json`; next to other members the library would flatten
+                // its members into theirs, which a host cannot write as json.
+                let non_null: Vec<&NTy> = lowered.iter().filter(|m| **m != NTy::Null).collect();
+                if lowered.iter().any(|m| self.is_json(m)) {
+                    if let [only] = non_null.as_slice() {
+                        return Ok((*only).clone());
+                    }
+                    return Err("a union with a `json` member and other members (the library flattens `json`'s members into it), not available natively yet".into());
+                }
+                // An instance of a generic class crosses a union
+                // self-described, where it carries no type arguments.
+                if non_null.len() > 1
+                    && non_null
+                        .iter()
+                        .any(|m| matches!(m, NTy::Class(_, a) if !a.is_empty()))
+                {
+                    return Err("a union with an instance of a generic class as a member (it would cross self-described, without its type arguments), not available natively yet".into());
+                }
+                for m in lowered {
                     self.flatten_into(m, &mut out, &mut nullable);
                 }
                 let inner = match out.len() {
@@ -1107,13 +1177,38 @@ impl Builder<'_> {
     }
 
     fn union(&mut self, members: Vec<NTy>) -> usize {
-        if let Some(&i) = self.union_index.get(&members) {
+        self.union_of(members, false)
+    }
+
+    fn union_of(&mut self, members: Vec<NTy>, json: bool) -> usize {
+        if let Some(&i) = self.union_index.get(&(members.clone(), json)) {
             return i;
         }
         let i = self.plan.unions.len();
-        self.union_index.insert(members.clone(), i);
-        self.plan.unions.push(NUnion { members });
+        self.union_index.insert((members.clone(), json), i);
+        self.plan.unions.push(NUnion { members, json });
         i
+    }
+
+    /// `baml.json.json`, as the library describes it: `optional(union[bool,
+    /// int, bigint, float, string, list<unknown>, map<string, unknown>])`
+    /// (its inner references are `unknown`, where the library checks the
+    /// value against `json` itself).
+    fn json(&mut self) -> NTy {
+        let members = vec![
+            NTy::Bool,
+            NTy::Int,
+            NTy::Bigint,
+            NTy::Float,
+            NTy::String,
+            NTy::List(Box::new(NTy::Any)),
+            NTy::Map(Box::new(NTy::String), Box::new(NTy::Any)),
+        ];
+        NTy::Optional(Box::new(NTy::Union(self.union_of(members, true))))
+    }
+
+    fn is_json(&self, t: &NTy) -> bool {
+        matches!(t, NTy::Optional(inner) if matches!(**inner, NTy::Union(i) if self.plan.unions[i].json))
     }
 
     fn enum_(&mut self, name: &Name) -> Result<NTy, String> {
@@ -1131,15 +1226,37 @@ impl Builder<'_> {
         Ok(NTy::Enum(name.clone()))
     }
 
-    fn class(&mut self, name: &Name) -> Result<NTy, String> {
-        match self.class_state.get(name) {
-            Some(Ok(_)) => return Ok(NTy::Class(name.clone())),
-            Some(Err(e)) => return Err(e.clone()),
-            None => {}
-        }
+    fn class(&mut self, name: &Name, args: &[Ty]) -> Result<NTy, String> {
         let Some(Symbol::Class(c)) = self.pool.get(name) else {
             return Err(format!("class `{name}` is not in the program"));
         };
+        // A generic class: its arguments must be concrete (a type parameter
+        // is a generic function's, which waits for the library's type
+        // arguments) and free of unions (an instance's union decoders would
+        // need the member order at the reference site).
+        let mut nargs = Vec::new();
+        if !c.generic_params.is_empty() {
+            if args.len() != c.generic_params.len() {
+                return Err(format!("class `{name}` is generic: {GENERIC}"));
+            }
+            for a in args {
+                let t = self
+                    .lower(a)
+                    .map_err(|e| format!("class `{name}` type argument: {e}"))?;
+                if Self::has_union(&t) {
+                    return Err(format!(
+                        "class `{name}` is instantiated with a union type argument, not available natively yet"
+                    ));
+                }
+                nargs.push(t);
+            }
+        }
+        let key = (name.clone(), nargs.clone());
+        match self.class_state.get(&key) {
+            Some(Ok(_)) => return Ok(NTy::Class(name.clone(), nargs)),
+            Some(Err(e)) => return Err(e.clone()),
+            None => {}
+        }
         let refuse = |why: &str| Err(format!("class `{name}` {why}"));
         let handles = self.plan.caps.handles;
         let host_values = self.plan.caps.host_values;
@@ -1167,29 +1284,56 @@ impl Builder<'_> {
             }
             return refuse("has a private field, so it crosses as a handle (not supported yet)");
         }
-        if !c.generic_params.is_empty() {
-            let e = format!("class `{name}` is generic: {GENERIC}");
-            self.class_state.insert(name.clone(), Err(e.clone()));
-            return Err(e);
-        }
-        self.class_state.insert(name.clone(), Ok(State::Visiting));
+        self.class_state.insert(key.clone(), Ok(State::Visiting));
         let mut fields = Vec::new();
         for p in &c.properties {
-            match self.lower(&p.ty) {
+            let ty = if c.generic_params.is_empty() {
+                p.ty.clone()
+            } else {
+                subst(&p.ty, &c.generic_params, args)
+            };
+            match self.lower(&ty) {
                 Ok(t) => fields.push((p.name.to_string(), t)),
                 Err(e) => {
                     let e = format!("class `{name}` field `{}`: {e}", p.name);
-                    self.class_state.insert(name.clone(), Err(e.clone()));
+                    self.class_state.insert(key, Err(e.clone()));
                     return Err(e);
                 }
             }
         }
-        self.class_state.insert(name.clone(), Ok(State::Done));
+        // An instance's union decoders would need the member order of its
+        // substituted fields, which the library describes only over the
+        // class's parameters.
+        if !nargs.is_empty() && fields.iter().any(|(_, t)| Self::has_union(t)) {
+            let e = format!(
+                "class `{name}` instantiated here has a union in its fields, not available natively yet"
+            );
+            self.class_state.insert(key, Err(e.clone()));
+            return Err(e);
+        }
+        self.class_state.insert(key, Ok(State::Done));
         self.plan.classes.push(NClass {
             name: name.clone(),
+            args: nargs.clone(),
+            params: if nargs.is_empty() {
+                Vec::new()
+            } else {
+                c.generic_params.iter().map(ToString::to_string).collect()
+            },
             fields,
         });
-        Ok(NTy::Class(name.clone()))
+        Ok(NTy::Class(name.clone(), nargs))
+    }
+
+    /// Whether a lowered type holds a union anywhere outside classes.
+    fn has_union(t: &NTy) -> bool {
+        match t {
+            NTy::Union(_) => true,
+            NTy::Optional(t) | NTy::List(t) => Self::has_union(t),
+            NTy::Map(k, v) => Self::has_union(k) || Self::has_union(v),
+            NTy::Tuple(items) | NTy::Class(_, items) => items.iter().any(Self::has_union),
+            _ => false,
+        }
     }
 
     /// Why the library's pack check leaves out a function whose interface
@@ -1252,6 +1396,9 @@ impl Builder<'_> {
     }
 
     fn alias(&mut self, name: &Name) -> Result<NTy, String> {
+        if is_json_alias(name) {
+            return Ok(self.json());
+        }
         let Some(Symbol::TypeAlias(a)) = self.pool.get(name) else {
             return Err(format!("alias `{name}` is not in the program"));
         };
@@ -1264,6 +1411,39 @@ impl Builder<'_> {
         }
         let target = a.resolves_to.clone();
         self.lower(&target)
+    }
+}
+
+/// Whether `name` is the builtin `baml.json.json` (package `baml`,
+/// namespace `json`, name `json`; never a user alias spelled the same).
+fn is_json_alias(name: &Name) -> bool {
+    !name.is_local()
+        && name.package().as_str() == "baml"
+        && name.namespace().len() == 1
+        && name.namespace()[0].as_str() == "json"
+        && name.name().as_str() == "json"
+}
+
+/// `ty` with the class's type parameters (`params`, by name) replaced by
+/// `args`.
+fn subst(ty: &Ty, params: &[baml_base::Name], args: &[Ty]) -> Ty {
+    let s = |t: &Ty| subst(t, params, args);
+    match ty {
+        Ty::TypeVar(p) => params
+            .iter()
+            .position(|n| n == p.name())
+            .and_then(|i| args.get(i))
+            .cloned()
+            .unwrap_or_else(|| ty.clone()),
+        Ty::Class(n, a) => Ty::Class(n.clone(), a.iter().map(s).collect()),
+        Ty::List(t) => Ty::List(Box::new(s(t))),
+        Ty::Map { key, value } => Ty::Map {
+            key: Box::new(s(key)),
+            value: Box::new(s(value)),
+        },
+        Ty::Tuple(items) => Ty::Tuple(items.iter().map(s).collect()),
+        Ty::Union(ms) => Ty::Union(ms.iter().map(s).collect()),
+        other => other.clone(),
     }
 }
 
@@ -1403,6 +1583,48 @@ mod tests {
         );
         let err = plan.function("user.f").unwrap_err();
         assert!(err.contains("recursive alias"), "{err}");
+    }
+
+    #[test]
+    fn json_is_the_flat_union_the_library_describes() {
+        let json = Name::new(
+            BaseName::new("baml"),
+            vec![BaseName::new("json")],
+            BaseName::new("json"),
+        );
+        let plan = plan_of(func(vec![Ty::TypeAlias(json.clone())], Ty::Int), vec![]);
+        let f = plan.function("user.f").unwrap();
+        let t = &f.params[0].1;
+        assert_eq!(
+            t.key(&plan),
+            "opt(union(bigint|bool|float|int|list(unknown)|map(string,unknown)|string))"
+        );
+        let NTy::Optional(inner) = t else {
+            panic!("{t:?}")
+        };
+        let NTy::Union(i) = **inner else {
+            panic!("{inner:?}")
+        };
+        assert!(plan.unions[i].json);
+        // `json?` is `json`; next to another member it is refused.
+        let plan = plan_of(
+            func(
+                vec![Ty::Union(
+                    vec![Ty::TypeAlias(json.clone()), Ty::Null].into(),
+                )],
+                Ty::Int,
+            ),
+            vec![],
+        );
+        assert_eq!(plan.function("user.f").unwrap().params[0].1, *t);
+        let plan = plan_of(
+            func(
+                vec![Ty::Union(vec![Ty::TypeAlias(json), Ty::Bool].into())],
+                Ty::Int,
+            ),
+            vec![],
+        );
+        assert!(plan.function("user.f").unwrap_err().contains("`json`"));
     }
 
     #[test]

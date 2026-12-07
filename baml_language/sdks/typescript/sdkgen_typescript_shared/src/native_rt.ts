@@ -110,6 +110,32 @@ export function unavailable(what: string): never {
  * unchanged. */
 export class ArgError extends TypeError {}
 
+/** A `baml.json.json` position: the value must be json, as today's back end
+ * checks it (`null`, booleans, finite numbers, bigints, strings, arrays of
+ * json and plain objects, at most 256 levels deep). Throws ArgError naming
+ * the first place that is not json. */
+export function checkJson(v: unknown): void {
+  const stack: [unknown, string, number][] = [[v, "$", 0]];
+  while (stack.length > 0) {
+    const [x, at, depth] = stack.pop()!;
+    if (depth > 256) throw new ArgError(`a json value is nested too deeply (at ${at})`);
+    if (x === null || typeof x === "boolean" || typeof x === "string" || typeof x === "bigint") continue;
+    if (typeof x === "number") {
+      if (!Number.isFinite(x)) throw new ArgError(`a json value cannot hold ${x} (at ${at}): NaN and infinities are not json`);
+      continue;
+    }
+    if (Array.isArray(x)) {
+      for (let k = x.length - 1; k >= 0; k--) stack.push([x[k], `${at}[${k}]`, depth + 1]);
+      continue;
+    }
+    if (typeof x === "object" && (Object.getPrototypeOf(x) === Object.prototype || Object.getPrototypeOf(x) === null)) {
+      for (const [k, y] of Object.entries(x as Record<string, unknown>)) stack.push([y, `${at}[${JSON.stringify(k)}]`, depth + 1]);
+      continue;
+    }
+    throw new ArgError(`${describeValue(x)} is not a json value (at ${at})`);
+  }
+}
+
 export function badArgument(fqn: string, err: unknown): unknown {
   if (!(err instanceof ArgError)) return err;
   return new TypeError(`${fqn}: invalid argument: ${err.message}`);

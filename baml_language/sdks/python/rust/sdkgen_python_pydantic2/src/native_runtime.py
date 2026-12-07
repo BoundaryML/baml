@@ -3229,6 +3229,38 @@ def as_float(x):
     bad_value("float", x)
 
 
+def check_json(v):
+    """A `baml.json.json` position: the value must be json, as today's back
+    end checks it (`None`, `bool`, `int`, a finite `float`, `str`, lists of
+    json and dicts with `str` keys, at most 256 levels deep). Raises ArgError
+    naming the first place that is not json."""
+    stack = [(v, "$", 0)]
+    while stack:
+        x, at, depth = stack.pop()
+        if depth > 256:
+            raise ArgError(f"a json value is nested too deeply (at {at})")
+        t = type(x)
+        if x is None or t is bool or t is str or isinstance(x, (bool, str)):
+            continue
+        if isinstance(x, int):
+            continue
+        if isinstance(x, float):
+            if x != x or x in (float("inf"), float("-inf")):
+                raise ArgError(f"a json value cannot hold {x!r} (at {at}): NaN and infinities are not json")
+            continue
+        if isinstance(x, list):
+            for k in range(len(x) - 1, -1, -1):
+                stack.append((x[k], f"{at}[{k}]", depth + 1))
+            continue
+        if isinstance(x, Mapping):
+            for k, y in x.items():
+                if not isinstance(k, str):
+                    raise ArgError(f"a json object key must be a str, not {type(k).__name__} (at {at})")
+                stack.append((y, f"{at}[{k!r}]", depth + 1))
+            continue
+        raise ArgError(f"{t.__name__} is not a json value (at {at})")
+
+
 def class_arg(cls, v):
     """A class position: an instance (or a subclass), or a dict validated into
     the class, as today; an unrelated object with the right attributes is not."""
