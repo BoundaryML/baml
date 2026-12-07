@@ -122,8 +122,8 @@ struct GeneratorDef {
     /// another. Other generators leave this unset.
     sdk_import_path: Option<String>,
     max_typed_union_arity: usize,
-    /// `backend`: which runtime the SDK calls. Only Go has the native back
-    /// end.
+    /// `backend`: which runtime the SDK calls. Python, TypeScript (Node) and
+    /// Go have the native back end.
     backend: Backend,
 }
 
@@ -478,6 +478,22 @@ impl GenerateArgs {
             // a binary file.
             let mut identifier_renames = Vec::new();
             let generated: Vec<(PathBuf, Vec<u8>)> = match generator.output_type {
+                OutputType::PythonPydantic | OutputType::PythonPydanticV1
+                    if generator.backend == Backend::Native =>
+                {
+                    let generated = sdkgen_python_pydantic2::generate_native(
+                        &pool,
+                        &user_baml_files,
+                        generator.naming_convention,
+                    );
+                    identifier_renames = generated.renames;
+                    report_skipped(&reporter, "Python (native)", &generated.skipped, self.show_all_skips);
+                    generated
+                        .files
+                        .into_iter()
+                        .map(|(path, content)| (path, content.into_bytes()))
+                        .collect()
+                }
                 OutputType::PythonPydantic | OutputType::PythonPydanticV1 => {
                     let generated = sdkgen_python_pydantic2::generate_with_bytecode_and_metadata_and_source_files(
                         &pool,
@@ -491,6 +507,23 @@ impl GenerateArgs {
                     .into_iter()
                     .map(|(path, content)| (path, content.into_bytes()))
                     .collect()
+                }
+                OutputType::TypescriptNode if generator.backend == Backend::Native => {
+                    let generated = sdkgen_typescript_shared::sdkgen_typescript::generate_native(
+                        &pool,
+                        generator.naming_convention,
+                    );
+                    report_skipped(
+                        &reporter,
+                        "TypeScript (native)",
+                        &generated.skipped,
+                        self.show_all_skips,
+                    );
+                    generated
+                        .files
+                        .into_iter()
+                        .map(|(path, content)| (path, content.into_bytes()))
+                        .collect()
                 }
                 OutputType::TypescriptNode => {
                     sdkgen_typescript_shared::sdkgen_typescript::to_source_code_with_bytecode_and_metadata(
@@ -843,12 +876,22 @@ fn discover_generators(root: &Path) -> (Vec<GeneratorDef>, Vec<Diagnostic>) {
         let backend = match generator.backend.as_ref() {
             None => Backend::Bridge,
             Some(value) => match value.get_ref().parse::<Backend>() {
-                Ok(Backend::Native) if !matches!(output_type, Some(OutputType::Go) | None) => {
+                Ok(Backend::Native)
+                    if !matches!(
+                        output_type,
+                        Some(
+                            OutputType::PythonPydantic
+                                | OutputType::PythonPydanticV1
+                                | OutputType::TypescriptNode
+                                | OutputType::Go
+                        ) | None
+                    ) =>
+                {
                     diags.push(
                         Diagnostic::error(
                             DiagnosticId::InvalidGeneratorPropertyValue,
                             format!(
-                                "generator `{name}`: `backend = \"native\"` is supported for \"go\" only"
+                                "generator `{name}`: `backend = \"native\"` is supported for \"python/pydantic\", \"typescript/node\" and \"go\" only"
                             ),
                         )
                         .with_primary(
