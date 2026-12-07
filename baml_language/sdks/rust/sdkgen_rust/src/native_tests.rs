@@ -336,7 +336,7 @@ fn union_parameters_name_their_member_and_are_read_by_index() {
 }
 
 #[test]
-fn what_the_library_cannot_run_is_skipped_with_a_reason() {
+fn what_the_library_cannot_run_is_skipped_with_a_reason_and_generics_are_not() {
     let mut pool = SymbolPool::new();
     let llm = name("user", &[], "extract");
     let mut llm_fn = function(&llm, vec![("text", Ty::String)], Ty::String);
@@ -385,12 +385,15 @@ fn what_the_library_cannot_run_is_skipped_with_a_reason() {
             .unwrap_or_else(|| panic!("no skip for {fqn}"))
     };
     assert!(reason("extract").contains("LLM functions do not compile natively yet"));
-    assert!(reason("ident").contains("generic functions are not supported yet"));
     assert!(reason("extract@stream").contains("streaming"));
     assert!(reason("now_ms").contains("exports only the program's own functions"));
     let lib = text(&generated, "src/lib.rs");
     assert!(!lib.contains("fn extract"));
-    assert!(!lib.contains("fn ident"));
+    // A generic function is generated: instantiated with its Rust type
+    // arguments, then its derived function called.
+    assert!(generated.warnings.iter().all(|w| !w.fqn.ends_with("ident")));
+    assert!(lib.contains("fn ident_sync"));
+    assert!(lib.contains("call_generic_sync"));
 }
 
 #[test]

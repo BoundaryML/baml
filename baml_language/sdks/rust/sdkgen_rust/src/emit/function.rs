@@ -446,13 +446,24 @@ fn emit_binding(
     // User generics and synthetic effect params are both emitted as
     // `<T: BamlValue>`: the effect param is inferred from its callback's
     // `Throws`, but it is a first-class generic in the Rust signature.
+    // On the native back end an effect param only needs to be read back
+    // from a thrown value (`BamlThrows`); a type parameter is instantiated
+    // with its Rust type and carries both forms (`BamlValue`).
+    let native = ctx.analysis.backend == crate::Backend::Native;
     let mut generic_decls: Vec<TokenStream> = own_params
         .iter()
-        .chain(&effect_params)
         .map(|param| {
             let ident = idents::ident(param);
             quote! { #ident: ::baml_bridge::BamlValue }
         })
+        .chain(effect_params.iter().map(|param| {
+            let ident = idents::ident(param);
+            if native {
+                quote! { #ident: ::baml_bridge::BamlThrows }
+            } else {
+                quote! { #ident: ::baml_bridge::BamlValue }
+            }
+        }))
         .collect();
     generic_decls.extend(callable_generic_decls);
     let generics_decl = if generic_decls.is_empty() {
@@ -532,6 +543,19 @@ fn emit_binding(
                 format!("{}.{}", crate::native::library_name(class), method.as_str())
             }
         };
+        // The library numbers a method's type parameters class first, for
+        // static methods too (the `impl` header has them in scope).
+        let native_type_params: Vec<String> = match callable {
+            CallableId::Method { class, .. } => ctx
+                .analysis
+                .native
+                .class_params(class)
+                .iter()
+                .chain(&own_params)
+                .cloned()
+                .collect(),
+            CallableId::Function(_) => own_params,
+        };
         let crate::native::Bodies {
             sync,
             async_,
@@ -545,6 +569,7 @@ fn emit_binding(
             function.throws.as_ref(),
             &converts,
             &control,
+            &native_type_params,
             &gctx,
         );
         return Ok(quote! {

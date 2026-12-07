@@ -58,6 +58,7 @@ const ALREADY: i32 = 3;
 const HOST_CALL: i32 = 6;
 const UNKNOWN_REPLY: i32 = 7;
 const WRONG_REPLY: i32 = 8;
+const NOT_INSTANTIABLE: i32 = 9;
 
 const RETURNED: u32 = 0;
 const THREW: u32 = 1;
@@ -119,6 +120,8 @@ type CancelFn = unsafe extern "C" fn(u64) -> i32;
 type WakeFdFn = unsafe extern "C" fn() -> i32;
 type NextEventFn = unsafe extern "C" fn(*mut Event, *mut u8, usize) -> i32;
 type HostReplyFn = unsafe extern "C" fn(u64, u32, *const u8, usize) -> i32;
+type InstantiateFn =
+    unsafe extern "C" fn(u64, *const u8, usize, *mut u64, *mut u8, usize, *mut usize) -> i32;
 type ReplySyncFn =
     unsafe extern "C" fn(u64, u32, *const u8, usize, *mut u8, usize, *mut CallResult) -> i32;
 
@@ -179,6 +182,10 @@ pub(crate) enum TypeKind {
     Other,
 }
 
+/// Derived functions by (SDK function number, the type arguments' Rust
+/// types): the library generation each was made in, and its link.
+type DerivedCache = HashMap<(usize, Vec<std::any::TypeId>), (Option<u64>, Arc<FunctionLink>)>;
+
 /// The SDK's tables linked to one library's ids.
 #[doc(hidden)]
 pub struct Linked {
@@ -196,6 +203,10 @@ pub struct Linked {
     sdk_types: HashMap<u32, usize>,
     described: Vec<TypeDef>,
     by_name: HashMap<String, u32>,
+    /// Derived functions of generic ones, by (SDK function number, the
+    /// type arguments' Rust types), with the library generation they were
+    /// made in: a derived id does not survive a restart.
+    derived: Mutex<DerivedCache>,
 }
 
 impl Linked {
@@ -287,6 +298,7 @@ impl Linked {
             sdk_types,
             described,
             by_name,
+            derived: Mutex::new(HashMap::new()),
         };
         // Every SDK type the library lists under its name, whatever its shape.
         linked.sdk_index_of_lib = linked
@@ -541,6 +553,58 @@ impl Linked {
             None => Err(SdkError::new(format!("no function number {index}"))),
         }
     }
+
+    /// The derived function of generic function `index` for `type_args`:
+    /// instantiated once per library generation and kept.
+    fn derived<E>(
+        &self,
+        index: usize,
+        type_args: &[crate::TypeArg],
+    ) -> Result<Arc<FunctionLink>, Error<E>> {
+        let generic = self.function(index)?;
+        let shared = self.shared()?;
+        let generation = shared.generation();
+        let key = (index, type_args.iter().map(|t| t.id).collect::<Vec<_>>());
+        if let Some((made_in, link)) = lock(&self.derived).get(&key)
+            && *made_in == generation
+        {
+            return Ok(Arc::clone(link));
+        }
+        let args = Json::Array(type_args.iter().map(|t| (t.json)()).collect()).to_string();
+        let name = self.program.functions[index].name;
+        let (id, entry) =
+            shared
+                .instantiate(generic.id, &args)?
+                .map_err(|message| Error::Refused {
+                    message: format!("`{name}` cannot be instantiated with {args}: {message}"),
+                })?;
+        // The substituted signature reaches the type arguments' classes: one
+        // the SDK reads differently is never sent or read.
+        let mut mentioned = Vec::new();
+        for p in entry["params"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+        {
+            check::mentions(&DescribedTy::parse(&p["type"]), &mut mentioned);
+        }
+        let returns = DescribedTy::parse(&entry["returns"]);
+        check::mentions(&returns, &mut mentioned);
+        if let Some(reason) = self.reached_type_error(mentioned) {
+            return Err(Error::Sdk(SdkError::new(format!(
+                "`{name}` cannot be called: {reason}"
+            ))));
+        }
+        let throws =
+            (!entry["throws"].is_null()).then(|| Arc::new(DescribedTy::parse(&entry["throws"])));
+        let link = Arc::new(FunctionLink {
+            id,
+            returns: Arc::new(returns),
+            throws,
+        });
+        lock(&self.derived).insert(key, (generation, Arc::clone(&link)));
+        Ok(link)
+    }
 }
 
 /// A literal value as shapes spell it.
@@ -645,6 +709,20 @@ mod shape {
                 let name = linked.described(*id).map_or("?", |d| d.qualified.as_str());
                 let _ = write!(out, "@{name}");
             }
+            DescribedTy::Generic(id, args) => {
+                let name = linked.described(*id).map_or("?", |d| d.qualified.as_str());
+                let _ = write!(out, "@{name}<");
+                for (i, t) in args.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    write_ty(out, t, linked);
+                }
+                out.push('>');
+            }
+            DescribedTy::TypeParam(i) => {
+                let _ = write!(out, "${i}");
+            }
             DescribedTy::Optional(inner) => {
                 write_ty(out, inner, linked);
                 out.push('?');
@@ -722,6 +800,9 @@ struct Api {
     release: ReleaseFn,
     host_reply: HostReplyFn,
     reply_sync: ReplySyncFn,
+    /// `baml_lib_instantiate` (generic functions), absent from libraries
+    /// built before it.
+    instantiate: Option<InstantiateFn>,
 }
 
 /// A host call that arrived as an event for an async call still running:
@@ -843,6 +924,7 @@ impl Shared {
             release: symbol(&lib, b"baml_lib_release")?,
             host_reply: symbol(&lib, b"baml_lib_host_reply")?,
             reply_sync: symbol(&lib, b"baml_lib_reply_sync")?,
+            instantiate: symbol(&lib, b"baml_lib_instantiate").ok(),
         };
         let init: InitFn = symbol(&lib, b"baml_lib_init")?;
         let key = api.call as usize;
@@ -938,6 +1020,58 @@ impl Shared {
     #[cfg_attr(not(unix), allow(dead_code))]
     fn generation(&self) -> Option<u64> {
         serde_json::from_str::<Json>(&self.stats()).ok()?["generation"].as_u64()
+    }
+
+    /// `baml_lib_instantiate`: the derived function of generic function
+    /// `func` for `type_args` (a JSON array), and its description. `Err` is
+    /// the library's refusal (`Ok(Err)`) or an SDK error.
+    fn instantiate(
+        &self,
+        func: u64,
+        type_args: &str,
+    ) -> Result<Result<(u64, Json), String>, SdkError> {
+        let Some(instantiate) = self.api.instantiate else {
+            return Err(SdkError::new(
+                "the BAML library was built before generic functions could be called \
+                 from a host (it has no `baml_lib_instantiate`); repack it",
+            ));
+        };
+        let mut out = vec![0u8; 4096];
+        loop {
+            let (mut derived, mut len) = (0u64, 0usize);
+            // SAFETY: `type_args` and `out` are valid for their lengths; the
+            // two out-pointers are valid.
+            let rc = unsafe {
+                instantiate(
+                    func,
+                    type_args.as_ptr(),
+                    type_args.len(),
+                    &raw mut derived,
+                    out.as_mut_ptr(),
+                    out.len(),
+                    &raw mut len,
+                )
+            };
+            match rc {
+                OK => {
+                    out.truncate(len);
+                    let entry = serde_json::from_slice(&out).map_err(|e| {
+                        SdkError::new(format!(
+                            "the library's description of a derived function: {e}"
+                        ))
+                    })?;
+                    return Ok(Ok((derived, entry)));
+                }
+                TOO_SMALL => out.resize(len, 0),
+                NOT_INSTANTIABLE => {
+                    out.truncate(len.min(out.len()));
+                    return Ok(Err(String::from_utf8_lossy(&out).into_owned()));
+                }
+                rc => {
+                    return Err(SdkError::new(format!("baml_lib_instantiate failed ({rc})")));
+                }
+            }
+        }
     }
 
     /// Makes sure an event thread serves the library's current generation.
@@ -1305,6 +1439,61 @@ impl Library {
             decode,
             thrown,
         )
+    }
+
+    /// [`call_sync`](Self::call_sync) of generic function `function`
+    /// instantiated with `type_args` (the derived function, made once per
+    /// library generation).
+    #[doc(hidden)]
+    pub fn call_generic_sync<T, E>(
+        &self,
+        function: usize,
+        type_args: &[crate::TypeArg],
+        timeout_ms: Option<u32>,
+        encode: impl FnOnce(&mut Writer<'_>) -> Result<(), ArgumentError>,
+        decode: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
+        thrown: impl FnOnce(&mut Reader<'_>) -> Result<Option<E>, DecodeError>,
+    ) -> Result<T, Error<E>> {
+        let link = self.linked.derived(function, type_args)?;
+        call_target_sync_inner(
+            &self.linked,
+            TARGET_EXPORT,
+            link.id,
+            None,
+            link.throws.as_deref(),
+            timeout_ms,
+            encode,
+            decode,
+            thrown,
+        )
+    }
+
+    /// [`call`](Self::call) of generic function `function` instantiated
+    /// with `type_args`.
+    #[doc(hidden)]
+    pub async fn call_generic<T, E>(
+        &'static self,
+        function: usize,
+        type_args: &[crate::TypeArg],
+        timeout_ms: Option<u32>,
+        encode: impl FnOnce(&mut Writer<'_>) -> Result<(), ArgumentError>,
+        decode: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
+        thrown: impl FnOnce(&mut Reader<'_>) -> Result<Option<E>, DecodeError>,
+    ) -> Result<T, Error<E>> {
+        let link = self.linked.derived(function, type_args)?;
+        call_target_inner(
+            Arc::clone(&self.linked),
+            TARGET_EXPORT,
+            link.id,
+            None,
+            Some(Arc::clone(&link.returns)),
+            link.throws.clone(),
+            timeout_ms,
+            encode,
+            decode,
+            thrown,
+        )
+        .await
     }
 
     /// Runs a call on the library's workers; the future resolves when the
@@ -2067,4 +2256,8 @@ fn same_file(a: &Path, b: &Path) -> bool {
             (std::fs::canonicalize(a), std::fs::canonicalize(b)),
             (Ok(x), Ok(y)) if x == y
         )
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }

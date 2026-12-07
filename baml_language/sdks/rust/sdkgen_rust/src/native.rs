@@ -48,6 +48,12 @@ pub(crate) struct Tables {
     enum_variants: HashMap<Name, Vec<String>>,
     /// Classes that cross as a handle (`ClassCrossing::Opaque`).
     opaque: std::collections::HashSet<Name>,
+    /// The type parameters of every generic class, in order.
+    class_params: HashMap<Name, Vec<String>>,
+    /// Every name declared as a type parameter (of a function, a method or
+    /// a class). A union generic over any other name is generic over a
+    /// callback's error type (an effect parameter), read inline.
+    type_param_names: std::collections::HashSet<String>,
 }
 
 impl Tables {
@@ -62,7 +68,7 @@ impl Tables {
                     matches!(
                         class.crossing,
                         ClassCrossing::Fields | ClassCrossing::Opaque
-                    ) && class.generic_params.is_empty()
+                    )
                 }
                 Some(baml_sdkgen_types::Symbol::Enum(_)) => true,
                 _ => false,
@@ -70,7 +76,36 @@ impl Tables {
             .collect();
         names.sort();
         let mut tables = Tables::default();
+        for symbol in pool.values() {
+            let mut add = |params: &[baml_base::Name]| {
+                tables
+                    .type_param_names
+                    .extend(params.iter().map(|p| p.as_str().to_string()));
+            };
+            match symbol {
+                baml_sdkgen_types::Symbol::Function(f) => add(&f.generic_params),
+                baml_sdkgen_types::Symbol::Class(class) => {
+                    add(&class.generic_params);
+                    for m in class.static_methods.iter().chain(&class.instance_methods) {
+                        add(&m.generic_params);
+                    }
+                }
+                _ => {}
+            }
+        }
         for (name, symbol) in pool {
+            if let baml_sdkgen_types::Symbol::Class(class) = symbol
+                && !class.generic_params.is_empty()
+            {
+                tables.class_params.insert(
+                    name.clone(),
+                    class
+                        .generic_params
+                        .iter()
+                        .map(|p| p.as_str().to_string())
+                        .collect(),
+                );
+            }
             match symbol {
                 baml_sdkgen_types::Symbol::Class(class)
                     if class.crossing == ClassCrossing::Fields =>
@@ -106,6 +141,11 @@ impl Tables {
             .type_index
             .get(name)
             .unwrap_or_else(|| panic!("native back end: `{name}` has no type number"))
+    }
+
+    /// The type parameters of class `name` (empty when it is not generic).
+    pub(crate) fn class_params(&self, name: &Name) -> &[String] {
+        self.class_params.get(name).map_or(&[], Vec::as_slice)
     }
 
     fn add_function(&self, name: String, shape: String) -> usize {
@@ -218,8 +258,8 @@ fn check_in(
         }
         Ty::Tuple(items) => items.iter().try_for_each(|t| check_in(t, analysis, seen)),
         Ty::Class(name, args) => {
-            if !args.is_empty() {
-                return Err(unsupported(format!("generic class `{name}`")));
+            for arg in args {
+                check_in(arg, analysis, seen)?;
             }
             // The runtime's own types: a host value, and the host error BAML
             // makes from a callback's exception.
@@ -270,10 +310,9 @@ fn check_in(
         )),
         Ty::Future(..) => Err(unsupported("futures need handles")),
         Ty::Interface(..) => Err(unsupported("interfaces")),
-        Ty::TypeVar(v) => Err(unsupported(format!(
-            "type parameter `{}` (generics are not supported yet)",
-            v.as_str()
-        ))),
+        // A type parameter of a generic function or class: the library
+        // instantiates the function with the Rust type the caller gives it.
+        Ty::TypeVar(_) => Ok(()),
         Ty::Type | Ty::Resource | Ty::PromptAst | Ty::Never => {
             Err(unsupported(format!("`{ty}` needs a handle")))
         }
@@ -282,14 +321,34 @@ fn check_in(
 
 // ───────────── shapes ─────────────
 
+thread_local! {
+    /// The type parameters in scope while a shape is written (a generic
+    /// function's, class parameters first; a generic class's): a type
+    /// parameter is spelled `$i`, its position, as the library numbers them.
+    static SHAPE_PARAMS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Runs `f` with `params` as the type parameters shapes name.
+fn with_shape_params<R>(params: &[String], f: impl FnOnce() -> R) -> R {
+    let saved = SHAPE_PARAMS.with(|p| std::mem::replace(&mut *p.borrow_mut(), params.to_vec()));
+    let out = f();
+    SHAPE_PARAMS.with(|p| *p.borrow_mut() = saved);
+    out
+}
+
 /// The signature shape the runtime compares with the library's `describe`
 /// at load time (see `baml_native::library::shape`, which writes the same
 /// grammar from the library's side).
 pub(crate) fn function_shape(
     params: &[(&str, &Ty, bool)],
     ret: &Ty,
+    type_params: &[String],
     analysis: &Analysis,
 ) -> String {
+    with_shape_params(type_params, || function_shape_in(params, ret, analysis))
+}
+
+fn function_shape_in(params: &[(&str, &Ty, bool)], ret: &Ty, analysis: &Analysis) -> String {
     let mut out = String::from("(");
     for (i, (name, ty, has_default)) in params.iter().enumerate() {
         if i > 0 {
@@ -309,6 +368,12 @@ pub(crate) fn function_shape(
 /// A class's or enum's own shape, checked against the library at load:
 /// the fields with their names and types, or the variants in order.
 pub(crate) fn type_shape(name: &Name, analysis: &Analysis) -> String {
+    with_shape_params(analysis.native.class_params(name), || {
+        type_shape_in(name, analysis)
+    })
+}
+
+fn type_shape_in(name: &Name, analysis: &Analysis) -> String {
     let mut out = String::new();
     if native_opaque(name, analysis) {
         out.push_str("!opaque");
@@ -441,6 +506,30 @@ fn write_shape(out: &mut String, ty: &Ty, analysis: &Analysis) {
         Ty::Class(name, _) if analysis.crossing(name) == Some(ClassCrossing::HostValue) => {
             out.push_str("hostvalue");
         }
+        // An instantiated generic class: `@Name<A,B>`.
+        Ty::Class(name, args) if !args.is_empty() => {
+            let _ = write!(out, "@{}<", library_name(name));
+            for (i, arg) in args.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                write_shape(out, arg, analysis);
+            }
+            out.push('>');
+        }
+        // A type parameter: its position in the scope (`$0`).
+        Ty::TypeVar(v) => {
+            match SHAPE_PARAMS.with(|p| p.borrow().iter().position(|n| n == v.as_str())) {
+                Some(i) => {
+                    let _ = write!(out, "${i}");
+                }
+                // A callback's error type (an effect parameter): its own
+                // name, as before generics (never compared with the library).
+                None => {
+                    let _ = write!(out, "!{}", v.as_str());
+                }
+            }
+        }
         Ty::Enum(name) | Ty::EnumVariant(name, _) | Ty::Class(name, _) => {
             let _ = write!(out, "@{}", library_name(name));
         }
@@ -505,6 +594,85 @@ fn write_shape(out: &mut String, ty: &Ty, analysis: &Analysis) {
         }
         other => {
             let _ = write!(out, "!{other}");
+        }
+    }
+}
+
+/// An expression building `ty`'s type as `describe` writes it (classes and
+/// enums by qualified name; a type parameter `T` from `T::baml_type()`):
+/// what a generic function is instantiated with.
+pub(crate) fn type_json(ty: &Ty, analysis: &Analysis) -> TokenStream {
+    let simple = |kind: &str| quote! { ::baml_bridge::serde_json::json!({ "kind": #kind }) };
+    match resolve(ty, analysis) {
+        Ty::Int => simple("int"),
+        Ty::Float => simple("float"),
+        Ty::Bool => simple("bool"),
+        Ty::String => simple("string"),
+        Ty::Null => simple("null"),
+        Ty::Uint8Array => simple("bytes"),
+        Ty::Bigint => simple("bigint"),
+        Ty::Unknown => simple("unknown"),
+        Ty::Literal(lit, ..) => {
+            let value = match lit {
+                baml_base::Literal::String(s) => {
+                    let s = s.as_str();
+                    quote! { ::baml_bridge::serde_json::json!(#s) }
+                }
+                baml_base::Literal::Int(i) => quote! { ::baml_bridge::serde_json::json!(#i) },
+                baml_base::Literal::Bool(b) => quote! { ::baml_bridge::serde_json::json!(#b) },
+                baml_base::Literal::Float(f) => {
+                    let f = f.parse::<f64>().unwrap_or(0.0);
+                    quote! { ::baml_bridge::serde_json::json!(#f) }
+                }
+                baml_base::Literal::Bigint(b) => {
+                    let b = b.to_string();
+                    return quote! {
+                        ::baml_bridge::serde_json::json!({ "kind": "literal", "value": #b, "bigint": true })
+                    };
+                }
+            };
+            quote! { ::baml_bridge::literal_type(#value) }
+        }
+        Ty::TypeAlias(name) if translate_ty::is_canonical_json(name) => {
+            quote! { <::baml_bridge::Json as ::baml_bridge::codec::BamlType>::baml_type() }
+        }
+        Ty::TypeVar(v) => {
+            let ident = idents::ident(v.as_str());
+            quote! { <#ident as ::baml_bridge::codec::BamlType>::baml_type() }
+        }
+        Ty::Class(name, _) if analysis.crossing(name) == Some(ClassCrossing::HostValue) => {
+            simple("host_value")
+        }
+        Ty::Class(name, args) => {
+            let qualified = library_name(name);
+            let args = args.iter().map(|a| type_json(a, analysis));
+            quote! { ::baml_bridge::named_type("class", #qualified, ::std::vec![#(#args),*]) }
+        }
+        Ty::Enum(name) | Ty::EnumVariant(name, _) => {
+            let qualified = library_name(name);
+            quote! { ::baml_bridge::named_type("enum", #qualified, ::std::vec![]) }
+        }
+        Ty::List(inner) => {
+            let inner = type_json(inner, analysis);
+            quote! { ::baml_bridge::serde_json::json!({ "kind": "list", "of": #inner }) }
+        }
+        Ty::Map { key, value } => {
+            let (key, value) = (type_json(key, analysis), type_json(value, analysis));
+            quote! { ::baml_bridge::serde_json::json!({ "kind": "map", "key": #key, "value": #value }) }
+        }
+        Ty::Tuple(items) => {
+            let items = items.iter().map(|t| type_json(t, analysis));
+            quote! { ::baml_bridge::serde_json::json!({ "kind": "tuple", "items": [#(#items),*] }) }
+        }
+        Ty::Union(items) => {
+            let members = items.iter().map(|t| type_json(t, analysis));
+            quote! { ::baml_bridge::union_type(::std::vec![#(#members),*]) }
+        }
+        // Not a type a generic function can be instantiated with: the
+        // library refuses it by name.
+        other => {
+            let kind = format!("{other}");
+            quote! { ::baml_bridge::serde_json::json!({ "kind": #kind }) }
         }
     }
 }
@@ -584,6 +752,7 @@ pub(crate) fn encode(ty: &Ty, place: &TokenStream, ctx: &TyCtx<'_>) -> TokenStre
         Ty::TypeAlias(name) if translate_ty::is_canonical_json(name) => {
             quote! { ::baml_bridge::encode_json(#place, w); }
         }
+        Ty::TypeVar(_) => quote! { ::baml_bridge::codec::Encode::encode(#place, w); },
         Ty::EnumVariant(name, variant) => {
             let path = translate_ty::type_path(name, analysis);
             let variant_ident = idents::ident(analysis.names.variant(name, variant));
@@ -720,6 +889,7 @@ pub(crate) fn decode(ty: &Ty, ctx: &TyCtx<'_>) -> TokenStream {
         Ty::TypeAlias(name) if translate_ty::is_canonical_json(name) => {
             quote! { ::baml_bridge::decode_json(r)? }
         }
+        Ty::TypeVar(_) => quote! { ::baml_bridge::codec::Decode::decode(r)? },
         Ty::Class(..) | Ty::Enum(_) => {
             quote! { ::baml_bridge::codec::Decode::decode(r)? }
         }
@@ -888,6 +1058,9 @@ pub(crate) fn encode_dynamic(ty: &Ty, place: &TokenStream, ctx: &TyCtx<'_>) -> T
         }
         Ty::Unknown => quote! { ::baml_bridge::encode_dynamic(#place, w); },
         Ty::TypeAlias(name) if translate_ty::is_canonical_json(name) => {
+            quote! { ::baml_bridge::codec::EncodeDynamic::encode_dynamic(#place, w); }
+        }
+        Ty::TypeVar(_) => {
             quote! { ::baml_bridge::codec::EncodeDynamic::encode_dynamic(#place, w); }
         }
         Ty::Class(..) | Ty::Enum(_) | Ty::EnumVariant(..) => {
@@ -1406,6 +1579,26 @@ pub(crate) fn class_impls(
     let analysis = field_ctx.analysis;
     let ident = idents::ident(analysis.names.type_name(name));
     let k = analysis.native.type_number(name);
+    let qualified = library_name(name);
+    // A generic class: `impl<T: BamlValue> … for Box<T>`, its fields of
+    // type `T` read and written through `T`'s own impls.
+    let params: Vec<proc_macro2::Ident> = analysis
+        .native
+        .class_params(name)
+        .iter()
+        .map(|p| idents::ident(p))
+        .collect();
+    let (impl_generics, ty_generics) = if params.is_empty() {
+        (TokenStream::new(), TokenStream::new())
+    } else {
+        (
+            quote! { <#(#params: ::baml_bridge::BamlValue),*> },
+            quote! { <#(#params),*> },
+        )
+    };
+    let type_args = params
+        .iter()
+        .map(|p| quote! { <#p as ::baml_bridge::codec::BamlType>::baml_type() });
     let mut encodes = Vec::new();
     let mut decodes = Vec::new();
     for prop in properties {
@@ -1432,7 +1625,13 @@ pub(crate) fn class_impls(
         quote! { r }
     };
     quote! {
-        impl ::baml_bridge::codec::Encode for #ident {
+        impl #impl_generics ::baml_bridge::codec::BamlType for #ident #ty_generics {
+            fn baml_type() -> ::baml_bridge::serde_json::Value {
+                ::baml_bridge::named_type("class", #qualified, ::std::vec![#(#type_args),*])
+            }
+        }
+
+        impl #impl_generics ::baml_bridge::codec::Encode for #ident #ty_generics {
             fn encode(&self, w: &mut ::baml_bridge::Writer<'_>) {
                 // One level per class: a value deeper than the library reads
                 // is refused here, as `EncodeError::TooDeep`.
@@ -1444,14 +1643,14 @@ pub(crate) fn class_impls(
             }
         }
 
-        impl ::baml_bridge::codec::Decode for #ident {
+        impl #impl_generics ::baml_bridge::codec::Decode for #ident #ty_generics {
             #[allow(unused_variables)]
             fn decode(#r: &mut ::baml_bridge::Reader<'_>) -> ::std::result::Result<Self, ::baml_bridge::DecodeError> {
                 ::std::result::Result::Ok(Self { #(#decodes,)* })
             }
         }
 
-        impl ::baml_bridge::codec::EncodeDynamic for #ident {
+        impl #impl_generics ::baml_bridge::codec::EncodeDynamic for #ident #ty_generics {
             fn encode_dynamic(&self, w: &mut ::baml_bridge::Writer<'_>) {
                 w.u8(::baml_bridge::tag::INSTANCE);
                 let __id = w.type_id(#k);
@@ -1460,7 +1659,7 @@ pub(crate) fn class_impls(
             }
         }
 
-        impl ::baml_bridge::codec::FromDynamic for #ident {
+        impl #impl_generics ::baml_bridge::codec::FromDynamic for #ident #ty_generics {
             fn from_dynamic(r: &mut ::baml_bridge::Reader<'_>) -> ::std::result::Result<::std::option::Option<Self>, ::baml_bridge::DecodeError> {
                 if r.u8()? != ::baml_bridge::tag::INSTANCE {
                     return ::std::result::Result::Ok(::std::option::Option::None);
@@ -1487,6 +1686,7 @@ pub(crate) fn opaque_class(
 ) -> TokenStream {
     let class_name = analysis.names.type_name(name);
     let ident = idents::ident(class_name);
+    let qualified = library_name(name);
     let k = analysis.native.type_number(name);
     let note = format!(
         "A `{class_name}` is the library's own object, held by a handle: the \
@@ -1518,6 +1718,12 @@ pub(crate) fn opaque_class(
         impl ::std::fmt::Debug for #ident {
             fn fmt(&self, formatter: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
                 formatter.debug_tuple(#class_name).field(&self.0).finish()
+            }
+        }
+
+        impl ::baml_bridge::codec::BamlType for #ident {
+            fn baml_type() -> ::baml_bridge::serde_json::Value {
+                ::baml_bridge::named_type("class", #qualified, ::std::vec![])
             }
         }
 
@@ -1561,6 +1767,7 @@ pub(crate) fn opaque_class(
 pub(crate) fn enum_impls(name: &Name, enum_: &Enum, analysis: &Analysis) -> TokenStream {
     let fqn = name.to_string();
     let ident = idents::ident(analysis.names.type_name(name));
+    let qualified = library_name(name);
     let k = analysis.native.type_number(name);
     let mut encode_arms = Vec::new();
     let mut decode_arms = Vec::new();
@@ -1576,6 +1783,12 @@ pub(crate) fn enum_impls(name: &Name, enum_: &Enum, analysis: &Analysis) -> Toke
         quote! { w.u32(match self { #(#encode_arms,)* }); }
     };
     quote! {
+        impl ::baml_bridge::codec::BamlType for #ident {
+            fn baml_type() -> ::baml_bridge::serde_json::Value {
+                ::baml_bridge::named_type("enum", #qualified, ::std::vec![])
+            }
+        }
+
         impl ::baml_bridge::codec::Encode for #ident {
             #[allow(unused_variables)]
             fn encode(&self, w: &mut ::baml_bridge::Writer<'_>) {
@@ -1694,8 +1907,67 @@ pub(crate) fn union_impls(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStrea
     if check(&as_ty, analysis).is_err() {
         return TokenStream::new();
     }
+    // Generic over a callback's error type: its thrown values are read
+    // inline, and it gets no codecs.
+    if union_enum
+        .generic_params
+        .iter()
+        .any(|p| !analysis.native.type_param_names.contains(p))
+    {
+        return TokenStream::new();
+    }
     let ident = idents::ident(&union_enum.rust_name);
     let name = union_enum.rust_name.as_str();
+    // A generic union (`TOrString<T>`): `impl<T: BamlValue> … for
+    // TOrString<T>`. Its member indexes are fixed here, which holds while
+    // every arm stays one member for the library: an instantiation that
+    // makes an arm a union or an optional, or two arms the same type, is
+    // refused at run time rather than read with the wrong index.
+    let params: Vec<proc_macro2::Ident> = union_enum
+        .generic_params
+        .iter()
+        .map(|p| idents::ident(p))
+        .collect();
+    let (impl_generics, ty_generics) = if params.is_empty() {
+        (TokenStream::new(), TokenStream::new())
+    } else {
+        (
+            quote! { <#(#params: ::baml_bridge::BamlValue),*> },
+            quote! { <#(#params),*> },
+        )
+    };
+    let member_types: Vec<TokenStream> = union_enum
+        .arms
+        .iter()
+        .map(|arm| match &arm.kind {
+            UnionArmKind::Payload(ty) => type_json(ty, analysis),
+            UnionArmKind::StringLiteral(value) => {
+                let value = value.as_str();
+                quote! { ::baml_bridge::literal_type(::baml_bridge::serde_json::json!(#value)) }
+            }
+        })
+        .collect();
+    let (refuse_encode, refuse_decode) = if params.is_empty() {
+        (TokenStream::new(), TokenStream::new())
+    } else {
+        (
+            quote! {
+                if let ::std::option::Option::Some(__why) =
+                    ::baml_bridge::generic_union_refusal(#name, &[#(#member_types),*])
+                {
+                    w.refuse(__why);
+                    return;
+                }
+            },
+            quote! {
+                if let ::std::option::Option::Some(__why) =
+                    ::baml_bridge::generic_union_refusal(#name, &[#(#member_types),*])
+                {
+                    return ::std::result::Result::Err(::baml_bridge::DecodeError::TypeMismatch { reason: __why });
+                }
+            },
+        )
+    };
     // A member that is a nullable union (`OIS` in `OIS | bool`) makes the
     // union carry its own presence byte; its null is that member's `None`.
     let wire_optional = union_enum.arms.iter().any(|arm| match &arm.kind {
@@ -1942,7 +2214,7 @@ pub(crate) fn union_impls(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStrea
                 }
             },
             quote! {
-                impl ::baml_bridge::codec::Nullable for #ident {
+                impl #impl_generics ::baml_bridge::codec::Nullable for #ident #ty_generics {
                     fn null_value() -> Self {
                         #null_value
                     }
@@ -1955,7 +2227,7 @@ pub(crate) fn union_impls(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStrea
                     }
                 }
 
-                impl ::baml_bridge::codec::Union for #ident {
+                impl #impl_generics ::baml_bridge::codec::Union for #ident #ty_generics {
                     fn encode_present(&self, w: &mut ::baml_bridge::Writer<'_>) {
                         ::baml_bridge::codec::Encode::encode(self, w);
                     }
@@ -1982,7 +2254,7 @@ pub(crate) fn union_impls(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStrea
                 <Self as ::baml_bridge::codec::DecodeMember>::decode_member(__index, r)
             },
             quote! {
-                impl ::baml_bridge::codec::Union for #ident {
+                impl #impl_generics ::baml_bridge::codec::Union for #ident #ty_generics {
                     #encode_present
                     fn decode_present(r: &mut ::baml_bridge::Reader<'_>) -> ::std::result::Result<Self, ::baml_bridge::DecodeError> {
                         let __index = #read_index;
@@ -1993,24 +2265,26 @@ pub(crate) fn union_impls(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStrea
         )
     };
     quote! {
-        impl ::baml_bridge::codec::EncodeDynamic for #ident {
+        impl #impl_generics ::baml_bridge::codec::EncodeDynamic for #ident #ty_generics {
             /// Self-describing, the member is named too (tag 16): the value
             /// alone does not always say it (`[]` under `int[] | string[]`).
             fn encode_dynamic(&self, w: &mut ::baml_bridge::Writer<'_>) {
+                #refuse_encode
                 #dyn_body
             }
         }
 
-        impl ::baml_bridge::codec::Encode for #ident {
+        impl #impl_generics ::baml_bridge::codec::Encode for #ident #ty_generics {
             /// From host to library a union names its member (tag 16 and the
             /// index in its flat member list, after its own presence byte when
             /// a member is nullable).
             fn encode(&self, w: &mut ::baml_bridge::Writer<'_>) {
+                #refuse_encode
                 #encode_body
             }
         }
 
-        impl ::baml_bridge::codec::FromDynamic for #ident {
+        impl #impl_generics ::baml_bridge::codec::FromDynamic for #ident #ty_generics {
             fn from_dynamic(r: &mut ::baml_bridge::Reader<'_>) -> ::std::result::Result<::std::option::Option<Self>, ::baml_bridge::DecodeError> {
                 let __start = r.position();
                 // The library names the member where the declared type is
@@ -2026,7 +2300,7 @@ pub(crate) fn union_impls(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStrea
             }
         }
 
-        impl ::baml_bridge::codec::EncodeMember for #ident {
+        impl #impl_generics ::baml_bridge::codec::EncodeMember for #ident #ty_generics {
             #[allow(unreachable_patterns, unused_variables)]
             fn member(&self) -> ::core::primitive::u32 {
                 match self { #(#member_arms)* }
@@ -2037,15 +2311,16 @@ pub(crate) fn union_impls(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStrea
             }
         }
 
-        impl ::baml_bridge::codec::Decode for #ident {
+        impl #impl_generics ::baml_bridge::codec::Decode for #ident #ty_generics {
             fn decode(r: &mut ::baml_bridge::Reader<'_>) -> ::std::result::Result<Self, ::baml_bridge::DecodeError> {
                 #decode_body
             }
         }
 
-        impl ::baml_bridge::codec::DecodeMember for #ident {
+        impl #impl_generics ::baml_bridge::codec::DecodeMember for #ident #ty_generics {
             #[allow(unused_variables)]
             fn decode_member(index: ::core::primitive::u32, r: &mut ::baml_bridge::Reader<'_>) -> ::std::result::Result<Self, ::baml_bridge::DecodeError> {
+                #refuse_decode
                 ::std::result::Result::Ok(match index {
                     #(#decode_arms,)*
                     index => return ::std::result::Result::Err(::baml_bridge::DecodeError::InvalidUnionOptionIndex {
@@ -2058,6 +2333,12 @@ pub(crate) fn union_impls(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStrea
         }
 
         #union_impl
+
+        impl #impl_generics ::baml_bridge::codec::BamlType for #ident #ty_generics {
+            fn baml_type() -> ::baml_bridge::serde_json::Value {
+                ::baml_bridge::union_type(::std::vec![#(#member_types),*])
+            }
+        }
     }
 }
 
@@ -2094,18 +2375,32 @@ pub(crate) fn function_bodies(
     throws: Option<&Ty>,
     converts: &[TokenStream],
     control: &proc_macro2::Ident,
+    type_params: &[String],
     ctx: &TyCtx<'_>,
 ) -> Bodies {
     let analysis = ctx.analysis;
-    let receiver_ty = receiver
-        .as_ref()
-        .map(|(class, _)| Ty::Class((*class).clone(), Box::new([])));
+    // A method of a generic class takes `self` as `Class<T, …>`.
+    let receiver_ty = receiver.as_ref().map(|(class, _)| {
+        let args: Vec<Ty> = analysis
+            .native
+            .class_params(class)
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                Ty::TypeVar(baml_sdkgen_types::ParamTy::new(
+                    u32::try_from(i).unwrap_or(u32::MAX),
+                    baml_base::Name::new(p),
+                ))
+            })
+            .collect();
+        Ty::Class((*class).clone(), args.into())
+    });
     let mut shape_params: Vec<(&str, &Ty, bool)> = Vec::new();
     if let Some(ty) = &receiver_ty {
         shape_params.push(("self", ty, false));
     }
     shape_params.extend(params.iter().map(|p| (p.baml_name, p.ty, p.has_default)));
-    let shape = function_shape(&shape_params, ret, analysis);
+    let shape = function_shape(&shape_params, ret, type_params, analysis);
     let number = analysis.native.add_function(library_fqn.to_string(), shape);
 
     // Every argument is bound to a local whose name the generator owns
@@ -2185,7 +2480,7 @@ pub(crate) fn function_bodies(
     };
     // A nominal result decodes through its own impl, already a `Result`.
     let ret_body = match resolve(ret, analysis) {
-        Ty::Class(..) | Ty::Enum(_) => {
+        Ty::Class(..) | Ty::Enum(_) | Ty::TypeVar(_) => {
             quote! { ::baml_bridge::codec::Decode::decode(r) }
         }
         Ty::Union(items)
@@ -2214,19 +2509,35 @@ pub(crate) fn function_bodies(
         |#ret_r: &mut ::baml_bridge::Reader<'_>| #ret_body,
         |#thrown_r: &mut ::baml_bridge::Reader<'_>| ::std::result::Result::Ok(#thrown_value),
     };
+    // A generic function is instantiated with the Rust types of its type
+    // parameters (class parameters first), once per library generation, and
+    // its derived function called.
+    let (call_sync, call_async, generic_args) = if type_params.is_empty() {
+        (quote! { call_sync }, quote! { call }, TokenStream::new())
+    } else {
+        let args = type_params.iter().map(|p| {
+            let ident = idents::ident(p);
+            quote! { ::baml_bridge::TypeArg::of::<#ident>() }
+        });
+        (
+            quote! { call_generic_sync },
+            quote! { call_generic },
+            quote! { &[#(#args),*], },
+        )
+    };
     let sync = quote! {
         #(#converts)*
         #(#binds)*
         crate::_native::library()
             .map_err(::baml_bridge::Error::Sdk)?
-            .call_sync(#number, ::std::option::Option::None, #args)
+            .#call_sync(#number, #generic_args ::std::option::Option::None, #args)
     };
     let async_ = quote! {
         #(#converts)*
         #(#binds)*
         crate::_native::library()
             .map_err(::baml_bridge::Error::Sdk)?
-            .call(#number, ::std::option::Option::None, #args)
+            .#call_async(#number, #generic_args ::std::option::Option::None, #args)
             .await
     };
     let sync_with = quote! {
@@ -2235,7 +2546,7 @@ pub(crate) fn function_bodies(
         #(#binds)*
         crate::_native::library()
             .map_err(::baml_bridge::Error::Sdk)?
-            .call_sync(#number, #timeout, #args)
+            .#call_sync(#number, #generic_args #timeout, #args)
     };
     let async_with = quote! {
         #(#converts)*
@@ -2243,7 +2554,7 @@ pub(crate) fn function_bodies(
         #(#binds)*
         crate::_native::library()
             .map_err(::baml_bridge::Error::Sdk)?
-            .call(#number, #timeout, #args)
+            .#call_async(#number, #generic_args #timeout, #args)
             .await
     };
     Bodies {
@@ -2382,10 +2693,7 @@ pub(crate) fn function_skip(
             "native back end: the library exports only the program's own functions".to_string(),
         );
     }
-    if receiver_generic {
-        return Some("native back end: generic classes are not supported yet".to_string());
-    }
-    let _ = is_method;
+    let _ = (is_method, receiver_generic);
     if fqn.contains('@') {
         return Some(
             "native back end: streaming and spec companions do not compile natively yet"
@@ -2394,9 +2702,6 @@ pub(crate) fn function_skip(
     }
     if function.arguments.iter().any(|a| a.injected) {
         return Some("native back end: LLM functions do not compile natively yet".to_string());
-    }
-    if !function.generic_params.is_empty() {
-        return Some("native back end: generic functions are not supported yet".to_string());
     }
     for arg in &function.arguments {
         // A callback: a whole parameter of a function type.

@@ -37,6 +37,11 @@ pub(crate) enum ShapeTy {
     Function(Vec<ShapeTy>, Box<ShapeTy>, Box<ShapeTy>),
     /// `never` (a function type's throws).
     Never,
+    /// `$i`: the i-th type parameter of the enclosing generic function or
+    /// class.
+    Param(u32),
+    /// `@Name<A, B>`: an instantiated generic class.
+    Generic(String, Vec<ShapeTy>),
 }
 
 /// A parsed type shape: a class's fields, an enum's variants, or an opaque
@@ -182,7 +187,14 @@ impl<'a> Parser<'a> {
             ));
         }
         if self.eat("@") {
-            return Some(ShapeTy::Named(self.word().to_string()));
+            let name = self.word().to_string();
+            if self.eat("<") {
+                return self.list(",", ">").map(|args| ShapeTy::Generic(name, args));
+            }
+            return Some(ShapeTy::Named(name));
+        }
+        if self.eat("$") {
+            return self.word().parse().ok().map(ShapeTy::Param);
         }
         Some(match self.word() {
             "int" => ShapeTy::Int,
@@ -303,6 +315,14 @@ pub(crate) fn same(lib: &DescribedTy, sdk: &ShapeTy, linked: &Linked) -> bool {
         (L::Class(id) | L::Enum(id), S::Named(name)) => linked
             .described(*id)
             .is_some_and(|def| def.qualified == *name),
+        (L::Generic(id, args), S::Generic(name, sdk_args)) => {
+            linked
+                .described(*id)
+                .is_some_and(|def| def.qualified == *name)
+                && args.len() == sdk_args.len()
+                && args.iter().zip(sdk_args).all(|(a, b)| same(a, b, linked))
+        }
+        (L::TypeParam(a), S::Param(b)) => a == b,
         (L::Optional(a), S::Optional(b)) | (L::List(a), S::List(b)) => same(a, b, linked),
         (L::Map(k1, v1), S::Map(k2, v2)) => same(k1, k2, linked) && same(v1, v2, linked),
         (L::Tuple(a), S::Tuple(b)) | (L::Union(a), S::Union(b)) => {
@@ -316,6 +336,12 @@ pub(crate) fn same(lib: &DescribedTy, sdk: &ShapeTy, linked: &Linked) -> bool {
 pub(crate) fn mentions(ty: &DescribedTy, out: &mut Vec<u32>) {
     match ty {
         DescribedTy::Class(id) | DescribedTy::Enum(id) => out.push(*id),
+        DescribedTy::Generic(id, args) => {
+            out.push(*id);
+            for t in args {
+                mentions(t, out);
+            }
+        }
         DescribedTy::Optional(a) | DescribedTy::List(a) => mentions(a, out),
         DescribedTy::Map(k, v) => {
             mentions(k, out);

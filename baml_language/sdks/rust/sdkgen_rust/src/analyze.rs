@@ -280,11 +280,19 @@ pub(crate) fn analyze_for(
                             .to_string(),
                     )
                 }
-                ClassShape::Opaque | ClassShape::Fields(_) if !class_params.is_empty() => Some(
-                    "native back end: generic classes are not supported yet (the library \
-                     refuses every class with type parameters)"
-                        .to_string(),
-                ),
+                // A generic class crosses by its fields, its type arguments
+                // given by the instantiation it appears in. One that would
+                // cross as a handle (opaque, or a private field) cannot name
+                // its type arguments to the library.
+                ClassShape::Opaque if !class_params.is_empty() => {
+                    Some("native back end: a generic class that crosses as a handle".to_string())
+                }
+                ClassShape::Fields(properties)
+                    if !class_params.is_empty()
+                        && properties.iter().any(|p| p.name.as_str().starts_with('_')) =>
+                {
+                    Some("native back end: a generic class that crosses as a handle".to_string())
+                }
                 _ => None,
             };
             if let Some(reason) = reason {

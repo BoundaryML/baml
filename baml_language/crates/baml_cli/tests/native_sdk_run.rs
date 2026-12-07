@@ -840,6 +840,8 @@ fn nested_and_repeated_unions_round_trip() {
 #[cfg(target_arch = "aarch64")]
 const RESTART: &str = r#"
 function nap(ms: int) -> int { baml.sys.sleep(baml.time.Duration.from_milliseconds(ms)); ms }
+function ident<T>(x: T) -> T { x }
+function first_of<T>(xs: T[]) -> T { xs[0] }
 "#;
 
 #[cfg(target_arch = "aarch64")]
@@ -856,6 +858,28 @@ fn c(lib: &PathBuf) -> C {
     }
 }
 fn reinit(c: &C) -> i32 { unsafe { (c.init)(std::ptr::null(), std::ptr::null_mut(), 0, std::ptr::null_mut()) } }
+type InstFn = unsafe extern "C" fn(u64, *const u8, usize, *mut u64, *mut u8, usize, *mut usize) -> i32;
+/// After a restart derived ids are gone: another instantiation made first
+/// takes the position the SDK's cached one had, so a stale id would call
+/// the wrong function. The SDK must instantiate again.
+fn generics_after_restart(lib: &PathBuf) -> bool {
+    let inst: InstFn = unsafe {
+        let l = libloading::Library::new(lib).unwrap();
+        let f = *l.get(b"baml_lib_instantiate").unwrap();
+        std::mem::forget(l);
+        f
+    };
+    let ids = [0u64, 1, 2];
+    let args = "[{\"kind\":\"bool\"}]".as_bytes();
+    for id in ids {
+        let (mut d, mut n) = (0u64, 0usize);
+        let mut out = vec![0u8; 8192];
+        unsafe { inst(id, args.as_ptr(), args.len(), &mut d, out.as_mut_ptr(), out.len(), &mut n) };
+    }
+    baml_sdk::ident_sync(7i64).ok() == Some(7)
+        && baml_sdk::first_of_sync(vec!["a".to_string()]).ok().as_deref() == Some("a")
+        && futures::executor::block_on(baml_sdk::ident("b".to_string())).ok().as_deref() == Some("b")
+}
 fn pending(n: usize, ms: i64) -> mpsc::Receiver<(Vec<bool>, Duration)> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -877,6 +901,9 @@ fn main() {
     baml_sdk::init_with_path(&lib).unwrap();
     let c = c(&lib);
     assert_eq!(futures::executor::block_on(baml_sdk::nap(1)).unwrap(), 1);
+    // Instantiated before the restart, so the SDK holds derived ids.
+    assert_eq!(baml_sdk::ident_sync(1i64).unwrap(), 1);
+    assert_eq!(baml_sdk::first_of_sync(vec![1i64]).unwrap(), 1);
     match a[2].as_str() {
         "fast" => {
             let rx = pending(3, 3000);
@@ -886,6 +913,7 @@ fn main() {
             wait("in flight", rx, 8);
             wait("new async", pending(1, 1), 5);
             println!("new sync: {:?}", baml_sdk::nap_sync(1).is_ok());
+            println!("generics: {}", generics_after_restart(&lib));
         }
         "slow" => {
             let rx = pending(3, 3000);
@@ -896,6 +924,7 @@ fn main() {
             println!("init: {}", reinit(&c));
             wait("new async", pending(1, 1), 5);
             println!("new sync: {:?}", baml_sdk::nap_sync(1).is_ok());
+            println!("generics: {}", generics_after_restart(&lib));
         }
         "cycles" => {
             let mut bad = 0;
@@ -935,6 +964,7 @@ fn a_library_shut_down_and_started_again_serves_async_calls() {
         );
         assert_eq!(line(&out, "new async"), "[true]", "{mode}:\n{out}");
         assert_eq!(line(&out, "new sync"), "true", "{mode}:\n{out}");
+        assert_eq!(line(&out, "generics"), "true", "{mode}:\n{out}");
     }
     let out = run_host_with(&host, &library, &["cycles"]);
     assert_eq!(line(&out, "bad cycles"), "0", "{out}");

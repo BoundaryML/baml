@@ -57,9 +57,14 @@ pub(crate) fn emit(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> Result<TokenStrea
     let (bounded_generics, type_generics) = if param_idents.is_empty() {
         (TokenStream::new(), TokenStream::new())
     } else {
-        let bounded = param_idents
-            .iter()
-            .map(|id| quote! { #id: ::baml_bridge::BamlValue });
+        // Native: a union generic over a callback's error type only reads
+        // it back (`BamlThrows`); its codecs ask for `BamlValue` themselves.
+        let bound = if ctx.analysis.backend == crate::Backend::Native {
+            quote! { ::baml_bridge::BamlThrows }
+        } else {
+            quote! { ::baml_bridge::BamlValue }
+        };
+        let bounded = param_idents.iter().map(|id| quote! { #id: #bound });
         (quote! { <#(#bounded),*> }, quote! { <#(#param_idents),*> })
     };
 

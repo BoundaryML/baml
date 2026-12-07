@@ -147,6 +147,12 @@ pub(crate) enum DescribedTy {
         throws: Box<DescribedTy>,
     },
     Class(u32),
+    /// An instantiated generic class (`Box<int>`): the class and its type
+    /// arguments. Its fields are the class's with the arguments substituted.
+    Generic(u32, Vec<DescribedTy>),
+    /// The i-th type parameter of the enclosing generic function or class
+    /// (`{"kind": "erased", "type_param": i}`).
+    TypeParam(u32),
     Enum(u32),
     Optional(Box<DescribedTy>),
     List(Box<DescribedTy>),
@@ -175,7 +181,15 @@ impl DescribedTy {
                 Self::BigIntLiteral(ty["value"].as_str().unwrap_or("").to_string())
             }
             "literal" => Self::Literal(ty["value"].clone()),
-            "class" => Self::Class(id()),
+            "class" => match ty["args"].as_array() {
+                Some(args) if !args.is_empty() => {
+                    Self::Generic(id(), args.iter().map(Self::parse).collect())
+                }
+                _ => Self::Class(id()),
+            },
+            "erased" if ty["type_param"].is_u64() => Self::TypeParam(
+                u32::try_from(ty["type_param"].as_u64().unwrap_or(u64::MAX)).unwrap_or(u32::MAX),
+            ),
             "enum" => Self::Enum(id()),
             "optional" => Self::Optional(Box::new(Self::parse(&ty["of"]))),
             "list" => Self::List(Box::new(Self::parse(&ty["of"]))),
@@ -206,6 +220,33 @@ impl DescribedTy {
             },
             "never" => Self::Other("never".to_string()),
             other => Self::Other(other.to_string()),
+        }
+    }
+
+    /// The type with every type parameter replaced by its argument.
+    pub(crate) fn substitute(&self, args: &[DescribedTy]) -> Self {
+        let sub = |t: &DescribedTy| t.substitute(args);
+        match self {
+            Self::TypeParam(i) => args
+                .get(*i as usize)
+                .cloned()
+                .unwrap_or_else(|| Self::Other("erased".to_string())),
+            Self::Generic(id, inner) => Self::Generic(*id, inner.iter().map(sub).collect()),
+            Self::Optional(t) => Self::Optional(Box::new(sub(t))),
+            Self::List(t) => Self::List(Box::new(sub(t))),
+            Self::Map(k, v) => Self::Map(Box::new(sub(k)), Box::new(sub(v))),
+            Self::Tuple(items) => Self::Tuple(items.iter().map(sub).collect()),
+            Self::Union(items) => Self::Union(items.iter().map(sub).collect()),
+            Self::Function {
+                params,
+                returns,
+                throws,
+            } => Self::Function {
+                params: params.as_ref().map(|p| p.iter().map(sub).collect()),
+                returns: Box::new(sub(returns)),
+                throws: Box::new(sub(throws)),
+            },
+            other => other.clone(),
         }
     }
 }
@@ -341,7 +382,7 @@ fn dynamic(r: &mut Reader<'_>, linked: &Linked, depth: usize) -> Result<Value, D
         }
         tag::INSTANCE => {
             let id = r.u32()?;
-            instance(r, linked, id, d)?
+            instance(r, linked, id, &[], d)?
         }
         tag::ENUM => {
             let id = r.u32()?;
@@ -378,6 +419,7 @@ fn instance(
     r: &mut Reader<'_>,
     linked: &Linked,
     id: u32,
+    args: &[DescribedTy],
     depth: usize,
 ) -> Result<Value, DecodeError> {
     let def = linked
@@ -397,7 +439,12 @@ fn instance(
     };
     let mut out = Vec::with_capacity(fields.len());
     for (name, ty) in fields {
-        out.push((name.clone(), typed(r, linked, ty, depth)?));
+        let value = if args.is_empty() {
+            typed(r, linked, ty, depth)?
+        } else {
+            typed(r, linked, &ty.substitute(args), depth)?
+        };
+        out.push((name.clone(), value));
     }
     Ok(Value::Instance {
         class: def.qualified.clone(),
@@ -446,7 +493,16 @@ fn typed(
         DescribedTy::BigInt => Value::BigInt(r.bigint()?),
         DescribedTy::Literal(v) => literal_value(v),
         DescribedTy::BigIntLiteral(_) => Value::BigInt(r.bigint()?),
-        DescribedTy::Class(id) => instance(r, linked, *id, d)?,
+        DescribedTy::Class(id) => instance(r, linked, *id, &[], d)?,
+        DescribedTy::Generic(id, args) => instance(r, linked, *id, args, d)?,
+        // A generic class's field read without its type arguments (a
+        // self-described instance): its layout is not known.
+        DescribedTy::TypeParam(_) => {
+            return Err(DecodeError::WrongType {
+                expected: "a value of a known type",
+                got: "a field of a generic class instance read without its type arguments",
+            });
+        }
         DescribedTy::Enum(id) => {
             let index = r.u32()?;
             enum_value(linked, *id, index)?

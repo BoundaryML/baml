@@ -97,6 +97,11 @@ impl<'a> Writer<'a> {
         });
     }
 
+    /// Records that the value cannot be sent, with the reason.
+    pub fn refuse(&mut self, reason: String) {
+        self.fail(EncodeError::TypeMismatch { reason });
+    }
+
     /// The first error, and what the bytes sent: on an error the caller
     /// gives that back (`Sent::undo`), since the bytes never reach the
     /// library.

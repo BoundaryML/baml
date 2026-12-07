@@ -26,6 +26,7 @@ mod json;
 mod library;
 #[cfg(test)]
 mod tests;
+mod typed;
 mod value;
 mod wire;
 
@@ -39,17 +40,65 @@ pub use json::{decode_json, encode_json};
 pub use library::{FunctionDecl, Library, LibrarySlot, Program, TypeDecl};
 pub use num_bigint::BigInt;
 pub use serde_json;
+#[doc(hidden)]
+pub use typed::{generic_union_refusal, literal_type, named_type, union_type};
 pub use value::{Value, decode_dynamic, encode_dynamic};
 pub use wire::{Reader, Writer, tag};
 
-/// The bound generic code over BAML values names (`baml_bridge::BamlValue`).
-/// The native back end generates no generic function or class yet; the one
-/// generic parameter it emits is a callback's error type (the effect of a
-/// callback whose function type declares no `throws`), which the call reads
-/// back from a thrown value, hence the bound.
-pub trait BamlValue: codec::FromDynamic + Send + 'static {}
+/// The bound of a type parameter of a generic function or class
+/// (`baml_bridge::BamlValue`, as today): a Rust type that has a BAML type
+/// (given to the library to instantiate the function) and both of its
+/// forms. Every BAML-shaped Rust type has it: primitives, `Option`, `Vec`,
+/// `Map<String, _>`, tuples, `Value`, `Json`, `HostValue`, and every
+/// generated class, enum and union.
+pub trait BamlValue:
+    codec::BamlType
+    + codec::Encode
+    + codec::Decode
+    + codec::EncodeDynamic
+    + codec::FromDynamic
+    + Send
+    + 'static
+{
+}
 
-impl<T: codec::FromDynamic + Send + 'static> BamlValue for T {}
+impl<T> BamlValue for T where
+    T: codec::BamlType
+        + codec::Encode
+        + codec::Decode
+        + codec::EncodeDynamic
+        + codec::FromDynamic
+        + Send
+        + 'static
+{
+}
+
+/// The bound of a callback's error type (the effect of a callback whose
+/// function type declares no `throws`), which the call reads back from a
+/// thrown value.
+#[doc(hidden)]
+pub trait BamlThrows: codec::FromDynamic + Send + 'static {}
+
+impl<T: codec::FromDynamic + Send + 'static> BamlThrows for T {}
+
+/// One type argument of a generic call: its Rust type's identity (the
+/// instantiation cache's key) and its BAML type.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct TypeArg {
+    pub(crate) id: std::any::TypeId,
+    pub(crate) json: fn() -> Json,
+}
+
+impl TypeArg {
+    #[inline]
+    pub fn of<T: codec::BamlType + 'static>() -> Self {
+        Self {
+            id: std::any::TypeId::of::<T>(),
+            json: T::baml_type,
+        }
+    }
+}
 
 /// What this process holds for the library, for tests and leak checks:
 /// handles, host-value tokens (and values let go but kept for a result
@@ -114,6 +163,13 @@ impl<T> From<T> for OptionalArg<T> {
 #[doc(hidden)]
 pub mod codec {
     use crate::{DecodeError, Reader, Writer};
+
+    /// A Rust type's BAML type, written as `baml_lib_describe` writes types
+    /// (classes and enums by `qualified_name`): what a generic function is
+    /// instantiated with.
+    pub trait BamlType {
+        fn baml_type() -> serde_json::Value;
+    }
 
     /// The typed form, host → library.
     pub trait Encode {

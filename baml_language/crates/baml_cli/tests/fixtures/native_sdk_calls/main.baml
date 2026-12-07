@@ -428,3 +428,57 @@ function json_kind(value: json) -> string {
 }
 
 function json_thrown(x: json) -> int throws json { throw x }
+
+class GBox<T> {
+  value T
+}
+
+class GPair<A, B> {
+  first A
+  second B
+}
+
+class GStack<T> {
+  items T[]
+
+  function top(self) -> T? {
+    if (self.items.length() == 0) { null } else { self.items[self.items.length() - 1] }
+  }
+
+  function map_to<U>(self, f: (T) -> U) -> U[] {
+    let out: U[] = [];
+    for (let x in self.items) { out.push(f(x)); }
+    out
+  }
+}
+
+function g_identity<T>(x: T) -> T { x }
+
+function g_first<T>(xs: T[]) -> T { xs[0] }
+
+function g_none<T>() -> T? { null }
+
+function g_wrap<T>(x: T) -> GBox<T> { GBox<T> { value: x } }
+
+function g_unwrap<T>(b: GBox<T>) -> T { b.value }
+
+function g_swap<A, B>(p: GPair<A, B>) -> GPair<B, A> { GPair<B, A> { first: p.second, second: p.first } }
+
+function g_apply<T, U>(f: (T) -> U, x: T) -> U { f(x) }
+
+function g_values<T>(m: map<string, T>) -> T[] {
+  let out: T[] = [];
+  for (let k in m.keys()) { out.push(m[k]); }
+  out
+}
+
+function g_or<T>(x: T?, fallback: T) -> T { if (x == null) { fallback } else { x } }
+
+function g_either<T>(x: T | string) -> T | string { x }
+
+function g_slow<T>(x: T, ms: int) -> T {
+  baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
+  x
+}
+
+function g_throw<T>(x: T) -> int throws T { throw x }

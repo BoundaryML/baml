@@ -10,8 +10,8 @@
 //! a boxed alias field, every kind of union (literals, classes, lists,
 //! optional, nested, behind an alias, in fields), defaults, throws,
 //! callbacks, function values, handle classes, methods, host values, and the
-//! things the native back end skips (generics, a union with a `json` arm),
-//! and `json` in every position.
+//! things the native back end skips (a union with a `json` arm), and
+//! `json` and generics in every position.
 #![cfg(unix)]
 #![allow(clippy::missing_panics_doc)]
 
@@ -747,9 +747,8 @@ fn cargo_check(krate: &Path, features: &[&[&str]]) {
 fn native_sdk_of_a_stress_project_compiles_without_warnings() {
     let (krate, log) = generate_native("stress", SOURCES);
     // The native back end says why it leaves things out.
-    for skipped in ["generic", "a union with a `json` member"] {
-        assert!(log.contains(skipped), "no `{skipped}` skip warning:\n{log}");
-    }
+    let skipped = "a union with a `json` member";
+    assert!(log.contains(skipped), "no `{skipped}` skip warning:\n{log}");
     // ...and which names it spelled differently than the bridge back end.
     assert!(
         log.contains("`library_path` → `library_path_`"),
@@ -757,7 +756,13 @@ fn native_sdk_of_a_stress_project_compiles_without_warnings() {
     );
     let lib = fs::read_to_string(krate.join("src/lib.rs")).unwrap();
     // `json` crosses in every position.
-    for f in ["takes_json", "json_positions", "json_callback"] {
+    for f in [
+        "takes_json",
+        "json_positions",
+        "json_callback",
+        "generic_id",
+        "generic_arg",
+    ] {
         assert!(
             lib.contains(&format!("pub fn {f}_sync")),
             "`{f}` was not generated:\n{log}"

@@ -538,6 +538,64 @@ fn json_cases() {
     );
 }
 
+/// Generic functions and methods: the SDK instantiates each with its Rust
+/// type arguments (once per library generation) and calls the derived
+/// function.
+fn generic_cases() {
+    let r = g_identity_sync(5i64);
+    check("generic: identity<int>", r.as_ref().ok() == Some(&5), &r);
+    let r = g_identity_sync(MyError::new(1, "m".into()));
+    check("generic: identity<class>", r.as_ref().ok() == Some(&MyError::new(1, "m".into())), &r);
+    let r = g_first_sync(vec!["a".to_string(), "b".to_string()]);
+    check("generic: first<string> (T in a list)", r.as_deref().ok() == Some("a"), &r);
+    let r = g_none_sync::<i64>();
+    check("generic: T only in the result", r.as_ref().ok() == Some(&None), &r);
+    let r = g_wrap_sync(vec![1i64, 2]);
+    check("generic: a generic class as the result", r.as_ref().ok() == Some(&GBox::new(vec![1, 2])), &r);
+    let r = g_unwrap_sync(GBox::new(GBox::new("in".to_string())));
+    check("generic: a generic class as an argument and a type argument", r.as_ref().ok() == Some(&GBox::new("in".to_string())), &r);
+    let r = g_swap_sync(GPair::new(1i64, true));
+    check("generic: two type parameters", r.as_ref().ok() == Some(&GPair::new(true, 1)), &r);
+    let r = g_apply_sync(|x: i64| format!("<{x}>"), 3i64);
+    check("generic: T and U in a function type (callback)", r.as_deref().ok() == Some("<3>"), &r);
+    let m = rt::Map::from_iter([("a".to_string(), 1.5f64), ("b".to_string(), 2.5)]);
+    let r = g_values_sync(m);
+    check("generic: T in a map", r.as_ref().ok() == Some(&vec![1.5, 2.5]), &r);
+    let r = (g_or_sync(None, 9i64), g_or_sync(Some(4i64), 9));
+    check("generic: T in an optional", matches!(&r, (Ok(9), Ok(4))), &r);
+    let r = g_either_sync(TOrString::<i64>::T(7));
+    check("generic: T in a union", r.as_ref().ok() == Some(&TOrString::T(7)), &r);
+    // `T | string` with T = string would be one member for the library:
+    // refused, never read with the wrong member index.
+    let r = g_either_sync(TOrString::<String>::String("x".into()));
+    check(
+        "generic: a union an instantiation would collapse is refused",
+        matches!(&r, Err(rt::Error::Argument(_))),
+        &r,
+    );
+    let r = g_throw_sync("boom".to_string());
+    check("generic: a thrown T", matches!(&r, Err(rt::Error::Thrown { value, .. }) if **value == "boom"), &r);
+    let s = GStack::new(vec![1i64, 2, 3]);
+    let r = s.top_sync();
+    check("generic: method of a generic class", r.as_ref().ok() == Some(&Some(3)), &r);
+    let r = s.map_to_sync(|x: i64| x * 10);
+    check("generic: method with its own type parameter", r.as_ref().ok() == Some(&vec![10, 20, 30]), &r);
+    let r = g_slow_sync_with_options("late".to_string(), 2000, BamlOptions::new().timeout_ms(50));
+    check("generic: deadline on a derived function", is_deadline(&r), &r);
+    // One instantiation from many threads at once.
+    let handles: Vec<_> = (0..8i64)
+        .map(|t| std::thread::spawn(move || (0..300).all(|i| g_identity_sync(t * 1000 + i).ok() == Some(t * 1000 + i))))
+        .collect();
+    check("generic: 8 threads x 300 calls", handles.into_iter().all(|h| h.join().unwrap()), ());
+}
+
+async fn generic_async_cases(label: impl Fn(&str) -> String) {
+    let r = g_slow("waited".to_string(), 5).await;
+    check(&label("generic async: a derived function that waits"), r.as_deref().ok() == Some("waited"), &r);
+    let r = g_apply(|x: i64| async move { x + 1 }, 41i64).await;
+    check(&label("generic async: an async callback of T and U"), r.as_ref().ok() == Some(&42), &r);
+}
+
 fn union_cases() {
     // Host to library the member is named; library to host the member
     // must be the one the value was built as (today's back end). The
@@ -1047,6 +1105,7 @@ fn lifetime_cases() {
 
 async fn async_cases(flavour: &str) {
     let label = |s: &str| format!("{flavour}: {s}");
+    generic_async_cases(|s: &str| format!("{flavour}: {s}")).await;
     check(&label("async call, sync callback"), apply(|x: i64| x + 1, 1).await.ok() == Some(2), ());
     check(
         &label("async call, async callback"),
@@ -1112,6 +1171,7 @@ fn main() {
     host_value_cases();
     union_cases();
     json_cases();
+    generic_cases();
     deadline_cases();
     lifetime_cases();
 
