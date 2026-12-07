@@ -330,9 +330,14 @@ approved_suffixes = ["heap_types_macros", "io_core"]
 
 [[namespaces.dependency_rules]]
 pattern.select = "baml_*"
-pattern.exclude = ["baml_type"]
+pattern.exclude = ["baml_type", "baml_native_rt"]
 allowed_crates = []
 reason = "bex2_* runtime crates must stay independent of baml_* compiler/IR crates (only baml_type)."
+
+[[namespaces.dependency_rules]]
+pattern = "baml_native_rt"
+allowed_crates = ["bex2_boundary"]
+reason = "Only bex2_boundary (the shared-library boundary) reads the heap through baml_native_rt, the runtime's public C-ABI API."
 
 [[namespaces.dependency_rules]]
 pattern = "bex_*"

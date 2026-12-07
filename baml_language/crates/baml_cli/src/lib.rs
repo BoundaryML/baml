@@ -31,6 +31,7 @@ pub(crate) mod init_command;
 pub(crate) mod lsp;
 pub(crate) mod mir_command;
 pub(crate) mod native_link;
+pub(crate) mod native_shared;
 pub(crate) mod optional_duration;
 pub(crate) mod output;
 pub(crate) mod pack_command;
