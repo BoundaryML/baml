@@ -44,7 +44,7 @@ pub(crate) struct LeafBody {
 
 impl LeafBody {
     /// Every name this leaf declares at module scope.
-    fn local_names(&self) -> BTreeSet<String> {
+    pub(crate) fn local_names(&self) -> BTreeSet<String> {
         self.symbols
             .iter()
             .map(|(sym, _)| match sym {
@@ -209,6 +209,8 @@ fn is_js_reserved(name: &str) -> bool {
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Default)]
 struct RenderState {
+    /// A function body of the native back end (it needs `BamlOptions`).
+    uses_native_call: bool,
     /// Cross-leaf references, as routed `LeafPath`s (root-relative).
     imports: BTreeSet<LeafPath>,
     uses_define_function: bool,
@@ -440,12 +442,25 @@ fn fn_type_sig(
 // ── Public entry point ──
 
 /// Render the full `index.ts` for a directory.
+#[cfg(test)]
 pub(crate) fn render_index_ts(
     body: &LeafBody,
     kids: &BTreeSet<String>,
     is_root: bool,
     runtime_package: &str,
     pool: &SymbolPool,
+) -> String {
+    render_index_ts_with(body, kids, is_root, runtime_package, pool, None)
+}
+
+/// [`render_index_ts`], with the native back end's context when it is on.
+pub(crate) fn render_index_ts_with(
+    body: &LeafBody,
+    kids: &BTreeSet<String>,
+    is_root: bool,
+    runtime_package: &str,
+    pool: &SymbolPool,
+    native: Option<&crate::native::NativeCtx>,
 ) -> String {
     let ctx = TranslateCtx {
         current_leaf: body.leaf.clone(),
@@ -468,6 +483,7 @@ pub(crate) fn render_index_ts(
             &mut state,
             &callable_child_aliases,
             runtime_package,
+            native,
         );
         prev = Some(key);
     }
@@ -482,7 +498,11 @@ pub(crate) fn render_index_ts(
         &callable_child_aliases,
         is_root,
         runtime_package,
+        native.is_some(),
     );
+    if state.uses_native_call {
+        out.push_str(&crate::native::leaf_imports(body.leaf.segments.len()));
+    }
     if body_str.contains("_currentTraceContext") {
         let _ = writeln!(
             out,
@@ -614,6 +634,7 @@ fn runtime_import_line(state: &RenderState, extra: &[&str], runtime_package: &st
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_preamble_ts(
     out: &mut String,
     state: &RenderState,
@@ -622,8 +643,9 @@ fn write_preamble_ts(
     callable_child_aliases: &BTreeMap<String, String>,
     is_root: bool,
     runtime_package: &str,
+    native: bool,
 ) {
-    if state.uses_define_function || state.uses_define_instance {
+    if state.uses_define_function || state.uses_define_instance || state.uses_native_call {
         let up = "../".repeat(body.leaf.segments.len());
         let prefix = if up.is_empty() { "./" } else { &up };
         let _ = writeln!(
@@ -643,7 +665,18 @@ fn write_preamble_ts(
             "import {{ BamlReference as _BamlReference }} from \"{runtime_package}\";"
         );
     }
-    if is_root {
+    if is_root && native {
+        // No engine to start: the library loads on the first call.
+        out.push_str(&runtime_import_line(state, &[], runtime_package));
+        out.push_str(&crate::native::root_preamble(&crate::native::bound_names(
+            body, kids,
+        )));
+        out.push_str(&cross_leaf_imports(state, &body.leaf));
+        if !kids.is_empty() {
+            out.push('\n');
+            write_child_reexports(out, kids, callable_child_aliases, &body.local_names());
+        }
+    } else if is_root {
         out.push_str(&runtime_import_line(
             state,
             &["initializeRuntimeFromBlob", "setTypeMap"],
@@ -675,10 +708,11 @@ fn render_symbol_ts(
     state: &mut RenderState,
     callable_child_aliases: &BTreeMap<String, String>,
     runtime_package: &str,
+    native: Option<&crate::native::NativeCtx>,
 ) {
     match sym {
         EmittedSymbol::Class(c) => match c.crossing {
-            ClassCrossing::Opaque => render_reference_class_ts(out, c, ctx, state),
+            ClassCrossing::Opaque => render_reference_class_ts(out, c, ctx, state, native),
             ClassCrossing::HostValue => {
                 unreachable!("`build_emitted` emits no definition for a host value")
             }
@@ -690,7 +724,7 @@ fn render_symbol_ts(
                 if let Some(rust_name) = runtime_owned_reexport_name(c) {
                     render_media_reexport_ts(out, &c.name, rust_name, runtime_package);
                 } else {
-                    render_class_ts(out, c, ctx, state);
+                    render_class_ts(out, c, ctx, state, native);
                 }
             }
         },
@@ -702,6 +736,7 @@ fn render_symbol_ts(
             ctx,
             state,
             callable_child_aliases.get(&f.name).map(String::as_str),
+            native,
         ),
     }
 }
@@ -746,6 +781,7 @@ fn render_class_ts(
     c: &TypeScriptClass,
     ctx: &TranslateCtx,
     state: &mut RenderState,
+    native: Option<&crate::native::NativeCtx>,
 ) {
     write_class_doc(out, c);
     let generics = generic_decl(&c.generic_params);
@@ -824,10 +860,10 @@ fn render_class_ts(
 
     // Static + instance method bindings, as class fields.
     for m in &c.static_methods {
-        render_method_binding_ts(out, m, &c.generic_params, ctx, state);
+        render_method_binding_ts(out, m, &c.generic_params, ctx, state, native);
     }
     for m in &c.instance_methods {
-        render_method_binding_ts(out, m, &c.generic_params, ctx, state);
+        render_method_binding_ts(out, m, &c.generic_params, ctx, state, native);
     }
 
     out.push_str("}\n");
@@ -848,6 +884,7 @@ fn render_reference_class_ts(
     c: &TypeScriptClass,
     ctx: &TranslateCtx,
     state: &mut RenderState,
+    native: Option<&crate::native::NativeCtx>,
 ) {
     state.uses_baml_reference = true;
     write_doc_with_raises(out, c.docstring.as_deref(), &[]);
@@ -867,10 +904,10 @@ fn render_reference_class_ts(
         let _ = writeln!(out, "  static readonly $generic = [{params}] as const;");
     }
     for m in &c.static_methods {
-        render_method_binding_ts(out, m, &c.generic_params, ctx, state);
+        render_method_binding_ts(out, m, &c.generic_params, ctx, state, native);
     }
     for m in &c.instance_methods {
-        render_method_binding_ts(out, m, &c.generic_params, ctx, state);
+        render_method_binding_ts(out, m, &c.generic_params, ctx, state, native);
     }
     out.push_str("}\n");
 }
@@ -941,6 +978,7 @@ fn render_method_binding_ts(
     class_generics: &[String],
     ctx: &TranslateCtx,
     state: &mut RenderState,
+    native: Option<&crate::native::NativeCtx>,
 ) {
     write_doc_with_raises(out, m.docstring.as_deref(), &m.raises_names);
     let (names, tys, defaults, ret) = binding_surface(m, ctx, state);
@@ -971,6 +1009,16 @@ fn render_method_binding_ts(
         MethodKind::Instance => class_generics,
     };
     let tail = factory_tail(&optional_arg, &m.generic_params, class_type_params);
+    // A method the native library runs gets a body of its own.
+    if let Some(body) = native.and_then(|ctx| crate::native::render_method(m, &sig, ctx)) {
+        state.uses_native_call = true;
+        let prefix = match m.kind {
+            MethodKind::Static => "static ",
+            MethodKind::Instance => "",
+        };
+        let _ = writeln!(out, "  {prefix}{} = {body};", m.name);
+        return;
+    }
     match m.kind {
         MethodKind::Static => {
             state.uses_define_function = true;
@@ -1001,9 +1049,9 @@ fn render_function_ts(
     ctx: &TranslateCtx,
     state: &mut RenderState,
     child_namespace_alias: Option<&str>,
+    native: Option<&crate::native::NativeCtx>,
 ) {
     write_doc_with_raises(out, f.docstring.as_deref(), &f.raises_names);
-    state.uses_define_function = true;
     let tys: Vec<TranslatedType> = f
         .arg_tys
         .iter()
@@ -1034,11 +1082,22 @@ fn render_function_ts(
     let optional_arg = optional_param_names_arg(&optional_params);
     // Free functions bind only their own `<...>` params (no generic receiver).
     let tail = factory_tail(&optional_arg, &f.generic_params, &[]);
-    let mut factory = format!(
-        "defineFunction(\"{}\", \"{}\", {required_params_lit}{tail}) as {sig}",
-        f.baml_fqn,
-        mode_str(f.mode),
-    );
+    // What this leaf imports follows from what was emitted, never from
+    // searching the text (a doc comment may mention any name).
+    let mut factory = match native.and_then(|ctx| crate::native::render_function(f, &sig, ctx)) {
+        Some(body) => {
+            state.uses_native_call = true;
+            body
+        }
+        None => {
+            state.uses_define_function = true;
+            format!(
+                "defineFunction(\"{}\", \"{}\", {required_params_lit}{tail}) as {sig}",
+                f.baml_fqn,
+                mode_str(f.mode),
+            )
+        }
+    };
     if f.baml_fqn == "trace.current_context" {
         let binding = if is_async {
             "_currentTraceContextAsync"
