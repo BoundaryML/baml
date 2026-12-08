@@ -31,12 +31,12 @@ use bex2_abi::{
     INSTANCE_TYPE_ARGS_OFFSET, INSTANCE_TYPE_TAG_OFFSET, LOS_THRESHOLD, MAP_LEN_OFFSET,
     OBJECT_HEADER_LAYOUT_OFFSET, OS_WORKER_ALLOCATION_CURSOR_OFFSET,
     OS_WORKER_ALLOCATION_LIMIT_OFFSET, OS_WORKER_CARD_TABLE_BIAS_OFFSET,
-    OS_WORKER_GLOBALS_PTR_OFFSET, OS_WORKER_HAS_EXCEPTION_OFFSET, OS_WORKER_STACK_LIMIT_OFFSET,
-    OS_WORKER_THROWN_CONTEXT_OFFSET, OS_WORKER_THROWN_VALUE_OFFSET, PANIC_BIT,
-    RAW_FUNCTION_ENTRY_OFFSET, RUST_INSTANCE_TYPE_TAG_OFFSET, TAG_OBJ_CELL, TAG_OBJ_FUNCTION,
-    TAG_OBJ_STRING, TAG_OBJ_TYPE, TUPLE_DATA_OFFSET, TUPLE_LEN_OFFSET, TUPLE_SLOT_SIZE,
-    TUPLE_SLOT_VALUE_OFFSET, TYPE_ID_MASK, VALUE_HEADER_OFFSET, VALUE_PAYLOAD_OFFSET, VALUE_SIZE,
-    WORD_SIZE, instance_alloc_size, truncate_enum_tag,
+    OS_WORKER_GLOBALS_PTR_OFFSET, OS_WORKER_HANDLING_CTX_OFFSET, OS_WORKER_HAS_EXCEPTION_OFFSET,
+    OS_WORKER_STACK_LIMIT_OFFSET, OS_WORKER_THROWN_CONTEXT_OFFSET, OS_WORKER_THROWN_VALUE_OFFSET,
+    PANIC_BIT, RAW_FUNCTION_ENTRY_OFFSET, RUST_INSTANCE_TYPE_TAG_OFFSET, RtTrap, TAG_OBJ_CELL,
+    TAG_OBJ_FUNCTION, TAG_OBJ_STRING, TAG_OBJ_TYPE, TUPLE_DATA_OFFSET, TUPLE_LEN_OFFSET,
+    TUPLE_SLOT_SIZE, TUPLE_SLOT_VALUE_OFFSET, TYPE_ID_MASK, VALUE_HEADER_OFFSET,
+    VALUE_PAYLOAD_OFFSET, VALUE_SIZE, WORD_SIZE, instance_alloc_size, truncate_enum_tag,
 };
 use bex2_heap_types::{FUTURE_READY, ObjectLayout, TruncatedTypeTag, TypeTag};
 use cranelift_codegen::{
@@ -55,8 +55,7 @@ use crate::{
     RuntimeProfile, UnsupportedMir,
     reach::{
         Bep092CallAbi, Bep092ScalarKind, CallValAbi, CompiledFuncKey, CompiledFuncSpec,
-        RUNTIME_PANIC_DIV_BY_ZERO, RUNTIME_PANIC_NEG_SHIFT, RUNTIME_PANIC_TUPLE_OOB, ReachableSet,
-        TypeKey, realized_ty_to_type_key, template_to_type_key,
+        ReachableSet, TypeKey, realized_ty_to_type_key, template_to_type_key,
     },
     rodata::{instance_value_header, nominal_type_tag},
     symbols::{CompiledSymbols, internal_baml_sig, trampoline_sig},
@@ -120,6 +119,7 @@ pub(crate) fn lower_mir_function(
         safepoints,
         shielded_var: None,
         current_block_shielded: false,
+        saved_handling_ctx_var: None,
     };
 
     lowerer.lower_body()?;
@@ -355,6 +355,9 @@ struct FuncLowerer<'a, 'b> {
     shielded_var: Option<Variable>,
     /// `true` while lowering a `BasicBlock` with `shielded == true`.
     current_block_shielded: bool,
+    /// Per-function GC-tracked `I128` variable saving the caller's `worker.ext.handling_ctx`
+    /// (only allocated when any block in this function has `block.handling.is_some()`).
+    saved_handling_ctx_var: Option<Variable>,
 }
 
 impl<'a> FuncLowerer<'a, '_> {
@@ -1120,6 +1123,15 @@ impl<'a> FuncLowerer<'a, '_> {
             self.shielded_var = Some(svar);
         }
 
+        if self.body.blocks.iter().any(|b| b.handling.is_some()) {
+            let hvar = self.builder.declare_var(types::I128);
+            self.builder.declare_var_needs_stack_map(hvar);
+            let m = self.mutator();
+            let prev = self.load_value_at(m, i32::try_from(OS_WORKER_HANDLING_CTX_OFFSET).unwrap());
+            self.builder.def_var(hvar, prev);
+            self.saved_handling_ctx_var = Some(hvar);
+        }
+
         let entry_bb = self.blocks[self.body.entry.0];
         self.builder.ins().jump(entry_bb, &[]);
 
@@ -1129,6 +1141,7 @@ impl<'a> FuncLowerer<'a, '_> {
             self.builder.switch_to_block(self.blocks[bb_idx]);
             self.current_block_shielded = mir_bb.shielded;
             self.emit_sync_shielded_state(mir_bb.shielded);
+            self.emit_sync_handling_ctx(mir_bb.handling);
             let unwind = self.validate_unwind(mir_bb.unwind)?;
 
             for stmt in &mir_bb.statements {
@@ -1331,6 +1344,37 @@ impl<'a> FuncLowerer<'a, '_> {
         self.emit_sync_shielded_state(false);
     }
 
+    /// Synchronizes `worker.ext.handling_ctx` for a basic block's lexical `handling` scope.
+    fn emit_sync_handling_ctx(&mut self, handling: Option<BlockId>) {
+        let Some(saved_var) = self.saved_handling_ctx_var else {
+            return;
+        };
+        let desired = match handling.and_then(|h| self.body.block(h).landing) {
+            Some(landing) => self.read_local_boxed(landing.context_local),
+            None => self.builder.use_var(saved_var),
+        };
+        let m = self.mutator();
+        self.store_value_at(
+            m,
+            i32::try_from(OS_WORKER_HANDLING_CTX_OFFSET).unwrap(),
+            desired,
+        );
+    }
+
+    /// Restores the caller's saved `worker.ext.handling_ctx` before returning or unwinding.
+    fn emit_restore_handling_ctx_if_needed(&mut self) {
+        let Some(saved_var) = self.saved_handling_ctx_var else {
+            return;
+        };
+        let saved = self.builder.use_var(saved_var);
+        let m = self.mutator();
+        self.store_value_at(
+            m,
+            i32::try_from(OS_WORKER_HANDLING_CTX_OFFSET).unwrap(),
+            saved,
+        );
+    }
+
     /// Transfers control on a known active exception to `unwind_block` or returns.
     fn emit_unwind_transfer(&mut self, unwind_block: Option<ValidUnwindTarget>) {
         if let Some(handler) = unwind_block {
@@ -1364,6 +1408,7 @@ impl<'a> FuncLowerer<'a, '_> {
             self.builder.ins().jump(self.blocks[handler.block.0], &[]);
         } else {
             self.emit_leave_shielded_if_needed();
+            self.emit_restore_handling_ctx_if_needed();
             match self.spec.ret_abi {
                 CallValAbi::Boxed => {
                     let zero = self.builder.ins().iconst(types::I64, 0);
@@ -2919,7 +2964,8 @@ impl<'a> FuncLowerer<'a, '_> {
                             .brif(is_neg, neg_bb, &[], non_neg_bb, &[]);
 
                         self.builder.switch_to_block(neg_bb);
-                        self.emit_throw_static_msg(RUNTIME_PANIC_NEG_SHIFT, unwind);
+                        let zero = self.builder.ins().iconst(types::I64, 0);
+                        self.emit_trap(RtTrap::NegativeBitShift, r, zero, unwind);
 
                         self.builder.switch_to_block(non_neg_bb);
                         let in_range =
@@ -2964,7 +3010,8 @@ impl<'a> FuncLowerer<'a, '_> {
                             .brif(is_zero, zero_bb, &[], nonzero_bb, &[]);
 
                         self.builder.switch_to_block(zero_bb);
-                        self.emit_throw_static_msg(RUNTIME_PANIC_DIV_BY_ZERO, unwind);
+                        let zero = self.builder.ins().iconst(types::I64, 0);
+                        self.emit_trap(RtTrap::DivisionByZero, l, zero, unwind);
 
                         self.builder.switch_to_block(nonzero_bb);
                         // Guard against `i64::MIN / -1` trapping on x86_64.
@@ -3410,22 +3457,22 @@ impl<'a> FuncLowerer<'a, '_> {
         self.builder.ins().brif(in_bounds, ok_bb, &[], oob_bb, &[]);
 
         self.builder.switch_to_block(oob_bb);
-        self.emit_throw_static_msg(RUNTIME_PANIC_TUPLE_OOB, unwind);
+        self.emit_trap(RtTrap::IndexOutOfBounds, idx_i64, len, unwind);
 
         self.builder.switch_to_block(ok_bb);
     }
 
-    fn emit_throw_static_msg(&mut self, msg: &str, unwind: Option<ValidUnwindTarget>) {
-        // Every built-in panic message is registered as raw bytes in `reach::analyze`.
-        let idx = self.reach.raw_bytes_index(msg.as_bytes());
-        let data_ptr = self.data_addr(self.symbols.raw_bytes_data[idx]);
-        let len_v = self
-            .builder
-            .ins()
-            .iconst(types::I64, i64::try_from(msg.len()).unwrap());
+    fn emit_trap(
+        &mut self,
+        trap: RtTrap,
+        arg0: ir::Value,
+        arg1: ir::Value,
+        unwind: Option<ValidUnwindTarget>,
+    ) {
         let m = self.mutator();
-        let fref = self.func_ref(self.symbols.runtime.panic.call_target());
-        let _ = self.builder.ins().call(fref, &[m, data_ptr, len_v]);
+        let code = self.builder.ins().iconst(types::I8, i64::from(trap as u8));
+        let fref = self.func_ref(self.symbols.runtime.trap.call_target());
+        let _ = self.builder.ins().call(fref, &[m, code, arg0, arg1]);
         self.emit_unwind_transfer(unwind);
     }
 
@@ -3838,6 +3885,7 @@ impl<'a> FuncLowerer<'a, '_> {
             }
             Terminator::Return => {
                 self.emit_leave_shielded_if_needed();
+                self.emit_restore_handling_ctx_if_needed();
                 match self.spec.ret_abi {
                     CallValAbi::Boxed => {
                         let ret_val = self.read_local_boxed(Local(0));
@@ -4449,6 +4497,7 @@ impl<'a> FuncLowerer<'a, '_> {
     ) -> bool {
         if eff_unwind.is_some()
             || self.shielded_var.is_some()
+            || self.saved_handling_ctx_var.is_some()
             || callee_spec.ret_abi != self.spec.ret_abi
             || self.body.locals.is_empty()
             || self.body.locals[0].is_captured
@@ -4739,20 +4788,19 @@ impl<'a> FuncLowerer<'a, '_> {
                         ),
                     ))
                 } else {
-                    let msg = crate::reach::unimplemented_builtin_panic_msg(
-                        native_key__vm_only.as_deref(),
-                    );
-                    if self.reach.try_raw_bytes_index(msg.as_bytes()).is_none() {
+                    let sym =
+                        crate::reach::unimplemented_builtin_symbol(native_key__vm_only.as_deref());
+                    if self.reach.try_raw_bytes_index(sym.as_bytes()).is_none() {
                         return Err(self.unsupported(
                             "BuiltinCall",
                             format!(
-                                "unregistered builtin panic message for FuncId({}) (`{:?}`)",
+                                "unregistered builtin panic symbol for FuncId({}) (`{:?}`)",
                                 fid.raw(),
                                 lf.key
                             ),
                         ));
                     }
-                    self.emit_throw_static_msg(&msg, unwind);
+                    let _ = self.emit_unimplemented_native_stdlib(sym, unwind);
                     Ok(None)
                 }
             }
@@ -5119,7 +5167,7 @@ impl<'a> FuncLowerer<'a, '_> {
         })
     }
 
-    /// Emits a call to `baml_rt_unimplemented_native_stdlib(worker, name_ptr, name_len)`
+    /// Emits a call to `baml_rt_unimplemented_native_stdlib(worker, name_ptr, name_len, out)`
     /// for core heap ops not yet backed by a dedicated `baml_rt_*` runtime symbol,
     /// and ALWAYS immediately checks & unwinds the raised panic.
     fn emit_unimplemented_native_stdlib(
@@ -5134,15 +5182,13 @@ impl<'a> FuncLowerer<'a, '_> {
             .ins()
             .iconst(types::I64, i64::try_from(op_name.len()).unwrap());
         let m = self.mutator();
-        let fref = self.func_ref(
+        let val = self.call_rt_out(
             self.symbols
                 .runtime
                 .unimplemented_native_stdlib
                 .call_target(),
+            &[m, data_ptr, len_v],
         );
-        let call = self.builder.ins().call(fref, &[m, data_ptr, len_v]);
-        let results = self.builder.inst_results(call);
-        let val = self.pack_val(results[0], results[1]);
         self.emit_exception_check(unwind);
         val
     }
@@ -5662,17 +5708,23 @@ impl<'a> FuncLowerer<'a, '_> {
             FallibleHeapOp::SemaphoreNew => {
                 let (_, cap) = self.unpack_val(self.heap_arg(name, args, 0)?);
                 let sem_cls = self.optional_class_ptr(self.reach.concurrency_types.semaphore_class);
-                let err_cls =
-                    self.optional_class_ptr(self.reach.concurrency_types.invalid_arg_class);
                 let m = self.mutator();
-                Ok(self.call_rt_out(rt.semaphore_new.call_target(), &[m, sem_cls, err_cls, cap]))
+                Ok(self.call_rt_out(rt.semaphore_new.call_target(), &[m, sem_cls, cap]))
             }
-            FallibleHeapOp::ToStringDefault
-            | FallibleHeapOp::StackTraceToString
-            | FallibleHeapOp::ErrorContextToString => {
+            FallibleHeapOp::ToStringDefault => {
                 let (vh, vp) = self.unpack_val(self.heap_arg(name, args, 0)?);
                 let m = self.mutator();
                 Ok(self.call_rt_out(rt.value_to_string_default.call_target(), &[m, vh, vp]))
+            }
+            FallibleHeapOp::StackTraceToString => {
+                let (vh, vp) = self.unpack_val(self.heap_arg(name, args, 0)?);
+                let m = self.mutator();
+                Ok(self.call_rt_out(rt.stack_trace_to_string.call_target(), &[m, vh, vp]))
+            }
+            FallibleHeapOp::ErrorContextToString => {
+                let (vh, vp) = self.unpack_val(self.heap_arg(name, args, 0)?);
+                let m = self.mutator();
+                Ok(self.call_rt_out(rt.error_context_to_string.call_target(), &[m, vh, vp]))
             }
             FallibleHeapOp::ToStringPrimitive => {
                 let (vh, vp) = self.unpack_val(self.heap_arg(name, args, 0)?);

@@ -7,7 +7,7 @@ use baml_base::Name;
 use baml_bcu::{
     BcuFileId, BcuSpan, FuncId, FuncKey, GlobalId, LocalClassDecl, LocalClassField, LocalFunc,
     LocalGlobal, LocalInterfaceDecl, LocalInterfaceField, LocalInterfaceMethod, LocalTypeDecl,
-    LocalTypeDef, TypeDefId,
+    LocalTypeDef, TypeDefId, WellKnownType,
     mir::{
         AggregateKind, BasicBlock, BoundFrame, Constant, ImplKey, ImplRule, InlineCallee,
         InlineScope, LocalDecl, MirFunction, MirFunctionBody, MirFunctionKind, Operand, RealizedTy,
@@ -65,6 +65,7 @@ struct RelocatedPackage {
     globals: Vec<(PackageIdx, LocalGlobal)>,
     funcs: Vec<(PackageIdx, LocalFunc)>,
     impl_rules: Vec<(PackageIdx, ImplRule)>,
+    well_known_types: Vec<(WellKnownType, TypeDefId)>,
 }
 
 type PackageSymbolMaps = (Vec<TypeDefId>, Vec<GlobalId>);
@@ -149,6 +150,7 @@ pub(crate) fn link_and_relocate(
     let mut funcs = Vec::with_capacity(total_funcs);
     let total_impl_rules: usize = relocated.iter().map(|r| r.impl_rules.len()).sum();
     let mut impl_rules = Vec::with_capacity(total_impl_rules);
+    let mut well_known_types = Vec::new();
 
     for part in relocated {
         packages.push(part.linked);
@@ -157,6 +159,7 @@ pub(crate) fn link_and_relocate(
         globals.extend(part.globals);
         funcs.extend(part.funcs);
         impl_rules.extend(part.impl_rules);
+        well_known_types.extend(part.well_known_types);
     }
 
     Ok(LinkedMirProgram {
@@ -168,6 +171,7 @@ pub(crate) fn link_and_relocate(
         globals,
         funcs,
         impl_rules,
+        well_known_types,
     })
 }
 
@@ -753,6 +757,11 @@ fn relocate_package(
         .collect();
     let init_func = m.init_func.map(|f| ctx.func(f));
     let test_init = m.test_init.map(|f| ctx.func(f));
+    let well_known_types = m
+        .well_known_types
+        .iter()
+        .map(|&(wk, tid)| (wk, ctx.type_def(tid)))
+        .collect();
 
     let linked = LinkedPackage {
         idx: pkg,
@@ -778,6 +787,7 @@ fn relocate_package(
         globals,
         funcs,
         impl_rules,
+        well_known_types,
     })
 }
 

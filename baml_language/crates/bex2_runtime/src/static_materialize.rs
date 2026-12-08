@@ -8,7 +8,10 @@ use std::{
 };
 
 use baml_type::{Freshness, Literal, Name, Package, QualifiedTypeName, RealizedTy, TyTemplate};
-use bex2_abi::{StaticProgramMetadata, StaticRuntimeTables, StaticTypeDesc, fnv1a_32};
+use bex2_abi::{
+    STATIC_WELL_KNOWN_NONE, StaticProgramMetadata, StaticRuntimeTables, StaticTypeDesc,
+    WellKnownClass, fnv1a_32,
+};
 use bex2_heap::{
     PackageArenaBuilder, PackageArenaSizer, class_alloc_size, enum_alloc_size, interface_alloc_size,
 };
@@ -21,13 +24,20 @@ use bex2_heap_types::{
     StringObject, ThinPtr, TombstoneObject, TypeHead, TypeObject, TypeTag, write_header,
 };
 
-/// Well-known builtin descriptors discovered while materializing the `baml` package.
-#[derive(Clone, Copy, Default)]
+/// Well-known builtin descriptors materialized directly from `StaticProgramMetadata::well_known`.
+#[derive(Clone, Copy)]
 pub struct MaterializedWellKnown {
-    pub invalid_argument_class: Option<ThinPtr<ClassObject>>,
+    pub classes: [Option<ThinPtr<ClassObject>>; WellKnownClass::COUNT],
     pub ordering_enum: Option<ThinPtr<EnumObject>>,
-    pub default_hasher_class: Option<ThinPtr<ClassObject>>,
-    pub user_panic_class: Option<ThinPtr<ClassObject>>,
+}
+
+impl Default for MaterializedWellKnown {
+    fn default() -> Self {
+        Self {
+            classes: [None; WellKnownClass::COUNT],
+            ordering_enum: None,
+        }
+    }
 }
 
 /// Live materialized static program objects anchored in a single [`PackageArena`].
@@ -633,6 +643,15 @@ pub unsafe fn materialize_static_metadata(
 
     // Pass 2: Initialize every object in-place and register drops.
     let mut well_known = MaterializedWellKnown::default();
+    for wk in WellKnownClass::ALL {
+        let ci = meta.well_known.classes[wk.index()];
+        if ci != STATIC_WELL_KNOWN_NONE {
+            well_known.classes[wk.index()] = class_ptrs.get(ci as usize).copied();
+        }
+    }
+    if let Some(ei) = meta.well_known.ordering_enum {
+        well_known.ordering_enum = enum_ptrs.get(ei as usize).copied();
+    }
 
     // 2a. Classes
     for (idx, cls) in meta.classes.iter().enumerate() {
@@ -699,20 +718,6 @@ pub unsafe fn materialize_static_metadata(
                 builder.register_object_drop(class_ptrs[idx].cast());
             }
         }
-        if meta.packages[cls.pkg_idx as usize].name == "baml" {
-            match (cls.namespace_path.as_deref(), cls.name.as_str()) {
-                (Some("errors"), "InvalidArgument") => {
-                    well_known.invalid_argument_class = Some(class_ptrs[idx]);
-                }
-                (Some("hash"), "DefaultHasher") => {
-                    well_known.default_hasher_class = Some(class_ptrs[idx]);
-                }
-                (Some("panics"), "UserPanic") => {
-                    well_known.user_panic_class = Some(class_ptrs[idx]);
-                }
-                _ => {}
-            }
-        }
     }
 
     // 2b. Enums and EnumVariants
@@ -772,12 +777,6 @@ pub unsafe fn materialize_static_metadata(
             if const { needs_drop::<EnumObject>() } {
                 builder.register_object_drop(owner_ptr.cast());
             }
-        }
-        if meta.packages[en.pkg_idx as usize].name == "baml"
-            && en.namespace_path.as_deref() == Some("ops")
-            && en.name == "Ordering"
-        {
-            well_known.ordering_enum = Some(owner_ptr);
         }
     }
 

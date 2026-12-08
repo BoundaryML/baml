@@ -352,6 +352,12 @@ pub struct BexTask {
     pub thrown_context: Value,
     /// Non-zero when a pending exception must be delivered upon resuming.
     pub has_exception: u64,
+    /// Saved `WorkerRuntimeHeader::handling_ctx` while suspended (GC-traced).
+    pub handling_ctx: Value,
+    /// Saved `WorkerRuntimeHeader::transfer_target` while suspended (GC-traced).
+    pub transfer_target: Value,
+    /// Saved `WorkerRuntimeHeader::transfer_ctx` while suspended (GC-traced).
+    pub transfer_ctx: Value,
     /// This task's implicit cancellation token (linked to parent unless `plan.root == true`).
     pub cancel_token: Option<Arc<CancelTokenInner>>,
     /// Semaphores held for the lifetime of this task (`Plan.semaphores`).
@@ -434,6 +440,9 @@ impl BexTask {
             thrown_value: Value::NULL,
             thrown_context: Value::NULL,
             has_exception: 0,
+            handling_ctx: Value::NULL,
+            transfer_target: Value::NULL,
+            transfer_ctx: Value::NULL,
             cancel_token: None,
             held_semaphores: Vec::new(),
             held_atomic_locks: Vec::new(),
@@ -570,6 +579,9 @@ impl BexTask {
         self.thrown_value = Value::NULL;
         self.thrown_context = Value::NULL;
         self.has_exception = 0;
+        self.handling_ctx = Value::NULL;
+        self.transfer_target = Value::NULL;
+        self.transfer_ctx = Value::NULL;
         self.cancel_token = None;
         self.held_semaphores.clear();
         self.held_atomic_locks.clear();
@@ -722,6 +734,9 @@ unsafe fn visit_single_task_roots(
         visitor.visit_value(&raw mut (*task).boot_receiver, false);
         visitor.visit_value(&raw mut (*task).thrown_value, false);
         visitor.visit_value(&raw mut (*task).thrown_context, false);
+        visitor.visit_value(&raw mut (*task).handling_ctx, false);
+        visitor.visit_value(&raw mut (*task).transfer_target, false);
+        visitor.visit_value(&raw mut (*task).transfer_ctx, false);
 
         // 2. Only walk suspended stack frames when the task is NOT actively executing on
         // an `OSWorker` (`has_switch_frame == true`). (For actively executing tasks,

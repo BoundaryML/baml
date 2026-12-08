@@ -755,7 +755,7 @@ fn gc_reclaimed_permit_wakes_parked_semaphore_waiter() {
         // 1. Create capacity-1 Semaphore and root it in global slot 0.
         let mut sem_val = Value::NULL;
         unsafe {
-            baml_rt_semaphore_new(worker, cls_raw, ptr::null(), 1, &raw mut sem_val);
+            baml_rt_semaphore_new(worker, cls_raw, 1, &raw mut sem_val);
             (&mut *worker).set_global(0, sem_val);
         }
 

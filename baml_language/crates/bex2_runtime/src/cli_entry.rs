@@ -20,10 +20,10 @@ use baml_type::{Literal, RealizedTy};
 use bex2_abi::{
     EXPORT_TABLE_VERSION, ExportTable, ExportedFunc, ExportedParam, OSWorker, PACK_MODE_LIBRARY,
     PACK_MODE_SINGLE, PACK_MODE_SUBCOMMANDS, PackDispatch, PackTarget, ProgramInitFn, UnwindTable,
-    value_layout,
+    WellKnownClass, instance_slots_ptr, value_as_raw_ptr, value_layout,
 };
 use bex2_heap::StackMaps;
-use bex2_heap_types::{EnumObject, ObjectLayout, TypeHead, TypeObject, Value};
+use bex2_heap_types::{EnumObject, InstanceObject, ObjectLayout, TypeHead, TypeObject, Value};
 use bex2_scheduler::Scheduler;
 
 use crate::{
@@ -112,6 +112,9 @@ pub unsafe fn run_packed_cli(
     if let Some(init) = init_fn {
         unsafe { scheduler.0.run_program_init_once(&mut worker, init) };
         if let Some((exc, ctx)) = worker.take_exception() {
+            if let Some(code) = extract_exit_code(&worker, exc) {
+                return code;
+            }
             unsafe { report_exception(&mut worker, "initialization failed", exc, ctx, stderr) };
             return 1;
         }
@@ -269,6 +272,9 @@ pub unsafe fn run_packed_cli(
 
     // 4. Check for uncaught exceptions.
     if let Some((exc, ctx)) = worker.take_exception() {
+        if let Some(code) = extract_exit_code(&worker, exc) {
+            return code;
+        }
         unsafe { report_exception(&mut worker, "uncaught exception", exc, ctx, stderr) };
         return 1;
     }
@@ -534,6 +540,30 @@ unsafe fn write_return_value(
         let json = unsafe { stringify_json_value(worker, val, return_ty)? };
         writeln!(stdout, "{json}").map_err(|e| e.to_string())
     }
+}
+
+/// If `exc` is an instance of `baml.panics.Exit`, returns its `code` field (`NB-28`).
+fn extract_exit_code(worker: &OSWorker, exc: Value) -> Option<i32> {
+    let exit_cls = worker.runtime().well_known_class(WellKnownClass::Exit)?;
+    if unsafe { value_layout(exc) } != Some(ObjectLayout::Instance) {
+        return None;
+    }
+    let obj = exc.as_ptr()?;
+    let inst = unsafe { obj.cast::<InstanceObject>().as_ref() };
+    if *inst.class() != exit_cls {
+        return None;
+    }
+    let cls_ref = unsafe { exit_cls.as_ref() };
+    if *cls_ref.field_count() < 1 {
+        return Some(0);
+    }
+    let base = usize::from(*cls_ref.type_args());
+    let slots = unsafe { instance_slots_ptr(value_as_raw_ptr(exc)) };
+    let code = unsafe { (*slots.add(base)).get_relaxed() }
+        .as_int()
+        .unwrap_or(0);
+    #[allow(clippy::cast_possible_truncation)]
+    Some(code as i32)
 }
 
 unsafe fn report_exception(

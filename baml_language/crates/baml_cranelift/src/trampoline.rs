@@ -1183,10 +1183,10 @@ pub(crate) fn build_cleanup_hook_adapter(
 
 /// Builds the exported `baml_program_init(mutator: *mut c_void)` function:
 /// 1. Calls `baml_rt_init_static_metadata` to materialize static descriptors
-///    into `.bss` runtime pointer tables, patch `ExportTable` type slots, and
-///    populate well-known builtin class/enum descriptors on `Runtime`.
-/// 2. Registers well-known `Cancelled` and `baml.json.*` error classes.
-/// 3. Runs every reachable package `$init` in `program.init_order`, returning
+///    into `.bss` runtime pointer tables, patch `ExportTable` type slots,
+///    populate all well-known builtin class/enum descriptors on `Runtime`, and
+///    pre-allocate the zero-alloc `(StackOverflow, Context)` pair.
+/// 2. Runs every reachable package `$init` in `program.init_order`, returning
 ///    early if `mutator.header.has_exception != 0`.
 pub(crate) fn build_program_init(
     reach: &ReachableSet,
@@ -1235,47 +1235,6 @@ pub(crate) fn build_program_init(
     });
 
     let plan = &symbols.static_meta_plan;
-    let cancelled_cls_idx = reach
-        .concurrency_types
-        .cancelled_class
-        .and_then(|tid| plan.class_idx.get(&tid).copied());
-    let parse_err_idx = reach
-        .json_types
-        .parse_error
-        .and_then(|tid| plan.class_idx.get(&tid).copied());
-    let decode_err_idx = reach
-        .json_types
-        .decode_error
-        .and_then(|tid| plan.class_idx.get(&tid).copied());
-    let ser_err_idx = reach
-        .json_types
-        .serialization_error
-        .and_then(|tid| plan.class_idx.get(&tid).copied());
-
-    let needs_classes_table = cancelled_cls_idx.is_some()
-        || parse_err_idx.is_some()
-        || decode_err_idx.is_some()
-        || ser_err_idx.is_some();
-    let classes_table_gv = needs_classes_table.then(|| {
-        let did = symbols
-            .classes_table_data
-            .expect("classes table declared when registering well-known classes");
-        symbols.decls.import_data_in_func(did, &mut func)
-    });
-
-    let cancelled_reg_ref = cancelled_cls_idx.map(|_| {
-        symbols.decls.import_func_in_func(
-            symbols.runtime.register_cancelled_class.call_target(),
-            &mut func,
-        )
-    });
-    let json_err_reg_ref =
-        (parse_err_idx.is_some() || decode_err_idx.is_some() || ser_err_idx.is_some()).then(|| {
-            symbols.decls.import_func_in_func(
-                symbols.runtime.register_json_error_classes.call_target(),
-                &mut func,
-            )
-        });
 
     {
         let mut builder = FunctionBuilder::new(&mut func, fb_ctx);
@@ -1286,7 +1245,8 @@ pub(crate) fn build_program_init(
 
         let mutator = builder.block_params(entry)[0];
 
-        // 1. Materialize Borsh StaticProgramMetadata -> writable `.bss` tables + ExportTable patches.
+        // 1. Materialize Borsh StaticProgramMetadata -> writable `.bss` tables + ExportTable patches
+        //    + all well-known classes + pre-allocated StackOverflow pair.
         let meta_ptr = builder.ins().symbol_value(types::I64, static_meta_gv);
         let meta_len = builder.ins().iconst(
             types::I64,
@@ -1312,29 +1272,6 @@ pub(crate) fn build_program_init(
                 tables_ptr,
             ],
         );
-
-        // 2. Register well-known classes from the freshly populated `__baml_classes_table`.
-        if let (Some(cls_idx), Some(reg_ref), Some(classes_gv)) =
-            (cancelled_cls_idx, cancelled_reg_ref, classes_table_gv)
-        {
-            let cls_ptr = load_table_ptr(&mut builder, classes_gv, cls_idx as usize);
-            let _ = builder.ins().call(reg_ref, &[mutator, cls_ptr]);
-        }
-        if let (Some(reg_ref), Some(classes_gv)) = (json_err_reg_ref, classes_table_gv) {
-            let null_ptr = builder.ins().iconst(types::I64, 0);
-            let parse_ptr = parse_err_idx
-                .map(|i| load_table_ptr(&mut builder, classes_gv, i as usize))
-                .unwrap_or(null_ptr);
-            let decode_ptr = decode_err_idx
-                .map(|i| load_table_ptr(&mut builder, classes_gv, i as usize))
-                .unwrap_or(null_ptr);
-            let ser_ptr = ser_err_idx
-                .map(|i| load_table_ptr(&mut builder, classes_gv, i as usize))
-                .unwrap_or(null_ptr);
-            let _ = builder
-                .ins()
-                .call(reg_ref, &[mutator, parse_ptr, decode_ptr, ser_ptr]);
-        }
 
         let saved_pinned = builder.ins().get_pinned_reg(types::I64);
         let (prev_anchor, wrote_prev) = push_anchor_segment(&mut builder, mutator);

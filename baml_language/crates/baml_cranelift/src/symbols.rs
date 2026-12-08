@@ -76,6 +76,8 @@ pub(crate) struct RuntimeFuncs {
     pub string_from_utf8: RuntimeCallSpec,
     pub value_to_string: RuntimeCallSpec,
     pub value_to_string_default: RuntimeCallSpec,
+    pub stack_trace_to_string: RuntimeCallSpec,
+    pub error_context_to_string: RuntimeCallSpec,
 
     pub bytes_from_raw: RuntimeCallSpec,
     pub bytes_zeroes: RuntimeCallSpec,
@@ -126,7 +128,7 @@ pub(crate) struct RuntimeFuncs {
     pub throw: RuntimeCallSpec,
     pub rethrow: RuntimeCallSpec,
     pub preserve_error_context: RuntimeCallSpec,
-    pub panic: RuntimeCallSpec,
+    pub trap: RuntimeCallSpec,
     pub unimplemented_native_stdlib: RuntimeCallSpec,
 
     pub eprintln: RuntimeCallSpec,
@@ -137,7 +139,6 @@ pub(crate) struct RuntimeFuncs {
     pub json_parse_structural: RuntimeCallSpec,
     pub json_stringify: RuntimeCallSpec,
     pub json_stringify_structural: RuntimeCallSpec,
-    pub register_json_error_classes: RuntimeCallSpec,
 
     // ── Bigint operations ────────────────────────────────────────────────
     pub bigint_from_i64: RuntimeCallSpec,
@@ -147,7 +148,6 @@ pub(crate) struct RuntimeFuncs {
     pub bigint_neg: RuntimeCallSpec,
 
     // ── Concurrency & scheduler primitives ───────────────────────────────
-    pub register_cancelled_class: RuntimeCallSpec,
     pub shield_enter: RuntimeCallSpec,
     pub shield_exit: RuntimeCallSpec,
 
@@ -293,8 +293,8 @@ impl RuntimeFuncs {
             module,
             c_conv,
             "baml_rt_unimplemented_native_stdlib",
-            &[p, p, p],
-            &[p, p],
+            &[p, p, p, p],
+            &[],
             true,
         )?;
 
@@ -335,6 +335,9 @@ impl RuntimeFuncs {
         };
 
         Ok(Self {
+            // Called directly from C inside `baml_program_init` before any BAML
+            // frame exists (`anchor_head == NULL`); internal heap allocations in
+            // `install_well_known` root explicitly on `OSWorker::root_stack`.
             init_static_metadata: decl(
                 "baml_rt_init_static_metadata",
                 &[p, p, p, p, p, p],
@@ -376,6 +379,18 @@ impl RuntimeFuncs {
             value_to_string: decl("baml_rt_value_to_string", &[p, p, p, p], None, true)?,
             value_to_string_default: decl(
                 "baml_rt_value_to_string_default",
+                &[p, p, p, p],
+                None,
+                true,
+            )?,
+            stack_trace_to_string: decl(
+                "baml_rt_stack_trace_to_string",
+                &[p, p, p, p],
+                None,
+                true,
+            )?,
+            error_context_to_string: decl(
+                "baml_rt_error_context_to_string",
                 &[p, p, p, p],
                 None,
                 true,
@@ -467,15 +482,15 @@ impl RuntimeFuncs {
                 true,
             )?,
 
-            throw: decl("baml_rt_throw", &[p, p, p], None, false)?,
-            rethrow: decl("baml_rt_rethrow", &[p, p, p, p, p], None, false)?,
+            throw: decl("baml_rt_throw", &[p, p, p], None, true)?,
+            rethrow: decl("baml_rt_rethrow", &[p, p, p, p, p], None, true)?,
             preserve_error_context: decl(
                 "baml_rt_preserve_error_context",
                 &[p, p, p, p, p],
                 None,
                 false,
             )?,
-            panic: decl("baml_rt_panic", &[p, p, p], None, true)?,
+            trap: decl("baml_rt_trap", &[p, i8_t, p, p], None, true)?,
             unimplemented_native_stdlib,
 
             eprintln: decl("baml_rt_eprintln", &[p, p, p], None, true)?,
@@ -496,12 +511,6 @@ impl RuntimeFuncs {
                 None,
                 true,
             )?,
-            register_json_error_classes: decl(
-                "baml_rt_register_json_error_classes",
-                &[p, p, p, p],
-                None,
-                false,
-            )?,
 
             bigint_from_i64: decl("baml_rt_bigint_from_i64", &[p, p, p], None, true)?,
             bigint_from_le_bytes: decl("baml_rt_bigint_from_le_bytes", &[p, p, p, p], None, true)?,
@@ -514,12 +523,6 @@ impl RuntimeFuncs {
             bigint_cmp: decl("baml_rt_bigint_cmp", &[p, p, p, p], Some(p), false)?,
             bigint_neg: decl("baml_rt_bigint_neg", &[p, p, p, p], None, true)?,
 
-            register_cancelled_class: decl(
-                "baml_rt_register_cancelled_class",
-                &[p, p],
-                None,
-                false,
-            )?,
             shield_enter: decl("baml_rt_shield_enter", &[p], None, false)?,
             shield_exit: decl("baml_rt_shield_exit", &[p], None, false)?,
 
@@ -544,7 +547,7 @@ impl RuntimeFuncs {
                 false,
             )?,
 
-            semaphore_new: decl("baml_rt_semaphore_new", &[p, p, p, p, p], None, true)?,
+            semaphore_new: decl("baml_rt_semaphore_new", &[p, p, p, p], None, true)?,
             semaphore_capacity: decl("baml_rt_semaphore_capacity", &[p, p], Some(p), false)?,
             semaphore_active_count: decl(
                 "baml_rt_semaphore_active_count",
@@ -600,6 +603,8 @@ impl RuntimeFuncs {
             &self.string_from_utf8,
             &self.value_to_string,
             &self.value_to_string_default,
+            &self.stack_trace_to_string,
+            &self.error_context_to_string,
             &self.bytes_from_raw,
             &self.bytes_zeroes,
             &self.bytes_concat,
@@ -644,7 +649,7 @@ impl RuntimeFuncs {
             &self.virtual_field_set,
             &self.throw,
             &self.rethrow,
-            &self.panic,
+            &self.trap,
             &self.unimplemented_native_stdlib,
             &self.eprintln,
             &self.fmod,

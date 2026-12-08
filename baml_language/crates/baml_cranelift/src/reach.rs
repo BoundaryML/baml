@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use baml_base::RustDirective;
 use baml_bcu::{
-    FuncId, FuncKey, GlobalId, LocalClassDecl, LocalTypeDecl, RustFnMeta, TypeDefId,
+    FuncId, FuncKey, GlobalId, LocalClassDecl, LocalTypeDecl, RustFnMeta, TypeDefId, WellKnownType,
     mangle_rust_free_fn, mangle_rust_method,
     mir::{
         AggregateKind, AllocHeapOp, BinOp, CallHeapOp, Constant, FallibleHeapOp,
@@ -17,6 +17,7 @@ use baml_bcu::{
 };
 use baml_mir_linker::{LinkedMirProgram, PackageKind};
 use baml_type::{Literal, StructuralInterface};
+use bex2_abi::WellKnownClass;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::CompileRoots;
@@ -166,22 +167,27 @@ pub(crate) enum TypeKey {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ConcurrencyTypes {
     pub plan_class: Option<TypeDefId>,
-    pub cancelled_class: Option<TypeDefId>,
-    pub invalid_arg_class: Option<TypeDefId>,
     pub future_state_enum: Option<TypeDefId>,
     pub cancel_token_class: Option<TypeDefId>,
     pub semaphore_class: Option<TypeDefId>,
     pub permit_class: Option<TypeDefId>,
 }
 
-/// Resolved well-known `baml.json.*` error classes (`ParseError`, `DecodeError`,
-/// `SerializationError`) when present in the linked program and reachable.
-#[derive(Debug, Clone, Default)]
-#[allow(clippy::struct_field_names)]
-pub(crate) struct JsonTypes {
-    pub parse_error: Option<TypeDefId>,
-    pub decode_error: Option<TypeDefId>,
-    pub serialization_error: Option<TypeDefId>,
+/// BCU-identity table of all 23 well-known `baml.*` classes and `baml.ops.Ordering`
+/// discovered exclusively from `PackageKind::Language(LangPackage::Baml)`.
+#[derive(Debug, Clone)]
+pub(crate) struct WellKnownTypes {
+    pub classes: [Option<TypeDefId>; WellKnownClass::COUNT],
+    pub ordering_enum: Option<TypeDefId>,
+}
+
+impl Default for WellKnownTypes {
+    fn default() -> Self {
+        Self {
+            classes: [None; WellKnownClass::COUNT],
+            ordering_enum: None,
+        }
+    }
 }
 
 /// Resolved well-known `baml.ops.*` and `baml.hash.*` types discovered during
@@ -199,10 +205,10 @@ pub(crate) struct OpsTypes {
     pub binary_op_ifaces: [Option<TypeDefId>; 10],
 }
 
-/// Panic message emitted when an unimplemented non-BEP-092 builtin is invoked at runtime.
-pub(crate) fn unimplemented_builtin_panic_msg(native_key: Option<&str>) -> String {
-    let key = native_key.unwrap_or("<unknown>");
-    format!("unimplemented native builtin `{key}`")
+/// Builtin symbol name passed to `baml_rt_unimplemented_native_stdlib` for
+/// unimplemented non-BEP-092 builtins (the runtime adds the prefix).
+pub(crate) fn unimplemented_builtin_symbol(native_key: Option<&str>) -> &str {
+    native_key.unwrap_or("<unknown>")
 }
 
 /// Method names on `baml.ops.{Add..ShiftRight}` indexed by `op_tag` (`0..10`).
@@ -336,8 +342,8 @@ pub(crate) struct ReachableSet {
     pub types: Vec<TypeDefId>,
     /// Well-known `baml.*` concurrency types discovered during reachability.
     pub concurrency_types: ConcurrencyTypes,
-    /// Well-known `baml.json.*` error classes discovered during reachability.
-    pub json_types: JsonTypes,
+    /// BCU-identity well-known `baml.*` classes and `baml.ops.Ordering`.
+    pub well_known: WellKnownTypes,
     /// Well-known `baml.ops.*` / `baml.hash.*` types discovered during reachability.
     pub ops_types: OpsTypes,
     /// `true` iff any reachable `rust "<crate>"` function requires an async I/O stdlib crate.
@@ -403,12 +409,6 @@ impl ReachableSet {
     }
 }
 
-/// Static runtime panic messages always interned in `.rodata` so compiled
-/// panic traps pass real non-empty `(ptr, len)` slices to `baml_rt_panic`.
-pub(crate) const RUNTIME_PANIC_DIV_BY_ZERO: &str = "DivisionByZero: integer division by zero";
-pub(crate) const RUNTIME_PANIC_NEG_SHIFT: &str = "InvalidShift: negative shift count";
-pub(crate) const RUNTIME_PANIC_TUPLE_OOB: &str = "IndexOutOfBounds: tuple index out of bounds";
-
 /// Computes the deterministic reachable closure of `program` from `roots`.
 pub(crate) fn analyze(program: &LinkedMirProgram, roots: &CompileRoots) -> ReachableSet {
     let mut state = ReachState::new(program);
@@ -416,10 +416,13 @@ pub(crate) fn analyze(program: &LinkedMirProgram, roots: &CompileRoots) -> Reach
     // Always include `Unknown` so structural fallback rules and untyped containers have a descriptor.
     state.register_type_key(&TypeKey::Unknown);
 
-    // Always intern built-in runtime panic messages as raw `.rodata` byte slices.
-    state.register_raw_bytes(RUNTIME_PANIC_DIV_BY_ZERO.as_bytes());
-    state.register_raw_bytes(RUNTIME_PANIC_NEG_SHIFT.as_bytes());
-    state.register_raw_bytes(RUNTIME_PANIC_TUPLE_OOB.as_bytes());
+    // Unconditionally enqueue all 19 core panic, error, and catch-context classes
+    // whenever `LangPackage::Baml` is present in the linked program.
+    for &wk in WellKnownClass::CORE_PANIC_AND_ERROR {
+        if let Some(tid) = state.well_known.classes[wk.index()] {
+            state.enqueue_type(tid);
+        }
+    }
 
     // 1. Seed from explicit compile roots.
     for &fid in &roots.funcs {
@@ -909,8 +912,6 @@ fn discover_concurrency_types(program: &LinkedMirProgram) -> ConcurrencyTypes {
             let ns: Vec<&str> = td.namespace.iter().map(baml_base::Name::as_str).collect();
             match (ns.as_slice(), td.name.as_str()) {
                 (["spawn"], "Plan") => found.plan_class = Some(tid),
-                (["panics"], "Cancelled") => found.cancelled_class = Some(tid),
-                (["errors"], "InvalidArgument") => found.invalid_arg_class = Some(tid),
                 (["future"], "State") => found.future_state_enum = Some(tid),
                 (["spawn"], "CancelToken") => found.cancel_token_class = Some(tid),
                 (["sync"], "Semaphore") => found.semaphore_class = Some(tid),
@@ -922,32 +923,95 @@ fn discover_concurrency_types(program: &LinkedMirProgram) -> ConcurrencyTypes {
     found
 }
 
-fn discover_json_types(program: &LinkedMirProgram) -> JsonTypes {
-    let mut found = JsonTypes::default();
-    for pkg in &program.packages {
-        if !matches!(
-            pkg.kind,
-            PackageKind::Language(baml_base::LangPackage::Baml)
-        ) {
-            continue;
-        }
-        for raw in pkg.type_def_range.clone() {
-            let tid = TypeDefId::new(raw);
-            let (_, td) = program.type_def(tid);
-            let ns: Vec<&str> = td.namespace.iter().map(baml_base::Name::as_str).collect();
-            match (ns.as_slice(), td.name.as_str()) {
-                (["json"], "ParseError") => found.parse_error = Some(tid),
-                (["json"], "DecodeError") => found.decode_error = Some(tid),
-                (["json"], "SerializationError") => found.serialization_error = Some(tid),
-                _ => {}
+/// Reads BCU-identity well-known `baml.*` type IDs straight out of
+/// `LinkedMirProgram::well_known_types` with zero hardcoded class/namespace strings.
+fn discover_well_known(program: &LinkedMirProgram) -> WellKnownTypes {
+    let mut found = WellKnownTypes::default();
+    for &(wk, tid) in &program.well_known_types {
+        match wk {
+            WellKnownType::DivisionByZero => {
+                found.classes[WellKnownClass::DivisionByZero.index()] = Some(tid);
+            }
+            WellKnownType::IndexOutOfBounds => {
+                found.classes[WellKnownClass::IndexOutOfBounds.index()] = Some(tid);
+            }
+            WellKnownType::InvalidFieldAccess => {
+                found.classes[WellKnownClass::InvalidFieldAccess.index()] = Some(tid);
+            }
+            WellKnownType::MapKeyNotFound => {
+                found.classes[WellKnownClass::MapKeyNotFound.index()] = Some(tid);
+            }
+            WellKnownType::StackOverflow => {
+                found.classes[WellKnownClass::StackOverflow.index()] = Some(tid);
+            }
+            WellKnownType::AssertionFailed => {
+                found.classes[WellKnownClass::AssertionFailed.index()] = Some(tid);
+            }
+            WellKnownType::Unreachable => {
+                found.classes[WellKnownClass::Unreachable.index()] = Some(tid);
+            }
+            WellKnownType::Cancelled => {
+                found.classes[WellKnownClass::Cancelled.index()] = Some(tid);
+            }
+            WellKnownType::UserPanic => {
+                found.classes[WellKnownClass::UserPanic.index()] = Some(tid);
+            }
+            WellKnownType::Exit => {
+                found.classes[WellKnownClass::Exit.index()] = Some(tid);
+            }
+            WellKnownType::AllocFailure => {
+                found.classes[WellKnownClass::AllocFailure.index()] = Some(tid);
+            }
+            WellKnownType::HostUnavailable => {
+                found.classes[WellKnownClass::HostUnavailable.index()] = Some(tid);
+            }
+            WellKnownType::NegativeBitShift => {
+                found.classes[WellKnownClass::NegativeBitShift.index()] = Some(tid);
+            }
+            WellKnownType::SdkPanic => {
+                found.classes[WellKnownClass::SdkPanic.index()] = Some(tid);
+            }
+            WellKnownType::HostContractViolation => {
+                found.classes[WellKnownClass::HostContractViolation.index()] = Some(tid);
+            }
+            WellKnownType::InvalidArgument => {
+                found.classes[WellKnownClass::InvalidArgument.index()] = Some(tid);
+            }
+            WellKnownType::ErrorContext => {
+                found.classes[WellKnownClass::ErrorContext.index()] = Some(tid);
+            }
+            WellKnownType::StackTrace => {
+                found.classes[WellKnownClass::StackTrace.index()] = Some(tid);
+            }
+            WellKnownType::StackFrame => {
+                found.classes[WellKnownClass::StackFrame.index()] = Some(tid);
+            }
+            WellKnownType::JsonParseError => {
+                found.classes[WellKnownClass::JsonParseError.index()] = Some(tid);
+            }
+            WellKnownType::JsonDecodeError => {
+                found.classes[WellKnownClass::JsonDecodeError.index()] = Some(tid);
+            }
+            WellKnownType::JsonSerializationError => {
+                found.classes[WellKnownClass::JsonSerializationError.index()] = Some(tid);
+            }
+            WellKnownType::DefaultHasher => {
+                found.classes[WellKnownClass::DefaultHasher.index()] = Some(tid);
+            }
+            WellKnownType::OrderingEnum => {
+                found.ordering_enum = Some(tid);
             }
         }
     }
     found
 }
 
-fn discover_ops_types(program: &LinkedMirProgram) -> OpsTypes {
-    let mut found = OpsTypes::default();
+fn discover_ops_types(program: &LinkedMirProgram, well_known: &WellKnownTypes) -> OpsTypes {
+    let mut found = OpsTypes {
+        ordering_enum: well_known.ordering_enum,
+        default_hasher_class: well_known.classes[WellKnownClass::DefaultHasher.index()],
+        ..OpsTypes::default()
+    };
     for pkg in &program.packages {
         if !matches!(
             pkg.kind,
@@ -960,11 +1024,9 @@ fn discover_ops_types(program: &LinkedMirProgram) -> OpsTypes {
             let (_, td) = program.type_def(tid);
             let ns: Vec<&str> = td.namespace.iter().map(baml_base::Name::as_str).collect();
             match (ns.as_slice(), td.name.as_str()) {
-                (["ops"], "Ordering") => found.ordering_enum = Some(tid),
                 (["ops"], "Compare") => found.compare_iface = Some(tid),
                 ([], "Hash") => found.hash_iface = Some(tid),
                 (["hash"], "Hasher") => found.hasher_iface = Some(tid),
-                (["hash"], "DefaultHasher") => found.default_hasher_class = Some(tid),
                 (["ops"], "Add") => found.binary_op_ifaces[0] = Some(tid),
                 (["ops"], "Subtract") => found.binary_op_ifaces[1] = Some(tid),
                 (["ops"], "Multiply") => found.binary_op_ifaces[2] = Some(tid),
@@ -1000,7 +1062,7 @@ fn discover_ops_types(program: &LinkedMirProgram) -> OpsTypes {
 struct ReachState<'a> {
     program: &'a LinkedMirProgram,
     concurrency_types: ConcurrencyTypes,
-    json_types: JsonTypes,
+    well_known: WellKnownTypes,
     ops_types: OpsTypes,
     needs_native_async: bool,
     seeded_panics_for_native: bool,
@@ -1027,12 +1089,12 @@ struct ReachState<'a> {
 impl<'a> ReachState<'a> {
     fn new(program: &'a LinkedMirProgram) -> Self {
         let concurrency_types = discover_concurrency_types(program);
-        let json_types = discover_json_types(program);
-        let ops_types = discover_ops_types(program);
+        let well_known = discover_well_known(program);
+        let ops_types = discover_ops_types(program, &well_known);
         Self {
             program,
             concurrency_types,
-            json_types,
+            well_known,
             ops_types,
             needs_native_async: false,
             seeded_panics_for_native: false,
@@ -1056,21 +1118,15 @@ impl<'a> ReachState<'a> {
         }
     }
 
-    fn enqueue_cancelled_class(&mut self) {
-        if let Some(tid) = self.concurrency_types.cancelled_class {
-            self.enqueue_type(tid);
-        }
-    }
-
     fn enqueue_json_error_classes(&mut self) {
-        if let Some(tid) = self.json_types.parse_error {
-            self.enqueue_type(tid);
-        }
-        if let Some(tid) = self.json_types.decode_error {
-            self.enqueue_type(tid);
-        }
-        if let Some(tid) = self.json_types.serialization_error {
-            self.enqueue_type(tid);
+        for wk in [
+            WellKnownClass::JsonParseError,
+            WellKnownClass::JsonDecodeError,
+            WellKnownClass::JsonSerializationError,
+        ] {
+            if let Some(tid) = self.well_known.classes[wk.index()] {
+                self.enqueue_type(tid);
+            }
         }
     }
 
@@ -1091,8 +1147,8 @@ impl<'a> ReachState<'a> {
                 let dispatch = classify_bep092_dispatch(self.program, *pkg_idx, lf, rust_meta);
                 let external_crate = match dispatch {
                     Bep092Dispatch::NotBep092 => {
-                        let msg = unimplemented_builtin_panic_msg(native_key__vm_only.as_deref());
-                        self.register_raw_bytes(msg.as_bytes());
+                        let sym = unimplemented_builtin_symbol(native_key__vm_only.as_deref());
+                        self.register_raw_bytes(sym.as_bytes());
                         return;
                     }
                     Bep092Dispatch::RuntimeBuiltin => None,
@@ -1111,7 +1167,6 @@ impl<'a> ReachState<'a> {
                     }
                     if rust_meta.directives.has(RustDirective::Async) {
                         self.needs_native_async = true;
-                        self.enqueue_cancelled_class();
                     }
                     if !self.seeded_panics_for_native {
                         self.seeded_panics_for_native = true;
@@ -1147,8 +1202,8 @@ impl<'a> ReachState<'a> {
                 native_key__vm_only,
                 ..
             } => {
-                let msg = unimplemented_builtin_panic_msg(native_key__vm_only.as_deref());
-                self.register_raw_bytes(msg.as_bytes());
+                let sym = unimplemented_builtin_symbol(native_key__vm_only.as_deref());
+                self.register_raw_bytes(sym.as_bytes());
             }
         }
     }
@@ -1197,7 +1252,6 @@ impl<'a> ReachState<'a> {
             "std_toml" => {
                 self.enqueue_baml_types_matching(|ns, name| {
                     ns == ["toml"]
-                        || (ns == ["errors"] && name == "InvalidArgument")
                         || (ns == ["time"]
                             && matches!(
                                 name,
@@ -1845,7 +1899,6 @@ impl<'a> ReachState<'a> {
             },
             InlineHeapOp::Alloc(sub) => match sub {
                 AllocHeapOp::CancelTokenNew | AllocHeapOp::CancelTokenAny => {
-                    self.enqueue_cancelled_class();
                     if let Some(tid) = self.concurrency_types.cancel_token_class {
                         self.enqueue_type(tid);
                     }
@@ -1892,16 +1945,7 @@ impl<'a> ReachState<'a> {
         match op {
             CallHeapOp::Fallible(sub) => match sub {
                 FallibleHeapOp::SemaphoreNew => {
-                    self.enqueue_cancelled_class();
                     if let Some(tid) = self.concurrency_types.semaphore_class {
-                        self.enqueue_type(tid);
-                    }
-                    if let Some(tid) = self.concurrency_types.invalid_arg_class {
-                        self.enqueue_type(tid);
-                    }
-                }
-                FallibleHeapOp::ArrayInsert | FallibleHeapOp::ArraySplice => {
-                    if let Some(tid) = self.concurrency_types.invalid_arg_class {
                         self.enqueue_type(tid);
                     }
                 }
@@ -1948,6 +1992,8 @@ impl<'a> ReachState<'a> {
                 }
                 FallibleHeapOp::ArrayPrimitiveSort
                 | FallibleHeapOp::StringFromUtf8
+                | FallibleHeapOp::ArrayInsert
+                | FallibleHeapOp::ArraySplice
                 | FallibleHeapOp::ArrayJoin
                 | FallibleHeapOp::MapHas
                 | FallibleHeapOp::MapGet
@@ -1964,16 +2010,14 @@ impl<'a> ReachState<'a> {
                 | FallibleHeapOp::EqualsEquals => {}
             },
             CallHeapOp::Suspend(sub) => match sub {
-                SuspendHeapOp::SysSleep
-                | SuspendHeapOp::SyncWait
-                | SuspendHeapOp::SyncWaitPermit
-                | SuspendHeapOp::AwaitAny => {
-                    self.enqueue_cancelled_class();
-                }
                 SuspendHeapOp::CallHostValue => {
                     self.register_raw_bytes(sub.name().as_bytes());
                 }
-                SuspendHeapOp::TaskReport
+                SuspendHeapOp::SysSleep
+                | SuspendHeapOp::SyncWait
+                | SuspendHeapOp::SyncWaitPermit
+                | SuspendHeapOp::AwaitAny
+                | SuspendHeapOp::TaskReport
                 | SuspendHeapOp::TaskStack
                 | SuspendHeapOp::SysCollectGarbage => {}
             },
@@ -2068,15 +2112,12 @@ impl<'a> ReachState<'a> {
                 self.visit_operand(context);
             }
             Terminator::Spawn { plan, .. } => {
-                self.enqueue_cancelled_class();
                 if let Some(tid) = self.concurrency_types.plan_class {
                     self.enqueue_type(tid);
                 }
                 self.visit_operand(plan);
             }
-            Terminator::Await { .. } => {
-                self.enqueue_cancelled_class();
-            }
+            Terminator::Await { .. } => {}
             Terminator::HeapCall {
                 op,
                 type_args,
@@ -2269,14 +2310,6 @@ impl<'a> ReachState<'a> {
                 .concurrency_types
                 .plan_class
                 .filter(|t| self.seen_types.contains(t)),
-            cancelled_class: self
-                .concurrency_types
-                .cancelled_class
-                .filter(|t| self.seen_types.contains(t)),
-            invalid_arg_class: self
-                .concurrency_types
-                .invalid_arg_class
-                .filter(|t| self.seen_types.contains(t)),
             future_state_enum: self
                 .concurrency_types
                 .future_state_enum
@@ -2295,18 +2328,14 @@ impl<'a> ReachState<'a> {
                 .filter(|t| self.seen_types.contains(t)),
         };
 
-        let json_types = JsonTypes {
-            parse_error: self
-                .json_types
-                .parse_error
-                .filter(|t| self.seen_types.contains(t)),
-            decode_error: self
-                .json_types
-                .decode_error
-                .filter(|t| self.seen_types.contains(t)),
-            serialization_error: self
-                .json_types
-                .serialization_error
+        let well_known = WellKnownTypes {
+            classes: self
+                .well_known
+                .classes
+                .map(|opt| opt.filter(|t| self.seen_types.contains(t))),
+            ordering_enum: self
+                .well_known
+                .ordering_enum
                 .filter(|t| self.seen_types.contains(t)),
         };
 
@@ -2405,7 +2434,7 @@ impl<'a> ReachState<'a> {
             raw_func_values,
             types,
             concurrency_types,
-            json_types,
+            well_known,
             ops_types,
             needs_io_runtime,
             needed_rust_crates: self.needed_rust_crates,

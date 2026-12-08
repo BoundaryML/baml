@@ -33,5 +33,5 @@ pub use mir::RustFnMeta;
 pub use module::{
     BcuModule, BcuValidationError, FuncKey, LocalClassDecl, LocalClassField, LocalEnumDecl,
     LocalEnumVariant, LocalFunc, LocalGlobal, LocalInterfaceDecl, LocalInterfaceField,
-    LocalInterfaceMethod, LocalTypeDecl, LocalTypeDef, RustClassMeta,
+    LocalInterfaceMethod, LocalTypeDecl, LocalTypeDef, RustClassMeta, WellKnownType,
 };

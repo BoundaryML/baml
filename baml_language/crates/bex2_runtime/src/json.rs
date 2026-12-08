@@ -14,10 +14,10 @@ use std::{
 
 use baml_type::{Literal, Name, QualifiedTypeName, RealizedTy, TyTemplate};
 use bex2_abi::{
-    OSWorker, TAG_OBJ_GENERIC, array_storage_data_ptr, enum_variant_to_value, instance_slots_ptr,
-    lookup_class_from_json, lookup_class_to_json, map_entries_hashes_ptr_raw,
-    map_entries_records_ptr, tuple_data_ptr, value_as_raw_ptr, value_from_parts, value_layout,
-    value_to_parts,
+    OSWorker, RtError, TAG_OBJ_GENERIC, WellKnownClass, array_storage_data_ptr,
+    enum_variant_to_value, instance_slots_ptr, lookup_class_from_json, lookup_class_to_json,
+    map_entries_hashes_ptr_raw, map_entries_records_ptr, tuple_data_ptr, value_as_raw_ptr,
+    value_from_parts, value_layout, value_to_parts,
 };
 use bex2_heap_types::{
     ArrayObject, ClassKind, ClassObject, EnumObject, EnumVariantObject, InstanceObject,
@@ -1127,7 +1127,9 @@ unsafe fn extract_decode_error_instance(worker: &OSWorker, exc: Value) -> Option
     if unsafe { value_layout(exc) } != Some(ObjectLayout::Instance) {
         return None;
     }
-    let decode_cls = worker.runtime().json_decode_error_class()?;
+    let decode_cls = worker
+        .runtime()
+        .well_known_class(WellKnownClass::JsonDecodeError)?;
     let raw = value_as_raw_ptr(exc);
     let inst = unsafe { ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
     let inst_ref = unsafe { inst.as_ref() };
@@ -1655,120 +1657,26 @@ unsafe fn value_to_serde_json_depth(
 }
 
 // ============================================================================
-// Typed JSON Error Class Registration & Construction
+// Typed JSON Error Construction
 // ============================================================================
 
-/// Registers the static [`ClassObject`] pointers for
-/// `baml.json.{ParseError, DecodeError, SerializationError}` during `baml_program_init`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_register_json_error_classes(
-    worker: *mut OSWorker,
-    parse_cls: Option<ThinPtr<ClassObject>>,
-    decode_cls: Option<ThinPtr<ClassObject>>,
-    ser_cls: Option<ThinPtr<ClassObject>>,
-) {
-    if !worker.is_null() {
-        let rt = unsafe { (&*worker).runtime() };
-        rt.set_json_parse_error_class(parse_cls);
-        rt.set_json_decode_error_class(decode_cls);
-        rt.set_json_serialization_error_class(ser_cls);
-    }
+fn throw_json_parse_error(w: &mut OSWorker, message: &str) {
+    w.throw_error(RtError::JsonParseError(message));
 }
 
-unsafe fn throw_json_parse_error(w: &mut OSWorker, message: &str) {
-    let Some(cls) = w.runtime().json_parse_error_class() else {
-        w.throw_message(&format!("JsonParseError: {message}"));
-        return;
-    };
-    let cls_ref = unsafe { cls.as_ref() };
-    if *cls_ref.field_count() < 1 {
-        w.throw_message(&format!("JsonParseError: {message}"));
-        return;
-    }
-    let mark = w.root_mark();
-    let inst = unsafe { w.alloc_instance_val(cls) };
-    let r_inst = w.push_root(inst);
-    let msg_val = w.alloc_string_val(message);
-    let live_inst = w.get_root(r_inst);
-    let raw = value_as_raw_ptr(live_inst);
-    let type_args = usize::from(*cls_ref.type_args());
-    w.heap().store_slot(
-        w.no_gc(),
-        unsafe { &*instance_slots_ptr(raw).add(type_args) },
-        msg_val,
-    );
-    w.set_exception(live_inst);
-    w.pop_roots_to(mark);
+fn throw_json_decode_error(w: &mut OSWorker, err: &DecodeErr) {
+    w.throw_error(RtError::JsonDecodeError {
+        message: &err.message,
+        path: &err.path,
+    });
 }
 
-unsafe fn throw_json_decode_error(w: &mut OSWorker, err: DecodeErr) {
-    let Some(cls) = w.runtime().json_decode_error_class() else {
-        w.throw_message(&format!("JsonParseError: {}", err.into_display_string()));
-        return;
-    };
-    let cls_ref = unsafe { cls.as_ref() };
-    if *cls_ref.field_count() < 2 {
-        w.throw_message(&format!("JsonParseError: {}", err.into_display_string()));
-        return;
-    }
-    let mark = w.root_mark();
-    let inst = unsafe { w.alloc_instance_val(cls) };
-    let r_inst = w.push_root(inst);
-    let msg_val = w.alloc_string_val(&err.message);
-    let r_msg = w.push_root(msg_val);
-    let path_val = w.alloc_string_val(&err.path);
-    let live_inst = w.get_root(r_inst);
-    let live_msg = w.get_root(r_msg);
-    let raw = value_as_raw_ptr(live_inst);
-    let type_args = usize::from(*cls_ref.type_args());
-    unsafe {
-        let slots = instance_slots_ptr(raw).add(type_args);
-        let no_gc = w.no_gc();
-        w.heap().store_slot(no_gc, &*slots, live_msg);
-        w.heap().store_slot(no_gc, &*slots.add(1), path_val);
-    }
-    w.set_exception(live_inst);
-    w.pop_roots_to(mark);
-}
-
-unsafe fn throw_json_serialization_error(w: &mut OSWorker, err: SerializeErr) {
-    let Some(cls) = w.runtime().json_serialization_error_class() else {
-        w.throw_message(&format!(
-            "JsonStringifyError: {}",
-            err.into_display_string()
-        ));
-        return;
-    };
-    let cls_ref = unsafe { cls.as_ref() };
-    if *cls_ref.field_count() < 3 {
-        w.throw_message(&format!(
-            "JsonStringifyError: {}",
-            err.into_display_string()
-        ));
-        return;
-    }
-    let mark = w.root_mark();
-    let inst = unsafe { w.alloc_instance_val(cls) };
-    let r_inst = w.push_root(inst);
-    let msg_val = w.alloc_string_val(&err.message);
-    let r_msg = w.push_root(msg_val);
-    let path_val = w.alloc_string_val(&err.path);
-    let r_path = w.push_root(path_val);
-    let reason_val = w.alloc_string_val(err.reason);
-    let live_inst = w.get_root(r_inst);
-    let live_msg = w.get_root(r_msg);
-    let live_path = w.get_root(r_path);
-    let raw = value_as_raw_ptr(live_inst);
-    let type_args = usize::from(*cls_ref.type_args());
-    unsafe {
-        let slots = instance_slots_ptr(raw).add(type_args);
-        let no_gc = w.no_gc();
-        w.heap().store_slot(no_gc, &*slots, live_msg);
-        w.heap().store_slot(no_gc, &*slots.add(1), live_path);
-        w.heap().store_slot(no_gc, &*slots.add(2), reason_val);
-    }
-    w.set_exception(live_inst);
-    w.pop_roots_to(mark);
+fn throw_json_serialization_error(w: &mut OSWorker, err: &SerializeErr) {
+    w.throw_error(RtError::JsonSerializationError {
+        message: &err.message,
+        path: &err.path,
+        reason: err.reason,
+    });
 }
 
 // ============================================================================
@@ -1787,7 +1695,7 @@ pub unsafe extern "C" fn baml_rt_json_parse(
     let w = unsafe { &mut *worker };
     let json_str = value_from_parts(json_hdr, json_pay);
     let Some(raw) = (unsafe { read_str(json_str) }) else {
-        unsafe { throw_json_parse_error(w, "expected string input") };
+        throw_json_parse_error(w, "expected string input");
         if !out.is_null() {
             unsafe { *out = Value::NULL };
         }
@@ -1797,11 +1705,11 @@ pub unsafe extern "C" fn baml_rt_json_parse(
     let res = match unsafe { parse_json_value_typed(w, &owned, ty, false) } {
         Ok(val) => val,
         Err(ParseOrDecodeErr::Parse(msg)) => {
-            unsafe { throw_json_parse_error(w, &msg) };
+            throw_json_parse_error(w, &msg);
             Value::NULL
         }
         Err(ParseOrDecodeErr::Decode(err)) => {
-            unsafe { throw_json_decode_error(w, err) };
+            throw_json_decode_error(w, &err);
             Value::NULL
         }
     };
@@ -1823,7 +1731,7 @@ pub unsafe extern "C" fn baml_rt_json_parse_structural(
     let w = unsafe { &mut *worker };
     let json_str = value_from_parts(json_hdr, json_pay);
     let Some(raw) = (unsafe { read_str(json_str) }) else {
-        unsafe { throw_json_parse_error(w, "expected string input") };
+        throw_json_parse_error(w, "expected string input");
         if !out.is_null() {
             unsafe { *out = Value::NULL };
         }
@@ -1833,11 +1741,11 @@ pub unsafe extern "C" fn baml_rt_json_parse_structural(
     let res = match unsafe { parse_json_value_typed(w, &owned, ty, true) } {
         Ok(val) => val,
         Err(ParseOrDecodeErr::Parse(msg)) => {
-            unsafe { throw_json_parse_error(w, &msg) };
+            throw_json_parse_error(w, &msg);
             Value::NULL
         }
         Err(ParseOrDecodeErr::Decode(err)) => {
-            unsafe { throw_json_decode_error(w, err) };
+            throw_json_decode_error(w, &err);
             Value::NULL
         }
     };
@@ -1861,7 +1769,7 @@ pub unsafe extern "C" fn baml_rt_json_stringify(
     } {
         Ok(s) => w.alloc_string_val(&s),
         Err(err) => {
-            unsafe { throw_json_serialization_error(w, err) };
+            throw_json_serialization_error(w, &err);
             Value::NULL
         }
     };
@@ -1886,7 +1794,7 @@ pub unsafe extern "C" fn baml_rt_json_stringify_structural(
     } {
         Ok(s) => w.alloc_string_val(&s),
         Err(err) => {
-            unsafe { throw_json_serialization_error(w, err) };
+            throw_json_serialization_error(w, &err);
             Value::NULL
         }
     };

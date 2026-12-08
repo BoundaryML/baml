@@ -10,10 +10,11 @@ use std::{
     ptr::{self, NonNull},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicPtr, Ordering},
+        atomic::{AtomicBool, AtomicPtr, Ordering},
     },
 };
 
+use baml_type::TyTemplate;
 use bex2_heap::{
     Heap, INITIAL_SPACE_SIZE, MUTATOR_ANCHOR_HEAD_OFFSET, MUTATOR_CARD_TABLE_BIAS_OFFSET,
     MUTATOR_STACK_LIMIT_OFFSET, MUTATOR_TLAB_BUMP_OFFSET, MUTATOR_TLAB_LIMIT_OFFSET, Mutator,
@@ -21,16 +22,20 @@ use bex2_heap::{
     StackMaps, class_alloc_size, instance_to_value, rust_instance_to_value,
 };
 use bex2_heap_types::{
-    ArenaList, ArenaMap, CalleeLayout, CellObject, ClassAttributes, ClassKind, ClassObject,
-    EntryPoint, EnumObject, FunctionIdentity, InstanceObject, Object, ObjectLayout, PackageKind,
-    PackageObject, RawFunctionObject, RawFunctionTypeParam, RustInstanceData, RustPayloadKind,
-    SharedStr, Task, ThinArc, ThinPtr, TombstoneObject, TypeObject, TypeTag, Value, write_header,
+    ArenaList, ArenaMap, CalleeLayout, CellObject, ClassAttributes, ClassField,
+    ClassFieldAttributes, ClassKind, ClassObject, EntryPoint, EnumObject, FunctionIdentity,
+    InstanceObject, Object, ObjectLayout, PackageKind, PackageObject, RawFunctionObject,
+    RawFunctionTypeParam, RustInstanceData, RustPayloadKind, SharedStr, Task, ThinArc, ThinPtr,
+    TombstoneObject, TypeObject, TypeTag, Value, write_header,
 };
 
-use crate::abi::{
-    TAG_OBJ_ARRAY, TAG_OBJ_BIGINT, TAG_OBJ_BYTES, TAG_OBJ_CELL, TAG_OBJ_FUNCTION, TAG_OBJ_FUTURE,
-    TAG_OBJ_GENERIC, TAG_OBJ_MAP, TAG_OBJ_STRING, TAG_OBJ_TUPLE, UnwindTable, lookup_class_cleanup,
-    value_layout,
+use crate::{
+    abi::{
+        TAG_OBJ_ARRAY, TAG_OBJ_BIGINT, TAG_OBJ_BYTES, TAG_OBJ_CELL, TAG_OBJ_FUNCTION,
+        TAG_OBJ_FUTURE, TAG_OBJ_GENERIC, TAG_OBJ_MAP, TAG_OBJ_STRING, TAG_OBJ_TUPLE, UnwindTable,
+        lookup_class_cleanup, value_layout,
+    },
+    static_meta::WellKnownClass,
 };
 
 /// Allocates a minimal 0-field `ClassKind::RUST` sentinel [`ClassObject`] inside
@@ -75,6 +80,81 @@ fn alloc_anonymous_rust_class(heap: &Heap) -> ThinPtr<ClassObject> {
     cls_ptr
 }
 
+/// Allocates a minimal arena-owned [`ClassObject`] for a [`WellKnownClass`] when
+/// running bare Rust unit tests that did not materialize stdlib metadata.
+fn alloc_synthetic_well_known_class(heap: &Heap, wk: WellKnownClass) -> ThinPtr<ClassObject> {
+    let fields = wk.field_names();
+    let cls_size = class_alloc_size(fields.len());
+    let mut sizer = PackageArenaSizer::new();
+    sizer.reserve_unsized_object::<ClassObject>(cls_size);
+    let mut builder = PackageArenaBuilder::with_capacity(sizer.finish());
+
+    let (ns, name) = wk.baml_path();
+    let mut kind = ClassKind::empty();
+    if wk.is_panic() {
+        kind |= ClassKind::PANIC;
+    }
+    if wk.is_rust() {
+        kind |= ClassKind::RUST;
+    }
+    let field_count = u16::try_from(fields.len()).expect("well-known field count fits in u16");
+    // Synthetic non-colliding nominal tag above `CLASS_BASE`.
+    let synth_tag = TypeTag::from_raw(0x7FFF_FF00 + wk.index() as u64);
+
+    let raw = builder.reserve_unsized_slot(cls_size).as_ptr();
+    #[allow(clippy::ptr_as_ptr)]
+    let prefix =
+        ptr::slice_from_raw_parts_mut(raw.cast::<TombstoneObject>(), 0) as *mut ClassObject;
+    let cls_ptr = unsafe {
+        write_header(raw, ObjectLayout::Class);
+        (&raw mut (*prefix).field_count).write(field_count);
+        (&raw mut (*prefix).type_args).write(0);
+        (&raw mut (*prefix).kind).write(kind);
+        (&raw mut (*prefix).type_tag).write(synth_tag);
+        (&raw mut (*prefix).name).write(SharedStr::from(name));
+        (&raw mut (*prefix).package).write(None);
+        (&raw mut (*prefix).namespace_path).write(Some(SharedStr::from(ns)));
+        (&raw mut (*prefix).methods).write(ArenaMap::empty());
+        (&raw mut (*prefix).cleanup).write(None);
+        (&raw mut (*prefix).attrs).write(ClassAttributes {
+            description: None,
+            alias: None,
+            stream_done: false,
+            redact: false,
+            other: (),
+        });
+        (&raw mut (*prefix).rust_payload).write(RustPayloadKind::None);
+        let fields_ptr = (&raw mut (*prefix).fields).cast::<ClassField>();
+        for (fi, &fname) in fields.iter().enumerate() {
+            fields_ptr.add(fi).write(ClassField {
+                name: SharedStr::from(fname),
+                ty: TyTemplate::Unknown,
+                docstring: None,
+                attrs: ClassFieldAttributes {
+                    description: None,
+                    alias: None,
+                    skip: false,
+                    stream_done: false,
+                    must_exist: false,
+                    json_rename: None,
+                    json_flatten: false,
+                    json_fallback: false,
+                    json_omit_null: false,
+                    redact: false,
+                    other: (),
+                },
+            });
+        }
+        let ptr = ThinPtr::<ClassObject>::from_addr(NonNull::new_unchecked(raw.cast()));
+        builder.register_object_drop(ptr.cast::<Object>());
+        ptr
+    };
+
+    let arena = builder.finish();
+    unsafe { heap.register_owned_arena(arena, None) };
+    cls_ptr
+}
+
 /// Default post-STW cleanup callback installed by [`Runtime`]: looks up
 /// `ClassObject::methods[cleanup_method_index]` and invokes the compiled
 /// [`crate::CleanupFn`] with `(worker_raw, instance_ptr)`.
@@ -89,7 +169,8 @@ unsafe fn run_class_cleanup_callback(
     }
 }
 
-/// Stop-The-World GC root visitor for [`Runtime::globals`].
+/// Stop-The-World GC root visitor for [`Runtime::globals`] and the pre-allocated
+/// [`Runtime::stack_overflow_pair`].
 unsafe fn visit_runtime_globals(context: *const c_void, visitor: &mut dyn RootVisitor) {
     if context.is_null() {
         return;
@@ -99,32 +180,25 @@ unsafe fn visit_runtime_globals(context: *const c_void, visitor: &mut dyn RootVi
     for slot in globals.iter_mut() {
         unsafe { visitor.visit_value(ptr::from_mut(slot), false) };
     }
+    let so_pair = unsafe { &mut *rt.stack_overflow_pair.get() };
+    unsafe {
+        visitor.visit_value(&raw mut so_pair[0], false);
+        visitor.visit_value(&raw mut so_pair[1], false);
+    }
 }
 
-/// Well-known builtin class and enum descriptors registered once during `$init`
-/// / static metadata materialization and read lock-free thereafter.
+/// Well-known builtin class and enum descriptors registered once during
+/// static metadata materialization and read lock-free thereafter.
 pub struct WellKnownClasses {
-    pub cancelled: AtomicPtr<u8>,
-    pub json_parse_error: AtomicPtr<u8>,
-    pub json_decode_error: AtomicPtr<u8>,
-    pub json_serialization_error: AtomicPtr<u8>,
-    pub invalid_argument: AtomicPtr<u8>,
+    pub classes: [AtomicPtr<u8>; WellKnownClass::COUNT],
     pub ordering_enum: AtomicPtr<u8>,
-    pub default_hasher: AtomicPtr<u8>,
-    pub user_panic: AtomicPtr<u8>,
 }
 
 impl WellKnownClasses {
     pub const fn new() -> Self {
         Self {
-            cancelled: AtomicPtr::new(ptr::null_mut()),
-            json_parse_error: AtomicPtr::new(ptr::null_mut()),
-            json_decode_error: AtomicPtr::new(ptr::null_mut()),
-            json_serialization_error: AtomicPtr::new(ptr::null_mut()),
-            invalid_argument: AtomicPtr::new(ptr::null_mut()),
+            classes: [const { AtomicPtr::new(ptr::null_mut()) }; WellKnownClass::COUNT],
             ordering_enum: AtomicPtr::new(ptr::null_mut()),
-            default_hasher: AtomicPtr::new(ptr::null_mut()),
-            user_panic: AtomicPtr::new(ptr::null_mut()),
         }
     }
 }
@@ -145,6 +219,12 @@ pub struct Runtime {
     pub scheduler: AtomicPtr<c_void>,
     pub well_known: WellKnownClasses,
     globals: UnsafeCell<Box<[Value]>>,
+    /// Pre-allocated `(StackOverflow, Context)` pair for zero-allocation stack
+    /// overflow reporting (`NB-70` + `NB-18`), forwarded in-place by STW GC.
+    stack_overflow_pair: UnsafeCell<[Value; 2]>,
+    stack_overflow_ready: AtomicBool,
+    stack_overflow_init_lock: Mutex<()>,
+    synthetic_well_known_lock: Mutex<()>,
     anonymous_rust_class: ThinPtr<ClassObject>,
     synthetic_closure_fns: Mutex<HashMap<(u32, u32), ThinPtr<RawFunctionObject>>>,
 }
@@ -212,6 +292,10 @@ impl Runtime {
             scheduler: AtomicPtr::new(ptr::null_mut()),
             well_known: WellKnownClasses::new(),
             globals: UnsafeCell::new(globals),
+            stack_overflow_pair: UnsafeCell::new([Value::NULL, Value::NULL]),
+            stack_overflow_ready: AtomicBool::new(false),
+            stack_overflow_init_lock: Mutex::new(()),
+            synthetic_well_known_lock: Mutex::new(()),
             anonymous_rust_class,
             synthetic_closure_fns: Mutex::new(HashMap::new()),
         });
@@ -293,64 +377,39 @@ impl Runtime {
         func
     }
 
-    /// Returns the registered `baml.panics.Cancelled` class, if any.
+    /// Returns the registered [`ClassObject`] for `kind`, if materialized.
     #[inline]
-    pub fn cancelled_class(&self) -> Option<ThinPtr<ClassObject>> {
-        load_class_ptr(&self.well_known.cancelled)
+    pub fn well_known_class(&self, kind: WellKnownClass) -> Option<ThinPtr<ClassObject>> {
+        load_class_ptr(&self.well_known.classes[kind.index()])
     }
 
-    /// Registers the `baml.panics.Cancelled` class.
+    /// Registers the [`ClassObject`] for `kind`.
     #[inline]
-    pub fn set_cancelled_class(&self, cls: Option<ThinPtr<ClassObject>>) {
-        store_class_ptr(&self.well_known.cancelled, cls);
+    pub fn set_well_known_class(&self, kind: WellKnownClass, cls: Option<ThinPtr<ClassObject>>) {
+        store_class_ptr(&self.well_known.classes[kind.index()], cls);
     }
 
-    /// Returns the registered `baml.json.ParseError` class, if any.
+    /// Returns the registered [`ClassObject`] for `kind` on the lock-free fast
+    /// path, lazily synthesizing an arena-owned fallback ONLY for bare Rust
+    /// unit tests that did not materialize stdlib metadata.
     #[inline]
-    pub fn json_parse_error_class(&self) -> Option<ThinPtr<ClassObject>> {
-        load_class_ptr(&self.well_known.json_parse_error)
+    pub fn resolve_or_synth_well_known(&self, kind: WellKnownClass) -> ThinPtr<ClassObject> {
+        if let Some(cls) = self.well_known_class(kind) {
+            return cls;
+        }
+        self.synth_well_known_slow(kind)
     }
 
-    /// Registers the `baml.json.ParseError` class.
-    #[inline]
-    pub fn set_json_parse_error_class(&self, cls: Option<ThinPtr<ClassObject>>) {
-        store_class_ptr(&self.well_known.json_parse_error, cls);
-    }
-
-    /// Returns the registered `baml.json.DecodeError` class, if any.
-    #[inline]
-    pub fn json_decode_error_class(&self) -> Option<ThinPtr<ClassObject>> {
-        load_class_ptr(&self.well_known.json_decode_error)
-    }
-
-    /// Registers the `baml.json.DecodeError` class.
-    #[inline]
-    pub fn set_json_decode_error_class(&self, cls: Option<ThinPtr<ClassObject>>) {
-        store_class_ptr(&self.well_known.json_decode_error, cls);
-    }
-
-    /// Returns the registered `baml.json.SerializationError` class, if any.
-    #[inline]
-    pub fn json_serialization_error_class(&self) -> Option<ThinPtr<ClassObject>> {
-        load_class_ptr(&self.well_known.json_serialization_error)
-    }
-
-    /// Registers the `baml.json.SerializationError` class.
-    #[inline]
-    pub fn set_json_serialization_error_class(&self, cls: Option<ThinPtr<ClassObject>>) {
-        store_class_ptr(&self.well_known.json_serialization_error, cls);
-    }
-
-    /// Returns the registered `baml.errors.InvalidArgument` class, if any.
-    #[inline]
-    pub fn invalid_argument_class(&self) -> Option<ThinPtr<ClassObject>> {
-        load_class_ptr(&self.well_known.invalid_argument)
-    }
-
-    /// Registers the `baml.errors.InvalidArgument` class.
-    #[inline]
-    pub fn set_invalid_argument_class(&self, cls: Option<ThinPtr<ClassObject>>) {
-        store_class_ptr(&self.well_known.invalid_argument, cls);
+    #[cold]
+    #[inline(never)]
+    fn synth_well_known_slow(&self, kind: WellKnownClass) -> ThinPtr<ClassObject> {
+        let _guard = self.synthetic_well_known_lock.lock().unwrap();
+        if let Some(cls) = self.well_known_class(kind) {
+            return cls;
+        }
+        let cls = alloc_synthetic_well_known_class(&self.heap, kind);
+        self.set_well_known_class(kind, Some(cls));
+        cls
     }
 
     /// Returns the registered `baml.ops.Ordering` enum, if any.
@@ -365,28 +424,37 @@ impl Runtime {
         store_enum_ptr(&self.well_known.ordering_enum, en);
     }
 
-    /// Returns the registered `baml.hash.DefaultHasher` class, if any.
+    /// Returns `true` if the pre-allocated `(StackOverflow, Context)` pair has
+    /// already been installed on this runtime.
     #[inline]
-    pub fn default_hasher_class(&self) -> Option<ThinPtr<ClassObject>> {
-        load_class_ptr(&self.well_known.default_hasher)
+    pub fn has_stack_overflow_pair(&self) -> bool {
+        self.stack_overflow_ready.load(Ordering::Acquire)
     }
 
-    /// Registers the `baml.hash.DefaultHasher` class.
+    /// Returns the pre-allocated `(StackOverflow, Context)` pair with zero
+    /// allocations, GC, or locks.
     #[inline]
-    pub fn set_default_hasher_class(&self, cls: Option<ThinPtr<ClassObject>>) {
-        store_class_ptr(&self.well_known.default_hasher, cls);
+    pub fn stack_overflow_pair(&self) -> Option<(Value, Value)> {
+        if !self.stack_overflow_ready.load(Ordering::Acquire) {
+            return None;
+        }
+        let pair = unsafe { *self.stack_overflow_pair.get() };
+        Some((pair[0], pair[1]))
     }
 
-    /// Returns the registered `baml.panics.UserPanic` class, if any.
-    #[inline]
-    pub fn user_panic_class(&self) -> Option<ThinPtr<ClassObject>> {
-        load_class_ptr(&self.well_known.user_panic)
-    }
-
-    /// Registers the `baml.panics.UserPanic` class.
-    #[inline]
-    pub fn set_user_panic_class(&self, cls: Option<ThinPtr<ClassObject>>) {
-        store_class_ptr(&self.well_known.user_panic, cls);
+    /// Installs the pre-allocated `(StackOverflow, Context)` pair once.
+    ///
+    /// Must be called with no allocation/safepoint occurring inside this function
+    /// (caller allocates `exc` and `ctx` first).
+    pub fn install_stack_overflow_pair(&self, exc: Value, ctx: Value) {
+        let _guard = self.stack_overflow_init_lock.lock().unwrap();
+        if self.stack_overflow_ready.load(Ordering::Relaxed) {
+            return;
+        }
+        let pair = unsafe { &mut *self.stack_overflow_pair.get() };
+        pair[0] = exc;
+        pair[1] = ctx;
+        self.stack_overflow_ready.store(true, Ordering::Release);
     }
 }
 
@@ -435,6 +503,12 @@ pub struct WorkerRuntimeHeader {
     pub telemetry_state: *mut c_void,
     /// Windows x64 TEB save area; null on Unix (`OSWorker` offset +152).
     pub scheduler_teb_save: *mut c_void,
+    /// Innermost active `catch` handler's `baml.errors.Context` (`OSWorker` offset +160; GC-traced).
+    pub handling_ctx: Value,
+    /// Conversion target error recorded by `preserve_error_context` (`OSWorker` offset +176; GC-traced).
+    pub transfer_target: Value,
+    /// Handler `baml.errors.Context` paired with `transfer_target` (`OSWorker` offset +192; GC-traced).
+    pub transfer_ctx: Value,
     /// Strong handle keeping the process-wide shared [`Runtime`] alive.
     pub runtime: Arc<Runtime>,
 }
@@ -446,6 +520,9 @@ impl MutatorExt for WorkerRuntimeHeader {
         unsafe {
             visitor.visit_value(&raw mut self.thrown_value, false);
             visitor.visit_value(&raw mut self.thrown_context, false);
+            visitor.visit_value(&raw mut self.handling_ctx, false);
+            visitor.visit_value(&raw mut self.transfer_target, false);
+            visitor.visit_value(&raw mut self.transfer_ctx, false);
         }
     }
 
@@ -516,6 +593,12 @@ pub const OS_WORKER_TELEMETRY_STATE_OFFSET: usize =
     EXT_BASE + offset_of!(WorkerRuntimeHeader, telemetry_state);
 pub const OS_WORKER_SCHEDULER_TEB_SAVE_OFFSET: usize =
     EXT_BASE + offset_of!(WorkerRuntimeHeader, scheduler_teb_save);
+pub const OS_WORKER_HANDLING_CTX_OFFSET: usize =
+    EXT_BASE + offset_of!(WorkerRuntimeHeader, handling_ctx);
+pub const OS_WORKER_TRANSFER_TARGET_OFFSET: usize =
+    EXT_BASE + offset_of!(WorkerRuntimeHeader, transfer_target);
+pub const OS_WORKER_TRANSFER_CTX_OFFSET: usize =
+    EXT_BASE + offset_of!(WorkerRuntimeHeader, transfer_ctx);
 
 const _: () = assert!(offset_of!(Mutator<WorkerRuntimeHeader>, header) == 0);
 const _: () = assert!(size_of::<OSWorker>() == size_of::<Mutator<WorkerRuntimeHeader>>());
@@ -540,8 +623,11 @@ const _: () = assert!(OS_WORKER_RUNTIME_OFFSET == 128);
 const _: () = assert!(OS_WORKER_PARK_FLAGS_OFFSET == 136);
 const _: () = assert!(OS_WORKER_TELEMETRY_STATE_OFFSET == 144);
 const _: () = assert!(OS_WORKER_SCHEDULER_TEB_SAVE_OFFSET == 152);
+const _: () = assert!(OS_WORKER_HANDLING_CTX_OFFSET == 160);
+const _: () = assert!(OS_WORKER_TRANSFER_TARGET_OFFSET == 176);
+const _: () = assert!(OS_WORKER_TRANSFER_CTX_OFFSET == 192);
 const _: () = assert!(align_of::<OSWorker>() == 128);
-const _: () = assert!(size_of::<WorkerRuntimeHeader>() == 128);
+const _: () = assert!(size_of::<WorkerRuntimeHeader>() == 176);
 
 // ============================================================================
 // OSWorker Runtime Convenience Methods
@@ -569,6 +655,9 @@ impl OSWorker {
             _pad0: 0,
             telemetry_state: ptr::null_mut(),
             scheduler_teb_save: ptr::null_mut(),
+            handling_ctx: Value::NULL,
+            transfer_target: Value::NULL,
+            transfer_ctx: Value::NULL,
             runtime,
         };
         let mut mutator = Mutator::with_ext(heap, safepoint, ext);
@@ -622,17 +711,13 @@ impl OSWorker {
         self.0.ext.has_exception != 0
     }
 
-    /// Sets a pending exception with null context.
-    #[inline]
-    pub fn set_exception(&mut self, value: Value) {
-        self.ext.thrown_value = value;
-        self.ext.thrown_context = Value::NULL;
-        self.ext.has_exception = 1;
-    }
-
-    /// Sets a pending exception with an attached context/trace value.
+    /// Sets a pending exception with an attached non-null `baml.errors.Context`.
     #[inline]
     pub fn set_exception_with_context(&mut self, value: Value, context: Value) {
+        debug_assert!(
+            !context.is_null(),
+            "exception context must be a non-null baml.errors.Context"
+        );
         self.ext.thrown_value = value;
         self.ext.thrown_context = context;
         self.ext.has_exception = 1;
@@ -656,12 +741,6 @@ impl OSWorker {
         let ctx = self.ext.thrown_context;
         self.clear_exception();
         Some((val, ctx))
-    }
-
-    /// Allocates a string message and sets it as the pending exception.
-    pub fn throw_message(&mut self, msg: &str) {
-        let s = self.alloc_string_val(msg);
-        self.set_exception(s);
     }
 
     /// Reads program global slot `idx`.

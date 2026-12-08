@@ -36,11 +36,12 @@ use bex2_abi::{
     STATIC_TABLES_INTERFACE_COUNT_OFFSET, STATIC_TABLES_INTERFACES_PTR_OFFSET, STATIC_TABLES_SIZE,
     STATIC_TABLES_STRING_COUNT_OFFSET, STATIC_TABLES_STRINGS_PTR_OFFSET,
     STATIC_TABLES_TYPE_COUNT_OFFSET, STATIC_TABLES_TYPES_PTR_OFFSET,
-    STATIC_TABLES_VARIANT_COUNT_OFFSET, STATIC_TABLES_VARIANTS_PTR_OFFSET, StaticClassDesc,
-    StaticEnumDesc, StaticEnumVariantDesc, StaticFieldDesc, StaticFuncDesc, StaticImplRuleDesc,
-    StaticInterfaceDesc, StaticLangPackage, StaticPackageDesc, StaticPackageKind,
-    StaticProgramMetadata, StaticTypeDesc, UNWIND_TABLE_ENTRIES_PTR_OFFSET,
-    UNWIND_TABLE_ENTRY_COUNT_OFFSET, UNWIND_TABLE_SIZE, truncate_class_tag,
+    STATIC_TABLES_VARIANT_COUNT_OFFSET, STATIC_TABLES_VARIANTS_PTR_OFFSET, STATIC_WELL_KNOWN_NONE,
+    StaticClassDesc, StaticEnumDesc, StaticEnumVariantDesc, StaticFieldDesc, StaticFuncDesc,
+    StaticImplRuleDesc, StaticInterfaceDesc, StaticLangPackage, StaticPackageDesc,
+    StaticPackageKind, StaticProgramMetadata, StaticTypeDesc, StaticWellKnown,
+    UNWIND_TABLE_ENTRIES_PTR_OFFSET, UNWIND_TABLE_ENTRY_COUNT_OFFSET, UNWIND_TABLE_SIZE,
+    WellKnownClass, truncate_class_tag,
 };
 use bex2_heap_types::{ObjectLayout, SmolStringObject, TypeTag};
 use cranelift_module::{DataDescription, DataId, FuncId as ClFuncId, Linkage, Module};
@@ -609,6 +610,17 @@ pub(crate) fn prepare_static_metadata(
     let func_count = functions.len();
     let long_string_count = strings.len();
 
+    let mut well_known = StaticWellKnown::default();
+    for wk in WellKnownClass::ALL {
+        well_known.classes[wk.index()] = reach.well_known.classes[wk.index()]
+            .and_then(|tid| class_idx.get(&tid).copied())
+            .unwrap_or(STATIC_WELL_KNOWN_NONE);
+    }
+    well_known.ordering_enum = reach
+        .well_known
+        .ordering_enum
+        .and_then(|tid| enum_idx.get(&tid).copied());
+
     let meta = StaticProgramMetadata {
         packages,
         classes,
@@ -617,6 +629,7 @@ pub(crate) fn prepare_static_metadata(
         types,
         functions,
         strings,
+        well_known,
     };
     let meta_bytes = borsh::to_vec(&meta).expect("failed to Borsh-serialize StaticProgramMetadata");
 

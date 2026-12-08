@@ -40,7 +40,7 @@ use std::{
 
 #[cfg(target_arch = "aarch64")]
 use bex2_abi::{OS_WORKER_ANCHOR_HEAD_OFFSET, value_to_parts};
-use bex2_abi::{OSWorker, OSWorkerHeader, ProgramInitFn, TrampolineFn, value_layout};
+use bex2_abi::{OSWorker, OSWorkerHeader, ProgramInitFn, RtPanic, TrampolineFn, value_layout};
 use bex2_heap::RootVisitor;
 use bex2_heap_types::{
     CalleeLayout, ClosureObject, EntryPoint, FUTURE_ERROR, FUTURE_READY, ObjectLayout, Value,
@@ -306,7 +306,7 @@ impl PackageInitTable {
                     if let Some(unused_task) = prealloc_task.take() {
                         unsafe { tasks.free(unused_task) };
                     }
-                    worker.set_exception_with_context(error, context);
+                    worker.rethrow_exception(error, context);
                     return None;
                 }
             }
@@ -432,13 +432,15 @@ impl PackageInitTable {
                 }
                 StaticBegin::CycleError => {
                     unsafe {
-                        (&mut *worker).throw_message("cyclic static program initialization");
+                        (&mut *worker).throw_panic(RtPanic::UserPanic(
+                            "cyclic static program initialization",
+                        ));
                     }
                     return worker;
                 }
                 StaticBegin::Failed(error, context) => {
                     unsafe {
-                        (&mut *worker).set_exception_with_context(error, context);
+                        (&mut *worker).rethrow_exception(error, context);
                     }
                     return worker;
                 }
@@ -488,7 +490,7 @@ impl PackageInitTable {
             match outcome {
                 Some(None) => return,
                 Some(Some((error, context))) => {
-                    worker_ref.set_exception_with_context(error, context);
+                    worker_ref.rethrow_exception(error, context);
                     return;
                 }
                 None => std::thread::yield_now(),
@@ -520,7 +522,7 @@ impl PackageInitTable {
             match outcome {
                 Some(None) => return,
                 Some(Some((error, context))) => {
-                    worker_ref.set_exception_with_context(error, context);
+                    worker_ref.rethrow_exception(error, context);
                     return;
                 }
                 None => std::thread::yield_now(),
@@ -624,11 +626,11 @@ impl PackageInitTable {
                 }
                 DynBegin::CycleError => {
                     let msg = format!("cyclic package initialization detected (pkg_id={pkg_id})");
-                    unsafe { (&mut *worker).throw_message(&msg) };
+                    unsafe { (&mut *worker).throw_panic(RtPanic::UserPanic(&msg)) };
                     return PKG_INIT_ERROR;
                 }
                 DynBegin::Failed(error, context) => {
-                    unsafe { (&mut *worker).set_exception_with_context(error, context) };
+                    unsafe { (&mut *worker).rethrow_exception(error, context) };
                     return PKG_INIT_ERROR;
                 }
             }
@@ -691,17 +693,17 @@ impl PackageInitTable {
             StaticPkgAction::CycleError => {
                 let msg =
                     format!("cyclic static package initialization detected (pkg_id={pkg_id})");
-                unsafe { (&mut *worker).throw_message(&msg) };
+                unsafe { (&mut *worker).throw_panic(RtPanic::UserPanic(&msg)) };
                 PKG_INIT_ERROR
             }
             StaticPkgAction::NotInitialized => {
                 let msg =
                     format!("static package {pkg_id} referenced before baml_program_init ran");
-                unsafe { (&mut *worker).throw_message(&msg) };
+                unsafe { (&mut *worker).throw_panic(RtPanic::UserPanic(&msg)) };
                 PKG_INIT_ERROR
             }
             StaticPkgAction::Failed(error, context) => {
-                unsafe { (&mut *worker).set_exception_with_context(error, context) };
+                unsafe { (&mut *worker).rethrow_exception(error, context) };
                 PKG_INIT_ERROR
             }
         }
