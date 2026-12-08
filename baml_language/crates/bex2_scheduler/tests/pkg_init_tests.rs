@@ -134,7 +134,7 @@ fn static_program_init_once_guard_and_per_runtime_isolation() {
     }
 
     // Running root task with init re-verifies fast path inside BexTask.
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
     {
         let res = unsafe {
             scheduler_a.run_root_task_with_init(
@@ -149,7 +149,7 @@ fn static_program_init_once_guard_and_per_runtime_isolation() {
         assert_eq!(res.as_int(), Some(100));
         assert_eq!(INIT_CALLS.load(Ordering::SeqCst), 1);
     }
-    #[cfg(not(target_arch = "aarch64"))]
+    #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
     {
         let _ = read_global_and_reinit;
     }
@@ -182,7 +182,7 @@ fn static_program_init_once_guard_and_per_runtime_isolation() {
 // 2. Async Suspension (spawn, await, sleep, yield) & Cross-OSWorker Migration Inside `$init`
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn static_program_init_supports_spawn_await_sleep_and_worker_migration() {
     static CHILD_RAN: AtomicUsize = AtomicUsize::new(0);
@@ -287,7 +287,7 @@ fn static_program_init_supports_spawn_await_sleep_and_worker_migration() {
 // 3. Concurrent Static `baml_program_init` Waiters & Failure Propagation
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn static_program_init_concurrent_waiters_and_failure_gc_rooting() {
     static SLOW_STATIC_CALLS: AtomicUsize = AtomicUsize::new(0);
@@ -452,7 +452,7 @@ fn static_program_init_concurrent_waiters_and_failure_gc_rooting() {
 // 4. Dynamic Diamond Dependency (`app -> {left, right} -> shared`) + Static Short-Circuit
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn dynamic_diamond_dependency_runs_shared_once_and_short_circuits_static_deps() {
     static ORDER: OnceLock<Mutex<Vec<&'static str>>> = OnceLock::new();
@@ -605,7 +605,7 @@ fn dynamic_diamond_dependency_runs_shared_once_and_short_circuits_static_deps() 
 // 5. Concurrent `BexTask`s Racing on Suspended Dynamic Package Init (`PKG_INIT_WAIT`)
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn concurrent_tasks_race_on_suspended_dynamic_pkg_init_without_blocking_worker() {
     static DYN_INIT_CALLS: AtomicUsize = AtomicUsize::new(0);
@@ -728,7 +728,7 @@ fn concurrent_tasks_race_on_suspended_dynamic_pkg_init_without_blocking_worker()
 // 6. Cross-OSWorker Migration Cycle Detection (`owner_task: *mut BexTask`)
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn cross_worker_migration_cycle_detection_tracks_bex_task_not_worker_id() {
     static CYCLE_PKG_X: AtomicU32 = AtomicU32::new(0);
@@ -870,7 +870,7 @@ fn cross_worker_migration_cycle_detection_tracks_bex_task_not_worker_id() {
 // 7. Prelude Passthrough Cycle (`pkg_0 <-> pkg_1`, `has_own_init = false`)
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn prelude_passthrough_cycle_terminates_cleanly_with_skip() {
     static LEAF_INIT_RUNS: AtomicUsize = AtomicUsize::new(0);
@@ -978,7 +978,7 @@ fn prelude_passthrough_cycle_terminates_cleanly_with_skip() {
 // 8. Dynamic Failure Propagation, Waiter Awakening, and GC Rooting (+ Slice Flattening)
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn dynamic_failure_propagates_to_waiters_and_survives_gc_and_slice_flattening() {
     static FAIL_DEP_CALLS: AtomicUsize = AtomicUsize::new(0);

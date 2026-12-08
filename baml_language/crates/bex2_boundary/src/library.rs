@@ -1442,16 +1442,19 @@ pub enum DebugPoint {
     Race = 0,
     /// When a call starts decoding its arguments.
     Decode = 1,
+    /// On the call's worker, just before the call starts (a cancel or a
+    /// deadline meanwhile ends it before it starts).
+    Start = 2,
 }
 
 /// Debug builds only: sleeps the microseconds named by
-/// `BAML_LIB_DEBUG_DELAY_{RACE,DECODE}_US` (read once). Compiled out of
+/// `BAML_LIB_DEBUG_DELAY_{RACE,DECODE,START}_US` (read once). Compiled out of
 /// release builds.
 #[allow(clippy::missing_const_for_fn)]
 pub fn debug_delay(point: DebugPoint) {
     #[cfg(debug_assertions)]
     {
-        static DELAYS: std::sync::OnceLock<[u64; 2]> = std::sync::OnceLock::new();
+        static DELAYS: std::sync::OnceLock<[u64; 3]> = std::sync::OnceLock::new();
         let d = DELAYS.get_or_init(|| {
             let read = |name: &str| {
                 std::env::var(name)
@@ -1462,6 +1465,7 @@ pub fn debug_delay(point: DebugPoint) {
             [
                 read("BAML_LIB_DEBUG_DELAY_RACE_US"),
                 read("BAML_LIB_DEBUG_DELAY_DECODE_US"),
+                read("BAML_LIB_DEBUG_DELAY_START_US"),
             ]
         })[point as usize];
         if d != 0 {

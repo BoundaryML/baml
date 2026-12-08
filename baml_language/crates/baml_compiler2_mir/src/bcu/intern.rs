@@ -1146,6 +1146,7 @@ impl<'db> ModuleInterner<'db> {
                 .expect("generic_param_count fits u32"),
             methods,
             cleanup,
+            json_omit_nulls: class.attrs.json_omit_nulls,
         }
     }
 
@@ -1236,15 +1237,20 @@ impl<'db> ModuleInterner<'db> {
             })
             .collect();
 
-        let assoc_decl: Vec<(Name, baml_type::RuntimeInterface<DeclName>)> = interface
+        let assoc_decl: Vec<(Name, Option<baml_type::RuntimeInterface<DeclName>>)> = interface
             .associated_types
             .iter()
-            .filter_map(|at| {
-                baml_compiler2_hir_ty::lower::interface_assoc_bound(db, iface_loc, at.name.clone())
-                    .0
-                    .as_ref()
-                    .and_then(baml_type::Ty::as_interface)
-                    .map(|bound| (at.name.clone(), to_runtime_interface(&bound)))
+            .map(|at| {
+                let bound = baml_compiler2_hir_ty::lower::interface_assoc_bound(
+                    db,
+                    iface_loc,
+                    at.name.clone(),
+                )
+                .0
+                .as_ref()
+                .and_then(baml_type::Ty::as_interface)
+                .map(|bound| to_runtime_interface(&bound));
+                (at.name.clone(), bound)
             })
             .collect();
 
@@ -1299,15 +1305,22 @@ impl<'db> ModuleInterner<'db> {
         }
 
         let structural_default = structural_interface(db, head).map(|kind| {
-            let native = baml_compiler2_hir_ty::callable::lang_function(
-                db,
-                baml_base::LangPackage::Baml,
-                &[],
-                kind.native_function(),
-            )
-            .expect("a structural interface has its native implementation");
-            let func_id = self.intern_func(native);
-            (kind, func_id)
+            let methods = kind
+                .native_methods()
+                .iter()
+                .map(|&(method_name, native_name)| {
+                    let native = baml_compiler2_hir_ty::callable::lang_function(
+                        db,
+                        baml_base::LangPackage::Baml,
+                        &[],
+                        native_name,
+                    )
+                    .expect("a structural interface has its native implementation");
+                    let func_id = self.intern_func(native);
+                    (Name::new(method_name), func_id)
+                })
+                .collect();
+            (kind, methods)
         });
 
         let args = args_decl
@@ -1326,7 +1339,7 @@ impl<'db> ModuleInterner<'db> {
             .collect();
         let assoc = assoc_decl
             .into_iter()
-            .map(|(name, b)| (name, self.intern_runtime_interface(&b)))
+            .map(|(name, b)| (name, b.as_ref().map(|b| self.intern_runtime_interface(b))))
             .collect();
         let fields = fields_decl
             .into_iter()

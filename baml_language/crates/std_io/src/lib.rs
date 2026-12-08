@@ -2,119 +2,18 @@
 
 #![allow(non_snake_case, non_camel_case_types, clippy::unused_async_trait_impl)]
 
-use std::{
-    future::Future,
-    io::Write as _,
-    pin::Pin,
-    sync::{
-        Arc, Mutex, PoisonError,
-        atomic::{AtomicBool, Ordering},
-    },
-    task::{Context, Poll, Waker},
-};
+use std::io::Write as _;
 
 pub mod bindings;
 mod glue;
 
 pub struct Natives;
 
-struct BlockingShared<T> {
-    done: AtomicBool,
-    result: Mutex<Option<T>>,
-    waker: Mutex<Option<Waker>>,
-}
-
-struct BlockingThreadFuture<T, F> {
-    work: Option<F>,
-    shared: Arc<BlockingShared<T>>,
-    started: bool,
-}
-
-impl<T, F> Unpin for BlockingThreadFuture<T, F> {}
-
-impl<T, F> Future for BlockingThreadFuture<T, F>
-where
-    T: Send + 'static,
-    F: FnOnce() -> T + Send + 'static,
-{
-    type Output = T;
-
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.get_mut();
-        if this.shared.done.load(Ordering::Acquire) {
-            let res = this
-                .shared
-                .result
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take()
-                .expect("blocking thread result missing after completion");
-            return Poll::Ready(res);
-        }
-
-        // Register waker before starting the thread or re-checking `done` to prevent lost wakeups.
-        *this
-            .shared
-            .waker
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(cx.waker().clone());
-
-        if !this.started {
-            this.started = true;
-            if let Some(work) = this.work.take() {
-                let shared = Arc::clone(&this.shared);
-                std::thread::spawn(move || {
-                    let res = work();
-                    *shared.result.lock().unwrap_or_else(PoisonError::into_inner) = Some(res);
-                    shared.done.store(true, Ordering::Release);
-                    if let Some(waker) = shared
-                        .waker
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .take()
-                    {
-                        waker.wake();
-                    }
-                });
-            }
-        }
-
-        if this.shared.done.load(Ordering::Acquire) {
-            let res = this
-                .shared
-                .result
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take()
-                .expect("blocking thread result missing after completion");
-            return Poll::Ready(res);
-        }
-
-        Poll::Pending
-    }
-}
-
-fn spawn_blocking_thread<T, F>(work: F) -> BlockingThreadFuture<T, F>
-where
-    T: Send + 'static,
-    F: FnOnce() -> T + Send + 'static,
-{
-    BlockingThreadFuture {
-        work: Some(work),
-        shared: Arc::new(BlockingShared {
-            done: AtomicBool::new(false),
-            result: Mutex::new(None),
-            waker: Mutex::new(None),
-        }),
-        started: false,
-    }
-}
-
 impl crate::bindings::io::Rust for Natives {
     async fn input(
         prompt: Option<String>,
     ) -> Result<String, crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>> {
-        spawn_blocking_thread(move || {
+        bex2_blocking::spawn_blocking(move || {
             if let Some(p) = prompt {
                 let mut out = std::io::stdout().lock();
                 out.write_all(p.as_bytes())
@@ -155,6 +54,8 @@ impl crate::bindings::io::Rust for Natives {
 
 #[cfg(test)]
 mod tests {
+    extern crate bex2_runtime;
+
     use std::{
         future::Future,
         pin::pin,
@@ -162,8 +63,6 @@ mod tests {
         task::{Context, Poll, Wake, Waker},
         thread::Thread,
     };
-
-    use crate::spawn_blocking_thread;
 
     struct ThreadWaker(Thread);
 
@@ -174,8 +73,8 @@ mod tests {
     }
 
     #[test]
-    fn blocking_thread_future_completes() {
-        let mut fut = pin!(spawn_blocking_thread(|| 40 + 2));
+    fn blocking_pool_future_completes() {
+        let mut fut = pin!(bex2_blocking::spawn_blocking(|| 40 + 2));
         let waker = Waker::from(Arc::new(ThreadWaker(std::thread::current())));
         let mut cx = Context::from_waker(&waker);
         loop {

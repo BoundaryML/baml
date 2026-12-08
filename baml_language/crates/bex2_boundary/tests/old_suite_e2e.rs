@@ -2379,8 +2379,10 @@ fn shared_calls_from_a_small_host_stack() {
         .expect("a call from a 64 KiB thread must not crash");
 }
 
-/// The cancel-before-start path, made certain: one worker, kept busy by a call
-/// that only computes, so the cancelled call cannot start before the cancel.
+/// A cancel with the only worker busy computing. The scheduler preempts the
+/// computation, so the cancelled call may start before the cancel or not
+/// (`library_e2e`'s `deadline_and_cancel_before_start` makes the before-start
+/// path certain); either way it ends cancelled.
 #[cfg(target_arch = "aarch64")]
 #[test]
 fn shared_cancel_before_start_with_a_busy_worker() {
@@ -2390,7 +2392,6 @@ fn shared_cancel_before_start_with_a_busy_worker() {
     assert_eq!(h.cancel(c), OK);
     let t = Instant::now();
     assert_eq!(h.wait(c, Duration::from_secs(120)).0, CANCELLED);
-    // It ended only after the busy call freed the worker, and without sleeping.
     assert_eq!(h.wait(busy, Duration::from_secs(120)).0, RETURNED);
     assert!(t.elapsed() < Duration::from_secs(60));
 }
@@ -6813,17 +6814,28 @@ fn uv_args(token: u64) -> Vec<u8> {
 /// cancelled before it starts, scans its arguments against the signature it
 /// was accepted under: the token after a member-form argument is reported
 /// (against the released handle's missing type the scan stopped at tag 16).
-#[cfg(target_arch = "aarch64")]
+/// Each call waits 300 ms on its worker before it starts (a debug hook), so
+/// the cancel and the deadline come first. (A busy worker no longer holds a
+/// call back: the scheduler preempts computing tasks.)
+#[cfg(all(target_arch = "aarch64", debug_assertions))]
 #[test]
 fn shared_released_function_value_arguments_are_counted() {
+    run_child_test(
+        "child_released_function_value_arguments",
+        &[("BAML_LIB_DEBUG_DELAY_START_US", "300000")],
+        false,
+    );
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+#[ignore = "run by shared_released_function_value_arguments_are_counted"]
+fn child_released_function_value_arguments() {
     let h = Host::load_with(&pack_shared("boundary_hv_one", HV_SRC), true, 1, 0);
     let mut sent = Vec::new();
     for (i, how) in ["cancel", "deadline"].into_iter().enumerate() {
         let token = 9_200 + i as u64;
         let f = handle_of(&h.returned("make_uv", h.sync("make_uv", &[])));
-        // The only worker computes, so the call waits to start.
-        let busy = h.call("spin", &W::new().arg().i64(1_000_000_000).bytes());
-        thread::sleep(Duration::from_millis(50));
         let args = uv_args(token);
         let timeout = if how == "deadline" { 20 } else { 0 };
         // SAFETY: valid argument buffer.
@@ -6833,13 +6845,13 @@ fn shared_released_function_value_arguments_are_counted() {
         if how == "cancel" {
             assert_eq!(h.cancel(c), OK);
         }
-        let _ = h.wait(busy, Duration::from_secs(120));
         let r = h.wait(c, Duration::from_secs(60));
-        assert!(
-            matches!(r.0, CANCELLED | TIMED_OUT | REFUSED),
-            "{how}: {}",
-            text(&r)
-        );
+        let want = if how == "cancel" {
+            CANCELLED
+        } else {
+            TIMED_OUT
+        };
+        assert_eq!(r.0, want, "{how}: {}", text(&r));
         sent.push(token);
     }
     h.collect_until_dropped(&sent.iter().map(|&t| (t, 1)).collect::<Vec<_>>());

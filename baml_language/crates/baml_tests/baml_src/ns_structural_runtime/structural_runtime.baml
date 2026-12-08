@@ -6,6 +6,9 @@ class SrTag {
         function eq(self, other: Self) -> bool throws never {
             self.id == other.id
         }
+        function hash(self, state: baml.hash.Hasher) -> void throws never {
+            self.id.hash(state)
+        }
     }
 
     implements baml.FromJson {
@@ -41,6 +44,7 @@ class SrNeverEqual {
     value: int
     implements baml.ops.Equals {
         function eq(self, other: Self) -> bool throws never { false }
+        function hash(self, state: baml.hash.Hasher) -> void throws never { self.value.hash(state) }
     }
 }
 

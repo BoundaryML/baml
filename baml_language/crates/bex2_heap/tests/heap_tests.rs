@@ -70,6 +70,7 @@ fn build_test_class_in_arena(
         (&raw mut (*prefix).name).write(SharedStr::from(name));
         (&raw mut (*prefix).package).write(None);
         (&raw mut (*prefix).namespace_path).write(None);
+        (&raw mut (*prefix).docstring).write(None);
         (&raw mut (*prefix).methods).write(ArenaMap::empty());
         (&raw mut (*prefix).cleanup).write(cleanup);
         (&raw mut (*prefix).attrs).write(ClassAttributes {
@@ -140,6 +141,7 @@ fn build_test_function_in_arena(
         ArenaMap::empty(),
         ArenaMap::empty(),
         ArenaMap::empty(),
+        ArenaMap::empty(),
         None,
         None,
     ));
@@ -158,7 +160,9 @@ fn build_test_function_in_arena(
         None,
         type_params,
         ArenaList::empty(),
+        None,
         capture_count,
+        0,
     ));
 
     let arena = builder.finish();
@@ -1247,6 +1251,7 @@ fn package_arena_global_consts_are_gc_roots_and_owned_arena_releases_on_heap_dro
             ArenaMap::empty(),
             ArenaMap::empty(),
             global_consts,
+            ArenaMap::empty(),
             None,
             None,
         ));
