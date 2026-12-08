@@ -2332,21 +2332,23 @@ fn json_values_are_checked_in_function_values_and_replies() {
 fn functions_reaching_unimplemented_builtins_are_left_out() {
     let (_g, h) = host();
     assert!(
-        !h.s.ids.contains_key("kind_of"),
-        "kind_of must not be exported"
+        !h.s.ids.contains_key("span_now"),
+        "span_now must not be exported"
     );
     let left: Vec<&Json> = h.s.describe["not_exported"]
         .as_array()
         .unwrap()
         .iter()
-        .filter(|n| n["name"] == "kind_of")
+        .filter(|n| n["name"] == "span_now")
         .collect();
     assert_eq!(left.len(), 1, "{}", h.s.describe["not_exported"]);
     let why = left[0]["reason"].as_str().unwrap();
-    assert!(why.contains("reflect.Type.of_value"), "{why}");
+    assert!(why.contains("trace.current_span_id"), "{why}");
     // `dur` calls `baml.time.Duration.from_milliseconds`, a rust function
-    // the runtime has.
+    // the runtime has; `kind_of` calls `reflect.Type.of_value`, which the
+    // runtime implements since `bex2-stdlib-complete`.
     assert!(h.s.ids.contains_key("dur"));
+    assert!(h.s.ids.contains_key("kind_of"));
 }
 
 type InstFn =

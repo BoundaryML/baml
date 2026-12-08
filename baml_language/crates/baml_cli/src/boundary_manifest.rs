@@ -1154,11 +1154,34 @@ fn runs_natively(
             Some("baml_runtime") => (false, "rust \"baml_runtime\" (not in the native runtime)"),
             Some(_) => (true, "external crate"),
             None => {
-                if lang == baml_db::LangPackage::Reflect
-                    && let FuncKey::Method { class, name } = &lf.key
-                    && linked.type_def(*class).1.name.as_str() == "Type"
-                    && name.as_str() == "_to_string_impl"
-                {
+                let runtime_builtin = lang == baml_db::LangPackage::Reflect
+                    && match &lf.key {
+                        FuncKey::Method { class, name } => {
+                            let td = &linked.type_def(*class).1;
+                            td.namespace.is_empty()
+                                && (matches!(
+                                    td.name.as_str(),
+                                    "Type"
+                                        | "Class"
+                                        | "Enum"
+                                        | "Union"
+                                        | "Literal"
+                                        | "Array"
+                                        | "Map"
+                                        | "Interface"
+                                        | "Primitive"
+                                        | "Function"
+                                        | "Tuple"
+                                ) || (td.name.as_str() == "Package"
+                                    && !matches!(name.as_str(), "_compile" | "_finish")))
+                        }
+                        FuncKey::Free(ln) => {
+                            ln.namespace().is_empty()
+                                && matches!(ln.name().as_str(), "signature" | "_render_cause")
+                        }
+                        _ => false,
+                    };
+                if runtime_builtin {
                     (true, "runtime builtin")
                 } else {
                     (false, "bare `rust function` of a language package")
