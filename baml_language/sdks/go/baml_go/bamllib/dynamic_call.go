@@ -375,12 +375,10 @@ func (p *Program) typeArgJSON(t *cffi.BamlTy) (any, error) {
 }
 
 // subst replaces the type parameters in n by args (a generic class's field
-// type under its instance's type arguments) the way the library's codec
-// does (bex2_boundary scan.rs, `substitute`): a union is laid out flat again
-// (a member that became optional gives null and its inner type), while an
-// optional stays as it is, so `T?` with T = `int?` has two presence bytes.
-// (The library's descriptions, program.rs `substitute`, flatten optionals
-// too; its codec is what reads the bytes.)
+// type under its instance's type arguments) the way the library does
+// (bex2_boundary program.rs, `substitute`, shared by its type model, codec
+// and scanner): unions and optionals are laid out flat again, so `T?` with
+// T = `int?` is one optional.
 func subst(n *TypeNode, args []*TypeNode) *TypeNode {
 	if n == nil || len(args) == 0 {
 		return n
@@ -419,7 +417,7 @@ func substRaw(n *TypeNode, args []*TypeNode) *TypeNode {
 			out.Members[i] = substRaw(m, args)
 		}
 	}
-	if n.Kind == "union" {
+	if n.Kind == "union" || n.Kind == "optional" {
 		return flatten(&out)
 	}
 	if n.Args != nil {
@@ -688,9 +686,17 @@ func (p *Program) writeInbound(w *Writer, n *TypeNode, v *cffi.InboundValue, dep
 		}
 		w.FailMismatch("%q is not a variant of %s", variant, td.QualifiedName)
 	case "union":
-		i := p.pickMember(n, v)
+		i, stated := p.pickMember(n, v)
 		if i < 0 {
 			w.FailMismatch("%s is no member of the union", inboundKind(v))
+			return
+		}
+		if !stated {
+			// No stated type names a member (a `json` value): the
+			// self-describing form, and the library picks the member, as
+			// the static path does for json. (The library refuses some
+			// member indexes it describes under `json?`.)
+			p.writeInboundAny(w, v, depth)
 			return
 		}
 		w.U8(TagMember)
@@ -704,21 +710,21 @@ func (p *Program) writeInbound(w *Writer, n *TypeNode, v *cffi.InboundValue, dep
 }
 
 // pickMember is the member of union n that takes v: the one the value's
-// stated type names, else the first whose shape fits.
-func (p *Program) pickMember(n *TypeNode, v *cffi.InboundValue) int {
+// stated type names (stated), else the first whose shape fits.
+func (p *Program) pickMember(n *TypeNode, v *cffi.InboundValue) (int, bool) {
 	if t := v.GetValueType(); t != nil {
 		for i, m := range n.Members {
 			if p.typeIsNode(t, m) {
-				return i
+				return i, true
 			}
 		}
 	}
 	for i, m := range n.Members {
 		if p.inboundFits(m, v, 0) {
-			return i
+			return i, false
 		}
 	}
-	return -1
+	return -1, false
 }
 
 // typeIsNode reports whether the stated type t is the type n.
@@ -1434,7 +1440,7 @@ func (p *Program) writeInboundAt(w *Writer, n *TypeNode, v *cffi.InboundValue, d
 	}
 	switch core.Kind {
 	case "union":
-		i := p.pickMember(core, v)
+		i, _ := p.pickMember(core, v)
 		if i < 0 {
 			w.FailMismatch("%s is no member of the union", inboundKind(v))
 			return
