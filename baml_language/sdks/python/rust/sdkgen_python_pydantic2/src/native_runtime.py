@@ -2446,9 +2446,6 @@ class _State:
                 else:
                     self.bad.setdefault(owner[1], f"class {owner[1]} field {owner[2]}: {e}")
         self._close_bad(c)
-        for i, ud in enumerate(c.UD):
-            if ud is None:
-                c.UD[i] = _no_layout(i)
         for name, pnames, pkeys, rkey, reach in shapes["functions"]:
             f = funcs.get(name)
             i = index.get(name)
@@ -2473,12 +2470,9 @@ class _State:
         # type, which `raise_call` and `_discard` read a thrown value against
         # (under a union the library names the member, tag 16).
         for i, fid in enumerate(self.fids):
-            r = _RESULT_DECODERS.get(i) or getattr(c, f"r{i}", None)
-            if r is not None and fid >= 0:
-                try:
-                    r.throws = self.throws_by_fid.get(fid)
-                except AttributeError:
-                    pass
+            if fid >= 0:
+                for r in _RESULT_DECODERS.get(i, ()):
+                    setattr(r, "throws", self.throws_by_fid.get(fid))
         # Published last: a function is usable once every table is bound.
         for i, fid in enumerate(self.fids):
             c._OK[i] = fid >= 0
@@ -2567,15 +2561,16 @@ class _State:
         return (b"\x0b" + _U32p(t["id"]), index)
 
     def _walk(self, shape, t, c):
-        """Follows a decoding shape next to its describe type, and builds the
-        decoder of each union occurrence from the library's own layout."""
+        """Follows a decoding shape next to its describe type, and checks each
+        union occurrence: the generated decoder reads the library's member
+        numbers in the SDK's order, so the library's order must be it."""
         if not shape:
             return
         k = shape[0]
         kind = t.get("kind")
         if k == "u":
             uid, nullable, keys, members = shape[1], shape[2], shape[3], shape[4]
-            c.UD[uid] = self._union_decoder(t, nullable, keys, members, c.MEMBERS[uid], c)
+            self._union_check(t, nullable, keys, members, c)
             return
         expect = {"o": "optional", "l": "list", "m": "map", "t": "tuple"}[k]
         if kind != expect:
@@ -2591,12 +2586,12 @@ class _State:
             for s, item in zip(shape[1], t["items"]):
                 self._walk(s, item, c)
 
-    def _union_decoder(self, t, nullable, keys, members, decs, c):
-        """A decoder for a union occurrence, from the library's layout: unions
-        cross flat (since format 3), so it is one presence byte when the union
-        admits null, then one member index into the flat member list
-        `describe` gives. Each member's bytes go to the generated decoder of
-        the SDK member with the same key, whatever the order."""
+    def _union_check(self, t, nullable, keys, members, c):
+        """A union occurrence crosses flat (since format 3): a presence byte
+        when it admits null, then a member number into the flat member list
+        `describe` gives. The generated decoder numbers the members in the
+        SDK's order (`keys`), so a library with another order or other
+        members is refused here, before any call."""
         opt = t.get("kind") == "optional"
         if opt != bool(nullable):
             raise _Mismatch(
@@ -2606,28 +2601,11 @@ class _State:
         u = t["of"] if opt else t
         if u.get("kind") != "union":
             raise _Mismatch(f"the library has {u.get('kind')} where the SDK has a union")
-        subs = []
-        for m in u["members"]:
-            key = self.ckey(m)
-            try:
-                g = keys.index(key)
-            except ValueError:
-                raise _Mismatch(f"the library's union member {key} is not one of the SDK's {keys}") from None
-            self._walk(members[g], m, c)
-            subs.append(decs[g])
-
-        def union(b, p):
-            return subs[_U32u(b, p)[0]](b, p + 4)
-
-        if not opt:
-            return union
-
-        def optional(b, p):
-            if b[p]:
-                return union(b, p + 1)
-            return None, p + 1
-
-        return optional
+        got = [self.ckey(m) for m in u["members"]]
+        if got != list(keys):
+            raise _Mismatch(f"the library's union members are {got} and the SDK's {list(keys)}")
+        for m, sub in zip(u["members"], members):
+            self._walk(sub, m, c)
 
     def ckey(self, t):
         """`NTy::key` from a describe type: full depth, literal values, a union
@@ -3952,13 +3930,6 @@ class _Mismatch(Exception):
     """A shape of the library that differs from the SDK's."""
 
 
-def _no_layout(uid):
-    def dec(b, p):
-        raise RuntimeError(f"union occurrence {uid}: the library does not describe its layout")
-
-    return dec
-
-
 _STALE = "the library was built from another version of the program (regenerate the SDK or repack the library): "
 _CANCELLED = "baml.panics.Cancelled"
 _OPTIONS = frozenset(("trace", "cancel", "timeout_ms"))
@@ -4475,7 +4446,7 @@ def call_sync(fi, args, opts, fqn, dec=None):
     return (_state or ensure()).call_sync(fi, args, opts, fqn, dec)
 
 
-def method(fi, mode, fqn, names, npos, instance, py_name):
+def method(fi, mode, fqn, names, npos, instance, py_name, pnames=(), encoders=(), defaults=(), decoder=None):
     """The binding of a method the library runs (`Class.method`, `self`
     first for an instance method): the same argument rules as a free
     function's generated body. The first `npos` parameters may be given by
@@ -4501,38 +4472,31 @@ def method(fi, mode, fqn, names, npos, instance, py_name):
             unknown_arguments(fqn, extra)
         return values, opts
 
+    spec = function_spec(fi, fqn, pnames, encoders, defaults, decoder, mode)
     if mode == "async":
         if instance:
 
             async def bound(self, *args, **kwargs):
                 values, opts = bind(args, kwargs)
-                c = _codecs()
-                opts = start(opts)
-                return await call_async(fi, getattr(c, f"a{fi}")(self, *values), opts, fqn, getattr(c, f"r{fi}"))
+                return await spec((self, *values), opts)
 
         else:
 
             async def bound(*args, **kwargs):
                 values, opts = bind(args, kwargs)
-                c = _codecs()
-                opts = start(opts)
-                return await call_async(fi, getattr(c, f"a{fi}")(*values), opts, fqn, getattr(c, f"r{fi}"))
+                return await spec(tuple(values), opts)
 
     elif instance:
 
         def bound(self, *args, **kwargs):
             values, opts = bind(args, kwargs)
-            c = _codecs()
-            opts = start(opts)
-            return call_sync(fi, getattr(c, f"a{fi}")(self, *values), opts, fqn, getattr(c, f"r{fi}"))
+            return spec((self, *values), opts)
 
     else:
 
         def bound(*args, **kwargs):
             values, opts = bind(args, kwargs)
-            c = _codecs()
-            opts = start(opts)
-            return call_sync(fi, getattr(c, f"a{fi}")(*values), opts, fqn, getattr(c, f"r{fi}"))
+            return spec(tuple(values), opts)
 
     bound.__name__ = py_name
     bound.__qualname__ = py_name
@@ -4558,7 +4522,7 @@ def call_async(fi, args, opts, fqn, dec=None):
 # function's name on a refusal), with the codecs of the parameters' and the
 # result's types.
 
-_RESULT_DECODERS = {}  # function index -> its result decoder (`.throws` bound at load)
+_RESULT_DECODERS = {}  # function index -> its result decoders (`.throws` bound at load)
 _I64_LO, _I64_HI = -9223372036854775808, 9223372036854775807
 
 
@@ -4588,7 +4552,7 @@ def e_bytes(x, w):
     w += _U32p(len(x)); w += x
 
 
-def function_spec(fi, fqn, names, encoders, defaults, decoder, mode="sync"):
+def function_spec(fi, fqn, names, encoders, defaults, decoder, mode="sync") -> typing.Any:
     """The body of generated function `fi`: `call(args, opts)`, `args` a
     tuple in parameter order (UNSET where omitted). Built once per function;
     one, two and no parameters get their own loop-free encoder."""
@@ -4598,7 +4562,10 @@ def function_spec(fi, fqn, names, encoders, defaults, decoder, mode="sync"):
     def result(data):
         return decoder(data, 0)[0]
 
-    _RESULT_DECODERS[fi] = result
+    _RESULT_DECODERS.setdefault(fi, []).append(result)
+    st = _state
+    if st is not None and fi < len(st.fids) and st.fids[fi] >= 0:
+        setattr(result, "throws", st.throws_by_fid.get(st.fids[fi]))
 
     def absent(w, name, dflt):
         if dflt:
@@ -4673,6 +4640,4 @@ def function_spec(fi, fqn, names, encoders, defaults, decoder, mode="sync"):
         def call(args, opts):
             opts = start(opts)
             return (_state or ensure()).call_sync(fi, encode(args), opts, fqn, result)
-    call.encode = encode
-    call.result = result
     return call

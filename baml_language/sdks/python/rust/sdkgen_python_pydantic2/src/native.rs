@@ -24,7 +24,8 @@
 //! 23.5 µs `model_construct` for the nested profile).
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    cell::RefCell,
+    collections::{BTreeMap, HashMap, HashSet},
     fmt::Write as _,
 };
 
@@ -56,7 +57,97 @@ pub(crate) struct NativeCtx {
     enum_index: HashMap<Name, usize>,
     /// FQN of every function and method → whether it is the project's own.
     local: HashMap<String, bool>,
+    /// The per-type codecs the generated module defines beyond classes and
+    /// unions: their names by type key, and those still to be written.
+    codecs: RefCell<TypeCodecs>,
 }
+
+/// One generated codec per distinct type: every function's parameters and
+/// result name these, and so does each union decoder inside a class.
+#[derive(Default)]
+struct TypeCodecs {
+    names: HashMap<(bool, String), String>,
+    taken: HashSet<String>,
+    pending: Vec<(String, Codec)>,
+}
+
+enum Codec {
+    Enc(NTy),
+    Dec(DTy),
+}
+
+/// Names `_baml_codecs.py` imports or defines besides its per-type codecs:
+/// a generated codec never takes one (`e_bigint` the codec would hide
+/// `e_bigint` the helper it calls).
+const CODECS_MODULE_NAMES: &[&str] = &[
+    "annotations",
+    "importlib",
+    "typing",
+    "_Enum",
+    "_rt",
+    "MISMATCH",
+    "_UNSET",
+    "ArgError",
+    "BamlError",
+    "as_float",
+    "as_int",
+    "as_str",
+    "bad_argument",
+    "bad_value",
+    "NOFIELD",
+    "check_json",
+    "class_arg",
+    "d_any",
+    "is_int",
+    "is_mapping",
+    "is_str",
+    "missing_field",
+    "d_bigint",
+    "d_bool",
+    "d_bytes",
+    "d_float",
+    "d_int",
+    "d_null",
+    "d_str",
+    "e_any",
+    "e_bigint",
+    "literal_decoder",
+    "e_int",
+    "e_float",
+    "e_bool",
+    "e_str",
+    "e_bytes",
+    "_F64p",
+    "_F64u",
+    "_I64p",
+    "_I64u",
+    "_U32p",
+    "_U32u",
+    "_U64p",
+    "_U64u",
+    "FnSpec",
+    "closure",
+    "enc_fn",
+    "handle_obj",
+    "handle_of",
+    "HostValue",
+    "host_value_bytes",
+    "host_value_of",
+    "_OK",
+    "_new",
+    "_osa",
+    "_BOOL",
+    "FUNCS",
+    "FUNC_ARITY",
+    "WHY",
+    "GENERIC",
+    "NAMES",
+    "SD_CLASS",
+    "SD_ENUM",
+    "_bind_classes",
+    "SITES",
+    "SHAPES",
+];
 
 impl NativeCtx {
     pub(crate) fn build(pool: &SymbolPool) -> Self {
@@ -92,13 +183,99 @@ impl NativeCtx {
             .enumerate()
             .map(|(i, e)| (e.name.clone(), i))
             .collect();
-        Self {
+        let ctx = Self {
             plan,
             function_index,
             functions,
             class_index,
             enum_index,
             local,
+            codecs: RefCell::new(TypeCodecs {
+                taken: CODECS_MODULE_NAMES
+                    .iter()
+                    .map(|n| (*n).to_string())
+                    .collect(),
+                ..TypeCodecs::default()
+            }),
+        };
+        // Every type at a function boundary, named once, in function order.
+        for (fqn, _, _) in &ctx.functions {
+            let f = ctx.plan.function(fqn).expect("supported").clone();
+            for (_, t) in &f.params {
+                ctx.enc_of(t);
+            }
+            ctx.dec_of(&ctx.plan.returns[fqn]);
+        }
+        ctx
+    }
+
+    /// The generated module's encoder of type `t` (typed form).
+    pub(crate) fn enc_of(&self, t: &NTy) -> String {
+        match t {
+            NTy::Int => "e_int".into(),
+            NTy::Float => "e_float".into(),
+            NTy::Bool => "e_bool".into(),
+            NTy::String => "e_str".into(),
+            NTy::Bytes => "e_bytes".into(),
+            NTy::Any => "e_any".into(),
+            NTy::Class(n, a) => format!("e_c{}", self.class_index[&(n.clone(), a.clone())]),
+            NTy::Union(i) => format!("s_u{i}"),
+            _ => self.codec_name(
+                "e_",
+                format!("{t:?}"),
+                &t.key(&self.plan),
+                Codec::Enc(t.clone()),
+            ),
+        }
+    }
+
+    /// The generated module's decoder of shape `d` (`(value, p)`).
+    pub(crate) fn dec_of(&self, d: &DTy) -> String {
+        match d {
+            DTy::Leaf(NTy::Int) => "d_int".into(),
+            DTy::Leaf(NTy::Float) => "d_float".into(),
+            DTy::Leaf(NTy::Bool) => "d_bool".into(),
+            DTy::Leaf(NTy::String) => "d_str".into(),
+            DTy::Leaf(NTy::Bytes) => "d_bytes".into(),
+            DTy::Leaf(NTy::Bigint | NTy::BigintLit(_)) => "d_bigint".into(),
+            DTy::Leaf(NTy::Null) => "d_null".into(),
+            DTy::Leaf(NTy::Any) => "d_any".into(),
+            DTy::Leaf(NTy::Class(n, a)) => {
+                format!("d_c{}", self.class_index[&(n.clone(), a.clone())])
+            }
+            _ => self.codec_name("d_", dident(d), &dkey(&self.plan, d), Codec::Dec(d.clone())),
+        }
+    }
+
+    /// The codec named for a type: `identity` tells types apart (union
+    /// members in their order as written, which is part of the type here),
+    /// `readable` gives the name.
+    fn codec_name(&self, prefix: &str, identity: String, readable: &str, what: Codec) -> String {
+        let enc = prefix == "e_";
+        let key = identity;
+        let mut c = self.codecs.borrow_mut();
+        if let Some(n) = c.names.get(&(enc, key.clone())) {
+            return n.clone();
+        }
+        let base = format!("{prefix}{}", type_ident(readable));
+        let mut name = base.clone();
+        let mut k = 2;
+        while c.taken.contains(&name) {
+            name = format!("{base}_{k}");
+            k += 1;
+        }
+        c.taken.insert(name.clone());
+        c.names.insert((enc, key), name.clone());
+        c.pending.push((name.clone(), what));
+        name
+    }
+
+    fn take_pending(&self) -> Option<(String, Codec)> {
+        let mut c = self.codecs.borrow_mut();
+        if c.pending.is_empty() {
+            None
+        } else {
+            Some(c.pending.remove(0))
         }
     }
 
@@ -253,24 +430,62 @@ pub(crate) fn render_function(f: &PyFunction, ctx: &NativeCtx) -> Option<String>
     // An unknown keyword is a BAML `InvalidArgument`, as on the default back
     // end, not Python's `TypeError`.
     params.push("**_baml_extra".to_string());
-    let args = f.param_names.join(", ");
     let fqn = py_string(&f.baml_fqn);
     let check = format!(
         "    if _baml_extra: _baml_rt.unknown_arguments({fqn}, _baml_extra)
 "
     );
+    let spec = function_spec_line(ctx, fi, &f.baml_fqn, matches!(f.mode, SyncAsync::Async));
+    let args = if f.param_names.is_empty() {
+        "()".to_string()
+    } else {
+        format!("({}, )", f.param_names.join(", "))
+    };
+    let var = format!("_baml_f_{}", f.py_name);
     Some(match f.mode {
         SyncAsync::Sync => format!(
-            "def {name}({params}):\n{check}    _baml = _baml_rt.start(_baml)\n    return _baml_rt.call_sync({fi}, _baml_c.a{fi}({args}), _baml, {fqn}, _baml_c.r{fi})\n",
+            "{var} = {spec}\ndef {name}({params}):\n{check}    return {var}({args}, _baml)\n",
             name = f.py_name,
             params = params.join(", "),
         ),
         SyncAsync::Async => format!(
-            "async def {name}({params}):\n{check}    _baml = _baml_rt.start(_baml)\n    return await _baml_rt.call_async({fi}, _baml_c.a{fi}({args}), _baml, {fqn}, _baml_c.r{fi})\n",
+            "{var} = {spec}\nasync def {name}({params}):\n{check}    return await {var}({args}, _baml)\n",
             name = f.py_name,
             params = params.join(", "),
         ),
     })
+}
+
+/// `_baml_rt.function_spec(...)` of function `fi`: its parameters' and
+/// result's codecs, by name, from the generated module.
+fn function_spec_line(ctx: &NativeCtx, fi: usize, fqn: &str, asynchronous: bool) -> String {
+    let (names, encs, defaults, dec) = function_types(ctx, fqn);
+    format!(
+        "_baml_rt.function_spec({fi}, {}, ({names}), ({encs}), ({defaults}), {dec}{})",
+        py_string(fqn),
+        if asynchronous { ", \"async\"" } else { "" },
+    )
+}
+
+/// A function's parameter names, encoders, defaults and result decoder, as
+/// Python tuple items (the codecs prefixed with the module).
+fn function_types(ctx: &NativeCtx, fqn: &str) -> (String, String, String, String) {
+    let f = ctx.plan.function(fqn).expect("supported");
+    let names = py_tuple_items(f.params.iter().map(|(n, _)| py_string(n)));
+    let encs = py_tuple_items(
+        f.params
+            .iter()
+            .map(|(_, t)| format!("_baml_c.{}", ctx.enc_of(t))),
+    );
+    let defaults = py_tuple_items(f.defaults.iter().map(|d| {
+        if *d {
+            "True".to_string()
+        } else {
+            "False".to_string()
+        }
+    }));
+    let dec = format!("_baml_c.{}", ctx.dec_of(&ctx.plan.returns[fqn]));
+    (names, encs, defaults, dec)
 }
 
 /// The class-body line of a method the library can run, replacing its
@@ -292,8 +507,9 @@ pub(crate) fn render_method(
         SyncAsync::Async => "async",
     };
     let instance = matches!(m.kind, MethodKind::Instance);
+    let (pnames, encs, defaults, dec) = function_types(ctx, &m.baml_fqn);
     let inner = format!(
-        "_baml_rt.method({fi}, \"{mode}\", {fqn}, ({names}), {npos}, {inst}, {name})",
+        "_baml_rt.method({fi}, \"{mode}\", {fqn}, ({names}), {npos}, {inst}, {name}, ({pnames}), ({encs}), ({defaults}), {dec})",
         fqn = py_string(&m.baml_fqn),
         names = py_tuple_items(names.into_iter()),
         npos = m.required_args.len(),
@@ -352,7 +568,8 @@ pub(crate) fn render_codecs(
          import typing\n\
          from enum import Enum as _Enum\n\n\
          from . import _baml_native as _rt\n\
-         from ._baml_native import (\n    MISMATCH, UNSET as _UNSET, ArgError, BamlError, as_float, as_int, as_str, bad_argument, bad_value,\n    NOFIELD, check_json, class_arg, d_any, is_int, is_mapping, is_str, missing_field,\n    d_bigint, d_bool, d_bytes, d_float, d_int, d_null, d_str, e_any, e_bigint, literal_decoder,\n    _F64p, _F64u, _I64p, _I64u, _U32p, _U32u, _U64p, _U64u,\n    FnSpec, closure, enc_fn, handle_obj, handle_of, HostValue, host_value_bytes, host_value_of,\n)\n\n\
+         from ._baml_native import (\n    MISMATCH, UNSET as _UNSET, ArgError, BamlError, as_float, as_int, as_str, bad_argument, bad_value,\n    NOFIELD, check_json, class_arg, d_any, is_int, is_mapping, is_str, missing_field,\n    d_bigint, d_bool, d_bytes, d_float, d_int, d_null, d_str, e_any, e_bigint, literal_decoder,
+    e_int, e_float, e_bool, e_str, e_bytes,\n    _F64p, _F64u, _I64p, _I64u, _U32p, _U32u, _U64p, _U64u,\n    FnSpec, closure, enc_fn, handle_obj, handle_of, HostValue, host_value_bytes, host_value_of,\n)\n\n\
          # Per function: True once the library is loaded, its tables are bound\n\
          # and the library can run it (the runtime sets it).\n_OK = []\n\n\
          _new = object.__new__\n_osa = object.__setattr__\n_BOOL = {True: b\"\\x01\", False: b\"\\x00\"}\n",
@@ -649,42 +866,15 @@ pub(crate) fn render_codecs(
         g.fn_spec(k, sig);
     }
 
-    // Union decoders, one table per occurrence.
-    let mut occurrences: BTreeMap<usize, Vec<DTy>> = BTreeMap::new();
-    for shapes in &plan.class_fields {
-        for d in shapes {
-            collect_occurrences(d, &mut occurrences);
+    // Per-type codecs: every type at a function boundary (and every union
+    // a decoder meets), one encoder or decoder each, shared by every use.
+    // A union's member numbers are fixed here, in its order as written;
+    // the runtime checks the library's order against `SITES` when it loads.
+    while let Some((name, what)) = ctx.take_pending() {
+        match what {
+            Codec::Enc(t) => g.type_encoder(&name, &t),
+            Codec::Dec(d) => g.type_decoder(&name, &d),
         }
-    }
-    for d in plan.returns.values() {
-        collect_occurrences(d, &mut occurrences);
-    }
-    for (id, members) in &occurrences {
-        for (j, m) in members.iter().enumerate() {
-            g.n = 0;
-            writeln!(g.out, "def u{id}_{j}(b, p):").unwrap();
-            let v = g.dec(m, 1);
-            writeln!(g.out, "    return {v}, p\n").unwrap();
-        }
-    }
-    // The runtime builds `UD[id]` from `describe` when the library loads: it
-    // reads the library's layout of the union and hands each leaf to the
-    // matching member's decoder here.
-    writeln!(
-        g.out,
-        "UNION_OCCURRENCES = {}\nUD = [None] * UNION_OCCURRENCES\nMEMBERS = (",
-        plan.union_occurrences
-    )
-    .unwrap();
-    for (id, members) in &occurrences {
-        let fns: Vec<String> = (0..members.len()).map(|j| format!("u{id}_{j}")).collect();
-        writeln!(g.out, "    ({}),  # {id}", py_tuple_items(fns.into_iter())).unwrap();
-    }
-    g.out.push_str(")\n\n");
-
-    // Function argument encoders and result decoders.
-    for (fi, (fqn, _, _)) in ctx.functions.iter().enumerate() {
-        g.function_codec(fi, fqn);
     }
 
     let sites = plan.sites_json(|fqn| {
@@ -703,6 +893,81 @@ pub(crate) fn render_codecs(
     out
 }
 
+/// The key of a decoding shape: `NTy::key` for a leaf; a union with its
+/// members in order (the order is part of the type on this side) and
+/// whether it admits null.
+fn dkey(plan: &NativePlan, d: &DTy) -> String {
+    match d {
+        DTy::Leaf(t) => t.key(plan),
+        DTy::Opt(t) => format!("opt({})", dkey(plan, t)),
+        DTy::List(t) => format!("list({})", dkey(plan, t)),
+        DTy::Map(k, v) => format!("map({},{})", dkey(plan, k), dkey(plan, v)),
+        DTy::Tuple(items) => format!(
+            "tuple({})",
+            items
+                .iter()
+                .map(|t| dkey(plan, t))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        DTy::Union {
+            nullable, members, ..
+        } => format!(
+            "{}union({})",
+            if *nullable { "opt_" } else { "" },
+            members
+                .iter()
+                .map(|t| dkey(plan, t))
+                .collect::<Vec<_>>()
+                .join("|")
+        ),
+    }
+}
+
+/// What tells two decoding shapes apart: union members in order (not the
+/// occurrence id), leaves by their full shape.
+fn dident(d: &DTy) -> String {
+    match d {
+        DTy::Leaf(t) => format!("{t:?}"),
+        DTy::Opt(t) => format!("opt({})", dident(t)),
+        DTy::List(t) => format!("list({})", dident(t)),
+        DTy::Map(k, v) => format!("map({},{})", dident(k), dident(v)),
+        DTy::Tuple(items) => format!(
+            "tuple({})",
+            items.iter().map(dident).collect::<Vec<_>>().join(",")
+        ),
+        DTy::Union {
+            nullable, members, ..
+        } => format!(
+            "{}union({})",
+            if *nullable { "opt_" } else { "" },
+            members.iter().map(dident).collect::<Vec<_>>().join("|")
+        ),
+    }
+}
+
+/// A type key as identifier characters (`list(class:Person)` →
+/// `list_Person`).
+fn type_ident(key: &str) -> String {
+    let key = key.replace("class:", "").replace("enum:", "");
+    let mut out = String::new();
+    for ch in key.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch);
+        } else if !out.is_empty() && !out.ends_with('_') {
+            out.push('_');
+        }
+    }
+    while out.ends_with('_') {
+        out.pop();
+    }
+    if out.is_empty() {
+        out.push('x');
+    }
+    out
+}
+
+#[allow(dead_code)]
 fn collect_occurrences(d: &DTy, out: &mut BTreeMap<usize, Vec<DTy>>) {
     match d {
         DTy::Leaf(_) => {}
@@ -1601,78 +1866,55 @@ impl Gen<'_> {
                 self.line(ind, &format!("{v} = ({},)", xs.join(", ")));
                 v
             }
-            DTy::Union { id, .. } => {
+            DTy::Union { .. } => {
+                let f = self.ctx.dec_of(shape);
                 let v = self.var("u");
-                self.line(ind, &format!("{v}, p = UD[{id}](b, p)"));
+                self.line(ind, &format!("{v}, p = {f}(b, p)"));
                 v
             }
         }
     }
 
-    fn function_codec(&mut self, fi: usize, fqn: &str) {
-        let f = self.ctx.plan.function(fqn).expect("supported").clone();
-        // Argument encoder.
+    /// A generated encoder of type `t`: the typed form, straight-line.
+    fn type_encoder(&mut self, name: &str, t: &NTy) {
         self.n = 0;
-        let args: Vec<String> = (0..f.params.len()).map(|i| format!("a{i}")).collect();
-        writeln!(self.out, "def a{fi}({}):  # {fqn}", args.join(", ")).unwrap();
-        // The tables (enum indexes, type ids) are bound when the library
-        // loads, and the arguments are encoded before the call loads it.
-        // Load the library and bind the tables before the first encode, and
-        // say a function is not available before reading its arguments.
-        self.line(
-            1,
-            &format!("if not _OK[{fi}]: _rt.prepare({fi}, {})", py_string(fqn)),
-        );
-        self.line(1, "w = bytearray()");
-        if !f.params.is_empty() {
-            self.line(1, "try:");
-            for (i, ((name, t), defaulted)) in f.params.iter().zip(&f.defaults).enumerate() {
-                self.line(2, &format!("if a{i} is _UNSET:"));
-                if *defaulted {
-                    // Omitted: the library applies the default.
-                    self.line(3, "w.append(0)");
-                } else {
-                    // As today: `BamlError(baml.errors.InvalidArgument)`.
-                    self.line(
-                        3,
-                        &format!(
-                            "_rt.missing_argument({}, {})",
-                            py_string(fqn),
-                            py_string(name)
-                        ),
-                    );
-                }
-                self.line(2, "else:");
-                self.line(3, "w.append(1)");
-                self.enc(t, &format!("a{i}"), 3);
-            }
-            // A lone surrogate raises UnicodeEncodeError and a missing
-            // argument BamlError, as today; any other failure a TypeError.
-            // Only the SDK's own refusals become an invalid-argument
-            // TypeError; anything user code raises (a property, a nested
-            // BAML call), a lone surrogate's UnicodeEncodeError and a
-            // missing argument's BamlError pass through unchanged.
-            // Nothing reaches the library: what the arguments registered
-            // (host functions, pinned handles, host values) is let go.
-            self.line(1, "except ArgError as e:");
-            self.line(2, "_rt._drop_pending()");
-            self.line(
-                2,
-                &format!("raise bad_argument({}, e) from None", py_string(fqn)),
-            );
-            self.line(1, "except BaseException:");
-            self.line(2, "_rt._drop_pending()");
-            self.line(2, "raise");
+        writeln!(self.out, "def {name}(v, w):  # {}", t.key(&self.ctx.plan)).unwrap();
+        let before = self.out.len();
+        self.enc(t, "v", 1);
+        if self.out.len() == before {
+            self.line(1, "pass");
         }
-        self.line(1, "return bytes(w)");
         self.out.push('\n');
-        // Result decoder.
+    }
+
+    /// A generated decoder of shape `d`; a union reads its member number
+    /// (fixed at generation) and decodes that member.
+    fn type_decoder(&mut self, name: &str, d: &DTy) {
         self.n = 0;
-        let ret = self.ctx.plan.returns[fqn].clone();
-        writeln!(self.out, "def r{fi}(b):").unwrap();
-        self.line(1, "p = 0");
-        let v = self.dec(&ret, 1);
-        self.line(1, &format!("return {v}"));
+        writeln!(self.out, "def {name}(b, p):  # {}", dkey(&self.ctx.plan, d)).unwrap();
+        if let DTy::Union {
+            nullable, members, ..
+        } = d
+        {
+            if *nullable {
+                self.line(1, "if not b[p]:");
+                self.line(2, "return None, p + 1");
+                self.line(1, "p += 1");
+            }
+            self.line(1, "i = _U32u(b, p)[0]; p += 4");
+            for (j, m) in members.iter().enumerate() {
+                self.line(1, &format!("if i == {j}:"));
+                let v = self.dec(m, 2);
+                self.line(2, &format!("return {v}, p"));
+            }
+            self.line(
+                1,
+                "raise ValueError(f\"union member {i} is not one of the SDK's\")",
+            );
+        } else {
+            let v = self.dec(d, 1);
+            self.line(1, &format!("return {v}, p"));
+        }
         self.out.push('\n');
     }
 }
@@ -1852,12 +2094,13 @@ mod tests {
     fn supported_function_gets_a_body_that_calls_the_library() {
         let sdk = generate(&pool());
         let root = file(&sdk, "__init__.py");
+        // The stub names its types; one runtime routine does the rest.
         assert!(root.contains(
-            "def birthday_sync(p=_baml_UNSET, *, _baml=None, **_baml_extra):\n    if _baml_extra: _baml_rt.unknown_arguments(\"user.birthday\", _baml_extra)\n    _baml = _baml_rt.start(_baml)\n    return _baml_rt.call_sync(0, _baml_c.a0(p), _baml, \"user.birthday\", _baml_c.r0)\n"
-        ));
+            "_baml_f_birthday_sync = _baml_rt.function_spec(0, \"user.birthday\", (\"p\", ), (_baml_c.e_c0, ), (False, ), _baml_c.d_c0)\ndef birthday_sync(p=_baml_UNSET, *, _baml=None, **_baml_extra):\n    if _baml_extra: _baml_rt.unknown_arguments(\"user.birthday\", _baml_extra)\n    return _baml_f_birthday_sync((p, ), _baml)\n"
+        ), "{root}");
         assert!(root.contains(
-            "async def birthday(p=_baml_UNSET, *, _baml=None, **_baml_extra):\n    if _baml_extra: _baml_rt.unknown_arguments(\"user.birthday\", _baml_extra)\n    _baml = _baml_rt.start(_baml)\n    return await _baml_rt.call_async(0, _baml_c.a0(p), _baml, \"user.birthday\", _baml_c.r0)\n"
-        ));
+            "_baml_f_birthday = _baml_rt.function_spec(0, \"user.birthday\", (\"p\", ), (_baml_c.e_c0, ), (False, ), _baml_c.d_c0, \"async\")\nasync def birthday(p=_baml_UNSET, *, _baml=None, **_baml_extra):\n    if _baml_extra: _baml_rt.unknown_arguments(\"user.birthday\", _baml_extra)\n    return await _baml_f_birthday((p, ), _baml)\n"
+        ), "{root}");
         // Defaulted parameters are keyword-only and omitted as UNSET.
         assert!(root.contains(
             "def pick_sync(x=_baml_UNSET, *, opt=_baml_UNSET, _baml=None, **_baml_extra):"
@@ -1909,13 +2152,10 @@ mod tests {
             "def s_u0(v, w):  # int | string\n    p0 = len(w)\n    m0 = _rt._mark()\n    first = None\n    if (type(v) is int or is_int(v)):\n        try:\n            w.append(2)\n"
         ), "{codecs}");
         assert!(codecs.contains("        except MISMATCH as e:\n            if isinstance(e, UnicodeError): raise\n            del w[p0:]\n            _rt._rollback(m0)\n"), "{codecs}");
-        // The result union reads through a decoder the runtime builds from
-        // the library's layout in `describe`.
-        assert!(codecs.contains("u1, p = UD[0](b, p)"));
-        assert!(
-            codecs.contains("MEMBERS = (\n    (u0_0, u0_1, ),  # 0\n)"),
-            "{codecs}"
-        );
+        // The result union has its own decoder, member numbers fixed here
+        // in the order written; the runtime checks the library's order.
+        assert!(codecs.contains("def d_union_int_string(b, p):  # union(int|string)\n    i = _U32u(b, p)[0]; p += 4\n    if i == 0:\n"), "{codecs}");
+        assert!(!codecs.contains("UD["), "{codecs}");
         assert!(codecs.contains("SITES = \"[[[\\\"r\\\",\\\"pick\\\"],[\\\"u\\\",0,false,[\\\"int\\\",\\\"string\\\"],[0,0]]]]\""), "{codecs}");
     }
 
