@@ -163,6 +163,13 @@ const nextConfig = {
   },
   async rewrites() {
     return [
+      // The AI Engineer Sydney 2026 workshop guide. It is the self-contained build of
+      // BoundaryML/agent-workshop's page/ (`npm run build` there, then copy
+      // dist/workshop.html over public/aiesyd26.html), served outside the site layout.
+      {
+        source: '/aiesyd26',
+        destination: '/aiesyd26.html',
+      },
       {
         source: '/relay-JkOu/static/:path*',
         destination: 'https://us-assets.i.posthog.com/static/:path*',
