@@ -42,8 +42,8 @@ pub use num_bigint::BigInt;
 pub use serde_json;
 #[doc(hidden)]
 pub use typed::{
-    generic_union_refusal, literal_type, named_type, union_member_index, union_member_number,
-    union_type,
+    UnionLayout, generic_union_refusal, literal_type, named_type, union_member_index,
+    union_member_number, union_type,
 };
 pub use value::{Value, decode_dynamic, encode_dynamic};
 pub use wire::{Reader, Writer, tag};

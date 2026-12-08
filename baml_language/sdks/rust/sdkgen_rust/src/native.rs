@@ -2015,6 +2015,219 @@ pub(crate) fn enum_impls(name: &Name, enum_: &Enum, analysis: &Analysis) -> Toke
     }
 }
 
+/// The codecs of a generic union whose arms are all plain payloads, laid out
+/// per instantiation by `baml_bridge::UnionLayout` (the members as the
+/// library lays out the instance; matching a value: its own arm; reading
+/// one: the first arm in written order that has its member).
+fn generic_union_impls(
+    union_enum: &UnionEnum,
+    ident: &proc_macro2::Ident,
+    impl_generics: &TokenStream,
+    ty_generics: &TokenStream,
+    member_types: &[TokenStream],
+    written_member_types: &[&TokenStream],
+    ctx: &TyCtx<'_>,
+) -> TokenStream {
+    let analysis = ctx.analysis;
+    let name = union_enum.rust_name.as_str();
+    let written: Vec<usize> = union_enum.trial_order.clone();
+    let layout = quote! {
+        ::baml_bridge::UnionLayout::of(#name, &[#(#member_types),*], &[#(#written),*])
+    };
+    let mut arm_of = Vec::new();
+    let mut typed = Vec::new();
+    let mut dynamic = Vec::new();
+    let mut decode_arms = Vec::new();
+    let mut from_dyn = Vec::new();
+    let mut nullable_params: Vec<proc_macro2::Ident> = Vec::new();
+    for (k, arm) in union_enum.arms.iter().enumerate() {
+        let UnionArmKind::Payload(ty) = &arm.kind else {
+            unreachable!("only payload arms take this path")
+        };
+        let variant = idents::ident(&arm.variant);
+        arm_of.push(quote! { Self::#variant(_) => #k, });
+        let enc = encode(ty, &quote! { __value }, ctx);
+        typed.push(quote! { Self::#variant(__value) => { #enc } });
+        let dyn_enc = encode_dynamic(ty, &quote! { __value }, ctx);
+        dynamic.push(quote! { Self::#variant(__value) => { #dyn_enc } });
+        let dec = decode(ty, ctx);
+        decode_arms.push(quote! { #k => Self::#variant(#dec), });
+        from_dyn.push(quote! {
+            __r.seek(__start);
+            if let ::std::option::Option::Some(__value) = ::baml_bridge::codec::FromDynamic::from_dynamic(__r)? {
+                return ::std::result::Result::Ok(::std::option::Option::Some(Self::#variant(__value)));
+            }
+        });
+        if let Ty::TypeVar(v) = resolve(ty, analysis) {
+            let param = idents::ident(v.as_str());
+            if !nullable_params.contains(&param) {
+                nullable_params.push(param);
+            }
+        }
+    }
+    let from_dyn: Vec<&TokenStream> = written.iter().filter_map(|&k| from_dyn.get(k)).collect();
+    let arity = union_enum.arms.len();
+    let refused = quote! {
+        match #layout {
+            ::std::result::Result::Ok(__layout) => __layout,
+            ::std::result::Result::Err(__why) => {
+                __w.refuse(__why);
+                return;
+            }
+        }
+    };
+    let layout_or_err = quote! {
+        #layout.map_err(|reason| ::baml_bridge::DecodeError::TypeMismatch { reason })?
+    };
+    quote! {
+        impl #impl_generics #ident #ty_generics {
+            /// The value after its presence byte (if the union has one) and
+            /// before its member number, as laid out for these type
+            /// arguments.
+            #[doc(hidden)]
+            fn __decode_present(
+                __layout: &::baml_bridge::UnionLayout,
+                __r: &mut ::baml_bridge::Reader<'_>,
+            ) -> ::std::result::Result<Self, ::baml_bridge::DecodeError> {
+                let __number = if __layout.single() { 0 } else { __r.u32()? };
+                Self::__decode_number(__layout, __number, __r)
+            }
+
+            /// The value of member `__number`: the first arm, in written
+            /// order, that has that member.
+            #[doc(hidden)]
+            fn __decode_number(
+                __layout: &::baml_bridge::UnionLayout,
+                __number: ::core::primitive::u32,
+                __r: &mut ::baml_bridge::Reader<'_>,
+            ) -> ::std::result::Result<Self, ::baml_bridge::DecodeError> {
+                let __arm = __layout.arm(#name, __number)?;
+                if __layout.optional(__arm) {
+                    __r.present_next();
+                }
+                ::std::result::Result::Ok(match __arm {
+                    #(#decode_arms)*
+                    _ => return ::std::result::Result::Err(::baml_bridge::DecodeError::InvalidUnionOptionIndex {
+                        union: #name,
+                        index: __number,
+                        arm_count: #arity,
+                    }),
+                })
+            }
+        }
+
+        impl #impl_generics ::baml_bridge::codec::Encode for #ident #ty_generics {
+            const NULLABLE: bool = false #(|| <#nullable_params as ::baml_bridge::codec::Encode>::NULLABLE)*;
+            fn encode(&self, __w: &mut ::baml_bridge::Writer<'_>) {
+                let __layout = #refused;
+                let __arm = match self { #(#arm_of)* };
+                __layout.before_value(__w, __arm);
+                let __start = __w.position();
+                match self { #(#typed)* }
+                __layout.after_value(__w, __arm, __start);
+            }
+        }
+
+        impl #impl_generics ::baml_bridge::codec::Decode for #ident #ty_generics {
+            const NULLABLE: bool = false #(|| <#nullable_params as ::baml_bridge::codec::Decode>::NULLABLE)*;
+            fn decode(__r: &mut ::baml_bridge::Reader<'_>) -> ::std::result::Result<Self, ::baml_bridge::DecodeError> {
+                let __layout = #layout_or_err;
+                let __start = __r.position();
+                if __layout.nullable() && !__r.bool()? {
+                    // Null: the first optional arm's own null.
+                    __r.seek(__start);
+                    let __arm = __layout.null_arm();
+                    return ::std::result::Result::Ok(match __arm {
+                        #(#decode_arms)*
+                        _ => return ::std::result::Result::Err(::baml_bridge::DecodeError::InvalidUnionOptionIndex {
+                            union: #name,
+                            index: 0,
+                            arm_count: #arity,
+                        }),
+                    });
+                }
+                Self::__decode_present(&__layout, __r)
+            }
+        }
+
+        impl #impl_generics ::baml_bridge::codec::EncodeMember for #ident #ty_generics {
+            fn member(&self) -> ::core::primitive::u32 {
+                let __arm = match self { #(#arm_of)* };
+                #layout.map_or(0, |__layout| __layout.number(__arm))
+            }
+            fn encode_member_value(&self, __w: &mut ::baml_bridge::Writer<'_>) {
+                let __layout = #refused;
+                let __arm = match self { #(#arm_of)* };
+                let __start = __w.position();
+                match self { #(#typed)* }
+                __layout.member_value_end(__w, __arm, __start);
+            }
+        }
+
+        impl #impl_generics ::baml_bridge::codec::DecodeMember for #ident #ty_generics {
+            fn decode_member(__index: ::core::primitive::u32, __r: &mut ::baml_bridge::Reader<'_>) -> ::std::result::Result<Self, ::baml_bridge::DecodeError> {
+                let __layout = #layout_or_err;
+                Self::__decode_number(&__layout, __index, __r)
+            }
+        }
+
+        impl #impl_generics ::baml_bridge::codec::EncodeDynamic for #ident #ty_generics {
+            /// Self-describing: the member is named too (tag 16), unless one
+            /// member is left (the value's own tag).
+            fn encode_dynamic(&self, __w: &mut ::baml_bridge::Writer<'_>) {
+                let __layout = #refused;
+                if __layout.single() {
+                    match self { #(#dynamic)* }
+                    return;
+                }
+                let __arm = match self { #(#arm_of)* };
+                if __layout.optional(__arm) {
+                    let __start = __w.position();
+                    match self { #(#typed)* }
+                    __layout.dynamic_end(__w, __arm, __start);
+                } else {
+                    __w.u8(::baml_bridge::tag::MEMBER);
+                    __w.u32(__layout.number(__arm));
+                    match self { #(#typed)* }
+                }
+            }
+        }
+
+        impl #impl_generics ::baml_bridge::codec::FromDynamic for #ident #ty_generics {
+            fn from_dynamic(__r: &mut ::baml_bridge::Reader<'_>) -> ::std::result::Result<::std::option::Option<Self>, ::baml_bridge::DecodeError> {
+                let __start = __r.position();
+                if __r.u8()? == ::baml_bridge::tag::MEMBER {
+                    let __index = __r.u32()?;
+                    return <Self as ::baml_bridge::codec::DecodeMember>::decode_member(__index, __r)
+                        .map(::std::option::Option::Some);
+                }
+                #(#from_dyn)*
+                ::std::result::Result::Ok(::std::option::Option::None)
+            }
+        }
+
+        impl #impl_generics ::baml_bridge::codec::Union for #ident #ty_generics {
+            fn encode_present(&self, __w: &mut ::baml_bridge::Writer<'_>) {
+                // A nullable layout writes its own presence byte.
+                if !#layout.is_ok_and(|__layout| __layout.nullable()) {
+                    __w.bool(true);
+                }
+                ::baml_bridge::codec::Encode::encode(self, __w);
+            }
+            fn decode_present(__r: &mut ::baml_bridge::Reader<'_>) -> ::std::result::Result<Self, ::baml_bridge::DecodeError> {
+                let __layout = #layout_or_err;
+                Self::__decode_present(&__layout, __r)
+            }
+        }
+
+        impl #impl_generics ::baml_bridge::codec::BamlType for #ident #ty_generics {
+            fn baml_type() -> ::baml_bridge::serde_json::Value {
+                ::baml_bridge::union_type(::std::vec![#(#written_member_types),*])
+            }
+        }
+    }
+}
+
 /// The member form of one union arm's value (`place`, of the arm's Rust
 /// type): an expression for its index in the union's flat member list, and
 /// the statements that write the member's typed value. `table` maps the
@@ -2181,6 +2394,25 @@ fn union_impls_of(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStream {
         .iter()
         .filter_map(|&index| member_types.get(index))
         .collect();
+    // A generic union whose arms are all plain payloads is laid out at run
+    // time, per instantiation (`baml_bridge::UnionLayout`): arms that become
+    // the same type are one member, an optional arm makes it nullable.
+    if !params.is_empty()
+        && union_enum.arms.iter().all(|arm| match &arm.kind {
+            UnionArmKind::Payload(ty) => !nullable_member(ty, analysis),
+            UnionArmKind::Literal(_) => false,
+        })
+    {
+        return generic_union_impls(
+            union_enum,
+            &ident,
+            &impl_generics,
+            &ty_generics,
+            &member_types,
+            &written_member_types,
+            ctx,
+        );
+    }
     let (refuse_encode, refuse_decode) = if params.is_empty() {
         (TokenStream::new(), TokenStream::new())
     } else {

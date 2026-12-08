@@ -843,11 +843,50 @@ fn generic_cases() {
         r.as_ref().ok() == Some(&StringOrT::T(7)),
         &r,
     );
-    // `T | string` with T = string would be one member for the library:
-    // refused, never read with the wrong member index.
+    let r = g_either_sync(StringOrT::<i64>::String("s".into()));
+    check(
+        "generic: the other arm of T | string",
+        r.as_ref().ok() == Some(&StringOrT::String("s".into())),
+        &r,
+    );
+    // `T | string` with T = string is one member for the library: no member
+    // number; a value read back goes to the first arm written, `T`.
     let r = g_either_sync(StringOrT::<String>::String("x".into()));
     check(
-        "generic: a union an instantiation would collapse is refused",
+        "generic: T | string with T = string, sent as the string arm",
+        r.as_ref().ok() == Some(&StringOrT::T("x".into())),
+        &r,
+    );
+    let r = g_either_sync(StringOrT::<String>::T("y".into()));
+    check(
+        "generic: T | string with T = string, sent as the T arm",
+        r.as_ref().ok() == Some(&StringOrT::T("y".into())),
+        &r,
+    );
+    // T = int? makes the union nullable: `int` is its member, null the
+    // arm's own `None`.
+    let r = g_either_sync(StringOrT::<Option<i64>>::T(Some(3)));
+    check(
+        "generic: T | string with T = int?, present",
+        r.as_ref().ok() == Some(&StringOrT::T(Some(3))),
+        &r,
+    );
+    let r = g_either_sync(StringOrT::<Option<i64>>::T(None));
+    check(
+        "generic: T | string with T = int?, null",
+        r.as_ref().ok() == Some(&StringOrT::T(None)),
+        &r,
+    );
+    let r = g_either_sync(StringOrT::<Option<i64>>::String("z".into()));
+    check(
+        "generic: T | string with T = int?, the string arm",
+        r.as_ref().ok() == Some(&StringOrT::String("z".into())),
+        &r,
+    );
+    // An arm instantiated as a union stands for several members: refused.
+    let r = g_either_sync(StringOrT::<rt::Json>::T(rt::serde_json::json!(1)));
+    check(
+        "generic: an arm instantiated as a union is refused",
         matches!(&r, Err(rt::Error::Argument(_))),
         &r,
     );

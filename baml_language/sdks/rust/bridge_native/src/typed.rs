@@ -365,6 +365,188 @@ pub fn generic_union_refusal(union: &str, members: &[Json]) -> Option<String> {
     None
 }
 
+/// How a generic union's arms are members of the union the library sees,
+/// for one instantiation, laid out as the library lays out every union: an
+/// arm instantiated as an optional (`T = Option<i64>`) makes the union
+/// nullable and is a member by its inner type; a member two arms have is
+/// one member, the first arm's in the order the union is written; members
+/// are numbered in the canonical order; with one member left, no member
+/// number is written. An arm instantiated as a union, `null`, a nested
+/// optional or `unknown` would stand for several members or none: the
+/// instantiation is refused.
+#[doc(hidden)]
+#[derive(Debug, Clone)]
+pub struct UnionLayout {
+    nullable: bool,
+    members: usize,
+    /// Per arm (the generated enum's variant order): its member number and
+    /// whether it is an optional arm.
+    arms: Vec<(u32, bool)>,
+    /// Per member number: the arm a value read with it goes to (the first
+    /// in written order that has the member).
+    by_number: Vec<usize>,
+    /// The arm a null goes to: the first optional arm in written order.
+    null_arm: Option<usize>,
+}
+
+impl UnionLayout {
+    /// `arms` are the arms' types as `describe` writes them, in the enum's
+    /// variant order; `written` lists the arms' indexes in the order the
+    /// union is written.
+    pub fn of(union: &str, arms: &[Json], written: &[usize]) -> Result<Self, String> {
+        let refuse = |i: usize, ty: &Json| {
+            format!(
+                "the generic union `{union}` cannot carry this instantiation: its arm {i} is \
+                 `{ty}`, which is not one member of the union"
+            )
+        };
+        let mut members: Vec<&Json> = Vec::new();
+        let mut slot = vec![usize::MAX; arms.len()];
+        let mut optional = vec![false; arms.len()];
+        let mut null_arm = None;
+        for &k in written {
+            let mut ty = &arms[k];
+            if ty["kind"] == "optional" {
+                optional[k] = true;
+                null_arm.get_or_insert(k);
+                ty = &ty["of"];
+            }
+            if matches!(
+                ty["kind"].as_str().unwrap_or(""),
+                "union" | "optional" | "null" | "unknown"
+            ) {
+                return Err(refuse(k, &arms[k]));
+            }
+            slot[k] = match members.iter().position(|m| *m == ty) {
+                Some(i) => i,
+                None => {
+                    members.push(ty);
+                    members.len() - 1
+                }
+            };
+        }
+        let owned: Vec<Json> = members.iter().map(|m| (*m).clone()).collect();
+        let order = canonical_member_order(&owned);
+        let mut number_of = vec![0u32; owned.len()];
+        for (n, &i) in order.iter().enumerate() {
+            number_of[i] = u32::try_from(n).unwrap_or(u32::MAX);
+        }
+        let by_number = order
+            .iter()
+            .map(|&i| {
+                written
+                    .iter()
+                    .copied()
+                    .find(|&k| slot[k] == i)
+                    .unwrap_or_default()
+            })
+            .collect();
+        Ok(Self {
+            nullable: null_arm.is_some(),
+            members: owned.len(),
+            arms: slot
+                .iter()
+                .zip(&optional)
+                .map(|(&s, &o)| (number_of.get(s).copied().unwrap_or(0), o))
+                .collect(),
+            by_number,
+            null_arm,
+        })
+    }
+
+    /// The union writes a presence byte.
+    pub fn nullable(&self) -> bool {
+        self.nullable
+    }
+
+    /// One member is left: no member number on the wire.
+    pub fn single(&self) -> bool {
+        self.members == 1
+    }
+
+    /// Arm `arm`'s member number.
+    pub fn number(&self, arm: usize) -> u32 {
+        self.arms.get(arm).map_or(0, |a| a.0)
+    }
+
+    /// Arm `arm` was instantiated as an optional: it writes and reads its
+    /// own presence byte, which is the union's.
+    pub fn optional(&self, arm: usize) -> bool {
+        self.arms.get(arm).is_some_and(|a| a.1)
+    }
+
+    /// The arm a value with member number `number` goes to.
+    pub fn arm(&self, union: &'static str, number: u32) -> Result<usize, DecodeError> {
+        self.by_number
+            .get(number as usize)
+            .copied()
+            .ok_or(DecodeError::InvalidUnionOptionIndex {
+                union,
+                index: number,
+                arm_count: self.members,
+            })
+    }
+
+    /// The arm a null goes to (an optional arm's own null).
+    pub fn null_arm(&self) -> usize {
+        self.null_arm.unwrap_or_default()
+    }
+
+    /// Before arm `arm`'s typed value, host → library: the presence byte
+    /// and the member number (tag 16), unless the arm writes its own
+    /// presence byte (see [`Self::after_value`]).
+    pub fn before_value(&self, w: &mut Writer<'_>, arm: usize) {
+        if self.optional(arm) {
+            return;
+        }
+        if self.nullable {
+            w.bool(true);
+        }
+        if !self.single() {
+            w.u8(crate::tag::MEMBER);
+            w.u32(self.number(arm));
+        }
+    }
+
+    /// After an optional arm's typed value written from `start`: a present
+    /// value gets its member number after its presence byte.
+    pub fn after_value(&self, w: &mut Writer<'_>, arm: usize, start: usize) {
+        if self.optional(arm) && !self.single() && w.byte_at(start) == Some(1) {
+            let mut header = vec![crate::tag::MEMBER];
+            header.extend_from_slice(&self.number(arm).to_le_bytes());
+            w.splice(start + 1, 0, &header);
+        }
+    }
+
+    /// After arm `arm`'s typed value written from `start`, as a member's
+    /// value (no presence byte): an optional arm's presence byte goes, and
+    /// its null is no member's value.
+    pub fn member_value_end(&self, w: &mut Writer<'_>, arm: usize, start: usize) {
+        if self.optional(arm) {
+            if w.byte_at(start) == Some(1) {
+                w.splice(start, 1, &[]);
+            } else {
+                w.invalid("a present value");
+            }
+        }
+    }
+
+    /// After an optional arm's typed value written from `start`, in the
+    /// self-describing form: its null is tag 0, a present value the member
+    /// form (tag 16, the number, the typed value).
+    pub fn dynamic_end(&self, w: &mut Writer<'_>, arm: usize, start: usize) {
+        if self.optional(arm) {
+            if w.byte_at(start) == Some(1) {
+                let mut header = vec![crate::tag::MEMBER];
+                header.extend_from_slice(&self.number(arm).to_le_bytes());
+                w.splice(start, 1, &header);
+            } else {
+                w.splice(start, 1, &[crate::tag::NULL]);
+            }
+        }
+    }
+}
+
 /// The canonical order of a union's members (rule 9), from their types as
 /// `describe` writes them: `order[n]` is the index in `members` of the
 /// member the library numbers `n`. A generic union's members move with the

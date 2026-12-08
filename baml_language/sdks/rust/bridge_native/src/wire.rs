@@ -129,6 +129,24 @@ impl<'a> Writer<'a> {
         self.buf.push(v);
     }
 
+    /// Where the next byte goes (a generic union's optional arm marks where
+    /// its own presence byte starts).
+    #[doc(hidden)]
+    pub fn position(&self) -> usize {
+        self.buf.len()
+    }
+
+    /// The byte at `at`, if written.
+    pub(crate) fn byte_at(&self, at: usize) -> Option<u8> {
+        self.buf.get(at).copied()
+    }
+
+    /// Replaces `remove` bytes at `at` with `bytes`.
+    pub(crate) fn splice(&mut self, at: usize, remove: usize, bytes: &[u8]) {
+        let end = (at + remove).min(self.buf.len());
+        self.buf.splice(at..end, bytes.iter().copied());
+    }
+
     #[inline]
     pub fn bool(&mut self, v: bool) {
         self.buf.push(u8::from(v));
@@ -268,6 +286,10 @@ pub struct Reader<'a> {
     /// Handles already read from these bytes by another reader (a thrown
     /// value is read twice): one owner per handle id, shared.
     handles: Option<&'a std::cell::RefCell<std::collections::HashMap<u64, Handle>>>,
+    /// A presence byte the bytes do not hold, read as present once at this
+    /// position ([`Reader::present_next`]).
+    present_at: Option<usize>,
+    present_armed: bool,
 }
 
 impl<'a> Reader<'a> {
@@ -278,7 +300,20 @@ impl<'a> Reader<'a> {
             linked,
             declared: None,
             handles: None,
+            present_at: None,
+            present_armed: false,
         }
+    }
+
+    /// The next byte read is a presence byte that says present, though the
+    /// bytes do not hold it: an optional arm of a generic union (`T | string`
+    /// with `T = Option<i64>`) reads its own presence byte, which the union's
+    /// one presence byte stood for. Reading from here again (a `seek` back)
+    /// sees it again.
+    #[doc(hidden)]
+    pub fn present_next(&mut self) {
+        self.present_at = Some(self.pos);
+        self.present_armed = true;
     }
 
     /// Shares the handles read with every reader given the same table.
@@ -408,6 +443,10 @@ impl<'a> Reader<'a> {
 
     #[inline]
     pub fn u8(&mut self) -> Result<u8, DecodeError> {
+        if self.present_armed && self.present_at == Some(self.pos) {
+            self.present_armed = false;
+            return Ok(1);
+        }
         let b = *self.buf.get(self.pos).ok_or(DecodeError::Truncated)?;
         self.pos += 1;
         Ok(b)
@@ -543,5 +582,8 @@ impl<'a> Reader<'a> {
     #[inline]
     pub fn seek(&mut self, pos: usize) {
         self.pos = pos.min(self.buf.len());
+        if self.present_at == Some(self.pos) {
+            self.present_armed = true;
+        }
     }
 }

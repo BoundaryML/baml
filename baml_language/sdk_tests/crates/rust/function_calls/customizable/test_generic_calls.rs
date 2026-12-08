@@ -92,6 +92,16 @@ fn test_generic_calls_tag_or_value_explicit() {
         tag_or_value_sync::<String>(StringOrT::T("plain".to_string())).unwrap(),
         "string"
     );
+    // `T = String`: the two arms are one member, sent either way.
+    assert_eq!(
+        tag_or_value_sync::<String>(StringOrT::String("plain".to_string())).unwrap(),
+        "string"
+    );
+    // `T = Option<i64>`: the arm makes the union nullable.
+    let some = tag_or_value_sync::<Option<i64>>(StringOrT::T(Some(3))).unwrap();
+    assert!(some.contains("int"), "{some}");
+    let none = tag_or_value_sync::<Option<i64>>(StringOrT::T(None)).unwrap();
+    assert_eq!(none, some);
     let pair = StringIntPair {
         my_string: "b".to_string(),
         my_int: 2,

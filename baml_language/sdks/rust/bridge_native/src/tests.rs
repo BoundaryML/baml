@@ -475,3 +475,35 @@ fn a_projection_matches_the_templates_erased() {
     let unknown = DescribedTy::parse(&json!({"kind": "unknown"}));
     assert!(!check::same(&unknown, &sdk.params[1].2, &l));
 }
+
+#[test]
+fn a_generic_union_is_laid_out_per_instantiation() {
+    use crate::UnionLayout;
+    let string = json!({"kind": "string"});
+    // `T | string` (arms in variant order `String`, `T`; written `T` first).
+    let layout =
+        |t: serde_json::Value| UnionLayout::of("StringOrT", &[string.clone(), t], &[1, 0]).unwrap();
+    // T = int: two members, canonical numbers (`int` 0, `string` 1).
+    let l = layout(json!({"kind": "int"}));
+    assert!(!l.nullable() && !l.single());
+    assert_eq!((l.number(0), l.number(1)), (1, 0));
+    assert_eq!(l.arm("StringOrT", 0).unwrap(), 1);
+    assert_eq!(l.arm("StringOrT", 1).unwrap(), 0);
+    // T = string: one member, no number; read back as the first arm written.
+    let l = layout(string.clone());
+    assert!(l.single() && !l.nullable());
+    assert_eq!(l.arm("StringOrT", 0).unwrap(), 1);
+    // T = int?: nullable, `int` the member, null the T arm's own.
+    let l = layout(json!({"kind": "optional", "of": {"kind": "int"}}));
+    assert!(l.nullable() && !l.single() && l.optional(1) && !l.optional(0));
+    assert_eq!(l.null_arm(), 1);
+    assert_eq!((l.number(0), l.number(1)), (1, 0));
+    // A union, `unknown` or a nested optional stands for several members.
+    for t in [
+        json!({"kind": "union", "members": [{"kind": "int"}, {"kind": "bool"}]}),
+        json!({"kind": "unknown"}),
+        json!({"kind": "optional", "of": {"kind": "optional", "of": {"kind": "int"}}}),
+    ] {
+        assert!(UnionLayout::of("StringOrT", &[string.clone(), t], &[1, 0]).is_err());
+    }
+}
