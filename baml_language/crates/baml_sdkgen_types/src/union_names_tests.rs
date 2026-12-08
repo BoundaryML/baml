@@ -613,3 +613,29 @@ fn components_that_print_the_same_when_fully_qualified_are_numbered() {
     let got = components(&pool, &union([in_ns_class("a_b"), in_ns_class("aB")]));
     assert_eq!(got, ["ABFoo", "ABFoo2"]);
 }
+
+#[test]
+fn the_written_order_keeps_where_each_member_is_written() {
+    let pool = alias_cases();
+    let namer = UnionNamer::new(&pool);
+    // `type Alias = AnotherAlias | Klass | int`, `AnotherAlias = string | bool`.
+    assert_eq!(
+        namer.written_order(&alias_ref("Alias")),
+        [Ty::String, Ty::Bool, class("Klass"), Ty::Int]
+    );
+    // A repeat stays at its first place; `null` is left out.
+    assert_eq!(
+        namer.written_order(&union([
+            Ty::Int,
+            Ty::Null,
+            alias_ref("DifferentAlias"),
+            Ty::Float
+        ])),
+        [Ty::Int, Ty::String, Ty::Float]
+    );
+    // The name does not depend on it.
+    assert_eq!(
+        namer.shape(&union([Ty::Float, Ty::Int])).key(),
+        namer.shape(&union([Ty::Int, Ty::Float])).key()
+    );
+}
