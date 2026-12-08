@@ -64,6 +64,11 @@ pub(crate) struct Analysis {
 }
 
 impl Analysis {
+    /// The pool the analysis was made from.
+    pub(crate) fn pool(&self) -> &SymbolPool {
+        &self.pool
+    }
+
     pub(crate) fn is_emitted(&self, name: &Name) -> bool {
         self.emitted.contains(name)
     }
@@ -245,6 +250,7 @@ pub(crate) fn analyze_for(
     let mut classes: Vec<(&Name, &baml_sdkgen_types::Class)> = Vec::new();
     let mut aliases: Vec<(&Name, &baml_sdkgen_types::TypeAlias)> = Vec::new();
     let mut enums: HashSet<Name> = HashSet::new();
+    let mut interfaces: Vec<Name> = Vec::new();
     for (name, symbol) in pool {
         match symbol {
             Symbol::Class(class) => classes.push((name, class)),
@@ -259,7 +265,10 @@ pub(crate) fn analyze_for(
                 }
             }
             Symbol::TypeAlias(alias) => aliases.push((name, alias)),
-            Symbol::Function(_) | Symbol::Interface(_) => {}
+            // The pool keeps only the interfaces a typed projection names
+            // (`projections::rust_view`): each is emitted as a trait.
+            Symbol::Interface(_) => interfaces.push(name.clone()),
+            Symbol::Function(_) => {}
         }
     }
     classes.sort_by_key(|(name, _)| *name);
@@ -578,6 +587,7 @@ pub(crate) fn analyze_for(
         .collect();
     let scc = compute_sccs(&class_edges);
 
+    emitted.extend(interfaces);
     let names = RustNames::build_for(pool, &emitted, convention, backend);
 
     // Emitted type names per module, for synthesized-name de-collision.
@@ -585,7 +595,7 @@ pub(crate) fn analyze_for(
     for (name, symbol) in pool {
         if matches!(
             symbol,
-            Symbol::Class(_) | Symbol::Enum(_) | Symbol::TypeAlias(_)
+            Symbol::Class(_) | Symbol::Enum(_) | Symbol::TypeAlias(_) | Symbol::Interface(_)
         ) && emitted.contains(name)
         {
             type_names_by_leaf

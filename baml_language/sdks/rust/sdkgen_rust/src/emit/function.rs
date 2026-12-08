@@ -106,6 +106,20 @@ fn emit_binding(
     class_params: &[String],
     ctx: &TyCtx<'_>,
 ) -> Result<TokenStream, SkipWarning> {
+    crate::projections::with_signature(function, ctx.analysis.pool(), || {
+        emit_binding_in(fqn, local, callable, function, receiver, class_params, ctx)
+    })
+}
+
+fn emit_binding_in(
+    fqn: &str,
+    local: bool,
+    callable: &CallableId,
+    function: &Function,
+    receiver: Receiver,
+    class_params: &[String],
+    ctx: &TyCtx<'_>,
+) -> Result<TokenStream, SkipWarning> {
     let skip = |reason: String| SkipWarning {
         fqn: fqn.to_string(),
         local,
@@ -465,11 +479,20 @@ fn emit_binding(
     // from a thrown value (`BamlThrows`); a type parameter is instantiated
     // with its Rust type and carries both forms (`BamlValue`).
     let native = ctx.analysis.backend == crate::Backend::Native;
+    // A parameter a projection reads (`T.Item`) also implements the
+    // interface's trait: `T: BamlValue + Source`.
+    let projection_bounds = crate::projections::bounds(function);
     let mut generic_decls: Vec<TokenStream> = own_params
         .iter()
         .map(|param| {
             let ident = idents::ident(param);
-            quote! { #ident: ::baml_bridge::BamlValue }
+            let traits = projection_bounds
+                .get(param)
+                .into_iter()
+                .flatten()
+                .filter(|interface| ctx.analysis.is_emitted(interface))
+                .map(|interface| crate::translate_ty::type_path(interface, ctx.analysis));
+            quote! { #ident: ::baml_bridge::BamlValue #(+ #traits)* }
         })
         .chain(effect_params.iter().map(|param| {
             let ident = idents::ident(param);

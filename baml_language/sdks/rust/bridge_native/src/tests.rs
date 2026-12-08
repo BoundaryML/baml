@@ -452,3 +452,26 @@ fn a_cancel_token_is_sent_in_the_options_block_when_the_library_takes_it() {
         "options block"
     );
 }
+
+#[test]
+fn a_projection_matches_the_templates_erased() {
+    use crate::{check, value::DescribedTy};
+    let l = linked(WALK);
+    // `take_pair<T extends Source>(source: T, item: T.Item) -> T.Item[]`: the
+    // template describes `T` by position and `T.Item` as `erased`.
+    let sdk = check::parse_function("(source:$0,item:$0.Item)->$0.Item[]").unwrap();
+    assert_eq!(
+        sdk.params[1].2,
+        check::ShapeTy::Projection(0, "Item".to_string())
+    );
+    let param = DescribedTy::parse(&json!({"kind": "erased", "type_param": 0}));
+    let erased = DescribedTy::parse(&json!({"kind": "erased"}));
+    let erased_list = DescribedTy::parse(&json!({"kind": "list", "of": {"kind": "erased"}}));
+    assert!(check::same(&param, &sdk.params[0].2, &l));
+    assert!(check::same(&erased, &sdk.params[1].2, &l));
+    assert!(check::same(&erased_list, &sdk.returns, &l));
+    // A projection is not the type parameter, nor `unknown`.
+    assert!(!check::same(&param, &sdk.params[1].2, &l));
+    let unknown = DescribedTy::parse(&json!({"kind": "unknown"}));
+    assert!(!check::same(&unknown, &sdk.params[1].2, &l));
+}

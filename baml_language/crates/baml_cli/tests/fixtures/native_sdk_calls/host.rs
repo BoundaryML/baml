@@ -830,10 +830,11 @@ fn generic_cases() {
         r.as_ref().ok().map(String::as_str) == Some("a"),
         &r,
     );
-    let r = p_unpinned_sync(PText { text: "a".into() });
+    // `T.Item`, typed by the `PSource` trait: `String` for `PText`.
+    let r: Result<String, _> = p_unpinned_sync(PText { text: "a".into() });
     check(
-        "generic: an unpinned projection is refused at load",
-        matches!(&r, Err(rt::Error::Sdk(e)) if e.to_string().contains("another signature")),
+        "generic: an unpinned projection's result",
+        r.as_ref().ok().map(String::as_str) == Some("a"),
         &r,
     );
     let r = g_either_sync(StringOrT::<i64>::T(7));
@@ -1714,18 +1715,9 @@ async fn async_cases(flavour: &str) {
 fn main() {
     let lib = std::env::args().nth(1).unwrap();
     init_with_path(std::path::Path::new(&lib)).unwrap();
-    // The one function the load check keeps out on purpose: an unpinned
-    // projection's result (see `p_unpinned` in main.baml).
-    let (unpinned, errors): (Vec<String>, Vec<String>) = library_handle()
-        .unwrap()
-        .link_errors()
-        .into_iter()
-        .partition(|e| e.contains("`p_unpinned`"));
-    check(
-        "links: an unpinned projection is kept out",
-        unpinned.len() == 1,
-        &unpinned,
-    );
+    // Every function links, an unpinned projection's result (`p_unpinned`,
+    // typed `T::Item`) included.
+    let errors = library_handle().unwrap().link_errors();
     check("links", errors.is_empty(), &errors);
     // First, before anything starts the event thread: host values sent by
     // sync calls only (no host functions) are let go once BAML drops them.

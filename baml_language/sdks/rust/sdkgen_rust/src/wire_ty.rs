@@ -164,6 +164,13 @@ pub(crate) fn wire_ty(
         Ty::Type => leaf(quote! { MetaType(::baml_bridge::wire::BamlTyMetaType {}) }),
         Ty::Resource => leaf(quote! { Resource(::baml_bridge::wire::BamlTyResource {}) }),
         Ty::PromptAst => leaf(quote! { PromptAst(::baml_bridge::wire::BamlTyPromptAst {}) }),
+        // `T.Item` over a type parameter in scope: the associated type's own
+        // wire type, as for the type parameter itself.
+        Ty::AssociatedTypeProjection { base, .. } if matches!(base.as_ref(), Ty::TypeVar(param) if type_var(param.as_str()).is_some()) =>
+        {
+            let rust = crate::translate_ty::translate(ty, ctx)?;
+            quote! { <#rust as #internal::__BamlValuePrivate>::baml_ty() }
+        }
         Ty::Unknown | Ty::AssociatedTypeProjection { .. } => {
             leaf(quote! { Unknown(::baml_bridge::wire::BamlTyUnknown {}) })
         }

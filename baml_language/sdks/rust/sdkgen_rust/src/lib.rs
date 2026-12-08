@@ -46,6 +46,7 @@ mod names;
 mod native;
 #[cfg(test)]
 mod native_tests;
+mod projections;
 mod translate_ty;
 mod unions;
 mod wire_ty;
@@ -290,7 +291,9 @@ pub fn to_source_code_for_backend(
     options: &RustGenOptions,
     backend: Backend,
 ) -> Generated {
-    let pool = &baml_sdkgen_types::without_projections(pool);
+    // `T.Item` is typed where this SDK can (`projections`); every other
+    // projection reads as `unknown`.
+    let pool = &projections::rust_view(pool);
     let native_backend = backend == Backend::Native;
     // Give each callback's synthetic effect param a readable Rust name before
     // anything else looks at the pool, so the generic, its error union, and
@@ -425,7 +428,23 @@ pub fn to_source_code_for_backend(
                     Err(warning) => warnings.push(warning),
                 }
             }
-            Symbol::Interface(_) => {}
+            // The trait of an interface a typed projection names.
+            Symbol::Interface(interface) => {
+                let leaf = placement(&analysis);
+                let ctx = translate_ty::TyCtx {
+                    analysis: &analysis,
+                    unions: &union_registry,
+                    leaf: &leaf,
+                    boxing_for: None,
+                    generic_params: &[],
+                };
+                leaves.entry(leaf.clone()).or_default().push(LeafItem {
+                    rank: 0,
+                    source_file_path: interface.origin.source_file_path.clone(),
+                    span_start: interface.origin.span_start,
+                    tokens: emit::interface::emit(name, interface, &ctx),
+                });
+            }
         }
     }
 

@@ -594,6 +594,22 @@ fn write_shape(out: &mut String, ty: &Ty, analysis: &Analysis) {
             }
             out.push('>');
         }
+        // `T.Item`: the type parameter's position and the associated type
+        // (`$0.Item`). The library's template says `erased` there.
+        Ty::AssociatedTypeProjection { base, member, .. } => {
+            let position = match base.as_ref() {
+                Ty::TypeVar(v) => {
+                    SHAPE_PARAMS.with(|p| p.borrow().iter().position(|n| n == v.as_str()))
+                }
+                _ => None,
+            };
+            match position {
+                Some(i) => {
+                    let _ = write!(out, "${i}.{member}");
+                }
+                None => out.push_str("unknown"),
+            }
+        }
         // A type parameter: its position in the scope (`$0`).
         Ty::TypeVar(v) => {
             match SHAPE_PARAMS.with(|p| p.borrow().iter().position(|n| n == v.as_str())) {
@@ -719,6 +735,19 @@ pub(crate) fn type_json(ty: &Ty, analysis: &Analysis) -> TokenStream {
             let ident = idents::ident(v.as_str());
             quote! { <#ident as ::baml_bridge::codec::BamlType>::baml_type() }
         }
+        Ty::AssociatedTypeProjection {
+            base,
+            interface,
+            member,
+        } if matches!(base.as_ref(), Ty::TypeVar(_)) && analysis.is_emitted(&interface.name) => {
+            let Ty::TypeVar(v) = base.as_ref() else {
+                unreachable!("matched a type parameter")
+            };
+            let ident = idents::ident(v.as_str());
+            let interface = translate_ty::type_path(&interface.name, analysis);
+            let member = idents::ident(member.as_str());
+            quote! { <<#ident as #interface>::#member as ::baml_bridge::codec::BamlType>::baml_type() }
+        }
         Ty::Class(name, _) if analysis.crossing(name) == Some(ClassCrossing::HostValue) => {
             simple("host_value")
         }
@@ -840,7 +869,9 @@ pub(crate) fn encode(ty: &Ty, place: &TokenStream, ctx: &TyCtx<'_>) -> TokenStre
                 quote! { ::baml_bridge::codec::Encode::encode(#place, __w); }
             }
         }
-        Ty::TypeVar(_) => quote! { ::baml_bridge::codec::Encode::encode(#place, __w); },
+        Ty::TypeVar(_) | Ty::AssociatedTypeProjection { .. } => {
+            quote! { ::baml_bridge::codec::Encode::encode(#place, __w); }
+        }
         Ty::EnumVariant(name, variant) => {
             let path = translate_ty::type_path(name, analysis);
             let variant_ident = idents::ident(analysis.names.variant(name, variant));
@@ -1000,7 +1031,9 @@ pub(crate) fn decode(ty: &Ty, ctx: &TyCtx<'_>) -> TokenStream {
                 quote! { ::baml_bridge::codec::Decode::decode(__r)? }
             }
         }
-        Ty::TypeVar(_) => quote! { ::baml_bridge::codec::Decode::decode(__r)? },
+        Ty::TypeVar(_) | Ty::AssociatedTypeProjection { .. } => {
+            quote! { ::baml_bridge::codec::Decode::decode(__r)? }
+        }
         Ty::Class(..) | Ty::Enum(_) => {
             quote! { ::baml_bridge::codec::Decode::decode(__r)? }
         }
@@ -1183,7 +1216,7 @@ pub(crate) fn encode_dynamic(ty: &Ty, place: &TokenStream, ctx: &TyCtx<'_>) -> T
         {
             quote! { ::baml_bridge::codec::EncodeDynamic::encode_dynamic(#place, __w); }
         }
-        Ty::TypeVar(_) => {
+        Ty::TypeVar(_) | Ty::AssociatedTypeProjection { .. } => {
             quote! { ::baml_bridge::codec::EncodeDynamic::encode_dynamic(#place, __w); }
         }
         Ty::Class(..) | Ty::Enum(_) | Ty::EnumVariant(..) => {
@@ -2700,7 +2733,7 @@ pub(crate) fn function_bodies(
     let thrown_value = read_thrown.unwrap_or_else(|| quote! { ::std::option::Option::None });
     // A nominal result decodes through its own impl, already a `Result`.
     let ret_body = match resolve(ret, analysis) {
-        Ty::Class(..) | Ty::Enum(_) | Ty::TypeVar(_) => {
+        Ty::Class(..) | Ty::Enum(_) | Ty::TypeVar(_) | Ty::AssociatedTypeProjection { .. } => {
             quote! { ::baml_bridge::codec::Decode::decode(__r) }
         }
         Ty::Union(items)

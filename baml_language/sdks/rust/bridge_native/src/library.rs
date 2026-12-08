@@ -628,6 +628,25 @@ impl Linked {
         }
         let returns = DescribedTy::parse(&entry["returns"]);
         check::mentions(&returns, &mut mentioned);
+        // The SDK reads the instance in its typed form: a type the library
+        // left erased in it (a projection it could not resolve for these
+        // type arguments) would cross self-describing.
+        let erased = entry["params"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .any(|p| check::erased(&DescribedTy::parse(&p["type"])))
+            || check::erased(&returns);
+        if erased {
+            return Err(Error::Refused {
+                message: format!(
+                    "`{name}` cannot be instantiated with {args}: the library leaves a type \
+                     in it erased (an associated type it cannot resolve for these type \
+                     arguments)"
+                ),
+            });
+        }
         if let Some(reason) = self.reached_type_error(mentioned) {
             return Err(Error::Sdk(SdkError::new(format!(
                 "`{name}` cannot be called: {reason}"

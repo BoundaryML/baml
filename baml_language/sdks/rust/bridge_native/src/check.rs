@@ -40,6 +40,10 @@ pub(crate) enum ShapeTy {
     /// `$i`: the i-th type parameter of the enclosing generic function or
     /// class.
     Param(u32),
+    /// `$i.Item`: an associated type of the i-th type parameter (`T.Item`
+    /// with `T extends Source`), which the library's template describes as
+    /// `erased`: each instance describes its own type.
+    Projection(u32, String),
     /// `@Name<A, B>`: an instantiated generic class.
     Generic(String, Vec<ShapeTy>),
 }
@@ -194,7 +198,14 @@ impl<'a> Parser<'a> {
             return Some(ShapeTy::Named(name));
         }
         if self.eat("$") {
-            return self.word().parse().ok().map(ShapeTy::Param);
+            let word = self.word();
+            return match word.split_once('.') {
+                Some((i, member)) => i
+                    .parse()
+                    .ok()
+                    .map(|i| ShapeTy::Projection(i, member.to_string())),
+                None => word.parse().ok().map(ShapeTy::Param),
+            };
         }
         Some(match self.word() {
             "int" => ShapeTy::Int,
@@ -323,11 +334,32 @@ pub(crate) fn same(lib: &DescribedTy, sdk: &ShapeTy, linked: &Linked) -> bool {
                 && args.iter().zip(sdk_args).all(|(a, b)| same(a, b, linked))
         }
         (L::TypeParam(a), S::Param(b)) => a == b,
+        // A template describes a projection as `erased`, with no type
+        // parameter: the instance the call derives describes the type.
+        (L::Other(kind), S::Projection(..)) => kind == "erased",
         (L::Optional(a), S::Optional(b)) | (L::List(a), S::List(b)) => same(a, b, linked),
         (L::Map(k1, v1), S::Map(k2, v2)) => same(k1, k2, linked) && same(v1, v2, linked),
         (L::Tuple(a), S::Tuple(b)) | (L::Union(a), S::Union(b)) => {
             a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same(x, y, linked))
         }
+        _ => false,
+    }
+}
+
+/// Whether a library type holds an `erased` type (not a type parameter):
+/// a value of it would cross self-describing.
+pub(crate) fn erased(ty: &DescribedTy) -> bool {
+    use DescribedTy as L;
+    match ty {
+        L::Other(kind) => kind == "erased",
+        L::Optional(t) | L::List(t) => erased(t),
+        L::Map(k, v) => erased(k) || erased(v),
+        L::Tuple(items) | L::Union(items) | L::Generic(_, items) => items.iter().any(erased),
+        L::Function {
+            params,
+            returns,
+            throws,
+        } => params.iter().flatten().any(erased) || erased(returns) || erased(throws),
         _ => false,
     }
 }

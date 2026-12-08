@@ -361,6 +361,29 @@ fn translate_inner(ty: &Ty, ctx: &TyCtx<'_>, under_heap: bool) -> Result<TokenSt
                 )))
             }
         }
+        // `T.Item` over one of the function's own type parameters, on an
+        // interface emitted as a trait: `T::Item` (`<T as Source>::Item`
+        // where two of `T`'s bounds declare `Item`).
+        Ty::AssociatedTypeProjection {
+            base,
+            interface,
+            member,
+        } if ctx.analysis.is_emitted(&interface.name)
+            && matches!(base.as_ref(), Ty::TypeVar(param)
+                if ctx.generic_params.iter().any(|p| p == param.as_str())) =>
+        {
+            let Ty::TypeVar(param) = base.as_ref() else {
+                unreachable!("matched a type parameter")
+            };
+            let param_ident = idents::ident(param.as_str());
+            let member_ident = idents::ident(member.as_str());
+            if crate::projections::is_ambiguous(param.as_str(), member.as_str()) {
+                let interface = type_path(&interface.name, ctx.analysis);
+                Ok(quote! { <#param_ident as #interface>::#member_ident })
+            } else {
+                Ok(quote! { #param_ident::#member_ident })
+            }
+        }
         // The native back end carries an `unknown` self-describing, as the
         // runtime's dynamic `Value`.
         Ty::Unknown | Ty::AssociatedTypeProjection { .. }
