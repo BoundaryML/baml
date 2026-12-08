@@ -166,29 +166,6 @@ class _Placeholder(metaclass=_PlaceholderType):
         return cls
 
 
-class generic:
-    """A generic function: `identity[int](x)` is `identity(x)`. Type
-    arguments are checked for arity, not sent: the library takes values of
-    a type parameter self-described."""
-
-    def __init__(self, f, params):
-        self.f = f
-        self.params = params
-        self.__name__ = f.__name__
-        self.__qualname__ = f.__qualname__
-        self.__doc__ = f.__doc__
-        self.__wrapped__ = f
-
-    def __call__(self, *args, **kwargs):
-        return self.f(*args, **kwargs)
-
-    def __getitem__(self, args):
-        n = len(args) if isinstance(args, tuple) else 1
-        if n != len(self.params):
-            raise TypeError(f"expected {len(self.params)} type argument(s) for {list(self.params)}, got {n}")
-        return self.f
-
-
 class BamlPyHandle(_Placeholder):
     pass
 
@@ -248,10 +225,6 @@ class TraceUsageError(Exception):
 # (`GenericBox[int](...).get()`), and otherwise from the values.
 
 _NOT_INSTANTIABLE = 9
-
-
-def _type_of_qn(st, qn):
-    return st.host_type(qn)
 
 
 def _qn_of_class(st, cls):
@@ -632,7 +605,7 @@ def _enc_t(st, t, v, w):
                 missing_field(name)
             _enc_t(st, _subst_t(fd["type"], args) if args else fd["type"], x, w)
     elif k == "host_value":
-        w += host_value_bytes(v) if callable(globals().get("host_value_bytes")) else bad_value("a host value", v)
+        w += host_value_bytes(v)
     else:
         raise NativeUnavailableError(f"a value of kind `{k}` is not available as a generic function's argument on the native back end")
 
@@ -847,7 +820,8 @@ class _DescribedCall:
             )
         if entry.get("type_params"):
             raise NativeUnavailableError(
-                f"`{self.fqn}` is not available on the native back end: generic functions of other packages are not bound"
+                f"`{self.fqn}` is not available on the native back end: the library describes it as generic, "
+                "but this SDK was generated without its type parameters (regenerate the SDK)"
             )
         names = self.required + self.optional
         if len(args) > len(names):
@@ -1072,17 +1046,22 @@ class _GenericBinding(staticmethod):
 
 
 def define_function(fqn, mode="sync", *args, **kwargs):
-    """The binding of a function the native library cannot run (an LLM
-    function, a stream, a method, a handle type): calling it raises, with the
-    generator's reason. An async binding is a coroutine function, so the
-    error surfaces where it is awaited, as any other failure would."""
+    """The binding of a generated function. One of three:
+
+    - a generic function or method (`type_params` or `class_type_params`):
+      a `_GenericCall`, run through `baml_lib_instantiate`;
+    - a function of another package: a `_DescribedCall`, bound from the
+      library's `describe` at its first call;
+    - a function the native library cannot run (an LLM function, a stream,
+      a handle type): calling it raises, with the generator's reason.
+
+    An async binding is a coroutine function, so a failure surfaces where
+    it is awaited."""
 
     def why():
         from . import _baml_codecs
 
         reason = _baml_codecs.WHY.get(fqn)
-        if reason is None and not fqn.startswith("user."):
-            reason = "generic functions of other packages are not bound natively"
         return NativeUnavailableError(
             f"`{fqn}` is not available on the native back end" + (f": {reason}" if reason else "")
         )
@@ -1141,13 +1120,6 @@ def define_function(fqn, mode="sync", *args, **kwargs):
 
         method.__name__ = unavailable.__name__
         return method
-    # `f[T]` for a free generic function and a static method (its binding is
-    # wrapped in `staticmethod`, which hands back any object). An instance
-    # method (`self` first) stays a plain function: a pydantic class body
-    # takes no other callable, so it cannot be subscripted.
-    instance = bool(args) and isinstance(args[0], list) and args[0][:1] == ["self"]
-    if params and not instance:
-        return generic(unavailable, tuple(params))
     return unavailable
 
 
@@ -1205,7 +1177,6 @@ _HOST_CALL, _UNKNOWN_REPLY, _WRONG_REPLY = 6, 7, 8
 _EVENT_FINISHED, _EVENT_HOST_CALL, _EVENT_HOST_FN_DROPPED, _EVENT_UNHANDLED = 1, 2, 3, 4
 _REPLY_RETURNED, _REPLY_THREW, _REPLY_HOST_ERROR, _REPLY_PANIC = 0, 1, 2, 3
 _EVENT_HOST_VALUE_DROPPED = 5
-_TAG_HOST_VALUE = 17
 # The byte format this runtime reads (`"format"` in describe).
 _FORMAT = 5
 
@@ -2229,11 +2200,6 @@ class _Slot:
         self.buf = ctypes.create_string_buffer(_SLOT_CAP)
         self.res = _Result()
         self.pres = ctypes.pointer(self.res)
-
-
-def _set_result(fut, r):
-    if not fut.done():
-        fut.set_result(r)
 
 
 def _set_exception(fut, e):
@@ -3519,12 +3485,6 @@ class _State:
         except Exception:  # noqa: BLE001 - fields the library's class does not have
             return None
         return bytes(w)
-
-    def _host_fn(self, hid):
-        h = self.host_fns.get(hid)
-        if h is None:
-            raise RuntimeError(f"host function {hid} is not known (it was released)")
-        return h
 
     def run_host_call_here(self, hid, cid, data, call=None):
         """A host call `baml_lib_call_sync` handed back to this thread: a

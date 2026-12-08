@@ -114,21 +114,23 @@ export function registerCodecs(c: Codecs): void {
 export type BamlType = unknown;
 export type BamlTypeToken = unknown;
 
-function unavailableError(fqn: string): NativeUnavailableError {
-  let why = codecs?.WHY[fqn];
-  if (why === undefined && !fqn.startsWith("user.")) {
-    why = "generic functions of other packages are not bound natively";
-  }
+function unavailableError(fqn: string, fallback?: string): NativeUnavailableError {
+  const why = codecs?.WHY[fqn] ?? fallback;
   return new NativeUnavailableError(
     `\`${fqn}\` is not available on the native back end${why ? `: ${why}` : ""}`,
   );
 }
 
-/** The binding of a function the native library cannot run (an LLM function,
- * a stream, a handle type): calling it throws, with the reason. An async
- * binding returns a rejected promise, as any other failure would. A generic
- * function or method (`generics` names type parameters) runs through
- * `baml_lib_instantiate` instead. */
+/** The binding of a free function or a static method. One of three:
+ * - a generic one (`generics.typeParams`): a `GenericFn`, run through
+ *   `baml_lib_instantiate`;
+ * - a function of another package: a `DescribedFn`, bound from the library's
+ *   `describe` at its first call;
+ * - a function the native library cannot run (an LLM function, a stream, a
+ *   handle type), or a static method that only its class's type parameters
+ *   make generic (no receiver carries them): calling it throws, with the
+ *   reason.
+ * An async binding returns a rejected promise, as any other failure would. */
 export function defineFunction(
   fqn: string,
   mode?: unknown,
@@ -145,9 +147,13 @@ export function defineFunction(
   if (!fqn.startsWith("user.") && (generics?.classTypeParams?.length ?? 0) === 0) {
     return new DescribedFn(fqn, mode, required ?? [], optional ?? [], false).bind(undefined);
   }
-  if (mode === "async") return async (..._args: unknown[]) => Promise.reject(unavailableError(fqn));
+  const fallback =
+    (generics?.classTypeParams?.length ?? 0) > 0
+      ? "a static method generic only in its class's type parameters has no receiver to take them from"
+      : undefined;
+  if (mode === "async") return async (..._args: unknown[]) => Promise.reject(unavailableError(fqn, fallback));
   return (..._args: unknown[]) => {
-    throw unavailableError(fqn);
+    throw unavailableError(fqn, fallback);
   };
 }
 
@@ -227,7 +233,8 @@ class DescribedFn {
     }
     if ((entry.type_params ?? 0) > 0) {
       throw new NativeUnavailableError(
-        `\`${this.fqn}\` is not available on the native back end: generic functions of other packages are not bound`,
+        `\`${this.fqn}\` is not available on the native back end: the library describes it as generic, ` +
+          "but this SDK was generated without its type parameters (regenerate the SDK)",
       );
     }
     const kwargs = new Map<string, unknown>();
