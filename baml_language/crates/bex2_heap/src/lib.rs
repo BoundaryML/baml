@@ -1,7 +1,7 @@
 //! Shared STW Generational Immix (`GenImmix`) + Large Object Space (LOS) +
 //! 512-byte Conditional Card Table garbage-collected heap, lock-free Nursery
 //! TLAB carving, Stop-The-World [`SafepointCoordinator`], zero-cost proofs
-//! ([`NoGc`], [`StwGuard`], [`FreshNursery`], [`ImmediateValue`]), [`Mutator`]
+//! ([`NoGc`], [`StwGuard`], [`ImmediateValue`]), [`Mutator`]
 //! handle, [`Sentinels`], and [`PackageArenaBuilder`] built cleanly on top of
 //! `bex2_heap_types`.
 //!
@@ -28,12 +28,13 @@ pub use card_table::{CARD_CLEAN, CARD_DIRTY, CARD_SHIFT, CARD_SIZE, CardTable};
 pub use collector::{
     CleanupInstance, CollectOutcome, ExtraRootVisitorFn, GcMode, MutatorRootSet, PendingEntombs,
     RootVisitor, StopTheWorldRoots, collect_stop_the_world, collect_stop_the_world_with_mode,
-    object_byte_size,
+    object_byte_size, walk_compiled_segment,
 };
 pub use heap::{
     DEFAULT_TLAB_SIZE, EXTERNAL_BYTES_GC_THRESHOLD, Heap, INITIAL_SPACE_SIZE, MAX_TLAB_SIZE,
-    MIN_TLAB_SIZE, NURSERY_SLOT_COUNT, OVERSIZED_ALLOC_THRESHOLD, OWNED_GC_THRESHOLD,
-    RegisteredArena, SPACE_PER_LIVE, compute_tlab_size, is_noscan_layout,
+    MIN_TLAB_SIZE, NURSERY_PROMOTION_MINOR_CYCLES, NURSERY_SLOT_COUNT, OVERSIZED_ALLOC_THRESHOLD,
+    OWNED_GC_THRESHOLD, RegisteredArena, SPACE_PER_LIVE, compute_tlab_size, is_droppable_layout,
+    is_noscan_layout,
 };
 pub use immix::{
     BlockState, DEFRAG_BUDGET_BYTES, DEFRAG_LIVE_THRESHOLD, IMMIX_BLOCK_SHIFT, IMMIX_BLOCK_SIZE,
@@ -54,7 +55,7 @@ pub use layout::{
     truncate_class_tag, truncate_enum_tag, tuple_alloc_size,
 };
 pub use los::{LOS_THRESHOLD, LosEntry, LosSpace};
-pub use proofs::{FreshNursery, ImmediateValue, NoGc, StwGuard};
+pub use proofs::{ImmediateValue, NoGc, StwGuard};
 pub use safepoint::{
     CleanupCallback, CollectReport, GcStats, IdleGuard, MUTATOR_ANCHOR_HEAD_OFFSET,
     MUTATOR_CARD_TABLE_BIAS_OFFSET, MUTATOR_HEADER_SIZE, MUTATOR_STACK_LIMIT_OFFSET,

@@ -29,7 +29,7 @@ use crate::{
         CleanupInstance, CollectOutcome, ExtraRootVisitorFn, GcMode, MutatorRootSet, RootVisitor,
         StopTheWorldRoots, collect_stop_the_world_with_mode,
     },
-    heap::{Heap, compute_tlab_size},
+    heap::{Heap, compute_tlab_size, is_droppable_layout, is_noscan_layout},
     layout::{
         VALUE_ALIGN, array_storage_alloc_size, bigint_alloc_size, bound_method_alloc_size,
         checked_align_up_16, closure_alloc_size, host_closure_alloc_size, instance_alloc_size,
@@ -818,6 +818,10 @@ pub struct Mutator<Ext: MutatorExt = ()> {
     heap: Arc<Heap>,
     /// Shared Stop-The-World safepoint coordinator.
     safepoint: Arc<SafepointCoordinator>,
+    /// Debug-only owner-thread tripwire: bound lazily on first mutator operation
+    /// (or explicitly via [`Self::bind_current_thread`]) to catch cross-thread misuse.
+    #[cfg(debug_assertions)]
+    owner_thread: std::cell::Cell<Option<std::thread::ThreadId>>,
 }
 
 const _: () = assert!(offset_of!(Mutator<()>, header) == 0);
@@ -892,6 +896,8 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             local_droppables: Vec::new(),
             heap,
             safepoint,
+            #[cfg(debug_assertions)]
+            owner_thread: std::cell::Cell::new(None),
         });
 
         let raw = ptr::from_mut(mutator.as_mut());
@@ -913,6 +919,31 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         mutator.id = mutator_id;
         mutator.tlab_size = compute_tlab_size(mutator.heap.space_size(), num_mutators);
         mutator
+    }
+
+    /// Explicitly binds this mutator's debug-only owner-thread tripwire to the
+    /// calling OS thread (useful if a mutator is created on one thread and
+    /// intentionally transferred to a dedicated worker thread).
+    #[inline]
+    pub fn bind_current_thread(&self) {
+        #[cfg(debug_assertions)]
+        self.owner_thread.set(Some(std::thread::current().id()));
+    }
+
+    #[inline]
+    fn debug_assert_owner_thread(&self) {
+        #[cfg(debug_assertions)]
+        {
+            let cur = std::thread::current().id();
+            match self.owner_thread.get() {
+                Some(owner) => debug_assert_eq!(
+                    owner, cur,
+                    "Mutator #{} accessed from non-owner thread {cur:?} (bound to {owner:?})",
+                    self.id
+                ),
+                None => self.owner_thread.set(Some(cur)),
+            }
+        }
     }
 
     /// Returns a zero-cost compile-time [`NoGc`] proof witnessing that no GC,
@@ -1054,6 +1085,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
     /// Pushes a [`Value`] onto this mutator's GC-traced LIFO root stack.
     #[inline]
     pub fn push_root(&mut self, val: Value) -> usize {
+        self.debug_assert_owner_thread();
         let idx = self.root_values.len();
         self.root_values.push(val);
         idx
@@ -1062,12 +1094,14 @@ impl<Ext: MutatorExt> Mutator<Ext> {
     /// Reads the current (possibly GC-relocated) [`Value`] at root slot `idx`.
     #[inline]
     pub fn get_root(&self, idx: usize) -> Value {
+        self.debug_assert_owner_thread();
         self.root_values[idx]
     }
 
     /// Updates root slot `idx` with `val`.
     #[inline]
     pub fn set_root(&mut self, idx: usize, val: Value) {
+        self.debug_assert_owner_thread();
         self.root_values[idx] = val;
     }
 
@@ -1080,6 +1114,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
     /// Restores the root stack to a previously saved `mark`.
     #[inline]
     pub fn pop_roots_to(&mut self, mark: usize) {
+        self.debug_assert_owner_thread();
         debug_assert!(mark <= self.root_values.len());
         self.root_values.truncate(mark);
     }
@@ -1236,6 +1271,20 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         }
     }
 
+    /// Allocates `size` bytes (rounded up to 16), zero-initialized, deriving BOTH
+    /// `is_noscan_layout(layout)` and `droppable` registration directly from `layout`
+    /// so callers cannot pass a mismatched `is_noscan` flag or forget droppable
+    /// tracking (`NB-125`).
+    pub fn alloc_raw_for_layout(&mut self, size: usize, layout: ObjectLayout) -> *mut u8 {
+        self.debug_assert_owner_thread();
+        let raw = self.alloc_raw_with_noscan(size, is_noscan_layout(layout));
+        if is_droppable_layout(layout) {
+            self.local_droppables
+                .push(unsafe { thin_from_raw::<Object>(raw) });
+        }
+        raw
+    }
+
     /// Allocates `size` bytes (rounded up to 16), zero-initialized, from this
     /// mutator's private Nursery TLAB (fast path), the non-moving Large Object
     /// Space (`> 8 KiB`), or triggers Minor GC on Nursery exhaustion.
@@ -1246,6 +1295,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
     /// Like [`Self::alloc_raw`], tagging `> 8 KiB` LOS allocations with `is_noscan`
     /// so pointer-free leaves (`MapIndex`, `BigInt`) skip card scanning & grey queuing.
     pub fn alloc_raw_with_noscan(&mut self, size: usize, is_noscan: bool) -> *mut u8 {
+        self.debug_assert_owner_thread();
         let aligned = checked_align_up_16(size.max(VALUE_ALIGN)).expect("allocation size overflow");
 
         if self.safepoint.is_stw_requested() {
@@ -1256,8 +1306,23 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         if aligned > LOS_THRESHOLD {
             if self.heap.is_stress_gc() {
                 self.collect_minor(0);
+            } else if self.heap.should_collect_major_for_los(aligned) {
+                self.collect_major(0);
             }
-            return self.heap.alloc_los(aligned, is_noscan);
+            return match self.heap.try_alloc_los(aligned, is_noscan) {
+                Some(ptr) => ptr,
+                None => {
+                    // Retry once after a full Major GC to reclaim dead LOS extents (`NB-68`).
+                    self.collect_major(0);
+                    self.heap
+                        .try_alloc_los(aligned, is_noscan)
+                        .unwrap_or_else(|| {
+                            panic!(
+                                "bex2 Large Object Space exhausted after Major GC (requested {aligned} bytes)"
+                            )
+                        })
+                }
+            };
         }
 
         let mut did_pressure_gc = false;
@@ -1347,7 +1412,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         }
 
         let alloc_sz = instance_alloc_size(slot_count);
-        let raw = self.alloc_raw(alloc_sz);
+        let raw = self.alloc_raw_for_layout(alloc_sz, ObjectLayout::Instance);
 
         let class = unsafe { ThinPtr::from_addr(NonNull::new_unchecked(class_word as *mut ())) };
         let prefix = prefix_mut!(raw, InstanceObject);
@@ -1397,9 +1462,10 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             )
         };
         let slot_count = usize::from(type_args) + usize::from(field_count);
+        let alloc_sz = instance_alloc_size(slot_count);
         let mut class_word = class.addr().as_ptr() as usize;
         unsafe { self.push_external_word_root(&raw mut class_word) };
-        let raw = self.alloc_raw(instance_alloc_size(slot_count));
+        let raw = self.alloc_raw_for_layout(alloc_sz, ObjectLayout::Instance);
         self.pop_external_root();
 
         let class = unsafe { ThinPtr::from_addr(NonNull::new_unchecked(class_word as *mut ())) };
@@ -1418,6 +1484,9 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             }
             inst
         };
+        if !self.heap.in_nursery(raw as usize) {
+            self.heap.dirty_card_range(raw as usize, alloc_sz);
+        }
 
         if has_cleanup {
             self.heap.register_cleanup_instance(inst_ptr);
@@ -1451,7 +1520,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         }
 
         let alloc_sz = rust_instance_alloc_size(arg_words.len());
-        let raw = self.alloc_raw(alloc_sz);
+        let raw = self.alloc_raw_for_layout(alloc_sz, ObjectLayout::RustInstance);
         self.pop_external_roots_to(ext_mark);
 
         let class = unsafe { ThinPtr::from_addr(NonNull::new_unchecked(class_word as *mut ())) };
@@ -1474,8 +1543,6 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             self.heap.dirty_card_range(raw as usize, alloc_sz);
         }
 
-        self.local_droppables
-            .push(unsafe { obj_ptr.cast::<Object>() });
         self.heap.record_rust_instance();
         obj_ptr
     }
@@ -1486,7 +1553,8 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         if cap == 0 {
             return self.heap.sentinels().empty_array_storage;
         }
-        let raw = self.alloc_raw(array_storage_alloc_size(cap));
+        let raw =
+            self.alloc_raw_for_layout(array_storage_alloc_size(cap), ObjectLayout::ArrayStorage);
         let prefix = prefix_mut!(raw, ArrayStorageObject);
         unsafe {
             write_header(raw, ObjectLayout::ArrayStorage);
@@ -1506,7 +1574,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
     pub fn alloc_array_empty(&mut self, ty: ThinPtr<TypeObject>) -> ThinPtr<ArrayObject> {
         let mut ty_word = ty.addr().as_ptr() as usize;
         unsafe { self.push_external_word_root(&raw mut ty_word) };
-        let raw = self.alloc_raw(size_of::<ArrayObject>());
+        let raw = self.alloc_raw_for_layout(size_of::<ArrayObject>(), ObjectLayout::Array);
         self.pop_external_root();
 
         let ty = unsafe { ThinPtr::from_addr(NonNull::new_unchecked(ty_word as *mut ())) };
@@ -1536,7 +1604,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         let mut storage_word = storage.addr().as_ptr() as usize;
         unsafe { self.push_external_word_root(&raw mut storage_word) };
 
-        let raw = self.alloc_raw(size_of::<ArrayObject>());
+        let raw = self.alloc_raw_for_layout(size_of::<ArrayObject>(), ObjectLayout::Array);
         self.pop_external_roots_to(ext_mark);
 
         let ty = unsafe { ThinPtr::from_addr(NonNull::new_unchecked(ty_word as *mut ())) };
@@ -1572,7 +1640,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         let mut storage_word = storage.addr().as_ptr() as usize;
         unsafe { self.push_external_word_root(&raw mut storage_word) };
 
-        let raw = self.alloc_raw(size_of::<ArrayObject>());
+        let raw = self.alloc_raw_for_layout(size_of::<ArrayObject>(), ObjectLayout::Array);
 
         let ty = unsafe { ThinPtr::from_addr(NonNull::new_unchecked(ty_word as *mut ())) };
         let storage = unsafe {
@@ -1606,7 +1674,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         if cap == 0 {
             return self.heap.sentinels().empty_map_entries;
         }
-        let raw = self.alloc_raw(map_entries_alloc_size(cap));
+        let raw = self.alloc_raw_for_layout(map_entries_alloc_size(cap), ObjectLayout::MapEntries);
         let prefix = prefix_mut!(raw, MapEntriesObject);
         unsafe {
             write_header(raw, ObjectLayout::MapEntries);
@@ -1623,7 +1691,8 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         } else {
             slot_count.max(2).next_power_of_two()
         };
-        let raw = self.alloc_raw_with_noscan(map_index_alloc_size(normalized), true);
+        let raw =
+            self.alloc_raw_for_layout(map_index_alloc_size(normalized), ObjectLayout::MapIndex);
         let prefix = prefix_mut!(raw, MapIndexObject);
         unsafe {
             write_header(raw, ObjectLayout::MapIndex);
@@ -1646,7 +1715,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             self.push_external_word_root(&raw mut val_ty_word);
         }
 
-        let raw = self.alloc_raw(size_of::<MapObject>());
+        let raw = self.alloc_raw_for_layout(size_of::<MapObject>(), ObjectLayout::Map);
         self.pop_external_roots_to(ext_mark);
 
         let key_ty = unsafe { ThinPtr::from_addr(NonNull::new_unchecked(key_ty_word as *mut ())) };
@@ -1697,7 +1766,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             unsafe { self.push_external_word_root(&raw mut index_word) };
         }
 
-        let raw = self.alloc_raw(size_of::<MapObject>());
+        let raw = self.alloc_raw_for_layout(size_of::<MapObject>(), ObjectLayout::Map);
         self.pop_external_roots_to(ext_mark);
 
         let key_ty = unsafe { ThinPtr::from_addr(NonNull::new_unchecked(key_ty_word as *mut ())) };
@@ -1723,7 +1792,8 @@ impl<Ext: MutatorExt> Mutator<Ext> {
     ///   [`SharedStr`] and registered in `droppable_objects`.
     pub fn alloc_string(&mut self, s: &str) -> ThinPtr<Object> {
         if let Some(smol) = SmolStringObject::new(s) {
-            let raw = self.alloc_raw(size_of::<SmolStringObject>());
+            let raw =
+                self.alloc_raw_for_layout(size_of::<SmolStringObject>(), ObjectLayout::SmolString);
             unsafe {
                 raw.cast::<SmolStringObject>().write(smol);
                 return thin_from_raw::<Object>(raw);
@@ -1739,7 +1809,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
     pub fn alloc_string_from_shared(&mut self, s: SharedStr) -> ThinPtr<StringObject> {
         let byte_len = s.byte_len();
         let char_len = s.char_len();
-        let raw = self.alloc_raw(size_of::<StringObject>());
+        let raw = self.alloc_raw_for_layout(size_of::<StringObject>(), ObjectLayout::String);
         let obj = unsafe {
             raw.cast::<StringObject>().write(StringObject::new(
                 StringHash::zero(),
@@ -1749,7 +1819,6 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             ));
             thin_from_raw::<StringObject>(raw)
         };
-        self.local_droppables.push(unsafe { obj.cast::<Object>() });
         self.heap.record_external_bytes(byte_len);
         obj
     }
@@ -1772,8 +1841,9 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         byte_len: u32,
         char_len: u32,
     ) -> ThinPtr<StringSliceObject> {
-        let raw = self.alloc_raw(size_of::<StringSliceObject>());
-        let obj = unsafe {
+        let raw =
+            self.alloc_raw_for_layout(size_of::<StringSliceObject>(), ObjectLayout::StringSlice);
+        unsafe {
             raw.cast::<StringSliceObject>()
                 .write(StringSliceObject::new(
                     StringHash::zero(),
@@ -1783,16 +1853,14 @@ impl<Ext: MutatorExt> Mutator<Ext> {
                     offset,
                 ));
             thin_from_raw::<StringSliceObject>(raw)
-        };
-        self.local_droppables.push(unsafe { obj.cast::<Object>() });
-        obj
+        }
     }
 
     /// Allocates a fixed-length [`BytesObject`] copying `bytes` into an off-heap
     /// [`ThinArc<[u8]>`] and registering non-empty buffers in `droppable_objects`.
     pub fn alloc_bytes(&mut self, bytes: &[u8]) -> ThinPtr<BytesObject> {
         if bytes.is_empty() {
-            let raw = self.alloc_raw(size_of::<BytesObject>());
+            let raw = self.alloc_raw_for_layout(size_of::<BytesObject>(), ObjectLayout::Bytes);
             return unsafe {
                 raw.cast::<BytesObject>().write(BytesObject::empty());
                 thin_from_raw::<BytesObject>(raw)
@@ -1805,7 +1873,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
     /// zero copying, registering non-empty buffers in `droppable_objects`.
     pub fn alloc_bytes_from_arc(&mut self, arc: ThinArc<[u8]>) -> ThinPtr<BytesObject> {
         let len = arc.len();
-        let raw = self.alloc_raw(size_of::<BytesObject>());
+        let raw = self.alloc_raw_for_layout(size_of::<BytesObject>(), ObjectLayout::Bytes);
         if len == 0 {
             return unsafe {
                 raw.cast::<BytesObject>().write(BytesObject::empty());
@@ -1816,7 +1884,6 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             raw.cast::<BytesObject>().write(BytesObject::from_arc(arc));
             thin_from_raw::<BytesObject>(raw)
         };
-        self.local_droppables.push(unsafe { obj.cast::<Object>() });
         self.heap.record_external_bytes(len);
         obj
     }
@@ -1835,7 +1902,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             }
         }
         let actual_len = len.max(1);
-        let raw = self.alloc_raw_with_noscan(bigint_alloc_size(actual_len), true);
+        let raw = self.alloc_raw_for_layout(bigint_alloc_size(actual_len), ObjectLayout::BigInt);
         let prefix = prefix_mut!(raw, BigIntObject);
         unsafe {
             write_header(raw, ObjectLayout::BigInt);
@@ -1869,7 +1936,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             self.push_root(e);
         }
         let alloc_sz = tuple_alloc_size(elems.len());
-        let raw = self.alloc_raw(alloc_sz);
+        let raw = self.alloc_raw_for_layout(alloc_sz, ObjectLayout::Tuple);
         let len_u32 = u32::try_from(elems.len()).expect("TupleObject len > u32");
         let unknown_ty = self.heap.sentinels().unknown_type;
         let prefix = prefix_mut!(raw, TupleObject);
@@ -1913,7 +1980,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         }
 
         let alloc_sz = tuple_alloc_size(elems.len());
-        let raw = self.alloc_raw(alloc_sz);
+        let raw = self.alloc_raw_for_layout(alloc_sz, ObjectLayout::Tuple);
         let len_u32 = u32::try_from(elems.len()).expect("TupleObject len > u32");
         let prefix = prefix_mut!(raw, TupleObject);
         let tup = unsafe {
@@ -1941,7 +2008,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
     pub fn alloc_cell(&mut self, val: Value) -> ThinPtr<CellObject> {
         let mark = self.root_mark();
         let idx = self.push_root(val);
-        let raw = self.alloc_raw(size_of::<CellObject>());
+        let raw = self.alloc_raw_for_layout(size_of::<CellObject>(), ObjectLayout::Cell);
         let relocated = self.get_root(idx);
         self.pop_roots_to(mark);
 
@@ -2019,7 +2086,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
 
         let total_captures = ty_words.len() + cell_words.len();
         let alloc_sz = closure_alloc_size(total_captures);
-        let raw = self.alloc_raw(alloc_sz);
+        let raw = self.alloc_raw_for_layout(alloc_sz, ObjectLayout::Closure);
         self.pop_external_roots_to(ext_mark);
 
         let function = unsafe { ThinPtr::from_addr(NonNull::new_unchecked(fn_word as *mut ())) };
@@ -2102,7 +2169,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         let r_recv = self.push_root(receiver);
 
         let alloc_sz = bound_method_alloc_size(arg_words.len());
-        let raw = self.alloc_raw(alloc_sz);
+        let raw = self.alloc_raw_for_layout(alloc_sz, ObjectLayout::BoundMethod);
         let relocated_recv = self.get_root(r_recv);
         self.pop_roots_to(mark);
         self.pop_external_roots_to(ext_mark);
@@ -2175,7 +2242,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         }
 
         let alloc_sz = realized_function_alloc_size(arg_words.len());
-        let raw = self.alloc_raw(alloc_sz);
+        let raw = self.alloc_raw_for_layout(alloc_sz, ObjectLayout::RealizedFunction);
         self.pop_external_roots_to(ext_mark);
 
         let function = unsafe { ThinPtr::from_addr(NonNull::new_unchecked(fn_word as *mut ())) };
@@ -2200,7 +2267,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
 
     /// Allocates a 64-byte [`FutureObject`] associated with `task`.
     pub fn alloc_future(&mut self, task: *mut Task) -> ThinPtr<FutureObject> {
-        let raw = self.alloc_raw(size_of::<FutureObject>());
+        let raw = self.alloc_raw_for_layout(size_of::<FutureObject>(), ObjectLayout::Future);
         unsafe {
             raw.cast::<FutureObject>().write(FutureObject::new(task));
             thin_from_raw::<FutureObject>(raw)
@@ -2209,7 +2276,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
 
     /// Allocates a [`HostClosureObject`] owning `handle` and referencing
     /// `return_ty`, `throws_ty`, and `params`, registered in `droppable_objects`
-    /// so `handle` is dropped post-STW via `entomb()` when unreachable.
+    /// so `handle` is dropped post-STW via `DeferredDrop` when unreachable.
     pub fn alloc_host_closure(
         &mut self,
         layout: CalleeLayout,
@@ -2233,7 +2300,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         }
 
         let alloc_sz = host_closure_alloc_size(param_words.len());
-        let raw = self.alloc_raw(alloc_sz);
+        let raw = self.alloc_raw_for_layout(alloc_sz, ObjectLayout::HostClosure);
         self.pop_external_roots_to(ext_mark);
 
         let return_ty = unsafe { ThinPtr::from_addr(NonNull::new_unchecked(ret_word as *mut ())) };
@@ -2258,26 +2325,19 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         if !self.heap.in_nursery(raw as usize) {
             self.heap.dirty_card_range(raw as usize, alloc_sz);
         }
-        self.local_droppables.push(unsafe { hc.cast::<Object>() });
         hc
     }
 
-    /// Allocates a dynamic [`TypeObject`] inside the Cheney semi-space and
-    /// registers it in `droppable_objects` (so any boxed `RealizedTy` children
-    /// are released via `entomb()` when unreachable).
+    /// Interns an immutable [`TypeObject`] in the heap's immortal type arena (`NB-14`).
+    ///
+    /// Interned [`TypeObject`]s never enter the Nursery, never move across GC,
+    /// never register in `local_droppables`, and are deduplicated by `(canonical_id, ty)`.
     pub fn alloc_type(
         &mut self,
         canonical_id: Option<NonZeroU64>,
         ty: RealizedTy<TypeHead>,
     ) -> ThinPtr<TypeObject> {
-        let raw = self.alloc_raw(size_of::<TypeObject>());
-        let obj = unsafe {
-            raw.cast::<TypeObject>()
-                .write(TypeObject::new(canonical_id, ty));
-            thin_from_raw::<TypeObject>(raw)
-        };
-        self.local_droppables.push(unsafe { obj.cast::<Object>() });
-        obj
+        self.heap.intern_type_with_id(canonical_id, ty)
     }
 }
 

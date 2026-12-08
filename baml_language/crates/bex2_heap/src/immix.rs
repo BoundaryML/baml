@@ -55,8 +55,6 @@ pub enum BlockState {
     Full,
     /// Selected for opportunistic evacuation during Major GC defrag.
     Evacuating,
-    /// Contains dead droppable objects awaiting post-STW `entomb()` in `PendingEntombs`.
-    PendingEntomb,
 }
 
 /// Side metadata for a single 32 KiB Immix block (zero bits in `ObjectHeader`!).
@@ -66,8 +64,6 @@ pub struct ImmixBlockMeta {
     pub is_noscan: bool,
     /// True if OS physical pages were released via `madvise` while in `Free` state.
     pub pages_released: bool,
-    /// True during Major GC sweep if at least one unmarked droppable object resides here.
-    pub has_pending_entomb: bool,
     /// 1 bit per 16B granule: set iff a LIVE object starts at `start_addr + g * 16`.
     /// After Major GC sweep, replaced directly with `mark_bitmap` so dead objects
     /// (even those sharing a 128B line with a live neighbor) are never visited!
@@ -87,7 +83,6 @@ impl ImmixBlockMeta {
             state: BlockState::Free,
             is_noscan: false,
             pages_released: false,
-            has_pending_entomb: false,
             object_start_bitmap: [0; BITMAP_WORDS],
             mark_bitmap: [0; BITMAP_WORDS],
             line_mark_table: [0; LINES_PER_BLOCK],
@@ -163,19 +158,17 @@ impl ImmixBlockMeta {
         }
     }
 
-    /// Clears `mark_bitmap`, `line_mark_table`, `live_bytes`, and `has_pending_entomb`
+    /// Clears `mark_bitmap`, `line_mark_table`, and `live_bytes`
     /// at the start of a Major GC.
     pub fn clear_marks(&mut self) {
         self.mark_bitmap = [0; BITMAP_WORDS];
         self.line_mark_table = [0; LINES_PER_BLOCK];
         self.live_bytes = 0;
-        self.has_pending_entomb = false;
     }
 
     /// Resets a block completely to `Free` state (zero live objects).
     pub fn reset_to_free(&mut self) {
         self.state = BlockState::Free;
-        self.has_pending_entomb = false;
         self.object_start_bitmap = [0; BITMAP_WORDS];
         self.mark_bitmap = [0; BITMAP_WORDS];
         self.line_mark_table = [0; LINES_PER_BLOCK];
@@ -371,6 +364,27 @@ impl ImmixSpace {
     #[inline]
     pub fn committed_bytes(&self) -> usize {
         self.blocks.len() * IMMIX_BLOCK_SIZE
+    }
+
+    /// Maximum number of 32 KiB blocks addressable in `[old_base, old_end)`.
+    #[inline]
+    pub fn max_blocks(&self) -> usize {
+        (self.old_end - self.old_base) >> IMMIX_BLOCK_SHIFT
+    }
+
+    /// Total free + uncommitted blocks still available before VA exhaustion.
+    #[inline]
+    pub fn available_free_blocks(&self) -> usize {
+        self.max_blocks()
+            .saturating_sub(self.blocks.len())
+            .saturating_add(self.free_blocks.len())
+    }
+
+    /// Returns `true` when remaining free/uncommitted Immix blocks are low enough
+    /// that a Major GC should run to reclaim dead Old-Gen blocks proactively.
+    #[inline]
+    pub fn is_near_exhaustion(&self) -> bool {
+        self.available_free_blocks() <= self.chunk_blocks
     }
 
     #[inline]
@@ -572,31 +586,5 @@ impl ImmixSpace {
                 blk.pages_released = true;
             }
         }
-    }
-
-    /// Returns blocks held in `PendingEntombs` back to `free_blocks` or their
-    /// pool's `recyclable` list after post-STW `entomb()` finishes.
-    pub fn release_entombed_blocks(&mut self, block_indices: &[usize], va: &HeapVaLayout) {
-        for &idx in block_indices {
-            let blk = &mut self.blocks[idx];
-            debug_assert_eq!(blk.state, BlockState::PendingEntomb);
-            blk.has_pending_entomb = false;
-            if blk.live_bytes == 0 {
-                blk.reset_to_free();
-                self.free_blocks.push(idx);
-            } else if blk.has_free_lines() {
-                #[cfg(feature = "gc_verifier")]
-                blk.poison_free_lines();
-                blk.state = BlockState::Recyclable;
-                if blk.is_noscan {
-                    self.noscan_pool.recyclable.push(idx);
-                } else {
-                    self.scan_pool.recyclable.push(idx);
-                }
-            } else {
-                blk.state = BlockState::Full;
-            }
-        }
-        self.release_surplus_free_pages(va);
     }
 }

@@ -674,6 +674,101 @@ unsafe fn describe_type(ty: *const TypeObject) -> &'static str {
     }
 }
 
+/// Async-signal-safe `SIGSEGV`/`SIGBUS` diagnostic handler with a 64 KiB
+/// `sigaltstack` installed once at `baml_rt_main` startup (`NB-45`).
+#[cfg(unix)]
+mod crash_signal_handler {
+    use std::{ffi::c_void, mem, ptr, sync::Once};
+
+    const ALT_STACK_SIZE: usize = 64 * 1024;
+    #[repr(C, align(16))]
+    struct AltStackBuf([u8; ALT_STACK_SIZE]);
+    static mut ALT_STACK_MEM: AltStackBuf = AltStackBuf([0; ALT_STACK_SIZE]);
+
+    #[inline]
+    unsafe fn siginfo_fault_addr(info: *mut libc::siginfo_t) -> usize {
+        if info.is_null() {
+            return 0;
+        }
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            unsafe { (*info).si_addr() as usize }
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        {
+            unsafe { (*info).si_addr as usize }
+        }
+    }
+
+    unsafe extern "C" fn handle_crash_signal(
+        sig: libc::c_int,
+        info: *mut libc::siginfo_t,
+        _ucontext: *mut c_void,
+    ) {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let fault_addr = unsafe { siginfo_fault_addr(info) };
+        let mut buf = [0u8; 96];
+        let mut pos = 0usize;
+        let mut push = |bytes: &[u8]| {
+            let n = bytes.len().min(buf.len() - pos);
+            buf[pos..pos + n].copy_from_slice(&bytes[..n]);
+            pos += n;
+        };
+
+        push(b"baml fatal signal ");
+        #[allow(clippy::cast_sign_loss)]
+        let mut s = sig.max(0) as u32;
+        let mut dec = [0u8; 10];
+        let mut d = 0usize;
+        loop {
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                dec[d] = b'0' + (s % 10) as u8;
+            }
+            d += 1;
+            s /= 10;
+            if s == 0 {
+                break;
+            }
+        }
+        while d > 0 {
+            d -= 1;
+            push(&[dec[d]]);
+        }
+        push(match sig {
+            libc::SIGSEGV => b" (SIGSEGV) fault_addr=0x",
+            libc::SIGBUS => b" (SIGBUS) fault_addr=0x",
+            _ => b" fault_addr=0x",
+        });
+        for shift in (0..mem::size_of::<usize>() * 2).rev() {
+            push(&[HEX[(fault_addr >> (shift * 4)) & 0xF]]);
+        }
+        push(b"\n");
+
+        unsafe {
+            let _ = libc::write(2, buf.as_ptr().cast(), pos);
+            libc::_exit(128 + sig);
+        }
+    }
+
+    pub(super) fn install_once() {
+        static INSTALLED: Once = Once::new();
+        INSTALLED.call_once(|| unsafe {
+            let alt = libc::stack_t {
+                ss_sp: (&raw mut ALT_STACK_MEM.0).cast(),
+                ss_size: ALT_STACK_SIZE,
+                ss_flags: 0,
+            };
+            let _ = libc::sigaltstack(&raw const alt, ptr::null_mut());
+            let mut act: libc::sigaction = mem::zeroed();
+            act.sa_sigaction = handle_crash_signal as *const () as usize;
+            act.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK | libc::SA_RESETHAND;
+            let _ = libc::sigaction(libc::SIGSEGV, &raw const act, ptr::null_mut());
+            let _ = libc::sigaction(libc::SIGBUS, &raw const act, ptr::null_mut());
+        });
+    }
+}
+
 /// C-ABI entrypoint invoked by linked packed executables (`main` -> `baml_rt_main`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_main(
@@ -691,6 +786,9 @@ pub unsafe extern "C" fn baml_rt_main(
         std::arch::is_x86_feature_detected!("cmpxchg16b"),
         "bex2 requires x86-64 CMPXCHG16B (CX16) support for lock-free 128-bit GC slots"
     );
+
+    #[cfg(unix)]
+    crash_signal_handler::install_once();
     let mut args = Vec::new();
     if argc > 0 && !argv.is_null() {
         #[allow(clippy::cast_sign_loss)]
