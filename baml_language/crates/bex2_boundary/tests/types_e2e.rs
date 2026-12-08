@@ -27,6 +27,7 @@
 )]
 
 mod common;
+mod tmpdirs;
 
 use std::{
     collections::{BTreeSet, HashMap},
@@ -63,8 +64,7 @@ fn packed(key: &'static str, dir: &str, env: &[(&str, &str)]) -> &'static Packed
     let cli = env_path("BAML_CLI", target.join("baml-cli"));
     let boundary = env_path("BAML_BOUNDARY_LIB", target.join("libbex2_boundary.a"));
     let std_dir = env_path("BAML_NATIVE_STD_LIB_DIR", target);
-    let out_dir = std::env::temp_dir().join(format!("bex2-boundary-types-{}", std::process::id()));
-    std::fs::create_dir_all(&out_dir).unwrap();
+    let out_dir = tmpdirs::run_dir(&std::env::temp_dir(), "bex2-boundary-types-");
     let ext = if cfg!(target_os = "macos") {
         "dylib"
     } else {

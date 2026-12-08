@@ -32,6 +32,8 @@
     unsafe_code
 )]
 
+mod tmpdirs;
+
 use std::{
     collections::HashMap,
     ffi::OsString,
@@ -91,9 +93,12 @@ fn pack_with_env(
     let std_dir = env_path("BAML_NATIVE_STD_LIB_DIR", target);
     let dir = match std::env::var_os("BAML_LIB_E2E_PACKED") {
         Some(d) => PathBuf::from(d).join(name),
-        None => PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-            .join("library_e2e")
-            .join(format!("{name}-{}", std::process::id())),
+        // `library_e2e/<pid>/<name>`: one directory per run.
+        None => tmpdirs::run_dir(
+            &PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("library_e2e"),
+            "",
+        )
+        .join(name),
     };
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -3700,8 +3705,8 @@ mod real_io {
     pub(super) fn temp_path(name: &str) -> String {
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = N.fetch_add(1, Ordering::Relaxed);
-        std::env::temp_dir()
-            .join(format!("baml-lib-io-{}-{n}-{name}", std::process::id()))
+        crate::tmpdirs::run_dir(&std::env::temp_dir(), "bex2-boundary-io-")
+            .join(format!("{n}-{name}"))
             .to_string_lossy()
             .to_string()
     }

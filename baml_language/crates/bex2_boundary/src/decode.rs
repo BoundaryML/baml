@@ -88,6 +88,12 @@ pub fn decode_arguments(
     let Some(f) = inputs.program.function(func) else {
         return Err(format!("no function with id {func}"));
     };
+    if f.params
+        .iter()
+        .any(|p| may_carry_host_values(inputs.program, &p.ty, 0))
+    {
+        inputs.handles.open_call_host_values(inputs.call);
+    }
     let mut d = Decoder::new(inputs, cx, bytes, true, Shape::Export(func));
     let mark = d.w().root_mark();
     let r = (|| {
@@ -149,6 +155,13 @@ pub fn decode_callable_arguments(
     }
     inputs.handles.attach_from_worker(cx.worker());
     crate::hostfn::tag_running_call(cx, inputs.call);
+    if fn_ty
+        .params
+        .iter()
+        .any(|t| may_carry_host_values(inputs.program, t, 0))
+    {
+        inputs.handles.open_call_host_values(inputs.call);
+    }
     let mut d = Decoder::new(inputs, cx, bytes, false, Shape::Callable(fn_ty.clone()));
     let mark = d.w().root_mark();
     let r = (|| {
@@ -460,6 +473,44 @@ impl Drop for Decoder<'_, '_> {
         if let Some(mark) = self.types.mark {
             self.cx.worker().pop_external_roots_to(mark);
         }
+    }
+}
+
+/// True when a value of type `ty` can be or bring in a `baml.host.Value`:
+/// one itself, `unknown` or an interface (any value), a function value (a
+/// host function's reply), or a class with such a field, at any depth
+/// (classes followed `MAX_CLASS_DEPTH` deep, then assumed to). A call with
+/// such a parameter gets a table so a token arriving twice within it is one
+/// object.
+fn may_carry_host_values(program: &Program, ty: &Ty, depth: usize) -> bool {
+    const MAX_CLASS_DEPTH: usize = 8;
+    let any = |ts: &[Ty]| ts.iter().any(|t| may_carry_host_values(program, t, depth));
+    let fields = |id: TypeId| {
+        depth >= MAX_CLASS_DEPTH
+            || program
+                .fields(id)
+                .iter()
+                .any(|f| may_carry_host_values(program, &f.ty, depth + 1))
+    };
+    match ty {
+        Ty::HostValue
+        | Ty::Unknown
+        | Ty::Interface(_)
+        | Ty::AliasRef(_)
+        | Ty::Function(_)
+        | Ty::Future(..)
+        | Ty::Erased
+        | Ty::TypeParam(_)
+        | Ty::Projection(..) => true,
+        Ty::Alias(_, body) => may_carry_host_values(program, body, depth),
+        Ty::List(i) | Ty::Optional(i) => may_carry_host_values(program, i, depth),
+        Ty::Map(k, v) => {
+            may_carry_host_values(program, k, depth) || may_carry_host_values(program, v, depth)
+        }
+        Ty::Tuple(ts) | Ty::Union(ts) => any(ts),
+        Ty::Generic(id, ts) => any(ts) || fields(*id),
+        Ty::Class(id) => fields(*id),
+        _ => false,
     }
 }
 
@@ -1525,15 +1576,25 @@ impl<'a, 'c> Decoder<'a, 'c> {
         if made {
             return Err("a host value was used twice".to_string());
         }
+        let call = self.call;
+        // A token this call already made an object for (an earlier
+        // argument, item, field or host function reply): the same object.
+        // This occurrence stays not made, so it is given back to the host
+        // at the end of the decode like any token not kept: one release per
+        // occurrence, as before.
+        if let Some(v) = self.handles.call_host_value(call, token) {
+            return Ok(v);
+        }
         self.tokens[idx].1 = true;
         hostvalue::set_host_value_class(class);
-        let call = self.call;
-        Ok(hostvalue::new_host_value_of(
+        let v = hostvalue::new_host_value_of(
             self.cx,
             class.addr().as_ptr().cast::<u8>().cast_const(),
             call,
             token,
-        ))
+        );
+        self.handles.remember_call_host_value(call, token, v);
+        Ok(v)
     }
 
     fn enum_value(&self, id: TypeId, idx: u32) -> Result<Value, String> {

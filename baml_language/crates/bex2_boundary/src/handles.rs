@@ -154,6 +154,11 @@ struct Inner {
     /// Counts the collections that visited the table (a collection may move
     /// objects, which makes `by_addr` stale).
     epoch: u64,
+    /// Per running call, the `baml.host.Value` object made for each token
+    /// in it, so a token that arrives again within the call (another
+    /// argument, a list item, a host function's reply) is the same object.
+    /// Rooted until the call ends (`forget_call_host_values`).
+    call_host_values: HashMap<u64, Vec<(u64, Value)>>,
 }
 
 impl Inner {
@@ -484,6 +489,44 @@ impl HandleTable {
         self.lock().live
     }
 
+    /// The `baml.host.Value` object call `call` already made for `token`.
+    /// Read it before the next allocation (a collection may move it).
+    pub fn call_host_value(&self, call: u64, token: u64) -> Option<Value> {
+        self.lock()
+            .call_host_values
+            .get(&call)?
+            .iter()
+            .find(|(t, _)| *t == token)
+            .map(|(_, v)| *v)
+    }
+
+    /// Opens call `call`'s table. Only the call's own argument decode does
+    /// this: a decode after the call ended (a host function's reply in a
+    /// task the call spawned) finds no table and adds to none, so nothing
+    /// is rooted for a call that is over.
+    pub fn open_call_host_values(&self, call: u64) {
+        self.lock().call_host_values.entry(call).or_default();
+    }
+
+    /// Records the object call `call` made for `token`, rooted until the
+    /// call ends, if the call's table is open.
+    pub fn remember_call_host_value(&self, call: u64, token: u64, value: Value) {
+        if let Some(t) = self.lock().call_host_values.get_mut(&call) {
+            t.push((token, value));
+        }
+    }
+
+    /// The call is over: its host value objects are no longer rooted here
+    /// (BAML keeps what it still uses).
+    pub fn forget_call_host_values(&self, call: u64) {
+        self.lock().call_host_values.remove(&call);
+    }
+
+    /// Host value objects rooted for running calls (for `baml_lib_stats`).
+    pub fn call_host_value_count(&self) -> usize {
+        self.lock().call_host_values.values().map(Vec::len).sum()
+    }
+
     /// The host's counts over all live ids (for `baml_lib_stats`).
     pub fn counts(&self) -> u64 {
         self.lock()
@@ -505,6 +548,9 @@ impl HandleTable {
         t.epoch = t.epoch.wrapping_add(1);
         for slot in t.slots.iter_mut().filter(|s| s.used) {
             visit(&raw mut slot.value);
+        }
+        for (_, v) in t.call_host_values.values_mut().flatten() {
+            visit(v);
         }
     }
 }
