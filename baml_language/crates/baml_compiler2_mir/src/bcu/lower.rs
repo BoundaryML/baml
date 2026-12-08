@@ -9,7 +9,7 @@ use std::sync::{
 use baml_base::{SourceFile, SourceRoot};
 use baml_bcu::{
     BcuModule, BcuSpan, COMPILER_VERSION, FuncId, FuncKey, GlobalId, LocalFunc, LocalGlobal,
-    LocalTypeDecl, LocalTypeDef, SymbolTable, mir as bcu_mir,
+    LocalTypeDecl, LocalTypeDef, LocalTypeSpan, SymbolTable, mir as bcu_mir,
 };
 use baml_compiler2_hir::{
     contributions::Definition,
@@ -278,6 +278,9 @@ fn build_package_local_inner(
         }
     }
 
+    // 5. Where each local type is declared, for SDK generators.
+    let type_spans = local_type_spans(db, &root_files, &mut interner);
+
     let meta_digest = interface_digest(db, root);
     let dependencies = interner.deps.locators(db, |r| interface_digest(db, r));
 
@@ -294,7 +297,55 @@ fn build_package_local_inner(
         global_init_order: interner.global_init_order,
         init_func: interner.init_func,
         test_init: None,
+        type_spans,
     })
+}
+
+/// Every class, enum, interface and type alias declared in `files`, with the
+/// span of its declaration, in file order and, within a file, by kind.
+fn local_type_spans<'db>(
+    db: &'db dyn crate::Db,
+    files: &[SourceFile],
+    interner: &mut ModuleInterner<'db>,
+) -> Vec<LocalTypeSpan> {
+    use baml_compiler2_hir::{file_package::file_package, item_data as items};
+    let mut spans = Vec::new();
+    for &file in files {
+        let namespace = file_package(db, file).namespace_path;
+        let file_id = interner.intern_file(file);
+        let mut push = |name: &baml_base::Name, range: text_size::TextRange| {
+            spans.push(LocalTypeSpan {
+                namespace: namespace.clone(),
+                name: name.clone(),
+                span: BcuSpan::new(file_id, u32::from(range.start()), u32::from(range.end())),
+            });
+        };
+        for &loc in items::file_classes(db, file) {
+            push(
+                &items::class_data(db, loc).name,
+                items::class_source_map(db, loc).span,
+            );
+        }
+        for &loc in items::file_enums(db, file) {
+            push(
+                &items::enum_data(db, loc).name,
+                items::enum_source_map(db, loc).span,
+            );
+        }
+        for &loc in items::file_interfaces(db, file) {
+            push(
+                &items::interface_data(db, loc).name,
+                items::interface_source_map(db, loc).span,
+            );
+        }
+        for &loc in items::file_type_aliases(db, file) {
+            push(
+                &items::type_alias_data(db, loc).name,
+                items::type_alias_source_map(db, loc).span,
+            );
+        }
+    }
+    spans
 }
 
 fn lower_one_local_func<'db>(
@@ -840,5 +891,6 @@ fn finalize_inlined_module(
         global_init_order: local_module.global_init_order.clone(),
         init_func: local_module.init_func,
         test_init: local_module.test_init,
+        type_spans: local_module.type_spans.clone(),
     })
 }

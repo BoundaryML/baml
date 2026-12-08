@@ -283,9 +283,16 @@ function make_jfn() -> (json) -> json throws never {
     (j: json) -> json { j }
 }
 
-// Reaches a builtin the native runtime does not implement: not exported.
+// Reaches a builtin the native runtime implements now (reflection):
+// exported.
 function kind_of(x: unknown) -> bool throws never {
     let t = reflect.Type.of_value(x);
+    true
+}
+
+// Reaches a builtin the native runtime does not implement: not exported.
+function span_now() -> bool throws never {
+    let s = trace.current_span_id();
     true
 }
 
@@ -302,3 +309,39 @@ class OptBox<T> {
     value: T?,
 }
 function g_optbox<T>(n: int, x: OptBox<T>, h: unknown) -> OptBox<T> throws never { x }
+
+// json, json?, T? and lists and maps of them in a generic class, in a plain
+// class and as parameters and results, and the same shapes for other
+// recursive aliases: `describe` gives every one flat, and the codec takes
+// the member indexes it lists.
+type UJson = null | bool | int | string | UJson[] | map<string, UJson>;
+class JBox<T> {
+    plain: json,
+    maybe: json?,
+    value: T?,
+    plains: json[],
+    maybes: map<string, json?>,
+    values: T?[],
+    by_key: map<string, T?>,
+}
+function g_jbox<T>(n: int, x: JBox<T>, h: unknown) -> JBox<T> throws never { x }
+class AliasHold {
+    maybe: json?,
+    maybes: json?[],
+    maybe_by_key: map<string, json?>,
+    tree: DeepTree?,
+    trees: DeepTree?[],
+    ujson: UJson?,
+    ujsons: map<string, UJson?>,
+}
+function echo_alias_hold(n: int, x: AliasHold, h: unknown) -> AliasHold throws never { x }
+// The same shapes as a parameter and a result.
+function opt_json(n: int, x: json?, h: unknown) -> json? throws never { x }
+function opt_json_list(n: int, x: json?[], h: unknown) -> json?[] throws never { x }
+function opt_json_map(n: int, x: map<string, json?>, h: unknown) -> map<string, json?> throws never { x }
+function opt_tree(n: int, x: DeepTree?, h: unknown) -> DeepTree? throws never { x }
+function opt_tree_list(n: int, x: DeepTree?[], h: unknown) -> DeepTree?[] throws never { x }
+function opt_tree_map(n: int, x: map<string, DeepTree?>, h: unknown) -> map<string, DeepTree?> throws never { x }
+function opt_ujson(n: int, x: UJson?, h: unknown) -> UJson? throws never { x }
+function opt_ujson_list(n: int, x: UJson?[], h: unknown) -> UJson?[] throws never { x }
+function opt_ujson_map(n: int, x: map<string, UJson?>, h: unknown) -> map<string, UJson?> throws never { x }

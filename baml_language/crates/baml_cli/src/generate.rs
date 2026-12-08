@@ -375,10 +375,11 @@ impl GenerateArgs {
         // Rebuild them in parallel before the symbol pool's aggregate queries.
         baml_db::prime_file_indexes_parallel(&db);
 
-        // Build the codegen SymbolPool from the compiler database.
-        let pool = baml_ide::build_symbol_pool(&db, package);
-
+        // The symbol pool is read from the program's BCU files, so lowering
+        // starts here: report it as compiling.
         reporter.spin("Compiling", format!("{} file(s)", source_files.len()));
+        let pool = crate::sdk_pool::symbol_pool(&db, package)?;
+
         let mut program = db
             .get_bytecode(package)
             .map_err(|e| anyhow!("compilation failed: {e}"))?;

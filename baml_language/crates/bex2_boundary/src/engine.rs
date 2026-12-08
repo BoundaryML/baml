@@ -54,8 +54,8 @@ use bex2_abi::{OSWorker, ProgramInitFn, Runtime, TrampolineFn, UnwindTable, valu
 use bex2_heap::StackMaps;
 use bex2_heap_types::{ClosureObject, ObjectLayout, Value};
 use bex2_scheduler::{
-    BexTask, BexTaskStack, CancelTokenInner, Scheduler, SchedulerWakeGate, alloc_rust_task_closure,
-    call_trampoline_in_task, task_io_wait, task_spawn_simple,
+    BexTask, BexTaskStack, CancelNode, CancelTokenInner, Scheduler, SchedulerWakeGate,
+    alloc_rust_task_closure, call_trampoline_in_task, task_io_wait, task_spawn_simple,
 };
 
 use crate::deadline::DeadlineKey;
@@ -177,16 +177,49 @@ pub struct CallCtl {
     refusal: Mutex<Refusal>,
     /// The call's entry in the deadline timer, while armed.
     pub(crate) armed: Mutex<Option<DeadlineKey>>,
-    /// Cancel tokens the host passed with the call (a call option): the
-    /// call's own token is their child, so any of them cancels the call.
+    /// Cancel tokens the host passed with the call (a call option): they are
+    /// attached to the call task's cancel node, so any of them cancels it.
     linked: Mutex<Vec<Arc<CancelTokenInner>>>,
+}
+
+/// The task a call runs in: its slot and the generation it had when the call
+/// started. Task slots never move or free while the scheduler lives, and the
+/// scheduler's cancel functions check the generation, so a reference kept
+/// past the task's end does nothing.
+#[derive(Clone, Copy)]
+struct TaskRef {
+    task: *mut BexTask,
+    generation: u32,
+}
+
+// SAFETY: only passed to the scheduler's generation-checked functions.
+unsafe impl Send for TaskRef {}
+
+impl TaskRef {
+    fn node(self) -> *mut CancelNode {
+        // SAFETY: a live slab slot (see the type's comment).
+        unsafe { &raw mut (*self.task).cancel }
+    }
 }
 
 #[derive(Default)]
 struct CtlState {
-    token: Option<Arc<CancelTokenInner>>,
+    /// The call's task while it runs (none for an inline call).
+    task: Option<TaskRef>,
     requested: bool,
     finished: bool,
+}
+
+/// Wakes the tasks a cancel reached.
+fn wake_all(engine: &Engine, wakes: Vec<(*mut BexTask, u32)>) {
+    if wakes.is_empty() {
+        return;
+    }
+    let gate = engine.scheduler.wake_gate();
+    for (task, generation) in wakes {
+        // SAFETY: the gate checks the scheduler and the generation.
+        unsafe { gate.wake_task(task, generation) };
+    }
 }
 
 impl CallCtl {
@@ -208,10 +241,16 @@ impl CallCtl {
             let _ =
                 self.cause
                     .compare_exchange(CAUSE_NONE, cause, Ordering::AcqRel, Ordering::Acquire);
-            st.token.clone()
+            st.task
         };
-        if let Some(tok) = tok {
-            engine.scheduler.fire_cancel_token(&tok);
+        if let Some(t) = tok {
+            // Cancels the call's task and every task it spawned, as
+            // cancelling its future would.
+            let mut wakes = Vec::new();
+            // SAFETY: see `TaskRef`; a finished task's node is dead or of
+            // another generation, and this is a no-op.
+            unsafe { CancelNode::cancel_subtree(t.node(), t.generation, &mut wakes) };
+            wake_all(engine, wakes);
         }
         true
     }
@@ -246,8 +285,8 @@ impl CallCtl {
     }
 
     /// The cause that ended (or will end) the call: the recorded one, or
-    /// cancelled when a cancel token passed with the call fired (it fires
-    /// the call's token directly, without going through `cancel`).
+    /// cancelled when a cancel token passed with the call fired (it cancels
+    /// the call's task directly, without going through `cancel`).
     pub fn effective_cause(&self) -> u32 {
         match self.cause() {
             CAUSE_NONE
@@ -264,24 +303,31 @@ impl CallCtl {
         }
     }
 
-    /// Ties the call to cancel tokens the host passed with it: the call's
-    /// own token becomes a child of each (one direction: cancelling the call
-    /// never cancels them). Returns false when one has already fired: the
-    /// call is then cancelled before it runs (cause recorded). Called once
-    /// the call has started (`start` stored its token).
+    /// Ties the call to cancel tokens the host passed with it: each is
+    /// attached to the call task's cancel node, as `spawn` with a token does
+    /// (one direction: cancelling the call never cancels them, and the task's
+    /// end detaches them). Returns false when one has already fired: the call
+    /// is then cancelled before it runs (cause recorded). Called from the
+    /// call's own task once it has started (`start` stored it). An inline
+    /// call has no task and cannot wait: the tokens only decide its status.
     pub fn link_tokens(&self, engine: &Engine, tokens: Vec<Arc<CancelTokenInner>>) -> bool {
         if tokens.iter().any(|t| t.is_cancelled()) {
             self.cancel(engine, CAUSE_CANCELLED);
             return false;
         }
-        let own = self.state().token.clone();
-        if let Some(own) = own {
-            for t in &tokens {
-                // A token that fires meanwhile fires `own` here; the only
-                // task on `own` is this one, running now, so nothing needs a
-                // wake: it sees the cancellation where it next waits.
-                let _ = CancelTokenInner::link_child(t, &own);
+        let own = self.state().task;
+        if let Some(t) = own {
+            let mut wakes = Vec::new();
+            for tok in &tokens {
+                // A token that fires meanwhile cancels the node here; the
+                // task is this one, running now, and sees it where it next
+                // waits.
+                // SAFETY: our own running task's node and generation.
+                let _ = unsafe {
+                    CancelNode::attach_ext_token(t.node(), t.generation, tok, &mut wakes)
+                };
             }
+            wake_all(engine, wakes);
         }
         *self
             .linked
@@ -295,18 +341,18 @@ impl CallCtl {
         self.state().finished
     }
 
-    /// Called by the call when it starts, with its task's token (none for an
-    /// inline call). Returns false if a cancel arrived first.
-    fn start(&self, token: Option<Arc<CancelTokenInner>>) -> bool {
+    /// Called by the call when it starts, with its task (none for an inline
+    /// call). Returns false if a cancel arrived first.
+    fn start(&self, task: Option<TaskRef>) -> bool {
         let mut st = self.state();
-        st.token = token;
+        st.task = task;
         !st.requested
     }
 
     fn finish(&self) {
         let mut st = self.state();
         st.finished = true;
-        st.token = None;
+        st.task = None;
     }
 }
 
@@ -768,16 +814,18 @@ unsafe extern "C" fn call_entry(
 fn run_call(worker: *mut OSWorker, body: Box<dyn CallBody>, in_task: bool) -> *mut OSWorker {
     let mut cx = Cx { worker };
     let ctl = Arc::clone(body.ctl());
-    let token = if in_task {
+    let task = if in_task {
         let task = cx.worker().ext.current_task.cast::<BexTask>();
         // SAFETY: our own running task.
-        (!task.is_null())
-            .then(|| unsafe { (*task).cancel_token.clone() })
-            .flatten()
+        (!task.is_null()).then(|| TaskRef {
+            task,
+            generation: unsafe { (*task).generation(Ordering::Acquire) },
+        })
     } else {
         None
     };
-    if !ctl.start(token) {
+    crate::library::debug_delay(crate::library::DebugPoint::Start);
+    if !ctl.start(task) {
         ctl.finish();
         finish_guarded(&mut cx, body, Outcome::CancelledBeforeStart);
         return cx.worker;

@@ -99,10 +99,11 @@ impl Drop for TestClassBox {
 
 #[test]
 fn task_stack_guard_page_and_bounded_pool() {
-    let pool = StackPool::new(128 * 1024);
+    // 1. Guard-page hardening mode (`BAML_STACK_GUARD_PAGES=1`): per-stack guard page + bounded pool.
+    let guard_pool = StackPool::with_guard_pages(128 * 1024, 1, true);
     let mut stacks = Vec::new();
     for _ in 0..(MAX_POOLED_STACKS + 32) {
-        let s = pool.acquire_task_stack();
+        let s = guard_pool.acquire_task_stack();
         assert_eq!(s.usable_size(), 128 * 1024);
         assert_eq!((s.stack_hi() as usize) % 16, 0);
         assert_eq!(
@@ -114,20 +115,43 @@ fn task_stack_guard_page_and_bounded_pool() {
             s.stack_lo() as usize,
             (s.guard_base() as usize) + s.guard_size()
         );
+        assert!(!s.is_arena_owned());
         stacks.push(s);
     }
 
     // Releasing more than MAX_POOLED_STACKS caps the pool at MAX_POOLED_STACKS.
     for s in stacks {
-        pool.release(s);
+        guard_pool.release(s);
     }
-    assert_eq!(pool.pooled_count(), MAX_POOLED_STACKS);
+    assert_eq!(guard_pool.pooled_count(), MAX_POOLED_STACKS);
 
     // Main stack (8 MiB) is never pooled on release.
-    let main_s = pool.allocate_main_stack();
+    let main_s = guard_pool.allocate_main_stack();
     assert_eq!(main_s.usable_size(), 8 * 1024 * 1024);
-    pool.release(main_s);
-    assert_eq!(pool.pooled_count(), MAX_POOLED_STACKS);
+    guard_pool.release(main_s);
+    assert_eq!(guard_pool.pooled_count(), MAX_POOLED_STACKS);
+
+    // 2. Default slab-mapped virtual arena mode: 256 stacks per 1 OS VMA + madvise scavenging!
+    let arena_pool = StackPool::with_guard_pages(128 * 1024, 1, false);
+    let mut arena_stacks = Vec::new();
+    for _ in 0..(MAX_POOLED_STACKS + 32) {
+        let s = arena_pool.acquire_task_stack();
+        assert_eq!(s.usable_size(), 128 * 1024);
+        assert!(s.is_arena_owned());
+        assert_eq!(s.guard_size(), 0);
+        assert_eq!(
+            s.stack_limit() as usize,
+            (s.stack_lo() as usize) + RUNTIME_STACK_RESERVE
+        );
+        arena_stacks.push(s);
+    }
+    // 288 concurrent stacks require only 2 contiguous arenas (2 OS VMAs instead of 576!).
+    assert_eq!(arena_pool.arena_count(), 2);
+    for s in arena_stacks {
+        arena_pool.release(s);
+    }
+    assert_eq!(arena_pool.warm_count(), MAX_POOLED_STACKS);
+    assert_eq!(arena_pool.scavenged_count(), 32);
 
     // Explicitly verify direct BexTaskStack allocation & drop.
     let direct = BexTaskStack::allocate(64 * 1024);
@@ -397,7 +421,7 @@ fn atomic_lock_identity_survives_moving_cheney_gc() {
     sched.detach();
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn root_task_yield_sleep_io_wait_and_telemetry_hooks() {
     static TELEM_SPAWN: AtomicUsize = AtomicUsize::new(0);
@@ -680,13 +704,14 @@ fn extract_delay_nanos_handles_twos_complement_bigint() {
     assert_eq!(extract_delay_nanos(huge), u64::MAX);
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn gc_reclaimed_permit_wakes_parked_semaphore_waiter() {
     static WAITER_PARKED: AtomicBool = AtomicBool::new(false);
     static WAITER_WOKE: AtomicBool = AtomicBool::new(false);
     static WRAPPER_CLS_ADDR: AtomicUsize = AtomicUsize::new(0);
 
+    #[cfg(target_arch = "aarch64")]
     #[unsafe(naked)]
     unsafe extern "C" fn bridge_wait_permit(
         _worker: *mut OSWorker,
@@ -717,6 +742,45 @@ fn gc_reclaimed_permit_wakes_parked_semaphore_waiter() {
             "ldp x19, x21, [sp, #16]",
             "ldp x29, x30, [sp, #0]",
             "add sp, sp, #80",
+            "ret",
+            ANCHOR_HEAD_OFF = const OS_WORKER_ANCHOR_HEAD_OFFSET,
+            wait_fn = sym baml_rt_semaphore_wait_permit,
+        );
+    }
+
+    #[cfg(all(target_arch = "x86_64", not(windows)))]
+    #[unsafe(naked)]
+    unsafe extern "C" fn bridge_wait_permit(
+        _worker: *mut OSWorker,
+        _held_hdr: usize,
+        _held_pay: usize,
+        _shielded: usize,
+    ) -> *mut OSWorker {
+        core::arch::naked_asm!(
+            "push rbp",
+            "mov rbp, rsp",
+            "push rbx",
+            "push r15",
+            "sub rsp, 48",
+            "mov r15, rdi",
+            "mov r10, [r15 + {ANCHOR_HEAD_OFF}]",
+            "mov [rsp + 0], r10",
+            "mov [rsp + 8], rbp",
+            "mov qword ptr [rsp + 16], 0",
+            "mov qword ptr [rsp + 24], 0",
+            "mov qword ptr [rsp + 32], 0",
+            "mov [r15 + {ANCHOR_HEAD_OFF}], rsp",
+            "mov rdi, rsi",
+            "mov rsi, rdx",
+            "mov rdx, rcx",
+            "call {wait_fn}",
+            "mov r10, [rsp + 0]",
+            "mov [r15 + {ANCHOR_HEAD_OFF}], r10",
+            "mov rax, r15",
+            "add rsp, 48",
+            "pop r15",
+            "pop rbx",
+            "pop rbp",
             "ret",
             ANCHOR_HEAD_OFF = const OS_WORKER_ANCHOR_HEAD_OFFSET,
             wait_fn = sym baml_rt_semaphore_wait_permit,

@@ -55,6 +55,7 @@ fn alloc_anonymous_rust_class(heap: &Heap) -> ThinPtr<ClassObject> {
         (&raw mut (*prefix).name).write(SharedStr::from("$rust_type"));
         (&raw mut (*prefix).package).write(None);
         (&raw mut (*prefix).namespace_path).write(None);
+        (&raw mut (*prefix).docstring).write(None);
         (&raw mut (*prefix).methods).write(ArenaMap::empty());
         (&raw mut (*prefix).cleanup).write(None);
         (&raw mut (*prefix).attrs).write(ClassAttributes {
@@ -143,6 +144,9 @@ pub struct Runtime {
     pub stack_maps: StackMaps,
     pub unwind_table: *const UnwindTable,
     pub scheduler: AtomicPtr<c_void>,
+    /// Opaque pointer to the `'static` immutable `MaterializedProgram` anchored
+    /// by `bex2_runtime` (`null` before `baml_rt_init_static_metadata`).
+    pub static_program: AtomicPtr<c_void>,
     pub well_known: WellKnownClasses,
     globals: UnsafeCell<Box<[Value]>>,
     anonymous_rust_class: ThinPtr<ClassObject>,
@@ -205,6 +209,7 @@ impl Runtime {
             stack_maps,
             unwind_table,
             scheduler: AtomicPtr::new(ptr::null_mut()),
+            static_program: AtomicPtr::new(ptr::null_mut()),
             well_known: WellKnownClasses::new(),
             globals: UnsafeCell::new(globals),
             anonymous_rust_class,
@@ -263,6 +268,7 @@ impl Runtime {
             ArenaMap::empty(),
             ArenaMap::empty(),
             ArenaMap::empty(),
+            ArenaMap::empty(),
             None,
             None,
         ));
@@ -280,7 +286,9 @@ impl Runtime {
             None,
             type_args,
             ArenaList::empty(),
+            None,
             capture_count,
+            0,
         ));
         let arena = builder.finish();
         unsafe { self.heap.register_owned_arena(arena, None) };
@@ -430,6 +438,9 @@ pub struct WorkerRuntimeHeader {
     pub telemetry_state: *mut c_void,
     /// Windows x64 TEB save area; null on Unix (`OSWorker` offset +152).
     pub scheduler_teb_save: *mut c_void,
+    /// Immediate synchronous result slot for `Bep092CallAbi::Async` fast-path completion
+    /// (`OSWorker` offset +160; automatically GC-traced, cleared immediately by caller).
+    pub async_fast_result: Value,
     /// Strong handle keeping the process-wide shared [`Runtime`] alive.
     pub runtime: Arc<Runtime>,
 }
@@ -441,6 +452,7 @@ impl MutatorExt for WorkerRuntimeHeader {
         unsafe {
             visitor.visit_value(&raw mut self.thrown_value, false);
             visitor.visit_value(&raw mut self.thrown_context, false);
+            visitor.visit_value(&raw mut self.async_fast_result, false);
         }
     }
 
@@ -511,6 +523,8 @@ pub const OS_WORKER_TELEMETRY_STATE_OFFSET: usize =
     EXT_BASE + offset_of!(WorkerRuntimeHeader, telemetry_state);
 pub const OS_WORKER_SCHEDULER_TEB_SAVE_OFFSET: usize =
     EXT_BASE + offset_of!(WorkerRuntimeHeader, scheduler_teb_save);
+pub const OS_WORKER_ASYNC_FAST_RESULT_OFFSET: usize =
+    EXT_BASE + offset_of!(WorkerRuntimeHeader, async_fast_result);
 
 const _: () = assert!(offset_of!(Mutator<WorkerRuntimeHeader>, header) == 0);
 const _: () = assert!(size_of::<OSWorker>() == size_of::<Mutator<WorkerRuntimeHeader>>());
@@ -535,8 +549,9 @@ const _: () = assert!(OS_WORKER_RUNTIME_OFFSET == 128);
 const _: () = assert!(OS_WORKER_PARK_FLAGS_OFFSET == 136);
 const _: () = assert!(OS_WORKER_TELEMETRY_STATE_OFFSET == 144);
 const _: () = assert!(OS_WORKER_SCHEDULER_TEB_SAVE_OFFSET == 152);
+const _: () = assert!(OS_WORKER_ASYNC_FAST_RESULT_OFFSET == 160);
 const _: () = assert!(align_of::<OSWorker>() == 128);
-const _: () = assert!(size_of::<WorkerRuntimeHeader>() == 128);
+const _: () = assert!(size_of::<WorkerRuntimeHeader>() == 144);
 
 // ============================================================================
 // OSWorker Runtime Convenience Methods
@@ -564,6 +579,7 @@ impl OSWorker {
             _pad0: 0,
             telemetry_state: ptr::null_mut(),
             scheduler_teb_save: ptr::null_mut(),
+            async_fast_result: Value::NULL,
             runtime,
         };
         let mut mutator = Mutator::with_ext(heap, safepoint, ext);
@@ -772,7 +788,18 @@ impl OSWorker {
     /// Allocates a `FutureObject` linked to `task`, returned as a [`Value`].
     #[inline]
     pub fn alloc_future_val(&mut self, task: *mut Task) -> Value {
-        let fut = self.alloc_future(task);
+        self.alloc_future_val_typed(task, None)
+    }
+
+    /// Allocates a `FutureObject` linked to `task` with realized `Future<T, E>`
+    /// runtime type `ty`, returned as a [`Value`].
+    #[inline]
+    pub fn alloc_future_val_typed(
+        &mut self,
+        task: *mut Task,
+        ty: Option<ThinPtr<TypeObject>>,
+    ) -> Value {
+        let fut = self.alloc_future_typed(task, ty);
         unsafe { Value::object(TAG_OBJ_FUTURE, fut.cast::<Object>()) }
     }
 

@@ -3,6 +3,7 @@
 
 use core::mem::{offset_of, size_of};
 
+use baml_type::{FunctionParamMode, StructuralInterface};
 use bex2_heap_types::{
     ClassObject, EnumObject, EnumVariantObject, InterfaceObject, LangPackage, PackageKind,
     RawFunctionObject, StringObject, ThinPtr, TypeObject,
@@ -101,12 +102,15 @@ impl From<StaticPackageKind> for PackageKind {
 /// [`bex2_heap_types::PackageArena`] at program startup.
 #[derive(Debug, Clone, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct StaticProgramMetadata {
+    pub root_package_idx: u32,
     pub packages: Vec<StaticPackageDesc>,
     pub classes: Vec<StaticClassDesc>,
     pub enums: Vec<StaticEnumDesc>,
     pub interfaces: Vec<StaticInterfaceDesc>,
+    pub type_aliases: Vec<StaticTypeAliasDesc>,
     pub types: Vec<StaticTypeDesc>,
     pub functions: Vec<StaticFuncDesc>,
+    pub globals: Vec<StaticGlobalDesc>,
     /// Long strings (> 29 bytes) materialized as [`StringObject`]s.
     pub strings: Vec<String>,
 }
@@ -119,16 +123,42 @@ pub struct StaticPackageDesc {
     pub version: String,
 }
 
-/// Static descriptor for a [`ClassObject`].
+/// Static descriptor for a recursive [`bex2_heap_types::TypeAliasObject`].
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
-pub struct StaticClassDesc {
+pub struct StaticTypeAliasDesc {
     pub pkg_idx: u32,
     pub name: String,
     pub namespace_path: Option<String>,
     pub type_tag: u64,
+    /// Index into [`StaticProgramMetadata::types`] for the alias RHS definition.
+    pub def_ty_idx: u32,
+}
+
+/// Static descriptor for a package global variable slot (`Runtime::globals[slot]`).
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct StaticGlobalDesc {
+    pub pkg_idx: u32,
+    pub namespace_path: Option<String>,
+    pub name: String,
+    pub slot: u32,
+}
+
+/// Static descriptor for a [`ClassObject`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct StaticClassDesc {
+    pub pkg_idx: u32,
+    pub name: String,
+    pub namespace_path: Option<String>,
+    pub docstring: Option<String>,
+    pub type_tag: u64,
     pub type_args: u16,
     pub is_rust: bool,
     pub is_panic: bool,
+    pub description: Option<String>,
+    pub alias: Option<String>,
+    pub stream_done: bool,
+    pub redact: bool,
     pub fields: Vec<StaticFieldDesc>,
     /// Named class methods (including compiled hook adapters under `$hook.*`):
     /// `(method_name, func_idx_into_StaticProgramMetadata_functions)`.
@@ -138,65 +168,106 @@ pub struct StaticClassDesc {
 }
 
 /// Static descriptor for a [`bex2_heap_types::ClassField`].
-#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct StaticFieldDesc {
     pub name: String,
+    pub description: Option<String>,
     pub alias: Option<String>,
+    pub docstring: Option<String>,
     pub json_rename: Option<String>,
     pub skip: bool,
+    pub stream_done: bool,
+    pub must_exist: bool,
+    pub json_flatten: bool,
+    pub json_fallback: bool,
     pub json_omit_null: bool,
+    pub redact: bool,
     pub ty_idx: u32,
 }
 
 /// Static descriptor for an [`EnumObject`].
-#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct StaticEnumDesc {
     pub pkg_idx: u32,
     pub name: String,
     pub namespace_path: Option<String>,
+    pub description: Option<String>,
+    pub alias: Option<String>,
+    pub docstring: Option<String>,
     pub type_tag: u64,
     pub variants: Vec<StaticEnumVariantDesc>,
 }
 
 /// Static descriptor for an [`EnumVariantObject`].
-#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct StaticEnumVariantDesc {
     pub index: u32,
     pub name: String,
+    pub description: Option<String>,
     pub alias: Option<String>,
+    pub docstring: Option<String>,
     pub json_rename: Option<String>,
     pub skip: bool,
 }
 
 /// Static descriptor for an [`InterfaceObject`].
-#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct StaticInterfaceDesc {
     pub pkg_idx: u32,
     pub name: String,
     pub namespace_path: Option<String>,
     pub type_tag: u64,
     pub type_args: u16,
+    pub field_count: u16,
+    pub assoc_count: u16,
+    /// Declared associated type names in declaration order (indexed by `AssocIndex`).
+    pub assoc_names: Vec<String>,
+    pub structural_default: Option<StructuralInterface>,
     pub method_names: Vec<String>,
     /// Per-method default function index into [`StaticProgramMetadata::functions`].
     pub default_fn_indices: Vec<Option<u32>>,
     pub impl_rules: Vec<StaticImplRuleDesc>,
 }
 
-/// Static descriptor for an [`bex2_heap_types::ImplRuleObject`].
+/// Static descriptor for a [`bex2_heap_types::InterfaceBound`].
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct StaticInterfaceBoundDesc {
+    pub iface_idx: u32,
+    pub args_ty_indices: Vec<u32>,
+    /// `(assoc_idx, ty_idx)` bindings.
+    pub assoc_bindings: Vec<(u32, u32)>,
+}
+
+/// Static descriptor for an [`bex2_heap_types::ImplRuleObject`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct StaticImplRuleDesc {
     pub owner_pkg_idx: u32,
     /// Index into [`StaticProgramMetadata::types`] for `for_ty_pattern`.
     pub for_ty_idx: u32,
+    /// Per generic type parameter of the rule: list of required interface bounds.
+    pub generic_param_bounds: Vec<Vec<StaticInterfaceBoundDesc>>,
     /// Indices into [`StaticProgramMetadata::types`] for `interface_args`.
     pub interface_args_ty_indices: Vec<u32>,
+    /// `(assoc_idx, ty_idx)` bindings for `interface_assoc`.
+    pub interface_assoc: Vec<(u32, u32)>,
     /// Per interface method index: optional index into [`StaticProgramMetadata::functions`].
     pub method_fn_indices: Vec<Option<u32>>,
+    /// Per interface method index: `MethodImpl::frame` type template indices (empty if adopted/none).
+    pub method_frames: Vec<Vec<u32>>,
     /// Per interface field index: slot index on the implementor instance.
     pub field_links: Vec<u32>,
 }
 
-/// Static descriptor for a [`TypeObject`].
+/// Parameter entry inside [`StaticTypeDesc::Function`].
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct StaticFnParamTypeDesc {
+    pub name: Option<String>,
+    pub ty_idx: u32,
+    pub mode: FunctionParamMode,
+}
+
+/// Static descriptor for a [`TypeObject`] or `TyTemplate<TypeHead>`.
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub enum StaticTypeDesc {
     Null,
@@ -212,8 +283,10 @@ pub enum StaticTypeDesc {
     Enum(u32),
     /// `(enum_idx, variant_name)`
     EnumVariant(u32, String),
-    /// `(interface_idx, type_arg_ty_indices)`
-    Interface(u32, Vec<u32>),
+    /// `(interface_idx, type_arg_ty_indices, assoc_bindings)`
+    Interface(u32, Vec<u32>, Vec<(String, u32)>),
+    /// `type_alias_idx` into [`StaticProgramMetadata::type_aliases`].
+    TypeAlias(u32),
     /// `elem_ty_idx`
     Array(u32),
     /// `(key_ty_idx, value_ty_idx)`
@@ -229,38 +302,60 @@ pub enum StaticTypeDesc {
     LiteralString(String),
     /// IEEE-754 bit representation (`f64::to_bits()`).
     LiteralFloat(u64),
-    Function,
-    Future,
+    LiteralBigInt(String),
+    Function {
+        params: Vec<StaticFnParamTypeDesc>,
+        ret: u32,
+        throws: u32,
+    },
+    Future(u32, u32),
+    Resource,
+    PromptAst,
     Unknown,
     Never,
     Type,
     /// Template placeholder for an enclosing/rule generic type parameter slot.
     TypeArgRef(u32),
-    /// A function type with its parts (export-table types only; compiled
-    /// code uses [`StaticTypeDesc::Function`]).
-    FunctionSig {
-        params: Vec<u32>,
-        ret: u32,
-        throws: u32,
+    /// Symbolic associated-type projection `(base as Interface).member`.
+    AssociatedTypeProjection {
+        base: u32,
+        iface_idx: u32,
+        member: String,
     },
-    /// `(value_ty_idx, error_ty_idx)` of a future type (export-table types only).
-    FutureOf(u32, u32),
-    /// A bigint literal type, its value in decimal (export-table types only).
-    LiteralBigint(String),
+}
+
+/// Static value parameter descriptor for [`RawFunctionObject::value_args`].
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct StaticParamDesc {
+    pub name: String,
+    pub is_kwarg: bool,
+    pub ty_idx: u32,
 }
 
 /// Static descriptor for a [`RawFunctionObject`].
-#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct StaticFuncDesc {
     pub pkg_idx: u32,
     pub name: String,
     pub namespace: Option<String>,
+    pub docstring: Option<String>,
     /// Index into the compiled function pointer table (`__baml_static_fn_ptrs`).
     pub entry_fn_ptr_idx: u32,
     /// Number of generic type parameters (`RawFunctionObject::type_args.len()`).
     pub type_arg_count: u32,
     /// Number of captured variable cells (`RawFunctionObject::capture_count`).
     pub capture_count: u32,
+    /// Minimum number of bound type arguments required by the compiled body
+    /// (`RawFunctionObject::body_required_type_args`).
+    pub body_required_type_args: u16,
+    /// `true` iff this is a user-visible top-level free function exported by its
+    /// owning package (inserted into `PackageObject::free_functions`).
+    pub is_free_export: bool,
+    /// Value parameters (`RawFunctionObject::value_args`).
+    pub params: Vec<StaticParamDesc>,
+    /// Optional return & throws type indices (materialized as `FunctionSignatureMeta` when both `Some`).
+    pub ret_ty_idx: Option<u32>,
+    pub throws_ty_idx: Option<u32>,
 }
 
 /// Relocates a `*const TypeObject` field inside a writable [`crate::ExportTable`]
