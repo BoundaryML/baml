@@ -159,25 +159,42 @@ fn translate_inner(ty: &Ty, ctx: &TyCtx<'_>, under_heap: bool) -> Result<TokenSt
             Ok(quote! { ::baml_bridge::Map<::std::string::String, #value> })
         }
         Ty::Union(items) => {
-            // A `null` arm is optionality: strip it and wrap the rest in
-            // `Option`. One remaining arm is the arm itself; several
-            // become the leaf's synthesized union enum.
-            let (arms, had_null) = unions::strip_null(items);
+            // A union is its flat members (aliases and nested unions
+            // spliced): `null` among them is optionality, `Option` of the
+            // rest. One remaining member is that member; several are the
+            // module's enum for the union.
+            let (written, written_null) = unions::strip_null(items);
+            let (arms, had_null) = match ctx.unions.flat(items) {
+                // One arm besides `null` (`Part?`) keeps its own spelling,
+                // an alias's name included.
+                Some(flat) if written.len() == 1 => (written, flat.nullable),
+                Some(flat) => (flat.members.clone(), flat.nullable),
+                None => (written, written_null),
+            };
             let inner = match arms.as_slice() {
                 [] => quote! { () },
                 [only] => translate_inner(only, ctx, under_heap)?,
                 arms => {
-                    let Some(union_enum) = ctx.unions.lookup(ctx.leaf, arms) else {
+                    let Some(union_enum) = ctx.unions.lookup(ctx.leaf, items) else {
+                        let unrepresentable = arms.iter().find(|arm| {
+                            !matches!(arm, Ty::Literal(..))
+                                && !unions::arm_is_representable(arm, ctx.analysis)
+                        });
                         return Err(Unsupported {
-                            reason: unions::shape_error(arms).unwrap_or_else(|| {
-                                format!(
-                                    "union references a skipped or unknown type: {}",
-                                    arms.iter()
-                                        .map(std::string::ToString::to_string)
-                                        .collect::<Vec<_>>()
-                                        .join(" | ")
-                                )
-                            }),
+                            reason: unions::shape_error(arms)
+                                .or_else(|| {
+                                    unrepresentable
+                                        .map(|arm| format!("unsupported union member: {arm}"))
+                                })
+                                .unwrap_or_else(|| {
+                                    format!(
+                                        "union references a skipped or unknown type: {}",
+                                        arms.iter()
+                                            .map(std::string::ToString::to_string)
+                                            .collect::<Vec<_>>()
+                                            .join(" | ")
+                                    )
+                                }),
                         });
                     };
                     let enum_ident = idents::ident(&union_enum.rust_name);
@@ -778,7 +795,7 @@ mod tests {
     }
 
     #[test]
-    fn emitted_alias_references_resolve_and_recursive_aliases_fail_closed() {
+    fn emitted_alias_references_resolve_and_inline_recursive_aliases_fail_closed() {
         let plain = name("user", &["aliases"], "StringList");
         let recursive = name("user", &["aliases"], "RecList");
         let pool = SymbolPool::from([
@@ -786,16 +803,25 @@ mod tests {
                 plain.clone(),
                 alias(&plain, Ty::List(Box::new(Ty::String)), false),
             ),
+            // `type RecList = (RecList, int)`: held inline, no finite size.
             (
                 recursive.clone(),
-                alias(&recursive, Ty::List(Box::new(Ty::Int)), true),
+                alias(
+                    &recursive,
+                    Ty::Tuple(Box::new([Ty::TypeAlias(recursive.clone()), Ty::Int])),
+                    true,
+                ),
             ),
         ]);
         let (analysis, warnings) = analyze(&pool, NamingConvention::PreserveCase);
         assert!(analysis.is_emitted(&plain));
         assert!(!analysis.is_emitted(&recursive));
         assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].reason.contains("recursive"));
+        assert!(
+            warnings[0].reason.contains("held inline"),
+            "{}",
+            warnings[0].reason
+        );
 
         let ctx = TyCtx {
             analysis: &analysis,
@@ -816,7 +842,15 @@ mod tests {
         let rec = name("user", &[], "RecList");
         let container = name("user", &[], "AliasContainer");
         let pool = SymbolPool::from([
-            (rec.clone(), alias(&rec, Ty::List(Box::new(Ty::Int)), true)),
+            // `type RecList = (RecList, int)`: held inline, skipped.
+            (
+                rec.clone(),
+                alias(
+                    &rec,
+                    Ty::Tuple(Box::new([Ty::TypeAlias(rec.clone()), Ty::Int])),
+                    true,
+                ),
+            ),
             (
                 container.clone(),
                 class(&container, vec![("rec_field", Ty::TypeAlias(rec.clone()))]),

@@ -450,6 +450,22 @@ pub fn to_source_code_for_backend(
         }
     }
 
+    // Rule 6: an alias of a union spliced into a wider union converts into
+    // it, once per pair of enums.
+    let leaf_paths: Vec<Vec<String>> = leaves.keys().cloned().collect();
+    for leaf in leaf_paths {
+        for conversion in union_registry.conversions_into(&leaf) {
+            if let Some(tokens) = emit::union::conversion(&conversion) {
+                leaves.entry(leaf.clone()).or_default().push(LeafItem {
+                    rank: 2,
+                    source_file_path: conversion.into.rust_name.clone(),
+                    span_start: 0,
+                    tokens,
+                });
+            }
+        }
+    }
+
     // Close the tree over ancestors so interior namespaces get a module
     // even when no symbol routes directly to them.
     let paths: Vec<Vec<String>> = leaves.keys().cloned().collect();
@@ -1011,7 +1027,9 @@ mod tests {
     }
 
     #[test]
-    fn string_arm_with_string_literal_arm_skips_fail_closed() {
+    fn string_arm_with_string_literal_arm_matches_in_written_order() {
+        // `string | "draft"`: one value fits both members; it is matched to
+        // the first in the order written, as BAML matches it (rule 9).
         let n = name("user", &[], "f");
         let union = Ty::Union(Box::new([
             Ty::String,
@@ -1023,11 +1041,11 @@ mod tests {
         let pool =
             SymbolPool::from([(n.clone(), Symbol::Function(unary_fn(&n, union, Ty::String)))]);
         let generated = to_source_code_with_bytecode(&pool, &[], &options());
-        assert_eq!(generated.warnings.len(), 1);
+        assert!(generated.warnings.is_empty(), "{:?}", generated.warnings);
+        let lib = flat(text(&generated, "src/lib.rs"));
         assert!(
-            generated.warnings[0].reason.contains("indistinguishable"),
-            "{}",
-            generated.warnings[0].reason
+            lib.contains("pubenumDraftOrString{Draft,String(::std::string::String),}"),
+            "{lib}"
         );
     }
 
@@ -1150,7 +1168,7 @@ mod tests {
         for expected in [
             "pubstructExtra{pubpart:::std::boxed::Box<crate::Part>,\
              pubmaybe:::std::option::Option<::std::boxed::Box<crate::Part>>,\
-             pubalt:::std::boxed::Box<crate::PartOrString>,\
+             pubalt:::std::boxed::Box<crate::ExtraOrStringOrText>,\
              pubouter:::std::boxed::Box<crate::Outer>,\
              pubparts:::std::vec::Vec<crate::Part>,}",
             "pubstructHolder{pubpart:crate::Part,}",
@@ -1276,7 +1294,7 @@ mod tests {
         assert!(generated.warnings.is_empty(), "{:?}", generated.warnings);
         let lib = text(&generated, "src/lib.rs");
         assert!(
-            flat(lib).contains("pubx:::std::boxed::Box<crate::AIntTupleOrBool>"),
+            flat(lib).contains("pubx:::std::boxed::Box<crate::BoolOrOptionalAIntTuple>"),
             "{lib}"
         );
     }
@@ -2021,7 +2039,7 @@ mod tests {
             "{lib}"
         );
         // A union without a clash keeps short names.
-        assert!(lib.contains("pubenumParseErrorOrItem{"), "{lib}");
+        assert!(lib.contains("pubenumItemOrParseError{"), "{lib}");
     }
 
     #[test]
@@ -2047,8 +2065,9 @@ mod tests {
     }
 
     #[test]
-    fn union_arms_still_clashing_when_fully_qualified_skip_fail_closed() {
-        // `a_b` and `aB` both render as the `AB` prefix.
+    fn union_arms_still_clashing_when_fully_qualified_are_numbered() {
+        // `a_b` and `aB` both render as the `AB` prefix: the shared rule
+        // numbers the later member.
         let snake = name("user", &["a_b"], "Foo");
         let camel = name("user", &["aB"], "Foo");
         let f = name("user", &[], "f");
@@ -2063,14 +2082,9 @@ mod tests {
         ]);
 
         let generated = to_source_code_with_bytecode(&pool, &[], &options());
-        assert_eq!(generated.warnings.len(), 1, "{:?}", generated.warnings);
-        assert!(
-            generated.warnings[0]
-                .reason
-                .contains("duplicate variant name `ABFoo`, even when qualified by namespace"),
-            "{}",
-            generated.warnings[0].reason
-        );
+        assert!(generated.warnings.is_empty(), "{:?}", generated.warnings);
+        let lib = flat(text(&generated, "src/lib.rs"));
+        assert!(lib.contains("pubenumABFooOrABFoo2{"), "{lib}");
     }
 
     #[test]
@@ -2198,7 +2212,7 @@ mod tests {
         // The generic enum: `T` variant holds `T`, `String` holds a String.
         assert!(
             flat.contains(
-                "pubenumTOrString<T:::baml_bridge::BamlValue>{T(T),String(::std::string::String),}"
+                "pubenumStringOrT<T:::baml_bridge::BamlValue>{String(::std::string::String),T(T),}"
             ),
             "{lib}"
         );
@@ -2206,14 +2220,14 @@ mod tests {
         // (coherence) — so exactly one `From` impl on the enum.
         assert!(
             flat.contains(
-                "impl<T:::baml_bridge::BamlValue>::std::convert::From<::std::string::String>forTOrString<T>"
+                "impl<T:::baml_bridge::BamlValue>::std::convert::From<::std::string::String>forStringOrT<T>"
             ),
             "{lib}"
         );
         assert_eq!(flat.matches("::std::convert::From").count(), 1, "{lib}");
         // The param references the generic enum wrapped in `Option`.
         assert!(
-            flat.contains("x:impl::std::convert::Into<::std::option::Option<crate::TOrString<T>>>"),
+            flat.contains("x:impl::std::convert::Into<::std::option::Option<crate::StringOrT<T>>>"),
             "{lib}"
         );
     }
@@ -2237,11 +2251,11 @@ mod tests {
             "{flat}"
         );
         assert!(
-            flat.contains("pubmixed:::std::option::Option<crate::TOrString<T>>"),
+            flat.contains("pubmixed:::std::option::Option<crate::StringOrT<T>>"),
             "{flat}"
         );
         assert!(
-            flat.contains("pubenumTOrString<T:::baml_bridge::BamlValue>"),
+            flat.contains("pubenumStringOrT<T:::baml_bridge::BamlValue>"),
             "{flat}"
         );
     }
@@ -2265,18 +2279,18 @@ mod tests {
         let flat = flat(text(&generated, "src/lib.rs"));
         assert!(
             flat.contains(
-                "pubenumTOrUOrInt<T:::baml_bridge::BamlValue,U:::baml_bridge::BamlValue>"
+                "pubenumIntOrTOrU<T:::baml_bridge::BamlValue,U:::baml_bridge::BamlValue>"
             ),
             "{flat}"
         );
         assert!(
-            flat.contains("T(T),U(U),Int(::core::primitive::i64),"),
+            flat.contains("Int(::core::primitive::i64),T(T),U(U),"),
             "{flat}"
         );
         // Only the `int` arm converts; `T` and `U` do not.
         assert_eq!(flat.matches("::std::convert::From<").count(), 1, "{flat}");
         assert!(
-            flat.contains("From<::core::primitive::i64>forTOrUOrInt<T,U>"),
+            flat.contains("From<::core::primitive::i64>forIntOrTOrU<T,U>"),
             "{flat}"
         );
     }
@@ -3879,9 +3893,10 @@ mod tests {
     }
 
     #[test]
-    fn json_shaped_user_aliases_keep_the_recursive_alias_skip() {
+    fn json_shaped_user_aliases_are_ordinary_recursive_aliases() {
         // Only the stdlib FQN is special: a user alias with the same name
-        // and expansion is an ordinary recursive alias.
+        // and expansion is an ordinary recursive alias, the `pub type` of
+        // its union's enum.
         let look_alike = name("user", &["json"], "json");
         let holder = name("user", &[], "Holder");
         let pool = SymbolPool::from([
@@ -3897,24 +3912,13 @@ mod tests {
             ),
         ]);
         let generated = to_source_code_with_bytecode(&pool, &[], &options());
-        let reasons: Vec<_> = generated
-            .warnings
-            .iter()
-            .map(|warning| (warning.fqn.as_str(), warning.reason.as_str()))
-            .collect();
-        assert_eq!(
-            reasons,
-            [
-                (
-                    "user.json.json",
-                    "recursive type aliases are not representable as a plain Rust `type` yet"
-                ),
-                (
-                    "user.Holder",
-                    "references skipped or unknown type `user.json.json`"
-                ),
-            ]
+        assert!(generated.warnings.is_empty(), "{:?}", generated.warnings);
+        let module = flat(text(&generated, "src/json/mod.rs"));
+        assert!(
+            module.contains("pubtypejson=::std::option::Option<"),
+            "{module}"
         );
+        assert!(!module.contains("::baml_bridge::Json"), "{module}");
     }
 
     #[test]
@@ -3946,7 +3950,7 @@ mod tests {
         assert!(generated.warnings.is_empty(), "{:?}", generated.warnings);
         let lib = flat(text(&generated, "src/lib.rs"));
         assert!(
-            lib.contains("pubenumjsonListOrString{jsonList(::std::vec::Vec<::baml_bridge::Json>),String(::std::string::String),}"),
+            lib.contains("pubenumJsonListOrString{JsonList(::std::vec::Vec<::baml_bridge::Json>),String(::std::string::String),}"),
             "{lib}"
         );
     }
@@ -4284,13 +4288,13 @@ mod tests {
         let flat = flat(lib);
         assert!(
             flat.contains(
-                "impl<T:::baml_bridge::BamlValue+::serde::Serialize>::serde::SerializeforTOrString<T>"
+                "impl<T:::baml_bridge::BamlValue+::serde::Serialize>::serde::SerializeforStringOrT<T>"
             ),
             "{lib}"
         );
         assert!(
             flat.contains("impl<'de,T:::baml_bridge::BamlValue+::serde::Deserialize<'de>,>")
-                && flat.contains(",>::serde::Deserialize<'de>forTOrString<T>"),
+                && flat.contains(",>::serde::Deserialize<'de>forStringOrT<T>"),
             "{lib}"
         );
     }
@@ -4345,7 +4349,7 @@ mod tests {
             "{lib}"
         );
         assert!(
-            flat.contains("#[cfg(feature=\"serde\")]impl::serde::SerializeforjsonListOrString"),
+            flat.contains("#[cfg(feature=\"serde\")]impl::serde::SerializeforJsonListOrString"),
             "{lib}"
         );
     }

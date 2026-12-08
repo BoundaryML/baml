@@ -48,7 +48,9 @@ fn is_deadline<E: std::fmt::Debug, T: std::fmt::Debug>(r: &Result<T, rt::Error<E
         if class_name.as_deref() == Some("baml.panics.Cancelled") && message == "operation cancelled")
 }
 
-fn panic_class<E: std::fmt::Debug, T: std::fmt::Debug>(r: &Result<T, rt::Error<E>>) -> Option<String> {
+fn panic_class<E: std::fmt::Debug, T: std::fmt::Debug>(
+    r: &Result<T, rt::Error<E>>,
+) -> Option<String> {
     match r {
         Err(rt::Error::Panic { class_name, .. }) => class_name.clone(),
         _ => None,
@@ -69,15 +71,24 @@ fn wait_until(secs: u64, mut done: impl FnMut() -> bool) -> bool {
 }
 
 fn sync_cases() {
-    check("sync callback", apply_sync(|x: i64| x * 2, 21).ok() == Some(42), ());
+    check(
+        "sync callback",
+        apply_sync(|x: i64| x * 2, 21).ok() == Some(42),
+        (),
+    );
     check(
         "sync string callback",
-        apply_str_sync(|x: i64| format!("got {x}"), 5).ok().as_deref() == Some("got 5"),
+        apply_str_sync(|x: i64| format!("got {x}"), 5)
+            .ok()
+            .as_deref()
+            == Some("got 5"),
         (),
     );
     check(
         "two-argument callback",
-        apply_two_sync(|x: i64, s: String| format!("{s}:{x}"), 7, "n".into()).ok().as_deref()
+        apply_two_sync(|x: i64, s: String| format!("{s}:{x}"), 7, "n".into())
+            .ok()
+            .as_deref()
             == Some("n:7"),
         (),
     );
@@ -88,10 +99,24 @@ fn sync_cases() {
         },
         Person::new("Ada".into(), 36),
     );
-    check("class callback", older.as_ref().is_ok_and(|p| p.age == 37 && p.name == "Ada"), &older);
+    check(
+        "class callback",
+        older.as_ref().is_ok_and(|p| p.age == 37 && p.name == "Ada"),
+        &older,
+    );
     check(
         "enum callback",
-        apply_mood_sync(|m: Mood| if m == Mood::Happy { Mood::Sad } else { Mood::Happy }, Mood::Happy).ok()
+        apply_mood_sync(
+            |m: Mood| {
+                if m == Mood::Happy {
+                    Mood::Sad
+                } else {
+                    Mood::Happy
+                }
+            },
+            Mood::Happy,
+        )
+        .ok()
             == Some(Mood::Sad),
         (),
     );
@@ -130,17 +155,32 @@ fn sync_cases() {
     let s2 = Arc::clone(&seen);
     check(
         "void callback",
-        apply_void_sync(move |x: i64| { s2.fetch_add(x as usize, Ordering::SeqCst); }, 9).ok() == Some(9)
+        apply_void_sync(
+            move |x: i64| {
+                s2.fetch_add(x as usize, Ordering::SeqCst);
+            },
+            9,
+        )
+        .ok()
+            == Some(9)
             && seen.load(Ordering::SeqCst) == 9,
         (),
     );
-    check("throws-never callback", apply_never_sync(|x: i64| x + 1, 1).ok() == Some(2), ());
+    check(
+        "throws-never callback",
+        apply_never_sync(|x: i64| x + 1, 1).ok() == Some(2),
+        (),
+    );
     check(
         "1000 callbacks in one call",
         call_many_sync(|i: i64| i, 1000).ok() == Some(499_500),
         (),
     );
-    check("callback from a spawned task", call_in_task_sync(|x: i64| x * 3, 5).ok() == Some(15), ());
+    check(
+        "callback from a spawned task",
+        call_in_task_sync(|x: i64| x * 3, 5).ok() == Some(15),
+        (),
+    );
     // A coroutine closure on the sync path runs on the calling thread.
     check(
         "async closure on the sync path",
@@ -159,7 +199,13 @@ fn sync_cases() {
     // The call returned; the task it left runs the callback later.
     let fired = Arc::new(AtomicBool::new(false));
     let f2 = Arc::clone(&fired);
-    let r = call_later_sync(move |ms: i64| { f2.store(true, Ordering::SeqCst); ms }, 30);
+    let r = call_later_sync(
+        move |ms: i64| {
+            f2.store(true, Ordering::SeqCst);
+            ms
+        },
+        30,
+    );
     check(
         "callback after the call returned",
         r.ok() == Some(0) && wait_until(10, || fired.load(Ordering::SeqCst)),
@@ -180,9 +226,12 @@ fn error_cases() {
     );
     check(
         "BAML catches the typed throw",
-        call_catch_sync(|x: i64| -> Result<i64, MyError> { Err(MyError::new(x, "m".into())) }, 9)
-            .ok()
-            .as_deref()
+        call_catch_sync(
+            |x: i64| -> Result<i64, MyError> { Err(MyError::new(x, "m".into())) },
+            9,
+        )
+        .ok()
+        .as_deref()
             == Some("caught 9"),
         (),
     );
@@ -192,11 +241,18 @@ fn error_cases() {
         1,
     );
     let want = format!("caught {}: boom", std::any::type_name::<ValueError>());
-    check("BAML catches a host error as HostCallable", r.as_deref().ok() == Some(want.as_str()), &r);
+    check(
+        "BAML catches a host error as HostCallable",
+        r.as_deref().ok() == Some(want.as_str()),
+        &r,
+    );
     // Uncaught, the caller gets its own error back.
     let raised = ValueError("mine".into());
     let raised2 = raised.clone();
-    let r = pass_host_error_sync(move |_x: i64| -> Result<i64, ValueError> { Err(raised2.clone()) }, 1);
+    let r = pass_host_error_sync(
+        move |_x: i64| -> Result<i64, ValueError> { Err(raised2.clone()) },
+        1,
+    );
     check(
         "host error comes back as the same error",
         matches!(&r, Err(rt::Error::Thrown { value, .. })
@@ -204,13 +260,19 @@ fn error_cases() {
         &r,
     );
     // A callback written without `throws`: the closure decides the error.
-    let r = rethrow_sync(|_x: i64| -> Result<i64, MyError> { Err(MyError::new(3, "x".into())) }, 1);
+    let r = rethrow_sync(
+        |_x: i64| -> Result<i64, MyError> { Err(MyError::new(3, "x".into())) },
+        1,
+    );
     check(
         "effect throws a class",
         matches!(&r, Err(rt::Error::Thrown { value, .. }) if value.code == 3),
         &r,
     );
-    let r = rethrow_sync(|_x: i64| -> Result<i64, ValueError> { Err(ValueError("v".into())) }, 1);
+    let r = rethrow_sync(
+        |_x: i64| -> Result<i64, ValueError> { Err(ValueError("v".into())) },
+        1,
+    );
     check(
         "effect throws a host error",
         matches!(&r, Err(rt::Error::Thrown { value, .. }) if value.downcast_ref::<ValueError>().is_some()),
@@ -229,7 +291,8 @@ fn error_cases() {
     };
     check(
         "thrown handle kept by the typed error",
-        kept.as_ref().is_some_and(|v| duration_ms_sync(&v.d).ok() == Some(250.into())),
+        kept.as_ref()
+            .is_some_and(|v| duration_ms_sync(&v.d).ok() == Some(250.into())),
         kept.is_some(),
     );
     let before = stats()["handles"].as_i64();
@@ -286,11 +349,11 @@ fn error_cases() {
         "index out of range is a panic with a class",
         panic_class(&r).as_deref() == Some("baml.panics.IndexOutOfBounds")
             && matches!(&r, Err(rt::Error::Panic { message, thrown, .. })
-                if message == "<baml.panics.IndexOutOfBounds>"
-                    && *thrown.value() == rt::Value::Instance {
-                        class: "baml.panics.IndexOutOfBounds".into(),
-                        fields: vec![("index".into(), rt::Value::Int(5)), ("length".into(), rt::Value::Int(2))],
-                    }),
+            if message == "<baml.panics.IndexOutOfBounds>"
+                && *thrown.value() == rt::Value::Instance {
+                    class: "baml.panics.IndexOutOfBounds".into(),
+                    fields: vec![("index".into(), rt::Value::Int(5)), ("length".into(), rt::Value::Int(2))],
+                }),
         &r,
     );
     let r = value_at_sync(Default::default(), "zz".into());
@@ -298,18 +361,21 @@ fn error_cases() {
         "missing map key is a panic with a class",
         panic_class(&r).as_deref() == Some("baml.panics.MapKeyNotFound")
             && matches!(&r, Err(rt::Error::Panic { message, thrown, .. })
-                if message == "<baml.panics.MapKeyNotFound>"
-                    && *thrown.value() == rt::Value::Instance {
-                        class: "baml.panics.MapKeyNotFound".into(),
-                        fields: vec![("key".into(), rt::Value::String("zz".into()))],
-                    }),
+            if message == "<baml.panics.MapKeyNotFound>"
+                && *thrown.value() == rt::Value::Instance {
+                    class: "baml.panics.MapKeyNotFound".into(),
+                    fields: vec![("key".into(), rt::Value::String("zz".into()))],
+                }),
         &r,
     );
     // A class of the program's own thrown through a callback where it is
     // not declared: named as today, under `user.`.
     let r = nested_divide_sync(
         |x: i64| -> Result<i64, rt::Error<MyError>> {
-            call_typed_sync(|y: i64| -> Result<i64, MyError> { Err(MyError::new(y, "inner".into())) }, x)
+            call_typed_sync(
+                |y: i64| -> Result<i64, MyError> { Err(MyError::new(y, "inner".into())) },
+                x,
+            )
         },
         4,
     );
@@ -326,7 +392,11 @@ fn error_cases() {
         },
         2000,
     );
-    check("nested deadline leaves the call as Cancelled", is_deadline(&r), &r);
+    check(
+        "nested deadline leaves the call as Cancelled",
+        is_deadline(&r),
+        &r,
+    );
     // A BAML panic in a nested call, forwarded by the callback, stays a
     // panic (reply status 3).
     let r = nested_divide_sync(
@@ -340,17 +410,17 @@ fn error_cases() {
     );
 }
 
-fn ab(e: ErrBOrErrA) -> ErrAOrErrB {
+fn ab(e: ErrAOrErrB) -> ErrAOrErrB {
     match e {
-        ErrBOrErrA::ErrA(a) => ErrAOrErrB::ErrA(a),
-        ErrBOrErrA::ErrB(b) => ErrAOrErrB::ErrB(b),
+        ErrAOrErrB::ErrA(a) => ErrAOrErrB::ErrA(a),
+        ErrAOrErrB::ErrB(b) => ErrAOrErrB::ErrB(b),
     }
 }
 
-fn num(e: IntOrFloat) -> FloatOrInt {
+fn num(e: FloatOrInt) -> FloatOrInt {
     match e {
-        IntOrFloat::Int(i) => FloatOrInt::Int(i),
-        IntOrFloat::Float(f) => FloatOrInt::Float(f),
+        FloatOrInt::Int(i) => FloatOrInt::Int(i),
+        FloatOrInt::Float(f) => FloatOrInt::Float(f),
     }
 }
 
@@ -369,13 +439,29 @@ fn thrown<E: std::fmt::Debug>(r: Result<i64, rt::Error<E>>) -> Result<i64, E> {
 fn forward_cases() {
     for (w, want_ab, want_num) in [(0, "ErrA 11", "int 7"), (1, "ErrB bee", "float 2.5")] {
         let r = outer_ab_sync(|x: i64| thrown(inner_ab_sync(x)).map_err(ab), w);
-        check(&format!("forwarded union, other order, sync, {want_ab}"), r.as_deref().ok() == Some(want_ab), &r);
+        check(
+            &format!("forwarded union, other order, sync, {want_ab}"),
+            r.as_deref().ok() == Some(want_ab),
+            &r,
+        );
         let r = outer_num_sync(|x: i64| thrown(inner_num_sync(x)).map_err(num), w);
-        check(&format!("forwarded int | float as float | int, sync, {want_num}"), r.as_deref().ok() == Some(want_num), &r);
+        check(
+            &format!("forwarded int | float as float | int, sync, {want_num}"),
+            r.as_deref().ok() == Some(want_num),
+            &r,
+        );
         let r = outer_any_sync(|x: i64| inner_ab_sync(x), w);
-        check(&format!("forwarded Error at an effect site, {want_ab}"), r.as_deref().ok() == Some(want_ab), &r);
+        check(
+            &format!("forwarded Error at an effect site, {want_ab}"),
+            r.as_deref().ok() == Some(want_ab),
+            &r,
+        );
         let r = outer_any_sync(|x: i64| inner_num_sync(x), w);
-        check(&format!("forwarded Error at an effect site, {want_num}"), r.as_deref().ok() == Some(want_num), &r);
+        check(
+            &format!("forwarded Error at an effect site, {want_num}"),
+            r.as_deref().ok() == Some(want_num),
+            &r,
+        );
         let r = outer_host_sync(|x: i64| inner_ab_sync(x), w);
         check(
             &format!("forwarded throw outside a HostCallable site is a contract violation (w={w})"),
@@ -386,63 +472,100 @@ fn forward_cases() {
             |x: i64| async move { thrown(inner_ab(x).await).map_err(ab) },
             w,
         ));
-        check(&format!("forwarded union, other order, async, {want_ab}"), r.as_deref().ok() == Some(want_ab), &r);
+        check(
+            &format!("forwarded union, other order, async, {want_ab}"),
+            r.as_deref().ok() == Some(want_ab),
+            &r,
+        );
         let r = futures::executor::block_on(outer_num(
             |x: i64| async move { thrown(inner_num(x).await).map_err(num) },
             w,
         ));
-        check(&format!("forwarded int | float as float | int, async, {want_num}"), r.as_deref().ok() == Some(want_num), &r);
-        let r = futures::executor::block_on(outer_any(|x: i64| async move { inner_ab(x).await }, w));
-        check(&format!("forwarded Error at an effect site, async, {want_ab}"), r.as_deref().ok() == Some(want_ab), &r);
+        check(
+            &format!("forwarded int | float as float | int, async, {want_num}"),
+            r.as_deref().ok() == Some(want_num),
+            &r,
+        );
+        let r =
+            futures::executor::block_on(outer_any(|x: i64| async move { inner_ab(x).await }, w));
+        check(
+            &format!("forwarded Error at an effect site, async, {want_ab}"),
+            r.as_deref().ok() == Some(want_ab),
+            &r,
+        );
     }
     let r = outer_a_sync(
         |x: i64| -> Result<i64, ErrA> {
             match thrown(inner_ab_sync(x)) {
                 Ok(v) => Ok(v),
-                Err(ErrBOrErrA::ErrA(a)) => Err(a),
+                Err(ErrAOrErrB::ErrA(a)) => Err(a),
                 Err(other) => panic!("{other:?}"),
             }
         },
         0,
     );
-    check("forwarded member at a one-member site", r.as_deref().ok() == Some("ErrA 11"), &r);
+    check(
+        "forwarded member at a one-member site",
+        r.as_deref().ok() == Some("ErrA 11"),
+        &r,
+    );
     let r = outer_ac_sync(
         |x: i64| -> Result<i64, ErrAOrErrC> {
             match thrown(inner_ab_sync(x)) {
                 Ok(v) => Ok(v),
-                Err(ErrBOrErrA::ErrA(a)) => Err(ErrAOrErrC::ErrA(a)),
+                Err(ErrAOrErrB::ErrA(a)) => Err(ErrAOrErrC::ErrA(a)),
                 Err(other) => panic!("{other:?}"),
             }
         },
         0,
     );
-    check("forwarded member at another union's site", r.as_deref().ok() == Some("ErrA 11"), &r);
+    check(
+        "forwarded member at another union's site",
+        r.as_deref().ok() == Some("ErrA 11"),
+        &r,
+    );
 }
 
 fn function_value_cases() {
     let add = make_adder_sync(10).unwrap();
-    check("function value sync", add.call_sync((5,)).ok() == Some(15), ());
-    check("function value reused", add.call_sync((7,)).ok() == Some(17), ());
+    check(
+        "function value sync",
+        add.call_sync((5,)).ok() == Some(15),
+        (),
+    );
+    check(
+        "function value reused",
+        add.call_sync((7,)).ok() == Some(17),
+        (),
+    );
     let greet = make_greeter_sync("hi".into()).unwrap();
     check(
         "function value two args",
         greet.call_sync(("Ada".into(), 2)).ok().as_deref() == Some("hi Ada;hi Ada;"),
         (),
     );
-    check("function value sent back", use_adder_sync(add.clone(), 1).ok() == Some(11), ());
+    check(
+        "function value sent back",
+        use_adder_sync(add.clone(), 1).ok() == Some(11),
+        (),
+    );
     let napper = make_napper_sync().unwrap();
     let r = napper.call_sync_with_options((2000,), BamlOptions::new().timeout_ms(50));
-    check(
-        "function value with a deadline",
-        is_deadline(&r),
-        &r,
-    );
+    check("function value with a deadline", is_deadline(&r), &r);
 }
 
 fn handle_cases() {
     let d = make_duration_sync(5).unwrap();
-    check("handle sent back", nap_for_sync(&d).ok().as_deref() == Some("slept"), ());
-    check("handle read", duration_ms_sync(&d).ok() == Some(5.into()), ());
+    check(
+        "handle sent back",
+        nap_for_sync(&d).ok().as_deref() == Some("slept"),
+        (),
+    );
+    check(
+        "handle read",
+        duration_ms_sync(&d).ok() == Some(5.into()),
+        (),
+    );
     // Handles inside function types: a callback gets one, and returns one.
     let r = apply_duration_sync(
         |d: BamlDuration, k: i64| -> i64 {
@@ -451,19 +574,28 @@ fn handle_cases() {
         },
         8,
     );
-    check("callback gets a handle then an int", r.ok() == Some(8009), ());
+    check(
+        "callback gets a handle then an int",
+        r.ok() == Some(8009),
+        (),
+    );
     let r = make_duration_cb_sync(|ms: i64| make_duration_sync(ms * 2).unwrap(), 21);
     check("callback returns a handle", r.ok() == Some(42.into()), ());
     let stretch = make_stretcher_sync().unwrap();
     let r = stretch.call_sync((d.clone(), 3));
     check(
         "function value takes and returns a handle",
-        r.as_ref().is_ok_and(|d| duration_ms_sync(d).ok() == Some(8.into())),
+        r.as_ref()
+            .is_ok_and(|d| duration_ms_sync(d).ok() == Some(8.into())),
         &r,
     );
     // A class with a private field holding a host function.
     let h = make_holder_sync(|x: i64| x * 100).unwrap();
-    check("handle class holding a callback", holder_run_sync(&h, 3).ok() == Some(300), ());
+    check(
+        "handle class holding a callback",
+        holder_run_sync(&h, 3).ok() == Some(300),
+        (),
+    );
 }
 
 fn method_cases() {
@@ -471,7 +603,11 @@ fn method_cases() {
     check("static method", c.n == 0, &c);
     let c = c.bump_sync(5).unwrap();
     check("instance method", c.n == 5, &c);
-    check("instance method with a callback", c.visit_sync(|n: i64| n * 2).ok() == Some(10), ());
+    check(
+        "instance method with a callback",
+        c.visit_sync(|n: i64| n * 2).ok() == Some(10),
+        (),
+    );
 }
 
 fn host_value_cases() {
@@ -483,11 +619,23 @@ fn host_value_cases() {
         (),
     );
     let both = twice_host_value_sync(v.clone()).unwrap();
-    check("host values in a list", both.len() == 2 && both.iter().all(|x| *x == v), ());
+    check(
+        "host values in a list",
+        both.len() == 2 && both.iter().all(|x| *x == v),
+        (),
+    );
     let r = host_value_through_callback_sync(|x: rt::HostValue| x, v.clone());
-    check("host value through a callback", r.ok() == Some(v.clone()), ());
+    check(
+        "host value through a callback",
+        r.ok() == Some(v.clone()),
+        (),
+    );
     collect_sync().unwrap();
-    check("host value after a collection", echo_host_value_sync(back.clone()).ok() == Some(v), ());
+    check(
+        "host value after a collection",
+        echo_host_value_sync(back.clone()).ok() == Some(v),
+        (),
+    );
 }
 
 /// `json` (`baml_bridge::Json`, `serde_json::Value`) in every position,
@@ -500,7 +648,11 @@ fn json_cases() {
         "s": "ü", "l": [1, [2, {"x": []}]], "m": {"": {}}
     });
     let r = echo_json_sync(v.clone());
-    check("json argument and result", r.as_ref().ok() == Some(&v) && r.as_ref().is_ok_and(|g| g["f"].is_f64() && g["u"].is_u64()), &r);
+    check(
+        "json argument and result",
+        r.as_ref().ok() == Some(&v) && r.as_ref().is_ok_and(|g| g["f"].is_f64() && g["u"].is_u64()),
+        &r,
+    );
     let h = JsonHolder {
         j: v.clone(),
         js: vec![v.clone(), json!(null)],
@@ -516,15 +668,39 @@ fn json_cases() {
     );
     // A non-null `json?` field crosses as one optional (the library's
     // describe nests it, its layout has one presence byte).
-    let h = JsonHolder { j: json!(1), js: vec![], jm: rt::Map::new(), o: Some(v.clone()) };
+    let h = JsonHolder {
+        j: json!(1),
+        js: vec![],
+        jm: rt::Map::new(),
+        o: Some(v.clone()),
+    };
     let r = echo_json_holder_sync(h.clone());
-    check("json? field holding a value", r.as_ref().ok() == Some(&h), &r);
-    let h = JsonHolder { j: json!(null), js: vec![], jm: rt::Map::new(), o: None };
+    check(
+        "json? field holding a value",
+        r.as_ref().ok() == Some(&h),
+        &r,
+    );
+    let h = JsonHolder {
+        j: json!(null),
+        js: vec![],
+        jm: rt::Map::new(),
+        o: None,
+    };
     let r = echo_json_holder_sync(h.clone());
     check("json? field holding null", r.as_ref().ok() == Some(&h), &r);
     let sent = v.clone();
-    let r = json_via_sync(move |x: rt::Json| { assert_eq!(x, sent); json!([x, u64::MAX]) }, v.clone());
-    check("json through a callback", r.as_ref().ok() == Some(&json!([v.clone(), u64::MAX])), &r);
+    let r = json_via_sync(
+        move |x: rt::Json| {
+            assert_eq!(x, sent);
+            json!([x, u64::MAX])
+        },
+        v.clone(),
+    );
+    check(
+        "json through a callback",
+        r.as_ref().ok() == Some(&json!([v.clone(), u64::MAX])),
+        &r,
+    );
     // A callback result too deep to send fails the call as today: the SDK's
     // own failure, `baml.panics.SdkPanic`, with today's message.
     let deep = (0..300).fold(json!(1), |inner, _| rt::Json::Array(vec![inner]));
@@ -537,7 +713,11 @@ fn json_cases() {
         &r,
     );
     let r = json_kind_sync(json!({"a": [1]}));
-    check("json sent by the host narrows in BAML", r.as_deref().ok() == Some("object"), &r);
+    check(
+        "json sent by the host narrows in BAML",
+        r.as_deref().ok() == Some("object"),
+        &r,
+    );
     let r = json_thrown_sync(v.clone());
     check(
         "json thrown",
@@ -553,24 +733,60 @@ fn generic_cases() {
     let r = g_identity_sync(5i64);
     check("generic: identity<int>", r.as_ref().ok() == Some(&5), &r);
     let r = g_identity_sync(MyError::new(1, "m".into()));
-    check("generic: identity<class>", r.as_ref().ok() == Some(&MyError::new(1, "m".into())), &r);
+    check(
+        "generic: identity<class>",
+        r.as_ref().ok() == Some(&MyError::new(1, "m".into())),
+        &r,
+    );
     let r = g_first_sync(vec!["a".to_string(), "b".to_string()]);
-    check("generic: first<string> (T in a list)", r.as_deref().ok() == Some("a"), &r);
+    check(
+        "generic: first<string> (T in a list)",
+        r.as_deref().ok() == Some("a"),
+        &r,
+    );
     let r = g_none_sync::<i64>();
-    check("generic: T only in the result", r.as_ref().ok() == Some(&None), &r);
+    check(
+        "generic: T only in the result",
+        r.as_ref().ok() == Some(&None),
+        &r,
+    );
     let r = g_wrap_sync(vec![1i64, 2]);
-    check("generic: a generic class as the result", r.as_ref().ok() == Some(&GBox::new(vec![1, 2])), &r);
+    check(
+        "generic: a generic class as the result",
+        r.as_ref().ok() == Some(&GBox::new(vec![1, 2])),
+        &r,
+    );
     let r = g_unwrap_sync(GBox::new(GBox::new("in".to_string())));
-    check("generic: a generic class as an argument and a type argument", r.as_ref().ok() == Some(&GBox::new("in".to_string())), &r);
+    check(
+        "generic: a generic class as an argument and a type argument",
+        r.as_ref().ok() == Some(&GBox::new("in".to_string())),
+        &r,
+    );
     let r = g_swap_sync(GPair::new(1i64, true));
-    check("generic: two type parameters", r.as_ref().ok() == Some(&GPair::new(true, 1)), &r);
+    check(
+        "generic: two type parameters",
+        r.as_ref().ok() == Some(&GPair::new(true, 1)),
+        &r,
+    );
     let r = g_apply_sync(|x: i64| format!("<{x}>"), 3i64);
-    check("generic: T and U in a function type (callback)", r.as_deref().ok() == Some("<3>"), &r);
+    check(
+        "generic: T and U in a function type (callback)",
+        r.as_deref().ok() == Some("<3>"),
+        &r,
+    );
     let m = rt::Map::from_iter([("a".to_string(), 1.5f64), ("b".to_string(), 2.5)]);
     let r = g_values_sync(m);
-    check("generic: T in a map", r.as_ref().ok() == Some(&vec![1.5, 2.5]), &r);
+    check(
+        "generic: T in a map",
+        r.as_ref().ok() == Some(&vec![1.5, 2.5]),
+        &r,
+    );
     let r = (g_or_sync(None, 9i64), g_or_sync(Some(4i64), 9));
-    check("generic: T in an optional", matches!(&r, (Ok(9), Ok(4))), &r);
+    check(
+        "generic: T in an optional",
+        matches!(&r, (Ok(9), Ok(4))),
+        &r,
+    );
     // `T?` with `T = int?` is one optional (one presence byte), as the
     // library lays it out: `Some(None)` is null.
     let r = (
@@ -584,8 +800,12 @@ fn generic_cases() {
         &r,
     );
     let r = (
-        g_opt_box_sync(GOpt { v: Some(Some(3i64)) }),
-        g_opt_box_sync(GOpt { v: Some(None::<i64>) }),
+        g_opt_box_sync(GOpt {
+            v: Some(Some(3i64)),
+        }),
+        g_opt_box_sync(GOpt {
+            v: Some(None::<i64>),
+        }),
         g_opt_box_sync(GOpt::<Option<i64>> { v: None }),
     );
     check(
@@ -594,7 +814,9 @@ fn generic_cases() {
         &r,
     );
     let r = (
-        g_opt_box_sync(GOpt { v: Some(rt::serde_json::json!({"a": [1]})) }),
+        g_opt_box_sync(GOpt {
+            v: Some(rt::serde_json::json!({"a": [1]})),
+        }),
         g_opt_box_sync(GOpt::<rt::Json> { v: None }),
     );
     check(
@@ -603,44 +825,84 @@ fn generic_cases() {
         &r,
     );
     let r = p_pinned_sync(PText { text: "a".into() });
-    check("generic: a pinned projection's result", r.as_ref().ok().map(String::as_str) == Some("a"), &r);
+    check(
+        "generic: a pinned projection's result",
+        r.as_ref().ok().map(String::as_str) == Some("a"),
+        &r,
+    );
     let r = p_unpinned_sync(PText { text: "a".into() });
     check(
         "generic: an unpinned projection is refused at load",
         matches!(&r, Err(rt::Error::Sdk(e)) if e.to_string().contains("another signature")),
         &r,
     );
-    let r = g_either_sync(TOrString::<i64>::T(7));
-    check("generic: T in a union", r.as_ref().ok() == Some(&TOrString::T(7)), &r);
+    let r = g_either_sync(StringOrT::<i64>::T(7));
+    check(
+        "generic: T in a union",
+        r.as_ref().ok() == Some(&StringOrT::T(7)),
+        &r,
+    );
     // `T | string` with T = string would be one member for the library:
     // refused, never read with the wrong member index.
-    let r = g_either_sync(TOrString::<String>::String("x".into()));
+    let r = g_either_sync(StringOrT::<String>::String("x".into()));
     check(
         "generic: a union an instantiation would collapse is refused",
         matches!(&r, Err(rt::Error::Argument(_))),
         &r,
     );
     let r = g_throw_sync("boom".to_string());
-    check("generic: a thrown T", matches!(&r, Err(rt::Error::Thrown { value, .. }) if **value == "boom"), &r);
+    check(
+        "generic: a thrown T",
+        matches!(&r, Err(rt::Error::Thrown { value, .. }) if **value == "boom"),
+        &r,
+    );
     let s = GStack::new(vec![1i64, 2, 3]);
     let r = s.top_sync();
-    check("generic: method of a generic class", r.as_ref().ok() == Some(&Some(3)), &r);
+    check(
+        "generic: method of a generic class",
+        r.as_ref().ok() == Some(&Some(3)),
+        &r,
+    );
     let r = s.map_to_sync(|x: i64| x * 10);
-    check("generic: method with its own type parameter", r.as_ref().ok() == Some(&vec![10, 20, 30]), &r);
+    check(
+        "generic: method with its own type parameter",
+        r.as_ref().ok() == Some(&vec![10, 20, 30]),
+        &r,
+    );
     let r = g_slow_sync_with_options("late".to_string(), 2000, BamlOptions::new().timeout_ms(50));
-    check("generic: deadline on a derived function", is_deadline(&r), &r);
+    check(
+        "generic: deadline on a derived function",
+        is_deadline(&r),
+        &r,
+    );
     // One instantiation from many threads at once.
     let handles: Vec<_> = (0..8i64)
-        .map(|t| std::thread::spawn(move || (0..300).all(|i| g_identity_sync(t * 1000 + i).ok() == Some(t * 1000 + i))))
+        .map(|t| {
+            std::thread::spawn(move || {
+                (0..300).all(|i| g_identity_sync(t * 1000 + i).ok() == Some(t * 1000 + i))
+            })
+        })
         .collect();
-    check("generic: 8 threads x 300 calls", handles.into_iter().all(|h| h.join().unwrap()), ());
+    check(
+        "generic: 8 threads x 300 calls",
+        handles.into_iter().all(|h| h.join().unwrap()),
+        (),
+    );
 }
 
 async fn generic_async_cases(label: impl Fn(&str) -> String) {
     let r = g_slow("waited".to_string(), 5).await;
-    check(&label("generic async: a derived function that waits"), r.as_deref().ok() == Some("waited"), &r);
+    check(
+        &label("generic async: a derived function that waits"),
+        r.as_deref().ok() == Some("waited"),
+        &r,
+    );
     let r = g_apply(|x: i64| async move { x + 1 }, 41i64).await;
-    check(&label("generic async: an async callback of T and U"), r.as_ref().ok() == Some(&42), &r);
+    check(
+        &label("generic async: an async callback of T and U"),
+        r.as_ref().ok() == Some(&42),
+        &r,
+    );
 }
 
 fn is_cancelled<T: std::fmt::Debug, E: std::fmt::Debug>(r: &Result<T, rt::Error<E>>) -> bool {
@@ -658,9 +920,17 @@ fn cancel_cases() {
     let t = fresh();
     t.cancel_sync().unwrap();
     let r = quick_sync_with_options(1, &t);
-    check("cancel: a token fired before the call", is_cancelled(&r), &r);
+    check(
+        "cancel: a token fired before the call",
+        is_cancelled(&r),
+        &r,
+    );
     let r = t.is_cancelled_sync();
-    check("cancel: is_cancelled reads it", r.as_ref().ok() == Some(&true), &r);
+    check(
+        "cancel: is_cancelled reads it",
+        r.as_ref().ok() == Some(&true),
+        &r,
+    );
     // Fired during a wait, from another thread, through the token's own
     // method.
     let t = fresh();
@@ -693,14 +963,21 @@ fn cancel_cases() {
             &t,
         )
     });
-    check("cancel: a token fired during a callback", is_cancelled(&r), &r);
+    check(
+        "cancel: a token fired during a callback",
+        is_cancelled(&r),
+        &r,
+    );
     // Fired by BAML code, on the token the call carries.
     let t = fresh();
     let r = cancel_own_sync_with_options(&t, 60_000, &t);
     check("cancel: a token fired by BAML code", is_cancelled(&r), &r);
     // One token shared by several calls: firing it cancels them all.
     let t = fresh();
-    let rt_ = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+    let rt_ = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
     let rs = rt_.block_on(async {
         let calls = (0..3).map(|_| nap_with_options(60_000, &t));
         let fire = async {
@@ -710,7 +987,11 @@ fn cancel_cases() {
         let (rs, ()) = tokio::join!(futures::future::join_all(calls), fire);
         rs
     });
-    check("cancel: a token shared by three calls", rs.iter().all(is_cancelled), &rs);
+    check(
+        "cancel: a token shared by three calls",
+        rs.iter().all(is_cancelled),
+        &rs,
+    );
     // Two tokens on one call: either fires it. Through `any` (today's
     // surface), and as two tokens in the options of a function value call.
     let (a, b) = (fresh(), fresh());
@@ -722,8 +1003,16 @@ fn cancel_cases() {
         });
         nap_sync_with_options(60_000, &both)
     });
-    check("cancel: a composite token (any) fired by one source", is_cancelled(&r), &r);
-    check("cancel: the other source stays unfired", a.is_cancelled_sync().ok() == Some(false), ());
+    check(
+        "cancel: a composite token (any) fired by one source",
+        is_cancelled(&r),
+        &r,
+    );
+    check(
+        "cancel: the other source stays unfired",
+        a.is_cancelled_sync().ok() == Some(false),
+        (),
+    );
     let (a, b) = (fresh(), fresh());
     let napper = make_napper_sync().unwrap();
     let r = std::thread::scope(|scope| {
@@ -733,16 +1022,25 @@ fn cancel_cases() {
         });
         napper.call_sync_with_options((60_000,), rt::CallOptions::new().cancel(&a).cancel(&b))
     });
-    check("cancel: a call with two tokens, the second fires", is_cancelled(&r), &r);
+    check(
+        "cancel: a call with two tokens, the second fires",
+        is_cancelled(&r),
+        &r,
+    );
     // A call cancelled by itself (its future dropped, its deadline) never
     // fires its token, which stays usable.
     let t = fresh();
-    let r = rt_.block_on(async { tokio::time::timeout(Duration::from_millis(50), nap_with_options(60_000, &t)).await });
+    let r = rt_.block_on(async {
+        tokio::time::timeout(Duration::from_millis(50), nap_with_options(60_000, &t)).await
+    });
     let r2 = nap_sync_with_options(60_000, BamlOptions::new().cancel(t.clone()).timeout_ms(50));
     let r3 = nap_sync_with_options(5, &t);
     check(
         "cancel: a call cancelled by itself leaves its token untouched",
-        r.is_err() && is_deadline(&r2) && t.is_cancelled_sync().ok() == Some(false) && r3.as_ref().ok() == Some(&5),
+        r.is_err()
+            && is_deadline(&r2)
+            && t.is_cancelled_sync().ok() == Some(false)
+            && r3.as_ref().ok() == Some(&5),
         (&r2, &r3),
     );
 }
@@ -756,72 +1054,116 @@ fn union_cases() {
     let mut strs = rt::Map::new();
     strs.insert("a".to_string(), "x".to_string());
     for (label, value) in [
-        ("empty int list", StringListOrIntList::IntList(vec![])),
-        ("empty string list", StringListOrIntList::StringList(vec![])),
-        ("int list", StringListOrIntList::IntList(vec![1, 2])),
-        ("string list", StringListOrIntList::StringList(vec!["a".into()])),
+        ("empty int list", IntListOrStringList::IntList(vec![])),
+        ("empty string list", IntListOrStringList::StringList(vec![])),
+        ("int list", IntListOrStringList::IntList(vec![1, 2])),
+        (
+            "string list",
+            IntListOrStringList::StringList(vec!["a".into()]),
+        ),
     ] {
         let r = pick_lists_sync(value.clone());
-        check(&format!("{label} keeps its member"), r.as_ref().ok() == Some(&value), &r);
+        check(
+            &format!("{label} keeps its member"),
+            r.as_ref().ok() == Some(&value),
+            &r,
+        );
         let items = pick_list_items_sync(vec![value.clone(), value.clone()]);
         check(
             &format!("{label} keeps its member as a list element"),
-            items.as_ref().is_ok_and(|v| v.len() == 2 && v.iter().all(|x| *x == value)),
+            items
+                .as_ref()
+                .is_ok_and(|v| v.len() == 2 && v.iter().all(|x| *x == value)),
             &items,
         );
     }
     for (label, value) in [
-        ("empty string map", IntMapOrStringMap::StringMap(rt::Map::new())),
-        ("empty int map", IntMapOrStringMap::IntMap(rt::Map::new())),
-        ("int map", IntMapOrStringMap::IntMap(empty_ints.clone())),
-        ("string map", IntMapOrStringMap::StringMap(strs.clone())),
+        (
+            "empty string map",
+            StringToIntMapOrStringToStringMap::StringToStringMap(rt::Map::new()),
+        ),
+        (
+            "empty int map",
+            StringToIntMapOrStringToStringMap::StringToIntMap(rt::Map::new()),
+        ),
+        (
+            "int map",
+            StringToIntMapOrStringToStringMap::StringToIntMap(empty_ints.clone()),
+        ),
+        (
+            "string map",
+            StringToIntMapOrStringToStringMap::StringToStringMap(strs.clone()),
+        ),
     ] {
         let r = pick_maps_sync(value.clone());
-        check(&format!("{label} keeps its member"), r.as_ref().ok() == Some(&value), &r);
+        check(
+            &format!("{label} keeps its member"),
+            r.as_ref().ok() == Some(&value),
+            &r,
+        );
     }
     let boxed = ListsBox::new(
-        StringListOrIntList::IntList(vec![]),
-        IntMapOrStringMap::StringMap(rt::Map::new()),
+        IntListOrStringList::IntList(vec![]),
+        StringToIntMapOrStringToStringMap::StringToStringMap(rt::Map::new()),
     );
     let r = pick_box_sync(&boxed);
-    check("empty containers keep their members in a class field", r.as_ref().ok() == Some(&boxed), &r);
+    check(
+        "empty containers keep their members in a class field",
+        r.as_ref().ok() == Some(&boxed),
+        &r,
+    );
     check(
         "same-length tuples",
-        pick_tuples_sync(IntStringTupleOrStringIntTuple::StringIntTuple(("a".into(), 1))).ok()
-            == Some(IntStringTupleOrStringIntTuple::StringIntTuple(("a".into(), 1))),
+        pick_tuples_sync(IntStringTupleOrStringIntTuple::StringIntTuple((
+            "a".into(),
+            1,
+        )))
+        .ok()
+            == Some(IntStringTupleOrStringIntTuple::StringIntTuple((
+                "a".into(),
+                1,
+            ))),
         (),
     );
     // A callback's result names its member too.
-    let r = lists_cb_sync(|| StringListOrIntList::IntList(vec![]));
+    let r = lists_cb_sync(|| IntListOrStringList::IntList(vec![]));
     check(
         "empty list from a callback keeps its member",
-        r.as_ref().ok() == Some(&StringListOrIntList::IntList(vec![])),
+        r.as_ref().ok() == Some(&IntListOrStringList::IntList(vec![])),
         &r,
     );
     // A function value's argument names its member too.
     let echo = make_list_echo_sync().unwrap();
-    let r = echo.call_sync((StringListOrIntList::IntList(vec![]),));
+    let r = echo.call_sync((IntListOrStringList::IntList(vec![]),));
     check(
         "empty list through a function value keeps its member",
-        r.as_ref().ok() == Some(&StringListOrIntList::IntList(vec![])),
+        r.as_ref().ok() == Some(&IntListOrStringList::IntList(vec![])),
         &r,
     );
     // A callback's argument names its member (the library to host).
-    let r = pass_empty_ints_sync(|x: StringListOrIntList| match x {
-        StringListOrIntList::IntList(v) => format!("ints {}", v.len()),
-        StringListOrIntList::StringList(v) => format!("strings {}", v.len()),
+    let r = pass_empty_ints_sync(|x: IntListOrStringList| match x {
+        IntListOrStringList::IntList(v) => format!("ints {}", v.len()),
+        IntListOrStringList::StringList(v) => format!("strings {}", v.len()),
     });
-    check("empty list as a callback argument keeps its member", r.as_deref().ok() == Some("ints 0"), &r);
-    let r = pass_empty_int_map_sync(|x: IntMapOrStringMap| match x {
-        IntMapOrStringMap::IntMap(m) => format!("ints {}", m.len()),
-        IntMapOrStringMap::StringMap(m) => format!("strings {}", m.len()),
+    check(
+        "empty list as a callback argument keeps its member",
+        r.as_deref().ok() == Some("ints 0"),
+        &r,
+    );
+    let r = pass_empty_int_map_sync(|x: StringToIntMapOrStringToStringMap| match x {
+        StringToIntMapOrStringToStringMap::StringToIntMap(m) => format!("ints {}", m.len()),
+        StringToIntMapOrStringToStringMap::StringToStringMap(m) => format!("strings {}", m.len()),
     });
-    check("empty map as a callback argument keeps its member", r.as_deref().ok() == Some("ints 0"), &r);
+    check(
+        "empty map as a callback argument keeps its member",
+        r.as_deref().ok() == Some("ints 0"),
+        &r,
+    );
     // The other member of the same union.
-    let r = pick_lists_sync(StringListOrIntList::StringList(vec![]));
+    let r = pick_lists_sync(IntListOrStringList::StringList(vec![]));
     check(
         "empty string list keeps its member",
-        r.as_ref().ok() == Some(&StringListOrIntList::StringList(vec![])),
+        r.as_ref().ok() == Some(&IntListOrStringList::StringList(vec![])),
         &r,
     );
 }
@@ -834,10 +1176,18 @@ fn deadline_cases() {
         is_deadline(&r) && start.elapsed() < Duration::from_secs(3),
         (&r, start.elapsed()),
     );
-    let r = apply_sync_with_options(|_x: i64| -> i64 { panic!("must not run") }, 1, BamlOptions::new().timeout_ms(0));
+    let r = apply_sync_with_options(
+        |_x: i64| -> i64 { panic!("must not run") },
+        1,
+        BamlOptions::new().timeout_ms(0),
+    );
     check("zero deadline does not run", is_deadline(&r), &r);
     let r = echo_int_sync_with_options(1, BamlOptions::new().timeout_ms(2_147_483_648));
-    check("deadline over the limit refused", matches!(r, Err(rt::Error::Sdk(_))), &r);
+    check(
+        "deadline over the limit refused",
+        matches!(r, Err(rt::Error::Sdk(_))),
+        &r,
+    );
     check(
         "computing call with a deadline keeps its value",
         echo_int_sync_with_options(3, BamlOptions::new().timeout_ms(1)).ok() == Some(3),
@@ -902,7 +1252,11 @@ impl Future for ThreadSleep {
                 }
             });
         }
-        if self.done.load(Ordering::SeqCst) { Poll::Ready(()) } else { Poll::Pending }
+        if self.done.load(Ordering::SeqCst) {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
     }
 }
 
@@ -963,7 +1317,10 @@ impl Drop for PanicOnDrop {
 /// a result waits, deadlines on the sync path, user `Drop`s that panic,
 /// nested sync calls, concurrent handle drops.
 fn lifetime_cases() {
-    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
 
     // A result holding a host value, received before the value's drop
     // notice, decoded after the same value was sent again.
@@ -1023,7 +1380,11 @@ fn lifetime_cases() {
     }
     stop.store(true, Ordering::SeqCst);
     collector.join().unwrap();
-    check("one host value in concurrent calls while BAML collects", bad.is_empty(), (total, bad));
+    check(
+        "one host value in concurrent calls while BAML collects",
+        bad.is_empty(),
+        (total, bad),
+    );
 
     // Clones of one handle dropped on many threads at once: counted once.
     let before = rt::held().handles;
@@ -1086,7 +1447,11 @@ fn lifetime_cases() {
         )
         .ok()
     });
-    check("nested sync calls with async callbacks", r == Some(Some(106)), r);
+    check(
+        "nested sync calls with async callbacks",
+        r == Some(Some(106)),
+        r,
+    );
 
     // A sync call whose async callback never finishes ends at its deadline.
     let r = within(10, || {
@@ -1109,7 +1474,10 @@ fn lifetime_cases() {
     let r = within(10, || {
         let start = Instant::now();
         let r = apply_sync_with_options(
-            |_x: i64| SelfWaking { left: None, value: 0 },
+            |_x: i64| SelfWaking {
+                left: None,
+                value: 0,
+            },
             1,
             BamlOptions::new().timeout_ms(300),
         );
@@ -1124,13 +1492,20 @@ fn lifetime_cases() {
     // deadline: its value, not Cancelled.
     let r = within(10, || {
         apply_sync_with_options(
-            |x: i64| SelfWaking { left: Some(5000), value: x + 1 },
+            |x: i64| SelfWaking {
+                left: Some(5000),
+                value: x + 1,
+            },
             41,
             BamlOptions::new().timeout_ms(5000),
         )
         .map_err(|e| e.to_string())
     });
-    check("self-waking callback that finishes keeps its value", r == Some(Ok(42)), r);
+    check(
+        "self-waking callback that finishes keeps its value",
+        r == Some(Ok(42)),
+        r,
+    );
 
     // A spawned task's async callback still running when the call returns
     // is answered; the task goes on and calls `g`.
@@ -1221,7 +1596,8 @@ fn lifetime_cases() {
         },
         10,
     ));
-    let later = rt.block_on(async { tokio::time::timeout(Duration::from_secs(3), echo_int(5)).await });
+    let later =
+        rt.block_on(async { tokio::time::timeout(Duration::from_secs(3), echo_int(5)).await });
     check(
         "a late callback awaits BAML",
         wait_until(10, || nested.load(Ordering::SeqCst) == 20) && matches!(later, Ok(Ok(5))),
@@ -1245,19 +1621,23 @@ fn lifetime_cases() {
         let _ = collect_sync();
         std::thread::sleep(Duration::from_millis(20));
     }
-    let later = rt.block_on(async { tokio::time::timeout(Duration::from_secs(3), echo_int(5)).await });
+    let later =
+        rt.block_on(async { tokio::time::timeout(Duration::from_secs(3), echo_int(5)).await });
     check(
         "a Drop that panics stops nothing",
         r.ok() == Some(2) && echoed.ok() == Some(true) && matches!(later, Ok(Ok(5))),
         later,
     );
-
 }
 
 async fn async_cases(flavour: &str) {
     let label = |s: &str| format!("{flavour}: {s}");
     generic_async_cases(|s: &str| format!("{flavour}: {s}")).await;
-    check(&label("async call, sync callback"), apply(|x: i64| x + 1, 1).await.ok() == Some(2), ());
+    check(
+        &label("async call, sync callback"),
+        apply(|x: i64| x + 1, 1).await.ok() == Some(2),
+        (),
+    );
     check(
         &label("async call, async callback"),
         apply(|x: i64| async move { x + 2 }, 1).await.ok() == Some(3),
@@ -1266,30 +1646,53 @@ async fn async_cases(flavour: &str) {
     // The async callback awaits another BAML call (re-entry).
     check(
         &label("async callback awaits BAML"),
-        apply(|x: i64| async move { echo_int(x).await.unwrap() * 10 }, 4).await.ok() == Some(40),
+        apply(|x: i64| async move { echo_int(x).await.unwrap() * 10 }, 4)
+            .await
+            .ok()
+            == Some(40),
         (),
     );
-    check(&label("callback after a nap"), nap_then_apply(|x: i64| x, 20).await.ok() == Some(20), ());
+    check(
+        &label("callback after a nap"),
+        nap_then_apply(|x: i64| x, 20).await.ok() == Some(20),
+        (),
+    );
     check(
         &label("callback in a spawned task"),
         call_in_task(|x: i64| async move { x * 4 }, 5).await.ok() == Some(20),
         (),
     );
-    let r = pass_host_error(|_x: i64| async move { Err::<i64, _>(ValueError("async".into())) }, 1).await;
+    let r = pass_host_error(
+        |_x: i64| async move { Err::<i64, _>(ValueError("async".into())) },
+        1,
+    )
+    .await;
     check(
         &label("async host error"),
         matches!(&r, Err(rt::Error::Thrown { value, .. }) if value.downcast_ref::<ValueError>().is_some()),
         &r,
     );
     let add = make_adder(1).await.unwrap();
-    check(&label("function value async"), add.call((41,)).await.ok() == Some(42), ());
+    check(
+        &label("function value async"),
+        add.call((41,)).await.ok() == Some(42),
+        (),
+    );
     let c = Counter::zero().await.unwrap().bump(3).await.unwrap();
-    check(&label("method async"), c.wait_and_read(10).await.ok() == Some(3), ());
+    check(
+        &label("method async"),
+        c.wait_and_read(10).await.ok() == Some(3),
+        (),
+    );
     // The caller's only handle moves into the call, which keeps it until
     // the call ends.
     let d = make_duration(30).await.unwrap();
     let call = nap_for(d);
-    check(&label("handle moved into a call"), call.await.ok().as_deref() == Some("slept"), ());
+    check(
+        &label("handle moved into a call"),
+        call.await.ok().as_deref() == Some("slept"),
+        (),
+    );
     // A deadline while an async callback waits: the call ends, the
     // callback is dropped.
     let r = apply_with_options(
@@ -1301,7 +1704,11 @@ async fn async_cases(flavour: &str) {
         BamlOptions::new().timeout_ms(50),
     )
     .await;
-    check(&label("deadline during an async callback"), is_deadline(&r), &r);
+    check(
+        &label("deadline during an async callback"),
+        is_deadline(&r),
+        &r,
+    );
 }
 
 fn main() {
@@ -1314,7 +1721,11 @@ fn main() {
         .link_errors()
         .into_iter()
         .partition(|e| e.contains("`p_unpinned`"));
-    check("links: an unpinned projection is kept out", unpinned.len() == 1, &unpinned);
+    check(
+        "links: an unpinned projection is kept out",
+        unpinned.len() == 1,
+        &unpinned,
+    );
     check("links", errors.is_empty(), &errors);
     // First, before anything starts the event thread: host values sent by
     // sync calls only (no host functions) are let go once BAML drops them.
@@ -1391,7 +1802,11 @@ fn main() {
         }
     });
     let want: usize = (0..32).map(|t| (0..50).map(|i| i + t).sum::<usize>()).sum();
-    check("32 threads of sync callbacks", total.load(Ordering::Relaxed) == want, ());
+    check(
+        "32 threads of sync callbacks",
+        total.load(Ordering::Relaxed) == want,
+        (),
+    );
 
     // 10,000 coroutine callbacks from 200 concurrent async calls.
     let start = Instant::now();
@@ -1417,7 +1832,12 @@ fn main() {
             let calls = (0..300).map(|i| async move {
                 let call = apply(
                     move |x: i64| async move {
-                        tokio::time::sleep(Duration::from_millis(if i % 3 == 0 { 5000 } else { 5 })).await;
+                        tokio::time::sleep(Duration::from_millis(if i % 3 == 0 {
+                            5000
+                        } else {
+                            5
+                        }))
+                        .await;
                         x
                     },
                     i,
@@ -1427,7 +1847,11 @@ fn main() {
             let results = futures::future::join_all(calls).await;
             let cancelled = results.iter().filter(|r| r.is_err()).count();
             let ok = results.iter().filter(|r| matches!(r, Ok(Ok(_)))).count();
-            check("a third of 300 calls cancelled mid-callback", cancelled == 100 && ok == 200, (cancelled, ok));
+            check(
+                "a third of 300 calls cancelled mid-callback",
+                cancelled == 100 && ok == 200,
+                (cancelled, ok),
+            );
         });
 
     // A long-lived callback (kept by BAML) returning 100,000 handles: the
@@ -1443,7 +1867,11 @@ fn main() {
     drop(maker);
 
     // Failures nobody awaited: today's Rust back end reports nothing.
-    check("failure nobody awaited", fail_unawaited_sync(3).ok() == Some(0), ());
+    check(
+        "failure nobody awaited",
+        fail_unawaited_sync(3).ok() == Some(0),
+        (),
+    );
 
     // Everything let go: host functions, host values, handles, calls.
     let settled = wait_until(20, || {

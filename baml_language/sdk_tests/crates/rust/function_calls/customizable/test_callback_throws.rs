@@ -17,7 +17,7 @@
 
 use baml_sdk::baml_bridge::Error;
 use baml_sdk::host_callable_tests::{
-    IntOrCbError, IntOrString, callback_error_caught_sync, callback_error_replaced_sync,
+    CbErrorOrInt, IntOrString, callback_error_caught_sync, callback_error_replaced_sync,
     callback_error_rethrown_sync,
 };
 
@@ -81,7 +81,7 @@ fn test_callback_throws_rethrown_carries_the_effect_param_into_the_error_union()
     let Error::Thrown { value, .. } = err else {
         panic!("expected the int throw, got {err}");
     };
-    assert!(matches!(*value, IntOrCbError::Int(1)), "{value:?}");
+    assert!(matches!(*value, CbErrorOrInt::Int(1)), "{value:?}");
 
     // Callback throws an opaque host error → re-thrown as `CbError`, which is
     // inferred to `HostCallable`; the original round-trips.
@@ -94,7 +94,7 @@ fn test_callback_throws_rethrown_carries_the_effect_param_into_the_error_union()
     let Error::Thrown { value, .. } = err else {
         panic!("expected the re-thrown host error, got {err}");
     };
-    let IntOrCbError::CbError(host) = &*value else {
+    let CbErrorOrInt::CbError(host) = &*value else {
         panic!("expected the CbError arm, got {value:?}");
     };
     assert_eq!(host.downcast_ref::<Boom>(), Some(&raised));

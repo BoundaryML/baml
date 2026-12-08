@@ -10,8 +10,8 @@
 //!   class, enum, tuple, bytes, handle or host value).
 //!
 //! The library describes a `json` position one level unrolled:
-//! `optional(union[bool, int, bigint, float, string, list<unknown>,
-//! map<string, unknown>])` (the alias's members in source order, its
+//! `optional(union[bool, int, float, string, bigint, list<unknown>,
+//! map<string, unknown>])` (the alias's members in the canonical order, its
 //! self-references as `unknown`). So the typed form is a presence byte,
 //! then, host → library, the value self-described (a union is
 //! self-describing that way), and, library → host, the member index and the
@@ -27,12 +27,13 @@ use crate::{
     value::{Value, decode_dynamic},
 };
 
-/// The flat members of a `json` position, in the library's order.
+/// The flat members of a `json` position, numbered in the library's
+/// canonical order (by kind: bool, int, float, string, bigint, list, map).
 const MEMBER_BOOL: u32 = 0;
 const MEMBER_INT: u32 = 1;
-const MEMBER_BIGINT: u32 = 2;
-const MEMBER_FLOAT: u32 = 3;
-const MEMBER_STRING: u32 = 4;
+const MEMBER_FLOAT: u32 = 2;
+const MEMBER_STRING: u32 = 3;
+const MEMBER_BIGINT: u32 = 4;
 const MEMBER_LIST: u32 = 5;
 const MEMBER_MAP: u32 = 6;
 

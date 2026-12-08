@@ -160,9 +160,9 @@ impl BamlType for Json {
                 "members": [
                     { "kind": "bool" },
                     { "kind": "int" },
-                    { "kind": "bigint" },
                     { "kind": "float" },
                     { "kind": "string" },
+                    { "kind": "bigint" },
                     { "kind": "list", "of": { "kind": "unknown" } },
                     { "kind": "map", "key": { "kind": "string" }, "value": { "kind": "unknown" } },
                 ],
@@ -363,4 +363,200 @@ pub fn generic_union_refusal(union: &str, members: &[Json]) -> Option<String> {
         }
     }
     None
+}
+
+/// The canonical order of a union's members (rule 9), from their types as
+/// `describe` writes them: `order[n]` is the index in `members` of the
+/// member the library numbers `n`. A generic union's members move with the
+/// instantiation (`T | Marker` numbers `T = string` first, `T = Other`
+/// after), so its codecs number them at run time.
+fn canonical_member_order(members: &[Json]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..members.len()).collect();
+    order.sort_by(|&a, &b| describe_cmp(&members[a], &members[b]));
+    order
+}
+
+/// The wire number of the member at `index` of a generic union whose
+/// members' types are `members` (in the order its codecs list them).
+#[doc(hidden)]
+pub fn union_member_number(members: &[Json], index: u32) -> u32 {
+    let order = canonical_member_order(members);
+    order
+        .iter()
+        .position(|&i| i == index as usize)
+        .and_then(|n| u32::try_from(n).ok())
+        .unwrap_or(index)
+}
+
+/// The index in `members` of the member a generic union's wire number
+/// `number` names.
+#[doc(hidden)]
+pub fn union_member_index(members: &[Json], number: u32) -> u32 {
+    canonical_member_order(members)
+        .get(number as usize)
+        .and_then(|&i| u32::try_from(i).ok())
+        .unwrap_or(number)
+}
+
+/// The library's canonical comparison of two member types in `describe`'s
+/// form (`bex2_boundary` README, "Union member numbers"): by kind, then by
+/// parts.
+fn describe_cmp(a: &Json, b: &Json) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    const KINDS: &[&str] = &[
+        "null",
+        "bool",
+        "int",
+        "float",
+        "string",
+        "bytes",
+        "bigint",
+        "literal",
+        "enum",
+        "class",
+        "interface",
+        "host_value",
+        "list",
+        "map",
+        "tuple",
+        "optional",
+        "union",
+        "function",
+        "future",
+        "unknown",
+        "never",
+        "type",
+        "erased",
+    ];
+    let kind = |t: &Json| {
+        let k = t["kind"].as_str().unwrap_or("unknown");
+        KINDS
+            .iter()
+            .position(|known| *known == k)
+            .unwrap_or(KINDS.len())
+    };
+    let name = |t: &Json| {
+        t["qualified_name"]
+            .as_str()
+            .unwrap_or("")
+            .as_bytes()
+            .to_vec()
+    };
+    let list = |t: &Json, key: &str| t[key].as_array().cloned().unwrap_or_default();
+    let lists = |x: &[Json], y: &[Json]| {
+        x.len().cmp(&y.len()).then_with(|| {
+            x.iter()
+                .zip(y)
+                .map(|(p, q)| describe_cmp(p, q))
+                .find(|o| *o != Ordering::Equal)
+                .unwrap_or(Ordering::Equal)
+        })
+    };
+    let (ka, kb) = (kind(a), kind(b));
+    if ka != kb {
+        return ka.cmp(&kb);
+    }
+    match a["kind"].as_str().unwrap_or("") {
+        "literal" => literal_cmp(a, b),
+        "enum" => name(a).cmp(&name(b)).then_with(|| {
+            // The whole enum before its variants, variants by index.
+            let variant = |t: &Json| t["variant"].as_u64();
+            variant(a).cmp(&variant(b))
+        }),
+        "class" => name(a)
+            .cmp(&name(b))
+            .then_with(|| lists(&list(a, "args"), &list(b, "args"))),
+        "interface" => name(a).cmp(&name(b)),
+        "list" | "optional" => describe_cmp(&a["of"], &b["of"]),
+        "map" => {
+            describe_cmp(&a["key"], &b["key"]).then_with(|| describe_cmp(&a["value"], &b["value"]))
+        }
+        "tuple" => lists(&list(a, "items"), &list(b, "items")),
+        "union" => {
+            let sorted = |t: &Json| {
+                let mut members = list(t, "members");
+                members.sort_by(describe_cmp);
+                members
+            };
+            lists(&sorted(a), &sorted(b))
+        }
+        "function" => {
+            let (sa, sb) = (&a["signature"], &b["signature"]);
+            lists(&list(sa, "params"), &list(sb, "params"))
+                .then_with(|| describe_cmp(&sa["returns"], &sb["returns"]))
+                .then_with(|| describe_cmp(&sa["throws"], &sb["throws"]))
+        }
+        "future" => {
+            describe_cmp(&a["of"], &b["of"]).then_with(|| describe_cmp(&a["throws"], &b["throws"]))
+        }
+        "erased" => a["type_param"].as_u64().cmp(&b["type_param"].as_u64()),
+        _ => Ordering::Equal,
+    }
+}
+
+/// Two literal types: by sort (bool, int, float, string, bigint), then value.
+fn literal_cmp(a: &Json, b: &Json) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let sort = |t: &Json| {
+        let v = &t["value"];
+        if t["bigint"].as_bool() == Some(true) {
+            4
+        } else if v.is_boolean() {
+            0
+        } else if v.is_i64() || v.is_u64() {
+            1
+        } else if v.is_number() {
+            2
+        } else {
+            3
+        }
+    };
+    let (sa, sb) = (sort(a), sort(b));
+    if sa != sb {
+        return sa.cmp(&sb);
+    }
+    let (va, vb) = (&a["value"], &b["value"]);
+    match sa {
+        0 => va.as_bool().cmp(&vb.as_bool()),
+        1 => va.as_i64().cmp(&vb.as_i64()),
+        2 => va
+            .as_f64()
+            .unwrap_or(f64::NAN)
+            .total_cmp(&vb.as_f64().unwrap_or(f64::NAN)),
+        3 => va
+            .as_str()
+            .unwrap_or("")
+            .as_bytes()
+            .cmp(vb.as_str().unwrap_or("").as_bytes()),
+        _ => {
+            let big = |v: &Json| v.as_str().and_then(|s| s.parse::<BigInt>().ok());
+            big(va).cmp(&big(vb))
+        }
+    }
+    .then(Ordering::Equal)
+}
+
+#[cfg(test)]
+mod union_order_tests {
+    use serde_json::Value as Json;
+
+    use super::canonical_member_order;
+
+    const CASES: &str =
+        include_str!("../../../../crates/bex2_boundary/tests/fixtures/union_order.json");
+
+    /// The library's own cases, each written in reverse, come back in its
+    /// order.
+    #[test]
+    fn the_libraries_cases_come_back_in_its_order() {
+        let cases: Json = serde_json::from_str(CASES).unwrap();
+        for case in cases["cases"].as_array().unwrap() {
+            let mut members = case["members"].as_array().unwrap().clone();
+            let want = members.clone();
+            members.reverse();
+            let order = canonical_member_order(&members);
+            let got: Vec<Json> = order.iter().map(|&i| members[i].clone()).collect();
+            assert_eq!(got, want, "{}", case["name"]);
+        }
+    }
 }

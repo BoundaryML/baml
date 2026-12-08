@@ -683,19 +683,18 @@ fn a_union_behind_an_alias_is_flattened_like_the_library() {
             .map(|__w| (&__w.fqn, &__w.reason))
             .collect::<Vec<_>>()
     );
-    // The two-member Rust enum reads the library's three indexes.
+    // The alias is spliced: one enum of the three members.
     let lib = flat(text(&generated, "src/lib.rs"));
-    for i in 0..2 {
-        assert!(lib.contains(&flat(&format!(
-            "{i}u32 => {{ Self::AB(<crate::AB as ::baml_bridge::codec::DecodeMember>::decode_member({i}u32, __r,)?,) }}"
-        ))), "{lib}");
+    for (i, member) in ["A", "B", "C"].iter().enumerate() {
+        assert!(
+            lib.contains(&flat(&format!(
+                "{i}u32 => Self::{member}(::baml_bridge::codec::Decode::decode(__r)?)"
+            ))),
+            "{lib}"
+        );
     }
-    assert!(
-        lib.contains(&flat(
-            "2u32 => Self::C(::baml_bridge::codec::Decode::decode(__r)?)"
-        )),
-        "{lib}"
-    );
+    assert!(lib.contains("pubtypeAB=crate::AOrB;"), "{lib}");
+    assert!(lib.contains("pubenumAOrBOrC{"), "{lib}");
 }
 
 #[test]
@@ -726,8 +725,10 @@ fn a_union_of_two_lists_names_its_member() {
         lib.contains(&flat("__w.u8(::baml_bridge::tag::MEMBER);")),
         "{lib}"
     );
+    // Members are numbered in the canonical order (rule 9): `int[]` before
+    // `string[]`, however the union is written.
     assert!(
-        lib.contains(&flat("Self::IntList(__value) => 1u32,")),
+        lib.contains(&flat("Self::IntList(__value) => 0u32,")),
         "{lib}"
     );
 }
@@ -770,37 +771,13 @@ fn a_union_with_a_nullable_member_carries_its_own_presence_byte() {
         generated.warnings
     );
     let lib = flat(text(&generated, "src/lib.rs"));
-    // Decode: the presence byte, then a flat member index; the null is
-    // `OIS(None)`, the nested union's members decode through `NullableUnion`.
-    assert!(lib.contains(&flat(
-        "if __r.bool()? { let __index = __r.u32()?; <Self as ::baml_bridge::codec::DecodeMember>::decode_member(__index, __r) } else { ::std::result::Result::Ok(Self::OIS(::std::option::Option::None)) }"
-    )), "{lib}");
-    for i in 0..2 {
-        assert!(lib.contains(&flat(&format!(
-            "<<crate::OIS as ::baml_bridge::codec::NullableUnion>::Inner as ::baml_bridge::codec::DecodeMember>::decode_member({i}u32, __r,)?"
-        ))), "{lib}");
-    }
-    // Encode: `OIS(None)` is the absent value; a present one names its
-    // member after the presence byte.
+    // `null` inside the alias is the whole union's: the field is an optional
+    // of the flat union of the rest.
     assert!(
-        lib.contains(&flat(
-            "if ::baml_bridge::codec::Nullable::is_null(self) { __w.bool(false); } else { __w.bool(true); __w.u8(::baml_bridge::tag::MEMBER);"
-        )),
+        lib.contains("pubv:::std::option::Option<crate::BoolOrIntOrString>"),
         "{lib}"
     );
-    assert!(
-        lib.contains(&flat("Self::OIS(::std::option::Option::None) => true,")),
-        "{lib}"
-    );
-    // The shape is the flat optional union (the runtime accepts the
-    // library's nesting of the member).
-    let native = flat(text(&generated, "src/_native.rs"));
-    assert!(
-        native.contains(&flat(
-            r#"shape: "(x:<int|string|bool>?)-><int|string|bool>?","#
-        )),
-        "{native}"
-    );
+    assert!(lib.contains("pubenumBoolOrIntOrString{"), "{lib}");
 }
 
 #[test]
@@ -936,15 +913,13 @@ fn a_member_repeated_through_an_alias_is_listed_once() {
     let generated = generate(&pool);
     let native = flat(text(&generated, "src/_native.rs"));
     assert!(
-        native.contains(&flat(r#"shape: "(x:<int|bool>)-><int|bool>","#)),
+        native.contains(&flat(r#"shape: "(x:<bool|int>)-><bool|int>","#)),
         "{native}"
     );
     let lib = flat(text(&generated, "src/lib.rs"));
-    // Both indexes go to `A1`; the later `bool` arm decodes none.
-    assert!(lib.contains(&flat(
-        "1u32 => { Self::A1(<crate::A1 as ::baml_bridge::codec::DecodeMember>::decode_member(1u32, __r,)?,) } \
-         __index => { return ::std::result::Result::Err(::baml_bridge::DecodeError::InvalidUnionOptionIndex { union: \"A1OrBool\""
-    )), "{lib}");
+    // The alias is spliced and the repeated `bool` dropped: `bool | int`.
+    assert!(lib.contains("pubenumBoolOrInt{"), "{lib}");
+    assert!(!lib.contains("Self::A1("), "{lib}");
 }
 
 /// A callback parameter's two generics are named after it, as its effect
@@ -996,4 +971,186 @@ fn callback_generics_are_named_after_their_parameter() {
     assert!(lib.contains("CbFn_:::baml_bridge::HostCallback<(),::core::primitive::i64,CbFn_Marker,Throws=CbError>"), "{lib}");
     assert!(lib.contains("(cb:CbFn_,x:CbFn)"), "{lib}");
     assert!(!lib.contains("__BamlCb"), "{lib}");
+}
+
+fn recursive_alias(n: &Name, ty: Ty) -> Symbol {
+    Symbol::TypeAlias(baml_sdkgen_types::TypeAlias {
+        name: n.clone(),
+        resolves_to: ty,
+        recursive: true,
+        origin: origin(),
+    })
+}
+
+/// `alias_cases.baml` (review/union-names): one enum per distinct union,
+/// named by its members; aliases stay `pub type`s; a spliced alias converts
+/// into the wider union; the previous name stays, deprecated. Both back
+/// ends share the type code.
+#[test]
+fn unions_are_flat_and_named_by_their_members() {
+    let another = name("user", &[], "AnotherAlias");
+    let same = name("user", &[], "SameAsAnother");
+    let wide = name("user", &[], "Alias");
+    let klass = name("user", &[], "Klass");
+    let f = name("user", &[], "use_alias");
+    let g = name("user", &[], "others");
+    let mut pool = SymbolPool::new();
+    pool.insert(
+        another.clone(),
+        alias(&another, Ty::Union(vec![Ty::String, Ty::Bool].into())),
+    );
+    pool.insert(
+        same.clone(),
+        alias(&same, Ty::Union(vec![Ty::Bool, Ty::String].into())),
+    );
+    pool.insert(
+        wide.clone(),
+        alias(
+            &wide,
+            Ty::Union(
+                vec![
+                    Ty::TypeAlias(another.clone()),
+                    Ty::Class(klass.clone(), Box::new([])),
+                    Ty::Int,
+                ]
+                .into(),
+            ),
+        ),
+    );
+    pool.insert(klass.clone(), class(&klass, vec![("t", Ty::Int)]));
+    pool.insert(
+        f.clone(),
+        Symbol::Function(function(
+            &f,
+            vec![("a", Ty::TypeAlias(wide))],
+            Ty::TypeAlias(another),
+        )),
+    );
+    pool.insert(
+        g.clone(),
+        Symbol::Function(function(&g, vec![("a", Ty::TypeAlias(same))], Ty::Int)),
+    );
+    for backend in [Backend::Bridge, Backend::Native] {
+        let generated = to_source_code_for_backend(&pool, b"", None, &options(), backend);
+        assert!(
+            generated.warnings.is_empty(),
+            "{backend:?}: {:?}",
+            generated.warnings
+        );
+        let lib = flat(text(&generated, "src/lib.rs"));
+        for expected in [
+            "pubtypeAnotherAlias=crate::BoolOrString;",
+            "pubtypeSameAsAnother=crate::BoolOrString;",
+            "pubtypeAlias=crate::BoolOrIntOrKlassOrString;",
+            "pubenumBoolOrIntOrKlassOrString{Bool(::core::primitive::bool),\
+             Int(::core::primitive::i64),Klass(crate::Klass),String(::std::string::String),}",
+            "impl::std::convert::From<crate::BoolOrString>forBoolOrIntOrKlassOrString{",
+            "pubtypeStringOrBool=BoolOrString;",
+        ] {
+            assert!(
+                lib.contains(expected),
+                "{backend:?}: missing `{expected}` in {lib}"
+            );
+        }
+        assert_eq!(
+            lib.matches("pubenumBoolOrString{").count(),
+            1,
+            "{backend:?}: {lib}"
+        );
+    }
+}
+
+/// `edge_cases.baml`: literal members of every kind, a recursive alias of
+/// a union (its enum breaks the cycle) and one of a list (a struct).
+#[test]
+fn literal_unions_and_recursive_aliases_are_represented() {
+    let flag = name("user", &[], "Flag");
+    let rec = name("user", &[], "RecList");
+    let nested = name("user", &[], "Nested");
+    let flip = name("user", &[], "flip");
+    let depth = name("user", &[], "depth");
+    let nest = name("user", &[], "nest");
+    let literal =
+        |value: baml_base::Literal| Ty::Literal(value, baml_sdkgen_types::Freshness::Regular);
+    let mut pool = SymbolPool::new();
+    pool.insert(
+        flag.clone(),
+        alias(
+            &flag,
+            Ty::Union(
+                vec![
+                    literal(baml_base::Literal::String("active".into())),
+                    literal(baml_base::Literal::Int(1)),
+                    literal(baml_base::Literal::Bool(true)),
+                ]
+                .into(),
+            ),
+        ),
+    );
+    pool.insert(
+        rec.clone(),
+        recursive_alias(
+            &rec,
+            Ty::Union(vec![Ty::Int, Ty::List(Box::new(Ty::TypeAlias(rec.clone())))].into()),
+        ),
+    );
+    pool.insert(
+        nested.clone(),
+        recursive_alias(&nested, Ty::List(Box::new(Ty::TypeAlias(nested.clone())))),
+    );
+    for (f, ty) in [(&flip, &flag), (&depth, &rec), (&nest, &nested)] {
+        pool.insert(
+            f.clone(),
+            Symbol::Function(function(
+                f,
+                vec![("x", Ty::TypeAlias(ty.clone()))],
+                Ty::TypeAlias(ty.clone()),
+            )),
+        );
+    }
+    for backend in [Backend::Bridge, Backend::Native] {
+        let generated = to_source_code_for_backend(&pool, b"", None, &options(), backend);
+        assert!(
+            generated.warnings.is_empty(),
+            "{backend:?}: {:?}",
+            generated.warnings
+        );
+        let lib = flat(text(&generated, "src/lib.rs"));
+        for expected in [
+            "pubenumActiveOrInt1OrTrue{Active,Int1,True,}",
+            "pubtypeRecList=crate::IntOrRecListList;",
+            "RecListList(::std::vec::Vec<crate::RecList>)",
+            "pubstructNested(pub::std::vec::Vec<crate::Nested>);",
+            "pubfnflip_sync(",
+            "pubfndepth_sync(",
+            "pubfnnest_sync(",
+        ] {
+            assert!(
+                lib.contains(expected),
+                "{backend:?}: missing `{expected}` in {lib}"
+            );
+        }
+        if backend == Backend::Native {
+            // The library describes an alias's references to itself as
+            // `unknown`; they cross self-describing.
+            let native = flat(text(&generated, "src/_native.rs"));
+            for expected in [
+                r#"shape:"(x:<int|unknown[]>)-><int|unknown[]>""#,
+                r#"shape:"(x:unknown[])->unknown[]""#,
+            ] {
+                assert!(
+                    native.contains(expected),
+                    "missing `{expected}` in {native}"
+                );
+            }
+            // A self-reference is written without the member form.
+            assert!(
+                lib.contains(
+                    "for__itemin__value.iter(){crate::IntOrRecListList::__encode_plain(__item,__w);"
+                ) && lib
+                    .contains("<crate::RecListas::baml_bridge::codec::FromDynamic>::from_dynamic("),
+                "{lib}"
+            );
+        }
+    }
 }

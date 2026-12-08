@@ -8,6 +8,7 @@
 // PROVISIONAL: literal types have no Rust SDK design yet. This port assumes
 // they surface as their base primitive types (i64 / String / bool) in
 // generated signatures and struct fields.
+use baml_sdk::literals::{Flag, round_trip_flag_sync};
 use baml_sdk::literals::{
     Literals, return_literal_draft_sync, return_literal_escaped_sync, return_literal_false_sync,
     return_literal_neg_one_sync, return_literal_true_sync, return_literal42_sync,
@@ -66,4 +67,13 @@ fn test_literals_round_trip_literals() {
         literal_false: false,
     };
     assert_eq!(round_trip_literals_sync(lit.clone()).unwrap(), lit);
+}
+
+#[test]
+fn test_literals_round_trip_flag_mixed_literal_union() {
+    // `type Flag = "active" | 1 | true`: a union of literals of three kinds,
+    // each member a unit variant named by its value.
+    for value in [Flag::Active, Flag::Int1, Flag::True] {
+        assert_eq!(round_trip_flag_sync(value.clone()).unwrap(), value);
+    }
 }

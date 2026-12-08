@@ -572,15 +572,15 @@ fn main() {
     show("null_twice_list", null_twice_list_sync(5));
     show("one_mk null", one_mk_sync(0));
     show("one_mk true", one_mk_sync(1));
-    show("one_id bool", one_id_sync(A9OrBool::Bool(false)));
-    show("one_id null", one_id_sync(A9OrBool::A9(None)));
-    show("one_cls class", one_cls_sync(A12OrC0::C0(C0 { a: 1 })));
-    show("one_cls null", one_cls_sync(A12OrC0::A12(None)));
+    show("one_id bool", one_id_sync(Some(false)));
+    show("one_id null", one_id_sync(None));
+    show("one_cls class", one_cls_sync(Some(C0 { a: 1 })));
+    show("one_cls null", one_cls_sync(None));
     let mut m = baml_bridge::Map::new();
-    m.insert("k".to_string(), A9OrBool::Bool(false));
+    m.insert("k".to_string(), Some(false));
     let h = HoldOne {
-        v: A9OrBool::Bool(true),
-        l: vec![A12OrC0::C0(C0 { a: 1 }), A12OrC0::A12(None)],
+        v: Some(true),
+        l: vec![Some(C0 { a: 1 }), None],
         m,
     };
     show("one_hold", one_hold_sync(&h));
@@ -596,12 +596,12 @@ fn unions_with_repeated_members_and_nested_nulls_decode() {
     let library = pack(&scratch("unions-lib"), UNIONS);
     let host = build_host("unions_host", &dir, UNIONS_HOST);
     let out = run_host(&host, &library);
-    // `A1 | bool`: the library lists `int | bool`, so `true` is `A1`'s.
-    assert_eq!(line(&out, "rep_alias true"), "Ok(A1(Bool(true)))", "{out}");
-    assert_eq!(line(&out, "rep_alias 5"), "Ok(A1(Int(5)))", "{out}");
+    // `A1 | bool` is `int | bool`: the alias is spliced, `bool` listed once.
+    assert_eq!(line(&out, "rep_alias true"), "Ok(Bool(true))", "{out}");
+    assert_eq!(line(&out, "rep_alias 5"), "Ok(Int(5))", "{out}");
     assert_eq!(
         line(&out, "rep_alias_list"),
-        "Ok([A1(Int(5)), A1(Bool(true))])",
+        "Ok([Int(5), Bool(true)])",
         "{out}"
     );
     assert_eq!(line(&out, "null_twice null"), "Ok(None)", "{out}");
@@ -611,26 +611,25 @@ fn unions_with_repeated_members_and_nested_nulls_decode() {
         "Ok([None, Some(Some(5))])",
         "{out}"
     );
-    // `A9 | bool` and `A12 | C0` are one type each for the library
-    // (`bool?`, `C0?`): no member index either way, and the first member
-    // that has the value (`A9`, `A12`) gets it, as on the bridge.
-    assert_eq!(line(&out, "one_mk null"), "Ok(A9(None))", "{out}");
-    assert_eq!(line(&out, "one_mk true"), "Ok(A9(Some(true)))", "{out}");
-    assert_eq!(line(&out, "one_id bool"), "Ok(A9(Some(false)))", "{out}");
-    assert_eq!(line(&out, "one_id null"), "Ok(A9(None))", "{out}");
+    // `A9 | bool` and `A12 | C0` are `bool?` and `C0?`, as the library
+    // lists them: one member and `null`, so an `Option`.
+    assert_eq!(line(&out, "one_mk null"), "Ok(None)", "{out}");
+    assert_eq!(line(&out, "one_mk true"), "Ok(Some(true))", "{out}");
+    assert_eq!(line(&out, "one_id bool"), "Ok(Some(false))", "{out}");
+    assert_eq!(line(&out, "one_id null"), "Ok(None)", "{out}");
     assert_eq!(
         line(&out, "one_cls class"),
-        "Ok(A12(Some(C0 { a: 1 })))",
+        "Ok(Some(C0 { a: 1 }))",
         "{out}"
     );
-    assert_eq!(line(&out, "one_cls null"), "Ok(A12(None))", "{out}");
+    assert_eq!(line(&out, "one_cls null"), "Ok(None)", "{out}");
     assert_eq!(
         line(&out, "one_hold"),
-        r#"Ok(HoldOne { v: A9(Some(true)), l: [A12(Some(C0 { a: 1 })), A12(None)], m: {"k": A9(Some(false))} })"#,
+        r#"Ok(HoldOne { v: Some(true), l: [Some(C0 { a: 1 }), None], m: {"k": Some(false)} })"#,
         "{out}"
     );
     assert!(
-        line(&out, "one_th").starts_with("Thrown(A9(Some(true)))"),
+        line(&out, "one_th").starts_with("Thrown(Some(true))"),
         "{out}"
     );
 }
@@ -740,16 +739,18 @@ fn nested_and_repeated_unions_round_trip() {
     let host = build_host("nested_host", &dir, NESTED_HOST);
     let out = run_host(&host, &library);
     let v = [
+        // `OAB | int` with `OAB = (A | B)?` is `(A | B | int)?`: an
+        // `Option` of the flat union.
         (
-            "OAB(Some(A(A { x: 1 })))",
+            "Some(A(A { x: 1 }))",
             r#"Instance { class: "A", fields: [("x", Int(1))] }"#,
         ),
         (
-            "OAB(Some(B(B { x: 2 })))",
+            "Some(B(B { x: 2 }))",
             r#"Instance { class: "B", fields: [("x", Int(2))] }"#,
         ),
-        ("Int(3)", "Int(3)"),
-        ("OAB(None)", "Null"),
+        ("Some(Int(3))", "Int(3)"),
+        ("None", "Null"),
     ];
     for (k, (typed, dynamic)) in v.iter().enumerate() {
         let n = format!("N {{ v: {typed} }}");
@@ -808,11 +809,12 @@ fn nested_and_repeated_unions_round_trip() {
         assert_eq!(line(&out, &format!("id_n {k}")), "true", "{out}");
     }
     for (k, value) in [
-        "L2(Some(OIS(Some(Int(1)))))",
-        "L2(Some(OIS(Some(String(\"s\")))))",
-        "L2(Some(Bool(true)))",
-        "Float(2.5)",
-        "L2(None)",
+        // `L3` is flat too: `(bool | float | int | string)?`.
+        "Some(Int(1))",
+        "Some(String(\"s\"))",
+        "Some(Bool(true))",
+        "Some(Float(2.5))",
+        "None",
     ]
     .iter()
     .enumerate()
@@ -1104,27 +1106,23 @@ fn boxed_unions_and_nulls_inside_alias_unions_round_trip() {
         "{out}"
     );
     assert_eq!(line(&out, "id_p"), "true", "{out}");
-    // The library's one presence byte: null is `M(N(None))`, `M`'s own
-    // null, the first nullable member's.
+    // `M = N | C0` with `N = int?` is `(C0 | int)?`, and `M | bool` is
+    // `(bool | C0 | int)?`: the library's one presence byte is the outer
+    // `Option`, its null `None`.
     for (k, m, mo, f) in [
-        (0, "M(N(None))", "None", "F { v: M(N(None)) }"),
-        (
-            1,
-            "M(N(Some(3)))",
-            "Some(M(N(Some(3))))",
-            "F { v: M(N(Some(3))) }",
-        ),
+        (0, "None", "None", "F { v: None }"),
+        (1, "Some(Int(3))", "Some(Int(3))", "F { v: Some(Int(3)) }"),
         (
             2,
-            "M(C0(C0 { a: 1 }))",
-            "Some(M(C0(C0 { a: 1 })))",
-            "F { v: M(C0(C0 { a: 1 })) }",
+            "Some(C0(C0 { a: 1 }))",
+            "Some(C0(C0 { a: 1 }))",
+            "F { v: Some(C0(C0 { a: 1 })) }",
         ),
         (
             3,
-            "Bool(true)",
             "Some(Bool(true))",
-            "F { v: String(\"s\") }",
+            "Some(Bool(true))",
+            "F { v: Some(String(\"s\")) }",
         ),
     ] {
         assert_eq!(line(&out, &format!("mk_m {k}")), m, "{out}");
@@ -1135,12 +1133,12 @@ fn boxed_unions_and_nulls_inside_alias_unions_round_trip() {
         assert_eq!(line(&out, &format!("id_f {k}")), "true", "{out}");
         assert_eq!(line(&out, &format!("id_mt {k}")), "true", "{out}");
     }
-    assert_eq!(line(&out, "th_m 1"), "Thrown(M(N(Some(3))))", "{out}");
-    assert_eq!(line(&out, "th_m 3"), "Thrown(Bool(true))", "{out}");
+    assert_eq!(line(&out, "th_m 1"), "Thrown(Some(Int(3)))", "{out}");
+    assert_eq!(line(&out, "th_m 3"), "Thrown(Some(Bool(true)))", "{out}");
     assert_eq!(line(&out, "id_ml"), "true", "{out}");
     assert_eq!(line(&out, "id_mm"), "true", "{out}");
-    assert_eq!(line(&out, "mk_alone 0"), "N(None)", "{out}");
-    assert_eq!(line(&out, "mk_alone 1"), "N(Some(3))", "{out}");
+    assert_eq!(line(&out, "mk_alone 0"), "None", "{out}");
+    assert_eq!(line(&out, "mk_alone 1"), "Some(Int(3))", "{out}");
     assert_eq!(line(&out, "id_alone 0"), "true", "{out}");
     assert_eq!(line(&out, "id_alone 1"), "true", "{out}");
 }

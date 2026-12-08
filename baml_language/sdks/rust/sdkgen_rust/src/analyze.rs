@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use baml_sdkgen_types::{
-    Class, ClassCrossing, ClassProperty, Name, NamingConvention, Symbol, SymbolPool, Ty,
+    Class, ClassCrossing, ClassProperty, Name, NamingConvention, Symbol, SymbolPool, Ty, UnionNamer,
 };
 
 use crate::{SkipWarning, names::RustNames};
@@ -33,6 +33,13 @@ pub(crate) struct Analysis {
     /// `json`, exists as a declaration at run time and is spelled by name, so
     /// it is not here.
     alias_bodies: HashMap<Name, Ty>,
+    /// Emitted recursive aliases (not `json`): a type of their own, spelled
+    /// by name at run time. Those whose body is not a union are a struct
+    /// around the body (`newtype_aliases`).
+    recursive_aliases: HashMap<Name, Ty>,
+    newtype_aliases: HashSet<Name>,
+    /// The pool the analysis was made from: the shared union rules read it.
+    pool: SymbolPool,
     /// Emitted classes and aliases whose values all have a JSON form
     /// serde can match to BAML's own (`baml.json`), so their Rust types
     /// get serde impls under the generated crate's `serde` feature.
@@ -79,6 +86,32 @@ impl Analysis {
     /// its body.
     pub(crate) fn alias_body(&self, name: &Name) -> Option<&Ty> {
         self.alias_bodies.get(name)
+    }
+
+    /// The shared union rules over this pool (names, member numbers).
+    pub(crate) fn union_namer(&self) -> UnionNamer<'_> {
+        UnionNamer::new(&self.pool)
+    }
+
+    /// Whether `name` is an emitted recursive alias other than `json`.
+    pub(crate) fn is_recursive_alias(&self, name: &Name) -> bool {
+        self.recursive_aliases.contains_key(name)
+    }
+
+    /// The body of an emitted recursive alias other than `json`.
+    pub(crate) fn recursive_body(&self, name: &Name) -> Option<&Ty> {
+        self.recursive_aliases.get(name)
+    }
+
+    /// Every emitted recursive alias other than `json`, with its body.
+    pub(crate) fn recursive_aliases(&self) -> impl Iterator<Item = (&Name, &Ty)> {
+        self.recursive_aliases.iter()
+    }
+
+    /// Whether the recursive alias `name` is a struct around its body (its
+    /// body is not a union).
+    pub(crate) fn is_newtype_alias(&self, name: &Name) -> bool {
+        self.newtype_aliases.contains(name)
     }
 
     /// Emitted type names in a module.
@@ -206,6 +239,7 @@ pub(crate) fn analyze_for(
 ) -> (Analysis, Vec<SkipWarning>) {
     let native = backend == crate::Backend::Native;
     let mut warnings = Vec::new();
+    let namer = UnionNamer::new(pool);
 
     // Deterministic iteration everywhere: sort by Name.
     let mut classes: Vec<(&Name, &baml_sdkgen_types::Class)> = Vec::new();
@@ -327,7 +361,7 @@ pub(crate) fn analyze_for(
         };
         let mut class_deps = Vec::new();
         let unsupported = properties.iter().find_map(|prop| {
-            field_deps(&prop.ty, &class_params, native, &mut class_deps)
+            field_deps(&prop.ty, &class_params, native, &namer, &mut class_deps)
                 .err()
                 .map(|reason| (prop.name.as_str(), reason))
         });
@@ -388,17 +422,20 @@ pub(crate) fn analyze_for(
             alive.insert((*name).clone());
             continue;
         }
-        if alias.recursive {
-            warnings.push(SkipWarning::new(
-                name,
-                "recursive type aliases are not representable as a plain Rust `type` yet",
-            ));
+        // A recursive alias is a type of its own: of a union, the union's
+        // enum breaks the cycle and the alias names it; of anything else, a
+        // struct around the body. Either holds its self-references behind a
+        // list or a map, or it would have no finite size.
+        if alias.recursive
+            && let Some(reason) = inline_recursion(name, &alias.resolves_to, &namer)
+        {
+            warnings.push(SkipWarning::new(name, reason));
             continue;
         }
         let mut alias_deps = Vec::new();
         // Aliases carry no type parameters of their own in the current
         // scope, so no TypeVar is ever in scope for their right-hand side.
-        match field_deps(&alias.resolves_to, &[], native, &mut alias_deps) {
+        match field_deps(&alias.resolves_to, &[], native, &namer, &mut alias_deps) {
             Err(reason) => warnings.push(SkipWarning::new(name, reason)),
             Ok(()) => {
                 deps.insert(name, alias_deps);
@@ -558,10 +595,29 @@ pub(crate) fn analyze_for(
         }
     }
 
+    let recursive_aliases: HashMap<Name, Ty> = aliases
+        .iter()
+        .filter(|(name, alias)| {
+            alias.recursive
+                && emitted.contains(*name)
+                && !crate::translate_ty::is_canonical_json(name)
+        })
+        .map(|(name, alias)| ((*name).clone(), alias.resolves_to.clone()))
+        .collect();
+    let newtype_aliases: HashSet<Name> = aliases
+        .iter()
+        .filter(|(name, alias)| {
+            recursive_aliases.contains_key(*name)
+                && namer.shape(&alias.resolves_to).members.len() < 2
+        })
+        .map(|(name, _)| (*name).clone())
+        .collect();
     let alias_bodies = aliases
         .iter()
         .filter(|(name, _)| {
-            emitted.contains(*name) && !crate::translate_ty::is_canonical_json(name)
+            emitted.contains(*name)
+                && !crate::translate_ty::is_canonical_json(name)
+                && !recursive_aliases.contains_key(*name)
         })
         .map(|(name, alias)| ((*name).clone(), alias.resolves_to.clone()))
         .collect();
@@ -594,6 +650,9 @@ pub(crate) fn analyze_for(
             names,
             type_names_by_leaf,
             alias_bodies,
+            recursive_aliases,
+            newtype_aliases,
+            pool: pool.clone(),
             serde,
             json_tags,
             lacks_std_traits,
@@ -621,6 +680,7 @@ fn field_deps(
     ty: &Ty,
     generic_params: &[&str],
     native: bool,
+    namer: &UnionNamer<'_>,
     deps: &mut Vec<Name>,
 ) -> Result<(), String> {
     match ty {
@@ -632,38 +692,43 @@ fn field_deps(
         | Ty::Null
         | Ty::Literal(..)
         | Ty::Uint8Array => Ok(()),
-        Ty::List(inner) => field_deps(inner, generic_params, native, deps),
+        Ty::List(inner) => field_deps(inner, generic_params, native, namer, deps),
         Ty::Map { key, value, .. } => {
             match key.as_ref() {
                 Ty::String => {}
                 other => return Err(format!("unsupported map key type: {other}")),
             }
-            field_deps(value, generic_params, native, deps)
+            field_deps(value, generic_params, native, namer, deps)
         }
         Ty::Union(items) => {
-            let (arms, _) = crate::unions::strip_null(items);
+            // A union is its flat members (aliases and nested unions
+            // spliced, `null` taken out), except that `json` is one member.
+            let has_json = items.iter().any(|item| is_json_member(item, namer));
+            let arms: Vec<Ty> = if has_json {
+                crate::unions::strip_null(items).0
+            } else {
+                namer.shape(ty).members.into_iter().map(|m| m.ty).collect()
+            };
             match arms.as_slice() {
                 // Pure optionality (or the degenerate all-null union).
                 [] => Ok(()),
-                [only] => field_deps(only, generic_params, native, deps),
+                [only] => field_deps(only, generic_params, native, namer, deps),
                 arms => {
                     if let Some(reason) = crate::unions::shape_error(arms) {
                         return Err(reason);
                     }
-                    // The library flattens `json`'s own members into the
-                    // union, so its `Json` arm would stand for several.
-                    if native
-                        && arms.iter().any(
-                            |arm| matches!(arm, Ty::TypeAlias(name) if crate::translate_ty::is_canonical_json(name)),
-                        )
-                    {
-                        return Err(
+                    if has_json {
+                        return Err(if native {
                             "native back end: a union with a `json` member and other members"
-                                .to_string(),
-                        );
+                                .to_string()
+                        } else {
+                            "unsupported union member: baml.json.json alongside other members (it \
+                             overlaps them on the wire)"
+                                .to_string()
+                        });
                     }
                     for arm in arms {
-                        field_deps(arm, generic_params, native, deps)?;
+                        field_deps(arm, generic_params, native, namer, deps)?;
                     }
                     Ok(())
                 }
@@ -674,7 +739,7 @@ fn field_deps(
                 return Err(reason);
             }
             for item in items {
-                field_deps(item, generic_params, native, deps)?;
+                field_deps(item, generic_params, native, namer, deps)?;
             }
             Ok(())
         }
@@ -684,7 +749,7 @@ fn field_deps(
         Ty::Class(name, args) => {
             deps.push(name.clone());
             for arg in args {
-                field_deps(arg, generic_params, native, deps)?;
+                field_deps(arg, generic_params, native, namer, deps)?;
             }
             Ok(())
         }
@@ -995,4 +1060,63 @@ fn compute_sccs(edges: &BTreeMap<&Name, Vec<&Name>>) -> HashMap<Name, usize> {
         }
     }
     sccs
+}
+
+/// Whether `ty` is `json` as a union member: the alias itself, an alias of
+/// it, or a nested union that holds it.
+fn is_json_member(ty: &Ty, namer: &UnionNamer<'_>) -> bool {
+    fn json(ty: &Ty) -> bool {
+        matches!(ty, Ty::TypeAlias(name) if crate::translate_ty::is_canonical_json(name))
+    }
+    match ty {
+        Ty::TypeAlias(_) => json(&namer.canonical(ty)),
+        Ty::Union(items) => items.iter().any(|item| is_json_member(item, namer)),
+        _ => json(ty),
+    }
+}
+
+/// Why the recursive alias `name` cannot be a Rust type, if it cannot: a
+/// recursive alias reached from its body outside a list or a map would be
+/// held inline, with no finite size.
+fn inline_recursion(name: &Name, body: &Ty, namer: &UnionNamer<'_>) -> Option<String> {
+    fn walk(ty: &Ty, heap: bool, namer: &UnionNamer<'_>, found: &mut Option<String>) {
+        match ty {
+            Ty::TypeAlias(alias) if namer.is_recursive_alias(alias) => {
+                if !heap && found.is_none() {
+                    *found = Some(format!(
+                        "recursive alias `{alias}` is held inline (outside a list or a map), \
+                         which has no finite size"
+                    ));
+                }
+            }
+            Ty::List(inner) => walk(inner, true, namer, found),
+            Ty::Map { key, value } => {
+                walk(key, true, namer, found);
+                walk(value, true, namer, found);
+            }
+            Ty::Union(items) | Ty::Tuple(items) | Ty::Class(_, items) => {
+                for item in items {
+                    walk(item, heap, namer, found);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut found = None;
+    // A union's members are what its enum holds: a member that is itself a
+    // recursive alias is spliced, not held.
+    let held: Vec<Ty> = match namer.shape(body) {
+        shape if shape.members.len() >= 2 => shape.members.into_iter().map(|m| m.ty).collect(),
+        _ => vec![body.clone()],
+    };
+    for member in &held {
+        match member {
+            // `type Nested = Nested[]`: the struct holds its body.
+            Ty::TypeAlias(alias) if alias == name => {
+                found = Some(format!("recursive alias `{alias}` is its own body"));
+            }
+            member => walk(member, false, namer, &mut found),
+        }
+    }
+    found
 }

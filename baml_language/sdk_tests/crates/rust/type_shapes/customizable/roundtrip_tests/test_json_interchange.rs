@@ -12,7 +12,7 @@ use baml_sdk::baml_bridge::{
     serde_json::{self, json},
 };
 use baml_sdk::json_interchange::{
-    FastOrSlow, IntOrFloat, IntOrLabel, JsonDoc, JsonFields, Label, Shade, WireAliased, WireCoded,
+    FastOrSlow, FloatOrInt, IntOrLabel, JsonDoc, JsonFields, Label, Shade, WireAliased, WireCoded,
     WireConfig, WireDefault, WireOptionalTag, WireSettings, from_json_sync, to_json_sync,
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -36,7 +36,7 @@ fn doc() -> JsonDoc {
         scores: Map::from_iter([("z".to_string(), 1), ("a".to_string(), 2)]),
         label: label("x", Some("n")),
         labels: vec![label("y", None)],
-        amount: IntOrFloat::Float(2.5),
+        amount: FloatOrInt::Float(2.5),
         pick: IntOrLabel::Label(label("p", None)),
         speed: FastOrSlow::Slow,
         max_speed: Some(FastOrSlow::Fast),
@@ -89,7 +89,7 @@ fn test_json_interchange_serialize_matches_baml() {
     );
     // The other union arms, and an absent optional union.
     assert_serialize_agrees(&JsonDoc {
-        amount: IntOrFloat::Int(4),
+        amount: FloatOrInt::Int(4),
         pick: IntOrLabel::Int(9),
         speed: FastOrSlow::Fast,
         max_speed: None,
@@ -102,7 +102,7 @@ fn test_json_interchange_serialize_matches_baml() {
 fn test_json_interchange_serialize_matches_baml_outside_a_class() {
     assert_eq!(assert_serialize_agrees(&Shade::Light), r#""Light""#);
     assert_eq!(assert_serialize_agrees(&FastOrSlow::Fast), r#""fast""#);
-    assert_eq!(assert_serialize_agrees(&IntOrFloat::Float(0.5)), "0.5");
+    assert_eq!(assert_serialize_agrees(&FloatOrInt::Float(0.5)), "0.5");
     assert_serialize_agrees(&vec![label("a", None), label("b", Some("c"))]);
     assert_serialize_agrees(&Map::from_iter([
         ("k".to_string(), label("v", None)),
@@ -161,12 +161,12 @@ fn test_json_interchange_deserialize_matches_baml() {
 #[test]
 fn test_json_interchange_unions_take_the_first_arm_that_fits() {
     assert_eq!(
-        assert_deserialize_agrees::<IntOrFloat>("1"),
-        IntOrFloat::Int(1)
+        assert_deserialize_agrees::<FloatOrInt>("1"),
+        FloatOrInt::Int(1)
     );
     assert_eq!(
-        assert_deserialize_agrees::<IntOrFloat>("1.5"),
-        IntOrFloat::Float(1.5)
+        assert_deserialize_agrees::<FloatOrInt>("1.5"),
+        FloatOrInt::Float(1.5)
     );
     assert_eq!(
         assert_deserialize_agrees::<IntOrLabel>("5"),
@@ -271,7 +271,7 @@ where
     );
 }
 
-type Network = baml_sdk::json_interchange::WireDefaultOrWireVpcOrWireOther;
+type Network = baml_sdk::json_interchange::WireDefaultOrWireOtherOrWireVpc;
 
 // SDK_PARITY_LINT(skip): validates the Rust SDK's optional serde impls
 #[test]

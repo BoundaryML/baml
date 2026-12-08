@@ -190,6 +190,48 @@ fn unsupported(reason: impl Into<String>) -> Unsupported {
     }
 }
 
+thread_local! {
+    /// The recursive aliases being expanded: the library describes an
+    /// alias's references to itself, inside its own expansion, as
+    /// `unknown`, so there they cross self-describing (and their shape is
+    /// `unknown`).
+    static SELF_ALIASES: RefCell<Vec<Name>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Runs `f` with the recursive alias `name` being expanded.
+fn expanding<T>(name: &Name, f: impl FnOnce() -> T) -> T {
+    SELF_ALIASES.with(|aliases| aliases.borrow_mut().push(name.clone()));
+    let out = f();
+    SELF_ALIASES.with(|aliases| aliases.borrow_mut().pop());
+    out
+}
+
+/// Whether the recursive alias `name` is being expanded (a reference to it
+/// is then a self-reference).
+fn is_expanding(name: &Name) -> bool {
+    SELF_ALIASES.with(|aliases| aliases.borrow().contains(name))
+}
+
+/// Whether the body of the recursive alias `name` reaches another
+/// recursive alias: the library describes each alias of such a cycle
+/// differently depending on where its expansion starts, which one Rust type
+/// per alias cannot follow.
+fn reaches_other_recursive(name: &Name, analysis: &Analysis) -> bool {
+    let Some(body) = analysis.recursive_body(name) else {
+        return false;
+    };
+    let mut found = false;
+    baml_sdkgen_types::visit_type(body, &mut |ty| {
+        if let Ty::TypeAlias(other) = ty
+            && other != name
+            && analysis.is_recursive_alias(other)
+        {
+            found = true;
+        }
+    });
+    found
+}
+
 /// Resolve aliases (but not `json`) to the type they stand for.
 fn resolve<'a>(ty: &'a Ty, analysis: &'a Analysis) -> &'a Ty {
     let mut ty = ty;
@@ -213,9 +255,9 @@ fn is_json(ty: &Ty, analysis: &Analysis) -> bool {
 }
 
 /// The shape of a `json` position as the library describes it: the alias
-/// unrolled one level, its self-references `unknown`, its members in
-/// source order (`baml_native::json` reads the member indexes so).
-const JSON_SHAPE: &str = "<bool|int|bigint|float|string|unknown[]|map<string,unknown>>?";
+/// unrolled one level, its self-references `unknown`, its members in the
+/// canonical order (`baml_native::json` reads the member numbers so).
+const JSON_SHAPE: &str = "<bool|int|float|string|bigint|unknown[]|map<string,unknown>>?";
 
 /// Whether a type can cross on the native back end.
 pub(crate) fn check(ty: &Ty, analysis: &Analysis) -> Result<(), Unsupported> {
@@ -301,6 +343,18 @@ fn check_in(
         // skipped too, with its own warning): say so, not why.
         Ty::TypeAlias(name) if !analysis.is_emitted(name) => {
             Err(unsupported(format!("references skipped type `{name}`")))
+        }
+        Ty::TypeAlias(name) if analysis.is_recursive_alias(name) => {
+            if reaches_other_recursive(name, analysis) {
+                return Err(unsupported(format!(
+                    "recursive alias `{name}` reaches another recursive alias (the library \
+                     describes such a cycle differently at each alias)"
+                )));
+            }
+            match analysis.recursive_body(name) {
+                Some(body) if seen.insert(name.clone()) => check_in(body, analysis, seen),
+                _ => Ok(()),
+            }
         }
         Ty::TypeAlias(name) => Err(unsupported(format!("recursive alias `{name}`"))),
         Ty::Media(kind) => Err(unsupported(format!(
@@ -433,7 +487,19 @@ pub(crate) fn flat_arms<'a>(items: &'a [Ty], analysis: &'a Analysis) -> Vec<&'a 
     }
     let mut out = Vec::new();
     walk(items, analysis, &mut out);
-    out.into_iter().map(|(ty, _)| ty).collect()
+    let mut members: Vec<&Ty> = out.into_iter().map(|(ty, _)| ty).collect();
+    canonical_sort(&mut members, |ty| *ty, analysis);
+    members
+}
+
+/// Sorts union members into the canonical order the library numbers them
+/// in (rule 9), with the recursive aliases being expanded as `unknown`.
+fn canonical_sort<'t, T>(members: &mut [T], ty_of: impl Fn(&T) -> &'t Ty, analysis: &Analysis) {
+    let namer = analysis.union_namer();
+    let stack: Vec<Name> = SELF_ALIASES.with(|aliases| aliases.borrow().clone());
+    members.sort_by_cached_key(|member| {
+        namer.describe(&namer.canonical(ty_of(member)), &mut stack.clone())
+    });
 }
 
 /// What makes two union members the same type for the library: its shape,
@@ -488,6 +554,15 @@ fn write_throws_shape(out: &mut String, throws: &Ty, analysis: &Analysis) {
 fn write_shape(out: &mut String, ty: &Ty, analysis: &Analysis) {
     match resolve(ty, analysis) {
         Ty::TypeAlias(name) if translate_ty::is_canonical_json(name) => out.push_str(JSON_SHAPE),
+        // A recursive alias is its body, its references to itself
+        // `unknown`.
+        Ty::TypeAlias(name) if analysis.is_recursive_alias(name) => {
+            if is_expanding(name) {
+                out.push_str("unknown");
+            } else if let Some(body) = analysis.recursive_body(name) {
+                expanding(name, || write_shape(out, body, analysis));
+            }
+        }
         // `json?` is `json`: the library folds the null in.
         Ty::Union(items) if matches!(unions::strip_null(items).0.as_slice(), [only] if is_json(only, analysis)) =>
         {
@@ -637,6 +712,8 @@ pub(crate) fn type_json(ty: &Ty, analysis: &Analysis) -> TokenStream {
         Ty::TypeAlias(name) if translate_ty::is_canonical_json(name) => {
             quote! { <::baml_bridge::Json as ::baml_bridge::codec::BamlType>::baml_type() }
         }
+        // As the library describes the alias's own references.
+        Ty::TypeAlias(name) if analysis.is_recursive_alias(name) => simple("unknown"),
         Ty::TypeVar(v) => {
             let ident = idents::ident(v.as_str());
             quote! { <#ident as ::baml_bridge::codec::BamlType>::baml_type() }
@@ -752,6 +829,15 @@ pub(crate) fn encode(ty: &Ty, place: &TokenStream, ctx: &TyCtx<'_>) -> TokenStre
         Ty::Unknown => quote! { ::baml_bridge::encode_dynamic(#place, __w); },
         Ty::TypeAlias(name) if translate_ty::is_canonical_json(name) => {
             quote! { ::baml_bridge::encode_json(#place, __w); }
+        }
+        // A recursive alias: its own codecs, except a self-reference, which
+        // crosses self-describing.
+        Ty::TypeAlias(name) if analysis.is_recursive_alias(name) => {
+            if is_expanding(name) {
+                plain_encode(name, place, ctx)
+            } else {
+                quote! { ::baml_bridge::codec::Encode::encode(#place, __w); }
+            }
         }
         Ty::TypeVar(_) => quote! { ::baml_bridge::codec::Encode::encode(#place, __w); },
         Ty::EnumVariant(name, variant) => {
@@ -894,6 +980,24 @@ pub(crate) fn decode(ty: &Ty, ctx: &TyCtx<'_>) -> TokenStream {
         Ty::Unknown => quote! { ::baml_bridge::decode_dynamic(__r)? },
         Ty::TypeAlias(name) if translate_ty::is_canonical_json(name) => {
             quote! { ::baml_bridge::decode_json(__r)? }
+        }
+        Ty::TypeAlias(name) if analysis.is_recursive_alias(name) => {
+            if is_expanding(name) {
+                let path = translate_ty::type_path(name, analysis);
+                let what = format!("a value of the recursive alias `{}`", library_name(name));
+                quote! {
+                    match <#path as ::baml_bridge::codec::FromDynamic>::from_dynamic(__r)? {
+                        ::std::option::Option::Some(__value) => __value,
+                        ::std::option::Option::None => {
+                            return ::std::result::Result::Err(::baml_bridge::DecodeError::TypeMismatch {
+                                reason: ::std::string::String::from(#what),
+                            });
+                        }
+                    }
+                }
+            } else {
+                quote! { ::baml_bridge::codec::Decode::decode(__r)? }
+            }
         }
         Ty::TypeVar(_) => quote! { ::baml_bridge::codec::Decode::decode(__r)? },
         Ty::Class(..) | Ty::Enum(_) => {
@@ -1068,7 +1172,14 @@ pub(crate) fn encode_dynamic(ty: &Ty, place: &TokenStream, ctx: &TyCtx<'_>) -> T
             }
         }
         Ty::Unknown => quote! { ::baml_bridge::encode_dynamic(#place, __w); },
-        Ty::TypeAlias(name) if translate_ty::is_canonical_json(name) => {
+        // A recursive alias's self-reference is `unknown` to the library: a
+        // plain self-describing value, never the member form.
+        Ty::TypeAlias(name) if analysis.is_recursive_alias(name) && is_expanding(name) => {
+            plain_encode(name, place, ctx)
+        }
+        Ty::TypeAlias(name)
+            if translate_ty::is_canonical_json(name) || analysis.is_recursive_alias(name) =>
+        {
             quote! { ::baml_bridge::codec::EncodeDynamic::encode_dynamic(#place, __w); }
         }
         Ty::TypeVar(_) => {
@@ -1184,7 +1295,11 @@ fn thrown_core(ty: &Ty, path: &str, ctx: &TyCtx<'_>) -> Option<TokenStream> {
             return from_dynamic(ty);
         }
         Ty::TypeVar(_) => return from_dynamic(ty),
-        Ty::TypeAlias(name) if translate_ty::is_canonical_json(name) => return from_dynamic(ty),
+        Ty::TypeAlias(name)
+            if translate_ty::is_canonical_json(name) || analysis.is_recursive_alias(name) =>
+        {
+            return from_dynamic(ty);
+        }
         Ty::Class(name, _) if analysis.crossing(name) == Some(ClassCrossing::Fields) => {
             let k = tables.type_number(name);
             quote! {
@@ -1330,11 +1445,14 @@ fn thrown_core(ty: &Ty, path: &str, ctx: &TyCtx<'_>) -> Option<TokenStream> {
                 }
             }
         }
+        // `null` among the flat members (written, or behind an alias).
         Ty::Union(items)
-            if unions::strip_null(items).1 && !unions::strip_null(items).0.is_empty() =>
+            if (unions::strip_null(items).1
+                || ctx.unions.flat(items).is_some_and(|flat| flat.nullable))
+                && !unions::strip_null(items).0.is_empty() =>
         {
             let (arms, _) = unions::strip_null(items);
-            let inner = thrown_at(&Ty::Union(arms.into()), path, ctx)?;
+            let inner = thrown_union(&arms, path, ctx)?;
             quote! {
                 {
                     let __start = __r.position();
@@ -1348,71 +1466,85 @@ fn thrown_core(ty: &Ty, path: &str, ctx: &TyCtx<'_>) -> Option<TokenStream> {
                 }
             }
         }
-        Ty::Union(items) => {
-            let (arms, _) = unions::strip_null(items);
-            match arms.as_slice() {
-                [only] => return thrown_at(only, path, ctx),
-                arms => {
-                    let union_enum = ctx.unions.lookup(ctx.leaf, arms)?;
-                    // The enum in expression position (`Enum::<E>` when it
-                    // is generic over a callback's error type, which a local
-                    // `type` item could not name).
-                    let expr_path = {
-                        let ident = idents::ident(&union_enum.rust_name);
-                        let mods = ctx.leaf.iter().map(|seg| idents::ident(seg));
-                        let params: Vec<_> = union_enum
-                            .generic_params
-                            .iter()
-                            .map(|p| idents::ident(p))
-                            .collect();
-                        if params.is_empty() {
-                            quote! { crate::#(#mods::)*#ident }
-                        } else {
-                            quote! { crate::#(#mods::)*#ident::<#(#params),*> }
-                        }
-                    };
-                    let tries = union_enum.arms.iter().filter_map(|arm| {
-                        let variant = idents::ident(&arm.variant);
-                        Some(match &arm.kind {
-                            UnionArmKind::Payload(arm_ty) => {
-                                let read = thrown_at(arm_ty, path, ctx)?;
-                                quote! {
-                                    __r.seek(__start);
-                                    let __read = #read;
-                                    if let ::std::option::Option::Some(__v) = __read {
-                                        break ::std::option::Option::Some(#expr_path::#variant(__v));
-                                    }
+        Ty::Union(items) => return thrown_union(&unions::strip_null(items).0, path, ctx),
+        _ => return None,
+    })
+}
+
+/// [`thrown_at`] for a union's members other than `null` (as written).
+fn thrown_union(arms: &[Ty], path: &str, ctx: &TyCtx<'_>) -> Option<TokenStream> {
+    // Written arms that flatten to one member (`A9 | bool` with
+    // `A9 = bool?`) are that member.
+    if let Some(flat) = ctx.unions.flat(arms)
+        && let [only] = flat.members.as_slice()
+    {
+        return thrown_at(only, path, ctx);
+    }
+    Some(match arms {
+        [only] => return thrown_at(only, path, ctx),
+        arms => {
+            let union_enum = ctx.unions.lookup(ctx.leaf, arms)?;
+            // The enum in expression position (`Enum::<E>` when it
+            // is generic over a callback's error type, which a local
+            // `type` item could not name).
+            let expr_path = {
+                let ident = idents::ident(&union_enum.rust_name);
+                let mods = ctx.leaf.iter().map(|seg| idents::ident(seg));
+                let params: Vec<_> = union_enum
+                    .generic_params
+                    .iter()
+                    .map(|p| idents::ident(p))
+                    .collect();
+                if params.is_empty() {
+                    quote! { crate::#(#mods::)*#ident }
+                } else {
+                    quote! { crate::#(#mods::)*#ident::<#(#params),*> }
+                }
+            };
+            // In the order the union is written (rule 9).
+            let tries = union_enum
+                .trial_order
+                .iter()
+                .map(|&index| &union_enum.arms[index])
+                .filter_map(|arm| {
+                    let variant = idents::ident(&arm.variant);
+                    Some(match &arm.kind {
+                        UnionArmKind::Payload(arm_ty) => {
+                            let read = thrown_at(arm_ty, path, ctx)?;
+                            quote! {
+                                __r.seek(__start);
+                                let __read = #read;
+                                if let ::std::option::Option::Some(__v) = __read {
+                                    break ::std::option::Option::Some(#expr_path::#variant(__v));
                                 }
                             }
-                            UnionArmKind::StringLiteral(value) => {
-                                let value = value.as_str();
-                                quote! {
-                                    __r.seek(__start);
-                                    if __r.u8()? == ::baml_bridge::tag::STRING && __r.string()? == #value {
-                                        break ::std::option::Option::Some(#expr_path::#variant);
-                                    }
+                        }
+                        UnionArmKind::Literal(literal) => {
+                            let LiteralCodec { tag, read_is, .. } = literal_codec(literal);
+                            quote! {
+                                __r.seek(__start);
+                                if __r.u8()? == #tag && #read_is {
+                                    break ::std::option::Option::Some(#expr_path::#variant);
                                 }
                             }
-                        })
-                    });
-                    let at = path;
-                    let path = union_path(union_enum, ctx);
-                    let member = thrown_member(union_enum, arms, &expr_path, at, ctx);
-                    quote! {
-                        {
-                            let __start = __r.position();
-                            #[allow(clippy::never_loop)]
-                            loop {
-                                #member
-                                #(#tries)*
-                                break ::std::option::Option::None::<#path>;
-                            }
                         }
+                    })
+                });
+            let at = path;
+            let path = union_path(union_enum, ctx);
+            let member = thrown_member(union_enum, arms, &expr_path, at, ctx);
+            quote! {
+                {
+                    let __start = __r.position();
+                    #[allow(clippy::never_loop)]
+                    loop {
+                        #member
+                        #(#tries)*
+                        break ::std::option::Option::None::<#path>;
                     }
                 }
             }
         }
-        _ => return None,
     })
 }
 
@@ -1541,11 +1673,8 @@ fn thrown_member(
                     });
                 }
             }
-            UnionArmKind::StringLiteral(value) => {
-                let key = format!(
-                    "lit:{}",
-                    literal_shape(&baml_base::Literal::String(value.clone()))
-                );
+            UnionArmKind::Literal(literal) => {
+                let key = format!("lit:{}", literal_shape(literal));
                 tables.push(quote! { &[#key] });
                 cases.push(quote! {
                     ::std::option::Option::Some((#k, 0u32)) => ::std::option::Option::Some(#path::#variant),
@@ -1910,6 +2039,52 @@ fn arm_member(
 /// in the order the library lists, then the member's typed form. The
 /// load-time shape check guarantees that order is the arm order here.
 pub(crate) fn union_impls(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStream {
+    match &union_enum.recursive_alias {
+        Some(alias) => expanding(alias, || {
+            let impls = union_impls_of(union_enum, ctx);
+            if impls.is_empty() {
+                return impls;
+            }
+            let plain = plain_encoder(union_enum, ctx);
+            quote! { #impls #plain }
+        }),
+        None => union_impls_of(union_enum, ctx),
+    }
+}
+
+/// The plain self-describing form of a recursive alias's enum, where the
+/// library describes the alias as `unknown` (its self-references): each
+/// member's own self-describing value, without the member form.
+fn plain_encoder(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStream {
+    let ident = idents::ident(&union_enum.rust_name);
+    let arms = union_enum.arms.iter().map(|arm| {
+        let variant = idents::ident(&arm.variant);
+        match &arm.kind {
+            UnionArmKind::Payload(ty) => {
+                let write = encode_dynamic(ty, &quote! { __value }, ctx);
+                quote! { Self::#variant(__value) => { #write } }
+            }
+            UnionArmKind::Literal(literal) => {
+                let LiteralCodec { tag, write, .. } = literal_codec(literal);
+                quote! { Self::#variant => { __w.u8(#tag); #write } }
+            }
+        }
+    });
+    quote! {
+        impl #ident {
+            /// The value self-describing without naming its member, as the
+            /// library reads a recursive alias's reference to itself.
+            #[doc(hidden)]
+            pub fn __encode_plain(&self, __w: &mut ::baml_bridge::Writer<'_>) {
+                match self {
+                    #(#arms)*
+                }
+            }
+        }
+    }
+}
+
+fn union_impls_of(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStream {
     let analysis = ctx.analysis;
     // A union that cannot cross only appears in signatures the native back
     // end skipped: it gets no codecs, so nothing that cannot compile.
@@ -1919,7 +2094,7 @@ pub(crate) fn union_impls(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStrea
             .iter()
             .filter_map(|arm| match &arm.kind {
                 UnionArmKind::Payload(ty) => Some(ty.clone()),
-                UnionArmKind::StringLiteral(_) => None,
+                UnionArmKind::Literal(_) => None,
             })
             .collect::<Vec<_>>()
             .into(),
@@ -1961,11 +2136,16 @@ pub(crate) fn union_impls(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStrea
         .iter()
         .map(|arm| match &arm.kind {
             UnionArmKind::Payload(ty) => type_json(ty, analysis),
-            UnionArmKind::StringLiteral(value) => {
-                let value = value.as_str();
-                quote! { ::baml_bridge::literal_type(::baml_bridge::serde_json::json!(#value)) }
-            }
+            UnionArmKind::Literal(literal) => literal_codec(literal).type_json,
         })
+        .collect();
+    // The union as the library is told it (a generic function's type
+    // argument): its members in the order the union is written, which is
+    // the order a value that fits several is matched by (rule 9).
+    let written_member_types: Vec<&TokenStream> = union_enum
+        .trial_order
+        .iter()
+        .filter_map(|&index| member_types.get(index))
         .collect();
     let (refuse_encode, refuse_decode) = if params.is_empty() {
         (TokenStream::new(), TokenStream::new())
@@ -1992,7 +2172,7 @@ pub(crate) fn union_impls(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStrea
     // union carry its own presence byte; its null is that member's `None`.
     let wire_optional = union_enum.arms.iter().any(|arm| match &arm.kind {
         UnionArmKind::Payload(ty) => nullable_member(ty, analysis),
-        UnionArmKind::StringLiteral(_) => false,
+        UnionArmKind::Literal(_) => false,
     });
     let mut dyn_arms = Vec::new();
     let mut typed_arms = Vec::new();
@@ -2022,16 +2202,30 @@ pub(crate) fn union_impls(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStrea
                 .into_iter()
                 .map(|member| member_key(member, analysis))
                 .collect(),
-            UnionArmKind::StringLiteral(value) => vec![format!(
-                "lit:{}",
-                literal_shape(&baml_base::Literal::String(value.clone()))
-            )],
+            UnionArmKind::Literal(literal) => vec![format!("lit:{}", literal_shape(literal))],
         })
         .collect();
     let mut flat: Vec<&str> = Vec::new();
     // Per arm: (index in the union's list, index in the arm's own list).
     let mut owned: Vec<Vec<(u32, u32)>> = vec![Vec::new(); union_enum.arms.len()];
-    for (k, members) in own_members.iter().enumerate() {
+    // Members are numbered in the canonical order (rule 9), the order the
+    // library numbers them in wherever the union is written.
+    let mut by_number: Vec<usize> = (0..union_enum.arms.len()).collect();
+    canonical_sort(&mut by_number, |&k| &union_enum.arms[k].canonical, analysis);
+    // A generic union's members move with the instantiation: the numbers
+    // fixed here (a type parameter as `erased`) are mapped to the numbers
+    // of the instance's own canonical order at run time.
+    let (remap_member, remap_decode) = if params.is_empty() {
+        (quote! { __number }, TokenStream::new())
+    } else {
+        let static_types: Vec<&TokenStream> = by_number.iter().map(|&k| &member_types[k]).collect();
+        (
+            quote! { ::baml_bridge::union_member_number(&[#(#static_types),*], __number) },
+            quote! { let __index = ::baml_bridge::union_member_index(&[#(#static_types),*], __index); },
+        )
+    };
+    for &k in &by_number {
+        let members = &own_members[k];
         for (j, key) in members.iter().enumerate() {
             if !flat.contains(&key.as_str()) {
                 let i = u32::try_from(flat.len()).expect("union arity fits u32");
@@ -2069,20 +2263,27 @@ pub(crate) fn union_impls(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStrea
                     }
                 });
             }
-            UnionArmKind::StringLiteral(value) => {
+            UnionArmKind::Literal(literal) => {
                 let i = table.first().copied().unwrap_or(0);
                 member_arms.push(quote! { Self::#variant => #i, });
                 member_value_arms.push(quote! { Self::#variant => {} });
-                let value = value.as_str();
+                let LiteralCodec { tag, read_is, .. } = literal_codec(literal);
                 from_dyn_arms.push(quote! {
                     __r.seek(__start);
-                    if __r.u8()? == ::baml_bridge::tag::STRING && __r.string()? == #value {
+                    if __r.u8()? == #tag && #read_is {
                         return ::std::result::Result::Ok(::std::option::Option::Some(Self::#variant));
                     }
                 });
             }
         }
     }
+    // A value that fits several arms is matched to the first of them in the
+    // order the union is written (rule 9).
+    let from_dyn_arms: Vec<TokenStream> = union_enum
+        .trial_order
+        .iter()
+        .filter_map(|&index| from_dyn_arms.get(index).cloned())
+        .collect();
     for (k, arm) in union_enum.arms.iter().enumerate() {
         let variant = idents::ident(&arm.variant);
         match &arm.kind {
@@ -2168,15 +2369,15 @@ pub(crate) fn union_impls(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStrea
                     decode_arms.push(quote! { #i => Self::#variant(#value) });
                 }
             }
-            UnionArmKind::StringLiteral(value) => {
-                let value = value.as_str();
+            UnionArmKind::Literal(literal) => {
+                let LiteralCodec { tag, write, .. } = literal_codec(literal);
                 dyn_arms.push(quote! {
-                    Self::#variant => { __w.u8(::baml_bridge::tag::STRING); __w.str(#value); }
+                    Self::#variant => { __w.u8(#tag); #write }
                 });
                 typed_arms.push(quote! {
-                    Self::#variant => { __w.bool(true); __w.u8(::baml_bridge::tag::STRING); __w.str(#value); }
+                    Self::#variant => { __w.bool(true); __w.u8(#tag); #write }
                 });
-                single_arms.push(quote! { Self::#variant => { #presence __w.str(#value); } });
+                single_arms.push(quote! { Self::#variant => { #presence #write } });
                 if let [(i, _)] = owned[k].as_slice() {
                     decode_arms.push(quote! { #i => Self::#variant });
                 }
@@ -2324,7 +2525,8 @@ pub(crate) fn union_impls(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStrea
         impl #impl_generics ::baml_bridge::codec::EncodeMember for #ident #ty_generics {
             #[allow(unreachable_patterns, unused_variables)]
             fn member(&self) -> ::core::primitive::u32 {
-                match self { #(#member_arms)* }
+                let __number = match self { #(#member_arms)* };
+                #remap_member
             }
             #[allow(unreachable_patterns, unused_variables)]
             fn encode_member_value(&self, __w: &mut ::baml_bridge::Writer<'_>) {
@@ -2343,6 +2545,7 @@ pub(crate) fn union_impls(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStrea
             #[allow(unused_variables)]
             fn decode_member(__index: ::core::primitive::u32, __r: &mut ::baml_bridge::Reader<'_>) -> ::std::result::Result<Self, ::baml_bridge::DecodeError> {
                 #refuse_decode
+                #remap_decode
                 ::std::result::Result::Ok(match __index {
                     #(#decode_arms,)*
                     __index => return ::std::result::Result::Err(::baml_bridge::DecodeError::InvalidUnionOptionIndex {
@@ -2358,7 +2561,7 @@ pub(crate) fn union_impls(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStrea
 
         impl #impl_generics ::baml_bridge::codec::BamlType for #ident #ty_generics {
             fn baml_type() -> ::baml_bridge::serde_json::Value {
-                ::baml_bridge::union_type(::std::vec![#(#member_types),*])
+                ::baml_bridge::union_type(::std::vec![#(#written_member_types),*])
             }
         }
     }
@@ -2865,5 +3068,152 @@ fn mentions_host_callable(ty: &Ty, analysis: &Analysis) -> bool {
             items.iter().any(|t| mentions_host_callable(t, analysis))
         }
         _ => false,
+    }
+}
+
+/// How a literal union member reads and writes itself in the self-describing
+/// form, and its `describe` type.
+struct LiteralCodec {
+    /// Its tag (`tag::STRING`, `tag::INT`, ...).
+    tag: TokenStream,
+    /// Writing its value after the tag (and its typed form alone).
+    write: TokenStream,
+    /// Whether the value after the tag is it.
+    read_is: TokenStream,
+    /// Its type, as `describe` writes it.
+    type_json: TokenStream,
+}
+
+fn literal_codec(literal: &baml_base::Literal) -> LiteralCodec {
+    let json = |value: TokenStream| {
+        quote! { ::baml_bridge::literal_type(::baml_bridge::serde_json::json!(#value)) }
+    };
+    match literal {
+        baml_base::Literal::String(value) => {
+            let value = value.as_str();
+            LiteralCodec {
+                tag: quote! { ::baml_bridge::tag::STRING },
+                write: quote! { __w.str(#value); },
+                read_is: quote! { __r.string()? == #value },
+                type_json: json(quote! { #value }),
+            }
+        }
+        baml_base::Literal::Int(value) => LiteralCodec {
+            tag: quote! { ::baml_bridge::tag::INT },
+            write: quote! { __w.i64(#value); },
+            read_is: quote! { __r.i64()? == #value },
+            type_json: json(quote! { #value }),
+        },
+        baml_base::Literal::Bool(value) => LiteralCodec {
+            tag: quote! { ::baml_bridge::tag::BOOL },
+            write: quote! { __w.bool(#value); },
+            read_is: if *value {
+                quote! { __r.bool()? }
+            } else {
+                quote! { !__r.bool()? }
+            },
+            type_json: json(quote! { #value }),
+        },
+        baml_base::Literal::Float(text) => {
+            let value = text.parse::<f64>().unwrap_or(f64::NAN);
+            LiteralCodec {
+                tag: quote! { ::baml_bridge::tag::FLOAT },
+                write: quote! { __w.f64(#value); },
+                read_is: quote! { __r.f64()?.to_bits() == #value.to_bits() },
+                type_json: json(quote! { #value }),
+            }
+        }
+        // `unions::shape_error` keeps bigint literal members out.
+        baml_base::Literal::Bigint(_) => unreachable!("a bigint literal is never a union arm"),
+    }
+}
+
+/// The native codecs of a recursive alias's struct (`pub struct Nested(pub
+/// Vec<Nested>)`): its body's, with the alias's own references inside it
+/// self-describing, as the library describes them.
+pub(crate) fn newtype_impls(
+    name: &Name,
+    ident: &proc_macro2::Ident,
+    body: &Ty,
+    ctx: &TyCtx<'_>,
+) -> TokenStream {
+    if check(&Ty::TypeAlias(name.clone()), ctx.analysis).is_err() {
+        return TokenStream::new();
+    }
+    expanding(name, || {
+        let encode_body = encode(body, &quote! { &self.0 }, ctx);
+        let decode_body = decode(body, ctx);
+        let encode_dynamic_body = encode_dynamic(body, &quote! { &self.0 }, ctx);
+        let Ok(rust_body) = translate_ty::translate(body, ctx) else {
+            return TokenStream::new();
+        };
+        quote! {
+            impl #ident {
+                /// The value self-describing, as the library reads the
+                /// alias's reference to itself.
+                #[doc(hidden)]
+                pub fn __encode_plain(&self, __w: &mut ::baml_bridge::Writer<'_>) {
+                    #encode_dynamic_body
+                }
+            }
+            impl ::baml_bridge::codec::Encode for #ident {
+                fn encode(&self, __w: &mut ::baml_bridge::Writer<'_>) {
+                    #encode_body
+                }
+            }
+            impl ::baml_bridge::codec::Decode for #ident {
+                fn decode(
+                    __r: &mut ::baml_bridge::Reader<'_>,
+                ) -> ::std::result::Result<Self, ::baml_bridge::DecodeError> {
+                    ::std::result::Result::Ok(Self(#decode_body))
+                }
+            }
+            impl ::baml_bridge::codec::EncodeDynamic for #ident {
+                fn encode_dynamic(&self, __w: &mut ::baml_bridge::Writer<'_>) {
+                    #encode_dynamic_body
+                }
+            }
+            impl ::baml_bridge::codec::FromDynamic for #ident {
+                fn from_dynamic(
+                    __r: &mut ::baml_bridge::Reader<'_>,
+                ) -> ::std::result::Result<::std::option::Option<Self>, ::baml_bridge::DecodeError> {
+                    ::std::result::Result::Ok(
+                        <#rust_body as ::baml_bridge::codec::FromDynamic>::from_dynamic(__r)?.map(Self),
+                    )
+                }
+            }
+        }
+    })
+}
+
+/// A recursive alias's reference to itself, written self-describing
+/// without the member form: its enum's (or struct's) plain encoder; `null`
+/// itself when the alias is an optional of its union.
+fn plain_encode(name: &Name, place: &TokenStream, ctx: &TyCtx<'_>) -> TokenStream {
+    let analysis = ctx.analysis;
+    let path = translate_ty::type_path(name, analysis);
+    if analysis.is_newtype_alias(name) {
+        return quote! { #path::__encode_plain(#place, __w); };
+    }
+    let Some(Ty::Union(items)) = analysis.recursive_body(name) else {
+        return quote! { #path::__encode_plain(#place, __w); };
+    };
+    let leaf = analysis.names.module_path(name);
+    let nullable = ctx.unions.flat(items).is_some_and(|flat| flat.nullable);
+    let Some(union_enum) = ctx.unions.lookup(leaf, items) else {
+        return quote! { #path::__encode_plain(#place, __w); };
+    };
+    let enum_ident = idents::ident(&union_enum.rust_name);
+    let mods = leaf.iter().map(|segment| idents::ident(segment));
+    let enum_path = quote! { crate::#(#mods::)*#enum_ident };
+    if nullable {
+        quote! {
+            match ::std::option::Option::as_ref(#place) {
+                ::std::option::Option::Some(__plain) => #enum_path::__encode_plain(__plain, __w),
+                ::std::option::Option::None => __w.u8(::baml_bridge::tag::NULL),
+            }
+        }
+    } else {
+        quote! { #enum_path::__encode_plain(#place, __w); }
     }
 }

@@ -19,10 +19,10 @@
 
 use baml_sdk::baml_bridge::Map;
 // ADAPTATION(rust): the `T | string | null` union enum is named for its arms
-// (`TOrString`), not its declaring field (python's `ContainerShapesMixed`).
+// (`StringOrT`), not its declaring field (python's `ContainerShapesMixed`).
 use baml_sdk::generic_tests::{
     ContainerShapes, GenericBox, GenericPair, GenericRecursive, GenericTriple, NamedStatic,
-    StringIntPair, TOrString, choose_sync, consume_int_wrapper_sync, extract_sync, identity_sync,
+    StringIntPair, StringOrT, choose_sync, consume_int_wrapper_sync, extract_sync, identity_sync,
     list_head_sync, make_int_box_sync, make_int_container_sync, make_int_str_bool_triple_sync,
     make_nested_box_sync, make_triple_sync, one_type_arg_sync, parse_as_sync, read_items_sync,
     second_of_sync, tag_or_value_sync, two_type_args_sync, wrap_sync,
@@ -87,9 +87,9 @@ fn test_generic_calls_tag_or_value_explicit() {
     // so union values are constructed by naming the variant. The union is
     // untagged on the wire, so with `T = String` the `T` and `String`
     // variants encode identically.
-    assert_eq!(tag_or_value_sync::<i64>(TOrString::T(5)).unwrap(), "int");
+    assert_eq!(tag_or_value_sync::<i64>(StringOrT::T(5)).unwrap(), "int");
     assert_eq!(
-        tag_or_value_sync::<String>(TOrString::T("plain".to_string())).unwrap(),
+        tag_or_value_sync::<String>(StringOrT::T("plain".to_string())).unwrap(),
         "string"
     );
     let pair = StringIntPair {
@@ -97,7 +97,7 @@ fn test_generic_calls_tag_or_value_explicit() {
         my_int: 2,
     };
     assert!(
-        tag_or_value_sync::<StringIntPair>(TOrString::T(pair))
+        tag_or_value_sync::<StringIntPair>(StringOrT::T(pair))
             .unwrap()
             .contains("StringIntPair")
     );
@@ -369,7 +369,7 @@ fn test_generic_calls_read_items_explicit() {
         by_key: Map::from([("k".to_string(), 4)]),
         maybe: None,
         // The `T | string | null` union field codegens as an `Option` of the
-        // generated union enum (`TOrString<T>`), so the null arm is a bare
+        // generated union enum (`StringOrT<T>`), so the null arm is a bare
         // `None`.
         mixed: None,
     };
@@ -437,9 +437,9 @@ fn test_generic_calls_make_int_container_reified() {
     assert_eq!(c.maybe, None);
     // The reified `T | string | null` union field decodes as an `Option` of
     // the generated union enum, one variant per non-null arm, named after
-    // the arm (`TOrString<i64>` here — decode trial order is declaration
+    // the arm (`StringOrT<i64>` here — decode trial order is declaration
     // order, so the value lands in the `T` variant).
-    assert_eq!(c.mixed, Some(TOrString::T(5)));
+    assert_eq!(c.mixed, Some(StringOrT::T(5)));
 }
 
 // --- make_nested_box() -> GenericBox<GenericBox<int>> : nested generic arg ---

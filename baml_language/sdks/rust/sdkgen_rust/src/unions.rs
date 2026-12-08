@@ -1,85 +1,152 @@
-//! Anonymous-union representation: one synthesized Rust enum per distinct
-//! (null-stripped) union shape, per namespace leaf.
+//! Union representation: one Rust enum per distinct union per module,
+//! named by the shared rule (`baml_sdkgen_types::UnionNamer`).
 //!
-//! BAML unions are structural; Rust needs nominal types, so each shape is
-//! given a deterministic name derived from its arms (`IntOrString`,
-//! `CardPaymentOrWirePayment`). A trailing `null` arm is optionality and
-//! never reaches the enum — callers see `Option<IntOrString>`. Placement
-//! is per leaf (the module whose symbols use the shape): local, stable
-//! under regeneration, and `From` impls smooth the rare cross-namespace
-//! seam at call sites.
+//! BAML unions are structural; Rust needs nominal types. A union is its flat
+//! set of members (aliases and nested unions spliced, duplicates dropped,
+//! `null` taken out: a nullable union is `Option` of the enum), so
+//! `string | bool`, `bool | string` and an alias of either are one enum,
+//! `BoolOrString`, with one variant per member in the name's order. An alias
+//! of a union stays a `pub type` of that enum; where an alias was spliced
+//! into a wider union, `From` converts the alias's enum into the wider one.
+//! Placement is per module (the module whose symbols use the union), as the
+//! names are: two different unions that would get one name in a module are
+//! told apart by the rule's numeric suffix, and a name a user type already
+//! holds gets `_` appended.
 //!
-//! Decode is a trial of the arms in declared order, which is sound only
-//! when the arms are pairwise discriminable on the wire (distinct wire
-//! kinds, FQN-verified nominals, distinct literal values). Shapes that
-//! are not — a `string` arm alongside a string-literal arm — and arms the
-//! SDK cannot represent (non-string literals) make the whole shape
-//! unsupported, fail-closed.
+//! Decode is a trial of the members, which is sound only when they are
+//! pairwise discriminable on the wire (distinct wire kinds, FQN-verified
+//! nominals, distinct literal values). A union that is not — a `string`
+//! member alongside a string-literal member — or that has a member the SDK
+//! cannot represent is unsupported, fail-closed.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use baml_sdkgen_types::{Symbol, SymbolPool, Ty};
+use baml_sdkgen_types::{Symbol, SymbolPool, Ty, UnionNamer, UnionShape, name_unions};
 
 use crate::{
     analyze::{Analysis, ClassShape},
     idents,
 };
 
-/// The synthesized enums for one generation run, keyed by the leaf they
-/// are emitted in (renamed module path) and their null-stripped arms.
+/// The enums for one generation run, by the module they are emitted in.
 #[derive(Default)]
 pub(crate) struct UnionRegistry {
-    /// Inner maps are keyed by [`shape_key`] — `Ty` is not `Ord`, and the
-    /// `Display` form is structurally faithful (nominal arms render as
-    /// FQNs), so it doubles as a stable, deterministic ordering.
+    /// Enums per module, by the union's identity ([`UnionShape::key`]).
     by_leaf: BTreeMap<Vec<String>, BTreeMap<String, UnionEnum>>,
+    /// Every union written in the program, by its written form
+    /// ([`written_key`]): what it flattens to.
+    written: HashMap<String, Flat>,
+    /// The identity of every union written, by its written form with `null`
+    /// taken out (as some callers look an enum up).
+    stripped: HashMap<String, String>,
+    /// Rule 6: (module and key of a wider union, module and key of an
+    /// alias's union spliced into it).
+    conversions: BTreeSet<(Vec<String>, String, Vec<String>, String)>,
 }
 
-/// One synthesized union enum.
+/// What a written union flattens to.
+#[derive(Clone)]
+pub(crate) struct Flat {
+    /// The identity of the flat union, `None` with fewer than two members.
+    pub(crate) key: Option<String>,
+    /// The members (fewer than two: the type is that member, or `null`).
+    pub(crate) members: Vec<Ty>,
+    /// Whether `null` was a member.
+    pub(crate) nullable: bool,
+}
+
+/// One union enum.
 pub(crate) struct UnionEnum {
-    /// The enum's Rust name (already de-collided within its leaf).
+    /// The enum's Rust name (already de-collided within its module).
     pub(crate) rust_name: String,
-    /// Null-stripped arms in declared order, with their variant names.
+    /// The members, in the name's order, with their variant names.
     pub(crate) arms: Vec<UnionArm>,
     /// `TypeVar` names appearing in the arms, first-appearance order — the
-    /// enum's own Rust generic parameters (`TOrString<T>`). Empty for a
+    /// enum's own Rust generic parameters (`StringOrT<T>`). Empty for a
     /// fully concrete union. A `TypeVar` arm is bound by each use site,
     /// which supplies these as the reference's `<…>` arguments.
     pub(crate) generic_params: Vec<String>,
+    /// Names the previous generator gave this same union, kept for one
+    /// release as deprecated aliases (rule 8).
+    pub(crate) old_names: Vec<String>,
+    /// The arms, by index, in the order the union is first written: a value
+    /// that fits several arms is matched to the first of them in this order
+    /// (rule 9), while the variants follow the name's order.
+    pub(crate) trial_order: Vec<usize>,
+    /// The recursive alias whose body this union is: in its codecs the
+    /// alias's own references cross self-describing, as the library
+    /// describes them (`unknown`).
+    pub(crate) recursive_alias: Option<baml_sdkgen_types::Name>,
+    shape: UnionShape,
 }
 
 pub(crate) struct UnionArm {
     pub(crate) variant: String,
     pub(crate) kind: UnionArmKind,
+    /// The member with aliases expanded: the same member of another union
+    /// has the same canonical type.
+    pub(crate) canonical: Ty,
 }
 
 pub(crate) enum UnionArmKind {
     /// A payload-carrying arm (`Int(i64)`, `Resume(crate::…::Resume)`).
     Payload(Ty),
-    /// A string-literal arm: a unit variant carrying its wire value.
-    StringLiteral(String),
+    /// A literal arm: a unit variant carrying its wire value.
+    Literal(baml_base::Literal),
+}
+
+/// A `From` from an alias's union into a wider union it was spliced into.
+pub(crate) struct Conversion<'r> {
+    pub(crate) from_leaf: &'r [String],
+    pub(crate) from: &'r UnionEnum,
+    pub(crate) into: &'r UnionEnum,
 }
 
 impl UnionRegistry {
-    /// Look up the enum for a union's arms in a leaf. `arms` must already
-    /// be null-stripped.
-    pub(crate) fn lookup(&self, leaf: &[String], arms: &[Ty]) -> Option<&UnionEnum> {
-        self.by_leaf.get(leaf)?.get(&shape_key(arms))
+    /// The enum for a written union in a module (`items` as written, `null`
+    /// included or not).
+    pub(crate) fn lookup(&self, leaf: &[String], items: &[Ty]) -> Option<&UnionEnum> {
+        let key = match self.flat(items) {
+            Some(flat) => flat.key.as_ref()?,
+            None => self.stripped.get(&written_key(&strip_null(items).0))?,
+        };
+        self.by_leaf.get(leaf)?.get(key)
     }
 
-    /// Every (leaf, enum) pair, in deterministic (leaf, shape) order.
+    /// What a written union flattens to, when the program writes it.
+    pub(crate) fn flat(&self, items: &[Ty]) -> Option<&Flat> {
+        self.written.get(&written_key(items))
+    }
+
+    /// Every (module, enum) pair, in deterministic (module, key) order.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&Vec<String>, &UnionEnum)> {
         self.by_leaf
             .iter()
             .flat_map(|(leaf, shapes)| shapes.values().map(move |e| (leaf, e)))
     }
+
+    /// The rule 6 conversions into the enums of `leaf`.
+    pub(crate) fn conversions_into(&self, leaf: &[String]) -> Vec<Conversion<'_>> {
+        self.conversions
+            .iter()
+            .filter(|(into_leaf, ..)| into_leaf.as_slice() == leaf)
+            .filter_map(|(into_leaf, into_key, from_leaf, from_key)| {
+                let into = self.by_leaf.get(into_leaf)?.get(into_key)?;
+                let from = self.by_leaf.get(from_leaf)?.get(from_key)?;
+                Some(Conversion {
+                    from_leaf,
+                    from,
+                    into,
+                })
+            })
+            .collect()
+    }
 }
 
-/// Stable identity of a null-stripped arm list. `Display` on `Ty` is
-/// structurally faithful (nominal arms render as FQNs); the NUL joiner
-/// cannot appear in rendered types.
-fn shape_key(arms: &[Ty]) -> String {
-    arms.iter()
+/// Stable identity of a written union (its items as written).
+fn written_key(items: &[Ty]) -> String {
+    items
+        .iter()
         .map(std::string::ToString::to_string)
         .collect::<Vec<_>>()
         .join("\0")
@@ -96,12 +163,13 @@ pub(crate) fn strip_null(items: &[Ty]) -> (Vec<Ty>, bool) {
     (non_null, had_null)
 }
 
-/// Collect every representable union shape in the pool into its leaf.
+/// Collect every representable union in the pool into its module.
 ///
-/// Shapes with unsupported or non-discriminable arms are simply not
+/// Unions with unsupported or non-discriminable members are simply not
 /// registered — the symbols using them fail translation with a reason at
 /// their own emission site, so no separate warning is recorded here.
 pub(crate) fn collect(pool: &SymbolPool, analysis: &Analysis) -> UnionRegistry {
+    let namer = UnionNamer::new(pool);
     let mut registry = UnionRegistry::default();
 
     let mut symbols: Vec<_> = pool.iter().collect();
@@ -125,7 +193,7 @@ pub(crate) fn collect(pool: &SymbolPool, analysis: &Analysis) -> UnionRegistry {
                 tys.extend(ClassShape::of(class).properties().iter().map(|p| &p.ty));
                 // Method signatures surface unions too: the bindings in
                 // the class's `impl` block translate against this same
-                // leaf's registry.
+                // module's registry.
                 for method in class.static_methods.iter().chain(&class.instance_methods) {
                     tys.extend(method.arguments.iter().map(|a| &a.ty));
                     tys.push(&method.return_type);
@@ -136,33 +204,55 @@ pub(crate) fn collect(pool: &SymbolPool, analysis: &Analysis) -> UnionRegistry {
             }
             Symbol::Enum(_) => {}
             Symbol::TypeAlias(alias) => {
-                if !analysis.is_emitted(name) {
+                // `json` is `baml_bridge::Json`, not an enum of its members.
+                if !analysis.is_emitted(name) || crate::translate_ty::is_canonical_json(name) {
                     continue;
                 }
+                // An alias of a union is a `pub type` of the union's enum.
                 tys.push(&alias.resolves_to);
             }
         }
         for ty in tys {
-            register_unions_in(ty, &leaf, analysis, &mut registry);
+            register_unions_in(ty, &leaf, &namer, analysis, &mut registry);
         }
         for ty in throws_tys {
             if let Some(filtered) = filter_throws_type(ty, analysis) {
-                register_unions_in(&filtered, &leaf, analysis, &mut registry);
+                register_unions_in(&filtered, &leaf, &namer, analysis, &mut registry);
             }
         }
     }
 
-    // Names are derived from arm names and can collide (e.g. two classes
-    // named `Bar` from different namespaces, or a user type sharing the
-    // derived name). De-collide deterministically with trailing
-    // underscores, in shape order.
+    for (alias, body) in analysis.recursive_aliases() {
+        let shape = namer.shape(body);
+        if shape.members.len() >= 2
+            && let Some(union_enum) = registry
+                .by_leaf
+                .get_mut(analysis.names.module_path(alias))
+                .and_then(|shapes| shapes.get_mut(&shape.key()))
+        {
+            union_enum.recursive_alias = Some(alias.clone());
+        }
+    }
+
+    // Rule 4's names per module, then `_` for a name a user type holds.
     for (leaf, shapes) in &mut registry.by_leaf {
+        let enums: Vec<&mut UnionEnum> = shapes.values_mut().collect();
+        let union_shapes: Vec<UnionShape> = enums.iter().map(|e| e.shape.clone()).collect();
+        let names = name_unions(&union_shapes);
         let mut taken: HashSet<String> = analysis.type_names_in(leaf);
-        for union_enum in shapes.values_mut() {
+        let mut enums = enums;
+        for (union_enum, name) in enums.iter_mut().zip(names) {
+            union_enum.rust_name = name.pascal();
             while taken.contains(&union_enum.rust_name) {
                 union_enum.rust_name.push('_');
             }
             taken.insert(union_enum.rust_name.clone());
+        }
+        // Old names last: a new name wins over an old one.
+        for union_enum in enums {
+            union_enum
+                .old_names
+                .retain(|old| *old != union_enum.rust_name && taken.insert(old.clone()));
         }
     }
 
@@ -217,114 +307,206 @@ pub(crate) fn filter_throws_type(ty: &Ty, analysis: &Analysis) -> Option<Ty> {
     }
 }
 
-/// Walk a type and register every representable multi-arm union in it.
-fn register_unions_in(ty: &Ty, leaf: &[String], analysis: &Analysis, registry: &mut UnionRegistry) {
+/// Walk a type and register every representable union of two or more flat
+/// members in it, and what every written union flattens to.
+fn register_unions_in(
+    ty: &Ty,
+    leaf: &[String],
+    namer: &UnionNamer<'_>,
+    analysis: &Analysis,
+    registry: &mut UnionRegistry,
+) {
     match ty {
+        // `json` is `baml_bridge::Json`, one member however its alias
+        // flattens: `json?` is `Option<Json>`, and `json` beside other
+        // members is unsupported.
+        Ty::Union(items) if has_json_member(items, analysis) => {
+            let (members, nullable) = strip_null(items);
+            let flat = Flat {
+                key: None,
+                members,
+                nullable,
+            };
+            registry.written.entry(written_key(items)).or_insert(flat);
+            for item in items {
+                register_unions_in(item, leaf, namer, analysis, registry);
+            }
+        }
         Ty::Union(items) => {
-            let (arms, _) = strip_null(items);
-            if arms.len() >= 2
-                && let Some(union_enum) = synthesize(&arms, analysis)
-            {
+            let shape = namer.shape(ty);
+            let members: Vec<Ty> = shape.members.iter().map(|m| m.ty.clone()).collect();
+            let key = (members.len() >= 2).then(|| shape.key());
+            let flat = Flat {
+                key: key.clone(),
+                members,
+                nullable: shape.nullable,
+            };
+            registry
+                .written
+                .entry(written_key(items))
+                .or_insert_with(|| flat.clone());
+            // Some callers look the enum up with `null` taken out.
+            if let Some(key) = &flat.key {
                 registry
+                    .stripped
+                    .entry(written_key(&strip_null(items).0))
+                    .or_insert_with(|| key.clone());
+            }
+            if let Some(key) = key
+                && let Some(union_enum) = synthesize(&shape, analysis)
+            {
+                let entry = registry
                     .by_leaf
                     .entry(leaf.to_vec())
                     .or_default()
-                    .entry(shape_key(&arms))
+                    .entry(key.clone())
                     .or_insert(union_enum);
+                if entry.trial_order.is_empty() {
+                    let mut order: Vec<usize> = namer
+                        .written_order(ty)
+                        .iter()
+                        .filter_map(|member| {
+                            entry.arms.iter().position(|arm| arm.canonical == *member)
+                        })
+                        .collect();
+                    for index in 0..entry.arms.len() {
+                        if !order.contains(&index) {
+                            order.push(index);
+                        }
+                    }
+                    entry.trial_order = order;
+                }
+                if let Some(old) = old_name(items, &shape, namer)
+                    && !entry.old_names.contains(&old)
+                {
+                    entry.old_names.push(old);
+                }
+                // Rule 6: an alias of a union spliced into this one
+                // converts into it.
+                for item in items {
+                    if let Ty::TypeAlias(alias) = item
+                        && analysis.is_emitted(alias)
+                    {
+                        let from = namer.shape(item);
+                        if from.members.len() >= 2 && from.key() != key {
+                            registry.conversions.insert((
+                                leaf.to_vec(),
+                                key.clone(),
+                                analysis.names.module_path(alias).to_vec(),
+                                from.key(),
+                            ));
+                        }
+                    }
+                }
             }
             for item in items {
-                register_unions_in(item, leaf, analysis, registry);
+                register_unions_in(item, leaf, namer, analysis, registry);
             }
         }
-        Ty::List(inner) => register_unions_in(inner, leaf, analysis, registry),
-        Ty::Map { key: _, value, .. } => register_unions_in(value, leaf, analysis, registry),
+        Ty::List(inner) => register_unions_in(inner, leaf, namer, analysis, registry),
+        Ty::Map { key: _, value, .. } => register_unions_in(value, leaf, namer, analysis, registry),
         // A union nested inside a generic instantiation (`GenericBox<int |
+        // string>`) or a tuple.
         Ty::Class(_, args) | Ty::Tuple(args) => {
             for arg in args {
-                register_unions_in(arg, leaf, analysis, registry);
+                register_unions_in(arg, leaf, namer, analysis, registry);
             }
         }
         _ => {}
     }
 }
 
-/// The pure (emitted-set-independent) reasons a null-stripped arm list
-/// cannot become a Rust enum: undecodable arm kinds, wire-ambiguous arm
-/// combinations, or underivable/duplicate variant names. Shared by the
-/// class-fixpoint checks in `analyze` and [`collect`] so the two can
-/// never disagree.
-pub(crate) fn shape_error(arms: &[Ty]) -> Option<String> {
-    let mut has_bare_string_arm = false;
-    let mut has_string_literal_arm = false;
-    for arm in arms {
-        match arm {
+/// Whether a written union has `json` among its members (directly, behind
+/// an alias, or in a nested union): `json` is `baml_bridge::Json`, which
+/// spans the other members on the wire, so such a union is unsupported.
+fn has_json_member(items: &[Ty], analysis: &Analysis) -> bool {
+    items.iter().any(|item| match item {
+        Ty::TypeAlias(name) => {
+            crate::translate_ty::is_canonical_json(name) || analysis.is_json_alias(name)
+        }
+        Ty::Union(inner) => has_json_member(inner, analysis),
+        _ => false,
+    })
+}
+
+/// The name the previous generator gave a written union (its arms' names
+/// in the order written), when that union is still the same type: every
+/// arm one distinct member, none an alias of a union or a nested union.
+fn old_name(items: &[Ty], shape: &UnionShape, namer: &UnionNamer<'_>) -> Option<String> {
+    let (arms, _) = strip_null(items);
+    if arms.len() != shape.members.len()
+        || arms.iter().any(|arm| namer.shape(arm).members.len() != 1)
+        || arms
+            .iter()
+            .any(|arm| matches!(arm, Ty::Literal(lit, ..) if !matches!(lit, baml_base::Literal::String(_))))
+    {
+        return None;
+    }
+    Some(variant_names(&arms).ok()?.join("Or"))
+}
+
+/// The reasons a flat member list cannot become a Rust enum: a member the
+/// SDK cannot read on its own (`json` beside others, a bigint literal).
+/// Members that one value can fit (a `string` member beside a string
+/// literal) are fine: the wire names the member where it can, and where it
+/// cannot the value is matched to the first member in the order the union
+/// is written, as BAML matches it (rule 9). Shared by the class-fixpoint
+/// checks in `analyze` and [`collect`] so the two can never disagree.
+pub(crate) fn shape_error(members: &[Ty]) -> Option<String> {
+    for member in members {
+        match member {
             // `json` already spans null, bool, numbers, strings, lists and
-            // maps, so beside any other arm the wire value alone cannot pick
-            // the arm, and an engine-selected arm index may name either side
-            // of the overlap — fail closed.
+            // maps, so beside any other member the wire value alone cannot
+            // pick the member — fail closed.
             Ty::TypeAlias(name) if crate::translate_ty::is_canonical_json(name) => {
                 return Some(format!(
-                    "unsupported union arm: {arm} alongside other arms (it overlaps them on \
-                     the wire)"
+                    "unsupported union member: {member} alongside other members (it overlaps \
+                     them on the wire)"
                 ));
             }
-            Ty::Literal(baml_base::Literal::String(_), ..) => has_string_literal_arm = true,
-            // Non-string literal arms have no variant-name story yet.
-            Ty::Literal(lit, ..) => {
-                return Some(format!(
-                    "unsupported union arm: non-string literal ({lit:?})"
-                ));
+            Ty::Literal(baml_base::Literal::Bigint(_), ..) => {
+                return Some(format!("unsupported union member: bigint literal {member}"));
             }
-            Ty::String => has_bare_string_arm = true,
             _ => {}
         }
-    }
-    if let Err(reason) = variant_names(arms) {
-        return Some(reason);
-    }
-    // A bare `string` arm makes string-literal arms indistinguishable on
-    // the wire (trial order would decide, i.e. guess) — fail closed.
-    if has_bare_string_arm && has_string_literal_arm {
-        return Some(
-            "union mixes a `string` arm with string-literal arms, which are \
-             indistinguishable on the wire"
-                .to_string(),
-        );
     }
     None
 }
 
-/// Build the enum for a null-stripped arm list, or `None` when the shape
-/// is unsupported ([`shape_error`]) or an arm references a type that is
-/// not emitted (the using symbol then fails translation with its own
-/// reason).
-fn synthesize(arms: &[Ty], analysis: &Analysis) -> Option<UnionEnum> {
-    if shape_error(arms).is_some() {
+/// Build the enum for a flat union, or `None` when it is unsupported
+/// ([`shape_error`]) or a member references a type that is not emitted
+/// (the using symbol then fails translation with its own reason).
+fn synthesize(shape: &UnionShape, analysis: &Analysis) -> Option<UnionEnum> {
+    let members: Vec<Ty> = shape.members.iter().map(|m| m.ty.clone()).collect();
+    if shape_error(&members).is_some() {
         return None;
     }
-    let variants = variant_names(arms).ok()?;
     let mut built = Vec::new();
-    for (arm, variant) in arms.iter().zip(variants) {
-        let kind = match arm {
-            Ty::Literal(baml_base::Literal::String(value), ..) => {
-                UnionArmKind::StringLiteral(value.clone())
-            }
-            supported if arm_is_representable(supported, analysis) => {
-                UnionArmKind::Payload(arm.clone())
-            }
+    for member in &shape.members {
+        let kind = match &member.ty {
+            Ty::Literal(value, ..) => UnionArmKind::Literal(value.clone()),
+            ty if arm_is_representable(ty, analysis) => UnionArmKind::Payload(ty.clone()),
             _ => return None,
         };
-        built.push(UnionArm { variant, kind });
+        let mut variant = member.component.pascal();
+        // The one PascalCase word Rust reserves.
+        if variant == "Self" {
+            variant.push('_');
+        }
+        built.push(UnionArm {
+            variant,
+            kind,
+            canonical: member.canonical.clone(),
+        });
     }
-    let rust_name = built
-        .iter()
-        .map(|arm| arm.variant.as_str())
-        .collect::<Vec<_>>()
-        .join("Or");
     Some(UnionEnum {
-        rust_name,
+        rust_name: shape.name().pascal(),
         arms: built,
-        generic_params: union_generic_params(arms),
+        generic_params: union_generic_params(&members),
+        old_names: Vec::new(),
+        trial_order: Vec::new(),
+        recursive_alias: None,
+        shape: shape.clone(),
     })
 }
 
