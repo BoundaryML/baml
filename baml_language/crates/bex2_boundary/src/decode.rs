@@ -29,7 +29,7 @@ use std::borrow::Cow;
 
 use baml_native_rt::__glue as glue;
 use baml_type::RealizedTy;
-use bex2_abi::{OSWorker, TAG_OBJ_TYPE, value_as_raw_ptr, value_layout};
+use bex2_abi::{OSWorker, TAG_OBJ_TUPLE, TAG_OBJ_TYPE, value_as_raw_ptr, value_layout};
 use bex2_heap::instance_to_value;
 use bex2_heap_types::{ClassObject, Object, ObjectLayout, ThinPtr, TypeObject, Value};
 
@@ -1747,15 +1747,58 @@ impl<'a, 'c> Decoder<'a, 'c> {
                 .map_err(|e| format!("tuple item {i}: {e}"))?;
                 roots.push(self.w().push_root(v));
             }
-            let ctx = self.cx.ctx();
+            // Each slot's type, as compiled code gives a tuple it builds: the
+            // declared item type, or, where the tuple arrived self-described
+            // (or the declared type names nothing concrete), the item's own
+            // run-time type. `reflect.Type.of_value` reads these.
+            let mut slot_types = Vec::with_capacity(items.len());
+            for (i, &rv) in roots.iter().enumerate() {
+                let ty = match types.map(|t| &t[i]) {
+                    Some(Ty::Unknown) => None,
+                    Some(t) => match self.type_object(t) {
+                        Some(tv) => Some(tv),
+                        None => Some(self.type_of_value(rv)),
+                    },
+                    None => Some(self.type_of_value(rv)),
+                };
+                slot_types.push(ty.map(|tv| self.w().push_root(tv)));
+            }
             let w = self.w();
-            let elems: Vec<Value> = roots.iter().map(|&r| w.get_root(r)).collect();
-            // `alloc_tuple` copies `elems` into the fresh object; they stay
-            // rooted on the stack meanwhile.
-            Ok(glue::alloc_tuple(ctx, &elems))
+            let unknown = w.sentinels().unknown_type;
+            let elems: Vec<(ThinPtr<TypeObject>, Value)> = roots
+                .iter()
+                .zip(&slot_types)
+                .map(|(&rv, rt)| {
+                    let ty = rt.map_or(unknown, |r| type_ptr(w.get_root(r)));
+                    (ty, w.get_root(rv))
+                })
+                .collect();
+            // `alloc_tuple_typed` roots the pairs while it allocates and
+            // copies them into the fresh object.
+            let tup = w.alloc_tuple_typed(&elems);
+            // SAFETY: a fresh tuple object.
+            Ok(unsafe { Value::object(TAG_OBJ_TUPLE, tup.cast::<Object>()) })
         })();
         self.w().pop_roots_to(mark);
         r
+    }
+
+    /// The run-time type of rooted value `rv`, as a type object value
+    /// (`reflect.Type.of_value`'s answer; `unknown` where it has none).
+    fn type_of_value(&mut self, rv: usize) -> Value {
+        let w = self.w();
+        let v = w.get_root(rv);
+        let mut out = Value::NULL;
+        // SAFETY: a live worker, one rooted argument and an out slot; the
+        // builtin allocates the type object and writes it to `out`.
+        unsafe {
+            bex2_runtime::reflect::type_class::reflect_type_of_value(
+                std::ptr::from_mut(w),
+                &raw const v,
+                &raw mut out,
+            );
+        }
+        out
     }
 }
 

@@ -673,6 +673,27 @@ fn classes_enums_and_containers() {
     assert_eq!(v, json!([6, "six"]));
 }
 
+/// A tuple a host sends has the run-time type the program expects: its
+/// declared tuple type, or under `unknown` the types of its items.
+#[test]
+fn host_tuples_carry_their_types() {
+    let (_g, h) = host();
+    // `(int | string, bool)`: member 0 of the union, then the bool.
+    let w = W::new().arg().u8(16).u32(0).i64(1).u8(1);
+    let v = h.returned(
+        "tuple_has_declared_type",
+        h.sync("tuple_has_declared_type", &w.bytes()),
+    );
+    assert_eq!(v, json!(true));
+    // Self-described: a tuple of an int and a string.
+    let w = W::new().arg().u8(9).u32(2).u8(2).i64(7).u8(4).str("x");
+    let v = h.returned(
+        "unknown_tuple_has_item_types",
+        h.sync("unknown_tuple_has_item_types", &w.bytes()),
+    );
+    assert_eq!(v, json!(true));
+}
+
 #[test]
 fn unions_and_unknown_values() {
     let (_g, h) = host();
