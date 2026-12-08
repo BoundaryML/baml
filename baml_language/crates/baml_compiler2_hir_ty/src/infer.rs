@@ -1605,7 +1605,191 @@ impl<T> InferenceResult<'_, T> {
     }
 }
 
+impl<'db, T> MemberResolution<'db, T> {
+    /// This resolution with each type it carries converted by `convert`.
+    fn try_map_types<U, E>(
+        self,
+        convert: &mut impl FnMut(T) -> Result<U, E>,
+    ) -> Result<MemberResolution<'db, U>, E> {
+        Ok(match self {
+            MemberResolution::Field { class, field } => MemberResolution::Field { class, field },
+            MemberResolution::Variant { enum_loc, variant } => {
+                MemberResolution::Variant { enum_loc, variant }
+            }
+            MemberResolution::Free { func } => MemberResolution::Free { func },
+            MemberResolution::Method { callee, receiver } => MemberResolution::Method {
+                callee: match callee {
+                    MethodCallee::Inherent(func) => MethodCallee::Inherent(func),
+                    MethodCallee::Virtual {
+                        interface,
+                        view,
+                        method,
+                    } => MethodCallee::Virtual {
+                        interface,
+                        view: convert(view)?,
+                        method,
+                    },
+                    MethodCallee::Concrete {
+                        impl_block,
+                        func,
+                        frame_type_args,
+                    } => MethodCallee::Concrete {
+                        impl_block,
+                        func,
+                        frame_type_args: frame_type_args
+                            .into_iter()
+                            .map(&mut *convert)
+                            .collect::<Result<_, E>>()?,
+                    },
+                },
+                receiver,
+            },
+            MemberResolution::InterfaceVirtualField {
+                interface,
+                view,
+                field_index,
+                field,
+            } => MemberResolution::InterfaceVirtualField {
+                interface,
+                view: convert(view)?,
+                field_index,
+                field,
+            },
+        })
+    }
+}
+
+impl<T> CallPlan<T> {
+    /// This plan with each type it carries converted by `convert`.
+    fn try_map_types<U, E>(
+        self,
+        convert: &mut impl FnMut(T) -> Result<U, E>,
+    ) -> Result<CallPlan<U>, E> {
+        let CallPlan {
+            bindings,
+            argument_layout,
+            type_args,
+            own_offset,
+            explicit,
+            slots,
+        } = self;
+        Ok(CallPlan {
+            bindings,
+            argument_layout,
+            type_args: type_args
+                .into_iter()
+                .map(&mut *convert)
+                .collect::<Result<_, E>>()?,
+            own_offset,
+            explicit,
+            slots: slots
+                .into_iter()
+                .map(|CallTypeArgPlan { ty, emission_ty }| {
+                    Ok(CallTypeArgPlan {
+                        ty: convert(ty)?,
+                        emission_ty: convert(emission_ty)?,
+                    })
+                })
+                .collect::<Result<_, E>>()?,
+        })
+    }
+}
+
 impl<'db, T> InferenceResult<'db, T> {
+    /// This result in another type vocabulary: every type it records
+    /// converted by `convert`, everything else as it was. Each struct
+    /// converts by exhaustive match or field list, so a type-carrying field
+    /// cannot be added without its conversion appearing here.
+    pub fn try_map_types<U, E>(
+        self,
+        mut convert: impl FnMut(T) -> Result<U, E>,
+    ) -> Result<InferenceResult<'db, U>, E> {
+        fn table<K: std::hash::Hash + Eq, T, U, E>(
+            table: FxHashMap<K, T>,
+            convert: &mut impl FnMut(T) -> Result<U, E>,
+        ) -> Result<FxHashMap<K, U>, E> {
+            table
+                .into_iter()
+                .map(|(key, ty)| Ok((key, convert(ty)?)))
+                .collect()
+        }
+        let InferenceResult {
+            type_of_expr,
+            type_of_pat,
+            throws,
+            type_mismatches,
+            non_exhaustive_matches,
+            diagnostics,
+            member_resolutions,
+            path_resolutions,
+            global_roots,
+            call_plans,
+            type_bindings,
+            expr_adjustments,
+            present_types,
+            unknown_throws_param,
+        } = self;
+        Ok(InferenceResult {
+            type_of_expr: table(type_of_expr, &mut convert)?,
+            type_of_pat: table(type_of_pat, &mut convert)?,
+            throws: convert(throws)?,
+            type_mismatches: type_mismatches
+                .into_iter()
+                .map(|(expr, (expected, actual))| {
+                    Ok((expr, (convert(expected)?, convert(actual)?)))
+                })
+                .collect::<Result<_, E>>()?,
+            non_exhaustive_matches,
+            diagnostics,
+            member_resolutions: member_resolutions
+                .into_iter()
+                .map(|(expr, resolution)| Ok((expr, resolution.try_map_types(&mut convert)?)))
+                .collect::<Result<_, E>>()?,
+            path_resolutions: path_resolutions
+                .into_iter()
+                .map(|(expr, path)| {
+                    let segments = path
+                        .segments
+                        .into_iter()
+                        .map(|segment| {
+                            Ok(ResolvedPathSegment {
+                                ty: convert(segment.ty)?,
+                                resolution: segment
+                                    .resolution
+                                    .map(|resolution| resolution.try_map_types(&mut convert))
+                                    .transpose()?,
+                            })
+                        })
+                        .collect::<Result<_, E>>()?;
+                    Ok((expr, ResolvedPath { segments }))
+                })
+                .collect::<Result<_, E>>()?,
+            global_roots,
+            call_plans: call_plans
+                .into_iter()
+                .map(|(expr, plan)| Ok((expr, plan.try_map_types(&mut convert)?)))
+                .collect::<Result<_, E>>()?,
+            type_bindings,
+            expr_adjustments: expr_adjustments
+                .into_iter()
+                .map(|(expr, adjustments)| {
+                    let adjustments = Vec::from(adjustments)
+                        .into_iter()
+                        .map(|adjustment| {
+                            Ok(Adjustment {
+                                kind: adjustment.kind,
+                                target: convert(adjustment.target)?,
+                            })
+                        })
+                        .collect::<Result<_, E>>()?;
+                    Ok((expr, adjustments))
+                })
+                .collect::<Result<_, E>>()?,
+            present_types: table(present_types, &mut convert)?,
+            unknown_throws_param,
+        })
+    }
+
     /// What the callee expression of a call resolves to. A value-rooted
     /// `a.b.c()` records its ladder in `path_resolutions`, and the call
     /// targets the last rung.
@@ -1962,6 +2146,111 @@ pub fn infer_body<'db>(
         BodyOwnerId::Let(let_binding) => infer_let_body(db, let_binding),
         BodyOwnerId::ParameterDefaults(function) => infer_parameter_defaults(db, function),
     }
+}
+
+/// A body's inference result in the run-time type vocabulary: what code
+/// generation lowers from.
+pub type CheckedInferenceResult<'db> =
+    InferenceResult<'db, baml_type::RuntimeTy<baml_type::DeclName>>;
+
+// SAFETY: This type owns its data. Its database lifetime only appears
+// in Salsa identities; it contains no references into query storage.
+#[allow(unsafe_code)]
+unsafe impl salsa::SalsaValue for CheckedInferenceResult<'_> {}
+
+/// Why a body has no [`CheckedInferenceResult`]: it did not check clean.
+#[derive(Debug, Clone, PartialEq)]
+pub enum UncheckedBody {
+    /// The body has an error diagnostic.
+    ErrorDiagnostic,
+    /// A recorded type carries the error sentinel, the trace of a report.
+    ErrorSentinel {
+        site: RecordedSite,
+        ty: baml_type::Ty,
+    },
+}
+
+// SAFETY: This type owns its data and names no database lifetime.
+#[allow(unsafe_code)]
+unsafe impl salsa::SalsaValue for UncheckedBody {}
+
+impl std::fmt::Display for UncheckedBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            UncheckedBody::ErrorDiagnostic => {
+                f.write_str("code generation reached a body with an error diagnostic")
+            }
+            UncheckedBody::ErrorSentinel { site, ty } => write!(
+                f,
+                "the error sentinel survived to code generation at {site:?}: {ty:?}"
+            ),
+        }
+    }
+}
+
+/// [`infer_body`]'s result for a body that checked clean, with every type
+/// it records in the run-time vocabulary. A body with an error diagnostic,
+/// or one that records the error sentinel, has none: code generation runs
+/// only for a world that checked clean, so reaching it with such a body is
+/// an internal inconsistency the caller reports.
+pub fn checked_body<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    owner: BodyOwnerId<'db>,
+) -> Result<&'db CheckedInferenceResult<'db>, &'db UncheckedBody> {
+    match owner {
+        BodyOwnerId::Function(function) => checked_function_body(db, function),
+        BodyOwnerId::Let(let_binding) => checked_let_body(db, let_binding),
+        BodyOwnerId::ParameterDefaults(function) => checked_parameter_defaults(db, function),
+    }
+    .as_ref()
+}
+
+#[salsa::tracked(returns(ref))]
+fn checked_function_body<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    function: baml_compiler2_hir::loc::FunctionLoc<'db>,
+) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
+    checked_body_impl(infer_function_body(db, function))
+}
+
+#[salsa::tracked(returns(ref))]
+fn checked_let_body<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    let_binding: baml_compiler2_hir::loc::LetLoc<'db>,
+) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
+    checked_body_impl(infer_let_body(db, let_binding))
+}
+
+#[salsa::tracked(returns(ref))]
+fn checked_parameter_defaults<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    function: baml_compiler2_hir::loc::FunctionLoc<'db>,
+) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
+    checked_body_impl(infer_parameter_defaults(db, function))
+}
+
+fn checked_body_impl<'db>(
+    result: &InferenceResult<'db>,
+) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
+    if result
+        .diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.severity == crate::diagnostics::DiagnosticSeverity::Error)
+    {
+        return Err(UncheckedBody::ErrorDiagnostic);
+    }
+    // The run-time vocabulary is the plain one without the error sentinel,
+    // so the narrowing refuses exactly the types `first_error_site` finds.
+    if let Some((site, ty)) = result.first_error_site() {
+        return Err(UncheckedBody::ErrorSentinel {
+            site,
+            ty: ty.clone(),
+        });
+    }
+    Ok(result
+        .clone()
+        .try_map_types(baml_type::RuntimeTy::try_from)
+        .unwrap_or_else(|_| unreachable!("no recorded type carries the error sentinel")))
 }
 
 fn infer_body_impl<'db>(
@@ -16547,177 +16836,15 @@ impl<'db> InferenceContext<'db> {
     }
 
     /// Materialize the finalized working result into the public plain
-    /// artifact - the LAST step of `finish`. Every value conversion routes
-    /// through the total boundary edge
-    /// ([`materialize_ty`](Self::materialize_ty) /
-    /// [`materialize_interface`](Self::materialize_interface)), so no
-    /// interned handle escapes inference; every struct converts by
-    /// exhaustive match/field-list, so a new type-carrying field cannot be
-    /// added without its materialization appearing here.
+    /// artifact - the LAST step of `finish`. Every type converts through the
+    /// total boundary edge ([`materialize_ty`](Self::materialize_ty)), so no
+    /// interned handle escapes inference.
     fn materialize_result(&mut self, working: WorkingResult<'db>) -> InferenceResult<'db> {
-        let InferenceResult {
-            type_of_expr,
-            type_of_pat,
-            throws,
-            type_mismatches,
-            non_exhaustive_matches,
-            diagnostics,
-            member_resolutions,
-            path_resolutions,
-            global_roots,
-            call_plans,
-            type_bindings,
-            expr_adjustments,
-            present_types,
-            unknown_throws_param,
-        } = working;
-        InferenceResult {
-            type_of_expr: type_of_expr
-                .into_iter()
-                .map(|(expr, ty)| (expr, self.materialize_ty(&ty)))
-                .collect(),
-            type_of_pat: type_of_pat
-                .into_iter()
-                .map(|(pat, ty)| (pat, self.materialize_ty(&ty)))
-                .collect(),
-            throws: self.materialize_ty(&throws),
-            type_mismatches: type_mismatches
-                .into_iter()
-                .map(|(expr, (expected, actual))| {
-                    (
-                        expr,
-                        (self.materialize_ty(&expected), self.materialize_ty(&actual)),
-                    )
-                })
-                .collect(),
-            non_exhaustive_matches,
-            diagnostics,
-            member_resolutions: member_resolutions
-                .into_iter()
-                .map(|(expr, resolution)| (expr, self.materialize_member_resolution(resolution)))
-                .collect(),
-            path_resolutions: path_resolutions
-                .into_iter()
-                .map(|(expr, path)| {
-                    (
-                        expr,
-                        ResolvedPath {
-                            segments: path
-                                .segments
-                                .into_iter()
-                                .map(|segment| ResolvedPathSegment {
-                                    ty: self.materialize_ty(&segment.ty),
-                                    resolution: segment.resolution.map(|resolution| {
-                                        self.materialize_member_resolution(resolution)
-                                    }),
-                                })
-                                .collect(),
-                        },
-                    )
-                })
-                .collect(),
-            global_roots,
-            call_plans: call_plans
-                .into_iter()
-                .map(|(expr, plan)| (expr, self.materialize_call_plan(plan)))
-                .collect(),
-            type_bindings,
-            expr_adjustments: expr_adjustments
-                .into_iter()
-                .map(|(expr, adjustments)| {
-                    (
-                        expr,
-                        adjustments
-                            .into_iter()
-                            .map(|adjustment| Adjustment {
-                                kind: adjustment.kind,
-                                target: self.materialize_ty(&adjustment.target),
-                            })
-                            .collect(),
-                    )
-                })
-                .collect(),
-            present_types: present_types
-                .into_iter()
-                .map(|(expr, ty)| (expr, self.materialize_ty(&ty)))
-                .collect(),
-            unknown_throws_param,
-        }
-    }
-
-    fn materialize_member_resolution(
-        &mut self,
-        resolution: MemberResolution<'db, Ty>,
-    ) -> MemberResolution<'db> {
-        match resolution {
-            MemberResolution::Field { class, field } => MemberResolution::Field { class, field },
-            MemberResolution::Variant { enum_loc, variant } => {
-                MemberResolution::Variant { enum_loc, variant }
-            }
-            MemberResolution::Free { func } => MemberResolution::Free { func },
-            MemberResolution::Method { callee, receiver } => MemberResolution::Method {
-                callee: match callee {
-                    MethodCallee::Inherent(func) => MethodCallee::Inherent(func),
-                    MethodCallee::Virtual {
-                        interface,
-                        view,
-                        method,
-                    } => MethodCallee::Virtual {
-                        interface,
-                        view: self.materialize_ty(&view),
-                        method,
-                    },
-                    MethodCallee::Concrete {
-                        impl_block,
-                        func,
-                        frame_type_args,
-                    } => MethodCallee::Concrete {
-                        impl_block,
-                        func,
-                        frame_type_args: frame_type_args
-                            .iter()
-                            .map(|ty| self.materialize_ty(ty))
-                            .collect(),
-                    },
-                },
-                receiver,
-            },
-            MemberResolution::InterfaceVirtualField {
-                interface,
-                view,
-                field_index,
-                field,
-            } => MemberResolution::InterfaceVirtualField {
-                interface,
-                view: self.materialize_ty(&view),
-                field_index,
-                field,
-            },
-        }
-    }
-
-    fn materialize_call_plan(&mut self, plan: CallPlan<Ty>) -> CallPlan {
-        let CallPlan {
-            bindings,
-            argument_layout,
-            type_args,
-            own_offset,
-            explicit,
-            slots,
-        } = plan;
-        CallPlan {
-            bindings,
-            argument_layout,
-            type_args: type_args.iter().map(|ty| self.materialize_ty(ty)).collect(),
-            own_offset,
-            explicit,
-            slots: slots
-                .into_iter()
-                .map(|CallTypeArgPlan { ty, emission_ty }| CallTypeArgPlan {
-                    ty: self.materialize_ty(&ty),
-                    emission_ty: self.materialize_ty(&emission_ty),
-                })
-                .collect(),
+        match working
+            .try_map_types(|ty| Ok::<_, std::convert::Infallible>(self.materialize_ty(&ty)))
+        {
+            Ok(plain) => plain,
+            Err(never) => match never {},
         }
     }
 }

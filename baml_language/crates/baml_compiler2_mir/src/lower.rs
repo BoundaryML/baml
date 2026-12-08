@@ -2873,11 +2873,13 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         Ok(())
     }
 
+    #[expect(clippy::too_many_arguments)]
     fn new(
         db: &'db dyn crate::Db,
         interner: &'a mut ModuleInterner<'db>,
         func_id: FuncId,
         func_loc: FunctionLoc<'db>,
+        tables: crate::inference_provider::InferenceTables<'db>,
         expr_body: AstExprBody,
         source_map: Option<AstSourceMap>,
         opt: crate::OptLevel,
@@ -2894,7 +2896,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
 
         // --- Inference: the body's and parameter defaults' results ---
         // Lookups dispatch through the `tir_*` accessors.
-        let tables = crate::inference_provider::InferenceTables::for_function(db, func_loc);
         let inference = tables.body();
         let expr_body = with_bare_global_paths(expr_body, inference);
 
@@ -2975,11 +2976,13 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     ///
     /// The let binding has no parameters — arity 0, no `func_loc`.
     /// Type information is gathered from the `ScopeKind::Let` scope.
+    #[expect(clippy::too_many_arguments)]
     fn new_for_let(
         db: &'db dyn crate::Db,
         interner: &'a mut ModuleInterner<'db>,
         func_id: FuncId,
         let_loc: LetLoc<'db>,
+        tables: crate::inference_provider::InferenceTables<'db>,
         expr_body: AstExprBody,
         source_map: Option<AstSourceMap>,
         opt: crate::OptLevel,
@@ -2995,7 +2998,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
 
         // --- Inference: the initializer's results ---
         // Lookups dispatch through the `tir_*` accessors.
-        let tables = crate::inference_provider::InferenceTables::for_let(db, let_loc);
         let inference = tables.body();
         let expr_body = with_bare_global_paths(expr_body, inference);
 
@@ -3534,6 +3536,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         self.inference
             .type_of_expr
             .get(&expr)
+            .map(RuntimeTy::as_ty)
             .ok_or_else(|| self.internal_error("no type recorded for expression", expr))
     }
 
@@ -3543,6 +3546,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         self.inference
             .type_of_pat
             .get(&pat)
+            .map(RuntimeTy::as_ty)
             .ok_or_else(|| MirInternalError {
                 message: "no type recorded for pattern".to_string(),
                 span: self.span_for_pat(pat).or_else(|| {
@@ -3578,7 +3582,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         else {
             return None;
         };
-        let Tir2Ty::Interface(tn, args, assoc) = view else {
+        let Tir2Ty::Interface(tn, args, assoc) = view.as_ty() else {
             return None;
         };
         Some(((tn.clone(), args.clone(), assoc.clone()), *field_index))
@@ -3601,7 +3605,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         else {
             return None;
         };
-        let Tir2Ty::Interface(tn, args, assoc) = view else {
+        let Tir2Ty::Interface(tn, args, assoc) = view.as_ty() else {
             return None;
         };
         Some((tn.clone(), args.clone(), assoc.clone()))
@@ -3642,7 +3646,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         self.tir_path(expr)?
             .segments
             .first()
-            .map(|segment| &segment.ty)
+            .map(|segment| segment.ty.as_ty())
     }
 
     /// The top-level `let` TIR resolved this path expression's leading
@@ -3658,7 +3662,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         self.tir_path(expr)?
             .segments
             .get(seg_idx)
-            .map(|segment| &segment.ty)
+            .map(|segment| segment.ty.as_ty())
     }
 
     /// The resolution of member segment `member_index` (0 = the first member
@@ -4082,8 +4086,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                             expr_id,
                         ));
                     }
-                    let iface_args: Vec<Tir2Ty> =
-                        plan.type_args[1..=shape.interface_generics].to_vec();
+                    let iface_args = plain_tys(&plan.type_args[1..=shape.interface_generics]);
                     let iface_tn = self.interface_type_name(interface);
                     return self.emit_item_call_dispatched(
                         expr_id,
@@ -4116,7 +4119,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 frame_type_args,
                 ..
             } => {
-                let mut type_args = self.emit_frame_type_arg_ops(&frame_type_args);
+                let mut type_args = self.emit_frame_type_arg_ops(&plain_tys(&frame_type_args));
                 type_args.extend(self.lower_call_type_args(expr_id, true, None));
                 self.emit_resolved_call(expr_id, func, type_args, args, dest)?;
                 Ok(true)
@@ -4245,7 +4248,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 ..
             } => {
                 let templates: Vec<crate::TyTemplate> = self
-                    .resolved_frame_templates(expr_id, *func, frame_type_args)?
+                    .resolved_frame_templates(expr_id, *func, &plain_tys(frame_type_args))?
                     .iter()
                     .map(|t| self.intern_template(t))
                     .collect();
@@ -4364,19 +4367,19 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         if plan.type_args.len() != shape.frame_len {
             return None;
         }
-        let prefix = plan.type_args[..shape.own_start].to_vec();
+        let prefix = plain_tys(&plan.type_args[..shape.own_start]);
         // Written turbofish (static or runtime) reads the plan's slots, as
         // every call does; an inferred suffix is static by construction.
         let generic_params = self.enclosing_generic_params();
         let own = if plan.slots.is_empty() {
             plan.type_args[shape.own_start..]
                 .iter()
-                .map(|ty| self.ty_to_template(ty, &generic_params))
+                .map(|ty| self.ty_to_template(ty.as_ty(), &generic_params))
                 .collect()
         } else {
             plan.slots
                 .iter()
-                .map(|slot| self.ty_to_template(&slot.emission_ty, &generic_params))
+                .map(|slot| self.ty_to_template(slot.emission_ty.as_ty(), &generic_params))
                 .collect()
         };
         Some((prefix, own))
@@ -4918,7 +4921,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             return Ok(plan
                 .slots
                 .iter()
-                .map(|slot| self.ty_to_template(&slot.emission_ty, &generic_params))
+                .map(|slot| self.ty_to_template(slot.emission_ty.as_ty(), &generic_params))
                 .collect());
         }
         self.class_type_arg_templates(expr_id)
@@ -6799,7 +6802,7 @@ impl LoweringContext<'_, '_> {
         self.inference
             .present_types
             .get(&expr_id)
-            .map(|ty| self.convert_tir_ty_for_runtime(ty))
+            .map(|ty| self.convert_tir_ty_for_runtime(ty.as_ty()))
             .ok_or_else(|| {
                 self.internal_error("no type recorded for the value past a null test", expr_id)
             })
@@ -8996,7 +8999,7 @@ impl LoweringContext<'_, '_> {
                 .inference
                 .present_types
                 .get(&target)
-                .map(|ty| self.convert_tir_ty_for_runtime(ty)),
+                .map(|ty| self.convert_tir_ty_for_runtime(ty.as_ty())),
             _ => None,
         };
         let target_ty = match present_ty {
@@ -10742,7 +10745,9 @@ impl<'db> LoweringContext<'_, 'db> {
                 ));
             }
         }
-        Ok(plan.map_or_else(Vec::new, |plan| plan.type_args[..plan.own_offset].to_vec()))
+        Ok(plan.map_or_else(Vec::new, |plan| {
+            plain_tys(&plan.type_args[..plan.own_offset])
+        }))
     }
 
     fn lower_call_type_args(
@@ -10772,8 +10777,8 @@ impl<'db> LoweringContext<'_, 'db> {
             let types: Vec<Tir2Ty> = plan
                 .slots
                 .iter()
-                .map(|slot| slot.emission_ty.clone())
-                .chain(effects.iter().map(|ty| ty.clone().widen_fresh()))
+                .map(|slot| slot.emission_ty.as_ty().clone())
+                .chain(effects.iter().map(|ty| ty.as_ty().clone().widen_fresh()))
                 .take(limit)
                 .collect();
             return self.emit_frame_type_arg_ops(&types);
@@ -10791,7 +10796,7 @@ impl<'db> LoweringContext<'_, 'db> {
         // not.
         let mut inferred_type_args: Vec<_> = plan.type_args[plan.own_offset..]
             .iter()
-            .map(|ty| ty.clone().widen_fresh())
+            .map(|ty| ty.as_ty().clone().widen_fresh())
             .collect();
         if let Some(max_count) = max_count {
             inferred_type_args.truncate(max_count);
@@ -10903,7 +10908,7 @@ impl<'db> LoweringContext<'_, 'db> {
             .iter()
             .zip(&frame[own_start..])
             .filter(|(_, param)| !is_slotless_effect_param(param))
-            .map(|(ty, _)| self.ty_to_template(&ty.clone().widen_fresh(), &generic_params))
+            .map(|(ty, _)| self.ty_to_template(&ty.as_ty().clone().widen_fresh(), &generic_params))
             .collect();
         Ok((!templates.is_empty()).then_some(templates))
     }
@@ -11290,7 +11295,13 @@ impl<'db> LoweringContext<'_, 'db> {
                 func,
                 frame_type_args,
                 ..
-            } => self.assign_resolved_bound_method(expr_id, dest, *func, frame_type_args, receiver),
+            } => self.assign_resolved_bound_method(
+                expr_id,
+                dest,
+                *func,
+                &plain_tys(frame_type_args),
+                receiver,
+            ),
             MethodCallee::Virtual { .. } => Err(self.internal_error(
                 "a virtual interface slot bound as a resolved method",
                 expr_id,
@@ -11502,7 +11513,7 @@ impl<'db> LoweringContext<'_, 'db> {
         let generic_params = self.enclosing_generic_params();
         plan.slots
             .iter()
-            .map(|slot| self.ty_to_template(&slot.emission_ty, &generic_params))
+            .map(|slot| self.ty_to_template(slot.emission_ty.as_ty(), &generic_params))
             .collect()
     }
 }
@@ -17645,6 +17656,11 @@ enum IndexAccess {
     Store(Operand),
 }
 
+/// The checker's types as the plain vocabulary its algebra reads.
+fn plain_tys(tys: &[RuntimeTy]) -> Vec<Tir2Ty> {
+    tys.iter().map(|ty| ty.as_ty().clone()).collect()
+}
+
 fn with_bare_global_paths(
     mut body: AstExprBody,
     tables: &crate::inference_provider::InferenceResult<'_>,
@@ -17704,8 +17720,10 @@ fn lower_let_body_impl<'db>(
             return Ok((body, Vec::new()));
         }
     };
-    let mut ctx =
-        LoweringContext::new_for_let(db, interner, func_id, let_loc, expr_body, source_map, opt);
+    let tables = crate::inference_provider::InferenceTables::for_let(db, let_loc)?;
+    let mut ctx = LoweringContext::new_for_let(
+        db, interner, func_id, let_loc, tables, expr_body, source_map, opt,
+    );
     let mir_body = ctx.lower_let_body_inner()?;
     let lambdas = std::mem::take(&mut ctx.pending_lambdas);
     Ok((mir_body, lambdas))
@@ -17773,11 +17791,13 @@ pub(crate) fn lower_function_direct<'db>(
 
     match body.as_ref() {
         FunctionBody::Expr(expr_body) => {
+            let tables = crate::inference_provider::InferenceTables::for_function(db, func_loc)?;
             let mut ctx = LoweringContext::new(
                 db,
                 interner,
                 func_id,
                 func_loc,
+                tables,
                 expr_body.clone(),
                 source_map,
                 opt,
