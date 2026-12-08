@@ -191,9 +191,22 @@ fn supported(
     visiting: &mut BTreeSet<Name>,
 ) -> Result<(), String> {
     match ty {
-        GoTy::RecursiveAlias(name) => Err(format!(
-            "the recursive alias `{name}` does not compile natively yet"
-        )),
+        // A recursive alias crosses as its body, unrolled once, its
+        // self-references self-describing.
+        GoTy::RecursiveAlias(name) => {
+            if !visiting.insert(name.clone()) {
+                return Ok(());
+            }
+            match &pool[name] {
+                Symbol::TypeAlias(alias) => supported(
+                    &projection.project(&alias.resolves_to),
+                    pool,
+                    projection,
+                    visiting,
+                ),
+                _ => Err(format!("`{name}` is not an alias")),
+            }
+        }
         GoTy::String
         | GoTy::Int
         | GoTy::Bigint
@@ -368,6 +381,9 @@ fn member_key(ty: &GoTy) -> String {
         // A generic function's or class's own type parameter, as `describe`
         // writes it in the template.
         GoTy::TypeVar(_) => "erased".to_string(),
+        // A recursive alias's reference to itself, inside the body `describe`
+        // unrolls once (see `NativeRenderer::expand_aliases`).
+        GoTy::RecursiveAlias(_) => "unknown".to_string(),
         // A function type written in full (a whole parameter or result):
         // its parameters and result, as `describe` gives them.
         GoTy::Function(key) => {
@@ -671,6 +687,11 @@ pub(crate) struct NativeRenderer<'a> {
     /// The members of unions as written in BAML (the Go projection sorts
     /// them): the library numbers a union's members in that order.
     union_orders: HashMap<GoUnionKey, Vec<GoTy>>,
+    /// The recursive aliases whose body is being written inline at a typed
+    /// position: a reference to one of them inside is self-describing.
+    alias_unroll: Vec<Name>,
+    /// The self-describing codec pairs of recursive aliases, by alias.
+    alias_codecs: HashMap<Name, (String, String)>,
 }
 
 /// One package's native file while another package is written: its
@@ -810,6 +831,8 @@ impl<'a> NativeRenderer<'a> {
             used_names: BTreeSet::new(),
             type_scope: TypeScope::default(),
             union_orders: HashMap::new(),
+            alias_unroll: Vec::new(),
+            alias_codecs: HashMap::new(),
         }
     }
 
@@ -1139,6 +1162,12 @@ impl<'a> NativeRenderer<'a> {
     /// The type slots of the classes and enums values of `ty` reach.
     fn reach(&mut self, ty: &GoTy, visited: &mut BTreeSet<Name>, out: &mut Vec<usize>) {
         match ty {
+            GoTy::RecursiveAlias(name) => {
+                if visited.insert(name.clone()) {
+                    let (body, _) = self.alias_body(name);
+                    self.reach(&body, visited, out);
+                }
+            }
             GoTy::Class(name, _) => {
                 if !visited.insert(name.clone()) {
                     return;
@@ -1202,7 +1231,7 @@ impl<'a> NativeRenderer<'a> {
                 field_types: class
                     .properties
                     .iter()
-                    .map(|p| type_key(&self.projection.project(&p.ty)))
+                    .map(|p| self.described_key(&self.projection.project(&p.ty)))
                     .collect(),
             },
             Symbol::Enum(enum_) => TypeOut::Enum {
@@ -1825,6 +1854,129 @@ impl<'a> NativeRenderer<'a> {
         }
     }
 
+    // ------------------------------------------------------------ recursive aliases
+
+    /// A recursive alias's body, and whether the alias is a defined type
+    /// (its body is not a union: values convert to and from the body).
+    fn alias_body(&self, name: &Name) -> (GoTy, bool) {
+        let Symbol::TypeAlias(alias) = &self.pool[name] else {
+            unreachable!("a recursive alias reference names an alias")
+        };
+        let body = self.projection.project(&alias.resolves_to);
+        let union_bodied = match &body {
+            GoTy::TypedUnion(_) => true,
+            GoTy::Optional(inner) => matches!(inner.as_ref(), GoTy::TypedUnion(_)),
+            _ => false,
+        };
+        (body, !union_bodied)
+    }
+
+    /// `ty` with each recursive alias replaced by its body, once: what
+    /// `describe` writes (a reference inside the body is `unknown`), for the
+    /// keys checked at load.
+    fn expand_aliases(&self, ty: &GoTy, unrolling: &mut Vec<Name>) -> GoTy {
+        match ty {
+            GoTy::RecursiveAlias(name) if !unrolling.contains(name) => {
+                unrolling.push(name.clone());
+                let (body, _) = self.alias_body(name);
+                let expanded = self.expand_aliases(&body, unrolling);
+                unrolling.pop();
+                expanded
+            }
+            GoTy::List(inner) => GoTy::List(Box::new(self.expand_aliases(inner, unrolling))),
+            GoTy::Optional(inner) => {
+                GoTy::Optional(Box::new(self.expand_aliases(inner, unrolling)))
+            }
+            GoTy::Map { key, value } => GoTy::Map {
+                key: Box::new(self.expand_aliases(key, unrolling)),
+                value: Box::new(self.expand_aliases(value, unrolling)),
+            },
+            GoTy::TypedUnion(key) => GoTy::TypedUnion(GoUnionKey::from_members(
+                &key.members()
+                    .iter()
+                    .map(|member| self.expand_aliases(member, unrolling))
+                    .collect::<Vec<_>>(),
+            )),
+            GoTy::DynamicUnion { key, nullable } => GoTy::DynamicUnion {
+                key: GoUnionKey::from_members(
+                    &key.members()
+                        .iter()
+                        .map(|member| self.expand_aliases(member, unrolling))
+                        .collect::<Vec<_>>(),
+                ),
+                nullable: *nullable,
+            },
+            other => other.clone(),
+        }
+    }
+
+    /// The key of `ty` as the library describes it (recursive aliases
+    /// unrolled once).
+    fn described_key(&self, ty: &GoTy) -> String {
+        // A function type written in full: its parameters and result each
+        // as described.
+        if let GoTy::Function(key) = ty {
+            let params = key
+                .required_params()
+                .map(|param| self.described_key(param.ty()))
+                .collect::<Vec<_>>()
+                .join(",");
+            let ret = match key.returns() {
+                GoCallbackReturn::Value(ret) => self.described_key(ret),
+                GoCallbackReturn::Null => "null".to_string(),
+                GoCallbackReturn::Never => "never".to_string(),
+            };
+            return format!("fn({params})->{ret}");
+        }
+        type_key(&self.expand_aliases(ty, &mut Vec::new()))
+    }
+
+    /// The self-describing codec pair of recursive alias `name`
+    /// (`encodeRecListAny`, `decodeRecListAny`): a reference to the alias
+    /// inside its own body is `unknown` to the library, so it crosses
+    /// self-describing, through these, by name.
+    fn alias_codec(&mut self, name: &Name) -> (String, String) {
+        if let Some(pair) = self.alias_codecs.get(name) {
+            return pair.clone();
+        }
+        self.lib_import();
+        let owner = name.package().clone();
+        let alias = GoTy::RecursiveAlias(name.clone());
+        let alias_go = self.go_type(&alias, &owner);
+        let base = unqualified(&alias_go);
+        let encoder = self.helper_name(&format!("encode{base}Any"));
+        let decoder = self.helper_name(&format!("decode{base}Any"));
+        self.alias_codecs
+            .insert(name.clone(), (encoder.clone(), decoder.clone()));
+        let (body, defined) = self.alias_body(name);
+        let body_go = self.go_type(&body, &owner);
+        let value = if defined {
+            format!("{body_go}(v)")
+        } else {
+            "v".to_string()
+        };
+        let stmt = self.dyn_stmt(&body, &owner, &value, "d", 1, None);
+        let read = self.dyn_decode_expr(&body, &owner, "d+1", None);
+        let read = if defined {
+            format!("{alias_go}({read})")
+        } else {
+            read
+        };
+        let _ = write!(
+            self.helpers,
+            "// {encoder} writes a {base} self-describing (its references to itself are\n\
+             // unknown to the library).\n\
+             func {encoder}(w *{LIB}.Writer, v {alias_go}, d int) {{\n\
+             \tif !{LIB}.CheckDepth(w, d) {{\n\t\treturn\n\t}}\n{stmt}}}\n\n\
+             // {decoder} reads a self-describing {base}.\n\
+             func {decoder}(r *{LIB}.Reader, d int) (v {alias_go}) {{\n\
+             \tif !r.Enter(d) {{\n\t\treturn v\n\t}}\n\
+             \treturn {read}\n\
+             }}\n\n"
+        );
+        (encoder, decoder)
+    }
+
     // ------------------------------------------------------------ codecs found at run time
 
     /// Records the member order, as written, of every union in `ty`.
@@ -2012,6 +2164,27 @@ impl<'a> NativeRenderer<'a> {
     ) -> String {
         if needs_codec(ty) {
             return self.codec_encode(ty, owner, value, depth, indent);
+        }
+        if let GoTy::RecursiveAlias(name) = ty {
+            // At a typed position the library describes the body unrolled
+            // once; a reference inside it is self-describing.
+            if self.alias_unroll.contains(name) {
+                let (encoder, _) = self.alias_codec(name);
+                return format!(
+                    "{}{encoder}(\u{1}w, {value}, {depth})\n",
+                    "\t".repeat(indent)
+                );
+            }
+            let (body, defined) = self.alias_body(name);
+            let value = if defined {
+                format!("{}({value})", self.go_type(&body, owner))
+            } else {
+                value.to_string()
+            };
+            self.alias_unroll.push(name.clone());
+            let stmt = self.encode_stmt(&body, owner, &value, depth, indent, place);
+            self.alias_unroll.pop();
+            return stmt;
         }
         let tabs = "\t".repeat(indent);
         let line = |text: String| format!("{tabs}{text}\n");
@@ -2935,6 +3108,24 @@ impl<'a> NativeRenderer<'a> {
         if needs_codec(ty) {
             return self.codec_decode_any(ty, owner, depth);
         }
+        if let GoTy::RecursiveAlias(name) = ty {
+            // At a place (a host call's argument) the library may name the
+            // body's union member (tag 16): read the body there, unrolled
+            // once; references inside are plain self-describing.
+            if place.is_some() && !self.alias_unroll.contains(name) {
+                let (body, defined) = self.alias_body(name);
+                self.alias_unroll.push(name.clone());
+                let expr = self.dyn_decode_expr(&body, owner, depth, place);
+                self.alias_unroll.pop();
+                return if defined {
+                    format!("{}({expr})", self.go_type(ty, owner))
+                } else {
+                    expr
+                };
+            }
+            let (_, decoder) = self.alias_codec(name);
+            return format!("{decoder}(\u{1}r, {depth})");
+        }
         // `json` is a union whose member the library names (tag 16), at
         // any depth: read against the type `describe` gives at this site.
         if let (GoTy::Json, Some(place)) = (ty, place) {
@@ -3208,6 +3399,13 @@ impl<'a> NativeRenderer<'a> {
         if needs_codec(ty) {
             return self.codec_encode_any(ty, owner, value, depth, indent);
         }
+        if let GoTy::RecursiveAlias(name) = ty {
+            let (encoder, _) = self.alias_codec(name);
+            return format!(
+                "{}{encoder}(\u{1}w, {value}, {depth})\n",
+                "\t".repeat(indent)
+            );
+        }
         let tabs = "\t".repeat(indent);
         let tagged =
             |tag: &str, write: String| format!("{tabs}\u{1}w.U8({LIB}.{tag})\n{tabs}{write}\n");
@@ -3368,6 +3566,21 @@ impl<'a> NativeRenderer<'a> {
     fn decode_expr(&mut self, ty: &GoTy, owner: &BaseName, place: &Place, depth: &str) -> String {
         if needs_codec(ty) {
             return self.codec_decode(ty, owner, depth);
+        }
+        if let GoTy::RecursiveAlias(name) = ty {
+            if self.alias_unroll.contains(name) {
+                let (_, decoder) = self.alias_codec(name);
+                return format!("{decoder}(\u{1}r, {depth})");
+            }
+            let (body, defined) = self.alias_body(name);
+            self.alias_unroll.push(name.clone());
+            let expr = self.decode_expr(&body, owner, place, depth);
+            self.alias_unroll.pop();
+            return if defined {
+                format!("{}({expr})", self.go_type(ty, owner))
+            } else {
+                expr
+            };
         }
         match ty {
             GoTy::String => "\u{1}r.String()".to_string(),
@@ -3712,12 +3925,12 @@ impl<'a> NativeRenderer<'a> {
         let mut params = Vec::new();
         if let Some(ty) = &self_ty {
             self.reach(ty, &mut visited, &mut reached);
-            params.push(type_key(ty));
+            params.push(self.described_key(ty));
         }
         for argument in &function.arguments {
             let ty = self.projection.project(&argument.ty);
             self.reach(&ty, &mut visited, &mut reached);
-            params.push(type_key(&ty));
+            params.push(self.described_key(&ty));
         }
         let returns = if matches!(function.return_type, Ty::Never) {
             "never".to_string()
@@ -3726,7 +3939,7 @@ impl<'a> NativeRenderer<'a> {
         } else {
             let ty = self.projection.project(&function.return_type);
             self.reach(&ty, &mut visited, &mut reached);
-            type_key(&ty)
+            self.described_key(&ty)
         };
         reached.sort_unstable();
         if unavailable.is_none() {
