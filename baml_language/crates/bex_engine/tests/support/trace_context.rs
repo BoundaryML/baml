@@ -70,6 +70,41 @@ pub(super) fn metadata(snapshot: &DecodedBlob) -> (Option<&str>, BTreeMap<&str, 
     (identity, whole_map(snapshot, *metadata))
 }
 
+/// Verify that the standard `baml.ctx.*` environment metadata keys are present
+/// and match the host environment.
+pub(super) fn assert_environment_metadata(values: &BTreeMap<&str, &DecodedValue>) {
+    assert_eq!(
+        values["baml.ctx.os"],
+        &DecodedValue::String(std::env::consts::OS.into())
+    );
+    assert_eq!(
+        values["baml.ctx.architecture"],
+        &DecodedValue::String(std::env::consts::ARCH.into())
+    );
+    assert_eq!(
+        values["baml.ctx.is_ci"],
+        &DecodedValue::Bool(baml_env::raw_var("CI").is_some_and(|value| {
+            !matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "" | "0" | "false" | "no" | "off"
+            )
+        }))
+    );
+    assert_eq!(
+        values.get("baml.ctx.agent_harness").copied(),
+        baml_env::agent::detect()
+            .ok()
+            .flatten()
+            .filter(|agent| {
+                !agent.trim().is_empty()
+                    && agent.len() <= 128
+                    && !agent.chars().any(char::is_control)
+            })
+            .map(|agent| DecodedValue::String(agent.into()))
+            .as_ref()
+    );
+}
+
 /// Inspect uploaded/persisted bytes, not the producer's in-memory context.
 pub(super) fn assert_leaf_contexts(
     files: &[proto::RecordingFile],
@@ -78,6 +113,16 @@ pub(super) fn assert_leaf_contexts(
     app_version: Option<&str>,
 ) {
     use proto::span_event::Event;
+    let allowed_ctx = [
+        "baml_version",
+        "app_version",
+        "os",
+        "os_version",
+        "os_distro",
+        "architecture",
+        "is_ci",
+        "agent_harness",
+    ];
     let mut entries = BTreeMap::new();
     let mut completions = BTreeMap::new();
     for section in files
@@ -103,20 +148,35 @@ pub(super) fn assert_leaf_contexts(
                 .map(|version| DecodedValue::String(version.into()))
                 .as_ref()
         );
+        assert_environment_metadata(&values);
         assert_eq!(values["root"], &DecodedValue::String("kept".into()));
         assert_eq!(
             values["text"],
             &DecodedValue::String("quote=\" backslash=\\ newline=\n tab=\t".into())
         );
+        let user_keys: Vec<_> = values
+            .keys()
+            .copied()
+            .filter(|key| match key.strip_prefix("baml.ctx.") {
+                Some(suffix) => {
+                    assert!(
+                        allowed_ctx.contains(&suffix),
+                        "unexpected baml.ctx key: {key}"
+                    );
+                    false
+                }
+                None => true,
+            })
+            .collect();
         for event in &section.events {
             match &event.event {
                 Some(Event::FunctionAnnouncement(entry)) if phase.as_ref() == "entry" => {
-                    assert_eq!(values.len(), 5 + usize::from(app_version.is_some()));
+                    assert_eq!(user_keys, vec!["phase", "remove", "root", "text"]);
                     assert_eq!(values["remove"], &DecodedValue::String("yes".into()));
                     entries.insert(entry.id, id);
                 }
                 Some(Event::FunctionCompletion(done)) if phase.as_ref() == "entry" => {
-                    assert_eq!(values.len(), 5 + usize::from(app_version.is_some()));
+                    assert_eq!(user_keys, vec!["phase", "remove", "root", "text"]);
                     assert_eq!(values["remove"], &DecodedValue::String("yes".into()));
                     completions.insert(done.id, id);
                 }

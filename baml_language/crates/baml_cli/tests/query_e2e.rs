@@ -204,11 +204,11 @@ fn fresh_query_processes_index_once_and_then_only_new_files() {
     assert_eq!(first["outcome"]["unsealed"], false);
 
     // Each `baml run` is its own process, which said how it ended and which
-    // sources it ran.
+    // sources it ran (while omitting OS argv regardless of destination).
     let (code, ended) = query(
         project.path(),
         "SELECT COUNT(*), SUM(status = 'success'), SUM(host = 'baml'),
-           SUM(baml_source_code_content_id IS NOT NULL), SUM(command LIKE '% run main')
+           SUM(baml_source_code_content_id IS NOT NULL), SUM(command IS NULL)
          FROM processes",
     );
     assert_eq!(code, 0, "{ended}");

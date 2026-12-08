@@ -12,10 +12,10 @@ struct System {
     distro: Option<String>,
 }
 
-/// Enrich only the recorded process context, without changing execution context
-/// or the caller's identity/metadata. System probes run at most once, and only
-/// after the engine has selected enabled cloud recording.
-pub(super) fn context(launch: &Context) -> Context {
+/// Enrich the engine's launch/process context with selected system fields,
+/// truthy CI status and detected AI agent harness without changing the caller's
+/// identity or unrelated metadata. System probes run at most once per process.
+pub(crate) fn context(launch: &Context) -> Context {
     static SYSTEM: OnceLock<System> = OnceLock::new();
     launch.with_patch(&collect(SYSTEM.get_or_init(system), baml_env::os_var))
 }

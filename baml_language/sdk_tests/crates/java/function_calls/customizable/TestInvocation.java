@@ -91,13 +91,23 @@ class TestInvocation {
                 final int controls = empty;
                 baml_sdk.host_callable_tests.Fns.call_int_callback(a -> {
                     assertEquals("A", baml_sdk.vendor.trace.Fns.current_context().distinct_id());
-                    var bamlVersion = baml_sdk.vendor.trace.Fns.current_context().metadata().get("baml.ctx.baml_version");
+                    var beforeMetadata = baml_sdk.vendor.trace.Fns.current_context().metadata();
+                    var bamlVersion = beforeMetadata.get("baml.ctx.baml_version");
                     assertNotNull(bamlVersion);
+                    assertNotNull(beforeMetadata.get("baml.ctx.os"));
+                    assertNotNull(beforeMetadata.get("baml.ctx.architecture"));
+                    assertNotNull(beforeMetadata.get("baml.ctx.is_ci"));
                     java.util.function.Function<Long,Long> layerB = b -> {
                         assertEquals("A", baml_sdk.vendor.trace.Fns.current_context().distinct_id());
                         baml_sdk.host_callable_tests.Fns.call_int_callback(c -> {
                             java.util.function.Function<Long,Long> layerD = d -> {
-                                var current = baml_sdk.vendor.trace.Fns.current_context(); assertEquals("C",current.distinct_id()); assertEquals(Map.of("outer",new baml_bridge.Union4.Arm1<String,Long,Double,Boolean>(1L),"inner",new baml_bridge.Union4.Arm1<String,Long,Double,Boolean>(2L),"shared",new baml_bridge.Union4.Arm0<String,Long,Double,Boolean>("C"),"baml.ctx.baml_version",bamlVersion), current.metadata());
+                                var current = baml_sdk.vendor.trace.Fns.current_context(); assertEquals("C",current.distinct_id());
+                                var expectedMetadata = new HashMap<String,baml_bridge.Union4<String,Long,Double,Boolean>>();
+                                beforeMetadata.forEach((k, v) -> { if (k.startsWith("baml.ctx.")) expectedMetadata.put(k, v); });
+                                expectedMetadata.put("outer", new baml_bridge.Union4.Arm1<>(1L));
+                                expectedMetadata.put("inner", new baml_bridge.Union4.Arm1<>(2L));
+                                expectedMetadata.put("shared", new baml_bridge.Union4.Arm0<>("C"));
+                                assertEquals(expectedMetadata, current.metadata());
                                 var active = Invocation.current().orElseThrow();
                                 assertEquals("C", CompletableFuture.completedFuture(1L).thenApplyAsync(active.wrapFunction(value -> baml_sdk.vendor.trace.Fns.current_context().distinct_id())).join());
                                 return d;

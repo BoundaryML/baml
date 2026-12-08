@@ -1,3 +1,5 @@
+const initial_metadata_len = trace.current_context().metadata.length();
+
 class Counts {
     hooks: int,
     bodies: int,
@@ -23,7 +25,7 @@ function decide(
     assert.equal(settings.context.metadata["caller"], "kept");
     settings.context.metadata["snapshot_only"] = "changed";
     assert.equal(trace.current_context().metadata["root"], "inherited");
-    assert.equal(trace.current_context().metadata.length(), 2);
+    assert.equal(trace.current_context().metadata.length(), initial_metadata_len + 1);
     (
         () -> {
             assert.equal(trace.current_context().metadata["hook_local"], "isolated");
@@ -38,7 +40,7 @@ function defaulted(counts: Counts, value: int = resolved_default(counts)) -> int
     assert.equal(trace.current_context().metadata["decision"], "hidden");
     assert.equal(trace.current_context().metadata["caller"], "kept");
     assert.equal(trace.current_context().metadata["root"], "inherited");
-    assert.equal(trace.current_context().metadata.length(), 4);
+    assert.equal(trace.current_context().metadata.length(), initial_metadata_len + 3);
     value
 }
 
@@ -61,7 +63,7 @@ test "declared hooks bind defaults once and isolate context" {
                 ),
                 7,
             );
-            assert.equal(trace.current_context().metadata.length(), 2);
+            assert.equal(trace.current_context().metadata.length(), initial_metadata_len + 1);
         }
     )($trace = trace.context(metadata = { "root": "inherited" }));
     assert.equal(counts.hooks, 2);
@@ -315,8 +317,22 @@ function context_target(value: string) -> trace.Context {
     trace.current_context()
 }
 
+function with_initial_metadata(
+    initial: map<string, string | int | float | bool>,
+    values: map<string, string | int | float | bool>,
+) -> map<string, string | int | float | bool> {
+    let expected: map<string, string | int | float | bool> = {};
+    for (let key in initial.keys()) {
+        expected[key] = initial[key];
+    }
+    for (let key in values.keys()) {
+        expected[key] = values[key];
+    }
+    expected
+}
+
 test "hook options preserve caller context and reservation context wins" {
-    let baml_version = trace.current_context().metadata["baml.ctx.baml_version"];
+    let initial = trace.current_context().metadata;
     (
         () -> {
             let caller = trace.span(inputs = true).context(
@@ -327,37 +343,43 @@ test "hook options preserve caller context and reservation context wins" {
             assert.equal(ordinary.distinct_id, "hook");
             assert.equal(
                 ordinary.metadata,
-                {
-                    "winner": "hook",
-                    "caller": true,
-                    "added": true,
-                    "root": true,
-                    "baml.ctx.baml_version": baml_version,
-                },
+                with_initial_metadata(
+                    initial,
+                    {
+                        "winner": "hook",
+                        "caller": true,
+                        "added": true,
+                        "root": true,
+                    },
+                ),
             );
             let unchanged = context_target("null", $trace = caller);
             assert.equal(unchanged.distinct_id, "caller");
             assert.equal(
                 unchanged.metadata,
-                {
-                    "winner": "caller",
-                    "caller": true,
-                    "root": true,
-                    "removed": true,
-                    "baml.ctx.baml_version": baml_version,
-                },
+                with_initial_metadata(
+                    initial,
+                    {
+                        "winner": "caller",
+                        "caller": true,
+                        "root": true,
+                        "removed": true,
+                    },
+                ),
             );
             let reserved = context_target("options", $trace = caller.reserve());
             assert.equal(reserved.distinct_id, "caller");
             assert.equal(
                 reserved.metadata,
-                {
-                    "winner": "caller",
-                    "caller": true,
-                    "added": true,
-                    "root": true,
-                    "baml.ctx.baml_version": baml_version,
-                },
+                with_initial_metadata(
+                    initial,
+                    {
+                        "winner": "caller",
+                        "caller": true,
+                        "added": true,
+                        "root": true,
+                    },
+                ),
             );
         }
     )($trace = trace.context(metadata = { "root": true, "removed": true }));

@@ -321,9 +321,35 @@ describe.runIf(isTestRuntime('node'))('invocation_options_typescript_only', () =
   });
 });
 
+const ALLOWED_SYSTEM_CTX_KEYS = new Set([
+  'baml.ctx.baml_version',
+  'baml.ctx.app_version',
+  'baml.ctx.os',
+  'baml.ctx.os_version',
+  'baml.ctx.os_distro',
+  'baml.ctx.architecture',
+  'baml.ctx.is_ci',
+  'baml.ctx.agent_harness',
+]);
+
 function expectMetadata(actual: Record<string, unknown>, expected: Record<string, unknown>) {
-  const version = actual["baml.ctx.baml_version"];
+  const version = actual['baml.ctx.baml_version'];
   expect(version).toEqual(expect.any(String));
-  expect(version).not.toBe("");
-  expect(actual).toEqual({ ...expected, "baml.ctx.baml_version": version });
+  expect(version).not.toBe('');
+  if (isTestRuntime('node')) {
+    expect(actual['baml.ctx.os']).toEqual(expect.any(String));
+    expect(actual['baml.ctx.os']).not.toBe('');
+    expect(actual['baml.ctx.architecture']).toEqual(expect.any(String));
+    expect(actual['baml.ctx.architecture']).not.toBe('');
+    expect(actual['baml.ctx.is_ci']).toEqual(expect.any(Boolean));
+  }
+  const authored: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(actual)) {
+    if (key.startsWith('baml.ctx.')) {
+      expect(ALLOWED_SYSTEM_CTX_KEYS.has(key)).toBe(true);
+    } else {
+      authored[key] = value;
+    }
+  }
+  expect(authored).toEqual(expected);
 }
