@@ -516,7 +516,8 @@ func (r *Reader) Node(n *TypeNode, depth int) any {
 			return nil
 		}
 		return r.Node(n.Members[i], depth+1)
-	case "unknown", "interface":
+	// erased: library to host, the self-describing form (README).
+	case "unknown", "interface", "erased":
 		return r.Any(depth)
 	case "host_value":
 		return r.HostValue()

@@ -259,7 +259,7 @@ func (n *TypeNode) holdsHandles(p *Program, seen map[uint32]bool) bool {
 		return false
 	}
 	switch n.Kind {
-	case "function", "future", "unknown", "interface":
+	case "function", "future", "unknown", "interface", "erased":
 		return true
 	case "class":
 		if n.ID == nil || int(*n.ID) >= len(p.lib.desc.Types) {
