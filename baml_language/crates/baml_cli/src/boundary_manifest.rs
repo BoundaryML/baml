@@ -105,6 +105,8 @@ pub(crate) struct ExportPlan {
     names: Vec<String>,
     /// Per export: the qualified name of the class of a method.
     method_of: Vec<Option<String>>,
+    /// Per export: the `implements` block a method comes from, if any.
+    impls: Vec<Option<ImplExport>>,
     /// Root-package functions left out, with the reason.
     not_exported: Vec<(String, String)>,
     /// Functions of other packages left out, by reason (counts).
@@ -112,6 +114,29 @@ pub(crate) struct ExportPlan {
     root_package: String,
     coverage: Json,
 }
+
+/// An export that is a method of an `implements` block on a class: the
+/// rule (an index into `linked.impl_rules`), the method's name, and whether
+/// the body is the interface's default (one body per interface, compiled
+/// against the frame `[Self, interface arguments.., own type parameters..]`;
+/// the library binds that frame per implementor).
+#[derive(Clone)]
+struct ImplExport {
+    rule: usize,
+    method: String,
+    default: bool,
+}
+
+/// One export candidate: `(group, function, qualified name, describe name,
+/// class, implements)`.
+type Candidate = (
+    u8,
+    FuncId,
+    String,
+    String,
+    Option<String>,
+    Option<ImplExport>,
+);
 
 /// The reasons a function is left out.
 const WHY_LLM: &str = "an LLM function: the native runtime does not run LLM calls yet";
@@ -137,6 +162,126 @@ fn type_path(linked: &LinkedMirProgram, tid: TypeDefId) -> String {
         local
     } else {
         format!("{}.{local}", linked.package(*pkg).display_name)
+    }
+}
+
+/// The class of an `implements` rule whose implementor is a class with its
+/// own type parameters in order (`C<T0, T1..>`): the methods of such a
+/// block take the class's type parameters, like its own methods.
+fn impl_class(rule: &baml_bcu::mir::ImplRule) -> Option<TypeDefId> {
+    match &rule.for_ty_pattern {
+        TyTemplate::Class(tid, args)
+            if args.len() == rule.generic_arity
+                && args
+                    .iter()
+                    .enumerate()
+                    .all(|(i, a)| matches!(a, TyTemplate::TypeArgRef(j) if *j as usize == i)) =>
+        {
+            Some(*tid)
+        }
+        _ => None,
+    }
+}
+
+/// The names of an `implements` rule's type parameters, from a method it
+/// provides (`T0`, `T1`.. when it provides none).
+fn impl_param_names(linked: &LinkedMirProgram, rule: &baml_bcu::mir::ImplRule) -> Vec<String> {
+    let written = rule.methods.first().and_then(|(_, f)| {
+        let sig = linked.func(*f).1.body.signature.as_ref()?;
+        (sig.type_param_names.len() >= rule.generic_arity).then(|| {
+            sig.type_param_names[..rule.generic_arity]
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+        })
+    });
+    written.unwrap_or_else(|| (0..rule.generic_arity).map(|i| format!("T{i}")).collect())
+}
+
+/// A type as BAML writes it, with `describe`'s qualified names (no package
+/// for the root package's types) and `names` for the frame's slots: for
+/// export names such as `<Crate<T> as Into<T>>.into`.
+fn type_text(linked: &LinkedMirProgram, t: &TyTemplate, names: &[String]) -> String {
+    let all = |ts: &[TyTemplate], sep: &str| {
+        ts.iter()
+            .map(|t| type_text(linked, t, names))
+            .collect::<Vec<_>>()
+            .join(sep)
+    };
+    let named = |id: TypeDefId, args: &[TyTemplate]| {
+        let path = type_path(linked, id);
+        if args.is_empty() {
+            path
+        } else {
+            format!("{path}<{}>", all(args, ", "))
+        }
+    };
+    match t {
+        TyTemplate::Null => "null".to_string(),
+        TyTemplate::Bool => "bool".to_string(),
+        TyTemplate::Int => "int".to_string(),
+        TyTemplate::Float => "float".to_string(),
+        TyTemplate::String => "string".to_string(),
+        TyTemplate::Uint8Array => "uint8array".to_string(),
+        TyTemplate::Bigint => "bigint".to_string(),
+        TyTemplate::Unknown => "unknown".to_string(),
+        TyTemplate::Never => "never".to_string(),
+        TyTemplate::Type => "type".to_string(),
+        TyTemplate::TypeArgRef(i) => names
+            .get(*i as usize)
+            .cloned()
+            .unwrap_or_else(|| format!("T{i}")),
+        TyTemplate::Class(id, args) => named(*id, args),
+        TyTemplate::Interface(id, args, _) => named(*id, args),
+        TyTemplate::Enum(id) | TyTemplate::TypeAlias(id) => type_path(linked, *id),
+        TyTemplate::List(i) => format!("{}[]", type_text(linked, i, names)),
+        TyTemplate::Map { key, value } => format!(
+            "map<{}, {}>",
+            type_text(linked, key, names),
+            type_text(linked, value, names)
+        ),
+        TyTemplate::Union(ts) => all(ts, " | "),
+        TyTemplate::Tuple(ts) => format!("({})", all(ts, ", ")),
+        // Literals, functions, futures, projections: not seen as an
+        // implementor or an interface argument in practice.
+        _ => "_".to_string(),
+    }
+}
+
+/// An implementation method's `describe` name, qualified name and class:
+/// `<Class as Interface>.method`, with the class's type parameters and the
+/// interface's arguments (`<Num as Into<string>>.into`). Names stay unique:
+/// a class's own `speak` is `Dog.speak`, its `Animal` one `<Dog as
+/// Animal>.speak`. Err: the name shown and why it is left out, for an
+/// implementor that is not a class with its own type parameters in order.
+#[allow(clippy::type_complexity)]
+fn impl_names(
+    linked: &LinkedMirProgram,
+    rule_index: usize,
+    method: &str,
+) -> Result<(String, String, Option<String>), (String, String)> {
+    let (_, rule) = &linked.impl_rules[rule_index];
+    let names = impl_param_names(linked, rule);
+    let iface = type_text(
+        linked,
+        &TyTemplate::Interface(
+            rule.interface,
+            rule.interface_args.clone().into(),
+            Default::default(),
+        ),
+        &names,
+    );
+    let implementor = type_text(linked, &rule.for_ty_pattern, &names);
+    let name = format!("<{implementor} as {iface}>.{method}");
+    match impl_class(rule) {
+        Some(class) => Ok((name.clone(), name, Some(type_path(linked, class)))),
+        None => Err((
+            name,
+            format!(
+                "an implementation for `{implementor}`: only a class with its own type \
+                 parameters in order (`C<T>`) has a host class to carry the method"
+            ),
+        )),
     }
 }
 
@@ -198,13 +343,21 @@ pub(crate) fn plan_exports(linked: &LinkedMirProgram) -> ExportPlan {
         types: Vec::new(),
         names: Vec::new(),
         method_of: Vec::new(),
+        impls: Vec::new(),
         not_exported: Vec::new(),
         others_left_out: HashMap::new(),
         root_package: linked.package(root).display_name.to_string(),
         coverage: coverage(linked),
     };
     let mut unimplemented = UnimplementedReach::new(linked);
-    let mut ordered: Vec<(u8, FuncId, String, String, Option<String>)> = Vec::new();
+    let mut ordered: Vec<Candidate> = Vec::new();
+    // The rule of every method an `implements` block provides.
+    let impl_of: HashMap<FuncId, usize> = linked
+        .impl_rules
+        .iter()
+        .enumerate()
+        .flat_map(|(ri, (_, r))| r.methods.iter().map(move |(_, f)| (*f, ri)))
+        .collect();
     for pkg_idx in packages {
         let pkg = linked.package(pkg_idx);
         let is_root = pkg_idx == root;
@@ -223,8 +376,39 @@ pub(crate) fn plan_exports(linked: &LinkedMirProgram) -> ExportPlan {
             if !callable {
                 continue;
             }
-            let Some((name, qualified, method_of)) = names_of(linked, fid) else {
+            let mut impl_export = None;
+            let names = if let Some(&ri) = impl_of.get(&fid) {
+                let FuncKey::ImplMethod { name: m, .. } = &lf.key else {
+                    continue;
+                };
+                match impl_names(linked, ri, m.as_str()) {
+                    Ok(n) => {
+                        impl_export = Some(ImplExport {
+                            rule: ri,
+                            method: m.to_string(),
+                            default: false,
+                        });
+                        Some(n)
+                    }
+                    Err((shown, why)) => {
+                        if is_root {
+                            plan.not_exported.push((shown, why));
+                        } else {
+                            *plan.others_left_out.entry(WHY_IMPL_PATTERN).or_default() += 1;
+                        }
+                        continue;
+                    }
+                }
+            } else {
+                names_of(linked, fid)
+            };
+            let Some((name, qualified, method_of)) = names else {
                 continue;
+            };
+            // Another package's implementation is selected by its class.
+            let selected_as = match (&impl_export, &method_of) {
+                (Some(ie), Some(class_q)) => format!("{class_q}.{}", ie.method),
+                _ => qualified.clone(),
             };
             let left_out = |plan: &mut ExportPlan, why: &'static str| {
                 if is_root {
@@ -233,7 +417,7 @@ pub(crate) fn plan_exports(linked: &LinkedMirProgram) -> ExportPlan {
                     *plan.others_left_out.entry(why).or_default() += 1;
                 }
             };
-            if !is_root && (is_private(&qualified) || !select.takes(&qualified)) {
+            if !is_root && (is_private(&selected_as) || !select.takes(&selected_as)) {
                 continue;
             }
             if qualified.contains('@') {
@@ -277,14 +461,81 @@ pub(crate) fn plan_exports(linked: &LinkedMirProgram) -> ExportPlan {
                 (true, true) => 1,
                 _ => 2,
             };
-            ordered.push((group, fid, qualified, name, method_of));
+            ordered.push((group, fid, qualified, name, method_of, impl_export));
+        }
+    }
+    // Default methods: the interface's body, once per implementing class
+    // that does not write its own.
+    for (ri, (rpkg, rule)) in linked.impl_rules.iter().enumerate() {
+        let LocalTypeDecl::Interface(decl) = &linked.type_def(rule.interface).1.decl else {
+            continue;
+        };
+        if decl.structural_default.is_some() {
+            continue;
+        }
+        let is_root = *rpkg == root;
+        if !is_root
+            && (!export_others
+                || matches!(
+                    linked.package(*rpkg).kind,
+                    PackageKind::Language(baml_db::LangPackage::Ai)
+                ))
+        {
+            continue;
+        }
+        for m in &decl.methods {
+            let Some(fid) = m.default else {
+                continue;
+            };
+            if rule.methods.iter().any(|(n, _)| n == &m.name) {
+                continue;
+            }
+            let (name, method_of) = match impl_names(linked, ri, m.name.as_str()) {
+                Ok((name, _, method_of)) => (name, method_of),
+                Err((shown, why)) => {
+                    if is_root {
+                        plan.not_exported.push((shown, why));
+                    }
+                    continue;
+                }
+            };
+            let class_q = method_of.clone().unwrap_or_default();
+            let selected_as = format!("{class_q}.{}", m.name);
+            if !is_root && (is_private(&selected_as) || !select.takes(&selected_as)) {
+                continue;
+            }
+            if !matches!(linked.func(fid).1.body.kind, MirFunctionKind::Bytecode(_)) {
+                continue;
+            }
+            if let Some(builtin) = unimplemented.reach(fid) {
+                if is_root {
+                    plan.not_exported.push((
+                        name.clone(),
+                        format!(
+                            "not available natively: reaches `{builtin}`, which the native \
+                             runtime does not implement"
+                        ),
+                    ));
+                } else {
+                    *plan.others_left_out.entry(WHY_UNIMPLEMENTED).or_default() += 1;
+                }
+                continue;
+            }
+            let group = if is_root { 1 } else { 2 };
+            let impl_export = Some(ImplExport {
+                rule: ri,
+                method: m.name.to_string(),
+                default: true,
+            });
+            ordered.push((group, fid, name.clone(), name, method_of, impl_export));
         }
     }
     ordered.sort_by_key(|e| e.0);
-    for (_, fid, qualified, name, method_of) in ordered {
+    for (_, fid, qualified, name, method_of, impl_export) in ordered {
         plan.funcs.push((fid, qualified));
         plan.names.push(name);
         plan.method_of.push(method_of);
+        plan.impls.push(impl_export);
     }
     plan.types = type_roots(linked, &plan.funcs);
     if let Some(path) = baml_env::os_var(PLAN_OUT_ENV) {
@@ -1048,6 +1299,79 @@ fn mentions_type_arg(t: &TyTemplate) -> bool {
     }
 }
 
+/// The `impl` facts of an implementation method's manifest entry:
+/// `{"interface": tpl, "args": [tpl..], "method": name, "default": bool}`.
+/// A default method's body is the interface's, compiled against the frame
+/// `[Self, interface arguments.., own type parameters..]`; its entry also
+/// carries `"frame"`, that frame as templates over the export's own type
+/// parameters (the class's, then the method's own), which the library
+/// substitutes into the signature and passes as the type arguments; and
+/// `type_params` and the bounds become the export's (the implementation's).
+fn impl_facts(linked: &LinkedMirProgram, j: &mut Json, fid: FuncId, ie: &ImplExport) {
+    let (_, rule) = &linked.impl_rules[ie.rule];
+    j["impl"] = json!({
+        "interface": template_json(
+            linked,
+            &TyTemplate::Interface(rule.interface, Default::default(), Default::default()),
+        ),
+        "args": rule
+            .interface_args
+            .iter()
+            .map(|t| template_json(linked, t))
+            .collect::<Vec<_>>(),
+        "method": ie.method,
+        "default": ie.default,
+    });
+    if !ie.default {
+        return;
+    }
+    let Some(sig) = &linked.func(fid).1.body.signature else {
+        return;
+    };
+    let arity = rule.generic_arity;
+    let bound = 1 + rule.interface_args.len();
+    let own = sig.type_param_names.len().saturating_sub(bound);
+    let mut frame = vec![template_json(linked, &rule.for_ty_pattern)];
+    frame.extend(rule.interface_args.iter().map(|t| template_json(linked, t)));
+    frame.extend((0..own).map(|k| json!({"k": "tp", "i": arity + k})));
+    j["impl"]["frame"] = json!(frame);
+    let mut names = impl_param_names(linked, rule);
+    names.extend(
+        sig.type_param_names[bound.min(sig.type_param_names.len())..]
+            .iter()
+            .map(ToString::to_string),
+    );
+    j["type_params"] = json!(names);
+    // The implementation's bounds on the class's parameters; the method's
+    // own parameters keep none (their bounds are over the default's frame).
+    let mut bounds: Vec<Vec<Json>> = rule
+        .generic_param_bounds
+        .iter()
+        .map(|slot| {
+            slot.iter()
+                .map(|b| {
+                    json!({
+                        "iface": template_json(
+                            linked,
+                            &TyTemplate::Interface(b.interface, Default::default(), Default::default()),
+                        ),
+                        "args": b.args.iter().map(|t| template_json(linked, t)).collect::<Vec<_>>(),
+                        "assoc": b
+                            .assoc
+                            .iter()
+                            .map(|(n, t)| json!([n.as_str(), template_json(linked, t)]))
+                            .collect::<Vec<_>>(),
+                    })
+                })
+                .collect()
+        })
+        .collect();
+    bounds.resize(arity + own, Vec::new());
+    if let Some(g) = j.get_mut("generic") {
+        g["bounds"] = json!(bounds);
+    }
+}
+
 /// The manifest JSON for the export plan (see `bex2_boundary::manifest`).
 pub(crate) fn manifest_json(linked: &LinkedMirProgram, plan: &ExportPlan) -> String {
     let total = linked.funcs.len();
@@ -1113,6 +1437,9 @@ pub(crate) fn manifest_json(linked: &LinkedMirProgram, plan: &ExportPlan) -> Str
                     });
                 }
             }
+            if let Some(ie) = &plan.impls[i] {
+                impl_facts(linked, &mut j, *fid, ie);
+            }
             j
         })
         .collect();
@@ -1173,6 +1500,8 @@ pub(crate) fn manifest_json(linked: &LinkedMirProgram, plan: &ExportPlan) -> Str
 
 /// Why a function of another package was left out: it reaches an
 /// unimplemented builtin.
+const WHY_IMPL_PATTERN: &str =
+    "a method of an implementation for a type that is not a class with its own type parameters";
 const WHY_UNIMPLEMENTED: &str = "reaches a builtin the native runtime does not implement";
 
 /// The first `rust function` the native runtime does not implement that a

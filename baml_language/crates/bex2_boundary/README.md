@@ -90,7 +90,10 @@ instance of it with them. It leaves out, and lists with the reason in
   LLM calls yet);
 - `rust function` declarations (the compiler makes no call entry for them);
 - functions that surely reach a builtin the native runtime does not
-  implement (they would panic when called).
+  implement (they would panic when called);
+- methods of an `implements` block whose implementor is not a class with
+  its own type parameters in order (`implements Robot for int`,
+  `implements Robot for Crate<int>`): there is no host class to carry them.
 
 An interface-typed or `unknown` parameter takes any value the library can
 check at run time; it refuses an instance of a generic class sent there
@@ -284,6 +287,23 @@ that class: a host keys functions by `id`, and resolves a method by
 by id only; nothing in it resolves names.)
 An instance method's first parameter is `self`, sent in its typed form (a
 handle for an opaque class).
+
+The methods of a class's `implements` blocks are exported too, each as its
+own function named `<Class as Interface>.method` with `describe`'s
+qualified names, the class's type parameters and the interface's arguments
+(`<Dog as Animal>.speak`, `<Num as Into<string>>.into`, `<Crate<T> as
+Into<T>>.into`, `<baml.net.TcpStream as baml.io.Read>.read`). Names stay
+unique: a class's own `speak` is `Dog.speak`, its `Animal` one `<Dog as
+Animal>.speak`, and two interfaces giving `speak` give two names. No host
+parses the name: such an entry also carries `"class"` (the type id, as
+`method_of`), `"method"` (the method's name), `"interface"` (the interface
+as `describe` writes a type, with `"args"`, its type arguments) and
+`"default": true` when the body is the interface's default method. A
+default method is exported once per class that does not write its own; its
+`self` is that class. A generic implementor's methods take the class's type
+parameters and are instantiated like any method of a generic class. Which
+of these BAML calls without `upcast` (`dog.speak()`) is the SDK's to work
+out from these fields.
 
 ## Handles
 

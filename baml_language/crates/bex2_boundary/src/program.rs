@@ -224,6 +224,38 @@ pub struct Function {
     /// Per frame slot, the interface bounds a type argument must satisfy
     /// (empty for a function that is not generic, and for a derived one).
     pub bounds: Vec<Vec<Bound>>,
+    /// A method of an `implements` block on a class.
+    pub implements: Option<ImplOf>,
+    /// A default method's frame (`[Self, interface arguments.., own type
+    /// parameters..]`) over this function's own type parameters: the type
+    /// arguments its `trampoline` takes, after substituting the host's.
+    pub frame: Option<Vec<Ty>>,
+}
+
+impl Function {
+    /// The type arguments a call passes to the trampoline when they are
+    /// fixed: a derived function's, or a default method's frame on a class
+    /// with no type parameters.
+    pub fn fixed_type_args(&self) -> Option<&[Ty]> {
+        match (&self.instance_of, &self.frame) {
+            (Some((_, tys)), _) => Some(tys),
+            (None, Some(frame)) if self.type_params == 0 => Some(frame),
+            _ => None,
+        }
+    }
+}
+
+/// The `implements` block a method comes from: `describe` lists the class
+/// (`method_of`), the method's name, the interface with its arguments, and
+/// whether the body is the interface's default.
+#[derive(Clone, Debug)]
+pub struct ImplOf {
+    /// `Ty::Interface`, or `Ty::Erased` when the program has no run-time
+    /// object for the interface.
+    pub interface: Ty,
+    pub args: Vec<Ty>,
+    pub method: String,
+    pub default: bool,
 }
 
 /// One interface bound of a type parameter: `T extends Iface<args, Name =
@@ -382,6 +414,34 @@ impl Program {
             let method_of = facts
                 .and_then(|m| m.method_of.as_deref())
                 .and_then(|q| b.class_by_qualified_name(q));
+            let implements = facts.and_then(|m| m.implements.as_ref());
+            // A default method: its signature is over the interface's frame;
+            // the export's is that frame substituted.
+            let frame: Option<Vec<Ty>> = implements
+                .and_then(|i| i.frame.as_ref())
+                .map(|fr| fr.iter().map(|t| b.template_json(t)).collect());
+            if let Some(fr) = &frame {
+                for t in &mut param_tys {
+                    *t = Program::substitute(t, fr);
+                }
+                returns = Program::substitute(&returns, fr);
+                throws = Program::substitute(&throws, fr);
+                // The default's `self` is typed as the interface; here it is
+                // the implementing class (`Self`, the frame's first slot).
+                let is_self = params
+                    .first()
+                    .is_some_and(|p| unsafe { raw_str(p.name_ptr, p.name_len) } == "self");
+                if let (true, Some(slot), Some(this)) = (is_self, param_tys.first_mut(), fr.first())
+                {
+                    *slot = this.clone();
+                }
+            }
+            let implements = implements.map(|i| ImplOf {
+                interface: b.template_json(&i.interface),
+                args: i.args.iter().map(|t| b.template_json(t)).collect(),
+                method: i.method.clone(),
+                default: i.default,
+            });
             let bounds: Vec<Vec<Bound>> = facts
                 .and_then(|m| m.generic.as_ref())
                 .map(|g| {
@@ -439,6 +499,8 @@ impl Program {
                 trampoline: f.trampoline,
                 instance_of: None,
                 bounds,
+                implements,
+                frame,
             });
         }
         b.finish_pending();

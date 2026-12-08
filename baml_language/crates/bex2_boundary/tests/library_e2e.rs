@@ -76,6 +76,15 @@ fn fixture(name: &str) -> PathBuf {
 /// Runs `baml pack --native --shared` on `source` (a file) into a library
 /// named `lib<name>`; returns the library path and the command's output.
 fn pack_with(name: &str, source: &Path, extra: &[OsString]) -> (PathBuf, std::process::Output) {
+    pack_with_env(name, source, extra, &[])
+}
+
+fn pack_with_env(
+    name: &str,
+    source: &Path,
+    extra: &[OsString],
+    env: &[(&str, &str)],
+) -> (PathBuf, std::process::Output) {
     let target = workspace_target();
     let cli = env_path("BAML_CLI", target.join("baml-cli"));
     let boundary = env_path("BAML_BOUNDARY_LIB", target.join("libbex2_boundary.a"));
@@ -116,6 +125,7 @@ fn pack_with(name: &str, source: &Path, extra: &[OsString]) -> (PathBuf, std::pr
         .args(extra)
         .env("DO_NOT_TRACK", "1")
         .env("BAML_TELEMETRY", "off")
+        .envs(env.iter().copied())
         .output()
         .expect("run baml-cli");
     (out, res)
@@ -3856,4 +3866,187 @@ fn io_two_hundred_concurrent_http_calls() {
     );
     let s = h.stats();
     assert_eq!(s["calls_in_flight"], 0, "{s}");
+}
+
+// ============================================================================
+// Methods of interface implementations
+// ============================================================================
+
+/// `library_ifaces.baml`, with `baml.net.TcpStream`'s methods exported too.
+fn ifaces_host() -> Arc<Host> {
+    static HOST: OnceLock<Arc<Host>> = OnceLock::new();
+    Arc::clone(HOST.get_or_init(|| {
+        let (path, res) = pack_with_env(
+            "lib_ifaces",
+            &fixture("library_ifaces.baml"),
+            &[],
+            &[(
+                "BAML_BOUNDARY_EXPORT_PACKAGES",
+                "baml.spawn.CancelToken,baml.net.TcpStream",
+            )],
+        );
+        assert!(
+            res.status.success(),
+            "pack lib_ifaces failed:\n{}",
+            String::from_utf8_lossy(&res.stderr)
+        );
+        Host::load(&path, true)
+    }))
+}
+
+/// Each implementation is its own export, named `<Class as Interface>.method`
+/// next to the class's own methods, with its parts as fields; a default
+/// method is exported once per class that does not write its own.
+#[test]
+fn interface_methods_are_exported_with_their_parts() {
+    let h = ifaces_host();
+    let f = |n: &str| h.func_json(h.id(n)).clone();
+    let dog = h.type_id("Dog");
+    let animal = h.type_id("Animal");
+    let own = f("Dog.speak");
+    assert!(own.get("interface").is_none(), "{own}");
+    let speak = f("<Dog as Animal>.speak");
+    assert_eq!(speak["class"], dog);
+    assert_eq!(speak["method_of"], dog);
+    assert_eq!(speak["method"], "speak");
+    assert_eq!(
+        speak["interface"],
+        json!({"kind": "interface", "id": animal, "name": "Animal", "args": []})
+    );
+    assert!(speak.get("default").is_none(), "{speak}");
+    let greet = f("<Dog as Animal>.greet");
+    assert_eq!(greet["default"], true);
+    assert_eq!(greet["type_params"], 0);
+    assert_eq!(greet["params"][0]["type"]["id"], dog);
+    // Cyborg writes its own `greet`: no default for it.
+    assert!(f("<Cyborg as Animal>.greet").get("default").is_none());
+    assert_eq!(f("<Cyborg as Robot>.speak")["interface"]["name"], "Robot");
+    // One generic interface, two implementations on one class.
+    assert_eq!(
+        f("<Num as Into<string>>.into")["interface"]["args"],
+        json!([{"kind": "string"}])
+    );
+    assert_eq!(
+        f("<Num as Into<int>>.into")["returns"],
+        json!({"kind": "int"})
+    );
+    // A generic implementor takes the class's type parameters.
+    let into = f("<Crate<T> as Into<T>>.into");
+    assert_eq!(into["type_params"], 1);
+    assert_eq!(
+        into["interface"]["args"],
+        json!([{"kind": "erased", "type_param": 0}])
+    );
+    let cgreet = f("<Crate<T> as Animal>.greet");
+    assert_eq!(
+        (cgreet["type_params"].clone(), cgreet["default"].clone()),
+        (json!(1), json!(true))
+    );
+    // A standard-library class.
+    assert_eq!(
+        f("<baml.net.TcpStream as baml.io.Write>.write")["default"],
+        true
+    );
+    assert!(
+        h.ids
+            .contains_key("<baml.net.TcpStream as baml.io.Read>.read")
+    );
+    // Left out, with the pattern named: an implementor that is not a class,
+    // and a narrower pattern.
+    let left: Vec<(String, String)> = h.describe["not_exported"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e["name"].as_str().unwrap().to_string(),
+                e["reason"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    for name in ["<int as Robot>.speak", "<Crate<int> as Robot>.speak"] {
+        let (_, why) = left
+            .iter()
+            .find(|(n, _)| n == name)
+            .unwrap_or_else(|| panic!("{name} not listed as left out: {left:?}"));
+        assert!(
+            why.contains("only a class with its own type parameters"),
+            "{why}"
+        );
+    }
+    assert!(!h.ids.contains_key("<int as Robot>.speak"));
+}
+
+/// The own method, each interface's implementation and the defaults all
+/// run, from the host, on a class passed by its fields.
+#[test]
+fn interface_methods_are_called() {
+    let h = ifaces_host();
+    let text = |name: &str, args: Vec<u8>| returned_text_of(&h.sync(name, &args));
+    let dog = || W::new().arg().str("rex");
+    assert_eq!(text("Dog.speak", dog().bytes()), "own rex");
+    assert_eq!(text("<Dog as Animal>.speak", dog().bytes()), "woof rex");
+    assert_eq!(
+        text("<Dog as Animal>.greet", dog().arg().str("ann").bytes()),
+        "hello ann, woof rex"
+    );
+    let cy = || W::new().arg().i64(7);
+    assert_eq!(text("<Cyborg as Animal>.speak", cy().bytes()), "animal 7");
+    assert_eq!(text("<Cyborg as Robot>.speak", cy().bytes()), "beep 7");
+    assert_eq!(
+        text("<Cyborg as Animal>.greet", cy().arg().str("ann").bytes()),
+        "cyborg greets ann"
+    );
+    assert_eq!(text("<Num as Into<string>>.into", int_arg(4)), "n=4");
+    assert_eq!(
+        h.sync("<Num as Into<int>>.into", &int_arg(4)),
+        (RETURNED, i64b(40))
+    );
+    // A generic implementor, instantiated like any method of a generic
+    // class; its default method too (`Self` = `Crate<string>`).
+    let (into, entry) = h.instantiate("<Crate<T> as Into<T>>.into", r#"[{"kind":"int"}]"#);
+    assert_eq!(entry["returns"], json!({"kind": "int"}));
+    assert_eq!(entry["interface"]["args"], json!([{"kind": "int"}]));
+    assert_eq!(h.sync_id(into, &int_arg(5)), (RETURNED, i64b(5)));
+    let (greet, entry) = h.instantiate("<Crate<T> as Animal>.greet", r#"[{"kind":"string"}]"#);
+    assert_eq!(entry["default"], true);
+    assert_eq!(
+        returned_text_of(&h.sync_id(greet, &W::new().arg().str("x").arg().str("bo").bytes())),
+        "hello bo, crate"
+    );
+}
+
+/// `TcpStream.read` (its `baml.io.Read` block) and `write` (the default of
+/// `baml.io.Write`) called directly on a live connection.
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn tcp_stream_read_and_write_from_the_host() {
+    let h = ifaces_host();
+    let echo = real_io::tcp_echo_server();
+    let s = h.handle_from("tcp_open", &real_io::str_args(&[&echo]));
+    // `write(data: string | uint8array)`: member 0 (string) in canonical order.
+    let w = W::new().arg().u64(s).arg().u8(16).u32(0).str("ping");
+    assert_eq!(
+        h.sync("<baml.net.TcpStream as baml.io.Write>.write", &w.bytes()),
+        (RETURNED, i64b(4))
+    );
+    let r = h.sync(
+        "<baml.net.TcpStream as baml.io.Read>.read",
+        &W::new().arg().u64(s).arg().i64(64).bytes(),
+    );
+    assert_eq!(r.0, RETURNED, "{}", String::from_utf8_lossy(&r.1));
+    assert!(r.1.ends_with(b"ping"), "{:?}", r.1);
+    assert_eq!(h.release(s), OK);
+}
+
+fn returned_text_of(r: &(u32, Vec<u8>)) -> String {
+    assert_eq!(
+        r.0,
+        RETURNED,
+        "status {}: {}",
+        r.0,
+        String::from_utf8_lossy(&r.1)
+    );
+    let n = u32::from_le_bytes(r.1[..4].try_into().unwrap()) as usize;
+    String::from_utf8(r.1[4..4 + n].to_vec()).unwrap()
 }
