@@ -3,19 +3,16 @@
 pub mod bindings;
 mod glue;
 
-use std::{fmt::Write as _, ptr::NonNull, str::FromStr as _};
+use std::{fmt::Write as _, str::FromStr as _};
 
-use baml_native_rt::{
-    BigInt as RtBigInt, Map, RawVal,
-    heap::{ClassObject, InstanceObject, LangPackage, ObjectLayout, PackageKind, ThinPtr},
-};
+use baml_native_rt::{BigInt as RtBigInt, ValueKind};
 use indexmap::IndexMap;
 use num_bigint::BigInt;
 use time::{Date, Month, OffsetDateTime, macros::date};
 use toml_edit::{DocumentMut, Item, TableLike};
 
 use crate::bindings::{
-    Any, GcThrow, Root, Scope, Str,
+    Any, Gc, GcThrow, Ref, Root, Str,
     errors::InvalidArgument,
     time::{PlainDate, PlainDateTime, PlainTime, ZonedDateTime},
     toml::{ParseError, Table},
@@ -31,34 +28,34 @@ pub struct Natives;
 
 impl crate::bindings::toml::Table::Rust for Natives {
     fn _to_string_impl<'s>(
-        cx: &mut Scope<'s>,
+        gc: &mut Gc<'s>,
         this: Root<'s, Table::Instance>,
     ) -> Result<Root<'s, Str>, GcThrow<'s, Root<'s, InvalidArgument::Instance>>> {
-        let table_val = cx.raw_value(&this);
-        match serialize_toml_table(cx, table_val) {
-            Ok(text) => Ok(cx.alloc_str(&text)),
+        let serialized = serialize_toml_table(gc.as_ref(&this).into_any());
+        match serialized {
+            Ok(text) => Ok(gc.alloc_str(&text)),
             Err(message) => Err(GcThrow::Error(
-                cx.root_owned(InvalidArgument::Owned { message }),
+                gc.alloc_owned(InvalidArgument::Owned { message }),
             )),
         }
     }
 
     fn parse<'s>(
-        cx: &mut Scope<'s>,
+        gc: &mut Gc<'s>,
         s: Root<'s, Str>,
     ) -> Result<Root<'s, Table::Instance>, GcThrow<'s, Root<'s, ParseError::Instance>>> {
-        let input = cx.str_as_str(&s).to_owned();
+        let input = gc.str(&s).to_owned();
         let table = match ::toml::Table::from_str(&input) {
             Ok(t) => t,
             Err(e) => {
-                return Err(GcThrow::Error(cx.root_owned(ParseError::Owned {
+                return Err(GcThrow::Error(gc.alloc_owned(ParseError::Owned {
                     message: e.to_string(),
                 })));
             }
         };
 
-        convert_toml_table(cx, table, Some(&input))
-            .map_err(|message| GcThrow::Error(cx.root_owned(ParseError::Owned { message })))
+        convert_toml_table(gc, table, Some(&input))
+            .map_err(|message| GcThrow::Error(gc.alloc_owned(ParseError::Owned { message })))
     }
 }
 
@@ -66,58 +63,49 @@ impl crate::bindings::toml::Table::Rust for Natives {
 // Parsing (`toml::Value` -> BAML `Value`)
 // ============================================================================
 
-fn convert_toml_value<'s>(
-    cx: &mut Scope<'s>,
-    value: ::toml::Value,
-) -> Result<Root<'s, Any>, String> {
+fn convert_toml_value<'s>(gc: &mut Gc<'s>, value: ::toml::Value) -> Result<Root<'s, Any>, String> {
     match value {
-        ::toml::Value::String(s) => {
-            let rooted = cx.alloc_str(&s);
-            let raw = cx.raw_value(&rooted);
-            Ok(cx.root_value(raw))
-        }
-        ::toml::Value::Integer(i) => Ok(cx.root_value(RawVal::int(i))),
-        ::toml::Value::Float(f) => Ok(cx.root_value(RawVal::float(f))),
-        ::toml::Value::Boolean(b) => Ok(cx.root_value(RawVal::boolean(b))),
-        ::toml::Value::Datetime(datetime) => convert_toml_datetime(cx, datetime),
+        ::toml::Value::String(s) => Ok(gc.alloc_str(&s).into_any()),
+        ::toml::Value::Integer(i) => Ok(gc.alloc_int(i)),
+        ::toml::Value::Float(f) => Ok(gc.alloc_float(f)),
+        ::toml::Value::Boolean(b) => Ok(gc.alloc_bool(b)),
+        ::toml::Value::Datetime(datetime) => convert_toml_datetime(gc, datetime),
         ::toml::Value::Array(values) => {
-            let mut roots = Vec::with_capacity(values.len());
+            let mut builder = gc.array_builder::<Any>(values.len());
             for item in values {
-                roots.push(convert_toml_value(cx, item)?);
+                gc.try_scoped_unit::<String>(|sub| {
+                    let elem = convert_toml_value(sub, item)?;
+                    builder.push(sub, elem);
+                    Ok(())
+                })?;
             }
-            let elems: Vec<RawVal> = roots.iter().map(|r| cx.raw_value(r)).collect();
-            let arr = cx.alloc_array::<Any>(&elems);
-            let raw = cx.raw_value(&arr);
-            Ok(cx.root_value(raw))
+            Ok(builder.finish().into_any())
         }
-        ::toml::Value::Table(map) => {
-            let tbl = convert_toml_table(cx, map, None)?;
-            let raw = cx.raw_value(&tbl);
-            Ok(cx.root_value(raw))
-        }
+        ::toml::Value::Table(map) => Ok(convert_toml_table(gc, map, None)?.into_any()),
     }
 }
 
 fn convert_toml_table<'s>(
-    cx: &mut Scope<'s>,
+    gc: &mut Gc<'s>,
     map: ::toml::Table,
     source: Option<&str>,
 ) -> Result<Root<'s, Table::Instance>, String> {
-    let mut key_roots = Vec::with_capacity(map.len());
-    let mut val_roots = Vec::with_capacity(map.len());
+    let mut builder = gc.map_builder::<Str, Any>(map.len());
     for (k, v) in map {
-        key_roots.push(cx.alloc_str(&k));
-        val_roots.push(convert_toml_value(cx, v)?);
+        gc.try_scoped_unit::<String>(|sub| {
+            let k_root = sub.alloc_str(&k);
+            let v_root = convert_toml_value(sub, v)?;
+            builder.insert(sub, k_root, v_root);
+            Ok(())
+        })?;
     }
-    let keys: Vec<RawVal> = key_roots.iter().map(|r| cx.raw_value(r)).collect();
-    let vals: Vec<RawVal> = val_roots.iter().map(|r| cx.raw_value(r)).collect();
-    let map_root: Root<'s, Map<Str, Any>> = cx.alloc_map(&keys, &vals);
-    let source_root = source.map(|src| cx.alloc_str(src));
-    Ok(Table::alloc(cx, map_root, source_root, None))
+    let map_root = builder.finish();
+    let source_root = source.map(|src| gc.alloc_str(src));
+    Ok(Table::alloc(gc, map_root, source_root, None))
 }
 
 fn convert_toml_datetime<'s>(
-    cx: &mut Scope<'s>,
+    gc: &mut Gc<'s>,
     datetime: ::toml::value::Datetime,
 ) -> Result<Root<'s, Any>, String> {
     let days = datetime
@@ -144,25 +132,31 @@ fn convert_toml_datetime<'s>(
             };
             let civil = i128::from(days) * NANOS_PER_DAY + i128::from(time_ns);
             let epoch = civil - i128::from(offset_ns);
-            Ok(cx.root_owned(ZonedDateTime::Owned {
-                _nanoseconds: RtBigInt(epoch.to_le_bytes().to_vec()),
-                _offset_ns: Some(offset_ns),
-                _iana: None,
-            }))
+            Ok(gc
+                .alloc_owned(ZonedDateTime::Owned {
+                    _nanoseconds: RtBigInt(epoch.to_le_bytes().to_vec()),
+                    _offset_ns: Some(offset_ns),
+                    _iana: None,
+                })
+                .into_any())
         }
         // Local Date-Time -> PlainDateTime.
         (Some(days), Some(time_ns), None) => {
             let civil = i128::from(days) * NANOS_PER_DAY + i128::from(time_ns);
-            Ok(cx.root_owned(PlainDateTime::Owned {
-                _nanoseconds: RtBigInt(civil.to_le_bytes().to_vec()),
-            }))
+            Ok(gc
+                .alloc_owned(PlainDateTime::Owned {
+                    _nanoseconds: RtBigInt(civil.to_le_bytes().to_vec()),
+                })
+                .into_any())
         }
         // Local Date -> PlainDate.
-        (Some(days), None, None) => Ok(cx.root_owned(PlainDate::Owned { _days: days })),
+        (Some(days), None, None) => Ok(gc.alloc_owned(PlainDate::Owned { _days: days }).into_any()),
         // Local Time -> PlainTime.
-        (None, Some(time_ns), None) => Ok(cx.root_owned(PlainTime::Owned {
-            _nanoseconds: time_ns,
-        })),
+        (None, Some(time_ns), None) => Ok(gc
+            .alloc_owned(PlainTime::Owned {
+                _nanoseconds: time_ns,
+            })
+            .into_any()),
         _ => Err(format!("invalid TOML datetime: {datetime}")),
     }
 }
@@ -290,28 +284,11 @@ enum TomlClassKind {
     ZonedDateTime,
 }
 
-#[allow(unsafe_code)]
-fn classify_instance(cx: &Scope<'_>, value: RawVal) -> Option<TomlClassKind> {
-    if cx.value_layout(value) != Some(ObjectLayout::Instance) {
+fn classify_instance(value: Ref<'_, Any>) -> Option<TomlClassKind> {
+    let (pkg_name, ns, name) = value.instance_class_info()?;
+    if pkg_name != "baml" {
         return None;
     }
-    let ptr = value.as_ptr()?;
-    let nn = NonNull::new(ptr.addr().as_ptr().cast::<()>())?;
-    // SAFETY: layout was just checked to be `ObjectLayout::Instance`.
-    let inst = unsafe { ThinPtr::<InstanceObject>::from_addr(nn) };
-    let cls_ptr: ThinPtr<ClassObject> = unsafe { *inst.as_ref().class() };
-    let cls = unsafe { cls_ptr.as_ref() };
-
-    let pkg_ptr = (*cls.package())?;
-    let pkg = unsafe { pkg_ptr.as_ref() };
-    let is_baml = matches!(pkg.kind, PackageKind::Language(LangPackage::Baml))
-        || &*pkg.claimed_name == "baml";
-    if !is_baml {
-        return None;
-    }
-
-    let ns = cls.namespace_path().as_deref();
-    let name: &str = cls.name();
     match (ns, name) {
         (Some("toml"), "Table") => Some(TomlClassKind::Table),
         (Some("time"), "PlainDate") => Some(TomlClassKind::PlainDate),
@@ -320,13 +297,6 @@ fn classify_instance(cx: &Scope<'_>, value: RawVal) -> Option<TomlClassKind> {
         (Some("time"), "ZonedDateTime") => Some(TomlClassKind::ZonedDateTime),
         _ => None,
     }
-}
-
-fn is_string_val(cx: &Scope<'_>, val: RawVal) -> bool {
-    matches!(
-        cx.value_layout(val),
-        Some(ObjectLayout::SmolString | ObjectLayout::String | ObjectLayout::StringSlice)
-    )
 }
 
 enum Node {
@@ -338,58 +308,51 @@ enum Node {
     },
 }
 
-fn serialize_toml_table(cx: &Scope<'_>, table_val: RawVal) -> Result<String, String> {
-    let source_val = cx.raw_instance_get_field(table_val, 1);
+fn serialize_toml_table(table_val: Ref<'_, Any>) -> Result<String, String> {
+    let source_val = table_val.instance_field(1);
     let mut document = if source_val.is_null() {
         DocumentMut::new()
     } else {
-        if !is_string_val(cx, source_val) {
+        let Some(src) = source_val.as_str() else {
             return Err("TOML _source must be a string".to_owned());
-        }
-        let src = cx.raw_str(source_val);
+        };
         src.parse::<DocumentMut>().map_err(|e| e.to_string())?
     };
 
-    let node = snapshot(cx, table_val, &mut Vec::new())?;
+    let node = snapshot(table_val, &mut Vec::new())?;
     reconcile(document.as_item_mut(), &node);
     Ok(document.to_string())
 }
 
-fn snapshot(cx: &Scope<'_>, value: RawVal, active: &mut Vec<usize>) -> Result<Node, String> {
-    if let Some(b) = value.as_boolean() {
-        return Ok(Node::Scalar(b.into()));
+fn snapshot(value: Ref<'_, Any>, active: &mut Vec<usize>) -> Result<Node, String> {
+    match value.kind() {
+        ValueKind::Bool(b) => return Ok(Node::Scalar(b.into())),
+        ValueKind::Int(i) => return Ok(Node::Scalar(i.into())),
+        ValueKind::Float(f) => return Ok(Node::Scalar(f.into())),
+        _ => {}
     }
-    if let Some(i) = value.as_int() {
-        return Ok(Node::Scalar(i.into()));
-    }
-    if let Some(f) = value.as_float() {
-        return Ok(Node::Scalar(f.into()));
-    }
-    let Some(layout) = cx.value_layout(value) else {
+
+    let Some(ptr_addr) = value.identity_addr() else {
         return Err("Value is not a TOML item".to_owned());
     };
-
-    let ptr_addr = value.as_ptr().map_or(0, |p| p.addr().as_ptr() as usize);
     if active.contains(&ptr_addr) || active.len() >= 128 {
         return Err("TOML values must be acyclic and at most 128 levels deep".to_owned());
     }
     active.push(ptr_addr);
 
-    let result = match layout {
-        ObjectLayout::SmolString | ObjectLayout::String | ObjectLayout::StringSlice => {
-            Ok(Node::Scalar(cx.raw_str(value).into()))
-        }
-        ObjectLayout::Array => {
-            let len = cx.raw_array_len(value);
+    let result = match value.kind() {
+        ValueKind::Str(s) => Ok(Node::Scalar(s.into())),
+        ValueKind::Array(arr) => {
+            let len = arr.len();
             let mut out = Vec::with_capacity(len);
             for i in 0..len {
-                if let Some(v) = cx.raw_array_get(value, i) {
-                    out.push(snapshot(cx, v, active)?);
+                if let Some(v) = arr.get(i) {
+                    out.push(snapshot(v, active)?);
                 }
             }
             Ok(Node::Array(out))
         }
-        ObjectLayout::Instance => snapshot_instance(cx, value, active),
+        ValueKind::Instance(inst) => snapshot_instance(inst, active),
         _ => Err("Value is not a TOML item".to_owned()),
     };
 
@@ -397,54 +360,47 @@ fn snapshot(cx: &Scope<'_>, value: RawVal, active: &mut Vec<usize>) -> Result<No
     result
 }
 
-fn snapshot_instance(
-    cx: &Scope<'_>,
-    value: RawVal,
-    active: &mut Vec<usize>,
-) -> Result<Node, String> {
-    let Some(kind) = classify_instance(cx, value) else {
+fn snapshot_instance(value: Ref<'_, Any>, active: &mut Vec<usize>) -> Result<Node, String> {
+    let Some(kind) = classify_instance(value) else {
         return Err("Value is not a TOML item".to_owned());
     };
 
     if kind == TomlClassKind::Table {
-        let items_val = cx.raw_instance_get_field(value, 0);
-        if cx.value_layout(items_val) != Some(ObjectLayout::Map) {
+        let Some(items_map) = value.instance_field(0).as_map() else {
             return Err("TOML Table.items must be a map".to_owned());
-        }
+        };
         let mut items = IndexMap::new();
-        let len = cx.raw_map_len(items_val);
+        let len = items_map.len();
         for i in 0..len {
-            if let Some((k, v)) = cx.raw_map_entry(items_val, i) {
-                if !is_string_val(cx, k) {
+            if let Some((k, v)) = items_map.entry(i) {
+                let Some(key) = k.as_str() else {
                     return Err("TOML table keys must be strings".to_owned());
-                }
-                let key = cx.raw_str(k).to_owned();
-                let node = snapshot(cx, v, active)?;
-                items.insert(key, node);
+                };
+                let node = snapshot(v, active)?;
+                items.insert(key.to_owned(), node);
             }
         }
 
-        let names_val = cx.raw_instance_get_field(value, 2);
+        let names_val = value.instance_field(2);
         let mut renamed = IndexMap::new();
         if !names_val.is_null() {
-            if cx.value_layout(names_val) != Some(ObjectLayout::Map) {
+            let Some(names_map) = names_val.as_map() else {
                 return Err("TOML Table._renamed must be a map".to_owned());
-            }
-            let rlen = cx.raw_map_len(names_val);
+            };
+            let rlen = names_map.len();
             for i in 0..rlen {
-                if let Some((k, v)) = cx.raw_map_entry(names_val, i) {
-                    if !is_string_val(cx, k) {
+                if let Some((k, v)) = names_map.entry(i) {
+                    let Some(key) = k.as_str() else {
                         return Err("TOML _renamed keys must be strings".to_owned());
-                    }
-                    let key = cx.raw_str(k).to_owned();
+                    };
                     let source = if v.is_null() {
                         None
-                    } else if is_string_val(cx, v) {
-                        Some(cx.raw_str(v).to_owned())
+                    } else if let Some(s) = v.as_str() {
+                        Some(s.to_owned())
                     } else {
                         return Err("TOML _renamed values must be string or null".to_owned());
                     };
-                    renamed.insert(key, source);
+                    renamed.insert(key.to_owned(), source);
                 }
             }
         }
@@ -453,26 +409,30 @@ fn snapshot_instance(
 
     let text = match kind {
         TomlClassKind::PlainDate => {
-            let days = cx.raw_instance_get_field(value, 0).as_int().unwrap_or(0);
+            let days = value.instance_field(0).as_int().unwrap_or(0);
             format_plain_date(days)?
         }
         TomlClassKind::PlainDateTime => {
-            let nanos = BigInt::from_signed_bytes_le(
-                &cx.raw_bigint_le_bytes(cx.raw_instance_get_field(value, 0)),
-            );
+            let le = value
+                .instance_field(0)
+                .as_bigint_le_bytes()
+                .ok_or_else(|| "PlainDateTime._nanoseconds must be a bigint".to_owned())?;
+            let nanos = BigInt::from_signed_bytes_le(&le);
             format_plain_datetime(&nanos)?
         }
         TomlClassKind::PlainTime => {
-            let nanos = cx.raw_instance_get_field(value, 0).as_int().unwrap_or(0);
+            let nanos = value.instance_field(0).as_int().unwrap_or(0);
             format_plain_time(nanos)
         }
         TomlClassKind::ZonedDateTime => {
-            let nanos = BigInt::from_signed_bytes_le(
-                &cx.raw_bigint_le_bytes(cx.raw_instance_get_field(value, 0)),
-            );
+            let le = value
+                .instance_field(0)
+                .as_bigint_le_bytes()
+                .ok_or_else(|| "ZonedDateTime._nanoseconds must be a bigint".to_owned())?;
+            let nanos = BigInt::from_signed_bytes_le(&le);
             // TOML has offsets, not IANA zone identifiers. Named zones serialize as
             // UTC while preserving the absolute instant.
-            let offset = cx.raw_instance_get_field(value, 1).as_int().unwrap_or(0);
+            let offset = value.instance_field(1).as_int().unwrap_or(0);
             if offset % NANOS_PER_MINUTE != 0 {
                 return Err("TOML offsets must be whole minutes".to_owned());
             }

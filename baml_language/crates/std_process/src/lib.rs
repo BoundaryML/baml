@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use baml_native_rt::{__glue, Array, AsyncScope, BigInt, RawVal, Root, Str};
+use baml_native_rt::{Array, AsyncCx, AsyncGc, AsyncRoot, BigInt, Ref, Str, ValueKind};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use crate::bindings::{
@@ -199,7 +199,9 @@ struct ProcessOptionsOwned {
     detached: bool,
 }
 
-fn extract_process_options(raw: RawVal) -> Result<ProcessOptionsOwned, String> {
+fn extract_process_options(
+    opts: Ref<'_, _ProcessOptions::Instance>,
+) -> Result<ProcessOptionsOwned, String> {
     // `_ProcessOptions` field layout (from `ns_sys/sys.baml`):
     // 0: cwd: string?
     // 1: env: map<string, string?>?
@@ -210,74 +212,90 @@ fn extract_process_options(raw: RawVal) -> Result<ProcessOptionsOwned, String> {
     // 6: stdout: Stdio
     // 7: stderr: Stdio
     // 8: detached: bool
-    let cwd_v = __glue::instance_get_field(raw, 0);
-    let cwd = (!cwd_v.is_null()).then(|| __glue::borrow_str(cwd_v).to_owned());
+    let cwd_v = opts.instance_field(0);
+    let cwd = if cwd_v.is_null() {
+        None
+    } else {
+        Some(
+            cwd_v
+                .as_str()
+                .ok_or_else(|| "ProcessOptions.cwd must be a string".to_owned())?
+                .to_owned(),
+        )
+    };
 
-    let env_v = __glue::instance_get_field(raw, 1);
+    let env_v = opts.instance_field(1);
     let env = if env_v.is_null() {
         None
     } else {
-        let len = __glue::map_len(env_v);
+        let map = env_v
+            .as_map()
+            .ok_or_else(|| "ProcessOptions.env must be a map".to_owned())?;
+        let len = map.len();
         let mut entries = Vec::with_capacity(len);
         for i in 0..len {
-            if let Some((k, v)) = __glue::map_entry(env_v, i) {
-                let key = __glue::borrow_str(k).to_owned();
-                let val = (!v.is_null()).then(|| __glue::borrow_str(v).to_owned());
+            if let Some((k, v)) = map.entry(i) {
+                let key = k
+                    .as_str()
+                    .ok_or_else(|| "ProcessOptions.env keys must be strings".to_owned())?
+                    .to_owned();
+                let val = if v.is_null() {
+                    None
+                } else {
+                    Some(
+                        v.as_str()
+                            .ok_or_else(|| {
+                                "ProcessOptions.env values must be string or null".to_owned()
+                            })?
+                            .to_owned(),
+                    )
+                };
                 entries.push((key, val));
             }
         }
         Some(entries)
     };
 
-    let inherit_env = __glue::instance_get_field(raw, 2)
-        .as_boolean()
-        .unwrap_or(true);
+    let inherit_env = opts.instance_field(2).as_bool().unwrap_or(true);
 
-    let timeout_v = __glue::instance_get_field(raw, 3);
+    let timeout_v = opts.instance_field(3);
     let timeout = if timeout_v.is_null() {
         None
     } else {
-        let nanos_v = __glue::instance_get_field(timeout_v, 0);
-        let nanos = BigInt(__glue::read_bigint_le_bytes(nanos_v));
+        let nanos_v = timeout_v.instance_field(0);
+        let nanos = BigInt(
+            nanos_v
+                .as_bigint_le_bytes()
+                .ok_or_else(|| "ProcessOptions.timeout must contain a bigint".to_owned())?,
+        );
         parse_wait_timeout(Some(&nanos))?
     };
 
-    let input_v = __glue::instance_get_field(raw, 4);
-    let input = if input_v.is_null() {
-        None
-    } else {
-        let raw_bytes = __glue::borrow_bytes(input_v);
-        if !raw_bytes.is_empty() {
-            Some(raw_bytes.to_vec())
-        } else {
-            Some(__glue::borrow_str(input_v).as_bytes().to_vec())
-        }
+    let input_v = opts.instance_field(4);
+    let input = match input_v.kind() {
+        ValueKind::Null => None,
+        ValueKind::Bytes(bytes) => Some(bytes.to_vec()),
+        ValueKind::Str(s) => Some(s.as_bytes().to_vec()),
+        _ => return Err("ProcessOptions.input must be string or uint8array".to_owned()),
     };
 
-    let stdin_v = __glue::instance_get_field(raw, 5);
-    let stdin = if stdin_v.is_null() {
-        "inherit".to_string()
-    } else {
-        __glue::borrow_str(stdin_v).to_owned()
-    };
+    let stdin = opts
+        .instance_field(5)
+        .as_str()
+        .unwrap_or("inherit")
+        .to_owned();
+    let stdout = opts
+        .instance_field(6)
+        .as_str()
+        .unwrap_or("inherit")
+        .to_owned();
+    let stderr = opts
+        .instance_field(7)
+        .as_str()
+        .unwrap_or("inherit")
+        .to_owned();
 
-    let stdout_v = __glue::instance_get_field(raw, 6);
-    let stdout = if stdout_v.is_null() {
-        "inherit".to_string()
-    } else {
-        __glue::borrow_str(stdout_v).to_owned()
-    };
-
-    let stderr_v = __glue::instance_get_field(raw, 7);
-    let stderr = if stderr_v.is_null() {
-        "inherit".to_string()
-    } else {
-        __glue::borrow_str(stderr_v).to_owned()
-    };
-
-    let detached = __glue::instance_get_field(raw, 8)
-        .as_boolean()
-        .unwrap_or(false);
+    let detached = opts.instance_field(8).as_bool().unwrap_or(false);
 
     Ok(ProcessOptionsOwned {
         cwd,
@@ -634,22 +652,23 @@ where
 }
 
 fn alloc_subprocess<'s>(
-    cx: &mut AsyncScope<'s>,
+    gc: &mut AsyncGc<'s, '_>,
     spawned: SpawnedSubprocess,
-) -> Root<'s, Subprocess::Instance> {
-    let r_state = SubprocessStateBindings::instance(cx, spawned.state);
-    let r_stdin = spawned.stdin.map(|p| WritePipeBindings::instance(cx, p));
-    let r_stdout = spawned.stdout.map(|p| ReadPipeBindings::instance(cx, p));
-    let r_stderr = spawned.stderr.map(|p| ReadPipeBindings::instance(cx, p));
-    Subprocess::alloc(cx, r_state, spawned.pid, r_stdin, r_stdout, r_stderr)
+) -> AsyncRoot<'s, Subprocess::Instance> {
+    let r_state = SubprocessStateBindings::instance(gc, spawned.state);
+    let r_stdin = spawned.stdin.map(|p| WritePipeBindings::instance(gc, p));
+    let r_stdout = spawned.stdout.map(|p| ReadPipeBindings::instance(gc, p));
+    let r_stderr = spawned.stderr.map(|p| ReadPipeBindings::instance(gc, p));
+    let local = Subprocess::alloc(gc, r_state, spawned.pid, r_stdin, r_stdout, r_stderr);
+    gc.promote(local)
 }
 
-fn extract_string_array(raw: RawVal) -> Vec<String> {
-    let len = __glue::array_len(raw);
+fn extract_string_array(arr: Ref<'_, Array<Str>>) -> Vec<String> {
+    let len = arr.len();
     let mut out = Vec::with_capacity(len);
     for i in 0..len {
-        if let Some(elem) = __glue::array_get(raw, i) {
-            out.push(__glue::borrow_str(elem).to_owned());
+        if let Some(elem) = arr.get(i) {
+            out.push(elem.as_str().to_owned());
         }
     }
     out
@@ -671,52 +690,60 @@ async fn receive_process_exit(
 
 impl crate::bindings::sys::Rust for Natives {
     async fn _run<'s>(
-        cx: &mut AsyncScope<'s>,
-        program: Root<'s, Str>,
-        args: Root<'s, Array<Str>>,
-        options: Root<'s, _ProcessOptions::Instance>,
-    ) -> Result<Root<'s, ProcessOutput::Instance>, RunError<'s>> {
-        let program = cx.str_as_str(&program).to_owned();
-        let args = extract_string_array(cx.raw_value(&args));
-        let opts = match extract_process_options(cx.raw_value(&options)) {
+        cx: &mut AsyncCx<'s>,
+        program: AsyncRoot<'s, Str>,
+        args: AsyncRoot<'s, Array<Str>>,
+        options: AsyncRoot<'s, _ProcessOptions::Instance>,
+    ) -> Result<AsyncRoot<'s, ProcessOutput::Instance>, RunError<'s>> {
+        let (program, args, opts) = cx.with_gc(|gc| {
+            let program = gc.str(&program).to_owned();
+            let args = extract_string_array(gc.borrow(&args));
+            let opts = extract_process_options(gc.borrow(&options));
+            (program, args, opts)
+        });
+        let opts = match opts {
             Ok(opts) => opts,
             Err(message) => {
                 return Err(RunError::InvalidArgument(
-                    cx.root_owned(InvalidArgument::Owned { message }),
+                    cx.with_gc(|gc| gc.alloc_async(InvalidArgument::Owned { message })),
                 ));
             }
         };
 
         let res = bex2_io_core::spawn(run_command_async(program, args, opts)).await;
-        match res {
-            Ok(output) => Ok(cx.root_owned(output)),
+        cx.with_gc(|gc| match res {
+            Ok(output) => Ok(gc.alloc_async(output)),
             Err(RunOutcomeError::InvalidArgument(message)) => Err(RunError::InvalidArgument(
-                cx.root_owned(InvalidArgument::Owned { message }),
+                gc.alloc_async(InvalidArgument::Owned { message }),
             )),
             Err(RunOutcomeError::Io(message)) => {
-                Err(RunError::Io(cx.root_owned(Io::Owned { message })))
+                Err(RunError::Io(gc.alloc_async(Io::Owned { message })))
             }
             Err(RunOutcomeError::Timeout { message, duration }) => {
-                Err(RunError::Timeout(cx.root_owned(Timeout::Owned {
+                Err(RunError::Timeout(gc.alloc_async(Timeout::Owned {
                     message,
                     duration: Some(duration_to_owned(duration)),
                     timeout_type: "timeout".to_string(),
                 })))
             }
-        }
+        })
     }
 
     async fn _shell<'s>(
-        cx: &mut AsyncScope<'s>,
-        command: Root<'s, Str>,
-        options: Root<'s, _ProcessOptions::Instance>,
-    ) -> Result<Root<'s, ProcessOutput::Instance>, ShellError<'s>> {
-        let command = cx.str_as_str(&command).to_owned();
-        let opts = match extract_process_options(cx.raw_value(&options)) {
+        cx: &mut AsyncCx<'s>,
+        command: AsyncRoot<'s, Str>,
+        options: AsyncRoot<'s, _ProcessOptions::Instance>,
+    ) -> Result<AsyncRoot<'s, ProcessOutput::Instance>, ShellError<'s>> {
+        let (command, opts) = cx.with_gc(|gc| {
+            let command = gc.str(&command).to_owned();
+            let opts = extract_process_options(gc.borrow(&options));
+            (command, opts)
+        });
+        let opts = match opts {
             Ok(opts) => opts,
             Err(message) => {
                 return Err(ShellError::InvalidArgument(
-                    cx.root_owned(InvalidArgument::Owned { message }),
+                    cx.with_gc(|gc| gc.alloc_async(InvalidArgument::Owned { message })),
                 ));
             }
         };
@@ -727,37 +754,41 @@ impl crate::bindings::sys::Rust for Natives {
         let (program, args) = ("sh".to_string(), vec!["-c".to_string(), command]);
 
         let res = bex2_io_core::spawn(run_command_async(program, args, opts)).await;
-        match res {
-            Ok(output) => Ok(cx.root_owned(output)),
+        cx.with_gc(|gc| match res {
+            Ok(output) => Ok(gc.alloc_async(output)),
             Err(RunOutcomeError::InvalidArgument(message)) => Err(ShellError::InvalidArgument(
-                cx.root_owned(InvalidArgument::Owned { message }),
+                gc.alloc_async(InvalidArgument::Owned { message }),
             )),
             Err(RunOutcomeError::Io(message)) => {
-                Err(ShellError::Io(cx.root_owned(Io::Owned { message })))
+                Err(ShellError::Io(gc.alloc_async(Io::Owned { message })))
             }
             Err(RunOutcomeError::Timeout { message, duration }) => {
-                Err(ShellError::Timeout(cx.root_owned(Timeout::Owned {
+                Err(ShellError::Timeout(gc.alloc_async(Timeout::Owned {
                     message,
                     duration: Some(duration_to_owned(duration)),
                     timeout_type: "timeout".to_string(),
                 })))
             }
-        }
+        })
     }
 
     async fn _subprocess<'s>(
-        cx: &mut AsyncScope<'s>,
-        program: Root<'s, Str>,
-        args: Root<'s, Array<Str>>,
-        options: Root<'s, _ProcessOptions::Instance>,
-    ) -> Result<Root<'s, Subprocess::Instance>, SubprocessError<'s>> {
-        let program = cx.str_as_str(&program).to_owned();
-        let args = extract_string_array(cx.raw_value(&args));
-        let opts = match extract_process_options(cx.raw_value(&options)) {
+        cx: &mut AsyncCx<'s>,
+        program: AsyncRoot<'s, Str>,
+        args: AsyncRoot<'s, Array<Str>>,
+        options: AsyncRoot<'s, _ProcessOptions::Instance>,
+    ) -> Result<AsyncRoot<'s, Subprocess::Instance>, SubprocessError<'s>> {
+        let (program, args, opts) = cx.with_gc(|gc| {
+            let program = gc.str(&program).to_owned();
+            let args = extract_string_array(gc.borrow(&args));
+            let opts = extract_process_options(gc.borrow(&options));
+            (program, args, opts)
+        });
+        let opts = match opts {
             Ok(opts) => opts,
             Err(message) => {
                 return Err(SubprocessError::InvalidArgument(
-                    cx.root_owned(InvalidArgument::Owned { message }),
+                    cx.with_gc(|gc| gc.alloc_async(InvalidArgument::Owned { message })),
                 ));
             }
         };
@@ -765,15 +796,17 @@ impl crate::bindings::sys::Rust for Natives {
         let res =
             bex2_io_core::spawn(async move { spawn_subprocess_on_reactor(program, &args, opts) })
                 .await;
-        match res {
-            Ok(spawned) => Ok(alloc_subprocess(cx, spawned)),
-            Err(SubprocessSpawnError::InvalidArgument(message)) => Err(
-                SubprocessError::InvalidArgument(cx.root_owned(InvalidArgument::Owned { message })),
-            ),
-            Err(SubprocessSpawnError::Io(message)) => {
-                Err(SubprocessError::Io(cx.root_owned(Io::Owned { message })))
+        cx.with_gc(|gc| match res {
+            Ok(spawned) => Ok(alloc_subprocess(gc, spawned)),
+            Err(SubprocessSpawnError::InvalidArgument(message)) => {
+                Err(SubprocessError::InvalidArgument(
+                    gc.alloc_async(InvalidArgument::Owned { message }),
+                ))
             }
-        }
+            Err(SubprocessSpawnError::Io(message)) => {
+                Err(SubprocessError::Io(gc.alloc_async(Io::Owned { message })))
+            }
+        })
     }
 }
 

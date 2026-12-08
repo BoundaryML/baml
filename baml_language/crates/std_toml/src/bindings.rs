@@ -6,6 +6,7 @@
     dead_code,
     unused_imports,
     unused_variables,
+    unused_unsafe,
     unsafe_code,
     unreachable_pub,
     clippy::all,
@@ -16,10 +17,14 @@
 #[doc(hidden)]
 pub use ::std_common_bindings::__rt;
 pub use ::std_common_bindings::{
-    Any, Array, AsyncScope, BigInt, Bigint, Bool, Bytes, Float, Func, GcScope, GcThrow, Int, Map,
-    Null, OwnedPanic, OwnedThrow, Panic, Ref, Root, RustClassBacking, Scope, Str, String,
-    TaggedString, Thrown, Type, Uint8Array,
+    Any, Array, ArrayBuilder, AsyncCx, AsyncGc, AsyncGcThrow, AsyncPanic, AsyncRoot, AsyncThrown,
+    AsyncType, BigInt, Bigint, Bool, Bytes, BytesLease, Float, FromBaml, Func, Gc, GcThrow, Int,
+    Map, MapBuilder, Null, OwnedPanic, OwnedThrow, Panic, Ref, Root, RustClassBacking, SmallStr,
+    Str, String, TaggedString, Thrown, ToBaml, Type, Uint8Array, ValueKind,
 };
+pub mod archive {
+    pub use ::std_common_bindings::archive::Format;
+}
 pub mod crypto {
     pub use ::std_common_bindings::crypto::{
         Aes128GcmSiv, Aes256GcmSiv, ChaCha20Poly1305, DecryptionFailure, Sha256, XChaCha20Poly1305,
@@ -27,8 +32,9 @@ pub mod crypto {
 }
 pub mod csv {
     pub use ::std_common_bindings::csv::{
-        _Headers, _NeedData, _ReaderState, _Skip, _WriterState, Error, ErrorKind, Position, Reader,
-        ReaderOptions, Record, Rows, Writer, WriterOptions,
+        _Headers, _NeedData, _ReaderState, _Skip, _WriterState, Bom, Encoding, Error, ErrorKind,
+        OnError, Position, QuoteStyle, Ragged, Reader, ReaderOptions, Record, Rows, Terminator,
+        Trim, Writer, WriterOptions,
     };
 }
 pub mod env {
@@ -42,7 +48,9 @@ pub mod errors {
     };
 }
 pub mod fs {
-    pub use ::std_common_bindings::fs::{DirEntry, File, Lock, Metadata, MkdirOptions};
+    pub use ::std_common_bindings::fs::{
+        DirEntry, File, Lock, Metadata, MkdirOptions, Mode, Whence,
+    };
 }
 pub mod future {
     pub use ::std_common_bindings::future::{AllFailed, Failure, Future, Panicked, State, Success};
@@ -95,8 +103,8 @@ pub mod random {
 pub mod reflect {
     pub use ::std_common_bindings::reflect::{
         Arg, Array, Class, CompileArtifact, Diagnostic, DiagnosticAnnotation, DiagnosticHighlight,
-        DiagnosticRelatedInfo, Enum, Function, Interface, InvalidArgumentError, Literal, Map, Meta,
-        Package, Primitive, Signature, Span, Tuple, Type, Union, WithMeta,
+        DiagnosticRelatedInfo, Enum, Function, Interface, InvalidArgumentError, Kind, Literal, Map,
+        Meta, Package, Phase, Primitive, Severity, Signature, Span, Tuple, Type, Union, WithMeta,
     };
     pub mod class {
         pub use ::std_common_bindings::reflect::class::{
@@ -133,7 +141,7 @@ pub mod sync {
 pub mod sys {
     pub use ::std_common_bindings::sys::{
         _ProcessOptions, _SubprocessState, HostInfo, ProcessExit, ProcessOutput, ReadPipe,
-        ReadPipeLines, Subprocess, WritePipe,
+        ReadPipeLines, Stdin, Subprocess, WritePipe,
     };
 }
 pub mod time {
@@ -148,7 +156,7 @@ pub mod toml {
         pub use ::std_common_bindings::toml::Table::*;
         pub trait Rust {
             fn _to_string_impl<'s>(
-                cx: &mut crate::bindings::__rt::Scope<'s>,
+                gc: &mut crate::bindings::__rt::Gc<'s>,
                 this: crate::bindings::__rt::Root<'s, crate::bindings::toml::Table::Instance>,
             ) -> ::core::result::Result<
                 crate::bindings::__rt::Root<'s, crate::bindings::__rt::Str>,
@@ -161,7 +169,7 @@ pub mod toml {
                 >,
             >;
             fn parse<'s>(
-                cx: &mut crate::bindings::__rt::Scope<'s>,
+                gc: &mut crate::bindings::__rt::Gc<'s>,
                 s: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Str>,
             ) -> ::core::result::Result<
                 crate::bindings::__rt::Root<'s, crate::bindings::toml::Table::Instance>,

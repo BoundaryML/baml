@@ -6,6 +6,7 @@
     dead_code,
     unused_imports,
     unused_variables,
+    unused_unsafe,
     unsafe_code,
     unreachable_pub,
     clippy::all,
@@ -16,10 +17,14 @@
 #[doc(hidden)]
 pub use ::std_common_bindings::__rt;
 pub use ::std_common_bindings::{
-    Any, Array, AsyncScope, BigInt, Bigint, Bool, Bytes, Float, Func, GcScope, GcThrow, Int, Map,
-    Null, OwnedPanic, OwnedThrow, Panic, Ref, Root, RustClassBacking, Scope, Str, String,
-    TaggedString, Thrown, Type, Uint8Array,
+    Any, Array, ArrayBuilder, AsyncCx, AsyncGc, AsyncGcThrow, AsyncPanic, AsyncRoot, AsyncThrown,
+    AsyncType, BigInt, Bigint, Bool, Bytes, BytesLease, Float, FromBaml, Func, Gc, GcThrow, Int,
+    Map, MapBuilder, Null, OwnedPanic, OwnedThrow, Panic, Ref, Root, RustClassBacking, SmallStr,
+    Str, String, TaggedString, Thrown, ToBaml, Type, Uint8Array, ValueKind,
 };
+pub mod archive {
+    pub use ::std_common_bindings::archive::Format;
+}
 pub mod crypto {
     pub use ::std_common_bindings::crypto::DecryptionFailure;
     pub mod Aes128GcmSiv {
@@ -73,21 +78,23 @@ pub mod crypto {
                 Self::Panic(panic)
             }
         }
-        impl ::baml_native_rt::IntoThrownRawVal for DecryptError<'_> {
-            fn into_thrown_raw(
+        unsafe impl ::baml_native_rt::__glue::__IntoThrownRawVal for DecryptError<'_> {
+            unsafe fn into_thrown_raw(
                 self,
                 ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> (::baml_native_rt::RawVal, bool) {
+            ) -> (::baml_native_rt::__glue::RawVal, bool) {
                 match self {
-                    Self::DecryptionFailure(err) => {
-                        (::baml_native_rt::ToRawVal::to_raw(err, ctx), false)
-                    }
-                    Self::InvalidArgument(err) => {
-                        (::baml_native_rt::ToRawVal::to_raw(err, ctx), false)
-                    }
-                    Self::Panic(panic) => {
-                        ::baml_native_rt::IntoThrownRawVal::into_thrown_raw(panic, ctx)
-                    }
+                    Self::DecryptionFailure(err) => (
+                        unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(err, ctx) },
+                        false,
+                    ),
+                    Self::InvalidArgument(err) => (
+                        unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(err, ctx) },
+                        false,
+                    ),
+                    Self::Panic(panic) => unsafe {
+                        ::baml_native_rt::__glue::__IntoThrownRawVal::into_thrown_raw(panic, ctx)
+                    },
                 }
             }
         }
@@ -95,7 +102,7 @@ pub mod crypto {
             ::core::marker::Sized + ::core::marker::Send + ::core::marker::Sync + 'static
         {
             fn new<'s>(
-                cx: &mut crate::bindings::__rt::Scope<'s>,
+                gc: &mut crate::bindings::__rt::Gc<'s>,
                 key: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bytes>,
             ) -> ::core::result::Result<
                 crate::bindings::__rt::Root<'s, crate::bindings::crypto::Aes128GcmSiv::Instance>,
@@ -109,7 +116,7 @@ pub mod crypto {
             >;
             fn _encrypt<'s>(
                 &self,
-                cx: &mut crate::bindings::__rt::Scope<'s>,
+                gc: &mut crate::bindings::__rt::Gc<'s>,
                 nonce: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bytes>,
                 plaintext: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bytes>,
                 aad: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bytes>,
@@ -125,7 +132,7 @@ pub mod crypto {
             >;
             fn _decrypt<'s>(
                 &self,
-                cx: &mut crate::bindings::__rt::Scope<'s>,
+                gc: &mut crate::bindings::__rt::Gc<'s>,
                 nonce: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bytes>,
                 ciphertext: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bytes>,
                 aad: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bytes>,
@@ -186,21 +193,23 @@ pub mod crypto {
                 Self::Panic(panic)
             }
         }
-        impl ::baml_native_rt::IntoThrownRawVal for DecryptError<'_> {
-            fn into_thrown_raw(
+        unsafe impl ::baml_native_rt::__glue::__IntoThrownRawVal for DecryptError<'_> {
+            unsafe fn into_thrown_raw(
                 self,
                 ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> (::baml_native_rt::RawVal, bool) {
+            ) -> (::baml_native_rt::__glue::RawVal, bool) {
                 match self {
-                    Self::DecryptionFailure(err) => {
-                        (::baml_native_rt::ToRawVal::to_raw(err, ctx), false)
-                    }
-                    Self::InvalidArgument(err) => {
-                        (::baml_native_rt::ToRawVal::to_raw(err, ctx), false)
-                    }
-                    Self::Panic(panic) => {
-                        ::baml_native_rt::IntoThrownRawVal::into_thrown_raw(panic, ctx)
-                    }
+                    Self::DecryptionFailure(err) => (
+                        unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(err, ctx) },
+                        false,
+                    ),
+                    Self::InvalidArgument(err) => (
+                        unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(err, ctx) },
+                        false,
+                    ),
+                    Self::Panic(panic) => unsafe {
+                        ::baml_native_rt::__glue::__IntoThrownRawVal::into_thrown_raw(panic, ctx)
+                    },
                 }
             }
         }
@@ -208,7 +217,7 @@ pub mod crypto {
             ::core::marker::Sized + ::core::marker::Send + ::core::marker::Sync + 'static
         {
             fn new<'s>(
-                cx: &mut crate::bindings::__rt::Scope<'s>,
+                gc: &mut crate::bindings::__rt::Gc<'s>,
                 key: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bytes>,
             ) -> ::core::result::Result<
                 crate::bindings::__rt::Root<'s, crate::bindings::crypto::Aes256GcmSiv::Instance>,
@@ -222,7 +231,7 @@ pub mod crypto {
             >;
             fn _encrypt<'s>(
                 &self,
-                cx: &mut crate::bindings::__rt::Scope<'s>,
+                gc: &mut crate::bindings::__rt::Gc<'s>,
                 nonce: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bytes>,
                 plaintext: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bytes>,
                 aad: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bytes>,
@@ -238,7 +247,7 @@ pub mod crypto {
             >;
             fn _decrypt<'s>(
                 &self,
-                cx: &mut crate::bindings::__rt::Scope<'s>,
+                gc: &mut crate::bindings::__rt::Gc<'s>,
                 nonce: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bytes>,
                 ciphertext: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bytes>,
                 aad: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bytes>,
@@ -299,21 +308,23 @@ pub mod crypto {
                 Self::Panic(panic)
             }
         }
-        impl ::baml_native_rt::IntoThrownRawVal for DecryptError<'_> {
-            fn into_thrown_raw(
+        unsafe impl ::baml_native_rt::__glue::__IntoThrownRawVal for DecryptError<'_> {
+            unsafe fn into_thrown_raw(
                 self,
                 ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> (::baml_native_rt::RawVal, bool) {
+            ) -> (::baml_native_rt::__glue::RawVal, bool) {
                 match self {
-                    Self::DecryptionFailure(err) => {
-                        (::baml_native_rt::ToRawVal::to_raw(err, ctx), false)
-                    }
-                    Self::InvalidArgument(err) => {
-                        (::baml_native_rt::ToRawVal::to_raw(err, ctx), false)
-                    }
-                    Self::Panic(panic) => {
-                        ::baml_native_rt::IntoThrownRawVal::into_thrown_raw(panic, ctx)
-                    }
+                    Self::DecryptionFailure(err) => (
+                        unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(err, ctx) },
+                        false,
+                    ),
+                    Self::InvalidArgument(err) => (
+                        unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(err, ctx) },
+                        false,
+                    ),
+                    Self::Panic(panic) => unsafe {
+                        ::baml_native_rt::__glue::__IntoThrownRawVal::into_thrown_raw(panic, ctx)
+                    },
                 }
             }
         }
@@ -321,7 +332,7 @@ pub mod crypto {
             ::core::marker::Sized + ::core::marker::Send + ::core::marker::Sync + 'static
         {
             fn new<'s>(
-                cx: &mut crate::bindings::__rt::Scope<'s>,
+                gc: &mut crate::bindings::__rt::Gc<'s>,
                 key: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bytes>,
             ) -> ::core::result::Result<
                 crate::bindings::__rt::Root<
@@ -338,7 +349,7 @@ pub mod crypto {
             >;
             fn _encrypt<'s>(
                 &self,
-                cx: &mut crate::bindings::__rt::Scope<'s>,
+                gc: &mut crate::bindings::__rt::Gc<'s>,
                 nonce: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bytes>,
                 plaintext: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bytes>,
                 aad: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bytes>,
@@ -354,7 +365,7 @@ pub mod crypto {
             >;
             fn _decrypt<'s>(
                 &self,
-                cx: &mut crate::bindings::__rt::Scope<'s>,
+                gc: &mut crate::bindings::__rt::Gc<'s>,
                 nonce: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bytes>,
                 ciphertext: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bytes>,
                 aad: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bytes>,
@@ -370,19 +381,19 @@ pub mod crypto {
             ::core::marker::Sized + ::core::marker::Send + ::core::marker::Sync + 'static
         {
             fn new<'s>(
-                cx: &mut crate::bindings::__rt::Scope<'s>,
+                gc: &mut crate::bindings::__rt::Gc<'s>,
             ) -> ::core::result::Result<
                 crate::bindings::__rt::Root<'s, crate::bindings::crypto::Sha256::Instance>,
                 crate::bindings::Panic<'s>,
             >;
             fn _update<'s>(
                 &self,
-                cx: &mut crate::bindings::__rt::Scope<'s>,
+                gc: &mut crate::bindings::__rt::Gc<'s>,
                 data: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bytes>,
             ) -> ::core::result::Result<(), crate::bindings::Panic<'s>>;
             fn _finish<'s>(
                 &self,
-                cx: &mut crate::bindings::__rt::Scope<'s>,
+                gc: &mut crate::bindings::__rt::Gc<'s>,
             ) -> ::core::result::Result<
                 crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bytes>,
                 crate::bindings::Panic<'s>,
@@ -440,21 +451,23 @@ pub mod crypto {
                 Self::Panic(panic)
             }
         }
-        impl ::baml_native_rt::IntoThrownRawVal for DecryptError<'_> {
-            fn into_thrown_raw(
+        unsafe impl ::baml_native_rt::__glue::__IntoThrownRawVal for DecryptError<'_> {
+            unsafe fn into_thrown_raw(
                 self,
                 ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> (::baml_native_rt::RawVal, bool) {
+            ) -> (::baml_native_rt::__glue::RawVal, bool) {
                 match self {
-                    Self::DecryptionFailure(err) => {
-                        (::baml_native_rt::ToRawVal::to_raw(err, ctx), false)
-                    }
-                    Self::InvalidArgument(err) => {
-                        (::baml_native_rt::ToRawVal::to_raw(err, ctx), false)
-                    }
-                    Self::Panic(panic) => {
-                        ::baml_native_rt::IntoThrownRawVal::into_thrown_raw(panic, ctx)
-                    }
+                    Self::DecryptionFailure(err) => (
+                        unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(err, ctx) },
+                        false,
+                    ),
+                    Self::InvalidArgument(err) => (
+                        unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(err, ctx) },
+                        false,
+                    ),
+                    Self::Panic(panic) => unsafe {
+                        ::baml_native_rt::__glue::__IntoThrownRawVal::into_thrown_raw(panic, ctx)
+                    },
                 }
             }
         }
@@ -462,7 +475,7 @@ pub mod crypto {
             ::core::marker::Sized + ::core::marker::Send + ::core::marker::Sync + 'static
         {
             fn new<'s>(
-                cx: &mut crate::bindings::__rt::Scope<'s>,
+                gc: &mut crate::bindings::__rt::Gc<'s>,
                 key: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bytes>,
             ) -> ::core::result::Result<
                 crate::bindings::__rt::Root<
@@ -479,7 +492,7 @@ pub mod crypto {
             >;
             fn _encrypt<'s>(
                 &self,
-                cx: &mut crate::bindings::__rt::Scope<'s>,
+                gc: &mut crate::bindings::__rt::Gc<'s>,
                 nonce: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bytes>,
                 plaintext: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bytes>,
                 aad: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bytes>,
@@ -495,7 +508,7 @@ pub mod crypto {
             >;
             fn _decrypt<'s>(
                 &self,
-                cx: &mut crate::bindings::__rt::Scope<'s>,
+                gc: &mut crate::bindings::__rt::Gc<'s>,
                 nonce: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bytes>,
                 ciphertext: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bytes>,
                 aad: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bytes>,
@@ -508,8 +521,9 @@ pub mod crypto {
 }
 pub mod csv {
     pub use ::std_common_bindings::csv::{
-        _Headers, _NeedData, _ReaderState, _Skip, _WriterState, Error, ErrorKind, Position, Reader,
-        ReaderOptions, Record, Rows, Writer, WriterOptions,
+        _Headers, _NeedData, _ReaderState, _Skip, _WriterState, Bom, Encoding, Error, ErrorKind,
+        OnError, Position, QuoteStyle, Ragged, Reader, ReaderOptions, Record, Rows, Terminator,
+        Trim, Writer, WriterOptions,
     };
 }
 pub mod env {
@@ -523,7 +537,9 @@ pub mod errors {
     };
 }
 pub mod fs {
-    pub use ::std_common_bindings::fs::{DirEntry, File, Lock, Metadata, MkdirOptions};
+    pub use ::std_common_bindings::fs::{
+        DirEntry, File, Lock, Metadata, MkdirOptions, Mode, Whence,
+    };
 }
 pub mod future {
     pub use ::std_common_bindings::future::{AllFailed, Failure, Future, Panicked, State, Success};
@@ -576,8 +592,8 @@ pub mod random {
 pub mod reflect {
     pub use ::std_common_bindings::reflect::{
         Arg, Array, Class, CompileArtifact, Diagnostic, DiagnosticAnnotation, DiagnosticHighlight,
-        DiagnosticRelatedInfo, Enum, Function, Interface, InvalidArgumentError, Literal, Map, Meta,
-        Package, Primitive, Signature, Span, Tuple, Type, Union, WithMeta,
+        DiagnosticRelatedInfo, Enum, Function, Interface, InvalidArgumentError, Kind, Literal, Map,
+        Meta, Package, Phase, Primitive, Severity, Signature, Span, Tuple, Type, Union, WithMeta,
     };
     pub mod class {
         pub use ::std_common_bindings::reflect::class::{
@@ -614,7 +630,7 @@ pub mod sync {
 pub mod sys {
     pub use ::std_common_bindings::sys::{
         _ProcessOptions, _SubprocessState, HostInfo, ProcessExit, ProcessOutput, ReadPipe,
-        ReadPipeLines, Subprocess, WritePipe,
+        ReadPipeLines, Stdin, Subprocess, WritePipe,
     };
 }
 pub mod time {

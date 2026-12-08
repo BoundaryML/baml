@@ -51,6 +51,14 @@ impl TypePath {
     }
 }
 
+/// A single compile-time literal value represented in Rust bindings (`NB-88`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PlannedLiteral {
+    Str(String),
+    Int(i64),
+    Bool(bool),
+}
+
 /// Resolved BAML type used by all emitters.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum PlannedTy {
@@ -63,6 +71,10 @@ pub enum PlannedTy {
     Uint8Array,
     Bigint,
     Enum(TypePath),
+    /// Generated Rust enum for a BAML literal union (e.g. `"tar.gz" | "zip"`, `NB-88`).
+    LiteralEnum(TypePath),
+    /// Generated zero-sized unit struct for a single BAML literal (e.g. `"v1"`, `NB-88`).
+    LiteralUnit(TypePath),
     Class {
         path: TypePath,
         is_rust_class: bool,
@@ -99,7 +111,9 @@ impl PlannedTy {
             | Self::String
             | Self::Uint8Array
             | Self::Bigint
-            | Self::Enum(_) => true,
+            | Self::Enum(_)
+            | Self::LiteralEnum(_)
+            | Self::LiteralUnit(_) => true,
             Self::Class { has_owned, .. } => *has_owned,
             Self::List(inner) | Self::Option(inner) => inner.has_owned(),
             Self::Map { key, value } => key.has_owned() && value.has_owned(),
@@ -120,7 +134,9 @@ impl PlannedTy {
             | Self::String
             | Self::Uint8Array
             | Self::Bigint
-            | Self::Enum(_) => true,
+            | Self::Enum(_)
+            | Self::LiteralEnum(_)
+            | Self::LiteralUnit(_) => true,
             Self::Class {
                 has_owned,
                 is_rust_class,
@@ -146,7 +162,14 @@ impl PlannedTy {
     pub fn is_gc_scalar(&self) -> bool {
         matches!(
             self,
-            Self::Int | Self::Float | Self::Bool | Self::Null | Self::Never | Self::Enum(_)
+            Self::Int
+                | Self::Float
+                | Self::Bool
+                | Self::Null
+                | Self::Never
+                | Self::Enum(_)
+                | Self::LiteralEnum(_)
+                | Self::LiteralUnit(_)
         )
     }
 
@@ -161,7 +184,10 @@ impl PlannedTy {
             Self::String => "String".into(),
             Self::Uint8Array => "Bytes".into(),
             Self::Bigint => "Bigint".into(),
-            Self::Enum(p) | Self::Class { path: p, .. } => to_pascal_case(&p.name),
+            Self::Enum(p)
+            | Self::LiteralEnum(p)
+            | Self::LiteralUnit(p)
+            | Self::Class { path: p, .. } => to_pascal_case(&p.name),
             Self::List(_) => "List".into(),
             Self::Map { .. } => "Map".into(),
             Self::Tuple(_) => "Tuple".into(),
@@ -175,7 +201,10 @@ impl PlannedTy {
     /// Qualified `PascalCase` fallback name used when two error variants share a short name.
     pub fn variant_qualified_name(&self) -> String {
         match self {
-            Self::Enum(p) | Self::Class { path: p, .. } => {
+            Self::Enum(p)
+            | Self::LiteralEnum(p)
+            | Self::LiteralUnit(p)
+            | Self::Class { path: p, .. } => {
                 let mut parts: Vec<String> = p.modules.iter().map(|m| to_pascal_case(m)).collect();
                 parts.push(to_pascal_case(&p.name));
                 parts.join("")
@@ -197,7 +226,7 @@ pub enum PlannedTypeDef {
         /// `Some(fields)` iff `C::Owned` should be generated.
         owned_fields: Option<Vec<(String, PlannedTy)>>,
         /// `Some(fields)` for every non-`rust`, non-generic class so a safe
-        /// `C::alloc(cx, ...)` builder is generated even when `C::Owned` is not.
+        /// `C::alloc(gc, ...)` builder is generated even when `C::Owned` is not.
         alloc_fields: Option<Vec<(String, PlannedTy)>>,
     },
     Enum {
@@ -207,6 +236,18 @@ pub enum PlannedTypeDef {
         /// Human-readable dotted `namespace.name` for panic messages.
         runtime_name: String,
         variants: Vec<String>,
+    },
+    /// Generated Rust enum for a BAML literal union (`NB-88`).
+    LiteralEnum {
+        path: TypePath,
+        runtime_name: String,
+        variants: Vec<(String, PlannedLiteral)>,
+    },
+    /// Generated zero-sized unit struct for a single BAML literal (`NB-88`).
+    LiteralUnit {
+        path: TypePath,
+        runtime_name: String,
+        value: PlannedLiteral,
     },
 }
 
@@ -225,9 +266,9 @@ pub enum CallMode {
     OwnedSync { bare_scalar: bool },
     /// `//rust:async` (owned inputs & output, `impl Future + Send`).
     OwnedAsync,
-    /// `//rust:gc` (`cx: &mut Scope<'s>`, rooted handles, `Result<R, ...>`).
+    /// `//rust:gc` (`gc: &mut Gc<'s>`, rooted handles, `Result<R, ...>`).
     GcSync,
-    /// `//rust:gc` + `//rust:async` (`cx: &mut AsyncScope<'s>`, `impl Future<Output = Result<R, ...>> + Send`).
+    /// `//rust:gc` + `//rust:async` (`cx: &mut AsyncCx<'s>`, `impl Future<Output = Result<R, ...>> + Send`).
     GcAsync,
 }
 
@@ -426,6 +467,10 @@ struct Planner<'a> {
 
     /// Finalized common type definitions.
     common_types: BTreeMap<TypePath, PlannedTypeDef>,
+    /// BAML `type` alias names discovered for literal sets in `dep_metas` (`NB-88`).
+    literal_alias_hints: HashMap<(Vec<String>, Vec<PlannedLiteral>), String>,
+    /// Deduplicated generated literal enums / unit structs keyed by `(module_path, sorted_lits)`.
+    literal_types: HashMap<(Vec<String>, Vec<PlannedLiteral>), TypePath>,
     /// Finalized visible panic variants.
     panics: Vec<PanicVariantPlan>,
     /// Finalized per-crate plans.
@@ -489,6 +534,8 @@ impl<'a> Planner<'a> {
             class_rust_crate: HashMap::new(),
             class_symbol: HashMap::new(),
             common_types: BTreeMap::new(),
+            literal_alias_hints: HashMap::new(),
+            literal_types: HashMap::new(),
             panics: Vec::new(),
             crates: BTreeMap::new(),
         }
@@ -612,7 +659,16 @@ impl<'a> Planner<'a> {
                                 },
                             );
                         }
-                        ExportedType::TypeAlias { .. } | ExportedType::Interface { .. } => {}
+                        ExportedType::TypeAlias { resolved, .. } => {
+                            if let Some((lits, false)) = extract_literal_set_from_wire_ty(resolved)
+                            {
+                                let key = canonical_literal_key(&lits);
+                                self.literal_alias_hints
+                                    .entry((path.modules, key))
+                                    .or_insert_with(|| path.name);
+                            }
+                        }
+                        ExportedType::Interface { .. } => {}
                     }
                 }
             }
@@ -690,7 +746,10 @@ impl<'a> Planner<'a> {
                             Some(
                                 fields
                                     .iter()
-                                    .map(|(fname, tmpl)| (fname.clone(), self.lower_template(tmpl)))
+                                    .map(|(fname, tmpl)| {
+                                        let ty = self.lower_template(tmpl, &path.modules, fname);
+                                        (fname.clone(), ty)
+                                    })
                                     .collect(),
                             )
                         } else {
@@ -723,18 +782,21 @@ impl<'a> Planner<'a> {
                     fields,
                 } => {
                     let has_owned = self.class_has_owned.get(&path).copied().unwrap_or(false);
-                    let lowered_fields: Option<Vec<(String, PlannedTy)>> = if !is_rust_class
-                        && generic_param_count == 0
-                    {
-                        Some(
-                            fields
-                                .iter()
-                                .map(|(fname, ty)| (fname.clone(), self.lower_wire_ty(dep_idx, ty)))
-                                .collect(),
-                        )
-                    } else {
-                        None
-                    };
+                    let lowered_fields: Option<Vec<(String, PlannedTy)>> =
+                        if !is_rust_class && generic_param_count == 0 {
+                            Some(
+                                fields
+                                    .iter()
+                                    .map(|(fname, ty)| {
+                                        let lowered =
+                                            self.lower_wire_ty(dep_idx, ty, &path.modules, fname);
+                                        (fname.clone(), lowered)
+                                    })
+                                    .collect(),
+                            )
+                        } else {
+                            None
+                        };
                     let owned_fields = if has_owned {
                         lowered_fields.clone()
                     } else {
@@ -859,7 +921,7 @@ impl<'a> Planner<'a> {
             }
             TyTemplate::Tuple(elems) => elems.iter().all(|e| self.template_has_owned(e, visiting)),
             TyTemplate::Union(members) => {
-                if is_string_literal_union_template(members) {
+                if extract_literal_set_from_template_union(members).is_some() {
                     return true;
                 }
                 if members.iter().any(|m| matches!(m, TyTemplate::Null)) {
@@ -922,7 +984,7 @@ impl<'a> Planner<'a> {
                 .iter()
                 .all(|e| self.wire_ty_has_owned(dep_idx, e, visiting)),
             Ty::Union(members) => {
-                if is_string_literal_union_ty(members) {
+                if extract_literal_set_from_wire_union(members).is_some() {
                     return true;
                 }
                 if members.iter().any(Ty::is_null) {
@@ -951,7 +1013,91 @@ impl<'a> Planner<'a> {
         }
     }
 
-    fn lower_template(&self, tmpl: &TyTemplate) -> PlannedTy {
+    fn register_literal_type(
+        &mut self,
+        ns: &[String],
+        hint: &str,
+        ordered_lits: Vec<PlannedLiteral>,
+    ) -> PlannedTy {
+        let mut deduped: Vec<PlannedLiteral> = Vec::with_capacity(ordered_lits.len());
+        for lit in ordered_lits {
+            if !deduped.contains(&lit) {
+                deduped.push(lit);
+            }
+        }
+        let canon_key = canonical_literal_key(&deduped);
+        let lookup_key = (ns.to_vec(), canon_key);
+        if let Some(existing) = self.literal_types.get(&lookup_key) {
+            return if deduped.len() == 1 {
+                PlannedTy::LiteralUnit(existing.clone())
+            } else {
+                PlannedTy::LiteralEnum(existing.clone())
+            };
+        }
+
+        let base_name = self
+            .literal_alias_hints
+            .get(&lookup_key)
+            .cloned()
+            .unwrap_or_else(|| {
+                let p = to_pascal_case(hint);
+                if p.is_empty() {
+                    "Literal".to_string()
+                } else {
+                    p
+                }
+            });
+        let mut candidate = base_name;
+        while self
+            .raw_types
+            .contains_key(&TypePath::new(ns.to_vec(), candidate.clone()))
+            || self
+                .common_types
+                .contains_key(&TypePath::new(ns.to_vec(), candidate.clone()))
+        {
+            candidate.push_str("Lit");
+        }
+        let path = TypePath::new(ns.to_vec(), candidate);
+        let runtime_name = path.display_dotted();
+        self.literal_types.insert(lookup_key, path.clone());
+
+        if deduped.len() == 1 {
+            let value = deduped.pop().expect("len == 1");
+            self.common_types.insert(
+                path.clone(),
+                PlannedTypeDef::LiteralUnit {
+                    path: path.clone(),
+                    runtime_name,
+                    value,
+                },
+            );
+            PlannedTy::LiteralUnit(path)
+        } else {
+            let mut used_vnames = HashSet::new();
+            let mut variants = Vec::with_capacity(deduped.len());
+            for lit in deduped {
+                let base_v = variant_name_for_literal(&lit);
+                let mut vname = base_v.clone();
+                let mut suffix = 2usize;
+                while !used_vnames.insert(vname.clone()) {
+                    vname = format!("{base_v}_{suffix}");
+                    suffix += 1;
+                }
+                variants.push((vname, lit));
+            }
+            self.common_types.insert(
+                path.clone(),
+                PlannedTypeDef::LiteralEnum {
+                    path: path.clone(),
+                    runtime_name,
+                    variants,
+                },
+            );
+            PlannedTy::LiteralEnum(path)
+        }
+    }
+
+    fn lower_template(&mut self, tmpl: &TyTemplate, ns: &[String], hint: &str) -> PlannedTy {
         match tmpl {
             TyTemplate::Int => PlannedTy::Int,
             TyTemplate::Float => PlannedTy::Float,
@@ -962,11 +1108,17 @@ impl<'a> Planner<'a> {
             TyTemplate::Uint8Array => PlannedTy::Uint8Array,
             TyTemplate::Bigint => PlannedTy::Bigint,
             TyTemplate::Literal(lit, _) => match lit {
-                baml_type::Literal::Int(_) => PlannedTy::Int,
+                baml_type::Literal::Int(v) => {
+                    self.register_literal_type(ns, hint, vec![PlannedLiteral::Int(*v)])
+                }
+                baml_type::Literal::String(s) => {
+                    self.register_literal_type(ns, hint, vec![PlannedLiteral::Str(s.clone())])
+                }
+                baml_type::Literal::Bool(b) => {
+                    self.register_literal_type(ns, hint, vec![PlannedLiteral::Bool(*b)])
+                }
                 baml_type::Literal::Bigint(_) => PlannedTy::Bigint,
                 baml_type::Literal::Float(_) => PlannedTy::Float,
-                baml_type::Literal::String(_) => PlannedTy::String,
-                baml_type::Literal::Bool(_) => PlannedTy::Bool,
             },
             TyTemplate::Enum(td_id) | TyTemplate::EnumVariant(td_id, _) => self
                 .type_def_paths
@@ -989,17 +1141,27 @@ impl<'a> Planner<'a> {
                     symbol_name,
                 }
             }
-            TyTemplate::List(inner) => PlannedTy::List(Box::new(self.lower_template(inner))),
-            TyTemplate::Map { key, value } => PlannedTy::Map {
-                key: Box::new(self.lower_template(key)),
-                value: Box::new(self.lower_template(value)),
-            },
-            TyTemplate::Tuple(elems) => {
-                PlannedTy::Tuple(elems.iter().map(|e| self.lower_template(e)).collect())
+            TyTemplate::List(inner) => {
+                PlannedTy::List(Box::new(self.lower_template(inner, ns, hint)))
             }
+            TyTemplate::Map { key, value } => PlannedTy::Map {
+                key: Box::new(self.lower_template(key, ns, hint)),
+                value: Box::new(self.lower_template(value, ns, hint)),
+            },
+            TyTemplate::Tuple(elems) => PlannedTy::Tuple(
+                elems
+                    .iter()
+                    .map(|e| self.lower_template(e, ns, hint))
+                    .collect(),
+            ),
             TyTemplate::Union(members) => {
-                if is_string_literal_union_template(members) {
-                    return PlannedTy::String;
+                if let Some((lits, has_null)) = extract_literal_set_from_template_union(members) {
+                    let inner = self.register_literal_type(ns, hint, lits);
+                    return if has_null {
+                        PlannedTy::Option(Box::new(inner))
+                    } else {
+                        inner
+                    };
                 }
                 if members.iter().any(|m| matches!(m, TyTemplate::Null)) {
                     let non_null: Vec<&TyTemplate> = members
@@ -1008,7 +1170,7 @@ impl<'a> Planner<'a> {
                         .collect();
                     return match non_null.len() {
                         0 => PlannedTy::Null,
-                        1 => match self.lower_template(non_null[0]) {
+                        1 => match self.lower_template(non_null[0], ns, hint) {
                             PlannedTy::Option(inner) => PlannedTy::Option(inner),
                             other => PlannedTy::Option(Box::new(other)),
                         },
@@ -1019,8 +1181,11 @@ impl<'a> Planner<'a> {
             }
             TyTemplate::Type => PlannedTy::TypeHandle,
             TyTemplate::Function { params, ret, .. } => PlannedTy::Func {
-                params: params.iter().map(|p| self.lower_template(&p.ty)).collect(),
-                ret: Box::new(self.lower_template(ret)),
+                params: params
+                    .iter()
+                    .map(|p| self.lower_template(&p.ty, ns, hint))
+                    .collect(),
+                ret: Box::new(self.lower_template(ret, ns, hint)),
             },
             TyTemplate::Interface(..)
             | TyTemplate::Future(..)
@@ -1033,7 +1198,13 @@ impl<'a> Planner<'a> {
         }
     }
 
-    fn lower_wire_ty(&self, dep_idx: usize, ty: &Ty<WireName>) -> PlannedTy {
+    fn lower_wire_ty(
+        &mut self,
+        dep_idx: usize,
+        ty: &Ty<WireName>,
+        ns: &[String],
+        hint: &str,
+    ) -> PlannedTy {
         match ty {
             Ty::Int => PlannedTy::Int,
             Ty::Float => PlannedTy::Float,
@@ -1044,11 +1215,17 @@ impl<'a> Planner<'a> {
             Ty::Uint8Array => PlannedTy::Uint8Array,
             Ty::Bigint => PlannedTy::Bigint,
             Ty::Literal(lit, _) => match lit {
-                baml_type::Literal::Int(_) => PlannedTy::Int,
+                baml_type::Literal::Int(v) => {
+                    self.register_literal_type(ns, hint, vec![PlannedLiteral::Int(*v)])
+                }
+                baml_type::Literal::String(s) => {
+                    self.register_literal_type(ns, hint, vec![PlannedLiteral::Str(s.clone())])
+                }
+                baml_type::Literal::Bool(b) => {
+                    self.register_literal_type(ns, hint, vec![PlannedLiteral::Bool(*b)])
+                }
                 baml_type::Literal::Bigint(_) => PlannedTy::Bigint,
                 baml_type::Literal::Float(_) => PlannedTy::Float,
-                baml_type::Literal::String(_) => PlannedTy::String,
-                baml_type::Literal::Bool(_) => PlannedTy::Bool,
             },
             Ty::Enum(wire) | Ty::EnumVariant(wire, _) => self
                 .resolve_wire_name(dep_idx, wire)
@@ -1069,27 +1246,34 @@ impl<'a> Planner<'a> {
                     symbol_name,
                 }
             }
-            Ty::List(inner) => PlannedTy::List(Box::new(self.lower_wire_ty(dep_idx, inner))),
+            Ty::List(inner) => {
+                PlannedTy::List(Box::new(self.lower_wire_ty(dep_idx, inner, ns, hint)))
+            }
             Ty::Map { key, value } => PlannedTy::Map {
-                key: Box::new(self.lower_wire_ty(dep_idx, key)),
-                value: Box::new(self.lower_wire_ty(dep_idx, value)),
+                key: Box::new(self.lower_wire_ty(dep_idx, key, ns, hint)),
+                value: Box::new(self.lower_wire_ty(dep_idx, value, ns, hint)),
             },
             Ty::Tuple(elems) => PlannedTy::Tuple(
                 elems
                     .iter()
-                    .map(|e| self.lower_wire_ty(dep_idx, e))
+                    .map(|e| self.lower_wire_ty(dep_idx, e, ns, hint))
                     .collect(),
             ),
             Ty::Union(members) => {
-                if is_string_literal_union_ty(members) {
-                    return PlannedTy::String;
+                if let Some((lits, has_null)) = extract_literal_set_from_wire_union(members) {
+                    let inner = self.register_literal_type(ns, hint, lits);
+                    return if has_null {
+                        PlannedTy::Option(Box::new(inner))
+                    } else {
+                        inner
+                    };
                 }
                 if members.iter().any(Ty::is_null) {
                     let non_null: Vec<&Ty<WireName>> =
                         members.iter().filter(|m| !m.is_null()).collect();
                     return match non_null.len() {
                         0 => PlannedTy::Null,
-                        1 => match self.lower_wire_ty(dep_idx, non_null[0]) {
+                        1 => match self.lower_wire_ty(dep_idx, non_null[0], ns, hint) {
                             PlannedTy::Option(inner) => PlannedTy::Option(inner),
                             other => PlannedTy::Option(Box::new(other)),
                         },
@@ -1102,9 +1286,9 @@ impl<'a> Planner<'a> {
             Ty::Function { params, ret, .. } => PlannedTy::Func {
                 params: params
                     .iter()
-                    .map(|p| self.lower_wire_ty(dep_idx, &p.ty))
+                    .map(|p| self.lower_wire_ty(dep_idx, &p.ty, ns, hint))
                     .collect(),
-                ret: Box::new(self.lower_wire_ty(dep_idx, ret)),
+                ret: Box::new(self.lower_wire_ty(dep_idx, ret, ns, hint)),
             },
             Ty::Interface(..)
             | Ty::Future(..)
@@ -1183,7 +1367,8 @@ impl<'a> Planner<'a> {
         }
 
         // 2. Collect every local `rust function` into its target crate & trait owner.
-        for local_func in self.bcu.funcs.locals() {
+        let bcu = self.bcu;
+        for local_func in bcu.funcs.locals() {
             let MirFunctionKind::Builtin {
                 rust: Some(rust_meta),
                 ..
@@ -1363,7 +1548,7 @@ impl<'a> Planner<'a> {
 
     #[allow(clippy::too_many_arguments)]
     fn plan_rust_fn(
-        &self,
+        &mut self,
         crate_name: &str,
         owner: &TraitOwner,
         fn_name: String,
@@ -1375,6 +1560,10 @@ impl<'a> Planner<'a> {
     ) -> Result<PlannedRustFn, CodegenError> {
         let is_async = rust_meta.directives.has(RustDirective::Async);
         let explicit_gc = rust_meta.directives.has(RustDirective::Gc);
+        let owner_ns: Vec<String> = match owner {
+            TraitOwner::Namespace(ns) => ns.clone(),
+            TraitOwner::Class { path, .. } => path.modules.clone(),
+        };
 
         // Determine if param 0 is `self`.
         let has_self_param = sig.param_names.first().is_some_and(|p| p == "self");
@@ -1396,13 +1585,15 @@ impl<'a> Planner<'a> {
             } else {
                 pname.clone()
             };
+            let lowered = self.lower_template(pty, &owner_ns, &rust_param_name);
             params.push(PlannedParam {
                 name: rust_param_name,
-                ty: self.lower_template(pty),
+                ty: lowered,
             });
         }
 
-        let return_ty = self.lower_template(&sig.return_type);
+        let ret_hint = format!("{fn_name}_return");
+        let return_ty = self.lower_template(&sig.return_type, &owner_ns, &ret_hint);
         let returns_own_rust_class = matches!(
             (&return_ty, enclosing_rust_class),
             (
@@ -1415,7 +1606,7 @@ impl<'a> Planner<'a> {
             ) if path == enclosing
         );
 
-        let throws = self.plan_throws(owner, &fn_name, &sig.throws_type);
+        let throws = self.plan_throws(owner, &owner_ns, &fn_name, &sig.throws_type);
 
         // Determine if this signature is eligible for Owned (non-GC) mode.
         let mut gc_reason: Option<String> = None;
@@ -1523,8 +1714,9 @@ impl<'a> Planner<'a> {
     }
 
     fn plan_throws(
-        &self,
+        &mut self,
         owner: &TraitOwner,
+        owner_ns: &[String],
         fn_name: &str,
         throws_tmpl: &TyTemplate,
     ) -> ThrowsPlan {
@@ -1536,8 +1728,9 @@ impl<'a> Planner<'a> {
 
         let mut concrete: Vec<PlannedTy> = Vec::new();
         let mut has_dynamic = false;
+        let err_hint = format!("{fn_name}_err");
         for leaf in raw_leaves {
-            let lowered = self.lower_template(leaf);
+            let lowered = self.lower_template(leaf, owner_ns, &err_hint);
             match lowered {
                 PlannedTy::Never => {}
                 PlannedTy::Any | PlannedTy::TypeHandle | PlannedTy::Func { .. } => {
@@ -1693,18 +1886,95 @@ fn flatten_throws_leaves<'a>(tmpl: &'a TyTemplate, out: &mut Vec<&'a TyTemplate>
     }
 }
 
-fn is_string_literal_union_template(members: &[TyTemplate]) -> bool {
-    !members.is_empty()
-        && members
-            .iter()
-            .all(|m| matches!(m, TyTemplate::Literal(baml_type::Literal::String(_), _)))
+fn literal_to_planned(lit: &baml_type::Literal) -> Option<PlannedLiteral> {
+    match lit {
+        baml_type::Literal::String(s) => Some(PlannedLiteral::Str(s.clone())),
+        baml_type::Literal::Int(i) => Some(PlannedLiteral::Int(*i)),
+        baml_type::Literal::Bool(b) => Some(PlannedLiteral::Bool(*b)),
+        baml_type::Literal::Float(_) | baml_type::Literal::Bigint(_) => None,
+    }
 }
 
-fn is_string_literal_union_ty(members: &[Ty<WireName>]) -> bool {
-    !members.is_empty()
-        && members
-            .iter()
-            .all(|m| matches!(m, Ty::Literal(baml_type::Literal::String(_), _)))
+fn extract_literal_set_from_template_union(
+    members: &[TyTemplate],
+) -> Option<(Vec<PlannedLiteral>, bool)> {
+    let mut lits = Vec::new();
+    let mut has_null = false;
+    for m in members {
+        match m {
+            TyTemplate::Null => has_null = true,
+            TyTemplate::Literal(lit, _) => lits.push(literal_to_planned(lit)?),
+            _ => return None,
+        }
+    }
+    (!lits.is_empty()).then_some((lits, has_null))
+}
+
+fn extract_literal_set_from_wire_union(
+    members: &[Ty<WireName>],
+) -> Option<(Vec<PlannedLiteral>, bool)> {
+    let mut lits = Vec::new();
+    let mut has_null = false;
+    for m in members {
+        match m {
+            Ty::Null => has_null = true,
+            Ty::Literal(lit, _) => lits.push(literal_to_planned(lit)?),
+            _ => return None,
+        }
+    }
+    (!lits.is_empty()).then_some((lits, has_null))
+}
+
+fn extract_literal_set_from_wire_ty(ty: &Ty<WireName>) -> Option<(Vec<PlannedLiteral>, bool)> {
+    match ty {
+        Ty::Literal(lit, _) => Some((vec![literal_to_planned(lit)?], false)),
+        Ty::Union(members) => extract_literal_set_from_wire_union(members),
+        _ => None,
+    }
+}
+
+fn canonical_literal_key(lits: &[PlannedLiteral]) -> Vec<PlannedLiteral> {
+    let mut key = lits.to_vec();
+    key.sort();
+    key.dedup();
+    key
+}
+
+fn variant_name_for_literal(lit: &PlannedLiteral) -> String {
+    match lit {
+        PlannedLiteral::Int(v) => {
+            if *v < 0 {
+                format!("Neg{}", v.unsigned_abs())
+            } else {
+                format!("V{v}")
+            }
+        }
+        PlannedLiteral::Bool(true) => "True".to_string(),
+        PlannedLiteral::Bool(false) => "False".to_string(),
+        PlannedLiteral::Str(s) => {
+            if s.is_empty() {
+                return "Empty".to_string();
+            }
+            let mut expanded = String::with_capacity(s.len() + 8);
+            for ch in s.chars() {
+                match ch {
+                    '+' => expanded.push_str("_plus_"),
+                    '*' => expanded.push_str("_star_"),
+                    '/' => expanded.push_str("_slash_"),
+                    other if other.is_ascii_alphanumeric() => expanded.push(other),
+                    _ => expanded.push('_'),
+                }
+            }
+            let pascal = to_pascal_case(&expanded);
+            if pascal.is_empty() {
+                "Lit".to_string()
+            } else if pascal.as_bytes()[0].is_ascii_digit() {
+                format!("V{pascal}")
+            } else {
+                pascal
+            }
+        }
+    }
 }
 
 fn collect_trait_same_crate_rust_classes(

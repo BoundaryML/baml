@@ -6,6 +6,7 @@
     dead_code,
     unused_imports,
     unused_variables,
+    unused_unsafe,
     unsafe_code,
     unreachable_pub,
     clippy::all,
@@ -16,10 +17,14 @@
 #[doc(hidden)]
 pub use ::std_common_bindings::__rt;
 pub use ::std_common_bindings::{
-    Any, Array, AsyncScope, BigInt, Bigint, Bool, Bytes, Float, Func, GcScope, GcThrow, Int, Map,
-    Null, OwnedPanic, OwnedThrow, Panic, Ref, Root, RustClassBacking, Scope, Str, String,
-    TaggedString, Thrown, Type, Uint8Array,
+    Any, Array, ArrayBuilder, AsyncCx, AsyncGc, AsyncGcThrow, AsyncPanic, AsyncRoot, AsyncThrown,
+    AsyncType, BigInt, Bigint, Bool, Bytes, BytesLease, Float, FromBaml, Func, Gc, GcThrow, Int,
+    Map, MapBuilder, Null, OwnedPanic, OwnedThrow, Panic, Ref, Root, RustClassBacking, SmallStr,
+    Str, String, TaggedString, Thrown, ToBaml, Type, Uint8Array, ValueKind,
 };
+pub mod archive {
+    pub use ::std_common_bindings::archive::Format;
+}
 pub mod crypto {
     pub use ::std_common_bindings::crypto::{
         Aes128GcmSiv, Aes256GcmSiv, ChaCha20Poly1305, DecryptionFailure, Sha256, XChaCha20Poly1305,
@@ -27,12 +32,13 @@ pub mod crypto {
 }
 pub mod csv {
     pub use ::std_common_bindings::csv::{
-        _Headers, _NeedData, _ReaderState, _Skip, _WriterState, Error, ErrorKind, Position,
-        ReaderOptions, Rows, WriterOptions,
+        _Headers, _NeedData, _ReaderState, _Skip, _WriterState, Bom, Encoding, Error, ErrorKind,
+        OnError, Position, QuoteStyle, Ragged, ReaderOptions, Rows, Terminator, Trim,
+        WriterOptions,
     };
     pub trait Rust {
         fn _reader<'s>(
-            cx: &mut crate::bindings::__rt::Scope<'s>,
+            gc: &mut crate::bindings::__rt::Gc<'s>,
             source: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Any>,
             options: ::core::option::Option<
                 crate::bindings::__rt::Root<'s, crate::bindings::csv::ReaderOptions::Instance>,
@@ -46,7 +52,7 @@ pub mod csv {
             >,
         >;
         fn _writer<'s>(
-            cx: &mut crate::bindings::__rt::Scope<'s>,
+            gc: &mut crate::bindings::__rt::Gc<'s>,
             file: crate::bindings::__rt::Root<'s, crate::bindings::fs::File::Instance>,
             options: ::core::option::Option<
                 crate::bindings::__rt::Root<'s, crate::bindings::csv::WriterOptions::Instance>,
@@ -60,7 +66,7 @@ pub mod csv {
             >,
         >;
         fn _buffer<'s>(
-            cx: &mut crate::bindings::__rt::Scope<'s>,
+            gc: &mut crate::bindings::__rt::Gc<'s>,
             options: ::core::option::Option<
                 crate::bindings::__rt::Root<'s, crate::bindings::csv::WriterOptions::Instance>,
             >,
@@ -72,7 +78,7 @@ pub mod csv {
             >,
         >;
         fn _validate_columns<'s>(
-            cx: &mut crate::bindings::__rt::Scope<'s>,
+            gc: &mut crate::bindings::__rt::Gc<'s>,
             type_param_0_t: crate::bindings::__rt::Type<'s>,
             r: crate::bindings::__rt::Root<'s, crate::bindings::csv::Reader::Instance>,
         ) -> ::core::result::Result<
@@ -83,7 +89,7 @@ pub mod csv {
             >,
         >;
         fn _try_decode<'s>(
-            cx: &mut crate::bindings::__rt::Scope<'s>,
+            gc: &mut crate::bindings::__rt::Gc<'s>,
             type_param_0_t: crate::bindings::__rt::Type<'s>,
             rec: crate::bindings::__rt::Root<'s, crate::bindings::csv::Record::Instance>,
             r: crate::bindings::__rt::Root<'s, crate::bindings::csv::Reader::Instance>,
@@ -95,7 +101,7 @@ pub mod csv {
             >,
         >;
         fn _decode_record<'s>(
-            cx: &mut crate::bindings::__rt::Scope<'s>,
+            gc: &mut crate::bindings::__rt::Gc<'s>,
             type_param_0_t: crate::bindings::__rt::Type<'s>,
             rec: crate::bindings::__rt::Root<'s, crate::bindings::csv::Record::Instance>,
         ) -> ::core::result::Result<
@@ -106,7 +112,7 @@ pub mod csv {
             >,
         >;
         fn _cell_by_name<'s>(
-            cx: &mut crate::bindings::__rt::Scope<'s>,
+            gc: &mut crate::bindings::__rt::Gc<'s>,
             type_param_0_t: crate::bindings::__rt::Type<'s>,
             rec: crate::bindings::__rt::Root<'s, crate::bindings::csv::Record::Instance>,
             column: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Str>,
@@ -118,7 +124,7 @@ pub mod csv {
             >,
         >;
         fn _cell_by_index<'s>(
-            cx: &mut crate::bindings::__rt::Scope<'s>,
+            gc: &mut crate::bindings::__rt::Gc<'s>,
             type_param_0_t: crate::bindings::__rt::Type<'s>,
             rec: crate::bindings::__rt::Root<'s, crate::bindings::csv::Record::Instance>,
             index: i64,
@@ -130,7 +136,7 @@ pub mod csv {
             >,
         >;
         fn _encode_row<'s>(
-            cx: &mut crate::bindings::__rt::Scope<'s>,
+            gc: &mut crate::bindings::__rt::Gc<'s>,
             type_param_0_t: crate::bindings::__rt::Type<'s>,
             w: crate::bindings::__rt::Root<'s, crate::bindings::csv::Writer::Instance>,
             row: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Any>,
@@ -142,7 +148,7 @@ pub mod csv {
             >,
         >;
         fn _encode_rows<'s>(
-            cx: &mut crate::bindings::__rt::Scope<'s>,
+            gc: &mut crate::bindings::__rt::Gc<'s>,
             type_param_0_t: crate::bindings::__rt::Type<'s>,
             w: crate::bindings::__rt::Root<'s, crate::bindings::csv::Writer::Instance>,
             rows: crate::bindings::__rt::Root<
@@ -157,7 +163,7 @@ pub mod csv {
             >,
         >;
         fn _to_markdown<'s>(
-            cx: &mut crate::bindings::__rt::Scope<'s>,
+            gc: &mut crate::bindings::__rt::Gc<'s>,
             type_param_0_t: crate::bindings::__rt::Type<'s>,
             rows: crate::bindings::__rt::Root<
                 's,
@@ -173,7 +179,7 @@ pub mod csv {
         pub use ::std_common_bindings::csv::Reader::*;
         pub trait Rust {
             fn skipped<'s>(
-                cx: &mut crate::bindings::__rt::Scope<'s>,
+                gc: &mut crate::bindings::__rt::Gc<'s>,
                 this: crate::bindings::__rt::Root<'s, crate::bindings::csv::Reader::Instance>,
             ) -> ::core::result::Result<
                 crate::bindings::__rt::Root<
@@ -183,18 +189,18 @@ pub mod csv {
                 crate::bindings::Panic<'s>,
             >;
             fn skipped_count<'s>(
-                cx: &mut crate::bindings::__rt::Scope<'s>,
+                gc: &mut crate::bindings::__rt::Gc<'s>,
                 this: crate::bindings::__rt::Root<'s, crate::bindings::csv::Reader::Instance>,
             ) -> ::core::result::Result<i64, crate::bindings::Panic<'s>>;
             fn position<'s>(
-                cx: &mut crate::bindings::__rt::Scope<'s>,
+                gc: &mut crate::bindings::__rt::Gc<'s>,
                 this: crate::bindings::__rt::Root<'s, crate::bindings::csv::Reader::Instance>,
             ) -> ::core::result::Result<
                 crate::bindings::__rt::Root<'s, crate::bindings::csv::Position::Instance>,
                 crate::bindings::Panic<'s>,
             >;
             fn _poll<'s>(
-                cx: &mut crate::bindings::__rt::Scope<'s>,
+                gc: &mut crate::bindings::__rt::Gc<'s>,
                 this: crate::bindings::__rt::Root<'s, crate::bindings::csv::Reader::Instance>,
             ) -> ::core::result::Result<
                 crate::bindings::__rt::Root<'s, crate::bindings::__rt::Any>,
@@ -204,7 +210,7 @@ pub mod csv {
                 >,
             >;
             fn _poll_headers<'s>(
-                cx: &mut crate::bindings::__rt::Scope<'s>,
+                gc: &mut crate::bindings::__rt::Gc<'s>,
                 this: crate::bindings::__rt::Root<'s, crate::bindings::csv::Reader::Instance>,
             ) -> ::core::result::Result<
                 crate::bindings::__rt::Root<'s, crate::bindings::__rt::Any>,
@@ -214,20 +220,20 @@ pub mod csv {
                 >,
             >;
             fn _feed<'s>(
-                cx: &mut crate::bindings::__rt::Scope<'s>,
+                gc: &mut crate::bindings::__rt::Gc<'s>,
                 this: crate::bindings::__rt::Root<'s, crate::bindings::csv::Reader::Instance>,
                 chunk: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bytes>,
             ) -> ::core::result::Result<(), crate::bindings::Panic<'s>>;
             fn _feed_eof<'s>(
-                cx: &mut crate::bindings::__rt::Scope<'s>,
+                gc: &mut crate::bindings::__rt::Gc<'s>,
                 this: crate::bindings::__rt::Root<'s, crate::bindings::csv::Reader::Instance>,
             ) -> ::core::result::Result<(), crate::bindings::Panic<'s>>;
             fn _mark_closed<'s>(
-                cx: &mut crate::bindings::__rt::Scope<'s>,
+                gc: &mut crate::bindings::__rt::Gc<'s>,
                 this: crate::bindings::__rt::Root<'s, crate::bindings::csv::Reader::Instance>,
             ) -> ::core::result::Result<(), crate::bindings::Panic<'s>>;
             fn _mark_exhausted<'s>(
-                cx: &mut crate::bindings::__rt::Scope<'s>,
+                gc: &mut crate::bindings::__rt::Gc<'s>,
                 this: crate::bindings::__rt::Root<'s, crate::bindings::csv::Reader::Instance>,
             ) -> ::core::result::Result<(), crate::bindings::Panic<'s>>;
         }
@@ -239,7 +245,7 @@ pub mod csv {
         {
             fn fields<'s>(
                 &self,
-                cx: &mut crate::bindings::__rt::Scope<'s>,
+                gc: &mut crate::bindings::__rt::Gc<'s>,
             ) -> ::core::result::Result<
                 crate::bindings::__rt::Root<
                     's,
@@ -249,18 +255,18 @@ pub mod csv {
             >;
             fn length<'s>(
                 &self,
-                cx: &mut crate::bindings::__rt::Scope<'s>,
+                gc: &mut crate::bindings::__rt::Gc<'s>,
             ) -> ::core::result::Result<i64, crate::bindings::Panic<'s>>;
             fn position<'s>(
                 &self,
-                cx: &mut crate::bindings::__rt::Scope<'s>,
+                gc: &mut crate::bindings::__rt::Gc<'s>,
             ) -> ::core::result::Result<
                 crate::bindings::__rt::Root<'s, crate::bindings::csv::Position::Instance>,
                 crate::bindings::Panic<'s>,
             >;
             fn to_map<'s>(
                 &self,
-                cx: &mut crate::bindings::__rt::Scope<'s>,
+                gc: &mut crate::bindings::__rt::Gc<'s>,
             ) -> ::core::result::Result<
                 crate::bindings::__rt::Root<
                     's,
@@ -280,11 +286,11 @@ pub mod csv {
         pub use ::std_common_bindings::csv::Writer::*;
         pub trait Rust {
             fn records_written<'s>(
-                cx: &mut crate::bindings::__rt::Scope<'s>,
+                gc: &mut crate::bindings::__rt::Gc<'s>,
                 this: crate::bindings::__rt::Root<'s, crate::bindings::csv::Writer::Instance>,
             ) -> ::core::result::Result<i64, crate::bindings::Panic<'s>>;
             fn text<'s>(
-                cx: &mut crate::bindings::__rt::Scope<'s>,
+                gc: &mut crate::bindings::__rt::Gc<'s>,
                 this: crate::bindings::__rt::Root<'s, crate::bindings::csv::Writer::Instance>,
             ) -> ::core::result::Result<
                 crate::bindings::__rt::Root<'s, crate::bindings::__rt::Str>,
@@ -294,7 +300,7 @@ pub mod csv {
                 >,
             >;
             fn _encode_record<'s>(
-                cx: &mut crate::bindings::__rt::Scope<'s>,
+                gc: &mut crate::bindings::__rt::Gc<'s>,
                 this: crate::bindings::__rt::Root<'s, crate::bindings::csv::Writer::Instance>,
                 record: crate::bindings::__rt::Root<
                     's,
@@ -310,7 +316,7 @@ pub mod csv {
                 >,
             >;
             fn _encode_header<'s>(
-                cx: &mut crate::bindings::__rt::Scope<'s>,
+                gc: &mut crate::bindings::__rt::Gc<'s>,
                 this: crate::bindings::__rt::Root<'s, crate::bindings::csv::Writer::Instance>,
                 names: crate::bindings::__rt::Root<
                     's,
@@ -324,11 +330,11 @@ pub mod csv {
                 >,
             >;
             fn _bytes_written<'s>(
-                cx: &mut crate::bindings::__rt::Scope<'s>,
+                gc: &mut crate::bindings::__rt::Gc<'s>,
                 this: crate::bindings::__rt::Root<'s, crate::bindings::csv::Writer::Instance>,
             ) -> ::core::result::Result<i64, crate::bindings::Panic<'s>>;
             fn _mark_closed<'s>(
-                cx: &mut crate::bindings::__rt::Scope<'s>,
+                gc: &mut crate::bindings::__rt::Gc<'s>,
                 this: crate::bindings::__rt::Root<'s, crate::bindings::csv::Writer::Instance>,
             ) -> ::core::result::Result<(), crate::bindings::Panic<'s>>;
         }
@@ -345,7 +351,9 @@ pub mod errors {
     };
 }
 pub mod fs {
-    pub use ::std_common_bindings::fs::{DirEntry, File, Lock, Metadata, MkdirOptions};
+    pub use ::std_common_bindings::fs::{
+        DirEntry, File, Lock, Metadata, MkdirOptions, Mode, Whence,
+    };
 }
 pub mod future {
     pub use ::std_common_bindings::future::{AllFailed, Failure, Future, Panicked, State, Success};
@@ -398,8 +406,8 @@ pub mod random {
 pub mod reflect {
     pub use ::std_common_bindings::reflect::{
         Arg, Array, Class, CompileArtifact, Diagnostic, DiagnosticAnnotation, DiagnosticHighlight,
-        DiagnosticRelatedInfo, Enum, Function, Interface, InvalidArgumentError, Literal, Map, Meta,
-        Package, Primitive, Signature, Span, Tuple, Type, Union, WithMeta,
+        DiagnosticRelatedInfo, Enum, Function, Interface, InvalidArgumentError, Kind, Literal, Map,
+        Meta, Package, Phase, Primitive, Severity, Signature, Span, Tuple, Type, Union, WithMeta,
     };
     pub mod class {
         pub use ::std_common_bindings::reflect::class::{
@@ -436,7 +444,7 @@ pub mod sync {
 pub mod sys {
     pub use ::std_common_bindings::sys::{
         _ProcessOptions, _SubprocessState, HostInfo, ProcessExit, ProcessOutput, ReadPipe,
-        ReadPipeLines, Subprocess, WritePipe,
+        ReadPipeLines, Stdin, Subprocess, WritePipe,
     };
 }
 pub mod time {

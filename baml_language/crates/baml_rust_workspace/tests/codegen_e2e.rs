@@ -960,7 +960,116 @@ fn strict_mode_rejects_non_owned_without_gc_directive() {
     fallback_opts.implicit_gc_fallback = true;
     let ws = generate_workspace("pkg", &bcu, &[], &fallback_opts).expect("fallback succeeds");
     let bindings = &ws.generated_files[Path::new("generated/bindings_default/src/lib.rs")];
-    assert!(bindings.contains("cx: &mut crate::__rt::Scope<'s>"));
+    assert!(bindings.contains("gc: &mut crate::__rt::Gc<'s>"));
+}
+
+#[test]
+fn wave5_literal_unions_single_literals_and_hardening_cargo_checks() {
+    use baml_type::{Freshness, Literal};
+
+    let mut baml_meta = make_baml_prelude_meta();
+    // Add a named BAML `type Trim = "none" | "headers" | "fields" | "all"` alias in dep meta.
+    let csv_ns = vec![Name::new("csv")];
+    let mut csv_items = IndexMap::new();
+    csv_items.insert(
+        Name::new("Trim"),
+        ExportedType::TypeAlias {
+            qtn: WireName::qualified(DepSlot::SELF, csv_ns.clone(), Name::new("Trim")),
+            resolved: Ty::Union(Box::new([
+                Ty::Literal(Literal::String("none".to_string()), Freshness::Fresh),
+                Ty::Literal(Literal::String("headers".to_string()), Freshness::Fresh),
+                Ty::Literal(Literal::String("fields".to_string()), Freshness::Fresh),
+                Ty::Literal(Literal::String("all".to_string()), Freshness::Fresh),
+            ])),
+        },
+    );
+    baml_meta.rows.types.insert(csv_ns, csv_items);
+
+    let trim_union = TyTemplate::Union(Box::new([
+        TyTemplate::Literal(Literal::String("none".to_string()), Freshness::Fresh),
+        TyTemplate::Literal(Literal::String("headers".to_string()), Freshness::Fresh),
+        TyTemplate::Literal(Literal::String("fields".to_string()), Freshness::Fresh),
+        TyTemplate::Literal(Literal::String("all".to_string()), Freshness::Fresh),
+    ]));
+    let nullable_mode = TyTemplate::Union(Box::new([
+        TyTemplate::Literal(Literal::String("r".to_string()), Freshness::Fresh),
+        TyTemplate::Literal(Literal::String("r+".to_string()), Freshness::Fresh),
+        TyTemplate::Null,
+    ]));
+    let single_lit = TyTemplate::Literal(Literal::String("v1".to_string()), Freshness::Fresh);
+
+    let bcu = BcuModule {
+        meta_digest: Digest::default(),
+        compiler_version: "0.0.0-test".to_string(),
+        dependencies: vec![Locator::Prelude(LangPackage::Baml)],
+        files: Vec::new(),
+        file_line_starts: Vec::new(),
+        type_defs: SymbolTable::new(),
+        globals: SymbolTable::new(),
+        funcs: SymbolTable::from_parts(
+            vec![make_rust_fn(
+                FuncKey::Free(WireName::qualified(
+                    DepSlot::SELF,
+                    vec![],
+                    Name::new("configure"),
+                )),
+                None,
+                RustDirectives::NONE,
+                &["trim", "mode", "version"],
+                vec![trim_union.clone(), nullable_mode, single_lit],
+                trim_union,
+                TyTemplate::Never,
+                &[],
+            )],
+            Vec::new(),
+        ),
+        impl_rules: Vec::new(),
+        global_init_order: Vec::new(),
+        init_func: None,
+        test_init: None,
+        well_known_types: Vec::new(),
+    };
+
+    // NB-77: explicit `CodegenOptions::with_runtime_dep` constructor (no Default fallback).
+    let opts = CodegenOptions::with_runtime_dep(RuntimeDepSpec::Path(baml_native_rt_path()));
+    let ws = generate_workspace("lit_pkg", &bcu, &[&baml_meta], &opts)
+        .expect("generate_workspace succeeds for literal unions and single literals");
+
+    let common = &ws.generated_files[Path::new("generated/common_bindings/src/lib.rs")];
+    // NB-88: named literal union enum (from alias), contextual nullable literal union enum (with `RPlus`), and ZST single literal.
+    assert!(
+        common.contains("pub enum Trim"),
+        "missing Trim enum:\n{common}"
+    );
+    assert!(
+        common.contains("pub enum Mode"),
+        "missing Mode enum:\n{common}"
+    );
+    assert!(common.contains("RPlus"), "missing RPlus variant:\n{common}");
+    assert!(
+        common.contains("pub struct Version;"),
+        "missing single-literal ZST:\n{common}"
+    );
+
+    let glue = &ws.generated_files[Path::new("generated/glue_default/src/lib.rs")];
+    // NB-75 + NB-76 + NB-86 checks in emitted glue.
+    assert!(
+        glue.contains("__glue::verify_abi_link()"),
+        "missing NB-76 ABI hash link:\n{glue}"
+    );
+    assert!(
+        glue.contains("__glue::catch_sync("),
+        "missing NB-75 catch_sync:\n{glue}"
+    );
+    assert!(
+        glue.contains("__glue::NativeGuard::enter("),
+        "missing NB-86 NativeGuard:\n{glue}"
+    );
+
+    let tmp = TempDir::new().unwrap();
+    let native_dir = tmp.path().join("baml_native");
+    sync_workspace_to_disk(&native_dir, &ws).expect("sync_workspace_to_disk");
+    run_cargo_check_offline(&native_dir);
 }
 
 #[test]

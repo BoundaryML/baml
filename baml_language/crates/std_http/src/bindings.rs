@@ -6,6 +6,7 @@
     dead_code,
     unused_imports,
     unused_variables,
+    unused_unsafe,
     unsafe_code,
     unreachable_pub,
     clippy::all,
@@ -16,10 +17,14 @@
 #[doc(hidden)]
 pub use ::std_common_bindings::__rt;
 pub use ::std_common_bindings::{
-    Any, Array, AsyncScope, BigInt, Bigint, Bool, Bytes, Float, Func, GcScope, GcThrow, Int, Map,
-    Null, OwnedPanic, OwnedThrow, Panic, Ref, Root, RustClassBacking, Scope, Str, String,
-    TaggedString, Thrown, Type, Uint8Array,
+    Any, Array, ArrayBuilder, AsyncCx, AsyncGc, AsyncGcThrow, AsyncPanic, AsyncRoot, AsyncThrown,
+    AsyncType, BigInt, Bigint, Bool, Bytes, BytesLease, Float, FromBaml, Func, Gc, GcThrow, Int,
+    Map, MapBuilder, Null, OwnedPanic, OwnedThrow, Panic, Ref, Root, RustClassBacking, SmallStr,
+    Str, String, TaggedString, Thrown, ToBaml, Type, Uint8Array, ValueKind,
 };
+pub mod archive {
+    pub use ::std_common_bindings::archive::Format;
+}
 pub mod crypto {
     pub use ::std_common_bindings::crypto::{
         Aes128GcmSiv, Aes256GcmSiv, ChaCha20Poly1305, DecryptionFailure, Sha256, XChaCha20Poly1305,
@@ -27,8 +32,9 @@ pub mod crypto {
 }
 pub mod csv {
     pub use ::std_common_bindings::csv::{
-        _Headers, _NeedData, _ReaderState, _Skip, _WriterState, Error, ErrorKind, Position, Reader,
-        ReaderOptions, Record, Rows, Writer, WriterOptions,
+        _Headers, _NeedData, _ReaderState, _Skip, _WriterState, Bom, Encoding, Error, ErrorKind,
+        OnError, Position, QuoteStyle, Ragged, Reader, ReaderOptions, Record, Rows, Terminator,
+        Trim, Writer, WriterOptions,
     };
 }
 pub mod env {
@@ -42,7 +48,9 @@ pub mod errors {
     };
 }
 pub mod fs {
-    pub use ::std_common_bindings::fs::{DirEntry, File, Lock, Metadata, MkdirOptions};
+    pub use ::std_common_bindings::fs::{
+        DirEntry, File, Lock, Metadata, MkdirOptions, Mode, Whence,
+    };
 }
 pub mod future {
     pub use ::std_common_bindings::future::{AllFailed, Failure, Future, Panicked, State, Success};
@@ -62,67 +70,86 @@ pub mod http {
     };
     #[derive(Debug)]
     pub enum FetchError<'s> {
-        Io(crate::bindings::__rt::Root<'s, crate::bindings::errors::Io::Instance>),
-        Timeout(crate::bindings::__rt::Root<'s, crate::bindings::errors::Timeout::Instance>),
-        Panic(crate::bindings::Panic<'s>),
+        Io(crate::bindings::__rt::AsyncRoot<'s, crate::bindings::errors::Io::Instance>),
+        Timeout(crate::bindings::__rt::AsyncRoot<'s, crate::bindings::errors::Timeout::Instance>),
+        Panic(crate::bindings::AsyncPanic<'s>),
     }
     impl<'s>
         ::core::convert::From<
-            crate::bindings::__rt::Root<'s, crate::bindings::errors::Io::Instance>,
+            crate::bindings::__rt::AsyncRoot<'s, crate::bindings::errors::Io::Instance>,
         > for FetchError<'s>
     {
         fn from(
-            err: crate::bindings::__rt::Root<'s, crate::bindings::errors::Io::Instance>,
+            err: crate::bindings::__rt::AsyncRoot<'s, crate::bindings::errors::Io::Instance>,
         ) -> Self {
             Self::Io(err)
         }
     }
     impl<'s>
         ::core::convert::From<
-            crate::bindings::__rt::Root<'s, crate::bindings::errors::Timeout::Instance>,
+            crate::bindings::__rt::AsyncRoot<'s, crate::bindings::errors::Timeout::Instance>,
         > for FetchError<'s>
     {
         fn from(
-            err: crate::bindings::__rt::Root<'s, crate::bindings::errors::Timeout::Instance>,
+            err: crate::bindings::__rt::AsyncRoot<'s, crate::bindings::errors::Timeout::Instance>,
         ) -> Self {
             Self::Timeout(err)
         }
     }
-    impl<'s> ::core::convert::From<crate::bindings::Panic<'s>> for FetchError<'s> {
-        fn from(panic: crate::bindings::Panic<'s>) -> Self {
+    impl<'s> ::core::convert::From<crate::bindings::AsyncPanic<'s>> for FetchError<'s> {
+        fn from(panic: crate::bindings::AsyncPanic<'s>) -> Self {
             Self::Panic(panic)
         }
     }
-    impl ::baml_native_rt::IntoThrownRawVal for FetchError<'_> {
-        fn into_thrown_raw(
+    unsafe impl ::baml_native_rt::__glue::__AsyncIntoThrownRawVal for FetchError<'_> {
+        unsafe fn async_into_thrown_raw(
             self,
             ctx: *mut ::baml_native_rt::BamlCtx,
-        ) -> (::baml_native_rt::RawVal, bool) {
+            op_ptr: *mut ::core::ffi::c_void,
+        ) -> (::baml_native_rt::__glue::RawVal, bool) {
             match self {
-                Self::Io(err) => (::baml_native_rt::ToRawVal::to_raw(err, ctx), false),
-                Self::Timeout(err) => (::baml_native_rt::ToRawVal::to_raw(err, ctx), false),
-                Self::Panic(panic) => {
-                    ::baml_native_rt::IntoThrownRawVal::into_thrown_raw(panic, ctx)
-                }
+                Self::Io(err) => (
+                    unsafe {
+                        ::baml_native_rt::__glue::__AsyncToRawVal::async_to_raw(err, ctx, op_ptr)
+                    },
+                    false,
+                ),
+                Self::Timeout(err) => (
+                    unsafe {
+                        ::baml_native_rt::__glue::__AsyncToRawVal::async_to_raw(err, ctx, op_ptr)
+                    },
+                    false,
+                ),
+                Self::Panic(panic) => unsafe {
+                    ::baml_native_rt::__glue::__AsyncIntoThrownRawVal::async_into_thrown_raw(
+                        panic, ctx, op_ptr,
+                    )
+                },
             }
         }
     }
     #[derive(Debug)]
     pub enum SendError<'s> {
         InvalidArgument(
-            crate::bindings::__rt::Root<'s, crate::bindings::errors::InvalidArgument::Instance>,
+            crate::bindings::__rt::AsyncRoot<
+                's,
+                crate::bindings::errors::InvalidArgument::Instance,
+            >,
         ),
-        Io(crate::bindings::__rt::Root<'s, crate::bindings::errors::Io::Instance>),
-        Timeout(crate::bindings::__rt::Root<'s, crate::bindings::errors::Timeout::Instance>),
-        Panic(crate::bindings::Panic<'s>),
+        Io(crate::bindings::__rt::AsyncRoot<'s, crate::bindings::errors::Io::Instance>),
+        Timeout(crate::bindings::__rt::AsyncRoot<'s, crate::bindings::errors::Timeout::Instance>),
+        Panic(crate::bindings::AsyncPanic<'s>),
     }
     impl<'s>
         ::core::convert::From<
-            crate::bindings::__rt::Root<'s, crate::bindings::errors::InvalidArgument::Instance>,
+            crate::bindings::__rt::AsyncRoot<
+                's,
+                crate::bindings::errors::InvalidArgument::Instance,
+            >,
         > for SendError<'s>
     {
         fn from(
-            err: crate::bindings::__rt::Root<
+            err: crate::bindings::__rt::AsyncRoot<
                 's,
                 crate::bindings::errors::InvalidArgument::Instance,
             >,
@@ -132,62 +159,86 @@ pub mod http {
     }
     impl<'s>
         ::core::convert::From<
-            crate::bindings::__rt::Root<'s, crate::bindings::errors::Io::Instance>,
+            crate::bindings::__rt::AsyncRoot<'s, crate::bindings::errors::Io::Instance>,
         > for SendError<'s>
     {
         fn from(
-            err: crate::bindings::__rt::Root<'s, crate::bindings::errors::Io::Instance>,
+            err: crate::bindings::__rt::AsyncRoot<'s, crate::bindings::errors::Io::Instance>,
         ) -> Self {
             Self::Io(err)
         }
     }
     impl<'s>
         ::core::convert::From<
-            crate::bindings::__rt::Root<'s, crate::bindings::errors::Timeout::Instance>,
+            crate::bindings::__rt::AsyncRoot<'s, crate::bindings::errors::Timeout::Instance>,
         > for SendError<'s>
     {
         fn from(
-            err: crate::bindings::__rt::Root<'s, crate::bindings::errors::Timeout::Instance>,
+            err: crate::bindings::__rt::AsyncRoot<'s, crate::bindings::errors::Timeout::Instance>,
         ) -> Self {
             Self::Timeout(err)
         }
     }
-    impl<'s> ::core::convert::From<crate::bindings::Panic<'s>> for SendError<'s> {
-        fn from(panic: crate::bindings::Panic<'s>) -> Self {
+    impl<'s> ::core::convert::From<crate::bindings::AsyncPanic<'s>> for SendError<'s> {
+        fn from(panic: crate::bindings::AsyncPanic<'s>) -> Self {
             Self::Panic(panic)
         }
     }
-    impl ::baml_native_rt::IntoThrownRawVal for SendError<'_> {
-        fn into_thrown_raw(
+    unsafe impl ::baml_native_rt::__glue::__AsyncIntoThrownRawVal for SendError<'_> {
+        unsafe fn async_into_thrown_raw(
             self,
             ctx: *mut ::baml_native_rt::BamlCtx,
-        ) -> (::baml_native_rt::RawVal, bool) {
+            op_ptr: *mut ::core::ffi::c_void,
+        ) -> (::baml_native_rt::__glue::RawVal, bool) {
             match self {
-                Self::InvalidArgument(err) => (::baml_native_rt::ToRawVal::to_raw(err, ctx), false),
-                Self::Io(err) => (::baml_native_rt::ToRawVal::to_raw(err, ctx), false),
-                Self::Timeout(err) => (::baml_native_rt::ToRawVal::to_raw(err, ctx), false),
-                Self::Panic(panic) => {
-                    ::baml_native_rt::IntoThrownRawVal::into_thrown_raw(panic, ctx)
-                }
+                Self::InvalidArgument(err) => (
+                    unsafe {
+                        ::baml_native_rt::__glue::__AsyncToRawVal::async_to_raw(err, ctx, op_ptr)
+                    },
+                    false,
+                ),
+                Self::Io(err) => (
+                    unsafe {
+                        ::baml_native_rt::__glue::__AsyncToRawVal::async_to_raw(err, ctx, op_ptr)
+                    },
+                    false,
+                ),
+                Self::Timeout(err) => (
+                    unsafe {
+                        ::baml_native_rt::__glue::__AsyncToRawVal::async_to_raw(err, ctx, op_ptr)
+                    },
+                    false,
+                ),
+                Self::Panic(panic) => unsafe {
+                    ::baml_native_rt::__glue::__AsyncIntoThrownRawVal::async_into_thrown_raw(
+                        panic, ctx, op_ptr,
+                    )
+                },
             }
         }
     }
     #[derive(Debug)]
     pub enum SendSseError<'s> {
         InvalidArgument(
-            crate::bindings::__rt::Root<'s, crate::bindings::errors::InvalidArgument::Instance>,
+            crate::bindings::__rt::AsyncRoot<
+                's,
+                crate::bindings::errors::InvalidArgument::Instance,
+            >,
         ),
-        Io(crate::bindings::__rt::Root<'s, crate::bindings::errors::Io::Instance>),
-        Timeout(crate::bindings::__rt::Root<'s, crate::bindings::errors::Timeout::Instance>),
-        Panic(crate::bindings::Panic<'s>),
+        Io(crate::bindings::__rt::AsyncRoot<'s, crate::bindings::errors::Io::Instance>),
+        Timeout(crate::bindings::__rt::AsyncRoot<'s, crate::bindings::errors::Timeout::Instance>),
+        Panic(crate::bindings::AsyncPanic<'s>),
     }
     impl<'s>
         ::core::convert::From<
-            crate::bindings::__rt::Root<'s, crate::bindings::errors::InvalidArgument::Instance>,
+            crate::bindings::__rt::AsyncRoot<
+                's,
+                crate::bindings::errors::InvalidArgument::Instance,
+            >,
         > for SendSseError<'s>
     {
         fn from(
-            err: crate::bindings::__rt::Root<
+            err: crate::bindings::__rt::AsyncRoot<
                 's,
                 crate::bindings::errors::InvalidArgument::Instance,
             >,
@@ -197,77 +248,104 @@ pub mod http {
     }
     impl<'s>
         ::core::convert::From<
-            crate::bindings::__rt::Root<'s, crate::bindings::errors::Io::Instance>,
+            crate::bindings::__rt::AsyncRoot<'s, crate::bindings::errors::Io::Instance>,
         > for SendSseError<'s>
     {
         fn from(
-            err: crate::bindings::__rt::Root<'s, crate::bindings::errors::Io::Instance>,
+            err: crate::bindings::__rt::AsyncRoot<'s, crate::bindings::errors::Io::Instance>,
         ) -> Self {
             Self::Io(err)
         }
     }
     impl<'s>
         ::core::convert::From<
-            crate::bindings::__rt::Root<'s, crate::bindings::errors::Timeout::Instance>,
+            crate::bindings::__rt::AsyncRoot<'s, crate::bindings::errors::Timeout::Instance>,
         > for SendSseError<'s>
     {
         fn from(
-            err: crate::bindings::__rt::Root<'s, crate::bindings::errors::Timeout::Instance>,
+            err: crate::bindings::__rt::AsyncRoot<'s, crate::bindings::errors::Timeout::Instance>,
         ) -> Self {
             Self::Timeout(err)
         }
     }
-    impl<'s> ::core::convert::From<crate::bindings::Panic<'s>> for SendSseError<'s> {
-        fn from(panic: crate::bindings::Panic<'s>) -> Self {
+    impl<'s> ::core::convert::From<crate::bindings::AsyncPanic<'s>> for SendSseError<'s> {
+        fn from(panic: crate::bindings::AsyncPanic<'s>) -> Self {
             Self::Panic(panic)
         }
     }
-    impl ::baml_native_rt::IntoThrownRawVal for SendSseError<'_> {
-        fn into_thrown_raw(
+    unsafe impl ::baml_native_rt::__glue::__AsyncIntoThrownRawVal for SendSseError<'_> {
+        unsafe fn async_into_thrown_raw(
             self,
             ctx: *mut ::baml_native_rt::BamlCtx,
-        ) -> (::baml_native_rt::RawVal, bool) {
+            op_ptr: *mut ::core::ffi::c_void,
+        ) -> (::baml_native_rt::__glue::RawVal, bool) {
             match self {
-                Self::InvalidArgument(err) => (::baml_native_rt::ToRawVal::to_raw(err, ctx), false),
-                Self::Io(err) => (::baml_native_rt::ToRawVal::to_raw(err, ctx), false),
-                Self::Timeout(err) => (::baml_native_rt::ToRawVal::to_raw(err, ctx), false),
-                Self::Panic(panic) => {
-                    ::baml_native_rt::IntoThrownRawVal::into_thrown_raw(panic, ctx)
-                }
+                Self::InvalidArgument(err) => (
+                    unsafe {
+                        ::baml_native_rt::__glue::__AsyncToRawVal::async_to_raw(err, ctx, op_ptr)
+                    },
+                    false,
+                ),
+                Self::Io(err) => (
+                    unsafe {
+                        ::baml_native_rt::__glue::__AsyncToRawVal::async_to_raw(err, ctx, op_ptr)
+                    },
+                    false,
+                ),
+                Self::Timeout(err) => (
+                    unsafe {
+                        ::baml_native_rt::__glue::__AsyncToRawVal::async_to_raw(err, ctx, op_ptr)
+                    },
+                    false,
+                ),
+                Self::Panic(panic) => unsafe {
+                    ::baml_native_rt::__glue::__AsyncIntoThrownRawVal::async_into_thrown_raw(
+                        panic, ctx, op_ptr,
+                    )
+                },
             }
         }
     }
     pub trait Rust {
         fn _fetch<'s>(
-            cx: &mut crate::bindings::__rt::AsyncScope<'s>,
-            url: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Str>,
-            timeout_nanos: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bigint>,
-            connect_timeout_nanos: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bigint>,
+            cx: &mut crate::bindings::__rt::AsyncCx<'s>,
+            url: crate::bindings::__rt::AsyncRoot<'s, crate::bindings::__rt::Str>,
+            timeout_nanos: crate::bindings::__rt::AsyncRoot<'s, crate::bindings::__rt::Bigint>,
+            connect_timeout_nanos: crate::bindings::__rt::AsyncRoot<
+                's,
+                crate::bindings::__rt::Bigint,
+            >,
         ) -> impl ::core::future::Future<
             Output = ::core::result::Result<
-                crate::bindings::__rt::Root<'s, crate::bindings::http::Response::Instance>,
+                crate::bindings::__rt::AsyncRoot<'s, crate::bindings::http::Response::Instance>,
                 FetchError<'s>,
             >,
         > + ::core::marker::Send;
         fn _send<'s>(
-            cx: &mut crate::bindings::__rt::AsyncScope<'s>,
-            request: crate::bindings::__rt::Root<'s, crate::bindings::http::Request::Instance>,
-            timeout_nanos: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bigint>,
-            connect_timeout_nanos: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bigint>,
+            cx: &mut crate::bindings::__rt::AsyncCx<'s>,
+            request: crate::bindings::__rt::AsyncRoot<'s, crate::bindings::http::Request::Instance>,
+            timeout_nanos: crate::bindings::__rt::AsyncRoot<'s, crate::bindings::__rt::Bigint>,
+            connect_timeout_nanos: crate::bindings::__rt::AsyncRoot<
+                's,
+                crate::bindings::__rt::Bigint,
+            >,
         ) -> impl ::core::future::Future<
             Output = ::core::result::Result<
-                crate::bindings::__rt::Root<'s, crate::bindings::http::Response::Instance>,
+                crate::bindings::__rt::AsyncRoot<'s, crate::bindings::http::Response::Instance>,
                 SendError<'s>,
             >,
         > + ::core::marker::Send;
         fn _send_sse<'s>(
-            cx: &mut crate::bindings::__rt::AsyncScope<'s>,
-            request: crate::bindings::__rt::Root<'s, crate::bindings::http::Request::Instance>,
-            timeout_nanos: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bigint>,
-            connect_timeout_nanos: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bigint>,
+            cx: &mut crate::bindings::__rt::AsyncCx<'s>,
+            request: crate::bindings::__rt::AsyncRoot<'s, crate::bindings::http::Request::Instance>,
+            timeout_nanos: crate::bindings::__rt::AsyncRoot<'s, crate::bindings::__rt::Bigint>,
+            connect_timeout_nanos: crate::bindings::__rt::AsyncRoot<
+                's,
+                crate::bindings::__rt::Bigint,
+            >,
         ) -> impl ::core::future::Future<
             Output = ::core::result::Result<
-                crate::bindings::__rt::Root<'s, crate::bindings::http::SseStream::Instance>,
+                crate::bindings::__rt::AsyncRoot<'s, crate::bindings::http::SseStream::Instance>,
                 SendSseError<'s>,
             >,
         > + ::core::marker::Send;
@@ -276,26 +354,26 @@ pub mod http {
         pub use ::std_common_bindings::http::Response::*;
         pub trait Rust {
             fn new<'s>(
-                cx: &mut crate::bindings::__rt::AsyncScope<'s>,
+                cx: &mut crate::bindings::__rt::AsyncCx<'s>,
                 status_code: i64,
-                headers: crate::bindings::__rt::Root<
+                headers: crate::bindings::__rt::AsyncRoot<
                     's,
                     crate::bindings::__rt::Map<
                         crate::bindings::__rt::Str,
                         crate::bindings::__rt::Str,
                     >,
                 >,
-                body: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bytes>,
+                body: crate::bindings::__rt::AsyncRoot<'s, crate::bindings::__rt::Bytes>,
             ) -> impl ::core::future::Future<
                 Output = ::core::result::Result<
-                    crate::bindings::__rt::Root<'s, crate::bindings::http::Response::Instance>,
-                    crate::bindings::Panic<'s>,
+                    crate::bindings::__rt::AsyncRoot<'s, crate::bindings::http::Response::Instance>,
+                    crate::bindings::AsyncPanic<'s>,
                 >,
             > + ::core::marker::Send;
             fn new_streaming<'s>(
-                cx: &mut crate::bindings::__rt::AsyncScope<'s>,
+                cx: &mut crate::bindings::__rt::AsyncCx<'s>,
                 status_code: i64,
-                headers: crate::bindings::__rt::Root<
+                headers: crate::bindings::__rt::AsyncRoot<
                     's,
                     crate::bindings::__rt::Map<
                         crate::bindings::__rt::Str,
@@ -304,8 +382,8 @@ pub mod http {
                 >,
             ) -> impl ::core::future::Future<
                 Output = ::core::result::Result<
-                    crate::bindings::__rt::Root<'s, crate::bindings::http::Response::Instance>,
-                    crate::bindings::Panic<'s>,
+                    crate::bindings::__rt::AsyncRoot<'s, crate::bindings::http::Response::Instance>,
+                    crate::bindings::AsyncPanic<'s>,
                 >,
             > + ::core::marker::Send;
         }
@@ -314,31 +392,31 @@ pub mod http {
         pub use ::std_common_bindings::http::Server::*;
         pub trait Rust {
             fn bind<'s>(
-                cx: &mut crate::bindings::__rt::AsyncScope<'s>,
-                addr: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Str>,
+                cx: &mut crate::bindings::__rt::AsyncCx<'s>,
+                addr: crate::bindings::__rt::AsyncRoot<'s, crate::bindings::__rt::Str>,
             ) -> impl ::core::future::Future<
                 Output = ::core::result::Result<
-                    crate::bindings::__rt::Root<'s, crate::bindings::http::Server::Instance>,
-                    crate::bindings::GcThrow<
+                    crate::bindings::__rt::AsyncRoot<'s, crate::bindings::http::Server::Instance>,
+                    crate::bindings::AsyncGcThrow<
                         's,
-                        crate::bindings::__rt::Root<'s, crate::bindings::errors::Io::Instance>,
+                        crate::bindings::__rt::AsyncRoot<'s, crate::bindings::errors::Io::Instance>,
                     >,
                 >,
             > + ::core::marker::Send;
             fn _serve<'s>(
-                cx: &mut crate::bindings::__rt::AsyncScope<'s>,
-                state: crate::bindings::__rt::Root<
+                cx: &mut crate::bindings::__rt::AsyncCx<'s>,
+                state: crate::bindings::__rt::AsyncRoot<
                     's,
                     crate::bindings::http::_ServerState::Instance,
                 >,
-                handler: crate::bindings::__rt::Root<
+                handler: crate::bindings::__rt::AsyncRoot<
                     's,
                     crate::bindings::__rt::Func<
                         (crate::bindings::http::ServerRequest::Instance,),
                         crate::bindings::http::Response::Instance,
                     >,
                 >,
-                websocket: crate::bindings::__rt::Root<
+                websocket: crate::bindings::__rt::AsyncRoot<
                     's,
                     crate::bindings::__rt::Func<
                         (crate::bindings::http::ServerRequest::Instance,),
@@ -346,10 +424,10 @@ pub mod http {
                     >,
                 >,
                 tls_keys: ::core::option::Option<
-                    crate::bindings::__rt::Root<'s, crate::bindings::http::_TlsKeys::Instance>,
+                    crate::bindings::__rt::AsyncRoot<'s, crate::bindings::http::_TlsKeys::Instance>,
                 >,
                 allow_tls1_2: bool,
-                tls_handshake_timeout_nanos: crate::bindings::__rt::Root<
+                tls_handshake_timeout_nanos: crate::bindings::__rt::AsyncRoot<
                     's,
                     crate::bindings::__rt::Bigint,
                 >,
@@ -357,16 +435,16 @@ pub mod http {
                 allow_http2: bool,
                 max_body_size: i64,
                 max_connections: i64,
-                header_read_timeout_nanos: crate::bindings::__rt::Root<
+                header_read_timeout_nanos: crate::bindings::__rt::AsyncRoot<
                     's,
                     crate::bindings::__rt::Bigint,
                 >,
             ) -> impl ::core::future::Future<
                 Output = ::core::result::Result<
                     ::core::convert::Infallible,
-                    crate::bindings::GcThrow<
+                    crate::bindings::AsyncGcThrow<
                         's,
-                        crate::bindings::__rt::Root<'s, crate::bindings::errors::Io::Instance>,
+                        crate::bindings::__rt::AsyncRoot<'s, crate::bindings::errors::Io::Instance>,
                     >,
                 >,
             > + ::core::marker::Send;
@@ -376,20 +454,23 @@ pub mod http {
         pub use ::std_common_bindings::http::TlsConfig::*;
         pub trait Rust {
             fn _new<'s>(
-                cx: &mut crate::bindings::__rt::AsyncScope<'s>,
-                cert_pem: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bytes>,
-                key_pem: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bytes>,
+                cx: &mut crate::bindings::__rt::AsyncCx<'s>,
+                cert_pem: crate::bindings::__rt::AsyncRoot<'s, crate::bindings::__rt::Bytes>,
+                key_pem: crate::bindings::__rt::AsyncRoot<'s, crate::bindings::__rt::Bytes>,
                 allow_tls1_2: bool,
-                handshake_timeout_nanos: crate::bindings::__rt::Root<
+                handshake_timeout_nanos: crate::bindings::__rt::AsyncRoot<
                     's,
                     crate::bindings::__rt::Bigint,
                 >,
             ) -> impl ::core::future::Future<
                 Output = ::core::result::Result<
-                    crate::bindings::__rt::Root<'s, crate::bindings::http::TlsConfig::Instance>,
-                    crate::bindings::GcThrow<
+                    crate::bindings::__rt::AsyncRoot<
                         's,
-                        crate::bindings::__rt::Root<'s, crate::bindings::errors::Io::Instance>,
+                        crate::bindings::http::TlsConfig::Instance,
+                    >,
+                    crate::bindings::AsyncGcThrow<
+                        's,
+                        crate::bindings::__rt::AsyncRoot<'s, crate::bindings::errors::Io::Instance>,
                     >,
                 >,
             > + ::core::marker::Send;
@@ -418,17 +499,23 @@ pub mod http {
                 Self::Panic(panic)
             }
         }
-        impl ::baml_native_rt::IntoThrownRawVal for TextError {
-            fn into_thrown_raw(
+        unsafe impl ::baml_native_rt::__glue::__IntoThrownRawVal for TextError {
+            unsafe fn into_thrown_raw(
                 self,
                 ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> (::baml_native_rt::RawVal, bool) {
+            ) -> (::baml_native_rt::__glue::RawVal, bool) {
                 match self {
-                    Self::Io(err) => (::baml_native_rt::ToRawVal::to_raw(err, ctx), false),
-                    Self::Timeout(err) => (::baml_native_rt::ToRawVal::to_raw(err, ctx), false),
-                    Self::Panic(panic) => {
-                        ::baml_native_rt::IntoThrownRawVal::into_thrown_raw(panic, ctx)
-                    }
+                    Self::Io(err) => (
+                        unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(err, ctx) },
+                        false,
+                    ),
+                    Self::Timeout(err) => (
+                        unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(err, ctx) },
+                        false,
+                    ),
+                    Self::Panic(panic) => unsafe {
+                        ::baml_native_rt::__glue::__IntoThrownRawVal::into_thrown_raw(panic, ctx)
+                    },
                 }
             }
         }
@@ -453,17 +540,23 @@ pub mod http {
                 Self::Panic(panic)
             }
         }
-        impl ::baml_native_rt::IntoThrownRawVal for BytesError {
-            fn into_thrown_raw(
+        unsafe impl ::baml_native_rt::__glue::__IntoThrownRawVal for BytesError {
+            unsafe fn into_thrown_raw(
                 self,
                 ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> (::baml_native_rt::RawVal, bool) {
+            ) -> (::baml_native_rt::__glue::RawVal, bool) {
                 match self {
-                    Self::Io(err) => (::baml_native_rt::ToRawVal::to_raw(err, ctx), false),
-                    Self::Timeout(err) => (::baml_native_rt::ToRawVal::to_raw(err, ctx), false),
-                    Self::Panic(panic) => {
-                        ::baml_native_rt::IntoThrownRawVal::into_thrown_raw(panic, ctx)
-                    }
+                    Self::Io(err) => (
+                        unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(err, ctx) },
+                        false,
+                    ),
+                    Self::Timeout(err) => (
+                        unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(err, ctx) },
+                        false,
+                    ),
+                    Self::Panic(panic) => unsafe {
+                        ::baml_native_rt::__glue::__IntoThrownRawVal::into_thrown_raw(panic, ctx)
+                    },
                 }
             }
         }
@@ -522,17 +615,23 @@ pub mod http {
                 Self::Panic(panic)
             }
         }
-        impl ::baml_native_rt::IntoThrownRawVal for NextError {
-            fn into_thrown_raw(
+        unsafe impl ::baml_native_rt::__glue::__IntoThrownRawVal for NextError {
+            unsafe fn into_thrown_raw(
                 self,
                 ctx: *mut ::baml_native_rt::BamlCtx,
-            ) -> (::baml_native_rt::RawVal, bool) {
+            ) -> (::baml_native_rt::__glue::RawVal, bool) {
                 match self {
-                    Self::Io(err) => (::baml_native_rt::ToRawVal::to_raw(err, ctx), false),
-                    Self::Timeout(err) => (::baml_native_rt::ToRawVal::to_raw(err, ctx), false),
-                    Self::Panic(panic) => {
-                        ::baml_native_rt::IntoThrownRawVal::into_thrown_raw(panic, ctx)
-                    }
+                    Self::Io(err) => (
+                        unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(err, ctx) },
+                        false,
+                    ),
+                    Self::Timeout(err) => (
+                        unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(err, ctx) },
+                        false,
+                    ),
+                    Self::Panic(panic) => unsafe {
+                        ::baml_native_rt::__glue::__IntoThrownRawVal::into_thrown_raw(panic, ctx)
+                    },
                 }
             }
         }
@@ -584,8 +683,8 @@ pub mod random {
 pub mod reflect {
     pub use ::std_common_bindings::reflect::{
         Arg, Array, Class, CompileArtifact, Diagnostic, DiagnosticAnnotation, DiagnosticHighlight,
-        DiagnosticRelatedInfo, Enum, Function, Interface, InvalidArgumentError, Literal, Map, Meta,
-        Package, Primitive, Signature, Span, Tuple, Type, Union, WithMeta,
+        DiagnosticRelatedInfo, Enum, Function, Interface, InvalidArgumentError, Kind, Literal, Map,
+        Meta, Package, Phase, Primitive, Severity, Signature, Span, Tuple, Type, Union, WithMeta,
     };
     pub mod class {
         pub use ::std_common_bindings::reflect::class::{
@@ -622,7 +721,7 @@ pub mod sync {
 pub mod sys {
     pub use ::std_common_bindings::sys::{
         _ProcessOptions, _SubprocessState, HostInfo, ProcessExit, ProcessOutput, ReadPipe,
-        ReadPipeLines, Subprocess, WritePipe,
+        ReadPipeLines, Stdin, Subprocess, WritePipe,
     };
 }
 pub mod time {

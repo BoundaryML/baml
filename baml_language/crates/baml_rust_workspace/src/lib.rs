@@ -33,9 +33,9 @@ use std::{
 
 use baml_bcu::{BcuMeta, BcuModule};
 pub use plan::{
-    CallMode, CratePlan, DEFAULT_CRATE_NAME, ErrorVariantPlan, PanicVariantPlan, PlannedParam,
-    PlannedRustFn, PlannedTy, PlannedTypeDef, RustWorkspacePlan, ThrowsPlan, TraitOwner, TraitPlan,
-    TypePath, build_plan,
+    CallMode, CratePlan, DEFAULT_CRATE_NAME, ErrorVariantPlan, PanicVariantPlan, PlannedLiteral,
+    PlannedParam, PlannedRustFn, PlannedTy, PlannedTypeDef, RustWorkspacePlan, ThrowsPlan,
+    TraitOwner, TraitPlan, TypePath, build_plan,
 };
 pub use sync::sync_workspace_to_disk;
 
@@ -82,10 +82,11 @@ pub struct CodegenOptions {
     pub implicit_gc_fallback: bool,
 }
 
-impl Default for CodegenOptions {
-    fn default() -> Self {
+impl CodegenOptions {
+    /// Creates a [`CodegenOptions`] with an explicit [`RuntimeDepSpec`] (`NB-77`).
+    pub fn with_runtime_dep(runtime_dep: RuntimeDepSpec) -> Self {
         Self {
-            runtime_dep: RuntimeDepSpec::Version("0.1".to_string()),
+            runtime_dep,
             external_crates: BTreeSet::new(),
             emit_scaffolds: true,
             implicit_gc_fallback: false,

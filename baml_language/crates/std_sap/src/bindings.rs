@@ -6,6 +6,7 @@
     dead_code,
     unused_imports,
     unused_variables,
+    unused_unsafe,
     unsafe_code,
     unreachable_pub,
     clippy::all,
@@ -16,10 +17,14 @@
 #[doc(hidden)]
 pub use ::std_common_bindings::__rt;
 pub use ::std_common_bindings::{
-    Any, Array, AsyncScope, BigInt, Bigint, Bool, Bytes, Float, Func, GcScope, GcThrow, Int, Map,
-    Null, OwnedPanic, OwnedThrow, Panic, Ref, Root, RustClassBacking, Scope, Str, String,
-    TaggedString, Thrown, Type, Uint8Array,
+    Any, Array, ArrayBuilder, AsyncCx, AsyncGc, AsyncGcThrow, AsyncPanic, AsyncRoot, AsyncThrown,
+    AsyncType, BigInt, Bigint, Bool, Bytes, BytesLease, Float, FromBaml, Func, Gc, GcThrow, Int,
+    Map, MapBuilder, Null, OwnedPanic, OwnedThrow, Panic, Ref, Root, RustClassBacking, SmallStr,
+    Str, String, TaggedString, Thrown, ToBaml, Type, Uint8Array, ValueKind,
 };
+pub mod archive {
+    pub use ::std_common_bindings::archive::Format;
+}
 pub mod crypto {
     pub use ::std_common_bindings::crypto::{
         Aes128GcmSiv, Aes256GcmSiv, ChaCha20Poly1305, DecryptionFailure, Sha256, XChaCha20Poly1305,
@@ -27,8 +32,9 @@ pub mod crypto {
 }
 pub mod csv {
     pub use ::std_common_bindings::csv::{
-        _Headers, _NeedData, _ReaderState, _Skip, _WriterState, Error, ErrorKind, Position, Reader,
-        ReaderOptions, Record, Rows, Writer, WriterOptions,
+        _Headers, _NeedData, _ReaderState, _Skip, _WriterState, Bom, Encoding, Error, ErrorKind,
+        OnError, Position, QuoteStyle, Ragged, Reader, ReaderOptions, Record, Rows, Terminator,
+        Trim, Writer, WriterOptions,
     };
 }
 pub mod env {
@@ -42,7 +48,9 @@ pub mod errors {
     };
 }
 pub mod fs {
-    pub use ::std_common_bindings::fs::{DirEntry, File, Lock, Metadata, MkdirOptions};
+    pub use ::std_common_bindings::fs::{
+        DirEntry, File, Lock, Metadata, MkdirOptions, Mode, Whence,
+    };
 }
 pub mod future {
     pub use ::std_common_bindings::future::{AllFailed, Failure, Future, Panicked, State, Success};
@@ -95,8 +103,8 @@ pub mod random {
 pub mod reflect {
     pub use ::std_common_bindings::reflect::{
         Arg, Array, Class, CompileArtifact, Diagnostic, DiagnosticAnnotation, DiagnosticHighlight,
-        DiagnosticRelatedInfo, Enum, Function, Interface, InvalidArgumentError, Literal, Map, Meta,
-        Package, Primitive, Signature, Span, Tuple, Type, Union, WithMeta,
+        DiagnosticRelatedInfo, Enum, Function, Interface, InvalidArgumentError, Kind, Literal, Map,
+        Meta, Package, Phase, Primitive, Severity, Signature, Span, Tuple, Type, Union, WithMeta,
     };
     pub mod class {
         pub use ::std_common_bindings::reflect::class::{
@@ -125,7 +133,7 @@ pub mod sap {
     pub use ::std_common_bindings::sap::{_NoYield, _Rejected};
     pub trait Rust {
         fn _new_parse_cache<'s>(
-            cx: &mut crate::bindings::__rt::Scope<'s>,
+            gc: &mut crate::bindings::__rt::Gc<'s>,
             type_param_0_t: crate::bindings::__rt::Type<'s>,
         ) -> ::core::result::Result<
             crate::bindings::__rt::Root<'s, crate::bindings::sap::_ParseCache::Instance>,
@@ -135,19 +143,22 @@ pub mod sap {
             >,
         >;
         fn _reads_shapes<'s>(
-            cx: &mut crate::bindings::__rt::Scope<'s>,
+            gc: &mut crate::bindings::__rt::Gc<'s>,
             type_param_0_t: crate::bindings::__rt::Type<'s>,
         ) -> ::core::result::Result<bool, crate::bindings::Panic<'s>>;
         fn coerce<'s>(
-            cx: &mut crate::bindings::__rt::AsyncScope<'s>,
-            type_param_0_t: crate::bindings::__rt::Type<'s>,
-            value: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Any>,
+            cx: &mut crate::bindings::__rt::AsyncCx<'s>,
+            type_param_0_t: crate::bindings::__rt::AsyncType<'s>,
+            value: crate::bindings::__rt::AsyncRoot<'s, crate::bindings::__rt::Any>,
         ) -> impl ::core::future::Future<
             Output = ::core::result::Result<
-                crate::bindings::__rt::Root<'s, crate::bindings::__rt::Any>,
-                crate::bindings::GcThrow<
+                crate::bindings::__rt::AsyncRoot<'s, crate::bindings::__rt::Any>,
+                crate::bindings::AsyncGcThrow<
                     's,
-                    crate::bindings::__rt::Root<'s, crate::bindings::errors::ParseError::Instance>,
+                    crate::bindings::__rt::AsyncRoot<
+                        's,
+                        crate::bindings::errors::ParseError::Instance,
+                    >,
                 >,
             >,
         > + ::core::marker::Send;
@@ -159,15 +170,15 @@ pub mod sap {
         {
             fn _parse_final<'s>(
                 &self,
-                cx: &mut crate::bindings::__rt::AsyncScope<'s>,
-                type_param_0_t: crate::bindings::__rt::Type<'s>,
-                json: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Str>,
+                cx: &mut crate::bindings::__rt::AsyncCx<'s>,
+                type_param_0_t: crate::bindings::__rt::AsyncType<'s>,
+                json: crate::bindings::__rt::AsyncRoot<'s, crate::bindings::__rt::Str>,
             ) -> impl ::core::future::Future<
                 Output = ::core::result::Result<
-                    crate::bindings::__rt::Root<'s, crate::bindings::__rt::Any>,
-                    crate::bindings::GcThrow<
+                    crate::bindings::__rt::AsyncRoot<'s, crate::bindings::__rt::Any>,
+                    crate::bindings::AsyncGcThrow<
                         's,
-                        crate::bindings::__rt::Root<
+                        crate::bindings::__rt::AsyncRoot<
                             's,
                             crate::bindings::errors::LlmClient::Instance,
                         >,
@@ -176,15 +187,15 @@ pub mod sap {
             > + ::core::marker::Send;
             fn _parse_partial<'s>(
                 &self,
-                cx: &mut crate::bindings::__rt::AsyncScope<'s>,
-                type_param_0_t: crate::bindings::__rt::Type<'s>,
-                json: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Str>,
+                cx: &mut crate::bindings::__rt::AsyncCx<'s>,
+                type_param_0_t: crate::bindings::__rt::AsyncType<'s>,
+                json: crate::bindings::__rt::AsyncRoot<'s, crate::bindings::__rt::Str>,
             ) -> impl ::core::future::Future<
                 Output = ::core::result::Result<
-                    crate::bindings::__rt::Root<'s, crate::bindings::__rt::Any>,
-                    crate::bindings::GcThrow<
+                    crate::bindings::__rt::AsyncRoot<'s, crate::bindings::__rt::Any>,
+                    crate::bindings::AsyncGcThrow<
                         's,
-                        crate::bindings::__rt::Root<
+                        crate::bindings::__rt::AsyncRoot<
                             's,
                             crate::bindings::errors::LlmClient::Instance,
                         >,
@@ -203,7 +214,7 @@ pub mod sync {
 pub mod sys {
     pub use ::std_common_bindings::sys::{
         _ProcessOptions, _SubprocessState, HostInfo, ProcessExit, ProcessOutput, ReadPipe,
-        ReadPipeLines, Subprocess, WritePipe,
+        ReadPipeLines, Stdin, Subprocess, WritePipe,
     };
 }
 pub mod time {

@@ -9,7 +9,7 @@ use std::{
     ops::{Deref, DerefMut},
     ptr::{self, NonNull},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicPtr, Ordering},
     },
 };
@@ -166,6 +166,35 @@ unsafe fn run_class_cleanup_callback(
     let cls_ref = unsafe { instance.as_ref().class().as_ref() };
     if let Some(cleanup_fn) = unsafe { lookup_class_cleanup(cls_ref, cleanup_method_index) } {
         unsafe { cleanup_fn(mutator_raw, instance.addr().as_ptr().cast::<u8>()) };
+    }
+}
+
+/// Process-wide callback registered by `bex2_runtime` to trace the intrusive chain
+/// of active BEP-092 `NativeAsyncOp` root tables attached to `BexTask::active_async_op`
+/// or `WorkerRuntimeHeader::active_async_op`.
+pub type AsyncOpRootVisitorFn = unsafe fn(head: *mut c_void, visitor: &mut dyn RootVisitor);
+
+static ASYNC_OP_ROOT_VISITOR: OnceLock<AsyncOpRootVisitorFn> = OnceLock::new();
+
+/// Registers the process-wide callback used during Stop-The-World GC to trace
+/// active native async operation root tables (`NB-85`).
+#[inline]
+pub fn register_async_op_root_visitor(f: AsyncOpRootVisitorFn) {
+    let _ = ASYNC_OP_ROOT_VISITOR.set(f);
+}
+
+/// Visits an intrusive chain of active native async operations rooted at `head`.
+///
+/// # Safety
+/// Must only be called during Stop-The-World GC while mutators are paused, with
+/// `head` either null or pointing to a valid chain of ops registered via
+/// [`register_async_op_root_visitor`].
+#[inline]
+pub unsafe fn visit_active_async_op_roots(head: *mut c_void, visitor: &mut dyn RootVisitor) {
+    if !head.is_null()
+        && let Some(&f) = ASYNC_OP_ROOT_VISITOR.get()
+    {
+        unsafe { f(head, visitor) };
     }
 }
 
@@ -511,6 +540,9 @@ pub struct WorkerRuntimeHeader {
     pub transfer_ctx: Value,
     /// Strong handle keeping the process-wide shared [`Runtime`] alive.
     pub runtime: Arc<Runtime>,
+    /// Fallback intrusive head of active BEP-092 `NativeAsyncOp`s when `current_task` is null
+    /// (standalone `OSWorker` without a `BexTask`; GC-traced in `visit_roots`).
+    pub active_async_op: *mut c_void,
 }
 
 unsafe impl Send for WorkerRuntimeHeader {}
@@ -523,6 +555,7 @@ impl MutatorExt for WorkerRuntimeHeader {
             visitor.visit_value(&raw mut self.handling_ctx, false);
             visitor.visit_value(&raw mut self.transfer_target, false);
             visitor.visit_value(&raw mut self.transfer_ctx, false);
+            visit_active_async_op_roots(self.active_async_op, visitor);
         }
     }
 
@@ -659,6 +692,7 @@ impl OSWorker {
             transfer_target: Value::NULL,
             transfer_ctx: Value::NULL,
             runtime,
+            active_async_op: ptr::null_mut(),
         };
         let mut mutator = Mutator::with_ext(heap, safepoint, ext);
         mutator.ext.worker_id = mutator.mutator_id();

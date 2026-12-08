@@ -7939,6 +7939,7 @@ name = "std_csv"
 version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
+ "bex2_heap_types",
  "num-bigint",
  "parking_lot",
  "serde_json",

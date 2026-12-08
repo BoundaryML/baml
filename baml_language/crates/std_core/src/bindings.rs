@@ -6,6 +6,7 @@
     dead_code,
     unused_imports,
     unused_variables,
+    unused_unsafe,
     unsafe_code,
     unreachable_pub,
     clippy::all,
@@ -16,8 +17,10 @@
 #[doc(hidden)]
 pub use ::std_common_bindings::__rt;
 pub use ::std_common_bindings::{
-    Any, Array, AsyncScope, BigInt, Bool, Bytes, Func, GcScope, GcThrow, Map, Null, OwnedPanic,
-    OwnedThrow, Panic, Ref, Root, RustClassBacking, Scope, Str, TaggedString, Thrown, Type,
+    Any, Array, ArrayBuilder, AsyncCx, AsyncGc, AsyncGcThrow, AsyncPanic, AsyncRoot, AsyncThrown,
+    AsyncType, BigInt, Bool, Bytes, BytesLease, FromBaml, Func, Gc, GcThrow, Map, MapBuilder, Null,
+    OwnedPanic, OwnedThrow, Panic, Ref, Root, RustClassBacking, SmallStr, Str, TaggedString,
+    Thrown, ToBaml, Type, ValueKind,
 };
 pub mod Bigint {
     pub use ::std_common_bindings::Bigint::*;
@@ -29,7 +32,7 @@ pub mod Bigint {
             crate::bindings::OwnedThrow<crate::bindings::errors::InvalidArgument::Owned>,
         >;
         fn pow<'s>(
-            cx: &mut crate::bindings::__rt::Scope<'s>,
+            gc: &mut crate::bindings::__rt::Gc<'s>,
             this: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bigint>,
             exp: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bigint>,
         ) -> ::core::result::Result<
@@ -176,6 +179,9 @@ pub mod Uint8Array {
         fn to_base64(this: &[u8]) -> ::std::string::String;
     }
 }
+pub mod archive {
+    pub use ::std_common_bindings::archive::Format;
+}
 pub mod crypto {
     pub use ::std_common_bindings::crypto::{
         Aes128GcmSiv, Aes256GcmSiv, ChaCha20Poly1305, DecryptionFailure, Sha256, XChaCha20Poly1305,
@@ -183,8 +189,9 @@ pub mod crypto {
 }
 pub mod csv {
     pub use ::std_common_bindings::csv::{
-        _Headers, _NeedData, _ReaderState, _Skip, _WriterState, Error, ErrorKind, Position, Reader,
-        ReaderOptions, Record, Rows, Writer, WriterOptions,
+        _Headers, _NeedData, _ReaderState, _Skip, _WriterState, Bom, Encoding, Error, ErrorKind,
+        OnError, Position, QuoteStyle, Ragged, Reader, ReaderOptions, Record, Rows, Terminator,
+        Trim, Writer, WriterOptions,
     };
 }
 pub mod env {
@@ -198,7 +205,9 @@ pub mod errors {
     };
 }
 pub mod fs {
-    pub use ::std_common_bindings::fs::{DirEntry, File, Lock, Metadata, MkdirOptions};
+    pub use ::std_common_bindings::fs::{
+        DirEntry, File, Lock, Metadata, MkdirOptions, Mode, Whence,
+    };
 }
 pub mod future {
     pub use ::std_common_bindings::future::{AllFailed, Failure, Future, Panicked, State, Success};
@@ -213,19 +222,19 @@ pub mod hash {
             ::core::marker::Sized + ::core::marker::Send + ::core::marker::Sync + 'static
         {
             fn new<'s>(
-                cx: &mut crate::bindings::__rt::Scope<'s>,
+                gc: &mut crate::bindings::__rt::Gc<'s>,
             ) -> ::core::result::Result<
                 crate::bindings::__rt::Root<'s, crate::bindings::hash::DefaultHasher::Instance>,
                 crate::bindings::Panic<'s>,
             >;
             fn _write<'s>(
                 &self,
-                cx: &mut crate::bindings::__rt::Scope<'s>,
+                gc: &mut crate::bindings::__rt::Gc<'s>,
                 bytes: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bytes>,
             ) -> ::core::result::Result<(), crate::bindings::Panic<'s>>;
             fn _finish<'s>(
                 &self,
-                cx: &mut crate::bindings::__rt::Scope<'s>,
+                gc: &mut crate::bindings::__rt::Gc<'s>,
             ) -> ::core::result::Result<i64, crate::bindings::Panic<'s>>;
         }
     }
@@ -295,8 +304,8 @@ pub mod random {
 pub mod reflect {
     pub use ::std_common_bindings::reflect::{
         Arg, Array, Class, CompileArtifact, Diagnostic, DiagnosticAnnotation, DiagnosticHighlight,
-        DiagnosticRelatedInfo, Enum, Function, Interface, InvalidArgumentError, Literal, Map, Meta,
-        Package, Primitive, Signature, Span, Tuple, Type, Union, WithMeta,
+        DiagnosticRelatedInfo, Enum, Function, Interface, InvalidArgumentError, Kind, Literal, Map,
+        Meta, Package, Phase, Primitive, Severity, Signature, Span, Tuple, Type, Union, WithMeta,
     };
     pub mod class {
         pub use ::std_common_bindings::reflect::class::{
@@ -333,7 +342,7 @@ pub mod sync {
 pub mod sys {
     pub use ::std_common_bindings::sys::{
         _ProcessOptions, _SubprocessState, HostInfo, ProcessExit, ProcessOutput, ReadPipe,
-        ReadPipeLines, Subprocess, WritePipe,
+        ReadPipeLines, Stdin, Subprocess, WritePipe,
     };
 }
 pub mod time {

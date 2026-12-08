@@ -5,13 +5,13 @@ use std::{
     ffi::c_void,
     ptr::{self, NonNull},
     sync::{Arc, Mutex, atomic::Ordering},
-    task::{Context, RawWaker, RawWakerVTable, Waker},
 };
 
 use bex2_abi::{
     OSWorker, OSWorkerHeader, RtPanic, StaticRuntimeTables, WellKnownClass, array_storage_data_ptr,
-    instance_slots_ptr, rust_instance_to_value, value_as_raw_ptr,
+    instance_slots_ptr, register_async_op_root_visitor, rust_instance_to_value, value_as_raw_ptr,
 };
+use bex2_heap::RootVisitor;
 use bex2_heap_types::{
     ArrayObject, ClassObject, RustInstanceData, RustPayloadVTable, ThinPtr, Value,
 };
@@ -20,6 +20,14 @@ use bex2_scheduler::{BexTask, Scheduler, SchedulerWakeGate};
 use crate::static_materialize::{
     MaterializedProgram, MaterializedWellKnown, materialize_static_metadata,
 };
+
+/// Link-time BEP-092 C-ABI fingerprint symbol (`NB-76`).
+///
+/// Generated `glue.rs` crates reference this symbol via `baml_native_rt::__glue::verify_abi_link()`
+/// so linking an ABI-mismatched native crate against `bex2_runtime` fails at link time.
+/// SYNC: must match `baml_native_rt` (verified in `bex2_runtime/tests/runtime_tests.rs`).
+#[unsafe(no_mangle)]
+pub static baml_abi_v5_9f3c7a1d: u8 = 0;
 
 // ============================================================================
 // Static Metadata Materialization
@@ -250,6 +258,70 @@ pub unsafe extern "C" fn baml_native_rt_alloc_map(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_array_new(
+    worker: *mut OSWorker,
+    cap: usize,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let arr_val = w.alloc_array_val(cap, None);
+    if !out.is_null() {
+        unsafe { *out = arr_val };
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_array_push(
+    worker: *mut OSWorker,
+    arr_slot: usize,
+    elem: *const Value,
+) {
+    let w = unsafe { &mut *worker };
+    let arr = w.get_root(arr_slot);
+    let val = if elem.is_null() {
+        Value::NULL
+    } else {
+        unsafe { *elem }
+    };
+    unsafe { crate::ops::array_push(w, arr, val) };
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_map_new(
+    worker: *mut OSWorker,
+    cap: usize,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let map_val = w.alloc_map_val(cap, None, None);
+    if !out.is_null() {
+        unsafe { *out = map_val };
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_map_set(
+    worker: *mut OSWorker,
+    map_slot: usize,
+    key: *const Value,
+    val: *const Value,
+) {
+    let w = unsafe { &mut *worker };
+    let map = w.get_root(map_slot);
+    let k = if key.is_null() {
+        Value::NULL
+    } else {
+        unsafe { *key }
+    };
+    let v = if val.is_null() {
+        Value::NULL
+    } else {
+        unsafe { *val }
+    };
+    unsafe { crate::ops::map_set(w, map, k, v) };
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_alloc_tuple(
     worker: *mut OSWorker,
     elems: *const Value,
@@ -378,6 +450,20 @@ pub unsafe extern "C" fn baml_native_rt_get_root(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_set_root(
+    worker: *mut OSWorker,
+    slot: usize,
+    val: *const Value,
+) {
+    let v = if val.is_null() {
+        Value::NULL
+    } else {
+        unsafe { *val }
+    };
+    unsafe { (*worker).set_root(slot, v) };
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_pop_roots_to(worker: *mut OSWorker, mark: usize) {
     unsafe { (*worker).pop_roots_to(mark) };
 }
@@ -401,6 +487,25 @@ pub unsafe extern "C" fn baml_native_rt_set_exception(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_throw_panic(
+    worker: *mut OSWorker,
+    ptr: *const u8,
+    len: usize,
+) {
+    if worker.is_null() {
+        return;
+    }
+    let w = unsafe { &mut *worker };
+    let msg = if ptr.is_null() || len == 0 {
+        "native Rust panic"
+    } else {
+        let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+        std::str::from_utf8(bytes).unwrap_or("native Rust panic (non-UTF-8)")
+    };
+    w.throw_panic(RtPanic::UserPanic(msg));
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_enter_native(worker: *mut OSWorker) {
     unsafe { (*worker).enter_native() };
 }
@@ -421,7 +526,7 @@ pub const NATIVE_ASYNC_THREW: u64 = 2;
 
 type NativeAsyncPollFn = unsafe extern "C" fn(
     fut_ptr: *mut c_void,
-    waker_cx: *mut c_void,
+    waker_data: *const c_void,
     worker: *mut OSWorker,
     out_val: *mut Value,
 ) -> u64;
@@ -445,37 +550,33 @@ impl NativeWakeHandle {
     }
 }
 
-struct NativeTaskWaker;
-
-impl NativeTaskWaker {
-    const VTABLE: RawWakerVTable = RawWakerVTable::new(
-        Self::raw_clone,
-        Self::raw_wake,
-        Self::raw_wake_by_ref,
-        Self::raw_drop,
-    );
-
-    fn from_handle(handle: &Arc<NativeWakeHandle>) -> Waker {
-        let raw = Arc::into_raw(Arc::clone(handle)).cast::<()>();
-        unsafe { Waker::from_raw(RawWaker::new(raw, &Self::VTABLE)) }
-    }
-
-    unsafe fn raw_clone(data: *const ()) -> RawWaker {
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_waker_clone(data: *const c_void) -> *const c_void {
+    if !data.is_null() {
         unsafe { Arc::increment_strong_count(data.cast::<NativeWakeHandle>()) };
-        RawWaker::new(data, &Self::VTABLE)
     }
+    data
+}
 
-    unsafe fn raw_wake(data: *const ()) {
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_waker_wake(data: *const c_void) {
+    if !data.is_null() {
         let handle = unsafe { Arc::from_raw(data.cast::<NativeWakeHandle>()) };
         handle.wake_task();
     }
+}
 
-    unsafe fn raw_wake_by_ref(data: *const ()) {
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_waker_wake_by_ref(data: *const c_void) {
+    if !data.is_null() {
         let handle = unsafe { &*data.cast::<NativeWakeHandle>() };
         handle.wake_task();
     }
+}
 
-    unsafe fn raw_drop(data: *const ()) {
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_waker_drop(data: *const c_void) {
+    if !data.is_null() {
         unsafe { drop(Arc::from_raw(data.cast::<NativeWakeHandle>())) };
     }
 }
@@ -485,10 +586,44 @@ struct NativeAsyncOp {
     fut_ptr: *mut c_void,
     poll_fn: NativeAsyncPollFn,
     drop_fn: NativeAsyncDropFn,
+    /// Task-owned GC root table for `AsyncRoot<'s, M>` handles (`NB-85`).
+    roots: Vec<Value>,
+    /// Pointer to `&mut (*task).active_async_op` (or `&mut (*worker).ext.active_async_op`
+    /// fallback when no `BexTask` is active) for intrusive O(1) link/unlink.
+    owner_head: *mut *mut c_void,
+    /// Older active `NativeAsyncOp` in the same owner's intrusive chain.
+    prev_op: *mut c_void,
+}
+
+unsafe fn visit_async_op_roots(head: *mut c_void, visitor: &mut dyn RootVisitor) {
+    let mut cur = head;
+    while !cur.is_null() {
+        let op = unsafe { &mut *cur.cast::<NativeAsyncOp>() };
+        for slot in &mut op.roots {
+            unsafe { visitor.visit_value(ptr::from_mut(slot), false) };
+        }
+        cur = op.prev_op;
+    }
 }
 
 impl Drop for NativeAsyncOp {
     fn drop(&mut self) {
+        let self_ptr = ptr::from_mut(self).cast::<c_void>();
+        if !self.owner_head.is_null() {
+            unsafe {
+                let mut cursor = self.owner_head;
+                while !(*cursor).is_null() {
+                    if *cursor == self_ptr {
+                        *cursor = self.prev_op;
+                        break;
+                    }
+                    let node = (*cursor).cast::<NativeAsyncOp>();
+                    cursor = &raw mut (*node).prev_op;
+                }
+            }
+            self.owner_head = ptr::null_mut();
+            self.prev_op = ptr::null_mut();
+        }
         if !self.fut_ptr.is_null() {
             let p = std::mem::replace(&mut self.fut_ptr, ptr::null_mut());
             unsafe { (self.drop_fn)(p) };
@@ -503,7 +638,8 @@ pub unsafe extern "C" fn baml_native_rt_async_start(
     poll_fn: NativeAsyncPollFn,
     drop_fn: NativeAsyncDropFn,
 ) -> *mut c_void {
-    let w = unsafe { &*worker };
+    register_async_op_root_visitor(visit_async_op_roots);
+    let w = unsafe { &mut *worker };
     let wake_gate = Scheduler::from_worker(w).map(Scheduler::wake_gate);
     let task = w.ext.current_task.cast::<BexTask>();
     let expected_gen = if !task.is_null() {
@@ -516,13 +652,63 @@ pub unsafe extern "C" fn baml_native_rt_async_start(
         task,
         expected_gen,
     });
+    let owner_head: *mut *mut c_void = if !task.is_null() {
+        unsafe { &raw mut (*task).active_async_op }
+    } else {
+        &raw mut w.ext.active_async_op
+    };
+    let prev_op = unsafe { *owner_head };
     let op = Box::new(NativeAsyncOp {
         wake_handle,
         fut_ptr,
         poll_fn,
         drop_fn,
+        roots: Vec::new(),
+        owner_head,
+        prev_op,
     });
-    Box::into_raw(op).cast::<c_void>()
+    let op_ptr = Box::into_raw(op).cast::<c_void>();
+    unsafe { *owner_head = op_ptr };
+    op_ptr
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_async_set_fut(op_ptr: *mut c_void, fut_ptr: *mut c_void) {
+    if !op_ptr.is_null() {
+        let op = unsafe { &mut *op_ptr.cast::<NativeAsyncOp>() };
+        op.fut_ptr = fut_ptr;
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_async_root_push(
+    op_ptr: *mut c_void,
+    val: *const Value,
+) -> u32 {
+    assert!(!op_ptr.is_null(), "null NativeAsyncOp in async_root_push");
+    let op = unsafe { &mut *op_ptr.cast::<NativeAsyncOp>() };
+    let v = if val.is_null() {
+        Value::NULL
+    } else {
+        unsafe { *val }
+    };
+    let slot = u32::try_from(op.roots.len()).expect("AsyncRootTable slot overflow (> u32::MAX)");
+    op.roots.push(v);
+    slot
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_async_root_get(
+    op_ptr: *mut c_void,
+    slot: u32,
+    out: *mut Value,
+) {
+    assert!(!op_ptr.is_null(), "null NativeAsyncOp in async_root_get");
+    let op = unsafe { &*op_ptr.cast::<NativeAsyncOp>() };
+    let v = op.roots[slot as usize];
+    if !out.is_null() {
+        unsafe { *out = v };
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -544,14 +730,19 @@ pub unsafe extern "C" fn baml_native_rt_async_poll(
         unsafe { (*task).io_notified.store(false, Ordering::SeqCst) };
     }
 
-    let op = unsafe { &mut *op_ptr.cast::<NativeAsyncOp>() };
-    let waker = NativeTaskWaker::from_handle(&op.wake_handle);
-    let mut cx = Context::from_waker(&waker);
-    let cx_ptr = (&raw mut cx).cast::<c_void>();
+    let (waker_data, poll_fn, fut_ptr) = {
+        let op = unsafe { &*op_ptr.cast::<NativeAsyncOp>() };
+        // Borrow `Arc<NativeWakeHandle>` raw pointer for the duration of `poll_fn` (`NB-76`).
+        (
+            Arc::as_ptr(&op.wake_handle).cast::<c_void>(),
+            op.poll_fn,
+            op.fut_ptr,
+        )
+    };
 
-    let status = unsafe { (op.poll_fn)(op.fut_ptr, cx_ptr, worker, out_value) };
+    let status = unsafe { poll_fn(fut_ptr, waker_data, worker, out_value) };
     if status != NATIVE_ASYNC_WAIT {
-        // Completed (`DONE` or `THREW`): drop `NativeAsyncOp` (which calls `drop_fn`).
+        // Completed (`DONE` or `THREW`): drop `NativeAsyncOp` (unlinks roots + calls `drop_fn`).
         unsafe { drop(Box::from_raw(op_ptr.cast::<NativeAsyncOp>())) };
     }
     status

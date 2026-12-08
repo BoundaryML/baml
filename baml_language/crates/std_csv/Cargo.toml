@@ -17,6 +17,7 @@ workspace = true
 
 [dependencies]
 baml_native_rt = { workspace = true }
+bex2_heap_types = { workspace = true }
 std_common_bindings = { workspace = true }
 num-bigint = { workspace = true }
 parking_lot = { workspace = true }

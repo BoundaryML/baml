@@ -11,11 +11,10 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
-use baml_native_rt::heap::ObjectLayout;
 use regex::Regex;
 
 use crate::bindings::{
-    Any, AsyncScope, GcThrow, OwnedThrow, Root, Str,
+    Any, AsyncCx, AsyncGcThrow, AsyncRoot, OwnedThrow, Str,
     errors::{Io, ParseError},
     glob::ScanOptions,
 };
@@ -81,38 +80,44 @@ impl crate::bindings::glob::Rust for Natives {
 impl crate::bindings::glob::Glob::Rust for crate::glob::Glob {
     async fn scan<'s>(
         &self,
-        cx: &mut AsyncScope<'s>,
-        start: Root<'s, Any>,
-    ) -> Result<Root<'s, baml_native_rt::Array<Str>>, GcThrow<'s, Root<'s, Io::Instance>>> {
-        let raw = cx.raw_value(&start);
-        let cfg = if matches!(
-            cx.value_layout(raw),
-            Some(ObjectLayout::SmolString | ObjectLayout::String | ObjectLayout::StringSlice)
-        ) {
-            ScanConfig {
-                cwd: cx.raw_str(raw).to_owned(),
-                dot: false,
-                absolute: false,
-                follow_symlinks: false,
-                throw_on_broken: false,
-                only_files: true,
+        cx: &mut AsyncCx<'s>,
+        start: AsyncRoot<'s, Any>,
+    ) -> Result<
+        AsyncRoot<'s, baml_native_rt::Array<Str>>,
+        AsyncGcThrow<'s, AsyncRoot<'s, Io::Instance>>,
+    > {
+        let cfg = cx.with_gc(|gc| {
+            let val = gc.borrow(&start);
+            if let Some(cwd) = val.as_str() {
+                ScanConfig {
+                    cwd: cwd.to_owned(),
+                    dot: false,
+                    absolute: false,
+                    follow_symlinks: false,
+                    throw_on_broken: false,
+                    only_files: true,
+                }
+            } else {
+                let opts_ref = ScanOptions::downcast(val)
+                    .expect("glob.Glob.scan: expected string or ScanOptions");
+                let opts: ScanOptions::Owned = gc.decode_ref(opts_ref);
+                ScanConfig {
+                    cwd: opts.cwd.unwrap_or_else(|| ".".to_owned()),
+                    dot: opts.dot.unwrap_or(false),
+                    absolute: opts.absolute.unwrap_or(false),
+                    follow_symlinks: opts.follow_symlinks.unwrap_or(false),
+                    throw_on_broken: opts.throw_error_on_broken_symlink.unwrap_or(false),
+                    only_files: opts.only_files.unwrap_or(true),
+                }
             }
-        } else {
-            let opts: ScanOptions::Owned = cx.from_raw_owned(raw);
-            ScanConfig {
-                cwd: opts.cwd.unwrap_or_else(|| ".".to_owned()),
-                dot: opts.dot.unwrap_or(false),
-                absolute: opts.absolute.unwrap_or(false),
-                follow_symlinks: opts.follow_symlinks.unwrap_or(false),
-                throw_on_broken: opts.throw_error_on_broken_symlink.unwrap_or(false),
-                only_files: opts.only_files.unwrap_or(true),
-            }
-        };
+        });
 
         let pattern = Arc::clone(&self.0);
         match BlockingFuture::spawn(move || run_scan(&pattern, &cfg)).await {
-            Ok(paths) => Ok(cx.root_owned(paths)),
-            Err(message) => Err(GcThrow::Error(cx.root_owned(Io::Owned { message }))),
+            Ok(paths) => Ok(cx.with_gc(|gc| gc.alloc_async(paths))),
+            Err(message) => Err(AsyncGcThrow::Error(
+                cx.with_gc(|gc| gc.alloc_async(Io::Owned { message })),
+            )),
         }
     }
 

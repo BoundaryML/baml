@@ -10,11 +10,14 @@ expression: "&ws1.generated_files[Path::new(\"generated/glue_default/src/lib.rs\
     dead_code,
     unused_imports,
     unused_variables,
+    unused_unsafe,
     clippy::all
 )]
-use ::baml_native_rt::{BamlCtx, RawVal, __glue};
+use ::baml_native_rt::{BamlCtx, __glue};
+use ::baml_native_rt::__glue::RawVal;
 #[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_F_7_my_upkg_0_3_gcd(arg_0: i64, arg_1: i64) -> i64 {
+    __glue::verify_abi_link();
     <::baml_user_crate::Natives as ::baml_bindings::Rust>::gcd(arg_0, arg_1)
 }
 #[unsafe(no_mangle)]
@@ -23,42 +26,90 @@ pub extern "C" fn __baml_rust_F_7_my_upkg_0_5_parse(
     argv: *const RawVal,
     out: *mut RawVal,
 ) {
-    let val_0: &str = __glue::borrow_str(__glue::arg(argv, 0usize));
-    let val_1: &[u8] = &__glue::borrow_bytes(__glue::arg(argv, 1usize));
-    let val_2 = ::baml_native_rt::FromRawVal::from_raw(ctx, __glue::arg(argv, 2usize));
-    let val_3 = ::baml_native_rt::FromRawVal::from_raw(ctx, __glue::arg(argv, 3usize));
-    let val_4 = ::baml_native_rt::FromRawVal::from_raw(ctx, __glue::arg(argv, 4usize));
-    let val_5 = ::baml_native_rt::FromRawVal::from_raw(ctx, __glue::arg(argv, 5usize));
-    let res = <::baml_user_crate::Natives as ::baml_bindings::Rust>::parse(
-        val_0,
-        val_1,
-        val_2,
-        val_3,
-        val_4,
-        val_5,
-    );
-    __glue::write_owned_result(ctx, out, res);
+    __glue::verify_abi_link();
+    unsafe {
+        __glue::catch_sync(
+            ctx,
+            out,
+            || {
+                let val_0: ::baml_native_rt::SmallStr = __glue::snapshot_small_str(
+                    __glue::arg(argv, 0usize),
+                );
+                let val_1: ::baml_native_rt::BytesLease = __glue::borrow_bytes(
+                    __glue::arg(argv, 1usize),
+                );
+                let val_2 = unsafe {
+                    ::baml_native_rt::__glue::__FromRawVal::from_raw(
+                        ctx,
+                        __glue::arg(argv, 2usize),
+                    )
+                };
+                let val_3 = unsafe {
+                    ::baml_native_rt::__glue::__FromRawVal::from_raw(
+                        ctx,
+                        __glue::arg(argv, 3usize),
+                    )
+                };
+                let val_4 = unsafe {
+                    ::baml_native_rt::__glue::__FromRawVal::from_raw(
+                        ctx,
+                        __glue::arg(argv, 4usize),
+                    )
+                };
+                let val_5 = unsafe {
+                    ::baml_native_rt::__glue::__FromRawVal::from_raw(
+                        ctx,
+                        __glue::arg(argv, 5usize),
+                    )
+                };
+                let res = {
+                    let _native = __glue::NativeGuard::enter(ctx);
+                    <::baml_user_crate::Natives as ::baml_bindings::Rust>::parse(
+                        &*val_0,
+                        &*val_1,
+                        val_2,
+                        val_3,
+                        val_4,
+                        val_5,
+                    )
+                };
+                __glue::write_owned_result(ctx, out, res);
+            },
+        );
+    }
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_F_7_my_upkg_0_9_call_uany(
     ctx: *mut BamlCtx,
     argv: *const RawVal,
 ) -> *mut ::core::ffi::c_void {
-    let cx = __glue::enter_async_scope(ctx);
-    let val_0 = __glue::root_type_async(&cx, __glue::arg(argv, 0usize));
-    let val_1 = __glue::root_async(&cx, __glue::arg(argv, 1usize));
-    __glue::spawn_gc_async(
-        ctx,
-        async move {
-            let mut cx = cx;
-            <::baml_user_crate::Natives as ::baml_bindings::Rust>::call_any(
-                    &mut cx,
-                    val_0,
-                    val_1,
+    __glue::verify_abi_link();
+    unsafe {
+        __glue::catch_async_start(
+            ctx,
+            || {
+                __glue::spawn_gc_async(
+                    ctx,
+                    |cx| {
+                        let val_0 = __glue::root_type_async(
+                            &cx,
+                            __glue::arg(argv, 0usize),
+                        );
+                        let val_1 = __glue::root_async(&cx, __glue::arg(argv, 1usize));
+                        async move {
+                            let mut cx = cx;
+                            <::baml_user_crate::Natives as ::baml_bindings::Rust>::call_any(
+                                    &mut cx,
+                                    val_0,
+                                    val_1,
+                                )
+                                .await
+                        }
+                    },
                 )
-                .await
-        },
-    )
+            },
+        )
+    }
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_F_7_my_upkg_1_4_math_12_checked_uadd(
@@ -66,13 +117,35 @@ pub extern "C" fn __baml_rust_F_7_my_upkg_1_4_math_12_checked_uadd(
     argv: *const RawVal,
     out: *mut RawVal,
 ) {
-    let val_0 = ::baml_native_rt::FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize));
-    let val_1 = ::baml_native_rt::FromRawVal::from_raw(ctx, __glue::arg(argv, 1usize));
-    let res = <::baml_user_crate::Natives as ::baml_bindings::math::Rust>::checked_add(
-        val_0,
-        val_1,
-    );
-    __glue::write_owned_result(ctx, out, res);
+    __glue::verify_abi_link();
+    unsafe {
+        __glue::catch_sync(
+            ctx,
+            out,
+            || {
+                let val_0 = unsafe {
+                    ::baml_native_rt::__glue::__FromRawVal::from_raw(
+                        ctx,
+                        __glue::arg(argv, 0usize),
+                    )
+                };
+                let val_1 = unsafe {
+                    ::baml_native_rt::__glue::__FromRawVal::from_raw(
+                        ctx,
+                        __glue::arg(argv, 1usize),
+                    )
+                };
+                let res = {
+                    let _native = __glue::NativeGuard::enter(ctx);
+                    <::baml_user_crate::Natives as ::baml_bindings::math::Rust>::checked_add(
+                        val_0,
+                        val_1,
+                    )
+                };
+                __glue::write_owned_result(ctx, out, res);
+            },
+        );
+    }
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_M_7_my_upkg_0_5_Boxed_7_replace(
@@ -80,19 +153,29 @@ pub extern "C" fn __baml_rust_M_7_my_upkg_0_5_Boxed_7_replace(
     argv: *const RawVal,
     out: *mut RawVal,
 ) {
-    let mut cx = __glue::enter_scope(ctx);
-    let ty_val_0 = __glue::root_type(&cx, __glue::arg(argv, 3usize));
-    let val_0 = __glue::root(&cx, __glue::arg(argv, 0usize));
-    let val_1 = __glue::root(&cx, __glue::arg(argv, 1usize));
-    let val_2 = __glue::root(&cx, __glue::arg(argv, 2usize));
-    let res = <::baml_user_crate::Natives as ::baml_bindings::Boxed::Rust>::replace(
-        &mut cx,
-        ty_val_0,
-        val_0,
-        val_1,
-        val_2,
-    );
-    __glue::finish_gc_sync(ctx, out, res);
+    __glue::verify_abi_link();
+    unsafe {
+        __glue::catch_sync(
+            ctx,
+            out,
+            || {
+                let mut gc = __glue::enter_gc(ctx);
+                let ty_val_0 = __glue::root_type(&gc, __glue::arg(argv, 3usize));
+                let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
+                let val_1 = __glue::root(&mut gc, __glue::arg(argv, 1usize));
+                let val_2 = __glue::root(&mut gc, __glue::arg(argv, 2usize));
+                let res = <::baml_user_crate::Natives as ::baml_bindings::Boxed::Rust>::replace(
+                    &mut gc,
+                    ty_val_0,
+                    val_0,
+                    val_1,
+                    val_2,
+                );
+                __glue::finish_gc_sync(ctx, out, res);
+                drop(gc);
+            },
+        );
+    }
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_M_7_my_upkg_0_5_Point_6_origin(
@@ -100,6 +183,18 @@ pub extern "C" fn __baml_rust_M_7_my_upkg_0_5_Point_6_origin(
     argv: *const RawVal,
     out: *mut RawVal,
 ) {
-    let res = <::baml_user_crate::Natives as ::baml_bindings::Point::Rust>::origin();
-    __glue::write_owned(ctx, out, res);
+    __glue::verify_abi_link();
+    unsafe {
+        __glue::catch_sync(
+            ctx,
+            out,
+            || {
+                let res = {
+                    let _native = __glue::NativeGuard::enter(ctx);
+                    <::baml_user_crate::Natives as ::baml_bindings::Point::Rust>::origin()
+                };
+                __glue::write_owned(ctx, out, res);
+            },
+        );
+    }
 }

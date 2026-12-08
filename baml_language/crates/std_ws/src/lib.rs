@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use baml_native_rt::{Any, AsyncScope, BigInt, Root, heap::ObjectLayout};
+use baml_native_rt::{Any, AsyncCx, AsyncRoot, BigInt, ValueKind};
 use futures::{SinkExt as _, StreamExt as _};
 use tokio::sync::Mutex as TokioMutex;
 use tokio_tungstenite::tungstenite::{
@@ -19,7 +19,7 @@ use tokio_tungstenite::tungstenite::{
 };
 
 use crate::bindings::{
-    GcThrow, OwnedThrow,
+    AsyncGcThrow, OwnedThrow,
     errors::{InvalidArgument, Io, Timeout},
     time::Duration as BamlDuration,
     ws::{CloseEvent, ConnectError},
@@ -242,40 +242,45 @@ impl crate::bindings::ws::Rust for Natives {
 impl crate::bindings::ws::WebSocket::Rust for crate::ws::WebSocket {
     async fn send<'s>(
         &self,
-        cx: &mut AsyncScope<'s>,
-        data: Root<'s, Any>,
-    ) -> Result<(), GcThrow<'s, Root<'s, Io::Instance>>> {
-        let raw = cx.raw_value(&data);
-        let frame = match cx.value_layout(raw) {
-            Some(ObjectLayout::SmolString | ObjectLayout::String | ObjectLayout::StringSlice) => {
-                Ok(WsMessage::text(cx.raw_str(raw).to_owned()))
-            }
-            Some(ObjectLayout::Bytes) => Ok(WsMessage::binary(cx.raw_bytes(raw).to_vec())),
+        cx: &mut AsyncCx<'s>,
+        data: AsyncRoot<'s, Any>,
+    ) -> Result<(), AsyncGcThrow<'s, AsyncRoot<'s, Io::Instance>>> {
+        let frame = cx.with_gc(|gc| match gc.borrow(&data).kind() {
+            ValueKind::Str(s) => Ok(WsMessage::text(s.to_owned())),
+            ValueKind::Bytes(bytes) => Ok(WsMessage::binary(bytes.to_vec())),
             _ => Err("WebSocket send failed: data must be string or uint8array".to_string()),
-        };
+        });
 
         let frame = match frame {
             Ok(frame) => frame,
-            Err(message) => return Err(GcThrow::Error(cx.root_owned(Io::Owned { message }))),
+            Err(message) => {
+                return Err(AsyncGcThrow::Error(
+                    cx.with_gc(|gc| gc.alloc_async(Io::Owned { message })),
+                ));
+            }
         };
 
         let inner = Arc::clone(&self.inner);
         match bex2_io_core::spawn(send_ws_frame(inner, frame)).await {
             Ok(()) => Ok(()),
-            Err(message) => Err(GcThrow::Error(cx.root_owned(Io::Owned { message }))),
+            Err(message) => Err(AsyncGcThrow::Error(
+                cx.with_gc(|gc| gc.alloc_async(Io::Owned { message })),
+            )),
         }
     }
 
     async fn next<'s>(
         &self,
-        cx: &mut AsyncScope<'s>,
-    ) -> Result<Root<'s, Any>, GcThrow<'s, Root<'s, Io::Instance>>> {
+        cx: &mut AsyncCx<'s>,
+    ) -> Result<AsyncRoot<'s, Any>, AsyncGcThrow<'s, AsyncRoot<'s, Io::Instance>>> {
         let inner = Arc::clone(&self.inner);
         match bex2_io_core::spawn(next_ws_frame(inner)).await {
-            Ok(WsNextItem::Text(text)) => Ok(cx.root_owned(text)),
-            Ok(WsNextItem::Binary(bytes)) => Ok(cx.root_owned(bytes)),
-            Ok(WsNextItem::Close(close)) => Ok(cx.root_owned(close)),
-            Err(message) => Err(GcThrow::Error(cx.root_owned(Io::Owned { message }))),
+            Ok(WsNextItem::Text(text)) => Ok(cx.with_gc(|gc| gc.alloc_async(text).into_any())),
+            Ok(WsNextItem::Binary(bytes)) => Ok(cx.with_gc(|gc| gc.alloc_async(bytes).into_any())),
+            Ok(WsNextItem::Close(close)) => Ok(cx.with_gc(|gc| gc.alloc_async(close).into_any())),
+            Err(message) => Err(AsyncGcThrow::Error(
+                cx.with_gc(|gc| gc.alloc_async(Io::Owned { message })),
+            )),
         }
     }
 

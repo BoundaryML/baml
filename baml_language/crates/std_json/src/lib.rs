@@ -2,7 +2,7 @@
 
 #![allow(non_snake_case, non_camel_case_types, clippy::unused_async_trait_impl)]
 
-use baml_native_rt::{Any, RawVal, Root, Scope, Str};
+use baml_native_rt::{Any, AsyncCx, AsyncRoot, AsyncType, Gc, Root, Str};
 use num_bigint::BigInt as NumBigInt;
 
 pub mod bindings;
@@ -53,96 +53,92 @@ fn classify_json_number(raw: &str) -> Result<JsonNumber, NumberParseError> {
 }
 
 fn json_node_to_root<'s>(
-    cx: &mut Scope<'s>,
+    gc: &mut Gc<'s>,
     node: &serde_json::Value,
-) -> Result<
-    Root<'s, Any>,
-    crate::bindings::GcThrow<'s, Root<'s, crate::bindings::json::ParseError::Instance>>,
-> {
+) -> Result<Root<'s, Any>, NumberParseError> {
     match node {
-        serde_json::Value::Null => Ok(cx.root_value(RawVal::NULL)),
-        serde_json::Value::Bool(b) => Ok(cx.root_value(RawVal::boolean(*b))),
-        serde_json::Value::Number(n) => match classify_json_number(n.as_str()) {
-            Ok(JsonNumber::Int(i)) => Ok(cx.root_value(RawVal::int(i))),
-            Ok(JsonNumber::Float(f)) => Ok(cx.root_value(RawVal::float(f))),
-            Ok(JsonNumber::BigInt(bi)) => {
-                let bi_root = cx.alloc_bigint(&bi.to_signed_bytes_le());
-                let raw = cx.raw_value(&bi_root);
-                Ok(cx.root_value(raw))
-            }
-            Err(NumberParseError::Parse(message)) => Err(cx
-                .root_owned(crate::bindings::json::ParseError::Owned { message })
-                .into()),
-            Err(NumberParseError::AllocFailure(message)) => Err(crate::bindings::GcThrow::Panic(
-                crate::bindings::Panic::AllocFailure(
-                    cx.root_owned(crate::bindings::panics::AllocFailure::Owned { message }),
-                ),
-            )),
+        serde_json::Value::Null => Ok(gc.alloc_null()),
+        serde_json::Value::Bool(b) => Ok(gc.alloc_bool(*b)),
+        serde_json::Value::Number(n) => match classify_json_number(n.as_str())? {
+            JsonNumber::Int(i) => Ok(gc.alloc_int(i)),
+            JsonNumber::Float(f) => Ok(gc.alloc_float(f)),
+            JsonNumber::BigInt(bi) => Ok(gc.alloc_bigint(&bi.to_signed_bytes_le()).into_any()),
         },
-        serde_json::Value::String(s) => {
-            let s_root = cx.alloc_str(s);
-            let raw = cx.raw_value(&s_root);
-            Ok(cx.root_value(raw))
-        }
+        serde_json::Value::String(s) => Ok(gc.alloc_str(s).into_any()),
         serde_json::Value::Array(items) => {
-            let mut elem_roots = Vec::with_capacity(items.len());
+            let mut builder = gc.array_builder::<Any>(items.len());
             for item in items {
-                elem_roots.push(json_node_to_root(cx, item)?);
+                gc.try_scoped_unit(|sub| {
+                    let elem = json_node_to_root(sub, item)?;
+                    builder.push(sub, elem);
+                    Ok(())
+                })?;
             }
-            let raw_elems: Vec<RawVal> = elem_roots.iter().map(|r| cx.raw_value(r)).collect();
-            let arr = cx.alloc_array::<Any>(&raw_elems);
-            let raw = cx.raw_value(&arr);
-            Ok(cx.root_value(raw))
+            Ok(builder.finish().into_any())
         }
         serde_json::Value::Object(entries) => {
-            let mut key_roots: Vec<Root<'s, Str>> = Vec::with_capacity(entries.len());
-            let mut val_roots: Vec<Root<'s, Any>> = Vec::with_capacity(entries.len());
+            let mut builder = gc.map_builder::<Str, Any>(entries.len());
             for (k, v) in entries {
-                key_roots.push(cx.alloc_str(k));
-                val_roots.push(json_node_to_root(cx, v)?);
+                gc.try_scoped_unit(|sub| {
+                    let k_root = sub.alloc_str(k);
+                    let v_root = json_node_to_root(sub, v)?;
+                    builder.insert(sub, k_root, v_root);
+                    Ok(())
+                })?;
             }
-            let raw_keys: Vec<RawVal> = key_roots.iter().map(|r| cx.raw_value(r)).collect();
-            let raw_vals: Vec<RawVal> = val_roots.iter().map(|r| cx.raw_value(r)).collect();
-            let map = cx.alloc_map::<Str, Any>(&raw_keys, &raw_vals);
-            let raw = cx.raw_value(&map);
-            Ok(cx.root_value(raw))
+            Ok(builder.finish().into_any())
         }
     }
 }
 
 impl crate::bindings::json::Rust for Natives {
     fn parse<'s>(
-        cx: &mut Scope<'s>,
+        gc: &mut Gc<'s>,
         s: Root<'s, Str>,
     ) -> Result<
         Root<'s, Any>,
         crate::bindings::GcThrow<'s, Root<'s, crate::bindings::json::ParseError::Instance>>,
     > {
-        let text = cx.str_as_str(&s).to_owned();
+        let text = gc.str(&s).to_owned();
         let node: serde_json::Value = match serde_json::from_str(&text) {
             Ok(v) => v,
             Err(e) => {
-                return Err(cx
-                    .root_owned(crate::bindings::json::ParseError::Owned {
+                return Err(gc
+                    .alloc_owned(crate::bindings::json::ParseError::Owned {
                         message: format!("invalid JSON: {e}"),
                     })
                     .into());
             }
         };
-        json_node_to_root(cx, &node)
+        json_node_to_root(gc, &node).map_err(|err| match err {
+            NumberParseError::Parse(message) => gc
+                .alloc_owned(crate::bindings::json::ParseError::Owned { message })
+                .into(),
+            NumberParseError::AllocFailure(message) => {
+                crate::bindings::GcThrow::Panic(crate::bindings::Panic::AllocFailure(
+                    gc.alloc_owned(crate::bindings::panics::AllocFailure::Owned { message }),
+                ))
+            }
+        })
     }
 
     async fn _schema<'s>(
-        cx: &mut crate::bindings::__rt::AsyncScope<'s>,
-        _t: crate::bindings::__rt::Type<'s>,
+        cx: &mut AsyncCx<'s>,
+        _t: AsyncType<'s>,
         _aliased: bool,
     ) -> Result<
-        Root<'s, Any>,
-        crate::bindings::GcThrow<'s, Root<'s, crate::bindings::errors::Unsupported::Instance>>,
+        AsyncRoot<'s, Any>,
+        crate::bindings::AsyncGcThrow<
+            's,
+            AsyncRoot<'s, crate::bindings::errors::Unsupported::Instance>,
+        >,
     > {
         Err(cx
-            .root_owned(crate::bindings::errors::Unsupported::Owned {
-                message: "baml.json.schema is not yet supported in the native runtime".to_string(),
+            .with_gc(|gc| {
+                gc.alloc_async(crate::bindings::errors::Unsupported::Owned {
+                    message: "baml.json.schema is not yet supported in the native runtime"
+                        .to_string(),
+                })
             })
             .into())
     }

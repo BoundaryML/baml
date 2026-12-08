@@ -3134,15 +3134,32 @@ rust "fast" class Counter {
     rust function inc(self, delta: int) -> int throws never
 }
 
-// Mode 3 (`//rust:gc` sync with Scope<'s>)
+// Mode 3 (`//rust:gc` sync with Gc<'s>)
 //rust:gc
 rust function gc_triple(x: int) -> int throws never
 //rust:gc
 rust function gc_str_info(s: string) -> int throws never
+//rust:gc
+rust function gc_detach_and_build(n: int) -> int throws never
 
 // Mode 2 (`//rust:async` suspending across a real background OS thread + Waker wakeup!)
 //rust:async
 rust function async_double(x: int) -> int throws never
+
+// Mode 4 (`//rust:gc` + `//rust:async`: AsyncRoot surviving `.await` under BAML_GC_STRESS!)
+//rust:gc
+//rust:async
+rust function gc_async_echo(tag: string) -> string throws never
+
+// NB-75: panicking native sync & async Rust fns convert to catchable BAML UserPanic!
+rust function panic_sync(msg: string) -> int throws never
+//rust:async
+rust function panic_async(msg: string) -> int throws never
+// NB-75 + NB-92: panic after pushing roots must restore worker root mark via RootMarkGuard!
+//rust:gc
+rust function gc_root_depth() -> int throws never
+//rust:gc
+rust function panic_gc_mid_marshal() -> int throws never
 
 function try_parse(s: string, m: Mode) -> string throws never {
     {
@@ -3152,6 +3169,39 @@ function try_parse(s: string, m: Mode) -> string throws never {
         let err: ParseError => `ERR:${err.msg}`,
         _ => "ERR:other",
     }
+}
+
+function try_panic_sync() -> string throws never {
+    {
+        let _ = panic_sync("boom-sync");
+        "no-panic"
+    } catch_all_panics (e) {
+        let p: baml.panics.UserPanic => `PANIC:${p.message}`,
+        _ => "PANIC:other",
+    }
+}
+
+function try_panic_async() -> string throws never {
+    {
+        let _ = panic_async("boom-async");
+        "no-panic"
+    } catch_all_panics (e) {
+        let p: baml.panics.UserPanic => `PANIC:${p.message}`,
+        _ => "PANIC:other",
+    }
+}
+
+function try_panic_mid_marshal() -> string throws never {
+    let before = gc_root_depth();
+    let msg = {
+        let _ = panic_gc_mid_marshal();
+        "no-panic"
+    } catch_all_panics (e) {
+        let p: baml.panics.UserPanic => `PANIC:${p.message}`,
+        _ => "PANIC:other",
+    };
+    let after = gc_root_depth();
+    `${msg}:${before}->${after}`
 }
 
 function main() -> string throws never {
@@ -3167,14 +3217,21 @@ function main() -> string throws never {
 
     let g3 = gc_triple(14);
     let gstr = gc_str_info("hé🌍!");
+    let gbuild = gc_detach_and_build(120);
 
-    // Run two real `//rust:async` native calls concurrently via `spawn`!
+    // Run real `//rust:async` and `//rust:gc`+`//rust:async` calls concurrently via `spawn`!
     let f1 = spawn { async_double(21) };
     let f2 = spawn { async_double(100) };
+    let f3 = spawn { gc_async_echo("survives-await-and-gc-stress-1234567890") };
     let a1 = await f1;
     let a2 = await f2;
+    let a3 = await f3;
 
-    `${g}|${hi}|${ok_pt}|${bad_pt}|${msum}|${c1},${c2}|${g3}|${gstr}|${a1},${a2}`
+    let ps = try_panic_sync();
+    let pa = try_panic_async();
+    let pm = try_panic_mid_marshal();
+
+    `${g}|${hi}|${ok_pt}|${bad_pt}|${msum}|${c1},${c2}|${g3}|${gstr}|${gbuild}|${a1},${a2}|${a3}|${ps}|${pa}|${pm}`
 }
 "#;
 
@@ -3260,10 +3317,7 @@ function run_entry() -> string throws never {
         .expect("crates dir")
         .join("baml_native_rt");
     let dep_refs: Vec<&BcuMeta> = dep_metas.iter().collect();
-    let opts = CodegenOptions {
-        runtime_dep: RuntimeDepSpec::Path(rt_path),
-        ..CodegenOptions::default()
-    };
+    let opts = CodegenOptions::with_runtime_dep(RuntimeDepSpec::Path(rt_path));
     let generated = generate_workspace(&pkg_name, &root_bcu, &dep_refs, &opts)
         .expect("generate_workspace succeeds");
     sync_workspace_to_disk(&native_dir, &generated).expect("sync_workspace_to_disk succeeds");
@@ -3354,24 +3408,49 @@ impl baml_bindings::Rust for Natives {
     }
 
     fn gc_triple<'s>(
-        _cx: &mut baml_bindings::__rt::Scope<'s>,
+        _gc: &mut baml_bindings::__rt::Gc<'s>,
         x: i64,
     ) -> Result<i64, baml_bindings::Panic<'s>> {
         Ok(x * 3)
     }
 
     fn gc_str_info<'s>(
-        cx: &mut baml_bindings::Scope<'s>,
+        gc: &mut baml_bindings::Gc<'s>,
         s: baml_bindings::Root<'s, baml_bindings::Str>,
     ) -> Result<i64, baml_bindings::Panic<'s>> {
-        let orig_chars = cx.str_len(&s);
-        let orig_bytes = cx.str_byte_len(&s);
-        let formatted = format!("[{}]-123456789012345678901234567890", cx.str_as_str(&s));
-        let allocated = cx.alloc_str(&formatted);
-        assert_eq!(cx.str_as_str(&allocated), formatted);
-        assert_eq!(cx.str_as_str(&s), "hé🌍!");
-        let alloc_chars = cx.str_len(&allocated);
+        let orig_chars = gc.str_len(&s);
+        let orig_bytes = gc.str_byte_len(&s);
+        let formatted = format!("[{}]-123456789012345678901234567890", gc.str(&s));
+        let allocated = gc.alloc_str(&formatted);
+        assert_eq!(gc.str(&allocated), formatted);
+        assert_eq!(gc.str(&s), "hé🌍!");
+        let alloc_chars = gc.str_len(&allocated);
         Ok((orig_chars * 1000 + orig_bytes * 100 + alloc_chars) as i64)
+    }
+
+    fn gc_detach_and_build<'s>(
+        gc: &mut baml_bindings::Gc<'s>,
+        n: i64,
+    ) -> Result<i64, baml_bindings::Panic<'s>> {
+        let count = usize::try_from(n).unwrap_or(0);
+        let computed: usize = gc.detach(|| (0..count).count());
+        let base_roots = gc.root_count();
+        let mut builder = gc.array_builder::<baml_bindings::Str>(computed);
+        for i in 0..computed {
+            let _ = gc.try_scoped_unit::<std::convert::Infallible>(|sub| {
+                let s = sub.alloc_str(&format!("item-{i:04}-012345678901234567890123456789"));
+                builder.push(sub, s);
+                Ok(())
+            });
+            assert!(
+                gc.root_count() <= base_roots + 2,
+                "NB-92 root stack grew unexpectedly: {} vs base {}",
+                gc.root_count(),
+                base_roots
+            );
+        }
+        let arr = builder.finish();
+        Ok(gc.array_len(&arr) as i64)
     }
 
     fn async_double(x: i64) -> impl Future<Output = i64> + Send {
@@ -3380,6 +3459,61 @@ impl baml_bindings::Rust for Natives {
             started: false,
             ready: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    async fn gc_async_echo<'s>(
+        cx: &mut baml_bindings::AsyncCx<'s>,
+        tag: baml_bindings::AsyncRoot<'s, baml_bindings::Str>,
+    ) -> Result<baml_bindings::AsyncRoot<'s, baml_bindings::Str>, baml_bindings::AsyncPanic<'s>> {
+        // Suspend across a real background OS thread while holding `AsyncRoot<'s, Str>`!
+        let _ = ThreadedDouble {
+            x: 1,
+            started: false,
+            ready: Arc::new(AtomicBool::new(false)),
+        }
+        .await;
+        Ok(cx.with_gc(|gc| {
+            let text = format!("echo:{}", gc.str(&tag));
+            gc.alloc_async_str(&text)
+        }))
+    }
+
+    fn panic_sync(msg: &str) -> i64 {
+        panic!("{msg}");
+    }
+
+    async fn panic_async(msg: String) -> i64 {
+        let _ = ThreadedDouble {
+            x: 1,
+            started: false,
+            ready: Arc::new(AtomicBool::new(false)),
+        }
+        .await;
+        panic!("{msg}");
+    }
+
+    fn gc_root_depth<'s>(
+        gc: &mut baml_bindings::Gc<'s>,
+    ) -> Result<i64, baml_bindings::Panic<'s>> {
+        let ctx = unsafe { baml_bindings::__rt::__glue::gc_ctx_ptr(gc) };
+        Ok(unsafe { baml_bindings::__rt::__glue::root_mark(ctx) } as i64)
+    }
+
+    fn panic_gc_mid_marshal<'s>(
+        gc: &mut baml_bindings::Gc<'s>,
+    ) -> Result<i64, baml_bindings::Panic<'s>> {
+        let ctx = unsafe { baml_bindings::__rt::__glue::gc_ctx_ptr(gc) };
+        let _ = unsafe {
+            baml_bindings::__rt::__glue::alloc_list_with(ctx, vec![0usize, 1, 2, 3, 4], |c, i| {
+                let s = format!("marshal-elem-{i}-123456789012345678901234567890");
+                let raw = baml_bindings::__rt::__glue::__ToRawVal::to_raw(s, c);
+                if i == 3 {
+                    panic!("mid-marshal");
+                }
+                raw
+            })
+        };
+        Ok(0)
     }
 }
 "#;
@@ -3529,7 +3663,7 @@ impl baml_bindings::Counter::Rust for Counter {
     );
     assert_eq!(
         String::from_utf8_lossy(&run.stdout).trim(),
-        "6|hello,baml!|11,21|ERR:bad(safe):nope|42|105,112|42|4837|42,200"
+        "6|hello,baml!|11,21|ERR:bad(safe):nope|42|105,112|42|4837|120|42,200|echo:survives-await-and-gc-stress-1234567890|PANIC:boom-sync|PANIC:boom-async|PANIC:mid-marshal:0->0"
     );
 }
 

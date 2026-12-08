@@ -6,6 +6,7 @@
     dead_code,
     unused_imports,
     unused_variables,
+    unused_unsafe,
     unsafe_code,
     unreachable_pub,
     clippy::all,
@@ -13,7 +14,7 @@
     clippy::empty_structs_with_brackets,
     clippy::redundant_clone
 )]
-use ::baml_native_rt::{__glue, BamlCtx, RawVal};
+use ::baml_native_rt::{__glue, __glue::RawVal, BamlCtx};
 impl ::baml_native_rt::RustClassBacking for crate::regex::Regex {
     type Marker = crate::bindings::regex::Regex::Instance;
 }
@@ -23,11 +24,18 @@ pub extern "C" fn __baml_rust_F_4_baml_1_5_regex_9__ucompile(
     argv: *const RawVal,
     out: *mut RawVal,
 ) {
-    let mut cx = __glue::enter_scope(ctx);
-    let val_0 = __glue::root(&cx, __glue::arg(argv, 0usize));
-    let val_1 = __glue::take_owned(ctx, __glue::arg(argv, 1usize));
-    let res = <crate::Natives as crate::bindings::regex::Rust>::_compile(&mut cx, val_0, val_1);
-    __glue::finish_gc_sync(ctx, out, res);
+    __glue::verify_abi_link();
+    unsafe {
+        __glue::catch_sync(ctx, out, || {
+            let mut gc = __glue::enter_gc(ctx);
+            let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
+            let val_1 = __glue::take_owned(ctx, __glue::arg(argv, 1usize));
+            let res =
+                <crate::Natives as crate::bindings::regex::Rust>::_compile(&mut gc, val_0, val_1);
+            __glue::finish_gc_sync(ctx, out, res);
+            drop(gc);
+        });
+    }
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_F_4_baml_1_5_regex_6_escape(
@@ -35,9 +43,18 @@ pub extern "C" fn __baml_rust_F_4_baml_1_5_regex_6_escape(
     argv: *const RawVal,
     out: *mut RawVal,
 ) {
-    let val_0: &str = __glue::borrow_str(__glue::arg(argv, 0usize));
-    let res = <crate::Natives as crate::bindings::regex::Rust>::escape(val_0);
-    __glue::write_owned(ctx, out, res);
+    __glue::verify_abi_link();
+    unsafe {
+        __glue::catch_sync(ctx, out, || {
+            let val_0: ::baml_native_rt::SmallStr =
+                __glue::snapshot_small_str(__glue::arg(argv, 0usize));
+            let res = {
+                let _native = __glue::NativeGuard::enter(ctx);
+                <crate::Natives as crate::bindings::regex::Rust>::escape(&*val_0)
+            };
+            __glue::write_owned(ctx, out, res);
+        });
+    }
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_F_4_baml_1_5_regex_17__uindex_uof_ufrom(
@@ -45,11 +62,25 @@ pub extern "C" fn __baml_rust_F_4_baml_1_5_regex_17__uindex_uof_ufrom(
     argv: *const RawVal,
     out: *mut RawVal,
 ) {
-    let val_0: &str = __glue::borrow_str(__glue::arg(argv, 0usize));
-    let val_1: &str = __glue::borrow_str(__glue::arg(argv, 1usize));
-    let val_2 = ::baml_native_rt::FromRawVal::from_raw(ctx, __glue::arg(argv, 2usize));
-    let res = <crate::Natives as crate::bindings::regex::Rust>::_index_of_from(val_0, val_1, val_2);
-    __glue::write_owned(ctx, out, res);
+    __glue::verify_abi_link();
+    unsafe {
+        __glue::catch_sync(ctx, out, || {
+            let val_0: ::baml_native_rt::SmallStr =
+                __glue::snapshot_small_str(__glue::arg(argv, 0usize));
+            let val_1: ::baml_native_rt::SmallStr =
+                __glue::snapshot_small_str(__glue::arg(argv, 1usize));
+            let val_2 = unsafe {
+                ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 2usize))
+            };
+            let res = {
+                let _native = __glue::NativeGuard::enter(ctx);
+                <crate::Natives as crate::bindings::regex::Rust>::_index_of_from(
+                    &*val_0, &*val_1, val_2,
+                )
+            };
+            __glue::write_owned(ctx, out, res);
+        });
+    }
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_M_4_baml_1_5_regex_5_Regex_10_has_umatch(
@@ -57,14 +88,20 @@ pub extern "C" fn __baml_rust_M_4_baml_1_5_regex_5_Regex_10_has_umatch(
     argv: *const RawVal,
     out: *mut RawVal,
 ) {
-    let mut cx = __glue::enter_scope(ctx);
-    let this_arc: ::std::sync::Arc<crate::regex::Regex> =
-        __glue::share_rust_class(__glue::arg(argv, 0usize));
-    let val_0 = __glue::root(&cx, __glue::arg(argv, 1usize));
-    let res = <crate::regex::Regex as crate::bindings::regex::Regex::Rust>::has_match(
-        &*this_arc, &mut cx, val_0,
-    );
-    __glue::finish_gc_sync(ctx, out, res);
+    __glue::verify_abi_link();
+    unsafe {
+        __glue::catch_sync(ctx, out, || {
+            let mut gc = __glue::enter_gc(ctx);
+            let this_arc: ::std::sync::Arc<crate::regex::Regex> =
+                __glue::share_rust_class(__glue::arg(argv, 0usize));
+            let val_0 = __glue::root(&mut gc, __glue::arg(argv, 1usize));
+            let res = <crate::regex::Regex as crate::bindings::regex::Regex::Rust>::has_match(
+                &*this_arc, &mut gc, val_0,
+            );
+            __glue::finish_gc_sync(ctx, out, res);
+            drop(gc);
+        });
+    }
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_M_4_baml_1_5_regex_5_Regex_11_match_uonce(
@@ -72,14 +109,20 @@ pub extern "C" fn __baml_rust_M_4_baml_1_5_regex_5_Regex_11_match_uonce(
     argv: *const RawVal,
     out: *mut RawVal,
 ) {
-    let mut cx = __glue::enter_scope(ctx);
-    let this_arc: ::std::sync::Arc<crate::regex::Regex> =
-        __glue::share_rust_class(__glue::arg(argv, 0usize));
-    let val_0 = __glue::root(&cx, __glue::arg(argv, 1usize));
-    let res = <crate::regex::Regex as crate::bindings::regex::Regex::Rust>::match_once(
-        &*this_arc, &mut cx, val_0,
-    );
-    __glue::finish_gc_sync(ctx, out, res);
+    __glue::verify_abi_link();
+    unsafe {
+        __glue::catch_sync(ctx, out, || {
+            let mut gc = __glue::enter_gc(ctx);
+            let this_arc: ::std::sync::Arc<crate::regex::Regex> =
+                __glue::share_rust_class(__glue::arg(argv, 0usize));
+            let val_0 = __glue::root(&mut gc, __glue::arg(argv, 1usize));
+            let res = <crate::regex::Regex as crate::bindings::regex::Regex::Rust>::match_once(
+                &*this_arc, &mut gc, val_0,
+            );
+            __glue::finish_gc_sync(ctx, out, res);
+            drop(gc);
+        });
+    }
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_M_4_baml_1_5_regex_5_Regex_10_match_uall(
@@ -87,14 +130,20 @@ pub extern "C" fn __baml_rust_M_4_baml_1_5_regex_5_Regex_10_match_uall(
     argv: *const RawVal,
     out: *mut RawVal,
 ) {
-    let mut cx = __glue::enter_scope(ctx);
-    let this_arc: ::std::sync::Arc<crate::regex::Regex> =
-        __glue::share_rust_class(__glue::arg(argv, 0usize));
-    let val_0 = __glue::root(&cx, __glue::arg(argv, 1usize));
-    let res = <crate::regex::Regex as crate::bindings::regex::Regex::Rust>::match_all(
-        &*this_arc, &mut cx, val_0,
-    );
-    __glue::finish_gc_sync(ctx, out, res);
+    __glue::verify_abi_link();
+    unsafe {
+        __glue::catch_sync(ctx, out, || {
+            let mut gc = __glue::enter_gc(ctx);
+            let this_arc: ::std::sync::Arc<crate::regex::Regex> =
+                __glue::share_rust_class(__glue::arg(argv, 0usize));
+            let val_0 = __glue::root(&mut gc, __glue::arg(argv, 1usize));
+            let res = <crate::regex::Regex as crate::bindings::regex::Regex::Rust>::match_all(
+                &*this_arc, &mut gc, val_0,
+            );
+            __glue::finish_gc_sync(ctx, out, res);
+            drop(gc);
+        });
+    }
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_M_4_baml_1_5_regex_5_Regex_11_match_ufull(
@@ -102,14 +151,20 @@ pub extern "C" fn __baml_rust_M_4_baml_1_5_regex_5_Regex_11_match_ufull(
     argv: *const RawVal,
     out: *mut RawVal,
 ) {
-    let mut cx = __glue::enter_scope(ctx);
-    let this_arc: ::std::sync::Arc<crate::regex::Regex> =
-        __glue::share_rust_class(__glue::arg(argv, 0usize));
-    let val_0 = __glue::root(&cx, __glue::arg(argv, 1usize));
-    let res = <crate::regex::Regex as crate::bindings::regex::Regex::Rust>::match_full(
-        &*this_arc, &mut cx, val_0,
-    );
-    __glue::finish_gc_sync(ctx, out, res);
+    __glue::verify_abi_link();
+    unsafe {
+        __glue::catch_sync(ctx, out, || {
+            let mut gc = __glue::enter_gc(ctx);
+            let this_arc: ::std::sync::Arc<crate::regex::Regex> =
+                __glue::share_rust_class(__glue::arg(argv, 0usize));
+            let val_0 = __glue::root(&mut gc, __glue::arg(argv, 1usize));
+            let res = <crate::regex::Regex as crate::bindings::regex::Regex::Rust>::match_full(
+                &*this_arc, &mut gc, val_0,
+            );
+            __glue::finish_gc_sync(ctx, out, res);
+            drop(gc);
+        });
+    }
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_M_4_baml_1_5_regex_5_Regex_5_split(
@@ -117,14 +172,20 @@ pub extern "C" fn __baml_rust_M_4_baml_1_5_regex_5_Regex_5_split(
     argv: *const RawVal,
     out: *mut RawVal,
 ) {
-    let mut cx = __glue::enter_scope(ctx);
-    let this_arc: ::std::sync::Arc<crate::regex::Regex> =
-        __glue::share_rust_class(__glue::arg(argv, 0usize));
-    let val_0 = __glue::root(&cx, __glue::arg(argv, 1usize));
-    let res = <crate::regex::Regex as crate::bindings::regex::Regex::Rust>::split(
-        &*this_arc, &mut cx, val_0,
-    );
-    __glue::finish_gc_sync(ctx, out, res);
+    __glue::verify_abi_link();
+    unsafe {
+        __glue::catch_sync(ctx, out, || {
+            let mut gc = __glue::enter_gc(ctx);
+            let this_arc: ::std::sync::Arc<crate::regex::Regex> =
+                __glue::share_rust_class(__glue::arg(argv, 0usize));
+            let val_0 = __glue::root(&mut gc, __glue::arg(argv, 1usize));
+            let res = <crate::regex::Regex as crate::bindings::regex::Regex::Rust>::split(
+                &*this_arc, &mut gc, val_0,
+            );
+            __glue::finish_gc_sync(ctx, out, res);
+            drop(gc);
+        });
+    }
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_M_4_baml_1_5_regex_5_Regex_19__ureplace_utemplate(
@@ -132,15 +193,22 @@ pub extern "C" fn __baml_rust_M_4_baml_1_5_regex_5_Regex_19__ureplace_utemplate(
     argv: *const RawVal,
     out: *mut RawVal,
 ) {
-    let mut cx = __glue::enter_scope(ctx);
-    let this_arc: ::std::sync::Arc<crate::regex::Regex> =
-        __glue::share_rust_class(__glue::arg(argv, 0usize));
-    let val_0 = __glue::root(&cx, __glue::arg(argv, 1usize));
-    let val_1 = __glue::root(&cx, __glue::arg(argv, 2usize));
-    let res = <crate::regex::Regex as crate::bindings::regex::Regex::Rust>::_replace_template(
-        &*this_arc, &mut cx, val_0, val_1,
-    );
-    __glue::finish_gc_sync(ctx, out, res);
+    __glue::verify_abi_link();
+    unsafe {
+        __glue::catch_sync(ctx, out, || {
+            let mut gc = __glue::enter_gc(ctx);
+            let this_arc: ::std::sync::Arc<crate::regex::Regex> =
+                __glue::share_rust_class(__glue::arg(argv, 0usize));
+            let val_0 = __glue::root(&mut gc, __glue::arg(argv, 1usize));
+            let val_1 = __glue::root(&mut gc, __glue::arg(argv, 2usize));
+            let res =
+                <crate::regex::Regex as crate::bindings::regex::Regex::Rust>::_replace_template(
+                    &*this_arc, &mut gc, val_0, val_1,
+                );
+            __glue::finish_gc_sync(ctx, out, res);
+            drop(gc);
+        });
+    }
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_M_4_baml_1_5_regex_5_Regex_24__ureplace_uall_utemplate(
@@ -148,13 +216,20 @@ pub extern "C" fn __baml_rust_M_4_baml_1_5_regex_5_Regex_24__ureplace_uall_utemp
     argv: *const RawVal,
     out: *mut RawVal,
 ) {
-    let mut cx = __glue::enter_scope(ctx);
-    let this_arc: ::std::sync::Arc<crate::regex::Regex> =
-        __glue::share_rust_class(__glue::arg(argv, 0usize));
-    let val_0 = __glue::root(&cx, __glue::arg(argv, 1usize));
-    let val_1 = __glue::root(&cx, __glue::arg(argv, 2usize));
-    let res = <crate::regex::Regex as crate::bindings::regex::Regex::Rust>::_replace_all_template(
-        &*this_arc, &mut cx, val_0, val_1,
-    );
-    __glue::finish_gc_sync(ctx, out, res);
+    __glue::verify_abi_link();
+    unsafe {
+        __glue::catch_sync(ctx, out, || {
+            let mut gc = __glue::enter_gc(ctx);
+            let this_arc: ::std::sync::Arc<crate::regex::Regex> =
+                __glue::share_rust_class(__glue::arg(argv, 0usize));
+            let val_0 = __glue::root(&mut gc, __glue::arg(argv, 1usize));
+            let val_1 = __glue::root(&mut gc, __glue::arg(argv, 2usize));
+            let res =
+                <crate::regex::Regex as crate::bindings::regex::Regex::Rust>::_replace_all_template(
+                    &*this_arc, &mut gc, val_0, val_1,
+                );
+            __glue::finish_gc_sync(ctx, out, res);
+            drop(gc);
+        });
+    }
 }
