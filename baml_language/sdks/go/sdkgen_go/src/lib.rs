@@ -365,12 +365,6 @@ fn render_source_code_with_backend(
                 renderer.enter_package(package.baml_name());
                 for routed in functions {
                     match native::route(&routed, pool, &projection) {
-                        Err(reason)
-                            if package.baml_name().as_str() != "user"
-                                && reason.ends_with(native::HANDLE_CLASS_REASON) =>
-                        {
-                            renderer.render_unavailable(&routed, &reason);
-                        }
                         Err(reason) => warnings.push(native_skip_warning(&routed, reason)),
                         Ok(native::NativeRoute::Static) => renderer.render_function(&routed),
                     }

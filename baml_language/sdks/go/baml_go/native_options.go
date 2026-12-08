@@ -179,13 +179,6 @@ func NativeOpaqueInputOwner(input Input) (any, bool) {
 	return input.native, input.native != nil
 }
 
-// NativeUnavailable is the error of a function the native back end cannot
-// call: the generated package keeps it (the same surface as the default
-// back end), and it reports why.
-func NativeUnavailable(function, reason string) error {
-	return fmt.Errorf("%s is not available natively: %s", function, reason)
-}
-
 // NativeTypeProto is the descriptor tree of t (an error when Go could not
 // state the type, as TypeOf of an `any`).
 func NativeTypeProto(t BAMLType) (*cffi.BamlTy, error) {

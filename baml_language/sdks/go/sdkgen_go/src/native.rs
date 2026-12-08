@@ -50,12 +50,6 @@ use crate::{
 /// and the library picks the member.
 const MEMBER_FORM_IN_SELF_DESCRIBING: bool = true;
 
-/// The end of the skip reason of a class with a private field, which the
-/// library carries as a handle: another package's function blocked only by
-/// it keeps its Go function, which reports the reason at the call.
-pub(crate) const HANDLE_CLASS_REASON: &str =
-    "so it crosses as a handle, which the native library does not support yet";
-
 /// Import path of the runtime package of the native back end.
 pub(crate) const BAMLLIB_MODULE: &str = "github.com/boundaryml/baml-go/bamllib";
 /// Import aliases. Generated names never start with `_`, so these cannot
@@ -259,18 +253,6 @@ fn supported(
             };
             if class.crossing != ClassCrossing::Fields {
                 return Err(format!("`{name}` does not cross by its fields"));
-            }
-            // The library treats a class with a private field as opaque: it
-            // will cross as a handle (bex2_boundary README, "Typed form").
-            if let Some(field) = class
-                .properties
-                .iter()
-                .find(|property| property.name.as_str().starts_with('_'))
-            {
-                return Err(format!(
-                    "`{name}` has the private field `{}`, {HANDLE_CLASS_REASON}",
-                    field.name
-                ));
             }
             for property in &class.properties {
                 supported(
@@ -3881,21 +3863,6 @@ impl<'a> NativeRenderer<'a> {
     // ------------------------------------------------------------ functions
 
     pub(crate) fn render_function(&mut self, routed: &GeneratedFunction<'_>) {
-        self.render_function_or_stub(routed, None);
-    }
-
-    /// Another package's function the library cannot run keeps its Go
-    /// function (the same surface as the default back end); it returns
-    /// `reason` as the error.
-    pub(crate) fn render_unavailable(&mut self, routed: &GeneratedFunction<'_>, reason: &str) {
-        self.render_function_or_stub(routed, Some(reason));
-    }
-
-    fn render_function_or_stub(
-        &mut self,
-        routed: &GeneratedFunction<'_>,
-        unavailable: Option<&str>,
-    ) {
         let function = routed.function;
         let root = self.current_baml.clone();
         let index = self.funcs.len();
@@ -3942,36 +3909,34 @@ impl<'a> NativeRenderer<'a> {
             self.described_key(&ty)
         };
         reached.sort_unstable();
-        if unavailable.is_none() {
-            self.funcs.push(FuncOut {
-                go: routed.go_name.identifier(&self.current_go).to_string(),
-                owner: routed.owner_name.map(describe_name),
-                name: describe,
-                params,
-                returns,
-                types: reached,
-                param_names: self_ty
-                    .iter()
-                    .map(|_| "self".to_string())
-                    .chain(
-                        function
-                            .arguments
-                            .iter()
-                            .map(|argument| argument.name.to_string()),
-                    )
-                    .collect(),
-                defaulted: self_ty
-                    .iter()
-                    .map(|_| false)
-                    .chain(
-                        function
-                            .arguments
-                            .iter()
-                            .map(|argument| argument.default.is_some()),
-                    )
-                    .collect(),
-            });
-        }
+        self.funcs.push(FuncOut {
+            go: routed.go_name.identifier(&self.current_go).to_string(),
+            owner: routed.owner_name.map(describe_name),
+            name: describe,
+            params,
+            returns,
+            types: reached,
+            param_names: self_ty
+                .iter()
+                .map(|_| "self".to_string())
+                .chain(
+                    function
+                        .arguments
+                        .iter()
+                        .map(|argument| argument.name.to_string()),
+                )
+                .collect(),
+            defaulted: self_ty
+                .iter()
+                .map(|_| false)
+                .chain(
+                    function
+                        .arguments
+                        .iter()
+                        .map(|argument| argument.default.is_some()),
+                )
+                .collect(),
+        });
         self.lib_import();
         self.native_import();
         self.runtime_import();
@@ -4236,17 +4201,6 @@ impl<'a> NativeRenderer<'a> {
             "options_".to_string(),
             "receiver_".to_string(),
         ]);
-        if let Some(reason) = unavailable {
-            let _ = writeln!(
-                out,
-                "\t{}\n}}",
-                fail(&format!("baml_go.NativeUnavailable({wire:?}, {reason:?})"))
-            );
-            self.body
-                .push_str(&readable_locals(&out, zeros.len(), &taken));
-            self.type_scope = TypeScope::default();
-            return;
-        }
         let has_options = routed
             .arguments
             .iter()
@@ -5422,10 +5376,10 @@ mod tests {
         assert!(!functions.contains("v.baml."), "{functions}");
     }
 
-    /// Review C3: the library treats a class with a private field as opaque,
-    /// so functions that reach one are skipped, and the others still work.
+    /// A class with an underscore field crosses by its fields like any other
+    /// (only a `rust class` is a handle): its functions are rendered.
     #[test]
-    fn class_with_a_private_field_is_skipped() {
+    fn class_with_an_underscore_field_crosses_by_its_fields() {
         let secret = user("Secret");
         let pool = SymbolPool::from([
             class(&secret, vec![("name", Ty::String), ("_token", Ty::String)]),
@@ -5434,27 +5388,19 @@ mod tests {
                 vec![argument("n", Ty::String)],
                 Ty::Class(secret, vec![].into()),
             ),
-            function(
-                &user("add"),
-                vec![argument("a", Ty::Int), argument("b", Ty::Int)],
-                Ty::Int,
-            ),
         ]);
         let generated = native(&pool);
-        let warning = generated
-            .warnings
-            .iter()
-            .find(|warning| warning.fqn == "user.mk")
-            .expect("mk is skipped");
         assert!(
-            warning.reason.contains("private field"),
-            "{}",
-            warning.reason
+            !generated
+                .warnings
+                .iter()
+                .any(|warning| warning.fqn == "user.mk"),
+            "{:?}",
+            generated.warnings
         );
         let functions = file(&generated, "native_functions.go");
-        assert!(functions.contains("func Add("));
-        assert!(!functions.contains("func Mk("));
-        assert!(!file(&generated, "native/native.go").contains("Secret"));
+        assert!(functions.contains("func Mk("), "{functions}");
+        assert!(file(&generated, "native/native.go").contains("Secret"));
     }
 
     /// Review N3: a doc comment that mentions `big.` must not keep the
