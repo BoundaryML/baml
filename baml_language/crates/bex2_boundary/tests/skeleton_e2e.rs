@@ -34,6 +34,7 @@
 )]
 
 mod common;
+mod tmpdirs;
 
 use std::time::{Duration, Instant};
 

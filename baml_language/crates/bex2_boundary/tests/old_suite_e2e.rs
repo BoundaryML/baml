@@ -38,6 +38,7 @@
 )]
 
 mod common;
+mod tmpdirs;
 
 use std::{
     collections::{HashMap, hash_map::DefaultHasher},
@@ -116,9 +117,9 @@ fn pack_shared_dir(
     write: &dyn Fn(&Path),
 ) -> (PathBuf, std::process::Output) {
     let (cli, boundary, std_dir) = tools();
-    let dir = std::env::temp_dir()
-        .join("bex2-boundary-old-suite")
-        .join(format!("{name}-{}", std::process::id()));
+    // `bex2-boundary-old-suite/<pid>/<name>`: one directory per run.
+    let dir =
+        tmpdirs::run_dir(&std::env::temp_dir().join("bex2-boundary-old-suite"), "").join(name);
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     write(&dir);
@@ -3027,8 +3028,8 @@ fn shared_many_handles() {
 #[test]
 fn shared_file_and_future_handles() {
     let h = main_host();
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("boundary-file-{}.txt", std::process::id()));
+    let path = tmpdirs::run_dir(&std::env::temp_dir().join("bex2-boundary-old-suite"), "")
+        .join("boundary-file.txt");
     fs::write(&path, "hello from a file").unwrap();
     let f = handle_of(&h.returned(
         "open_file",

@@ -32,6 +32,7 @@
 )]
 
 mod common;
+mod tmpdirs;
 
 use common::*;
 use serde_json::{Value as Json, json};

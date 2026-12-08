@@ -88,9 +88,7 @@ pub fn lib_for(fixture_name: &str) -> &'static Library {
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures")
             .join(fixture_name);
-        let out_dir =
-            std::env::temp_dir().join(format!("bex2-boundary-skel-{}", std::process::id()));
-        std::fs::create_dir_all(&out_dir).unwrap();
+        let out_dir = crate::tmpdirs::run_dir(&std::env::temp_dir(), "bex2-boundary-skel-");
         let out = out_dir.join(if cfg!(target_os = "macos") {
             "libskel.dylib"
         } else {
