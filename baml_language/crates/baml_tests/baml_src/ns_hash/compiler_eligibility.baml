@@ -1,24 +1,24 @@
-test "hash compiler accepts recursive data and bounded generic fields" {
+test "hash compiler accepts recursive data, generic fields, and universal types" {
     root.compiler.AssertCompiles({
         "data.baml": `
             enum Color { Red Blue }
             class Node { value: int, next: Node? }
             class Box<T> { value: T }
             type Tree = int | Tree[]
-            function require_hash<T extends baml.Hash>(value: T, state: baml.hash.Hasher) -> void throws never {
+            function require_equals<T extends baml.ops.Equals>(value: T, state: baml.hash.Hasher) -> void throws never {
                 value.hash(state)
             }
-            function bounded<T extends baml.Hash>(value: Box<T>, state: baml.hash.Hasher) -> void throws never {
+            function unbounded<T>(value: Box<T>, state: baml.hash.Hasher) -> void throws never {
                 value.hash(state);
-                require_hash(value, state)
+                require_equals(value, state)
             }
             function data(node: Node, tree: Tree, color: Color, state: baml.hash.Hasher) -> void throws never {
                 node.hash(state);
                 tree.hash(state);
                 color.hash(state);
-                require_hash(node, state);
-                require_hash(tree, state);
-                require_hash([1, 2], state);
+                require_equals(node, state);
+                require_equals(tree, state);
+                require_equals([1, 2], state);
                 let values: map<string, int> = { "a": 1 };
                 values.hash(state)
             }
@@ -38,26 +38,23 @@ test "hash compiler accepts method references and preserves inherent precedence"
                 member(state);
                 let qualified: (Point, baml.hash.Hasher) -> void throws never = Point.hash;
                 qualified(value, state);
-                baml.Hash.hash(value, state);
+                baml.ops.Equals.hash(value, state);
                 let own: int = Inherent {}.hash();
             }
         `,
     })
 }
 
-test "hash compiler accepts explicit hash with custom equality and empty equals" {
+test "hash compiler accepts explicit Equals providing both eq and hash" {
     root.compiler.AssertCompiles({
         "explicit.baml": `
             class Structural {
                 value: int,
-                implements baml.ops.Equals {}
             }
             class Custom {
                 value: unknown,
                 implements baml.ops.Equals {
                     function eq(self, other: Custom) -> bool throws never { true }
-                }
-                implements baml.Hash {
                     function hash(self, state: baml.hash.Hasher) -> void throws never {
                         0.hash(state)
                     }
@@ -71,80 +68,85 @@ test "hash compiler accepts explicit hash with custom equality and empty equals"
     })
 }
 
-test "hash compiler rejects opaque and unbounded generic fields" {
-    for (let field_type in ["unknown", "(int) -> int", "reflect.Type", "T", "baml.regex.Regex", "baml.sync.Semaphore"]) {
-        root.compiler.AssertHasMessage({
-            "opaque.baml": `
+test "hash compiler accepts opaque, callable, type, generic, and rust_type fields" {
+    for (let field_type in ["unknown", "(int) -> int throws never", "reflect.Type", "T", "baml.regex.Regex", "baml.sync.Semaphore"]) {
+        root.compiler.AssertCompiles({
+            "universal.baml": `
                 class Box<T> { value: ${field_type} }
-                function bad<T>(value: Box<T>, state: baml.hash.Hasher) -> void throws never {
+                function good<T>(value: Box<T>, state: baml.hash.Hasher) -> void throws never {
                     value.hash(state)
                 }
             `,
-        }, "hash")
+        })
     }
 }
 
-test "hash compiler rejects custom equality through direct methods and bounds" {
-    let declaration = `
-        class Custom {
-            value: int,
-            implements baml.ops.Equals {
-                function eq(self, other: Custom) -> bool throws never { true }
-            }
-        }
-    `;
+test "hash compiler rejects custom Equals missing hash or missing eq (all-or-nothing)" {
     root.compiler.AssertHasMessage({
-        "direct.baml": declaration + `
-            function bad(value: Custom, state: baml.hash.Hasher) -> void throws never {
-                value.hash(state)
+        "missing_hash.baml": `
+            class EqOnly {
+                value: int,
+                implements baml.ops.Equals {
+                    function eq(self, other: EqOnly) -> bool throws never { self.value == other.value }
+                }
             }
         `,
     }, "hash");
     root.compiler.AssertHasMessage({
-        "bound.baml": declaration + `
-            function require_hash<T extends baml.Hash>(value: T) -> int throws never { 0 }
-            function bad(value: Custom) -> int throws never { require_hash(value) }
+        "missing_eq.baml": `
+            class HashOnly {
+                value: int,
+                implements baml.ops.Equals {
+                    function hash(self, state: baml.hash.Hasher) -> void throws never {
+                        self.value.hash(state)
+                    }
+                }
+            }
         `,
-    }, "Hash")
+    }, "eq");
+    root.compiler.AssertHasMessage({
+        "empty_equals.baml": `
+            class EmptyEq {
+                value: int,
+                implements baml.ops.Equals {}
+            }
+        `,
+    }, "hash");
 }
 
-test "hash compiler checks equality metadata from mounted packages" {
+test "hash compiler accepts types from mounted packages universally" {
     let dependency = root.compiler.CompileFixturePackage({
         "models.baml": `
             class Structural {
                 value: int,
-                implements baml.ops.Equals {}
             }
             class Custom {
                 value: int,
                 implements baml.ops.Equals {
-                    function eq(self, other: Custom) -> bool throws never { true }
+                    function eq(self, other: Custom) -> bool throws never { self.value == other.value }
+                    function hash(self, state: baml.hash.Hasher) -> void throws never {
+                        self.value.hash(state)
+                    }
                 }
             }
         `,
     });
     root.compiler.AssertCompiles({
         "accepted.baml": `
-            function good(value: dep.Structural, state: baml.hash.Hasher) -> void throws never {
-                value.hash(state)
+            function good(a: dep.Structural, b: dep.Custom, state: baml.hash.Hasher) -> void throws never {
+                a.hash(state);
+                b.hash(state)
             }
         `,
-    }, packages = { "dep": dependency });
-    root.compiler.AssertHasMessage({
-        "rejected.baml": `
-            function require_hash<T extends baml.Hash>(value: T) -> int throws never { 0 }
-            function bad(value: dep.Custom) -> int throws never { require_hash(value) }
-        `,
-    }, "Hash", packages = { "dep": dependency })
+    }, packages = { "dep": dependency })
 }
 
-test "hash compiler rejects a rust_type class without an explicit impl" {
-    // Its state is the runtime's own, and hashes only through an impl.
-    root.compiler.AssertHasMessage({
+test "hash compiler accepts rust_type classes without an explicit impl" {
+    root.compiler.AssertCompiles({
         "direct.baml": `
-            function bad(value: baml.regex.Regex, state: baml.hash.Hasher) -> void throws never {
+            function good(value: baml.regex.Regex, state: baml.hash.Hasher) -> void throws never {
                 value.hash(state)
             }
         `,
-    }, "hash")
+    })
 }

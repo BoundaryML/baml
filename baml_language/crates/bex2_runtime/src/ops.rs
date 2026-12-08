@@ -26,12 +26,13 @@ use bex2_abi::{
 };
 use bex2_heap::ImmediateValue;
 use bex2_heap_types::{
-    ArrayObject, ArrayStorageObject, BigIntObject, BytesObject, CellObject, ClassObject,
-    EnumObject, EnumVariantObject, ImplRuleObject, InstanceObject, InterfaceObject,
-    MapEntriesObject, MapIndexObject, MapObject, Object, ObjectHeaderFlags, ObjectLayout,
-    RustInstanceObject, SmolStringObject, StringObject, StringSliceObject, ThinArc, ThinPtr,
-    TupleObject, TypeAliasObject, TypeHead, TypeObject, Value, atomic_load_u128_relaxed,
-    try_lock_object, unlock_object,
+    ArrayObject, ArrayStorageObject, BigIntObject, BoundMethodObject, BytesObject, CellObject,
+    ClassObject, ClosureObject, EnumObject, EnumVariantObject, FutureObject, HostClosureObject,
+    ImplRuleObject, InstanceObject, InterfaceObject, MapEntriesObject, MapIndexObject, MapObject,
+    Object, ObjectHeaderFlags, ObjectLayout, RealizedFunctionObject, RustInstanceObject,
+    SmolStringObject, StringObject, StringSliceObject, ThinArc, ThinPtr, TupleObject,
+    TypeAliasObject, TypeHead, TypeObject, Value, atomic_load_u128_relaxed, try_lock_object,
+    unlock_object,
 };
 use num_bigint::{BigInt, Sign};
 
@@ -244,15 +245,108 @@ const fn fold_hash_u32(h: u64) -> u32 {
     if folded == 0 { 1 } else { folded }
 }
 
-/// Computes a GC-stable non-zero 32-bit hash for a map key [`Value`].
+/// Global counter for lazily assigned GC-stable 64-bit object identity hashes
+/// (`RustInstanceObject::identity_id`, `ClosureObject::identity_id`).
+static NEXT_OBJ_IDENTITY_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Global counter for lazily assigned GC-stable 32-bit identity hashes
+/// (`FutureObject::identity_id`).
+static NEXT_OBJ_IDENTITY_ID_U32: AtomicU32 = AtomicU32::new(1);
+
+/// Returns a stable non-zero 64-bit identity ID for `slot`, lazily assigning one
+/// via CAS on first access so concurrent readers always observe the same ID.
+#[inline]
+fn lazy_identity_id(slot: &AtomicU64) -> u64 {
+    let existing = slot.load(Ordering::Relaxed);
+    if existing != 0 {
+        return existing;
+    }
+    let fresh = NEXT_OBJ_IDENTITY_ID.fetch_add(1, Ordering::Relaxed);
+    match slot.compare_exchange(0, fresh, Ordering::AcqRel, Ordering::Acquire) {
+        Ok(_) => fresh,
+        Err(winner) => winner,
+    }
+}
+
+/// Returns a stable non-zero 32-bit identity ID for `slot`, lazily assigning one
+/// via CAS on first access so concurrent readers always observe the same ID.
+#[inline]
+fn lazy_identity_id_u32(slot: &AtomicU32) -> u32 {
+    let existing = slot.load(Ordering::Relaxed);
+    if existing != 0 {
+        return existing;
+    }
+    let mut fresh = NEXT_OBJ_IDENTITY_ID_U32.fetch_add(1, Ordering::Relaxed);
+    if fresh == 0 {
+        fresh = NEXT_OBJ_IDENTITY_ID_U32.fetch_add(1, Ordering::Relaxed);
+    }
+    match slot.compare_exchange(0, fresh, Ordering::AcqRel, Ordering::Acquire) {
+        Ok(_) => fresh,
+        Err(winner) => winner,
+    }
+}
+
+/// Deterministic 64-bit hash of a [`RealizedTy<TypeHead>`] via canonical
+/// `baml_type::normalize::normalize`, so equivalent types (`int | string` vs
+/// `string | int`, aliases vs targets) produce identical hashes.
+fn hash_canonical_ty(w: &OSWorker, ty: &RealizedTy<TypeHead>) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
+    let normal = baml_type::normalize::normalize(ty.as_ty(), &ctx);
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    normal.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Returns the method index of `"hash"` on `baml.ops.Equals`, if present.
+#[inline]
+fn find_equals_hash_method_idx(equals_iface: Option<ThinPtr<InterfaceObject>>) -> Option<usize> {
+    let iface_ptr = equals_iface?;
+    let iface_ref = unsafe { iface_ptr.as_ref() };
+    iface_ref.methods().iter().position(|m| &*m.name == "hash")
+}
+
+/// Hashes an immediate primitive receiver (for `BoundMethod`), returning `None`
+/// for heap-allocated receivers (whose equality is pointer identity).
+#[inline]
+fn immediate_value_hash_u64(val: Value) -> Option<u64> {
+    if val.is_null() {
+        return Some(0x517c_c1b7_2722_0a95);
+    }
+    if let Some(b) = val.as_boolean() {
+        return Some(if b {
+            0x9e37_79b9_7f4a_7c15
+        } else {
+            0xbf58_476d_1ce4_e5b9
+        });
+    }
+    if let Some(i) = val.as_int() {
+        return Some(splitmix64(i.cast_unsigned()));
+    }
+    if let Some(f) = val.as_float() {
+        let canonical = if f == 0.0 {
+            0.0f64.to_bits()
+        } else if f.is_nan() {
+            f64::NAN.to_bits()
+        } else {
+            f.to_bits()
+        };
+        return Some(splitmix64(canonical));
+    }
+    None
+}
+
+/// Computes a GC-stable non-zero 32-bit hash for any BAML [`Value`].
 ///
-/// Supports primitives, strings, bigints, enum variants, bytes, tuples, and class
-/// instances (honoring custom `baml.Hash` hooks via `DefaultHasher`, or structural
-/// field hashing by default). Never hashes transient heap addresses: returns `Err`
-/// for unhashable object types (arrays, maps, closures, futures, etc.).
+/// Supports every BAML runtime value: primitives, strings, bigints, enum variants,
+/// bytes, tuples, arrays, order-independent maps, class instances and Rust instances
+/// (honoring custom `baml.ops.Equals.hash` hooks via `DefaultHasher`, or structural /
+/// identity-based hashing by default), `reflect.Type` (canonical normalized form),
+/// `Future`s, and all callables (`RawFunction`, `RealizedFunction`, `BoundMethod`,
+/// `Closure`, `HostClosure`). Panics/errors only on cyclic container/instance graphs.
 ///
-/// May invoke compiled BAML `Hash` hooks and allocate/trigger GC; callers must keep
-/// all live heap values rooted across the call and check `w.has_exception()`.
+/// May invoke compiled BAML `Equals.hash` hooks and allocate/trigger GC; callers must
+/// keep all live heap values rooted across the call and check `w.has_exception()`.
 pub unsafe fn hash_value(w: &mut OSWorker, val: Value) -> Result<u32, String> {
     let mut active = Vec::new();
     unsafe { hash_value_depth(w, val, &mut active, 0) }
@@ -582,6 +676,128 @@ unsafe fn hash_value_depth(
             w.pop_roots_to(mark);
             Ok(fold_hash_u32(splitmix64(
                 0x243f_6a88_85a3_08d3 ^ count ^ sum_acc.rotate_left(7) ^ xor_acc,
+            )))
+        }
+        ObjectLayout::RustInstance => {
+            let raw = value_as_raw_ptr(val);
+            let ri = unsafe {
+                ThinPtr::<RustInstanceObject>::from_addr(NonNull::new_unchecked(raw.cast()))
+            };
+            let ri_ref = unsafe { ri.as_ref() };
+            let cls = *ri_ref.class();
+            let cls_ref = unsafe { cls.as_ref() };
+
+            if let Some(hash_fn) = unsafe { lookup_class_hash(cls_ref) } {
+                let mark = w.root_mark();
+                let r_inst = w.push_root(val);
+                let hasher = unsafe { new_default_hasher_via_class(w) };
+                if w.has_exception() {
+                    w.pop_roots_to(mark);
+                    return Ok(1);
+                }
+                if hasher.is_null() {
+                    w.pop_roots_to(mark);
+                    return Err(
+                        "TypeError: DefaultHasher unavailable for custom Equals.hash hook"
+                            .to_string(),
+                    );
+                }
+                let r_hasher = w.push_root(hasher);
+                let (vh, vp) = value_to_parts(w.get_root(r_inst));
+                let (sh, sp) = value_to_parts(w.get_root(r_hasher));
+                let mut out = Value::NULL;
+                let w_ptr = ptr::from_mut(w).cast::<c_void>();
+                unsafe { hash_fn(w_ptr, vh, vp, sh, sp, &raw mut out) };
+                if w.has_exception() {
+                    w.pop_roots_to(mark);
+                    return Ok(1);
+                }
+                let finish_val =
+                    unsafe { finish_default_hasher_via_class(w, w.get_root(r_hasher)) };
+                w.pop_roots_to(mark);
+                if w.has_exception() {
+                    return Ok(1);
+                }
+                let h = finish_val.as_int().unwrap_or(0).cast_unsigned();
+                return Ok(fold_hash_u32(splitmix64(h)));
+            }
+
+            let tag_raw = cls_ref.type_tag().raw();
+            let cls_seed = if tag_raw != 0 {
+                tag_raw
+            } else {
+                u64::from(fnv1a_32(cls_ref.name().as_bytes()))
+            };
+            let id = lazy_identity_id(ri_ref.identity_id());
+            Ok(fold_hash_u32(splitmix64(
+                0x3c6e_f372_fe94_f82b ^ cls_seed ^ id.rotate_left(17),
+            )))
+        }
+        ObjectLayout::Future => {
+            let fut = value_as_raw_ptr(val).cast::<FutureObject>();
+            let id = u64::from(lazy_identity_id_u32(unsafe { &(*fut).identity_id }));
+            Ok(fold_hash_u32(splitmix64(0xbb67_ae85_84ca_a73b ^ id)))
+        }
+        ObjectLayout::Type => {
+            let ty_obj = unsafe { &*value_as_raw_ptr(val).cast::<TypeObject>() };
+            let h = hash_canonical_ty(w, &ty_obj.ty);
+            Ok(fold_hash_u32(splitmix64(0xa54f_f53a_5f1d_36f1 ^ h)))
+        }
+        ObjectLayout::RawFunction => {
+            let addr = value_as_raw_ptr(val) as usize as u64;
+            Ok(fold_hash_u32(splitmix64(0x510e_527f_ade6_82d1 ^ addr)))
+        }
+        ObjectLayout::RealizedFunction => {
+            let raw = value_as_raw_ptr(val);
+            let rf = unsafe {
+                ThinPtr::<RealizedFunctionObject>::from_addr(NonNull::new_unchecked(raw.cast()))
+            };
+            let rf_ref = unsafe { rf.as_ref() };
+            let fn_addr = rf_ref.function().addr().as_ptr() as usize as u64;
+            let tas = rf_ref.type_args();
+            let mut acc = splitmix64(0x9b05_688c_2b3e_6c1f ^ fn_addr ^ (tas.len() as u64));
+            for ta in tas {
+                let ta_ty = unsafe { &ta.as_ref().ty };
+                let th = hash_canonical_ty(w, ta_ty);
+                acc = splitmix64(acc.rotate_left(13) ^ th);
+            }
+            Ok(fold_hash_u32(acc))
+        }
+        ObjectLayout::BoundMethod => {
+            let raw = value_as_raw_ptr(val);
+            let bm = unsafe {
+                ThinPtr::<BoundMethodObject>::from_addr(NonNull::new_unchecked(raw.cast()))
+            };
+            let bm_ref = unsafe { bm.as_ref() };
+            let fn_addr = bm_ref.function().addr().as_ptr() as usize as u64;
+            let tas = bm_ref.type_args();
+            let mut acc = splitmix64(0x1f83_d9ab_fb41_bd6b ^ fn_addr ^ (tas.len() as u64));
+            for ta in tas {
+                let ta_ty = unsafe { &ta.as_ref().ty };
+                let th = hash_canonical_ty(w, ta_ty);
+                acc = splitmix64(acc.rotate_left(13) ^ th);
+            }
+            if let Some(rh) = immediate_value_hash_u64(*bm_ref.receiver()) {
+                acc = splitmix64(acc.rotate_left(17) ^ rh);
+            }
+            Ok(fold_hash_u32(acc))
+        }
+        ObjectLayout::Closure => {
+            let raw = value_as_raw_ptr(val);
+            let clo =
+                unsafe { ThinPtr::<ClosureObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
+            let id = lazy_identity_id(unsafe { clo.as_ref().identity_id() });
+            Ok(fold_hash_u32(splitmix64(0x5be0_cd19_137e_2179 ^ id)))
+        }
+        ObjectLayout::HostClosure => {
+            let raw = value_as_raw_ptr(val);
+            let hc = unsafe {
+                ThinPtr::<HostClosureObject>::from_addr(NonNull::new_unchecked(raw.cast()))
+            };
+            let handle_addr =
+                ptr::from_ref::<()>(unsafe { &**hc.as_ref().handle() }) as usize as u64;
+            Ok(fold_hash_u32(splitmix64(
+                0x6a09_e667_f3bc_c908 ^ handle_addr,
             )))
         }
         other => Err(format!(
@@ -1885,6 +2101,114 @@ unsafe fn map_key_eq_depth(w: &OSWorker, a: Value, b: Value, depth: usize) -> bo
             }
             true
         }
+        ObjectLayout::Future => {
+            if value_raw_payload(a) == value_raw_payload(b) {
+                return true;
+            }
+            let fa = value_as_raw_ptr(a).cast::<FutureObject>();
+            let fb = value_as_raw_ptr(b).cast::<FutureObject>();
+            let id_a = unsafe { (*fa).identity_id.load(Ordering::Relaxed) };
+            let id_b = unsafe { (*fb).identity_id.load(Ordering::Relaxed) };
+            id_a != 0 && id_a == id_b
+        }
+        ObjectLayout::RealizedFunction => {
+            if value_raw_payload(a) == value_raw_payload(b) {
+                return true;
+            }
+            let la = unsafe {
+                ThinPtr::<RealizedFunctionObject>::from_addr(NonNull::new_unchecked(
+                    value_as_raw_ptr(a).cast(),
+                ))
+            };
+            let rb = unsafe {
+                ThinPtr::<RealizedFunctionObject>::from_addr(NonNull::new_unchecked(
+                    value_as_raw_ptr(b).cast(),
+                ))
+            };
+            let (la_ref, rb_ref) = unsafe { (la.as_ref(), rb.as_ref()) };
+            if la_ref.function() != rb_ref.function()
+                || la_ref.type_args().len() != rb_ref.type_args().len()
+            {
+                return false;
+            }
+            let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
+            la_ref
+                .type_args()
+                .iter()
+                .zip(rb_ref.type_args().iter())
+                .all(|(ta, tb)| {
+                    let ta_ty = unsafe { &ta.as_ref().ty };
+                    let tb_ty = unsafe { &tb.as_ref().ty };
+                    baml_type::normalize::TypeContext::equivalent(
+                        &ctx,
+                        ta_ty.as_ty(),
+                        tb_ty.as_ty(),
+                    )
+                })
+        }
+        ObjectLayout::BoundMethod => {
+            if value_raw_payload(a) == value_raw_payload(b) {
+                return true;
+            }
+            let la = unsafe {
+                ThinPtr::<BoundMethodObject>::from_addr(NonNull::new_unchecked(
+                    value_as_raw_ptr(a).cast(),
+                ))
+            };
+            let rb = unsafe {
+                ThinPtr::<BoundMethodObject>::from_addr(NonNull::new_unchecked(
+                    value_as_raw_ptr(b).cast(),
+                ))
+            };
+            let (la_ref, rb_ref) = unsafe { (la.as_ref(), rb.as_ref()) };
+            if la_ref.function() != rb_ref.function()
+                || la_ref.type_args().len() != rb_ref.type_args().len()
+            {
+                return false;
+            }
+            let recv_a = *la_ref.receiver();
+            let recv_b = *rb_ref.receiver();
+            let same_recv = if let (Some(fa), Some(fb)) = (recv_a.as_float(), recv_b.as_float()) {
+                fa == fb || (fa.is_nan() && fb.is_nan())
+            } else {
+                value_to_parts(recv_a) == value_to_parts(recv_b)
+            };
+            if !same_recv {
+                return false;
+            }
+            let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
+            la_ref
+                .type_args()
+                .iter()
+                .zip(rb_ref.type_args().iter())
+                .all(|(ta, tb)| {
+                    let ta_ty = unsafe { &ta.as_ref().ty };
+                    let tb_ty = unsafe { &tb.as_ref().ty };
+                    baml_type::normalize::TypeContext::equivalent(
+                        &ctx,
+                        ta_ty.as_ty(),
+                        tb_ty.as_ty(),
+                    )
+                })
+        }
+        ObjectLayout::HostClosure => {
+            let la = unsafe {
+                ThinPtr::<HostClosureObject>::from_addr(NonNull::new_unchecked(
+                    value_as_raw_ptr(a).cast(),
+                ))
+            };
+            let rb = unsafe {
+                ThinPtr::<HostClosureObject>::from_addr(NonNull::new_unchecked(
+                    value_as_raw_ptr(b).cast(),
+                ))
+            };
+            unsafe {
+                ptr::eq(
+                    &raw const **la.as_ref().handle(),
+                    &raw const **rb.as_ref().handle(),
+                )
+            }
+        }
         _ => value_raw_payload(a) == value_raw_payload(b),
     }
 }
@@ -1900,6 +2224,14 @@ unsafe fn map_key_needs_custom_eq(val: Value, depth: usize) -> bool {
             let cell = value_as_raw_ptr(val).cast::<CellObject>();
             let inner = unsafe { (*cell).value.get_relaxed() };
             unsafe { map_key_needs_custom_eq(inner, depth + 1) }
+        }
+        Some(ObjectLayout::RustInstance) => {
+            let raw = value_as_raw_ptr(val);
+            let ri = unsafe {
+                ThinPtr::<RustInstanceObject>::from_addr(NonNull::new_unchecked(raw.cast()))
+            };
+            let cls_ref = unsafe { ri.as_ref().class().as_ref() };
+            unsafe { lookup_class_eq(cls_ref).is_some() }
         }
         Some(ObjectLayout::Instance) => {
             let raw = value_as_raw_ptr(val);
@@ -2366,13 +2698,31 @@ unsafe fn map_lookup_seqlock(
     hash: u32,
 ) -> Option<Value> {
     if unsafe { map_key_needs_custom_eq(worker.get_root(r_key), 0) } {
-        let mut candidates: Vec<(Value, Value)> = Vec::new();
-        let mut spins: u32 = 0;
         loop {
-            let map_ptr = value_as_raw_ptr(worker.get_root(r_map)).cast::<MapObject>();
-            let flags_atom = unsafe { AtomicU8::from_ptr(map_ptr.cast::<u8>().add(1)) };
-            let e1 = unsafe { (*map_ptr).epoch.load(Ordering::Acquire) };
-            if (flags_atom.load(Ordering::Acquire) & ObjectHeaderFlags::LOCKED.bits()) != 0 {
+            let mut candidates: Vec<(Value, Value)> = Vec::new();
+            let mut spins: u32 = 0;
+            let snapshot_epoch = loop {
+                let map_ptr = value_as_raw_ptr(worker.get_root(r_map)).cast::<MapObject>();
+                let flags_atom = unsafe { AtomicU8::from_ptr(map_ptr.cast::<u8>().add(1)) };
+                let e1 = unsafe { (*map_ptr).epoch.load(Ordering::Acquire) };
+                if (flags_atom.load(Ordering::Acquire) & ObjectHeaderFlags::LOCKED.bits()) != 0 {
+                    spins = spins.wrapping_add(1);
+                    if spins < 16 {
+                        std::hint::spin_loop();
+                    } else {
+                        worker.poll_safepoint();
+                        std::thread::yield_now();
+                        spins = 0;
+                    }
+                    continue;
+                }
+                let ok = unsafe { map_collect_seqlock_candidates(map_ptr, hash, &mut candidates) };
+                fence(Ordering::SeqCst);
+                let f2 = flags_atom.load(Ordering::Acquire);
+                let e2 = unsafe { (*map_ptr).epoch.load(Ordering::Relaxed) };
+                if ok && (f2 & ObjectHeaderFlags::LOCKED.bits()) == 0 && e1 == e2 {
+                    break e1;
+                }
                 spins = spins.wrapping_add(1);
                 if spins < 16 {
                     std::hint::spin_loop();
@@ -2381,46 +2731,39 @@ unsafe fn map_lookup_seqlock(
                     std::thread::yield_now();
                     spins = 0;
                 }
-                continue;
-            }
-            let ok = unsafe { map_collect_seqlock_candidates(map_ptr, hash, &mut candidates) };
-            fence(Ordering::SeqCst);
-            let f2 = flags_atom.load(Ordering::Acquire);
-            let e2 = unsafe { (*map_ptr).epoch.load(Ordering::Relaxed) };
-            if ok && (f2 & ObjectHeaderFlags::LOCKED.bits()) == 0 && e1 == e2 {
-                break;
-            }
-            spins = spins.wrapping_add(1);
-            if spins < 16 {
-                std::hint::spin_loop();
-            } else {
-                worker.poll_safepoint();
-                std::thread::yield_now();
-                spins = 0;
-            }
-        }
-        if candidates.is_empty() {
-            return None;
-        }
-        let cmark = worker.root_mark();
-        let rooted: Vec<(usize, usize)> = candidates
-            .into_iter()
-            .map(|(k, v)| (worker.push_root(k), worker.push_root(v)))
-            .collect();
-        for (r_ck, r_cv) in rooted {
-            let eq = unsafe { value_eq(worker, worker.get_root(r_ck), worker.get_root(r_key)) };
-            if worker.has_exception() {
-                worker.pop_roots_to(cmark);
+            };
+            if candidates.is_empty() {
                 return None;
             }
-            if eq {
-                let found = worker.get_root(r_cv);
-                worker.pop_roots_to(cmark);
-                return Some(found);
+            let cmark = worker.root_mark();
+            let rooted: Vec<(usize, usize)> = candidates
+                .into_iter()
+                .map(|(k, v)| (worker.push_root(k), worker.push_root(v)))
+                .collect();
+            let mut restarted = false;
+            for (r_ck, r_cv) in rooted {
+                let eq = unsafe { value_eq(worker, worker.get_root(r_ck), worker.get_root(r_key)) };
+                if worker.has_exception() {
+                    worker.pop_roots_to(cmark);
+                    return None;
+                }
+                let map_ptr = value_as_raw_ptr(worker.get_root(r_map)).cast::<MapObject>();
+                let cur_epoch = unsafe { (*map_ptr).epoch.load(Ordering::Acquire) };
+                if cur_epoch != snapshot_epoch {
+                    restarted = true;
+                    break;
+                }
+                if eq {
+                    let found = worker.get_root(r_cv);
+                    worker.pop_roots_to(cmark);
+                    return Some(found);
+                }
+            }
+            worker.pop_roots_to(cmark);
+            if !restarted {
+                return None;
             }
         }
-        worker.pop_roots_to(cmark);
-        return None;
     }
 
     let mut spins: u32 = 0;
@@ -2483,9 +2826,13 @@ pub unsafe fn map_has(w: &mut OSWorker, map: Value, key: Value) -> bool {
     let mark = w.root_mark();
     let r_map = w.push_root(map);
     let r_key = w.push_root(key);
-    let Ok(hash) = (unsafe { hash_value(w, w.get_root(r_key)) }) else {
-        w.pop_roots_to(mark);
-        return false;
+    let hash = match unsafe { hash_value(w, w.get_root(r_key)) } {
+        Ok(h) => h,
+        Err(err) => {
+            w.pop_roots_to(mark);
+            w.throw_message(&err);
+            return false;
+        }
     };
     if w.has_exception() {
         w.pop_roots_to(mark);
@@ -2504,9 +2851,13 @@ pub unsafe fn map_get_or_null(w: &mut OSWorker, map: Value, key: Value) -> Value
     let mark = w.root_mark();
     let r_map = w.push_root(map);
     let r_key = w.push_root(key);
-    let Ok(hash) = (unsafe { hash_value(w, w.get_root(r_key)) }) else {
-        w.pop_roots_to(mark);
-        return Value::NULL;
+    let hash = match unsafe { hash_value(w, w.get_root(r_key)) } {
+        Ok(h) => h,
+        Err(err) => {
+            w.pop_roots_to(mark);
+            w.throw_message(&err);
+            return Value::NULL;
+        }
     };
     if w.has_exception() {
         w.pop_roots_to(mark);
@@ -2550,7 +2901,7 @@ pub unsafe fn map_get(w: &mut OSWorker, map: Value, key: Value) -> Value {
     w.pop_roots_to(mark);
     let k_str =
         unsafe { format_value_to_string(w, cur_key) }.unwrap_or_else(|| "<key>".to_string());
-    throw_panic_message(w, &format!("MapKeyNotFound: key `{k_str}` not found"));
+    throw_map_key_not_found(w, &k_str);
     Value::NULL
 }
 
@@ -2835,9 +3186,13 @@ pub unsafe fn map_remove(w: &mut OSWorker, map: Value, key: Value) -> Value {
     let mark = w.root_mark();
     let r_map = w.push_root(map);
     let r_key = w.push_root(key);
-    let Ok(hash) = (unsafe { hash_value(w, w.get_root(r_key)) }) else {
-        w.pop_roots_to(mark);
-        return Value::NULL;
+    let hash = match unsafe { hash_value(w, w.get_root(r_key)) } {
+        Ok(h) => h,
+        Err(err) => {
+            w.pop_roots_to(mark);
+            w.throw_message(&err);
+            return Value::NULL;
+        }
     };
     if w.has_exception() {
         w.pop_roots_to(mark);
@@ -3060,7 +3415,7 @@ unsafe fn value_eq_depth(w: &mut OSWorker, lhs: Value, rhs: Value, depth: usize)
         return a == b;
     }
     if let (Some(a), Some(b)) = (lhs.as_float(), rhs.as_float()) {
-        return a == b;
+        return a == b || (a.is_nan() && b.is_nan());
     }
     let (Some(ll), Some(rl)) = (unsafe { value_layout(lhs) }, unsafe { value_layout(rhs) }) else {
         return false;
@@ -3297,6 +3652,148 @@ unsafe fn value_eq_depth(w: &mut OSWorker, lhs: Value, rhs: Value, depth: usize)
             (Some(sl), Some(sr)) => sl == sr,
             _ => false,
         },
+        ObjectLayout::RustInstance => {
+            let la_raw = value_as_raw_ptr(lhs);
+            let rb_raw = value_as_raw_ptr(rhs);
+            let la = unsafe {
+                ThinPtr::<RustInstanceObject>::from_addr(NonNull::new_unchecked(la_raw.cast()))
+            };
+            let rb = unsafe {
+                ThinPtr::<RustInstanceObject>::from_addr(NonNull::new_unchecked(rb_raw.cast()))
+            };
+            let ca = unsafe { *la.as_ref().class() };
+            let cb = unsafe { *rb.as_ref().class() };
+            let ca_ref = unsafe { ca.as_ref() };
+            let eq_hook = unsafe { lookup_class_eq(ca_ref) };
+
+            if value_raw_payload(lhs) == value_raw_payload(rhs) && eq_hook.is_none() {
+                return true;
+            }
+            if ca != cb {
+                return false;
+            }
+            if let Some(eq_fn) = eq_hook {
+                let mark = w.root_mark();
+                let rl = w.push_root(lhs);
+                let rr = w.push_root(rhs);
+                let mut out = Value::NULL;
+                let (lh, lp) = value_to_parts(w.get_root(rl));
+                let (rh, rp) = value_to_parts(w.get_root(rr));
+                let w_ptr = ptr::from_mut(w).cast::<c_void>();
+                unsafe { eq_fn(w_ptr, lh, lp, rh, rp, &raw mut out) };
+                w.pop_roots_to(mark);
+                return out.as_boolean().unwrap_or(false);
+            }
+            value_raw_payload(lhs) == value_raw_payload(rhs)
+        }
+        ObjectLayout::Future => {
+            if value_raw_payload(lhs) == value_raw_payload(rhs) {
+                return true;
+            }
+            let a = value_as_raw_ptr(lhs).cast::<FutureObject>();
+            let b = value_as_raw_ptr(rhs).cast::<FutureObject>();
+            let id_a = unsafe { (*a).identity_id.load(Ordering::Relaxed) };
+            let id_b = unsafe { (*b).identity_id.load(Ordering::Relaxed) };
+            id_a != 0 && id_a == id_b
+        }
+        ObjectLayout::RealizedFunction => {
+            if value_raw_payload(lhs) == value_raw_payload(rhs) {
+                return true;
+            }
+            let la = unsafe {
+                ThinPtr::<RealizedFunctionObject>::from_addr(NonNull::new_unchecked(
+                    value_as_raw_ptr(lhs).cast(),
+                ))
+            };
+            let rb = unsafe {
+                ThinPtr::<RealizedFunctionObject>::from_addr(NonNull::new_unchecked(
+                    value_as_raw_ptr(rhs).cast(),
+                ))
+            };
+            let (la_ref, rb_ref) = unsafe { (la.as_ref(), rb.as_ref()) };
+            if la_ref.function() != rb_ref.function()
+                || la_ref.type_args().len() != rb_ref.type_args().len()
+            {
+                return false;
+            }
+            let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
+            la_ref
+                .type_args()
+                .iter()
+                .zip(rb_ref.type_args().iter())
+                .all(|(ta, tb)| {
+                    let ta_ty = unsafe { &ta.as_ref().ty };
+                    let tb_ty = unsafe { &tb.as_ref().ty };
+                    baml_type::normalize::TypeContext::equivalent(
+                        &ctx,
+                        ta_ty.as_ty(),
+                        tb_ty.as_ty(),
+                    )
+                })
+        }
+        ObjectLayout::BoundMethod => {
+            if value_raw_payload(lhs) == value_raw_payload(rhs) {
+                return true;
+            }
+            let la = unsafe {
+                ThinPtr::<BoundMethodObject>::from_addr(NonNull::new_unchecked(
+                    value_as_raw_ptr(lhs).cast(),
+                ))
+            };
+            let rb = unsafe {
+                ThinPtr::<BoundMethodObject>::from_addr(NonNull::new_unchecked(
+                    value_as_raw_ptr(rhs).cast(),
+                ))
+            };
+            let (la_ref, rb_ref) = unsafe { (la.as_ref(), rb.as_ref()) };
+            if la_ref.function() != rb_ref.function()
+                || la_ref.type_args().len() != rb_ref.type_args().len()
+            {
+                return false;
+            }
+            let recv_a = *la_ref.receiver();
+            let recv_b = *rb_ref.receiver();
+            let same_recv = if let (Some(fa), Some(fb)) = (recv_a.as_float(), recv_b.as_float()) {
+                fa == fb || (fa.is_nan() && fb.is_nan())
+            } else {
+                value_to_parts(recv_a) == value_to_parts(recv_b)
+            };
+            if !same_recv {
+                return false;
+            }
+            let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
+            la_ref
+                .type_args()
+                .iter()
+                .zip(rb_ref.type_args().iter())
+                .all(|(ta, tb)| {
+                    let ta_ty = unsafe { &ta.as_ref().ty };
+                    let tb_ty = unsafe { &tb.as_ref().ty };
+                    baml_type::normalize::TypeContext::equivalent(
+                        &ctx,
+                        ta_ty.as_ty(),
+                        tb_ty.as_ty(),
+                    )
+                })
+        }
+        ObjectLayout::HostClosure => {
+            let la = unsafe {
+                ThinPtr::<HostClosureObject>::from_addr(NonNull::new_unchecked(
+                    value_as_raw_ptr(lhs).cast(),
+                ))
+            };
+            let rb = unsafe {
+                ThinPtr::<HostClosureObject>::from_addr(NonNull::new_unchecked(
+                    value_as_raw_ptr(rhs).cast(),
+                ))
+            };
+            unsafe {
+                ptr::eq(
+                    &raw const **la.as_ref().handle(),
+                    &raw const **rb.as_ref().handle(),
+                )
+            }
+        }
         _ => value_raw_payload(lhs) == value_raw_payload(rhs),
     }
 }
@@ -5053,6 +5550,34 @@ pub unsafe extern "C" fn baml_rt_rethrow(
 fn throw_panic_message(w: &mut OSWorker, msg: &str) {
     let val = w.alloc_string_val(msg).with_panic();
     w.set_exception(val);
+}
+
+/// Raises a typed `baml.panics.MapKeyNotFound { key }` panic when materialized,
+/// falling back to a plain panic string otherwise.
+fn throw_map_key_not_found(w: &mut OSWorker, key_str: &str) {
+    let cls_opt = crate::reflect::type_context::RuntimeTypeContext::from_worker(w)
+        .program()
+        .and_then(|prog| {
+            prog.classes().iter().copied().find(|&c| {
+                let cref = unsafe { c.as_ref() };
+                &**cref.name() == "MapKeyNotFound"
+                    && cref
+                        .package()
+                        .is_some_and(|p| unsafe { &*p.as_ref().claimed_name == "baml" })
+                    && cref.namespace_path().as_deref() == Some("panics")
+            })
+        });
+    if let Some(cls) = cls_opt {
+        let mark = w.root_mark();
+        let k_val = w.alloc_string_val(key_str);
+        let r_k = w.push_root(k_val);
+        let k = w.get_root(r_k);
+        let inst = crate::reflect::alloc_instance_with_fields(w, cls, &[], &[k]);
+        w.pop_roots_to(mark);
+        w.set_exception(inst.with_panic());
+    } else {
+        throw_panic_message(w, &format!("MapKeyNotFound: key `{key_str}` not found"));
+    }
 }
 
 /// Raises a runtime panic message with formatted context on `worker`.
@@ -7355,7 +7880,7 @@ unsafe fn finish_default_hasher_via_class(w: &mut OSWorker, hasher: Value) -> Va
 unsafe fn hash_structural_depth(
     w: &mut OSWorker,
     hasher_iface: Option<ThinPtr<InterfaceObject>>,
-    hash_iface: Option<ThinPtr<InterfaceObject>>,
+    equals_iface: Option<ThinPtr<InterfaceObject>>,
     val: Value,
     r_state: usize,
     buf: &mut Vec<u8>,
@@ -7364,7 +7889,7 @@ unsafe fn hash_structural_depth(
     depth: usize,
 ) -> bool {
     if depth >= MAX_RECURSION_DEPTH {
-        throw_panic_message(w, "Cannot hash a cyclic value");
+        crate::reflect::throw_user_panic(w, "Cannot hash a cyclic value");
         return false;
     }
 
@@ -7388,7 +7913,7 @@ unsafe fn hash_structural_depth(
                 .iter()
                 .any(|&r| value_raw_payload(w.get_root(r)) == p)
         {
-            throw_panic_message(w, "Cannot hash a cyclic value");
+            crate::reflect::throw_user_panic(w, "Cannot hash a cyclic value");
             return false;
         }
         let rv = w.push_root(val);
@@ -7413,7 +7938,7 @@ unsafe fn hash_structural_depth(
             hash_structural_depth(
                 w,
                 hasher_iface,
-                hash_iface,
+                equals_iface,
                 inner,
                 r_state,
                 buf,
@@ -7425,9 +7950,15 @@ unsafe fn hash_structural_depth(
         return finish_scope(w, active, ok);
     }
 
-    // Honor custom `baml.Hash.hash` overrides on nested values.
+    // Honor custom `baml.ops.Equals.hash` overrides on nested nominal values.
     if allow_custom
-        && let Some(fn_ptr) = unsafe { resolve_custom_interface_method(w, val, hash_iface, 0) }
+        && matches!(
+            layout,
+            Some(ObjectLayout::Instance | ObjectLayout::RustInstance | ObjectLayout::EnumVariant)
+        )
+        && let Some(hash_idx) = find_equals_hash_method_idx(equals_iface)
+        && let Some(fn_ptr) =
+            unsafe { resolve_custom_interface_method(w, val, equals_iface, hash_idx) }
     {
         let r_val_call = r_val.unwrap_or_else(|| w.push_root(val));
         if !unsafe { flush_hash_bytes(w, r_state, hasher_iface, buf) } {
@@ -7502,7 +8033,7 @@ unsafe fn hash_structural_depth(
                     hash_structural_depth(
                         w,
                         hasher_iface,
-                        hash_iface,
+                        equals_iface,
                         elem,
                         r_state,
                         buf,
@@ -7564,7 +8095,7 @@ unsafe fn hash_structural_depth(
                     hash_structural_depth(
                         w,
                         hasher_iface,
-                        hash_iface,
+                        equals_iface,
                         k_val,
                         r_entry,
                         &mut entry_buf,
@@ -7582,7 +8113,7 @@ unsafe fn hash_structural_depth(
                     hash_structural_depth(
                         w,
                         hasher_iface,
-                        hash_iface,
+                        equals_iface,
                         v_val,
                         r_entry,
                         &mut entry_buf,
@@ -7636,7 +8167,7 @@ unsafe fn hash_structural_depth(
                     hash_structural_depth(
                         w,
                         hasher_iface,
-                        hash_iface,
+                        equals_iface,
                         field_val,
                         r_state,
                         buf,
@@ -7673,7 +8204,7 @@ unsafe fn hash_structural_depth(
                     hash_structural_depth(
                         w,
                         hasher_iface,
-                        hash_iface,
+                        equals_iface,
                         elem,
                         r_state,
                         buf,
@@ -7685,6 +8216,98 @@ unsafe fn hash_structural_depth(
                     return finish_scope(w, active, false);
                 }
             }
+            finish_scope(w, active, true)
+        }
+        Some(ObjectLayout::RustInstance) => {
+            let raw = value_as_raw_ptr(val);
+            let ri = unsafe {
+                ThinPtr::<RustInstanceObject>::from_addr(NonNull::new_unchecked(raw.cast()))
+            };
+            let ri_ref = unsafe { ri.as_ref() };
+            let cls_ref = unsafe { ri_ref.class().as_ref() };
+            let type_tag = cls_ref.type_tag().raw();
+            let id = lazy_identity_id(ri_ref.identity_id());
+            let mut payload = [0u8; 16];
+            payload[..8].copy_from_slice(&type_tag.to_le_bytes());
+            payload[8..].copy_from_slice(&id.to_le_bytes());
+            push_framed_hash_bytes(buf, 12, &payload);
+            finish_scope(w, active, true)
+        }
+        Some(ObjectLayout::Future) => {
+            let fut = value_as_raw_ptr(val).cast::<FutureObject>();
+            let id = u64::from(lazy_identity_id_u32(unsafe { &(*fut).identity_id }));
+            push_framed_hash_bytes(buf, 13, &id.to_le_bytes());
+            finish_scope(w, active, true)
+        }
+        Some(ObjectLayout::Type) => {
+            let ty_obj = unsafe { &*value_as_raw_ptr(val).cast::<TypeObject>() };
+            let h = hash_canonical_ty(w, &ty_obj.ty);
+            push_framed_hash_bytes(buf, 14, &h.to_le_bytes());
+            finish_scope(w, active, true)
+        }
+        Some(ObjectLayout::RawFunction) => {
+            let addr = value_as_raw_ptr(val) as usize as u64;
+            push_framed_hash_bytes(buf, 15, &addr.to_le_bytes());
+            finish_scope(w, active, true)
+        }
+        Some(ObjectLayout::RealizedFunction) => {
+            let raw = value_as_raw_ptr(val);
+            let rf = unsafe {
+                ThinPtr::<RealizedFunctionObject>::from_addr(NonNull::new_unchecked(raw.cast()))
+            };
+            let rf_ref = unsafe { rf.as_ref() };
+            let fn_addr = rf_ref.function().addr().as_ptr() as usize as u64;
+            let tas = rf_ref.type_args();
+            let mut payload = Vec::with_capacity(16 + tas.len() * 8);
+            payload.extend_from_slice(&fn_addr.to_le_bytes());
+            payload.extend_from_slice(&(tas.len() as u64).to_le_bytes());
+            for ta in tas {
+                let ta_ty = unsafe { &ta.as_ref().ty };
+                payload.extend_from_slice(&hash_canonical_ty(w, ta_ty).to_le_bytes());
+            }
+            push_framed_hash_bytes(buf, 16, &payload);
+            finish_scope(w, active, true)
+        }
+        Some(ObjectLayout::BoundMethod) => {
+            let raw = value_as_raw_ptr(val);
+            let bm = unsafe {
+                ThinPtr::<BoundMethodObject>::from_addr(NonNull::new_unchecked(raw.cast()))
+            };
+            let bm_ref = unsafe { bm.as_ref() };
+            let fn_addr = bm_ref.function().addr().as_ptr() as usize as u64;
+            let tas = bm_ref.type_args();
+            let mut payload = Vec::with_capacity(24 + tas.len() * 8);
+            payload.extend_from_slice(&fn_addr.to_le_bytes());
+            payload.extend_from_slice(&(tas.len() as u64).to_le_bytes());
+            for ta in tas {
+                let ta_ty = unsafe { &ta.as_ref().ty };
+                payload.extend_from_slice(&hash_canonical_ty(w, ta_ty).to_le_bytes());
+            }
+            if let Some(rh) = immediate_value_hash_u64(*bm_ref.receiver()) {
+                payload.push(1);
+                payload.extend_from_slice(&rh.to_le_bytes());
+            } else {
+                payload.push(0);
+            }
+            push_framed_hash_bytes(buf, 17, &payload);
+            finish_scope(w, active, true)
+        }
+        Some(ObjectLayout::Closure) => {
+            let raw = value_as_raw_ptr(val);
+            let clo =
+                unsafe { ThinPtr::<ClosureObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
+            let id = lazy_identity_id(unsafe { clo.as_ref().identity_id() });
+            push_framed_hash_bytes(buf, 18, &id.to_le_bytes());
+            finish_scope(w, active, true)
+        }
+        Some(ObjectLayout::HostClosure) => {
+            let raw = value_as_raw_ptr(val);
+            let hc = unsafe {
+                ThinPtr::<HostClosureObject>::from_addr(NonNull::new_unchecked(raw.cast()))
+            };
+            let handle_addr =
+                ptr::from_ref::<()>(unsafe { &**hc.as_ref().handle() }) as usize as u64;
+            push_framed_hash_bytes(buf, 19, &handle_addr.to_le_bytes());
             finish_scope(w, active, true)
         }
         _ => {
@@ -7700,7 +8323,7 @@ unsafe fn hash_structural_depth(
 pub unsafe extern "C" fn baml_rt_hash_structural_default(
     worker: *mut OSWorker,
     hasher_iface: Option<ThinPtr<InterfaceObject>>,
-    hash_iface: Option<ThinPtr<InterfaceObject>>,
+    equals_iface: Option<ThinPtr<InterfaceObject>>,
     val_hdr: usize,
     val_pay: usize,
     state_hdr: usize,
@@ -7719,7 +8342,7 @@ pub unsafe extern "C" fn baml_rt_hash_structural_default(
         hash_structural_depth(
             w,
             hasher_iface,
-            hash_iface,
+            equals_iface,
             val,
             r_state,
             &mut buf,

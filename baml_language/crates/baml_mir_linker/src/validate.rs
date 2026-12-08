@@ -505,8 +505,10 @@ impl Validator<'_> {
                         self.check_func(default_id, ctx)?;
                     }
                 }
-                if let Some((_, default_id)) = i.structural_default {
-                    self.check_func(default_id, ctx)?;
+                if let Some((_, methods)) = &i.structural_default {
+                    for (_, default_id) in methods {
+                        self.check_func(*default_id, ctx)?;
+                    }
                 }
             }
             LocalTypeDecl::RecursiveTypeAlias { definition } => {

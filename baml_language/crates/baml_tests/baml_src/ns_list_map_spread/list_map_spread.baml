@@ -114,7 +114,7 @@ function lms_concat<T>(head: T, xs: T[], ys: T[]) -> T[] {
     [head, ...xs, ...ys]
 }
 
-function lms_merge<K extends baml.Hash & baml.ops.Equals, V>(
+function lms_merge<K, V>(
     a: map<K, V>,
     b: map<K, V>,
 ) -> map<K, V> {
@@ -775,9 +775,7 @@ class LmsTamperKey {
         function eq(self, other: Self) -> bool throws never {
             self.id == other.id
         }
-    }
 
-    implements baml.Hash {
         function hash(self, state: baml.hash.Hasher) -> void throws never {
             self.tamper.hashed += 1;
             if (self.tamper.armed) {

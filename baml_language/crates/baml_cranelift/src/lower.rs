@@ -4325,10 +4325,14 @@ impl<'a> FuncLowerer<'a, '_> {
                                 .find(|m| m.name.as_str() == method.as_str())
                                 .and_then(|m| {
                                     m.default.or_else(|| {
-                                        idecl.structural_default.and_then(|(kind, fid)| {
-                                            (m.name.as_str() == kind.primary_method())
-                                                .then_some(fid)
-                                        })
+                                        idecl.structural_default.as_ref().and_then(
+                                            |(_, methods)| {
+                                                methods
+                                                    .iter()
+                                                    .find(|(n, _)| n == &m.name)
+                                                    .map(|(_, fid)| *fid)
+                                            },
+                                        )
                                     })
                                 })
                         } else {
@@ -6408,13 +6412,14 @@ impl<'a> FuncLowerer<'a, '_> {
                 let (sh, sp) = self.unpack_val(self.heap_arg(name, args, 1)?);
                 let hasher_iface =
                     self.load_optional_interface_ptr(self.reach.ops_types.hasher_iface);
-                let hash_iface = self.load_optional_interface_ptr(self.reach.ops_types.hash_iface);
+                let equals_iface =
+                    self.load_optional_interface_ptr(self.reach.ops_types.equals_iface);
                 let m = self.mutator();
                 let fref = self.func_ref(rt.hash_structural_default.call_target());
                 let _ = self
                     .builder
                     .ins()
-                    .call(fref, &[m, hasher_iface, hash_iface, vh, vp, sh, sp]);
+                    .call(fref, &[m, hasher_iface, equals_iface, vh, vp, sh, sp]);
                 Ok(self.null_val())
             }
             FallibleHeapOp::DispatchBinaryOp => {

@@ -1463,6 +1463,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             (&raw mut (*prefix).type_tag).write(type_tag);
             (&raw mut (*prefix).class).write(class);
             (&raw mut (*prefix).payload).write(payload);
+            (&raw mut (*prefix).identity_id).write(std::sync::atomic::AtomicU64::new(0));
             let ri = thin_from_raw::<RustInstanceObject>(raw);
             let mut ri_mut = ri.as_mut();
             for (dst, &w) in ri_mut.slots_mut().iter_mut().zip(&arg_words) {
@@ -2032,6 +2033,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             (&raw mut (*prefix).layout).write(layout);
             (&raw mut (*prefix).entry).write(entry);
             (&raw mut (*prefix).function).write(function);
+            (&raw mut (*prefix).identity_id).write(std::sync::atomic::AtomicU64::new(0));
             let clo = thin_from_raw::<ClosureObject>(raw);
             let mut clo_mut = clo.as_mut();
             let dst = clo_mut.captures_mut();

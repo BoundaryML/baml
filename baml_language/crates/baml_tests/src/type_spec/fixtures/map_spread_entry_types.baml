@@ -113,7 +113,7 @@ function aliases(d: MsDict) -> MsDict throws never {
 }
 
 // Type parameters are ordinary key and value types.
-function generic<K extends baml.Hash & baml.ops.Equals, V>(
+function generic<K, V>(
     a: map<K, V>,
     b: map<K, V>,
 ) -> map<K, V> throws never {
