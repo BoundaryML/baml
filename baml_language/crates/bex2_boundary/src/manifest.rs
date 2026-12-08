@@ -15,7 +15,9 @@
 //!  "functions": [{"qualified_name": "...", "name": "...", "may_wait": true,
 //!                 "method_of": "ns.Class" | null,
 //!                 "type_params": ["T"],
-//!                 "generic": {"params": [tpl...], "returns": tpl, "throws": tpl}}],
+//!                 "generic": {"params": [tpl...], "returns": tpl, "throws": tpl,
+//!                             "bounds": [[{"iface": tpl, "args": [tpl...],
+//!                                          "assoc": [["Name", tpl]...]}...]...]}}],
 //!  "generic_classes": [{"p": "pkg", "ns": "a.b", "n": "Box", "fields": [tpl...]}],
 //!  "not_exported": [{"name": "...", "reason": "..."}],
 //!  "coverage": {...}}
@@ -53,6 +55,9 @@ pub struct GenericSig {
     pub params: Vec<Json>,
     pub returns: Json,
     pub throws: Json,
+    /// Per frame slot, its interface bounds:
+    /// `{"iface": tpl, "args": [tpl...], "assoc": [["Name", tpl]...]}`.
+    pub bounds: Vec<Vec<Json>>,
 }
 
 /// A generic class's field types, as templates over its parameters (the
@@ -131,6 +136,16 @@ impl Manifest {
                                 .unwrap_or_default(),
                             returns: g.get("returns").cloned().unwrap_or(Json::Null),
                             throws: g.get("throws").cloned().unwrap_or(Json::Null),
+                            bounds: g
+                                .get("bounds")
+                                .and_then(Json::as_array)
+                                .map(|slots| {
+                                    slots
+                                        .iter()
+                                        .map(|s| s.as_array().cloned().unwrap_or_default())
+                                        .collect()
+                                })
+                                .unwrap_or_default(),
                         }),
                     })
                     .collect()

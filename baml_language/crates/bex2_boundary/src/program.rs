@@ -222,6 +222,20 @@ pub struct Function {
     /// generic's `trampoline` at every call. Its own signature is already
     /// substituted and its `type_params` is 0.
     pub instance_of: Option<(FuncId, Vec<Ty>)>,
+    /// Per frame slot, the interface bounds a type argument must satisfy
+    /// (empty for a function that is not generic, and for a derived one).
+    pub bounds: Vec<Vec<Bound>>,
+}
+
+/// One interface bound of a type parameter: `T extends Iface<args, Name =
+/// pin>`, its parts as types over the function frame's slots.
+#[derive(Clone, Debug)]
+pub struct Bound {
+    /// `Ty::Interface`, or `Ty::Erased` when the program has no run-time
+    /// object for the interface (the bound is then not checked).
+    pub iface: Ty,
+    pub args: Vec<Ty>,
+    pub assoc: Vec<(String, Ty)>,
 }
 
 pub enum TypeKind {
@@ -369,6 +383,38 @@ impl Program {
             let method_of = facts
                 .and_then(|m| m.method_of.as_deref())
                 .and_then(|q| b.class_by_qualified_name(q));
+            let bounds: Vec<Vec<Bound>> = facts
+                .and_then(|m| m.generic.as_ref())
+                .map(|g| {
+                    g.bounds
+                        .iter()
+                        .map(|slot| {
+                            slot.iter()
+                                .map(|bj| Bound {
+                                    iface: b.template_json(&bj["iface"]),
+                                    args: bj["args"]
+                                        .as_array()
+                                        .map(|a| a.iter().map(|t| b.template_json(t)).collect())
+                                        .unwrap_or_default(),
+                                    assoc: bj["assoc"]
+                                        .as_array()
+                                        .map(|a| {
+                                            a.iter()
+                                                .map(|pair| {
+                                                    (
+                                                        pair[0].as_str().unwrap_or("").to_string(),
+                                                        b.template_json(&pair[1]),
+                                                    )
+                                                })
+                                                .collect()
+                                        })
+                                        .unwrap_or_default(),
+                                })
+                                .collect()
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
             functions.push(Function {
                 qualified_name: facts
                     .and_then(|m| m.qualified_name.clone())
@@ -393,6 +439,7 @@ impl Program {
                 type_param_names,
                 trampoline: f.trampoline,
                 instance_of: None,
+                bounds,
             });
         }
         b.finish_pending();

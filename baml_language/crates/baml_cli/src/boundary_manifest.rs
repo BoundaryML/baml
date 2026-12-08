@@ -1081,10 +1081,35 @@ pub(crate) fn manifest_json(linked: &LinkedMirProgram, plan: &ExportPlan) -> Str
                     let tpl = |t: &TyTemplate| {
                         template_json(linked, &pin_projections(t, &sig.generic_param_bounds))
                     };
+                    // Each frame slot's interface bounds, so the library can
+                    // refuse a type argument that breaks one at instantiate.
+                    let bounds: Vec<Vec<Json>> = sig
+                        .generic_param_bounds
+                        .iter()
+                        .map(|slot| {
+                            slot.iter()
+                                .map(|b| {
+                                    json!({
+                                        "iface": template_json(
+                                            linked,
+                                            &TyTemplate::Interface(b.interface, Default::default(), Default::default()),
+                                        ),
+                                        "args": b.args.iter().map(tpl).collect::<Vec<_>>(),
+                                        "assoc": b
+                                            .assoc
+                                            .iter()
+                                            .map(|(n, t)| json!([n.as_str(), tpl(t)]))
+                                            .collect::<Vec<_>>(),
+                                    })
+                                })
+                                .collect()
+                        })
+                        .collect();
                     j["generic"] = json!({
                         "params": sig.param_types.iter().map(tpl).collect::<Vec<_>>(),
                         "returns": tpl(&sig.return_type),
                         "throws": tpl(&sig.throws_type),
+                        "bounds": bounds,
                     });
                 }
             }

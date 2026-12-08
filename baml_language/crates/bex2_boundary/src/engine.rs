@@ -217,6 +217,46 @@ struct CtlState {
     finished: bool,
 }
 
+/// Whether `subject` implements `iface` (with its arguments and
+/// associated-type pins), as the runtime proves it for BAML code
+/// (`reflect.Type._implements`).
+///
+/// # Safety
+/// `worker` is this thread's live worker, on a stack it may allocate on.
+pub(crate) unsafe fn type_implements(
+    worker: *mut OSWorker,
+    subject: baml_type::RealizedTy<bex2_heap_types::TypeHead>,
+    iface: baml_type::RealizedTy<bex2_heap_types::TypeHead>,
+) -> bool {
+    let w = unsafe { &mut *worker };
+    let mark = w.root_mark();
+    let type_value = |w: &mut OSWorker, t| {
+        let obj = w.alloc_type(None, t);
+        // SAFETY: a fresh type object.
+        unsafe {
+            Value::object(
+                bex2_abi::TAG_OBJ_TYPE,
+                obj.cast::<bex2_heap_types::Object>(),
+            )
+        }
+    };
+    let s = type_value(w, subject);
+    let s_root = w.push_root(s);
+    let i = type_value(w, iface);
+    let argv = [w.get_root(s_root), i];
+    let mut out = Value::NULL;
+    // SAFETY: two type values, as `reflect.Type._implements(self, other)` takes.
+    unsafe {
+        bex2_runtime::reflect::type_class::reflect_type_implements(
+            worker,
+            argv.as_ptr(),
+            &raw mut out,
+        );
+    }
+    w.pop_roots_to(mark);
+    out.as_boolean().unwrap_or(false)
+}
+
 /// Wakes the tasks a cancel reached.
 fn wake_all(engine: &Engine, wakes: Vec<(*mut BexTask, u32)>) {
     if wakes.is_empty() {
@@ -547,6 +587,21 @@ impl Engine {
     /// body back when no guest is free and [`MAX_GUESTS`] are registered
     /// (only where calls can wait: elsewhere a temporary guest runs it).
     pub fn run_inline(&self, body: Box<dyn CallBody>) -> Result<(), Box<dyn CallBody>> {
+        let mut body = Some(body);
+        let _ = self.on_guest(|worker| {
+            if let Some(b) = body.take() {
+                run_call(worker, b, false);
+            }
+        });
+        // Still here: no guest was free (the closure never ran).
+        body.map_or(Ok(()), Err)
+    }
+
+    /// Runs `f` on a guest worker, on the guest's stack, from this thread.
+    /// `None` when no guest is free and [`MAX_GUESTS`] are registered (only
+    /// where calls can wait: elsewhere a temporary guest runs it), or when
+    /// `f` panicked.
+    pub fn on_guest<R>(&self, f: impl FnOnce(*mut OSWorker) -> R) -> Option<R> {
         let pooled = lock(&self.guests).pop();
         let mut guest = match pooled {
             Some(g) => g,
@@ -554,7 +609,7 @@ impl Engine {
                 let n = self.guest_count.fetch_add(1, Ordering::Relaxed);
                 if n >= MAX_GUESTS && Self::can_wait() {
                     self.guest_count.fetch_sub(1, Ordering::Relaxed);
-                    return Err(body);
+                    return None;
                 }
                 let mut worker = OSWorker::new(Arc::clone(&self.runtime));
                 // A new worker starts RUNNING; a pooled guest must be IDLE.
@@ -569,12 +624,13 @@ impl Engine {
         let worker: *mut OSWorker = &raw mut *guest.worker;
         let limit = guest.stack.stack_limit();
         let top = guest.stack.stack_hi();
-        let mut body = Some(body);
+        let mut f = Some(f);
+        let mut out = None;
         let mut run = || {
             // SAFETY: this thread owns the guest worker until it goes back to the pool.
             unsafe { (*worker).set_task_stack_limit(limit) };
-            if let Some(b) = body.take() {
-                run_call(worker, b, false);
+            if let Some(f) = f.take() {
+                out = Some(f(worker));
             }
             unsafe { (*worker).set_task_stack_limit(ptr::null_mut()) };
         };
@@ -597,7 +653,7 @@ impl Engine {
             self.guest_count.fetch_sub(1, Ordering::Relaxed);
             drop(guest);
         }
-        Ok(())
+        out
     }
 
     /// Stops the pump and the workers and frees the runtime. A task that is

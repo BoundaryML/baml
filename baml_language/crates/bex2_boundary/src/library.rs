@@ -1256,6 +1256,12 @@ impl Library {
             }
             tys.push(ty);
         }
+        for (i, ty) in tys.iter().enumerate() {
+            let name = names.get(i).map_or("?", String::as_str);
+            for bound in f.bounds.get(i).into_iter().flatten() {
+                self.check_bound(i, name, ty, bound, &tys)?;
+            }
+        }
         let type_args =
             serde_json::Value::Array(tys.iter().map(|t| describe::ty_json(program, t)).collect());
         // Keyed by the types themselves, not their describe form: a
@@ -1290,6 +1296,7 @@ impl Library {
             type_param_names: Vec::new(),
             trampoline: f.trampoline,
             instance_of: Some((id, tys.clone())),
+            bounds: Vec::new(),
         };
         let derived = program.add_derived(derived_fn);
         let df = program.function(derived).expect("just added");
@@ -1305,6 +1312,55 @@ impl Library {
     /// library cannot accept), on the path a cancel takes: its tasks are
     /// cancelled where they wait, and the call ends with the refusal however
     /// its code goes on. False when the call is unknown or already finished.
+    /// Checks type argument `i` (`name`, `ty`) of an instantiation against
+    /// one bound of its parameter, with the other type arguments `tys`
+    /// substituted into the bound. Asks the runtime, which proves the
+    /// interface (and its associated-type pins) as BAML code's `implements`
+    /// does. A bound the library cannot build at run time (an interface or
+    /// a part with no run-time object) is not checked.
+    fn check_bound(
+        &self,
+        i: usize,
+        name: &str,
+        ty: &Ty,
+        bound: &crate::program::Bound,
+        tys: &[Ty],
+    ) -> Result<(), String> {
+        use baml_type::{Name, RealizedTy};
+        let program = &self.program;
+        let Some(RealizedTy::Interface(head, _, _)) = program.realized(&bound.iface) else {
+            return Ok(());
+        };
+        let realize = |t: &Ty| program.realized(&Program::substitute(t, tys));
+        let args: Option<Vec<_>> = bound.args.iter().map(realize).collect();
+        let assoc: Option<Vec<_>> = bound
+            .assoc
+            .iter()
+            .map(|(n, t)| realize(t).map(|r| (Name::new(n), r)))
+            .collect();
+        let (Some(args), Some(assoc), Some(subject)) = (args, assoc, program.realized(ty)) else {
+            return Ok(());
+        };
+        let iface = RealizedTy::Interface(head, args.into(), assoc.into());
+        let shown_iface = iface.to_string();
+        let shown_subject = subject.to_string();
+        let holds = self
+            .engine
+            .on_guest(|w| {
+                // SAFETY: on this thread's guest worker, on its own stack.
+                unsafe { crate::engine::type_implements(w, subject, iface) }
+            })
+            .ok_or("no worker is free to check the type argument's bounds; try again")?;
+        if holds {
+            Ok(())
+        } else {
+            Err(format!(
+                "type argument {i} (`{name}`): `{shown_subject}` does not satisfy the bound \
+                 `{name} extends {shown_iface}`"
+            ))
+        }
+    }
+
     pub fn refuse_call(&self, call: u64, why: crate::engine::Refusal) -> bool {
         let Some(_active) = self.enter() else {
             return false;

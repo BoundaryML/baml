@@ -2732,6 +2732,33 @@ fn derived_ids_are_not_reused_after_a_restart() {
     h.shutdown();
 }
 
+/// A type argument that breaks its parameter's bound is refused at
+/// instantiate, naming the bound: `take_pinned<S extends Source<Item =
+/// string>>` takes `NameSource` (Item = string), not `CountSource` (Item =
+/// int), nor `Person`, which does not implement `Source` at all. Before the
+/// check, `CountSource` was accepted and described with a `string` result,
+/// and the call failed copying the int it returned.
+#[test]
+fn instantiate_checks_bounds() {
+    let h = generics_host();
+    let class = |name: &str| format!(r#"[{{"kind":"class","id":{}}}]"#, h.type_id(name));
+    let (ok, entry) = h.instantiate("take_pinned", &class("NameSource"));
+    assert_eq!(entry["returns"]["kind"], "string", "{entry}");
+    assert_eq!(
+        h.sync_id(ok, &W::new().arg().str("ada").bytes()),
+        (RETURNED, strb("ada"))
+    );
+    for (arg, why) in [
+        ("CountSource", "does not satisfy the bound"),
+        ("Person", "does not satisfy the bound"),
+    ] {
+        let (rc, id, msg) = h.instantiate_raw(h.id("take_pinned"), &class(arg));
+        assert_eq!((rc, id), (NOT_INSTANTIABLE, 0), "{arg}: {msg}");
+        assert!(msg.contains(why), "{arg}: {msg}");
+        assert!(msg.contains("Source") && msg.contains(arg), "{arg}: {msg}");
+    }
+}
+
 #[test]
 fn instantiation_refusals() {
     let h = generics_host();
