@@ -1,12 +1,13 @@
 /// An incremental consumer of hash input.
 ///
 /// Implementations may choose their own algorithm. This does not configure
-/// the hashing algorithm used by maps.
+/// the hashing algorithm used by maps. To customize how a type hashes (together
+/// with its equality), implement `baml.ops.Equals`.
 interface Hasher {
     /// Appends `bytes` to the input stream.
     ///
     /// Writing a stream in chunks must have the same result as writing its
-    /// concatenation. `Hash` implementations provide value boundaries.
+    /// concatenation. `baml.ops.Equals.hash` implementations provide value boundaries.
     function write(self, bytes: uint8array) -> void throws never;
 
     /// Returns the signed hash of the input so far, without resetting the state.

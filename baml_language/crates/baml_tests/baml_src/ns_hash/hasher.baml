@@ -17,7 +17,11 @@ class RecordingHasher {
 class ManualHash {
     value string
 
-    implements baml.Hash {
+    implements baml.ops.Equals {
+        function eq(self, other: Self) -> bool throws never {
+            self.value == other.value
+        }
+
         function hash(self, state: baml.hash.Hasher) -> void throws never {
             self.value.hash(state)
         }
@@ -28,7 +32,7 @@ function new_recording_hasher() -> RecordingHasher throws never {
     RecordingHasher { bytes: b"", writes: 0 }
 }
 
-function feed<T extends baml.Hash>(value: T, state: baml.hash.Hasher) -> void throws never {
+function feed<T extends baml.ops.Equals>(value: T, state: baml.hash.Hasher) -> void throws never {
     value.hash(state)
 }
 
@@ -88,7 +92,7 @@ test "custom Hash feeds the caller's Hasher without extra encoding" {
     assert.equal(state.finish(), state.bytes.length())
 }
 
-interface HashableItem requires baml.Hash {}
+interface HashableItem requires baml.ops.Equals {}
 
 interface HashableChild requires HashableItem {}
 
@@ -178,7 +182,11 @@ test "hasher callback panics propagate and leave the caller usable" {
 class OptionalHash {
     value int
 
-    implements baml.Hash {
+    implements baml.ops.Equals {
+        function eq(self, other: Self) -> bool throws never {
+            self.value == other.value
+        }
+
         function hash(self, state: baml.hash.Hasher, salt: int = 7) -> void throws never {
             (self.value + salt).hash(state)
         }

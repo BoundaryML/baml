@@ -228,6 +228,7 @@ class Score {
     points: int
     implements baml.ops.Equals {
         function eq(self, other: Self) -> bool throws never { self.points == other.points }
+        function hash(self, state: baml.hash.Hasher) -> void throws never { self.points.hash(state) }
     }
     implements baml.ops.Compare {
         function cmp(self, other: Self) -> baml.ops.Ordering throws never {
@@ -293,6 +294,7 @@ class ScorePts {
     points: int
     implements baml.ops.Equals {
         function eq(self, other: Self) -> bool throws never { self.points == other.points }
+        function hash(self, state: baml.hash.Hasher) -> void throws never { self.points.hash(state) }
     }
     implements baml.ops.Compare {
         function cmp(self, other: Self) -> baml.ops.Ordering throws never {
@@ -369,6 +371,7 @@ class Resume {
     rank: int
     implements baml.ops.Equals {
         function eq(self, other: Self) -> bool throws never { self.rank == other.rank }
+        function hash(self, state: baml.hash.Hasher) -> void throws never { self.rank.hash(state) }
     }
     implements baml.ops.Compare {
         function cmp(self, other: Self) -> baml.ops.Ordering throws never {
@@ -437,6 +440,7 @@ class RouteItem {
     rank int
     implements baml.ops.Equals {
         function eq(self, other: Self) -> bool throws never { self.rank == other.rank }
+        function hash(self, state: baml.hash.Hasher) -> void throws never { self.rank.hash(state) }
     }
     implements baml.ops.Compare {
         function cmp(self, other: Self) -> baml.ops.Ordering throws never {
@@ -473,6 +477,7 @@ class ParityItem {
     rank int
     implements baml.ops.Equals {
         function eq(self, other: Self) -> bool throws never { self.rank == other.rank }
+        function hash(self, state: baml.hash.Hasher) -> void throws never { self.rank.hash(state) }
     }
     implements baml.ops.Compare {
         function cmp(self, other: Self) -> baml.ops.Ordering throws never {
@@ -541,6 +546,7 @@ class OobScore {
 
 implements baml.ops.Equals for OobScore {
     function eq(self, other: Self) -> bool throws never { self.points == other.points }
+    function hash(self, state: baml.hash.Hasher) -> void throws never { self.points.hash(state) }
 }
 
 implements baml.ops.Compare for OobScore {
@@ -567,6 +573,7 @@ class Ranked {
     tag string
     implements baml.ops.Equals {
         function eq(self, other: Self) -> bool throws never { self.rank == other.rank }
+        function hash(self, state: baml.hash.Hasher) -> void throws never { self.rank.hash(state) }
     }
     implements baml.ops.Compare {
         function cmp(self, other: Self) -> baml.ops.Ordering throws never {

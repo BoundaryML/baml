@@ -3,7 +3,10 @@ use std::{
     ffi::c_void,
     marker::PhantomData,
     ptr,
-    sync::{Arc, atomic::AtomicU32},
+    sync::{
+        Arc,
+        atomic::{AtomicU32, AtomicU64},
+    },
 };
 
 use crate::{
@@ -63,8 +66,11 @@ pub struct RustInstanceObject {
     pub type_tag: TypeTag,
     pub class: ThinPtr<ClassObject>,
     pub payload: RustInstanceData,
+    /// Lazily assigned unique identity id (`0` = unassigned) for GC-stable default hashing.
+    pub identity_id: AtomicU64,
     pub slots: [ThinPtr<TypeObject>],
 }
+const _: () = assert!(::core::mem::offset_of!(RustInstanceObject, identity_id) == 40);
 
 // SAFETY: the slots are the type arguments.
 #[expect(unsafe_code)]

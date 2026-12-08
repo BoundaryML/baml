@@ -566,7 +566,11 @@ impl BexHeap {
                     .collect();
             } else if let Object::Interface(interface) = obj {
                 if let Some(default) = &mut interface.structural_default {
-                    default.function_ptr = resolve_idx(default.function);
+                    default.method_ptrs = default
+                        .methods
+                        .iter()
+                        .map(|(m, idx)| (m.clone(), resolve_idx(*idx)))
+                        .collect();
                 }
                 // The one place a static interface's default body becomes a
                 // pointer: from here on, a witness reads `default_fn` and never

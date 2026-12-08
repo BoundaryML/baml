@@ -1,9 +1,27 @@
-use std::collections::HashSet;
+use std::{collections::HashSet, hash::Hasher as _, sync::Arc};
 
 use bex_vm_types::{HeapPtr, Object, RealizedTy, RootHaver, RootVisitor, Value, ValueKind};
 
 use super::{Continuation, ImplResolver, NativeCallResult};
 use crate::{BexVm, VmPanic, errors::VmRustFnError};
+
+fn hash_std<T: std::hash::Hash + ?Sized>(val: &T) -> u64 {
+    let mut h = std::hash::DefaultHasher::new();
+    val.hash(&mut h);
+    h.finish()
+}
+
+fn canonical_ty_hash(vm: &BexVm, ty: &RealizedTy) -> u64 {
+    let norm = baml_type::normalize::normalize(ty.as_ty(), vm);
+    hash_std(&norm)
+}
+
+fn function_identity(vm: &BexVm, ptr: HeapPtr) -> u64 {
+    match vm.get_object(ptr) {
+        Object::Function(func) => std::ptr::from_ref(&**func) as usize as u64,
+        _ => 0,
+    }
+}
 
 enum Work {
     Value(Value, bool),
@@ -112,36 +130,37 @@ impl HashDriver {
                         }
                     }
                     if dispatch {
-                        let Some(ty) = vm.value_concrete_ty(value).map(RealizedTy::from) else {
-                            return panic("Value does not implement baml.Hash");
-                        };
-                        let Some(head) = vm.lang_head(crate::lang_items::BAML_HASH) else {
-                            return panic("baml.Hash is unavailable");
-                        };
-                        let resolver = ImplResolver::for_value(vm, value);
-                        let Some(implementation) = resolver.resolve_implementation(&ty, head, &[])
-                        else {
-                            return panic("Value does not implement baml.Hash");
-                        };
-                        if let super::resolve::ResolvedInterfaceImpl::Explicit { rule, .. } =
-                            &implementation
+                        if let Some(ty) = vm.value_concrete_ty(value).map(RealizedTy::from)
+                            && let Some(head) = vm.lang_head(crate::lang_items::BAML_OPS_EQUALS)
                         {
-                            let method = match resolver.rule_method_impl(rule, "hash") {
-                                Ok(method) => method,
-                                Err(error) => return error.into(),
-                            };
-                            if !method.is_default {
-                                let (callee, type_args) =
-                                    match resolver.implementation_method(&implementation, "hash") {
+                            let resolver = ImplResolver::for_value(vm, value);
+                            if let Some(super::resolve::ResolvedInterfaceImpl::Explicit {
+                                rule,
+                                bindings,
+                            }) = resolver.resolve_implementation(&ty, head, &[])
+                            {
+                                let method = match resolver.rule_method_impl(&rule, "hash") {
+                                    Ok(method) => method,
+                                    Err(error) => return error.into(),
+                                };
+                                if !method.is_default {
+                                    let (callee, type_args) = match resolver.implementation_method(
+                                        &super::resolve::ResolvedInterfaceImpl::Explicit {
+                                            rule,
+                                            bindings,
+                                        },
+                                        "hash",
+                                    ) {
                                         Ok(method) => method,
                                         Err(error) => return error.into(),
                                     };
-                                return NativeCallResult::YieldToCall {
-                                    callee,
-                                    args: vec![value, self.state],
-                                    type_args,
-                                    continuation: Box::new(self),
-                                };
+                                    return NativeCallResult::YieldToCall {
+                                        callee,
+                                        args: vec![value, self.state],
+                                        type_args,
+                                        continuation: Box::new(self),
+                                    };
+                                }
                             }
                         }
                     }
@@ -187,50 +206,107 @@ impl HashDriver {
                                 bytes.extend_from_slice(&(variant.index as u64).to_le_bytes());
                                 bytes
                             }
-                            // A `rust class` hashes only through an
-                            // explicit implementation (the checker refuses a
-                            // structural hash of one), so no kind hashes here.
+                            Object::Tuple(tuple) => {
+                                let values: Vec<Value> = tuple.slot_values().collect();
+                                let bytes = framed(11, &(values.len() as u64).to_le_bytes());
+                                self.pending.extend(
+                                    values
+                                        .into_iter()
+                                        .rev()
+                                        .map(|value| Work::Value(value, true)),
+                                );
+                                bytes
+                            }
+                            Object::Type(type_value) => {
+                                framed(12, &canonical_ty_hash(vm, &type_value.ty).to_le_bytes())
+                            }
+                            Object::Future(future) => {
+                                framed(13, &hash_std(&future.id()).to_le_bytes())
+                            }
+                            Object::Function(_) => {
+                                framed(14, &function_identity(vm, ptr).to_le_bytes())
+                            }
+                            Object::GenericFunction(gf) => {
+                                let fn_id = vm
+                                    .generic_function_authored_ptr(gf)
+                                    .map(|p| function_identity(vm, p))
+                                    .unwrap_or_else(|_| gf.function.raw() as u64);
+                                let mut payload = Vec::with_capacity(8 + gf.type_args.len() * 8);
+                                payload.extend_from_slice(&fn_id.to_le_bytes());
+                                for ta in &gf.type_args {
+                                    payload.extend_from_slice(
+                                        &canonical_ty_hash(vm, ta).to_le_bytes(),
+                                    );
+                                }
+                                framed(15, &payload)
+                            }
+                            Object::BoundMethod(bm) => {
+                                let fn_id = function_identity(vm, bm.function);
+                                let mut payload = Vec::with_capacity(8 + bm.type_args.len() * 8);
+                                payload.extend_from_slice(&fn_id.to_le_bytes());
+                                for ta in &bm.type_args {
+                                    payload.extend_from_slice(
+                                        &canonical_ty_hash(vm, ta).to_le_bytes(),
+                                    );
+                                }
+                                // Include receiver identity only when immutable/GC-stable.
+                                match bm.receiver.kind() {
+                                    ValueKind::Int(n) => {
+                                        payload.push(1);
+                                        payload.extend_from_slice(&n.to_le_bytes());
+                                    }
+                                    ValueKind::Bool(b) => {
+                                        payload.push(2);
+                                        payload.push(u8::from(b));
+                                    }
+                                    ValueKind::Null => payload.push(0),
+                                    ValueKind::Float(f) => {
+                                        payload.push(3);
+                                        payload.extend_from_slice(&hash_float(f));
+                                    }
+                                    ValueKind::Object(_) | ValueKind::OmittedArg => {}
+                                }
+                                framed(16, &payload)
+                            }
+                            Object::HostClosure(hc) => {
+                                let addr = Arc::as_ptr(&hc.handle) as usize as u64;
+                                framed(17, &addr.to_le_bytes())
+                            }
+                            Object::Closure(clo) => {
+                                framed(18, &clo.identity_id.get_or_init().to_le_bytes())
+                            }
                             Object::RustInstance(instance) => match &instance.payload {
-                                bex_vm_types::RustPayload::Foreign(_)
-                                | bex_vm_types::RustPayload::DefaultHasher(_)
-                                | bex_vm_types::RustPayload::Sha256(_)
-                                | bex_vm_types::RustPayload::Aes256GcmSiv(_)
-                                | bex_vm_types::RustPayload::Aes128GcmSiv(_)
-                                | bex_vm_types::RustPayload::ChaCha20Poly1305(_)
-                                | bex_vm_types::RustPayload::XChaCha20Poly1305(_)
-                                | bex_vm_types::RustPayload::Regex(_)
-                                | bex_vm_types::RustPayload::CsvRecord(_)
-                                | bex_vm_types::RustPayload::Semaphore(_)
-                                | bex_vm_types::RustPayload::Permit(_)
-                                | bex_vm_types::RustPayload::Ticket(_)
-                                | bex_vm_types::RustPayload::CancelToken(_)
-                                | bex_vm_types::RustPayload::SpanId(_)
-                                | bex_vm_types::RustPayload::TraceOptions(_)
-                                | bex_vm_types::RustPayload::ReservedSpan(_)
-                                | bex_vm_types::RustPayload::File(_)
-                                | bex_vm_types::RustPayload::Glob(_)
-                                | bex_vm_types::RustPayload::OutputFormat(_)
-                                | bex_vm_types::RustPayload::Lock(_)
-                                | bex_vm_types::RustPayload::TcpStream(_)
-                                | bex_vm_types::RustPayload::TcpListener(_)
-                                | bex_vm_types::RustPayload::UdpSocket(_)
-                                | bex_vm_types::RustPayload::Xoshiro256PlusPlus(_)
-                                | bex_vm_types::RustPayload::ChaCha20(_)
-                                | bex_vm_types::RustPayload::InterfaceWitness(_)
-                                | bex_vm_types::RustPayload::CsvReader(_)
-                                | bex_vm_types::RustPayload::CsvWriter(_)
-                                | bex_vm_types::RustPayload::ClassBuilder(_)
-                                | bex_vm_types::RustPayload::ChildProcess(_)
-                                | bex_vm_types::RustPayload::ReadPipe(_)
-                                | bex_vm_types::RustPayload::WritePipe(_)
-                                | bex_vm_types::RustPayload::WebSocket(_)
-                                | bex_vm_types::RustPayload::HttpBody(_)
-                                | bex_vm_types::RustPayload::SseStream(_)
-                                | bex_vm_types::RustPayload::HttpServer(_)
-                                | bex_vm_types::RustPayload::TlsKeys(_)
-                                | bex_vm_types::RustPayload::HostValue(_)
-                                | bex_vm_types::RustPayload::Prompt(_) => {
-                                    return panic("Value does not support structural hashing");
+                                bex_vm_types::RustPayload::SpanId(s) => {
+                                    framed(19, &hash_std(s).to_le_bytes())
+                                }
+                                bex_vm_types::RustPayload::HostValue(arc) => {
+                                    let addr = Arc::as_ptr(arc) as usize as u64;
+                                    framed(20, &addr.to_le_bytes())
+                                }
+                                bex_vm_types::RustPayload::CancelToken(arc) => {
+                                    let addr = Arc::as_ptr(arc) as usize as u64;
+                                    framed(21, &addr.to_le_bytes())
+                                }
+                                bex_vm_types::RustPayload::Prompt(p) => {
+                                    framed(22, &hash_std(&**p).to_le_bytes())
+                                }
+                                bex_vm_types::RustPayload::Regex(r) => {
+                                    framed(23, &hash_std(&**r).to_le_bytes())
+                                }
+                                bex_vm_types::RustPayload::CsvRecord(rec) => {
+                                    framed(24, &hash_std(&**rec).to_le_bytes())
+                                }
+                                _ => {
+                                    let type_tag = match vm.get_object(instance.class) {
+                                        Object::Class(c) => c.type_tag.as_i64(),
+                                        _ => 0,
+                                    };
+                                    let mut payload = [0u8; 16];
+                                    payload[..8].copy_from_slice(&type_tag.to_le_bytes());
+                                    payload[8..16].copy_from_slice(
+                                        &instance.cleaned.identity_id().to_le_bytes(),
+                                    );
+                                    framed(25, &payload)
                                 }
                             },
                             _ => return panic("Value does not support structural hashing"),

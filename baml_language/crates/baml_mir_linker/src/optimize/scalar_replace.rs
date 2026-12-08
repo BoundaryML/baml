@@ -116,13 +116,13 @@ impl TypeContext<TypeDefId> for LinkedTypeEnv<'_> {
         }
         // Unconditional structural language interfaces (`ToString`, `ToJson`,
         // `FromJson`, `Equals`) are implemented by every concrete type even
-        // without an explicit `impl` rule. Conditional ones (`Hash`, `Compare`)
+        // without an explicit `impl` rule. Conditional ones (`Compare`)
         // stay conservatively false here unless backed by an explicit impl rule.
         if req_args.is_empty()
             && req_assoc.is_empty()
             && let Some((_, td)) = self.type_defs.get(interface.name.as_usize())
             && let LocalTypeDecl::Interface(decl) = &td.decl
-            && let Some((kind, _)) = decl.structural_default
+            && let Some((kind, _)) = &decl.structural_default
             && !kind.is_conditional()
         {
             return true;

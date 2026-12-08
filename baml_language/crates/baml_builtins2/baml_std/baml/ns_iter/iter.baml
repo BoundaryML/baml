@@ -795,7 +795,7 @@ class ArrayIterator<T> {
 /// each pull. The caller must prevent writes during traversal; mutation can
 /// change which entries are visited. As with other iterators, pulls must be
 /// sequential, including across tasks.
-class MapIterator<K extends root.Hash & root.ops.Equals, V> {
+class MapIterator<K, V> {
     source: map<K, V>,
     index: int,
 
@@ -1562,7 +1562,7 @@ implement<T> Iterable for T[] {
     }
 }
 
-implement<K extends root.Hash & root.ops.Equals, V> Iterable for map<K, V> {
+implement<K, V> Iterable for map<K, V> {
     type Item = (K, V);
     type Error = never;
 

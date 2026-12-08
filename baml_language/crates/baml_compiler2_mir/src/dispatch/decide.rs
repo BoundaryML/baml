@@ -295,12 +295,12 @@ fn resolve_interface_method<'db>(
             })
         }
         ResolvedImplementation::StructuralDefault(kind) => {
-            let resolved = if method.as_str() == kind.primary_method() {
+            let resolved = if let Some(native_fn) = kind.native_function_for(method.as_str()) {
                 let func = baml_compiler2_hir_ty::callable::lang_function(
                     db,
                     baml_base::LangPackage::Baml,
                     &[],
-                    kind.native_function(),
+                    native_fn,
                 )?;
                 let frame = if kind.native_type_arg_count() == 0 {
                     Vec::new()

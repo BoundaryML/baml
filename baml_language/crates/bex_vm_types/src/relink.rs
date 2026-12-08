@@ -275,7 +275,9 @@ pub fn visit_object_operands(object: &mut crate::Object, visit: impl FnMut(Index
         Object::Interface(interface) => {
             let mut visit = visit;
             if let Some(default) = &mut interface.structural_default {
-                visit(IndexOperand::Object(&mut default.function));
+                for (_, func) in &mut default.methods {
+                    visit(IndexOperand::Object(func));
+                }
             }
             for method in &mut interface.methods {
                 if let Some(default) = &mut method.default {

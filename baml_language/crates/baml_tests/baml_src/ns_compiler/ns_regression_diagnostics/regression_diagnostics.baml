@@ -65,7 +65,7 @@ test "integer and hash-bounded generic map key annotations compile" {
         }
     ` });
     root.compiler.AssertCompiles({ "generic.baml": `
-        function passthrough<K extends baml.Hash, V>(items: map<K, V>) -> map<K, V> { items }
+        function passthrough<K, V>(items: map<K, V>) -> map<K, V> { items }
         function main() -> int { 0 }
     ` });
     root.compiler.AssertCompiles({ "alias.baml": `

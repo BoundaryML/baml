@@ -175,6 +175,7 @@ class CdTag {
 
 implement baml.ops.Equals for CdTag {
     function eq(self, other: Self) -> bool throws never { self.id == other.id }
+    function hash(self, state: baml.hash.Hasher) -> void throws never { self.id.hash(state) }
 }
 
 function cd_mk_tag(id: int, note: string) -> CdTag { CdTag { id: id, note: note } }
@@ -202,6 +203,7 @@ class CdNestedTag {
 
 implement baml.ops.Equals for CdNestedTag {
     function eq(self, other: Self) -> bool throws never { self.id == other.id }
+    function hash(self, state: baml.hash.Hasher) -> void throws never { self.id.hash(state) }
 }
 
 class CdWrapper {
@@ -237,6 +239,9 @@ class CdBox<T> {
 implement<T> baml.ops.Equals for CdBox<T> {
     function eq(self, other: Self) -> bool throws never {
         baml.ops.equals_equals(self.v, other.v)
+    }
+    function hash(self, state: baml.hash.Hasher) -> void throws never {
+        baml._hash_structural_default(self.v, state)
     }
 }
 
@@ -274,6 +279,7 @@ enum CdTotalEq {
 
 implement baml.ops.Equals for CdTotalEq {
     function eq(self, other: Self) -> bool throws never { true }
+    function hash(self, state: baml.hash.Hasher) -> void throws never { 0.hash(state) }
 }
 
 function cd_eq_diff_variants() -> bool { baml.ops.equals_equals(CdTotalEq.A, CdTotalEq.B) }
@@ -332,6 +338,7 @@ class CdMoney {
     cents: int
     implements baml.ops.Equals {
         function eq(self, other: Self) -> bool throws never { self.cents == other.cents }
+        function hash(self, state: baml.hash.Hasher) -> void throws never { self.cents.hash(state) }
     }
     implements baml.ops.Compare {
         function cmp(self, other: Self) -> baml.ops.Ordering throws never {
@@ -373,6 +380,7 @@ class CdOdd {
     n: int
     implements baml.ops.Equals {
         function eq(self, other: Self) -> bool throws never { self.n == other.n }
+        function hash(self, state: baml.hash.Hasher) -> void throws never { self.n.hash(state) }
     }
     implements baml.ops.Compare {
         function cmp(self, other: Self) -> baml.ops.Ordering throws never {
@@ -408,6 +416,7 @@ enum CdOrderedEnum {
 
 implement baml.ops.Equals for CdOrderedEnum {
     function eq(self, other: Self) -> bool throws never { false }
+    function hash(self, state: baml.hash.Hasher) -> void throws never { 0.hash(state) }
 }
 
 implement baml.ops.Compare for CdOrderedEnum {

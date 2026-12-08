@@ -838,7 +838,9 @@ fn visit_callable_refs(obj: &mut Object, visit: &mut impl FnMut(&mut HeapPtr)) {
         Object::Interface(interface) => {
             visit(&mut interface.owner);
             if let Some(default) = &mut interface.structural_default {
-                visit(&mut default.function_ptr);
+                for (_, ptr) in &mut default.method_ptrs {
+                    visit(ptr);
+                }
             }
             interface
                 .methods
@@ -1898,6 +1900,7 @@ mod tests {
             function: func_ptr,
             captures: Box::new([Value::object(captured), Value::int(7)]),
             captured_type_args: Box::new([]),
+            identity_id: bex_vm_types::IdentityId::new(),
         }));
 
         let roots = vec![closure_ptr];
@@ -2610,6 +2613,7 @@ mod tests {
             function: leaf_func,
             captures: Box::new([Value::object(leaf_for_closure_cap), Value::int(7)]),
             captured_type_args: Box::new([]),
+            identity_id: bex_vm_types::IdentityId::new(),
         }));
 
         // --- Container: Object::Cell ---

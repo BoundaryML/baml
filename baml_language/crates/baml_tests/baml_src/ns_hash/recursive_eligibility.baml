@@ -1,144 +1,91 @@
-function cycle_hash_source() -> string {
+function cycle_equals_source() -> string {
     `
         class CycleNode { child CycleBox<CycleNode>? }
         class CycleBox<T> { value T }
-        implement<T extends baml.Hash> baml.ops.Equals for CycleBox<T> {
-            function eq(self, other: unknown) -> bool throws never { true }
+        implement<T extends baml.ops.Equals> baml.ops.Equals for CycleBox<T> {
+            function eq(self, other: Self) -> bool throws never { true }
+            function hash(self, state: baml.hash.Hasher) -> void throws never { 0.hash(state) }
         }
     `
 }
 
-function conditional_hash_source() -> string {
+function conditional_equals_source() -> string {
     `
         interface Marker {}
         class Box<T> { value T }
         implement<T extends Marker> baml.ops.Equals for Box<T> {
-            function eq(self, other: unknown) -> bool throws never { true }
+            function eq(self, other: Self) -> bool throws never { true }
+            function hash(self, state: baml.hash.Hasher) -> void throws never { 0.hash(state) }
         }
     `
 }
 
-function specialized_hash_source() -> string {
+function specialized_equals_source() -> string {
     `
         class Box<T> { value T }
         implement baml.ops.Equals for Box<string> {
-            function eq(self, other: unknown) -> bool throws never { true }
+            function eq(self, other: Self) -> bool throws never { true }
+            function hash(self, state: baml.hash.Hasher) -> void throws never { 0.hash(state) }
         }
     `
 }
 
-test "recursive conditional Equals membership terminates without Hash" {
+test "recursive conditional Equals membership succeeds universally" {
     let package = reflect.Package.compile({
-        "main.baml": cycle_hash_source() + `
+        "main.baml": cycle_equals_source() + `
             function run() -> bool {
                 let value: unknown = CycleNode { child: null };
-                value is baml.Hash
+                value is baml.ops.Equals
             }
         `,
     });
     let run = package.get_function<() -> bool>("root.run");
-    assert.equal(run(), false)
+    assert.equal(run(), true)
 }
 
-test "recursive conditional Equals rejects static Hash and generic bounds" {
-    root.compiler.AssertHasMessage({
-        "main.baml": cycle_hash_source() + `
+test "recursive conditional Equals compiles with hash and Equals bounds" {
+    root.compiler.AssertCompiles({
+        "main.baml": cycle_equals_source() + `
+            function accept<T extends baml.ops.Equals>(value: T) -> void {}
             function run(value: CycleNode) -> void {
-                value.hash(baml.hash.DefaultHasher.new())
+                value.hash(baml.hash.DefaultHasher.new());
+                accept(value)
             }
         `,
-    }, "hash")
-    root.compiler.AssertHasMessage({
-        "main.baml": cycle_hash_source() + `
-            function accept<T extends baml.Hash>(value: T) -> void {}
-            function run(value: CycleNode) -> void { accept(value) }
-        `,
-    }, "Hash")
+    })
 }
 
-test "conditional Equals bounds do not permit implicit Hash" {
-    root.compiler.AssertHasMessage({
-        "main.baml": conditional_hash_source() + `
-            function run(value: Box<int>) -> void {
-                value.hash(baml.hash.DefaultHasher.new())
-            }
-        `,
-    }, "hash")
-    root.compiler.AssertHasMessage({
-        "main.baml": conditional_hash_source() + `
-            function run<T extends baml.Hash>(value: Box<T>) -> void {
-                value.hash(baml.hash.DefaultHasher.new())
-            }
-        `,
-    }, "hash")
-}
-
-test "proven explicit Hash overrides conditional Equals exclusion" {
-    let source = conditional_hash_source() + `
-        implement<T extends baml.Hash> baml.Hash for Box<T> {
-            function hash(self, state: baml.hash.Hasher) -> void throws never {
-                self.value.hash(state)
-            }
-        }
-        function feed<T extends baml.Hash>(value: Box<T>, state: baml.hash.Hasher) -> void {
-            value.hash(state)
-        }
-        function run() -> bool {
-            let state = baml.hash.DefaultHasher.new();
-            feed(Box<int> { value: 7 }, state)
-            let expected = baml.hash.DefaultHasher.new();
-            7.hash(expected)
-            state.finish() == expected.finish()
-        }
-    `;
-    root.compiler.AssertCompiles({ "main.baml": source })
-    let package = reflect.Package.compile({ "main.baml": source });
-    let run = package.get_function<() -> bool>("root.run");
-    assert.is_true(run())
-}
-
-test "specialized Equals excludes symbolic but not disjoint closed Hash" {
+test "conditional Equals falls back to universal structural default for non-matching instantiations" {
     root.compiler.AssertCompiles({
-        "main.baml": specialized_hash_source() + `
-            function run(value: Box<int>) -> void {
+        "main.baml": conditional_equals_source() + `
+            function run_int(value: Box<int>) -> void {
+                value.hash(baml.hash.DefaultHasher.new())
+            }
+            function run_generic<T>(value: Box<T>) -> void {
                 value.hash(baml.hash.DefaultHasher.new())
             }
         `,
     })
-    root.compiler.AssertHasMessage({
-        "main.baml": specialized_hash_source() + `
-            function run<T extends baml.Hash>(value: Box<T>) -> void {
-                value.hash(baml.hash.DefaultHasher.new())
-            }
-        `,
-    }, "hash")
 }
 
-test "specialized Equals excludes projected Hash receivers" {
+test "specialized Equals allows both disjoint closed and symbolic hash calls" {
     root.compiler.AssertCompiles({
-        "main.baml": `
-            class Box<T> { value T }
-            interface Source { type Item extends baml.Hash }
-            function run<T extends Source>(value: Box<T.Item>) -> void {
+        "main.baml": specialized_equals_source() + `
+            function run_int(value: Box<int>) -> void {
+                value.hash(baml.hash.DefaultHasher.new())
+            }
+            function run_generic<T>(value: Box<T>) -> void {
                 value.hash(baml.hash.DefaultHasher.new())
             }
         `,
     })
-    root.compiler.AssertHasMessage({
-        "main.baml": specialized_hash_source() + `
-            interface Source { type Item extends baml.Hash }
-            function run<T extends Source>(value: Box<T.Item>) -> void {
-                value.hash(baml.hash.DefaultHasher.new())
-            }
-        `,
-    }, "hash")
 }
 
-test "ordinary recursive classes and aliases retain Hash" {
+test "ordinary recursive classes and aliases retain Equals and hash" {
     let source = `
         class Node { child NodeAlias? }
         type NodeAlias = Node
-        function accept<T extends baml.Hash>(value: T, state: baml.hash.Hasher) -> void {
+        function accept<T extends baml.ops.Equals>(value: T, state: baml.hash.Hasher) -> void {
             value.hash(state)
         }
         function run() -> bool {
@@ -148,7 +95,7 @@ test "ordinary recursive classes and aliases retain Hash" {
             let expected = baml.hash.DefaultHasher.new();
             value.hash(expected)
             let erased: unknown = value;
-            (erased is baml.Hash) && state.finish() == expected.finish()
+            (erased is baml.ops.Equals) && state.finish() == expected.finish()
         }
     `;
     root.compiler.AssertCompiles({ "main.baml": source })

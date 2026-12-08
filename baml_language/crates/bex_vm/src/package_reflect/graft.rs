@@ -1453,7 +1453,11 @@ fn relocate(
         }
         Object::Interface(interface) => {
             if let Some(default) = &mut interface.structural_default {
-                default.function_ptr = image.objects[default.function.raw()];
+                default.method_ptrs = default
+                    .methods
+                    .iter()
+                    .map(|(m, idx)| (m.clone(), image.objects[idx.raw()]))
+                    .collect();
             }
             for method in &mut interface.methods {
                 if let Some(default) = method.default {

@@ -64,6 +64,9 @@ class TcRank {
         function eq(self, other: Self) -> bool throws never {
             self.rank == other.rank
         }
+        function hash(self, state: baml.hash.Hasher) -> void throws never {
+            self.rank.hash(state)
+        }
     }
     implements baml.ops.Compare {
         function cmp(self, other: Self) -> baml.ops.Ordering throws never {

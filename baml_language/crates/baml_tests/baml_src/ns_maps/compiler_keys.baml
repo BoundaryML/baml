@@ -1,9 +1,9 @@
-test "map compiler accepts hashable key types and bounded generic keys" {
+test "map compiler accepts all key types and unbounded generic keys" {
     root.compiler.AssertCompiles({
         "keys.baml": `
             enum Color { Red Blue }
             class Point { x: int }
-            function make<K extends baml.Hash, V>(key: K, value: V) -> map<K, V> throws never {
+            function make<K, V>(key: K, value: V) -> map<K, V> throws never {
                 let result: map<K, V> = {};
                 result[key] = value;
                 result
@@ -16,9 +16,10 @@ test "map compiler accepts hashable key types and bounded generic keys" {
                 let enums: map<Color, int> = make(color, 2);
                 let classes: map<Point, int> = make(point, 3);
                 let arrays: map<int[], int> = make([1, 2], 4);
+                let tuples: map<(int, string), int> = make((1, "a"), 5);
                 let optional: map<int?, int> = {};
-                optional[null] = 5;
-                booleans[true] + enums[color] + classes[point] + arrays[[1, 2]] + optional[null]
+                optional[null] = 6;
+                booleans[true] + enums[color] + classes[point] + arrays[[1, 2]] + tuples[(1, "a")] + optional[null]
             }
         `,
     })
@@ -62,15 +63,13 @@ test "map compiler accepts literal and computed keys" {
     })
 }
 
-test "map compiler accepts explicit hash consistent with custom equals" {
+test "map compiler accepts custom Equals with matching eq and hash" {
     root.compiler.AssertCompiles({
         "custom.baml": `
             class Key {
                 value: int,
                 implements baml.ops.Equals {
                     function eq(self, other: Key) -> bool throws never { self.value == other.value }
-                }
-                implements baml.Hash {
                     function hash(self, state: baml.hash.Hasher) -> void throws never {
                         self.value.hash(state)
                     }
@@ -85,19 +84,19 @@ test "map compiler accepts explicit hash consistent with custom equals" {
     })
 }
 
-test "map compiler rejects keys without hash evidence" {
-    for (let key_type in ["unknown", "(int) -> int", "reflect.Type", "T"]) {
-        root.compiler.AssertHasMessage({
-            "rejected.baml": `
-                function bad<T>(values: map<${key_type}, int>) -> int throws never {
+test "map compiler accepts previously restricted key types universally" {
+    for (let key_type in ["unknown", "(int) -> int throws never", "reflect.Type", "T", "(int, int)"]) {
+        root.compiler.AssertCompiles({
+            "universal.baml": `
+                function good<T>(values: map<${key_type}, int>) -> int throws never {
                     values.length()
                 }
             `,
-        }, "Hash")
+        })
     }
 }
 
-test "map compiler rejects custom equality without matching hash" {
+test "map compiler rejects custom Equals missing hash via interface completeness" {
     let declaration = `
         class Key {
             value: int,
@@ -107,25 +106,8 @@ test "map compiler rejects custom equality without matching hash" {
         }
     `;
     root.compiler.AssertHasMessage({
-        "annotation.baml": declaration + `
+        "missing_hash.baml": declaration + `
             function bad(values: map<Key, int>) -> int throws never { values.length() }
         `,
-    }, "Hash");
-    root.compiler.AssertHasMessage({
-        "inferred.baml": declaration + `
-            function bad(key: Key) -> int throws never {
-                let values = {(key): 1};
-                values.length()
-            }
-        `,
-    }, "Hash");
-    root.compiler.AssertHasMessage({
-        "empty.baml": declaration + `
-            function bad(key: Key) -> int throws never {
-                let values = {};
-                values[key] = 1;
-                values.length()
-            }
-        `,
-    }, "Hash")
+    }, "hash")
 }

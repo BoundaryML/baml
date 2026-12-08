@@ -73,12 +73,14 @@ pub const RUST_INSTANCE_TYPE_ARGS_OFFSET: usize = offset_of!(RustInstanceObject,
 pub const RUST_INSTANCE_TYPE_TAG_OFFSET: usize = offset_of!(RustInstanceObject, type_tag);
 pub const RUST_INSTANCE_CLASS_OFFSET: usize = offset_of!(RustInstanceObject, class);
 pub const RUST_INSTANCE_PAYLOAD_OFFSET: usize = offset_of!(RustInstanceObject, payload);
+pub const RUST_INSTANCE_IDENTITY_ID_OFFSET: usize = offset_of!(RustInstanceObject, identity_id);
 
 const _: () = assert!(RUST_INSTANCE_TYPE_ARGS_OFFSET == 2);
 const _: () = assert!(RUST_INSTANCE_TYPE_TAG_OFFSET == 8);
 const _: () = assert!(RUST_INSTANCE_CLASS_OFFSET == 16);
 const _: () = assert!(RUST_INSTANCE_PAYLOAD_OFFSET == 24);
-const _: () = assert!(RUST_INSTANCE_SLOTS_OFFSET == 40);
+const _: () = assert!(RUST_INSTANCE_IDENTITY_ID_OFFSET == 40);
+const _: () = assert!(RUST_INSTANCE_SLOTS_OFFSET == 48);
 
 // ============================================================================
 // ClassObject & EnumVariantObject
@@ -269,12 +271,14 @@ pub const CALLABLE_ENTRY_OFFSET: usize = 8;
 pub const CLOSURE_LAYOUT_OFFSET: usize = offset_of!(ClosureObject, layout);
 pub const CLOSURE_ENTRY_OFFSET: usize = offset_of!(ClosureObject, entry);
 pub const CLOSURE_FUNCTION_OFFSET: usize = offset_of!(ClosureObject, function);
+pub const CLOSURE_IDENTITY_ID_OFFSET: usize = offset_of!(ClosureObject, identity_id);
 pub const CLOSURE_CAPTURE_SIZE: usize = size_of::<ClosureCapture>();
 
 const _: () = assert!(CLOSURE_LAYOUT_OFFSET == 2);
 const _: () = assert!(CLOSURE_ENTRY_OFFSET == CALLABLE_ENTRY_OFFSET);
 const _: () = assert!(CLOSURE_FUNCTION_OFFSET == 16);
-const _: () = assert!(CLOSURE_CAPTURES_OFFSET == 24);
+const _: () = assert!(CLOSURE_IDENTITY_ID_OFFSET == 24);
+const _: () = assert!(CLOSURE_CAPTURES_OFFSET == 32);
 const _: () = assert!(CLOSURE_CAPTURE_SIZE == 8);
 
 pub const BOUND_METHOD_LAYOUT_OFFSET: usize = offset_of!(BoundMethodObject, layout);

@@ -49,9 +49,20 @@ interface Equals {
     /// [`Eq`](https://doc.rust-lang.org/std/cmp/trait.Eq.html), not
     /// `PartialEq`: the `float` impl keeps the law by making `NaN` equal to
     /// itself rather than agreeing with IEEE.
-    function eq(self, other: Self) -> bool throws never {
-        root._equals_structural_default(self, other)
-    }
+    ///
+    /// Every type receives a universal default implementation unless an
+    /// explicit `implements baml.ops.Equals` block is written; an explicit
+    /// block must provide both `eq` and `hash` so they stay in agreement.
+    function eq(self, other: Self) -> bool throws never;
+
+    /// Feeds `self` into `state`.
+    ///
+    /// Equal values must feed equivalent hash input into the same initial
+    /// hasher state (`a == b` implies `hash(a) == hash(b)`). Cyclic structural
+    /// values panic; repeated references to an acyclic value are hashed by
+    /// value.
+    function hash(self, state: root.hash.Hasher) -> void throws never;
+
     /// Whether `self` and `other` differ. Defaults to `!self.eq(other)`.
     ///
     /// Override this only to compute the answer more directly; an override that
@@ -210,6 +221,9 @@ implement Equals for int {
     function eq(self, other: Self) -> bool throws never {
         self == other
     }
+    function hash(self, state: root.hash.Hasher) -> void throws never {
+        root._hash_structural_default(self, state)
+    }
 }
 
 implement Compare for int {
@@ -227,6 +241,9 @@ implement Compare for int {
 implement Equals for bigint {
     function eq(self, other: Self) -> bool throws never {
         self == other
+    }
+    function hash(self, state: root.hash.Hasher) -> void throws never {
+        root._hash_structural_default(self, state)
     }
 }
 
@@ -247,6 +264,9 @@ implement Compare for bigint {
 implement Equals for float {
     function eq(self, other: Self) -> bool throws never {
         self == other
+    }
+    function hash(self, state: root.hash.Hasher) -> void throws never {
+        root._hash_structural_default(self, state)
     }
 }
 
@@ -282,6 +302,9 @@ implement Equals for bool {
     function eq(self, other: Self) -> bool throws never {
         self == other
     }
+    function hash(self, state: root.hash.Hasher) -> void throws never {
+        root._hash_structural_default(self, state)
+    }
 }
 
 implement Compare for bool {
@@ -299,6 +322,9 @@ implement Equals for null {
     function eq(self, other: Self) -> bool throws never {
         true
     }
+    function hash(self, state: root.hash.Hasher) -> void throws never {
+        root._hash_structural_default(self, state)
+    }
     function neq(self, other: Self) -> bool throws never {
         false
     }
@@ -307,6 +333,9 @@ implement Equals for null {
 implement Equals for string {
     function eq(self, other: Self) -> bool throws never {
         self == other
+    }
+    function hash(self, state: root.hash.Hasher) -> void throws never {
+        root._hash_structural_default(self, state)
     }
 }
 
@@ -327,21 +356,30 @@ implement Equals for uint8array {
     function eq(self, other: Self) -> bool throws never {
         self._eq(other)
     }
+    function hash(self, state: root.hash.Hasher) -> void throws never {
+        root._hash_structural_default(self, state)
+    }
 }
 
 // Containers implement `Equals` for *all* element types (unbounded), comparing
 // element-wise with the broad `==` (`baml.ops.equals_equals`) rather than the
 // element `Equals.eq`. This is sound because `==` is total — it always produces a
 // result for operands of the same type — and `self`/`other` are the same container
-// type here. It also lets `T[]`/`map<string, V>` satisfy `Equals` bounds for any `T`/`V`.
+// type here. It also lets `T[]`/`map<K, V>` satisfy `Equals` bounds for any `T`/`K`/`V`.
 implement<T> Equals for T[] {
     function eq(self, other: Self) -> bool throws never {
         root.ops.equals_equals(self, other)
     }
+    function hash(self, state: root.hash.Hasher) -> void throws never {
+        root._hash_structural_default(self, state)
+    }
 }
 
-implement<V> Equals for map<string, V> {
+implement<K, V> Equals for map<K, V> {
     function eq(self, other: Self) -> bool throws never {
         root.ops.equals_equals(self, other)
+    }
+    function hash(self, state: root.hash.Hasher) -> void throws never {
+        root._hash_structural_default(self, state)
     }
 }

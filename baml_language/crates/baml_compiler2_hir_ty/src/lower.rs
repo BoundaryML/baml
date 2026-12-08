@@ -445,7 +445,7 @@ impl<'db> LowerCtx<'db> {
             }
             TypeRefKind::List { inner } => LoweringTy::list(self.lower_type_ref(store, *inner)),
             TypeRefKind::Map { key, value } => LoweringTy::Map {
-                key: Box::new(self.checked_map_key(self.lower_type_ref(store, *key))),
+                key: Box::new(self.lower_type_ref(store, *key)),
                 value: Box::new(self.lower_type_ref(store, *value)),
             },
             TypeRefKind::Union { variants } => LoweringTy::union(
@@ -749,26 +749,6 @@ impl<'db> LowerCtx<'db> {
                 .map(materialize),
             _ => None,
         }
-    }
-
-    /// Inference holes are checked after solving; written keys must prove
-    /// `Hash` through their structural implementation or the enclosing bounds.
-    fn checked_map_key(&self, key: LoweringTy) -> LoweringTy {
-        if self.diags.is_none() || key.contains_hole() || key.contains_error() {
-            return key;
-        }
-        let facts = crate::facts::Facts::with_bounds(self.db, self.plain_bounds_env());
-        if !crate::interfaces::map_key_is_hashable(self.db, &facts, &reject_holes(&key)) {
-            if let (Some(diags), Some(type_ref)) = (&self.diags, self.current_ref.get()) {
-                diags.borrow_mut().push(LoweringDiag {
-                    type_ref,
-                    kind: LoweringDiagKind::InvalidMapKey {
-                        key: reject_holes(&key),
-                    },
-                });
-            }
-        }
-        key
     }
 
     // -- Path resolution -------------------------------------------------------
@@ -1131,18 +1111,7 @@ impl<'db> LowerCtx<'db> {
                 self.record_arity(short, args.len(), data.generic_params.len());
                 enforce_arity(&mut args, data.generic_params.len());
                 let qtn = self.qualify(def, short);
-                let ty =
-                    class_lowering_ty(baml_compiler2_hir::package::lang_roots(self.db), qtn, args);
-                // The `baml.Map<K, V>` spelling bridges to the structural
-                // map (B-1080), so it gets the same key validation as the
-                // `map<k, v>` syntax.
-                if let LoweringTy::Map { key, value } = ty {
-                    return LoweringTy::Map {
-                        key: Box::new(self.checked_map_key(*key)),
-                        value,
-                    };
-                }
-                ty
+                class_lowering_ty(baml_compiler2_hir::package::lang_roots(self.db), qtn, args)
             }
             Definition::Interface(interface_loc) => {
                 let data = baml_compiler2_hir::item_data::interface_data(self.db, interface_loc);
@@ -1287,18 +1256,7 @@ impl<'db> LowerCtx<'db> {
                 // `baml.future.Future`) are a property of the SPELLING, so a
                 // mounted `baml` must lower it identically to a source-visible
                 // one.
-                let ty =
-                    class_lowering_ty(baml_compiler2_hir::package::lang_roots(self.db), qtn, args);
-                // The `baml.Map<K, V>` spelling bridges to the structural
-                // map, so it gets the same key validation as the
-                // `map<k, v>` syntax.
-                if let LoweringTy::Map { key, value } = ty {
-                    return LoweringTy::Map {
-                        key: Box::new(self.checked_map_key(*key)),
-                        value,
-                    };
-                }
-                ty
+                class_lowering_ty(baml_compiler2_hir::package::lang_roots(self.db), qtn, args)
             }
             ExportedType::Enum { qtn, .. } => {
                 self.record_arity(short, args.len(), 0);

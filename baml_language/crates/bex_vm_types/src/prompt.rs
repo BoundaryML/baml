@@ -35,6 +35,94 @@ pub enum PromptAstSimple {
     Multiple(Vec<std::sync::Arc<PromptAstSimple>>),
 }
 
+fn hash_serde_json<H: std::hash::Hasher>(val: &serde_json::Value, state: &mut H) {
+    use std::hash::Hash as _;
+    match val {
+        serde_json::Value::Null => 0u8.hash(state),
+        serde_json::Value::Bool(b) => {
+            1u8.hash(state);
+            b.hash(state);
+        }
+        serde_json::Value::Number(n) => {
+            2u8.hash(state);
+            n.to_string().hash(state);
+        }
+        serde_json::Value::String(s) => {
+            3u8.hash(state);
+            s.hash(state);
+        }
+        serde_json::Value::Array(arr) => {
+            4u8.hash(state);
+            arr.len().hash(state);
+            for elem in arr {
+                hash_serde_json(elem, state);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            5u8.hash(state);
+            map.len().hash(state);
+            for (k, v) in map {
+                k.hash(state);
+                hash_serde_json(v, state);
+            }
+        }
+    }
+}
+
+impl std::hash::Hash for PromptAstSimple {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        match self {
+            Self::String(s) => {
+                0u8.hash(state);
+                s.hash(state);
+            }
+            Self::Media(m) => {
+                1u8.hash(state);
+                m.hash(state);
+            }
+            Self::CacheDelimiter(v) => {
+                2u8.hash(state);
+                hash_serde_json(v, state);
+            }
+            Self::Multiple(items) => {
+                3u8.hash(state);
+                items.len().hash(state);
+                for item in items {
+                    item.hash(state);
+                }
+            }
+        }
+    }
+}
+
+impl std::hash::Hash for PromptAst {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        match self {
+            Self::Simple(s) => {
+                0u8.hash(state);
+                s.hash(state);
+            }
+            Self::Message {
+                role,
+                content,
+                metadata,
+            } => {
+                1u8.hash(state);
+                role.hash(state);
+                content.hash(state);
+                hash_serde_json(metadata, state);
+            }
+            Self::Vec(items) => {
+                2u8.hash(state);
+                items.len().hash(state);
+                for item in items {
+                    item.hash(state);
+                }
+            }
+        }
+    }
+}
+
 impl PromptAst {
     // ensures no vec of vecs; preserves document order when flattening nested Vec.
     pub fn merge_adjacent(self: std::sync::Arc<Self>) -> std::sync::Arc<Self> {
