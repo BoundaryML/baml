@@ -4,7 +4,7 @@
 //! with every feature and with none.
 //!
 //! The project holds what broke or could break generated code: parameter
-//! names the generator also uses (`w`, `r`, its own `__baml_arg` prefix),
+//! names like the generator's own (`w`, `r`, `__w`, `__baml_call_options`),
 //! Rust keywords, root functions named like the native crate root's own
 //! items (`library_path`, `init_with_path`, ...), deep and recursive classes,
 //! a boxed alias field, every kind of union (literals, classes, lists,
@@ -39,7 +39,7 @@ const SOURCES: &[(&str, &str)] = &[
         r#"
 function f(w: int) -> int { w }
 function g(r: string, w: Boom) -> string { r }
-function prefix(__baml_arg_0: int, w: int, r: int) -> int { w }
+function prefix(__baml_arg_0: int, w: int, r: int, __w: int, __r: int, __baml_call_options: int, __error: int, __w_: int) -> int { w }
 function named_w(ww: int, r: string, error: bool, item: int, value: int, some: int, set: int) -> int { ww }
 function named_options(options: int, control: int, baml: int) -> int { options }
 function move_param(move: int, loop: int, ref: int) -> int { move }

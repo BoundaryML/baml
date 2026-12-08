@@ -195,29 +195,29 @@ fn class_codec_is_straight_line_in_field_order() {
     assert!(
         lib.contains(&flat(
             "impl ::baml_bridge::codec::Encode for Person {
-            fn encode(&self, w: &mut ::baml_bridge::Writer<'_>) {
-                if !w.enter() { return; }
-                w.str(&self.name);
-                w.i64(self.age);
+            fn encode(&self, __w: &mut ::baml_bridge::Writer<'_>) {
+                if !__w.enter() { return; }
+                __w.str(&self.name);
+                __w.i64(self.age);
                 match &self.nick {
-                    ::std::option::Option::Some(__some) => { w.bool(true); w.str(__some); }
-                    ::std::option::Option::None => w.bool(false),
+                    ::std::option::Option::Some(__some) => { __w.bool(true); __w.str(__some); }
+                    ::std::option::Option::None => __w.bool(false),
                 }
-                w.count(self.tags.len());
-                for __item in self.tags.iter() { w.str(__item); }
-                w.leave();
+                __w.count(self.tags.len());
+                for __item in self.tags.iter() { __w.str(__item); }
+                __w.leave();
             }
         }"
         )),
         "{lib}"
     );
     assert!(lib.contains(&flat(
-        "Self { name: r.string()?, age: r.i64()?,
-                nick: if r.bool()? { ::std::option::Option::Some(r.string()?) } else { ::std::option::Option::None },"
+        "Self { name: __r.string()?, age: __r.i64()?,
+                nick: if __r.bool()? { ::std::option::Option::Some(__r.string()?) } else { ::std::option::Option::None },"
     )), "{lib}");
     // Self-describing: tag 10, the library's id of type number 0.
     assert!(lib.contains(&flat(
-        "w.u8(::baml_bridge::tag::INSTANCE); let __id = w.type_id(0usize); w.u32(__id);"
+        "__w.u8(::baml_bridge::tag::INSTANCE); let __id = __w.type_id(0usize); __w.u32(__id);"
     )));
 }
 
@@ -237,9 +237,12 @@ fn function_bodies_call_the_library_by_number_with_a_checked_shape() {
     )));
     assert!(lib.contains(&flat("pub async fn birthday(")));
     assert!(lib.contains(&flat(".call(0usize, ::baml_bridge::CallOptions::new(),")));
-    assert!(lib.contains(&flat(
-        "|r: &mut ::baml_bridge::Reader<'_>| ::baml_bridge::codec::Decode::decode(r),"
-    )));
+    assert!(
+        lib.contains(&flat(
+            "|__r: &mut ::baml_bridge::Reader<'_>| ::baml_bridge::codec::Decode::decode(__r,),"
+        )),
+        "{lib}"
+    );
     let native = flat(text(&generated, "src/_native.rs"));
     assert!(
         native.contains(&flat(
@@ -291,10 +294,10 @@ fn unknown_crosses_as_a_dynamic_value() {
         "{lib}"
     );
     assert!(lib.contains(&flat("-> ::std::result::Result<::baml_bridge::Value,")));
-    assert!(lib.contains(&flat("let __baml_arg_x = &x;")));
-    assert!(lib.contains(&flat("::baml_bridge::encode_dynamic(__baml_arg_x, w);")));
+    assert!(lib.contains(&flat("let x = &x;")));
+    assert!(lib.contains(&flat("::baml_bridge::encode_dynamic(x, __w);")));
     assert!(lib.contains(&flat(
-        "|r: &mut ::baml_bridge::Reader<'_>| ::baml_bridge::decode_dynamic(r),"
+        "|__r: &mut ::baml_bridge::Reader<'_>| ::baml_bridge::decode_dynamic(__r),"
     )));
 }
 
@@ -312,9 +315,9 @@ fn union_parameters_name_their_member_and_are_read_by_index() {
     // tag 16, its index, its typed value.
     assert!(
         lib.contains(&flat(
-            "w.u8(::baml_bridge::tag::MEMBER);
-            w.u32(::baml_bridge::codec::EncodeMember::member(self));
-            ::baml_bridge::codec::EncodeMember::encode_member_value(self, w);"
+            "__w.u8(::baml_bridge::tag::MEMBER);
+            __w.u32(::baml_bridge::codec::EncodeMember::member(self));
+            ::baml_bridge::codec::EncodeMember::encode_member_value(self, __w);"
         )),
         "{lib}"
     );
@@ -326,12 +329,12 @@ fn union_parameters_name_their_member_and_are_read_by_index() {
     );
     assert!(
         lib.contains(&flat(
-            "match self { Self::Int(__value) => { w.i64(*__value); } Self::String(__value) => { w.str(__value); } }"
+            "match self { Self::Int(__value) => { __w.i64(*__value); } Self::String(__value) => { __w.str(__value); } }"
         )),
         "{lib}"
     );
     assert!(lib.contains(&flat(
-        "0u32 => Self::Int(r.i64()?), 1u32 => Self::String(r.string()?),"
+        "0u32 => Self::Int(__r.i64()?), 1u32 => Self::String(__r.string()?),"
     )));
 }
 
@@ -445,7 +448,7 @@ fn handle_classes_and_methods_are_generated() {
         lib.contains(&flat("pub struct Socket(::baml_bridge::Handle);")),
         "{lib}"
     );
-    assert!(lib.contains(&flat("w.handle(&self.0);")), "{lib}");
+    assert!(lib.contains(&flat("__w.handle(&self.0);")), "{lib}");
     assert!(lib.contains(&flat("pub fn fd_sync(&self")), "{lib}");
     assert!(lib.contains(&flat("pub fn zero_sync(")), "{lib}");
     let native = flat(text(&generated, "src/_native.rs"));
@@ -469,9 +472,9 @@ fn default_backend_output_is_unchanged() {
 
 #[test]
 fn generated_locals_never_shadow_a_parameter() {
-    // `w` is the writer's name inside the argument closure: a parameter
-    // named `w` (or `r`, or one that starts with the generator's prefix) is
-    // bound to a generator-owned local before the closure.
+    // The generator's names in the closures carry the `__` prefix, so a
+    // parameter named `w` or `r` is used under its own name; one that starts
+    // with `__` is bound under that name with `_` appended.
     let f = name("user", &[], "f");
     let mut pool = SymbolPool::new();
     pool.insert(
@@ -489,18 +492,12 @@ fn generated_locals_never_shadow_a_parameter() {
     let lib = flat(text(&generate(&pool), "src/lib.rs"));
     assert!(
         lib.contains(&flat(
-            "let __baml_arg___w = &w; let __baml_arg___r = &r; let __baml_arg_____baml_arg_0 = &__baml_arg_0;"
+            "let w = &w; let r = &r; let __baml_arg_0_ = &__baml_arg_0;"
         )),
         "{lib}"
     );
-    assert!(
-        lib.contains(&flat("w.present(); w.i64(*__baml_arg___w);")),
-        "{lib}"
-    );
-    assert!(
-        lib.contains(&flat("w.present(); w.str(__baml_arg___r);")),
-        "{lib}"
-    );
+    assert!(lib.contains(&flat("__w.present(); __w.i64(*w);")), "{lib}");
+    assert!(lib.contains(&flat("__w.present(); __w.str(r);")), "{lib}");
 }
 
 #[test]
@@ -639,8 +636,8 @@ fn a_skipped_alias_is_named_as_skipped_not_recursive() {
     let reason = generated
         .warnings
         .iter()
-        .find(|w| w.fqn.ends_with("takes_g"))
-        .map(|w| w.reason.clone())
+        .find(|__w| __w.fqn.ends_with("takes_g"))
+        .map(|__w| __w.reason.clone())
         .unwrap_or_else(|| panic!("no skip for takes_g: {:?}", generated.warnings));
     assert!(reason.contains("references skipped type `"), "{reason}");
     assert!(!reason.contains("recursive"), "{reason}");
@@ -683,19 +680,19 @@ fn a_union_behind_an_alias_is_flattened_like_the_library() {
         generated
             .warnings
             .iter()
-            .map(|w| (&w.fqn, &w.reason))
+            .map(|__w| (&__w.fqn, &__w.reason))
             .collect::<Vec<_>>()
     );
     // The two-member Rust enum reads the library's three indexes.
     let lib = flat(text(&generated, "src/lib.rs"));
     for i in 0..2 {
         assert!(lib.contains(&flat(&format!(
-            "{i}u32 => {{ Self::AB(<crate::AB as ::baml_bridge::codec::DecodeMember>::decode_member({i}u32, r,)?,) }}"
+            "{i}u32 => {{ Self::AB(<crate::AB as ::baml_bridge::codec::DecodeMember>::decode_member({i}u32, __r,)?,) }}"
         ))), "{lib}");
     }
     assert!(
         lib.contains(&flat(
-            "2u32 => Self::C(::baml_bridge::codec::Decode::decode(r)?)"
+            "2u32 => Self::C(::baml_bridge::codec::Decode::decode(__r)?)"
         )),
         "{lib}"
     );
@@ -714,7 +711,10 @@ fn a_union_of_two_lists_names_its_member() {
     pool.insert(g.clone(), Symbol::Function(function(&g, vec![], union)));
     let generated = generate(&pool);
     assert!(
-        !generated.warnings.iter().any(|w| w.fqn.ends_with("lists")),
+        !generated
+            .warnings
+            .iter()
+            .any(|__w| __w.fqn.ends_with("lists")),
         "{:?}",
         generated.warnings
     );
@@ -723,7 +723,7 @@ fn a_union_of_two_lists_names_its_member() {
     assert!(lib.contains("pubfnmake_lists_sync"), "{lib}");
     // Host to library the member is named: tag 16 and its index.
     assert!(
-        lib.contains(&flat("w.u8(::baml_bridge::tag::MEMBER);")),
+        lib.contains(&flat("__w.u8(::baml_bridge::tag::MEMBER);")),
         "{lib}"
     );
     assert!(
@@ -765,7 +765,7 @@ fn a_union_with_a_nullable_member_carries_its_own_presence_byte() {
         generated
             .warnings
             .iter()
-            .all(|w| w.fqn.rsplit('.').next() != Some("f")),
+            .all(|__w| __w.fqn.rsplit('.').next() != Some("f")),
         "{:?}",
         generated.warnings
     );
@@ -773,18 +773,18 @@ fn a_union_with_a_nullable_member_carries_its_own_presence_byte() {
     // Decode: the presence byte, then a flat member index; the null is
     // `OIS(None)`, the nested union's members decode through `NullableUnion`.
     assert!(lib.contains(&flat(
-        "if r.bool()? { let __index = r.u32()?; <Self as ::baml_bridge::codec::DecodeMember>::decode_member(__index, r) } else { ::std::result::Result::Ok(Self::OIS(::std::option::Option::None)) }"
+        "if __r.bool()? { let __index = __r.u32()?; <Self as ::baml_bridge::codec::DecodeMember>::decode_member(__index, __r) } else { ::std::result::Result::Ok(Self::OIS(::std::option::Option::None)) }"
     )), "{lib}");
     for i in 0..2 {
         assert!(lib.contains(&flat(&format!(
-            "<<crate::OIS as ::baml_bridge::codec::NullableUnion>::Inner as ::baml_bridge::codec::DecodeMember>::decode_member({i}u32, r,)?"
+            "<<crate::OIS as ::baml_bridge::codec::NullableUnion>::Inner as ::baml_bridge::codec::DecodeMember>::decode_member({i}u32, __r,)?"
         ))), "{lib}");
     }
     // Encode: `OIS(None)` is the absent value; a present one names its
     // member after the presence byte.
     assert!(
         lib.contains(&flat(
-            "if ::baml_bridge::codec::Nullable::is_null(self) { w.bool(false); } else { w.bool(true); w.u8(::baml_bridge::tag::MEMBER);"
+            "if ::baml_bridge::codec::Nullable::is_null(self) { __w.bool(false); } else { __w.bool(true); __w.u8(::baml_bridge::tag::MEMBER);"
         )),
         "{lib}"
     );
@@ -849,11 +849,11 @@ fn bigint_literals_are_literal_types_and_are_checked_on_the_host() {
         "{native}"
     );
     let lib = flat(text(&generated, "src/lib.rs"));
-    assert!(lib.contains(&flat("w.invalid(\"5n\");")), "{lib}");
-    assert!(lib.contains(&flat("w.bigint(__baml_arg_x);")), "{lib}");
+    assert!(lib.contains(&flat("__w.invalid(\"5n\");")), "{lib}");
+    assert!(lib.contains(&flat("__w.bigint(x);")), "{lib}");
     // The result's value is checked too.
     assert!(
-        lib.contains(&flat("let __value = r.bigint()?; if __value != <::baml_bridge::BigInt as ::std::str::FromStr>::from_str(\"5\").unwrap_or_default() {")),
+        lib.contains(&flat("let __value = __r.bigint()?; if __value != <::baml_bridge::BigInt as ::std::str::FromStr>::from_str(\"5\").unwrap_or_default() {")),
         "{lib}"
     );
 }
@@ -942,8 +942,8 @@ fn a_member_repeated_through_an_alias_is_listed_once() {
     let lib = flat(text(&generated, "src/lib.rs"));
     // Both indexes go to `A1`; the later `bool` arm decodes none.
     assert!(lib.contains(&flat(
-        "1u32 => { Self::A1(<crate::A1 as ::baml_bridge::codec::DecodeMember>::decode_member(1u32, r,)?,) } \
-         index => { return ::std::result::Result::Err(::baml_bridge::DecodeError::InvalidUnionOptionIndex { union: \"A1OrBool\""
+        "1u32 => { Self::A1(<crate::A1 as ::baml_bridge::codec::DecodeMember>::decode_member(1u32, __r,)?,) } \
+         __index => { return ::std::result::Result::Err(::baml_bridge::DecodeError::InvalidUnionOptionIndex { union: \"A1OrBool\""
     )), "{lib}");
 }
 
