@@ -10,8 +10,8 @@ use baml_type::{
     type_kind::TypeKind,
 };
 use bex2_abi::{
-    OSWorker, TAG_OBJ_GENERIC, enum_variant_to_value, instance_slots_ptr, tuple_data_ptr,
-    value_as_raw_ptr, value_layout,
+    OSWorker, enum_variant_to_value, instance_slots_ptr, tuple_data_ptr, value_as_raw_ptr,
+    value_layout,
 };
 use bex2_heap_types::{
     ClassKind, EnumVariantObject, InstanceObject, Object, ObjectLayout, ThinPtr, TupleObject,
@@ -287,7 +287,7 @@ pub unsafe extern "C" fn reflect_class_fields(
         let fhead = unsafe { TypeHead::new(*fcls_ref.type_tag(), field_cls.cast::<Object>()) };
         w.alloc_type(None, RealizedTy::Class(fhead, Box::new([])))
     };
-    let arr = w.alloc_array_val(field_specs.len(), Some(elem_ty));
+    let arr = w.alloc_array_val(field_specs.len(), elem_ty);
     let r_arr = w.push_root(arr);
 
     for spec in field_specs {
@@ -719,7 +719,7 @@ pub unsafe extern "C" fn reflect_enum_values(
         let vhead = unsafe { TypeHead::new(*vcls_ref.type_tag(), val_cls.cast::<Object>()) };
         w.alloc_type(None, RealizedTy::Class(vhead, Box::new([])))
     };
-    let arr = w.alloc_array_val(specs.len(), Some(elem_ty));
+    let arr = w.alloc_array_val(specs.len(), elem_ty);
     let r_arr = w.push_root(arr);
 
     for spec in specs {
@@ -830,7 +830,7 @@ pub unsafe extern "C" fn reflect_union_member_types(
     };
     let mark = w.root_mark();
     let type_elem_ty = w.sentinels().type_type;
-    let arr = w.alloc_array_val(members.len(), Some(type_elem_ty));
+    let arr = w.alloc_array_val(members.len(), type_elem_ty);
     let r_arr = w.push_root(arr);
     for m in members {
         let iter_mark = w.root_mark();
@@ -898,7 +898,13 @@ pub unsafe extern "C" fn reflect_literal_value(
             Literal::Int(n) => Value::int(n),
             Literal::Bool(b) => Value::boolean(b),
             Literal::Bigint(bi) => alloc_num_bigint(w, &bi),
-            Literal::Float(s) => Value::float(s.parse().expect("valid float literal")),
+            Literal::Float(s) => match s.parse::<f64>() {
+                Ok(f) => Value::float(f),
+                Err(_) => {
+                    crate::reflect::throw_user_panic(w, &format!("invalid float literal: `{s}`"));
+                    return;
+                }
+            },
         },
         RealizedTy::EnumVariant(head, vname) => {
             let en_ptr = as_enum_ptr(head).expect("EnumVariant head must point to EnumObject");
@@ -1056,7 +1062,7 @@ pub unsafe extern "C" fn reflect_function_params(
         let phead = unsafe { TypeHead::new(*pcls_ref.type_tag(), param_cls.cast::<Object>()) };
         w.alloc_type(None, RealizedTy::Class(phead, Box::new([])))
     };
-    let arr = w.alloc_array_val(params.len(), Some(elem_ty));
+    let arr = w.alloc_array_val(params.len(), elem_ty);
     let r_arr = w.push_root(arr);
 
     for p in params {
@@ -1210,8 +1216,7 @@ pub unsafe extern "C" fn reflect_tuple_instantiate(
             (tptr, w.get_root(vr))
         })
         .collect();
-    let tup = w.alloc_tuple_typed(&pairs);
-    let tup_val = unsafe { Value::object(TAG_OBJ_GENERIC, tup.cast::<Object>()) };
+    let tup_val = w.alloc_tuple_val(&pairs);
     w.pop_roots_to(mark);
 
     if !out.is_null() {
@@ -1282,7 +1287,7 @@ pub unsafe extern "C" fn reflect_tuple_element_types(
     };
     let mark = w.root_mark();
     let type_elem_ty = w.sentinels().type_type;
-    let arr = w.alloc_array_val(elems.len(), Some(type_elem_ty));
+    let arr = w.alloc_array_val(elems.len(), type_elem_ty);
     let r_arr = w.push_root(arr);
     for ety in elems {
         let iter_mark = w.root_mark();

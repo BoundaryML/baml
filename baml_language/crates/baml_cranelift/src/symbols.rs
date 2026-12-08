@@ -149,9 +149,9 @@ pub(crate) struct RuntimeFuncs {
     pub fmod: RuntimeCallSpec,
 
     pub json_parse: RuntimeCallSpec,
-    pub json_parse_structural: RuntimeCallSpec,
+    pub json_to: RuntimeCallSpec,
     pub json_stringify: RuntimeCallSpec,
-    pub json_stringify_structural: RuntimeCallSpec,
+    pub json_from: RuntimeCallSpec,
 
     // ── Bigint operations ────────────────────────────────────────────────
     pub bigint_from_i64: RuntimeCallSpec,
@@ -435,7 +435,7 @@ impl RuntimeFuncs {
             )?,
             array_reverse: decl("baml_rt_array_reverse", &[p, p, p, p], None, true)?,
             array_concat: decl("baml_rt_array_concat", &[p, p, p, p, p, p], None, true)?,
-            array_filled: decl("baml_rt_array_filled", &[p, p, p, p, p], None, true)?,
+            array_filled: decl("baml_rt_array_filled", &[p, p, p, p, p, p], None, true)?,
             array_is_primitive: decl("baml_rt_array_is_primitive", &[p, p], Some(p), false)?,
             cleanup_begin: decl("baml_rt_cleanup_begin", &[p, p], Some(p), false)?,
             array_primitive_sort: decl("baml_rt_array_primitive_sort", &[p, p, p, p], None, true)?,
@@ -588,25 +588,25 @@ impl RuntimeFuncs {
 
             json_parse: decl(
                 "baml_rt_json_parse_start",
-                &[p, p, p, p, p],
+                &[p, p, p, p, p, p],
                 Some(i8_t),
                 true,
             )?,
-            json_parse_structural: decl(
-                "baml_rt_json_parse_structural_start",
-                &[p, p, p, p, p],
+            json_to: decl(
+                "baml_rt_json_to_start",
+                &[p, p, p, p, p, p, p],
                 Some(i8_t),
                 true,
             )?,
             json_stringify: decl(
                 "baml_rt_json_stringify_start",
-                &[p, p, p, p, p],
+                &[p, p, p, p, p, p, p, p],
                 Some(i8_t),
                 true,
             )?,
-            json_stringify_structural: decl(
-                "baml_rt_json_stringify_structural_start",
-                &[p, p, p, p, p],
+            json_from: decl(
+                "baml_rt_json_from_start",
+                &[p, p, p, p, p, p, p],
                 Some(i8_t),
                 true,
             )?,
@@ -772,9 +772,9 @@ impl RuntimeFuncs {
             &self.eprintln,
             &self.fmod,
             &self.json_parse,
-            &self.json_parse_structural,
+            &self.json_to,
             &self.json_stringify,
-            &self.json_stringify_structural,
+            &self.json_from,
             &self.bigint_from_i64,
             &self.bigint_from_le_bytes,
             &self.bigint_binop,

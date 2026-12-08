@@ -219,7 +219,8 @@ pub unsafe extern "C" fn baml_native_rt_alloc_array(
             roots.push(w.push_root(v));
         }
     }
-    let arr_val = w.alloc_array_val(len, None);
+    let unknown_ty = w.sentinels().unknown_type;
+    let arr_val = w.alloc_array_val(len, unknown_ty);
     let arr_obj = value_as_raw_ptr(arr_val).cast::<ArrayObject>();
     if len > 0 {
         let st_ptr = unsafe { (*arr_obj).ptr };
@@ -260,7 +261,8 @@ pub unsafe extern "C" fn baml_native_rt_alloc_map(
             v_roots.push(w.push_root(vs[i]));
         }
     }
-    let map_val = w.alloc_map_val(len, None, None);
+    let unknown_ty = w.sentinels().unknown_type;
+    let map_val = w.alloc_map_val(len, unknown_ty, unknown_ty);
     let r_map = w.push_root(map_val);
     for i in 0..len {
         let cur_map = w.get_root(r_map);
@@ -282,7 +284,8 @@ pub unsafe extern "C" fn baml_native_rt_array_new(
     out: *mut Value,
 ) {
     let w = unsafe { &mut *worker };
-    let arr_val = w.alloc_array_val(cap, None);
+    let unknown_ty = w.sentinels().unknown_type;
+    let arr_val = w.alloc_array_val(cap, unknown_ty);
     if !out.is_null() {
         unsafe { *out = arr_val };
     }
@@ -311,7 +314,8 @@ pub unsafe extern "C" fn baml_native_rt_map_new(
     out: *mut Value,
 ) {
     let w = unsafe { &mut *worker };
-    let map_val = w.alloc_map_val(cap, None, None);
+    let unknown_ty = w.sentinels().unknown_type;
+    let map_val = w.alloc_map_val(cap, unknown_ty, unknown_ty);
     if !out.is_null() {
         unsafe { *out = map_val };
     }
@@ -352,7 +356,9 @@ pub unsafe extern "C" fn baml_native_rt_alloc_tuple(
     } else {
         unsafe { std::slice::from_raw_parts(elems, len) }
     };
-    let tup_val = w.alloc_tuple_val(slice);
+    let unknown_ty = w.sentinels().unknown_type;
+    let pairs: Vec<_> = slice.iter().map(|&v| (unknown_ty, v)).collect();
+    let tup_val = w.alloc_tuple_val(&pairs);
     if !out.is_null() {
         unsafe { *out = tup_val };
     }

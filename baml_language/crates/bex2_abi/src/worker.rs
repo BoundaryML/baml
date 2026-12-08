@@ -847,41 +847,31 @@ impl OSWorker {
         unsafe { Value::object(TAG_OBJ_BIGINT, obj.cast::<Object>()) }
     }
 
-    /// Allocates an empty `ArrayObject` with optional element type (defaults to `unknown_type`)
+    /// Allocates an empty `ArrayObject` with explicit element type `elem_ty`
     /// and initial storage capacity `cap`, returned as a [`Value`].
     #[inline]
-    pub fn alloc_array_val(&mut self, cap: usize, elem_ty: Option<ThinPtr<TypeObject>>) -> Value {
-        let ty = elem_ty.unwrap_or_else(|| self.sentinels().unknown_type);
-        let arr = self.alloc_array_with_capacity(ty, cap);
+    pub fn alloc_array_val(&mut self, cap: usize, elem_ty: ThinPtr<TypeObject>) -> Value {
+        let arr = self.alloc_array_with_capacity(elem_ty, cap);
         unsafe { Value::object(TAG_OBJ_ARRAY, arr.cast::<Object>()) }
     }
 
-    /// Allocates an empty `MapObject` with optional key/value types (defaulting to `unknown_type`)
+    /// Allocates an empty `MapObject` with explicit key/value types `key_ty`/`val_ty`
     /// and initial capacity `cap`, returned as a [`Value`].
     #[inline]
     pub fn alloc_map_val(
         &mut self,
         cap: usize,
-        key_ty: Option<ThinPtr<TypeObject>>,
-        val_ty: Option<ThinPtr<TypeObject>>,
+        key_ty: ThinPtr<TypeObject>,
+        val_ty: ThinPtr<TypeObject>,
     ) -> Value {
-        let kty = key_ty.unwrap_or_else(|| self.sentinels().unknown_type);
-        let vty = val_ty.unwrap_or_else(|| self.sentinels().unknown_type);
-        let map = self.alloc_map_with_capacity(kty, vty, cap);
+        let map = self.alloc_map_with_capacity(key_ty, val_ty, cap);
         unsafe { Value::object(TAG_OBJ_MAP, map.cast::<Object>()) }
     }
 
-    /// Allocates a `TupleObject` from `elems`, returned as a [`Value`].
+    /// Allocates a `TupleObject` with explicit per-slot [`TypeObject`]s, returned as a [`Value`].
     #[inline]
-    pub fn alloc_tuple_val(&mut self, elems: &[Value]) -> Value {
+    pub fn alloc_tuple_val(&mut self, elems: &[(ThinPtr<TypeObject>, Value)]) -> Value {
         let tup = self.alloc_tuple(elems);
-        unsafe { Value::object(TAG_OBJ_TUPLE, tup.cast::<Object>()) }
-    }
-
-    /// Allocates a `TupleObject` with per-slot [`TypeObject`]s, returned as a [`Value`].
-    #[inline]
-    pub fn alloc_tuple_typed_val(&mut self, elems: &[(ThinPtr<TypeObject>, Value)]) -> Value {
-        let tup = self.alloc_tuple_typed(elems);
         unsafe { Value::object(TAG_OBJ_TUPLE, tup.cast::<Object>()) }
     }
 
