@@ -1,8 +1,7 @@
 //! The type model: every fact about the program's functions and types that
 //! the rest of the library reads, built once at `baml_lib_init`.
 //!
-//! **Seam (frozen for phase 1, plus seam change 1).** Track A owns this file
-//! and `describe.rs`; the decoder, the encoder, the library and the host
+//! The decoder, the encoder, the library and the host
 //! functions read types only through [`Program`], [`Function`], [`TypeDef`]
 //! and [`Ty`]. Nobody outside this file looks at `TypeObject`, `RealizedTy`,
 //! `TyTemplate` or the export table.
@@ -97,7 +96,7 @@ pub enum Ty {
     Erased,
     /// `reflect.Type`: refused in both directions.
     Type,
-    /// Seam change 1. The i-th type parameter of the enclosing generic
+    /// The i-th type parameter of the enclosing generic
     /// declaration:
     /// - in a function's signature, slot `i` of the function's frame, as
     ///   listed by [`Function::type_param_names`]. For a method of a generic
@@ -108,7 +107,7 @@ pub enum Ty {
     ///
     /// With no enclosing instantiation the codec treats it as [`Ty::Erased`].
     TypeParam(u32),
-    /// Seam change 1. An instantiated generic class: the class (whose
+    /// An instantiated generic class: the class (whose
     /// `TypeDef` has `type_params > 0`) and its type arguments, as many as
     /// the class has parameters ([`Ty::Erased`] where one is not known).
     Generic(TypeId, Vec<Ty>),
@@ -190,7 +189,7 @@ pub struct Param {
     pub ty: Ty,
     pub has_default: bool,
     /// Digest of the default expression (`default_digest` in `describe`).
-    /// `None` on this base: the linked program keeps no default expression.
+    /// `None` today: the linked program keeps no default expression.
     pub default_digest: Option<u64>,
 }
 
@@ -222,6 +221,20 @@ pub struct Function {
     /// generic's `trampoline` at every call. Its own signature is already
     /// substituted and its `type_params` is 0.
     pub instance_of: Option<(FuncId, Vec<Ty>)>,
+    /// Per frame slot, the interface bounds a type argument must satisfy
+    /// (empty for a function that is not generic, and for a derived one).
+    pub bounds: Vec<Vec<Bound>>,
+}
+
+/// One interface bound of a type parameter: `T extends Iface<args, Name =
+/// pin>`, its parts as types over the function frame's slots.
+#[derive(Clone, Debug)]
+pub struct Bound {
+    /// `Ty::Interface`, or `Ty::Erased` when the program has no run-time
+    /// object for the interface (the bound is then not checked).
+    pub iface: Ty,
+    pub args: Vec<Ty>,
+    pub assoc: Vec<(String, Ty)>,
 }
 
 pub enum TypeKind {
@@ -369,6 +382,38 @@ impl Program {
             let method_of = facts
                 .and_then(|m| m.method_of.as_deref())
                 .and_then(|q| b.class_by_qualified_name(q));
+            let bounds: Vec<Vec<Bound>> = facts
+                .and_then(|m| m.generic.as_ref())
+                .map(|g| {
+                    g.bounds
+                        .iter()
+                        .map(|slot| {
+                            slot.iter()
+                                .map(|bj| Bound {
+                                    iface: b.template_json(&bj["iface"]),
+                                    args: bj["args"]
+                                        .as_array()
+                                        .map(|a| a.iter().map(|t| b.template_json(t)).collect())
+                                        .unwrap_or_default(),
+                                    assoc: bj["assoc"]
+                                        .as_array()
+                                        .map(|a| {
+                                            a.iter()
+                                                .map(|pair| {
+                                                    (
+                                                        pair[0].as_str().unwrap_or("").to_string(),
+                                                        b.template_json(&pair[1]),
+                                                    )
+                                                })
+                                                .collect()
+                                        })
+                                        .unwrap_or_default(),
+                                })
+                                .collect()
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
             functions.push(Function {
                 qualified_name: facts
                     .and_then(|m| m.qualified_name.clone())
@@ -393,6 +438,7 @@ impl Program {
                 type_param_names,
                 trampoline: f.trampoline,
                 instance_of: None,
+                bounds,
             });
         }
         b.finish_pending();

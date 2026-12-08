@@ -1,10 +1,9 @@
-//! Track C: the codec end to end. Packs `tests/fixtures/codec.baml` with
+//! The codec end to end. Packs `tests/fixtures/codec.baml` with
 //! `baml pack --native --shared` and drives it through the C functions:
 //! round trips of every value kind in both forms, the union rules,
 //! refusals, depth, bigints, enums, tuples, maps, thrown values and panics,
-//! handles and host values. Most tests are the old library's
-//! (`baml_cli/tests/pack_shared_e2e.rs`, 2d7a79548e), ported onto
-//! `tests/common` with its generic host-side decoder.
+//! handles and host values, through `tests/common` and its generic
+//! host-side decoder.
 //!
 //! Every call that the library accepts also runs the debug-build cross check
 //! in `decode.rs`: the scanner walks the same bytes and must find exactly
@@ -1058,7 +1057,7 @@ fn throw_panic_and_exit() {
 
 /// Runtime panics the native runtime raises as message strings marked as
 /// panics reach the host as instances of their `baml.panics` class, with
-/// their fields (phase 1 decision 4). Strings user code throws cross as
+/// their fields . Strings user code throws cross as
 /// thrown strings, whatever they say.
 #[test]
 fn runtime_panics_are_classes() {
@@ -1573,7 +1572,7 @@ fn handle_of(v: &Json) -> u64 {
 
 /// Opaque and Rust-backed objects cross as handles: a handle names the same
 /// object every time it is passed back, a released or stale handle is
-/// refused, every return issues a new handle, ids are not reused.
+/// refused, a new object gets a new handle, ids are not reused.
 #[test]
 fn opaque_objects_cross_as_handles() {
     let (_g, h) = host();
@@ -1631,9 +1630,10 @@ fn opaque_objects_cross_as_handles() {
         h.sync("echo_unknown", &W::new().arg().u8(12).u64(d4).u8(2).bytes()),
     );
     let d5 = handle_of(&v);
-    assert_ne!(d4, d5, "every return issues a new handle");
+    assert_eq!(d4, d5, "the same object comes back under the same id");
     let v = h.returned("dur_ns", h.sync("dur_ns", &W::new().arg().u64(d5).bytes()));
     assert_eq!(v, json!({ "neg": false, "mag": mag(4_000_000) }));
+    // Two crossings of `d4`: two counts.
     for x in [d, d3, d4, d5] {
         assert_eq!(h.release(x), OK);
     }
@@ -1839,7 +1839,7 @@ fn generic_instances_are_built_with_their_type_arguments() {
 }
 
 // ============================================================================
-// Host replies (aarch64: host functions need task switching)
+// Host replies (host functions need task switching)
 // ============================================================================
 
 /// Starts `name(host fn 77, rest...)`, answers its one host call with
@@ -1943,7 +1943,7 @@ fn host_reply_threw_is_caught() {
 
 /// A contract violation is a `baml.panics.HostContractViolation` instance.
 /// The class is in the binary only when pack keeps the `baml.panics`
-/// classes for a program with function types (track A's export plan);
+/// classes for a program with function types (the export plan);
 /// until then the library raises the violation as a panic string.
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
@@ -2289,7 +2289,7 @@ fn json_values_are_checked_at_every_depth() {
 }
 
 /// The same checks for a json value a function value receives (target
-/// kind 1) and, on aarch64, for a host function's json result.
+/// kind 1) and, where tasks switch, for a host function's json result.
 #[test]
 fn json_values_are_checked_in_function_values_and_replies() {
     let (_g, h) = host();
@@ -3085,4 +3085,176 @@ fn union_member_numbers_do_not_depend_on_the_order_written() {
         W::new().u32(0).str("a").bytes(),
         "string, written first"
     );
+}
+
+/// The handle id and count of a live handle: `(handles, handle_counts)`.
+fn handle_stats(h: &H) -> (u64, u64) {
+    let st = h.stats();
+    (
+        st["handles"].as_u64().unwrap(),
+        st["handle_counts"].as_u64().unwrap(),
+    )
+}
+
+/// One BAML object is one handle id while the host holds it: every crossing
+/// carries the same id and counts one more; each release gives one back; at
+/// zero the id is forgotten and a later crossing gets a new one. Passing a
+/// handle back does not change its count.
+#[test]
+fn one_object_crosses_as_one_handle() {
+    let (_g, h) = host();
+    let base = handle_stats(&h);
+    let d = handle_of(&h.returned("dur", h.sync("dur", &W::new().arg().i64(7).bytes())));
+    assert_eq!(handle_stats(&h), (base.0 + 1, base.1 + 1));
+    let arg = W::new().arg().u64(d).bytes();
+    // The same object across several calls.
+    for i in 0..3u64 {
+        let v = h.returned("dur_echo", h.sync("dur_echo", &arg));
+        assert_eq!(handle_of(&v), d);
+        assert_eq!(handle_stats(&h), (base.0 + 1, base.1 + 2 + i));
+    }
+    // Passing it back without it crossing again changes nothing.
+    let _ = h.sync("dur_ns", &arg);
+    assert_eq!(handle_stats(&h), (base.0 + 1, base.1 + 4));
+    // Twice in one result: one id, two counts. In a field, a map value and
+    // a union member.
+    let v = h.returned("dur_twice", h.sync("dur_twice", &arg));
+    assert_eq!(
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(handle_of)
+            .collect::<Vec<_>>(),
+        [d, d]
+    );
+    let v = h.returned("dur_pair", h.sync("dur_pair", &arg));
+    assert_eq!((handle_of(&v["a"]), handle_of(&v["b"])), (d, d));
+    let v = h.returned("dur_map", h.sync("dur_map", &arg));
+    assert_eq!((handle_of(&v[0][1]), handle_of(&v[1][1])), (d, d));
+    let v = h.returned("dur_or_int", h.sync("dur_or_int", &arg));
+    assert_eq!(handle_of(&v["value"]), d, "{v}");
+    let counts = base.1 + 4 + 2 + 2 + 2 + 1;
+    assert_eq!(handle_stats(&h), (base.0 + 1, counts));
+    // Release in any order: the id lives until the last count goes.
+    for left in (1..counts - base.1).rev() {
+        assert_eq!(h.release(d), OK);
+        assert_eq!(handle_stats(&h), (base.0 + 1, base.1 + left));
+        assert_eq!(h.sync("dur_ns", &arg).0, RETURNED);
+    }
+    assert_eq!(h.release(d), OK);
+    assert_eq!(handle_stats(&h), base);
+    assert_eq!(h.release(d), UNKNOWN_HANDLE);
+    assert_eq!(h.sync("dur_ns", &arg).0, REFUSED);
+    // After the last release a new crossing of a new object gets a new id.
+    let e = handle_of(&h.returned("dur", h.sync("dur", &W::new().arg().i64(8).bytes())));
+    assert_ne!(e, d);
+    assert_eq!(h.release(e), OK);
+    // A function value returned twice in one result: one id, two counts.
+    let v = h.returned("fn_twice", h.sync("fn_twice", &[]));
+    let fs: Vec<u64> = v.as_array().unwrap().iter().map(handle_of).collect();
+    assert_eq!(fs[0], fs[1], "{v}");
+    assert_eq!(handle_stats(&h), (base.0 + 1, base.1 + 2));
+    assert_eq!(h.release(fs[0]), OK);
+    assert_eq!(h.release(fs[1]), OK);
+    assert_eq!(handle_stats(&h), base);
+}
+
+/// The same object survives collections between its crossings: the id is
+/// found again after the collector moved the object (more collections in
+/// gc mode).
+#[test]
+fn one_handle_survives_collections_between_crossings() {
+    let (_g, h) = host();
+    let base = handle_stats(&h);
+    let d = handle_of(&h.returned("dur", h.sync("dur", &W::new().arg().i64(9).bytes())));
+    let arg = W::new().arg().u64(d).bytes();
+    for i in 0..20 {
+        let _ = h.sync("chain", &W::new().arg().i64(50 + i).bytes());
+        let v = h.returned("dur_echo", h.sync("dur_echo", &arg));
+        assert_eq!(handle_of(&v), d, "after churn {i}");
+    }
+    for _ in 0..21 {
+        assert_eq!(h.release(d), OK);
+    }
+    assert_eq!(handle_stats(&h), base);
+}
+
+/// A crossing that races a release from another thread never frees an id
+/// the host is about to receive: whichever comes first, every id the host
+/// gets resolves, and the counts end at zero.
+#[test]
+fn a_crossing_racing_a_release_keeps_its_id() {
+    let (_g, h) = host();
+    let base = handle_stats(&h);
+    for round in 0..50 {
+        let d = handle_of(&h.returned("dur", h.sync("dur", &W::new().arg().i64(round).bytes())));
+        let arg = W::new().arg().u64(d).bytes();
+        let (got, released) = std::thread::scope(|sc| {
+            let t = sc.spawn(|| h.release(d));
+            let r = h.sync("dur_echo", &arg);
+            (r, t.join().unwrap())
+        });
+        assert_eq!(released, OK);
+        if got.0 == RETURNED {
+            // The echo read the handle before the release: the object
+            // crossed back, under the same id while the host still held it,
+            // or under a new one after the release freed it.
+            let back = handle_of(&h.returned("dur_echo", got));
+            assert_eq!(
+                h.sync("dur_ns", &W::new().arg().u64(back).bytes()).0,
+                RETURNED
+            );
+            assert_eq!(h.release(back), OK);
+        } else {
+            assert_eq!(got.0, REFUSED, "{}", text(&got));
+        }
+        assert_eq!(handle_stats(&h), base, "round {round}");
+    }
+}
+
+/// A host call's argument and a callback's return: the argument counts one
+/// more, the handle the callback passes back changes nothing, and the result
+/// counts one more, all under one id.
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn one_handle_through_a_host_call() {
+    let (_g, h) = host();
+    let base = handle_stats(&h);
+    let d = handle_of(&h.returned("dur", h.sync("dur", &W::new().arg().i64(11).bytes())));
+    let mut args = W::new().arg().u8(1).u64(79).bytes();
+    args.extend(W::new().arg().u64(d).bytes());
+    let id = h.s.start_call("cb_dur", &args);
+    let next = || loop {
+        let (ev, bytes) =
+            h.s.next_event(std::time::Duration::from_secs(10))
+                .expect("an event");
+        if ev.kind != 3 && ev.kind != 5 {
+            return (ev, bytes);
+        }
+    };
+    let (ev, bytes) = next();
+    assert_eq!((ev.kind, ev.call, ev.host_fn), (EVENT_HOST_CALL, id, 79));
+    assert!(
+        bytes.windows(8).any(|w| w == d.to_le_bytes()),
+        "the host call's argument carries the same id"
+    );
+    assert_eq!(handle_stats(&h), (base.0 + 1, base.1 + 2));
+    // A callback's result is self-describing: tag 12, the handle, its kind
+    // (2: an object).
+    let reply = W::new().u8(12).u64(d).u8(2).bytes();
+    let rc = unsafe { (h.s.api.host_reply)(ev.reply, 0, reply.as_ptr(), reply.len()) };
+    assert_eq!(rc, OK);
+    let (ev, bytes) = next();
+    assert_eq!(
+        (ev.kind, ev.call, ev.status),
+        (EVENT_FINISHED, id, RETURNED),
+        "{}",
+        h.dyn_dec(&mut Rd::new(&bytes))
+    );
+    assert_eq!(bytes, W::new().u64(d).bytes(), "the result is the same id");
+    assert_eq!(handle_stats(&h), (base.0 + 1, base.1 + 3));
+    for _ in 0..3 {
+        assert_eq!(h.release(d), OK);
+    }
+    assert_eq!(handle_stats(&h), base);
 }

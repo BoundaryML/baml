@@ -38,8 +38,9 @@ use bex2_scheduler::{
     baml_rt_future_id, baml_rt_semaphore_admit, baml_rt_semaphore_new,
     baml_rt_semaphore_wait_permit, extract_atomic_key_ids, extract_delay_nanos,
     future_read_settled, future_settle, future_status, future_try_push_waiter,
-    instance_identity_id, semaphore_permit, task_await_future, task_io_wait, task_sleep_ns,
-    task_spawn_simple, task_yield, wake_task_from_io,
+    instance_identity_id, semaphore_permit, set_task_embedder_data, task_await_future,
+    task_embedder_data, task_io_wait, task_sleep_ns, task_spawn_simple, task_yield,
+    wake_task_from_io,
 };
 
 struct TestClassBox {
@@ -947,5 +948,396 @@ fn io_wait_dekker_stress_never_loses_wakeup() {
     assert!(!worker.has_exception());
     assert_eq!(res.as_int(), Some(i64::try_from(ITERS).unwrap()));
     assert_eq!(COMPLETED.load(Ordering::Acquire), ITERS);
+    sched.detach();
+}
+
+/// A task's embedder data: zero for a root task, inherited by a spawned
+/// child and grandchild (each sees its parent's value as it was at the
+/// spawn), and zero again in a slot freed and handed out anew, whatever the
+/// task that used it set.
+#[test]
+fn embedder_data_is_inherited_by_spawned_tasks_and_cleared_on_reuse() {
+    use std::sync::atomic::AtomicU64;
+
+    static ROOT_START: AtomicU64 = AtomicU64::new(u64::MAX);
+    static CHILD: AtomicU64 = AtomicU64::new(u64::MAX);
+    static GRANDCHILD: AtomicU64 = AtomicU64::new(u64::MAX);
+    static FRESH: AtomicU64 = AtomicU64::new(u64::MAX);
+    static FRESH_SLOT_REUSED: AtomicBool = AtomicBool::new(false);
+    static ROOT2_START: AtomicU64 = AtomicU64::new(u64::MAX);
+    static ROOT2_SLOT_REUSED: AtomicBool = AtomicBool::new(false);
+    static USED_SLOTS: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+
+    fn slot_of(worker: *mut OSWorker) -> u32 {
+        let task = unsafe { &*worker }.ext.current_task.cast::<BexTask>();
+        unsafe { (*task).slab_index }
+    }
+
+    unsafe extern "C" fn grandchild(
+        worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        GRANDCHILD.store(
+            unsafe { task_embedder_data(worker) }.unwrap(),
+            Ordering::SeqCst,
+        );
+        USED_SLOTS.lock().unwrap().push(slot_of(worker));
+        // Leaves a value behind in its slot.
+        assert!(unsafe { set_task_embedder_data(worker, 0xdead) });
+        unsafe { *out = Value::int(1) };
+        worker
+    }
+
+    unsafe extern "C" fn child(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        CHILD.store(
+            unsafe { task_embedder_data(worker) }.unwrap(),
+            Ordering::SeqCst,
+        );
+        USED_SLOTS.lock().unwrap().push(slot_of(worker));
+        assert!(unsafe { set_task_embedder_data(worker, 7) });
+        let clo = alloc_rust_task_closure(unsafe { &mut *worker }, grandchild, &[]);
+        let (w, fut) = unsafe { task_spawn_simple(worker, clo) };
+        let (w, _) = unsafe { task_await_future(w, fut, false) };
+        worker = w;
+        unsafe { *out = Value::int(2) };
+        worker
+    }
+
+    unsafe extern "C" fn fresh(
+        worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        FRESH.store(
+            unsafe { task_embedder_data(worker) }.unwrap(),
+            Ordering::SeqCst,
+        );
+        let slot = slot_of(worker);
+        FRESH_SLOT_REUSED.store(USED_SLOTS.lock().unwrap().contains(&slot), Ordering::SeqCst);
+        unsafe { *out = Value::int(3) };
+        worker
+    }
+
+    unsafe extern "C" fn root_body(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        ROOT_START.store(
+            unsafe { task_embedder_data(worker) }.unwrap(),
+            Ordering::SeqCst,
+        );
+        USED_SLOTS.lock().unwrap().push(slot_of(worker));
+        assert!(unsafe { set_task_embedder_data(worker, 42) });
+        let clo = alloc_rust_task_closure(unsafe { &mut *worker }, child, &[]);
+        let (w, fut) = unsafe { task_spawn_simple(worker, clo) };
+        let (w, _) = unsafe { task_await_future(w, fut, false) };
+        worker = w;
+        // The child and grandchild are done and their slots freed: a task
+        // spawned now (from a root back at 0) may take one of them.
+        assert!(unsafe { set_task_embedder_data(worker, 0) });
+        for _ in 0..8 {
+            let clo = alloc_rust_task_closure(unsafe { &mut *worker }, fresh, &[]);
+            let (w, fut) = unsafe { task_spawn_simple(worker, clo) };
+            let (w, _) = unsafe { task_await_future(w, fut, false) };
+            worker = w;
+            assert_eq!(
+                FRESH.load(Ordering::SeqCst),
+                0,
+                "a fresh task inherited stale data"
+            );
+        }
+        // Leaves a value behind in the root's slot.
+        assert!(unsafe { set_task_embedder_data(worker, 0xbeef) });
+        unsafe { *out = Value::int(0) };
+        worker
+    }
+
+    // A second root task: nothing to inherit from, so only the slot reset
+    // gives it zero, also when it takes a slot an earlier task left a value in.
+    unsafe extern "C" fn root2_body(
+        worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        ROOT2_START.store(
+            unsafe { task_embedder_data(worker) }.unwrap(),
+            Ordering::SeqCst,
+        );
+        let slot = slot_of(worker);
+        ROOT2_SLOT_REUSED.store(USED_SLOTS.lock().unwrap().contains(&slot), Ordering::SeqCst);
+        unsafe { *out = Value::int(9) };
+        worker
+    }
+
+    let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
+    let mut worker = OSWorker::new(Arc::clone(&rt));
+    let sched = Scheduler::with_worker_count(Arc::clone(&rt), 1);
+    let res = unsafe { sched.run_rust_root_task(&mut worker, root_body, ptr::null(), 0) };
+    assert!(!worker.has_exception());
+    assert_eq!(res.as_int(), Some(0));
+    assert_eq!(
+        ROOT_START.load(Ordering::SeqCst),
+        0,
+        "a root task starts at zero"
+    );
+    assert_eq!(
+        CHILD.load(Ordering::SeqCst),
+        42,
+        "the child inherits the root's value"
+    );
+    assert_eq!(
+        GRANDCHILD.load(Ordering::SeqCst),
+        7,
+        "the grandchild inherits the child's value"
+    );
+    assert!(
+        FRESH_SLOT_REUSED.load(Ordering::SeqCst),
+        "no fresh task took a freed slot: the reuse case was not exercised"
+    );
+    let res = unsafe { sched.run_rust_root_task(&mut worker, root2_body, ptr::null(), 0) };
+    assert_eq!(res.as_int(), Some(9));
+    assert!(
+        ROOT2_SLOT_REUSED.load(Ordering::SeqCst),
+        "the second root did not take a freed slot: the reuse case was not exercised"
+    );
+    assert_eq!(
+        ROOT2_START.load(Ordering::SeqCst),
+        0,
+        "a reused slot kept stale data"
+    );
+    sched.detach();
+    // A worker outside any task has no embedder data.
+    assert_eq!(unsafe { task_embedder_data(&raw const *worker) }, None);
+}
+
+/// `bex2_rust_closure_trampoline` records the compiled caller's frame in
+/// the enclosing anchor segment while the Rust body runs, when that segment
+/// records no runtime call, and clears it on return. Without it a body that
+/// parks leaves the segment describing an older runtime call (or nothing),
+/// and a collection meanwhile walks the caller's frame from a stale anchor
+/// (or not at all), leaving a moved object's old address in it. A segment
+/// that already records a runtime call is left as it is.
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn rust_closure_trampoline_records_the_callers_frame() {
+    use std::sync::atomic::AtomicUsize;
+
+    use bex2_abi::{AnchorSegment, TrampolineFn};
+    use bex2_scheduler::{bex2_rust_closure_trampoline, call_trampoline_in_task};
+
+    /// The segment the probe inspects, and what it saw there: sp, pc, fp.
+    static SEGMENT: AtomicUsize = AtomicUsize::new(0);
+    static SEEN: [AtomicUsize; 3] = [
+        AtomicUsize::new(0),
+        AtomicUsize::new(0),
+        AtomicUsize::new(0),
+    ];
+    static SENTINEL_PREV_IS_SEGMENT: AtomicBool = AtomicBool::new(false);
+
+    unsafe fn head(worker: *mut OSWorker) -> *mut *mut AnchorSegment {
+        unsafe { worker.cast::<u8>().add(OS_WORKER_ANCHOR_HEAD_OFFSET).cast() }
+    }
+
+    unsafe extern "C" fn probe(
+        worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        let seg = SEGMENT.load(Ordering::SeqCst) as *const AnchorSegment;
+        // The trampoline pushed a sentinel segment on top of ours.
+        let sentinel = unsafe { *head(worker) };
+        let prev = unsafe { (*sentinel).prev }.cast_const();
+        SENTINEL_PREV_IS_SEGMENT.store(ptr::eq(prev, seg), Ordering::SeqCst);
+        let s = unsafe { &*seg };
+        SEEN[0].store(s.anchor_sp, Ordering::SeqCst);
+        SEEN[1].store(s.anchor_pc, Ordering::SeqCst);
+        SEEN[2].store(s.anchor_fp, Ordering::SeqCst);
+        unsafe { *out = Value::int(1) };
+        worker
+    }
+
+    /// Calls `probe` through the trampoline with `seg` as the enclosing
+    /// segment; returns the segment's anchor fields after the call.
+    unsafe fn call_with(
+        worker: *mut OSWorker,
+        seg: &mut AnchorSegment,
+    ) -> (*mut OSWorker, [usize; 3]) {
+        let h = unsafe { head(worker) };
+        seg.prev = unsafe { *h };
+        unsafe { *h = &raw mut *seg };
+        SEGMENT.store(&raw mut *seg as usize, Ordering::SeqCst);
+        let clo = alloc_rust_task_closure(unsafe { &mut *worker }, probe, &[]);
+        let args = [clo];
+        let mut out = Value::NULL;
+        let tramp: TrampolineFn = bex2_rust_closure_trampoline;
+        let worker =
+            unsafe { call_trampoline_in_task(worker, tramp, args.as_ptr(), 1, &raw mut out) };
+        assert_eq!(out.as_int(), Some(1));
+        let h = unsafe { head(worker) };
+        assert_eq!(
+            unsafe { *h } as usize,
+            &raw mut *seg as usize,
+            "head restored to our segment"
+        );
+        unsafe { *h = seg.prev };
+        (worker, [seg.anchor_sp, seg.anchor_pc, seg.anchor_fp])
+    }
+
+    unsafe extern "C" fn root_body(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        // 1. A segment with no runtime call recorded: the caller's frame is
+        //    recorded during the call and cleared after.
+        let mut seg = AnchorSegment {
+            prev: ptr::null_mut(),
+            stop_fp: 0,
+            anchor_sp: 0,
+            anchor_pc: 0,
+            anchor_fp: 0,
+        };
+        let (w, after) = unsafe { call_with(worker, &mut seg) };
+        worker = w;
+        assert!(SENTINEL_PREV_IS_SEGMENT.load(Ordering::SeqCst));
+        let seen = SEEN.each_ref().map(|a| a.load(Ordering::SeqCst));
+        assert!(
+            seen.iter().all(|&v| v != 0),
+            "the caller's frame was not recorded: {seen:x?}"
+        );
+        assert_eq!(after, [0, 0, 0], "the recorded frame was not cleared");
+        // 2. A segment that records a runtime call: left alone.
+        let mut seg = AnchorSegment {
+            prev: ptr::null_mut(),
+            stop_fp: 0,
+            anchor_sp: 0x1000,
+            anchor_pc: 0x2000,
+            anchor_fp: 0x3000,
+        };
+        let (w, after) = unsafe { call_with(worker, &mut seg) };
+        worker = w;
+        let seen = SEEN.each_ref().map(|a| a.load(Ordering::SeqCst));
+        assert_eq!(
+            seen,
+            [0x1000, 0x2000, 0x3000],
+            "a recorded runtime call was overwritten"
+        );
+        assert_eq!(after, [0x1000, 0x2000, 0x3000]);
+        unsafe { *out = Value::int(0) };
+        worker
+    }
+
+    let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
+    let mut worker = OSWorker::new(Arc::clone(&rt));
+    let sched = Scheduler::with_worker_count(Arc::clone(&rt), 1);
+    let res = unsafe { sched.run_rust_root_task(&mut worker, root_body, ptr::null(), 0) };
+    assert!(!worker.has_exception());
+    assert_eq!(res.as_int(), Some(0));
+    sched.detach();
+}
+
+/// `call_typed_trampoline_in_task` hands the trampoline its type arguments
+/// (the last two parameters), where `call_trampoline_in_task` passes none;
+/// the other arguments arrive unchanged either way.
+#[test]
+fn typed_trampoline_call_passes_type_arguments() {
+    use std::sync::atomic::AtomicUsize;
+
+    use bex2_scheduler::{call_trampoline_in_task, call_typed_trampoline_in_task};
+
+    /// What the trampoline saw: args ptr, argc, out ptr, type args ptr, count.
+    static SEEN: [AtomicUsize; 5] = [
+        AtomicUsize::new(0),
+        AtomicUsize::new(0),
+        AtomicUsize::new(0),
+        AtomicUsize::new(0),
+        AtomicUsize::new(0),
+    ];
+
+    unsafe extern "C" fn tramp(
+        _worker: *mut std::ffi::c_void,
+        args: *const Value,
+        argc: usize,
+        out: *mut Value,
+        type_args: *const Value,
+        ntypeargs: usize,
+    ) {
+        for (slot, v) in SEEN.iter().zip([
+            args as usize,
+            argc,
+            out as usize,
+            type_args as usize,
+            ntypeargs,
+        ]) {
+            slot.store(v, Ordering::SeqCst);
+        }
+        unsafe { *out = Value::int(i64::try_from(ntypeargs).unwrap()) };
+    }
+
+    fn seen() -> [usize; 5] {
+        SEEN.each_ref().map(|a| a.load(Ordering::SeqCst))
+    }
+
+    unsafe extern "C" fn root_body(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        let args = [Value::int(1), Value::int(2)];
+        let type_args = [Value::int(10), Value::int(20), Value::int(30)];
+        let mut res = Value::NULL;
+        worker = unsafe {
+            call_typed_trampoline_in_task(
+                worker,
+                tramp,
+                args.as_ptr(),
+                args.len(),
+                &raw mut res,
+                type_args.as_ptr(),
+                type_args.len(),
+            )
+        };
+        assert_eq!(
+            seen(),
+            [
+                args.as_ptr() as usize,
+                2,
+                &raw mut res as usize,
+                type_args.as_ptr() as usize,
+                3
+            ]
+        );
+        assert_eq!(res.as_int(), Some(3));
+        worker = unsafe {
+            call_trampoline_in_task(worker, tramp, args.as_ptr(), args.len(), &raw mut res)
+        };
+        assert_eq!(
+            seen(),
+            [args.as_ptr() as usize, 2, &raw mut res as usize, 0, 0]
+        );
+        unsafe { *out = Value::int(0) };
+        worker
+    }
+
+    let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
+    let mut worker = OSWorker::new(Arc::clone(&rt));
+    let sched = Scheduler::with_worker_count(Arc::clone(&rt), 1);
+    let res = unsafe { sched.run_rust_root_task(&mut worker, root_body, ptr::null(), 0) };
+    assert!(!worker.has_exception());
+    assert_eq!(res.as_int(), Some(0));
     sched.detach();
 }

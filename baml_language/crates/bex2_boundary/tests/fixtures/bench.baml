@@ -1,5 +1,4 @@
-// The benchmark program of examples/bench_host.rs, with the same types as
-// the old library's benchmark, so the numbers compare.
+// The benchmark program of examples/bench_host.rs.
 
 class Address {
     street: string,
