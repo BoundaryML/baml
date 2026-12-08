@@ -12,6 +12,7 @@ use baml_type::{
     TyTemplateFunctionParamTy, TyTemplateInterface,
 };
 use bex2_abi::{
+    CLASS_HOOK_EQ, CLASS_HOOK_FROM_JSON, CLASS_HOOK_HASH, CLASS_HOOK_TO_JSON, CLASS_HOOK_TO_STRING,
     STATIC_WELL_KNOWN_NONE, StaticProgramMetadata, StaticRuntimeTables, StaticTypeDesc,
     WellKnownClass, fnv1a_32,
 };
@@ -44,6 +45,139 @@ impl Default for MaterializedWellKnown {
     }
 }
 
+/// Pre-indexed C-ABI hook entry points for a [`ClassObject`], avoiding
+/// per-call linear string scans of `ClassObject::methods`.
+#[derive(Clone, Copy, Default)]
+pub struct ClassHooks {
+    pub eq: Option<*const u8>,
+    pub hash: Option<*const u8>,
+    pub to_string: Option<*const u8>,
+    pub to_json: Option<*const u8>,
+    pub from_json: Option<*const u8>,
+}
+
+// SAFETY: Hook entry pointers are immutable JIT/AOT code addresses for the
+// lifetime of the materialized program.
+unsafe impl Send for ClassHooks {}
+unsafe impl Sync for ClassHooks {}
+
+/// Selector for [`ClassHooks`] lookup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HookKind {
+    Eq,
+    Hash,
+    ToString,
+    ToJson,
+    FromJson,
+}
+
+impl ClassHooks {
+    #[inline]
+    pub const fn get(self, kind: HookKind) -> Option<*const u8> {
+        match kind {
+            HookKind::Eq => self.eq,
+            HookKind::Hash => self.hash,
+            HookKind::ToString => self.to_string,
+            HookKind::ToJson => self.to_json,
+            HookKind::FromJson => self.from_json,
+        }
+    }
+
+    #[inline]
+    const fn is_empty(self) -> bool {
+        self.eq.is_none()
+            && self.hash.is_none()
+            && self.to_string.is_none()
+            && self.to_json.is_none()
+            && self.from_json.is_none()
+    }
+
+    fn from_class(cls: bex2_heap_types::Ref<'_, ClassObject>) -> Self {
+        let mut hooks = Self::default();
+        let methods = unsafe { cls.methods().as_slice_unchecked() };
+        for (mname, fn_ptr) in methods {
+            let entry = Some(unsafe { fn_ptr.as_ref().entry.as_ptr().as_ptr().cast_const() });
+            match &**mname {
+                CLASS_HOOK_EQ => hooks.eq = entry,
+                CLASS_HOOK_HASH => hooks.hash = entry,
+                CLASS_HOOK_TO_STRING => hooks.to_string = entry,
+                CLASS_HOOK_TO_JSON => hooks.to_json = entry,
+                CLASS_HOOK_FROM_JSON => hooks.from_json = entry,
+                _ => {}
+            }
+        }
+        hooks
+    }
+}
+
+enum ClassHooksIndex {
+    Empty,
+    Dense {
+        base: u64,
+        entries: Box<[ClassHooks]>,
+    },
+    Sparse(Box<[(u64, ClassHooks)]>),
+}
+
+impl ClassHooksIndex {
+    fn build(class_ptrs: &[ThinPtr<ClassObject>]) -> Self {
+        if class_ptrs.is_empty() {
+            return Self::Empty;
+        }
+        let mut min_tag = u64::MAX;
+        let mut max_tag = 0u64;
+        let mut entries: Vec<(u64, ClassHooks)> = Vec::with_capacity(class_ptrs.len());
+        for &cls_ptr in class_ptrs {
+            let cls_ref = unsafe { cls_ptr.as_ref() };
+            let tag = cls_ref.type_tag().raw();
+            min_tag = min_tag.min(tag);
+            max_tag = max_tag.max(tag);
+            entries.push((tag, ClassHooks::from_class(cls_ref)));
+        }
+        if entries.iter().all(|(_, h)| h.is_empty()) {
+            return Self::Empty;
+        }
+        if let Some(span) = max_tag.checked_sub(min_tag)
+            && span < (class_ptrs.len() as u64).saturating_mul(4)
+            && let Ok(len) = usize::try_from(span + 1)
+        {
+            let mut dense = vec![ClassHooks::default(); len].into_boxed_slice();
+            for (tag, hooks) in entries {
+                #[allow(clippy::cast_possible_truncation)]
+                let idx = (tag - min_tag) as usize;
+                dense[idx] = hooks;
+            }
+            return Self::Dense {
+                base: min_tag,
+                entries: dense,
+            };
+        }
+        entries.retain(|(_, h)| !h.is_empty());
+        if entries.is_empty() {
+            return Self::Empty;
+        }
+        entries.sort_unstable_by_key(|(tag, _)| *tag);
+        Self::Sparse(entries.into_boxed_slice())
+    }
+
+    #[inline]
+    fn get(&self, tag: TypeTag) -> ClassHooks {
+        let raw = tag.raw();
+        match self {
+            Self::Empty => ClassHooks::default(),
+            Self::Dense { base, entries } => raw
+                .checked_sub(*base)
+                .and_then(|off| usize::try_from(off).ok())
+                .and_then(|idx| entries.get(idx).copied())
+                .unwrap_or_default(),
+            Self::Sparse(entries) => entries
+                .binary_search_by_key(&raw, |(k, _)| *k)
+                .map(|idx| entries[idx].1)
+                .unwrap_or_default(),
+        }
+    }
+}
+
 /// Live materialized static program objects anchored in a single [`PackageArena`].
 pub struct MaterializedProgram {
     arena: ThinPtr<PackageArena>,
@@ -51,6 +185,7 @@ pub struct MaterializedProgram {
     reflect_package: Option<ThinPtr<PackageObject>>,
     packages: Vec<ThinPtr<PackageObject>>,
     classes: Vec<ThinPtr<ClassObject>>,
+    class_hooks: ClassHooksIndex,
     enums: Vec<ThinPtr<EnumObject>>,
     variants: Vec<ThinPtr<EnumVariantObject>>,
     interfaces: Vec<ThinPtr<InterfaceObject>>,
@@ -142,6 +277,12 @@ impl MaterializedProgram {
 
     pub fn classes(&self) -> &[ThinPtr<ClassObject>] {
         &self.classes
+    }
+
+    /// O(1) (dense) or O(log K) (sparse) lookup of compiled C-ABI hooks for a static class tag.
+    #[inline]
+    pub fn class_hooks(&self, tag: TypeTag) -> ClassHooks {
+        self.class_hooks.get(tag)
     }
 
     pub fn enums(&self) -> &[ThinPtr<EnumObject>] {
@@ -1293,12 +1434,15 @@ pub unsafe fn materialize_static_metadata(
         })
         .collect();
 
+    let class_hooks = ClassHooksIndex::build(&class_ptrs);
+
     MaterializedProgram {
         arena,
         root_package_idx: meta.root_package_idx as usize,
         reflect_package,
         packages: pkg_ptrs,
         classes: class_ptrs,
+        class_hooks,
         enums: enum_ptrs,
         variants: variant_ptrs,
         interfaces: iface_ptrs,

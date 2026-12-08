@@ -496,7 +496,7 @@ pub unsafe extern "C" fn reflect_class_instantiate(
         return;
     }
 
-    let Some(provided) = read_string_map_entries(fields_map) else {
+    let Some(provided) = read_string_map_entries(w, fields_map) else {
         throw_invalid_argument(
             w,
             "reflect.Class.instantiate expects a map<string, unknown>",

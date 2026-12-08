@@ -25,7 +25,7 @@ use baml_mir_linker::LinkedMirProgram;
 use baml_type::typetag;
 use bex2_abi::{
     ARRAY_LEN_OFFSET, ARRAY_PTR_OFFSET, ARRAY_STORAGE_DATA_OFFSET, BOUND_METHOD_ENTRY_OFFSET,
-    BOUND_METHOD_RECEIVER_OFFSET, BYTES_LEN_OFFSET, CARD_SHIFT, CELL_VALUE_OFFSET,
+    BOUND_METHOD_RECEIVER_OFFSET, BYTES_LEN_OFFSET, BigintOp, CARD_SHIFT, CELL_VALUE_OFFSET,
     CLOSURE_CAPTURES_OFFSET, CLOSURE_ENTRY_OFFSET, ENUM_VARIANT_INDEX_OFFSET, FUTURE_STATE_OFFSET,
     FUTURE_VALUE_OFFSET, HOOK_STEP_ARGC_OFFSET, HOOK_STEP_ARGS_OFFSET, HOOK_STEP_DONE,
     HOOK_STEP_FN_PTR_OFFSET, HOOK_STEP_TYPE_ARG_COUNT_OFFSET, HOOK_STEP_OUT_SIZE,
@@ -2865,6 +2865,68 @@ impl<'a> FuncLowerer<'a, '_> {
         merge_val
     }
 
+    /// Inline wait-free lowering for `PureHeapOp::ArrayAt` (`heap.array_at(arr, idx)`):
+    /// atomically snapshots `(len, storage_ptr)` via ONE 128-bit load + fence, resolves
+    /// negative indices against that same `len`, and returns `storage.data[resolved]` or
+    /// `Value::NULL` on out-of-bounds (`NB-127`).
+    fn emit_array_at_fast(&mut self, arr_val: GcVal, idx_i64: ir::Value) -> GcVal {
+        const _: () = assert!(VALUE_SIZE == 16);
+
+        let null_val = self.null_val();
+        let merge_val = self.no_safepoint(|ns| {
+            let (ah, ap) = ns.unpack_val(arr_val);
+            let is_array = ns.emit_is_object_with_layout(ah, ap, ObjectLayout::Array);
+
+            let bounds_bb = ns.create_block();
+            let load_bb = ns.create_block();
+            let oob_bb = ns.create_block();
+            let merge_bb = ns.create_block();
+            let merge_val = GcVal::from_existing(ns.append_block_param(merge_bb, types::I128));
+
+            ns.ins().brif(is_array, bounds_bb, &[], oob_bb, &[]);
+
+            ns.switch_to_block(bounds_bb);
+            let len_ptr_addr = ns
+                .ins()
+                .iadd_imm_s(ap, i64::try_from(ARRAY_LEN_OFFSET).unwrap());
+            let raw_lp = ns.ins().atomic_load(
+                types::I128,
+                MemFlagsData::trusted().with_relaxed(true),
+                len_ptr_addr,
+            );
+            ns.ins().fence();
+            let (len_u64, storage_ptr) = ns.ins().isplit(raw_lp);
+
+            // Resolve negative index against the same snapshotted `len_u64`.
+            // For `idx < -len` (including `i64::MIN`), `idx + len` remains negative so
+            // unsigned `< len_u64` is false.
+            let is_neg = ns.ins().icmp_imm_s(IntCC::SignedLessThan, idx_i64, 0);
+            let shifted = ns.ins().iadd(idx_i64, len_u64);
+            let resolved = ns.ins().select(is_neg, shifted, idx_i64);
+            let in_bounds = ns.ins().icmp(IntCC::UnsignedLessThan, resolved, len_u64);
+            ns.ins().brif(in_bounds, load_bb, &[], oob_bb, &[]);
+
+            ns.switch_to_block(load_bb);
+            let byte_off = ns.ins().ishl_imm_u(resolved, 4);
+            let elem_base = ns.ins().iadd_imm_s(
+                storage_ptr,
+                i64::try_from(ARRAY_STORAGE_DATA_OFFSET).unwrap(),
+            );
+            let elem_addr = ns.ins().iadd(elem_base, byte_off);
+            let fast_val = ns.load_value_atomic(elem_addr, 0);
+            ns.ins().jump(merge_bb, &[fast_val.as_block_arg()]);
+
+            ns.switch_to_block(oob_bb);
+            ns.ins().jump(merge_bb, &[null_val.as_block_arg()]);
+
+            ns.switch_to_block(merge_bb);
+            merge_val
+        });
+        self.builder
+            .declare_value_needs_stack_map(merge_val.as_tracked_i128());
+        merge_val
+    }
+
     fn write_place_val(
         &mut self,
         place: &Place,
@@ -3064,6 +3126,10 @@ impl<'a> FuncLowerer<'a, '_> {
             Rvalue::Use(op) | Rvalue::Narrow(op) | Rvalue::Widen(op) => {
                 self.lower_operand(op, unwind)
             }
+            // Native backend does not yet run tracing hooks. Returning `null` matches the
+            // exact VM disabled-tracing contract (`baml_compiler2_mir/src/lower.rs`:
+            // `settings = trace_hook_settings(...); if settings == null { goto body }`);
+            // throwing here would crash every traced function (`NB-35`).
             Rvalue::TraceHookSettings { .. } => Ok(self.null_val()),
             Rvalue::IsOmitted(place) => {
                 let v = self.read_place(place, unwind)?;
@@ -3149,7 +3215,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     &[RtArg::Mutator, RtArg::Raw(cap), RtArg::Payload(elem_ty_val)],
                 );
                 for elem in eval_elems {
-                    self.call_rt_void(
+                    let _ = self.call_rt_scalar(
                         self.symbols.runtime.array_push.call_target(),
                         &[RtArg::Mutator, RtArg::Val(arr), RtArg::Val(elem)],
                     );
@@ -3866,7 +3932,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     &[RtArg::Mutator, RtArg::Raw(cap), RtArg::Raw(elem_ty_ptr)],
                 );
                 for ev in eval_elems {
-                    self.call_rt_void(
+                    let _ = self.call_rt_scalar(
                         self.symbols.runtime.array_push.call_target(),
                         &[RtArg::Mutator, RtArg::Val(arr), RtArg::Val(ev)],
                     );
@@ -4144,20 +4210,23 @@ impl<'a> FuncLowerer<'a, '_> {
                     | BinOp::BitXor
                     | BinOp::Shl
                     | BinOp::Shr => {
-                        let code: i64 = match op {
-                            BinOp::Add => 0,
-                            BinOp::Sub => 1,
-                            BinOp::Mul => 2,
-                            BinOp::Div => 3,
-                            BinOp::Mod => 4,
-                            BinOp::BitAnd => 5,
-                            BinOp::BitOr => 6,
-                            BinOp::BitXor => 7,
-                            BinOp::Shl => 8,
-                            BinOp::Shr => 9,
+                        let op_tag = match op {
+                            BinOp::Add => BigintOp::Add,
+                            BinOp::Sub => BigintOp::Sub,
+                            BinOp::Mul => BigintOp::Mul,
+                            BinOp::Div => BigintOp::Div,
+                            BinOp::Mod => BigintOp::Mod,
+                            BinOp::BitAnd => BigintOp::BitAnd,
+                            BinOp::BitOr => BigintOp::BitOr,
+                            BinOp::BitXor => BigintOp::BitXor,
+                            BinOp::Shl => BigintOp::Shl,
+                            BinOp::Shr => BigintOp::Shr,
                             _ => unreachable!(),
                         };
-                        let op_i32 = self.builder.ins().iconst(types::I32, code);
+                        let op_i32 = self
+                            .builder
+                            .ins()
+                            .iconst(types::I32, i64::from(op_tag as u8));
                         let res = self.call_rt_out(
                             self.symbols.runtime.bigint_binop.call_target(),
                             &[
@@ -6614,6 +6683,11 @@ impl<'a> FuncLowerer<'a, '_> {
                 let b = self.call_rt_scalar(rt.array_is_primitive.call_target(), &[RtArg::Val(a)]);
                 Ok(self.bool_val(b))
             }
+            PureHeapOp::ArrayAt => {
+                let a = self.heap_arg(name, args, 0)?;
+                let idx = self.unpack_known_scalar(self.heap_arg(name, args, 1)?);
+                Ok(self.emit_array_at_fast(a, idx))
+            }
         }
     }
 
@@ -6865,11 +6939,10 @@ impl<'a> FuncLowerer<'a, '_> {
             InPlaceMutAllocHeapOp::ArrayPush => {
                 let arr = self.heap_arg(name, args, 0)?;
                 let val = self.heap_arg(name, args, 1)?;
-                self.call_rt_void(
+                let new_len = self.call_rt_scalar(
                     rt.array_push.call_target(),
                     &[RtArg::Mutator, RtArg::Val(arr), RtArg::Val(val)],
                 );
-                let new_len = self.call_rt_scalar(rt.array_len.call_target(), &[RtArg::Val(arr)]);
                 Ok(self.int_val(new_len))
             }
             InPlaceMutAllocHeapOp::SyncEnter => {
@@ -7270,14 +7343,15 @@ impl<'a> FuncLowerer<'a, '_> {
         let rt = &self.symbols.runtime;
         match sub {
             SuspendHeapOp::TaskReport => {
-                let empty = self.builder.ins().iconst(types::I64, 0);
-                let res = self.call_rt_out(
-                    rt.alloc_string.call_target(),
-                    &[RtArg::Mutator, RtArg::Raw(empty), RtArg::Raw(empty)],
-                );
-                Ok(res)
+                self.call_rt_void(rt.task_report.call_target(), &[RtArg::Mutator]);
+                self.emit_exception_check(unwind);
+                Ok(self.null_val())
             }
-            SuspendHeapOp::TaskStack => Ok(self.null_val()),
+            SuspendHeapOp::TaskStack => {
+                self.call_rt_void(rt.task_stack.call_target(), &[RtArg::Mutator]);
+                self.emit_exception_check(unwind);
+                Ok(self.null_val())
+            }
             SuspendHeapOp::AwaitAny => {
                 let a = self.heap_arg(name, args, 0)?;
                 let shielded_imm = self

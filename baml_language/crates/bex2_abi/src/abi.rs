@@ -736,6 +736,43 @@ const _: () = assert!(UNWIND_ENTRY_SIZE == 16);
 
 pub const UNWIND_TABLE_ENTRIES_PTR_OFFSET: usize = offset_of!(UnwindTable, entries_ptr);
 pub const UNWIND_TABLE_ENTRY_COUNT_OFFSET: usize = offset_of!(UnwindTable, entry_count);
+/// Binary arithmetic / bitwise operator tag shared between `baml_cranelift`
+/// and `bex2_runtime` (`baml_rt_bigint_binop` & `dispatch_binary_op_fast`).
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BigintOp {
+    Add = 0,
+    Sub = 1,
+    Mul = 2,
+    Div = 3,
+    Mod = 4,
+    BitAnd = 5,
+    BitOr = 6,
+    BitXor = 7,
+    Shl = 8,
+    Shr = 9,
+}
+
+impl BigintOp {
+    /// Converts a raw ABI opcode tag to [`BigintOp`], or `None` if out of range.
+    #[inline]
+    pub const fn from_u8(raw: u8) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Add),
+            1 => Some(Self::Sub),
+            2 => Some(Self::Mul),
+            3 => Some(Self::Div),
+            4 => Some(Self::Mod),
+            5 => Some(Self::BitAnd),
+            6 => Some(Self::BitOr),
+            7 => Some(Self::BitXor),
+            8 => Some(Self::Shl),
+            9 => Some(Self::Shr),
+            _ => None,
+        }
+    }
+}
+
 pub const UNWIND_TABLE_SIZE: usize = size_of::<UnwindTable>();
 
 const _: () = assert!(UNWIND_TABLE_ENTRIES_PTR_OFFSET == 0);

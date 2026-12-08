@@ -860,7 +860,7 @@ function measure(t: Temp, scale: int = 1) -> float throws never {
         String::from_utf8_lossy(&out4.stdout),
         String::from_utf8_lossy(&out4.stderr)
     );
-    assert_eq!(String::from_utf8_lossy(&out4.stdout).trim(), "250");
+    assert_eq!(String::from_utf8_lossy(&out4.stdout).trim(), "250.0");
 }
 
 // ============================================================================
@@ -1493,7 +1493,7 @@ function main_test() -> string throws never {
 }
 "#;
 
-    let expected = "10|-4.5|true|false|15|25|-15|42|5|PC(3,16,3)|PC(-10,15,2)|105|neg_input";
+    let expected = "10.0|-4.5|true|false|15|25|-15|42|5|PC(3.0,16,3)|PC(-10.0,15,2)|105|neg_input";
 
     // Run under O0 + Checked profile + GC stress so MIR inlining never hides
     // real cross-function unboxed/boxed direct call boundaries.
@@ -4066,7 +4066,7 @@ function main_test() -> string throws never {
     );
     assert_eq!(
         lines[1],
-        "3.5,true,2,3,3,-2,3,8,3,3,3,5,true,true|3.25,bad_f,-9|63,3,4,-42,bad_i,true"
+        "3.5,true,2.0,3.0,3.0,-2.0,3.0,8.0,3.0,3.0,3.0,5.0,true,true|3.25,bad_f,-9|63,3,4,-42,bad_i,true"
     );
     assert_eq!(
         lines[2],
@@ -4852,7 +4852,7 @@ function main_test() -> int throws never {
     let f_main = find_root_func(&program, "main_test");
 
     // Verify stdlib `baml.String.length`, `baml.String.byte_length`, and
-    // pure-BAML `baml.Array.at` (using `Rvalue::Len`) all inline straight into
+    // `baml.Array.at` (`PureHeapOp::ArrayAt`) all inline straight into
     // `measure` with ZERO remaining `Terminator::Call`!
     let (_, measure_lf) = program.func(f_measure);
     let MirFunctionKind::Bytecode(measure_body) = &measure_lf.body.kind else {
@@ -4864,7 +4864,7 @@ function main_test() -> int throws never {
         .any(|bb| matches!(bb.terminator, Some(Terminator::Call { .. })));
     assert!(
         !has_any_call,
-        "expected stdlib `InlineHeapOp` / pure-BAML methods to inline completely into `measure` at OptLevel::Two"
+        "expected stdlib `InlineHeapOp` methods to inline completely into `measure` at OptLevel::Two"
     );
     let has_op = |expected: InlineHeapOp| {
         measure_body.blocks.iter().any(|bb| {
@@ -4879,22 +4879,11 @@ function main_test() -> int throws never {
             })
         })
     };
-    let has_len = measure_body.blocks.iter().any(|bb| {
-        bb.statements.iter().any(|stmt| {
-            matches!(
-                &stmt.kind,
-                StatementKind::Assign {
-                    value: Rvalue::Len(_),
-                    ..
-                }
-            )
-        })
-    });
     assert!(
         has_op(InlineHeapOp::Pure(PureHeapOp::StringLen))
             && has_op(InlineHeapOp::Pure(PureHeapOp::StringByteLen))
-            && has_len,
-        "expected inlined `PureHeapOp::StringLen`, `PureHeapOp::StringByteLen`, and `Rvalue::Len` in `measure`"
+            && has_op(InlineHeapOp::Pure(PureHeapOp::ArrayAt)),
+        "expected inlined `PureHeapOp::StringLen`, `PureHeapOp::StringByteLen`, and `PureHeapOp::ArrayAt` in `measure`"
     );
 
     let roots = CompileRoots::root_package(&program);
@@ -5031,7 +5020,7 @@ function main_test() -> string {
     );
     assert_eq!(
         String::from_utf8_lossy(&out.stdout).trim(),
-        "3.5|3|3|4|-3|3|63|3|3|5|4|2.5|-4|-2.5|15,27|1|true|42"
+        "3.5|3.0|3.0|4.0|-3.0|3|63|3|3|5|4.0|2.5|-4|-2.5|15,27|1|true|42"
     );
 }
 
@@ -8656,4 +8645,222 @@ function main_test() -> string {
         CompileOptions::default(),
     );
     assert_eq!(out, "true:true:true:true:true:true:true:true");
+}
+
+#[test]
+fn e2e_wave4b_structural_container_ops_and_perf() {
+    let src = r#"
+class Empty {}
+
+class Boxed<T> {
+    value: T?
+}
+
+class Label {
+    text: string
+}
+
+class SrTag {
+    id: int
+    note: string
+
+    implements baml.ops.Equals {
+        function eq(self, other: Self) -> bool throws never {
+            self.id == other.id
+        }
+        function hash(self, state: baml.hash.Hasher) -> void throws never {
+            self.id.hash(state)
+        }
+    }
+}
+
+class SrNode {
+    next: SrNode?
+    tag: SrTag
+}
+
+class SrNeverEqual {
+    value: int
+
+    implements baml.ops.Equals {
+        function eq(self, other: Self) -> bool throws never { false }
+        function hash(self, state: baml.hash.Hasher) -> void throws never {
+            self.value.hash(state)
+        }
+    }
+}
+
+class DeepNode {
+    v: int
+    next: DeepNode?
+}
+
+function make_deep(n: int, leaf: int) -> DeepNode {
+    let cur = DeepNode { v: leaf, next: null };
+    let i = 0;
+    while (i < n) {
+        cur = DeepNode { v: i, next: cur };
+        i += 1;
+    }
+    cur
+}
+
+function nb127_popper(a: int[], n: int) -> int {
+    let i = 0;
+    while (i < n) {
+        let _ = a.push(i);
+        let _ = a.pop();
+        i += 1;
+    }
+    0
+}
+
+function nb127_reader(a: int[], n: int) -> int {
+    let bad = 0;
+    let i = 0;
+    while (i < n) {
+        let v = a.at(a.length() - 1 + (i % 2));
+        if (v != null && v < 0) {
+            bad += 1;
+        }
+        i += 1;
+    }
+    bad
+}
+
+function main_test() -> string {
+    // 1. NB-22: float formatting, nested string quoting, bytes formatting, 1-tuple, empty class.
+    let n = -7;
+    let floats = `${(1.0).to_string()} ${(-0.0).to_string()} ${(100.0).to_string()} 1e16->${(1e16).to_string()} ${(n * 1.0).to_string()} ${(0.5).to_string()}`;
+    let nb22_floats = floats == "1.0 -0.0 100.0 1e16->10000000000000000.0 -7.0 0.5";
+    let arr_str = ["a", "b"].to_string();
+    let map_str = { "k": "v" }.to_string();
+    let lbl_str = (Label { text: "hi" }).to_string();
+    let tup1_str = (42,).to_string();
+    let empty_str = (Empty {}).to_string();
+    let bytes = baml.Uint8Array.zeroes(3);
+    bytes[0] = 1;
+    bytes[1] = 2;
+    bytes[2] = 255;
+    let bytes_str = baml._to_string_default(bytes);
+    let nb22_fmt = arr_str == "[\"a\", \"b\"]"
+        && map_str == "{\"k\": \"v\"}"
+        && lbl_str == "Label { text: \"hi\" }"
+        && tup1_str == "(42,)"
+        && empty_str == "Empty"
+        && bytes_str == "[1, 2, 255]";
+
+    // 2. NB-26: same-ref > override, generic type_args, cycles, >200-deep acyclic, map-as-key.
+    let never_a = SrNeverEqual { value: 1 };
+    let ref_ok = (never_a == never_a) && !(never_a == SrNeverEqual { value: 1 });
+
+    let bi: unknown = Boxed<int> { value: null };
+    let bs: unknown = Boxed<string> { value: null };
+    let bi2: unknown = Boxed<int> { value: null };
+    let type_args_ok = (bi == bi2) && !(bi == bs);
+
+    let ca = SrNode { next: null, tag: SrTag { id: 1, note: "left" } };
+    ca.next = ca;
+    let cb = SrNode { next: null, tag: SrTag { id: 1, note: "right" } };
+    cb.next = cb;
+    let cc = SrNode { next: null, tag: SrTag { id: 2, note: "left" } };
+    cc.next = cc;
+    let cycle_ok = (ca == cb) && !(ca == cc) && (ca == ca);
+
+    let d1 = make_deep(250, 99);
+    let d2 = make_deep(250, 99);
+    let d3 = make_deep(250, 100);
+    let deep_ok = (d1 == d2) && !(d1 == d3);
+
+    let mk1: map<string, int> = { "a": 1, "b": 2 };
+    let mk2: map<string, int> = { "b": 2, "a": 1 };
+    let mk3: map<string, int> = { "a": 1, "b": 3 };
+    let mm: map<map<string, int>, string> = {};
+    mm[mk1] = "first";
+    mm[mk3] = "third";
+    let map_key_ok = mm[mk2] == "first" && mm[mk3] == "third" && mm.length() == 2;
+
+    // 3. NB-33: deep_copy of maps isolates nested values and preserves entries.
+    let orig: map<string, int[]> = { "x": [1, 2], "y": [3] };
+    let copy = baml.deep_copy(orig);
+    copy["x"].push(99);
+    copy["z"] = [4];
+    let deepcopy_ok = orig.length() == 2 && orig["x"].length() == 2 && copy["x"].length() == 3 && copy.length() == 3;
+
+    // 4. NB-36: BigInt 1-limb + multi-limb + huge Shr overflow guard.
+    let big_shift = 1n << 100n;
+    let big_ok = (1n >> big_shift) == 0n
+        && ((-5n) >> big_shift) == -1n
+        && (123456789012345678901234567890n > 100000000000000000000000000000n)
+        && (-123456789012345678901234567890n < -1n)
+        && (7n * 6n == 42n);
+
+    // 5. NB-127 / NB-126 / NB-41: atomic Array.push / Array.at + concurrent stress + O(1) MapIterator.
+    let arr: int[] = [10, 20];
+    let p_len = arr.push(30);
+    let at_ok = p_len == 3 && arr.at(0) == 10 && arr.at(-1) == 30 && arr.at(99) == null && arr.at(-99) == null;
+
+    let shared: int[] = [0];
+    let f1 = spawn { nb127_popper(shared, 40000) };
+    let f2 = spawn { nb127_reader(shared, 40000) };
+    let f3 = spawn { nb127_popper(shared, 40000) };
+    let f4 = spawn { nb127_reader(shared, 40000) };
+    let race_bad = (await f1) + (await f2) + (await f3) + (await f4);
+    let race_ok = race_bad == 0;
+
+    let big_map: map<string, int> = {};
+    let mi = 0;
+    while (mi < 200) {
+        big_map[`k${mi}`] = mi;
+        mi += 1;
+    }
+    let sum_fast = 0;
+    for (let entry in big_map) {
+        sum_fast += entry.1;
+    }
+    // Exercise tombstone slow path as well.
+    let _ = big_map.delete("k50");
+    let _ = big_map.delete("k100");
+    let sum_tomb = 0;
+    for (let entry in big_map) {
+        sum_tomb += entry.1;
+    }
+    // Verify NB-41: map_entry_at returns a typed (K, V) tuple.
+    let typed_entry: unknown = big_map._entry_at(0);
+    let map_iter_ok = sum_fast == 19900 && sum_tomb == 19750 && (typed_entry is (string, int));
+
+    // 6. NB-35: _task_report / _task_stack throw HostUnavailable instead of silent ""/null.
+    let f_dummy = spawn { 1 };
+    let id_dummy = f_dummy._id();
+    let _ = await f_dummy;
+    let task_report_panics = {
+        let _ = baml.future._task_report(id_dummy);
+        false
+    } catch_all_panics (e) {
+        baml.panics.HostUnavailable => true,
+        _ => false,
+    };
+    let task_stack_panics = {
+        let _ = baml.future._task_stack(id_dummy);
+        false
+    } catch_all_panics (e) {
+        baml.panics.HostUnavailable => true,
+        _ => false,
+    };
+    let nb35_ok = task_report_panics && task_stack_panics;
+
+    `${nb22_floats}:${nb22_fmt}:${ref_ok}:${type_args_ok}:${cycle_ok}:${deep_ok}:${map_key_ok}:${deepcopy_ok}:${big_ok}:${at_ok}:${race_ok}:${map_iter_ok}:${nb35_ok}`
+}
+"#;
+    let out = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_WORKERS", "4")],
+        CompileOptions::default(),
+    );
+    assert_eq!(
+        out,
+        "true:true:true:true:true:true:true:true:true:true:true:true:true"
+    );
 }

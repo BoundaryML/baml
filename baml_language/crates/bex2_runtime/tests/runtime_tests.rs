@@ -20,16 +20,16 @@ use std::{
 
 use baml_type::RealizedTy;
 use bex2_abi::{
-    CLASS_HOOK_CLEANUP, CLASS_HOOK_EQ, CLASS_HOOK_FROM_JSON, CLASS_HOOK_HASH, CLASS_HOOK_TO_JSON,
-    CLASS_HOOK_TO_STRING, EXPORT_TABLE_VERSION, ExportTable, ExportedFunc, ExportedParam,
-    HOOK_STEP_DONE, HOOK_STEP_TAIL_CALL, HookStepOut, OSWorker, PACK_MODE_SINGLE,
+    BigintOp, CLASS_HOOK_CLEANUP, CLASS_HOOK_EQ, CLASS_HOOK_FROM_JSON, CLASS_HOOK_HASH,
+    CLASS_HOOK_TO_JSON, CLASS_HOOK_TO_STRING, EXPORT_TABLE_VERSION, ExportTable, ExportedFunc,
+    ExportedParam, HOOK_STEP_DONE, HOOK_STEP_TAIL_CALL, HookStepOut, OSWorker, PACK_MODE_SINGLE,
     PACK_MODE_SUBCOMMANDS, PackDispatch, PackTarget, RtPanic, Runtime, StaticClassDesc,
     StaticEnumDesc, StaticEnumVariantDesc, StaticFieldDesc, StaticFuncDesc, StaticImplRuleDesc,
     StaticInterfaceDesc, StaticLangPackage, StaticPackageDesc, StaticPackageKind,
     StaticProgramMetadata, StaticRuntimeTables, StaticTypeDesc, StaticWellKnown, TAG_OBJ_GENERIC,
     TAG_OBJ_STRING, TrampolineFn, WellKnownClass, array_storage_data_ptr, closure_captures_ptr,
-    enum_variant_to_value, instance_slots_ptr, rust_instance_to_value, value_as_raw_ptr,
-    value_from_parts, value_layout, value_raw_payload, value_to_parts,
+    enum_variant_to_value, instance_slots_ptr, rust_instance_to_value, tuple_data_ptr,
+    value_as_raw_ptr, value_from_parts, value_layout, value_raw_payload, value_to_parts,
 };
 use bex2_heap::{EXTERNAL_BYTES_GC_THRESHOLD, STACK_MAP_VALUE, StackMaps, object_byte_size};
 use bex2_heap_types::{
@@ -57,11 +57,12 @@ use bex2_runtime::{
     ops::{
         MAX_RECURSION_DEPTH, alloc_num_bigint, array_concat, array_get, array_join, array_len,
         array_pop, array_push, array_reverse, array_set, array_slice, baml_rt_bigint_binop,
-        baml_rt_bigint_neg, baml_rt_bytes_to_string_lossy, baml_rt_bytes_zeroes,
-        baml_rt_string_from_utf8, bigint_to_num, format_value_to_string, hash_value, is_type,
-        map_get, map_get_or_null, map_has, map_keys, map_len, map_remove, map_set, map_values,
-        read_str, resolve_virtual_trampoline, string_concat, string_eq, string_len, string_slice,
-        value_eq, virtual_field_get, virtual_field_set,
+        baml_rt_bigint_cmp, baml_rt_bigint_neg, baml_rt_bytes_to_string_lossy,
+        baml_rt_bytes_zeroes, baml_rt_string_from_utf8, bigint_to_num, deep_copy, format_float,
+        format_value_to_string, hash_value, is_type, map_entry_at, map_get, map_get_or_null,
+        map_has, map_keys, map_len, map_remove, map_set, map_values, read_str,
+        resolve_virtual_trampoline, string_concat, string_eq, string_len, string_slice, value_eq,
+        virtual_field_get, virtual_field_set,
     },
     resumable::{
         baml_rt_driver_resume, baml_rt_error_context_to_string_start, baml_rt_json_parse_start,
@@ -2050,10 +2051,12 @@ fn p1_8_cycle_guards_prevent_stack_overflow() {
     let rendered = unsafe { format_value_to_string(&mut w, v1) }.expect("cyclic format");
     assert!(rendered.contains("<...>"));
 
+    // NB-26: coinductive cycle guard returns `true` for structurally equal self-cycles
+    // without throwing `StackOverflow`.
     let v1 = w.get_root(r1);
     let v2 = w.get_root(r2);
-    assert!(!unsafe { value_eq(&mut w, v1, v2) });
-    assert!(w.take_exception().is_some());
+    assert!(unsafe { value_eq(&mut w, v1, v2) });
+    assert!(w.take_exception().is_none());
 
     let v1 = w.get_root(r1);
     let err = unsafe { stringify_json_value(&mut w, v1, m.ty_node) };
@@ -4375,4 +4378,151 @@ fn nb52_cli_entry_runs_hooks_on_clean_bex_task() {
     );
     #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
     assert!(SAW_CLEAN_TASK_IN_TO_STRING.load(Ordering::SeqCst));
+}
+
+#[test]
+fn wave4b_nb22_nb33_nb36_nb40_nb41_nb126_nb127_regression_suite() {
+    let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 128 * 1024);
+
+    // 1. NB-22: format_float + nested string quoting + bytes + 1-tuple.
+    assert_eq!(format_float(1.0), "1.0");
+    assert_eq!(format_float(-0.0), "-0.0");
+    assert_eq!(format_float(100.0), "100.0");
+    assert_eq!(format_float(1e16), "10000000000000000.0");
+    assert_eq!(format_float(-7.0), "-7.0");
+    assert_eq!(format_float(0.5), "0.5");
+    assert_eq!(format_float(f64::NAN), "NaN");
+    assert_eq!(format_float(f64::INFINITY), "Infinity");
+    assert_eq!(format_float(f64::NEG_INFINITY), "-Infinity");
+
+    let str_val = w.alloc_string_val("hello");
+    assert_eq!(
+        unsafe { format_value_to_string(&mut w, str_val) }.as_deref(),
+        Some("hello")
+    );
+    let arr = w.alloc_array_val(1, Some(w.sentinels().string_type));
+    let r_arr = w.push_root(arr);
+    let str_val2 = w.alloc_string_val("hello");
+    let cur_arr = w.get_root(r_arr);
+    let new_len = unsafe { array_push(&mut w, cur_arr, str_val2) };
+    assert_eq!(new_len, 1);
+    let cur_arr = w.get_root(r_arr);
+    assert_eq!(
+        unsafe { format_value_to_string(&mut w, cur_arr) }.as_deref(),
+        Some("[\"hello\"]")
+    );
+    let tup1 = w.alloc_tuple_val(&[Value::int(7)]);
+    assert_eq!(
+        unsafe { format_value_to_string(&mut w, tup1) }.as_deref(),
+        Some("(7,)")
+    );
+    let bytes_val = w.alloc_bytes_val(&[10, 20, 30]);
+    assert_eq!(
+        unsafe { format_value_to_string(&mut w, bytes_val) }.as_deref(),
+        Some("[10, 20, 30]")
+    );
+    let big_bytes = w.alloc_bytes_val(&vec![1u8; 300]);
+    let big_bytes_str = unsafe { format_value_to_string(&mut w, big_bytes) }.unwrap();
+    assert!(big_bytes_str.ends_with(", <...>]"));
+
+    // 2. NB-36 + NB-126: BigintOp 1-limb fast path, multi-limb cmp, Shr overflow, invalid tag.
+    let check_cmp = |a: i128, b: i128, w: &mut OSWorker| {
+        let va = w.alloc_bigint_i128_val(a);
+        let ra = w.push_root(va);
+        let vb = w.alloc_bigint_i128_val(b);
+        let (ah, ap) = value_to_parts(w.get_root(ra));
+        let (bh, bp) = value_to_parts(vb);
+        let got = baml_rt_bigint_cmp(ah, ap, bh, bp);
+        let expected = match a.cmp(&b) {
+            std::cmp::Ordering::Less => -1,
+            std::cmp::Ordering::Equal => 0,
+            std::cmp::Ordering::Greater => 1,
+        };
+        assert_eq!(got, expected, "bigint_cmp({a}, {b})");
+    };
+    let boundaries = [
+        i128::MIN,
+        -1_000_000_000_000_000_000_000i128,
+        i128::from(i64::MIN) - 1,
+        i128::from(i64::MIN),
+        -1,
+        0,
+        1,
+        i128::from(i64::MAX),
+        i128::from(i64::MAX) + 1,
+        1_000_000_000_000_000_000_000i128,
+        i128::MAX,
+    ];
+    for &a in &boundaries {
+        for &b in &boundaries {
+            check_cmp(a, b, &mut w);
+        }
+    }
+    let big_shift = alloc_num_bigint(&mut w, &(num_bigint::BigInt::from(1) << 100usize));
+    let r_shift = w.push_root(big_shift);
+    let neg5 = w.alloc_bigint_i128_val(-5);
+    let (lh, lp) = value_to_parts(neg5);
+    let (rh, rp) = value_to_parts(w.get_root(r_shift));
+    let mut out = Value::NULL;
+    unsafe {
+        baml_rt_bigint_binop(
+            w.as_mut(),
+            u32::from(BigintOp::Shr as u8),
+            lh,
+            lp,
+            rh,
+            rp,
+            &raw mut out,
+        );
+    };
+    assert!(w.take_exception().is_none());
+    assert_eq!(unsafe { bigint_to_num(out) }, num_bigint::BigInt::from(-1));
+
+    // Invalid BigintOp tag throws RtPanic::Unreachable (never silently returns 0).
+    let one = w.alloc_bigint_i128_val(1);
+    let (oh, op) = value_to_parts(one);
+    unsafe { baml_rt_bigint_binop(w.as_mut(), 99, oh, op, oh, op, &raw mut out) };
+    assert!(w.take_exception().is_some());
+
+    // 3. NB-33 + NB-40 + NB-41 + NB-126: deep_copy of maps & O(1) typed map_entry_at.
+    let k_ty = w.sentinels().string_type;
+    let v_ty = w.sentinels().int_type;
+    let map_val = w.alloc_map_val(4, Some(k_ty), Some(v_ty));
+    let r_m = w.push_root(map_val);
+    for i in 0..12 {
+        let key_val = w.alloc_string_val(&format!("k{i}"));
+        let cur_m = w.get_root(r_m);
+        unsafe { map_set(&mut w, cur_m, key_val, Value::int(i * 10)) };
+    }
+    let cur_m = w.get_root(r_m);
+    let copied = unsafe { deep_copy(&mut w, cur_m) };
+    let r_copied = w.push_root(copied);
+    assert_eq!(unsafe { map_len(w.get_root(r_copied)) }, 12);
+    let k_new = w.alloc_string_val("extra");
+    let cur_copied = w.get_root(r_copied);
+    unsafe { map_set(&mut w, cur_copied, k_new, Value::int(999)) };
+    assert_eq!(unsafe { map_len(w.get_root(r_m)) }, 12);
+    assert_eq!(unsafe { map_len(w.get_root(r_copied)) }, 13);
+
+    // O(1) fast path (no tombstones) returns typed (string, int) tuple.
+    let cur_m = w.get_root(r_m);
+    let entry5 = unsafe { map_entry_at(&mut w, cur_m, 5) };
+    assert_eq!(unsafe { value_layout(entry5) }, Some(ObjectLayout::Tuple));
+    let slots = unsafe { tuple_data_ptr(value_as_raw_ptr(entry5)) };
+    assert_eq!(unsafe { (*slots.add(0)).ty }, k_ty);
+    assert_eq!(unsafe { (*slots.add(1)).ty }, v_ty);
+    assert_eq!(unsafe { read_str((*slots.add(0)).value) }, Some("k5"));
+    assert_eq!(unsafe { (*slots.add(1)).value.as_int() }, Some(50));
+
+    // Tombstone slow path after deletion.
+    let k2 = w.alloc_string_val("k2");
+    let cur_m = w.get_root(r_m);
+    unsafe { map_remove(&mut w, cur_m, k2) };
+    let cur_m = w.get_root(r_m);
+    let entry2 = unsafe { map_entry_at(&mut w, cur_m, 2) };
+    let slots2 = unsafe { tuple_data_ptr(value_as_raw_ptr(entry2)) };
+    assert_eq!(unsafe { read_str((*slots2.add(0)).value) }, Some("k3"));
+    assert_eq!(unsafe { (*slots2.add(1)).value.as_int() }, Some(30));
+    let cur_m = w.get_root(r_m);
+    assert!(unsafe { map_entry_at(&mut w, cur_m, 99) }.is_null());
 }

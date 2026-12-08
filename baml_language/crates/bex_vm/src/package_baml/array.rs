@@ -240,6 +240,10 @@ pub(super) fn is_primitive_array_values(vm: &BexVm, values: &[Value]) -> bool {
 }
 
 impl BamlClassArray for PackageBamlImpl {
+    fn at(array: ArrayView<'_>, index: i64) -> Option<Value> {
+        resolve_index(index, array.len()).map(|idx| array[idx])
+    }
+
     #[allow(clippy::cast_possible_wrap)]
     fn push(vm: &mut BexVm, array: &Value, item: &Value) -> Result<i64, VmRustFnError> {
         let mut array = vm.as_array_mut(array)?;

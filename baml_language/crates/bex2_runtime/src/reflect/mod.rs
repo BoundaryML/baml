@@ -16,8 +16,7 @@ use baml_type::{
 };
 use bex2_abi::{
     OSWorker, TAG_OBJ_GENERIC, TAG_OBJ_TYPE, array_storage_data_ptr, instance_slots_ptr,
-    map_entries_hashes_ptr_raw, map_entries_records_ptr, tuple_data_ptr, value_as_raw_ptr,
-    value_layout,
+    tuple_data_ptr, value_as_raw_ptr, value_layout,
 };
 use bex2_heap_types::{
     ArrayObject, BoundMethodObject, ClassObject, ClosureObject, EnumVariantObject,
@@ -27,7 +26,8 @@ use bex2_heap_types::{
 
 use crate::{
     ops::{
-        array_push, bigint_to_num, read_str, snapshot_array_len_and_storage, snapshot_map_backing,
+        array_push, bigint_to_num, read_str, snapshot_array_len_and_storage,
+        snapshot_map_entries_rooted,
     },
     reflect::type_context::RuntimeTypeContext,
     static_materialize::MaterializedProgram,
@@ -554,38 +554,25 @@ pub(crate) fn value_fits_ty(w: &OSWorker, val: Value, expected: &RealizedTy<Type
     ctx.is_subtype(&Ty::from(&val_ty), &Ty::from(expected))
 }
 
-/// Reads all `(String, Value)` entries from a BAML `map<string, V>` in insertion order.
-pub(crate) fn read_string_map_entries(map_val: Value) -> Option<Vec<(String, Value)>> {
+/// Reads all `(String, Value)` entries from a BAML `map<string, V>` in insertion order
+/// via a consistent seqlock snapshot.
+///
+/// # GC Safety
+/// The returned `Value`s are **unrooted** — callers must root them before any GC
+/// allocation or safepoint.
+pub(crate) fn read_string_map_entries(
+    w: &mut OSWorker,
+    map_val: Value,
+) -> Option<Vec<(String, Value)>> {
     if unsafe { value_layout(map_val) } != Some(ObjectLayout::Map) {
         return None;
     }
-    let map = value_as_raw_ptr(map_val).cast::<MapObject>();
-    let (entries_ptr, _) = unsafe { snapshot_map_backing(map) };
-    let used = unsafe {
-        (&*(&raw const (*map).used).cast::<std::sync::atomic::AtomicU32>())
-            .load(std::sync::atomic::Ordering::Acquire)
-    } as usize;
-    #[allow(clippy::cast_possible_truncation)]
-    let cap = unsafe { *entries_ptr.as_ref().capacity() } as usize;
-    let limit = used.min(cap);
-    let mut out = Vec::with_capacity(limit);
-    if limit == 0 {
-        return Some(out);
-    }
-    let entries_raw = entries_ptr.addr().as_ptr().cast::<u8>();
-    let records = unsafe { map_entries_records_ptr(entries_raw) };
-    let hashes = unsafe { map_entries_hashes_ptr_raw(entries_raw, cap) };
-    for i in 0..limit {
-        let h = unsafe {
-            (&*hashes.add(i).cast::<std::sync::atomic::AtomicU32>())
-                .load(std::sync::atomic::Ordering::Acquire)
-        };
-        if h == 0 {
-            continue;
-        }
-        let rec = unsafe { &*records.add(i) };
-        let k = rec.key.get_relaxed();
-        let v = rec.value.get_relaxed();
+    let mark = w.root_mark();
+    let r_map = w.push_root(map_val);
+    let entries = unsafe { snapshot_map_entries_rooted(w, r_map) };
+    w.pop_roots_to(mark);
+    let mut out = Vec::with_capacity(entries.len());
+    for (k, v, _) in entries {
         let ks = unsafe { read_str(k) }?.to_owned();
         out.push((ks, v));
     }

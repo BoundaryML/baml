@@ -18,6 +18,7 @@ pub const fn inline_op_legacy_vm_builtin(op: InlineHeapOp) -> (BuiltinKind, &'st
             PureHeapOp::StringLen => (BuiltinKind::Vm, "baml.String.length"),
             PureHeapOp::StringByteLen => (BuiltinKind::Vm, "baml.String.byte_length"),
             PureHeapOp::ArrayIsPrimitive => (BuiltinKind::Vm, "baml._is_primitive_array"),
+            PureHeapOp::ArrayAt => (BuiltinKind::Vm, "baml.Array.at"),
             PureHeapOp::FutureState => (BuiltinKind::Vm, "baml.future.Future.state"),
             PureHeapOp::FutureId => (BuiltinKind::Vm, "baml.future.Future._id"),
             PureHeapOp::CancelTokenIsCancelled => {
