@@ -1985,7 +1985,7 @@ function main_test() -> string throws never {
 // 19. Concurrency: `spawn` + `await` (values, errors, catch, Future methods)
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn e2e_concurrency_spawn_await_values_errors_and_catch() {
     let src = r#"
@@ -2048,7 +2048,7 @@ function main_test() -> string throws never {
 // 20. Concurrency: Future combinators (`all`, `all_settled`, `race`, `any`, `with_timeout`)
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn e2e_concurrency_future_combinators() {
     let src = r#"
@@ -2166,7 +2166,7 @@ function main_test() -> string throws never {
 // 21. Concurrency: CancelToken hierarchy, `Root`, cancel-before-start, shielded `defer`
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn e2e_concurrency_cancel_token_hierarchy_root_and_shielded_defer() {
     let src = r#"
@@ -2259,7 +2259,7 @@ function main_test() -> string throws never {
 // 22. Concurrency: `baml.sys.sleep` timers & cancellation during sleep
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn e2e_concurrency_sleep_timers_and_cancel_during_sleep() {
     let src = r#"
@@ -2345,7 +2345,7 @@ function main_test() -> string throws never {
 // 23. Concurrency: `Semaphore` capacity limiting & multi-semaphore atomic admission
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn e2e_concurrency_semaphore_and_multi_semaphore_admission() {
     let src = r#"
@@ -2444,7 +2444,7 @@ function main_test() -> string throws never {
 // 24. Concurrency: `baml.sync.atomic` mutual exclusion, reentrancy, and opposite-order locking
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn e2e_concurrency_sync_atomic_mutex_and_reentrancy() {
     let src = r#"
@@ -2503,7 +2503,7 @@ function main_test() -> string throws never {
 // 25. Concurrency: Multi-worker work-stealing `par_sum` (8 OSWorkers)
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn e2e_concurrency_multi_worker_work_stealing_par_sum() {
     let src = r#"
@@ -2544,7 +2544,7 @@ function main_test() -> int throws never {
 // 26. Concurrency: 10,000+ spawn/await GC stress & migration stress
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn e2e_concurrency_10k_spawn_await_gc_and_migrate_stress() {
     let src = r#"
@@ -2672,7 +2672,7 @@ function main_test(waves: int, per_wave: int) -> int throws never {
 // 27. Concurrency: STW Safepoint responsiveness (`hog` tight call-free loop + GC)
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn e2e_concurrency_stw_safepoint_hog_tight_loop() {
     let src = r#"
@@ -2728,7 +2728,7 @@ function main_test() -> string throws never {
 // 28. Async I/O (`std_fs` / `std_process`): `needs_io_runtime` gating, `baml.fs`, `baml.sys.shell`
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn e2e_async_io_gating_fs_and_shell() {
     // 1. Pure compute + spawn + sleep MUST NOT require async I/O runtime crates.

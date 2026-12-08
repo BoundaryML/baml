@@ -55,6 +55,7 @@ fn empty_module(meta: &BcuMeta) -> BcuModule {
         global_init_order: Vec::new(),
         init_func: None,
         test_init: None,
+        type_spans: Vec::new(),
     }
 }
 
@@ -159,6 +160,7 @@ fn class_decl(
             .map(|(n, id)| (Name::new(n), id))
             .collect(),
         cleanup: None,
+        json_omit_nulls: false,
     })
 }
 
@@ -2186,6 +2188,7 @@ fn sig_with_type_params(names: &[&str]) -> RuntimeSignature {
         generic_param_bounds: vec![vec![]; names.len()],
         display_param_types: vec![],
         display_return_type: "int".to_owned(),
+        param_defaults: vec![],
     }
 }
 

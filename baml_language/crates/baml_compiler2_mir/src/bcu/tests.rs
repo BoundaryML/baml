@@ -1464,3 +1464,187 @@ rust "std_fs" class File {
     assert_eq!(method_crate("_read").as_deref(), Some("std_fs"));
     assert_eq!(method_crate("_stat").as_deref(), Some("std_fs_extra"));
 }
+
+/// The `.bcu` carries what SDK generation reads and the rest of the module
+/// does not: each parameter's default as written, where each local type is
+/// declared (the expanded non-recursive aliases too), where each builtin and
+/// `rust function` is declared, and a class's own `@@json.omit_nulls`.
+#[test]
+fn sdk_generation_facts_are_lowered() {
+    let (mut db, stdlib) = BridgeTestDb::new_with_stdlib();
+    let app = db.add_package("/app", SourceRootKind::Workspace, Some("app"), vec![]);
+    let source = r#"
+class Point {
+  x int
+  @@json.omit_nulls
+}
+
+class Plain {
+  y int
+}
+
+enum Color {
+  Red
+}
+
+interface Labelled {
+  function label(self) -> string throws never
+}
+
+type Pair = int | string
+
+type Tree = Tree[] | int
+
+function defaults(f: int, a: int = 1, s: string = "hi", b: string? = null, c: int[] = [], d: map<string, int> = {}, e: int = 1 + 2) -> int {
+  a + e + f
+}
+"#;
+    db.add_file(app, "/app/main.baml", source);
+    let module = lower_package(&db, app, OptLevel::Zero)
+        .as_ref()
+        .unwrap_or_else(|e| panic!("lowering failed: {e}"));
+
+    // 1. Parameter defaults, one of each kind.
+    let (_, defaults) = module
+        .find_local_func(&FuncKey::Free(baml_type::WireName::own(
+            Vec::new(),
+            Name::new("defaults"),
+        )))
+        .expect("`defaults` is lowered");
+    let signature = defaults.body.signature.as_ref().expect("a signature");
+    assert_eq!(
+        signature.param_defaults,
+        [
+            None,
+            Some(bcu_mir::ParamDefault::Literal(baml_base::Literal::Int(1))),
+            Some(bcu_mir::ParamDefault::Literal(baml_base::Literal::String(
+                "hi".to_owned()
+            ))),
+            Some(bcu_mir::ParamDefault::Null),
+            Some(bcu_mir::ParamDefault::EmptyList),
+            Some(bcu_mir::ParamDefault::EmptyMap),
+            Some(bcu_mir::ParamDefault::Expression("1 + 2".to_owned())),
+        ]
+    );
+    assert_eq!(
+        signature.param_has_default,
+        signature
+            .param_defaults
+            .iter()
+            .map(Option::is_some)
+            .collect::<Vec<_>>()
+    );
+
+    // 2. Type declaration spans: every class, enum, interface and alias,
+    // the non-recursive `Pair` (which has no type definition) included.
+    let offset = |needle: &str| u32::try_from(source.find(needle).unwrap()).unwrap();
+    let spans: Vec<(&str, u32)> = module
+        .type_spans
+        .iter()
+        .map(|span| (span.name.as_str(), span.span.start))
+        .collect();
+    assert_eq!(
+        spans,
+        [
+            ("Point", offset("class Point")),
+            ("Plain", offset("class Plain")),
+            ("Color", offset("enum Color")),
+            ("Labelled", offset("interface Labelled")),
+            ("Pair", offset("type Pair")),
+            ("Tree", offset("type Tree")),
+        ]
+    );
+    assert!(
+        module
+            .type_spans
+            .iter()
+            .all(|span| span.namespace.is_empty())
+    );
+    assert!(
+        module
+            .type_defs
+            .locals()
+            .iter()
+            .all(|def| def.name.as_str() != "Pair"),
+        "a non-recursive alias has no type definition: only `type_spans` places it"
+    );
+    module.validate(false).expect("the module validates");
+
+    // 4. A class keeps its own `@@json.omit_nulls`, though no field is optional.
+    let class_flag = |name: &str| {
+        let def = module
+            .type_defs
+            .locals()
+            .iter()
+            .find(|def| def.name.as_str() == name)
+            .unwrap_or_else(|| panic!("{name} is lowered"));
+        match &def.decl {
+            LocalTypeDecl::Class(class) => {
+                assert!(class.fields.iter().all(|field| !field.json_omit_null));
+                class.json_omit_nulls
+            }
+            other => panic!("{name} is not a class: {other:?}"),
+        }
+    };
+    assert!(class_flag("Point"));
+    assert!(!class_flag("Plain"));
+
+    // 3. Functions written in Rust record where they are declared: a
+    // synchronous `rust function` lowers as a `Vm` builtin, an async one as
+    // an `Io` builtin. A `builtin function` (an intrinsic, `__spawn`) lowers
+    // where it is called and has no function in the `.bcu`. A user package
+    // can declare none of them, so this reads the standard library's `baml`
+    // package.
+    let (_, baml) = stdlib
+        .iter()
+        .find(|(name, _)| name == "baml")
+        .expect("the `baml` package");
+    let baml = *baml;
+    let module = lower_package(&db, baml, OptLevel::Zero)
+        .as_ref()
+        .unwrap_or_else(|e| panic!("lowering `baml` failed: {e}"));
+    let (mut vm, mut io) = (0, 0);
+    for file in baml.files(&db).clone() {
+        for &func in file_functions(&db, file) {
+            let body = baml_compiler2_hir::body::function_body(&db, func);
+            let baml_compiler2_hir::body::FunctionBody::Builtin(kind) = body.as_ref() else {
+                continue;
+            };
+            let id = super::func_id_for_function(&db, baml, func);
+            if kind.lowers_at_call_site() {
+                assert_eq!(
+                    id,
+                    None,
+                    "`{}` lowers at its call sites",
+                    function_data(&db, func).name
+                );
+                continue;
+            }
+            let id = id.expect("a function written in Rust is lowered");
+            let local = module.local_func(id).expect("a local function");
+            let span = local.body.span.unwrap_or_else(|| {
+                panic!(
+                    "`{}` ({kind:?}) has no declaration span",
+                    function_data(&db, func).name
+                )
+            });
+            let declared = baml_compiler2_hir::item_data::function_source_map(&db, func).span;
+            assert_eq!(
+                (span.start, span.end),
+                (u32::from(declared.start()), u32::from(declared.end())),
+                "`{}`",
+                function_data(&db, func).name
+            );
+            match kind {
+                baml_type::BuiltinKind::Vm => vm += 1,
+                baml_type::BuiltinKind::Io => io += 1,
+                baml_type::BuiltinKind::Intrinsic | baml_type::BuiltinKind::Spawn => {}
+            }
+        }
+    }
+    assert!(
+        vm > 0,
+        "no synchronous `rust function` in `baml` was lowered"
+    );
+    assert!(io > 0, "no async `rust function` in `baml` was lowered");
+}

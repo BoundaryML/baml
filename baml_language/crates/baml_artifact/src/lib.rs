@@ -196,7 +196,11 @@ pub const MAGIC: &[u8; 8] = b"BAMLART\0";
 /// Version 44: `baml.io.println`, `baml.io.eprintln`, and `baml.fs.write` are
 /// implemented in pure BAML instead of IO `rust function`, removing those
 /// variants from the generated `SysOp` enum and shifting later tags.
-pub const FORMAT_VERSION: u32 = 44;
+/// Version 45: a `.bcu` carries what SDK generation reads from it: each
+/// parameter's default as source wrote it (`RuntimeSignature::param_defaults`),
+/// where each local type is declared (`BcuModule::type_spans`), and a class's
+/// own `@@json.omit_nulls` (`LocalClassDecl::json_omit_nulls`).
+pub const FORMAT_VERSION: u32 = 45;
 
 /// Git commit this crate was built from (`BAML_GIT_SHA`, else the checkout's
 /// HEAD), or empty when neither was available.

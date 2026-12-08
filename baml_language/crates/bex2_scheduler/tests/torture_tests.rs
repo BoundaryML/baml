@@ -34,6 +34,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(all(target_arch = "x86_64", not(windows)))]
+use bex2_abi::OS_WORKER_ANCHOR_HEAD_OFFSET;
 use bex2_abi::{OSWorker, Runtime, value_as_raw_ptr, value_to_parts};
 use bex2_heap::StackMaps;
 use bex2_heap_types::Value;
@@ -892,7 +894,74 @@ fn torture_io_poller_ops_net_wait_and_native_timer_integration() {
         (out_worker, status)
     }
 
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_arch = "x86_64", not(windows)))]
+    #[unsafe(naked)]
+    unsafe extern "C" fn bridge_net_wait(
+        _worker: *mut OSWorker,
+        _poll_desc: usize,
+        _mode: usize,
+        _deadline_ns: usize,
+        _shielded: usize,
+        _out_status: *mut i64,
+    ) -> *mut OSWorker {
+        core::arch::naked_asm!(
+            "push rbp",
+            "mov rbp, rsp",
+            "push rbx",
+            "push r15",
+            "sub rsp, 48",
+            "mov rbx, r9",
+            "mov r15, rdi",
+            "mov r10, [r15 + {ANCHOR_HEAD_OFF}]",
+            "mov [rsp + 0], r10",
+            "mov [rsp + 8], rbp",
+            "mov qword ptr [rsp + 16], 0",
+            "mov qword ptr [rsp + 24], 0",
+            "mov qword ptr [rsp + 32], 0",
+            "mov [r15 + {ANCHOR_HEAD_OFF}], rsp",
+            "mov rdi, rsi",
+            "mov rsi, rdx",
+            "mov rdx, rcx",
+            "mov rcx, r8",
+            "call {net_wait_fn}",
+            "mov [rbx], rax",
+            "mov r10, [rsp + 0]",
+            "mov [r15 + {ANCHOR_HEAD_OFF}], r10",
+            "mov rax, r15",
+            "add rsp, 48",
+            "pop r15",
+            "pop rbx",
+            "pop rbp",
+            "ret",
+            ANCHOR_HEAD_OFF = const OS_WORKER_ANCHOR_HEAD_OFFSET,
+            net_wait_fn = sym baml_rt_net_wait,
+        );
+    }
+
+    #[cfg(all(target_arch = "x86_64", not(windows)))]
+    unsafe fn call_net_wait_on_worker(
+        worker: *mut OSWorker,
+        poll_desc: *mut c_void,
+        mode: usize,
+        deadline_ns: u64,
+        shielded: bool,
+    ) -> (*mut OSWorker, i64) {
+        let mut status: i64 = 0;
+        // SAFETY: Invokes naked `bridge_net_wait` with sentinel `AnchorSegment` and pinned `r15 = worker`.
+        let out_worker = unsafe {
+            bridge_net_wait(
+                worker,
+                poll_desc as usize,
+                mode,
+                deadline_ns as usize,
+                usize::from(shielded),
+                &raw mut status,
+            )
+        };
+        (out_worker, status)
+    }
+
+    #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
     {
         let poller = Arc::new(MockPoller {
             waiter: Mutex::new(None),

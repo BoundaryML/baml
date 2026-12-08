@@ -233,6 +233,15 @@ fn compute_function_metadata<'db>(
         .iter()
         .map(Option::is_some)
         .collect();
+    let param_defaults: Vec<Option<crate::ParamDefault>> = parameter_defaults
+        .params
+        .iter()
+        .map(|default| {
+            default
+                .as_ref()
+                .map(|default| param_default(&parameter_defaults.defaults, default))
+        })
+        .collect();
 
     // The item this method belongs to, via the firewall (mirrors MIR's enclosing
     // lookups; replaces the removed `method_owners`/`implements_for` flat fields).
@@ -584,5 +593,22 @@ fn compute_function_metadata<'db>(
         generic_param_bounds: runtime_generic_param_bounds,
         display_param_types,
         display_return_type,
+        param_defaults,
+    }
+}
+
+/// A parameter's default as an SDK shows it: `null`, a scalar literal, an
+/// empty list or map, or else the expression as the compiler displays it.
+fn param_default(
+    defaults: &baml_compiler2_ast::FunctionDefaults,
+    default: &baml_compiler2_hir::item_tree::DefaultExprRef,
+) -> crate::ParamDefault {
+    use baml_compiler2_ast::Expr;
+    match defaults.expr(default.expr) {
+        Expr::Null => crate::ParamDefault::Null,
+        Expr::Literal(literal) => crate::ParamDefault::Literal(literal.clone()),
+        Expr::Array { elements } if elements.is_empty() => crate::ParamDefault::EmptyList,
+        Expr::Map { members } if members.is_empty() => crate::ParamDefault::EmptyMap,
+        _ => crate::ParamDefault::Expression(defaults.exprs.display_expr(default.expr.expr())),
     }
 }
