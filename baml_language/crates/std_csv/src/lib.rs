@@ -3068,7 +3068,9 @@ impl crate::bindings::csv::Reader::Rust for Natives {
         chunk: Root<'s, Bytes>,
     ) -> Result<(), Panic<'s>> {
         if let Some(st) = reader_state_of(cx, &this) {
-            st.0.lock().buf.extend_from_slice(cx.bytes_as_slice(&chunk));
+            st.0.lock()
+                .buf
+                .extend_from_slice(&cx.bytes_as_slice(&chunk));
         }
         Ok(())
     }

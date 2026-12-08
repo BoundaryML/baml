@@ -27,9 +27,9 @@ use bex2_heap_types::{
     FunctionIdentity, FutureObject, HostClosureObject, InstanceObject, LocalName, MapObject,
     Object, ObjectLayout, PackageArena, PackageKind, PackageObject, RawFunctionObject,
     RawFunctionTypeParam, RealizedFunctionObject, RustInstanceData, RustInstanceObject,
-    RustPayloadKind, SharedStr, SmolStringObject, StringObject, StringSliceObject, TAG_TRUNC_CLASS,
-    Task, ThinArc, ThinPtr, TombstoneObject, TruncatedTypeTag, TupleObject, TypeObject, TypeTag,
-    Value, write_header,
+    RustPayloadKind, RustPayloadVTable, SharedStr, SmolStringObject, StringObject,
+    StringSliceObject, TAG_TRUNC_CLASS, Task, ThinArc, ThinPtr, TombstoneObject, TruncatedTypeTag,
+    TupleObject, TypeObject, TypeTag, Value, write_header,
 };
 
 /// Test helper: dummy non-null `EntryPoint` (never called in heap tests).
@@ -385,7 +385,14 @@ fn smol_string_shared_string_slice_and_bytes_sweep() {
             .unwrap()
             .cast::<BytesObject>();
         assert_eq!(relocated_bytes.as_ref().len, 8192);
-        assert_eq!(relocated_bytes.as_ref().as_slice().as_ptr(), bytes_data_ptr);
+        assert_eq!(
+            relocated_bytes
+                .as_ref()
+                .as_atomic_slice()
+                .as_ptr()
+                .cast::<u8>(),
+            bytes_data_ptr
+        );
     }
 
     // Pop roots and collect to entomb all remaining droppables cleanly.
@@ -498,6 +505,12 @@ fn rust_instance_entomb_runs_strictly_post_stw_and_never_on_survivors() {
         ctx.drops.fetch_add(1, Ordering::SeqCst);
     }
 
+    static POST_STW_VTABLE: RustPayloadVTable = RustPayloadVTable {
+        type_id: std::any::TypeId::of::<DropCtx>,
+        drop_fn: check_post_stw_drop,
+        clone_fn: None,
+    };
+
     let mut mutator = Mutator::standalone(8 * 1024);
     let (arena, cls) = build_test_class_in_arena(
         "NativeHandle",
@@ -523,7 +536,7 @@ fn rust_instance_entomb_runs_strictly_post_stw_and_never_on_survivors() {
     let live_ri = unsafe {
         let payload = RustInstanceData::new(
             (&raw const *live_ctx).cast_mut().cast::<c_void>(),
-            Some(check_post_stw_drop),
+            Some(&POST_STW_VTABLE),
         );
         mutator.alloc_rust_instance(cls, payload, &[])
     };
@@ -532,7 +545,7 @@ fn rust_instance_entomb_runs_strictly_post_stw_and_never_on_survivors() {
     let _dead_ri = unsafe {
         let payload = RustInstanceData::new(
             (&raw const *dead_ctx).cast_mut().cast::<c_void>(),
-            Some(check_post_stw_drop),
+            Some(&POST_STW_VTABLE),
         );
         mutator.alloc_rust_instance(cls, payload, &[])
     };
@@ -797,6 +810,11 @@ fn all_heap_layouts_survive_cheney_copy_and_tombstone_forwarding() {
     unsafe extern "C" fn set_flag(data: *mut c_void) {
         unsafe { &*data.cast::<AtomicBool>() }.store(true, Ordering::SeqCst);
     }
+    static SET_FLAG_VTABLE: RustPayloadVTable = RustPayloadVTable {
+        type_id: std::any::TypeId::of::<AtomicBool>,
+        drop_fn: set_flag,
+        clone_fn: None,
+    };
 
     let mut mutator = Mutator::standalone(16 * 1024);
     let unknown_ty = mutator.sentinels().unknown_type;
@@ -821,7 +839,7 @@ fn all_heap_layouts_survive_cheney_copy_and_tombstone_forwarding() {
     let dead_tail_ri = unsafe {
         let payload = RustInstanceData::new(
             (&raw const dead_tail_flag).cast_mut().cast::<c_void>(),
-            Some(set_flag),
+            Some(&SET_FLAG_VTABLE),
         );
         mutator.alloc_rust_instance(ri_cls, payload, &[])
     };
@@ -1071,6 +1089,11 @@ fn cleanup_instances_revived_before_entomb_and_rooted_across_nested_gc() {
         flag.store(true, Ordering::SeqCst);
         OWNED_DROPPED_COUNT.fetch_add(1, Ordering::SeqCst);
     }
+    static RUST_DROP_VTABLE: RustPayloadVTable = RustPayloadVTable {
+        type_id: std::any::TypeId::of::<AtomicBool>,
+        drop_fn: rust_drop,
+        clone_fn: None,
+    };
 
     unsafe fn on_cleanup(mutator_raw: *mut c_void, inst: ThinPtr<InstanceObject>, method_idx: u32) {
         let mutator = unsafe { &mut *mutator_raw.cast::<Mutator<()>>() };
@@ -1090,14 +1113,15 @@ fn cleanup_instances_revived_before_entomb_and_rooted_across_nested_gc() {
 
             let ri = owned_val.as_ptr().unwrap().cast::<RustInstanceObject>();
             assert_eq!(ri.as_ref().header().layout, ObjectLayout::RustInstance);
-            let dropped_flag = &*ri.as_ref().payload().data.cast::<AtomicBool>();
+            let dropped_flag = &*ri.as_ref().payload().data().cast::<AtomicBool>();
             assert!(
                 !dropped_flag.load(Ordering::SeqCst),
                 "RustInstanceObject referenced by cleanup instance must NOT be entombed before cleanup!"
             );
 
             let b_obj = bytes_val.as_ptr().unwrap().cast::<BytesObject>();
-            assert_eq!(b_obj.as_ref().as_slice(), b"cleanup-bytes-payload");
+            let leased = b_obj.as_ref().clone_arc().unwrap();
+            assert_eq!(&*leased, b"cleanup-bytes-payload");
         }
 
         CLEANUP_SAW_VALID_FIELDS.fetch_add(1, Ordering::SeqCst);
@@ -1146,7 +1170,7 @@ fn cleanup_instances_revived_before_entomb_and_rooted_across_nested_gc() {
         let owned = unsafe {
             let payload = RustInstanceData::new(
                 (&raw const *flag).cast_mut().cast::<c_void>(),
-                Some(rust_drop),
+                Some(&RUST_DROP_VTABLE),
             );
             mutator.alloc_rust_instance(ri_class, payload, &[])
         };
@@ -1885,6 +1909,11 @@ fn gen_immix_generational_droppables_skip_old_on_minor_and_reclaim_on_major() {
     unsafe extern "C" fn set_flag(ptr: *mut c_void) {
         unsafe { (*(ptr.cast::<AtomicBool>())).store(true, Ordering::SeqCst) };
     }
+    static GEN_SET_FLAG_VTABLE: RustPayloadVTable = RustPayloadVTable {
+        type_id: std::any::TypeId::of::<AtomicBool>,
+        drop_fn: set_flag,
+        clone_fn: None,
+    };
     YOUNG_DROPPED.store(false, Ordering::SeqCst);
     OLD_DROPPED.store(false, Ordering::SeqCst);
 
@@ -1905,7 +1934,7 @@ fn gen_immix_generational_droppables_skip_old_on_minor_and_reclaim_on_major() {
     let old_ri = unsafe {
         let payload = RustInstanceData::new(
             (&raw const OLD_DROPPED).cast_mut().cast::<c_void>(),
-            Some(set_flag),
+            Some(&GEN_SET_FLAG_VTABLE),
         );
         mutator.alloc_rust_instance(cls, payload, &[])
     };
@@ -1918,7 +1947,7 @@ fn gen_immix_generational_droppables_skip_old_on_minor_and_reclaim_on_major() {
     let _dead_young = unsafe {
         let payload = RustInstanceData::new(
             (&raw const YOUNG_DROPPED).cast_mut().cast::<c_void>(),
-            Some(set_flag),
+            Some(&GEN_SET_FLAG_VTABLE),
         );
         mutator.alloc_rust_instance(cls, payload, &[])
     };

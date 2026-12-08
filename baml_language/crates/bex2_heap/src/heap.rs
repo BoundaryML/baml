@@ -15,7 +15,7 @@ use std::{
 use bex2_heap_types::{
     ArrayObject, ArrayStorageObject, FutureObject, InstanceObject, MapEntriesObject,
     MapIndexObject, MapObject, Object, ObjectLayout, PackageArena, PackageObject,
-    RustInstanceObject, SharedValue, ThinPtr, Value, atomic_store_u128_pub,
+    RustInstanceObject, SharedValue, ThinArc, ThinPtr, Value, atomic_store_u128_pub,
 };
 
 use crate::{
@@ -200,6 +200,9 @@ pub struct Heap {
     pub(crate) old_droppables: Mutex<Vec<ThinPtr<Object>>>,
     /// Droppable objects residing in LOS (swept ONLY on Major GC!).
     pub(crate) los_droppables: Mutex<Vec<ThinPtr<Object>>>,
+    /// Replaced copy-on-write `BytesObject` backing arcs deferred until the next STW pause
+    /// so lock-free `as_atomic_slice()` readers cannot UAF.
+    pub(crate) retired_cow_bytes: Mutex<Vec<ThinArc<[u8]>>>,
     /// Number of `RustInstanceObject`s allocated since the last GC (Minor or Major).
     pub(crate) owned_since_gc: AtomicUsize,
     /// Number of `RustInstanceObject`s promoted to Old-Gen or allocated in LOS since the last Major GC.
@@ -297,6 +300,7 @@ impl Heap {
             young_droppables: Mutex::new(Vec::new()),
             old_droppables: Mutex::new(Vec::new()),
             los_droppables: Mutex::new(Vec::new()),
+            retired_cow_bytes: Mutex::new(Vec::new()),
             owned_since_gc: AtomicUsize::new(0),
             old_owned_since_major: AtomicUsize::new(0),
             owned_live_after_gc: AtomicUsize::new(0),
@@ -468,6 +472,36 @@ impl Heap {
         if val.is_object() {
             self.cards.dirty_card(std::ptr::from_ref(slot) as usize);
         }
+    }
+
+    /// Proof-gated heap slot swap: atomically swaps `val` into `slot`,
+    /// fires the conditional 512B card mark whenever `val.is_object()`,
+    /// and returns the previous [`Value`].
+    #[inline]
+    pub fn swap_slot(&self, _no_gc: NoGc<'_>, slot: &SharedValue, val: Value) -> Value {
+        let prev = unsafe { slot.swap_unbarriered(val) };
+        if val.is_object() {
+            self.cards.dirty_card(std::ptr::from_ref(slot) as usize);
+        }
+        prev
+    }
+
+    /// Proof-gated heap slot compare-exchange: atomically replaces `slot` with
+    /// `new` if it currently equals `expected`, firing the conditional 512B
+    /// card mark on success whenever `new.is_object()`.
+    #[inline]
+    pub fn compare_exchange_slot(
+        &self,
+        _no_gc: NoGc<'_>,
+        slot: &SharedValue,
+        expected: Value,
+        new: Value,
+    ) -> Result<Value, Value> {
+        let res = unsafe { slot.compare_exchange_unbarriered(expected, new) };
+        if res.is_ok() && new.is_object() {
+            self.cards.dirty_card(std::ptr::from_ref(slot) as usize);
+        }
+        res
     }
 
     /// Proof-gated immediate write (`NULL`, `bool`, `int`, `float`): publishes
@@ -697,6 +731,14 @@ impl Heap {
         self.recycled_immix_blocks.lock().unwrap().extend(blocks);
     }
 
+    /// Defers dropping a replaced copy-on-write [`BytesObject`](bex2_heap_types::BytesObject)
+    /// backing [`ThinArc<[u8]>`] until after the next Stop-The-World GC pause so
+    /// concurrent lock-free readers (`as_atomic_slice()`) cannot UAF.
+    #[inline]
+    pub fn retire_cow_bytes(&self, old: ThinArc<[u8]>) {
+        self.retired_cow_bytes.lock().unwrap().push(old);
+    }
+
     /// Releases entombed LOS extents back to `LosSpace::free_extents` post-STW.
     pub(crate) fn recycle_los_entries(&self, starts: &[usize]) {
         if starts.is_empty() {
@@ -846,6 +888,12 @@ impl Heap {
         for list in [&self.young_cleanup_instances, &self.old_cleanup_instances] {
             let mut guard = list.lock().unwrap();
             for inst in guard.drain(..) {
+                if unsafe { inst.cast::<Object>().as_ref() }
+                    .flags()
+                    .contains(bex2_heap_types::ObjectHeaderFlags::CLEANED_UP)
+                {
+                    continue;
+                }
                 if let Some(cleanup_idx) = unsafe { *inst.as_ref().class().as_ref().cleanup() } {
                     out.push(crate::collector::CleanupInstance {
                         instance: inst,

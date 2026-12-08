@@ -128,7 +128,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_Bigint_19__urandom_uin_urange(
     argv: *const RawVal,
     out: *mut RawVal,
 ) {
-    let val_0: &[u8] = __glue::borrow_bytes(__glue::arg(argv, 0usize));
+    let val_0: &[u8] = &__glue::borrow_bytes(__glue::arg(argv, 0usize));
     let val_1 = ::baml_native_rt::FromRawVal::from_raw(ctx, __glue::arg(argv, 1usize));
     let val_2 = ::baml_native_rt::FromRawVal::from_raw(ctx, __glue::arg(argv, 2usize));
     let res =
@@ -615,7 +615,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_10_Uint8Array_7_to_uhex(
     argv: *const RawVal,
     out: *mut RawVal,
 ) {
-    let val_0: &[u8] = __glue::borrow_bytes(__glue::arg(argv, 0usize));
+    let val_0: &[u8] = &__glue::borrow_bytes(__glue::arg(argv, 0usize));
     let res = <crate::Natives as crate::bindings::Uint8Array::Rust>::to_hex(val_0);
     __glue::write_owned(ctx, out, res);
 }
@@ -635,7 +635,7 @@ pub extern "C" fn __baml_rust_M_4_baml_0_10_Uint8Array_10_to_ubase64(
     argv: *const RawVal,
     out: *mut RawVal,
 ) {
-    let val_0: &[u8] = __glue::borrow_bytes(__glue::arg(argv, 0usize));
+    let val_0: &[u8] = &__glue::borrow_bytes(__glue::arg(argv, 0usize));
     let res = <crate::Natives as crate::bindings::Uint8Array::Rust>::to_base64(val_0);
     __glue::write_owned(ctx, out, res);
 }

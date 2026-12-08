@@ -165,7 +165,7 @@ macro_rules! impl_aead {
                 Root<'s, crate::bindings::crypto::$mod_name::Instance>,
                 GcThrow<'s, Root<'s, InvalidArgument::Instance>>,
             > {
-                let cipher = build_cipher::<$cipher>(&$algorithm, cx.bytes_as_slice(&key));
+                let cipher = build_cipher::<$cipher>(&$algorithm, &cx.bytes_as_slice(&key));
                 match cipher {
                     Ok(c) => Ok(crate::bindings::crypto::$mod_name::instance(
                         cx,
@@ -187,9 +187,9 @@ macro_rules! impl_aead {
                 let sealed = seal(
                     &$algorithm,
                     &self.0,
-                    cx.bytes_as_slice(&nonce),
-                    cx.bytes_as_slice(&plaintext),
-                    cx.bytes_as_slice(&aad),
+                    &cx.bytes_as_slice(&nonce),
+                    &cx.bytes_as_slice(&plaintext),
+                    &cx.bytes_as_slice(&aad),
                 );
                 match sealed {
                     Ok(ct) => Ok(cx.alloc_bytes(&ct)),
@@ -209,9 +209,9 @@ macro_rules! impl_aead {
                 let opened = open(
                     &$algorithm,
                     &self.0,
-                    cx.bytes_as_slice(&nonce),
-                    cx.bytes_as_slice(&ciphertext),
-                    cx.bytes_as_slice(&aad),
+                    &cx.bytes_as_slice(&nonce),
+                    &cx.bytes_as_slice(&ciphertext),
+                    &cx.bytes_as_slice(&aad),
                 );
                 match opened {
                     Ok(pt) => Ok(cx.alloc_bytes(&pt)),

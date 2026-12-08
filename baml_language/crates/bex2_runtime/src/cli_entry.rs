@@ -686,6 +686,11 @@ pub unsafe extern "C" fn baml_rt_main(
     init_fn: Option<ProgramInitFn>,
     global_count: usize,
 ) -> c_int {
+    #[cfg(target_arch = "x86_64")]
+    assert!(
+        std::arch::is_x86_feature_detected!("cmpxchg16b"),
+        "bex2 requires x86-64 CMPXCHG16B (CX16) support for lock-free 128-bit GC slots"
+    );
     let mut args = Vec::new();
     if argc > 0 && !argv.is_null() {
         #[allow(clippy::cast_sign_loss)]

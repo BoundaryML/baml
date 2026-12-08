@@ -12,15 +12,12 @@ use std::sync::{
     atomic::{AtomicU8, Ordering},
 };
 
+pub use bex2_heap_types::{CARD_DIRTY, CARD_SHIFT};
+
 use crate::{proofs::StwGuard, space::os_page_size, va_arena::VaReservation};
 
-/// Log2 of card byte coverage (`1 << 9 == 512` bytes per card).
-/// SYNC: `baml_native_rt::__glue::CARD_SHIFT` mirrors `9` (asserted in `bex2_runtime/tests/runtime_tests.rs`).
-pub const CARD_SHIFT: usize = 9;
 /// Byte coverage of a single card table entry (512 bytes).
 pub const CARD_SIZE: usize = 1 << CARD_SHIFT;
-/// Card value indicating at least one slot in the 512B region may point into Nursery.
-pub const CARD_DIRTY: u8 = 0x00;
 /// Card value indicating no slot in the 512B region points into Nursery.
 pub const CARD_CLEAN: u8 = 0xFF;
 
@@ -104,11 +101,7 @@ impl CardTable {
         if addr < self.heap_base || addr >= self.heap_end {
             return;
         }
-        let ptr = self.bias.wrapping_add(addr >> CARD_SHIFT);
-        let atom = unsafe { AtomicU8::from_ptr(ptr) };
-        if atom.load(Ordering::Relaxed) != CARD_DIRTY {
-            atom.store(CARD_DIRTY, Ordering::Relaxed);
-        }
+        unsafe { bex2_heap_types::dirty_card_atomic(self.bias, addr) };
     }
 
     /// Marks every 512B card overlapping `[start, start + len)` dirty.

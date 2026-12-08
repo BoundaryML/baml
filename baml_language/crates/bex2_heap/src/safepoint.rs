@@ -1813,10 +1813,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             };
         }
         let obj = unsafe {
-            write_header(raw, ObjectLayout::Bytes);
-            let ptr = raw.cast::<BytesObject>();
-            (&raw mut (*ptr).len).write(len as u64);
-            (&raw mut (*ptr).text).write(Some(arc));
+            raw.cast::<BytesObject>().write(BytesObject::from_arc(arc));
             thin_from_raw::<BytesObject>(raw)
         };
         self.local_droppables.push(unsafe { obj.cast::<Object>() });

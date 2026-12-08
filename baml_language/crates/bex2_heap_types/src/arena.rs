@@ -469,7 +469,7 @@ mod tests {
     };
 
     use super::{ArenaDrop, ArenaList, ArenaStart, PackageArena};
-    use crate::{BytesObject, Object, ObjectHeader, ObjectLayout, ThinArc, ThinPtr};
+    use crate::{BytesObject, Object, ThinArc, ThinPtr};
 
     /// An arena whose data is `DATA` zero bytes, and where its data starts.
     struct Arena(NonNull<u8>);
@@ -674,11 +674,7 @@ mod tests {
         unsafe {
             let node = arena.at::<ArenaDrop>(96);
             let object = arena.at::<BytesObject>(96 + 40);
-            object.write(BytesObject {
-                header: ObjectHeader::new(ObjectLayout::Bytes),
-                len: 2,
-                text: Some(bytes.clone()),
-            });
+            object.write(BytesObject::from_arc(bytes.clone()));
             node.write(ArenaDrop::object(mem::transmute::<
                 *mut BytesObject,
                 ThinPtr<Object>,

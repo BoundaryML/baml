@@ -225,7 +225,7 @@ fn emit_shim(
                     }
                     PlannedTy::Uint8Array => {
                         prep_stmts.push(quote! {
-                            let #val_ident: &[u8] = __glue::borrow_bytes(#raw_expr);
+                            let #val_ident: &[u8] = &__glue::borrow_bytes(#raw_expr);
                         });
                     }
                     PlannedTy::Class {
