@@ -2153,7 +2153,11 @@ pub fn alloc_rust_task_closure(
 }
 
 /// Wraps a [`RustTaskTrampolineFn`] with a sentinel `AnchorSegment` (`stop_fp = fp,
-/// anchor_fp = 0`) so Stop-The-World GC never walks Rust frames, and updates the
+/// anchor_fp = 0`) so Stop-The-World GC never walks Rust frames. Like compiled
+/// closure entries, it first records the compiled caller's frame (`sp`, return
+/// address, `fp`) in the enclosing segment when that segment records no runtime
+/// call, and clears it on return: the Rust body may park, and a collection
+/// meanwhile must still walk (and update) the caller's frame. Then it updates the
 /// pinned worker register (`x21` on `aarch64`, `r15` on `x86_64` `SysV`) to the
 /// returned post-migration `*mut OSWorker` before returning to `bex2_task_boot_trampoline`.
 ///
@@ -2170,24 +2174,52 @@ pub unsafe extern "C" fn bex2_rust_closure_trampoline(
     _ntypeargs: usize,
 ) {
     core::arch::naked_asm!(
-        "sub sp, sp, #64",
+        "sub sp, sp, #80",
         "stp x29, x30, [sp, #0]",
         "mov x29, sp",
-        "ldr x9, [x0, #{ANCHOR_HEAD_OFF}]",
+        "str x19, [sp, #64]",
+        // x19: the enclosing segment this call wrote the caller's frame
+        // into (0: none), to clear it on return.
+        "mov x19, xzr",
+        // The enclosing segment: record the compiled caller's frame (its sp,
+        // return address and fp) unless a runtime call is recorded there.
+        "ldr x9, [x0, #{HEAD}]",
+        "cbz x9, 2f",
+        "ldr x10, [x9, #{AFP}]",
+        "cbnz x10, 2f",
+        "add x10, x29, #80",
+        "str x10, [x9, #{ASP}]",
+        "ldr x10, [x29, #8]",
+        "str x10, [x9, #{APC}]",
+        "ldr x10, [x29, #0]",
+        "str x10, [x9, #{AFP}]",
+        "mov x19, x9",
+        "2:",
+        // The sentinel segment (stop_fp = this frame, no anchor).
+        "ldr x9, [x0, #{HEAD}]",
         "str x9, [sp, #16]",
         "str x29, [sp, #24]",
         "stp xzr, xzr, [sp, #32]",
         "str xzr, [sp, #48]",
         "add x9, sp, #16",
-        "str x9, [x0, #{ANCHOR_HEAD_OFF}]",
+        "str x9, [x0, #{HEAD}]",
         "bl {dispatch}",
         "mov x21, x0",
         "ldr x9, [sp, #16]",
-        "str x9, [x21, #{ANCHOR_HEAD_OFF}]",
+        "str x9, [x21, #{HEAD}]",
+        "cbz x19, 3f",
+        "str xzr, [x19, #{ASP}]",
+        "str xzr, [x19, #{APC}]",
+        "str xzr, [x19, #{AFP}]",
+        "3:",
+        "ldr x19, [sp, #64]",
         "ldp x29, x30, [sp, #0]",
-        "add sp, sp, #64",
+        "add sp, sp, #80",
         "ret",
-        ANCHOR_HEAD_OFF = const OS_WORKER_ANCHOR_HEAD_OFFSET,
+        HEAD = const OS_WORKER_ANCHOR_HEAD_OFFSET,
+        ASP = const bex2_heap::ANCHOR_SEGMENT_SP_OFFSET,
+        APC = const bex2_heap::ANCHOR_SEGMENT_PC_OFFSET,
+        AFP = const bex2_heap::ANCHOR_SEGMENT_FP_OFFSET,
         dispatch = sym dispatch_rust_closure_trampoline,
     );
 }
@@ -2205,22 +2237,55 @@ pub unsafe extern "C" fn bex2_rust_closure_trampoline(
     core::arch::naked_asm!(
         "push rbp",
         "mov rbp, rsp",
-        "sub rsp, 48",
-        "mov r10, [rdi + {ANCHOR_HEAD_OFF}]",
+        // rbx: the enclosing segment this call wrote the caller's frame into
+        // (0: none), to clear it on return.
+        "push rbx",
+        // The 40-byte sentinel segment; the stack stays 16-byte aligned.
+        "sub rsp, 40",
+        "xor ebx, ebx",
+        // The enclosing segment: record the compiled caller's frame (sp =
+        // rbp + 16, the return address, the caller's rbp) unless a runtime
+        // call is recorded there.
+        "mov r10, [rdi + {HEAD}]",
+        "test r10, r10",
+        "jz 2f",
+        "mov r11, [r10 + {AFP}]",
+        "test r11, r11",
+        "jnz 2f",
+        "lea r11, [rbp + 16]",
+        "mov [r10 + {ASP}], r11",
+        "mov r11, [rbp + 8]",
+        "mov [r10 + {APC}], r11",
+        "mov r11, [rbp]",
+        "mov [r10 + {AFP}], r11",
+        "mov rbx, r10",
+        "2:",
+        // The sentinel segment (stop_fp = this frame, no anchor).
+        "mov r10, [rdi + {HEAD}]",
         "mov [rsp + 0], r10",
         "mov [rsp + 8], rbp",
         "mov qword ptr [rsp + 16], 0",
         "mov qword ptr [rsp + 24], 0",
         "mov qword ptr [rsp + 32], 0",
-        "mov [rdi + {ANCHOR_HEAD_OFF}], rsp",
+        "mov [rdi + {HEAD}], rsp",
         "call {dispatch}",
         "mov r15, rax",
         "mov r10, [rsp + 0]",
-        "mov [r15 + {ANCHOR_HEAD_OFF}], r10",
-        "add rsp, 48",
+        "mov [r15 + {HEAD}], r10",
+        "test rbx, rbx",
+        "jz 3f",
+        "mov qword ptr [rbx + {ASP}], 0",
+        "mov qword ptr [rbx + {APC}], 0",
+        "mov qword ptr [rbx + {AFP}], 0",
+        "3:",
+        "add rsp, 40",
+        "pop rbx",
         "pop rbp",
         "ret",
-        ANCHOR_HEAD_OFF = const OS_WORKER_ANCHOR_HEAD_OFFSET,
+        HEAD = const OS_WORKER_ANCHOR_HEAD_OFFSET,
+        ASP = const bex2_heap::ANCHOR_SEGMENT_SP_OFFSET,
+        APC = const bex2_heap::ANCHOR_SEGMENT_PC_OFFSET,
+        AFP = const bex2_heap::ANCHOR_SEGMENT_FP_OFFSET,
         dispatch = sym dispatch_rust_closure_trampoline,
     );
 }
