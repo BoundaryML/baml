@@ -85,7 +85,7 @@ mod os_pipe {
         task::{Context, Poll},
     };
 
-    use bex2_netpoll::{BexNetPoller, Interest, PollDesc, PollMode};
+    use bex2_netpoll::{Interest, OwnedPollHandle, PollMode};
 
     fn configure_pipe_fd(fd: RawFd, is_write: bool) -> io::Result<()> {
         // SAFETY: Valid owned pipe `fd`.
@@ -127,34 +127,10 @@ mod os_pipe {
         Ok(())
     }
 
-    struct InFlightGuard<'a> {
-        poller: &'a BexNetPoller,
-        pd: *mut PollDesc,
-    }
-
-    impl Drop for InFlightGuard<'_> {
-        #[inline]
-        fn drop(&mut self) {
-            self.poller.decref(self.pd);
-        }
-    }
-
     pub(crate) struct AsyncPipeState {
-        poller: &'static BexNetPoller,
-        pd: *mut PollDesc,
+        handle: OwnedPollHandle,
         closed: AtomicBool,
         pub(crate) label: String,
-    }
-
-    // SAFETY: `PollDesc` is a non-moving slab pointer with atomic synchronization.
-    unsafe impl Send for AsyncPipeState {}
-    // SAFETY: All accesses synchronize via `PollDesc` atomics and `closed`.
-    unsafe impl Sync for AsyncPipeState {}
-
-    impl Drop for AsyncPipeState {
-        fn drop(&mut self) {
-            self.poller.deregister_and_close(self.pd);
-        }
     }
 
     impl AsyncPipeState {
@@ -170,9 +146,8 @@ mod os_pipe {
                 unsafe { libc::close(fd) };
                 return Err(e);
             }
-            let poller = BexNetPoller::global();
-            let pd = match poller.register_fd_interest(fd, interest) {
-                Ok(pd) => pd,
+            let handle = match OwnedPollHandle::register(fd, interest) {
+                Ok(h) => h,
                 Err(e) => {
                     // SAFETY: Registration failed; close owned `fd`.
                     unsafe { libc::close(fd) };
@@ -180,8 +155,7 @@ mod os_pipe {
                 }
             };
             Ok(Arc::new(Self {
-                poller,
-                pd,
+                handle,
                 closed: AtomicBool::new(false),
                 label,
             }))
@@ -189,38 +163,28 @@ mod os_pipe {
 
         #[inline]
         pub(crate) fn is_closed(&self) -> bool {
-            self.closed.load(Ordering::Acquire)
+            self.closed.load(Ordering::Acquire) || self.handle.is_closed()
         }
 
         pub(crate) fn close(&self) {
             if !self.closed.swap(true, Ordering::AcqRel) {
-                self.poller.deregister_and_close(self.pd);
+                self.handle.close();
             }
         }
 
-        fn acquire_in_flight(&self) -> Option<(RawFd, InFlightGuard<'_>)> {
-            if self.is_closed() || !BexNetPoller::try_incref(self.pd) {
-                return None;
+        fn try_read_with_gen(&self, buf: &mut [u8]) -> Result<usize, (io::Error, u64)> {
+            if self.is_closed() {
+                return Err((
+                    io::Error::new(io::ErrorKind::BrokenPipe, "pipe is closed"),
+                    0,
+                ));
             }
-            // SAFETY: Holding `in_flight` ref pins `pd` and its `fd`.
-            let fd = unsafe { (*self.pd).raw_fd() };
+            let guard = self.handle.try_acquire().map_err(|e| (e, 0))?;
+            let obs_gen = guard.prepare_read();
             #[allow(clippy::cast_possible_truncation)]
-            Some((
-                fd as RawFd,
-                InFlightGuard {
-                    poller: self.poller,
-                    pd: self.pd,
-                },
-            ))
-        }
-
-        pub(crate) fn try_read(&self, buf: &mut [u8]) -> io::Result<usize> {
-            let Some((fd, _g)) = self.acquire_in_flight() else {
-                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "pipe is closed"));
-            };
-            BexNetPoller::prepare_read(self.pd);
+            let fd = guard.raw_fd() as RawFd;
             loop {
-                // SAFETY: Holding `in_flight` ref; `buf` is valid writable memory.
+                // SAFETY: Holding generation-checked `in_flight` ref; `buf` is valid writable memory.
                 let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
                 if n >= 0 {
                     #[allow(clippy::cast_sign_loss)]
@@ -228,18 +192,24 @@ mod os_pipe {
                 }
                 let err = io::Error::last_os_error();
                 if err.kind() != io::ErrorKind::Interrupted {
-                    return Err(err);
+                    return Err((err, obs_gen));
                 }
             }
         }
 
-        pub(crate) fn try_write(&self, buf: &[u8]) -> io::Result<usize> {
-            let Some((fd, _g)) = self.acquire_in_flight() else {
-                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "pipe is closed"));
-            };
-            BexNetPoller::prepare_write(self.pd);
+        fn try_write_with_gen(&self, buf: &[u8]) -> Result<usize, (io::Error, u64)> {
+            if self.is_closed() {
+                return Err((
+                    io::Error::new(io::ErrorKind::BrokenPipe, "pipe is closed"),
+                    0,
+                ));
+            }
+            let guard = self.handle.try_acquire().map_err(|e| (e, 0))?;
+            let obs_gen = guard.prepare_write();
+            #[allow(clippy::cast_possible_truncation)]
+            let fd = guard.raw_fd() as RawFd;
             loop {
-                // SAFETY: Holding `in_flight` ref; `buf` is valid readable memory.
+                // SAFETY: Holding generation-checked `in_flight` ref; `buf` is valid readable memory.
                 let n = unsafe { libc::write(fd, buf.as_ptr().cast(), buf.len()) };
                 if n >= 0 {
                     #[allow(clippy::cast_sign_loss)]
@@ -247,7 +217,7 @@ mod os_pipe {
                 }
                 let err = io::Error::last_os_error();
                 if err.kind() != io::ErrorKind::Interrupted {
-                    return Err(err);
+                    return Err((err, obs_gen));
                 }
             }
         }
@@ -309,22 +279,26 @@ mod os_pipe {
         fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
             let this = self.as_mut().get_mut();
             loop {
-                match this.pipe.try_read(this.buf) {
+                match this.pipe.try_read_with_gen(this.buf) {
                     Ok(n) => {
                         this.registered_waker = 0;
                         return Poll::Ready(Ok(n));
                     }
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                        let (res, tagged) =
-                            this.pipe.poller.poll_read_ready_tracked(this.pipe.pd, cx);
-                        this.registered_waker = tagged;
+                    Err((e, obs_gen)) if e.kind() == io::ErrorKind::WouldBlock => {
+                        let (res, waiter_id) = this.pipe.handle.poll_ready_since(
+                            PollMode::Read,
+                            obs_gen,
+                            this.registered_waker,
+                            cx,
+                        );
+                        this.registered_waker = waiter_id;
                         match res {
                             Poll::Ready(Ok(())) => continue,
                             Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
                             Poll::Pending => return Poll::Pending,
                         }
                     }
-                    Err(e) => {
+                    Err((e, _)) => {
                         this.registered_waker = 0;
                         return Poll::Ready(Err(e));
                     }
@@ -336,11 +310,10 @@ mod os_pipe {
     impl Drop for PipeReadFuture<'_> {
         fn drop(&mut self) {
             if self.registered_waker != 0 {
-                let _ = self.pipe.poller.clear_waker(
-                    self.pipe.pd,
-                    PollMode::Read,
-                    self.registered_waker,
-                );
+                let _ = self
+                    .pipe
+                    .handle
+                    .clear_waker(PollMode::Read, self.registered_waker);
             }
         }
     }
@@ -357,22 +330,26 @@ mod os_pipe {
         fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
             let this = self.as_mut().get_mut();
             loop {
-                match this.pipe.try_write(this.buf) {
+                match this.pipe.try_write_with_gen(this.buf) {
                     Ok(n) => {
                         this.registered_waker = 0;
                         return Poll::Ready(Ok(n));
                     }
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                        let (res, tagged) =
-                            this.pipe.poller.poll_write_ready_tracked(this.pipe.pd, cx);
-                        this.registered_waker = tagged;
+                    Err((e, obs_gen)) if e.kind() == io::ErrorKind::WouldBlock => {
+                        let (res, waiter_id) = this.pipe.handle.poll_ready_since(
+                            PollMode::Write,
+                            obs_gen,
+                            this.registered_waker,
+                            cx,
+                        );
+                        this.registered_waker = waiter_id;
                         match res {
                             Poll::Ready(Ok(())) => continue,
                             Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
                             Poll::Pending => return Poll::Pending,
                         }
                     }
-                    Err(e) => {
+                    Err((e, _)) => {
                         this.registered_waker = 0;
                         return Poll::Ready(Err(e));
                     }
@@ -384,11 +361,10 @@ mod os_pipe {
     impl Drop for PipeWriteFuture<'_> {
         fn drop(&mut self) {
             if self.registered_waker != 0 {
-                let _ = self.pipe.poller.clear_waker(
-                    self.pipe.pd,
-                    PollMode::Write,
-                    self.registered_waker,
-                );
+                let _ = self
+                    .pipe
+                    .handle
+                    .clear_waker(PollMode::Write, self.registered_waker);
             }
         }
     }
@@ -530,7 +506,82 @@ use os_pipe::AsyncPipeState;
 
 struct ExitSlot {
     status: Option<Result<ProcessExitData, String>>,
-    waiters: Vec<Waker>,
+    waiters: Vec<Option<Waker>>,
+    free_slots: Vec<usize>,
+}
+
+impl ExitSlot {
+    fn new() -> Self {
+        Self {
+            status: None,
+            waiters: Vec::new(),
+            free_slots: Vec::new(),
+        }
+    }
+
+    fn register_waker(&mut self, waker: Waker) -> usize {
+        if let Some(idx) = self.free_slots.pop() {
+            self.waiters[idx] = Some(waker);
+            idx
+        } else {
+            let idx = self.waiters.len();
+            self.waiters.push(Some(waker));
+            idx
+        }
+    }
+}
+
+struct WaitExitFuture<'a> {
+    state: &'a LiveProcessState,
+    slot_idx: Option<usize>,
+}
+
+impl Future for WaitExitFuture<'_> {
+    type Output = Result<ProcessExitData, String>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let mut slot = self
+            .state
+            .exit
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(res) = slot.status.clone() {
+            if let Some(idx) = self.slot_idx.take()
+                && idx < slot.waiters.len()
+                && slot.waiters[idx].take().is_some()
+            {
+                slot.free_slots.push(idx);
+            }
+            return Poll::Ready(res);
+        }
+        if let Some(idx) = self.slot_idx {
+            if idx < slot.waiters.len() {
+                slot.waiters[idx] = Some(cx.waker().clone());
+            } else {
+                let new_idx = slot.register_waker(cx.waker().clone());
+                self.slot_idx = Some(new_idx);
+            }
+        } else {
+            let idx = slot.register_waker(cx.waker().clone());
+            self.slot_idx = Some(idx);
+        }
+        Poll::Pending
+    }
+}
+
+impl Drop for WaitExitFuture<'_> {
+    fn drop(&mut self) {
+        if let Some(idx) = self.slot_idx.take() {
+            let mut slot = self
+                .state
+                .exit
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if idx < slot.waiters.len() && slot.waiters[idx].take().is_some() {
+                slot.free_slots.push(idx);
+            }
+        }
+    }
 }
 
 pub(crate) struct LiveProcessState {
@@ -548,9 +599,10 @@ impl LiveProcessState {
                 return;
             }
             slot.status = Some(result);
+            slot.free_slots.clear();
             std::mem::take(&mut slot.waiters)
         };
-        for w in waiters {
+        for w in waiters.into_iter().flatten() {
             w.wake();
         }
     }
@@ -564,14 +616,10 @@ impl LiveProcessState {
     }
 
     async fn wait_exit(&self) -> Result<ProcessExitData, String> {
-        poll_fn(|cx| {
-            let mut slot = self.exit.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(res) = slot.status.clone() {
-                return Poll::Ready(res);
-            }
-            slot.waiters.push(cx.waker().clone());
-            Poll::Pending
-        })
+        WaitExitFuture {
+            state: self,
+            slot_idx: None,
+        }
         .await
     }
 }
@@ -1020,12 +1068,47 @@ async fn run_command_async(
         .map_err(|e| RunOutcomeError::Io(format!("Failed to configure stderr pipe: {e}")))?;
     let input_bytes = opts.input;
 
+    /// RAII guard killing the spawned child if `io_and_wait` is dropped early due to
+    /// task cancellation or timeout (`NB-61`). Disarmed only after normal completion.
+    #[allow(clippy::items_after_statements)]
+    struct ChildKillGuard {
+        state: Arc<LiveProcessState>,
+        disarmed: bool,
+    }
+
+    #[allow(clippy::items_after_statements)]
+    impl ChildKillGuard {
+        fn new(state: Arc<LiveProcessState>) -> Self {
+            Self {
+                state,
+                disarmed: false,
+            }
+        }
+
+        fn disarm(&mut self) {
+            self.disarmed = true;
+        }
+    }
+
+    #[allow(clippy::items_after_statements)]
+    impl Drop for ChildKillGuard {
+        fn drop(&mut self) {
+            if !self.disarmed
+                && let Some(child) = self
+                    .state
+                    .child
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .as_mut()
+            {
+                let _ = child.kill();
+            }
+        }
+    }
+
     let state = Arc::new(LiveProcessState {
         child: Mutex::new(Some(child)),
-        exit: Mutex::new(ExitSlot {
-            status: None,
-            waiters: Vec::new(),
-        }),
+        exit: Mutex::new(ExitSlot::new()),
         closed: AtomicBool::new(false),
         label: program.clone(),
     });
@@ -1038,10 +1121,12 @@ async fn run_command_async(
 
     let prog_for_io = program.clone();
     let state_for_wait = Arc::clone(&state);
+    let state_for_kill = Arc::clone(&state);
 
     // Concurrently drive stdin write, stdout drain, stderr drain, and exit wait inside
     // one composite `poll_fn` (zero extra threads, zero deadlock on full pipe buffers!).
     let io_and_wait = async move {
+        let mut kill_guard = ChildKillGuard::new(state_for_kill);
         let mut stdin_fut: Option<BoxFuture<Result<(), String>>> = Some(Box::pin(async move {
             if let (Some(bytes), Some(stdin)) = (input_bytes, stdin_pipe) {
                 if let Err(e) = stdin.write_all(&bytes).await
@@ -1123,6 +1208,8 @@ async fn run_command_async(
             }
         })
         .await;
+
+        kill_guard.disarm();
 
         stdin_res
             .unwrap()
@@ -1245,10 +1332,7 @@ fn spawn_subprocess_native(
 
     let live = Arc::new(LiveProcessState {
         child: Mutex::new(Some(child)),
-        exit: Mutex::new(ExitSlot {
-            status: None,
-            waiters: Vec::new(),
-        }),
+        exit: Mutex::new(ExitSlot::new()),
         closed: AtomicBool::new(false),
         label: program,
     });

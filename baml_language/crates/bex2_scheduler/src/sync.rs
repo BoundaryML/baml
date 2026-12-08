@@ -31,7 +31,7 @@ use crate::{
     sync_primitives::{
         AtomicPtr as LoomAtomicPtr, AtomicU32 as LoomAtomicU32, Ordering as LoomOrdering, SpinLock,
     },
-    task::BexTask,
+    task::{BexTask, TaskRef},
 };
 
 /// Atomically snapshots `(len, storage_ptr)` from an [`ArrayObject`] and emits
@@ -1150,7 +1150,7 @@ impl PermitHandle {
     }
 }
 
-/// Entry in the FIFO semaphore admission queue (either a single-semaphore
+/// Entry in the per-semaphore FIFO admission queues (either a single-semaphore
 /// `PermitHold` or a multi-semaphore `Plan.semaphores` spawn waiter).
 enum SemWaitEntry {
     Single(Arc<PermitHold>),
@@ -1164,17 +1164,20 @@ enum SemWaitEntry {
 }
 
 unsafe impl Send for SemWaitEntry {}
+unsafe impl Sync for SemWaitEntry {}
 
 struct SemRegistry {
     next_id: AtomicU64,
-    /// Global FIFO queue across all semaphores for deadlock-free atomic multi-semaphore
-    /// admission combined with single-semaphore `acquire` / `with`.
-    waiters: Mutex<VecDeque<SemWaitEntry>>,
+    /// Per-semaphore FIFO waiter queues keyed by `SemaphoreInner::id`.
+    /// Multi-semaphore waiters are indexed under each required semaphore ID (shared `Arc`)
+    /// so release only inspects waiters for the released semaphores (`O(W_s)` instead of `O(W * K)`)
+    /// and ungrantable multi-semaphore waiters NEVER block free semaphores!
+    waiters_by_sem: Mutex<HashMap<u64, VecDeque<Arc<SemWaitEntry>>>>,
 }
 
 /// Coordinates FIFO single- and multi-semaphore admission for a [`crate::Scheduler`].
 ///
-/// The internal lock is held ONLY for O(waiters) in-memory counter checks — NEVER
+/// The internal lock is held ONLY for per-semaphore counter checks — NEVER
 /// across GC, allocations, or BAML execution.
 /// Normalized list of `(semaphore, required_slot_count)` pairs sorted by ID.
 pub type SemaphoreNeedList = Vec<(Arc<SemaphoreInner>, usize)>;
@@ -1191,7 +1194,7 @@ impl SemaphoreCoordinator {
         Arc::new(Self {
             reg: SemRegistry {
                 next_id: AtomicU64::new(1),
-                waiters: Mutex::new(VecDeque::new()),
+                waiters_by_sem: Mutex::new(HashMap::new()),
             },
         })
     }
@@ -1203,27 +1206,12 @@ impl SemaphoreCoordinator {
     }
 
     /// Implements `Semaphore._admit`: immediately takes a free slot if available
-    /// and no earlier waiter is blocked on `sem`, otherwise enqueues a [`PermitHold`].
+    /// (free capacity is never head-of-line blocked by ungrantable multi-semaphore waiters),
+    /// otherwise enqueues a [`PermitHold`] on `waiters_by_sem[sem.id]`.
     pub fn admit_single(&self, sem: &Arc<SemaphoreInner>) -> Arc<PermitHold> {
-        let mut queue = self.reg.waiters.lock().unwrap();
-        let has_earlier = queue.iter().any(|entry| match entry {
-            SemWaitEntry::Single(h) => {
-                !h.released.load(Ordering::Relaxed) && h.semaphore.id == sem.id
-            }
-            SemWaitEntry::MultiSpawn {
-                semaphores,
-                admitted,
-                withdrawn,
-                ..
-            } => {
-                !admitted.load(Ordering::Relaxed)
-                    && !withdrawn.load(Ordering::Relaxed)
-                    && semaphores.iter().any(|(s, _)| s.id == sem.id)
-            }
-        });
-
+        let mut map = self.reg.waiters_by_sem.lock().unwrap();
         let active = sem.active.load(Ordering::Relaxed);
-        if !has_earlier && active < sem.capacity {
+        if active < sem.capacity {
             sem.active.store(active + 1, Ordering::Release);
             return Arc::new(PermitHold {
                 semaphore: Arc::clone(sem),
@@ -1240,7 +1228,9 @@ impl SemaphoreCoordinator {
             waiter: Mutex::new(None),
         });
         sem.queued.fetch_add(1, Ordering::Release);
-        queue.push_back(SemWaitEntry::Single(Arc::clone(&hold)));
+        map.entry(sem.id)
+            .or_default()
+            .push_back(Arc::new(SemWaitEntry::Single(Arc::clone(&hold))));
         hold
     }
 
@@ -1252,7 +1242,7 @@ impl SemaphoreCoordinator {
         task: *mut BexTask,
         task_gen: u32,
     ) -> bool {
-        let _queue = self.reg.waiters.lock().unwrap();
+        let _map = self.reg.waiters_by_sem.lock().unwrap();
         if hold.admitted.load(Ordering::Acquire) {
             return true;
         }
@@ -1264,29 +1254,33 @@ impl SemaphoreCoordinator {
     /// returning any `(task, gen)` pairs newly admitted by the freed slot.
     pub fn release_single(&self, hold: &Arc<PermitHold>) -> Vec<(*mut BexTask, u32)> {
         let mut to_wake = Vec::new();
-        let mut queue = self.reg.waiters.lock().unwrap();
+        let mut map = self.reg.waiters_by_sem.lock().unwrap();
         if hold.released.swap(true, Ordering::AcqRel) {
             return to_wake;
         }
         *hold.waiter.lock().unwrap() = None;
 
+        let sem_id = hold.semaphore.id;
         if hold.admitted.load(Ordering::Acquire) {
             let prev = hold.semaphore.active.fetch_sub(1, Ordering::AcqRel);
             debug_assert!(prev >= 1);
-            Self::drain_eligible(&mut queue, &mut to_wake);
+            Self::drain_eligible_for_sems(&mut map, &[sem_id], &mut to_wake);
         } else {
-            // Withdraw from queue without touching active_count.
             let mut removed = false;
-            queue.retain(|entry| match entry {
-                SemWaitEntry::Single(h) if Arc::ptr_eq(h, hold) => {
-                    removed = true;
-                    false
+            if let Some(q) = map.get_mut(&sem_id) {
+                q.retain(|entry| match entry.as_ref() {
+                    SemWaitEntry::Single(h) if Arc::ptr_eq(h, hold) => {
+                        removed = true;
+                        false
+                    }
+                    _ => true,
+                });
+                if q.is_empty() {
+                    map.remove(&sem_id);
                 }
-                _ => true,
-            });
+            }
             if removed {
                 hold.semaphore.queued.fetch_sub(1, Ordering::AcqRel);
-                Self::drain_eligible(&mut queue, &mut to_wake);
             }
         }
         to_wake
@@ -1304,7 +1298,6 @@ impl SemaphoreCoordinator {
         task: *mut BexTask,
         task_gen: u32,
     ) -> Result<SemaphoreNeedList, (SemaphoreNeedList, Arc<AtomicBool>)> {
-        // Aggregate counts per unique semaphore ID in deterministic ascending ID order.
         let mut grouped: Vec<(Arc<SemaphoreInner>, usize)> = Vec::with_capacity(raw_sems.len());
         for s in raw_sems {
             if let Some((_, count)) = grouped.iter_mut().find(|(existing, _)| existing.id == s.id) {
@@ -1315,30 +1308,10 @@ impl SemaphoreCoordinator {
         }
         grouped.sort_by_key(|(s, _)| s.id);
 
-        let mut queue = self.reg.waiters.lock().unwrap();
+        let mut map = self.reg.waiters_by_sem.lock().unwrap();
         let can_admit_now = grouped.iter().all(|(sem, needed)| {
             let active = sem.active.load(Ordering::Relaxed);
             active.saturating_add(*needed) <= sem.capacity
-        }) && !queue.iter().any(|entry| {
-            // Respect FIFO: do not bypass an earlier live waiter on any of these semaphores.
-            match entry {
-                SemWaitEntry::Single(h) => {
-                    !h.released.load(Ordering::Relaxed)
-                        && grouped.iter().any(|(s, _)| s.id == h.semaphore.id)
-                }
-                SemWaitEntry::MultiSpawn {
-                    semaphores,
-                    admitted,
-                    withdrawn,
-                    ..
-                } => {
-                    !admitted.load(Ordering::Relaxed)
-                        && !withdrawn.load(Ordering::Relaxed)
-                        && semaphores
-                            .iter()
-                            .any(|(s, _)| grouped.iter().any(|(g, _)| g.id == s.id))
-                }
-            }
         });
 
         if can_admit_now {
@@ -1348,18 +1321,20 @@ impl SemaphoreCoordinator {
             return Ok(grouped);
         }
 
-        // Queue without holding any slots; increment `queued` on each required semaphore.
         for (sem, _) in &grouped {
             sem.queued.fetch_add(1, Ordering::Release);
         }
         let admitted = Arc::new(AtomicBool::new(false));
-        queue.push_back(SemWaitEntry::MultiSpawn {
+        let entry = Arc::new(SemWaitEntry::MultiSpawn {
             semaphores: grouped.clone(),
             task,
             task_gen,
             admitted: Arc::clone(&admitted),
             withdrawn: Arc::new(AtomicBool::new(false)),
         });
+        for (sem, _) in &grouped {
+            map.entry(sem.id).or_default().push_back(Arc::clone(&entry));
+        }
         Err((grouped, admitted))
     }
 
@@ -1373,36 +1348,47 @@ impl SemaphoreCoordinator {
         admitted_flag: &Arc<AtomicBool>,
     ) -> Vec<(*mut BexTask, u32)> {
         let mut to_wake = Vec::new();
-        let mut queue = self.reg.waiters.lock().unwrap();
+        let mut map = self.reg.waiters_by_sem.lock().unwrap();
+        let mut decremented_queued = false;
         let mut found_in_queue = false;
-        queue.retain(|entry| match entry {
-            SemWaitEntry::MultiSpawn {
-                semaphores,
-                task: t,
-                task_gen: g,
-                admitted,
-                withdrawn,
-            } if *t == task && *g == task_gen => {
-                found_in_queue = true;
-                withdrawn.store(true, Ordering::Release);
-                if !admitted.load(Ordering::Acquire) {
-                    for (sem, _) in semaphores {
-                        sem.queued.fetch_sub(1, Ordering::AcqRel);
+
+        for (sem, _) in sems {
+            if let Some(q) = map.get_mut(&sem.id) {
+                q.retain(|entry| match entry.as_ref() {
+                    SemWaitEntry::MultiSpawn {
+                        semaphores,
+                        task: t,
+                        task_gen: g,
+                        admitted,
+                        withdrawn,
+                    } if *t == task && *g == task_gen => {
+                        found_in_queue = true;
+                        withdrawn.store(true, Ordering::Release);
+                        if !decremented_queued && !admitted.load(Ordering::Acquire) {
+                            decremented_queued = true;
+                            for (s, _) in semaphores {
+                                s.queued.fetch_sub(1, Ordering::AcqRel);
+                            }
+                        }
+                        false
                     }
+                    _ => true,
+                });
+                if q.is_empty() {
+                    map.remove(&sem.id);
                 }
-                false
             }
-            _ => true,
-        });
+        }
 
         if !found_in_queue && admitted_flag.swap(false, Ordering::AcqRel) {
-            // Already admitted before cancellation ran: release the granted slots!
+            let mut sem_ids = Vec::with_capacity(sems.len());
             for (sem, count) in sems {
                 let prev = sem.active.fetch_sub(*count, Ordering::AcqRel);
                 debug_assert!(prev >= *count);
+                sem_ids.push(sem.id);
             }
+            Self::drain_eligible_for_sems(&mut map, &sem_ids, &mut to_wake);
         }
-        Self::drain_eligible(&mut queue, &mut to_wake);
         to_wake
     }
 
@@ -1416,29 +1402,41 @@ impl SemaphoreCoordinator {
             return Vec::new();
         }
         let mut to_wake = Vec::new();
-        let mut queue = self.reg.waiters.lock().unwrap();
+        let mut map = self.reg.waiters_by_sem.lock().unwrap();
+        let mut sem_ids = Vec::with_capacity(sems.len());
         for (sem, count) in sems {
             let prev = sem.active.fetch_sub(*count, Ordering::AcqRel);
             debug_assert!(prev >= *count);
+            sem_ids.push(sem.id);
         }
-        Self::drain_eligible(&mut queue, &mut to_wake);
+        Self::drain_eligible_for_sems(&mut map, &sem_ids, &mut to_wake);
         to_wake
     }
 
-    /// Scans `queue` in FIFO order, granting any entry whose required semaphores
-    /// currently have enough free slots (without letting later entries starve
-    /// an earlier waiter for the same semaphore).
-    fn drain_eligible(queue: &mut VecDeque<SemWaitEntry>, to_wake: &mut Vec<(*mut BexTask, u32)>) {
-        let mut blocked_sem_ids: Vec<u64> = Vec::new();
-        let mut idx = 0;
-        while idx < queue.len() {
-            let action = match &queue[idx] {
-                SemWaitEntry::Single(hold) => {
-                    if hold.released.load(Ordering::Acquire) {
-                        Some(true) // drop stale
-                    } else if blocked_sem_ids.contains(&hold.semaphore.id) {
-                        None
-                    } else {
+    /// Grants eligible waiters indexed under `sem_ids` without allowing ungrantable
+    /// multi-semaphore waiters to head-of-line block free capacity on other semaphores.
+    fn drain_eligible_for_sems(
+        map: &mut HashMap<u64, VecDeque<Arc<SemWaitEntry>>>,
+        sem_ids: &[u64],
+        to_wake: &mut Vec<(*mut BexTask, u32)>,
+    ) {
+        let mut granted_multis: Vec<Arc<SemWaitEntry>> = Vec::new();
+
+        for &sem_id in sem_ids {
+            let Some(queue) = map.get_mut(&sem_id) else {
+                continue;
+            };
+            let mut idx = 0;
+            while idx < queue.len() {
+                let entry = Arc::clone(&queue[idx]);
+                match entry.as_ref() {
+                    SemWaitEntry::Single(hold) => {
+                        if hold.released.load(Ordering::Acquire)
+                            || hold.admitted.load(Ordering::Acquire)
+                        {
+                            queue.remove(idx);
+                            continue;
+                        }
                         let active = hold.semaphore.active.load(Ordering::Relaxed);
                         if active < hold.semaphore.capacity {
                             hold.semaphore.active.store(active + 1, Ordering::Release);
@@ -1447,33 +1445,23 @@ impl SemaphoreCoordinator {
                             if let Some(target) = hold.waiter.lock().unwrap().take() {
                                 to_wake.push(target);
                             }
-                            Some(true) // admitted & remove
+                            queue.remove(idx);
                         } else {
-                            blocked_sem_ids.push(hold.semaphore.id);
-                            None
+                            // Semaphore is now full: no further waiters on `sem_id` can fit.
+                            break;
                         }
                     }
-                }
-                SemWaitEntry::MultiSpawn {
-                    semaphores,
-                    task,
-                    task_gen,
-                    admitted,
-                    withdrawn,
-                } => {
-                    if withdrawn.load(Ordering::Acquire) {
-                        Some(true)
-                    } else if semaphores
-                        .iter()
-                        .any(|(s, _)| blocked_sem_ids.contains(&s.id))
-                    {
-                        for (s, _) in semaphores {
-                            if !blocked_sem_ids.contains(&s.id) {
-                                blocked_sem_ids.push(s.id);
-                            }
+                    SemWaitEntry::MultiSpawn {
+                        semaphores,
+                        task,
+                        task_gen,
+                        admitted,
+                        withdrawn,
+                    } => {
+                        if withdrawn.load(Ordering::Acquire) || admitted.load(Ordering::Acquire) {
+                            queue.remove(idx);
+                            continue;
                         }
-                        None
-                    } else {
                         let all_fit = semaphores.iter().all(|(s, needed)| {
                             s.active.load(Ordering::Relaxed).saturating_add(*needed) <= s.capacity
                         });
@@ -1484,23 +1472,33 @@ impl SemaphoreCoordinator {
                             }
                             admitted.store(true, Ordering::SeqCst);
                             to_wake.push((*task, *task_gen));
-                            Some(true)
-                        } else {
-                            for (s, _) in semaphores {
-                                if !blocked_sem_ids.contains(&s.id) {
-                                    blocked_sem_ids.push(s.id);
-                                }
+                            queue.remove(idx);
+                            if semaphores.len() > 1 {
+                                granted_multis.push(entry);
                             }
-                            None
+                        } else {
+                            // Ungrantable multi-semaphore waiter: skip without blocking free slots!
+                            idx += 1;
                         }
                     }
                 }
-            };
+            }
+            if queue.is_empty() {
+                map.remove(&sem_id);
+            }
+        }
 
-            if action == Some(true) {
-                queue.remove(idx);
-            } else {
-                idx += 1;
+        // Eagerly prune newly admitted multi-semaphore entries from their other semaphore queues.
+        for granted in granted_multis {
+            if let SemWaitEntry::MultiSpawn { semaphores, .. } = granted.as_ref() {
+                for (s, _) in semaphores {
+                    if let Some(q) = map.get_mut(&s.id) {
+                        q.retain(|e| !Arc::ptr_eq(e, &granted));
+                        if q.is_empty() {
+                            map.remove(&s.id);
+                        }
+                    }
+                }
             }
         }
     }
@@ -1603,7 +1601,7 @@ unsafe impl Send for AtomicWaitTicket {}
 unsafe impl Sync for AtomicWaitTicket {}
 
 struct LockSlot {
-    owner: *mut BexTask,
+    owner: TaskRef,
     depth: u32,
 }
 
@@ -1611,10 +1609,14 @@ unsafe impl Send for LockSlot {}
 
 struct AtomicTableInner {
     locks: HashMap<u32, LockSlot>,
-    waiters: VecDeque<Arc<AtomicWaitTicket>>,
+    /// Per-key FIFO waiter queues (`HashMap<key_id, VecDeque<Arc<AtomicWaitTicket>>>`).
+    /// Multi-key tickets are indexed under each of their `needed_ids` so lock release
+    /// inspects ONLY waiters on the released keys (`O(W_k)`) and ungrantable multi-key
+    /// waiters NEVER block free keys or deadlock canonical-order nested `atomic`!
+    waiters_by_key: HashMap<u32, VecDeque<Arc<AtomicWaitTicket>>>,
 }
 
-/// Reentrant per-[`BexTask`] canonical-order lock table powering `baml.sync.atomic`.
+/// Reentrant per-[`TaskRef`] canonical-order lock table powering `baml.sync.atomic`.
 pub struct AtomicLockTable {
     next_identity_id: AtomicU32,
     inner: Mutex<AtomicTableInner>,
@@ -1629,7 +1631,7 @@ impl AtomicLockTable {
             next_identity_id: AtomicU32::new(1),
             inner: Mutex::new(AtomicTableInner {
                 locks: HashMap::new(),
-                waiters: VecDeque::new(),
+                waiters_by_key: HashMap::new(),
             }),
         }
     }
@@ -1641,11 +1643,12 @@ impl AtomicLockTable {
     }
 
     /// Implements `baml.sync._enter`:
-    /// - Immediately increments `depth` for any key ID already held by `task`.
-    /// - If ALL remaining key IDs are free and have no earlier queued waiter,
-    ///   acquires all of them immediately and returns `None`.
+    /// - Immediately increments `depth` for any key ID already held by `(task, task_gen)`.
+    /// - If ALL remaining key IDs are free, acquires all of them immediately and returns `None`
+    ///   (free keys are NEVER blocked by ungrantable multi-key waiters, preventing nested
+    ///   canonical-order `atomic` deadlocks!).
     /// - Otherwise enqueues an [`AtomicWaitTicket`] (holding NONE of the remaining
-    ///   keys while waiting) and returns `Some(ticket)`.
+    ///   keys while waiting) indexed under each needed key and returns `Some(ticket)`.
     pub fn enter(
         &self,
         task: *mut BexTask,
@@ -1655,11 +1658,12 @@ impl AtomicLockTable {
         if ids.is_empty() {
             return None;
         }
+        let owner = TaskRef::new(task, task_gen);
         let mut guard = self.inner.lock().unwrap();
         let mut needed = Vec::new();
         for &id in ids {
             if let Some(slot) = guard.locks.get_mut(&id)
-                && slot.owner == task
+                && slot.owner == owner
             {
                 slot.depth += 1;
             } else {
@@ -1670,24 +1674,10 @@ impl AtomicLockTable {
             return None;
         }
 
-        let all_free = needed
-            .iter()
-            .all(|id| guard.locks.get(id).is_none_or(|s| s.owner.is_null()));
-        let blocked_by_earlier = guard.waiters.iter().any(|w| {
-            !w.granted.load(Ordering::Relaxed)
-                && !w.cancelled.load(Ordering::Relaxed)
-                && w.needed_ids.iter().any(|id| needed.contains(id))
-        });
-
-        if all_free && !blocked_by_earlier {
+        let all_free = needed.iter().all(|id| !guard.locks.contains_key(id));
+        if all_free {
             for id in needed {
-                guard.locks.insert(
-                    id,
-                    LockSlot {
-                        owner: task,
-                        depth: 1,
-                    },
-                );
+                guard.locks.insert(id, LockSlot { owner, depth: 1 });
             }
             return None;
         }
@@ -1699,7 +1689,13 @@ impl AtomicLockTable {
             granted: AtomicBool::new(false),
             cancelled: AtomicBool::new(false),
         });
-        guard.waiters.push_back(Arc::clone(&ticket));
+        for &id in &ticket.needed_ids {
+            guard
+                .waiters_by_key
+                .entry(id)
+                .or_default()
+                .push_back(Arc::clone(&ticket));
+        }
         Some(ticket)
     }
 
@@ -1709,102 +1705,143 @@ impl AtomicLockTable {
         ticket.granted.load(Ordering::SeqCst)
     }
 
-    /// Withdraws a cancelled wait ticket from the queue (if not yet granted),
-    /// returning any subsequent waiters that became eligible.
+    /// Withdraws a cancelled wait ticket from its indexed key queues.
     pub fn cancel_ticket(&self, ticket: &Arc<AtomicWaitTicket>) -> Vec<(*mut BexTask, u32)> {
-        let mut to_wake = Vec::new();
         let mut guard = self.inner.lock().unwrap();
         ticket.cancelled.store(true, Ordering::Release);
-        guard.waiters.retain(|w| !Arc::ptr_eq(w, ticket));
-        Self::grant_eligible(&mut guard, &mut to_wake);
-        to_wake
+        for &id in &ticket.needed_ids {
+            if let Some(q) = guard.waiters_by_key.get_mut(&id) {
+                q.retain(|w| !Arc::ptr_eq(w, ticket));
+                if q.is_empty() {
+                    guard.waiters_by_key.remove(&id);
+                }
+            }
+        }
+        Vec::new()
     }
 
     /// Implements `baml.sync._exit`: decrements one level of hold for every key in `ids`
-    /// currently held by `task` (skipping keys not held, e.g., when `_wait` was cancelled),
-    /// and grants eligible queued tickets in FIFO order.
-    pub fn exit(&self, task: *mut BexTask, ids: &[u32]) -> Vec<(*mut BexTask, u32)> {
+    /// currently held by `(task, task_gen)` and grants eligible queued tickets indexed
+    /// on the released keys.
+    pub fn exit(&self, task: *mut BexTask, task_gen: u32, ids: &[u32]) -> Vec<(*mut BexTask, u32)> {
         let mut to_wake = Vec::new();
         if ids.is_empty() {
             return to_wake;
         }
+        let owner = TaskRef::new(task, task_gen);
         let mut guard = self.inner.lock().unwrap();
-        let mut released_any = false;
+        let mut released_keys = Vec::new();
         for &id in ids {
             if let Some(slot) = guard.locks.get_mut(&id)
-                && slot.owner == task
+                && slot.owner == owner
             {
                 slot.depth -= 1;
                 if slot.depth == 0 {
                     guard.locks.remove(&id);
-                    released_any = true;
+                    released_keys.push(id);
                 }
             }
         }
-        if released_any {
-            Self::grant_eligible(&mut guard, &mut to_wake);
+        if !released_keys.is_empty() {
+            Self::grant_eligible_for_keys(&mut guard, &released_keys, &mut to_wake);
         }
         to_wake
     }
 
     /// Releases any leftover locks AND cancels/removes any queued wait tickets
-    /// owned by `task` on abnormal task termination, waking newly eligible waiters.
-    pub fn release_all_for_task(&self, task: *mut BexTask) -> Vec<(*mut BexTask, u32)> {
+    /// owned by `(task, task_gen)` on abnormal task termination, waking newly eligible waiters.
+    pub fn release_all_for_task(
+        &self,
+        task: *mut BexTask,
+        task_gen: u32,
+    ) -> Vec<(*mut BexTask, u32)> {
         let mut to_wake = Vec::new();
+        let owner = TaskRef::new(task, task_gen);
         let mut guard = self.inner.lock().unwrap();
-        let before_locks = guard.locks.len();
-        guard.locks.retain(|_, slot| slot.owner != task);
-        let mut removed_waiters = false;
-        guard.waiters.retain(|w| {
-            if w.task == task {
-                w.cancelled.store(true, Ordering::Release);
-                removed_waiters = true;
+        let mut released_keys = Vec::new();
+        guard.locks.retain(|&id, slot| {
+            if slot.owner == owner {
+                released_keys.push(id);
                 false
             } else {
                 true
             }
         });
-        if guard.locks.len() != before_locks || removed_waiters {
-            Self::grant_eligible(&mut guard, &mut to_wake);
+        guard.waiters_by_key.retain(|_, q| {
+            q.retain(|w| {
+                if w.task == task && w.task_gen == task_gen {
+                    w.cancelled.store(true, Ordering::Release);
+                    false
+                } else {
+                    true
+                }
+            });
+            !q.is_empty()
+        });
+        if !released_keys.is_empty() {
+            Self::grant_eligible_for_keys(&mut guard, &released_keys, &mut to_wake);
         }
         to_wake
     }
 
-    fn grant_eligible(guard: &mut AtomicTableInner, to_wake: &mut Vec<(*mut BexTask, u32)>) {
-        let mut blocked_ids: Vec<u32> = Vec::new();
-        let mut idx = 0;
-        while idx < guard.waiters.len() {
-            let ticket = Arc::clone(&guard.waiters[idx]);
-            if ticket.cancelled.load(Ordering::Acquire) || ticket.granted.load(Ordering::Acquire) {
-                guard.waiters.remove(idx);
+    fn grant_eligible_for_keys(
+        guard: &mut AtomicTableInner,
+        released_keys: &[u32],
+        to_wake: &mut Vec<(*mut BexTask, u32)>,
+    ) {
+        let mut granted_multis: Vec<Arc<AtomicWaitTicket>> = Vec::new();
+
+        for &key in released_keys {
+            if guard.locks.contains_key(&key) {
                 continue;
             }
-            let hits_blocked = ticket.needed_ids.iter().any(|id| blocked_ids.contains(id));
-            let all_free = !hits_blocked
-                && ticket
+            let Some(q) = guard.waiters_by_key.get_mut(&key) else {
+                continue;
+            };
+            let mut idx = 0;
+            while idx < q.len() {
+                let ticket = Arc::clone(&q[idx]);
+                if ticket.cancelled.load(Ordering::Acquire)
+                    || ticket.granted.load(Ordering::Acquire)
+                {
+                    q.remove(idx);
+                    continue;
+                }
+                let all_free = ticket
                     .needed_ids
                     .iter()
-                    .all(|id| guard.locks.get(id).is_none_or(|s| s.owner.is_null()));
-            if all_free {
-                for &id in &ticket.needed_ids {
-                    guard.locks.insert(
-                        id,
-                        LockSlot {
-                            owner: ticket.task,
-                            depth: 1,
-                        },
-                    );
+                    .all(|id| !guard.locks.contains_key(id));
+                if all_free {
+                    let owner = TaskRef::new(ticket.task, ticket.task_gen);
+                    for &id in &ticket.needed_ids {
+                        guard.locks.insert(id, LockSlot { owner, depth: 1 });
+                    }
+                    ticket.granted.store(true, Ordering::SeqCst);
+                    to_wake.push((ticket.task, ticket.task_gen));
+                    q.remove(idx);
+                    if ticket.needed_ids.len() > 1 {
+                        granted_multis.push(ticket);
+                    }
+                    // `key` is now held by `ticket`; stop scanning `key`.
+                    break;
                 }
-                ticket.granted.store(true, Ordering::SeqCst);
-                to_wake.push((ticket.task, ticket.task_gen));
-                guard.waiters.remove(idx);
-            } else {
-                for &id in &ticket.needed_ids {
-                    if !blocked_ids.contains(&id) {
-                        blocked_ids.push(id);
+                // Ungrantable multi-key waiter: skip without blocking `key`!
+                idx += 1;
+            }
+            if q.is_empty() {
+                guard.waiters_by_key.remove(&key);
+            }
+        }
+
+        // Eagerly prune granted multi-key tickets from their other key queues.
+        for ticket in granted_multis {
+            for &id in &ticket.needed_ids {
+                if let Some(q) = guard.waiters_by_key.get_mut(&id) {
+                    q.retain(|w| !Arc::ptr_eq(w, &ticket));
+                    if q.is_empty() {
+                        guard.waiters_by_key.remove(&id);
                     }
                 }
-                idx += 1;
             }
         }
     }

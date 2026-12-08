@@ -23,7 +23,7 @@
 //! guard-paged mapping and is never pooled.
 
 use std::{
-    ptr,
+    io, ptr,
     sync::{
         Mutex, OnceLock,
         atomic::{AtomicUsize, Ordering},
@@ -139,67 +139,85 @@ unsafe impl Send for BexTaskStack {}
 unsafe impl Sync for BexTaskStack {}
 
 impl BexTaskStack {
-    /// Allocates a standalone guard-paged stack with `usable_bytes` of usable space.
-    ///
-    /// Used for the 8 MiB root entry stack and for `BAML_STACK_GUARD_PAGES=1` mode.
-    pub fn allocate(usable_bytes: usize) -> Self {
+    /// Fallibly allocates a standalone guard-paged stack with `usable_bytes` of usable space.
+    pub fn try_allocate(usable_bytes: usize) -> io::Result<Self> {
         let page = os_page_size();
         let guard_size = page;
         let usable_size = round_up_page(usable_bytes.max(RUNTIME_STACK_RESERVE + page), page);
-        let total_size = guard_size
-            .checked_add(usable_size)
-            .expect("BexTaskStack size overflow");
+        let total_size = guard_size.checked_add(usable_size).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "BexTaskStack size overflow")
+        })?;
 
         #[cfg(unix)]
         {
+            #[cfg(target_os = "linux")]
+            let flags = libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_NORESERVE;
+            #[cfg(not(target_os = "linux"))]
+            let flags = libc::MAP_PRIVATE | libc::MAP_ANON;
+
             // SAFETY: Anonymous private read/write mapping with a page-aligned size.
             let mapped = unsafe {
                 libc::mmap(
                     ptr::null_mut(),
                     total_size,
                     libc::PROT_READ | libc::PROT_WRITE,
-                    libc::MAP_PRIVATE | libc::MAP_ANON,
+                    flags,
                     -1,
                     0,
                 )
             };
-            assert!(
-                mapped != libc::MAP_FAILED && !mapped.is_null(),
-                "mmap failed allocating {total_size}-byte BexTaskStack"
-            );
+            if mapped == libc::MAP_FAILED || mapped.is_null() {
+                return Err(io::Error::last_os_error());
+            }
             // SAFETY: `mapped..mapped+guard_size` is the first page of our newly mapped VMA.
             let prot_rc = unsafe { libc::mprotect(mapped, guard_size, libc::PROT_NONE) };
-            assert!(
-                prot_rc == 0,
-                "mprotect(PROT_NONE) failed on BexTaskStack guard page"
-            );
-            Self {
+            if prot_rc != 0 {
+                let err = io::Error::last_os_error();
+                // SAFETY: Roll back newly created mapping on `mprotect` failure.
+                unsafe {
+                    let _ = libc::munmap(mapped, total_size);
+                }
+                return Err(err);
+            }
+            Ok(Self {
                 base: mapped.cast::<u8>(),
                 total_size,
                 guard_size,
                 usable_size,
                 arena_owned: false,
-            }
+            })
         }
 
         #[cfg(not(unix))]
         {
-            use std::alloc::{Layout, alloc_zeroed, handle_alloc_error};
-            let layout = Layout::from_size_align(total_size, page.max(16))
-                .expect("valid BexTaskStack layout");
+            use std::alloc::{Layout, alloc_zeroed};
+            let layout = Layout::from_size_align(total_size, page.max(16)).map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidInput, "invalid BexTaskStack layout")
+            })?;
             // SAFETY: Non-zero, power-of-two aligned layout.
             let base = unsafe { alloc_zeroed(layout) };
             if base.is_null() {
-                handle_alloc_error(layout);
+                return Err(io::Error::new(
+                    io::ErrorKind::OutOfMemory,
+                    "failed allocating BexTaskStack",
+                ));
             }
-            Self {
+            Ok(Self {
                 base,
                 total_size,
                 guard_size,
                 usable_size,
                 arena_owned: false,
-            }
+            })
         }
+    }
+
+    /// Allocates a standalone guard-paged stack with `usable_bytes` of usable space.
+    ///
+    /// Used for the 8 MiB root entry stack and for `BAML_STACK_GUARD_PAGES=1` mode.
+    pub fn allocate(usable_bytes: usize) -> Self {
+        Self::try_allocate(usable_bytes)
+            .unwrap_or_else(|e| panic!("failed allocating {usable_bytes}-byte BexTaskStack: {e}"))
     }
 
     /// Creates a non-owning slice view backed by a [`BexStackArena`].
@@ -303,54 +321,65 @@ unsafe impl Send for BexStackArena {}
 unsafe impl Sync for BexStackArena {}
 
 impl BexStackArena {
-    /// Maps a contiguous arena holding [`STACKS_PER_ARENA`] page-aligned stacks
+    /// Fallibly maps a contiguous arena holding [`STACKS_PER_ARENA`] page-aligned stacks
     /// of `slot_size` bytes each (default `256 × 256 KiB = 64 MiB`).
-    fn allocate(slot_size: usize) -> Self {
+    pub fn new(slot_size: usize) -> io::Result<Self> {
         let page = os_page_size();
         let slot_size = round_up_page(slot_size.max(RUNTIME_STACK_RESERVE + page), page);
-        let byte_len = slot_size
-            .checked_mul(STACKS_PER_ARENA)
-            .expect("BexStackArena byte_len overflow");
+        let byte_len = slot_size.checked_mul(STACKS_PER_ARENA).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "BexStackArena byte_len overflow",
+            )
+        })?;
 
         #[cfg(unix)]
         {
+            #[cfg(target_os = "linux")]
+            let flags = libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_NORESERVE;
+            #[cfg(not(target_os = "linux"))]
+            let flags = libc::MAP_PRIVATE | libc::MAP_ANON;
+
             // SAFETY: Single anonymous private mapping for all 256 stacks (1 VMA).
             let mapped = unsafe {
                 libc::mmap(
                     ptr::null_mut(),
                     byte_len,
                     libc::PROT_READ | libc::PROT_WRITE,
-                    libc::MAP_PRIVATE | libc::MAP_ANON,
+                    flags,
                     -1,
                     0,
                 )
             };
-            assert!(
-                mapped != libc::MAP_FAILED && !mapped.is_null(),
-                "mmap failed allocating {byte_len}-byte BexStackArena"
-            );
-            Self {
+            if mapped == libc::MAP_FAILED || mapped.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Self {
                 base: mapped.cast::<u8>(),
                 byte_len,
                 slot_size,
-            }
+            })
         }
 
         #[cfg(not(unix))]
         {
-            use std::alloc::{Layout, alloc_zeroed, handle_alloc_error};
-            let layout = Layout::from_size_align(byte_len, page.max(16))
-                .expect("valid BexStackArena layout");
+            use std::alloc::{Layout, alloc_zeroed};
+            let layout = Layout::from_size_align(byte_len, page.max(16)).map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidInput, "invalid BexStackArena layout")
+            })?;
             // SAFETY: Non-zero, page-aligned layout.
             let base = unsafe { alloc_zeroed(layout) };
             if base.is_null() {
-                handle_alloc_error(layout);
+                return Err(io::Error::new(
+                    io::ErrorKind::OutOfMemory,
+                    "failed allocating BexStackArena",
+                ));
             }
-            Self {
+            Ok(Self {
                 base,
                 byte_len,
                 slot_size,
-            }
+            })
         }
     }
 
@@ -440,39 +469,46 @@ impl BexStackArenaPool {
         }
     }
 
-    /// Acquires a standard spawned-task stack from the central pool (warm first,
-    /// then cold/arena-carved, mapping a new 64 MiB [`BexStackArena`] only when
-    /// all existing arenas are exhausted).
-    pub fn acquire_task_stack(&self) -> BexTaskStack {
+    /// Fallibly acquires a standard spawned-task stack from the central pool.
+    pub fn try_acquire_task_stack(&self) -> io::Result<BexTaskStack> {
         let mut guard = self.inner.lock().unwrap();
         if let Some(stack) = guard.warm_free.pop() {
-            return stack;
+            return Ok(stack);
         }
         if let Some(stack) = guard.cold_free.pop() {
-            return stack;
+            return Ok(stack);
         }
         if self.guard_pages {
             drop(guard);
-            return BexTaskStack::allocate(self.standard_usable);
+            return BexTaskStack::try_allocate(self.standard_usable);
         }
-        let arena = BexStackArena::allocate(self.standard_usable);
+        let arena = BexStackArena::new(self.standard_usable)?;
         guard.cold_free.reserve(STACKS_PER_ARENA - 1);
         for i in (1..STACKS_PER_ARENA).rev() {
             guard.cold_free.push(arena.slice_at(i));
         }
         let first = arena.slice_at(0);
         guard.arenas.push(arena);
-        first
+        Ok(first)
     }
 
-    /// Per-`OSWorker` fast-path stack acquisition using `local` LIFO 32-stack cache
-    /// (zero mutexes, zero atomics, zero syscalls on cache hit).
+    /// Acquires a standard spawned-task stack from the central pool (warm first,
+    /// then cold/arena-carved, mapping a new 64 MiB [`BexStackArena`] only when
+    /// all existing arenas are exhausted).
+    pub fn acquire_task_stack(&self) -> BexTaskStack {
+        self.try_acquire_task_stack()
+            .expect("failed acquiring BexTaskStack")
+    }
+
+    /// Fallible per-`OSWorker` fast-path stack acquisition using `local` LIFO 32-stack cache.
     #[inline]
-    pub fn acquire_for_worker(&self, local: &mut Vec<BexTaskStack>) -> BexTaskStack {
+    pub fn try_acquire_for_worker(
+        &self,
+        local: &mut Vec<BexTaskStack>,
+    ) -> io::Result<BexTaskStack> {
         if let Some(stack) = local.pop() {
-            return stack;
+            return Ok(stack);
         }
-        // Refill a small batch from central pool under one lock acquisition.
         let mut guard = self.inner.lock().unwrap();
         let target = LOCAL_STACK_CACHE_BATCH.min(LOCAL_STACK_CACHE_CAP);
         while local.len() < target {
@@ -485,14 +521,13 @@ impl BexStackArenaPool {
             }
         }
         if let Some(s) = local.pop() {
-            return s;
+            return Ok(s);
         }
-        // Central pool empty: grow by one 64 MiB arena (or 1 guard-paged stack).
         if self.guard_pages {
             drop(guard);
-            return BexTaskStack::allocate(self.standard_usable);
+            return BexTaskStack::try_allocate(self.standard_usable);
         }
-        let arena = BexStackArena::allocate(self.standard_usable);
+        let arena = BexStackArena::new(self.standard_usable)?;
         let local_take = target.min(STACKS_PER_ARENA - 1);
         guard.cold_free.reserve(STACKS_PER_ARENA - 1 - local_take);
         for i in ((1 + local_take)..STACKS_PER_ARENA).rev() {
@@ -503,7 +538,15 @@ impl BexStackArenaPool {
         }
         let first = arena.slice_at(0);
         guard.arenas.push(arena);
-        first
+        Ok(first)
+    }
+
+    /// Per-`OSWorker` fast-path stack acquisition using `local` LIFO 32-stack cache
+    /// (zero mutexes, zero atomics, zero syscalls on cache hit).
+    #[inline]
+    pub fn acquire_for_worker(&self, local: &mut Vec<BexTaskStack>) -> BexTaskStack {
+        self.try_acquire_for_worker(local)
+            .expect("failed acquiring BexTaskStack for worker")
     }
 
     /// Allocates an 8 MiB guard-paged root entry task stack (never pooled).

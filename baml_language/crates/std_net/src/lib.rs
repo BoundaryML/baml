@@ -24,7 +24,7 @@ use baml_native_rt::{
     __glue::{self, __ToRawVal as _, RawVal},
 };
 use bex2_async_io::{
-    AsyncTcpListener, AsyncTcpStream, AsyncUdpSocket, resolve_socket_addrs, timeout,
+    AsyncTcpListener, AsyncTcpStream, AsyncUdpSocket, PollMode, resolve_socket_addrs, timeout,
 };
 
 use crate::bindings::{
@@ -376,6 +376,12 @@ impl crate::bindings::net::TcpStream::Rust for crate::net::TcpStream {
         // heap buffer while parked, then read into the thread-local scratch buffer and
         // allocate only the exact `n` received bytes!
         loop {
+            // `NB-09`/`NB-10`: Check closed state BEFORE `try_read`, and snapshot
+            // `readiness_gen` before the syscall so concurrent readers never miss an edge.
+            if self.is_closed() || self.stream.is_closed() {
+                return Err(io_owned("TCP stream is closed".to_string()));
+            }
+            let obs_gen = self.stream.readiness_gen(PollMode::Read);
             let attempt = with_tcp_read_scratch(cap, |buf| match self.stream.try_read(buf) {
                 Ok(0) => Ok(None),
                 Ok(n) => Ok(Some(buf[..n].to_vec())),
@@ -384,10 +390,10 @@ impl crate::bindings::net::TcpStream::Rust for crate::net::TcpStream {
             match attempt {
                 Ok(res) => return Ok(res),
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    if self.is_closed() {
+                    if self.is_closed() || self.stream.is_closed() {
                         return Err(io_owned("TCP stream is closed".to_string()));
                     }
-                    self.stream.readable().await.map_err(|err| {
+                    self.stream.readable_since(obs_gen).await.map_err(|err| {
                         if self.is_closed() {
                             io_owned("TCP stream is closed".to_string())
                         } else {
@@ -491,6 +497,13 @@ impl crate::bindings::net::UdpSocket::Rust for crate::net::UdpSocket {
         let limit_opt = optional_timeout_from_nanos(&timeout_nanos);
         let recv_fut = async {
             loop {
+                if self.is_closed() || self.socket.is_closed() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::BrokenPipe,
+                        "UDP socket is closed",
+                    ));
+                }
+                let obs_gen = self.socket.readiness_gen(PollMode::Read);
                 let attempt = with_udp_recv_scratch(|buf| match self.socket.try_recv_from(buf) {
                     Ok((n, peer)) => Ok((buf[..n].to_vec(), peer)),
                     Err(e) => Err(e),
@@ -498,13 +511,13 @@ impl crate::bindings::net::UdpSocket::Rust for crate::net::UdpSocket {
                 match attempt {
                     Ok(pair) => return Ok(pair),
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                        if self.is_closed() {
+                        if self.is_closed() || self.socket.is_closed() {
                             return Err(io::Error::new(
                                 io::ErrorKind::BrokenPipe,
                                 "UDP socket is closed",
                             ));
                         }
-                        self.socket.readable().await?;
+                        self.socket.readable_since(obs_gen).await?;
                     }
                     Err(e) => return Err(e),
                 }

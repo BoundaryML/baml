@@ -772,7 +772,7 @@ fn torture_io_poller_ops_net_wait_and_native_timer_integration() {
             && let Some((task, task_gen)) = p.waiter.lock().unwrap().take()
         {
             p.has_waiters.store(false, Ordering::Release);
-            unsafe { wake_cb(sched_ctx, task.cast::<u8>(), task_gen) };
+            unsafe { wake_cb(sched_ctx, task.cast::<u8>(), task_gen, ptr::null()) };
             return 1;
         }
         0
@@ -818,7 +818,13 @@ fn torture_io_poller_ops_net_wait_and_native_timer_integration() {
         _mode: u32,
         task: *mut BexTask,
         task_gen: u32,
+        wake_gate: *const c_void,
+        _gate_wake: bex2_scheduler::WakeGateWakeFn,
+        gate_drop: bex2_scheduler::WakeGateDropFn,
     ) -> i64 {
+        // Release the owned wake_gate reference since this single-scheduler mock
+        // passes null `owner_gate` directly into `wake_cb`.
+        unsafe { gate_drop(wake_gate) };
         let p = unsafe { &*poll_desc.cast::<MockPoller>() };
         if p.ready.load(Ordering::Acquire) {
             return 1; // already ready

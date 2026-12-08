@@ -182,3 +182,64 @@ fn panic_propagates_without_killing_pool() {
     assert_eq!(v, 77);
     assert!(ok.load(Ordering::SeqCst));
 }
+
+/// `NB-55`: Verifies `enqueue_job` immediately decrements `idle_threads` when notifying
+/// an idle worker so a concurrent burst spawns up to `max_threads` without stalling.
+#[test]
+fn nb55_concurrent_burst_claims_idle_worker_and_spawns_up_to_concurrency() {
+    let pool = BlockingPool::with_config(4, Duration::from_secs(5));
+
+    // Warm up 1 worker and wait until it is idle.
+    assert_eq!(CondWaker::block_on(pool.spawn_blocking(|| 1_u32)), 1);
+    thread::sleep(Duration::from_millis(15));
+
+    // Submit 4 jobs that MUST all run concurrently to pass a 4-party barrier!
+    let barrier = Arc::new(Barrier::new(4));
+    let mut tasks = Vec::new();
+    for i in 0..4usize {
+        let b = Arc::clone(&barrier);
+        tasks.push(pool.spawn_blocking(move || {
+            b.wait();
+            i
+        }));
+    }
+    let sum: usize = tasks.into_iter().map(CondWaker::block_on).sum();
+    assert_eq!(sum, 6);
+    assert_eq!(pool.live_threads(), 4);
+}
+
+/// `NB-62`: Verifies `spawn_blocking_cancellable` wires `BlockingTask::drop` directly
+/// into `CancelFlag::is_cancelled()` so long-running polling loops exit promptly.
+#[test]
+fn nb62_spawn_blocking_cancellable_signals_cancel_flag_on_drop() {
+    let pool = BlockingPool::with_config(2, Duration::from_secs(5));
+    let started = Arc::new(AtomicBool::new(false));
+    let observed_cancel = Arc::new(AtomicBool::new(false));
+
+    let started_bg = Arc::clone(&started);
+    let observed_bg = Arc::clone(&observed_cancel);
+    let task = pool.spawn_blocking_cancellable(move |cancel| {
+        started_bg.store(true, Ordering::Release);
+        while !cancel.is_cancelled() {
+            thread::sleep(Duration::from_millis(2));
+        }
+        observed_bg.store(true, Ordering::Release);
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !started.load(Ordering::Acquire) {
+        assert!(Instant::now() < deadline, "cancellable task did not start");
+        thread::sleep(Duration::from_millis(1));
+    }
+
+    drop(task);
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !observed_cancel.load(Ordering::Acquire) {
+        assert!(
+            Instant::now() < deadline,
+            "cancellable worker did not observe CancelFlag after BlockingTask drop"
+        );
+        thread::sleep(Duration::from_millis(2));
+    }
+}

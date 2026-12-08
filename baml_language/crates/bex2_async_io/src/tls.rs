@@ -176,9 +176,12 @@ impl<S: Read + Write + Unpin> TlsStream<S> {
 
     fn poll_handshake(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         loop {
+            let mut made_progress = false;
             if self.conn.wants_write() {
                 match self.poll_write_tls_all(cx) {
-                    Poll::Ready(Ok(())) => {}
+                    Poll::Ready(Ok(())) => {
+                        made_progress = true;
+                    }
                     Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
                     Poll::Pending => {
                         if !self.conn.is_handshaking() {
@@ -208,7 +211,10 @@ impl<S: Read + Write + Unpin> TlsStream<S> {
                     Poll::Ready(Ok(_)) => continue,
                     Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
                     Poll::Pending => {
-                        if self.conn.wants_write() {
+                        // `NB-81`: Only loop back to write if we made write progress in this
+                        // iteration; if BOTH write and read returned `Poll::Pending`, yield
+                        // immediately instead of busy-spinning!
+                        if made_progress && self.conn.wants_write() {
                             continue;
                         }
                         return Poll::Pending;

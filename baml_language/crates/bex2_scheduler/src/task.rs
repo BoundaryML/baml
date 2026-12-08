@@ -27,6 +27,7 @@ use bex2_heap_types::Value;
 
 use crate::{
     future::{AwaitAnyGroup, WaiterNode},
+    park::TimerHandle,
     scheduler::SchedulerWakeGate,
     stack::BexTaskStack,
     sync::{AtomicWaitTicket, CancelNode, PermitHold, SemaphoreInner},
@@ -95,6 +96,50 @@ pub const NET_WAIT_CLOSED: i64 = -1;
 // ============================================================================
 // Packed BexTaskHandle (stored in FutureObject.task & returned by Future._id)
 // ============================================================================
+
+/// Generation-checked identity for a [`BexTask`] slab slot, eliminating pointer-reuse
+/// ABA bugs in `PackageInitTable` ownership and `AtomicLockTable` lock slots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TaskRef {
+    pub ptr: *mut BexTask,
+    pub generation: u32,
+}
+
+// SAFETY: `TaskRef` is an immutable identity value `(non-moving slab ptr, generation)`.
+unsafe impl Send for TaskRef {}
+// SAFETY: `TaskRef` is an immutable identity value.
+unsafe impl Sync for TaskRef {}
+
+impl TaskRef {
+    /// Sentinel empty task reference (outside any [`BexTask`]).
+    pub const NONE: Self = Self {
+        ptr: ptr::null_mut(),
+        generation: 0,
+    };
+
+    /// Creates a [`TaskRef`] from explicit `(ptr, generation)`.
+    #[inline]
+    pub const fn new(ptr: *mut BexTask, generation: u32) -> Self {
+        Self { ptr, generation }
+    }
+
+    /// Snapshots `(ptr, ptr.generation())` from a live `*mut BexTask` (or [`Self::NONE`] if null).
+    #[inline]
+    pub unsafe fn from_raw(ptr: *mut BexTask) -> Self {
+        if ptr.is_null() {
+            Self::NONE
+        } else {
+            // SAFETY: Caller guarantees `ptr` points to a valid non-moving `BexTask`.
+            let generation = unsafe { (*ptr).generation(Ordering::Acquire) };
+            Self { ptr, generation }
+        }
+    }
+
+    #[inline]
+    pub fn is_null(self) -> bool {
+        self.ptr.is_null()
+    }
+}
 
 /// Packed 64-bit `(slab_index, generation)` ABA-free handle to a [`BexTask`].
 #[repr(transparent)]
@@ -791,6 +836,7 @@ pub enum ActiveWait {
     /// Waiting on a timer deadline (`baml.sys._sleep`).
     Sleep {
         deadline_ns: u64,
+        timer: Option<TimerHandle>,
         shielded: bool,
     },
     /// Waiting on a legacy BEP-092 async future (`baml_rt_io_wait`).
@@ -808,6 +854,7 @@ pub enum ActiveWait {
         poll_desc: *mut c_void,
         mode: u32,
         deadline_ns: u64,
+        timer: Option<TimerHandle>,
         shielded: bool,
     },
     /// Waiting on a `baml.sync.atomic` ticket.
@@ -923,8 +970,8 @@ pub struct BexTask {
     pub cancel: CancelNode,
     /// Semaphores held for the lifetime of this task (`Plan.semaphores`).
     pub held_semaphores: Vec<(Arc<SemaphoreInner>, usize)>,
-    /// Identity IDs currently entered by this task via `baml.sync.atomic` (for cleanup on unwind).
-    pub held_atomic_locks: Vec<u32>,
+    /// Count of active `baml.sync.atomic` lock holds/tickets entered by this task (0 = skip mutex on exit).
+    pub atomic_lock_depth: u32,
     /// Active wait registration while parked.
     pub active_wait: ActiveWait,
     /// Intrusive head of active BEP-092 `NativeAsyncOp`s owning `AsyncRoot` slots for this task
@@ -1014,7 +1061,7 @@ impl BexTask {
             transfer_ctx: Value::NULL,
             cancel: CancelNode::new(ptr::null_mut()),
             held_semaphores: Vec::new(),
-            held_atomic_locks: Vec::new(),
+            atomic_lock_depth: 0,
             active_wait: ActiveWait::None,
             active_async_op: ptr::null_mut(),
             next_free: ptr::null_mut(),
@@ -1176,7 +1223,7 @@ impl BexTask {
         self.transfer_target = Value::NULL;
         self.transfer_ctx = Value::NULL;
         self.held_semaphores.clear();
-        self.held_atomic_locks.clear();
+        self.atomic_lock_depth = 0;
         self.active_wait = ActiveWait::None;
         self.active_async_op = ptr::null_mut();
     }
@@ -1250,15 +1297,12 @@ impl BexTaskSlab {
         }
     }
 
-    fn grow_chunk_locked(&self, guard: &mut CentralFreeList) {
+    fn grow_chunk_locked(&self, guard: &mut CentralFreeList) -> Option<()> {
         let chunk_idx = self.chunk_count.load(Ordering::Relaxed);
-        assert!(
-            chunk_idx < MAX_TASK_SLAB_CHUNKS,
-            "BexTaskSlab exceeded {MAX_TASK_SLAB_CHUNKS} chunks ({} concurrent tasks)",
-            MAX_TASK_SLAB_CHUNKS * TASKS_PER_SLAB
-        );
-        let base_idx =
-            u32::try_from(chunk_idx * TASKS_PER_SLAB).expect("BexTask slab index overflow");
+        if chunk_idx >= MAX_TASK_SLAB_CHUNKS {
+            return None;
+        }
+        let base_idx = u32::try_from(chunk_idx * TASKS_PER_SLAB).ok()?;
         // Allocate directly on the heap via `Box::new_uninit` so `[BexTask; 256]`
         // (~160 KiB) is NEVER materialized on a caller's `256 KiB` `BexTaskStack`
         // (critical for direct-call `baml_rt_spawn_closure` / `baml_rt_spawn_plan_direct`).
@@ -1290,6 +1334,7 @@ impl BexTaskSlab {
         // Release publishes initialized chunk to lock-free `get_by_index` & STW `visit_gc_roots`.
         self.chunks[chunk_idx].store(chunk_raw, Ordering::Release);
         self.chunk_count.store(chunk_idx + 1, Ordering::Release);
+        Some(())
     }
 
     #[inline]
@@ -1326,12 +1371,13 @@ impl BexTaskSlab {
         self.live_count.fetch_sub(1, Ordering::Relaxed);
     }
 
-    /// Allocates a [`BexTask`] slot in `TASK_RUNNABLE` state from the central pool.
-    pub fn allocate(&self) -> *mut BexTask {
+    /// Fallibly allocates a [`BexTask`] slot in `TASK_RUNNABLE` state from the central pool.
+    /// Returns `None` if all `MAX_TASK_SLAB_CHUNKS * TASKS_PER_SLAB` slots are in use.
+    pub fn try_allocate(&self) -> Option<*mut BexTask> {
         let task_ptr = {
             let mut guard = self.central_free.lock().unwrap();
             if guard.head.is_null() {
-                self.grow_chunk_locked(&mut guard);
+                self.grow_chunk_locked(&mut guard)?;
             }
             let ptr = guard.head;
             // SAFETY: `guard.head` is non-null and protected by `central_free`.
@@ -1340,18 +1386,27 @@ impl BexTaskSlab {
             ptr
         };
         // SAFETY: Exclusively popped from `central_free`.
-        unsafe { self.activate_slot(task_ptr) }
+        Some(unsafe { self.activate_slot(task_ptr) })
     }
 
-    /// Per-`OSWorker` fast-path allocation using `local` freelist (cap 64, batch-32 refill).
+    /// Allocates a [`BexTask`] slot in `TASK_RUNNABLE` state from the central pool.
+    pub fn allocate(&self) -> *mut BexTask {
+        self.try_allocate()
+            .expect("BexTaskSlab exhausted (> 1,048,576 concurrent tasks)")
+    }
+
+    /// Fallible per-`OSWorker` fast-path allocation using `local` freelist (cap 64, batch-32 refill).
     #[inline]
-    pub fn allocate_for_worker(&self, local: &mut Vec<*mut BexTask>) -> *mut BexTask {
+    pub fn try_allocate_for_worker(&self, local: &mut Vec<*mut BexTask>) -> Option<*mut BexTask> {
         let task_ptr = if let Some(ptr) = local.pop() {
             ptr
         } else {
             let mut guard = self.central_free.lock().unwrap();
-            if guard.count < LOCAL_TASK_CACHE_BATCH {
-                self.grow_chunk_locked(&mut guard);
+            if guard.count < LOCAL_TASK_CACHE_BATCH
+                && self.grow_chunk_locked(&mut guard).is_none()
+                && guard.count == 0
+            {
+                return None;
             }
             let take = LOCAL_TASK_CACHE_BATCH.min(guard.count);
             for _ in 0..take {
@@ -1362,12 +1417,17 @@ impl BexTaskSlab {
                 guard.count -= 1;
                 local.push(p);
             }
-            local
-                .pop()
-                .expect("batch refill populated local task cache")
+            local.pop()?
         };
         // SAFETY: Exclusively popped from `local` or `central_free`.
-        unsafe { self.activate_slot(task_ptr) }
+        Some(unsafe { self.activate_slot(task_ptr) })
+    }
+
+    /// Per-`OSWorker` fast-path allocation using `local` freelist (cap 64, batch-32 refill).
+    #[inline]
+    pub fn allocate_for_worker(&self, local: &mut Vec<*mut BexTask>) -> *mut BexTask {
+        self.try_allocate_for_worker(local)
+            .expect("BexTaskSlab exhausted (> 1,048,576 concurrent tasks)")
     }
 
     /// Returns a `TASK_DEAD` slot back to the central free list (`TASK_DEAD -> TASK_FREE`).

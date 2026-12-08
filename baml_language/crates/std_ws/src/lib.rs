@@ -251,46 +251,100 @@ struct WsChannelInner {
     outgoing: VecDeque<OutgoingItem>,
     incoming: VecDeque<Result<WsNextItem, String>>,
     driver_waker: Option<Waker>,
-    reader_waker: Option<Waker>,
+    reader_wakers: VecDeque<(u64, Waker)>,
+    next_reader_id: u64,
     send_closed: bool,
     recv_closed: bool,
+    handle_dropped: bool,
 }
 
-pub(crate) struct WebSocketState {
+/// Shared channel state referenced by BOTH [`WebSocketHandle`] and the background
+/// `run_ws_driver` task. Does NOT hold `NativeTaskHandle` (`NB-64`: zero `Arc` cycle!).
+pub(crate) struct WebSocketShared {
     chan: Mutex<WsChannelInner>,
     close: OnceLock<CloseEvent::Owned>,
+}
+
+/// Exclusive user-facing handle owning the driver's [`NativeTaskHandle`] (`NB-64`).
+/// Dropping `WebSocketHandle` marks the connection closed, wakes the driver & all
+/// waiting readers, and cancels the driver task so the socket and state are reclaimed!
+pub(crate) struct WebSocketHandle {
+    pub(crate) shared: Arc<WebSocketShared>,
     driver: Mutex<Option<NativeTaskHandle>>,
 }
 
-impl WebSocketState {
-    fn new_with_ws(ws: TungsteniteWs<AsyncIoBridge<WsTransport>>) -> Arc<Self> {
-        let state = Arc::new(Self {
+impl Drop for WebSocketHandle {
+    fn drop(&mut self) {
+        let (pending_sends, reader_wakers, driver_waker) = {
+            let mut g = self
+                .shared
+                .chan
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            g.handle_dropped = true;
+            g.send_closed = true;
+            g.recv_closed = true;
+            let sends: Vec<OutgoingItem> = g.outgoing.drain(..).collect();
+            let readers: Vec<Waker> = g.reader_wakers.drain(..).map(|(_, w)| w).collect();
+            let dw = g.driver_waker.take();
+            (sends, readers, dw)
+        };
+        for item in pending_sends {
+            item.ack.complete(Err(
+                "WebSocket send failed: the connection is closed".to_string()
+            ));
+        }
+        for w in reader_wakers {
+            w.wake();
+        }
+        if let Some(w) = driver_waker {
+            w.wake();
+        }
+        if let Some(handle) = self
+            .driver
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            handle.cancel();
+        }
+    }
+}
+
+impl WebSocketHandle {
+    fn new_with_ws(ws: TungsteniteWs<AsyncIoBridge<WsTransport>>) -> Self {
+        let shared = Arc::new(WebSocketShared {
             chan: Mutex::new(WsChannelInner {
                 outgoing: VecDeque::new(),
                 incoming: VecDeque::new(),
                 driver_waker: None,
-                reader_waker: None,
+                reader_wakers: VecDeque::new(),
+                next_reader_id: 1,
                 send_closed: false,
                 recv_closed: false,
+                handle_dropped: false,
             }),
             close: OnceLock::new(),
-            driver: Mutex::new(None),
         });
-        let driver_state = Arc::clone(&state);
+        let driver_shared = Arc::clone(&shared);
         let handle = spawn_native(async move {
-            run_ws_driver(ws, driver_state).await;
+            run_ws_driver(ws, driver_shared).await;
         });
-        *state.driver.lock().unwrap_or_else(PoisonError::into_inner) = Some(handle);
-        state
+        Self {
+            shared,
+            driver: Mutex::new(Some(handle)),
+        }
     }
+}
 
+impl WebSocketShared {
     fn record_close(&self, ev: CloseEvent::Owned) -> &CloseEvent::Owned {
         self.close.get_or_init(|| ev)
     }
 
     fn finish_driver(&self, close_ev: CloseEvent::Owned, final_err: Option<String>) {
         let ev = self.record_close(close_ev).clone();
-        let (pending_sends, reader_waker) = {
+        let (pending_sends, reader_wakers) = {
             let mut g = self.chan.lock().unwrap_or_else(PoisonError::into_inner);
             g.send_closed = true;
             g.recv_closed = true;
@@ -300,14 +354,15 @@ impl WebSocketState {
                 g.incoming.push_back(Ok(WsNextItem::Close(ev)));
             }
             let sends: Vec<OutgoingItem> = g.outgoing.drain(..).collect();
-            (sends, g.reader_waker.take())
+            let readers: Vec<Waker> = g.reader_wakers.drain(..).map(|(_, w)| w).collect();
+            (sends, readers)
         };
         for item in pending_sends {
             item.ack.complete(Err(
                 "WebSocket send failed: the connection is closed".to_string()
             ));
         }
-        if let Some(w) = reader_waker {
+        for w in reader_wakers {
             w.wake();
         }
     }
@@ -319,12 +374,27 @@ fn is_would_block(err: &WsError) -> bool {
 
 async fn run_ws_driver(
     mut ws: TungsteniteWs<AsyncIoBridge<WsTransport>>,
-    state: Arc<WebSocketState>,
+    state: Arc<WebSocketShared>,
 ) {
     let mut pending_flush = false;
     let mut in_flight_ack: Option<Arc<SendResultSlot>> = None;
 
     poll_fn(|cx| {
+        if state
+            .chan
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .handle_dropped
+        {
+            if let Some(ack) = in_flight_ack.take() {
+                ack.complete(Err(
+                    "WebSocket send failed: the connection is closed".to_string()
+                ));
+            }
+            state.finish_driver(close_event(1006, String::new()), None);
+            return Poll::Ready(());
+        }
+
         ws.get_mut().set_cx(cx);
         let mut made_progress = true;
         while made_progress {
@@ -423,7 +493,7 @@ async fn run_ws_driver(
                             let mut g = state.chan.lock().unwrap_or_else(PoisonError::into_inner);
                             g.incoming
                                 .push_back(Ok(WsNextItem::Text(text.as_str().to_string())));
-                            g.reader_waker.take()
+                            g.reader_wakers.pop_front().map(|(_, w)| w)
                         };
                         if let Some(w) = waker {
                             w.wake();
@@ -434,7 +504,7 @@ async fn run_ws_driver(
                         let waker = {
                             let mut g = state.chan.lock().unwrap_or_else(PoisonError::into_inner);
                             g.incoming.push_back(Ok(WsNextItem::Binary(bytes.to_vec())));
-                            g.reader_waker.take()
+                            g.reader_wakers.pop_front().map(|(_, w)| w)
                         };
                         if let Some(w) = waker {
                             w.wake();
@@ -483,8 +553,19 @@ async fn run_ws_driver(
         }
 
         ws.get_mut().clear_cx();
-        // Register driver waker and re-check outgoing queue so a racing `send()` never misses us!
+        // Register driver waker and re-check outgoing queue / handle_dropped so a racing
+        // `send()` or `WebSocketHandle::drop` never misses us!
         let mut g = state.chan.lock().unwrap_or_else(PoisonError::into_inner);
+        if g.handle_dropped {
+            drop(g);
+            if let Some(ack) = in_flight_ack.take() {
+                ack.complete(Err(
+                    "WebSocket send failed: the connection is closed".to_string()
+                ));
+            }
+            state.finish_driver(close_event(1006, String::new()), None);
+            return Poll::Ready(());
+        }
         if !pending_flush && !g.outgoing.is_empty() {
             cx.waker().wake_by_ref();
         } else {
@@ -496,16 +577,14 @@ async fn run_ws_driver(
 }
 
 pub mod ws {
-    use std::sync::Arc;
-
-    use crate::WebSocketState;
+    use crate::WebSocketHandle;
 
     pub struct WebSocket {
-        pub(crate) inner: Arc<WebSocketState>,
+        pub(crate) inner: WebSocketHandle,
     }
 
     impl WebSocket {
-        pub(crate) fn new(inner: Arc<WebSocketState>) -> Self {
+        pub(crate) fn new(inner: WebSocketHandle) -> Self {
             Self { inner }
         }
     }
@@ -645,7 +724,7 @@ async fn connect_ws_inner(
     let ws = perform_client_handshake(request, transport)
         .await
         .map_err(|e| format!("WebSocket connect failed: {e}"))?;
-    Ok(crate::ws::WebSocket::new(WebSocketState::new_with_ws(ws)))
+    Ok(crate::ws::WebSocket::new(WebSocketHandle::new_with_ws(ws)))
 }
 
 async fn connect_ws_async(
@@ -669,10 +748,27 @@ async fn connect_ws_async(
     res.map_err(WsConnectError::Io)
 }
 
-async fn next_ws_frame(inner: Arc<WebSocketState>) -> Result<WsNextItem, String> {
-    poll_fn(|cx| {
-        let mut g = inner.chan.lock().unwrap_or_else(PoisonError::into_inner);
+struct NextWsFrameFuture {
+    inner: Arc<WebSocketShared>,
+    reader_id: Option<u64>,
+}
+
+impl std::future::Future for NextWsFrameFuture {
+    type Output = Result<WsNextItem, String>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        let mut g = this
+            .inner
+            .chan
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         if let Some(item) = g.incoming.pop_front() {
+            if let Some(id) = this.reader_id.take()
+                && let Some(pos) = g.reader_wakers.iter().position(|(wid, _)| *wid == id)
+            {
+                g.reader_wakers.remove(pos);
+            }
             if let Some(dw) = g.driver_waker.take() {
                 drop(g);
                 dw.wake();
@@ -680,25 +776,65 @@ async fn next_ws_frame(inner: Arc<WebSocketState>) -> Result<WsNextItem, String>
             return Poll::Ready(item);
         }
         if g.recv_closed {
-            let close = inner
+            if let Some(id) = this.reader_id.take()
+                && let Some(pos) = g.reader_wakers.iter().position(|(wid, _)| *wid == id)
+            {
+                g.reader_wakers.remove(pos);
+            }
+            let close = this
+                .inner
                 .close
                 .get()
                 .cloned()
                 .unwrap_or_else(|| close_event(1006, String::new()));
             return Poll::Ready(Ok(WsNextItem::Close(close)));
         }
-        g.reader_waker = Some(cx.waker().clone());
+        // Register or update this reader's waker in `reader_wakers` (`NB-51`: multi-reader safe).
+        if let Some(id) = this.reader_id {
+            if let Some((_, existing)) = g.reader_wakers.iter_mut().find(|(wid, _)| *wid == id) {
+                existing.clone_from(cx.waker());
+            } else {
+                g.reader_wakers.push_back((id, cx.waker().clone()));
+            }
+        } else {
+            let id = g.next_reader_id;
+            g.next_reader_id = g.next_reader_id.wrapping_add(1).max(1);
+            this.reader_id = Some(id);
+            g.reader_wakers.push_back((id, cx.waker().clone()));
+        }
         let dw = g.driver_waker.take();
         drop(g);
         if let Some(w) = dw {
             w.wake();
         }
         Poll::Pending
-    })
+    }
+}
+
+impl Drop for NextWsFrameFuture {
+    fn drop(&mut self) {
+        if let Some(id) = self.reader_id.take() {
+            let mut g = self
+                .inner
+                .chan
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(pos) = g.reader_wakers.iter().position(|(wid, _)| *wid == id) {
+                g.reader_wakers.remove(pos);
+            }
+        }
+    }
+}
+
+async fn next_ws_frame(inner: Arc<WebSocketShared>) -> Result<WsNextItem, String> {
+    NextWsFrameFuture {
+        inner,
+        reader_id: None,
+    }
     .await
 }
 
-async fn send_ws_frame(inner: Arc<WebSocketState>, frame: WsMessage) -> Result<(), String> {
+async fn send_ws_frame(inner: Arc<WebSocketShared>, frame: WsMessage) -> Result<(), String> {
     let ack = SendResultSlot::new();
     let driver_waker = {
         let mut g = inner.chan.lock().unwrap_or_else(PoisonError::into_inner);
@@ -760,7 +896,7 @@ impl crate::bindings::ws::WebSocket::Rust for crate::ws::WebSocket {
             }
         };
 
-        match send_ws_frame(Arc::clone(&self.inner), frame).await {
+        match send_ws_frame(Arc::clone(&self.inner.shared), frame).await {
             Ok(()) => Ok(()),
             Err(message) => Err(AsyncGcThrow::Error(
                 cx.with_gc(|gc| gc.alloc_async(Io::Owned { message })),
@@ -772,7 +908,7 @@ impl crate::bindings::ws::WebSocket::Rust for crate::ws::WebSocket {
         &self,
         cx: &mut AsyncCx<'s>,
     ) -> Result<AsyncRoot<'s, Any>, AsyncGcThrow<'s, AsyncRoot<'s, Io::Instance>>> {
-        match next_ws_frame(Arc::clone(&self.inner)).await {
+        match next_ws_frame(Arc::clone(&self.inner.shared)).await {
             Ok(WsNextItem::Text(text)) => Ok(cx.with_gc(|gc| gc.alloc_async(text).into_any())),
             Ok(WsNextItem::Binary(bytes)) => Ok(cx.with_gc(|gc| gc.alloc_async(bytes).into_any())),
             Ok(WsNextItem::Close(close)) => Ok(cx.with_gc(|gc| gc.alloc_async(close).into_any())),
@@ -808,7 +944,7 @@ impl crate::bindings::ws::WebSocket::Rust for crate::ws::WebSocket {
         }
 
         let _ = send_ws_frame(
-            Arc::clone(&self.inner),
+            Arc::clone(&self.inner.shared),
             WsMessage::Close(Some(CloseFrame {
                 code: close_code,
                 reason: reason.into(),
@@ -991,27 +1127,39 @@ mod tests {
             assert!(client.close(1006, String::new()).await.is_err());
             assert!(client.close(1000, "x".repeat(124)).await.is_err());
 
-            send_ws_frame(Arc::clone(&client.inner), WsMessage::text("hello ws"))
+            send_ws_frame(
+                Arc::clone(&client.inner.shared),
+                WsMessage::text("hello ws"),
+            )
+            .await
+            .unwrap();
+            match next_ws_frame(Arc::clone(&client.inner.shared))
                 .await
-                .unwrap();
-            match next_ws_frame(Arc::clone(&client.inner)).await.unwrap() {
+                .unwrap()
+            {
                 WsNextItem::Text(t) => assert_eq!(t, "hello ws"),
                 _ => panic!("expected text frame"),
             }
 
             send_ws_frame(
-                Arc::clone(&client.inner),
+                Arc::clone(&client.inner.shared),
                 WsMessage::binary(vec![1_u8, 2, 3]),
             )
             .await
             .unwrap();
-            match next_ws_frame(Arc::clone(&client.inner)).await.unwrap() {
+            match next_ws_frame(Arc::clone(&client.inner.shared))
+                .await
+                .unwrap()
+            {
                 WsNextItem::Binary(b) => assert_eq!(b, vec![1_u8, 2, 3]),
                 _ => panic!("expected binary frame"),
             }
 
             client.close(1000, "bye".to_string()).await.unwrap();
-            match next_ws_frame(Arc::clone(&client.inner)).await.unwrap() {
+            match next_ws_frame(Arc::clone(&client.inner.shared))
+                .await
+                .unwrap()
+            {
                 WsNextItem::Close(ev) => {
                     assert_eq!(ev.code, 1000);
                     assert_eq!(ev.reason, "bye");
@@ -1019,7 +1167,10 @@ mod tests {
                 _ => panic!("expected close event"),
             }
             // Repeated next after close returns the same CloseEvent.
-            match next_ws_frame(Arc::clone(&client.inner)).await.unwrap() {
+            match next_ws_frame(Arc::clone(&client.inner.shared))
+                .await
+                .unwrap()
+            {
                 WsNextItem::Close(ev) => assert_eq!(ev.code, 1000),
                 _ => panic!("expected repeated close event"),
             }

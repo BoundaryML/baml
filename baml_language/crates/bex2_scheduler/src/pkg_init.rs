@@ -53,7 +53,7 @@ use bex2_heap_types::{
 use crate::{
     future::{future_settle, value_as_future},
     scheduler::Scheduler,
-    task::{BexTask, BexTaskSlab},
+    task::{BexTask, BexTaskSlab, TaskRef},
 };
 
 // ============================================================================
@@ -92,9 +92,9 @@ pub enum PackageInitState {
     Uninit,
     /// Currently initializing on `owner_task` (or `owner_thread` when outside a `BexTask`).
     Initializing {
-        /// Owning [`BexTask`] (NEVER `worker_id`, because a task can migrate on I/O).
-        /// Null only when started on a raw OS thread outside any `BexTask`.
-        owner_task: *mut BexTask,
+        /// Owning [`TaskRef`] (`(task_ptr, generation)` — ABA-safe and migration-safe).
+        /// [`TaskRef::NONE`] only when started on a raw OS thread outside any `BexTask`.
+        owner_task: TaskRef,
         /// Owning OS thread ID (used for cycle detection ONLY when `owner_task` is null,
         /// preventing `null == null` false cycle classification across concurrent non-task threads).
         owner_thread: ThreadId,
@@ -266,7 +266,7 @@ impl PackageInitTable {
                             (prealloc_future.take(), prealloc_task.take())
                         {
                             guard.static_state = PackageInitState::Initializing {
-                                owner_task: root_task,
+                                owner_task: unsafe { TaskRef::from_raw(root_task) },
                                 owner_thread: current_thread,
                                 has_own_init: true,
                                 future: future_val,
@@ -388,6 +388,7 @@ impl PackageInitTable {
         }
 
         let current_task = unsafe { (*worker).0.ext.current_task.cast::<BexTask>() };
+        let current_ref = unsafe { TaskRef::from_raw(current_task) };
         let current_thread = std::thread::current().id();
         let mut prealloc_future: Option<Value> = None;
 
@@ -399,7 +400,7 @@ impl PackageInitTable {
                     PackageInitState::Uninit => {
                         if let Some(future_val) = prealloc_future.take() {
                             guard.static_state = PackageInitState::Initializing {
-                                owner_task: current_task,
+                                owner_task: current_ref,
                                 owner_thread: current_thread,
                                 has_own_init: true,
                                 future: future_val,
@@ -415,7 +416,7 @@ impl PackageInitTable {
                         future,
                         ..
                     } => {
-                        if is_same_init_owner(owner_task, owner_thread, current_task) {
+                        if is_same_init_owner(owner_task, owner_thread, current_ref) {
                             StaticBegin::CycleError
                         } else {
                             StaticBegin::Wait(future)
@@ -563,6 +564,7 @@ impl PackageInitTable {
         }
 
         let current_task = unsafe { (*worker).0.ext.current_task.cast::<BexTask>() };
+        let current_ref = unsafe { TaskRef::from_raw(current_task) };
         let current_thread = std::thread::current().id();
         let dyn_idx = (pkg_id - static_count) as usize;
         let mut prealloc_future: Option<Value> = None;
@@ -583,7 +585,7 @@ impl PackageInitTable {
                     PackageInitState::Uninit => {
                         if let Some(future_val) = prealloc_future.take() {
                             guard.dynamic_entries[dyn_idx].state = PackageInitState::Initializing {
-                                owner_task: current_task,
+                                owner_task: current_ref,
                                 owner_thread: current_thread,
                                 has_own_init,
                                 future: future_val,
@@ -599,7 +601,7 @@ impl PackageInitTable {
                         has_own_init: slot_has_own_init,
                         future,
                     } => {
-                        if is_same_init_owner(owner_task, owner_thread, current_task) {
+                        if is_same_init_owner(owner_task, owner_thread, current_ref) {
                             if !slot_has_own_init {
                                 // Harmless prelude passthrough cycle!
                                 DynBegin::Skip
@@ -657,7 +659,8 @@ impl PackageInitTable {
             Failed(Value, Value),
         }
 
-        let current_task = unsafe { (*worker).0.ext.current_task.cast::<BexTask>() };
+        let current_ref =
+            unsafe { TaskRef::from_raw((*worker).0.ext.current_task.cast::<BexTask>()) };
 
         let action = {
             let guard = self.state.lock().unwrap();
@@ -670,7 +673,7 @@ impl PackageInitTable {
                     future,
                     ..
                 } => {
-                    if is_same_init_owner(owner_task, owner_thread, current_task) {
+                    if is_same_init_owner(owner_task, owner_thread, current_ref) {
                         if !has_own_init {
                             StaticPkgAction::Skip
                         } else {
@@ -796,11 +799,7 @@ unsafe fn visit_init_state(state: &mut PackageInitState, visitor: &mut dyn RootV
 }
 
 #[inline]
-fn is_same_init_owner(
-    owner_task: *mut BexTask,
-    owner_thread: ThreadId,
-    current_task: *mut BexTask,
-) -> bool {
+fn is_same_init_owner(owner_task: TaskRef, owner_thread: ThreadId, current_task: TaskRef) -> bool {
     if !current_task.is_null() {
         owner_task == current_task
     } else {
@@ -1153,12 +1152,7 @@ mod aarch64_bridges {
     use bex2_heap_types::Value;
 
     use super::{baml_rt_program_init_once, root_init_and_run_rust};
-    use crate::{
-        switch::{
-            baml_rt_await_slow, baml_rt_io_wait, baml_rt_sleep, baml_rt_yield, return_to_scheduler,
-        },
-        task::PARK_OP_SPAWN_SIMPLE,
-    };
+    use crate::switch::{baml_rt_await_slow, baml_rt_io_wait, baml_rt_sleep, baml_rt_yield};
 
     /// Pure-assembly `TrampolineFn` tail-calling a `ProgramInitFn(worker)` passed
     /// in `args` (`x1`) with **ZERO** Rust frames on `BexTaskStack`.
@@ -1393,61 +1387,6 @@ mod aarch64_bridges {
         );
     }
 
-    /// Internal naked park stub for Rust test helper [`super::task_spawn_simple`].
-    #[unsafe(naked)]
-    unsafe extern "C" fn park_spawn_simple(_body_hdr: usize, _body_pay: usize) {
-        naked_asm!(
-            "mov x2, xzr",
-            "mov x3, xzr",
-            "mov w9, #{OP}",
-            "b {ret_sched}",
-            OP = const PARK_OP_SPAWN_SIMPLE,
-            ret_sched = sym return_to_scheduler,
-        );
-    }
-
-    /// Invokes [`park_spawn_simple`] with `x21 = worker` and sentinel `AnchorSegment`,
-    /// writes the spawned `FutureObject` `Value` to `*out_future`, and returns the
-    /// post-migration `*mut OSWorker`.
-    #[unsafe(naked)]
-    pub(super) unsafe extern "C" fn bridge_spawn_simple(
-        _worker: *mut OSWorker,
-        _body_hdr: usize,
-        _body_pay: usize,
-        _out_future: *mut Value,
-    ) -> *mut OSWorker {
-        naked_asm!(
-            "sub sp, sp, #80",
-            "stp x29, x30, [sp, #0]",
-            "stp x19, x21, [sp, #16]",
-            "mov x29, sp",
-            "mov x19, x3",
-            "mov x21, x0",
-            "ldr x9, [x21, #{ANCHOR_HEAD_OFF}]",
-            "str x9, [sp, #32]",
-            "str x29, [sp, #40]",
-            "stp xzr, xzr, [sp, #48]",
-            "str xzr, [sp, #64]",
-            "add x9, sp, #32",
-            "str x9, [x21, #{ANCHOR_HEAD_OFF}]",
-            "mov x0, x1",
-            "mov x1, x2",
-            "bl {spawn_fn}",
-            "cbz x19, 1f",
-            "stp x0, x1, [x19]",
-            "1:",
-            "ldr x9, [sp, #32]",
-            "str x9, [x21, #{ANCHOR_HEAD_OFF}]",
-            "mov x0, x21",
-            "ldp x19, x21, [sp, #16]",
-            "ldp x29, x30, [sp, #0]",
-            "add sp, sp, #80",
-            "ret",
-            ANCHOR_HEAD_OFF = const OS_WORKER_ANCHOR_HEAD_OFFSET,
-            spawn_fn = sym park_spawn_simple,
-        );
-    }
-
     /// Calls a `ProgramInitFn(worker)` with `x21 = worker` (so compiled
     /// `baml_program_init` preserves migrated `x21`) and returns the post-call `x21`.
     #[unsafe(naked)]
@@ -1516,12 +1455,7 @@ mod x86_64_sysv_bridges {
     use bex2_heap_types::Value;
 
     use super::{baml_rt_program_init_once, root_init_and_run_rust};
-    use crate::{
-        switch::{
-            baml_rt_await_slow, baml_rt_io_wait, baml_rt_sleep, baml_rt_yield, return_to_scheduler,
-        },
-        task::PARK_OP_SPAWN_SIMPLE,
-    };
+    use crate::switch::{baml_rt_await_slow, baml_rt_io_wait, baml_rt_sleep, baml_rt_yield};
 
     /// Pure-assembly `TrampolineFn` tail-calling a `ProgramInitFn(worker)` passed
     /// in `args` (`rsi`) with **ZERO** Rust frames on `BexTaskStack`.
@@ -1766,65 +1700,6 @@ mod x86_64_sysv_bridges {
         );
     }
 
-    /// Internal naked park stub for Rust test helper [`super::task_spawn_simple`].
-    #[unsafe(naked)]
-    unsafe extern "C" fn park_spawn_simple(_body_hdr: usize, _body_pay: usize) {
-        naked_asm!(
-            "xor edx, edx",
-            "xor ecx, ecx",
-            "mov r10d, {OP}",
-            "jmp {ret_sched}",
-            OP = const PARK_OP_SPAWN_SIMPLE,
-            ret_sched = sym return_to_scheduler,
-        );
-    }
-
-    /// Invokes [`park_spawn_simple`] with `r15 = worker` and sentinel `AnchorSegment`,
-    /// writes the spawned `FutureObject` `Value` to `*out_future`, and returns the
-    /// post-migration `*mut OSWorker`.
-    #[unsafe(naked)]
-    pub(super) unsafe extern "C" fn bridge_spawn_simple(
-        _worker: *mut OSWorker,
-        _body_hdr: usize,
-        _body_pay: usize,
-        _out_future: *mut Value,
-    ) -> *mut OSWorker {
-        naked_asm!(
-            "push rbp",
-            "mov rbp, rsp",
-            "push rbx",
-            "push r15",
-            "sub rsp, 48",
-            "mov rbx, rcx",
-            "mov r15, rdi",
-            "mov r10, [r15 + {ANCHOR_HEAD_OFF}]",
-            "mov [rsp + 0], r10",
-            "mov [rsp + 8], rbp",
-            "mov qword ptr [rsp + 16], 0",
-            "mov qword ptr [rsp + 24], 0",
-            "mov qword ptr [rsp + 32], 0",
-            "mov [r15 + {ANCHOR_HEAD_OFF}], rsp",
-            "mov rdi, rsi",
-            "mov rsi, rdx",
-            "call {spawn_fn}",
-            "test rbx, rbx",
-            "jz 2f",
-            "mov [rbx + 0], rax",
-            "mov [rbx + 8], rdx",
-            "2:",
-            "mov r10, [rsp + 0]",
-            "mov [r15 + {ANCHOR_HEAD_OFF}], r10",
-            "mov rax, r15",
-            "add rsp, 48",
-            "pop r15",
-            "pop rbx",
-            "pop rbp",
-            "ret",
-            ANCHOR_HEAD_OFF = const OS_WORKER_ANCHOR_HEAD_OFFSET,
-            spawn_fn = sym park_spawn_simple,
-        );
-    }
-
     /// Calls a `ProgramInitFn(worker)` with `r15 = worker` (so compiled
     /// `baml_program_init` preserves migrated `r15`) and returns the post-call `r15`.
     #[unsafe(naked)]
@@ -2059,32 +1934,14 @@ pub unsafe fn task_io_wait(
 }
 
 /// Spawns a child [`BexTask`] executing callable `body` (`ClosureObject`,
-/// `RawFunctionObject`, or `BoundMethodObject`) and returns
-/// `(post_migration_worker, future_value)`.
+/// `RawFunctionObject`, or `BoundMethodObject`) via direct-call [`crate::baml_rt_spawn_closure`]
+/// (zero `SwitchFrame` stack switch!) and returns `(worker, future_value)`.
 pub unsafe fn task_spawn_simple(worker: *mut OSWorker, body: Value) -> (*mut OSWorker, Value) {
-    #[cfg(target_arch = "aarch64")]
-    {
-        let mut future = Value::NULL;
-        let (hdr, pay) = value_to_parts(body);
-        // SAFETY: Invokes naked aarch64 spawn bridge with sentinel `AnchorSegment`.
-        let new_worker =
-            unsafe { aarch64_bridges::bridge_spawn_simple(worker, hdr, pay, &raw mut future) };
-        (new_worker, future)
-    }
-    #[cfg(all(target_arch = "x86_64", not(windows)))]
-    {
-        let mut future = Value::NULL;
-        let (hdr, pay) = value_to_parts(body);
-        // SAFETY: Invokes naked x86_64 SysV spawn bridge with sentinel `AnchorSegment`.
-        let new_worker =
-            unsafe { x86_64_sysv_bridges::bridge_spawn_simple(worker, hdr, pay, &raw mut future) };
-        (new_worker, future)
-    }
-    #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
-    {
-        let _ = body;
-        (worker, Value::NULL)
-    }
+    let mut future = Value::NULL;
+    let (hdr, pay) = bex2_abi::value_to_parts(body);
+    // SAFETY: Caller guarantees `worker` is valid and anchored.
+    unsafe { crate::baml_rt_spawn_closure(worker, hdr, pay, &raw mut future) };
+    (worker, future)
 }
 
 /// Invokes a [`ProgramInitFn`] inside the active [`BexTask`] and returns the live

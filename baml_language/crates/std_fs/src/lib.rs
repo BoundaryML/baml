@@ -24,7 +24,7 @@ use std::{
     time::{Duration, Instant, UNIX_EPOCH},
 };
 
-use bex2_blocking::spawn_blocking;
+use bex2_blocking::{CancelFlag, spawn_blocking, spawn_blocking_cancellable};
 
 use crate::bindings::{
     OwnedThrow,
@@ -403,7 +403,9 @@ impl crate::bindings::fs::Rust for Natives {
     }
 
     async fn lock(path: String, timeout_ms: i64) -> Result<crate::fs::Lock, OwnedThrow<Io::Owned>> {
-        let res = spawn_blocking(move || acquire_lock(&path, timeout_ms)).await;
+        let res =
+            spawn_blocking_cancellable(move |cancel| acquire_lock(&path, timeout_ms, &cancel))
+                .await;
         match res {
             Ok(file) => Ok(crate::fs::Lock::new(file)),
             Err(message) => Err(io_owned(message)),
@@ -411,7 +413,10 @@ impl crate::bindings::fs::Rust for Natives {
     }
 }
 
-fn acquire_lock(path: &str, timeout_ms: i64) -> Result<std::fs::File, String> {
+fn acquire_lock(path: &str, timeout_ms: i64, cancel: &CancelFlag) -> Result<std::fs::File, String> {
+    if cancel.is_cancelled() {
+        return Err("Filesystem lock acquisition cancelled".to_string());
+    }
     let lock_path = PathBuf::from(path);
     if let Some(parent) = lock_path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)
@@ -428,6 +433,9 @@ fn acquire_lock(path: &str, timeout_ms: i64) -> Result<std::fs::File, String> {
     let timeout = Duration::from_millis(timeout_ms.max(0).cast_unsigned());
     let started = Instant::now();
     loop {
+        if cancel.is_cancelled() {
+            return Err("Filesystem lock acquisition cancelled".to_string());
+        }
         match file.try_lock() {
             Ok(()) => return Ok(file),
             Err(std::fs::TryLockError::WouldBlock) => {
@@ -728,14 +736,15 @@ mod tests {
         let path_s = lock_path.to_string_lossy().into_owned();
 
         block_on(async {
-            let held = acquire_lock(&path_s, 100).unwrap();
+            let never = CancelFlag::never();
+            let held = acquire_lock(&path_s, 100, &never).unwrap();
             let lock_handle = crate::fs::Lock::new(held);
 
-            let contended = acquire_lock(&path_s, 30);
+            let contended = acquire_lock(&path_s, 30, &never);
             assert!(contended.is_err());
 
             lock_handle.close().await;
-            let reacquired = acquire_lock(&path_s, 100);
+            let reacquired = acquire_lock(&path_s, 100, &never);
             assert!(reacquired.is_ok());
         });
 

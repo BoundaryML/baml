@@ -24,6 +24,7 @@ pub mod net;
 #[cfg(feature = "tls")]
 pub mod tls;
 
+pub use bex2_netpoll::PollMode;
 #[cfg(feature = "hyper")]
 pub use hyper_rt::{BexHyperExecutor, BexHyperTimer};
 pub use hyper_rt::{

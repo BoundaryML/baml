@@ -59,7 +59,8 @@ pub use future::{
 };
 pub use park::{
     IDLE_EMPTY, OSWorkerParker, ParkStateSnapshot, PushIdleOutcome, SchedulerParkState,
-    SetPollerParkedOutcome, TimerEntry, TimerHeap, TimerTarget, VyukovMpscQueue,
+    SetPollerParkedOutcome, TIMER_SLOT_EXTERNAL, TimerEntry, TimerHandle, TimerHeap, TimerTarget,
+    VyukovMpscQueue,
 };
 pub use pkg_init::{
     DynamicPackageDesc, DynamicPackageSlot, PKG_INIT_ERROR, PKG_INIT_RUN, PKG_INIT_SKIP,
@@ -73,12 +74,14 @@ pub use pkg_init::{
 pub use scheduler::{
     BexScheduler, CAbiNativeFutureDropFn, CAbiNativeFuturePollFn, IoPollerOps, IoWakeCallbackFn,
     NATIVE_ASYNC_DONE, NATIVE_ASYNC_THREW, NATIVE_ASYNC_WAIT, NativeAsyncOps, NetWaitOps,
-    Scheduler, SchedulerWakeGate, TelemetryHooks, bex2_scheduler_cancel_native_future,
+    Scheduler, SchedulerWakeGate, TelemetryHooks, WakeGateDropFn, WakeGateWakeFn,
+    baml_rt_arm_native_timer_cancellable, baml_rt_cancel_native_timer, baml_rt_clone_wake_gate,
+    baml_rt_current_wake_gate, baml_rt_drop_wake_gate, bex2_scheduler_cancel_native_future,
     bex2_scheduler_drop_native_future_handle, bex2_scheduler_spawn_native_future,
-    current_scheduler, extract_delay_nanos, extract_permit_hold, extract_rust_handle_arc,
-    get_or_init_io_poller, io_poller_state, monotonic_now_ns, register_io_poller,
-    register_io_poller_raw, register_native_async_ops, register_net_wait_ops, wake_bex_task_global,
-    wake_task_from_io,
+    bex2_scheduler_spawn_native_future_on_gate, current_scheduler, extract_delay_nanos,
+    extract_permit_hold, extract_rust_handle_arc, get_or_init_io_poller, io_poller_state,
+    monotonic_now_ns, register_io_poller, register_io_poller_raw, register_native_async_ops,
+    register_net_wait_ops, wake_bex_task_global, wake_task_from_io,
 };
 pub use stack::{
     BexStackArena, BexStackArenaPool, BexTaskStack, DEFAULT_TASK_STACK_USABLE,
@@ -104,7 +107,7 @@ pub use task::{
     PARK_OP_AWAIT_SLOW, PARK_OP_COMPLETE, PARK_OP_IO_WAIT, PARK_OP_NET_WAIT, PARK_OP_NONE,
     PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP, PARK_OP_SPAWN_PLAN, PARK_OP_SPAWN_SIMPLE, PARK_OP_YIELD,
     RUN_ITEM_TAG_NATIVE_FUTURE, RunItem, SWITCH_FRAME_SIZE, SwitchFrame, TASK_DEAD, TASK_FREE,
-    TASK_NOTIFIED, TASK_PARKED, TASK_PARKING, TASK_RUNNABLE, TASK_RUNNING, TASKS_PER_SLAB,
+    TASK_NOTIFIED, TASK_PARKED, TASK_PARKING, TASK_RUNNABLE, TASK_RUNNING, TASKS_PER_SLAB, TaskRef,
     pack_state_gen, pack_task_handle, unpack_state_gen, unpack_task_handle,
 };
 
@@ -697,10 +700,15 @@ pub unsafe extern "C" fn baml_rt_sync_enter(
         sched.atomic_locks.identity_counter(),
     );
     if !ids.is_empty() {
-        // Record entered lock IDs on the active `BexTask` so abnormal unwinds clean up
+        // Track active atomic lock depth on the `BexTask` so abnormal unwinds clean up
         // via `release_all_for_task`, while normal tasks skip `AtomicLockTable`'s mutex!
         // SAFETY: `task_ptr` is the active `BexTask` exclusively owned by this `OSWorker`.
-        unsafe { (*task_ptr).held_atomic_locks.extend_from_slice(&ids) };
+        #[allow(clippy::cast_possible_truncation)]
+        unsafe {
+            (*task_ptr).atomic_lock_depth = (*task_ptr)
+                .atomic_lock_depth
+                .saturating_add(ids.len() as u32);
+        }
     }
     let result = match sched.atomic_locks.enter(task_ptr, task_gen, &ids) {
         None => Value::NULL,
@@ -721,6 +729,7 @@ pub unsafe extern "C" fn baml_rt_sync_exit(worker: *mut OSWorker, key_hdr: usize
         return;
     }
     if let Some(sched) = Scheduler::from_worker(w) {
+        let task_gen = unsafe { (*task_ptr).generation(std::sync::atomic::Ordering::Acquire) };
         let ids = extract_atomic_key_ids(
             key,
             &w.runtime().heap,
@@ -728,14 +737,14 @@ pub unsafe extern "C" fn baml_rt_sync_exit(worker: *mut OSWorker, key_hdr: usize
         );
         if !ids.is_empty() {
             // SAFETY: `task_ptr` is the active `BexTask` exclusively owned by this `OSWorker`.
-            let held = unsafe { &mut (*task_ptr).held_atomic_locks };
-            for &id in &ids {
-                if let Some(pos) = held.iter().position(|&x| x == id) {
-                    held.swap_remove(pos);
-                }
+            #[allow(clippy::cast_possible_truncation)]
+            unsafe {
+                (*task_ptr).atomic_lock_depth = (*task_ptr)
+                    .atomic_lock_depth
+                    .saturating_sub(ids.len() as u32);
             }
         }
-        let wakes = sched.atomic_locks.exit(task_ptr, &ids);
+        let wakes = sched.atomic_locks.exit(task_ptr, task_gen, &ids);
         for (t, g) in wakes {
             sched.wake_task(t, g);
         }
