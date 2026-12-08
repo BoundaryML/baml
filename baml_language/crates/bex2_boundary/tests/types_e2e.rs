@@ -275,7 +275,8 @@ fn every_kind_is_described() {
             json!(["Happy", "Sad", "Meh"])
         );
         let secret = type_id(d, "Secret");
-        assert_eq!(d["types"][secret as usize]["kind"], "opaque");
+        // A leading underscore means nothing: Secret crosses by its fields.
+        assert_eq!(d["types"][secret as usize]["kind"], "class");
         // An opaque class is a class where a type names it.
         assert_eq!(param(d, "Classes", 1)["kind"], "class");
         // Throws.
@@ -314,7 +315,13 @@ fn every_kind_is_described() {
         );
         let duration = type_id(d, "baml.time.Duration");
         let token = type_id(d, "baml.spawn.CancelToken");
-        assert_eq!(d["types"][duration as usize]["kind"], "opaque");
+        // Duration is a plain class with a private field: it crosses by
+        // its fields. CancelToken is a `rust class`: a handle.
+        assert_eq!(d["types"][duration as usize]["kind"], "class");
+        assert_eq!(
+            d["types"][duration as usize]["fields"][0]["name"],
+            "_nanoseconds"
+        );
         assert_eq!(d["types"][token as usize]["kind"], "opaque");
         assert_eq!(
             func(d, "Handles")["returns"],
@@ -628,11 +635,23 @@ fn interface_digest() {
 ///   library's own iterator (sharpened);
 /// - `default_digest`: the linked program keeps no default
 ///   expression, so the digest of a default cannot be computed at pack
-///   time. Only the interface digest reads it.
+///   time. Only the interface digest reads it;
+/// - `DurKeeper`, `Holder` and `baml.time.Duration`: the old library sent a
+///   class with an underscore field as a handle; now only a `rust class`
+///   is a handle and every other class crosses by its fields.
 const OLD_DIFFERENCES: &[&str] = &[
     "fn collect.may_wait: false -> true",
     "fn counts.may_wait: true -> false",
     "fn with_default.params[1].default_digest: removed",
+    "type DurKeeper.fields: added [{\"name\":\"_f\",\"type\":{\"kind\":\"function\",\"signature\":{\"params\":[{\"kind\":\"int\"}],\"returns\":{\"kind\":\"class\",\"id\":\"baml.time.Duration\",\"name\":\"Duration\"},\"throws\":{\"kind\":\"never\"}}}}]",
+    "type DurKeeper.kind: \"opaque\" -> \"class\"",
+    "type DurKeeper.type_params: added 0",
+    "type Holder.fields: added [{\"name\":\"_f\",\"type\":{\"kind\":\"function\",\"signature\":{\"params\":[{\"kind\":\"int\"}],\"returns\":{\"kind\":\"int\"},\"throws\":{\"kind\":\"never\"}}}}]",
+    "type Holder.kind: \"opaque\" -> \"class\"",
+    "type Holder.type_params: added 0",
+    "type baml.time.Duration.fields: added [{\"name\":\"_nanoseconds\",\"type\":{\"kind\":\"bigint\"}}]",
+    "type baml.time.Duration.kind: \"opaque\" -> \"class\"",
+    "type baml.time.Duration.type_params: added 0",
 ];
 
 /// `describe` with type ids replaced by qualified names, functions keyed by

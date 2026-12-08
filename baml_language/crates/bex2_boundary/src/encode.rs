@@ -883,9 +883,9 @@ impl Enc<'_> {
     ) -> Result<(), String> {
         // SAFETY: a static class object.
         let c = unsafe { class.as_ref() };
-        let opaque = c.kind().contains(ClassKind::RUST)
-            || c.fields().iter().any(|f| f.name.starts_with('_'))
-                && qualified_class_name(class) != "baml.errors.HostCallable";
+        // Only a Rust-backed class crosses as a handle (a field's name
+        // means nothing to the bridge, a leading underscore included).
+        let opaque = c.kind().contains(ClassKind::RUST);
         // SAFETY: header read.
         if opaque || unsafe { value_layout(v) } == Some(ObjectLayout::RustInstance) {
             self.out.put_u8(dyn_tag::HANDLE);

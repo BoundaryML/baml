@@ -72,7 +72,7 @@ pub enum Ty {
     Literal(Lit),
     /// A class `describe` lists with its fields, not generic.
     Class(TypeId),
-    /// A class that crosses as a handle (private field, Rust-backed, ...).
+    /// A class that crosses as a handle: a Rust-backed class (`rust class`).
     Opaque(TypeId),
     Enum(TypeId),
     /// One variant of an enum, as a type.
@@ -1460,10 +1460,10 @@ impl Builder {
                 let qualified_name =
                     self.qualified(c.package().as_ref(), c.namespace_path().as_deref(), &name);
                 let host_value = qualified_name == HOST_VALUE_CLASS;
-                let opaque = !host_value
-                    && qualified_name != HOST_CALLABLE_CLASS
-                    && (c.kind().contains(bex2_heap_types::ClassKind::RUST)
-                        || c.fields().iter().any(|f| f.name.starts_with('_')));
+                // Only a Rust-backed class crosses as a handle: a field's
+                // name means nothing to the bridge, a leading underscore
+                // included.
+                let opaque = !host_value && c.kind().contains(bex2_heap_types::ClassKind::RUST);
                 let id = self.types.len() as TypeId;
                 self.types.push(TypeDef {
                     name,
