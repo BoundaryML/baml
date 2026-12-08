@@ -66,6 +66,22 @@ pub struct BcuModule {
     pub init_func: Option<FuncId>,
     /// This package's test initializer (`pkg.tests()`), if any.
     pub test_init: Option<FuncId>,
+    /// Where each local type is declared: every class, enum, interface and
+    /// type alias, the non-recursive aliases (which have no [`LocalTypeDef`])
+    /// included. SDK generators order their output by it. Like every span it
+    /// is left out of [`Self::semantic_digest`].
+    pub type_spans: Vec<LocalTypeSpan>,
+}
+
+/// Where a local type is declared ([`BcuModule::type_spans`]).
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct LocalTypeSpan {
+    /// Package-relative namespace path (empty for top-level declarations).
+    pub namespace: Vec<Name>,
+    /// Declaration's short name.
+    pub name: Name,
+    /// The declaration's span.
+    pub span: BcuSpan,
 }
 
 /// Stable, source-location-free identity of a callable in a [`BcuModule`].
@@ -397,7 +413,8 @@ impl BcuModule {
     /// - Normalizes each [`LocalFunc::file`] path (`\` -> `/`) by string value
     ///   rather than [`BcuFileId`] ordinal.
     /// - Strips all [`BcuSpan`] offsets (`LocalGlobal::span`, `MirFunction::span`,
-    ///   `InlineScope::call_span`, `LocalDecl::{span, scope_span}`, `Statement::span`).
+    ///   `InlineScope::call_span`, `LocalDecl::{span, scope_span}`, `Statement::span`),
+    ///   and leaves out [`Self::type_spans`].
     /// - Keeps `RuntimeSignature::param_defaults`: a default carries no
     ///   position, and the callee's own prologue already evaluates it, so it
     ///   moves this digest exactly when the body does. A dependent never
@@ -612,6 +629,11 @@ impl Validator<'_> {
         }
         if let Some(test_init) = self.module.test_init {
             self.check_local_func_id(test_init, "test_init")?;
+        }
+
+        // Type declaration spans.
+        for (idx, type_span) in self.module.type_spans.iter().enumerate() {
+            self.check_opt_span(Some(type_span.span), &format!("type_spans[{idx}]"))?;
         }
 
         Ok(())

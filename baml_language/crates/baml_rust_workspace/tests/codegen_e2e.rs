@@ -741,6 +741,7 @@ fn build_full_matrix_bcu() -> (BcuModule, BcuMeta, BcuMeta) {
         global_init_order: Vec::new(),
         init_func: None,
         test_init: None,
+        type_spans: Vec::new(),
     };
 
     (bcu, baml_meta, acme_meta)
@@ -936,6 +937,7 @@ fn strict_mode_rejects_non_owned_without_gc_directive() {
         global_init_order: Vec::new(),
         init_func: None,
         test_init: None,
+        type_spans: Vec::new(),
     };
 
     let err = generate_workspace("pkg", &bcu, &[], &default_test_opts())

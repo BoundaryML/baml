@@ -2356,6 +2356,11 @@ mod tests {
             global_init_order: vec![(global_init_fn, answer_global)],
             init_func: Some(pkg_init_fn),
             test_init: Some(test_init_fn),
+            type_spans: vec![crate::LocalTypeSpan {
+                namespace: Vec::new(),
+                name: Name::new("User"),
+                span: BcuSpan::new(BcuFileId::new(0), 0, 30),
+            }],
         }
     }
 
@@ -2712,6 +2717,7 @@ mod tests {
             global_init_order: Vec::new(),
             init_func: None,
             test_init: None,
+            type_spans: Vec::new(),
         };
 
         module.type_defs.push_local(LocalTypeDef {
