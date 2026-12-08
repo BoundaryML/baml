@@ -32,4 +32,5 @@ var (
 	_ func(context.Context, *int64, ...baml_go.CallOption) (*int64, error)                                               = native_sdk.FlatNullableAlias
 )
 
-func TestNativeEdgesCompile(t *testing.T) {}
+// SDK_PARITY_LINT(skip): a build check of the package the Go native back end generates, which no other SDK has
+func Test_native_edges_generated_package_builds(t *testing.T) {}
