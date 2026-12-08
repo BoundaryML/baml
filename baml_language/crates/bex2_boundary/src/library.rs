@@ -778,8 +778,9 @@ impl Library {
                     Some(Origin::Typed(Ty::Function(f))) if f.exact() => f,
                     Some(Origin::Typed(Ty::Function(_)) | Origin::Untyped) => {
                         return Err(
-                            "this function value's type is not known exactly (it was not \
-                             returned as a whole result of an exact function type), so the \
+                            "this function value's type is not known exactly (it crossed only \
+                             where no function type is declared, under `unknown`, or its declared \
+                             type has a type parameter, function value or future in it), so the \
                              library cannot check its arguments"
                                 .to_string(),
                         );

@@ -2229,15 +2229,16 @@ fn function_values_by_handle() {
         "{}",
         text(&r)
     );
-    // A function value inside another value has no exact type: it can be
-    // released, not called.
+    // A function value inside another value is issued with the element's
+    // declared type: callable too.
     let (st, bytes) = h.sync("make_adders", &int_arg(1));
     assert_eq!(st, RETURNED);
     assert_eq!(&bytes[..4], &2u32.to_le_bytes());
     let inner = u64::from_le_bytes(bytes[4..12].try_into().unwrap());
-    let r = h.call_value_sync(inner, &dyn_ints(&[1]), 0);
-    assert_eq!(r.0, REFUSED);
-    assert!(text(&r).contains("not known exactly"), "{}", text(&r));
+    assert_eq!(
+        h.call_value_sync(inner, &dyn_ints(&[1]), 0),
+        (RETURNED, dyn_int(2))
+    );
     // Released: refused, sync and async, never a crash; a second release
     // is UNKNOWN_HANDLE.
     for x in [
@@ -4196,4 +4197,365 @@ fn returned_text_of(r: &(u32, Vec<u8>)) -> String {
     );
     let n = u32::from_le_bytes(r.1[..4].try_into().unwrap()) as usize;
     String::from_utf8(r.1[4..4 + n].to_vec()).unwrap()
+}
+
+// ============================================================================
+// Function values and futures inside values
+// ============================================================================
+
+/// `library_nested.baml`, with `baml.csv.Reader`'s methods exported too.
+fn nested_host() -> Arc<Host> {
+    static HOST: OnceLock<Arc<Host>> = OnceLock::new();
+    Arc::clone(HOST.get_or_init(|| {
+        let (path, res) = pack_with_env(
+            "lib_nested",
+            &fixture("library_nested.baml"),
+            &[],
+            &[(
+                "BAML_BOUNDARY_EXPORT_PACKAGES",
+                "baml.spawn.CancelToken,baml.csv.Reader",
+            )],
+        );
+        assert!(
+            res.status.success(),
+            "pack lib_nested failed:\n{}",
+            String::from_utf8_lossy(&res.stderr)
+        );
+        Host::load(&path, true)
+    }))
+}
+
+/// Reads little-endian words off a result.
+struct Rd<'a>(&'a [u8]);
+
+impl Rd<'_> {
+    fn u8(&mut self) -> u8 {
+        let v = self.0[0];
+        self.0 = &self.0[1..];
+        v
+    }
+    fn u32(&mut self) -> u32 {
+        let v = u32::from_le_bytes(self.0[..4].try_into().unwrap());
+        self.0 = &self.0[4..];
+        v
+    }
+    fn u64(&mut self) -> u64 {
+        let v = u64::from_le_bytes(self.0[..8].try_into().unwrap());
+        self.0 = &self.0[8..];
+        v
+    }
+    fn i64(&mut self) -> i64 {
+        self.u64() as i64
+    }
+    fn str(&mut self) -> String {
+        let n = self.u32() as usize;
+        let s = String::from_utf8(self.0[..n].to_vec()).unwrap();
+        self.0 = &self.0[n..];
+        s
+    }
+    fn done(&self) {
+        assert!(self.0.is_empty(), "{} bytes left", self.0.len());
+    }
+}
+
+fn returned(r: &(u32, Vec<u8>)) -> Rd<'_> {
+    assert_eq!(r.0, RETURNED, "status {}: {}", r.0, text(r));
+    Rd(&r.1)
+}
+
+fn handles_now(h: &Host) -> u64 {
+    h.stats()["handles"].as_u64().unwrap()
+}
+
+/// A function value in a class field, a list element, an optional field
+/// and a tuple slot is issued with that position's declared type: the host
+/// calls it (target kind 1) and sends it back inside the value, where it is
+/// checked as a whole parameter is. A host function crosses inside a value
+/// as it does as a whole parameter. Under `unknown` a function value
+/// carries no type: release-only, and refused when sent back.
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn function_values_inside_values() {
+    let h = nested_host();
+    let start = handles_now(&h);
+    // `describe` gives the nested function type's parts, and `exact`.
+    let scaler_ty = &h.describe["types"][h.type_id("Scaler") as usize];
+    assert_eq!(
+        scaler_ty["fields"][1]["type"],
+        json!({"kind": "function", "signature": {"params": [{"kind": "int"}],
+               "returns": {"kind": "int"}, "throws": {"kind": "never"}, "exact": true}})
+    );
+
+    // A class field: called from the host, and the instance sent back.
+    let r = h.sync("make_scaler", &int_arg(3));
+    let mut rd = returned(&r);
+    assert_eq!(rd.i64(), 3);
+    let scale = rd.u64();
+    rd.done();
+    assert_eq!(
+        h.call_value_sync(scale, &dyn_ints(&[5]), 0),
+        (RETURNED, dyn_int(15))
+    );
+    let scaler = |factor: i64, f: u64| W::new().arg().i64(factor).u8(0).u64(f);
+    assert_eq!(
+        h.sync("apply_scaler", &scaler(3, scale).arg().i64(4).bytes()),
+        (RETURNED, i64b(12))
+    );
+    assert_eq!(
+        h.run("apply_scaler", &scaler(3, scale).arg().i64(5).bytes()),
+        (RETURNED, i64b(15))
+    );
+
+    // List elements: each callable, and the list sent back.
+    let r = h.sync("make_fns", &int_arg(2));
+    let mut rd = returned(&r);
+    assert_eq!(rd.u32(), 2);
+    let (plus, times) = (rd.u64(), rd.u64());
+    rd.done();
+    assert_eq!(
+        h.call_value_sync(plus, &dyn_ints(&[5]), 0),
+        (RETURNED, dyn_int(7))
+    );
+    assert_eq!(
+        h.call_value_sync(times, &dyn_ints(&[5]), 0),
+        (RETURNED, dyn_int(10))
+    );
+    let fns = W::new()
+        .arg()
+        .u32(2)
+        .u8(0)
+        .u64(plus)
+        .u8(0)
+        .u64(times)
+        .arg()
+        .i64(5);
+    assert_eq!(h.sync("apply_all", &fns.bytes()), (RETURNED, i64b(17)));
+
+    // An optional field, present and absent.
+    let r = h.sync("make_maybe", &W::new().arg().u8(1).bytes());
+    let mut rd = returned(&r);
+    assert_eq!(rd.str(), "with");
+    assert_eq!(rd.u8(), 1);
+    let inc = rd.u64();
+    rd.done();
+    assert_eq!(
+        h.call_value_sync(inc, &dyn_ints(&[1]), 0),
+        (RETURNED, dyn_int(2))
+    );
+    let maybe = |f: Option<u64>| {
+        let w = W::new().arg().str("m");
+        match f {
+            Some(f) => w.u8(1).u8(0).u64(f),
+            None => w.u8(0),
+        }
+    };
+    assert_eq!(
+        h.sync("run_maybe", &maybe(Some(inc)).arg().i64(5).bytes()),
+        (RETURNED, i64b(6))
+    );
+    let r = h.sync("make_maybe", &W::new().arg().u8(0).bytes());
+    let mut rd = returned(&r);
+    assert_eq!(rd.str(), "without");
+    assert_eq!(rd.u8(), 0);
+    rd.done();
+    assert_eq!(
+        h.sync("run_maybe", &maybe(None).arg().i64(5).bytes()),
+        (RETURNED, i64b(-1))
+    );
+
+    // Host functions inside values: a `Scaler` the host builds with its own
+    // function, in a list next to a library function value, and in an
+    // optional field.
+    h.add_host_fn(960, |args| Some((0, dyn_int(host_int_arg(args) + 1000))));
+    h.add_host_fn(961, |args| Some((0, dyn_int(host_int_arg(args) * 100))));
+    h.add_host_fn(962, |args| Some((0, dyn_int(host_int_arg(args) * 2))));
+    assert_eq!(
+        h.run(
+            "apply_scaler",
+            &W::new().arg().i64(7).u8(1).u64(960).arg().i64(5).bytes()
+        ),
+        (RETURNED, i64b(1005))
+    );
+    let mixed = W::new()
+        .arg()
+        .u32(2)
+        .u8(1)
+        .u64(961)
+        .u8(0)
+        .u64(plus)
+        .arg()
+        .i64(1);
+    assert_eq!(h.run("apply_all", &mixed.bytes()), (RETURNED, i64b(103)));
+    assert_eq!(
+        h.run(
+            "run_maybe",
+            &W::new()
+                .arg()
+                .str("h")
+                .u8(1)
+                .u8(1)
+                .u64(962)
+                .arg()
+                .i64(5)
+                .bytes()
+        ),
+        (RETURNED, i64b(10))
+    );
+
+    // Checked as a whole parameter is: a handle of another type in the
+    // field is refused, and so is one that is not a function.
+    let fut = {
+        let r = h.sync("start_job", &W::new().arg().i64(1).arg().i64(1).bytes());
+        let mut rd = returned(&r);
+        rd.i64();
+        rd.u64()
+    };
+    let r = h.sync("apply_scaler", &scaler(3, fut).arg().i64(1).bytes());
+    assert_eq!(r.0, REFUSED, "{}", text(&r));
+    assert!(
+        text(&r).contains("does not name a function"),
+        "{}",
+        text(&r)
+    );
+
+    // One object, one id: the same closure under `unknown` and under its
+    // function type. It gains the signature at the typed crossing.
+    let r = h.sync("same_fn_twice", &int_arg(1));
+    let mut rd = returned(&r);
+    assert_eq!(rd.u8(), 12, "a self-describing handle");
+    let first = rd.u64();
+    assert_eq!(rd.u8(), 0, "handle kind: function");
+    let second = rd.u64();
+    rd.done();
+    assert_eq!(first, second);
+    assert_eq!(
+        h.call_value_sync(first, &dyn_ints(&[41]), 0),
+        (RETURNED, dyn_int(42))
+    );
+
+    // Only under `unknown`: no signature, so release-only.
+    let r = h.sync("fn_as_unknown", &int_arg(1));
+    let mut rd = returned(&r);
+    assert_eq!(rd.u8(), 12);
+    let untyped = rd.u64();
+    assert_eq!(rd.u8(), 0);
+    rd.done();
+    let r = h.call_value_sync(untyped, &dyn_ints(&[1]), 0);
+    assert_eq!(r.0, REFUSED);
+    assert!(text(&r).contains("not known exactly"), "{}", text(&r));
+    // Sent back under `unknown`: refused, with the reason.
+    for f in [untyped, scale] {
+        let r = h.sync("echo_any", &W::new().arg().u8(12).u64(f).u8(0).bytes());
+        assert_eq!(r.0, REFUSED, "{}", text(&r));
+        assert!(
+            text(&r).contains("under `unknown` it carries no type"),
+            "{}",
+            text(&r)
+        );
+    }
+
+    // Every count given back: one per reference received (`first` came twice).
+    for x in [scale, plus, times, inc, fut, first, second, untyped] {
+        assert_eq!(h.release(x), OK);
+    }
+    futures_inside_values(&h);
+    csv_reader_with_an_on_skip_callback(&h);
+    // One test for all of it: this host's handle count ends where it began,
+    // at zero.
+    assert_eq!(start, 0);
+    assert!(
+        h.wait_for(Duration::from_secs(10), |h| handles_now(h) == 0),
+        "{}",
+        h.stats()
+    );
+}
+
+/// A future in a class field: issued with its declared type, awaited by
+/// BAML when the host passes it back alone or inside the instance.
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+fn futures_inside_values(h: &Host) {
+    let job = |id: i64| {
+        let r = h.sync("start_job", &W::new().arg().i64(id).arg().i64(20).bytes());
+        let mut rd = returned(&r);
+        assert_eq!(rd.i64(), id);
+        let f = rd.u64();
+        rd.done();
+        f
+    };
+    let f4 = job(4);
+    assert_eq!(
+        h.sync("await_future", &W::new().arg().u64(f4).bytes()),
+        (RETURNED, i64b(40))
+    );
+    let f5 = job(5);
+    assert_eq!(
+        h.run("await_job", &W::new().arg().i64(5).u64(f5).bytes()),
+        (RETURNED, i64b(50))
+    );
+    // A function value where the future is declared: refused.
+    let r = h.sync("make_fns", &int_arg(1));
+    let mut rd = returned(&r);
+    rd.u32();
+    let (a, b) = (rd.u64(), rd.u64());
+    let r = h.sync("await_job", &W::new().arg().i64(1).u64(a).bytes());
+    assert_eq!(r.0, REFUSED, "{}", text(&r));
+    assert!(text(&r).contains("does not name a future"), "{}", text(&r));
+    for x in [f4, f5, a, b] {
+        assert_eq!(h.release(x), OK);
+    }
+}
+
+/// `baml.csv.Reader` made with an `on_skip` host function: the reader
+/// crosses by its fields (its state and file are `rust class` handles, its
+/// callback a function value with the field's type), and goes back to one
+/// of its own methods and to a program function, which calls the callback
+/// for the record it skips.
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+fn csv_reader_with_an_on_skip_callback(h: &Host) {
+    let skipped = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = Arc::clone(&skipped);
+    h.add_host_fn(970, move |args| {
+        assert_eq!(&args[..4], &1u32.to_le_bytes(), "one argument");
+        seen.fetch_add(1, Ordering::SeqCst);
+        Some((0, vec![0])) // null
+    });
+    let src = "a,b\n1,2\n3\n4,5\n";
+    let r = h.run(
+        "make_reader_with",
+        &host_fn_arg(W::new().arg().str(src), 970).bytes(),
+    );
+    let mut rd = returned(&r);
+    let state = rd.u64();
+    assert_eq!(rd.u8(), 0, "no file");
+    assert_eq!(rd.u8(), 1, "on_skip present");
+    let on_skip = rd.u64();
+    let owns = rd.u8();
+    rd.done();
+    let reader = || {
+        W::new()
+            .arg()
+            .u64(state)
+            .u8(0)
+            .u8(1)
+            .u8(0)
+            .u64(on_skip)
+            .u8(owns)
+    };
+    // One of its BAML-written methods: the header row.
+    let r = h.sync("baml.csv.Reader.headers", &reader().bytes());
+    let mut rd = returned(&r);
+    assert_eq!(rd.u8(), 1);
+    assert_eq!(rd.u32(), 2);
+    assert_eq!((rd.str(), rd.str()), ("a".to_string(), "b".to_string()));
+    rd.done();
+    // The rest, read by BAML: two records, the short one skipped through
+    // the host's callback.
+    assert_eq!(
+        h.run("count_records", &reader().bytes()),
+        (RETURNED, i64b(2))
+    );
+    assert_eq!(skipped.load(Ordering::SeqCst), 1);
+    for x in [state, on_skip] {
+        assert_eq!(h.release(x), OK);
+    }
 }

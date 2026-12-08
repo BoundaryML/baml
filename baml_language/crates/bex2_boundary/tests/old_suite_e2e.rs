@@ -3542,34 +3542,42 @@ fn shared_function_values_are_checked_against_their_types() {
             "apply_str",
             &W::new().arg().u8(0).u64(add10).arg().str("x").bytes(),
         ),
-        "not issued with this parameter's exact type",
+        "not issued with the exact type declared here",
     );
-    // Inside a list, or through `unknown`: no declared type to check against.
-    refused(
-        h.sync(
+    // Inside a list it is checked against the element type, as a whole
+    // parameter is; through `unknown` there is no declared type to check
+    // against.
+    if cfg!(any(
+        target_arch = "aarch64",
+        all(target_arch = "x86_64", not(windows))
+    )) {
+        let r = h.sync(
             "apply_first",
             &W::new().arg().u32(1).u8(0).u64(add10).arg().i64(1).bytes(),
-        ),
-        "whole parameter",
-    );
+        );
+        assert_eq!(r, (RETURNED, 11i64.to_le_bytes().to_vec()), "{}", text(&r));
+    }
     refused(
         h.sync(
             "echo_unknown",
             &W::new().arg().u8(12).u64(add10).u8(0).bytes(),
         ),
-        "whole parameter",
+        "under `unknown` it carries no type",
     );
-    // A function value returned inside a list has no known signature: it can
-    // be released, not called.
+    // A function value returned inside a list has the element's signature:
+    // it can be called.
     let v = h.returned(
         "make_adders",
         h.sync("make_adders", &W::new().arg().i64(1).bytes()),
     );
     let inner = handle_of(&v[0]);
-    refused(
-        h.call_value_sync(inner, &W::new().u32(1).u8(2).i64(5).bytes()),
-        "not known exactly",
-    );
+    if cfg!(any(
+        target_arch = "aarch64",
+        all(target_arch = "x86_64", not(windows))
+    )) {
+        let r = h.call_value_sync(inner, &W::new().u32(1).u8(2).i64(5).bytes());
+        assert_eq!(r.0, RETURNED, "{}", text(&r));
+    }
     // Arguments of a call through a handle are checked against its signature.
     refused(
         h.call_value_sync(add10, &W::new().u32(1).u8(4).str("five").bytes()),
@@ -4117,7 +4125,7 @@ fn shared_throws_type_is_part_of_a_function_type() {
     assert_eq!(r.0, REFUSED, "{}", text(&r));
     let waits = text(&r).contains("cannot switch tasks");
     assert!(
-        text(&r).contains("not issued with this parameter's exact type")
+        text(&r).contains("not issued with the exact type declared here")
             || (waits
                 && !cfg!(any(
                     target_arch = "aarch64",

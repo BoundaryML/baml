@@ -100,7 +100,6 @@ pub fn decode_arguments(
         let mut slots: Vec<Option<usize>> = Vec::with_capacity(f.params.len());
         for p in &f.params {
             let name = &p.name;
-            d.param = Some(p.ty.clone());
             let marker =
                 d.r.u8()
                     .map_err(|_| format!("missing required argument `{name}`"))?;
@@ -424,10 +423,6 @@ struct Decoder<'a, 'c> {
     r: Reader<'a>,
     /// Host functions are accepted (exported functions' arguments only).
     host_fns: bool,
-    /// The declared type of the top-level parameter being decoded: function
-    /// values and futures carry no type at run time, so one is accepted only
-    /// as a whole parameter whose type equals the one it was issued under.
-    param: Option<Ty>,
     /// Every host value token read, and whether its object was made. A token
     /// read but not kept is reported dropped at the end, so the host's count
     /// for it balances.
@@ -547,7 +542,6 @@ impl<'a, 'c> Decoder<'a, 'c> {
             bytes,
             r: Reader::new(bytes),
             host_fns,
-            param: None,
             tokens: Vec::new(),
             fns: Vec::new(),
             handles_read: Vec::new(),
@@ -879,19 +873,18 @@ impl<'a, 'c> Decoder<'a, 'c> {
         Ok(d)
     }
 
-    /// Reads a function or future handle at `depth`: only a whole parameter
-    /// (depth 0) whose declared type is the one the handle was issued under.
-    fn read_typed_handle(&mut self, ty: &Ty, depth: usize, what: &str) -> Result<Dyn<'a>, String> {
+    /// Reads a function or future handle in a typed position (a whole
+    /// parameter, a field, an element, a member) whose declared type is
+    /// `ty`: accepted when the handle was issued under that type.
+    fn read_typed_handle(&mut self, ty: &Ty, want: HKind, what: &str) -> Result<Dyn<'a>, String> {
         let id = self.r.u64()?;
         self.handles_read.push(id);
-        let (_, origin) = self
+        let (v, origin) = self
             .handles
             .resolve(id, self.at)
             .ok_or_else(|| format!("unknown or released handle {id:#x}"))?;
-        if depth != 0 || self.param.as_ref() != Some(ty) {
-            return Err(format!(
-                "a {what} can only be passed as a whole parameter of its exact type"
-            ));
+        if handle_kind_of(v) != want {
+            return Err(format!("the handle does not name a {what}"));
         }
         let ok = match &origin {
             Origin::Typed(issued) => {
@@ -911,15 +904,16 @@ impl<'a, 'c> Decoder<'a, 'c> {
         };
         if !ok {
             return Err(format!(
-                "the {what} was not issued with this parameter's exact type"
+                "the {what} was not issued with the exact type declared here"
             ));
         }
         self.handle_dyn(id)
     }
 
-    /// Reads a host function id (`u64`) at `depth`, declared as `fn_ty`
-    /// (`None` where the value is self-describing: refused there).
-    fn read_host_fn(&mut self, fn_ty: Option<&FnTy>, depth: usize) -> Result<Dyn<'a>, String> {
+    /// Reads a host function id (`u64`) in a typed position declared as
+    /// `fn_ty`, at any depth (`None` where the value is self-describing:
+    /// refused there).
+    fn read_host_fn(&mut self, fn_ty: Option<&FnTy>) -> Result<Dyn<'a>, String> {
         let id = self.r.u64()?;
         // Recorded: an id read and not made a closure is reported dropped.
         self.fns.push((id, false));
@@ -932,13 +926,15 @@ impl<'a, 'c> Decoder<'a, 'c> {
         }
         let Some(fn_ty) = fn_ty else {
             return Err(
-                "a host function can only be passed as a whole parameter of a function type".into(),
+                "a host function can only be passed where a function type is declared (not \
+                 under `unknown`)"
+                    .into(),
             );
         };
-        if depth != 0 || !fn_ty_exact(fn_ty) {
+        if !fn_ty_exact(fn_ty) {
             return Err(
-                "a host function can only be passed as a whole parameter whose function type is \
-                 exact (no type parameters, function values or futures)"
+                "a host function can only be passed where the declared function type is exact \
+                 (no type parameters, function values or futures)"
                     .into(),
             );
         }
@@ -1092,17 +1088,19 @@ impl<'a, 'c> Decoder<'a, 'c> {
                 if kind > handle_kind::OBJECT {
                     return Err(format!("invalid handle kind {kind}"));
                 }
-                // Function values and futures carry no type to check here.
+                // Function values and futures carry no type to check here
+                // (a self-describing position, `unknown` included): they
+                // cross back only where a function or future type is declared.
                 if matches!(d, Dyn::Handle(_, HKind::Function | HKind::Future)) {
                     return Err(
-                        "a function value or future can only be passed as a whole parameter of \
-                         its exact type"
+                        "a function value or future can only be passed where its function or \
+                         future type is declared (under `unknown` it carries no type)"
                             .to_string(),
                     );
                 }
                 d
             }
-            dyn_tag::HOST_FUNCTION => self.read_host_fn(None, depth)?,
+            dyn_tag::HOST_FUNCTION => self.read_host_fn(None)?,
             dyn_tag::HOST_VALUE => Dyn::HostValue(self.read_token()?),
             dyn_tag::UNLISTED_INSTANCE | dyn_tag::UNLISTED_ENUM => {
                 return Err(
@@ -1243,22 +1241,12 @@ impl<'a, 'c> Decoder<'a, 'c> {
             }
             Ty::Function(fn_ty) => match self.r.u8()? {
                 FUNCTION_ARG_HANDLE => {
-                    let d = self.read_typed_handle(ty, depth, "function value")?;
-                    if !matches!(d, Dyn::Handle(_, HKind::Function)) {
-                        return Err("the handle does not name a function".to_string());
-                    }
-                    d
+                    self.read_typed_handle(ty, HKind::Function, "function value")?
                 }
-                FUNCTION_ARG_HOST => self.read_host_fn(Some(fn_ty), depth)?,
+                FUNCTION_ARG_HOST => self.read_host_fn(Some(fn_ty))?,
                 other => return Err(format!("invalid function argument kind {other}")),
             },
-            Ty::Future(..) => {
-                let d = self.read_typed_handle(ty, depth, "future")?;
-                if !matches!(d, Dyn::Handle(_, HKind::Future)) {
-                    return Err("the handle does not name a future".to_string());
-                }
-                d
-            }
+            Ty::Future(..) => self.read_typed_handle(ty, HKind::Future, "future")?,
             Ty::Type => return Err("a type cannot cross the boundary".to_string()),
             Ty::Never => return Err("no value has type `never`".to_string()),
             Ty::Unknown
