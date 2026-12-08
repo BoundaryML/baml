@@ -240,10 +240,15 @@ func TestCallbackThrowsValuesOrHostCallable(t *testing.T) {
 	}
 }
 
-// An empty list inside a list of a union Go spells as any names its member,
-// as it does as a direct argument.
+// An empty list inside a list of a four-member union names its member, as it
+// does as a direct argument.
 func TestEmptyListInsideAListOfAWideUnion(t *testing.T) {
-	got, err := baml_sdk.CountWide(context.Background(), []any{[]int64{}, []string{"a"}, true, 1.5})
+	got, err := baml_sdk.CountWide(context.Background(), []baml_sdk.BoolOrFloatOrIntListOrStringList{
+		baml_sdk.NewBoolOrFloatOrIntListOrStringListFromIntList([]int64{}),
+		baml_sdk.NewBoolOrFloatOrIntListOrStringListFromStringList([]string{"a"}),
+		baml_sdk.NewBoolOrFloatOrIntListOrStringListFromBool(true),
+		baml_sdk.NewBoolOrFloatOrIntListOrStringListFromFloat(1.5),
+	})
 	if err != nil || got != 4 {
 		t.Fatalf("CountWide = %v, %v", got, err)
 	}

@@ -330,12 +330,25 @@ func Test_invocation_lifecycle(t *testing.T) {
 func Test_invocation_inheritance(t *testing.T) {
 	ctx := context.Background()
 	id := "A"
-	parent, err := trace.Context_91819880(ctx, trace.WithContextDistinctId(&id), trace.WithContextMetadata(map[string]any{"outer": int64(1), "remove": "old", "shared": "A"}))
+	// Metadata values are a typed union (bool | float | int | string).
+	metadata := func(value any) *trace.BoolOrFloatOrIntOrString {
+		var union trace.BoolOrFloatOrIntOrString
+		switch v := value.(type) {
+		case int64:
+			union = trace.NewBoolOrFloatOrIntOrStringFromInt(v)
+		case string:
+			union = trace.NewBoolOrFloatOrIntOrStringFromString(v)
+		default:
+			return nil
+		}
+		return &union
+	}
+	parent, err := trace.Context_91819880(ctx, trace.WithContextDistinctId(&id), trace.WithContextMetadata(map[string]*trace.BoolOrFloatOrIntOrString{"outer": metadata(int64(1)), "remove": metadata("old"), "shared": metadata("A")}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	id = "C"
-	patch, err := trace.Context_91819880(ctx, trace.WithContextDistinctId(&id), trace.WithContextMetadata(map[string]any{"inner": int64(2), "remove": nil, "shared": "C"}))
+	patch, err := trace.Context_91819880(ctx, trace.WithContextDistinctId(&id), trace.WithContextMetadata(map[string]*trace.BoolOrFloatOrIntOrString{"inner": metadata(int64(2)), "remove": nil, "shared": metadata("C")}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -380,14 +393,14 @@ func Test_invocation_inheritance(t *testing.T) {
 						if err != nil || before.DistinctId == nil || *before.DistinctId != "A" {
 							panic("B lost A")
 						}
-						bamlVersion, ok := before.Metadata["baml.ctx.baml_version"].(string)
+						bamlVersion, ok := before.Metadata["baml.ctx.baml_version"].AsString()
 						if !ok || bamlVersion == "" {
 							panic("missing native BAML version")
 						}
 						_, err = baml_sdk.HostCallableTestsCallIntCallback(b, func(c context.Context, value int64) int64 {
 							_, err := baml_sdk.HostCallableTestsCallIntCallback(c, func(d context.Context, value int64) int64 {
 								current, err := trace.CurrentContext(d)
-								want := map[string]any{"outer": int64(1), "inner": int64(2), "shared": "C", "baml.ctx.baml_version": bamlVersion}
+								want := map[string]trace.BoolOrFloatOrIntOrString{"outer": *metadata(int64(1)), "inner": *metadata(int64(2)), "shared": *metadata("C"), "baml.ctx.baml_version": *metadata(bamlVersion)}
 								if err != nil || current.DistinctId == nil || *current.DistinctId != "C" || !reflect.DeepEqual(current.Metadata, want) {
 									panic(fmt.Sprintf("D context: %#v %v", current, err))
 								}

@@ -4960,7 +4960,7 @@ mod tests {
             "{functions}"
         );
         assert!(
-            functions.contains("\tcase 0:\n\t\treturn NewStringOrIntFromInt("),
+            functions.contains("\tcase 0:\n\t\treturn NewIntOrStringFromInt("),
             "{functions}"
         );
         assert!(

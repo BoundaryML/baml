@@ -283,6 +283,11 @@ pub(crate) struct GoTypeProjection<'a> {
 }
 
 impl<'a> GoTypeProjection<'a> {
+    /// The symbol pool the types come from.
+    pub(crate) fn pool(&self) -> &'a SymbolPool {
+        self.pool
+    }
+
     /// A BAML type `key` was projected from.
     pub(crate) fn union_source(&self, key: &GoUnionKey) -> Option<Ty> {
         self.union_sources.borrow().get(key).cloned()

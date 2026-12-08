@@ -355,6 +355,19 @@ pub(crate) struct GoUnionNames {
     variant_name: GoName,
     kind_name: GoName,
     arms: BTreeMap<GoTy, GoUnionArmNames>,
+    /// The names the union had before the shared naming rule, kept for one
+    /// release as deprecated aliases where they are still free.
+    deprecated: Option<GoDeprecatedUnionNames>,
+}
+
+/// A union's former names (see [`GoUnionNames::deprecated`]).
+pub(crate) struct GoDeprecatedUnionNames {
+    pub(crate) type_name: String,
+    pub(crate) variant_name: String,
+    pub(crate) kind_name: String,
+    /// Per member: its former wrapper, constructor, kind constant and `As`
+    /// method, each only where it changed.
+    pub(crate) arms: BTreeMap<GoTy, [Option<String>; 4]>,
 }
 
 pub(crate) struct GoUnionArmNames {
@@ -379,6 +392,10 @@ impl GoUnionNames {
 
     pub(crate) fn arm(&self, ty: &GoTy) -> &GoUnionArmNames {
         &self.arms[ty]
+    }
+
+    pub(crate) fn deprecated(&self) -> Option<&GoDeprecatedUnionNames> {
+        self.deprecated.as_ref()
     }
 }
 
@@ -781,9 +798,30 @@ impl GoNames {
                 .insert(name.canonical.name.clone());
         }
 
+        let namer = baml_sdkgen_types::UnionNamer::new(projection.pool());
         for package in packages.iter() {
             let package_name = package.go_name().clone();
-            for key in projection.typed_unions_in(package.baml_name()) {
+            // The shared names (rules 1 to 4): from each union's members
+            // only, two different unions of the package told apart.
+            let keys = projection
+                .typed_unions_in(package.baml_name())
+                .cloned()
+                .collect::<Vec<_>>();
+            let shapes = keys
+                .iter()
+                .map(|key| {
+                    projection.union_source(key).map_or_else(
+                        || baml_sdkgen_types::UnionShape {
+                            members: Vec::new(),
+                            nullable: false,
+                        },
+                        |source| namer.shape(&source),
+                    )
+                })
+                .collect::<Vec<_>>();
+            let shared_names = baml_sdkgen_types::name_unions(&shapes);
+            let mut deprecated_pending = Vec::new();
+            for ((key, shape), shared_name) in keys.iter().zip(&shapes).zip(&shared_names) {
                 let raw_arm_components = key
                     .members()
                     .iter()
@@ -824,7 +862,39 @@ impl GoNames {
                         }
                     })
                     .collect::<Vec<_>>();
-                let mut base = arm_components.join("Or");
+                // The former names, before the shared rule.
+                let old_base = arm_components.join("Or");
+                let old_arm_components = arm_components.clone();
+                // Each member's shared component, matched to the member by
+                // its Go projection; the former one where none matches.
+                let shared_components = key
+                    .members()
+                    .iter()
+                    .map(|member| {
+                        shape
+                            .members
+                            .iter()
+                            .find(|shared| projection.project(&shared.ty) == *member)
+                            .map(|shared| shared.component.pascal())
+                    })
+                    .collect::<Vec<_>>();
+                let arm_components = if shape.members.len() == key.members().len()
+                    && shared_components.iter().all(Option::is_some)
+                {
+                    let components = shared_components.into_iter().flatten().collect::<Vec<_>>();
+                    if components.iter().collect::<BTreeSet<_>>().len() == components.len() {
+                        components
+                    } else {
+                        old_arm_components.clone()
+                    }
+                } else {
+                    old_arm_components.clone()
+                };
+                let mut base = if shape.members.is_empty() {
+                    old_base.clone()
+                } else {
+                    shared_name.pascal()
+                };
                 if base.is_empty() {
                     base.push_str("BamlUnion");
                 }
@@ -891,8 +961,75 @@ impl GoNames {
                         variant_name: synthetic(format!("{base}Variant")),
                         kind_name: synthetic(format!("{base}Kind")),
                         arms,
+                        deprecated: None,
                     },
                 );
+                if old_base != base || old_arm_components != arm_components {
+                    deprecated_pending.push((
+                        key.clone(),
+                        old_base,
+                        old_arm_components,
+                        base.clone(),
+                        arm_components.clone(),
+                    ));
+                }
+            }
+            // The former names, where no current name took them (rule 8).
+            for (key, old_base, old_components, base, components) in deprecated_pending {
+                let package_used = used.entry(package_name.clone()).or_default();
+                let mut take = |name: String| -> Option<String> {
+                    if package_used.contains(name.as_str()) {
+                        None
+                    } else {
+                        package_used.insert(name.clone().into());
+                        Some(name)
+                    }
+                };
+                let (type_name, variant_name, kind_name) = if old_base == base {
+                    (String::new(), String::new(), String::new())
+                } else {
+                    match (
+                        take(old_base.clone()),
+                        take(format!("{old_base}Variant")),
+                        take(format!("{old_base}Kind")),
+                    ) {
+                        (Some(t), Some(v), Some(k)) => (t, v, k),
+                        _ => continue,
+                    }
+                };
+                let mut arms = BTreeMap::new();
+                for ((member, old), new) in
+                    key.members().iter().zip(&old_components).zip(&components)
+                {
+                    let names = [
+                        format!("{old_base}{old}"),
+                        format!("New{old_base}From{old}"),
+                        format!("{old_base}Kind{old}"),
+                    ];
+                    let current = [
+                        format!("{base}{new}"),
+                        format!("New{base}From{new}"),
+                        format!("{base}Kind{new}"),
+                    ];
+                    let mut entry: [Option<String>; 4] = [None, None, None, None];
+                    for (index, (name, current)) in names.into_iter().zip(current).enumerate() {
+                        if name != current {
+                            entry[index] = take(name);
+                        }
+                    }
+                    if old != new {
+                        entry[3] = Some(format!("As{old}"));
+                    }
+                    arms.insert(member.clone(), entry);
+                }
+                if let Some(names) = self.unions.get_mut(&(package.baml_name().clone(), key)) {
+                    names.deprecated = Some(GoDeprecatedUnionNames {
+                        type_name,
+                        variant_name,
+                        kind_name,
+                        arms,
+                    });
+                }
             }
         }
     }
