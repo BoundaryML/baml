@@ -6,7 +6,7 @@ set -euo pipefail
 # The template env sets MISE_DATA_DIR.
 : "${MISE_DATA_DIR:?the template env must set MISE_DATA_DIR}"
 
-cd /opt/actions-runner/_work/baml/baml
+cd /home/runner/work/baml/baml
 export PATH="${MISE_DATA_DIR}/bin:${PATH}" MISE_TRUSTED_CONFIG_PATHS="${PWD}"
 
 failed=0

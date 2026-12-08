@@ -6,7 +6,7 @@ set -euo pipefail
 # The template env sets MISE_DATA_DIR.
 : "${MISE_DATA_DIR:?the template env must set MISE_DATA_DIR}"
 
-SRC=/opt/actions-runner/_work/baml/baml
+SRC=/home/runner/work/baml/baml
 cd "${SRC}/baml_language"
 export PATH="${MISE_DATA_DIR}/bin:${PATH}" MISE_TRUSTED_CONFIG_PATHS="${SRC}"
 # Every job sets CARGO_INCREMENTAL=0.
