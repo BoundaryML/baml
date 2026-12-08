@@ -917,6 +917,7 @@ impl Relocator<'_> {
                     .map(|(n, f)| (n.clone(), self.func(*f)))
                     .collect(),
                 cleanup: c.cleanup.map(|f| self.func(f)),
+                json_omit_nulls: c.json_omit_nulls,
             }),
             LocalTypeDecl::Enum(e) => LocalTypeDecl::Enum(e.clone()),
             LocalTypeDecl::Interface(i) => LocalTypeDecl::Interface(LocalInterfaceDecl {

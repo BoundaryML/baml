@@ -399,6 +399,9 @@ fn fmt_local_class(
     if class.is_panic {
         flags.push(Cow::Borrowed("panic"));
     }
+    if class.json_omit_nulls {
+        flags.push(Cow::Borrowed("json_omit_nulls"));
+    }
     if let Some(media_kind) = class.media {
         flags.push(Cow::Borrowed(match media_kind {
             baml_type::MediaKind::Image => "media(image)",
@@ -1652,6 +1655,7 @@ mod tests {
                         (Name::new("cleanup"), user_cleanup_fn),
                     ],
                     cleanup: Some(user_cleanup_fn),
+                    json_omit_nulls: true,
                 }),
             }),
             user_id
@@ -2740,6 +2744,7 @@ mod tests {
                 generic_param_count: 0,
                 methods: Vec::new(),
                 cleanup: None,
+                json_omit_nulls: false,
             }),
         });
         module.type_defs.push_local(LocalTypeDef {
@@ -2760,6 +2765,7 @@ mod tests {
                 generic_param_count: 0,
                 methods: Vec::new(),
                 cleanup: None,
+                json_omit_nulls: false,
             }),
         });
 
