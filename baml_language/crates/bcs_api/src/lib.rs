@@ -22,6 +22,10 @@ pub mod diagnostics;
 #[cfg(feature = "cloud")]
 pub const DEFAULT_SERVICES_URL: &str = "https://services.cloud.boundaryml.com";
 
+/// Studio, the web console of Boundary's own cloud.
+#[cfg(feature = "cloud")]
+pub const DEFAULT_STUDIO_URL: &str = "https://cloud.boundaryml.com";
+
 /// The endpoint BAML talks to: `BOUNDARY_API_URL` when it is set, else `configured`, else BCS's
 /// own.
 #[cfg(feature = "auth")]
@@ -58,5 +62,22 @@ pub fn services_endpoint(api: &Endpoint) -> error::Result<Endpoint> {
         None => Err(Error::Endpoint(
             "Boundary services URL is required when the API URL is not Boundary's own",
         )),
+    }
+}
+
+/// The Studio that links to cloud resources point at: `BOUNDARY_STUDIO_URL` when it is set, else
+/// Boundary's own when `api` is Boundary's own. Another API endpoint has none.
+#[cfg(feature = "cloud")]
+pub fn studio_endpoint(api: &Endpoint) -> error::Result<Option<Endpoint>> {
+    let override_url = baml_env::string_var("BOUNDARY_STUDIO_URL")
+        .map_err(|_| Error::Endpoint("BOUNDARY_STUDIO_URL is not valid Unicode"))?;
+    match override_url.as_deref() {
+        Some(url) => Endpoint::parse(url).map(Some).map_err(|_| {
+            Error::Endpoint(
+                "BOUNDARY_STUDIO_URL must be an HTTPS base URL, or HTTP on loopback, without credentials, query or fragment",
+            )
+        }),
+        None if api.as_str() == DEFAULT_API_URL => Endpoint::parse(DEFAULT_STUDIO_URL).map(Some),
+        None => Ok(None),
     }
 }
