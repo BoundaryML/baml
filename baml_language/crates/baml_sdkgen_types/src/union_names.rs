@@ -160,6 +160,11 @@ impl<'p> UnionNamer<'p> {
         Self { pool }
     }
 
+    /// The symbol pool the names come from.
+    pub fn pool(&self) -> &'p SymbolPool {
+        self.pool
+    }
+
     /// Whether `name` is a recursive alias (one whose body reaches itself).
     /// Its references are never expanded: such an alias is a type of its
     /// own, named by the alias.
