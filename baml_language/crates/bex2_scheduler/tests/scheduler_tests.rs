@@ -38,8 +38,9 @@ use bex2_scheduler::{
     baml_rt_future_id, baml_rt_semaphore_admit, baml_rt_semaphore_new,
     baml_rt_semaphore_wait_permit, extract_atomic_key_ids, extract_delay_nanos,
     future_read_settled, future_settle, future_status, future_try_push_waiter,
-    instance_identity_id, semaphore_permit, task_await_future, task_io_wait, task_sleep_ns,
-    task_spawn_simple, task_yield, wake_task_from_io,
+    instance_identity_id, semaphore_permit, set_task_embedder_data, task_await_future,
+    task_embedder_data, task_io_wait, task_sleep_ns, task_spawn_simple, task_yield,
+    wake_task_from_io,
 };
 
 struct TestClassBox {
@@ -948,4 +949,174 @@ fn io_wait_dekker_stress_never_loses_wakeup() {
     assert_eq!(res.as_int(), Some(i64::try_from(ITERS).unwrap()));
     assert_eq!(COMPLETED.load(Ordering::Acquire), ITERS);
     sched.detach();
+}
+
+/// A task's embedder data: zero for a root task, inherited by a spawned
+/// child and grandchild (each sees its parent's value as it was at the
+/// spawn), and zero again in a slot freed and handed out anew, whatever the
+/// task that used it set.
+#[test]
+fn embedder_data_is_inherited_by_spawned_tasks_and_cleared_on_reuse() {
+    use std::sync::atomic::AtomicU64;
+
+    static ROOT_START: AtomicU64 = AtomicU64::new(u64::MAX);
+    static CHILD: AtomicU64 = AtomicU64::new(u64::MAX);
+    static GRANDCHILD: AtomicU64 = AtomicU64::new(u64::MAX);
+    static FRESH: AtomicU64 = AtomicU64::new(u64::MAX);
+    static FRESH_SLOT_REUSED: AtomicBool = AtomicBool::new(false);
+    static ROOT2_START: AtomicU64 = AtomicU64::new(u64::MAX);
+    static ROOT2_SLOT_REUSED: AtomicBool = AtomicBool::new(false);
+    static USED_SLOTS: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+
+    fn slot_of(worker: *mut OSWorker) -> u32 {
+        let task = unsafe { &*worker }.ext.current_task.cast::<BexTask>();
+        unsafe { (*task).slab_index }
+    }
+
+    unsafe extern "C" fn grandchild(
+        worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        GRANDCHILD.store(
+            unsafe { task_embedder_data(worker) }.unwrap(),
+            Ordering::SeqCst,
+        );
+        USED_SLOTS.lock().unwrap().push(slot_of(worker));
+        // Leaves a value behind in its slot.
+        assert!(unsafe { set_task_embedder_data(worker, 0xdead) });
+        unsafe { *out = Value::int(1) };
+        worker
+    }
+
+    unsafe extern "C" fn child(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        CHILD.store(
+            unsafe { task_embedder_data(worker) }.unwrap(),
+            Ordering::SeqCst,
+        );
+        USED_SLOTS.lock().unwrap().push(slot_of(worker));
+        assert!(unsafe { set_task_embedder_data(worker, 7) });
+        let clo = alloc_rust_task_closure(unsafe { &mut *worker }, grandchild, &[]);
+        let (w, fut) = unsafe { task_spawn_simple(worker, clo) };
+        let (w, _) = unsafe { task_await_future(w, fut, false) };
+        worker = w;
+        unsafe { *out = Value::int(2) };
+        worker
+    }
+
+    unsafe extern "C" fn fresh(
+        worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        FRESH.store(
+            unsafe { task_embedder_data(worker) }.unwrap(),
+            Ordering::SeqCst,
+        );
+        let slot = slot_of(worker);
+        FRESH_SLOT_REUSED.store(USED_SLOTS.lock().unwrap().contains(&slot), Ordering::SeqCst);
+        unsafe { *out = Value::int(3) };
+        worker
+    }
+
+    unsafe extern "C" fn root_body(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        ROOT_START.store(
+            unsafe { task_embedder_data(worker) }.unwrap(),
+            Ordering::SeqCst,
+        );
+        USED_SLOTS.lock().unwrap().push(slot_of(worker));
+        assert!(unsafe { set_task_embedder_data(worker, 42) });
+        let clo = alloc_rust_task_closure(unsafe { &mut *worker }, child, &[]);
+        let (w, fut) = unsafe { task_spawn_simple(worker, clo) };
+        let (w, _) = unsafe { task_await_future(w, fut, false) };
+        worker = w;
+        // The child and grandchild are done and their slots freed: a task
+        // spawned now (from a root back at 0) may take one of them.
+        assert!(unsafe { set_task_embedder_data(worker, 0) });
+        for _ in 0..8 {
+            let clo = alloc_rust_task_closure(unsafe { &mut *worker }, fresh, &[]);
+            let (w, fut) = unsafe { task_spawn_simple(worker, clo) };
+            let (w, _) = unsafe { task_await_future(w, fut, false) };
+            worker = w;
+            assert_eq!(
+                FRESH.load(Ordering::SeqCst),
+                0,
+                "a fresh task inherited stale data"
+            );
+        }
+        // Leaves a value behind in the root's slot.
+        assert!(unsafe { set_task_embedder_data(worker, 0xbeef) });
+        unsafe { *out = Value::int(0) };
+        worker
+    }
+
+    // A second root task: nothing to inherit from, so only the slot reset
+    // gives it zero, also when it takes a slot an earlier task left a value in.
+    unsafe extern "C" fn root2_body(
+        worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        ROOT2_START.store(
+            unsafe { task_embedder_data(worker) }.unwrap(),
+            Ordering::SeqCst,
+        );
+        let slot = slot_of(worker);
+        ROOT2_SLOT_REUSED.store(USED_SLOTS.lock().unwrap().contains(&slot), Ordering::SeqCst);
+        unsafe { *out = Value::int(9) };
+        worker
+    }
+
+    let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
+    let mut worker = OSWorker::new(Arc::clone(&rt));
+    let sched = Scheduler::with_worker_count(Arc::clone(&rt), 1);
+    let res = unsafe { sched.run_rust_root_task(&mut worker, root_body, ptr::null(), 0) };
+    assert!(!worker.has_exception());
+    assert_eq!(res.as_int(), Some(0));
+    assert_eq!(
+        ROOT_START.load(Ordering::SeqCst),
+        0,
+        "a root task starts at zero"
+    );
+    assert_eq!(
+        CHILD.load(Ordering::SeqCst),
+        42,
+        "the child inherits the root's value"
+    );
+    assert_eq!(
+        GRANDCHILD.load(Ordering::SeqCst),
+        7,
+        "the grandchild inherits the child's value"
+    );
+    assert!(
+        FRESH_SLOT_REUSED.load(Ordering::SeqCst),
+        "no fresh task took a freed slot: the reuse case was not exercised"
+    );
+    let res = unsafe { sched.run_rust_root_task(&mut worker, root2_body, ptr::null(), 0) };
+    assert_eq!(res.as_int(), Some(9));
+    assert!(
+        ROOT2_SLOT_REUSED.load(Ordering::SeqCst),
+        "the second root did not take a freed slot: the reuse case was not exercised"
+    );
+    assert_eq!(
+        ROOT2_START.load(Ordering::SeqCst),
+        0,
+        "a reused slot kept stale data"
+    );
+    sched.detach();
+    // A worker outside any task has no embedder data.
+    assert_eq!(unsafe { task_embedder_data(&raw const *worker) }, None);
 }

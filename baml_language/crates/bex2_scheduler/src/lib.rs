@@ -105,7 +105,8 @@ pub use task::{
     PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP, PARK_OP_SPAWN_PLAN, PARK_OP_SPAWN_SIMPLE, PARK_OP_YIELD,
     RUN_ITEM_TAG_NATIVE_FUTURE, RunItem, SWITCH_FRAME_SIZE, SwitchFrame, TASK_DEAD, TASK_FREE,
     TASK_NOTIFIED, TASK_PARKED, TASK_PARKING, TASK_RUNNABLE, TASK_RUNNING, TASKS_PER_SLAB,
-    pack_state_gen, pack_task_handle, unpack_state_gen, unpack_task_handle,
+    pack_state_gen, pack_task_handle, set_task_embedder_data, task_embedder_data, unpack_state_gen,
+    unpack_task_handle,
 };
 
 #[inline]
