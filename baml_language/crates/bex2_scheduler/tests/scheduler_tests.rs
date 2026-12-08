@@ -1248,3 +1248,96 @@ fn rust_closure_trampoline_records_the_callers_frame() {
     assert_eq!(res.as_int(), Some(0));
     sched.detach();
 }
+
+/// `call_typed_trampoline_in_task` hands the trampoline its type arguments
+/// (the last two parameters), where `call_trampoline_in_task` passes none;
+/// the other arguments arrive unchanged either way.
+#[test]
+fn typed_trampoline_call_passes_type_arguments() {
+    use std::sync::atomic::AtomicUsize;
+
+    use bex2_scheduler::{call_trampoline_in_task, call_typed_trampoline_in_task};
+
+    /// What the trampoline saw: args ptr, argc, out ptr, type args ptr, count.
+    static SEEN: [AtomicUsize; 5] = [
+        AtomicUsize::new(0),
+        AtomicUsize::new(0),
+        AtomicUsize::new(0),
+        AtomicUsize::new(0),
+        AtomicUsize::new(0),
+    ];
+
+    unsafe extern "C" fn tramp(
+        _worker: *mut std::ffi::c_void,
+        args: *const Value,
+        argc: usize,
+        out: *mut Value,
+        type_args: *const Value,
+        ntypeargs: usize,
+    ) {
+        for (slot, v) in SEEN.iter().zip([
+            args as usize,
+            argc,
+            out as usize,
+            type_args as usize,
+            ntypeargs,
+        ]) {
+            slot.store(v, Ordering::SeqCst);
+        }
+        unsafe { *out = Value::int(i64::try_from(ntypeargs).unwrap()) };
+    }
+
+    fn seen() -> [usize; 5] {
+        SEEN.each_ref().map(|a| a.load(Ordering::SeqCst))
+    }
+
+    unsafe extern "C" fn root_body(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        let args = [Value::int(1), Value::int(2)];
+        let type_args = [Value::int(10), Value::int(20), Value::int(30)];
+        let mut res = Value::NULL;
+        worker = unsafe {
+            call_typed_trampoline_in_task(
+                worker,
+                tramp,
+                args.as_ptr(),
+                args.len(),
+                &raw mut res,
+                type_args.as_ptr(),
+                type_args.len(),
+            )
+        };
+        assert_eq!(
+            seen(),
+            [
+                args.as_ptr() as usize,
+                2,
+                &raw mut res as usize,
+                type_args.as_ptr() as usize,
+                3
+            ]
+        );
+        assert_eq!(res.as_int(), Some(3));
+        worker = unsafe {
+            call_trampoline_in_task(worker, tramp, args.as_ptr(), args.len(), &raw mut res)
+        };
+        assert_eq!(
+            seen(),
+            [args.as_ptr() as usize, 2, &raw mut res as usize, 0, 0]
+        );
+        unsafe { *out = Value::int(0) };
+        worker
+    }
+
+    let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
+    let mut worker = OSWorker::new(Arc::clone(&rt));
+    let sched = Scheduler::with_worker_count(Arc::clone(&rt), 1);
+    let res = unsafe { sched.run_rust_root_task(&mut worker, root_body, ptr::null(), 0) };
+    assert!(!worker.has_exception());
+    assert_eq!(res.as_int(), Some(0));
+    sched.detach();
+}

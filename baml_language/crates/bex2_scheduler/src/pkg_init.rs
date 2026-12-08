@@ -1457,8 +1457,8 @@ mod aarch64_bridges {
         );
     }
 
-    /// Calls a `TrampolineFn(worker, args, argc, out, null, 0)` with `x21 = worker` and
-    /// returns the post-call `x21`.
+    /// Calls a `TrampolineFn(worker, args, argc, out, type_args, ntypeargs)` with
+    /// `x21 = worker` and returns the post-call `x21`.
     #[unsafe(naked)]
     pub(super) unsafe extern "C" fn bridge_call_trampoline(
         _worker: *mut OSWorker,
@@ -1466,6 +1466,8 @@ mod aarch64_bridges {
         _args: *const Value,
         _argc: usize,
         _out: *mut Value,
+        _type_args: *const Value,
+        _ntypeargs: usize,
     ) -> *mut OSWorker {
         naked_asm!(
             "sub sp, sp, #32",
@@ -1477,8 +1479,8 @@ mod aarch64_bridges {
             "mov x1, x2",
             "mov x2, x3",
             "mov x3, x4",
-            "mov x4, #0",
-            "mov x5, #0",
+            "mov x4, x5",
+            "mov x5, x6",
             "blr x19",
             "mov x0, x21",
             "ldp x19, x21, [sp, #16]",
@@ -1830,8 +1832,9 @@ mod x86_64_sysv_bridges {
         );
     }
 
-    /// Calls a `TrampolineFn(worker, args, argc, out, null, 0)` with `r15 = worker` and
-    /// returns the post-call `r15`.
+    /// Calls a `TrampolineFn(worker, args, argc, out, type_args, ntypeargs)` with
+    /// `r15 = worker` and returns the post-call `r15` (System V: `ntypeargs`, the
+    /// seventh argument, comes on the stack).
     #[unsafe(naked)]
     pub(super) unsafe extern "C" fn bridge_call_trampoline(
         _worker: *mut OSWorker,
@@ -1839,6 +1842,8 @@ mod x86_64_sysv_bridges {
         _args: *const Value,
         _argc: usize,
         _out: *mut Value,
+        _type_args: *const Value,
+        _ntypeargs: usize,
     ) -> *mut OSWorker {
         naked_asm!(
             "push rbp",
@@ -1850,8 +1855,8 @@ mod x86_64_sysv_bridges {
             "mov rsi, rdx",
             "mov rdx, rcx",
             "mov rcx, r8",
-            "xor r8d, r8d",
-            "xor r9d, r9d",
+            "mov r8, r9",
+            "mov r9, [rbp + 16]",
             "call rbx",
             "mov rax, r15",
             "pop r15",
@@ -2093,7 +2098,8 @@ pub unsafe fn call_program_init_in_task(
 }
 
 /// Invokes a [`TrampolineFn`] inside the active [`BexTask`] and returns the live
-/// (possibly migrated) `*mut OSWorker`.
+/// (possibly migrated) `*mut OSWorker`. No type arguments: see
+/// [`call_typed_trampoline_in_task`] for a function that takes them.
 pub unsafe fn call_trampoline_in_task(
     worker: *mut OSWorker,
     trampoline: TrampolineFn,
@@ -2101,20 +2107,58 @@ pub unsafe fn call_trampoline_in_task(
     argc: usize,
     out: *mut Value,
 ) -> *mut OSWorker {
+    // SAFETY: forwarded contract.
+    unsafe { call_typed_trampoline_in_task(worker, trampoline, args, argc, out, ptr::null(), 0) }
+}
+
+/// [`call_trampoline_in_task`] with type arguments: invokes
+/// `trampoline(worker, args, argc, out, type_args, ntypeargs)` inside the active
+/// [`BexTask`] (a generic function's trampoline reads its type arguments, as
+/// type objects, from the last two) and returns the live (possibly migrated)
+/// `*mut OSWorker`.
+///
+/// # Safety
+/// `worker` is the running task's live worker; `args..argc` and
+/// `type_args..ntypeargs` are valid values the trampoline expects; nothing
+/// allocates between making them and this call.
+pub unsafe fn call_typed_trampoline_in_task(
+    worker: *mut OSWorker,
+    trampoline: TrampolineFn,
+    args: *const Value,
+    argc: usize,
+    out: *mut Value,
+    type_args: *const Value,
+    ntypeargs: usize,
+) -> *mut OSWorker {
     // SAFETY: Caller guarantees `worker` is valid.
     let task = unsafe { (*worker).0.ext.current_task.cast::<BexTask>() };
     #[cfg(target_arch = "aarch64")]
     // SAFETY: Invokes naked aarch64 trampoline bridge with valid arguments.
-    let post =
-        unsafe { aarch64_bridges::bridge_call_trampoline(worker, trampoline, args, argc, out) };
+    let post = unsafe {
+        aarch64_bridges::bridge_call_trampoline(
+            worker, trampoline, args, argc, out, type_args, ntypeargs,
+        )
+    };
     #[cfg(all(target_arch = "x86_64", not(windows)))]
     // SAFETY: Invokes naked x86_64 SysV trampoline bridge with valid arguments.
-    let post =
-        unsafe { x86_64_sysv_bridges::bridge_call_trampoline(worker, trampoline, args, argc, out) };
+    let post = unsafe {
+        x86_64_sysv_bridges::bridge_call_trampoline(
+            worker, trampoline, args, argc, out, type_args, ntypeargs,
+        )
+    };
     #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
     let post = {
         // SAFETY: Fallback direct call on unsupported targets.
-        unsafe { trampoline(worker.cast::<c_void>(), args, argc, out, ptr::null(), 0) };
+        unsafe {
+            trampoline(
+                worker.cast::<c_void>(),
+                args,
+                argc,
+                out,
+                type_args,
+                ntypeargs,
+            )
+        };
         worker
     };
     // SAFETY: `task` is non-moving; reload live worker if task migrated.
