@@ -149,6 +149,7 @@ pub fn can_hold_ids(program: &Program, ty: &Ty) -> bool {
             | Ty::Future(..)
             | Ty::Unknown
             | Ty::Erased
+            | Ty::Projection(..)
             | Ty::TypeParam(_)
             | Ty::Interface(_)
             | Ty::HostValue => true,
@@ -400,7 +401,7 @@ impl<'p, 'a> Scan<'p, 'a> {
         match ty {
             Ty::Alias(_, body) => return self.typed(body, depth),
             Ty::AliasRef(_) => return self.dynamic(depth),
-            Ty::Unknown | Ty::Interface(_) | Ty::Erased | Ty::TypeParam(_) => {
+            Ty::Unknown | Ty::Interface(_) | Ty::Erased | Ty::Projection(..) | Ty::TypeParam(_) => {
                 return self.dynamic(depth);
             }
             Ty::Optional(_) | Ty::Union(_) => {

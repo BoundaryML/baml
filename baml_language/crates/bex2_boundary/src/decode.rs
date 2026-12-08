@@ -1004,7 +1004,7 @@ impl<'a, 'c> Decoder<'a, 'c> {
             Ty::AliasRef(_) => return self.read_dyn(depth),
             Ty::Unknown => return self.read_dyn(depth),
             Ty::Interface(_) => return self.read_dyn(depth),
-            Ty::Erased | Ty::TypeParam(_) => return Err(refuse_erased()),
+            Ty::Erased | Ty::Projection(..) | Ty::TypeParam(_) => return Err(refuse_erased()),
             Ty::Optional(_) | Ty::Union(_) => {
                 // The flat view: a presence byte when null is in the type,
                 // then the one member's typed form, or the member form (tag
@@ -1124,6 +1124,7 @@ impl<'a, 'c> Decoder<'a, 'c> {
             Ty::Never => return Err("no value has type `never`".to_string()),
             Ty::Unknown
             | Ty::Erased
+            | Ty::Projection(..)
             | Ty::TypeParam(_)
             | Ty::Interface(_)
             | Ty::Optional(_)
@@ -1243,7 +1244,7 @@ impl<'a, 'c> Decoder<'a, 'c> {
         match ty {
             Ty::Unknown => self.build_dynamic(d, depth),
             Ty::Interface(id) => self.build_interface(d, *id, depth),
-            Ty::Erased | Ty::TypeParam(_) => Err(refuse_erased()),
+            Ty::Erased | Ty::Projection(..) | Ty::TypeParam(_) => Err(refuse_erased()),
             Ty::Optional(_) | Ty::Union(_) => {
                 let (members, nullable) = flat_view(ty);
                 if matches!(d, Dyn::Null) && (nullable || members.is_empty()) {
@@ -1834,7 +1835,11 @@ fn handle_kind_of(v: Value) -> HKind {
 fn fn_ty_exact(f: &FnTy) -> bool {
     fn exact(t: &Ty) -> bool {
         match t {
-            Ty::Erased | Ty::TypeParam(_) | Ty::Function(_) | Ty::Future(..) => false,
+            Ty::Erased
+            | Ty::Projection(..)
+            | Ty::TypeParam(_)
+            | Ty::Function(_)
+            | Ty::Future(..) => false,
             Ty::List(t) | Ty::Optional(t) => exact(t),
             Ty::Map(k, v) => exact(k) && exact(v),
             Ty::Tuple(ts) | Ty::Union(ts) | Ty::Generic(_, ts) => ts.iter().all(exact),
@@ -1980,7 +1985,7 @@ fn fits(program: &Program, d: &Dyn<'_>, ty: &Ty, depth: usize) -> Option<usize> 
     match (d, ty) {
         (_, Ty::Unknown) => Some(0),
         (_, Ty::Interface(_)) => Some(0),
-        (_, Ty::Erased | Ty::TypeParam(_)) => None,
+        (_, Ty::Erased | Ty::Projection(..) | Ty::TypeParam(_)) => None,
         (Dyn::Member(idx, inner), Ty::Optional(_) | Ty::Union(_)) => {
             let m = flat_view(ty).0.get(*idx as usize)?;
             fits(program, inner, m, depth + 1)
@@ -2340,7 +2345,7 @@ pub fn type_text(program: &Program, ty: &Ty, depth: usize) -> String {
         Ty::HostValue => "root.host.Value".to_string(),
         Ty::Unknown => "unknown".to_string(),
         Ty::Never => "never".to_string(),
-        Ty::Erased | Ty::TypeParam(_) => "erased".to_string(),
+        Ty::Erased | Ty::Projection(..) | Ty::TypeParam(_) => "erased".to_string(),
         Ty::Type => "type".to_string(),
     }
 }
