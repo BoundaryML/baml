@@ -259,7 +259,7 @@ pub(crate) fn analyze_for(
                 }
             }
             Symbol::TypeAlias(alias) => aliases.push((name, alias)),
-            Symbol::Function(_) => {}
+            Symbol::Function(_) | Symbol::Interface(_) => {}
         }
     }
     classes.sort_by_key(|(name, _)| *name);
@@ -783,8 +783,10 @@ fn field_deps(
         }
         Ty::Media(kind) => Err(format!("unsupported type: media ({kind})")),
         // On the native back end an `unknown` crosses self-describing.
-        Ty::Unknown if native => Ok(()),
-        Ty::Unknown => Err("unsupported type: unknown".to_string()),
+        Ty::Unknown | Ty::AssociatedTypeProjection { .. } if native => Ok(()),
+        Ty::Unknown | Ty::AssociatedTypeProjection { .. } => {
+            Err("unsupported type: unknown".to_string())
+        }
         Ty::Function { .. } => Err("unsupported type: function".to_string()),
         Ty::Future(..) => Err("unsupported type: future handle".to_string()),
         Ty::Interface(..) => Err("unsupported type: interface".to_string()),
@@ -892,6 +894,7 @@ fn has_serde(ty: &Ty, serde: &HashSet<Name>) -> bool {
         // Functions, handles and opaque values have no JSON form.
         Ty::Media(_)
         | Ty::Unknown
+        | Ty::AssociatedTypeProjection { .. }
         | Ty::Function { .. }
         | Ty::Future(..)
         | Ty::Interface(..)

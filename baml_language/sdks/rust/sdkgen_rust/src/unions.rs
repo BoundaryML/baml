@@ -211,6 +211,7 @@ pub(crate) fn collect(pool: &SymbolPool, analysis: &Analysis) -> UnionRegistry {
                 // An alias of a union is a `pub type` of the union's enum.
                 tys.push(&alias.resolves_to);
             }
+            Symbol::Interface(_) => {}
         }
         for ty in tys {
             register_unions_in(ty, &leaf, &namer, analysis, &mut registry);
@@ -579,6 +580,7 @@ pub(crate) fn arm_is_representable(ty: &Ty, analysis: &Analysis) -> bool {
         | Ty::Literal(..)
         | Ty::Media(..)
         | Ty::Unknown
+        | Ty::AssociatedTypeProjection { .. }
         | Ty::Function { .. }
         | Ty::Future(..)
         | Ty::Interface(..)
@@ -718,6 +720,7 @@ fn variant_name(arm: &Ty, qualify: usize) -> Option<String> {
         | Ty::Literal(..)
         | Ty::Media(..)
         | Ty::Unknown
+        | Ty::AssociatedTypeProjection { .. }
         | Ty::Function { .. }
         | Ty::Future(..)
         | Ty::Interface(..)

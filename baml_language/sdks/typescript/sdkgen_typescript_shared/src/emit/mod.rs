@@ -151,6 +151,7 @@ pub(crate) fn build_emitted(pool: &SymbolPool) -> Vec<(LeafPath, EmittedSymbol, 
                 let (name, sync_name) = &free_names[&key.to_string()];
                 expand_function(&leaf, key, f, &sort_key, name, sync_name, &mut out);
             }
+            Symbol::Interface(_) => {}
         }
     }
 

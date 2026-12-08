@@ -290,6 +290,7 @@ pub fn to_source_code_for_backend(
     options: &RustGenOptions,
     backend: Backend,
 ) -> Generated {
+    let pool = &baml_sdkgen_types::without_projections(pool);
     let native_backend = backend == Backend::Native;
     // Give each callback's synthetic effect param a readable Rust name before
     // anything else looks at the pool, so the generic, its error union, and
@@ -424,6 +425,7 @@ pub fn to_source_code_for_backend(
                     Err(warning) => warnings.push(warning),
                 }
             }
+            Symbol::Interface(_) => {}
         }
     }
 

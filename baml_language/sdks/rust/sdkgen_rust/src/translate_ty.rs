@@ -363,10 +363,12 @@ fn translate_inner(ty: &Ty, ctx: &TyCtx<'_>, under_heap: bool) -> Result<TokenSt
         }
         // The native back end carries an `unknown` self-describing, as the
         // runtime's dynamic `Value`.
-        Ty::Unknown if ctx.analysis.backend == crate::Backend::Native => {
+        Ty::Unknown | Ty::AssociatedTypeProjection { .. }
+            if ctx.analysis.backend == crate::Backend::Native =>
+        {
             Ok(quote! { ::baml_bridge::Value })
         }
-        Ty::Unknown => Err(unsupported("unknown")),
+        Ty::Unknown | Ty::AssociatedTypeProjection { .. } => Err(unsupported("unknown")),
         Ty::Function {
             params,
             ret,

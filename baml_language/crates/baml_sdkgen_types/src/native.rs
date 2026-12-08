@@ -1111,7 +1111,7 @@ impl Builder<'_> {
                 }
                 NTy::Any
             }
-            Ty::Unknown => NTy::Any,
+            Ty::Unknown | Ty::AssociatedTypeProjection { .. } => NTy::Any,
             Ty::TypeVar(_) => return Err(GENERIC.into()),
             Ty::List(inner) => NTy::List(Box::new(self.lower(inner)?)),
             Ty::Map { key, value } => {

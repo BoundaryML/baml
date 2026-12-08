@@ -239,7 +239,10 @@ impl RustNames {
                     name.name().as_str(),
                     function,
                 )),
-                Symbol::Class(_) | Symbol::Enum(_) | Symbol::TypeAlias(_) => None,
+                Symbol::Class(_)
+                | Symbol::Enum(_)
+                | Symbol::TypeAlias(_)
+                | Symbol::Interface(_) => None,
             });
             let reserved: &[&str] = match (path.is_empty(), native) {
                 (true, false) => ROOT_VALUE_NAMES,
@@ -295,6 +298,7 @@ impl RustNames {
                     [],
                 )),
                 Symbol::Function(_) | Symbol::TypeAlias(_) => {}
+                Symbol::Interface(_) => {}
             }
         }
         names

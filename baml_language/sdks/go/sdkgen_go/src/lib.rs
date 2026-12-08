@@ -150,7 +150,7 @@ fn public_interface_tokens(pool: &SymbolPool) -> BTreeSet<Name> {
                 }
             }
             Symbol::TypeAlias(alias) => collect_interface_tys(&alias.resolves_to, &mut out),
-            Symbol::Enum(_) => {}
+            Symbol::Enum(_) | Symbol::Interface(_) => {}
         }
     }
     out
@@ -299,6 +299,7 @@ fn render_source_code_with_backend(
     backend: Backend,
     default_library: Option<&str>,
 ) -> Generated {
+    let pool = &baml_sdkgen_types::without_projections(pool);
     let native = backend == Backend::Native;
     assert!(
         matches!(options.naming_convention, NamingConvention::Language),

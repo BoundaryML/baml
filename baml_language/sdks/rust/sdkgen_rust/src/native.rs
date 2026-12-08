@@ -282,6 +282,7 @@ fn check_in(
         | Ty::Bigint
         | Ty::Literal(..)
         | Ty::Unknown
+        | Ty::AssociatedTypeProjection { .. }
         | Ty::Enum(_)
         | Ty::EnumVariant(..) => Ok(()),
         Ty::List(inner) => check_in(inner, analysis, seen),
