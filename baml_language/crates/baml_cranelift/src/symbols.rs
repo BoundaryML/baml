@@ -191,6 +191,18 @@ pub(crate) struct NativeAbiRuntimeFuncs {
     pub async_drop: RuntimeCallSpec,
 }
 
+/// Constructs a C-ABI [`AbiParam`], attaching `uext` (`ArgumentExtension::Uext`)
+/// to `types::I8` (`bool`) parameters and returns so upper register bits are
+/// zero-extended across the C/Rust boundary (`NB-79`).
+#[inline]
+fn c_abi_param(ty: ir::Type) -> AbiParam {
+    if ty == types::I8 {
+        AbiParam::new(ty).uext()
+    } else {
+        AbiParam::new(ty)
+    }
+}
+
 impl RuntimeFuncs {
     /// Declares all `baml_rt_*` imports (and conditionally `baml_native_rt_*`
     /// async hooks) and their anchor stubs in `module`.
@@ -209,10 +221,10 @@ impl RuntimeFuncs {
         ) -> EmitResult<RuntimeCallSpec> {
             let mut sig = Signature::new(c_conv);
             for &p in params {
-                sig.params.push(AbiParam::new(p));
+                sig.params.push(c_abi_param(p));
             }
             for &r in rets {
-                sig.returns.push(AbiParam::new(r));
+                sig.returns.push(c_abi_param(r));
             }
             let rt_func_id = module.declare_function(name, Linkage::Import, &sig)?;
             let anchor_func_id = if needs_anchor {
@@ -968,11 +980,10 @@ impl CompiledSymbols {
             let needs_anchor = match &spec.abi {
                 Bep092CallAbi::BareScalar { params, ret } => {
                     for &k in params {
-                        sig.params.push(AbiParam::new(bep092_scalar_clif_type(k)));
+                        sig.params.push(c_abi_param(bep092_scalar_clif_type(k)));
                     }
                     if *ret != Bep092ScalarKind::Null {
-                        sig.returns
-                            .push(AbiParam::new(bep092_scalar_clif_type(*ret)));
+                        sig.returns.push(c_abi_param(bep092_scalar_clif_type(*ret)));
                     }
                     false
                 }

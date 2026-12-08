@@ -2381,6 +2381,11 @@ pub struct MachBufferFrameLayout {
     /// Offset from bottom of frame to FP (near top of frame). This
     /// allows reading the frame given only FP.
     pub frame_to_fp_offset: u32,
+    /// Size of incoming stack arguments for this function.
+    pub incoming_args_size: u32,
+    /// Size of incoming stack arguments after accounting for any tail calls
+    /// (`tail_args_size >= incoming_args_size`; difference is the prologue resize).
+    pub tail_args_size: u32,
     /// Offset from bottom of frame for each StackSlot,
     pub stackslots: SecondaryMap<ir::StackSlot, MachBufferStackSlot>,
 }

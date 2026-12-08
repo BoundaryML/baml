@@ -26,22 +26,23 @@ use bex2_abi::{
     PACK_DISPATCH_PROGRAM_NAME_PTR_OFFSET, PACK_DISPATCH_SIZE, PACK_DISPATCH_TARGET_COUNT_OFFSET,
     PACK_DISPATCH_TARGETS_PTR_OFFSET, PACK_MODE_LIBRARY, PACK_MODE_SINGLE, PACK_MODE_SUBCOMMANDS,
     PACK_TARGET_FUNC_INDEX_OFFSET, PACK_TARGET_SIZE, PACK_TARGET_SUBCOMMAND_LEN_OFFSET,
-    PACK_TARGET_SUBCOMMAND_PTR_OFFSET, SMOL_STRING_HEADER_OFFSET, SMOL_STRING_LEN_OFFSET,
-    SMOL_STRING_SIZE, SMOL_STRING_TEXT_OFFSET, STATIC_TABLES_CLASS_COUNT_OFFSET,
-    STATIC_TABLES_CLASS_SYMBOL_SLOTS_PTR_OFFSET, STATIC_TABLES_CLASSES_PTR_OFFSET,
-    STATIC_TABLES_ENUM_COUNT_OFFSET, STATIC_TABLES_ENUM_SYMBOL_SLOTS_PTR_OFFSET,
-    STATIC_TABLES_ENUMS_PTR_OFFSET, STATIC_TABLES_EXPORT_PATCH_COUNT_OFFSET,
-    STATIC_TABLES_EXPORT_PATCHES_PTR_OFFSET, STATIC_TABLES_FUNC_COUNT_OFFSET,
-    STATIC_TABLES_FUNCS_PTR_OFFSET, STATIC_TABLES_INTERFACE_COUNT_OFFSET,
-    STATIC_TABLES_INTERFACES_PTR_OFFSET, STATIC_TABLES_SIZE, STATIC_TABLES_STRING_COUNT_OFFSET,
-    STATIC_TABLES_STRINGS_PTR_OFFSET, STATIC_TABLES_TYPE_COUNT_OFFSET,
-    STATIC_TABLES_TYPES_PTR_OFFSET, STATIC_TABLES_VARIANT_COUNT_OFFSET,
-    STATIC_TABLES_VARIANTS_PTR_OFFSET, StaticClassDesc, StaticEnumDesc, StaticEnumVariantDesc,
-    StaticFieldDesc, StaticFuncDesc, StaticImplRuleDesc, StaticInterfaceDesc, StaticLangPackage,
-    StaticPackageDesc, StaticPackageKind, StaticProgramMetadata, StaticTypeDesc,
-    UNWIND_TABLE_ENTRIES_PTR_OFFSET, UNWIND_TABLE_ENTRY_COUNT_OFFSET, UNWIND_TABLE_SIZE,
+    PACK_TARGET_SUBCOMMAND_PTR_OFFSET, PANIC_BIT, SMOL_STRING_HEADER_OFFSET,
+    SMOL_STRING_LEN_OFFSET, SMOL_STRING_SIZE, SMOL_STRING_TEXT_OFFSET,
+    STATIC_TABLES_CLASS_COUNT_OFFSET, STATIC_TABLES_CLASS_SYMBOL_SLOTS_PTR_OFFSET,
+    STATIC_TABLES_CLASSES_PTR_OFFSET, STATIC_TABLES_ENUM_COUNT_OFFSET,
+    STATIC_TABLES_ENUM_SYMBOL_SLOTS_PTR_OFFSET, STATIC_TABLES_ENUMS_PTR_OFFSET,
+    STATIC_TABLES_EXPORT_PATCH_COUNT_OFFSET, STATIC_TABLES_EXPORT_PATCHES_PTR_OFFSET,
+    STATIC_TABLES_FUNC_COUNT_OFFSET, STATIC_TABLES_FUNCS_PTR_OFFSET,
+    STATIC_TABLES_INTERFACE_COUNT_OFFSET, STATIC_TABLES_INTERFACES_PTR_OFFSET, STATIC_TABLES_SIZE,
+    STATIC_TABLES_STRING_COUNT_OFFSET, STATIC_TABLES_STRINGS_PTR_OFFSET,
+    STATIC_TABLES_TYPE_COUNT_OFFSET, STATIC_TABLES_TYPES_PTR_OFFSET,
+    STATIC_TABLES_VARIANT_COUNT_OFFSET, STATIC_TABLES_VARIANTS_PTR_OFFSET, StaticClassDesc,
+    StaticEnumDesc, StaticEnumVariantDesc, StaticFieldDesc, StaticFuncDesc, StaticImplRuleDesc,
+    StaticInterfaceDesc, StaticLangPackage, StaticPackageDesc, StaticPackageKind,
+    StaticProgramMetadata, StaticTypeDesc, UNWIND_TABLE_ENTRIES_PTR_OFFSET,
+    UNWIND_TABLE_ENTRY_COUNT_OFFSET, UNWIND_TABLE_SIZE, truncate_class_tag,
 };
-use bex2_heap_types::{ObjectLayout, SmolStringObject};
+use bex2_heap_types::{ObjectLayout, SmolStringObject, TypeTag};
 use cranelift_module::{DataDescription, DataId, FuncId as ClFuncId, Linkage, Module};
 use rustc_hash::FxHashMap;
 
@@ -125,6 +126,19 @@ pub(crate) fn nominal_type_tag(tid: TypeDefId) -> u64 {
     (typetag::CLASS_BASE as u64) + u64::from(tid.raw())
 }
 
+/// Computes the boxed `Value` header word for an instance of class `tid`,
+/// carrying its truncated nominal class tag plus `IS_PANIC` when `is_panic`
+/// holds (single source of truth shared by `lower.rs` and `trampoline.rs`).
+#[inline]
+pub(crate) fn instance_value_header(tid: TypeDefId, is_panic: bool) -> u64 {
+    let trunc_tag = u64::from(truncate_class_tag(TypeTag::from_raw(nominal_type_tag(tid))).raw());
+    if is_panic {
+        trunc_tag | PANIC_BIT
+    } else {
+        trunc_tag
+    }
+}
+
 fn format_namespace_path(namespace: &[baml_base::Name]) -> Option<String> {
     if namespace.is_empty() {
         None
@@ -204,7 +218,10 @@ pub(crate) fn prepare_static_metadata(
                     .fields
                     .iter()
                     .map(|field| {
-                        let fty_key = runtime_ty_to_type_key(program, &field.ty);
+                        // Use `field.template` (not `field.ty`) so generic class
+                        // fields preserve `StaticTypeDesc::TypeArgRef(slot)` for
+                        // runtime generic JSON decoding (`NB-46`).
+                        let fty_key = template_to_type_key(program, &field.template);
                         let ty_idx = u32::try_from(reach.type_index(&fty_key))
                             .expect("field type index fits u32");
                         StaticFieldDesc {

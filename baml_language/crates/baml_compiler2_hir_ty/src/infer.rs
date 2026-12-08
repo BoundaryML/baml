@@ -3690,6 +3690,23 @@ impl<'db> InferenceContext<'db> {
                 Ty::error()
             }
         };
+        // Any expression whose resolved type is the uninhabited `never` type
+        // (e.g. a call to a `-> never` function like `baml.sys.panic`) cannot
+        // return normally, so control flow after it diverges — matching
+        // `return` and `throw` for flow-sensitive narrowing (`NB-134`).
+        // `Ty::error()` is `InferTy::Error`, not `InferTy::Never`, so parse/type
+        // errors never falsely diverge.
+        let resolved = self.table.resolve_completely(&ty);
+        let is_never = matches!(resolved.kind(), InferTy::Never)
+            || (matches!(resolved.kind(), InferTy::TypeAlias(_))
+                && matches!(
+                    self.resolve_structure_operand(&resolved, &mut FxHashSet::default())
+                        .kind(),
+                    InferTy::Never
+                ));
+        if is_never {
+            self.set_diverges(Diverges::Always);
+        }
         self.report_unspecialized_generic_method_value(body, expr, expected, &ty);
         self.result.type_of_expr.insert(expr, ty.clone());
         ty

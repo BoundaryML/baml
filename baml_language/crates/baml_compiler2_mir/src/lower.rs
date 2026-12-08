@@ -14650,6 +14650,15 @@ impl LoweringContext<'_, '_> {
                     // object every reader sees.
                     let ty = self.local_decl_ty(root_local);
                     (Place::Local(root_local), ty)
+                } else if self.is_default_receiver_root(expr_id, segments)
+                    && let Some(self_local) = self.self_local()
+                {
+                    // `default.<field>.<nested> = v` inside an interface default method.
+                    let place = self.value_place(self_local);
+                    let ty = self
+                        .path_root_ty(expr_id)
+                        .unwrap_or_else(|| self.local_decl_ty(self_local));
+                    (place, ty)
                 } else {
                     return Err(self.internal_error(
                         &format!(
@@ -14663,12 +14672,13 @@ impl LoweringContext<'_, '_> {
 
                 for (offset, seg) in segments[1..].iter().enumerate() {
                     let seg_idx = offset + 1;
+                    let is_last = seg_idx + 1 == segments.len();
                     if let Some((tn, class_type_args)) =
                         self.class_receiver_for_path_prefix(expr_id, seg_idx - 1, &current_ty)
                     {
                         let class = self.class_ref_of(&tn)?;
                         if let Some(slot) = self.class_field_slot(class, seg, &class_type_args) {
-                            if seg_idx + 1 == segments.len() {
+                            if is_last {
                                 current_place = Place::Field {
                                     base: Box::new(current_place),
                                     field: slot.index,
@@ -14690,6 +14700,44 @@ impl LoweringContext<'_, '_> {
                             ),
                             expr_id,
                         ));
+                    }
+                    // A non-final prefix segment of an assignment target is read, not
+                    // written (e.g. `self.output.x = 5` inside an interface default
+                    // method where `self` is `TypeVar(Self)` bounded by an interface
+                    // declaring field `output`). Project through virtual field access
+                    // into a temporary local, matching `lower_multi_segment_path_as_field_chain`.
+                    if !is_last
+                        && let Some((iface_tn, iface_type_args, iface_assoc)) =
+                            self.interface_receiver_for_path_prefix(expr_id, seg_idx - 1, seg)
+                    {
+                        let target_ty =
+                            self.path_segment_ty(expr_id, seg_idx).ok_or_else(|| {
+                                self.internal_error(
+                                    "the checker recorded no type for a path segment",
+                                    expr_id,
+                                )
+                            })?;
+                        let target_place = Place::local(self.checked_temp(target_ty.clone()));
+                        let base_local = match current_place.clone() {
+                            Place::Local(local) => local,
+                            place => {
+                                let local = self.checked_temp(current_ty.clone());
+                                self.assign_operand(Place::local(local), Operand::Copy(place));
+                                local
+                            }
+                        };
+                        if self.try_lower_interface_field_access(
+                            base_local,
+                            &iface_tn,
+                            &iface_type_args,
+                            &iface_assoc,
+                            seg,
+                            &target_place,
+                        ) {
+                            current_place = target_place;
+                            current_ty = target_ty;
+                            continue;
+                        }
                     }
                     // TIR rejects `.seg` assignment on every non-class base;
                     // see `lower_member_access`.

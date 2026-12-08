@@ -13,10 +13,12 @@
 use bex2_abi::{
     ANCHOR_SEGMENT_FP_OFFSET, ANCHOR_SEGMENT_PC_OFFSET, ANCHOR_SEGMENT_PREV_OFFSET,
     ANCHOR_SEGMENT_SIZE, ANCHOR_SEGMENT_SP_OFFSET, ANCHOR_SEGMENT_STOP_FP_OFFSET,
-    CLOSURE_CAPTURES_OFFSET, OS_WORKER_ANCHOR_HEAD_OFFSET, OS_WORKER_HAS_EXCEPTION_OFFSET,
-    TAG_OBJ_TYPE, VALUE_HEADER_OFFSET, VALUE_PAYLOAD_OFFSET, VALUE_SIZE, WORD_SIZE,
+    CLOSURE_CAPTURES_OFFSET, INSTANCE_SLOTS_OFFSET, INSTANCE_TYPE_ARGS_OFFSET,
+    OS_WORKER_ANCHOR_HEAD_OFFSET, OS_WORKER_HAS_EXCEPTION_OFFSET, RUST_INSTANCE_SLOTS_OFFSET,
+    RUST_INSTANCE_TYPE_ARGS_OFFSET, TAG_OBJ_TYPE, VALUE_HEADER_OFFSET, VALUE_PAYLOAD_OFFSET,
+    VALUE_SIZE, WORD_SIZE,
 };
-use bex2_heap_types::{TAG_TRUNC_CLASS, TruncatedTypeTag};
+use bex2_heap_types::TruncatedTypeTag;
 use cranelift_codegen::{
     ir::{self, InstBuilder, MemFlagsData, StackSlotData, StackSlotKind, condcodes::IntCC, types},
     isa::TargetFrontendConfig,
@@ -448,12 +450,12 @@ pub(crate) fn build_anchor_stub(
         builder.ins().store(mem, prev_fp, seg, off_fp);
         builder.ins().return_(&results);
 
-        // Defensive fallback when called outside any C->BAML AnchorSegment.
+        // Trap when called outside any C->BAML AnchorSegment (`NB-17`):
+        // calling a GC-capable runtime function unanchored would miss all
+        // stack roots in this frame.
         builder.switch_to_block(unanchored_bb);
         builder.seal_block(unanchored_bb);
-        let call2 = builder.ins().call(rt_ref, &params);
-        let results2: Vec<ir::Value> = builder.inst_results(call2).to_vec();
-        builder.ins().return_(&results2);
+        builder.ins().trap(ir::TrapCode::unwrap_user(1));
 
         builder.finalize(frontend_config);
     }
@@ -725,6 +727,115 @@ pub(crate) fn build_trampoline(
     func
 }
 
+/// How a class-hook adapter obtains the receiver's runtime type arguments.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HookSelfKind {
+    /// Hook does not take `self` as arg 0 (e.g. `FromJson`) or target type has
+    /// no instance type-argument prefix (e.g. an enum).
+    None,
+    /// `self` is a BAML `InstanceObject` whose `type_args` (`u16` at
+    /// `INSTANCE_TYPE_ARGS_OFFSET`) precede `slots: [SharedValue]` at
+    /// `INSTANCE_SLOTS_OFFSET` (16 bytes per `Value`).
+    BamlInstance,
+    /// `self` is a `RustInstanceObject` whose `type_args` (`u16` at
+    /// `RUST_INSTANCE_TYPE_ARGS_OFFSET`) precede `slots: [ThinPtr<TypeObject>]`
+    /// at `RUST_INSTANCE_SLOTS_OFFSET` (8 bytes per pointer).
+    RustInstance,
+}
+
+/// Pushes `type_arity` type-argument `(hdr, pay)` pairs onto `call_args`,
+/// reading directly from `self_ptr`'s inline prefix slots when the hook takes
+/// an instance receiver (`NB-25`), and falling back to `TypeKey::Unknown` only
+/// when out of bounds or uninitialized.
+fn push_hook_type_args(
+    builder: &mut FunctionBuilder<'_>,
+    self_kind: HookSelfKind,
+    self_ptr: Option<ir::Value>,
+    type_arity: usize,
+    unknown_ty_src: Option<(ir::GlobalValue, usize)>,
+    call_args: &mut Vec<ir::Value>,
+) {
+    let Some((types_gv, unknown_idx)) = unknown_ty_src else {
+        return;
+    };
+    let ty_hdr = builder
+        .ins()
+        .iconst(types::I64, i64::from(TAG_OBJ_TYPE.raw()));
+    let unknown_ptr = load_table_ptr(builder, types_gv, unknown_idx);
+    let mem = MemFlagsData::trusted();
+
+    let (ptr, count_off, is_boxed_slot) = match (self_kind, self_ptr) {
+        (HookSelfKind::BamlInstance, Some(ptr)) => (ptr, INSTANCE_TYPE_ARGS_OFFSET, true),
+        (HookSelfKind::RustInstance, Some(ptr)) => (ptr, RUST_INSTANCE_TYPE_ARGS_OFFSET, false),
+        _ => {
+            for _ in 0..type_arity {
+                call_args.push(ty_hdr);
+                call_args.push(unknown_ptr);
+            }
+            return;
+        }
+    };
+
+    let count16 = builder
+        .ins()
+        .load(types::I16, mem, ptr, i32::try_from(count_off).unwrap());
+    let count = builder.ins().uextend(types::I64, count16);
+    for i in 0..type_arity {
+        let in_bounds =
+            builder
+                .ins()
+                .icmp_imm_s(IntCC::UnsignedGreaterThan, count, i64::try_from(i).unwrap());
+        let load_bb = builder.create_block();
+        let fallback_bb = builder.create_block();
+        let merge_bb = builder.create_block();
+        builder.append_block_param(merge_bb, types::I64);
+        builder.append_block_param(merge_bb, types::I64);
+        builder
+            .ins()
+            .brif(in_bounds, load_bb, &[], fallback_bb, &[]);
+
+        builder.switch_to_block(load_bb);
+        builder.seal_block(load_bb);
+        let (slot_hdr, slot_pay) = if is_boxed_slot {
+            let slot_off = i32::try_from(INSTANCE_SLOTS_OFFSET + i * VALUE_SIZE).unwrap();
+            let hdr = builder.ins().load(
+                types::I64,
+                mem,
+                ptr,
+                slot_off + i32::try_from(VALUE_HEADER_OFFSET).unwrap(),
+            );
+            let pay = builder.ins().load(
+                types::I64,
+                mem,
+                ptr,
+                slot_off + i32::try_from(VALUE_PAYLOAD_OFFSET).unwrap(),
+            );
+            (hdr, pay)
+        } else {
+            let slot_off = i32::try_from(RUST_INSTANCE_SLOTS_OFFSET + i * WORD_SIZE).unwrap();
+            (ty_hdr, builder.ins().load(types::I64, mem, ptr, slot_off))
+        };
+        let has_pay = builder.ins().icmp_imm_s(IntCC::NotEqual, slot_pay, 0);
+        let eff_hdr = builder.ins().select(has_pay, slot_hdr, ty_hdr);
+        let eff_pay = builder.ins().select(has_pay, slot_pay, unknown_ptr);
+        builder
+            .ins()
+            .jump(merge_bb, &[eff_hdr.into(), eff_pay.into()]);
+
+        builder.switch_to_block(fallback_bb);
+        builder.seal_block(fallback_bb);
+        builder
+            .ins()
+            .jump(merge_bb, &[ty_hdr.into(), unknown_ptr.into()]);
+
+        builder.switch_to_block(merge_bb);
+        builder.seal_block(merge_bb);
+        let merged = builder.block_params(merge_bb);
+        call_args.push(merged[0]);
+        call_args.push(merged[1]);
+    }
+}
+
 /// Builds a unary C-ABI class hook adapter (`FromJsonFn`, `ToJsonFn`, or `ToStringFn`):
 /// `extern "C" fn(mutator, arg_hdr, arg_pay, out)`.
 ///
@@ -733,6 +844,7 @@ pub(crate) fn build_trampoline(
 pub(crate) fn build_unary_hook_adapter(
     adapter_cl_id: ClFuncId,
     callee_spec: &CompiledFuncSpec,
+    self_kind: HookSelfKind,
     reach: &ReachableSet,
     symbols: &CompiledSymbols,
     fb_ctx: &mut FunctionBuilderContext,
@@ -792,16 +904,14 @@ pub(crate) fn build_unary_hook_adapter(
         if callee_spec.is_closure {
             call_args.push(zero);
         }
-        if let Some((types_gv, unknown_idx)) = unknown_ty_src {
-            let ty_hdr = builder
-                .ins()
-                .iconst(types::I64, i64::from(TAG_OBJ_TYPE.raw()));
-            let ty_ptr = load_table_ptr(&mut builder, types_gv, unknown_idx);
-            for _ in 0..callee_spec.type_arity {
-                call_args.push(ty_hdr);
-                call_args.push(ty_ptr);
-            }
-        }
+        push_hook_type_args(
+            &mut builder,
+            self_kind,
+            Some(arg_pay),
+            callee_spec.type_arity,
+            unknown_ty_src,
+            &mut call_args,
+        );
         push_adapted_value_parts(
             &mut builder,
             callee_spec.param_abis[0],
@@ -848,6 +958,7 @@ pub(crate) fn build_unary_hook_adapter(
 pub(crate) fn build_eq_hook_adapter(
     adapter_cl_id: ClFuncId,
     callee_spec: &CompiledFuncSpec,
+    self_kind: HookSelfKind,
     reach: &ReachableSet,
     symbols: &CompiledSymbols,
     fb_ctx: &mut FunctionBuilderContext,
@@ -909,16 +1020,14 @@ pub(crate) fn build_eq_hook_adapter(
         if callee_spec.is_closure {
             call_args.push(zero);
         }
-        if let Some((types_gv, unknown_idx)) = unknown_ty_src {
-            let ty_hdr = builder
-                .ins()
-                .iconst(types::I64, i64::from(TAG_OBJ_TYPE.raw()));
-            let ty_ptr = load_table_ptr(&mut builder, types_gv, unknown_idx);
-            for _ in 0..callee_spec.type_arity {
-                call_args.push(ty_hdr);
-                call_args.push(ty_ptr);
-            }
-        }
+        push_hook_type_args(
+            &mut builder,
+            self_kind,
+            Some(lhs_pay),
+            callee_spec.type_arity,
+            unknown_ty_src,
+            &mut call_args,
+        );
         push_adapted_value_parts(
             &mut builder,
             callee_spec.param_abis[0],
@@ -969,9 +1078,12 @@ pub(crate) fn build_eq_hook_adapter(
 ///
 /// Validates `callee_spec.arity >= 1` and pads any extra defaulted parameters
 /// with `Value::OMITTED`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_cleanup_hook_adapter(
     adapter_cl_id: ClFuncId,
     callee_spec: &CompiledFuncSpec,
+    self_kind: HookSelfKind,
+    inst_hdr_bits: u64,
     reach: &ReachableSet,
     symbols: &CompiledSymbols,
     fb_ctx: &mut FunctionBuilderContext,
@@ -1020,9 +1132,9 @@ pub(crate) fn build_cleanup_hook_adapter(
         builder.ins().set_pinned_reg(mutator);
 
         let zero = builder.ins().iconst(types::I64, 0);
-        let inst_hdr = builder
-            .ins()
-            .iconst(types::I64, i64::try_from(TAG_TRUNC_CLASS.raw()).unwrap());
+        // Exact nominal class `Value` header including `IS_PANIC` (`NB-43`).
+        #[allow(clippy::cast_possible_wrap)]
+        let inst_hdr = builder.ins().iconst(types::I64, inst_hdr_bits as i64);
         let omitted_hdr = builder
             .ins()
             .iconst(types::I64, i64::from(TruncatedTypeTag::OMITTED.raw()));
@@ -1032,16 +1144,14 @@ pub(crate) fn build_cleanup_hook_adapter(
         if callee_spec.is_closure {
             call_args.push(zero);
         }
-        if let Some((types_gv, unknown_idx)) = unknown_ty_src {
-            let ty_hdr = builder
-                .ins()
-                .iconst(types::I64, i64::from(TAG_OBJ_TYPE.raw()));
-            let ty_ptr = load_table_ptr(&mut builder, types_gv, unknown_idx);
-            for _ in 0..callee_spec.type_arity {
-                call_args.push(ty_hdr);
-                call_args.push(ty_ptr);
-            }
-        }
+        push_hook_type_args(
+            &mut builder,
+            self_kind,
+            Some(obj_ptr),
+            callee_spec.type_arity,
+            unknown_ty_src,
+            &mut call_args,
+        );
         push_adapted_value_parts(
             &mut builder,
             callee_spec.param_abis[0],
