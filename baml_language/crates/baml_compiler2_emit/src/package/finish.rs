@@ -154,22 +154,32 @@ fn fill_interface_defaults<'db>(
             }
             let head = baml_compiler2_hir_ty::lower::interface_qualified_name(db, interface);
             if let Some(kind) = baml_compiler2_hir_ty::impls::structural_interface(db, &head) {
-                let native = baml_compiler2_hir_ty::callable::lang_function(
-                    db,
-                    baml_base::LangPackage::Baml,
-                    &[],
-                    kind.native_function(),
-                )
-                .expect("a structural interface has its native implementation");
-                let baml_compiler2_hir::loc::DeclRef::Source(native) = native else {
-                    unreachable!("a structural interface and its native body compile together");
-                };
+                let mut methods = Vec::with_capacity(kind.native_methods().len());
+                let mut method_ptrs = Vec::with_capacity(kind.native_methods().len());
+                for &(method_name, native_name) in kind.native_methods() {
+                    let native = baml_compiler2_hir_ty::callable::lang_function(
+                        db,
+                        baml_base::LangPackage::Baml,
+                        &[],
+                        native_name,
+                    )
+                    .expect("a structural interface has its native implementation");
+                    let baml_compiler2_hir::loc::DeclRef::Source(native) = native else {
+                        unreachable!("a structural interface and its native body compile together");
+                    };
+                    let name = baml_type::Name::new(method_name);
+                    methods.push((
+                        name.clone(),
+                        placed
+                            .get(native)
+                            .expect("the structural native implementation was compiled"),
+                    ));
+                    method_ptrs.push((name, bex_vm_types::HeapPtr::null()));
+                }
                 def.structural_default = Some(bex_vm_types::types::StructuralDefault {
                     kind,
-                    function: placed
-                        .get(native)
-                        .expect("the structural native implementation was compiled"),
-                    function_ptr: bex_vm_types::HeapPtr::null(),
+                    methods,
+                    method_ptrs,
                 });
             }
         }

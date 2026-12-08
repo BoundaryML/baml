@@ -966,7 +966,15 @@ impl Relocator<'_> {
                         default: m.default.map(|f| self.func(f)),
                     })
                     .collect(),
-                structural_default: i.structural_default.map(|(s, f)| (s, self.func(f))),
+                structural_default: i.structural_default.as_ref().map(|(s, methods)| {
+                    (
+                        *s,
+                        methods
+                            .iter()
+                            .map(|(m, f)| (m.clone(), self.func(*f)))
+                            .collect(),
+                    )
+                }),
             }),
             LocalTypeDecl::RecursiveTypeAlias { definition } => LocalTypeDecl::RecursiveTypeAlias {
                 definition: self.realized_ty(definition),

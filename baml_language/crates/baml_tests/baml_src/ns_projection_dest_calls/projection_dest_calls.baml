@@ -27,6 +27,7 @@ class PdcTag {
 
 implement baml.ops.Equals for PdcTag {
     function eq(self, other: Self) -> bool throws never { self.id == other.id }
+    function hash(self, state: baml.hash.Hasher) -> void throws never { self.id.hash(state) }
 }
 
 class PdcBoolBox {

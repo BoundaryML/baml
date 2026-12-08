@@ -173,6 +173,8 @@ pub struct ClosureObject {
     /// The body of the function, which reads its captures from this object.
     pub entry: EntryPoint,
     pub function: ThinPtr<RawFunctionObject>,
+    /// Lazily assigned unique identity id (`0` = unassigned) for GC-stable default hashing.
+    pub identity_id: ::core::sync::atomic::AtomicU64,
     /// `[generics ++ variable cells]`: `function.type_args.len()` type
     /// objects, then `function.capture_count` values that each point at a
     /// [`CellObject`].
@@ -185,6 +187,7 @@ pub union ClosureCapture {
     pub cell: ThinPtr<CellObject>,
 }
 const _: () = assert!(::core::mem::offset_of!(ClosureObject, entry) == 8);
+const _: () = assert!(::core::mem::offset_of!(ClosureObject, identity_id) == 24);
 
 // The length of the tail of these three is read from their function, which
 // may be gone when one of them is released. They own nothing, so releasing

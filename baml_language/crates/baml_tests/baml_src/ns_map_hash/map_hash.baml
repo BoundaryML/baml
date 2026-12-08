@@ -7,9 +7,7 @@ class Key {
             baml.sys.collect_garbage();
             self.id == other.id
         }
-    }
 
-    implements baml.Hash {
         function hash(self, state: baml.hash.Hasher) -> void throws never {
             baml.sys.collect_garbage();
             0.hash(state);
@@ -97,9 +95,7 @@ class MutatingKey {
             baml.sys.collect_garbage();
             self.id == other.id
         }
-    }
 
-    implements baml.Hash {
         function hash(self, state: baml.hash.Hasher) -> void throws never {
             if (self.mutation.clear_on_hash) {
                 self.mutation.clear_on_hash = false;
@@ -150,9 +146,7 @@ class Text {
             baml.sys.collect_garbage();
             self.value == other.value
         }
-    }
 
-    implements baml.Hash {
         function hash(self, state: baml.hash.Hasher) -> void throws never {
             self.value.hash(state);
         }

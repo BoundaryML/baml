@@ -487,8 +487,11 @@ pub(crate) fn prepare_static_metadata(
             .iter()
             .map(|m| {
                 let def_fid = m.default.or_else(|| {
-                    iface.structural_default.and_then(|(kind, fid)| {
-                        (m.name.as_str() == kind.primary_method()).then_some(fid)
+                    iface.structural_default.as_ref().and_then(|(_, methods)| {
+                        methods
+                            .iter()
+                            .find(|(n, _)| n == &m.name)
+                            .map(|(_, fid)| *fid)
                     })
                 });
                 def_fid.and_then(&mut intern_static_func)
@@ -612,7 +615,7 @@ pub(crate) fn prepare_static_metadata(
             field_count: u16::try_from(iface.fields.len()).expect("interface field_count fits u16"),
             assoc_count: u16::try_from(assoc_names.len()).expect("interface assoc_count fits u16"),
             assoc_names,
-            structural_default: iface.structural_default.map(|(kind, _)| kind),
+            structural_default: iface.structural_default.as_ref().map(|(kind, _)| *kind),
             method_names,
             default_fn_indices,
             impl_rules,
