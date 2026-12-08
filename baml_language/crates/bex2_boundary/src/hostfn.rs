@@ -46,23 +46,20 @@
 //!
 //! The call a host call names is the call running the code: the call whose
 //! task, or a task it spawned, calls the host function, whichever call
-//! created the closure. The runtime has no per-task call tag, so the library
-//! keeps one: the decoder tags a call's task when it reads its arguments
-//! ([`tag_running_call`]), and the scheduler's spawn hook gives every child
-//! its parent's tag. A task with no tag (none can call a host function
-//! today) falls back to the call that created the closure.
+//! created the closure. The call id is the task's embedder data (one word
+//! the runtime keeps per task and copies into every task it spawns): the
+//! decoder writes it into a call's task when it reads its arguments
+//! ([`tag_running_call`]). A task with no tag (zero; none can call a host
+//! function today) falls back to the call that created the closure.
 
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex, RwLock},
-};
+use std::sync::{Arc, Mutex, RwLock};
 
 use bex2_abi::{OSWorker, value_layout};
 use bex2_heap_types::{
     CalleeLayout, ClassObject, ClosureObject, EntryPoint, ObjectHeader, ObjectLayout,
     PackageObject, ThinPtr, Value,
 };
-use bex2_scheduler::{BexTask, Scheduler, TelemetryHooks};
+use bex2_scheduler::{BexTask, Scheduler};
 
 use crate::{
     decode::{Inputs, Reply, decode_reply},
@@ -476,64 +473,21 @@ fn capture(closure: Value, i: usize) -> Option<Value> {
     }
 }
 
-/// The call each task runs code for, by task slot address (see the module doc).
-static TAGS: Mutex<Option<HashMap<usize, u64>>> = Mutex::new(None);
-/// The scheduler the spawn hook is installed on (its address).
-static HOOKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-fn tags() -> std::sync::MutexGuard<'static, Option<HashMap<usize, u64>>> {
-    TAGS.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// The spawn hook: a child runs code for its parent's call.
-fn on_task_spawn(parent: *mut BexTask, child: *mut BexTask) {
-    let mut t = tags();
-    let map = t.get_or_insert_with(HashMap::new);
-    match map.get(&(parent as usize)).copied() {
-        Some(call) => {
-            map.insert(child as usize, call);
-        }
-        None => {
-            map.remove(&(child as usize));
-        }
-    }
-}
-
 /// Tags the task running on `cx` (a call's own task, when the decoder reads
-/// its arguments) as running code for `call`, and makes sure the spawn hook
-/// that passes the tag on to its children is installed.
+/// its arguments) as running code for `call`: the call id goes into the
+/// task's embedder data, which every task it spawns starts with. Call ids
+/// are never zero, the value of an untagged task.
 pub fn tag_running_call(cx: &mut Cx, call: u64) {
-    let task = current_task(cx);
-    if task.is_null() {
-        return;
-    }
-    let w = cx.worker();
-    let sched: Option<*const Scheduler> = Scheduler::from_worker(w).map(std::ptr::from_ref);
-    if let Some(s) = sched
-        && HOOKED.swap(s as usize, std::sync::atomic::Ordering::AcqRel) != s as usize
-    {
-        // Installing waits for a running collection to end: in the native
-        // state, so that collection does not wait for this worker.
-        let _native = w.native_guard();
-        // SAFETY: the scheduler outlives its workers.
-        unsafe { &*s }.set_telemetry_hooks(TelemetryHooks {
-            on_task_spawn: Some(on_task_spawn),
-            ..TelemetryHooks::default()
-        });
-    }
-    tags()
-        .get_or_insert_with(HashMap::new)
-        .insert(task as usize, call);
+    let w: *const OSWorker = cx.worker();
+    // SAFETY: this thread's live worker. Outside a task there is nothing to tag.
+    let _ = unsafe { bex2_scheduler::set_task_embedder_data(w, call) };
 }
 
 /// The call the task on `cx` runs code for, if tagged.
 fn running_call(cx: &mut Cx) -> Option<u64> {
-    let task = current_task(cx);
-    if task.is_null() {
-        return None;
-    }
-    tags().as_ref()?.get(&(task as usize)).copied()
+    let w: *const OSWorker = cx.worker();
+    // SAFETY: this thread's live worker.
+    unsafe { bex2_scheduler::task_embedder_data(w) }.filter(|&call| call != 0)
 }
 
 /// Raises the scheduler's cancellation exception in the task on `cx`.
