@@ -683,6 +683,22 @@ impl Enc<'_> {
                 self.leave();
                 r
             }
+            // A function type or a future is declared here (a host call's
+            // argument, a host function's or a function value's result): the
+            // handle is issued under it, as in the typed form, so the host
+            // can call it and pass it back. Under `unknown` it stays untyped.
+            Ty::Function(_) if is_callable(v) => {
+                self.out.put_u8(dyn_tag::HANDLE);
+                self.put_handle(v, Origin::Typed(ty.clone()))?;
+                self.out.put_u8(handle_kind::FUNCTION);
+                Ok(())
+            }
+            Ty::Future(..) if layout == Some(ObjectLayout::Future) => {
+                self.out.put_u8(dyn_tag::HANDLE);
+                self.put_handle(v, Origin::Typed(ty.clone()))?;
+                self.out.put_u8(handle_kind::FUTURE);
+                Ok(())
+            }
             _ => self.dynamic(v, depth),
         }
     }

@@ -162,7 +162,7 @@ pub fn decode_callable_arguments(
     {
         inputs.handles.open_call_host_values(inputs.call);
     }
-    let mut d = Decoder::new(inputs, cx, bytes, false, Shape::Callable(fn_ty.clone()));
+    let mut d = Decoder::new(inputs, cx, bytes, true, Shape::Callable(fn_ty.clone()));
     let mark = d.w().root_mark();
     let r = (|| {
         let count = d.r.u32()? as usize;
@@ -216,13 +216,7 @@ pub fn decode_reply(
     if needs_deep_stack(bytes) {
         return on_deep_stack(|| decode_reply(inputs, cx, fn_ty, status, bytes));
     }
-    let mut d = Decoder::new(
-        inputs,
-        cx,
-        bytes,
-        false,
-        Shape::Reply(status, fn_ty.clone()),
-    );
+    let mut d = Decoder::new(inputs, cx, bytes, true, Shape::Reply(status, fn_ty.clone()));
     let r = (|| match status {
         REPLY_RETURNED => d.reply_value(&fn_ty.ret).map(Reply::Returned),
         REPLY_THREW => {
@@ -1013,6 +1007,29 @@ impl<'a, 'c> Decoder<'a, 'c> {
                     entries.push((k, v));
                 }
                 Ok(Dyn::Map(entries))
+            }
+            // A function type or a future is declared here (a host
+            // function's result, an argument of a call through a function
+            // value): a handle is checked against it as in the typed form,
+            // and a host function is made under it.
+            Ty::Function(_) | Ty::Future(..) if next == Some(dyn_tag::HANDLE) => {
+                self.enter(depth)?;
+                let _ = self.r.u8()?;
+                let d = if matches!(ty, Ty::Function(_)) {
+                    self.read_typed_handle(ty, HKind::Function, "function value")?
+                } else {
+                    self.read_typed_handle(ty, HKind::Future, "future")?
+                };
+                let kind = self.r.u8()?;
+                if kind > handle_kind::OBJECT {
+                    return Err(format!("invalid handle kind {kind}"));
+                }
+                Ok(d)
+            }
+            Ty::Function(fn_ty) if next == Some(dyn_tag::HOST_FUNCTION) => {
+                self.enter(depth)?;
+                let _ = self.r.u8()?;
+                self.read_host_fn(Some(fn_ty))
             }
             _ => self.read_dyn(depth),
         }
@@ -2018,20 +2035,10 @@ fn handle_kind_of(v: Value) -> HKind {
 /// function value or future anywhere in it (every host answer is checked
 /// against it).
 fn fn_ty_exact(f: &FnTy) -> bool {
-    fn exact(t: &Ty) -> bool {
-        match t {
-            Ty::Erased
-            | Ty::Projection(..)
-            | Ty::TypeParam(_)
-            | Ty::Function(_)
-            | Ty::Future(..) => false,
-            Ty::List(t) | Ty::Optional(t) => exact(t),
-            Ty::Map(k, v) => exact(k) && exact(v),
-            Ty::Tuple(ts) | Ty::Union(ts) | Ty::Generic(_, ts) => ts.iter().all(exact),
-            _ => true,
-        }
-    }
-    f.params.iter().all(exact) && exact(&f.ret) && exact(&f.throws)
+    // A function type or a future inside is checked as a handle issued
+    // under that type (or a host function made under it), so only type
+    // parameters and erased types are left that cannot be checked.
+    f.exact()
 }
 
 // ----------------------------------------------------------------------------

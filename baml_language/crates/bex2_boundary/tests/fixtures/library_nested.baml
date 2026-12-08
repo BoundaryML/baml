@@ -106,3 +106,42 @@ function count_records(r: baml.csv.Reader) -> int {
     }
     n
 }
+
+// Function types with function types in their own signature (as in the
+// shared fixture `function_calls`, `ns_host_callable_tests`).
+
+/// A host callback handed a BAML closure, which it may call.
+function hof(cb: (f: (x: int) -> int throws never) -> int) -> int {
+    cb((x: int) -> int { x + 1 })
+}
+
+/// A host factory returns a host function that BAML then calls.
+function call_returned_callback(factory: () -> ((int) -> string throws never) throws never, x: int) -> string {
+    let callback = factory();
+    callback(x)
+}
+
+function call_returned_callback_in_list(
+    factory: () -> (((int) -> string throws never)[]) throws never,
+    x: int,
+) -> string {
+    let callbacks = factory();
+    let first = callbacks[0];
+    first(x)
+}
+
+/// Two levels: the host callback gets a BAML function that takes a function.
+function hof2(cb: (g: (f: (x: int) -> int throws never) -> int throws never) -> int throws never) -> int {
+    cb((f: (x: int) -> int throws never) -> int { f(10) + 1 })
+}
+
+/// One closure passed twice in one host call: one handle.
+function hof_twice(cb: (f: (x: int) -> int throws never, g: (x: int) -> int throws never) -> int throws never) -> int {
+    let h = (x: int) -> int { x + 1 };
+    cb(h, h)
+}
+
+/// A function value whose parameter is a function, returned to the host.
+function make_applier() -> (f: (x: int) -> int throws never, x: int) -> int throws never {
+    (f: (x: int) -> int throws never, x: int) -> int { f(x) * 2 }
+}

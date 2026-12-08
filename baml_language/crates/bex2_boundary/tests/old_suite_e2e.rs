@@ -3588,12 +3588,20 @@ fn shared_function_values_are_checked_against_their_types() {
         target_arch = "aarch64",
         all(target_arch = "x86_64", not(windows))
     )) {
-        // A host function where the function type is not exact (its parameter
-        // is itself a function).
-        refused(
-            h.sync("apply_hof", &host_fn_arg(W::new(), 600).bytes()),
-            "exact",
-        );
+        // A host function whose function type has a function in it: the
+        // function value it receives is issued under that type (accepted).
+        let hh = Arc::clone(&h);
+        h.add_host_fn(600, move |args| {
+            // One argument: tag 12, the handle, kind 0 (a function).
+            assert_eq!((args[4], args[13]), (12, 0), "{args:?}");
+            assert_eq!(
+                hh.release(u64::from_le_bytes(args[5..13].try_into().unwrap())),
+                OK
+            );
+            Some((0, W::new().u8(2).i64(7).bytes()))
+        });
+        let r = h.run("apply_hof", &host_fn_arg(W::new(), 600).bytes());
+        assert_eq!(r, (RETURNED, 7i64.to_le_bytes().to_vec()), "{}", text(&r));
         // A reply of the wrong type is never given to BAML code (a catch-all
         // arm would read it as the declared type): a contract violation.
         h.add_host_fn(601, |_| Some((0, W::new().u8(4).str("not an int").bytes())));

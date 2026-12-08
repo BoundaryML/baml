@@ -4458,6 +4458,7 @@ fn function_values_inside_values() {
     for x in [scale, plus, times, inc, fut, first, second, untyped] {
         assert_eq!(h.release(x), OK);
     }
+    function_types_with_functions_inside(&h);
     futures_inside_values(&h);
     csv_reader_with_an_on_skip_callback(&h);
     // One test for all of it: this host's handle count ends where it began,
@@ -4556,6 +4557,131 @@ fn csv_reader_with_an_on_skip_callback(h: &Host) {
     );
     assert_eq!(skipped.load(Ordering::SeqCst), 1);
     for x in [state, on_skip] {
+        assert_eq!(h.release(x), OK);
+    }
+}
+
+/// The handle in a host call's argument `i` (tag 12, a function).
+fn host_fn_handle_arg(args: &[u8], i: usize) -> u64 {
+    let mut rd = Rd(&args[4..]);
+    let mut h = 0;
+    for _ in 0..=i {
+        assert_eq!(rd.u8(), 12, "a self-describing handle");
+        h = rd.u64();
+        assert_eq!(rd.u8(), 0, "handle kind: function");
+    }
+    h
+}
+
+/// Function types with function types in their own signature: a host
+/// callback handed a BAML closure calls it (one and two levels in); a host
+/// factory returns a host function that BAML calls, alone and in a list; a
+/// host function goes to a BAML function value whose parameter is a
+/// function; one closure passed twice is one handle.
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+fn function_types_with_functions_inside(h: &Arc<Host>) {
+    // `describe`: these signatures are exact now.
+    let hof = h.func_json(h.id("hof")).clone();
+    assert_eq!(hof["params"][0]["type"]["exact"], true, "{hof}");
+    let (plus, times) = {
+        let r = h.sync("make_fns", &int_arg(2));
+        let mut rd = returned(&r);
+        assert_eq!(rd.u32(), 2);
+        (rd.u64(), rd.u64())
+    };
+    // `hof`: the host is handed the closure `x + 1`, calls it, gives it back.
+    let hh = Arc::clone(h);
+    h.add_host_fn(980, move |args| {
+        let f = host_fn_handle_arg(args, 0);
+        let r = hh.call_value_sync(f, &dyn_ints(&[41]), 0);
+        assert_eq!(hh.release(f), OK);
+        Some((0, r.1))
+    });
+    assert_eq!(
+        h.run("hof", &host_fn_arg(W::new(), 980).bytes()),
+        (RETURNED, i64b(42))
+    );
+    // Two levels: `g` takes a function; the host passes it `plus` (x + 2).
+    let hh = Arc::clone(h);
+    h.add_host_fn(985, move |args| {
+        let g = host_fn_handle_arg(args, 0);
+        let r = hh.call_value_sync(g, &W::new().u32(1).u8(12).u64(plus).u8(0).bytes(), 0);
+        assert_eq!(hh.release(g), OK);
+        Some((0, r.1))
+    });
+    assert_eq!(
+        h.run("hof2", &host_fn_arg(W::new(), 985).bytes()),
+        (RETURNED, i64b(13))
+    );
+    // One closure twice in one host call: one id, counted twice.
+    let hh = Arc::clone(h);
+    h.add_host_fn(986, move |args| {
+        let (a, b) = (host_fn_handle_arg(args, 0), host_fn_handle_arg(args, 1));
+        assert_eq!(a, b, "one object, one id");
+        let r = hh.call_value_sync(a, &dyn_ints(&[1]), 0);
+        assert_eq!(hh.release(a), OK);
+        assert_eq!(hh.release(b), OK);
+        Some((0, r.1))
+    });
+    assert_eq!(
+        h.run("hof_twice", &host_fn_arg(W::new(), 986).bytes()),
+        (RETURNED, i64b(2))
+    );
+    // A host factory returns a host function (tag 15), alone and in a list.
+    h.add_host_fn(981, |_| Some((0, W::new().u8(15).u64(982).bytes())));
+    h.add_host_fn(982, |args| {
+        Some((
+            0,
+            W::new()
+                .u8(4)
+                .str(&format!("n={}", host_int_arg(args)))
+                .bytes(),
+        ))
+    });
+    assert_eq!(
+        h.run(
+            "call_returned_callback",
+            &host_fn_arg(W::new(), 981).arg().i64(5).bytes()
+        ),
+        (RETURNED, strb("n=5"))
+    );
+    h.add_host_fn(983, |_| {
+        Some((0, W::new().u8(7).u32(1).u8(15).u64(984).bytes()))
+    });
+    h.add_host_fn(984, |args| {
+        Some((
+            0,
+            W::new()
+                .u8(4)
+                .str(&format!("first {}", host_int_arg(args)))
+                .bytes(),
+        ))
+    });
+    assert_eq!(
+        h.run(
+            "call_returned_callback_in_list",
+            &host_fn_arg(W::new(), 983).arg().i64(5).bytes()
+        ),
+        (RETURNED, strb("first 5"))
+    );
+    // A host function as an argument of a call through a function value
+    // whose parameter is a function: `f(x) * 2` with `f = x * 3`.
+    h.add_host_fn(987, |args| Some((0, dyn_int(host_int_arg(args) * 3))));
+    let applier = h.handle_from("make_applier", &[]);
+    let c = h.call_value(
+        applier,
+        &W::new().u32(2).u8(15).u64(987).u8(2).i64(5).bytes(),
+        0,
+    );
+    assert_eq!(h.wait(c, Duration::from_secs(60)), (RETURNED, dyn_int(30)));
+    // A function value where no function type is declared (`unknown`) is
+    // still refused.
+    let r = h.sync(
+        "echo_any",
+        &W::new().arg().u8(12).u64(applier).u8(0).bytes(),
+    );
+    assert_eq!(r.0, REFUSED, "{}", text(&r));
+    for x in [plus, times, applier] {
         assert_eq!(h.release(x), OK);
     }
 }

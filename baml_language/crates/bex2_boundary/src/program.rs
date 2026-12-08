@@ -272,8 +272,9 @@ pub struct FnTy {
 
 impl FnTy {
     /// Every type in it can be checked at run time (no type parameter,
-    /// function value, future, erased or `reflect.Type` type anywhere), so a
-    /// host function or a function handle is accepted there (`"exact"` in
+    /// erased or `reflect.Type` type anywhere; a function type or a future
+    /// in it is checked as a handle issued under that type, at any depth), so
+    /// a host function or a function handle is accepted there (`"exact"` in
     /// `describe`).
     pub fn exact(&self) -> bool {
         self.params.iter().all(checkable) && checkable(&self.ret) && checkable(&self.throws)
@@ -283,12 +284,9 @@ impl FnTy {
 /// See [`FnTy::exact`].
 fn checkable(t: &Ty) -> bool {
     match t {
-        Ty::Function(_)
-        | Ty::Future(..)
-        | Ty::TypeParam(_)
-        | Ty::Erased
-        | Ty::Projection(..)
-        | Ty::Type => false,
+        Ty::Function(f) => f.exact(),
+        Ty::Future(v, e) => checkable(v) && checkable(e),
+        Ty::TypeParam(_) | Ty::Erased | Ty::Projection(..) | Ty::Type => false,
         Ty::List(i) | Ty::Optional(i) => checkable(i),
         Ty::Map(k, v) => checkable(k) && checkable(v),
         Ty::Tuple(ts) | Ty::Union(ts) | Ty::Generic(_, ts) => ts.iter().all(checkable),
@@ -2121,10 +2119,25 @@ mod tests {
         };
         assert!(f(vec![Ty::Int], Ty::List(Box::new(Ty::String))).exact());
         assert!(!f(vec![Ty::TypeParam(0)], Ty::Int).exact());
+        // A future or a function type inside is checked as a typed handle.
         assert!(
-            !f(
+            f(
                 vec![Ty::Int],
                 Ty::Future(Box::new(Ty::Int), Box::new(Ty::Never))
+            )
+            .exact()
+        );
+        assert!(
+            f(
+                vec![Ty::Function(Box::new(f(vec![Ty::Int], Ty::Int)))],
+                Ty::Int
+            )
+            .exact()
+        );
+        assert!(
+            !f(
+                vec![Ty::Function(Box::new(f(vec![Ty::TypeParam(0)], Ty::Int)))],
+                Ty::Int
             )
             .exact()
         );
