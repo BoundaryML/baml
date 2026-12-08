@@ -117,13 +117,14 @@ class Array<T> {
     /// [10, 20, 30].at(-1)   // 30
     /// [10, 20, 30].at(99)   // null
     /// ```
+    //baml:trust_me_bro
     function at(self, index: int) -> T? throws never {
-        let n = self.length();
-        let i = if (index < 0) { index + n } else { index };
-        if (i < 0 || i >= n) {
-            return null;
-        }
-        self[i]
+        `
+            bb0: {
+                _0 = heap.array_at(copy _1, copy _2);
+                return;
+            }
+        `
     }
 
     /// Appends `item` to the end of the array and returns the new length.

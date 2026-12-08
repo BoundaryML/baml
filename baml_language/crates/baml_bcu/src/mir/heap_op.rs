@@ -357,6 +357,7 @@ define_heap_ops! {
 
     group Array {
         pure               ArrayIsPrimitive   = array_is_primitive(arr);
+        pure               ArrayAt            = array_at(arr, idx);
         alloc              ArrayConcat        = array_concat(arr, other);
         alloc              ArrayReverse       = array_reverse(arr);
         alloc              ArraySlice         = array_slice(arr, start, end);
@@ -555,7 +556,8 @@ impl InlineHeapOp {
                     leaks_contents: false,
                 })
             }
-            Self::InPlaceMut(InPlaceMutHeapOp::ArrayPop | InPlaceMutHeapOp::ArrayRemoveAt) => {
+            Self::Pure(PureHeapOp::ArrayAt)
+            | Self::InPlaceMut(InPlaceMutHeapOp::ArrayPop | InPlaceMutHeapOp::ArrayRemoveAt) => {
                 Some(HeapEscapeEffect {
                     keeps: &[],
                     returns: HeapEscapeReturn::Element,

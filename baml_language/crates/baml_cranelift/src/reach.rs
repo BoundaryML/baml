@@ -2359,6 +2359,7 @@ impl<'a> ReachState<'a> {
                 PureHeapOp::StringLen
                 | PureHeapOp::StringByteLen
                 | PureHeapOp::ArrayIsPrimitive
+                | PureHeapOp::ArrayAt
                 | PureHeapOp::FutureId
                 | PureHeapOp::CancelTokenIsCancelled
                 | PureHeapOp::SemaphoreCapacity

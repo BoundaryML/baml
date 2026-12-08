@@ -878,6 +878,13 @@ impl OSWorker {
         unsafe { Value::object(TAG_OBJ_TUPLE, tup.cast::<Object>()) }
     }
 
+    /// Allocates a `TupleObject` with per-slot [`TypeObject`]s, returned as a [`Value`].
+    #[inline]
+    pub fn alloc_tuple_typed_val(&mut self, elems: &[(ThinPtr<TypeObject>, Value)]) -> Value {
+        let tup = self.alloc_tuple_typed(elems);
+        unsafe { Value::object(TAG_OBJ_TUPLE, tup.cast::<Object>()) }
+    }
+
     /// Allocates a `CellObject` holding `val`, returned as a [`Value`].
     #[inline]
     pub fn alloc_cell_val(&mut self, val: Value) -> Value {

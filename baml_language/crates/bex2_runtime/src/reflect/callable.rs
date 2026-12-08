@@ -478,15 +478,32 @@ pub unsafe extern "C" fn baml_rt_call_any_prepare(
         }
     };
 
-    let Some(provided) = read_string_map_entries(args_val) else {
+    let mark = w.root_mark();
+    let r_prefix = info.prefix_arg.map(|v| w.push_root(v));
+    let r_bound_tas: Vec<usize> = info
+        .bound_type_args
+        .iter()
+        .map(|&tptr| {
+            let tv = unsafe { Value::object(bex2_abi::TAG_OBJ_TYPE, tptr.cast::<Object>()) };
+            w.push_root(tv)
+        })
+        .collect();
+    let Some(provided) = read_string_map_entries(w, args_val) else {
+        w.pop_roots_to(mark);
         throw_user_panic(
             w,
             "reflect.call_any expects a map<string, unknown> argument",
         );
         return std::ptr::null();
     };
-
-    let mark = w.root_mark();
+    let mut info = info;
+    if let Some(rp) = r_prefix {
+        info.prefix_arg = Some(w.get_root(rp));
+    }
+    for (slot, &rt) in info.bound_type_args.iter_mut().zip(&r_bound_tas) {
+        let raw = bex2_abi::value_as_raw_ptr(w.get_root(rt));
+        *slot = unsafe { ThinPtr::<TypeObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
+    }
     let mut final_args: Vec<Value> = Vec::with_capacity(info.params.len() + 1);
     if let Some(prefix) = info.prefix_arg {
         final_args.push(prefix);
