@@ -4,14 +4,12 @@
 //! [`HostRegistry::install`] / `uninstall`, implements [`HostSink`] and
 //! answers [`ReplySlot`]s; the decoder calls [`new_host_closure`].
 //!
-//! A host function passed as an argument becomes a BAML closure laid out
-//! as `bex2_scheduler::alloc_rust_task_closure` lays one out, but entered
-//! through the library's own `host_closure_trampoline` (aarch64 and x86-64
-//! System V): like the runtime's closure trampoline it pushes a sentinel
-//! anchor segment and reloads the pinned worker register, and it also
-//! records the compiled caller's frame in the enclosing segment, so a
-//! collection while the host function waits walks that frame correctly.
-//! Its body is [`host_fn_entry`]. Its captures are the host function id, the declared signature's index, the
+//! A host function passed as an argument becomes a BAML closure made by
+//! `bex2_scheduler::alloc_rust_task_closure`, with [`host_fn_entry`] as its
+//! body. The runtime's closure trampoline enters it: it records the
+//! compiled caller's frame (so a collection while the host function waits
+//! walks that frame), pushes a sentinel anchor segment so walks stop before
+//! the Rust frames, and reloads the pinned worker register. Its captures are the host function id, the declared signature's index, the
 //! creating call's id, and a drop notice (a Rust-backed object whose payload
 //! posts `HOST_FN_DROPPED` when the collector frees the closure, see
 //! `hostvalue::HostFnNotice`). Compiled code calls it like any closure.
@@ -56,8 +54,7 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use bex2_abi::{OSWorker, value_layout};
 use bex2_heap_types::{
-    CalleeLayout, ClassObject, ClosureObject, EntryPoint, ObjectHeader, ObjectLayout,
-    PackageObject, ThinPtr, Value,
+    ClassObject, ClosureObject, ObjectHeader, ObjectLayout, PackageObject, ThinPtr, Value,
 };
 use bex2_scheduler::{BexTask, Scheduler};
 
@@ -272,189 +269,20 @@ pub fn new_host_closure(
         });
         i as i64
     };
-    // The notice is rooted by `alloc_closure_from_values`, which roots its
+    // The notice is rooted by the closure allocation, which roots its
     // captures across its own allocation; nothing allocates in between.
     let notice = hostvalue::new_host_fn_notice(cx, call, host_fn);
     let caps = [
-        // Slot 0 as `alloc_rust_task_closure` lays it out (its target);
-        // unused: the entry calls the body directly.
-        Value::int(0),
         Value::int(host_fn as i64),
         Value::int(sig),
         Value::int(call as i64),
         notice,
     ];
-    // SAFETY: a static entry with the closure trampoline convention.
-    let entry = unsafe {
-        EntryPoint::from_ptr(
-            std::ptr::NonNull::new(host_closure_trampoline as *const () as *mut u8)
-                .ok_or("null entry")?,
-        )
-    };
-    // SAFETY: a running worker; the captures are live values.
-    Ok(unsafe {
-        cx.worker()
-            .alloc_closure_from_values(entry, None, CalleeLayout::EMPTY, &[], &caps)
-    })
-}
-
-/// The entry of a host function's closure, called by compiled code like any
-/// closure (`x0` worker, `x1` args, `x2` argc, `x3` out, `x4`/`x5` type
-/// arguments). It is `bex2_rust_closure_trampoline` plus what compiled
-/// closure entries do (`baml_cranelift` `push_anchor_segment`): when the
-/// enclosing anchor segment records no runtime call (`anchor_fp == 0`), it
-/// records the compiled caller's frame there (its `sp`, return address and
-/// `fp`), so a collection while this task waits for the host still walks
-/// the caller's frames and updates the values in them; it clears them again
-/// on return. Then it pushes a sentinel segment so walks stop before the
-/// Rust frames below, calls [`host_fn_entry`], and sets `x21` to the live
-/// worker it returns (the task may have moved).
-#[cfg(target_arch = "aarch64")]
-#[unsafe(naked)]
-unsafe extern "C" fn host_closure_trampoline(
-    _worker: *mut OSWorker,
-    _args: *const Value,
-    _argc: usize,
-    _out: *mut Value,
-    _type_args: *const Value,
-    _ntypeargs: usize,
-) {
-    use bex2_abi::OS_WORKER_ANCHOR_HEAD_OFFSET;
-    use bex2_heap::{ANCHOR_SEGMENT_FP_OFFSET, ANCHOR_SEGMENT_PC_OFFSET, ANCHOR_SEGMENT_SP_OFFSET};
-    core::arch::naked_asm!(
-        "sub sp, sp, #80",
-        "stp x29, x30, [sp, #0]",
-        "mov x29, sp",
-        "str x19, [sp, #64]",
-        "mov x19, xzr",
-        // The enclosing segment: record the compiled caller's frame unless a
-        // runtime call is recorded there already.
-        "ldr x9, [x0, #{HEAD}]",
-        "cbz x9, 2f",
-        "ldr x10, [x9, #{AFP}]",
-        "cbnz x10, 2f",
-        "add x10, x29, #80",
-        "str x10, [x9, #{ASP}]",
-        "ldr x10, [x29, #8]",
-        "str x10, [x9, #{APC}]",
-        "ldr x10, [x29, #0]",
-        "str x10, [x9, #{AFP}]",
-        "mov x19, x9",
-        "2:",
-        // A sentinel segment (stop_fp = our frame, no anchor).
-        "ldr x9, [x0, #{HEAD}]",
-        "str x9, [sp, #16]",
-        "str x29, [sp, #24]",
-        "stp xzr, xzr, [sp, #32]",
-        "str xzr, [sp, #48]",
-        "add x9, sp, #16",
-        "str x9, [x0, #{HEAD}]",
-        "bl {body}",
-        // The body returns the live worker.
-        "mov x21, x0",
-        "ldr x9, [sp, #16]",
-        "str x9, [x21, #{HEAD}]",
-        "cbz x19, 3f",
-        "str xzr, [x19, #{ASP}]",
-        "str xzr, [x19, #{APC}]",
-        "str xzr, [x19, #{AFP}]",
-        "3:",
-        "ldr x19, [sp, #64]",
-        "ldp x29, x30, [sp, #0]",
-        "add sp, sp, #80",
-        "ret",
-        HEAD = const OS_WORKER_ANCHOR_HEAD_OFFSET,
-        ASP = const ANCHOR_SEGMENT_SP_OFFSET,
-        APC = const ANCHOR_SEGMENT_PC_OFFSET,
-        AFP = const ANCHOR_SEGMENT_FP_OFFSET,
-        body = sym host_fn_entry,
-    );
-}
-
-/// The x86-64 System V form of the entry above (`rdi` worker, `rsi` args,
-/// `rdx` argc, `rcx` out, `r8`/`r9` type arguments), with the same frame
-/// layout as `bex2_rust_closure_trampoline`'s x86-64 shim: it records the
-/// compiled caller's frame in the enclosing segment when that records no
-/// runtime call (`sp` = our `rbp + 16`, the return address, the caller's
-/// `rbp`), pushes a sentinel segment with `stop_fp` = our `rbp`, calls
-/// [`host_fn_entry`] and sets `r15` to the live worker it returns.
-#[cfg(all(target_arch = "x86_64", not(windows)))]
-#[unsafe(naked)]
-unsafe extern "C" fn host_closure_trampoline(
-    _worker: *mut OSWorker,
-    _args: *const Value,
-    _argc: usize,
-    _out: *mut Value,
-    _type_args: *const Value,
-    _ntypeargs: usize,
-) {
-    use bex2_abi::OS_WORKER_ANCHOR_HEAD_OFFSET;
-    use bex2_heap::{ANCHOR_SEGMENT_FP_OFFSET, ANCHOR_SEGMENT_PC_OFFSET, ANCHOR_SEGMENT_SP_OFFSET};
-    core::arch::naked_asm!(
-        "push rbp",
-        "mov rbp, rsp",
-        // rbx remembers the enclosing segment we wrote to (0: none).
-        "push rbx",
-        // The 40-byte sentinel segment; the stack stays 16-byte aligned.
-        "sub rsp, 40",
-        "xor ebx, ebx",
-        "mov r10, [rdi + {HEAD}]",
-        "test r10, r10",
-        "jz 2f",
-        "mov r11, [r10 + {AFP}]",
-        "test r11, r11",
-        "jnz 2f",
-        "lea r11, [rbp + 16]",
-        "mov [r10 + {ASP}], r11",
-        "mov r11, [rbp + 8]",
-        "mov [r10 + {APC}], r11",
-        "mov r11, [rbp]",
-        "mov [r10 + {AFP}], r11",
-        "mov rbx, r10",
-        "2:",
-        "mov r10, [rdi + {HEAD}]",
-        "mov [rsp + 0], r10",
-        "mov [rsp + 8], rbp",
-        "mov qword ptr [rsp + 16], 0",
-        "mov qword ptr [rsp + 24], 0",
-        "mov qword ptr [rsp + 32], 0",
-        "mov [rdi + {HEAD}], rsp",
-        "call {body}",
-        // The body returns the live worker.
-        "mov r15, rax",
-        "mov r10, [rsp + 0]",
-        "mov [r15 + {HEAD}], r10",
-        "test rbx, rbx",
-        "jz 3f",
-        "mov qword ptr [rbx + {ASP}], 0",
-        "mov qword ptr [rbx + {APC}], 0",
-        "mov qword ptr [rbx + {AFP}], 0",
-        "3:",
-        "add rsp, 40",
-        "pop rbx",
-        "pop rbp",
-        "ret",
-        HEAD = const OS_WORKER_ANCHOR_HEAD_OFFSET,
-        ASP = const ANCHOR_SEGMENT_SP_OFFSET,
-        APC = const ANCHOR_SEGMENT_PC_OFFSET,
-        AFP = const ANCHOR_SEGMENT_FP_OFFSET,
-        body = sym host_fn_entry,
-    );
-}
-
-/// Without task switching a host function cannot wait (the decoder refuses
-/// host functions on such targets); this only keeps the entry defined.
-#[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
-unsafe extern "C" fn host_closure_trampoline(
-    worker: *mut OSWorker,
-    args: *const Value,
-    argc: usize,
-    out: *mut Value,
-    _type_args: *const Value,
-    _ntypeargs: usize,
-) {
-    // SAFETY: forwarded closure-call arguments.
-    let _ = unsafe { host_fn_entry(worker, args, argc, out) };
+    Ok(bex2_scheduler::alloc_rust_task_closure(
+        cx.worker(),
+        host_fn_entry,
+        &caps,
+    ))
 }
 
 /// Capture `i` (after the trampoline address) of a Rust task closure.
