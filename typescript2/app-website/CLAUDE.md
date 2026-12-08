@@ -35,6 +35,9 @@ npm run format:fix # Fix formatting issues with Biome
     (`components/home/page-shell.tsx`) for the homepage's nav and footer. The nav's Platform menu
     (`components/home/nav-menu.tsx`) links the homepage, /adopt, the blog, /podcast and
     /who-are-we, and the bar links /pricing; the footer links only the blog
+  - `/(aiesyd26)` - The AI Engineer Sydney 2026 workshop's question board (`/aiesyd26/ask`, short
+    link `/ask`), with its own root layout styled like the workshop guide (`public/aiesyd26.html`,
+    built in BoundaryML/agent-workshop) instead of the site's
   - `global-not-found.tsx` - The 404 page, which renders its own document with the same fonts,
     stylesheet, and shell
   - `/_lib/config.tsx` - Site configuration and constants
