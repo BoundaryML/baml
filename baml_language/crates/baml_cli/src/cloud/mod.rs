@@ -204,6 +204,7 @@ fn resolve<'s>(
 /// selects there.
 pub(crate) struct Cloud<'a> {
     pub client: bcs_api::CloudClient,
+    api: bcs_api::Endpoint,
     scope: &'a CloudScope,
     selection: Selection,
     session: OnceCell<Session>,
@@ -223,11 +224,17 @@ impl<'a> Cloud<'a> {
             .ok_or(bcs_api::Error::MissingCredentials)?;
         let default_project = baml_env::string_var("BOUNDARY_PROJECT")?.or(settings.project);
         Ok(Self {
-            client: bcs_api::CloudClient::new(services, bcs_api::Client::new(api)?, login),
+            client: bcs_api::CloudClient::new(services, bcs_api::Client::new(api.clone())?, login),
+            api,
             scope,
             selection: scope.selection(default_project.as_deref()),
             session: OnceCell::new(),
         })
+    }
+
+    /// The Studio that links point at, if the API endpoint has one.
+    pub(crate) fn studio(&self) -> Result<Option<Studio>> {
+        Ok(bcs_api::studio_endpoint(&self.api)?.map(Studio))
     }
 
     /// Everything the login can reach. Fetched once per command.
@@ -294,6 +301,21 @@ impl<'a> Cloud<'a> {
     /// An environment of the selected project, by name or ID.
     pub(crate) fn environment_named(&self, name: &str) -> Result<&Environment> {
         select_environment(self.project()?, Some(name))
+    }
+}
+
+/// Boundary Studio, the web console.
+pub(crate) struct Studio(bcs_api::Endpoint);
+
+impl Studio {
+    /// The Studio page at `segments`, each escaped as one path segment.
+    pub(crate) fn link(&self, segments: &[&str]) -> Result<String> {
+        let mut url = reqwest::Url::parse(self.0.as_str())?;
+        url.path_segments_mut()
+            .map_err(|()| anyhow::anyhow!("the Studio URL must be a base URL"))?
+            .pop_if_empty()
+            .extend(segments);
+        Ok(url.into())
     }
 }
 
@@ -483,6 +505,31 @@ impl<T: Item> Report for Detail<T> {
         Fields::new(fields)
             .heading(style.accent(self.0.heading()))
             .write(out, style)
+    }
+}
+
+/// A resource and its Studio page: the URL follows its fields as text, and is
+/// a `url` key beside Boundary's own JSON. Without a Studio, it is the resource
+/// alone.
+#[derive(Debug, Serialize)]
+pub(crate) struct Linked<T> {
+    #[serde(flatten)]
+    pub resource: T,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+impl<T: Item> Item for Linked<T> {
+    fn heading(&self) -> String {
+        self.resource.heading()
+    }
+
+    fn fields(&self, style: &Style) -> Vec<(&'static str, String)> {
+        let mut fields = self.resource.fields(style);
+        if let Some(url) = &self.url {
+            fields.push(("URL", style.url(url)));
+        }
+        fields
     }
 }
 

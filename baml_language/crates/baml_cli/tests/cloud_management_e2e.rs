@@ -107,6 +107,7 @@ impl Cloud {
             .current_dir(home)
             .env_remove("BOUNDARY_API_KEY")
             .env_remove("BOUNDARY_PROJECT")
+            .env_remove("BOUNDARY_STUDIO_URL")
             .env("BAML_HOME", home)
             .env("BAML_CLI_ALLOW_DIRECT", "1")
             .env("DO_NOT_TRACK", "1")
@@ -392,6 +393,89 @@ async fn management_needs_a_login_and_a_control_plane_for_its_endpoint() {
     for server in [&cloud.api, &cloud.control] {
         assert!(server.received_requests().await.unwrap().is_empty());
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_created_dashboard_links_to_studio() {
+    let cloud = Cloud::logged_in().await;
+    let plane = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/projects/proj_1/dashboards"))
+        .and(header("authorization", ACCESS))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+            "dashboardId": "dsh_1", "versionId": "dsv_1", "dataPlaneUrl": plane.uri(),
+            "uploadToken": "upload-1", "expiresAt": 1_900_000_000_u64,
+        })))
+        .expect(3)
+        .mount(&cloud.control)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/v1/dashboard-versions/dsv_1/bundle"))
+        .respond_with(ok(dashboard(1, "Latency")))
+        .expect(3)
+        .mount(&plane)
+        .await;
+    std::fs::write(cloud.home.path().join("latency.html"), "<html></html>").unwrap();
+    let create = |format: &str| {
+        cloud
+            .command(&[
+                "cloud",
+                "dashboards",
+                "create",
+                "latency.html",
+                "--key",
+                "latency",
+                "--env",
+                "production",
+                "--output-format",
+                format,
+            ])
+            .env("BOUNDARY_STUDIO_URL", "https://studio.example.test")
+            .output()
+            .unwrap()
+    };
+    let url =
+        "https://studio.example.test/org_1/projects/proj_1/environments/env_1/dashboards/latency";
+
+    assert_eq!(
+        stdout(&create("text")),
+        format!(
+            "Latency
+  Key       latency
+  Version   1
+  Size      12 B
+  Saved     2027-01-15T08:00:00Z
+  Saved by  user_1
+  SHA-256   ab
+  ID        dsh_1
+  URL       {url}
+"
+        )
+    );
+    let mut expected = dashboard(1, "Latency");
+    expected["url"] = json!(url);
+    assert_eq!(
+        serde_json::from_str::<Value>(&stdout(&create("json"))).unwrap(),
+        expected
+    );
+
+    // An API gateway other than Boundary's own has no Studio unless one is named.
+    let unlinked = cloud.baml(&[
+        "cloud",
+        "dashboards",
+        "create",
+        "latency.html",
+        "--key",
+        "latency",
+        "--env",
+        "production",
+        "--output-format",
+        "json",
+    ]);
+    assert_eq!(
+        serde_json::from_str::<Value>(&stdout(&unlinked)).unwrap(),
+        dashboard(1, "Latency")
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

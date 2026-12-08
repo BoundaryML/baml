@@ -5,6 +5,7 @@ The BCS client as BAML hosts use it: the CLI, bridges, packed programs, and tele
 - `endpoint`: the Boundary API endpoint, `BOUNDARY_API_URL` before a configured URL before BCS's own.
 - `store`: the saved logins under `$BAML_HOME` (default `~/.baml`).
 - `services_endpoint` (feature `cloud`): the control plane, `BOUNDARY_CLOUD_SERVICES_URL` before a configured URL before Boundary's own. Only Boundary's own API endpoint has a default control plane, so a login's access token is never sent to a control plane it does not belong to.
+- `studio_endpoint` (feature `cloud`): the Studio that cloud resources link to, `BOUNDARY_STUDIO_URL` before Boundary's own. Only Boundary's own API endpoint has a default Studio.
 - `diagnostics`: credential-safe wording of each failure for BAML's users; a host chooses the operation's outcome.
 
 From `bcs-sdk`:

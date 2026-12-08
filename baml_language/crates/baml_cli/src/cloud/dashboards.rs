@@ -10,7 +10,9 @@ use bcs_api::cloud::{
 };
 use clap::{Args, Subcommand};
 
-use super::{Cloud, CloudCommand, CloudScope, Detail, Item, Listing, Row, bytes, id, time_ms};
+use super::{
+    Cloud, CloudCommand, CloudScope, Detail, Item, Linked, Listing, Row, bytes, id, time_ms,
+};
 use crate::{
     ExitCode,
     output::{CommandContext, Outcome, Style, layout::Column},
@@ -229,10 +231,12 @@ impl CloudCommand for DashboardsGetArgs {
 }
 
 impl CloudCommand for DashboardsCreateArgs {
-    type Output = Detail<Dashboard>;
+    type Output = Detail<Linked<Dashboard>>;
 
     fn run(&self, cloud: &Cloud<'_>) -> Result<Outcome<Self::Output>> {
         let html = read_html(&self.file)?;
+        let studio = cloud.studio()?;
+        let organization = &cloud.organization()?.id;
         let project = &cloud.project()?.id;
         let environment = match cloud.environment()? {
             Some(environment) => environment.id.clone(),
@@ -247,7 +251,23 @@ impl CloudCommand for DashboardsCreateArgs {
             },
             &html,
         )?;
-        Ok(Outcome::ok(Detail(dashboard)))
+        let url = studio
+            .map(|studio| {
+                studio.link(&[
+                    organization,
+                    "projects",
+                    project,
+                    "environments",
+                    &environment,
+                    "dashboards",
+                    &dashboard.key,
+                ])
+            })
+            .transpose()?;
+        Ok(Outcome::ok(Detail(Linked {
+            resource: dashboard,
+            url,
+        })))
     }
 }
 
