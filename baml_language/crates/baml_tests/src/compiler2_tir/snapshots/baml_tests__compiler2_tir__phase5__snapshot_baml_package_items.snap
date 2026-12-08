@@ -129,6 +129,7 @@ namespace baml.fs:
   function chmod
   function exists
   function lock
+  function make_temp_dir
   function metadata
   function mkdir
   function open

@@ -1541,6 +1541,18 @@ impl io::IoNamespaceFs for DefaultIoOps {
             message: "Operation not supported on this platform".into(),
         })
     }
+    fn make_temp_dir(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        _prefix: String,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<String> {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "fs".into(),
+            message: "Operation not supported on this platform".into(),
+        })
+    }
     fn lock(
         &self,
         _heap: &Arc<BexHeap>,
@@ -2503,6 +2515,12 @@ impl IoSysOpsBuilder {
             let t = instance.clone();
             Arc::new(move |heap, permit, args, ctx, call_id| {
                 t.__glue_baml_fs_write_atomic(heap, permit, args, ctx, call_id)
+            })
+        };
+        self.inner.baml_fs_make_temp_dir = {
+            let t = instance.clone();
+            Arc::new(move |heap, permit, args, ctx, call_id| {
+                t.__glue_baml_fs_make_temp_dir(heap, permit, args, ctx, call_id)
             })
         };
         self.inner.baml_fs_lock = {

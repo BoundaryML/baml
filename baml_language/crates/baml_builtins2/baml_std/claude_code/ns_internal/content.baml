@@ -1,55 +1,40 @@
 // Claude Code CLI internals: how one turn's prompt reaches the process.
 
-/// (internal) One CLI run's whole prompt as the single stream-json user
+/// (internal) One CLI run's whole input as the single stream-json user
 /// message the CLI reads on stdin (`--input-format stream-json`), newline
 /// terminated. Every prompt takes this path, text-only or not: argv cannot
-/// carry media (`text()` folds each media part to a placeholder the model
-/// never sees), Linux caps one argument at 128 KiB and macOS the whole argv
+/// carry media, Linux caps one argument at 128 KiB and macOS the whole argv
 /// at 1 MiB, and an argv prompt that starts with `-` parses as an option.
 /// Exactly one message: the CLI runs one turn, and emits one result, per
-/// stdin message. `suffix` is the text the client appends after the prompt:
-/// the folded journal and the tool protocol.
-function stdin_message(prompt: ai.Prompt, suffix: string) -> string {
+/// stdin message.
+function stdin_message(parts: ai.internal.HarnessPart[]) -> string {
     let message: json = {
         "type": "user",
-        "message": { "role": "user", "content": content_blocks(prompt, suffix) },
+        "message": { "role": "user", "content": content_blocks(parts) },
     };
     `${baml.json.stringify(message)}\n`
 }
 
-/// (internal) The prompt as Messages API content blocks, then `suffix`. The
-/// text reads exactly as `prompt.text()` renders it (a `[role]` header per
-/// message, a blank line between messages); each media part lowers in place
-/// of its placeholder. Cache delimiters drop: the CLI manages its own cache.
-function content_blocks(prompt: ai.Prompt, suffix: string) -> json[] {
+/// (internal) The turn's input as Messages API content blocks: consecutive
+/// text joins into one text block, and each media part lowers in place.
+function content_blocks(parts: ai.internal.HarnessPart[]) -> json[] {
     let blocks: json[] = [];
     let pending = "";
-    let first = true;
-    for (let m in prompt.messages()) {
-        if (!first) {
-            pending = pending + "\n\n";
-        }
-        first = false;
-        if (m.role != "") {
-            pending = `${pending}[${m.role}]\n`;
-        }
-        for (let part in m.parts) {
-            match (part) {
-                let text: string => {
-                    pending = pending + text;
-                    null
-                },
-                let media: ai.MediaPart => {
-                    _push_text(blocks, pending);
-                    pending = "";
-                    blocks.push(_media_block(media));
-                    null
-                },
-                let delimiter: ai.CacheDelimiter => null,
-            };
-        }
+    for (let part in parts) {
+        match (part) {
+            let text: string => {
+                pending = pending + text;
+                null
+            },
+            let media: ai.MediaPart => {
+                _push_text(blocks, pending);
+                pending = "";
+                blocks.push(_media_block(media));
+                null
+            },
+        };
     }
-    _push_text(blocks, pending + suffix);
+    _push_text(blocks, pending);
     blocks
 }
 

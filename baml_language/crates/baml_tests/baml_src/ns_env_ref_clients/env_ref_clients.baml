@@ -415,7 +415,7 @@ test "resolve_unknown_prefix_is_typed" {
     );
     assert.contains(
         resolve_unknown_prefix_is_typed(),
-        "anthropic, typesafeai, google, vertex, bedrock, ai-gateway-images, claude-code",
+        "anthropic, typesafeai, google, vertex, bedrock, ai-gateway-images, claude-code, codex",
     );
     assert.contains(resolve_unknown_prefix_is_typed(), "openai.GenericClient")
 }
