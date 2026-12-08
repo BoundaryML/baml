@@ -3478,3 +3478,241 @@ fn wave5_root_mark_guard_restores_root_stack_on_mid_marshal_panic() {
     );
     w.collect(0);
 }
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn rust_closure_trampoline_gc_walks_compiled_caller_and_handles_root_boot() {
+    static EXPECTED_RET_PC: AtomicUsize = AtomicUsize::new(0);
+    static SAW_ACTIVE_PREV_ANCHOR: AtomicBool = AtomicBool::new(false);
+    static ROOT_BOOT_RAN: AtomicBool = AtomicBool::new(false);
+
+    /// Synthetic compiled BAML caller: spills a live nursery `Value` at `[sp, #0]`
+    /// and `args[0]` (`ClosureObject`) at `[sp, #16]`, calls
+    /// `baml_rt_rust_closure_trampoline` with `x21 == x0`, and writes back the
+    /// (GC-forwarded!) survivor `Value` from `[sp, #0]` after return.
+    ///
+    /// When `query_ret_pc != 0`, returns the exact return-address label right after `bl`.
+    #[unsafe(naked)]
+    unsafe extern "C" fn fake_baml_caller(
+        _worker: *mut OSWorker,
+        _closure_val_ptr: *const Value,
+        _survivor_slot: *mut Value,
+        _query_ret_pc: usize,
+    ) -> usize {
+        core::arch::naked_asm!(
+            "cbz x3, 2f",
+            "adr x0, 3f",
+            "ret",
+            "2:",
+            "stp x29, x30, [sp, #-16]!",
+            "mov x29, sp",
+            "sub sp, sp, #48",
+            "str x2,  [sp, #32]",
+            "str x21, [sp, #40]",
+            // Spill live nursery survivor Value at [sp, #0..#16] (in StackMaps!).
+            "ldp x9, x10, [x2, #0]",
+            "stp x9, x10, [sp, #0]",
+            // Copy ClosureObject Value into args[0] at [sp, #16..#32] (in StackMaps!).
+            "ldp x9, x10, [x1, #0]",
+            "stp x9, x10, [sp, #16]",
+            "mov x21, x0",
+            "add x1, sp, #16",
+            "mov x2, #1",
+            "mov x3, xzr",
+            "mov x4, xzr",
+            "mov x5, xzr",
+            "bl {tramp}",
+            "3:",
+            "ldr x21, [sp, #40]",
+            "ldr x2,  [sp, #32]",
+            "ldp x9, x10, [sp, #0]",
+            "stp x9, x10, [x2, #0]",
+            "mov x0, xzr",
+            "add sp, sp, #48",
+            "ldp x29, x30, [sp], #16",
+            "ret",
+            tramp = sym bex2_scheduler::baml_rt_rust_closure_trampoline,
+        );
+    }
+
+    /// Synthetic C->BAML entry stub pushing an outer `AnchorSegment` (`S0`)
+    /// with `stop_fp = x29, anchor_{sp,pc,fp} = 0` before calling `fake_baml_caller`.
+    #[unsafe(naked)]
+    unsafe extern "C" fn fake_entry_stub(
+        _worker: *mut OSWorker,
+        _closure_val_ptr: *const Value,
+        _survivor_slot: *mut Value,
+        _out_seg_anchor_fp: *mut usize,
+    ) {
+        core::arch::naked_asm!(
+            "stp x29, x30, [sp, #-16]!",
+            "mov x29, sp",
+            "sub sp, sp, #64",
+            "stp x3, x0, [sp, #40]",
+            "ldr x9, [x0, #{ANCHOR_HEAD_OFF}]",
+            "str x9,  [sp, #0]",
+            "str x29, [sp, #8]",
+            "stp xzr, xzr, [sp, #16]",
+            "str xzr, [sp, #32]",
+            "mov x9, sp",
+            "str x9,  [x0, #{ANCHOR_HEAD_OFF}]",
+            "mov x3, xzr",
+            "bl {caller}",
+            "ldp x10, x11, [sp, #40]",
+            "ldr x9,  [sp, #32]",
+            "str x9,  [x10]",
+            "ldr x9,  [sp, #0]",
+            "str x9,  [x11, #{ANCHOR_HEAD_OFF}]",
+            "add sp, sp, #64",
+            "ldp x29, x30, [sp], #16",
+            "ret",
+            ANCHOR_HEAD_OFF = const bex2_abi::OS_WORKER_ANCHOR_HEAD_OFFSET,
+            caller = sym fake_baml_caller,
+        );
+    }
+
+    /// Rust closure invoked via `baml_rt_rust_closure_trampoline` from `fake_baml_caller`:
+    /// verifies the anchor chain and triggers a Minor Cheney GC while the compiled
+    /// caller holds a live nursery `StringObject` only in its stack frame!
+    unsafe extern "C" fn gc_triggering_rust_closure(
+        worker: *mut OSWorker,
+        _args: *const Value,
+        _arg_count: usize,
+        _out: *mut Value,
+    ) -> *mut OSWorker {
+        let w = unsafe { &mut *worker };
+        let head = w.header.anchor_head;
+        assert!(!head.is_null(), "sentinel AnchorSegment must be installed");
+        let head_ref = unsafe { &*head };
+        assert_ne!(head_ref.stop_fp, 0);
+        assert_eq!(
+            head_ref.anchor_fp, head_ref.stop_fp,
+            "sentinel AnchorSegment must be closed (anchor_fp == stop_fp)"
+        );
+        let prev = head_ref.prev;
+        assert!(
+            !prev.is_null(),
+            "outer C->BAML AnchorSegment must be linked from sentinel.prev"
+        );
+        let prev_ref = unsafe { &*prev };
+        assert_ne!(
+            prev_ref.anchor_fp, 0,
+            "baml_rt_rust_closure_trampoline must record compiled caller anchor_fp in prev"
+        );
+        assert_eq!(
+            prev_ref.anchor_pc,
+            EXPECTED_RET_PC.load(Ordering::SeqCst),
+            "prev.anchor_pc must match compiled caller return address"
+        );
+        SAW_ACTIVE_PREV_ANCHOR.store(true, Ordering::SeqCst);
+
+        // Trigger Minor Cheney GC (under `gc_verifier`, dead semi-space is poisoned!).
+        w.collect(0);
+        worker
+    }
+
+    unsafe extern "C" fn root_boot_rust_closure(
+        worker: *mut OSWorker,
+        _args: *const Value,
+        _arg_count: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        let w = unsafe { &mut *worker };
+        let head = w.header.anchor_head;
+        assert!(!head.is_null());
+        let head_ref = unsafe { &*head };
+        assert!(head_ref.prev.is_null());
+        assert_eq!(head_ref.anchor_fp, head_ref.stop_fp);
+        w.collect(0);
+        if !out.is_null() {
+            unsafe { *out = Value::int(777) };
+        }
+        ROOT_BOOT_RAN.store(true, Ordering::SeqCst);
+        worker
+    }
+
+    // 1. Build StackMaps recording the two spilled Value slots in `fake_baml_caller`.
+    let ret_pc = unsafe { fake_baml_caller(ptr::null_mut(), ptr::null(), ptr::null_mut(), 1) };
+    assert_ne!(ret_pc, 0);
+    EXPECTED_RET_PC.store(ret_pc, Ordering::SeqCst);
+    SAW_ACTIVE_PREV_ANCHOR.store(false, Ordering::SeqCst);
+    ROOT_BOOT_RAN.store(false, Ordering::SeqCst);
+
+    let val_bit = u32::try_from(STACK_MAP_VALUE).unwrap();
+    let encoded_maps = StackMaps::encode(&[(ret_pc, &[(0, &[val_bit, 16 | val_bit])])]);
+    let stack_maps = unsafe { StackMaps::decode(encoded_maps.as_ptr()) };
+
+    let mut w = OSWorker::with_initial_heap_size(0, stack_maps, ptr::null(), 32 * 1024);
+
+    // 2. Allocate a nursery StringObject (> SmallStringObject::MAX_LEN) and a Rust closure.
+    let payload = "nursery_survivor_across_rust_closure_gc_walk";
+    let mut survivor = w.alloc_string_val(payload);
+    let before_addr = survivor
+        .as_ptr()
+        .expect("long string must be heap-allocated in nursery")
+        .addr()
+        .as_ptr() as usize;
+
+    // Root `survivor` briefly only while allocating the closure (which must NOT hold survivor).
+    let closure_val = {
+        let mark = unsafe { baml_native_rt_root_mark(w.as_mut()) };
+        unsafe { baml_native_rt_push_root(w.as_mut(), &raw const survivor) };
+        let clo = bex2_scheduler::alloc_rust_task_closure(&mut w, gc_triggering_rust_closure, &[]);
+        unsafe { baml_native_rt_get_root(w.as_mut(), mark, &raw mut survivor) };
+        unsafe { baml_native_rt_pop_roots_to(w.as_mut(), mark) };
+        clo
+    };
+
+    // 3. Call through `fake_entry_stub -> fake_baml_caller -> baml_rt_rust_closure_trampoline`.
+    //    `survivor` is ONLY rooted in `fake_baml_caller`'s stack slot `[sp, #0]`!
+    let mut restored_outer_anchor_fp = usize::MAX;
+    unsafe {
+        fake_entry_stub(
+            w.as_mut(),
+            &raw const closure_val,
+            &raw mut survivor,
+            &raw mut restored_outer_anchor_fp,
+        );
+    }
+
+    assert!(SAW_ACTIVE_PREV_ANCHOR.load(Ordering::SeqCst));
+    assert_eq!(
+        restored_outer_anchor_fp, 0,
+        "outer AnchorSegment.anchor_fp must be cleared on return"
+    );
+    assert!(
+        w.header.anchor_head.is_null(),
+        "worker.header.anchor_head must be restored to null"
+    );
+    let after_addr = survivor
+        .as_ptr()
+        .expect("forwarded survivor must still be a heap string")
+        .addr()
+        .as_ptr() as usize;
+    assert_ne!(
+        after_addr, before_addr,
+        "Minor GC must have evacuated and forwarded the compiled caller's spilled nursery object"
+    );
+    assert_eq!(
+        unsafe { read_str(survivor) },
+        Some(payload),
+        "compiled caller's spilled nursery StringObject must remain intact after GC"
+    );
+
+    // 4. Also exercise the root-task-boot path (`anchor_head == null`).
+    let boot_clo = bex2_scheduler::alloc_rust_task_closure(&mut w, root_boot_rust_closure, &[]);
+    let mut boot_out = Value::NULL;
+    unsafe {
+        bex2_scheduler::baml_rt_rust_closure_trampoline(
+            ptr::from_mut(w.as_mut()).cast::<c_void>(),
+            &raw const boot_clo,
+            1,
+            &raw mut boot_out,
+            ptr::null(),
+            0,
+        );
+    }
+    assert!(ROOT_BOOT_RAN.load(Ordering::SeqCst));
+    assert_eq!(boot_out.as_int(), Some(777));
+    assert!(w.header.anchor_head.is_null());
+}

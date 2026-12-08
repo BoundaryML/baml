@@ -39,7 +39,12 @@ use std::{
 };
 
 #[cfg(target_arch = "aarch64")]
-use bex2_abi::{OS_WORKER_ANCHOR_HEAD_OFFSET, value_to_parts};
+use bex2_abi::value_to_parts;
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+use bex2_abi::{
+    ANCHOR_SEGMENT_FP_OFFSET, ANCHOR_SEGMENT_PC_OFFSET, ANCHOR_SEGMENT_PREV_OFFSET,
+    ANCHOR_SEGMENT_SP_OFFSET, ANCHOR_SEGMENT_STOP_FP_OFFSET, OS_WORKER_ANCHOR_HEAD_OFFSET,
+};
 use bex2_abi::{OSWorker, OSWorkerHeader, ProgramInitFn, RtPanic, TrampolineFn, value_layout};
 use bex2_heap::RootVisitor;
 use bex2_heap_types::{
@@ -1167,13 +1172,17 @@ mod aarch64_bridges {
             "sub sp, sp, #64",
             "stp x29, x30, [sp, #0]",
             "mov x29, sp",
-            // Push sentinel AnchorSegment at [sp, #16..#56]:
-            //   prev = worker.anchor_head, stop_fp = x29, anchor_{sp,pc,fp} = 0
+            // Push closed sentinel AnchorSegment at [sp, #16..#56]:
+            //   prev = worker.anchor_head, stop_fp = x29,
+            //   anchor_sp = 0, anchor_pc = 0, anchor_fp = x29 (== stop_fp)
+            // Setting anchor_fp == stop_fp ensures both `walk_compiled_segment`
+            // (0 iterations) and re-entrant `push_anchor_segment` (sees non-zero
+            // anchor_fp) never walk Rust frames inside this root task.
             "ldr x9, [x0, #{ANCHOR_HEAD_OFF}]",
             "str x9, [sp, #16]",
             "str x29, [sp, #24]",
             "stp xzr, xzr, [sp, #32]",
-            "str xzr, [sp, #48]",
+            "str x29, [sp, #48]",
             "add x9, sp, #16",
             "str x9, [x0, #{ANCHOR_HEAD_OFF}]",
             "bl {rust_impl}",
@@ -1695,9 +1704,24 @@ pub fn alloc_rust_task_closure(
     unsafe { worker.alloc_closure_from_values(entry, None, CalleeLayout::EMPTY, &[], &all_caps) }
 }
 
-/// Wraps a [`RustTaskTrampolineFn`] with a sentinel `AnchorSegment` (`stop_fp = x29,
-/// anchor_fp = 0`) so Stop-The-World GC never walks Rust frames, and updates `x21` to
-/// the returned post-migration `*mut OSWorker` before returning to `baml_rt_task_boot_trampoline`.
+/// Wraps a [`RustTaskTrampolineFn`] for both compiled-BAML callers (via
+/// `lower_indirect_call`) and spawned-task roots (via `baml_rt_task_boot_trampoline`).
+///
+/// Protocol (matching `baml_cranelift`'s `push_anchor_segment` / `pop_anchor_segment`):
+/// 1. Standard frame prologue (`[fp + 0] = caller_fp`, `[fp + 8] = caller_pc`,
+///    `fp + 16 = caller_sp`) so compiled-caller capture matches `build_anchor_stub`.
+/// 2. If `prev_head = worker.header.anchor_head` is non-null AND `prev_head.anchor_fp == 0`,
+///    populates `prev_head.{anchor_sp, anchor_pc, anchor_fp}` with our compiled caller's
+///    frame so STW GC walks the compiled caller if the Rust closure allocates or parks.
+/// 3. Pushes a closed sentinel [`bex2_abi::AnchorSegment`] with `stop_fp = fp` and
+///    `anchor_fp = fp` (`== stop_fp`, non-zero) so:
+///    - `walk_compiled_segment` skips our Rust frames in 0 iterations (`fp == stop_fp`), and
+///    - any re-entrant compiled BAML callback invoked from inside the Rust closure sees
+///      `prev_head.anchor_fp != 0` and does NOT overwrite our sentinel with Rust frames.
+/// 4. On return from `dispatch_rust_closure_trampoline`, pops the sentinel from the live
+///    post-migration `*mut OSWorker`, clears `prev_head`'s anchor fields if step 2 wrote
+///    them, and updates the pinned worker register (`x21` / `r15`) iff entered with
+///    `pinned == entry_worker` (preserving callee-saved `x21` / `r15` for external callers).
 ///
 /// The `ClosureObject`'s `captures[0]` stores a `CellObject` holding the [`RustTaskTrampolineFn`]
 /// address as `Value::int(fn_ptr as i64)`, and `captures[1..]` hold user capture cells.
@@ -1712,29 +1736,143 @@ pub unsafe extern "C" fn baml_rt_rust_closure_trampoline(
     _type_arg_count: usize,
 ) {
     core::arch::naked_asm!(
-        "sub sp, sp, #64",
-        "stp x29, x30, [sp, #0]",
+        // Standard AAPCS64/Cranelift frame prologue:
+        //   [x29 + 0] = caller_fp, [x29 + 8] = caller_pc, x29 + 16 = caller_sp
+        "stp x29, x30, [sp, #-16]!",
         "mov x29, sp",
+        // Local stack (64B, 16B aligned):
+        //   [sp, #0..#40] = sentinel AnchorSegment S1
+        //   [sp, #40]     = wrote_prev (0 or 1)
+        //   [sp, #48]     = entry_x21
+        //   [sp, #56]     = entry_worker (x0)
+        "sub sp, sp, #64",
+        "stp x21, x0, [sp, #48]",
         "ldr x9, [x0, #{ANCHOR_HEAD_OFF}]",
-        "str x9, [sp, #16]",
-        "str x29, [sp, #24]",
-        "stp xzr, xzr, [sp, #32]",
-        "str xzr, [sp, #48]",
-        "add x9, sp, #16",
+        "mov x10, xzr",
+        // If prev_head != 0 && prev_head.anchor_fp == 0, record compiled caller frame.
+        "cbz x9, 1f",
+        "ldr x11, [x9, #{SEG_FP_OFF}]",
+        "cbnz x11, 1f",
+        "add x11, x29, #16",
+        "ldp x12, x13, [x29, #0]",
+        "str x11, [x9, #{SEG_SP_OFF}]",
+        "str x13, [x9, #{SEG_PC_OFF}]",
+        "str x12, [x9, #{SEG_FP_OFF}]",
+        "mov x10, #1",
+        "1:",
+        "str x10, [sp, #40]",
+        // Push closed sentinel AnchorSegment S1 (anchor_fp = stop_fp = x29).
+        "str x9,  [sp, #{SEG_PREV_OFF}]",
+        "str x29, [sp, #{SEG_STOP_FP_OFF}]",
+        "str xzr, [sp, #{SEG_SP_OFF}]",
+        "str xzr, [sp, #{SEG_PC_OFF}]",
+        "str x29, [sp, #{SEG_FP_OFF}]",
+        "mov x9, sp",
         "str x9, [x0, #{ANCHOR_HEAD_OFF}]",
+        // Dispatch to Rust closure (returns live post-migration *mut OSWorker in x0).
         "bl {dispatch}",
-        "mov x21, x0",
-        "ldr x9, [sp, #16]",
-        "str x9, [x21, #{ANCHOR_HEAD_OFF}]",
-        "ldp x29, x30, [sp, #0]",
+        // Pop sentinel from live post-migration worker (x0) and clear prev_head if we wrote it.
+        "ldr x9,  [sp, #{SEG_PREV_OFF}]",
+        "str x9,  [x0, #{ANCHOR_HEAD_OFF}]",
+        "ldr x10, [sp, #40]",
+        "cbz x10, 2f",
+        "str xzr, [x9, #{SEG_SP_OFF}]",
+        "str xzr, [x9, #{SEG_PC_OFF}]",
+        "str xzr, [x9, #{SEG_FP_OFF}]",
+        "2:",
+        // Update pinned x21 iff entered with x21 == entry_worker; else restore entry_x21.
+        "ldp x11, x12, [sp, #48]",
+        "cmp x11, x12",
+        "csel x21, x0, x11, eq",
         "add sp, sp, #64",
+        "ldp x29, x30, [sp], #16",
         "ret",
         ANCHOR_HEAD_OFF = const OS_WORKER_ANCHOR_HEAD_OFFSET,
+        SEG_PREV_OFF = const ANCHOR_SEGMENT_PREV_OFFSET,
+        SEG_STOP_FP_OFF = const ANCHOR_SEGMENT_STOP_FP_OFFSET,
+        SEG_SP_OFF = const ANCHOR_SEGMENT_SP_OFFSET,
+        SEG_PC_OFF = const ANCHOR_SEGMENT_PC_OFFSET,
+        SEG_FP_OFF = const ANCHOR_SEGMENT_FP_OFFSET,
         dispatch = sym dispatch_rust_closure_trampoline,
     );
 }
 
-#[cfg(not(target_arch = "aarch64"))]
+#[cfg(all(target_arch = "x86_64", not(windows)))]
+#[unsafe(naked)]
+pub unsafe extern "C" fn baml_rt_rust_closure_trampoline(
+    _worker: *mut c_void,
+    _args: *const Value,
+    _arg_count: usize,
+    _out: *mut Value,
+    _type_args: *const Value,
+    _type_arg_count: usize,
+) {
+    core::arch::naked_asm!(
+        // Standard System V / Cranelift frame prologue:
+        //   [rbp + 0] = caller_fp, [rbp + 8] = caller_pc, rbp + 16 = caller_sp
+        "push rbp",
+        "mov rbp, rsp",
+        // Local stack (64B, preserves 16B alignment):
+        //   [rsp + 0..40] = sentinel AnchorSegment S1
+        //   [rsp + 40]    = wrote_prev (0 or 1)
+        //   [rsp + 48]    = entry_r15
+        //   [rsp + 56]    = entry_worker (rdi)
+        "sub rsp, 64",
+        "mov [rsp + 48], r15",
+        "mov [rsp + 56], rdi",
+        "mov rax, [rdi + {ANCHOR_HEAD_OFF}]",
+        "xor r10d, r10d",
+        // If prev_head != 0 && prev_head.anchor_fp == 0, record compiled caller frame.
+        "test rax, rax",
+        "jz 2f",
+        "cmp qword ptr [rax + {SEG_FP_OFF}], 0",
+        "jne 2f",
+        "lea r11, [rbp + 16]",
+        "mov [rax + {SEG_SP_OFF}], r11",
+        "mov r11, [rbp + 8]",
+        "mov [rax + {SEG_PC_OFF}], r11",
+        "mov r11, [rbp + 0]",
+        "mov [rax + {SEG_FP_OFF}], r11",
+        "mov r10d, 1",
+        "2:",
+        "mov [rsp + 40], r10",
+        // Push closed sentinel AnchorSegment S1 (anchor_fp = stop_fp = rbp).
+        "mov [rsp + {SEG_PREV_OFF}], rax",
+        "mov [rsp + {SEG_STOP_FP_OFF}], rbp",
+        "mov qword ptr [rsp + {SEG_SP_OFF}], 0",
+        "mov qword ptr [rsp + {SEG_PC_OFF}], 0",
+        "mov [rsp + {SEG_FP_OFF}], rbp",
+        "mov [rdi + {ANCHOR_HEAD_OFF}], rsp",
+        // Dispatch to Rust closure (returns live post-migration *mut OSWorker in rax).
+        "call {dispatch}",
+        // Pop sentinel from live post-migration worker (rax) and clear prev_head if we wrote it.
+        "mov r10, [rsp + {SEG_PREV_OFF}]",
+        "mov [rax + {ANCHOR_HEAD_OFF}], r10",
+        "cmp qword ptr [rsp + 40], 0",
+        "je 3f",
+        "mov qword ptr [r10 + {SEG_SP_OFF}], 0",
+        "mov qword ptr [r10 + {SEG_PC_OFF}], 0",
+        "mov qword ptr [r10 + {SEG_FP_OFF}], 0",
+        "3:",
+        // Update pinned r15 iff entered with r15 == entry_worker; else restore entry_r15.
+        "mov r11, [rsp + 48]",
+        "cmp r11, [rsp + 56]",
+        "cmove r11, rax",
+        "mov r15, r11",
+        "add rsp, 64",
+        "pop rbp",
+        "ret",
+        ANCHOR_HEAD_OFF = const OS_WORKER_ANCHOR_HEAD_OFFSET,
+        SEG_PREV_OFF = const ANCHOR_SEGMENT_PREV_OFFSET,
+        SEG_STOP_FP_OFF = const ANCHOR_SEGMENT_STOP_FP_OFFSET,
+        SEG_SP_OFF = const ANCHOR_SEGMENT_SP_OFFSET,
+        SEG_PC_OFF = const ANCHOR_SEGMENT_PC_OFFSET,
+        SEG_FP_OFF = const ANCHOR_SEGMENT_FP_OFFSET,
+        dispatch = sym dispatch_rust_closure_trampoline,
+    );
+}
+
+#[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
 pub unsafe extern "C" fn baml_rt_rust_closure_trampoline(
     worker: *mut c_void,
     args: *const Value,

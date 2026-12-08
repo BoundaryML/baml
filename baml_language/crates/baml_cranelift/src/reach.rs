@@ -480,27 +480,27 @@ pub(crate) fn realized_ty_to_type_key(program: &LinkedMirProgram, ty: &RealizedT
     realized_ty_to_type_key_inner(program, ty, &mut visiting)
 }
 
+fn push_flattened_member(member: TypeKey, has_null: &mut bool, non_null: &mut Vec<TypeKey>) {
+    match member {
+        TypeKey::Null => *has_null = true,
+        TypeKey::Optional(inner) => {
+            *has_null = true;
+            push_flattened_member(*inner, has_null, non_null);
+        }
+        TypeKey::Union(sub) => {
+            for s in sub {
+                push_flattened_member(s, has_null, non_null);
+            }
+        }
+        other => non_null.push(other),
+    }
+}
+
 fn normalize_union_keys(mut members: Vec<TypeKey>) -> TypeKey {
     let mut has_null = false;
     let mut non_null = Vec::with_capacity(members.len());
     for m in members.drain(..) {
-        match m {
-            TypeKey::Null => has_null = true,
-            TypeKey::Optional(inner) => {
-                has_null = true;
-                non_null.push(*inner);
-            }
-            TypeKey::Union(sub) => {
-                for s in sub {
-                    if s == TypeKey::Null {
-                        has_null = true;
-                    } else {
-                        non_null.push(s);
-                    }
-                }
-            }
-            other => non_null.push(other),
-        }
+        push_flattened_member(m, &mut has_null, &mut non_null);
     }
     // Deduplicate while preserving order.
     let mut deduped = Vec::with_capacity(non_null.len());
@@ -513,7 +513,10 @@ fn normalize_union_keys(mut members: Vec<TypeKey>) -> TypeKey {
         match deduped.len() {
             0 => TypeKey::Null,
             1 => TypeKey::Optional(Box::new(deduped.pop().expect("len == 1"))),
-            _ => TypeKey::Optional(Box::new(TypeKey::Union(deduped))),
+            _ => {
+                deduped.push(TypeKey::Null);
+                TypeKey::Union(deduped)
+            }
         }
     } else {
         match deduped.len() {
@@ -3052,4 +3055,58 @@ fn resolve_bep092_abi(
     }
 
     Bep092CallAbi::MarshaledSync { type_arity }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_union_keys_flattens_optional_of_union_and_nested_unions() {
+        // `(int | string)?` represented as `Optional(Union([Int, String]))` must
+        // flatten to `Union([Int, String, Null])` (never nested `Union([Union(..), Null])`).
+        let opt_union =
+            normalize_union_keys(vec![TypeKey::Optional(Box::new(TypeKey::Union(vec![
+                TypeKey::Int,
+                TypeKey::String,
+            ])))]);
+        assert_eq!(
+            opt_union,
+            TypeKey::Union(vec![TypeKey::Int, TypeKey::String, TypeKey::Null])
+        );
+
+        // `(int | string) | null` produces the exact same canonical key.
+        let union_with_null = normalize_union_keys(vec![
+            TypeKey::Union(vec![TypeKey::Int, TypeKey::String]),
+            TypeKey::Null,
+        ]);
+        assert_eq!(union_with_null, opt_union);
+
+        // Deeply nested `((int | string)? | (bool | int)?) | string` flattens and deduplicates.
+        let nested = normalize_union_keys(vec![
+            TypeKey::Optional(Box::new(TypeKey::Union(vec![
+                TypeKey::Int,
+                TypeKey::String,
+            ]))),
+            TypeKey::Union(vec![
+                TypeKey::Optional(Box::new(TypeKey::Union(vec![TypeKey::Bool, TypeKey::Int]))),
+                TypeKey::Optional(Box::new(TypeKey::Optional(Box::new(TypeKey::String)))),
+            ]),
+        ]);
+        assert_eq!(
+            nested,
+            TypeKey::Union(vec![
+                TypeKey::Int,
+                TypeKey::String,
+                TypeKey::Bool,
+                TypeKey::Null,
+            ])
+        );
+
+        // Single non-null member with null stays `Optional(T)`.
+        let single_opt = normalize_union_keys(vec![TypeKey::Optional(Box::new(
+            TypeKey::Optional(Box::new(TypeKey::Int)),
+        ))]);
+        assert_eq!(single_opt, TypeKey::Optional(Box::new(TypeKey::Int)));
+    }
 }
