@@ -2557,7 +2557,8 @@ fn generic_functions_with_classes_and_generic_classes() {
         h.sync_id(sw, &args),
         (RETURNED, W::new().str("two").i64(2).bytes())
     );
-    // An enum-free union of a class and a scalar as a type argument.
+    // An enum-free union of a class and a scalar as a type argument; the
+    // result numbers `int` 0, the class 1 (canonical order).
     let (iu, _) = h.instantiate(
         "identity",
         &format!(r#"[{{"kind":"union","members":[{person_t},{INT}]}}]"#),
@@ -2565,7 +2566,7 @@ fn generic_functions_with_classes_and_generic_classes() {
     let args = W::new().arg().u8(2).i64(5).bytes();
     assert_eq!(
         h.sync_id(iu, &args),
-        (RETURNED, W::new().u32(1).i64(5).bytes())
+        (RETURNED, W::new().u32(0).i64(5).bytes())
     );
 }
 

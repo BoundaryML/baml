@@ -16,6 +16,8 @@ mod string_literal;
 mod symbols;
 mod ty;
 mod type_queries;
+mod union_names;
+mod union_order;
 pub use baml_type::ClassCrossing;
 pub use descriptor::*;
 pub use embedded_bytecode::embedded_bytecode_base64;
@@ -33,6 +35,11 @@ pub use string_literal::quoted_string;
 pub use symbols::*;
 pub use ty::*;
 pub use type_queries::{is_nullable, public_interface_tokens};
+pub use union_names::{
+    MAX_NAMED_MEMBERS, NAMED_MEMBERS_OF_A_LONG_UNION, UnionMember, UnionNamer, UnionShape, Words,
+    name_unions,
+};
+pub use union_order::{Describe, LiteralKey};
 
 /// Macro to define an askama template function with less boilerplate.
 ///

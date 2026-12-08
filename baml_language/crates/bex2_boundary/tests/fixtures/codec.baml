@@ -388,3 +388,13 @@ function give_pitem<T extends PSource<Item = string>>(source: T, item: T.Item) -
 function take_open<T extends PSource>(source: T) -> T.Item throws never {
   source.get()
 }
+
+// One union written in two orders: one numbering (the canonical order:
+// `bool` 0, `string` 1; `int` 0, `float` 1), and each place still matches
+// a value that fits both members by its own written order.
+function order_sb(x: string | bool) -> string | bool throws never { x }
+function order_bs(x: bool | string) -> bool | string throws never { x }
+function order_if(x: int | float) -> int | float throws never { x }
+function order_fi(x: float | int) -> float | int throws never { x }
+function order_la(x: string) -> "a" | string throws never { x }
+function order_al(x: string) -> string | "a" throws never { x }
