@@ -122,8 +122,8 @@ struct GeneratorDef {
     /// another. Other generators leave this unset.
     sdk_import_path: Option<String>,
     max_typed_union_arity: usize,
-    /// `backend`: which runtime the SDK calls. Only Python and TypeScript
-    /// (Node) have the native back end.
+    /// `backend`: which runtime the SDK calls. Python, TypeScript (Node) and
+    /// Go have the native back end.
     backend: Backend,
 }
 
@@ -578,10 +578,14 @@ impl GenerateArgs {
                         .collect()
                 }
                 OutputType::Go => {
-                    let generated = sdkgen_go::try_to_source_code_with_bytecode_and_metadata_and_options(
+                    // `baml pack --native --shared` names the library after the
+                    // project; the native package looks for that name.
+                    let library_name =
+                        crate::project_load::resolve_project_name(cx.project_dir.as_deref()).ok();
+                    let generated = sdkgen_go::try_to_source_code_with_backend(
                         &pool,
                         &baml_bytecode,
-                        &embedded_baml_toml,
+                        Some(&embedded_baml_toml),
                         &sdkgen_go::GoGenOptions {
                             naming_convention: generator.naming_convention,
                             sdk_import_path: generator
@@ -594,6 +598,8 @@ impl GenerateArgs {
                                 .unwrap_or(sdkgen_go::DEFAULT_PACKAGE_NAME),
                             max_typed_union_arity: generator.max_typed_union_arity,
                         },
+                        generator.backend,
+                        library_name.as_deref(),
                     )
                     .map_err(|error| anyhow!("failed to generate Go SDK: {error}"))?;
                     report_skipped(&reporter, "Go", &generated.warnings, self.show_all_skips);
@@ -878,6 +884,7 @@ fn discover_generators(root: &Path) -> (Vec<GeneratorDef>, Vec<Diagnostic>) {
                             OutputType::PythonPydantic
                                 | OutputType::PythonPydanticV1
                                 | OutputType::TypescriptNode
+                                | OutputType::Go
                         ) | None
                     ) =>
                 {
@@ -885,7 +892,7 @@ fn discover_generators(root: &Path) -> (Vec<GeneratorDef>, Vec<Diagnostic>) {
                         Diagnostic::error(
                             DiagnosticId::InvalidGeneratorPropertyValue,
                             format!(
-                                "generator `{name}`: `backend = \"native\"` is supported for \"python/pydantic\" and \"typescript/node\" only"
+                                "generator `{name}`: `backend = \"native\"` is supported for \"python/pydantic\", \"typescript/node\" and \"go\" only"
                             ),
                         )
                         .with_primary(
