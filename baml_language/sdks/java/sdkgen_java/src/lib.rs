@@ -119,6 +119,7 @@ fn to_source_code_internal(
     naming_convention: NamingConvention,
 ) -> HashMap<PathBuf, String> {
     // Only `PreserveCase` is wired up so far.
+    let pool = &baml_sdkgen_types::without_projections(pool);
     assert!(
         matches!(naming_convention, NamingConvention::PreserveCase),
         "sdkgen_java only supports naming_convention = PreserveCase (got {naming_convention})",
@@ -137,7 +138,7 @@ fn to_source_code_internal(
             Symbol::Class(class) => {
                 crossings.insert(name.clone(), class.crossing);
             }
-            Symbol::Enum(_) | Symbol::Function(_) => {}
+            Symbol::Enum(_) | Symbol::Function(_) | Symbol::Interface(_) => {}
         }
     }
 
@@ -328,7 +329,7 @@ fn to_source_code_internal(
                     .insert(ident.clone());
                 recursive_aliases.push((pkg, ident, symbol_fqn.clone(), &alias.resolves_to));
             }
-            Symbol::TypeAlias(_) => {}
+            Symbol::TypeAlias(_) | Symbol::Interface(_) => {}
         }
     }
 
@@ -678,7 +679,7 @@ pub(crate) fn signature_token(ty: &Ty, aliases: &AliasTable, crossings: &Crossin
         Ty::Bool => "bool".to_string(),
         Ty::Null => "null".to_string(),
         Ty::Uint8Array => "uint8array".to_string(),
-        Ty::Unknown => "unknown".to_string(),
+        Ty::Unknown | Ty::AssociatedTypeProjection { .. } => "unknown".to_string(),
         // A generic class carries its concrete type args in its identity token
         // (`Wrapper<int>` vs `Wrapper<string>`) — kept for parity with
         // `registry_arm_expr`, which distinguishes two instantiations so a union /
@@ -794,7 +795,7 @@ fn root_type_claimed(pool: &SymbolPool, ident: &str) -> bool {
             && match symbol {
                 Symbol::Class(_) | Symbol::Enum(_) => true,
                 Symbol::TypeAlias(alias) => alias.recursive,
-                Symbol::Function(_) => false,
+                Symbol::Function(_) | Symbol::Interface(_) => false,
             }
     })
 }

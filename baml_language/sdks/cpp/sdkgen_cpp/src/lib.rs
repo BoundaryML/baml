@@ -73,6 +73,7 @@ fn to_source_code_with_optional_metadata(
     embedded_baml_toml: Option<&str>,
 ) -> HashMap<PathBuf, String> {
     let mut skipped: Vec<String> = Vec::new();
+    let pool = &baml_sdkgen_types::without_projections(pool);
 
     // Every identifier the output can contain is requested and allocated
     // before any emission: collisions and reservations resolve over the
@@ -121,7 +122,7 @@ fn to_source_code_with_optional_metadata(
                         .map(EmittedType::Using),
                 )
             }
-            Symbol::Enum(_) | Symbol::Function(_) => unreachable!(),
+            Symbol::Enum(_) | Symbol::Function(_) | Symbol::Interface(_) => unreachable!(),
         }
     };
     let mut classes: Vec<EmittedType> = Vec::new();
@@ -135,7 +136,7 @@ fn to_source_code_with_optional_metadata(
             match &pool[*name] {
                 Symbol::Class(class_def) => class_def.generic_params.is_empty(),
                 Symbol::TypeAlias(_) => true,
-                Symbol::Enum(_) | Symbol::Function(_) => false,
+                Symbol::Enum(_) | Symbol::Function(_) | Symbol::Interface(_) => false,
             }
         })
         .collect();
@@ -629,6 +630,8 @@ fn collect_requests(pool: &SymbolPool) -> BTreeSet<NameRequest> {
                     ));
                 }
             }
+            // An interface is a table for generators, never emitted.
+            Symbol::Interface(_) => {}
         }
     }
     requests
@@ -831,7 +834,10 @@ fn is_host_value(pool: &SymbolPool, name: &Name) -> bool {
             | ClassCrossing::Media(_)
             | ClassCrossing::Prompt => false,
         },
-        Some(Symbol::Enum(_) | Symbol::TypeAlias(_) | Symbol::Function(_)) | None => false,
+        Some(
+            Symbol::Enum(_) | Symbol::TypeAlias(_) | Symbol::Function(_) | Symbol::Interface(_),
+        )
+        | None => false,
     }
 }
 

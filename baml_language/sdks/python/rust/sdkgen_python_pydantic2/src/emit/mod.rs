@@ -199,6 +199,7 @@ pub(crate) fn build_emitted(
                 let sort_key = origin_key(&f.origin);
                 expand_function(&leaf, key, f, &sort_key, names, &mut out);
             }
+            Symbol::Interface(_) => {}
         }
     }
 

@@ -344,7 +344,7 @@ impl<'a> GoTypeProjection<'a> {
                     tys
                 }
                 Symbol::TypeAlias(alias) => vec![&alias.resolves_to],
-                Symbol::Enum(_) => Vec::new(),
+                Symbol::Enum(_) | Symbol::Interface(_) => Vec::new(),
             };
             let mut found = BTreeSet::new();
             let mut tuples = BTreeSet::new();
@@ -376,9 +376,10 @@ impl<'a> GoTypeProjection<'a> {
     fn crossing(&self, name: &Name) -> ClassCrossing {
         match self.pool.get(name) {
             Some(Symbol::Class(class)) => class.crossing,
-            Some(Symbol::Enum(_) | Symbol::Function(_) | Symbol::TypeAlias(_)) | None => {
-                ClassCrossing::Fields
-            }
+            Some(
+                Symbol::Enum(_) | Symbol::Function(_) | Symbol::TypeAlias(_) | Symbol::Interface(_),
+            )
+            | None => ClassCrossing::Fields,
         }
     }
 

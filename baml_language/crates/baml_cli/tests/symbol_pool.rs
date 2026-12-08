@@ -1160,3 +1160,223 @@ fn companion_names_split_at_the_at_sign() {
         );
     }
 }
+
+const SOURCE_INTERFACE: &str = r#"
+interface Source {
+  type Item
+  function get(self) -> Self.Item throws never
+}
+
+class TextSource {
+  text string
+
+  implements Source {
+    type Item = string
+
+    function get(self) -> Self.Item {
+      return self.text
+    }
+  }
+}
+
+class CountSource {
+  count int
+
+  implements Source {
+    type Item = int
+
+    function get(self) -> Self.Item {
+      return self.count
+    }
+  }
+}
+"#;
+
+fn source_pool(root: &str, extra: &str) -> SymbolPool {
+    let root = Path::new(root);
+    let mut db = ProjectDatabase::new();
+    db.workspace(root);
+    db.file(
+        root.join("main.baml").as_path(),
+        &format!("{SOURCE_INTERFACE}{extra}"),
+    );
+    let diagnostics = workspace_diagnostics(&db);
+    assert!(diagnostics.is_empty(), "diagnostics: {diagnostics:#?}");
+    build_symbol_pool(&db, db.workspace_root().unwrap())
+}
+
+fn local(name: &str) -> cg::Name {
+    cg::Name::new(Name::new("user"), vec![], Name::new(name))
+}
+
+/// Whether `ty` is `T.Item` over the type parameter `param` of `Source`.
+fn is_item_of(ty: &cg::Ty, param: &str) -> bool {
+    matches!(
+        ty,
+        cg::Ty::AssociatedTypeProjection { base, interface, member }
+            if matches!(base.as_ref(), cg::Ty::TypeVar(p) if p.name().as_str() == param)
+                && interface.name == local("Source")
+                && interface.generics.is_empty()
+                && member.as_str() == "Item"
+    )
+}
+
+fn function<'p>(pool: &'p SymbolPool, name: &str) -> &'p cg::Function {
+    let Some(cg::Symbol::Function(function)) = pool.get(&local(name)) else {
+        panic!("{name} should be a function in the pool");
+    };
+    function
+}
+
+/// `T.Item` with `T` a function's type parameter reaches the pool as the
+/// projection, in every position; one a bound pins is the pinned type; the
+/// interface's table lists its associated type and each implementation's
+/// binding.
+#[test]
+fn take_any_returns_the_projection_of_its_type_parameter() {
+    let pool = source_pool(
+        "/tmp/codegen_projection_take_any",
+        r#"
+function take_any<T extends Source>(source: T) -> T.Item {
+  source.get()
+}
+
+function take_pinned<T extends Source<Item = string>>(source: T) -> T.Item {
+  source.get()
+}
+
+function take_list<T extends Source>(source: T) -> T.Item[] {
+  [source.get()]
+}
+
+function take_pair<T extends Source>(source: T, item: T.Item) -> T.Item? {
+  item
+}
+"#,
+    );
+
+    let take_any = function(&pool, "take_any");
+    assert!(
+        is_item_of(&take_any.return_type, "T"),
+        "{:?}",
+        take_any.return_type
+    );
+    assert!(matches!(
+        &take_any.arguments[0].ty,
+        cg::Ty::TypeVar(p) if p.name().as_str() == "T"
+    ));
+
+    // The bound pins `Item`: the compiler resolved it.
+    assert_eq!(function(&pool, "take_pinned").return_type, cg::Ty::String);
+
+    let take_list = function(&pool, "take_list");
+    assert!(
+        matches!(&take_list.return_type, cg::Ty::List(item) if is_item_of(item, "T")),
+        "{:?}",
+        take_list.return_type
+    );
+
+    let take_pair = function(&pool, "take_pair");
+    assert!(is_item_of(&take_pair.arguments[1].ty, "T"));
+    assert!(
+        matches!(&take_pair.return_type, cg::Ty::Union(members)
+            if matches!(&members[..], [item, cg::Ty::Null] if is_item_of(item, "T"))),
+        "{:?}",
+        take_pair.return_type
+    );
+
+    let Some(cg::Symbol::Interface(source)) = pool.get(&local("Source")) else {
+        panic!("Source should be an interface table in the pool");
+    };
+    assert!(source.generic_params.is_empty());
+    let associated: Vec<&str> = source
+        .associated_types
+        .iter()
+        .map(|assoc| assoc.name.as_str())
+        .collect();
+    assert_eq!(associated, ["Item"]);
+    let bindings: Vec<(cg::Ty, Vec<(String, cg::Ty)>)> = source
+        .implementations
+        .iter()
+        .map(|implementation| {
+            assert!(implementation.generic_params.is_empty());
+            assert!(implementation.interface_args.is_empty());
+            (
+                implementation.for_ty.clone(),
+                implementation
+                    .associated_types
+                    .iter()
+                    .map(|(name, ty)| (name.to_string(), ty.clone()))
+                    .collect(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        bindings,
+        [
+            (
+                cg::Ty::Class(local("TextSource"), Box::new([])),
+                vec![("Item".to_owned(), cg::Ty::String)]
+            ),
+            (
+                cg::Ty::Class(local("CountSource"), Box::new([])),
+                vec![("Item".to_owned(), cg::Ty::Int)]
+            ),
+        ]
+    );
+}
+
+/// A generic implementor's row: its pattern over its own type parameter,
+/// the parameter, and a binding over it.
+#[test]
+fn a_generic_implementor_binds_over_its_own_parameter() {
+    let pool = source_pool(
+        "/tmp/codegen_projection_generic_implementor",
+        r#"
+class Boxed<V> {
+  value V
+
+  implements Source {
+    type Item = V
+
+    function get(self) -> Self.Item {
+      return self.value
+    }
+  }
+}
+
+function take_any<T extends Source>(source: T) -> T.Item {
+  source.get()
+}
+
+function open_box(source: Boxed<int>) -> int {
+  take_any(source)
+}
+"#,
+    );
+    let Some(cg::Symbol::Interface(source)) = pool.get(&local("Source")) else {
+        panic!("Source should be an interface table in the pool");
+    };
+    let boxed = source
+        .implementations
+        .iter()
+        .find(|implementation| {
+            matches!(&implementation.for_ty, cg::Ty::Class(name, _) if *name == local("Boxed"))
+        })
+        .expect("Boxed implements Source");
+    let is_v = |ty: &cg::Ty| matches!(ty, cg::Ty::TypeVar(p) if p.name().as_str() == "V");
+    assert!(
+        matches!(&boxed.for_ty, cg::Ty::Class(_, args) if matches!(&args[..], [arg] if is_v(arg))),
+        "{:?}",
+        boxed.for_ty
+    );
+    let params: Vec<&str> = boxed.generic_params.iter().map(Name::as_str).collect();
+    assert_eq!(params, ["V"]);
+    assert!(
+        matches!(&boxed.associated_types[..], [(name, ty)] if name.as_str() == "Item" && is_v(ty)),
+        "{:?}",
+        boxed.associated_types
+    );
+    assert!(is_item_of(&function(&pool, "take_any").return_type, "T"));
+    assert_eq!(function(&pool, "open_box").return_type, cg::Ty::Int);
+}

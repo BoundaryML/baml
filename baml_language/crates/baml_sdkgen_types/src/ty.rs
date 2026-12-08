@@ -5,8 +5,8 @@
 //! family instead of maintaining a parallel enum with lossy conversions.
 
 pub use baml_type::{
-    CodegenFunctionParamTy as CallableParam, CodegenTy as Ty, Freshness,
-    FunctionParamMode as CodegenFunctionParamMode, ParamTy, QualifiedTypeName as Name,
+    CodegenFunctionParamTy as CallableParam, CodegenInterface as InterfaceBound, CodegenTy as Ty,
+    Freshness, FunctionParamMode as CodegenFunctionParamMode, ParamTy, QualifiedTypeName as Name,
     is_synthetic_effect_param,
 };
 

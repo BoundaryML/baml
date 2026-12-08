@@ -147,6 +147,7 @@ pub fn generate(
     config: GeneratorConfig,
 ) -> GeneratedTypeScriptSdk {
     // Only `PreserveCase` is wired up so far.
+    let pool = &baml_sdkgen_types::without_projections(pool);
     assert!(
         matches!(naming_convention, NamingConvention::PreserveCase),
         "sdkgen_typescript only supports naming_convention = PreserveCase \

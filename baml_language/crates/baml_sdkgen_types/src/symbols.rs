@@ -10,6 +10,11 @@ pub enum Symbol {
     Class(Class),
     Enum(Enum),
     TypeAlias(TypeAlias),
+    /// A BAML interface with its associated types and the implementations
+    /// the program's packages declare. No generator has to emit it: it is
+    /// the table a generator reads to type an associated-type projection
+    /// (`T.Item`).
+    Interface(Interface),
 }
 
 /// Where the symbol was defined in user BAML source.
@@ -50,6 +55,48 @@ pub struct Function {
     /// Source-origin info: the defining `.baml` file and byte span start.
     /// Used by the emitter to order symbols deterministically within a leaf.
     pub origin: Origin,
+}
+
+/// A BAML interface: the table behind an associated-type projection
+/// (`T.Item` with `T extends Source`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Interface {
+    pub name: super::Name,
+    /// The interface's own generic parameters (`Converter<T>`), in
+    /// declaration order. `Self` is not among them.
+    pub generic_params: Vec<baml_base::Name>,
+    /// Its associated types, in declaration order.
+    pub associated_types: Vec<AssociatedType>,
+    /// Every implementation of it in the program, in package order, then
+    /// in each package's order.
+    pub implementations: Vec<Implementation>,
+    pub origin: Origin,
+}
+
+/// An interface's associated type (`type Item;`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AssociatedType {
+    pub name: baml_base::Name,
+    /// The interface its value must implement, when it is bounded.
+    pub bound: Option<super::InterfaceBound>,
+    pub default: Option<super::Ty>,
+}
+
+/// One implementation of an interface: the implementor's pattern and what
+/// it binds each associated type to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Implementation {
+    /// The implementing type. For a generic implementation
+    /// (`impl<T> Source for Box<T>`) it holds `Ty::TypeVar`s of
+    /// `generic_params`.
+    pub for_ty: super::Ty,
+    /// The implementation's own generic parameters, in declaration order.
+    pub generic_params: Vec<baml_base::Name>,
+    /// The interface's generic arguments it implements (`Converter<int>`).
+    pub interface_args: Vec<super::Ty>,
+    /// Each associated type's binding (`type Item = string`), by name. Over
+    /// `generic_params` for a generic implementation.
+    pub associated_types: Vec<(baml_base::Name, super::Ty)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -156,6 +203,77 @@ impl Symbol {
             Symbol::Class(class) => class.walk_all_unions(),
             Symbol::Enum(_) => HashSet::default(),
             Symbol::TypeAlias(type_alias) => type_alias.walk_all_unions(),
+            Symbol::Interface(_) => HashSet::default(),
+        }
+    }
+}
+
+/// The pool as a generator that types no associated-type projection reads
+/// it: without the interface tables, and with each projection `unknown`
+/// ([`super::Ty::projections_unknown`]), as the pool was before it carried
+/// them. Such a generator calls it once at its entry, so neither adds a
+/// module, a name, a file or a type.
+#[must_use]
+pub fn without_projections(pool: &SymbolPool) -> SymbolPool {
+    pool.iter()
+        .filter(|(_, symbol)| !matches!(symbol, Symbol::Interface(_)))
+        .map(|(name, symbol)| (name.clone(), symbol.projections_unknown()))
+        .collect()
+}
+
+impl Symbol {
+    fn projections_unknown(&self) -> Symbol {
+        match self {
+            Symbol::Function(function) => Symbol::Function(function.projections_unknown()),
+            Symbol::Class(class) => Symbol::Class(Class {
+                properties: class
+                    .properties
+                    .iter()
+                    .map(|property| ClassProperty {
+                        ty: property.ty.projections_unknown(),
+                        ..property.clone()
+                    })
+                    .collect(),
+                static_methods: class
+                    .static_methods
+                    .iter()
+                    .map(Function::projections_unknown)
+                    .collect(),
+                instance_methods: class
+                    .instance_methods
+                    .iter()
+                    .map(Function::projections_unknown)
+                    .collect(),
+                ..class.clone()
+            }),
+            Symbol::TypeAlias(alias) => Symbol::TypeAlias(TypeAlias {
+                resolves_to: alias.resolves_to.projections_unknown(),
+                ..alias.clone()
+            }),
+            Symbol::Enum(_) | Symbol::Interface(_) => self.clone(),
+        }
+    }
+}
+
+impl Function {
+    fn projections_unknown(&self) -> Function {
+        Function {
+            arguments: self
+                .arguments
+                .iter()
+                .map(|argument| FunctionArgument {
+                    ty: argument.ty.projections_unknown(),
+                    ..argument.clone()
+                })
+                .collect(),
+            return_type: self.return_type.projections_unknown(),
+            throws: self.throws.as_ref().map(super::Ty::projections_unknown),
+            watchers: self
+                .watchers
+                .iter()
+                .map(|(name, ty)| (name.clone(), ty.projections_unknown()))
+                .collect(),
+            ..self.clone()
         }
     }
 }
@@ -171,7 +289,7 @@ pub fn validate_symbol_pool_map_keys(pool: &SymbolPool) -> Result<(), CodegenTyp
         match symbol {
             Symbol::Function(function) => function.validate_map_keys(pool)?,
             Symbol::Class(class) => class.validate_map_keys(pool)?,
-            Symbol::Enum(_) => {}
+            Symbol::Enum(_) | Symbol::Interface(_) => {}
             Symbol::TypeAlias(alias) => {
                 validate_map_keys_ty(&alias.resolves_to, pool, &mut HashSet::new())?;
             }
@@ -263,6 +381,7 @@ impl WalkAllUnions for Ty {
             | Ty::Resource
             | Ty::PromptAst
             | Ty::Unknown
+            | Ty::AssociatedTypeProjection { .. }
             | Ty::Never
             | Ty::Literal(..) => {}
             Ty::Class(_, args) => {
