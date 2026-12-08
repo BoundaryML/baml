@@ -573,13 +573,21 @@ it is a `u64` token the host chooses; the library never interprets it.
 
 - Host → library: wherever the declared type is `baml.host.Value`, and
   inside `unknown` (and union members that name it), tag `17` then the token.
-  The library builds one `baml.host.Value` object holding the token.
+  The library builds one `baml.host.Value` object holding the token. Within
+  one call, a token that arrives again (another argument, a list item, a
+  field, a map key or value, a host function's reply to that call) is the
+  same object, so `==`, hashing and map keys agree in BAML; the object is
+  kept for the call until it ends. Across calls the same token is a new
+  object each time, because the heap has no weak reference an embedder can
+  use to find a still-living object without keeping it alive.
 - Library → host: a `baml.host.Value` object crossing out (a result, a field,
   an element, inside `unknown`, a thrown value, a host call's argument) is
   tag `17` then its token. No handle is issued: the host already owns it.
 - When the collector frees that object, the host gets one event
   `HOST_VALUE_DROPPED`: `host_fn` holds the token, `call` the call whose
-  arguments or host reply brought it in.
+  arguments or host reply brought it in. A repeat of a token within a call
+  (which made no object of its own) gets its event when the decode of those
+  bytes ends, so the count below holds unchanged.
 
 Counting rule (the same for host function ids and `HOST_FN_DROPPED`, see
 Host functions): every token in bytes the library accepted (a call that got

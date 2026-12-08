@@ -730,6 +730,7 @@ impl Library {
             "results_kept": lock(&self.kept).len(),
             "handles": self.handles.len(),
             "handle_counts": self.handles.counts(),
+            "call_host_values": self.handles.call_host_value_count(),
             "deadlines": self.deadlines.armed(),
             "derived_functions": self.program.derived_count(),
         });
@@ -1505,8 +1506,10 @@ impl Library {
         (status, bytes, holds): (Status, Vec<u8>, Holds),
     ) {
         self.in_flight.fetch_sub(1, Ordering::AcqRel);
-        // The call is over: its deadline entry goes now, not when it is due.
+        // The call is over: its deadline entry goes now, not when it is due,
+        // and its host value objects are no longer rooted for it.
         self.deadlines.disarm(ctl);
+        self.handles.forget_call_host_values(call);
         let cut = ctl.effective_cause() != CAUSE_NONE;
         match delivery {
             Delivery::Waiter(slot) => slot.fill(status, bytes, holds, cut),

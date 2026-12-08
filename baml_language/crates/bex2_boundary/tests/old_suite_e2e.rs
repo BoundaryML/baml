@@ -4933,6 +4933,26 @@ function hv_keeper(v: baml.host.Value) -> () -> baml.host.Value throws never {
     () -> baml.host.Value throws never { v }
 }
 function hv_from_keeper(k: () -> baml.host.Value throws never) -> baml.host.Value { k() }
+// One token sent twice is one value to BAML within a call.
+class HvTwo {
+    a: baml.host.Value
+    b: baml.host.Value
+}
+function hv_same(a: baml.host.Value, b: baml.host.Value) -> bool throws never { a == b }
+function hv_list_same(vs: baml.host.Value[]) -> bool { vs[0] == vs[1] }
+function hv_fields_same(p: HvTwo) -> bool throws never { p.a == p.b }
+function hv_map_same(m: map<string, baml.host.Value>) -> bool { m["x"] == m["y"] }
+function hv_key_of(m: map<baml.host.Value, int>, v: baml.host.Value) -> int { m[v] }
+function hv_reply_same(f: (baml.host.Value) -> baml.host.Value throws never, v: baml.host.Value) -> bool throws never {
+    f(v) == v
+}
+function hv_keeper_same(k: () -> baml.host.Value throws never, v: baml.host.Value) -> bool throws never {
+    k() == v
+}
+function hv_reply_same_after_collect(f: (baml.host.Value) -> baml.host.Value throws never, v: baml.host.Value) -> bool {
+    baml.sys.collect_garbage();
+    f(v) == v
+}
 function hv_churn(v: baml.host.Value, n: int) -> baml.host.Value throws never {
     let b = Box { v: v, n: 0 };
     let i = 0;
@@ -5447,6 +5467,109 @@ fn shared_host_values_are_dropped_once_per_send() {
             "event for {t} names call {c}: {dropped:?}"
         );
     }
+}
+
+/// One token sent twice within one call is one `baml.host.Value` to BAML:
+/// as two arguments, two list items, two fields, two map values, a map key
+/// looked up with the same token, and a host function's reply (which shares
+/// its call's table), also after a collection. Each occurrence is still
+/// released once: the object's when it is freed, the other's at the end of
+/// the decode.
+// Needs task switching: `hv_reply_same_after_collect` collects.
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn shared_host_values_sent_twice_in_one_call_are_one_value() {
+    let h = hv_host();
+    let yes = (RETURNED, vec![1u8]);
+    assert_eq!(
+        h.sync("hv_same", &hv(hv(W::new().arg(), 2001).arg(), 2001).bytes()),
+        yes
+    );
+    // Two tokens stay two values.
+    assert_eq!(
+        h.sync("hv_same", &hv(hv(W::new().arg(), 2002).arg(), 2003).bytes()),
+        (RETURNED, vec![0u8])
+    );
+    assert_eq!(
+        h.sync(
+            "hv_list_same",
+            &hv(hv(W::new().arg().u32(2), 2004), 2004).bytes()
+        ),
+        yes
+    );
+    assert_eq!(
+        h.sync(
+            "hv_fields_same",
+            &hv(hv(W::new().arg(), 2005), 2005).bytes()
+        ),
+        yes
+    );
+    assert_eq!(
+        h.sync(
+            "hv_map_same",
+            &hv(hv(W::new().arg().u32(2).str("x"), 2006).str("y"), 2006).bytes()
+        ),
+        yes
+    );
+    assert_eq!(
+        h.sync(
+            "hv_key_of",
+            &hv(hv(W::new().arg().u32(1), 2007).i64(5).arg(), 2007).bytes()
+        ),
+        (RETURNED, 5i64.to_le_bytes().to_vec())
+    );
+    // A host function given the value replies with it: the same object.
+    h.add_host_fn(2100, |args| Some((0, args[4..].to_vec())));
+    let r = h.run(
+        "hv_reply_same",
+        &hv(host_fn_arg(W::new(), 2100).arg(), 2008).bytes(),
+    );
+    assert_eq!(r, yes, "{}", text(&r));
+    let r = h.run(
+        "hv_reply_same_after_collect",
+        &hv(host_fn_arg(W::new(), 2100).arg(), 2009).bytes(),
+    );
+    assert_eq!(r, yes, "{}", text(&r));
+    // Released once per occurrence, the call's table emptied.
+    h.collect_until_dropped(&[
+        (2001, 2),
+        (2002, 1),
+        (2003, 1),
+        (2004, 2),
+        (2005, 2),
+        (2006, 2),
+        (2007, 2),
+        (2008, 2),
+        (2009, 2),
+    ]);
+    for t in 2001..=2009 {
+        let want = if t == 2002 || t == 2003 { 1 } else { 2 };
+        assert_eq!(h.hv_drops(t), want, "token {t}");
+    }
+    assert_eq!(h.stats()["call_host_values"], 0);
+}
+
+/// Across calls a token is a new object each time: the library cannot
+/// keep a table of live host value objects without keeping them alive (the
+/// heap has no weak reference an embedder can use). When a weak table is
+/// added, flip this test: the same token in a second call, while BAML holds
+/// the first object, should then be the same value.
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn shared_host_values_across_calls_are_two_values_until_a_weak_table() {
+    let h = hv_host();
+    let keeper = handle_of(&h.returned(
+        "hv_keeper",
+        h.sync("hv_keeper", &hv(W::new().arg(), 2201).bytes()),
+    ));
+    let r = h.sync(
+        "hv_keeper_same",
+        &hv(W::new().arg().u8(0).u64(keeper).arg(), 2201).bytes(),
+    );
+    assert_eq!(r, (RETURNED, vec![0u8]), "{}", text(&r));
+    assert_eq!(h.release(keeper), OK);
+    h.collect_until_dropped(&[(2201, 2)]);
+    assert_eq!(h.hv_drops(2201), 2);
 }
 
 /// A host value kept in a BAML object stays alive across collections (no
