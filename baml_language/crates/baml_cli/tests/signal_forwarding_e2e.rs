@@ -5,13 +5,18 @@ mod common;
 
 use std::{
     fs::File,
-    io::Write as _,
+    io::{Read as _, Write as _},
+    net::TcpListener,
     os::{
         fd::FromRawFd as _,
-        unix::process::{CommandExt as _, ExitStatusExt as _},
+        unix::{
+            fs::PermissionsExt as _,
+            process::{CommandExt as _, ExitStatusExt as _},
+        },
     },
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
+    sync::mpsc,
     time::{Duration, Instant},
 };
 
@@ -401,5 +406,151 @@ exit 0"#,
     assert_eq!(
         std::fs::read_to_string(tmp.path().join("received")).unwrap(),
         "HUP\n"
+    );
+}
+
+fn build_wrapper(directory: &Path) -> PathBuf {
+    let built = common::ensure_built();
+    let wrapper = directory.join("wrapper");
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let output = command(&built.baml_cli, directory)
+        .args(["pack", "--project-dir"])
+        .arg(repo.join("baml_language/wrapper"))
+        .args(["main", "--host-binary"])
+        .arg(&built.baml_pack_host)
+        .arg("--output")
+        .arg(&wrapper)
+        .env("BAML_WRAPPER_BCS_TELEMETRY", "off")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "wrapper build failed: {output:?}");
+    wrapper
+}
+
+#[test]
+fn wrapper_forwards_signals_for_delegated_commands_and_version() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("wrapper-home");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::write(home.join("config.toml"), "[update]\nauto_check = false\n").unwrap();
+    let selected_cli = tmp.path().join("selected-cli");
+    std::fs::write(&selected_cli, CHILD).unwrap();
+    std::fs::set_permissions(&selected_cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let wrapper = build_wrapper(tmp.path());
+
+    for args in [["check"], ["--version"]] {
+        for (signal, name) in [
+            (libc::SIGINT, "INT"),
+            (libc::SIGTERM, "TERM"),
+            (libc::SIGHUP, "HUP"),
+        ] {
+            for name in ["ready", "received", "allow-exit", "child-pid"] {
+                let _ = std::fs::remove_file(tmp.path().join(name));
+            }
+            let mut parent = ProcessGroup(
+                command(&wrapper, tmp.path())
+                    .args(args)
+                    .env("BAML_HOME", &home)
+                    .env("BAML_TOOLCHAIN", &selected_cli)
+                    .env("BAML_WRAPPER_BCS_TELEMETRY", "off")
+                    .process_group(0)
+                    .spawn()
+                    .unwrap(),
+            );
+            wait_for(&tmp.path().join("ready"), &mut parent.0);
+            send(parent.0.id(), signal);
+            wait_for(&tmp.path().join("received"), &mut parent.0);
+            assert!(
+                parent.0.try_wait().unwrap().is_none(),
+                "wrapper abandoned CLI cleanup"
+            );
+            std::fs::write(tmp.path().join("allow-exit"), "").unwrap();
+            assert_eq!(wait(&mut parent.0).code(), Some(23));
+            assert_eq!(
+                std::fs::read_to_string(tmp.path().join("received")).unwrap(),
+                format!("{name}\n")
+            );
+            let pid: libc::pid_t = std::fs::read_to_string(tmp.path().join("child-pid"))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            #[expect(
+                unsafe_code,
+                reason = "query the fixture child's liveness without sending a signal"
+            )]
+            let alive = unsafe { libc::kill(pid, 0) };
+            assert_eq!(alive, -1, "selected CLI still alive after wrapper exit");
+            assert_eq!(
+                std::io::Error::last_os_error().raw_os_error(),
+                Some(libc::ESRCH)
+            );
+        }
+    }
+}
+
+#[test]
+fn wrapper_cancels_background_refresh_when_cli_exits_by_signal() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("wrapper-home");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::write(home.join("config.toml"), "[update]\nauto_check = true\n").unwrap();
+    let selected_cli = tmp.path().join("selected-cli");
+    std::fs::write(
+        &selected_cli,
+        "#!/bin/sh\n: > ready\nwhile :; do sleep 0.05; done\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&selected_cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let wrapper = build_wrapper(tmp.path());
+
+    // Accept the wrapper's background freshness request and hold it open so an
+    // uncancelled refresh would block for PASSIVE_REFRESH_TIMEOUT_SECONDS (5s).
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (accepted_tx, accepted_rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        if let Ok((stream, _)) = listener.accept() {
+            let _ = accepted_tx.send(stream);
+        }
+    });
+
+    let mut parent = ProcessGroup(
+        command(&wrapper, tmp.path())
+            .arg("check")
+            .env("BAML_HOME", &home)
+            .env("BAML_TOOLCHAIN", &selected_cli)
+            .env("BAML_MANIFEST_BASE_URL", format!("http://{addr}"))
+            .env("BAML_WRAPPER_BCS_TELEMETRY", "off")
+            .process_group(0)
+            .spawn()
+            .unwrap(),
+    );
+    wait_for(&tmp.path().join("ready"), &mut parent.0);
+    let _stalled_refresh = accepted_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("wrapper did not start background refresh request");
+
+    let sent = Instant::now();
+    send(parent.0.id(), libc::SIGTERM);
+    let status = wait(&mut parent.0);
+    let elapsed = sent.elapsed();
+
+    let mut stderr = String::new();
+    parent
+        .0
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    assert_eq!(status.code(), Some(128 + libc::SIGTERM), "stderr: {stderr}");
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "wrapper stalled for {elapsed:?} waiting on background refresh; stderr: {stderr}"
+    );
+    assert!(
+        !stderr.contains("Warning:"),
+        "unexpected warning on stderr after signal exit: {stderr}"
     );
 }
