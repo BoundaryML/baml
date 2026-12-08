@@ -116,6 +116,7 @@ pub fn pool_from_bcu(packages: &[PoolPackage<'_>], root: usize) -> Result<Symbol
     for index in 0..packages.len() {
         program.scope(index).contribute_implementations(&mut pool);
     }
+    cg::resolve_method_access(&mut pool);
     Ok(pool)
 }
 
@@ -433,6 +434,8 @@ impl Scope<'_, '_, '_> {
             self_param,
             generic_params,
             associated_types,
+            required_methods,
+            default_methods,
             ..
         } = row
         else {
@@ -453,6 +456,20 @@ impl Scope<'_, '_, '_> {
                     name: assoc.name.clone(),
                     bound: assoc.bound.as_ref().map(|bound| self.bound(bound)),
                     default: assoc.default.as_ref().map(|ty| self.convert(ty)),
+                })
+                .collect(),
+            self_param: self_param.name().clone(),
+            methods: required_methods
+                .iter()
+                .map(|row| (row, false))
+                .chain(default_methods.iter().map(|row| (row, true)))
+                .map(|(row, default)| {
+                    let is_instance = is_instance_row(row);
+                    cg::InterfaceMethod {
+                        function: self.exported_function(row, is_instance),
+                        is_instance,
+                        default,
+                    }
                 })
                 .collect(),
             implementations: Vec::new(),
@@ -485,25 +502,104 @@ impl Scope<'_, '_, '_> {
                 continue;
             };
             let _scope = self.in_scope(row.generic_params.iter().map(ParamTy::name));
+            let for_ty = self.convert(&row.for_ty_pattern);
+            let interface_args: Vec<cg::Ty> = row
+                .interface
+                .generics
+                .iter()
+                .map(|ty| self.convert(ty))
+                .collect();
+            let associated_types: Vec<(Name, cg::Ty)> = row
+                .associated_types
+                .iter()
+                .map(|(name, ty)| (name.clone(), self.convert(ty)))
+                .collect();
+            // The methods it writes, then the interface's defaults it does
+            // not write, instantiated for it.
+            let mut methods: Vec<cg::ImplementationMethod> = row
+                .methods
+                .iter()
+                .map(|method| {
+                    let is_instance = is_instance_row(method);
+                    cg::ImplementationMethod {
+                        function: self.exported_function(method, is_instance),
+                        is_instance,
+                        default: false,
+                        access: cg::MethodAccess::Plain,
+                    }
+                })
+                .collect();
+            let written: HashSet<Name> = row.methods.iter().map(|m| m.name.clone()).collect();
+            let instantiate = Instantiate {
+                self_param: &interface.self_param,
+                self_ty: &for_ty,
+                params: &interface.generic_params,
+                args: &interface_args,
+                bindings: &associated_types,
+            };
+            let defaults: Vec<cg::ImplementationMethod> = interface
+                .methods
+                .iter()
+                .filter(|m| m.default && !written.contains(&m.function.name))
+                .map(|m| cg::ImplementationMethod {
+                    function: instantiate.function(&m.function),
+                    is_instance: m.is_instance,
+                    default: true,
+                    access: cg::MethodAccess::Plain,
+                })
+                .collect();
+            methods.extend(defaults);
             interface.implementations.push(cg::Implementation {
-                for_ty: self.convert(&row.for_ty_pattern),
+                for_ty,
                 generic_params: row
                     .generic_params
                     .iter()
                     .map(|p| p.name().clone())
                     .collect(),
-                interface_args: row
-                    .interface
-                    .generics
-                    .iter()
-                    .map(|ty| self.convert(ty))
-                    .collect(),
-                associated_types: row
-                    .associated_types
-                    .iter()
-                    .map(|(name, ty)| (name.clone(), self.convert(ty)))
-                    .collect(),
+                interface_args,
+                associated_types,
+                methods,
             });
+        }
+    }
+
+    /// A method row of an interface or an implementation as a function. Its
+    /// `.bcu` body is not looked up: no docstring and no parameter defaults
+    /// (the `.bmeta` row has neither).
+    fn exported_function(&self, row: &ExportedFunction<WireName>, skip_self: bool) -> cg::Function {
+        let _scope = self.in_scope(row.generic_params.iter().map(ParamTy::name));
+        cg::Function {
+            name: row.name.clone(),
+            generic_params: row
+                .generic_params
+                .iter()
+                .map(ParamTy::name)
+                .filter(|param| !cg::is_synthetic_effect_param(param))
+                .cloned()
+                .collect(),
+            docstring: None,
+            arguments: row
+                .params
+                .iter()
+                .skip(usize::from(skip_self))
+                .map(|param| cg::FunctionArgument {
+                    name: param.name.clone().unwrap_or_else(|| Name::new("")),
+                    docstring: None,
+                    ty: self.convert(&param.ty),
+                    default: None,
+                    injected: false,
+                })
+                .collect(),
+            return_type: self.convert(&row.return_type),
+            throws: match &row.callable_throws {
+                Ty::Never => None,
+                throws => Some(self.convert(throws)),
+            },
+            watchers: Vec::new(),
+            origin: cg::Origin {
+                source_file_path: String::new(),
+                span_start: 0,
+            },
         }
     }
 
@@ -941,6 +1037,64 @@ impl Scope<'_, '_, '_> {
             // and `Error` is a recovery state: neither is in a checked
             // program's artifacts. Both stay `unknown`, as they were.
             Ty::AssociatedTypeProjection { .. } | Ty::Error => cg::Ty::Unknown,
+        }
+    }
+}
+
+/// Whether a method row is an instance method (its first parameter is
+/// `self`).
+fn is_instance_row(row: &ExportedFunction<WireName>) -> bool {
+    row.params
+        .first()
+        .and_then(|param| param.name.as_ref())
+        .is_some_and(|param| param.as_str() == "self")
+}
+
+/// An interface's default method instantiated for one implementation:
+/// `Self` is the implementor, the interface's type parameters its
+/// arguments, and `Self.X` the implementation's binding of `X`.
+struct Instantiate<'a> {
+    self_param: &'a Name,
+    self_ty: &'a cg::Ty,
+    params: &'a [Name],
+    args: &'a [cg::Ty],
+    bindings: &'a [(Name, cg::Ty)],
+}
+
+impl Instantiate<'_> {
+    fn ty(&self, ty: &cg::Ty) -> cg::Ty {
+        match ty {
+            cg::Ty::TypeVar(param) if param.name() == self.self_param => self.self_ty.clone(),
+            cg::Ty::TypeVar(param) => match self.params.iter().position(|p| p == param.name()) {
+                Some(i) => self.args.get(i).cloned().unwrap_or(cg::Ty::Unknown),
+                None => ty.clone(),
+            },
+            cg::Ty::AssociatedTypeProjection { base, member, .. }
+                if matches!(base.as_ref(), cg::Ty::TypeVar(p) if p.name() == self.self_param) =>
+            {
+                self.bindings
+                    .iter()
+                    .find(|(name, _)| name == member)
+                    .map_or(cg::Ty::Unknown, |(_, ty)| ty.clone())
+            }
+            _ => ty.map_children(&mut |child| self.ty(child)),
+        }
+        .canonicalize()
+    }
+
+    fn function(&self, function: &cg::Function) -> cg::Function {
+        cg::Function {
+            arguments: function
+                .arguments
+                .iter()
+                .map(|argument| cg::FunctionArgument {
+                    ty: self.ty(&argument.ty),
+                    ..argument.clone()
+                })
+                .collect(),
+            return_type: self.ty(&function.return_type),
+            throws: function.throws.as_ref().map(|t| self.ty(t)),
+            ..function.clone()
         }
     }
 }
