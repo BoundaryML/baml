@@ -66,6 +66,19 @@ import {
   resetDerived,
   takeArgs,
   unavailable,
+  e_int,
+  e_float,
+  e_bool,
+  e_str,
+  e_bytes,
+  e_bigint,
+  d_int,
+  d_float,
+  d_bool,
+  d_str,
+  d_bytes,
+  d_bigint,
+  d_null,
   type ArgFrame,
 } from "./_baml_rt.js";
 
@@ -246,9 +259,9 @@ class DescribedFn {
         if (v !== undefined) kwargs.set(n, v);
       }
     }
-    const [bytes, frame] = encodeParams(st, this.fqn, entry.params, kwargs);
-    const ret = entry.returns;
-    return [st, entry.id, bytes, frame, ctl, (r: Reader) => decGen(st, ret, r), entry.throws ?? null];
+    const [encs, dec] = callCodecs(st, entry);
+    const [bytes, frame] = encodeParams(this.fqn, entry.params, encs, kwargs);
+    return [st, entry.id, bytes, frame, ctl, dec, entry.throws ?? null];
   }
 }
 
@@ -279,22 +292,24 @@ function describedEntry(st: State, fqn: string): any {
   return e;
 }
 
-/** Argument bytes from describe parameter types, with the frame of what
- * they send (handles pinned, host functions registered). */
-function encodeParams(st: State, fqn: string, params: any[], kwargs: Map<string, unknown>): [Uint8Array, ArgFrame] {
+/** Argument bytes, each parameter by its encoder (`encs`, from its describe
+ * type), with the frame of what they send (handles pinned, host functions
+ * registered). */
+function encodeParams(fqn: string, params: any[], encs: readonly Enc[], kwargs: Map<string, unknown>): [Uint8Array, ArgFrame] {
   const w = new Writer(64);
   beginArgs();
   try {
-    for (const p of params) {
+    for (let i = 0; i < params.length; i++) {
+      const p = params[i];
       if (kwargs.has(p.name)) {
         w.u8(1);
-        encGen(st, p.type, kwargs.get(p.name), w);
+        encs[i](kwargs.get(p.name), w);
       } else if (p.has_default) {
         w.u8(0);
       } else {
         // `undefined` for a nullable parameter is `null`, as today.
         w.u8(1);
-        encGen(st, p.type, null, w);
+        encs[i](null, w);
       }
     }
   } catch (e) {
@@ -330,13 +345,19 @@ type GenState = {
   entries: Map<string, any>;
   hostNames: Map<unknown, string> | null;
   byQn: Map<string, any>;
+  /** Codecs built from describe types, by type. */
+  encoders: Map<string, Enc>;
+  decoders: Map<string, (r: Reader) => any>;
+  /** Per described function or instance (its describe entry): its
+   * parameters' encoders and its result's decoder. */
+  calls: WeakMap<object, [Enc[], (r: Reader) => any]>;
 };
 const genStates: WeakMap<State, GenState> = new WeakMap();
 
 function gen(st: State): GenState {
   let g = genStates.get(st);
   if (g === undefined) {
-    g = { derived: new Map(), entries: new Map(), hostNames: null, byQn: new Map() };
+    g = { derived: new Map(), entries: new Map(), hostNames: null, byQn: new Map(), encoders: new Map(), decoders: new Map(), calls: new WeakMap() };
     for (const t of st.describe.types) g.byQn.set(t.qualified_name, t);
     genStates.set(st, g);
   }
@@ -674,48 +695,150 @@ function subst(t: any, args: readonly any[]): any {
   return out;
 }
 
-/** `v` in the typed form of the describe type `t`, following generic class
- * arguments into fields. */
-function encGen(st: State, t: any, v: any, w: Writer): void {
+// ---------------------------------------------------------------------------
+// Codecs of describe types (a generic function's instance, a function of
+// another package): built once per library state from the generated codecs
+// (a class the SDK has keeps its own encoder and decoder) and small
+// combinators, cached by type and per call.
+// ---------------------------------------------------------------------------
+
+/** The parameters' encoders and the result's decoder of a describe entry
+ * (a function of another package, or a generic function's instance). */
+function callCodecs(st: State, entry: any): [Enc[], (r: Reader) => any] {
+  const g = gen(st);
+  let hit = g.calls.get(entry);
+  if (hit === undefined) {
+    hit = [(entry.params ?? []).map((p: any) => encOf(st, p.type)), decOf(st, entry.returns)];
+    g.calls.set(entry, hit);
+  }
+  return hit;
+}
+
+const PRIMITIVE_ENCODERS: Record<string, Enc> = {
+  int: e_int,
+  float: e_float,
+  bool: e_bool,
+  string: e_str,
+  bytes: e_bytes,
+  bigint: e_bigint,
+};
+const PRIMITIVE_DECODERS: Record<string, (r: Reader) => any> = {
+  int: d_int,
+  float: d_float,
+  bool: d_bool,
+  string: d_str,
+  bytes: d_bytes,
+  bigint: d_bigint,
+  null: d_null,
+  never: d_null,
+};
+
+/** The encoder of describe type `t` (typed form). */
+function encOf(st: State, t: any): Enc {
+  const cache = gen(st).encoders;
+  const key = JSON.stringify(t);
+  let e = cache.get(key);
+  if (e === undefined) {
+    // A class may name itself: the entry exists before its fields are built.
+    let real: Enc | null = null;
+    cache.set(key, (v, w) => real!(v, w));
+    real = buildEnc(st, t);
+    cache.set(key, real);
+    e = real;
+  }
+  return e;
+}
+
+/** The decoder of describe type `t` (typed form). */
+function decOf(st: State, t: any): (r: Reader) => any {
+  const cache = gen(st).decoders;
+  const key = JSON.stringify(t);
+  let d = cache.get(key);
+  if (d === undefined) {
+    let real: ((r: Reader) => any) | null = null;
+    cache.set(key, (r) => real!(r));
+    real = buildDec(st, t);
+    cache.set(key, real);
+    d = real;
+  }
+  return d;
+}
+
+function buildEnc(st: State, t: any): Enc {
+  const prim = PRIMITIVE_ENCODERS[t.kind];
+  if (prim !== undefined) return prim;
   switch (t.kind) {
-    case "optional":
-      if (v === null || v === undefined) return w.u8(0);
-      w.u8(1);
-      return encGen(st, t.of, v, w);
+    case "optional": {
+      const inner = encOf(st, t.of);
+      return (v, w) => {
+        if (v === null || v === undefined) return w.u8(0);
+        w.u8(1);
+        inner(v, w);
+      };
+    }
     case "never":
-      if (v !== null && v !== undefined) throw new ArgError(`${describeValue(v)} cannot cross as never`);
-      return;
+      return (v) => {
+        if (v !== null && v !== undefined) throw new ArgError(`${describeValue(v)} cannot cross as never`);
+      };
     case "union": {
-      const i = genericMember(st, t.members, v);
-      if (i < 0) return encAny(v, w);
-      // An instance of a generic class names its member (tag 16): the
-      // self-describing form has no place for its type arguments.
-      w.u8(16);
-      w.u32(i);
-      return encGen(st, t.members[i], v, w);
+      const members: any[] = t.members;
+      // Only an instance of a generic class needs its member named (tag 16):
+      // the self-describing form has no place for its type arguments.
+      const generic = members.some((m) => m.kind === "class" && (registry.types[m.id]?.type_params ?? 0) > 0);
+      if (!generic) return encAny;
+      const typed = members.map((m) => encOf(st, m));
+      return (v, w) => {
+        const i = genericMember(st, members, v);
+        if (i < 0) return encAny(v, w);
+        w.u8(16);
+        w.u32(i);
+        typed[i](v, w);
+      };
     }
     case "list": {
-      if (!Array.isArray(v)) throw new ArgError(`expected an array, got ${describeValue(v)}`);
-      const n = v.length;
-      w.u32(n);
-      for (let i = 0; i < n; i++) encGen(st, t.of, v[i], w);
-      return;
+      const prims: Record<string, (w: Writer, v: unknown[]) => void> = {
+        int: (w, v) => w.i64List(v),
+        float: (w, v) => w.f64List(v),
+        bool: (w, v) => w.boolList(v),
+      };
+      const list = prims[t.of.kind];
+      if (list !== undefined) {
+        return (v, w) => {
+          if (!Array.isArray(v)) throw new ArgError(`expected an array, got ${describeValue(v)}`);
+          list(w, v);
+        };
+      }
+      const inner = encOf(st, t.of);
+      return (v, w) => {
+        if (!Array.isArray(v)) throw new ArgError(`expected an array, got ${describeValue(v)}`);
+        const n = v.length;
+        w.u32(n);
+        for (let i = 0; i < n; i++) inner(v[i], w);
+      };
     }
     case "map": {
-      const proto = v !== null && typeof v === "object" ? Object.getPrototypeOf(v) : undefined;
-      if (proto !== Object.prototype && proto !== null) throw new ArgError(`expected a map, got ${describeValue(v)}`);
-      const keys = Object.keys(v);
-      w.u32(keys.length);
-      for (const k of keys) {
-        encGen(st, t.key, k, w);
-        encGen(st, t.value, v[k], w);
-      }
-      return;
+      const ke = encOf(st, t.key);
+      const ve = encOf(st, t.value);
+      // Object keys are strings; an int-keyed map converts back.
+      const numeric = t.key.kind === "int" || t.key.kind === "float";
+      return (v, w) => {
+        const proto = v !== null && typeof v === "object" ? Object.getPrototypeOf(v) : undefined;
+        if (proto !== Object.prototype && proto !== null) throw new ArgError(`expected a map, got ${describeValue(v)}`);
+        const keys = Object.keys(v);
+        w.u32(keys.length);
+        for (const k of keys) {
+          ke(numeric ? Number(k) : k, w);
+          ve(v[k], w);
+        }
+      };
     }
     case "tuple": {
-      if (!Array.isArray(v) || v.length !== t.items.length) throw new ArgError(`expected a tuple of ${t.items.length}`);
-      for (let i = 0; i < t.items.length; i++) encGen(st, t.items[i], v[i], w);
-      return;
+      const items: Enc[] = t.items.map((it: any) => encOf(st, it));
+      const n = items.length;
+      return (v, w) => {
+        if (!Array.isArray(v) || v.length !== n) throw new ArgError(`expected a tuple of ${n}`);
+        for (let i = 0; i < n; i++) items[i](v[i], w);
+      };
     }
     case "class": {
       const entry = registry.types[t.id];
@@ -724,31 +847,116 @@ function encGen(st: State, t: any, v: any, w: Writer): void {
         // The SDK's own encoder of the class when it has one (it takes an
         // instance, with its method fields, or a plain object).
         const c = host === undefined ? undefined : registry.sdClass.get(host);
-        if (c !== undefined) return c[1](v, w);
-        return encodeTyped(t, v, w);
+        if (c !== undefined) return c[1];
+        return (v, w) => encodeTyped(t, v, w);
       }
-      if (v === null || typeof v !== "object") throw new ArgError(`expected a ${entry.qualified_name}, got ${describeValue(v)}`);
       const names: string[] = (entry.fields ?? []).map((f: any) => f.name);
-      // An instance's own keys include its method fields.
-      const extra = typeof host === "function" && v instanceof host ? [] : Object.keys(v).filter((k) => !names.includes(k));
-      if (registry.bad.has(entry.qualified_name) || extra.length > 0) {
-        throw new ArgError(
-          `${entry.qualified_name} cannot be sent: the library was built from another version of the program ` +
-            `(fields [${names}] in the library, [${Object.keys(v)}] in this value)`,
-        );
-      }
-      for (const f of entry.fields ?? []) {
+      const fields: [string, Enc, boolean][] = (entry.fields ?? []).map((f: any) => {
         const ft = subst(f.type, t.args);
-        const x = own(v, f.name);
-        if (x === undefined && ft.kind !== "optional" && ft.kind !== "null") {
-          throw new ArgError(`${entry.qualified_name} requires field \`${f.name}\``);
+        return [f.name, encOf(st, ft), ft.kind === "optional" || ft.kind === "null"];
+      });
+      return (v, w) => {
+        if (v === null || typeof v !== "object") throw new ArgError(`expected a ${entry.qualified_name}, got ${describeValue(v)}`);
+        // An instance's own keys include its method fields.
+        const extra = typeof host === "function" && v instanceof host ? [] : Object.keys(v).filter((k) => !names.includes(k));
+        if (registry.bad.has(entry.qualified_name) || extra.length > 0) {
+          throw new ArgError(
+            `${entry.qualified_name} cannot be sent: the library was built from another version of the program ` +
+              `(fields [${names}] in the library, [${Object.keys(v)}] in this value)`,
+          );
         }
-        encGen(st, ft, x, w);
-      }
-      return;
+        for (const [name, fe, nullable] of fields) {
+          const x = own(v, name);
+          if (x === undefined && !nullable) throw new ArgError(`${entry.qualified_name} requires field \`${name}\``);
+          fe(x, w);
+        }
+      };
     }
   }
-  return encodeTyped(t, v, w);
+  // Leaves the SDK has no generated codec for here (a literal, an enum by
+  // its describe variants, a handle, a host value, `unknown`).
+  return (v, w) => encodeTyped(t, v, w);
+}
+
+function buildDec(st: State, t: any): (r: Reader) => any {
+  const prim = PRIMITIVE_DECODERS[t.kind];
+  if (prim !== undefined) return prim;
+  switch (t.kind) {
+    case "optional": {
+      const inner = decOf(st, t.of);
+      return (r) => (r.u8() ? inner(r) : null);
+    }
+    case "list": {
+      const inner = decOf(st, t.of);
+      return (r) => {
+        const n = r.u32();
+        const out: unknown[] = new Array(n);
+        for (let i = 0; i < n; i++) out[i] = inner(r);
+        return out;
+      };
+    }
+    case "map": {
+      const kd = decOf(st, t.key);
+      const vd = decOf(st, t.value);
+      return (r) => {
+        const n = r.u32();
+        const out: Record<string, unknown> = Object.create(null);
+        for (let i = 0; i < n; i++) {
+          const k = kd(r);
+          setKey(out, String(k), vd(r));
+        }
+        return out;
+      };
+    }
+    case "tuple": {
+      const items: ((r: Reader) => any)[] = t.items.map((it: any) => decOf(st, it));
+      return (r) => items.map((d) => d(r));
+    }
+    case "union": {
+      const members: ((r: Reader) => any)[] = t.members.map((m: any) => decOf(st, m));
+      return (r) => members[r.u32()](r);
+    }
+    case "class": {
+      if (!t.args || t.args.length === 0) {
+        // An opaque class the SDK's codecs never reached (a `CancelToken`
+        // of a function bound from describe): its handle, as its class.
+        const e = registry.types[t.id];
+        if (e?.kind === "opaque" && !registry.handleClass.has(t.id)) {
+          return (r) => {
+            const cls = hostType(e.qualified_name);
+            const id = r.u64();
+            return typeof cls === "function" ? handleObj(cls, id) : hooks.untypedHandle(id, 2);
+          };
+        }
+        const own_ = registry.classDec.get(t.id);
+        if (own_ !== undefined) return own_;
+        return (r) => decodeTyped(t, r);
+      }
+      const entry = registry.types[t.id];
+      const fields: [string, (r: Reader) => any][] = (entry.fields ?? []).map((f: any) => [f.name, decOf(st, subst(f.type, t.args))]);
+      const qn = entry.qualified_name;
+      const tokens = t.args.map((a: any) => tokenOfDesc(st, a));
+      return (r) => {
+        const values: Record<string, unknown> = {};
+        for (const [name, fd] of fields) setKey(values, name, fd(r));
+        const cls = registry.bad.has(qn) ? undefined : hostType(qn);
+        if (typeof cls !== "function") return new NativeObject(fqnOf(qn), values);
+        if (!registry.classQn.has(cls)) registry.classQn.set(cls, qn);
+        // `new`, as the generated decoders build instances: a class's
+        // instance methods are fields its constructor binds.
+        const o = new cls({});
+        for (const k of Object.keys(values)) setKey(o, k, values[k]);
+        const names: readonly string[] | undefined = cls.$generic;
+        if (names !== undefined && names.length === tokens.length && tokens.every((x: any) => x !== undefined)) {
+          const types: Record<string, unknown> = {};
+          names.forEach((n, i) => (types[n] = tokens[i]));
+          Object.defineProperty(o, "$types", { value: types, enumerable: false, writable: true, configurable: true });
+        }
+        return o;
+      };
+    }
+  }
+  return (r) => decodeTyped(t, r);
 }
 
 /** A describe type with classes and enums by qualified name (ids and
@@ -780,66 +988,6 @@ function genericMember(st: State, members: any[], v: any): number {
   });
   for (const i of same) if (tkey(normT(members[i])) === want) return i;
   return same.length === 1 ? same[0] : -1;
-}
-
-/** A value in the typed form of the describe type `t` (library to host). */
-function decGen(st: State, t: any, r: Reader): unknown {
-  switch (t.kind) {
-    case "optional":
-      return r.u8() ? decGen(st, t.of, r) : null;
-    case "list": {
-      const n = r.u32();
-      const out: unknown[] = new Array(n);
-      for (let i = 0; i < n; i++) out[i] = decGen(st, t.of, r);
-      return out;
-    }
-    case "map": {
-      const n = r.u32();
-      const out: Record<string, unknown> = Object.create(null);
-      for (let i = 0; i < n; i++) {
-        const k = decGen(st, t.key, r);
-        setKey(out, String(k), decGen(st, t.value, r));
-      }
-      return out;
-    }
-    case "tuple":
-      return t.items.map((item: any) => decGen(st, item, r));
-    case "union":
-      return decGen(st, t.members[r.u32()], r);
-    case "class": {
-      if (!t.args || t.args.length === 0) {
-        // An opaque class the SDK's codecs never reached (a `CancelToken`
-        // of a function bound from describe): its handle, as its class.
-        const e = registry.types[t.id];
-        if (e?.kind === "opaque" && !registry.handleClass.has(t.id)) {
-          const cls = hostType(e.qualified_name);
-          const id = r.u64();
-          return typeof cls === "function" ? handleObj(cls, id) : hooks.untypedHandle(id, 2);
-        }
-        break;
-      }
-      const entry = registry.types[t.id];
-      const fields: Record<string, unknown> = {};
-      for (const f of entry.fields ?? []) setKey(fields, f.name, decGen(st, subst(f.type, t.args), r));
-      const qn = entry.qualified_name;
-      const cls = registry.bad.has(qn) ? undefined : hostType(qn);
-      if (typeof cls !== "function") return new NativeObject(fqnOf(qn), fields);
-      if (!registry.classQn.has(cls)) registry.classQn.set(cls, qn);
-      // `new`, as the generated decoders build instances: a class's instance
-      // methods are fields its constructor binds.
-      const o = new cls({});
-      for (const k of Object.keys(fields)) setKey(o, k, fields[k]);
-      const names: readonly string[] | undefined = cls.$generic;
-      const tokens = t.args.map((a: any) => tokenOfDesc(st, a));
-      if (names !== undefined && names.length === tokens.length && tokens.every((x: any) => x !== undefined)) {
-        const types: Record<string, unknown> = {};
-        names.forEach((n, i) => (types[n] = tokens[i]));
-        Object.defineProperty(o, "$types", { value: types, enumerable: false, writable: true, configurable: true });
-      }
-      return o;
-    }
-  }
-  return decodeTyped(t, r);
 }
 
 /** The derived function of generic function `fid` for `targs` (describe
@@ -1061,9 +1209,9 @@ class GenericFn {
     }
     const targs = this.typeArgs(st, entry, self, kwargs, typesOpt);
     const [derived, desc] = instantiate(st, entry.id, targs);
-    const [bytes, frame] = encodeParams(st, this.fqn, desc.params, kwargs);
-    const ret = desc.returns;
-    return [st, derived, bytes, frame, ctl, (r: Reader) => decGen(st, ret, r), desc.throws ?? entry.throws ?? null];
+    const [encs, dec] = callCodecs(st, desc);
+    const [bytes, frame] = encodeParams(this.fqn, desc.params, encs, kwargs);
+    return [st, derived, bytes, frame, ctl, dec, desc.throws ?? entry.throws ?? null];
   }
 }
 

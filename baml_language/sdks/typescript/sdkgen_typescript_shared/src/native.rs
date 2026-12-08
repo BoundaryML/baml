@@ -580,14 +580,18 @@ fn native_body(
     // arguments are encoded: once the bytes are written, no user code (a
     // getter that calls BAML) may run before they reach the library.
     let ctl = format!("$rt.controls($opts, [{}], {fqn})", keys.join(", "));
-    let spec = match mode {
-        SyncAsync::Sync => format!("$c.S{fi}"),
-        SyncAsync::Async => format!("$c.S{fi}_async"),
+    // An async binding is an async function: a refused option or argument
+    // is a rejected promise, as any other failure.
+    let (spec, kw) = match mode {
+        SyncAsync::Sync => (format!("$c.S{fi}"), ""),
+        SyncAsync::Async => (format!("$c.S{fi}_async"), "async "),
     };
     if optional.is_empty() {
-        format!("(({params}) => {spec}({args}{sep}{ctl})) as {sig}")
+        format!("({kw}({params}) => {spec}({args}{sep}{ctl})) as {sig}")
     } else {
-        format!("(({params}) => {{ const $b = {ctl}; return {spec}({args}{sep}$b); }}) as {sig}")
+        format!(
+            "({kw}({params}) => {{ const $b = {ctl}; return {spec}({args}{sep}$b); }}) as {sig}"
+        )
     }
 }
 
@@ -2202,6 +2206,7 @@ mod tests {
         );
         // Async: its own call (the runtime decodes a late result of a call
         // given up too).
+        assert!(root.contains("bump = (async (a0, $opts) => $c.S"), "{root}");
         assert!(root.contains("_async(this, a0, $rt.controls("), "{root}");
         assert!(
             !root.contains("defineInstanceFunction(\"user.Counter.bump\""),
