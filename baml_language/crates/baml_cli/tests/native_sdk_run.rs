@@ -339,7 +339,10 @@ fn run_host(host: &Path, library: &Path) -> String {
 }
 
 /// [`run_host`] with more arguments after the library path.
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+#[cfg_attr(
+    not(any(target_arch = "aarch64", target_arch = "x86_64")),
+    allow(dead_code)
+)]
 fn run_host_with(host: &Path, library: &Path, args: &[&str]) -> String {
     let mut child = Command::new(host)
         .arg(library)
@@ -837,14 +840,14 @@ fn nested_and_repeated_unions_round_trip() {
 /// again through the C functions (the SDK has no shutdown), with async
 /// calls in flight. Those calls must fail, not hang, and async calls must
 /// work again on the new start.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 const RESTART: &str = r#"
 function nap(ms: int) -> int { baml.sys.sleep(baml.time.Duration.from_milliseconds(ms)); ms }
 function ident<T>(x: T) -> T { x }
 function first_of<T>(xs: T[]) -> T { xs[0] }
 "#;
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 const RESTART_HOST: &str = r#"
 use std::{path::PathBuf, sync::mpsc, time::{Duration, Instant}};
 type InitFn = unsafe extern "C" fn(*const u8, *mut u8, usize, *mut usize) -> i32;
@@ -946,8 +949,8 @@ fn main() {
 }
 "#;
 
-// `nap` waits, and bex2 switches tasks only on aarch64.
-#[cfg(target_arch = "aarch64")]
+// `nap` waits, and bex2 switches tasks on aarch64 and x86-64.
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn a_library_shut_down_and_started_again_serves_async_calls() {
     let dir = scratch("restart");
@@ -1152,8 +1155,8 @@ fn boxed_unions_and_nulls_inside_alias_unions_round_trip() {
 /// host values, unions that name their member, deadlines and panics, under
 /// tokio (both flavours) and `block_on`. It ends with every host function,
 /// host value, handle and call released. Host functions need task
-/// switching, which the library has on aarch64 only.
-#[cfg(target_arch = "aarch64")]
+/// switching, which the library has on aarch64 and x86-64.
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn calls_callbacks_handles_and_methods() {
     const SOURCE: &str = include_str!("fixtures/native_sdk_calls/main.baml");
@@ -1182,7 +1185,7 @@ fn calls_callbacks_handles_and_methods() {
 /// Runs `host` on `library` (600 s at most: the first start of a freshly
 /// linked debug binary can wait on the system's code assessment under
 /// load); its output, whatever its exit.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn run_host_allowing_failure(host: &Path, library: &Path) -> String {
     let mut child = Command::new(host)
         .arg(library)

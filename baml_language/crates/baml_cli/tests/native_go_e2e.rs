@@ -13,8 +13,8 @@
 //! of `sdks/go/baml_go` in its module cache), and say so when they skip.
 //!
 //! Functions that wait need task switching, which the native runtime has on
-//! aarch64 only.
-#![cfg(all(unix, target_arch = "aarch64"))]
+//! aarch64 and x86-64.
+#![cfg(all(unix, any(target_arch = "aarch64", target_arch = "x86_64")))]
 // The tests report Go test output and why they skip.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
