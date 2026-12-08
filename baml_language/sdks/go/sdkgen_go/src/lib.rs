@@ -6048,6 +6048,10 @@ fn render_reference_wrapper(
         body,
         "func ({value} {receiver_type}) {equal_method}({other} {receiver_type}) bool {{ return {value}.{reference}.Equal({other}.{reference}) }}\n"
     );
+    let _ = writeln!(
+        body,
+        "// ReferenceKey is a comparable key of the instance, for maps: two references\n// {equal_method} reports as the same instance have the same key.\nfunc ({value} {receiver_type}) ReferenceKey() any {{ return {value}.{reference}.Key() }}\n"
+    );
 }
 
 /// Render a BAML `///` docstring as an idiomatic Go doc comment. The first

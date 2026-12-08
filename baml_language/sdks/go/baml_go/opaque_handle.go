@@ -64,9 +64,25 @@ func (value OpaqueHandle) Equal(other OpaqueHandle) bool {
 		return value.handle == other.handle
 	}
 	if value.handle.native != nil || other.handle.native != nil {
+		// A native library's handle: the same load and the same id.
+		if same, ok := value.handle.native.(interface{ SameReference(any) bool }); ok {
+			return same.SameReference(other.handle.native)
+		}
 		return value.handle.native == other.handle.native
 	}
 	return value.handle.key == other.handle.key
+}
+
+// Key is a comparable key of the instance value references, for maps: two
+// references Equal reports as the same instance have the same Key.
+func (value OpaqueHandle) Key() any {
+	if value.handle == nil {
+		return nil
+	}
+	if keyed, ok := value.handle.native.(interface{ ReferenceKey() any }); ok {
+		return keyed.ReferenceKey()
+	}
+	return value.handle.key
 }
 
 // BAMLInput passes the instance back as the handle it crossed as, so a

@@ -528,3 +528,13 @@ function fwd_outer_c(cb: (k: int) -> int throws FwdC, k: int) -> string {
   };
   r
 }
+
+// One BAML object is one reference on the host: every crossing of a token
+// carries the same handle id while Go holds one.
+function same_token(t: baml.spawn.CancelToken) -> baml.spawn.CancelToken throws never {
+  t
+}
+
+function token_twice(t: baml.spawn.CancelToken) -> baml.spawn.CancelToken[] throws never {
+  [t, t]
+}

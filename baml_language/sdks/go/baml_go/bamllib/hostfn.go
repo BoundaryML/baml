@@ -396,6 +396,29 @@ func (l *Library) newHandle(id uint64) *Handle {
 	return h
 }
 
+// SameReference reports whether h and other (a *Handle) name the same BAML
+// object: the same load of the library and the same handle id. While Go
+// holds a reference to an object, every crossing of it carries the same id
+// (each crossing is one count, given back by its own Handle).
+func (h *Handle) SameReference(other any) bool {
+	o, ok := other.(*Handle)
+	return ok && h != nil && o != nil && h.lib == o.lib && h.id == o.id
+}
+
+type referenceKey struct {
+	lib *Library
+	id  uint64
+}
+
+// ReferenceKey is a comparable key of the object h names (its load and its
+// id): references hash by it.
+func (h *Handle) ReferenceKey() any {
+	if h == nil {
+		return nil
+	}
+	return referenceKey{h.lib, h.id}
+}
+
 // ID is the library's handle id (0 once released).
 func (h *Handle) ID() uint64 {
 	if h == nil || h.freed.Load() {
