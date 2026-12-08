@@ -429,6 +429,31 @@ struct Decoder<'a, 'c> {
     /// from the root stack just before the allocation), so building one
     /// needs no vector of its own.
     scratch: Vec<Value>,
+    /// Run-time type objects made in this call, by type: one per list or
+    /// map type rather than one per value. Each slot is an external root of
+    /// the worker from when it is filled until the decoder is dropped.
+    types: TypeCache,
+}
+
+/// Up to [`TypeCache::SLOTS`] type objects, each rooted through its slot.
+struct TypeCache {
+    keys: Vec<Ty>,
+    /// Heap memory, so a slot's address stays put when the decoder moves.
+    slots: Box<[Value; TypeCache::SLOTS]>,
+    /// The worker's external-root mark before the first slot was rooted.
+    mark: Option<usize>,
+}
+
+impl TypeCache {
+    const SLOTS: usize = 8;
+
+    fn new() -> Self {
+        Self {
+            keys: Vec::new(),
+            slots: Box::new([Value::NULL; Self::SLOTS]),
+            mark: None,
+        }
+    }
 }
 
 impl Drop for Decoder<'_, '_> {
@@ -436,6 +461,10 @@ impl Drop for Decoder<'_, '_> {
         // Normally reported already; after a Rust panic in the decoder, as
         // refused bytes.
         self.report_unkept(true);
+        // The cached type objects' roots.
+        if let Some(mark) = self.types.mark {
+            self.cx.worker().pop_external_roots_to(mark);
+        }
     }
 }
 
@@ -474,6 +503,7 @@ impl<'a, 'c> Decoder<'a, 'c> {
             shape,
             reported: false,
             scratch: Vec::new(),
+            types: TypeCache::new(),
         }
     }
 
@@ -1566,14 +1596,36 @@ impl<'a, 'c> Decoder<'a, 'c> {
         }
     }
 
+    /// The run-time type object for `ty`, made once per call and type (a
+    /// type object is immutable, so values of one type can share it). The
+    /// caller roots the value as before; the cache keeps its own root.
     fn type_object(&mut self, ty: &Ty) -> Option<Value> {
+        if let Some(i) = self.types.keys.iter().position(|k| k == ty) {
+            return Some(self.types.slots[i]);
+        }
         let realized = self.program.realized(ty)?;
         if matches!(realized, RealizedTy::Unknown) {
             return None;
         }
         let ptr = self.w().alloc_type(None, realized);
         // SAFETY: a fresh type object.
-        Some(unsafe { Value::object(TAG_OBJ_TYPE, ptr.cast::<Object>()) })
+        let v = unsafe { Value::object(TAG_OBJ_TYPE, ptr.cast::<Object>()) };
+        let i = self.types.keys.len();
+        if i < TypeCache::SLOTS {
+            self.types.slots[i] = v;
+            let slot: *mut Value = &raw mut self.types.slots[i];
+            let w = self.cx.worker();
+            self.types
+                .mark
+                .get_or_insert_with(|| w.external_root_mark());
+            // SAFETY: the slot is in the decoder's boxed array, which lives
+            // until `Drop` pops this root; nothing else on this worker
+            // leaves an external root pushed between two of these pushes
+            // (the heap's own pushes are popped before it returns).
+            unsafe { w.push_external_value_root(slot) };
+            self.types.keys.push(ty.clone());
+        }
+        Some(v)
     }
 
     fn build_instance(
