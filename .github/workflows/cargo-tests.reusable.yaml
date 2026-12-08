@@ -70,7 +70,7 @@ jobs:
 
   cargo-test-linux:
     name: "cargo test (x86_64-unknown-linux-gnu)"
-    runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=xlarge
+    runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=xlarge..template=01a256f3-d7db-7040-8f84-a39baab7608e
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
@@ -195,7 +195,7 @@ jobs:
 
   cargo-test-linux-musl:
     name: "cargo test (x86_64-unknown-linux-musl)"
-    runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=xlarge..memory=high
+    runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=xlarge..memory=high..template=01a256f3-d7db-7040-8f84-a39baab7608e
     timeout-minutes: 35
     env:
       CARGO_BUILD_TARGET: x86_64-unknown-linux-musl
@@ -559,7 +559,7 @@ jobs:
             // and size/memory pick the machine (vCPU, and GB per vCPU:
             // low = 1, standard = 2, high = 4).
             const trunkRunner = (size, memory) =>
-              `trunk=${context.runId}-${process.env.GITHUB_RUN_ATTEMPT}..size=${size}..memory=${memory}`;
+              `trunk=${context.runId}-${process.env.GITHUB_RUN_ATTEMPT}..size=${size}..memory=${memory}..template=01a256f3-d7db-7040-8f84-a39baab7608e`;
             const baseMatrix = [
               {
                 "sdk-label": "go",
@@ -1332,7 +1332,7 @@ jobs:
 
   cargo-test-wasm:
     name: "cargo test (wasm32-unknown-unknown)"
-    runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=medium..memory=high
+    runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=medium..memory=high..template=01a256f3-d7db-7040-8f84-a39baab7608e
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
@@ -1464,7 +1464,7 @@ jobs:
 
   cargo-doc:
     name: "cargo doc"
-    runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=medium
+    runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=medium..template=01a256f3-d7db-7040-8f84-a39baab7608e
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7

@@ -28,7 +28,7 @@ env:
 jobs:
   determine_changes:
     name: "Determine changes"
-    runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=small..memory=low
+    runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=small..memory=low..template=01a256f3-d7db-7040-8f84-a39baab7608e
     outputs:
       # Flag that is raised when any code in baml_language is changed
       code: ${{ steps.check_code.outputs.changed }}
@@ -442,7 +442,7 @@ jobs:
   # Lint checks
   prek:
     name: "Pre-commit Checks"
-    runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=large..memory=low
+    runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=large..memory=low..template=01a256f3-d7db-7040-8f84-a39baab7608e
     needs: determine_changes
     if: needs.determine_changes.outputs.code == 'true' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/canary'
     timeout-minutes: 20
@@ -525,7 +525,7 @@ jobs:
 
   release-metadata:
     name: "Release Metadata"
-    runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=medium..memory=low
+    runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=medium..memory=low..template=01a256f3-d7db-7040-8f84-a39baab7608e
     needs: determine_changes
     if: needs.determine_changes.outputs.code == 'true' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/canary'
     timeout-minutes: 5
@@ -715,7 +715,7 @@ jobs:
 
   grammar-tests:
     name: "Grammar Tests"
-    runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=medium
+    runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=medium..template=01a256f3-d7db-7040-8f84-a39baab7608e
     needs: determine_changes
     if: needs.determine_changes.outputs.grammar == 'true' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/canary'
     steps:
@@ -873,7 +873,7 @@ jobs:
 
   proto-sync:
     name: "proto generated files sync"
-    runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=medium
+    runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=medium..template=01a256f3-d7db-7040-8f84-a39baab7608e
     needs: determine_changes
     if: needs.determine_changes.outputs.proto == 'true'
     timeout-minutes: 20
@@ -1018,7 +1018,7 @@ jobs:
 
   sdk_parity_check:
     name: "SDK parity lint"
-    runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=medium..memory=low
+    runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=medium..memory=low..template=01a256f3-d7db-7040-8f84-a39baab7608e
     needs: determine_changes
     if: needs.determine_changes.outputs.sdk_tests == 'true'
     timeout-minutes: 15

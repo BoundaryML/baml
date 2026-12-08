@@ -23,7 +23,7 @@ env:
 jobs:
   wasm-pack-test:
     name: "wasm-pack test"
-    runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=medium..memory=high
+    runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=medium..memory=high..template=01a256f3-d7db-7040-8f84-a39baab7608e
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7

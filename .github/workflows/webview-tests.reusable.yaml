@@ -17,7 +17,7 @@ defaults:
 jobs:
   typecheck:
     name: "Typecheck"
-    runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=medium
+    runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=medium..template=01a256f3-d7db-7040-8f84-a39baab7608e
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
@@ -96,7 +96,7 @@ jobs:
 
   unit-tests:
     name: "Unit Tests (jsdom)"
-    runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=medium
+    runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=medium..template=01a256f3-d7db-7040-8f84-a39baab7608e
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
@@ -165,7 +165,7 @@ jobs:
 
   browser-tests:
     name: "Browser Tests (Playwright)"
-    runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=medium
+    runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=medium..template=01a256f3-d7db-7040-8f84-a39baab7608e
     timeout-minutes: 20
     env:
       # The Trunk runner image can be newer than the Ubuntu versions the pinned
