@@ -1120,7 +1120,7 @@ pub(crate) unsafe fn format_value_depth(
         }
         ObjectLayout::Type => {
             let ty_obj = unsafe { &*value_as_raw_ptr(val).cast::<TypeObject>() };
-            Some(ty_obj.ty.to_string())
+            Ok(ty_obj.ty.to_string())
         }
         ObjectLayout::RustInstance => {
             let raw = value_as_raw_ptr(val);
@@ -2252,7 +2252,7 @@ unsafe fn map_key_eq_depth(w: &OSWorker, a: Value, b: Value, depth: usize) -> bo
             let same_recv = if let (Some(fa), Some(fb)) = (recv_a.as_float(), recv_b.as_float()) {
                 fa == fb || (fa.is_nan() && fb.is_nan())
             } else {
-                value_to_parts(recv_a) == value_to_parts(recv_b)
+                recv_a.to_words() == recv_b.to_words()
             };
             if !same_recv {
                 return false;
@@ -2720,12 +2720,12 @@ unsafe fn map_collect_seqlock_candidates(
 }
 
 /// Collects a consistent seqlock snapshot of hash-matching `(key, val)` candidates
-/// for `r_map` without holding `LOCKED`.
+/// for `r_map` without holding `LOCKED`, returning `(candidates, snapshot_epoch)`.
 pub(crate) unsafe fn map_collect_seqlock_candidates_rooted(
     worker: &mut OSWorker,
     r_map: usize,
     hash: u32,
-) -> Vec<(Value, Value)> {
+) -> (Vec<(Value, Value)>, u32) {
     let mut candidates: Vec<(Value, Value)> = Vec::new();
     let mut spins: u32 = 0;
     loop {
@@ -2748,7 +2748,7 @@ pub(crate) unsafe fn map_collect_seqlock_candidates_rooted(
         let f2 = flags_atom.load(Ordering::Acquire);
         let e2 = unsafe { (*map_ptr).epoch.load(Ordering::Relaxed) };
         if ok && (f2 & ObjectHeaderFlags::LOCKED.bits()) == 0 && e1 == e2 {
-            return candidates;
+            return (candidates, e1);
         }
         spins = spins.wrapping_add(1);
         if spins < 16 {
@@ -3949,7 +3949,7 @@ pub(crate) unsafe fn value_eq_depth_fast(
             let same_recv = if let (Some(fa), Some(fb)) = (recv_a.as_float(), recv_b.as_float()) {
                 fa == fb || (fa.is_nan() && fb.is_nan())
             } else {
-                value_to_parts(recv_a) == value_to_parts(recv_b)
+                recv_a.to_words() == recv_b.to_words()
             };
             if !same_recv {
                 return Ok(false);

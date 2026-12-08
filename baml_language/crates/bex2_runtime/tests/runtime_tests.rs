@@ -4002,79 +4002,63 @@ fn nb34_and_nb57_hooked_map_set_single_lookup_and_bounded_mutation_retry() {
             name: "map_hook_test".to_owned(),
             version: "0.0.0".to_owned(),
         }],
+        root_package_idx: 0,
         types: vec![StaticTypeDesc::Int],
         functions: vec![
             StaticFuncDesc {
                 pkg_idx: 0,
                 name: "Key.$hook.hash".to_owned(),
-                namespace: None,
                 entry_fn_ptr_idx: 0,
-                type_arg_count: 0,
-                capture_count: 0,
+                ..Default::default()
             },
             StaticFuncDesc {
                 pkg_idx: 0,
                 name: "Key.$hook.eq".to_owned(),
-                namespace: None,
                 entry_fn_ptr_idx: 1,
-                type_arg_count: 0,
-                capture_count: 0,
+                ..Default::default()
             },
             StaticFuncDesc {
                 pkg_idx: 0,
                 name: "DefaultHasher.new".to_owned(),
-                namespace: None,
                 entry_fn_ptr_idx: 2,
-                type_arg_count: 0,
-                capture_count: 0,
+                ..Default::default()
             },
             StaticFuncDesc {
                 pkg_idx: 0,
                 name: "DefaultHasher._finish".to_owned(),
-                namespace: None,
                 entry_fn_ptr_idx: 3,
-                type_arg_count: 0,
-                capture_count: 0,
+                ..Default::default()
             },
         ],
         classes: vec![
             StaticClassDesc {
                 pkg_idx: 0,
                 name: "HookKey".to_owned(),
-                namespace_path: None,
                 type_tag: 500,
-                type_args: 0,
-                is_rust: false,
-                is_panic: false,
                 fields: vec![StaticFieldDesc {
                     name: "id".to_owned(),
-                    alias: None,
-                    json_rename: None,
-                    skip: false,
-                    json_omit_null: false,
                     ty_idx: 0,
+                    ..Default::default()
                 }],
                 methods: vec![
                     (CLASS_HOOK_HASH.to_owned(), 0),
                     (CLASS_HOOK_EQ.to_owned(), 1),
                 ],
-                cleanup: None,
+                ..Default::default()
             },
             StaticClassDesc {
                 pkg_idx: 0,
                 name: "DefaultHasher".to_owned(),
-                namespace_path: None,
                 type_tag: 502,
-                type_args: 0,
                 is_rust: true,
-                is_panic: false,
-                fields: vec![],
                 methods: vec![("new".to_owned(), 2), ("_finish".to_owned(), 3)],
-                cleanup: None,
+                ..Default::default()
             },
         ],
         enums: vec![],
+        type_aliases: vec![],
         interfaces: vec![],
+        globals: vec![],
         strings: vec![],
         well_known: StaticWellKnown::default(),
     };
@@ -4251,42 +4235,36 @@ fn nb52_cli_entry_runs_hooks_on_clean_bex_task() {
             name: "nb52_test".to_owned(),
             version: "0.0.0".to_owned(),
         }],
+        root_package_idx: 0,
         types: vec![StaticTypeDesc::Class(0, vec![])],
         functions: vec![
             StaticFuncDesc {
                 pkg_idx: 0,
                 name: "Susp.$hook.to_json".to_owned(),
-                namespace: None,
                 entry_fn_ptr_idx: 0,
-                type_arg_count: 0,
-                capture_count: 0,
+                ..Default::default()
             },
             StaticFuncDesc {
                 pkg_idx: 0,
                 name: "Susp.$hook.to_string".to_owned(),
-                namespace: None,
                 entry_fn_ptr_idx: 1,
-                type_arg_count: 0,
-                capture_count: 0,
+                ..Default::default()
             },
         ],
         classes: vec![StaticClassDesc {
             pkg_idx: 0,
             name: "Susp".to_owned(),
-            namespace_path: None,
             type_tag: 501,
-            type_args: 0,
-            is_rust: false,
-            is_panic: false,
-            fields: vec![],
             methods: vec![
                 (CLASS_HOOK_TO_JSON.to_owned(), 0),
                 (CLASS_HOOK_TO_STRING.to_owned(), 1),
             ],
-            cleanup: None,
+            ..Default::default()
         }],
         enums: vec![],
+        type_aliases: vec![],
         interfaces: vec![],
+        globals: vec![],
         strings: vec![],
         well_known: StaticWellKnown::default(),
     };

@@ -99,11 +99,10 @@ fn throw_not_found(w: &mut OSWorker, message: &str) {
         let msg = w.get_root(r_msg);
         let inst = alloc_instance_with_fields(w, cls, &[], &[msg]);
         w.pop_roots_to(mark);
-        w.set_exception(inst);
+        w.raise_exception(inst);
     } else {
-        let msg = w.get_root(r_msg);
         w.pop_roots_to(mark);
-        w.set_exception(msg);
+        w.throw_panic(bex2_abi::RtPanic::UserPanic(message));
     }
 }
 
@@ -115,11 +114,10 @@ fn throw_type_mismatch(w: &mut OSWorker, message: &str) {
         let msg = w.get_root(r_msg);
         let inst = alloc_instance_with_fields(w, cls, &[], &[msg]);
         w.pop_roots_to(mark);
-        w.set_exception(inst);
+        w.raise_exception(inst);
     } else {
-        let msg = w.get_root(r_msg);
         w.pop_roots_to(mark);
-        w.set_exception(msg);
+        w.throw_panic(bex2_abi::RtPanic::UserPanic(message));
     }
 }
 

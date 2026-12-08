@@ -277,7 +277,7 @@ fn throw_invalid_argument_error(
         let fields = [w.get_root(r_arg), w.get_root(r_exp), w.get_root(r_got)];
         let inst = alloc_instance_with_fields(w, err_cls, &[], &fields);
         w.pop_roots_to(mark);
-        w.set_exception(inst);
+        w.raise_exception(inst);
     } else {
         w.pop_roots_to(mark);
         throw_user_panic(

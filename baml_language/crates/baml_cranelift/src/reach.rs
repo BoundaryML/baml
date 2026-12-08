@@ -65,6 +65,7 @@ pub(crate) struct CompiledFuncSpec {
     pub display_name: String,
     pub is_closure: bool,
     pub type_arity: usize,
+    pub required_incoming_type_args: usize,
     pub body_required_type_args: u16,
     pub arity: usize,
     pub param_abis: Vec<CallValAbi>,
@@ -841,6 +842,26 @@ fn body_max_type_arg_slots(body: &MirFunctionBody) -> usize {
         max_slots = max_slots.max(max_type_arg_slot_below(t, usize::MAX));
     });
     max_slots
+}
+
+fn body_required_incoming_type_args(body: &MirFunctionBody) -> usize {
+    let mut min_bound_slot = usize::MAX;
+    for bb in &body.blocks {
+        for stmt in &bb.statements {
+            if let StatementKind::Intrinsic {
+                op: baml_bcu::mir::IntrinsicOp::BindType(slot),
+                ..
+            } = &stmt.kind
+            {
+                min_bound_slot = min_bound_slot.min(*slot as usize);
+            }
+        }
+    }
+    let mut required = 0usize;
+    for_each_body_template(body, &mut |t| {
+        required = required.max(max_type_arg_slot_below(t, min_bound_slot));
+    });
+    required
 }
 
 fn body_required_type_args(body: &MirFunctionBody, sig_type_params: usize) -> u16 {
@@ -2693,29 +2714,38 @@ impl<'a> ReachState<'a> {
                 .signature
                 .as_ref()
                 .map_or(0, |s| s.type_param_names.len());
-            let (block_count, stmt_count, body_type_slots, body_req_type_args, param_abis, ret_abi) =
-                match &mir_func.kind {
-                    MirFunctionKind::Bytecode(body) => {
-                        let (param_abis, ret_abi) =
-                            compute_initial_call_abi(mir_func, body, is_class_hook);
-                        (
-                            body.blocks.len(),
-                            body.blocks.iter().map(|b| b.statements.len()).sum(),
-                            body_max_type_arg_slots(body),
-                            body_required_type_args(body, sig_type_params),
-                            param_abis,
-                            ret_abi,
-                        )
-                    }
-                    MirFunctionKind::Builtin { .. } => (
-                        0,
-                        0,
-                        0,
-                        u16::try_from(sig_type_params).expect("sig_type_params fits u16"),
-                        vec![CallValAbi::Boxed; mir_func.arity],
-                        CallValAbi::Boxed,
-                    ),
-                };
+            let (
+                block_count,
+                stmt_count,
+                body_type_slots,
+                required_incoming_type_args,
+                body_req_type_args,
+                param_abis,
+                ret_abi,
+            ) = match &mir_func.kind {
+                MirFunctionKind::Bytecode(body) => {
+                    let (param_abis, ret_abi) =
+                        compute_initial_call_abi(mir_func, body, is_class_hook);
+                    (
+                        body.blocks.len(),
+                        body.blocks.iter().map(|b| b.statements.len()).sum(),
+                        body_max_type_arg_slots(body),
+                        body_required_incoming_type_args(body),
+                        body_required_type_args(body, sig_type_params),
+                        param_abis,
+                        ret_abi,
+                    )
+                }
+                MirFunctionKind::Builtin { .. } => (
+                    0,
+                    0,
+                    0,
+                    sig_type_params,
+                    u16::try_from(sig_type_params).expect("sig_type_params fits u16"),
+                    vec![CallValAbi::Boxed; mir_func.arity],
+                    CallValAbi::Boxed,
+                ),
+            };
             let type_arity = sig_type_params.max(body_type_slots);
 
             func_id_map.insert(key.clone(), id);
@@ -2726,6 +2756,7 @@ impl<'a> ReachState<'a> {
                 display_name,
                 is_closure,
                 type_arity,
+                required_incoming_type_args,
                 body_required_type_args: body_req_type_args,
                 arity: mir_func.arity,
                 param_abis,

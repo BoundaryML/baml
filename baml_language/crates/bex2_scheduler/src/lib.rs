@@ -147,7 +147,9 @@ pub unsafe extern "C" fn baml_rt_spawn_closure(
         let sched_ptr = std::ptr::from_ref(sched);
         unsafe { (*sched_ptr).spawn_closure_direct(w, entry_val, Value::NULL) }
     } else {
-        w.throw_message("spawn called without an active BexScheduler");
+        w.throw_panic(bex2_abi::RtPanic::UserPanic(
+            "spawn called without an active BexScheduler",
+        ));
         Value::NULL
     };
     if !out.is_null() {

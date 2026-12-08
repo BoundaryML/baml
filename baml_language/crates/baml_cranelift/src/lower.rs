@@ -709,7 +709,7 @@ mod gc_guard {
                 .ins()
                 .iconst(types::I64, i64::try_from(fallback_targs.len()).unwrap());
             if let Some((b_ptr, b_len)) = bound_ta {
-                let has_bound = builder.ins().icmp_imm(IntCC::NotEqual, b_len, 0);
+                let has_bound = builder.ins().icmp_imm_s(IntCC::NotEqual, b_len, 0);
                 let ptr = builder.ins().select(has_bound, b_ptr, fb_base);
                 let len = builder.ins().select(has_bound, b_len, fb_len);
                 (ptr, len)
@@ -767,7 +767,8 @@ mod gc_guard {
 
         let status = builder.append_block_param(check_bb, types::I8);
         let ta_ptr_param = builder.append_block_param(ta_merge_bb, types::I64);
-        let result_val = GcVal::from_tracked(builder, builder.append_block_param(done_bb, types::I128));
+        let result_raw = builder.append_block_param(done_bb, types::I128);
+        let result_val = GcVal::from_tracked(builder, result_raw);
 
         builder.ins().jump(check_bb, &[status0.into()]);
 
@@ -857,9 +858,10 @@ mod gc_guard {
             ],
         );
         let hook_ret = load_value_from_slot(builder, hook_out_slot);
-        let is_tail = builder
-            .ins()
-            .icmp_imm_s(IntCC::Equal, status, i64::from(HOOK_STEP_TAIL_CALL));
+        let is_tail =
+            builder
+                .ins()
+                .icmp_imm_s(IntCC::Equal, status, i64::from(HOOK_STEP_TAIL_CALL));
         builder
             .ins()
             .brif(is_tail, done_bb, &[hook_ret.as_block_arg()], resume_bb, &[]);
@@ -1843,9 +1845,11 @@ impl<'a> FuncLowerer<'a, '_> {
         if self.body.blocks.iter().any(|b| b.handling.is_some()) {
             let hvar = self.builder.declare_var(types::I128);
             self.builder.declare_var_needs_stack_map(hvar);
-            let m = self.mutator();
-            let prev = self.load_value_at(m, i32::try_from(OS_WORKER_HANDLING_CTX_OFFSET).unwrap());
-            self.builder.def_var(hvar, prev);
+            let prev = self.no_safepoint(|ns| {
+                let m = ns.mutator();
+                ns.load_value_at(m, i32::try_from(OS_WORKER_HANDLING_CTX_OFFSET).unwrap())
+            });
+            self.def_gc_var(hvar, prev);
             self.saved_handling_ctx_var = Some(hvar);
         }
 
@@ -2115,14 +2119,16 @@ impl<'a> FuncLowerer<'a, '_> {
         };
         let desired = match handling.and_then(|h| self.body.block(h).landing) {
             Some(landing) => self.read_local_boxed(landing.context_local),
-            None => self.builder.use_var(saved_var),
+            None => self.use_gc_var(saved_var),
         };
-        let m = self.mutator();
-        self.store_value_at(
-            m,
-            i32::try_from(OS_WORKER_HANDLING_CTX_OFFSET).unwrap(),
-            desired,
-        );
+        self.no_safepoint(|ns| {
+            let m = ns.mutator();
+            ns.store_value_at(
+                m,
+                i32::try_from(OS_WORKER_HANDLING_CTX_OFFSET).unwrap(),
+                desired,
+            );
+        });
     }
 
     /// Restores the caller's saved `worker.ext.handling_ctx` before returning or unwinding.
@@ -2130,13 +2136,15 @@ impl<'a> FuncLowerer<'a, '_> {
         let Some(saved_var) = self.saved_handling_ctx_var else {
             return;
         };
-        let saved = self.builder.use_var(saved_var);
-        let m = self.mutator();
-        self.store_value_at(
-            m,
-            i32::try_from(OS_WORKER_HANDLING_CTX_OFFSET).unwrap(),
-            saved,
-        );
+        let saved = self.use_gc_var(saved_var);
+        self.no_safepoint(|ns| {
+            let m = ns.mutator();
+            ns.store_value_at(
+                m,
+                i32::try_from(OS_WORKER_HANDLING_CTX_OFFSET).unwrap(),
+                saved,
+            );
+        });
     }
 
     /// Transfers control on a known active exception to `unwind_block` or returns.
@@ -3250,7 +3258,9 @@ impl<'a> FuncLowerer<'a, '_> {
                             format!("lambda {child_path:?} not found in reachable set"),
                         )
                     })?;
-                let lam_type_arity = self.reach.funcs[lam_cfid.0 as usize].type_arity;
+                let lam_spec = &self.reach.funcs[lam_cfid.0 as usize];
+                let lam_type_arity = lam_spec.type_arity;
+                let lam_required_incoming = lam_spec.required_incoming_type_args;
                 let tramp_cl_id = self.symbols.trampolines[&lam_cfid];
                 let tramp_fref = self.func_ref(tramp_cl_id);
                 let fn_ptr = self.builder.ins().func_addr(types::I64, tramp_fref);
@@ -3263,28 +3273,39 @@ impl<'a> FuncLowerer<'a, '_> {
                 let mut eval_type_args = Vec::with_capacity(lam_type_arity);
                 if lam_type_arity > 0 {
                     if !type_arg_templates.is_empty() {
-                        if type_arg_templates.len() != lam_type_arity {
+                        if type_arg_templates.len() < lam_required_incoming {
                             return Err(self.unsupported(
                                 "Rvalue::MakeClosure",
                                 format!(
-                                    "closure expects {lam_type_arity} type argument(s), got {}",
+                                    "closure expects at least {lam_required_incoming} type argument(s), got {}",
                                     type_arg_templates.len()
                                 ),
                             ));
                         }
-                        for tmpl in type_arg_templates {
-                            eval_type_args
-                                .push(self.eval_ty_template_val(tmpl, "Rvalue::MakeClosure")?);
+                        let mut unknown_ty: Option<GcVal> = None;
+                        for ti in 0..lam_type_arity {
+                            let tv = if let Some(tmpl) = type_arg_templates.get(ti) {
+                                self.eval_ty_template_val(tmpl, "Rvalue::MakeClosure")?
+                            } else {
+                                *unknown_ty.get_or_insert_with(|| self.unknown_type_val())
+                            };
+                            eval_type_args.push(tv);
                         }
-                    } else if self.type_arg_vars.len() >= lam_type_arity {
-                        for &var in &self.type_arg_vars[..lam_type_arity] {
-                            eval_type_args.push(self.use_gc_var(var));
+                    } else if self.type_arg_vars.len() >= lam_required_incoming {
+                        let mut unknown_ty: Option<GcVal> = None;
+                        for ti in 0..lam_type_arity {
+                            let tv = if let Some(&var) = self.type_arg_vars.get(ti) {
+                                self.use_gc_var(var)
+                            } else {
+                                *unknown_ty.get_or_insert_with(|| self.unknown_type_val())
+                            };
+                            eval_type_args.push(tv);
                         }
                     } else {
                         return Err(self.unsupported(
                             "Rvalue::MakeClosure",
                             format!(
-                                "closure expects {lam_type_arity} type argument(s), but enclosing frame only has {}",
+                                "closure expects at least {lam_required_incoming} type argument(s), but enclosing frame only has {}",
                                 self.type_arg_vars.len()
                             ),
                         ));
@@ -3651,13 +3672,8 @@ impl<'a> FuncLowerer<'a, '_> {
                 // permitted to use unbarriered `store_fresh_nursery_slot` (`NB-06`).
                 #[allow(clippy::items_after_statements)]
                 enum InstAlloc {
-                    FreshNursery {
-                        val: GcVal,
-                        ptr: FreshNurseryPtr,
-                    },
-                    RuntimeAllocated {
-                        val: GcVal,
-                    },
+                    FreshNursery { val: GcVal, ptr: FreshNurseryPtr },
+                    RuntimeAllocated { val: GcVal },
                 }
 
                 let alloc = if *finalizable
@@ -3792,8 +3808,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     let slots = (0..generic_count)
                         .map(|gi| eval_type_args.get(gi).copied().unwrap_or(null))
                         .chain(
-                            (0..field_count)
-                                .map(|fi| eval_fields.get(fi).copied().unwrap_or(null)),
+                            (0..field_count).map(|fi| eval_fields.get(fi).copied().unwrap_or(null)),
                         );
                     for (slot_idx, slot_val) in slots.enumerate() {
                         let off =
@@ -4368,7 +4383,7 @@ impl<'a> FuncLowerer<'a, '_> {
         idx_i64: ir::Value,
         unwind: Option<ValidUnwindTarget>,
     ) {
-        let (ok_bb, oob_bb) = self.no_safepoint(|ns| {
+        let (ok_bb, oob_bb, len) = self.no_safepoint(|ns| {
             let (_, base_ptr) = ns.unpack_val(base_val);
             let len32 = ns.ins().load(
                 types::I32,
@@ -4382,7 +4397,7 @@ impl<'a> FuncLowerer<'a, '_> {
             let oob_bb = ns.create_block();
             ns.set_cold_block(oob_bb);
             ns.ins().brif(in_bounds, ok_bb, &[], oob_bb, &[]);
-            (ok_bb, oob_bb)
+            (ok_bb, oob_bb, len)
         });
 
         self.builder.switch_to_block(oob_bb);
@@ -5818,21 +5833,28 @@ impl<'a> FuncLowerer<'a, '_> {
         }
     }
 
-    /// Enforces exact type-argument arity at call boundaries so missing type
-    /// arguments fail loudly at compile time instead of silently substituting
-    /// `TypeKey::Unknown` (`NB-25` / `NB-100`).
+    fn unknown_type_val(&mut self) -> GcVal {
+        let up = self.load_type_ptr(&TypeKey::Unknown);
+        self.ptr_val(TAG_OBJ_TYPE.raw(), up)
+    }
+
+    /// Enforces that every incoming type parameter required by the callee is
+    /// explicitly supplied at the call boundary (`NB-25` / `NB-100`).
+    /// Trailing `BindType` local type slots (`>= required_incoming`) are padded
+    /// with `TypeKey::Unknown` by the caller and overwritten inside the callee;
+    /// extra trailing MIR type arguments beyond `type_arity` are ignored.
     fn checked_call_type_args<'b>(
         &self,
         construct: &str,
         callee_name: &str,
-        expected: usize,
+        required_incoming: usize,
         provided: &'b [GcVal],
     ) -> Result<&'b [GcVal], UnsupportedMir> {
-        if provided.len() != expected {
+        if provided.len() < required_incoming {
             return Err(self.unsupported(
                 construct,
                 format!(
-                    "call to `{callee_name}` passed {} type argument(s), expected {expected}",
+                    "call to `{callee_name}` passed {} type argument(s), expected at least {required_incoming}",
                     provided.len()
                 ),
             ));
@@ -5915,14 +5937,18 @@ impl<'a> FuncLowerer<'a, '_> {
                     let zero = self.builder.ins().iconst(types::I64, 0);
                     rt_args.push(RtArg::Raw(zero));
                 }
-                if callee_spec.type_arity > 0 || !type_arg_vals.is_empty() {
+                if callee_spec.type_arity > 0 {
                     let targs = self.checked_call_type_args(
                         "DirectCallTypeArgs",
                         &callee_spec.display_name,
-                        callee_spec.type_arity,
+                        callee_spec.required_incoming_type_args,
                         type_arg_vals,
                     )?;
-                    for &tv in targs {
+                    let mut unknown_ty: Option<GcVal> = None;
+                    for ti in 0..callee_spec.type_arity {
+                        let tv = targs.get(ti).copied().unwrap_or_else(|| {
+                            *unknown_ty.get_or_insert_with(|| self.unknown_type_val())
+                        });
                         rt_args.push(RtArg::Val(tv));
                     }
                 }
@@ -5997,14 +6023,18 @@ impl<'a> FuncLowerer<'a, '_> {
                     let zero = self.builder.ins().iconst(types::I64, 0);
                     rt_args.push(RtArg::Raw(zero));
                 }
-                if callee_spec.type_arity > 0 || !type_arg_vals.is_empty() {
+                if callee_spec.type_arity > 0 {
                     let targs = self.checked_call_type_args(
                         "DirectCallTypeArgs",
                         &callee_spec.display_name,
-                        callee_spec.type_arity,
+                        callee_spec.required_incoming_type_args,
                         type_arg_vals,
                     )?;
-                    for &tv in targs {
+                    let mut unknown_ty: Option<GcVal> = None;
+                    for ti in 0..callee_spec.type_arity {
+                        let tv = targs.get(ti).copied().unwrap_or_else(|| {
+                            *unknown_ty.get_or_insert_with(|| self.unknown_type_val())
+                        });
                         rt_args.push(RtArg::Val(tv));
                     }
                 }
@@ -6319,8 +6349,7 @@ impl<'a> FuncLowerer<'a, '_> {
 
         // Pass `eval_args` in their original positional order matching the
         // callee's declared signature (`NB-47`: `Self` need not be parameter 0).
-        let res =
-            self.call_indirect_trampoline(fn_ptr, eval_args, type_buf_base, total_ntypeargs);
+        let res = self.call_indirect_trampoline(fn_ptr, eval_args, type_buf_base, total_ntypeargs);
         self.emit_exception_check(unwind);
         res
     }
@@ -6817,10 +6846,8 @@ impl<'a> FuncLowerer<'a, '_> {
                 Ok(self.null_val())
             }
             InPlaceMutHeapOp::CleanupBegin => {
-                let (oh, op) = self.unpack_val(self.heap_arg(name, args, 0)?);
-                let fref = self.func_ref(rt.cleanup_begin.call_target());
-                let call = self.builder.ins().call(fref, &[oh, op]);
-                let b = self.builder.inst_results(call)[0];
+                let o = self.heap_arg(name, args, 0)?;
+                let b = self.call_rt_scalar(rt.cleanup_begin.call_target(), &[RtArg::Val(o)]);
                 Ok(self.bool_val(b))
             }
         }
@@ -7479,8 +7506,13 @@ impl<'a> FuncLowerer<'a, '_> {
         type_arg_vals: &[GcVal],
         type_arity: usize,
     ) -> Result<Vec<GcVal>, UnsupportedMir> {
-        let checked_targs = if type_arity > 0 || !type_arg_vals.is_empty() {
-            self.checked_call_type_args("Bep092TypeArgs", symbol_name, type_arity, type_arg_vals)?
+        let checked_targs = if type_arity > 0 {
+            &self.checked_call_type_args(
+                "Bep092TypeArgs",
+                symbol_name,
+                type_arity,
+                type_arg_vals,
+            )?[..type_arity]
         } else {
             &[]
         };
