@@ -46,6 +46,24 @@ pub struct FunctionFacts {
     /// Names of the function frame's type-parameter slots, in slot order.
     pub type_params: Vec<String>,
     pub generic: Option<GenericSig>,
+    /// A method of an `implements` block (`"impl"`).
+    pub implements: Option<ImplFacts>,
+}
+
+/// The `implements` block an exported method comes from.
+#[derive(Clone, Debug, Default)]
+pub struct ImplFacts {
+    /// The interface, as a template (`{"k": "iface", ..}`).
+    pub interface: Json,
+    /// The interface's type arguments, over the export's frame.
+    pub args: Vec<Json>,
+    pub method: String,
+    /// The body is the interface's default.
+    pub default: bool,
+    /// A default method's frame `[Self, interface arguments.., own type
+    /// parameters..]` over the export's own type parameters: substituted
+    /// into the signature, and passed as the type arguments.
+    pub frame: Option<Vec<Json>>,
 }
 
 /// A generic function's signature as templates (`Ty::TypeParam` positions).
@@ -127,6 +145,17 @@ impl Manifest {
                                     .collect()
                             })
                             .unwrap_or_default(),
+                        implements: f.get("impl").map(|i| ImplFacts {
+                            interface: i.get("interface").cloned().unwrap_or(Json::Null),
+                            args: i
+                                .get("args")
+                                .and_then(Json::as_array)
+                                .cloned()
+                                .unwrap_or_default(),
+                            method: str_of(i, "method").unwrap_or_default(),
+                            default: i.get("default").and_then(Json::as_bool).unwrap_or(false),
+                            frame: i.get("frame").and_then(Json::as_array).cloned(),
+                        }),
                         generic: f.get("generic").map(|g| GenericSig {
                             params: g
                                 .get("params")

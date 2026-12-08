@@ -272,7 +272,10 @@ void baml_lib_shutdown(void);
  * exported as "Class.method", Class being the class's "qualified_name"
  * ("namespace.Class.method"); a free function in a namespace of the same name
  * can have the same "name": hosts key functions by "id" and resolve a method
- * by "method_of" and its method name; an instance method's first parameter is `self`),
+ * by "method_of" and its method name; an instance method's first parameter is `self`;
+ * a method of an `implements` block is "<Class as Interface>.method" and also
+ * carries "class", "method", "interface" (with "args") and "default": true for
+ * an interface's default body),
  * "returns_type_param" / "returns_generic" and, per parameter, "type_param" (the
  * parameter's type is that type parameter) / "generic" (it mentions one; such
  * types are `unknown` and cross self-describing), and "may_wait" (true when the
