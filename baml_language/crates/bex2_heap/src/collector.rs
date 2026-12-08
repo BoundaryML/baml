@@ -24,11 +24,12 @@ use std::{
 #[cfg(feature = "checks")]
 use bex2_heap_types::ValueHeaderFlags;
 use bex2_heap_types::{
-    ArrayObject, ArrayStorageObject, BoundMethodObject, BytesObject, CellObject, ClassObject,
-    ClosureObject, EnumVariantObject, FutureObject, HostClosureObject, InstanceObject,
-    MapEntriesObject, MapObject, Object, ObjectHeader, ObjectHeaderFlags, ObjectLayout,
-    PackageArena, RealizedFunctionObject, RustInstanceObject, StringObject, ThinArc, ThinPtr,
-    TombstoneObject, TupleObject, Value,
+    ArrayObject, ArrayStorageObject, BigIntObject, BoundMethodObject, BytesObject, CellObject,
+    ClassObject, ClosureObject, EnumVariantObject, FutureObject, HostClosureObject,
+    ImplRuleTableObject, InstanceObject, MapEntriesObject, MapIndexObject, MapObject, Object,
+    ObjectHeader, ObjectHeaderFlags, ObjectLayout, PackageArena, RealizedFunctionObject,
+    RustInstanceData, RustInstanceObject, SmolStringObject, StringObject, StringSliceObject,
+    ThinArc, ThinPtr, TombstoneObject, TupleObject, TypeObject, Value, write_header,
 };
 
 #[cfg(feature = "gc_verifier")]
@@ -121,15 +122,159 @@ pub struct StopTheWorldRoots<'a> {
     pub extra_visitors: &'a [(ExtraRootVisitorFn, *const c_void)],
 }
 
-/// Batch of unreachable droppable objects whose backing Nursery slot, Immix
-/// blocks, and/or LOS pages are held alive until **after** the STW pause
-/// resumes so every dead object is uniformly dropped via `Mut::entomb()`.
+/// Compile-time verification that every non-droppable GC-managed layout has
+/// `!needs_drop::<T>()`, every droppable GC-managed layout has `needs_drop::<T>()`,
+/// and unsized GC-managed droppable objects have non-droppable tails so extracting
+/// their prefix droppable field extracts 100% of their Rust ownership.
+const _: () = {
+    assert!(!std::mem::needs_drop::<TombstoneObject>());
+    assert!(!std::mem::needs_drop::<InstanceObject>());
+    assert!(!std::mem::needs_drop::<ArrayObject>());
+    assert!(!std::mem::needs_drop::<ArrayStorageObject>());
+    assert!(!std::mem::needs_drop::<MapObject>());
+    assert!(!std::mem::needs_drop::<MapEntriesObject>());
+    assert!(!std::mem::needs_drop::<MapIndexObject>());
+    assert!(!std::mem::needs_drop::<SmolStringObject>());
+    assert!(!std::mem::needs_drop::<RealizedFunctionObject>());
+    assert!(!std::mem::needs_drop::<ClosureObject>());
+    assert!(!std::mem::needs_drop::<BoundMethodObject>());
+    assert!(!std::mem::needs_drop::<CellObject>());
+    assert!(!std::mem::needs_drop::<FutureObject>());
+    assert!(!std::mem::needs_drop::<BigIntObject>());
+    assert!(!std::mem::needs_drop::<TupleObject>());
+    assert!(!std::mem::needs_drop::<ImplRuleTableObject>());
+
+    assert!(std::mem::needs_drop::<StringObject>());
+    assert!(std::mem::needs_drop::<StringSliceObject>());
+    assert!(std::mem::needs_drop::<BytesObject>());
+    assert!(std::mem::needs_drop::<TypeObject>());
+    assert!(std::mem::needs_drop::<RustInstanceObject>());
+    assert!(std::mem::needs_drop::<HostClosureObject>());
+
+    // Unsized GC-managed droppable objects (`RustInstanceObject`, `HostClosureObject`)
+    // carry `[ThinPtr<TypeObject>]` tails which own nothing.
+    assert!(!std::mem::needs_drop::<ThinPtr<TypeObject>>());
+};
+
+/// Owned Rust resource extracted out of a dead GC heap object during Stop-The-World
+/// sweeping without executing any `Drop::drop` inside the STW pause.
+///
+/// Dropped post-STW inside `Mutator::in_native` by [`PendingEntombs::entomb_all`],
+/// allowing the dead object's Nursery slot, Immix block, or LOS extent to be
+/// reclaimed immediately during STW.
+#[allow(dead_code)]
+enum DeferredDrop {
+    String(StringObject),
+    StringSlice(StringSliceObject),
+    Bytes(BytesObject),
+    BytesArc(ThinArc<[u8]>),
+    Type(TypeObject),
+    RustInstance(RustInstanceData),
+    HostClosureHandle(ThinArc<()>),
+}
+
+// SAFETY: Every variant holds thread-safe owned resources (`SharedStr`/`ThinArc`,
+// `RealizedTy<TypeHead>`, `RustInstanceData`) dropped after STW resumes.
+unsafe impl Send for DeferredDrop {}
+
+/// Overwrites the first 16 bytes of a dead heap object with a freed
+/// [`TombstoneObject`] (`header = Tombstone`, `reserved = [0; 6]`, `forward = None`).
+#[inline]
+unsafe fn write_freed_tombstone(raw: *mut u8) {
+    // SAFETY: every heap object is 16-byte aligned and >= `size_of::<TombstoneObject>()`.
+    unsafe {
+        ptr::write_bytes(raw, 0, std::mem::size_of::<TombstoneObject>());
+        write_header(raw, ObjectLayout::Tombstone);
+    }
+}
+
+/// Moves owned Rust resources out of dead heap object `obj` into a [`DeferredDrop`]
+/// and immediately overwrites `obj` with a freed [`TombstoneObject`].
+///
+/// **Invariant**: Executes ZERO `Drop::drop` calls during STW and exhaustively
+/// matches every [`ObjectLayout`] variant (no wildcard arm) so adding a new
+/// droppable layout cannot be silently forgotten.
+///
+/// # Safety
+/// Must be called exclusively under [`StwGuard`] on an unreachable heap object
+/// that has NOT been forwarded and has not already been extracted.
+unsafe fn extract_deferred_drop(obj: ThinPtr<Object>) -> Option<DeferredDrop> {
+    let layout = unsafe { obj.as_ref() }.layout();
+    let raw = obj.addr().as_ptr().cast::<u8>();
+    match layout {
+        ObjectLayout::String => {
+            let v = unsafe { ptr::read(raw.cast::<StringObject>()) };
+            unsafe { write_freed_tombstone(raw) };
+            v.text.is_some().then_some(DeferredDrop::String(v))
+        }
+        ObjectLayout::StringSlice => {
+            let v = unsafe { ptr::read(raw.cast::<StringSliceObject>()) };
+            unsafe { write_freed_tombstone(raw) };
+            v.text.is_some().then_some(DeferredDrop::StringSlice(v))
+        }
+        ObjectLayout::Bytes => {
+            let v = unsafe { ptr::read(raw.cast::<BytesObject>()) };
+            unsafe { write_freed_tombstone(raw) };
+            if v.len > 0 {
+                Some(DeferredDrop::Bytes(v))
+            } else {
+                std::mem::forget(v);
+                None
+            }
+        }
+        ObjectLayout::Type => {
+            let v = unsafe { ptr::read(raw.cast::<TypeObject>()) };
+            unsafe { write_freed_tombstone(raw) };
+            Some(DeferredDrop::Type(v))
+        }
+        ObjectLayout::RustInstance => {
+            let prefix = prefix_mut!(raw, RustInstanceObject);
+            let data =
+                unsafe { std::mem::replace(&mut (*prefix).payload, RustInstanceData::EMPTY) };
+            unsafe { write_freed_tombstone(raw) };
+            Some(DeferredDrop::RustInstance(data))
+        }
+        ObjectLayout::HostClosure => {
+            let prefix = prefix_mut!(raw, HostClosureObject);
+            let handle = unsafe { ptr::read(&raw const (*prefix).handle) };
+            unsafe { write_freed_tombstone(raw) };
+            Some(DeferredDrop::HostClosureHandle(handle))
+        }
+        ObjectLayout::Tombstone
+        | ObjectLayout::Instance
+        | ObjectLayout::Array
+        | ObjectLayout::ArrayStorage
+        | ObjectLayout::Map
+        | ObjectLayout::MapEntries
+        | ObjectLayout::MapIndex
+        | ObjectLayout::SmolString
+        | ObjectLayout::RealizedFunction
+        | ObjectLayout::Closure
+        | ObjectLayout::BoundMethod
+        | ObjectLayout::Cell
+        | ObjectLayout::Future
+        | ObjectLayout::BigInt
+        | ObjectLayout::Tuple
+        | ObjectLayout::ImplRuleTable => None,
+        ObjectLayout::RawFunction
+        | ObjectLayout::EnumVariant
+        | ObjectLayout::Class
+        | ObjectLayout::Enum
+        | ObjectLayout::Interface
+        | ObjectLayout::ImplRule
+        | ObjectLayout::Package => {
+            unreachable!(
+                "arena-only layout {layout:?} must never be registered as a GC-managed droppable"
+            )
+        }
+    }
+}
+
+/// Batch of owned Rust resources extracted from unreachable droppable objects
+/// during STW so their `Drop::drop` runs strictly **after** STW resumes inside
+/// `Mutator::in_native`, without pinning any Nursery slot, Immix block, or LOS extent.
 pub struct PendingEntombs {
-    retired_nursery_slot: Option<usize>,
-    retired_immix_blocks: Vec<usize>,
-    retired_los_starts: Vec<usize>,
-    retired_cow_bytes: Vec<ThinArc<[u8]>>,
-    dead: Vec<ThinPtr<Object>>,
+    drops: Vec<DeferredDrop>,
 }
 
 unsafe impl Send for PendingEntombs {}
@@ -137,42 +282,17 @@ unsafe impl Send for PendingEntombs {}
 impl PendingEntombs {
     #[inline]
     pub fn len(&self) -> usize {
-        self.dead.len()
+        self.drops.len()
     }
 
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.dead.is_empty() && self.retired_cow_bytes.is_empty()
+        self.drops.is_empty()
     }
 
-    fn entomb_remaining(&mut self) {
-        while let Some(obj) = self.dead.pop() {
-            unsafe { obj.as_mut().entomb() };
-        }
-        self.retired_cow_bytes.clear();
-    }
-
-    /// Runs `entomb()` on every dead object in this batch outside the STW pause
-    /// and returns all retired Nursery slots / Immix blocks / LOS extents to `heap`.
-    pub fn entomb_all(mut self, heap: &Heap) {
-        self.entomb_remaining();
-        if let Some(slot) = self.retired_nursery_slot.take() {
-            heap.recycle_nursery_slot(slot);
-        }
-        if !self.retired_immix_blocks.is_empty() {
-            let blocks = std::mem::take(&mut self.retired_immix_blocks);
-            heap.recycle_immix_blocks(blocks);
-        }
-        if !self.retired_los_starts.is_empty() {
-            let starts = std::mem::take(&mut self.retired_los_starts);
-            heap.recycle_los_entries(&starts);
-        }
-    }
-}
-
-impl Drop for PendingEntombs {
-    fn drop(&mut self) {
-        self.entomb_remaining();
+    /// Drops every extracted dead resource outside the STW pause.
+    pub fn entomb_all(self, _heap: &Heap) {
+        drop(self.drops);
     }
 }
 
@@ -278,7 +398,6 @@ pub fn collect_stop_the_world_with_mode(
     mode: GcMode,
 ) -> CollectOutcome {
     let t0 = Instant::now();
-    heap.drain_recycled_immix_blocks(stw);
 
     let mut outcome = match mode {
         GcMode::Minor => {
@@ -343,6 +462,38 @@ pub fn collect_stop_the_world_with_mode(
 // Root Walking Helper (Shared by Minor GC, Major GC, and Defrag Fixup)
 // ============================================================================
 
+/// Walks one contiguous chain of compiled BAML frames from `(sp, pc, fp)` up to
+/// `stop_fp`, visiting every GC root slot recorded in `stack_maps` (`NB-119`).
+pub unsafe fn walk_compiled_segment(
+    stack_maps: &StackMaps,
+    mut sp: usize,
+    mut pc: usize,
+    mut fp: usize,
+    stop_fp: usize,
+    visitor: &mut dyn RootVisitor,
+) {
+    if fp == 0 {
+        return;
+    }
+    while fp != 0 && fp != stop_fp {
+        if let Some(entries) = stack_maps.slots(pc) {
+            for &entry in entries {
+                let entry = entry as usize;
+                if entry & STACK_MAP_VALUE == 0 {
+                    unsafe { visitor.visit_word((sp + entry) as *mut usize) };
+                } else {
+                    unsafe {
+                        visitor.visit_value((sp + (entry & !STACK_MAP_VALUE)) as *mut Value, true);
+                    }
+                }
+            }
+        }
+        sp = fp + 2 * WORD_SIZE;
+        pc = unsafe { *((fp + WORD_SIZE) as *const usize) };
+        fp = unsafe { *(fp as *const usize) };
+    }
+}
+
 unsafe fn walk_stack_with(
     maps: &StackMaps,
     anchor_head: *const AnchorSegment,
@@ -350,7 +501,7 @@ unsafe fn walk_stack_with(
 ) {
     let mut seg = anchor_head;
     while !seg.is_null() {
-        let (stop_fp, mut sp, mut pc, mut fp) = unsafe {
+        let (stop_fp, sp, pc, fp) = unsafe {
             (
                 (*seg).stop_fp,
                 (*seg).anchor_sp,
@@ -358,28 +509,7 @@ unsafe fn walk_stack_with(
                 (*seg).anchor_fp,
             )
         };
-        if fp != 0 {
-            while fp != 0 && fp != stop_fp {
-                if let Some(entries) = maps.slots(pc) {
-                    for &entry in entries {
-                        let entry = entry as usize;
-                        if entry & STACK_MAP_VALUE == 0 {
-                            unsafe { visitor.visit_word((sp + entry) as *mut usize) };
-                        } else {
-                            unsafe {
-                                visitor.visit_value(
-                                    (sp + (entry & !STACK_MAP_VALUE)) as *mut Value,
-                                    true,
-                                );
-                            }
-                        }
-                    }
-                }
-                sp = fp + 2 * WORD_SIZE;
-                pc = unsafe { *((fp + WORD_SIZE) as *const usize) };
-                fp = unsafe { *(fp as *const usize) };
-            }
-        }
+        unsafe { walk_compiled_segment(maps, sp, pc, fp, stop_fp, visitor) };
         seg = unsafe { (*seg).prev.cast_const() };
     }
 }
@@ -935,10 +1065,10 @@ fn collect_minor_stw(
         stats_line: None,
     };
 
-    let to_slot = heap.acquire_free_nursery_slot();
-    let (from_slot, from_start, from_end, age_mark, to_start, to_size) = {
+    let (from_slot, to_slot, from_start, from_end, age_mark, to_start, to_size) = {
         let spaces = heap.spaces_mut(stw);
         let from_slot = spaces.active_slot;
+        let to_slot = 1 - from_slot;
         let from_start = spaces.active_nursery_start();
         let from_end = spaces.active_nursery_end();
         let age_mark = spaces.age_mark;
@@ -949,7 +1079,9 @@ fn collect_minor_stw(
             .min(spaces.slot_stride);
         spaces.ensure_nursery_slot_committed(to_slot, to_size, &heap.va, &heap.cards);
         let to_start = spaces.nursery_slots[to_slot].base;
-        (from_slot, from_start, from_end, age_mark, to_start, to_size)
+        (
+            from_slot, to_slot, from_start, from_end, age_mark, to_start, to_size,
+        )
     };
 
     let mut copier = MinorCopier {
@@ -979,12 +1111,7 @@ fn collect_minor_stw(
                 let blk = &unsafe { &*heap.spaces.get() }.immix.blocks[blk_idx];
                 (blk.start_addr, blk.is_noscan, blk.state)
             };
-            if is_noscan
-                || matches!(
-                    state,
-                    BlockState::Free | BlockState::Evacuating | BlockState::PendingEntomb
-                )
-            {
+            if is_noscan || matches!(state, BlockState::Free | BlockState::Evacuating) {
                 continue;
             }
             heap.cards.for_each_dirty_card_in(
@@ -1057,7 +1184,7 @@ fn collect_minor_stw(
             let los = heap.los.lock().unwrap();
             los.objects
                 .values()
-                .filter(|e| !e.is_noscan && !e.pending_entomb)
+                .filter(|e| !e.is_noscan)
                 .map(|e| (e.start, e.obj_size))
                 .collect()
         };
@@ -1155,7 +1282,9 @@ fn collect_minor_stw(
     }
 
     // 5. Sweep ONLY `young_droppables` + `mutator.local_droppables` (`old_droppables` untouched!).
-    let mut dead_young_droppables = Vec::new();
+    // Extract dead Rust ownership directly into `DeferredDrop` during STW (zero `Drop` runs here!)
+    // so `from_slot` can be recycled and poisoned immediately with zero STW blocking.
+    let mut deferred_drops = Vec::new();
     let mut promoted_ext_bytes = 0usize;
     let mut promoted_owned = 0usize;
     {
@@ -1175,8 +1304,8 @@ fn collect_minor_stw(
                         account_live_droppable(fwd, &mut promoted_ext_bytes, &mut promoted_owned);
                         old_drops.push(fwd);
                     }
-                } else {
-                    dead_young_droppables.push(old_ptr);
+                } else if let Some(deferred) = unsafe { extract_deferred_drop(old_ptr) } {
+                    deferred_drops.push(deferred);
                 }
             } else if heap.in_los(addr) {
                 account_live_droppable(old_ptr, &mut promoted_ext_bytes, &mut promoted_owned);
@@ -1220,26 +1349,19 @@ fn collect_minor_stw(
     let new_age_mark = copier.to_alloc;
     drop(copier);
 
-    // 6. Retire `from_slot` + any STW-deferred CoW `BytesObject` arcs into `PendingEntombs`.
-    let retired_cow_bytes = std::mem::take(&mut *heap.retired_cow_bytes.lock().unwrap());
-    if dead_young_droppables.is_empty() {
-        heap.recycle_nursery_slot(from_slot);
-        if !retired_cow_bytes.is_empty() {
-            outcome.pending_entombs.push(PendingEntombs {
-                retired_nursery_slot: None,
-                retired_immix_blocks: Vec::new(),
-                retired_los_starts: Vec::new(),
-                retired_cow_bytes,
-                dead: Vec::new(),
-            });
-        }
-    } else {
+    // 6. Immediately retire & poison `from_slot` and queue extracted drops + STW-deferred
+    // CoW `BytesObject` backing arcs for post-STW `in_native`.
+    let _ = from_slot;
+    #[cfg(feature = "gc_verifier")]
+    heap.poison_nursery_slot(stw, from_slot);
+    deferred_drops.extend(
+        std::mem::take(&mut *heap.retired_cow_bytes.lock().unwrap())
+            .into_iter()
+            .map(DeferredDrop::BytesArc),
+    );
+    if !deferred_drops.is_empty() {
         outcome.pending_entombs.push(PendingEntombs {
-            retired_nursery_slot: Some(from_slot),
-            retired_immix_blocks: Vec::new(),
-            retired_los_starts: Vec::new(),
-            retired_cow_bytes,
-            dead: dead_young_droppables,
+            drops: deferred_drops,
         });
     }
 
@@ -1486,10 +1608,10 @@ fn collect_major_stw(
     needed: usize,
     mut outcome: CollectOutcome,
 ) -> CollectOutcome {
-    let to_slot = heap.acquire_free_nursery_slot();
-    let (from_slot, from_start, from_end, to_start, to_size) = {
+    let (from_slot, to_slot, from_start, from_end, to_start, to_size) = {
         let spaces = heap.spaces_mut(stw);
         let from_slot = spaces.active_slot;
+        let to_slot = 1 - from_slot;
         let from_start = spaces.active_nursery_start();
         let from_end = spaces.active_nursery_end();
         let to_size = spaces
@@ -1499,17 +1621,17 @@ fn collect_major_stw(
         spaces.ensure_nursery_slot_committed(to_slot, to_size, &heap.va, &heap.cards);
         let to_start = spaces.nursery_slots[to_slot].base;
 
-        // 1. Reset Immix marks on all active/full/recyclable blocks (never touch `PendingEntomb`!).
+        // 1. Reset Immix marks on ALL non-Free blocks (zero `PendingEntomb` blocks exist!).
         spaces.immix.scan_pool.reset_active();
         spaces.immix.scan_pool.recyclable.clear();
         spaces.immix.noscan_pool.reset_active();
         spaces.immix.noscan_pool.recyclable.clear();
         for blk in &mut spaces.immix.blocks {
-            if !matches!(blk.state, BlockState::Free | BlockState::PendingEntomb) {
+            if blk.state != BlockState::Free {
                 blk.clear_marks();
             }
         }
-        (from_slot, from_start, from_end, to_start, to_size)
+        (from_slot, to_slot, from_start, from_end, to_start, to_size)
     };
     heap.los.lock().unwrap().clear_marks(stw);
 
@@ -1591,12 +1713,11 @@ fn collect_major_stw(
     drop(marker);
 
     // 4. Sweep ALL three droppable lists (`young`, `old`, `los`) + `local_droppables`.
+    // Extract dead Rust ownership directly into `DeferredDrop` during STW (zero `Drop` runs here!)
+    // so every Nursery slot, Immix block, and LOS extent can be classified and reclaimed immediately.
     let mut live_ext_bytes = 0usize;
     let mut live_owned = 0usize;
-    let mut dead_young = Vec::new();
-    let mut dead_old = Vec::new();
-    let mut dead_los = Vec::new();
-    let mut retired_los_starts = Vec::new();
+    let mut deferred_drops = Vec::new();
     {
         let mut young_drops = heap.young_droppables.lock().unwrap();
         let mut old_drops = heap.old_droppables.lock().unwrap();
@@ -1610,30 +1731,34 @@ fn collect_major_stw(
                 if let Some(fwd) = unsafe { read_forwarded(addr) } {
                     account_live_droppable(fwd, &mut live_ext_bytes, &mut live_owned);
                     surviving_old.push(fwd);
-                } else {
-                    dead_young.push(ptr);
+                } else if let Some(deferred) = unsafe { extract_deferred_drop(ptr) } {
+                    deferred_drops.push(deferred);
                 }
             } else if heap.in_old(addr) {
-                let spaces = unsafe { &mut *heap.spaces.get() };
+                let spaces = unsafe { &*heap.spaces.get() };
                 let blk_idx = spaces.immix.block_index(addr);
                 if spaces.immix.block(blk_idx).is_marked(addr) {
                     account_live_droppable(ptr, &mut live_ext_bytes, &mut live_owned);
                     surviving_old.push(ptr);
-                } else {
-                    spaces.immix.block_mut(blk_idx).has_pending_entomb = true;
-                    dead_old.push(ptr);
+                } else if let Some(deferred) = unsafe { extract_deferred_drop(ptr) } {
+                    deferred_drops.push(deferred);
                 }
             } else if heap.in_los(addr) {
-                let mut los = heap.los.lock().unwrap();
-                if let Some(entry) = los.objects.get_mut(&addr) {
-                    if entry.marked {
+                let is_marked = {
+                    let los = heap.los.lock().unwrap();
+                    los.objects.get(&addr).map(|entry| entry.marked)
+                };
+                match is_marked {
+                    Some(true) => {
                         account_live_droppable(ptr, &mut live_ext_bytes, &mut live_owned);
                         surviving_los.push(ptr);
-                    } else {
-                        entry.pending_entomb = true;
-                        retired_los_starts.push(addr);
-                        dead_los.push(ptr);
                     }
+                    Some(false) => {
+                        if let Some(deferred) = unsafe { extract_deferred_drop(ptr) } {
+                            deferred_drops.push(deferred);
+                        }
+                    }
+                    None => {}
                 }
             } else {
                 account_live_droppable(ptr, &mut live_ext_bytes, &mut live_owned);
@@ -1679,13 +1804,12 @@ fn collect_major_stw(
         let spaces = heap.spaces_mut(stw);
         let mut evac_budget_used = 0usize;
         for (idx, blk) in spaces.immix.blocks.iter_mut().enumerate() {
-            if matches!(blk.state, BlockState::Free | BlockState::PendingEntomb) {
+            if blk.state == BlockState::Free {
                 continue;
             }
             blk.object_start_bitmap = blk.mark_bitmap;
             if blk.live_bytes > 0
                 && (blk.live_bytes as usize) < DEFRAG_LIVE_THRESHOLD
-                && !blk.has_pending_entomb
                 && evac_budget_used + (blk.live_bytes as usize) <= DEFRAG_BUDGET_BYTES
             {
                 evac_candidates.push(idx);
@@ -1755,12 +1879,7 @@ fn collect_major_stw(
             let live_addrs: Vec<usize> = {
                 let spaces = unsafe { &*heap.spaces.get() };
                 let blk = spaces.immix.block(blk_idx);
-                if blk.is_noscan
-                    || matches!(
-                        blk.state,
-                        BlockState::Free | BlockState::Evacuating | BlockState::PendingEntomb
-                    )
-                {
+                if blk.is_noscan || matches!(blk.state, BlockState::Free | BlockState::Evacuating) {
                     continue;
                 }
                 let mut addrs = Vec::new();
@@ -1780,7 +1899,7 @@ fn collect_major_stw(
             let los = heap.los.lock().unwrap();
             los.objects
                 .values()
-                .filter(|e| e.marked && !e.is_noscan && !e.pending_entomb)
+                .filter(|e| e.marked && !e.is_noscan)
                 .map(|e| e.start)
                 .collect()
         };
@@ -1802,8 +1921,7 @@ fn collect_major_stw(
         spaces.immix.total_defrag_blocks += defrag_blocks_evacuated as u64;
     }
 
-    // 7. Classify & sweep all Immix blocks, sweep unmarked LOS, clean all cards!
-    let mut retired_immix_blocks = Vec::new();
+    // 7. Classify & sweep ALL Immix blocks immediately, sweep ALL unmarked LOS, clean all cards!
     let (old_live_bytes, old_committed_bytes) = {
         let spaces = heap.spaces_mut(stw);
         spaces.immix.scan_pool.reset_active();
@@ -1814,15 +1932,7 @@ fn collect_major_stw(
 
         let mut total_old_live = 0usize;
         for idx in 0..spaces.immix.blocks.len() {
-            let state = spaces.immix.blocks[idx].state;
-            if state == BlockState::PendingEntomb {
-                continue;
-            }
-            if spaces.immix.blocks[idx].has_pending_entomb {
-                total_old_live += spaces.immix.blocks[idx].live_bytes as usize;
-                spaces.immix.blocks[idx].state = BlockState::PendingEntomb;
-                retired_immix_blocks.push(idx);
-            } else if spaces.immix.blocks[idx].live_bytes == 0 {
+            if spaces.immix.blocks[idx].live_bytes == 0 {
                 spaces.immix.blocks[idx].reset_to_free();
                 spaces.immix.free_blocks.push(idx);
             } else {
@@ -1860,45 +1970,26 @@ fn collect_major_stw(
         let res = los.sweep_unmarked(stw, &heap.va, &heap.cards);
         // Clean cards of all surviving LOS objects (zero Nursery pointers exist!).
         for entry in los.objects.values() {
-            if !entry.pending_entomb {
-                heap.cards
-                    .clean_range(stw, entry.start, entry.start + entry.mapped_len);
-            }
+            heap.cards
+                .clean_range(stw, entry.start, entry.start + entry.mapped_len);
         }
         res
     };
+    heap.los_bytes_since_major.store(0, Ordering::Relaxed);
 
-    // 8. Queue post-STW `PendingEntombs` batches (or recycle `from_slot` immediately),
-    // draining any STW-deferred CoW `BytesObject` backing arcs.
-    let mut retired_cow_bytes = std::mem::take(&mut *heap.retired_cow_bytes.lock().unwrap());
-    if dead_young.is_empty() {
-        heap.recycle_nursery_slot(from_slot);
-    } else {
+    // 8. Immediately retire & poison `from_slot` and queue extracted drops + STW-deferred
+    // CoW `BytesObject` backing arcs for post-STW `in_native`.
+    let _ = from_slot;
+    #[cfg(feature = "gc_verifier")]
+    heap.poison_nursery_slot(stw, from_slot);
+    deferred_drops.extend(
+        std::mem::take(&mut *heap.retired_cow_bytes.lock().unwrap())
+            .into_iter()
+            .map(DeferredDrop::BytesArc),
+    );
+    if !deferred_drops.is_empty() {
         outcome.pending_entombs.push(PendingEntombs {
-            retired_nursery_slot: Some(from_slot),
-            retired_immix_blocks: Vec::new(),
-            retired_los_starts: Vec::new(),
-            retired_cow_bytes: std::mem::take(&mut retired_cow_bytes),
-            dead: dead_young,
-        });
-    }
-    if !dead_old.is_empty() || !dead_los.is_empty() {
-        let mut combined_dead = dead_old;
-        combined_dead.extend(dead_los);
-        outcome.pending_entombs.push(PendingEntombs {
-            retired_nursery_slot: None,
-            retired_immix_blocks,
-            retired_los_starts,
-            retired_cow_bytes: std::mem::take(&mut retired_cow_bytes),
-            dead: combined_dead,
-        });
-    } else if !retired_cow_bytes.is_empty() {
-        outcome.pending_entombs.push(PendingEntombs {
-            retired_nursery_slot: None,
-            retired_immix_blocks: Vec::new(),
-            retired_los_starts: Vec::new(),
-            retired_cow_bytes,
-            dead: Vec::new(),
+            drops: deferred_drops,
         });
     }
 
@@ -1910,6 +2001,8 @@ fn collect_major_stw(
         spaces.age_mark = to_start;
         let total_old_los = old_live_bytes + los_live_bytes;
         spaces.major_gc_trigger = (total_old_los / 2).max(spaces.min_major_trigger);
+        heap.major_gc_trigger
+            .store(spaces.major_gc_trigger, Ordering::Release);
     }
     heap.publish_space_after_gc(stw, to_start, to_size, to_start, true);
 
@@ -1955,12 +2048,7 @@ fn verify_card_table_before_minor(heap: &Heap, _stw: &StwGuard<'_>) {
     };
 
     for blk in &spaces.immix.blocks {
-        if blk.is_noscan
-            || matches!(
-                blk.state,
-                BlockState::Free | BlockState::Evacuating | BlockState::PendingEntomb
-            )
-        {
+        if blk.is_noscan || matches!(blk.state, BlockState::Free | BlockState::Evacuating) {
             continue;
         }
         blk.for_each_live_object(|obj_addr| unsafe {
@@ -1983,7 +2071,7 @@ fn verify_card_table_before_minor(heap: &Heap, _stw: &StwGuard<'_>) {
 #[cfg(feature = "gc_verifier")]
 fn verify_los_cards(los: &LosSpace, mut check_slot: impl FnMut(usize, usize, usize)) {
     for entry in los.objects.values() {
-        if entry.is_noscan || entry.pending_entomb {
+        if entry.is_noscan {
             continue;
         }
         let obj_addr = entry.start;
@@ -2007,7 +2095,7 @@ fn verify_los_cards(los: &LosSpace, mut check_slot: impl FnMut(usize, usize, usi
 fn verify_immix_bitmaps_after_major(heap: &Heap, _stw: &StwGuard<'_>) {
     let spaces = unsafe { &*heap.spaces.get() };
     for blk in &spaces.immix.blocks {
-        if matches!(blk.state, BlockState::Free | BlockState::PendingEntomb) {
+        if blk.state == BlockState::Free {
             continue;
         }
         blk.for_each_live_object(|addr| {

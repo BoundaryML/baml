@@ -9,8 +9,6 @@
 //!   safepoints or pinned with `SAFEPOINT_STW_HOLD`. Gates all exclusive STW
 //!   operations (Minor GC, Major GC, card clearing, Immix block manipulation,
 //!   and future STW hot-swapping).
-//! - [`FreshNursery<'h>`]: witnesses that an object was just allocated in the
-//!   Nursery with no intervening safepoint, allowing barrier-free initialization.
 //! - [`ImmediateValue`]: newtype proving a [`Value`] is an immediate scalar
 //!   (`NULL`, `OMITTED`, `bool`, `int`, `float`), allowing barrier-free stores.
 
@@ -68,32 +66,6 @@ impl StwGuard<'_> {
     #[inline]
     #[must_use]
     pub(crate) const unsafe fn new() -> Self {
-        Self {
-            _marker: PhantomData,
-        }
-    }
-}
-
-/// Zero-sized proof that a newly allocated object resides in the Nursery and no
-/// safepoint or allocation has occurred since it was allocated.
-///
-/// Allows initializing writes to skip the generational write barrier safely.
-#[derive(Clone, Copy, Debug)]
-pub struct FreshNursery<'h> {
-    _marker: PhantomData<&'h ()>,
-}
-
-const _: () = assert!(std::mem::size_of::<FreshNursery<'_>>() == 0);
-
-impl FreshNursery<'_> {
-    /// Constructs a [`FreshNursery`] proof tied to lifetime `'h`.
-    ///
-    /// # Safety
-    /// Caller must guarantee the associated object was allocated inside the
-    /// Nursery (not Old-Gen or LOS) and no GC can run during `'h`.
-    #[inline]
-    #[must_use]
-    pub const unsafe fn new() -> Self {
         Self {
             _marker: PhantomData,
         }

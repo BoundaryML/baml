@@ -29,7 +29,6 @@ pub struct LosEntry {
     pub obj_size: usize,
     pub marked: bool,
     pub is_noscan: bool,
-    pub pending_entomb: bool,
 }
 
 /// Non-moving Large Object Space backed by lazy-committed extents in `[base, end)`.
@@ -69,11 +68,7 @@ impl LosSpace {
     /// Total byte size of currently live LOS objects.
     #[inline]
     pub fn total_live_bytes(&self) -> usize {
-        self.objects
-            .values()
-            .filter(|e| !e.pending_entomb)
-            .map(|e| e.obj_size)
-            .sum()
+        self.objects.values().map(|e| e.obj_size).sum()
     }
 
     /// Total mapped OS bytes currently owned by live LOS objects.
@@ -82,17 +77,24 @@ impl LosSpace {
         self.objects.values().map(|e| e.mapped_len).sum()
     }
 
-    /// Allocates a zero-initialized `size`-byte object (16B-aligned, `> LOS_THRESHOLD`)
-    /// inside `[base, end)`, committing OS pages and clean (`0xFF`) card-table entries.
-    pub fn alloc(
+    /// Attempts to allocate a zero-initialized `size`-byte object (16B-aligned,
+    /// `> LOS_THRESHOLD`) inside `[base, end)`, committing OS pages and clean
+    /// (`0xFF`) card-table entries.
+    ///
+    /// Returns `None` on size overflow or LOS virtual address exhaustion so
+    /// callers can run a Major GC and retry before failing.
+    pub fn try_alloc(
         &mut self,
         size: usize,
         is_noscan: bool,
         va: &HeapVaLayout,
         cards: &CardTable,
-    ) -> *mut u8 {
+    ) -> Option<*mut u8> {
         let page = os_page_size();
-        let mapped_len = (size + page - 1) & !(page - 1);
+        let mapped_len = size.checked_add(page - 1)? & !(page - 1);
+        if mapped_len == 0 {
+            return None;
+        }
 
         // First-fit search in coalesced `free_extents`.
         let found = self
@@ -110,14 +112,10 @@ impl LosSpace {
             va.va.reclaim_physical_pages(ext_start, mapped_len);
             ext_start
         } else {
-            let next = self
-                .watermark
-                .checked_add(mapped_len)
-                .expect("LOS virtual address overflow");
-            assert!(
-                next <= self.end,
-                "bex2 Large Object Space virtual address space exhausted"
-            );
+            let next = self.watermark.checked_add(mapped_len)?;
+            if next > self.end {
+                return None;
+            }
             let s = self.watermark;
             self.watermark = next;
             va.va.commit(s, mapped_len);
@@ -139,18 +137,30 @@ impl LosSpace {
                 obj_size: size,
                 marked: false,
                 is_noscan,
-                pending_entomb: false,
             },
         );
-        self.bytes_allocated_since_major += size;
-        start as *mut u8
+        self.bytes_allocated_since_major = self.bytes_allocated_since_major.saturating_add(size);
+        Some(start as *mut u8)
+    }
+
+    /// Allocates a zero-initialized `size`-byte object (16B-aligned, `> LOS_THRESHOLD`)
+    /// inside `[base, end)`, panicking if LOS virtual address space is exhausted.
+    pub fn alloc(
+        &mut self,
+        size: usize,
+        is_noscan: bool,
+        va: &HeapVaLayout,
+        cards: &CardTable,
+    ) -> *mut u8 {
+        self.try_alloc(size, is_noscan, va, cards)
+            .expect("bex2 Large Object Space virtual address space exhausted")
     }
 
     /// Returns the live [`LosEntry`] containing `addr`, if any.
     #[inline]
     pub fn entry_for_addr(&self, addr: usize) -> Option<&LosEntry> {
         let (_, entry) = self.objects.range(..=addr).next_back()?;
-        if addr < entry.start + entry.obj_size && !entry.pending_entomb {
+        if addr < entry.start + entry.obj_size {
             Some(entry)
         } else {
             None
@@ -203,7 +213,7 @@ impl LosSpace {
         self.free_extents.insert(merged_start, merged_len);
     }
 
-    /// Sweeps all unmarked non-`pending_entomb` LOS objects during Major GC,
+    /// Sweeps all unmarked LOS objects during Major GC,
     /// returning `(reclaimed_count, live_bytes)`.
     pub fn sweep_unmarked(
         &mut self,
@@ -215,9 +225,6 @@ impl LosSpace {
         let mut live_bytes = 0usize;
 
         for entry in self.objects.values() {
-            if entry.pending_entomb {
-                continue;
-            }
             if entry.marked {
                 live_bytes += entry.obj_size;
             } else {
@@ -235,22 +242,5 @@ impl LosSpace {
         self.live_bytes_after_major = live_bytes;
         self.bytes_allocated_since_major = 0;
         (freed, live_bytes)
-    }
-
-    /// Removes and frees LOS entries held in `PendingEntombs` after post-STW `entomb()` finishes.
-    pub fn release_entombed_entries(
-        &mut self,
-        starts: &[usize],
-        va: &HeapVaLayout,
-        cards: &CardTable,
-    ) {
-        for &start in starts {
-            if let Some(entry) = self.objects.remove(&start) {
-                // Cards for a freed LOS range are not scanned once removed from `objects`;
-                // mark them clean on next commit/reuse.
-                let _ = cards;
-                self.release_extent(entry.start, entry.mapped_len, va);
-            }
-        }
     }
 }

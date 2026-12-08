@@ -4,11 +4,12 @@
 use std::ptr::NonNull;
 
 use bex2_abi::{
-    OSWorker, OSWorkerHeader, smol_string_as_str, value_as_raw_ptr, value_from_parts, value_layout,
+    OSWorker, OSWorkerHeader, TAG_OBJ_STRING, smol_string_as_str, value_as_raw_ptr,
+    value_from_parts, value_layout,
 };
 use bex2_heap_types::{
-    CalleeLayout, ClassObject, EntryPoint, ObjectLayout, RawFunctionObject, SmolStringObject,
-    StringObject, StringSliceObject, ThinPtr, TypeObject, Value,
+    CalleeLayout, ClassObject, EntryPoint, Object, ObjectLayout, RawFunctionObject,
+    SmolStringObject, StringObject, StringSliceObject, ThinPtr, TypeObject, Value,
 };
 
 #[inline]
@@ -302,10 +303,14 @@ pub unsafe extern "C" fn baml_rt_safepoint_or_overflow(worker_header: *mut OSWor
         let stack_probe: usize = 0;
         let current_sp = (&raw const stack_probe) as usize;
         if current_sp < task_limit {
-            let msg = b"StackOverflow: call stack limit exceeded";
-            unsafe {
-                crate::ops::baml_rt_panic(worker, msg.as_ptr(), msg.len());
-            }
+            // NB-70: Zero-allocation StackOverflow panic using the immortal
+            // `Sentinels::stack_overflow_string` SmolStringObject — performs ZERO
+            // heap allocations, ZERO Rust formatting, and triggers ZERO GC or
+            // cleanup callbacks on an already-overflowed stack.
+            let msg_obj = worker.sentinels().stack_overflow_string;
+            let exc =
+                unsafe { Value::object(TAG_OBJ_STRING, msg_obj.cast::<Object>()) }.with_panic();
+            worker.set_exception(exc);
             return;
         }
     }

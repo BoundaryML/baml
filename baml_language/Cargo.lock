@@ -1313,6 +1313,7 @@ dependencies = [
  "bex2_heap_types",
  "bex2_scheduler",
  "borsh",
+ "libc",
  "num-bigint",
  "serde_json",
 ]

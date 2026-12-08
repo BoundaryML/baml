@@ -22,10 +22,13 @@ pub const VALUE_ALIGN: usize = 16;
 /// Target pointer/word width in bytes (8 bytes on 64-bit targets).
 pub const WORD_SIZE: usize = size_of::<usize>();
 
-/// Rounds `n` up to the next multiple of [`VALUE_ALIGN`] (16).
+/// Rounds `n` up to the next multiple of [`VALUE_ALIGN`] (16), panicking on overflow.
 #[inline]
 pub const fn align_up_16(n: usize) -> usize {
-    (n + (VALUE_ALIGN - 1)) & !(VALUE_ALIGN - 1)
+    match checked_align_up_16(n) {
+        Some(aligned) => aligned,
+        None => panic!("align_up_16 size overflow"),
+    }
 }
 
 /// Checked version of [`align_up_16`], returning `None` on overflow.
