@@ -116,6 +116,7 @@ fn make_class_decl(
         generic_param_count,
         methods: Vec::new(),
         cleanup: None,
+        json_omit_nulls: false,
     }
 }
 

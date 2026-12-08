@@ -140,7 +140,7 @@ pub struct RustClassMeta {
 
 /// Runtime metadata for a locally-declared class.
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
-#[allow(non_snake_case)]
+#[allow(non_snake_case, clippy::struct_excessive_bools)]
 pub struct LocalClassDecl {
     /// Runtime fields in slot order.
     pub fields: Vec<LocalClassField>,
@@ -162,6 +162,10 @@ pub struct LocalClassDecl {
     pub methods: Vec<(Name, FuncId)>,
     /// Optional BEP-042 `cleanup` finalizer method.
     pub cleanup: Option<FuncId>,
+    /// The class's own `@@json.omit_nulls`. Each optional field's
+    /// `json_omit_null` is what the runtime reads; SDK generators read this
+    /// flag and decide optionality on their own types.
+    pub json_omit_nulls: bool,
 }
 
 /// Runtime metadata for one field of a locally-declared class.
