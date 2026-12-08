@@ -182,20 +182,33 @@ function_args!(6; A 0, B 1, C 2, D 3, E 4, F 5);
 function_args!(7; A 0, B 1, C 2, D 3, E 4, F 5, G 6);
 function_args!(8; A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7);
 
-/// A function value BAML returned. Rust cannot implement the `Fn` traits
-/// for it on stable Rust, so it is called with [`call`](Self::call) (async)
-/// or [`call_sync`](Self::call_sync). Dropping the last clone releases it.
+/// A function value: one BAML returned (its handle), or one the host made
+/// from its own closure ([`BamlFunction::host`]) to put inside a value it
+/// sends, such as a class's function-typed field. Rust cannot implement
+/// the `Fn` traits for it on stable Rust, so one from BAML is called with
+/// [`call`](Self::call) (async) or [`call_sync`](Self::call_sync).
+/// Dropping the last clone of one from BAML releases it.
 pub struct BamlFunction<Args, Ret, Throws> {
-    handle: Handle,
-    linked: Arc<Linked>,
+    target: Target,
     marker: PhantomData<fn(Args) -> Result<Ret, Throws>>,
 }
+
+#[derive(Clone)]
+enum Target {
+    /// A function value the library issued.
+    Value { handle: Handle, linked: Arc<Linked> },
+    /// The host's own closure: registered as a host function each time it
+    /// is sent (kind 1 and its id).
+    Host(Arc<HostCall>),
+}
+
+type HostCall =
+    dyn Fn(&mut Reader<'_>, &Arc<Linked>) -> Result<crate::host::HostFuture, String> + Send + Sync;
 
 impl<Args, Ret, Throws> Clone for BamlFunction<Args, Ret, Throws> {
     fn clone(&self) -> Self {
         Self {
-            handle: self.handle.clone(),
-            linked: Arc::clone(&self.linked),
+            target: self.target.clone(),
             marker: PhantomData,
         }
     }
@@ -203,17 +216,26 @@ impl<Args, Ret, Throws> Clone for BamlFunction<Args, Ret, Throws> {
 
 impl<Args, Ret, Throws> std::fmt::Debug for BamlFunction<Args, Ret, Throws> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("BamlFunction")
-            .field("handle", &self.handle)
-            .finish_non_exhaustive()
+        match &self.target {
+            Target::Value { handle, .. } => f
+                .debug_struct("BamlFunction")
+                .field("handle", handle)
+                .finish_non_exhaustive(),
+            Target::Host(_) => f.write_str("BamlFunction(host closure)"),
+        }
     }
 }
 
 /// Two function values are equal exactly when they are one function value
-/// on the BAML side (one handle id from one load), and they hash by it.
+/// on the BAML side (one handle id from one load), or clones of one host
+/// closure; they hash by it.
 impl<Args, Ret, Throws> PartialEq for BamlFunction<Args, Ret, Throws> {
     fn eq(&self, other: &Self) -> bool {
-        self.handle == other.handle
+        match (&self.target, &other.target) {
+            (Target::Value { handle: a, .. }, Target::Value { handle: b, .. }) => a == b,
+            (Target::Host(a), Target::Host(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
     }
 }
 
@@ -221,42 +243,96 @@ impl<Args, Ret, Throws> Eq for BamlFunction<Args, Ret, Throws> {}
 
 impl<Args, Ret, Throws> std::hash::Hash for BamlFunction<Args, Ret, Throws> {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        std::hash::Hash::hash(&self.handle, state);
+        match &self.target {
+            Target::Value { handle, .. } => std::hash::Hash::hash(handle, state),
+            Target::Host(call) => std::ptr::hash(Arc::as_ptr(call).cast::<u8>(), state),
+        }
     }
 }
 
 impl<Args, Ret, Throws> BamlFunction<Args, Ret, Throws> {
-    /// A function value in a result: its handle (typed form, library →
-    /// host).
-    #[doc(hidden)]
-    pub fn decode(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    /// A function value made from the host's own closure, for a
+    /// function-typed field (or list item, optional, ...) of a value the
+    /// host sends: BAML calls the closure, as for a whole parameter of that
+    /// function type. The closure takes the function type's parameters in
+    /// order and returns its result (a `Result` with its error type to
+    /// throw).
+    pub fn host<M, C>(callback: C) -> Self
+    where
+        C: crate::host::HostCallback<Args, Ret, M, Throws = Throws>,
+    {
+        let erased: Box<HostCall> = callback.erase();
+        Self {
+            target: Target::Host(Arc::from(erased)),
+            marker: PhantomData,
+        }
+    }
+
+    fn from_handle(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self {
-            handle: r.handle()?,
-            linked: r.linked_arc(),
+            target: Target::Value {
+                handle: r.handle()?,
+                linked: r.linked_arc(),
+            },
             marker: PhantomData,
         })
     }
 
-    /// Sends it back as a whole parameter of its function type: kind 0,
-    /// then its handle.
+    /// A function value in a result: its handle (typed form, library →
+    /// host).
     #[doc(hidden)]
-    pub fn encode(&self, w: &mut Writer<'_>) {
-        w.u8(0);
-        w.handle(&self.handle);
+    pub fn decode(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Self::from_handle(r)
     }
 
-    /// Its handle.
-    pub fn handle(&self) -> &Handle {
-        &self.handle
+    /// Sends it, wherever its function type is declared: a function value
+    /// from BAML as kind 0 and its handle; a host closure registered as a
+    /// host function, kind 1 and its id.
+    #[doc(hidden)]
+    pub fn encode(&self, w: &mut Writer<'_>) {
+        match &self.target {
+            Target::Value { handle, .. } => {
+                w.u8(0);
+                w.handle(handle);
+            }
+            Target::Host(call) => {
+                let call = Arc::clone(call);
+                let id = crate::host::register(
+                    Box::new(move |r, linked| call(r, linked)),
+                    w.linked_arc(),
+                );
+                w.sent.host_fns.push(id);
+                w.u8(1);
+                w.u64(id);
+            }
+        }
+    }
+
+    /// Its handle; `None` for a host closure.
+    pub fn handle(&self) -> Option<&Handle> {
+        match &self.target {
+            Target::Value { handle, .. } => Some(handle),
+            Target::Host(_) => None,
+        }
     }
 }
 
 /// Inside a self-describing value (a list a callback receives): tag 12 and
-/// its handle, as the library writes a function value there.
+/// its handle, as the library writes a function value there. A host closure
+/// has no self-describing form (the library refuses a host function there).
 impl<Args, Ret, Throws> EncodeDynamic for BamlFunction<Args, Ret, Throws> {
     fn encode_dynamic(&self, w: &mut Writer<'_>) {
-        w.u8(crate::tag::HANDLE);
-        w.handle(&self.handle);
+        match &self.target {
+            Target::Value { handle, .. } => {
+                w.u8(crate::tag::HANDLE);
+                w.handle(handle);
+            }
+            Target::Host(_) => w.refuse(
+                "a host function inside a self-describing value (it needs a declared function \
+                 type)"
+                    .to_string(),
+            ),
+        }
     }
 }
 
@@ -265,11 +341,7 @@ impl<Args, Ret, Throws> FromDynamic for BamlFunction<Args, Ret, Throws> {
         if r.u8()? != crate::tag::HANDLE {
             return Ok(None);
         }
-        Ok(Some(Self {
-            handle: r.handle()?,
-            linked: r.linked_arc(),
-            marker: PhantomData,
-        }))
+        Self::from_handle(r).map(Some)
     }
 }
 
@@ -279,6 +351,15 @@ where
     Ret: FromDynamic,
     Throws: FromDynamic,
 {
+    fn library_target(&self) -> Result<(&Handle, &Arc<Linked>), Error<Throws>> {
+        match &self.target {
+            Target::Value { handle, linked } => Ok((handle, linked)),
+            Target::Host(_) => Err(Error::Sdk(crate::SdkError::new(
+                "this function value is the host's own closure: call the closure itself",
+            ))),
+        }
+    }
+
     /// Calls it. Like generated functions, the plain name is async;
     /// [`call_sync`](Self::call_sync) blocks.
     pub async fn call(&self, args: Args) -> Result<Ret, Error<Throws>> {
@@ -291,11 +372,12 @@ where
         args: Args,
         options: impl Into<CallOptions>,
     ) -> Result<Ret, Error<Throws>> {
+        let (handle, linked) = self.library_target()?;
         crate::library::call_target(
-            Arc::clone(&self.linked),
+            Arc::clone(linked),
             crate::library::TARGET_CALLABLE,
-            self.handle.id(),
-            Some(self.handle.clone()),
+            handle.id(),
+            Some(handle.clone()),
             options.into(),
             |w| {
                 write_args(w, &args);
@@ -319,11 +401,12 @@ where
         args: Args,
         options: impl Into<CallOptions>,
     ) -> Result<Ret, Error<Throws>> {
+        let (handle, linked) = self.library_target()?;
         crate::library::call_target_sync(
-            &self.linked,
+            linked,
             crate::library::TARGET_CALLABLE,
-            self.handle.id(),
-            Some(self.handle.clone()),
+            handle.id(),
+            Some(handle.clone()),
             options.into(),
             |w| {
                 write_args(w, &args);

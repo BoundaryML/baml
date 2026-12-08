@@ -868,17 +868,11 @@ pub(crate) fn encode(ty: &Ty, place: &TokenStream, ctx: &TyCtx<'_>) -> TokenStre
         Ty::TypeVar(_) | Ty::AssociatedTypeProjection { .. } => {
             quote! { ::baml_bridge::codec::Encode::encode(#place, __w); }
         }
-        // A function value inside a value: the library takes one back only
-        // as a whole parameter (inside a value it can be released, not
-        // passed back), so the SDK refuses it here with the reason.
+        // A function value inside a value: its handle (kind 0), or the
+        // host's own closure registered as a host function (kind 1).
         Ty::Function { .. } => {
-            let _ = place;
-            quote! {
-                __w.refuse(::std::string::String::from(
-                    "a function value inside another value cannot be sent to the library \
-                     (it takes one back only as a whole parameter)",
-                ));
-            }
+            let receiver = recv(place);
+            quote! { #receiver.encode(__w); }
         }
         Ty::EnumVariant(name, variant) => {
             let path = translate_ty::type_path(name, analysis);

@@ -211,13 +211,22 @@ impl DescribedTy {
             ),
             "unknown" | "interface" => Self::Dynamic,
             "host_value" => Self::HostValue,
-            "function" => Self::Function {
-                params: ty["params"]
-                    .as_array()
-                    .map(|items| items.iter().map(Self::parse).collect()),
-                returns: Box::new(Self::parse(&ty["returns"])),
-                throws: Box::new(Self::parse(&ty["throws"])),
-            },
+            // A whole parameter or result carries its parts at the top; a
+            // function type inside a value under `signature`.
+            "function" => {
+                let parts = if ty.get("signature").is_some_and(Json::is_object) {
+                    &ty["signature"]
+                } else {
+                    ty
+                };
+                Self::Function {
+                    params: parts["params"]
+                        .as_array()
+                        .map(|items| items.iter().map(Self::parse).collect()),
+                    returns: Box::new(Self::parse(&parts["returns"])),
+                    throws: Box::new(Self::parse(&parts["throws"])),
+                }
+            }
             "never" => Self::Other("never".to_string()),
             other => Self::Other(other.to_string()),
         }

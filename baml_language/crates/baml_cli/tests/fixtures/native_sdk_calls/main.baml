@@ -693,3 +693,7 @@ function make_num(n: int) -> Num {
 function make_crate_int(item: int) -> Crate<int> {
     Crate { item: item }
 }
+
+function csv_reader_with(text: string, options: baml.csv.ReaderOptions) -> baml.csv.Reader throws baml.csv.Error {
+    baml.csv.reader(text, options = options)
+}

@@ -374,7 +374,11 @@ impl Linked {
             let (class, method) = decl_name.rsplit_once('.')?;
             let class_id = u64::from(*linked.by_name.get(class)?);
             describe["functions"].as_array()?.iter().find(|f| {
+                // An interface implementation's method (`<Dog as
+                // Animal>.speak`, it has an `interface`) is found by its
+                // whole name only, never as the class's own `speak`.
                 f["method_of"].as_u64() == Some(class_id)
+                    && f.get("interface").is_none_or(Json::is_null)
                     && f["name"]
                         .as_str()
                         .and_then(|n| n.rsplit_once('.'))

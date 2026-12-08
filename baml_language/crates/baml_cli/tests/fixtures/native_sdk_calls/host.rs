@@ -668,30 +668,59 @@ fn interface_method_cases() {
 /// Function-typed fields of a class that crosses by its fields: each is a
 /// `BamlFunction` handle, called from Rust and sent back as itself.
 fn function_field_cases() {
-    // The library lets a function value inside another value be released,
-    // not called or passed back (`bex2_boundary` README, "Handles"): the
-    // class crosses, its function fields are handles the host drops.
+    // A function value inside a value is issued under the field's declared
+    // type: the host calls it, and sends the instance back.
     let c = make_callbacks_sync(3, true).unwrap();
-    check(
-        "a class with function fields crosses",
-        c.label == "times 3" && c.describe.is_some(),
-        &c,
-    );
     let scaled = c.scale.call_sync((7,));
     check(
-        "a function field is not callable (the library's rule)",
-        scaled.is_err(),
+        "a function field called from Rust",
+        c.label == "times 3" && scaled.as_ref().ok() == Some(&21),
         &scaled,
     );
-    let back = use_callbacks_sync(&c, 4);
+    let described = c.describe.as_ref().map(|f| f.call_sync((5,)));
     check(
-        "a class holding a function value is not sent back (refused by the SDK)",
-        matches!(&back, Err(rt::Error::Argument(_))),
-        &back,
+        "an optional function field called from Rust",
+        matches!(&described, Some(Ok(s)) if s == "x=5"),
+        &described,
     );
+    let back = use_callbacks_sync(&c, 4);
+    check("a class with function fields sent back", back.as_ref().ok() == Some(&12), &back);
     let without = make_callbacks_sync(2, false).unwrap();
-    check("an absent optional function field", without.describe.is_none(), &without);
-    drop((c, without));
+    check(
+        "an absent optional function field",
+        without.describe.is_none() && use_callbacks_sync(&without, 5).ok() == Some(10),
+        &without,
+    );
+    // A class the host builds with its own closure: BAML calls it.
+    let host_made = Callbacks {
+        label: "host".to_string(),
+        scale: rt::BamlFunction::host(|x: i64| x * 10),
+        describe: None,
+    };
+    let r = use_callbacks_sync(&host_made, 5);
+    check("a host closure inside a class, called by BAML", r.as_ref().ok() == Some(&50), &r);
+    drop((c, without, host_made));
+    // A csv.Reader made with an `on_skip` host closure, used afterwards:
+    // the ragged record is skipped and the closure sees its error.
+    let skips = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = std::sync::Arc::clone(&skips);
+    let options = baml::csv::ReaderOptions {
+        on_error: Some(baml::csv::SkipOrThrow::Skip),
+        on_skip: Some(rt::BamlFunction::host(move |_e: baml::csv::Error| {
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        })),
+        ..baml::csv::ReaderOptions::new()
+    };
+    let reader = csv_reader_with_sync("a,b\n1,2\n3\n4,5\n".to_string(), options).unwrap();
+    let rows: Vec<String> = (0..3).map(|_| format!("{:?}", reader.next_sync())).collect();
+    check(
+        "csv.Reader with an on_skip closure skips the ragged record and reports it",
+        rows[0].contains("Record")
+            && rows[1].contains("Record")
+            && rows[2].contains("Done")
+            && skips.load(std::sync::atomic::Ordering::SeqCst) == 1,
+        (&rows, skips.load(std::sync::atomic::Ordering::SeqCst)),
+    );
     // `baml.csv.Reader` crosses by its fields, `_on_skip` (an optional
     // function) included, and its methods are generated.
     let reader = csv_reader_sync("a,b\n1,2\n".to_string()).unwrap();
