@@ -5,7 +5,7 @@ use std::{
 
 use bitflags::bitflags;
 
-use crate::{Object, ObjectHeader, ObjectLayout, SharedValue, ThinPtr, Value};
+use crate::{Object, ObjectHeader, ObjectLayout, SharedValue, ThinPtr, TypeObject, Value};
 
 #[repr(C, align(16))]
 pub struct FutureObject {
@@ -27,15 +27,23 @@ pub struct FutureObject {
     /// What the error it settled with travels with, for the `await` that
     /// throws it again. `None` until then.
     pub trace: Option<ThinPtr<Object>>,
+    /// Realized `Future<T, E>` runtime type of this future, or `None` for
+    /// internal package-init/untyped futures.
+    pub ty: Option<ThinPtr<TypeObject>>,
 }
 const _: () = assert!(::core::mem::size_of::<FutureObject>() == 64);
 const _: () = assert!(::core::mem::offset_of!(FutureObject, identity_id) == 4);
 const _: () = assert!(::core::mem::offset_of!(FutureObject, state) == 8);
 const _: () = assert!(::core::mem::offset_of!(FutureObject, value) == 16);
 const _: () = assert!(::core::mem::offset_of!(FutureObject, task) == 32);
+const _: () = assert!(::core::mem::offset_of!(FutureObject, ty) == 56);
 
 impl FutureObject {
     pub const fn new(task: *mut Task) -> Self {
+        Self::with_ty(task, None)
+    }
+
+    pub const fn with_ty(task: *mut Task, ty: Option<ThinPtr<TypeObject>>) -> Self {
         Self {
             header: ObjectHeader::new(ObjectLayout::Future),
             identity_id: AtomicU32::new(0),
@@ -44,6 +52,7 @@ impl FutureObject {
             task: AtomicPtr::new(task),
             flags: AtomicU64::new(0),
             trace: None,
+            ty,
         }
     }
 }

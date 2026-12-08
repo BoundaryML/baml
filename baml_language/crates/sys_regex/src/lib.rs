@@ -141,6 +141,13 @@ impl PartialEq for Program {
 
 impl Eq for Program {}
 
+impl std::hash::Hash for Program {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.pattern.hash(state);
+        self.backtracking.hash(state);
+    }
+}
+
 #[expect(
     clippy::missing_fields_in_debug,
     reason = "neither engine's compiled program has a readable representation"

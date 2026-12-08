@@ -40,7 +40,7 @@ use baml_type::{Literal, RealizedFunctionParamTy, RealizedTy, TyTemplate};
 use bex2_abi::{ExportTable, ExportedFunc, ExportedParam, ExportedType, TrampolineFn};
 use bex2_heap_types::{
     ClassObject, EnumObject, InterfaceObject, Object, ObjectHeader, ObjectLayout, PackageObject,
-    ThinPtr, TypeHead, TypeObject,
+    ThinPtr, TypeAliasObject, TypeHead, TypeObject,
 };
 use serde_json::Value as Json;
 
@@ -128,6 +128,9 @@ pub struct AliasDef {
     pub qualified_name: String,
     /// The alias unrolled once, its self-references [`Ty::AliasRef`].
     pub body: Ty,
+    /// The alias's declaration in the program's static metadata, when an
+    /// exported type named it (the head of a run-time `TypeAlias` type).
+    pub runtime: Option<ThinPtr<TypeAliasObject>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -388,9 +391,14 @@ impl Program {
         while bodies.len() < b.alias_keys.len() {
             let i = bodies.len();
             let key = b.alias_keys[i].clone();
-            let tpl = b.alias_templates.get(&key).cloned().unwrap_or(Json::Null);
             b.alias_stack = vec![i as u32];
-            let body = b.template_json(&tpl);
+            let body = match b.alias_objs.get(&key).copied() {
+                Some(obj) => unsafe { b.realized(&obj.as_ref().definition) },
+                None => {
+                    let tpl = b.alias_templates.get(&key).cloned().unwrap_or(Json::Null);
+                    b.template_json(&tpl)
+                }
+            };
             b.alias_stack.clear();
             bodies.push(body);
             b.finish_pending();
@@ -399,9 +407,10 @@ impl Program {
             .alias_keys
             .iter()
             .zip(bodies)
-            .map(|((p, ns, n), body)| AliasDef {
-                qualified_name: b.qualified_alias_name(p, ns, n),
+            .map(|(key, body)| AliasDef {
+                qualified_name: b.qualified_alias_name(&key.0, &key.1, &key.2),
                 body,
+                runtime: b.alias_objs.get(key).copied(),
             })
             .collect();
         let by_name = b
@@ -696,8 +705,13 @@ impl Program {
     pub fn realized(&self, ty: &Ty) -> Option<RealizedTy<TypeHead>> {
         let r = |t: &Ty| self.realized(t);
         Some(match ty {
-            Ty::Alias(_, body) => return self.realized(body),
-            Ty::AliasRef(_) => RealizedTy::Unknown,
+            Ty::Alias(i, body) => match self.alias_head(*i) {
+                Some(head) => RealizedTy::TypeAlias(head),
+                None => return self.realized(body),
+            },
+            Ty::AliasRef(i) => self
+                .alias_head(*i)
+                .map_or(RealizedTy::Unknown, RealizedTy::TypeAlias),
             Ty::Null => RealizedTy::Null,
             Ty::Bool => RealizedTy::Bool,
             Ty::Int => RealizedTy::Int,
@@ -742,10 +756,7 @@ impl Program {
             Ty::Interface(id) => {
                 let iface = *self.interfaces.get(id)?;
                 RealizedTy::Interface(
-                    TypeHead {
-                        type_tag: *unsafe { iface.as_ref() }.type_tag(),
-                        declaration: unsafe { iface.cast::<Object>() },
-                    },
+                    unsafe { TypeHead::new(*iface.as_ref().type_tag(), iface.cast::<Object>()) },
                     Box::new([]),
                     Box::new([]),
                 )
@@ -776,20 +787,20 @@ impl Program {
         let RuntimeType::Class(c) = self.type_def(id).runtime else {
             return None;
         };
-        Some(TypeHead {
-            type_tag: *unsafe { c.as_ref() }.type_tag(),
-            declaration: unsafe { c.cast::<Object>() },
-        })
+        Some(unsafe { TypeHead::new(*c.as_ref().type_tag(), c.cast::<Object>()) })
     }
 
     fn enum_head(&self, id: TypeId) -> Option<TypeHead> {
         let RuntimeType::Enum(e) = self.type_def(id).runtime else {
             return None;
         };
-        Some(TypeHead {
-            type_tag: *unsafe { e.as_ref() }.type_tag(),
-            declaration: unsafe { e.cast::<Object>() },
-        })
+        Some(unsafe { TypeHead::new(*e.as_ref().type_tag(), e.cast::<Object>()) })
+    }
+
+    /// The head of recursive alias `i`'s declaration, when the program has it.
+    fn alias_head(&self, i: u32) -> Option<TypeHead> {
+        let obj = self.aliases.get(i as usize)?.runtime?;
+        Some(unsafe { TypeHead::new(obj.as_ref().type_tag, obj.cast::<Object>()) })
     }
 }
 
@@ -828,6 +839,9 @@ struct Builder {
     alias_templates: HashMap<(String, String, String), Json>,
     /// The aliases met, in `Ty::Alias` index order.
     alias_keys: Vec<(String, String, String)>,
+    /// Alias declarations met in run-time types and field templates, by
+    /// (package, namespace, name).
+    alias_objs: HashMap<(String, String, String), ThinPtr<TypeAliasObject>>,
     /// The aliases being unrolled (a name met again is a self-reference).
     alias_stack: Vec<u32>,
 }
@@ -894,6 +908,7 @@ impl Builder {
                 Box::new(unsafe { self.realized(v) }),
                 Box::new(unsafe { self.realized(e) }),
             ),
+            RealizedTy::TypeAlias(head) => unsafe { self.head(*head, Vec::new()) },
             RealizedTy::Unknown => Ty::Unknown,
             RealizedTy::Never => Ty::Never,
             RealizedTy::Type => Ty::Type,
@@ -901,13 +916,53 @@ impl Builder {
         }
     }
 
-    /// A class, enum or interface head (by its declaration's layout).
+    /// A class, enum, interface or recursive alias head (by its
+    /// declaration's layout).
     unsafe fn head(&mut self, head: TypeHead, args: Vec<Ty>) -> Ty {
-        match layout_of(head.declaration) {
-            ObjectLayout::Class => unsafe { self.class_obj(head.declaration.cast(), args) },
-            ObjectLayout::Enum => unsafe { self.enum_obj(head.declaration.cast()) },
-            ObjectLayout::Interface => unsafe { self.iface_obj(head.declaration.cast()) },
+        let decl = head.declaration();
+        match layout_of(decl) {
+            ObjectLayout::Class => unsafe { self.class_obj(decl.cast(), args) },
+            ObjectLayout::Enum => unsafe { self.enum_obj(decl.cast()) },
+            ObjectLayout::Interface => unsafe { self.iface_obj(decl.cast()) },
+            ObjectLayout::TypeAlias => unsafe { self.alias_obj(decl.cast()) },
             _ => Ty::Erased,
+        }
+    }
+
+    /// An occurrence of a recursive alias: [`Ty::Alias`] with the alias
+    /// unrolled once, or [`Ty::AliasRef`] inside its own unrolling.
+    unsafe fn alias_obj(&mut self, alias: ThinPtr<TypeAliasObject>) -> Ty {
+        let a = unsafe { alias.as_ref() };
+        self.note_package(a.package);
+        let key = (
+            a.package
+                .map(|p| unsafe { p.as_ref() }.claimed_name.to_string())
+                .unwrap_or_default(),
+            a.namespace_path
+                .as_deref()
+                .map(str::to_string)
+                .unwrap_or_default(),
+            a.name.to_string(),
+        );
+        self.alias_objs.entry(key.clone()).or_insert(alias);
+        let id = self.alias_id(key);
+        if self.alias_stack.contains(&id) {
+            return Ty::AliasRef(id);
+        }
+        // Unrolled once here, as the export table used to do.
+        self.alias_stack.push(id);
+        let body = unsafe { self.realized(&a.definition) };
+        self.alias_stack.pop();
+        Ty::Alias(id, Box::new(body))
+    }
+
+    fn alias_id(&mut self, key: (String, String, String)) -> u32 {
+        match self.alias_keys.iter().position(|k| *k == key) {
+            Some(i) => i as u32,
+            None => {
+                self.alias_keys.push(key);
+                (self.alias_keys.len() - 1) as u32
+            }
         }
     }
 
@@ -924,10 +979,10 @@ impl Builder {
         }
     }
 
-    /// A field type: a template naming classes by qualified name, resolved
-    /// through `pkg` and its dependencies; `TypeArgRef(i)` is the class's
-    /// i-th type parameter.
-    unsafe fn template(&mut self, ty: &TyTemplate, pkg: Option<ThinPtr<PackageObject>>) -> Ty {
+    /// A field type: a template whose classes, enums, interfaces and
+    /// aliases are heads in the program's static metadata; `TypeArgRef(i)`
+    /// is the class's i-th type parameter.
+    unsafe fn template(&mut self, ty: &TyTemplate<TypeHead>) -> Ty {
         match ty {
             TyTemplate::Null => Ty::Null,
             TyTemplate::Bool => Ty::Bool,
@@ -937,48 +992,29 @@ impl Builder {
             TyTemplate::Uint8Array => Ty::Bytes,
             TyTemplate::Bigint => Ty::Bigint,
             TyTemplate::Literal(lit, _) => Ty::Literal(lit_of(lit)),
-            TyTemplate::Class(qtn, args) => {
-                let args = args
-                    .iter()
-                    .map(|a| unsafe { self.template(a, pkg) })
-                    .collect();
-                match unsafe { resolve(pkg, qtn, Want::Class) } {
-                    Some(obj) => unsafe { self.class_obj(obj.cast(), args) },
-                    None => Ty::Erased,
-                }
+            TyTemplate::Class(head, args) => {
+                let args = args.iter().map(|a| unsafe { self.template(a) }).collect();
+                unsafe { self.head(*head, args) }
             }
-            TyTemplate::Enum(qtn) => match unsafe { resolve(pkg, qtn, Want::Enum) } {
-                Some(obj) => unsafe { self.enum_obj(obj.cast()) },
-                None => Ty::Erased,
-            },
-            TyTemplate::EnumVariant(qtn, v) => match unsafe { resolve(pkg, qtn, Want::Enum) } {
-                Some(obj) => {
-                    let en = unsafe { self.enum_obj(obj.cast()) };
-                    self.variant(en, v.as_str())
-                }
-                None => Ty::Erased,
-            },
-            TyTemplate::Interface(qtn, _, _) => {
-                match unsafe { resolve(pkg, qtn, Want::Interface) } {
-                    Some(obj) => unsafe { self.iface_obj(obj.cast()) },
-                    None => Ty::Erased,
-                }
+            TyTemplate::Enum(head)
+            | TyTemplate::Interface(head, _, _)
+            | TyTemplate::TypeAlias(head) => unsafe { self.head(*head, Vec::new()) },
+            TyTemplate::EnumVariant(head, v) => {
+                let en = unsafe { self.head(*head, Vec::new()) };
+                self.variant(en, v.as_str())
             }
-            TyTemplate::List(inner) => Ty::List(Box::new(unsafe { self.template(inner, pkg) })),
+            TyTemplate::List(inner) => Ty::List(Box::new(unsafe { self.template(inner) })),
             TyTemplate::Map { key, value } => Ty::Map(
-                Box::new(unsafe { self.template(key, pkg) }),
-                Box::new(unsafe { self.template(value, pkg) }),
+                Box::new(unsafe { self.template(key) }),
+                Box::new(unsafe { self.template(value) }),
             ),
-            TyTemplate::Tuple(items) => Ty::Tuple(
-                items
-                    .iter()
-                    .map(|t| unsafe { self.template(t, pkg) })
-                    .collect(),
-            ),
+            TyTemplate::Tuple(items) => {
+                Ty::Tuple(items.iter().map(|t| unsafe { self.template(t) }).collect())
+            }
             TyTemplate::Union(members) => flatten(
                 members
                     .iter()
-                    .map(|t| unsafe { self.template(t, pkg) })
+                    .map(|t| unsafe { self.template(t) })
                     .collect(),
             ),
             TyTemplate::Function {
@@ -988,14 +1024,14 @@ impl Builder {
             } => Ty::Function(Box::new(FnTy {
                 params: params
                     .iter()
-                    .map(|p| unsafe { self.template(&p.ty, pkg) })
+                    .map(|p| unsafe { self.template(&p.ty) })
                     .collect(),
-                ret: unsafe { self.template(ret, pkg) },
-                throws: unsafe { self.template(throws, pkg) },
+                ret: unsafe { self.template(ret) },
+                throws: unsafe { self.template(throws) },
             })),
             TyTemplate::Future(v, e) => Ty::Future(
-                Box::new(unsafe { self.template(v, pkg) }),
-                Box::new(unsafe { self.template(e, pkg) }),
+                Box::new(unsafe { self.template(v) }),
+                Box::new(unsafe { self.template(e) }),
             ),
             TyTemplate::TypeArgRef(i) => Ty::TypeParam(*i),
             TyTemplate::Unknown => Ty::Unknown,
@@ -1053,16 +1089,13 @@ impl Builder {
             "alias" => {
                 let s = |key: &str| j.get(key).and_then(Json::as_str).unwrap_or("").to_string();
                 let key = (s("p"), s("ns"), s("n"));
+                if let Some(obj) = self.alias_objs.get(&key).copied() {
+                    return unsafe { self.alias_obj(obj) };
+                }
                 let Some(tpl) = self.alias_templates.get(&key).cloned() else {
                     return Ty::Erased;
                 };
-                let id = match self.alias_keys.iter().position(|k| *k == key) {
-                    Some(i) => i as u32,
-                    None => {
-                        self.alias_keys.push(key);
-                        (self.alias_keys.len() - 1) as u32
-                    }
-                };
+                let id = self.alias_id(key);
                 if self.alias_stack.contains(&id) {
                     return Ty::AliasRef(id);
                 }
@@ -1292,7 +1325,7 @@ impl Builder {
                     name: f.name.to_string(),
                     ty: match &templates {
                         Some(t) => self.template_json(&t[i]),
-                        None => unsafe { self.template(&f.ty, pkg) },
+                        None => unsafe { self.template(&f.ty) },
                     },
                 })
                 .collect();
@@ -1409,38 +1442,6 @@ unsafe fn find_in(
             .find(|(l, _)| &*l.name == name && *l.namespace == *ns)
             .map(|(_, i)| unsafe { i.cast() }),
     }
-}
-
-/// Finds a class, enum or interface by qualified name in `owner` and its
-/// dependencies (the lookup `bex2_runtime::json` does for field types).
-unsafe fn resolve(
-    owner: Option<ThinPtr<PackageObject>>,
-    qtn: &baml_type::TypeName,
-    want: Want,
-) -> Option<ThinPtr<Object>> {
-    let owner = owner?;
-    let target_pkg = qtn.package().as_str();
-    let target_ns = qtn
-        .namespace()
-        .iter()
-        .map(baml_type::Name::as_str)
-        .collect::<Vec<_>>()
-        .join(".");
-    let target_name = qtn.name().as_str();
-    let root = unsafe { owner.as_ref() };
-    if let Some(found) = unsafe { find_in(&root, target_pkg, &target_ns, target_name, want) } {
-        return Some(found);
-    }
-    for edge in unsafe { root.dependencies.as_slice_unchecked() } {
-        if layout_of(edge.target) == ObjectLayout::Package {
-            let dep = unsafe { edge.target.cast::<PackageObject>().as_ref() };
-            if let Some(found) = unsafe { find_in(&dep, target_pkg, &target_ns, target_name, want) }
-            {
-                return Some(found);
-            }
-        }
-    }
-    None
 }
 
 #[cfg(test)]

@@ -461,9 +461,6 @@ impl<'vm> ImplResolver<'vm> {
         }
         let kind = self.structural_default(interface, args)?;
         let eligible = match kind {
-            StructuralInterface::Hash => {
-                self.hash_eligible(self_ty, interface, &mut Vec::new(), &mut Vec::new())
-            }
             StructuralInterface::Compare => {
                 self.tuple_compare_eligible(self_ty, interface, &mut Vec::new())
             }
@@ -500,102 +497,6 @@ impl<'vm> ImplResolver<'vm> {
             .map(|default| default.kind)
     }
 
-    fn hash_eligible(
-        self,
-        ty: &RealizedTy,
-        interface: TypeHead,
-        active: &mut Vec<RealizedTy>,
-        obligations: &mut Vec<Obligation>,
-    ) -> bool {
-        if self
-            .rules_for(interface, ty)
-            .iter()
-            .any(|(_, rule)| self.rule_applies(rule, ty, &[], obligations).is_some())
-        {
-            return true;
-        }
-        let ty = concrete_base(ty).into_owned();
-        if active.contains(&ty) {
-            return true;
-        }
-        if active.len() >= 64 {
-            return false;
-        }
-        // `Equals` is the `baml` package's, which is required at load.
-        let equals = self
-            .vm
-            .lang_head(crate::lang_items::BAML_OPS_EQUALS)
-            .unwrap_or_else(|| {
-                unreachable!(
-                    "the required `baml` package declares `{}`",
-                    crate::lang_items::BAML_OPS_EQUALS
-                )
-            });
-        if matches!(ty, RealizedTy::Class(..) | RealizedTy::Enum(_))
-            && self.rules_for(equals, &ty).iter().any(|(_, rule)| {
-                // Unproven bounds cannot establish the absence of custom
-                // equality: those bounds may depend on Hash itself.
-                rule.methods.contains_key("eq")
-                    && self.match_template(
-                        &rule.for_ty_pattern,
-                        &ty,
-                        &mut vec![None; rule.generic_param_bounds.len()],
-                    )
-            })
-        {
-            return false;
-        }
-        active.push(ty.clone());
-        let eligible = match &ty {
-            RealizedTy::Int
-            | RealizedTy::Bigint
-            | RealizedTy::Float
-            | RealizedTy::Bool
-            | RealizedTy::String
-            | RealizedTy::Null
-            | RealizedTy::Uint8Array
-            | RealizedTy::Enum(_)
-            | RealizedTy::Never => true,
-            RealizedTy::Interface(head, _, _) => self.interface_requires_hash(*head, interface),
-            RealizedTy::List(element) => {
-                self.hash_eligible(element, interface, active, obligations)
-            }
-            RealizedTy::Map { key, value } => {
-                self.hash_eligible(key, interface, active, obligations)
-                    && self.hash_eligible(value, interface, active, obligations)
-            }
-            RealizedTy::Union(members) => members
-                .iter()
-                .all(|member| self.hash_eligible(member, interface, active, obligations)),
-            RealizedTy::Class(head, args) => match self.vm.get_object(head.ptr()) {
-                // Only a class built from its fields hashes by them; the
-                // runtime's own state hashes only through an explicit impl.
-                bex_vm_types::Object::Class(class) => {
-                    class.buildable_fields().is_ok_and(|fields| {
-                        fields.iter().all(|field| {
-                            field
-                                .field_template
-                                .substitute(args, self.vm)
-                                .is_ok_and(|field_ty| {
-                                    self.hash_eligible(&field_ty, interface, active, obligations)
-                                })
-                        })
-                    })
-                }
-                _ => false,
-            },
-            RealizedTy::TypeAlias(head) => match self.vm.get_object(head.ptr()) {
-                bex_vm_types::Object::TypeAlias(alias) => {
-                    self.hash_eligible(&alias.definition, interface, active, obligations)
-                }
-                _ => false,
-            },
-            _ => false,
-        };
-        active.pop();
-        eligible
-    }
-
     fn tuple_compare_eligible(
         self,
         ty: &RealizedTy,
@@ -608,23 +509,6 @@ impl<'vm> ImplResolver<'vm> {
                 .all(|slot| self.prove(slot, compare, &[], &[], stack)),
             _ => false,
         }
-    }
-
-    fn interface_requires_hash(self, head: TypeHead, hash: TypeHead) -> bool {
-        let mut pending = vec![head];
-        let mut seen = std::collections::HashSet::new();
-        while let Some(head) = pending.pop() {
-            if head == hash {
-                return true;
-            }
-            if !seen.insert(head) {
-                continue;
-            }
-            if let bex_vm_types::Object::Interface(interface) = self.vm.get_object(head.ptr()) {
-                pending.extend(interface.requires.iter().map(|required| required.name));
-            }
-        }
-        false
     }
 
     pub(crate) fn implementation_method(
@@ -646,7 +530,7 @@ impl<'vm> ImplResolver<'vm> {
                 self_ty,
             } => {
                 debug_assert_eq!(self.structural_default(*interface, &[]), Some(*kind));
-                if method == kind.primary_method() {
+                if kind.native_function_for(method).is_some() {
                     let bex_vm_types::Object::Interface(declaration) =
                         self.vm.get_object(interface.ptr())
                     else {
@@ -656,7 +540,10 @@ impl<'vm> ImplResolver<'vm> {
                         .structural_default
                         .as_ref()
                         .expect("selected structural default");
-                    if default.function_ptr.is_null() {
+                    let fn_ptr = default
+                        .method_ptr(method)
+                        .unwrap_or(bex_vm_types::HeapPtr::null());
+                    if fn_ptr.is_null() {
                         return Err(VmInternalError::UnboundInterfaceDefault {
                             interface: declaration.name().display_name().to_string(),
                             method: method.to_string(),
@@ -667,7 +554,7 @@ impl<'vm> ImplResolver<'vm> {
                     } else {
                         vec![self_ty.clone()]
                     };
-                    return Ok((default.function_ptr, frame));
+                    return Ok((fn_ptr, frame));
                 }
                 let default_fn = self.interface_default(interface.ptr(), method)?;
                 Ok((default_fn, vec![self_ty.clone()]))
@@ -991,9 +878,6 @@ impl<'vm> ImplResolver<'vm> {
                     && self
                         .structural_default(iface, requested_args)
                         .is_some_and(|kind| match kind {
-                            StructuralInterface::Hash => {
-                                self.hash_eligible(concrete_ty, iface, &mut Vec::new(), stack)
-                            }
                             StructuralInterface::Compare => {
                                 self.tuple_compare_eligible(concrete_ty, iface, stack)
                             }
@@ -1415,8 +1299,11 @@ mod tests {
             path: bex_vm_types::types::LocalName::new(Vec::new(), Name::new(name)),
             structural_default: Some(bex_vm_types::types::StructuralDefault {
                 kind: baml_type::StructuralInterface::ToString,
-                function: bex_vm_types::ObjectIndex::from_raw(0),
-                function_ptr: HeapPtr::null(),
+                methods: vec![(
+                    Name::new("to_string"),
+                    bex_vm_types::ObjectIndex::from_raw(0),
+                )],
+                method_ptrs: vec![(Name::new("to_string"), HeapPtr::null())],
             }),
             type_tag,
             args: Vec::new(),

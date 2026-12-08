@@ -1246,7 +1246,7 @@ fn exact_member(program: &Program, v: Value, members: &[Ty]) -> Option<usize> {
 }
 
 fn head_is(program: &Program, head: &TypeHead, id: TypeId) -> bool {
-    let addr = head.declaration.addr().as_ptr() as usize;
+    let addr = head.declaration().addr().as_ptr() as usize;
     match program.type_def(id).runtime {
         RuntimeType::Class(c) => c.addr().as_ptr() as usize == addr,
         RuntimeType::Enum(e) => e.addr().as_ptr() as usize == addr,

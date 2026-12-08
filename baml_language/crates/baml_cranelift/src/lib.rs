@@ -7,6 +7,8 @@
 //! `baml_mir_linker`, `bex2_heap_types`, and `bex2_abi`.
 
 mod codegen;
+#[cfg(any(debug_assertions, test))]
+mod gc_verify;
 mod lower;
 mod reach;
 mod rodata;
@@ -115,6 +117,9 @@ pub struct CompileOptions {
 pub struct NativeObject {
     /// Raw ELF / Mach-O / COFF `.o` bytes.
     pub object: Vec<u8>,
+    /// Exact Borsh-serialized [`bex2_abi::StaticProgramMetadata`] bytes embedded
+    /// into `__baml_static_meta_bytes` inside [`Self::object`].
+    pub static_meta_bytes: Vec<u8>,
     /// Target triple the object was compiled for.
     pub target: TargetTriple,
     /// Total number of compiled functions emitted (BAML functions + lambdas + stubs).

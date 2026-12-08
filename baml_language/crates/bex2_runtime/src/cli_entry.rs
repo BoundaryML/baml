@@ -464,7 +464,7 @@ unsafe fn parse_cli_scalar_or_json_ty(
             unsafe { parse_json_value(worker, raw, outer_ty_obj) }
         }
         RealizedTy::Enum(head) => {
-            let en = unsafe { head.declaration.cast::<EnumObject>() };
+            let en = unsafe { head.declaration().cast::<EnumObject>() };
             if let Ok(v) = unsafe { parse_enum_variant_str(en, raw) } {
                 return Ok(v);
             }

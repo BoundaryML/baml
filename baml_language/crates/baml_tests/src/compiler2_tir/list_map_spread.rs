@@ -397,9 +397,7 @@ fn map_spread_rejects_a_type_variable() {
         "T",
         "map",
     );
-    assert_accepted(
-        "function f<K extends baml.Hash & baml.ops.Equals, V>(m: map<K, V>) -> map<K, V> { { ...m } }",
-    );
+    assert_accepted("function f<K, V>(m: map<K, V>) -> map<K, V> { { ...m } }");
 }
 
 #[test]
