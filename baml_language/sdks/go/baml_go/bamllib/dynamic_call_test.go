@@ -42,19 +42,18 @@ func nodeJSON(n *TypeNode) string {
 }
 
 // A generic class's field types under its instance's type arguments, as the
-// library's codec substitutes them: a union is flat again, an optional is
-// not.
-func TestSubstituteFlattensUnionsNotOptionals(t *testing.T) {
+// library substitutes them: unions and optionals are flat again.
+func TestSubstituteFlattensUnionsAndOptionals(t *testing.T) {
 	optInt := mustNode(t, `{"kind": "optional", "of": {"kind": "int"}}`)
 	cases := []struct {
 		field, want string
 	}{
-		// T? with T = int?: two presence bytes.
+		// T? with T = int?: one presence byte.
 		{`{"kind": "optional", "of": {"kind": "erased", "type_param": 0}}`,
-			`{"kind":"optional","of":{"kind":"optional","of":{"kind":"int"}}}`},
-		// (T | string)? with T = int?: the union takes T's null.
+			`{"kind":"optional","of":{"kind":"int"}}`},
+		// (T | string)? with T = int?.
 		{`{"kind": "optional", "of": {"kind": "union", "members": [{"kind": "erased", "type_param": 0}, {"kind": "string"}]}}`,
-			`{"kind":"optional","of":{"kind":"optional","of":{"kind":"union","members":[{"kind":"int"},{"kind":"string"}]}}}`},
+			`{"kind":"optional","of":{"kind":"union","members":[{"kind":"int"},{"kind":"string"}]}}`},
 		// T | string with T = int?.
 		{`{"kind": "union", "members": [{"kind": "erased", "type_param": 0}, {"kind": "string"}]}`,
 			`{"kind":"optional","of":{"kind":"union","members":[{"kind":"int"},{"kind":"string"}]}}`},

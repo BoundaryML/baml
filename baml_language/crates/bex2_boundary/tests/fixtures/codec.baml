@@ -277,3 +277,28 @@ function echo_tree(t: DeepTree) -> DeepTree throws never { t }
 function echo_json(j: json) -> json throws never { j }
 function cb_unknown(f: () -> unknown) -> unknown { f() }
 function cb_json(f: () -> json) -> json { f() }
+
+// json at its self-reference positions: a function value taking json.
+function make_jfn() -> (json) -> json throws never {
+    (j: json) -> json { j }
+}
+
+// Reaches a builtin the native runtime does not implement: not exported.
+function kind_of(x: unknown) -> bool throws never {
+    let t = reflect.Type.of_value(x);
+    true
+}
+
+// A generic function a host instantiates with a recursive alias.
+function ident<T>(x: T) -> T throws never { x }
+
+// Generic signatures a host instantiates: the scanner reads them as the
+// decoder does (`T?` with T = `int?` is one presence byte).
+function g_opt<T>(n: int, x: T?, h: unknown) -> T? throws never { x }
+function g_or_int<T>(n: int, x: T | int, h: unknown) -> T | int throws never { x }
+function g_list<T>(n: int, x: T[], h: unknown) -> T[] throws never { x }
+function g_box<T>(n: int, x: Box<T>, h: unknown) -> Box<T> throws never { x }
+class OptBox<T> {
+    value: T?,
+}
+function g_optbox<T>(n: int, x: OptBox<T>, h: unknown) -> OptBox<T> throws never { x }

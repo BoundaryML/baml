@@ -35,7 +35,10 @@ use std::{
     ffi::OsString,
     path::{Path, PathBuf},
     process::Command,
-    sync::{Arc, Condvar, Mutex, OnceLock},
+    sync::{
+        Arc, Condvar, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -54,6 +57,14 @@ fn env_path(var: &str, default: PathBuf) -> PathBuf {
     std::env::var_os(var).map_or(default, PathBuf::from)
 }
 
+fn library_file(name: &str) -> String {
+    if cfg!(target_os = "macos") {
+        format!("lib{name}.dylib")
+    } else {
+        format!("lib{name}.so")
+    }
+}
+
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")
@@ -67,16 +78,15 @@ fn pack_with(name: &str, source: &Path, extra: &[OsString]) -> (PathBuf, std::pr
     let cli = env_path("BAML_CLI", target.join("baml-cli"));
     let boundary = env_path("BAML_BOUNDARY_LIB", target.join("libbex2_boundary.a"));
     let std_dir = env_path("BAML_NATIVE_STD_LIB_DIR", target);
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join("library_e2e")
-        .join(format!("{name}-{}", std::process::id()));
+    let dir = match std::env::var_os("BAML_LIB_E2E_PACKED") {
+        Some(d) => PathBuf::from(d).join(name),
+        None => PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .join("library_e2e")
+            .join(format!("{name}-{}", std::process::id())),
+    };
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let out = dir.join(if cfg!(target_os = "macos") {
-        format!("lib{name}.dylib")
-    } else {
-        format!("lib{name}.so")
-    });
+    let out = dir.join(library_file(name));
     let res = Command::new(&cli)
         .args([
             "pack",
@@ -111,10 +121,21 @@ fn pack_with(name: &str, source: &Path, extra: &[OsString]) -> (PathBuf, std::pr
 
 /// Packs `tests/fixtures/<fixture_name>` into `lib<name>` (once per name and
 /// process; one name per library instance, since a path loads once).
+/// `$BAML_LIB_E2E_PACKED=<dir>` (for loops that run one test many times):
+/// a library already packed there is used again, else it is packed there.
+/// The loop warms the directory with one run first; runs in parallel then
+/// only read it. Pack each stress mode's libraries in a directory of its own
+/// (`BAML_NATIVE_CHECKED` changes how a program compiles).
 fn pack(name: &str, fixture_name: &str) -> PathBuf {
     static DONE: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
     let done = DONE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Some(p) = done.lock().unwrap().get(name) {
+        return p.clone();
+    }
+    let packed = std::env::var_os("BAML_LIB_E2E_PACKED")
+        .map(|d| PathBuf::from(d).join(name).join(library_file(name)));
+    if let Some(p) = packed.as_ref().filter(|p| p.exists()) {
+        done.lock().unwrap().insert(name.to_string(), p.clone());
         return p.clone();
     }
     let (out, res) = pack_with(name, &fixture(fixture_name), &[]);
@@ -225,6 +246,14 @@ struct Host {
     fn_impls: Mutex<HashMap<u64, HostFnImpl>>,
     /// `(call, reply, host_fn)` of every host call the dispatcher saw.
     seen_calls: Mutex<Vec<(u64, u64, u64)>>,
+    /// Whether this host drains events (`load(_, true)`).
+    dispatch: bool,
+    /// The dispatcher thread of the running instance. `shutdown` stops and
+    /// joins it and `init` starts a new one: the library's statics are per
+    /// process, so a dispatcher left running across a restart polls the new
+    /// instance too and can take the host call meant for this one's.
+    dispatcher: Mutex<Option<thread::JoinHandle<()>>>,
+    stop_dispatch: AtomicBool,
 }
 
 impl Host {
@@ -298,17 +327,26 @@ impl Host {
                 done_cv: Condvar::new(),
                 fn_impls: Mutex::new(HashMap::new()),
                 seen_calls: Mutex::new(Vec::new()),
+                dispatch,
+                dispatcher: Mutex::new(None),
+                stop_dispatch: AtomicBool::new(false),
             }
         };
         let host = Arc::new(host);
         if dispatch {
-            let h = Arc::clone(&host);
-            thread::Builder::new()
-                .name("event-dispatcher".into())
-                .spawn(move || h.dispatch_loop())
-                .unwrap();
+            host.start_dispatcher();
         }
         host
+    }
+
+    fn start_dispatcher(self: &Arc<Self>) {
+        self.stop_dispatch.store(false, Ordering::SeqCst);
+        let h = Arc::clone(self);
+        let t = thread::Builder::new()
+            .name("event-dispatcher".into())
+            .spawn(move || h.dispatch_loop())
+            .unwrap();
+        *self.dispatcher.lock().unwrap() = Some(t);
     }
 
     fn stats(&self) -> Json {
@@ -338,10 +376,10 @@ impl Host {
 
     fn dispatch_loop(&self) {
         let mut buf = vec![0u8; 64];
-        loop {
+        while !self.stop_dispatch.load(Ordering::SeqCst) {
             let fd = unsafe { (self.wake_fd_fn)() };
             if fd < 0 {
-                // Shut down (perhaps for a restart): look again later.
+                // Shutting down: `shutdown` stops this thread next.
                 thread::sleep(Duration::from_millis(20));
                 continue;
             }
@@ -580,19 +618,31 @@ impl Host {
         unsafe { (self.cancel_fn)(call) }
     }
 
+    /// Shuts the library down, then stops and joins the dispatcher (it
+    /// drains events until the library is gone).
     fn shutdown(&self) {
         unsafe { (self.shutdown_fn)() };
+        let t = self.dispatcher.lock().unwrap().take();
+        if let Some(t) = t {
+            self.stop_dispatch.store(true, Ordering::SeqCst);
+            t.join().expect("the event dispatcher panicked");
+        }
     }
 
-    fn init(&self) -> i32 {
-        unsafe {
+    /// Initializes again after `shutdown`, with a new dispatcher.
+    fn init(self: &Arc<Self>) -> i32 {
+        let rc = unsafe {
             (self.init_fn)(
                 std::ptr::null(),
                 std::ptr::null_mut(),
                 0,
                 std::ptr::null_mut(),
             )
+        };
+        if rc == OK && self.dispatch && self.dispatcher.lock().unwrap().is_none() {
+            self.start_dispatcher();
         }
+        rc
     }
 }
 
