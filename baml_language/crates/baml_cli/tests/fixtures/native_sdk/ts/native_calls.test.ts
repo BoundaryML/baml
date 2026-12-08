@@ -881,3 +881,14 @@ describe("cancel tokens ($baml.cancel)", () => {
     expect(await s.nap(1, { $baml: { cancel: t } })).toBe(1);
   });
 });
+
+describe("projections", () => {
+  it("a generic result typed by an unpinned projection", async () => {
+    // `take_any<T extends Source>(source: T) -> T.Item`: the result's type is
+    // known once T is, from the instance the library derives.
+    expect(s.take_any_sync(new s.TextSource({ text: "hi" }))).toBe("hi");
+    expect(s.take_any_sync(new s.CountSource({ n: 3 }))).toBe(3);
+    expect(await s.take_any(new s.TextSource({ text: "yo" }))).toBe("yo");
+    expect(await s.take_any(new s.CountSource({ n: 4 }))).toBe(4);
+  });
+});

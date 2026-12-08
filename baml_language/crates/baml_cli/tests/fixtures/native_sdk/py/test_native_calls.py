@@ -880,3 +880,17 @@ def test_a_recursive_alias_refuses_what_it_does_not_take():
         s.echo_rec_sync([1, ["x"]])
     with pytest.raises((TypeError, BamlError)):
         s.echo_mutual_sync([1, [2]])
+
+
+# -- projections ---------------------------------------------------------------------
+
+
+def test_a_generic_result_typed_by_an_unpinned_projection():
+    # `take_any<T extends Source>(source: T) -> T.Item`: the result's type is
+    # known once T is, from the instance the library derives.
+    from baml_sdk import CountSource, TextSource
+
+    assert s.take_any_sync(TextSource(text="hi")) == "hi"
+    assert s.take_any_sync(CountSource(n=3)) == 3
+    assert asyncio.run(s.take_any(TextSource(text="yo"))) == "yo"
+    assert asyncio.run(s.take_any(CountSource(n=4))) == 4
