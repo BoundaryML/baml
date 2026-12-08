@@ -116,6 +116,7 @@ fn make_class_decl(
         generic_param_count,
         methods: Vec::new(),
         cleanup: None,
+        json_omit_nulls: false,
     }
 }
 
@@ -165,6 +166,7 @@ fn make_rust_fn(
                 generic_param_bounds: Vec::new(),
                 display_param_types: Vec::new(),
                 display_return_type: String::new(),
+                param_defaults: vec![None; arity],
             }),
             origin: FunctionOrigin::default(),
             body_meta: None,
@@ -740,6 +742,7 @@ fn build_full_matrix_bcu() -> (BcuModule, BcuMeta, BcuMeta) {
         global_init_order: Vec::new(),
         init_func: None,
         test_init: None,
+        type_spans: Vec::new(),
     };
 
     (bcu, baml_meta, acme_meta)
@@ -935,6 +938,7 @@ fn strict_mode_rejects_non_owned_without_gc_directive() {
         global_init_order: Vec::new(),
         init_func: None,
         test_init: None,
+        type_spans: Vec::new(),
     };
 
     let err = generate_workspace("pkg", &bcu, &[], &default_test_opts())

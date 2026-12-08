@@ -334,6 +334,25 @@ pub struct RuntimeSignature {
     pub display_param_types: Vec<String>,
     /// Display string for the return type.
     pub display_return_type: String,
+    /// Each parameter's default as source wrote it, parallel to
+    /// `param_names` (`None` where `param_has_default` is false). The body
+    /// computes the value; this is what an SDK shows as the default.
+    pub param_defaults: Vec<Option<ParamDefault>>,
+}
+
+/// A parameter's default value as an SDK shows it ([`RuntimeSignature::param_defaults`]).
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub enum ParamDefault {
+    /// `null`.
+    Null,
+    /// A scalar literal.
+    Literal(baml_base::Literal),
+    /// `[]`.
+    EmptyList,
+    /// `{}`.
+    EmptyMap,
+    /// Any other expression, as the compiler displays it.
+    Expression(String),
 }
 
 /// Loc-free, templated form of one declared generic interface bound.
