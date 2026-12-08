@@ -1985,10 +1985,11 @@ impl BexEngine {
         let gc = gc
             .resolve()
             .map_err(|error| EngineError::Other(error.to_string()))?;
-        // Application identity is execution context, independent of recording.
-        // Apply it before any package initializer executes, so pack and every
-        // bridge inherit the same root metadata. The language version is shared
-        // with the recorded process context; app identity belongs to this program,
+        // Application identity and environment metadata are execution context,
+        // independent of recording destination. Apply them before any package
+        // initializer executes, so pack and every bridge inherit the same root
+        // metadata. The language version and environment fields are shared with
+        // the recorded process context; app identity belongs to this program,
         // since one OS process can host multiple differently versioned programs.
         let mut versions = btel_types::context::ContextPatch::default();
         versions.metadata.insert(
@@ -1998,19 +1999,25 @@ impl BexEngine {
             )),
         );
         #[cfg(not(target_arch = "wasm32"))]
-        let process_context = launch_context.with_patch(&versions);
+        let process_context =
+            telemetry::environment::context(&launch_context.with_patch(&versions));
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut launch_context = process_context.clone();
+        #[cfg(target_arch = "wasm32")]
+        let mut launch_context = launch_context.with_patch(&versions);
         if let Some(version) = bytecode_program
             .packages
             .get(bytecode_program.root as usize)
             .and_then(|package| package.metadata.as_ref())
             .and_then(|metadata| metadata.claimed.version.as_ref())
         {
-            versions.metadata.insert(
+            let mut app_version = btel_types::context::ContextPatch::default();
+            app_version.metadata.insert(
                 "baml.ctx.app_version".into(),
                 Some(btel_types::context::ContextValue::String(version.clone())),
             );
+            launch_context = launch_context.with_patch(&app_version);
         }
-        let launch_context = launch_context.with_patch(&versions);
         let auto_telemetry_level = match &artifact_telemetry {
             Some(policy) => policy.resolve_level(),
             None => btel_settings::mode::from_env()
