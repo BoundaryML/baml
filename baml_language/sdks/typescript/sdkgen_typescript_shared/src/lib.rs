@@ -110,6 +110,7 @@ pub fn to_source_code_with_metadata(
     config: GeneratorConfig,
 ) -> HashMap<PathBuf, String> {
     // Only `PreserveCase` is wired up so far.
+    let pool = &baml_sdkgen_types::without_projections(pool);
     assert!(
         matches!(naming_convention, NamingConvention::PreserveCase),
         "sdkgen_typescript only supports naming_convention = PreserveCase \

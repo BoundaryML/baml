@@ -244,6 +244,7 @@ fn to_source_code_internal(
     naming_convention: NamingConvention,
 ) -> GeneratedPythonSdk {
     let mut out: HashMap<PathBuf, String> = HashMap::new();
+    let pool = &baml_sdkgen_types::without_projections(pool);
     let names = Rc::new(PythonNames::build(pool, naming_convention));
 
     // Every symbol in the pool routes to exactly one leaf. Dedup via
@@ -797,7 +798,7 @@ fn symbol_name(sym: &Symbol) -> Option<&Name> {
         Symbol::TypeAlias(t) => Some(&t.name),
         // `Function.name` is a bare `baml_base::Name`; the pool key is
         // authoritative. Return None so callers keep using keys.
-        Symbol::Function(_) => None,
+        Symbol::Function(_) | Symbol::Interface(_) => None,
     }
 }
 

@@ -10,7 +10,7 @@ fn lower_symbol(symbol: &Symbol) -> Symbol {
     match symbol {
         Symbol::Function(function) => Symbol::Function(lower_function(function)),
         Symbol::Class(class) => Symbol::Class(lower_class(class)),
-        Symbol::Enum(_) | Symbol::TypeAlias(_) => symbol.clone(),
+        Symbol::Enum(_) | Symbol::TypeAlias(_) | Symbol::Interface(_) => symbol.clone(),
     }
 }
 

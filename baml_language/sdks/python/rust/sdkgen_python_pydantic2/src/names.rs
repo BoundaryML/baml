@@ -171,7 +171,10 @@ impl PythonNames {
                 .iter()
                 .filter_map(|(name, symbol)| match symbol {
                     Symbol::Class(class) => Some((name.clone(), class.crossing)),
-                    Symbol::Enum(_) | Symbol::TypeAlias(_) | Symbol::Function(_) => None,
+                    Symbol::Enum(_)
+                    | Symbol::TypeAlias(_)
+                    | Symbol::Function(_)
+                    | Symbol::Interface(_) => None,
                 })
                 .collect(),
         };
@@ -353,6 +356,7 @@ impl PythonNames {
                         Symbol::Enum(_) => ("enum", Case::UpperCamel),
                         Symbol::TypeAlias(_) => ("type alias", Case::UpperCamel),
                         Symbol::Function(_) => ("function", Case::Snake),
+                        Symbol::Interface(_) => ("interface", Case::UpperCamel),
                     };
                     let fqn = name.to_string();
                     Entry {
@@ -487,6 +491,7 @@ impl PythonNames {
                     );
                 }
                 Symbol::TypeAlias(_) => {}
+                Symbol::Interface(_) => {}
             }
         }
     }

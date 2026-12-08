@@ -57,11 +57,15 @@ ty_family! {
     // narrower member renders through its upcast.
     type LoweringTy         { includes: [concrete, abstract, literal, never, typevar, projection, lower, error, special], child: Self, head: DefaultCompilerHead }
     type RuntimeTy          { includes: [concrete, abstract, literal, never, typevar, projection, special],               child: Self }
-    // A deep, generator-independent public API type. Unlike `RuntimeTy`, this
-    // excludes unresolved associated-type projections; unlike `RealizedTy`, it
-    // retains named type variables for generic declarations. Type aliases are
-    // deliberately retained as nominal references at public use sites.
-    type CodegenTy          { includes: [concrete, abstract, literal, never, typevar, special, media],           child: Self }
+    // A deep, generator-independent public API type. Unlike `RealizedTy`, it
+    // retains named type variables for generic declarations. It carries an
+    // associated-type projection only where the bound does not fix it, and
+    // then the projection's base is a type parameter in scope (of the
+    // function, the method or its class): `T.Item` with `T extends Source`.
+    // A projection with a concrete base, or one a bound pins, is resolved
+    // before it gets here. Type aliases are deliberately retained as nominal
+    // references at public use sites.
+    type CodegenTy          { includes: [concrete, abstract, literal, never, typevar, projection, special, media], child: Self }
     type RealizedTy         { includes: [concrete, abstract, literal, never, special],                           child: Self }
     // What a recording describes a value's type as: `RealizedTy` plus the
     // `media` axis, the type recordings have always written for a
@@ -731,14 +735,14 @@ mod tests {
         let codegen = CodegenTy::List(Box::new(CodegenTy::Media(MediaKind::Image)));
         assert_eq!(codegen.to_string(), "image[]");
         assert_eq!(
-            RuntimeTy::from(&codegen),
+            codegen.to_runtime(),
             RuntimeTy::List(Box::new(RuntimeTy::Class(
                 TypeName::from_dotted_path("baml.media.Image"),
                 Box::new([])
             )))
         );
         assert_eq!(
-            RuntimeTy::from(&CodegenTy::Media(MediaKind::Generic)),
+            CodegenTy::Media(MediaKind::Generic).to_runtime(),
             RuntimeTy::Interface(
                 TypeName::from_dotted_path(MediaKind::INTERFACE_NAME),
                 Box::new([]),
