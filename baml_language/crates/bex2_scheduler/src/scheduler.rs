@@ -19,7 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+#[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
 use bex2_abi::OSWorkerHeader;
 use bex2_abi::{
     FUTURE_PENDING, OSWorker, ProgramInitFn, RtPanic, Runtime, TrampolineFn, WellKnownClass,
@@ -32,9 +32,9 @@ use bex2_heap_types::{
     RealizedFunctionObject, RustInstanceObject, Value,
 };
 
-#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+#[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
 use crate::pkg_init::baml_rt_program_init_once;
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 use crate::pkg_init::{RootBootPayload, program_init_trampoline, root_init_and_run_entry};
 use crate::{
     deque::ChaseLevDeque,
@@ -48,10 +48,7 @@ use crate::{
         OSWorkerParker, PushIdleOutcome, SchedulerParkState, SetPollerParkedOutcome, TimerEntry,
         TimerHeap, TimerTarget, VyukovMpscQueue,
     },
-    pkg_init::{
-        PackageInitTable, RootBootPayload, RustTaskTrampolineFn, program_init_trampoline,
-        root_init_and_run_entry,
-    },
+    pkg_init::{PackageInitTable, RustTaskTrampolineFn},
     stack::{BexStackArenaPool, BexTaskStack, LOCAL_STACK_CACHE_CAP, task_stack_usable_bytes},
     switch::{baml_rt_task_boot_trampoline, enter_task},
     sync::{
@@ -1256,7 +1253,7 @@ impl BexScheduler {
         if self.pkg_init.is_static_init_done() {
             return;
         }
-        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+        #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
         {
             // SAFETY: Caller guarantees `worker` and `init_fn` are valid.
             let Some(root_task) = (unsafe {
@@ -1309,7 +1306,7 @@ impl BexScheduler {
                 worker.rethrow_exception(thrown_val, thrown_ctx);
             }
         }
-        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+        #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
         {
             // SAFETY: Fallback for unsupported architectures.
             unsafe {
@@ -1329,7 +1326,7 @@ impl BexScheduler {
         args_ptr: *const Value,
         arg_count: usize,
     ) -> Value {
-        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+        #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
         {
             let payload = RootBootPayload {
                 entry,
@@ -1346,7 +1343,7 @@ impl BexScheduler {
                 )
             }
         }
-        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+        #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
         {
             let mut out = Value::NULL;
             let _ = unsafe { entry(ptr::from_mut(worker), args_ptr, arg_count, &raw mut out) };
@@ -1371,12 +1368,12 @@ impl BexScheduler {
                 return Value::NULL;
             }
         }
-        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+        #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
         {
             // SAFETY: Caller guarantees `trampoline` and `args_ptr..arg_count` are valid.
             unsafe { self.run_root_task(worker, trampoline, args_ptr, arg_count) }
         }
-        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+        #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
         {
             let mut out = Value::NULL;
             unsafe {
