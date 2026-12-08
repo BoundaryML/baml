@@ -29,7 +29,9 @@ use std::borrow::Cow;
 
 use baml_native_rt::__glue as glue;
 use baml_type::RealizedTy;
-use bex2_abi::{OSWorker, TAG_OBJ_TUPLE, TAG_OBJ_TYPE, value_as_raw_ptr, value_layout};
+use bex2_abi::{
+    OSWorker, TAG_OBJ_ARRAY, TAG_OBJ_TUPLE, TAG_OBJ_TYPE, value_as_raw_ptr, value_layout,
+};
 use bex2_heap::instance_to_value;
 use bex2_heap_types::{ClassObject, Object, ObjectLayout, ThinPtr, TypeObject, Value};
 
@@ -1669,19 +1671,17 @@ impl<'a, 'c> Decoder<'a, 'c> {
                 roots.push(self.w().push_root(x));
             }
             let w = self.w();
-            let ty_ptr = ty.map(|r| type_ptr(w.get_root(r)));
-            let arr = w.alloc_array_val(items.len(), ty_ptr);
-            let r_arr = w.push_root(arr);
-            for (i, &r) in roots.iter().enumerate() {
-                let (cur, x) = (w.get_root(r_arr), w.get_root(r));
-                // SAFETY: a live array; `array_push` roots both values while
-                // it allocates and writes through the barrier.
-                unsafe { bex2_runtime::ops::array_push(w, cur, x) };
-                if w.take_exception().is_some() {
-                    return Err(format!("[{i}]: could not append to the list"));
-                }
-            }
-            Ok(w.get_root(r_arr))
+            let ty_ptr = match ty {
+                Some(r) => type_ptr(w.get_root(r)),
+                None => w.sentinels().unknown_type,
+            };
+            // One allocation of the whole list: the heap roots the type and
+            // the elements across it and card-marks the storage if it is
+            // old, instead of one locked `array_push` per element.
+            let values: Vec<Value> = roots.iter().map(|&r| w.get_root(r)).collect();
+            let arr = w.alloc_array(ty_ptr, &values);
+            // SAFETY: a fresh array object.
+            Ok(unsafe { Value::object(TAG_OBJ_ARRAY, arr.cast::<Object>()) })
         })();
         self.w().pop_roots_to(mark);
         r
