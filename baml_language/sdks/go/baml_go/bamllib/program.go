@@ -454,13 +454,13 @@ func (p *Program) resolveSite(i int, typeErr []error) {
 				node = nil
 			}
 		case step == "r" && node.Kind == "function":
-			node = node.Returns
+			node = node.signature().Returns
 		case step == "x" && node.Kind == "function":
-			node = node.Throws
+			node = node.signature().Throws
 		case strings.HasPrefix(step, "p") && node.Kind == "function":
 			k, _ := strconv.Atoi(step[1:])
-			if k < len(node.Params) {
-				node = node.Params[k]
+			if sig := node.signature(); k < len(sig.Params) {
+				node = sig.Params[k]
 			} else {
 				node = nil
 			}

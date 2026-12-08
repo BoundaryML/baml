@@ -172,9 +172,10 @@ fn project() -> &'static Project {
         } else {
             "libnative_go.so"
         });
-        // `baml.net.TcpStream`'s own and `implements` methods too
-        // (`<baml.net.TcpStream as baml.io.Read>.read`), for the interface
-        // methods test, with the default `baml.spawn.CancelToken`.
+        // `baml.net.TcpStream`'s and `baml.csv.Reader`'s own and
+        // `implements` methods too (`<baml.net.TcpStream as
+        // baml.io.Read>.read`), for the interface methods and nested
+        // functions tests, with the default `baml.spawn.CancelToken`.
         let out = cli_with(
             &[
                 "pack",
@@ -192,7 +193,7 @@ fn project() -> &'static Project {
             ],
             &[(
                 "BAML_BOUNDARY_EXPORT_PACKAGES",
-                "baml.spawn.CancelToken,baml.net.TcpStream,<baml.net.TcpStream",
+                "baml.spawn.CancelToken,baml.net.TcpStream,<baml.net.TcpStream,baml.csv.Reader,<baml.csv.Reader",
             )],
         );
         assert!(

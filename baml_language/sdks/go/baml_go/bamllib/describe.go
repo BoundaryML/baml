@@ -163,14 +163,17 @@ func (n *TypeNode) key(p *Program) string {
 		sort.Strings(parts)
 		return "union(" + strings.Join(parts, ",") + ")"
 	case "function":
-		if n.Returns == nil {
+		// A function type inside another type carries its parts under
+		// `signature`; a whole parameter or result, at the top.
+		sig := n.signature()
+		if sig.Returns == nil {
 			return "function"
 		}
-		parts := make([]string, len(n.Params))
-		for i, param := range n.Params {
+		parts := make([]string, len(sig.Params))
+		for i, param := range sig.Params {
 			parts[i] = param.canonicalKey(p)
 		}
-		return "fn(" + strings.Join(parts, ",") + ")->" + n.Returns.canonicalKey(p)
+		return "fn(" + strings.Join(parts, ",") + ")->" + sig.Returns.canonicalKey(p)
 	case "host_value":
 		return "host_value"
 	case "class":
@@ -325,6 +328,7 @@ func (n *TypeNode) prepare() {
 	n.Key.prepare()
 	n.Returns.prepare()
 	n.Throws.prepare()
+	n.Signature.prepare()
 	for _, param := range n.Params {
 		param.prepare()
 	}
@@ -351,6 +355,15 @@ func (d *Description) prepare() {
 			field.Type.prepare()
 		}
 	}
+}
+
+// signature is a function type's parts: at the top for a whole parameter
+// or result, under `signature` for one inside another type.
+func (n *TypeNode) signature() *TypeNode {
+	if n.Returns == nil && n.Signature != nil {
+		return n.Signature
+	}
+	return n
 }
 
 func (n *TypeNode) String() string {

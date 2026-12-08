@@ -76,6 +76,13 @@ func (w *Writer) HostFn(p *Program, fn HostFn) {
 	w.B = binary.LittleEndian.AppendUint64(w.B, id)
 }
 
+// FuncHandle writes a function value the library issued, for a function
+// type at any depth: kind 0, then its handle.
+func (w *Writer) FuncHandle(h *Handle) {
+	w.U8(0)
+	w.Handle(h)
+}
+
 // Handle writes a handle the library issued (an instance of an opaque
 // class), and keeps it valid until the call ends.
 func (w *Writer) Handle(h *Handle) {

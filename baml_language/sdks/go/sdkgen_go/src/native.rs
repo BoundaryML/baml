@@ -232,10 +232,10 @@ fn supported(
                 ))
             }
         }
-        GoTy::Function(_) => Err(
-            "a function value nested in another value can be released, not called, natively"
-                .to_string(),
-        ),
+        // A function value inside another value (a class field, a list
+        // element, an optional): issued and taken back under its declared
+        // type, as a whole one (bex2_boundary README, "Handles").
+        GoTy::Function(_) => supported_whole(ty, pool, projection, visiting),
         // Its values cross through the codec of the type argument.
         GoTy::TypeVar(_) => Ok(()),
         GoTy::Unsupported => Err("the type has no Go representation".to_string()),
@@ -578,6 +578,12 @@ impl Place {
             path,
         }
     }
+}
+
+/// Whether a place is a class's field itself (or the value of an optional
+/// field): a function type there is held as a `baml_go.ReturnedFunction`.
+fn is_field_function(place: &Place) -> bool {
+    matches!(place.root, SiteRoot::Field(..)) && place.path.iter().all(|step| step == "o")
 }
 
 struct SiteOut {
@@ -2310,6 +2316,22 @@ impl<'a> NativeRenderer<'a> {
                 let owner_fn = self.opaque_owner_fn();
                 line(format!("\u{1}w.Handle({owner_fn}({value}.BAMLInput()))"))
             }
+            // A class's function-typed field holds a `baml_go.ReturnedFunction`:
+            // one the library returned goes back as its handle, one Go made
+            // as a host function.
+            GoTy::Function(key) if place.is_some_and(is_field_function) => {
+                let place = place.expect("a field's place");
+                let factory = self.host_fn_factory_returned(key, owner, place);
+                self.native_import();
+                let tabs = "\t".repeat(indent);
+                format!(
+                    "{tabs}if h, ok := baml_go.NativeFunctionOwner({value}.BAMLFunction()); ok {{\n\
+                     {tabs}\t\u{1}w.FuncHandle(h.(*{LIB}.Handle))\n\
+                     {tabs}}} else {{\n\
+                     {tabs}\t\u{1}w.HostFn({NATIVE}.Program, {factory}({value}))\n\
+                     {tabs}}}\n"
+                )
+            }
             GoTy::Function(key) => match place {
                 Some(place) => {
                     let factory = self.host_fn_factory(key, owner, place);
@@ -2965,6 +2987,58 @@ impl<'a> NativeRenderer<'a> {
     }
 
     /// The Go function type of a callback parameter.
+    /// The host-function factory of a class's function-typed field: it
+    /// takes the field's `baml_go.ReturnedFunction` and calls its `Call`.
+    fn host_fn_factory_returned(
+        &mut self,
+        key: &GoFunctionKey,
+        owner: &BaseName,
+        place: &Place,
+    ) -> String {
+        let factory = self.host_fn_factory(key, owner, place);
+        let base = format!("{}Field", self.place_name(place));
+        let function = self.helper_name(&base);
+        let scope = self.type_scope.clone();
+        let returned = crate::render_returned_callback_go_type(
+            key,
+            owner,
+            &self.current_go,
+            self.names,
+            scope.scope(),
+        );
+        let params = key.required_params().collect::<Vec<_>>();
+        let mut parameters = vec!["ctx context.Context".to_string()];
+        let mut args = vec!["ctx".to_string()];
+        for (index, param) in params.iter().enumerate() {
+            let go = self.go_type(param.ty(), owner);
+            parameters.push(format!("a{index} {go}"));
+            args.push(format!("a{index}"));
+        }
+        let returns_error = key.throws().returns_error();
+        let ret_go = key.ret().map(|ret| self.go_type(ret, owner));
+        let results = match (&ret_go, returns_error) {
+            (Some(ret), true) => format!(" ({ret}, error)"),
+            (Some(ret), false) => format!(" {ret}"),
+            (None, true) => " error".to_string(),
+            (None, false) => String::new(),
+        };
+        let call = format!("f.Call({})", args.join(", "));
+        let body = if results.is_empty() {
+            call
+        } else {
+            format!("return {call}")
+        };
+        let _ = writeln!(
+            self.helpers,
+            "// {function} is the host function of a field's Go function.\n\
+             func {function}(f {returned}) {LIB}.HostFn {{\n\
+             \tif f.Call == nil {{\n\t\treturn nil\n\t}}\n\
+             \treturn {factory}(func({}){results} {{ {body} }})\n}}\n",
+            parameters.join(", "),
+        );
+        function
+    }
+
     fn callback_go_type(&mut self, key: &GoFunctionKey, owner: &BaseName) -> String {
         self.add_nested_imports(&GoTy::Function(key.clone()), owner);
         for ty in key.component_tys() {
@@ -3025,7 +3099,7 @@ impl<'a> NativeRenderer<'a> {
         // thrown value can arrive as tag 16.
         let throws_site = self.new_site(&place.step("x"), None);
         let mut body = format!(
-            "func {function}(h *{LIB}.Handle) {returned} {{\n\treturn baml_go.NewReturnedFunction(baml_go.Function{{}}, func({}){results} {{\n",
+            "func {function}(h *{LIB}.Handle) {returned} {{\n\treturn baml_go.NewReturnedFunction(baml_go.NativeFunction(h), func({}){results} {{\n",
             parameters.join(", ")
         );
         if let Some(ret) = &ret_go {
@@ -3551,6 +3625,25 @@ impl<'a> NativeRenderer<'a> {
     fn decode_expr(&mut self, ty: &GoTy, owner: &BaseName, place: &Place, depth: &str) -> String {
         if needs_codec(ty) {
             return self.codec_decode(ty, owner, depth);
+        }
+        // An optional function-typed field: a pointer to the function
+        // value's `baml_go.ReturnedFunction`.
+        if let GoTy::Optional(inner) = ty
+            && let GoTy::Function(key) = inner.as_ref()
+            && is_field_function(place)
+        {
+            let expr = self.decode_expr(inner, owner, &place.step("o"), depth);
+            let scope = self.type_scope.clone();
+            let returned = crate::render_returned_callback_go_type(
+                key,
+                owner,
+                &self.current_go,
+                self.names,
+                scope.scope(),
+            );
+            return format!(
+                "func() *{returned} {{\n\t\tif !\u{1}r.Present() {{\n\t\t\treturn nil\n\t\t}}\n\t\tx := {expr}\n\t\treturn &x\n\t}}()"
+            );
         }
         if let GoTy::RecursiveAlias(name) = ty {
             if self.alias_unroll.contains(name) {
@@ -5691,7 +5784,7 @@ mod tests {
             "{manifest}"
         );
         assert!(
-            functions.contains("baml_go.NewReturnedFunction(baml_go.Function{}"),
+            functions.contains("baml_go.NewReturnedFunction(baml_go.NativeFunction(h)"),
             "{functions}"
         );
         assert!(

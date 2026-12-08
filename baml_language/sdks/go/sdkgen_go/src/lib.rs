@@ -318,7 +318,7 @@ fn render_source_code_with_backend(
     let root_import_path = packages
         .get(&BaseName::new("user"))
         .import_path(options.sdk_import_path);
-    let renderable_classes = renderable_class_names(pool, &projection);
+    let renderable_classes = renderable_class_names(pool, &projection, native);
     let renderable_aliases = renderable_alias_names(pool, &renderable_classes, &projection);
     let wireable_classes = wireable_class_names(pool, &renderable_classes, &projection);
     let cyclic_edges = cyclic_class_edges(pool, &renderable_classes);
@@ -380,6 +380,13 @@ fn render_source_code_with_backend(
                 for routed in
                     implementation_methods(pool, &names, package.baml_name(), &renderable_classes)
                 {
+                    if let Some(reason) = implementation_scope_error(&routed, &projection) {
+                        unavailable.insert(
+                            routed.go_name.identifier(package.go_name()).to_string(),
+                            reason,
+                        );
+                        continue;
+                    }
                     match native::route(&routed, pool, &projection) {
                         Err(reason) => {
                             unavailable.insert(
@@ -1178,6 +1185,30 @@ fn generated_functions<'a>(
     generated
 }
 
+/// Why an implementation method's helper cannot be written: its signature
+/// names a type parameter the class does not have (an implementation whose
+/// own parameters are not the class's).
+fn implementation_scope_error(
+    routed: &GeneratedFunction<'_>,
+    projection: &GoTypeProjection<'_>,
+) -> Option<String> {
+    let class_params = routed
+        .receiver
+        .as_ref()
+        .map(|receiver| receiver.class.generic_params.clone())
+        .unwrap_or_default();
+    let mut vars = Vec::new();
+    for argument in &routed.function.arguments {
+        native::type_vars_of(&projection.project(&argument.ty), &mut vars);
+    }
+    native::type_vars_of(&projection.project(&routed.function.return_type), &mut vars);
+    vars.iter()
+        .find(|var| !class_params.contains(var) && !routed.function.generic_params.contains(var))
+        .map(|var| {
+            format!("its signature names the type parameter `{var}`, which the class does not have")
+        })
+}
+
 /// The methods of the `implements` blocks of `package`'s classes, as the
 /// native renderer takes a function: a method helper each
 /// (`DogAsAnimalSpeak(ctx, dog, ...)`), resolved by class, method and
@@ -1898,7 +1929,11 @@ fn declaration_skip_warnings(
         .collect()
 }
 
-fn renderable_class_names(pool: &SymbolPool, projection: &GoTypeProjection<'_>) -> BTreeSet<Name> {
+fn renderable_class_names(
+    pool: &SymbolPool,
+    projection: &GoTypeProjection<'_>,
+    native: bool,
+) -> BTreeSet<Name> {
     let mut candidates = pool
         .iter()
         .filter_map(|(name, symbol)| match symbol {
@@ -1932,10 +1967,11 @@ fn renderable_class_names(pool: &SymbolPool, projection: &GoTypeProjection<'_>) 
                 let Symbol::Class(class) = &pool[*name] else {
                     unreachable!()
                 };
-                class
-                    .properties
-                    .iter()
-                    .all(|property| supported_declared_type(&property.ty, &candidates, projection))
+                class.properties.iter().all(|property| {
+                    supported_declared_type(&property.ty, &candidates, projection)
+                        || (native
+                            && function_field_supported(&property.ty, &candidates, projection))
+                })
             })
             .cloned()
             .collect::<BTreeSet<_>>();
@@ -2028,6 +2064,40 @@ fn renderable_alias_names(
 /// surface, `any`).
 fn is_baml_json_name(name: &Name) -> bool {
     crate::types::is_baml_json(name)
+}
+
+/// The function type of a function-typed field (`(x: int) -> int`, or an
+/// optional one), and whether it is optional.
+fn function_field_key(ty: &GoTy) -> Option<(&GoFunctionKey, bool)> {
+    match ty {
+        GoTy::Function(key) => Some((key, false)),
+        GoTy::Optional(inner) => match inner.as_ref() {
+            GoTy::Function(key) => Some((key, true)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether a class field of type `ty` is a function value (or an optional
+/// one) Go carries natively: the field holds the function value's Go
+/// function, which keeps its handle (`review/nested-functions.md`).
+fn function_field_supported(
+    ty: &Ty,
+    classes: &BTreeSet<Name>,
+    projection: &GoTypeProjection<'_>,
+) -> bool {
+    let projected = projection.project(ty);
+    let key = match &projected {
+        GoTy::Function(key) => key,
+        GoTy::Optional(inner) => match inner.as_ref() {
+            GoTy::Function(key) => key,
+            _ => return false,
+        },
+        _ => return false,
+    };
+    key.component_tys()
+        .all(|component| supported_go_type(component, classes))
 }
 
 fn supported_declared_type(
@@ -2474,6 +2544,19 @@ fn render_functions(
         sdk_import_path,
         projection,
     };
+    // The callback codecs this file renders spell their Go function types
+    // (`context.Context`, the component types), whatever reached them: a
+    // signature, or a class's function-typed field.
+    for (package, key) in &codecs.callback_keys {
+        if package == current_baml_package {
+            add_function_surface_imports(
+                &GoTy::Function(key.clone()),
+                current_baml_package,
+                &import_context,
+                &mut imports,
+            );
+        }
+    }
     for routed in functions {
         if let Some(receiver) = &routed.receiver {
             add_function_surface_imports(
@@ -4693,7 +4776,15 @@ fn render_class_inputs(
                     out,
                     "\t\t\t{:?}: {},",
                     field.wire().to_string(),
-                    input_expression(&property.ty, &field_value, &codec_context),
+                    match function_field_key(&projection.project(&property.ty)) {
+                        // The default back end sends no function value
+                        // inside a value (only the native back end does).
+                        Some((_, false)) => format!("baml_go.ReturnedFunctionInput({field_value})"),
+                        Some((_, true)) => {
+                            format!("baml_go.OptionalReturnedFunctionInput({field_value})")
+                        }
+                        None => input_expression(&property.ty, &field_value, &codec_context),
+                    },
                 );
             }
             out.push_str("\t\t");
@@ -6126,7 +6217,38 @@ fn render_types(
         let _ = writeln!(body, "type {class_name}{declaration_parameters} struct {{");
         for field in &generated.fields {
             let field_name = field.go_name.identifier(context.current_package);
-            let field_type = type_renderer.render(&field.property.ty, generated.name, false);
+            let field_type =
+                match function_field_key(&context.projection.project(&field.property.ty)) {
+                    // A function-typed field holds a function value either way:
+                    // one BAML returned, or one Go made (review/nested-functions.md).
+                    Some((key, optional)) => {
+                        type_renderer
+                            .imports
+                            .add_generator(GeneratorIdent::ContextPackage, "context");
+                        type_renderer
+                            .imports
+                            .add_generator(GeneratorIdent::RuntimePackage, BAML_GO_MODULE);
+                        let class_fqn = BamlFqn::symbol(generated.name);
+                        let returned = render_returned_callback_go_type(
+                            key,
+                            generated.name.package(),
+                            context.current_package,
+                            context.names,
+                            TypeVarScope {
+                                callback: None,
+                                helper: None,
+                                callable: None,
+                                class: Some(&class_fqn),
+                            },
+                        );
+                        if optional {
+                            format!("*{returned}")
+                        } else {
+                            returned
+                        }
+                    }
+                    None => type_renderer.render(&field.property.ty, generated.name, false),
+                };
             let wire_name = field.go_name.wire().to_string();
             let dynamic_notes = dynamic_union_doc_notes(
                 &context.projection.project(&field.property.ty),

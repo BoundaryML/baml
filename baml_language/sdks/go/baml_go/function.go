@@ -15,6 +15,19 @@ type Function struct {
 	key        uint64
 	parameters []string
 	owner      *resultOwner
+	// native is the native library's handle of a function value it
+	// returned (see NativeFunction), so the value goes back as itself.
+	native any
+}
+
+// NativeFunction is a function value the native library returned, by its
+// handle: sent back to the library, it goes as that handle.
+func NativeFunction(handle any) Function { return Function{native: handle} }
+
+// NativeFunctionOwner is the native library's handle of a function value
+// it returned, if function is one.
+func NativeFunctionOwner(function Function) (any, bool) {
+	return function.native, function.native != nil
 }
 
 // Function decodes a returned FUNCTION_REF and transfers its result ownership
@@ -98,3 +111,19 @@ func NewReturnedFunction[Call any](function Function, call Call) ReturnedFunctio
 	return ReturnedFunction[Call]{call, function}
 }
 func (function ReturnedFunction[Call]) BAMLFunction() Function { return function.function }
+
+// ReturnedFunctionInput is the default back end's encoder of a class's
+// function-typed field: it sends no function value inside another value
+// (the native back end does).
+func ReturnedFunctionInput[Call any](ReturnedFunction[Call]) Input {
+	return Input{err: errors.New("a function value inside another value crosses with the native back end only")}
+}
+
+// OptionalReturnedFunctionInput is ReturnedFunctionInput for an optional
+// field: nil is null.
+func OptionalReturnedFunctionInput[Call any](function *ReturnedFunction[Call]) Input {
+	if function == nil {
+		return NullInput(Null{})
+	}
+	return ReturnedFunctionInput(*function)
+}
