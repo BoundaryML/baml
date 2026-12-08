@@ -1,0 +1,1047 @@
+package bamllib
+
+// Codecs: how a Go type crosses the library. Every Go type a generated
+// package sends or receives has one codec: built-in types here, generated
+// classes, enums and unions through their BAMLCodec method, and containers
+// composed from their elements' codecs. Generated function bodies write
+// arguments and read results with them; a generic function's body gets the
+// codecs of its type arguments from CodecFor, composes them where its
+// signature gives the shape (ListOf, MapOf, OptionalOf), and states the type
+// arguments to the library from the codecs' types. The same rule as the Rust
+// SDK, whose traits Encode, Decode and BamlType play this part.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/big"
+	"reflect"
+	"sync"
+	"time"
+)
+
+// Codec is how values of the Go type T cross the library: in the typed form
+// (where the library knows the type) and in the self-describing form (a
+// host function's arguments and result, values inside `unknown`).
+type Codec[T any] struct {
+	// Type is T's type as `describe` writes it: the JSON baml_lib_instantiate
+	// takes for a type argument.
+	Type func(p *Program) (any, error)
+	// Encode and Decode are the typed form; d is the nesting depth.
+	Encode func(w *Writer, v T, d int)
+	Decode func(r *Reader, d int) T
+	// EncodeAny and DecodeAny are the self-describing form.
+	EncodeAny func(w *Writer, v T, d int)
+	DecodeAny func(r *Reader, d int) T
+	// Nullable: T writes its own presence byte (an optional, a nullable
+	// union). An optional around it is that same presence byte, as the
+	// library folds `T?` with a nullable T into one optional.
+	Nullable bool
+}
+
+// NativeCodec is what generated classes, enums and unions implement: their
+// codec. A generic class's codec composes its type arguments' codecs.
+type NativeCodec[T any] interface {
+	BAMLCodec() (*Codec[T], error)
+}
+
+// TypeOf is the type of codec c as `describe` writes it (for a type
+// argument).
+func (c *Codec[T]) TypeOf(p *Program) (any, error) { return c.Type(p) }
+
+// erased is the codec with its values as `any`, for codecs built from
+// reflect.Type (a composite type argument such as []Person).
+type erased struct {
+	typ       func(p *Program) (any, error)
+	encode    func(w *Writer, v any, d int)
+	decode    func(r *Reader, d int) any
+	encodeAny func(w *Writer, v any, d int)
+	decodeAny func(r *Reader, d int) any
+	nullable  bool
+}
+
+func (c *Codec[T]) erase() *erased {
+	return &erased{
+		typ:       c.Type,
+		encode:    func(w *Writer, v any, d int) { c.Encode(w, v.(T), d) },
+		decode:    func(r *Reader, d int) any { return c.Decode(r, d) },
+		encodeAny: func(w *Writer, v any, d int) { c.EncodeAny(w, v.(T), d) },
+		decodeAny: func(r *Reader, d int) any { return c.DecodeAny(r, d) },
+		nullable:  c.Nullable,
+	}
+}
+
+type eraser interface{ erase() *erased }
+
+// ---------------------------------------------------------------- built-ins
+
+func kind(k string) func(*Program) (any, error) {
+	return func(*Program) (any, error) { return map[string]any{"kind": k}, nil }
+}
+
+// IntCodec is BAML `int` as an int64.
+var IntCodec = &Codec[int64]{
+	Type:      kind("int"),
+	Encode:    func(w *Writer, v int64, _ int) { w.I64(v) },
+	Decode:    func(r *Reader, _ int) int64 { return r.I64() },
+	EncodeAny: func(w *Writer, v int64, _ int) { w.U8(TagInt); w.I64(v) },
+	DecodeAny: func(r *Reader, _ int) int64 { return r.SDInt() },
+}
+
+// FloatCodec is BAML `float` as a float64.
+var FloatCodec = &Codec[float64]{
+	Type:      kind("float"),
+	Encode:    func(w *Writer, v float64, _ int) { w.F64(v) },
+	Decode:    func(r *Reader, _ int) float64 { return r.F64() },
+	EncodeAny: func(w *Writer, v float64, _ int) { w.U8(TagFloat); w.F64(v) },
+	DecodeAny: func(r *Reader, _ int) float64 { return r.SDFloat() },
+}
+
+// StringCodec is BAML `string`.
+var StringCodec = &Codec[string]{
+	Type:      kind("string"),
+	Encode:    func(w *Writer, v string, _ int) { w.String(v) },
+	Decode:    func(r *Reader, _ int) string { return r.String() },
+	EncodeAny: func(w *Writer, v string, _ int) { w.U8(TagString); w.String(v) },
+	DecodeAny: func(r *Reader, _ int) string { return r.SDString() },
+}
+
+// BoolCodec is BAML `bool`.
+var BoolCodec = &Codec[bool]{
+	Type:      kind("bool"),
+	Encode:    func(w *Writer, v bool, _ int) { w.Bool(v) },
+	Decode:    func(r *Reader, _ int) bool { return r.Bool() },
+	EncodeAny: func(w *Writer, v bool, _ int) { w.U8(TagBool); w.Bool(v) },
+	DecodeAny: func(r *Reader, _ int) bool { return r.SDBool() },
+}
+
+// BytesCodec is BAML `bytes`.
+var BytesCodec = &Codec[[]byte]{
+	Type:      kind("bytes"),
+	Encode:    func(w *Writer, v []byte, _ int) { w.Bytes(v) },
+	Decode:    func(r *Reader, _ int) []byte { return r.Bytes() },
+	EncodeAny: func(w *Writer, v []byte, _ int) { w.U8(TagBytes); w.Bytes(v) },
+	DecodeAny: func(r *Reader, _ int) []byte { return r.SDBytes() },
+}
+
+// BigintCodec is BAML `bigint`.
+var BigintCodec = &Codec[*big.Int]{
+	Type:      kind("bigint"),
+	Encode:    func(w *Writer, v *big.Int, _ int) { w.Bigint(v) },
+	Decode:    func(r *Reader, _ int) *big.Int { return r.Bigint() },
+	EncodeAny: func(w *Writer, v *big.Int, _ int) { w.U8(TagBigint); w.Bigint(v) },
+	DecodeAny: func(r *Reader, _ int) *big.Int { return r.SDBigint() },
+}
+
+// intCodec is BAML `int` as another Go integer type: a value Go cannot
+// hold is an error, not a wrapped number.
+func intCodec[T int | int8 | int16 | int32 | uint | uint8 | uint16 | uint32 | uint64 | uintptr]() *Codec[T] {
+	var zero T
+	unsigned := zero-1 > 0
+	from := func(r *Reader, x int64) T {
+		v := T(x)
+		if int64(v) != x || (unsigned && x < 0) {
+			r.Failf("the BAML int %d does not fit in a Go %T", x, v)
+			return 0
+		}
+		return v
+	}
+	to := func(w *Writer, v T) int64 {
+		x := int64(v)
+		if T(x) != v || (unsigned && x < 0) {
+			w.Failf("the Go %T %v does not fit in a BAML int", v, v)
+		}
+		return x
+	}
+	return &Codec[T]{
+		Type:      kind("int"),
+		Encode:    func(w *Writer, v T, _ int) { w.I64(to(w, v)) },
+		Decode:    func(r *Reader, _ int) T { return from(r, r.I64()) },
+		EncodeAny: func(w *Writer, v T, _ int) { w.U8(TagInt); w.I64(to(w, v)) },
+		DecodeAny: func(r *Reader, _ int) T { return from(r, r.SDInt()) },
+	}
+}
+
+var float32Codec = &Codec[float32]{
+	Type:      kind("float"),
+	Encode:    func(w *Writer, v float32, _ int) { w.F64(float64(v)) },
+	Decode:    func(r *Reader, _ int) float32 { return float32(r.F64()) },
+	EncodeAny: func(w *Writer, v float32, _ int) { w.U8(TagFloat); w.F64(float64(v)) },
+	DecodeAny: func(r *Reader, _ int) float32 { return float32(r.SDFloat()) },
+}
+
+// ---------------------------------------------------------------- containers
+
+// ListOf is `E[]` from E's codec.
+func ListOf[E any](e *Codec[E]) *Codec[[]E] {
+	return &Codec[[]E]{
+		Type: func(p *Program) (any, error) {
+			of, err := e.Type(p)
+			return map[string]any{"kind": "list", "of": of}, err
+		},
+		Encode: func(w *Writer, v []E, d int) {
+			w.Len(len(v))
+			for _, x := range v {
+				e.Encode(w, x, d+1)
+			}
+		},
+		Decode: func(r *Reader, d int) []E {
+			if !r.Enter(d) {
+				return nil
+			}
+			v := make([]E, r.Len())
+			for i := range v {
+				if r.Err() != nil {
+					break
+				}
+				v[i] = e.Decode(r, d+1)
+			}
+			return v
+		},
+		EncodeAny: func(w *Writer, v []E, d int) {
+			w.U8(TagList)
+			w.Len(len(v))
+			for _, x := range v {
+				e.EncodeAny(w, x, d+1)
+			}
+		},
+		DecodeAny: func(r *Reader, d int) []E {
+			if !r.Enter(d) || r.Tag(TagList) != TagList {
+				return nil
+			}
+			v := make([]E, r.Len())
+			for i := range v {
+				if r.Err() != nil {
+					break
+				}
+				v[i] = e.DecodeAny(r, d+1)
+			}
+			return v
+		},
+	}
+}
+
+// MapOf is `map<K, V>` from its key's and value's codecs (BAML map keys are
+// strings, enums or string literals: Go types whose kind is string).
+func MapOf[K ~string, V any](k *Codec[K], v *Codec[V]) *Codec[map[K]V] {
+	return &Codec[map[K]V]{
+		Type: func(p *Program) (any, error) {
+			key, err := k.Type(p)
+			if err != nil {
+				return nil, err
+			}
+			value, err := v.Type(p)
+			return map[string]any{"kind": "map", "key": key, "value": value}, err
+		},
+		Encode: func(w *Writer, m map[K]V, d int) {
+			w.Len(len(m))
+			for key, value := range m {
+				k.Encode(w, key, d+1)
+				v.Encode(w, value, d+1)
+			}
+		},
+		Decode: func(r *Reader, d int) map[K]V {
+			if !r.Enter(d) {
+				return nil
+			}
+			n := r.Len()
+			m := make(map[K]V, n)
+			for i := 0; i < n && r.Err() == nil; i++ {
+				key := k.Decode(r, d+1)
+				m[key] = v.Decode(r, d+1)
+			}
+			return m
+		},
+		EncodeAny: func(w *Writer, m map[K]V, d int) {
+			w.U8(TagMap)
+			w.Len(len(m))
+			for key, value := range m {
+				k.EncodeAny(w, key, d+1)
+				v.EncodeAny(w, value, d+1)
+			}
+		},
+		DecodeAny: func(r *Reader, d int) map[K]V {
+			if !r.Enter(d) || r.Tag(TagMap) != TagMap {
+				return nil
+			}
+			n := r.Len()
+			m := make(map[K]V, n)
+			for i := 0; i < n && r.Err() == nil; i++ {
+				key := k.DecodeAny(r, d+1)
+				m[key] = v.DecodeAny(r, d+1)
+			}
+			return m
+		},
+	}
+}
+
+// OptionalOf is `E?` from E's codec: a presence byte, then the value. Over
+// a nullable E (itself an optional) the presence byte is E's own.
+func OptionalOf[E any](e *Codec[E]) *Codec[*E] {
+	return &Codec[*E]{
+		Type: func(p *Program) (any, error) {
+			of, err := e.Type(p)
+			return map[string]any{"kind": "optional", "of": of}, err
+		},
+		Encode: func(w *Writer, v *E, d int) {
+			switch {
+			case v == nil:
+				w.Present(false)
+			case e.Nullable:
+				e.Encode(w, *v, d+1)
+			default:
+				w.Present(true)
+				e.Encode(w, *v, d+1)
+			}
+		},
+		Decode: func(r *Reader, d int) *E {
+			if e.Nullable {
+				mark := r.Mark()
+				if !r.Present() {
+					return nil
+				}
+				r.Reset(mark)
+			} else if !r.Present() {
+				return nil
+			}
+			x := e.Decode(r, d+1)
+			return &x
+		},
+		EncodeAny: func(w *Writer, v *E, d int) {
+			if v == nil {
+				w.U8(TagNull)
+				return
+			}
+			e.EncodeAny(w, *v, d+1)
+		},
+		DecodeAny: func(r *Reader, d int) *E {
+			if r.PeekTag() == TagNull {
+				r.Tag(TagNull)
+				return nil
+			}
+			x := e.DecodeAny(r, d+1)
+			return &x
+		},
+		Nullable: true,
+	}
+}
+
+// ---------------------------------------------------------------- CodecFor
+
+var codecs sync.Map // reflect.Type → *Codec[T] (or error)
+
+type codecErr struct{ err error }
+
+// CodecFor is the codec of the Go type T, built once per type: a generated
+// class, enum or union through its BAMLCodec method; a built-in type; or a
+// composite type (a slice, a map with string keys, a pointer) built from
+// its parts. An interface type, or a Go type with no BAML form, has none.
+func CodecFor[T any]() (*Codec[T], error) {
+	t := reflect.TypeFor[T]()
+	if c, ok := codecs.Load(t); ok {
+		if e, failed := c.(codecErr); failed {
+			return nil, e.err
+		}
+		return c.(*Codec[T]), nil
+	}
+	c, err := buildCodec[T]()
+	if err != nil {
+		codecs.Store(t, codecErr{err})
+		return nil, err
+	}
+	codecs.Store(t, c)
+	return c, nil
+}
+
+func buildCodec[T any]() (*Codec[T], error) {
+	var zero T
+	if g, ok := any(zero).(NativeCodec[T]); ok {
+		return g.BAMLCodec()
+	}
+	var c any
+	switch any(zero).(type) {
+	case int64:
+		c = IntCodec
+	case float64:
+		c = FloatCodec
+	case string:
+		c = StringCodec
+	case bool:
+		c = BoolCodec
+	case []byte:
+		c = BytesCodec
+	case *big.Int:
+		c = BigintCodec
+	case int:
+		c = intCodec[int]()
+	case int8:
+		c = intCodec[int8]()
+	case int16:
+		c = intCodec[int16]()
+	case int32:
+		c = intCodec[int32]()
+	case uint:
+		c = intCodec[uint]()
+	case uint8:
+		c = intCodec[uint8]()
+	case uint16:
+		c = intCodec[uint16]()
+	case uint32:
+		c = intCodec[uint32]()
+	case uint64:
+		c = intCodec[uint64]()
+	case float32:
+		c = float32Codec
+	// The composite types used most, without reflection.
+	case []int64:
+		c = ListOf(IntCodec)
+	case []string:
+		c = ListOf(StringCodec)
+	case []float64:
+		c = ListOf(FloatCodec)
+	case []bool:
+		c = ListOf(BoolCodec)
+	case map[string]string:
+		c = MapOf(StringCodec, StringCodec)
+	case map[string]int64:
+		c = MapOf(StringCodec, IntCodec)
+	case *int64:
+		c = OptionalOf(IntCodec)
+	case *string:
+		c = OptionalOf(StringCodec)
+	}
+	if c != nil {
+		return c.(*Codec[T]), nil
+	}
+	e, err := reflectCodec(reflect.TypeFor[T](), 0)
+	if err != nil {
+		return nil, err
+	}
+	return &Codec[T]{
+		Type:      e.typ,
+		Encode:    func(w *Writer, v T, d int) { e.encode(w, v, d) },
+		Decode:    func(r *Reader, d int) T { return e.decode(r, d).(T) },
+		EncodeAny: func(w *Writer, v T, d int) { e.encodeAny(w, v, d) },
+		DecodeAny: func(r *Reader, d int) T { return e.decodeAny(r, d).(T) },
+		Nullable:  e.nullable,
+	}, nil
+}
+
+// reflectCodec builds the codec of a type CodecFor has no static case for.
+func reflectCodec(t reflect.Type, depth int) (*erased, error) {
+	if depth > 64 {
+		return nil, fmt.Errorf("Go type %s is nested too deeply for a BAML type", t)
+	}
+	if c, ok := codecs.Load(t); ok {
+		if e, failed := c.(codecErr); failed {
+			return nil, e.err
+		}
+		if er, ok := c.(eraser); ok {
+			return er.erase(), nil
+		}
+	}
+	// A generated type: its BAMLCodec method.
+	if m, ok := t.MethodByName("BAMLCodec"); ok && m.Type.NumIn() == 1 && m.Type.NumOut() == 2 {
+		out := m.Func.Call([]reflect.Value{reflect.Zero(t)})
+		if err, _ := out[1].Interface().(error); err != nil {
+			return nil, err
+		}
+		if er, ok := out[0].Interface().(eraser); ok {
+			return er.erase(), nil
+		}
+	}
+	switch t.Kind() {
+	case reflect.Interface:
+		return nil, fmt.Errorf("unsupported Go type token %s: an interface type has no BAML type (state the type argument)", t)
+	case reflect.Int64, reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return convertCodec(t, reflect.TypeFor[int64](), IntCodec.erase()), nil
+	case reflect.Float64, reflect.Float32:
+		return convertCodec(t, reflect.TypeFor[float64](), FloatCodec.erase()), nil
+	case reflect.String:
+		return convertCodec(t, reflect.TypeFor[string](), StringCodec.erase()), nil
+	case reflect.Bool:
+		return convertCodec(t, reflect.TypeFor[bool](), BoolCodec.erase()), nil
+	case reflect.Slice:
+		if t.Elem().Kind() == reflect.Uint8 {
+			return convertCodec(t, reflect.TypeFor[[]byte](), BytesCodec.erase()), nil
+		}
+		e, err := reflectCodec(t.Elem(), depth+1)
+		if err != nil {
+			return nil, err
+		}
+		return reflectList(t, e), nil
+	case reflect.Map:
+		if t.Key().Kind() != reflect.String {
+			return nil, fmt.Errorf("unsupported Go type token %s: BAML map keys are strings", t)
+		}
+		k, err := reflectCodec(t.Key(), depth+1)
+		if err != nil {
+			return nil, err
+		}
+		v, err := reflectCodec(t.Elem(), depth+1)
+		if err != nil {
+			return nil, err
+		}
+		return reflectMap(t, k, v), nil
+	case reflect.Pointer:
+		if t == reflect.TypeFor[*big.Int]() {
+			return BigintCodec.erase(), nil
+		}
+		e, err := reflectCodec(t.Elem(), depth+1)
+		if err != nil {
+			return nil, err
+		}
+		return reflectOptional(t, e), nil
+	}
+	return nil, fmt.Errorf("unsupported Go type token %s: it has no BAML type", t)
+}
+
+// convertCodec is base's codec for a Go type of the same kind (a named
+// string or integer type).
+func convertCodec(t, base reflect.Type, b *erased) *erased {
+	if t == base {
+		return b
+	}
+	to := func(v any) any { return reflect.ValueOf(v).Convert(base).Interface() }
+	from := func(v any) any { return reflect.ValueOf(v).Convert(t).Interface() }
+	return &erased{
+		typ:       b.typ,
+		encode:    func(w *Writer, v any, d int) { b.encode(w, to(v), d) },
+		decode:    func(r *Reader, d int) any { return from(b.decode(r, d)) },
+		encodeAny: func(w *Writer, v any, d int) { b.encodeAny(w, to(v), d) },
+		decodeAny: func(r *Reader, d int) any { return from(b.decodeAny(r, d)) },
+	}
+}
+
+func reflectList(t reflect.Type, e *erased) *erased {
+	read := func(r *Reader, d int, item func(*Reader, int) any) any {
+		if !r.Enter(d) {
+			return reflect.Zero(t).Interface()
+		}
+		n := r.Len()
+		v := reflect.MakeSlice(t, n, n)
+		for i := 0; i < n && r.Err() == nil; i++ {
+			if x := item(r, d+1); x != nil {
+				v.Index(i).Set(reflect.ValueOf(x))
+			}
+		}
+		return v.Interface()
+	}
+	return &erased{
+		typ: func(p *Program) (any, error) {
+			of, err := e.typ(p)
+			return map[string]any{"kind": "list", "of": of}, err
+		},
+		encode: func(w *Writer, v any, d int) {
+			s := reflect.ValueOf(v)
+			w.Len(s.Len())
+			for i := 0; i < s.Len(); i++ {
+				e.encode(w, s.Index(i).Interface(), d+1)
+			}
+		},
+		decode: func(r *Reader, d int) any { return read(r, d, e.decode) },
+		encodeAny: func(w *Writer, v any, d int) {
+			s := reflect.ValueOf(v)
+			w.U8(TagList)
+			w.Len(s.Len())
+			for i := 0; i < s.Len(); i++ {
+				e.encodeAny(w, s.Index(i).Interface(), d+1)
+			}
+		},
+		decodeAny: func(r *Reader, d int) any {
+			if r.Tag(TagList) != TagList {
+				return reflect.Zero(t).Interface()
+			}
+			return read(r, d, e.decodeAny)
+		},
+	}
+}
+
+func reflectMap(t reflect.Type, k, e *erased) *erased {
+	read := func(r *Reader, d int, key, item func(*Reader, int) any) any {
+		if !r.Enter(d) {
+			return reflect.Zero(t).Interface()
+		}
+		n := r.Len()
+		m := reflect.MakeMapWithSize(t, n)
+		for i := 0; i < n && r.Err() == nil; i++ {
+			kv, x := key(r, d+1), item(r, d+1)
+			if kv != nil && x != nil {
+				m.SetMapIndex(reflect.ValueOf(kv), reflect.ValueOf(x))
+			}
+		}
+		return m.Interface()
+	}
+	return &erased{
+		typ: func(p *Program) (any, error) {
+			key, err := k.typ(p)
+			if err != nil {
+				return nil, err
+			}
+			value, err := e.typ(p)
+			return map[string]any{"kind": "map", "key": key, "value": value}, err
+		},
+		encode: func(w *Writer, v any, d int) {
+			m := reflect.ValueOf(v)
+			w.Len(m.Len())
+			for it := m.MapRange(); it.Next(); {
+				k.encode(w, it.Key().Interface(), d+1)
+				e.encode(w, it.Value().Interface(), d+1)
+			}
+		},
+		decode: func(r *Reader, d int) any { return read(r, d, k.decode, e.decode) },
+		encodeAny: func(w *Writer, v any, d int) {
+			m := reflect.ValueOf(v)
+			w.U8(TagMap)
+			w.Len(m.Len())
+			for it := m.MapRange(); it.Next(); {
+				k.encodeAny(w, it.Key().Interface(), d+1)
+				e.encodeAny(w, it.Value().Interface(), d+1)
+			}
+		},
+		decodeAny: func(r *Reader, d int) any {
+			if r.Tag(TagMap) != TagMap {
+				return reflect.Zero(t).Interface()
+			}
+			return read(r, d, k.decodeAny, e.decodeAny)
+		},
+	}
+}
+
+func reflectOptional(t reflect.Type, e *erased) *erased {
+	wrap := func(x any) any {
+		p := reflect.New(t.Elem())
+		if x != nil {
+			p.Elem().Set(reflect.ValueOf(x))
+		}
+		return p.Interface()
+	}
+	return &erased{
+		typ: func(p *Program) (any, error) {
+			of, err := e.typ(p)
+			return map[string]any{"kind": "optional", "of": of}, err
+		},
+		encode: func(w *Writer, v any, d int) {
+			p := reflect.ValueOf(v)
+			switch {
+			case p.IsNil():
+				w.Present(false)
+			case e.nullable:
+				e.encode(w, p.Elem().Interface(), d+1)
+			default:
+				w.Present(true)
+				e.encode(w, p.Elem().Interface(), d+1)
+			}
+		},
+		decode: func(r *Reader, d int) any {
+			if e.nullable {
+				mark := r.Mark()
+				if !r.Present() {
+					return reflect.Zero(t).Interface()
+				}
+				r.Reset(mark)
+			} else if !r.Present() {
+				return reflect.Zero(t).Interface()
+			}
+			return wrap(e.decode(r, d+1))
+		},
+		encodeAny: func(w *Writer, v any, d int) {
+			p := reflect.ValueOf(v)
+			if p.IsNil() {
+				w.U8(TagNull)
+				return
+			}
+			e.encodeAny(w, p.Elem().Interface(), d+1)
+		},
+		decodeAny: func(r *Reader, d int) any {
+			if r.PeekTag() == TagNull {
+				r.Tag(TagNull)
+				return reflect.Zero(t).Interface()
+			}
+			return wrap(e.decodeAny(r, d+1))
+		},
+		nullable: true,
+	}
+}
+
+// ---------------------------------------------------------------- generated types
+
+// ClassType is the type of class slot (manifest index) of p with the type
+// arguments args (a generic class's), as `describe` writes it.
+func ClassType(p *Program, slot int, args ...func(*Program) (any, error)) (any, error) {
+	return namedType(p, slot, "class", args)
+}
+
+// EnumType is the type of enum slot of p.
+func EnumType(p *Program, slot int) (any, error) { return namedType(p, slot, "enum", nil) }
+
+func namedType(p *Program, slot int, kind string, args []func(*Program) (any, error)) (any, error) {
+	if !p.ready() {
+		if err := p.ensure(); err != nil {
+			return nil, err
+		}
+	}
+	if slot < 0 || slot >= len(p.typeIDs) || p.typeIDs[slot] == ^uint32(0) {
+		name := "?"
+		if slot >= 0 && slot < len(p.m.Types) {
+			name = p.m.Types[slot].Name
+		}
+		return nil, fmt.Errorf("type %s is not in the BAML library", name)
+	}
+	j := map[string]any{"kind": kind, "id": p.typeIDs[slot]}
+	if len(args) > 0 {
+		list := make([]any, len(args))
+		for i, a := range args {
+			v, err := a(p)
+			if err != nil {
+				return nil, err
+			}
+			list[i] = v
+		}
+		j["args"] = list
+	}
+	return j, nil
+}
+
+// ---------------------------------------------------------------- unions with type-parameter arms
+
+// UnionArm is one arm of a union whose arms include a type parameter
+// (`T | string`, Go `any`).
+type UnionArm struct {
+	typ    func(*Program) (any, error)
+	is     func(v any) bool
+	encode func(w *Writer, v any, d int)
+	decode func(r *Reader, d int) any
+	encAny func(w *Writer, v any, d int)
+}
+
+// Arm is the arm of codec c: a value is this arm's when it is a Go T.
+func Arm[T any](c *Codec[T]) UnionArm {
+	return UnionArm{
+		typ:    c.Type,
+		is:     func(v any) bool { _, ok := v.(T); return ok },
+		encode: func(w *Writer, v any, d int) { c.Encode(w, v.(T), d) },
+		decode: func(r *Reader, d int) any { return c.Decode(r, d) },
+		encAny: func(w *Writer, v any, d int) { c.EncodeAny(w, v.(T), d) },
+	}
+}
+
+// UnionOf is the codec of a union whose arms include a type parameter, for
+// the type arguments its arms were built with. The library lays a union out
+// flat for each instantiation (crate README, "Unions and optionals"), so
+// the member numbers are found once here, from the arms' types: nested
+// unions inline, `null` and optionals make the whole union nullable,
+// repeats go (the first stays), the member number is the position in what
+// is left. An arm whose type is itself a union, an optional, `null` or
+// `unknown` for this instantiation is refused: its values would need more
+// than one member number.
+//
+// The typed form is then: a presence byte when nullable; no member number
+// when one member is left; otherwise the member number (tag 16 from the
+// host, a plain u32 from the library) and the member's typed form.
+func UnionOf(p *Program, nullable bool, arms ...UnionArm) (*Codec[any], error) {
+	type member struct {
+		key string
+		arm int
+	}
+	var members []member
+	armMember := make([]int, len(arms))
+	for i, a := range arms {
+		raw, err := a.typ(p)
+		if err != nil {
+			return nil, err
+		}
+		text, _ := json.Marshal(raw)
+		n := new(TypeNode)
+		if err := json.Unmarshal(text, n); err != nil {
+			return nil, err
+		}
+		switch n.Kind {
+		case "union", "optional", "null", "unknown":
+			return nil, fmt.Errorf("a union arm instantiated as %s cannot be told apart from the other arms natively", n.canonicalKey(p))
+		}
+		k := flatKey(n)
+		armMember[i] = -1
+		for j, m := range members {
+			if m.key == k {
+				armMember[i] = j
+			}
+		}
+		if armMember[i] < 0 {
+			armMember[i] = len(members)
+			members = append(members, member{k, i})
+		}
+	}
+	types := make([]func(*Program) (any, error), len(members))
+	for j, m := range members {
+		types[j] = arms[m.arm].typ
+	}
+	one := len(members) == 1
+	pick := func(w *Writer, v any) int {
+		for i, a := range arms {
+			if a.is(v) {
+				return i
+			}
+		}
+		w.FailMismatch("a Go %T is none of the union's members", v)
+		return -1
+	}
+	return &Codec[any]{
+		Type: func(p *Program) (any, error) {
+			list := make([]any, len(types))
+			for j, t := range types {
+				v, err := t(p)
+				if err != nil {
+					return nil, err
+				}
+				list[j] = v
+			}
+			var u any = map[string]any{"kind": "union", "members": list}
+			if one {
+				u = list[0]
+			}
+			if nullable {
+				u = map[string]any{"kind": "optional", "of": u}
+			}
+			return u, nil
+		},
+		Encode: func(w *Writer, v any, d int) {
+			if nullable {
+				w.Present(v != nil)
+				if v == nil {
+					return
+				}
+			}
+			i := pick(w, v)
+			if i < 0 {
+				return
+			}
+			if !one {
+				w.U8(TagMember)
+				w.U32(uint32(armMember[i]))
+			}
+			arms[i].encode(w, v, d+1)
+		},
+		Decode: func(r *Reader, d int) any {
+			if nullable && !r.Present() {
+				return nil
+			}
+			j := 0
+			if !one {
+				j = int(r.U32())
+				if r.Err() != nil {
+					return nil
+				}
+				if j >= len(members) {
+					r.Failf("union member %d out of range", j)
+					return nil
+				}
+			}
+			return arms[members[j].arm].decode(r, d+1)
+		},
+		EncodeAny: func(w *Writer, v any, d int) {
+			if v == nil {
+				w.U8(TagNull)
+				return
+			}
+			if i := pick(w, v); i >= 0 {
+				arms[i].encAny(w, v, d+1)
+			}
+		},
+		DecodeAny: func(r *Reader, d int) any { return r.Any(d) },
+		Nullable:  nullable,
+	}, nil
+}
+
+// ---------------------------------------------------------------- calls
+
+// Builder collects what a generated call's codecs need: the first error,
+// and the type arguments the call states (a generic function's).
+type Builder struct {
+	p        *Program
+	err      error
+	typeArgs []func(*Program) (any, error)
+	stated   bool
+}
+
+// Program is the program the codecs are built for.
+func (b *Builder) Program() *Program { return b.p }
+
+// Fail records err (the first one counts).
+func (b *Builder) Fail(err error) {
+	if b.err == nil && err != nil {
+		b.err = err
+	}
+}
+
+// Get is T's codec (CodecFor), the error recorded in b.
+func Get[T any](b *Builder) *Codec[T] {
+	c, err := CodecFor[T]()
+	if err != nil {
+		b.Fail(err)
+		var zero T
+		return failingCodec[T](err, zero)
+	}
+	return c
+}
+
+// Must is c, or a codec that fails, err recorded in b.
+func Must[T any](b *Builder, c *Codec[T], err error) *Codec[T] {
+	if err != nil {
+		b.Fail(err)
+		var zero T
+		return failingCodec[T](err, zero)
+	}
+	return c
+}
+
+func failingCodec[T any](err error, zero T) *Codec[T] {
+	return &Codec[T]{
+		Type:      func(*Program) (any, error) { return nil, err },
+		Encode:    func(w *Writer, _ T, _ int) { w.Fail(err) },
+		Decode:    func(r *Reader, _ int) T { r.Fail(err); return zero },
+		EncodeAny: func(w *Writer, _ T, _ int) { w.Fail(err) },
+		DecodeAny: func(r *Reader, _ int) T { r.Fail(err); return zero },
+	}
+}
+
+// Unknown stands for a type parameter the call does not state (a static
+// method of a generic class takes the class's parameters first even when it
+// does not use them).
+var Unknown = kind("unknown")
+
+// TypeArgs states the call's type arguments, in the order `describe` lists
+// the function's type parameters (a method's class's first).
+func (b *Builder) TypeArgs(args ...func(*Program) (any, error)) {
+	b.typeArgs = args
+	b.stated = true
+}
+
+// Instance is the function a prepared call runs: an exported function, or
+// the derived function of a generic one for the type arguments stated.
+type Instance struct {
+	id      uint64
+	mayWait bool
+	discard func(uint32, []byte)
+}
+
+type prepareKey struct {
+	fn    int
+	codec reflect.Type
+}
+
+type prepared struct {
+	lib      *Library // the library the instance belongs to
+	codecs   any
+	instance *Instance
+	err      error
+}
+
+// Prepare returns the codecs build makes for a call of function fn
+// (manifest index) and the function to run: fn itself, or for a generic
+// function its instance for the type arguments build states. Both are made
+// once per function and codec type (a generic function's codec type names
+// its type arguments), so a call costs one lookup.
+func Prepare[C any](p *Program, fn int, build func(b *Builder) *C) (*C, *Instance, error) {
+	key := prepareKey{fn, reflect.TypeFor[C]()}
+	if v, ok := p.prepared.Load(key); ok && v.(*prepared).lib == p.lib {
+		e := v.(*prepared)
+		if e.err != nil {
+			return nil, nil, e.err
+		}
+		return e.codecs.(*C), e.instance, nil
+	}
+	if !p.ready() {
+		if err := p.ensure(); err != nil {
+			return nil, nil, err
+		}
+	}
+	e := &prepared{lib: p.lib}
+	b := &Builder{p: p}
+	c := build(b)
+	e.codecs = c
+	e.instance, e.err = p.instance(fn, b)
+	if e.err == nil {
+		e.err = b.err
+	}
+	p.prepared.Store(key, e)
+	if e.err != nil {
+		return nil, nil, e.err
+	}
+	return c, e.instance, nil
+}
+
+func (p *Program) instance(fn int, b *Builder) (*Instance, error) {
+	if fn < 0 || fn >= len(p.funcs) {
+		return nil, fmt.Errorf("function index %d out of range", fn)
+	}
+	slot := &p.funcs[fn]
+	if slot.err != nil {
+		return nil, slot.err
+	}
+	fd := &p.lib.desc.Functions[slot.id]
+	if fd.TypeParams == 0 {
+		return &Instance{id: uint64(slot.id), mayWait: slot.mayWait, discard: slot.discard}, nil
+	}
+	if !b.stated || len(b.typeArgs) != fd.TypeParams {
+		return nil, fmt.Errorf("%s takes %d type arguments, %d were stated", fd.Name, fd.TypeParams, len(b.typeArgs))
+	}
+	args := make([]any, len(b.typeArgs))
+	for i, t := range b.typeArgs {
+		j, err := t(p)
+		if err != nil {
+			name := fmt.Sprint(i)
+			if i < len(fd.TypeParamNames) {
+				name = fd.TypeParamNames[i]
+			}
+			return nil, p.invalidArgument(fmt.Sprintf("type argument %s of %s: %v", name, fd.Name, err))
+		}
+		args[i] = j
+	}
+	raw, err := json.Marshal(args)
+	if err != nil {
+		return nil, err
+	}
+	d, err := p.instantiate(fd.ID, raw)
+	var refused *NotInstantiableError
+	if errors.As(err, &refused) {
+		return nil, p.invalidArgument(refused.Message)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &Instance{id: d.id, mayWait: d.desc.MayWait, discard: d.discard}, nil
+}
+
+// BeginInstance starts a call of a prepared function (see Prepare), as
+// Begin does for an exported one.
+func (p *Program) BeginInstance(ctx context.Context, in *Instance, timeout time.Duration, cancel ...any) (*Call, error) {
+	if ctx == nil {
+		return nil, errors.New("BAML call: nil context")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	c := p.newCall(ctx, timeout)
+	c.kind, c.target, c.mayWait = targetExport, in.id, in.mayWait
+	c.discard = in.discard
+	if err := c.cancelTokens(cancel); err != nil {
+		c.release()
+		return nil, err
+	}
+	return c, nil
+}
+
+// ---------------------------------------------------------------- helpers for generated codecs
+
+// CheckDepth fails w when a value is nested deeper than the library takes.
+func CheckDepth(w *Writer, d int) bool {
+	if d >= MaxDepth {
+		w.Failf("value is nested deeper than %d levels", MaxDepth)
+		return false
+	}
+	return true
+}
+

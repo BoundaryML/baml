@@ -1,0 +1,147 @@
+package bamllib
+
+import (
+	"math/big"
+	"reflect"
+	"testing"
+)
+
+func roundTrip[T any](t *testing.T, c *Codec[T], v T) {
+	t.Helper()
+	var w Writer
+	c.Encode(&w, v, 0)
+	if err := w.Err(); err != nil {
+		t.Fatalf("encode %#v: %v", v, err)
+	}
+	r := NewReader(w.B, nil)
+	got := c.Decode(r, 0)
+	if err := r.Done(); err != nil {
+		t.Fatalf("decode %#v: %v", v, err)
+	}
+	if !reflect.DeepEqual(got, v) {
+		t.Fatalf("typed round trip: %#v, want %#v", got, v)
+	}
+	w = Writer{}
+	c.EncodeAny(&w, v, 0)
+	r = NewReader(w.B, nil)
+	got = c.DecodeAny(r, 0)
+	if err := r.Done(); err != nil {
+		t.Fatalf("decode self-describing %#v: %v", v, err)
+	}
+	if !reflect.DeepEqual(got, v) {
+		t.Fatalf("self-describing round trip: %#v, want %#v", got, v)
+	}
+}
+
+func must[T any](t *testing.T) *Codec[T] {
+	t.Helper()
+	c, err := CodecFor[T]()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+type myString string
+
+func TestBuiltInCodecs(t *testing.T) {
+	roundTrip(t, must[int64](t), 7)
+	roundTrip(t, must[string](t), "s")
+	roundTrip(t, must[float64](t), 2.5)
+	roundTrip(t, must[bool](t), true)
+	roundTrip(t, must[[]byte](t), []byte{1, 2})
+	roundTrip(t, must[*big.Int](t), big.NewInt(-3))
+	roundTrip(t, must[int](t), 9)
+	roundTrip(t, must[uint8](t), 200)
+	roundTrip(t, must[[]int64](t), []int64{1, 2, 3})
+	roundTrip(t, must[map[string]int64](t), map[string]int64{"a": 1})
+	five := int64(5)
+	roundTrip(t, must[*int64](t), &five)
+	roundTrip(t, must[*int64](t), nil)
+	// Built from reflect.Type, once per type.
+	roundTrip(t, must[[][]string](t), [][]string{{"a"}, {}})
+	roundTrip(t, must[map[string][]int32](t), map[string][]int32{"k": {1, -2}})
+	roundTrip(t, must[myString](t), "named")
+	s := "x"
+	roundTrip(t, must[**string](t), func() **string { p := &s; return &p }())
+}
+
+func TestCodecRefusals(t *testing.T) {
+	for _, f := range []func() error{
+		func() error { _, err := CodecFor[any](); return err },
+		func() error { _, err := CodecFor[error](); return err },
+		func() error { _, err := CodecFor[chan int](); return err },
+		func() error { _, err := CodecFor[map[int]string](); return err },
+		func() error { _, err := CodecFor[struct{ A int }](); return err },
+	} {
+		if f() == nil {
+			t.Fatal("a Go type with no BAML type got a codec")
+		}
+	}
+	var w Writer
+	must[uint8](t).Encode(&w, 255, 0)
+	r := NewReader(w.B, nil)
+	if must[int8](t).Decode(r, 0); r.Err() == nil {
+		t.Fatal("255 decoded as an int8")
+	}
+	w = Writer{}
+	if must[uint64](t).Encode(&w, 1<<63, 0); w.Err() == nil {
+		t.Fatal("1<<63 encoded as a BAML int")
+	}
+}
+
+// T? with a nullable T (T = int?) is one presence byte, as the library folds it.
+func TestOptionalOfNullableIsOnePresenceByte(t *testing.T) {
+	c := OptionalOf(OptionalOf(IntCodec))
+	five := int64(5)
+	pfive := &five
+	var w Writer
+	c.Encode(&w, &pfive, 0)
+	if len(w.B) != 1+8 {
+		t.Fatalf("T? over int? wrote %d bytes, want 9", len(w.B))
+	}
+	r := NewReader(w.B, nil)
+	got := c.Decode(r, 0)
+	if r.Done() != nil || got == nil || *got == nil || **got != 5 {
+		t.Fatalf("decoded %v (%v)", got, r.Err())
+	}
+}
+
+func TestUnionWithATypeParameterArm(t *testing.T) {
+	// T | string with T = int: two members, numbered in arm order.
+	u, err := UnionOf(nil, false, Arm(IntCodec), Arm(StringCodec))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []any{int64(4), "a"} {
+		var w Writer
+		u.Encode(&w, v, 0)
+		if w.B[0] != TagMember {
+			t.Fatalf("no member tag: %v", w.B)
+		}
+		// The library writes the member number without the tag.
+		r := NewReader(w.B[1:], nil)
+		if got := u.Decode(r, 0); r.Done() != nil || got != v {
+			t.Fatalf("%v: decoded %v (%v)", v, got, r.Err())
+		}
+	}
+	var w Writer
+	u.Encode(&w, 2.5, 0)
+	if w.Err() == nil {
+		t.Fatal("a float went into int | string")
+	}
+	// T = string: the repeat goes, and one member is left: no member number.
+	one, err := UnionOf(nil, false, Arm(StringCodec), Arm(StringCodec))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w = Writer{}
+	one.Encode(&w, "s", 0)
+	if r := NewReader(w.B, nil); one.Decode(r, 0) != "s" || r.Done() != nil {
+		t.Fatalf("collapsed union: %v", w.B)
+	}
+	// T = int?: refused.
+	if _, err := UnionOf(nil, false, Arm(OptionalOf(IntCodec)), Arm(StringCodec)); err == nil {
+		t.Fatal("an optional arm was accepted")
+	}
+}
