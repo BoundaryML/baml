@@ -4,7 +4,7 @@ use crate::{CodegenTypeError, Ty};
 
 pub type SymbolPool = std::collections::HashMap<super::Name, Symbol>;
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Symbol {
     Function(Function),
     Class(Class),
@@ -13,7 +13,7 @@ pub enum Symbol {
 }
 
 /// Where the symbol was defined in user BAML source.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Origin {
     /// Path of the defining `.baml` file, relative to the
     /// `baml_src/` root. Same string form as keys in
@@ -25,7 +25,7 @@ pub struct Origin {
     pub span_start: u32,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Function {
     pub name: baml_base::Name,
     /// `TypeVar`s declared on this function. Empty for non-generic functions.
@@ -52,7 +52,7 @@ pub struct Function {
     pub origin: Origin,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct FunctionArgument {
     pub name: baml_base::Name,
     pub docstring: Option<String>,
@@ -80,7 +80,7 @@ pub enum DefaultLiteral {
     EmptyMap,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Class {
     pub name: super::Name,
     /// `TypeVar`s declared on this class. Empty for non-generic classes.
@@ -109,7 +109,7 @@ pub struct Class {
     pub origin: Origin,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ClassProperty {
     pub name: baml_base::Name,
     pub docstring: Option<String>,
@@ -123,7 +123,7 @@ pub struct ClassProperty {
     pub json_fallback: bool,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Enum {
     pub name: super::Name,
     pub docstring: Option<String>,
@@ -131,7 +131,7 @@ pub struct Enum {
     pub origin: Origin,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct EnumVariant {
     pub name: baml_base::Name,
     pub docstring: Option<String>,
@@ -140,7 +140,7 @@ pub struct EnumVariant {
     pub json_rename: Option<String>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TypeAlias {
     pub name: super::Name,
     pub resolves_to: super::Ty,

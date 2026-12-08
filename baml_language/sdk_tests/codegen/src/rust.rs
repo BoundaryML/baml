@@ -93,6 +93,7 @@ const TEST_MODS: &[(&str, &str, Gate)] = &[
     // erase `throws`).
     ("function_calls", "test_same_named_throws.rs", Gate::Now),
     ("function_calls", "test_methods_on_classes.rs", Gate::Now),
+    ("function_calls", "test_pinned_projection.rs", Gate::Now),
     (
         "function_calls",
         "test_optional_args.rs",

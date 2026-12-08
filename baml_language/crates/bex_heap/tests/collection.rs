@@ -872,8 +872,11 @@ fn interface_owner_and_default_bodies_are_traced_and_forwarded() {
         path: bex_vm_types::types::LocalName::new(Vec::new(), Name::new("GraftIface")),
         structural_default: Some(bex_vm_types::types::StructuralDefault {
             kind: baml_type::StructuralInterface::ToString,
-            function: bex_vm_types::ObjectIndex::from_raw(0),
-            function_ptr: structural_ptr,
+            methods: vec![(
+                Name::new("to_string"),
+                bex_vm_types::ObjectIndex::from_raw(0),
+            )],
+            method_ptrs: vec![(Name::new("to_string"), structural_ptr)],
         }),
         type_tag: baml_type::typetag::TypeTag::fresh_dynamic(),
         args: Vec::new(),
@@ -921,8 +924,12 @@ fn interface_owner_and_default_bodies_are_traced_and_forwarded() {
     assert!(matches!(unsafe { iface.owner.get() }, Object::Package(_)));
     assert_eq!(iface.methods[0].default_fn, expected_body);
     assert_eq!(
-        iface.structural_default.as_ref().unwrap().function_ptr,
-        expected_structural
+        iface
+            .structural_default
+            .as_ref()
+            .unwrap()
+            .method_ptr("to_string"),
+        Some(expected_structural)
     );
     let Object::String(structural) = (unsafe { expected_structural.get() }) else {
         panic!("structural body was not forwarded")

@@ -1459,12 +1459,12 @@ fn cancel_sleeping_call() {
     assert_eq!(h.cancel(res.call), UNKNOWN_CALL);
 }
 
-/// The cancel-before-start path made certain: one worker, kept busy by a
-/// call that only computes, so the cancelled call cannot start before the
-/// cancel.
+/// A cancel with the only worker busy computing (the scheduler preempts the
+/// computation, so the cancelled call may start before the cancel or not;
+/// `deadline_and_cancel_before_start` makes the before-start path certain).
 #[cfg(target_arch = "aarch64")]
 #[test]
-fn cancel_before_start_with_a_busy_worker() {
+fn cancel_with_a_busy_worker() {
     let h = Host::load_with(&pack("lib_one_worker", "library.baml"), true, 1, 0);
     let busy = h.call("spin", &int_arg(200_000_000));
     let c = h.call("nap", &int_arg(60_000));
@@ -2070,23 +2070,55 @@ fn events_with_several_readers_and_their_order() {
     h.shutdown();
 }
 
-/// A deadline that passes before the call starts ends it `TimedOut`; one that
-/// passes while it computes does not.
+/// One worker, busy computing: the scheduler preempts the computation after
+/// its time slice, so the pump starts the next call and it finishes first.
+/// A deadline that passes while a call computes does not end it.
 #[cfg(target_arch = "aarch64")]
 #[test]
-fn deadline_before_start_with_a_busy_worker() {
+fn a_busy_worker_is_preempted_for_the_next_call() {
     let h = Host::load_with(&pack("lib_one_worker_dl", "library.baml"), true, 1, 0);
-    // The only worker computes past its own deadline; the pump (a task on
-    // the same worker) cannot even start the next call meanwhile.
     let n = 600_000_000;
     let busy = h.call_t("spin", &int_arg(n), 20);
     thread::sleep(Duration::from_millis(100));
-    let c = h.call_t("echo_int", &int_arg(1), 1);
-    assert_eq!(h.wait(c, Duration::from_secs(120)).0, TIMED_OUT);
+    let c = h.call("echo_int", &int_arg(1));
+    assert_eq!(h.wait(c, Duration::from_secs(120)), (RETURNED, i64b(1)));
+    assert!(
+        !h.done.lock().unwrap().contains_key(&busy),
+        "the computation ended before the next call did"
+    );
     assert_eq!(
         h.wait(busy, Duration::from_secs(120)),
         (RETURNED, i64b(spin_value(n)))
     );
+    assert_eq!(h.stats()["deadlines"], 0);
+    h.shutdown();
+}
+
+/// A deadline or a cancel that comes before the call starts ends it with
+/// that status, without running it (each call waits 300 ms on its worker
+/// before it starts, `BAML_LIB_DEBUG_DELAY_START_US`).
+#[cfg(all(target_arch = "aarch64", debug_assertions))]
+#[test]
+fn deadline_and_cancel_before_start() {
+    run_child_test(
+        "child_before_start",
+        &[("BAML_LIB_DEBUG_DELAY_START_US", "300000")],
+    );
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+#[ignore = "run by deadline_and_cancel_before_start"]
+fn child_before_start() {
+    if !in_child() {
+        return;
+    }
+    let h = Host::load(&pack("lib_before_start", "library.baml"), true);
+    let timed = h.call_t("echo_int", &int_arg(1), 50);
+    let cancelled = h.call("nap", &int_arg(60_000));
+    assert_eq!(h.cancel(cancelled), OK);
+    assert_eq!(h.wait(timed, Duration::from_secs(30)).0, TIMED_OUT);
+    assert_eq!(h.wait(cancelled, Duration::from_secs(30)).0, CANCELLED);
     assert_eq!(h.stats()["deadlines"], 0);
     h.shutdown();
 }

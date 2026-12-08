@@ -917,6 +917,7 @@ impl Relocator<'_> {
                     .map(|(n, f)| (n.clone(), self.func(*f)))
                     .collect(),
                 cleanup: c.cleanup.map(|f| self.func(f)),
+                json_omit_nulls: c.json_omit_nulls,
             }),
             LocalTypeDecl::Enum(e) => LocalTypeDecl::Enum(e.clone()),
             LocalTypeDecl::Interface(i) => LocalTypeDecl::Interface(LocalInterfaceDecl {
@@ -939,7 +940,7 @@ impl Relocator<'_> {
                 assoc: i
                     .assoc
                     .iter()
-                    .map(|(n, r)| (n.clone(), self.runtime_interface(r)))
+                    .map(|(n, r)| (n.clone(), r.as_ref().map(|r| self.runtime_interface(r))))
                     .collect(),
                 fields: i
                     .fields
@@ -966,7 +967,15 @@ impl Relocator<'_> {
                         default: m.default.map(|f| self.func(f)),
                     })
                     .collect(),
-                structural_default: i.structural_default.map(|(s, f)| (s, self.func(f))),
+                structural_default: i.structural_default.as_ref().map(|(s, methods)| {
+                    (
+                        *s,
+                        methods
+                            .iter()
+                            .map(|(m, f)| (m.clone(), self.func(*f)))
+                            .collect(),
+                    )
+                }),
             }),
             LocalTypeDecl::RecursiveTypeAlias { definition } => LocalTypeDecl::RecursiveTypeAlias {
                 definition: self.realized_ty(definition),
@@ -1132,6 +1141,7 @@ impl Relocator<'_> {
                 .collect(),
             display_param_types: sig.display_param_types.clone(),
             display_return_type: sig.display_return_type.clone(),
+            param_defaults: sig.param_defaults.clone(),
         }
     }
 

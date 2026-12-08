@@ -83,6 +83,9 @@ class Custom {
         function eq(self, other: Self) -> bool throws never {
             true
         }
+        function hash(self, state: baml.hash.Hasher) -> void throws never {
+            0.hash(state)
+        }
     }
 }
 
