@@ -393,8 +393,9 @@ function _lower_block(
         },
         let media: ai.content.Media => {
             let user_input = position == "user" || position == "tool_result";
-            match (media.media) {
-                let image: baml.media.Image => {
+            match (ai.internal.modality(media.media)) {
+                "image" => {
+                    let image = media.media;
                     if (!user_input && position != "system") {
                         throw _media_role_error("image", position);
                     }
@@ -412,7 +413,8 @@ function _lower_block(
                         detail: "auto",
                     }
                 },
-                let audio: baml.media.Audio => {
+                "audio" => {
+                    let audio = media.media;
                     if (!user_input) {
                         throw _media_role_error("audio", position);
                     }
@@ -436,7 +438,8 @@ function _lower_block(
                         },
                     }
                 },
-                let pdf: baml.media.Pdf => {
+                "pdf" => {
+                    let pdf = media.media;
                     if (!user_input) {
                         throw _media_role_error("PDF", position);
                     }
@@ -464,7 +467,8 @@ function _lower_block(
                         }
                     }
                 },
-                let video: baml.media.Video => {
+                _ => {
+                    let video = media.media;
                     throw ai.errors.InvalidRequest {
                         provider: "openai",
                         status_code: null,

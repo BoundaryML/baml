@@ -301,9 +301,10 @@ function evidence(p: Plan, preview: bool) -> baml.json.json {
                 parts.push({ "type": "input_text", "text": text.text });
             },
             let media: ai.content.Media => {
-                let image: baml.media.Image = media.media else {
+                if (media.kind() != "image") {
                     throw reject("Decisions only supports image media");
-                };
+                }
+                let image = media.media;
                 let resolved = if (preview) {
                     ai.wire.resolve_media_preview(image)
                 } else {

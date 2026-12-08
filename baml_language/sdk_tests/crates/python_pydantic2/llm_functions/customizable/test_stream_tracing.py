@@ -6,11 +6,32 @@ import pytest
 from replay_harness import replay_server
 
 
+ALLOWED_SYSTEM_CTX_KEYS = {
+    "baml.ctx.baml_version",
+    "baml.ctx.app_version",
+    "baml.ctx.os",
+    "baml.ctx.os_version",
+    "baml.ctx.os_distro",
+    "baml.ctx.architecture",
+    "baml.ctx.is_ci",
+    "baml.ctx.agent_harness",
+}
+
+
 def assert_metadata(actual, expected):
-    """Require native identity while comparing the complete authored context."""
+    """Require native identity and env metadata while comparing authored context."""
     version = actual.get("baml.ctx.baml_version")
     assert isinstance(version, str) and version
-    assert actual == {**expected, "baml.ctx.baml_version": version}
+    assert isinstance(actual.get("baml.ctx.os"), str) and actual["baml.ctx.os"]
+    assert (
+        isinstance(actual.get("baml.ctx.architecture"), str)
+        and actual["baml.ctx.architecture"]
+    )
+    assert isinstance(actual.get("baml.ctx.is_ci"), bool)
+    system = {k: v for k, v in actual.items() if k.startswith("baml.ctx.")}
+    assert set(system) <= ALLOWED_SYSTEM_CTX_KEYS, system
+    authored = {k: v for k, v in actual.items() if not k.startswith("baml.ctx.")}
+    assert authored == expected
 
 
 # SDK_PARITY_LINT(skip): Python stream lifetime/context regression

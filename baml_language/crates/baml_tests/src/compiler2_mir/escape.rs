@@ -210,13 +210,28 @@ fn fresh_array_built_and_read_is_thread_local() {
 function main() -> int {
   let xs = [1, 2];
   xs.push(3);
-  let total = 0;
-  for (let x in xs) { total += x; }
-  total + xs[0] + xs.length()
+  xs[0] + xs.length()
 }
 "#,
         "main",
         &[("xs", true)],
+    );
+}
+
+/// A `for` loop passes the array to `iter`, whose iterator holds it.
+#[test]
+fn iterated_array_is_shared() {
+    assert_locality(
+        r#"
+function main() -> int {
+  let xs = [1, 2];
+  let total = 0;
+  for (let x in xs) { total += x; }
+  total
+}
+"#,
+        "main",
+        &[("xs", false)],
     );
 }
 
@@ -665,7 +680,6 @@ fn escape_coverage() {
                     .filter_map(|block| match &block.terminator {
                         Some(Terminator::Call {
                             has_trace: false,
-                            argument_layout,
                             callee:
                                 Operand::Constant(
                                     Constant::Function(DeclRef::Source(callee))
@@ -677,10 +691,7 @@ fn escape_coverage() {
                             args,
                             ntypeargs,
                             ..
-                        }) if argument_layout
-                            .as_ref()
-                            .is_none_or(|layout| layout.0.iter().all(Option::is_none)) =>
-                        {
+                        }) => {
                             let values = args.get(*ntypeargs..).unwrap_or_default();
                             Some((
                                 *callee,
@@ -1240,9 +1251,7 @@ function build(n: int) -> int {
   let xs: int[] = [];
   let i = 0;
   while (i < n) { xs.push(i); i += 1; }
-  let total = 0;
-  for (let x in xs) { total += x; }
-  total + xs[0] + xs.length()
+  xs[0] + xs.length()
 }
 function walk(xs: int[]) -> int {
   let total = 0;
@@ -1266,12 +1275,10 @@ function walk(xs: int[]) -> int {
         "call_local baml.Array.push",
         "load_array_element_local",
         "container_len_local",
-        "array_iter_next_local",
     ] {
         assert!(build.contains(local), "`build` lacks {local}:\n{build}");
     }
     let walk = body("walk");
-    assert!(walk.contains("array_iter_next "), "{walk}");
     assert!(
         !walk.contains("_local"),
         "a parameter's array keeps its locks:\n{walk}"
@@ -1416,7 +1423,6 @@ function main() -> int {
         "store_array_element_local",
         "container_len_local",
         "call_local",
-        "array_iter_next",
     ] {
         assert!(
             !bytecode.contains(opcode),
@@ -1457,44 +1463,6 @@ function main() -> int {
         "main",
         &[("item", false), ("items", true)],
     );
-}
-
-#[test]
-fn observed_array_iterator_keeps_its_object() {
-    let source = r#"
-function observe(it: baml.iter.Iterator<Item = int, Error = never>) -> void {
-  it.next();
-}
-function observed(xs: int[]) -> int {
-  let it = xs.iter();
-  observe(it);
-  let total = 0;
-  for (let x in it) { total += x; }
-  total
-}
-"#;
-    let mut db = make_db();
-    let file = db.file("test.baml", source);
-    assert_no_diagnostic_errors(&db);
-    let loc = *file_functions(&db, file)
-        .iter()
-        .find(|&&loc| function_data(&db, loc).name.as_str() == "observed")
-        .unwrap();
-    let mir = lower_function(&db, loc, OptLevel::Two).as_ref().unwrap();
-    let MirFunctionKind::Bytecode(body) = &mir.kind else {
-        panic!("expected bytecode")
-    };
-    assert!(
-        escape::array_walks(&db, body, mir.arity)
-            .iter()
-            .all(|walk| !walk)
-    );
-    let bytecode = crate::engine::display_user_functions(&crate::engine::compile_source_with_opt(
-        source,
-        OptLevel::Two,
-    ));
-    assert!(!bytecode.contains("array_iter_next"), "{bytecode}");
-    assert!(bytecode.contains("virtual_call"), "{bytecode}");
 }
 
 #[test]

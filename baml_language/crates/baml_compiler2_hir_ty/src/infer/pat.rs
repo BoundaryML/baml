@@ -432,7 +432,7 @@ impl<'db> InferenceContext<'db> {
                         .map(|_| self.table.new_var_ty())
                         .collect(),
                 };
-                Some(Ty::intern(InferTy::Class(qtn, args.into())))
+                Some(crate::lower::class_ty(self.lang(), qtn, args))
             }
             Pattern::Or(alts) => {
                 let alts = alts.clone();
@@ -1120,6 +1120,11 @@ impl<'db> InferenceContext<'db> {
             {
                 true
             }
+            // Two interfaces: one class may implement both, so a value of
+            // one may be a value of the other.
+            (P::Interface(pat_qtn, ..), P::Interface(scrut_qtn, ..)) if pat_qtn != scrut_qtn => {
+                true
+            }
             _ => {
                 baml_type::normalize::is_subtype(&pat, &scrut, &self.facts)
                     || baml_type::normalize::is_subtype(&scrut, &pat, &self.facts)
@@ -1208,11 +1213,23 @@ impl<'db> InferenceContext<'db> {
                 } else {
                     DPat::or(alts, scrut_plain)
                 };
-                let matched =
-                    self.union_of(&claimed.iter().map(|&ty| ty.clone()).collect::<Vec<_>>());
+                // A member the pattern does not claim may still hold a value
+                // that passes the test (an interface beside the tested one,
+                // implemented by one class): the claimed members are then
+                // not every value that matched, and the pattern's type is.
+                let claims_every_match = members.iter().all(|member| {
+                    claimed.contains(&member) || self.provably_disjoint(member, pat_ty)
+                });
+                let matched_ty = if claims_every_match {
+                    let matched =
+                        self.union_of(&claimed.iter().map(|&ty| ty.clone()).collect::<Vec<_>>());
+                    self.narrow_to(&matched, pat_ty)
+                } else {
+                    pat_ty.clone()
+                };
                 return PatternOutcome {
                     dpat,
-                    matched_ty: self.narrow_to(&matched, pat_ty),
+                    matched_ty,
                     recorded_ty: None,
                     covers_type: false,
                     consumes_matched: true,
@@ -2255,7 +2272,6 @@ fn list_holding(ty: &Ty) -> Option<ListHolding> {
         | InferTy::Bool
         | InferTy::Null
         | InferTy::Uint8Array
-        | InferTy::Media(_)
         | InferTy::Literal(..)
         | InferTy::Class(..)
         | InferTy::Enum(_)

@@ -370,7 +370,7 @@ dependencies = [
 
 [[package]]
 name = "baml_bridge"
-version = "0.26.0"
+version = "0.28.0"
 dependencies = [
  "hex",
  "indexmap",
@@ -423,22 +423,19 @@ dependencies = [
  "baml_exec",
  "baml_fmt",
  "baml_ide",
- "baml_linker_types",
  "baml_lsp_server",
  "baml_parser",
  "baml_query_btel",
  "baml_release",
  "baml_sdkgen_types",
+ "baml_test_impact",
  "baml_tests",
- "baml_type",
  "baml_version",
  "bcs_api",
- "bex_cache",
  "bex_engine",
  "bex_events",
  "bex_project",
  "bex_vm_types",
- "borsh",
  "btel-core",
  "btel_bcs",
  "btel_file",
@@ -452,6 +449,7 @@ dependencies = [
  "hex",
  "indicatif",
  "insta",
+ "jiff",
  "libc",
  "libsui",
  "mimalloc",
@@ -578,7 +576,11 @@ dependencies = [
  "baml_db",
  "baml_parser",
  "baml_syntax",
+ "baml_test_impact",
+ "baml_type",
  "num-bigint",
+ "rayon",
+ "similar",
  "text-size",
 ]
 
@@ -679,10 +681,14 @@ dependencies = [
  "btel_types",
  "clap",
  "console",
+ "futures",
  "indexmap",
  "libc",
  "serde_json",
+ "signal-hook",
+ "signal-hook-tokio",
  "sys_native",
+ "sys_types",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
@@ -971,6 +977,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "baml_test_impact"
+version = "0.1.0"
+dependencies = [
+ "baml_base",
+ "baml_compiler2_ast",
+ "baml_compiler2_hir",
+ "baml_compiler2_hir_ty",
+ "baml_db",
+ "baml_parser",
+ "baml_syntax",
+ "baml_type",
+ "baml_version",
+ "insta",
+ "rustc-hash 2.1.2",
+ "serde",
+ "serde_json",
+ "text-size",
+ "wasm-bindgen",
+ "xxhash-rust",
+]
+
+[[package]]
 name = "baml_test_support"
 version = "0.0.0-beta"
 dependencies = [
@@ -1136,23 +1164,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a8241f3ebb85c056b509d4327ad0358fbbba6ffb340bf388f26350aeda225b1"
 
 [[package]]
-name = "bex_cache"
-version = "0.0.0-beta"
-dependencies = [
- "baml_base",
- "baml_env",
- "baml_linker_types",
- "baml_type",
- "baml_version",
- "bex_vm_types",
- "borsh",
- "reqwest",
- "rustls",
- "sha2 0.10.9",
- "tempfile",
-]
-
-[[package]]
 name = "bex_chunkedringbuffer"
 version = "0.0.0-beta"
 dependencies = [
@@ -1290,7 +1301,6 @@ dependencies = [
  "baml_test_support",
  "baml_type",
  "baml_version",
- "bex_cache",
  "bex_engine",
  "bex_external_types",
  "bex_heap",
@@ -4850,8 +4860,6 @@ dependencies = [
 [[package]]
 name = "libsui"
 version = "0.16.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3cd44dd0a322ec9fb05619e59067d1c767718238677369d9c5f004ea26a1184b"
 dependencies = [
  "image",
  "indexmap",
@@ -7304,7 +7312,6 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.2.17",
  "digest 0.10.7",
- "sha2-asm",
 ]
 
 [[package]]
@@ -7316,15 +7323,6 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.3.0",
  "digest 0.11.3",
-]
-
-[[package]]
-name = "sha2-asm"
-version = "0.6.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b845214d6175804686b2bd482bcffe96651bb2d1200742b712003504a2dac1ab"
-dependencies = [
- "cc",
 ]
 
 [[package]]
@@ -7343,6 +7341,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0fda2ff0d084019ba4d7c6f371c95d8fd75ce3524c3cb8fb653a3023f6323e64"
 
 [[package]]
+name = "signal-hook"
+version = "0.4.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "49f7447afd772ca79ad17ae0a3972a6b0df0cb4b80990fd82707593e9e012a74"
+dependencies = [
+ "cc",
+ "libc",
+ "signal-hook-registry",
+]
+
+[[package]]
 name = "signal-hook-registry"
 version = "1.4.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7350,6 +7359,18 @@ checksum = "c4db69cba1110affc0e9f7bcd48bbf87b3f4fc7c61fc9155afd4c469eb3d6c1b"
 dependencies = [
  "errno",
  "libc",
+]
+
+[[package]]
+name = "signal-hook-tokio"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e513e435a8898a0002270f29d0a708b7879708fb5c4d00e46983ca2d2d378cf0"
+dependencies = [
+ "futures-core",
+ "libc",
+ "signal-hook",
+ "tokio",
 ]
 
 [[package]]

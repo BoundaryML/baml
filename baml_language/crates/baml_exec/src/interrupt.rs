@@ -1,7 +1,9 @@
 // Termination signals become cancellation of the root call.
 //
 // SIGINT, SIGTERM and SIGHUP (Ctrl-C and Ctrl-Break on Windows) cancel the
-// host-owned token the root call was started with, so the program unwinds
+// host-owned token the root call was started with, unless an opted-in child
+// owns signal forwarding. Forwarded signals keep the root alive until the child
+// reports its own exit status. Otherwise, the program unwinds
 // through its `defer`s like any other cancellation. If the root call ends
 // cancelled, the host finishes engine shutdown and then dies by the same
 // signal, so the parent sees an ordinary signal death (shell status 128+n).
@@ -25,6 +27,7 @@ use std::sync::{
 };
 
 use bex_engine::CancellationToken;
+use sys_types::process_signals::Signal;
 
 /// What the first signal runs before it cancels the root call.
 pub type InterruptReport =
@@ -73,11 +76,22 @@ impl Interrupts {
             root_running: AtomicBool::new(true),
         });
         let mut signals = Signals::new()?;
+        let dispatcher = sys_types::process_signals::host_installed();
         let listener_token = token.clone();
         let listener_state = Arc::clone(&state);
         tokio::spawn(async move {
+            let _dispatcher = dispatcher;
             loop {
-                let signal = signals.recv().await;
+                let event = signals.recv().await;
+                let signal = event.number;
+                // Route each event once, before deciding to cancel BAML.
+                // Forwarding children own shutdown and report their own status.
+                if listener_state.root_running.load(Ordering::Acquire)
+                    && listener_state.received.load(Ordering::Acquire) == 0
+                    && sys_types::process_signals::forward(event)
+                {
+                    continue;
+                }
                 let first = listener_state.root_running.load(Ordering::Acquire)
                     && listener_state
                         .received
@@ -89,7 +103,7 @@ impl Interrupts {
                 if let Some(report) = &report {
                     tokio::select! {
                         () = report() => {}
-                        second = signals.recv() => Interrupt(second).terminate(),
+                        second = signals.recv() => Interrupt(second.number).terminate(),
                     }
                 }
                 listener_token.cancel();
@@ -118,48 +132,39 @@ impl Interrupts {
     }
 }
 
-/// `None` for a signal the process inherited as ignored.
+/// Retain OS origin metadata so a direct SIGINT/SIGHUP to a terminal-attached
+/// host is distinguishable from the terminal's foreground-group events.
 #[cfg(unix)]
-struct Signals {
-    interrupt: Option<tokio::signal::unix::Signal>,
-    terminate: Option<tokio::signal::unix::Signal>,
-    hangup: Option<tokio::signal::unix::Signal>,
-}
+struct Signals(signal_hook_tokio::SignalsInfo<signal_hook::iterator::exfiltrator::WithOrigin>);
 
 #[cfg(unix)]
 impl Signals {
     fn new() -> std::io::Result<Self> {
-        use tokio::signal::unix::SignalKind;
-        Ok(Self {
-            interrupt: listen(libc::SIGINT, SignalKind::interrupt())?,
-            terminate: listen(libc::SIGTERM, SignalKind::terminate())?,
-            hangup: listen(libc::SIGHUP, SignalKind::hangup())?,
-        })
+        let mut signals = Vec::new();
+        for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+            // Respect nohup/background jobs that inherited ignored signals.
+            if !inherited_ignored(signal)? {
+                signals.push(signal);
+            }
+        }
+        signal_hook_tokio::SignalsInfo::new(signals).map(Self)
     }
 
-    async fn recv(&mut self) -> i32 {
-        tokio::select! {
-            () = next(self.interrupt.as_mut()) => libc::SIGINT,
-            () = next(self.terminate.as_mut()) => libc::SIGTERM,
-            () = next(self.hangup.as_mut()) => libc::SIGHUP,
+    async fn recv(&mut self) -> Signal {
+        use futures::StreamExt as _;
+        use signal_hook::low_level::siginfo::Cause;
+
+        let origin = self.0.next().await.expect("host owns its signal stream");
+        // Linux identifies kernel delivery explicitly. macOS leaves si_code
+        // unset, but kernel events have no sending process (PID zero).
+        let from_kernel = matches!(origin.cause, Cause::Kernel)
+            || (matches!(origin.cause, Cause::Unknown)
+                && origin.process.is_none_or(|sender| sender.pid == 0));
+        Signal {
+            number: origin.signal,
+            from_kernel,
         }
     }
-}
-
-/// Listen for `signal` unless the process started with it ignored, which is
-/// how `nohup` and shells running background jobs ask a child not to be
-/// stopped by it. Taking the signal over anyway would turn an ignored
-/// signal into a shutdown; Python and POSIX shells leave such signals alone
-/// for the same reason.
-#[cfg(unix)]
-fn listen(
-    signal: i32,
-    kind: tokio::signal::unix::SignalKind,
-) -> std::io::Result<Option<tokio::signal::unix::Signal>> {
-    if inherited_ignored(signal)? {
-        return Ok(None);
-    }
-    tokio::signal::unix::signal(kind).map(Some)
 }
 
 #[cfg(unix)]
@@ -175,16 +180,6 @@ fn inherited_ignored(signal: i32) -> std::io::Result<bool> {
         current
     };
     Ok(current.sa_sigaction == libc::SIG_IGN)
-}
-
-#[cfg(unix)]
-async fn next(signal: Option<&mut tokio::signal::unix::Signal>) {
-    match signal {
-        Some(signal) => {
-            signal.recv().await;
-        }
-        None => std::future::pending().await,
-    }
 }
 
 #[cfg(unix)]
@@ -216,10 +211,14 @@ impl Signals {
     }
 
     // Both events end the process the same way, so they share one nonzero code.
-    async fn recv(&mut self) -> i32 {
+    async fn recv(&mut self) -> Signal {
         tokio::select! {
-            _ = self.ctrl_c.recv() => 1,
-            _ = self.ctrl_break.recv() => 1,
+            _ = self.ctrl_c.recv() => {},
+            _ = self.ctrl_break.recv() => {},
+        }
+        Signal {
+            number: 1,
+            from_kernel: false,
         }
     }
 }

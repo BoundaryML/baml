@@ -218,7 +218,7 @@ export default function QuickstartPage() {
               className="underline underline-offset-4 hover:text-ink"
               href="/adopt#incremental"
             >
-              See the three ways to adopt BAML
+              See how to adopt BAML
             </Link>
             .
           </p>
@@ -286,10 +286,9 @@ export default function QuickstartPage() {
                 </h2>
               </div>
               <p className="text-[16px] leading-[1.5] text-body">
-                Boundary&rsquo;s cloud traces every BAML call and adds
-                dashboards, alerts, and experiments on top. It&rsquo;s in early
-                access, so get on a call with the founders and we&rsquo;ll set
-                it up with you.
+                Boundary Cloud traces every BAML call and adds dashboards,
+                alerts, and experiments. Request early access or join an
+                optional live walkthrough.
               </p>
               <div className="mt-auto pt-1">
                 <Button href={SIGNUP}>Get early access</Button>

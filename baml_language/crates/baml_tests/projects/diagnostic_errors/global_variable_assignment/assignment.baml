@@ -13,7 +13,7 @@ const SETTINGS = Settings { retries: 1 };
 const ITEMS: int[] = [1, 2];
 const LOOKUP: map<string, int> = { "a": 1 };
 
-client Model = openai.ChatClient.new(model = "gpt-4o-mini");
+const Model = openai.ChatClient.new(model = "gpt-4o-mini");
 
 // ── Refused: reassigning the binding ─────────────────────────────────────────
 function reassigns() -> int {

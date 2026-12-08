@@ -1050,7 +1050,7 @@ async fn a_hidden_invokes_usage_reaches_its_owned_operation() {
 async fn panics_names_and_sysop_time_reach_the_tables() {
     let project = tempfile::tempdir().unwrap();
     let source = r#"
-        client DefaultClient = openai.ResponsesClient.new(
+        const DefaultClient = openai.ResponsesClient.new(
             model = "gpt-4o-mini",
             api_key = "test-key",
             base_url = "http://localhost:1234",
@@ -1687,8 +1687,13 @@ async fn manual_span_can_resume_in_another_root_call_and_close_during_gc() {
         function child() -> int { 77 }
         function resume(span: trace.Span) -> int {
             let initial_metadata = trace.current_context().metadata;
-            assert.equal(initial_metadata.length(), 1);
+            for (let key in initial_metadata.keys()) {
+                assert.is_true(key.starts_with("baml.ctx."));
+            }
             assert.is_true(initial_metadata.has("baml.ctx.baml_version"));
+            assert.is_true(initial_metadata.has("baml.ctx.os"));
+            assert.is_true(initial_metadata.has("baml.ctx.architecture"));
+            assert.is_true(initial_metadata.has("baml.ctx.is_ci"));
             let value = span.run(() -> {
                 assert.equal(trace.current_context().metadata["phase"], "owner");
                 baml.sys.sleep(baml.time.Duration.from_milliseconds(5));
@@ -1829,8 +1834,13 @@ async fn manual_scopes_preserve_execution_spawn_and_unwind_ancestry() {
         function Boom() -> int { throw "expected"; }
         function main(n: int) -> int {
             let initial_metadata = trace.current_context().metadata;
-            assert.equal(initial_metadata.length(), 1);
+            for (let key in initial_metadata.keys()) {
+                assert.is_true(key.starts_with("baml.ctx."));
+            }
             assert.is_true(initial_metadata.has("baml.ctx.baml_version"));
+            assert.is_true(initial_metadata.has("baml.ctx.os"));
+            assert.is_true(initial_metadata.has("baml.ctx.architecture"));
+            assert.is_true(initial_metadata.has("baml.ctx.is_ci"));
             let outer = trace.start_span("outer", metadata = { "scope": "outer" });
             let inner = trace.start_span("inner", parent = outer, metadata = { "scope": "inner" });
             outer.run(() -> {

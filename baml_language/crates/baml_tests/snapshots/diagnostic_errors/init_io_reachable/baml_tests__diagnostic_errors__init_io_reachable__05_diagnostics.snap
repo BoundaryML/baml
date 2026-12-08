@@ -4,7 +4,7 @@ source: crates/baml_tests/src/generated_tests.rs
 === COMPILER2 DIAGNOSTICS ===
   [type] E0163
 
-  × client `DirectEnvRead` reaches `baml.env.get`, which performs io, through `baml.env.get_or_panic` — top-level declarations are evaluated at startup (`$init`), where io is unavailable; resolve at
+  × global `DirectEnvRead` reaches `baml.env.get`, which performs io, through `baml.env.get_or_panic` — top-level declarations are evaluated at startup (`$init`), where io is unavailable; resolve at
   │ request time instead — e.g. `env.X`, a late-bound reference read only when the request is made
     ╭─[init_io.baml:16:15]
  16 │     api_key = baml.env.get_or_panic("OPENAI_API_KEY"),
@@ -13,7 +13,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [type] E0163
 
-  × client `RawSysop` calls `baml.env.get`, which performs io — top-level declarations are evaluated at startup (`$init`), where io is unavailable; resolve at request time instead — e.g. `env.X`, a
+  × global `RawSysop` calls `baml.env.get`, which performs io — top-level declarations are evaluated at startup (`$init`), where io is unavailable; resolve at request time instead — e.g. `env.X`, a
   │ late-bound reference read only when the request is made
     ╭─[init_io.baml:24:15]
  24 │     api_key = baml.env.get("OPENAI_API_KEY") ?? "unset",
@@ -22,7 +22,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [type] E0163
 
-  × client `ViaHelper` reaches `baml.env.get`, which performs io, through `load_secret` — top-level declarations are evaluated at startup (`$init`), where io is unavailable; resolve at request time
+  × global `ViaHelper` reaches `baml.env.get`, which performs io, through `load_secret` — top-level declarations are evaluated at startup (`$init`), where io is unavailable; resolve at request time
   │ instead — e.g. `env.X`, a late-bound reference read only when the request is made
     ╭─[init_io.baml:34:15]
  34 │     api_key = load_secret(),
@@ -31,7 +31,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [type] E0163
 
-  × client `ViaFetch` reaches `baml.http._fetch`, which performs io, through `baml.http.fetch` — top-level declarations are evaluated at startup (`$init`), where io is unavailable; resolve at
+  × global `ViaFetch` reaches `baml.http._fetch`, which performs io, through `baml.http.fetch` — top-level declarations are evaluated at startup (`$init`), where io is unavailable; resolve at
   │ request time instead — e.g. `env.X`, a late-bound reference read only when the request is made
     ╭─[init_io.baml:40:15]
  40 │     api_key = baml.http.fetch("https://vault.example/key").text(),
@@ -40,9 +40,207 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [type] E0163
 
-  × client `ViaSpawn` reaches `baml.env.get`, which performs io, through `spawned_secret` — top-level declarations are evaluated at startup (`$init`), where io is unavailable; resolve at request
+  × global `InvokedThunk` reaches `baml.env.get`, which performs io, through `baml.env.get_or_panic` — top-level declarations are evaluated at startup (`$init`), where io is unavailable; resolve at
+  │ request time instead — e.g. `env.X`, a late-bound reference read only when the request is made
+    ╭─[init_io.baml:48:24]
+ 48 │     api_key = (() -> { baml.env.get_or_panic("OPENAI_API_KEY") })(),
+    ·                        ─────────────────────
+    ╰────
+
+  [type] E0163
+
+  × global `ViaSpawn` reaches `baml.env.get`, which performs io, through `spawned_secret` — top-level declarations are evaluated at startup (`$init`), where io is unavailable; resolve at request
   │ time instead — e.g. `env.X`, a late-bound reference read only when the request is made
     ╭─[init_io.baml:62:15]
  62 │     api_key = spawned_secret(),
     ·               ──────────────
     ╰────
+
+  [type] E0163
+
+  × global `FromMapCallback` reaches `baml.env.get`, which performs io, through `baml.env.get_or_panic` — top-level declarations are evaluated at startup (`$init`), where io is unavailable; resolve
+  │ at request time instead — e.g. `env.X`, a late-bound reference read only when the request is made
+     ╭─[init_io.baml:119:50]
+ 119 │ const FromMapCallback = ["HOME"].map((name) -> { baml.env.get_or_panic(name) });
+     ·                                                  ─────────────────────
+     ╰────
+
+  [type] E0163
+
+  × global `ValidReflectArguments` reaches `baml.env.get`, which performs io, through `read_reflected_key` — top-level declarations are evaluated at startup (`$init`), where io is unavailable;
+  │ resolve at request time instead — e.g. `env.X`, a late-bound reference read only when the request is made
+     ╭─[init_io.baml:127:48]
+ 127 │ const ValidReflectArguments = reflect.call_any(read_reflected_key, { "name": "HOME" }) catch (e) { _ => "" };
+     ·                                                ──────────────────
+     ╰────
+
+  [type] E0163
+
+  × global `SpreadReflectArguments` reaches `baml.env.get`, which performs io, through `read_reflected_key` — top-level declarations are evaluated at startup (`$init`), where io is unavailable;
+  │ resolve at request time instead — e.g. `env.X`, a late-bound reference read only when the request is made
+     ╭─[init_io.baml:128:49]
+ 128 │ const SpreadReflectArguments = reflect.call_any(read_reflected_key, { ...{ "name": "HOME" } }) catch (e) { _ => "" };
+     ·                                                 ──────────────────
+     ╰────
+
+  [type] E0163
+
+  × global `ExactReflectWidening` reaches `baml.env.get`, which performs io, through `read_reflected_budget` — top-level declarations are evaluated at startup (`$init`), where io is unavailable;
+  │ resolve at request time instead — e.g. `env.X`, a late-bound reference read only when the request is made
+     ╭─[init_io.baml:132:47]
+ 132 │ const ExactReflectWidening = reflect.call_any(read_reflected_budget, { "budget": 150 }) catch (e) { _ => "" };
+     ·                                               ─────────────────────
+     ╰────
+
+  [type] E0163
+
+  × global `ReflectedThroughHelper` reaches `baml.env.get`, which performs io, through `read_reflected_key` — top-level declarations are evaluated at startup (`$init`), where io is unavailable;
+  │ resolve at request time instead — e.g. `env.X`, a late-bound reference read only when the request is made
+     ╭─[init_io.baml:150:52]
+ 150 │ const ReflectedThroughHelper = reflected_with_args(read_reflected_key, { "name": "HOME" });
+     ·                                                    ──────────────────
+     ╰────
+
+  [type] E0163
+
+  × global `ReflectedNoargThroughHelper` reaches `baml.env.get`, which performs io, through `read_noarg_reflected_key` — top-level declarations are evaluated at startup (`$init`), where io is
+  │ unavailable; resolve at request time instead — e.g. `env.X`, a late-bound reference read only when the request is made
+     ╭─[init_io.baml:153:53]
+ 153 │ const ReflectedNoargThroughHelper = reflected_noarg(read_noarg_reflected_key);
+     ·                                                     ────────────────────────
+     ╰────
+
+  [type] E0163
+
+  × global `ReflectedInlineLambda` reaches `baml.env.get`, which performs io, through `baml.env.get_or_panic` — top-level declarations are evaluated at startup (`$init`), where io is unavailable;
+  │ resolve at request time instead — e.g. `env.X`, a late-bound reference read only when the request is made
+     ╭─[init_io.baml:156:13]
+ 156 │     () -> { baml.env.get_or_panic("HOME") }, {},
+     ·             ─────────────────────
+     ╰────
+
+  [type] E0163
+
+  × global `ReflectedLocalLambda` reaches `baml.env.get`, which performs io, through `baml.env.get_or_panic` — top-level declarations are evaluated at startup (`$init`), where io is unavailable;
+  │ resolve at request time instead — e.g. `env.X`, a late-bound reference read only when the request is made
+     ╭─[init_io.baml:160:39]
+ 160 │     let callback = (key: string) -> { baml.env.get_or_panic(key) };
+     ·                                       ─────────────────────
+     ╰────
+
+  [type] E0163
+
+  × global `ReflectedWithLocalArguments` reaches `baml.env.get`, which performs io, through `read_reflected_key` — top-level declarations are evaluated at startup (`$init`), where io is unavailable;
+  │ resolve at request time instead — e.g. `env.X`, a late-bound reference read only when the request is made
+     ╭─[init_io.baml:242:69]
+ 242 │ const ReflectedWithLocalArguments = reflect_through_local_arguments(read_reflected_key);
+     ·                                                                     ──────────────────
+     ╰────
+
+  [type] E0163
+
+  × global `ReachedAfterHandledValidation` reaches `baml.env.get`, which performs io, through `read_reflected_key` — top-level declarations are evaluated at startup (`$init`), where io is
+  │ unavailable; resolve at request time instead — e.g. `env.X`, a late-bound reference read only when the request is made
+     ╭─[init_io.baml:245:58]
+ 245 │ const ReachedAfterHandledValidation = handled_reflection(read_reflected_key);
+     ·                                                          ──────────────────
+     ╰────
+
+  [type] E0163
+
+  × global `ReflectedAfterWrapper` reaches `baml.env.get`, which performs io, through `read_reflected_key` — top-level declarations are evaluated at startup (`$init`), where io is unavailable;
+  │ resolve at request time instead — e.g. `env.X`, a late-bound reference read only when the request is made
+     ╭─[init_io.baml:246:63]
+ 246 │ const ReflectedAfterWrapper = reflected_wrapper_then_callback(read_reflected_key);
+     ·                                                               ──────────────────
+     ╰────
+
+  [type] E0163
+
+  × global `ReflectiveVirtualDirect` reaches `baml.env.get`, which performs io, through `read_reflected_key` — top-level declarations are evaluated at startup (`$init`), where io is unavailable;
+  │ resolve at request time instead — e.g. `env.X`, a late-bound reference read only when the request is made
+     ╭─[init_io.baml:279:82]
+ 279 │ const ReflectiveVirtualDirect = ReflectiveRegistry.invoke(ReflectingRegistry {}, read_reflected_key, args = { "name": "HOME" });
+     ·                                                                                  ──────────────────
+     ╰────
+
+  [type] E0163
+
+  × global `ReflectiveVirtualDefault` reaches `baml.env.get`, which performs io, through `read_reflected_key` — top-level declarations are evaluated at startup (`$init`), where io is unavailable;
+  │ resolve at request time instead — e.g. `env.X`, a late-bound reference read only when the request is made
+     ╭─[init_io.baml:280:83]
+ 280 │ const ReflectiveVirtualDefault = ReflectiveRegistry.invoke(ReflectingRegistry {}, read_reflected_key);
+     ·                                                                                   ──────────────────
+     ╰────
+
+  [type] E0163
+
+  × global `ReflectiveVirtualForwarded` reaches `baml.env.get`, which performs io, through `read_reflected_key` — top-level declarations are evaluated at startup (`$init`), where io is unavailable;
+  │ resolve at request time instead — e.g. `env.X`, a late-bound reference read only when the request is made
+     ╭─[init_io.baml:281:89]
+ 281 │ const ReflectiveVirtualForwarded = invoke_reflectively(ForwardingReflectiveRegistry {}, read_reflected_key, { "name": "HOME" });
+     ·                                                                                         ──────────────────
+     ╰────
+
+  [type] E0163
+
+  × global `FromHelperCallback` reaches `baml.env.get`, which performs io, through `baml.env.get_or_panic` — top-level declarations are evaluated at startup (`$init`), where io is unavailable;
+  │ resolve at request time instead — e.g. `env.X`, a late-bound reference read only when the request is made
+     ╭─[init_io.baml:287:46]
+ 287 │ const FromHelperCallback = apply_now(() -> { baml.env.get_or_panic("HOME") });
+     ·                                              ─────────────────────
+     ╰────
+
+  [type] E0167
+
+  ⚠ this condition is always falsy: a value of type `false` can never be truthy
+     ╭─[init_io.baml:316:17]
+ 316 │             if (false) { f().length() } else { 0 }
+     ·                 ─────  ────────┬───────
+     ·                   │            ╰── this branch is unreachable
+     ╰────
+
+  [type] E0163
+
+  × global `InvokedCallback` reaches `baml.env.get`, which performs io, through `baml.env.get_or_panic` — top-level declarations are evaluated at startup (`$init`), where io is unavailable; resolve
+  │ at request time instead — e.g. `env.X`, a late-bound reference read only when the request is made
+     ╭─[init_io.baml:340:13]
+ 340 │     () -> { baml.env.get_or_panic("HOME") catch (e) { _ => "" } },
+     ·             ─────────────────────
+     ╰────
+
+  [type] E0163
+
+  × global `ForwardedVirtualCallback` reaches `baml.env.get`, which performs io, through `baml.env.get_or_panic` — top-level declarations are evaluated at startup (`$init`), where io is unavailable;
+  │ resolve at request time instead — e.g. `env.X`, a late-bound reference read only when the request is made
+     ╭─[init_io.baml:350:13]
+ 350 │     () -> { baml.env.get_or_panic("HOME") catch (e) { _ => "" } },
+     ·             ─────────────────────
+     ╰────
+
+  [type] E0163
+
+  × global `AliasedCallback` reaches `baml.env.get`, which performs io, through `baml.env.get_or_panic` — top-level declarations are evaluated at startup (`$init`), where io is unavailable; resolve
+  │ at request time instead — e.g. `env.X`, a late-bound reference read only when the request is made
+     ╭─[init_io.baml:386:48]
+ 386 │ const AliasedCallback = alias_callback(() -> { baml.env.get_or_panic("HOME") catch (e) { _ => "" } });
+     ·                                                ─────────────────────
+     ╰────
+
+  [type] E0163
+
+  × global `FromInlineLambda` reaches `baml.env.get`, which performs io, through `baml.env.get_or_panic` — top-level declarations are evaluated at startup (`$init`), where io is unavailable; resolve
+  │ at request time instead — e.g. `env.X`, a late-bound reference read only when the request is made
+     ╭─[init_io.baml:393:47]
+ 393 │ const FromInlineLambda = apply_inline(() -> { baml.env.get_or_panic("HOME") });
+     ·                                               ─────────────────────
+     ╰────
+
+  [type] E0163
+
+  × global `CalledAfterLoop` reaches `baml.env.get`, which performs io, through `baml.env.get_or_panic` — top-level declarations are evaluated at startup (`$init`), where io is unavailable; resolve
+  │ at request time instead — e.g. `env.X`, a late-bound reference read only when the request is made
+     ╭─[init_io.baml:402:49]
+ 402 │ const CalledAfterLoop = call_after_loop(() -> { baml.env.get_or_panic("HOME") catch (e) { _ => "" } });
+     ·                                                 ─────────────────────
+     ╰────

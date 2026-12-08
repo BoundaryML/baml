@@ -135,6 +135,13 @@ pub trait JsonDefs<H: Head> {
     /// media. An error stops the analysis.
     fn opaque(&self, ty: &RuntimeTy<H>) -> Result<JsonStatus, Self::Error>;
 
+    /// Whether the class `head` implements `baml.media.Media`. JSON holds such
+    /// a class as a tagged media object, not by its fields, so the class takes
+    /// the status [`Self::opaque`] gives it. `false` by default.
+    fn media(&self, _head: &H) -> bool {
+        false
+    }
+
     /// Rejects a type the reader cannot take, wherever the analysis meets it
     /// in a part of a value JSON carries. Accepts every type by default.
     fn check(&self, _ty: &RuntimeTy<H>) -> Result<(), Self::Error> {
@@ -453,8 +460,7 @@ impl<H: Head> JsonInhabitance<H> {
             RuntimeTy::Unknown
             | RuntimeTy::Interface(..)
             | RuntimeTy::TypeVar(..)
-            | RuntimeTy::AssociatedTypeProjection { .. }
-            | RuntimeTy::Media(_) => {
+            | RuntimeTy::AssociatedTypeProjection { .. } => {
                 if !self.opaque.contains_key(ty) {
                     let status = defs.opaque(ty).map_err(located(path))?;
                     self.opaque.insert(ty.clone(), status);
@@ -489,6 +495,13 @@ impl<H: Head> JsonInhabitance<H> {
             RuntimeTy::Tuple(elements) => elements
                 .iter()
                 .try_for_each(|element| self.discover(element, defs, path)),
+            RuntimeTy::Class(head, _) if defs.media(head) => {
+                if !self.opaque.contains_key(ty) {
+                    let status = defs.opaque(ty).map_err(located(path))?;
+                    self.opaque.insert(ty.clone(), status);
+                }
+                Ok(())
+            }
             RuntimeTy::Class(head, args) => {
                 let id = DefId::class(head, args);
                 if self.index.contains_key(&id) {
@@ -683,8 +696,7 @@ impl<H: Head> JsonInhabitance<H> {
             RuntimeTy::Unknown
             | RuntimeTy::Interface(..)
             | RuntimeTy::TypeVar(..)
-            | RuntimeTy::AssociatedTypeProjection { .. }
-            | RuntimeTy::Media(_) => match self.opaque.get(ty) {
+            | RuntimeTy::AssociatedTypeProjection { .. } => match self.opaque.get(ty) {
                 Some(JsonStatus::NoJson) => Node::NoJson,
                 Some(JsonStatus::Empty) => Node::Never,
                 Some(JsonStatus::Json) | None => Node::Leaf,
@@ -696,7 +708,12 @@ impl<H: Head> JsonInhabitance<H> {
             }
             RuntimeTy::List(inner) | RuntimeTy::Map { value: inner, .. } => Node::Container(inner),
             RuntimeTy::Tuple(elements) => Node::Product(elements),
-            RuntimeTy::Class(head, args) => Node::Def(DefId::class(head, args)),
+            RuntimeTy::Class(head, args) => match self.opaque.get(ty) {
+                Some(JsonStatus::NoJson) => Node::NoJson,
+                Some(JsonStatus::Empty) => Node::Never,
+                Some(JsonStatus::Json) => Node::Leaf,
+                None => Node::Def(DefId::class(head, args)),
+            },
             RuntimeTy::TypeAlias(head) => Node::Def(DefId::Alias(head.clone())),
         }
     }
@@ -889,6 +906,7 @@ fn has_empty_value_within<H: Head, D: JsonDefs<H>>(
             }
             false
         }
+        RuntimeTy::Class(head, _) if defs.media(head) => false,
         RuntimeTy::Class(head, args) => {
             let id = DefId::class(head, args);
             if within.contains(&id) {
@@ -927,8 +945,7 @@ fn has_empty_value_within<H: Head, D: JsonDefs<H>>(
             within.pop();
             has
         }
-        RuntimeTy::Media(_)
-        | RuntimeTy::Function { .. }
+        RuntimeTy::Function { .. }
         | RuntimeTy::Future(..)
         | RuntimeTy::Interface(..)
         | RuntimeTy::Type
@@ -1027,10 +1044,7 @@ mod tests {
         }
 
         fn opaque(&self, ty: &RuntimeTy) -> Result<JsonStatus, String> {
-            match ty {
-                RuntimeTy::Media(_) => Ok(JsonStatus::Json),
-                _ => Err(format!("`{ty}` has no schema")),
-            }
+            Err(format!("`{ty}` has no schema"))
         }
     }
 
@@ -1061,7 +1075,6 @@ mod tests {
             (RuntimeTy::string(), JsonStatus::Json),
             (RuntimeTy::uint8array(), JsonStatus::NoJson),
             (RuntimeTy::Never, JsonStatus::Empty),
-            (RuntimeTy::Media(crate::MediaKind::Image), JsonStatus::Json),
         ];
         for (ty, expected) in cases {
             assert_eq!(status(&defs, &ty, JsonNaming::Aliased), expected, "{ty}");

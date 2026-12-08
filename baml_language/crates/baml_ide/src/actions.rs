@@ -98,8 +98,7 @@ pub fn file_actions(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Fi
                     kind: FileActionKind::RunInPlayground,
                 });
             }
-            // Other value-namespace items (top-level lets, client bindings
-            // included) don't get code lenses; type definitions never appear
+            // Globals don't get code lenses; type definitions never appear
             // in the value namespace.
             Definition::Class(_)
             | Definition::Enum(_)

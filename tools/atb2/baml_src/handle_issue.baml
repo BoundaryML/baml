@@ -899,7 +899,7 @@ function checkpoint_uncommitted(sb: Sandbox) -> null {
 // Only so implement_fix / write_design_doc are LLM functions: their
 // $render_prompt / $parse companions render the prompt and parse the reply.
 // The CLI itself is run by run_claude, not through this client.
-client Handle = claude_code.ClaudeCodeClient.new(model = "claude-fable-5");
+const Handle = claude_code.ClaudeCodeClient.new(model = "claude-fable-5");
 
 function agent_model() -> string {
     baml.env.get("ATB2_MODEL") ?? "claude-fable-5"

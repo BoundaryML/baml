@@ -53,8 +53,8 @@ id (`root.<ns>::<testset>::<test>`); with `*` it is an anchored glob. Excludes
 always beat includes, and a CLI `-i` **narrows** the profile's selection rather
 than OR-ing with it.
 
-Set `BAML_HOME` to a temp dir when scripting, so the CLI keeps its build cache
-(`$BAML_HOME/build/cache`) out of your real home.
+Set `BAML_HOME` to a temp dir when scripting, so the CLI keeps its state out of
+your real home.
 
 ---
 
@@ -172,7 +172,7 @@ one event), or null at end of stream — see
 ## 3. Driving a real client against a mock
 
 The mock's port is ephemeral and only known at runtime, and BAML has no
-`env.set`, so a `client Foo = openai.ResponsesClient.new(base_url = …)`
+`env.set`, so a `const Foo = openai.ResponsesClient.new(base_url = …)`
 *declaration* (evaluated during `$init`) can never point at it. Construct the
 client inside the test function and pass it to the runner explicitly — which is
 exactly what a direct `Fn(args)` call desugars to

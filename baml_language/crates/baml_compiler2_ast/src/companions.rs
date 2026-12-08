@@ -100,6 +100,8 @@ fn companion_def(
         header_title: None,
         is_tagged_template_tag: parent.is_tagged_template_tag,
         directives: crate::ast::NativeDirectives::default(),
+        effects: None,
+        dispatches: None,
         trace_hook: None,
         span: parent.span,
         name_span: parent.name_span,

@@ -9,6 +9,7 @@ import * as baml from './baml_sdk/host_callable_tests/index.js';
 import * as contextBaml from './baml_sdk/execution_context_tests/index.js';
 import { CancelToken } from './baml_sdk/baml/spawn/index.js';
 import { BamlAbortError } from '@boundaryml/baml-bridge';
+import { isTestRuntime } from './test_runtime.js';
 
 describe('invocation_trace_context', () => {
   it('callback_captures_internal_baml_context', async () => {
@@ -138,9 +139,35 @@ describe('invocation_trace_context', () => {
   });
 });
 
+const ALLOWED_SYSTEM_CTX_KEYS = new Set([
+  'baml.ctx.baml_version',
+  'baml.ctx.app_version',
+  'baml.ctx.os',
+  'baml.ctx.os_version',
+  'baml.ctx.os_distro',
+  'baml.ctx.architecture',
+  'baml.ctx.is_ci',
+  'baml.ctx.agent_harness',
+]);
+
 function expectMetadata(actual: Record<string, unknown>, expected: Record<string, unknown>) {
-  const version = actual["baml.ctx.baml_version"];
+  const version = actual['baml.ctx.baml_version'];
   expect(version).toEqual(expect.any(String));
-  expect(version).not.toBe("");
-  expect(actual).toEqual({ ...expected, "baml.ctx.baml_version": version });
+  expect(version).not.toBe('');
+  if (isTestRuntime('node')) {
+    expect(actual['baml.ctx.os']).toEqual(expect.any(String));
+    expect(actual['baml.ctx.os']).not.toBe('');
+    expect(actual['baml.ctx.architecture']).toEqual(expect.any(String));
+    expect(actual['baml.ctx.architecture']).not.toBe('');
+    expect(actual['baml.ctx.is_ci']).toEqual(expect.any(Boolean));
+  }
+  const authored: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(actual)) {
+    if (key.startsWith('baml.ctx.')) {
+      expect(ALLOWED_SYSTEM_CTX_KEYS.has(key)).toBe(true);
+    } else {
+      authored[key] = value;
+    }
+  }
+  expect(authored).toEqual(expected);
 }

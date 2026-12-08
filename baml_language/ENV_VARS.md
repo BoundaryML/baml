@@ -26,8 +26,7 @@ Windows keeps an empty `login/cache/<endpoint-hash>.lock` beside each credential
 ├── telemetry.toml                CLI analytics opt-out
 ├── toolchains/<version>/         installed baml-cli
 ├── manifest-cache/
-├── bridges/<version>/<target>/   native library, shared by every language
-└── build/cache/
+└── bridges/<version>/<target>/   native library, shared by every language
 ```
 
 ## Variables
@@ -37,11 +36,11 @@ Windows keeps an empty `login/cache/<endpoint-hash>.lock` beside each credential
 | `BAML_HOME` | Move all BAML state (CI workspace, container, read-only home). |
 | `BAML_TOOLCHAIN` | Which toolchain `baml` runs: a channel, a version, or a path to a local `baml-cli`. Default `canary`. |
 | `BAML_MANIFEST_BASE_URL` | Release manifest mirror, used by the wrapper and the bridges. |
-| `BAML_BUILD_CACHE` | `false` turns off the build cache. |
-| `BAML_BUILD_CACHE_REMOTE`, `BAML_BUILD_CACHE_REMOTE_TOKEN` | Shared build cache for CI. URL must be https (or localhost). |
 | `BAML_LOG` | Level for `log.*` output: `off`, `error`, `warn`, `info`, `debug`, `trace`. For `baml run` and `baml test` it is the same as `--log` and defaults to `info`. A packed program prints none by default; set it to print them to stderr. Its publisher can rename the variable with `[pack.env_var_names]` (`BAML_LOG = "ACME_LOG"`), but cannot turn it off. Telemetry records `log.*` events whatever this is set to. |
 | `BAML_TELEMETRY` | Runtime tracing level: `off`, `low`, `medium` (default), `high`. Set `off` to disable recording and cloud uploads in CLI runs/tests and native generated SDKs/packed programs using the standard control, including when logged in. |
 | `BOUNDARY_API_URL` | Boundary API gateway for login, cloud queries and telemetry. Overrides `[boundary].api_url`; default `https://api.prod.bcs.boundaryml.com`. |
+| `BOUNDARY_CLOUD_SERVICES_URL` | Boundary control plane for the `baml cloud` commands that manage organizations, projects, environments, members, usage and dashboards. Not settable in baml.toml. Default `https://services.cloud.boundaryml.com` when the API gateway is the default one. Required with any other API gateway. |
+| `BOUNDARY_STUDIO_URL` | Boundary Studio, the web console that `baml cloud` links to, such as the URL `baml cloud dashboards create` prints. Default `https://cloud.boundaryml.com` when the API gateway is the default one; with any other API gateway, no links are printed unless this is set. |
 | `BOUNDARY_API_KEY` | Non-interactive Boundary credential for cloud queries and telemetry. Takes precedence over saved user login. The sentinel `local` selects local recordings instead of cloud uploads when the artifact permits this API-key binding. |
 | `BOUNDARY_PROJECT` | Cloud target as `org_handle/project_name`. Overrides `[boundary].project`; `baml cloud --project` takes precedence. |
 | `BAML_CLI_ALLOW_DIRECT` | Hides the "don't run baml-cli directly" warning. The wrapper sets it. |
@@ -80,7 +79,6 @@ Go, Rust, C++, Java, C# and TypeScript load a native library. Python and Swift l
 | Variable | What it does |
 |---|---|
 | `DEV_BAML_BRIDGE_SKIP_VERSION_CHECK` | Load a local library with a different version. Needs `BAML_BRIDGE_PATH`. |
-| `DEV_BAML_BUILD_CACHE_VERIFY` | `off`, `sampled` (default) or `always`: recompile and compare against the cache. |
 | `DEV_BAML_CLI_DISABLE_AGENT_DETECTION` | Act as if not run by a coding agent. Set by the `mise` tasks. |
 | `DEV_BAML_VM_KPERF` | Hardware counters around VM execution (Apple Silicon). |
 | `DEV_BAML_QUERY_FAULT` | Crash injection for telemetry recovery tests. |

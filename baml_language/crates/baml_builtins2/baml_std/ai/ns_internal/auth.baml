@@ -20,6 +20,7 @@
 ///
 /// Tokens are cached process-wide until shortly before expiry, so repeated
 /// calls with the same credentials and scope do not re-mint.
+//baml:effects Net
 function _gcp_access_token(credentials_json: string?, scope: string) -> string
     throws baml.errors.Io | baml.errors.AccessError
 {
@@ -59,6 +60,7 @@ function _describe_unreadable_credential_file(
 ///
 /// The project id, or `null` when it is not discoverable — the caller decides
 /// whether that is fatal.
+//baml:effects Net
 function _gcp_project_id(credentials_json: string?) -> string?
     throws baml.errors.Io | baml.errors.AccessError
 {
@@ -75,6 +77,7 @@ function _gcp_project_id(credentials_json: string?) -> string?
 /// # Returns
 ///
 /// The quota project id, or `null` when it is not discoverable.
+//baml:effects Net
 function _gcp_quota_project_id(credentials_json: string?) -> string? throws never {
     $rust_io_function
 }
@@ -93,6 +96,7 @@ function _gcp_quota_project_id(credentials_json: string?) -> string? throws neve
 /// `credential_process`, SSO cache), the container endpoint, then EC2 IMDS. A
 /// key pair missing a half, or a session token without one, raises
 /// `AccessError`.
+//baml:effects Net
 function _aws_sign_request(
     request: baml.http.Request,
     service: string,
@@ -113,6 +117,7 @@ function _aws_sign_request(
 /// # Returns
 ///
 /// The region, or `null` when it is not discoverable.
+//baml:effects Net
 function _aws_resolve_region(region: string?, profile: string?) -> string? throws never {
     $rust_io_function
 }

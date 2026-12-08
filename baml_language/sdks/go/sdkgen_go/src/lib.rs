@@ -519,8 +519,6 @@ type Metadata = baml_go.BAMLTypeMetadata
 type MetadataOption = baml_go.MetadataOption
 type Diagnostic = baml_go.Diagnostic
 type CompilationError = baml_go.CompilationError
-type EvaluationError = baml_go.EvaluationError
-type SessionBusy = baml_go.SessionBusy
 type NotFound = baml_go.NotFound
 
 func WithAlias(value string) MetadataOption { return baml_go.WithAlias(value) }
@@ -7144,14 +7142,12 @@ mod tests {
                 SkipWarning {
                     fqn: "user.static_edges.box.unsupported_media".to_string(),
                     local: true,
-                    reason: "parameter `value`: unsupported type `image | audio | video | pdf`"
-                        .to_string(),
+                    reason: "parameter `value`: unsupported type `baml.media.Media`".to_string(),
                 },
                 SkipWarning {
                     fqn: "user.static_edges.hidden".to_string(),
                     local: true,
-                    reason: "field `unsupported`: unsupported type `image | audio | video | pdf`"
-                        .to_string(),
+                    reason: "field `unsupported`: unsupported type `baml.media.Media`".to_string(),
                 },
             ]
         );
@@ -8290,7 +8286,7 @@ mod tests {
             warnings,
             [
                 "user.Tree: recursive type aliases are not supported yet",
-                "user.media_echo: parameter `value`: unsupported type `image | audio | video | pdf`",
+                "user.media_echo: parameter `value`: unsupported type `baml.media.Media`",
                 "user.node.ping: receiver class `user.node` reaches a cycle of required class fields, so its values cannot cross the Go boundary",
                 "user.optional_callback: parameter `f`: optional callback parameter `b` mentions a type parameter, which Go cannot represent yet",
                 "user.optional_stream_callback: parameter `f`: optional callback parameter `b` mentions a type parameter, which Go cannot represent yet",

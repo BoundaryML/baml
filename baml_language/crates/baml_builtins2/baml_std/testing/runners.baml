@@ -125,14 +125,61 @@ function FailFast() -> TestSetRunner {
 /// (internal)
 function _run_children_sequential(children: TestSetChild[], fail_fast: bool) -> TestSetReport {
     let named_results: _NamedChildReport[] = [];
-    for (let child in children) {
+    for (let index = 0; index < children.length(); index += 1) {
+        let child = children[index];
+        // A leaf holds one of the run's slots while it runs, as under the
+        // parallel dispatcher, so `--max-concurrency` holds across testsets.
+        let run = child.test_run;
+        let leaf = !child.is_container;
+        if (leaf) {
+            // Keep the parent's reservation until the leaf enters the queue.
+            if (!run.schedule.admits(child.priority)) {
+                continue;
+            }
+            run.acquire(child.name, child.priority);
+            // The cutoff may have risen while this leaf waited for a slot.
+            if (!(child.admit)()) {
+                run.release();
+                continue;
+            }
+        } else {
+            // Transfer the reservation to the nested testset before it expands.
+            if (run.schedule.priorities.length() > 0) {
+                run.reserve(child.name, child.priority)
+            } else {
+                null
+            }
+            if (!(child.admit)()) {
+                run.unreserve(child.name);
+                continue;
+            }
+        }
         let report = (child.run)();
-        named_results.push((child.name, report));
         let outcome = match (report) {
             let r: TestReport => r.outcome,
             let r: TestSetReport => r.outcome,
         };
-        if (fail_fast && outcome != "pass") {
+        let stop = fail_fast && outcome != "pass" && outcome != "skip";
+        if (leaf) {
+            // Advertise the next eligible child while this leaf still holds
+            // its slot. Its admission transfers or clears this reservation.
+            if (!stop && run.schedule.priorities.length() > 0) {
+                if let parent: string = run.leaf_parents.get(child.name) {
+                    for (let next = index + 1; next < children.length(); next += 1) {
+                        if (run.schedule.admits(children[next].priority)) {
+                            run.reserve(parent, children[next].priority);
+                            break;
+                        }
+                    }
+                }
+            }
+            run.release();
+        }
+        if (outcome == "skip") {
+            continue;
+        }
+        named_results.push((child.name, report));
+        if (stop) {
             return root._aggregate_reports(named_results);
         } else {
             null

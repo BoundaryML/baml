@@ -4,6 +4,7 @@
 ///
 /// - `baml.errors.Io` if environment variable access is not available.
 /// - `baml.errors.ParseError` if the variable is set but its value is not valid UTF-8.
+//baml:effects Env
 function get(key: string) -> string? throws root.errors.Io | root.errors.ParseError {
     $rust_io_function
 }
@@ -18,7 +19,7 @@ function get_or_panic(key: string) -> string {
 /// Holds the variable's name, not its value. The value is not read until `get()` is called.
 ///
 /// `env.SOME_VAR` desugars to `baml.env.ref("SOME_VAR")`, which constructs one
-/// of these. Nothing is read at construction time, so a `client Foo = ...`
+/// of these. Nothing is read at construction time, so a `const Foo = ...`
 /// declaration — evaluated during `$init`, which cannot run io sysops — can
 /// name a variable without dying on an opaque `InitFailed`, and a host that
 /// loads its secrets AFTER the runtime initializes still gets the fresh value:

@@ -254,7 +254,6 @@ impl<N: Clone + PartialEq> Ty<N> {
             | Ty::Bool
             | Ty::Null
             | Ty::Uint8Array
-            | Ty::Media(..)
             | Ty::Class(..)
             | Ty::Enum(..)
             | Ty::List(..)
@@ -315,7 +314,6 @@ impl<N: Clone + PartialEq> Ty<N> {
             | Ty::Bool
             | Ty::Null
             | Ty::Uint8Array
-            | Ty::Media(..)
             | Ty::Class(..)
             | Ty::Enum(..)
             | Ty::List(..)
@@ -351,10 +349,6 @@ impl<N: Clone + PartialEq> Ty<N> {
             PrimitiveType::Bool => Ty::Bool,
             PrimitiveType::Null => Ty::Null,
             PrimitiveType::Uint8Array => Ty::Uint8Array,
-            PrimitiveType::Image => Ty::Media(MediaKind::Image),
-            PrimitiveType::Audio => Ty::Media(MediaKind::Audio),
-            PrimitiveType::Video => Ty::Media(MediaKind::Video),
-            PrimitiveType::Pdf => Ty::Media(MediaKind::Pdf),
         }
     }
 
@@ -655,7 +649,6 @@ impl<N: Clone> LoweringTy<N> {
             | LoweringTy::Bool
             | LoweringTy::Null
             | LoweringTy::Uint8Array
-            | LoweringTy::Media(..)
             | LoweringTy::Literal(..)
             | LoweringTy::Enum(..)
             | LoweringTy::EnumVariant(..)
@@ -857,7 +850,6 @@ impl<N: Clone> LoweringTy<N> {
             LoweringTy::Bool => PrimitiveType::Bool.to_string(),
             LoweringTy::Null => PrimitiveType::Null.to_string(),
             LoweringTy::Uint8Array => PrimitiveType::Uint8Array.to_string(),
-            LoweringTy::Media(kind) => kind.to_string(),
             LoweringTy::List(inner) => format!("{}[]", inner.render_as_postfix_base(s)),
             LoweringTy::Map {
                 key: k, value: v, ..
@@ -1040,7 +1032,6 @@ impl<N: Clone + HeadDisplay> fmt::Display for LoweringTy<N> {
             LoweringTy::Bool => write!(f, "bool"),
             LoweringTy::Null => write!(f, "null"),
             LoweringTy::Uint8Array => write!(f, "uint8array"),
-            LoweringTy::Media(kind) => write!(f, "{kind}"),
             LoweringTy::Literal(lit, _) => match lit {
                 Literal::Int(i) => write!(f, "{i}"),
                 Literal::Bigint(n) => write!(f, "{n}n"),
@@ -1184,10 +1175,6 @@ mod tests {
             PrimitiveType::Bool,
             PrimitiveType::Null,
             PrimitiveType::Uint8Array,
-            PrimitiveType::Image,
-            PrimitiveType::Audio,
-            PrimitiveType::Video,
-            PrimitiveType::Pdf,
         ] {
             assert_eq!(
                 Ty::<TypeName>::from_primitive(primitive).to_string(),

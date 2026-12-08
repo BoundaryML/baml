@@ -6,12 +6,13 @@
 // failure.
 
 mod common;
-
 use std::{
     io::{BufRead as _, BufReader, Read as _},
     path::Path,
     process::{Command, Output, Stdio},
 };
+
+use common::git;
 
 // ============================================================================
 // Helpers
@@ -34,9 +35,6 @@ fn run_baml_cli_with_env(built: &Path, dir: &Path, args: &[&str], env: &[(&str, 
     let home = dir.join(".baml-home");
     std::fs::create_dir_all(&home).unwrap();
     std::fs::write(home.join("config.toml"), "[update]\nauto_check = false\n").unwrap();
-    // Share the build cache across the suite so only the first invocation pays
-    // the stdlib compile; see `common::shared_baml_home`.
-    common::share_build_cache(&home);
     let mut cmd = Command::new(built);
     for arg in args {
         cmd.arg(arg);
@@ -1053,50 +1051,6 @@ fn test_no_tests_succeeds() {
     assert_eq!(report["summary"]["outcome"], "pass", "{report}");
 }
 
-/// A malformed build-cache variable is an error, never a silently different
-/// cache mode; a well-formed one is accepted.
-#[test]
-fn build_cache_env_is_validated() {
-    let built = &common::baml_cli();
-    let tmp = tempfile::tempdir().unwrap();
-    create_project(
-        tmp.path(),
-        "function greet(name: string) -> string {\n  \"Hello, \" + name\n}\n",
-    );
-
-    for (name, value) in [
-        ("BAML_BUILD_CACHE", "maybe"),
-        ("DEV_BAML_BUILD_CACHE_VERIFY", "sometimes"),
-    ] {
-        let output = run_baml_cli_with_env(
-            built,
-            tmp.path(),
-            &["check", "--project-dir", "."],
-            &[(name, value)],
-        );
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(!output.status.success(), "{name}={value}: {stderr}");
-        assert!(stderr.contains(name), "{name}={value}: {stderr}");
-    }
-
-    for (name, value) in [
-        ("BAML_BUILD_CACHE", "off"),
-        ("DEV_BAML_BUILD_CACHE_VERIFY", "always"),
-    ] {
-        let output = run_baml_cli_with_env(
-            built,
-            tmp.path(),
-            &["check", "--project-dir", "."],
-            &[(name, value)],
-        );
-        assert!(
-            output.status.success(),
-            "{name}={value}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-}
-
 /// `--test-timeout` fails a test that outlives it; `none` removes the deadline.
 #[test]
 fn test_timeout_flag_bounds_each_test() {
@@ -1209,6 +1163,99 @@ test "passes" {
         String::from_utf8_lossy(&output.stderr).contains("FAIL testing::unhandled_spawn_error"),
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr),
+    );
+}
+
+/// A detached task that panics with nobody awaiting it fails the run. A panic
+/// is not an error, but an unobserved one reaches the same report a thrown
+/// error does. The test body returns before the task has necessarily run;
+/// the runner waits for background futures at exit (`--shutdown-timeout`),
+/// so the report does not depend on timing.
+#[test]
+fn test_detached_spawn_panic_is_reported_as_unhandled_spawn_error() {
+    let built = &common::baml_cli();
+    let tmp = tempfile::tempdir().unwrap();
+
+    create_project(
+        tmp.path(),
+        r#"
+function explode() -> int {
+  baml.sys.panic("boom")
+}
+
+test "passes" {
+  spawn with baml.spawn.Root.new() { explode() };
+  assert.is_true(true)
+}
+"#,
+    );
+
+    let output = run_baml_cli(built, tmp.path(), &["test", "--project-dir", "."]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "Expected exit code 1 for an unhandled panic, got: {:?}\nstdout: {stdout}\nstderr: {stderr}",
+        output.status.code(),
+    );
+    assert!(
+        stderr.contains("FAIL testing::unhandled_spawn_error"),
+        "stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains(r#"baml.panics.UserPanic {message: "boom"}"#),
+        "the report names the panic and its payload, stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("1 passed, 1 failed, 2 total"),
+        "the test itself passes; the unhandled panic is the failure, stderr: {stderr}"
+    );
+}
+
+/// Outside the test runner the same panic is visible too: `baml run` prints
+/// the entry point's result, then reports the detached task's panic on stderr
+/// and exits 1.
+#[test]
+fn run_detached_spawn_panic_is_reported_and_fails() {
+    let built = &common::baml_cli();
+    let tmp = tempfile::tempdir().unwrap();
+
+    create_project(
+        tmp.path(),
+        r#"function explode() -> int {
+    baml.sys.panic("boom")
+}
+
+function entry() -> string {
+    spawn with baml.spawn.Root.new() { explode() };
+    "entry returned"
+}
+"#,
+    );
+
+    let output = run_baml_cli(built, tmp.path(), &["run", "entry", "--project-dir", "."]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "Expected exit code 1 for an unhandled panic, got: {:?}\nstdout: {stdout}\nstderr: {stderr}",
+        output.status.code(),
+    );
+    assert!(
+        stdout.contains("entry returned"),
+        "the entry point's own result is still printed, stdout: {stdout}"
+    );
+    assert!(
+        stderr.contains("unhandled spawned task failed"),
+        "stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains(r#"baml.panics.UserPanic {message: "boom"}"#),
+        "the report names the panic and its payload, stderr: {stderr}"
     );
 }
 
@@ -1452,7 +1499,7 @@ test "streams" {
     );
 
     let home = tmp.path().join(".baml-home");
-    common::share_build_cache(&home);
+    std::fs::create_dir_all(&home).unwrap();
     let mut child = Command::new(built)
         .args(["test", "--project-dir", ".", "--log", "INFO"])
         .current_dir(tmp.path())
@@ -2944,5 +2991,102 @@ fn generate_without_baml_toml_reports_no_generators() {
     assert!(
         stderr.contains("[generator"),
         "Expected a missing-generator hint, got: {stderr}",
+    );
+}
+
+// ============================================================================
+// `baml test --since` / `--fail-fast`
+// ============================================================================
+
+const CHANGE_AWARE: &str = "\
+function leaf(n: int) -> int {
+    n + 1
+}
+
+function other(n: int) -> int {
+    n
+}
+
+test \"leaf one\" {
+    assert.equal(leaf(1), 2);
+}
+
+test \"leaf two\" {
+    assert.equal(leaf(2), 3);
+}
+
+test \"other\" {
+    assert.equal(other(1), 1);
+}
+";
+
+/// Break `leaf` after committing: its tests fail, `other` still passes.
+fn changed_project() -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    create_project(tmp.path(), CHANGE_AWARE);
+    git(tmp.path(), &["init", "-q"]);
+    git(tmp.path(), &["add", "."]);
+    git(tmp.path(), &["commit", "-qm", "base"]);
+    create_project(tmp.path(), &CHANGE_AWARE.replace("n + 1", "n + 10"));
+    tmp
+}
+
+#[test]
+fn test_since_with_fail_fast_skips_tests_unrelated_to_the_failure() {
+    let built = &common::baml_cli();
+    let tmp = changed_project();
+    let output = run_baml_cli(
+        built,
+        tmp.path(),
+        &[
+            "test",
+            "--all",
+            "--since",
+            "HEAD",
+            "--fail-fast",
+            "--max-concurrency",
+            "1",
+        ],
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
+    // Both tests of the edited function run; the unrelated one never starts.
+    assert!(stdout.contains("FAIL root::leaf one"), "{stdout}");
+    assert!(stdout.contains("FAIL root::leaf two"), "{stdout}");
+    assert!(stdout.contains("SKIP root::other"), "{stdout}");
+    assert!(stderr.contains("2 failed, 2 total, 1 skipped"), "{stderr}");
+}
+
+#[test]
+fn test_all_with_since_runs_everything() {
+    let built = &common::baml_cli();
+    let tmp = changed_project();
+    let output = run_baml_cli(built, tmp.path(), &["test", "--all", "--since", "HEAD"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(stdout.contains("PASS root::other"), "{stdout}");
+    assert!(!stdout.contains("SKIP"), "{stdout}");
+}
+
+#[test]
+fn test_since_names_an_unknown_revision() {
+    let built = &common::baml_cli();
+    let tmp = changed_project();
+    let output = run_baml_cli(built, tmp.path(), &["test", "--since", "no-such-rev"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_ne!(output.status.code(), Some(0), "{stderr}");
+    assert!(
+        stderr.contains("unknown revision `no-such-rev`"),
+        "{stderr}"
     );
 }

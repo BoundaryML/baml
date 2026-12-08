@@ -51,7 +51,7 @@
 //! object count is zero.
 use std::{borrow::Borrow, sync::Arc};
 
-use baml_type::{DeclarationName, TyTemplate};
+use baml_type::{DeclarationName, RecordedTemplate};
 pub use btel_core::cas::DefinitionRef;
 use btel_core::cas::{
     encode::{self, encode_type, infallible},
@@ -161,7 +161,7 @@ impl<T: PartialEq> PartialEq for Declaration<T> {
 }
 
 /// A group member as the runtime hands it over.
-pub type Member<'a, S, N> = Declaration<TyTemplate<Head<'a>>, S, N>;
+pub type Member<'a, S, N> = Declaration<RecordedTemplate<Head<'a>>, S, N>;
 
 /// What a group's content starts out holding: room for a small one.
 const CONTENT_CAPACITY: usize = 256;

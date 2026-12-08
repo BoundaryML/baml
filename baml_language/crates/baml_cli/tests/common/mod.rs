@@ -76,18 +76,8 @@ pub fn baml_cli() -> PathBuf {
 }
 
 /// Shared `BAML_HOME` for spawned `baml-cli` invocations that do not need a
-/// home of their own.
-///
-/// Each e2e test drives the CLI against a fresh temp project, so a fresh
-/// `$BAML_HOME/build/cache` would be cold and every invocation would recompile
-/// the stdlib from scratch, the dominant cost of these suites. The build cache
-/// is content-addressed and keyed by the compiler fingerprint, so one
-/// directory shared across tests, processes, and `cargo test` runs (it lives
-/// under `target/tmp`) is safe: the first invocation warms the stdlib
-/// entries, every later one serves them, and a rebuilt `baml-cli` invalidates
-/// itself via its fingerprint. Tests that assert on cold/warm cache behavior
-/// (e.g. `test_list_discovery_cache_e2e`) must keep an isolated `BAML_HOME`
-/// instead of this one.
+/// home of their own (keeps update checks disabled and isolates state under
+/// `target/tmp`).
 pub fn shared_baml_home() -> PathBuf {
     let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("baml-cli-e2e-home");
     let config = home.join("config.toml");
@@ -96,25 +86,6 @@ pub fn shared_baml_home() -> PathBuf {
         std::fs::write(config, "[update]\nauto_check = false\n").expect("write shared config");
     }
     home
-}
-
-/// Point `home/build/cache` at the shared build cache, for tests that need
-/// their own `BAML_HOME` (auth, telemetry) but not a cold cache. A no-op where
-/// symlinks are unavailable (the test then simply starts cold).
-pub fn share_build_cache(home: &std::path::Path) {
-    #[cfg(unix)]
-    {
-        let shared = shared_baml_home().join("build").join("cache");
-        std::fs::create_dir_all(&shared).expect("create shared build cache");
-        let build = home.join("build");
-        std::fs::create_dir_all(&build).expect("create build dir");
-        let link = build.join("cache");
-        if !link.exists() {
-            std::os::unix::fs::symlink(&shared, &link).expect("link shared build cache");
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = home;
 }
 
 /// Ensure `baml-pack-host` is built next to `baml-cli` and return both paths.
@@ -230,4 +201,51 @@ pub fn write_saved_login(home: &std::path::Path, endpoint: &bcs_api::Endpoint, t
         .unwrap(),
     )
     .unwrap();
+}
+
+/// Variables that point git at a repository other than the current
+/// directory (`git rev-parse --local-env-vars`). Tests strip them so a test
+/// run from a git hook cannot write to the caller's repository or index.
+pub const GIT_LOCAL_ENV_VARS: &[&str] = &[
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_GRAFT_FILE",
+    "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_PREFIX",
+    "GIT_SHALLOW_FILE",
+    "GIT_COMMON_DIR",
+];
+
+/// Remove [`GIT_LOCAL_ENV_VARS`] from `command`.
+pub fn isolate_git(command: &mut Command) -> &mut Command {
+    for var in GIT_LOCAL_ENV_VARS {
+        command.env_remove(var);
+    }
+    command
+}
+
+/// `git` in `dir`, isolated from the caller's repository and from user and
+/// system config, so a developer's signing, hooks or index cannot affect it.
+pub fn git(dir: &std::path::Path, args: &[&str]) {
+    let status = isolate_git(&mut Command::new("git"))
+        .current_dir(dir)
+        .args(args)
+        .env_remove("GIT_TEMPLATE_DIR")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.com")
+        .env("GIT_COMMITTER_NAME", "test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.com")
+        .status()
+        .expect("git runs");
+    assert!(status.success(), "git {args:?} failed");
 }

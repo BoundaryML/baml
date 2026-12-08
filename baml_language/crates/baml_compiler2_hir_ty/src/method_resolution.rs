@@ -598,7 +598,7 @@ fn lookup_impl_member<'db>(
                         // signature, `linkability` and `builtin_kind` (a
                         // mounted `$rust_function` impl method stays reserved
                         // through this row, not the interface's).
-                        let frame_type_args = realized_impl_frame(&resolved);
+                        let frame_type_args = resolved.realized_frame();
                         member.ty = instantiate_callable_signature(db, callable, &frame_type_args);
                         member.pending_own = (!callable_signature(db, callable)
                             .generic_params
@@ -624,19 +624,19 @@ fn lookup_impl_member<'db>(
                                 realized,
                                 method,
                             } => {
-                                // Adoption requires a default BODY this
-                                // compilation can reference — a SOURCE block
-                                // adopting a SOURCE default with a body. An
+                                // Adoption names the interface's default
+                                // body, source or served alike, so a
+                                // consumer resolves one call the same way
+                                // however its dependency was installed. An
                                 // INCOMPLETE impl (required method not
-                                // provided — already diagnosed), an external
-                                // block, or an external interface keep the
-                                // virtual declarer: its slot is what links.
-                                match (resolved.block(), method) {
-                                    (DeclRef::Source(block), DeclRef::Source(func))
-                                        if baml_compiler2_hir::item_data::function_has_body(
-                                            db, func,
-                                        ) =>
-                                    {
+                                // provided, already diagnosed) has no body
+                                // to name and keeps the virtual declarer.
+                                match crate::impls::interface_default_body(
+                                    db,
+                                    &implemented.name,
+                                    name,
+                                ) {
+                                    Some(default) => {
                                         // The default's frame: `[Self =
                                         // receiver, iface args..]` —
                                         // associated types are not slots.
@@ -646,12 +646,12 @@ fn lookup_impl_member<'db>(
                                         frame_type_args
                                             .extend(implemented.generics.iter().cloned());
                                         MemberDeclarer::ImplMethod {
-                                            block: DeclRef::Source(block),
-                                            func: method,
+                                            block: resolved.block(),
+                                            func: default,
                                             frame_type_args,
                                         }
                                     }
-                                    (_, method) => MemberDeclarer::VirtualMethod {
+                                    None => MemberDeclarer::VirtualMethod {
                                         interface,
                                         realized,
                                         method,
@@ -933,21 +933,6 @@ fn impls_for_receiver<'db>(
         return Vec::new();
     };
     crate::impls::impls_for_type(db, viewer, &closed.to_plain())
-}
-
-/// A matched impl's generic params realized through the match, in
-/// declaration order — the owner frame of any method the impl provides.
-fn realized_impl_frame(resolved: &crate::impls::ResolvedImpl<'_>) -> Vec<Ty> {
-    resolved
-        .facts
-        .generic_params()
-        .iter()
-        .map(|(param, _)| {
-            resolved.bindings.get(param).cloned().unwrap_or_else(|| {
-                unreachable!("matched impl left generic `{}` unbound", param.name())
-            })
-        })
-        .collect()
 }
 
 /// Discharges the bounds `bounds_hold` skipped as vacuous - impl params

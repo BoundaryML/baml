@@ -355,6 +355,11 @@ class WrapperInvocation {
         let wrapper_refresh = spawn { WrapperFreshness.refresh() };
         WrapperTelemetry.finish(self.telemetry);
         let result = run_toolchain(binary, forwarded, $trace = trace.span(inputs = false, output = true, error = false));
+        if (result.signal != null) {
+            let _ = refresh.cancel();
+            let _ = wrapper_refresh.cancel();
+            baml.sys.exit(result.exit_code);
+        }
         await refresh;
         if (!warned) {
             active.warn_if_outdated();

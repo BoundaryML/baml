@@ -91,16 +91,24 @@ impl JsonDefs<DefKey> for ContextDefs<'_> {
             .ok_or_else(|| format!("json_schema: unknown type alias `{}`", head.display_name()))
     }
 
+    fn media(&self, head: &DefKey) -> bool {
+        self.ctx
+            .class_definitions
+            .get(head)
+            .and_then(|class| class.media)
+            // The schema describes another implementer by its fields, which
+            // is how `baml.json` writes it.
+            .is_some_and(|kind| {
+                self.reader == Reader::Render || kind != baml_type::MediaKind::Generic
+            })
+    }
+
     fn opaque(&self, ty: &SapTy) -> Result<JsonStatus, String> {
         if self.reader == Reader::Render {
             return Ok(JsonStatus::Json);
         }
         match ty {
-            SapTy::Media(baml_type::MediaKind::Generic) => Err(format!(
-                "json_schema: `{ty}` does not say which kind of media it is; \
-                 a JSON media value is one of image, audio, video or pdf"
-            )),
-            SapTy::Media(_) => Ok(JsonStatus::Json),
+            SapTy::Class(..) => Ok(JsonStatus::Json),
             SapTy::Unknown => Err(
                 "json_schema: `unknown` admits every value, which no schema describes".to_string(),
             ),

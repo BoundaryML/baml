@@ -130,6 +130,21 @@ impl BamlNamespaceOps for PackageBamlImpl {
     fn __union_rem(vm: &mut BexVm, a: &Value, b: &Value) -> NativeCallResult {
         drive_binary_op(vm, crate::lang_items::BAML_OPS_REMAINDER, "rem", *a, *b)
     }
+    fn __union_bit_and(vm: &mut BexVm, a: &Value, b: &Value) -> NativeCallResult {
+        drive_binary_op(vm, crate::lang_items::BAML_OPS_BIT_AND, "bit_and", *a, *b)
+    }
+    fn __union_bit_or(vm: &mut BexVm, a: &Value, b: &Value) -> NativeCallResult {
+        drive_binary_op(vm, crate::lang_items::BAML_OPS_BIT_OR, "bit_or", *a, *b)
+    }
+    fn __union_bit_xor(vm: &mut BexVm, a: &Value, b: &Value) -> NativeCallResult {
+        drive_binary_op(vm, crate::lang_items::BAML_OPS_BIT_XOR, "bit_xor", *a, *b)
+    }
+    fn __union_shl(vm: &mut BexVm, a: &Value, b: &Value) -> NativeCallResult {
+        drive_binary_op(vm, crate::lang_items::BAML_OPS_SHIFT_LEFT, "shl", *a, *b)
+    }
+    fn __union_shr(vm: &mut BexVm, a: &Value, b: &Value) -> NativeCallResult {
+        drive_binary_op(vm, crate::lang_items::BAML_OPS_SHIFT_RIGHT, "shr", *a, *b)
+    }
     fn __union_neg(vm: &mut BexVm, a: &Value) -> NativeCallResult {
         // Negation is single dispatch on `a` (`Negate` has no `Rhs`), so the
         // interface request carries no args.
@@ -692,15 +707,9 @@ impl EqualsDriver {
                         bex_vm_types::RustPayload::CancelToken(x),
                         bex_vm_types::RustPayload::CancelToken(y),
                     ) => step(std::sync::Arc::ptr_eq(x, y)),
-                    // Immutable data compares by value: the same media, the
-                    // same rendered prompt, the same pattern in the same
+                    // Immutable data compares by value: the same rendered
+                    // prompt, the same pattern in the same
                     // dialect, the same record read at the same place.
-                    (bex_vm_types::RustPayload::Image(x), bex_vm_types::RustPayload::Image(y))
-                    | (bex_vm_types::RustPayload::Audio(x), bex_vm_types::RustPayload::Audio(y))
-                    | (bex_vm_types::RustPayload::Pdf(x), bex_vm_types::RustPayload::Pdf(y))
-                    | (bex_vm_types::RustPayload::Video(x), bex_vm_types::RustPayload::Video(y)) => {
-                        step(x == y)
-                    }
                     (
                         bex_vm_types::RustPayload::Prompt(x),
                         bex_vm_types::RustPayload::Prompt(y),
@@ -754,10 +763,6 @@ impl EqualsDriver {
                         | bex_vm_types::RustPayload::HttpServer(_)
                         | bex_vm_types::RustPayload::TlsKeys(_)
                         | bex_vm_types::RustPayload::HostValue(_)
-                        | bex_vm_types::RustPayload::Image(_)
-                        | bex_vm_types::RustPayload::Audio(_)
-                        | bex_vm_types::RustPayload::Pdf(_)
-                        | bex_vm_types::RustPayload::Video(_)
                         | bex_vm_types::RustPayload::Prompt(_),
                         _,
                     ) => Cmp::NotEqual,

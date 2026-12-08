@@ -14,7 +14,7 @@ use crate::{BexEngine, EngineError, RuntimeCompiler};
 
 const BOUNDARY_API_KEY: &str = "BOUNDARY_API_KEY";
 
-mod environment;
+pub(crate) mod environment;
 
 /// One recording per engine, delivered to local files or BCS. Cloud payload
 /// failures discard that payload and allow later delivery. Initial cloud authorization
@@ -68,8 +68,6 @@ pub(crate) enum RecordingDelivery {
         recording_override: RecordingOverride,
         /// Builds registered with BCS carry their source text.
         upload_source: bool,
-        /// The build the recording's header names: the program's own.
-        program_build: Option<[u8; 16]>,
         #[cfg(feature = "telemetry_diagnostics")]
         gauges: Arc<btel_bcs::PublisherGauges>,
     },
@@ -77,21 +75,11 @@ pub(crate) enum RecordingDelivery {
 
 impl RecordingDelivery {
     /// How a package compiled at run time describes itself as a build, when
-    /// this delivery registers builds: only BCS takes them. Its parent is
-    /// `caller_build`, the build of the package that asked for the compile,
-    /// or the program's when that package is the program's own.
-    pub(crate) fn record_build(
-        &self,
-        caller_build: Option<[u8; 16]>,
-    ) -> Option<bex_vm_types::RecordBuild> {
+    /// this delivery registers builds: only BCS takes them.
+    pub(crate) fn record_build(&self) -> Option<bex_vm_types::RecordBuild> {
         match self {
-            Self::Cloud {
-                upload_source,
-                program_build,
-                ..
-            } => Some(bex_vm_types::RecordBuild {
+            Self::Cloud { upload_source, .. } => Some(bex_vm_types::RecordBuild {
                 upload_source: *upload_source,
-                parent_build_id: caller_build.or(*program_build),
             }),
             Self::Local(_) => None,
         }
@@ -615,35 +603,24 @@ impl TelemetryRecording {
         Arc::clone(&self.exit)
     }
 
-    /// Assemble process identity and its captured context. Cloud recordings add
-    /// allowlisted environment metadata and omit arguments/sources; local
-    /// recordings retain the caller's context and existing debugging details.
+    /// Assemble process identity and its captured context. Process arguments are
+    /// always omitted so secrets passed on the command line are never recorded;
+    /// local recordings retain inline source snapshots while cloud uploads use
+    /// build registration.
     fn process(
         &self,
         launch_context: &btel_types::context::Context,
         program_id: Option<[u8; 16]>,
         build: Option<btel_types::BuildRecord>,
     ) -> btel_recorder::ProcessRecording {
-        let recorded_context = if matches!(self.destination, Destination::Cloud { .. }) {
-            environment::context(launch_context)
-        } else {
-            launch_context.clone()
-        };
         btel_recorder::ProcessRecording {
             info: btel_types::ProcessInfo {
                 process_id: bex_events::ids::ProcessEuid::current().0,
                 baml_version: baml_version::CANONICAL_VERSION.to_owned(),
                 host: self.host.clone(),
-                // Arguments can hold secrets (`--api-key ...`), so a cloud
-                // recording does not upload them; local recordings keep them.
-                // `args_os`: `args` panics on an argument that is not UTF-8.
-                command: if matches!(self.destination, Destination::Cloud { .. }) {
-                    Vec::new()
-                } else {
-                    std::env::args_os()
-                        .map(|arg| arg.to_string_lossy().into_owned())
-                        .collect()
-                },
+                // Arguments can hold secrets (`--api-key ...`), so recordings
+                // omit them regardless of destination.
+                command: Vec::new(),
                 started_at_unix_ns: process_started_at_unix_ns(),
                 os: std::env::consts::OS.to_owned(),
                 arch: std::env::consts::ARCH.to_owned(),
@@ -659,7 +636,7 @@ impl TelemetryRecording {
             })
             .flatten(),
             context: btel_snapshot::context::capture(
-                &recorded_context,
+                launch_context,
                 &btel_snapshot::SnapshotPool::unbounded(btel_snapshot::Limits::default()),
             ),
             exit: Arc::clone(&self.exit),
@@ -817,7 +794,6 @@ impl TelemetryRecording {
         EngineError,
     > {
         delivery_config.initial_recording_id = Some(id);
-        let program_build = process.build.as_ref().map(|build| build.build_id);
         // Apply the resolved policy to every initial connection failure.
         delivery_config.terminal_initial_connection = true;
         // Telemetry observes execution. Reuse the artifact fail-open policy unless
@@ -874,7 +850,6 @@ impl TelemetryRecording {
                         delivery = Some(RecordingDelivery::Cloud {
                             delivery: Arc::new(worker),
                             upload_source,
-                            program_build,
                             initial_auth_cancel: initial_auth_cancel.clone(),
                             authorization_context: authorization_context.clone(),
                             initial_auth_error: Arc::new(OnceLock::new()),
@@ -1415,7 +1390,6 @@ mod source_privacy_tests {
                 git: None,
                 source_hash: [2; 32],
                 compilation_unit_hash: [3; 32],
-                parent_build_id: None,
             },
             package: btel_types::PackageRecord {
                 compilation_unit_hash: [3; 32],
@@ -1457,6 +1431,7 @@ mod source_privacy_tests {
             described.map(|registration| registration.build),
         );
         assert!(local_process.sources.is_some());
+        assert!(local_process.info.command.is_empty());
         assert_eq!(local_process.build, Some(build().build));
         assert_eq!(local_process.program_id, program_id);
         // A project that opts out registers its builds without their text.
@@ -1474,9 +1449,10 @@ mod source_privacy_tests {
             registered.map(|registration| registration.build),
         );
         assert!(cloud_process.sources.is_none());
+        assert!(cloud_process.info.command.is_empty());
         assert_eq!(cloud_process.build, Some(build().build));
         assert_eq!(cloud_process.program_id, program_id);
-        let context = btel_types::context::Context::default();
+        let context = environment::context(&btel_types::context::Context::default());
         let snapshot = |context: &btel_types::context::Context| {
             btel_snapshot::context::capture(
                 context,
@@ -1493,7 +1469,7 @@ mod source_privacy_tests {
                 .root_id(),
             snapshot(&context)
         );
-        assert_ne!(
+        assert_eq!(
             cloud
                 .process(&context, None, None)
                 .context

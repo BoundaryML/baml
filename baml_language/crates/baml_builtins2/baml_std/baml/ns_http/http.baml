@@ -119,6 +119,7 @@ class Response {
     ///
     /// `body` is sent verbatim as the response body. `headers` should include a
     /// `Content-Type` if the client needs one; `Content-Length` is set for you.
+    //baml:effects none
     function new(status_code: int, headers: map<string, string>, body: uint8array) -> Response
         throws never
     {
@@ -145,6 +146,7 @@ class Response {
     /// };
     /// resp
     /// ```
+    //baml:effects Net
     function new_streaming(status_code: int, headers: map<string, string>) -> Response
         throws never
     {
@@ -171,18 +173,22 @@ class Response {
 /// (internal) The body of a `Response`: a client response's, read at most
 /// once, or a server response's, buffered or written incrementally.
 class _ResponseBody {
+    //baml:effects Net
     function text(self) -> string throws root.errors.Io | root.errors.Timeout {
         $rust_io_function
     }
 
+    //baml:effects Net
     function bytes(self) -> uint8array throws root.errors.Io | root.errors.Timeout {
         $rust_io_function
     }
 
+    //baml:effects Net
     function write(self, data: uint8array) -> null throws root.errors.Io {
         $rust_io_function
     }
 
+    //baml:effects Net
     function end(self) -> null throws root.errors.Io {
         $rust_io_function
     }
@@ -215,10 +221,12 @@ class SseStream {
 
 /// (internal) The open event stream behind an `SseStream`.
 class _SseState {
+    //baml:effects Net
     function next(self) -> string? throws root.errors.Io | root.errors.Timeout {
         $rust_io_function
     }
 
+    //baml:effects Net
     function close(self) -> null throws never {
         $rust_io_function
     }
@@ -266,6 +274,7 @@ function fetch(url: string, timeout: root.time.Duration? = null) -> Response
     )
 }
 
+//baml:effects Net
 function _fetch(url: string, timeout_nanos: bigint, connect_timeout_nanos: bigint) -> Response
     throws root.errors.Io | root.errors.Timeout
 {
@@ -295,6 +304,7 @@ function send(request: Request, timeout: root.time.Duration? = null) -> Response
     )
 }
 
+//baml:effects Net
 function _send(request: Request, timeout_nanos: bigint, connect_timeout_nanos: bigint) -> Response
     throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument
 {
@@ -324,6 +334,7 @@ function send_sse(request: Request, timeout: root.time.Duration? = null) -> SseS
     )
 }
 
+//baml:effects Net
 function _send_sse(
     request: Request,
     timeout_nanos: bigint,

@@ -19,8 +19,8 @@ use baml_compiler2_hir::{
 use baml_syntax::{
     index::TreeIndex,
     nodes::{
-        ClassDef, ClientValueDef, EnumDef, EnumVariant, Field, FileTree, FunctionDef, InterfaceDef,
-        LetItem, RemovedItem, TestDef, TypeAliasDef,
+        ClassDef, EnumDef, EnumVariant, Field, FileTree, FunctionDef, InterfaceDef, LetItem,
+        RemovedItem, TestDef, TypeAliasDef,
     },
     token::{TokenAtOffset, TokenKind},
     tree::{AnyNode as _, AnyNodeId},
@@ -70,6 +70,9 @@ pub struct SymbolDescription {
     pub dependencies: Vec<DepRef>,
     /// Sites where this symbol is used.
     pub references: Vec<RefSite>,
+    /// What calling it can do outside the engine (`FsRead`, `whatever `cb`
+    /// does`, `none`, ...), for a function or a concrete type's method.
+    pub effects: Option<String>,
 }
 
 /// A described symbol's kind, carrying exactly the payload that kind of
@@ -108,7 +111,7 @@ pub enum SymbolKind {
         /// Impl blocks whose head names this interface.
         implementations: Vec<ImplRow>,
     },
-    /// Any other top-level item (function, enum, type alias, client, …).
+    /// Any other top-level item (function, enum, type alias, global, …).
     Item {
         kind: ItemKind,
         /// See [`SymbolKind::canonical_fqn`].
@@ -140,7 +143,6 @@ pub enum ConcreteTypeKind {
 pub enum ItemKind {
     TypeAlias,
     Function,
-    Client,
     Let,
 }
 
@@ -172,7 +174,6 @@ impl SymbolKind {
             SymbolKind::Item { kind, .. } => match kind {
                 ItemKind::TypeAlias => DefinitionKind::TypeAlias,
                 ItemKind::Function => DefinitionKind::Function,
-                ItemKind::Client => DefinitionKind::Client,
                 ItemKind::Let => DefinitionKind::Let,
             },
             SymbolKind::Member { kind, .. } => match kind {
@@ -245,7 +246,6 @@ fn classify_definition_kind(kind: DefinitionKind) -> KindClass {
         DefinitionKind::Interface => KindClass::Interface,
         DefinitionKind::TypeAlias => KindClass::Item(ItemKind::TypeAlias),
         DefinitionKind::Function => KindClass::Item(ItemKind::Function),
-        DefinitionKind::Client => KindClass::Item(ItemKind::Client),
         DefinitionKind::Let => KindClass::Item(ItemKind::Let),
         DefinitionKind::Field => KindClass::Member(MemberKind::Field),
         DefinitionKind::AssociatedType => KindClass::Member(MemberKind::AssociatedType),
@@ -730,6 +730,10 @@ fn describe_top_level(
         resolved_type,
         dependencies,
         references,
+        effects: match definition {
+            Some(Definition::Function(func_loc)) => Some(crate::info::effects_text(db, func_loc)),
+            _ => None,
+        },
     })
 }
 
@@ -811,6 +815,7 @@ fn describe_member(
         resolved_type,
         dependencies: Vec::new(),
         references,
+        effects: None,
     })
 }
 
@@ -892,6 +897,7 @@ fn describe_locals(
                     resolved_type: Some(type_str),
                     dependencies: vec![make_function_dep(db, func_loc, &func_name)],
                     references: param_refs,
+                    effects: None,
                 });
             }
 
@@ -1002,6 +1008,7 @@ fn describe_locals(
                         resolved_type: Some(type_str),
                         dependencies: vec![make_function_dep(db, func_loc, &func_name)],
                         references: binding_refs,
+                        effects: None,
                     });
                 }
             }
@@ -1086,10 +1093,7 @@ fn is_item_node(id: AnyNodeId) -> bool {
         || id.cast::<EnumDef>().is_some()
         || id.cast::<TestDef>().is_some()
         || id.cast::<TypeAliasDef>().is_some()
-        // A global variable (file-scope `const`) and a `client Name = …`
-        // declaration: top-level bindings.
         || id.cast::<LetItem>().is_some()
-        || id.cast::<ClientValueDef>().is_some()
         || id.cast::<RemovedItem>().is_some()
 }
 
@@ -1505,6 +1509,7 @@ fn describe_interface_member(
             resolved_type: Some(signature),
             dependencies: Vec::new(),
             references,
+            effects: None,
         });
     }
 
@@ -1554,6 +1559,7 @@ fn describe_interface_member(
             resolved_type: Some(declaration),
             dependencies: Vec::new(),
             references,
+            effects: None,
         });
     }
 
@@ -1732,6 +1738,7 @@ fn describe_type_method_at(
         resolved_type: Some(signature),
         dependencies: Vec::new(),
         references,
+        effects: Some(crate::info::effects_text(db, method_loc)),
     }
 }
 

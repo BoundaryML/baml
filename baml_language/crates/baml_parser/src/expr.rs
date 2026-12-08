@@ -92,8 +92,8 @@ impl Restrictions {
 
 const NUMBER: KindSet = KindSet::new(&[TokenKind::Bigint, TokenKind::Integer, TokenKind::Float]);
 
-/// A name in expression position: a word, a contextual keyword, or `client`.
-pub(crate) const EXPR_NAME: KindSet = Ident::KINDS.insert(TokenKind::Client);
+/// A name in expression position: a word or a contextual keyword.
+pub(crate) const EXPR_NAME: KindSet = Ident::KINDS;
 const _: () = assert!(EXPR_NAME.is_subset(NameToken::KINDS));
 
 /// Every token that can begin an expression. `<` only begins a generic
@@ -710,7 +710,7 @@ impl Parse for PathExpr {
                 break;
             }
             let allowed = if segments.is_empty() {
-                PATH_SEGMENT.insert(TokenKind::Client)
+                PATH_SEGMENT
             } else {
                 PATH_SEGMENT.union(MEMBER_NAME)
             };

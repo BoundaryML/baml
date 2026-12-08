@@ -6,57 +6,73 @@ fn user.fixtures.llm_quoted_prompt.QuotedPrompt(topic: string, client: null | ai
     // Locals:
     let _0: string // _0 // return
     let _1: string // topic // param
-    let _2: null | ai.Client // client // param
-    let _3: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws never) // on_event // param
-    let _4: bool
+    let _2: null | ai.Client [maybe omitted] // param
+    let _3: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws never) [maybe omitted] // param
+    let _4: null | ai.Client // client
     let _5: bool
-    let _6: ai.RunResult<string>
-    let _7: ai.Agent
-    let _8: reflect.Type
-    let _9: ai.FunctionSpec<string>
-    let _10: trace.Options | trace.ReservedSpan
-    let _11: reflect.Type
+    let _6: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws never) // on_event
+    let _7: bool
+    let _8: ai.RunResult<string>
+    let _9: ai.Agent
+    let _10: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown)
+    let _11: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown)
+    let _12: reflect.Type
+    let _13: ai.FunctionSpec<string>
+    let _14: trace.Options | trace.ReservedSpan
+    let _15: reflect.Type
 
     bb0: {
-        _4 = copy _2 == const <omitted>;
-        branch copy _4 -> [bb1, bb2];
+        _5 = is_omitted(_2);
+        branch copy _5 -> [bb2, bb1];
     }
 
     bb1: {
-        _2 = const null;
-        goto -> bb2;
+        _4 = take(_2);
+        goto -> bb3;
     }
 
     bb2: {
-        _5 = copy _3 == const <omitted>;
-        branch copy _5 -> [bb3, bb4];
+        _4 = widen const null;
+        goto -> bb3;
     }
 
     bb3: {
-        _3 = const null;
-        goto -> bb4;
+        _7 = is_omitted(_3);
+        branch copy _7 -> [bb5, bb4];
     }
 
     bb4: {
-        _8 = load_type(unknown);
-        _7 = call const fn ai.Agent.new<copy _8>(const <omitted>, const <omitted>, copy _2, const <omitted>, copy _3) -> [bb5];
+        _6 = take(_3);
+        goto -> bb6;
     }
 
     bb5: {
-        _9 = call const fn user.fixtures.llm_quoted_prompt.QuotedPrompt@spec(copy _1) -> [bb6];
+        _6 = widen const null;
+        goto -> bb6;
     }
 
     bb6: {
-        _10 = call const fn trace._passthrough() -> [bb7];
+        _11 = widen copy _6;
+        _10 = copy _11;
+        _12 = load_type(unknown);
+        _9 = call const fn ai.Agent.new<copy _12>(max_steps: <omitted>, schema_attempts: <omitted>, client: copy _4, tool_errors: <omitted>, on_event: copy _10) -> [bb7];
     }
 
     bb7: {
-        _11 = load_type(string);
-        _6 = virtual_call run as ai.Runner<Error = baml.errors.InvalidArgument | baml.errors.Timeout | baml.errors.UnknownError | reflect.errors.CompilationError | ai.errors.Failure><copy _11>(copy _7, copy _9, copy _10) -> [bb8];
+        _13 = call const fn user.fixtures.llm_quoted_prompt.QuotedPrompt@spec(copy _1) -> [bb8];
     }
 
     bb8: {
-        _0 = copy _6.0;
+        _14 = call const fn trace._passthrough() -> [bb9];
+    }
+
+    bb9: {
+        _15 = load_type(string);
+        _8 = call const fn ai.<(ai.Agent as ai.Runner)>.run<copy _15>(copy _9, copy _13, copy _14) -> [bb10];
+    }
+
+    bb10: {
+        _0 = copy _8.0;
         return;
     }
 }
@@ -65,113 +81,125 @@ fn user.fixtures.llm_quoted_prompt.QuotedPrompt@build_request(topic: string, cli
     // Locals:
     let _0: baml.http.Request // _0 // return
     let _1: string // topic // param
-    let _2: null | ai.Client // client // param
-    let _3: bool
-    let _4: ai.FunctionSpec<string>
-    let _5: null | ai.Client // client
-    let _6: bool
-    let _7: ai.Client // selected
-    let _8: ai.Client
-    let _9: ai.ModelTurnInput
-    let _10: (ai.OutputFormat) -> ai.Prompt throws ai.errors.PromptRenderError
-    let _11: ai.Journal
-    let _12: ai.tools.Toolbox
-    let _13: reflect.Type
-    let _14: (ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage)[]
-    let _15: ai.events.RunStarted
-    let _16: string
-    let _17: map<string, unknown>
-    let _18: reflect.Type // output_type
-    let _19: null
-    let _20: reflect.Type
+    let _2: null | ai.Client [maybe omitted] // param
+    let _3: null | ai.Client // client
+    let _4: bool
+    let _5: ai.FunctionSpec<string>
+    let _6: null | ai.Client
+    let _7: null | ai.Client // client
+    let _8: ai.Client // selected
+    let _9: ai.Client
+    let _10: null | ai.Client
+    let _11: bool
+    let _12: ai.Client
+    let _13: ai.ModelTurnInput
+    let _14: (ai.OutputFormat) -> ai.Prompt throws ai.errors.PromptRenderError
+    let _15: ai.Journal
+    let _16: ai.tools.Toolbox
+    let _17: reflect.Type
+    let _18: (ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage)[]
+    let _19: ai.events.RunStarted
+    let _20: string
+    let _21: map<string, unknown>
+    let _22: reflect.Type // output_type
+    let _23: null
+    let _24: reflect.Type
 
     bb0: {
-        _3 = copy _2 == const <omitted>;
-        branch copy _3 -> [bb1, bb2];
+        _4 = is_omitted(_2);
+        branch copy _4 -> [bb2, bb1];
     }
 
     bb1: {
-        _2 = const null;
-        goto -> bb2;
+        _3 = take(_2);
+        goto -> bb3;
     }
 
     bb2: {
-        _4 = call const fn user.fixtures.llm_quoted_prompt.QuotedPrompt@spec(copy _1) -> [bb3];
+        _3 = widen const null;
+        goto -> bb3;
     }
 
     bb3: {
-        _5 = copy _2;
-        goto -> bb4;
+        _5 = call const fn user.fixtures.llm_quoted_prompt.QuotedPrompt@spec(copy _1) -> [bb4];
     }
 
-    bb4 [inlined ai.FunctionSpec.build_request]: {
-        _6 = copy _5 == const <omitted>;
-        branch copy _6 -> [bb5, bb6];
+    bb4: {
+        _6 = copy _3;
+        goto -> bb5;
     }
 
     bb5 [inlined ai.FunctionSpec.build_request]: {
-        _5 = const null;
+        _7 = copy _6;
         goto -> bb6;
     }
 
     bb6 [inlined ai.FunctionSpec.build_request]: {
-        _8 = short_circuit(??) copy _5 -> [eval: bb7, join: bb8];
+        _10 = copy _7;
+        _11 = is_type(copy _7, null);
+        branch copy _11 -> [bb8, bb7];
     }
 
     bb7 [inlined ai.FunctionSpec.build_request]: {
-        _8 = copy _4.5;
-        goto -> bb8;
-    }
-
-    bb8 [inlined ai.FunctionSpec.build_request]: {
-        _7 = copy _8;
-        _10 = copy _4.3;
+        _12 = narrow copy _10;
+        _9 = copy _12;
         goto -> bb9;
     }
 
-    bb9 [inlined ai.FunctionSpec.build_request > ai.Journal.new > ai.FunctionSpec.name]: {
-        _16 = copy _4.0;
+    bb8 [inlined ai.FunctionSpec.build_request]: {
+        _9 = copy _5.5;
+        goto -> bb9;
+    }
+
+    bb9 [inlined ai.FunctionSpec.build_request]: {
+        _8 = copy _9;
+        _14 = copy _5.3;
         goto -> bb10;
     }
 
-    bb10 [inlined ai.FunctionSpec.build_request > ai.Journal.new > ai.FunctionSpec.arguments]: {
-        _17 = copy _4.2;
+    bb10 [inlined ai.FunctionSpec.build_request > ai.Journal.new > ai.FunctionSpec.name]: {
+        _20 = copy _5.0;
         goto -> bb11;
     }
 
-    bb11 [inlined ai.FunctionSpec.build_request > ai.Journal.new]: {
-        _15 = ai.events.RunStarted { copy _16, copy _17 };
-        _14 = [copy _15]: ai.events.RunStarted | ai.events.UserMessage | ai.events.AssistantMessage | ai.events.ToolRequested | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ModelCall | ai.events.FinalProduced[];
-        _11 = ai.Journal { copy _14 };
+    bb11 [inlined ai.FunctionSpec.build_request > ai.Journal.new > ai.FunctionSpec.arguments]: {
+        _21 = copy _5.2;
         goto -> bb12;
     }
 
-    bb12 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.tools]: {
-        _12 = copy _4.4;
+    bb12 [inlined ai.FunctionSpec.build_request > ai.Journal.new]: {
+        _19 = ai.events.RunStarted { copy _20, copy _21 };
+        _18 = [copy _19]: ai.events.RunStarted | ai.events.UserMessage | ai.events.AssistantMessage | ai.events.ToolRequested | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ModelCall | ai.events.FinalProduced[];
+        _15 = ai.Journal { copy _18 };
         goto -> bb13;
     }
 
-    bb13 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.output_type]: {
-        _18 = load_type(string);
+    bb13 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.tools]: {
+        _16 = copy _5.4;
         goto -> bb14;
     }
 
     bb14 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.output_type]: {
-        _20 = copy _18;
-        _19 = call const fn ai.internal.validate_output_type(copy _20) -> [bb15];
+        _22 = load_type(string);
+        goto -> bb15;
     }
 
     bb15 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.output_type]: {
-        _13 = copy _18;
-        goto -> bb16;
+        _24 = copy _22;
+        _23 = call const fn ai.internal.validate_output_type(copy _24) -> [bb16];
     }
 
-    bb16 [inlined ai.FunctionSpec.build_request]: {
-        _9 = ai.ModelTurnInput { copy _10, copy _11, copy _12, copy _13 };
-        _0 = virtual_call render as ai.Client(copy _7, copy _9) -> [bb17];
+    bb16 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.output_type]: {
+        _17 = copy _22;
+        goto -> bb17;
     }
 
-    bb17: {
+    bb17 [inlined ai.FunctionSpec.build_request]: {
+        _13 = ai.ModelTurnInput { copy _14, copy _15, copy _16, copy _17 };
+        _0 = virtual_call render as ai.Client(copy _8, copy _13) -> [bb18];
+    }
+
+    bb18: {
         return;
     }
 }
@@ -219,36 +247,40 @@ fn user.fixtures.llm_quoted_prompt.QuotedPrompt@spec(topic: string) -> ai.Functi
     let _1: string // topic // param
     let _2: map<string, unknown>
     let _3: map<string, unknown>
-    let _4: unknown
-    let _5: (ai.OutputFormat) -> ai.Prompt throws ai.errors.PromptRenderError
-    let _6: ai.tools.Toolbox
-    let _7: ai.tools.Tool[]
-    let _8: ai.Client
-    let _9: (string, string) -> null | ai.Client throws never
-    let _10: string[]
-    let _11: reflect.Type
+    let _4: reflect.Type
+    let _5: reflect.Type
+    let _6: unknown // checked unknown
+    let _7: (ai.OutputFormat) -> ai.Prompt throws ai.errors.PromptRenderError
+    let _8: ai.tools.Toolbox
+    let _9: ai.tools.Tool[]
+    let _10: ai.Client
+    let _11: (string, string) -> null | ai.Client throws never
+    let _12: string[]
+    let _13: reflect.Type
 
     bb0: {
         _3 = {  }: map<string, unknown>;
-        _4 = call const fn baml.Map.set(copy _3, const "topic", copy _1) -> [bb1];
+        _4 = load_type(string);
+        _5 = load_type(unknown);
+        _6 = call const fn baml.Map.set<copy _4, copy _5>(copy _3, const "topic", copy _1) -> [bb1];
     }
 
     bb1: {
         _2 = copy _3;
-        _5 = make_closure lambda[0]();
-        _7 = []: ai.tools.Tool[];
-        _6 = call const fn ai.tools.Toolbox.new(copy _7) -> [bb2];
+        _7 = make_closure lambda[0]();
+        _9 = []: ai.tools.Tool[];
+        _8 = call const fn ai.tools.Toolbox.new(copy _9) -> [bb2];
     }
 
     bb2: {
-        _9 = make_closure lambda[1]();
-        _10 = [const "openai", const "openai-chat", const "openai-decisions", const "openai-images", const "ollama", const "openrouter", const "anthropic", const "typesafeai", const "google", const "vertex", const "bedrock", const "ai-gateway-images", const "claude-code"]: string[];
-        _11 = load_type(never);
-        _8 = call const fn ai.clients.resolve<copy _11>(const item user.fixtures.llm_quoted_prompt.QuotedPromptClient, copy _9, copy _10) -> [bb3];
+        _11 = make_closure lambda[1]();
+        _12 = [const "openai", const "openai-chat", const "openai-decisions", const "openai-images", const "ollama", const "openrouter", const "anthropic", const "typesafeai", const "google", const "vertex", const "bedrock", const "ai-gateway-images", const "claude-code", const "codex"]: string[];
+        _13 = load_type(never);
+        _10 = call const fn ai.clients.resolve<copy _13>(const item user.fixtures.llm_quoted_prompt.QuotedPromptClient, copy _11, copy _12) -> [bb3];
     }
 
     bb3: {
-        _0 = ai.FunctionSpec<string> { const "QuotedPrompt", const fn user.fixtures.llm_quoted_prompt.QuotedPrompt, copy _2, copy _5, copy _6, copy _8 };
+        _0 = ai.FunctionSpec<string> { const "QuotedPrompt", const fn user.fixtures.llm_quoted_prompt.QuotedPrompt, copy _2, copy _7, copy _8, copy _10 };
         return;
     }
 }
@@ -258,8 +290,8 @@ fn .<lambda(QuotedPrompt@spec, 0)>( __spec_output_format: ai.OutputFormat) -> ai
     // Locals:
     let _0: ai.Prompt // _0 // return
     let _1: ai.OutputFormat //  __spec_output_format // param
-    let _2: unknown //  __prompt_render_err
-    let _3: unknown
+    let _2: baml.panics.AllocFailure | baml.panics.AssertionFailed | baml.panics.Cancelled | baml.panics.DivisionByZero | baml.panics.Exit | baml.panics.HostContractViolation | baml.panics.HostUnavailable | baml.panics.IndexOutOfBounds | baml.panics.InvalidFieldAccess | baml.panics.MapKeyNotFound | baml.panics.NegativeBitShift | baml.panics.SdkPanic | baml.panics.StackOverflow | baml.panics.Unreachable | baml.panics.UserPanic //  __prompt_render_err
+    let _3: baml.errors.Context
     let _4: string[] //  __tt_parts
     let _5: unknown[] //  __tt_values
     let _6: string //  __tt_cur
@@ -273,17 +305,15 @@ fn .<lambda(QuotedPrompt@spec, 0)>( __spec_output_format: ai.OutputFormat) -> ai
     let _14: string[]
     let _15: unknown[]
     let _16: bool
-    let _17: ai.errors.PromptRenderError
-    let _18: never
-    let _19: string[]
-    let _20: unknown[]
+    let _17: string[]
+    let _18: unknown[]
 
     bb0 [unwind bb3]: {
         _4 = []: string[];
         _5 = []: unknown[];
         _6 = const "";
         _7 = copy _6;
-        _6 = copy _7 + const "Write one sentence. Escapes decode:\n\tdone. Interpolation stays literal: ${topic}";
+        _6 = string_concat copy _7, const "Write one sentence. Escapes decode:\n\tdone. Interpolation stays literal: ${topic}";
         _9 = copy _4;
         _10 = copy _6;
         _11 = load_type(string);
@@ -293,10 +323,10 @@ fn .<lambda(QuotedPrompt@spec, 0)>( __spec_output_format: ai.OutputFormat) -> ai
     bb1 [unwind bb3]: {
         _12 = copy _4;
         _13 = copy _5;
-        _19 = copy _12;
-        _20 = copy _13;
-        _14 = copy _19;
-        _15 = copy _20;
+        _17 = copy _12;
+        _18 = copy _13;
+        _14 = copy _17;
+        _15 = copy _18;
         _0 = call const fn ai.internal.assemble_llm_prompt(copy _14, copy _15) -> [bb2, unwind: bb3];
     }
 
@@ -310,9 +340,7 @@ fn .<lambda(QuotedPrompt@spec, 0)>( __spec_output_format: ai.OutputFormat) -> ai
     }
 
     bb4 [handling bb3]: {
-        _18 = copy _2;
-        _17 = ai.errors.PromptRenderError { const "prompt template rendering threw", copy _18 };
-        throw copy _17;
+        unreachable;
     }
 
     bb5 [handling bb3]: {
@@ -326,143 +354,239 @@ fn .<lambda(QuotedPrompt@spec, 1)>(prefix: string, model: string) -> null | ai.C
     let _0: null | ai.Client // _0 // return
     let _1: string // prefix // param
     let _2: string // model // param
-    let _3: bool
+    let _3: null | openai.ChatClient | openai.DecisionsClient | openai.ImageClient | openai.OllamaClient | openai.OpenRouterClient | openai.ResponsesClient | anthropic.Client | typesafeai.Client | google.GeminiClient | google.VertexClient | aws.BedrockClient | vercel.AiGatewayImageClient | claude_code.ClaudeCodeClient | codex.CodexClient
     let _4: bool
-    let _5: bool
+    let _5: openai.ResponsesClient
     let _6: bool
-    let _7: bool
+    let _7: openai.ChatClient
     let _8: bool
-    let _9: bool
+    let _9: openai.DecisionsClient
     let _10: bool
-    let _11: bool
+    let _11: openai.ImageClient
     let _12: bool
-    let _13: bool
+    let _13: openai.OllamaClient
     let _14: bool
-    let _15: bool
+    let _15: openai.OpenRouterClient
+    let _16: bool
+    let _17: anthropic.Client
+    let _18: bool
+    let _19: typesafeai.Client
+    let _20: bool
+    let _21: google.GeminiClient
+    let _22: bool
+    let _23: google.VertexClient
+    let _24: bool
+    let _25: aws.BedrockClient
+    let _26: bool
+    let _27: vercel.AiGatewayImageClient
+    let _28: bool
+    let _29: claude_code.ClaudeCodeClient
+    let _30: bool
+    let _31: codex.CodexClient
 
     bb0: {
-        _3 = is_type(copy _1, "openai");
-        branch copy _3 -> [bb26, bb1];
+        _4 = is_type(copy _1, "openai");
+        branch copy _4 -> [bb41, bb1];
     }
 
     bb1: {
-        _4 = is_type(copy _1, "openai-chat");
-        branch copy _4 -> [bb25, bb2];
+        _6 = is_type(copy _1, "openai-chat");
+        branch copy _6 -> [bb39, bb2];
     }
 
     bb2: {
-        _5 = is_type(copy _1, "openai-decisions");
-        branch copy _5 -> [bb24, bb3];
+        _8 = is_type(copy _1, "openai-decisions");
+        branch copy _8 -> [bb37, bb3];
     }
 
     bb3: {
-        _6 = is_type(copy _1, "openai-images");
-        branch copy _6 -> [bb23, bb4];
+        _10 = is_type(copy _1, "openai-images");
+        branch copy _10 -> [bb35, bb4];
     }
 
     bb4: {
-        _7 = is_type(copy _1, "ollama");
-        branch copy _7 -> [bb22, bb5];
+        _12 = is_type(copy _1, "ollama");
+        branch copy _12 -> [bb33, bb5];
     }
 
     bb5: {
-        _8 = is_type(copy _1, "openrouter");
-        branch copy _8 -> [bb21, bb6];
+        _14 = is_type(copy _1, "openrouter");
+        branch copy _14 -> [bb31, bb6];
     }
 
     bb6: {
-        _9 = is_type(copy _1, "anthropic");
-        branch copy _9 -> [bb20, bb7];
+        _16 = is_type(copy _1, "anthropic");
+        branch copy _16 -> [bb29, bb7];
     }
 
     bb7: {
-        _10 = is_type(copy _1, "typesafeai");
-        branch copy _10 -> [bb19, bb8];
+        _18 = is_type(copy _1, "typesafeai");
+        branch copy _18 -> [bb27, bb8];
     }
 
     bb8: {
-        _11 = is_type(copy _1, "google");
-        branch copy _11 -> [bb18, bb9];
+        _20 = is_type(copy _1, "google");
+        branch copy _20 -> [bb25, bb9];
     }
 
     bb9: {
-        _12 = is_type(copy _1, "vertex");
-        branch copy _12 -> [bb17, bb10];
+        _22 = is_type(copy _1, "vertex");
+        branch copy _22 -> [bb23, bb10];
     }
 
     bb10: {
-        _13 = is_type(copy _1, "bedrock");
-        branch copy _13 -> [bb16, bb11];
+        _24 = is_type(copy _1, "bedrock");
+        branch copy _24 -> [bb21, bb11];
     }
 
     bb11: {
-        _14 = is_type(copy _1, "ai-gateway-images");
-        branch copy _14 -> [bb15, bb12];
+        _26 = is_type(copy _1, "ai-gateway-images");
+        branch copy _26 -> [bb19, bb12];
     }
 
     bb12: {
-        _15 = is_type(copy _1, "claude-code");
-        branch copy _15 -> [bb14, bb13];
+        _28 = is_type(copy _1, "claude-code");
+        branch copy _28 -> [bb17, bb13];
     }
 
     bb13: {
-        _0 = const null;
-        return;
+        _30 = is_type(copy _1, "codex");
+        branch copy _30 -> [bb15, bb14];
     }
 
     bb14: {
-        _0 = call const fn claude_code.ClaudeCodeClient.new(copy _2, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>) -> [bb27];
+        _3 = widen const null;
+        goto -> bb43;
     }
 
     bb15: {
-        _0 = call const fn vercel.AiGatewayImageClient.new(copy _2, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>) -> [bb27];
+        _31 = call const fn codex.CodexClient.new(model: copy _2, executable: <omitted>, cwd: <omitted>, timeout_ms: <omitted>, sandbox: <omitted>, mcp_servers: <omitted>, user_config: <omitted>, capture_wire: <omitted>) -> [bb16];
     }
 
     bb16: {
-        _0 = call const fn aws.BedrockClient.new(copy _2, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>) -> [bb27];
+        _3 = widen copy _31;
+        goto -> bb43;
     }
 
     bb17: {
-        _0 = call const fn google.VertexClient.new(copy _2, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>) -> [bb27];
+        _29 = call const fn claude_code.ClaudeCodeClient.new(model: copy _2, executable: <omitted>, cwd: <omitted>, timeout_ms: <omitted>, permission_mode: <omitted>, harness_tools: <omitted>, mcp_servers: <omitted>, capture_wire: <omitted>) -> [bb18];
     }
 
     bb18: {
-        _0 = call const fn google.GeminiClient.new(copy _2, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>) -> [bb27];
+        _3 = widen copy _29;
+        goto -> bb43;
     }
 
     bb19: {
-        _0 = call const fn typesafeai.Client.new(copy _2, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>) -> [bb27];
+        _27 = call const fn vercel.AiGatewayImageClient.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, n: <omitted>, size: <omitted>, aspect_ratio: <omitted>, seed: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, capture_wire: <omitted>, timeout: <omitted>) -> [bb20];
     }
 
     bb20: {
-        _0 = call const fn anthropic.Client.new(copy _2, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>) -> [bb27];
+        _3 = widen copy _27;
+        goto -> bb43;
     }
 
     bb21: {
-        _0 = call const fn openai.OpenRouterClient.new(copy _2, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>) -> [bb27];
+        _25 = call const fn aws.BedrockClient.new(copy _2, region: <omitted>, profile: <omitted>, access_key_id: <omitted>, secret_access_key: <omitted>, session_token: <omitted>, endpoint_url: <omitted>, max_tokens: <omitted>, temperature: <omitted>, top_p: <omitted>, stop_sequences: <omitted>, tool_choice: <omitted>, cache_system_prompt: <omitted>, cache_tools: <omitted>, additional_model_request_fields: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, capture_wire: <omitted>, timeout: <omitted>) -> [bb22];
     }
 
     bb22: {
-        _0 = call const fn openai.OllamaClient.new(copy _2, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>) -> [bb27];
+        _3 = widen copy _25;
+        goto -> bb43;
     }
 
     bb23: {
-        _0 = call const fn openai.ImageClient.new(copy _2, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>) -> [bb27];
+        _23 = call const fn google.VertexClient.new(model: copy _2, project_id: <omitted>, location: <omitted>, credentials_json: <omitted>, credentials_file: <omitted>, api_key: <omitted>, base_url: <omitted>, timeout: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, temperature: <omitted>, max_output_tokens: <omitted>, top_p: <omitted>, top_k: <omitted>, stop_sequences: <omitted>, response_modalities: <omitted>, safety_settings: <omitted>, capture_wire: <omitted>) -> [bb24];
     }
 
     bb24: {
-        _0 = call const fn openai.DecisionsClient.new(copy _2, const <omitted>, const <omitted>, const <omitted>, const <omitted>) -> [bb27];
+        _3 = widen copy _23;
+        goto -> bb43;
     }
 
     bb25: {
-        _0 = call const fn openai.ChatClient.new(copy _2, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>) -> [bb27];
+        _21 = call const fn google.GeminiClient.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, temperature: <omitted>, max_output_tokens: <omitted>, top_p: <omitted>, top_k: <omitted>, stop_sequences: <omitted>, response_modalities: <omitted>, safety_settings: <omitted>, capture_wire: <omitted>, timeout: <omitted>) -> [bb26];
     }
 
     bb26: {
-        _0 = call const fn openai.ResponsesClient.new(copy _2, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>) -> [bb27];
+        _3 = widen copy _21;
+        goto -> bb43;
     }
 
     bb27: {
+        _19 = call const fn typesafeai.Client.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, timeout: <omitted>, capture_wire: <omitted>, long_context: <omitted>, headers: <omitted>) -> [bb28];
+    }
+
+    bb28: {
+        _3 = widen copy _19;
+        goto -> bb43;
+    }
+
+    bb29: {
+        _17 = call const fn anthropic.Client.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, timeout: <omitted>, max_tokens: <omitted>, temperature: <omitted>, top_p: <omitted>, top_k: <omitted>, stop_sequences: <omitted>, thinking: <omitted>, tool_choice: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, capture_wire: <omitted>) -> [bb30];
+    }
+
+    bb30: {
+        _3 = widen copy _17;
+        goto -> bb43;
+    }
+
+    bb31: {
+        _15 = call const fn openai.OpenRouterClient.new(copy _2, api_key: <omitted>, base_url: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, temperature: <omitted>, max_tokens: <omitted>, top_p: <omitted>, stop: <omitted>, seed: <omitted>, capture_wire: <omitted>, timeout: <omitted>) -> [bb32];
+    }
+
+    bb32: {
+        _3 = widen copy _15;
+        goto -> bb43;
+    }
+
+    bb33: {
+        _13 = call const fn openai.OllamaClient.new(copy _2, base_url: <omitted>, api_key: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, temperature: <omitted>, max_tokens: <omitted>, top_p: <omitted>, stop: <omitted>, seed: <omitted>, capture_wire: <omitted>, timeout: <omitted>) -> [bb34];
+    }
+
+    bb34: {
+        _3 = widen copy _13;
+        goto -> bb43;
+    }
+
+    bb35: {
+        _11 = call const fn openai.ImageClient.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, n: <omitted>, size: <omitted>, quality: <omitted>, background: <omitted>, output_format: <omitted>, output_compression: <omitted>, moderation: <omitted>, style: <omitted>, user: <omitted>, response_format: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, capture_wire: <omitted>, timeout: <omitted>) -> [bb36];
+    }
+
+    bb36: {
+        _3 = widen copy _11;
+        goto -> bb43;
+    }
+
+    bb37: {
+        _9 = call const fn openai.DecisionsClient.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, timeout: <omitted>, capture_wire: <omitted>) -> [bb38];
+    }
+
+    bb38: {
+        _3 = widen copy _9;
+        goto -> bb43;
+    }
+
+    bb39: {
+        _7 = call const fn openai.ChatClient.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, timeout: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, temperature: <omitted>, max_tokens: <omitted>, max_completion_tokens: <omitted>, top_p: <omitted>, stop: <omitted>, seed: <omitted>, capture_wire: <omitted>, structured_output: <omitted>, inline_pdf_urls: <omitted>) -> [bb40];
+    }
+
+    bb40: {
+        _3 = widen copy _7;
+        goto -> bb43;
+    }
+
+    bb41: {
+        _5 = call const fn openai.ResponsesClient.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, timeout: <omitted>, temperature: <omitted>, top_p: <omitted>, max_output_tokens: <omitted>, reasoning_effort: <omitted>, reasoning_summary: <omitted>, verbosity: <omitted>, parallel_tool_calls: <omitted>, store: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, capture_wire: <omitted>, structured_output: <omitted>) -> [bb42];
+    }
+
+    bb42: {
+        _3 = widen copy _5;
+        goto -> bb43;
+    }
+
+    bb43: {
+        _0 = widen copy _3;
         return;
     }
 }
@@ -471,52 +595,68 @@ fn user.fixtures.llm_quoted_prompt.QuotedPrompt@stream(topic: string, client: nu
     // Locals:
     let _0: ai.stream.Stream<string> // _0 // return
     let _1: string // topic // param
-    let _2: null | ai.stream.StreamingClient // client // param
-    let _3: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws never) // on_event // param
-    let _4: bool
+    let _2: null | ai.stream.StreamingClient [maybe omitted] // param
+    let _3: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws never) [maybe omitted] // param
+    let _4: null | ai.stream.StreamingClient // client
     let _5: bool
-    let _6: ai.FunctionSpec<string>
-    let _7: null | ai.stream.StreamingClient
-    let _8: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown)
-    let _9: trace.Options | trace.ReservedSpan
-    let _10: reflect.Type
+    let _6: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws never) // on_event
+    let _7: bool
+    let _8: ai.FunctionSpec<string>
+    let _9: null | ai.stream.StreamingClient
+    let _10: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown)
+    let _11: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown)
+    let _12: trace.Options | trace.ReservedSpan
+    let _13: reflect.Type
+    let _14: reflect.Type
 
     bb0: {
-        _4 = copy _2 == const <omitted>;
-        branch copy _4 -> [bb1, bb2];
+        _5 = is_omitted(_2);
+        branch copy _5 -> [bb2, bb1];
     }
 
     bb1: {
-        _2 = const null;
-        goto -> bb2;
+        _4 = take(_2);
+        goto -> bb3;
     }
 
     bb2: {
-        _5 = copy _3 == const <omitted>;
-        branch copy _5 -> [bb3, bb4];
+        _4 = widen const null;
+        goto -> bb3;
     }
 
     bb3: {
-        _3 = const null;
-        goto -> bb4;
+        _7 = is_omitted(_3);
+        branch copy _7 -> [bb5, bb4];
     }
 
     bb4: {
-        _6 = call const fn user.fixtures.llm_quoted_prompt.QuotedPrompt@spec(copy _1) -> [bb5];
+        _6 = take(_3);
+        goto -> bb6;
     }
 
     bb5: {
-        _7 = copy _2;
-        _8 = copy _3;
-        _9 = call const fn trace._passthrough() -> [bb6];
+        _6 = widen const null;
+        goto -> bb6;
     }
 
     bb6: {
-        _10 = load_type(string);
-        _0 = call const fn ai.stream.from_spec<copy _10>(copy _6, copy _7, copy _8, copy _9) -> [bb7];
+        _8 = call const fn user.fixtures.llm_quoted_prompt.QuotedPrompt@spec(copy _1) -> [bb7];
     }
 
     bb7: {
+        _9 = copy _4;
+        _11 = widen copy _6;
+        _10 = copy _11;
+        _12 = call const fn trace._passthrough() -> [bb8];
+    }
+
+    bb8: {
+        _13 = load_type(string);
+        _14 = load_type(unknown);
+        _0 = call const fn ai.stream.from_spec<copy _13, copy _14>(copy _8, client: copy _9, on_event: copy _10, copy _12) -> [bb9];
+    }
+
+    bb9: {
         return;
     }
 }
@@ -525,57 +665,73 @@ fn user.fixtures.llm_quoted_prompt.BacktickPrompt(topic: string, client: null | 
     // Locals:
     let _0: string // _0 // return
     let _1: string // topic // param
-    let _2: null | ai.Client // client // param
-    let _3: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws never) // on_event // param
-    let _4: bool
+    let _2: null | ai.Client [maybe omitted] // param
+    let _3: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws never) [maybe omitted] // param
+    let _4: null | ai.Client // client
     let _5: bool
-    let _6: ai.RunResult<string>
-    let _7: ai.Agent
-    let _8: reflect.Type
-    let _9: ai.FunctionSpec<string>
-    let _10: trace.Options | trace.ReservedSpan
-    let _11: reflect.Type
+    let _6: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws never) // on_event
+    let _7: bool
+    let _8: ai.RunResult<string>
+    let _9: ai.Agent
+    let _10: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown)
+    let _11: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown)
+    let _12: reflect.Type
+    let _13: ai.FunctionSpec<string>
+    let _14: trace.Options | trace.ReservedSpan
+    let _15: reflect.Type
 
     bb0: {
-        _4 = copy _2 == const <omitted>;
-        branch copy _4 -> [bb1, bb2];
+        _5 = is_omitted(_2);
+        branch copy _5 -> [bb2, bb1];
     }
 
     bb1: {
-        _2 = const null;
-        goto -> bb2;
+        _4 = take(_2);
+        goto -> bb3;
     }
 
     bb2: {
-        _5 = copy _3 == const <omitted>;
-        branch copy _5 -> [bb3, bb4];
+        _4 = widen const null;
+        goto -> bb3;
     }
 
     bb3: {
-        _3 = const null;
-        goto -> bb4;
+        _7 = is_omitted(_3);
+        branch copy _7 -> [bb5, bb4];
     }
 
     bb4: {
-        _8 = load_type(unknown);
-        _7 = call const fn ai.Agent.new<copy _8>(const <omitted>, const <omitted>, copy _2, const <omitted>, copy _3) -> [bb5];
+        _6 = take(_3);
+        goto -> bb6;
     }
 
     bb5: {
-        _9 = call const fn user.fixtures.llm_quoted_prompt.BacktickPrompt@spec(copy _1) -> [bb6];
+        _6 = widen const null;
+        goto -> bb6;
     }
 
     bb6: {
-        _10 = call const fn trace._passthrough() -> [bb7];
+        _11 = widen copy _6;
+        _10 = copy _11;
+        _12 = load_type(unknown);
+        _9 = call const fn ai.Agent.new<copy _12>(max_steps: <omitted>, schema_attempts: <omitted>, client: copy _4, tool_errors: <omitted>, on_event: copy _10) -> [bb7];
     }
 
     bb7: {
-        _11 = load_type(string);
-        _6 = virtual_call run as ai.Runner<Error = baml.errors.InvalidArgument | baml.errors.Timeout | baml.errors.UnknownError | reflect.errors.CompilationError | ai.errors.Failure><copy _11>(copy _7, copy _9, copy _10) -> [bb8];
+        _13 = call const fn user.fixtures.llm_quoted_prompt.BacktickPrompt@spec(copy _1) -> [bb8];
     }
 
     bb8: {
-        _0 = copy _6.0;
+        _14 = call const fn trace._passthrough() -> [bb9];
+    }
+
+    bb9: {
+        _15 = load_type(string);
+        _8 = call const fn ai.<(ai.Agent as ai.Runner)>.run<copy _15>(copy _9, copy _13, copy _14) -> [bb10];
+    }
+
+    bb10: {
+        _0 = copy _8.0;
         return;
     }
 }
@@ -584,113 +740,125 @@ fn user.fixtures.llm_quoted_prompt.BacktickPrompt@build_request(topic: string, c
     // Locals:
     let _0: baml.http.Request // _0 // return
     let _1: string // topic // param
-    let _2: null | ai.Client // client // param
-    let _3: bool
-    let _4: ai.FunctionSpec<string>
-    let _5: null | ai.Client // client
-    let _6: bool
-    let _7: ai.Client // selected
-    let _8: ai.Client
-    let _9: ai.ModelTurnInput
-    let _10: (ai.OutputFormat) -> ai.Prompt throws ai.errors.PromptRenderError
-    let _11: ai.Journal
-    let _12: ai.tools.Toolbox
-    let _13: reflect.Type
-    let _14: (ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage)[]
-    let _15: ai.events.RunStarted
-    let _16: string
-    let _17: map<string, unknown>
-    let _18: reflect.Type // output_type
-    let _19: null
-    let _20: reflect.Type
+    let _2: null | ai.Client [maybe omitted] // param
+    let _3: null | ai.Client // client
+    let _4: bool
+    let _5: ai.FunctionSpec<string>
+    let _6: null | ai.Client
+    let _7: null | ai.Client // client
+    let _8: ai.Client // selected
+    let _9: ai.Client
+    let _10: null | ai.Client
+    let _11: bool
+    let _12: ai.Client
+    let _13: ai.ModelTurnInput
+    let _14: (ai.OutputFormat) -> ai.Prompt throws ai.errors.PromptRenderError
+    let _15: ai.Journal
+    let _16: ai.tools.Toolbox
+    let _17: reflect.Type
+    let _18: (ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage)[]
+    let _19: ai.events.RunStarted
+    let _20: string
+    let _21: map<string, unknown>
+    let _22: reflect.Type // output_type
+    let _23: null
+    let _24: reflect.Type
 
     bb0: {
-        _3 = copy _2 == const <omitted>;
-        branch copy _3 -> [bb1, bb2];
+        _4 = is_omitted(_2);
+        branch copy _4 -> [bb2, bb1];
     }
 
     bb1: {
-        _2 = const null;
-        goto -> bb2;
+        _3 = take(_2);
+        goto -> bb3;
     }
 
     bb2: {
-        _4 = call const fn user.fixtures.llm_quoted_prompt.BacktickPrompt@spec(copy _1) -> [bb3];
+        _3 = widen const null;
+        goto -> bb3;
     }
 
     bb3: {
-        _5 = copy _2;
-        goto -> bb4;
+        _5 = call const fn user.fixtures.llm_quoted_prompt.BacktickPrompt@spec(copy _1) -> [bb4];
     }
 
-    bb4 [inlined ai.FunctionSpec.build_request]: {
-        _6 = copy _5 == const <omitted>;
-        branch copy _6 -> [bb5, bb6];
+    bb4: {
+        _6 = copy _3;
+        goto -> bb5;
     }
 
     bb5 [inlined ai.FunctionSpec.build_request]: {
-        _5 = const null;
+        _7 = copy _6;
         goto -> bb6;
     }
 
     bb6 [inlined ai.FunctionSpec.build_request]: {
-        _8 = short_circuit(??) copy _5 -> [eval: bb7, join: bb8];
+        _10 = copy _7;
+        _11 = is_type(copy _7, null);
+        branch copy _11 -> [bb8, bb7];
     }
 
     bb7 [inlined ai.FunctionSpec.build_request]: {
-        _8 = copy _4.5;
-        goto -> bb8;
-    }
-
-    bb8 [inlined ai.FunctionSpec.build_request]: {
-        _7 = copy _8;
-        _10 = copy _4.3;
+        _12 = narrow copy _10;
+        _9 = copy _12;
         goto -> bb9;
     }
 
-    bb9 [inlined ai.FunctionSpec.build_request > ai.Journal.new > ai.FunctionSpec.name]: {
-        _16 = copy _4.0;
+    bb8 [inlined ai.FunctionSpec.build_request]: {
+        _9 = copy _5.5;
+        goto -> bb9;
+    }
+
+    bb9 [inlined ai.FunctionSpec.build_request]: {
+        _8 = copy _9;
+        _14 = copy _5.3;
         goto -> bb10;
     }
 
-    bb10 [inlined ai.FunctionSpec.build_request > ai.Journal.new > ai.FunctionSpec.arguments]: {
-        _17 = copy _4.2;
+    bb10 [inlined ai.FunctionSpec.build_request > ai.Journal.new > ai.FunctionSpec.name]: {
+        _20 = copy _5.0;
         goto -> bb11;
     }
 
-    bb11 [inlined ai.FunctionSpec.build_request > ai.Journal.new]: {
-        _15 = ai.events.RunStarted { copy _16, copy _17 };
-        _14 = [copy _15]: ai.events.RunStarted | ai.events.UserMessage | ai.events.AssistantMessage | ai.events.ToolRequested | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ModelCall | ai.events.FinalProduced[];
-        _11 = ai.Journal { copy _14 };
+    bb11 [inlined ai.FunctionSpec.build_request > ai.Journal.new > ai.FunctionSpec.arguments]: {
+        _21 = copy _5.2;
         goto -> bb12;
     }
 
-    bb12 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.tools]: {
-        _12 = copy _4.4;
+    bb12 [inlined ai.FunctionSpec.build_request > ai.Journal.new]: {
+        _19 = ai.events.RunStarted { copy _20, copy _21 };
+        _18 = [copy _19]: ai.events.RunStarted | ai.events.UserMessage | ai.events.AssistantMessage | ai.events.ToolRequested | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ModelCall | ai.events.FinalProduced[];
+        _15 = ai.Journal { copy _18 };
         goto -> bb13;
     }
 
-    bb13 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.output_type]: {
-        _18 = load_type(string);
+    bb13 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.tools]: {
+        _16 = copy _5.4;
         goto -> bb14;
     }
 
     bb14 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.output_type]: {
-        _20 = copy _18;
-        _19 = call const fn ai.internal.validate_output_type(copy _20) -> [bb15];
+        _22 = load_type(string);
+        goto -> bb15;
     }
 
     bb15 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.output_type]: {
-        _13 = copy _18;
-        goto -> bb16;
+        _24 = copy _22;
+        _23 = call const fn ai.internal.validate_output_type(copy _24) -> [bb16];
     }
 
-    bb16 [inlined ai.FunctionSpec.build_request]: {
-        _9 = ai.ModelTurnInput { copy _10, copy _11, copy _12, copy _13 };
-        _0 = virtual_call render as ai.Client(copy _7, copy _9) -> [bb17];
+    bb16 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.output_type]: {
+        _17 = copy _22;
+        goto -> bb17;
     }
 
-    bb17: {
+    bb17 [inlined ai.FunctionSpec.build_request]: {
+        _13 = ai.ModelTurnInput { copy _14, copy _15, copy _16, copy _17 };
+        _0 = virtual_call render as ai.Client(copy _8, copy _13) -> [bb18];
+    }
+
+    bb18: {
         return;
     }
 }
@@ -739,37 +907,41 @@ fn user.fixtures.llm_quoted_prompt.BacktickPrompt@spec(topic: string) -> ai.Func
     let _2: map<string, unknown>
     let _3: map<string, unknown>
     let _4: string
-    let _5: unknown
-    let _6: (ai.OutputFormat) -> ai.Prompt throws ai.errors.PromptRenderError
-    let _7: ai.tools.Toolbox
-    let _8: ai.tools.Tool[]
-    let _9: ai.Client
-    let _10: (string, string) -> null | ai.Client throws never
-    let _11: string[]
-    let _12: reflect.Type
+    let _5: reflect.Type
+    let _6: reflect.Type
+    let _7: unknown // checked unknown
+    let _8: (ai.OutputFormat) -> ai.Prompt throws ai.errors.PromptRenderError
+    let _9: ai.tools.Toolbox
+    let _10: ai.tools.Tool[]
+    let _11: ai.Client
+    let _12: (string, string) -> null | ai.Client throws never
+    let _13: string[]
+    let _14: reflect.Type
 
     bb0: {
         _3 = {  }: map<string, unknown>;
         _4 = copy *_1;
-        _5 = call const fn baml.Map.set(copy _3, const "topic", copy _4) -> [bb1];
+        _5 = load_type(string);
+        _6 = load_type(unknown);
+        _7 = call const fn baml.Map.set<copy _5, copy _6>(copy _3, const "topic", copy _4) -> [bb1];
     }
 
     bb1: {
         _2 = copy _3;
-        _6 = make_closure lambda[0](copy _1);
-        _8 = []: ai.tools.Tool[];
-        _7 = call const fn ai.tools.Toolbox.new(copy _8) -> [bb2];
+        _8 = make_closure lambda[0](copy _1);
+        _10 = []: ai.tools.Tool[];
+        _9 = call const fn ai.tools.Toolbox.new(copy _10) -> [bb2];
     }
 
     bb2: {
-        _10 = make_closure lambda[1]();
-        _11 = [const "openai", const "openai-chat", const "openai-decisions", const "openai-images", const "ollama", const "openrouter", const "anthropic", const "typesafeai", const "google", const "vertex", const "bedrock", const "ai-gateway-images", const "claude-code"]: string[];
-        _12 = load_type(never);
-        _9 = call const fn ai.clients.resolve<copy _12>(const item user.fixtures.llm_quoted_prompt.QuotedPromptClient, copy _10, copy _11) -> [bb3];
+        _12 = make_closure lambda[1]();
+        _13 = [const "openai", const "openai-chat", const "openai-decisions", const "openai-images", const "ollama", const "openrouter", const "anthropic", const "typesafeai", const "google", const "vertex", const "bedrock", const "ai-gateway-images", const "claude-code", const "codex"]: string[];
+        _14 = load_type(never);
+        _11 = call const fn ai.clients.resolve<copy _14>(const item user.fixtures.llm_quoted_prompt.QuotedPromptClient, copy _12, copy _13) -> [bb3];
     }
 
     bb3: {
-        _0 = ai.FunctionSpec<string> { const "BacktickPrompt", const fn user.fixtures.llm_quoted_prompt.BacktickPrompt, copy _2, copy _6, copy _7, copy _9 };
+        _0 = ai.FunctionSpec<string> { const "BacktickPrompt", const fn user.fixtures.llm_quoted_prompt.BacktickPrompt, copy _2, copy _8, copy _9, copy _11 };
         return;
     }
 }
@@ -779,8 +951,8 @@ fn .<lambda(BacktickPrompt@spec, 0)>( __spec_output_format: ai.OutputFormat) -> 
     // Locals:
     let _0: ai.Prompt // _0 // return
     let _1: ai.OutputFormat //  __spec_output_format // param
-    let _2: unknown //  __prompt_render_err
-    let _3: unknown
+    let _2: baml.panics.AllocFailure | baml.panics.AssertionFailed | baml.panics.Cancelled | baml.panics.DivisionByZero | baml.panics.Exit | baml.panics.HostContractViolation | baml.panics.HostUnavailable | baml.panics.IndexOutOfBounds | baml.panics.InvalidFieldAccess | baml.panics.MapKeyNotFound | baml.panics.NegativeBitShift | baml.panics.SdkPanic | baml.panics.StackOverflow | baml.panics.Unreachable | baml.panics.UserPanic //  __prompt_render_err
+    let _3: baml.errors.Context
     let _4: ai.internal.SpecCtx // ctx
     let _5: string[] //  __tt_parts
     let _6: unknown[] //  __tt_values
@@ -797,22 +969,22 @@ fn .<lambda(BacktickPrompt@spec, 0)>( __spec_output_format: ai.OutputFormat) -> 
     let _17: int
     let _18: string[]
     let _19: ".\nAn escaped marker stays literal and does not warn: ${topic}\n\n"
-    let _20: reflect.Type
-    let _21: int
-    let _22: unknown[]
-    let _23: string
-    let _24: reflect.Type
-    let _25: int
-    let _26: string[]
-    let _27: ""
-    let _28: reflect.Type
-    let _29: string[]
-    let _30: unknown[]
+    let _20: ".\nAn escaped marker stays literal and does not warn: ${topic}\n\n"
+    let _21: reflect.Type
+    let _22: int
+    let _23: unknown[]
+    let _24: string
+    let _25: reflect.Type
+    let _26: int
+    let _27: string[]
+    let _28: ""
+    let _29: ""
+    let _30: reflect.Type
     let _31: string[]
     let _32: unknown[]
-    let _33: bool
-    let _34: ai.errors.PromptRenderError
-    let _35: never
+    let _33: string[]
+    let _34: unknown[]
+    let _35: bool
     let _36: string[]
     let _37: unknown[]
 
@@ -822,7 +994,7 @@ fn .<lambda(BacktickPrompt@spec, 0)>( __spec_output_format: ai.OutputFormat) -> 
         _6 = []: unknown[];
         _7 = const "";
         _8 = copy _7;
-        _7 = copy _8 + const "Write one sentence about ";
+        _7 = string_concat copy _8, const "Write one sentence about ";
         _10 = copy _5;
         _11 = copy _7;
         _12 = load_type(string);
@@ -839,37 +1011,39 @@ fn .<lambda(BacktickPrompt@spec, 0)>( __spec_output_format: ai.OutputFormat) -> 
     bb2 [unwind bb8]: {
         _7 = const ".\nAn escaped marker stays literal and does not warn: ${topic}\n\n";
         _18 = copy _5;
-        _19 = copy _7;
-        _20 = load_type(string);
-        _17 = call const fn baml.Array.push<copy _20>(copy _18, copy _19) -> [bb3, unwind: bb8];
+        _20 = narrow copy _7;
+        _19 = copy _20;
+        _21 = load_type(string);
+        _17 = call const fn baml.Array.push<copy _21>(copy _18, copy _19) -> [bb3, unwind: bb8];
     }
 
     bb3 [unwind bb8]: {
         _7 = const "";
-        _22 = copy _6;
-        _23 = call const fn ai.internal.SpecCtx.output_format(copy _4, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>) -> [bb4, unwind: bb8];
+        _23 = copy _6;
+        _24 = call const fn ai.internal.SpecCtx.output_format(copy _4, prefix: <omitted>, or_splitter: <omitted>, enum_value_prefix: <omitted>, hoisted_class_prefix: <omitted>, always_hoist_enums: <omitted>, quote_class_fields: <omitted>, hoist_classes: <omitted>, map_style: <omitted>, render_null_as: <omitted>) -> [bb4, unwind: bb8];
     }
 
     bb4 [unwind bb8]: {
-        _24 = load_type(unknown);
-        _21 = call const fn baml.Array.push<copy _24>(copy _22, copy _23) -> [bb5, unwind: bb8];
+        _25 = load_type(unknown);
+        _22 = call const fn baml.Array.push<copy _25>(copy _23, copy _24) -> [bb5, unwind: bb8];
     }
 
     bb5 [unwind bb8]: {
-        _26 = copy _5;
-        _27 = copy _7;
-        _28 = load_type(string);
-        _25 = call const fn baml.Array.push<copy _28>(copy _26, copy _27) -> [bb6, unwind: bb8];
+        _27 = copy _5;
+        _29 = narrow copy _7;
+        _28 = copy _29;
+        _30 = load_type(string);
+        _26 = call const fn baml.Array.push<copy _30>(copy _27, copy _28) -> [bb6, unwind: bb8];
     }
 
     bb6 [unwind bb8]: {
-        _29 = copy _5;
-        _30 = copy _6;
-        _36 = copy _29;
-        _37 = copy _30;
-        _31 = copy _36;
-        _32 = copy _37;
-        _0 = call const fn ai.internal.assemble_llm_prompt(copy _31, copy _32) -> [bb7, unwind: bb8];
+        _31 = copy _5;
+        _32 = copy _6;
+        _36 = copy _31;
+        _37 = copy _32;
+        _33 = copy _36;
+        _34 = copy _37;
+        _0 = call const fn ai.internal.assemble_llm_prompt(copy _33, copy _34) -> [bb7, unwind: bb8];
     }
 
     bb7: {
@@ -877,14 +1051,12 @@ fn .<lambda(BacktickPrompt@spec, 0)>( __spec_output_format: ai.OutputFormat) -> 
     }
 
     bb8 [landing _2, _3] [handling bb8]: {
-        _33 = is_type_tag(copy _2, PANIC);
-        branch copy _33 -> [bb10, bb9];
+        _35 = is_type_tag(copy _2, PANIC);
+        branch copy _35 -> [bb10, bb9];
     }
 
     bb9 [handling bb8]: {
-        _35 = copy _2;
-        _34 = ai.errors.PromptRenderError { const "prompt template rendering threw", copy _35 };
-        throw copy _34;
+        unreachable;
     }
 
     bb10 [handling bb8]: {
@@ -898,143 +1070,239 @@ fn .<lambda(BacktickPrompt@spec, 1)>(prefix: string, model: string) -> null | ai
     let _0: null | ai.Client // _0 // return
     let _1: string // prefix // param
     let _2: string // model // param
-    let _3: bool
+    let _3: null | openai.ChatClient | openai.DecisionsClient | openai.ImageClient | openai.OllamaClient | openai.OpenRouterClient | openai.ResponsesClient | anthropic.Client | typesafeai.Client | google.GeminiClient | google.VertexClient | aws.BedrockClient | vercel.AiGatewayImageClient | claude_code.ClaudeCodeClient | codex.CodexClient
     let _4: bool
-    let _5: bool
+    let _5: openai.ResponsesClient
     let _6: bool
-    let _7: bool
+    let _7: openai.ChatClient
     let _8: bool
-    let _9: bool
+    let _9: openai.DecisionsClient
     let _10: bool
-    let _11: bool
+    let _11: openai.ImageClient
     let _12: bool
-    let _13: bool
+    let _13: openai.OllamaClient
     let _14: bool
-    let _15: bool
+    let _15: openai.OpenRouterClient
+    let _16: bool
+    let _17: anthropic.Client
+    let _18: bool
+    let _19: typesafeai.Client
+    let _20: bool
+    let _21: google.GeminiClient
+    let _22: bool
+    let _23: google.VertexClient
+    let _24: bool
+    let _25: aws.BedrockClient
+    let _26: bool
+    let _27: vercel.AiGatewayImageClient
+    let _28: bool
+    let _29: claude_code.ClaudeCodeClient
+    let _30: bool
+    let _31: codex.CodexClient
 
     bb0: {
-        _3 = is_type(copy _1, "openai");
-        branch copy _3 -> [bb26, bb1];
+        _4 = is_type(copy _1, "openai");
+        branch copy _4 -> [bb41, bb1];
     }
 
     bb1: {
-        _4 = is_type(copy _1, "openai-chat");
-        branch copy _4 -> [bb25, bb2];
+        _6 = is_type(copy _1, "openai-chat");
+        branch copy _6 -> [bb39, bb2];
     }
 
     bb2: {
-        _5 = is_type(copy _1, "openai-decisions");
-        branch copy _5 -> [bb24, bb3];
+        _8 = is_type(copy _1, "openai-decisions");
+        branch copy _8 -> [bb37, bb3];
     }
 
     bb3: {
-        _6 = is_type(copy _1, "openai-images");
-        branch copy _6 -> [bb23, bb4];
+        _10 = is_type(copy _1, "openai-images");
+        branch copy _10 -> [bb35, bb4];
     }
 
     bb4: {
-        _7 = is_type(copy _1, "ollama");
-        branch copy _7 -> [bb22, bb5];
+        _12 = is_type(copy _1, "ollama");
+        branch copy _12 -> [bb33, bb5];
     }
 
     bb5: {
-        _8 = is_type(copy _1, "openrouter");
-        branch copy _8 -> [bb21, bb6];
+        _14 = is_type(copy _1, "openrouter");
+        branch copy _14 -> [bb31, bb6];
     }
 
     bb6: {
-        _9 = is_type(copy _1, "anthropic");
-        branch copy _9 -> [bb20, bb7];
+        _16 = is_type(copy _1, "anthropic");
+        branch copy _16 -> [bb29, bb7];
     }
 
     bb7: {
-        _10 = is_type(copy _1, "typesafeai");
-        branch copy _10 -> [bb19, bb8];
+        _18 = is_type(copy _1, "typesafeai");
+        branch copy _18 -> [bb27, bb8];
     }
 
     bb8: {
-        _11 = is_type(copy _1, "google");
-        branch copy _11 -> [bb18, bb9];
+        _20 = is_type(copy _1, "google");
+        branch copy _20 -> [bb25, bb9];
     }
 
     bb9: {
-        _12 = is_type(copy _1, "vertex");
-        branch copy _12 -> [bb17, bb10];
+        _22 = is_type(copy _1, "vertex");
+        branch copy _22 -> [bb23, bb10];
     }
 
     bb10: {
-        _13 = is_type(copy _1, "bedrock");
-        branch copy _13 -> [bb16, bb11];
+        _24 = is_type(copy _1, "bedrock");
+        branch copy _24 -> [bb21, bb11];
     }
 
     bb11: {
-        _14 = is_type(copy _1, "ai-gateway-images");
-        branch copy _14 -> [bb15, bb12];
+        _26 = is_type(copy _1, "ai-gateway-images");
+        branch copy _26 -> [bb19, bb12];
     }
 
     bb12: {
-        _15 = is_type(copy _1, "claude-code");
-        branch copy _15 -> [bb14, bb13];
+        _28 = is_type(copy _1, "claude-code");
+        branch copy _28 -> [bb17, bb13];
     }
 
     bb13: {
-        _0 = const null;
-        return;
+        _30 = is_type(copy _1, "codex");
+        branch copy _30 -> [bb15, bb14];
     }
 
     bb14: {
-        _0 = call const fn claude_code.ClaudeCodeClient.new(copy _2, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>) -> [bb27];
+        _3 = widen const null;
+        goto -> bb43;
     }
 
     bb15: {
-        _0 = call const fn vercel.AiGatewayImageClient.new(copy _2, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>) -> [bb27];
+        _31 = call const fn codex.CodexClient.new(model: copy _2, executable: <omitted>, cwd: <omitted>, timeout_ms: <omitted>, sandbox: <omitted>, mcp_servers: <omitted>, user_config: <omitted>, capture_wire: <omitted>) -> [bb16];
     }
 
     bb16: {
-        _0 = call const fn aws.BedrockClient.new(copy _2, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>) -> [bb27];
+        _3 = widen copy _31;
+        goto -> bb43;
     }
 
     bb17: {
-        _0 = call const fn google.VertexClient.new(copy _2, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>) -> [bb27];
+        _29 = call const fn claude_code.ClaudeCodeClient.new(model: copy _2, executable: <omitted>, cwd: <omitted>, timeout_ms: <omitted>, permission_mode: <omitted>, harness_tools: <omitted>, mcp_servers: <omitted>, capture_wire: <omitted>) -> [bb18];
     }
 
     bb18: {
-        _0 = call const fn google.GeminiClient.new(copy _2, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>) -> [bb27];
+        _3 = widen copy _29;
+        goto -> bb43;
     }
 
     bb19: {
-        _0 = call const fn typesafeai.Client.new(copy _2, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>) -> [bb27];
+        _27 = call const fn vercel.AiGatewayImageClient.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, n: <omitted>, size: <omitted>, aspect_ratio: <omitted>, seed: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, capture_wire: <omitted>, timeout: <omitted>) -> [bb20];
     }
 
     bb20: {
-        _0 = call const fn anthropic.Client.new(copy _2, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>) -> [bb27];
+        _3 = widen copy _27;
+        goto -> bb43;
     }
 
     bb21: {
-        _0 = call const fn openai.OpenRouterClient.new(copy _2, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>) -> [bb27];
+        _25 = call const fn aws.BedrockClient.new(copy _2, region: <omitted>, profile: <omitted>, access_key_id: <omitted>, secret_access_key: <omitted>, session_token: <omitted>, endpoint_url: <omitted>, max_tokens: <omitted>, temperature: <omitted>, top_p: <omitted>, stop_sequences: <omitted>, tool_choice: <omitted>, cache_system_prompt: <omitted>, cache_tools: <omitted>, additional_model_request_fields: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, capture_wire: <omitted>, timeout: <omitted>) -> [bb22];
     }
 
     bb22: {
-        _0 = call const fn openai.OllamaClient.new(copy _2, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>) -> [bb27];
+        _3 = widen copy _25;
+        goto -> bb43;
     }
 
     bb23: {
-        _0 = call const fn openai.ImageClient.new(copy _2, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>) -> [bb27];
+        _23 = call const fn google.VertexClient.new(model: copy _2, project_id: <omitted>, location: <omitted>, credentials_json: <omitted>, credentials_file: <omitted>, api_key: <omitted>, base_url: <omitted>, timeout: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, temperature: <omitted>, max_output_tokens: <omitted>, top_p: <omitted>, top_k: <omitted>, stop_sequences: <omitted>, response_modalities: <omitted>, safety_settings: <omitted>, capture_wire: <omitted>) -> [bb24];
     }
 
     bb24: {
-        _0 = call const fn openai.DecisionsClient.new(copy _2, const <omitted>, const <omitted>, const <omitted>, const <omitted>) -> [bb27];
+        _3 = widen copy _23;
+        goto -> bb43;
     }
 
     bb25: {
-        _0 = call const fn openai.ChatClient.new(copy _2, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>) -> [bb27];
+        _21 = call const fn google.GeminiClient.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, temperature: <omitted>, max_output_tokens: <omitted>, top_p: <omitted>, top_k: <omitted>, stop_sequences: <omitted>, response_modalities: <omitted>, safety_settings: <omitted>, capture_wire: <omitted>, timeout: <omitted>) -> [bb26];
     }
 
     bb26: {
-        _0 = call const fn openai.ResponsesClient.new(copy _2, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>, const <omitted>) -> [bb27];
+        _3 = widen copy _21;
+        goto -> bb43;
     }
 
     bb27: {
+        _19 = call const fn typesafeai.Client.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, timeout: <omitted>, capture_wire: <omitted>, long_context: <omitted>, headers: <omitted>) -> [bb28];
+    }
+
+    bb28: {
+        _3 = widen copy _19;
+        goto -> bb43;
+    }
+
+    bb29: {
+        _17 = call const fn anthropic.Client.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, timeout: <omitted>, max_tokens: <omitted>, temperature: <omitted>, top_p: <omitted>, top_k: <omitted>, stop_sequences: <omitted>, thinking: <omitted>, tool_choice: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, capture_wire: <omitted>) -> [bb30];
+    }
+
+    bb30: {
+        _3 = widen copy _17;
+        goto -> bb43;
+    }
+
+    bb31: {
+        _15 = call const fn openai.OpenRouterClient.new(copy _2, api_key: <omitted>, base_url: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, temperature: <omitted>, max_tokens: <omitted>, top_p: <omitted>, stop: <omitted>, seed: <omitted>, capture_wire: <omitted>, timeout: <omitted>) -> [bb32];
+    }
+
+    bb32: {
+        _3 = widen copy _15;
+        goto -> bb43;
+    }
+
+    bb33: {
+        _13 = call const fn openai.OllamaClient.new(copy _2, base_url: <omitted>, api_key: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, temperature: <omitted>, max_tokens: <omitted>, top_p: <omitted>, stop: <omitted>, seed: <omitted>, capture_wire: <omitted>, timeout: <omitted>) -> [bb34];
+    }
+
+    bb34: {
+        _3 = widen copy _13;
+        goto -> bb43;
+    }
+
+    bb35: {
+        _11 = call const fn openai.ImageClient.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, n: <omitted>, size: <omitted>, quality: <omitted>, background: <omitted>, output_format: <omitted>, output_compression: <omitted>, moderation: <omitted>, style: <omitted>, user: <omitted>, response_format: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, capture_wire: <omitted>, timeout: <omitted>) -> [bb36];
+    }
+
+    bb36: {
+        _3 = widen copy _11;
+        goto -> bb43;
+    }
+
+    bb37: {
+        _9 = call const fn openai.DecisionsClient.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, timeout: <omitted>, capture_wire: <omitted>) -> [bb38];
+    }
+
+    bb38: {
+        _3 = widen copy _9;
+        goto -> bb43;
+    }
+
+    bb39: {
+        _7 = call const fn openai.ChatClient.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, timeout: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, temperature: <omitted>, max_tokens: <omitted>, max_completion_tokens: <omitted>, top_p: <omitted>, stop: <omitted>, seed: <omitted>, capture_wire: <omitted>, structured_output: <omitted>, inline_pdf_urls: <omitted>) -> [bb40];
+    }
+
+    bb40: {
+        _3 = widen copy _7;
+        goto -> bb43;
+    }
+
+    bb41: {
+        _5 = call const fn openai.ResponsesClient.new(model: copy _2, api_key: <omitted>, base_url: <omitted>, timeout: <omitted>, temperature: <omitted>, top_p: <omitted>, max_output_tokens: <omitted>, reasoning_effort: <omitted>, reasoning_summary: <omitted>, verbosity: <omitted>, parallel_tool_calls: <omitted>, store: <omitted>, request_body: <omitted>, headers: <omitted>, query_params: <omitted>, capture_wire: <omitted>, structured_output: <omitted>) -> [bb42];
+    }
+
+    bb42: {
+        _3 = widen copy _5;
+        goto -> bb43;
+    }
+
+    bb43: {
+        _0 = widen copy _3;
         return;
     }
 }
@@ -1043,52 +1311,68 @@ fn user.fixtures.llm_quoted_prompt.BacktickPrompt@stream(topic: string, client: 
     // Locals:
     let _0: ai.stream.Stream<string> // _0 // return
     let _1: string // topic // param
-    let _2: null | ai.stream.StreamingClient // client // param
-    let _3: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws never) // on_event // param
-    let _4: bool
+    let _2: null | ai.stream.StreamingClient [maybe omitted] // param
+    let _3: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws never) [maybe omitted] // param
+    let _4: null | ai.stream.StreamingClient // client
     let _5: bool
-    let _6: ai.FunctionSpec<string>
-    let _7: null | ai.stream.StreamingClient
-    let _8: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown)
-    let _9: trace.Options | trace.ReservedSpan
-    let _10: reflect.Type
+    let _6: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws never) // on_event
+    let _7: bool
+    let _8: ai.FunctionSpec<string>
+    let _9: null | ai.stream.StreamingClient
+    let _10: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown)
+    let _11: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown)
+    let _12: trace.Options | trace.ReservedSpan
+    let _13: reflect.Type
+    let _14: reflect.Type
 
     bb0: {
-        _4 = copy _2 == const <omitted>;
-        branch copy _4 -> [bb1, bb2];
+        _5 = is_omitted(_2);
+        branch copy _5 -> [bb2, bb1];
     }
 
     bb1: {
-        _2 = const null;
-        goto -> bb2;
+        _4 = take(_2);
+        goto -> bb3;
     }
 
     bb2: {
-        _5 = copy _3 == const <omitted>;
-        branch copy _5 -> [bb3, bb4];
+        _4 = widen const null;
+        goto -> bb3;
     }
 
     bb3: {
-        _3 = const null;
-        goto -> bb4;
+        _7 = is_omitted(_3);
+        branch copy _7 -> [bb5, bb4];
     }
 
     bb4: {
-        _6 = call const fn user.fixtures.llm_quoted_prompt.BacktickPrompt@spec(copy _1) -> [bb5];
+        _6 = take(_3);
+        goto -> bb6;
     }
 
     bb5: {
-        _7 = copy _2;
-        _8 = copy _3;
-        _9 = call const fn trace._passthrough() -> [bb6];
+        _6 = widen const null;
+        goto -> bb6;
     }
 
     bb6: {
-        _10 = load_type(string);
-        _0 = call const fn ai.stream.from_spec<copy _10>(copy _6, copy _7, copy _8, copy _9) -> [bb7];
+        _8 = call const fn user.fixtures.llm_quoted_prompt.BacktickPrompt@spec(copy _1) -> [bb7];
     }
 
     bb7: {
+        _9 = copy _4;
+        _11 = widen copy _6;
+        _10 = copy _11;
+        _12 = call const fn trace._passthrough() -> [bb8];
+    }
+
+    bb8: {
+        _13 = load_type(string);
+        _14 = load_type(unknown);
+        _0 = call const fn ai.stream.from_spec<copy _13, copy _14>(copy _8, client: copy _9, on_event: copy _10, copy _12) -> [bb9];
+    }
+
+    bb9: {
         return;
     }
 }

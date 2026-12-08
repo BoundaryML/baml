@@ -39,6 +39,7 @@ members = [
   "tools_sccache",
 ]
 exclude = [
+  "vendor/libsui",
   "vendor/quanta",
   # Live system-test harnesses are intentionally outside the workspace. They
   # enable native-only tokio/reqwest features such as `fs` and `rt-multi-thread`;
@@ -105,12 +106,12 @@ bridge_encode = { path = "crates/bridge_encode" }
 baml_compiler2_ast = { path = "crates/baml_compiler2_ast" }
 baml_compiler2_hir = { path = "crates/baml_compiler2_hir" }
 baml_compiler2_hir_ty = { path = "crates/baml_compiler2_hir_ty" }
+baml_test_impact = { path = "crates/baml_test_impact" }
 baml_compiler2_metrics = { path = "crates/baml_compiler2_metrics" }
 baml_compiler2_mir = { path = "crates/baml_compiler2_mir" }
 baml_compiler2_emit = { path = "crates/baml_compiler2_emit" }
 baml_compiler2_visualization = { path = "crates/baml_compiler2_visualization" }
 baml_compiler_diagnostics = { path = "crates/baml_compiler_diagnostics" }
-bex_cache = { path = "crates/bex_cache", default-features = false }
 bex_project = { path = "crates/bex_project", default-features = false }
 bex_engine = { path = "crates/bex_engine", default-features = false }
 sys_auth = { path = "crates/sys_auth" }
@@ -222,7 +223,7 @@ jiff = { version = "0.2" }
 la-arena = { version = "0.3" }
 libc = "0.2.169"
 libloading = "0.8"
-libsui = { version = "0.16.4" }
+libsui = { path = "vendor/libsui", version = "=0.16.4" }
 log = "0.4.20"
 os_info = { version = "3.15.0", default-features = false }
 logos = { version = "0.15" }
@@ -282,6 +283,8 @@ serde-wasm-bindgen = "0.6"
 # turn it on for every crate in a consumer's build (#4377). Engine crates ask
 # for `arbitrary_precision` and `preserve_order` themselves.
 serde_json = { version = "1.0.113" }
+signal-hook = { version = "0.4", features = [ "extended-siginfo" ] }
+signal-hook-tokio = { version = "0.4", features = [ "futures-v0_3" ] }
 # Number formatting for the baml.json writer: the crates serde_json uses.
 itoa = { version = "1" }
 zmij = { version = "1" }
@@ -357,10 +360,8 @@ rand_xoshiro = "0.6"
 num-bigint = { version = "0.4", features = [ "rand", "serde" ] }
 num-traits = { version = "0.2" }
 rsa = { version = "0.9", default-features = false, features = [ "std", "pem" ] }
-# The hardware SHA-2 backend (`asm`: SHA-NI / ARMv8 crypto extensions,
-# runtime-detected) is enabled per-target in `bex_cache` — the `asm` feature
-# does not build under MSVC (sha2-asm ships GAS `.S` sources), so it must not
-# be turned on here unconditionally.
+# Do not enable `asm` unconditionally here: sha2-asm ships GAS `.S` sources
+# that do not build under MSVC.
 sha2 = { version = "0.10", features = [ "oid" ] }
 # `baml.crypto`'s AEAD ciphers. `getrandom` is off (it is on by default): keys
 # and nonces come from a caller-supplied `baml.random.Rng`, never from the

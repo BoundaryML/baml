@@ -38,11 +38,10 @@ async fn shell_with_pipe() {
         load_const <omitted>
         load_const <omitted>
         load_const true
+        load_const <omitted>
         call baml.sys.shell
         load_field .stdout
-        load_type baml.ToString
-        load_const "to_string"
-        virtual_call nargs=1 ntypeargs=0 self_arg=0
+        call baml.<(uint8array as baml.ToString)>.to_string
         return
     }
     "#);
@@ -952,6 +951,23 @@ async fn subprocess_wait_reports_child_exit_before_inherited_stdin_closes() {
             status.exit_code == 7 && started.elapsed().to_milliseconds() < 1000n
         }
     "#
+    );
+    assert_eq!(output.result, Ok(BexExternalValue::Bool(true)));
+}
+
+#[tokio::test]
+async fn signal_forwarding_requires_an_executable_signal_dispatcher() {
+    let output = baml_test!(
+        r#"
+        function main() -> bool {
+            {
+                baml.sys.run("must-not-be-spawned", forward_signals = true);
+                false
+            } catch (error) {
+                baml.errors.InvalidArgument { message } => message.includes("signal dispatcher"),
+            }
+        }
+        "#
     );
     assert_eq!(output.result, Ok(BexExternalValue::Bool(true)));
 }

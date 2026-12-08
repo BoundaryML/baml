@@ -271,9 +271,8 @@ pub(crate) fn testset_collector_body(
 }
 
 /// A `test`/`testset` nested in a testset body, as the
-/// `<collector>.register_test(name, lambda, runner)` /
-/// `<collector>.register_test_set(name, collector_lambda, runner)` call it
-/// desugars to.
+/// collector registration call it desugars to. Nested registrations carry
+/// their declaration offset alongside the name, closure and runner.
 fn nested_test_register_call(
     ctx: &mut LoweringContext,
     v: View<'_>,
@@ -307,9 +306,9 @@ fn nested_test_register_call(
             span,
             name_span: span,
         };
-        (vec![collector_param], "register_test_set")
+        (vec![collector_param], "_register_test_set")
     } else {
-        (vec![], "register_test")
+        (vec![], "_register_test")
     };
     let lambda = LambdaDef {
         kind: LambdaKind::Anonymous,
@@ -330,15 +329,19 @@ fn nested_test_register_call(
     );
     let lambda_arg = ctx.alloc_expr(Expr::Lambda(Box::new(lambda)), span);
     let runner_arg = test_runner(ctx, v, node.with, span);
+    let offset = i64::from(u32::from(span.start()));
+    let offset = ctx.alloc_expr(Expr::Literal(Literal::Int(offset)), span);
+    let args = vec![
+        CallArg::positional(name_expr),
+        CallArg::positional(lambda_arg),
+        CallArg::positional(runner_arg),
+        CallArg::positional(offset),
+    ];
     ctx.alloc_expr(
         Expr::Call {
             callee: method_target,
             type_args: vec![],
-            args: vec![
-                CallArg::positional(name_expr),
-                CallArg::positional(lambda_arg),
-                CallArg::positional(runner_arg),
-            ],
+            args,
         },
         span,
     )

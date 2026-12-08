@@ -1,15 +1,15 @@
 // Client must be in-namespace; ns_lorem can't reach root-level clients.
 // Provider construction is pure: api_key resolves from OPENAI_API_KEY at
 // request time, so declaring the client never touches env.
-client Stub = openai.ResponsesClient.new(model = "gpt-4o-mini");
+const Stub = openai.ResponsesClient.new(model = "gpt-4o-mini");
 
-// The streaming client. A `client Name = ...` declaration is evaluated during
+// The streaming client. A `const Name = ...` declaration is evaluated during
 // `$init`, which cannot run io sysops — so `env.NAME` names the variables
 // instead of reading them, and the provider resolves them at request time. ONE
 // client therefore serves the keyless replay harness (the vars point at the
 // in-process replay server) and the key-gated live e2e (real endpoint + key)
 // — see customizable/conftest.py.
-client StreamStub = openai.ResponsesClient.new(
+const StreamStub = openai.ResponsesClient.new(
     model = "gpt-5.4-nano",
     api_key = env.BAML_REPLAY_API_KEY,
     base_url = env.BAML_REPLAY_BASE_URL,
@@ -292,7 +292,7 @@ class OnEventScriptedClient {
   }
 }
 
-client OnEventScripted = OnEventScriptedClient {  };
+const OnEventScripted = OnEventScriptedClient {  };
 
 function on_event_probe(text: string) -> Resume {
   client: OnEventScripted
@@ -312,7 +312,7 @@ function on_event_probe(text: string) -> Resume {
 
 // Keyless tracing regressions use a lazy client: the HTTP request starts in
 // next/final, after the host has received the stream handle.
-client StreamTraceStub = ai.clients.Retry.new(inner = StreamStub, max_attempts = 1);
+const StreamTraceStub = ai.clients.Retry.new(inner = StreamStub, max_attempts = 1);
 
 function trace_stream_string(text: string) -> string {
   client: StreamTraceStub

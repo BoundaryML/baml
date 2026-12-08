@@ -127,7 +127,7 @@ fn ast_test_control_flow_graph_impl(
                     continue;
                 };
                 if callee_segments.last().map(AsRef::<str>::as_ref) != Some("register_test_at")
-                    || args.len() != 4
+                    || args.len() != 5
                 {
                     continue;
                 }

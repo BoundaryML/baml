@@ -1,20 +1,4 @@
-// Legacy client configuration constructs produce removal diagnostics.
-//
-// The `client<llm>` config block (and with it per-provider option type
-// checking) and the `retry_policy` block are removed: clients are plain
-// values now, and retry composes at the client boundary via `ai.Retry.new`.
-// Each legacy block below must be flagged with its removal error.
-
-// Removed: `client<llm>` config block.
-client<llm> LegacyOpenAI {
-    provider openai
-    options {
-        model "gpt-4"
-        max_tokens 100
-        temperature 0.7
-        base_url "https://api.openai.com/v1"
-    }
-}
+// Diagnose unsupported shorthand provider names and legacy retry policies.
 
 // Removed: `retry_policy` block.
 retry_policy LegacyRetry {
@@ -27,8 +11,7 @@ function MigratedPrompt(input: string) -> string {
     prompt: `Echo: ${input}`
 }
 
-// Structural role markers remain valid while the surrounding fixture checks
-// the independently removed client forms.
+// Structural role markers remain valid.
 function LegacyRoleMarker(input: string) -> string {
     client: ValidClient
     prompt: `${role("system")}Be terse. ${input}`
@@ -48,7 +31,7 @@ function AzureShorthand(input: string) -> string {
 }
 
 // Control: the new-world replacement compiles cleanly.
-client ValidClient = openai.ResponsesClient.new(
+const ValidClient = openai.ResponsesClient.new(
     model = "gpt-4",
     api_key = "test-key",
 );

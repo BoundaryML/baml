@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use baml_base::{Name, Path};
+pub use baml_syntax::nodes::{DispatchMethods, EffectTag, EffectTags};
 use la_arena::{Arena, Idx};
 use text_size::TextRange;
 
@@ -62,10 +63,6 @@ pub enum TypeExprKind {
     Never,
     /// `Uint8Array` (binary data) type
     Uint8Array,
-    /// Media types
-    Media {
-        kind: baml_base::MediaKind,
-    },
     /// T?
     Optional {
         inner: Box<TypeExpr>,
@@ -248,7 +245,6 @@ impl TypeExpr {
             | TypeExprKind::Uint8Array
             | TypeExprKind::Never
             | TypeExprKind::Literal { .. }
-            | TypeExprKind::Media { .. }
             | TypeExprKind::Unknown
             | TypeExprKind::Type
             | TypeExprKind::Error
@@ -338,7 +334,6 @@ impl std::fmt::Display for TypeExprKind {
             TypeExprKind::Null => write!(f, "null"),
             TypeExprKind::Never => write!(f, "never"),
             TypeExprKind::Uint8Array => write!(f, "uint8array"),
-            TypeExprKind::Media { kind, .. } => write!(f, "{}", format!("{kind:?}").to_lowercase()),
             TypeExprKind::Optional { inner, .. } => {
                 write_postfix_base(f, inner)?;
                 write!(f, "?")
@@ -1632,7 +1627,6 @@ pub type Literal = baml_base::Literal;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LetOrigin {
     Source,
-    Client,
     /// The global lowering synthesizes for a file with tests
     /// (`$tests_<file>`): a `testing.TestFile` holding the file's registrar,
     /// listed by the package's `$tests`.
@@ -1847,6 +1841,11 @@ pub struct FunctionDef {
     pub is_tagged_template_tag: bool,
     /// The `//baml:` directives a native function is declared with.
     pub directives: NativeDirectives,
+    /// The `//baml:effects` declaration of a `$rust_io_function` (BEP-91).
+    pub effects: Option<EffectTags>,
+    /// The `//baml:dispatches` declaration of a `//baml:may_yield` native
+    /// (BEP-91).
+    pub dispatches: Option<DispatchMethods>,
     /// Declaration-only trace policy; resolved in the declaration scope.
     pub trace_hook: Option<TraceHookDirective>,
     pub span: TextRange,
@@ -2302,11 +2301,8 @@ pub struct TypeAliasDef {
     pub docstring: Option<String>,
 }
 
-/// A top-level let binding: a global variable (`const NAME: T = expr;` at file
-/// scope), a compiler-generated client binding (`client Name = expr;`), or a
-/// Session submission's persisted root binding. All three share the `$init`
-/// pipeline: the initializer runs once, before any request, and the binding is
-/// immutable afterwards.
+/// A global variable (`const NAME: T = expr;` at file scope). Its initializer
+/// runs once during `$init`, and the binding is immutable afterwards.
 /// Carries an optional `ExprBody` initializer that flows through TIR type-checking.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LetDef {

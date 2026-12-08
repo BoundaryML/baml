@@ -32,9 +32,10 @@ use baml_base::SourceRoot;
 use baml_compiler2_hir_ty::{extern_loc::ClassRef, layout};
 use baml_type::Literal;
 
+use super::contract;
 use crate::{
-    AggregateKind, BlockId, Constant, FunctionOwner, Local, LocalDecl, MirFunctionBody,
-    MirFunctionId, Operand, Place, RuntimeTy, Rvalue, Statement, StatementKind, Terminator, escape,
+    AggregateKind, BlockId, Constant, Local, LocalDecl, MirFunctionBody, MirFunctionId, Operand,
+    Place, RuntimeTy, Rvalue, Statement, StatementKind, Terminator, escape,
 };
 
 /// What the pass reads outside the body: class layouts and finalizers, as the
@@ -47,20 +48,14 @@ pub(super) struct Scope<'a> {
 impl<'a> Scope<'a> {
     /// The scope of `function`'s body: a lambda's is its declaring item's.
     pub(super) fn of(db: &'a dyn crate::Db, function: &MirFunctionId<'_>) -> Self {
-        fn root(db: &dyn crate::Db, function: &MirFunctionId<'_>) -> SourceRoot {
-            match function {
-                MirFunctionId::Declared(function) => function.file(db).source_root(db),
-                MirFunctionId::Synthetic { parent, .. } => match &**parent {
-                    FunctionOwner::Function(function) => function.file(db).source_root(db),
-                    FunctionOwner::Let(binding) => binding.file(db).source_root(db),
-                    FunctionOwner::Synthetic(function) => root(db, function),
-                },
-            }
-        }
-        Self {
-            db,
-            root: root(db, function),
-        }
+        let root = match function {
+            MirFunctionId::PackageInit(root) => *root,
+            _ => function
+                .file(db)
+                .expect("every function but a `$init` is written in a file")
+                .source_root(db),
+        };
+        Self { db, root }
     }
 }
 
@@ -80,8 +75,7 @@ fn replace_once(scope: &Scope<'_>, body: &mut MirFunctionBody<'_>, arity: usize)
     if groups.objects.iter().flatten().all(|object| object.escaped) {
         return false;
     }
-    groups.rewrite(scope, body);
-    true
+    groups.rewrite(scope, body)
 }
 
 /// An instance the body builds into a root local.
@@ -142,11 +136,12 @@ impl<'db> Groups<'db> {
                                     .replace(*built_as)
                                     .is_none_or(|c| c == *built_as);
                             }
-                            Rvalue::Use(
-                                Operand::Copy(Place::Local(source))
-                                | Operand::Move(Place::Local(source)),
-                            ) => copied[local.0] = Some(*source),
-                            _ => {}
+                            // A change of type moves the same object.
+                            value => {
+                                if let Some(source) = value.moved_local() {
+                                    copied[local.0] = Some(source);
+                                }
+                            }
                         }
                     }
                     StatementKind::FreshCell { local, .. } => defs[local.0] += 1,
@@ -340,7 +335,7 @@ impl<'db> Groups<'db> {
                     // names the root is carried into the alias by `transfer`.
                     StatementKind::Assign {
                         destination: Place::Local(local),
-                        value: Rvalue::Use(_),
+                        value: Rvalue::Use(_) | Rvalue::Narrow(_) | Rvalue::Widen(_),
                     } if self.is_alias(*local) => {}
                     StatementKind::Drop(Place::Local(local)) if self.root[local.0].is_some() => {}
                     kind => visit_statement(kind, &mut |place, access| {
@@ -403,10 +398,11 @@ impl<'db> Groups<'db> {
     }
 
     /// Give every surviving group its field locals and rewrite its mentions.
-    fn rewrite(&self, scope: &Scope<'_>, body: &mut MirFunctionBody<'_>) {
+    /// Replace the groups that did not escape; returns whether any was.
+    fn rewrite<'b>(&self, scope: &Scope<'_>, body: &mut MirFunctionBody<'b>) -> bool {
         let n = body.locals.len();
         // Per local: the root of its group, when the group is replaced.
-        let replaced: Vec<Option<Local>> = self
+        let mut replaced: Vec<Option<Local>> = self
             .root
             .iter()
             .map(|root| {
@@ -438,17 +434,52 @@ impl<'db> Groups<'db> {
             }
         }
 
-        let mut slots: Vec<Vec<Local>> = vec![Vec::new(); n];
+        // Each slot's type: what the constructions store, or what the class
+        // declares at the class arguments of the root's declared type. A
+        // group whose root does not state those arguments, where a slot needs
+        // them, stays an object.
+        let mut slot_tys: Vec<Vec<(RuntimeTy, bool)>> = vec![Vec::new(); n];
         for root in 0..n {
             let (Some(object), Some(_)) = (&self.objects[root], replaced[root]) else {
                 continue;
             };
             let declared = layout::class_fields(scope.db, object.class);
-            for (field, initial) in initial[root].iter().enumerate() {
-                let ty = match (initial, declared.get(field)) {
+            let generics = layout::class_generic_params(scope.db, object.class);
+            let bindings = match body.locals[root].ty.strip_null() {
+                RuntimeTy::Class(_, args) if args.len() == generics.len() => Some(
+                    generics
+                        .into_iter()
+                        .zip(args.iter().map(baml_type::Ty::from))
+                        .collect::<rustc_hash::FxHashMap<_, _>>(),
+                ),
+                _ => None,
+            };
+            // A field's declared type at the root's class arguments, when the
+            // root states them.
+            let declared_at_arguments = |declared: &baml_type::Ty| {
+                let substituted = baml_type::unify::substitute_ty(declared, bindings.as_ref()?);
+                let aliases = &crate::resolved_aliases_for_package(scope.db, scope.root).0;
+                baml_type::lower_to_runtime(&substituted, aliases).ok()
+            };
+            let tys: Option<Vec<(RuntimeTy, bool)>> = initial[root]
+                .iter()
+                .enumerate()
+                .map(|(field, initial)| match (initial, declared.get(field)) {
                     // Only the constructions store here, so the slot holds
-                    // what they hold.
-                    (Initial::Known(ty), _) if !object.written[field] => ty.clone(),
+                    // what they hold. An `unknown` is the program's when the
+                    // field is declared `unknown`, as written or at the
+                    // root's class arguments.
+                    (Initial::Known(ty), declared) if !object.written[field] => Some((
+                        ty.clone(),
+                        matches!(ty, RuntimeTy::Unknown)
+                            && declared.is_some_and(|(_, declared)| {
+                                matches!(declared, baml_type::Ty::Unknown)
+                                    || matches!(
+                                        declared_at_arguments(declared),
+                                        Some(RuntimeTy::Unknown)
+                                    )
+                            }),
+                    )),
                     // A later store is checked against the declared type.
                     (Initial::Known(ty), Some((_, declared)))
                         if matches!(
@@ -458,35 +489,88 @@ impl<'db> Groups<'db> {
                                 | (baml_type::Ty::Bool, RuntimeTy::Bool)
                         ) =>
                     {
-                        ty.clone()
+                        Some((ty.clone(), false))
                     }
-                    _ => RuntimeTy::Unknown,
-                };
+                    (_, declared) => {
+                        let (_, declared) = declared?;
+                        let ty = declared_at_arguments(declared)?;
+                        let checked_unknown = matches!(ty, RuntimeTy::Unknown);
+                        Some((ty, checked_unknown))
+                    }
+                })
+                .collect();
+            match tys {
+                Some(tys) => slot_tys[root] = tys,
+                None => {
+                    for member in &mut replaced {
+                        if *member == Some(Local(root)) {
+                            *member = None;
+                        }
+                    }
+                }
+            }
+        }
+        if replaced.iter().all(Option::is_none) {
+            return false;
+        }
+
+        let mut slots: Vec<Vec<Local>> = vec![Vec::new(); n];
+        for (root, tys) in slot_tys.into_iter().enumerate() {
+            if replaced[root] != Some(Local(root)) {
+                continue;
+            }
+            for (ty, checked_unknown) in tys {
                 slots[root].push(Local(body.locals.len()));
                 body.locals.push(LocalDecl {
                     name: None,
-                    ty,
+                    ty: crate::canonical_ty(scope.db, ty),
                     span: body.locals[root].span,
                     scope_span: None,
                     is_captured: false,
+                    maybe_omitted: false,
+                    checked_unknown,
                 });
             }
         }
 
         let slot_of = |place: &mut Place| replace_field(place, &replaced, &slots);
-        let MirFunctionBody { blocks, locals, .. } = body;
+        let facts = baml_compiler2_hir_ty::facts::Facts::new(scope.db);
+        let MirFunctionBody {
+            blocks,
+            locals,
+            captures,
+            ..
+        } = body;
         for block in blocks {
             let statements = std::mem::take(&mut block.statements);
             block.statements.reserve(statements.len());
             for mut statement in statements {
                 let span = statement.span;
-                let assign = |local: Local, operand| Statement {
-                    kind: StatementKind::Assign {
-                        destination: Place::Local(local),
-                        value: Rvalue::Use(operand),
-                    },
-                    span,
-                };
+                // A slot may be declared narrower than its field (what the
+                // constructions store), so a move into or out of one says
+                // how the type changes.
+                let assign =
+                    |locals: &[LocalDecl], local: Local, operand: Operand<'b>| -> Statement<'b> {
+                        let declared = crate::Declared { locals, captures };
+                        let value = match crate::dispatch::operand_ty(scope.db, declared, &operand)
+                        {
+                            Some(from) => contract::type_change(
+                                scope.db,
+                                &facts,
+                                operand,
+                                &from,
+                                &locals[local.0].ty,
+                            ),
+                            None => Rvalue::Use(operand),
+                        };
+                        Statement {
+                            kind: StatementKind::Assign {
+                                destination: Place::Local(local),
+                                value,
+                            },
+                            span,
+                        }
+                    };
                 match &mut statement.kind {
                     StatementKind::Assign {
                         destination: Place::Local(local),
@@ -510,20 +594,43 @@ impl<'db> Groups<'db> {
                             if !direct {
                                 let read = Local(locals.len());
                                 locals.push(locals[slot.0].clone());
-                                block.statements.push(assign(read, field));
+                                block.statements.push(assign(locals, read, field));
                                 field = Operand::Copy(Place::Local(read));
                             }
-                            stores.push(assign(*slot, field));
+                            stores.push(assign(locals, *slot, field));
                         }
                         block.statements.extend(stores);
                     }
                     StatementKind::Assign {
                         destination: Place::Local(local),
-                        value: Rvalue::Use(_),
+                        value: Rvalue::Use(_) | Rvalue::Narrow(_) | Rvalue::Widen(_),
                     } if self.is_alias(*local) && replaced[local.0].is_some() => {}
                     StatementKind::Drop(Place::Local(local)) if replaced[local.0].is_some() => {}
                     kind => {
-                        visit_statement(kind, &mut |place, _| slot_of(place));
+                        let mut replaced_any = false;
+                        visit_statement(kind, &mut |place, _| {
+                            let before = place.clone();
+                            slot_of(place);
+                            replaced_any |= *place != before;
+                        });
+                        // A copy into or out of a slot moves between the
+                        // slot's type and the other side's.
+                        if replaced_any
+                            && let StatementKind::Assign {
+                                destination,
+                                value: value @ Rvalue::Use(_),
+                            } = kind
+                            && let Rvalue::Use(operand) = value.clone()
+                        {
+                            let declared = crate::Declared { locals, captures };
+                            if let (Some(to), Some(from)) = (
+                                crate::dispatch::place_ty(scope.db, declared, destination),
+                                crate::dispatch::operand_ty(scope.db, declared, &operand),
+                            ) {
+                                *value =
+                                    contract::type_change(scope.db, &facts, operand, &from, &to);
+                            }
+                        }
                         block.statements.push(statement);
                     }
                 }
@@ -532,6 +639,7 @@ impl<'db> Groups<'db> {
                 visit_terminator(terminator, &mut |place, _| slot_of(place));
             }
         }
+        true
     }
 }
 
@@ -607,11 +715,10 @@ enum Access {
 fn terminator_destination<'a>(terminator: &'a Terminator<'_>) -> Option<&'a Place> {
     match terminator {
         Terminator::Call { destination, .. }
+        | Terminator::CallValue { destination, .. }
         | Terminator::VirtualCall { destination, .. }
-        | Terminator::SysOp { destination, .. }
         | Terminator::Await { destination, .. }
-        | Terminator::AwaitAny { destination, .. }
-        | Terminator::ShortCircuit { destination, .. } => Some(destination),
+        | Terminator::AwaitAny { destination, .. } => Some(destination),
         Terminator::Spawn { future, .. } => Some(future),
         Terminator::Goto { .. }
         | Terminator::Branch { .. }
@@ -636,7 +743,10 @@ fn visit_operand(operand: &mut Operand<'_>, f: &mut impl FnMut(&mut Place, Acces
 fn visit_rvalue(value: &mut Rvalue<'_>, f: &mut impl FnMut(&mut Place, Access)) {
     match value {
         Rvalue::Use(operand)
+        | Rvalue::Narrow(operand)
+        | Rvalue::Widen(operand)
         | Rvalue::UnaryOp { operand, .. }
+        | Rvalue::Convert { operand, .. }
         | Rvalue::IsType { operand, .. }
         | Rvalue::IsTypeTag { operand, .. }
         | Rvalue::SatisfiesBound { ty: operand, .. }
@@ -676,7 +786,11 @@ fn visit_rvalue(value: &mut Rvalue<'_>, f: &mut impl FnMut(&mut Place, Access)) 
                 visit_operand(value, f);
             }
         }
-        Rvalue::Discriminant(place) | Rvalue::TypeTag(place) | Rvalue::Len(place) => {
+        Rvalue::Discriminant(place)
+        | Rvalue::TypeTag(place)
+        | Rvalue::Len(place)
+        | Rvalue::IsOmitted(place)
+        | Rvalue::Take(place) => {
             f(place, Access::Read);
         }
         Rvalue::TraceHookSettings { .. }
@@ -706,6 +820,7 @@ fn visit_statement(statement: &mut StatementKind<'_>, f: &mut impl FnMut(&mut Pl
             visit_operand(receiver, f);
             visit_operand(value, f);
         }
+        StatementKind::StoreGlobal { value, .. } => visit_operand(value, f),
         StatementKind::Nop => {}
     }
 }
@@ -735,7 +850,7 @@ fn visit_terminator(terminator: &mut Terminator<'_>, f: &mut impl FnMut(&mut Pla
             destination,
             ..
         }
-        | Terminator::SysOp {
+        | Terminator::CallValue {
             callee,
             args,
             destination,
@@ -778,14 +893,6 @@ fn visit_terminator(terminator: &mut Terminator<'_>, f: &mut impl FnMut(&mut Pla
         Terminator::Rethrow { value, context } => {
             visit_operand(value, f);
             visit_operand(context, f);
-        }
-        Terminator::ShortCircuit {
-            operand,
-            destination,
-            ..
-        } => {
-            visit_operand(operand, f);
-            f(destination, Access::Write);
         }
     }
 }

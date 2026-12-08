@@ -49,7 +49,6 @@ fn registration() -> BuildRegistration {
             }),
             source_hash: hex::decode(SOURCE_HASH).unwrap().try_into().unwrap(),
             compilation_unit_hash: [0x22; 32],
-            parent_build_id: None,
         },
         package: PackageRecord {
             compilation_unit_hash: [0x22; 32],
@@ -155,17 +154,15 @@ async fn a_build_registers_its_rows_then_uploads_the_source_bcs_verifies() {
     assert_eq!(put.body, SOURCE.as_bytes());
 }
 
-/// Only a build compiled at run time names a parent, and a build without
-/// one leaves the key out: BCS refuses a key it does not know, so a server
-/// that predates it still takes every other build.
+/// A build compiled at run time sends only the keys BCS takes: BCS refuses
+/// a key it does not know.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_build_compiled_at_run_time_names_the_build_that_compiled_it() {
+async fn a_build_compiled_at_run_time_registers_as_dynamic() {
     let server = MockServer::start().await;
     serve(&server, json!({"status": "not_requested"})).await;
     let mut dynamic = registration();
     dynamic.build.origin = BuildOrigin::Dynamic;
     dynamic.build.git = None;
-    dynamic.build.parent_build_id = Some([0x77; 16]);
     dynamic.program = None;
     dynamic.source = None;
     register(&server, dynamic).await.unwrap();
@@ -181,7 +178,6 @@ async fn a_build_compiled_at_run_time_names_the_build_that_compiled_it() {
             "git": null,
             "source_hash": SOURCE_HASH,
             "compilation_unit_hash": "22".repeat(32),
-            "parent_build_id": "77".repeat(16),
         })
     );
 }

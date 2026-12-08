@@ -124,9 +124,8 @@ pub struct Program {
     /// In-memory metadata, NOT compiled content: it is `borsh(skip)`ped so
     /// program/unit byte-identity oracles compare compiled output only,
     /// and per-file `CompilationUnit`s never carry project-wide state. A
-    /// host that materializes a `Program` from stored bytes restamps it
-    /// (the CLI bytecode cache recomputes from the project files it just
-    /// validated); a host that cannot leaves `None`.
+    /// host that materializes a `Program` from stored bytes can restamp it
+    /// from the project files it validated; a host that cannot leaves `None`.
     #[borsh(skip)]
     pub source_content_hash: Option<[u8; 32]>,
 }
@@ -768,8 +767,6 @@ pub enum SysOpErrorCategory {
     LlmClient,
     /// Runtime source compilation was rejected with compiler diagnostics.
     CompilationError,
-    /// A live Session already has an evaluation in flight.
-    SessionBusy,
     /// A host-language callable raised an exception or invalid-argument error.
     HostCallable,
 }
@@ -786,7 +783,6 @@ impl std::fmt::Display for SysOpErrorCategory {
             Self::RenderPrompt => write!(f, "RenderPrompt"),
             Self::LlmClient => write!(f, "LlmClient"),
             Self::CompilationError => write!(f, "CompilationError"),
-            Self::SessionBusy => write!(f, "SessionBusy"),
             Self::HostCallable => write!(f, "HostCallable"),
         }
     }

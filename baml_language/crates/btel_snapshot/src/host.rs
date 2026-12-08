@@ -5,7 +5,7 @@ use crate::{
 };
 
 /// A host supplies spellings; the engine resolves them to real declarations.
-pub type HostType = baml_type::RealizedTy<String>;
+pub type HostType = baml_type::RecordedTy<String>;
 
 #[derive(Clone, Debug)]
 pub struct HostDeclaration {

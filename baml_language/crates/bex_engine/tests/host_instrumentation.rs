@@ -205,10 +205,32 @@ async fn host_shutdown_waits_for_actual_exit() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(retained.trace_context().metadata().len(), 1);
+    assert!(
+        retained
+            .trace_context()
+            .metadata()
+            .keys()
+            .all(|key| key.starts_with("baml.ctx.")),
+        "only baml.ctx.* keys expected in default context: {:?}",
+        retained.trace_context().metadata()
+    );
     assert_eq!(
         retained.trace_context().metadata()["baml.ctx.baml_version"],
         btel_types::context::ContextValue::String(baml_version::CANONICAL_VERSION.into())
+    );
+    assert_eq!(
+        retained.trace_context().metadata()["baml.ctx.os"],
+        btel_types::context::ContextValue::String(std::env::consts::OS.into())
+    );
+    assert_eq!(
+        retained.trace_context().metadata()["baml.ctx.architecture"],
+        btel_types::context::ContextValue::String(std::env::consts::ARCH.into())
+    );
+    assert!(
+        retained
+            .trace_context()
+            .metadata()
+            .contains_key("baml.ctx.is_ci")
     );
     assert!(retained.is_cancelled());
 }

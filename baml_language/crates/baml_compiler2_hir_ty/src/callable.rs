@@ -92,10 +92,9 @@ pub fn callable_throws<'db>(
     function: FunctionLoc<'db>,
 ) -> CallableThrows {
     // A seeded value from a previous compile short-circuits body inference
-    // for a clean function (the bytecode cache seeds only functions its
-    // reuse plan proved unchanged). `by_path(db)` is a tracked read of the
+    // for a clean function. `by_path(db)` is a tracked read of the
     // `SeededCallableThrows` input, so a later seed invalidates this memo;
-    // the lookup is skipped when no seeds were injected (LSP, cold CLI).
+    // the lookup is skipped when no seeds were injected.
     // A seed's heads are located by edge path from the seeded function's own
     // root. A seed whose path leaves that root's edges is not this compile's
     // fact and is inferred honestly below.

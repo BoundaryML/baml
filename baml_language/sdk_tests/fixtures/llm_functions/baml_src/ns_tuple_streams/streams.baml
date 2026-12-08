@@ -40,11 +40,11 @@ class TupleChunkClient {
   }
 }
 
-client TupleItemsChunks = TupleChunkClient {
+const TupleItemsChunks = TupleChunkClient {
   chunks: ["[[\"a\", 1]", ", [\"b\"", ", 2]", "]"],
 };
 
-client TupleFinalChunks = TupleChunkClient {
+const TupleFinalChunks = TupleChunkClient {
   chunks: ["[1, ", "\"a\"]"],
 };
 

@@ -391,13 +391,10 @@ impl Command for DescribeArgs {
         // baml.String` works anywhere. An empty user-file set is therefore
         // expected, not an error; unresolved names still surface through
         // the per-target "No symbol found" + did-you-mean paths below.
-        let mut session = crate::project_session::ProjectSession::open_lenient(
-            cx.project_dir.as_deref(),
-            crate::project_session::CacheUse::ReadOnly,
-        )?;
-        // Warm seeds (no-delta only) + parallel index prime: describe queries
-        // the whole-package aggregates, which otherwise derive serially.
-        let _ = session.warm_prep();
+        let session =
+            crate::project_session::ProjectSession::open_lenient(cx.project_dir.as_deref())?;
+        // Parallel index prime: describe queries the whole-package aggregates,
+        // which otherwise derive serially.
         session.prime();
         let (db, package, root) = (session.db, session.package, session.resolved.root);
         let name = self.name.as_deref().unwrap_or("");
@@ -667,6 +664,10 @@ pub fn write_description(
     )?;
 
     let mut lines_used = ITEM_HEADER_COST;
+    if let Some(effects) = &desc.effects {
+        writeln!(w, "{} {effects}", painter.dim("effects:"))?;
+        lines_used += 1;
+    }
 
     // ── Body ─────────────────────────────────────────────────────────────────
     // The body slice already includes any leading `///` doc-comments
@@ -1297,11 +1298,12 @@ fn minimum_full_output_budget(
     is_local: bool,
 ) -> usize {
     let mut required = BudgetRequirement::default();
+    let header = ITEM_HEADER_COST + usize::from(desc.effects.is_some());
 
     if is_local {
-        required.add_soft_overhead(ITEM_HEADER_COST);
+        required.add_soft_overhead(header);
     } else {
-        required.add_required(ITEM_HEADER_COST.saturating_add(body_line_count));
+        required.add_required(header.saturating_add(body_line_count));
     }
 
     if let baml_ide::SymbolKind::ConcreteType {
@@ -1780,6 +1782,7 @@ fn description_to_json(
         "body": body,
         "docstring": desc.docstring,
         "resolved_type": desc.resolved_type,
+        "effects": desc.effects,
         "dependencies": desc.dependencies.iter().map(|dep| {
             let dep_path = relative_path(&dep.file.path(db), project_root);
             serde_json::json!({

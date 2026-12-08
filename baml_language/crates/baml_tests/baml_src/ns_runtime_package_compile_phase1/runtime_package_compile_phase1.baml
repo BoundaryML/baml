@@ -1,7 +1,7 @@
 // Native coverage for the language-observable parts of runtime package
 // compilation. Host logger state and BexExternalValue layout remain Rust tests.
 
-client RpcTestClient = openai.ResponsesClient.new(
+const RpcTestClient = openai.ResponsesClient.new(
     model = "unused-network-free-companions",
     api_key = "unused",
 )
@@ -426,7 +426,7 @@ function rpc_generic_package() -> reflect.Package {
     reflect.Package.compile(
         {
             "main.baml": `
-                client Dummy = openai.ResponsesClient.new(
+                const Dummy = openai.ResponsesClient.new(
                     model = "unused-reflection-only",
                     api_key = "unused",
                 )
@@ -576,19 +576,4 @@ test "one package under two aliases is one package" {
     }
     let main = generated.get_function<() -> int>("root.main");
     assert.equal(main(), 7)
-}
-
-// A well-typed artifact given to the wrong `_finish` is the program's misuse,
-// caught as any error: `_finish` declares `throws unknown`.
-test "Package finish refuses a Session compile artifact" {
-    let session = reflect.Session.new();
-    let artifact = session._compile<int>(`1`);
-    let rejected = false;
-    let _ = reflect.Package._finish(artifact, {}) catch (_) {
-        _ => {
-            rejected = true
-        },
-    };
-    assert.is_true(rejected);
-    assert.equal(session.eval<int>(`2`), 2)
 }

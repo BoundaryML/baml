@@ -1,5 +1,6 @@
 ---
 source: crates/baml_cli/src/commands.rs
+assertion_line: 581
 expression: surface
 ---
 baml
@@ -26,12 +27,18 @@ baml fmt
   -n, --dry-run [default: false]
   <paths>
 baml test
+  --all [default: false]
+  --fail-fast <MODE>
+  --fail-fast-ratio <FAIL_FAST_RATIO> (hidden)
+  --incremental [default: false] (hidden)
   --list [default: false]
   --log <LEVEL> [default: info] [env: BAML_LOG]
   --max-concurrency <N>
+  --no-prioritization [default: false] (hidden)
   --no-profile [default: false]
   --profile <NAME>
   --shutdown-timeout <DURATION> [default: 15s]
+  --since <REV>
   --test-timeout <DURATION> [default: 5m]
   -F, --features <FEATURES>
   -i, --include <INCLUDE>
@@ -93,7 +100,8 @@ baml local recordings schema
   <table>
 baml cloud
   --env <ENV> [global]
-  --project <ORG/PROJECT> [global]
+  --org <ORG> [global]
+  --project <PROJECT> [global]
 baml cloud auth
 baml cloud auth login
   --no-open [default: false]
@@ -107,6 +115,63 @@ baml cloud recordings query
   <sql>
 baml cloud recordings schema
   <table>
+baml cloud orgs
+baml cloud orgs list
+baml cloud orgs get
+  <named_org>
+baml cloud orgs create
+  --allow-email-domain-joining [default: false]
+  --handle <HANDLE>
+  <name>
+baml cloud members
+baml cloud members list
+baml cloud members update
+  --role <ROLE>
+  <user>
+baml cloud members delete
+  --revoke-keys [default: false]
+  <user>
+baml cloud invitations
+baml cloud invitations list
+baml cloud invitations create
+  --role <ROLE> [default: member]
+  <email>
+baml cloud invitations delete
+  <id>
+baml cloud projects
+baml cloud projects list
+baml cloud projects get
+  <named_project>
+baml cloud projects create
+  <name>
+baml cloud envs
+baml cloud envs list
+baml cloud envs get
+  <named_env>
+baml cloud envs create
+  --kind <KIND> [default: custom]
+  <name>
+baml cloud envs hosting
+  <named_env>
+baml cloud dashboards
+baml cloud dashboards list
+baml cloud dashboards get
+  <id>
+baml cloud dashboards create
+  --key <KEY>
+  --name <NAME>
+  <file>
+baml cloud dashboards update
+  --file <PATH>
+  --name <NAME>
+  <id>
+baml cloud dashboards delete
+  <id>
+baml cloud dashboards history
+  <id>
+baml cloud usage
+baml cloud usage get
+  --days <N> [default: 30]
 baml query
   --max-rows <N>
   --max-wall <DURATION>
@@ -129,4 +194,13 @@ baml help
   <command>
 baml lsp
   --workspace <PATH>
+baml mir (hidden)
+  --all-packages [default: false]
+  --function <NAME>
+  --opt <OPT> [default: O2]
+  --package <NAME>
+  --stats [default: false]
+  --verify [default: false]
+  -e, --expression <EXPRESSION>
+  <path>
 baml __flush-telemetry (hidden)

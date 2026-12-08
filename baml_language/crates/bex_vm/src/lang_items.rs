@@ -31,6 +31,9 @@ pub const BAML_JSON_PARSE_ERROR: LangItem = lang_item!(Baml: json.ParseError);
 pub const BAML_JSON_PATH_ERROR: LangItem = lang_item!(Baml: json.PathError);
 pub const BAML_JSON_SERIALIZATION_ERROR: LangItem = lang_item!(Baml: json.SerializationError);
 pub const BAML_OPS_ADD: LangItem = lang_item!(Baml: ops.Add);
+pub const BAML_OPS_BIT_AND: LangItem = lang_item!(Baml: ops.BitAnd);
+pub const BAML_OPS_BIT_OR: LangItem = lang_item!(Baml: ops.BitOr);
+pub const BAML_OPS_BIT_XOR: LangItem = lang_item!(Baml: ops.BitXor);
 pub const BAML_OPS_COMPARE: LangItem = lang_item!(Baml: ops.Compare);
 pub const BAML_OPS_DIVIDE: LangItem = lang_item!(Baml: ops.Divide);
 pub const BAML_OPS_EQUALS: LangItem = lang_item!(Baml: ops.Equals);
@@ -38,6 +41,8 @@ pub const BAML_OPS_MULTIPLY: LangItem = lang_item!(Baml: ops.Multiply);
 pub const BAML_OPS_NEGATE: LangItem = lang_item!(Baml: ops.Negate);
 pub const BAML_OPS_ORDERING: LangItem = lang_item!(Baml: ops.Ordering);
 pub const BAML_OPS_REMAINDER: LangItem = lang_item!(Baml: ops.Remainder);
+pub const BAML_OPS_SHIFT_LEFT: LangItem = lang_item!(Baml: ops.ShiftLeft);
+pub const BAML_OPS_SHIFT_RIGHT: LangItem = lang_item!(Baml: ops.ShiftRight);
 pub const BAML_OPS_SUBTRACT: LangItem = lang_item!(Baml: ops.Subtract);
 pub const BAML_REGEX_ERROR_KIND: LangItem = lang_item!(Baml: regex.ErrorKind);
 pub const BAML_SAP_NO_YIELD: LangItem = lang_item!(Baml: sap._NoYield);
@@ -99,6 +104,9 @@ pub const ALL: &[LangItem] = &[
     BAML_JSON_PATH_ERROR,
     BAML_JSON_SERIALIZATION_ERROR,
     BAML_OPS_ADD,
+    BAML_OPS_BIT_AND,
+    BAML_OPS_BIT_OR,
+    BAML_OPS_BIT_XOR,
     BAML_OPS_COMPARE,
     BAML_OPS_DIVIDE,
     BAML_OPS_EQUALS,
@@ -106,6 +114,8 @@ pub const ALL: &[LangItem] = &[
     BAML_OPS_NEGATE,
     BAML_OPS_ORDERING,
     BAML_OPS_REMAINDER,
+    BAML_OPS_SHIFT_LEFT,
+    BAML_OPS_SHIFT_RIGHT,
     BAML_OPS_SUBTRACT,
     BAML_REGEX_ERROR_KIND,
     BAML_SAP_NO_YIELD,

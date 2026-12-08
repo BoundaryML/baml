@@ -1,6 +1,9 @@
-// Native identity is available before package initialization and inherited by
-// effective contexts; option inspection still describes only the authored patch.
-const native_baml_version = match (trace.current_context().metadata["baml.ctx.baml_version"]) {
+// Native identity and environment metadata are available before package
+// initialization and inherited by effective contexts; option inspection still
+// describes only the authored patch.
+const initial_metadata = trace.current_context().metadata;
+const initial_metadata_len = initial_metadata.length();
+const native_baml_version = match (initial_metadata["baml.ctx.baml_version"]) {
     let value: string => value,
     _ => baml.sys.panic("missing native BAML version at package initialization"),
 };
@@ -8,8 +11,14 @@ const native_baml_version = match (trace.current_context().metadata["baml.ctx.ba
 function expected_metadata(
     values: map<string, string | int | float | bool>,
 ) -> map<string, string | int | float | bool> {
-    values["baml.ctx.baml_version"] = native_baml_version;
-    values
+    let expected: map<string, string | int | float | bool> = {};
+    for (let key in initial_metadata.keys()) {
+        expected[key] = initial_metadata[key];
+    }
+    for (let key in values.keys()) {
+        expected[key] = values[key];
+    }
+    expected
 }
 
 function read() -> trace.Context {
@@ -23,7 +32,7 @@ function fail() -> void throws string {
 
 test "context starts with the native language version and IIFEs restore it on return" {
     assert.equal(trace.context().inspect().context.metadata.length(), 0);
-    assert.equal(trace.current_context().metadata.length(), 1);
+    assert.equal(trace.current_context().metadata.length(), initial_metadata_len);
     (
         () -> {
             assert.equal(trace.current_context().distinct_id, "root");
@@ -45,7 +54,7 @@ test "nested scopes inherit without changing their parent" {
             );
         }
     )($trace = trace.context(metadata = { "parent": 1, "remove": "yes" }, distinct_id = "parent"));
-    assert.equal(trace.current_context().metadata.length(), 1);
+    assert.equal(trace.current_context().metadata.length(), initial_metadata_len);
 }
 
 test "builders own input maps and preserve context through mode and span changes" {
@@ -114,7 +123,7 @@ test "unwind restores the caller context across IIFEs" {
             assert.equal(trace.current_context().metadata, expected_metadata({ "parent": true }));
         }
     )($trace = trace.context(metadata = { "parent": true }));
-    assert.equal(trace.current_context().metadata.length(), 1);
+    assert.equal(trace.current_context().metadata.length(), initial_metadata_len);
 }
 
 test "closures and optional calls inherit isolated contexts" {
@@ -150,7 +159,7 @@ test "spawn retains launch context after its IIFE returns" {
             assert.equal(trace.current_context().metadata, expected_metadata({ "version": 2 }));
         }
     )($trace = trace.context(metadata = { "version": 2 }));
-    assert.equal(trace.current_context().metadata.length(), 1);
+    assert.equal(trace.current_context().metadata.length(), initial_metadata_len);
 }
 
 test "null identity inherits and repeated patches replace or remove metadata keys" {
@@ -159,7 +168,7 @@ test "null identity inherits and repeated patches replace or remove metadata key
             let options = trace.context(metadata = { "key": 2 }).context(
                 metadata = { "key": null, "missing": null },
             );
-            assert.equal(read($trace = options).metadata.length(), 1);
+            assert.equal(read($trace = options).metadata.length(), initial_metadata_len);
             assert.equal(read($trace = options).distinct_id, "parent");
         }
     )($trace = trace.context(metadata = { "key": 1 }, distinct_id = "parent"));

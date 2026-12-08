@@ -324,7 +324,11 @@ mod schema {
         };
 
         let (mut root, root_class) = match ty {
-            SapTy::Class(head, _) if llm_shape(ctx, ty).is_none() => {
+            SapTy::Class(head, _)
+                if llm_shape(ctx, ty).is_none()
+                    && class_media(ctx, head)
+                        .is_none_or(|kind| kind == baml_type::MediaKind::Generic) =>
+            {
                 let id = DefId::Class(head.clone());
                 builder.building.insert(id.clone());
                 let schema = builder.definition(&id)?;
@@ -370,7 +374,7 @@ mod schema {
                 return seen.insert(DefId::Shaped(ty.clone())) && walk(shape, ctx, analysis, seen);
             }
             match ty {
-                SapTy::Media(_) => true,
+                SapTy::Class(head, _) if class_media(ctx, head).is_some() => true,
                 SapTy::Union(members) => members
                     .iter()
                     .any(|member| walk(member, ctx, analysis, seen)),
@@ -562,6 +566,12 @@ mod schema {
                     }
                     Ok(schema)
                 }
+                SapTy::Class(head, _)
+                    if let Some(kind) = class_media(self.ctx, head)
+                        && kind != baml_type::MediaKind::Generic =>
+                {
+                    Ok(media_schema(kind))
+                }
                 SapTy::Class(head, _) => self.reference(&DefId::Class(head.clone())),
                 SapTy::TypeAlias(head) => self.reference(&DefId::Alias(head.clone())),
                 SapTy::Int => Ok(json!({
@@ -606,7 +616,6 @@ mod schema {
                         ),
                     }))
                 }
-                SapTy::Media(kind) => Ok(media_schema(*kind)),
                 _ => unreachable!("`{ty}` has no JSON form, so it is never emitted"),
             }
         }
@@ -873,6 +882,11 @@ mod schema {
         ctx.class_definitions.get(head)
     }
 
+    /// The media kind of the class `head`, if it implements `baml.media.Media`.
+    fn class_media(ctx: &SysOpContext, head: &::sys_types::DefKey) -> Option<baml_type::MediaKind> {
+        find_class_definition(ctx, head)?.media
+    }
+
     /// See [`find_class_definition`] — same contract, for enums.
     fn find_enum_definition<'a>(
         ctx: &'a SysOpContext,
@@ -958,6 +972,7 @@ mod schema {
                 alias: None,
                 body: sys_types::ClassDefinitionBody::Fields(fields),
                 stream_done: false,
+                media: None,
             }
         }
 
@@ -1473,25 +1488,6 @@ impl io::IoClassReflectPackage for DefaultIoOps {
     }
 }
 
-impl io::IoClassReflectSession for DefaultIoOps {
-    fn _compile(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        _session: io::owned::reflect::Session,
-        _source: String,
-        _type_arg_0: ::sys_types::SapTy,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<io::owned::reflect::CompileArtifact> {
-        // BexEngine intercepts Session compilation for the same reason as
-        // Package.compile: the concrete compiler is injected above sys_ops.
-        SysOpOutput::err(VmPanic::HostUnavailable {
-            resource: "runtime-compiler".to_string(),
-            message: "runtime compiler is not installed".to_string(),
-        })
-    }
-}
-
 impl io::IoNamespaceReflect for DefaultIoOps {}
 
 impl io::IoNamespaceFs for DefaultIoOps {
@@ -1540,6 +1536,18 @@ impl io::IoNamespaceFs for DefaultIoOps {
         _content: Vec<u8>,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<()> {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "fs".into(),
+            message: "Operation not supported on this platform".into(),
+        })
+    }
+    fn make_temp_dir(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        _prefix: String,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<String> {
         SysOpOutput::err(VmPanic::HostUnavailable {
             resource: "fs".into(),
             message: "Operation not supported on this platform".into(),
@@ -2507,6 +2515,12 @@ impl IoSysOpsBuilder {
             let t = instance.clone();
             Arc::new(move |heap, permit, args, ctx, call_id| {
                 t.__glue_baml_fs_write_atomic(heap, permit, args, ctx, call_id)
+            })
+        };
+        self.inner.baml_fs_make_temp_dir = {
+            let t = instance.clone();
+            Arc::new(move |heap, permit, args, ctx, call_id| {
+                t.__glue_baml_fs_make_temp_dir(heap, permit, args, ctx, call_id)
             })
         };
         self.inner.baml_fs_lock = {

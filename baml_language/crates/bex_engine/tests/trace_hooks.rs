@@ -20,7 +20,11 @@ function release(box: Box<string>) -> void { box.release = true; }
 function select<T>(box: Box<T>, settings: trace.Settings) -> trace.Options? throws never {
     box.calls += 1;
     assert.equal(settings.context.metadata["entry"], "caller");
-    assert.equal(trace.current_context().metadata.length(), 1);
+    assert.is_true(!trace.current_context().metadata.has("entry"));
+    assert.is_true(trace.current_context().metadata.has("baml.ctx.baml_version"));
+    for (let key in trace.current_context().metadata.keys()) {
+        assert.is_true(key.starts_with("baml.ctx."));
+    }
     while (!box.release) {
         baml.sys.sleep(baml.time.Duration.from_milliseconds(1)) catch (error) { baml.errors.Io => {} };
     }

@@ -306,7 +306,25 @@ pub fn proto_ty_to_wire_ty(ty: &BamlTy) -> Result<ParsedTy, CtypesError> {
             RealizedTy::TypeAlias(n.head_of()?)
         }
         TyVariant::Unknown(_) => RealizedTy::Unknown,
-        TyVariant::Media(m) => RealizedTy::Media(media_kind_to_runtime(m.kind)?),
+        // A host's media type is the `baml.media` class of its kind; the
+        // generic kind is the `baml.media.Media` interface they implement.
+        TyVariant::Media(m) => {
+            let kind = media_kind_to_runtime(m.kind)?;
+            match kind
+                .concrete()
+                .map(baml_type::ConcreteMediaKind::wrapper_class_name)
+            {
+                Some(class) => RealizedTy::Class(
+                    WireHead::Static(TypeName::from_dotted_path(class)),
+                    Box::new([]),
+                ),
+                None => RealizedTy::Interface(
+                    WireHead::Static(TypeName::from_dotted_path(MediaKind::INTERFACE_NAME)),
+                    Box::new([]),
+                    Box::new([]),
+                ),
+            }
+        }
         TyVariant::Interface(i) => {
             let bindings = i
                 .bindings

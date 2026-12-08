@@ -67,6 +67,9 @@ pub(super) fn hover_markdown(info: &TypeInfo) -> String {
         }
         TypeInfo::Function {
             note: Some(note), ..
+        }
+        | TypeInfo::LocalVar {
+            note: Some(note), ..
         } => {
             out.push_str("\n\n");
             out.push_str(note);
@@ -95,7 +98,6 @@ pub(super) fn symbol_kind(kind: DefinitionKind) -> SymbolKind {
         DefinitionKind::Interface => SymbolKind::INTERFACE,
         DefinitionKind::TypeAlias => SymbolKind::OBJECT,
         DefinitionKind::Function => SymbolKind::FUNCTION,
-        DefinitionKind::Client => SymbolKind::OBJECT,
         DefinitionKind::Let => SymbolKind::CONSTANT,
         DefinitionKind::Field => SymbolKind::FIELD,
         DefinitionKind::AssociatedType => SymbolKind::TYPE_PARAMETER,
@@ -166,7 +168,6 @@ pub(super) fn completion_item(
             baml_ide::CompletionKind::EnumVariant => lsp_types::CompletionItemKind::ENUM_MEMBER,
             baml_ide::CompletionKind::Interface => lsp_types::CompletionItemKind::INTERFACE,
             baml_ide::CompletionKind::TypeAlias => lsp_types::CompletionItemKind::STRUCT,
-            baml_ide::CompletionKind::Client => lsp_types::CompletionItemKind::CONSTANT,
             baml_ide::CompletionKind::Package => lsp_types::CompletionItemKind::MODULE,
             baml_ide::CompletionKind::TypeParam => lsp_types::CompletionItemKind::TYPE_PARAMETER,
             baml_ide::CompletionKind::BuiltinType => lsp_types::CompletionItemKind::STRUCT,

@@ -195,6 +195,7 @@ pub const SHORTHAND_PROVIDERS: &[(&str, Path)] = &[
         "claude-code",
         compiler_path!(claude_code.ClaudeCodeClient.new),
     ),
+    ("codex", compiler_path!(codex.CodexClient.new)),
 ];
 
 /// Why a literal `client: "azure/<model>"` is rejected. `ai.clients.resolve`
@@ -311,11 +312,13 @@ pub(crate) fn reject_unquoted_client_shorthand(
 /// Strips the extension and replaces every character that isn't a letter,
 /// digit, or `_` (notably the path separators and `.`, which would otherwise
 /// break the `.`-delimited namespace routing of function names). The result is
-/// stable across compilations, unique per file within its package, and free of
-/// the checkout's location, e.g. `ns_arrays/arrays.baml` -> `ns_arrays_arrays`.
-pub(crate) fn init_test_key_from_path(path: &std::path::Path) -> String {
-    path.with_extension("")
-        .to_string_lossy()
+/// stable across compilations and free of the checkout's location. A path that
+/// loses information this way (`a/b.baml`, `a-b.baml`, `a.b.baml` all read
+/// `a_b`) also gets a hash of the original, so keys stay unique per file:
+/// `main.baml` -> `main`, `ns_arrays/arrays.baml` -> `ns_arrays_arrays_<hash>`.
+pub fn init_test_key_from_path(path: &std::path::Path) -> String {
+    let stem = path.with_extension("").to_string_lossy().replace('\\', "/");
+    let mut key: String = stem
         .chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '_' {
@@ -324,7 +327,22 @@ pub(crate) fn init_test_key_from_path(path: &std::path::Path) -> String {
                 '_'
             }
         })
-        .collect()
+        .collect();
+    // A clean key that already ends like a hashed one is hashed too, so no
+    // clean key equals a hashed one.
+    let looks_hashed = key.len() > 9 && {
+        let (head, tail) = key.split_at(key.len() - 8);
+        head.ends_with('_') && tail.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    };
+    if key != stem || looks_hashed || path.extension().is_some_and(|ext| ext != "baml") {
+        // FNV-1a: stable across builds and platforms, unlike `DefaultHasher`.
+        let full = path.to_string_lossy().replace('\\', "/");
+        let hash = full.bytes().fold(0x811c_9dc5_u32, |h, b| {
+            (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+        });
+        key = format!("{key}_{hash:08x}");
+    }
+    key
 }
 
 /// Public owner of tests declared in `path`. User package names are deliberately
@@ -365,6 +383,14 @@ pub(crate) fn test_owner_from_path(path: Option<&std::path::Path>) -> String {
     }
 }
 
+/// The static site key of the `index`-th top-level `test`/`testset` of the
+/// file whose `$init_test_<key>` registrar is keyed `file_key`: the value the
+/// registrar passes as `register_test_at`'s `site` argument. Stable for a given
+/// source text; incremental test selection names declarations by it.
+pub fn test_site_key(file_key: Option<&str>, index: usize) -> String {
+    format!("{}#{index}", file_key.unwrap_or(""))
+}
+
 /// Whether `name` is a compiler-synthesized `$init_test` registration
 /// function (see `synthesize_init_test_function`).
 pub fn is_init_test_function(name: &str) -> bool {
@@ -384,8 +410,9 @@ pub(crate) fn synthesize_init_test_function<R: TestRegistration>(
     diags: &mut Vec<LoweringDiagnostic>,
     env_var_refs: &mut Vec<crate::EnvVarRef>,
 ) -> FunctionDef {
-    let fn_name = match file_path {
-        Some(path) => format!("$init_test_{}", init_test_key_from_path(path)),
+    let file_key = file_path.map(init_test_key_from_path);
+    let fn_name = match &file_key {
+        Some(key) => format!("$init_test_{key}"),
         None => "$init_test".to_string(),
     };
     let span = text_size::TextRange::default();
@@ -397,8 +424,9 @@ pub(crate) fn synthesize_init_test_function<R: TestRegistration>(
 
     // Build statements: one per registration
     let mut stmt_ids: Vec<crate::ast::StmtId> = Vec::with_capacity(registrations.len());
-    for reg in registrations {
-        let stmt_expr = synthesize_register_call(reg, &test_owner, &mut ctx);
+    for (index, reg) in registrations.iter().enumerate() {
+        let site = test_site_key(file_key.as_deref(), index);
+        let stmt_expr = synthesize_register_call(reg, &test_owner, &site, &mut ctx);
         stmt_ids.push(ctx.alloc_stmt(crate::ast::Stmt::Expr(stmt_expr), span));
     }
 
@@ -452,6 +480,8 @@ pub(crate) fn synthesize_init_test_function<R: TestRegistration>(
         header_title: None,
         is_tagged_template_tag: false,
         directives: crate::ast::NativeDirectives::default(),
+        effects: None,
+        dispatches: None,
         trace_hook: None,
         span,
         name_span: span,
@@ -576,6 +606,7 @@ pub(crate) trait TestRegistration {
 fn synthesize_register_call<R: TestRegistration>(
     reg: &R,
     test_owner: &str,
+    site: &str,
     ctx: &mut lower_expr_body::InitTestContext,
 ) -> ExprId {
     let span = text_size::TextRange::default();
@@ -619,7 +650,7 @@ fn synthesize_register_call<R: TestRegistration>(
         span,
     );
 
-    // Args: (owner, name_expr, lambda, runner_or_null)
+    // Args: (owner, name_expr, lambda, runner_or_null, site)
     let name_arg = reg.lower_name(ctx);
     let owner_arg = ctx.alloc_expr(
         Expr::Literal(crate::ast::Literal::String(test_owner.to_string())),
@@ -634,6 +665,10 @@ fn synthesize_register_call<R: TestRegistration>(
     // distinct lambda scopes stay distinguishable.
     let lambda_arg = ctx.alloc_expr(Expr::Lambda(Box::new(lambda_def)), reg.body_span());
     let runner_arg = reg.lower_runner(ctx, span);
+    let site_arg = ctx.alloc_expr(
+        Expr::Literal(crate::ast::Literal::String(site.to_string())),
+        span,
+    );
 
     ctx.alloc_expr(
         Expr::Call {
@@ -644,24 +679,39 @@ fn synthesize_register_call<R: TestRegistration>(
                 CallArg::positional(name_arg),
                 CallArg::positional(lambda_arg),
                 CallArg::positional(runner_arg),
+                CallArg::positional(site_arg),
             ],
         },
         span,
     )
 }
 
-// NOTE: the legacy `client<llm>` / `retry_policy` config-block synthesis
-// (client identity lets, `<Client>$new` companions, provider option tables,
-// retry-policy lets) lived here. Both blocks are removed language surface:
-// clients are plain values (`client Name = <expr>;`) and retry composes at
-// the client boundary via `ai.Retry`. Their CST nodes now lower to a single
-// migration diagnostic each, as does `template_string`.
-
 #[cfg(test)]
 mod test_owner_tests {
     use std::path::Path;
 
-    use super::test_owner_from_path;
+    use super::{init_test_key_from_path, test_owner_from_path};
+
+    #[test]
+    fn init_test_keys_differ_for_paths_that_sanitize_alike() {
+        let keys: Vec<String> = ["a_b.baml", "a/b.baml", "a-b.baml", "a.b.baml"]
+            .into_iter()
+            .map(|p| init_test_key_from_path(Path::new(p)))
+            .collect();
+        assert_eq!(keys[0], "a_b");
+        // A file named after another's hashed key does not take that key.
+        let hashed = &keys[2];
+        assert_ne!(
+            init_test_key_from_path(Path::new(&format!("{hashed}.baml"))),
+            *hashed
+        );
+        for (i, a) in keys.iter().enumerate() {
+            assert!(a.starts_with("a_b"), "{a}");
+            for b in &keys[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+    }
 
     #[test]
     fn path_owner_uses_the_same_namespace_identifier_rules_as_hir() {

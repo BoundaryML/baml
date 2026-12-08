@@ -1,7 +1,9 @@
 // Report types for test execution results.
 
-/// The outcome of a test or test-set run: `"pass"`, `"fail"`, or `"error"`.
-type Outcome = "pass" | "fail" | "error";
+/// The outcome of a test or test-set run: `"pass"`, `"fail"`, or `"error"`;
+/// `"skip"` for a test `--fail-fast` cut off before it started, which counts
+/// neither as a pass nor as a failure.
+type Outcome = "pass" | "fail" | "error" | "skip";
 
 /// The result of a single test-function execution.
 class RunReport {
@@ -60,13 +62,23 @@ type TestRunner = (TestReportThunk) -> TestReportThunk throws never;
 class TestSetChild {
     name: string,
     run: ChildReportThunk,
-    // The semaphore of the run this child belongs to, when `run` executes one
-    // leaf test body; null when it coordinates a nested testset. The
-    // scheduler spawns a leaf `with` it and admits containers freely (they
-    // only spawn and await), which is what keeps nesting deadlock-free: a
-    // container waiting on its children can never be holding the slot those
-    // children need.
-    slots: baml.sync.Semaphore?,
+    // The run this child belongs to: its slots, deadline and schedule.
+    test_run: _TestRun,
+    // Whether `run` coordinates a nested testset (true) or executes one leaf
+    // test body (false). The scheduler admits containers freely (they only
+    // spawn and await) and gates leaves on the run's slots, which is what
+    // keeps nesting deadlock-free: a container waiting on its children can
+    // never be holding the slot those children need.
+    is_container: bool,
+    // (internal) How likely this child is to be affected by the change under
+    // test, in [0, 1]; 0 without `baml test --since`. Built-in schedulers start
+    // higher-priority children first.
+    priority: float,
+    // (internal) Whether the child may still start: false once `--fail-fast`
+    // has cut the run off below its priority. Built-in schedulers leave a
+    // refused child out of the report, and the CLI lists it as skipped. A
+    // custom runner that calls `run` anyway gets a `"skip"` report back.
+    admit: () -> bool throws never,
 }
 
 /// TestSetRunner receives lazy children and returns the aggregate report.
@@ -105,4 +117,12 @@ class FlatTestReport {
     failed_ms: int[],
     tolerated_ms: int[],
     messages: string[],
+    /// Selected leaves that never ran: cut off by `--fail-fast`, or abandoned
+    /// by a `FailFast` runner. Empty when the run's leaf identities are
+    /// incomplete (an older custom runner), where it cannot be known.
+    skipped_names: string[],
+    /// Whether the available leaf identities account for every execution.
+    skipped_names_known: bool,
+    /// Priorities applied to registered leaves, keyed by their runtime IDs.
+    priorities: map<string, float>,
 }

@@ -1,28 +1,86 @@
 'use client';
 
 import { ArrowRight, CalendarDays, Check, Plus, Video } from 'lucide-react';
-import { useActionState, useEffect, useRef, useState } from 'react';
+import {
+  type Dispatch,
+  type SetStateAction,
+  useActionState,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import { submitSignup } from '@/app/actions/signup';
+import { LINKS } from '@/components/home/ui';
+import { CLOUD_EARLY_ACCESS_DATA } from '@/lib/cloud-plans';
 import type { EapEvent } from '@/lib/luma';
 import { dateLabel, daysUntil, timeLabel } from '@/lib/session-time';
 import {
   PROJECT_STAGES,
   SIGNUP_COMPANY_MAX,
   SIGNUP_EMAIL_MAX,
+  SIGNUP_LANGUAGES,
   SIGNUP_NAME_MAX,
+  SIGNUP_OTHER_LANGUAGES_MAX,
   SIGNUP_PROJECT_MAX,
   SIGNUP_TOOLS,
   SIGNUP_TYPES,
+  type SignupType,
   sessionTiming,
 } from '@/lib/signup';
 import styles from './form-controls.module.css';
 import SessionQuestion from './session-questions';
-import TeammateEmails from './teammate-emails';
 
 const INPUT =
   'focus-ring mt-2 block w-full rounded-lg bg-raised px-3.5 py-3 text-head placeholder:text-muted';
 const PRIMARY_ACTION =
   'focus-ring inline-flex min-h-12 w-full items-center justify-between gap-4 rounded-xl bg-accent px-5 py-3 text-left text-[15px] font-medium text-on-accent transition-colors hover:bg-accent-hover disabled:opacity-60 sm:w-auto';
+const TEXT_LINK =
+  'focus-ring whitespace-nowrap rounded-sm text-accent underline underline-offset-4';
+
+function SignupCheckboxes({
+  label,
+  name,
+  options,
+  selected,
+  setSelected,
+}: {
+  label: string;
+  name: string;
+  options: readonly string[];
+  selected: string[];
+  setSelected: Dispatch<SetStateAction<string[]>>;
+}) {
+  return (
+    <fieldset className="flex flex-wrap gap-x-6 gap-y-1">
+      <legend className="mb-2 text-sm font-medium text-head">
+        {label} <span className="font-normal text-muted">(optional)</span>
+      </legend>
+      {options.map((option) => (
+        <label
+          className="inline-flex min-h-8 cursor-pointer items-center gap-2 text-sm text-ink-2 hover:text-head has-checked:text-head"
+          key={option}
+        >
+          <input
+            checked={selected.includes(option)}
+            className={styles.choice}
+            name={name}
+            onChange={(event) => {
+              const checked = event.target.checked;
+              setSelected((current) =>
+                checked
+                  ? [...current, option]
+                  : current.filter((item) => item !== option),
+              );
+            }}
+            type="checkbox"
+            value={option}
+          />
+          {option}
+        </label>
+      ))}
+    </fieldset>
+  );
+}
 
 type SignupSuccess = Extract<
   Awaited<ReturnType<typeof submitSignup>>,
@@ -53,7 +111,7 @@ function SignupConfirmation({
     session && now !== undefined && now >= Date.parse(session.endAt);
   const live = start && now !== undefined && now >= start.getTime() && !ended;
   const zoomUrl = ended ? undefined : session?.zoomUrl;
-  const onboarding = state.signupType === 'onboarding';
+  const free = state.signupType === 'free';
 
   return (
     <div
@@ -76,25 +134,33 @@ function SignupConfirmation({
         ref={heading}
         tabIndex={-1}
       >
-        {session
-          ? 'You’re in.'
-          : onboarding
-            ? 'Registration submitted.'
-            : 'Request received.'}
+        {free
+          ? 'You’re on the early access list.'
+          : session
+            ? 'You’re in.'
+            : 'Registration submitted.'}
       </h1>
       <p className="mx-auto mt-3 max-w-[28rem] text-sm leading-relaxed text-ink-2 sm:text-base">
-        {zoomUrl
-          ? live
-            ? 'The session is underway. Come on in.'
-            : 'The session starts shortly. You can open Zoom now.'
-          : session
-            ? ended
-              ? 'This session has ended.'
-              : 'Your registration was sent to Luma. See the event page for details.'
-            : onboarding
-              ? 'Your registration was submitted.'
-              : 'We’ll email you to find a time and discuss what your team would like to cover.'}
+        {free
+          ? 'We’ll use your email to share next steps for Boundary Cloud.'
+          : zoomUrl
+            ? live
+              ? 'The session is underway. Come on in.'
+              : 'The session starts shortly. You can open Zoom now.'
+            : session
+              ? ended
+                ? 'This session has ended.'
+                : 'Your registration was sent to Luma. See the event page for details.'
+              : 'Your registration was submitted.'}
       </p>
+      {free && (
+        <a
+          className={`${TEXT_LINK} mt-5 inline-block text-sm`}
+          href={LINKS.quickstart}
+        >
+          Install BAML while you wait
+        </a>
+      )}
       {session && (
         <div className="mt-8 flex flex-col items-center gap-4 border-t border-ink/10 pt-5 text-left sm:flex-row sm:justify-between">
           <div className="flex items-center gap-3">
@@ -159,19 +225,18 @@ export default function SignupForm({
   const [state, action, pending] = useActionState(signupAction, {
     status: 'idle',
   });
-  const [signupType, setSignupType] = useState(
-    initialSessionId ? 'onboarding' : 'access',
+  const [signupType, setSignupType] = useState<SignupType>(
+    initialSessionId ? 'onboarding' : 'free',
   );
   const [eventId, setEventId] = useState(initialSessionId ?? '');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [company, setCompany] = useState('');
-  const [teammateEmails, setTeammateEmails] = useState<string[]>([]);
-  const [teammateDraft, setTeammateDraft] = useState('');
   const [stage, setStage] = useState('');
   const [project, setProject] = useState('');
+  const [languages, setLanguages] = useState<string[]>([]);
+  const [otherLanguages, setOtherLanguages] = useState('');
   const [tools, setTools] = useState<string[]>([]);
-  const [expanded, setExpanded] = useState(Boolean(initialSessionId));
   const [localTime, setLocalTime] = useState<{ zone: string; now: Date }>();
   useEffect(() => {
     const zone =
@@ -196,7 +261,10 @@ export default function SignupForm({
     sessions.splice(2, 1, linkedSession);
   }
   const onboarding = signupType === 'onboarding';
-  const session = sessions.find(({ id }) => id === eventId);
+  const showSignupFields = !onboarding || sessions.length > 0;
+  const session = onboarding
+    ? sessions.find(({ id }) => id === eventId)
+    : undefined;
   const selectedTiming =
     session && now !== undefined ? sessionTiming(session, now) : undefined;
 
@@ -212,19 +280,31 @@ export default function SignupForm({
 
   return (
     <>
-      <h1 className="v4-h1 max-w-[13ch] text-head" id="request-access">
-        Get started with Boundary
+      <h1 className="v4-h1 max-w-[19ch] text-head" id="request-access">
+        Boundary Cloud early access
       </h1>
-      <p className="mt-5 max-w-[34rem] v4-body text-ink-2">
-        Build a feedback loop with BAML in a live walkthrough, or bring your
-        stack to an engineering session with our team.
-      </p>
+      <div className="mt-4 max-w-[41rem] space-y-3">
+        <p className="v4-body text-ink-2">
+          The free tier includes {CLOUD_EARLY_ACCESS_DATA} of captured data per
+          month for querying production traces, building dashboards, and setting
+          alerts.
+        </p>
+        <p className="text-sm text-ink-2">
+          <strong className="font-semibold text-head">
+            No credit card required.
+          </strong>{' '}
+          BAML is open source.{' '}
+          <a className={TEXT_LINK} href={LINKS.quickstart}>
+            Install it without an account.
+          </a>
+        </p>
+      </div>
       <form
         action={action}
         aria-labelledby="request-access"
-        className="ph-no-capture mt-9"
+        className="ph-no-capture mt-8"
       >
-        <fieldset className="min-w-0 space-y-9" disabled={pending}>
+        <fieldset className="min-w-0 space-y-6" disabled={pending}>
           <fieldset className="grid min-w-0 gap-x-8 gap-y-4 sm:grid-cols-2">
             <legend className="sr-only">
               How would you like to get started?
@@ -238,10 +318,7 @@ export default function SignupForm({
                   checked={signupType === option.id}
                   className="sr-only"
                   name="signupType"
-                  onChange={() => {
-                    setSignupType(option.id);
-                    setExpanded(true);
-                  }}
+                  onChange={() => setSignupType(option.id)}
                   type="radio"
                   value={option.id}
                 />
@@ -252,7 +329,7 @@ export default function SignupForm({
                   <Check size={12} />
                 </span>
                 <span className="block text-lg font-medium tracking-tight text-head group-hover:text-clover group-has-checked:text-clover">
-                  {'heading' in option ? option.heading : option.label}
+                  {option.heading}
                 </span>
                 <span className="mt-2 block text-sm leading-relaxed text-ink-2">
                   {option.description}
@@ -351,18 +428,15 @@ export default function SignupForm({
                 </output>
                 <button
                   className="focus-ring text-clover underline"
-                  onClick={() => setSignupType('access')}
+                  onClick={() => setSignupType('free')}
                   type="button"
                 >
-                  Request an engineering session
+                  Request early access instead
                 </button>
               </div>
             )}
-            {(!onboarding || sessions.length > 0) && (
-              <div
-                className="grid gap-4 sm:grid-cols-2"
-                onFocus={() => setExpanded(true)}
-              >
+            {showSignupFields && (
+              <div className="grid gap-4 sm:grid-cols-2">
                 <label className="block text-sm font-medium text-head">
                   Full name
                   <input
@@ -390,7 +464,7 @@ export default function SignupForm({
                 </label>
               </div>
             )}
-            {expanded && (!onboarding || sessions.length > 0) && (
+            {showSignupFields && (
               <div className="space-y-6">
                 <div className="grid gap-4 sm:grid-cols-2">
                   <label className="block text-sm font-medium text-head">
@@ -424,15 +498,6 @@ export default function SignupForm({
                     </select>
                   </label>
                 </div>
-                {!onboarding && (
-                  <TeammateEmails
-                    draft={teammateDraft}
-                    emails={teammateEmails}
-                    inputClass={INPUT}
-                    setDraft={setTeammateDraft}
-                    setEmails={setTeammateEmails}
-                  />
-                )}
                 <label className="block text-sm font-medium text-head">
                   What are you building?{' '}
                   <span className="font-normal text-muted">(optional)</span>
@@ -441,53 +506,53 @@ export default function SignupForm({
                     maxLength={SIGNUP_PROJECT_MAX}
                     name="project"
                     onChange={(event) => setProject(event.target.value)}
-                    placeholder={
-                      onboarding
-                        ? 'A sentence on your use case or what you’d like help with.'
-                        : 'For example, tracing data retention, deployment in your environment, or early access.'
-                    }
+                    placeholder="A sentence on your use case or what you’d like help with."
                     rows={3}
                     value={project}
                   />
                 </label>
-                <fieldset className="flex flex-wrap gap-x-6 gap-y-1">
-                  <legend className="mb-2 text-sm font-medium text-head">
-                    What tools do you already use?{' '}
-                    <span className="font-normal text-muted">(optional)</span>
-                  </legend>
-                  {SIGNUP_TOOLS.map((tool) => (
-                    <label
-                      className="inline-flex min-h-8 cursor-pointer items-center gap-2 text-sm text-ink-2 hover:text-head has-checked:text-head"
-                      key={tool}
-                    >
+                <div className="space-y-3">
+                  <SignupCheckboxes
+                    label="What programming languages do you use today?"
+                    name="languages"
+                    options={SIGNUP_LANGUAGES}
+                    selected={languages}
+                    setSelected={setLanguages}
+                  />
+                  {languages.includes('Other') && (
+                    <label className="block text-sm font-medium text-head">
+                      Other programming languages{' '}
+                      <span className="font-normal text-muted">(optional)</span>
                       <input
-                        checked={tools.includes(tool)}
-                        className={styles.choice}
-                        name="tools"
-                        onChange={(event) => {
-                          const checked = event.target.checked;
-                          setTools((current) =>
-                            checked
-                              ? [...current, tool]
-                              : current.filter((item) => item !== tool),
-                          );
-                        }}
-                        type="checkbox"
-                        value={tool}
+                        className={INPUT}
+                        maxLength={SIGNUP_OTHER_LANGUAGES_MAX}
+                        name="otherLanguages"
+                        onChange={(event) =>
+                          setOtherLanguages(event.target.value)
+                        }
+                        value={otherLanguages}
                       />
-                      {tool}
                     </label>
-                  ))}
-                </fieldset>
-                {onboarding &&
-                  session &&
-                  session.registrationQuestions.map((question) => (
-                    <SessionQuestion
-                      inputClass={INPUT}
-                      key={`${session.id}:${question.id}`}
-                      question={question}
-                    />
-                  ))}
+                  )}
+                </div>
+                <SignupCheckboxes
+                  label="What tools do you already use?"
+                  name="tools"
+                  options={SIGNUP_TOOLS}
+                  selected={tools}
+                  setSelected={setTools}
+                />
+                {session?.registrationQuestions.map((question) => (
+                  <SessionQuestion
+                    inputClass={INPUT}
+                    key={`${session.id}:${question.id}`}
+                    question={question}
+                  />
+                ))}
+              </div>
+            )}
+            {showSignupFields && (
+              <div className="space-y-4">
                 <div hidden>
                   <label>
                     Website
@@ -504,9 +569,9 @@ export default function SignupForm({
                     ? 'Submitting…'
                     : signupType === 'onboarding'
                       ? selectedTiming === 'live' || selectedTiming === 'soon'
-                        ? 'Sign up to join'
-                        : 'Sign up for live onboarding'
-                      : 'Request an engineering session'}
+                        ? 'Register to join'
+                        : 'Register for live onboarding'
+                      : 'Request early access'}
                   <ArrowRight aria-hidden="true" size={17} />
                 </button>
               </div>

@@ -13,19 +13,14 @@
 pub(crate) mod agent_command;
 pub(crate) mod auth;
 pub(crate) mod build_record;
-pub(crate) mod bytecode_cache;
-#[cfg(test)]
-mod cache_test_support;
 pub(crate) mod check_command;
+pub(crate) mod cloud;
 mod cloud_config;
 pub(crate) mod codequality_command;
 pub(crate) mod commands;
 pub(crate) mod describe_command;
 #[cfg(test)]
 mod describe_command_tests;
-pub(crate) mod diagnostics_cache;
-#[cfg(test)]
-mod diagnostics_cache_oracle;
 mod embed_telemetry;
 pub(crate) mod format;
 pub(crate) mod generate;
@@ -34,6 +29,7 @@ pub(crate) mod hot_reload;
 pub(crate) mod ide_command;
 pub(crate) mod init_command;
 pub(crate) mod lsp;
+pub(crate) mod mir_command;
 pub(crate) mod optional_duration;
 pub(crate) mod output;
 pub(crate) mod pack_command;
@@ -46,6 +42,7 @@ pub mod reporter;
 pub(crate) mod run_command;
 pub(crate) mod runtime_telemetry;
 pub(crate) mod shutdown;
+pub(crate) mod since;
 pub(crate) mod skill_check;
 pub(crate) mod telemetry;
 pub(crate) mod telemetry_command;

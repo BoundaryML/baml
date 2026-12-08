@@ -269,12 +269,8 @@ impl GenerateArgs {
             format!("clients with CLI version: {}", release_version()),
         );
         // Codegen reads types across the whole project, so take the shared
-        // read-only session: warm seeds where they are provably faithful and
-        // the parallel index prime, same as describe.
-        let mut session = crate::project_session::ProjectSession::open(
-            cx.project_dir.as_deref(),
-            crate::project_session::CacheUse::ReadOnly,
-        )?;
+        // session and prime file indexes in parallel, same as describe.
+        let session = crate::project_session::ProjectSession::open(cx.project_dir.as_deref())?;
         if session.is_empty() {
             crate::reporter::print_error(format_args!(
                 "no .baml files found in {}",
@@ -282,7 +278,6 @@ impl GenerateArgs {
             ));
             return failed();
         }
-        let _ = session.warm_prep();
         session.prime();
         let (mut db, package, from) = (session.db, session.package, session.resolved.root);
         // `SourceFile` paths are canonicalized by `ProjectDatabase`. Canonicalize

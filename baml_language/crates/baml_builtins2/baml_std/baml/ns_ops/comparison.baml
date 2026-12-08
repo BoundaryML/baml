@@ -176,6 +176,7 @@ enum Ordering {
 ///   spin; every other reachable element is still compared.
 //baml:mut_vm
 //baml:may_yield
+//baml:dispatches eq neq
 function equals_equals(a: unknown, b: unknown) -> bool throws never {
     $rust_function
 }

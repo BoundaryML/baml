@@ -553,9 +553,6 @@ const FAST_PATH_OPS: [bool; 256] = {
         Op::PopJumpIfFalse,
         Op::PopJumpIfTrue,
         Op::JumpIfFalse,
-        Op::JumpIfFalseOrPop,
-        Op::JumpIfTrueOrPop,
-        Op::JumpIfNotNullOrPop,
         Op::LoadField,
         Op::LoadFieldLocal,
         Op::AddLocalSmall,
@@ -857,6 +854,7 @@ pub(crate) mod tests {
             .collect();
         Object::Class(Box::new(Class {
             declared_crossing: baml_type::ClassCrossing::Fields,
+            media: None,
             path: bex_vm_types::types::LocalName::new(Vec::new(), Name::new("Resource")),
             body: bex_vm_types::ClassBody::Fields(vec![]),
             description: None,
@@ -1982,6 +1980,7 @@ pub(crate) mod tests {
         let tag = baml_type::typetag::TypeTag::fresh_dynamic();
         let class_ptr = vm.tlab.alloc(Object::Class(Box::new(bex_vm_types::Class {
             declared_crossing: baml_type::ClassCrossing::Fields,
+            media: None,
             path: bex_vm_types::types::LocalName::new(Vec::new(), baml_type::Name::new("LiveArg")),
             body: bex_vm_types::ClassBody::Fields(Vec::new()),
             description: None,
@@ -2038,6 +2037,7 @@ pub(crate) mod tests {
         let tag = baml_type::typetag::TypeTag::fresh_dynamic();
         let class_ptr = vm.tlab.alloc(Object::Class(Box::new(bex_vm_types::Class {
             declared_crossing: baml_type::ClassCrossing::Fields,
+            media: None,
             path: bex_vm_types::types::LocalName::new(
                 Vec::new(),
                 baml_type::Name::new("PendingNativeArg"),
@@ -3826,14 +3826,12 @@ impl BexVm {
     }
 
     /// The `type` value a type-operand position received. Every such
-    /// position's contract is `reflect.Type | reflect.TypeView`: a kind view
-    /// converts to the `type` it wraps, and any other view has already been
-    /// through its own `as_type()` in BAML. Shared by the call type-argument
-    /// lane and `BindType`, so the two boundaries cannot drift on what a type
-    /// operand may be. It never throws.
+    /// position receives a `type` value: a call's type arguments are loaded
+    /// types, and a `let type` operand that is not statically a `type` has
+    /// been through its own `as_type()` in BAML. Shared by the call
+    /// type-argument lane and `BindType`, so the two boundaries cannot drift
+    /// on what a type operand may be. It never throws.
     fn type_operand_value(&mut self, value: Value) -> Result<TypeValue, VmError> {
-        let value =
-            crate::package_reflect::type_kinds::as_view_type_value(self, value).unwrap_or(value);
         let direct = value.as_object_ptr().and_then(|ptr| {
             let Object::Type(type_value) = self.get_object(ptr) else {
                 return None;
@@ -3843,8 +3841,8 @@ impl BexVm {
         if let Some(type_value) = direct {
             return Ok(type_value);
         }
-        // Static checking admits only `reflect.Type | reflect.TypeView` here,
-        // so any other value is a compiler bug, not a program error.
+        // MIR passes only `type` values here, so any other value is a
+        // compiler bug, not a program error.
         Err(VmInternalError::TypeError {
             expected: Type::Object(ObjectType::Type),
             got: self.type_of(&value),
@@ -3926,22 +3924,6 @@ impl BexVm {
         if count == 0 {
             return Ok(TakenTypeArgs::default());
         }
-        // Every type-operand position's contract is
-        // `reflect.Type | reflect.TypeView`; a kind view converts to the
-        // `type` value it wraps, so everything downstream sees `Object::Type`
-        // only. This is the same conversion `type_operand_value` applies (and
-        // is idempotent with it): normalizing the slots up front is what lets
-        // the all-static scan below read them without a fallible call, and
-        // what keeps a view from reaching the fast path's `Object::Type`
-        // assumption.
-        for slot in start..end {
-            let value = self.stack[StackIndex::from_raw(slot)];
-            if let Some(ty_value) =
-                crate::package_reflect::type_kinds::as_view_type_value(self, value)
-            {
-                self.stack[StackIndex::from_raw(slot)] = ty_value;
-            }
-        }
         let mut type_args = TakenTypeArgs {
             tys: Vec::with_capacity(count),
         };
@@ -3975,7 +3957,7 @@ impl BexVm {
     /// Take the `count` type operands below the top `value_count` values when
     /// every one is an `Object::Type` built only from compiled declarations:
     /// the case [`Self::take_type_args`] serves without a per-frame carrier.
-    /// Anything else (a kind view, a type naming a runtime declaration)
+    /// Anything else (a type naming a runtime declaration)
     /// returns `None` and leaves the stack untouched, so the caller can take
     /// the general path. Kept out of line so the non-generic exact call stays
     /// as small as it was.
@@ -4295,6 +4277,15 @@ impl BexVm {
             .copied()
     }
 
+    /// The media kind of the class `head` if it implements
+    /// `baml.media.Media`; `None` for any other declaration.
+    pub fn class_media(&self, head: TypeHead) -> Option<baml_type::MediaKind> {
+        match self.get_object(head.ptr()) {
+            Object::Class(class) => class.media,
+            _ => None,
+        }
+    }
+
     /// The stdlib declarations the runtime recognizes structurally.
     pub fn stdlib_heads(&self) -> &crate::package_load::StdlibHeads {
         &self.stdlib_heads
@@ -4480,14 +4471,10 @@ impl BexVm {
     /// the guard is held — including through another guard from this VM.
     /// Everything else on the heap is mutated through its own interior
     /// synchronization (locked containers, atomic slots) or built complete
-    /// behind a [`bex_heap::Reservation`]. Three protocols write through this
-    /// today: a package being grafted, before the load is visible; a
-    /// `reflect.Session` package, under its `busy` lease; and a class the
-    /// runtime class builder has not frozen yet.
-    // BUG: only the first protocol meets the contract. The session lease keeps
-    // other evals out, not readers: a function from an earlier submission,
-    // running on another VM, reads the package's tables (and the cells box a
-    // graft replaces) while they are written, and so does `Session.diagnostics`.
+    /// behind a [`bex_heap::Reservation`]. Two protocols write through this
+    /// today: a package being grafted, before the load is visible; and a class
+    /// the runtime class builder has not frozen yet.
+    // BUG: only the first protocol meets the contract.
     // `Package._finish` is in the same position once the package's `$init` has
     // run, since anything the `$init` spawned can read the package. The class
     // builder has its own `BUG:` at its call. A package that never changes
@@ -4750,9 +4737,6 @@ impl BexVm {
     /// `Spawn`) consume them this way.
     fn ensure_pop_type(&mut self) -> Result<bex_vm_types::RealizedTy, VmInternalError> {
         let value = self.stack.ensure_pop();
-        // A kind view converts to the `type` value it wraps at this boundary.
-        let value =
-            crate::package_reflect::type_kinds::as_view_type_value(self, value).unwrap_or(value);
         let ptr = self.as_object_ptr(value, ObjectType::Type)?;
         match self.get_object(ptr) {
             Object::Type(type_value) => Ok(type_value.ty.clone()),
@@ -5322,18 +5306,6 @@ impl BexVm {
             },
             // A `@@rust_type` class's instance is the class at its realized
             // type arguments, exactly as a plain instance is.
-            // A media value is an instance of a std media class
-            // (`baml.media.{Image,Audio,Video,Pdf}`), but its concrete type is
-            // the `image`/`audio`/… primitive (`ConcreteRealizedTy::Media`) —
-            // which is how the impl registry keys `implement I for image`.
-            Object::RustInstance(bex_vm_types::RustInstance {
-                payload:
-                    bex_vm_types::RustPayload::Image(media)
-                    | bex_vm_types::RustPayload::Audio(media)
-                    | bex_vm_types::RustPayload::Pdf(media)
-                    | bex_vm_types::RustPayload::Video(media),
-                ..
-            }) => ConcreteRealizedTy::Media(media.kind.into()),
             Object::RustInstance(instance) => match self.get_object(instance.class) {
                 Object::Class(class) => {
                     debug_assert_eq!(instance.class_type_args.len(), class.generic_param_count);
@@ -7120,10 +7092,6 @@ impl BexVm {
             | bex_vm_types::RustPayload::HttpServer(_)
             | bex_vm_types::RustPayload::TlsKeys(_)
             | bex_vm_types::RustPayload::HostValue(_)
-            | bex_vm_types::RustPayload::Image(_)
-            | bex_vm_types::RustPayload::Audio(_)
-            | bex_vm_types::RustPayload::Pdf(_)
-            | bex_vm_types::RustPayload::Video(_)
             | bex_vm_types::RustPayload::Prompt(_) => Err(mismatch()),
         }
     }
@@ -7167,13 +7135,14 @@ impl BexVm {
 
     /// A media value, as an instance of its kind's wrapper class
     /// (`baml.media.Image`, …).
-    pub fn alloc_media(&mut self, media: bex_vm_types::payload::Media) -> Value {
+    pub fn alloc_media(&mut self, media: &bex_vm_types::MediaValue) -> Value {
         let class = self.lang_object(media.kind.wrapper_class());
-        self.alloc_rust_instance(
-            class,
-            bex_vm_types::ThinVec::new(),
-            bex_vm_types::RustPayload::media(media),
-        )
+        let Object::Class(declared) = self.get_object(class) else {
+            unreachable!("a media class is a class");
+        };
+        let names = crate::package_baml::media::field_names(declared);
+        let fields = crate::package_baml::media::media_fields(&names, media, self);
+        Value::object(self.tlab.alloc_instance(class, fields))
     }
 
     /// A rendered prompt, as an `ai.Prompt`.
@@ -7987,6 +7956,20 @@ impl BexVm {
         self.tlab.float_value(f)
     }
 
+    /// `IntToFloat`: the `float` nearest the `int` `val`, as the generic
+    /// arithmetic converts an `int` operand.
+    fn int_to_float(&mut self, val: Value) -> Result<Value, VmError> {
+        match val.as_int() {
+            #[allow(clippy::cast_precision_loss)]
+            Some(n) => Ok(self.float_value(n as f64)),
+            None => Err(VmInternalError::TypeError {
+                expected: bex_vm_types::types::Type::Int,
+                got: self.type_of(&val),
+            }
+            .into()),
+        }
+    }
+
     /// The `Value` of an int: inline when it can be, boxed otherwise. See
     /// [`bex_heap::Tlab::int_value`].
     #[inline(always)]
@@ -8718,7 +8701,6 @@ impl BexVm {
             | Concrete::Bool
             | Concrete::Null
             | Concrete::Uint8Array
-            | Concrete::Media(_)
             | Concrete::Enum(_)
             | Concrete::Tuple(_)
             | Concrete::Function { .. }
@@ -10045,26 +10027,6 @@ impl BexVm {
             // SAFETY: guaranteed by the caller.
             None => unsafe { heap.register_telemetry_function(ptr) },
         }
-    }
-
-    /// The build of the code now running, when its package carries one
-    /// ([`bex_vm_types::types::Package::build_id`]): the package of the innermost
-    /// frame that is not the language's own, since a program reaches the
-    /// runtime through the standard library. `None` for a package of the
-    /// program, whose build the recording's header names.
-    #[must_use]
-    pub fn running_package_build(&self) -> Option<[u8; 16]> {
-        (0..self.frames.len()).rev().find_map(|frame| {
-            let function = self.frame_function_identity(frame)?;
-            // SAFETY: the caller holds the heap permit, and a frame roots
-            // its function.
-            let Object::Function(function) = (unsafe { function.get() }) else {
-                return None;
-            };
-            let package = function.owner;
-            (!package.is_null() && !bex_vm_types::types::package_is_language(package))
-                .then(|| bex_vm_types::types::package_build_id(package))
-        })?
     }
 
     /// Resolve a frame's callable wrapper to the underlying function object
@@ -11435,19 +11397,6 @@ impl BexVm {
         cond == Value::bool(op == bex_vm_types::bytecode::OpCode::PopJumpIfTrue)
     }
 
-    /// Whether `JumpIfFalseOrPop` / `JumpIfTrueOrPop` / `JumpIfNotNullOrPop`
-    /// (`op`) jumps on `cond`; when it does not, it pops `cond`.
-    #[allow(clippy::inline_always)]
-    #[inline(always)]
-    fn jump_or_pop_taken(op: bex_vm_types::bytecode::OpCode, cond: Value) -> bool {
-        use bex_vm_types::bytecode::OpCode;
-        match op {
-            OpCode::JumpIfFalseOrPop => Self::jump_if_false_taken(cond),
-            OpCode::JumpIfTrueOrPop => cond == Value::bool(true),
-            _ => !cond.is_null(),
-        }
-    }
-
     /// `MulInt` of two inline ints, or `None` when the product is not
     /// inline (it wrapped, or it needs a box): the caller's slow path
     /// decides.
@@ -12127,19 +12076,6 @@ impl BexVm {
                             pc + BRANCH_LEN
                         };
                     }
-                    OpCode::JumpIfFalseOrPop
-                    | OpCode::JumpIfTrueOrPop
-                    | OpCode::JumpIfNotNullOrPop => {
-                        if !self.early_yield.tick_unless_due() {
-                            break;
-                        }
-                        if Self::jump_or_pop_taken(op, at!(sp - 1)) {
-                            pc = Self::branch_target(pc + BRANCH_LEN, operand_i32(code, pc + 1));
-                        } else {
-                            sp -= 1;
-                            pc += BRANCH_LEN;
-                        }
-                    }
                     // `run_compact`'s `CallExactArgs` arm, for a plain,
                     // non-generic bytecode callee. Both enter the callee
                     // through `enter_exact_callee`, and with telemetry on
@@ -12536,51 +12472,6 @@ impl BexVm {
                         let slot = { read_u32_unchecked(code, pc) as usize };
                         let value = self.stack.ensure_pop();
                         self.store_local_value(Self::local_at(locals_base, slot), value);
-                    }
-
-                    OpCode::ArrayIterNext | OpCode::ArrayIterNextLocal => {
-                        let iterator = { read_u32_unchecked(code, pc) as usize };
-                        let index = { read_u32_unchecked(code, pc) as usize };
-                        let iterator = Self::local_at(locals_base, iterator);
-                        let index = Self::local_at(locals_base, index);
-                        let array = self.stack.get_at(iterator);
-                        let Some(i) = self.stack.get_at(index).as_int() else {
-                            return Err(VmInternalError::TypeError {
-                                expected: bex_vm_types::types::Type::Int,
-                                got: self.type_of(&self.stack.get_at(index)),
-                            }
-                            .into());
-                        };
-                        let ptr = self.as_object_ptr(array, ObjectType::Array)?;
-                        // SAFETY (`_LOCAL`): see `ContainerLenLocal`.
-                        let element = match self.get_object(ptr) {
-                            Object::Array(arr) => {
-                                let guard = if op == OpCode::ArrayIterNextLocal {
-                                    arr.lock_thread_local()
-                                } else {
-                                    arr.lock()
-                                };
-                                usize::try_from(i).ok().and_then(|i| guard.get(i).copied())
-                            }
-                            other => {
-                                return Err(VmInternalError::TypeError {
-                                    expected: ObjectType::Array.into(),
-                                    got: ObjectType::of(other).into(),
-                                }
-                                .into());
-                            }
-                        };
-                        let item = match element {
-                            Some(element) => {
-                                self.stack.set_at(index, Value::int(i + 1));
-                                element
-                            }
-                            None => {
-                                let done = self.lang_object(crate::lang_items::BAML_ITER_DONE);
-                                Value::object(self.alloc_instance(done, Vec::new()))
-                            }
-                        };
-                        push_operand!(item);
                     }
 
                     // ── Operand-movement superinstructions (CPython-style) ────────
@@ -13918,21 +13809,6 @@ impl BexVm {
                         }
                     }
 
-                    OpCode::JumpIfFalseOrPop
-                    | OpCode::JumpIfTrueOrPop
-                    | OpCode::JumpIfNotNullOrPop => {
-                        let offset = read_i32_unchecked(code, pc);
-                        let cond = self.stack[self.stack.ensure_stack_top()];
-                        if Self::jump_or_pop_taken(op, cond) {
-                            *pc = Self::branch_target(*pc, offset);
-                        } else {
-                            self.stack.ensure_pop();
-                        }
-                        if self.should_early_yield() {
-                            return Ok(Some(VmExecState::EarlyYield));
-                        }
-                    }
-
                     // ── JumpTable ─────────────────────────────────────────────────
                     OpCode::JumpTable => {
                         let table_idx = read_u32_unchecked(code, pc) as usize;
@@ -14935,10 +14811,10 @@ impl BexVm {
                         // SAFETY: the encoder validates one input value.
                         self.stack.replace_top_n::<1>(Value::bool(val.is_null()));
                     }
-                    OpCode::IsNotNull => {
-                        let val = self.stack.get_at(self.stack.ensure_stack_top());
-                        // SAFETY: the encoder validates one input value.
-                        self.stack.replace_top_n::<1>(Value::bool(!val.is_null()));
+                    OpCode::IntToFloat => {
+                        let val = self.stack.ensure_pop();
+                        let value = self.int_to_float(val)?;
+                        self.push_stack(value)?;
                     }
                     // `==`: decide the pair in place when no driver is needed,
                     // otherwise call the driver exactly as `Call` would.

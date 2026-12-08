@@ -14,14 +14,16 @@ use baml_ide::{
     metrics::{FileMetrics, FunctionMetrics, ProjectMetrics, project_metrics},
 };
 use clap::{Args, ValueEnum};
-use console::Alignment;
 use num_bigint::BigUint;
 use serde::{Serialize, Serializer};
 
 use crate::{
-    output::{Command, CommandContext, Outcome, Report},
+    output::{
+        Command, CommandContext, Outcome, Report,
+        layout::{self, Align, Column, Table},
+    },
     paint::Painter,
-    project_session::{CacheUse, ProjectSession},
+    project_session::ProjectSession,
     reporter::Reporter,
 };
 
@@ -199,15 +201,13 @@ impl Serialize for CodeQualityReport {
 }
 
 impl Report for CodeQualityReport {
-    fn text(&self, mut out: &mut dyn Write, style: &Painter) -> std::io::Result<()> {
+    fn text(&self, out: &mut dyn Write, style: &Painter) -> std::io::Result<()> {
         match self.show {
             Show::Functions => self
                 .view
-                .write_functions(&mut out, style, &self.metrics, self.all),
-            Show::Files => self
-                .view
-                .write_files(&mut out, style, &self.metrics, self.all),
-            Show::Summary => self.view.write_summary(&mut out, style, &self.metrics),
+                .write_functions(out, style, &self.metrics, self.all),
+            Show::Files => self.view.write_files(out, style, &self.metrics, self.all),
+            Show::Summary => self.view.write_summary(out, style, &self.metrics),
         }
     }
 }
@@ -218,7 +218,7 @@ impl Command for CodeQualityArgs {
     fn run(&self, cx: &CommandContext) -> Result<Outcome<CodeQualityReport>> {
         let metrics = self.selected()?;
         let reporter = Reporter::new();
-        let session = ProjectSession::open(cx.project_dir.as_deref(), CacheUse::Off)?;
+        let session = ProjectSession::open(cx.project_dir.as_deref())?;
         if session.is_empty() {
             bail!("no .baml files found in {}", session.root().display());
         }
@@ -379,11 +379,10 @@ impl View {
 
     pub(crate) fn write_summary(
         &self,
-        w: &mut impl Write,
+        w: &mut dyn Write,
         painter: &Painter,
         metrics: &[Metric],
     ) -> std::io::Result<()> {
-        let styles = Styles::new(painter);
         let functions = &self.metrics.functions;
 
         let mut overview = vec![
@@ -394,8 +393,9 @@ impl View {
             let total: BigUint = self.metrics.files.iter().map(|f| m.of_file(f)).sum();
             vec![m.label(), count(&total)]
         }));
-        writeln!(w, "{}", painter.accent("Overview"))?;
-        styles.table(w, None, &overview, &[0])?;
+        Table::new(vec![Column::text(""), Column::number("")], overview)
+            .heading(painter.accent("Overview"))
+            .write(w, painter)?;
         writeln!(w)?;
 
         let spread: Vec<Vec<String>> = metrics
@@ -418,23 +418,34 @@ impl View {
             })
             .collect();
         if !spread.is_empty() {
-            writeln!(w, "{}", painter.accent("Complexity"))?;
-            let header = ["", "total", "avg", "max", "worst", ""].map(String::from);
-            styles.table(w, Some(&header[..]), &spread, &[0, 4, 5])?;
+            let columns = vec![
+                Column::text(""),
+                Column::number("total"),
+                Column::number("avg"),
+                Column::number("max"),
+                Column::text("worst"),
+                Column::text(""),
+            ];
+            Table::new(columns, spread)
+                .heading(painter.accent("Complexity"))
+                .write(w, painter)?;
             writeln!(w)?;
         }
 
-        styles.hint(w, "More detail: --files, or --functions [PATHS...]")
+        layout::hint(
+            w,
+            painter,
+            "More detail: --files, or --functions [PATHS...]",
+        )
     }
 
     pub(crate) fn write_files(
         &self,
-        w: &mut impl Write,
+        w: &mut dyn Write,
         painter: &Painter,
         metrics: &[Metric],
         all: bool,
     ) -> std::io::Result<()> {
-        let styles = Styles::new(painter);
         let functions_in = |file: SourceFile| -> Vec<&FunctionMetrics> {
             self.metrics
                 .functions
@@ -468,9 +479,9 @@ impl View {
 
         // Numbers first and the path last, so a long path cannot push the
         // columns out of line.
-        let mut header = vec!["functions".to_owned()];
-        header.extend(metrics.iter().map(|m| m.label()));
-        header.push("file".to_owned());
+        let mut columns = vec![Column::number("functions")];
+        columns.extend(metrics.iter().map(|m| Column::new(m.label(), Align::Right)));
+        columns.push(Column::text("file"));
         let shown = if all { rows.len() } else { rows.len().min(TOP) };
         let cells: Vec<Vec<String>> = rows[..shown]
             .iter()
@@ -488,29 +499,28 @@ impl View {
             })
             .collect();
 
-        writeln!(
-            w,
-            "{}",
-            painter.accent(format!("Files, worst {} first", first.label()))
-        )?;
-        let file_column = header.len() - 1;
-        styles.table(w, Some(header.as_slice()), &cells, &[file_column])?;
+        Table::new(columns, cells)
+            .heading(painter.accent(format!("Files, worst {} first", first.label())))
+            .write(w, painter)?;
         writeln!(w)?;
         if metrics.iter().any(|m| !m.file_total()) {
-            styles.hint(w, "Complexity columns show each file's worst function.")?;
+            layout::hint(
+                w,
+                painter,
+                "Complexity columns show each file's worst function.",
+            )?;
         }
-        styles.cut(w, shown, rows.len(), "files")?;
-        styles.hint(w, "More detail: --functions [PATHS...]")
+        cut(w, painter, shown, rows.len(), "files")?;
+        layout::hint(w, painter, "More detail: --functions [PATHS...]")
     }
 
     pub(crate) fn write_functions(
         &self,
-        w: &mut impl Write,
+        w: &mut dyn Write,
         painter: &Painter,
         metrics: &[Metric],
         all: bool,
     ) -> std::io::Result<()> {
-        let styles = Styles::new(painter);
         let mut rows: Vec<&FunctionMetrics> = self.metrics.functions.iter().collect();
         let first = metrics[0];
         rows.sort_by(|a, b| {
@@ -522,8 +532,11 @@ impl View {
         });
 
         // Numbers first, as in the files view.
-        let mut header: Vec<String> = metrics.iter().map(|m| m.label()).collect();
-        header.extend(["function".to_owned(), "location".to_owned()]);
+        let mut columns: Vec<Column> = metrics
+            .iter()
+            .map(|m| Column::new(m.label(), Align::Right))
+            .collect();
+        columns.extend([Column::text("function"), Column::text("location")]);
         let shown = if all { rows.len() } else { rows.len().min(TOP) };
         let cells: Vec<Vec<String>> = rows[..shown]
             .iter()
@@ -536,20 +549,11 @@ impl View {
             })
             .collect();
 
-        writeln!(
-            w,
-            "{}",
-            painter.accent(format!("Functions, worst {} first", first.label()))
-        )?;
-        let name_column = header.len() - 2;
-        styles.table(
-            w,
-            Some(header.as_slice()),
-            &cells,
-            &[name_column, name_column + 1],
-        )?;
+        Table::new(columns, cells)
+            .heading(painter.accent(format!("Functions, worst {} first", first.label())))
+            .write(w, painter)?;
         writeln!(w)?;
-        styles.cut(w, shown, rows.len(), "functions")
+        cut(w, painter, shown, rows.len(), "functions")
     }
 }
 
@@ -598,79 +602,22 @@ struct FileRow {
     test_lines: u32,
 }
 
-/// The table layout one render uses, styled by its stream's painter.
-struct Styles<'a> {
-    painter: &'a Painter,
-}
-
-impl<'a> Styles<'a> {
-    fn new(painter: &'a Painter) -> Self {
-        Self { painter }
+/// How many rows a list view cut, if any.
+fn cut(
+    w: &mut dyn Write,
+    painter: &Painter,
+    shown: usize,
+    total: usize,
+    what: &str,
+) -> std::io::Result<()> {
+    if shown < total {
+        layout::hint(
+            w,
+            painter,
+            &format!("{shown} of {total} {what} shown. Pass --all for every row."),
+        )?;
     }
-
-    /// An indented table: the dim header row if any, then each row, every
-    /// column padded to its widest cell. The `text` columns are left-aligned
-    /// and the numeric rest right-aligned. Cells may already be styled; widths
-    /// are measured without their escape codes.
-    fn table(
-        &self,
-        w: &mut impl Write,
-        header: Option<&[String]>,
-        rows: &[Vec<String>],
-        text: &[usize],
-    ) -> std::io::Result<()> {
-        let mut widths: Vec<usize> = Vec::new();
-        for row in header.into_iter().chain(rows.iter().map(Vec::as_slice)) {
-            widths.resize(widths.len().max(row.len()), 0);
-            for (width, cell) in widths.iter_mut().zip(row) {
-                *width = (*width).max(console::measure_text_width(cell));
-            }
-        }
-        let line = |row: &[String]| {
-            let cells: Vec<String> = row
-                .iter()
-                .zip(&widths)
-                .enumerate()
-                .map(|(i, (cell, &width))| {
-                    let align = if text.contains(&i) {
-                        Alignment::Left
-                    } else {
-                        Alignment::Right
-                    };
-                    console::pad_str(cell, width, align, None).into_owned()
-                })
-                .collect();
-            cells.join("  ").trim_end().to_owned()
-        };
-        if let Some(header) = header {
-            writeln!(w, "  {}", self.painter.dim(line(header)))?;
-        }
-        for row in rows {
-            writeln!(w, "  {}", line(row))?;
-        }
-        Ok(())
-    }
-
-    /// How many rows a list view cut, if any.
-    fn cut(
-        &self,
-        w: &mut impl Write,
-        shown: usize,
-        total: usize,
-        what: &str,
-    ) -> std::io::Result<()> {
-        if shown < total {
-            self.hint(
-                w,
-                &format!("{shown} of {total} {what} shown. Pass --all for every row."),
-            )?;
-        }
-        Ok(())
-    }
-
-    fn hint(&self, w: &mut impl Write, text: &str) -> std::io::Result<()> {
-        writeln!(w, "{}", self.painter.dim(text))
-    }
+    Ok(())
 }
 
 fn total<F: std::borrow::Borrow<FunctionMetrics>>(functions: &[F], metric: Metric) -> String {
@@ -769,7 +716,7 @@ mod tests {
         only: &[&str],
         show: impl Fn(&View, &mut Vec<u8>, &Painter) -> std::io::Result<()>,
     ) -> String {
-        let session = ProjectSession::open(Some(dir), CacheUse::Off).unwrap();
+        let session = ProjectSession::open(Some(dir)).unwrap();
         let only: Vec<PathBuf> = only.iter().map(|p| session.root().join(p)).collect();
         let view = View::new(session, &only);
         let mut out = Vec::new();

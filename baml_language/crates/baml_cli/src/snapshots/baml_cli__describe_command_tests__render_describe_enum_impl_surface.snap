@@ -15,6 +15,7 @@ references (0):
 
 ---
 method label  (implements Named)  extra.baml:3-5
+effects: none
 
     function label(self) -> string throws never {
         return "color"

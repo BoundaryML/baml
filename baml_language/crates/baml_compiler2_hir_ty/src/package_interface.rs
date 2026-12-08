@@ -35,14 +35,6 @@ use crate::{
     render::{Spell, Viewpoint},
 };
 
-/// Count of *honest* (non-seeded) `package_interface` derivations for stdlib
-/// packages, since process start. A warm compile that seeds the cached stdlib
-/// interface should leave this at zero; a cold compile bumps it up once per
-/// stdlib package. Exposed for the seeding tests — not part of any compile
-/// result.
-static STDLIB_HONEST_DERIVATIONS: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
-
 // ── Data types ─────────────────────────────────────────────────────────────
 
 /// Fully-resolved typed interface for a package.
@@ -67,7 +59,7 @@ pub struct PackageInterface<N: Head = DeclName> {
     pub types: IndexMap<Vec<Name>, IndexMap<Name, ExportedType<N>>>,
     /// All exported free functions: namespace path -> name -> `ExportedFunction`
     pub functions: IndexMap<Vec<Name>, IndexMap<Name, ExportedFunction<N>>>,
-    /// All exported top-level bindings — global variables and clients:
+    /// All exported global variables:
     /// namespace path -> name -> `ExportedValue`. A consumer reads one by the
     /// slot its package's `$init` filled.
     pub values: IndexMap<Vec<Name>, IndexMap<Name, ExportedValue<N>>>,
@@ -2031,8 +2023,8 @@ pub fn package_interface(
     let is_stdlib = pkg_id.kind(db) == baml_base::SourceRootKind::Stdlib;
 
     // Seed short-circuit (B-694). `seeds.by_package(db)` is a *tracked* read of
-    // the `SeededStdlibInterface` input: databases that seed (the CLI, the LSP)
-    // hold the input from construction (empty until seeded), so this memo records
+    // the `SeededStdlibInterface` input: databases that seed hold the input
+    // from construction (empty until seeded), so this memo records
     // a dependency on the seed map and a later `set_seeded_stdlib_interface`
     // reliably invalidates it. Only stdlib packages are seeded, keyed by their
     // language-fixed names, so a user package never hits the seed and derives
@@ -2092,12 +2084,6 @@ pub fn package_interface(
             mark_precompiled_callables_linkable(&mut interface);
         }
         return interface;
-    }
-
-    // Honest derivation. Count stdlib-package derivations so a warm run can
-    // assert zero (the seed served every stdlib package).
-    if is_stdlib {
-        STDLIB_HONEST_DERIVATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
     fold_package_interface(db, pkg_id)
@@ -2499,7 +2485,23 @@ impl<'db> PackageResolutionContext<'db> {
                 let exported = dependency
                     .then(|| exported_type_row(db, package, namespace, item))
                     .flatten()?;
-                Some((ResolvedSource::Builtin, exported.to_ty()))
+                let ty = match exported {
+                    ExportedType::Class {
+                        qtn,
+                        generic_params,
+                        ..
+                    } => crate::lower::reject_holes(&crate::lower::class_lowering_ty(
+                        baml_compiler2_hir::package::lang_roots(db),
+                        qtn.clone(),
+                        generic_params
+                            .iter()
+                            .cloned()
+                            .map(baml_type::LoweringTy::TypeVar)
+                            .collect(),
+                    )),
+                    _ => exported.to_ty(),
+                };
+                Some((ResolvedSource::Builtin, ty))
             }
             PathHead::Plain => {
                 let [item] = path else {
@@ -2581,16 +2583,9 @@ fn def_to_ty<'db>(db: &'db dyn baml_compiler2_hir::Db, def: Definition<'db>) -> 
         Definition::Function(_) | Definition::Let(_) => return None,
     };
     match def {
-        Definition::Class(loc) => {
-            // Declared generics live on the type as `TypeVar` args, matching
-            // `ExportedType::to_ty` so own-package and dependency resolution
-            // produce the same `Ty::Class(qtn, [TypeVar…])` shape.
-            let args = crate::lower::class_generic_frame(db, loc)
-                .iter()
-                .map(|p| Ty::TypeVar(p.clone()))
-                .collect();
-            Some(Ty::Class(qualify_def(db, def, &name), args))
-        }
+        // The class at its own generic params, a builtin's carrier bridged
+        // to the builtin, as for a dependency's row in `resolve_type`.
+        Definition::Class(loc) => Some(crate::lower::class_self_ty(db, loc)),
         Definition::Interface(_) => Some(Ty::Interface(
             qualify_def(db, def, &name),
             Box::new([]),

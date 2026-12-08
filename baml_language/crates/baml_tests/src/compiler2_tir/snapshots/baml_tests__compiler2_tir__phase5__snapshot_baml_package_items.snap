@@ -129,6 +129,7 @@ namespace baml.fs:
   function chmod
   function exists
   function lock
+  function make_temp_dir
   function metadata
   function mkdir
   function open
@@ -246,10 +247,20 @@ namespace baml.json:
   function stringify
   function to<T>
 namespace baml.media:
-  class Audio { methods: [url, name, base64, mime_type, from_url, from_file, from_file_content, infer_mime_type, from_base64] }
-  class Image { methods: [url, name, base64, mime_type, from_url, from_file, from_file_content, infer_mime_type, from_base64] }
-  class Pdf { methods: [url, name, base64, mime_type, from_url, from_file, from_file_content, infer_mime_type, from_base64] }
-  class Video { methods: [url, name, base64, mime_type, from_url, from_file, from_file_content, infer_mime_type, from_base64] }
+  class Audio { methods: [from_url, from_base64, from_bytes, from_file, from_file_content, infer_mime_type] }
+  class Image { methods: [from_url, from_base64, from_bytes, from_file, from_file_content, infer_mime_type] }
+  type Media
+  class Pdf { methods: [from_url, from_base64, from_bytes, from_file, from_file_content, infer_mime_type] }
+  class Video { methods: [from_url, from_base64, from_bytes, from_file, from_file_content, infer_mime_type] }
+  class _Envelope { methods: [] }
+  function _fetch
+  function _file_name
+  function _from_json
+  function _hash
+  function _held_bytes
+  function _same
+  function _to_json
+  function mime_for
 namespace baml.net:
   class Datagram { methods: [] }
   class TcpListener { methods: [bind, accept, close] }
@@ -272,10 +283,15 @@ namespace baml.ops:
   type ShiftRight
   type Subtract
   function __union_add
+  function __union_bit_and
+  function __union_bit_or
+  function __union_bit_xor
   function __union_div
   function __union_mul
   function __union_neg
   function __union_rem
+  function __union_shl
+  function __union_shr
   function __union_sub
   function equals_equals
 namespace baml.panics:

@@ -26,7 +26,6 @@ pub enum AnyItem {
     Let(Id<LetItem>),
     /// A top-level `let type` parses here and is rejected by lowering.
     TypeBinding(Id<TypeBindingStmt>),
-    ClientValue(Id<ClientValueDef>),
     Test(Id<TestDef>),
     Removed(Id<RemovedItem>),
     Bogus(Id<Bogus>),
@@ -314,17 +313,6 @@ pub struct TypeAliasDef {
     pub semi: Option<Token![";"]>,
 }
 
-/// `client Name = <expr>;`
-#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ClientValueDef {
-    pub docs: List<AnyDoc>,
-    pub kw: Token!["client"],
-    pub name: Id<Name>,
-    pub eq: Token!["="],
-    pub value: Result<AnyExpr, Missing>,
-    pub semi: Option<Token![";"]>,
-}
-
 /// `test "name" with … { … }` / `testset …` — also a statement inside a
 /// testset's block.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -343,11 +331,11 @@ pub struct WithClause {
     pub items: Sep<AnyExpr, punct::Comma>,
 }
 
-/// A removed item form (`client<llm> X { … }`, `retry_policy`,
+/// A removed item form (`retry_policy`,
 /// `template_string`, `generator`, `type_builder`, `dynamic class`, a legacy
 /// `test X { functions … }`). Kept as token ranges so its diagnostic can point
 /// at it and name it; it lowers to nothing. `head` is what sits between the
-/// keyword and the name (`<llm>`, the `class` of `dynamic class`), usually
+/// keyword and the name (the `class` of `dynamic class`), usually
 /// empty; `body` is everything after the name.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RemovedItem {
@@ -533,6 +521,13 @@ pub enum DirectiveKind {
     LocalTwin,
     /// `//baml:runtime_only`
     RuntimeOnly,
+    /// `//baml:effects Tag Tag…` or `//baml:effects none`: what a
+    /// `$rust_io_function` does outside the engine (BEP-91).
+    Effects(EffectTags),
+    /// `//baml:dispatches method…` or `//baml:dispatches none`: the interface
+    /// methods a `//baml:may_yield` native calls on the values it is handed
+    /// (BEP-91).
+    Dispatches(DispatchMethods),
     /// `/// baml:$trace=path.to.hook`; the path is
     /// [`DirectiveKind::trace_hook_path`] of the token's text, valid by
     /// construction.
@@ -552,7 +547,13 @@ impl DirectiveKind {
             "trace_passthrough" => Self::TracePassthrough,
             "local_twin" => Self::LocalTwin,
             "runtime_only" => Self::RuntimeOnly,
-            _ => return None,
+            name => {
+                if let Some(methods) = name.strip_prefix("dispatches ") {
+                    Self::Dispatches(DispatchMethods::parse(methods)?)
+                } else {
+                    Self::Effects(EffectTags::parse(name.strip_prefix("effects ")?)?)
+                }
+            }
         })
     }
 
@@ -577,6 +578,200 @@ impl DirectiveKind {
                 && chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
         };
         (!path.is_empty() && path.split('.').all(is_identifier)).then_some(path)
+    }
+}
+
+/// What a builtin does outside the engine (BEP-91). A tag records what a
+/// call does, not why a consumer cares; each consumer maps tags to its own
+/// question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EffectTag {
+    /// Reads files or directory listings.
+    FsRead,
+    /// Creates, changes, or removes files.
+    FsWrite,
+    /// Takes a named lock other tasks or processes can see.
+    Lock,
+    /// Sends or receives over the network, including LLM calls.
+    Net,
+    /// Starts, signals, or exits a process, or calls into the host.
+    Process,
+    /// Reads input that can change with no source change: environment
+    /// variables, argv, standard input.
+    Env,
+    /// Reads the current time or time zone.
+    Clock,
+    /// Reads randomness.
+    Random,
+    /// Writes to standard output or standard error.
+    Console,
+    /// Yields to the scheduler.
+    Suspend,
+    /// Calls a `$rust_io_function`, which yields a sysop to the host. A fact
+    /// of how a builtin is implemented, not of what it does: the compiler adds
+    /// it to every IO builtin, and it cannot be written. It is what makes a
+    /// call fatal in `$init` (E0163), where there is no host turn to yield to.
+    RustIo,
+}
+
+impl EffectTag {
+    pub const ALL: [EffectTag; 11] = [
+        Self::FsRead,
+        Self::FsWrite,
+        Self::Lock,
+        Self::Net,
+        Self::Process,
+        Self::Env,
+        Self::Clock,
+        Self::Random,
+        Self::Console,
+        Self::Suspend,
+        Self::RustIo,
+    ];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::FsRead => "FsRead",
+            Self::FsWrite => "FsWrite",
+            Self::Lock => "Lock",
+            Self::Net => "Net",
+            Self::Process => "Process",
+            Self::Env => "Env",
+            Self::Clock => "Clock",
+            Self::Random => "Random",
+            Self::Console => "Console",
+            Self::Suspend => "Suspend",
+            Self::RustIo => "RustIo",
+        }
+    }
+
+    const fn bit(self) -> u16 {
+        1 << (self as u16)
+    }
+}
+
+/// A set of [`EffectTag`]s.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct EffectTags(u16);
+
+impl EffectTags {
+    pub const NONE: Self = Self(0);
+    /// Everything that reaches outside the engine: every tag but `Suspend`
+    /// and `RustIo`, which say how a call runs, not what it touches.
+    pub const IO: Self = Self(
+        ((1 << EffectTag::ALL.len()) - 1) & !EffectTag::Suspend.bit() & !EffectTag::RustIo.bit(),
+    );
+    /// Inputs that can differ between two runs of the same source.
+    pub const NONDETERMINISTIC: Self = Self(
+        EffectTag::Env.bit()
+            | EffectTag::Clock.bit()
+            | EffectTag::Random.bit()
+            | EffectTag::Net.bit()
+            | EffectTag::Process.bit(),
+    );
+
+    #[must_use]
+    pub const fn with(self, tag: EffectTag) -> Self {
+        Self(self.0 | tag.bit())
+    }
+
+    pub const fn has(self, tag: EffectTag) -> bool {
+        self.0 & tag.bit() != 0
+    }
+
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    pub const fn intersects(self, other: Self) -> bool {
+        self.0 & other.0 != 0
+    }
+
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    pub fn iter(self) -> impl Iterator<Item = EffectTag> {
+        EffectTag::ALL.into_iter().filter(move |t| self.has(*t))
+    }
+
+    /// `none`, or tag names separated by spaces, each once. `RustIo` is the
+    /// compiler's to add, so it is not a name here.
+    pub fn parse(text: &str) -> Option<Self> {
+        let text = text.trim();
+        if text == "none" {
+            return Some(Self::NONE);
+        }
+        let mut tags = Self::NONE;
+        for word in text.split_whitespace() {
+            let tag = EffectTag::ALL
+                .into_iter()
+                .find(|t| *t != EffectTag::RustIo && t.name() == word)?;
+            if tags.has(tag) {
+                return None;
+            }
+            tags = tags.with(tag);
+        }
+        (!tags.is_empty()).then_some(tags)
+    }
+}
+
+/// The interface methods a native function can call back into BAML for, on
+/// the values it is handed: structural dispatch (hashing a map key, sorting,
+/// serializing) and the operator drivers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct DispatchMethods(u32);
+
+impl DispatchMethods {
+    pub const NAMES: [&'static str; 19] = [
+        "to_string",
+        "to_json",
+        "from_json",
+        "from_llm_output",
+        "eq",
+        "neq",
+        "hash",
+        "cmp",
+        "add",
+        "sub",
+        "mul",
+        "div",
+        "rem",
+        "neg",
+        "bit_and",
+        "bit_or",
+        "bit_xor",
+        "shl",
+        "shr",
+    ];
+
+    pub const NONE: Self = Self(0);
+
+    /// The methods, by name.
+    pub fn iter(self) -> impl Iterator<Item = &'static str> {
+        Self::NAMES
+            .into_iter()
+            .enumerate()
+            .filter(move |(i, _)| self.0 & (1 << i) != 0)
+            .map(|(_, name)| name)
+    }
+
+    /// `none`, or method names separated by spaces, each once.
+    pub fn parse(text: &str) -> Option<Self> {
+        let text = text.trim();
+        if text == "none" {
+            return Some(Self::NONE);
+        }
+        let mut bits = 0u32;
+        for word in text.split_whitespace() {
+            let i = Self::NAMES.iter().position(|name| *name == word)?;
+            if bits & (1 << i) != 0 {
+                return None;
+            }
+            bits |= 1 << i;
+        }
+        (bits != 0).then_some(Self(bits))
     }
 }
 

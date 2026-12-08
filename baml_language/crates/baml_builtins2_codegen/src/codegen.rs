@@ -724,8 +724,7 @@ fn copy_field_type(ty: &BamlType) -> String {
         | BamlType::Named(_)
         | BamlType::Enum(_)
         | BamlType::Union(_)
-        | BamlType::StringLiteral(_)
-        | BamlType::Media(_) => "bex_vm_types::Value".to_string(),
+        | BamlType::StringLiteral(_) => "bex_vm_types::Value".to_string(),
     }
 }
 
@@ -1735,69 +1734,11 @@ fn clean_param_list(b: &NativeBuiltin) -> String {
 }
 
 fn clean_return_type(b: &NativeBuiltin) -> String {
-    // Static constructors on media classes return copy types
-    if b.receiver
-        .as_ref()
-        .is_none_or(|r| r.receiver_type.is_static())
-    {
-        if let Some(class_name) = constructor_media_class(b) {
-            let ns = constructor_media_namespace(b);
-            let inner = format!("copy::{ns}::{class_name}");
-            if is_fallible(b) {
-                return format!("Result<{inner}, VmRustFnError>");
-            }
-            return inner;
-        }
-    }
     let inner = baml_type_to_output(&b.return_type);
     if is_fallible(b) {
         format!("Result<{inner}, VmRustFnError>")
     } else {
         inner
-    }
-}
-
-/// If this is a static constructor for a media class (no instance receiver, path has a media class segment,
-/// and it returns media), return the class name. Used to determine copy return type.
-fn constructor_media_class(b: &NativeBuiltin) -> Option<&str> {
-    if b.receiver
-        .as_ref()
-        .is_some_and(|r| !r.receiver_type.is_static())
-    {
-        return None;
-    }
-    // A static that returns something else, such as a MIME type, constructs
-    // nothing.
-    if !matches!(b.return_type, BamlType::Media(_)) {
-        return None;
-    }
-    // Indexed from the end, so this needs no package knowledge: the class is
-    // always the segment before the method (`baml.media.Pdf.from_url`).
-    let segments: Vec<&str> = b.path.split('.').collect();
-    if segments.len() < 3 {
-        return None;
-    }
-    let class_seg = segments[segments.len() - 2];
-    // Only uppercase-starting segments are class names
-    if !class_seg.starts_with(|c: char| c.is_uppercase()) {
-        return None;
-    }
-    // Only for media classes
-    if is_media_class(class_seg) {
-        Some(class_seg)
-    } else {
-        None
-    }
-}
-
-fn constructor_media_namespace(b: &NativeBuiltin) -> &str {
-    // `baml.media.Pdf.from_url` → `media`: the segment before the class,
-    // indexed from the end so no package prefix is assumed.
-    let segments: Vec<&str> = b.path.split('.').collect();
-    if segments.len() >= 4 {
-        segments[segments.len() - 3]
-    } else {
-        ""
     }
 }
 
@@ -1814,18 +1755,6 @@ fn emit_single_extraction_indented(
     arraymap_needs_owned: bool,
 ) {
     let name = rust_field_ident(&param.name).to_string();
-    if param.empty_map_default {
-        assert!(
-            matches!(param.ty, BamlType::Map(_, _)),
-            "empty map default needs a map parameter"
-        );
-        writeln!(
-            out,
-            "{indent}let {name} = if args[{idx}].is_omitted() {{ indexmap::IndexMap::new() }} else {{ vm.as_string_map(&args[{idx}])? }};"
-        )
-        .unwrap();
-        return;
-    }
     let rhs = extraction_expr(
         &format!("&args[{idx}]"),
         &param.ty,
@@ -2161,11 +2090,8 @@ fn extraction_expr(
                 extraction_expr("other", inner, false, needs_owned, arraymap_needs_owned);
             // Bind `other` so `.is_null()` (Value method) resolves through
             // the `&Value` without triggering `clippy::needless_borrow`.
-            // An omitted optional argument arrives as the `OmittedArg`
-            // sentinel; treat it the same as an explicit `null` (→ `None`) so
-            // the inner extraction (e.g. `as_bool`) never runs on it.
             format!(
-                "{{ let other = {val}; if other.is_null() || other.is_omitted() {{ None }} else {{ Some({inner_expr}) }} }}"
+                "{{ let other = {val}; if other.is_null() {{ None }} else {{ Some({inner_expr}) }} }}"
             )
         }
         BamlType::Uint8Array => {
@@ -2178,14 +2104,6 @@ fn extraction_expr(
             }
         }
         BamlType::Generic(_) => val.to_string(),
-        BamlType::Media(name) => {
-            let kind = media_kind_expr(name);
-            if needs_owned {
-                format!("vm.as_media({val}, {kind})?.clone()")
-            } else {
-                format!("vm.as_media({val}, {kind})?")
-            }
-        }
         BamlType::Tuple(_)
         | BamlType::Named(_)
         | BamlType::Enum(_)
@@ -2263,7 +2181,7 @@ fn call_arg_for_type(name: &str, ty: &BamlType, is_ref: bool) -> String {
             // Deref/DerefMut coerce to the trait method's slice/map reference.
             format!("&{name}")
         }
-        BamlType::String | BamlType::Media(_) => {
+        BamlType::String => {
             if is_ref {
                 // Extraction already returned a reference — don't double-ref
                 name.to_string()
@@ -2299,10 +2217,6 @@ fn call_arg_for_type(name: &str, ty: &BamlType, is_ref: bool) -> String {
         }
         BamlType::Int | BamlType::Float | BamlType::Bool | BamlType::Null => name.to_string(),
         BamlType::Bigint => name.to_string(),
-        // Media class view types (Pdf, Audio, Video, Image) are Named and need to be passed by ref
-        BamlType::Named(class_name) if is_media_class(class_name.as_str()) => {
-            format!("&{name}")
-        }
         BamlType::Tuple(_)
         | BamlType::Generic(_)
         | BamlType::Named(_)
@@ -2315,11 +2229,7 @@ fn call_arg_for_type(name: &str, ty: &BamlType, is_ref: bool) -> String {
 fn call_arg_needs_ref(ty: &BamlType) -> bool {
     matches!(
         ty,
-        BamlType::String
-            | BamlType::Uint8Array
-            | BamlType::List(_)
-            | BamlType::Map(_, _)
-            | BamlType::Media(_)
+        BamlType::String | BamlType::Uint8Array | BamlType::List(_) | BamlType::Map(_, _)
     )
 }
 
@@ -2356,14 +2266,6 @@ fn is_tuple_return(ty: &BamlType) -> bool {
 
 /// Emit `Ok(...)` return for the inner closure body with the given indentation.
 fn emit_result_conversion_ok(out: &mut String, b: &NativeBuiltin, indent: &str) {
-    if b.receiver
-        .as_ref()
-        .is_none_or(|r| r.receiver_type.is_static())
-        && constructor_media_class(b).is_some()
-    {
-        writeln!(out, "{indent}Ok(result.to_value(vm))").unwrap();
-        return;
-    }
     // List(String) needs two steps to avoid double-borrow of vm:
     // first fill a Value vec, then alloc_array. The vec is sized up front:
     // collecting in place from the wider `BexStr` buffer would shrink it with
@@ -2412,8 +2314,7 @@ fn return_type_needs_alloc(ty: &BamlType) -> bool {
         | BamlType::Named(_)
         | BamlType::Enum(_)
         | BamlType::Union(_)
-        | BamlType::StringLiteral(_)
-        | BamlType::Media(_) => false,
+        | BamlType::StringLiteral(_) => false,
     }
 }
 
@@ -2520,7 +2421,6 @@ fn runtime_ty_expr(ty: &BamlType, generics: &[String]) -> String {
             ),
             None => format!("compile_error!(\"unknown type arg `{name}`\")"),
         },
-        BamlType::Media(kind) => format!("baml_type::RealizedTy::Media({})", media_kind_path(kind)),
         BamlType::Tuple(slots) => format!(
             "baml_type::RealizedTy::Tuple(vec![{}].into_boxed_slice())",
             slots
@@ -2540,18 +2440,6 @@ fn runtime_ty_expr(ty: &BamlType, generics: &[String]) -> String {
         | BamlType::Enum(_)
         | BamlType::Union(_)
         | BamlType::StringLiteral(_) => "baml_type::RealizedTy::unknown()".to_string(),
-    }
-}
-
-/// The `baml_base::MediaKind` path for a `Media(name)` BAML type. Unknown names
-/// degrade to the catch-all `Generic` media kind (never an erased type).
-fn media_kind_path(name: &str) -> &'static str {
-    match name {
-        "Image" => "baml_base::MediaKind::Image",
-        "Audio" => "baml_base::MediaKind::Audio",
-        "Video" => "baml_base::MediaKind::Video",
-        "Pdf" => "baml_base::MediaKind::Pdf",
-        _ => "baml_base::MediaKind::Generic",
     }
 }
 
@@ -2593,8 +2481,7 @@ fn result_conversion_expr(name: &str, ty: &BamlType, generics: &[String]) -> Str
         | BamlType::Named(_)
         | BamlType::Enum(_)
         | BamlType::Union(_)
-        | BamlType::StringLiteral(_)
-        | BamlType::Media(_) => name.to_string(),
+        | BamlType::StringLiteral(_) => name.to_string(),
     }
 }
 
@@ -2644,13 +2531,6 @@ fn baml_type_to_input(ty: &BamlType, is_mut: bool) -> String {
         | BamlType::Enum(_)
         | BamlType::Union(_)
         | BamlType::StringLiteral(_) => "&Value".to_string(),
-        BamlType::Media(_) => {
-            if is_mut {
-                "&mut MediaValue".to_string()
-            } else {
-                "&MediaValue".to_string()
-            }
-        }
     }
 }
 
@@ -2677,8 +2557,7 @@ fn baml_type_to_output(ty: &BamlType) -> String {
         | BamlType::Named(_)
         | BamlType::Enum(_)
         | BamlType::Union(_)
-        | BamlType::StringLiteral(_)
-        | BamlType::Media(_) => "Value".to_string(),
+        | BamlType::StringLiteral(_) => "Value".to_string(),
     }
 }
 
@@ -2760,7 +2639,7 @@ fn receiver_input_type_with_vm_usage(recv: &Receiver, vm_usage: VmUsage) -> Stri
         // Bigint is heap-allocated; the glue extracts and clones the Arc so the
         // trait method receives an owned `Arc<num_bigint::BigInt>`.
         "Bigint" => "std::sync::Arc<num_bigint::BigInt>".to_string(),
-        // Instance-backed classes (e.g. `time.Instant`, a media value) are
+        // Instance-backed classes (e.g. `time.Instant`) are
         // passed as a borrowed `view::<ns>::<Class>` for typed field or payload
         // access. `//baml:mut_vm` methods fall back to the `Copy` `&Value`
         // because the view's borrow can't coexist with `&mut BexVm`. Opaque
@@ -2785,20 +2664,6 @@ fn receiver_baml_type(recv: &Receiver) -> BamlType {
         "Bigint" => BamlType::Bigint,
         "Float" => BamlType::Float,
         _ => BamlType::Named(recv.class_name.clone()),
-    }
-}
-
-fn is_media_class(name: &str) -> bool {
-    matches!(name, "Pdf" | "Audio" | "Video" | "Image")
-}
-
-fn media_kind_expr(class_name: &str) -> String {
-    match class_name {
-        "Pdf" => "MediaKind::Pdf".to_string(),
-        "Audio" => "MediaKind::Audio".to_string(),
-        "Video" => "MediaKind::Video".to_string(),
-        "Image" => "MediaKind::Image".to_string(),
-        _ => "MediaKind::Generic".to_string(),
     }
 }
 
@@ -2877,33 +2742,6 @@ mod tests {
         assert!(
             output.contains("pub trait BamlClassString"),
             "missing BamlClassString trait:\n{output}"
-        );
-        assert!(
-            output.contains("pub trait BamlClassMediaPdf"),
-            "missing BamlClassMediaPdf trait:\n{output}"
-        );
-        assert!(
-            output.contains("pub trait BamlClassMediaAudio"),
-            "missing BamlClassMediaAudio trait:\n{output}"
-        );
-        assert!(
-            output.contains("pub trait BamlClassMediaVideo"),
-            "missing BamlClassMediaVideo trait:\n{output}"
-        );
-        assert!(
-            output.contains("pub trait BamlClassMediaImage"),
-            "missing BamlClassMediaImage trait:\n{output}"
-        );
-    }
-
-    #[test]
-    fn test_generate_produces_namespace_traits() {
-        let (builtins, _io_builtins, class_defs) = extract_native_builtins().unwrap();
-        let output = generate_native_trait(&builtins, &class_defs);
-
-        assert!(
-            output.contains("pub trait BamlNamespaceMedia"),
-            "missing BamlNamespaceMedia trait:\n{output}"
         );
     }
 
@@ -2989,14 +2827,6 @@ mod tests {
             output.contains("fn __dispatch_string(method: &str)"),
             "missing __dispatch_string:\n{output}"
         );
-        assert!(
-            output.contains("fn __dispatch_ns_media(rest: &str)"),
-            "missing __dispatch_ns_media:\n{output}"
-        );
-        assert!(
-            output.contains("fn __dispatch_media_pdf(method: &str)"),
-            "missing __dispatch_media_pdf:\n{output}"
-        );
     }
 
     #[test]
@@ -3007,10 +2837,6 @@ mod tests {
         assert!(
             output.contains("(\"Array\", method)) => Self::__dispatch_array(method)"),
             "get_native_fn should dispatch Array to __dispatch_array:\n{output}"
-        );
-        assert!(
-            output.contains("(\"media\", rest)) => Self::__dispatch_ns_media(rest)"),
-            "get_native_fn should dispatch media to __dispatch_ns_media:\n{output}"
         );
     }
 
@@ -3135,45 +2961,6 @@ mod tests {
     }
 
     #[test]
-    fn test_namespace_media_aggregates_classes() {
-        let (builtins, _io_builtins, class_defs) = extract_native_builtins().unwrap();
-        let output = generate_native_trait(&builtins, &class_defs);
-
-        assert!(
-            output.contains(
-                "pub trait BamlNamespaceMedia: BamlClassMediaAudio + BamlClassMediaImage + BamlClassMediaPdf + BamlClassMediaVideo"
-            ),
-            "BamlNamespaceMedia should have child class supertraits:\n{output}"
-        );
-    }
-
-    #[test]
-    fn test_media_dispatch_routes_to_class_dispatchers() {
-        let (builtins, _io_builtins, class_defs) = extract_native_builtins().unwrap();
-        let output = generate_native_trait(&builtins, &class_defs);
-
-        assert!(
-            output.contains("(\"Pdf\", method)) => Self::__dispatch_media_pdf(method)"),
-            "__dispatch_ns_media should route Pdf to __dispatch_media_pdf:\n{output}"
-        );
-        assert!(
-            output.contains("(\"Audio\", method)) => Self::__dispatch_media_audio(method)"),
-            "__dispatch_ns_media should route Audio to __dispatch_media_audio:\n{output}"
-        );
-    }
-
-    #[test]
-    fn test_static_constructors_on_class_trait() {
-        let (builtins, _io_builtins, class_defs) = extract_native_builtins().unwrap();
-        let output = generate_native_trait(&builtins, &class_defs);
-
-        assert!(
-            output.contains("fn from_url(url: &bex_str::BexStr, mime_type: Option<&bex_str::BexStr>) -> copy::media::Pdf;"),
-            "BamlClassMediaPdf should have from_url static constructor returning copy::media::Pdf:\n{output}"
-        );
-    }
-
-    #[test]
     fn test_view_module_generated() {
         let (builtins, _io_builtins, class_defs) = extract_native_builtins().unwrap();
         let output = generate_native_trait(&builtins, &class_defs);
@@ -3183,34 +2970,34 @@ mod tests {
     }
 
     #[test]
-    fn test_view_media_pdf_struct() {
+    fn test_view_tagged_class_struct() {
         let (builtins, _io_builtins, class_defs) = extract_native_builtins().unwrap();
         let output = generate_native_trait(&builtins, &class_defs);
 
         assert!(
-            output.contains("pub struct Pdf<'a>"),
-            "missing Pdf view struct:\n{output}"
+            output.contains("pub struct Regex<'a>"),
+            "missing Regex view struct:\n{output}"
         );
         // A tagged class's view holds its instance and reads its own payload.
         assert!(
             output.contains("pub instance: &'a bex_vm_types::RustInstance"),
-            "Pdf view should hold &RustInstance:\n{output}"
+            "Regex view should hold &RustInstance:\n{output}"
         );
         assert!(
-            output.contains("pub fn payload(&self) -> &'a bex_vm_types::payload::Pdf"),
-            "Pdf view should read its Pdf payload:\n{output}"
+            output.contains("pub fn payload(&self) -> &'a bex_vm_types::payload::Regex"),
+            "Regex view should read its Regex payload:\n{output}"
         );
     }
 
     #[test]
-    fn test_copy_media_pdf_struct() {
+    fn test_copy_tagged_class_struct() {
         let (builtins, _io_builtins, class_defs) = extract_native_builtins().unwrap();
         let output = generate_native_trait(&builtins, &class_defs);
 
         // A tagged class's copy holds its payload.
         assert!(
-            output.contains("pub payload: bex_vm_types::payload::Pdf"),
-            "copy struct should hold the Pdf payload:\n{output}"
+            output.contains("pub payload: bex_vm_types::payload::Regex"),
+            "copy struct should hold the Regex payload:\n{output}"
         );
         // to_value method
         assert!(
