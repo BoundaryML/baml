@@ -217,7 +217,7 @@ pub fn ty_json(program: &Program, ty: &Ty) -> Json {
         Ty::HostValue => json!({"kind": "host_value"}),
         Ty::Unknown => json!({"kind": "unknown"}),
         Ty::Never => json!({"kind": "never"}),
-        Ty::Erased => json!({"kind": "erased"}),
+        Ty::Erased | Ty::Projection(..) => json!({"kind": "erased"}),
         Ty::TypeParam(i) => json!({"kind": "erased", "type_param": i}),
         Ty::Type => json!({"kind": "type"}),
         // A recursive alias as the export table has it: unrolled once,

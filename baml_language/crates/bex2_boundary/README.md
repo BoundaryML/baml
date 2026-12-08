@@ -150,6 +150,16 @@ i`), and anything that mentions one is marked `"generic": true`. Such a
 function cannot be called as it is: its arguments have no type a host can
 encode.
 
+An associated type of a type parameter (`T.Item`) is the type it is pinned
+to when the parameter's bound pins it: with `T extends Source<Item =
+string>`, `T.Item` is `string` in `describe`, in every instance and on the
+wire, as the generated SDKs type it. Where the bound does not pin it, it is
+erased in the generic function and, in a derived function, the binding of
+the type argument's `implements` block (`T = TextSource`, whose block says
+`type Item = string`: `string`); it stays erased when the type argument has
+no such block of its own (a generic implementor, an interface with type
+arguments).
+
 A host calls it in two steps: it **instantiates** the function once with its
 type arguments, which gives a **derived function**, then calls the derived
 function like any other.
