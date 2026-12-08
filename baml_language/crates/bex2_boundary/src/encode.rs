@@ -919,6 +919,9 @@ impl Enc<'_> {
     }
 
     fn list(&mut self, v: Value, elem: Elem<'_>, depth: usize) -> Result<(), String> {
+        if let Elem::Typed(t @ (Ty::Int | Ty::Float | Ty::Bool)) = elem {
+            return self.scalar_list(v, t, depth);
+        }
         let n = glue::array_len(v);
         let mut items = Vec::with_capacity(n);
         for i in 0..n {
@@ -931,6 +934,59 @@ impl Enc<'_> {
         for (i, x) in items.into_iter().enumerate() {
             self.elem(x, elem, depth + 1)
                 .map_err(|e| format!("[{i}]: {e}"))?;
+        }
+        Ok(())
+    }
+
+    /// A list of `int`, `float` or `bool` in the typed form, each element
+    /// written as it is read: no copy of the elements and no per-element
+    /// dispatch. The same refusals as `typed` per element (`[i]: expected
+    /// int, ...`, the depth limit). An array that shrinks while it is read
+    /// (another task) ends where it ends, as in `list`: the count is
+    /// patched to the elements written.
+    fn scalar_list(&mut self, list: Value, elem_ty: &Ty, depth: usize) -> Result<(), String> {
+        let len = glue::array_len(list);
+        if len > 0 && depth + 1 >= MAX_DEPTH {
+            return Err(format!("[0]: {}", nested()));
+        }
+        let at = self.out.len();
+        self.out.put_count(len)?;
+        self.out
+            .reserve(len * if matches!(elem_ty, Ty::Bool) { 1 } else { 8 });
+        let mut written = len;
+        for i in 0..len {
+            let Some(item) = glue::array_get(list, i) else {
+                written = i;
+                break;
+            };
+            match elem_ty {
+                Ty::Int => {
+                    let int = item
+                        .as_int()
+                        .ok_or_else(|| format!("[{i}]: {}", mismatch("int", item)))?;
+                    self.out.put_u64(int as u64);
+                }
+                Ty::Float => {
+                    #[allow(clippy::cast_precision_loss)]
+                    let float = item
+                        .as_float()
+                        .or_else(|| item.as_int().map(|int| int as f64))
+                        .ok_or_else(|| format!("[{i}]: {}", mismatch("float", item)))?;
+                    self.out.put_u64(float.to_bits());
+                }
+                _ => {
+                    let flag = item
+                        .as_boolean()
+                        .ok_or_else(|| format!("[{i}]: {}", mismatch("bool", item)))?;
+                    self.out.put_u8(u8::from(flag));
+                }
+            }
+        }
+        if written != len {
+            // Fits: `written < len`, and `len` fitted.
+            #[allow(clippy::cast_possible_truncation)]
+            let count = (written as u32).to_le_bytes();
+            self.out[at..at + 4].copy_from_slice(&count);
         }
         Ok(())
     }
