@@ -73,9 +73,9 @@ A value is written in one of two forms.
 | union, host → library | either the self-describing form (the library picks the member from the flat member list, see Union arguments), or tag `16`, one `u32` member number (its position in the flat member list `describe` gives), then the value in that member's typed form. A host that knows the member uses the second: it is never ambiguous, and the library still checks the value against the member. A union left with one member takes that member's own forms (no tag `16`) |
 | `unknown`, interface | the self-describing form |
 | erased (`"kind": "erased"`: a type parameter, a resource or prompt type) | host → library: refused, whatever the value. Compiled code still assumes the declared type there, which the library cannot know (a `Box<T>`'s field `value`, read as a `Person` by `Box<Person>` code). Library → host: the value's own type decides (the self-describing form), which is always safe to read; such values reach a host only through `unknown` |
-| function, library → host | `u64` handle |
-| function, host → library | `u8` kind, then `u64`: kind `0` = a handle the host got from the library (it must name a function issued under exactly this type, see Handles); kind `1` = a host function id (see Host functions) |
-| future | `u64` handle (both directions; host to library it must name a future) |
+| function, library → host | `u64` handle, issued under this position's declared type (the whole result, a field, an element, a member: see Handles) |
+| function, host → library | `u8` kind, then `u64`: kind `0` = a handle the host got from the library (it must name a function issued under exactly this type, see Handles); kind `1` = a host function id (see Host functions). The same at any depth: a field, an element, an optional, a tuple item, a union member |
+| future | `u64` handle (both directions, at any depth; issued under this position's declared type; host to library it must name a future issued under exactly this type) |
 | type | refused |
 
 `baml pack --shared` exports the root package's functions and the methods of
@@ -134,7 +134,7 @@ A tag byte, then:
 | 9 | tuple | `len`, then each item self-describing |
 | 10 | instance of a listed class | `u32` type id, then the fields in the **typed** form |
 | 11 | value of a listed enum | `u32` type id, `u32` variant index |
-| 12 | handle | `u64` handle, then `u8` kind: `0` function, `1` future, `2` object. Same layout both ways; the library ignores the kind it receives. Host → library, a function or future handle is refused here (it carries no type to check, see Handles). Instances of listed opaque classes use tag 10 instead (type id, then the handle) |
+| 12 | handle | `u64` handle, then `u8` kind: `0` function, `1` future, `2` object. Same layout both ways; the library ignores the kind it receives. Host → library, a function or future handle is refused here (under `unknown` it carries no type to check, see Handles). Instances of listed opaque classes use tag 10 instead (type id, then the handle) |
 | 15 | host function | `u64` host function id. Host → library only, and refused wherever the value is self-describing (it has no declared function type there) |
 | 16 | union member | `u32` member number, its position in the flat member list `describe` gives (canonical order, see Union member numbers), then the value in that member's typed form. Both directions, and only where the declared type has two or more flat members. Host → library: in a typed argument, a host function's result or thrown value, an argument of a call through a function value (see the typed form and Host functions). Library → host: wherever the library writes a self-describing value whose declared type is such a union, naming the member that is the value's run-time type: a host call's arguments, the result and thrown value of a call through a function value, an exported function's thrown value, the positions the self-describing form reaches inside those (list and tuple items, map keys and values): only positions whose declared type a host can read in `describe`. Never inside an unlisted instance (tag 13): a host has no field types for a class `describe` does not list, so its fields are plain at any depth. A value no member takes (an error the runtime raises that the throws type does not name) is written as it is. Under `unknown`, or where the type is not a union, it is never written |
 | 17 | host value | `u64` token (see Host values). Both directions |
@@ -332,19 +332,32 @@ reports `"handles"` (distinct live ids) and `"handle_counts"` (their counts
 together).
 
 Function values and futures carry no type at run time, so the library
-checks them against the type it issued them under: a handle for one is
-accepted only as a whole parameter (not inside a list, a class or an
-optional, and not where the value is self-describing) whose declared type is
-the same type as the one it was issued under, which is the declared return
-type when an exported function returned it as its whole result. Parameter
-names do not count; the throws type does, because compiled code reads a
-caught value as the declared throws type (a catch-all arm does not check
-it). A parameter whose function type declares no throws (written without a
-`throws` clause, so `unknown` at run time: `describe` says `"throws":
-{"kind": "unknown"}`) takes a function value of any throws type, since
-compiled code checks such a caught value before using it. A function value
-or future returned inside another value can be released, not called or
-passed back.
+checks them against the type it issued them under. **Issued:** a function
+value or future the library writes in a typed position (the whole result, a
+class field, a list or map element, an optional, a tuple item, a union
+member, at any depth, a field of a tag 10 instance included) is issued under
+that position's declared type (with a generic class's type arguments
+substituted), which `describe` gives in full: `params`, `returns`, `throws`
+and `exact` for a whole parameter or result, the same under `signature`
+anywhere else. So a `Scaler { factor: int, scale: (x: int) -> int }` a call
+returned gives the host a `scale` it can call (see Calls through a function
+value). **Accepted:** a handle for one is accepted in a typed position, at
+any depth, whose declared type is the same type as the one it was issued
+under, so that `Scaler` goes back to `apply(s: Scaler, x: int)` with its
+field present. Parameter names do not count; the throws type does, because
+compiled code reads a caught value as the declared throws type (a catch-all
+arm does not check it). A position whose function type declares no throws
+(written without a `throws` clause, so `unknown` at run time: `describe`
+says `"throws": {"kind": "unknown"}`) takes a function value of any throws
+type, since compiled code checks such a caught value before using it.
+**Under `unknown`** (any self-describing position: an `unknown` parameter or
+result, a thrown value, a host call's arguments, the elements of an unlisted
+instance) a function value or future carries no type: it is issued without
+one and can only be released, and sent back there it is refused ("under
+`unknown` it carries no type"). One object keeps one id wherever it crosses:
+a handle first issued without a type gains one when the same object later
+crosses in a typed position, and keeps the first type it was issued under
+after that.
 
 **Handles in accepted bytes.** A handle named in bytes the library accepted
 (a call that got a call id, a reply that got OK) stays valid until the
@@ -402,10 +415,10 @@ names a function value. The argument bytes are a `u32` count, then that many
 self-describing values (no presence bytes); the count must equal the
 function's number of parameters, and each value is checked (and converted, as
 for union arguments) against the declared parameter type. So only a function
-value whose declared type is exact can be called: one returned as the whole
-result of an exported function whose return type is a function type with no
-type parameter, function value or future in it. The result (status Returned)
-is one self-describing value.
+value whose declared type is exact can be called: one issued in a typed
+position (see Handles) whose function type has no type parameter, function
+value or future in it (`"exact": true` in `describe`). The result (status
+Returned) is one self-describing value.
 
 ## Call options
 
@@ -475,10 +488,13 @@ Example: `echo_int(7)` with one token, handle `0x0001000000000003`, through
 
 ## Host functions
 
-A function-typed parameter can take a host function: kind `1`, then a `u64`
-id the host chose. The library makes it a BAML closure. It is accepted only
-where the parameter's function type is exact (no type parameter, function
-value or future in it), because every answer is checked against it.
+A function-typed position of an exported function's arguments can take a
+host function: kind `1`, then a `u64` id the host chose, as a whole
+parameter or at any depth (a field of a class the host builds, a list
+element, an optional, a member). The library makes it a BAML closure. It is
+accepted only where the declared function type is exact (no type parameter,
+function value or future in it), because every answer is checked against
+it, and not where the value is self-describing (tag 15 is refused there).
 
 When BAML code calls it, the host gets a host call for the call that is
 running the code (the call whose task, or a task it spawned, calls the host

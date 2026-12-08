@@ -138,10 +138,11 @@ pub struct Encoder<'a> {
 
 impl Encoder<'_> {
     /// The result of an export, in the typed form of its return type. A
-    /// function value or future returned as the whole result is issued
-    /// under the return type (it can be passed back where that type is).
+    /// function value or future in a typed position (the whole result, a
+    /// field, an element, a union member) is issued under that position's
+    /// declared type (it can be passed back where that type is).
     pub fn result(&self, ty: &Ty, value: Value, out: &mut Vec<u8>) -> Result<(), String> {
-        let mut e = self.enc(out, Origin::Typed(ty.clone()));
+        let mut e = self.enc(out);
         let r = e.typed(ty, value, 0);
         e.finish(r)
     }
@@ -151,7 +152,7 @@ impl Encoder<'_> {
     /// raised as a message string crosses as an instance of its
     /// `baml.panics` class.
     pub fn thrown(&self, throws: &Ty, value: Value, out: &mut Vec<u8>) -> Result<(), String> {
-        let mut e = self.enc(out, Origin::Untyped);
+        let mut e = self.enc(out);
         let r = (|| {
             if value.is_panic() && e.runtime_panic(value)? {
                 return Ok(());
@@ -169,7 +170,7 @@ impl Encoder<'_> {
         args: &[Value],
         out: &mut Vec<u8>,
     ) -> Result<(), String> {
-        let mut e = self.enc(out, Origin::Untyped);
+        let mut e = self.enc(out);
         let r = (|| {
             e.out.put_count(args.len())?;
             for (i, v) in args.iter().enumerate() {
@@ -182,14 +183,13 @@ impl Encoder<'_> {
         e.finish(r)
     }
 
-    fn enc<'o>(&'o self, out: &'o mut Vec<u8>, origin: Origin) -> Enc<'o> {
+    fn enc<'o>(&'o self, out: &'o mut Vec<u8>) -> Enc<'o> {
         Enc {
             program: self.program,
             handles: self.handles,
             out,
             path: Vec::new(),
             added: Vec::new(),
-            origin,
             holds: Vec::new(),
         }
     }
@@ -202,7 +202,7 @@ impl Encoder<'_> {
         value: Value,
         out: &mut Vec<u8>,
     ) -> Result<Vec<HostValueHold>, String> {
-        let mut e = self.enc(out, Origin::Typed(ty.clone()));
+        let mut e = self.enc(out);
         let r = e.typed(ty, value, 0);
         e.finish(r).map(|()| std::mem::take(&mut e.holds))
     }
@@ -214,7 +214,7 @@ impl Encoder<'_> {
         value: Value,
         out: &mut Vec<u8>,
     ) -> Result<Vec<HostValueHold>, String> {
-        let mut e = self.enc(out, Origin::Untyped);
+        let mut e = self.enc(out);
         let r = (|| {
             if value.is_panic() && e.runtime_panic(value)? {
                 return Ok(());
@@ -231,7 +231,7 @@ impl Encoder<'_> {
         args: &[Value],
         out: &mut Vec<u8>,
     ) -> Result<Vec<HostValueHold>, String> {
-        let mut e = self.enc(out, Origin::Untyped);
+        let mut e = self.enc(out);
         let r = (|| {
             e.out.put_count(args.len())?;
             for (i, v) in args.iter().enumerate() {
@@ -303,8 +303,6 @@ struct Enc<'o> {
     out: &'o mut Vec<u8>,
     path: Vec<usize>,
     added: Vec<u64>,
-    /// The origin recorded on a handle made for the top-level value.
-    origin: Origin,
     /// A hold per host value written: the bytes hold back each token's
     /// dropped notice until they reach the host.
     holds: Vec<HostValueHold>,
@@ -565,36 +563,28 @@ impl Enc<'_> {
             Ty::Unknown | Ty::Erased | Ty::Projection(..) | Ty::TypeParam(_) | Ty::Interface(_) => {
                 self.dynamic(v, depth)?;
             }
+            // A typed position: the handle is issued under its declared
+            // type, at any depth (a field, an element, a member), so it can
+            // be called (a function value of an exact type) and passed back
+            // where that type is declared.
             Ty::Function(_) => {
                 if !is_callable(v) {
                     return Err(mismatch("function", v));
                 }
-                let origin = self.top_origin(depth);
-                self.put_handle(v, origin)?;
+                self.put_handle(v, Origin::Typed(ty.clone()))?;
             }
             Ty::Future(..) => {
                 // SAFETY: header read of a live value.
                 if unsafe { value_layout(v) } != Some(ObjectLayout::Future) {
                     return Err(mismatch("future", v));
                 }
-                let origin = self.top_origin(depth);
-                self.put_handle(v, origin)?;
+                self.put_handle(v, Origin::Typed(ty.clone()))?;
             }
             Ty::Type => return Err("a value of type `type` cannot cross the boundary".to_string()),
             Ty::Never => return Err("a value of type `never` cannot exist".to_string()),
             Ty::Alias(..) | Ty::AliasRef(_) => unreachable!("handled at the top of `typed`"),
         }
         Ok(())
-    }
-
-    /// The origin of a handle at `depth`: only a top-level value has a
-    /// known declared type.
-    fn top_origin(&self, depth: usize) -> Origin {
-        if depth == 0 {
-            self.origin.clone()
-        } else {
-            Origin::Untyped
-        }
     }
 
     /// Writes the flat member index of `v` among `members` (two or more),
@@ -919,6 +909,9 @@ impl Enc<'_> {
     }
 
     fn list(&mut self, v: Value, elem: Elem<'_>, depth: usize) -> Result<(), String> {
+        if let Elem::Typed(t @ (Ty::Int | Ty::Float | Ty::Bool)) = elem {
+            return self.scalar_list(v, t, depth);
+        }
         let n = glue::array_len(v);
         let mut items = Vec::with_capacity(n);
         for i in 0..n {
@@ -931,6 +924,59 @@ impl Enc<'_> {
         for (i, x) in items.into_iter().enumerate() {
             self.elem(x, elem, depth + 1)
                 .map_err(|e| format!("[{i}]: {e}"))?;
+        }
+        Ok(())
+    }
+
+    /// A list of `int`, `float` or `bool` in the typed form, each element
+    /// written as it is read: no copy of the elements and no per-element
+    /// dispatch. The same refusals as `typed` per element (`[i]: expected
+    /// int, ...`, the depth limit). An array that shrinks while it is read
+    /// (another task) ends where it ends, as in `list`: the count is
+    /// patched to the elements written.
+    fn scalar_list(&mut self, list: Value, elem_ty: &Ty, depth: usize) -> Result<(), String> {
+        let len = glue::array_len(list);
+        if len > 0 && depth + 1 >= MAX_DEPTH {
+            return Err(format!("[0]: {}", nested()));
+        }
+        let at = self.out.len();
+        self.out.put_count(len)?;
+        self.out
+            .reserve(len * if matches!(elem_ty, Ty::Bool) { 1 } else { 8 });
+        let mut written = len;
+        for i in 0..len {
+            let Some(item) = glue::array_get(list, i) else {
+                written = i;
+                break;
+            };
+            match elem_ty {
+                Ty::Int => {
+                    let int = item
+                        .as_int()
+                        .ok_or_else(|| format!("[{i}]: {}", mismatch("int", item)))?;
+                    self.out.put_u64(int as u64);
+                }
+                Ty::Float => {
+                    #[allow(clippy::cast_precision_loss)]
+                    let float = item
+                        .as_float()
+                        .or_else(|| item.as_int().map(|int| int as f64))
+                        .ok_or_else(|| format!("[{i}]: {}", mismatch("float", item)))?;
+                    self.out.put_u64(float.to_bits());
+                }
+                _ => {
+                    let flag = item
+                        .as_boolean()
+                        .ok_or_else(|| format!("[{i}]: {}", mismatch("bool", item)))?;
+                    self.out.put_u8(u8::from(flag));
+                }
+            }
+        }
+        if written != len {
+            // Fits: `written < len`, and `len` fitted.
+            #[allow(clippy::cast_possible_truncation)]
+            let count = (written as u32).to_le_bytes();
+            self.out[at..at + 4].copy_from_slice(&count);
         }
         Ok(())
     }
@@ -1158,7 +1204,7 @@ fn kind_fits(program: &Program, v: Value, m: &Ty) -> bool {
             .as_float()
             .zip(f.parse::<f64>().ok())
             .is_some_and(|(a, b)| a.to_bits() == b.to_bits()),
-        Ty::Literal(Lit::String(s)) => str_of(v) == Some(s.as_str()),
+        Ty::Literal(Lit::String(s)) => str_of(v) == Some(&**s),
         Ty::Literal(Lit::Bigint(_)) | Ty::Bigint => layout == Some(ObjectLayout::BigInt),
         Ty::String => str_of(v).is_some(),
         Ty::Bytes => layout == Some(ObjectLayout::Bytes),
@@ -1294,7 +1340,7 @@ fn ty_of_realized(program: &Program, r: &RealizedTy<TypeHead>, depth: usize) -> 
             Literal::Int(i) => Lit::Int(*i),
             Literal::Bigint(b) => Lit::Bigint(b.to_string()),
             Literal::Float(f) => Lit::Float(f.clone()),
-            Literal::String(s) => Lit::String(s.clone()),
+            Literal::String(s) => Lit::String(s.as_str().into()),
             Literal::Bool(b) => Lit::Bool(*b),
         }),
         RealizedTy::Class(head, args) => {
