@@ -19,12 +19,12 @@ for arg in "$@"; do printf '%s\0' "$arg"; done > "$dir/argv"
 pad=$(head -c 70000 /dev/zero | tr '\0' x)
 for _ in 1 2 3 4; do printf '{"type":"system","subtype":"pad","pad":"%s"}\n' "$pad"; done
 cat > "$dir/stdin"
-printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"structured_output":"seen","usage":{"input_tokens":1,"output_tokens":1}}'
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"structured_output":{"outcome":"seen"},"usage":{"input_tokens":1,"output_tokens":1}}'
 "#;
 
 /// Answers, closes stdout, and lingers without ever reading stdin.
 const ANSWERS_WITHOUT_READING: &str = r#"#!/bin/sh
-printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"structured_output":"seen","usage":{"input_tokens":1,"output_tokens":1}}'
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"structured_output":{"outcome":"seen"},"usage":{"input_tokens":1,"output_tokens":1}}'
 exec 1>&-
 sleep 1
 "#;
@@ -184,7 +184,15 @@ async fn text_prompt_goes_to_stdin_as_stream_json() {
         Ok(BexExternalValue::String("\"seen\"".into()))
     );
 
-    assert_prompt_left_argv(&recorded_argv(temp.path()));
+    let argv = recorded_argv(temp.path());
+    assert_prompt_left_argv(&argv);
+    // The CLI sends the schema as a tool input schema, which the API rejects
+    // unless its root is an object, so a string output rides the envelope.
+    let schema: serde_json::Value =
+        serde_json::from_str(argv.last().expect("argv has a schema")).expect("schema is JSON");
+    assert_eq!(schema["type"], "object");
+    assert_eq!(schema["required"], serde_json::json!(["outcome"]));
+    assert_eq!(schema["properties"]["outcome"]["type"], "string");
     let message = recorded_message(temp.path());
     let content = message["message"]["content"]
         .as_array()
