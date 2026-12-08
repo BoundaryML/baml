@@ -9,7 +9,7 @@ use std::{
     ffi::c_void,
     future::Future,
     pin::Pin,
-    ptr,
+    ptr::{self, NonNull},
     sync::{
         Arc, Condvar, Mutex, OnceLock, RwLock, Weak,
         atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering, fence},
@@ -30,7 +30,7 @@ use bex2_heap::{OnGcCompleteHook, RootVisitor, instance_to_value};
 use bex2_heap_types::{
     ArrayObject, BigIntObject, BoundMethodObject, ClosureObject, FUTURE_CANCELLED, FUTURE_ERROR,
     FUTURE_READY, FutureObject, InstanceObject, Object, ObjectHeaderFlags, ObjectLayout,
-    RawFunctionObject, RealizedFunctionObject, RustInstanceObject, Value,
+    RawFunctionObject, RealizedFunctionObject, RustInstanceObject, ThinPtr, Value,
 };
 
 #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]

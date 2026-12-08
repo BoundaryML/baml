@@ -114,21 +114,9 @@ pub(crate) fn alloc_kind_view(w: &mut OSWorker, kind: TypeKind, ty_val: Value) -
     alloc_instance_with_fields(w, cls, &[], &[ty_val])
 }
 
-/// Throws a `baml.panics.UserPanic` (or falls back to `throw_message`).
+/// Throws a typed `baml.panics.UserPanic`.
 pub(crate) fn throw_user_panic(w: &mut OSWorker, message: &str) {
-    let mark = w.root_mark();
-    let msg_val = w.alloc_string_val(message);
-    let r_msg = w.push_root(msg_val);
-    if let Some(panic_cls) = w.runtime().user_panic_class() {
-        let msg = w.get_root(r_msg);
-        let inst = alloc_instance_with_fields(w, panic_cls, &[], &[msg]);
-        w.pop_roots_to(mark);
-        w.set_exception(inst.with_panic());
-    } else {
-        let msg = w.get_root(r_msg);
-        w.pop_roots_to(mark);
-        w.set_exception(msg.with_panic());
-    }
+    w.throw_panic(bex2_abi::RtPanic::UserPanic(message));
 }
 
 /// Throws `reflect.errors.InvalidArgument { message }`.
@@ -141,11 +129,10 @@ pub(crate) fn throw_invalid_argument(w: &mut OSWorker, message: &str) {
         let msg = w.get_root(r_msg);
         let inst = alloc_instance_with_fields(w, cls, &[], &[msg]);
         w.pop_roots_to(mark);
-        w.set_exception(inst);
+        w.raise_exception(inst);
     } else {
-        let msg = w.get_root(r_msg);
         w.pop_roots_to(mark);
-        w.set_exception(msg);
+        w.throw_error(bex2_abi::RtError::InvalidArgument(message));
     }
 }
 
@@ -158,7 +145,7 @@ pub(crate) fn throw_compilation_error(w: &mut OSWorker, code: &str, message: &st
     let err_cls = program_of(w).and_then(|p| p.find_reflect_class("errors", "CompilationError"));
     let Some(err_cls) = err_cls else {
         w.pop_roots_to(mark);
-        w.throw_message(message);
+        w.throw_panic(bex2_abi::RtPanic::UserPanic(message));
         return;
     };
 
@@ -207,7 +194,7 @@ pub(crate) fn throw_compilation_error(w: &mut OSWorker, code: &str, message: &st
     let err =
         alloc_instance_with_fields(w, err_cls, &[], &[w.get_root(r_msg), w.get_root(r_diags)]);
     w.pop_roots_to(mark);
-    w.set_exception(err);
+    w.raise_exception(err);
 }
 
 /// Enforces the private `_ty` kind invariant on a reflection kind view, throwing

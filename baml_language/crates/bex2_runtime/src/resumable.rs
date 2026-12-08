@@ -39,8 +39,8 @@ use bex2_abi::{
 use bex2_heap_types::{
     ArrayObject, CellObject, ClassObject, EnumObject, EnumVariantObject, InstanceObject,
     InterfaceObject, MapEntriesObject, MapObject, Object, ObjectLayout, PackageObject,
-    RustInstanceData, RustInstanceObject, RustPayloadVTable, ThinPtr, TupleObject,
-    TypeAliasObject, TypeHead, TypeObject, Value,
+    RustInstanceData, RustInstanceObject, RustPayloadVTable, ThinPtr, TupleObject, TypeAliasObject,
+    TypeHead, TypeObject, Value,
 };
 
 use crate::{
@@ -55,8 +55,7 @@ use crate::{
         DispatchBinaryFast, FORMAT_MAX_NODES, FastHashErr, MAX_RECURSION_DEPTH, NeedsResumable,
         array_join_fast, array_push, compare_structural_depth_fast, compare_structural_fast,
         dispatch_binary_op_fast, find_equals_hash_method_idx, finish_default_hasher_via_class,
-        fold_hash_u32,
-        format_stack_trace_value, format_value_depth, format_value_fast,
+        fold_hash_u32, format_stack_trace_value, format_value_depth, format_value_fast,
         hash_structural_depth_fast, hash_structural_fast, hash_value_depth_fast, hash_value_fast,
         is_default_hasher, lock_container_rooted, map_collect_locked_candidates,
         map_collect_seqlock_candidates_rooted, map_finish_get_or_insert_locked,
@@ -1540,7 +1539,8 @@ impl EqDriver {
         let tmark = w.root_mark();
         let v_other = pool.get(w, r_other);
         let tr_other = w.push_root(v_other);
-        let raw_cands = unsafe { map_collect_seqlock_candidates_rooted(w, tr_other, hash) };
+        let (raw_cands, _snapshot_epoch) =
+            unsafe { map_collect_seqlock_candidates_rooted(w, tr_other, hash) };
         w.pop_roots_to(tmark);
         let candidates = pool.push_pairs_from_raw(w, raw_cands);
         if candidates.is_empty() {
@@ -1664,6 +1664,9 @@ enum MapOpPhase {
         retries: u32,
     },
     ReadCandidates {
+        hash: u32,
+        retries: u32,
+        snapshot_epoch: u32,
         candidates: Vec<(usize, usize)>,
         cand_idx: usize,
         eq: EqDriver,
@@ -1736,7 +1739,7 @@ impl MapOpDriver {
                                 w.pop_roots_to(tmark);
                                 return self.finish_read_outcome(w, pool, found);
                             }
-                            let raw_cands =
+                            let (raw_cands, snapshot_epoch) =
                                 unsafe { map_collect_seqlock_candidates_rooted(w, tr_map, hash) };
                             w.pop_roots_to(tmark);
                             let candidates = pool.push_pairs_from_raw(w, raw_cands);
@@ -1745,6 +1748,9 @@ impl MapOpDriver {
                             }
                             let ck0 = candidates[0].0;
                             self.phase = MapOpPhase::ReadCandidates {
+                                hash,
+                                retries,
+                                snapshot_epoch,
                                 candidates,
                                 cand_idx: 0,
                                 eq: EqDriver::new(ck0, self.r_key),
@@ -1829,6 +1835,9 @@ impl MapOpDriver {
                     }
                 }
                 MapOpPhase::ReadCandidates {
+                    hash,
+                    retries,
+                    snapshot_epoch,
                     candidates,
                     cand_idx,
                     eq,
@@ -1837,6 +1846,30 @@ impl MapOpDriver {
                     DriverStep::Done(matched) => {
                         if w.has_exception() {
                             return DriverStep::Done(Value::NULL);
+                        }
+                        let map_ptr = value_as_raw_ptr(pool.get(w, self.r_map)).cast::<MapObject>();
+                        let cur_epoch = unsafe { (*map_ptr).epoch.load(Ordering::Acquire) };
+                        if cur_epoch != *snapshot_epoch {
+                            let next_retries = *retries + 1;
+                            if next_retries > MAX_MAP_HOOK_RETRIES {
+                                w.throw_panic(RtPanic::UserPanic(
+                                    "Map mutated concurrently or recursively during key equality comparison",
+                                ));
+                                return SubStep::Done(match self.kind {
+                                    MapOpKind::Has => Value::boolean(false),
+                                    MapOpKind::GetOrNull
+                                    | MapOpKind::Remove
+                                    | MapOpKind::Get
+                                    | MapOpKind::SetReturningPrev
+                                    | MapOpKind::GetOrInsert => Value::NULL,
+                                });
+                            }
+                            let hash = *hash;
+                            self.phase = MapOpPhase::Probe {
+                                hash,
+                                retries: next_retries,
+                            };
+                            continue;
                         }
                         if matched {
                             let found_val = pool.get(w, candidates[*cand_idx].1);
@@ -2314,7 +2347,7 @@ impl HashStructuralDriver {
                     pool,
                     r_val,
                     self.equals_iface,
-                    hash_idx,
+                    u32::try_from(hash_idx).expect("Equals.hash method index fits u32"),
                     Some(self.r_state),
                 )
             }) else {
@@ -2414,7 +2447,7 @@ impl HashStructuralDriver {
                             pool,
                             r_val,
                             self.equals_iface,
-                            hash_idx,
+                            u32::try_from(hash_idx).expect("Equals.hash method index fits u32"),
                             Some(self.r_state),
                         )
                     }) else {
@@ -4534,9 +4567,19 @@ pub unsafe extern "C" fn baml_rt_hash_structural_default_start(
     let step = unsafe { &mut *step };
     let val = value_from_parts(val_hdr, val_pay);
     let state = value_from_parts(state_hdr, state_pay);
+    // Root `val` and `state` across `hash_structural_fast`: hashing a `Map`
+    // entry allocates a temporary `DefaultHasher` before potentially hitting a
+    // nested custom `Equals.hash` override and returning `Err(NeedsResumable)`.
+    let mark = w.root_mark();
+    let r_val = w.push_root(val);
+    let r_state = w.push_root(state);
     if unsafe { hash_structural_fast(w, equals_iface, val, state) }.is_ok() {
+        w.pop_roots_to(mark);
         return step.write_done(Value::NULL);
     }
+    let val = w.get_root(r_val);
+    let state = w.get_root(r_state);
+    w.pop_roots_to(mark);
     start_with_2_roots(
         w,
         val,

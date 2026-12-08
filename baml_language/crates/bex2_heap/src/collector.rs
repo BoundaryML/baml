@@ -262,7 +262,8 @@ unsafe fn extract_deferred_drop(obj: ThinPtr<Object>) -> Option<DeferredDrop> {
         | ObjectLayout::Enum
         | ObjectLayout::Interface
         | ObjectLayout::ImplRule
-        | ObjectLayout::Package => {
+        | ObjectLayout::Package
+        | ObjectLayout::TypeAlias => {
             unreachable!(
                 "arena-only layout {layout:?} must never be registered as a GC-managed droppable"
             )
