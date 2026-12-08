@@ -48,20 +48,20 @@ fn try_alloc_zeroed(n: usize) -> Result<Vec<u8>, String> {
 }
 
 fn user_panic<'s>(
-    cx: &mut crate::bindings::__rt::Scope<'s>,
+    gc: &mut crate::bindings::__rt::Gc<'s>,
     message: String,
 ) -> crate::bindings::Panic<'s> {
     crate::bindings::Panic::UserPanic(
-        cx.root_owned(crate::bindings::panics::UserPanic::Owned { message }),
+        gc.alloc_owned(crate::bindings::panics::UserPanic::Owned { message }),
     )
 }
 
 fn alloc_failure<'s>(
-    cx: &mut crate::bindings::__rt::Scope<'s>,
+    gc: &mut crate::bindings::__rt::Gc<'s>,
     message: String,
 ) -> crate::bindings::Panic<'s> {
     crate::bindings::Panic::AllocFailure(
-        cx.root_owned(crate::bindings::panics::AllocFailure::Owned { message }),
+        gc.alloc_owned(crate::bindings::panics::AllocFailure::Owned { message }),
     )
 }
 
@@ -78,26 +78,26 @@ pub mod random {
 
 impl crate::bindings::random::ChaCha20::Rust for crate::random::ChaCha20 {
     fn _new<'s>(
-        cx: &mut crate::bindings::__rt::Scope<'s>,
+        gc: &mut crate::bindings::__rt::Gc<'s>,
         seed: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bytes>,
     ) -> Result<
         crate::bindings::__rt::Root<'s, crate::bindings::random::ChaCha20::Instance>,
         crate::bindings::Panic<'s>,
     > {
-        let arr = match seed_array(&cx.bytes_as_slice(&seed)) {
+        let arr = match seed_array(&gc.bytes(&seed)) {
             Ok(arr) => arr,
-            Err(msg) => return Err(user_panic(cx, msg)),
+            Err(msg) => return Err(user_panic(gc, msg)),
         };
         let rng = ChaCha20Rng::from_seed(arr);
         Ok(crate::bindings::random::ChaCha20::instance(
-            cx,
+            gc,
             Self(Mutex::new(rng)),
         ))
     }
 
     fn _random<'s>(
         &self,
-        cx: &mut crate::bindings::__rt::Scope<'s>,
+        gc: &mut crate::bindings::__rt::Gc<'s>,
         bytes: i64,
     ) -> Result<
         crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bytes>,
@@ -105,22 +105,22 @@ impl crate::bindings::random::ChaCha20::Rust for crate::random::ChaCha20 {
     > {
         let n = match byte_count(bytes) {
             Ok(n) => n,
-            Err(msg) => return Err(user_panic(cx, msg)),
+            Err(msg) => return Err(user_panic(gc, msg)),
         };
         let mut buf = match try_alloc_zeroed(n) {
             Ok(buf) => buf,
-            Err(msg) => return Err(alloc_failure(cx, msg)),
+            Err(msg) => return Err(alloc_failure(gc, msg)),
         };
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .fill_bytes(&mut buf);
-        Ok(cx.alloc_bytes(&buf))
+        Ok(gc.alloc_bytes(&buf))
     }
 
     fn _random_int<'s>(
         &self,
-        _cx: &mut crate::bindings::__rt::Scope<'s>,
+        _gc: &mut crate::bindings::__rt::Gc<'s>,
     ) -> Result<i64, crate::bindings::Panic<'s>> {
         let val = self
             .0
@@ -153,26 +153,26 @@ impl crate::bindings::random::SystemRandom::Rust for Natives {
 
 impl crate::bindings::random::Xoshiro256PlusPlus::Rust for crate::random::Xoshiro256PlusPlus {
     fn _new<'s>(
-        cx: &mut crate::bindings::__rt::Scope<'s>,
+        gc: &mut crate::bindings::__rt::Gc<'s>,
         seed: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bytes>,
     ) -> Result<
         crate::bindings::__rt::Root<'s, crate::bindings::random::Xoshiro256PlusPlus::Instance>,
         crate::bindings::Panic<'s>,
     > {
-        let arr = match seed_array(&cx.bytes_as_slice(&seed)) {
+        let arr = match seed_array(&gc.bytes(&seed)) {
             Ok(arr) => arr,
-            Err(msg) => return Err(user_panic(cx, msg)),
+            Err(msg) => return Err(user_panic(gc, msg)),
         };
         let rng = InnerXoshiro::from_seed(arr);
         Ok(crate::bindings::random::Xoshiro256PlusPlus::instance(
-            cx,
+            gc,
             Self(Mutex::new(rng)),
         ))
     }
 
     fn _random<'s>(
         &self,
-        cx: &mut crate::bindings::__rt::Scope<'s>,
+        gc: &mut crate::bindings::__rt::Gc<'s>,
         bytes: i64,
     ) -> Result<
         crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bytes>,
@@ -180,22 +180,22 @@ impl crate::bindings::random::Xoshiro256PlusPlus::Rust for crate::random::Xoshir
     > {
         let n = match byte_count(bytes) {
             Ok(n) => n,
-            Err(msg) => return Err(user_panic(cx, msg)),
+            Err(msg) => return Err(user_panic(gc, msg)),
         };
         let mut buf = match try_alloc_zeroed(n) {
             Ok(buf) => buf,
-            Err(msg) => return Err(alloc_failure(cx, msg)),
+            Err(msg) => return Err(alloc_failure(gc, msg)),
         };
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .fill_bytes(&mut buf);
-        Ok(cx.alloc_bytes(&buf))
+        Ok(gc.alloc_bytes(&buf))
     }
 
     fn _random_int<'s>(
         &self,
-        _cx: &mut crate::bindings::__rt::Scope<'s>,
+        _gc: &mut crate::bindings::__rt::Gc<'s>,
     ) -> Result<i64, crate::bindings::Panic<'s>> {
         let val = self
             .0

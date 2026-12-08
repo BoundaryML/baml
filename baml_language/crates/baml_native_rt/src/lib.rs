@@ -1,16 +1,12 @@
 //! BEP-092 Rust native runtime API types and C-ABI glue helpers.
 //!
-//! Layered directly on [`bex2_heap_types`]: heap object reads and field writes
-//! operate directly on `bex2_heap_types` objects with zero FFI overhead, while
-//! runtime allocation, GC rooting, exception reporting, and direct-poll async
-//! wakeups cross a narrow `extern "C"` boundary (`baml_native_rt_*`) exported
-//! by `bex2_runtime` (or any compatible BAML runtime).
+//! Layered directly on `bex2_heap_types` internally while presenting a completely
+//! safe, borrow-checked public API (`Gc<'s>`, `Ref<'a, M>`, `Root<'s, M>`,
+//! `AsyncCx<'s>`, `AsyncGc<'s, 'gc>`, `AsyncRoot<'s, M>`, `ArrayBuilder`,
+//! `MapBuilder`, `BytesLease`, `SmallStr`) with zero raw pointers and zero
+//! `bex2_heap_types` re-exports.
 
-#![allow(
-    unsafe_code,
-    clippy::missing_safety_doc,
-    clippy::not_unsafe_ptr_arg_deref
-)]
+#![allow(unsafe_code, clippy::missing_safety_doc)]
 
 use std::{
     any::TypeId,
@@ -19,26 +15,22 @@ use std::{
     ffi::c_void,
     future::Future,
     marker::PhantomData,
+    mem::ManuallyDrop,
+    ops::{Deref, DerefMut},
     pin::Pin,
     ptr,
     sync::Arc,
-    task::{Context, Poll},
+    task::{Context, Poll, RawWaker, RawWakerVTable, Waker},
 };
 
 pub use baml_type;
-pub use bex2_heap_types as heap;
 
 thread_local! {
     /// Active worker context while polling a native async future on this OS thread.
     ///
-    /// Allows `AsyncScope` to stay sound across multi-worker work stealing: each
-    /// poll binds the *current* polling worker rather than the worker that started
-    /// the future.
+    /// Allows `AsyncCx::with_gc` to bind the *current* polling worker across
+    /// multi-worker work stealing.
     static CURRENT_POLL_CTX: Cell<*mut BamlCtx> = const { Cell::new(ptr::null_mut()) };
-
-    /// Root-stack mark captured by `enter_async_scope` right before `root_async`
-    /// pushes the async function's arguments, consumed by `spawn_gc_async`.
-    static ASYNC_ENTRY_MARK: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
 struct PollCtxGuard(*mut BamlCtx);
@@ -58,10 +50,8 @@ impl Drop for PollCtxGuard {
     }
 }
 
-/// 16-byte C-ABI value slot (`bex2_heap_types::Value`).
-pub type RawVal = bex2_heap_types::Value;
-
 /// Opaque runtime/worker context pointer passed across the BEP-092 C ABI (`*mut OSWorker`).
+#[doc(hidden)]
 #[repr(C)]
 pub struct BamlCtx {
     _private: [u8; 0],
@@ -70,17 +60,12 @@ pub struct BamlCtx {
 /// Zero-copy, race-free, `Send + Sync + 'static` lease on a BAML `uint8array`
 /// (`BytesObject`) backing buffer.
 ///
-/// Cloning the underlying [`bex2_heap_types::ThinArc<[u8]>`] under the
-/// `BytesObject`'s header `LOCKED` bit pins its strong count to `>= 2`, forcing
-/// any concurrent BAML mutator to copy-on-write into a fresh buffer instead of
-/// mutating these bytes in place.
+/// Cloning the underlying `ThinArc<[u8]>` under the `BytesObject`'s header
+/// `LOCKED` bit pins its strong count to `>= 2`, forcing any concurrent BAML
+/// mutator to copy-on-write into a fresh buffer instead of mutating these bytes
+/// in place.
 #[derive(Clone)]
 pub struct BytesLease(Option<bex2_heap_types::ThinArc<[u8]>>);
-
-const _: fn() = || {
-    fn assert_send_sync_static<T: Send + Sync + 'static>() {}
-    assert_send_sync_static::<BytesLease>();
-};
 
 impl BytesLease {
     #[inline]
@@ -94,7 +79,7 @@ impl BytesLease {
     }
 }
 
-impl std::ops::Deref for BytesLease {
+impl Deref for BytesLease {
     type Target = [u8];
 
     #[inline]
@@ -110,1065 +95,86 @@ impl AsRef<[u8]> for BytesLease {
     }
 }
 
-/// Statically binds a Rust struct to its generated BAML `rust class` marker type.
+#[derive(Clone)]
+enum SmallStrRepr {
+    Inline {
+        len: u8,
+        buf: [u8; 29],
+    },
+    Full(bex2_heap_types::SharedStr),
+    Slice {
+        text: bex2_heap_types::SharedStr,
+        start: u32,
+        len: u32,
+    },
+}
+
+/// Stack-inline (`<= 29` bytes) or refcounted UTF-8 string lease
+/// used by `OwnedSync` glue when detaching into `IN_NATIVE` (`NB-86`).
 ///
-/// Implemented in the owning crate so any crate importing the Rust type gets
-/// zero-cost, safe typed access via [`GcScope::rust_ref`] / [`GcScope::rust_arc`].
+/// Always 32 bytes on 64-bit targets, `Send + Sync + 'static`, with zero heap
+/// allocation for `SmolStringObject` values and a single atomic increment for
+/// heap `StringObject` / `StringSliceObject` values.
+#[derive(Clone)]
+pub struct SmallStr(SmallStrRepr);
+
+const _: () = assert!(size_of::<SmallStr>() == 32);
+
+impl SmallStr {
+    #[inline]
+    pub const fn empty() -> Self {
+        Self(SmallStrRepr::Inline {
+            len: 0,
+            buf: [0; 29],
+        })
+    }
+
+    #[inline]
+    pub fn as_str(&self) -> &str {
+        match &self.0 {
+            SmallStrRepr::Inline { len, buf } => {
+                let n = usize::from(*len).min(buf.len());
+                // SAFETY: `SmallStrRepr::Inline` is private and only constructed
+                // from validated UTF-8 `SmolStringObject` bytes or `SmallStr::empty()`.
+                unsafe { std::str::from_utf8_unchecked(&buf[..n]) }
+            }
+            SmallStrRepr::Full(shared) => shared.as_ref(),
+            SmallStrRepr::Slice { text, start, len } => {
+                let s = *start as usize;
+                let e = s.saturating_add(*len as usize);
+                text.get(s..e)
+                    .expect("invalid StringSliceObject UTF-8 bounds")
+            }
+        }
+    }
+}
+
+impl Deref for SmallStr {
+    type Target = str;
+
+    #[inline]
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl AsRef<str> for SmallStr {
+    #[inline]
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+/// Statically binds a Rust struct to its generated BAML `rust class` marker type.
 pub trait RustClassBacking: Send + Sync + 'static {
     type Marker: ?Sized;
 }
 
-mod sealed {
-    pub trait Sealed {}
-    impl Sealed for super::Scope<'_> {}
-    impl Sealed for super::AsyncScope<'_> {}
-}
-
-/// Unified GC scope interface implemented by both [`Scope<'s>`] and [`AsyncScope<'s>`].
-///
-/// Enables generated builders (`Class::alloc`, `RustClass::instance`, `state`, `share`)
-/// and user helpers to operate uniformly over sync and async GC scopes.
-pub trait GcScope<'s>: sealed::Sealed {
-    #[doc(hidden)]
-    fn __ctx_ptr(&self) -> *mut BamlCtx;
-
-    /// Reads the raw [`bex2_heap_types::Value`] currently stored in a rooted handle.
-    #[inline]
-    fn raw_value<M: ?Sized>(&self, root: &Root<'s, M>) -> bex2_heap_types::Value {
-        let mut out = RawVal::NULL;
-        unsafe { ffi::baml_native_rt_get_root(self.__ctx_ptr(), root.slot(), &raw mut out) };
-        out
-    }
-
-    /// Pushes a raw [`bex2_heap_types::Value`] onto this scope's GC root stack.
-    #[inline]
-    fn root_value(&mut self, val: bex2_heap_types::Value) -> Root<'s, Any> {
-        self.root_as(val)
-    }
-
-    /// Pushes a raw [`bex2_heap_types::Value`] onto this scope's GC root stack with marker `M`.
-    #[inline]
-    fn root_as<M: ?Sized>(&mut self, val: bex2_heap_types::Value) -> Root<'s, M> {
-        let slot = unsafe { ffi::baml_native_rt_push_root(self.__ctx_ptr(), &raw const val) };
-        Root::from_slot(slot)
-    }
-
-    /// Borrows a rooted BAML `string` as `&str` with zero FFI overhead.
-    #[inline]
-    fn str_as_str<'a>(&'a self, root: &Root<'s, Str>) -> &'a str {
-        __glue::borrow_str(self.raw_value(root))
-    }
-
-    /// Allocates a BAML `string` from `s` and roots it in this scope.
-    #[inline]
-    fn alloc_str(&mut self, s: &str) -> Root<'s, Str> {
-        let mut out = RawVal::NULL;
-        unsafe {
-            ffi::baml_native_rt_alloc_string(self.__ctx_ptr(), s.as_ptr(), s.len(), &raw mut out);
-        }
-        let slot = unsafe { ffi::baml_native_rt_push_root(self.__ctx_ptr(), &raw const out) };
-        Root::from_slot(slot)
-    }
-
-    /// Leases a rooted BAML `uint8array` as a zero-copy, race-free [`BytesLease`].
-    #[inline]
-    fn bytes_as_slice(&self, root: &Root<'s, Bytes>) -> BytesLease {
-        __glue::borrow_bytes(self.raw_value(root))
-    }
-
-    /// Allocates a BAML `uint8array` from `bytes` and roots it in this scope.
-    #[inline]
-    fn alloc_bytes(&mut self, bytes: &[u8]) -> Root<'s, Bytes> {
-        let mut out = RawVal::NULL;
-        unsafe {
-            ffi::baml_native_rt_alloc_bytes(
-                self.__ctx_ptr(),
-                bytes.as_ptr(),
-                bytes.len(),
-                &raw mut out,
-            );
-        }
-        let slot = unsafe { ffi::baml_native_rt_push_root(self.__ctx_ptr(), &raw const out) };
-        Root::from_slot(slot)
-    }
-
-    /// Allocates a BAML `bigint` from little-endian two's-complement bytes and roots it.
-    #[inline]
-    fn alloc_bigint(&mut self, signed_le_bytes: &[u8]) -> Root<'s, Bigint> {
-        let mut out = RawVal::NULL;
-        unsafe {
-            ffi::baml_native_rt_alloc_bigint(
-                self.__ctx_ptr(),
-                signed_le_bytes.as_ptr(),
-                signed_le_bytes.len(),
-                &raw mut out,
-            );
-        }
-        let slot = unsafe { ffi::baml_native_rt_push_root(self.__ctx_ptr(), &raw const out) };
-        Root::from_slot(slot)
-    }
-
-    /// Allocates a BAML array initialized with `elems` and roots it in this scope.
-    #[inline]
-    fn alloc_array<M: ?Sized>(&mut self, elems: &[bex2_heap_types::Value]) -> Root<'s, Array<M>> {
-        let mut out = RawVal::NULL;
-        unsafe {
-            ffi::baml_native_rt_alloc_array(
-                self.__ctx_ptr(),
-                elems.as_ptr(),
-                elems.len(),
-                &raw mut out,
-            );
-        }
-        let slot = unsafe { ffi::baml_native_rt_push_root(self.__ctx_ptr(), &raw const out) };
-        Root::from_slot(slot)
-    }
-
-    /// Allocates a BAML map from parallel `(keys, vals)` slices and roots it.
-    #[inline]
-    fn alloc_map<K: ?Sized, V: ?Sized>(
-        &mut self,
-        keys: &[bex2_heap_types::Value],
-        vals: &[bex2_heap_types::Value],
-    ) -> Root<'s, Map<K, V>> {
-        let len = keys.len().min(vals.len());
-        let mut out = RawVal::NULL;
-        unsafe {
-            ffi::baml_native_rt_alloc_map(
-                self.__ctx_ptr(),
-                keys.as_ptr(),
-                vals.as_ptr(),
-                len,
-                &raw mut out,
-            );
-        }
-        let slot = unsafe { ffi::baml_native_rt_push_root(self.__ctx_ptr(), &raw const out) };
-        Root::from_slot(slot)
-    }
-
-    /// Allocates a BAML tuple from `elems` and roots it.
-    #[inline]
-    fn alloc_tuple(&mut self, elems: &[bex2_heap_types::Value]) -> Root<'s, Any> {
-        let mut out = RawVal::NULL;
-        unsafe {
-            ffi::baml_native_rt_alloc_tuple(
-                self.__ctx_ptr(),
-                elems.as_ptr(),
-                elems.len(),
-                &raw mut out,
-            );
-        }
-        let slot = unsafe { ffi::baml_native_rt_push_root(self.__ctx_ptr(), &raw const out) };
-        Root::from_slot(slot)
-    }
-
-    /// Allocates a BAML class instance for a runtime [`bex2_heap_types::ClassObject`]
-    /// descriptor and roots it in this scope.
-    #[inline]
-    fn alloc_instance_with_class(
-        &mut self,
-        class: bex2_heap_types::ThinPtr<bex2_heap_types::ClassObject>,
-        fields: &[bex2_heap_types::Value],
-    ) -> Root<'s, Any> {
-        let raw = __glue::alloc_instance_by_class(
-            self.__ctx_ptr(),
-            class.addr().as_ptr().cast::<u8>(),
-            fields,
-        );
-        self.root_value(raw)
-    }
-
-    /// Converts an owned Rust value (`T: ToRawVal`) into a raw [`bex2_heap_types::Value`].
-    #[inline]
-    fn to_raw<T: ToRawVal>(&mut self, val: T) -> bex2_heap_types::Value {
-        val.to_raw(self.__ctx_ptr())
-    }
-
-    /// Converts an owned Rust value (`T: ToRawVal`) and roots it as `Root<'s, M>`.
-    #[inline]
-    fn root_owned<M: ?Sized, T: ToRawVal>(&mut self, val: T) -> Root<'s, M> {
-        let raw = val.to_raw(self.__ctx_ptr());
-        let slot = unsafe { ffi::baml_native_rt_push_root(self.__ctx_ptr(), &raw const raw) };
-        Root::from_slot(slot)
-    }
-
-    /// Decodes an owned Rust value (`T: FromRawVal`) from a raw [`bex2_heap_types::Value`].
-    #[inline]
-    #[allow(clippy::wrong_self_convention)]
-    fn from_raw_owned<T: FromRawVal>(&self, val: bex2_heap_types::Value) -> T {
-        T::from_raw(self.__ctx_ptr(), val)
-    }
-
-    /// Returns the [`bex2_heap_types::ObjectLayout`] of a heap-object `Value`, or `None` for immediates.
-    #[inline]
-    fn value_layout(&self, val: bex2_heap_types::Value) -> Option<bex2_heap_types::ObjectLayout> {
-        __glue::value_layout_pub(val)
-    }
-
-    /// Borrows a raw BAML `string` value as `&str` with zero FFI overhead.
-    #[inline]
-    fn raw_str(&self, val: bex2_heap_types::Value) -> &str {
-        __glue::borrow_str(val)
-    }
-
-    /// Leases a raw BAML `uint8array` value as a zero-copy, race-free [`BytesLease`].
-    #[inline]
-    fn raw_bytes(&self, val: bex2_heap_types::Value) -> BytesLease {
-        __glue::borrow_bytes(val)
-    }
-
-    /// Reads a raw BAML `bigint` (or `int`) value as little-endian two's-complement bytes.
-    #[inline]
-    fn raw_bigint_le_bytes(&self, val: bex2_heap_types::Value) -> Vec<u8> {
-        __glue::read_bigint_le_bytes(val)
-    }
-
-    /// Returns the length of a raw BAML array value.
-    #[inline]
-    fn raw_array_len(&self, val: bex2_heap_types::Value) -> usize {
-        __glue::array_len(val)
-    }
-
-    /// Reads element `idx` of a raw BAML array value.
-    #[inline]
-    fn raw_array_get(
-        &self,
-        val: bex2_heap_types::Value,
-        idx: usize,
-    ) -> Option<bex2_heap_types::Value> {
-        __glue::array_get(val, idx)
-    }
-
-    /// Returns the number of live entries of a raw BAML map value.
-    #[inline]
-    fn raw_map_len(&self, val: bex2_heap_types::Value) -> usize {
-        __glue::map_len(val)
-    }
-
-    /// Reads the `idx`-th live `(key, value)` entry of a raw BAML map value.
-    #[inline]
-    fn raw_map_entry(
-        &self,
-        val: bex2_heap_types::Value,
-        idx: usize,
-    ) -> Option<(bex2_heap_types::Value, bex2_heap_types::Value)> {
-        __glue::map_entry(val, idx)
-    }
-
-    /// Returns the length of a raw BAML tuple value.
-    #[inline]
-    fn raw_tuple_len(&self, val: bex2_heap_types::Value) -> usize {
-        __glue::tuple_len(val)
-    }
-
-    /// Reads element `idx` of a raw BAML tuple value.
-    #[inline]
-    fn raw_tuple_get(
-        &self,
-        val: bex2_heap_types::Value,
-        idx: usize,
-    ) -> Option<bex2_heap_types::Value> {
-        __glue::tuple_get_opt(val, idx)
-    }
-
-    /// Reads field `field_idx` of a raw BAML class instance.
-    #[inline]
-    fn raw_instance_get_field(
-        &self,
-        val: bex2_heap_types::Value,
-        field_idx: usize,
-    ) -> bex2_heap_types::Value {
-        __glue::instance_get_field(val, field_idx)
-    }
-
-    /// Reads the 0-based discriminant of a raw BAML enum variant.
-    #[inline]
-    fn raw_enum_discriminant(&self, val: bex2_heap_types::Value) -> i64 {
-        __glue::enum_discriminant(val)
-    }
-
-    /// Borrows the Rust backing state of a rooted `rust class` handle with zero FFI overhead.
-    #[inline]
-    fn rust_ref<'a, T: RustClassBacking>(&'a self, root: &Root<'s, T::Marker>) -> &'a T {
-        __glue::borrow_rust_class::<T>(self.raw_value(root))
-    }
-
-    /// Clones an `Arc<T>` handle to the Rust backing state of a rooted `rust class`.
-    #[inline]
-    fn rust_arc<T: RustClassBacking>(&self, root: &Root<'s, T::Marker>) -> Arc<T> {
-        __glue::share_rust_class::<T>(self.raw_value(root))
-    }
-}
-
-impl<'s> GcScope<'s> for Scope<'s> {
-    #[inline]
-    fn __ctx_ptr(&self) -> *mut BamlCtx {
-        self.ctx_ptr()
-    }
-}
-
-impl<'s> GcScope<'s> for AsyncScope<'s> {
-    #[inline]
-    fn __ctx_ptr(&self) -> *mut BamlCtx {
-        self.ctx_ptr()
-    }
-}
-
-/// Synchronous GC scope (`//rust:gc`).
-///
-/// Automatically restores the worker's GC root mark on drop.
-pub struct Scope<'s> {
-    ctx: usize,
-    mark: usize,
-    _marker: PhantomData<&'s mut ()>,
-}
-
-impl<'s> Scope<'s> {
-    #[inline]
-    pub(crate) fn ctx_ptr(&self) -> *mut BamlCtx {
-        self.ctx as *mut BamlCtx
-    }
-
-    /// Reads the raw [`bex2_heap_types::Value`] currently stored in a rooted handle.
-    #[inline]
-    pub fn raw_value<M: ?Sized>(&self, root: &Root<'s, M>) -> bex2_heap_types::Value {
-        let mut out = RawVal::NULL;
-        unsafe { ffi::baml_native_rt_get_root(self.ctx_ptr(), root.slot(), &raw mut out) };
-        out
-    }
-
-    /// Pushes a raw [`bex2_heap_types::Value`] onto this scope's GC root stack.
-    #[inline]
-    pub fn root_value(&mut self, val: bex2_heap_types::Value) -> Root<'s, Any> {
-        self.root_as(val)
-    }
-
-    /// Pushes a raw [`bex2_heap_types::Value`] onto this scope's GC root stack with marker `M`.
-    #[inline]
-    pub fn root_as<M: ?Sized>(&mut self, val: bex2_heap_types::Value) -> Root<'s, M> {
-        let slot = unsafe { ffi::baml_native_rt_push_root(self.ctx_ptr(), &raw const val) };
-        Root::from_slot(slot)
-    }
-
-    /// Borrows a rooted BAML `string` as `&str` with zero FFI overhead.
-    ///
-    /// Borrowing `&self` prevents allocating on this scope (and thus triggering
-    /// a moving GC) while the returned `&str` is live.
-    #[inline]
-    pub fn str_as_str<'a>(&'a self, root: &Root<'s, Str>) -> &'a str {
-        let raw = self.raw_value(root);
-        __glue::borrow_str(raw)
-    }
-
-    /// Returns the Unicode scalar (`char`) length of a rooted BAML `string`
-    /// (`O(1)` for heap strings/slices, `.chars().count()` for smol strings).
-    #[inline]
-    pub fn str_len(&self, root: &Root<'s, Str>) -> usize {
-        let raw = self.raw_value(root);
-        __glue::str_char_len(raw)
-    }
-
-    /// Returns the UTF-8 byte length of a rooted BAML `string`.
-    #[inline]
-    pub fn str_byte_len(&self, root: &Root<'s, Str>) -> usize {
-        let raw = self.raw_value(root);
-        __glue::str_byte_len(raw)
-    }
-
-    /// Allocates a BAML `string` from `s` and roots it in this scope.
-    #[inline]
-    pub fn alloc_str(&mut self, s: &str) -> Root<'s, Str> {
-        let mut out = RawVal::NULL;
-        unsafe {
-            ffi::baml_native_rt_alloc_string(self.ctx_ptr(), s.as_ptr(), s.len(), &raw mut out);
-        }
-        let slot = unsafe { ffi::baml_native_rt_push_root(self.ctx_ptr(), &raw const out) };
-        Root::from_slot(slot)
-    }
-
-    /// Leases a rooted BAML `uint8array` as a zero-copy, race-free [`BytesLease`].
-    #[inline]
-    pub fn bytes_as_slice(&self, root: &Root<'s, Bytes>) -> BytesLease {
-        let raw = self.raw_value(root);
-        __glue::borrow_bytes(raw)
-    }
-
-    /// Returns the byte length of a rooted BAML `uint8array`.
-    #[inline]
-    pub fn bytes_len(&self, root: &Root<'s, Bytes>) -> usize {
-        self.bytes_as_slice(root).len()
-    }
-
-    /// Allocates a BAML `uint8array` from `bytes` and roots it in this scope.
-    #[inline]
-    pub fn alloc_bytes(&mut self, bytes: &[u8]) -> Root<'s, Bytes> {
-        let mut out = RawVal::NULL;
-        unsafe {
-            ffi::baml_native_rt_alloc_bytes(
-                self.ctx_ptr(),
-                bytes.as_ptr(),
-                bytes.len(),
-                &raw mut out,
-            );
-        }
-        let slot = unsafe { ffi::baml_native_rt_push_root(self.ctx_ptr(), &raw const out) };
-        Root::from_slot(slot)
-    }
-
-    /// Returns the length of a rooted BAML array with zero FFI overhead.
-    #[inline]
-    pub fn array_len<M: ?Sized>(&self, root: &Root<'s, Array<M>>) -> usize {
-        __glue::array_len(self.raw_value(root))
-    }
-
-    /// Reads element `idx` from a rooted BAML array with zero FFI overhead.
-    #[inline]
-    pub fn array_get<M: ?Sized>(
-        &self,
-        root: &Root<'s, Array<M>>,
-        idx: usize,
-    ) -> Option<bex2_heap_types::Value> {
-        __glue::array_get(self.raw_value(root), idx)
-    }
-
-    /// Allocates a BAML array initialized with `elems` and roots it in this scope.
-    #[inline]
-    pub fn alloc_array<M: ?Sized>(
-        &mut self,
-        elems: &[bex2_heap_types::Value],
-    ) -> Root<'s, Array<M>> {
-        let mut out = RawVal::NULL;
-        unsafe {
-            ffi::baml_native_rt_alloc_array(
-                self.ctx_ptr(),
-                elems.as_ptr(),
-                elems.len(),
-                &raw mut out,
-            );
-        }
-        let slot = unsafe { ffi::baml_native_rt_push_root(self.ctx_ptr(), &raw const out) };
-        Root::from_slot(slot)
-    }
-
-    /// Returns the number of live entries in a rooted BAML map with zero FFI overhead.
-    #[inline]
-    pub fn map_len<K: ?Sized, V: ?Sized>(&self, root: &Root<'s, Map<K, V>>) -> usize {
-        __glue::map_len(self.raw_value(root))
-    }
-
-    /// Reads the `idx`-th live `(key, value)` entry from a rooted BAML map with zero FFI overhead.
-    #[inline]
-    pub fn map_entry<K: ?Sized, V: ?Sized>(
-        &self,
-        root: &Root<'s, Map<K, V>>,
-        idx: usize,
-    ) -> Option<(bex2_heap_types::Value, bex2_heap_types::Value)> {
-        __glue::map_entry(self.raw_value(root), idx)
-    }
-
-    /// Reads field `field_idx` from a rooted BAML class instance with zero FFI overhead.
-    #[inline]
-    pub fn instance_get_field<M: ?Sized>(
-        &self,
-        root: &Root<'s, M>,
-        field_idx: usize,
-    ) -> bex2_heap_types::Value {
-        __glue::instance_get_field(self.raw_value(root), field_idx)
-    }
-
-    /// Stores `val` into field `field_idx` of a rooted BAML class instance with zero FFI overhead.
-    #[inline]
-    pub fn instance_set_field<M: ?Sized>(
-        &self,
-        root: &Root<'s, M>,
-        field_idx: usize,
-        val: bex2_heap_types::Value,
-    ) {
-        __glue::instance_set_field(self.__ctx_ptr(), self.raw_value(root), field_idx, val);
-    }
-
-    /// Returns the number of elements in a rooted BAML tuple with zero FFI overhead.
-    #[inline]
-    pub fn tuple_len(&self, root: &Root<'s, Any>) -> usize {
-        __glue::tuple_len(self.raw_value(root))
-    }
-
-    /// Reads element `idx` from a rooted BAML tuple with zero FFI overhead.
-    #[inline]
-    pub fn tuple_get(&self, root: &Root<'s, Any>, idx: usize) -> Option<bex2_heap_types::Value> {
-        __glue::tuple_get_opt(self.raw_value(root), idx)
-    }
-
-    /// Reads a rooted BAML `bigint` as little-endian two's-complement bytes.
-    #[inline]
-    pub fn bigint_le_bytes(&self, root: &Root<'s, Bigint>) -> Vec<u8> {
-        __glue::read_bigint_le_bytes(self.raw_value(root))
-    }
-
-    /// Allocates a BAML `bigint` from little-endian two's-complement bytes and roots it.
-    #[inline]
-    pub fn alloc_bigint(&mut self, signed_le_bytes: &[u8]) -> Root<'s, Bigint> {
-        let mut out = RawVal::NULL;
-        unsafe {
-            ffi::baml_native_rt_alloc_bigint(
-                self.ctx_ptr(),
-                signed_le_bytes.as_ptr(),
-                signed_le_bytes.len(),
-                &raw mut out,
-            );
-        }
-        let slot = unsafe { ffi::baml_native_rt_push_root(self.ctx_ptr(), &raw const out) };
-        Root::from_slot(slot)
-    }
-
-    /// Allocates a BAML map from parallel `(keys, vals)` slices and roots it.
-    #[inline]
-    pub fn alloc_map<K: ?Sized, V: ?Sized>(
-        &mut self,
-        keys: &[bex2_heap_types::Value],
-        vals: &[bex2_heap_types::Value],
-    ) -> Root<'s, Map<K, V>> {
-        let len = keys.len().min(vals.len());
-        let mut out = RawVal::NULL;
-        unsafe {
-            ffi::baml_native_rt_alloc_map(
-                self.ctx_ptr(),
-                keys.as_ptr(),
-                vals.as_ptr(),
-                len,
-                &raw mut out,
-            );
-        }
-        let slot = unsafe { ffi::baml_native_rt_push_root(self.ctx_ptr(), &raw const out) };
-        Root::from_slot(slot)
-    }
-
-    /// Allocates a BAML tuple from `elems` and roots it.
-    #[inline]
-    pub fn alloc_tuple(&mut self, elems: &[bex2_heap_types::Value]) -> Root<'s, Any> {
-        let mut out = RawVal::NULL;
-        unsafe {
-            ffi::baml_native_rt_alloc_tuple(
-                self.ctx_ptr(),
-                elems.as_ptr(),
-                elems.len(),
-                &raw mut out,
-            );
-        }
-        let slot = unsafe { ffi::baml_native_rt_push_root(self.ctx_ptr(), &raw const out) };
-        Root::from_slot(slot)
-    }
-
-    /// Converts an owned Rust value (`T: ToRawVal`) into a raw [`bex2_heap_types::Value`].
-    #[inline]
-    pub fn to_raw<T: ToRawVal>(&mut self, val: T) -> bex2_heap_types::Value {
-        val.to_raw(self.ctx_ptr())
-    }
-
-    /// Converts an owned Rust value (`T: ToRawVal`) and roots it as `Root<'s, M>`.
-    #[inline]
-    pub fn root_owned<M: ?Sized, T: ToRawVal>(&mut self, val: T) -> Root<'s, M> {
-        let raw = val.to_raw(self.ctx_ptr());
-        let slot = unsafe { ffi::baml_native_rt_push_root(self.ctx_ptr(), &raw const raw) };
-        Root::from_slot(slot)
-    }
-
-    /// Decodes an owned Rust value (`T: FromRawVal`) from a raw [`bex2_heap_types::Value`].
-    #[inline]
-    pub fn from_raw_owned<T: FromRawVal>(&self, val: bex2_heap_types::Value) -> T {
-        T::from_raw(self.ctx_ptr(), val)
-    }
-
-    /// Returns the [`bex2_heap_types::ObjectLayout`] of a heap-object `Value`, or `None` for immediates.
-    #[inline]
-    pub fn value_layout(
-        &self,
-        val: bex2_heap_types::Value,
-    ) -> Option<bex2_heap_types::ObjectLayout> {
-        __glue::value_layout_pub(val)
-    }
-
-    /// Borrows a raw BAML `string` value as `&str` with zero FFI overhead.
-    #[inline]
-    pub fn raw_str(&self, val: bex2_heap_types::Value) -> &str {
-        __glue::borrow_str(val)
-    }
-
-    /// Leases a raw BAML `uint8array` value as a zero-copy, race-free [`BytesLease`].
-    #[inline]
-    pub fn raw_bytes(&self, val: bex2_heap_types::Value) -> BytesLease {
-        __glue::borrow_bytes(val)
-    }
-
-    /// Reads a raw BAML `bigint` (or `int`) value as little-endian two's-complement bytes.
-    #[inline]
-    pub fn raw_bigint_le_bytes(&self, val: bex2_heap_types::Value) -> Vec<u8> {
-        __glue::read_bigint_le_bytes(val)
-    }
-
-    /// Returns the length of a raw BAML array value.
-    #[inline]
-    pub fn raw_array_len(&self, val: bex2_heap_types::Value) -> usize {
-        __glue::array_len(val)
-    }
-
-    /// Reads element `idx` of a raw BAML array value.
-    #[inline]
-    pub fn raw_array_get(
-        &self,
-        val: bex2_heap_types::Value,
-        idx: usize,
-    ) -> Option<bex2_heap_types::Value> {
-        __glue::array_get(val, idx)
-    }
-
-    /// Returns the number of live entries of a raw BAML map value.
-    #[inline]
-    pub fn raw_map_len(&self, val: bex2_heap_types::Value) -> usize {
-        __glue::map_len(val)
-    }
-
-    /// Reads the `idx`-th live `(key, value)` entry of a raw BAML map value.
-    #[inline]
-    pub fn raw_map_entry(
-        &self,
-        val: bex2_heap_types::Value,
-        idx: usize,
-    ) -> Option<(bex2_heap_types::Value, bex2_heap_types::Value)> {
-        __glue::map_entry(val, idx)
-    }
-
-    /// Returns the length of a raw BAML tuple value.
-    #[inline]
-    pub fn raw_tuple_len(&self, val: bex2_heap_types::Value) -> usize {
-        __glue::tuple_len(val)
-    }
-
-    /// Reads element `idx` of a raw BAML tuple value.
-    #[inline]
-    pub fn raw_tuple_get(
-        &self,
-        val: bex2_heap_types::Value,
-        idx: usize,
-    ) -> Option<bex2_heap_types::Value> {
-        __glue::tuple_get_opt(val, idx)
-    }
-
-    /// Reads field `field_idx` of a raw BAML class instance.
-    #[inline]
-    pub fn raw_instance_get_field(
-        &self,
-        val: bex2_heap_types::Value,
-        field_idx: usize,
-    ) -> bex2_heap_types::Value {
-        __glue::instance_get_field(val, field_idx)
-    }
-
-    /// Reads the 0-based discriminant of a raw BAML enum variant.
-    #[inline]
-    pub fn raw_enum_discriminant(&self, val: bex2_heap_types::Value) -> i64 {
-        __glue::enum_discriminant(val)
-    }
-
-    /// Allocates a BAML class instance for a runtime [`bex2_heap_types::ClassObject`]
-    /// descriptor and roots it in this scope.
-    #[inline]
-    pub fn alloc_instance_with_class(
-        &mut self,
-        class: bex2_heap_types::ThinPtr<bex2_heap_types::ClassObject>,
-        fields: &[bex2_heap_types::Value],
-    ) -> Root<'s, Any> {
-        let raw = __glue::alloc_instance_by_class(
-            self.ctx_ptr(),
-            class.addr().as_ptr().cast::<u8>(),
-            fields,
-        );
-        self.root_value(raw)
-    }
-
-    /// Borrows the Rust backing state of a rooted `rust class` handle with zero FFI overhead.
-    #[inline]
-    pub fn rust_ref<'a, T: RustClassBacking>(&'a self, root: &Root<'s, T::Marker>) -> &'a T {
-        __glue::borrow_rust_class::<T>(self.raw_value(root))
-    }
-
-    /// Clones an `Arc<T>` handle to the Rust backing state of a rooted `rust class`.
-    #[inline]
-    pub fn rust_arc<T: RustClassBacking>(&self, root: &Root<'s, T::Marker>) -> Arc<T> {
-        __glue::share_rust_class::<T>(self.raw_value(root))
-    }
-}
-
-impl Drop for Scope<'_> {
-    #[inline]
-    fn drop(&mut self) {
-        if self.ctx != 0 {
-            unsafe { ffi::baml_native_rt_pop_roots_to(self.ctx as *mut BamlCtx, self.mark) };
-        }
-    }
-}
-
-/// Async GC scope (`//rust:gc` + `//rust:async`).
-///
-/// `Send` so `async fn` bodies taking `&mut AsyncScope<'s>` produce `Send` futures.
-pub struct AsyncScope<'s> {
-    ctx: usize,
-    _marker: PhantomData<&'s mut ()>,
-}
-
-impl<'s> AsyncScope<'s> {
-    #[inline]
-    pub(crate) fn ctx_ptr(&self) -> *mut BamlCtx {
-        let current = CURRENT_POLL_CTX.with(Cell::get);
-        if !current.is_null() {
-            current
-        } else {
-            self.ctx as *mut BamlCtx
-        }
-    }
-
-    /// Reads the raw [`bex2_heap_types::Value`] currently stored in a rooted handle.
-    #[inline]
-    pub fn raw_value<M: ?Sized>(&self, root: &Root<'s, M>) -> bex2_heap_types::Value {
-        let mut out = RawVal::NULL;
-        unsafe { ffi::baml_native_rt_get_root(self.ctx_ptr(), root.slot(), &raw mut out) };
-        out
-    }
-
-    /// Pushes a raw [`bex2_heap_types::Value`] onto this scope's GC root stack.
-    #[inline]
-    pub fn root_value(&mut self, val: bex2_heap_types::Value) -> Root<'s, Any> {
-        self.root_as(val)
-    }
-
-    /// Pushes a raw [`bex2_heap_types::Value`] onto this scope's GC root stack with marker `M`.
-    #[inline]
-    pub fn root_as<M: ?Sized>(&mut self, val: bex2_heap_types::Value) -> Root<'s, M> {
-        let slot = unsafe { ffi::baml_native_rt_push_root(self.ctx_ptr(), &raw const val) };
-        Root::from_slot(slot)
-    }
-
-    /// Borrows a rooted BAML `string` as `&str` with zero FFI overhead.
-    #[inline]
-    pub fn str_as_str<'a>(&'a self, root: &Root<'s, Str>) -> &'a str {
-        __glue::borrow_str(self.raw_value(root))
-    }
-
-    /// Allocates a BAML `string` from `s` and roots it in this scope.
-    #[inline]
-    pub fn alloc_str(&mut self, s: &str) -> Root<'s, Str> {
-        let mut out = RawVal::NULL;
-        unsafe {
-            ffi::baml_native_rt_alloc_string(self.ctx_ptr(), s.as_ptr(), s.len(), &raw mut out);
-        }
-        let slot = unsafe { ffi::baml_native_rt_push_root(self.ctx_ptr(), &raw const out) };
-        Root::from_slot(slot)
-    }
-
-    /// Leases a rooted BAML `uint8array` as a zero-copy, race-free [`BytesLease`].
-    #[inline]
-    pub fn bytes_as_slice(&self, root: &Root<'s, Bytes>) -> BytesLease {
-        __glue::borrow_bytes(self.raw_value(root))
-    }
-
-    /// Allocates a BAML `uint8array` from `bytes` and roots it in this scope.
-    #[inline]
-    pub fn alloc_bytes(&mut self, bytes: &[u8]) -> Root<'s, Bytes> {
-        let mut out = RawVal::NULL;
-        unsafe {
-            ffi::baml_native_rt_alloc_bytes(
-                self.ctx_ptr(),
-                bytes.as_ptr(),
-                bytes.len(),
-                &raw mut out,
-            );
-        }
-        let slot = unsafe { ffi::baml_native_rt_push_root(self.ctx_ptr(), &raw const out) };
-        Root::from_slot(slot)
-    }
-
-    /// Converts an owned Rust value (`T: ToRawVal`) and roots it as `Root<'s, M>`.
-    #[inline]
-    pub fn root_owned<M: ?Sized, T: ToRawVal>(&mut self, val: T) -> Root<'s, M> {
-        let raw = val.to_raw(self.ctx_ptr());
-        let slot = unsafe { ffi::baml_native_rt_push_root(self.ctx_ptr(), &raw const raw) };
-        Root::from_slot(slot)
-    }
-
-    /// Decodes an owned Rust value (`T: FromRawVal`) from a raw [`bex2_heap_types::Value`].
-    #[inline]
-    pub fn from_raw_owned<T: FromRawVal>(&self, val: bex2_heap_types::Value) -> T {
-        T::from_raw(self.ctx_ptr(), val)
-    }
-
-    /// Allocates a BAML `bigint` from little-endian two's-complement bytes and roots it.
-    #[inline]
-    pub fn alloc_bigint(&mut self, signed_le_bytes: &[u8]) -> Root<'s, Bigint> {
-        GcScope::alloc_bigint(self, signed_le_bytes)
-    }
-
-    /// Allocates a BAML array initialized with `elems` and roots it in this scope.
-    #[inline]
-    pub fn alloc_array<M: ?Sized>(
-        &mut self,
-        elems: &[bex2_heap_types::Value],
-    ) -> Root<'s, Array<M>> {
-        GcScope::alloc_array(self, elems)
-    }
-
-    /// Allocates a BAML map from parallel `(keys, vals)` slices and roots it.
-    #[inline]
-    pub fn alloc_map<K: ?Sized, V: ?Sized>(
-        &mut self,
-        keys: &[bex2_heap_types::Value],
-        vals: &[bex2_heap_types::Value],
-    ) -> Root<'s, Map<K, V>> {
-        GcScope::alloc_map(self, keys, vals)
-    }
-
-    /// Allocates a BAML tuple from `elems` and roots it.
-    #[inline]
-    pub fn alloc_tuple(&mut self, elems: &[bex2_heap_types::Value]) -> Root<'s, Any> {
-        GcScope::alloc_tuple(self, elems)
-    }
-
-    /// Allocates a BAML class instance for a runtime [`bex2_heap_types::ClassObject`]
-    /// descriptor and roots it in this scope.
-    #[inline]
-    pub fn alloc_instance_with_class(
-        &mut self,
-        class: bex2_heap_types::ThinPtr<bex2_heap_types::ClassObject>,
-        fields: &[bex2_heap_types::Value],
-    ) -> Root<'s, Any> {
-        GcScope::alloc_instance_with_class(self, class, fields)
-    }
-
-    /// Converts an owned Rust value (`T: ToRawVal`) into a raw [`bex2_heap_types::Value`].
-    #[inline]
-    pub fn to_raw<T: ToRawVal>(&mut self, val: T) -> bex2_heap_types::Value {
-        GcScope::to_raw(self, val)
-    }
-
-    /// Returns the [`bex2_heap_types::ObjectLayout`] of a heap-object `Value`, or `None` for immediates.
-    #[inline]
-    pub fn value_layout(
-        &self,
-        val: bex2_heap_types::Value,
-    ) -> Option<bex2_heap_types::ObjectLayout> {
-        __glue::value_layout_pub(val)
-    }
-
-    /// Borrows a raw BAML `string` value as `&str` with zero FFI overhead.
-    #[inline]
-    pub fn raw_str(&self, val: bex2_heap_types::Value) -> &str {
-        __glue::borrow_str(val)
-    }
-
-    /// Leases a raw BAML `uint8array` value as a zero-copy, race-free [`BytesLease`].
-    #[inline]
-    pub fn raw_bytes(&self, val: bex2_heap_types::Value) -> BytesLease {
-        __glue::borrow_bytes(val)
-    }
-
-    /// Reads a raw BAML `bigint` (or `int`) value as little-endian two's-complement bytes.
-    #[inline]
-    pub fn raw_bigint_le_bytes(&self, val: bex2_heap_types::Value) -> Vec<u8> {
-        __glue::read_bigint_le_bytes(val)
-    }
-
-    /// Returns the length of a raw BAML array value.
-    #[inline]
-    pub fn raw_array_len(&self, val: bex2_heap_types::Value) -> usize {
-        __glue::array_len(val)
-    }
-
-    /// Reads element `idx` of a raw BAML array value.
-    #[inline]
-    pub fn raw_array_get(
-        &self,
-        val: bex2_heap_types::Value,
-        idx: usize,
-    ) -> Option<bex2_heap_types::Value> {
-        __glue::array_get(val, idx)
-    }
-
-    /// Returns the number of live entries of a raw BAML map value.
-    #[inline]
-    pub fn raw_map_len(&self, val: bex2_heap_types::Value) -> usize {
-        __glue::map_len(val)
-    }
-
-    /// Reads the `idx`-th live `(key, value)` entry of a raw BAML map value.
-    #[inline]
-    pub fn raw_map_entry(
-        &self,
-        val: bex2_heap_types::Value,
-        idx: usize,
-    ) -> Option<(bex2_heap_types::Value, bex2_heap_types::Value)> {
-        __glue::map_entry(val, idx)
-    }
-
-    /// Returns the length of a raw BAML tuple value.
-    #[inline]
-    pub fn raw_tuple_len(&self, val: bex2_heap_types::Value) -> usize {
-        __glue::tuple_len(val)
-    }
-
-    /// Reads element `idx` of a raw BAML tuple value.
-    #[inline]
-    pub fn raw_tuple_get(
-        &self,
-        val: bex2_heap_types::Value,
-        idx: usize,
-    ) -> Option<bex2_heap_types::Value> {
-        __glue::tuple_get_opt(val, idx)
-    }
-
-    /// Reads field `field_idx` of a raw BAML class instance.
-    #[inline]
-    pub fn raw_instance_get_field(
-        &self,
-        val: bex2_heap_types::Value,
-        field_idx: usize,
-    ) -> bex2_heap_types::Value {
-        __glue::instance_get_field(val, field_idx)
-    }
-
-    /// Reads the 0-based discriminant of a raw BAML enum variant.
-    #[inline]
-    pub fn raw_enum_discriminant(&self, val: bex2_heap_types::Value) -> i64 {
-        __glue::enum_discriminant(val)
-    }
-
-    /// Reads the number of live entries in a rooted BAML map with zero FFI overhead.
-    #[inline]
-    pub fn map_len<K: ?Sized, V: ?Sized>(&self, root: &Root<'s, Map<K, V>>) -> usize {
-        __glue::map_len(self.raw_value(root))
-    }
-
-    /// Reads the `idx`-th live `(key, value)` entry from a rooted BAML map with zero FFI overhead.
-    #[inline]
-    pub fn map_entry<K: ?Sized, V: ?Sized>(
-        &self,
-        root: &Root<'s, Map<K, V>>,
-        idx: usize,
-    ) -> Option<(bex2_heap_types::Value, bex2_heap_types::Value)> {
-        __glue::map_entry(self.raw_value(root), idx)
-    }
-
-    /// Reads field `field_idx` from a rooted BAML class instance with zero FFI overhead.
-    #[inline]
-    pub fn instance_get_field<M: ?Sized>(
-        &self,
-        root: &Root<'s, M>,
-        field_idx: usize,
-    ) -> bex2_heap_types::Value {
-        __glue::instance_get_field(self.raw_value(root), field_idx)
-    }
-
-    /// Borrows the Rust backing state of a rooted `rust class` handle with zero FFI overhead.
-    #[inline]
-    pub fn rust_ref<'a, T: RustClassBacking>(&'a self, root: &Root<'s, T::Marker>) -> &'a T {
-        __glue::borrow_rust_class::<T>(self.raw_value(root))
-    }
-
-    /// Clones an `Arc<T>` handle to the Rust backing state of a rooted `rust class`.
-    #[inline]
-    pub fn rust_arc<T: RustClassBacking>(&self, root: &Root<'s, T::Marker>) -> Arc<T> {
-        __glue::share_rust_class::<T>(self.raw_value(root))
-    }
-}
-
-/// Returns the process CLI `argv` snapshot configured by the BAML runtime
-/// (falling back to `std::env::args()` when no override is installed).
-pub fn runtime_argv() -> Vec<String> {
-    unsafe extern "C" fn push_arg(out: *mut c_void, ptr: *const u8, len: usize) {
-        let vec = unsafe { &mut *out.cast::<Vec<String>>() };
-        let bytes = if ptr.is_null() || len == 0 {
-            &[]
-        } else {
-            unsafe { std::slice::from_raw_parts(ptr, len) }
-        };
-        vec.push(String::from_utf8_lossy(bytes).into_owned());
-    }
-    let mut out: Vec<String> = Vec::new();
-    unsafe {
-        ffi::baml_native_rt_argv_visit((&raw mut out).cast::<c_void>(), push_arg);
-    }
-    out
-}
-
 type MarkerFn<M> = fn() -> *const M;
+type MapMarkerFn<K, V> = fn() -> (*const K, *const V);
+type InvariantLifetime<'s> = fn(&'s ()) -> &'s ();
 
-/// Rooted handle to a BAML heap value of marker type `M`.
-pub struct Root<'s, M: ?Sized> {
-    slot: usize,
-    _marker: PhantomData<(&'s (), MarkerFn<M>)>,
-}
-
-impl<M: ?Sized> Root<'_, M> {
-    #[inline]
-    pub(crate) const fn from_slot(slot: usize) -> Self {
-        Self {
-            slot,
-            _marker: PhantomData,
-        }
-    }
-
-    #[inline]
-    pub(crate) const fn slot(&self) -> usize {
-        self.slot
-    }
-}
-
-impl<M: ?Sized> std::fmt::Debug for Root<'_, M> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Root").field("slot", &self.slot).finish()
-    }
-}
-
-/// Borrowed non-escaping view of a BAML heap value of marker type `M`.
-pub struct Ref<'a, M: ?Sized> {
-    _raw: RawVal,
-    _marker: PhantomData<(&'a (), MarkerFn<M>)>,
-}
-
-/// Runtime type handle (passed for generic type parameters under `//rust:gc`).
-#[derive(Clone, Copy, Debug)]
-pub struct Type<'s> {
-    raw: RawVal,
-    _marker: PhantomData<&'s ()>,
-}
-
-// SAFETY: `Type<'s>` wraps an immutable `TypeObject` value whose lifetime is
-// bound to the active GC scope `'s` (arena-allocated or rooted for the scope).
-unsafe impl Send for Type<'_> {}
-// SAFETY: as above.
-unsafe impl Sync for Type<'_> {}
-
-impl Type<'_> {
-    /// Returns the raw [`bex2_heap_types::Value`] backing this runtime type handle.
-    #[inline]
-    pub const fn raw(self) -> bex2_heap_types::Value {
-        self.raw
-    }
-
-    /// Borrows the underlying static [`bex2_heap_types::TypeObject`], if present.
-    #[inline]
-    pub fn as_type_object(&self) -> Option<&bex2_heap_types::TypeObject> {
-        __glue::borrow_type_object(self.raw)
-    }
-}
-
-/// Dynamic thrown value (for generic `throws E` / `throws unknown` under `//rust:gc`).
-#[derive(Debug)]
-pub struct Thrown<'s>(pub Root<'s, Any>);
-
-/// Owned arbitrary-precision integer value (little-endian two's-complement bytes).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-pub struct BigInt(pub Vec<u8>);
-
-// ── Marker ZSTs (BEP-092 pages/api.md) ───────────────────────────────────────
+// ── Marker ZSTs (BEP-092) ────────────────────────────────────────────────────
 
 /// Marker for BAML `string`.
 pub struct Str;
@@ -1191,347 +197,972 @@ pub struct Map<K: ?Sized, V: ?Sized>(PhantomData<fn() -> (*const K, *const V)>);
 /// Marker for BAML function values.
 pub struct Func<A: ?Sized, R: ?Sized>(PhantomData<fn() -> (*const A, *const R)>);
 
-// ── Conversion Traits Across the BEP-092 C ABI ───────────────────────────────
+/// Owned arbitrary-precision integer value (little-endian two's-complement bytes).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct BigInt(pub Vec<u8>);
 
-/// Sealed marker trait for the [`BamlCtx`] pointer parameter of [`ToRawVal`]
-/// and [`IntoThrownRawVal`].
+// ── Safe Conversion Traits (Zero Raw Pointers) ───────────────────────────────
+
+/// Safe conversion from an owned Rust value into a rooted BAML heap value.
+pub trait ToBaml: Sized {
+    type Marker: ?Sized;
+    fn to_baml<'s>(self, gc: &mut Gc<'s>) -> Root<'s, Self::Marker>;
+}
+
+/// Safe conversion from a borrowed BAML heap value into an owned Rust value.
+pub trait FromBaml: Sized {
+    type Marker: ?Sized;
+    fn from_baml<'a>(gc: &'a Gc<'_>, val: Ref<'a, Self::Marker>) -> Self;
+}
+
+impl<T> ToBaml for T
+where
+    T: __glue::__BamlOwned + __glue::__ToRawVal<BamlCtx>,
+{
+    type Marker = T::Marker;
+
+    #[inline]
+    fn to_baml<'s>(self, gc: &mut Gc<'s>) -> Root<'s, Self::Marker> {
+        let raw = unsafe { <T as __glue::__ToRawVal<BamlCtx>>::to_raw(self, gc.ctx) };
+        let slot = unsafe { ffi::baml_native_rt_push_root(gc.ctx, &raw const raw) };
+        Root::from_slot(slot)
+    }
+}
+
+impl<T> FromBaml for T
+where
+    T: __glue::__BamlFromOwned + __glue::__FromRawVal,
+{
+    type Marker = T::Marker;
+
+    #[inline]
+    fn from_baml<'a>(gc: &'a Gc<'_>, val: Ref<'a, Self::Marker>) -> Self {
+        unsafe { <T as __glue::__FromRawVal>::from_raw(gc.ctx, val.raw) }
+    }
+}
+
+// ── Sync GC Handle, Local Root, Borrowed Ref, and Builders ───────────────────
+
+/// Synchronous GC handle (`//rust:gc`).
 ///
-/// Generated `common_bindings` crates implement `ToRawVal<C>` and
-/// `IntoThrownRawVal<C>` generically over `C: __BamlCtxMarker` so `rustc`
-/// monomorphizes each type's linker symbol reference (`__baml_class_*` /
-/// `__baml_enum_*`) only in downstream crates that actually construct that type.
-#[doc(hidden)]
-pub trait __BamlCtxMarker {
-    fn as_baml_ctx_ptr(ptr: *mut Self) -> *mut BamlCtx;
+/// `!Send + !Sync` and invariant in `'s`. Non-allocating borrows (`&'a self`)
+/// yield `&'a str` / `Ref<'a, M>` / `&'a T` which statically forbid calling any
+/// allocating or GC-triggering `&mut self` method while alive (`NB-84`).
+pub struct Gc<'s> {
+    ctx: *mut BamlCtx,
+    mark: usize,
+    _inv: PhantomData<*mut &'s ()>,
 }
 
-impl __BamlCtxMarker for BamlCtx {
+impl<'s> AsMut<Gc<'s>> for Gc<'s> {
     #[inline]
-    fn as_baml_ctx_ptr(ptr: *mut Self) -> *mut BamlCtx {
-        ptr
-    }
-}
-
-/// Extracts an owned or scalar Rust value from a BAML [`RawVal`].
-pub trait FromRawVal: Sized {
-    fn from_raw(ctx: *mut BamlCtx, raw: RawVal) -> Self;
-}
-
-/// Converts a Rust value (owned, scalar, or rooted handle) into a BAML [`RawVal`].
-pub trait ToRawVal<C: __BamlCtxMarker = BamlCtx> {
-    fn to_raw(self, ctx: *mut C) -> RawVal;
-}
-
-/// Converts a Rust error or panic value into `(RawVal, is_panic)` for BAML unwinding.
-pub trait IntoThrownRawVal<C: __BamlCtxMarker = BamlCtx> {
-    fn into_thrown_raw(self, ctx: *mut C) -> (RawVal, bool);
-}
-
-impl FromRawVal for i64 {
-    #[inline]
-    fn from_raw(_ctx: *mut BamlCtx, raw: RawVal) -> Self {
-        raw.as_int().unwrap_or(0)
-    }
-}
-impl ToRawVal for i64 {
-    #[inline]
-    fn to_raw(self, _ctx: *mut BamlCtx) -> RawVal {
-        RawVal::int(self)
-    }
-}
-impl IntoThrownRawVal for i64 {
-    #[inline]
-    fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
-        (self.to_raw(ctx), false)
+    fn as_mut(&mut self) -> &mut Gc<'s> {
+        self
     }
 }
 
-impl FromRawVal for f64 {
+impl Drop for Gc<'_> {
     #[inline]
-    fn from_raw(_ctx: *mut BamlCtx, raw: RawVal) -> Self {
-        raw.as_float().unwrap_or(0.0)
-    }
-}
-impl ToRawVal for f64 {
-    #[inline]
-    fn to_raw(self, _ctx: *mut BamlCtx) -> RawVal {
-        RawVal::float(self)
-    }
-}
-impl IntoThrownRawVal for f64 {
-    #[inline]
-    fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
-        (self.to_raw(ctx), false)
-    }
-}
-
-impl FromRawVal for bool {
-    #[inline]
-    fn from_raw(_ctx: *mut BamlCtx, raw: RawVal) -> Self {
-        raw.as_boolean().unwrap_or(false)
-    }
-}
-impl ToRawVal for bool {
-    #[inline]
-    fn to_raw(self, _ctx: *mut BamlCtx) -> RawVal {
-        RawVal::boolean(self)
-    }
-}
-impl IntoThrownRawVal for bool {
-    #[inline]
-    fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
-        (self.to_raw(ctx), false)
-    }
-}
-
-impl FromRawVal for () {
-    #[inline]
-    fn from_raw(_ctx: *mut BamlCtx, _raw: RawVal) -> Self {}
-}
-impl ToRawVal for () {
-    #[inline]
-    fn to_raw(self, _ctx: *mut BamlCtx) -> RawVal {
-        RawVal::NULL
-    }
-}
-impl IntoThrownRawVal for () {
-    #[inline]
-    fn into_thrown_raw(self, _ctx: *mut BamlCtx) -> (RawVal, bool) {
-        (RawVal::NULL, false)
-    }
-}
-
-impl FromRawVal for Infallible {
-    #[inline]
-    fn from_raw(_ctx: *mut BamlCtx, _raw: RawVal) -> Self {
-        unreachable!("cannot decode a value of type `never`")
-    }
-}
-impl ToRawVal for Infallible {
-    #[inline]
-    fn to_raw(self, _ctx: *mut BamlCtx) -> RawVal {
-        match self {}
-    }
-}
-impl IntoThrownRawVal for Infallible {
-    #[inline]
-    fn into_thrown_raw(self, _ctx: *mut BamlCtx) -> (RawVal, bool) {
-        match self {}
-    }
-}
-
-impl FromRawVal for String {
-    #[inline]
-    fn from_raw(_ctx: *mut BamlCtx, raw: RawVal) -> Self {
-        __glue::borrow_str(raw).to_owned()
-    }
-}
-impl ToRawVal for String {
-    #[inline]
-    fn to_raw(self, ctx: *mut BamlCtx) -> RawVal {
-        let mut out = RawVal::NULL;
-        unsafe { ffi::baml_native_rt_alloc_string(ctx, self.as_ptr(), self.len(), &raw mut out) };
-        out
-    }
-}
-impl IntoThrownRawVal for String {
-    #[inline]
-    fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
-        (self.to_raw(ctx), false)
-    }
-}
-
-impl FromRawVal for Vec<u8> {
-    #[inline]
-    fn from_raw(_ctx: *mut BamlCtx, raw: RawVal) -> Self {
-        __glue::borrow_bytes(raw).to_vec()
-    }
-}
-impl ToRawVal for Vec<u8> {
-    #[inline]
-    fn to_raw(self, ctx: *mut BamlCtx) -> RawVal {
-        let mut out = RawVal::NULL;
-        unsafe { ffi::baml_native_rt_alloc_bytes(ctx, self.as_ptr(), self.len(), &raw mut out) };
-        out
-    }
-}
-impl IntoThrownRawVal for Vec<u8> {
-    #[inline]
-    fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
-        (self.to_raw(ctx), false)
-    }
-}
-
-impl FromRawVal for BigInt {
-    #[inline]
-    fn from_raw(_ctx: *mut BamlCtx, raw: RawVal) -> Self {
-        Self(__glue::read_bigint_le_bytes(raw))
-    }
-}
-impl ToRawVal for BigInt {
-    #[inline]
-    fn to_raw(self, ctx: *mut BamlCtx) -> RawVal {
-        let mut out = RawVal::NULL;
-        unsafe {
-            ffi::baml_native_rt_alloc_bigint(ctx, self.0.as_ptr(), self.0.len(), &raw mut out);
+    fn drop(&mut self) {
+        if !self.ctx.is_null() {
+            unsafe { ffi::baml_native_rt_pop_roots_to(self.ctx, self.mark) };
         }
-        out
-    }
-}
-impl IntoThrownRawVal for BigInt {
-    #[inline]
-    fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
-        (self.to_raw(ctx), false)
     }
 }
 
-impl<T: FromRawVal> FromRawVal for Option<T> {
+/// Local GC root handle (`!Send + !Sync`), valid for scope `'s`.
+pub struct Root<'s, M: ?Sized> {
+    slot: usize,
+    _marker: PhantomData<(*mut (), &'s (), MarkerFn<M>)>,
+}
+
+impl<'s, M: ?Sized> Root<'s, M> {
     #[inline]
-    fn from_raw(ctx: *mut BamlCtx, raw: RawVal) -> Self {
-        if raw.is_null() {
-            None
+    pub(crate) const fn from_slot(slot: usize) -> Self {
+        Self {
+            slot,
+            _marker: PhantomData,
+        }
+    }
+
+    /// Zero-cost type-erasure to `Root<'s, Any>` reusing the same root slot.
+    #[inline]
+    pub const fn into_any(self) -> Root<'s, Any> {
+        Root {
+            slot: self.slot,
+            _marker: PhantomData,
+        }
+    }
+}
+
+impl<M: ?Sized> std::fmt::Debug for Root<'_, M> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Root").field("slot", &self.slot).finish()
+    }
+}
+
+/// Non-escaping borrowed view of a BAML heap value (`Copy`, `!Send`, `!Sync`),
+/// tied to `&'a Gc`.
+pub struct Ref<'a, M: ?Sized> {
+    raw: __glue::RawVal,
+    _marker: PhantomData<(&'a (), *mut (), MarkerFn<M>)>,
+}
+
+impl<M: ?Sized> Copy for Ref<'_, M> {}
+
+impl<M: ?Sized> Clone for Ref<'_, M> {
+    #[inline]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<'a, M: ?Sized> Ref<'a, M> {
+    #[inline]
+    pub(crate) const fn from_raw(raw: __glue::RawVal) -> Self {
+        Self {
+            raw,
+            _marker: PhantomData,
+        }
+    }
+
+    /// Type-erases this borrowed view to `Ref<'a, Any>`.
+    #[inline]
+    pub const fn into_any(self) -> Ref<'a, Any> {
+        Ref {
+            raw: self.raw,
+            _marker: PhantomData,
+        }
+    }
+
+    /// Reads field `idx` of a BAML class instance as a borrowed `Ref<'a, Any>`.
+    #[inline]
+    pub fn instance_field(self, idx: usize) -> Ref<'a, Any> {
+        Ref::from_raw(unsafe { __glue::instance_get_field(self.raw, idx) })
+    }
+}
+
+/// Safe dynamic classification of a borrowed BAML value (`Ref<'a, Any>`).
+pub enum ValueKind<'a> {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Str(&'a str),
+    Bytes(BytesLease),
+    Bigint(Ref<'a, Bigint>),
+    Array(Ref<'a, Array<Any>>),
+    Map(Ref<'a, Map<Any, Any>>),
+    Tuple(Ref<'a, Any>),
+    Instance(Ref<'a, Any>),
+    EnumVariant(i64),
+    Func,
+    Type,
+    Other,
+}
+
+impl<'a> Ref<'a, Any> {
+    /// Classifies this value safely without exposing raw heap layouts.
+    #[inline]
+    pub fn kind(self) -> ValueKind<'a> {
+        use bex2_heap_types::ObjectLayout;
+        if self.raw.is_null() {
+            return ValueKind::Null;
+        }
+        if let Some(b) = self.raw.as_boolean() {
+            return ValueKind::Bool(b);
+        }
+        if let Some(i) = self.raw.as_int() {
+            return ValueKind::Int(i);
+        }
+        if let Some(f) = self.raw.as_float() {
+            return ValueKind::Float(f);
+        }
+        match __glue::value_layout(self.raw) {
+            Some(ObjectLayout::SmolString | ObjectLayout::String | ObjectLayout::StringSlice) => {
+                ValueKind::Str(unsafe { __glue::borrow_str(self.raw) })
+            }
+            Some(ObjectLayout::Bytes) => {
+                ValueKind::Bytes(unsafe { __glue::borrow_bytes(self.raw) })
+            }
+            Some(ObjectLayout::BigInt) => ValueKind::Bigint(Ref::from_raw(self.raw)),
+            Some(ObjectLayout::Array) => ValueKind::Array(Ref::from_raw(self.raw)),
+            Some(ObjectLayout::Map) => ValueKind::Map(Ref::from_raw(self.raw)),
+            Some(ObjectLayout::Tuple) => ValueKind::Tuple(self),
+            Some(ObjectLayout::Instance) => ValueKind::Instance(self),
+            Some(ObjectLayout::EnumVariant) => {
+                ValueKind::EnumVariant(unsafe { __glue::enum_discriminant(self.raw) })
+            }
+            Some(
+                ObjectLayout::RawFunction
+                | ObjectLayout::Closure
+                | ObjectLayout::BoundMethod
+                | ObjectLayout::RealizedFunction
+                | ObjectLayout::HostClosure,
+            ) => ValueKind::Func,
+            Some(ObjectLayout::Type) => ValueKind::Type,
+            _ => ValueKind::Other,
+        }
+    }
+
+    #[inline]
+    pub fn is_null(self) -> bool {
+        self.raw.is_null()
+    }
+
+    #[inline]
+    pub fn as_bool(self) -> Option<bool> {
+        self.raw.as_boolean()
+    }
+
+    #[inline]
+    pub fn as_int(self) -> Option<i64> {
+        self.raw.as_int()
+    }
+
+    #[inline]
+    pub fn as_float(self) -> Option<f64> {
+        self.raw.as_float()
+    }
+
+    #[inline]
+    pub fn as_str(self) -> Option<&'a str> {
+        use bex2_heap_types::ObjectLayout;
+        match __glue::value_layout(self.raw) {
+            Some(ObjectLayout::SmolString | ObjectLayout::String | ObjectLayout::StringSlice) => {
+                Some(unsafe { __glue::borrow_str(self.raw) })
+            }
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub fn as_bytes(self) -> Option<BytesLease> {
+        if __glue::value_layout(self.raw) == Some(bex2_heap_types::ObjectLayout::Bytes) {
+            Some(unsafe { __glue::borrow_bytes(self.raw) })
         } else {
-            Some(T::from_raw(ctx, raw))
+            None
         }
     }
-}
-impl<T: ToRawVal> ToRawVal for Option<T> {
+
     #[inline]
-    fn to_raw(self, ctx: *mut BamlCtx) -> RawVal {
-        match self {
-            Some(v) => v.to_raw(ctx),
-            None => RawVal::NULL,
+    pub fn as_bigint_le_bytes(self) -> Option<Vec<u8>> {
+        if self.raw.as_int().is_some()
+            || __glue::value_layout(self.raw) == Some(bex2_heap_types::ObjectLayout::BigInt)
+        {
+            Some(unsafe { __glue::read_bigint_le_bytes(self.raw) })
+        } else {
+            None
         }
     }
-}
-impl<T: ToRawVal> IntoThrownRawVal for Option<T> {
+
     #[inline]
-    fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
-        (self.to_raw(ctx), false)
+    pub fn as_array(self) -> Option<Ref<'a, Array<Any>>> {
+        (__glue::value_layout(self.raw) == Some(bex2_heap_types::ObjectLayout::Array))
+            .then_some(Ref::from_raw(self.raw))
+    }
+
+    #[inline]
+    pub fn as_map(self) -> Option<Ref<'a, Map<Any, Any>>> {
+        (__glue::value_layout(self.raw) == Some(bex2_heap_types::ObjectLayout::Map))
+            .then_some(Ref::from_raw(self.raw))
+    }
+
+    #[inline]
+    pub fn tuple_len(self) -> Option<usize> {
+        (__glue::value_layout(self.raw) == Some(bex2_heap_types::ObjectLayout::Tuple))
+            .then(|| unsafe { __glue::tuple_len(self.raw) })
+    }
+
+    #[inline]
+    pub fn tuple_get(self, idx: usize) -> Option<Ref<'a, Any>> {
+        (__glue::value_layout(self.raw) == Some(bex2_heap_types::ObjectLayout::Tuple))
+            .then(|| unsafe { __glue::tuple_get_opt(self.raw, idx) })
+            .flatten()
+            .map(Ref::from_raw)
+    }
+
+    /// Returns `(package_name, namespace_path, class_name)` if this value is a
+    /// BAML class instance (`InstanceObject`).
+    #[inline]
+    pub fn instance_class_info(self) -> Option<(&'a str, Option<&'a str>, &'a str)> {
+        unsafe { __glue::instance_class_info(self.raw) }
+    }
+
+    /// Returns the heap object's current address (for cycle detection within a
+    /// non-allocating `&Gc` traversal) or `None` for immediates.
+    #[inline]
+    pub fn identity_addr(self) -> Option<usize> {
+        self.raw.as_ptr().map(|p| p.addr().as_ptr() as usize)
     }
 }
 
-impl<T: FromRawVal> FromRawVal for Vec<T> {
-    fn from_raw(ctx: *mut BamlCtx, raw: RawVal) -> Self {
-        __glue::take_list_with(ctx, raw, T::from_raw)
+impl<'a> Ref<'a, Str> {
+    #[inline]
+    pub fn as_str(self) -> &'a str {
+        unsafe { __glue::borrow_str(self.raw) }
     }
 }
-impl<T: ToRawVal> ToRawVal for Vec<T> {
-    fn to_raw(self, ctx: *mut BamlCtx) -> RawVal {
+
+impl Ref<'_, Bytes> {
+    #[inline]
+    pub fn as_bytes(self) -> BytesLease {
+        unsafe { __glue::borrow_bytes(self.raw) }
+    }
+}
+
+impl Ref<'_, Bigint> {
+    #[inline]
+    pub fn le_bytes(self) -> Vec<u8> {
+        unsafe { __glue::read_bigint_le_bytes(self.raw) }
+    }
+}
+
+impl<'a, M: ?Sized> Ref<'a, Array<M>> {
+    #[inline]
+    pub fn len(self) -> usize {
+        unsafe { __glue::array_len(self.raw) }
+    }
+
+    #[inline]
+    pub fn is_empty(self) -> bool {
+        self.len() == 0
+    }
+
+    #[inline]
+    pub fn get(self, idx: usize) -> Option<Ref<'a, M>> {
+        unsafe { __glue::array_get(self.raw, idx) }.map(Ref::from_raw)
+    }
+}
+
+impl<'a, K: ?Sized, V: ?Sized> Ref<'a, Map<K, V>> {
+    #[inline]
+    pub fn len(self) -> usize {
+        unsafe { __glue::map_len(self.raw) }
+    }
+
+    #[inline]
+    pub fn is_empty(self) -> bool {
+        self.len() == 0
+    }
+
+    #[inline]
+    pub fn entry(self, idx: usize) -> Option<(Ref<'a, K>, Ref<'a, V>)> {
+        unsafe { __glue::map_entry(self.raw, idx) }
+            .map(|(k, v)| (Ref::from_raw(k), Ref::from_raw(v)))
+    }
+}
+
+/// Incremental GC-rooted BAML array builder (`!Send + !Sync`) supporting O(1)
+/// root overhead inside nested `gc.try_scoped_unit` loops (`NB-92`).
+pub struct ArrayBuilder<'s, M: ?Sized> {
+    slot: usize,
+    _marker: PhantomData<(*mut (), &'s (), MarkerFn<M>)>,
+}
+
+impl<'s, M: ?Sized> ArrayBuilder<'s, M> {
+    /// Appends a rooted element from `gc` (which may be a nested sub-scope).
+    #[inline]
+    #[allow(clippy::needless_pass_by_value)]
+    pub fn push(&mut self, gc: &mut Gc<'_>, elem: Root<'_, M>) {
+        let mut raw = __glue::RawVal::NULL;
+        unsafe {
+            ffi::baml_native_rt_get_root(gc.ctx, elem.slot, &raw mut raw);
+            ffi::baml_native_rt_array_push(gc.ctx, self.slot, &raw const raw);
+        }
+    }
+
+    /// Consumes this builder and returns the finished rooted array with zero
+    /// additional root allocation.
+    #[inline]
+    pub const fn finish(self) -> Root<'s, Array<M>> {
+        Root::from_slot(self.slot)
+    }
+}
+
+/// Incremental GC-rooted BAML map builder (`!Send + !Sync`) supporting O(1)
+/// root overhead inside nested `gc.try_scoped_unit` loops (`NB-92`).
+pub struct MapBuilder<'s, K: ?Sized, V: ?Sized> {
+    slot: usize,
+    _marker: PhantomData<(*mut (), &'s (), MapMarkerFn<K, V>)>,
+}
+
+impl<'s, K: ?Sized, V: ?Sized> MapBuilder<'s, K, V> {
+    /// Inserts a rooted `(key, value)` pair from `gc` (which may be a nested sub-scope).
+    #[inline]
+    #[allow(clippy::needless_pass_by_value)]
+    pub fn insert(&mut self, gc: &mut Gc<'_>, key: Root<'_, K>, val: Root<'_, V>) {
+        let mut k_raw = __glue::RawVal::NULL;
+        let mut v_raw = __glue::RawVal::NULL;
+        unsafe {
+            ffi::baml_native_rt_get_root(gc.ctx, key.slot, &raw mut k_raw);
+            ffi::baml_native_rt_get_root(gc.ctx, val.slot, &raw mut v_raw);
+            ffi::baml_native_rt_map_set(gc.ctx, self.slot, &raw const k_raw, &raw const v_raw);
+        }
+    }
+
+    /// Consumes this builder and returns the finished rooted map with zero
+    /// additional root allocation.
+    #[inline]
+    pub const fn finish(self) -> Root<'s, Map<K, V>> {
+        Root::from_slot(self.slot)
+    }
+}
+
+impl<'s> Gc<'s> {
+    #[inline]
+    fn get_root_raw<M: ?Sized>(&self, root: &Root<'s, M>) -> __glue::RawVal {
+        let mut out = __glue::RawVal::NULL;
+        unsafe { ffi::baml_native_rt_get_root(self.ctx, root.slot, &raw mut out) };
+        out
+    }
+
+    #[inline]
+    fn push_raw<M: ?Sized>(&mut self, val: __glue::RawVal) -> Root<'s, M> {
+        let slot = unsafe { ffi::baml_native_rt_push_root(self.ctx, &raw const val) };
+        Root::from_slot(slot)
+    }
+
+    /// Returns the number of root slots currently pushed within this `Gc` handle.
+    #[inline]
+    pub fn root_count(&self) -> usize {
+        let cur = unsafe { ffi::baml_native_rt_root_mark(self.ctx) };
+        cur.saturating_sub(self.mark)
+    }
+
+    // ── Non-allocating borrows (&'a self) ────────────────────────────────────
+
+    #[inline]
+    pub fn as_ref<'a, M: ?Sized>(&'a self, root: &Root<'s, M>) -> Ref<'a, M> {
+        Ref::from_raw(self.get_root_raw(root))
+    }
+
+    #[inline]
+    pub fn str<'a>(&'a self, root: &Root<'s, Str>) -> &'a str {
+        unsafe { __glue::borrow_str(self.get_root_raw(root)) }
+    }
+
+    #[inline]
+    pub fn str_len(&self, root: &Root<'s, Str>) -> usize {
+        unsafe { __glue::str_char_len(self.get_root_raw(root)) }
+    }
+
+    #[inline]
+    pub fn str_byte_len(&self, root: &Root<'s, Str>) -> usize {
+        unsafe { __glue::str_byte_len(self.get_root_raw(root)) }
+    }
+
+    #[inline]
+    pub fn bytes(&self, root: &Root<'s, Bytes>) -> BytesLease {
+        unsafe { __glue::borrow_bytes(self.get_root_raw(root)) }
+    }
+
+    #[inline]
+    pub fn bytes_len(&self, root: &Root<'s, Bytes>) -> usize {
+        self.bytes(root).len()
+    }
+
+    #[inline]
+    pub fn bigint_le_bytes(&self, root: &Root<'s, Bigint>) -> Vec<u8> {
+        unsafe { __glue::read_bigint_le_bytes(self.get_root_raw(root)) }
+    }
+
+    #[inline]
+    pub fn array_len<M: ?Sized>(&self, root: &Root<'s, Array<M>>) -> usize {
+        unsafe { __glue::array_len(self.get_root_raw(root)) }
+    }
+
+    #[inline]
+    pub fn array_get<'a, M: ?Sized>(
+        &'a self,
+        root: &Root<'s, Array<M>>,
+        idx: usize,
+    ) -> Option<Ref<'a, M>> {
+        unsafe { __glue::array_get(self.get_root_raw(root), idx) }.map(Ref::from_raw)
+    }
+
+    #[inline]
+    pub fn map_len<K: ?Sized, V: ?Sized>(&self, root: &Root<'s, Map<K, V>>) -> usize {
+        unsafe { __glue::map_len(self.get_root_raw(root)) }
+    }
+
+    #[inline]
+    pub fn map_entry<'a, K: ?Sized, V: ?Sized>(
+        &'a self,
+        root: &Root<'s, Map<K, V>>,
+        idx: usize,
+    ) -> Option<(Ref<'a, K>, Ref<'a, V>)> {
+        unsafe { __glue::map_entry(self.get_root_raw(root), idx) }
+            .map(|(k, v)| (Ref::from_raw(k), Ref::from_raw(v)))
+    }
+
+    #[inline]
+    pub fn rust_ref<'a, T: RustClassBacking>(&'a self, root: &Root<'s, T::Marker>) -> &'a T {
+        unsafe { __glue::borrow_rust_class::<T>(self.get_root_raw(root)) }
+    }
+
+    #[inline]
+    pub fn rust_arc<T: RustClassBacking>(&self, root: &Root<'s, T::Marker>) -> Arc<T> {
+        unsafe { __glue::share_rust_class::<T>(self.get_root_raw(root)) }
+    }
+
+    #[inline]
+    pub fn to_owned<T: FromBaml>(&self, root: &Root<'s, T::Marker>) -> T {
+        T::from_baml(self, self.as_ref(root))
+    }
+
+    #[inline]
+    pub fn decode_ref<T: FromBaml>(&self, val: Ref<'_, T::Marker>) -> T {
+        T::from_baml(self, val)
+    }
+
+    // ── Allocating / mutating operations (&mut self) ─────────────────────────
+
+    #[inline]
+    pub fn alloc_str(&mut self, s: &str) -> Root<'s, Str> {
+        let mut out = __glue::RawVal::NULL;
+        unsafe {
+            ffi::baml_native_rt_alloc_string(self.ctx, s.as_ptr(), s.len(), &raw mut out);
+        }
+        self.push_raw(out)
+    }
+
+    #[inline]
+    pub fn alloc_bytes(&mut self, bytes: &[u8]) -> Root<'s, Bytes> {
+        let mut out = __glue::RawVal::NULL;
+        unsafe {
+            ffi::baml_native_rt_alloc_bytes(self.ctx, bytes.as_ptr(), bytes.len(), &raw mut out);
+        }
+        self.push_raw(out)
+    }
+
+    #[inline]
+    pub fn alloc_bigint(&mut self, signed_le_bytes: &[u8]) -> Root<'s, Bigint> {
+        let mut out = __glue::RawVal::NULL;
+        unsafe {
+            ffi::baml_native_rt_alloc_bigint(
+                self.ctx,
+                signed_le_bytes.as_ptr(),
+                signed_le_bytes.len(),
+                &raw mut out,
+            );
+        }
+        self.push_raw(out)
+    }
+
+    #[inline]
+    pub fn alloc_owned<T: ToBaml>(&mut self, val: T) -> Root<'s, T::Marker> {
+        val.to_baml(self)
+    }
+
+    #[inline]
+    pub fn alloc_null(&mut self) -> Root<'s, Any> {
+        self.push_raw(__glue::RawVal::NULL)
+    }
+
+    #[inline]
+    pub fn alloc_bool(&mut self, b: bool) -> Root<'s, Any> {
+        self.push_raw(__glue::RawVal::boolean(b))
+    }
+
+    #[inline]
+    pub fn alloc_int(&mut self, i: i64) -> Root<'s, Any> {
+        self.push_raw(__glue::RawVal::int(i))
+    }
+
+    #[inline]
+    pub fn alloc_float(&mut self, f: f64) -> Root<'s, Any> {
+        self.push_raw(__glue::RawVal::float(f))
+    }
+
+    #[inline]
+    pub fn alloc_tuple(&mut self, elems: &[&Root<'s, Any>]) -> Root<'s, Any> {
+        let raws: Vec<__glue::RawVal> = elems.iter().map(|r| self.get_root_raw(r)).collect();
+        let mut out = __glue::RawVal::NULL;
+        unsafe {
+            ffi::baml_native_rt_alloc_tuple(self.ctx, raws.as_ptr(), raws.len(), &raw mut out);
+        }
+        self.push_raw(out)
+    }
+
+    #[inline]
+    pub fn array_builder<M: ?Sized>(&mut self, cap: usize) -> ArrayBuilder<'s, M> {
+        let mut out = __glue::RawVal::NULL;
+        unsafe { ffi::baml_native_rt_array_new(self.ctx, cap, &raw mut out) };
+        let slot = unsafe { ffi::baml_native_rt_push_root(self.ctx, &raw const out) };
+        ArrayBuilder {
+            slot,
+            _marker: PhantomData,
+        }
+    }
+
+    #[inline]
+    pub fn map_builder<K: ?Sized, V: ?Sized>(&mut self, cap: usize) -> MapBuilder<'s, K, V> {
+        let mut out = __glue::RawVal::NULL;
+        unsafe { ffi::baml_native_rt_map_new(self.ctx, cap, &raw mut out) };
+        let slot = unsafe { ffi::baml_native_rt_push_root(self.ctx, &raw const out) };
+        MapBuilder {
+            slot,
+            _marker: PhantomData,
+        }
+    }
+
+    /// Detaches the current worker into `SAFEPOINT_IN_NATIVE` for blocking or
+    /// CPU-heavy work so concurrent Stop-The-World GC can proceed without
+    /// waiting (`NB-86`). Re-enters `RUNNING` unconditionally on return/unwind.
+    #[inline]
+    pub fn detach<R>(&mut self, f: impl FnOnce() -> R) -> R {
+        let _guard = unsafe { __glue::NativeGuard::enter(self.ctx) };
+        f()
+    }
+
+    /// Runs `f` in a nested GC root scope, preserving only the returned root in
+    /// the outer scope (`NB-92`).
+    #[inline]
+    pub fn scoped<M: ?Sized>(
+        &mut self,
+        f: impl for<'sub> FnOnce(&mut Gc<'sub>) -> Root<'sub, M>,
+    ) -> Root<'s, M> {
+        let null = __glue::RawVal::NULL;
+        let out_slot = unsafe { ffi::baml_native_rt_push_root(self.ctx, &raw const null) };
+        let sub_mark = unsafe { ffi::baml_native_rt_root_mark(self.ctx) };
+        let mut sub = Gc {
+            ctx: self.ctx,
+            mark: sub_mark,
+            _inv: PhantomData,
+        };
+        let res = f(&mut sub);
+        let mut val = __glue::RawVal::NULL;
+        unsafe { ffi::baml_native_rt_get_root(self.ctx, res.slot, &raw mut val) };
+        drop(sub);
+        unsafe { ffi::baml_native_rt_set_root(self.ctx, out_slot, &raw const val) };
+        Root::from_slot(out_slot)
+    }
+
+    /// Fallible variant of [`Gc::scoped`]: preserves the returned `Ok` root in
+    /// the outer scope and reclaims all temporary roots on both `Ok` and `Err`.
+    #[inline]
+    pub fn try_scoped<M: ?Sized, E>(
+        &mut self,
+        f: impl for<'sub> FnOnce(&mut Gc<'sub>) -> Result<Root<'sub, M>, E>,
+    ) -> Result<Root<'s, M>, E> {
+        let null = __glue::RawVal::NULL;
+        let out_slot = unsafe { ffi::baml_native_rt_push_root(self.ctx, &raw const null) };
+        let sub_mark = unsafe { ffi::baml_native_rt_root_mark(self.ctx) };
+        let mut sub = Gc {
+            ctx: self.ctx,
+            mark: sub_mark,
+            _inv: PhantomData,
+        };
+        match f(&mut sub) {
+            Ok(root) => {
+                let mut val = __glue::RawVal::NULL;
+                unsafe { ffi::baml_native_rt_get_root(self.ctx, root.slot, &raw mut val) };
+                drop(sub);
+                unsafe { ffi::baml_native_rt_set_root(self.ctx, out_slot, &raw const val) };
+                Ok(Root::from_slot(out_slot))
+            }
+            Err(err) => {
+                drop(sub);
+                unsafe { ffi::baml_native_rt_pop_roots_to(self.ctx, out_slot) };
+                Err(err)
+            }
+        }
+    }
+
+    /// Runs fallible work in a nested GC root scope and reclaims every
+    /// temporary root on exit (`NB-92`). Ideal with [`ArrayBuilder`]/[`MapBuilder`].
+    #[inline]
+    pub fn try_scoped_unit<E>(
+        &mut self,
+        f: impl for<'sub> FnOnce(&mut Gc<'sub>) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let sub_mark = unsafe { ffi::baml_native_rt_root_mark(self.ctx) };
+        let mut sub = Gc {
+            ctx: self.ctx,
+            mark: sub_mark,
+            _inv: PhantomData,
+        };
+        f(&mut sub)
+    }
+}
+
+// ── Async GC Context, AsyncRoot, AsyncType, AsyncGc ──────────────────────────
+
+struct ExitNativeGuard {
+    ctx: *mut BamlCtx,
+}
+
+impl ExitNativeGuard {
+    #[inline]
+    fn enter(ctx: *mut BamlCtx) -> Self {
+        unsafe { ffi::baml_native_rt_exit_native(ctx) };
+        Self { ctx }
+    }
+}
+
+impl Drop for ExitNativeGuard {
+    #[inline]
+    fn drop(&mut self) {
+        if !self.ctx.is_null() {
+            unsafe { ffi::baml_native_rt_enter_native(self.ctx) };
+        }
+    }
+}
+
+/// Async GC context (`//rust:gc` + `//rust:async`).
+///
+/// `Send`, `!Sync`, and invariant in `'s`. Async bodies execute in
+/// `SAFEPOINT_IN_NATIVE` and enter `RUNNING` exclusively through synchronous
+/// [`AsyncCx::with_gc`] closures (`NB-82`, `NB-85`).
+pub struct AsyncCx<'s> {
+    op_ptr: usize,
+    _inv: PhantomData<(Cell<()>, InvariantLifetime<'s>)>,
+}
+
+/// Task-owned GC root surviving `.await` points and work-stealing (`Send + Sync`).
+pub struct AsyncRoot<'s, M: ?Sized> {
+    slot: u32,
+    _marker: PhantomData<(&'s (), MarkerFn<M>)>,
+}
+
+impl<'s, M: ?Sized> AsyncRoot<'s, M> {
+    #[inline]
+    pub(crate) const fn from_slot(slot: u32) -> Self {
+        Self {
+            slot,
+            _marker: PhantomData,
+        }
+    }
+
+    /// Zero-cost type-erasure to `AsyncRoot<'s, Any>` reusing the same slot.
+    #[inline]
+    pub const fn into_any(self) -> AsyncRoot<'s, Any> {
+        AsyncRoot {
+            slot: self.slot,
+            _marker: PhantomData,
+        }
+    }
+}
+
+impl<M: ?Sized> std::fmt::Debug for AsyncRoot<'_, M> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AsyncRoot")
+            .field("slot", &self.slot)
+            .finish()
+    }
+}
+
+/// Synchronous GC handle yielded inside [`AsyncCx::with_gc`].
+///
+/// `!Send + !Sync`, `DerefMut<Target = Gc<'gc>>`.
+pub struct AsyncGc<'s, 'gc> {
+    gc: Gc<'gc>,
+    op_ptr: *mut c_void,
+    _brand: PhantomData<fn(&'s ()) -> &'s ()>,
+}
+
+impl<'gc> Deref for AsyncGc<'_, 'gc> {
+    type Target = Gc<'gc>;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.gc
+    }
+}
+
+impl DerefMut for AsyncGc<'_, '_> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.gc
+    }
+}
+
+impl<'gc> AsMut<Gc<'gc>> for AsyncGc<'_, 'gc> {
+    #[inline]
+    fn as_mut(&mut self) -> &mut Gc<'gc> {
+        &mut self.gc
+    }
+}
+
+impl<'s> AsyncCx<'s> {
+    /// Transitions the active polling worker from `IN_NATIVE` to `RUNNING`,
+    /// invokes `f` with a `!Send` [`AsyncGc<'s, 'gc>`], pops all local `'gc`
+    /// roots, and restores `IN_NATIVE` unconditionally on return or unwind.
+    #[inline]
+    pub fn with_gc<R>(&mut self, f: impl for<'gc> FnOnce(&mut AsyncGc<'s, 'gc>) -> R) -> R {
+        let ctx = CURRENT_POLL_CTX.with(Cell::get);
+        assert!(
+            !ctx.is_null(),
+            "AsyncCx::with_gc called outside an active BAML worker poll"
+        );
+        // Drop order: `agc` drops FIRST (pops local roots in RUNNING),
+        // then `_reenter_native` drops SECOND (re-enters IN_NATIVE).
+        let _reenter_native = ExitNativeGuard::enter(ctx);
         let mark = unsafe { ffi::baml_native_rt_root_mark(ctx) };
-        let mut slots = Vec::with_capacity(self.len());
-        for item in self {
-            let v = item.to_raw(ctx);
-            slots.push(unsafe { ffi::baml_native_rt_push_root(ctx, &raw const v) });
-        }
-        let mut raws = Vec::with_capacity(slots.len());
-        for slot in slots {
-            let mut v = RawVal::NULL;
-            unsafe { ffi::baml_native_rt_get_root(ctx, slot, &raw mut v) };
-            raws.push(v);
-        }
-        let mut out = RawVal::NULL;
-        unsafe {
-            ffi::baml_native_rt_alloc_array(ctx, raws.as_ptr(), raws.len(), &raw mut out);
-            ffi::baml_native_rt_pop_roots_to(ctx, mark);
-        }
+        let mut agc = AsyncGc {
+            gc: Gc {
+                ctx,
+                mark,
+                _inv: PhantomData,
+            },
+            op_ptr: self.op_ptr as *mut c_void,
+            _brand: PhantomData,
+        };
+        f(&mut agc)
+    }
+}
+
+impl<'s, 'gc> AsyncGc<'s, 'gc> {
+    #[inline]
+    fn get_async_raw<M: ?Sized>(&self, root: &AsyncRoot<'s, M>) -> __glue::RawVal {
+        let mut out = __glue::RawVal::NULL;
+        unsafe { ffi::baml_native_rt_async_root_get(self.op_ptr, root.slot, &raw mut out) };
         out
     }
-}
-impl<T: ToRawVal> IntoThrownRawVal for Vec<T> {
+
     #[inline]
-    fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
-        (self.to_raw(ctx), false)
+    pub fn borrow<'a, M: ?Sized>(&'a self, root: &AsyncRoot<'s, M>) -> Ref<'a, M> {
+        Ref::from_raw(self.get_async_raw(root))
     }
-}
 
-impl<A: FromRawVal> FromRawVal for (A,) {
-    fn from_raw(ctx: *mut BamlCtx, raw: RawVal) -> Self {
-        let e0 = __glue::tuple_get(raw, 0);
-        (A::from_raw(ctx, e0),)
+    #[inline]
+    pub fn str<'a>(&'a self, root: &AsyncRoot<'s, Str>) -> &'a str {
+        unsafe { __glue::borrow_str(self.get_async_raw(root)) }
     }
-}
-impl<A: ToRawVal> ToRawVal for (A,) {
-    fn to_raw(self, ctx: *mut BamlCtx) -> RawVal {
-        let e0 = self.0.to_raw(ctx);
-        let elems = [e0];
-        let mut out = RawVal::NULL;
-        unsafe { ffi::baml_native_rt_alloc_tuple(ctx, elems.as_ptr(), elems.len(), &raw mut out) };
-        out
-    }
-}
 
-impl<A: FromRawVal, B: FromRawVal> FromRawVal for (A, B) {
-    fn from_raw(ctx: *mut BamlCtx, raw: RawVal) -> Self {
-        let e0 = __glue::tuple_get(raw, 0);
-        let e1 = __glue::tuple_get(raw, 1);
-        (A::from_raw(ctx, e0), B::from_raw(ctx, e1))
+    #[inline]
+    pub fn bytes(&self, root: &AsyncRoot<'s, Bytes>) -> BytesLease {
+        unsafe { __glue::borrow_bytes(self.get_async_raw(root)) }
     }
-}
-impl<A: ToRawVal, B: ToRawVal> ToRawVal for (A, B) {
-    fn to_raw(self, ctx: *mut BamlCtx) -> RawVal {
-        let mark = unsafe { ffi::baml_native_rt_root_mark(ctx) };
-        let v0 = self.0.to_raw(ctx);
-        let s0 = unsafe { ffi::baml_native_rt_push_root(ctx, &raw const v0) };
-        let v1 = self.1.to_raw(ctx);
-        let s1 = unsafe { ffi::baml_native_rt_push_root(ctx, &raw const v1) };
-        let mut r0 = RawVal::NULL;
-        let mut r1 = RawVal::NULL;
-        unsafe {
-            ffi::baml_native_rt_get_root(ctx, s0, &raw mut r0);
-            ffi::baml_native_rt_get_root(ctx, s1, &raw mut r1);
+
+    #[inline]
+    pub fn bigint_le_bytes(&self, root: &AsyncRoot<'s, Bigint>) -> Vec<u8> {
+        unsafe { __glue::read_bigint_le_bytes(self.get_async_raw(root)) }
+    }
+
+    #[inline]
+    pub fn rust_ref<'a, T: RustClassBacking>(&'a self, root: &AsyncRoot<'s, T::Marker>) -> &'a T {
+        unsafe { __glue::borrow_rust_class::<T>(self.get_async_raw(root)) }
+    }
+
+    #[inline]
+    pub fn rust_arc<T: RustClassBacking>(&self, root: &AsyncRoot<'s, T::Marker>) -> Arc<T> {
+        unsafe { __glue::share_rust_class::<T>(self.get_async_raw(root)) }
+    }
+
+    #[inline]
+    pub fn to_owned<T: FromBaml>(&self, root: &AsyncRoot<'s, T::Marker>) -> T {
+        T::from_baml(&self.gc, self.borrow(root))
+    }
+
+    #[inline]
+    pub fn type_handle(&self, ty: &AsyncType<'s>) -> Type<'gc> {
+        let mut out = __glue::RawVal::NULL;
+        unsafe { ffi::baml_native_rt_async_root_get(self.op_ptr, ty.slot, &raw mut out) };
+        Type {
+            raw: out,
+            _marker: PhantomData,
         }
-        let elems = [r0, r1];
-        let mut out = RawVal::NULL;
-        unsafe {
-            ffi::baml_native_rt_alloc_tuple(ctx, elems.as_ptr(), elems.len(), &raw mut out);
-            ffi::baml_native_rt_pop_roots_to(ctx, mark);
-        }
-        out
     }
-}
-impl<A: ToRawVal> IntoThrownRawVal for (A,) {
+
+    /// Copies an [`AsyncRoot`] into a local `'gc` [`Root`] (for passing into
+    /// sync `Class::alloc` builders inside `with_gc`).
     #[inline]
-    fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
-        (self.to_raw(ctx), false)
+    pub fn local<M: ?Sized>(&mut self, root: &AsyncRoot<'s, M>) -> Root<'gc, M> {
+        let raw = self.get_async_raw(root);
+        self.gc.push_raw(raw)
     }
-}
-impl<A: ToRawVal, B: ToRawVal> IntoThrownRawVal for (A, B) {
+
+    /// Promotes a local `'gc` [`Root`] into a task-owned [`AsyncRoot`] that
+    /// survives across `.await` points and STW GC.
     #[inline]
-    fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
-        (self.to_raw(ctx), false)
+    #[allow(clippy::needless_pass_by_value)]
+    pub fn promote<M: ?Sized>(&mut self, local: Root<'gc, M>) -> AsyncRoot<'s, M> {
+        let raw = self.gc.get_root_raw(&local);
+        let slot = unsafe { ffi::baml_native_rt_async_root_push(self.op_ptr, &raw const raw) };
+        AsyncRoot::from_slot(slot)
+    }
+
+    /// Allocates an owned Rust value onto the BAML heap and promotes it to an [`AsyncRoot`].
+    #[inline]
+    pub fn alloc_async<T: ToBaml>(&mut self, val: T) -> AsyncRoot<'s, T::Marker> {
+        let local = self.gc.alloc_owned(val);
+        self.promote(local)
+    }
+
+    #[inline]
+    pub fn alloc_async_str(&mut self, s: &str) -> AsyncRoot<'s, Str> {
+        let local = self.gc.alloc_str(s);
+        self.promote(local)
+    }
+
+    #[inline]
+    pub fn alloc_async_bytes(&mut self, bytes: &[u8]) -> AsyncRoot<'s, Bytes> {
+        let local = self.gc.alloc_bytes(bytes);
+        self.promote(local)
     }
 }
 
-impl<M: ?Sized> ToRawVal for Root<'_, M> {
-    #[inline]
-    fn to_raw(self, ctx: *mut BamlCtx) -> RawVal {
-        let mut out = RawVal::NULL;
-        unsafe { ffi::baml_native_rt_get_root(ctx, self.slot, &raw mut out) };
-        out
-    }
+/// Runtime type handle (passed for generic type parameters under sync `//rust:gc`).
+/// `!Send + !Sync` to stay bound to the active sync GC scope `'s`.
+#[derive(Clone, Copy, Debug)]
+pub struct Type<'s> {
+    raw: __glue::RawVal,
+    _marker: PhantomData<(&'s (), *mut ())>,
 }
 
-impl<M: ?Sized> IntoThrownRawVal for Root<'_, M> {
-    #[inline]
-    fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
-        (self.to_raw(ctx), false)
-    }
+/// Task-rooted runtime type handle for `//rust:gc + //rust:async` (`Send + Sync`).
+#[derive(Clone, Copy, Debug)]
+pub struct AsyncType<'s> {
+    slot: u32,
+    _marker: PhantomData<&'s ()>,
 }
 
-impl ToRawVal for Type<'_> {
-    #[inline]
-    fn to_raw(self, _ctx: *mut BamlCtx) -> RawVal {
-        self.raw
+/// Dynamic thrown value for sync `//rust:gc` (`throws E` / `throws unknown`).
+#[derive(Debug)]
+pub struct Thrown<'s>(pub Root<'s, Any>);
+
+/// Dynamic thrown value for async `//rust:gc + //rust:async` (`Send + Sync`).
+#[derive(Debug)]
+pub struct AsyncThrown<'s>(pub AsyncRoot<'s, Any>);
+
+/// Returns the process CLI `argv` snapshot configured by the BAML runtime
+/// (falling back to `std::env::args()` when no override is installed).
+pub fn runtime_argv() -> Vec<String> {
+    unsafe extern "C" fn push_arg(out: *mut c_void, ptr: *const u8, len: usize) {
+        let vec = unsafe { &mut *out.cast::<Vec<String>>() };
+        let bytes = if ptr.is_null() || len == 0 {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(ptr, len) }
+        };
+        vec.push(String::from_utf8_lossy(bytes).into_owned());
     }
+    let mut out: Vec<String> = Vec::new();
+    unsafe {
+        ffi::baml_native_rt_argv_visit((&raw mut out).cast::<c_void>(), push_arg);
+    }
+    out
 }
 
-impl IntoThrownRawVal for Thrown<'_> {
-    #[inline]
-    fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
-        (self.0.to_raw(ctx), false)
-    }
-}
+// ── Static Send/Sync Compile-Time Assertions ─────────────────────────────────
+
+const _: fn() = || {
+    fn assert_send<T: Send>() {}
+    fn assert_sync<T: Sync>() {}
+    fn assert_send_sync_static<T: Send + Sync + 'static>() {}
+
+    assert_send_sync_static::<BytesLease>();
+    assert_send_sync_static::<SmallStr>();
+    assert_send::<AsyncCx<'_>>();
+    assert_send::<AsyncRoot<'_, Str>>();
+    assert_sync::<AsyncRoot<'_, Str>>();
+    assert_send::<AsyncType<'_>>();
+    assert_sync::<AsyncType<'_>>();
+    assert_send::<AsyncThrown<'_>>();
+    assert_sync::<AsyncThrown<'_>>();
+};
 
 // ── External C-ABI Symbols Exported by `bex2_runtime` ────────────────────────
 
@@ -1539,11 +1170,11 @@ impl IntoThrownRawVal for Thrown<'_> {
 mod ffi {
     use std::ffi::c_void;
 
-    use super::{BamlCtx, RawVal};
+    use super::{__glue::RawVal, BamlCtx};
 
     pub(crate) type NativeAsyncPollFn = unsafe extern "C" fn(
         fut_ptr: *mut c_void,
-        waker_cx: *mut c_void,
+        waker_data: *const c_void,
         ctx: *mut BamlCtx,
         out_val: *mut RawVal,
     ) -> u64;
@@ -1551,6 +1182,9 @@ mod ffi {
     pub(crate) type NativeAsyncDropFn = unsafe extern "C" fn(fut_ptr: *mut c_void);
 
     unsafe extern "C" {
+        /// Link-time BEP-092 ABI fingerprint symbol (`NB-76`).
+        pub(crate) static baml_abi_v5_9f3c7a1d: u8;
+
         pub(crate) fn baml_native_rt_alloc_string(
             ctx: *mut BamlCtx,
             ptr: *const u8,
@@ -1579,12 +1213,25 @@ mod ffi {
             len: usize,
             out: *mut RawVal,
         );
+        pub(crate) fn baml_native_rt_array_new(ctx: *mut BamlCtx, cap: usize, out: *mut RawVal);
+        pub(crate) fn baml_native_rt_array_push(
+            ctx: *mut BamlCtx,
+            arr_slot: usize,
+            elem: *const RawVal,
+        );
         pub(crate) fn baml_native_rt_alloc_map(
             ctx: *mut BamlCtx,
             keys: *const RawVal,
             vals: *const RawVal,
             len: usize,
             out: *mut RawVal,
+        );
+        pub(crate) fn baml_native_rt_map_new(ctx: *mut BamlCtx, cap: usize, out: *mut RawVal);
+        pub(crate) fn baml_native_rt_map_set(
+            ctx: *mut BamlCtx,
+            map_slot: usize,
+            key: *const RawVal,
+            val: *const RawVal,
         );
         pub(crate) fn baml_native_rt_alloc_tuple(
             ctx: *mut BamlCtx,
@@ -1609,12 +1256,14 @@ mod ffi {
         pub(crate) fn baml_native_rt_root_mark(ctx: *mut BamlCtx) -> usize;
         pub(crate) fn baml_native_rt_push_root(ctx: *mut BamlCtx, val: *const RawVal) -> usize;
         pub(crate) fn baml_native_rt_get_root(ctx: *mut BamlCtx, slot: usize, out: *mut RawVal);
+        pub(crate) fn baml_native_rt_set_root(ctx: *mut BamlCtx, slot: usize, val: *const RawVal);
         pub(crate) fn baml_native_rt_pop_roots_to(ctx: *mut BamlCtx, mark: usize);
         pub(crate) fn baml_native_rt_set_exception(
             ctx: *mut BamlCtx,
             val: *const RawVal,
             is_panic: bool,
         );
+        pub(crate) fn baml_native_rt_throw_panic(ctx: *mut BamlCtx, ptr: *const u8, len: usize);
         pub(crate) fn baml_native_rt_enter_native(ctx: *mut BamlCtx);
         pub(crate) fn baml_native_rt_exit_native(ctx: *mut BamlCtx);
         pub(crate) fn baml_native_rt_async_start(
@@ -1623,10 +1272,25 @@ mod ffi {
             poll_fn: NativeAsyncPollFn,
             drop_fn: NativeAsyncDropFn,
         ) -> *mut c_void;
+        pub(crate) fn baml_native_rt_async_set_fut(op_ptr: *mut c_void, fut_ptr: *mut c_void);
+        pub(crate) fn baml_native_rt_async_drop(op_ptr: *mut c_void);
+        pub(crate) fn baml_native_rt_async_root_push(
+            op_ptr: *mut c_void,
+            val: *const RawVal,
+        ) -> u32;
+        pub(crate) fn baml_native_rt_async_root_get(
+            op_ptr: *mut c_void,
+            slot: u32,
+            out: *mut RawVal,
+        );
+        pub(crate) fn baml_native_rt_waker_clone(data: *const c_void) -> *const c_void;
+        pub(crate) fn baml_native_rt_waker_wake(data: *const c_void);
+        pub(crate) fn baml_native_rt_waker_wake_by_ref(data: *const c_void);
+        pub(crate) fn baml_native_rt_waker_drop(data: *const c_void);
     }
 }
 
-// ── Hidden glue helpers called by generated `baml_glue_<pkg>_<crate>` & bindings ─
+// ── Hidden Glue Helpers Called by Generated Code & Workspace Reflection ──────
 
 #[doc(hidden)]
 #[allow(clippy::cast_ptr_alignment)]
@@ -1638,18 +1302,29 @@ pub mod __glue {
     };
 
     use bex2_heap_types::{
-        ArrayObject, ArrayStorageObject, BigIntObject, BytesObject, EnumObject, EnumVariantObject,
-        InstanceObject, MapEntriesObject, MapObject, MapRecord, Object, ObjectHeader, ObjectLayout,
-        RustInstanceObject, RustPayloadVTable, SharedValue, SmolStringObject, StringObject,
-        StringSliceObject, TAG_TRUNC_ENUM, ThinPtr, TombstoneObject, TruncatedTypeTag, TupleObject,
-        TupleSlot, arc_payload_vtable, atomic_load_u128_relaxed,
+        ArrayObject, ArrayStorageObject, BigIntObject, BytesObject, ClassObject, EnumObject,
+        EnumVariantObject, InstanceObject, LangPackage, MapEntriesObject, MapObject, MapRecord,
+        Object, ObjectHeader, ObjectLayout, PackageKind, RustInstanceObject, RustPayloadVTable,
+        SharedValue, SmolStringObject, StringObject, StringSliceObject, TAG_TRUNC_ENUM, ThinPtr,
+        TombstoneObject, TruncatedTypeTag, TupleObject, TupleSlot, TypeObject, arc_payload_vtable,
+        atomic_load_u128_relaxed,
     };
 
     use super::{
-        ASYNC_ENTRY_MARK, Arc, AsyncScope, BamlCtx, BytesLease, Cell, Context, FromRawVal, Future,
-        IntoThrownRawVal, PhantomData, Pin, Poll, PollCtxGuard, RawVal, Root, Scope, ToRawVal,
-        Type, TypeId, c_void, ffi,
+        Any, Arc, Array, AsyncCx, AsyncRoot, AsyncThrown, AsyncType, BamlCtx, BigInt, Bigint,
+        Bytes, BytesLease, Context, Future, Infallible, ManuallyDrop, PhantomData, Pin, Poll,
+        PollCtxGuard, RawWaker, RawWakerVTable, Ref, Root, RustClassBacking, SmallStr, Str, Thrown,
+        Type, TypeId, Waker, c_void, ffi,
     };
+
+    /// 16-byte C-ABI value slot (`bex2_heap_types::Value`), hidden from safe public API.
+    pub type RawVal = bex2_heap_types::Value;
+
+    /// Byte offset of `MutatorHeader::card_table_bias` inside `OSWorker` (`*mut BamlCtx`).
+    /// SYNC: must match `bex2_abi::OS_WORKER_CARD_TABLE_BIAS_OFFSET` (verified in `bex2_runtime/tests/runtime_tests.rs`).
+    pub const CARD_TABLE_BIAS_OFFSET: usize = 32;
+
+    pub use bex2_heap_types::{CARD_DIRTY, CARD_SHIFT, dirty_card_atomic};
 
     macro_rules! tail_offset_of {
         ($ty:ty, $field:ident) => {{
@@ -1675,6 +1350,591 @@ pub mod __glue {
     #[cfg(test)]
     pub(crate) const RUST_INSTANCE_SLOTS_OFFSET: usize = tail_offset_of!(RustInstanceObject, slots);
 
+    const ASYNC_DONE: u64 = 0;
+    const ASYNC_WAIT: u64 = 1;
+    const ASYNC_THREW: u64 = 2;
+
+    /// Forces a link-time reference to `baml_abi_v5_9f3c7a1d` (`NB-76`).
+    #[inline]
+    pub fn verify_abi_link() {
+        let _ = std::hint::black_box(&raw const ffi::baml_abi_v5_9f3c7a1d);
+    }
+
+    // ── Internal Unsafe Marshaling Traits ────────────────────────────────────
+
+    pub trait __BamlCtxMarker {
+        fn as_baml_ctx_ptr(ptr: *mut Self) -> *mut BamlCtx;
+    }
+
+    impl __BamlCtxMarker for BamlCtx {
+        #[inline]
+        fn as_baml_ctx_ptr(ptr: *mut Self) -> *mut BamlCtx {
+            ptr
+        }
+    }
+
+    /// Associates an owned Rust type with its safe `ToBaml` marker type.
+    pub trait __BamlOwned {
+        type Marker: ?Sized;
+    }
+
+    /// Associates an owned Rust type with its safe `FromBaml` marker type.
+    pub trait __BamlFromOwned {
+        type Marker: ?Sized;
+    }
+
+    pub unsafe trait __FromRawVal: Sized {
+        unsafe fn from_raw(ctx: *mut BamlCtx, raw: RawVal) -> Self;
+    }
+
+    pub unsafe trait __ToRawVal<C: __BamlCtxMarker = BamlCtx> {
+        unsafe fn to_raw(self, ctx: *mut C) -> RawVal;
+    }
+
+    pub unsafe trait __IntoThrownRawVal<C: __BamlCtxMarker = BamlCtx> {
+        unsafe fn into_thrown_raw(self, ctx: *mut C) -> (RawVal, bool);
+    }
+
+    pub unsafe trait __AsyncToRawVal {
+        unsafe fn async_to_raw(self, ctx: *mut BamlCtx, op_ptr: *mut c_void) -> RawVal;
+    }
+
+    pub unsafe trait __AsyncIntoThrownRawVal {
+        unsafe fn async_into_thrown_raw(
+            self,
+            ctx: *mut BamlCtx,
+            op_ptr: *mut c_void,
+        ) -> (RawVal, bool);
+    }
+
+    // ── Primitive / Std Impl Blocks for Internal Traits ──────────────────────
+
+    impl __BamlOwned for i64 {
+        type Marker = i64;
+    }
+    impl __BamlFromOwned for i64 {
+        type Marker = i64;
+    }
+    unsafe impl __FromRawVal for i64 {
+        #[inline]
+        unsafe fn from_raw(_ctx: *mut BamlCtx, raw: RawVal) -> Self {
+            raw.as_int()
+                .expect("BEP-092 type mismatch: expected BAML int")
+        }
+    }
+    unsafe impl __ToRawVal for i64 {
+        #[inline]
+        unsafe fn to_raw(self, _ctx: *mut BamlCtx) -> RawVal {
+            RawVal::int(self)
+        }
+    }
+    unsafe impl __IntoThrownRawVal for i64 {
+        #[inline]
+        unsafe fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
+            (unsafe { self.to_raw(ctx) }, false)
+        }
+    }
+    unsafe impl __AsyncToRawVal for i64 {
+        #[inline]
+        unsafe fn async_to_raw(self, ctx: *mut BamlCtx, _op_ptr: *mut c_void) -> RawVal {
+            unsafe { self.to_raw(ctx) }
+        }
+    }
+    unsafe impl __AsyncIntoThrownRawVal for i64 {
+        #[inline]
+        unsafe fn async_into_thrown_raw(
+            self,
+            ctx: *mut BamlCtx,
+            _op_ptr: *mut c_void,
+        ) -> (RawVal, bool) {
+            (unsafe { self.to_raw(ctx) }, false)
+        }
+    }
+
+    impl __BamlOwned for f64 {
+        type Marker = f64;
+    }
+    impl __BamlFromOwned for f64 {
+        type Marker = f64;
+    }
+    unsafe impl __FromRawVal for f64 {
+        #[inline]
+        unsafe fn from_raw(_ctx: *mut BamlCtx, raw: RawVal) -> Self {
+            raw.as_float()
+                .expect("BEP-092 type mismatch: expected BAML float")
+        }
+    }
+    unsafe impl __ToRawVal for f64 {
+        #[inline]
+        unsafe fn to_raw(self, _ctx: *mut BamlCtx) -> RawVal {
+            RawVal::float(self)
+        }
+    }
+    unsafe impl __IntoThrownRawVal for f64 {
+        #[inline]
+        unsafe fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
+            (unsafe { self.to_raw(ctx) }, false)
+        }
+    }
+    unsafe impl __AsyncToRawVal for f64 {
+        #[inline]
+        unsafe fn async_to_raw(self, ctx: *mut BamlCtx, _op_ptr: *mut c_void) -> RawVal {
+            unsafe { self.to_raw(ctx) }
+        }
+    }
+    unsafe impl __AsyncIntoThrownRawVal for f64 {
+        #[inline]
+        unsafe fn async_into_thrown_raw(
+            self,
+            ctx: *mut BamlCtx,
+            _op_ptr: *mut c_void,
+        ) -> (RawVal, bool) {
+            (unsafe { self.to_raw(ctx) }, false)
+        }
+    }
+
+    impl __BamlOwned for bool {
+        type Marker = bool;
+    }
+    impl __BamlFromOwned for bool {
+        type Marker = bool;
+    }
+    unsafe impl __FromRawVal for bool {
+        #[inline]
+        unsafe fn from_raw(_ctx: *mut BamlCtx, raw: RawVal) -> Self {
+            raw.as_boolean()
+                .expect("BEP-092 type mismatch: expected BAML bool")
+        }
+    }
+    unsafe impl __ToRawVal for bool {
+        #[inline]
+        unsafe fn to_raw(self, _ctx: *mut BamlCtx) -> RawVal {
+            RawVal::boolean(self)
+        }
+    }
+    unsafe impl __IntoThrownRawVal for bool {
+        #[inline]
+        unsafe fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
+            (unsafe { self.to_raw(ctx) }, false)
+        }
+    }
+    unsafe impl __AsyncToRawVal for bool {
+        #[inline]
+        unsafe fn async_to_raw(self, ctx: *mut BamlCtx, _op_ptr: *mut c_void) -> RawVal {
+            unsafe { self.to_raw(ctx) }
+        }
+    }
+    unsafe impl __AsyncIntoThrownRawVal for bool {
+        #[inline]
+        unsafe fn async_into_thrown_raw(
+            self,
+            ctx: *mut BamlCtx,
+            _op_ptr: *mut c_void,
+        ) -> (RawVal, bool) {
+            (unsafe { self.to_raw(ctx) }, false)
+        }
+    }
+
+    impl __BamlOwned for () {
+        type Marker = ();
+    }
+    impl __BamlFromOwned for () {
+        type Marker = ();
+    }
+    unsafe impl __FromRawVal for () {
+        #[inline]
+        unsafe fn from_raw(_ctx: *mut BamlCtx, raw: RawVal) -> Self {
+            assert!(raw.is_null(), "BEP-092 type mismatch: expected BAML null");
+        }
+    }
+    unsafe impl __ToRawVal for () {
+        #[inline]
+        unsafe fn to_raw(self, _ctx: *mut BamlCtx) -> RawVal {
+            RawVal::NULL
+        }
+    }
+    unsafe impl __IntoThrownRawVal for () {
+        #[inline]
+        unsafe fn into_thrown_raw(self, _ctx: *mut BamlCtx) -> (RawVal, bool) {
+            (RawVal::NULL, false)
+        }
+    }
+    unsafe impl __AsyncToRawVal for () {
+        #[inline]
+        unsafe fn async_to_raw(self, _ctx: *mut BamlCtx, _op_ptr: *mut c_void) -> RawVal {
+            RawVal::NULL
+        }
+    }
+    unsafe impl __AsyncIntoThrownRawVal for () {
+        #[inline]
+        unsafe fn async_into_thrown_raw(
+            self,
+            _ctx: *mut BamlCtx,
+            _op_ptr: *mut c_void,
+        ) -> (RawVal, bool) {
+            (RawVal::NULL, false)
+        }
+    }
+
+    unsafe impl __FromRawVal for Infallible {
+        #[inline]
+        unsafe fn from_raw(_ctx: *mut BamlCtx, _raw: RawVal) -> Self {
+            unreachable!("cannot decode a value of type `never`")
+        }
+    }
+    unsafe impl __ToRawVal for Infallible {
+        #[inline]
+        unsafe fn to_raw(self, _ctx: *mut BamlCtx) -> RawVal {
+            match self {}
+        }
+    }
+    unsafe impl __IntoThrownRawVal for Infallible {
+        #[inline]
+        unsafe fn into_thrown_raw(self, _ctx: *mut BamlCtx) -> (RawVal, bool) {
+            match self {}
+        }
+    }
+    unsafe impl __AsyncToRawVal for Infallible {
+        #[inline]
+        unsafe fn async_to_raw(self, _ctx: *mut BamlCtx, _op_ptr: *mut c_void) -> RawVal {
+            match self {}
+        }
+    }
+    unsafe impl __AsyncIntoThrownRawVal for Infallible {
+        #[inline]
+        unsafe fn async_into_thrown_raw(
+            self,
+            _ctx: *mut BamlCtx,
+            _op_ptr: *mut c_void,
+        ) -> (RawVal, bool) {
+            match self {}
+        }
+    }
+
+    impl __BamlOwned for String {
+        type Marker = Str;
+    }
+    impl __BamlFromOwned for String {
+        type Marker = Str;
+    }
+    unsafe impl __FromRawVal for String {
+        #[inline]
+        unsafe fn from_raw(_ctx: *mut BamlCtx, raw: RawVal) -> Self {
+            unsafe { borrow_str(raw) }.to_owned()
+        }
+    }
+    unsafe impl __ToRawVal for String {
+        #[inline]
+        unsafe fn to_raw(self, ctx: *mut BamlCtx) -> RawVal {
+            let mut out = RawVal::NULL;
+            unsafe {
+                ffi::baml_native_rt_alloc_string(ctx, self.as_ptr(), self.len(), &raw mut out);
+            }
+            out
+        }
+    }
+    unsafe impl __IntoThrownRawVal for String {
+        #[inline]
+        unsafe fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
+            (unsafe { self.to_raw(ctx) }, false)
+        }
+    }
+    impl __BamlOwned for &str {
+        type Marker = Str;
+    }
+    unsafe impl __ToRawVal for &str {
+        #[inline]
+        unsafe fn to_raw(self, ctx: *mut BamlCtx) -> RawVal {
+            let mut out = RawVal::NULL;
+            unsafe {
+                ffi::baml_native_rt_alloc_string(ctx, self.as_ptr(), self.len(), &raw mut out);
+            }
+            out
+        }
+    }
+
+    impl __BamlOwned for Vec<u8> {
+        type Marker = Bytes;
+    }
+    impl __BamlFromOwned for Vec<u8> {
+        type Marker = Bytes;
+    }
+    unsafe impl __FromRawVal for Vec<u8> {
+        #[inline]
+        unsafe fn from_raw(_ctx: *mut BamlCtx, raw: RawVal) -> Self {
+            unsafe { borrow_bytes(raw) }.to_vec()
+        }
+    }
+    unsafe impl __ToRawVal for Vec<u8> {
+        #[inline]
+        unsafe fn to_raw(self, ctx: *mut BamlCtx) -> RawVal {
+            let mut out = RawVal::NULL;
+            unsafe {
+                ffi::baml_native_rt_alloc_bytes(ctx, self.as_ptr(), self.len(), &raw mut out);
+            }
+            out
+        }
+    }
+    unsafe impl __IntoThrownRawVal for Vec<u8> {
+        #[inline]
+        unsafe fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
+            (unsafe { self.to_raw(ctx) }, false)
+        }
+    }
+    impl __BamlOwned for &[u8] {
+        type Marker = Bytes;
+    }
+    unsafe impl __ToRawVal for &[u8] {
+        #[inline]
+        unsafe fn to_raw(self, ctx: *mut BamlCtx) -> RawVal {
+            let mut out = RawVal::NULL;
+            unsafe {
+                ffi::baml_native_rt_alloc_bytes(ctx, self.as_ptr(), self.len(), &raw mut out);
+            }
+            out
+        }
+    }
+
+    impl __BamlOwned for BigInt {
+        type Marker = Bigint;
+    }
+    impl __BamlFromOwned for BigInt {
+        type Marker = Bigint;
+    }
+    unsafe impl __FromRawVal for BigInt {
+        #[inline]
+        unsafe fn from_raw(_ctx: *mut BamlCtx, raw: RawVal) -> Self {
+            Self(unsafe { read_bigint_le_bytes(raw) })
+        }
+    }
+    unsafe impl __ToRawVal for BigInt {
+        #[inline]
+        unsafe fn to_raw(self, ctx: *mut BamlCtx) -> RawVal {
+            let mut out = RawVal::NULL;
+            unsafe {
+                ffi::baml_native_rt_alloc_bigint(ctx, self.0.as_ptr(), self.0.len(), &raw mut out);
+            }
+            out
+        }
+    }
+    unsafe impl __IntoThrownRawVal for BigInt {
+        #[inline]
+        unsafe fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
+            (unsafe { self.to_raw(ctx) }, false)
+        }
+    }
+
+    impl<T: __BamlOwned> __BamlOwned for Option<T>
+    where
+        T::Marker: Sized,
+    {
+        type Marker = Option<T::Marker>;
+    }
+    impl<T: __BamlFromOwned> __BamlFromOwned for Option<T>
+    where
+        T::Marker: Sized,
+    {
+        type Marker = Option<T::Marker>;
+    }
+    unsafe impl<T: __FromRawVal> __FromRawVal for Option<T> {
+        #[inline]
+        unsafe fn from_raw(ctx: *mut BamlCtx, raw: RawVal) -> Self {
+            if raw.is_null() {
+                None
+            } else {
+                Some(unsafe { T::from_raw(ctx, raw) })
+            }
+        }
+    }
+    unsafe impl<T: __ToRawVal> __ToRawVal for Option<T> {
+        #[inline]
+        unsafe fn to_raw(self, ctx: *mut BamlCtx) -> RawVal {
+            match self {
+                Some(v) => unsafe { v.to_raw(ctx) },
+                None => RawVal::NULL,
+            }
+        }
+    }
+    unsafe impl<T: __ToRawVal> __IntoThrownRawVal for Option<T> {
+        #[inline]
+        unsafe fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
+            (unsafe { self.to_raw(ctx) }, false)
+        }
+    }
+    unsafe impl<T: __AsyncToRawVal> __AsyncToRawVal for Option<T> {
+        #[inline]
+        unsafe fn async_to_raw(self, ctx: *mut BamlCtx, op_ptr: *mut c_void) -> RawVal {
+            match self {
+                Some(v) => unsafe { v.async_to_raw(ctx, op_ptr) },
+                None => RawVal::NULL,
+            }
+        }
+    }
+    unsafe impl<T: __AsyncToRawVal> __AsyncIntoThrownRawVal for Option<T> {
+        #[inline]
+        unsafe fn async_into_thrown_raw(
+            self,
+            ctx: *mut BamlCtx,
+            op_ptr: *mut c_void,
+        ) -> (RawVal, bool) {
+            (unsafe { self.async_to_raw(ctx, op_ptr) }, false)
+        }
+    }
+
+    impl<T: __BamlOwned> __BamlOwned for Vec<T> {
+        type Marker = Array<T::Marker>;
+    }
+    impl<T: __BamlFromOwned> __BamlFromOwned for Vec<T> {
+        type Marker = Array<T::Marker>;
+    }
+    unsafe impl<T: __FromRawVal> __FromRawVal for Vec<T> {
+        unsafe fn from_raw(ctx: *mut BamlCtx, raw: RawVal) -> Self {
+            unsafe { take_list_with(ctx, raw, |c, r| T::from_raw(c, r)) }
+        }
+    }
+    unsafe impl<T: __ToRawVal> __ToRawVal for Vec<T> {
+        unsafe fn to_raw(self, ctx: *mut BamlCtx) -> RawVal {
+            unsafe { alloc_list_with(ctx, self, |c, v| v.to_raw(c)) }
+        }
+    }
+    unsafe impl<T: __ToRawVal> __IntoThrownRawVal for Vec<T> {
+        #[inline]
+        unsafe fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
+            (unsafe { self.to_raw(ctx) }, false)
+        }
+    }
+
+    unsafe impl<A: __FromRawVal> __FromRawVal for (A,) {
+        unsafe fn from_raw(ctx: *mut BamlCtx, raw: RawVal) -> Self {
+            let e0 = unsafe { tuple_get(raw, 0) };
+            (unsafe { A::from_raw(ctx, e0) },)
+        }
+    }
+    unsafe impl<A: __ToRawVal> __ToRawVal for (A,) {
+        unsafe fn to_raw(self, ctx: *mut BamlCtx) -> RawVal {
+            let e0 = unsafe { self.0.to_raw(ctx) };
+            let elems = [e0];
+            let mut out = RawVal::NULL;
+            unsafe {
+                ffi::baml_native_rt_alloc_tuple(ctx, elems.as_ptr(), elems.len(), &raw mut out);
+            }
+            out
+        }
+    }
+    unsafe impl<A: __ToRawVal> __IntoThrownRawVal for (A,) {
+        #[inline]
+        unsafe fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
+            (unsafe { self.to_raw(ctx) }, false)
+        }
+    }
+
+    unsafe impl<A: __FromRawVal, B: __FromRawVal> __FromRawVal for (A, B) {
+        unsafe fn from_raw(ctx: *mut BamlCtx, raw: RawVal) -> Self {
+            let e0 = unsafe { tuple_get(raw, 0) };
+            let e1 = unsafe { tuple_get(raw, 1) };
+            (unsafe { A::from_raw(ctx, e0) }, unsafe {
+                B::from_raw(ctx, e1)
+            })
+        }
+    }
+    unsafe impl<A: __ToRawVal, B: __ToRawVal> __ToRawVal for (A, B) {
+        unsafe fn to_raw(self, ctx: *mut BamlCtx) -> RawVal {
+            let _root_guard = unsafe { RootMarkGuard::enter(ctx) };
+            let v0 = unsafe { self.0.to_raw(ctx) };
+            let s0 = unsafe { ffi::baml_native_rt_push_root(ctx, &raw const v0) };
+            let v1 = unsafe { self.1.to_raw(ctx) };
+            let s1 = unsafe { ffi::baml_native_rt_push_root(ctx, &raw const v1) };
+            let mut r0 = RawVal::NULL;
+            let mut r1 = RawVal::NULL;
+            unsafe {
+                ffi::baml_native_rt_get_root(ctx, s0, &raw mut r0);
+                ffi::baml_native_rt_get_root(ctx, s1, &raw mut r1);
+            }
+            let elems = [r0, r1];
+            let mut out = RawVal::NULL;
+            unsafe {
+                ffi::baml_native_rt_alloc_tuple(ctx, elems.as_ptr(), elems.len(), &raw mut out);
+            }
+            out
+        }
+    }
+    unsafe impl<A: __ToRawVal, B: __ToRawVal> __IntoThrownRawVal for (A, B) {
+        #[inline]
+        unsafe fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
+            (unsafe { self.to_raw(ctx) }, false)
+        }
+    }
+
+    unsafe impl<M: ?Sized> __ToRawVal for Root<'_, M> {
+        #[inline]
+        unsafe fn to_raw(self, ctx: *mut BamlCtx) -> RawVal {
+            let mut out = RawVal::NULL;
+            unsafe { ffi::baml_native_rt_get_root(ctx, self.slot, &raw mut out) };
+            out
+        }
+    }
+    unsafe impl<M: ?Sized> __IntoThrownRawVal for Root<'_, M> {
+        #[inline]
+        unsafe fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
+            (unsafe { self.to_raw(ctx) }, false)
+        }
+    }
+
+    unsafe impl __ToRawVal for Type<'_> {
+        #[inline]
+        unsafe fn to_raw(self, _ctx: *mut BamlCtx) -> RawVal {
+            self.raw
+        }
+    }
+
+    unsafe impl __IntoThrownRawVal for Thrown<'_> {
+        #[inline]
+        unsafe fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
+            (unsafe { self.0.to_raw(ctx) }, false)
+        }
+    }
+
+    unsafe impl<M: ?Sized> __AsyncToRawVal for AsyncRoot<'_, M> {
+        #[inline]
+        unsafe fn async_to_raw(self, _ctx: *mut BamlCtx, op_ptr: *mut c_void) -> RawVal {
+            let mut out = RawVal::NULL;
+            unsafe { ffi::baml_native_rt_async_root_get(op_ptr, self.slot, &raw mut out) };
+            out
+        }
+    }
+    unsafe impl<M: ?Sized> __AsyncIntoThrownRawVal for AsyncRoot<'_, M> {
+        #[inline]
+        unsafe fn async_into_thrown_raw(
+            self,
+            ctx: *mut BamlCtx,
+            op_ptr: *mut c_void,
+        ) -> (RawVal, bool) {
+            (unsafe { self.async_to_raw(ctx, op_ptr) }, false)
+        }
+    }
+
+    unsafe impl __AsyncToRawVal for AsyncType<'_> {
+        #[inline]
+        unsafe fn async_to_raw(self, _ctx: *mut BamlCtx, op_ptr: *mut c_void) -> RawVal {
+            let mut out = RawVal::NULL;
+            unsafe { ffi::baml_native_rt_async_root_get(op_ptr, self.slot, &raw mut out) };
+            out
+        }
+    }
+
+    unsafe impl __AsyncIntoThrownRawVal for AsyncThrown<'_> {
+        #[inline]
+        unsafe fn async_into_thrown_raw(
+            self,
+            ctx: *mut BamlCtx,
+            op_ptr: *mut c_void,
+        ) -> (RawVal, bool) {
+            (unsafe { self.0.async_to_raw(ctx, op_ptr) }, false)
+        }
+    }
+
+    // ── Low-Level Object Layout & Access Helpers ─────────────────────────────
+
     #[inline]
     fn value_as_raw_ptr(raw: RawVal) -> *mut u8 {
         raw.as_ptr()
@@ -1682,26 +1942,9 @@ pub mod __glue {
     }
 
     #[inline]
-    fn value_layout(raw: RawVal) -> Option<ObjectLayout> {
+    pub fn value_layout(raw: RawVal) -> Option<ObjectLayout> {
         raw.as_ptr()
             .map(|p| unsafe { (*p.addr().as_ptr().cast::<ObjectHeader>()).layout })
-    }
-
-    #[inline]
-    pub(crate) fn value_layout_pub(raw: RawVal) -> Option<ObjectLayout> {
-        value_layout(raw)
-    }
-
-    #[inline]
-    pub(crate) fn borrow_type_object<'a>(raw: RawVal) -> Option<&'a bex2_heap_types::TypeObject> {
-        if value_layout(raw) != Some(ObjectLayout::Type) {
-            return None;
-        }
-        let ptr = value_as_raw_ptr(raw);
-        if ptr.is_null() {
-            return None;
-        }
-        Some(unsafe { &*ptr.cast::<bex2_heap_types::TypeObject>() })
     }
 
     #[inline]
@@ -1737,31 +1980,32 @@ pub mod __glue {
         unsafe { raw.add(BIGINT_LIMBS_OFFSET).cast::<u64>() }
     }
 
-    const ASYNC_DONE: u64 = 0;
-    const ASYNC_WAIT: u64 = 1;
-    const ASYNC_THREW: u64 = 2;
-
     #[inline]
-    pub fn arg(argv: *const RawVal, idx: usize) -> RawVal {
-        if argv.is_null() {
-            RawVal::NULL
-        } else {
-            unsafe { *argv.add(idx) }
-        }
+    pub unsafe fn arg(argv: *const RawVal, idx: usize) -> RawVal {
+        assert!(!argv.is_null(), "BEP-092 null argv pointer");
+        unsafe { *argv.add(idx) }
     }
 
     #[inline]
-    pub fn write_out(out: *mut RawVal, val: RawVal) {
+    pub unsafe fn write_out(out: *mut RawVal, val: RawVal) {
         if !out.is_null() {
             unsafe { *out = val };
         }
     }
 
     #[inline]
-    pub fn borrow_str<'a>(raw: RawVal) -> &'a str {
-        let Some(layout) = value_layout(raw) else {
-            return "";
-        };
+    pub unsafe fn try_borrow_str<'a>(raw: RawVal) -> Option<&'a str> {
+        match value_layout(raw) {
+            Some(ObjectLayout::SmolString | ObjectLayout::String | ObjectLayout::StringSlice) => {
+                Some(unsafe { borrow_str(raw) })
+            }
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub unsafe fn borrow_str<'a>(raw: RawVal) -> &'a str {
+        let layout = value_layout(raw).expect("BEP-092 type mismatch: expected BAML string object");
         let ptr = value_as_raw_ptr(raw);
         match layout {
             ObjectLayout::SmolString => {
@@ -1780,20 +2024,54 @@ pub mod __glue {
                 };
                 let start = obj.offset as usize;
                 let end = start.saturating_add(obj.byte_len as usize);
-                shared.get(start..end).unwrap_or("")
+                shared
+                    .get(start..end)
+                    .expect("invalid StringSliceObject UTF-8 bounds")
             }
-            _ => "",
+            other => panic!("BEP-092 type mismatch: expected BAML string, got {other:?}"),
+        }
+    }
+
+    /// Snapshots a BAML string into a 32-byte `SmallStr` (`NB-86`), safe to
+    /// hold across `IN_NATIVE` / STW GC with zero heap allocation for `SmolString`.
+    #[inline]
+    pub unsafe fn snapshot_small_str(raw: RawVal) -> SmallStr {
+        let layout = value_layout(raw).expect("BEP-092 type mismatch: expected BAML string object");
+        let ptr = value_as_raw_ptr(raw);
+        match layout {
+            ObjectLayout::SmolString => {
+                let obj = unsafe { &*ptr.cast::<SmolStringObject>() };
+                let len = obj.len.min(29);
+                SmallStr(super::SmallStrRepr::Inline { len, buf: obj.text })
+            }
+            ObjectLayout::String => {
+                let obj = unsafe { &*ptr.cast::<StringObject>() };
+                match &obj.text {
+                    Some(shared) => SmallStr(super::SmallStrRepr::Full(shared.clone())),
+                    None => SmallStr::empty(),
+                }
+            }
+            ObjectLayout::StringSlice => {
+                let obj = unsafe { &*ptr.cast::<StringSliceObject>() };
+                match &obj.text {
+                    Some(shared) => SmallStr(super::SmallStrRepr::Slice {
+                        text: shared.clone(),
+                        start: obj.offset,
+                        len: obj.byte_len,
+                    }),
+                    None => SmallStr::empty(),
+                }
+            }
+            other => panic!("BEP-092 type mismatch: expected BAML string, got {other:?}"),
         }
     }
 
     #[inline]
-    pub fn str_char_len(raw: RawVal) -> usize {
-        let Some(layout) = value_layout(raw) else {
-            return 0;
-        };
+    pub unsafe fn str_char_len(raw: RawVal) -> usize {
+        let layout = value_layout(raw).expect("BEP-092 type mismatch: expected BAML string object");
         let ptr = value_as_raw_ptr(raw);
         match layout {
-            ObjectLayout::SmolString => borrow_str(raw).chars().count(),
+            ObjectLayout::SmolString => unsafe { borrow_str(raw) }.chars().count(),
             ObjectLayout::String => {
                 let obj = unsafe { &*ptr.cast::<StringObject>() };
                 if obj.text.is_some() {
@@ -1810,15 +2088,13 @@ pub mod __glue {
                     0
                 }
             }
-            _ => 0,
+            other => panic!("BEP-092 type mismatch: expected BAML string, got {other:?}"),
         }
     }
 
     #[inline]
-    pub fn str_byte_len(raw: RawVal) -> usize {
-        let Some(layout) = value_layout(raw) else {
-            return 0;
-        };
+    pub unsafe fn str_byte_len(raw: RawVal) -> usize {
+        let layout = value_layout(raw).expect("BEP-092 type mismatch: expected BAML string object");
         let ptr = value_as_raw_ptr(raw);
         match layout {
             ObjectLayout::SmolString => {
@@ -1840,35 +2116,36 @@ pub mod __glue {
                     0
                 }
             }
-            _ => 0,
-        }
-    }
-
-    /// Leases a BAML `uint8array` (`BytesObject`) backing buffer with zero copying
-    /// by cloning its `ThinArc<[u8]>` under the object's header `LOCKED` bit.
-    #[inline]
-    pub fn borrow_bytes(raw: RawVal) -> BytesLease {
-        if value_layout(raw) == Some(ObjectLayout::Bytes) {
-            let ptr = value_as_raw_ptr(raw);
-            let obj = unsafe { &*ptr.cast::<BytesObject>() };
-            BytesLease(obj.clone_arc())
-        } else {
-            BytesLease::empty()
+            other => panic!("BEP-092 type mismatch: expected BAML string, got {other:?}"),
         }
     }
 
     #[inline]
-    pub fn read_bigint_le_bytes(raw: RawVal) -> Vec<u8> {
+    pub unsafe fn borrow_bytes(raw: RawVal) -> BytesLease {
+        let layout = value_layout(raw);
+        assert_eq!(
+            layout,
+            Some(ObjectLayout::Bytes),
+            "BEP-092 type mismatch: expected BAML uint8array, got {layout:?}"
+        );
+        let ptr = value_as_raw_ptr(raw);
+        let obj = unsafe { &*ptr.cast::<BytesObject>() };
+        BytesLease(obj.clone_arc())
+    }
+
+    #[inline]
+    pub unsafe fn read_bigint_le_bytes(raw: RawVal) -> Vec<u8> {
         if let Some(i) = raw.as_int() {
             return i.to_le_bytes().to_vec();
         }
-        if value_layout(raw) != Some(ObjectLayout::BigInt) {
-            return Vec::new();
-        }
+        let layout = value_layout(raw);
+        assert_eq!(
+            layout,
+            Some(ObjectLayout::BigInt),
+            "BEP-092 type mismatch: expected BAML bigint, got {layout:?}"
+        );
         let ptr = value_as_raw_ptr(raw);
-        let Some(nn) = NonNull::new(ptr.cast::<()>()) else {
-            return Vec::new();
-        };
+        let nn = NonNull::new(ptr.cast::<()>()).expect("null BigIntObject pointer");
         let obj = unsafe { ThinPtr::<BigIntObject>::from_addr(nn) };
         let count = usize::try_from(unsafe { *obj.as_ref().limb_count() }).unwrap_or(0);
         if count == 0 {
@@ -1883,10 +2160,13 @@ pub mod __glue {
     }
 
     #[inline]
-    fn snapshot_array(raw: RawVal) -> (usize, Option<ThinPtr<ArrayStorageObject>>) {
-        if value_layout(raw) != Some(ObjectLayout::Array) {
-            return (0, None);
-        }
+    unsafe fn snapshot_array(raw: RawVal) -> (usize, Option<ThinPtr<ArrayStorageObject>>) {
+        let layout = value_layout(raw);
+        assert_eq!(
+            layout,
+            Some(ObjectLayout::Array),
+            "BEP-092 type mismatch: expected BAML array, got {layout:?}"
+        );
         let ptr = value_as_raw_ptr(raw);
         let arr = ptr.cast::<ArrayObject>();
         let packed = unsafe { atomic_load_u128_relaxed((&raw const (*arr).len).cast::<u128>()) };
@@ -1901,13 +2181,13 @@ pub mod __glue {
     }
 
     #[inline]
-    pub fn array_len(raw: RawVal) -> usize {
-        snapshot_array(raw).0
+    pub unsafe fn array_len(raw: RawVal) -> usize {
+        unsafe { snapshot_array(raw) }.0
     }
 
     #[inline]
-    pub fn array_get(raw: RawVal, idx: usize) -> Option<RawVal> {
-        let (len, storage) = snapshot_array(raw);
+    pub unsafe fn array_get(raw: RawVal, idx: usize) -> Option<RawVal> {
+        let (len, storage) = unsafe { snapshot_array(raw) };
         if idx >= len {
             return None;
         }
@@ -1917,19 +2197,25 @@ pub mod __glue {
     }
 
     #[inline]
-    pub fn map_len(raw: RawVal) -> usize {
-        if value_layout(raw) != Some(ObjectLayout::Map) {
-            return 0;
-        }
+    pub unsafe fn map_len(raw: RawVal) -> usize {
+        let layout = value_layout(raw);
+        assert_eq!(
+            layout,
+            Some(ObjectLayout::Map),
+            "BEP-092 type mismatch: expected BAML map, got {layout:?}"
+        );
         let ptr = value_as_raw_ptr(raw);
         unsafe { (*ptr.cast::<MapObject>()).len as usize }
     }
 
     #[inline]
-    pub fn map_entry(raw: RawVal, idx: usize) -> Option<(RawVal, RawVal)> {
-        if value_layout(raw) != Some(ObjectLayout::Map) {
-            return None;
-        }
+    pub unsafe fn map_entry(raw: RawVal, idx: usize) -> Option<(RawVal, RawVal)> {
+        let layout = value_layout(raw);
+        assert_eq!(
+            layout,
+            Some(ObjectLayout::Map),
+            "BEP-092 type mismatch: expected BAML map, got {layout:?}"
+        );
         let ptr = value_as_raw_ptr(raw);
         let map = ptr.cast::<MapObject>();
         let entries_ptr = unsafe { (*map).entries };
@@ -1956,16 +2242,16 @@ pub mod __glue {
     }
 
     #[inline]
-    pub fn take_owned<T: FromRawVal>(ctx: *mut BamlCtx, raw: RawVal) -> T {
-        T::from_raw(ctx, raw)
+    pub unsafe fn take_owned<T: __FromRawVal>(ctx: *mut BamlCtx, raw: RawVal) -> T {
+        unsafe { T::from_raw(ctx, raw) }
     }
 
-    pub fn take_list_with<T>(
+    pub unsafe fn take_list_with<T>(
         ctx: *mut BamlCtx,
         raw: RawVal,
         f: impl Fn(*mut BamlCtx, RawVal) -> T,
     ) -> Vec<T> {
-        let (len, storage) = snapshot_array(raw);
+        let (len, storage) = unsafe { snapshot_array(raw) };
         let Some(st) = storage else {
             return Vec::new();
         };
@@ -1978,12 +2264,12 @@ pub mod __glue {
         out
     }
 
-    pub fn alloc_list_with<T>(
+    pub unsafe fn alloc_list_with<T>(
         ctx: *mut BamlCtx,
         items: Vec<T>,
         f: impl Fn(*mut BamlCtx, T) -> RawVal,
     ) -> RawVal {
-        let mark = unsafe { ffi::baml_native_rt_root_mark(ctx) };
+        let _root_guard = unsafe { RootMarkGuard::enter(ctx) };
         let mut slots = Vec::with_capacity(items.len());
         for item in items {
             let v = f(ctx, item);
@@ -1998,20 +2284,22 @@ pub mod __glue {
         let mut out = RawVal::NULL;
         unsafe {
             ffi::baml_native_rt_alloc_array(ctx, raws.as_ptr(), raws.len(), &raw mut out);
-            ffi::baml_native_rt_pop_roots_to(ctx, mark);
         }
         out
     }
 
-    pub fn take_map_with<K, V>(
+    pub unsafe fn take_map_with<K, V>(
         ctx: *mut BamlCtx,
         raw: RawVal,
         fk: impl Fn(*mut BamlCtx, RawVal) -> K,
         fv: impl Fn(*mut BamlCtx, RawVal) -> V,
     ) -> Vec<(K, V)> {
-        if value_layout(raw) != Some(ObjectLayout::Map) {
-            return Vec::new();
-        }
+        let layout = value_layout(raw);
+        assert_eq!(
+            layout,
+            Some(ObjectLayout::Map),
+            "BEP-092 type mismatch: expected BAML map, got {layout:?}"
+        );
         let ptr = value_as_raw_ptr(raw);
         let map = ptr.cast::<MapObject>();
         let len = unsafe { (*map).len as usize };
@@ -2037,13 +2325,13 @@ pub mod __glue {
         out
     }
 
-    pub fn alloc_map_with<K, V>(
+    pub unsafe fn alloc_map_with<K, V>(
         ctx: *mut BamlCtx,
         entries: Vec<(K, V)>,
         fk: impl Fn(*mut BamlCtx, K) -> RawVal,
         fv: impl Fn(*mut BamlCtx, V) -> RawVal,
     ) -> RawVal {
-        let mark = unsafe { ffi::baml_native_rt_root_mark(ctx) };
+        let _root_guard = unsafe { RootMarkGuard::enter(ctx) };
         let mut k_slots = Vec::with_capacity(entries.len());
         let mut v_slots = Vec::with_capacity(entries.len());
         for (k, v) in entries {
@@ -2073,29 +2361,32 @@ pub mod __glue {
                 k_raws.len(),
                 &raw mut out,
             );
-            ffi::baml_native_rt_pop_roots_to(ctx, mark);
         }
         out
     }
 
     #[inline]
-    pub fn tuple_len(raw: RawVal) -> usize {
-        if value_layout(raw) != Some(ObjectLayout::Tuple) {
-            return 0;
-        }
+    pub unsafe fn tuple_len(raw: RawVal) -> usize {
+        let layout = value_layout(raw);
+        assert_eq!(
+            layout,
+            Some(ObjectLayout::Tuple),
+            "BEP-092 type mismatch: expected BAML tuple, got {layout:?}"
+        );
         let ptr = value_as_raw_ptr(raw);
-        let Some(nn) = NonNull::new(ptr.cast::<()>()) else {
-            return 0;
-        };
+        let nn = NonNull::new(ptr.cast::<()>()).expect("null TupleObject pointer");
         let tup = unsafe { ThinPtr::<TupleObject>::from_addr(nn) };
         unsafe { *tup.as_ref().len() as usize }
     }
 
     #[inline]
-    pub fn tuple_get_opt(raw: RawVal, idx: usize) -> Option<RawVal> {
-        if value_layout(raw) != Some(ObjectLayout::Tuple) {
-            return None;
-        }
+    pub unsafe fn tuple_get_opt(raw: RawVal, idx: usize) -> Option<RawVal> {
+        let layout = value_layout(raw);
+        assert_eq!(
+            layout,
+            Some(ObjectLayout::Tuple),
+            "BEP-092 type mismatch: expected BAML tuple, got {layout:?}"
+        );
         let ptr = value_as_raw_ptr(raw);
         let nn = NonNull::new(ptr.cast::<()>())?;
         let tup = unsafe { ThinPtr::<TupleObject>::from_addr(nn) };
@@ -2108,12 +2399,13 @@ pub mod __glue {
     }
 
     #[inline]
-    pub fn tuple_get(raw: RawVal, idx: usize) -> RawVal {
-        tuple_get_opt(raw, idx).unwrap_or(RawVal::NULL)
+    pub unsafe fn tuple_get(raw: RawVal, idx: usize) -> RawVal {
+        unsafe { tuple_get_opt(raw, idx) }
+            .unwrap_or_else(|| panic!("BEP-092 tuple index {idx} out of bounds"))
     }
 
     #[inline]
-    pub fn alloc_tuple(ctx: *mut BamlCtx, elems: &[RawVal]) -> RawVal {
+    pub unsafe fn alloc_tuple(ctx: *mut BamlCtx, elems: &[RawVal]) -> RawVal {
         let mut out = RawVal::NULL;
         unsafe {
             ffi::baml_native_rt_alloc_tuple(ctx, elems.as_ptr(), elems.len(), &raw mut out);
@@ -2121,78 +2413,136 @@ pub mod __glue {
         out
     }
 
-    pub fn take_map<K: FromRawVal, V: FromRawVal>(ctx: *mut BamlCtx, raw: RawVal) -> Vec<(K, V)> {
-        take_map_with(ctx, raw, K::from_raw, V::from_raw)
+    #[inline]
+    pub unsafe fn instance_class_info<'a>(
+        raw: RawVal,
+    ) -> Option<(&'a str, Option<&'a str>, &'a str)> {
+        if value_layout(raw) != Some(ObjectLayout::Instance) {
+            return None;
+        }
+        let ptr = value_as_raw_ptr(raw);
+        let nn = NonNull::new(ptr.cast::<()>())?;
+        let inst = unsafe { ThinPtr::<InstanceObject>::from_addr(nn) };
+        let cls_ptr: ThinPtr<ClassObject> = unsafe { *inst.as_ref().class() };
+        let cls = unsafe { cls_ptr.as_ref() };
+        let pkg_name: &'a str = match *cls.package() {
+            Some(pkg_ptr) => {
+                let pkg = unsafe {
+                    &*pkg_ptr
+                        .addr()
+                        .as_ptr()
+                        .cast::<bex2_heap_types::PackageObject>()
+                };
+                if matches!(pkg.kind, PackageKind::Language(LangPackage::Baml)) {
+                    "baml"
+                } else {
+                    &pkg.claimed_name
+                }
+            }
+            None => "",
+        };
+        let ns: Option<&'a str> = cls.namespace_path().as_deref();
+        let name: &'a str = cls.name();
+        Some((pkg_name, ns, name))
     }
 
     #[inline]
-    pub fn instance_get_field(raw: RawVal, idx: usize) -> RawVal {
-        if value_layout(raw) != Some(ObjectLayout::Instance) {
-            return RawVal::NULL;
+    pub unsafe fn downcast_instance<M>(
+        val: Ref<'_, Any>,
+        class_ptr: *const u8,
+    ) -> Option<Ref<'_, M>> {
+        if class_ptr.is_null() {
+            return None;
         }
-        let ptr = value_as_raw_ptr(raw);
-        let Some(nn) = NonNull::new(ptr.cast::<()>()) else {
-            return RawVal::NULL;
+        let raw = val.raw;
+        let cls_addr = match value_layout(raw) {
+            Some(ObjectLayout::Instance) => {
+                let nn = NonNull::new(value_as_raw_ptr(raw).cast::<()>())?;
+                let inst = unsafe { ThinPtr::<InstanceObject>::from_addr(nn) };
+                unsafe { *inst.as_ref().class() }
+                    .addr()
+                    .as_ptr()
+                    .cast::<u8>()
+            }
+            Some(ObjectLayout::RustInstance) => {
+                let nn = NonNull::new(value_as_raw_ptr(raw).cast::<()>())?;
+                let inst = unsafe { ThinPtr::<RustInstanceObject>::from_addr(nn) };
+                unsafe { *inst.as_ref().class() }
+                    .addr()
+                    .as_ptr()
+                    .cast::<u8>()
+            }
+            _ => return None,
         };
-        let inst = unsafe { ThinPtr::<InstanceObject>::from_addr(nn) };
-        let inst_ref = unsafe { inst.as_ref() };
-        let type_args = usize::from(*inst_ref.type_args());
-        let total = type_args + usize::from(*inst_ref.fields());
-        let slot_idx = type_args + idx;
-        if slot_idx < total {
-            let slots = unsafe { instance_slots_ptr(ptr) };
-            unsafe { (*slots.add(slot_idx)).get_relaxed() }
-        } else {
-            RawVal::NULL
-        }
+        ptr::eq(cls_addr.cast_const(), class_ptr).then(|| Ref::from_raw(raw))
     }
 
-    /// Byte offset of `MutatorHeader::card_table_bias` inside `OSWorker` (`*mut BamlCtx`).
-    /// SYNC: must match `bex2_abi::OS_WORKER_CARD_TABLE_BIAS_OFFSET` (verified in `bex2_runtime/tests/runtime_tests.rs`).
-    pub const CARD_TABLE_BIAS_OFFSET: usize = 32;
-
-    pub use bex2_heap_types::{CARD_DIRTY, CARD_SHIFT, dirty_card_atomic};
-
     #[inline]
-    pub fn instance_set_field(ctx: *mut BamlCtx, raw: RawVal, idx: usize, val: RawVal) {
-        if value_layout(raw) != Some(ObjectLayout::Instance) {
-            return;
-        }
+    pub unsafe fn instance_get_field(raw: RawVal, idx: usize) -> RawVal {
+        let layout = value_layout(raw);
+        assert_eq!(
+            layout,
+            Some(ObjectLayout::Instance),
+            "BEP-092 type mismatch: expected BAML class instance, got {layout:?}"
+        );
         let ptr = value_as_raw_ptr(raw);
-        let Some(nn) = NonNull::new(ptr.cast::<()>()) else {
-            return;
-        };
+        let nn = NonNull::new(ptr.cast::<()>()).expect("null InstanceObject pointer");
         let inst = unsafe { ThinPtr::<InstanceObject>::from_addr(nn) };
         let inst_ref = unsafe { inst.as_ref() };
         let type_args = usize::from(*inst_ref.type_args());
-        let total = type_args + usize::from(*inst_ref.fields());
-        let slot_idx = type_args + idx;
-        if slot_idx < total {
-            let slots = unsafe { instance_slots_ptr(ptr) };
-            let slot_ptr = unsafe { slots.add(slot_idx) };
-            unsafe { (*slot_ptr).store_pub_unbarriered(val) };
-            // Generational 512B conditional atomic card-table write barrier:
-            // SYNC: `OSWorker` (`MutatorHeader`) stores `card_table_bias` at `CARD_TABLE_BIAS_OFFSET` (+32).
-            if val.is_object() && !ctx.is_null() {
-                unsafe {
-                    let ct_bias = *ctx
-                        .cast::<u8>()
-                        .add(CARD_TABLE_BIAS_OFFSET)
-                        .cast::<*mut u8>();
-                    if !ct_bias.is_null() {
-                        dirty_card_atomic(ct_bias, slot_ptr as usize);
-                    }
+        let fields = usize::from(*inst_ref.fields());
+        assert!(
+            idx < fields,
+            "BEP-092 instance field index {idx} out of bounds (len {fields})"
+        );
+        let slots = unsafe { instance_slots_ptr(ptr) };
+        unsafe { (*slots.add(type_args + idx)).get_relaxed() }
+    }
+
+    #[inline]
+    pub unsafe fn instance_set_field(ctx: *mut BamlCtx, raw: RawVal, idx: usize, val: RawVal) {
+        let layout = value_layout(raw);
+        assert_eq!(
+            layout,
+            Some(ObjectLayout::Instance),
+            "BEP-092 type mismatch: expected BAML class instance, got {layout:?}"
+        );
+        let ptr = value_as_raw_ptr(raw);
+        let nn = NonNull::new(ptr.cast::<()>()).expect("null InstanceObject pointer");
+        let inst = unsafe { ThinPtr::<InstanceObject>::from_addr(nn) };
+        let inst_ref = unsafe { inst.as_ref() };
+        let type_args = usize::from(*inst_ref.type_args());
+        let fields = usize::from(*inst_ref.fields());
+        assert!(
+            idx < fields,
+            "BEP-092 instance field index {idx} out of bounds (len {fields})"
+        );
+        let slots = unsafe { instance_slots_ptr(ptr) };
+        let slot_ptr = unsafe { slots.add(type_args + idx) };
+        unsafe { (*slot_ptr).store_pub_unbarriered(val) };
+        if val.is_object() && !ctx.is_null() {
+            unsafe {
+                let ct_bias = *ctx
+                    .cast::<u8>()
+                    .add(CARD_TABLE_BIAS_OFFSET)
+                    .cast::<*mut u8>();
+                if !ct_bias.is_null() {
+                    dirty_card_atomic(ct_bias, slot_ptr as usize);
                 }
             }
         }
     }
 
     #[inline]
-    pub fn alloc_instance_by_class(
+    pub unsafe fn alloc_instance_by_class(
         ctx: *mut BamlCtx,
         class_ptr: *const u8,
         fields: &[RawVal],
     ) -> RawVal {
+        assert!(
+            !class_ptr.is_null(),
+            "BEP-092 null class descriptor pointer"
+        );
         let mut out = RawVal::NULL;
         unsafe {
             ffi::baml_native_rt_alloc_instance_by_class(
@@ -2207,29 +2557,29 @@ pub mod __glue {
     }
 
     #[inline]
-    pub fn enum_discriminant(raw: RawVal) -> i64 {
-        if value_layout(raw) == Some(ObjectLayout::EnumVariant) {
-            let ptr = value_as_raw_ptr(raw);
-            i64::from(unsafe { (*ptr.cast::<EnumVariantObject>()).index })
-        } else {
-            0
-        }
+    pub unsafe fn enum_discriminant(raw: RawVal) -> i64 {
+        let layout = value_layout(raw);
+        assert_eq!(
+            layout,
+            Some(ObjectLayout::EnumVariant),
+            "BEP-092 type mismatch: expected BAML enum variant, got {layout:?}"
+        );
+        let ptr = value_as_raw_ptr(raw);
+        i64::from(unsafe { (*ptr.cast::<EnumVariantObject>()).index })
     }
 
     #[inline]
     #[allow(clippy::cast_possible_truncation)]
-    pub fn alloc_enum_by_ptr(enum_ptr: *const u8, discriminant: i64) -> RawVal {
-        let Some(nn) = NonNull::new(enum_ptr.cast_mut().cast::<()>()) else {
-            return RawVal::NULL;
-        };
+    pub unsafe fn alloc_enum_by_ptr(enum_ptr: *const u8, discriminant: i64) -> RawVal {
+        let nn = NonNull::new(enum_ptr.cast_mut().cast::<()>())
+            .expect("BEP-092 null enum descriptor pointer");
         let en = unsafe { ThinPtr::<EnumObject>::from_addr(nn) };
         let variants = unsafe { en.as_ref().variants() };
-        let Ok(idx) = usize::try_from(discriminant) else {
-            return RawVal::NULL;
-        };
-        let Some(&ev) = variants.get(idx) else {
-            return RawVal::NULL;
-        };
+        let idx = usize::try_from(discriminant)
+            .unwrap_or_else(|_| panic!("BEP-092 negative enum discriminant {discriminant}"));
+        let &ev = variants
+            .get(idx)
+            .unwrap_or_else(|| panic!("BEP-092 enum discriminant {idx} out of bounds"));
         let raw_tag = unsafe { ev.as_ref().type_tag }.raw();
         let tag = u32::try_from(raw_tag).map_or_else(
             |_| TruncatedTypeTag::from_raw(TAG_TRUNC_ENUM.raw() as u32),
@@ -2239,44 +2589,97 @@ pub mod __glue {
     }
 
     #[inline]
-    pub fn root_mark(ctx: *mut BamlCtx) -> usize {
+    pub unsafe fn root_mark(ctx: *mut BamlCtx) -> usize {
         unsafe { ffi::baml_native_rt_root_mark(ctx) }
     }
 
     #[inline]
-    pub fn push_root_raw(ctx: *mut BamlCtx, raw: RawVal) -> usize {
+    pub unsafe fn push_root_raw(ctx: *mut BamlCtx, raw: RawVal) -> usize {
         unsafe { ffi::baml_native_rt_push_root(ctx, &raw const raw) }
     }
 
     #[inline]
-    pub fn get_root_raw(ctx: *mut BamlCtx, slot: usize) -> RawVal {
+    pub unsafe fn get_root_raw(ctx: *mut BamlCtx, slot: usize) -> RawVal {
         let mut out = RawVal::NULL;
         unsafe { ffi::baml_native_rt_get_root(ctx, slot, &raw mut out) };
         out
     }
 
     #[inline]
-    pub fn pop_roots_to(ctx: *mut BamlCtx, mark: usize) {
+    pub unsafe fn pop_roots_to(ctx: *mut BamlCtx, mark: usize) {
         unsafe { ffi::baml_native_rt_pop_roots_to(ctx, mark) };
     }
 
     #[inline]
-    fn rust_class_payload(raw: RawVal) -> (*const c_void, Option<&'static RustPayloadVTable>) {
-        if value_layout(raw) != Some(ObjectLayout::RustInstance) {
-            return (ptr::null(), None);
+    pub unsafe fn gc_ctx_ptr(gc: &super::Gc<'_>) -> *mut BamlCtx {
+        gc.ctx
+    }
+
+    // ── Workspace-Internal Reflection Escape Hatch (used ONLY by `std_csv`) ─
+
+    #[inline]
+    pub unsafe fn raw_from_root<'s, M: ?Sized>(gc: &super::Gc<'s>, root: &Root<'s, M>) -> RawVal {
+        gc.get_root_raw(root)
+    }
+
+    #[inline]
+    pub unsafe fn push_any_root<'s>(gc: &mut super::Gc<'s>, raw: RawVal) -> Root<'s, Any> {
+        gc.push_raw(raw)
+    }
+
+    #[inline]
+    pub unsafe fn push_typed_root_unchecked<'s, M: ?Sized>(
+        gc: &mut super::Gc<'s>,
+        raw: RawVal,
+    ) -> Root<'s, M> {
+        gc.push_raw(raw)
+    }
+
+    #[inline]
+    pub unsafe fn alloc_instance_with_class<'s>(
+        gc: &mut super::Gc<'s>,
+        class: ThinPtr<ClassObject>,
+        fields: &[RawVal],
+    ) -> Root<'s, Any> {
+        let raw =
+            unsafe { alloc_instance_by_class(gc.ctx, class.addr().as_ptr().cast::<u8>(), fields) };
+        gc.push_raw(raw)
+    }
+
+    #[inline]
+    pub unsafe fn type_object(ty: Type<'_>) -> Option<&TypeObject> {
+        if value_layout(ty.raw) != Some(ObjectLayout::Type) {
+            return None;
         }
+        let ptr = value_as_raw_ptr(ty.raw);
+        if ptr.is_null() {
+            return None;
+        }
+        Some(unsafe { &*ptr.cast::<TypeObject>() })
+    }
+
+    // ── Rust Class Helpers ───────────────────────────────────────────────────
+
+    #[inline]
+    unsafe fn rust_class_payload(
+        raw: RawVal,
+    ) -> (*const c_void, Option<&'static RustPayloadVTable>) {
+        let layout = value_layout(raw);
+        assert_eq!(
+            layout,
+            Some(ObjectLayout::RustInstance),
+            "BEP-092 type mismatch: expected BAML rust class instance, got {layout:?}"
+        );
         let ptr = value_as_raw_ptr(raw);
-        let Some(nn) = NonNull::new(ptr.cast::<()>()) else {
-            return (ptr::null(), None);
-        };
+        let nn = NonNull::new(ptr.cast::<()>()).expect("null RustInstanceObject pointer");
         let inst = unsafe { ThinPtr::<RustInstanceObject>::from_addr(nn) };
         let payload = unsafe { inst.as_ref().payload() };
         (payload.data().cast_const(), payload.vtable())
     }
 
     #[inline]
-    fn checked_rust_class_ptr<T: Send + Sync + 'static>(raw: RawVal) -> *const T {
-        let (ptr, vtable) = rust_class_payload(raw);
+    unsafe fn checked_rust_class_ptr<T: Send + Sync + 'static>(raw: RawVal) -> *const T {
+        let (ptr, vtable) = unsafe { rust_class_payload(raw) };
         let vtable = vtable.expect("null rust class vtable");
         let expected = arc_payload_vtable::<T>();
         assert!(
@@ -2288,14 +2691,14 @@ pub mod __glue {
     }
 
     #[inline]
-    pub fn borrow_rust_class<'a, T: Send + Sync + 'static>(raw: RawVal) -> &'a T {
-        let ptr = checked_rust_class_ptr::<T>(raw);
+    pub unsafe fn borrow_rust_class<'a, T: Send + Sync + 'static>(raw: RawVal) -> &'a T {
+        let ptr = unsafe { checked_rust_class_ptr::<T>(raw) };
         unsafe { &*ptr }
     }
 
     #[inline]
-    pub fn share_rust_class<T: Send + Sync + 'static>(raw: RawVal) -> Arc<T> {
-        let ptr = checked_rust_class_ptr::<T>(raw);
+    pub unsafe fn share_rust_class<T: Send + Sync + 'static>(raw: RawVal) -> Arc<T> {
+        let ptr = unsafe { checked_rust_class_ptr::<T>(raw) };
         unsafe {
             Arc::increment_strong_count(ptr);
             Arc::from_raw(ptr)
@@ -2303,7 +2706,7 @@ pub mod __glue {
     }
 
     #[inline]
-    pub fn box_rust_class_by_class<T: Send + Sync + 'static>(
+    pub unsafe fn box_rust_class_by_class<T: Send + Sync + 'static>(
         ctx: *mut BamlCtx,
         class_ptr: *const u8,
         value: T,
@@ -2324,124 +2727,225 @@ pub mod __glue {
     }
 
     #[inline]
-    pub fn write_owned<T: ToRawVal>(ctx: *mut BamlCtx, out: *mut RawVal, val: T) {
-        write_out(out, val.to_raw(ctx));
+    pub unsafe fn alloc_instance_rooted_by_class<'s, M>(
+        gc: &mut super::Gc<'s>,
+        class_ptr: *const u8,
+        fields: &[RawVal],
+    ) -> Root<'s, M> {
+        let raw = unsafe { alloc_instance_by_class(gc.ctx, class_ptr, fields) };
+        gc.push_raw(raw)
     }
 
     #[inline]
-    pub fn write_owned_result<T: ToRawVal, E: IntoThrownRawVal>(
+    pub unsafe fn alloc_rust_instance_by_class<'s, M, T: RustClassBacking<Marker = M>>(
+        gc: &mut super::Gc<'s>,
+        class_ptr: *const u8,
+        value: T,
+    ) -> Root<'s, M> {
+        let raw = unsafe { box_rust_class_by_class(gc.ctx, class_ptr, value) };
+        gc.push_raw(raw)
+    }
+
+    // ── Unwind-Safe Guards & Sync Shim Helpers (`NB-75`, `NB-86`) ────────────
+
+    /// Unwind-safe RAII guard transitioning `RUNNING -> IN_NATIVE` on creation
+    /// and `IN_NATIVE -> RUNNING` on drop (`NB-86`).
+    pub struct NativeGuard {
+        ctx: *mut BamlCtx,
+    }
+
+    impl NativeGuard {
+        #[inline]
+        pub unsafe fn enter(ctx: *mut BamlCtx) -> Self {
+            unsafe { ffi::baml_native_rt_enter_native(ctx) };
+            Self { ctx }
+        }
+    }
+
+    impl Drop for NativeGuard {
+        #[inline]
+        fn drop(&mut self) {
+            if !self.ctx.is_null() {
+                unsafe { ffi::baml_native_rt_exit_native(self.ctx) };
+            }
+        }
+    }
+
+    fn panic_payload_to_string(payload: &(dyn std::any::Any + Send)) -> String {
+        if let Some(s) = payload.downcast_ref::<&str>() {
+            (*s).to_owned()
+        } else if let Some(s) = payload.downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "native Rust panic".to_owned()
+        }
+    }
+
+    /// RAII guard restoring the worker GC root stack mark on exit or unwind (`NB-75`, `NB-92`).
+    pub struct RootMarkGuard {
+        ctx: *mut BamlCtx,
+        mark: usize,
+    }
+
+    impl RootMarkGuard {
+        #[inline]
+        pub unsafe fn enter(ctx: *mut BamlCtx) -> Self {
+            let mark = if ctx.is_null() {
+                0
+            } else {
+                unsafe { ffi::baml_native_rt_root_mark(ctx) }
+            };
+            Self { ctx, mark }
+        }
+    }
+
+    impl Drop for RootMarkGuard {
+        #[inline]
+        fn drop(&mut self) {
+            if !self.ctx.is_null() {
+                unsafe { ffi::baml_native_rt_pop_roots_to(self.ctx, self.mark) };
+            }
+        }
+    }
+
+    /// Catches any Rust unwind in a synchronous `extern "C"` shim, restores the
+    /// worker GC root mark, and converts the panic into a BAML `UserPanic` (`NB-75`, `NB-92`).
+    #[inline]
+    pub unsafe fn catch_sync(ctx: *mut BamlCtx, out: *mut RawVal, f: impl FnOnce()) {
+        if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _root_guard = unsafe { RootMarkGuard::enter(ctx) };
+            f();
+        })) {
+            let msg = panic_payload_to_string(&*payload);
+            unsafe {
+                ffi::baml_native_rt_throw_panic(ctx, msg.as_ptr(), msg.len());
+                write_out(out, RawVal::NULL);
+            }
+        }
+    }
+
+    /// Catches any Rust unwind in an async-start `extern "C"` shim (`NB-75`, `NB-92`).
+    #[inline]
+    pub unsafe fn catch_async_start(
+        ctx: *mut BamlCtx,
+        f: impl FnOnce() -> *mut c_void,
+    ) -> *mut c_void {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _root_guard = unsafe { RootMarkGuard::enter(ctx) };
+            f()
+        })) {
+            Ok(op) => op,
+            Err(payload) => {
+                let msg = panic_payload_to_string(&*payload);
+                unsafe { ffi::baml_native_rt_throw_panic(ctx, msg.as_ptr(), msg.len()) };
+                ptr::null_mut()
+            }
+        }
+    }
+
+    #[inline]
+    pub unsafe fn write_owned<T: __ToRawVal>(ctx: *mut BamlCtx, out: *mut RawVal, val: T) {
+        unsafe { write_out(out, val.to_raw(ctx)) };
+    }
+
+    #[inline]
+    pub unsafe fn write_owned_result<T: __ToRawVal, E: __IntoThrownRawVal>(
         ctx: *mut BamlCtx,
         out: *mut RawVal,
         res: Result<T, E>,
     ) {
-        write_raw_result(ctx, out, res, |c, v| v.to_raw(c));
+        unsafe { write_raw_result(ctx, out, res, |c, v| v.to_raw(c)) };
     }
 
     #[inline]
-    pub fn write_raw_result<T, E: IntoThrownRawVal>(
+    pub unsafe fn write_raw_result<T, E: __IntoThrownRawVal>(
         ctx: *mut BamlCtx,
         out: *mut RawVal,
         res: Result<T, E>,
         to_raw: impl FnOnce(*mut BamlCtx, T) -> RawVal,
     ) {
         match res {
-            Ok(val) => write_out(out, to_raw(ctx, val)),
+            Ok(val) => unsafe { write_out(out, to_raw(ctx, val)) },
             Err(err) => {
-                let (err_raw, is_panic) = err.into_thrown_raw(ctx);
-                unsafe { ffi::baml_native_rt_set_exception(ctx, &raw const err_raw, is_panic) };
-                write_out(out, RawVal::NULL);
+                let (err_raw, is_panic) = unsafe { err.into_thrown_raw(ctx) };
+                unsafe {
+                    ffi::baml_native_rt_set_exception(ctx, &raw const err_raw, is_panic);
+                    write_out(out, RawVal::NULL);
+                }
             }
         }
     }
 
     #[inline]
-    pub fn write_rust_class_by_class<T: Send + Sync + 'static>(
+    pub unsafe fn write_rust_class_by_class<T: Send + Sync + 'static>(
         ctx: *mut BamlCtx,
         out: *mut RawVal,
         class_ptr: *const u8,
         val: T,
     ) {
-        write_out(out, box_rust_class_by_class(ctx, class_ptr, val));
+        unsafe { write_out(out, box_rust_class_by_class(ctx, class_ptr, val)) };
     }
 
     #[inline]
-    pub fn write_rust_class_result_by_class<T: Send + Sync + 'static, E: IntoThrownRawVal>(
+    pub unsafe fn write_rust_class_result_by_class<
+        T: Send + Sync + 'static,
+        E: __IntoThrownRawVal,
+    >(
         ctx: *mut BamlCtx,
         out: *mut RawVal,
         class_ptr: *const u8,
         res: Result<T, E>,
     ) {
         match res {
-            Ok(val) => write_out(out, box_rust_class_by_class(ctx, class_ptr, val)),
+            Ok(val) => unsafe { write_out(out, box_rust_class_by_class(ctx, class_ptr, val)) },
             Err(err) => {
-                let (err_raw, is_panic) = err.into_thrown_raw(ctx);
-                unsafe { ffi::baml_native_rt_set_exception(ctx, &raw const err_raw, is_panic) };
-                write_out(out, RawVal::NULL);
+                let (err_raw, is_panic) = unsafe { err.into_thrown_raw(ctx) };
+                unsafe {
+                    ffi::baml_native_rt_set_exception(ctx, &raw const err_raw, is_panic);
+                    write_out(out, RawVal::NULL);
+                }
             }
         }
     }
 
     #[inline]
-    pub fn enter_scope<'s>(ctx: *mut BamlCtx) -> Scope<'s> {
+    pub unsafe fn enter_gc<'s>(ctx: *mut BamlCtx) -> super::Gc<'s> {
         let mark = unsafe { ffi::baml_native_rt_root_mark(ctx) };
-        Scope {
-            ctx: ctx as usize,
+        super::Gc {
+            ctx,
             mark,
-            _marker: PhantomData,
+            _inv: PhantomData,
         }
     }
 
     #[inline]
-    pub fn enter_async_scope<'s>(ctx: *mut BamlCtx) -> AsyncScope<'s> {
-        let mark = unsafe { ffi::baml_native_rt_root_mark(ctx) };
-        ASYNC_ENTRY_MARK.with(|cell| cell.set(Some(mark)));
-        AsyncScope {
-            ctx: ctx as usize,
-            _marker: PhantomData,
-        }
-    }
-
-    #[inline]
-    pub fn finish_gc_sync<T: ToRawVal, E: IntoThrownRawVal>(
+    pub unsafe fn finish_gc_sync<T: __ToRawVal, E: __IntoThrownRawVal>(
         ctx: *mut BamlCtx,
         out: *mut RawVal,
         res: Result<T, E>,
     ) {
-        write_owned_result(ctx, out, res);
+        unsafe { write_owned_result(ctx, out, res) };
     }
 
     #[inline]
-    pub fn root<'s, M: ?Sized>(cx: &Scope<'s>, raw: RawVal) -> Root<'s, M> {
-        let slot = unsafe { ffi::baml_native_rt_push_root(cx.ctx_ptr(), &raw const raw) };
-        Root::from_slot(slot)
+    pub unsafe fn root<'s, M: ?Sized>(gc: &mut super::Gc<'s>, raw: RawVal) -> Root<'s, M> {
+        gc.push_raw(raw)
     }
 
     #[inline]
-    pub fn root_async<'s, M: ?Sized>(cx: &AsyncScope<'s>, raw: RawVal) -> Root<'s, M> {
-        let slot = unsafe { ffi::baml_native_rt_push_root(cx.ctx_ptr(), &raw const raw) };
-        Root::from_slot(slot)
-    }
-
-    #[inline]
-    pub fn root_opt<'s, M: ?Sized>(cx: &Scope<'s>, raw: RawVal) -> Option<Root<'s, M>> {
+    pub unsafe fn root_opt<'s, M: ?Sized>(
+        gc: &mut super::Gc<'s>,
+        raw: RawVal,
+    ) -> Option<Root<'s, M>> {
         if raw.is_null() {
             None
         } else {
-            Some(root(cx, raw))
+            Some(gc.push_raw(raw))
         }
     }
 
     #[inline]
-    pub fn root_opt_async<'s, M: ?Sized>(cx: &AsyncScope<'s>, raw: RawVal) -> Option<Root<'s, M>> {
-        if raw.is_null() {
-            None
-        } else {
-            Some(root_async(cx, raw))
-        }
-    }
-
-    #[inline]
-    pub fn root_type<'s>(_cx: &Scope<'s>, raw: RawVal) -> Type<'s> {
+    pub unsafe fn root_type<'s>(_gc: &super::Gc<'s>, raw: RawVal) -> Type<'s> {
         Type {
             raw,
             _marker: PhantomData,
@@ -2449,169 +2953,249 @@ pub mod __glue {
     }
 
     #[inline]
-    pub fn root_type_async<'s>(_cx: &AsyncScope<'s>, raw: RawVal) -> Type<'s> {
-        Type {
-            raw,
-            _marker: PhantomData,
+    pub unsafe fn root_async<'s, M: ?Sized>(cx: &AsyncCx<'s>, raw: RawVal) -> AsyncRoot<'s, M> {
+        let slot = unsafe {
+            ffi::baml_native_rt_async_root_push(cx.op_ptr as *mut c_void, &raw const raw)
+        };
+        AsyncRoot::from_slot(slot)
+    }
+
+    #[inline]
+    pub unsafe fn root_opt_async<'s, M: ?Sized>(
+        cx: &AsyncCx<'s>,
+        raw: RawVal,
+    ) -> Option<AsyncRoot<'s, M>> {
+        if raw.is_null() {
+            None
+        } else {
+            Some(unsafe { root_async(cx, raw) })
         }
     }
 
     #[inline]
-    pub fn alloc_instance_rooted_by_class<'s, S: super::GcScope<'s>, M>(
-        cx: &mut S,
-        class_ptr: *const u8,
-        fields: &[RawVal],
-    ) -> Root<'s, M> {
-        let ctx = cx.__ctx_ptr();
-        let raw = alloc_instance_by_class(ctx, class_ptr, fields);
-        let slot = push_root_raw(ctx, raw);
-        Root::from_slot(slot)
+    pub unsafe fn root_type_async<'s>(cx: &AsyncCx<'s>, raw: RawVal) -> AsyncType<'s> {
+        let slot = unsafe {
+            ffi::baml_native_rt_async_root_push(cx.op_ptr as *mut c_void, &raw const raw)
+        };
+        AsyncType {
+            slot,
+            _marker: PhantomData,
+        }
     }
 
-    #[inline]
-    pub fn alloc_rust_instance_by_class<'s, S: super::GcScope<'s>, M, T: Send + Sync + 'static>(
-        cx: &mut S,
-        class_ptr: *const u8,
-        value: T,
-    ) -> Root<'s, M> {
-        let ctx = cx.__ctx_ptr();
-        let raw = box_rust_class_by_class(ctx, class_ptr, value);
-        let slot = push_root_raw(ctx, raw);
-        Root::from_slot(slot)
+    // ── C-ABI Waker Bridge (`NB-76`) ─────────────────────────────────────────
+
+    const C_WAKER_VTABLE: RawWakerVTable = RawWakerVTable::new(
+        c_waker_clone,
+        c_waker_wake,
+        c_waker_wake_by_ref,
+        c_waker_drop,
+    );
+
+    unsafe fn c_waker_clone(data: *const ()) -> RawWaker {
+        let cloned = unsafe { ffi::baml_native_rt_waker_clone(data.cast::<c_void>()) };
+        RawWaker::new(cloned.cast::<()>(), &C_WAKER_VTABLE)
     }
 
-    #[inline]
-    #[allow(clippy::needless_pass_by_value)]
-    pub fn get_rust_state<'s, S: super::GcScope<'s>, M, T: Send + Sync + 'static>(
-        cx: &S,
-        instance: Root<'s, M>,
-    ) -> &'s T {
-        let raw = get_root_raw(cx.__ctx_ptr(), instance.slot());
-        borrow_rust_class::<T>(raw)
+    unsafe fn c_waker_wake(data: *const ()) {
+        unsafe { ffi::baml_native_rt_waker_wake(data.cast::<c_void>()) };
     }
 
+    unsafe fn c_waker_wake_by_ref(data: *const ()) {
+        unsafe { ffi::baml_native_rt_waker_wake_by_ref(data.cast::<c_void>()) };
+    }
+
+    unsafe fn c_waker_drop(data: *const ()) {
+        unsafe { ffi::baml_native_rt_waker_drop(data.cast::<c_void>()) };
+    }
+
+    /// Reconstructs a borrowed `ManuallyDrop<Waker>` for the duration of a
+    /// single poll call without bumping refcount on the fast path (`NB-76`).
     #[inline]
-    #[allow(clippy::needless_pass_by_value)]
-    pub fn share_rust_state<'s, S: super::GcScope<'s>, M, T: Send + Sync + 'static>(
-        cx: &S,
-        instance: Root<'s, M>,
-    ) -> Arc<T> {
-        let raw = get_root_raw(cx.__ctx_ptr(), instance.slot());
-        share_rust_class::<T>(raw)
+    unsafe fn borrowed_waker(waker_data: *const c_void) -> ManuallyDrop<Waker> {
+        ManuallyDrop::new(unsafe {
+            Waker::from_raw(RawWaker::new(waker_data.cast::<()>(), &C_WAKER_VTABLE))
+        })
+    }
+
+    /// Polls `fut` inside `PollCtxGuard` + `NativeGuard` + `catch_unwind`, then
+    /// runs `on_ready` in `RUNNING` (also inside `catch_unwind`).
+    unsafe fn drive_poll<F, Out>(
+        fut: Pin<&mut F>,
+        waker_data: *const c_void,
+        ctx: *mut BamlCtx,
+        out: *mut RawVal,
+        on_ready: impl FnOnce(Out) -> u64,
+    ) -> u64
+    where
+        F: Future<Output = Out>,
+    {
+        let waker = unsafe { borrowed_waker(waker_data) };
+        let mut cx = Context::from_waker(&waker);
+        let polled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _poll_guard = PollCtxGuard::enter(ctx);
+            let _native_guard = unsafe { NativeGuard::enter(ctx) };
+            fut.poll(&mut cx)
+        }));
+        match polled {
+            Ok(Poll::Pending) => ASYNC_WAIT,
+            Ok(Poll::Ready(val)) => {
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let _root_guard = unsafe { RootMarkGuard::enter(ctx) };
+                    on_ready(val)
+                })) {
+                    Ok(status) => status,
+                    Err(payload) => {
+                        let msg = panic_payload_to_string(&*payload);
+                        unsafe {
+                            ffi::baml_native_rt_throw_panic(ctx, msg.as_ptr(), msg.len());
+                            write_out(out, RawVal::NULL);
+                        }
+                        ASYNC_THREW
+                    }
+                }
+            }
+            Err(payload) => {
+                let msg = panic_payload_to_string(&*payload);
+                unsafe {
+                    ffi::baml_native_rt_throw_panic(ctx, msg.as_ptr(), msg.len());
+                    write_out(out, RawVal::NULL);
+                }
+                ASYNC_THREW
+            }
+        }
     }
 
     // ── Direct-Poll Async Wrappers ───────────────────────────────────────────
 
-    struct OwnedAsyncState<F> {
+    struct BoxedAsyncState<F, Extra> {
         fut: Pin<Box<F>>,
+        extra: Extra,
     }
 
     unsafe extern "C" fn drop_boxed_state<S>(ptr: *mut c_void) {
         if !ptr.is_null() {
-            unsafe { drop(Box::from_raw(ptr.cast::<S>())) };
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                unsafe { drop(Box::from_raw(ptr.cast::<S>())) };
+            }));
         }
     }
 
-    pub fn spawn_owned_async<F, T>(ctx: *mut BamlCtx, fut: F) -> *mut c_void
+    #[inline]
+    unsafe fn finish_async_result<T, E: __IntoThrownRawVal>(
+        ctx: *mut BamlCtx,
+        out: *mut RawVal,
+        res: Result<T, E>,
+        encode: impl FnOnce(*mut BamlCtx, T) -> RawVal,
+    ) -> u64 {
+        match res {
+            Ok(val) => {
+                unsafe { write_out(out, encode(ctx, val)) };
+                ASYNC_DONE
+            }
+            Err(err) => {
+                let (err_raw, is_panic) = unsafe { err.into_thrown_raw(ctx) };
+                unsafe {
+                    ffi::baml_native_rt_set_exception(ctx, &raw const err_raw, is_panic);
+                    write_out(out, RawVal::NULL);
+                }
+                ASYNC_THREW
+            }
+        }
+    }
+
+    #[inline]
+    unsafe fn poll_boxed_async<F, Extra, Out>(
+        state_ptr: *mut c_void,
+        waker_data: *const c_void,
+        ctx: *mut BamlCtx,
+        out: *mut RawVal,
+        on_ready: impl FnOnce(Extra, *mut BamlCtx, *mut RawVal, Out) -> u64,
+    ) -> u64
+    where
+        F: Future<Output = Out>,
+        Extra: Copy,
+    {
+        let state = unsafe { &mut *state_ptr.cast::<BoxedAsyncState<F, Extra>>() };
+        let extra = state.extra;
+        unsafe {
+            drive_poll(state.fut.as_mut(), waker_data, ctx, out, |val| {
+                on_ready(extra, ctx, out, val)
+            })
+        }
+    }
+
+    unsafe fn spawn_boxed_async<F, Extra, Out>(
+        ctx: *mut BamlCtx,
+        fut: F,
+        extra: Extra,
+        poll_fn: unsafe extern "C" fn(*mut c_void, *const c_void, *mut BamlCtx, *mut RawVal) -> u64,
+    ) -> *mut c_void
+    where
+        F: Future<Output = Out> + Send + 'static,
+        Extra: 'static,
+    {
+        let state = Box::new(BoxedAsyncState {
+            fut: Box::pin(fut),
+            extra,
+        });
+        unsafe {
+            ffi::baml_native_rt_async_start(
+                ctx,
+                Box::into_raw(state).cast::<c_void>(),
+                poll_fn,
+                drop_boxed_state::<BoxedAsyncState<F, Extra>>,
+            )
+        }
+    }
+
+    pub unsafe fn spawn_owned_async<F, T>(ctx: *mut BamlCtx, fut: F) -> *mut c_void
     where
         F: Future<Output = T> + Send + 'static,
-        T: ToRawVal,
+        T: __ToRawVal,
     {
-        unsafe extern "C" fn poll_fn<F, T>(
-            state_ptr: *mut c_void,
-            waker_cx: *mut c_void,
-            ctx: *mut BamlCtx,
-            out: *mut RawVal,
-        ) -> u64
-        where
-            F: Future<Output = T> + Send + 'static,
-            T: ToRawVal,
-        {
-            let state = unsafe { &mut *state_ptr.cast::<OwnedAsyncState<F>>() };
-            let cx = unsafe { &mut *waker_cx.cast::<Context<'_>>() };
-            let poll_guard = PollCtxGuard::enter(ctx);
-            unsafe { ffi::baml_native_rt_enter_native(ctx) };
-            let polled = state.fut.as_mut().poll(cx);
-            unsafe { ffi::baml_native_rt_exit_native(ctx) };
-            drop(poll_guard);
-            match polled {
-                Poll::Pending => ASYNC_WAIT,
-                Poll::Ready(val) => {
+        unsafe extern "C" fn poll_fn<F: Future<Output = T>, T: __ToRawVal>(
+            s: *mut c_void,
+            w: *const c_void,
+            c: *mut BamlCtx,
+            o: *mut RawVal,
+        ) -> u64 {
+            unsafe {
+                poll_boxed_async::<F, (), T>(s, w, c, o, |(), ctx, out, val| {
                     write_out(out, val.to_raw(ctx));
                     ASYNC_DONE
-                }
+                })
             }
         }
-
-        let state = Box::new(OwnedAsyncState { fut: Box::pin(fut) });
-        unsafe {
-            ffi::baml_native_rt_async_start(
-                ctx,
-                Box::into_raw(state).cast::<c_void>(),
-                poll_fn::<F, T>,
-                drop_boxed_state::<OwnedAsyncState<F>>,
-            )
-        }
+        unsafe { spawn_boxed_async(ctx, fut, (), poll_fn::<F, T>) }
     }
 
-    pub fn spawn_owned_async_result<F, T, E>(ctx: *mut BamlCtx, fut: F) -> *mut c_void
+    pub unsafe fn spawn_owned_async_result<F, T, E>(ctx: *mut BamlCtx, fut: F) -> *mut c_void
     where
         F: Future<Output = Result<T, E>> + Send + 'static,
-        T: ToRawVal,
-        E: IntoThrownRawVal,
+        T: __ToRawVal,
+        E: __IntoThrownRawVal,
     {
-        unsafe extern "C" fn poll_fn<F, T, E>(
-            state_ptr: *mut c_void,
-            waker_cx: *mut c_void,
-            ctx: *mut BamlCtx,
-            out: *mut RawVal,
-        ) -> u64
-        where
-            F: Future<Output = Result<T, E>> + Send + 'static,
-            T: ToRawVal,
-            E: IntoThrownRawVal,
-        {
-            let state = unsafe { &mut *state_ptr.cast::<OwnedAsyncState<F>>() };
-            let cx = unsafe { &mut *waker_cx.cast::<Context<'_>>() };
-            let poll_guard = PollCtxGuard::enter(ctx);
-            unsafe { ffi::baml_native_rt_enter_native(ctx) };
-            let polled = state.fut.as_mut().poll(cx);
-            unsafe { ffi::baml_native_rt_exit_native(ctx) };
-            drop(poll_guard);
-            match polled {
-                Poll::Pending => ASYNC_WAIT,
-                Poll::Ready(Ok(val)) => {
-                    write_out(out, val.to_raw(ctx));
-                    ASYNC_DONE
-                }
-                Poll::Ready(Err(err)) => {
-                    let (err_raw, is_panic) = err.into_thrown_raw(ctx);
-                    unsafe {
-                        ffi::baml_native_rt_set_exception(ctx, &raw const err_raw, is_panic);
-                    }
-                    write_out(out, RawVal::NULL);
-                    ASYNC_THREW
-                }
+        unsafe extern "C" fn poll_fn<
+            F: Future<Output = Result<T, E>>,
+            T: __ToRawVal,
+            E: __IntoThrownRawVal,
+        >(
+            s: *mut c_void,
+            w: *const c_void,
+            c: *mut BamlCtx,
+            o: *mut RawVal,
+        ) -> u64 {
+            unsafe {
+                poll_boxed_async::<F, (), Result<T, E>>(s, w, c, o, |(), ctx, out, res| {
+                    finish_async_result(ctx, out, res, |cx, v| v.to_raw(cx))
+                })
             }
         }
-
-        let state = Box::new(OwnedAsyncState { fut: Box::pin(fut) });
-        unsafe {
-            ffi::baml_native_rt_async_start(
-                ctx,
-                Box::into_raw(state).cast::<c_void>(),
-                poll_fn::<F, T, E>,
-                drop_boxed_state::<OwnedAsyncState<F>>,
-            )
-        }
+        unsafe { spawn_boxed_async(ctx, fut, (), poll_fn::<F, T, E>) }
     }
 
-    struct RustClassAsyncState<F> {
-        fut: Pin<Box<F>>,
-        class_ptr: usize,
-    }
-
-    pub fn spawn_rust_class_async_by_class<F, T>(
+    pub unsafe fn spawn_rust_class_async_by_class<F, T>(
         ctx: *mut BamlCtx,
         class_ptr: *const u8,
         fut: F,
@@ -2620,48 +3204,23 @@ pub mod __glue {
         F: Future<Output = T> + Send + 'static,
         T: Send + Sync + 'static,
     {
-        unsafe extern "C" fn poll_fn<F, T>(
-            state_ptr: *mut c_void,
-            waker_cx: *mut c_void,
-            ctx: *mut BamlCtx,
-            out: *mut RawVal,
-        ) -> u64
-        where
-            F: Future<Output = T> + Send + 'static,
-            T: Send + Sync + 'static,
-        {
-            let state = unsafe { &mut *state_ptr.cast::<RustClassAsyncState<F>>() };
-            let cx = unsafe { &mut *waker_cx.cast::<Context<'_>>() };
-            unsafe { ffi::baml_native_rt_enter_native(ctx) };
-            let polled = state.fut.as_mut().poll(cx);
-            unsafe { ffi::baml_native_rt_exit_native(ctx) };
-            match polled {
-                Poll::Pending => ASYNC_WAIT,
-                Poll::Ready(val) => {
-                    write_out(
-                        out,
-                        box_rust_class_by_class(ctx, state.class_ptr as *const u8, val),
-                    );
+        unsafe extern "C" fn poll_fn<F: Future<Output = T>, T: Send + Sync + 'static>(
+            s: *mut c_void,
+            w: *const c_void,
+            c: *mut BamlCtx,
+            o: *mut RawVal,
+        ) -> u64 {
+            unsafe {
+                poll_boxed_async::<F, usize, T>(s, w, c, o, |cls, ctx, out, val| {
+                    write_out(out, box_rust_class_by_class(ctx, cls as *const u8, val));
                     ASYNC_DONE
-                }
+                })
             }
         }
-
-        let state = Box::new(RustClassAsyncState {
-            fut: Box::pin(fut),
-            class_ptr: class_ptr as usize,
-        });
-        unsafe {
-            ffi::baml_native_rt_async_start(
-                ctx,
-                Box::into_raw(state).cast::<c_void>(),
-                poll_fn::<F, T>,
-                drop_boxed_state::<RustClassAsyncState<F>>,
-            )
-        }
+        unsafe { spawn_boxed_async(ctx, fut, class_ptr as usize, poll_fn::<F, T>) }
     }
 
-    pub fn spawn_rust_class_async_result_by_class<F, T, E>(
+    pub unsafe fn spawn_rust_class_async_result_by_class<F, T, E>(
         ctx: *mut BamlCtx,
         class_ptr: *const u8,
         fut: F,
@@ -2669,64 +3228,30 @@ pub mod __glue {
     where
         F: Future<Output = Result<T, E>> + Send + 'static,
         T: Send + Sync + 'static,
-        E: IntoThrownRawVal,
+        E: __IntoThrownRawVal,
     {
-        unsafe extern "C" fn poll_fn<F, T, E>(
-            state_ptr: *mut c_void,
-            waker_cx: *mut c_void,
-            ctx: *mut BamlCtx,
-            out: *mut RawVal,
-        ) -> u64
-        where
-            F: Future<Output = Result<T, E>> + Send + 'static,
+        unsafe extern "C" fn poll_fn<
+            F: Future<Output = Result<T, E>>,
             T: Send + Sync + 'static,
-            E: IntoThrownRawVal,
-        {
-            let state = unsafe { &mut *state_ptr.cast::<RustClassAsyncState<F>>() };
-            let cx = unsafe { &mut *waker_cx.cast::<Context<'_>>() };
-            unsafe { ffi::baml_native_rt_enter_native(ctx) };
-            let polled = state.fut.as_mut().poll(cx);
-            unsafe { ffi::baml_native_rt_exit_native(ctx) };
-            match polled {
-                Poll::Pending => ASYNC_WAIT,
-                Poll::Ready(Ok(val)) => {
-                    write_out(
-                        out,
-                        box_rust_class_by_class(ctx, state.class_ptr as *const u8, val),
-                    );
-                    ASYNC_DONE
-                }
-                Poll::Ready(Err(err)) => {
-                    let (err_raw, is_panic) = err.into_thrown_raw(ctx);
-                    unsafe {
-                        ffi::baml_native_rt_set_exception(ctx, &raw const err_raw, is_panic);
-                    }
-                    write_out(out, RawVal::NULL);
-                    ASYNC_THREW
-                }
+            E: __IntoThrownRawVal,
+        >(
+            s: *mut c_void,
+            w: *const c_void,
+            c: *mut BamlCtx,
+            o: *mut RawVal,
+        ) -> u64 {
+            unsafe {
+                poll_boxed_async::<F, usize, Result<T, E>>(s, w, c, o, |cls, ctx, out, res| {
+                    finish_async_result(ctx, out, res, |cx, v| {
+                        box_rust_class_by_class(cx, cls as *const u8, v)
+                    })
+                })
             }
         }
-
-        let state = Box::new(RustClassAsyncState {
-            fut: Box::pin(fut),
-            class_ptr: class_ptr as usize,
-        });
-        unsafe {
-            ffi::baml_native_rt_async_start(
-                ctx,
-                Box::into_raw(state).cast::<c_void>(),
-                poll_fn::<F, T, E>,
-                drop_boxed_state::<RustClassAsyncState<F>>,
-            )
-        }
+        unsafe { spawn_boxed_async(ctx, fut, class_ptr as usize, poll_fn::<F, T, E>) }
     }
 
-    struct OwnedAsyncWithState<F, T> {
-        fut: Pin<Box<F>>,
-        to_raw: fn(*mut BamlCtx, T) -> RawVal,
-    }
-
-    pub fn spawn_owned_async_with<F, T>(
+    pub unsafe fn spawn_owned_async_with<F, T>(
         ctx: *mut BamlCtx,
         fut: F,
         to_raw: fn(*mut BamlCtx, T) -> RawVal,
@@ -2735,45 +3260,29 @@ pub mod __glue {
         F: Future<Output = T> + Send + 'static,
         T: 'static,
     {
-        unsafe extern "C" fn poll_fn<F, T>(
-            state_ptr: *mut c_void,
-            waker_cx: *mut c_void,
-            ctx: *mut BamlCtx,
-            out: *mut RawVal,
-        ) -> u64
-        where
-            F: Future<Output = T> + Send + 'static,
-            T: 'static,
-        {
-            let state = unsafe { &mut *state_ptr.cast::<OwnedAsyncWithState<F, T>>() };
-            let cx = unsafe { &mut *waker_cx.cast::<Context<'_>>() };
-            unsafe { ffi::baml_native_rt_enter_native(ctx) };
-            let polled = state.fut.as_mut().poll(cx);
-            unsafe { ffi::baml_native_rt_exit_native(ctx) };
-            match polled {
-                Poll::Pending => ASYNC_WAIT,
-                Poll::Ready(val) => {
-                    write_out(out, (state.to_raw)(ctx, val));
-                    ASYNC_DONE
-                }
+        unsafe extern "C" fn poll_fn<F: Future<Output = T>, T: 'static>(
+            s: *mut c_void,
+            w: *const c_void,
+            c: *mut BamlCtx,
+            o: *mut RawVal,
+        ) -> u64 {
+            unsafe {
+                poll_boxed_async::<F, fn(*mut BamlCtx, T) -> RawVal, T>(
+                    s,
+                    w,
+                    c,
+                    o,
+                    |enc, ctx, out, val| {
+                        write_out(out, enc(ctx, val));
+                        ASYNC_DONE
+                    },
+                )
             }
         }
-
-        let state = Box::new(OwnedAsyncWithState {
-            fut: Box::pin(fut),
-            to_raw,
-        });
-        unsafe {
-            ffi::baml_native_rt_async_start(
-                ctx,
-                Box::into_raw(state).cast::<c_void>(),
-                poll_fn::<F, T>,
-                drop_boxed_state::<OwnedAsyncWithState<F, T>>,
-            )
-        }
+        unsafe { spawn_boxed_async(ctx, fut, to_raw, poll_fn::<F, T>) }
     }
 
-    pub fn spawn_owned_async_result_with<F, T, E>(
+    pub unsafe fn spawn_owned_async_result_with<F, T, E>(
         ctx: *mut BamlCtx,
         fut: F,
         to_raw: fn(*mut BamlCtx, T) -> RawVal,
@@ -2781,127 +3290,107 @@ pub mod __glue {
     where
         F: Future<Output = Result<T, E>> + Send + 'static,
         T: 'static,
-        E: IntoThrownRawVal,
+        E: __IntoThrownRawVal,
     {
-        unsafe extern "C" fn poll_fn<F, T, E>(
-            state_ptr: *mut c_void,
-            waker_cx: *mut c_void,
-            ctx: *mut BamlCtx,
-            out: *mut RawVal,
-        ) -> u64
-        where
-            F: Future<Output = Result<T, E>> + Send + 'static,
+        unsafe extern "C" fn poll_fn<
+            F: Future<Output = Result<T, E>>,
             T: 'static,
-            E: IntoThrownRawVal,
-        {
-            let state = unsafe { &mut *state_ptr.cast::<OwnedAsyncWithState<F, T>>() };
-            let cx = unsafe { &mut *waker_cx.cast::<Context<'_>>() };
-            unsafe { ffi::baml_native_rt_enter_native(ctx) };
-            let polled = state.fut.as_mut().poll(cx);
-            unsafe { ffi::baml_native_rt_exit_native(ctx) };
-            match polled {
-                Poll::Pending => ASYNC_WAIT,
-                Poll::Ready(Ok(val)) => {
-                    write_out(out, (state.to_raw)(ctx, val));
-                    ASYNC_DONE
-                }
-                Poll::Ready(Err(err)) => {
-                    let (err_raw, is_panic) = err.into_thrown_raw(ctx);
-                    unsafe {
-                        ffi::baml_native_rt_set_exception(ctx, &raw const err_raw, is_panic);
-                    }
-                    write_out(out, RawVal::NULL);
-                    ASYNC_THREW
-                }
+            E: __IntoThrownRawVal,
+        >(
+            s: *mut c_void,
+            w: *const c_void,
+            c: *mut BamlCtx,
+            o: *mut RawVal,
+        ) -> u64 {
+            unsafe {
+                poll_boxed_async::<F, fn(*mut BamlCtx, T) -> RawVal, Result<T, E>>(
+                    s,
+                    w,
+                    c,
+                    o,
+                    |enc, ctx, out, res| finish_async_result(ctx, out, res, enc),
+                )
             }
         }
-
-        let state = Box::new(OwnedAsyncWithState {
-            fut: Box::pin(fut),
-            to_raw,
-        });
-        unsafe {
-            ffi::baml_native_rt_async_start(
-                ctx,
-                Box::into_raw(state).cast::<c_void>(),
-                poll_fn::<F, T, E>,
-                drop_boxed_state::<OwnedAsyncWithState<F, T>>,
-            )
-        }
+        unsafe { spawn_boxed_async(ctx, fut, to_raw, poll_fn::<F, T, E>) }
     }
 
     struct GcAsyncState<F> {
         fut: Pin<Box<F>>,
-        start_ctx: usize,
-        start_mark: Option<usize>,
+        op_ptr: usize,
     }
 
-    pub fn spawn_gc_async<F, T, E>(ctx: *mut BamlCtx, fut: F) -> *mut c_void
+    /// Allocates and links `NativeAsyncOp`, invokes `build` with `AsyncCx` to
+    /// root arguments into `NativeAsyncOp::roots` and construct the future, and
+    /// attaches the future to `NativeAsyncOp` (cleaning up on unwind).
+    pub unsafe fn spawn_gc_async<Build, F, T, E>(ctx: *mut BamlCtx, build: Build) -> *mut c_void
     where
+        Build: FnOnce(AsyncCx<'static>) -> F,
         F: Future<Output = Result<T, E>> + Send + 'static,
-        T: ToRawVal,
-        E: IntoThrownRawVal,
+        T: __AsyncToRawVal,
+        E: __AsyncIntoThrownRawVal,
     {
         unsafe extern "C" fn poll_fn<F, T, E>(
             state_ptr: *mut c_void,
-            waker_cx: *mut c_void,
+            waker_data: *const c_void,
             ctx: *mut BamlCtx,
             out: *mut RawVal,
         ) -> u64
         where
             F: Future<Output = Result<T, E>> + Send + 'static,
-            T: ToRawVal,
-            E: IntoThrownRawVal,
+            T: __AsyncToRawVal,
+            E: __AsyncIntoThrownRawVal,
         {
             let state = unsafe { &mut *state_ptr.cast::<GcAsyncState<F>>() };
-            let cx = unsafe { &mut *waker_cx.cast::<Context<'_>>() };
-            let poll_mark = unsafe { ffi::baml_native_rt_root_mark(ctx) };
-            let entry_mark = if ctx as usize == state.start_ctx {
-                state.start_mark.take()
-            } else {
-                None
-            };
-            let restore_mark = entry_mark.unwrap_or(poll_mark);
-            let poll_guard = PollCtxGuard::enter(ctx);
-            let polled = state.fut.as_mut().poll(cx);
-            drop(poll_guard);
-            match polled {
-                Poll::Pending => {
-                    unsafe { ffi::baml_native_rt_pop_roots_to(ctx, restore_mark) };
-                    ASYNC_WAIT
-                }
-                Poll::Ready(Ok(val)) => {
-                    let raw = val.to_raw(ctx);
-                    unsafe { ffi::baml_native_rt_pop_roots_to(ctx, restore_mark) };
-                    write_out(out, raw);
-                    ASYNC_DONE
-                }
-                Poll::Ready(Err(err)) => {
-                    let (err_raw, is_panic) = err.into_thrown_raw(ctx);
-                    unsafe { ffi::baml_native_rt_pop_roots_to(ctx, restore_mark) };
-                    unsafe {
-                        ffi::baml_native_rt_set_exception(ctx, &raw const err_raw, is_panic);
+            let op_ptr = state.op_ptr as *mut c_void;
+            unsafe {
+                drive_poll(state.fut.as_mut(), waker_data, ctx, out, |res| match res {
+                    Ok(val) => {
+                        write_out(out, val.async_to_raw(ctx, op_ptr));
+                        ASYNC_DONE
                     }
-                    write_out(out, RawVal::NULL);
-                    ASYNC_THREW
+                    Err(err) => {
+                        let (err_raw, is_panic) = err.async_into_thrown_raw(ctx, op_ptr);
+                        ffi::baml_native_rt_set_exception(ctx, &raw const err_raw, is_panic);
+                        write_out(out, RawVal::NULL);
+                        ASYNC_THREW
+                    }
+                })
+            }
+        }
+
+        struct OpDropGuard(*mut c_void);
+        impl Drop for OpDropGuard {
+            fn drop(&mut self) {
+                if !self.0.is_null() {
+                    unsafe { ffi::baml_native_rt_async_drop(self.0) };
                 }
             }
         }
 
-        let start_mark = ASYNC_ENTRY_MARK.with(Cell::take);
-        let state = Box::new(GcAsyncState {
-            fut: Box::pin(fut),
-            start_ctx: ctx as usize,
-            start_mark,
-        });
-        unsafe {
+        let op_ptr = unsafe {
             ffi::baml_native_rt_async_start(
                 ctx,
-                Box::into_raw(state).cast::<c_void>(),
+                ptr::null_mut(),
                 poll_fn::<F, T, E>,
                 drop_boxed_state::<GcAsyncState<F>>,
             )
+        };
+        let mut guard = OpDropGuard(op_ptr);
+        let cx = AsyncCx {
+            op_ptr: op_ptr as usize,
+            _inv: PhantomData,
+        };
+        let fut = build(cx);
+        let state = Box::new(GcAsyncState {
+            fut: Box::pin(fut),
+            op_ptr: op_ptr as usize,
+        });
+        unsafe {
+            ffi::baml_native_rt_async_set_fut(op_ptr, Box::into_raw(state).cast::<c_void>());
         }
+        guard.0 = ptr::null_mut();
+        op_ptr
     }
 }
 
@@ -2923,7 +3412,7 @@ mod tests {
         write_header,
     };
 
-    use super::*;
+    use super::{__glue::__FromRawVal as _, *};
 
     const TEST_OBJ_TAG: TruncatedTypeTag = TruncatedTypeTag::from_raw(5);
 
@@ -2940,28 +3429,102 @@ mod tests {
         }
     }
 
-    const fn assert_send<T: Send>() {}
-    const fn assert_sync<T: Sync>() {}
+    #[test]
+    fn layout_and_small_str_invariants() {
+        assert_eq!(size_of::<__glue::RawVal>(), 16);
+        assert_eq!(align_of::<__glue::RawVal>(), 16);
+        assert_eq!(size_of::<SmallStr>(), 32);
+
+        let smol = SmolStringObject::new("héllo🌍").expect("smol string fits");
+        let smol_val = obj_val(&raw const smol);
+        let s = unsafe { __glue::snapshot_small_str(smol_val) };
+        assert_eq!(&*s, "héllo🌍");
+        assert!(matches!(s.0, SmallStrRepr::Inline { .. }));
+
+        let text = "hello, 🌍 world from heap string longer than 29 bytes!";
+        let shared = SharedStr::from(text);
+        let heap_str = StringObject::new(
+            StringHash::zero(),
+            text.len() as u64,
+            text.chars().count() as u64,
+            Some(shared.clone()),
+        );
+        let heap_val = obj_val(&raw const heap_str);
+        let hs = unsafe { __glue::snapshot_small_str(heap_val) };
+        assert_eq!(&*hs, text);
+        assert!(matches!(hs.0, SmallStrRepr::Full(_)));
+
+        let slice_obj = StringSliceObject::new(StringHash::zero(), 4, 1, Some(shared), 7);
+        let slice_val = obj_val(&raw const slice_obj);
+        let ss = unsafe { __glue::snapshot_small_str(slice_val) };
+        assert_eq!(&*ss, "🌍");
+        assert!(matches!(ss.0, SmallStrRepr::Slice { .. }));
+    }
 
     #[test]
-    fn async_gc_types_are_send_and_raw_val_matches_bex2_layout() {
-        assert_send::<AsyncScope<'_>>();
-        assert_send::<Root<'_, Str>>();
-        assert_sync::<Root<'_, Str>>();
-        assert_send::<Type<'_>>();
-        assert_sync::<Type<'_>>();
-        assert_send::<Thrown<'_>>();
-        assert_eq!(size_of::<RawVal>(), 16);
-        assert_eq!(align_of::<RawVal>(), 16);
+    #[allow(clippy::unused_self, clippy::needless_borrow)]
+    fn sync_gc_handles_are_not_send_or_sync() {
+        // Compile-time + runtime check via trait-method vs inherent-method resolution:
+        // `Probe<T>::is_send()` resolves to the inherent `true` method iff `T: Send`,
+        // otherwise falls back to the trait `false` method.
+        trait NotSend {
+            fn is_send(&self) -> bool {
+                false
+            }
+        }
+        trait NotSync {
+            fn is_sync(&self) -> bool {
+                false
+            }
+        }
+        struct Probe<T: ?Sized>(PhantomData<T>);
+        impl<T: ?Sized> NotSend for &Probe<T> {}
+        impl<T: ?Sized> NotSync for &Probe<T> {}
+        #[allow(dead_code)]
+        impl<T: Send + ?Sized> Probe<T> {
+            fn is_send(&self) -> bool {
+                true
+            }
+        }
+        #[allow(dead_code)]
+        impl<T: Sync + ?Sized> Probe<T> {
+            fn is_sync(&self) -> bool {
+                true
+            }
+        }
+
+        // Send/Sync positive checks (same autoref path proves the probe returns `true` when Send/Sync!):
+        assert!((&Probe::<AsyncCx<'_>>(PhantomData)).is_send());
+        assert!(!(&Probe::<AsyncCx<'_>>(PhantomData)).is_sync());
+        assert!((&Probe::<AsyncRoot<'_, Str>>(PhantomData)).is_send());
+        assert!((&Probe::<AsyncRoot<'_, Str>>(PhantomData)).is_sync());
+        assert!((&Probe::<AsyncType<'_>>(PhantomData)).is_send());
+        assert!((&Probe::<AsyncType<'_>>(PhantomData)).is_sync());
+        assert!((&Probe::<AsyncThrown<'_>>(PhantomData)).is_send());
+        assert!((&Probe::<BytesLease>(PhantomData)).is_send());
+        assert!((&Probe::<SmallStr>(PhantomData)).is_send());
+
+        // Strict !Send + !Sync negative checks (`NB-82`, `NB-85`, `NB-90`):
+        assert!(!(&Probe::<Gc<'_>>(PhantomData)).is_send());
+        assert!(!(&Probe::<Gc<'_>>(PhantomData)).is_sync());
+        assert!(!(&Probe::<Root<'_, Str>>(PhantomData)).is_send());
+        assert!(!(&Probe::<Root<'_, Str>>(PhantomData)).is_sync());
+        assert!(!(&Probe::<Ref<'_, Str>>(PhantomData)).is_send());
+        assert!(!(&Probe::<Ref<'_, Str>>(PhantomData)).is_sync());
+        assert!(!(&Probe::<AsyncGc<'_, '_>>(PhantomData)).is_send());
+        assert!(!(&Probe::<AsyncGc<'_, '_>>(PhantomData)).is_sync());
+        assert!(!(&Probe::<ArrayBuilder<'_, Str>>(PhantomData)).is_send());
+        assert!(!(&Probe::<MapBuilder<'_, Str, Any>>(PhantomData)).is_send());
+        assert!(!(&Probe::<Type<'_>>(PhantomData)).is_send());
     }
 
     #[test]
     fn direct_string_and_bytes_reads() {
         let smol = SmolStringObject::new("héllo🌍").expect("smol string fits");
         let smol_val = obj_val(&raw const smol);
-        assert_eq!(__glue::borrow_str(smol_val), "héllo🌍");
-        assert_eq!(__glue::str_char_len(smol_val), 6);
-        assert_eq!(__glue::str_byte_len(smol_val), "héllo🌍".len());
+        assert_eq!(unsafe { __glue::borrow_str(smol_val) }, "héllo🌍");
+        assert_eq!(unsafe { __glue::str_char_len(smol_val) }, 6);
+        assert_eq!(unsafe { __glue::str_byte_len(smol_val) }, "héllo🌍".len());
 
         let text = "hello, 🌍 world from heap string!";
         let shared = SharedStr::from(text);
@@ -2972,22 +3535,54 @@ mod tests {
             Some(shared.clone()),
         );
         let heap_val = obj_val(&raw const heap_str);
-        assert_eq!(__glue::borrow_str(heap_val), text);
-        assert_eq!(__glue::str_char_len(heap_val), text.chars().count());
-        assert_eq!(__glue::str_byte_len(heap_val), text.len());
+        assert_eq!(unsafe { __glue::borrow_str(heap_val) }, text);
+        assert_eq!(
+            unsafe { __glue::str_char_len(heap_val) },
+            text.chars().count()
+        );
+        assert_eq!(unsafe { __glue::str_byte_len(heap_val) }, text.len());
 
         let slice_obj = StringSliceObject::new(StringHash::zero(), 4, 1, Some(shared), 7);
         let slice_val = obj_val(&raw const slice_obj);
-        assert_eq!(__glue::borrow_str(slice_val), "🌍");
-        assert_eq!(__glue::str_char_len(slice_val), 1);
-        assert_eq!(__glue::str_byte_len(slice_val), 4);
+        assert_eq!(unsafe { __glue::borrow_str(slice_val) }, "🌍");
+        assert_eq!(unsafe { __glue::str_char_len(slice_val) }, 1);
+        assert_eq!(unsafe { __glue::str_byte_len(slice_val) }, 4);
 
         let bytes_obj = BytesObject::new(&[1_u8, 2, 3, 255]);
         let bytes_val = obj_val(&raw const bytes_obj);
-        assert_eq!(&*__glue::borrow_bytes(bytes_val), &[1_u8, 2, 3, 255]);
+        assert_eq!(
+            &*unsafe { __glue::borrow_bytes(bytes_val) },
+            &[1_u8, 2, 3, 255]
+        );
     }
 
     #[test]
+    fn strict_tag_mismatch_panics_instead_of_silent_defaults() {
+        let res_int =
+            std::panic::catch_unwind(|| unsafe { i64::from_raw(ptr::null_mut(), Value::NULL) });
+        assert!(res_int.is_err(), "i64::from_raw(NULL) must panic");
+
+        let res_f64 =
+            std::panic::catch_unwind(|| unsafe { f64::from_raw(ptr::null_mut(), Value::int(1)) });
+        assert!(res_f64.is_err(), "f64::from_raw(int) must panic");
+
+        let res_bool =
+            std::panic::catch_unwind(|| unsafe { bool::from_raw(ptr::null_mut(), Value::int(1)) });
+        assert!(res_bool.is_err(), "bool::from_raw(int) must panic");
+
+        let res_str = std::panic::catch_unwind(|| unsafe { __glue::borrow_str(Value::int(1)) });
+        assert!(res_str.is_err(), "borrow_str(int) must panic");
+
+        let res_bytes = std::panic::catch_unwind(|| unsafe { __glue::borrow_bytes(Value::NULL) });
+        assert!(res_bytes.is_err(), "borrow_bytes(NULL) must panic");
+
+        let res_enum =
+            std::panic::catch_unwind(|| unsafe { __glue::enum_discriminant(Value::int(0)) });
+        assert!(res_enum.is_err(), "enum_discriminant(int) must panic");
+    }
+
+    #[test]
+    #[allow(clippy::items_after_statements)]
     fn direct_array_map_tuple_enum_instance_bigint_and_rust_class_reads() {
         let dummy_ty = unsafe { ThinPtr::<TypeObject>::from_addr(NonNull::dangling()) };
 
@@ -3010,18 +3605,18 @@ mod tests {
         };
         let arr_obj = ArrayObject::new(dummy_ty, 3, st_ptr);
         let arr_val = obj_val(&raw const arr_obj);
-        assert_eq!(__glue::array_len(arr_val), 3);
+        assert_eq!(unsafe { __glue::array_len(arr_val) }, 3);
         assert_eq!(
-            __glue::array_get(arr_val, 0).and_then(Value::as_int),
+            unsafe { __glue::array_get(arr_val, 0) }.and_then(Value::as_int),
             Some(10)
         );
         assert_eq!(
-            __glue::array_get(arr_val, 2).and_then(Value::as_int),
+            unsafe { __glue::array_get(arr_val, 2) }.and_then(Value::as_int),
             Some(30)
         );
-        assert!(__glue::array_get(arr_val, 3).is_none());
+        assert!(unsafe { __glue::array_get(arr_val, 3) }.is_none());
         assert_eq!(
-            Vec::<i64>::from_raw(ptr::null_mut(), arr_val),
+            unsafe { Vec::<i64>::from_raw(ptr::null_mut(), arr_val) },
             vec![10, 20, 30]
         );
         unsafe { dealloc(st_raw, st_layout) };
@@ -3047,7 +3642,6 @@ mod tests {
                 value: SharedValue::new(Value::int(100)),
             });
             hashes.add(0).write(11);
-            // Slot 1: deleted (hash == 0)
             recs.add(1).write(MapRecord {
                 key: SharedValue::new(Value::NULL),
                 value: SharedValue::new(Value::NULL),
@@ -3066,20 +3660,16 @@ mod tests {
         map_obj.len = 2;
         map_obj.used = 3;
         let map_val = obj_val(&raw const map_obj);
-        assert_eq!(__glue::map_len(map_val), 2);
+        assert_eq!(unsafe { __glue::map_len(map_val) }, 2);
         assert_eq!(
-            __glue::map_entry(map_val, 0).map(|(k, v)| (k.as_int(), v.as_int())),
+            unsafe { __glue::map_entry(map_val, 0) }.map(|(k, v)| (k.as_int(), v.as_int())),
             Some((Some(1), Some(100)))
         );
         assert_eq!(
-            __glue::map_entry(map_val, 1).map(|(k, v)| (k.as_int(), v.as_int())),
+            unsafe { __glue::map_entry(map_val, 1) }.map(|(k, v)| (k.as_int(), v.as_int())),
             Some((Some(2), Some(200)))
         );
-        assert!(__glue::map_entry(map_val, 2).is_none());
-        assert_eq!(
-            __glue::take_map::<i64, i64>(ptr::null_mut(), map_val),
-            vec![(1, 100), (2, 200)]
-        );
+        assert!(unsafe { __glue::map_entry(map_val, 2) }.is_none());
         unsafe { dealloc(me_raw, me_layout) };
 
         // TupleObject
@@ -3102,20 +3692,14 @@ mod tests {
             });
         }
         let tup_val = obj_val(tup_raw);
-        assert_eq!(__glue::tuple_len(tup_val), 2);
+        assert_eq!(unsafe { __glue::tuple_len(tup_val) }, 2);
         assert_eq!(
-            __glue::tuple_get_opt(tup_val, 0).and_then(Value::as_int),
-            Some(7)
+            unsafe { <(i64, bool)>::from_raw(ptr::null_mut(), tup_val) },
+            (7, true)
         );
-        assert_eq!(
-            __glue::tuple_get_opt(tup_val, 1).and_then(Value::as_boolean),
-            Some(true)
-        );
-        assert!(__glue::tuple_get_opt(tup_val, 2).is_none());
-        assert_eq!(<(i64, bool)>::from_raw(ptr::null_mut(), tup_val), (7, true));
         unsafe { dealloc(tup_raw, tup_layout) };
 
-        // EnumVariantObject
+        // EnumVariantObject + EnumObject
         let dummy_enum = unsafe { ThinPtr::<EnumObject>::from_addr(NonNull::dangling()) };
         let ev = EnumVariantObject::new(
             2,
@@ -3132,46 +3716,7 @@ mod tests {
             },
         );
         let ev_val = obj_val(&raw const ev);
-        assert_eq!(__glue::enum_discriminant(ev_val), 2);
-
-        // EnumObject + zero-FFI `alloc_enum_by_ptr`
-        let enum_variants_off = {
-            #[repr(C, align(16))]
-            struct Scratch([u8; 256]);
-            let scratch = Scratch([0; 256]);
-            let base = &raw const scratch;
-            let wide =
-                ptr::slice_from_raw_parts(base.cast::<TombstoneObject>(), 0) as *const EnumObject;
-            unsafe {
-                (&raw const (*wide).variants)
-                    .cast::<u8>()
-                    .offset_from_unsigned(base.cast::<u8>())
-            }
-        };
-        let en_size = align_up_16(enum_variants_off + size_of::<ThinPtr<EnumVariantObject>>());
-        let en_layout = Layout::from_size_align(en_size, 16).unwrap();
-        let en_raw = unsafe { alloc_zeroed(en_layout) };
-        unsafe {
-            write_header(en_raw, ObjectLayout::Enum);
-            let prefix = ptr::slice_from_raw_parts_mut(en_raw.cast::<TombstoneObject>(), 0)
-                as *mut EnumObject;
-            (&raw mut (*prefix).count).write(1);
-            (&raw mut (*prefix).type_tag).write(TypeTag::from_raw(99));
-            let ev_thin = ThinPtr::<EnumVariantObject>::from_addr(NonNull::new_unchecked(
-                (&raw const ev).cast_mut().cast(),
-            ));
-            en_raw
-                .add(enum_variants_off)
-                .cast::<ThinPtr<EnumVariantObject>>()
-                .write(ev_thin);
-        }
-        let roundtrip_ev = __glue::alloc_enum_by_ptr(en_raw.cast_const(), 0);
-        assert_eq!(__glue::enum_discriminant(roundtrip_ev), 2);
-        assert_eq!(roundtrip_ev.to_words()[0] & 0xFFFF_FFFF, 99);
-        assert!(__glue::alloc_enum_by_ptr(en_raw.cast_const(), 1).is_null());
-        assert!(__glue::alloc_enum_by_ptr(en_raw.cast_const(), -1).is_null());
-        assert!(__glue::alloc_enum_by_ptr(ptr::null(), 0).is_null());
-        unsafe { dealloc(en_raw, en_layout) };
+        assert_eq!(unsafe { __glue::enum_discriminant(ev_val) }, 2);
 
         // InstanceObject (1 type arg + 2 fields)
         let inst_size = align_up_16(__glue::INSTANCE_SLOTS_OFFSET + 3 * size_of::<SharedValue>());
@@ -3184,19 +3729,27 @@ mod tests {
             (&raw mut (*prefix).type_args).write(1);
             (&raw mut (*prefix).fields).write(2);
             let slots = __glue::instance_slots_ptr(inst_raw);
-            (*slots.add(0)).store_pub_unbarriered(Value::NULL); // type arg 0
-            (*slots.add(1)).store_pub_unbarriered(Value::int(41)); // field 0
-            (*slots.add(2)).store_pub_unbarriered(Value::int(99)); // field 1
+            (*slots.add(0)).store_pub_unbarriered(Value::NULL);
+            (*slots.add(1)).store_pub_unbarriered(Value::int(41));
+            (*slots.add(2)).store_pub_unbarriered(Value::int(99));
         }
         let inst_val = obj_val(inst_raw);
-        assert_eq!(__glue::instance_get_field(inst_val, 0).as_int(), Some(41));
-        assert_eq!(__glue::instance_get_field(inst_val, 1).as_int(), Some(99));
-        assert!(__glue::instance_get_field(inst_val, 2).is_null());
-        __glue::instance_set_field(ptr::null_mut(), inst_val, 0, Value::int(42));
-        assert_eq!(__glue::instance_get_field(inst_val, 0).as_int(), Some(42));
+        assert_eq!(
+            unsafe { __glue::instance_get_field(inst_val, 0) }.as_int(),
+            Some(41)
+        );
+        assert_eq!(
+            unsafe { __glue::instance_get_field(inst_val, 1) }.as_int(),
+            Some(99)
+        );
+        unsafe { __glue::instance_set_field(ptr::null_mut(), inst_val, 0, Value::int(42)) };
+        assert_eq!(
+            unsafe { __glue::instance_get_field(inst_val, 0) }.as_int(),
+            Some(42)
+        );
         unsafe { dealloc(inst_raw, inst_layout) };
 
-        // BigIntObject (two's-complement LE limbs)
+        // BigIntObject
         let bi_size = align_up_16(__glue::BIGINT_LIMBS_OFFSET + 2 * size_of::<u64>());
         let bi_layout = Layout::from_size_align(bi_size, 16).unwrap();
         let bi_raw = unsafe { alloc_zeroed(bi_layout) };
@@ -3206,78 +3759,45 @@ mod tests {
                 as *mut BigIntObject;
             (&raw mut (*prefix).limb_count).write(2);
             let limbs = __glue::bigint_limbs_ptr(bi_raw);
-            limbs.add(0).write(0x0807_0605_0403_0201);
-            limbs.add(1).write(0x0000_0000_0000_0009);
+            limbs.add(0).write(0x0102_0304_0506_0708);
+            limbs.add(1).write(0x1112_1314_1516_1718);
         }
         let bi_val = obj_val(bi_raw);
-        let decoded = BigInt::from_raw(ptr::null_mut(), bi_val);
-        assert_eq!(
-            decoded.0,
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 0, 0, 0, 0, 0, 0]
-        );
+        let le = unsafe { __glue::read_bigint_le_bytes(bi_val) };
+        assert_eq!(le.len(), 16);
+        assert_eq!(&le[..8], &0x0102_0304_0506_0708_u64.to_le_bytes());
+        assert_eq!(&le[8..], &0x1112_1314_1516_1718_u64.to_le_bytes());
         unsafe { dealloc(bi_raw, bi_layout) };
 
         // RustInstanceObject
+        #[derive(Debug, PartialEq)]
+        struct TestBacking(u64);
+        let arc = Arc::new(TestBacking(0xDEAD_BEEF));
+        let arc_raw = Arc::into_raw(arc).cast_mut().cast::<c_void>();
         let ri_size = align_up_16(__glue::RUST_INSTANCE_SLOTS_OFFSET);
         let ri_layout = Layout::from_size_align(ri_size, 16).unwrap();
         let ri_raw = unsafe { alloc_zeroed(ri_layout) };
-        let arc_raw = Arc::into_raw(Arc::new(1234_i64))
-            .cast_mut()
-            .cast::<c_void>();
         unsafe {
             write_header(ri_raw, ObjectLayout::RustInstance);
             let prefix = ptr::slice_from_raw_parts_mut(ri_raw.cast::<TombstoneObject>(), 0)
                 as *mut RustInstanceObject;
-            (&raw mut (*prefix).type_args).write(0);
             (&raw mut (*prefix).payload).write(RustInstanceData::new(
                 arc_raw,
-                Some(bex2_heap_types::arc_payload_vtable::<i64>()),
+                Some(bex2_heap_types::arc_payload_vtable::<TestBacking>()),
             ));
         }
         let ri_val = obj_val(ri_raw);
-        assert_eq!(*__glue::borrow_rust_class::<i64>(ri_val), 1234);
-        assert_eq!(*__glue::share_rust_class::<i64>(ri_val), 1234);
+        assert_eq!(
+            unsafe { __glue::borrow_rust_class::<TestBacking>(ri_val) },
+            &TestBacking(0xDEAD_BEEF)
+        );
+        let shared = unsafe { __glue::share_rust_class::<TestBacking>(ri_val) };
+        assert_eq!(*shared, TestBacking(0xDEAD_BEEF));
+        assert_eq!(Arc::strong_count(&shared), 2);
+        drop(shared);
         unsafe {
-            let prefix = ptr::slice_from_raw_parts_mut(ri_raw.cast::<TombstoneObject>(), 0)
-                as *mut RustInstanceObject;
-            ptr::drop_in_place(&raw mut (*prefix).payload);
+            drop(Arc::from_raw(arc_raw.cast::<TestBacking>()));
             dealloc(ri_raw, ri_layout);
         }
-    }
-
-    #[test]
-    fn gc_scope_and_rust_class_backing_compile_uniformly() {
-        struct DummyMarker;
-        struct DummyState(i64);
-        impl RustClassBacking for DummyState {
-            type Marker = DummyMarker;
-        }
-
-        fn inspect_in_any_scope<'s, S: GcScope<'s>>(cx: &S, v: Value) -> Option<ObjectLayout> {
-            cx.value_layout(v)
-        }
-
-        fn _assert_rust_ref_and_arc<'s, S: GcScope<'s>>(
-            cx: &S,
-            r: &Root<'s, DummyMarker>,
-        ) -> (i64, Arc<DummyState>) {
-            let v = cx.rust_ref::<DummyState>(r).0;
-            let a = cx.rust_arc::<DummyState>(r);
-            (v, a)
-        }
-
-        let scope = std::mem::ManuallyDrop::new(Scope {
-            ctx: 0,
-            mark: 0,
-            _marker: PhantomData,
-        });
-        let async_scope = AsyncScope {
-            ctx: 0,
-            _marker: PhantomData,
-        };
-        assert_eq!(inspect_in_any_scope(&*scope, Value::int(7)), None);
-        assert_eq!(inspect_in_any_scope(&async_scope, Value::int(7)), None);
-        let _ = _assert_rust_ref_and_arc::<Scope<'_>>;
-        let _ = _assert_rust_ref_and_arc::<AsyncScope<'_>>;
     }
 }

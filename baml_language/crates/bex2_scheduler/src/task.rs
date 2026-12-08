@@ -366,6 +366,9 @@ pub struct BexTask {
     pub held_atomic_locks: Vec<u32>,
     /// Active wait registration while parked.
     pub active_wait: ActiveWait,
+    /// Intrusive head of active BEP-092 `NativeAsyncOp`s owning `AsyncRoot` slots for this task
+    /// (unconditionally GC-traced in Step 1 of `visit_single_task_roots`, `NB-85`).
+    pub active_async_op: *mut c_void,
     /// Synchronizes `Future.cancel()` / `CancelToken` lookups with task completion/recycling.
     pub meta_lock: Mutex<()>,
     /// Intrusive free-list pointer used ONLY when `state == TASK_FREE`.
@@ -447,6 +450,7 @@ impl BexTask {
             held_semaphores: Vec::new(),
             held_atomic_locks: Vec::new(),
             active_wait: ActiveWait::None,
+            active_async_op: ptr::null_mut(),
             meta_lock: Mutex::new(()),
             next_free: ptr::null_mut(),
         }
@@ -586,6 +590,7 @@ impl BexTask {
         self.held_semaphores.clear();
         self.held_atomic_locks.clear();
         self.active_wait = ActiveWait::None;
+        self.active_async_op = ptr::null_mut();
     }
 }
 
@@ -737,6 +742,7 @@ unsafe fn visit_single_task_roots(
         visitor.visit_value(&raw mut (*task).handling_ctx, false);
         visitor.visit_value(&raw mut (*task).transfer_target, false);
         visitor.visit_value(&raw mut (*task).transfer_ctx, false);
+        bex2_abi::visit_active_async_op_roots((*task).active_async_op, visitor);
 
         // 2. Only walk suspended stack frames when the task is NOT actively executing on
         // an `OSWorker` (`has_switch_frame == true`). (For actively executing tasks,

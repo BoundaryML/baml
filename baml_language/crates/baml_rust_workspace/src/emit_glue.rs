@@ -103,6 +103,7 @@ pub(crate) fn emit_glue_lib_rs_with_roots(
                 dead_code,
                 unused_imports,
                 unused_variables,
+                unused_unsafe,
                 unsafe_code,
                 unreachable_pub,
                 clippy::all,
@@ -119,6 +120,7 @@ pub(crate) fn emit_glue_lib_rs_with_roots(
                 dead_code,
                 unused_imports,
                 unused_variables,
+                unused_unsafe,
                 clippy::all
             )]
         }
@@ -127,7 +129,8 @@ pub(crate) fn emit_glue_lib_rs_with_roots(
     let tokens = quote! {
         #allow_attr
 
-        use ::baml_native_rt::{BamlCtx, RawVal, __glue};
+        use ::baml_native_rt::{BamlCtx, __glue};
+        use ::baml_native_rt::__glue::RawVal;
 
         #(#backing_impls)*
         #(#shims)*
@@ -196,6 +199,7 @@ fn emit_shim(
             quote! {
                 #[unsafe(no_mangle)]
                 pub extern "C" fn #sym_ident(#(#ffi_params),*) #ret_sig {
+                    __glue::verify_abi_link();
                     #qualified_call_target(#(#call_args),*)
                 }
             }
@@ -207,10 +211,10 @@ fn emit_shim(
 
             if func.is_rust_class_self_method {
                 prep_stmts.push(quote! {
-                    let this_ref: &#impl_type_path =
-                        __glue::borrow_rust_class(__glue::arg(argv, #slot));
+                    let this_arc: ::std::sync::Arc<#impl_type_path> =
+                        __glue::share_rust_class(__glue::arg(argv, #slot));
                 });
-                call_args.push(quote! { this_ref });
+                call_args.push(quote! { &*this_arc });
                 slot += 1;
             }
 
@@ -220,13 +224,17 @@ fn emit_shim(
                 match &p.ty {
                     PlannedTy::String => {
                         prep_stmts.push(quote! {
-                            let #val_ident: &str = __glue::borrow_str(#raw_expr);
+                            let #val_ident: ::baml_native_rt::SmallStr =
+                                __glue::snapshot_small_str(#raw_expr);
                         });
+                        call_args.push(quote! { &*#val_ident });
                     }
                     PlannedTy::Uint8Array => {
                         prep_stmts.push(quote! {
-                            let #val_ident: &[u8] = &__glue::borrow_bytes(#raw_expr);
+                            let #val_ident: ::baml_native_rt::BytesLease =
+                                __glue::borrow_bytes(#raw_expr);
                         });
+                        call_args.push(quote! { &*#val_ident });
                     }
                     PlannedTy::Class {
                         path,
@@ -235,8 +243,10 @@ fn emit_shim(
                     } => {
                         let cls_path = render_type_path(user_root, path);
                         prep_stmts.push(quote! {
-                            let #val_ident: &#cls_path = __glue::borrow_rust_class(#raw_expr);
+                            let #val_ident: ::std::sync::Arc<#cls_path> =
+                                __glue::share_rust_class(#raw_expr);
                         });
+                        call_args.push(quote! { &*#val_ident });
                     }
                     _ => {
                         let dec = render_from_raw_expr(
@@ -248,11 +258,18 @@ fn emit_shim(
                         prep_stmts.push(quote! {
                             let #val_ident = #dec;
                         });
+                        call_args.push(quote! { #val_ident });
                     }
                 }
-                call_args.push(quote! { #val_ident });
                 slot += 1;
             }
+
+            let invoke_in_native = quote! {
+                let res = {
+                    let _native = __glue::NativeGuard::enter(ctx);
+                    #qualified_call_target(#(#call_args),*)
+                };
+            };
 
             let is_throwing = !matches!(func.throws, ThrowsPlan::Never);
             let ret_stmt = match (func.returns_own_rust_class, is_throwing) {
@@ -266,8 +283,8 @@ fn emit_shim(
                         unsafe extern "C" {
                             static #cls_sym: *const u8;
                         }
-                        let res = #qualified_call_target(#(#call_args),*);
-                        __glue::write_rust_class_by_class(ctx, out, unsafe { #cls_sym }, res);
+                        #invoke_in_native
+                        __glue::write_rust_class_by_class(ctx, out, #cls_sym, res);
                     }
                 }
                 (true, true) => {
@@ -280,8 +297,8 @@ fn emit_shim(
                         unsafe extern "C" {
                             static #cls_sym: *const u8;
                         }
-                        let res = #qualified_call_target(#(#call_args),*);
-                        __glue::write_rust_class_result_by_class(ctx, out, unsafe { #cls_sym }, res);
+                        #invoke_in_native
+                        __glue::write_rust_class_result_by_class(ctx, out, #cls_sym, res);
                     }
                 }
                 (false, false) => {
@@ -293,13 +310,13 @@ fn emit_shim(
                             &quote! { res },
                         );
                         quote! {
-                            let res = #qualified_call_target(#(#call_args),*);
+                            #invoke_in_native
                             let raw = #enc;
                             __glue::write_out(out, raw);
                         }
                     } else {
                         quote! {
-                            let res = #qualified_call_target(#(#call_args),*);
+                            #invoke_in_native
                             __glue::write_owned(ctx, out, res);
                         }
                     }
@@ -313,12 +330,12 @@ fn emit_shim(
                             &quote! { __val },
                         );
                         quote! {
-                            let res = #qualified_call_target(#(#call_args),*);
+                            #invoke_in_native
                             __glue::write_raw_result(ctx, out, res, |__ctx, __val| #enc);
                         }
                     } else {
                         quote! {
-                            let res = #qualified_call_target(#(#call_args),*);
+                            #invoke_in_native
                             __glue::write_owned_result(ctx, out, res);
                         }
                     }
@@ -332,8 +349,13 @@ fn emit_shim(
                     argv: *const RawVal,
                     out: *mut RawVal,
                 ) {
-                    #(#prep_stmts)*
-                    #ret_stmt
+                    __glue::verify_abi_link();
+                    unsafe {
+                        __glue::catch_sync(ctx, out, || {
+                            #(#prep_stmts)*
+                            #ret_stmt
+                        });
+                    }
                 }
             }
         }
@@ -374,7 +396,7 @@ fn emit_shim(
                         unsafe extern "C" {
                             static #cls_sym: *const u8;
                         }
-                        __glue::spawn_rust_class_async_by_class(ctx, unsafe { #cls_sym }, async move {
+                        __glue::spawn_rust_class_async_by_class(ctx, #cls_sym, async move {
                             #qualified_call_target(#(#call_args),*).await
                         })
                     }
@@ -389,7 +411,7 @@ fn emit_shim(
                         unsafe extern "C" {
                             static #cls_sym: *const u8;
                         }
-                        __glue::spawn_rust_class_async_result_by_class(ctx, unsafe { #cls_sym }, async move {
+                        __glue::spawn_rust_class_async_result_by_class(ctx, #cls_sym, async move {
                             #qualified_call_target(#(#call_args),*).await
                         })
                     }
@@ -452,13 +474,18 @@ fn emit_shim(
                     ctx: *mut BamlCtx,
                     argv: *const RawVal,
                 ) -> *mut ::core::ffi::c_void {
-                    #(#prep_stmts)*
-                    #spawn_expr
+                    __glue::verify_abi_link();
+                    unsafe {
+                        __glue::catch_async_start(ctx, || {
+                            #(#prep_stmts)*
+                            #spawn_expr
+                        })
+                    }
                 }
             }
         }
         CallMode::GcSync => {
-            let mut prep_stmts = vec![quote! { let mut cx = __glue::enter_scope(ctx); }];
+            let mut prep_stmts = vec![quote! { let mut gc = __glue::enter_gc(ctx); }];
             let mut call_args = Vec::new();
             let mut slot = 0usize;
 
@@ -471,7 +498,7 @@ fn emit_shim(
                 slot += 1;
             }
 
-            call_args.push(quote! { &mut cx });
+            call_args.push(quote! { &mut gc });
 
             // `argv` layout is `[args..., type_args...]`.
             let ty_args_base = slot + func.params.len();
@@ -479,7 +506,7 @@ fn emit_shim(
                 let ty_slot = ty_args_base + idx;
                 let val_ident = rust_ident(&format!("ty_val_{idx}"));
                 prep_stmts.push(quote! {
-                    let #val_ident = __glue::root_type(&cx, __glue::arg(argv, #ty_slot));
+                    let #val_ident = __glue::root_type(&gc, __glue::arg(argv, #ty_slot));
                 });
                 call_args.push(quote! { #val_ident });
             }
@@ -500,14 +527,20 @@ fn emit_shim(
                     argv: *const RawVal,
                     out: *mut RawVal,
                 ) {
-                    #(#prep_stmts)*
-                    let res = #qualified_call_target(#(#call_args),*);
-                    __glue::finish_gc_sync(ctx, out, res);
+                    __glue::verify_abi_link();
+                    unsafe {
+                        __glue::catch_sync(ctx, out, || {
+                            #(#prep_stmts)*
+                            let res = #qualified_call_target(#(#call_args),*);
+                            __glue::finish_gc_sync(ctx, out, res);
+                            drop(gc);
+                        });
+                    }
                 }
             }
         }
         CallMode::GcAsync => {
-            let mut prep_stmts = vec![quote! { let cx = __glue::enter_async_scope(ctx); }];
+            let mut prep_stmts = Vec::new();
             let mut call_args = Vec::new();
             let mut slot = 0usize;
 
@@ -548,11 +581,18 @@ fn emit_shim(
                     ctx: *mut BamlCtx,
                     argv: *const RawVal,
                 ) -> *mut ::core::ffi::c_void {
-                    #(#prep_stmts)*
-                    __glue::spawn_gc_async(ctx, async move {
-                        let mut cx = cx;
-                        #qualified_call_target(#(#call_args),*).await
-                    })
+                    __glue::verify_abi_link();
+                    unsafe {
+                        __glue::catch_async_start(ctx, || {
+                            __glue::spawn_gc_async(ctx, |cx| {
+                                #(#prep_stmts)*
+                                async move {
+                                    let mut cx = cx;
+                                    #qualified_call_target(#(#call_args),*).await
+                                }
+                            })
+                        })
+                    }
                 }
             }
         }
@@ -566,21 +606,22 @@ fn gc_param_conv(is_async: bool, ty: &PlannedTy, raw_expr: &TokenStream) -> Toke
         | PlannedTy::Bool
         | PlannedTy::Null
         | PlannedTy::Never
-        | PlannedTy::Enum(_) => {
+        | PlannedTy::Enum(_)
+        | PlannedTy::LiteralEnum(_)
+        | PlannedTy::LiteralUnit(_) => {
             quote! { __glue::take_owned(ctx, #raw_expr) }
         }
         PlannedTy::TypeHandle => {
             if is_async {
                 quote! { __glue::root_type_async(&cx, #raw_expr) }
             } else {
-                quote! { __glue::root_type(&cx, #raw_expr) }
+                quote! { __glue::root_type(&gc, #raw_expr) }
             }
         }
         PlannedTy::Option(inner) => {
             if inner.is_gc_scalar()
                 || matches!(inner.as_ref(), PlannedTy::TypeHandle | PlannedTy::Option(_))
             {
-                // Option<scalar> or nested Option/Type: decode directly.
                 if matches!(inner.as_ref(), PlannedTy::TypeHandle) {
                     if is_async {
                         quote! {
@@ -600,7 +641,7 @@ fn gc_param_conv(is_async: bool, ty: &PlannedTy, raw_expr: &TokenStream) -> Toke
                                 if __raw.is_null() {
                                     ::core::option::Option::None
                                 } else {
-                                    ::core::option::Option::Some(__glue::root_type(&cx, __raw))
+                                    ::core::option::Option::Some(__glue::root_type(&gc, __raw))
                                 }
                             }
                         }
@@ -611,14 +652,14 @@ fn gc_param_conv(is_async: bool, ty: &PlannedTy, raw_expr: &TokenStream) -> Toke
             } else if is_async {
                 quote! { __glue::root_opt_async(&cx, #raw_expr) }
             } else {
-                quote! { __glue::root_opt(&cx, #raw_expr) }
+                quote! { __glue::root_opt(&mut gc, #raw_expr) }
             }
         }
         _ => {
             if is_async {
                 quote! { __glue::root_async(&cx, #raw_expr) }
             } else {
-                quote! { __glue::root(&cx, #raw_expr) }
+                quote! { __glue::root(&mut gc, #raw_expr) }
             }
         }
     }

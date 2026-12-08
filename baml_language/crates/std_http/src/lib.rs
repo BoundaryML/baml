@@ -1,4 +1,4 @@
-#![allow(non_snake_case, non_camel_case_types)]
+#![allow(non_snake_case, non_camel_case_types, clippy::unused_async_trait_impl)]
 
 pub mod bindings;
 mod glue;
@@ -9,12 +9,10 @@ use std::{
     time::Duration,
 };
 
-use baml_native_rt::{
-    __glue, Any, AsyncScope, BigInt, Bigint, Bytes, Func, Map, RawVal, Root, Str,
-};
+use baml_native_rt::{Any, AsyncCx, AsyncGc, AsyncRoot, BigInt, Bigint, Bytes, Func, Map, Str};
 
 use crate::bindings::{
-    GcThrow, OwnedThrow, Panic,
+    AsyncGcThrow, AsyncPanic, OwnedThrow,
     errors::{InvalidArgument, Io, Timeout},
     http::{
         _ResponseBody::{self as ResponseBodyBindings, BytesError, TextError},
@@ -212,21 +210,23 @@ async fn execute_http_request(
 }
 
 fn alloc_http_response<'s>(
-    cx: &mut AsyncScope<'s>,
+    gc: &mut AsyncGc<'s, '_>,
     resp: CompletedHttpResponse,
-) -> Root<'s, Response::Instance> {
-    let mut k_roots = Vec::with_capacity(resp.headers.len());
-    let mut v_roots = Vec::with_capacity(resp.headers.len());
+) -> AsyncRoot<'s, Response::Instance> {
+    let mut builder = gc.map_builder::<Str, Str>(resp.headers.len());
     for (k, v) in &resp.headers {
-        k_roots.push(cx.alloc_str(k));
-        v_roots.push(cx.alloc_str(v));
+        let _ = gc.try_scoped_unit::<std::convert::Infallible>(|sub| {
+            let k_root = sub.alloc_str(k);
+            let v_root = sub.alloc_str(v);
+            builder.insert(sub, k_root, v_root);
+            Ok(())
+        });
     }
-    let raw_keys: Vec<RawVal> = k_roots.iter().map(|r| cx.raw_value(r)).collect();
-    let raw_vals: Vec<RawVal> = v_roots.iter().map(|r| cx.raw_value(r)).collect();
-    let r_headers: Root<'s, Map<Str, Str>> = cx.alloc_map(&raw_keys, &raw_vals);
-    let r_url = cx.alloc_str(&resp.url);
-    let r_body = ResponseBodyBindings::instance(cx, resp.body);
-    Response::alloc(cx, resp.status_code, r_headers, r_url, r_body)
+    let r_headers = builder.finish();
+    let r_url = gc.alloc_str(&resp.url);
+    let r_body = ResponseBodyBindings::instance(gc, resp.body);
+    let local = Response::alloc(gc, resp.status_code, r_headers, r_url, r_body);
+    gc.promote(local)
 }
 
 async fn consume_response_bytes(
@@ -269,18 +269,18 @@ async fn consume_response_bytes(
 
 impl crate::bindings::http::Rust for Natives {
     async fn _fetch<'s>(
-        cx: &mut AsyncScope<'s>,
-        url: Root<'s, Str>,
-        timeout_nanos: Root<'s, Bigint>,
-        connect_timeout_nanos: Root<'s, Bigint>,
-    ) -> Result<Root<'s, Response::Instance>, FetchError<'s>> {
-        let url = cx.str_as_str(&url).to_owned();
-        let timeout = optional_timeout_from_le_bytes(&__glue::read_bigint_le_bytes(
-            cx.raw_value(&timeout_nanos),
-        ));
-        let connect_timeout = optional_timeout_from_le_bytes(&__glue::read_bigint_le_bytes(
-            cx.raw_value(&connect_timeout_nanos),
-        ));
+        cx: &mut AsyncCx<'s>,
+        url: AsyncRoot<'s, Str>,
+        timeout_nanos: AsyncRoot<'s, Bigint>,
+        connect_timeout_nanos: AsyncRoot<'s, Bigint>,
+    ) -> Result<AsyncRoot<'s, Response::Instance>, FetchError<'s>> {
+        let (url, timeout, connect_timeout) = cx.with_gc(|gc| {
+            let url = gc.str(&url).to_owned();
+            let timeout = optional_timeout_from_le_bytes(&gc.bigint_le_bytes(&timeout_nanos));
+            let connect_timeout =
+                optional_timeout_from_le_bytes(&gc.bigint_le_bytes(&connect_timeout_nanos));
+            (url, timeout, connect_timeout)
+        });
 
         let res = bex2_io_core::spawn(execute_http_request(
             reqwest::Method::GET,
@@ -292,50 +292,50 @@ impl crate::bindings::http::Rust for Natives {
         ))
         .await;
 
-        match res {
-            Ok(resp) => Ok(alloc_http_response(cx, resp)),
+        cx.with_gc(|gc| match res {
+            Ok(resp) => Ok(alloc_http_response(gc, resp)),
             Err(HttpRequestError::Io(message)) => {
-                Err(FetchError::Io(cx.root_owned(Io::Owned { message })))
+                Err(FetchError::Io(gc.alloc_async(Io::Owned { message })))
             }
             Err(HttpRequestError::Timeout {
                 message,
                 duration,
                 timeout_type,
-            }) => Err(FetchError::Timeout(cx.root_owned(Timeout::Owned {
+            }) => Err(FetchError::Timeout(gc.alloc_async(Timeout::Owned {
                 message,
                 duration: duration.map(duration_to_owned),
                 timeout_type: timeout_type.to_string(),
             }))),
-        }
+        })
     }
 
     async fn _send<'s>(
-        cx: &mut AsyncScope<'s>,
-        request: Root<'s, Request::Instance>,
-        timeout_nanos: Root<'s, Bigint>,
-        connect_timeout_nanos: Root<'s, Bigint>,
-    ) -> Result<Root<'s, Response::Instance>, SendError<'s>> {
-        let req: Request::Owned = cx.from_raw_owned(cx.raw_value(&request));
+        cx: &mut AsyncCx<'s>,
+        request: AsyncRoot<'s, Request::Instance>,
+        timeout_nanos: AsyncRoot<'s, Bigint>,
+        connect_timeout_nanos: AsyncRoot<'s, Bigint>,
+    ) -> Result<AsyncRoot<'s, Response::Instance>, SendError<'s>> {
+        let (req, timeout, connect_timeout) = cx.with_gc(|gc| {
+            let req: Request::Owned = gc.to_owned(&request);
+            let timeout = optional_timeout_from_le_bytes(&gc.bigint_le_bytes(&timeout_nanos));
+            let connect_timeout =
+                optional_timeout_from_le_bytes(&gc.bigint_le_bytes(&connect_timeout_nanos));
+            (req, timeout, connect_timeout)
+        });
         if req.method.is_empty() {
-            return Err(SendError::InvalidArgument(cx.root_owned(
-                InvalidArgument::Owned {
+            return Err(SendError::InvalidArgument(cx.with_gc(|gc| {
+                gc.alloc_async(InvalidArgument::Owned {
                     message: "baml.http.send: Request.method cannot be empty".to_string(),
-                },
-            )));
+                })
+            })));
         }
         let Ok(method) = reqwest::Method::from_str(&req.method) else {
-            return Err(SendError::InvalidArgument(cx.root_owned(
-                InvalidArgument::Owned {
+            return Err(SendError::InvalidArgument(cx.with_gc(|gc| {
+                gc.alloc_async(InvalidArgument::Owned {
                     message: format!("baml.http.send: invalid HTTP method `{}`", req.method),
-                },
-            )));
+                })
+            })));
         };
-        let timeout = optional_timeout_from_le_bytes(&__glue::read_bigint_le_bytes(
-            cx.raw_value(&timeout_nanos),
-        ));
-        let connect_timeout = optional_timeout_from_le_bytes(&__glue::read_bigint_le_bytes(
-            cx.raw_value(&connect_timeout_nanos),
-        ));
 
         let res = bex2_io_core::spawn(execute_http_request(
             method,
@@ -347,57 +347,60 @@ impl crate::bindings::http::Rust for Natives {
         ))
         .await;
 
-        match res {
-            Ok(resp) => Ok(alloc_http_response(cx, resp)),
+        cx.with_gc(|gc| match res {
+            Ok(resp) => Ok(alloc_http_response(gc, resp)),
             Err(HttpRequestError::Io(message)) => {
-                Err(SendError::Io(cx.root_owned(Io::Owned { message })))
+                Err(SendError::Io(gc.alloc_async(Io::Owned { message })))
             }
             Err(HttpRequestError::Timeout {
                 message,
                 duration,
                 timeout_type,
-            }) => Err(SendError::Timeout(cx.root_owned(Timeout::Owned {
+            }) => Err(SendError::Timeout(gc.alloc_async(Timeout::Owned {
                 message,
                 duration: duration.map(duration_to_owned),
                 timeout_type: timeout_type.to_string(),
             }))),
-        }
+        })
     }
 
     #[allow(unused_variables)]
     async fn _send_sse<'s>(
-        cx: &mut AsyncScope<'s>,
-        request: Root<'s, Request::Instance>,
-        timeout_nanos: Root<'s, Bigint>,
-        connect_timeout_nanos: Root<'s, Bigint>,
-    ) -> Result<Root<'s, SseStream::Instance>, SendSseError<'s>> {
+        cx: &mut AsyncCx<'s>,
+        request: AsyncRoot<'s, Request::Instance>,
+        timeout_nanos: AsyncRoot<'s, Bigint>,
+        connect_timeout_nanos: AsyncRoot<'s, Bigint>,
+    ) -> Result<AsyncRoot<'s, SseStream::Instance>, SendSseError<'s>> {
         todo!("implement baml.http._send_sse")
     }
 }
 
 impl crate::bindings::http::Response::Rust for Natives {
-    fn new<'s>(
-        cx: &mut AsyncScope<'s>,
+    async fn new<'s>(
+        cx: &mut AsyncCx<'s>,
         status_code: i64,
-        headers: Root<'s, Map<Str, Str>>,
-        body: Root<'s, Bytes>,
-    ) -> impl std::future::Future<Output = Result<Root<'s, Response::Instance>, Panic<'s>>> + Send
-    {
-        let body_bytes = cx.bytes_as_slice(&body).to_vec();
-        let r_url = cx.alloc_str("");
-        let r_body = ResponseBodyBindings::instance(
-            cx,
-            crate::http::_ResponseBody::from_buffered(body_bytes),
-        );
-        std::future::ready(Ok(Response::alloc(cx, status_code, headers, r_url, r_body)))
+        headers: AsyncRoot<'s, Map<Str, Str>>,
+        body: AsyncRoot<'s, Bytes>,
+    ) -> Result<AsyncRoot<'s, Response::Instance>, AsyncPanic<'s>> {
+        Ok(cx.with_gc(|gc| {
+            let body_bytes = gc.bytes(&body).to_vec();
+            let r_headers = gc.local(&headers);
+            let r_url = gc.alloc_str("");
+            let r_body = ResponseBodyBindings::instance(
+                gc,
+                crate::http::_ResponseBody::from_buffered(body_bytes),
+            );
+            let local = Response::alloc(gc, status_code, r_headers, r_url, r_body);
+            gc.promote(local)
+        }))
     }
 
     #[allow(unused_variables)]
     async fn new_streaming<'s>(
-        cx: &mut AsyncScope<'s>,
+        cx: &mut AsyncCx<'s>,
         status_code: i64,
-        headers: Root<'s, Map<Str, Str>>,
-    ) -> Result<Root<'s, Response::Instance>, Panic<'s>> {
+        headers: AsyncRoot<'s, Map<Str, Str>>,
+    ) -> Result<AsyncRoot<'s, Response::Instance>, AsyncPanic<'s>> {
         todo!("implement baml.http.Response.new_streaming")
     }
 }
@@ -405,26 +408,27 @@ impl crate::bindings::http::Response::Rust for Natives {
 #[allow(unused_variables)]
 impl crate::bindings::http::Server::Rust for Natives {
     async fn bind<'s>(
-        cx: &mut AsyncScope<'s>,
-        addr: Root<'s, Str>,
-    ) -> Result<Root<'s, Server::Instance>, GcThrow<'s, Root<'s, Io::Instance>>> {
+        cx: &mut AsyncCx<'s>,
+        addr: AsyncRoot<'s, Str>,
+    ) -> Result<AsyncRoot<'s, Server::Instance>, AsyncGcThrow<'s, AsyncRoot<'s, Io::Instance>>>
+    {
         todo!("implement baml.http.Server.bind")
     }
 
     async fn _serve<'s>(
-        cx: &mut AsyncScope<'s>,
-        state: Root<'s, _ServerState::Instance>,
-        handler: Root<'s, Func<(ServerRequest::Instance,), Response::Instance>>,
-        websocket: Root<'s, Func<(ServerRequest::Instance,), Any>>,
-        tls_keys: Option<Root<'s, _TlsKeys::Instance>>,
+        cx: &mut AsyncCx<'s>,
+        state: AsyncRoot<'s, _ServerState::Instance>,
+        handler: AsyncRoot<'s, Func<(ServerRequest::Instance,), Response::Instance>>,
+        websocket: AsyncRoot<'s, Func<(ServerRequest::Instance,), Any>>,
+        tls_keys: Option<AsyncRoot<'s, _TlsKeys::Instance>>,
         allow_tls1_2: bool,
-        tls_handshake_timeout_nanos: Root<'s, Bigint>,
+        tls_handshake_timeout_nanos: AsyncRoot<'s, Bigint>,
         allow_http1: bool,
         allow_http2: bool,
         max_body_size: i64,
         max_connections: i64,
-        header_read_timeout_nanos: Root<'s, Bigint>,
-    ) -> Result<std::convert::Infallible, GcThrow<'s, Root<'s, Io::Instance>>> {
+        header_read_timeout_nanos: AsyncRoot<'s, Bigint>,
+    ) -> Result<std::convert::Infallible, AsyncGcThrow<'s, AsyncRoot<'s, Io::Instance>>> {
         todo!("implement baml.http.Server._serve")
     }
 }
@@ -432,12 +436,13 @@ impl crate::bindings::http::Server::Rust for Natives {
 #[allow(unused_variables)]
 impl crate::bindings::http::TlsConfig::Rust for Natives {
     async fn _new<'s>(
-        cx: &mut AsyncScope<'s>,
-        cert_pem: Root<'s, Bytes>,
-        key_pem: Root<'s, Bytes>,
+        cx: &mut AsyncCx<'s>,
+        cert_pem: AsyncRoot<'s, Bytes>,
+        key_pem: AsyncRoot<'s, Bytes>,
         allow_tls1_2: bool,
-        handshake_timeout_nanos: Root<'s, Bigint>,
-    ) -> Result<Root<'s, TlsConfig::Instance>, GcThrow<'s, Root<'s, Io::Instance>>> {
+        handshake_timeout_nanos: AsyncRoot<'s, Bigint>,
+    ) -> Result<AsyncRoot<'s, TlsConfig::Instance>, AsyncGcThrow<'s, AsyncRoot<'s, Io::Instance>>>
+    {
         todo!("implement baml.http.TlsConfig._new")
     }
 }

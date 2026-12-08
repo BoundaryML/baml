@@ -9,7 +9,7 @@ use aes_gcm_siv::aead::{self, Aead, AeadCore, KeyInit, Payload, array::typenum::
 use sha2::Digest as _;
 
 use crate::bindings::{
-    Bytes, GcThrow, Panic, Root, Scope, crypto::DecryptionFailure, errors::InvalidArgument,
+    Bytes, Gc, GcThrow, Panic, Root, crypto::DecryptionFailure, errors::InvalidArgument,
 };
 
 pub mod crypto {
@@ -159,27 +159,27 @@ macro_rules! impl_aead {
     ($mod_name:ident, $cipher:ty, $algorithm:expr) => {
         impl crate::bindings::crypto::$mod_name::Rust for crate::crypto::$mod_name {
             fn new<'s>(
-                cx: &mut Scope<'s>,
+                gc: &mut Gc<'s>,
                 key: Root<'s, Bytes>,
             ) -> Result<
                 Root<'s, crate::bindings::crypto::$mod_name::Instance>,
                 GcThrow<'s, Root<'s, InvalidArgument::Instance>>,
             > {
-                let cipher = build_cipher::<$cipher>(&$algorithm, &cx.bytes_as_slice(&key));
+                let cipher = build_cipher::<$cipher>(&$algorithm, &gc.bytes(&key));
                 match cipher {
                     Ok(c) => Ok(crate::bindings::crypto::$mod_name::instance(
-                        cx,
+                        gc,
                         crate::crypto::$mod_name(c),
                     )),
                     Err(message) => Err(GcThrow::Error(
-                        cx.root_owned(InvalidArgument::Owned { message }),
+                        gc.alloc_owned(InvalidArgument::Owned { message }),
                     )),
                 }
             }
 
             fn _encrypt<'s>(
                 &self,
-                cx: &mut Scope<'s>,
+                gc: &mut Gc<'s>,
                 nonce: Root<'s, Bytes>,
                 plaintext: Root<'s, Bytes>,
                 aad: Root<'s, Bytes>,
@@ -187,21 +187,21 @@ macro_rules! impl_aead {
                 let sealed = seal(
                     &$algorithm,
                     &self.0,
-                    &cx.bytes_as_slice(&nonce),
-                    &cx.bytes_as_slice(&plaintext),
-                    &cx.bytes_as_slice(&aad),
+                    &gc.bytes(&nonce),
+                    &gc.bytes(&plaintext),
+                    &gc.bytes(&aad),
                 );
                 match sealed {
-                    Ok(ct) => Ok(cx.alloc_bytes(&ct)),
+                    Ok(ct) => Ok(gc.alloc_bytes(&ct)),
                     Err(message) => Err(GcThrow::Error(
-                        cx.root_owned(InvalidArgument::Owned { message }),
+                        gc.alloc_owned(InvalidArgument::Owned { message }),
                     )),
                 }
             }
 
             fn _decrypt<'s>(
                 &self,
-                cx: &mut Scope<'s>,
+                gc: &mut Gc<'s>,
                 nonce: Root<'s, Bytes>,
                 ciphertext: Root<'s, Bytes>,
                 aad: Root<'s, Bytes>,
@@ -209,20 +209,20 @@ macro_rules! impl_aead {
                 let opened = open(
                     &$algorithm,
                     &self.0,
-                    &cx.bytes_as_slice(&nonce),
-                    &cx.bytes_as_slice(&ciphertext),
-                    &cx.bytes_as_slice(&aad),
+                    &gc.bytes(&nonce),
+                    &gc.bytes(&ciphertext),
+                    &gc.bytes(&aad),
                 );
                 match opened {
-                    Ok(pt) => Ok(cx.alloc_bytes(&pt)),
+                    Ok(pt) => Ok(gc.alloc_bytes(&pt)),
                     Err(OpenError::InvalidArgument(message)) => Err(
                         crate::bindings::crypto::$mod_name::DecryptError::InvalidArgument(
-                            cx.root_owned(InvalidArgument::Owned { message }),
+                            gc.alloc_owned(InvalidArgument::Owned { message }),
                         ),
                     ),
                     Err(OpenError::DecryptionFailure(reason)) => Err(
                         crate::bindings::crypto::$mod_name::DecryptError::DecryptionFailure(
-                            cx.root_owned(DecryptionFailure::Owned {
+                            gc.alloc_owned(DecryptionFailure::Owned {
                                 algorithm: $algorithm.name.to_owned(),
                                 reason,
                             }),
@@ -249,28 +249,28 @@ impl_aead!(
 
 impl crate::bindings::crypto::Sha256::Rust for crate::crypto::Sha256 {
     fn new<'s>(
-        cx: &mut Scope<'s>,
+        gc: &mut Gc<'s>,
     ) -> Result<Root<'s, crate::bindings::crypto::Sha256::Instance>, Panic<'s>> {
         Ok(crate::bindings::crypto::Sha256::instance(
-            cx,
+            gc,
             crate::crypto::Sha256(std::sync::Mutex::new(sha2::Sha256::new())),
         ))
     }
 
-    fn _update<'s>(&self, cx: &mut Scope<'s>, data: Root<'s, Bytes>) -> Result<(), Panic<'s>> {
+    fn _update<'s>(&self, gc: &mut Gc<'s>, data: Root<'s, Bytes>) -> Result<(), Panic<'s>> {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .update(cx.bytes_as_slice(&data));
+            .update(gc.bytes(&data));
         Ok(())
     }
 
-    fn _finish<'s>(&self, cx: &mut Scope<'s>) -> Result<Root<'s, Bytes>, Panic<'s>> {
+    fn _finish<'s>(&self, gc: &mut Gc<'s>) -> Result<Root<'s, Bytes>, Panic<'s>> {
         let digest = self
             .0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .finalize_reset();
-        Ok(cx.alloc_bytes(&digest[..]))
+        Ok(gc.alloc_bytes(&digest[..]))
     }
 }

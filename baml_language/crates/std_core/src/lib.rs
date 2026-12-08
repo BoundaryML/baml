@@ -157,15 +157,15 @@ impl crate::bindings::Bigint::Rust for Natives {
     }
 
     fn pow<'s>(
-        cx: &mut crate::bindings::__rt::Scope<'s>,
+        gc: &mut crate::bindings::__rt::Gc<'s>,
         this: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bigint>,
         exp: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bigint>,
     ) -> Result<
         crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bigint>,
         crate::bindings::Panic<'s>,
     > {
-        let base_bytes = cx.bigint_le_bytes(&this);
-        let exp_bytes = cx.bigint_le_bytes(&exp);
+        let base_bytes = gc.bigint_le_bytes(&this);
+        let exp_bytes = gc.bigint_le_bytes(&exp);
         let bigint = if base_bytes.is_empty() {
             NumBigInt::ZERO
         } else {
@@ -178,7 +178,7 @@ impl crate::bindings::Bigint::Rust for Natives {
         };
 
         if exp_val.sign() == Sign::Minus {
-            return Ok(cx.alloc_bigint(&NumBigInt::ZERO.to_signed_bytes_le()));
+            return Ok(gc.alloc_bigint(&NumBigInt::ZERO.to_signed_bytes_le()));
         }
         if bigint == NumBigInt::ZERO {
             let res = if exp_val == NumBigInt::ZERO {
@@ -186,10 +186,10 @@ impl crate::bindings::Bigint::Rust for Natives {
             } else {
                 NumBigInt::ZERO
             };
-            return Ok(cx.alloc_bigint(&res.to_signed_bytes_le()));
+            return Ok(gc.alloc_bigint(&res.to_signed_bytes_le()));
         }
         if bigint == NumBigInt::from(1) {
-            return Ok(cx.alloc_bigint(&NumBigInt::from(1).to_signed_bytes_le()));
+            return Ok(gc.alloc_bigint(&NumBigInt::from(1).to_signed_bytes_le()));
         }
         if bigint == NumBigInt::from(-1) {
             let res = if &exp_val % 2 == NumBigInt::ZERO {
@@ -197,12 +197,12 @@ impl crate::bindings::Bigint::Rust for Natives {
             } else {
                 NumBigInt::from(-1)
             };
-            return Ok(cx.alloc_bigint(&res.to_signed_bytes_le()));
+            return Ok(gc.alloc_bigint(&res.to_signed_bytes_le()));
         }
 
         let base_bits = bigint.bits();
         let Ok(exp_u32) = u32::try_from(&exp_val) else {
-            return Err(crate::bindings::Panic::AllocFailure(cx.root_owned(
+            return Err(crate::bindings::Panic::AllocFailure(gc.alloc_owned(
                 crate::bindings::panics::AllocFailure::Owned {
                     message: format!("bigint.pow: exponent ({exp_val}) exceeds memory limits"),
                 },
@@ -210,7 +210,7 @@ impl crate::bindings::Bigint::Rust for Natives {
         };
         let estimated_bits = base_bits.saturating_mul(u64::from(exp_u32));
         if estimated_bits > MAX_BIGINT_BITS {
-            return Err(crate::bindings::Panic::AllocFailure(cx.root_owned(
+            return Err(crate::bindings::Panic::AllocFailure(gc.alloc_owned(
                 crate::bindings::panics::AllocFailure::Owned {
                     message: format!(
                         "bigint.pow: result of {bigint}^{exp_val} would require ~{estimated_bits} bits (limit: {MAX_BIGINT_BITS})"
@@ -219,7 +219,7 @@ impl crate::bindings::Bigint::Rust for Natives {
             )));
         }
         let res = bigint.pow(exp_u32);
-        Ok(cx.alloc_bigint(&res.to_signed_bytes_le()))
+        Ok(gc.alloc_bigint(&res.to_signed_bytes_le()))
     }
 
     fn ilog(
@@ -792,23 +792,23 @@ impl crate::bindings::Uint8Array::Rust for Natives {
 
 impl crate::bindings::hash::DefaultHasher::Rust for crate::hash::DefaultHasher {
     fn new<'s>(
-        cx: &mut crate::bindings::__rt::Scope<'s>,
+        gc: &mut crate::bindings::__rt::Gc<'s>,
     ) -> Result<
         crate::bindings::__rt::Root<'s, crate::bindings::hash::DefaultHasher::Instance>,
         crate::bindings::Panic<'s>,
     > {
         Ok(crate::bindings::hash::DefaultHasher::instance(
-            cx,
+            gc,
             Self(Mutex::new(std::collections::hash_map::DefaultHasher::new())),
         ))
     }
 
     fn _write<'s>(
         &self,
-        cx: &mut crate::bindings::__rt::Scope<'s>,
+        gc: &mut crate::bindings::__rt::Gc<'s>,
         bytes: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Bytes>,
     ) -> Result<(), crate::bindings::Panic<'s>> {
-        let slice = cx.bytes_as_slice(&bytes);
+        let slice = gc.bytes(&bytes);
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -818,7 +818,7 @@ impl crate::bindings::hash::DefaultHasher::Rust for crate::hash::DefaultHasher {
 
     fn _finish<'s>(
         &self,
-        _cx: &mut crate::bindings::__rt::Scope<'s>,
+        _gc: &mut crate::bindings::__rt::Gc<'s>,
     ) -> Result<i64, crate::bindings::Panic<'s>> {
         let hash = self
             .0

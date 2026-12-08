@@ -44,8 +44,14 @@ use bex2_runtime::{
     cli_entry::run_packed_cli,
     json::{baml_rt_json_parse, baml_rt_json_stringify, parse_json_value, stringify_json_value},
     native_abi::{
+        NATIVE_ASYNC_DONE, NATIVE_ASYNC_WAIT, baml_abi_v5_9f3c7a1d,
         baml_native_rt_alloc_instance_by_class, baml_native_rt_alloc_rust_class_by_class,
-        baml_rt_init_static_metadata,
+        baml_native_rt_array_new, baml_native_rt_array_push, baml_native_rt_async_drop,
+        baml_native_rt_async_poll, baml_native_rt_async_root_get, baml_native_rt_async_root_push,
+        baml_native_rt_async_start, baml_native_rt_enter_native, baml_native_rt_exit_native,
+        baml_native_rt_get_root, baml_native_rt_map_new, baml_native_rt_map_set,
+        baml_native_rt_pop_roots_to, baml_native_rt_push_root, baml_native_rt_root_mark,
+        baml_native_rt_throw_panic, baml_rt_init_static_metadata,
     },
     ops::{
         MAX_RECURSION_DEPTH, alloc_num_bigint, array_concat, array_get, array_join, array_len,
@@ -2815,6 +2821,20 @@ fn native_abi_exports_match_baml_native_rt_imports_one_to_one() {
         names
     }
 
+    fn extract_abi_syms(src: &str) -> BTreeSet<String> {
+        let mut syms = BTreeSet::new();
+        for line in src.lines() {
+            if let Some(pos) = line.find("baml_abi_") {
+                let rest = &line[pos..];
+                let end = rest
+                    .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                    .unwrap_or(rest.len());
+                syms.insert(rest[..end].to_owned());
+            }
+        }
+        syms
+    }
+
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let native_abi_rs = std::fs::read_to_string(manifest_dir.join("src/native_abi.rs"))
         .expect("read bex2_runtime/src/native_abi.rs");
@@ -2850,6 +2870,15 @@ fn native_abi_exports_match_baml_native_rt_imports_one_to_one() {
             .contains("pub use bex2_heap_types::{CARD_DIRTY, CARD_SHIFT, dirty_card_atomic};"),
         "baml_native_rt/src/lib.rs must re-export CARD_DIRTY, CARD_SHIFT, dirty_card_atomic from bex2_heap_types"
     );
+
+    // NB-76: verify link-time ABI hash static matches 1:1 between `native_abi.rs` and `baml_native_rt/src/lib.rs`.
+    let abi_exported = extract_abi_syms(&native_abi_rs);
+    let abi_imported = extract_abi_syms(&native_rt_rs);
+    assert!(
+        !abi_exported.is_empty() && abi_exported == abi_imported,
+        "NB-76 baml_abi_* link symbol mismatch: exported={abi_exported:?}, imported={abi_imported:?}"
+    );
+    assert_eq!(baml_abi_v5_9f3c7a1d, 0);
 }
 
 #[test]
@@ -3180,5 +3209,269 @@ fn typed_traps_error_context_cause_chaining_and_to_string_under_gc() {
     );
 
     w.pop_roots_to(0);
+    w.collect(0);
+}
+
+// ============================================================================
+// Wave 5 BEP-092 Soundness & Hardening Tests (NB-75, NB-85, NB-86, NB-92)
+// ============================================================================
+
+#[test]
+fn wave5_nb75_throw_panic_sets_user_panic_exception() {
+    let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 16 * 1024);
+    let msg = "native rust panic boom";
+    unsafe { baml_native_rt_throw_panic(w.as_mut(), msg.as_ptr(), msg.len()) };
+    assert!(
+        w.has_exception(),
+        "baml_native_rt_throw_panic must set exception"
+    );
+    let (exc, _ctx) = w.take_exception().expect("panic exception present");
+    assert!(
+        exc.is_panic(),
+        "baml_native_rt_throw_panic must mark exception as panic"
+    );
+    let rendered = unsafe { format_value_to_string(&mut w, exc) }.unwrap_or_default();
+    assert!(
+        rendered.contains(msg),
+        "panic payload should preserve message, got: {rendered:?}"
+    );
+}
+
+#[test]
+fn wave5_nb85_async_roots_survive_gc_and_pre_poll_cancel_unlinks_cleanly() {
+    static DROPS: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "C" fn dummy_poll(
+        _fut: *mut c_void,
+        _waker_data: *const c_void,
+        _worker: *mut bex2_abi::OSWorkerHeader,
+        out: *mut Value,
+    ) -> u64 {
+        if !out.is_null() {
+            unsafe { *out = Value::int(7) };
+        }
+        NATIVE_ASYNC_DONE
+    }
+
+    unsafe extern "C" fn dummy_drop(fut: *mut c_void) {
+        DROPS.fetch_add(1, Ordering::SeqCst);
+        if !fut.is_null() {
+            unsafe { drop(Box::from_raw(fut.cast::<u64>())) };
+        }
+    }
+
+    DROPS.store(0, Ordering::SeqCst);
+    let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 32 * 1024);
+
+    // Allocate two ops to exercise intrusive linked-list tracing & out-of-order unlink.
+    let fut1 = Box::into_raw(Box::new(111u64)).cast::<c_void>();
+    let op1 = unsafe { baml_native_rt_async_start(w.as_mut(), fut1, dummy_poll, dummy_drop) };
+    let fut2 = Box::into_raw(Box::new(222u64)).cast::<c_void>();
+    let op2 = unsafe { baml_native_rt_async_start(w.as_mut(), fut2, dummy_poll, dummy_drop) };
+
+    assert!(!w.ext.active_async_op.is_null());
+
+    // Push heap-allocated strings into both ops' AsyncRootTables (NOT on worker's local root stack!).
+    let s1 = w.alloc_string_val("surviving-async-root-one-exceeding-smol-limit-1234567890");
+    let slot1 = unsafe { baml_native_rt_async_root_push(op1, &raw const s1) };
+    let s2 = w.alloc_string_val("surviving-async-root-two-exceeding-smol-limit-0987654321");
+    let slot2 = unsafe { baml_native_rt_async_root_push(op2, &raw const s2) };
+
+    // Force multiple GCs to evacuate & relocate heap strings.
+    for _ in 0..3 {
+        let _junk = w.alloc_string_val("gc-churn-payload-padding-12345678901234567890");
+        w.collect(0);
+    }
+
+    // Both AsyncRoots must have been forwarded intact!
+    let mut got1 = Value::NULL;
+    let mut got2 = Value::NULL;
+    unsafe {
+        baml_native_rt_async_root_get(op1, slot1, &raw mut got1);
+        baml_native_rt_async_root_get(op2, slot2, &raw mut got2);
+    }
+    assert_eq!(
+        unsafe { read_str(got1) },
+        Some("surviving-async-root-one-exceeding-smol-limit-1234567890")
+    );
+    assert_eq!(
+        unsafe { read_str(got2) },
+        Some("surviving-async-root-two-exceeding-smol-limit-0987654321")
+    );
+
+    // Pre-poll cancellation of op1 (middle/older node): must unlink cleanly & drop fut1.
+    unsafe { baml_native_rt_async_drop(op1) };
+    assert_eq!(DROPS.load(Ordering::SeqCst), 1);
+    assert!(!w.ext.active_async_op.is_null(), "op2 must still be linked");
+
+    // Another GC after unlinking op1 must still trace op2 without touching freed op1!
+    w.collect(0);
+    let mut got2_after = Value::NULL;
+    unsafe { baml_native_rt_async_root_get(op2, slot2, &raw mut got2_after) };
+    assert_eq!(
+        unsafe { read_str(got2_after) },
+        Some("surviving-async-root-two-exceeding-smol-limit-0987654321")
+    );
+
+    // Poll op2 to completion -> auto-unlinks & drops fut2.
+    let mut out = Value::NULL;
+    let status = unsafe { baml_native_rt_async_poll(w.as_mut(), op2, &raw mut out) };
+    assert_eq!(status, NATIVE_ASYNC_DONE);
+    assert_ne!(status, NATIVE_ASYNC_WAIT);
+    assert_eq!(out.as_int(), Some(7));
+    assert_eq!(DROPS.load(Ordering::SeqCst), 2);
+    assert!(
+        w.ext.active_async_op.is_null(),
+        "active_async_op must be null once all ops complete/drop"
+    );
+}
+
+#[test]
+fn wave5_nb86_enter_native_allows_concurrent_stw_gc_without_stalling() {
+    let runtime = Runtime::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 64 * 1024);
+    let entered = Arc::new(AtomicBool::new(false));
+    let release = Arc::new(AtomicBool::new(false));
+
+    let rt_bg = Arc::clone(&runtime);
+    let entered_bg = Arc::clone(&entered);
+    let release_bg = Arc::clone(&release);
+
+    let bg = thread::spawn(move || {
+        let mut w = OSWorker::new(rt_bg);
+        let s = w.alloc_string_val("pinned-across-detach-012345678901234567890123456789");
+        let r = w.push_root(s);
+
+        // Transition worker into SAFEPOINT_IN_NATIVE (as OwnedSync & gc.detach do).
+        unsafe { baml_native_rt_enter_native(w.as_mut()) };
+        entered_bg.store(true, Ordering::Release);
+
+        // Block in native Rust without polling safepoints while the other thread runs STW GC!
+        while !release_bg.load(Ordering::Acquire) {
+            thread::yield_now();
+        }
+
+        // Re-enter RUNNING cleanly.
+        unsafe { baml_native_rt_exit_native(w.as_mut()) };
+        let after = w.get_root(r);
+        assert_eq!(
+            unsafe { read_str(after) },
+            Some("pinned-across-detach-012345678901234567890123456789")
+        );
+        w.pop_roots_to(0);
+    });
+
+    // Wait for background worker to enter SAFEPOINT_IN_NATIVE.
+    while !entered.load(Ordering::Acquire) {
+        thread::yield_now();
+    }
+
+    // Trigger STW GC from a second worker — must NOT deadlock waiting for bg worker!
+    let mut gc_worker = OSWorker::new(Arc::clone(&runtime));
+    for _ in 0..5 {
+        let _junk = gc_worker.alloc_string_val("concurrent-stw-gc-churn-01234567890123456789");
+        gc_worker.collect(0);
+    }
+
+    release.store(true, Ordering::Release);
+    bg.join().expect("detached worker exited cleanly");
+}
+
+#[test]
+fn wave5_nb92_builders_with_scoped_marks_keep_root_stack_o_1() {
+    let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 64 * 1024);
+    let base_mark = unsafe { baml_native_rt_root_mark(w.as_mut()) };
+
+    // Build a 400-element array and a 400-entry map with scoped root reclamation + mid-loop GC.
+    let mut arr_val = Value::NULL;
+    unsafe { baml_native_rt_array_new(w.as_mut(), 400, &raw mut arr_val) };
+    let arr_slot = unsafe { baml_native_rt_push_root(w.as_mut(), &raw const arr_val) };
+
+    let mut map_val = Value::NULL;
+    unsafe { baml_native_rt_map_new(w.as_mut(), 400, &raw mut map_val) };
+    let map_slot = unsafe { baml_native_rt_push_root(w.as_mut(), &raw const map_val) };
+
+    let mut peak_roots = 0usize;
+    for i in 0..400usize {
+        let sub_mark = unsafe { baml_native_rt_root_mark(w.as_mut()) };
+        let key_str = format!("long-json-key-{i:04}-padding-to-heap-alloc");
+        let val_str = format!("long-json-val-{i:04}-padding-to-heap-alloc");
+        let k_val = w.alloc_string_val(&key_str);
+        let k_slot = unsafe { baml_native_rt_push_root(w.as_mut(), &raw const k_val) };
+        let v_val = w.alloc_string_val(&val_str);
+        let v_slot = unsafe { baml_native_rt_push_root(w.as_mut(), &raw const v_val) };
+
+        let cur_roots = unsafe { baml_native_rt_root_mark(w.as_mut()) } - base_mark;
+        peak_roots = peak_roots.max(cur_roots);
+
+        let mut k_live = Value::NULL;
+        let mut v_live = Value::NULL;
+        unsafe {
+            baml_native_rt_get_root(w.as_mut(), k_slot, &raw mut k_live);
+            baml_native_rt_get_root(w.as_mut(), v_slot, &raw mut v_live);
+            baml_native_rt_array_push(w.as_mut(), arr_slot, &raw const v_live);
+            baml_native_rt_map_set(w.as_mut(), map_slot, &raw const k_live, &raw const v_live);
+            baml_native_rt_pop_roots_to(w.as_mut(), sub_mark);
+        }
+        if i % 50 == 0 {
+            w.collect(0);
+        }
+    }
+
+    assert!(
+        peak_roots <= 4,
+        "O(depth) builder loop must keep root stack <= 4 slots, observed peak {peak_roots}"
+    );
+    w.collect(0);
+
+    let mut arr_final = Value::NULL;
+    let mut map_final = Value::NULL;
+    unsafe {
+        baml_native_rt_get_root(w.as_mut(), arr_slot, &raw mut arr_final);
+        baml_native_rt_get_root(w.as_mut(), map_slot, &raw mut map_final);
+    }
+    assert_eq!(unsafe { array_len(arr_final) }, 400);
+    assert_eq!(unsafe { map_len(map_final) }, 400);
+    let last_elem = unsafe { array_get(&mut w, arr_final, 399) };
+    assert_eq!(
+        unsafe { read_str(last_elem) },
+        Some("long-json-val-0399-padding-to-heap-alloc")
+    );
+    unsafe { baml_native_rt_pop_roots_to(w.as_mut(), base_mark) };
+}
+
+#[test]
+fn wave5_root_mark_guard_restores_root_stack_on_mid_marshal_panic() {
+    struct TestRootMarkGuard {
+        worker: *mut OSWorker,
+        mark: usize,
+    }
+    impl Drop for TestRootMarkGuard {
+        fn drop(&mut self) {
+            unsafe { baml_native_rt_pop_roots_to(self.worker, self.mark) };
+        }
+    }
+
+    let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 32 * 1024);
+    let base_mark = unsafe { baml_native_rt_root_mark(w.as_mut()) };
+    let worker_ptr: *mut OSWorker = w.as_mut();
+
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = TestRootMarkGuard {
+            worker: worker_ptr,
+            mark: unsafe { baml_native_rt_root_mark(worker_ptr) },
+        };
+        for i in 0..16 {
+            let s = unsafe { &mut *worker_ptr }
+                .alloc_string_val(&format!("mid-marshal-temp-{i:02}-padding-1234567890"));
+            unsafe { baml_native_rt_push_root(worker_ptr, &raw const s) };
+            assert!(i != 7, "simulated panic mid-marshaling");
+        }
+    }));
+    assert!(caught.is_err(), "simulated mid-marshal panic must unwind");
+    let after_mark = unsafe { baml_native_rt_root_mark(w.as_mut()) };
+    assert_eq!(
+        after_mark, base_mark,
+        "RootMarkGuard must restore root stack depth on panic (base={base_mark}, after={after_mark})"
+    );
     w.collect(0);
 }

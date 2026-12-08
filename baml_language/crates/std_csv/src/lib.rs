@@ -19,13 +19,14 @@ use std::{
 };
 
 use baml_native_rt::{
-    __glue, Array, Bytes, Map, RawVal,
+    __glue::{self, RawVal},
+    Array, Bytes, Map,
     baml_type::{Literal, Name, QualifiedTypeName, RealizedTy, TyTemplate},
-    heap::{
-        ClassKind, ClassObject, EnumObject, EnumVariantObject, InstanceObject, InterfaceObject,
-        LangPackage, ObjectHeader, ObjectLayout, PackageKind, PackageObject, RustInstanceObject,
-        ThinPtr, TypeHead, TypeObject,
-    },
+};
+use bex2_heap_types::{
+    ClassKind, ClassObject, EnumObject, EnumVariantObject, InstanceObject, InterfaceObject,
+    LangPackage, ObjectHeader, ObjectLayout, PackageKind, PackageObject, RustInstanceObject,
+    ThinPtr, TypeHead, TypeObject,
 };
 use num_bigint::BigInt;
 use parking_lot::Mutex;
@@ -36,7 +37,7 @@ use time::{
 };
 
 use crate::bindings::{
-    Any, GcThrow, Panic, Root, Scope, Str, Type,
+    Any, Gc, GcThrow, Panic, Root, Str, Type,
     csv::{
         _Headers, _NeedData, _ReaderState as ReaderStateMod, _Skip, _WriterState as WriterStateMod,
         Error, ErrorKind, Position, Reader, ReaderOptions, Record as RecordMod, Writer,
@@ -349,8 +350,8 @@ impl WriterState {
 // Class Allocation & Heap Inspection Helpers
 // =============================================================================
 
-fn throw_info<'s>(cx: &mut Scope<'s>, info: &ErrInfo) -> GcThrow<'s, Root<'s, Error::Instance>> {
-    GcThrow::Error(cx.root_owned(info.to_owned_error()))
+fn throw_info<'s>(gc: &mut Gc<'s>, info: &ErrInfo) -> GcThrow<'s, Root<'s, Error::Instance>> {
+    GcThrow::Error(gc.alloc_owned(info.to_owned_error()))
 }
 
 #[inline]
@@ -359,8 +360,8 @@ fn is_absent(v: RawVal) -> bool {
 }
 
 #[allow(unsafe_code)]
-fn instance_class(cx: &Scope<'_>, val: RawVal) -> Option<ThinPtr<ClassObject>> {
-    match cx.value_layout(val)? {
+fn instance_class(val: RawVal) -> Option<ThinPtr<ClassObject>> {
+    match __glue::value_layout(val)? {
         ObjectLayout::Instance => {
             let ptr = val.as_ptr()?;
             let nn = NonNull::new(ptr.addr().as_ptr().cast::<()>())?;
@@ -393,69 +394,75 @@ fn is_baml_class(cls: ThinPtr<ClassObject>, ns: &str, name: &str) -> bool {
 }
 
 #[allow(unsafe_code)]
-fn is_fs_file(cx: &Scope<'_>, val: RawVal) -> bool {
-    instance_class(cx, val).is_some_and(|cls| is_baml_class(cls, "fs", "File"))
+fn is_fs_file(val: RawVal) -> bool {
+    instance_class(val).is_some_and(|cls| is_baml_class(cls, "fs", "File"))
 }
 
 #[allow(unsafe_code)]
-fn read_instance_field_by_name(cx: &Scope<'_>, inst: RawVal, field_name: &str) -> Option<RawVal> {
-    if cx.value_layout(inst) != Some(ObjectLayout::Instance) {
+fn read_instance_field_by_name(inst: RawVal, field_name: &str) -> Option<RawVal> {
+    if __glue::value_layout(inst) != Some(ObjectLayout::Instance) {
         return None;
     }
-    let cls = instance_class(cx, inst)?;
+    let cls = instance_class(inst)?;
     // SAFETY: `cls` points to a live `ClassObject`.
     let fields = unsafe { cls.as_ref().fields() };
     let idx = fields.iter().position(|f| &*f.name == field_name)?;
-    Some(cx.raw_instance_get_field(inst, idx))
+    Some(unsafe { __glue::instance_get_field(inst, idx) })
 }
 
-fn reader_state_of(
-    cx: &Scope<'_>,
-    reader: &Root<'_, Reader::Instance>,
+#[allow(unsafe_code)]
+fn reader_state_of<'s>(
+    gc: &Gc<'s>,
+    reader: &Root<'s, Reader::Instance>,
 ) -> Option<Arc<crate::csv::_ReaderState>> {
-    let raw = cx.instance_get_field(reader, 0);
-    if cx.value_layout(raw) != Some(ObjectLayout::RustInstance) {
+    let inst_raw = unsafe { __glue::raw_from_root(gc, reader) };
+    let raw = unsafe { __glue::instance_get_field(inst_raw, 0) };
+    if __glue::value_layout(raw) != Some(ObjectLayout::RustInstance) {
         return None;
     }
-    Some(__glue::share_rust_class::<crate::csv::_ReaderState>(raw))
+    Some(unsafe { __glue::share_rust_class::<crate::csv::_ReaderState>(raw) })
 }
 
-fn writer_state_of(
-    cx: &Scope<'_>,
-    writer: &Root<'_, Writer::Instance>,
+#[allow(unsafe_code)]
+fn writer_state_of<'s>(
+    gc: &Gc<'s>,
+    writer: &Root<'s, Writer::Instance>,
 ) -> Option<Arc<crate::csv::_WriterState>> {
-    let raw = cx.instance_get_field(writer, 0);
-    if cx.value_layout(raw) != Some(ObjectLayout::RustInstance) {
+    let inst_raw = unsafe { __glue::raw_from_root(gc, writer) };
+    let raw = unsafe { __glue::instance_get_field(inst_raw, 0) };
+    if __glue::value_layout(raw) != Some(ObjectLayout::RustInstance) {
         return None;
     }
-    Some(__glue::share_rust_class::<crate::csv::_WriterState>(raw))
+    Some(unsafe { __glue::share_rust_class::<crate::csv::_WriterState>(raw) })
 }
 
 // =============================================================================
 // Options Parsing
 // =============================================================================
 
-fn opt_field(cx: &Scope<'_>, inst: RawVal, name: &str) -> RawVal {
-    read_instance_field_by_name(cx, inst, name).unwrap_or(RawVal::NULL)
+fn opt_field(inst: RawVal, name: &str) -> RawVal {
+    read_instance_field_by_name(inst, name).unwrap_or(RawVal::NULL)
 }
 
-fn opt_string(cx: &Scope<'_>, v: RawVal) -> Option<String> {
+#[allow(unsafe_code)]
+fn opt_string(v: RawVal) -> Option<String> {
     if is_absent(v) {
         None
     } else {
-        Some(cx.raw_str(v).to_owned())
+        Some(unsafe { __glue::borrow_str(v) }.to_owned())
     }
 }
 
-fn opt_string_list(cx: &Scope<'_>, v: RawVal) -> Option<Vec<String>> {
+#[allow(unsafe_code)]
+fn opt_string_list(v: RawVal) -> Option<Vec<String>> {
     if is_absent(v) {
         None
     } else {
-        let len = cx.raw_array_len(v);
+        let len = unsafe { __glue::array_len(v) };
         let mut out = Vec::with_capacity(len);
         for i in 0..len {
-            if let Some(elem) = cx.raw_array_get(v, i) {
-                out.push(cx.raw_str(elem).to_owned());
+            if let Some(elem) = unsafe { __glue::array_get(v, i) } {
+                out.push(unsafe { __glue::borrow_str(elem) }.to_owned());
             }
         }
         Some(out)
@@ -495,32 +502,32 @@ fn check_distinct(named: &[(&str, Option<u8>)]) -> Result<(), ErrInfo> {
     Ok(())
 }
 
-fn parse_reader_options(cx: &Scope<'_>, opts_val: RawVal) -> Result<ReaderOpts, ErrInfo> {
+fn parse_reader_options(opts_val: RawVal) -> Result<ReaderOpts, ErrInfo> {
     let mut o = ReaderOpts::default();
     if is_absent(opts_val) {
         return Ok(o);
     }
 
-    if let Some(s) = opt_string(cx, opt_field(cx, opts_val, "delimiter")) {
+    if let Some(s) = opt_string(opt_field(opts_val, "delimiter")) {
         o.delimiter = single_ascii_byte("delimiter", &s)?;
     }
-    if let Some(s) = opt_string(cx, opt_field(cx, opts_val, "quote")) {
+    if let Some(s) = opt_string(opt_field(opts_val, "quote")) {
         o.quote = single_ascii_byte("quote", &s)?;
     }
-    if let Some(b) = opt_field(cx, opts_val, "quoting").as_boolean() {
+    if let Some(b) = opt_field(opts_val, "quoting").as_boolean() {
         o.quoting = b;
     }
-    if let Some(s) = opt_string(cx, opt_field(cx, opts_val, "escape")) {
+    if let Some(s) = opt_string(opt_field(opts_val, "escape")) {
         o.escape = Some(single_ascii_byte("escape", &s)?);
     }
-    if let Some(b) = opt_field(cx, opts_val, "has_header").as_boolean() {
+    if let Some(b) = opt_field(opts_val, "has_header").as_boolean() {
         o.has_header = b;
     }
-    o.headers_override = opt_string_list(cx, opt_field(cx, opts_val, "headers"));
-    if let Some(s) = opt_string(cx, opt_field(cx, opts_val, "comment")) {
+    o.headers_override = opt_string_list(opt_field(opts_val, "headers"));
+    if let Some(s) = opt_string(opt_field(opts_val, "comment")) {
         o.comment = Some(single_ascii_byte("comment", &s)?);
     }
-    if let Some(s) = opt_string(cx, opt_field(cx, opts_val, "trim")) {
+    if let Some(s) = opt_string(opt_field(opts_val, "trim")) {
         match s.as_str() {
             "none" => {}
             "headers" => o.trim_headers = true,
@@ -537,7 +544,7 @@ fn parse_reader_options(cx: &Scope<'_>, opts_val: RawVal) -> Result<ReaderOpts, 
             }
         }
     }
-    if let Some(n) = opt_field(cx, opts_val, "skip_lines").as_int() {
+    if let Some(n) = opt_field(opts_val, "skip_lines").as_int() {
         if n < 0 {
             return Err(ErrInfo::new(
                 ErrorKind::Options,
@@ -546,10 +553,10 @@ fn parse_reader_options(cx: &Scope<'_>, opts_val: RawVal) -> Result<ReaderOpts, 
         }
         o.skip_lines = n;
     }
-    if let Some(b) = opt_field(cx, opts_val, "skip_blank_records").as_boolean() {
+    if let Some(b) = opt_field(opts_val, "skip_blank_records").as_boolean() {
         o.skip_blank = b;
     }
-    if let Some(s) = opt_string(cx, opt_field(cx, opts_val, "ragged")) {
+    if let Some(s) = opt_string(opt_field(opts_val, "ragged")) {
         o.ragged = match s.as_str() {
             "strict" => Ragged::Strict,
             "pad" => Ragged::Pad,
@@ -562,10 +569,10 @@ fn parse_reader_options(cx: &Scope<'_>, opts_val: RawVal) -> Result<ReaderOpts, 
             }
         };
     }
-    if let Some(list) = opt_string_list(cx, opt_field(cx, opts_val, "null_values")) {
+    if let Some(list) = opt_string_list(opt_field(opts_val, "null_values")) {
         o.null_values = Arc::from(list);
     }
-    if let Some(s) = opt_string(cx, opt_field(cx, opts_val, "encoding")) {
+    if let Some(s) = opt_string(opt_field(opts_val, "encoding")) {
         o.lossy = match s.as_str() {
             "utf8" => false,
             "utf8-lossy" => true,
@@ -577,7 +584,7 @@ fn parse_reader_options(cx: &Scope<'_>, opts_val: RawVal) -> Result<ReaderOpts, 
             }
         };
     }
-    if let Some(s) = opt_string(cx, opt_field(cx, opts_val, "bom")) {
+    if let Some(s) = opt_string(opt_field(opts_val, "bom")) {
         o.strip_bom = match s.as_str() {
             "strip" => true,
             "keep" => false,
@@ -589,7 +596,7 @@ fn parse_reader_options(cx: &Scope<'_>, opts_val: RawVal) -> Result<ReaderOpts, 
             }
         };
     }
-    if let Some(s) = opt_string(cx, opt_field(cx, opts_val, "on_error")) {
+    if let Some(s) = opt_string(opt_field(opts_val, "on_error")) {
         o.skip_on_error = match s.as_str() {
             "throw" => false,
             "skip" => true,
@@ -601,7 +608,7 @@ fn parse_reader_options(cx: &Scope<'_>, opts_val: RawVal) -> Result<ReaderOpts, 
             }
         };
     }
-    if let Some(n) = opt_field(cx, opts_val, "max_skipped").as_int() {
+    if let Some(n) = opt_field(opts_val, "max_skipped").as_int() {
         if n < 0 {
             return Err(ErrInfo::new(
                 ErrorKind::Options,
@@ -610,7 +617,7 @@ fn parse_reader_options(cx: &Scope<'_>, opts_val: RawVal) -> Result<ReaderOpts, 
         }
         o.max_skipped = usize::try_from(n).unwrap_or(usize::MAX);
     }
-    if let Some(n) = opt_field(cx, opts_val, "limit").as_int() {
+    if let Some(n) = opt_field(opts_val, "limit").as_int() {
         if n < 0 {
             return Err(ErrInfo::new(
                 ErrorKind::Options,
@@ -629,19 +636,19 @@ fn parse_reader_options(cx: &Scope<'_>, opts_val: RawVal) -> Result<ReaderOpts, 
     Ok(o)
 }
 
-fn parse_writer_options(cx: &Scope<'_>, opts_val: RawVal) -> Result<WriterOpts, ErrInfo> {
+fn parse_writer_options(opts_val: RawVal) -> Result<WriterOpts, ErrInfo> {
     let mut o = WriterOpts::default();
     if is_absent(opts_val) {
         return Ok(o);
     }
 
-    if let Some(s) = opt_string(cx, opt_field(cx, opts_val, "delimiter")) {
+    if let Some(s) = opt_string(opt_field(opts_val, "delimiter")) {
         o.delimiter = single_ascii_byte("delimiter", &s)?;
     }
-    if let Some(s) = opt_string(cx, opt_field(cx, opts_val, "quote")) {
+    if let Some(s) = opt_string(opt_field(opts_val, "quote")) {
         o.quote = single_ascii_byte("quote", &s)?;
     }
-    if let Some(s) = opt_string(cx, opt_field(cx, opts_val, "quote_style")) {
+    if let Some(s) = opt_string(opt_field(opts_val, "quote_style")) {
         o.style = match s.as_str() {
             "minimal" => QuoteStyle::Minimal,
             "all" => QuoteStyle::All,
@@ -654,10 +661,10 @@ fn parse_writer_options(cx: &Scope<'_>, opts_val: RawVal) -> Result<WriterOpts, 
             }
         };
     }
-    if let Some(s) = opt_string(cx, opt_field(cx, opts_val, "escape")) {
+    if let Some(s) = opt_string(opt_field(opts_val, "escape")) {
         o.escape = Some(single_ascii_byte("escape", &s)?);
     }
-    if let Some(s) = opt_string(cx, opt_field(cx, opts_val, "terminator")) {
+    if let Some(s) = opt_string(opt_field(opts_val, "terminator")) {
         o.crlf = match s.as_str() {
             "lf" => false,
             "crlf" => true,
@@ -669,17 +676,17 @@ fn parse_writer_options(cx: &Scope<'_>, opts_val: RawVal) -> Result<WriterOpts, 
             }
         };
     }
-    if let Some(b) = opt_field(cx, opts_val, "write_header").as_boolean() {
+    if let Some(b) = opt_field(opts_val, "write_header").as_boolean() {
         o.auto_header = b;
     }
-    o.headers_override = opt_string_list(cx, opt_field(cx, opts_val, "headers"));
-    if let Some(s) = opt_string(cx, opt_field(cx, opts_val, "null_value")) {
+    o.headers_override = opt_string_list(opt_field(opts_val, "headers"));
+    if let Some(s) = opt_string(opt_field(opts_val, "null_value")) {
         o.null_value = s;
     }
-    if let Some(b) = opt_field(cx, opts_val, "bom").as_boolean() {
+    if let Some(b) = opt_field(opts_val, "bom").as_boolean() {
         o.bom = b;
     }
-    if let Some(b) = opt_field(cx, opts_val, "sanitize_formulas").as_boolean() {
+    if let Some(b) = opt_field(opts_val, "sanitize_formulas").as_boolean() {
         o.sanitize = b;
     }
 
@@ -1756,28 +1763,24 @@ fn enum_variant_by_name(en: ThinPtr<EnumObject>, text: &str) -> Option<RawVal> {
         // SAFETY: `ev` points to a live static `EnumVariantObject`.
         let ev_ref = unsafe { ev.as_ref() };
         if &*ev_ref.name == text {
-            return Some(__glue::alloc_enum_by_ptr(
-                en.addr().as_ptr().cast::<u8>(),
-                idx as i64,
-            ));
+            return Some(unsafe {
+                __glue::alloc_enum_by_ptr(en.addr().as_ptr().cast::<u8>(), idx as i64)
+            });
         }
     }
     None
 }
 
-fn convert_cell<'s>(cx: &mut Scope<'s>, text: &str, target: Target) -> Conv<'s> {
+#[allow(unsafe_code)]
+fn convert_cell<'s>(gc: &mut Gc<'s>, text: &str, target: Target) -> Conv<'s> {
     match target {
-        Target::Str => {
-            let s = cx.alloc_str(text);
-            let raw = cx.raw_value(&s);
-            Conv::Ok(cx.root_value(raw))
-        }
+        Target::Str => Conv::Ok(gc.alloc_str(text).into_any()),
         Target::Int => {
             if !is_plain_int_text(text) {
                 return Conv::Bad(format!("cannot convert {text:?} to int"));
             }
             match text.parse::<i64>() {
-                Ok(v) => Conv::Ok(cx.root_value(RawVal::int(v))),
+                Ok(v) => Conv::Ok(gc.alloc_int(v)),
                 Err(_) => Conv::Bad(format!("integer {text:?} is outside the BAML int range")),
             }
         }
@@ -1786,11 +1789,7 @@ fn convert_cell<'s>(cx: &mut Scope<'s>, text: &str, target: Target) -> Conv<'s> 
                 return Conv::Bad(format!("cannot convert {text:?} to bigint"));
             }
             match BigInt::parse_bytes(text.as_bytes(), 10) {
-                Some(b) => {
-                    let bi = cx.alloc_bigint(&b.to_signed_bytes_le());
-                    let raw = cx.raw_value(&bi);
-                    Conv::Ok(cx.root_value(raw))
-                }
+                Some(b) => Conv::Ok(gc.alloc_bigint(&b.to_signed_bytes_le()).into_any()),
                 None => Conv::Bad(format!("cannot convert {text:?} to bigint")),
             }
         }
@@ -1804,21 +1803,21 @@ fn convert_cell<'s>(cx: &mut Scope<'s>, text: &str, target: Target) -> Conv<'s> 
                 return Conv::Bad(format!("cannot convert {text:?} to float"));
             }
             match text.parse::<f64>() {
-                Ok(f) if f.is_finite() => Conv::Ok(cx.root_value(RawVal::float(f))),
+                Ok(f) if f.is_finite() => Conv::Ok(gc.alloc_float(f)),
                 _ => Conv::Bad(format!("cannot convert {text:?} to float")),
             }
         }
         Target::Bool => {
             if text.eq_ignore_ascii_case("true") {
-                Conv::Ok(cx.root_value(RawVal::boolean(true)))
+                Conv::Ok(gc.alloc_bool(true))
             } else if text.eq_ignore_ascii_case("false") {
-                Conv::Ok(cx.root_value(RawVal::boolean(false)))
+                Conv::Ok(gc.alloc_bool(false))
             } else {
                 Conv::Bad(format!("cannot convert {text:?} to bool"))
             }
         }
         Target::Enum(en) => match enum_variant_by_name(en, text) {
-            Some(v) => Conv::Ok(cx.root_value(v)),
+            Some(v) => Conv::Ok(unsafe { __glue::push_any_root(gc, v) }),
             None => Conv::Bad(format!(
                 "{text:?} is not a variant of `{}`",
                 enum_display_name(en)
@@ -1835,7 +1834,7 @@ fn convert_cell<'s>(cx: &mut Scope<'s>, text: &str, target: Target) -> Conv<'s> 
                             BigInt::from(dt.unix_timestamp_nanos()).to_signed_bytes_le(),
                         ),
                     };
-                    Conv::Ok(cx.root_owned(owned))
+                    Conv::Ok(gc.alloc_owned(owned).into_any())
                 }
                 Err(_) => Conv::Bad(format!("cannot convert {text:?} to baml.time.Instant")),
             }
@@ -1845,7 +1844,7 @@ fn convert_cell<'s>(cx: &mut Scope<'s>, text: &str, target: Target) -> Conv<'s> 
                 let owned = TimePlainDate::Owned {
                     _days: days_since_epoch(date),
                 };
-                Conv::Ok(cx.root_owned(owned))
+                Conv::Ok(gc.alloc_owned(owned).into_any())
             }
             Err(_) => Conv::Bad(format!("cannot convert {text:?} to baml.time.PlainDate")),
         },
@@ -1858,7 +1857,7 @@ fn convert_cell<'s>(cx: &mut Scope<'s>, text: &str, target: Target) -> Conv<'s> 
                             BigInt::from(civil).to_signed_bytes_le(),
                         ),
                     };
-                    Conv::Ok(cx.root_owned(owned))
+                    Conv::Ok(gc.alloc_owned(owned).into_any())
                 }
                 Err(_) => Conv::Bad(format!(
                     "cannot convert {text:?} to baml.time.PlainDateTime"
@@ -1893,7 +1892,7 @@ fn runtime_owned_target(key: &str) -> String {
 
 #[allow(unsafe_code)]
 fn decode_record_to_instance<'s>(
-    cx: &mut Scope<'s>,
+    gc: &mut Gc<'s>,
     rd: &CsvRecord,
     ty: Option<&TypeObject>,
 ) -> Result<Root<'s, Any>, ErrInfo> {
@@ -1958,7 +1957,7 @@ fn decode_record_to_instance<'s>(
                     Some(&c) => Some(c),
                     None => {
                         if cell_ty.nullable {
-                            field_roots.push(cx.root_value(RawVal::NULL));
+                            field_roots.push(gc.alloc_null());
                             continue;
                         }
                         let mut info = ErrInfo::new(
@@ -1990,7 +1989,7 @@ fn decode_record_to_instance<'s>(
 
         let Some(cell) = cell else {
             if cell_ty.nullable {
-                field_roots.push(cx.root_value(RawVal::NULL));
+                field_roots.push(gc.alloc_null());
                 continue;
             }
             return Err(make_fail(format!(
@@ -2001,13 +2000,11 @@ fn decode_record_to_instance<'s>(
         match null_cell_state(cell, &rd.null_values) {
             NullState::Empty => {
                 if cell_ty.nullable {
-                    field_roots.push(cx.root_value(RawVal::NULL));
+                    field_roots.push(gc.alloc_null());
                     continue;
                 }
                 if matches!(cell_ty.target, Target::Str) {
-                    let s = cx.alloc_str("");
-                    let raw = cx.raw_value(&s);
-                    field_roots.push(cx.root_value(raw));
+                    field_roots.push(gc.alloc_str("").into_any());
                     continue;
                 }
                 return Err(make_fail(format!(
@@ -2016,7 +2013,7 @@ fn decode_record_to_instance<'s>(
             }
             NullState::NullValue => {
                 if cell_ty.nullable {
-                    field_roots.push(cx.root_value(RawVal::NULL));
+                    field_roots.push(gc.alloc_null());
                     continue;
                 }
                 return Err(make_fail(format!(
@@ -2027,18 +2024,21 @@ fn decode_record_to_instance<'s>(
             NullState::Data => {}
         }
 
-        match convert_cell(cx, &cell.text, cell_ty.target) {
+        match convert_cell(gc, &cell.text, cell_ty.target) {
             Conv::Ok(v) => field_roots.push(v),
             Conv::Bad(msg) => return Err(make_fail(msg)),
         }
     }
 
-    let raw_fields: Vec<RawVal> = field_roots.iter().map(|r| cx.raw_value(r)).collect();
-    Ok(cx.alloc_instance_with_class(class, &raw_fields))
+    let raw_fields: Vec<RawVal> = field_roots
+        .iter()
+        .map(|r| unsafe { __glue::raw_from_root(gc, r) })
+        .collect();
+    Ok(unsafe { __glue::alloc_instance_with_class(gc, class, &raw_fields) })
 }
 
 fn cell_to_optional<'s>(
-    cx: &mut Scope<'s>,
+    gc: &mut Gc<'s>,
     rd: &CsvRecord,
     col: Option<usize>,
     ty: Option<&TypeObject>,
@@ -2053,16 +2053,14 @@ fn cell_to_optional<'s>(
     match null_cell_state(cell, &rd.null_values) {
         NullState::Empty => {
             if !cell_ty.nullable && matches!(cell_ty.target, Target::Str) {
-                let s = cx.alloc_str("");
-                let raw = cx.raw_value(&s);
-                return Ok(Some(cx.root_value(raw)));
+                return Ok(Some(gc.alloc_str("").into_any()));
             }
             return Ok(None);
         }
         NullState::NullValue => return Ok(None),
         NullState::Data => {}
     }
-    match convert_cell(cx, &cell.text, cell_ty.target) {
+    match convert_cell(gc, &cell.text, cell_ty.target) {
         Conv::Ok(v) => Ok(Some(v)),
         Conv::Bad(msg) => {
             let mut info = ErrInfo::new(ErrorKind::Decode, msg).at(rd.line, rd.record);
@@ -2212,8 +2210,11 @@ fn format_float(f: f64) -> String {
     }
 }
 
-fn plaindate_cell_text(cx: &Scope<'_>, inst: RawVal) -> Result<String, CellTextErr> {
-    let days = cx.raw_instance_get_field(inst, 0).as_int().unwrap_or(0);
+#[allow(unsafe_code)]
+fn plaindate_cell_text(inst: RawVal) -> Result<String, CellTextErr> {
+    let days = unsafe { __glue::instance_get_field(inst, 0) }
+        .as_int()
+        .unwrap_or(0);
     let date = date_for_days(days)
         .ok_or_else(|| CellTextErr::Unsupported("PlainDate out of range".to_owned()))?;
     let mut out = String::new();
@@ -2221,9 +2222,10 @@ fn plaindate_cell_text(cx: &Scope<'_>, inst: RawVal) -> Result<String, CellTextE
     Ok(out)
 }
 
-fn plaindatetime_cell_text(cx: &Scope<'_>, inst: RawVal) -> Result<String, CellTextErr> {
-    let nanos =
-        BigInt::from_signed_bytes_le(&cx.raw_bigint_le_bytes(cx.raw_instance_get_field(inst, 0)));
+#[allow(unsafe_code)]
+fn plaindatetime_cell_text(inst: RawVal) -> Result<String, CellTextErr> {
+    let field = unsafe { __glue::instance_get_field(inst, 0) };
+    let nanos = BigInt::from_signed_bytes_le(&unsafe { __glue::read_bigint_le_bytes(field) });
     let dt = civil_datetime(&nanos)
         .ok_or_else(|| CellTextErr::Unsupported("PlainDateTime out of range".to_owned()))?;
     let mut out = String::new();
@@ -2239,9 +2241,10 @@ fn plaindatetime_cell_text(cx: &Scope<'_>, inst: RawVal) -> Result<String, CellT
     Ok(out)
 }
 
-fn instant_cell_text(cx: &Scope<'_>, inst: RawVal) -> Result<String, CellTextErr> {
-    let nanos =
-        BigInt::from_signed_bytes_le(&cx.raw_bigint_le_bytes(cx.raw_instance_get_field(inst, 0)));
+#[allow(unsafe_code)]
+fn instant_cell_text(inst: RawVal) -> Result<String, CellTextErr> {
+    let field = unsafe { __glue::instance_get_field(inst, 0) };
+    let nanos = BigInt::from_signed_bytes_le(&unsafe { __glue::read_bigint_le_bytes(field) });
     let nanos = i128::try_from(&nanos)
         .map_err(|_| CellTextErr::Unsupported("Instant out of range".to_owned()))?;
     let dt = OffsetDateTime::from_unix_timestamp_nanos(nanos)
@@ -2260,7 +2263,8 @@ fn enum_variant_name(val: RawVal) -> Option<String> {
 
 /// Canonical cell text for a BAML value (`Value` or a typed-row field).
 /// Pure read — never allocates on the GC heap.
-fn value_cell_text(cx: &Scope<'_>, v: RawVal, null_value: &str) -> Result<String, CellTextErr> {
+#[allow(unsafe_code)]
+fn value_cell_text(v: RawVal, null_value: &str) -> Result<String, CellTextErr> {
     if v.is_null() {
         return Ok(null_value.to_owned());
     }
@@ -2276,25 +2280,28 @@ fn value_cell_text(cx: &Scope<'_>, v: RawVal, null_value: &str) -> Result<String
     if v.is_omitted() {
         return Err(CellTextErr::Unsupported("omitted argument".to_owned()));
     }
-    match cx.value_layout(v) {
+    match __glue::value_layout(v) {
         Some(ObjectLayout::SmolString | ObjectLayout::String | ObjectLayout::StringSlice) => {
-            Ok(cx.raw_str(v).to_owned())
+            Ok(unsafe { __glue::borrow_str(v) }.to_owned())
         }
         Some(ObjectLayout::BigInt) => {
-            Ok(BigInt::from_signed_bytes_le(&cx.raw_bigint_le_bytes(v)).to_string())
+            Ok(
+                BigInt::from_signed_bytes_le(&unsafe { __glue::read_bigint_le_bytes(v) })
+                    .to_string(),
+            )
         }
         Some(ObjectLayout::EnumVariant) => enum_variant_name(v)
             .ok_or_else(|| CellTextErr::Unsupported("invalid enum variant".to_owned())),
         Some(ObjectLayout::Instance) => {
-            let Some(cls) = instance_class(cx, v) else {
+            let Some(cls) = instance_class(v) else {
                 return Err(CellTextErr::Unsupported(
                     "value is not representable as a CSV cell".to_owned(),
                 ));
             };
             match time_class_for(cls) {
-                Some(TimeClass::Instant) => instant_cell_text(cx, v),
-                Some(TimeClass::PlainDate) => plaindate_cell_text(cx, v),
-                Some(TimeClass::PlainDateTime) => plaindatetime_cell_text(cx, v),
+                Some(TimeClass::Instant) => instant_cell_text(v),
+                Some(TimeClass::PlainDate) => plaindate_cell_text(v),
+                Some(TimeClass::PlainDateTime) => plaindatetime_cell_text(v),
                 None => Err(CellTextErr::Unsupported(
                     "nested class values are not CSV cells; serialize explicitly (e.g. baml.json.stringify)"
                         .to_owned(),
@@ -2321,14 +2328,14 @@ fn cell_text_err_info(e: CellTextErr, context: &str) -> ErrInfo {
 
 /// Field names and per-row field values for a typed row instance.
 #[allow(unsafe_code)]
-fn row_fields(cx: &Scope<'_>, row: RawVal) -> Result<(Vec<String>, Vec<RawVal>), ErrInfo> {
-    if cx.value_layout(row) != Some(ObjectLayout::Instance) {
+fn row_fields(row: RawVal) -> Result<(Vec<String>, Vec<RawVal>), ErrInfo> {
+    if __glue::value_layout(row) != Some(ObjectLayout::Instance) {
         return Err(ErrInfo::new(
             ErrorKind::Options,
             "write_row target is not a class instance; CSV writes flat classes",
         ));
     }
-    let Some(cls) = instance_class(cx, row) else {
+    let Some(cls) = instance_class(row) else {
         return Err(ErrInfo::new(
             ErrorKind::Options,
             "write_row target is not a class instance; CSV writes flat classes",
@@ -2348,19 +2355,18 @@ fn row_fields(cx: &Scope<'_>, row: RawVal) -> Result<(Vec<String>, Vec<RawVal>),
     let mut values = Vec::with_capacity(fields.len());
     for (i, fd) in fields.iter().enumerate() {
         names.push(fd.name.to_string());
-        values.push(cx.raw_instance_get_field(row, i));
+        values.push(unsafe { __glue::instance_get_field(row, i) });
     }
     Ok((names, values))
 }
 
 fn encode_typed_row(
-    cx: &Scope<'_>,
     o: &WriterOpts,
     header_pending: &mut bool,
     out: &mut String,
     row: RawVal,
 ) -> Result<(), ErrInfo> {
-    let (names, values) = row_fields(cx, row)?;
+    let (names, values) = row_fields(row)?;
     if *header_pending {
         let header_names = o.headers_override.as_deref().unwrap_or(&names);
         out.push_str(&encode_line(o, header_names)?);
@@ -2368,7 +2374,7 @@ fn encode_typed_row(
     }
     let mut cells = Vec::with_capacity(values.len());
     for (name, val) in names.iter().zip(values) {
-        let text = value_cell_text(cx, val, &o.null_value)
+        let text = value_cell_text(val, &o.null_value)
             .map_err(|e| cell_text_err_info(e, &format!("field `{name}`")))?;
         cells.push(text);
     }
@@ -2403,7 +2409,7 @@ fn format_float_md(f: f64) -> String {
 }
 
 #[allow(unsafe_code)]
-fn to_json_value(cx: &Scope<'_>, v: RawVal, depth: usize) -> Result<serde_json::Value, ()> {
+fn to_json_value(v: RawVal, depth: usize) -> Result<serde_json::Value, ()> {
     if depth >= 64 {
         return Err(());
     }
@@ -2421,43 +2427,43 @@ fn to_json_value(cx: &Scope<'_>, v: RawVal, depth: usize) -> Result<serde_json::
             .map(serde_json::Value::Number)
             .ok_or(());
     }
-    match cx.value_layout(v) {
-        Some(ObjectLayout::SmolString | ObjectLayout::String | ObjectLayout::StringSlice) => {
-            Ok(serde_json::Value::String(cx.raw_str(v).to_owned()))
-        }
+    match __glue::value_layout(v) {
+        Some(ObjectLayout::SmolString | ObjectLayout::String | ObjectLayout::StringSlice) => Ok(
+            serde_json::Value::String(unsafe { __glue::borrow_str(v) }.to_owned()),
+        ),
         Some(ObjectLayout::EnumVariant) => enum_variant_name(v)
             .map(serde_json::Value::String)
             .ok_or(()),
         Some(ObjectLayout::Array) => {
-            let len = cx.raw_array_len(v);
+            let len = unsafe { __glue::array_len(v) };
             let mut arr = Vec::with_capacity(len);
             for i in 0..len {
-                if let Some(elem) = cx.raw_array_get(v, i) {
-                    arr.push(to_json_value(cx, elem, depth + 1)?);
+                if let Some(elem) = unsafe { __glue::array_get(v, i) } {
+                    arr.push(to_json_value(elem, depth + 1)?);
                 }
             }
             Ok(serde_json::Value::Array(arr))
         }
         Some(ObjectLayout::Map) => {
-            let len = cx.raw_map_len(v);
+            let len = unsafe { __glue::map_len(v) };
             let mut map = serde_json::Map::with_capacity(len);
             for i in 0..len {
-                if let Some((k, val)) = cx.raw_map_entry(v, i) {
-                    let key = match cx.value_layout(k) {
+                if let Some((k, val)) = unsafe { __glue::map_entry(v, i) } {
+                    let key = match __glue::value_layout(k) {
                         Some(
                             ObjectLayout::SmolString
                             | ObjectLayout::String
                             | ObjectLayout::StringSlice,
-                        ) => cx.raw_str(k).to_owned(),
+                        ) => unsafe { __glue::borrow_str(k) }.to_owned(),
                         _ => return Err(()),
                     };
-                    map.insert(key, to_json_value(cx, val, depth + 1)?);
+                    map.insert(key, to_json_value(val, depth + 1)?);
                 }
             }
             Ok(serde_json::Value::Object(map))
         }
         Some(ObjectLayout::Instance) => {
-            let cls = instance_class(cx, v).ok_or(())?;
+            let cls = instance_class(v).ok_or(())?;
             // SAFETY: `cls` points to a live `ClassObject`.
             let cls_ref = unsafe { cls.as_ref() };
             if cls_ref.kind().contains(ClassKind::RUST) {
@@ -2466,8 +2472,8 @@ fn to_json_value(cx: &Scope<'_>, v: RawVal, depth: usize) -> Result<serde_json::
             let fields = cls_ref.fields();
             let mut map = serde_json::Map::with_capacity(fields.len());
             for (i, fd) in fields.iter().enumerate() {
-                let fv = cx.raw_instance_get_field(v, i);
-                map.insert(fd.name.to_string(), to_json_value(cx, fv, depth + 1)?);
+                let fv = unsafe { __glue::instance_get_field(v, i) };
+                map.insert(fd.name.to_string(), to_json_value(fv, depth + 1)?);
             }
             Ok(serde_json::Value::Object(map))
         }
@@ -2475,15 +2481,15 @@ fn to_json_value(cx: &Scope<'_>, v: RawVal, depth: usize) -> Result<serde_json::
     }
 }
 
-fn md_value_text(cx: &Scope<'_>, v: RawVal, json_fallback: bool) -> String {
+fn md_value_text(v: RawVal, json_fallback: bool) -> String {
     if let Some(f) = v.as_float() {
         return format_float_md(f);
     }
-    match value_cell_text(cx, v, "") {
+    match value_cell_text(v, "") {
         Ok(t) => t,
         Err(_) => {
             if json_fallback {
-                if let Ok(jv) = to_json_value(cx, v, 0) {
+                if let Ok(jv) = to_json_value(v, 0) {
                     if let Ok(json) = serde_json::to_string(&jv) {
                         return json;
                     }
@@ -2527,52 +2533,62 @@ fn render_markdown(headers: &[String], rows: &[Vec<String>], total_rows: usize) 
 // =============================================================================
 
 impl crate::bindings::csv::Rust for Natives {
+    #[allow(unsafe_code)]
     fn _reader<'s>(
-        cx: &mut Scope<'s>,
+        gc: &mut Gc<'s>,
         source: Root<'s, Any>,
         options: Option<Root<'s, ReaderOptions::Instance>>,
         owns_file: bool,
     ) -> Result<Root<'s, Reader::Instance>, GcThrow<'s, Root<'s, Error::Instance>>> {
-        let opts_raw = options.as_ref().map_or(RawVal::NULL, |o| cx.raw_value(o));
-        let opts = match parse_reader_options(cx, opts_raw) {
+        let opts_raw = options
+            .as_ref()
+            .map_or(RawVal::NULL, |o| unsafe { __glue::raw_from_root(gc, o) });
+        let opts = match parse_reader_options(opts_raw) {
             Ok(o) => o,
-            Err(info) => return Err(throw_info(cx, &info)),
+            Err(info) => return Err(throw_info(gc, &info)),
         };
 
         let on_skip_raw = if is_absent(opts_raw) {
             RawVal::NULL
         } else {
-            let v = opt_field(cx, opts_raw, "on_skip");
+            let v = opt_field(opts_raw, "on_skip");
             if is_absent(v) { RawVal::NULL } else { v }
         };
-        let r_on_skip = cx.root_value(on_skip_raw);
+        let r_on_skip = unsafe { __glue::push_any_root(gc, on_skip_raw) };
 
-        let src_raw = cx.raw_value(&source);
-        let (initial, eof, has_file) = match cx.value_layout(src_raw) {
-            Some(ObjectLayout::SmolString | ObjectLayout::String | ObjectLayout::StringSlice) => {
-                (cx.raw_str(src_raw).as_bytes().to_vec(), true, false)
-            }
-            Some(ObjectLayout::Bytes) => (cx.raw_bytes(src_raw).to_vec(), true, false),
-            _ if is_fs_file(cx, src_raw) => (Vec::new(), false, true),
+        let src_raw = unsafe { __glue::raw_from_root(gc, &source) };
+        let (initial, eof, has_file) = match __glue::value_layout(src_raw) {
+            Some(ObjectLayout::SmolString | ObjectLayout::String | ObjectLayout::StringSlice) => (
+                unsafe { __glue::borrow_str(src_raw) }.as_bytes().to_vec(),
+                true,
+                false,
+            ),
+            Some(ObjectLayout::Bytes) => (
+                unsafe { __glue::borrow_bytes(src_raw) }.to_vec(),
+                true,
+                false,
+            ),
+            _ if is_fs_file(src_raw) => (Vec::new(), false, true),
             _ => {
                 let info = ErrInfo::new(
                     ErrorKind::Options,
                     "reader source must be a string, uint8array, or baml.fs.File",
                 );
-                return Err(throw_info(cx, &info));
+                return Err(throw_info(gc, &info));
             }
         };
 
         let state = ReaderState::new(opts, initial, eof);
-        let state_root = ReaderStateMod::instance(cx, crate::csv::_ReaderState(Mutex::new(state)));
+        let state_root = ReaderStateMod::instance(gc, crate::csv::_ReaderState(Mutex::new(state)));
         let file_root = has_file.then(|| {
-            let raw = cx.raw_value(&source);
-            cx.root_as::<File::Instance>(raw)
+            let raw = unsafe { __glue::raw_from_root(gc, &source) };
+            unsafe { __glue::push_typed_root_unchecked::<File::Instance>(gc, raw) }
         });
-        let on_skip_live = cx.raw_value(&r_on_skip);
-        let on_skip_root = (!on_skip_live.is_null()).then(|| cx.root_as(on_skip_live));
+        let on_skip_live = unsafe { __glue::raw_from_root(gc, &r_on_skip) };
+        let on_skip_root = (!on_skip_live.is_null())
+            .then(|| unsafe { __glue::push_typed_root_unchecked(gc, on_skip_live) });
         Ok(Reader::alloc(
-            cx,
+            gc,
             state_root,
             file_root,
             on_skip_root,
@@ -2580,51 +2596,57 @@ impl crate::bindings::csv::Rust for Natives {
         ))
     }
 
+    #[allow(unsafe_code)]
     fn _writer<'s>(
-        cx: &mut Scope<'s>,
+        gc: &mut Gc<'s>,
         file: Root<'s, File::Instance>,
         options: Option<Root<'s, WriterOptions::Instance>>,
         owns_file: bool,
     ) -> Result<Root<'s, Writer::Instance>, GcThrow<'s, Root<'s, Error::Instance>>> {
-        let opts_raw = options.as_ref().map_or(RawVal::NULL, |o| cx.raw_value(o));
-        let opts = match parse_writer_options(cx, opts_raw) {
+        let opts_raw = options
+            .as_ref()
+            .map_or(RawVal::NULL, |o| unsafe { __glue::raw_from_root(gc, o) });
+        let opts = match parse_writer_options(opts_raw) {
             Ok(o) => o,
-            Err(info) => return Err(throw_info(cx, &info)),
+            Err(info) => return Err(throw_info(gc, &info)),
         };
 
         let state_root = WriterStateMod::instance(
-            cx,
+            gc,
             crate::csv::_WriterState(Mutex::new(WriterState::new(opts, false))),
         );
-        Ok(Writer::alloc(cx, state_root, Some(file), owns_file))
+        Ok(Writer::alloc(gc, state_root, Some(file), owns_file))
     }
 
+    #[allow(unsafe_code)]
     fn _buffer<'s>(
-        cx: &mut Scope<'s>,
+        gc: &mut Gc<'s>,
         options: Option<Root<'s, WriterOptions::Instance>>,
     ) -> Result<Root<'s, Writer::Instance>, GcThrow<'s, Root<'s, Error::Instance>>> {
-        let opts_raw = options.as_ref().map_or(RawVal::NULL, |o| cx.raw_value(o));
-        let opts = match parse_writer_options(cx, opts_raw) {
+        let opts_raw = options
+            .as_ref()
+            .map_or(RawVal::NULL, |o| unsafe { __glue::raw_from_root(gc, o) });
+        let opts = match parse_writer_options(opts_raw) {
             Ok(o) => o,
-            Err(info) => return Err(throw_info(cx, &info)),
+            Err(info) => return Err(throw_info(gc, &info)),
         };
 
         let state_root = WriterStateMod::instance(
-            cx,
+            gc,
             crate::csv::_WriterState(Mutex::new(WriterState::new(opts, true))),
         );
-        Ok(Writer::alloc(cx, state_root, None, false))
+        Ok(Writer::alloc(gc, state_root, None, false))
     }
 
     #[allow(unsafe_code)]
     fn _validate_columns<'s>(
-        cx: &mut Scope<'s>,
+        gc: &mut Gc<'s>,
         type_param_0_t: Type<'s>,
         r: Root<'s, Reader::Instance>,
     ) -> Result<(), GcThrow<'s, Root<'s, Error::Instance>>> {
-        let Some(ty_obj) = type_param_0_t.as_type_object() else {
+        let Some(ty_obj) = (unsafe { __glue::type_object(type_param_0_t) }) else {
             return Err(throw_info(
-                cx,
+                gc,
                 &ErrInfo::new(
                     ErrorKind::Options,
                     "rows target `unknown` is not a class; CSV decodes into flat classes",
@@ -2634,7 +2656,7 @@ impl crate::bindings::csv::Rust for Natives {
 
         let RealizedTy::Class(head, type_args) = &ty_obj.ty else {
             return Err(throw_info(
-                cx,
+                gc,
                 &ErrInfo::new(
                     ErrorKind::Options,
                     format!(
@@ -2647,7 +2669,7 @@ impl crate::bindings::csv::Rust for Natives {
 
         if decl_layout(head) != ObjectLayout::Class {
             return Err(throw_info(
-                cx,
+                gc,
                 &ErrInfo::new(
                     ErrorKind::Options,
                     format!("`{}` is not a class", display_type_obj(Some(ty_obj))),
@@ -2662,13 +2684,13 @@ impl crate::bindings::csv::Rust for Natives {
         let key = class_display_name(cls);
         if cls_ref.kind().contains(ClassKind::RUST) {
             return Err(throw_info(
-                cx,
+                gc,
                 &ErrInfo::new(ErrorKind::Options, runtime_owned_target(&key)),
             ));
         }
 
         let owner_pkg = *cls_ref.package();
-        let header = reader_state_of(cx, &r).and_then(|st| st.0.lock().header.clone());
+        let header = reader_state_of(gc, &r).and_then(|st| st.0.lock().header.clone());
 
         for fd in cls_ref.fields() {
             let fname: &str = &fd.name;
@@ -2676,7 +2698,7 @@ impl crate::bindings::csv::Rust for Natives {
                 Ok(c) => c,
                 Err(msg) => {
                     return Err(throw_info(
-                        cx,
+                        gc,
                         &ErrInfo::new(
                             ErrorKind::Options,
                             format!("field `{fname}` of `{key}`: {msg}"),
@@ -2691,7 +2713,7 @@ impl crate::bindings::csv::Rust for Natives {
                         format!("column `{fname}` is duplicated in the header"),
                     );
                     info.column = Some(fname.to_owned());
-                    return Err(throw_info(cx, &info));
+                    return Err(throw_info(gc, &info));
                 }
                 if !cell_ty.nullable && !h.index.contains_key(fname) {
                     let mut info = ErrInfo::new(
@@ -2699,7 +2721,7 @@ impl crate::bindings::csv::Rust for Natives {
                         format!("no column matching non-optional field `{fname}` of `{key}`"),
                     );
                     info.column = Some(fname.to_owned());
-                    return Err(throw_info(cx, &info));
+                    return Err(throw_info(gc, &info));
                 }
             }
         }
@@ -2707,17 +2729,18 @@ impl crate::bindings::csv::Rust for Natives {
         Ok(())
     }
 
+    #[allow(unsafe_code)]
     fn _try_decode<'s>(
-        cx: &mut Scope<'s>,
+        gc: &mut Gc<'s>,
         type_param_0_t: Type<'s>,
         rec: Root<'s, RecordMod::Instance>,
         r: Root<'s, Reader::Instance>,
     ) -> Result<Root<'s, Any>, GcThrow<'s, Root<'s, Error::Instance>>> {
-        let rd = cx.rust_arc::<crate::csv::Record>(&rec);
-        let reader_st = reader_state_of(cx, &r);
-        let ty_obj = type_param_0_t.as_type_object();
+        let rd = gc.rust_arc::<crate::csv::Record>(&rec);
+        let reader_st = reader_state_of(gc, &r);
+        let ty_obj = unsafe { __glue::type_object(type_param_0_t) };
 
-        match decode_record_to_instance(cx, &rd.0, ty_obj) {
+        match decode_record_to_instance(gc, &rd.0, ty_obj) {
             Ok(v) => Ok(v),
             Err(info) => {
                 let skip = info.kind == ErrorKind::Decode
@@ -2731,42 +2754,46 @@ impl crate::bindings::csv::Rust for Natives {
                         }
                     });
                 if skip {
-                    Ok(cx.root_owned(_Skip::Owned {
-                        error: info.to_owned_error(),
-                    }))
+                    Ok(gc
+                        .alloc_owned(_Skip::Owned {
+                            error: info.to_owned_error(),
+                        })
+                        .into_any())
                 } else {
-                    Err(throw_info(cx, &info))
+                    Err(throw_info(gc, &info))
                 }
             }
         }
     }
 
+    #[allow(unsafe_code)]
     fn _decode_record<'s>(
-        cx: &mut Scope<'s>,
+        gc: &mut Gc<'s>,
         type_param_0_t: Type<'s>,
         rec: Root<'s, RecordMod::Instance>,
     ) -> Result<Root<'s, Any>, GcThrow<'s, Root<'s, Error::Instance>>> {
-        let rd = cx.rust_arc::<crate::csv::Record>(&rec);
-        let ty_obj = type_param_0_t.as_type_object();
-        decode_record_to_instance(cx, &rd.0, ty_obj).map_err(|info| throw_info(cx, &info))
+        let rd = gc.rust_arc::<crate::csv::Record>(&rec);
+        let ty_obj = unsafe { __glue::type_object(type_param_0_t) };
+        decode_record_to_instance(gc, &rd.0, ty_obj).map_err(|info| throw_info(gc, &info))
     }
 
+    #[allow(unsafe_code)]
     fn _cell_by_name<'s>(
-        cx: &mut Scope<'s>,
+        gc: &mut Gc<'s>,
         type_param_0_t: Type<'s>,
         rec: Root<'s, RecordMod::Instance>,
         column: Root<'s, Str>,
     ) -> Result<Option<Root<'s, Any>>, GcThrow<'s, Root<'s, Error::Instance>>> {
-        let rd = cx.rust_arc::<crate::csv::Record>(&rec);
+        let rd = gc.rust_arc::<crate::csv::Record>(&rec);
         let Some(header) = &rd.0.header else {
             let info = ErrInfo::new(
                 ErrorKind::Header,
                 "get(column) requires headers (has_header = true or the headers option); use get_at for positional access",
             )
             .at(rd.0.line, rd.0.record);
-            return Err(throw_info(cx, &info));
+            return Err(throw_info(gc, &info));
         };
-        let name = cx.str_as_str(&column).to_owned();
+        let name = gc.str(&column).to_owned();
         if header.dup.contains(&name) {
             let mut info = ErrInfo::new(
                 ErrorKind::Header,
@@ -2774,41 +2801,43 @@ impl crate::bindings::csv::Rust for Natives {
             )
             .at(rd.0.line, rd.0.record);
             info.column = Some(name);
-            return Err(throw_info(cx, &info));
+            return Err(throw_info(gc, &info));
         }
         let col = header.index.get(&name).copied();
         if col.is_none() {
             return Ok(None);
         }
-        let ty_obj = type_param_0_t.as_type_object();
-        cell_to_optional(cx, &rd.0, col, ty_obj).map_err(|info| throw_info(cx, &info))
+        let ty_obj = unsafe { __glue::type_object(type_param_0_t) };
+        cell_to_optional(gc, &rd.0, col, ty_obj).map_err(|info| throw_info(gc, &info))
     }
 
+    #[allow(unsafe_code)]
     fn _cell_by_index<'s>(
-        cx: &mut Scope<'s>,
+        gc: &mut Gc<'s>,
         type_param_0_t: Type<'s>,
         rec: Root<'s, RecordMod::Instance>,
         index: i64,
     ) -> Result<Option<Root<'s, Any>>, GcThrow<'s, Root<'s, Error::Instance>>> {
-        let rd = cx.rust_arc::<crate::csv::Record>(&rec);
+        let rd = gc.rust_arc::<crate::csv::Record>(&rec);
         let col = usize::try_from(index).ok();
-        let ty_obj = type_param_0_t.as_type_object();
-        cell_to_optional(cx, &rd.0, col, ty_obj).map_err(|info| throw_info(cx, &info))
+        let ty_obj = unsafe { __glue::type_object(type_param_0_t) };
+        cell_to_optional(gc, &rd.0, col, ty_obj).map_err(|info| throw_info(gc, &info))
     }
 
+    #[allow(unsafe_code)]
     fn _encode_row<'s>(
-        cx: &mut Scope<'s>,
+        gc: &mut Gc<'s>,
         _type_param_0_t: Type<'s>,
         w: Root<'s, Writer::Instance>,
         row: Root<'s, Any>,
     ) -> Result<Root<'s, Str>, GcThrow<'s, Root<'s, Error::Instance>>> {
-        let Some(st) = writer_state_of(cx, &w) else {
+        let Some(st) = writer_state_of(gc, &w) else {
             return Err(throw_info(
-                cx,
+                gc,
                 &ErrInfo::new(ErrorKind::Closed, "writer is closed"),
             ));
         };
-        let row_raw = cx.raw_value(&row);
+        let row_raw = unsafe { __glue::raw_from_root(gc, &row) };
         let encoded = {
             let mut s = st.0.lock();
             if s.closed {
@@ -2817,7 +2846,7 @@ impl crate::bindings::csv::Rust for Natives {
                 let (mut batch, bom_consumed) = begin_batch(&s);
                 let mut header_pending = s.opts.auto_header && !s.header_written;
                 let header_was_pending = header_pending;
-                match encode_typed_row(cx, &s.opts, &mut header_pending, &mut batch, row_raw) {
+                match encode_typed_row(&s.opts, &mut header_pending, &mut batch, row_raw) {
                     Ok(()) => {
                         let wrote_header = header_was_pending && !header_pending;
                         Ok(commit_batch(&mut s, batch, 1, wrote_header, bom_consumed))
@@ -2827,24 +2856,26 @@ impl crate::bindings::csv::Rust for Natives {
             }
         };
         match encoded {
-            Ok(text) => Ok(cx.alloc_str(&text)),
-            Err(info) => Err(throw_info(cx, &info)),
+            Ok(text) => Ok(gc.alloc_str(&text)),
+            Err(info) => Err(throw_info(gc, &info)),
         }
     }
 
+    #[allow(unsafe_code)]
     fn _encode_rows<'s>(
-        cx: &mut Scope<'s>,
+        gc: &mut Gc<'s>,
         _type_param_0_t: Type<'s>,
         w: Root<'s, Writer::Instance>,
         rows: Root<'s, Array<Any>>,
     ) -> Result<Root<'s, Str>, GcThrow<'s, Root<'s, Error::Instance>>> {
-        let Some(st) = writer_state_of(cx, &w) else {
+        let Some(st) = writer_state_of(gc, &w) else {
             return Err(throw_info(
-                cx,
+                gc,
                 &ErrInfo::new(ErrorKind::Closed, "writer is closed"),
             ));
         };
-        let count = cx.array_len(&rows);
+        let rows_raw = unsafe { __glue::raw_from_root(gc, &rows) };
+        let count = unsafe { __glue::array_len(rows_raw) };
         let encoded = {
             let mut s = st.0.lock();
             if s.closed {
@@ -2856,8 +2887,8 @@ impl crate::bindings::csv::Rust for Natives {
                 let mut records: i64 = 0;
                 let mut err = None;
                 for i in 0..count {
-                    if let Some(row) = cx.array_get(&rows, i) {
-                        match encode_typed_row(cx, &s.opts, &mut header_pending, &mut batch, row) {
+                    if let Some(row) = unsafe { __glue::array_get(rows_raw, i) } {
+                        match encode_typed_row(&s.opts, &mut header_pending, &mut batch, row) {
                             Ok(()) => records += 1,
                             Err(info) => {
                                 err = Some(info);
@@ -2881,24 +2912,24 @@ impl crate::bindings::csv::Rust for Natives {
             }
         };
         match encoded {
-            Ok(text) => Ok(cx.alloc_str(&text)),
-            Err(info) => Err(throw_info(cx, &info)),
+            Ok(text) => Ok(gc.alloc_str(&text)),
+            Err(info) => Err(throw_info(gc, &info)),
         }
     }
 
     #[allow(unsafe_code)]
     fn _to_markdown<'s>(
-        cx: &mut Scope<'s>,
+        gc: &mut Gc<'s>,
         type_param_0_t: Type<'s>,
         rows: Root<'s, Array<Any>>,
         max_rows: i64,
     ) -> Result<Root<'s, Str>, Panic<'s>> {
-        let total_rows = cx.array_len(&rows);
+        let rows_raw = unsafe { __glue::raw_from_root(gc, &rows) };
+        let total_rows = unsafe { __glue::array_len(rows_raw) };
         let max = usize::try_from(max_rows).unwrap_or(0);
         let take_count = total_rows.min(max);
 
-        let class_headers: Option<Vec<String>> = type_param_0_t
-            .as_type_object()
+        let class_headers: Option<Vec<String>> = unsafe { __glue::type_object(type_param_0_t) }
             .and_then(|ty_obj| match &ty_obj.ty {
                 RealizedTy::Class(head, _) if decl_layout(head) == ObjectLayout::Class => {
                     // SAFETY: layout checked as `Class`.
@@ -2920,11 +2951,11 @@ impl crate::bindings::csv::Rust for Natives {
                 _ => None,
             })
             .or_else(|| {
-                cx.array_get(&rows, 0).and_then(|first| {
-                    if cx.value_layout(first) != Some(ObjectLayout::Instance) {
+                unsafe { __glue::array_get(rows_raw, 0) }.and_then(|first| {
+                    if __glue::value_layout(first) != Some(ObjectLayout::Instance) {
                         return None;
                     }
-                    let cls = instance_class(cx, first)?;
+                    let cls = instance_class(first)?;
                     // SAFETY: `cls` points to a live `ClassObject`.
                     let cls_ref = unsafe { cls.as_ref() };
                     if cls_ref.kind().contains(ClassKind::RUST) {
@@ -2945,14 +2976,14 @@ impl crate::bindings::csv::Rust for Natives {
             Some(headers) => {
                 let mut cells = Vec::with_capacity(take_count);
                 for i in 0..take_count {
-                    let Some(cur_row) = cx.array_get(&rows, i) else {
+                    let Some(cur_row) = (unsafe { __glue::array_get(rows_raw, i) }) else {
                         continue;
                     };
-                    if cx.value_layout(cur_row) == Some(ObjectLayout::Instance) {
+                    if __glue::value_layout(cur_row) == Some(ObjectLayout::Instance) {
                         let mut row_texts = Vec::with_capacity(headers.len());
                         for fi in 0..headers.len() {
-                            let fv = cx.raw_instance_get_field(cur_row, fi);
-                            row_texts.push(md_value_text(cx, fv, true));
+                            let fv = unsafe { __glue::instance_get_field(cur_row, fi) };
+                            row_texts.push(md_value_text(fv, true));
                         }
                         cells.push(row_texts);
                     } else {
@@ -2964,8 +2995,8 @@ impl crate::bindings::csv::Rust for Natives {
             None => {
                 let mut cells = Vec::with_capacity(take_count);
                 for i in 0..take_count {
-                    if let Some(cur_row) = cx.array_get(&rows, i) {
-                        cells.push(vec![md_value_text(cx, cur_row, false)]);
+                    if let Some(cur_row) = unsafe { __glue::array_get(rows_raw, i) } {
+                        cells.push(vec![md_value_text(cur_row, false)]);
                     }
                 }
                 (vec!["value".to_owned()], cells)
@@ -2973,17 +3004,17 @@ impl crate::bindings::csv::Rust for Natives {
         };
 
         let rendered = render_markdown(&headers, &row_cells, total_rows);
-        Ok(cx.alloc_str(&rendered))
+        Ok(gc.alloc_str(&rendered))
     }
 }
 
 impl crate::bindings::csv::Reader::Rust for Natives {
     fn skipped<'s>(
-        cx: &mut Scope<'s>,
+        gc: &mut Gc<'s>,
         this: Root<'s, Reader::Instance>,
     ) -> Result<Root<'s, Array<Error::Instance>>, Panic<'s>> {
-        let Some(st) = reader_state_of(cx, &this) else {
-            return Ok(cx.alloc_array(&[]));
+        let Some(st) = reader_state_of(gc, &this) else {
+            return Ok(gc.array_builder::<Error::Instance>(0).finish());
         };
         let owned: Vec<Error::Owned> =
             st.0.lock()
@@ -2991,34 +3022,34 @@ impl crate::bindings::csv::Reader::Rust for Natives {
                 .iter()
                 .map(ErrInfo::to_owned_error)
                 .collect();
-        Ok(cx.root_owned(owned))
+        Ok(gc.alloc_owned(owned))
     }
 
     fn skipped_count<'s>(
-        cx: &mut Scope<'s>,
+        gc: &mut Gc<'s>,
         this: Root<'s, Reader::Instance>,
     ) -> Result<i64, Panic<'s>> {
-        Ok(reader_state_of(cx, &this).map_or(0, |st| st.0.lock().skipped_count))
+        Ok(reader_state_of(gc, &this).map_or(0, |st| st.0.lock().skipped_count))
     }
 
     fn position<'s>(
-        cx: &mut Scope<'s>,
+        gc: &mut Gc<'s>,
         this: Root<'s, Reader::Instance>,
     ) -> Result<Root<'s, Position::Instance>, Panic<'s>> {
-        let (byte, line, record) = reader_state_of(cx, &this).map_or((0, 1, 0), |st| {
+        let (byte, line, record) = reader_state_of(gc, &this).map_or((0, 1, 0), |st| {
             let s = st.0.lock();
             (s.byte, s.line, s.record)
         });
-        Ok(cx.root_owned(Position::Owned { byte, line, record }))
+        Ok(gc.alloc_owned(Position::Owned { byte, line, record }))
     }
 
     fn _poll<'s>(
-        cx: &mut Scope<'s>,
+        gc: &mut Gc<'s>,
         this: Root<'s, Reader::Instance>,
     ) -> Result<Root<'s, Any>, GcThrow<'s, Root<'s, Error::Instance>>> {
-        let Some(st) = reader_state_of(cx, &this) else {
+        let Some(st) = reader_state_of(gc, &this) else {
             return Err(throw_info(
-                cx,
+                gc,
                 &ErrInfo::new(ErrorKind::Closed, "reader is closed"),
             ));
         };
@@ -3027,27 +3058,25 @@ impl crate::bindings::csv::Reader::Rust for Natives {
             poll_record(&mut s)
         };
         match polled {
-            Ok(Polled::NeedData) => Ok(cx.root_owned(_NeedData::Owned {})),
-            Ok(Polled::Done) => Ok(cx.root_owned(Done::Owned {})),
-            Ok(Polled::Skipped(info)) => Ok(cx.root_owned(_Skip::Owned {
-                error: info.to_owned_error(),
-            })),
-            Ok(Polled::Rec(rd)) => {
-                let rec = RecordMod::instance(cx, crate::csv::Record(rd));
-                let raw = cx.raw_value(&rec);
-                Ok(cx.root_value(raw))
-            }
-            Err(info) => Err(throw_info(cx, &info)),
+            Ok(Polled::NeedData) => Ok(gc.alloc_owned(_NeedData::Owned {}).into_any()),
+            Ok(Polled::Done) => Ok(gc.alloc_owned(Done::Owned {}).into_any()),
+            Ok(Polled::Skipped(info)) => Ok(gc
+                .alloc_owned(_Skip::Owned {
+                    error: info.to_owned_error(),
+                })
+                .into_any()),
+            Ok(Polled::Rec(rd)) => Ok(RecordMod::instance(gc, crate::csv::Record(rd)).into_any()),
+            Err(info) => Err(throw_info(gc, &info)),
         }
     }
 
     fn _poll_headers<'s>(
-        cx: &mut Scope<'s>,
+        gc: &mut Gc<'s>,
         this: Root<'s, Reader::Instance>,
     ) -> Result<Root<'s, Any>, GcThrow<'s, Root<'s, Error::Instance>>> {
-        let Some(st) = reader_state_of(cx, &this) else {
+        let Some(st) = reader_state_of(gc, &this) else {
             return Err(throw_info(
-                cx,
+                gc,
                 &ErrInfo::new(ErrorKind::Closed, "reader is closed"),
             ));
         };
@@ -3056,50 +3085,47 @@ impl crate::bindings::csv::Reader::Rust for Natives {
             poll_headers(&mut s)
         };
         match polled {
-            Ok(HeadersPolled::NeedData) => Ok(cx.root_owned(_NeedData::Owned {})),
-            Ok(HeadersPolled::Ready(names)) => Ok(cx.root_owned(_Headers::Owned { names })),
-            Err(info) => Err(throw_info(cx, &info)),
+            Ok(HeadersPolled::NeedData) => Ok(gc.alloc_owned(_NeedData::Owned {}).into_any()),
+            Ok(HeadersPolled::Ready(names)) => {
+                Ok(gc.alloc_owned(_Headers::Owned { names }).into_any())
+            }
+            Err(info) => Err(throw_info(gc, &info)),
         }
     }
 
     fn _feed<'s>(
-        cx: &mut Scope<'s>,
+        gc: &mut Gc<'s>,
         this: Root<'s, Reader::Instance>,
         chunk: Root<'s, Bytes>,
     ) -> Result<(), Panic<'s>> {
-        if let Some(st) = reader_state_of(cx, &this) {
-            st.0.lock()
-                .buf
-                .extend_from_slice(&cx.bytes_as_slice(&chunk));
+        if let Some(st) = reader_state_of(gc, &this) {
+            st.0.lock().buf.extend_from_slice(&gc.bytes(&chunk));
         }
         Ok(())
     }
 
-    fn _feed_eof<'s>(
-        cx: &mut Scope<'s>,
-        this: Root<'s, Reader::Instance>,
-    ) -> Result<(), Panic<'s>> {
-        if let Some(st) = reader_state_of(cx, &this) {
+    fn _feed_eof<'s>(gc: &mut Gc<'s>, this: Root<'s, Reader::Instance>) -> Result<(), Panic<'s>> {
+        if let Some(st) = reader_state_of(gc, &this) {
             st.0.lock().eof = true;
         }
         Ok(())
     }
 
     fn _mark_closed<'s>(
-        cx: &mut Scope<'s>,
+        gc: &mut Gc<'s>,
         this: Root<'s, Reader::Instance>,
     ) -> Result<(), Panic<'s>> {
-        if let Some(st) = reader_state_of(cx, &this) {
+        if let Some(st) = reader_state_of(gc, &this) {
             st.0.lock().closed = true;
         }
         Ok(())
     }
 
     fn _mark_exhausted<'s>(
-        cx: &mut Scope<'s>,
+        gc: &mut Gc<'s>,
         this: Root<'s, Reader::Instance>,
     ) -> Result<(), Panic<'s>> {
-        if let Some(st) = reader_state_of(cx, &this) {
+        if let Some(st) = reader_state_of(gc, &this) {
             st.0.lock().finished = true;
         }
         Ok(())
@@ -3107,17 +3133,17 @@ impl crate::bindings::csv::Reader::Rust for Natives {
 }
 
 impl crate::bindings::csv::Record::Rust for crate::csv::Record {
-    fn fields<'s>(&self, cx: &mut Scope<'s>) -> Result<Root<'s, Array<Str>>, Panic<'s>> {
+    fn fields<'s>(&self, gc: &mut Gc<'s>) -> Result<Root<'s, Array<Str>>, Panic<'s>> {
         let texts: Vec<String> = self.0.cells.iter().map(|c| c.text.clone()).collect();
-        Ok(cx.root_owned(texts))
+        Ok(gc.alloc_owned(texts))
     }
 
-    fn length<'s>(&self, _cx: &mut Scope<'s>) -> Result<i64, Panic<'s>> {
+    fn length<'s>(&self, _gc: &mut Gc<'s>) -> Result<i64, Panic<'s>> {
         Ok(self.0.cells.len() as i64)
     }
 
-    fn position<'s>(&self, cx: &mut Scope<'s>) -> Result<Root<'s, Position::Instance>, Panic<'s>> {
-        Ok(cx.root_owned(Position::Owned {
+    fn position<'s>(&self, gc: &mut Gc<'s>) -> Result<Root<'s, Position::Instance>, Panic<'s>> {
+        Ok(gc.alloc_owned(Position::Owned {
             byte: self.0.byte,
             line: self.0.line,
             record: self.0.record,
@@ -3126,7 +3152,7 @@ impl crate::bindings::csv::Record::Rust for crate::csv::Record {
 
     fn to_map<'s>(
         &self,
-        cx: &mut Scope<'s>,
+        gc: &mut Gc<'s>,
     ) -> Result<Root<'s, Map<Str, Str>>, GcThrow<'s, Root<'s, Error::Instance>>> {
         let Some(header) = &self.0.header else {
             let info = ErrInfo::new(
@@ -3134,7 +3160,7 @@ impl crate::bindings::csv::Record::Rust for crate::csv::Record {
                 "to_map requires headers (has_header = true or the headers option)",
             )
             .at(self.0.line, self.0.record);
-            return Err(throw_info(cx, &info));
+            return Err(throw_info(gc, &info));
         };
         if !header.dup.is_empty() {
             let dup = header
@@ -3149,39 +3175,40 @@ impl crate::bindings::csv::Record::Rust for crate::csv::Record {
             )
             .at(self.0.line, self.0.record);
             info.column = Some(dup);
-            return Err(throw_info(cx, &info));
+            return Err(throw_info(gc, &info));
         }
 
-        let mut key_roots = Vec::with_capacity(header.names.len());
-        let mut val_roots = Vec::with_capacity(header.names.len());
+        let mut builder = gc.map_builder::<Str, Str>(header.names.len());
         for (i, name) in header.names.iter().enumerate() {
             let text = self.0.cells.get(i).map_or("", |c| c.text.as_str());
-            key_roots.push(cx.alloc_str(name));
-            val_roots.push(cx.alloc_str(text));
+            let _ = gc.try_scoped_unit::<std::convert::Infallible>(|sub| {
+                let k_root = sub.alloc_str(name);
+                let v_root = sub.alloc_str(text);
+                builder.insert(sub, k_root, v_root);
+                Ok(())
+            });
         }
-        let keys: Vec<RawVal> = key_roots.iter().map(|r| cx.raw_value(r)).collect();
-        let vals: Vec<RawVal> = val_roots.iter().map(|r| cx.raw_value(r)).collect();
-        Ok(cx.alloc_map(&keys, &vals))
+        Ok(builder.finish())
     }
 }
 
 impl crate::bindings::csv::Writer::Rust for Natives {
     fn records_written<'s>(
-        cx: &mut Scope<'s>,
+        gc: &mut Gc<'s>,
         this: Root<'s, Writer::Instance>,
     ) -> Result<i64, Panic<'s>> {
-        Ok(writer_state_of(cx, &this).map_or(0, |st| st.0.lock().records_written))
+        Ok(writer_state_of(gc, &this).map_or(0, |st| st.0.lock().records_written))
     }
 
     fn text<'s>(
-        cx: &mut Scope<'s>,
+        gc: &mut Gc<'s>,
         this: Root<'s, Writer::Instance>,
     ) -> Result<Root<'s, Str>, GcThrow<'s, Root<'s, Error::Instance>>> {
-        let text = writer_state_of(cx, &this).and_then(|st| st.0.lock().buffer.clone());
+        let text = writer_state_of(gc, &this).and_then(|st| st.0.lock().buffer.clone());
         match text {
-            Some(t) => Ok(cx.alloc_str(&t)),
+            Some(t) => Ok(gc.alloc_str(&t)),
             None => Err(throw_info(
-                cx,
+                gc,
                 &ErrInfo::new(
                     ErrorKind::Options,
                     "text() is only available on buffer writers (baml.csv.buffer)",
@@ -3190,18 +3217,20 @@ impl crate::bindings::csv::Writer::Rust for Natives {
         }
     }
 
+    #[allow(unsafe_code)]
     fn _encode_record<'s>(
-        cx: &mut Scope<'s>,
+        gc: &mut Gc<'s>,
         this: Root<'s, Writer::Instance>,
         record: Root<'s, Array<Option<Any>>>,
     ) -> Result<Root<'s, Str>, GcThrow<'s, Root<'s, Error::Instance>>> {
-        let Some(st) = writer_state_of(cx, &this) else {
+        let Some(st) = writer_state_of(gc, &this) else {
             return Err(throw_info(
-                cx,
+                gc,
                 &ErrInfo::new(ErrorKind::Closed, "writer is closed"),
             ));
         };
-        let len = cx.array_len(&record);
+        let record_raw = unsafe { __glue::raw_from_root(gc, &record) };
+        let len = unsafe { __glue::array_len(record_raw) };
         let encoded = {
             let mut s = st.0.lock();
             if s.closed {
@@ -3210,8 +3239,8 @@ impl crate::bindings::csv::Writer::Rust for Natives {
                 let mut cells = Vec::with_capacity(len);
                 let mut cell_err = None;
                 for i in 0..len {
-                    let v = cx.array_get(&record, i).unwrap_or(RawVal::NULL);
-                    match value_cell_text(cx, v, &s.opts.null_value) {
+                    let v = unsafe { __glue::array_get(record_raw, i) }.unwrap_or(RawVal::NULL);
+                    match value_cell_text(v, &s.opts.null_value) {
                         Ok(t) => cells.push(t),
                         Err(e) => {
                             cell_err = Some(cell_text_err_info(e, &format!("record field {i}")));
@@ -3234,27 +3263,27 @@ impl crate::bindings::csv::Writer::Rust for Natives {
             }
         };
         match encoded {
-            Ok(text) => Ok(cx.alloc_str(&text)),
-            Err(info) => Err(throw_info(cx, &info)),
+            Ok(text) => Ok(gc.alloc_str(&text)),
+            Err(info) => Err(throw_info(gc, &info)),
         }
     }
 
     fn _encode_header<'s>(
-        cx: &mut Scope<'s>,
+        gc: &mut Gc<'s>,
         this: Root<'s, Writer::Instance>,
         names: Root<'s, Array<Str>>,
     ) -> Result<Root<'s, Str>, GcThrow<'s, Root<'s, Error::Instance>>> {
-        let Some(st) = writer_state_of(cx, &this) else {
+        let Some(st) = writer_state_of(gc, &this) else {
             return Err(throw_info(
-                cx,
+                gc,
                 &ErrInfo::new(ErrorKind::Closed, "writer is closed"),
             ));
         };
-        let len = cx.array_len(&names);
+        let len = gc.array_len(&names);
         let mut name_texts = Vec::with_capacity(len);
         for i in 0..len {
-            if let Some(v) = cx.array_get(&names, i) {
-                name_texts.push(cx.raw_str(v).to_owned());
+            if let Some(v) = gc.array_get(&names, i) {
+                name_texts.push(v.as_str().to_owned());
             }
         }
         let encoded = {
@@ -3278,23 +3307,23 @@ impl crate::bindings::csv::Writer::Rust for Natives {
             }
         };
         match encoded {
-            Ok(text) => Ok(cx.alloc_str(&text)),
-            Err(info) => Err(throw_info(cx, &info)),
+            Ok(text) => Ok(gc.alloc_str(&text)),
+            Err(info) => Err(throw_info(gc, &info)),
         }
     }
 
     fn _bytes_written<'s>(
-        cx: &mut Scope<'s>,
+        gc: &mut Gc<'s>,
         this: Root<'s, Writer::Instance>,
     ) -> Result<i64, Panic<'s>> {
-        Ok(writer_state_of(cx, &this).map_or(0, |st| st.0.lock().bytes_written))
+        Ok(writer_state_of(gc, &this).map_or(0, |st| st.0.lock().bytes_written))
     }
 
     fn _mark_closed<'s>(
-        cx: &mut Scope<'s>,
+        gc: &mut Gc<'s>,
         this: Root<'s, Writer::Instance>,
     ) -> Result<(), Panic<'s>> {
-        if let Some(st) = writer_state_of(cx, &this) {
+        if let Some(st) = writer_state_of(gc, &this) {
             st.0.lock().closed = true;
         }
         Ok(())

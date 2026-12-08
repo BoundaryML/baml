@@ -32,19 +32,21 @@ fn path_to_string(
 
 impl crate::bindings::sys::Rust for Natives {
     fn argv<'s>(
-        cx: &mut crate::bindings::__rt::Scope<'s>,
+        gc: &mut crate::bindings::__rt::Gc<'s>,
     ) -> Result<
         crate::bindings::__rt::Root<'s, crate::bindings::__rt::Array<crate::bindings::__rt::Str>>,
         crate::bindings::Panic<'s>,
     > {
         let args = baml_native_rt::runtime_argv();
-        let mut rooted = Vec::with_capacity(args.len());
+        let mut builder = gc.array_builder(args.len());
         for arg in &args {
-            rooted.push(cx.alloc_str(arg));
+            let _ = gc.try_scoped_unit::<std::convert::Infallible>(|sub| {
+                let s = sub.alloc_str(arg);
+                builder.push(sub, s);
+                Ok(())
+            });
         }
-        let raw_elems: Vec<baml_native_rt::RawVal> =
-            rooted.iter().map(|r| cx.raw_value(r)).collect();
-        Ok(cx.alloc_array(&raw_elems))
+        Ok(builder.finish())
     }
 
     async fn pid() -> i64 {

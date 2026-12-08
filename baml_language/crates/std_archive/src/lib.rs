@@ -13,7 +13,7 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
-use crate::bindings::{OwnedThrow, errors::Io};
+use crate::bindings::{OwnedThrow, archive::Format, errors::Io};
 
 pub struct Natives;
 
@@ -61,11 +61,11 @@ fn io_err(message: String) -> OwnedThrow<Io::Owned> {
 impl crate::bindings::archive::Rust for Natives {
     async fn extract(
         data: Vec<u8>,
-        format: String,
+        format: Format,
         destination: String,
     ) -> Result<(), OwnedThrow<Io::Owned>> {
         BlockingFuture::spawn(move || {
-            let suffix = archive_suffix(&format)?;
+            let suffix = format.as_str();
             let dest = PathBuf::from(destination);
             std::fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
             if std::fs::symlink_metadata(&dest)
@@ -89,26 +89,18 @@ impl crate::bindings::archive::Rust for Natives {
 
     async fn read_file(
         data: Vec<u8>,
-        format: String,
+        format: Format,
         name: String,
     ) -> Result<Vec<u8>, OwnedThrow<Io::Owned>> {
-        BlockingFuture::spawn(move || read_archive_file(&data, archive_suffix(&format)?, &name))
+        BlockingFuture::spawn(move || read_archive_file(&data, format.as_str(), &name))
             .await
             .map_err(io_err)
     }
 
-    async fn entries(data: Vec<u8>, format: String) -> Result<Vec<String>, OwnedThrow<Io::Owned>> {
-        BlockingFuture::spawn(move || archive_entries(&data, archive_suffix(&format)?))
+    async fn entries(data: Vec<u8>, format: Format) -> Result<Vec<String>, OwnedThrow<Io::Owned>> {
+        BlockingFuture::spawn(move || archive_entries(&data, format.as_str()))
             .await
             .map_err(io_err)
-    }
-}
-
-fn archive_suffix(format: &str) -> Result<&'static str, String> {
-    match format {
-        "zip" => Ok("zip"),
-        "tar.gz" => Ok("tar.gz"),
-        _ => Err("Unsupported archive format".to_owned()),
     }
 }
 

@@ -18,7 +18,7 @@ use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _, AsyncWriteExt as _};
 use crate::bindings::{
     OwnedThrow,
     errors::{InvalidArgument, Io, ParseError},
-    fs::{ChmodError, DirEntry, Metadata, MkdirOptions, OpenError, ReadError},
+    fs::{ChmodError, DirEntry, Metadata, MkdirOptions, Mode, OpenError, ReadError, Whence},
 };
 
 const MAX_READ_LIMIT: usize = 16 * 1024 * 1024;
@@ -59,31 +59,26 @@ fn io_owned(message: String) -> OwnedThrow<Io::Owned> {
 }
 
 impl crate::bindings::fs::Rust for Natives {
-    async fn open(path: String, mode: String) -> Result<crate::fs::File, OpenError> {
+    async fn open(path: String, mode: Mode) -> Result<crate::fs::File, OpenError> {
         let mut opts = tokio::fs::OpenOptions::new();
-        match mode.as_str() {
-            "r" => {
+        match mode {
+            Mode::R => {
                 opts.read(true);
             }
-            "r+" => {
+            Mode::RPlus => {
                 opts.read(true).write(true);
             }
-            "w" => {
+            Mode::W => {
                 opts.write(true).create(true).truncate(true);
             }
-            "w+" => {
+            Mode::WPlus => {
                 opts.read(true).write(true).create(true).truncate(true);
             }
-            "a" => {
+            Mode::A => {
                 opts.append(true).create(true);
             }
-            "a+" => {
+            Mode::APlus => {
                 opts.read(true).append(true).create(true);
-            }
-            other => {
-                return Err(OpenError::InvalidArgument(InvalidArgument::Owned {
-                    message: format!("baml.fs.open: invalid mode `{other}`"),
-                }));
             }
         }
 
@@ -485,13 +480,13 @@ impl crate::bindings::fs::File::Rust for crate::fs::File {
 
     async fn seek_from(
         &self,
-        whence: String,
+        whence: Whence,
         offset: i64,
     ) -> Result<i64, crate::bindings::fs::File::SeekFromError> {
         use crate::bindings::fs::File::SeekFromError;
 
-        let seek_pos = match whence.as_str() {
-            "start" => {
+        let seek_pos = match whence {
+            Whence::Start => {
                 let Ok(pos) = u64::try_from(offset) else {
                     return Err(SeekFromError::InvalidArgument(InvalidArgument::Owned {
                         message:
@@ -501,13 +496,8 @@ impl crate::bindings::fs::File::Rust for crate::fs::File {
                 };
                 SeekFrom::Start(pos)
             }
-            "current" => SeekFrom::Current(offset),
-            "end" => SeekFrom::End(offset),
-            other => {
-                return Err(SeekFromError::InvalidArgument(InvalidArgument::Owned {
-                    message: format!("baml.fs.File.seek_from: invalid whence `{other}`"),
-                }));
-            }
+            Whence::Current => SeekFrom::Current(offset),
+            Whence::End => SeekFrom::End(offset),
         };
 
         let file_arc = Arc::clone(&self.file);
@@ -665,11 +655,11 @@ mod tests {
 
             assert_eq!(handle._write_some(b"abcdef".to_vec()).await.unwrap(), 6);
             handle._flush().await.unwrap();
-            assert_eq!(handle.seek_from("start".to_string(), 2).await.unwrap(), 2);
+            assert_eq!(handle.seek_from(Whence::Start, 2).await.unwrap(), 2);
             assert_eq!(handle._read(2).await.unwrap(), Some(b"cd".to_vec()));
             assert_eq!(handle._bytes().await.unwrap(), b"ef".to_vec());
             assert_eq!(handle._read(4).await.unwrap(), None);
-            assert!(handle.seek_from("start".to_string(), -1).await.is_err());
+            assert!(handle.seek_from(Whence::Start, -1).await.is_err());
 
             handle.close().await.unwrap();
             // Idempotent close succeeds; reads after close fail with Io.
