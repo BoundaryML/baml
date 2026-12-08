@@ -38,8 +38,13 @@ struct Project {
 static PROJECT: OnceLock<Project> = OnceLock::new();
 
 fn cli(args: &[&str]) -> std::process::Output {
+    cli_with(args, &[])
+}
+
+fn cli_with(args: &[&str], env: &[(&str, &str)]) -> std::process::Output {
     Command::new(common::baml_cli())
         .args(args)
+        .envs(env.iter().copied())
         .env("BAML_HOME", common::shared_baml_home())
         .env("BAML_CLI_ALLOW_DIRECT", "1")
         .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
@@ -167,20 +172,29 @@ fn project() -> &'static Project {
         } else {
             "libnative_go.so"
         });
-        let out = cli(&[
-            "pack",
-            "-q",
-            "--native",
-            "--shared",
-            "--project-dir",
-            d,
-            "-o",
-            lib.to_str().unwrap(),
-            "--boundary-lib",
-            libs.boundary.to_str().unwrap(),
-            "--std-lib-dir",
-            libs.std_dir.to_str().unwrap(),
-        ]);
+        // `baml.net.TcpStream`'s own and `implements` methods too
+        // (`<baml.net.TcpStream as baml.io.Read>.read`), for the interface
+        // methods test, with the default `baml.spawn.CancelToken`.
+        let out = cli_with(
+            &[
+                "pack",
+                "-q",
+                "--native",
+                "--shared",
+                "--project-dir",
+                d,
+                "-o",
+                lib.to_str().unwrap(),
+                "--boundary-lib",
+                libs.boundary.to_str().unwrap(),
+                "--std-lib-dir",
+                libs.std_dir.to_str().unwrap(),
+            ],
+            &[(
+                "BAML_BOUNDARY_EXPORT_PACKAGES",
+                "baml.spawn.CancelToken,baml.net.TcpStream,<baml.net.TcpStream",
+            )],
+        );
         assert!(
             out.status.success(),
             "pack failed: {}{}",

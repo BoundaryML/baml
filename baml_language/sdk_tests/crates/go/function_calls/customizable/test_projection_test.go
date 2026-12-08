@@ -9,11 +9,11 @@ import (
 )
 
 // A projection the bound does not fix (projection.take_any<T extends
-// Source>(source: T) -> T.Item). The SDK declares a Go interface per BAML
-// interface (ProjectionSource[Item], with a marker method per implementor),
-// so Go infers Item from the source and each call's result has its static
-// type: string for TextSource, int64 for CountSource, []int64 for
-// Wrap[int64].
+// Source>(source: T) -> T.Item). Each BAML interface is a Go interface, its
+// view (ProjectionSourceView[Item]), and each implementor's AsSource method
+// returns it, so Go infers Item from the source and each call's result has
+// its static type: string for TextSource, int64 for CountSource, []int64
+// for Wrap[int64].
 
 // SDK_PARITY_LINT(skip): `T.Item` tests run in Rust, Go, Python and TypeScript (review/projections.md)
 func Test_projection_take_any_text_source(t *testing.T) {
@@ -83,14 +83,17 @@ func Test_projection_parameter(t *testing.T) {
 func Test_projection_broken_bound_refused(t *testing.T) {
 	// Go refuses the call when it is compiled: ProjectionTakeAny(ctx,
 	// ProjectionPlain{...}) does not type-check, because Plain implements
-	// no Source and so has no marker method.
-	if _, ok := any(baml_sdk.ProjectionPlain{Text: "unused"}).(baml_sdk.ProjectionSource[string]); ok {
-		t.Fatal("Plain satisfies ProjectionSource")
+	// no Source and so has no AsSource method.
+	type sourceOf[Item any] interface {
+		AsSource() baml_sdk.ProjectionSourceView[Item]
 	}
-	if _, ok := any(baml_sdk.ProjectionTextSource{}).(baml_sdk.ProjectionSource[string]); !ok {
-		t.Fatal("TextSource does not satisfy ProjectionSource[string]")
+	if _, ok := any(baml_sdk.ProjectionPlain{Text: "unused"}).(sourceOf[string]); ok {
+		t.Fatal("Plain has AsSource")
 	}
-	if _, ok := any(baml_sdk.ProjectionWrap[int64]{}).(baml_sdk.ProjectionSource[[]int64]); !ok {
-		t.Fatal("Wrap[int64] does not satisfy ProjectionSource[[]int64]")
+	if _, ok := any(baml_sdk.ProjectionTextSource{}).(sourceOf[string]); !ok {
+		t.Fatal("TextSource has no AsSource() ProjectionSourceView[string]")
+	}
+	if _, ok := any(baml_sdk.ProjectionWrap[int64]{}).(sourceOf[[]int64]); !ok {
+		t.Fatal("Wrap[int64] has no AsSource() ProjectionSourceView[[]int64]")
 	}
 }

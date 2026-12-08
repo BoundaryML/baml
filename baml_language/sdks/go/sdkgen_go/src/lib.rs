@@ -301,18 +301,9 @@ fn render_source_code_with_backend(
     default_library: Option<&str>,
 ) -> Generated {
     // The pool as Go reads it: the projections it types (`T.Item`) kept,
-    // the others `unknown`. An interface whose name an interface token
-    // already takes is not typed.
-    let mut view = projections::go_view(pool, &BTreeSet::new());
+    // the others `unknown`, and the interface tables for the views.
+    let view = projections::go_view(pool);
     let interface_tokens = public_interface_tokens(&view);
-    let token_interfaces = projections::interfaces(&view)
-        .into_keys()
-        .filter(|name| interface_tokens.contains(*name))
-        .cloned()
-        .collect::<BTreeSet<_>>();
-    if !token_interfaces.is_empty() {
-        view = projections::go_view(pool, &token_interfaces);
-    }
     let pool = &view;
     let native = backend == Backend::Native;
     assert!(
@@ -373,6 +364,7 @@ fn render_source_code_with_backend(
         // The native back end renders its own function bodies (into the
         // root package's native_functions.go); this package's functions.go
         // keeps only the codecs its types' methods use.
+        let mut unavailable = HashMap::new();
         let functions = match native_renderer.as_mut() {
             None => functions,
             Some(renderer) => {
@@ -380,6 +372,21 @@ fn render_source_code_with_backend(
                 for routed in functions {
                     match native::route(&routed, pool, &projection) {
                         Err(reason) => warnings.push(native_skip_warning(&routed, reason)),
+                        Ok(native::NativeRoute::Static) => renderer.render_function(&routed),
+                    }
+                }
+                // The methods of this package's classes' `implements`
+                // blocks: a helper each, which the views call.
+                for routed in
+                    implementation_methods(pool, &names, package.baml_name(), &renderable_classes)
+                {
+                    match native::route(&routed, pool, &projection) {
+                        Err(reason) => {
+                            unavailable.insert(
+                                routed.go_name.identifier(package.go_name()).to_string(),
+                                reason,
+                            );
+                        }
                         Ok(native::NativeRoute::Static) => renderer.render_function(&routed),
                     }
                 }
@@ -461,6 +468,9 @@ fn render_source_code_with_backend(
                         sdk_import_path: options.sdk_import_path,
                         projection: &projection,
                         codecs: &codecs,
+                        native,
+                        renderable: &renderable_classes,
+                        unavailable: &unavailable,
                     },
                 ),
             );
@@ -896,6 +906,7 @@ fn generated_functions<'a>(
         .map(|(name, function)| {
             let fqn = BamlFqn::symbol(name);
             GeneratedFunction {
+                implements: None,
                 function,
                 fqn: fqn.clone(),
                 owner_name: None,
@@ -1014,6 +1025,7 @@ fn generated_functions<'a>(
         for method in methods {
             let method_fqn = class_fqn.member(&method.name);
             generated.push(GeneratedFunction {
+                implements: None,
                 function: method,
                 fqn: method_fqn.clone(),
                 owner_name: Some(owner_name),
@@ -1105,6 +1117,7 @@ fn generated_functions<'a>(
                 .filter(|parameter| method_references_type_var(method, parameter, projection))
                 .collect();
             generated.push(GeneratedFunction {
+                implements: None,
                 function: method,
                 fqn: method_fqn.clone(),
                 owner_name: Some(owner_name),
@@ -1165,6 +1178,92 @@ fn generated_functions<'a>(
     generated
 }
 
+/// The methods of the `implements` blocks of `package`'s classes, as the
+/// native renderer takes a function: a method helper each
+/// (`DogAsAnimalSpeak(ctx, dog, ...)`), resolved by class, method and
+/// interface.
+fn implementation_methods<'a>(
+    pool: &'a SymbolPool,
+    names: &GoNames,
+    package: &BaseName,
+    renderable_classes: &BTreeSet<Name>,
+) -> Vec<GeneratedFunction<'a>> {
+    let mut out = Vec::new();
+    for implementation in projections::class_implementations(pool) {
+        let class_name = implementation.class_name;
+        if class_name.package() != package {
+            continue;
+        }
+        // Only a class Go renders (as `generated_classes` picks them).
+        let Some(Symbol::Class(class)) = pool.get(class_name) else {
+            continue;
+        };
+        // A Go struct or opaque wrapper of this package's: a class the
+        // runtime gives its own type (`ai.Prompt`) takes no methods.
+        let own_type = match class.crossing {
+            ClassCrossing::Fields => renderable_classes.contains(class_name),
+            ClassCrossing::Opaque => true,
+            _ => false,
+        };
+        if !own_type {
+            continue;
+        }
+        let class_fqn = BamlFqn::symbol(class_name);
+        let as_fqn = class_fqn.member(&implementation.as_member);
+        for method in &implementation.implementation.methods {
+            if !method.is_instance || !method.function.generic_params.is_empty() {
+                continue;
+            }
+            let helper_fqn = as_fqn.member(&method.function.name);
+            out.push(GeneratedFunction {
+                implements: Some((
+                    implementation.interface_name,
+                    implementation.implementation.interface_args.as_slice(),
+                )),
+                function: &method.function,
+                fqn: helper_fqn.clone(),
+                owner_name: Some(class_name),
+                owner_type_parameters: class.generic_params.iter().collect(),
+                receiver: Some(GeneratedReceiver {
+                    owner_name: class_name,
+                    class,
+                    go_name: names
+                        .project(&class_fqn, GoNameKind::Class, GoVisibility::Exported)
+                        .clone(),
+                }),
+                method_syntax: false,
+                method_helper: true,
+                go_name: names
+                    .project(
+                        &helper_fqn,
+                        GoNameKind::MethodHelper,
+                        GoVisibility::Exported,
+                    )
+                    .clone(),
+                option_type: None,
+                arguments: method
+                    .function
+                    .arguments
+                    .iter()
+                    .filter(|argument| !argument.injected)
+                    .map(|argument| GeneratedArgument {
+                        argument,
+                        go_name: names
+                            .project(
+                                &helper_fqn.member(&argument.name),
+                                GoNameKind::Parameter,
+                                GoVisibility::Exported,
+                            )
+                            .clone(),
+                        option_setter: None,
+                    })
+                    .collect(),
+            });
+        }
+    }
+    out
+}
+
 struct GeneratedFunction<'a> {
     function: &'a Function,
     fqn: BamlFqn,
@@ -1176,6 +1275,9 @@ struct GeneratedFunction<'a> {
     go_name: GoName,
     option_type: Option<GoName>,
     arguments: Vec<GeneratedArgument<'a>>,
+    /// A method of an `implements` block: the interface and its arguments
+    /// (the library resolves it by class, name and interface).
+    implements: Option<(&'a Name, &'a [Ty])>,
 }
 
 fn is_stream_companion(function: &Function) -> bool {
@@ -2569,16 +2671,7 @@ fn render_functions(
                 .identifier(current_package)
                 .to_string()
         };
-        let interface_ident = |interface: &Name| {
-            names
-                .project(
-                    &BamlFqn::symbol(interface),
-                    GoNameKind::InterfaceToken,
-                    GoVisibility::Exported,
-                )
-                .identifier(current_package)
-                .to_string()
-        };
+        let interface_ident = |interface: &Name| view_ident(interface, names, current_package);
         // `T.Item`: a Go type parameter per associated type, before the
         // function's own, which the interfaces constrain.
         type_parameters.extend(
@@ -5826,6 +5919,13 @@ struct TypeRenderContext<'a> {
     sdk_import_path: &'a str,
     projection: &'a GoTypeProjection<'a>,
     codecs: &'a WireCodecs,
+    /// The native back end (the views call each method's helper).
+    native: bool,
+    /// The classes Go renders (a view method over another is left out).
+    renderable: &'a BTreeSet<Name>,
+    /// Native helpers of implementation methods the library cannot run,
+    /// by Go name, with the reason.
+    unavailable: &'a HashMap<String, String>,
 }
 
 fn render_types(
@@ -6140,7 +6240,7 @@ fn render_types(
             body.push('\n');
         }
     }
-    render_projection_interfaces(&mut body, classes, context, &mut type_renderer);
+    render_interface_views(&mut body, classes, context, &mut type_renderer);
 
     let mut out = String::from(BANNER);
     let _ = writeln!(out, "package {}\n", context.current_package.as_str());
@@ -6404,116 +6504,608 @@ struct ClassTypeRenderer<'a> {
     imports: GoImports,
 }
 
-/// `T.Item` (see `projections`): each interface a typed projection names is
-/// declared in its package as a Go interface with a type parameter per
-/// associated type, and each implementation on a class of this package
-/// gets one marker method per associated type, whose result type is the
-/// binding. Go infers `Item` from `T` through it.
-fn render_projection_interfaces(
+/// Each interface is a Go interface, its view (`AnimalView`, with a type
+/// parameter per interface parameter and associated type), declared in its
+/// package. Each implementation on a class of this package gives the class
+/// an `As` method returning the view (BAML's `upcast<Animal>()`), an
+/// unexported struct implementing it, and the methods the shared model
+/// makes plain (`access`). The native back end calls each method through
+/// its helper (`DogAsAnimalSpeak`); the default back end cannot (the VM
+/// names no method of an `implements` block), so there they return
+/// `baml_go.NativeOnly`. `T.Item` constrains on the `As` method.
+fn render_interface_views(
     body: &mut String,
     classes: &[GeneratedClass<'_>],
     context: &TypeRenderContext<'_>,
     type_renderer: &mut ClassTypeRenderer<'_>,
 ) {
-    for (name, interface) in projections::interfaces(context.pool) {
+    let mut interfaces = projections::interfaces(context.pool)
+        .into_iter()
+        .collect::<Vec<_>>();
+    interfaces.sort_by_key(|(name, _)| *name);
+    for (name, interface) in interfaces {
+        if name.package() != context.current_baml_package {
+            continue;
+        }
+        let interface_fqn = BamlFqn::symbol(name);
+        let view = view_ident(name, context.names, context.current_package);
+        let params = projections::view_params(interface)
+            .iter()
+            .map(|param| {
+                format!(
+                    "{} any",
+                    context
+                        .names
+                        .project(
+                            &interface_fqn.member(param),
+                            GoNameKind::ClassTypeParameter,
+                            GoVisibility::Exported,
+                        )
+                        .identifier(context.current_package)
+                )
+            })
+            .collect::<Vec<_>>();
+        let params = if params.is_empty() {
+            String::new()
+        } else {
+            format!("[{}]", params.join(", "))
+        };
+        let _ = writeln!(
+            body,
+            "// {view} is the BAML interface `{}`: what BAML's `upcast<{}>()`\n\
+             // gives. An implementor's `As{}` method returns it.\n\
+             type {view}{params} interface {{",
+            describe_name_of(name),
+            name.name(),
+            &projections::as_method(name)[2..],
+        );
+        for (method, signature) in view_methods(name, interface, context) {
+            let method_ident = context
+                .names
+                .project(
+                    &interface_fqn.member(&method.function.name),
+                    GoNameKind::Method,
+                    GoVisibility::Exported,
+                )
+                .identifier(context.current_package)
+                .to_string();
+            let (text, _) = render_signature(&signature, name, type_renderer);
+            let _ = writeln!(body, "\t{method_ident}{text}");
+        }
+        body.push_str("}\n\n");
+    }
+    for implementation in projections::class_implementations(context.pool) {
+        let Some(class) = classes
+            .iter()
+            .find(|class| class.name == implementation.class_name)
+        else {
+            continue;
+        };
+        // A class the runtime gives its own type (`ai.Prompt`) takes no
+        // methods.
+        if !matches!(
+            class.class.crossing,
+            ClassCrossing::Fields | ClassCrossing::Opaque
+        ) {
+            continue;
+        }
+        render_implementation(body, class, &implementation, context, type_renderer);
+    }
+}
+
+/// A method's Go signature: each parameter's Go name and type, and its
+/// result's type (none when it returns only an error).
+struct MethodSignature {
+    params: Vec<(String, GoTy)>,
+    result: Option<GoTy>,
+}
+
+/// `function`'s signature, its parameters named as `method_fqn`'s; `None`
+/// when a type has no Go form here.
+fn method_signature(
+    function: &Function,
+    method_fqn: &BamlFqn,
+    renamed: &HashMap<&BaseName, &BaseName>,
+    scope: &[BaseName],
+    context: &TypeRenderContext<'_>,
+) -> Option<MethodSignature> {
+    let supported = |ty: &GoTy| supported_go_type(ty, context.renderable) && in_scope(ty, scope);
+    let mut params = Vec::new();
+    for argument in function
+        .arguments
+        .iter()
+        .filter(|argument| !argument.injected)
+    {
         let ident = context
             .names
+            .try_project(
+                &method_fqn.member(&argument.name),
+                GoNameKind::Parameter,
+                GoVisibility::Exported,
+            )
+            .map_or_else(
+                || argument.name.to_string(),
+                |name| name.identifier(context.current_package).to_string(),
+            );
+        let ty = context
+            .projection
+            .project(&rename_type_vars(&argument.ty, renamed));
+        if !supported(&ty) {
+            return None;
+        }
+        params.push((ident, ty));
+    }
+    let result = if matches!(function.return_type, Ty::Never) || function.return_type.is_unit() {
+        None
+    } else {
+        let ty = context
+            .projection
+            .project(&rename_type_vars(&function.return_type, renamed));
+        if !supported(&ty) {
+            return None;
+        }
+        Some(ty)
+    };
+    Some(MethodSignature { params, result })
+}
+
+/// The methods of `interface`'s view with their signatures: instance
+/// methods without type parameters of their own, whose signature does not
+/// name `Self` (a Go interface has no `Self` type) and has a Go form.
+fn view_methods<'a>(
+    name: &Name,
+    interface: &'a baml_sdkgen_types::Interface,
+    context: &TypeRenderContext<'_>,
+) -> Vec<(&'a baml_sdkgen_types::InterfaceMethod, MethodSignature)> {
+    let interface_fqn = BamlFqn::symbol(name);
+    interface
+        .methods
+        .iter()
+        .filter(|method| {
+            method.is_instance
+                && method.function.generic_params.is_empty()
+                && !names_type_var(&method.function, &interface.self_param)
+        })
+        .filter_map(|method| {
+            method_signature(
+                &method.function,
+                &interface_fqn.member(&method.function.name),
+                &HashMap::new(),
+                &projections::view_params(interface),
+                context,
+            )
+            .map(|signature| (method, signature))
+        })
+        // Every implementation can instantiate it: a type parameter only
+        // where Go substitutes it (not inside a typed tuple or a function
+        // type).
+        .filter(|(_, signature)| {
+            let any: HashMap<BaseName, GoTy> = projections::view_params(interface)
+                .into_iter()
+                .map(|param| (param, GoTy::Json))
+                .collect();
+            signature
+                .params
+                .iter()
+                .all(|(_, ty)| substitute_view(ty, &any).is_some())
+                && signature
+                    .result
+                    .as_ref()
+                    .is_none_or(|ty| substitute_view(ty, &any).is_some())
+        })
+        .collect()
+}
+
+/// Whether `function`'s signature names the type variable `param` itself;
+/// a projection on it (`Self.Item`) is the view's type parameter.
+fn names_type_var(function: &Function, param: &BaseName) -> bool {
+    fn names(ty: &Ty, param: &BaseName) -> bool {
+        match ty {
+            Ty::TypeVar(var) => var.name() == param,
+            Ty::AssociatedTypeProjection { .. } => false,
+            _ => {
+                let mut found = false;
+                ty.visit_children(&mut |child| found = found || names(child, param));
+                found
+            }
+        }
+    }
+    function
+        .arguments
+        .iter()
+        .any(|argument| names(&argument.ty, param))
+        || names(&function.return_type, param)
+}
+
+/// Whether every type variable of `ty` is one of `scope`'s.
+fn in_scope(ty: &GoTy, scope: &[BaseName]) -> bool {
+    let mut vars = Vec::new();
+    native::type_vars_of(ty, &mut vars);
+    vars.iter().all(|var| scope.contains(var))
+}
+
+/// `ty` with the view's type parameters given an implementation's Go types;
+/// `None` where one sits inside a type Go names by its parts (a typed
+/// tuple, a function type). A union with a type parameter is `any`
+/// whatever it is instantiated with.
+fn substitute_view(ty: &GoTy, map: &HashMap<BaseName, GoTy>) -> Option<GoTy> {
+    if !projected_contains_type_var(ty) {
+        return Some(ty.clone());
+    }
+    let all = |items: &[GoTy]| {
+        items
+            .iter()
+            .map(|item| substitute_view(item, map))
+            .collect::<Option<Box<[GoTy]>>>()
+    };
+    Some(match ty {
+        GoTy::TypeVar(name) => map.get(name)?.clone(),
+        GoTy::List(inner) => GoTy::List(Box::new(substitute_view(inner, map)?)),
+        GoTy::Optional(inner) => GoTy::Optional(Box::new(substitute_view(inner, map)?)),
+        GoTy::Map { key, value } => GoTy::Map {
+            key: Box::new(substitute_view(key, map)?),
+            value: Box::new(substitute_view(value, map)?),
+        },
+        GoTy::Class(name, arguments) => GoTy::Class(name.clone(), all(arguments)?),
+        GoTy::Opaque(name, arguments) => GoTy::Opaque(name.clone(), all(arguments)?),
+        GoTy::DynamicUnion { .. } => ty.clone(),
+        _ => return None,
+    })
+}
+
+/// A signature as Go writes it after the method's name, `(ctx_
+/// context.Context, name string, options_ ...baml_go.CallOption) (string,
+/// error)`, and its result's Go type. Types are rendered in `owner`'s
+/// scope.
+fn render_signature(
+    signature: &MethodSignature,
+    owner: &Name,
+    type_renderer: &mut ClassTypeRenderer<'_>,
+) -> (String, Option<String>) {
+    type_renderer
+        .imports
+        .add_generator(GeneratorIdent::ContextPackage, "context");
+    type_renderer
+        .imports
+        .add_generator(GeneratorIdent::RuntimePackage, BAML_GO_MODULE);
+    let mut params = vec!["ctx_ context.Context".to_string()];
+    for (ident, ty) in &signature.params {
+        params.push(format!(
+            "{ident} {}",
+            type_renderer.render_projected(ty, owner, false)
+        ));
+    }
+    params.push("options_ ...baml_go.CallOption".to_string());
+    let result = signature
+        .result
+        .as_ref()
+        .map(|ty| type_renderer.render_projected(ty, owner, false));
+    let returns = result.as_ref().map_or_else(
+        || "error".to_string(),
+        |result| format!("({result}, error)"),
+    );
+    (format!("({}) {returns}", params.join(", ")), result)
+}
+
+/// One implementation's Go surface on its class: the `As` method, the view
+/// struct and its methods, and the plain methods.
+fn render_implementation(
+    body: &mut String,
+    class: &GeneratedClass<'_>,
+    implementation: &projections::ClassImplementation<'_>,
+    context: &TypeRenderContext<'_>,
+    type_renderer: &mut ClassTypeRenderer<'_>,
+) {
+    let class_name = implementation.class_name;
+    let class_fqn = BamlFqn::symbol(class_name);
+    let as_fqn = class_fqn.member(&implementation.as_member);
+    let Ty::Class(_, arguments) = &implementation.implementation.for_ty else {
+        return;
+    };
+    // The implementation's own parameters are the class's, by position
+    // (`implements` sits inside the class).
+    let renamed: HashMap<&BaseName, &BaseName> = arguments
+        .iter()
+        .zip(&class.class.generic_params)
+        .filter_map(|(argument, param)| match argument {
+            Ty::TypeVar(own) => Some((own.name(), param)),
+            _ => None,
+        })
+        .collect();
+    let class_ident = class
+        .go_name
+        .identifier(context.current_package)
+        .to_string();
+    let class_params = class
+        .class
+        .generic_params
+        .iter()
+        .map(|param| {
+            context
+                .names
+                .project(
+                    &class_fqn.member(param),
+                    GoNameKind::ClassTypeParameter,
+                    GoVisibility::Exported,
+                )
+                .identifier(context.current_package)
+                .to_string()
+        })
+        .collect::<Vec<_>>();
+    let (receiver, type_args, declared) = if class_params.is_empty() {
+        (class_ident.clone(), String::new(), String::new())
+    } else {
+        (
+            format!("{class_ident}[{}]", class_params.join(", ")),
+            format!("[{}]", class_params.join(", ")),
+            format!(
+                "[{}]",
+                class_params
+                    .iter()
+                    .map(|param| format!("{param} any"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        )
+    };
+    let interface = implementation.interface;
+    let interface_text = describe_name_of(implementation.interface_name);
+    let interface_fqn = BamlFqn::symbol(implementation.interface_name);
+    let describe_method = |method: &BaseName| {
+        format!(
+            "<{} as {interface_text}>.{method}",
+            describe_name_of(class_name)
+        )
+    };
+    // How a method's body reaches the library: its helper (native), or the
+    // error why it cannot.
+    let call = |method: &baml_sdkgen_types::ImplementationMethod,
+                self_value: &str,
+                args: &str,
+                result: Option<&str>| {
+        let helper_fqn = as_fqn.member(&method.function.name);
+        let helper = context
+            .names
             .project(
-                &BamlFqn::symbol(name),
-                GoNameKind::InterfaceToken,
+                &helper_fqn,
+                GoNameKind::MethodHelper,
                 GoVisibility::Exported,
             )
             .identifier(context.current_package)
             .to_string();
-        if name.package() == context.current_baml_package {
-            let params = interface
+        let describe = describe_method(&method.function.name);
+        match (context.native, context.unavailable.get(&helper)) {
+            (true, None) => format!("\treturn {helper}(ctx_, {self_value}{args}, options_...)\n"),
+            (true, Some(reason)) => fail_body(
+                result,
+                &format!("baml_go.NativeUnavailable({describe:?}, {reason:?})"),
+            ),
+            (false, _) => fail_body(result, &format!("baml_go.NativeOnly({describe:?})")),
+        }
+    };
+
+    // The view: the interface's arguments, then the associated types'
+    // bindings, as Go types.
+    let mut bindings: HashMap<BaseName, GoTy> = HashMap::new();
+    let mut view_args = Vec::new();
+    let mut complete = true;
+    let view_params = projections::view_params(interface);
+    let mut args = implementation.implementation.interface_args.clone();
+    for assoc in &interface.associated_types {
+        args.push(
+            implementation
+                .implementation
                 .associated_types
                 .iter()
-                .map(|assoc| format!("{} any", assoc.name))
-                .collect::<Vec<_>>()
-                .join(", ");
+                .find(|(member, _)| member == &assoc.name)
+                .map(|(_, ty)| ty.clone())
+                .or_else(|| assoc.default.clone())
+                .unwrap_or(Ty::Unknown),
+        );
+    }
+    for (param, argument) in view_params.iter().zip(&args) {
+        let mut go = context
+            .projection
+            .project(&rename_type_vars(argument, &renamed));
+        // A binding Go has no type for (`type Error = never`) is `any`
+        // there; a view method over it cannot pass its values on.
+        if !supported_go_type(&go, context.renderable)
+            || !in_scope(&go, &class.class.generic_params)
+        {
+            go = GoTy::Json;
+        }
+        bindings.insert(param.clone(), go.clone());
+        view_args.push(go);
+    }
+    let methods = view_methods(implementation.interface_name, interface, context);
+    let mut view_methods_out = Vec::new();
+    for (interface_method, signature) in &methods {
+        let substituted = MethodSignature {
+            params: signature
+                .params
+                .iter()
+                .map(|(ident, ty)| substitute_view(ty, &bindings).map(|ty| (ident.clone(), ty)))
+                .collect::<Option<Vec<_>>>()
+                .unwrap_or_default(),
+            result: signature
+                .result
+                .as_ref()
+                .and_then(|ty| substitute_view(ty, &bindings)),
+        };
+        let substituted_ok = signature.params.len() == substituted.params.len()
+            && signature.result.is_some() == substituted.result.is_some();
+        let own = implementation
+            .implementation
+            .methods
+            .iter()
+            .find(|method| method.function.name == interface_method.function.name);
+        match (own, substituted_ok) {
+            (Some(own), true) => view_methods_out.push((own, substituted)),
+            _ => complete = false,
+        }
+    }
+    if complete {
+        let as_ident = context
+            .names
+            .project(&as_fqn, GoNameKind::Method, GoVisibility::Exported)
+            .identifier(context.current_package)
+            .to_string();
+        let mut view_struct = class.go_name.base().to_string();
+        lowercase_first_char(&mut view_struct);
+        view_struct.push_str(&as_ident);
+        let view_name = view_ident(
+            implementation.interface_name,
+            context.names,
+            context.current_package,
+        );
+        let interface_package = context
+            .packages
+            .get(implementation.interface_name.package());
+        if interface_package.go_name() != context.current_package {
+            type_renderer.imports.add_package(
+                interface_package.go_name(),
+                &interface_package.import_path(context.sdk_import_path),
+            );
+        }
+        let view_args = view_args
+            .iter()
+            .map(|go| type_renderer.render_projected(go, class_name, false))
+            .collect::<Vec<_>>();
+        let view_type = if view_args.is_empty() {
+            view_name
+        } else {
+            format!("{view_name}[{}]", view_args.join(", "))
+        };
+        let _ = writeln!(
+            body,
+            "// {as_ident} is the {class_ident} as its `{interface_text}` view, BAML's\n\
+             // `upcast<{interface_text}>()`: every method of the implementation, the ones\n\
+             // BAML calls without `upcast` included.\n\
+             func (value_ {receiver}) {as_ident}() {view_type} {{ return {view_struct}{type_args}{{value: value_}} }}\n\n\
+             type {view_struct}{declared} struct{{ value {receiver} }}\n"
+        );
+        for (method, signature) in &view_methods_out {
+            let method_ident = context
+                .names
+                .project(
+                    &interface_fqn.member(&method.function.name),
+                    GoNameKind::Method,
+                    GoVisibility::Exported,
+                )
+                .base()
+                .to_string();
+            let (text, result) = render_signature(signature, class_name, type_renderer);
+            // The helper takes the implementation's own types; a view
+            // signature that differs (a union with a type parameter is
+            // `any` in the view) cannot pass its arguments on.
+            let own = method_signature(
+                &method.function,
+                &as_fqn.member(&method.function.name),
+                &renamed,
+                &class.class.generic_params,
+                context,
+            );
+            let passes = own.as_ref().is_some_and(|own| {
+                own.params
+                    .iter()
+                    .map(|(_, ty)| ty)
+                    .eq(signature.params.iter().map(|(_, ty)| ty))
+                    && (own.result == signature.result
+                        || matches!(signature.result, Some(GoTy::DynamicUnion { .. })))
+            });
+            let args = signature
+                .params
+                .iter()
+                .fold(String::new(), |mut out, (ident, _)| {
+                    let _ = write!(out, ", {ident}");
+                    out
+                });
+            let body_text = if passes {
+                call(method, "view_.value", &args, result.as_deref())
+            } else {
+                fail_body(
+                    result.as_deref(),
+                    &format!(
+                        "baml_go.NativeUnavailable({:?}, \"its signature differs from the interface's in Go\")",
+                        describe_method(&method.function.name)
+                    ),
+                )
+            };
+            let note = if method.default {
+                ", the interface's default"
+            } else {
+                ""
+            };
             let _ = writeln!(
                 body,
-                "// {ident} is the BAML interface `{}` as a Go constraint: a type\n\
-                 // parameter per associated type, which each implementor names with a\n\
-                 // marker method, so Go infers it from the implementor.\n\
-                 type {ident}[{params}] interface {{",
-                describe_name_of(name)
+                "// {method_ident} calls {}{note}. Every parameter is required: the\n\
+                 // library does not give these methods' defaults yet.\n\
+                 func (view_ {view_struct}{type_args}) {method_ident}{text} {{\n{body_text}}}\n",
+                describe_method(&method.function.name),
             );
-            for assoc in &interface.associated_types {
-                let _ = writeln!(
-                    body,
-                    "\t{}() {}",
-                    projections::marker_method(&ident, &assoc.name),
-                    assoc.name
-                );
-            }
-            body.push_str("}\n\n");
         }
-        for implementation in &interface.implementations {
-            let Ty::Class(class_name, arguments) = &implementation.for_ty else {
-                continue;
-            };
-            let Some(class) = classes.iter().find(|class| class.name == class_name) else {
-                continue;
-            };
-            // The implementation's own parameters are the class's, by
-            // position (`implements` sits inside the class).
-            let renamed: HashMap<&BaseName, &BaseName> = arguments
-                .iter()
-                .zip(&class.class.generic_params)
-                .filter_map(|(argument, param)| match argument {
-                    Ty::TypeVar(own) => Some((own.name(), param)),
-                    _ => None,
-                })
-                .collect();
-            let class_ident = class
-                .go_name
-                .identifier(context.current_package)
-                .to_string();
-            let receiver = if class.class.generic_params.is_empty() {
-                class_ident
-            } else {
-                let class_fqn = BamlFqn::symbol(class_name);
-                let params = class
-                    .class
-                    .generic_params
-                    .iter()
-                    .map(|param| {
-                        context
-                            .names
-                            .project(
-                                &class_fqn.member(param),
-                                GoNameKind::ClassTypeParameter,
-                                GoVisibility::Exported,
-                            )
-                            .identifier(context.current_package)
-                            .to_string()
-                    })
-                    .collect::<Vec<_>>();
-                format!("{class_ident}[{}]", params.join(", "))
-            };
-            for assoc in &interface.associated_types {
-                let binding = implementation
-                    .associated_types
-                    .iter()
-                    .find(|(member, _)| member == &assoc.name)
-                    .map(|(_, ty)| ty)
-                    .or(assoc.default.as_ref());
-                let Some(binding) = binding else {
-                    continue;
-                };
-                let binding = rename_type_vars(binding, &renamed);
-                let go = type_renderer.render(&binding, class_name, false);
-                let marker = projections::marker_method(&ident, &assoc.name);
-                let _ = writeln!(
-                    body,
-                    "// {marker} names {ident}.{} for Go: {go}.\n\
-                     func ({receiver}) {marker}() (zero {go}) {{ return }}\n",
-                    assoc.name,
-                );
-            }
+    }
+    // The plain methods: BAML calls them without `upcast`.
+    for method in &implementation.implementation.methods {
+        if method.access != baml_sdkgen_types::MethodAccess::Plain
+            || !method.is_instance
+            || !method.function.generic_params.is_empty()
+        {
+            continue;
         }
+        let helper_fqn = as_fqn.member(&method.function.name);
+        let Some(signature) = method_signature(
+            &method.function,
+            &helper_fqn,
+            &renamed,
+            &class.class.generic_params,
+            context,
+        ) else {
+            continue;
+        };
+        let plain = context
+            .names
+            .project(
+                &class_fqn.member(&method.function.name),
+                GoNameKind::Method,
+                GoVisibility::Exported,
+            )
+            .identifier(context.current_package)
+            .to_string();
+        let (text, result) = render_signature(&signature, class_name, type_renderer);
+        let args = signature
+            .params
+            .iter()
+            .fold(String::new(), |mut out, (ident, _)| {
+                let _ = write!(out, ", {ident}");
+                out
+            });
+        let body_text = call(method, "value_", &args, result.as_deref());
+        let _ = writeln!(
+            body,
+            "// {plain} calls {}: BAML calls it without `upcast`. Every\n\
+             // parameter is required: the library does not give these methods'\n\
+             // defaults yet.\n\
+             func (value_ {receiver}) {plain}{text} {{\n{body_text}}}\n",
+            describe_method(&method.function.name),
+        );
+    }
+}
+
+/// The body of a method that fails with `error`; `result` is its result's
+/// Go type, if any.
+fn fail_body(result: Option<&str>, error: &str) -> String {
+    match result {
+        Some(result) => format!("\tvar zero_ {result}\n\treturn zero_, {error}\n"),
+        None => format!("\treturn {error}\n"),
+    }
+}
+
+/// `value` with its first character lower-cased.
+fn lowercase_first_char(value: &mut String) {
+    if let Some(first) = value.chars().next() {
+        let lowered = first.to_ascii_lowercase().to_string();
+        value.replace_range(..first.len_utf8(), &lowered);
     }
 }
 
@@ -6526,6 +7118,21 @@ fn rename_type_vars(ty: &Ty, renamed: &HashMap<&BaseName, &BaseName>) -> Ty {
         },
         _ => ty.map_children(&mut |child| rename_type_vars(child, renamed)),
     }
+}
+
+/// The Go interface of a BAML interface's view: `AnimalView`. Always the
+/// `View` suffix, so an interface token of the plain name never meets it.
+fn view_ident(interface: &Name, names: &GoNames, current_package: &GoPackageName) -> String {
+    format!(
+        "{}View",
+        names
+            .project(
+                &BamlFqn::symbol(interface),
+                GoNameKind::InterfaceToken,
+                GoVisibility::Exported,
+            )
+            .identifier(current_package)
+    )
 }
 
 /// A BAML name as written in BAML (`user.Source` is `Source`).

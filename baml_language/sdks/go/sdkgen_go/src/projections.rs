@@ -1,15 +1,16 @@
 //! `T.Item`: an associated-type projection that a function's bound does not
 //! fix (`function take_any<T extends Source>(source: T) -> T.Item`).
 //!
-//! Go has no associated types, but an interface with a type parameter and
-//! one marker method per implementor gives the same thing, and Go infers
-//! it:
+//! Go has no associated types, but each BAML interface's view (a Go
+//! interface with a type parameter per associated type) and each
+//! implementor's `As` method returning it give the same thing, and Go
+//! infers it:
 //!
 //! ```go
-//! type Source[Item any] interface{ BAMLSourceItem() Item }
-//! func (TextSource) BAMLSourceItem() (zero string) { return }
+//! type SourceView[Item any] interface{ Get(ctx context.Context, ...) (Item, error) }
+//! func (value_ TextSource) AsSource() SourceView[string]
 //!
-//! func TakeAny[Item any, T Source[Item]](ctx context.Context, source T, ...) (Item, error)
+//! func TakeAny[Item any, T interface{ AsSource() SourceView[Item] }](ctx context.Context, source T, ...) (Item, error)
 //! ```
 //!
 //! `T.Item` is the Go type parameter `Item` (the associated type's name),
@@ -27,41 +28,112 @@ use baml_base::Name as BaseName;
 use baml_sdkgen_types::{Function, Interface, Name, Symbol, SymbolPool, Ty};
 
 /// The pool as the Go generator reads it: every type as before
-/// projections, except the projections it types; and, of the interface
-/// tables, only those a typed projection names. An interface in `excluded`
-/// is never typed (its name belongs to an interface token).
-pub(crate) fn go_view(pool: &SymbolPool, excluded: &BTreeSet<Name>) -> SymbolPool {
+/// projections, except the projections it types; and every interface
+/// table, for the views (`<Name>View`) and `As` methods of its
+/// implementations. An interface method's signature keeps its `Self.X`
+/// projections (the view's type parameter `X`); every other projection in
+/// an interface table is `unknown`.
+pub(crate) fn go_view(pool: &SymbolPool) -> SymbolPool {
     let tables: BTreeMap<&Name, &Interface> = pool
         .iter()
         .filter_map(|(name, symbol)| match symbol {
-            Symbol::Interface(interface) if !excluded.contains(name) => Some((name, interface)),
+            Symbol::Interface(interface) => Some((name, interface)),
             _ => None,
         })
         .collect();
     let mut view = baml_sdkgen_types::without_projections(pool);
-    let mut used: BTreeSet<Name> = BTreeSet::new();
     for (name, symbol) in pool {
         if let Symbol::Function(function) = symbol {
             let mut kept = BTreeSet::new();
             let typed = typed_function(function, name.package(), &tables, &mut kept);
-            if kept.is_empty() {
-                continue;
-            }
-            if names_are_distinct(&typed, pool) {
-                used.extend(kept);
+            if !kept.is_empty() && names_are_distinct(&typed, pool) {
                 view.insert(name.clone(), Symbol::Function(typed));
             }
         }
     }
-    for name in used {
-        if let Some(interface) = tables.get(&name) {
-            view.insert(name, Symbol::Interface((*interface).clone()));
-        }
+    for (name, interface) in tables {
+        view.insert(name.clone(), Symbol::Interface(sanitized(interface)));
     }
     view
 }
 
-/// The interfaces a typed projection of `pool` names (the view's tables).
+/// `interface` with the projections of its tables that Go does not type
+/// made `unknown`.
+fn sanitized(interface: &Interface) -> Interface {
+    let own = |ty: &Ty| keep_self_projections(ty, interface);
+    let function = |function: &Function, keep: &dyn Fn(&Ty) -> Ty| Function {
+        arguments: function
+            .arguments
+            .iter()
+            .map(|argument| baml_sdkgen_types::FunctionArgument {
+                ty: keep(&argument.ty).canonicalize(),
+                ..argument.clone()
+            })
+            .collect(),
+        return_type: keep(&function.return_type).canonicalize(),
+        throws: function.throws.as_ref().map(Ty::projections_unknown),
+        watchers: function
+            .watchers
+            .iter()
+            .map(|(name, ty)| (name.clone(), ty.projections_unknown()))
+            .collect(),
+        ..function.clone()
+    };
+    let unknown = |ty: &Ty| ty.projections_unknown();
+    Interface {
+        methods: interface
+            .methods
+            .iter()
+            .map(|method| baml_sdkgen_types::InterfaceMethod {
+                function: function(&method.function, &own),
+                ..method.clone()
+            })
+            .collect(),
+        implementations: interface
+            .implementations
+            .iter()
+            .map(|implementation| baml_sdkgen_types::Implementation {
+                methods: implementation
+                    .methods
+                    .iter()
+                    .map(|method| baml_sdkgen_types::ImplementationMethod {
+                        function: function(&method.function, &unknown),
+                        ..method.clone()
+                    })
+                    .collect(),
+                associated_types: implementation
+                    .associated_types
+                    .iter()
+                    .map(|(member, ty)| (member.clone(), ty.projections_unknown()))
+                    .collect(),
+                ..implementation.clone()
+            })
+            .collect(),
+        ..interface.clone()
+    }
+}
+
+/// `ty` with `Self.X` of `interface` kept and every other projection
+/// `unknown`.
+fn keep_self_projections(ty: &Ty, interface: &Interface) -> Ty {
+    match ty {
+        Ty::AssociatedTypeProjection {
+            base,
+            interface: of,
+            ..
+        } => match base.as_ref() {
+            Ty::TypeVar(param)
+                if param.name() == &interface.self_param && of.name == interface.name =>
+            {
+                ty.clone()
+            }
+            _ => Ty::Unknown,
+        },
+        _ => ty.map_children(&mut |child| keep_self_projections(child, interface)),
+    }
+}
+
+/// The interface tables of Go's view of the pool.
 pub(crate) fn interfaces(pool: &SymbolPool) -> BTreeMap<&Name, &Interface> {
     pool.iter()
         .filter_map(|(name, symbol)| match symbol {
@@ -207,26 +279,34 @@ pub(crate) fn projection_params(function: &Function, pool: &SymbolPool) -> Vec<B
     out
 }
 
-/// The marker method of an interface's associated type: `BAMLSourceItem`.
-/// BAML methods never start with `BAML`, so it cannot meet one.
-pub(crate) fn marker_method(interface_ident: &str, member: &BaseName) -> String {
-    let mut chars = member.as_str().chars();
-    let first = chars.next().map(|c| c.to_ascii_uppercase());
-    format!(
-        "BAML{interface_ident}{}{}",
-        first.map(String::from).unwrap_or_default(),
-        chars.as_str()
-    )
+/// The `As` method an implementor of `interface` has when it implements it
+/// once: `AsSource`.
+pub(crate) fn as_method(interface: &Name) -> String {
+    let mut out = String::from("As");
+    for word in interface
+        .name()
+        .as_str()
+        .split(|ch: char| !ch.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+    {
+        let mut chars = word.chars();
+        if let Some(first) = chars.next() {
+            out.push(first.to_ascii_uppercase());
+            out.push_str(chars.as_str());
+        }
+    }
+    out
 }
 
 /// The constraint of `function`'s type parameter `param` in Go: `any`, or
-/// the Go interface of each interface a projection over it names, with the
-/// interface's associated types as its type arguments (`Source[Item]`).
+/// for each interface a projection over it names, its `As` method
+/// returning the interface's view with the associated types as type
+/// arguments: `interface{ AsSource() SourceView[Item] }`.
 pub(crate) fn constraint(
     function: &Function,
     pool: &SymbolPool,
     param: &BaseName,
-    interface_ident: &dyn Fn(&Name) -> String,
+    view_ident: &dyn Fn(&Name) -> String,
     param_ident: &dyn Fn(&BaseName) -> String,
 ) -> String {
     let Some((_, interfaces)) = bounds(function).into_iter().find(|(name, _)| name == param) else {
@@ -242,14 +322,88 @@ pub(crate) fn constraint(
                     .map(|assoc| param_ident(&assoc.name))
                     .collect::<Vec<_>>()
                     .join(", ");
-                Some(format!("{}[{args}]", interface_ident(interface)))
+                Some(format!(
+                    "{}() {}[{args}]",
+                    as_method(interface),
+                    view_ident(interface)
+                ))
             }
             _ => None,
         })
         .collect::<Vec<_>>();
-    match parts.as_slice() {
-        [] => "any".to_string(),
-        [one] => one.clone(),
-        many => format!("interface{{ {} }}", many.join("; ")),
+    if parts.is_empty() {
+        "any".to_string()
+    } else {
+        format!("interface{{ {} }}", parts.join("; "))
     }
+}
+
+/// One implementation of an interface on a class of the pool: the class
+/// gets an `As` method returning the interface's view, and the plain
+/// methods the shared model gives it.
+pub(crate) struct ClassImplementation<'a> {
+    pub interface_name: &'a Name,
+    pub interface: &'a Interface,
+    pub implementation: &'a baml_sdkgen_types::Implementation,
+    pub class_name: &'a Name,
+    /// The member under the class that names the `As` method and the
+    /// helpers: `as_Animal`, with the interface's arguments when the class
+    /// implements the interface more than once (`as_Into_String`).
+    pub as_member: BaseName,
+}
+
+/// Every implementation of an interface on a class of `pool`, in interface
+/// order, then implementation order.
+pub(crate) fn class_implementations(pool: &SymbolPool) -> Vec<ClassImplementation<'_>> {
+    let namer = baml_sdkgen_types::UnionNamer::new(pool);
+    let mut interfaces = interfaces(pool).into_iter().collect::<Vec<_>>();
+    interfaces.sort_by_key(|(name, _)| *name);
+    let mut out = Vec::new();
+    for (interface_name, interface) in interfaces {
+        for implementation in &interface.implementations {
+            let Ty::Class(class_name, _) = &implementation.for_ty else {
+                continue;
+            };
+            if !matches!(pool.get(class_name), Some(Symbol::Class(_))) {
+                continue;
+            }
+            let repeated = interface
+                .implementations
+                .iter()
+                .filter(|other| matches!(&other.for_ty, Ty::Class(name, _) if name == class_name))
+                .count()
+                > 1;
+            let mut member = format!("as_{}", interface_name.name());
+            if repeated {
+                for argument in &implementation.interface_args {
+                    member.push('_');
+                    member.push_str(&namer.component(argument).pascal());
+                }
+            }
+            out.push(ClassImplementation {
+                interface_name,
+                interface,
+                implementation,
+                class_name,
+                as_member: BaseName::new(member),
+            });
+        }
+    }
+    out
+}
+
+/// The type parameters of an interface's view, in order: the interface's
+/// own, then its associated types.
+pub(crate) fn view_params(interface: &Interface) -> Vec<BaseName> {
+    interface
+        .generic_params
+        .iter()
+        .cloned()
+        .chain(
+            interface
+                .associated_types
+                .iter()
+                .map(|assoc| assoc.name.clone()),
+        )
+        .collect()
 }

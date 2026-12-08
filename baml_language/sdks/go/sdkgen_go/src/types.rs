@@ -367,6 +367,53 @@ impl<'a> GoTypeProjection<'a> {
             .iter()
             .map(|(name, symbol)| (name.clone(), symbol))
             .collect::<Vec<_>>();
+        // An interface table's types: its view's methods in its own
+        // package, each implementation's methods (the view struct on the
+        // class) in the class's package.
+        let mut by_package: Vec<(BaseName, Vec<&Ty>)> = Vec::new();
+        for (name, symbol) in &symbols {
+            if let Symbol::Interface(interface) = symbol {
+                let mut tys = Vec::new();
+                for method in &interface.methods {
+                    tys.extend(function_tys(&method.function));
+                }
+                by_package.push((name.package().clone(), tys));
+                for implementation in &interface.implementations {
+                    let Ty::Class(class, _) = &implementation.for_ty else {
+                        continue;
+                    };
+                    let mut tys = implementation.interface_args.iter().collect::<Vec<_>>();
+                    tys.extend(implementation.associated_types.iter().map(|(_, ty)| ty));
+                    for method in &implementation.methods {
+                        tys.extend(function_tys(&method.function));
+                    }
+                    by_package.push((class.package().clone(), tys));
+                }
+            }
+        }
+        for (package, tys) in by_package {
+            let mut found = BTreeSet::new();
+            let mut tuples = BTreeSet::new();
+            let mut callbacks = BTreeSet::new();
+            for ty in tys {
+                let projected = self.project(ty);
+                collect_typed_unions(&projected, &mut found);
+                collect_typed_tuples(&projected, &mut tuples);
+                collect_callback_options(&projected, &mut callbacks);
+            }
+            self.typed_unions
+                .entry(package.clone())
+                .or_default()
+                .extend(found);
+            self.typed_tuples
+                .entry(package.clone())
+                .or_default()
+                .extend(tuples);
+            self.callback_options
+                .entry(package)
+                .or_default()
+                .extend(callbacks);
+        }
         for (name, symbol) in symbols {
             let tys: Vec<&Ty> = match &symbol {
                 Symbol::Function(function) => function_tys(function),

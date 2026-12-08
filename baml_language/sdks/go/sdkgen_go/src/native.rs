@@ -619,6 +619,9 @@ struct FuncOut {
     /// position, so a reordered library must be refused.
     param_names: Vec<String>,
     defaulted: Vec<bool>,
+    /// A method of an `implements` block: the interface with its
+    /// arguments, as `bamllib` keys it (`Animal`, `Into<string>`).
+    interface: Option<String>,
 }
 
 /// Renders the root package's native file and the manifest.
@@ -736,7 +739,7 @@ fn needs_codec(ty: &GoTy) -> bool {
 }
 
 /// The type parameters `ty` mentions, in order of first mention.
-fn type_vars_of(ty: &GoTy, out: &mut Vec<BaseName>) {
+pub(crate) fn type_vars_of(ty: &GoTy, out: &mut Vec<BaseName>) {
     match ty {
         GoTy::TypeVar(name) => {
             if !out.contains(name) {
@@ -3909,7 +3912,19 @@ impl<'a> NativeRenderer<'a> {
             self.described_key(&ty)
         };
         reached.sort_unstable();
+        let interface = routed.implements.map(|(interface, arguments)| {
+            let mut key = describe_name(interface);
+            if !arguments.is_empty() {
+                let arguments = arguments
+                    .iter()
+                    .map(|argument| self.described_key(&self.projection.project(argument)))
+                    .collect::<Vec<_>>();
+                key = format!("{key}<{}>", arguments.join(","));
+            }
+            key
+        });
         self.funcs.push(FuncOut {
+            interface,
             go: routed.go_name.identifier(&self.current_go).to_string(),
             owner: routed.owner_name.map(describe_name),
             name: describe,
@@ -3974,16 +3989,8 @@ impl<'a> NativeRenderer<'a> {
         // the function's own, which the interfaces constrain (see
         // `projections`). The library takes no type argument for it.
         let callable_param = |parameter: &BaseName| project_param(parameter, own_kind);
-        let interface_ident = |interface: &Name| {
-            self.names
-                .project(
-                    &BamlFqn::symbol(interface),
-                    GoNameKind::InterfaceToken,
-                    GoVisibility::Exported,
-                )
-                .identifier(&self.current_go)
-                .to_string()
-        };
+        let interface_ident =
+            |interface: &Name| crate::view_ident(interface, self.names, &self.current_go);
         let mut declared = crate::projections::projection_params(function, self.pool)
             .iter()
             .map(|parameter| format!("{} any", callable_param(parameter)))
@@ -4463,9 +4470,14 @@ impl<'a> NativeRenderer<'a> {
                 .as_ref()
                 .map(|owner| format!("Owner: {owner:?}, "))
                 .unwrap_or_default();
+            let interface = function
+                .interface
+                .as_ref()
+                .map(|interface| format!("Interface: {interface:?}, "))
+                .unwrap_or_default();
             let _ = writeln!(
                 out,
-                "\t\t{{Name: {:?}, {owner}Params: []string{{{}}}, Returns: {:?}, Types: []int{{{types}}}, ParamNames: []string{{{}}}, Defaulted: []bool{{{defaulted}}}}},",
+                "\t\t{{Name: {:?}, {owner}{interface}Params: []string{{{}}}, Returns: {:?}, Types: []int{{{types}}}, ParamNames: []string{{{}}}, Defaulted: []bool{{{defaulted}}}}},",
                 function.name,
                 quoted(&function.params),
                 function.returns,

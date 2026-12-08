@@ -440,9 +440,34 @@ impl GoNames {
                 Symbol::Class(_) => GoNameKind::Class,
                 Symbol::Enum(_) => GoNameKind::Enum,
                 Symbol::TypeAlias(_) => GoNameKind::TypeAlias,
-                // An interface a typed projection names (`T.Item`) is a Go
-                // interface with a type parameter per associated type.
-                Symbol::Interface(_) => GoNameKind::InterfaceToken,
+                // An interface is its view (`<Name>View`): the name, its
+                // type parameters and its methods.
+                Symbol::Interface(interface) => {
+                    if !interface_tokens.contains(name) {
+                        requests.push(NameRequest::new(
+                            fqn.clone(),
+                            GoNameKind::InterfaceToken,
+                            GoVisibility::Exported,
+                        ));
+                    }
+                    requests.extend(crate::projections::view_params(interface).iter().map(
+                        |parameter| {
+                            NameRequest::new(
+                                fqn.member(parameter),
+                                GoNameKind::ClassTypeParameter,
+                                GoVisibility::Exported,
+                            )
+                        },
+                    ));
+                    requests.extend(interface.methods.iter().map(|method| {
+                        NameRequest::new(
+                            fqn.member(&method.function.name),
+                            GoNameKind::Method,
+                            GoVisibility::Exported,
+                        )
+                    }));
+                    continue;
+                }
             };
             requests.push(NameRequest::new(fqn.clone(), kind, GoVisibility::Exported));
 
@@ -625,6 +650,56 @@ impl GoNames {
                 GoVisibility::Exported,
             ));
         }
+        // Each implementation of an interface on a class: the `As` method,
+        // a helper per method (its native call), and the plain methods the
+        // shared model gives the class.
+        for implementation in crate::projections::class_implementations(pool) {
+            let Some(Symbol::Class(class)) = pool.get(implementation.class_name) else {
+                continue;
+            };
+            let class_fqn = BamlFqn::symbol(implementation.class_name);
+            let as_fqn = class_fqn.member(&implementation.as_member);
+            requests.push(NameRequest::new(
+                as_fqn.clone(),
+                GoNameKind::Method,
+                GoVisibility::Exported,
+            ));
+            for method in &implementation.implementation.methods {
+                let helper_fqn = as_fqn.member(&method.function.name);
+                requests.push(NameRequest::new(
+                    helper_fqn.clone(),
+                    GoNameKind::MethodHelper,
+                    GoVisibility::Exported,
+                ));
+                requests.extend(
+                    class
+                        .generic_params
+                        .iter()
+                        .chain(&method.function.generic_params)
+                        .map(|parameter| {
+                            NameRequest::new(
+                                helper_fqn.member(parameter),
+                                GoNameKind::HelperTypeParameter,
+                                GoVisibility::Exported,
+                            )
+                        }),
+                );
+                requests.extend(method.function.arguments.iter().map(|argument| {
+                    NameRequest::new(
+                        helper_fqn.member(&argument.name),
+                        GoNameKind::Parameter,
+                        GoVisibility::Exported,
+                    )
+                }));
+                if method.is_instance && method.access == baml_sdkgen_types::MethodAccess::Plain {
+                    requests.push(NameRequest::new(
+                        class_fqn.member(&method.function.name),
+                        GoNameKind::Method,
+                        GoVisibility::Exported,
+                    ));
+                }
+            }
+        }
         let generated_package_aliases = packages
             .iter()
             .map(|package| package.go_name().as_str().to_string())
@@ -778,10 +853,23 @@ impl GoNames {
             for (base, requests) in base_groups {
                 requests.sort();
                 let collides = requests.len() > 1;
+                // A name with a leading underscore is private by BAML's
+                // convention: beside exactly one public name of the same Go
+                // spelling (`_read` and `read` are both `Read`), the public
+                // one keeps it and only the private ones take a suffix.
+                let private = |request: &NameRequest| {
+                    request
+                        .fqn
+                        .members
+                        .last()
+                        .is_some_and(|member| member.as_str().starts_with('_'))
+                };
+                let public = requests.iter().filter(|request| !private(request)).count();
                 for request in requests {
                     let canonical_runtime_prompt = matches!(request.kind, GoNameKind::Class)
                         && canonical_classes.contains(&request.fqn);
-                    let candidate = if collides && !canonical_runtime_prompt {
+                    let keeps_base = public == 1 && !private(request);
+                    let candidate = if collides && !canonical_runtime_prompt && !keeps_base {
                         base.with_suffix(&short_hash(request))
                     } else {
                         base.clone()

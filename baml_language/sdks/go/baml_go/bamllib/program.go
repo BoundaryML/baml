@@ -46,10 +46,14 @@ type FuncSpec struct {
 	Name string
 	// Owner is the class of a method (its describe name): `describe` lists
 	// a method as `Class.method` with the class's id in method_of.
-	Owner   string
-	Params  []string
-	Returns string
-	Types   []int
+	Owner string
+	// Interface is set for a method of an `implements` block: the
+	// interface with its arguments (implementsKey). Such a method is found
+	// by its class, name and interface.
+	Interface string
+	Params    []string
+	Returns   string
+	Types     []int
 	// ParamNames and Defaulted name each parameter and say whether it has a
 	// default: arguments go by position, so a library whose parameters were
 	// reordered (or lost a default) must be refused, not called.
@@ -304,7 +308,9 @@ func (p *Program) load(path string) error {
 func (p *Program) checkFunc(spec FuncSpec) funcSlot {
 	var f *FuncDesc
 	ok := false
-	if spec.Owner != "" {
+	if spec.Interface != "" {
+		f, ok = p.lib.desc.implMethod(p, spec.Owner, spec.Name[strings.LastIndexByte(spec.Name, '.')+1:], spec.Interface)
+	} else if spec.Owner != "" {
 		f, ok = p.lib.desc.methodByName(spec.Owner, spec.Name[strings.LastIndexByte(spec.Name, '.')+1:])
 	} else {
 		f, ok = p.lib.desc.funcByName(spec.Name)

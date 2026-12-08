@@ -179,6 +179,19 @@ func NativeOpaqueInputOwner(input Input) (any, bool) {
 	return input.native, input.native != nil
 }
 
+// NativeUnavailable is the error of a method the native back end cannot
+// call, with the reason.
+func NativeUnavailable(method, reason string) error {
+	return fmt.Errorf("%s is not available natively: %s", method, reason)
+}
+
+// NativeOnly is the error of a method of an interface implementation with
+// the default back end: the VM names no method of an `implements` block,
+// so only the native back end can call one.
+func NativeOnly(method string) error {
+	return fmt.Errorf("%s: the methods of an interface implementation can be called with the native back end only", method)
+}
+
 // NativeTypeProto is the descriptor tree of t (an error when Go could not
 // state the type, as TypeOf of an `any`).
 func NativeTypeProto(t BAMLType) (*cffi.BamlTy, error) {

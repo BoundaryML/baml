@@ -44,6 +44,14 @@ type FuncDesc struct {
 	TypeParamNames []string `json:"type_param_names"`
 	// InstanceOf is the generic function a derived function instantiates.
 	InstanceOf *uint32 `json:"instance_of"`
+	// A method of an `implements` block: its class (as method_of), its
+	// name, the interface with its arguments, and whether the body is the
+	// interface's default. A host resolves such a method by these, never by
+	// its name.
+	Class     *uint32   `json:"class"`
+	Method    string    `json:"method"`
+	Interface *TypeNode `json:"interface"`
+	Default   bool      `json:"default"`
 }
 
 type ParamDesc struct {
@@ -360,6 +368,41 @@ func (d *Description) funcByName(name string) (*FuncDesc, bool) {
 	return nil, false
 }
 
+// implMethod finds method `method` of the `implements` block of the class
+// whose qualified name is owner for the interface whose key (implementsKey)
+// is iface.
+func (d *Description) implMethod(p *Program, owner, method, iface string) (*FuncDesc, bool) {
+	t, ok := d.typeByName(owner)
+	if !ok {
+		return nil, false
+	}
+	for i := range d.Functions {
+		f := &d.Functions[i]
+		if f.Class != nil && *f.Class == t.ID && f.Method == method && f.Interface != nil && f.Interface.implementsKey(p) == iface {
+			return f, true
+		}
+	}
+	return nil, false
+}
+
+// implementsKey names an interface with its arguments, as the generated
+// manifest writes it: `Animal`, `Into<string>` (qualified name, then the
+// arguments' canonical keys).
+func (n *TypeNode) implementsKey(p *Program) string {
+	name := n.Name
+	if n.ID != nil && p != nil && int(*n.ID) < len(p.lib.desc.Types) {
+		name = p.lib.desc.Types[*n.ID].QualifiedName
+	}
+	if len(n.Args) == 0 {
+		return name
+	}
+	args := make([]string, len(n.Args))
+	for i, a := range n.Args {
+		args[i] = a.canonicalKey(p)
+	}
+	return name + "<" + strings.Join(args, ",") + ">"
+}
+
 // methodByName finds method `method` of the class whose qualified name is
 // owner.
 func (d *Description) methodByName(owner, method string) (*FuncDesc, bool) {
@@ -369,7 +412,9 @@ func (d *Description) methodByName(owner, method string) (*FuncDesc, bool) {
 	}
 	for i := range d.Functions {
 		f := &d.Functions[i]
-		if f.MethodOf != nil && *f.MethodOf == t.ID && strings.HasSuffix(f.Name, "."+method) {
+		// An `implements` block's method (`<Dog as Animal>.speak`) is not
+		// the class's own.
+		if f.MethodOf != nil && *f.MethodOf == t.ID && f.Interface == nil && strings.HasSuffix(f.Name, "."+method) {
 			return f, true
 		}
 	}
