@@ -200,6 +200,26 @@ impl<'p> UnionNamer<'p> {
         UnionShape { members, nullable }
     }
 
+    /// The flat members of `ty` in the order they are written: aliases and
+    /// nested unions spliced in place, a repeated member kept at its first
+    /// place, `null` left out; each member canonical (as
+    /// [`UnionMember::canonical`]). Member numbers follow the members' own
+    /// order, but a value that fits several members is matched to the
+    /// first of them in this order (rule 9).
+    pub fn written_order(&self, ty: &Ty) -> Vec<Ty> {
+        let mut written = Vec::new();
+        let mut nullable = false;
+        self.splice(ty, &mut written, &mut nullable, &mut Vec::new());
+        let mut order: Vec<Ty> = Vec::new();
+        for member in &written {
+            let canonical = self.canonical(member);
+            if !order.contains(&canonical) {
+                order.push(canonical);
+            }
+        }
+        order
+    }
+
     /// The component of one type on its own (rule 3), as it appears inside
     /// another component or when the type is a union member with no other
     /// member to be told apart from.
