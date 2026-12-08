@@ -13,7 +13,7 @@ use std::{
     io::Write,
     sync::{Arc, Mutex},
 };
-#[cfg(not(target_arch = "aarch64"))]
+#[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
 use std::{ffi::c_void, ptr};
 
 use baml_type::{Literal, RealizedTy};
@@ -247,7 +247,7 @@ pub unsafe fn run_packed_cli(
     }
 
     let args_ptr = base.cast_const();
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
     let out = unsafe {
         scheduler.0.run_root_task_with_init(
             &mut worker,
@@ -257,7 +257,7 @@ pub unsafe fn run_packed_cli(
             args_len,
         )
     };
-    #[cfg(not(target_arch = "aarch64"))]
+    #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
     let out = {
         let mut out_val = Value::NULL;
         let w_ptr = ptr::from_mut(worker.as_mut()).cast::<c_void>();
