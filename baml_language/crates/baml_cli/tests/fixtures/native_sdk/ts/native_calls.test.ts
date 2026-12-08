@@ -940,3 +940,28 @@ describe("recursive aliases", () => {
     expect(() => s.echo_mutual_sync([1, [2]] as any)).toThrow();
   });
 });
+
+describe("identity", () => {
+  it("one BAML object is one reference", () => {
+    // The same object crosses with the same handle id while the host holds
+    // it: the host gives back the same JS object.
+    const t = s.new_token_sync();
+    expect(s.same_token_sync(t)).toBe(t);
+    expect(s.new_token_sync()).not.toBe(t);
+    const [a, b] = s.tokens_twice_sync(t);
+    expect(a).toBe(t);
+    expect(b).toBe(t);
+  });
+
+  it("receiving one object many times balances the library count", async () => {
+    // Each crossing is one count; the object gives them all back when it is
+    // released or collected: the library's handles go back to where they were.
+    const base = stats().handles;
+    const t = s.new_token_sync();
+    for (let i = 0; i < 2000; i++) expect(s.same_token_sync(t)).toBe(t);
+    for (let i = 0; i < 500; i++) for (const x of s.tokens_twice_sync(t)) expect(x).toBe(t);
+    expect(stats().handles).toBe(base + 1);
+    rt.release(t);
+    expect(stats().handles).toBe(base);
+  });
+});

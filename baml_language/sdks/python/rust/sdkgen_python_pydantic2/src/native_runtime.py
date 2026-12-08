@@ -127,6 +127,7 @@ class BamlTimeoutError(BamlCancelledError):
     """The call ran past its `timeout_ms`."""
 
 
+
 class BamlRefusedError(BamlError, TypeError):
     """The library did not run the call (an argument it could not read, too
     many calls in flight, a function that waits on a platform that cannot
@@ -180,6 +181,18 @@ class BamlOpaque(_Placeholder):
 
     def __repr__(self):
         return f"<{type(self).__name__}>"
+
+    # Equal to another reference to the same object of the library (the
+    # same load and handle id), whichever call returned it.
+    def __eq__(self, other):
+        a, b = handle_ref(self), handle_ref(other)
+        if a is None or b is None:
+            return self is other
+        return a == b
+
+    def __hash__(self):
+        ref = handle_ref(self)
+        return hash(ref) if ref is not None else id(self)
 
 
 class BamlStream(_Placeholder):
@@ -1586,13 +1599,28 @@ class HandleRef:
     worker after `baml_lib_call` returns): a close meanwhile takes effect
     when the last call that sent it has ended."""
 
-    __slots__ = ("id", "state", "pins", "closed", "__weakref__")
+    __slots__ = ("id", "state", "load", "pins", "closed", "__weakref__")
 
     def __init__(self, hid, state):
         self.id = hid
         self.state = state
+        # The load the handle belongs to: kept after a close, for equality.
+        self.load = state
         self.pins = 0
         self.closed = False
+
+    # One BAML object is one reference: while the host holds it, every
+    # crossing of the object carries the same id, and the library counts
+    # each one (each received reference gives one count back when it is
+    # closed or collected). Two references are equal exactly when they come
+    # from the same load and carry the same id; they hash by the id.
+    def __eq__(self, other):
+        if not isinstance(other, HandleRef):
+            return NotImplemented
+        return self.id == other.id and self.load is other.load
+
+    def __hash__(self):
+        return hash(self.id)
 
     def close(self):
         with _pin_lock:
@@ -1731,6 +1759,14 @@ class NativeHandle:
         self.kind = kind  # tag 12's kind: 1 a future, 2 an object
         self._baml_handle = HandleRef(hid, _state)
 
+    def __eq__(self, other):
+        if not isinstance(other, NativeHandle):
+            return NotImplemented
+        return self._baml_handle == other._baml_handle
+
+    def __hash__(self):
+        return hash(self._baml_handle)
+
     def __repr__(self):
         return f"<{self.class_name}>"
 
@@ -1835,6 +1871,15 @@ class NativeClosure:
     def __init__(self, spec, hid):
         self._spec = spec
         self._ref = HandleRef(hid, _state)
+
+    # The same function value of the library (the same load and id).
+    def __eq__(self, other):
+        if not isinstance(other, NativeClosure):
+            return NotImplemented
+        return self._ref == other._ref
+
+    def __hash__(self):
+        return hash(self._ref)
 
     def _encode(self, args, kwargs):
         names = self._spec.names

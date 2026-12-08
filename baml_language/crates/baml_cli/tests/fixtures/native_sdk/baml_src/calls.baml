@@ -105,6 +105,15 @@ function token_fired(t: baml.spawn.CancelToken) -> bool throws never {
   t.is_cancelled()
 }
 
+// The token it was given: one BAML object is one reference on the host.
+function same_token(t: baml.spawn.CancelToken) -> baml.spawn.CancelToken throws never {
+  t
+}
+
+function tokens_twice(t: baml.spawn.CancelToken) -> baml.spawn.CancelToken[] throws never {
+  [t, t]
+}
+
 class Counter {
   n int
 

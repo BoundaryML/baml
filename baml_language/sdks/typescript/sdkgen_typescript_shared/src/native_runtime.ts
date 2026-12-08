@@ -2747,6 +2747,10 @@ function describeThrown(value: unknown): string {
 class HandleRef {
   pins = 0;
   closed = false;
+  /** How many times the host received this handle into this object: the
+   * library counts each crossing of one BAML object (always the same id
+   * while the host holds it), and gets one count back per crossing. */
+  counts = 1;
   constructor(
     readonly id: bigint,
     readonly st: State,
@@ -2761,7 +2765,11 @@ class HandleRef {
   private free(): void {
     if (this.freed) return;
     this.freed = true;
-    if (this.st === state && this.st.broken === null) this.st.lib.release(this.id);
+    const live = liveHandles.get(this.st);
+    if (live !== undefined && live.get(this.id)?.deref() === undefined) live.delete(this.id);
+    if (this.st === state && this.st.broken === null) {
+      for (let i = 0; i < this.counts; i++) this.st.lib.release(this.id);
+    }
   }
 
   unpin(): void {
@@ -2788,16 +2796,38 @@ const owners = new WeakMap<object, HandleRef>();
 const closureSpecs = new WeakMap<object, FnSpec>();
 const finalizer = new FinalizationRegistry<HandleRef>((ref) => ref.close());
 
+/** Per load, handle id -> the object that owns it: one BAML object is one
+ * reference on the host, so a second crossing of an object the host still
+ * holds gives back the same JS object (`same(h) === h`). */
+const liveHandles = new WeakMap<State, Map<bigint, WeakRef<object>>>();
+
 function own_(o: object, id: bigint): void {
   const ref = new HandleRef(id, state!);
   owners.set(o, ref);
   finalizer.register(o, ref, ref);
+  let live = liveHandles.get(state!);
+  if (live === undefined) liveHandles.set(state!, (live = new Map()));
+  live.set(id, new WeakRef(o));
+}
+
+/** The object of this load that owns handle `id`, when the host still
+ * holds it (not released): it takes one more count, given back with the
+ * others when it is released or collected. */
+function liveOwner(id: bigint): any {
+  const o = state === null ? undefined : liveHandles.get(state)?.get(id)?.deref();
+  if (o === undefined) return undefined;
+  const ref = owners.get(o);
+  if (ref === undefined || ref.closed) return undefined;
+  ref.counts += 1;
+  return o;
 }
 
 /** An instance of the generated class `cls` that owns handle `id`: an opaque
  * class (files, sockets, cancel tokens), or a class with a private field,
  * whose fields the library does not give (only the handle crosses). */
 export function handleObj(cls: any, id: bigint): unknown {
+  const same = liveOwner(id);
+  if (same !== undefined) return same;
   let o: any;
   if (cls.prototype instanceof BamlReference) o = new cls(HANDLE);
   else if (registry.handleWithMethods.has(cls)) o = new cls({});
@@ -2912,6 +2942,8 @@ export function encFn(v: unknown, w: Writer, spec: FnSpec): void {
  * position; a trailing object carries `$baml`. Its handle is released when
  * the function is collected. */
 export function closure(spec: FnSpec, id: bigint): (...args: unknown[]) => Promise<unknown> {
+  const same = liveOwner(id);
+  if (same !== undefined) return same;
   const call = (args: unknown[], asynchronous: boolean): any => {
     const n = spec.names.length;
     if (args.length > n + 1) {
@@ -3068,6 +3100,8 @@ function hostValueOfToken(token: bigint): HostValue {
 hooks.handleObj = handleObj;
 hooks.handleId = (v) => (v !== null && (typeof v === "object" || typeof v === "function") ? owners.get(v as object)?.live("this value") : undefined);
 hooks.untypedHandle = (id, kind) => {
+  const same = liveOwner(id);
+  if (same !== undefined) return same;
   const o = new NativeHandle(kind);
   own_(o, id);
   return o;

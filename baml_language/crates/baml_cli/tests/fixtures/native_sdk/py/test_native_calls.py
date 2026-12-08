@@ -894,3 +894,36 @@ def test_a_generic_result_typed_by_an_unpinned_projection():
     assert s.take_any_sync(CountSource(n=3)) == 3
     assert asyncio.run(s.take_any(TextSource(text="yo"))) == "yo"
     assert asyncio.run(s.take_any(CountSource(n=4))) == 4
+
+
+# -- identity ------------------------------------------------------------------------
+
+
+def test_one_baml_object_is_one_reference():
+    # The same object crosses with the same handle id while the host holds
+    # it: references to it are equal (same load, same id) and hash alike.
+    t = s.new_token_sync()
+    assert s.same_token_sync(t) == t
+    assert hash(s.same_token_sync(t)) == hash(t)
+    assert s.new_token_sync() != t
+    a, b = s.tokens_twice_sync(t)
+    assert a == b == t
+    assert {t: 1}[s.same_token_sync(t)] == 1
+
+
+def test_receiving_one_object_many_times_balances_the_library_count():
+    # Each received reference is one count; each gives one back when it is
+    # collected or released: the library's handles go back to where they were.
+    gc.collect()
+    base = stats()["handles"]
+    t = s.new_token_sync()
+    got = [s.same_token_sync(t) for _ in range(2000)]
+    got += [x for _ in range(500) for x in s.tokens_twice_sync(t)]
+    assert all(g == t for g in got)
+    assert stats()["handles"] == base + 1
+    release(got[0])
+    del got
+    gc.collect()
+    assert stats()["handles"] == base + 1
+    release(t)
+    assert until(lambda: stats()["handles"] == base)
