@@ -381,7 +381,9 @@ function describedEntry(st: State, fqn: string): any {
   let e: any;
   for (const f of st.describe.functions) {
     const mo = f.method_of;
-    if (mo !== null && mo !== undefined) {
+    // A method of an interface implementation is found by its export name
+    // (`<Dog as Animal>.speak`); its class's own `speak` has the short one.
+    if (mo !== null && mo !== undefined && f.interface === undefined) {
       if (st.describe.types[mo]?.qualified_name === clsQn && String(f.name).split(".").pop() === meth) {
         e = f;
         break;
@@ -1173,7 +1175,9 @@ function genericEntry(st: State, dname: string): any {
   const meth = dname.slice(dot + 1);
   for (const f of st.describe.functions) {
     const mo = f.method_of;
-    if (mo !== null && mo !== undefined) {
+    // A method of an interface implementation is found by its export name
+    // (`<Dog as Animal>.speak`); its class's own `speak` has the short one.
+    if (mo !== null && mo !== undefined && f.interface === undefined) {
       if (st.describe.types[mo]?.qualified_name === clsQn && String(f.name).split(".").pop() === meth) {
         e = f;
         break;
@@ -1520,6 +1524,29 @@ const ABORTED = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "aborted"
 
 /** Checks a call's options object and reads its `$baml` controls once. Runs
  * before the arguments are encoded. */
+/** The key `upcast` looks a view up by: the interface token's FQN, then its
+ * arguments as BAML writes them (`"user.Into string"`). */
+export function viewKey(iface: unknown, args: readonly string[]): string {
+  const fqn = iface !== null && typeof iface === "object" ? (iface as { __baml_interface_fqn__?: unknown }).__baml_interface_fqn__ : undefined;
+  if (typeof fqn !== "string") {
+    throw new TypeError(`upcast() takes a BAML interface token, not ${String(iface)}`);
+  }
+  for (const a of args) {
+    if (typeof a !== "string") throw new TypeError(`upcast(): an interface argument is BAML type text ("string"), not ${String(a)}`);
+  }
+  return [fqn, ...args].join(" ");
+}
+
+/** `upcast` to an interface the class does not implement. */
+export function notImplemented(self: object, iface: { readonly __baml_interface_fqn__: string }, args: readonly string[], offered: readonly string[]): never {
+  const show = (key: string): string => {
+    const [fqn, ...a] = key.split(" ");
+    return a.length > 0 ? `${fqn}<${a.join(", ")}>` : fqn!;
+  };
+  const given = show(viewKey(iface, args));
+  throw new TypeError(`${self.constructor.name} does not implement ${given} (it implements ${offered.map(show).join(", ")})`);
+}
+
 export function controls(opts: unknown, keys: readonly string[], fqn: string): Controls | null {
   if (opts === undefined) return null;
   // `null` is not an options object, as today.
@@ -1706,8 +1733,11 @@ export class State {
       // class in the method's name (the bare class name drops the
       // namespace: `Greeter.create` for `methods_on_classes.Greeter`). The
       // Python runtime matches the same way.
+      // A method of an interface implementation is matched by its export
+      // name (`<Dog as Animal>.speak`): its class's own `speak` has the
+      // short one.
       const owner = f.method_of;
-      const t = owner !== null && owner !== undefined ? this.describe.types[owner] : undefined;
+      const t = owner !== null && owner !== undefined && f.interface === undefined ? this.describe.types[owner] : undefined;
       if (t !== undefined) funcs.set(`${t.qualified_name}.${String(f.name).split(".").pop()}`, f);
       else funcs.set(f.name, f);
       this.throwsByFid.set(f.id, f.throws);

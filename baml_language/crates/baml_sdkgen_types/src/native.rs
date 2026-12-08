@@ -185,6 +185,14 @@ pub enum FnKind {
     Instance(Name),
 }
 
+/// A method of an interface implementation, as the plan files it: the
+/// library's export name and the plan's key.
+#[derive(Clone, Copy)]
+struct Export<'a> {
+    describe: &'a str,
+    fqn: &'a str,
+}
+
 /// One union: its members, flattened (never a union, an optional or
 /// `null`), in source order, and each member's number on the wire.
 #[derive(Clone, Debug)]
@@ -314,6 +322,26 @@ impl NativePlan {
     /// Builds the plan for every function of `pool`, for a runtime with
     /// the capabilities `caps`.
     pub fn build(pool: &SymbolPool, caps: NativeCaps) -> Self {
+        Self::build_with_exports(pool, caps, &[])
+    }
+
+    /// [`Self::build`], with the methods of interface implementations
+    /// (`exported`, from [`crate::exported_methods`]): each under its view
+    /// key ([`crate::ExportedMethod::fqn`]), and a plain one also under the
+    /// class's own method key (`<class>.<method>`), `pool` having it among
+    /// the class's methods ([`crate::with_plain_methods`]). Both call the
+    /// library's `<Class as Interface>.method`, also for a class of another
+    /// package (the library exports every implementation in the program).
+    pub fn build_with_exports(
+        pool: &SymbolPool,
+        caps: NativeCaps,
+        exported: &[crate::ExportedMethod],
+    ) -> Self {
+        let plain: HashMap<String, &crate::ExportedMethod> = exported
+            .iter()
+            .filter(|e| e.access == crate::MethodAccess::Plain)
+            .map(|e| (format!("{}.{}", e.class, e.function.name), e))
+            .collect();
         let mut b = Builder {
             pool,
             plan: NativePlan {
@@ -330,7 +358,7 @@ impl NativePlan {
         for (name, symbol) in entries {
             match symbol {
                 Symbol::Function(f) => {
-                    let result = b.function(name, f, &FnKind::Free);
+                    let result = b.function(name, f, &FnKind::Free, None);
                     b.plan.functions.insert(name.to_string(), result);
                 }
                 Symbol::Class(c) => {
@@ -344,14 +372,31 @@ impl NativePlan {
                                 .map(|m| (m, FnKind::Instance(name.clone()))),
                         );
                     for (m, kind) in kinds {
-                        let result = b.function(name, m, &kind);
-                        b.plan
-                            .functions
-                            .insert(format!("{name}.{}", m.name), result);
+                        let fqn = format!("{name}.{}", m.name);
+                        let export = plain.get(&fqn).map(|e| Export {
+                            describe: &e.describe_name,
+                            fqn: &fqn,
+                        });
+                        let result = b.function(name, m, &kind, export);
+                        b.plan.functions.insert(fqn, result);
                     }
                 }
                 _ => {}
             }
+        }
+        for e in exported {
+            let kind = if e.is_instance {
+                FnKind::Instance(e.class.clone())
+            } else {
+                FnKind::Static(e.class.clone())
+            };
+            let export = Export {
+                describe: &e.describe_name,
+                fqn: &e.fqn,
+            };
+            let f = e.function.projections_unknown();
+            let result = b.function(&e.class, &f, &kind, Some(export));
+            b.plan.functions.insert(e.fqn.clone(), result);
         }
         let mut plan = b.plan;
         plan.assign_decode_shapes();
@@ -828,7 +873,13 @@ fn ambiguous_members(members: &[NTy]) -> Option<&'static str> {
 }
 
 impl Builder<'_> {
-    fn function(&mut self, name: &Name, f: &Function, kind: &FnKind) -> Result<NFunction, String> {
+    fn function(
+        &mut self,
+        name: &Name,
+        f: &Function,
+        kind: &FnKind,
+        export: Option<Export<'_>>,
+    ) -> Result<NFunction, String> {
         let caps = self.plan.caps;
         let method = !matches!(kind, FnKind::Free);
         if method && !caps.methods {
@@ -836,7 +887,7 @@ impl Builder<'_> {
                 "methods are not exported by the native library (free functions only)".into(),
             );
         }
-        if !name.is_local() {
+        if !name.is_local() && export.is_none() {
             return Err(format!(
                 "the native library exports the project's own functions only, not package `{}`",
                 name.package()
@@ -848,9 +899,12 @@ impl Builder<'_> {
         if f.arguments.iter().any(|a| a.injected) {
             return Err("LLM functions do not compile natively yet".into());
         }
-        let describe_name = match kind {
-            FnKind::Free => describe_name(name),
-            FnKind::Static(c) | FnKind::Instance(c) => format!("{}.{}", describe_name(c), f.name),
+        let describe_name = match (kind, &export) {
+            (_, Some(export)) => export.describe.to_string(),
+            (FnKind::Free, None) => describe_name(name),
+            (FnKind::Static(c) | FnKind::Instance(c), None) => {
+                format!("{}.{}", describe_name(c), f.name)
+            }
         };
         let class_generic = match kind {
             FnKind::Free => false,
@@ -859,8 +913,9 @@ impl Builder<'_> {
             }
         };
         if !f.generic_params.is_empty() || (class_generic && matches!(kind, FnKind::Instance(_))) {
-            let fqn = match kind {
-                FnKind::Free => name.to_string(),
+            let fqn = match (kind, &export) {
+                (_, Some(export)) => export.fqn.to_string(),
+                (FnKind::Free, None) => name.to_string(),
                 _ => format!("{name}.{}", f.name),
             };
             self.plan.generic.insert(fqn, describe_name);

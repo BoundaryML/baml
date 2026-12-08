@@ -865,6 +865,7 @@ fn render_class_ts(
     for m in &c.instance_methods {
         render_method_binding_ts(out, m, &c.generic_params, ctx, state, native);
     }
+    render_views_ts(out, c, ctx, state, native);
 
     out.push_str("}\n");
 }
@@ -972,6 +973,113 @@ fn binding_surface<'a>(
     (surface_names, tys, defaults, ret)
 }
 
+/// The surface type of a method binding (`(name: string, $opts?) =>
+/// Promise<string>`).
+fn method_sig(
+    m: &TypeScriptMethodBinding,
+    class_generics: &[String],
+    ctx: &TranslateCtx,
+    state: &mut RenderState,
+) -> String {
+    let (names, tys, defaults, ret) = binding_surface(m, ctx, state);
+    let is_async = m.mode == SyncAsync::Async;
+    let sig_generics = method_sig_generics(m, class_generics);
+    if !m.generic_params.is_empty() {
+        state.uses_baml_type = true;
+    }
+    fn_type_sig(
+        &sig_generics,
+        &m.generic_params,
+        &names,
+        &tys,
+        &defaults,
+        &ret.expr,
+        is_async,
+    )
+}
+
+/// The class's `upcast`: one overload per plain interface it implements
+/// (a generic interface's takes its arguments as BAML writes them:
+/// `num.upcast(Into, "string")`), returning an object with every method of
+/// that implementation, called on this instance.
+fn render_views_ts(
+    out: &mut String,
+    c: &TypeScriptClass,
+    ctx: &TranslateCtx,
+    state: &mut RenderState,
+    native: Option<&crate::native::NativeCtx>,
+) {
+    if c.views.is_empty() {
+        return;
+    }
+    let mut bodies = Vec::new();
+    for v in &c.views {
+        let token = translate_ty(
+            &baml_sdkgen_types::Ty::Class(v.interface.clone(), Vec::new().into()),
+            ctx,
+        );
+        state.merge(&token);
+        let mut fields = Vec::new();
+        let mut entries = String::new();
+        for m in &v.instance_methods {
+            fields.push(format!(
+                "readonly {}: {}",
+                m.name,
+                method_sig(m, &c.generic_params, ctx, state)
+            ));
+            // The binding as a class field (`  name = <expr>;`), as an
+            // object-literal entry: arrow functions keep `this`, the instance.
+            let mut field = String::new();
+            render_method_binding_ts(&mut field, m, &c.generic_params, ctx, state, native);
+            for line in field.lines() {
+                let line = line.strip_prefix("  ").unwrap_or(line);
+                match line.split_once(" = ") {
+                    Some((name, rhs)) if !name.contains(' ') || name.starts_with("static ") => {
+                        let rhs = rhs.strip_suffix(';').unwrap_or(rhs);
+                        let _ = writeln!(entries, "        {name}: {rhs},");
+                    }
+                    _ => {
+                        let _ = writeln!(entries, "        {line}");
+                    }
+                }
+            }
+        }
+        let ty = format!("{{ {} }}", fields.join("; "));
+        let mut args = String::new();
+        for (i, a) in v.args.iter().enumerate() {
+            let _ = write!(args, ", arg{i}: {}", crate::ts_string(a));
+        }
+        let _ = writeln!(
+            out,
+            "  /** This object through `{}` (BAML's `upcast<{}>()`). */\n  upcast(iface: typeof {}{args}): {ty};",
+            v.interface_text, v.interface_text, token.expr
+        );
+        bodies.push((v, entries));
+    }
+    out.push_str(
+        "  upcast(iface: { readonly __baml_interface_fqn__: string }, ...args: string[]): object {\n    switch ($rt.viewKey(iface, args)) {\n",
+    );
+    let mut keys = Vec::new();
+    for (v, entries) in bodies {
+        let key = std::iter::once(v.interface_key.clone())
+            .chain(v.args.iter().cloned())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let _ = writeln!(
+            out,
+            "      case {}:\n        return {{\n{entries}        }};",
+            crate::ts_string(&key)
+        );
+        keys.push(crate::ts_string(&key));
+    }
+    let _ = writeln!(
+        out,
+        "    }}\n    return $rt.notImplemented(this, iface, args, [{}]);\n  }}",
+        keys.join(", ")
+    );
+    state.uses_native_call = true;
+}
+
 fn render_method_binding_ts(
     out: &mut String,
     m: &TypeScriptMethodBinding,
@@ -981,21 +1089,7 @@ fn render_method_binding_ts(
     native: Option<&crate::native::NativeCtx>,
 ) {
     write_doc_with_raises(out, m.docstring.as_deref(), &m.raises_names);
-    let (names, tys, defaults, ret) = binding_surface(m, ctx, state);
-    let is_async = m.mode == SyncAsync::Async;
-    let sig_generics = method_sig_generics(m, class_generics);
-    if !m.generic_params.is_empty() {
-        state.uses_baml_type = true;
-    }
-    let sig = fn_type_sig(
-        &sig_generics,
-        &m.generic_params,
-        &names,
-        &tys,
-        &defaults,
-        &ret.expr,
-        is_async,
-    );
+    let sig = method_sig(m, class_generics, ctx, state);
     let required_params = m.runtime_required_names();
     let optional_params = m.optional_names();
     let required_params_lit = param_names_literal(&required_params);
@@ -1353,6 +1447,7 @@ mod tests {
                 .collect(),
             static_methods: Vec::new(),
             instance_methods: Vec::new(),
+            views: Vec::new(),
         })
     }
 

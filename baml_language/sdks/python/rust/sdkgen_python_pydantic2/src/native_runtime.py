@@ -25,6 +25,7 @@ import contextvars
 import ctypes
 import enum
 import functools
+import inspect
 import json
 import logging
 import os
@@ -959,7 +960,7 @@ def _described_entry(st, fqn):
     cls_qn, _, meth = fqn.rpartition(".")
     for f in st.describe["functions"]:
         mo = f.get("method_of")
-        if mo is not None and mo < len(st.types):
+        if mo is not None and mo < len(st.types) and "interface" not in f:
             if st.types[mo]["qualified_name"] == cls_qn and f["name"].rpartition(".")[2] == meth:
                 e = f
                 break
@@ -1036,7 +1037,7 @@ def _generic_entry(st, dname, instance):
     cls_qn, _, meth = dname.rpartition(".")
     for f in st.describe["functions"]:
         mo = f.get("method_of")
-        if mo is not None and mo < len(st.types):
+        if mo is not None and mo < len(st.types) and "interface" not in f:
             if st.types[mo]["qualified_name"] == cls_qn and f["name"].rpartition(".")[2] == meth:
                 e = f
                 break
@@ -2517,8 +2518,13 @@ class _State:
             # names it `<class>.<method>` with the class's bare name, which
             # leaves out the namespace (`Greeter.create` for
             # `methods_on_classes.Greeter`).
+            # A method of an interface implementation is matched by its export
+            # name (`<Dog as Animal>.speak`): its class's own `speak` has the
+            # short one.
             owner = f.get("method_of")
-            if owner is not None and owner < len(self.types):
+            if "interface" in f:
+                funcs[f["name"]] = f
+            elif owner is not None and owner < len(self.types):
                 funcs[self.types[owner]["qualified_name"] + "." + f["name"].rpartition(".")[2]] = f
             else:
                 funcs[f["name"]] = f
@@ -4698,6 +4704,67 @@ def method(fi, mode, fqn, names, npos, instance, py_name, pnames=(), encoders=()
     bound.__name__ = py_name
     bound.__qualname__ = py_name
     return bound
+
+
+class View:
+    """An object seen through one interface its class implements, as
+    `obj.upcast(Interface)` returns it (BAML's `obj.upcast<Interface>()`):
+    each method of that implementation, called on the object."""
+
+    __slots__ = ("_baml_target",)
+
+    def __init__(self, target):
+        object.__setattr__(self, "_baml_target", target)
+
+    def __repr__(self):
+        return f"<{type(self).__doc__ or 'view'} of {self._baml_target!r}>"
+
+    def __eq__(self, other):
+        return type(self) is type(other) and self._baml_target == other._baml_target
+
+    def __hash__(self):
+        return hash((type(self), id(self._baml_target)))
+
+
+def on_target(bound):
+    """A view's method: `bound` (a method binding taking the instance
+    first) called with the instance the view holds."""
+    if inspect.iscoroutinefunction(bound):
+
+        async def method(view, *args, **kwargs):
+            return await bound(view._baml_target, *args, **kwargs)
+
+    else:
+
+        def method(view, *args, **kwargs):
+            return bound(view._baml_target, *args, **kwargs)
+
+    method.__name__ = bound.__name__
+    method.__qualname__ = bound.__qualname__
+    return method
+
+
+# A Python type as BAML writes it, for a generic interface's arguments
+# given as types (`Into[str]`) rather than as BAML text (`Into["string"]`).
+_UPCAST_TYPE_TEXT = {str: "string", int: "int", float: "float", bool: "bool", bytes: "uint8array", type(None): "null"}
+
+
+def upcast(obj, interface, views):
+    """`obj` through `interface` (a BAML interface token, a generic one
+    subscripted with its arguments: `Into["string"]` or `Into[str]`):
+    `views` maps (token FQN, argument texts) to the view class."""
+    origin = typing.get_origin(interface) or interface
+    fqn = getattr(origin, "__baml_interface_fqn__", None)
+    if fqn is None:
+        raise TypeError(f"upcast() takes a BAML interface, not {interface!r}")
+    args = typing.get_args(interface)
+    texts = tuple(a if isinstance(a, str) else _UPCAST_TYPE_TEXT.get(a, getattr(a, "__name__", repr(a))) for a in args)
+    view = views.get((fqn, texts))
+    if view is None:
+        given = fqn + (f"<{', '.join(texts)}>" if texts else "")
+        offered = ", ".join(f + (f"<{', '.join(a)}>" if a else "") for f, a in views)
+        raise TypeError(f"{type(obj).__name__} does not implement {given} (it implements {offered})")
+    return view(obj)
 
 
 def _codecs():

@@ -20,7 +20,7 @@ use baml_sdkgen_types::{
 
 use crate::{
     emit::{
-        class::{PyClass, PyClassBody, PyClassProperty},
+        class::{PyClass, PyClassBody, PyClassProperty, PyView},
         enum_::{PyEnum, PyEnumVariant},
         function::{PyFunction, PyOverload, SyncAsync},
         method::{MethodKind, OptionalArg, PyMethodBinding, RequiredArg},
@@ -144,6 +144,7 @@ pub(crate) fn build_emitted(
                         )
                     })
                     .collect();
+                let views = expand_views(key, &bare, names);
                 out.push((
                     leaf,
                     EmittedSymbol::Class(PyClass {
@@ -156,6 +157,7 @@ pub(crate) fn build_emitted(
                         body,
                         static_methods,
                         instance_methods,
+                        views,
                     }),
                     sort_key,
                 ));
@@ -351,6 +353,68 @@ fn collect_raises_names(
         walk(ty, names, &mut out);
     }
     out
+}
+
+/// The class `key` through each interface it implements (native back end
+/// only: `names` carries the implementations then), one view per
+/// implementation, in the order of their export keys.
+fn expand_views(key: &Name, class_py_name: &str, names: &PythonNames) -> Vec<PyView> {
+    let mut groups: Vec<(String, Vec<&baml_sdkgen_types::ExportedMethod>)> = Vec::new();
+    for method in names.interface_methods(key) {
+        let text = method.interface_text();
+        match groups.iter_mut().find(|(t, _)| *t == text) {
+            Some((_, list)) => list.push(method),
+            None => groups.push((text, vec![method])),
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(text, methods)| {
+            let first = methods[0];
+            let root = format!("{key}.<as {text}>");
+            let (instance, statics): (Vec<_>, Vec<_>) = methods.iter().partition(|m| m.is_instance);
+            let functions = |list: &[&&baml_sdkgen_types::ExportedMethod]| -> Vec<_> {
+                list.iter()
+                    .map(|m| m.function.projections_unknown())
+                    .collect()
+            };
+            // `_CyborgAsAnimal`, `_NumAsIntoString`: the interface's own name
+            // and its arguments.
+            let short = std::iter::once(first.interface.name().as_str().to_string())
+                .chain(first.interface_arg_texts())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let suffix: String = short
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .filter(|part| !part.is_empty())
+                .map(|part| {
+                    let mut chars = part.chars();
+                    chars.next().map_or_else(String::new, |c| {
+                        c.to_ascii_uppercase().to_string() + chars.as_str()
+                    })
+                })
+                .collect();
+            PyView {
+                py_name: format!("_{class_py_name}As{suffix}"),
+                interface: first.interface.clone(),
+                interface_key: first.interface.render_dotted(false),
+                args: first.interface_arg_texts(),
+                interface_text: text,
+                static_methods: expand_methods(
+                    &functions(&statics),
+                    &root,
+                    MethodKind::Static,
+                    names,
+                ),
+                instance_methods: expand_methods(
+                    &functions(&instance),
+                    &root,
+                    MethodKind::Instance,
+                    names,
+                ),
+            }
+        })
+        .collect()
 }
 
 /// Emit sync and async bindings for source-declared methods.

@@ -121,6 +121,9 @@ pub(crate) struct PythonNames {
     /// per implementation (the `.pyi` overloads). Read from the pool before
     /// its projections are erased.
     projection_instances: HashMap<Name, Vec<baml_sdkgen_types::ProjectionInstance>>,
+    /// Per class, the methods of its interface implementations (native back
+    /// end only), for its views.
+    interface_methods: HashMap<Name, Vec<baml_sdkgen_types::ExportedMethod>>,
 }
 
 /// Names the native back end's generated code binds in a leaf (module
@@ -188,6 +191,7 @@ impl PythonNames {
             generic_names: HashMap::new(),
             renames: Vec::new(),
             projection_instances: HashMap::new(),
+            interface_methods: HashMap::new(),
             class_crossings: pool
                 .iter()
                 .filter_map(|(name, symbol)| match symbol {
@@ -317,6 +321,23 @@ impl PythonNames {
                 _ => None,
             })
             .collect();
+    }
+
+    /// The methods of `class`'s interface implementations, empty unless
+    /// the native back end set them.
+    pub(crate) fn interface_methods(&self, class: &Name) -> &[baml_sdkgen_types::ExportedMethod] {
+        self.interface_methods.get(class).map_or(&[], Vec::as_slice)
+    }
+
+    /// Record the methods of interface implementations, by class.
+    pub(crate) fn set_interface_methods(&mut self, exported: &[baml_sdkgen_types::ExportedMethod]) {
+        self.interface_methods.clear();
+        for method in exported {
+            self.interface_methods
+                .entry(method.class.clone())
+                .or_default()
+                .push(method.clone());
+        }
     }
 
     pub(crate) fn generic<'a>(&'a self, owner: &str, raw: &str) -> std::borrow::Cow<'a, str> {

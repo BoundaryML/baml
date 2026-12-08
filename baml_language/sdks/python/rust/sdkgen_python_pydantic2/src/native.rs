@@ -60,6 +60,9 @@ pub(crate) struct NativeCtx {
     enum_index: HashMap<Name, usize>,
     /// FQN of every function and method → whether it is the project's own.
     local: HashMap<String, bool>,
+    /// FQNs of the methods of interface implementations (any package): the
+    /// runtime gives their own reason when one cannot run.
+    exported: std::collections::HashSet<String>,
     /// Every function type a supported function takes or returns whole,
     /// and every site of it (describe name, parameter index or `None` for
     /// the result).
@@ -326,9 +329,9 @@ const CODECS_MODULE_NAMES: &[&str] = &[
 ];
 
 impl NativeCtx {
-    pub(crate) fn build(pool: &SymbolPool) -> Self {
+    pub(crate) fn build(pool: &SymbolPool, exported: &[baml_sdkgen_types::ExportedMethod]) -> Self {
         // Python implements everything the library has.
-        let plan = NativePlan::build(pool, NativeCaps::ALL);
+        let plan = NativePlan::build_with_exports(pool, NativeCaps::ALL, exported);
         let mut functions = Vec::new();
         let mut function_index = BTreeMap::new();
         let mut local = HashMap::new();
@@ -340,6 +343,19 @@ impl NativeCtx {
                 }
             }
         }
+        for method in exported {
+            local.insert(method.fqn.clone(), method.class.is_local());
+        }
+        let exported_fqns = exported
+            .iter()
+            .map(|m| m.fqn.clone())
+            .chain(
+                exported
+                    .iter()
+                    .filter(|m| m.access == baml_sdkgen_types::MethodAccess::Plain)
+                    .map(|m| format!("{}.{}", m.class, m.function.name)),
+            )
+            .collect();
         // Free functions and methods, by FQN (methods as `<class>.<name>`).
         for (fqn, f) in &plan.functions {
             if let Ok(f) = f {
@@ -389,6 +405,7 @@ impl NativeCtx {
             plan,
             function_index,
             functions,
+            exported: exported_fqns,
             class_index,
             enum_index,
             local,
@@ -1024,7 +1041,7 @@ pub(crate) fn render_codecs(
     // Other packages' functions all have the same reason, which the runtime
     // gives without a table.
     for (fqn, reason) in plan.unsupported() {
-        if ctx.local.get(fqn).copied().unwrap_or(false) {
+        if ctx.local.get(fqn).copied().unwrap_or(false) || ctx.exported.contains(fqn) {
             writeln!(out, "    {}: {},", py_string(fqn), py_string(reason)).unwrap();
         }
     }

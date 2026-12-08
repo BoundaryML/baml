@@ -114,6 +114,13 @@ impl LeafBody {
         })
     }
 
+    /// True when a class here has interface views (`upcast`).
+    pub(crate) fn has_views(&self) -> bool {
+        self.symbols
+            .iter()
+            .any(|(s, _)| matches!(s, EmittedSymbol::Class(c) if !c.views.is_empty()))
+    }
+
     /// True when an opaque class here needs the
     /// `from baml_bridge import BamlOpaque as _BamlOpaque` line.
     pub(crate) fn needs_baml_opaque(&self) -> bool {
@@ -151,7 +158,7 @@ impl LeafBody {
                             || m.optional_args.iter().any(|arg| ty_uses_handle(&arg.ty))
                             || ty_uses_handle(&m.return_ty)
                     })
-                    || c.instance_methods.iter().any(|m| {
+                    || c.instance_methods.iter().chain(c.view_methods()).any(|m| {
                         m.required_args.iter().any(|arg| ty_uses_handle(&arg.ty))
                             || m.optional_args.iter().any(|arg| ty_uses_handle(&arg.ty))
                             || ty_uses_handle(&m.return_ty)
@@ -253,7 +260,12 @@ impl LeafBody {
                         let base = format!("_{}__{}", c.py_name, prop.name);
                         found.collect(&prop.ty, Host, &base);
                     }
-                    for m in c.static_methods.iter().chain(&c.instance_methods) {
+                    for m in c
+                        .static_methods
+                        .iter()
+                        .chain(&c.instance_methods)
+                        .chain(c.view_methods())
+                    {
                         // The projected method binding is already a valid,
                         // collision-free Python identifier.
                         let owner = &m.py_name;
@@ -316,6 +328,9 @@ impl LeafBody {
                     for prop in c.properties() {
                         collect_root_imports(&prop.ty, current, &mut acc, self.names.as_deref());
                     }
+                    for ty in c.view_interface_tys() {
+                        collect_root_imports(&ty, current, &mut acc, self.names.as_deref());
+                    }
                     for m in &c.static_methods {
                         for arg in &m.required_args {
                             collect_root_imports(&arg.ty, current, &mut acc, self.names.as_deref());
@@ -330,7 +345,7 @@ impl LeafBody {
                             self.names.as_deref(),
                         );
                     }
-                    for m in &c.instance_methods {
+                    for m in c.instance_methods.iter().chain(c.view_methods()) {
                         for arg in &m.required_args {
                             collect_root_imports(&arg.ty, current, &mut acc, self.names.as_deref());
                         }
@@ -382,6 +397,9 @@ impl LeafBody {
                     for prop in c.properties() {
                         collect_root_imports(&prop.ty, current, &mut acc, self.names.as_deref());
                     }
+                    for ty in c.view_interface_tys() {
+                        collect_root_imports(&ty, current, &mut acc, self.names.as_deref());
+                    }
                 }
                 EmittedSymbol::TypeAlias(a) => {
                     collect_root_imports(&a.resolves_to, current, &mut acc, self.names.as_deref());
@@ -411,6 +429,9 @@ impl LeafBody {
                     for prop in c.properties() {
                         collect_root_imports(&prop.ty, current, &mut acc, self.names.as_deref());
                     }
+                    for ty in c.view_interface_tys() {
+                        collect_root_imports(&ty, current, &mut acc, self.names.as_deref());
+                    }
                     for m in &c.static_methods {
                         for arg in &m.required_args {
                             collect_root_imports(&arg.ty, current, &mut acc, self.names.as_deref());
@@ -425,7 +446,7 @@ impl LeafBody {
                             self.names.as_deref(),
                         );
                     }
-                    for m in &c.instance_methods {
+                    for m in c.instance_methods.iter().chain(c.view_methods()) {
                         for arg in &m.required_args {
                             collect_root_imports(&arg.ty, current, &mut acc, self.names.as_deref());
                         }
@@ -475,6 +496,7 @@ impl LeafBody {
                 .static_methods
                 .iter()
                 .chain(&c.instance_methods)
+                .chain(c.view_methods())
                 .any(|m| !m.optional_args.is_empty()),
             EmittedSymbol::Enum(_) | EmittedSymbol::TypeAlias(_) => false,
         })
@@ -490,7 +512,12 @@ impl LeafBody {
                     for n in &c.generic_params {
                         set.insert(n.clone());
                     }
-                    for m in c.static_methods.iter().chain(&c.instance_methods) {
+                    for m in c
+                        .static_methods
+                        .iter()
+                        .chain(&c.instance_methods)
+                        .chain(c.view_methods())
+                    {
                         for n in &m.generic_params {
                             set.insert(n.clone());
                         }
@@ -1366,6 +1393,97 @@ fn build_method_line_views(
     out
 }
 
+/// The class's `upcast` (appended to the class body `out` ends with) and
+/// its view classes, each holding every method of one interface
+/// implementation bound to the instance (`cyborg.upcast(Animal).speak()`).
+fn render_views_py(
+    out: &mut String,
+    c: &crate::emit::class::PyClass,
+    native: Option<&crate::native::NativeCtx>,
+) {
+    if c.views.is_empty() {
+        return;
+    }
+    let _ = write!(
+        out,
+        "\n    def upcast(self, interface):\n        \"\"\"This object through `interface`, one of the interfaces its class\n        implements (BAML's `upcast<Interface>()`); a generic interface with its\n        arguments as BAML writes them: `Into[\"string\"]`.\"\"\"\n        return _baml_rt.upcast(self, interface, {{\n"
+    );
+    for v in &c.views {
+        let mut args = String::new();
+        for a in &v.args {
+            let _ = write!(args, "{}, ", py_string(a));
+        }
+        let _ = writeln!(
+            out,
+            "            ({}, ({args})): {},",
+            py_string(&v.interface_key),
+            v.py_name
+        );
+    }
+    out.push_str("        })\n");
+    for v in &c.views {
+        let _ = write!(
+            out,
+            "\n\nclass {}(_baml_rt.View):\n    \"\"\"`{}` through `{}`.\"\"\"\n    __slots__ = ()\n",
+            v.py_name, c.py_name, v.interface_text
+        );
+        for m in build_method_line_views(&v.static_methods, &v.py_name, &[], native) {
+            let _ = writeln!(out, "{}", m.line);
+        }
+        for m in build_method_line_views(&v.instance_methods, &v.py_name, &[], native) {
+            // The view is not the receiver: the instance it holds is.
+            let line = match m.line.split_once(" = ") {
+                Some((lhs, rhs)) => format!("{lhs} = _baml_rt.on_target({rhs})"),
+                None => m.line,
+            };
+            let _ = writeln!(out, "{line}");
+        }
+    }
+}
+
+/// The `.pyi` side of [`render_views_py`]: `upcast` overloads per
+/// interface (a generic interface's view is typed `typing.Any`) and the
+/// view classes with their methods' signatures.
+fn render_views_pyi(out: &mut String, c: &crate::emit::class::PyClass, ctx: &TranslateCtx) {
+    use askama::Template;
+    if c.views.is_empty() {
+        return;
+    }
+    let params = if c.generic_params.is_empty() {
+        String::new()
+    } else {
+        format!("[{}]", c.generic_params.join(", "))
+    };
+    for v in c.views.iter().filter(|v| v.args.is_empty()) {
+        let token = translate_ty(&Ty::Class(v.interface.clone(), Vec::new().into()), ctx);
+        let _ = write!(
+            out,
+            "\n    @typing.overload\n    def upcast(self, interface: type[{token}]) -> {}{params}: ...",
+            v.py_name
+        );
+    }
+    out.push_str(
+        "\n    @typing.overload\n    def upcast(self, interface: typing.Any) -> typing.Any: ...\n",
+    );
+    for v in &c.views {
+        let bases = if c.generic_params.is_empty() {
+            "_BamlView".to_string()
+        } else {
+            format!("_BamlView, typing.Generic{params}")
+        };
+        let body = ClassBodyPyi {
+            py_name: v.py_name.clone(),
+            bases,
+            properties: Vec::new(),
+            static_methods: build_method_block_views(&v.static_methods, ctx),
+            instance_methods: build_method_block_views(&v.instance_methods, ctx),
+        }
+        .render()
+        .expect("view class template should always render");
+        let _ = write!(out, "\n\n{body}\n");
+    }
+}
+
 /// Render one symbol into its `.py` source block, including trailing `\n`.
 fn render_symbol(
     s: &EmittedSymbol,
@@ -1449,6 +1567,7 @@ fn render_symbol(
             .render()
             .expect("class_body template should always render");
             out.push('\n');
+            render_views_py(&mut out, c, native);
             out
         }
         EmittedSymbol::Enum(e) => {
@@ -1899,11 +2018,13 @@ pub(crate) fn render_leaf_body(body: &LeafBody, callable_child_names: &BTreeSet<
     if let Some(ctx) = body.native.as_deref()
         && body.symbols.iter().any(|(s, _)| match s {
             EmittedSymbol::Function(f) => ctx.function_index.contains_key(&f.baml_fqn),
-            EmittedSymbol::Class(c) => c
-                .static_methods
-                .iter()
-                .chain(&c.instance_methods)
-                .any(|m| ctx.function_index.contains_key(&m.baml_fqn)),
+            EmittedSymbol::Class(c) => {
+                !c.views.is_empty()
+                    || c.static_methods
+                        .iter()
+                        .chain(&c.instance_methods)
+                        .any(|m| ctx.function_index.contains_key(&m.baml_fqn))
+            }
             _ => false,
         })
     {
@@ -2371,6 +2492,7 @@ fn render_symbol_pyi(
             .render()
             .expect("class_body.pyi template should always render");
             out.push('\n');
+            render_views_pyi(&mut out, c, &class_ctx);
             out
         }
         EmittedSymbol::Enum(e) => {
@@ -2846,6 +2968,10 @@ pub(crate) fn render_leaf_body_pyi(
     if body.needs_baml_pyhandle() || !body.returned_protocols().is_empty() {
         out.push('\n');
         out.push_str("from baml_bridge import BamlPyHandle as _BamlPyHandle\n");
+    }
+    if body.has_views() {
+        out.push('\n');
+        out.push_str("from baml_bridge import View as _BamlView\n");
     }
 
     // Mirror the `.py` re-export so `from baml_sdk.baml import BamlError,

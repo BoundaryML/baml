@@ -7,6 +7,7 @@ pub use baml_type::json_tags;
 mod embedded_bytecode;
 mod errors;
 mod generator_fields;
+mod interface_methods;
 mod naming;
 mod native;
 mod output_writer;
@@ -24,6 +25,7 @@ pub use descriptor::*;
 pub use embedded_bytecode::embedded_bytecode_base64;
 pub use errors::*;
 pub use generator_fields::*;
+pub use interface_methods::*;
 pub use naming::{Candidate, Case, allocate_distinct, allocate_one};
 pub use native::{
     DTy, FnKind, NClass, NEnum, NFn, NFunction, NThrows, NTy, NUnion, NativeCaps, NativePlan,

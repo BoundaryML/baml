@@ -148,14 +148,25 @@ pub fn generate(
 ) -> GeneratedTypeScriptSdk {
     // Only `PreserveCase` is wired up so far.
     let projected = pool;
-    let pool = &baml_sdkgen_types::without_projections(pool);
+    let erased = baml_sdkgen_types::without_projections(pool);
+    // Native back end: the methods of interface implementations, the plain
+    // ones among each class's own methods. The default back end's bridge
+    // does not call them.
+    let exported = if config.backend == Backend::Native {
+        baml_sdkgen_types::exported_methods(projected)
+    } else {
+        Vec::new()
+    };
+    let pool = &baml_sdkgen_types::with_plain_methods(&erased, &exported).0;
     assert!(
         matches!(naming_convention, NamingConvention::PreserveCase),
         "sdkgen_typescript only supports naming_convention = PreserveCase \
          (got {naming_convention})",
     );
     let mut out: HashMap<PathBuf, String> = HashMap::new();
-    let interface_tokens = public_interface_tokens(pool);
+    let mut interface_tokens = public_interface_tokens(pool);
+    // `upcast` takes the token of each interface a class implements.
+    interface_tokens.extend(exported.iter().map(|m| m.interface.clone()));
 
     // Every symbol routes to exactly one leaf. Dedup via `BTreeSet`.
     let mut leaves: BTreeSet<LeafPath> = BTreeSet::new();
@@ -198,9 +209,10 @@ pub fn generate(
     }
 
     // Build the populated-leaf bodies.
-    let triples = build_emitted(pool, Some(projected));
+    let triples = build_emitted(pool, Some(projected), &exported);
     let mut bodies: BTreeMap<LeafPath, LeafBody> = group_and_sort(triples);
-    let native = (config.backend == Backend::Native).then(|| native::NativeCtx::build(pool));
+    let native =
+        (config.backend == Backend::Native).then(|| native::NativeCtx::build(pool, &exported));
     if native.is_some() {
         let root_kids = children.get(&Vec::new()).cloned().unwrap_or_default();
         for body in bodies.values_mut() {

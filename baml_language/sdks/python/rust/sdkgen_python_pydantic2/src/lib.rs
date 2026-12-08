@@ -274,9 +274,19 @@ fn to_source_code_internal(
 ) -> GeneratedPythonSdk {
     let mut out: HashMap<PathBuf, String> = HashMap::new();
     let projected = pool;
-    let pool = &baml_sdkgen_types::without_projections(pool);
+    let erased = baml_sdkgen_types::without_projections(pool);
+    // Native back end: the methods of interface implementations, the plain
+    // ones among each class's own methods. The default back end's bridge
+    // does not call them.
+    let exported = if runtime_payload.is_native() {
+        baml_sdkgen_types::exported_methods(projected)
+    } else {
+        Vec::new()
+    };
+    let pool = &baml_sdkgen_types::with_plain_methods(&erased, &exported).0;
     let mut names = PythonNames::build_for(pool, naming_convention, runtime_payload.is_native());
     names.set_projection_instances(projected);
+    names.set_interface_methods(&exported);
     let names = Rc::new(names);
 
     // Every symbol in the pool routes to exactly one leaf. Dedup via
@@ -285,7 +295,9 @@ fn to_source_code_internal(
     for key in pool.keys() {
         leaves.insert(names.route(key));
     }
-    let interface_tokens = public_interface_tokens(pool);
+    let mut interface_tokens = public_interface_tokens(pool);
+    // `upcast` takes the token of each interface a class implements.
+    interface_tokens.extend(exported.iter().map(|m| m.interface.clone()));
     for name in &interface_tokens {
         leaves.insert(names.route(name));
     }
@@ -336,7 +348,7 @@ fn to_source_code_internal(
     let mut bodies: BTreeMap<LeafPath, LeafBody> = group_and_sort_with_names(triples, &names);
     let native = runtime_payload
         .is_native()
-        .then(|| Rc::new(native::NativeCtx::build(pool)));
+        .then(|| Rc::new(native::NativeCtx::build(pool, &exported)));
     if let Some(ctx) = &native {
         for body in bodies.values_mut() {
             body.native = Some(ctx.clone());

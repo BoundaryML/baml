@@ -20,7 +20,7 @@ use baml_sdkgen_types::{
 
 use crate::{
     emit::{
-        class::{TypeScriptClass, TypeScriptClassProperty},
+        class::{TsView, TypeScriptClass, TypeScriptClassProperty},
         enum_::{TypeScriptEnum, TypeScriptEnumVariant},
         function::{SyncAsync, TsProjection, TsProjectionBranch, TypeScriptFunction},
         method::{MethodKind, OptionalArg, RequiredArg, TypeScriptMethodBinding},
@@ -51,6 +51,7 @@ pub(crate) type SortKey = (String, u32);
 pub(crate) fn build_emitted(
     pool: &SymbolPool,
     projected: Option<&SymbolPool>,
+    exported: &[baml_sdkgen_types::ExportedMethod],
 ) -> Vec<(LeafPath, EmittedSymbol, SortKey)> {
     // Determinism: SymbolPool is a HashMap, so iteration order is
     // nondeterministic. Sort pool entries by Name before the walk.
@@ -113,6 +114,7 @@ pub(crate) fn build_emitted(
                         properties,
                         static_methods,
                         instance_methods,
+                        views: expand_views(key, exported),
                     }),
                     sort_key,
                 ));
@@ -327,6 +329,43 @@ fn collect_raises_names(throws: Option<&baml_sdkgen_types::Ty>) -> Vec<String> {
 /// Fan out source-declared methods (parents and companions) into one
 /// `TypeScriptMethodBinding` per emitted line. Methods are sorted by `(file,
 /// span, name)` so a parent and its companions cluster together.
+/// The class `key` through each interface it implements, one view per
+/// implementation, in the order of their export keys. Static methods of an
+/// implementation are left out of the view (an instance's view has no use
+/// for them).
+fn expand_views(key: &Name, exported: &[baml_sdkgen_types::ExportedMethod]) -> Vec<TsView> {
+    let mut groups: Vec<(String, Vec<&baml_sdkgen_types::ExportedMethod>)> = Vec::new();
+    for method in exported.iter().filter(|m| &m.class == key && m.is_instance) {
+        let text = method.interface_text();
+        match groups.iter_mut().find(|(t, _)| *t == text) {
+            Some((_, list)) => list.push(method),
+            None => groups.push((text, vec![method])),
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(text, methods)| {
+            let first = methods[0];
+            let functions: Vec<_> = methods
+                .iter()
+                .map(|m| m.function.projections_unknown())
+                .collect();
+            TsView {
+                interface: first.interface.clone(),
+                interface_key: first.interface.render_dotted(false),
+                args: first.interface_arg_texts(),
+                instance_methods: expand_methods(
+                    &functions,
+                    &format!("{key}.<as {text}>"),
+                    MethodKind::Instance,
+                    &[],
+                ),
+                interface_text: text,
+            }
+        })
+        .collect()
+}
+
 fn expand_methods(
     methods: &[baml_sdkgen_types::Function],
     class_fqn_root: &str,

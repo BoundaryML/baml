@@ -389,7 +389,10 @@ impl Symbol {
 }
 
 impl Function {
-    fn projections_unknown(&self) -> Function {
+    /// This signature with each projection `unknown`, as
+    /// [`without_projections`] gives it.
+    #[must_use]
+    pub fn projections_unknown(&self) -> Function {
         Function {
             arguments: self
                 .arguments
