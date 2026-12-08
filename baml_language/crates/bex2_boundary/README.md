@@ -78,17 +78,23 @@ A value is written in one of two forms.
 | future | `u64` handle (both directions; host to library it must name a future) |
 | type | refused |
 
-`baml pack --shared` leaves out of the library (with a warning; it fails when
-such a function is named with `-f`):
+`baml pack --shared` exports the root package's functions and the methods of
+its classes, generic ones included: a host calls a generic function through
+`baml_lib_instantiate`, which gives a function with every type parameter
+replaced (see Generic functions and methods), and an instantiated generic
+class in a signature carries its type arguments, so the library builds an
+instance of it with them. It leaves out, and lists with the reason in
+`describe`'s `"not_exported"`:
 
-- every generic function (a host cannot pass type arguments yet);
-- every function whose parameters or result reach a generic class or an
-  erased type, through type arguments, class fields (of classes that are not
-  opaque), lists, maps, optionals, tuples, unions or interface type
-  arguments.
+- LLM functions and their synthetic helpers (the native runtime does not run
+  LLM calls yet);
+- `rust function` declarations (the compiler makes no call entry for them);
+- functions that surely reach a builtin the native runtime does not
+  implement (they would panic when called).
 
-An interface-typed or `unknown` parameter stays: the library checks the
-value it gets at run time, and refuses a generic instance there.
+An interface-typed or `unknown` parameter takes any value the library can
+check at run time; it refuses an instance of a generic class sent there
+without its type arguments (tag 10).
 
 A recursive alias (`json`, `type DeepTree = int | DeepTree[]`) is not
 erased: `describe` writes it unrolled once, with `unknown` at its
