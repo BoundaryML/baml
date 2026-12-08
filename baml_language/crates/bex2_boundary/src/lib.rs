@@ -4,20 +4,23 @@
 //! Data crosses as bytes in both directions (format 5: the crate README);
 //! the host never touches BAML memory and never receives a pointer into it.
 //!
-//! Layout (each file says which phase 1 track owns it):
+//! Layout:
 //!
 //! ```text
-//!  outer half (track B)          seam                    inner half
-//!  abi.rs      C functions   ─┐                      ┌─ program.rs  type model (A)
-//!  library.rs  calls, events  ├─ engine.rs (B) ──────┤  describe.rs  JSON, digest (A)
-//!  deadline.rs scan.rs  ─────┘   runtime calls      ├─ manifest.rs  pack-time facts (A)
-//!                                                    ├─ decode.rs   bytes → values (C)
-//!                                                    ├─ encode.rs   values → bytes (C)
-//!                                                    ├─ handles.rs  handle table (C)
-//!                                                    ├─ hostvalue.rs host values (C)
-//!                                                    └─ hostfn.rs   host functions (phase 2)
-//!  format.rs  byte-format primitives (shared, frozen)
+//!  outer half                    runtime                 inner half
+//!  abi.rs      C functions   ─┐                      ┌─ program.rs  type model
+//!  library.rs  calls, events  ├─ engine.rs ──────────┤  describe.rs  JSON, digest
+//!  deadline.rs scan.rs  ─────┘   runtime calls      ├─ manifest.rs  pack-time facts
+//!                                                    ├─ decode.rs   bytes → values
+//!                                                    ├─ encode.rs   values → bytes
+//!                                                    ├─ handles.rs  handle table
+//!                                                    ├─ hostvalue.rs host values
+//!                                                    └─ hostfn.rs   host functions
+//!  format.rs  byte-format primitives (shared)
 //! ```
+//!
+//! The outer half talks to the runtime only through `engine.rs`, and to the
+//! inner half through the functions each inner module names in its header.
 //!
 //! The `baml_lib_*` symbols exist only with the `library` feature, which
 //! `baml pack --native --shared` links against the program object.

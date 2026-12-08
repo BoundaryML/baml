@@ -1,7 +1,7 @@
 //! Handles: values that cross as numbers (function values, futures,
 //! instances of opaque and Rust-backed classes).
 //!
-//! **Seam.** Track C owns this file; track B's outer half calls `pin`
+//! The library calls `pin`
 //! (bytes accepted before a release keep the slot; the guard unpins),
 //! `release` and `len`; the codec calls `issue` and `resolve`.
 //!
@@ -44,16 +44,16 @@
 //! lower than its release's. Anything that names the id after the release
 //! (new bytes, a new reply, a new target) is refused, as for a freed slot.
 //!
-//! The old `handles.rs` (2d7a79548e) is the reference; this is it on the new
-//! heap, with the origin of a function value or future carried as its
-//! declared [`Ty`].
+//! The origin of a function value or future is carried as its declared
+//! [`Ty`].
 
 use std::{
+    collections::HashMap,
     ffi::c_void,
     sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
 };
 
-use bex2_abi::{OSWorker, Runtime};
+use bex2_abi::{OSWorker, Runtime, value_as_raw_ptr};
 use bex2_heap::{RootVisitor, SafepointCoordinator};
 use bex2_heap_types::Value;
 
@@ -115,6 +115,9 @@ struct Slot {
     counter: u16,
     used: bool,
     origin: Origin,
+    /// The host's references to this handle: one per time its id was
+    /// written into bytes the host receives, one fewer per release.
+    count: u32,
     /// Pins from accepted bytes that name this handle and are not read yet.
     pins: u32,
     /// The host released the handle while it was pinned: the slot is freed
@@ -144,6 +147,44 @@ struct Inner {
     live: usize,
     /// Numbers pins and deferred releases, in the order they happen.
     clock: u64,
+    /// The slot of each object the host holds a handle to, by the object's
+    /// address as of collection epoch `by_addr_epoch`.
+    by_addr: HashMap<usize, u32>,
+    by_addr_epoch: u64,
+    /// Counts the collections that visited the table (a collection may move
+    /// objects, which makes `by_addr` stale).
+    epoch: u64,
+}
+
+impl Inner {
+    /// The slot the host holds for the object at `addr`, `by_addr` rebuilt
+    /// first if a collection ran since it was built.
+    fn held(&mut self, addr: usize) -> Option<usize> {
+        if self.by_addr_epoch != self.epoch {
+            self.by_addr.clear();
+            for (i, s) in self.slots.iter().enumerate() {
+                if s.used && !s.release_pending && s.value.is_object() {
+                    let index = u32::try_from(i).expect("index fits u32");
+                    self.by_addr
+                        .insert(value_as_raw_ptr(s.value) as usize, index);
+                }
+            }
+            self.by_addr_epoch = self.epoch;
+        }
+        self.by_addr.get(&addr).map(|&i| i as usize)
+    }
+
+    /// Forgets the address entry of slot `index` (its object is no longer
+    /// held by the host).
+    fn forget_addr(&mut self, index: usize) {
+        let value = self.slots[index].value;
+        if self.by_addr_epoch == self.epoch && value.is_object() {
+            let addr = value_as_raw_ptr(value) as usize;
+            if self.by_addr.get(&addr) == Some(&(index as u32)) {
+                self.by_addr.remove(&addr);
+            }
+        }
+    }
 }
 
 pub struct HandleTable {
@@ -234,37 +275,66 @@ impl HandleTable {
         self.attach(&runtime.safepoint);
     }
 
-    /// A new handle for `value` (rooted by the table from now on). Call on a
+    /// The handle of `value` for bytes the host receives (rooted by the
+    /// table from now on): the id the host already holds for this object,
+    /// its count one higher, or a new id with a count of one. Call on a
     /// running worker with `value` live and no allocation since it was read.
+    ///
+    /// The object is found by its address, through a map rebuilt after any
+    /// collection that visited the table: a running worker stops no
+    /// collection's progress while it holds the table lock, and a
+    /// collection that moves objects visits the table (updating its slots)
+    /// before any later call reads the map, so an address in the map is
+    /// always the object's current one.
     pub fn issue(&self, value: Value, origin: Origin) -> Result<u64, String> {
         let mut t = self.lock();
-        if let Some(index) = t.free.pop() {
-            t.live += 1;
+        let addr = value.is_object().then(|| value_as_raw_ptr(value) as usize);
+        if let Some(index) = addr.and_then(|a| t.held(a)) {
+            let slot = &mut t.slots[index];
+            if slot.count == u32::MAX {
+                return Err("a handle was sent 2^32 - 1 times without a release".to_string());
+            }
+            slot.count += 1;
+            slot.origin = merge_origin(&slot.origin, origin);
+            let counter = slot.counter;
+            return Ok(self.id(counter, index));
+        }
+        let index = if let Some(index) = t.free.pop() {
             let slot = &mut t.slots[index as usize];
             slot.value = value;
             slot.used = true;
             slot.origin = origin;
+            slot.count = 1;
             slot.pins = 0;
             slot.release_pending = false;
             slot.released_at = 0;
-            let counter = slot.counter;
-            return Ok(self.id(counter, index as usize));
-        }
-        let index = t.slots.len();
-        if index >= MAX_SLOTS {
-            return Err("too many live handles (2^24 - 1): release some".to_string());
-        }
+            index as usize
+        } else {
+            let index = t.slots.len();
+            if index >= MAX_SLOTS {
+                return Err("too many live handles (2^24 - 1): release some".to_string());
+            }
+            t.slots.push(Slot {
+                value,
+                counter: 1,
+                used: true,
+                origin,
+                count: 1,
+                pins: 0,
+                release_pending: false,
+                released_at: 0,
+            });
+            index
+        };
         t.live += 1;
-        t.slots.push(Slot {
-            value,
-            counter: 1,
-            used: true,
-            origin,
-            pins: 0,
-            release_pending: false,
-            released_at: 0,
-        });
-        Ok(self.id(1, index))
+        if let Some(a) = addr
+            && t.by_addr_epoch == t.epoch
+        {
+            t.by_addr
+                .insert(a, u32::try_from(index).expect("index fits u32"));
+        }
+        let counter = t.slots[index].counter;
+        Ok(self.id(counter, index))
     }
 
     /// The value behind `id` and where it came from, for bytes accepted at
@@ -300,7 +370,9 @@ impl HandleTable {
             .is_some_and(|s| s.resolves(counter, Accepted::NOW))
     }
 
-    /// Releases `id` for the host. False for an unknown or released id.
+    /// Gives back one of the host's counts of `id` (one per time the id
+    /// reached the host); the handle is released when the last one goes.
+    /// False for an unknown or released id.
     pub fn release(&self, id: u64) -> bool {
         let Some((index, counter)) = self.split(id) else {
             return false;
@@ -312,10 +384,17 @@ impl HandleTable {
         if !slot.used || slot.counter != counter || slot.release_pending {
             return false;
         }
-        if slot.pins > 0 {
+        slot.count = slot.count.saturating_sub(1);
+        if slot.count > 0 {
+            return true;
+        }
+        // The host holds no reference any more: a later crossing of the
+        // object gets a new id.
+        t.forget_addr(index);
+        if t.slots[index].pins > 0 {
             // Bytes the library accepted still name it: freed when they are
             // read or dropped. Bytes accepted from now on do not resolve it.
-            slot.release_pending = true;
+            t.slots[index].release_pending = true;
             t.clock += 1;
             let now = t.clock;
             t.slots[index].released_at = now;
@@ -327,6 +406,7 @@ impl HandleTable {
 
     /// Frees slot `index` (used, unpinned) under the lock.
     fn free_slot(t: &mut Inner, index: usize) {
+        t.forget_addr(index);
         let slot = &mut t.slots[index];
         slot.used = false;
         slot.release_pending = false;
@@ -399,9 +479,19 @@ impl HandleTable {
         }
     }
 
-    /// Live slots (for `baml_lib_stats`).
+    /// Live slots, one per distinct id (for `baml_lib_stats`).
     pub fn len(&self) -> usize {
         self.lock().live
+    }
+
+    /// The host's counts over all live ids (for `baml_lib_stats`).
+    pub fn counts(&self) -> u64 {
+        self.lock()
+            .slots
+            .iter()
+            .filter(|s| s.used && !s.release_pending)
+            .map(|s| u64::from(s.count))
+            .sum()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -411,9 +501,21 @@ impl HandleTable {
     /// Visits every rooted value (called from the collector's root visitor).
     pub fn visit_roots(&self, visit: &mut dyn FnMut(*mut Value)) {
         let mut t = self.lock();
+        // Objects may move: the address map is rebuilt before its next use.
+        t.epoch = t.epoch.wrapping_add(1);
         for slot in t.slots.iter_mut().filter(|s| s.used) {
             visit(&raw mut slot.value);
         }
+    }
+}
+
+/// The origin of a handle that crossed again: a function value or future
+/// keeps the first declared type it crossed under, and gains one if it had
+/// crossed only in untyped positions so far.
+fn merge_origin(old: &Origin, new: Origin) -> Origin {
+    match (old, new) {
+        (Origin::Untyped, Origin::Typed(t)) => Origin::Typed(t),
+        (old, _) => old.clone(),
     }
 }
 
@@ -529,6 +631,80 @@ mod tests {
         assert_eq!(next & 0xff_ffff, 2, "index of the second slot");
         assert_eq!(get(&t, first, Accepted::NOW), None);
         assert_eq!(get(&t, last, Accepted::NOW), None);
+    }
+
+    /// A fake object value at `addr` (the table reads only its bits).
+    fn obj(addr: usize) -> Value {
+        // SAFETY: never dereferenced: the table compares and stores it.
+        unsafe {
+            Value::object(
+                bex2_abi::TAG_OBJ_GENERIC,
+                bex2_heap_types::ThinPtr::from_addr(std::ptr::NonNull::new_unchecked(
+                    std::ptr::with_exposed_provenance_mut::<()>(addr),
+                )),
+            )
+        }
+    }
+
+    #[test]
+    fn one_object_has_one_id_and_a_count() {
+        let t = HandleTable::new(4);
+        let a = t.issue(obj(0x1000), Origin::Object).unwrap();
+        assert_eq!(t.issue(obj(0x1000), Origin::Object).unwrap(), a);
+        let b = t.issue(obj(0x2000), Origin::Object).unwrap();
+        assert_ne!(a, b);
+        assert_eq!((t.len(), t.counts()), (2, 3));
+        assert!(t.release(a));
+        assert!(t.contains(a));
+        assert!(t.release(a));
+        assert!(!t.contains(a));
+        assert!(!t.release(a));
+        // A crossing after the last release gets a new id.
+        let c = t.issue(obj(0x1000), Origin::Object).unwrap();
+        assert_ne!(c, a);
+        assert_eq!((t.len(), t.counts()), (2, 2));
+    }
+
+    #[test]
+    fn the_object_is_found_after_a_collection_moved_it() {
+        let t = HandleTable::new(5);
+        let a = t.issue(obj(0x1000), Origin::Object).unwrap();
+        // A collection moves the object: the visitor updates the slot.
+        t.visit_roots(&mut |slot| {
+            // SAFETY: a slot of the table, written as the collector would.
+            unsafe { *slot = obj(0x9000) };
+        });
+        assert_eq!(t.issue(obj(0x9000), Origin::Object).unwrap(), a);
+        // The old address names nothing any more.
+        assert_ne!(t.issue(obj(0x1000), Origin::Object).unwrap(), a);
+    }
+
+    #[test]
+    fn a_last_release_while_pinned_gives_a_new_id_to_the_next_crossing() {
+        let t = Arc::new(HandleTable::new(6));
+        let a = t.issue(obj(0x3000), Origin::Object).unwrap();
+        let pinned = t.pin(&[a]);
+        assert!(t.release(a));
+        // Pending: still alive for the pinned bytes, not for a new crossing.
+        let b = t.issue(obj(0x3000), Origin::Object).unwrap();
+        assert_ne!(a, b);
+        assert!(t.resolve(a, pinned.at).is_some());
+        drop(pinned);
+        assert!(t.resolve(a, Accepted::NOW).is_none());
+        assert_eq!(t.issue(obj(0x3000), Origin::Object).unwrap(), b);
+    }
+
+    #[test]
+    fn a_typed_crossing_gives_an_untyped_handle_its_type() {
+        let t = HandleTable::new(8);
+        let f = Ty::Future(Box::new(Ty::Int), Box::new(Ty::Never));
+        let a = t.issue(obj(0x4000), Origin::Untyped).unwrap();
+        assert!(matches!(t.origin(a), Some(Origin::Untyped)));
+        assert_eq!(t.issue(obj(0x4000), Origin::Typed(f)).unwrap(), a);
+        assert!(matches!(t.origin(a), Some(Origin::Typed(_))));
+        // An untyped crossing does not take it away.
+        assert_eq!(t.issue(obj(0x4000), Origin::Untyped).unwrap(), a);
+        assert!(matches!(t.origin(a), Some(Origin::Typed(_))));
     }
 
     #[test]

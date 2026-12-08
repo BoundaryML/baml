@@ -65,3 +65,31 @@ function slow_identity<T>(x: T, ms: int) -> T {
 function const_fn<T>(x: T) -> () -> T throws never {
     () -> T { x }
 }
+
+// A bound that pins an associated type (`instantiate_checks_bounds`).
+interface Source {
+    type Item
+    function next_item(self) -> Self.Item throws never
+}
+
+class NameSource {
+    name: string
+
+    implements Source {
+        type Item = string
+        function next_item(self) -> string throws never { self.name }
+    }
+}
+
+class CountSource {
+    n: int
+
+    implements Source {
+        type Item = int
+        function next_item(self) -> int throws never { self.n }
+    }
+}
+
+function take_pinned<S extends Source<Item = string>>(s: S) -> S.Item throws never {
+    s.next_item()
+}
