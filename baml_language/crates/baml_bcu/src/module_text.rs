@@ -543,12 +543,16 @@ fn fmt_local_interface(
     }
     writeln!(f, " {{")?;
     for (name, bound) in &iface.assoc {
-        writeln!(
-            f,
-            "      type {} extends {}",
-            name.as_str(),
-            renderer.render_runtime_interface(bound)
-        )?;
+        if let Some(bound) = bound {
+            writeln!(
+                f,
+                "      type {} extends {}",
+                name.as_str(),
+                renderer.render_runtime_interface(bound)
+            )?;
+        } else {
+            writeln!(f, "      type {}", name.as_str())?;
+        }
     }
     for field in &iface.fields {
         writeln!(
@@ -589,13 +593,16 @@ fn fmt_local_interface(
         }
         writeln!(f)?;
     }
-    if let Some((kind, func_id)) = iface.structural_default {
-        writeln!(
-            f,
-            "      structural_default {} = {}",
-            structural_interface_label(kind),
-            renderer.func_name(func_id)
-        )?;
+    if let Some((kind, methods)) = &iface.structural_default {
+        for (method_name, func_id) in methods {
+            writeln!(
+                f,
+                "      structural_default {}.{} = {}",
+                structural_interface_label(*kind),
+                method_name,
+                renderer.func_name(*func_id)
+            )?;
+        }
     }
     writeln!(f, "    }}")
 }
@@ -606,7 +613,6 @@ fn structural_interface_label(kind: StructuralInterface) -> &'static str {
         StructuralInterface::ToJson => "to_json",
         StructuralInterface::FromJson => "from_json",
         StructuralInterface::Equals => "equals",
-        StructuralInterface::Hash => "hash",
         StructuralInterface::Compare => "compare",
     }
 }
@@ -1714,7 +1720,10 @@ mod tests {
                             default: Some(show_default_fn),
                         },
                     ],
-                    structural_default: Some((StructuralInterface::Equals, builtin_eq_fn)),
+                    structural_default: Some((
+                        StructuralInterface::Equals,
+                        vec![(Name::new("eq"), builtin_eq_fn)],
+                    )),
                 }),
             }),
             show_id
@@ -2597,7 +2606,7 @@ mod tests {
         assert!(rendered.contains("      cleanup = root.User.cleanup\n"));
         assert!(rendered.contains("    enum root.ui.Color {\n"));
         assert!(rendered.contains("    interface root.Show {\n"));
-        assert!(rendered.contains("      structural_default equals = root._equals_default\n"));
+        assert!(rendered.contains("      structural_default equals.eq = root._equals_default\n"));
         assert!(rendered.contains("    type root.Json = int | root.Json[]\n"));
         assert!(rendered.contains("    import type http.Client\n"));
         assert!(

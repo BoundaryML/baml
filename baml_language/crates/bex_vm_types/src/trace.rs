@@ -8,7 +8,7 @@ use btel_types::{
 };
 
 /// The recording key of a span, exposed to BAML only as an opaque handle.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct SpanId {
     scope: RecordingId,
     local: TelemetryId,

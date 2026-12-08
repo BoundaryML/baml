@@ -639,28 +639,18 @@ impl<'db> InferenceContext<'db> {
             if crate::impls::is_structural_interface(self.db, interface) {
                 return Ok(None);
             }
-            match crate::impls::structural_interface(self.db, &interface.name) {
-                Some(baml_type::StructuralInterface::Hash) => {
-                    if goal.has_infer() || interface_has_infer(interface) {
-                        return Err(Selection::Unresolved);
-                    }
-                    if crate::impls::hash_eligible(self.db, &self.facts, subject, interface) {
-                        return Ok(None);
-                    }
+            if crate::impls::structural_interface(self.db, &interface.name)
+                == Some(baml_type::StructuralInterface::Compare)
+                && matches!(subject.kind(), InferTy::Tuple(_))
+            {
+                if goal.has_infer() || interface_has_infer(interface) {
+                    return Err(Selection::Unresolved);
                 }
-                Some(baml_type::StructuralInterface::Compare)
-                    if matches!(subject.kind(), InferTy::Tuple(_)) =>
+                if crate::impls::derived_tuple_compare(self.db, &self.facts, subject, interface)
+                    == Some(true)
                 {
-                    if goal.has_infer() || interface_has_infer(interface) {
-                        return Err(Selection::Unresolved);
-                    }
-                    if crate::impls::derived_tuple_compare(self.db, &self.facts, subject, interface)
-                        == Some(true)
-                    {
-                        return Ok(None);
-                    }
+                    return Ok(None);
                 }
-                _ => {}
             }
             return Err(Selection::NoCandidate);
         };
@@ -1200,7 +1190,6 @@ impl<'db> InferenceContext<'db> {
             let roots = if receiver.has_infer() {
                 crate::impls::structural_interface_roots(self.db)
                     .into_iter()
-                    .chain(crate::impls::hash_interface_root(self.db))
                     .chain(
                         matches!(receiver.kind(), InferTy::Tuple(_))
                             .then(|| crate::impls::compare_interface_root(self.db))

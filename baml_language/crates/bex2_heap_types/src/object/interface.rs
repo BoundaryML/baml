@@ -1,6 +1,6 @@
 use std::{num::NonZeroU32, sync::RwLock};
 
-use baml_type::TyTemplate;
+use baml_type::{StructuralInterface, TyTemplate};
 
 use crate::{
     ObjectHeader, ObjectLayout, ObjectTail, PackageObject, RawFunctionObject, SharedStr,
@@ -31,6 +31,10 @@ pub struct InterfaceObject {
     pub static_rules: ArenaList<ImplRuleObject>,
     pub dynamic_rules: RwLock<Option<ThinPtr<ImplRuleTableObject>>>,
     pub method_count: u32,
+    /// Language structural default kind (`ToString`, `ToJson`, `FromJson`, `Equals`,
+    /// `Hash`, `Compare`), if this interface provides a runtime structural fallback.
+    /// Occupies the existing 4-byte padding hole after `method_count` (0 bytes added).
+    pub structural_default: Option<StructuralInterface>,
     /// Length is `method_count`, in declaration order. A method index is a
     /// position here.
     pub methods: [InterfaceMethod],

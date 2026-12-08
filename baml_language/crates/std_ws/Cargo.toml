@@ -17,15 +17,24 @@ workspace = true
 
 [dependencies]
 baml_native_rt = { workspace = true }
-bex2_io_core = { workspace = true }
+bex2_async_io = { workspace = true, features = [ "tls" ] }
 std_common_bindings = { workspace = true }
-futures = { workspace = true }
-rustls = { workspace = true, features = [ "aws_lc_rs", "std" ] }
-tokio = { workspace = true, features = [ "sync", "time" ] }
-tokio-tungstenite = { workspace = true, features = [ "connect", "rustls-tls-native-roots" ] }
+http = { workspace = true }
+hyper = { workspace = true }
+rustls = { workspace = true, features = [ "aws_lc_rs", "std", "tls12" ] }
+rustls-native-certs = { workspace = true }
+rustls-pki-types = { workspace = true }
+tungstenite = { workspace = true }
+url = { workspace = true }
+webpki-roots = { workspace = true }
 
 [dev-dependencies]
-tokio = { workspace = true, features = [ "net" ] }
+bex2_abi = { workspace = true }
+bex2_heap = { workspace = true }
+bex2_heap_types = { workspace = true }
+bex2_netpoll = { workspace = true }
+bex2_runtime = { workspace = true }
+bex2_scheduler = { workspace = true }
 
 [package.metadata.ci]
 wasm_support = false
