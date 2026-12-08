@@ -398,6 +398,10 @@ impl BcuModule {
     ///   rather than [`BcuFileId`] ordinal.
     /// - Strips all [`BcuSpan`] offsets (`LocalGlobal::span`, `MirFunction::span`,
     ///   `InlineScope::call_span`, `LocalDecl::{span, scope_span}`, `Statement::span`).
+    /// - Keeps `RuntimeSignature::param_defaults`: a default carries no
+    ///   position, and the callee's own prologue already evaluates it, so it
+    ///   moves this digest exactly when the body does. A dependent never
+    ///   reads it (its `.bmeta` records only that a parameter has a default).
     pub fn semantic_digest(&self) -> Digest {
         struct Sha256Writer(sha2::Sha256);
         impl std::io::Write for Sha256Writer {

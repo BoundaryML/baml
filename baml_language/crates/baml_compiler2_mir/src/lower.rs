@@ -5923,6 +5923,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             display_param_types: sig_display_param_types,
             display_return_type: sig_display_return_type,
             param_names: func_def.params.iter().map(|p| p.name.to_string()).collect(),
+            // Never read for a lambda: no SDK exposes one by name.
+            param_defaults: vec![None; func_def.params.len()],
             param_has_default: func_def
                 .params
                 .iter()
@@ -11415,6 +11417,8 @@ impl<'db> LoweringContext<'_, 'db> {
             display_param_types: sig_display_param_types,
             display_return_type: sig_display_return_type,
             param_names: sig_param_names,
+            // A synthesized lambda has no defaults an SDK could show.
+            param_defaults: vec![None; sig_param_has_default.len()],
             param_has_default: sig_param_has_default,
             param_types: sig_param_types,
             return_type: sig_return_type,

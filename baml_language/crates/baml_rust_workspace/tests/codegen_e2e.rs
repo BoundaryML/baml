@@ -165,6 +165,7 @@ fn make_rust_fn(
                 generic_param_bounds: Vec::new(),
                 display_param_types: Vec::new(),
                 display_return_type: String::new(),
+                param_defaults: vec![None; arity],
             }),
             origin: FunctionOrigin::default(),
             body_meta: None,

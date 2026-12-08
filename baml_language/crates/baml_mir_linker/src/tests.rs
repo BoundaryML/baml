@@ -2186,6 +2186,7 @@ fn sig_with_type_params(names: &[&str]) -> RuntimeSignature {
         generic_param_bounds: vec![vec![]; names.len()],
         display_param_types: vec![],
         display_return_type: "int".to_owned(),
+        param_defaults: vec![],
     }
 }
 

@@ -1140,6 +1140,7 @@ impl Relocator<'_> {
                 .collect(),
             display_param_types: sig.display_param_types.clone(),
             display_return_type: sig.display_return_type.clone(),
+            param_defaults: sig.param_defaults.clone(),
         }
     }
 

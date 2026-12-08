@@ -1826,6 +1826,7 @@ mod tests {
                 generic_param_bounds: Vec::new(),
                 display_param_types: vec!["int".to_owned()],
                 display_return_type: "int".to_owned(),
+                param_defaults: vec![None],
             }),
             origin: FunctionOrigin::UserDefined,
             body_meta: None,
@@ -2048,7 +2049,7 @@ mod tests {
             signature: Some(RuntimeSignature {
                 param_names: vec!["x".to_owned()],
                 param_types: vec![TyTemplate::Int],
-                param_has_default: vec![false],
+                param_has_default: vec![true],
                 return_type: TyTemplate::Int,
                 throws_type: TyTemplate::Never,
                 docstring: Some("Entrypoint".to_owned()),
@@ -2057,6 +2058,9 @@ mod tests {
                 generic_param_bounds: Vec::new(),
                 display_param_types: vec!["int".to_owned()],
                 display_return_type: "int".to_owned(),
+                param_defaults: vec![Some(crate::mir::ParamDefault::Literal(
+                    baml_base::Literal::Int(7),
+                ))],
             }),
             origin: FunctionOrigin::UserDefined,
             body_meta: Some(FunctionMeta::Llm),
