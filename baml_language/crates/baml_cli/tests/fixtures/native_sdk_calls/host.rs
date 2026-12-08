@@ -282,21 +282,24 @@ fn error_cases() {
     check("effect infallible", r.ok() == Some(2), ());
     // A thrown value holding a handle: the typed error keeps it when the
     // dynamic copy is dropped, and the other way round.
-    let kept = match throw_duration_sync(250) {
+    let kept = match throw_hasher_sync("a".to_string()) {
         Err(rt::Error::Thrown { value, thrown, .. }) => {
             drop(thrown);
             Some(value)
         }
         _ => None,
     };
+    let fed_a = make_hasher_sync()
+        .and_then(|fresh| hash_after_sync(&fresh, "ab".to_string()))
+        .ok();
     check(
         "thrown handle kept by the typed error",
         kept.as_ref()
-            .is_some_and(|v| duration_ms_sync(&v.d).ok() == Some(250.into())),
+            .is_some_and(|v| hash_after_sync(&v.h, "b".to_string()).ok() == fed_a),
         kept.is_some(),
     );
     let before = stats()["handles"].as_i64();
-    let kept = match throw_duration_sync(125) {
+    let kept = match throw_hasher_sync("c".to_string()) {
         Err(rt::Error::Thrown { value, thrown, .. }) => {
             drop(value);
             Some(thrown)
@@ -589,13 +592,76 @@ fn handle_cases() {
             .is_ok_and(|d| duration_ms_sync(d).ok() == Some(8.into())),
         &r,
     );
-    // A class with a private field holding a host function.
+    // A function value holding a host function.
     let h = make_holder_sync(|x: i64| x * 100).unwrap();
+    let r = h.call_sync((3,));
     check(
-        "handle class holding a callback",
-        holder_run_sync(&h, 3).ok() == Some(300),
-        (),
+        "function value holding a callback",
+        r.as_ref().ok() == Some(&300),
+        &r,
     );
+    identity_cases();
+}
+
+/// One BAML object is one reference on the host: every crossing of it
+/// carries the same handle id while the host holds it, two references are
+/// equal exactly when they are one object, they hash alike, and each one
+/// received is one count the library gets back once.
+fn identity_cases() {
+    let h = make_hasher_sync().unwrap();
+    let back = same_hasher_sync(&h).unwrap();
+    check("identity: an object passed back is equal", back == h, (&back, &h));
+    let set: std::collections::HashSet<baml::hash::DefaultHasher> =
+        [h.clone(), back.clone()].into_iter().collect();
+    check("identity: one object hashes alike", set.len() == 1, set.len());
+    let other = make_hasher_sync().unwrap();
+    check("identity: two objects are two references", other != h, (&other, &h));
+    // The same object crossing ten more times is one handle in the library;
+    // each reference received gives its count back when dropped.
+    let before = stats()["handles"].as_i64();
+    let copies: Vec<_> = (0..10).map(|_| same_hasher_sync(&h).unwrap()).collect();
+    let held = stats()["handles"].as_i64();
+    let all_equal = copies.iter().all(|c| *c == h);
+    drop(copies);
+    let after = stats()["handles"].as_i64();
+    check(
+        "identity: one object crossing again is one handle, counted per reference",
+        all_equal && held == before && after == before,
+        (before, held, after),
+    );
+    // A late callback handed one object 50 times: every reference is equal,
+    // and dropping them all gives every count back.
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen_in = std::sync::Arc::clone(&seen);
+    let sink = make_hasher_sink_sync(move |x: baml::hash::DefaultHasher| -> i64 {
+        seen_in.lock().unwrap().push(x);
+        1
+    })
+    .unwrap();
+    let before = stats()["handles"].as_i64();
+    let r = sink.call_sync((h.clone(), 50));
+    let received = std::mem::take(&mut *seen.lock().unwrap());
+    let equal = received.len() == 50 && received.iter().all(|x| *x == h);
+    drop(received);
+    let after = stats()["handles"].as_i64();
+    check(
+        "identity: a late callback's 50 references to one object, all given back",
+        r.as_ref().ok() == Some(&50) && equal && after == before,
+        (&r, before, after),
+    );
+    drop(sink);
+    // Soak: 2,000 objects, each crossing four times, all dropped.
+    let before = stats()["handles"].as_i64();
+    for _ in 0..2_000 {
+        let fresh = make_hasher_sync().unwrap();
+        let a = same_hasher_sync(&fresh).unwrap();
+        let b = same_hasher_sync(&a).unwrap();
+        let c = same_hasher_sync(&b).unwrap();
+        assert!(a == fresh && b == fresh && c == fresh);
+    }
+    let after = stats()["handles"].as_i64();
+    check("identity: soak leaves no handle behind", after == before, (before, after));
+    drop((h, back, other));
 }
 
 fn method_cases() {
@@ -1886,9 +1952,10 @@ fn main() {
         });
 
     // A long-lived callback (kept by BAML) returning 100,000 handles: the
-    // library's handle count comes back down while it is still registered.
-    let maker = make_duration_maker_sync(|_i: i64| make_duration_sync(1).unwrap()).unwrap();
-    let r = run_duration_maker_sync(&maker, 100_000);
+    // library's handle count comes back down while it is still registered
+    // (the one left is the function value holding it).
+    let maker = make_hasher_maker_sync(|_i: i64| make_hasher_sync().unwrap()).unwrap();
+    let r = maker.call_sync((100_000,));
     let held_handles = stats()["handles"].as_i64();
     check(
         "100,000 handles from a long-lived callback released",

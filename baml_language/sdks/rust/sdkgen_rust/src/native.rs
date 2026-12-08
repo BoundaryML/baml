@@ -162,19 +162,11 @@ pub(crate) fn is_host_callable(name: &Name) -> bool {
 }
 
 /// Whether a class crosses as a handle on the native back end: an opaque
-/// class, or a class with a private field (a name starting with `_`), which
-/// the library treats as opaque. Its fields cannot be read; the SDK holds
-/// the handle.
+/// class (a `rust class`) only. Its fields cannot be read; the SDK holds
+/// the handle. Every other class crosses by its fields, underscore fields
+/// included.
 pub(crate) fn native_opaque(name: &Name, analysis: &Analysis) -> bool {
-    if is_host_callable(name) {
-        return false;
-    }
-    analysis.native.opaque.contains(name)
-        || analysis
-            .native
-            .class_fields
-            .get(name)
-            .is_some_and(|fields| fields.iter().any(|f| f.name.as_str().starts_with('_')))
+    !is_host_callable(name) && analysis.native.opaque.contains(name)
 }
 
 /// The name the library reports for a function, class or enum: the
@@ -1872,9 +1864,9 @@ pub(crate) fn opaque_class(
     let note = format!(
         "A `{class_name}` is the library's own object, held by a handle: the \
          library returns one and receives it back as itself. It has no \
-         constructor and no readable fields (the library treats a class with \
-         a private field as opaque), and two values are equal when they hold \
-         the same handle."
+         constructor and no readable fields (a `rust class`). Two values are \
+         equal exactly when they are one object (the same handle id, from the \
+         same load of the library), and they hash by it."
     );
     let docs = crate::emit::function::doc_attrs(Some(&match docstring {
         Some(docstring) => format!("{docstring}\n\n{note}"),

@@ -862,9 +862,32 @@ fn constructor(
     required: &[(proc_macro2::Ident, TokenStream)],
     optional: &[proc_macro2::Ident],
 ) -> TokenStream {
-    let args = required
+    // A parameter named like a field that starts with an uppercase letter
+    // (`Some`, `Ok`, `Self_`) could name a tuple variant in scope (the
+    // prelude's, or a variant of its own enum type), which a binding cannot
+    // shadow: it takes the field's name in lowercase, unique among the
+    // parameters, and the struct literal names the field.
+    let fields: Vec<String> = required.iter().map(|(f, _)| f.to_string()).collect();
+    let mut taken: std::collections::HashSet<String> = fields.iter().cloned().collect();
+    let param_idents: Vec<proc_macro2::Ident> = required
         .iter()
-        .map(|(field, _)| field.to_string())
+        .map(|(field, _)| {
+            let text = field.to_string();
+            let bare = text.trim_start_matches("r#");
+            if !bare.starts_with(|c: char| c.is_ascii_uppercase()) {
+                return field.clone();
+            }
+            let mut name = bare.to_lowercase();
+            while taken.contains(&name) || taken.contains(&format!("r#{name}")) {
+                name.push('_');
+            }
+            taken.insert(name.clone());
+            idents::ident(&name)
+        })
+        .collect();
+    let args = param_idents
+        .iter()
+        .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join(", ");
     let call = format!("{type_ident}::{fn_ident}({args})");
@@ -901,15 +924,27 @@ fn constructor(
         .then(|| quote! { #[allow(clippy::new_without_default)] });
     let too_many_arguments =
         (required.len() > 7).then(|| quote! { #[allow(clippy::too_many_arguments)] });
-    let params = required.iter().map(|(field, ty)| quote! { #field: #ty });
-    let required = required.iter().map(|(field, _)| field);
+    let params = required
+        .iter()
+        .zip(&param_idents)
+        .map(|((_, ty), param)| quote! { #param: #ty });
+    let inits = required
+        .iter()
+        .zip(&param_idents)
+        .map(|((field, _), param)| {
+            if field == param {
+                quote! { #field }
+            } else {
+                quote! { #field: #param }
+            }
+        });
     quote! {
         #(#[doc = #docs])*
         #new_without_default
         #too_many_arguments
         pub fn #fn_ident(#(#params),*) -> Self {
             Self {
-                #(#required,)*
+                #(#inits,)*
                 #(#optional: ::std::option::Option::None,)*
             }
         }

@@ -23,15 +23,20 @@ use crate::{
 
 pub(crate) type ReleaseFn = unsafe extern "C" fn(u64) -> i32;
 
-/// One handle the library issued. Clones share it; the last one dropped
-/// releases it. Two handles are equal when they are clones of one another
-/// (every crossing of an object issues a new handle, so two crossings of
-/// one object are two handles).
+/// One reference to an object the library holds. While the host holds a
+/// reference to an object, every crossing of it carries the same id, and
+/// the library counts one per crossing the host read: each `Handle` read is
+/// one of those counts, given back once (`baml_lib_release`) when its last
+/// clone is dropped. Two handles are equal exactly when they come from the
+/// same load of the library and carry the same id (one object), and they
+/// hash by the id.
 #[derive(Clone)]
 pub struct Handle(Arc<HandleInner>);
 
 struct HandleInner {
     id: u64,
+    /// The load of the library the id belongs to ([`Linked::load_id`]).
+    load: usize,
     release: Option<ReleaseFn>,
 }
 
@@ -50,9 +55,9 @@ impl Drop for HandleInner {
 }
 
 impl Handle {
-    pub(crate) fn new(id: u64, release: Option<ReleaseFn>) -> Self {
+    pub(crate) fn new(id: u64, load: usize, release: Option<ReleaseFn>) -> Self {
         live_handles(1);
-        Self(Arc::new(HandleInner { id, release }))
+        Self(Arc::new(HandleInner { id, load, release }))
     }
 
     /// The library's number for it.
@@ -75,7 +80,7 @@ pub(crate) fn live_handle_count() -> i64 {
 
 impl PartialEq for Handle {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        self.0.id == other.0.id && self.0.load == other.0.load
     }
 }
 
@@ -83,7 +88,7 @@ impl Eq for Handle {}
 
 impl std::hash::Hash for Handle {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        std::ptr::hash(Arc::as_ptr(&self.0), state);
+        std::hash::Hash::hash(&self.0.id, state);
     }
 }
 
@@ -204,9 +209,19 @@ impl<Args, Ret, Throws> std::fmt::Debug for BamlFunction<Args, Ret, Throws> {
     }
 }
 
+/// Two function values are equal exactly when they are one function value
+/// on the BAML side (one handle id from one load), and they hash by it.
 impl<Args, Ret, Throws> PartialEq for BamlFunction<Args, Ret, Throws> {
     fn eq(&self, other: &Self) -> bool {
         self.handle == other.handle
+    }
+}
+
+impl<Args, Ret, Throws> Eq for BamlFunction<Args, Ret, Throws> {}
+
+impl<Args, Ret, Throws> std::hash::Hash for BamlFunction<Args, Ret, Throws> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::hash::Hash::hash(&self.handle, state);
     }
 }
 

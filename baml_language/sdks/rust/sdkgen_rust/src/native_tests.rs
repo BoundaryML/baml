@@ -571,15 +571,19 @@ fn shapes_carry_literals_parameter_names_and_each_class_once() {
 
 #[test]
 fn a_class_holding_a_handle_class_has_no_serde() {
-    // `Secret { _id int }` is a handle natively (no serde impls), so
-    // `Envelope { secret Secret }` cannot derive serde; `Plain { n int }`
-    // still does.
+    // `Secret` is opaque (a `rust class`): a handle natively (no serde
+    // impls), so `Envelope { secret Secret }` cannot derive serde;
+    // `Plain { n int }` still does.
     let secret = name("user", &[], "Secret");
     let envelope = name("user", &[], "Envelope");
     let plain = name("user", &[], "Plain");
     let f = name("user", &[], "open");
     let mut pool = SymbolPool::new();
-    pool.insert(secret.clone(), class(&secret, vec![("_id", Ty::Int)]));
+    let mut opaque = class(&secret, vec![("_id", Ty::Int)]);
+    if let Symbol::Class(c) = &mut opaque {
+        c.crossing = ClassCrossing::Opaque;
+    }
+    pool.insert(secret.clone(), opaque);
     pool.insert(
         envelope.clone(),
         class(
@@ -836,9 +840,10 @@ fn bigint_literals_are_literal_types_and_are_checked_on_the_host() {
 }
 
 #[test]
-fn a_class_with_a_private_field_is_a_handle_like_the_library_treats_it() {
-    // `baml.time.Duration { _nanoseconds bigint }` is opaque to the library:
-    // the SDK holds its handle.
+fn a_class_with_a_private_field_crosses_by_its_fields() {
+    // `baml.time.Duration { _nanoseconds bigint }`: only a `rust class` is a
+    // handle; a class with an underscore field crosses by its fields, as the
+    // library describes it.
     let duration = name("baml", &["time"], "Duration");
     let f = name("user", &[], "wait");
     let mut pool = SymbolPool::new();
@@ -871,7 +876,13 @@ fn a_class_with_a_private_field_is_a_handle_like_the_library_treats_it() {
         })
         .collect();
     assert!(
-        all.contains(&flat("pub struct Duration(::baml_bridge::Handle);")),
+        all.contains(&flat(
+            "pub struct Duration { pub _nanoseconds: ::baml_bridge::BigInt, }"
+        )),
+        "{all}"
+    );
+    assert!(
+        all.contains(&flat(r#"shape: "{_nanoseconds:bigint}""#)),
         "{all}"
     );
 }

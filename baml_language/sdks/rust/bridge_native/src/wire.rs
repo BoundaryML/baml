@@ -491,13 +491,14 @@ impl<'a> Reader<'a> {
             });
         }
         let release = self.linked.release_fn();
+        let load = self.linked.load_id();
         Ok(match self.handles {
             Some(handles) => handles
                 .borrow_mut()
                 .entry(id)
-                .or_insert_with(|| Handle::new(id, release))
+                .or_insert_with(|| Handle::new(id, load, release))
                 .clone(),
-            None => Handle::new(id, release),
+            None => Handle::new(id, load, release),
         })
     }
 

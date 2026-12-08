@@ -574,6 +574,12 @@ impl Linked {
         self.shared.map(|s| s.api.release)
     }
 
+    /// Which load of the library this is: handle ids are the library's
+    /// own, so two handles name one object only within one load.
+    pub(crate) fn load_id(&self) -> usize {
+        self.shared.map_or(0, |s| std::ptr::from_ref(s) as usize)
+    }
+
     /// The library's id of the class or enum named `name`.
     pub(crate) fn type_id_by_name(&self, name: &str) -> Option<u32> {
         self.by_name.get(name).copied()

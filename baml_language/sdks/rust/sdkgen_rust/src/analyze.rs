@@ -303,14 +303,13 @@ pub(crate) fn analyze_for(
             .map(baml_base::Name::as_str)
             .collect();
         let shape = ClassShape::of(class);
-        // On the native back end a class with a private field (a name
-        // starting with `_`) is opaque to the library: it crosses as a
-        // handle, and its fields are never read, so they need no Rust type.
+        // On the native back end only an opaque class (a `rust class`)
+        // crosses as a handle: its fields are never read, so they need no
+        // Rust type. Every other class crosses by its fields, underscore
+        // fields included.
         let native_handle = native
             && class_params.is_empty()
-            && (matches!(shape, ClassShape::Opaque)
-                || matches!(shape, ClassShape::Fields(properties)
-                    if properties.iter().any(|p| p.name.as_str().starts_with('_'))))
+            && matches!(shape, ClassShape::Opaque)
             && name.to_string() != "baml.errors.HostCallable";
         if native {
             let reason = match shape {
@@ -324,16 +323,10 @@ pub(crate) fn analyze_for(
                     )
                 }
                 // A generic class crosses by its fields, its type arguments
-                // given by the instantiation it appears in. One that would
-                // cross as a handle (opaque, or a private field) cannot name
-                // its type arguments to the library.
+                // given by the instantiation it appears in. An opaque one
+                // would cross as a handle, which cannot name its type
+                // arguments to the library.
                 ClassShape::Opaque if !class_params.is_empty() => {
-                    Some("native back end: a generic class that crosses as a handle".to_string())
-                }
-                ClassShape::Fields(properties)
-                    if !class_params.is_empty()
-                        && properties.iter().any(|p| p.name.as_str().starts_with('_')) =>
-                {
                     Some("native back end: a generic class that crosses as a handle".to_string())
                 }
                 _ => None,

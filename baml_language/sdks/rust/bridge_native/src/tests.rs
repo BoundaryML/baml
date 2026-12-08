@@ -416,7 +416,7 @@ fn a_cancel_token_is_sent_in_the_options_block_when_the_library_takes_it() {
             &self.0
         }
     }
-    let token = Token(crate::Handle::new(7, None));
+    let token = Token(crate::Handle::new(7, 0, None));
     let with_token = crate::CallOptions::new().cancel(&token);
     let program: &'static Program = Box::leak(Box::new(Program {
         functions: &[],
@@ -506,4 +506,24 @@ fn a_generic_union_is_laid_out_per_instantiation() {
     ] {
         assert!(UnionLayout::of("StringOrT", &[string.clone(), t], &[1, 0]).is_err());
     }
+}
+
+#[test]
+fn a_host_value_sent_twice_in_one_call_is_one_token() {
+    let l = linked(WALK);
+    let mut buf = Vec::new();
+    let sent = crate::HostValue::new(3_i32);
+    let other = crate::HostValue::new(3_i32);
+    {
+        let mut w = Writer::new(&mut buf, &l);
+        sent.send(&mut w);
+        sent.clone().send(&mut w);
+        other.send(&mut w);
+        let _ = w.finish_sent();
+    }
+    // Three times tag 17 and a u64 token.
+    assert_eq!(buf.len(), 27);
+    let token = |i: usize| u64::from_le_bytes(buf[i * 9 + 1..i * 9 + 9].try_into().unwrap());
+    assert_eq!(token(0), token(1));
+    assert_ne!(token(0), token(2));
 }

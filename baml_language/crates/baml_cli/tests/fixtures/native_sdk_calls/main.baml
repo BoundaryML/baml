@@ -169,35 +169,50 @@ function make_stretcher() -> (d: baml.time.Duration, k: int) -> baml.time.Durati
   }
 }
 
-class Holder {
-  _f: (int) -> int throws never,
+// A function value that holds a host function: BAML keeps the callback for
+// as long as the host holds the value.
+function make_holder(f: (int) -> int throws never) -> (x: int) -> int throws never {
+  (x: int) -> int { f(x) }
 }
 
-function make_holder(f: (int) -> int throws never) -> Holder throws never {
-  Holder { _f: f }
-}
-
-class DurationMaker {
-  _f: (int) -> baml.time.Duration throws never,
-}
-
-function make_duration_maker(f: (int) -> baml.time.Duration throws never) -> DurationMaker throws never {
-  DurationMaker { _f: f }
-}
-
-function run_duration_maker(m: DurationMaker, n: int) -> int {
-  let g = m._f;
-  let i = 0;
-  while (i < n) {
-    let _d = g(i);
-    i += 1;
+// A function value that calls a host function returning handles `n` times.
+function make_hasher_maker(f: (int) -> baml.hash.DefaultHasher throws never) -> (n: int) -> int throws never {
+  (n: int) -> int {
+    let i = 0;
+    while (i < n) {
+      let _h = f(i);
+      i += 1;
+    }
+    n
   }
-  n
 }
 
-function holder_run(h: Holder, x: int) -> int {
-  let g = h._f;
-  g(x)
+// A function value that hands one hasher to a host function `n` times
+// (called after `make_hasher_sink` returned: a late callback).
+function make_hasher_sink(f: (h: baml.hash.DefaultHasher) -> int throws never) -> (h: baml.hash.DefaultHasher, n: int) -> int throws never {
+  (h: baml.hash.DefaultHasher, n: int) -> int {
+    let i = 0;
+    let total = 0;
+    while (i < n) {
+      total += f(h);
+      i += 1;
+    }
+    total
+  }
+}
+
+// `baml.hash.DefaultHasher` (a `rust class`): it crosses as a handle.
+function make_hasher() -> baml.hash.DefaultHasher {
+  baml.hash.DefaultHasher.new()
+}
+
+function hash_after(hasher: baml.hash.DefaultHasher, text: string) -> int {
+  hasher.write(text.to_utf8());
+  hasher.finish()
+}
+
+function same_hasher(hasher: baml.hash.DefaultHasher) -> baml.hash.DefaultHasher {
+  hasher
 }
 
 // ── methods ──
@@ -293,12 +308,15 @@ function spawn_then_return(f: (int) -> int, g: (int) -> int, x: int, ms: int) ->
   0
 }
 
-class DurBox {
-  d baml.time.Duration
+class HashBox {
+  h baml.hash.DefaultHasher
 }
 
-function throw_duration(ms: int) -> int throws DurBox {
-  throw DurBox { d: baml.time.Duration.from_milliseconds(ms) }
+// A thrown value holding a handle.
+function throw_hasher(text: string) -> int throws HashBox {
+  let h = baml.hash.DefaultHasher.new();
+  h.write(text.to_utf8());
+  throw HashBox { h: h }
 }
 
 // ── errors let through a callback, at a site with another throws union ──
