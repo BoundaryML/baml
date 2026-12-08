@@ -26,8 +26,8 @@ use std::collections::{HashMap, HashSet};
 use baml_bcu::{
     FuncId, FuncKey, LocalTypeDecl, TypeDefId,
     mir::{
-        Constant, FunctionOrigin, MirFunctionKind, Operand, Place, RealizedTy, RuntimeTy,
-        Terminator, TyTemplate,
+        Constant, FunctionOrigin, MirFunctionKind, Operand, Place, RealizedTy,
+        RuntimeInterfaceBound, RuntimeTy, Terminator, TyTemplate,
     },
 };
 use baml_mir_linker::{LinkedMirProgram, PackageIdx, PackageKind};
@@ -742,6 +742,87 @@ pub(crate) fn may_wait(linked: &LinkedMirProgram, count: usize, roots: &[FuncId]
     waits
 }
 
+/// `t` with every associated-type projection whose base is pinned replaced by
+/// what it is pinned to, as the export (`.bmeta`) and the SDK symbol pool
+/// reduce it: `T.Item` with `T extends Source<Item = string>` is `string`.
+/// The pin comes from the projection's own interface constraint or from the
+/// bounds of type parameter `T` (`bounds`, by frame slot). A projection whose
+/// base is not pinned stays (erased in the template JSON).
+fn pin_projections(t: &TyTemplate, bounds: &[Vec<RuntimeInterfaceBound>]) -> TyTemplate {
+    fn pinned<'t>(
+        t: &'t TyTemplate,
+        bounds: &'t [Vec<RuntimeInterfaceBound>],
+    ) -> Option<&'t TyTemplate> {
+        let TyTemplate::AssociatedTypeProjection {
+            base,
+            interface,
+            member,
+        } = t
+        else {
+            return None;
+        };
+        let TyTemplate::TypeArgRef(slot) = &**base else {
+            return None;
+        };
+        let binding = |assoc: &'t [(baml_db::Name, TyTemplate)]| {
+            assoc
+                .iter()
+                .find(|(name, _)| name == member)
+                .map(|(_, ty)| ty)
+        };
+        binding(&interface.associated_types).or_else(|| {
+            bounds
+                .get(*slot as usize)?
+                .iter()
+                .filter(|bound| bound.interface == interface.name)
+                .find_map(|bound| binding(&bound.assoc))
+        })
+    }
+    fn walk(t: &mut TyTemplate, bounds: &[Vec<RuntimeInterfaceBound>], depth: usize) {
+        if depth > 64 {
+            return;
+        }
+        if let Some(to) = pinned(t, bounds) {
+            *t = to.clone();
+            walk(t, bounds, depth + 1);
+            return;
+        }
+        let mut child = |t: &mut TyTemplate| walk(t, bounds, depth + 1);
+        match t {
+            TyTemplate::List(inner) => child(inner),
+            TyTemplate::Map { key, value, .. } => {
+                child(key);
+                child(value);
+            }
+            TyTemplate::Union(ts) | TyTemplate::Tuple(ts) | TyTemplate::Class(_, ts) => {
+                ts.iter_mut().for_each(child);
+            }
+            TyTemplate::Interface(_, args, assoc) => {
+                args.iter_mut().for_each(&mut child);
+                assoc.iter_mut().for_each(|(_, ty)| child(ty));
+            }
+            TyTemplate::Function {
+                params,
+                ret,
+                throws,
+                ..
+            } => {
+                params.iter_mut().for_each(|p| child(&mut p.ty));
+                child(ret);
+                child(throws);
+            }
+            TyTemplate::Future(v, e) => {
+                child(v);
+                child(e);
+            }
+            _ => {}
+        }
+    }
+    let mut out = t.clone();
+    walk(&mut out, bounds, 0);
+    out
+}
+
 /// A signature type as the manifest's template JSON, which
 /// `bex2_boundary::program` reads for a generic function: `{"k": kind,
 /// ...}`; `tp` is a type parameter (frame slot `i`); classes, enums and
@@ -819,6 +900,48 @@ fn template_json(linked: &LinkedMirProgram, t: &TyTemplate) -> Json {
         // `aliases` (the export table unrolls it once, `unknown` at the
         // self-references; the library checks values against the alias).
         TyTemplate::TypeAlias(id) => named("alias", *id),
+        // A projection whose base is not pinned (`pin_projections` reduced
+        // the pinned ones): the library resolves it when an instantiation
+        // makes its base one of the implementors listed here, each with the
+        // member's binding. Only implementors and bindings with no type
+        // parameter of their own, of an interface with no type arguments;
+        // with none it stays erased.
+        TyTemplate::AssociatedTypeProjection {
+            base,
+            interface,
+            member,
+        } => {
+            let impls: Vec<Json> = if interface.generics.is_empty() {
+                linked
+                    .impl_rules
+                    .iter()
+                    .filter(|(_, rule)| {
+                        rule.interface == interface.name
+                            && rule.interface_args.is_empty()
+                            && !mentions_type_arg(&rule.for_ty_pattern)
+                    })
+                    .filter_map(|(_, rule)| {
+                        let (_, binding) = rule
+                            .interface_assoc
+                            .iter()
+                            .find(|(name, _)| name == member)?;
+                        (!mentions_type_arg(binding)).then(|| {
+                            json!({
+                                "for": template_json(linked, &rule.for_ty_pattern),
+                                "ty": template_json(linked, binding),
+                            })
+                        })
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            if impls.is_empty() {
+                json!({"k": "erased"})
+            } else {
+                json!({"k": "proj", "base": template_json(linked, base), "impls": impls})
+            }
+        }
         _ => json!({"k": "erased"}),
     }
 }
@@ -955,10 +1078,13 @@ pub(crate) fn manifest_json(linked: &LinkedMirProgram, plan: &ExportPlan) -> Str
                         .chain([&sig.return_type, &sig.throws_type])
                         .any(|t| mentions_type_arg(t) || mentions_alias(t));
                 if generic {
+                    let tpl = |t: &TyTemplate| {
+                        template_json(linked, &pin_projections(t, &sig.generic_param_bounds))
+                    };
                     j["generic"] = json!({
-                        "params": sig.param_types.iter().map(|t| template_json(linked, t)).collect::<Vec<_>>(),
-                        "returns": template_json(linked, &sig.return_type),
-                        "throws": template_json(linked, &sig.throws_type),
+                        "params": sig.param_types.iter().map(tpl).collect::<Vec<_>>(),
+                        "returns": tpl(&sig.return_type),
+                        "throws": tpl(&sig.throws_type),
                     });
                 }
             }

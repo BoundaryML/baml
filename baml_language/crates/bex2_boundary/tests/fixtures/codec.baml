@@ -355,3 +355,36 @@ function opt_tree_map(n: int, x: map<string, DeepTree?>, h: unknown) -> map<stri
 function opt_ujson(n: int, x: UJson?, h: unknown) -> UJson? throws never { x }
 function opt_ujson_list(n: int, x: UJson?[], h: unknown) -> UJson?[] throws never { x }
 function opt_ujson_map(n: int, x: map<string, UJson?>, h: unknown) -> map<string, UJson?> throws never { x }
+
+// A projection through a pinned bound: `T.Item` with `T extends
+// PSource<Item = string>` is `string` in the template and in every instance.
+interface PSource {
+  type Item
+  function get(self) -> Self.Item throws never
+}
+
+class PText {
+  text string
+
+  implements PSource {
+    type Item = string
+
+    function get(self) -> Self.Item {
+      return self.text
+    }
+  }
+}
+
+function take_psource<T extends PSource<Item = string>>(source: T) -> T.Item throws never {
+  source.get()
+}
+
+function give_pitem<T extends PSource<Item = string>>(source: T, item: T.Item) -> T.Item throws never {
+  item
+}
+
+// Not pinned: `T.Item` is erased in the template and the implementor's
+// binding in an instance (`T = PText`: `string`).
+function take_open<T extends PSource>(source: T) -> T.Item throws never {
+  source.get()
+}
