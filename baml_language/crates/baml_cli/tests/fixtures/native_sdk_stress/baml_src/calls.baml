@@ -31,17 +31,19 @@ function cs_adder(n: int) -> (int) -> int throws never {
   (x: int) -> int { x + n }
 }
 
-class CsBox {
-  _f: (int) -> int throws never,
+// A box: a function value BAML returns, holding the host function it calls
+// (a handle the host owns; the host function is let go when it is released).
+function cs_box(f: (int) -> int throws never) -> (int) -> int throws never {
+  (x: int) -> int { f(x) }
 }
 
-function cs_box(f: (int) -> int throws never) -> CsBox throws never {
-  CsBox { _f: f }
+function cs_unbox(b: (int) -> int throws never, x: int) -> int {
+  b(x)
 }
 
-function cs_unbox(b: CsBox, x: int) -> int {
-  let g = b._f;
-  g(x)
+// A cancel token: a Rust-backed class, so a handle.
+function cs_token() -> baml.spawn.CancelToken throws never {
+  baml.spawn.CancelToken.new()
 }
 
 function cs_churn(n: int) -> int {
@@ -78,10 +80,14 @@ function cs_hc_msg(e: baml.errors.HostCallable, x: int) -> string {
   e.message
 }
 
-function cs_ret_box(f: (int) -> CsBox, x: int) -> int {
-  let b = f(x);
-  let g = b._f;
-  g(x)
+// A callback that returns a handle (a cancel token).
+function cs_ret_token(f: (int) -> baml.spawn.CancelToken, x: int) -> int {
+  let t = f(x);
+  if (t.is_cancelled()) {
+    0
+  } else {
+    x + 1
+  }
 }
 
 function cs_nap_loop(f: (int) -> int, n: int, ms: int) -> int {
@@ -132,24 +138,21 @@ function cs_fail_unawaited(code: int) -> int {
   0
 }
 
-// A function kept in an object and called across many calls: the handles its
-// replies send must not pile up until the object is dropped.
-class CsHolder {
-  _f: (int) -> CsBox throws never,
-}
-
-function cs_holder(f: (int) -> CsBox throws never) -> CsHolder throws never {
-  CsHolder { _f: f }
-}
-
-function cs_holder_run(h: CsHolder, n: int) -> int {
-  let g = h._f;
-  let i = 0;
-  while (i < n) {
-    let _b = g(i);
-    i += 1;
+// A function kept in a function value and called across many calls: the
+// handles its replies send must not pile up until the value is dropped.
+function cs_holder(f: (int) -> baml.spawn.CancelToken throws never) -> (int) -> int throws never {
+  (n: int) -> int {
+    let i = 0;
+    while (i < n) {
+      let _t = f(i);
+      i += 1;
+    }
+    n
   }
-  n
+}
+
+function cs_holder_run(h: (int) -> int throws never, n: int) -> int {
+  h(n)
 }
 
 function cs_wait(ms: int) -> int {

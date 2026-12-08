@@ -200,10 +200,15 @@ describe("native stress", () => {
     expect(() => s.pick_in_list_sync([[]])).toThrow();
   });
 
-  it("values that cross as handles come only from the library", () => {
-    // A class with a private field crosses as a handle natively (today it
-    // crosses by its fields): one built in JS has none to send.
-    expect(() => s.with_secret_sync(new s.Secret({ name: "n", _token: "t" }))).toThrow(/only an instance BAML returned/);
+  it("a class with a private field crosses by its fields", () => {
+    // The underscore means nothing: `Secret` (with `_token`) is a plain
+    // class, built in JS or returned by BAML, with every field readable.
+    expect(s.with_secret_sync(new s.Secret({ name: "n", _token: "t" }))).toBe("n");
+    const x = s.make_secret_sync("n");
+    expect(x).toBeInstanceOf(s.Secret);
+    expect(x.name).toBe("n");
+    expect(x._token).toBe("t");
+    expect(s.with_secret_sync(x)).toBe("n");
     expect(() => s.with_duration_sync(null as any)).toThrow(TypeError);
   });
 

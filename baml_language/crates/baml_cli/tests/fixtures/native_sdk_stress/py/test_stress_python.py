@@ -188,29 +188,14 @@ def test_unions_of_two_lists_maps_or_tuples_pick_as_today():
             f(bad)
 
 
-def test_values_that_cross_as_handles_come_only_from_the_library():
-    # `baml.time.Duration` and a class with a private field cross as
-    # handles: one built in Python has none to send.
-    with pytest.raises(TypeError, match="only a value the library returned"):
-        s.with_secret_sync(s.Secret(name="n", field_token="t"))
-
-
-
-def test_fields_of_a_handle_value_raise_a_clear_error():
-    # A class with a private field crosses as a handle: reading one of its
-    # public fields on the value the library returned says so, and never
-    # gives None or a stale value. It can still be sent back.
-    from baml_sdk._baml_native import NativeUnavailableError
-
+def test_a_class_with_a_private_field_crosses_by_its_fields():
+    # The underscore means nothing: `Secret` (with `_token`) is a plain
+    # class, built in Python or returned by BAML, with every field readable.
+    assert s.with_secret_sync(s.Secret(name="n", field_token="t")) == "n"
     x = s.make_secret_sync("n")
-    with pytest.raises(NativeUnavailableError, match="not available with the native back end"):
-        x.name
-    with pytest.raises(AttributeError):
-        x.name
-    assert not hasattr(x, "name")
+    assert isinstance(x, s.Secret)
+    assert x.name == "n" and x.field_token == "t"
     assert s.with_secret_sync(x) == "n"
-    # One built in Python still has its fields.
-    assert s.Secret(name="m", field_token="t").name == "m"
 
 
 def test_bigint_literals_are_checked_on_the_host():

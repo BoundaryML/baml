@@ -1133,17 +1133,6 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
         if ctx.with_instance_methods.contains(h) {
             writeln!(out, "  registry.handleWithMethods.add({me});").unwrap();
         }
-        // A class with a private field crosses as a handle: its declared
-        // fields are not given by the library, and reading one says so.
-        if !tc.properties.is_empty() {
-            let names: Vec<String> = tc.properties.iter().map(|p| ts_string(&p.name)).collect();
-            writeln!(
-                out,
-                "  registry.handleFields.set({me}, [{}]);",
-                names.join(", ")
-            )
-            .unwrap();
-        }
     }
     for (i, c) in plan.classes.iter().enumerate() {
         let Some((leaf, tc)) = classes.get(&c.name) else {

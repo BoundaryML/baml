@@ -69,19 +69,14 @@ function make_greeter(greeting: string) -> (name: string, times: int) -> string 
   }
 }
 
-// A callback kept inside an object that crosses as a handle (a private
-// field), and called by a later call.
-class Holder {
-  _f: (int) -> int throws never,
+// A callback kept inside a function value BAML returns (a handle), and
+// called by a later call.
+function make_holder(f: (int) -> int throws never) -> (int) -> int throws never {
+  (x: int) -> int { f(x) }
 }
 
-function make_holder(f: (int) -> int throws never) -> Holder throws never {
-  Holder { _f: f }
-}
-
-function holder_run(h: Holder, x: int) -> int {
-  let g = h._f;
-  g(x)
+function holder_run(h: (int) -> int throws never, x: int) -> int {
+  h(x)
 }
 
 function make_duration(ms: int) -> baml.time.Duration {
@@ -360,22 +355,19 @@ function cb_bigint(f: () -> bigint) -> bigint {
   f()
 }
 
-// A callback BAML keeps (in a private field) that returns a fresh handle
-// each time it is called.
-class DurKeeper {
-  _f: (int) -> baml.time.Duration throws never,
-}
-
-function keep_dur_cb(f: (int) -> baml.time.Duration throws never) -> DurKeeper throws never {
-  DurKeeper { _f: f }
-}
-
-function run_dur_keeper(k: DurKeeper, n: int) -> int {
-  let g = k._f;
-  let i = 0;
-  while (i < n) {
-    let _d = g(i);
-    i += 1;
+// A callback BAML keeps (in a function value) that returns a fresh handle
+// (a cancel token) each time it is called.
+function keep_dur_cb(f: (int) -> baml.spawn.CancelToken throws never) -> (int) -> int throws never {
+  (n: int) -> int {
+    let i = 0;
+    while (i < n) {
+      let _t = f(i);
+      i += 1;
+    }
+    n
   }
-  n
+}
+
+function run_dur_keeper(k: (int) -> int throws never, n: int) -> int {
+  k(n)
 }

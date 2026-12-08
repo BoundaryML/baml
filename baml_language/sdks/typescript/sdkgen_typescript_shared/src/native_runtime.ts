@@ -2929,8 +2929,8 @@ function liveOwner(id: bigint): any {
 }
 
 /** An instance of the generated class `cls` that owns handle `id`: an opaque
- * class (files, sockets, cancel tokens), or a class with a private field,
- * whose fields the library does not give (only the handle crosses). */
+ * class (a Rust-backed class: files, sockets, cancel tokens), the only kind
+ * of class that crosses as a handle. */
 export function handleObj(cls: any, id: bigint): unknown {
   const same = liveOwner(id);
   if (same !== undefined) return same;
@@ -2938,19 +2938,6 @@ export function handleObj(cls: any, id: bigint): unknown {
   if (cls.prototype instanceof BamlReference) o = new cls(HANDLE);
   else if (registry.handleWithMethods.has(cls)) o = new cls({});
   else o = Object.create(cls.prototype);
-  // Its declared fields (a class with a private field) cannot be read: the
-  // library gives only the handle. A read says so instead of `undefined`.
-  for (const f of registry.handleFields.get(cls) ?? []) {
-    Object.defineProperty(o, f, {
-      configurable: true,
-      enumerable: false,
-      get() {
-        throw new NativeUnavailableError(
-          `${cls.name}.${f} is not available with the native back end: ${cls.name} has a private field, so it crosses as a handle and the library does not give its fields`,
-        );
-      },
-    });
-  }
   own_(o, id);
   return o;
 }
@@ -2961,9 +2948,8 @@ export function handleObj(cls: any, id: bigint): unknown {
 export function handleOf(v: unknown, cls: any, what: string): bigint {
   const ref = v !== null && (typeof v === "object" || typeof v === "function") ? owners.get(v as object) : undefined;
   if (!(v instanceof cls) || ref === undefined) {
-    const kind = registry.handleFields.has(cls) ? " (it has a private field)" : "";
     throw new ArgError(
-      `${what} crosses as a handle with the native back end${kind}: only an instance BAML returned can be sent, not ${v instanceof cls ? "one built in JS" : describeValue(v)}`,
+      `${what} crosses as a handle with the native back end: only an instance BAML returned can be sent, not ${v instanceof cls ? "one built in JS" : describeValue(v)}`,
     );
   }
   return ref.live(`this ${what}`);

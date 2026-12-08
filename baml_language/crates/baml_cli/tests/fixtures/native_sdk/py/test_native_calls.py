@@ -275,8 +275,9 @@ def test_function_values_are_called_sync_and_async_and_passed_back():
 
 
 def test_values_that_cross_as_handles():
+    # A callback kept in a function value BAML returned (a handle).
     h = s.make_holder_sync(lambda x: x + 1)
-    assert isinstance(h, s.Holder)
+    assert callable(h)
     assert s.holder_run_sync(h, 41) == 42
     assert asyncio.run(s.holder_run(h, 1)) == 2
 
@@ -287,23 +288,22 @@ def test_values_that_cross_as_handles():
 
     # A handle released while a call uses it: the call holds its own
     # reference; the released value cannot be sent again.
-    d = s.make_duration_sync(30)
+    d = s.new_token_sync()
 
     async def main():
-        task = asyncio.create_task(s.nap_for(d))
+        task = asyncio.create_task(s.token_fired(d))
         await asyncio.sleep(0)
         release(d)
         gc.collect()
         return await task
 
-    assert asyncio.run(main()) == "slept"
+    assert asyncio.run(main()) is False
     with pytest.raises(TypeError, match="closed"):
-        s.nap_for_sync(d)
-    # One built in Python has no handle to send.
+        s.token_fired_sync(d)
+    # A time value is a plain class: one built in Python crosses too.
     from baml_sdk.baml.time import Duration
 
-    with pytest.raises(TypeError, match="only a value the library returned"):
-        s.nap_for_sync(Duration(field_nanoseconds=5))
+    assert s.nap_for_sync(Duration(field_nanoseconds=5)) == "slept"
     handles = stats()["handles"]
     del h, t
     gc.collect()
@@ -390,15 +390,11 @@ def test_a_handle_through_unknown_and_thrown():
     d = s.dur_in_unknown_sync(4)
     assert isinstance(d, Duration) and s.nap_for_sync(d) == "slept"
     assert s.nap_unknown_sync(d) == "got"
-    with pytest.raises(TypeError, match="only a value the library returned"):
-        s.nap_unknown_sync(Duration(field_nanoseconds=5))
+    # A plain class: one built in Python crosses too.
+    assert s.nap_unknown_sync(Duration(field_nanoseconds=5)) == "got"
     with pytest.raises(BamlError) as e:
         s.throw_dur_sync(5)
     assert isinstance(e.value.value, Duration) and s.nap_for_sync(e.value.value) == "slept"
-    handles = stats()["handles"]
-    del d, e
-    gc.collect()
-    assert stats()["handles"] <= handles - 2
 
 
 def test_a_panic_passes_through_a_callback():
@@ -471,13 +467,15 @@ def test_handle_objects_copy_and_print():
     import copy
     import pickle
 
-    d = s.make_duration_sync(5)
-    assert s.nap_for_sync(copy.deepcopy(d)) == "slept"
-    assert s.nap_for_sync(copy.copy(d)) == "slept"
-    with pytest.raises(TypeError, match="cannot be pickled"):
-        pickle.dumps(d)
     t = s.new_token_sync()
+    assert not s.token_fired_sync(copy.deepcopy(t))
+    assert not s.token_fired_sync(copy.copy(t))
+    with pytest.raises(TypeError, match="cannot be pickled"):
+        pickle.dumps(t)
     assert repr(t) == "<CancelToken>"
+    # A time value is a plain class now: it pickles.
+    d = s.make_duration_sync(5)
+    assert pickle.loads(pickle.dumps(d)) == d
 
 
 # -- union positions: tag 16 ---------------------------------------------------
@@ -928,3 +926,60 @@ def test_receiving_one_object_many_times_balances_the_library_count():
     assert stats()["handles"] == base + 1
     release(t)
     assert until(lambda: stats()["handles"] == base)
+
+
+# -- the handle rule: classes with an underscore field cross by their fields --------
+
+
+def test_a_class_with_an_underscore_field_crosses_by_its_fields():
+    from baml_sdk import Sealed
+
+    s1 = Sealed(_key="k", label="l")
+    back = s.echo_sealed_sync(s1)
+    assert back == s1 and back.label == "l"
+    assert s.sealed_key_sync(s1) == "k"
+    made = s.make_sealed_sync("key", "label")
+    assert isinstance(made, Sealed) and s.sealed_key_sync(made) == "key"
+
+
+def test_time_values_cross_by_their_fields():
+    from baml_sdk.baml.time import Duration
+
+    # Built in the host, and returned by a BAML constructor.
+    t = time.perf_counter()
+    assert s.nap_for_sync(Duration(_nanoseconds=20_000_000)) == "slept"
+    assert s.nap_for_sync(s.make_duration_sync(20)) == "slept"
+    assert time.perf_counter() - t >= 0.04
+    d = s.make_duration_sync(1500)
+    assert isinstance(d, Duration)
+    assert s.echo_duration_sync(d) == d
+    assert s.duration_ms_sync(d) == 1500
+    assert s.duration_ms_sync(Duration(_nanoseconds=2_000_000)) == 2
+
+
+def test_an_http_response_has_plain_fields_and_its_body_is_a_handle():
+    import http.server
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = b"hello from the host"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{server.server_address[1]}/x"
+        r = s.fetch_url_sync(url)
+        assert r.status_code == 200
+        assert r.url.startswith("http://127.0.0.1")
+        assert {k.lower(): v for k, v in r.headers.items()}["content-type"] == "text/plain"
+        assert s.response_text_sync(r) == "hello from the host"
+    finally:
+        server.shutdown()

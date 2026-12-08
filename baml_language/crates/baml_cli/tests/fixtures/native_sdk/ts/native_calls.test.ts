@@ -434,8 +434,9 @@ describe("function values", () => {
 
 describe("handles", () => {
   it("values that cross as handles", async () => {
+    // A callback kept in a function value BAML returned (a handle).
     const h = await s.make_holder((x) => x + 1);
-    expect(h).toBeInstanceOf(s.Holder);
+    expect(typeof h).toBe("function");
     expect(await s.holder_run(h, 41)).toBe(42);
 
     const t = s.new_token_sync();
@@ -445,14 +446,12 @@ describe("handles", () => {
   });
 
   it("a handle released while a call uses it", async () => {
-    const d = s.make_duration_sync(30);
-    const p = s.nap_for(d);
+    const d = s.new_token_sync();
+    const p = s.token_fired(d);
     rt.release(d);
     gc();
-    expect(await p).toBe("slept");
-    expect(() => s.nap_for_sync(d)).toThrow(/released/);
-    // One built in JS has no handle to send.
-    expect(() => s.nap_for_sync(new Duration({} as any))).toThrow(/only an instance BAML returned/);
+    expect(await p).toBe(false);
+    expect(() => s.token_fired_sync(d)).toThrow(/released/);
   });
 
   it("are released when collected", async () => {
@@ -618,10 +617,11 @@ describe("review B of #5875 (values from today's back end)", () => {
     }
   });
 
-  it("the fields of a class with a private field cannot be read natively: a clear error, never undefined", () => {
+  it("a class with a private field crosses by its fields", () => {
+    // The underscore means nothing: a time value is a plain class.
     const d = s.make_duration_sync(5);
-    expect(() => (d as any)._nanoseconds).toThrow(/not available with the native back end/);
-    expect(() => s.nap_for_sync({ _nanoseconds: 5 } as any)).toThrow(/crosses as a handle with the native back end/);
+    expect(d._nanoseconds).toBe(5_000_000n);
+    expect(s.nap_for_sync({ _nanoseconds: 5n } as any)).toBe("slept");
   });
 
   it("a sync call reaching a retained callback throws today's SdkPanic", async () => {
@@ -684,14 +684,14 @@ describe("handles in accepted bytes (library guarantee)", () => {
         gc();
         peak = Math.max(peak, stats().handles - base);
       }
-      return s.make_duration_sync(1);
+      return s.new_token_sync();
     });
     expect(await s.run_dur_keeper(k, 100_000)).toBe(100_000);
     expect(peak).toBeLessThanOrEqual(2000);
     // Back to base while the callback is still registered (k is alive).
     expect(await until(() => stats().handles <= base + 5)).toBe(true);
     expect(st().hostFns.size).toBeGreaterThan(0);
-    expect(k).toBeInstanceOf(s.DurKeeper);
+    expect(typeof k).toBe("function");
   }, 120_000);
 });
 
@@ -963,5 +963,52 @@ describe("identity", () => {
     expect(stats().handles).toBe(base + 1);
     rt.release(t);
     expect(stats().handles).toBe(base);
+  });
+});
+
+describe("the handle rule: classes with an underscore field cross by their fields", () => {
+  it("a user class with an underscore field", () => {
+    const s1 = new s.Sealed({ _key: "k", label: "l" });
+    const back = s.echo_sealed_sync(s1);
+    expect(back).toEqual(s1);
+    expect(back.label).toBe("l");
+    expect(s.sealed_key_sync(s1)).toBe("k");
+    const made = s.make_sealed_sync("key", "label");
+    expect(made).toBeInstanceOf(s.Sealed);
+    expect(s.sealed_key_sync(made)).toBe("key");
+  });
+
+  it("time values", () => {
+    const t = performance.now();
+    expect(s.nap_for_sync(new Duration({ _nanoseconds: 20_000_000n }))).toBe("slept");
+    expect(s.nap_for_sync(s.make_duration_sync(20))).toBe("slept");
+    expect(performance.now() - t).toBeGreaterThanOrEqual(40);
+    const d = s.make_duration_sync(1500);
+    expect(d).toBeInstanceOf(Duration);
+    // A plain class (each instance has its own method fields, so compare
+    // the value).
+    expect(s.echo_duration_sync(d)._nanoseconds).toBe(d._nanoseconds);
+    expect(s.duration_ms_sync(d)).toBe(1500n);
+    expect(s.duration_ms_sync(new Duration({ _nanoseconds: 2_000_000n }))).toBe(2n);
+  });
+
+  it("an http.Response has plain fields, and its body is a handle", async () => {
+    const http = await import("node:http");
+    const server = http.createServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "text/plain" });
+      res.end("hello from the host");
+    });
+    await new Promise<void>((ok) => server.listen(0, "127.0.0.1", () => ok()));
+    try {
+      const port = (server.address() as any).port;
+      const r = await s.fetch_url(`http://127.0.0.1:${port}/x`);
+      expect(r.status_code).toBe(200);
+      expect(r.url.startsWith("http://127.0.0.1")).toBe(true);
+      const headers = Object.fromEntries(Object.entries(r.headers).map(([k, v]) => [k.toLowerCase(), v]));
+      expect(headers["content-type"]).toBe("text/plain");
+      expect(await s.response_text(r)).toBe("hello from the host");
+    } finally {
+      server.close();
+    }
   });
 });

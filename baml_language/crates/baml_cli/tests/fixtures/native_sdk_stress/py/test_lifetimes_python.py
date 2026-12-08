@@ -224,16 +224,16 @@ def test_refused_arguments_let_go_of_what_they_registered():
 def test_handles_a_callback_returns_are_released():
     gc.collect()
     base = stats()["handles"]
-    box = s.cs_box_sync(lambda x: x + 1)
+    token = s.cs_token_sync()
 
     def one():
-        assert s.cs_ret_box_sync(lambda x: box, 1) == 2
+        assert s.cs_ret_token_sync(lambda x: token, 1) == 2
 
     for _ in range(100):
         t = threading.Thread(target=one)
         t.start()
         t.join()
-    del box
+    del token
     assert settle(lambda: stats()["handles"] <= base), stats()["handles"] - base
 
 
@@ -589,9 +589,9 @@ def test_a_long_callback_does_not_hold_back_host_value_releases():
 def test_a_kept_callback_does_not_pile_up_what_its_replies_send():
     # Handles a callback returns were kept until the callback itself was
     # dropped; now until the call that called it ends.
-    box = s.cs_box_sync(lambda x: x + 1)
-    ref = rt.handle_ref(box)
-    holder = s.cs_holder_sync(lambda k: box)
+    token = s.cs_token_sync()
+    ref = rt.handle_ref(token)
+    holder = s.cs_holder_sync(lambda k: token)
     for _ in range(5):
         assert s.cs_holder_run_sync(holder, 200) == 200
         assert ref.pins == 0, ref.pins
@@ -700,14 +700,11 @@ def test_handles_a_kept_callback_returns_are_released_at_each_reply():
     base = stats()["handles"]
     peak = [0]
 
-    def inc(x):
-        return x + 1
-
     def make(k):
         if k % 10_000 == 0:
             gc.collect()
             peak[0] = max(peak[0], stats()["handles"] - base)
-        return s.cs_box_sync(inc)
+        return s.cs_token_sync()
 
     holder = s.cs_holder_sync(make)
     assert s.cs_holder_run_sync(holder, 100_000) == 100_000
@@ -760,7 +757,7 @@ def test_a_handle_released_while_its_call_is_encoded_is_never_named():
     # call refuses the closed value itself, and never names a handle the
     # runtime already released (which the library refuses, since 2d7a79548e).
     box = s.cs_box_sync(lambda x: x + 1)
-    ref = rt.handle_ref(box)
+    ref = box._ref
     real = rt._pin_lock
     main = threading.current_thread()
     fired = []

@@ -1706,62 +1706,12 @@ def _take_pins():
 
 
 def handle_obj(cls, hid):
-    """An instance of the generated class `cls` that owns the handle `hid`:
-    a `BamlOpaque` subclass, or a pydantic class with a private field (whose
-    fields the library does not give: only the handle crosses)."""
+    """An instance of the generated class `cls` (a `BamlOpaque` subclass: a
+    Rust-backed class, the only kind of class that crosses as a handle)
+    that owns the handle `hid`."""
     o = object.__new__(cls)
-    ref = HandleRef(hid, _state)
-    if not issubclass(cls, BamlOpaque):
-        if cls not in _field_guarded:
-            _guard_fields(cls)
-        object.__setattr__(o, "__dict__", {})
-        object.__setattr__(o, "__pydantic_fields_set__", set())
-        object.__setattr__(o, "__pydantic_extra__", None)
-        object.__setattr__(o, "__pydantic_private__", {"_baml_handle": ref})
-    else:
-        object.__setattr__(o, "_baml_handle", ref)
+    object.__setattr__(o, "_baml_handle", HandleRef(hid, _state))
     return o
-
-
-class NativeFieldUnavailableError(NativeUnavailableError, AttributeError):
-    """A field of a class with a private field: such a value crosses as a
-    handle on the native back end, and the library does not give its
-    fields. An `AttributeError` too, so `hasattr` and `getattr` with a
-    default behave as for any missing attribute."""
-
-
-_field_guarded = set()
-
-
-def _guard_fields(cls):
-    """A class with a private field crosses as a handle: its instances from
-    the library have no field values. Reading one raises a clear error
-    (never None or a stale value). Set at run time, so type checkers see
-    the generated class unchanged."""
-    fields = set(getattr(cls, "model_fields", {}))
-    previous = cls.__dict__.get("__getattr__")
-    inherited = getattr(cls, "__getattr__", None)
-
-    def __getattr__(self, item):
-        if item in fields:
-            try:
-                private = object.__getattribute__(self, "__pydantic_private__")
-            except AttributeError:
-                private = None
-            if private and "_baml_handle" in private:
-                raise NativeFieldUnavailableError(
-                    f"{cls.__name__}.{item} is not available with the native back end: "
-                    f"{cls.__name__} has a private field, so it crosses as a handle and the "
-                    "library does not give its fields"
-                )
-        if previous is not None:
-            return previous(self, item)
-        if inherited is not None:
-            return inherited(self, item)
-        raise AttributeError(item)
-
-    setattr(cls, "__getattr__", __getattr__)
-    _field_guarded.add(cls)
 
 
 class NativeHandle:
@@ -1808,8 +1758,7 @@ def any_handle(v, qn):
 
 def handle_ref(v):
     if not isinstance(v, BamlOpaque):
-        priv = getattr(v, "__pydantic_private__", None) or {}
-        return priv.get("_baml_handle")
+        return None
     try:
         return object.__getattribute__(v, "_baml_handle")
     except AttributeError:

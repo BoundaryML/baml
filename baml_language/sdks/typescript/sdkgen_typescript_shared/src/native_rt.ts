@@ -573,7 +573,6 @@ export interface Registry {
   handleClass: Map<number, any>;
   handleTid: Map<unknown, number>;
   handleWithMethods: Set<unknown>;
-  handleFields: Map<unknown, readonly string[]>;
 }
 
 export const registry: Registry = {
@@ -600,9 +599,6 @@ export const registry: Registry = {
   /** Host classes of handle values whose constructor sets up instance
    * methods (built with `new C({})`, not `Object.create`). */
   handleWithMethods: new Set<unknown>(),
-  /** Host classes of handle values that declare fields (a class with a
-   * private field): those fields are not given by the library. */
-  handleFields: new Map<unknown, readonly string[]>(),
 };
 
 /** What the self-describing form needs from the part of the runtime that
