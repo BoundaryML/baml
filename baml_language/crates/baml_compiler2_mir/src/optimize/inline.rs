@@ -1600,6 +1600,7 @@ fn splice<'db>(
         CalleeBody::Local(cb) => local_types_in_caller(
             interner,
             interner,
+            facts,
             body,
             cb,
             callee.type_params.as_deref(),
@@ -1612,6 +1613,7 @@ fn splice<'db>(
         CalleeBody::Foreign { body: cb, resolver } => local_types_in_caller(
             interner,
             *resolver,
+            facts,
             body,
             cb,
             callee.type_params.as_deref(),
@@ -1684,10 +1686,7 @@ fn splice<'db>(
 
     let local_types: Vec<RuntimeTy> = local_decl_types
         .iter()
-        .map(|ty| {
-            let bcu = interner.intern_runtime_ty(ty);
-            crate::canonical_ty(interner, bcu)
-        })
+        .map(|ty| interner.intern_runtime_ty(ty))
         .collect();
 
     let scope_id =
@@ -1951,9 +1950,13 @@ fn splice<'db>(
 /// nothing in the caller, and the call stays a call. With no `type_params`
 /// the callee is a closure, whose types already read as its caller's do.
 /// `first_argument` is what the call passes for the callee's first parameter.
+/// Each type is in its normal form ([`crate::ir::normal_ty`]): a substitution
+/// can nest a union or repeat a member.
+#[expect(clippy::too_many_arguments)]
 fn local_types_in_caller<'db>(
     caller_lookup: &(impl BcuLookup<'db> + ?Sized),
     callee_lookup: &(impl BcuLookup<'db> + ?Sized),
+    facts: &baml_compiler2_hir_ty::facts::Facts<'_>,
     body: &MirFunctionBody,
     callee: &MirFunctionBody,
     type_params: Option<&[baml_type::ParamTy]>,
@@ -1991,9 +1994,10 @@ fn local_types_in_caller<'db>(
     let types = declared
         .iter()
         .map(|ty| {
-            crate::ir::canonical_decl_ty(
-                db,
-                type_in_caller(db, runtime, ty, params, &args, &mut unbound),
+            // A type argument is spelled as the call wrote it.
+            crate::ir::normal_ty(
+                facts,
+                &type_in_caller(db, runtime, facts, ty, params, &args, &mut unbound),
             )
         })
         .collect();
@@ -2060,6 +2064,7 @@ fn bind_type_params(
 fn type_in_caller(
     db: &dyn crate::Db,
     runtime: crate::RuntimeLowering<'_>,
+    facts: &baml_compiler2_hir_ty::facts::Facts<'_>,
     ty: &DeclRuntimeTy,
     params: &[baml_type::ParamTy],
     args: &[Option<DeclRuntimeTy>],
@@ -2074,15 +2079,15 @@ fn type_in_caller(
                 *unbound = true;
                 ty.clone()
             }),
-        DeclRuntimeTy::Union(members) => crate::ir::decl_union_of(
-            db,
+        DeclRuntimeTy::Union(members) => crate::ir::union_of(
+            facts,
             members
                 .iter()
-                .map(|member| type_in_caller(db, runtime, member, params, args, unbound)),
+                .map(|member| type_in_caller(db, runtime, facts, member, params, args, unbound)),
         ),
         DeclRuntimeTy::AssociatedTypeProjection { .. } => {
             let substituted = ty.map_children(&mut |child| {
-                type_in_caller(db, runtime, child, params, args, unbound)
+                type_in_caller(db, runtime, facts, child, params, args, unbound)
             });
             let reduced = baml_compiler2_hir_ty::package_interface::reduce_ground_projections(
                 db,
@@ -2091,9 +2096,9 @@ fn type_in_caller(
             );
             baml_type::lower_to_runtime(&reduced, runtime.aliases).unwrap_or(substituted)
         }
-        _ => {
-            ty.map_children(&mut |child| type_in_caller(db, runtime, child, params, args, unbound))
-        }
+        _ => ty.map_children(&mut |child| {
+            type_in_caller(db, runtime, facts, child, params, args, unbound)
+        }),
     }
 }
 
