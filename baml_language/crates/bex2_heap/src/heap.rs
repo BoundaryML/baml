@@ -235,7 +235,7 @@ impl Drop for TypeInterner {
 }
 
 /// A queued `InstanceObject` awaiting execution of its `baml.Cleanup` hook on the
-/// scheduler's single persistent `runfinq` task. Traced directly as a GC root.
+/// scheduler's single persistent `run_finalizer_queue` task. Traced directly as a GC root.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PendingFinalizer {
     pub instance: ThinPtr<InstanceObject>,
@@ -247,7 +247,7 @@ pub struct PendingFinalizer {
 ///
 /// Step 4 of `walk_all_roots` traces every queued [`PendingFinalizer::instance`]
 /// across Minor copying, Major marking/promotion, and Immix `DefragFixup`, eliminating
-/// any unrooted window between GC revival and `runfinq` execution.
+/// any unrooted window between GC revival and `run_finalizer_queue` execution.
 pub struct FinalizerQueue {
     pub(crate) inner: Mutex<VecDeque<PendingFinalizer>>,
     enqueued_epoch: AtomicU64,
@@ -374,7 +374,7 @@ pub struct Heap {
     pub(crate) young_cleanup_instances: Mutex<Vec<ThinPtr<InstanceObject>>>,
     /// Cleanup-registered instances residing in Old-Gen / LOS (checked on Major GC).
     pub(crate) old_cleanup_instances: Mutex<Vec<ThinPtr<InstanceObject>>>,
-    /// GC-traced FIFO queue of revived cleanup instances awaiting `runfinq`.
+    /// GC-traced FIFO queue of revived cleanup instances awaiting `run_finalizer_queue`.
     pub(crate) finalizer_queue: FinalizerQueue,
     /// Latch set on the first `register_cleanup_instance` call so programs without
     /// `baml.Cleanup` classes pay zero exit-drain overhead.

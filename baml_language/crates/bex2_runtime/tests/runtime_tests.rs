@@ -1255,7 +1255,7 @@ fn p0_10_cleanup_fn_receives_valid_worker_on_gc_and_drop() {
         let target = w.heap().finalizer_queue().enqueued_epoch();
         assert_eq!(target, 1);
 
-        // `runfinq` drains the revived dead instance with a valid live `OSWorker`.
+        // `run_finalizer_queue` drains the revived dead instance with a valid live `OSWorker`.
         assert!(sched.drain_finalizers_until(&mut w, target, std::time::Duration::from_secs(5)));
         assert_eq!(CLEANUP_CALLS.load(Ordering::SeqCst) - before, 1);
         assert_eq!(
@@ -1263,7 +1263,7 @@ fn p0_10_cleanup_fn_receives_valid_worker_on_gc_and_drop() {
             1
         );
 
-        // Exit drain finalizes the remaining live instance in global 0 on `runfinq`.
+        // Exit drain finalizes the remaining live instance in global 0 on `run_finalizer_queue`.
         sched.drain_all_finalizers_for_exit(&mut w);
         sched.detach();
     }

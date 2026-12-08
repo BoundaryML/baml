@@ -243,3 +243,46 @@ fn nb62_spawn_blocking_cancellable_signals_cancel_flag_on_drop() {
         thread::sleep(Duration::from_millis(2));
     }
 }
+
+/// `NB-75`: Verifies a panicking `spawn_blocking` closure preserves its panic payload cleanly,
+/// never kills or poisons the worker thread, and dropping an already-panicked unpolled
+/// `BlockingTask` never panics in `Drop`.
+#[test]
+fn nb75_blocking_panic_payload_and_drop_safety() {
+    let pool = BlockingPool::with_config(1, Duration::from_secs(5));
+
+    // 1. Panicking closure propagates payload cleanly on poll.
+    let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        CondWaker::block_on(pool.spawn_blocking(|| -> i32 {
+            panic!("nb75-blocking-boom");
+        }))
+    }))
+    .expect_err("panicking BlockingTask must resume unwind");
+    let msg = err
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| err.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("");
+    assert!(
+        msg.contains("nb75-blocking-boom"),
+        "unexpected panic: {msg}"
+    );
+
+    // 2. Dropping an unpolled BlockingTask whose worker already panicked must never panic.
+    let finished = Arc::new(AtomicBool::new(false));
+    let finished_bg = Arc::clone(&finished);
+    let task = pool.spawn_blocking(move || {
+        finished_bg.store(true, Ordering::Release);
+        panic!("nb75-unpolled-drop-boom");
+    });
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !finished.load(Ordering::Acquire) {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(1));
+    }
+    thread::sleep(Duration::from_millis(5));
+    drop(task);
+
+    // 3. The single worker thread survived both panics!
+    assert_eq!(CondWaker::block_on(pool.spawn_blocking(|| 123_i32)), 123);
+}

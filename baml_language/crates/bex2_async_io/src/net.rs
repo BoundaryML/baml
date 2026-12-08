@@ -3,7 +3,7 @@
 //!
 //! - Sets `O_NONBLOCK`, `FD_CLOEXEC`, `TCP_NODELAY = 1`, `SO_NOSIGPIPE = 1` (macOS/BSD)
 //!   / `MSG_NOSIGNAL` (Linux), and `SO_REUSEADDR = 1` on listeners.
-//! - True full-duplex concurrent `read` and `write` via independent `PollDesc`
+//! - True full-duplex concurrent `read` and `write` via independent `PollDescriptor`
 //!   `read_waiter` and `write_waiter` words and lock-free `in_flight` refcounting
 //!   (**zero `Mutex`**!).
 //! - Implements [`hyper::rt::Read`] and [`hyper::rt::Write`] directly on
@@ -22,7 +22,7 @@ use std::{
     task::{Context, Poll},
 };
 
-use bex2_netpoll::{Interest, OwnedPollHandle, PollDesc, PollMode};
+use bex2_netpoll::{Interest, OwnedPollHandle, PollDescriptor, PollMode};
 #[cfg(feature = "hyper")]
 use hyper::rt::{Read, ReadBufCursor, Write};
 
@@ -511,9 +511,9 @@ impl AsyncTcpStream {
         )
     }
 
-    /// Returns the underlying non-moving [`PollDesc`] pointer (for `std_net` `baml_rt_net_wait`).
+    /// Returns the underlying non-moving [`PollDescriptor`] pointer (for `std_net` `baml_rt_net_wait`).
     #[inline]
-    pub fn poll_desc(&self) -> *mut PollDesc {
+    pub fn poll_desc(&self) -> *mut PollDescriptor {
         self.inner.handle.poll_desc()
     }
 
@@ -788,7 +788,7 @@ impl Future for ReadyFuture<'_> {
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if self.armed {
-            // We were woken after parking on edge-triggered `PollDesc`. Clear any leftover
+            // We were woken after parking on edge-triggered `PollDescriptor`. Clear any leftover
             // waker in case of spurious poll and return `Ready` so the caller retries its syscall!
             if self.registered_waker != 0 {
                 let _ = self
@@ -1227,9 +1227,9 @@ impl AsyncTcpListener {
         Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
     }
 
-    /// Returns the underlying non-moving [`PollDesc`] pointer.
+    /// Returns the underlying non-moving [`PollDescriptor`] pointer.
     #[inline]
-    pub fn poll_desc(&self) -> *mut PollDesc {
+    pub fn poll_desc(&self) -> *mut PollDescriptor {
         self.inner.handle.poll_desc()
     }
 
@@ -1433,9 +1433,9 @@ impl AsyncUdpSocket {
         Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
     }
 
-    /// Returns the underlying non-moving [`PollDesc`] pointer.
+    /// Returns the underlying non-moving [`PollDescriptor`] pointer.
     #[inline]
-    pub fn poll_desc(&self) -> *mut PollDesc {
+    pub fn poll_desc(&self) -> *mut PollDescriptor {
         self.inner.handle.poll_desc()
     }
 

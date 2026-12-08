@@ -613,8 +613,11 @@ unsafe fn visit_async_op_roots(head: *mut c_void, visitor: &mut dyn RootVisitor)
     }
 }
 
-impl Drop for NativeAsyncOp {
-    fn drop(&mut self) {
+impl NativeAsyncOp {
+    /// Unlinks `self` from its owner's intrusive `active_async_op` chain and clears
+    /// its `roots` vector. Must be called while the owning worker is in `RUNNING`
+    /// (never concurrently with Stop-The-World GC root tracing).
+    fn unlink_from_owner(&mut self) {
         let self_ptr = ptr::from_mut(self).cast::<c_void>();
         if !self.owner_head.is_null() {
             unsafe {
@@ -631,6 +634,13 @@ impl Drop for NativeAsyncOp {
             self.owner_head = ptr::null_mut();
             self.prev_op = ptr::null_mut();
         }
+        self.roots.clear();
+    }
+}
+
+impl Drop for NativeAsyncOp {
+    fn drop(&mut self) {
+        self.unlink_from_owner();
         if !self.fut_ptr.is_null() {
             let p = std::mem::replace(&mut self.fut_ptr, ptr::null_mut());
             unsafe { (self.drop_fn)(p) };
@@ -638,9 +648,29 @@ impl Drop for NativeAsyncOp {
     }
 }
 
+unsafe extern "C" fn baml_native_rt_async_drop_on_worker(
+    worker_header: *mut OSWorkerHeader,
+    op_ptr: *mut c_void,
+) {
+    if op_ptr.is_null() {
+        return;
+    }
+    // Unlink from `task.active_async_op` while in `RUNNING` so STW GC can never
+    // race with unlinking or freeing `AsyncRootTable`, then drop the Rust future
+    // inside `SAFEPOINT_IN_NATIVE` so a slow `Future::drop` cannot stall GC.
+    let mut op = unsafe { Box::from_raw(op_ptr.cast::<NativeAsyncOp>()) };
+    op.unlink_from_owner();
+    if !worker_header.is_null() {
+        let worker = unsafe { &mut *worker_header };
+        worker.in_native(move || drop(op));
+    } else {
+        drop(op);
+    }
+}
+
 static NATIVE_ASYNC_OPS: NativeAsyncOps = NativeAsyncOps {
     poll: baml_native_rt_async_poll,
-    drop_op: baml_native_rt_async_drop,
+    drop_op: baml_native_rt_async_drop_on_worker,
 };
 
 #[unsafe(no_mangle)]
@@ -863,8 +893,18 @@ pub unsafe extern "C" fn baml_native_rt_async_poll(
 
     let status = unsafe { poll_fn(fut_ptr, waker_data, worker, out_value) };
     if status != NATIVE_ASYNC_WAIT {
-        // Completed (`DONE` or `THREW`): drop `NativeAsyncOp` (unlinks roots + calls `drop_fn`).
-        unsafe { drop(Box::from_raw(op_ptr.cast::<NativeAsyncOp>())) };
+        let mark = worker.root_mark();
+        let out_root = if status == NATIVE_ASYNC_DONE && !out_value.is_null() {
+            Some(worker.push_root(unsafe { *out_value }))
+        } else {
+            None
+        };
+        // Completed (`DONE` or `THREW`): unlink roots in `RUNNING`, then drop `fut_ptr` in `IN_NATIVE`.
+        unsafe { baml_native_rt_async_drop_on_worker(worker_header, op_ptr) };
+        if let Some(slot) = out_root {
+            unsafe { *out_value = worker.get_root(slot) };
+        }
+        worker.pop_roots_to(mark);
     }
     status
 }

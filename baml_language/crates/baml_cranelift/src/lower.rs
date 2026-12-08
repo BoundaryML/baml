@@ -28,8 +28,8 @@ use bex2_abi::{
     BOUND_METHOD_RECEIVER_OFFSET, BYTES_LEN_OFFSET, CARD_SHIFT, CELL_VALUE_OFFSET,
     CLOSURE_CAPTURES_OFFSET, CLOSURE_ENTRY_OFFSET, ENUM_VARIANT_INDEX_OFFSET, FUTURE_STATE_OFFSET,
     FUTURE_VALUE_OFFSET, HOOK_STEP_ARGC_OFFSET, HOOK_STEP_ARGS_OFFSET, HOOK_STEP_DONE,
-    HOOK_STEP_FN_PTR_OFFSET, HOOK_STEP_NTYPEARGS_OFFSET, HOOK_STEP_OUT_SIZE,
-    HOOK_STEP_ROOTS_OFFSET, HOOK_STEP_STATE_OR_RESULT_OFFSET, HOOK_STEP_TAIL_CALL,
+    HOOK_STEP_FN_PTR_OFFSET, HOOK_STEP_OUT_SIZE, HOOK_STEP_ROOTS_OFFSET,
+    HOOK_STEP_STATE_OR_RESULT_OFFSET, HOOK_STEP_TAIL_CALL, HOOK_STEP_TYPE_ARG_COUNT_OFFSET,
     HOOK_STEP_TYPE_ARGS_ARR_OFFSET, INSTANCE_CLASS_OFFSET, INSTANCE_IDENTITY_ID_OFFSET,
     INSTANCE_SLOTS_OFFSET, INSTANCE_TYPE_ARGS_OFFSET, INSTANCE_TYPE_TAG_OFFSET,
     LARGE_OBJECT_THRESHOLD, MAP_LEN_OFFSET, OBJECT_HEADER_LAYOUT_OFFSET,
@@ -898,7 +898,7 @@ impl<'a> FuncLowerer<'a, '_> {
             types::I64,
             mem,
             step_addr,
-            i32::try_from(HOOK_STEP_NTYPEARGS_OFFSET).unwrap(),
+            i32::try_from(HOOK_STEP_TYPE_ARG_COUNT_OFFSET).unwrap(),
         );
         let type_args_arr = self.load_value_at(
             step_addr,
@@ -5763,7 +5763,7 @@ impl<'a> FuncLowerer<'a, '_> {
     /// Lowers a non-suspending, infallible [`InlineHeapOp`].
     ///
     /// None of `Pure`, `InPlaceMut`, `Alloc`, or `InPlaceMutAlloc` can throw:
-    /// GC finalizers run exclusively on the scheduler's `runfinq` task and
+    /// GC finalizers run exclusively on the scheduler's `run_finalizer_queue` task and
     /// never throw onto mutator allocation sites.
     fn lower_inline_heap_op(
         &mut self,

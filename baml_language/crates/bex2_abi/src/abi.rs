@@ -120,10 +120,10 @@ pub struct HookStepOut {
     /// Inline value argument buffer passed as `args` (`&step.args[0]`) to [`TrampolineFn`].
     pub args: [Value; 2],
     /// Number of type arguments in `type_args_arr` (`0` means pass null).
-    pub ntypeargs: u64,
+    pub type_arg_count: u64,
     /// Alignment padding before `type_args_arr`.
     pub pad: u64,
-    /// GC-rooted `ArrayObject` of `TypeObject` `Value`s when `ntypeargs > 0`.
+    /// GC-rooted `ArrayObject` of `TypeObject` `Value`s when `type_arg_count > 0`.
     pub type_args_arr: Value,
 }
 
@@ -135,7 +135,7 @@ impl HookStepOut {
         fn_ptr: ptr::null(),
         argc: 0,
         args: [Value::NULL; 2],
-        ntypeargs: 0,
+        type_arg_count: 0,
         pad: 0,
         type_args_arr: Value::NULL,
     };
@@ -148,7 +148,7 @@ impl HookStepOut {
         self.fn_ptr = ptr::null();
         self.argc = 0;
         self.args = [Value::NULL; 2];
-        self.ntypeargs = 0;
+        self.type_arg_count = 0;
         self.pad = 0;
         self.type_args_arr = Value::NULL;
         HOOK_STEP_DONE
@@ -162,14 +162,14 @@ impl HookStepOut {
         args: [Value; 2],
         argc: usize,
         type_args_arr: Value,
-        ntypeargs: usize,
+        type_arg_count: usize,
     ) -> u8 {
         self.state_or_result = Value::NULL;
         self.roots = Value::NULL;
         self.fn_ptr = fn_ptr;
         self.argc = argc as u64;
         self.args = args;
-        self.ntypeargs = ntypeargs as u64;
+        self.type_arg_count = type_arg_count as u64;
         self.pad = 0;
         self.type_args_arr = type_args_arr;
         HOOK_STEP_TAIL_CALL
@@ -186,14 +186,14 @@ impl HookStepOut {
         args: [Value; 2],
         argc: usize,
         type_args_arr: Value,
-        ntypeargs: usize,
+        type_arg_count: usize,
     ) -> u8 {
         self.state_or_result = state;
         self.roots = roots;
         self.fn_ptr = fn_ptr;
         self.argc = argc as u64;
         self.args = args;
-        self.ntypeargs = ntypeargs as u64;
+        self.type_arg_count = type_arg_count as u64;
         self.pad = 0;
         self.type_args_arr = type_args_arr;
         HOOK_STEP_CALL
@@ -206,7 +206,7 @@ pub const HOOK_STEP_ROOTS_OFFSET: usize = offset_of!(HookStepOut, roots);
 pub const HOOK_STEP_FN_PTR_OFFSET: usize = offset_of!(HookStepOut, fn_ptr);
 pub const HOOK_STEP_ARGC_OFFSET: usize = offset_of!(HookStepOut, argc);
 pub const HOOK_STEP_ARGS_OFFSET: usize = offset_of!(HookStepOut, args);
-pub const HOOK_STEP_NTYPEARGS_OFFSET: usize = offset_of!(HookStepOut, ntypeargs);
+pub const HOOK_STEP_TYPE_ARG_COUNT_OFFSET: usize = offset_of!(HookStepOut, type_arg_count);
 pub const HOOK_STEP_TYPE_ARGS_ARR_OFFSET: usize = offset_of!(HookStepOut, type_args_arr);
 
 const _: () = {
@@ -217,7 +217,7 @@ const _: () = {
     assert!(HOOK_STEP_FN_PTR_OFFSET == 32);
     assert!(HOOK_STEP_ARGC_OFFSET == 40);
     assert!(HOOK_STEP_ARGS_OFFSET == 48);
-    assert!(HOOK_STEP_NTYPEARGS_OFFSET == 80);
+    assert!(HOOK_STEP_TYPE_ARG_COUNT_OFFSET == 80);
     assert!(HOOK_STEP_TYPE_ARGS_ARR_OFFSET == 96);
 };
 

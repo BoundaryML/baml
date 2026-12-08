@@ -31,7 +31,7 @@ use crate::{
     sync_primitives::{
         AtomicPtr as LoomAtomicPtr, AtomicU32 as LoomAtomicU32, Ordering as LoomOrdering, SpinLock,
     },
-    task::{BexTask, TaskRef},
+    task::{BexTask, BexTaskRef},
 };
 
 /// Atomically snapshots `(len, storage_ptr)` from an [`ArrayObject`] and emits
@@ -1601,7 +1601,7 @@ unsafe impl Send for AtomicWaitTicket {}
 unsafe impl Sync for AtomicWaitTicket {}
 
 struct LockSlot {
-    owner: TaskRef,
+    owner: BexTaskRef,
     depth: u32,
 }
 
@@ -1616,7 +1616,7 @@ struct AtomicTableInner {
     waiters_by_key: HashMap<u32, VecDeque<Arc<AtomicWaitTicket>>>,
 }
 
-/// Reentrant per-[`TaskRef`] canonical-order lock table powering `baml.sync.atomic`.
+/// Reentrant per-[`BexTaskRef`] canonical-order lock table powering `baml.sync.atomic`.
 pub struct AtomicLockTable {
     next_identity_id: AtomicU32,
     inner: Mutex<AtomicTableInner>,
@@ -1658,7 +1658,7 @@ impl AtomicLockTable {
         if ids.is_empty() {
             return None;
         }
-        let owner = TaskRef::new(task, task_gen);
+        let owner = BexTaskRef::new(task, task_gen);
         let mut guard = self.inner.lock().unwrap();
         let mut needed = Vec::new();
         for &id in ids {
@@ -1728,7 +1728,7 @@ impl AtomicLockTable {
         if ids.is_empty() {
             return to_wake;
         }
-        let owner = TaskRef::new(task, task_gen);
+        let owner = BexTaskRef::new(task, task_gen);
         let mut guard = self.inner.lock().unwrap();
         let mut released_keys = Vec::new();
         for &id in ids {
@@ -1756,7 +1756,7 @@ impl AtomicLockTable {
         task_gen: u32,
     ) -> Vec<(*mut BexTask, u32)> {
         let mut to_wake = Vec::new();
-        let owner = TaskRef::new(task, task_gen);
+        let owner = BexTaskRef::new(task, task_gen);
         let mut guard = self.inner.lock().unwrap();
         let mut released_keys = Vec::new();
         guard.locks.retain(|&id, slot| {
@@ -1812,7 +1812,7 @@ impl AtomicLockTable {
                     .iter()
                     .all(|id| !guard.locks.contains_key(id));
                 if all_free {
-                    let owner = TaskRef::new(ticket.task, ticket.task_gen);
+                    let owner = BexTaskRef::new(ticket.task, ticket.task_gen);
                     for &id in &ticket.needed_ids {
                         guard.locks.insert(id, LockSlot { owner, depth: 1 });
                     }
