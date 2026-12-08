@@ -1153,10 +1153,13 @@ fn template_json(linked: &LinkedMirProgram, t: &TyTemplate) -> Json {
         TyTemplate::TypeAlias(id) => named("alias", *id),
         // A projection whose base is not pinned (`pin_projections` reduced
         // the pinned ones): the library resolves it when an instantiation
-        // makes its base one of the implementors listed here, each with the
-        // member's binding. Only implementors and bindings with no type
-        // parameter of their own, of an interface with no type arguments;
-        // with none it stays erased.
+        // makes its base match one of the implementors listed here, each
+        // with the member's binding. An implementor may have type
+        // parameters of its own (`implements Bag` in `Wrap<U>`: pattern
+        // `Wrap<U>`, binding `U[]`): they are written `{"k": "ip", "i": n}`,
+        // apart from the function's own (`tp`), and bound by matching the
+        // pattern against the base. An interface with type arguments lists
+        // no implementor: the library refuses an instantiation that needs it.
         TyTemplate::AssociatedTypeProjection {
             base,
             interface,
@@ -1167,34 +1170,54 @@ fn template_json(linked: &LinkedMirProgram, t: &TyTemplate) -> Json {
                     .impl_rules
                     .iter()
                     .filter(|(_, rule)| {
-                        rule.interface == interface.name
-                            && rule.interface_args.is_empty()
-                            && !mentions_type_arg(&rule.for_ty_pattern)
+                        rule.interface == interface.name && rule.interface_args.is_empty()
                     })
                     .filter_map(|(_, rule)| {
                         let (_, binding) = rule
                             .interface_assoc
                             .iter()
                             .find(|(name, _)| name == member)?;
-                        (!mentions_type_arg(binding)).then(|| {
-                            json!({
-                                "for": template_json(linked, &rule.for_ty_pattern),
-                                "ty": template_json(linked, binding),
-                            })
-                        })
+                        Some(json!({
+                            "for": impl_params(template_json(linked, &rule.for_ty_pattern)),
+                            "ty": impl_params(template_json(linked, binding)),
+                        }))
                     })
                     .collect()
             } else {
                 Vec::new()
             };
-            if impls.is_empty() {
-                json!({"k": "erased"})
-            } else {
-                json!({"k": "proj", "base": template_json(linked, base), "impls": impls})
-            }
+            let (_, iface) = linked.type_def(interface.name);
+            json!({
+                "k": "proj",
+                "base": template_json(linked, base),
+                "impls": impls,
+                "member": format!("{}.{member}", iface.name),
+            })
         }
         _ => json!({"k": "erased"}),
     }
+}
+
+/// An implementation's template with its own type parameters (`tp`, the
+/// implementation's frame) retagged `ip`, apart from the function's.
+fn impl_params(mut j: Json) -> Json {
+    match &mut j {
+        Json::Object(m) => {
+            if m.get("k").and_then(Json::as_str) == Some("tp") {
+                m.insert("k".to_string(), json!("ip"));
+            }
+            for v in m.values_mut() {
+                *v = impl_params(std::mem::take(v));
+            }
+        }
+        Json::Array(items) => {
+            for v in items.iter_mut() {
+                *v = impl_params(std::mem::take(v));
+            }
+        }
+        _ => {}
+    }
+    j
 }
 
 /// A recursive alias's body (a realized type) as template JSON.

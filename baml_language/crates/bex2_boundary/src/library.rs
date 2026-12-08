@@ -1311,6 +1311,24 @@ impl Library {
             }),
             frame: None,
         };
+        // A projection still unresolved with a known base (`Bag.Item` of
+        // `Fixed<string>`, when only `Fixed<int>` implements `Bag`) cannot
+        // be typed: refused, named.
+        let sig = derived_fn
+            .params
+            .iter()
+            .map(|p| &p.ty)
+            .chain([&derived_fn.returns, &derived_fn.throws]);
+        for t in sig {
+            if let Some((member, base)) = crate::program::unresolved_projection(t) {
+                return Err(format!(
+                    "`{member}` of `{}` cannot be resolved in `{}`: no `implements` block \
+                     the library knows matches it",
+                    describe::ty_json(program, base),
+                    f.qualified_name
+                ));
+            }
+        }
         let derived = program.add_derived(derived_fn);
         let df = program.function(derived).expect("just added");
         let mut entry = describe::function_json(program, derived as usize, df);

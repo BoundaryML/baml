@@ -2769,6 +2769,88 @@ fn instantiate_checks_bounds() {
     }
 }
 
+/// `T.Item` for a generic implementor resolves in a derived function:
+/// `Wrap<U>` (Item = `U[]`), `Two<A, B>` (Item = `map<string, B>`),
+/// `Nest<U>` (Item = `Wrap<U>`), inside a list (`T.Item[]`), and a narrower
+/// pattern (`implements Bag for Fixed<int>`); a `Fixed<string>`, which no
+/// block implements, is refused at instantiate, not described `erased`.
+#[test]
+fn projections_of_generic_implementors() {
+    let h = generics_host();
+    let class = |name: &str, args: &str| {
+        format!(
+            r#"{{"kind":"class","id":{},"args":[{args}]}}"#,
+            h.type_id(name)
+        )
+    };
+    let int_list = json!({"kind": "list", "of": {"kind": "int"}});
+    // One parameter, the binding nesting it in a list.
+    let (id, entry) = h.instantiate("bag_item", &format!("[{}]", class("Wrap", INT)));
+    assert_eq!(entry["returns"], int_list, "{entry}");
+    assert_eq!(
+        h.sync_id(id, &int_arg(3)),
+        (RETURNED, W::new().u32(2).i64(3).i64(3).bytes())
+    );
+    // Two parameters, the binding using the second inside a map.
+    let (id, entry) = h.instantiate(
+        "bag_item",
+        &format!(
+            "[{}]",
+            class("Two", &format!(r#"{{"kind":"string"}},{INT}"#))
+        ),
+    );
+    assert_eq!(
+        entry["returns"],
+        json!({"kind": "map", "key": {"kind": "string"}, "value": {"kind": "int"}}),
+        "{entry}"
+    );
+    assert_eq!(
+        h.sync_id(id, &W::new().arg().str("a").i64(9).bytes()),
+        (RETURNED, W::new().u32(1).str("b").i64(9).bytes())
+    );
+    // The binding a generic class of the parameter.
+    let (id, entry) = h.instantiate("bag_item", &format!("[{}]", class("Nest", INT)));
+    assert_eq!(entry["returns"]["kind"], "class", "{entry}");
+    assert_eq!(
+        entry["returns"]["args"],
+        json!([{"kind": "int"}]),
+        "{entry}"
+    );
+    assert_eq!(h.sync_id(id, &int_arg(4)), (RETURNED, i64b(4)));
+    // The projection inside a list in the signature.
+    let (id, entry) = h.instantiate("bag_items", &format!("[{}]", class("Wrap", INT)));
+    assert_eq!(
+        entry["returns"],
+        json!({"kind": "list", "of": int_list}),
+        "{entry}"
+    );
+    assert_eq!(
+        h.sync_id(id, &W::new().arg().u32(2).i64(1).i64(2).bytes()),
+        (
+            RETURNED,
+            W::new()
+                .u32(2)
+                .u32(2)
+                .i64(1)
+                .i64(1)
+                .u32(2)
+                .i64(2)
+                .i64(2)
+                .bytes()
+        )
+    );
+    // A narrower pattern: `Fixed<int>` implements `Bag`, `Fixed<string>` not.
+    let (id, entry) = h.instantiate("bag_item", &format!("[{}]", class("Fixed", INT)));
+    assert_eq!(entry["returns"], json!({"kind": "string"}), "{entry}");
+    assert_eq!(h.sync_id(id, &int_arg(5)), (RETURNED, strb("fixed 5")));
+    let (rc, id, msg) = h.instantiate_raw(
+        h.id("bag_item"),
+        &format!("[{}]", class("Fixed", r#"{"kind":"string"}"#)),
+    );
+    assert_eq!((rc, id), (NOT_INSTANTIABLE, 0), "{msg}");
+    assert!(msg.contains("Bag") && msg.contains("Fixed"), "{msg}");
+}
+
 #[test]
 fn instantiation_refusals() {
     let h = generics_host();

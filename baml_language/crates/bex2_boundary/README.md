@@ -165,9 +165,13 @@ string>`, `T.Item` is `string` in `describe`, in every instance and on the
 wire, as the generated SDKs type it. Where the bound does not pin it, it is
 erased in the generic function and, in a derived function, the binding of
 the type argument's `implements` block (`T = TextSource`, whose block says
-`type Item = string`: `string`); it stays erased when the type argument has
-no such block of its own (a generic implementor, an interface with type
-arguments).
+`type Item = string`: `string`). A generic implementor's block is matched
+against the type argument and its binding substituted (`Wrap<U>` with
+`type Item = U[]`, given `Wrap<int>`: `int[]`), and a block for a narrower
+pattern (`implements Bag for Fixed<int>`) applies to the types it matches.
+When no block matches the type argument, or the interface has type
+arguments, `baml_lib_instantiate` refuses the instantiation, naming the
+associated type (`Bag.Item`) and the type.
 
 A host calls it in two steps: it **instantiates** the function once with its
 type arguments, which gives a **derived function**, then calls the derived
