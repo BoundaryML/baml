@@ -234,3 +234,44 @@ async fn image_prompt_fails_when_the_cli_never_reads_it() {
     };
     assert!(result.contains("could not receive the prompt"), "{result}");
 }
+
+/// Answers in `.result` text with no `structured_output`.
+const ANSWERS_IN_TEXT: &str = r#"#!/bin/sh
+cat > /dev/null
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"{\"outcome\":\"ok\",\"other\":1}","usage":{"input_tokens":1,"output_tokens":1}}'
+"#;
+
+/// Only `structured_output` carries the outcome envelope: a text fallback is
+/// the answer itself, so an `outcome` key in it is data, not the envelope.
+#[tokio::test]
+async fn text_fallback_answer_is_not_unwrapped() {
+    let temp = tempfile::tempdir().expect("tempdir for fake claude");
+    let executable = install_fake_claude(temp.path(), ANSWERS_IN_TEXT);
+
+    let output = baml_test! {
+        baml: &format!(r#"
+            {CLIENT}
+
+            function Greet(name: string) -> string {{
+                client: "claude-code/haiku"
+                prompt: `
+                  ${{role("user")}}
+                  Greet ${{name}}
+                `
+            }}
+
+            function main(executable: string) -> string {{
+                invoke_with(executable, input_of(Greet@spec("Ada")))
+            }}
+        "#),
+        args: {
+            "executable" => BexExternalValue::String(executable.into()),
+        },
+    };
+    assert_eq!(
+        output.result,
+        Ok(BexExternalValue::String(
+            r#"{"outcome":"ok","other":1}"#.into()
+        ))
+    );
+}

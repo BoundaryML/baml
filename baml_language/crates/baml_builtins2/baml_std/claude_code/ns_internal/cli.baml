@@ -376,7 +376,9 @@ function invoke(c: root.ClaudeCodeClient, input: ai.ModelTurnInput) -> ai.ModelT
 
     let content: ai.content.ModelBlock[] = [];
     let stop: ai.content.StopReason = ai.content.StopReason.Complete;
-    let outcome = baml.json.path_or<json>(structured, ".outcome", structured);
+    // Only structured_output carries the envelope; a text fallback is the
+    // answer itself.
+    let outcome = baml.json.path_or<json>(result, ".structured_output.outcome", structured);
     let calls = if (has_tools) {
         baml.json.path_or<json[]?>(outcome, ".calls", null)
     } else {
