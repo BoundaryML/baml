@@ -6250,14 +6250,7 @@ impl<'a> FuncLowerer<'a, '_> {
     /// Returns `true` if `fid` is the `reflect.call_any` builtin function.
     fn is_reflect_call_any(&self, fid: FuncId) -> bool {
         let (pkg_idx, lf) = self.program.func(fid);
-        matches!(
-            self.program.package(*pkg_idx).kind,
-            baml_mir_linker::PackageKind::Language(baml_base::LangPackage::Reflect)
-        ) && matches!(
-            &lf.key,
-            baml_bcu::FuncKey::Free(ln)
-                if ln.namespace().is_empty() && ln.name().as_str() == "call_any"
-        )
+        crate::reach::is_reflect_call_any_func(self.program, *pkg_idx, lf)
     }
 
     /// Lowers `reflect.call_any<R, E>(f, args)` via our scheduler-safe 3-step sequence

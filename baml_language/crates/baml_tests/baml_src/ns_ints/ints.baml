@@ -679,6 +679,16 @@ test "int_count_zeros_plus_count_ones_equals_64" {
     assert.equal(sum_count_ones([0, 1, 7, 51966, -1]), 79)
 }
 
+test "int_bit_ops_runtime_not_constant_folded" {
+    let inputs = [0, 1, 8, 51966, -1];
+    let expected_tz = [64, 0, 3, 1, 0];
+    let expected_ones = [0, 1, 1, 11, 64];
+    for (let i = 0; i < inputs.length(); i += 1) {
+        assert.equal(inputs[i].trailing_zeros(), expected_tz[i]);
+        assert.equal(inputs[i].count_ones(), expected_ones[i]);
+    }
+}
+
 // ─── Operator overflow & boundary arithmetic ────────────────────────────────
 //
 // `+`, `-`, `*`, `/` and unary `-` wrap (two's complement) when the result

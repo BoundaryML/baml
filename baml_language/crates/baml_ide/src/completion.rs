@@ -850,7 +850,7 @@ function f() -> int {
     }
 
     #[test]
-    fn hash_completion_requires_compatible_equality() {
+    fn hash_completion_follows_universal_equals() {
         let structural = CursorTest::new(
             r#"class Key { id int }
 function f(value: Key) -> void {
@@ -860,11 +860,14 @@ function f(value: Key) -> void {
         );
         assert!(labels(&complete(&structural)).contains(&"hash"));
 
+        // `hash` is part of universal `baml.ops.Equals`, so classes with an
+        // explicit `implements baml.ops.Equals` block also offer `hash`.
         let custom_equals = CursorTest::new(
             r#"class Key {
     id int
     implements baml.ops.Equals {
         function eq(self, other: Self) -> bool throws never { self.id == other.id }
+        function hash(self, state: baml.hash.Hasher) -> void throws never { self.id.hash(state) }
     }
 }
 function f(value: Key) -> void {
@@ -873,7 +876,8 @@ function f(value: Key) -> void {
 "#,
         );
         let items = complete(&custom_equals);
-        assert!(!labels(&items).contains(&"hash"));
+        assert!(labels(&items).contains(&"hash"));
+        assert!(labels(&items).contains(&"eq"));
         assert!(labels(&items).contains(&"to_string"));
     }
 

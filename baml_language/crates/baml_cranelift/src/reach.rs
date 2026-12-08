@@ -254,10 +254,31 @@ fn effective_rust_crate<'a>(
     })
 }
 
+/// Returns `true` if `(pkg_idx, lf)` is the `reflect.call_any` builtin function,
+/// which is lowered natively by Cranelift (`lower_reflect_call_any`) rather than
+/// dispatched through a BEP-092 C-ABI symbol or treated as an unimplemented builtin.
+pub(crate) fn is_reflect_call_any_func(
+    program: &LinkedMirProgram,
+    pkg_idx: baml_mir_linker::PackageIdx,
+    lf: &baml_bcu::LocalFunc,
+) -> bool {
+    matches!(
+        program.package(pkg_idx).kind,
+        PackageKind::Language(baml_base::LangPackage::Reflect)
+    ) && matches!(
+        &lf.key,
+        FuncKey::Free(ln) if ln.namespace().is_empty() && ln.name().as_str() == "call_any"
+    )
+}
+
 /// How a `MirFunctionKind::Builtin { rust: Some(..), .. }` dispatches in native AOT.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Bep092Dispatch<'a> {
     /// Handled by runtime intrinsics or unimplemented language-package builtins.
     NotBep092,
+    /// Lowered directly by Cranelift as a native intrinsic (e.g. `reflect.call_any`);
+    /// never classified as unimplemented and has no BEP-092 C-ABI symbol.
+    NativeIntrinsic,
     /// BEP-092 C-ABI symbol exported directly by `bex2_runtime`.
     RuntimeBuiltin,
     /// BEP-092 C-ABI symbol exported by a separate `lib<crate>.a` archive.
@@ -308,6 +329,11 @@ fn classify_bep092_dispatch<'a>(
                             } else {
                                 Bep092Dispatch::NotBep092
                             }
+                        }
+                        FuncKey::Free(ln)
+                            if ln.namespace().is_empty() && ln.name().as_str() == "call_any" =>
+                        {
+                            Bep092Dispatch::NativeIntrinsic
                         }
                         FuncKey::Free(ln)
                             if ln.namespace().is_empty()
@@ -1521,6 +1547,23 @@ impl<'a> ReachState<'a> {
                         self.register_raw_bytes(sym.as_bytes());
                         return;
                     }
+                    Bep092Dispatch::NativeIntrinsic => {
+                        if let Some(sig) = &lf.body.signature {
+                            for pty in &sig.param_types {
+                                self.visit_ty_template(pty);
+                            }
+                            self.visit_ty_template(&sig.return_type);
+                            self.visit_ty_template(&sig.throws_type);
+                        }
+                        self.seed_panics_for_native();
+                        if matches!(
+                            self.program.package(*pkg_idx).kind,
+                            PackageKind::Language(baml_base::LangPackage::Reflect)
+                        ) {
+                            self.seed_reflect_types_for_pkg(*pkg_idx);
+                        }
+                        return;
+                    }
                     Bep092Dispatch::RuntimeBuiltin => None,
                     Bep092Dispatch::ExternalCrate(name) => Some(name.to_owned()),
                 };
@@ -1538,18 +1581,7 @@ impl<'a> ReachState<'a> {
                     if rust_meta.directives.has(RustDirective::Async) {
                         self.needs_native_async = true;
                     }
-                    if !self.seeded_panics_for_native {
-                        self.seeded_panics_for_native = true;
-                        for (raw_idx, (_, td)) in self.program.type_defs.iter().enumerate() {
-                            if let LocalTypeDecl::Class(cls) = &td.decl
-                                && cls.is_panic
-                            {
-                                self.enqueue_type(TypeDefId::new(
-                                    u32::try_from(raw_idx).expect("TypeDefId fits u32"),
-                                ));
-                            }
-                        }
-                    }
+                    self.seed_panics_for_native();
 
                     if let Some(crate_name) = external_crate {
                         self.needed_rust_crates.insert(crate_name.clone());
@@ -1585,18 +1617,29 @@ impl<'a> ReachState<'a> {
                 native_key__vm_only,
                 ..
             } => {
-                if matches!(
-                    self.program.package(*pkg_idx).kind,
-                    PackageKind::Language(baml_base::LangPackage::Reflect)
-                ) && let FuncKey::Free(ln) = &lf.key
-                    && ln.namespace().is_empty()
-                    && ln.name().as_str() == "call_any"
-                {
+                if is_reflect_call_any_func(self.program, *pkg_idx, lf) {
+                    self.seed_panics_for_native();
                     self.seed_reflect_types_for_pkg(*pkg_idx);
                 } else {
                     let sym = unimplemented_builtin_symbol(native_key__vm_only.as_deref());
                     self.register_raw_bytes(sym.as_bytes());
                 }
+            }
+        }
+    }
+
+    fn seed_panics_for_native(&mut self) {
+        if self.seeded_panics_for_native {
+            return;
+        }
+        self.seeded_panics_for_native = true;
+        for (raw_idx, (_, td)) in self.program.type_defs.iter().enumerate() {
+            if let LocalTypeDecl::Class(cls) = &td.decl
+                && cls.is_panic
+            {
+                self.enqueue_type(TypeDefId::new(
+                    u32::try_from(raw_idx).expect("TypeDefId fits u32"),
+                ));
             }
         }
     }
@@ -3550,7 +3593,7 @@ pub(crate) fn resolve_bep092_rust_fn_spec(
     };
     if matches!(
         classify_bep092_dispatch(program, *pkg_idx, lf, rust_meta),
-        Bep092Dispatch::NotBep092
+        Bep092Dispatch::NotBep092 | Bep092Dispatch::NativeIntrinsic
     ) {
         return None;
     }
@@ -3704,5 +3747,207 @@ mod tests {
             TypeKey::Optional(Box::new(TypeKey::Int)),
         ))]);
         assert_eq!(single_opt, TypeKey::Optional(Box::new(TypeKey::Int)));
+    }
+
+    #[test]
+    fn reflect_call_any_is_native_intrinsic_not_unimplemented() {
+        use baml_base::{ClaimedIdentity, LangPackage, Name, RustDirectives};
+        use baml_bcu::{
+            BcuMeta, FuncKey, LocalClassDecl, LocalFunc, LocalTypeDecl, LocalTypeDef,
+            PackageInterface, TypeDefId,
+            mir::{
+                BasicBlock, BlockId, BuiltinKind, Constant, FunctionOrigin, Local, LocalDecl,
+                MirFunction, MirFunctionBody, MirFunctionKind, Operand, Place, RuntimeTy,
+                RustFnMeta, Terminator,
+            },
+        };
+        use baml_mir_linker::{LinkedPackage, PackageIdx, PackageKind};
+        use baml_type::{CallLayout, ClassCrossing, WireName, wire::Digest};
+
+        let make_program = |rust_meta: Option<RustFnMeta>| {
+            let call_any_fid = FuncId::new(1);
+
+            let mut bb0 = BasicBlock::new(BlockId(0));
+            bb0.terminator = Some(Terminator::Call {
+                has_trace: false,
+                callee: Operand::Constant(Constant::Function(call_any_fid)),
+                args: Vec::new(),
+                ntypeargs: 0,
+                destination: Place::Local(Local(0)),
+                target: BlockId(1),
+                unwind: None,
+            });
+            let mut bb1 = BasicBlock::new(BlockId(1));
+            bb1.terminator = Some(Terminator::Return);
+
+            let main_fn = LocalFunc {
+                key: FuncKey::Free(WireName::own(Vec::new(), Name::new("main"))),
+                file: None,
+                body: MirFunction {
+                    arity: 0,
+                    span: None,
+                    kind: MirFunctionKind::Bytecode(MirFunctionBody {
+                        blocks: vec![bb0, bb1],
+                        entry: BlockId(0),
+                        locals: vec![LocalDecl {
+                            name: None,
+                            ty: RuntimeTy::Null,
+                            span: None,
+                            scope_span: None,
+                            is_captured: false,
+                            maybe_omitted: false,
+                            checked_unknown: false,
+                        }],
+                        captures: Vec::new(),
+                    }),
+                    lambdas: Vec::new(),
+                    synthetic: None,
+                    layout: CallLayout::positional(0),
+                    signature: None,
+                    origin: FunctionOrigin::UserDefined,
+                    body_meta: None,
+                    trace_passthrough: false,
+                    has_trace_hook: false,
+                    inline_scopes: Vec::new(),
+                },
+            };
+
+            let call_any_fn = LocalFunc {
+                key: FuncKey::Free(WireName::own(Vec::new(), Name::new("call_any"))),
+                file: None,
+                body: MirFunction {
+                    arity: 2,
+                    span: None,
+                    kind: MirFunctionKind::Builtin {
+                        kind: BuiltinKind::Vm,
+                        native_key__vm_only: Some("reflect.call_any".to_string()),
+                        rust: rust_meta,
+                    },
+                    lambdas: Vec::new(),
+                    synthetic: None,
+                    layout: CallLayout::positional(2),
+                    signature: None,
+                    origin: FunctionOrigin::Builtin,
+                    body_meta: None,
+                    trace_passthrough: false,
+                    has_trace_hook: false,
+                    inline_scopes: Vec::new(),
+                },
+            };
+
+            let reflect_type_def = LocalTypeDef {
+                namespace: Vec::new(),
+                name: Name::new("Type"),
+                decl: LocalTypeDecl::Class(LocalClassDecl {
+                    fields: Vec::new(),
+                    description: None,
+                    alias: None,
+                    docstring: None,
+                    stream_done: false,
+                    redact: false,
+                    is_panic: false,
+                    declared_crossing: ClassCrossing::Fields,
+                    media: None,
+                    rust_type__vm_only: None,
+                    rust: None,
+                    generic_param_count: 0,
+                    methods: Vec::new(),
+                    cleanup: None,
+                }),
+            };
+
+            let empty_meta = || BcuMeta {
+                claimed: ClaimedIdentity::default(),
+                compiler_version: String::new(),
+                dependencies: Vec::new(),
+                rows: PackageInterface::default(),
+            };
+
+            LinkedMirProgram {
+                packages: vec![
+                    LinkedPackage {
+                        idx: PackageIdx::new(0),
+                        display_name: Name::new("user"),
+                        kind: PackageKind::Ordinary,
+                        edges: Vec::new(),
+                        meta_digest: Digest::default(),
+                        module_digest: Digest::default(),
+                        meta: empty_meta(),
+                        file_range: 0..0,
+                        type_def_range: 0..0,
+                        global_range: 0..0,
+                        func_range: 0..1,
+                        global_init_order: Vec::new(),
+                        init_func: None,
+                        test_init: None,
+                    },
+                    LinkedPackage {
+                        idx: PackageIdx::new(1),
+                        display_name: Name::new("reflect"),
+                        kind: PackageKind::Language(LangPackage::Reflect),
+                        edges: Vec::new(),
+                        meta_digest: Digest::default(),
+                        module_digest: Digest::default(),
+                        meta: empty_meta(),
+                        file_range: 0..0,
+                        type_def_range: 0..1,
+                        global_range: 0..0,
+                        func_range: 1..2,
+                        global_init_order: Vec::new(),
+                        init_func: None,
+                        test_init: None,
+                    },
+                ],
+                init_order: Vec::new(),
+                root_package: PackageIdx::new(0),
+                files: Vec::new(),
+                type_defs: vec![(PackageIdx::new(1), reflect_type_def)],
+                globals: Vec::new(),
+                funcs: vec![
+                    (PackageIdx::new(0), main_fn),
+                    (PackageIdx::new(1), call_any_fn),
+                ],
+                impl_rules: Vec::new(),
+                well_known_types: Vec::new(),
+            }
+        };
+
+        // Case 1: `reflect.call_any` declared as `rust function` (MirFunctionKind::Builtin { rust: Some(..) }).
+        let rust_meta = RustFnMeta {
+            crate_name: None,
+            directives: RustDirectives::default(),
+        };
+        let prog_rust = make_program(Some(rust_meta.clone()));
+        let (pkg_idx, lf) = prog_rust.func(FuncId::new(1));
+        assert_eq!(
+            classify_bep092_dispatch(&prog_rust, *pkg_idx, lf, &rust_meta),
+            Bep092Dispatch::NativeIntrinsic,
+        );
+        assert!(resolve_bep092_rust_fn_spec(&prog_rust, FuncId::new(1)).is_none());
+
+        let roots = CompileRoots::root_package(&prog_rust);
+        let reach = analyze(&prog_rust, &roots);
+        assert!(
+            reach.try_raw_bytes_index(b"reflect.call_any").is_none(),
+            "reflect.call_any must not be registered as an unimplemented native builtin"
+        );
+        assert!(reach.bep092_rust_fns.is_empty());
+        assert!(reach.unmapped_bep092_rust_fns.is_empty());
+        assert!(
+            reach.types.contains(&TypeDefId::new(0)),
+            "reflect.call_any must seed reflect package types"
+        );
+
+        // Case 2: `reflect.call_any` with `rust: None` metadata is also never unimplemented.
+        let prog_builtin = make_program(None);
+        let roots_builtin = CompileRoots::root_package(&prog_builtin);
+        let reach_builtin = analyze(&prog_builtin, &roots_builtin);
+        assert!(
+            reach_builtin
+                .try_raw_bytes_index(b"reflect.call_any")
+                .is_none(),
+            "reflect.call_any (rust: None) must not be registered as an unimplemented native builtin"
+        );
+        assert!(reach_builtin.types.contains(&TypeDefId::new(0)));
     }
 }

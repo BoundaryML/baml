@@ -606,7 +606,7 @@ function roundtrip(value: int) -> bool {
             .call_layouts
             .values()
             .all(|layout| layout.0.iter().all(Option::is_none)),
-        "known native calls need no argument adaptation metadata"
+        "known native calls need no named-argument adaptation metadata"
     );
 }
 

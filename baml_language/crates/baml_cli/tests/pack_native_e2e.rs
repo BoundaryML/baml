@@ -1319,16 +1319,16 @@ fn pack_native_excludes_tests_and_panics_on_unimplemented_builtin() {
     common::write_project(
         project.path(),
         r#"
-function main(call_reflect: bool = false) -> int {
-    if (call_reflect) {
-        let _ = reflect.Type.of<int>().kind();
+function main(call_unimplemented: bool = false) -> int {
+    if (call_unimplemented) {
+        let _ = trace.current_span_id();
     }
     42
 }
 
-test "unreachable test using reflect" {
-    let k = reflect.Type.of<int>().kind();
-    assert.is_true(k != null);
+test "unreachable test using unimplemented builtin" {
+    let s = trace.current_span_id();
+    assert.is_true(s == null);
 }
 "#,
     );
@@ -1347,7 +1347,7 @@ test "unreachable test using reflect" {
         ],
     )
     .output()
-    .expect("run baml pack --native with test block and guarded reflect call");
+    .expect("run baml pack --native with test block and guarded unimplemented builtin call");
     assert!(
         pack_out.status.success(),
         "baml pack --native failed:\nstdout: {}\nstderr: {}",
@@ -1355,7 +1355,7 @@ test "unreachable test using reflect" {
         String::from_utf8_lossy(&pack_out.stderr),
     );
 
-    // 1. Default invocation succeeds (test block excluded; guarded reflect branch not taken).
+    // 1. Default invocation succeeds (test block excluded; guarded unimplemented branch not taken).
     let ok_out = run_native_binary(&out_bin, &[]);
     assert!(
         ok_out.status.success(),
@@ -1366,7 +1366,7 @@ test "unreachable test using reflect" {
     assert_eq!(String::from_utf8_lossy(&ok_out.stdout).trim(), "42");
 
     // 2. Taking the unimplemented builtin branch panics loudly at runtime.
-    let panic_out = run_native_binary(&out_bin, &["--call_reflect"]);
+    let panic_out = run_native_binary(&out_bin, &["--call_unimplemented"]);
     assert!(
         !panic_out.status.success(),
         "expected runtime panic when invoking unimplemented native builtin"
