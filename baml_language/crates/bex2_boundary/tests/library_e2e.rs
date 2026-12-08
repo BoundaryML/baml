@@ -1641,9 +1641,17 @@ fn sleeping_call_times_out() {
         h.wait(c, Duration::from_secs(30)),
         (RETURNED, strb("caught"))
     );
-    // A deadline inside a task the call spawned.
-    let c = h.call_t("fanout", &int_arg(100_000), 50);
-    assert_eq!(h.wait(c, Duration::from_secs(60)).0, TIMED_OUT);
+    // A deadline while the call waits on tasks it spawned: it cancels them
+    // all, parked in their sleep. (The children must outlive the deadline:
+    // a cancelled task only stops where it waits, and `spawn` is not such a
+    // place, so a call cancelled while it spawns 100,000 children runs its
+    // loop to the end first, which takes minutes under GC stress.)
+    let c = h.call_t("fanout_sleep", &fanout_sleep_args(1_000, 60_000), 50);
+    assert_eq!(h.wait(c, Duration::from_secs(30)).0, TIMED_OUT);
+}
+
+fn fanout_sleep_args(n: i64, ms: i64) -> Vec<u8> {
+    W::new().arg().i64(n).arg().i64(ms).bytes()
 }
 
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
