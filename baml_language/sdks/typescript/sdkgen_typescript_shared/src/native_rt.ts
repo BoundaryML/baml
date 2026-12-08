@@ -305,6 +305,70 @@ export class Writer {
     for (const byte of mag) this.buf[this.p++] = byte;
   }
 
+  /** A list of ints: its length, then each element as `i64` takes it, with
+   * room reserved once (a safe integer is written here, anything else goes
+   * through `i64`, which converts or refuses it). */
+  i64List(v: readonly unknown[]): void {
+    const n = v.length;
+    this.ensure(4 + n * 8);
+    let dv = this.dv;
+    let p = this.p;
+    dv.setUint32(p, n, true);
+    p += 4;
+    for (let i = 0; i < n; i++) {
+      const x = v[i];
+      if (typeof x === "number" && Number.isSafeInteger(x)) {
+        dv.setUint32(p, x >>> 0, true);
+        dv.setInt32(p + 4, Math.floor(x / TWO32), true);
+        p += 8;
+      } else {
+        this.p = p;
+        this.i64(x);
+        dv = this.dv;
+        p = this.p;
+      }
+    }
+    this.p = p;
+  }
+
+  /** A list of floats, as `f64` takes each. */
+  f64List(v: readonly unknown[]): void {
+    const n = v.length;
+    this.ensure(4 + n * 8);
+    const dv = this.dv;
+    let p = this.p;
+    dv.setUint32(p, n, true);
+    p += 4;
+    for (let i = 0; i < n; i++) {
+      const x = v[i];
+      if (typeof x !== "number") {
+        this.p = p;
+        this.f64(x);
+      }
+      dv.setFloat64(p, x as number, true);
+      p += 8;
+    }
+    this.p = p;
+  }
+
+  /** A list of booleans, as `bool` takes each. */
+  boolList(v: readonly unknown[]): void {
+    const n = v.length;
+    this.ensure(4 + n);
+    const b = this.buf;
+    this.dv.setUint32(this.p, n, true);
+    let p = this.p + 4;
+    for (let i = 0; i < n; i++) {
+      const x = v[i];
+      if (typeof x !== "boolean") {
+        this.p = p;
+        this.bool(x);
+      }
+      b[p++] = x ? 1 : 0;
+    }
+    this.p = p;
+  }
+
   raw(b: Uint8Array): void {
     this.ensure(b.length);
     this.buf.set(b, this.p);
@@ -389,6 +453,22 @@ export class Reader {
     return neg ? -v : v;
   }
 }
+
+// The codecs of the primitive types, which a generated function names for
+// its parameters and result (`e_int`, `d_str`, ...).
+export const e_int = (v: unknown, w: Writer): void => w.i64(v);
+export const e_float = (v: unknown, w: Writer): void => w.f64(v);
+export const e_bool = (v: unknown, w: Writer): void => w.bool(v);
+export const e_str = (v: unknown, w: Writer): void => w.str(v);
+export const e_bytes = (v: unknown, w: Writer): void => w.bytesValue(v);
+export const e_bigint = (v: unknown, w: Writer): void => w.bigint(v);
+export const d_int = (r: Reader): number => r.i64();
+export const d_float = (r: Reader): number => r.f64();
+export const d_bool = (r: Reader): boolean => r.bool();
+export const d_str = (r: Reader): string => r.str();
+export const d_bytes = (r: Reader): Uint8Array => r.bytesValue();
+export const d_bigint = (r: Reader): bigint => r.bigint();
+export const d_null = (_r: Reader): null => null;
 
 /** `m[k] = v` that keeps a key named `__proto__` as an own property. */
 export function setKey(m: Record<string, unknown>, k: string, v: unknown): void {

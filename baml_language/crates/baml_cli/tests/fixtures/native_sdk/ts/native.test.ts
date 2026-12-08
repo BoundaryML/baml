@@ -193,11 +193,12 @@ describe("native back end", () => {
     if (!v2) return;
     // In v2, Address.zip is a float, with_default's parameters are swapped,
     // echo_lit's members, MyError's fields and Mood's variants are reordered.
-    // A thrown MyError and a Mood inside `unknown` are read by name.
+    // A thrown MyError and a Mood inside `unknown` are read by name. A result
+    // union's member numbers are fixed when the SDK is generated, so echo_lit
+    // (its members reordered) is refused like the other changed functions.
     const code = [
       "const s = await import('./ts_js/baml_sdk/index.js');",
       "if (s.echo_int_sync(1) !== 1) throw new Error('echo');",
-      "if (s.echo_lit_sync('green') !== 'green' || s.echo_lit_sync('red') !== 'red') throw new Error('lit');",
       "try { s.throw_my_error_sync(7); throw new Error('no error'); } catch (e) { if (e.value?.code !== 7 || e.value?.message !== 'boom') throw new Error('thrown: ' + JSON.stringify(e.value)); }",
       "if (s.echo_unknown_sync(s.Mood.Sad) !== s.Mood.Sad || s.echo_unknown_sync(s.Mood.Happy) !== s.Mood.Happy) throw new Error('mood');",
       // A changed class inside unchanged ones, and a renamed thrown field:
@@ -208,7 +209,7 @@ describe("native back end", () => {
       // An SDK instance of a class the library changed is not sent.
       "try { s.echo_unknown_sync(new s.OptRen({ a: 5, b: 'o' })); throw new Error('no error'); } catch (e) { if (!/cannot be sent/.test(String(e))) throw e; }",
       "{ const o = s.make_optren_sync(); if (o.c !== 1 || o.b !== 'x') throw new Error('optren: ' + JSON.stringify(o)); }",
-      "for (const [f, a] of [[s.birthday_sync, null], [s.with_default_sync, 1], [s.maybe_mood_sync, null]]) {",
+      "for (const [f, a] of [[s.birthday_sync, null], [s.with_default_sync, 1], [s.maybe_mood_sync, null], [s.echo_lit_sync, 'green']]) {",
       "  try { f(a); throw new Error('no error'); } catch (e) { if (!/another version of the program/.test(String(e))) throw e; }",
       "}",
       "console.log('ok');",

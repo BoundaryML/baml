@@ -20,7 +20,8 @@
 //!   runtime turns into a function throwing `NativeUnavailableError`.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    cell::RefCell,
+    collections::{BTreeMap, HashMap, HashSet},
     fmt::Write as _,
 };
 
@@ -55,7 +56,89 @@ pub(crate) struct NativeCtx {
     /// Classes whose generated class has instance methods (set up by its
     /// constructor, so decoding must run it).
     with_instance_methods: std::collections::HashSet<Name>,
+    /// Every function type a supported function takes or returns whole,
+    /// and every site of it (describe name, parameter index or `None` for
+    /// the result).
+    fn_specs: Vec<NFn>,
+    fn_sites: Vec<Vec<(String, Option<usize>)>>,
+    /// The per-type codecs the generated module defines beyond classes and
+    /// unions: their names by type, and those still to be written.
+    codecs: RefCell<TypeCodecs>,
 }
+
+/// One generated codec per distinct type: every function's parameters and
+/// result name these, and so does each union decoder inside a class.
+#[derive(Default)]
+struct TypeCodecs {
+    names: HashMap<(bool, String), String>,
+    taken: HashSet<String>,
+    pending: Vec<(String, Codec)>,
+}
+
+enum Codec {
+    Enc(NTy),
+    Dec(DTy),
+}
+
+/// Names `_baml_codecs.ts` imports or defines besides its per-type codecs:
+/// a generated codec never takes one.
+const CODECS_MODULE_NAMES: &[&str] = &[
+    "ArgError",
+    "Reader",
+    "Writer",
+    "badArgument",
+    "checkJson",
+    "decAny",
+    "describeValue",
+    "encAny",
+    "own",
+    "registry",
+    "beginArgs",
+    "abortArgs",
+    "e_int",
+    "e_float",
+    "e_bool",
+    "e_str",
+    "e_bytes",
+    "e_bigint",
+    "d_int",
+    "d_float",
+    "d_bool",
+    "d_str",
+    "d_bytes",
+    "d_bigint",
+    "d_null",
+    "prepare",
+    "registerCodecs",
+    "State",
+    "fnSpec",
+    "encFn",
+    "closure",
+    "handleObj",
+    "handleOf",
+    "hostValueBytes",
+    "hostValueOf",
+    "HostValue",
+    "functionSpec",
+    "OK",
+    "prefix",
+    "index",
+    "listed",
+    "tupleOf",
+    "hasKeys",
+    "objectOf",
+    "onlyKeys",
+    "missing",
+    "plainObject",
+    "setKey",
+    "FUNCS",
+    "FUNC_ARITY",
+    "WHY",
+    "GENERIC",
+    "SITES",
+    "SHAPES",
+    "bindClasses",
+];
 
 impl NativeCtx {
     pub(crate) fn build(pool: &SymbolPool) -> Self {
@@ -96,7 +179,33 @@ impl NativeCtx {
             .enumerate()
             .map(|(i, e)| (e.name.clone(), i))
             .collect();
-        Self {
+        // Every function type a supported function takes or returns whole,
+        // with every site of it: the runtime binds it to the describe type
+        // at the first site the library exports, where union members are in
+        // the order the library indexes them (a key sorts them).
+        let mut fn_specs: Vec<NFn> = Vec::new();
+        let mut fn_sites: Vec<Vec<(String, Option<usize>)>> = Vec::new();
+        for (fqn, dname, _) in &functions {
+            let f = plan.function(fqn).expect("supported");
+            let positions = f
+                .params
+                .iter()
+                .enumerate()
+                .map(|(i, (_, t))| (Some(i), t))
+                .chain([(None, &f.ret)]);
+            for (pos, t) in positions {
+                if let NTy::Function(sig) = t {
+                    match fn_specs.iter().position(|s| s == &**sig) {
+                        Some(k) => fn_sites[k].push((dname.clone(), pos)),
+                        None => {
+                            fn_specs.push((**sig).clone());
+                            fn_sites.push(vec![(dname.clone(), pos)]);
+                        }
+                    }
+                }
+            }
+        }
+        let ctx = Self {
             plan,
             function_index,
             functions,
@@ -104,6 +213,128 @@ impl NativeCtx {
             enum_index,
             local,
             with_instance_methods,
+            fn_specs,
+            fn_sites,
+            codecs: RefCell::new(TypeCodecs {
+                taken: CODECS_MODULE_NAMES
+                    .iter()
+                    .map(|n| (*n).to_string())
+                    .collect(),
+                ..TypeCodecs::default()
+            }),
+        };
+        // Every type at a function boundary, named once, in function order;
+        // then every union a decoder meets.
+        for (fqn, _, _) in &ctx.functions {
+            let f = ctx.plan.function(fqn).expect("supported").clone();
+            for (_, t) in &f.params {
+                ctx.enc_of(t);
+            }
+            ctx.dec_of(&ctx.plan.returns[fqn]);
+        }
+        let shapes: Vec<DTy> = ctx
+            .plan
+            .returns
+            .values()
+            .chain(ctx.plan.class_fields.iter().flatten())
+            .cloned()
+            .collect();
+        for d in &shapes {
+            ctx.name_unions(d);
+        }
+        ctx
+    }
+
+    /// Registers the decoder of every union in `d`.
+    fn name_unions(&self, d: &DTy) {
+        match d {
+            DTy::Leaf(_) => {}
+            DTy::Opt(t) | DTy::List(t) => self.name_unions(t),
+            DTy::Map(k, v) => {
+                self.name_unions(k);
+                self.name_unions(v);
+            }
+            DTy::Tuple(items) => {
+                for t in items {
+                    self.name_unions(t);
+                }
+            }
+            DTy::Union { members, .. } => {
+                self.dec_of(d);
+                for t in members {
+                    self.name_unions(t);
+                }
+            }
+        }
+    }
+
+    /// The generated module's encoder of type `t` (typed form).
+    pub(crate) fn enc_of(&self, t: &NTy) -> String {
+        match t {
+            NTy::Int => "e_int".into(),
+            NTy::Float => "e_float".into(),
+            NTy::Bool => "e_bool".into(),
+            NTy::String => "e_str".into(),
+            NTy::Bytes => "e_bytes".into(),
+            NTy::Bigint => "e_bigint".into(),
+            NTy::Any => "encAny".into(),
+            NTy::Class(n, a) => format!("e_c{}", self.class_index[&(n.clone(), a.clone())]),
+            NTy::Union(i) => format!("s_u{i}"),
+            _ => self.codec_name(
+                "e_",
+                format!("{t:?}"),
+                &t.key(&self.plan),
+                Codec::Enc(t.clone()),
+            ),
+        }
+    }
+
+    /// The generated module's decoder of shape `d` (`(r) => value`).
+    pub(crate) fn dec_of(&self, d: &DTy) -> String {
+        match d {
+            DTy::Leaf(NTy::Int) => "d_int".into(),
+            DTy::Leaf(NTy::Float) => "d_float".into(),
+            DTy::Leaf(NTy::Bool) => "d_bool".into(),
+            DTy::Leaf(NTy::String) => "d_str".into(),
+            DTy::Leaf(NTy::Bytes) => "d_bytes".into(),
+            DTy::Leaf(NTy::Bigint | NTy::BigintLit(_)) => "d_bigint".into(),
+            DTy::Leaf(NTy::Null) => "d_null".into(),
+            DTy::Leaf(NTy::Any) => "decAny".into(),
+            DTy::Leaf(NTy::Class(n, a)) => {
+                format!("d_c{}", self.class_index[&(n.clone(), a.clone())])
+            }
+            _ => self.codec_name("d_", dident(d), &dkey(&self.plan, d), Codec::Dec(d.clone())),
+        }
+    }
+
+    /// The codec named for a type: `identity` tells types apart (union
+    /// members in their order as written, which is part of the type here),
+    /// `readable` gives the name.
+    fn codec_name(&self, prefix: &str, identity: String, readable: &str, what: Codec) -> String {
+        let enc = prefix == "e_";
+        let mut c = self.codecs.borrow_mut();
+        if let Some(n) = c.names.get(&(enc, identity.clone())) {
+            return n.clone();
+        }
+        let base = format!("{prefix}{}", type_ident(readable));
+        let mut name = base.clone();
+        let mut k = 2;
+        while c.taken.contains(&name) {
+            name = format!("{base}_{k}");
+            k += 1;
+        }
+        c.taken.insert(name.clone());
+        c.names.insert((enc, identity), name.clone());
+        c.pending.push((name.clone(), what));
+        name
+    }
+
+    fn take_pending(&self) -> Option<(String, Codec)> {
+        let mut c = self.codecs.borrow_mut();
+        if c.pending.is_empty() {
+            None
+        } else {
+            Some(c.pending.remove(0))
         }
     }
 
@@ -319,8 +550,10 @@ fn native_body(
     receiver: bool,
     sig: &str,
 ) -> String {
-    let mut params: Vec<String> = (0..required).map(|i| format!("a{i}: any")).collect();
-    params.push("$opts?: any".to_string());
+    // The parameters are typed by `sig` (an arrow function asserted to a
+    // function type takes its parameter types from it).
+    let mut params: Vec<String> = (0..required).map(|i| format!("a{i}")).collect();
+    params.push("$opts".to_string());
     let mut args: Vec<String> = Vec::new();
     if receiver {
         args.push("this".to_string());
@@ -332,7 +565,13 @@ fn native_body(
         args.push(format!("$rt.own($opts, {})", ts_string(name)));
     }
     let fqn = ts_string(baml_fqn);
-    let args = args.join(", ");
+    // More than two arguments travel as one array (see `functionSpec`).
+    let args = if args.len() > 2 {
+        format!("[{}]", args.join(", "))
+    } else {
+        args.join(", ")
+    };
+    let sep = if args.is_empty() { "" } else { ", " };
     let params = params.join(", ");
     // Option keys the function does not declare are an error, as on the
     // default back end.
@@ -340,17 +579,15 @@ fn native_body(
     // The options and their `$baml` controls are read and checked before the
     // arguments are encoded: once the bytes are written, no user code (a
     // getter that calls BAML) may run before they reach the library.
-    let ctl = format!(
-        "const $b = $rt.controls($opts, [{}], {fqn});",
-        keys.join(", ")
-    );
-    match mode {
-        SyncAsync::Sync => format!(
-            "(({params}) => {{ {ctl} return $rt.callSyncDecode({fi}, $c.a{fi}({args}), $b, {fqn}, $c.r{fi}); }}) as {sig}"
-        ),
-        SyncAsync::Async => format!(
-            "(async ({params}) => {{ {ctl} return await $rt.callAsync({fi}, $c.a{fi}({args}), $b, {fqn}, $c.r{fi}); }}) as {sig}"
-        ),
+    let ctl = format!("$rt.controls($opts, [{}], {fqn})", keys.join(", "));
+    let spec = match mode {
+        SyncAsync::Sync => format!("$c.S{fi}"),
+        SyncAsync::Async => format!("$c.S{fi}_async"),
+    };
+    if optional.is_empty() {
+        format!("(({params}) => {spec}({args}{sep}{ctl})) as {sig}")
+    } else {
+        format!("(({params}) => {{ const $b = {ctl}; return {spec}({args}{sep}$b); }}) as {sig}")
     }
 }
 
@@ -396,8 +633,8 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
          // function ids and union member orders belong to one build of the library,\n\
          // so they are looked up when it loads (`bindClasses`, `bindUnions`), never\n\
          // written here.\n\n\
-         import { ArgError, Reader, Writer, badArgument, checkJson, decAny, describeValue, encAny, own, registry, beginArgs, abortArgs } from \"./_baml_rt.js\";\n\
-         import { prepare, registerCodecs, type State, fnSpec, encFn, closure, handleObj, handleOf, hostValueBytes, hostValueOf, HostValue } from \"./_baml_native.js\";\n",
+         import { ArgError, Reader, Writer, badArgument, checkJson, decAny, describeValue, encAny, own, registry, beginArgs, abortArgs, e_int, e_float, e_bool, e_str, e_bytes, e_bigint, d_int, d_float, d_bool, d_str, d_bytes, d_bigint, d_null } from \"./_baml_rt.js\";\n\
+         import { prepare, registerCodecs, type State, fnSpec, encFn, closure, handleObj, handleOf, hostValueBytes, hostValueOf, HostValue, functionSpec } from \"./_baml_native.js\";\n",
     );
     for (leaf, alias) in &modules {
         let spec = if leaf.segments.is_empty() {
@@ -408,13 +645,9 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
         writeln!(out, "import * as {alias} from \"{spec}\";").unwrap();
     }
     out.push_str(
-        "\nconst W = new Writer();\n\
-         /** Per function: true once the library is loaded, its tables are bound and\n\
+        "\n/** Per function: true once the library is loaded, its tables are bound and\n\
           * the library can run it (the runtime sets it). */\n\
          const OK: boolean[] = [];\n\
-         /** Encoders running (a getter on an argument can call another function):\n\
-          * a nested one gets a writer of its own. */\n\
-         let writing = 0;\n\
          function prefix(tag: number, id: number): Uint8Array {\n  const b = new Uint8Array(5);\n  b[0] = tag;\n  new DataView(b.buffer).setUint32(1, id, true);\n  return b;\n}\n\
          function index(m: Map<unknown, number>, v: unknown, what: string): number {\n  const i = m.get(v);\n  if (i === undefined) throw new ArgError(`${describeValue(v)} is not a variant of ${what}`);\n  return i;\n}\n\
          function listed(p: Uint8Array | null, what: string): Uint8Array {\n  if (p === null) throw new ArgError(`${what} cannot cross self-described: the library does not list it`);\n  return p;\n}\n\
@@ -595,39 +828,10 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
     }
     out.push_str("}\n\n");
 
-    // Every function type a supported function takes or returns whole, with
-    // every site of it (describe name, parameter index or -1 for the result):
-    // the runtime binds it to the describe type at the first site the
-    // library exports, where union members are in the order the library
-    // indexes them (a key sorts them).
-    let mut fn_specs: Vec<NFn> = Vec::new();
-    let mut fn_sites: Vec<Vec<(String, Option<usize>)>> = Vec::new();
-    for (fqn, dname, _) in &ctx.functions {
-        let f = plan.function(fqn).expect("supported");
-        let positions = f
-            .params
-            .iter()
-            .enumerate()
-            .map(|(i, (_, t))| (Some(i), t))
-            .chain([(None, &f.ret)]);
-        for (pos, t) in positions {
-            if let NTy::Function(sig) = t {
-                match fn_specs.iter().position(|s| s == &**sig) {
-                    Some(k) => fn_sites[k].push((dname.clone(), pos)),
-                    None => {
-                        fn_specs.push((**sig).clone());
-                        fn_sites.push(vec![(dname.clone(), pos)]);
-                    }
-                }
-            }
-        }
-    }
     let mut g = Gen {
         ctx,
         out: String::new(),
         n: 0,
-        fn_specs: &fn_specs,
-        fn_sites: &fn_sites,
     };
     for (i, c) in plan.classes.iter().enumerate() {
         g.class_codec(i, c);
@@ -637,42 +841,22 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
     }
     // Function types: how a host function's result and thrown value are
     // written, and a function value's arguments (all self-describing).
-    for (k, sig) in fn_specs.iter().enumerate() {
+    for (k, sig) in ctx.fn_specs.iter().enumerate() {
         g.fn_spec(k, sig);
     }
-    let mut occurrences: BTreeMap<usize, Vec<DTy>> = BTreeMap::new();
-    for shapes in &plan.class_fields {
-        for d in shapes {
-            collect_occurrences(d, &mut occurrences);
+    // Per-type codecs: every type at a function boundary (and every union
+    // a decoder meets), one encoder or decoder each, shared by every use.
+    // A union's member numbers are fixed here, in its order as written;
+    // the runtime checks the library's order against `SITES` when it loads.
+    while let Some((name, what)) = ctx.take_pending() {
+        match what {
+            Codec::Enc(t) => g.type_encoder(&name, &t),
+            Codec::Dec(d) => g.type_decoder(&name, &d),
         }
     }
-    for d in plan.returns.values() {
-        collect_occurrences(d, &mut occurrences);
-    }
-    for (id, members) in &occurrences {
-        for (j, m) in members.iter().enumerate() {
-            g.n = 0;
-            writeln!(g.out, "function u{id}_{j}(r: Reader): any {{").unwrap();
-            let v = g.dec(m, 1);
-            writeln!(g.out, "  return {v};\n}}").unwrap();
-        }
-    }
-    // The runtime builds `UD[id]` from `describe` when the library loads: it
-    // reads the library's layout of the union and hands each leaf to the
-    // matching member's decoder here.
-    writeln!(
-        g.out,
-        "\nconst UNION_OCCURRENCES = {};\nconst UD: ((r: Reader) => any)[] = new Array(UNION_OCCURRENCES).fill(null);\nconst MEMBERS: ((r: Reader) => any)[][] = [",
-        plan.union_occurrences
-    )
-    .unwrap();
-    for (id, members) in &occurrences {
-        let fns: Vec<String> = (0..members.len()).map(|j| format!("u{id}_{j}")).collect();
-        writeln!(g.out, "  [{}], // {id}", fns.join(", ")).unwrap();
-    }
-    g.out.push_str("];\n\n");
+    // Each function's call (sync and async), from its types' codecs.
     for (fi, (fqn, _, _)) in ctx.functions.iter().enumerate() {
-        g.function_codec(fi, fqn);
+        g.function_spec(fi, fqn);
     }
     let sites = plan.sites_json(|fqn| {
         ctx.function_index
@@ -687,7 +871,7 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
     out.push_str(&g.out);
     writeln!(
         out,
-        "const SITES = {};\nconst SHAPES = {};\n\nregisterCodecs({{ FUNCS, FUNC_ARITY, WHY, GENERIC, SITES, SHAPES, OK, UD, MEMBERS, bindClasses }});",
+        "const SITES = {};\nconst SHAPES = {};\n\nregisterCodecs({{ FUNCS, FUNC_ARITY, WHY, GENERIC, SITES, SHAPES, OK, bindClasses }});",
         ts_string(&sites),
         ts_string(&shapes)
     )
@@ -695,26 +879,78 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
     out
 }
 
-fn collect_occurrences(d: &DTy, out: &mut BTreeMap<usize, Vec<DTy>>) {
+/// The key of a decoding shape: `NTy::key` for a leaf; a union with its
+/// members in order (the order is part of the type on this side) and
+/// whether it admits null.
+fn dkey(plan: &NativePlan, d: &DTy) -> String {
     match d {
-        DTy::Leaf(_) => {}
-        DTy::Opt(t) | DTy::List(t) => collect_occurrences(t, out),
-        DTy::Map(k, v) => {
-            collect_occurrences(k, out);
-            collect_occurrences(v, out);
-        }
-        DTy::Tuple(items) => {
-            for t in items {
-                collect_occurrences(t, out);
-            }
-        }
-        DTy::Union { id, members, .. } => {
-            out.insert(*id, members.clone());
-            for m in members {
-                collect_occurrences(m, out);
-            }
+        DTy::Leaf(t) => t.key(plan),
+        DTy::Opt(t) => format!("opt({})", dkey(plan, t)),
+        DTy::List(t) => format!("list({})", dkey(plan, t)),
+        DTy::Map(k, v) => format!("map({},{})", dkey(plan, k), dkey(plan, v)),
+        DTy::Tuple(items) => format!(
+            "tuple({})",
+            items
+                .iter()
+                .map(|t| dkey(plan, t))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        DTy::Union {
+            nullable, members, ..
+        } => format!(
+            "{}union({})",
+            if *nullable { "opt_" } else { "" },
+            members
+                .iter()
+                .map(|t| dkey(plan, t))
+                .collect::<Vec<_>>()
+                .join("|")
+        ),
+    }
+}
+
+/// What tells two decoding shapes apart: union members in order (not the
+/// occurrence id), leaves by their full shape.
+fn dident(d: &DTy) -> String {
+    match d {
+        DTy::Leaf(t) => format!("{t:?}"),
+        DTy::Opt(t) => format!("opt({})", dident(t)),
+        DTy::List(t) => format!("list({})", dident(t)),
+        DTy::Map(k, v) => format!("map({},{})", dident(k), dident(v)),
+        DTy::Tuple(items) => format!(
+            "tuple({})",
+            items.iter().map(dident).collect::<Vec<_>>().join(",")
+        ),
+        DTy::Union {
+            nullable, members, ..
+        } => format!(
+            "{}union({})",
+            if *nullable { "opt_" } else { "" },
+            members.iter().map(dident).collect::<Vec<_>>().join("|")
+        ),
+    }
+}
+
+/// A type key as identifier characters (`list(class:Person)` →
+/// `list_Person`).
+fn type_ident(key: &str) -> String {
+    let key = key.replace("class:", "").replace("enum:", "");
+    let mut out = String::new();
+    for ch in key.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch);
+        } else if !out.is_empty() && !out.ends_with('_') {
+            out.push('_');
         }
     }
+    while out.ends_with('_') {
+        out.pop();
+    }
+    if out.is_empty() {
+        out.push('x');
+    }
+    out
 }
 
 /// `v` is one of the bigint literals `vals` (decimal).
@@ -739,10 +975,6 @@ struct Gen<'a> {
     ctx: &'a NativeCtx,
     out: String,
     n: usize,
-    /// Function types whole parameters and results have (`F{k}`).
-    fn_specs: &'a [NFn],
-    /// Every site of each (describe name, parameter index or -1).
-    fn_sites: &'a [Vec<(String, Option<usize>)>],
 }
 
 impl Gen<'_> {
@@ -960,6 +1192,18 @@ impl Gen<'_> {
                         "if (!Array.isArray({l})) throw new ArgError(\"expected an array\");"
                     ),
                 );
+                // A list of ints, floats or booleans: one writer method
+                // (room reserved once; each element checked as alone).
+                let method = match **inner {
+                    NTy::Int => Some("i64List"),
+                    NTy::Float => Some("f64List"),
+                    NTy::Bool => Some("boolList"),
+                    _ => None,
+                };
+                if let Some(m) = method {
+                    self.line(ind, &format!("w.{m}({l});"));
+                    return;
+                }
                 // By index: an iterator could yield another count than
                 // `length` says (and would run user code).
                 let count = self.var("n");
@@ -1026,7 +1270,8 @@ impl Gen<'_> {
     }
 
     fn fn_idx(&self, sig: &NFn) -> usize {
-        self.fn_specs
+        self.ctx
+            .fn_specs
             .iter()
             .position(|s| s == sig)
             .expect("a function type of the plan")
@@ -1063,7 +1308,7 @@ impl Gen<'_> {
             .enumerate()
             .map(|(j, (n, _))| ts_string(n.as_deref().unwrap_or(&format!("arg{j}"))))
             .collect();
-        let sites: Vec<String> = self.fn_sites[k]
+        let sites: Vec<String> = self.ctx.fn_sites[k]
             .iter()
             .map(|(site, pos)| {
                 let pos = pos.map_or_else(|| "-1".to_string(), |i| i.to_string());
@@ -1507,70 +1752,93 @@ impl Gen<'_> {
                 }
                 format!("[{}]", xs.join(", "))
             }
-            DTy::Union { id, .. } => {
+            DTy::Union { .. } => {
+                let f = self.ctx.dec_of(shape);
                 let v = self.var("u");
-                self.line(ind, &format!("const {v} = UD[{id}]!(r);"));
+                self.line(ind, &format!("const {v} = {f}(r);"));
                 v
             }
         }
     }
 
-    fn function_codec(&mut self, fi: usize, fqn: &str) {
+    /// `S{fi}` and `S{fi}_async`: function `fi`'s call, from its
+    /// parameters' and result's codecs (see `functionSpec`).
+    fn function_spec(&mut self, fi: usize, fqn: &str) {
         let f = self.ctx.plan.function(fqn).expect("supported").clone();
-        self.n = 0;
-        let args: Vec<String> = (0..f.params.len()).map(|i| format!("a{i}: any")).collect();
+        let encs: Vec<String> = f.params.iter().map(|(_, t)| self.ctx.enc_of(t)).collect();
+        // How an omitted argument is written: absent for a defaulted one (its
+        // default applies) and a required one (the library refuses it); a
+        // present null for an optional or `unknown` one, as today.
+        let absent: Vec<&str> = f
+            .params
+            .iter()
+            .zip(&f.defaults)
+            .map(|((_, t), defaulted)| match t {
+                _ if *defaulted => "0",
+                NTy::Optional(_) | NTy::Any => "1",
+                NTy::Null => "2",
+                _ => "0",
+            })
+            .collect();
+        let dec = self.ctx.dec_of(&self.ctx.plan.returns[fqn]);
+        let args = format!(
+            "{fi}, {}, [{}], [{}], {dec}",
+            ts_string(fqn),
+            encs.join(", "),
+            absent.join(", ")
+        );
         writeln!(
             self.out,
-            "export function a{fi}({}): Uint8Array {{ // {fqn}",
-            args.join(", ")
+            "export const S{fi} = functionSpec({args});\nexport const S{fi}_async = functionSpec({args}, \"async\");"
         )
         .unwrap();
-        // Load the library and bind the tables before the first encode, and
-        // say a function is not available before reading its arguments.
-        self.line(
-            1,
-            &format!("if (!OK[{fi}]) prepare({fi}, {});", ts_string(fqn)),
-        );
-        self.line(1, "const w = writing++ === 0 ? W.reset() : new Writer(64);");
-        // Host functions and handles the arguments send are collected for
-        // the call (a frame of their own: a getter can start another call).
-        self.line(1, "beginArgs();");
-        self.line(1, "try {");
-        for (i, ((_, t), defaulted)) in f.params.iter().zip(&f.defaults).enumerate() {
-            if *defaulted {
-                // `undefined` omits a defaulted argument: its default applies.
-                self.line(2, &format!("if (a{i} === undefined) w.u8(0);"));
-            } else if matches!(t, NTy::Optional(_) | NTy::Any) {
-                // `undefined` for an optional or `unknown` parameter is
-                // `null`, as today (both write a present null as `1, 0`).
-                self.line(
-                    2,
-                    &format!("if (a{i} === undefined) {{ w.u8(1); w.u8(0); }}"),
-                );
-            } else if matches!(t, NTy::Null) {
-                self.line(2, &format!("if (a{i} === undefined) w.u8(1);"));
-            } else {
-                self.line(2, &format!("if (a{i} === undefined) w.u8(0);"));
-            }
-            self.line(2, "else {");
-            self.line(3, "w.u8(1);");
-            self.enc(t, &format!("a{i}"), 3);
-            self.line(2, "}");
-        }
-        self.line(2, "return w.bytes();");
-        self.line(1, "} catch (e) {");
-        self.line(2, "abortArgs();");
-        self.line(2, &format!("throw badArgument({}, e);", ts_string(fqn)));
-        self.line(1, "} finally {");
-        self.line(2, "writing--;");
-        self.line(1, "}");
+    }
 
-        self.out.push_str("}\n");
+    /// A generated encoder of type `t`: the typed form, straight-line.
+    fn type_encoder(&mut self, name: &str, t: &NTy) {
         self.n = 0;
-        let ret = self.ctx.plan.returns[fqn].clone();
-        writeln!(self.out, "export function r{fi}(r: Reader): any {{").unwrap();
-        let v = self.dec(&ret, 1);
-        self.line(1, &format!("return {v};"));
+        writeln!(
+            self.out,
+            "function {name}(v: any, w: Writer): void {{ // {}",
+            t.key(&self.ctx.plan)
+        )
+        .unwrap();
+        self.enc(t, "v", 1);
+        self.out.push_str("}\n");
+    }
+
+    /// A generated decoder of shape `d`; a union reads its member number
+    /// (fixed at generation) and decodes that member.
+    fn type_decoder(&mut self, name: &str, d: &DTy) {
+        self.n = 0;
+        writeln!(
+            self.out,
+            "function {name}(r: Reader): any {{ // {}",
+            dkey(&self.ctx.plan, d)
+        )
+        .unwrap();
+        if let DTy::Union {
+            nullable, members, ..
+        } = d
+        {
+            if *nullable {
+                self.line(1, "if (r.u8() === 0) return null;");
+            }
+            self.line(1, "const i = r.u32();");
+            for (j, m) in members.iter().enumerate() {
+                self.line(1, &format!("if (i === {j}) {{"));
+                let v = self.dec(m, 2);
+                self.line(2, &format!("return {v};"));
+                self.line(1, "}");
+            }
+            self.line(
+                1,
+                "throw new Error(`union member ${i} is not one of the SDK's`);",
+            );
+        } else {
+            let v = self.dec(d, 1);
+            self.line(1, &format!("return {v};"));
+        }
         self.out.push_str("}\n\n");
     }
 }
@@ -1753,10 +2021,13 @@ mod tests {
         let sdk = generate(&pool());
         let root = file(&sdk, "index.ts");
         assert!(root.contains(
-            "export const birthday_sync = ((a0: any, $opts?: any) => { const $b = $rt.controls($opts, [], \"user.birthday\"); return $rt.callSyncDecode(0, $c.a0(a0), $b, \"user.birthday\", $c.r0); }) as (p: Person, $opts?: { $baml?: BamlOptions | null | undefined } | undefined) => Person;"
+            "export const birthday_sync = ((a0, $opts) => $c.S0(a0, $rt.controls($opts, [], \"user.birthday\"))) as (p: Person, $opts?: { $baml?: BamlOptions | null | undefined } | undefined) => Person;"
         ), "{root}");
         // Optional arguments come from the options object; undefined omits.
-        assert!(root.contains("$c.a1(a0, $rt.own($opts, \"opt\"))"));
+        assert!(root.contains("const $b = $rt.controls($opts, [\"opt\"], \"user.pick\"); return $c.S1(a0, $rt.own($opts, \"opt\"), $b);"), "{root}");
+        // The function's call, from its types' codecs.
+        let codecs = file(&sdk, "_baml_codecs.ts");
+        assert!(codecs.contains("export const S0 = functionSpec(0, \"user.birthday\", [e_c0], [0], d_c0);\nexport const S0_async = functionSpec(0, \"user.birthday\", [e_c0], [0], d_c0, \"async\");"), "{codecs}");
         assert!(root.contains("import * as $c from \"./_baml_codecs.js\";\nimport * as $rt from \"./_baml_native.js\";\n"));
         assert!(root.contains("export { initNative } from \"./_baml_native.js\";"));
         assert!(!root.contains("initializeRuntimeFromBlob"));
@@ -1777,7 +2048,7 @@ mod tests {
         assert!(codecs.contains(
             "  const o = Object.create(C0.prototype);\n  o[\"name\"] = v1;\n  o[\"age\"] = v2;\n  o[\"nick\"] = o3;\n  return o;\n"
         ), "{codecs}");
-        assert!(codecs.contains("registerCodecs({ FUNCS, FUNC_ARITY, WHY, GENERIC, SITES, SHAPES, OK, UD, MEMBERS, bindClasses });"));
+        assert!(codecs.contains("registerCodecs({ FUNCS, FUNC_ARITY, WHY, GENERIC, SITES, SHAPES, OK, bindClasses });"), "{codecs}");
     }
 
     #[test]
@@ -1789,7 +2060,10 @@ mod tests {
             "function s_u0(v: any, w: Writer): void { // int | string\n  const p0 = w.p;\n  let first: Error | null = null;\n  if ((typeof v === \"number\" && Number.isInteger(v))) {\n    try {\n      w.u8(2); w.i64(v);\n"
         ), "{codecs}");
         assert!(codecs.contains("      w.p = p0;\n"), "{codecs}");
-        assert!(codecs.contains("const u1 = UD[0]!(r);"));
+        // The result union has its own decoder, member numbers fixed here
+        // in the order written; the runtime checks the library's order.
+        assert!(codecs.contains("function d_union_int_string(r: Reader): any { // union(int|string)\n  const i = r.u32();\n  if (i === 0) {\n"), "{codecs}");
+        assert!(!codecs.contains("UD["), "{codecs}");
     }
 
     #[test]
@@ -1914,20 +2188,21 @@ mod tests {
         let root = file(&sdk, "index.ts");
         // A static method: a class field with a body.
         assert!(
-            root.contains("  static zero_sync = (($opts?: any) => { const $b = $rt.controls($opts, [], \"user.Counter.zero\"); return $rt.callSyncDecode("),
+            root.contains("  static zero_sync = (($opts) => $c.S"),
             "{root}"
         );
         // An instance method sends `this` as `self`.
         assert!(
-            root.contains("  bump_sync = ((a0: any, $opts?: any) => {"),
+            root.contains("  bump_sync = ((a0, $opts) => $c.S"),
             "{root}"
         );
         assert!(
-            root.contains("(this, a0), $b, \"user.Counter.bump\""),
+            root.contains("(this, a0, $rt.controls($opts, [], \"user.Counter.bump\"))"),
             "{root}"
         );
-        // Async: the runtime decodes (a late result of a call given up too).
-        assert!(root.contains("return await $rt.callAsync("), "{root}");
+        // Async: its own call (the runtime decodes a late result of a call
+        // given up too).
+        assert!(root.contains("_async(this, a0, $rt.controls("), "{root}");
         assert!(
             !root.contains("defineInstanceFunction(\"user.Counter.bump\""),
             "{root}"
@@ -1946,7 +2221,7 @@ mod tests {
         );
         // A callback over it: a JS function or a function value, with the
         // function type's writers (the handle is self-described: tag 10).
-        assert!(codecs.contains("encFn(a0, w, F0);"), "{codecs}");
+        assert!(codecs.contains("encFn(v, w, F0);"), "{codecs}");
         assert!(codecs.contains("const F0 = fnSpec([\"arg0\", \"arg1\"], fr0, false, fa0, \"fn(class:Tok,int)->int!null\", [[\"apply\", 0], [\"make_fn\", -1]]);"), "{codecs}");
         assert!(codecs.contains("closure(F0, r.u64())"), "{codecs}");
         // A tuple member takes an array before a list member (today's JS rule).

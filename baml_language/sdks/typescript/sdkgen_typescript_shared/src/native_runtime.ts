@@ -96,8 +96,6 @@ export interface Codecs {
   SITES: string;
   SHAPES: string;
   OK: boolean[];
-  UD: (((r: Reader) => any) | null)[];
-  MEMBERS: ((r: Reader) => any)[][];
   bindClasses(st: State, byName: Map<string, any>): void;
 }
 
@@ -1495,13 +1493,6 @@ export class State {
       }
     }
     this.closeBad();
-    c.UD.forEach((ud, uid) => {
-      if (ud === null) {
-        c.UD[uid] = () => {
-          throw new Error(`union occurrence ${uid}: the library does not describe its layout`);
-        };
-      }
-    });
     for (const [name, pnames, pkeys, rkey, reach] of shapes.functions) {
       const f = funcs.get(name);
       const i = index.get(name);
@@ -1554,14 +1545,15 @@ export class State {
     return t.id;
   }
 
-  /** Follows a decoding shape next to its describe type, and builds the
-   * decoder of each union occurrence from the library's own layout. */
+  /** Follows a decoding shape next to its describe type: each union's
+   * members must be the SDK's, in the SDK's order (its decoder reads member
+   * numbers fixed when the SDK was generated). */
   private walk(shape: any, t: any, c: Codecs): void {
     if (!shape) return;
     const k = shape[0];
     if (k === "u") {
-      const [, uid, nullable, keys, members] = shape;
-      c.UD[uid] = this.unionDecoder(t, nullable, keys, members, c.MEMBERS[uid], c);
+      const [, , nullable, keys, members] = shape;
+      this.unionCheck(t, nullable, keys, members, c);
       return;
     }
     const expect = ({ o: "optional", l: "list", m: "map", t: "tuple" } as Record<string, string>)[k];
@@ -1576,34 +1568,21 @@ export class State {
     }
   }
 
-  /** A decoder for a union occurrence, from the library's layout: unions
-   * cross flat (since format 3), so it is one presence byte when the union admits
-   * null, then one member index into the flat member list `describe` gives.
-   * Each member's bytes go to the generated decoder of the SDK member with
-   * the same key, whatever the order. */
-  private unionDecoder(
-    t: any,
-    nullable: boolean,
-    keys: string[],
-    members: any[],
-    decs: ((r: Reader) => any)[],
-    c: Codecs,
-  ): (r: Reader) => any {
+  /** A union at one place: the library's flat members (unions cross flat:
+   * one presence byte when the union admits null, then a member number)
+   * must be the SDK's, in its order. */
+  private unionCheck(t: any, nullable: boolean, keys: string[], members: any[], c: Codecs): void {
     const opt = t.kind === "optional";
     if (opt !== nullable) {
       throw new Mismatch(`the library's union ${opt ? "admits" : "does not admit"} null and the SDK's ${nullable ? "does" : "does not"}`);
     }
     const u = opt ? t.of : t;
     if (u.kind !== "union") throw new Mismatch(`the library has ${u.kind} where the SDK has a union`);
-    const subs = u.members.map((m: any) => {
-      const key = this.ckey(m);
-      const g = keys.indexOf(key);
-      if (g < 0) throw new Mismatch(`the library's union member ${key} is not one of the SDK's [${keys}]`);
-      this.walk(members[g], m, c);
-      return decs[g];
-    });
-    const read = (r: Reader) => subs[r.u32()](r);
-    return opt ? (r) => (r.u8() !== 0 ? read(r) : null) : read;
+    const got = u.members.map((m: any) => this.ckey(m));
+    if (got.join("\u0000") !== keys.join("\u0000")) {
+      throw new Mismatch(`the library's union members are [${got}], the SDK's [${keys}] (members and their order must match)`);
+    }
+    u.members.forEach((m: any, g: number) => this.walk(members[g], m, c));
   }
 
   /** `NTy::key` from a describe type: full depth, literal values, a union
