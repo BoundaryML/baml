@@ -25,7 +25,7 @@
 //! the write barrier (`alloc_instance`, `array_push`, `map_set`, the
 //! `native_rt` allocators).
 
-use std::borrow::Cow;
+use std::{borrow::Cow, sync::Arc};
 
 use baml_native_rt::__glue as glue;
 use baml_type::RealizedTy;
@@ -324,7 +324,7 @@ enum Dyn<'a> {
     Bool(bool),
     Int(i64),
     Float(f64),
-    Str(Cow<'a, str>),
+    Str(Text<'a>),
     Bytes(&'a [u8]),
     Bigint(bool, Vec<u64>),
     List(Vec<Dyn<'a>>),
@@ -342,6 +342,39 @@ enum Dyn<'a> {
     Member(u32, Box<Dyn<'a>>),
     /// A host value (tag 17): the index of its token in `Decoder::tokens`.
     HostValue(usize),
+}
+
+/// A string in the tree: borrowed from the input, or a literal type's own
+/// string (shared with the type, so reading it copies nothing).
+#[derive(Debug)]
+enum Text<'a> {
+    Borrowed(&'a str),
+    Shared(Arc<str>),
+}
+
+impl std::ops::Deref for Text<'_> {
+    type Target = str;
+    fn deref(&self) -> &str {
+        match self {
+            Text::Borrowed(s) => s,
+            Text::Shared(s) => s,
+        }
+    }
+}
+
+impl PartialEq<String> for Text<'_> {
+    fn eq(&self, other: &String) -> bool {
+        **self == **other
+    }
+}
+
+impl Text<'_> {
+    fn into_owned(self) -> String {
+        match self {
+            Text::Borrowed(s) => s.to_string(),
+            Text::Shared(s) => s.to_string(),
+        }
+    }
 }
 
 impl Dyn<'_> {
@@ -903,7 +936,7 @@ impl<'a, 'c> Decoder<'a, 'c> {
             dyn_tag::BOOL => Dyn::Bool(self.r.bool()?),
             dyn_tag::INT => Dyn::Int(self.r.i64()?),
             dyn_tag::FLOAT => Dyn::Float(self.r.f64()?),
-            dyn_tag::STRING => Dyn::Str(Cow::Borrowed(self.r.str()?)),
+            dyn_tag::STRING => Dyn::Str(Text::Borrowed(self.r.str()?)),
             dyn_tag::BYTES => Dyn::Bytes(self.r.blob()?),
             dyn_tag::BIGINT => {
                 let (neg, limbs) = self.r.bigint()?;
@@ -1048,7 +1081,7 @@ impl<'a, 'c> Decoder<'a, 'c> {
             Ty::Literal(Lit::Int(i)) => Dyn::Int(*i),
             Ty::Literal(Lit::Bool(b)) => Dyn::Bool(*b),
             Ty::Literal(Lit::Float(f)) => Dyn::Float(f.parse().unwrap_or(f64::NAN)),
-            Ty::Literal(Lit::String(s)) => Dyn::Str(Cow::Owned(s.clone())),
+            Ty::Literal(Lit::String(s)) => Dyn::Str(Text::Shared(Arc::clone(s))),
             Ty::Literal(Lit::Bigint(lit)) => {
                 let (neg, limbs) = self.r.bigint()?;
                 if !bigint_is_literal(lit, neg, &limbs) {
@@ -1056,7 +1089,7 @@ impl<'a, 'c> Decoder<'a, 'c> {
                 }
                 Dyn::Bigint(neg, limbs)
             }
-            Ty::String => Dyn::Str(Cow::Borrowed(self.r.str()?)),
+            Ty::String => Dyn::Str(Text::Borrowed(self.r.str()?)),
             Ty::Bytes => Dyn::Bytes(self.r.blob()?),
             Ty::Bigint => {
                 let (neg, limbs) = self.r.bigint()?;

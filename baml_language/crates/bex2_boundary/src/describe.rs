@@ -186,7 +186,7 @@ pub fn ty_json(program: &Program, ty: &Ty) -> Json {
             Lit::Int(i) => json!({"kind": "literal", "value": i}),
             Lit::Bigint(b) => json!({"kind": "literal", "value": b, "bigint": true}),
             Lit::Float(f) => json!({"kind": "literal", "value": f.parse::<f64>().unwrap_or(0.0)}),
-            Lit::String(s) => json!({"kind": "literal", "value": s}),
+            Lit::String(s) => json!({"kind": "literal", "value": &**s}),
             Lit::Bool(b) => json!({"kind": "literal", "value": b}),
         },
         // An opaque class is a class where a type names it; the type list

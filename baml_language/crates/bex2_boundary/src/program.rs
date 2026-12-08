@@ -256,7 +256,8 @@ pub enum Lit {
     Bigint(String),
     /// The literal as written in the source.
     Float(String),
-    String(String),
+    /// Shared, so a decoded value of a literal type takes it without a copy.
+    String(std::sync::Arc<str>),
     Bool(bool),
 }
 
@@ -1017,7 +1018,7 @@ impl Program {
                     Json::String(s) if j.get("bigint").and_then(Json::as_bool) == Some(true) => {
                         Lit::Bigint(s.clone())
                     }
-                    Json::String(s) => Lit::String(s.clone()),
+                    Json::String(s) => Lit::String(s.as_str().into()),
                     Json::Bool(b) => Lit::Bool(*b),
                     Json::Number(n) => match n.as_i64() {
                         Some(i) => Lit::Int(i),
@@ -1127,7 +1128,7 @@ impl Program {
                     Lit::Int(i) => Literal::Int(*i),
                     Lit::Bigint(d) => Literal::Bigint(d.parse().ok()?),
                     Lit::Float(f) => Literal::Float(f.clone()),
-                    Lit::String(s) => Literal::String(s.clone()),
+                    Lit::String(s) => Literal::String(s.to_string()),
                     Lit::Bool(b) => Literal::Bool(*b),
                 },
                 baml_type::Freshness::Regular,
@@ -1474,7 +1475,7 @@ impl Builder {
             } else if let Some(f) = j.get("float").and_then(Json::as_str) {
                 Lit::Float(f.to_string())
             } else if let Some(s) = j.get("string").and_then(Json::as_str) {
-                Lit::String(s.to_string())
+                Lit::String(s.into())
             } else {
                 Lit::Bool(j.get("bool").and_then(Json::as_bool).unwrap_or(false))
             }),
@@ -1772,7 +1773,7 @@ fn lit_of(lit: &Literal) -> Lit {
         Literal::Int(i) => Lit::Int(*i),
         Literal::Bigint(b) => Lit::Bigint(b.to_string()),
         Literal::Float(f) => Lit::Float(f.clone()),
-        Literal::String(s) => Lit::String(s.clone()),
+        Literal::String(s) => Lit::String(s.as_str().into()),
         Literal::Bool(b) => Lit::Bool(*b),
     }
 }

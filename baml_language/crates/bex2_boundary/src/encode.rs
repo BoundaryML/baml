@@ -1158,7 +1158,7 @@ fn kind_fits(program: &Program, v: Value, m: &Ty) -> bool {
             .as_float()
             .zip(f.parse::<f64>().ok())
             .is_some_and(|(a, b)| a.to_bits() == b.to_bits()),
-        Ty::Literal(Lit::String(s)) => str_of(v) == Some(s.as_str()),
+        Ty::Literal(Lit::String(s)) => str_of(v) == Some(&**s),
         Ty::Literal(Lit::Bigint(_)) | Ty::Bigint => layout == Some(ObjectLayout::BigInt),
         Ty::String => str_of(v).is_some(),
         Ty::Bytes => layout == Some(ObjectLayout::Bytes),
@@ -1294,7 +1294,7 @@ fn ty_of_realized(program: &Program, r: &RealizedTy<TypeHead>, depth: usize) -> 
             Literal::Int(i) => Lit::Int(*i),
             Literal::Bigint(b) => Lit::Bigint(b.to_string()),
             Literal::Float(f) => Lit::Float(f.clone()),
-            Literal::String(s) => Lit::String(s.clone()),
+            Literal::String(s) => Lit::String(s.as_str().into()),
             Literal::Bool(b) => Lit::Bool(*b),
         }),
         RealizedTy::Class(head, args) => {
