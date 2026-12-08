@@ -66,6 +66,22 @@ pub struct BcuModule {
     pub init_func: Option<FuncId>,
     /// This package's test initializer (`pkg.tests()`), if any.
     pub test_init: Option<FuncId>,
+    /// Where each local type is declared: every class, enum, interface and
+    /// type alias, the non-recursive aliases (which have no [`LocalTypeDef`])
+    /// included. SDK generators order their output by it. Like every span it
+    /// is left out of [`Self::semantic_digest`].
+    pub type_spans: Vec<LocalTypeSpan>,
+}
+
+/// Where a local type is declared ([`BcuModule::type_spans`]).
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct LocalTypeSpan {
+    /// Package-relative namespace path (empty for top-level declarations).
+    pub namespace: Vec<Name>,
+    /// Declaration's short name.
+    pub name: Name,
+    /// The declaration's span.
+    pub span: BcuSpan,
 }
 
 /// Stable, source-location-free identity of a callable in a [`BcuModule`].
@@ -124,7 +140,7 @@ pub struct RustClassMeta {
 
 /// Runtime metadata for a locally-declared class.
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
-#[allow(non_snake_case)]
+#[allow(non_snake_case, clippy::struct_excessive_bools)]
 pub struct LocalClassDecl {
     /// Runtime fields in slot order.
     pub fields: Vec<LocalClassField>,
@@ -146,6 +162,10 @@ pub struct LocalClassDecl {
     pub methods: Vec<(Name, FuncId)>,
     /// Optional BEP-042 `cleanup` finalizer method.
     pub cleanup: Option<FuncId>,
+    /// The class's own `@@json.omit_nulls`. Each optional field's
+    /// `json_omit_null` is what the runtime reads; SDK generators read this
+    /// flag and decide optionality on their own types.
+    pub json_omit_nulls: bool,
 }
 
 /// Runtime metadata for one field of a locally-declared class.
@@ -397,7 +417,12 @@ impl BcuModule {
     /// - Normalizes each [`LocalFunc::file`] path (`\` -> `/`) by string value
     ///   rather than [`BcuFileId`] ordinal.
     /// - Strips all [`BcuSpan`] offsets (`LocalGlobal::span`, `MirFunction::span`,
-    ///   `InlineScope::call_span`, `LocalDecl::{span, scope_span}`, `Statement::span`).
+    ///   `InlineScope::call_span`, `LocalDecl::{span, scope_span}`, `Statement::span`),
+    ///   and leaves out [`Self::type_spans`].
+    /// - Keeps `RuntimeSignature::param_defaults`: a default carries no
+    ///   position, and the callee's own prologue already evaluates it, so it
+    ///   moves this digest exactly when the body does. A dependent never
+    ///   reads it (its `.bmeta` records only that a parameter has a default).
     pub fn semantic_digest(&self) -> Digest {
         struct Sha256Writer(sha2::Sha256);
         impl std::io::Write for Sha256Writer {
@@ -608,6 +633,11 @@ impl Validator<'_> {
         }
         if let Some(test_init) = self.module.test_init {
             self.check_local_func_id(test_init, "test_init")?;
+        }
+
+        // Type declaration spans.
+        for (idx, type_span) in self.module.type_spans.iter().enumerate() {
+            self.check_opt_span(Some(type_span.span), &format!("type_spans[{idx}]"))?;
         }
 
         Ok(())

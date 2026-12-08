@@ -5923,6 +5923,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             display_param_types: sig_display_param_types,
             display_return_type: sig_display_return_type,
             param_names: func_def.params.iter().map(|p| p.name.to_string()).collect(),
+            // Never read for a lambda: no SDK exposes one by name.
+            param_defaults: vec![None; func_def.params.len()],
             param_has_default: func_def
                 .params
                 .iter()
@@ -11415,6 +11417,8 @@ impl<'db> LoweringContext<'_, 'db> {
             display_param_types: sig_display_param_types,
             display_return_type: sig_display_return_type,
             param_names: sig_param_names,
+            // A synthesized lambda has no defaults an SDK could show.
+            param_defaults: vec![None; sig_param_has_default.len()],
             param_has_default: sig_param_has_default,
             param_types: sig_param_types,
             return_type: sig_return_type,
@@ -17710,9 +17714,15 @@ pub(crate) fn lower_function_direct<'db>(
             ctx.lower_function_body()
         }
         FunctionBody::Builtin(kind) => {
+            // The declaration's span: no instruction carries it, but the
+            // `.bcu` records where every function is declared.
+            let span = interner.intern_span(baml_base::Span::new(
+                func_loc.file(db).file_id(db),
+                baml_compiler2_hir::item_data::function_source_map(db, func_loc).span,
+            ));
             let mir = MirFunction {
                 arity: arity + io_type_slots(db, func_loc),
-                span: None,
+                span,
                 kind: MirFunctionKind::Builtin {
                     kind: *kind,
                     native_key__vm_only: None,
