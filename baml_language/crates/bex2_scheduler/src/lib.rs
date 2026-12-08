@@ -66,9 +66,9 @@ pub use pkg_init::{
     PKG_INIT_WAIT, PackageInitState, PackageInitTable, RustTaskTrampolineFn,
     alloc_rust_task_closure, allocate_dynamic_package_id, baml_rt_pkg_init_begin,
     baml_rt_pkg_init_end, baml_rt_program_init_once, bex2_rust_closure_trampoline,
-    call_program_init_in_task, call_trampoline_in_task, ensure_package_initialized,
-    task_await_future, task_io_wait, task_program_init_once, task_sleep_ns, task_spawn_simple,
-    task_yield,
+    call_program_init_in_task, call_trampoline_in_task, call_typed_trampoline_in_task,
+    ensure_package_initialized, task_await_future, task_io_wait, task_program_init_once,
+    task_sleep_ns, task_spawn_simple, task_yield,
 };
 pub use scheduler::{
     BexScheduler, CAbiNativeFutureDropFn, CAbiNativeFuturePollFn, IoPollerOps, IoWakeCallbackFn,
@@ -105,7 +105,8 @@ pub use task::{
     PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP, PARK_OP_SPAWN_PLAN, PARK_OP_SPAWN_SIMPLE, PARK_OP_YIELD,
     RUN_ITEM_TAG_NATIVE_FUTURE, RunItem, SWITCH_FRAME_SIZE, SwitchFrame, TASK_DEAD, TASK_FREE,
     TASK_NOTIFIED, TASK_PARKED, TASK_PARKING, TASK_RUNNABLE, TASK_RUNNING, TASKS_PER_SLAB,
-    pack_state_gen, pack_task_handle, unpack_state_gen, unpack_task_handle,
+    pack_state_gen, pack_task_handle, set_task_embedder_data, task_embedder_data, unpack_state_gen,
+    unpack_task_handle,
 };
 
 #[inline]

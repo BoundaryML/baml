@@ -1,4 +1,4 @@
-//! Phase 0 walking skeleton: packs `tests/fixtures/skeleton.baml` with
+//! The smallest end-to-end check: packs `tests/fixtures/skeleton.baml` with
 //! `baml pack --native --shared` and drives the library through its C
 //! functions, from a Rust host loading it with `dlopen`.
 //!
@@ -12,10 +12,10 @@
 //! compiled with `BAML_NATIVE_CHECKED=1` so every allocation takes the slow
 //! path) and `BAML_MIGRATE_STRESS=1` with `BAML_WORKERS>1` (every wake goes
 //! through the global queue, so tasks move between workers).
-//! On targets other than aarch64 the runtime cannot switch tasks: only the
-//! tests whose functions never wait run there.
+//! Where the runtime cannot switch tasks (targets other than aarch64 and
+//! x86-64 System V) only the tests whose functions never wait run.
 #![cfg(unix)]
-// Some helpers serve only the aarch64 tests.
+// Some helpers serve only the tests that need task switching.
 #![cfg_attr(
     not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))),
     allow(dead_code)

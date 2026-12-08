@@ -1,6 +1,6 @@
 //! BAML values → bytes (library to host).
 //!
-//! **Seam.** Track C owns this file. The library calls only
+//! The library calls only
 //! [`Encoder::result`], [`Encoder::thrown`], [`Encoder::host_args`] and
 //! [`classify_thrown`]. Encoding never allocates on the BAML heap and never
 //! parks, so values read here stay where they are for the whole encode (a
@@ -14,8 +14,6 @@
 //! shared with tasks the call left running gives a stale or mixed snapshot,
 //! never an out-of-bounds read. Nesting is limited to [`MAX_DEPTH`] and a
 //! value that contains itself is refused.
-//!
-//! The old `encode.rs` (2d7a79548e) is the specification of every rule.
 
 use baml_native_rt::__glue as glue;
 use baml_type::{Literal, RealizedTy};
@@ -885,9 +883,9 @@ impl Enc<'_> {
     ) -> Result<(), String> {
         // SAFETY: a static class object.
         let c = unsafe { class.as_ref() };
-        let opaque = c.kind().contains(ClassKind::RUST)
-            || c.fields().iter().any(|f| f.name.starts_with('_'))
-                && qualified_class_name(class) != "baml.errors.HostCallable";
+        // Only a Rust-backed class crosses as a handle (a field's name
+        // means nothing to the bridge, a leading underscore included).
+        let opaque = c.kind().contains(ClassKind::RUST);
         // SAFETY: header read.
         if opaque || unsafe { value_layout(v) } == Some(ObjectLayout::RustInstance) {
             self.out.put_u8(dyn_tag::HANDLE);

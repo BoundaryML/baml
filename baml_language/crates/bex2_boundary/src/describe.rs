@@ -1,11 +1,11 @@
 //! `baml_lib_describe` JSON and the interface digest.
 //!
-//! **Seam.** Track A owns this file. Input: [`Program`]. Output: the JSON of
-//! `baml_lib.h` (format 5) and its digest.
+//! Input: [`Program`]. Output: the JSON of `baml_lib.h` (format 5) and its
+//! digest.
 //!
-//! What a format-5 SDK runtime reads is written exactly as the old library
-//! wrote it (the same keys, kinds and nesting). What this base knows more
-//! is added only as keys those runtimes ignore:
+//! What the SDK runtimes read is written in the form they expect (the same
+//! keys, kinds and nesting). What the library knows beyond that is added
+//! only as keys those runtimes ignore:
 //!
 //! | Where | Format 5 | Added |
 //! |---|---|---|
@@ -236,8 +236,8 @@ pub fn ty_json(program: &Program, ty: &Ty) -> Json {
 
 /// Stable digest of everything a host relies on: the `describe` document
 /// without its doc comments (ids, names, types, field order, defaults,
-/// flags). The old library's definition: SHA-256 of the compact JSON with
-/// every `"doc"` key removed, at any depth.
+/// flags): SHA-256 of the compact JSON with every `"doc"` key removed, at
+/// any depth.
 pub fn interface_digest(describe: &Json) -> [u8; 32] {
     fn strip(v: &Json) -> Json {
         match v {

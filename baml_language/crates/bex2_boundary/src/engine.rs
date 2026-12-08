@@ -2,8 +2,7 @@
 //! runtime's workers, or inline on the calling thread), cancel a call, let a
 //! host function wait for its reply, stop.
 //!
-//! **Seam (frozen for phase 1).** Track B owns this file. The rest of the
-//! library talks to the runtime only through [`Engine`], [`CallBody`],
+//! The rest of the library talks to the runtime only through [`Engine`], [`CallBody`],
 //! [`Outcome`], [`Cx`], [`CallCtl`] and [`ReplyWaker`]. It uses public API of
 //! `bex2_abi` / `bex2_scheduler` only, and changes nothing inside them:
 //!
@@ -25,17 +24,20 @@
 //!   Functions that may wait go through the pump and the host thread blocks.
 //! - **Host functions** wait with `task_io_wait`; the reply thread wakes the
 //!   task with [`ReplyWaker::wake`].
-//! - **Cancel and deadlines** fire the call task's own cancel token (each
-//!   spawned task has one, linked to the pump's); [`CallCtl`] records the
-//!   first cause. Cancellation acts only where code parks: a call that
-//!   computes past it runs to its end.
+//! - **Cancel and deadlines** cancel the call task's cancel node
+//!   (`CancelNode::cancel_subtree` with the generation the task had when the
+//!   call started, so a finished task is left alone), which reaches every
+//!   task the call spawned too; cancel tokens the host passes with the call
+//!   are attached to the same node. [`CallCtl`] records the first cause.
+//!   Cancellation acts only where code parks: a call that computes past it
+//!   runs to its end.
 //! - A **Rust panic** in our own code inside a call body (decoding, encoding,
 //!   delivery) is caught in [`run_call`] and ends that one call as a refusal;
 //!   it never unwinds into the scheduler.
 //!
-//! Task switching is aarch64-only in this base: on other targets there is no
-//! pump, every call runs inline on the calling thread, and the library
-//! refuses a function that may wait before it gets here.
+//! Task switching exists on aarch64 and x86-64 System V. On other targets
+//! there is no pump: every call runs inline on the calling thread, and the
+//! library refuses a function that may wait before it gets here.
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -157,7 +159,7 @@ pub const CAUSE_NONE: u32 = 0;
 pub const CAUSE_CANCELLED: u32 = 1;
 /// The call's deadline passed.
 pub const CAUSE_TIMED_OUT: u32 = 2;
-/// The library refused a host function's reply (phase 2, `hostfn`): the call
+/// The library refused a host function's reply (`hostfn`): the call
 /// ends with the refusal however its code went on.
 pub const CAUSE_REFUSED: u32 = 3;
 
@@ -215,6 +217,46 @@ struct CtlState {
     task: Option<TaskRef>,
     requested: bool,
     finished: bool,
+}
+
+/// Whether `subject` implements `iface` (with its arguments and
+/// associated-type pins), as the runtime proves it for BAML code
+/// (`reflect.Type._implements`).
+///
+/// # Safety
+/// `worker` is this thread's live worker, on a stack it may allocate on.
+pub(crate) unsafe fn type_implements(
+    worker: *mut OSWorker,
+    subject: baml_type::RealizedTy<bex2_heap_types::TypeHead>,
+    iface: baml_type::RealizedTy<bex2_heap_types::TypeHead>,
+) -> bool {
+    let w = unsafe { &mut *worker };
+    let mark = w.root_mark();
+    let type_value = |w: &mut OSWorker, t| {
+        let obj = w.alloc_type(None, t);
+        // SAFETY: a fresh type object.
+        unsafe {
+            Value::object(
+                bex2_abi::TAG_OBJ_TYPE,
+                obj.cast::<bex2_heap_types::Object>(),
+            )
+        }
+    };
+    let s = type_value(w, subject);
+    let s_root = w.push_root(s);
+    let i = type_value(w, iface);
+    let argv = [w.get_root(s_root), i];
+    let mut out = Value::NULL;
+    // SAFETY: two type values, as `reflect.Type._implements(self, other)` takes.
+    unsafe {
+        bex2_runtime::reflect::type_class::reflect_type_implements(
+            worker,
+            argv.as_ptr(),
+            &raw mut out,
+        );
+    }
+    w.pop_roots_to(mark);
+    out.as_boolean().unwrap_or(false)
 }
 
 /// Wakes the tasks a cancel reached.
@@ -547,6 +589,21 @@ impl Engine {
     /// body back when no guest is free and [`MAX_GUESTS`] are registered
     /// (only where calls can wait: elsewhere a temporary guest runs it).
     pub fn run_inline(&self, body: Box<dyn CallBody>) -> Result<(), Box<dyn CallBody>> {
+        let mut body = Some(body);
+        let _ = self.on_guest(|worker| {
+            if let Some(b) = body.take() {
+                run_call(worker, b, false);
+            }
+        });
+        // Still here: no guest was free (the closure never ran).
+        body.map_or(Ok(()), Err)
+    }
+
+    /// Runs `f` on a guest worker, on the guest's stack, from this thread.
+    /// `None` when no guest is free and [`MAX_GUESTS`] are registered (only
+    /// where calls can wait: elsewhere a temporary guest runs it), or when
+    /// `f` panicked.
+    pub fn on_guest<R>(&self, f: impl FnOnce(*mut OSWorker) -> R) -> Option<R> {
         let pooled = lock(&self.guests).pop();
         let mut guest = match pooled {
             Some(g) => g,
@@ -554,7 +611,7 @@ impl Engine {
                 let n = self.guest_count.fetch_add(1, Ordering::Relaxed);
                 if n >= MAX_GUESTS && Self::can_wait() {
                     self.guest_count.fetch_sub(1, Ordering::Relaxed);
-                    return Err(body);
+                    return None;
                 }
                 let mut worker = OSWorker::new(Arc::clone(&self.runtime));
                 // A new worker starts RUNNING; a pooled guest must be IDLE.
@@ -569,12 +626,13 @@ impl Engine {
         let worker: *mut OSWorker = &raw mut *guest.worker;
         let limit = guest.stack.stack_limit();
         let top = guest.stack.stack_hi();
-        let mut body = Some(body);
+        let mut f = Some(f);
+        let mut out = None;
         let mut run = || {
             // SAFETY: this thread owns the guest worker until it goes back to the pool.
             unsafe { (*worker).set_task_stack_limit(limit) };
-            if let Some(b) = body.take() {
-                run_call(worker, b, false);
+            if let Some(f) = f.take() {
+                out = Some(f(worker));
             }
             unsafe { (*worker).set_task_stack_limit(ptr::null_mut()) };
         };
@@ -597,7 +655,7 @@ impl Engine {
             self.guest_count.fetch_sub(1, Ordering::Relaxed);
             drop(guest);
         }
-        Ok(())
+        out
     }
 
     /// Stops the pump and the workers and frees the runtime. A task that is
@@ -640,7 +698,7 @@ fn main_thread(
     };
     // Where calls cannot switch tasks, init runs on this thread's own stack:
     // give it a limit, so a too-deep initializer fails with StackOverflow
-    // instead of crashing the process (on aarch64 it runs as a task).
+    // instead of crashing the process (where tasks switch, it runs as a task).
     if !Engine::can_wait() {
         /// Below the first frame of the thread: the part of its stack above
         /// this frame, and the guard page, are well within this.
@@ -870,7 +928,15 @@ fn run_call(worker: *mut OSWorker, body: Box<dyn CallBody>, in_task: bool) -> *m
     } else if in_task {
         // SAFETY: as above; the type objects too.
         cx.worker = unsafe {
-            call_typed_trampoline_in_task(cx.worker, tramp, &args, &type_args, &raw mut out)
+            bex2_scheduler::call_typed_trampoline_in_task(
+                cx.worker,
+                tramp,
+                args.as_ptr(),
+                args.len(),
+                &raw mut out,
+                type_args.as_ptr(),
+                type_args.len(),
+            )
         };
     } else {
         // SAFETY: a registered RUNNING guest worker on a library stack.
@@ -902,147 +968,6 @@ fn run_call(worker: *mut OSWorker, body: Box<dyn CallBody>, in_task: bool) -> *m
     ctl.finish();
     finish_guarded(&mut cx, body, outcome);
     cx.worker
-}
-
-/// `call_trampoline_in_task` with type arguments (the scheduler's bridge
-/// passes none): calls `tramp` with the worker in the pinned register, as
-/// `bex2_scheduler`'s `bridge_call_trampoline` does, and returns the live
-/// worker (the task may have moved while the call parked).
-///
-/// # Safety
-/// Inside a task, on its worker; `args` and `type_args` are values with no
-/// allocation since they were made.
-unsafe fn call_typed_trampoline_in_task(
-    worker: *mut OSWorker,
-    tramp: TrampolineFn,
-    args: &[Value],
-    type_args: &[Value],
-    out: *mut Value,
-) -> *mut OSWorker {
-    // SAFETY: our own running task.
-    let task = unsafe { (&*worker).ext.current_task.cast::<BexTask>() };
-    #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
-    // SAFETY: forwarded contract.
-    let post = unsafe {
-        typed_bridge::bridge(
-            worker,
-            tramp,
-            args.as_ptr(),
-            args.len(),
-            out,
-            type_args.as_ptr(),
-            type_args.len(),
-        )
-    };
-    #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
-    let post = {
-        // SAFETY: forwarded contract.
-        unsafe {
-            tramp(
-                worker.cast::<c_void>(),
-                args.as_ptr(),
-                args.len(),
-                out,
-                type_args.as_ptr(),
-                type_args.len(),
-            );
-        }
-        worker
-    };
-    // The live worker, as the scheduler's `reload_live_worker` reads it.
-    if !task.is_null() {
-        // SAFETY: our own task slot.
-        let cur = unsafe { (*task).current_worker.cast::<OSWorker>() };
-        if !cur.is_null() {
-            return cur;
-        }
-    }
-    post
-}
-
-#[cfg(target_arch = "aarch64")]
-mod typed_bridge {
-    use bex2_abi::{OSWorker, TrampolineFn};
-    use bex2_heap_types::Value;
-
-    /// `x0` worker, `x1` trampoline, `x2` args, `x3` argc, `x4` out, `x5`
-    /// type args, `x6` their count. Sets `x21` (the pinned worker register)
-    /// to the worker, calls `x1(x0, x2, x3, x4, x5, x6)` and returns `x21`,
-    /// which compiled code leaves holding the live worker.
-    #[unsafe(naked)]
-    pub(super) unsafe extern "C" fn bridge(
-        _worker: *mut OSWorker,
-        _trampoline: TrampolineFn,
-        _args: *const Value,
-        _argc: usize,
-        _out: *mut Value,
-        _type_args: *const Value,
-        _ntypeargs: usize,
-    ) -> *mut OSWorker {
-        core::arch::naked_asm!(
-            "sub sp, sp, #32",
-            "stp x29, x30, [sp, #0]",
-            "stp x19, x21, [sp, #16]",
-            "mov x29, sp",
-            "mov x19, x1",
-            "mov x21, x0",
-            "mov x1, x2",
-            "mov x2, x3",
-            "mov x3, x4",
-            "mov x4, x5",
-            "mov x5, x6",
-            "blr x19",
-            "mov x0, x21",
-            "ldp x19, x21, [sp, #16]",
-            "ldp x29, x30, [sp, #0]",
-            "add sp, sp, #32",
-            "ret",
-        );
-    }
-}
-
-#[cfg(all(target_arch = "x86_64", not(windows)))]
-mod typed_bridge {
-    use bex2_abi::{OSWorker, TrampolineFn};
-    use bex2_heap_types::Value;
-
-    /// System V: `rdi` worker, `rsi` trampoline, `rdx` args, `rcx` argc,
-    /// `r8` out, `r9` type args, their count on the stack. Sets `r15` (the
-    /// pinned worker register) to the worker, calls
-    /// `rsi(rdi, rdx, rcx, r8, r9, count)` and returns `r15`, which compiled
-    /// code leaves holding the live worker.
-    #[unsafe(naked)]
-    pub(super) unsafe extern "C" fn bridge(
-        _worker: *mut OSWorker,
-        _trampoline: TrampolineFn,
-        _args: *const Value,
-        _argc: usize,
-        _out: *mut Value,
-        _type_args: *const Value,
-        _ntypeargs: usize,
-    ) -> *mut OSWorker {
-        core::arch::naked_asm!(
-            "push rbp",
-            "mov rbp, rsp",
-            // Callee-saved registers this bridge uses; the stack stays
-            // 16-byte aligned at the call.
-            "push rbx",
-            "push r15",
-            "mov rbx, rsi",
-            "mov r15, rdi",
-            "mov rsi, rdx",
-            "mov rdx, rcx",
-            "mov rcx, r8",
-            "mov r8, r9",
-            "mov r9, [rbp + 16]",
-            "call rbx",
-            "mov rax, r15",
-            "pop r15",
-            "pop rbx",
-            "pop rbp",
-            "ret",
-        );
-    }
 }
 
 /// `body.finish(outcome)`, with a Rust panic caught: the body was moved into

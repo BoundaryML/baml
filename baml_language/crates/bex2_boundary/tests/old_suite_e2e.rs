@@ -1,24 +1,21 @@
-//! The old library's end-to-end suite (`baml_cli/tests/pack_shared_e2e.rs`
-//! at 2d7a79548e, 111 tests), ported onto the new library: a BAML project
-//! built into a shared library through the real `baml pack --native
-//! --shared` path, loaded with `libloading`, and called through the
-//! `baml_lib_*` C functions. It is the gate of the port.
+//! The broad end-to-end suite: a BAML project built into a shared library
+//! through the real `baml pack --native --shared` path, loaded with
+//! `libloading`, and called through the `baml_lib_*` C functions.
 //!
-//! Every old test is here. A test that cannot pass on this branch yet is
-//! the reason; a test whose old behaviour is gone from this base is
-//! rewritten to the new behaviour, with a comment saying what changed.
+//! A test that cannot pass yet is
+//! the reason.
 //!
-//! The harness differs from the old one in one place only: projects are
-//! packed with the `baml-cli`, `libbex2_boundary.a` and std archives that
+//! Projects are packed with the `baml-cli`, `libbex2_boundary.a` and std archives that
 //! `tests/run-skeleton.sh` builds (`BAML_CLI`, `BAML_BOUNDARY_LIB`,
 //! `BAML_NATIVE_STD_LIB_DIR`, defaulting to `target/debug`), instead of
 //! building them from the test.
 //!
-//! Tests that wait (sleep, spawn, await) need task switching, which this
-//! base has only on aarch64; they are compiled out elsewhere. Run the file
+//! Tests that wait (sleep, spawn, await) need task switching, which the
+//! runtime has on aarch64 and x86-64 System V; they are compiled out
+//! elsewhere. Run the file
 //! in every mode of `tests/run-skeleton.sh`.
 #![cfg(all(unix, not(target_env = "musl")))]
-// Some helpers serve only the tests that need task switching (aarch64).
+// Some helpers serve only the tests that need task switching.
 #![cfg_attr(
     not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))),
     allow(dead_code)
@@ -1164,14 +1161,12 @@ function rethrow_caught(f: (int) -> int) -> int {
     };
     r
 }
-class Holder {
-    _f: (int) -> int throws never,
+// A host function kept on the BAML side across calls (in a closure, a
+// function value the host holds by handle).
+function make_holder(f: (int) -> int throws never) -> (int) -> int throws never {
+    (x: int) -> int throws never { f(x) }
 }
-function make_holder(f: (int) -> int throws never) -> Holder throws never { Holder { _f: f } }
-function holder_run(h: Holder, x: int) -> int {
-    let g = h._f;
-    g(x)
-}
+function holder_run(h: (int) -> int throws never, x: int) -> int { h(x) }
 function call_later(f: (int) -> int throws never, ms: int) -> int {
     let _t = spawn {
         baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
@@ -1417,14 +1412,11 @@ function hidden_is<T>(x: int) -> int { x }
 function echo_int(x: int) -> int throws never { x }
 "#;
 
-/// REWRITTEN for this base. The old library refused every function whose
-/// signature reached a generic class (a host could not give an instance its
-/// type arguments). Here a parameter of an instantiated generic class
-/// (`JParser<Person>`) carries its type arguments in its declared type
-/// (`Ty::Generic`, seam change 1), so the function is exported and the
-/// library builds the instance with them. What stays refused: an instance of
-/// a generic class sent without its type arguments (tag 10 through an
-/// interface or `unknown`).
+/// A parameter of an instantiated generic class (`JParser<Person>`) carries
+/// its type arguments in its declared type (`Ty::Generic`), so the function
+/// is exported and the library builds the instance with them. What stays
+/// refused: an instance of a generic class sent without its type arguments
+/// (tag 10 through an interface or `unknown`).
 #[test]
 fn shared_generic_classes_are_refused() {
     let (path, res) = pack_shared_with("generic", GENERIC_SRC, &[]);
@@ -1444,7 +1436,7 @@ fn shared_generic_classes_are_refused() {
     )) {
         assert_eq!(h.returned("parser_name", r), json!("Ada"));
     }
-    // The reviewer's inputs, by type id through an interface and `unknown`:
+    // Instances sent by type id through an interface and `unknown`:
     // refused, whatever `src` holds.
     for src in ["5", "\"hello\"", "{}", "[1]"] {
         for f in ["iface_name", "unk_iface"] {
@@ -1466,11 +1458,10 @@ fn shared_generic_classes_are_refused() {
     assert_eq!(v, json!(3));
 }
 
-/// REWRITTEN for this base. The old library left out every function whose
-/// signature reached a generic class or a recursive alias (erased types).
-/// Here an instantiated generic class carries its arguments (`Box<Person>`
-/// is built with `Person`), and a recursive alias is unrolled one level with
-/// `unknown` at its self-references (track A), so those functions are
+/// An instantiated generic class carries its arguments (`Box<Person>` is
+/// built with `Person`), and a recursive alias is unrolled one level with
+/// `unknown` at its self-references, so functions whose signatures reach
+/// either are
 /// exported and callable. A generic function is exported too; a value at a
 /// type-parameter position is refused (the call protocol for type arguments
 /// is not decided). An instance of a generic class sent without its
@@ -2062,7 +2053,7 @@ fn shared_throw_panic_and_exit() {
 }
 
 // ============================================================================
-// Async calls, cancellation, many calls at once (aarch64: task switching)
+// Async calls, cancellation, many calls at once (they need task switching)
 // ============================================================================
 
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
@@ -2355,7 +2346,7 @@ fn shared_shutdown_then_init_again() {
 }
 
 // ============================================================================
-// Review fixes (step 2, part 0)
+// Host stacks, guest workers, admission, shutdown, exports
 // ============================================================================
 
 /// C1: a host thread with a 64 KiB stack (half the musl default) can call,
@@ -2565,13 +2556,10 @@ lib.baml_lib_shutdown()
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-/// REWRITTEN for this base. The old library patched the scheduler with a
-/// failure-injection hook (`BAML_TEST_FAIL_STACK_MAPS`) to check that a call
-/// whose stack cannot be mapped ends Refused, and a spawned task's ends its
-/// future with an error. This base has no such hook, and we change nothing
-/// in the runtime owner's crates, so what is left is the working path:
-/// through a second host process (Python, as before), a call runs on its
-/// own stack and a call that spawns runs its child on another.
+/// The working path of stack mapping: through a second host process
+/// (Python), a call runs on its own stack and a call that spawns runs its
+/// child on another. (The failure paths would need a failure-injection
+/// hook in the scheduler, which it does not have.)
 #[test]
 fn shared_stack_mapping_failures() {
     let path = pack_shared("boundary_maps", OTHER_SRC);
@@ -2698,7 +2686,8 @@ print(rc)
 }
 
 /// M5: a class from outside the root package in a signature is listed with
-/// its qualified name; one with private fields crosses only as a handle.
+/// its qualified name and its fields, a field whose name starts with `_`
+/// included (only a `rust class` crosses as a handle).
 #[test]
 fn shared_types_outside_the_root_package() {
     let h = main_host();
@@ -2706,7 +2695,8 @@ fn shared_types_outside_the_root_package() {
     assert_eq!(ret["kind"], "class");
     let def = h.type_def(ret["id"].as_u64().expect("Duration is listed"));
     assert_eq!(def["qualified_name"], "baml.time.Duration");
-    assert_eq!(def["kind"], "opaque", "{def}");
+    assert_eq!(def["kind"], "class", "{def}");
+    assert_eq!(def["fields"][0]["name"], "_nanoseconds", "{def}");
 }
 
 /// M1: `describe` says which functions can wait; on targets without task
@@ -2773,9 +2763,9 @@ function plain(x: int) -> int throws never { x + 1 }
 
     // A `cleanup` hook that sleeps runs during collections, which any
     // allocation can start: every function of such a program can wait.
-    // REWRITTEN for this base: a cleanup hook is declared by implementing
-    // `baml.Cleanup` in the class body (a plain `cleanup` method is an
-    // ordinary method now, and the runtime never calls it).
+    // A cleanup hook is declared by implementing `baml.Cleanup` in the class
+    // body (a plain `cleanup` method is an ordinary method, which the
+    // runtime never calls).
     let src = r#"
 class Res {
     id: int,
@@ -2837,7 +2827,7 @@ fn shared_out_parameters_on_errors() {
 }
 
 // ============================================================================
-// Part 1: handles
+// Handles
 // ============================================================================
 
 fn handle_of(v: &Json) -> u64 {
@@ -2861,7 +2851,7 @@ fn shared_opaque_objects_cross_as_handles() {
         h.returned("token_cancelled", h.sync("token_cancelled", &arg)),
         json!(true)
     );
-    // Through `unknown`: a new handle for the same object.
+    // Through `unknown`: the same object under the same id (two counts).
     let v = h.returned(
         "echo_unknown",
         h.sync(
@@ -2872,7 +2862,7 @@ fn shared_opaque_objects_cross_as_handles() {
     // `CancelToken` is listed (a signature names it): tag 10, its type id, a handle.
     assert_eq!(v["class"], "CancelToken", "{v}");
     let tok2 = handle_of(&v);
-    assert_ne!(tok2, tok);
+    assert_eq!(tok2, tok);
     assert_eq!(
         h.returned(
             "token_cancelled",
@@ -2880,15 +2870,24 @@ fn shared_opaque_objects_cross_as_handles() {
         ),
         json!(true)
     );
-    // A class with a private field (`Duration`) is a handle too.
-    let d = handle_of(&h.returned("dur", h.sync("dur", &W::new().arg().i64(1500).bytes())));
-    let ns = h.returned("dur_ns", h.sync("dur_ns", &W::new().arg().u64(d).bytes()));
+    // Give back the second count: the id stays for the first.
+    assert_eq!(h.release(tok2), OK);
+    // A class with a `_` field (`Duration`) crosses by its fields, both ways.
     let expect: Vec<u8> = 1_500_000_000u64
         .to_le_bytes()
         .iter()
         .copied()
         .take(4)
         .collect();
+    let d = h.returned("dur", h.sync("dur", &W::new().arg().i64(1500).bytes()));
+    assert_eq!(
+        d,
+        json!({ "_nanoseconds": { "neg": false, "mag": expect } })
+    );
+    let ns = h.returned(
+        "dur_ns",
+        h.sync("dur_ns", &W::new().arg().u8(0).blob(&expect).bytes()),
+    );
     assert_eq!(ns, json!({ "neg": false, "mag": expect }));
     // A handle of the wrong class is refused.
     let r = h.sync("dur_ns", &W::new().arg().u64(tok).bytes());
@@ -2905,12 +2904,9 @@ fn shared_opaque_objects_cross_as_handles() {
     );
     assert_eq!(h.release(0), 5);
     assert_eq!(h.release(u64::MAX), 5);
-    for x in [tok2, d] {
-        assert_eq!(h.release(x), OK);
-    }
 }
 
-// aarch64 only: function values are refused where calls cannot switch tasks (nothing says a value does not wait).
+// Needs task switching: function values are refused where calls cannot switch tasks (nothing says a value does not wait).
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_function_values_by_handle() {
@@ -2928,7 +2924,7 @@ fn shared_function_values_by_handle() {
     assert_eq!(r.0, REFUSED);
     assert!(text(&r).contains("takes 1 arguments"), "{}", text(&r));
     // Passed back as a typed function argument (kind 0 = handle). `apply`
-    // calls through a function value, so it can wait: aarch64 only.
+    // calls through a function value, so it can wait: it needs task switching.
     if cfg!(any(
         target_arch = "aarch64",
         all(target_arch = "x86_64", not(windows))
@@ -2961,7 +2957,7 @@ fn shared_function_values_by_handle() {
 }
 
 /// A handle kept across collections still names the same object.
-// aarch64 only: it collects through `collect` / `hv_churn`, which call `baml.sys.collect_garbage`, a suspending heap op: they may wait and are refused where calls cannot switch tasks.
+// Needs task switching: it collects through `collect` / `hv_churn`, which call `baml.sys.collect_garbage`, a suspending heap op: they may wait and are refused where calls cannot switch tasks.
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_handles_survive_collections() {
@@ -3060,7 +3056,7 @@ fn shared_file_and_future_handles() {
 }
 
 // ============================================================================
-// Part 2: deadlines
+// Deadlines
 // ============================================================================
 
 #[test]
@@ -3129,7 +3125,7 @@ fn shared_cancel_and_deadline_on_one_call() {
 }
 
 // ============================================================================
-// Part 3: methods, describe, the interface digest; generic functions
+// Methods, describe, the interface digest; generic functions
 // ============================================================================
 
 #[test]
@@ -3162,9 +3158,8 @@ fn shared_methods_are_callable() {
     assert_eq!(h.func("echo_int")["type_params"], 0);
 }
 
-/// REWRITTEN for this base. The old pack left generic functions out. Here
-/// they are exported and described with their type parameters (track A);
-/// until a host can pass type arguments, a value at a type-parameter
+/// Generic functions are exported and described with their type
+/// parameters; without type arguments from the host, a value at a type-parameter
 /// position is refused, never guessed.
 #[test]
 fn shared_generic_functions_are_left_out() {
@@ -3230,7 +3225,7 @@ fn shared_interface_digest() {
 }
 
 // ============================================================================
-// Part 4: the union argument rule
+// The union argument rule
 // ============================================================================
 
 /// A self-describing map with string keys, for map-to-class conversions.
@@ -3336,7 +3331,7 @@ fn shared_union_rule() {
 }
 
 // ============================================================================
-// Part 5: host functions called from BAML (aarch64: they need task switching)
+// Host functions called from BAML (they need task switching)
 // ============================================================================
 
 /// The single int argument of a host call (`u32 count`, then values).
@@ -3526,7 +3521,7 @@ fn shared_function_values_are_checked_against_their_types() {
     ));
     let refused = |r: (u32, Vec<u8>), why: &str| {
         assert_eq!(r.0, REFUSED, "{}", text(&r));
-        // Off aarch64, `apply_*` (calls through a function value) are refused
+        // Where tasks do not switch, `apply_*` (calls through a function value) are refused
         // earlier, as functions that can wait.
         let waits = text(&r).contains("cannot switch tasks");
         assert!(
@@ -3752,7 +3747,7 @@ fn shared_bigint_literal_types() {
     let mut mag = vec![255u8; 15];
     mag.push(127);
     assert_eq!(v, json!({ "neg": true, "mag": mag }), "{v}");
-    // Interpolation counts as able to wait (a `ToString` hook may): aarch64 only.
+    // Interpolation counts as able to wait (a `ToString` hook may): it needs task switching.
     if cfg!(any(
         target_arch = "aarch64",
         all(target_arch = "x86_64", not(windows))
@@ -3772,11 +3767,9 @@ fn shared_bigint_literal_types() {
 /// host as instances of their `baml.panics` class, with status Panicked.
 /// Strings user code throws cross as thrown strings, whatever they say.
 ///
-/// REWRITTEN for this base: the old runtime raised index out of range and a
-/// missing map key as plain thrown strings (status Threw); this runtime
-/// raises them as panics, and the library reports them as
-/// `baml.panics.IndexOutOfBounds { index, length }` and
-/// `baml.panics.MapKeyNotFound { key }` (phase 1 decision 4). A listed class
+/// The runtime raises index out of range and a missing map key as panics,
+/// and the library reports them as `baml.panics.IndexOutOfBounds { index,
+/// length }` and `baml.panics.MapKeyNotFound { key }`. A listed class
 /// crosses as tag 10 (this harness shows its short name), an unlisted one as
 /// tag 13 (its qualified name).
 #[test]
@@ -3800,7 +3793,7 @@ fn shared_runtime_panics_are_classes() {
     let v = panic_of("missing_key", W::new().arg().str("zz").bytes());
     assert!(class_is(&v, "MapKeyNotFound"), "{v}");
     assert_eq!(v["fields"], json!({ "key": "zz" }), "{v}");
-    // Item 7: a string user code throws is never read as a panic by its text.
+    // a string user code throws is never read as a panic by its text.
     for msg in [
         "panic: DivisionByZero",
         "panic: StackOverflow: fake",
@@ -3829,7 +3822,7 @@ fn shared_runtime_panics_are_classes() {
 /// A failure that was awaited produces none.
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
-#[ignore = "runtime: UNHANDLED events need a task-failed hook the runtime does not offer (phase 0 open question 2)"]
+#[ignore = "runtime: UNHANDLED events need a task-failed hook the runtime does not offer (no library sends the event yet)"]
 fn shared_unhandled_failures() {
     let h = main_host();
     let seen = h.call("spawn_fail_awaited", &W::new().arg().i64(41).bytes());
@@ -4033,7 +4026,7 @@ fn shared_unions_cross_flat() {
 }
 
 // ============================================================================
-// Fix pass on step 2: host calls, throws types, shutdown races
+// Host calls, throws types, shutdown races
 // ============================================================================
 
 const HOST_CALL: i32 = 6;
@@ -4103,7 +4096,7 @@ fn dyn_boom(code: i64, msg: &str) -> Vec<u8> {
         .bytes()
 }
 
-/// Item 1: a function type's throws type is part of its identity. A function
+/// a function type's throws type is part of its identity. A function
 /// value that throws `Other` is refused where `throws Boom` is declared
 /// (a catch-all arm would read the `Other` as a `Boom`: a heap address or a
 /// crash), and accepted where the throws type is the same.
@@ -4146,7 +4139,7 @@ fn shared_throws_type_is_part_of_a_function_type() {
     assert_eq!(h.release(boom), OK);
 }
 
-/// Item 1: a host function's answer is checked against the whole function
+/// a host function's answer is checked against the whole function
 /// type. A thrown value must fit the declared throws type; a throw where the
 /// type declares none, a result or thrown value of the wrong type, and bytes
 /// that do not parse are never given to BAML code: the call ends Panicked
@@ -4212,7 +4205,7 @@ fn shared_host_replies_are_checked_against_the_function_type() {
     refused(r, 615, "thrown value");
 }
 
-/// Item 4: a host call belongs to the call that runs it. A host function kept
+/// a host call belongs to the call that runs it. A host function kept
 /// in an object by one call and called by a later `call_sync` comes back
 /// through that `call_sync` (a host that only uses `call_sync` used to hang);
 /// as an event it carries the running call's id, which can be a call that
@@ -4225,7 +4218,7 @@ fn shared_host_calls_belong_to_the_running_call() {
         "make_holder",
         h.sync("make_holder", &host_fn_arg(W::new(), 620).bytes()),
     ));
-    let args = W::new().arg().u64(holder).arg().i64(3).bytes();
+    let args = W::new().arg().u8(0).u64(holder).arg().i64(3).bytes();
     // A deadline, so a host call routed elsewhere fails the test instead of
     // waiting for ever.
     let (rc, res, out) = h.sync_rc("holder_run", &args, 30_000);
@@ -4239,7 +4232,7 @@ fn shared_host_calls_belong_to_the_running_call() {
     h.add_host_fn(620, |args| Some((0, dyn_int(host_int_arg(args) * 10))));
     let c = h.call(
         "holder_run",
-        &W::new().arg().u64(holder).arg().i64(4).bytes(),
+        &W::new().arg().u8(0).u64(holder).arg().i64(4).bytes(),
     );
     assert_eq!(
         h.returned("holder_run", h.wait(c, Duration::from_secs(60))),
@@ -4272,7 +4265,7 @@ fn shared_host_calls_belong_to_the_running_call() {
     assert_eq!(h.release(holder), OK);
 }
 
-/// Item 3: `baml_lib_reply_sync` from a thread other than the one that called
+/// `baml_lib_reply_sync` from a thread other than the one that called
 /// `call_sync` waits for the call itself and returns its result (it used to
 /// block for ever).
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
@@ -4295,7 +4288,7 @@ fn shared_reply_sync_from_another_thread() {
     assert_eq!(out, 50i64.to_le_bytes());
 }
 
-/// Item 10: each reply function answers only its own host calls (nothing is
+/// each reply function answers only its own host calls (nothing is
 /// delivered otherwise), and a sync call whose deadline passes during an
 /// unanswered host call still reports `TimedOut` to its `reply_sync`, after
 /// which nothing is left of it.
@@ -4374,11 +4367,11 @@ const DIGEST_STRING_ONE: &str = r#"
 function s(a: string = "a b") -> string throws never { a }
 "#;
 
-/// Item 9: `describe` writes a function type in full (parameters, result,
+/// `describe` writes a function type in full (parameters, result,
 /// throws) and which default each parameter has, so the digest changes with
 /// a function type or a default value, and not with spacing.
 #[test]
-#[ignore = "track A: the interface digest does not cover default values yet (A's report, section 9: default_digest)"]
+#[ignore = "the interface digest does not cover default values yet: the linked program keeps no default expression to digest"]
 fn shared_digest_covers_function_types_and_defaults() {
     let a = digest_of("digest_sig_a", DIGEST_SIG_A);
     assert_ne!(digest_of("digest_sig_b", DIGEST_SIG_B), a);
@@ -4443,7 +4436,7 @@ fn run_child_test(name: &str, env: &[(&str, &str)], timing: bool) {
     );
 }
 
-/// Item 2: an answer stored before the task looked for it must not leave a
+/// an answer stored before the task looked for it must not leave a
 /// wake for the task's next host call. With the windows widened (the task
 /// looks late, the waker wakes late), a stray wake made the next wait spin
 /// without a safepoint until its answer came, and every collection (here,
@@ -4502,7 +4495,7 @@ fn child_stray_wake() {
     );
 }
 
-/// Item 5: `cancel` and `host_reply` hold the library while they use its
+/// `cancel` and `host_reply` hold the library while they use its
 /// scheduler, so a shutdown on another thread waits for them instead of
 /// freeing the scheduler under them.
 #[cfg(all(
@@ -4572,7 +4565,7 @@ fn child_shutdown_races() {
     }
 }
 
-/// Decision A of item 1: a parameter whose function type declares no throws
+/// a parameter whose function type declares no throws
 /// (`unknown` at run time) takes a function value of any throws type. The
 /// compiler lets a catch-all arm only bind the caught value, match on its
 /// type, return it and rethrow it (a field access is a compile error), and
@@ -4626,7 +4619,7 @@ fn shared_any_throws_type_where_none_is_declared() {
     assert_eq!(v, json!("other"), "a map stays a map under `unknown`");
 }
 
-/// Item 6: a huge bigint where a bigint literal type is declared is refused
+/// a huge bigint where a bigint literal type is declared is refused
 /// at once (the check was quadratic: 192 KiB took 9 s and stopped every
 /// call); a zero-padded literal value is still accepted; and a nested bigint
 /// literal picks the right union member for a result (`[2n]` is a `2n[]`).
@@ -4659,7 +4652,7 @@ fn shared_bigint_literals_compare_by_limbs() {
     );
 }
 
-/// Item 8: a handle id names an object only in the library and init that
+/// a handle id names an object only in the library and init that
 /// issued it. After shutdown and a new init, an old id stays refused even
 /// once the new library has issued handles (it used to name the new
 /// object), and an id from another library loaded in the process is refused
@@ -4699,7 +4692,7 @@ fn shared_handle_ids_belong_to_one_library_and_init() {
     }
 }
 
-/// Item 11: a call that finishes removes its deadline entry at once. Calls
+/// a call that finishes removes its deadline entry at once. Calls
 /// with a one-hour deadline used to keep about 80 bytes each for the hour.
 #[test]
 fn shared_finished_calls_leave_no_deadline_entry() {
@@ -4723,7 +4716,7 @@ fn shared_finished_calls_leave_no_deadline_entry() {
     assert_eq!(host.stats()["deadlines"], 0, "{}", host.stats());
 }
 
-/// Item 12: the union rule follows today's SDK on two more cases. An int
+/// the union rule follows today's SDK on two more cases. An int
 /// converts to a float only when the float is exactly that int (`2^53 + 1`
 /// is refused, not rounded; `2^53` and `-2^63` convert, `i64::MAX` does
 /// not), and `[1, "a"]` under `(int | string)[] | (int | string | bool)[]` is
@@ -4903,7 +4896,7 @@ fn shared_sync_deadline_drops_queued_host_calls() {
 }
 
 // ============================================================================
-// Host values, host errors, contract violations (format 5)
+// Host values, host errors, contract violations
 // ============================================================================
 
 const HV_SRC: &str = r#"
@@ -4912,9 +4905,6 @@ class Box {
     n: int,
 }
 
-class Keeper {
-    _v: baml.host.Value,
-}
 
 class Boom {
     code: int,
@@ -4936,8 +4926,12 @@ function hv_as_unknown(v: baml.host.Value) -> unknown throws never {
 function hv_throw(v: baml.host.Value) -> int throws baml.host.Value { throw v }
 function hv_drop(v: baml.host.Value) -> int throws never { 0 }
 function hv_pair(flag: bool, v: baml.host.Value) -> int throws never { 0 }
-function hv_keeper(v: baml.host.Value) -> Keeper throws never { Keeper { _v: v } }
-function hv_from_keeper(k: Keeper) -> baml.host.Value throws never { k._v }
+// A host value kept on the BAML side (in a closure the host holds by
+// handle).
+function hv_keeper(v: baml.host.Value) -> () -> baml.host.Value throws never {
+    () -> baml.host.Value throws never { v }
+}
+function hv_from_keeper(k: () -> baml.host.Value throws never) -> baml.host.Value { k() }
 function hv_churn(v: baml.host.Value, n: int) -> baml.host.Value throws never {
     let b = Box { v: v, n: 0 };
     let i = 0;
@@ -5114,23 +5108,23 @@ function opts_unknown() -> unknown throws never {
 function cb_writer_opts(f: (baml.csv.WriterOptions) -> int throws never) -> int {
     f(baml.csv.WriterOptions { quote_style: "all", terminator: "crlf" })
 }
-class Ticket {
-    _n: int,
-}
-function make_tickets(n: int) -> Ticket[] throws never {
+// A Rust-backed object (it crosses as a handle) that carries a number:
+// ticket `i` is a semaphore of capacity `i + 1`.
+type Ticket = baml.sync.Semaphore;
+function make_tickets(n: int) -> Ticket[] throws baml.errors.InvalidArgument {
     let out: Ticket[] = [];
     let i = 0;
     while (i < n) {
-        out.push(Ticket { _n: i });
+        out.push(baml.sync.Semaphore.new(i + 1));
         i += 1;
     }
     out
 }
-function ticket_n(t: Ticket) -> int throws never { t._n }
+function ticket_n(t: Ticket) -> int throws never { t.capacity() - 1 }
 function ticket_sum(ts: Ticket[]) -> int throws never {
     let s = 0;
     for (let t in ts) {
-        s += t._n;
+        s += t.capacity() - 1;
     }
     s
 }
@@ -5298,8 +5292,8 @@ fn shared_host_types_are_listed() {
         ]
     );
     assert_eq!(ty("baml.panics.HostContractViolation")["kind"], "class");
-    // A class with a private host value field stays opaque.
-    assert_eq!(ty("Keeper")["kind"], "opaque");
+    // Only a Rust-backed class is opaque (a field's name means nothing).
+    assert_eq!(ty("baml.spawn.CancelToken")["kind"], "opaque");
     // Nothing in this program can carry a host function or host value.
     let other = Host::load(&pack_shared("boundary_no_host_types", OTHER_SRC), false);
     for t in other.describe["types"].as_array().unwrap() {
@@ -5415,7 +5409,7 @@ fn shared_host_values_cross_in_every_position() {
 /// event once the collector frees it: the same token sent twice is two
 /// events, a token crossing back out adds none, and the event names the call
 /// that brought it in.
-// aarch64 only: it collects through `collect` / `hv_churn`, which call `baml.sys.collect_garbage`, a suspending heap op: they may wait and are refused where calls cannot switch tasks.
+// Needs task switching: it collects through `collect` / `hv_churn`, which call `baml.sys.collect_garbage`, a suspending heap op: they may wait and are refused where calls cannot switch tasks.
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_host_values_are_dropped_once_per_send() {
@@ -5457,7 +5451,7 @@ fn shared_host_values_are_dropped_once_per_send() {
 /// A host value kept in a BAML object stays alive across collections (no
 /// event while the object is reachable), through a handle the host holds or
 /// inside a call that collects, and is reported once after it is freed.
-// aarch64 only: it collects through `collect` / `hv_churn`, which call `baml.sys.collect_garbage`, a suspending heap op: they may wait and are refused where calls cannot switch tasks.
+// Needs task switching: it collects through `collect` / `hv_churn`, which call `baml.sys.collect_garbage`, a suspending heap op: they may wait and are refused where calls cannot switch tasks.
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_host_values_kept_across_collections() {
@@ -5471,7 +5465,7 @@ fn shared_host_values_kept_across_collections() {
     }
     let v = h.returned(
         "hv_from_keeper",
-        h.sync("hv_from_keeper", &W::new().arg().u64(keeper).bytes()),
+        h.sync("hv_from_keeper", &W::new().arg().u8(0).u64(keeper).bytes()),
     );
     assert_eq!(v, json!({ "host_value": 3000 }));
     let v = h.returned(
@@ -5514,7 +5508,7 @@ fn shared_host_values_in_refused_bytes() {
 
 /// A host value still alive at shutdown sends no event, during shutdown or
 /// after a new init.
-// aarch64 only: it collects through `collect` / `hv_churn`, which call `baml.sys.collect_garbage`, a suspending heap op: they may wait and are refused where calls cannot switch tasks.
+// Needs task switching: it collects through `collect` / `hv_churn`, which call `baml.sys.collect_garbage`, a suspending heap op: they may wait and are refused where calls cannot switch tasks.
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_host_values_alive_at_shutdown() {
@@ -5854,7 +5848,7 @@ fn shared_compute_past_deadline_or_cancel_returns_its_value() {
 }
 
 // ============================================================================
-// The counting contract (review of host values): every token in accepted
+// The counting contract: every token in accepted
 // bytes gets exactly one dropped event, and it is the last event naming it
 // ============================================================================
 
@@ -5869,7 +5863,7 @@ fn carries_token(bytes: &[u8], token: u64) -> bool {
 /// the failed future and the host value in one collection.
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
-#[ignore = "runtime: UNHANDLED events need a task-failed hook the runtime does not offer (phase 0 open question 2)"]
+#[ignore = "runtime: UNHANDLED events need a task-failed hook the runtime does not offer (no library sends the event yet)"]
 fn shared_unhandled_comes_before_its_tokens_drop() {
     let h = hv_host();
     for round in 0..6u64 {
@@ -5996,7 +5990,7 @@ fn shared_replies_racing_a_cancel_report_their_tokens() {
 /// not the call decodes them: cancelled or timed out before it starts,
 /// refused for too many calls in flight. An unknown function id has no
 /// layout (malformed from the first byte): no event.
-// aarch64 only: it needs calls in flight at once to reach `max_calls`; where calls cannot switch tasks every call runs on the calling thread.
+// Needs task switching: it needs calls in flight at once to reach `max_calls`; where calls cannot switch tasks every call runs on the calling thread.
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_unread_arguments_report_their_tokens() {
@@ -6054,7 +6048,7 @@ fn shared_unread_arguments_report_their_tokens() {
 /// Every path a token can take, with cancels, deadlines, refusals and bad
 /// replies mixed in, for a number of rounds; at the end the events equal the
 /// sends exactly (each token sent once, one event each, nothing else).
-// aarch64 only: it collects through `collect` / `hv_churn`, which call `baml.sys.collect_garbage`, a suspending heap op: they may wait and are refused where calls cannot switch tasks.
+// Needs task switching: it collects through `collect` / `hv_churn`, which call `baml.sys.collect_garbage`, a suspending heap op: they may wait and are refused where calls cannot switch tasks.
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 #[allow(
@@ -6247,8 +6241,8 @@ fn member(member: u32, typed: W) -> Vec<u8> {
 #[test]
 fn shared_member_form_in_replies_and_function_value_arguments() {
     let h = hv_host();
-    // The Go worker's case: `(int) -> string | int`, member 0 (int) 7
-    // (`string | int` numbers `int` 0, `string` 1: the canonical order).
+    // `(int) -> string | int`, member 0 (int) 7 (`string | int` numbers
+    // `int` 0, `string` 1: the canonical order).
     h.add_host_fn(1101, |_| Some((0, member(0, W::new().i64(7)))));
     let v = h.returned(
         "ap_u",
@@ -7101,7 +7095,7 @@ impl Host {
     fn ticket_reply(&self, handle: u64) -> Vec<u8> {
         W::new()
             .u8(10)
-            .u32(self.type_id("Ticket"))
+            .u32(self.type_id("Semaphore"))
             .u64(handle)
             .bytes()
     }
@@ -7167,7 +7161,7 @@ fn shared_reply_handle_released_during_reply_sync() {
 /// An async call's handle argument released right after `baml_lib_call`
 /// returned: the call, started a second later, still sees the object. A call
 /// cancelled before it decodes gives its pins back.
-// aarch64 only: it needs a call to wait behind a busy worker (cancelled before it decodes); where calls cannot switch tasks every call runs to its end on the calling thread.
+// Needs task switching: it needs a call to wait behind a busy worker (cancelled before it decodes); where calls cannot switch tasks every call runs to its end on the calling thread.
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_argument_handle_released_after_call() {
@@ -7207,7 +7201,7 @@ fn shared_many_reply_handles_released_at_once() {
     let n: i64 = if stress { 10_000 } else { 100_000 };
     let queue = Arc::new(Mutex::new(std::collections::VecDeque::from(h.tickets(n))));
     let sent = Arc::new(Mutex::new(std::collections::VecDeque::new()));
-    let ticket_id = h.type_id("Ticket");
+    let ticket_id = h.type_id("Semaphore");
     let (q, s1) = (Arc::clone(&queue), Arc::clone(&sent));
     h.add_host_fn(1702, move |_| {
         let t = q.lock().unwrap().pop_front().expect("a ticket per call");
@@ -7249,7 +7243,7 @@ fn shared_many_reply_handles_released_at_once() {
 /// the call named, its target included: a function value released right
 /// after the call, while the only worker is busy, still runs; cancelled
 /// before it is decoded, the pin goes and the arguments are counted.
-// aarch64 only: function values are refused where calls cannot switch tasks (nothing says a value does not wait).
+// Needs task switching: function values are refused where calls cannot switch tasks (nothing says a value does not wait).
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_function_value_target_released_after_call() {
