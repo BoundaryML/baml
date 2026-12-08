@@ -2,6 +2,14 @@
 source: crates/baml_cli/src/describe_command_tests.rs
 expression: output
 ---
+type             ai.internal.HarnessPart          <builtin>/ai/ns_internal/harness.baml:8
+function         ai.internal.harness_parts        <builtin>/ai/ns_internal/harness.baml:14
+function         ai.internal.transcript           <builtin>/ai/ns_internal/harness.baml:49
+function         ai.internal.preview              <builtin>/ai/ns_internal/harness.baml:124
+function         ai.internal.make_input_dir       <builtin>/ai/ns_internal/harness.baml:133
+function         ai.internal.remove_input_dir     <builtin>/ai/ns_internal/harness.baml:149
+function         ai.internal.reap                 <builtin>/ai/ns_internal/harness.baml:164
+function         ai.internal.tool_protocol        <builtin>/ai/ns_internal/harness.baml:179
 class            ai.internal.SpecCtx              <builtin>/ai/ns_internal/helpers.baml:88
 function         ai.internal.assemble_prompt      <builtin>/ai/ns_internal/helpers.baml:123
 function         ai.internal.assemble_llm_prompt  <builtin>/ai/ns_internal/helpers.baml:132

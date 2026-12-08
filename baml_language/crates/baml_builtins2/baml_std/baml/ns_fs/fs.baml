@@ -271,6 +271,23 @@ function write_atomic(path: string, content: uint8array) -> void throws root.err
     $rust_io_function
 }
 
+/// Creates a new, empty directory in the system temporary directory and
+/// returns its absolute path. The name is `prefix` followed by random
+/// characters, and only the current user can access it. Like Go's
+/// `os.MkdirTemp` and Python's `tempfile.mkdtemp`, the directory is not
+/// removed automatically: remove it with `remove_dir_all` when done.
+///
+/// # Throws
+///
+/// - `InvalidArgument` if `prefix` contains a path separator.
+/// - `Io` if the directory cannot be created.
+//baml:effects FsWrite Env
+function make_temp_dir(prefix: string) -> string
+    throws root.errors.Io | root.errors.InvalidArgument
+{
+    $rust_io_function
+}
+
 /// An advisory cross-process lock. Keep the handle alive; close or process exit releases it.
 /// The lock file remains on disk and must not be deleted while other processes may use it.
 class Lock {

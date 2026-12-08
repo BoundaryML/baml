@@ -176,18 +176,24 @@ test "degrade_tool_media_keeps_carried_media_in_place" {
     )
 }
 
-// The Claude Code CLI folds the journal into one text prompt: every turn
-// renders through `text()`, media as a readable placeholder, in order.
+// The harness CLIs fold the journal into one message: every turn as labeled
+// text, in order, with media kept in place for the client to attach.
 function claude_code_transcript_with_media() -> string {
-    claude_code.internal.transcript_text(
-        root.llm_mock.media_journal("claude-code/opus", root.llm_mock.media_png()),
-    )
+    ai.internal
+        .transcript(root.llm_mock.media_journal("claude-code/opus", root.llm_mock.media_png()))
+        .map((part: ai.internal.HarnessPart) -> string {
+            match (part) {
+                let text: string => text,
+                _ => "<media>",
+            }
+        })
+        .join("")
 }
 
 test "claude_code_transcript_with_media" {
     assert.contains(
         claude_code_transcript_with_media(),
-        "tool result id=call_text is_error=false: sunny in SF\ntool result id=call_media is_error=false: captured:[image]\nuser: Screenshot after the tool ran:[image]",
+        "tool result id=call_text is_error=false: sunny in SF\ntool result id=call_media is_error=false: captured:<media>\nuser: Screenshot after the tool ran:<media>",
     )
 }
 
@@ -226,7 +232,15 @@ function claude_code_tool_call_json() -> json {
             },
         ],
     };
-    let text = claude_code.internal.transcript_text(j);
+    let text = ai.internal
+        .transcript(j)
+        .map((part: ai.internal.HarnessPart) -> string {
+            match (part) {
+                let text: string => text,
+                _ => "",
+            }
+        })
+        .join("");
     baml.json.parse(text.split("assistant tool_call: ")[1])
 }
 

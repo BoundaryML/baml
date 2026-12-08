@@ -70,6 +70,19 @@ function LiveSmokeClaudeCodeImage(picture: image) -> LiveSmokeColor {
     `
 }
 
+// Codex model ids change too often to pin one here, so this leaves the model
+// to the local Codex configuration.
+const LiveSmokeCodexClient = codex.CodexClient.new();
+
+function LiveSmokeCodexImage(picture: image) -> LiveSmokeColor {
+    client: LiveSmokeCodexClient
+    prompt: `
+        ${role("user")}
+        What is the dominant color of this image? Answer with one lowercase word.
+        ${picture}
+    `
+}
+
 // Deliberately weak assertions: these prove the wire path (auth, request shape,
 // response parse) works against the real endpoint, not what the model says.
 function live_openai_answers() -> bool {
@@ -93,10 +106,28 @@ function live_claude_code_sees_image() -> bool {
     LiveSmokeClaudeCodeImage(red).color.to_lower_case().includes("red")
 }
 
+function live_codex_sees_image() -> bool {
+    let red = baml.media.Image.from_base64(
+        "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR42mP4z8BAEmIY1TCqYfhqAACQ+f8B8u7oVwAAAABJRU5ErkJggg==",
+        "image/png",
+    );
+    LiveSmokeCodexImage(red).color.to_lower_case().includes("red")
+}
+
 // The Claude Code client authenticates through the local `claude` CLI, not an
 // API key, so its gate is whether that CLI runs.
 function claude_cli_available() -> bool {
     let out = baml.sys.run("claude", args = ["--version"], capture_output = true) catch_all (e) {
+        _ => {
+            return false;
+        },
+    };
+    out.exit_code == 0
+}
+
+// Like `claude`, the Codex client authenticates through its local CLI.
+function codex_cli_available() -> bool {
+    let out = baml.sys.run("codex", args = ["--version"], capture_output = true) catch_all (e) {
         _ => {
             return false;
         },
@@ -140,5 +171,13 @@ testset "live" with testing.Sequential() {
         }
     } else {
         log.warn("live::claude_code_image not registered: the `claude` CLI is not on PATH")
+    }
+
+    if (codex_cli_available()) {
+        test "codex_image" {
+            assert.is_true(live_codex_sees_image())
+        }
+    } else {
+        log.warn("live::codex_image not registered: the `codex` CLI is not on PATH")
     }
 }
