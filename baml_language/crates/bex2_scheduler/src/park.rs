@@ -622,8 +622,8 @@ impl OSWorkerParker {
                 .is_ok()
             {
                 let ts = libc::timespec {
-                    tv_sec: timeout.as_secs() as libc::time_t,
-                    tv_nsec: timeout.subsec_nanos() as libc::c_long,
+                    tv_sec: libc::time_t::try_from(timeout.as_secs()).unwrap_or(libc::time_t::MAX),
+                    tv_nsec: libc::c_long::from(timeout.subsec_nanos()),
                 };
                 // SAFETY: Valid futex word address and relative timeout `timespec`.
                 unsafe {
