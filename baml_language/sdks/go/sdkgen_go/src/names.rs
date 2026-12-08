@@ -188,6 +188,11 @@ pub(crate) struct GoName {
 }
 
 impl GoName {
+    /// The name without its package.
+    pub(crate) fn base(&self) -> &str {
+        &self.canonical.name
+    }
+
     pub(crate) fn identifier<'a>(&'a self, current_package: &'a GoPackageName) -> GoIdentifier<'a> {
         GoIdentifier {
             identifier: &self.canonical,
@@ -1186,6 +1191,16 @@ fn tuple_type_component(key: &GoTupleKey, names: &GoNames) -> String {
 
 fn union_type_component(ty: &GoTy, names: &GoNames) -> String {
     match ty {
+        // A recursive alias is named by the alias (it breaks the cycle).
+        GoTy::RecursiveAlias(name) => names
+            .project(
+                &BamlFqn::symbol(name),
+                GoNameKind::TypeAlias,
+                GoVisibility::Exported,
+            )
+            .canonical
+            .name
+            .to_string(),
         GoTy::String => "String".into(),
         GoTy::Int => "Int".into(),
         GoTy::Bigint => "Bigint".into(),
@@ -1307,6 +1322,12 @@ fn disambiguated_union_component(ty: &GoTy, base: &str) -> String {
 
 fn hash_go_ty(hash: &mut StableFnv, ty: &GoTy) {
     match ty {
+        GoTy::RecursiveAlias(name) => {
+            hash.byte(240);
+            for byte in name.to_string().bytes() {
+                hash.byte(byte);
+            }
+        }
         GoTy::String => hash.byte(0),
         GoTy::Int => hash.byte(1),
         GoTy::Bigint => hash.byte(2),

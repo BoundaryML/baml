@@ -55,6 +55,11 @@ pub(crate) enum GoTy {
     Opaque(Name, Box<[Self]>),
     /// A Go type parameter projected from the compiler-owned BAML `TypeVar`.
     TypeVar(BaseName),
+    /// A reference to a recursive type alias (`type RecList = int |
+    /// RecList[]`), the alias's own Go type: a union-bodied alias is an
+    /// alias of its union's struct, any other a defined type
+    /// (`type Nested []Nested`), so the cycle goes through a named type.
+    RecursiveAlias(Name),
     Literal(GoLiteral),
     Class(Name, Box<[Self]>),
     Enum(Name),
@@ -495,6 +500,7 @@ impl<'a> GoTypeProjection<'a> {
                     Symbol::TypeAlias(alias) if !alias.recursive => {
                         self.project_inner(&alias.resolves_to, aliases)
                     }
+                    Symbol::TypeAlias(_) => GoTy::RecursiveAlias(name.clone()),
                     _ => GoTy::Unsupported,
                 };
                 aliases.remove(name);
@@ -729,6 +735,9 @@ impl<'a> GoTypeProjection<'a> {
                             projected.push(GoTy::Unsupported);
                         }
                     }
+                    // A recursive alias is a member of its own: it is what
+                    // breaks the cycle.
+                    Symbol::TypeAlias(_) => projected.push(GoTy::RecursiveAlias(name.clone())),
                     _ => projected.push(GoTy::Unsupported),
                 }
                 aliases.remove(name);
@@ -768,7 +777,7 @@ fn is_host_callable_error(name: &Name) -> bool {
     )
 }
 
-fn is_baml_json(name: &Name) -> bool {
+pub(crate) fn is_baml_json(name: &Name) -> bool {
     // Parse the canonical compiler-owned FQN into the typed identity rather
     // than recognizing arbitrary recursive aliases by their expansion.
     name == &Name::from_dotted_path(BAML_JSON_JSON)
@@ -1181,9 +1190,10 @@ mod tests {
         }
         let projection = GoTypeProjection::new(&pool, 3);
         assert_eq!(projection.project(&Ty::TypeAlias(canonical)), GoTy::Json);
+        // Another alias named `json` is a recursive alias of its own.
         assert_eq!(
-            projection.project(&Ty::TypeAlias(lookalike)),
-            GoTy::Unsupported
+            projection.project(&Ty::TypeAlias(lookalike.clone())),
+            GoTy::RecursiveAlias(lookalike)
         );
     }
 

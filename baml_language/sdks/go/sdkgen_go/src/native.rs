@@ -191,6 +191,9 @@ fn supported(
     visiting: &mut BTreeSet<Name>,
 ) -> Result<(), String> {
     match ty {
+        GoTy::RecursiveAlias(name) => Err(format!(
+            "the recursive alias `{name}` does not compile natively yet"
+        )),
         GoTy::String
         | GoTy::Int
         | GoTy::Bigint

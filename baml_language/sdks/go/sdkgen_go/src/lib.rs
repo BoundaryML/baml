@@ -1315,6 +1315,23 @@ impl WireCodecs {
                 &mut collected,
             );
         }
+        // The recursive aliases declared here: their codec pairs sit next
+        // to their declarations, whether or not a function uses them.
+        for (name, symbol) in pool {
+            if let Symbol::TypeAlias(alias) = symbol
+                && alias.recursive
+                && name.package() == current_package
+                && !is_baml_json_name(name)
+            {
+                collect_projected_codec_types(
+                    &GoTy::RecursiveAlias(name.clone()),
+                    current_package,
+                    pool,
+                    projection,
+                    &mut collected,
+                );
+            }
+        }
         let class_inputs = declared_classes
             .iter()
             .map(|class| class.name)
@@ -1472,6 +1489,20 @@ fn collect_projected_codec_types(
     collected: &mut CollectedCodecTypes,
 ) {
     match ty {
+        // A recursive alias's codecs are those of its body, in its package.
+        GoTy::RecursiveAlias(name) => {
+            if collected.visited_classes.insert(name.clone())
+                && let Symbol::TypeAlias(alias) = &pool[name]
+            {
+                collect_projected_codec_types(
+                    &projection.project(&alias.resolves_to),
+                    name.package(),
+                    pool,
+                    projection,
+                    collected,
+                );
+            }
+        }
         GoTy::Class(name, arguments) => {
             let Symbol::Class(class) = &pool[name] else {
                 unreachable!()
@@ -1866,10 +1897,24 @@ fn renderable_alias_names(
             let Symbol::TypeAlias(alias) = symbol else {
                 return None;
             };
-            (!alias.recursive && supported_declared_type(&alias.resolves_to, classes, projection))
-                .then(|| name.clone())
+            // A recursive alias too (`json` keeps its own surface, `any`).
+            // Not an alias that is only itself (`type X = X`): it has no type.
+            let only_itself = matches!(
+                projection.project(&alias.resolves_to),
+                GoTy::RecursiveAlias(ref target) if target == name
+            );
+            (!is_baml_json_name(name)
+                && !only_itself
+                && supported_declared_type(&alias.resolves_to, classes, projection))
+            .then(|| name.clone())
         })
         .collect()
+}
+
+/// Whether `name` is the standard library's `json` alias (it keeps its own
+/// surface, `any`).
+fn is_baml_json_name(name: &Name) -> bool {
+    crate::types::is_baml_json(name)
 }
 
 fn supported_declared_type(
@@ -2994,6 +3039,15 @@ fn add_function_surface_imports(
     imports: &mut GoImports,
 ) {
     match ty {
+        GoTy::RecursiveAlias(name) => {
+            let target = context.packages.get(name.package());
+            if target.go_name() != context.current_package {
+                imports.add_package(
+                    target.go_name(),
+                    &target.import_path(context.sdk_import_path),
+                );
+            }
+        }
         GoTy::Bigint => imports.add_generator(GeneratorIdent::BigPackage, "math/big"),
         GoTy::Null | GoTy::Media(_) | GoTy::ReflectedType | GoTy::HostValue | GoTy::Prompt(_) => {
             imports.add_generator(GeneratorIdent::RuntimePackage, BAML_GO_MODULE);
@@ -3183,6 +3237,15 @@ fn add_projected_surface_imports(
     imports: &mut GoImports,
 ) {
     match ty {
+        GoTy::RecursiveAlias(name) => {
+            let target = context.packages.get(name.package());
+            if target.go_name() != context.current_package {
+                imports.add_package(
+                    target.go_name(),
+                    &target.import_path(context.sdk_import_path),
+                );
+            }
+        }
         GoTy::Bigint | GoTy::Literal(GoLiteral::Bigint(_)) => {
             imports.add_generator(GeneratorIdent::BigPackage, "math/big");
         }
@@ -3313,6 +3376,7 @@ fn add_input_encoder_imports(
     imports: &mut GoImports,
 ) {
     match ty {
+        GoTy::RecursiveAlias(_) => {}
         GoTy::Class(..) | GoTy::Opaque(..) | GoTy::FunctionSpec { .. } | GoTy::Stream { .. } => {
             add_projected_surface_imports(ty, owner_package, context, imports);
         }
@@ -3469,6 +3533,14 @@ fn render_projected_go_type(
     type_vars: TypeVarScope<'_>,
 ) -> String {
     match ty {
+        GoTy::RecursiveAlias(name) => names
+            .project(
+                &BamlFqn::symbol(name),
+                GoNameKind::TypeAlias,
+                GoVisibility::Exported,
+            )
+            .identifier(current_package)
+            .to_string(),
         GoTy::String => GeneratorIdent::StringType.to_string(),
         GoTy::Int => GeneratorIdent::Int64Type.to_string(),
         GoTy::Bigint => format!("*{}.Int", GeneratorIdent::BigPackage),
@@ -3719,6 +3791,20 @@ fn input_expression(ty: &Ty, value: &str, context: &CodecRenderContext<'_, '_>) 
     )
 }
 
+/// `encodeRecList` / `decodeRecList`: the codec pair of a recursive alias,
+/// declared next to it (see `render_recursive_alias_codecs`).
+fn recursive_alias_codec(name: &Name, direction: &str, names: &GoNames) -> String {
+    let alias = names
+        .project(
+            &BamlFqn::symbol(name),
+            GoNameKind::TypeAlias,
+            GoVisibility::Exported,
+        )
+        .base()
+        .to_string();
+    format!("{direction}{alias}")
+}
+
 fn projected_input_encoder(
     ty: &GoTy,
     current_baml_package: &BaseName,
@@ -3729,6 +3815,9 @@ fn projected_input_encoder(
 ) -> String {
     let runtime = GeneratorIdent::RuntimePackage;
     match ty {
+        // A recursive alias's codec is a named pair next to its declaration
+        // (`encodeRecList`), so the cycle goes through a name.
+        GoTy::RecursiveAlias(name) => recursive_alias_codec(name, "encode", names),
         GoTy::String => format!("{runtime}.String"),
         GoTy::Int => format!("{runtime}.Int64"),
         GoTy::Bigint => format!("{runtime}.BigInt"),
@@ -3898,6 +3987,7 @@ fn projected_output_decoder(
 ) -> String {
     let runtime = GeneratorIdent::RuntimePackage;
     match ty {
+        GoTy::RecursiveAlias(name) => recursive_alias_codec(name, "decode", names),
         GoTy::String => format!("{runtime}.Value.String"),
         GoTy::Int => format!("{runtime}.Value.Int64"),
         GoTy::Bigint => format!("{runtime}.Value.BigInt"),
@@ -4043,6 +4133,7 @@ fn callback_type_vars(key: &GoFunctionKey) -> Vec<BaseName> {
 
 fn collect_projected_type_vars(ty: &GoTy, out: &mut Vec<BaseName>) {
     match ty {
+        GoTy::RecursiveAlias(_) => {}
         GoTy::TypeVar(name) => {
             if !out.contains(name) {
                 out.push(name.clone());
@@ -4873,6 +4964,7 @@ fn method_references_type_var(
 
 fn projected_contains_named_type_var(ty: &GoTy, parameter: &BaseName) -> bool {
     match ty {
+        GoTy::RecursiveAlias(_) => false,
         GoTy::TypeVar(name) => name == parameter,
         GoTy::Class(_, arguments) | GoTy::Opaque(_, arguments) => arguments
             .iter()
@@ -5468,6 +5560,17 @@ fn baml_type_descriptor_with(
 ) -> String {
     let runtime = GeneratorIdent::RuntimePackage;
     match ty {
+        GoTy::RecursiveAlias(name) => format!(
+            "{runtime}.TypeAliasBAMLType({:?})",
+            names
+                .project(
+                    &BamlFqn::symbol(name),
+                    GoNameKind::TypeAlias,
+                    GoVisibility::Exported,
+                )
+                .wire()
+                .to_string()
+        ),
         GoTy::String => format!("{runtime}.PrimitiveBAMLType({runtime}.StringType)"),
         GoTy::Int => format!("{runtime}.PrimitiveBAMLType({runtime}.IntType)"),
         GoTy::Bigint => format!("{runtime}.PrimitiveBAMLType({runtime}.BigintType)"),
@@ -5707,7 +5810,6 @@ fn render_types(
     let mut body = String::new();
     for generated in aliases {
         debug_assert_eq!(generated.name, &generated.alias.name);
-        debug_assert!(!generated.alias.recursive);
         let alias_name = generated.go_name.identifier(context.current_package);
         let target = type_renderer.render(&generated.alias.resolves_to, generated.name, false);
         let dynamic_notes = dynamic_union_doc_notes(
@@ -5721,7 +5823,31 @@ fn render_types(
         );
         let docstring = docstring_with_generated_notes(None, &dynamic_notes);
         render_go_doc_comment(&mut body, &alias_name.to_string(), docstring.as_deref());
-        let _ = writeln!(body, "type {alias_name} = {target}\n");
+        let projected_body = context.projection.project(&generated.alias.resolves_to);
+        // A recursive alias whose body is not a union is a defined type: a
+        // Go alias cannot refer to itself; a union-bodied one is an alias of
+        // its union's struct, which breaks the cycle (rule 7).
+        let union_bodied = match &projected_body {
+            GoTy::TypedUnion(_) => true,
+            GoTy::Optional(inner) => matches!(inner.as_ref(), GoTy::TypedUnion(_)),
+            _ => false,
+        };
+        let defined = generated.alias.recursive && !union_bodied;
+        if defined {
+            let _ = writeln!(body, "type {alias_name} {target}\n");
+        } else {
+            let _ = writeln!(body, "type {alias_name} = {target}\n");
+        }
+        if generated.alias.recursive {
+            render_recursive_alias_codecs(
+                &mut body,
+                &alias_name.to_string(),
+                generated.alias,
+                &projected_body,
+                defined,
+                &mut type_renderer,
+            );
+        }
         render_alias_constructors(
             &mut body,
             &alias_name.to_string(),
@@ -6464,6 +6590,58 @@ fn render_union_type(body: &mut String, key: &GoUnionKey, renderer: &mut ClassTy
             }
         }
     }
+}
+
+/// A recursive alias's codec pair, `encodeRecList` and `decodeRecList`:
+/// every value of the alias crosses through them, so generated codecs reach
+/// the alias by name and the cycle goes through a function. They delegate to
+/// the body's codecs (converting a defined type to and from its body).
+fn render_recursive_alias_codecs(
+    body: &mut String,
+    alias_name: &str,
+    alias: &TypeAlias,
+    projected_body: &GoTy,
+    defined: bool,
+    renderer: &mut ClassTypeRenderer<'_>,
+) {
+    renderer
+        .imports
+        .add_generator(GeneratorIdent::RuntimePackage, BAML_GO_MODULE);
+    let runtime = GeneratorIdent::RuntimePackage;
+    let encoder = projected_input_encoder(
+        projected_body,
+        renderer.current_baml_package,
+        renderer.current_package,
+        renderer.names,
+        renderer.codecs,
+        TypeVarScope::default(),
+    );
+    let decoder = projected_output_decoder(
+        projected_body,
+        renderer.current_baml_package,
+        renderer.current_package,
+        renderer.names,
+        renderer.codecs,
+        TypeVarScope::default(),
+    );
+    let body_type = renderer.render(&alias.resolves_to, &alias.name, false);
+    let value_parameter = GeneratorIdent::CodecValueParameter;
+    let (encoded, decoded) = if defined {
+        (
+            format!("{body_type}({value_parameter})"),
+            format!("{alias_name}(decoded)"),
+        )
+    } else {
+        (value_parameter.to_string(), "decoded".to_string())
+    };
+    let _ = writeln!(
+        body,
+        "// encode{alias_name} encodes a {alias_name} (a recursive alias: its codecs have a name, so\n// the cycle goes through it).\nfunc encode{alias_name}({value_parameter} {alias_name}) {runtime}.Input {{ return {encoder}({encoded}) }}\n"
+    );
+    let _ = writeln!(
+        body,
+        "// decode{alias_name} decodes a {alias_name}.\nfunc decode{alias_name}({value_parameter} {runtime}.Value) ({alias_name}, error) {{\n\tdecoded, err := {decoder}({value_parameter})\n\treturn {decoded}, err\n}}\n"
+    );
 }
 
 /// An alias of a union gets its own constructors, next to the union's
@@ -8140,7 +8318,11 @@ mod tests {
         assert!(types.contains("type AliasesText = string"));
         assert!(types.contains("type AliasesTextChain = string"));
         assert!(types.contains("type AliasesBigNumber = *big.Int"));
-        assert!(!types.contains("AliasesRecursive"));
+        // A recursive alias is an alias of its union's struct (rule 7).
+        assert!(
+            types.contains("type AliasesRecursive = IntOrRecursiveList"),
+            "{types}"
+        );
 
         let functions = &files[&PathBuf::from("functions.go")];
         assert!(functions.contains(
@@ -8151,7 +8333,9 @@ mod tests {
             "func AliasesRoundTripOptionalBigNumber(ctx_ context.Context, value *big.Int, options_ ...baml_go.CallOption) (*big.Int, error)"
         ));
         assert!(!functions.contains("**big.Int"));
-        assert!(!functions.contains("AliasesRoundTripRecursive"));
+        assert!(functions.contains(
+            "func AliasesRoundTripRecursive(ctx_ context.Context, value AliasesRecursive, options_ ...baml_go.CallOption) (AliasesRecursive, error)"
+        ), "{functions}");
     }
 
     #[test]
@@ -8670,7 +8854,6 @@ mod tests {
         assert_eq!(
             warnings,
             [
-                "user.Tree: recursive type aliases are not supported yet",
                 "user.media_echo: parameter `value`: unsupported type `baml.media.Media`",
                 "user.node.ping: receiver class `user.node` reaches a cycle of required class fields, so its values cannot cross the Go boundary",
                 "user.optional_callback: parameter `f`: optional callback parameter `b` mentions a type parameter, which Go cannot represent yet",
