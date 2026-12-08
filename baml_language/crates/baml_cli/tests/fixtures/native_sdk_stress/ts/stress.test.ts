@@ -147,7 +147,7 @@ describe("native stress", () => {
   });
 
   for (const [name, why] of [
-    ["recursive", "recursive alias"],
+    ["gbox_or_int", "instance of a generic class"],
   ] as const) {
     it(`${name} says why it is not available`, async () => {
       expect(() => (s as any)[`${name}_sync`](null)).toThrow(NativeUnavailableError);

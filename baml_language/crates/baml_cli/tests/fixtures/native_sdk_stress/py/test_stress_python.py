@@ -92,7 +92,7 @@ def test_names_that_collide():
 @pytest.mark.parametrize(
     "fn, why",
     [
-        (s.recursive_sync, "recursive alias"),
+        (s.gbox_or_int_sync, "instance of a generic class"),
     ],
 )
 def test_unavailable_functions_say_why(fn, why):
@@ -101,9 +101,15 @@ def test_unavailable_functions_say_why(fn, why):
 
 
 def test_unavailable_async_binding_raises_when_awaited():
-    coro = s.recursive(1)
+    coro = s.gbox_or_int(1)
     with pytest.raises(NativeUnavailableError):
         asyncio.run(coro)
+
+
+def test_a_recursive_alias_round_trips():
+    deep = [1, [2, [3, []]]]
+    assert s.recursive_sync(deep) == deep
+    assert asyncio.run(s.recursive(deep)) == deep
 
 
 def test_generic_functions_through_instantiation():

@@ -842,3 +842,41 @@ def test_cancelling_the_call_leaves_its_token_untouched():
         assert await s.nap(1, _baml={"cancel": t}) == 1
 
     asyncio.run(main())
+
+
+# -- recursive aliases ---------------------------------------------------------------
+
+
+def test_recursive_aliases_cross_at_every_depth():
+    from baml_sdk import RecHolder, Win
+
+    deep = [1, [2, [3, [4]]], []]
+    assert s.echo_rec_sync(deep) == deep
+    assert s.echo_rec_sync(5) == 5
+    # BAML reads the value at every depth, and builds one.
+    assert s.sum_rec_sync(deep) == 10
+    assert s.nest_rec_sync(3) == [[[3]]]
+    assert s.sum_rec_sync(s.nest_rec_sync(4)) == 4
+    # A class among the members, at any depth.
+    r = [1, Win(code=2), [Win(code=3), [4]]]
+    assert s.echo_result_sync(r) == r
+    assert s.echo_result_sync(Win(code=7)) == Win(code=7)
+    # Mutual recursion: a MutualA list holds MutualB values, and back.
+    m = ["a", [1, ["b", [2]]]]
+    assert s.echo_mutual_sync(m) == m
+    # As class fields, in a list and in a map.
+    h = RecHolder(rec=[1, [2]], many=[3, [4, [5]]], named={"x": [Win(code=1), 2], "y": 3}, mutual=["a", [1]])
+    assert s.echo_holder_sync(h) == h
+    assert asyncio.run(s.echo_holder(h)) == h
+
+
+def test_a_recursive_alias_refuses_what_it_does_not_take():
+    # At the top: the SDK's own check.
+    with pytest.raises(TypeError, match=r"invalid argument: xs: str is not a member of int \| list\(unknown\)"):
+        s.echo_rec_sync("x")
+    # At an inner reference: the value crosses self-described and the library
+    # checks it against the alias.
+    with pytest.raises((TypeError, BamlError)):
+        s.echo_rec_sync([1, ["x"]])
+    with pytest.raises((TypeError, BamlError)):
+        s.echo_mutual_sync([1, [2]])

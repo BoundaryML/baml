@@ -99,9 +99,12 @@ function gbox_of<T>(v: T) -> GBox<T> { GBox<T> { value: v } }
 function gbox_value<T>(b: GBox<T>) -> T { b.value }
 function generic_choose<T>(a: T, b: T) -> T { a }
 
-// Left out by the library.
+// A recursive alias: unrolled once, `unknown` at its inner reference.
 type Rec = int | Rec[]
 function recursive(x: Rec) -> Rec { x }
+// Left out natively: a generic class's instance would cross a union
+// self-described, without its type arguments.
+function gbox_or_int(x: GBox<int> | int) -> int { 1 }
 function with_duration(d: baml.time.Duration) -> int { 1 }
 function with_secret(s: Secret) -> string { s.name }
 function make_secret(n: string) -> Secret { Secret { name: n, _token: "t" } }

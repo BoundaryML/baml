@@ -317,6 +317,7 @@ impl NativePlan {
             class_state: HashMap::new(),
             enum_index: HashMap::new(),
             union_index: HashMap::new(),
+            alias_stack: Vec::new(),
         };
         let mut entries: Vec<(&Name, &Symbol)> = pool.iter().collect();
         entries.sort_by_key(|(name, _)| *name);
@@ -778,6 +779,9 @@ struct Builder<'a> {
     class_state: HashMap<(Name, Vec<NTy>), Result<State, String>>,
     enum_index: HashMap<Name, usize>,
     union_index: HashMap<(Vec<NTy>, bool), usize>,
+    /// The recursive aliases being unrolled: a reference to one of them
+    /// inside its own unrolling is `unknown`, as the library describes it.
+    alias_stack: Vec<Name>,
 }
 
 /// How many members of a union the library cannot tell apart by a value's
@@ -1302,22 +1306,12 @@ impl Builder<'_> {
             return refuse("has a private field, so it crosses as a handle (not supported yet)");
         }
         self.class_state.insert(key.clone(), Ok(State::Visiting));
-        let mut fields = Vec::new();
-        for p in &c.properties {
-            let ty = if c.generic_params.is_empty() {
-                p.ty.clone()
-            } else {
-                subst(&p.ty, &c.generic_params, args)
-            };
-            match self.lower(&ty) {
-                Ok(t) => fields.push((p.name.to_string(), t)),
-                Err(e) => {
-                    let e = format!("class `{name}` field `{}`: {e}", p.name);
-                    self.class_state.insert(key, Err(e.clone()));
-                    return Err(e);
-                }
-            }
-        }
+        // The library describes a class's fields on their own: an alias
+        // being unrolled where the class is reached is unrolled again there.
+        let aliases = std::mem::take(&mut self.alias_stack);
+        let fields = self.class_fields(name, &key, c, args);
+        self.alias_stack = aliases;
+        let fields = fields?;
         // An instance's union decoders would need the member order of its
         // substituted fields, which the library describes only over the
         // class's parameters.
@@ -1388,11 +1382,6 @@ impl Builder<'_> {
                 let Some(Symbol::TypeAlias(a)) = self.pool.get(name) else {
                     return None;
                 };
-                if a.recursive {
-                    return Some(format!(
-                        "reaches the recursive alias `{name}`, which the library leaves out until it can check values at its inner references"
-                    ));
-                }
                 if !seen.insert(name.clone()) {
                     return None;
                 }
@@ -1412,6 +1401,34 @@ impl Builder<'_> {
         }
     }
 
+    /// The fields of class `name` (`c`, with arguments `args`), lowered; a
+    /// field that cannot be is the class's outcome.
+    fn class_fields(
+        &mut self,
+        name: &Name,
+        key: &(Name, Vec<NTy>),
+        c: &crate::Class,
+        args: &[Ty],
+    ) -> Result<Vec<(String, NTy)>, String> {
+        let mut fields = Vec::new();
+        for p in &c.properties {
+            let ty = if c.generic_params.is_empty() {
+                p.ty.clone()
+            } else {
+                subst(&p.ty, &c.generic_params, args)
+            };
+            match self.lower(&ty) {
+                Ok(t) => fields.push((p.name.to_string(), t)),
+                Err(e) => {
+                    let e = format!("class `{name}` field `{}`: {e}", p.name);
+                    self.class_state.insert(key.clone(), Err(e.clone()));
+                    return Err(e);
+                }
+            }
+        }
+        Ok(fields)
+    }
+
     fn alias(&mut self, name: &Name) -> Result<NTy, String> {
         if is_json_alias(name) {
             return Ok(self.json());
@@ -1419,15 +1436,21 @@ impl Builder<'_> {
         let Some(Symbol::TypeAlias(a)) = self.pool.get(name) else {
             return Err(format!("alias `{name}` is not in the program"));
         };
-        if a.recursive {
-            // Its inner references are erased in the library, which refuses
-            // values there and leaves out every function that reaches one.
-            return Err(format!(
-                "reaches the recursive alias `{name}`, which the library leaves out until it can check values at its inner references"
-            ));
-        }
         let target = a.resolves_to.clone();
-        self.lower(&target)
+        if !a.recursive {
+            return self.lower(&target);
+        }
+        // A recursive alias, as the library describes it (and as `json`
+        // is): unrolled once, `unknown` where an alias being unrolled is
+        // reached again. The value there crosses self-described and the
+        // library checks it against the alias on arrival.
+        if self.alias_stack.contains(name) {
+            return Ok(NTy::Any);
+        }
+        self.alias_stack.push(name.clone());
+        let lowered = self.lower(&target);
+        self.alias_stack.pop();
+        lowered
     }
 }
 
@@ -1580,26 +1603,82 @@ mod tests {
         );
     }
 
+    /// A recursive alias is unrolled once, `unknown` where an alias being
+    /// unrolled is reached again, as the library describes it (`depth(xs:
+    /// RecList)` is `int | list<unknown>`); a class's fields unroll it on
+    /// their own.
     #[test]
-    fn recursive_aliases_are_left_out_like_the_library_does() {
+    fn recursive_aliases_unroll_once_like_the_library() {
+        let origin = || Origin {
+            source_file_path: "m.baml".into(),
+            span_start: 0,
+        };
+        let alias = |n: &str, body: Ty| {
+            (
+                name(n),
+                Symbol::TypeAlias(TypeAlias {
+                    name: name(n),
+                    resolves_to: body,
+                    recursive: true,
+                    origin: origin(),
+                }),
+            )
+        };
+        let r = |n: &str| Ty::TypeAlias(name(n));
+        let list = |t: Ty| Ty::List(Box::new(t));
         // type RecList = int | RecList[]
-        let rec = Symbol::TypeAlias(TypeAlias {
-            name: name("RecList"),
-            resolves_to: Ty::Union(
-                vec![Ty::Int, Ty::List(Box::new(Ty::TypeAlias(name("RecList"))))].into(),
-            ),
-            recursive: true,
-            origin: Origin {
-                source_file_path: "m.baml".into(),
-                span_start: 0,
-            },
-        });
-        let plan = plan_of(
-            func(vec![], Ty::TypeAlias(name("RecList"))),
-            vec![(name("RecList"), rec)],
+        let rec = alias(
+            "RecList",
+            Ty::Union(vec![Ty::Int, list(r("RecList"))].into()),
         );
-        let err = plan.function("user.f").unwrap_err();
-        assert!(err.contains("recursive alias"), "{err}");
+        // type MutualA = int | MutualB[]; type MutualB = string | MutualA[]
+        let ma = alias(
+            "MutualA",
+            Ty::Union(vec![Ty::Int, list(r("MutualB"))].into()),
+        );
+        let mb = alias(
+            "MutualB",
+            Ty::Union(vec![Ty::String, list(r("MutualA"))].into()),
+        );
+        // type Tree = int | Holder; class Holder { inner Tree }
+        let tree = alias(
+            "Tree",
+            Ty::Union(vec![Ty::Int, Ty::Class(name("Holder"), Box::new([]))].into()),
+        );
+        let holder = Symbol::Class(crate::Class {
+            name: name("Holder"),
+            generic_params: vec![],
+            docstring: None,
+            properties: vec![crate::ClassProperty {
+                name: BaseName::new("inner"),
+                docstring: None,
+                ty: r("Tree"),
+                json_rename: None,
+                json_flatten: false,
+                json_fallback: false,
+            }],
+            crossing: crate::ClassCrossing::Fields,
+            json_omit_nulls: false,
+            static_methods: vec![],
+            instance_methods: vec![],
+            origin: origin(),
+        });
+        let plan = plan_with(
+            func(vec![r("RecList"), r("MutualA"), r("Tree")], r("RecList")),
+            vec![rec, ma, mb, tree, (name("Holder"), holder)],
+            NativeCaps::ALL,
+        );
+        let f = plan.function("user.f").unwrap();
+        assert_eq!(f.params[0].1.key(&plan), "union(int|list(unknown))");
+        assert_eq!(
+            f.params[1].1.key(&plan),
+            "union(int|list(union(list(unknown)|string)))"
+        );
+        assert_eq!(f.ret.key(&plan), "union(int|list(unknown))");
+        // Reached from inside `Tree`'s unrolling, `Holder.inner` is `Tree`
+        // unrolled again, not `unknown`.
+        let holder = plan.class(&name("Holder"), &[]).unwrap();
+        assert_eq!(holder.fields[0].1.key(&plan), "union(class:Holder|int)");
     }
 
     #[test]
