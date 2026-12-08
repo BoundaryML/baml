@@ -1,8 +1,8 @@
 //! The boundary manifest of `baml pack --native --shared`: what the library
 //! exports, and facts about the exported functions that the run-time export
 //! table does not carry, computed from the linked MIR (see
-//! `bex2_boundary/src/manifest.rs` for the format). Owned with the type
-//! model (phase 1 track A); the linker side is `native_shared.rs`.
+//! `bex2_boundary/src/manifest.rs` for the format). The linker side is
+//! `native_shared.rs`.
 //!
 //! What is exported ([`plan_exports`]):
 //! - the root package's free functions and the methods of its classes;
@@ -18,7 +18,7 @@
 //! Left out, with the reason recorded (`not_exported` in `describe`): LLM
 //! functions and their synthetic helpers (`F@build_request`, `F@parse`,
 //! `F@render_prompt`, `F@spec`, `F@stream`), which the native runtime does
-//! not run on this base; `rust function` declarations, for which the
+//! not run yet; `rust function` declarations, for which the
 //! compiler makes no call entry (trampoline).
 
 use std::collections::{HashMap, HashSet};
@@ -114,9 +114,9 @@ pub(crate) struct ExportPlan {
 }
 
 /// The reasons a function is left out.
-const WHY_LLM: &str = "an LLM function: the native runtime does not run LLM calls on this base";
+const WHY_LLM: &str = "an LLM function: the native runtime does not run LLM calls yet";
 const WHY_LLM_HELPER: &str =
-    "a synthetic helper of an LLM function: the native runtime does not run LLM calls on this base";
+    "a synthetic helper of an LLM function: the native runtime does not run LLM calls yet";
 const WHY_RUST: &str =
     "a `rust function`: the native compiler makes no call entry (trampoline) for it";
 
@@ -270,8 +270,8 @@ pub(crate) fn plan_exports(linked: &LinkedMirProgram) -> ExportPlan {
                 }
                 continue;
             }
-            // The root package's methods after its free functions, as the
-            // old library listed them.
+            // The root package's methods after its free functions, the
+            // order the SDKs' generated code expects.
             let group = match (is_root, method_of.is_some()) {
                 (true, false) => 0,
                 (true, true) => 1,
@@ -1081,10 +1081,35 @@ pub(crate) fn manifest_json(linked: &LinkedMirProgram, plan: &ExportPlan) -> Str
                     let tpl = |t: &TyTemplate| {
                         template_json(linked, &pin_projections(t, &sig.generic_param_bounds))
                     };
+                    // Each frame slot's interface bounds, so the library can
+                    // refuse a type argument that breaks one at instantiate.
+                    let bounds: Vec<Vec<Json>> = sig
+                        .generic_param_bounds
+                        .iter()
+                        .map(|slot| {
+                            slot.iter()
+                                .map(|b| {
+                                    json!({
+                                        "iface": template_json(
+                                            linked,
+                                            &TyTemplate::Interface(b.interface, Default::default(), Default::default()),
+                                        ),
+                                        "args": b.args.iter().map(tpl).collect::<Vec<_>>(),
+                                        "assoc": b
+                                            .assoc
+                                            .iter()
+                                            .map(|(n, t)| json!([n.as_str(), tpl(t)]))
+                                            .collect::<Vec<_>>(),
+                                    })
+                                })
+                                .collect()
+                        })
+                        .collect();
                     j["generic"] = json!({
                         "params": sig.param_types.iter().map(tpl).collect::<Vec<_>>(),
                         "returns": tpl(&sig.return_type),
                         "throws": tpl(&sig.throws_type),
+                        "bounds": bounds,
                     });
                 }
             }

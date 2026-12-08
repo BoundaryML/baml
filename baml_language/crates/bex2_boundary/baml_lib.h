@@ -15,30 +15,33 @@
  *
  * Host stack: a calling thread needs at least 64 KiB of free stack. BAML code,
  * argument decoding and result encoding never run on the host thread's stack:
- * `call_sync` switches to a stack the library owns (on aarch64) or hands the
- * call to a library worker (elsewhere), and `baml_lib_init` runs the program's
- * global initialization on a stack the library owns.
+ * `call_sync` switches to a stack the library owns, and `baml_lib_init` runs
+ * the program's global initialization on a stack the library owns.
+ *
+ * Platforms: on aarch64 (macOS, Linux) and x86-64 System V (Linux, macOS)
+ * the runtime switches tasks: functions that sleep, await, spawn, do I/O or
+ * call a function value (describe's "may_wait") run, async calls run on the
+ * library's workers, and host functions work. On other targets (x86-64
+ * Windows) it does not: every call runs to its end on the calling thread,
+ * and a call of a function marked "may_wait", or one that passes a host
+ * function, is refused (BAML_LIB_REFUSED, with a message).
  *
  * Loading: every library built this way exports the same names, so load each
  * with dlopen (RTLD_LOCAL); do not link two of them into one executable.
  * dlclose after baml_lib_shutdown is not supported (a runtime thread for I/O
  * outlives shutdown).
  *
- * Versions: there is no binary compatibility between library versions yet.
- * Build a host with the baml_lib.h of the library it loads: the records and
- * function signatures change between versions (baml_lib_result and
- * baml_lib_event are 40 bytes since "format" 4; baml_lib_call takes a
- * deadline), and the library cannot tell an older host. A host checks
- * `"format"` in baml_lib_describe (5 here) and the interface digest right
- * after baml_lib_init, before any call, as generated code does, and refuses
- * a library whose format it was not built for: from format 5 on, tag 17
- * (host values), the event kind BAML_LIB_EVENT_HOST_VALUE_DROPPED, the reply
- * status BAML_LIB_REPLY_HOST_ERROR, the describe kind "host_value" and the
- * class baml.errors.HostCallable listed with its fields can arrive, which a
- * format-4 host does not know. Record layouts by format: baml_lib_config,
- * baml_lib_result and baml_lib_event as below since format 4 (unchanged in 5;
- * format 5 only gives `host_fn` a second meaning, the token, in
- * HOST_VALUE_DROPPED events).
+ * Versions: the byte format is 5 (README.md). There is no binary
+ * compatibility between library versions yet: the records, constants and
+ * function signatures below can change from one library version to the
+ * next, and a library cannot tell that a host was built for another. So a
+ * host is built with the baml_lib.h of the library it loads, and right after
+ * baml_lib_init, before any call, it checks two things, as generated code
+ * does, and refuses the library when either differs:
+ *   - `"format"` in baml_lib_describe is the format it was built for (5), so
+ *     every tag, event kind, status and record it can receive is one it knows;
+ *   - baml_lib_interface_digest is the digest it was generated against, so
+ *     the function ids, type ids and layouts it encodes for are the library's.
  *
  * Out-parameters: on an error return (a negative code), out-parameters hold
  * zeros where the function documents it, and are otherwise left untouched.
@@ -124,8 +127,11 @@ extern "C" {
                                            created the closure, or whose bytes carried the id */
 #define BAML_LIB_EVENT_UNHANDLED 4      /* a task call `call` started failed and nobody
                                            awaited it; status THREW or PANICKED, bytes = the
-                                           error self-describing (REFUSED: a message) */
-#define BAML_LIB_EVENT_HOST_VALUE_DROPPED 5 /* the library let go of a host value (format 5):
+                                           error self-describing (REFUSED: a message). Not
+                                           delivered yet: the runtime has no way to report
+                                           a failed task nobody awaits, so no library sends
+                                           this event today */
+#define BAML_LIB_EVENT_HOST_VALUE_DROPPED 5 /* the library let go of a host value:
                                            `host_fn` holds its token, `call` the call whose
                                            arguments or host reply brought it in; no bytes.
                                            Counting rule: every token in bytes the library
@@ -147,7 +153,7 @@ extern "C" {
 /* Status of a host function's answer (baml_lib_host_reply, baml_lib_reply_sync). */
 #define BAML_LIB_REPLY_RETURNED 0       /* bytes = the result, self-describing */
 #define BAML_LIB_REPLY_THREW 1          /* bytes = a value BAML code receives as thrown */
-#define BAML_LIB_REPLY_HOST_ERROR 2     /* an exception of the host's own (format 5): bytes =
+#define BAML_LIB_REPLY_HOST_ERROR 2     /* an exception of the host's own: bytes =
                                            a baml.errors.HostCallable in the typed form:
                                            message, class_name, language (each u32 len +
                                            UTF-8), traceback (u8 present, then len + UTF-8),
@@ -156,8 +162,7 @@ extern "C" {
                                            and throws it in BAML; allowed where the declared
                                            throws type is HostCallable, a union with it, or
                                            not declared (README.md, "Host errors") */
-#define BAML_LIB_REPLY_PANIC 3          /* the host function panicked (format 5, added after
-                                           the first format-5 headers): bytes = one
+#define BAML_LIB_REPLY_PANIC 3          /* the host function panicked: bytes = one
                                            self-describing value, exactly what the library
                                            hands a host as a panic value: a string, an
                                            instance (tag 10) of a listed baml.panics class,
@@ -177,8 +182,8 @@ extern "C" {
 
 /* Self-describing tag of a union member (both directions): then the u32 index into the
    flat member list describe gives, then the value in that member's typed form. Only where
-   the declared type is a union of two or more flat members. From the library (format 5,
-   added while 5 was unreleased) it names the member that is the value's run-time type in:
+   the declared type is a union of two or more flat members. From the library it names
+   the member that is the value's run-time type in:
    the arguments of a host call (BAML_LIB_EVENT_HOST_CALL / BAML_LIB_HOST_CALL bytes), the
    result and thrown value of a call with target kind 1, the thrown value of an exported
    function (status THREW), and list and tuple items and map keys and values inside those:
@@ -188,7 +193,7 @@ extern "C" {
    appears. To the library: README.md. */
 #define BAML_LIB_TAG_MEMBER 16
 
-/* Self-describing tag of a host value (format 5): then a u64 token the host chose.
+/* Self-describing tag of a host value: then a u64 token the host chose.
    The same 9 bytes in the typed form, wherever the declared type is baml.host.Value. */
 #define BAML_LIB_TAG_HOST_VALUE 17
 
@@ -250,7 +255,7 @@ void baml_lib_shutdown(void);
  *    "functions": [{"id", "name", "doc", "params": [{"name", "type", "has_default"}], "returns"}],
  *    "types": [{"id", "name", "kind": "class"|"enum"|"interface"|"opaque",
  *               "fields": [{"name", "type"}] | "variants": ["Name", ...]}]}
- * (and "kind": "host_value" for baml.host.Value, format 5)
+ * (and "kind": "host_value" for baml.host.Value)
  * A type is a JSON tree: {"kind": "int"}, {"kind": "list", "of": T},
  * {"kind": "map", "key": K, "value": V}, {"kind": "optional", "of": T},
  * {"kind": "tuple", "items": [...]}, {"kind": "union", "members": [...]}
@@ -258,7 +263,7 @@ void baml_lib_shutdown(void);
  * as one optional around the union; README.md, "Unions and optionals"),
  * {"kind": "class"|"enum", "id": N, "name": "..."}, {"kind": "literal", "value": v}
  * (a bigint literal: {"kind": "literal", "value": "5", "bigint": true}, decimal),
- * {"kind": "host_value"} (baml.host.Value: tag 17 and a token, format 5),
+ * {"kind": "host_value"} (baml.host.Value: tag 17 and a token),
  * {"kind": "unknown"} (any value, self-describing), {"kind": "erased"} (a type
  * parameter or recursive alias the compiled code does not know at run time:
  * no value is accepted there), ...
@@ -272,8 +277,8 @@ void baml_lib_shutdown(void);
  * parameter's type is that type parameter) / "generic" (it mentions one; such
  * types are `unknown` and cross self-describing), and "may_wait" (true when the
  * function can sleep, await, spawn, do I/O or call a function value: such a
- * function is refused on targets that cannot switch tasks, today every target
- * but aarch64; when a class hook can wait, every function is marked, and the
+ * function is refused on targets that cannot switch tasks (see Platforms
+ * above); when a class hook can wait, every function is marked, and the
  * refusal names the hook). Types also carry "qualified_name" and, for a
  * class, "type_params"; the list holds every class and enum the program
  * emits; two can share a "name": hosts name types by "qualified_name", which
@@ -288,7 +293,7 @@ void baml_lib_shutdown(void);
  * derived function per list of type arguments). An instantiated generic
  * class in a signature is {"kind": "class", "id": N, "args": [...]}.
  * A top-level "capabilities" list names what the library supports beyond
- * format 5 ("instantiate": baml_lib_instantiate; "call_options":
+ * the format ("instantiate": baml_lib_instantiate; "call_options":
  * BAML_LIB_TARGET_OPTIONS); it is not part of the interface digest.
  * Copies the JSON into `out` when `out` is non-NULL and it fits, and returns
  * its length (0 when not initialized). Call with out = NULL to ask the length.

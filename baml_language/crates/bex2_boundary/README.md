@@ -13,7 +13,7 @@ This is the contract between a compiled BAML library and its hosts. Host code
 library never trusts the bytes it receives: anything malformed ends the call
 with status `Refused` and a message.
 
-Format version: **5** (reported as `"format": 5` by `baml_lib_describe`). Version 3 laid every union out flat (see Unions and optionals); version 4 adds handles, host functions, the member form (tag `16`), bigint literal types and the runtime panic form; version 5 adds host values (tag `17`, `describe` kind `"host_value"`, the event `HOST_VALUE_DROPPED`), host errors (reply status `2`, `baml.errors.HostCallable` crossing as a class), panics from a host function (reply status `3`, added while format 5 was unreleased: no library that refuses it was ever shipped) and reports a host reply the library cannot accept as a `baml.panics.HostContractViolation` panic. A host checks the number and refuses a library whose format it was not built for: records, tags and event kinds it does not know can arrive.
+Format version: **5** (reported as `"format": 5` by `baml_lib_describe`). A host checks the number, and the interface digest, right after `baml_lib_init` and refuses a library whose format it was not built for: records, tags and event kinds it does not know can arrive. There is no binary compatibility between library versions yet: a host is built with the `baml_lib.h` of the library it loads (see "Versions" in `baml_lib.h`).
 
 ## Conventions
 
@@ -78,17 +78,23 @@ A value is written in one of two forms.
 | future | `u64` handle (both directions; host to library it must name a future) |
 | type | refused |
 
-`baml pack --shared` leaves out of the library (with a warning; it fails when
-such a function is named with `-f`):
+`baml pack --shared` exports the root package's functions and the methods of
+its classes, generic ones included: a host calls a generic function through
+`baml_lib_instantiate`, which gives a function with every type parameter
+replaced (see Generic functions and methods), and an instantiated generic
+class in a signature carries its type arguments, so the library builds an
+instance of it with them. It leaves out, and lists with the reason in
+`describe`'s `"not_exported"`:
 
-- every generic function (a host cannot pass type arguments yet);
-- every function whose parameters or result reach a generic class or an
-  erased type, through type arguments, class fields (of classes that are not
-  opaque), lists, maps, optionals, tuples, unions or interface type
-  arguments.
+- LLM functions and their synthetic helpers (the native runtime does not run
+  LLM calls yet);
+- `rust function` declarations (the compiler makes no call entry for them);
+- functions that surely reach a builtin the native runtime does not
+  implement (they would panic when called).
 
-An interface-typed or `unknown` parameter stays: the library checks the
-value it gets at run time, and refuses a generic instance there.
+An interface-typed or `unknown` parameter takes any value the library can
+check at run time; it refuses an instance of a generic class sent there
+without its type arguments (tag 10).
 
 A recursive alias (`json`, `type DeepTree = int | DeepTree[]`) is not
 erased: `describe` writes it unrolled once, with `unknown` at its
@@ -392,8 +398,8 @@ A library refuses a call (status Refused, a message naming the bit) whose
 block sets a bit it does not know; it never skips one. `describe` says what a
 library supports in a top-level `"capabilities"` list: `"call_options"`
 means this block with the options below, `"instantiate"` means
-`baml_lib_instantiate` (see Generic functions and methods). A format-5 host
-that does not use them ignores the key; one that does checks it when it
+`baml_lib_instantiate` (see Generic functions and methods). A host that does
+not use them ignores the key; one that does checks it when it
 loads the library.
 
 ### Bit 0: cancel tokens
@@ -531,7 +537,8 @@ values): every id in bytes the library accepted gets exactly one
 was cancelled, timed out or refused before its arguments were decoded, or
 refused them, or a reply carried one), and it comes after every host call
 that names the id. Host functions need task
-switching (aarch64 only for now).
+switching: aarch64 and x86-64 System V have it; elsewhere a call that passes
+one is refused.
 
 ## Host values
 
@@ -618,6 +625,10 @@ whenever an exported signature has a function type, `unknown` or
 `baml.host.Value` in it.
 
 ## Failures nobody awaited
+
+Not delivered yet: the runtime has no way to report a failed task nobody
+awaits, so no library sends the `UNHANDLED` event today. What follows is the
+contract once it does.
 
 A task that a call spawned and that ended with an error nobody awaited is
 reported as an `UNHANDLED` event: the call's id, status Threw or Panicked,

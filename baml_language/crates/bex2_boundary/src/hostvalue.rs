@@ -1,14 +1,12 @@
-//! Host values (`baml.host.Value`, format 5): a token the host owns, held
-//! by BAML code. On this base `baml.host.Value` is a `rust "baml_runtime"
-//! class`, so an instance is a `RustInstanceObject`; the library allocates
+//! Host values (`baml.host.Value`): a token the host owns, held by BAML
+//! code. `baml.host.Value` is a `rust "baml_runtime" class`, so an instance is a `RustInstanceObject`; the library allocates
 //! it with a Rust payload ([`HostValueToken`]: the token and the call id),
 //! whose drop (run by the collector when the instance is unreachable, or
 //! when the last [`HostValueHold`] goes) posts `HOST_VALUE_DROPPED` through
 //! [`DropSink`].
 //!
-//! **Seam.** Track C owns this file; track B implements [`DropSink`] in
-//! `library.rs` and installs it with [`install_drop_sink`]. The old
-//! `hostvalue.rs` (2d7a79548e) is the reference.
+//! The library implements [`DropSink`] in `library.rs` and installs it with
+//! [`install_drop_sink`].
 //!
 //! Every token in bytes the library accepted gets exactly one report: the
 //! payload's drop for a token the decoder made an object for, or
@@ -94,8 +92,8 @@ impl Drop for HostValueToken {
 pub type HostValueHold = Arc<dyn Any + Send + Sync>;
 
 /// The `baml.host.Value` class of the program, set by the decoder from the
-/// program model the first time it needs it (the frozen [`new_host_value`]
-/// has no program).
+/// program model the first time it needs it ([`new_host_value`] has no
+/// program).
 static CLASS: std::sync::atomic::AtomicPtr<u8> =
     std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
 

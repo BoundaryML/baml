@@ -1,7 +1,6 @@
-// Track C's codec fixture: every value kind in both forms, the union rules,
-// refusals, depth, bigints, enums, tuples, maps, thrown values, handles and
-// host values. Most functions come from the old library's test program
-// (`baml_cli/tests/pack_shared_e2e.rs`, MAIN_SRC).
+// The codec fixture (tests/codec_e2e.rs): every value kind in both forms,
+// the union rules, refusals, depth, bigints, enums, tuples, maps, thrown
+// values, handles and host values.
 
 class Address {
     street: string,

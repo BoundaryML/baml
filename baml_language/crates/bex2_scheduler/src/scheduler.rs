@@ -2357,6 +2357,8 @@ impl BexScheduler {
         // SAFETY: `child` was exclusively allocated above.
         let (child_gen, child_handle) =
             unsafe { ((*child).generation(Ordering::Acquire), (*child).handle()) };
+        // SAFETY: `child` is exclusively ours; `parent` is the spawning task.
+        unsafe { (*child).inherit_embedder_data(parent) };
 
         // Wire inline/sharded `CancelNode` parent -> child (zero heap alloc!).
         let mut cancel_wakes = Vec::new();
@@ -2457,6 +2459,8 @@ impl BexScheduler {
         // SAFETY: `child` was exclusively allocated above.
         let (child_gen, child_handle) =
             unsafe { ((*child).generation(Ordering::Acquire), (*child).handle()) };
+        // SAFETY: `child` is exclusively ours; `parent` is the spawning task.
+        unsafe { (*child).inherit_embedder_data(parent) };
 
         let mut cancel_wakes = Vec::new();
         let mut already_cancelled = false;
@@ -3291,6 +3295,8 @@ impl BexScheduler {
         // SAFETY: `child` was exclusively allocated above.
         let (child_gen, child_handle) =
             unsafe { ((*child).generation(Ordering::Acquire), (*child).handle()) };
+        // SAFETY: `child` is exclusively ours; `parent` is the spawning task.
+        unsafe { (*child).inherit_embedder_data(parent) };
 
         let mut cancel_wakes = Vec::new();
         let mut already_cancelled = false;

@@ -1,6 +1,6 @@
 //! BAML values → bytes (library to host).
 //!
-//! **Seam.** Track C owns this file. The library calls only
+//! The library calls only
 //! [`Encoder::result`], [`Encoder::thrown`], [`Encoder::host_args`] and
 //! [`classify_thrown`]. Encoding never allocates on the BAML heap and never
 //! parks, so values read here stay where they are for the whole encode (a
@@ -14,8 +14,6 @@
 //! shared with tasks the call left running gives a stale or mixed snapshot,
 //! never an out-of-bounds read. Nesting is limited to [`MAX_DEPTH`] and a
 //! value that contains itself is refused.
-//!
-//! The old `encode.rs` (2d7a79548e) is the specification of every rule.
 
 use baml_native_rt::__glue as glue;
 use baml_type::{Literal, RealizedTy};

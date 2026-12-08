@@ -1,10 +1,9 @@
-//! Track C: the codec end to end. Packs `tests/fixtures/codec.baml` with
+//! The codec end to end. Packs `tests/fixtures/codec.baml` with
 //! `baml pack --native --shared` and drives it through the C functions:
 //! round trips of every value kind in both forms, the union rules,
 //! refusals, depth, bigints, enums, tuples, maps, thrown values and panics,
-//! handles and host values. Most tests are the old library's
-//! (`baml_cli/tests/pack_shared_e2e.rs`, 2d7a79548e), ported onto
-//! `tests/common` with its generic host-side decoder.
+//! handles and host values, through `tests/common` and its generic
+//! host-side decoder.
 //!
 //! Every call that the library accepts also runs the debug-build cross check
 //! in `decode.rs`: the scanner walks the same bytes and must find exactly
@@ -1058,7 +1057,7 @@ fn throw_panic_and_exit() {
 
 /// Runtime panics the native runtime raises as message strings marked as
 /// panics reach the host as instances of their `baml.panics` class, with
-/// their fields (phase 1 decision 4). Strings user code throws cross as
+/// their fields . Strings user code throws cross as
 /// thrown strings, whatever they say.
 #[test]
 fn runtime_panics_are_classes() {
@@ -1840,7 +1839,7 @@ fn generic_instances_are_built_with_their_type_arguments() {
 }
 
 // ============================================================================
-// Host replies (aarch64: host functions need task switching)
+// Host replies (host functions need task switching)
 // ============================================================================
 
 /// Starts `name(host fn 77, rest...)`, answers its one host call with
@@ -1944,7 +1943,7 @@ fn host_reply_threw_is_caught() {
 
 /// A contract violation is a `baml.panics.HostContractViolation` instance.
 /// The class is in the binary only when pack keeps the `baml.panics`
-/// classes for a program with function types (track A's export plan);
+/// classes for a program with function types (the export plan);
 /// until then the library raises the violation as a panic string.
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
@@ -2290,7 +2289,7 @@ fn json_values_are_checked_at_every_depth() {
 }
 
 /// The same checks for a json value a function value receives (target
-/// kind 1) and, on aarch64, for a host function's json result.
+/// kind 1) and, where tasks switch, for a host function's json result.
 #[test]
 fn json_values_are_checked_in_function_values_and_replies() {
     let (_g, h) = host();

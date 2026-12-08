@@ -1,7 +1,7 @@
 //! Handles: values that cross as numbers (function values, futures,
 //! instances of opaque and Rust-backed classes).
 //!
-//! **Seam.** Track C owns this file; track B's outer half calls `pin`
+//! The library calls `pin`
 //! (bytes accepted before a release keep the slot; the guard unpins),
 //! `release` and `len`; the codec calls `issue` and `resolve`.
 //!
@@ -44,9 +44,8 @@
 //! lower than its release's. Anything that names the id after the release
 //! (new bytes, a new reply, a new target) is refused, as for a freed slot.
 //!
-//! The old `handles.rs` (2d7a79548e) is the reference; this is it on the new
-//! heap, with the origin of a function value or future carried as its
-//! declared [`Ty`].
+//! The origin of a function value or future is carried as its declared
+//! [`Ty`].
 
 use std::{
     collections::HashMap,
