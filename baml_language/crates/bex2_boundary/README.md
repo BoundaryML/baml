@@ -284,9 +284,22 @@ handle for an opaque class).
 Values that cannot be copied cross as handles: function values, futures, and
 instances of opaque classes. A handle is a number (`u64`, never 0), not a
 pointer. It keeps its object alive and names the same object every time it is
-passed back, including across garbage collections. Every time the library
-returns such a value it creates a new handle, even for an object the host
-already holds.
+passed back, including across garbage collections.
+
+**One object, one id.** While the host holds a handle to an object, every
+crossing of that object to the host (a result, a thrown value, the
+arguments of a host call, at any depth) carries the same id, so two host
+references to one object can be compared by id. The library counts: one
+more for every time it writes the id into bytes the host receives (an
+object twice in one result counts two). The host gives one count back per
+reference it received, with `baml_lib_release`; when the last count goes,
+the handle is forgotten, and a later crossing of the object gets a new id.
+Passing a handle back to the library (arguments, a reply, a call target)
+does not change its count. Bytes that never reach the host, or that the
+host never reads (a result refused or dropped, a reply refused, shutdown),
+give their counts back as they always released their handles. `stats`
+reports `"handles"` (distinct live ids) and `"handle_counts"` (their counts
+together).
 
 Function values and futures carry no type at run time, so the library
 checks them against the type it issued them under: a handle for one is
@@ -335,13 +348,14 @@ calls on a handle receiver name it in the argument bytes (`self`, the first
 parameter), so the bytes rule above covers them; no other call form names a
 handle outside its bytes.
 
-`baml_lib_release(handle)` forgets a handle. A released or unknown handle is
+`baml_lib_release(handle)` gives back one count of a handle and forgets it
+with the last one. A released or unknown handle is
 refused wherever a host names it after the release (status Refused for a
 call, a contract violation for a reply, `BAML_LIB_UNKNOWN_HANDLE` from
 `release`; bytes accepted before the release still read it, see above); ids
 are never reused for another object: an id carries a tag of its library
 (which loaded copy, and which successful init of it), a counter that changes
-each time its slot is freed (at the release, or when the last pin of a
+each time its slot is freed (at the release of its last count, or when the last pin of a
 pinned slot goes; a slot is retired before its counter wraps), and the slot
 index, so an id from another
 library, or from before a shutdown and init, names nothing. One init has

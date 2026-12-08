@@ -312,10 +312,17 @@ size_t baml_lib_describe(uint8_t *out, size_t cap);
 size_t baml_lib_stats(uint8_t *out, size_t cap);
 
 /*
- * Forgets a handle (a function value, future or opaque object the library
- * returned). Using it afterwards is refused. Returns BAML_LIB_OK, or
- * BAML_LIB_UNKNOWN_HANDLE for an unknown or already released handle. Handles
- * never released live until baml_lib_shutdown.
+ * Gives back one count of a handle (a function value, future or opaque
+ * object the library returned). One BAML object has one handle id while the
+ * host holds it: every time the object crosses to the host (a result, a
+ * thrown value, a host call's arguments) it carries the same id, and the
+ * library counts one more for that id. The host releases once per id it
+ * received (once per reference); when the last count is given back the
+ * handle is forgotten, using it afterwards is refused, and a later crossing
+ * of the object gets a new id. Passing a handle back to the library does not
+ * change its count. Returns BAML_LIB_OK, or BAML_LIB_UNKNOWN_HANDLE for an
+ * unknown or already released handle. Handles never released live until
+ * baml_lib_shutdown.
  *
  * A handle named in bytes the library accepted (a call that got a call id, a
  * reply that got OK) stays valid until the library has read those bytes or
@@ -323,13 +330,14 @@ size_t baml_lib_stats(uint8_t *out, size_t cap);
  * such a handle as soon as the call that handed over the bytes has returned
  * (baml_lib_call, baml_lib_host_reply; for baml_lib_call_sync and
  * baml_lib_reply_sync the bytes are read before they return, or kept by the
- * library as above). The slot and its object then stay until the library is
- * done with those bytes (stats "handles" counts it), but the id is released
+ * library as above). When that release gives back the last count, the slot
+ * and its object stay until the library is done with those bytes (stats
+ * "handles" counts it), but the id is released
  * for the host at once: anything that names it after the release (new
  * argument bytes, a new reply, a new target, through the sync or the async
  * functions) is refused as an unknown or released handle, the same as a
  * freed one; only bytes accepted before the release still resolve it. A
- * second release returns BAML_LIB_UNKNOWN_HANDLE at once.
+ * release after the last count returns BAML_LIB_UNKNOWN_HANDLE at once.
  *
  * After a call function returns a call id, the host may release every handle
  * that call named, its target included: the function value handle of a call

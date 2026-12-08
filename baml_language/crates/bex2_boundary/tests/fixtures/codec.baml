@@ -398,3 +398,19 @@ function order_if(x: int | float) -> int | float throws never { x }
 function order_fi(x: float | int) -> float | int throws never { x }
 function order_la(x: string) -> "a" | string throws never { x }
 function order_al(x: string) -> string | "a" throws never { x }
+
+// One object, one handle id: the same object crossing several times.
+function dur_echo(d: baml.time.Duration) -> baml.time.Duration throws never { d }
+function dur_twice(d: baml.time.Duration) -> baml.time.Duration[] throws never { [d, d] }
+class DurPair {
+    a: baml.time.Duration,
+    b: baml.time.Duration,
+}
+function dur_pair(d: baml.time.Duration) -> DurPair throws never { DurPair { a: d, b: d } }
+function dur_map(d: baml.time.Duration) -> map<string, baml.time.Duration> throws never { { "x": d, "y": d } }
+function dur_or_int(d: baml.time.Duration) -> baml.time.Duration | int throws never { d }
+function fn_twice() -> ((int) -> int throws never)[] throws never {
+    let f = (x: int) -> int throws never { x + 1 };
+    [f, f]
+}
+function cb_dur(f: (baml.time.Duration) -> baml.time.Duration throws never, d: baml.time.Duration) -> baml.time.Duration throws never { f(d) }

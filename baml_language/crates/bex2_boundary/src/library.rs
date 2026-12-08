@@ -731,6 +731,7 @@ impl Library {
             "host_calls_waiting": lock(&self.replies).len(),
             "results_kept": lock(&self.kept).len(),
             "handles": self.handles.len(),
+            "handle_counts": self.handles.counts(),
             "deadlines": self.deadlines.armed(),
             "derived_functions": self.program.derived_count(),
         });

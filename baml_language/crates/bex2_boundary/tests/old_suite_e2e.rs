@@ -2861,7 +2861,7 @@ fn shared_opaque_objects_cross_as_handles() {
         h.returned("token_cancelled", h.sync("token_cancelled", &arg)),
         json!(true)
     );
-    // Through `unknown`: a new handle for the same object.
+    // Through `unknown`: the same object under the same id (two counts).
     let v = h.returned(
         "echo_unknown",
         h.sync(
@@ -2872,7 +2872,7 @@ fn shared_opaque_objects_cross_as_handles() {
     // `CancelToken` is listed (a signature names it): tag 10, its type id, a handle.
     assert_eq!(v["class"], "CancelToken", "{v}");
     let tok2 = handle_of(&v);
-    assert_ne!(tok2, tok);
+    assert_eq!(tok2, tok);
     assert_eq!(
         h.returned(
             "token_cancelled",
@@ -2880,6 +2880,8 @@ fn shared_opaque_objects_cross_as_handles() {
         ),
         json!(true)
     );
+    // Give back the second count: the id stays for the first.
+    assert_eq!(h.release(tok2), OK);
     // A class with a private field (`Duration`) is a handle too.
     let d = handle_of(&h.returned("dur", h.sync("dur", &W::new().arg().i64(1500).bytes())));
     let ns = h.returned("dur_ns", h.sync("dur_ns", &W::new().arg().u64(d).bytes()));
@@ -2905,9 +2907,7 @@ fn shared_opaque_objects_cross_as_handles() {
     );
     assert_eq!(h.release(0), 5);
     assert_eq!(h.release(u64::MAX), 5);
-    for x in [tok2, d] {
-        assert_eq!(h.release(x), OK);
-    }
+    assert_eq!(h.release(d), OK);
 }
 
 // aarch64 only: function values are refused where calls cannot switch tasks (nothing says a value does not wait).
