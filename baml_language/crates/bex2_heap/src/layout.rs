@@ -11,7 +11,7 @@ use bex2_heap_types::{
     ClosureCapture, ClosureObject, EnumObject, EnumVariantObject, HostClosureObject,
     ImplRuleObject, ImplRuleTableObject, InstanceObject, InterfaceMethod, InterfaceObject,
     MapEntriesObject, MapIndexObject, MapRecord, Object, ObjectLayout, RealizedFunctionObject,
-    RustInstanceObject, SharedValue, SmolStringObject, StringObject, StringSliceObject,
+    RustInstanceObject, SharedValue, SmallStringObject, StringObject, StringSliceObject,
     TAG_TRUNC_CLASS, TAG_TRUNC_ENUM, ThinPtr, TombstoneObject, TruncatedTypeTag, TupleObject,
     TupleSlot, TypeObject, TypeTag, Value,
 };
@@ -402,7 +402,7 @@ pub unsafe fn rust_instance_to_value(inst: ThinPtr<RustInstanceObject>) -> Value
 // String Object Readers (layout-dispatched, open-world tag independent)
 // ============================================================================
 
-/// Reads the UTF-8 string slice from any string heap object (`SmolString`,
+/// Reads the UTF-8 string slice from any string heap object (`SmallString`,
 /// `String`, or `StringSlice`), returning `None` for non-string layouts.
 ///
 /// # Safety
@@ -411,12 +411,12 @@ pub unsafe fn rust_instance_to_value(inst: ThinPtr<RustInstanceObject>) -> Value
 pub unsafe fn read_string_object_str<'a>(obj: ThinPtr<Object>) -> Option<&'a str> {
     let obj_ref = unsafe { obj.as_ref() };
     match obj_ref.layout() {
-        ObjectLayout::SmolString => {
-            let s: &'a SmolStringObject =
-                unsafe { &*obj.addr().cast::<SmolStringObject>().as_ptr() };
-            let len = usize::from(s.len).min(SmolStringObject::MAX_LEN);
+        ObjectLayout::SmallString => {
+            let s: &'a SmallStringObject =
+                unsafe { &*obj.addr().cast::<SmallStringObject>().as_ptr() };
+            let len = usize::from(s.len).min(SmallStringObject::MAX_LEN);
             let bytes = &s.text[..len];
-            // SAFETY: `SmolStringObject::new` only writes valid UTF-8.
+            // SAFETY: `SmallStringObject::new` only writes valid UTF-8.
             Some(unsafe { std::str::from_utf8_unchecked(bytes) })
         }
         ObjectLayout::String => {
@@ -436,7 +436,7 @@ pub unsafe fn read_string_object_str<'a>(obj: ThinPtr<Object>) -> Option<&'a str
 }
 
 /// Reads the UTF-8 string slice from any [`Value`] whose payload points to a
-/// `SmolString`, `String`, or `StringSlice` object.
+/// `SmallString`, `String`, or `StringSlice` object.
 ///
 /// # Safety
 /// If `val.is_object()`, its payload must point to a live heap object valid for `'a`.

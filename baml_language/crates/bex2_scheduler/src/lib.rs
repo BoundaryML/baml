@@ -54,7 +54,7 @@ pub use pkg_init::{
     DynamicPackageDesc, DynamicPackageSlot, PKG_INIT_ERROR, PKG_INIT_RUN, PKG_INIT_SKIP,
     PKG_INIT_WAIT, PackageInitState, PackageInitTable, RustTaskTrampolineFn,
     alloc_rust_task_closure, allocate_dynamic_package_id, baml_rt_pkg_init_begin,
-    baml_rt_pkg_init_end, baml_rt_program_init_once, bex2_rust_closure_trampoline,
+    baml_rt_pkg_init_end, baml_rt_program_init_once, baml_rt_rust_closure_trampoline,
     call_program_init_in_task, call_trampoline_in_task, ensure_package_initialized,
     task_await_future, task_io_wait, task_program_init_once, task_sleep_ns, task_spawn_simple,
     task_yield,
@@ -69,8 +69,8 @@ pub use stack::{
 };
 pub use switch::{
     baml_rt_await_any, baml_rt_await_slow, baml_rt_io_wait, baml_rt_semaphore_wait_permit,
-    baml_rt_sleep, baml_rt_spawn_plan, baml_rt_sync_atomic_wait, baml_rt_yield,
-    bex2_task_boot_trampoline, enter_task, return_to_scheduler,
+    baml_rt_sleep, baml_rt_spawn_plan, baml_rt_sync_atomic_wait, baml_rt_task_boot_trampoline,
+    baml_rt_yield, enter_task, return_to_scheduler,
 };
 pub use sync::{
     AtomicLockTable, AtomicWaitTicket, CancelTokenInner, PermitDropGuard, PermitHandle, PermitHold,

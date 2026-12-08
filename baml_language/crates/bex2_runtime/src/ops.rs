@@ -1,5 +1,5 @@
 //! Core runtime operations and cross-platform C-ABI helpers for Cranelift-compiled BAML code:
-//! - Strings (`SmolStringObject`, `StringObject`, `StringSliceObject`).
+//! - Strings (`SmallStringObject`, `StringObject`, `StringSliceObject`).
 //! - Wait-free `ArrayObject` reads + lock-serialized writes with optimistic pre-allocation.
 //! - Epoch seqlock `MapObject` reads (inline linear scan `<= 8`, open-addressed index `> 8`)
 //!   + lock-serialized writes with optimistic pre-allocation.
@@ -20,7 +20,7 @@ use bex2_abi::{
     OSWorker, RtError, RtPanic, RtTrap, TAG_OBJ_GENERIC, TAG_OBJ_TYPE, TrampolineFn,
     WellKnownClass, array_storage_data_ptr, bigint_limbs_ptr, enum_variant_to_value, fnv1a_32,
     instance_slots_ptr, lookup_class_eq, lookup_class_hash, lookup_class_to_string,
-    map_entries_hashes_ptr_raw, map_entries_records_ptr, map_index_slots_ptr, smol_string_as_str,
+    map_entries_hashes_ptr_raw, map_entries_records_ptr, map_index_slots_ptr, small_string_as_str,
     string_object_as_str, string_slice_as_str, tuple_data_ptr, value_as_raw_ptr, value_from_parts,
     value_layout, value_raw_payload, value_to_parts,
 };
@@ -29,7 +29,7 @@ use bex2_heap_types::{
     ArrayObject, ArrayStorageObject, BigIntObject, BytesObject, CellObject, ClassObject,
     EnumObject, EnumVariantObject, ImplRuleObject, InstanceObject, InterfaceObject,
     MapEntriesObject, MapIndexObject, MapObject, Object, ObjectHeaderFlags, ObjectLayout,
-    RustInstanceObject, SmolStringObject, StringObject, StringSliceObject, ThinArc, ThinPtr,
+    RustInstanceObject, SmallStringObject, StringObject, StringSliceObject, ThinArc, ThinPtr,
     TupleObject, TypeHead, TypeObject, TypeTag, Value, atomic_load_u128_relaxed, try_lock_object,
     unlock_object,
 };
@@ -206,16 +206,16 @@ fn fnv1a_32_atomic(bytes: &[AtomicU8]) -> u32 {
 }
 
 // ============================================================================
-// String helpers (`SMOL_STRING`, `STRING`, `STRING_SLICE`)
+// String helpers (`SMALL_STRING`, `STRING`, `STRING_SLICE`)
 // ============================================================================
 
-/// Reads a `SMOL_STRING`, `STRING`, or `STRING_SLICE` value's UTF-8 byte slice.
+/// Reads a `SMALL_STRING`, `STRING`, or `STRING_SLICE` value's UTF-8 byte slice.
 #[inline]
 pub unsafe fn read_string_bytes<'a>(val: Value) -> Option<&'a [u8]> {
     unsafe { bex2_heap::read_string_bytes(val) }
 }
 
-/// Reads a `SMOL_STRING`, `STRING`, or `STRING_SLICE` value as `&str`.
+/// Reads a `SMALL_STRING`, `STRING`, or `STRING_SLICE` value as `&str`.
 #[inline]
 pub unsafe fn read_str<'a>(val: Value) -> Option<&'a str> {
     unsafe { bex2_heap::read_string_str(val) }
@@ -241,9 +241,9 @@ pub unsafe fn string_hash_u32(val: Value) -> u32 {
     };
     let ptr = value_as_raw_ptr(val);
     match layout {
-        ObjectLayout::SmolString => {
-            let s = unsafe { &*ptr.cast::<SmolStringObject>() };
-            fnv1a_32(smol_string_as_str(s).as_bytes())
+        ObjectLayout::SmallString => {
+            let s = unsafe { &*ptr.cast::<SmallStringObject>() };
+            fnv1a_32(small_string_as_str(s).as_bytes())
         }
         ObjectLayout::String => {
             let s = unsafe { &*ptr.cast::<StringObject>() };
@@ -331,7 +331,7 @@ unsafe fn hash_value_depth(
         ));
     };
     match layout {
-        ObjectLayout::SmolString | ObjectLayout::String | ObjectLayout::StringSlice => {
+        ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice => {
             Ok(unsafe { string_hash_u32(val) })
         }
         ObjectLayout::BigInt => {
@@ -632,7 +632,7 @@ const fn splitmix64(mut x: u64) -> u64 {
     x ^ (x >> 31)
 }
 
-/// Concatenates two BAML strings into a newly allocated `SmolStringObject` (<= 29B)
+/// Concatenates two BAML strings into a newly allocated `SmallStringObject` (<= 29B)
 /// or `StringObject` (> 29B).
 pub unsafe fn string_concat(w: &mut OSWorker, a: Value, b: Value) -> Value {
     let sa = unsafe { read_str(a).unwrap_or("") };
@@ -641,8 +641,8 @@ pub unsafe fn string_concat(w: &mut OSWorker, a: Value, b: Value) -> Value {
         .len()
         .checked_add(sb.len())
         .expect("string length overflow");
-    if total <= SmolStringObject::MAX_LEN {
-        let mut buf = [0u8; SmolStringObject::MAX_LEN];
+    if total <= SmallStringObject::MAX_LEN {
+        let mut buf = [0u8; SmallStringObject::MAX_LEN];
         buf[..sa.len()].copy_from_slice(sa.as_bytes());
         buf[sa.len()..total].copy_from_slice(sb.as_bytes());
         let combined = std::str::from_utf8(&buf[..total]).unwrap_or("");
@@ -654,15 +654,15 @@ pub unsafe fn string_concat(w: &mut OSWorker, a: Value, b: Value) -> Value {
     w.alloc_string_val(&combined)
 }
 
-/// Reads a `SMOL_STRING`, `STRING`, or `STRING_SLICE` value as `(&str, char_count)`,
-/// using the stored `char_len` for heap strings/slices and an ASCII fast path for `SmolString`.
+/// Reads a `SMALL_STRING`, `STRING`, or `STRING_SLICE` value as `(&str, char_count)`,
+/// using the stored `char_len` for heap strings/slices and an ASCII fast path for `SmallString`.
 #[inline]
 unsafe fn read_str_and_char_len<'a>(val: Value) -> Option<(&'a str, usize)> {
     let layout = unsafe { value_layout(val) }?;
     let ptr = value_as_raw_ptr(val);
     match layout {
-        ObjectLayout::SmolString => {
-            let s = unsafe { smol_string_as_str(&*ptr.cast::<SmolStringObject>()) };
+        ObjectLayout::SmallString => {
+            let s = unsafe { small_string_as_str(&*ptr.cast::<SmallStringObject>()) };
             let char_len = if s.is_ascii() {
                 s.len()
             } else {
@@ -693,8 +693,8 @@ pub unsafe fn string_len(val: Value) -> i64 {
     let ptr = value_as_raw_ptr(val);
     #[allow(clippy::cast_possible_wrap)]
     match layout {
-        ObjectLayout::SmolString => {
-            let s = unsafe { smol_string_as_str(&*ptr.cast::<SmolStringObject>()) };
+        ObjectLayout::SmallString => {
+            let s = unsafe { small_string_as_str(&*ptr.cast::<SmallStringObject>()) };
             if s.is_ascii() {
                 s.len() as i64
             } else {
@@ -721,8 +721,8 @@ pub unsafe fn string_byte_len(val: Value) -> i64 {
     let ptr = value_as_raw_ptr(val);
     #[allow(clippy::cast_possible_wrap)]
     match layout {
-        ObjectLayout::SmolString => {
-            let s = unsafe { &*ptr.cast::<SmolStringObject>() };
+        ObjectLayout::SmallString => {
+            let s = unsafe { &*ptr.cast::<SmallStringObject>() };
             i64::from(s.len)
         }
         ObjectLayout::String => {
@@ -739,7 +739,7 @@ pub unsafe fn string_byte_len(val: Value) -> i64 {
 
 /// Slices a BAML string by UTF-8 character indices `[start, end)`.
 ///
-/// Allocates a `SmolStringObject` for slices `<= 29` bytes, or a `StringSliceObject`
+/// Allocates a `SmallStringObject` for slices `<= 29` bytes, or a `StringSliceObject`
 /// sharing the parent's `SharedStr` otherwise. Pure ASCII strings slice in O(1)
 /// using the stored `char_len == byte_len` invariant.
 pub unsafe fn string_slice(w: &mut OSWorker, val: Value, start: i64, end: i64) -> Value {
@@ -777,8 +777,8 @@ pub unsafe fn string_slice(w: &mut OSWorker, val: Value, start: i64, end: i64) -
     };
     let byte_len = byte_end - byte_start;
 
-    if byte_len <= SmolStringObject::MAX_LEN {
-        let mut buf = [0u8; SmolStringObject::MAX_LEN];
+    if byte_len <= SmallStringObject::MAX_LEN {
+        let mut buf = [0u8; SmallStringObject::MAX_LEN];
         buf[..byte_len].copy_from_slice(&s.as_bytes()[byte_start..byte_end]);
         let sub = std::str::from_utf8(&buf[..byte_len]).unwrap_or("");
         return w.alloc_string_val(sub);
@@ -822,7 +822,7 @@ pub unsafe fn string_slice(w: &mut OSWorker, val: Value, start: i64, end: i64) -
     }
 }
 
-/// Splits a BAML string into an array of single-character `SmolStringObject`s in O(N).
+/// Splits a BAML string into an array of single-character `SmallStringObject`s in O(N).
 pub unsafe fn string_chars(w: &mut OSWorker, val: Value) -> Value {
     let Some((_, char_count)) = (unsafe { read_str_and_char_len(val) }) else {
         return w.alloc_array_val(0, None);
@@ -932,7 +932,7 @@ unsafe fn format_value_depth(
     };
     match layout {
         ObjectLayout::BigInt => Some(unsafe { bigint_to_num(val) }.to_string()),
-        ObjectLayout::SmolString | ObjectLayout::String | ObjectLayout::StringSlice => {
+        ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice => {
             Some(unsafe { read_str(val).unwrap_or("") }.to_string())
         }
         ObjectLayout::EnumVariant => {
@@ -1695,10 +1695,10 @@ unsafe fn map_key_eq_depth(a: Value, b: Value, depth: usize) -> bool {
     };
     if matches!(
         la,
-        ObjectLayout::SmolString | ObjectLayout::String | ObjectLayout::StringSlice
+        ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice
     ) && matches!(
         lb,
-        ObjectLayout::SmolString | ObjectLayout::String | ObjectLayout::StringSlice
+        ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice
     ) {
         return unsafe { string_eq(a, b) };
     }
@@ -3088,10 +3088,10 @@ unsafe fn value_eq_depth(w: &mut OSWorker, lhs: Value, rhs: Value, depth: usize)
 
     if matches!(
         ll,
-        ObjectLayout::SmolString | ObjectLayout::String | ObjectLayout::StringSlice
+        ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice
     ) && matches!(
         rl,
-        ObjectLayout::SmolString | ObjectLayout::String | ObjectLayout::StringSlice
+        ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice
     ) {
         return unsafe { string_eq(lhs, rhs) };
     }
@@ -3477,7 +3477,7 @@ unsafe fn is_type_realized_decoded(
         RealizedTy::String => matches!(
             decoded,
             DecodedVal::OtherObj(
-                ObjectLayout::SmolString | ObjectLayout::String | ObjectLayout::StringSlice
+                ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice
             )
         ),
         RealizedTy::Uint8Array => matches!(decoded, DecodedVal::OtherObj(ObjectLayout::Bytes)),
@@ -3541,7 +3541,7 @@ unsafe fn is_type_realized_decoded(
             (
                 Literal::String(s),
                 DecodedVal::OtherObj(
-                    ObjectLayout::SmolString | ObjectLayout::String | ObjectLayout::StringSlice,
+                    ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice,
                 ),
             ) => (unsafe { read_str(val) }) == Some(s.as_str()),
             (Literal::Bigint(expected), DecodedVal::OtherObj(ObjectLayout::BigInt)) => unsafe {
@@ -3572,7 +3572,7 @@ pub(crate) unsafe fn is_type_realized(
         RealizedTy::Float => val.as_float().is_some(),
         RealizedTy::String => matches!(
             unsafe { value_layout(val) },
-            Some(ObjectLayout::SmolString | ObjectLayout::String | ObjectLayout::StringSlice)
+            Some(ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice)
         ),
         RealizedTy::Uint8Array => (unsafe { value_layout(val) }) == Some(ObjectLayout::Bytes),
         RealizedTy::Bigint => (unsafe { value_layout(val) }) == Some(ObjectLayout::BigInt),
@@ -3695,7 +3695,7 @@ unsafe fn matches_ty_template_head(
         TyTemplate::Float => val.as_float().is_some(),
         TyTemplate::String => matches!(
             unsafe { value_layout(val) },
-            Some(ObjectLayout::SmolString | ObjectLayout::String | ObjectLayout::StringSlice)
+            Some(ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice)
         ),
         TyTemplate::Uint8Array => (unsafe { value_layout(val) }) == Some(ObjectLayout::Bytes),
         TyTemplate::Bigint => (unsafe { value_layout(val) }) == Some(ObjectLayout::BigInt),
@@ -3892,7 +3892,7 @@ unsafe fn value_concrete_realized_ty(val: Value) -> RealizedTy<TypeHead> {
         return RealizedTy::Unknown;
     };
     match layout {
-        ObjectLayout::SmolString | ObjectLayout::String | ObjectLayout::StringSlice => {
+        ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice => {
             RealizedTy::String
         }
         ObjectLayout::Bytes => RealizedTy::Uint8Array,
@@ -4093,7 +4093,7 @@ unsafe fn sentinel_type_val_for_value(
         return Some(unsafe { type_obj_val(sentinels.float_type) });
     }
     match unsafe { value_layout(val) } {
-        Some(ObjectLayout::SmolString | ObjectLayout::String | ObjectLayout::StringSlice) => {
+        Some(ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice) => {
             Some(unsafe { type_obj_val(sentinels.string_type) })
         }
         Some(ObjectLayout::Bytes) => Some(unsafe { type_obj_val(sentinels.uint8array_type) }),
@@ -5104,7 +5104,7 @@ pub unsafe fn is_truthy(mut val: Value) -> bool {
                 let cell = value_as_raw_ptr(val).cast::<CellObject>();
                 val = unsafe { (*cell).value.get_relaxed() };
             }
-            ObjectLayout::SmolString | ObjectLayout::String | ObjectLayout::StringSlice => {
+            ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice => {
                 return unsafe { read_string_bytes(val) }.is_some_and(|b| !b.is_empty());
             }
             ObjectLayout::Array => {
@@ -5743,7 +5743,7 @@ pub unsafe extern "C" fn baml_rt_bytes_slice(
     }
 }
 
-/// Converts a BAML `string` (`SMOL_STRING | STRING | STRING_SLICE`) into a [`BytesObject`].
+/// Converts a BAML `string` (`SMALL_STRING | STRING | STRING_SLICE`) into a [`BytesObject`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_string_to_utf8(
     worker: *mut OSWorker,
@@ -7156,7 +7156,7 @@ pub unsafe extern "C" fn baml_rt_array_is_primitive(arr_hdr: usize, arr_pay: usi
             unsafe { value_layout(elem) },
             Some(
                 ObjectLayout::String
-                    | ObjectLayout::SmolString
+                    | ObjectLayout::SmallString
                     | ObjectLayout::StringSlice
                     | ObjectLayout::BigInt
             )
@@ -7287,7 +7287,7 @@ pub unsafe extern "C" fn baml_rt_array_primitive_sort(
             match unsafe { value_layout(elem) } {
                 Some(ObjectLayout::BigInt) => has_bigint = true,
                 Some(
-                    ObjectLayout::SmolString | ObjectLayout::String | ObjectLayout::StringSlice,
+                    ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice,
                 ) => has_string = true,
                 _ => {
                     err_msg = Some(
@@ -7543,7 +7543,7 @@ unsafe fn value_kind_rank(val: Value) -> u8 {
         4
     } else if let Some(layout) = unsafe { value_layout(val) } {
         match layout {
-            ObjectLayout::SmolString | ObjectLayout::String | ObjectLayout::StringSlice => 10,
+            ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice => 10,
             _ => 20u8.saturating_add(layout as u8),
         }
     } else {
@@ -7590,8 +7590,8 @@ unsafe fn compare_structural_depth(
     let rl = unsafe { value_layout(rhs) };
     match (ll, rl) {
         (
-            Some(ObjectLayout::SmolString | ObjectLayout::String | ObjectLayout::StringSlice),
-            Some(ObjectLayout::SmolString | ObjectLayout::String | ObjectLayout::StringSlice),
+            Some(ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice),
+            Some(ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice),
         ) => {
             let sa = unsafe { read_str(lhs) }.unwrap_or("");
             let sb = unsafe { read_str(rhs) }.unwrap_or("");
@@ -8008,7 +8008,7 @@ unsafe fn hash_structural_depth(
             push_framed_hash_bytes(buf, 4, &bi.to_signed_bytes_le());
             finish_scope(w, active, true)
         }
-        Some(ObjectLayout::SmolString | ObjectLayout::String | ObjectLayout::StringSlice) => {
+        Some(ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice) => {
             let bytes = unsafe { read_string_bytes(val) }.unwrap_or(&[]);
             push_framed_hash_bytes(buf, 5, bytes);
             finish_scope(w, active, true)
@@ -8501,11 +8501,11 @@ pub unsafe extern "C" fn baml_rt_dispatch_binary_op(
         if op_tag == 0
             && matches!(
                 ll,
-                Some(ObjectLayout::SmolString | ObjectLayout::String | ObjectLayout::StringSlice)
+                Some(ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice)
             )
             && matches!(
                 rl,
-                Some(ObjectLayout::SmolString | ObjectLayout::String | ObjectLayout::StringSlice)
+                Some(ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice)
             )
         {
             let val = unsafe { string_concat(w, lhs, rhs) };

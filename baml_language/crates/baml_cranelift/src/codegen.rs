@@ -6,7 +6,7 @@
 //! 3. Lowers & compiles all functions in parallel via `rayon` (longest-first
 //!    scheduling, thread-local `Context` + `FunctionBuilderContext`).
 //! 4. Feeds precompiled machine code + relocations into `ObjectModule`
-//!    sequentially in deterministic `ClFuncId` order, emits `baml_stack_maps`
+//!    sequentially in deterministic `CraneliftFuncId` order, emits `baml_stack_maps`
 //!    and `.rodata` descriptors, and returns bit-for-bit deterministic `.o` bytes.
 
 use std::str::FromStr;
@@ -22,7 +22,7 @@ use cranelift_codegen::{
     settings::{self, Configurable},
 };
 use cranelift_frontend::FunctionBuilderContext;
-use cranelift_module::{FuncId as ClFuncId, Module, ModuleReloc, default_libcall_names};
+use cranelift_module::{FuncId as CraneliftFuncId, Module, ModuleReloc, default_libcall_names};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 use rayon::prelude::*;
 use target_lexicon::{Architecture, Endianness, OperatingSystem, PointerWidth, Triple};
@@ -38,22 +38,22 @@ use crate::{
 
 enum CompileJob {
     MirFunc(CompiledFuncId),
-    Trampoline(CompiledFuncId, ClFuncId),
+    Trampoline(CompiledFuncId, CraneliftFuncId),
     AnchorStub(usize),
-    UnaryHook(ClFuncId, CompiledFuncId, HookSelfKind),
-    EqHook(ClFuncId, CompiledFuncId, HookSelfKind),
-    CleanupHook(ClFuncId, CompiledFuncId, HookSelfKind, u64),
+    UnaryHook(CraneliftFuncId, CompiledFuncId, HookSelfKind),
+    EqHook(CraneliftFuncId, CompiledFuncId, HookSelfKind),
+    CleanupHook(CraneliftFuncId, CompiledFuncId, HookSelfKind, u64),
     ProgramInit,
 }
 
 struct ScheduledJob {
-    cl_func_id: ClFuncId,
+    cl_func_id: CraneliftFuncId,
     weight: usize,
     job: CompileJob,
 }
 
 struct CompiledUnit {
-    cl_func_id: ClFuncId,
+    cl_func_id: CraneliftFuncId,
     alignment: u64,
     bytes: Vec<u8>,
     relocs: Vec<ModuleReloc>,
@@ -242,12 +242,12 @@ pub(crate) fn compile_program_with_isa_overrides(
         });
     }
 
-    for &cfid in &reach.trampoline_funcs {
-        let tramp_id = symbols.trampolines[&cfid];
+    for &compiled_func_id in &reach.trampoline_funcs {
+        let tramp_id = symbols.trampolines[&compiled_func_id];
         jobs.push(ScheduledJob {
             cl_func_id: tramp_id,
             weight: 4,
-            job: CompileJob::Trampoline(cfid, tramp_id),
+            job: CompileJob::Trampoline(compiled_func_id, tramp_id),
         });
     }
 
@@ -277,53 +277,58 @@ pub(crate) fn compile_program_with_isa_overrides(
             _ => (HookSelfKind::None, false),
         };
         if let Some((fid, adapter_id)) = hooks.from_json {
-            let target_cfid = reach.top_level_funcs[&fid];
+            let target_compiled_func_id = reach.top_level_funcs[&fid];
             jobs.push(ScheduledJob {
                 cl_func_id: adapter_id,
                 weight: 3,
                 // `from_json(j)` receives JSON, not `self`.
-                job: CompileJob::UnaryHook(adapter_id, target_cfid, HookSelfKind::None),
+                job: CompileJob::UnaryHook(adapter_id, target_compiled_func_id, HookSelfKind::None),
             });
         }
         if let Some((fid, adapter_id)) = hooks.to_json {
-            let target_cfid = reach.top_level_funcs[&fid];
+            let target_compiled_func_id = reach.top_level_funcs[&fid];
             jobs.push(ScheduledJob {
                 cl_func_id: adapter_id,
                 weight: 3,
-                job: CompileJob::UnaryHook(adapter_id, target_cfid, self_kind),
+                job: CompileJob::UnaryHook(adapter_id, target_compiled_func_id, self_kind),
             });
         }
         if let Some((fid, adapter_id)) = hooks.eq {
-            let target_cfid = reach.top_level_funcs[&fid];
+            let target_compiled_func_id = reach.top_level_funcs[&fid];
             jobs.push(ScheduledJob {
                 cl_func_id: adapter_id,
                 weight: 3,
-                job: CompileJob::EqHook(adapter_id, target_cfid, self_kind),
+                job: CompileJob::EqHook(adapter_id, target_compiled_func_id, self_kind),
             });
         }
         if let Some((fid, adapter_id)) = hooks.hash {
-            let target_cfid = reach.top_level_funcs[&fid];
+            let target_compiled_func_id = reach.top_level_funcs[&fid];
             jobs.push(ScheduledJob {
                 cl_func_id: adapter_id,
                 weight: 3,
-                job: CompileJob::EqHook(adapter_id, target_cfid, self_kind),
+                job: CompileJob::EqHook(adapter_id, target_compiled_func_id, self_kind),
             });
         }
         if let Some((fid, adapter_id)) = hooks.to_string {
-            let target_cfid = reach.top_level_funcs[&fid];
+            let target_compiled_func_id = reach.top_level_funcs[&fid];
             jobs.push(ScheduledJob {
                 cl_func_id: adapter_id,
                 weight: 3,
-                job: CompileJob::UnaryHook(adapter_id, target_cfid, self_kind),
+                job: CompileJob::UnaryHook(adapter_id, target_compiled_func_id, self_kind),
             });
         }
         if let Some((fid, adapter_id)) = hooks.cleanup {
-            let target_cfid = reach.top_level_funcs[&fid];
+            let target_compiled_func_id = reach.top_level_funcs[&fid];
             let inst_hdr_bits = instance_value_header(tid, is_panic);
             jobs.push(ScheduledJob {
                 cl_func_id: adapter_id,
                 weight: 3,
-                job: CompileJob::CleanupHook(adapter_id, target_cfid, self_kind, inst_hdr_bits),
+                job: CompileJob::CleanupHook(
+                    adapter_id,
+                    target_compiled_func_id,
+                    self_kind,
+                    inst_hdr_bits,
+                ),
             });
         }
     }
@@ -348,8 +353,8 @@ pub(crate) fn compile_program_with_isa_overrides(
             || (Context::new(), FunctionBuilderContext::new()),
             |(ctx, fb_ctx), sched| -> Result<CompiledUnit, CompileError> {
                 let ir_func = match &sched.job {
-                    CompileJob::MirFunc(cfid) => {
-                        let spec = &reach.funcs[cfid.as_usize()];
+                    CompileJob::MirFunc(compiled_func_id) => {
+                        let spec = &reach.funcs[compiled_func_id.as_usize()];
                         lower_mir_function(
                             program,
                             &reach,
@@ -361,8 +366,8 @@ pub(crate) fn compile_program_with_isa_overrides(
                         )
                         .map_err(CompileError::UnsupportedMir)?
                     }
-                    CompileJob::Trampoline(cfid, tramp_id) => {
-                        let spec = &reach.funcs[cfid.as_usize()];
+                    CompileJob::Trampoline(compiled_func_id, tramp_id) => {
+                        let spec = &reach.funcs[compiled_func_id.as_usize()];
                         trampoline::build_trampoline(
                             spec,
                             *tramp_id,
@@ -378,10 +383,10 @@ pub(crate) fn compile_program_with_isa_overrides(
                         fb_ctx,
                         frontend_config,
                     ),
-                    CompileJob::UnaryHook(adapter_id, target_cfid, self_kind) => {
+                    CompileJob::UnaryHook(adapter_id, target_compiled_func_id, self_kind) => {
                         trampoline::build_unary_hook_adapter(
                             *adapter_id,
-                            &reach.funcs[target_cfid.as_usize()],
+                            &reach.funcs[target_compiled_func_id.as_usize()],
                             *self_kind,
                             &reach,
                             &symbols,
@@ -390,10 +395,10 @@ pub(crate) fn compile_program_with_isa_overrides(
                         )
                         .map_err(CompileError::UnsupportedMir)?
                     }
-                    CompileJob::EqHook(adapter_id, target_cfid, self_kind) => {
+                    CompileJob::EqHook(adapter_id, target_compiled_func_id, self_kind) => {
                         trampoline::build_eq_hook_adapter(
                             *adapter_id,
-                            &reach.funcs[target_cfid.as_usize()],
+                            &reach.funcs[target_compiled_func_id.as_usize()],
                             *self_kind,
                             &reach,
                             &symbols,
@@ -402,19 +407,22 @@ pub(crate) fn compile_program_with_isa_overrides(
                         )
                         .map_err(CompileError::UnsupportedMir)?
                     }
-                    CompileJob::CleanupHook(adapter_id, target_cfid, self_kind, inst_hdr_bits) => {
-                        trampoline::build_cleanup_hook_adapter(
-                            *adapter_id,
-                            &reach.funcs[target_cfid.as_usize()],
-                            *self_kind,
-                            *inst_hdr_bits,
-                            &reach,
-                            &symbols,
-                            fb_ctx,
-                            frontend_config,
-                        )
-                        .map_err(CompileError::UnsupportedMir)?
-                    }
+                    CompileJob::CleanupHook(
+                        adapter_id,
+                        target_compiled_func_id,
+                        self_kind,
+                        inst_hdr_bits,
+                    ) => trampoline::build_cleanup_hook_adapter(
+                        *adapter_id,
+                        &reach.funcs[target_compiled_func_id.as_usize()],
+                        *self_kind,
+                        *inst_hdr_bits,
+                        &reach,
+                        &symbols,
+                        fb_ctx,
+                        frontend_config,
+                    )
+                    .map_err(CompileError::UnsupportedMir)?,
                     CompileJob::ProgramInit => {
                         trampoline::build_program_init(&reach, &symbols, fb_ctx, frontend_config)
                     }
@@ -485,7 +493,7 @@ pub(crate) fn compile_program_with_isa_overrides(
         )
         .collect::<Result<Vec<_>, _>>()?;
 
-    // 4. Sort sequentially by `ClFuncId` for 100% deterministic object emission.
+    // 4. Sort sequentially by `CraneliftFuncId` for 100% deterministic object emission.
     compiled_units.sort_unstable_by_key(|u| u.cl_func_id.as_u32());
 
     let function_count = compiled_units.len();

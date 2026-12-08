@@ -530,7 +530,7 @@ unsafe fn write_return_value(
         || val.as_float().is_some()
         || matches!(
             unsafe { value_layout(val) },
-            Some(ObjectLayout::SmolString | ObjectLayout::String | ObjectLayout::StringSlice)
+            Some(ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice)
         );
     if is_plain_scalar {
         let text = unsafe { format_value_to_string(worker, val) }

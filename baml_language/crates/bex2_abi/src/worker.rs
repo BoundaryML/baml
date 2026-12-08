@@ -24,9 +24,9 @@ use bex2_heap::{
 use bex2_heap_types::{
     ArenaList, ArenaMap, CalleeLayout, CellObject, ClassAttributes, ClassField,
     ClassFieldAttributes, ClassKind, ClassObject, EntryPoint, EnumObject, FunctionIdentity,
-    InstanceObject, Object, ObjectLayout, PackageKind, PackageObject, RawFunctionObject,
-    RawFunctionTypeParam, RustInstanceData, RustPayloadKind, SharedStr, Task, ThinArc, ThinPtr,
-    TombstoneObject, TypeObject, TypeTag, Value, write_header,
+    InstanceObject, Object, ObjectLayout, OpaqueBexTask, PackageKind, PackageObject,
+    RawFunctionObject, RawFunctionTypeParam, RustInstanceData, RustPayloadKind, SharedStr, ThinArc,
+    ThinPtr, TombstoneObject, TypeObject, TypeTag, Value, write_header,
 };
 
 use crate::{
@@ -593,7 +593,7 @@ pub type OSWorkerHeader = OSWorker;
 // Pinned OSWorker Byte Offsets (Compiled Code & Naked Scheduler Assembly)
 // ============================================================================
 
-pub use bex2_heap::{CARD_SHIFT, LOS_THRESHOLD};
+pub use bex2_heap::{CARD_SHIFT, LARGE_OBJECT_THRESHOLD};
 
 pub const OS_WORKER_ALLOCATION_CURSOR_OFFSET: usize = MUTATOR_TLAB_BUMP_OFFSET;
 pub const OS_WORKER_ALLOCATION_LIMIT_OFFSET: usize = MUTATOR_TLAB_LIMIT_OFFSET;
@@ -801,7 +801,7 @@ impl OSWorker {
     // Value-Returning Typed Allocator Wrappers
     // ========================================================================
 
-    /// Allocates an immutable UTF-8 string (`SmolString` or `String`) as a [`Value`].
+    /// Allocates an immutable UTF-8 string (`SmallString` or `String`) as a [`Value`].
     #[inline]
     pub fn alloc_string_val(&mut self, s: &str) -> Value {
         let obj = self.alloc_string(s);
@@ -889,7 +889,7 @@ impl OSWorker {
 
     /// Allocates a `FutureObject` linked to `task`, returned as a [`Value`].
     #[inline]
-    pub fn alloc_future_val(&mut self, task: *mut Task) -> Value {
+    pub fn alloc_future_val(&mut self, task: *mut OpaqueBexTask) -> Value {
         let fut = self.alloc_future(task);
         unsafe { Value::object(TAG_OBJ_FUTURE, fut.cast::<Object>()) }
     }

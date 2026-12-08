@@ -1100,19 +1100,19 @@ where
 pub(crate) struct RootBootPayload {
     pub(crate) entry: RustTaskTrampolineFn,
     pub(crate) args_ptr: *const Value,
-    pub(crate) argc: usize,
+    pub(crate) arg_count: usize,
 }
 
 #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 unsafe extern "C" fn root_init_and_run_rust(
     worker: *mut OSWorker,
     args: *const Value,
-    _argc: usize,
+    _arg_count: usize,
     out: *mut Value,
 ) -> *mut OSWorker {
     let payload = unsafe { &*args.cast::<RootBootPayload>() };
     let task = unsafe { (*worker).0.ext.current_task.cast::<BexTask>() };
-    let cur_worker = unsafe { (payload.entry)(worker, payload.args_ptr, payload.argc, out) };
+    let cur_worker = unsafe { (payload.entry)(worker, payload.args_ptr, payload.arg_count, out) };
     unsafe { reload_live_worker(task, cur_worker) }
 }
 
@@ -1140,10 +1140,10 @@ mod aarch64_bridges {
     pub(crate) unsafe extern "C" fn program_init_trampoline(
         _worker: *mut c_void,
         _init_fn_as_args: *const Value,
-        _argc: usize,
+        _arg_count: usize,
         _out: *mut Value,
         _type_args: *const Value,
-        _ntypeargs: usize,
+        _type_arg_count: usize,
     ) {
         naked_asm!("br x1");
     }
@@ -1158,10 +1158,10 @@ mod aarch64_bridges {
     pub(crate) unsafe extern "C" fn root_init_and_run_entry(
         _worker: *mut c_void,
         _args: *const Value,
-        _argc: usize,
+        _arg_count: usize,
         _out: *mut Value,
         _type_args: *const Value,
-        _ntypeargs: usize,
+        _type_arg_count: usize,
     ) {
         naked_asm!(
             "sub sp, sp, #64",
@@ -1440,14 +1440,14 @@ mod aarch64_bridges {
         );
     }
 
-    /// Calls a `TrampolineFn(worker, args, argc, out, null, 0)` with `x21 = worker` and
+    /// Calls a `TrampolineFn(worker, args, arg_count, out, null, 0)` with `x21 = worker` and
     /// returns the post-call `x21`.
     #[unsafe(naked)]
     pub(super) unsafe extern "C" fn bridge_call_trampoline(
         _worker: *mut OSWorker,
         _trampoline: TrampolineFn,
         _args: *const Value,
-        _argc: usize,
+        _arg_count: usize,
         _out: *mut Value,
     ) -> *mut OSWorker {
         naked_asm!(
@@ -1480,10 +1480,10 @@ pub(crate) use aarch64_bridges::{program_init_trampoline, root_init_and_run_entr
 pub(crate) unsafe extern "C" fn program_init_trampoline(
     worker: *mut c_void,
     init_fn_as_args: *const Value,
-    _argc: usize,
+    _arg_count: usize,
     _out: *mut Value,
     _type_args: *const Value,
-    _ntypeargs: usize,
+    _type_arg_count: usize,
 ) {
     let init_fn: ProgramInitFn = unsafe { std::mem::transmute(init_fn_as_args) };
     unsafe { init_fn(worker) };
@@ -1494,12 +1494,12 @@ pub(crate) unsafe extern "C" fn program_init_trampoline(
 pub(crate) unsafe extern "C" fn root_init_and_run_entry(
     worker: *mut c_void,
     args: *const Value,
-    argc: usize,
+    arg_count: usize,
     out: *mut Value,
     _type_args: *const Value,
-    _ntypeargs: usize,
+    _type_arg_count: usize,
 ) {
-    let _ = unsafe { root_init_and_run_rust(worker.cast::<OSWorker>(), args, argc, out) };
+    let _ = unsafe { root_init_and_run_rust(worker.cast::<OSWorker>(), args, arg_count, out) };
 }
 
 /// Migration-safe Rust wrapper around [`baml_rt_program_init_once`] that preserves
@@ -1641,28 +1641,38 @@ pub unsafe fn call_trampoline_in_task(
     worker: *mut OSWorker,
     trampoline: TrampolineFn,
     args: *const Value,
-    argc: usize,
+    arg_count: usize,
     out: *mut Value,
 ) -> *mut OSWorker {
     let task = unsafe { (*worker).0.ext.current_task.cast::<BexTask>() };
     #[cfg(target_arch = "aarch64")]
-    let post =
-        unsafe { aarch64_bridges::bridge_call_trampoline(worker, trampoline, args, argc, out) };
+    let post = unsafe {
+        aarch64_bridges::bridge_call_trampoline(worker, trampoline, args, arg_count, out)
+    };
     #[cfg(not(target_arch = "aarch64"))]
     let post = {
-        unsafe { trampoline(worker.cast::<c_void>(), args, argc, out, ptr::null(), 0) };
+        unsafe {
+            trampoline(
+                worker.cast::<c_void>(),
+                args,
+                arg_count,
+                out,
+                ptr::null(),
+                0,
+            )
+        };
         worker
     };
     unsafe { reload_live_worker(task, post) }
 }
 
-/// Helper for Rust-written child [`BexTask`] trampolines: executes `f(worker, args, argc, out)`
+/// Helper for Rust-written child [`BexTask`] trampolines: executes `f(worker, args, arg_count, out)`
 /// returning the live post-migration `*mut OSWorker`, and updates `x21` before
-/// returning to `bex2_task_boot_trampoline`.
+/// returning to `baml_rt_task_boot_trampoline`.
 pub type RustTaskTrampolineFn = unsafe extern "C" fn(
     worker: *mut OSWorker,
     args: *const Value,
-    argc: usize,
+    arg_count: usize,
     out: *mut Value,
 ) -> *mut OSWorker;
 
@@ -1678,7 +1688,7 @@ pub fn alloc_rust_task_closure(
     all_caps.extend_from_slice(captures);
     let entry = unsafe {
         EntryPoint::from_ptr(
-            NonNull::new(bex2_rust_closure_trampoline as *const () as *mut u8)
+            NonNull::new(baml_rt_rust_closure_trampoline as *const () as *mut u8)
                 .expect("non-null trampoline fn ptr"),
         )
     };
@@ -1687,19 +1697,19 @@ pub fn alloc_rust_task_closure(
 
 /// Wraps a [`RustTaskTrampolineFn`] with a sentinel `AnchorSegment` (`stop_fp = x29,
 /// anchor_fp = 0`) so Stop-The-World GC never walks Rust frames, and updates `x21` to
-/// the returned post-migration `*mut OSWorker` before returning to `bex2_task_boot_trampoline`.
+/// the returned post-migration `*mut OSWorker` before returning to `baml_rt_task_boot_trampoline`.
 ///
 /// The `ClosureObject`'s `captures[0]` stores a `CellObject` holding the [`RustTaskTrampolineFn`]
 /// address as `Value::int(fn_ptr as i64)`, and `captures[1..]` hold user capture cells.
 #[cfg(target_arch = "aarch64")]
 #[unsafe(naked)]
-pub unsafe extern "C" fn bex2_rust_closure_trampoline(
+pub unsafe extern "C" fn baml_rt_rust_closure_trampoline(
     _worker: *mut c_void,
     _args: *const Value,
-    _argc: usize,
+    _arg_count: usize,
     _out: *mut Value,
     _type_args: *const Value,
-    _ntypeargs: usize,
+    _type_arg_count: usize,
 ) {
     core::arch::naked_asm!(
         "sub sp, sp, #64",
@@ -1725,15 +1735,17 @@ pub unsafe extern "C" fn bex2_rust_closure_trampoline(
 }
 
 #[cfg(not(target_arch = "aarch64"))]
-pub unsafe extern "C" fn bex2_rust_closure_trampoline(
+pub unsafe extern "C" fn baml_rt_rust_closure_trampoline(
     worker: *mut c_void,
     args: *const Value,
-    argc: usize,
+    arg_count: usize,
     out: *mut Value,
     _type_args: *const Value,
-    _ntypeargs: usize,
+    _type_arg_count: usize,
 ) {
-    let _ = unsafe { dispatch_rust_closure_trampoline(worker.cast::<OSWorker>(), args, argc, out) };
+    let _ = unsafe {
+        dispatch_rust_closure_trampoline(worker.cast::<OSWorker>(), args, arg_count, out)
+    };
 }
 
 /// Dispatches a `ClosureObject` whose `captures[0]` stores a `CellObject` holding
@@ -1741,10 +1753,10 @@ pub unsafe extern "C" fn bex2_rust_closure_trampoline(
 unsafe extern "C" fn dispatch_rust_closure_trampoline(
     worker: *mut OSWorker,
     args: *const Value,
-    argc: usize,
+    arg_count: usize,
     out: *mut Value,
 ) -> *mut OSWorker {
-    if argc == 0 || args.is_null() {
+    if arg_count == 0 || args.is_null() {
         return worker;
     }
     let closure_val = unsafe { *args };
@@ -1769,6 +1781,6 @@ unsafe extern "C" fn dispatch_rust_closure_trampoline(
     #[allow(clippy::cast_possible_truncation)]
     let target: RustTaskTrampolineFn = unsafe { std::mem::transmute(fn_addr as usize) };
     let task = unsafe { (*worker).0.ext.current_task.cast::<BexTask>() };
-    let post = unsafe { target(worker, args, argc, out) };
+    let post = unsafe { target(worker, args, arg_count, out) };
     unsafe { reload_live_worker(task, post) }
 }

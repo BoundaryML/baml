@@ -7,12 +7,12 @@ use bex2_abi::{
     STACK_MAPS_SYMBOL, STATIC_FN_PTRS_SYMBOL, STATIC_META_SYMBOL, STATIC_TABLES_SYMBOL,
     UNWIND_TABLE_SYMBOL,
 };
-use bex2_heap_types::SmolStringObject;
+use bex2_heap_types::SmallStringObject;
 use cranelift_codegen::{
     ir::{self, AbiParam, Signature, types},
     isa::CallConv,
 };
-use cranelift_module::{DataId, FuncId as ClFuncId, Linkage, Module};
+use cranelift_module::{DataId, FuncId as CraneliftFuncId, Linkage, Module};
 use rustc_hash::FxHashMap;
 
 use crate::{
@@ -30,17 +30,17 @@ type EmitResult<T> = Result<T, CompileError>;
 /// `mutator` and may allocate, GC, or call back into BAML).
 #[derive(Debug, Clone)]
 pub(crate) struct RuntimeCallSpec {
-    pub rt_func_id: ClFuncId,
+    pub rt_func_id: CraneliftFuncId,
     /// When `Some`, compiled BAML code calls this anchor stub instead of calling
     /// `rt_func_id` directly so `mutator.header.anchor_{sp,pc,fp}` is populated.
-    pub anchor_func_id: Option<ClFuncId>,
+    pub anchor_func_id: Option<CraneliftFuncId>,
     pub sig: Signature,
 }
 
 impl RuntimeCallSpec {
     /// Returns the function ID compiled BAML code should call.
     #[inline]
-    pub(crate) const fn call_target(&self) -> ClFuncId {
+    pub(crate) const fn call_target(&self) -> CraneliftFuncId {
         match self.anchor_func_id {
             Some(stub) => stub,
             None => self.rt_func_id,
@@ -685,19 +685,19 @@ impl RuntimeFuncs {
 /// Pre-declared C-ABI hook adapter function IDs for a reachable class.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ClassHookFuncs {
-    pub from_json: Option<(FuncId, ClFuncId)>,
-    pub to_json: Option<(FuncId, ClFuncId)>,
-    pub eq: Option<(FuncId, ClFuncId)>,
-    pub hash: Option<(FuncId, ClFuncId)>,
-    pub to_string: Option<(FuncId, ClFuncId)>,
-    pub cleanup: Option<(FuncId, ClFuncId)>,
+    pub from_json: Option<(FuncId, CraneliftFuncId)>,
+    pub to_json: Option<(FuncId, CraneliftFuncId)>,
+    pub eq: Option<(FuncId, CraneliftFuncId)>,
+    pub hash: Option<(FuncId, CraneliftFuncId)>,
+    pub to_string: Option<(FuncId, CraneliftFuncId)>,
+    pub cleanup: Option<(FuncId, CraneliftFuncId)>,
 }
 
 /// Read-only snapshot of every declared Cranelift function and data symbol so
 /// parallel rayon workers can lower MIR to CLIF without locking `ObjectModule`.
 #[derive(Debug, Clone)]
 pub(crate) struct SymbolDecls {
-    pub funcs: FxHashMap<ClFuncId, (Signature, bool)>,
+    pub funcs: FxHashMap<CraneliftFuncId, (Signature, bool)>,
     pub data_colocated: FxHashMap<DataId, bool>,
 }
 
@@ -705,7 +705,7 @@ impl SymbolDecls {
     /// Imports `cl_func_id` into `func` matching `ObjectModule::declare_func_in_func`.
     pub(crate) fn import_func_in_func(
         &self,
-        cl_func_id: ClFuncId,
+        cl_func_id: CraneliftFuncId,
         func: &mut ir::Function,
     ) -> ir::FuncRef {
         let (sig, colocated) = &self.funcs[&cl_func_id];
@@ -749,9 +749,9 @@ pub(crate) struct CompiledSymbols {
     pub runtime: RuntimeFuncs,
 
     /// Internal BAML compiled function IDs, parallel to `reach.funcs`.
-    pub internal_funcs: Vec<ClFuncId>,
+    pub internal_funcs: Vec<CraneliftFuncId>,
     /// Uniform C-ABI `TrampolineFn` per `CompiledFuncId` that needs one.
-    pub trampolines: FxHashMap<CompiledFuncId, ClFuncId>,
+    pub trampolines: FxHashMap<CompiledFuncId, CraneliftFuncId>,
 
     /// Pre-serialized `StaticProgramMetadata` plan & deterministic table indices.
     pub static_meta_plan: StaticMetadataPlan,
@@ -780,9 +780,9 @@ pub(crate) struct CompiledSymbols {
     /// Read-only relocated pointer array `__baml_enum_symbol_slots` (`length == enum_count`).
     pub enum_symbol_slots_data: Option<DataId>,
 
-    /// Inline static `SmolStringObject` `.rodata` keyed by `reach.strings` index
-    /// (for strings `<= SmolStringObject::MAX_LEN`).
-    pub smol_string_data: FxHashMap<usize, DataId>,
+    /// Inline static `SmallStringObject` `.rodata` keyed by `reach.strings` index
+    /// (for strings `<= SmallStringObject::MAX_LEN`).
+    pub small_string_data: FxHashMap<usize, DataId>,
     /// Raw `.rodata` byte blobs parallel to `reach.raw_bytes` (panic messages & `Uint8Array`).
     pub raw_bytes_data: Vec<DataId>,
 
@@ -793,7 +793,7 @@ pub(crate) struct CompiledSymbols {
     pub bep092_rust_funcs: FxHashMap<FuncId, RuntimeCallSpec>,
 
     /// Exported `baml_program_init` function.
-    pub program_init_fn: ClFuncId,
+    pub program_init_fn: CraneliftFuncId,
     /// Exported `.rodata` root symbols.
     pub export_table_data: DataId,
     pub pack_dispatch_data: DataId,
@@ -855,7 +855,7 @@ pub(crate) fn internal_baml_sig(spec: &CompiledFuncSpec) -> Signature {
 }
 
 /// Uniform C-ABI `TrampolineFn` signature:
-/// `(mutator: *mut c_void, args: *const Value, argc: usize, out: *mut Value, type_args: *const Value, ntypeargs: usize)`.
+/// `(mutator: *mut c_void, args: *const Value, arg_count: usize, out: *mut Value, type_args: *const Value, type_arg_count: usize)`.
 pub(crate) fn trampoline_sig(c_conv: CallConv) -> Signature {
     let mut sig = Signature::new(c_conv);
     for _ in 0..6 {
@@ -922,11 +922,11 @@ impl CompiledSymbols {
         // 2. Uniform C-ABI trampolines.
         let t_sig = trampoline_sig(c_conv);
         let mut trampolines = FxHashMap::default();
-        for &cfid in &reach.trampoline_funcs {
-            let spec = &reach.funcs[cfid.as_usize()];
+        for &compiled_func_id in &reach.trampoline_funcs {
+            let spec = &reach.funcs[compiled_func_id.as_usize()];
             let sym = format!("__baml_trampoline_{}", spec.id.0);
             let cl_id = module.declare_function(&sym, Linkage::Local, &t_sig)?;
-            trampolines.insert(cfid, cl_id);
+            trampolines.insert(compiled_func_id, cl_id);
         }
 
         // 3. Class hook adapters (FromJson, ToJson, Eq, ToString, Cleanup).
@@ -1084,13 +1084,13 @@ impl CompiledSymbols {
             Some(module.declare_data("__baml_enum_symbol_slots", Linkage::Local, false, false)?)
         };
 
-        // 5. Inline static SmolStringObjects (<= 29 bytes) in `.rodata`.
-        let mut smol_string_data = FxHashMap::default();
+        // 5. Inline static SmallStringObjects (<= 29 bytes) in `.rodata`.
+        let mut small_string_data = FxHashMap::default();
         for (i, text) in reach.strings.iter().enumerate() {
-            if text.len() <= SmolStringObject::MAX_LEN {
-                let sym = format!("__baml_smol_str_{i}");
+            if text.len() <= SmallStringObject::MAX_LEN {
+                let sym = format!("__baml_small_str_{i}");
                 let did = module.declare_data(&sym, Linkage::Local, false, false)?;
-                smol_string_data.insert(i, did);
+                small_string_data.insert(i, did);
             }
         }
 
@@ -1150,7 +1150,7 @@ impl CompiledSymbols {
             enum_symbol_data,
             class_symbol_slots_data,
             enum_symbol_slots_data,
-            smol_string_data,
+            small_string_data,
             raw_bytes_data,
             class_hook_funcs,
             bep092_rust_funcs,
@@ -1168,8 +1168,8 @@ impl CompiledSymbols {
     }
 
     #[inline]
-    pub(crate) fn internal_func_id(&self, cfid: CompiledFuncId) -> ClFuncId {
-        self.internal_funcs[cfid.as_usize()]
+    pub(crate) fn internal_func_id(&self, compiled_func_id: CompiledFuncId) -> CraneliftFuncId {
+        self.internal_funcs[compiled_func_id.as_usize()]
     }
 
     /// Returns every anchor stub spec (runtime helpers + BEP-092 `rust function`s)

@@ -113,7 +113,7 @@ enum SmallStrRepr {
 /// used by `OwnedSync` glue when detaching into `IN_NATIVE` (`NB-86`).
 ///
 /// Always 32 bytes on 64-bit targets, `Send + Sync + 'static`, with zero heap
-/// allocation for `SmolStringObject` values and a single atomic increment for
+/// allocation for `SmallStringObject` values and a single atomic increment for
 /// heap `StringObject` / `StringSliceObject` values.
 #[derive(Clone)]
 pub struct SmallStr(SmallStrRepr);
@@ -135,7 +135,7 @@ impl SmallStr {
             SmallStrRepr::Inline { len, buf } => {
                 let n = usize::from(*len).min(buf.len());
                 // SAFETY: `SmallStrRepr::Inline` is private and only constructed
-                // from validated UTF-8 `SmolStringObject` bytes or `SmallStr::empty()`.
+                // from validated UTF-8 `SmallStringObject` bytes or `SmallStr::empty()`.
                 unsafe { std::str::from_utf8_unchecked(&buf[..n]) }
             }
             SmallStrRepr::Full(shared) => shared.as_ref(),
@@ -379,7 +379,7 @@ impl<'a> Ref<'a, Any> {
             return ValueKind::Float(f);
         }
         match __glue::value_layout(self.raw) {
-            Some(ObjectLayout::SmolString | ObjectLayout::String | ObjectLayout::StringSlice) => {
+            Some(ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice) => {
                 ValueKind::Str(unsafe { __glue::borrow_str(self.raw) })
             }
             Some(ObjectLayout::Bytes) => {
@@ -429,7 +429,7 @@ impl<'a> Ref<'a, Any> {
     pub fn as_str(self) -> Option<&'a str> {
         use bex2_heap_types::ObjectLayout;
         match __glue::value_layout(self.raw) {
-            Some(ObjectLayout::SmolString | ObjectLayout::String | ObjectLayout::StringSlice) => {
+            Some(ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice) => {
                 Some(unsafe { __glue::borrow_str(self.raw) })
             }
             _ => None,
@@ -1305,7 +1305,7 @@ pub mod __glue {
         ArrayObject, ArrayStorageObject, BigIntObject, BytesObject, ClassObject, EnumObject,
         EnumVariantObject, InstanceObject, LangPackage, MapEntriesObject, MapObject, MapRecord,
         Object, ObjectHeader, ObjectLayout, PackageKind, RustInstanceObject, RustPayloadVTable,
-        SharedValue, SmolStringObject, StringObject, StringSliceObject, TAG_TRUNC_ENUM, ThinPtr,
+        SharedValue, SmallStringObject, StringObject, StringSliceObject, TAG_TRUNC_ENUM, ThinPtr,
         TombstoneObject, TruncatedTypeTag, TupleObject, TupleSlot, TypeObject, arc_payload_vtable,
         atomic_load_u128_relaxed,
     };
@@ -1996,7 +1996,7 @@ pub mod __glue {
     #[inline]
     pub unsafe fn try_borrow_str<'a>(raw: RawVal) -> Option<&'a str> {
         match value_layout(raw) {
-            Some(ObjectLayout::SmolString | ObjectLayout::String | ObjectLayout::StringSlice) => {
+            Some(ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice) => {
                 Some(unsafe { borrow_str(raw) })
             }
             _ => None,
@@ -2008,9 +2008,9 @@ pub mod __glue {
         let layout = value_layout(raw).expect("BEP-092 type mismatch: expected BAML string object");
         let ptr = value_as_raw_ptr(raw);
         match layout {
-            ObjectLayout::SmolString => {
-                let obj = unsafe { &*ptr.cast::<SmolStringObject>() };
-                let len = usize::from(obj.len).min(SmolStringObject::MAX_LEN);
+            ObjectLayout::SmallString => {
+                let obj = unsafe { &*ptr.cast::<SmallStringObject>() };
+                let len = usize::from(obj.len).min(SmallStringObject::MAX_LEN);
                 unsafe { std::str::from_utf8_unchecked(&obj.text[..len]) }
             }
             ObjectLayout::String => {
@@ -2033,14 +2033,14 @@ pub mod __glue {
     }
 
     /// Snapshots a BAML string into a 32-byte `SmallStr` (`NB-86`), safe to
-    /// hold across `IN_NATIVE` / STW GC with zero heap allocation for `SmolString`.
+    /// hold across `IN_NATIVE` / STW GC with zero heap allocation for `SmallString`.
     #[inline]
     pub unsafe fn snapshot_small_str(raw: RawVal) -> SmallStr {
         let layout = value_layout(raw).expect("BEP-092 type mismatch: expected BAML string object");
         let ptr = value_as_raw_ptr(raw);
         match layout {
-            ObjectLayout::SmolString => {
-                let obj = unsafe { &*ptr.cast::<SmolStringObject>() };
+            ObjectLayout::SmallString => {
+                let obj = unsafe { &*ptr.cast::<SmallStringObject>() };
                 let len = obj.len.min(29);
                 SmallStr(super::SmallStrRepr::Inline { len, buf: obj.text })
             }
@@ -2071,7 +2071,7 @@ pub mod __glue {
         let layout = value_layout(raw).expect("BEP-092 type mismatch: expected BAML string object");
         let ptr = value_as_raw_ptr(raw);
         match layout {
-            ObjectLayout::SmolString => unsafe { borrow_str(raw) }.chars().count(),
+            ObjectLayout::SmallString => unsafe { borrow_str(raw) }.chars().count(),
             ObjectLayout::String => {
                 let obj = unsafe { &*ptr.cast::<StringObject>() };
                 if obj.text.is_some() {
@@ -2097,8 +2097,8 @@ pub mod __glue {
         let layout = value_layout(raw).expect("BEP-092 type mismatch: expected BAML string object");
         let ptr = value_as_raw_ptr(raw);
         match layout {
-            ObjectLayout::SmolString => {
-                usize::from(unsafe { &*ptr.cast::<SmolStringObject>() }.len)
+            ObjectLayout::SmallString => {
+                usize::from(unsafe { &*ptr.cast::<SmallStringObject>() }.len)
             }
             ObjectLayout::String => {
                 let obj = unsafe { &*ptr.cast::<StringObject>() };
@@ -3407,7 +3407,7 @@ mod tests {
         ArrayObject, ArrayStorageObject, BigIntObject, BytesObject, EnumObject,
         EnumVariantAttributes, EnumVariantObject, InstanceObject, MapEntriesObject, MapObject,
         MapRecord, Object, ObjectLayout, RustInstanceData, RustInstanceObject, SharedStr,
-        SharedValue, SmolStringObject, StringHash, StringObject, StringSliceObject, ThinPtr,
+        SharedValue, SmallStringObject, StringHash, StringObject, StringSliceObject, ThinPtr,
         TombstoneObject, TruncatedTypeTag, TupleObject, TupleSlot, TypeObject, TypeTag, Value,
         write_header,
     };
@@ -3435,9 +3435,9 @@ mod tests {
         assert_eq!(align_of::<__glue::RawVal>(), 16);
         assert_eq!(size_of::<SmallStr>(), 32);
 
-        let smol = SmolStringObject::new("héllo🌍").expect("smol string fits");
-        let smol_val = obj_val(&raw const smol);
-        let s = unsafe { __glue::snapshot_small_str(smol_val) };
+        let small = SmallStringObject::new("héllo🌍").expect("small string fits");
+        let small_val = obj_val(&raw const small);
+        let s = unsafe { __glue::snapshot_small_str(small_val) };
         assert_eq!(&*s, "héllo🌍");
         assert!(matches!(s.0, SmallStrRepr::Inline { .. }));
 
@@ -3520,11 +3520,11 @@ mod tests {
 
     #[test]
     fn direct_string_and_bytes_reads() {
-        let smol = SmolStringObject::new("héllo🌍").expect("smol string fits");
-        let smol_val = obj_val(&raw const smol);
-        assert_eq!(unsafe { __glue::borrow_str(smol_val) }, "héllo🌍");
-        assert_eq!(unsafe { __glue::str_char_len(smol_val) }, 6);
-        assert_eq!(unsafe { __glue::str_byte_len(smol_val) }, "héllo🌍".len());
+        let small = SmallStringObject::new("héllo🌍").expect("small string fits");
+        let small_val = obj_val(&raw const small);
+        assert_eq!(unsafe { __glue::borrow_str(small_val) }, "héllo🌍");
+        assert_eq!(unsafe { __glue::str_char_len(small_val) }, 6);
+        assert_eq!(unsafe { __glue::str_byte_len(small_val) }, "héllo🌍".len());
 
         let text = "hello, 🌍 world from heap string!";
         let shared = SharedStr::from(text);

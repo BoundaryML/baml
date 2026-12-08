@@ -20,7 +20,7 @@ pub struct FutureObject {
     /// What the task returned, or what it threw. `null` until it settles.
     pub value: SharedValue,
     /// The task settling it, cleared atomically when the future settles or cancels.
-    pub task: AtomicPtr<Task>,
+    pub task: AtomicPtr<OpaqueBexTask>,
     /// The bits of [`FutureFlags`]. Any task that awaits the future may set
     /// one, at the same time as another.
     pub flags: AtomicU64,
@@ -35,7 +35,7 @@ const _: () = assert!(::core::mem::offset_of!(FutureObject, value) == 16);
 const _: () = assert!(::core::mem::offset_of!(FutureObject, task) == 32);
 
 impl FutureObject {
-    pub const fn new(task: *mut Task) -> Self {
+    pub const fn new(task: *mut OpaqueBexTask) -> Self {
         Self {
             header: ObjectHeader::new(ObjectLayout::Future),
             identity_id: AtomicU32::new(0),
@@ -71,7 +71,7 @@ bitflags! {
 /// A task of the scheduler. Not a heap object: the collector leaves the
 /// address alone.
 #[repr(C)]
-pub struct Task {
+pub struct OpaqueBexTask {
     _opaque: [u8; 0],
     _not_send_sync_unpin: PhantomData<(*mut u8, PhantomPinned)>,
 }

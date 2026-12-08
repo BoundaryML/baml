@@ -1271,13 +1271,13 @@ function trigger_neg_shift(x: int, s: int) -> int throws never {
         "expected DivisionByZero in stderr, got: {div_err}"
     );
 
-    // (c) Negative shift count raises a non-empty InvalidShift panic.
+    // (c) Negative shift count raises a non-empty NegativeBitShift panic.
     let out_sh = run_binary(&bin, &["sh", "--x", "1", "--s", "-1"], &[]);
     assert!(!out_sh.status.success(), "negative shift must fail");
     let sh_err = String::from_utf8_lossy(&out_sh.stderr);
     assert!(
-        sh_err.contains("InvalidShift"),
-        "expected InvalidShift in stderr, got: {sh_err}"
+        sh_err.contains("NegativeBitShift"),
+        "expected NegativeBitShift in stderr, got: {sh_err}"
     );
 }
 

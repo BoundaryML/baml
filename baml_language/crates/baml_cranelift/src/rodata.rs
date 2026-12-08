@@ -1,6 +1,6 @@
 //! Static metadata serialization (`StaticProgramMetadata` -> Borsh `.rodata`),
 //! writable `.bss` runtime pointer tables (`StaticRuntimeTables`), inline
-//! `SmolStringObject` literals, export tables with startup type-pointer
+//! `SmallStringObject` literals, export tables with startup type-pointer
 //! patches, `baml pack` dispatch tables, unwind tables, and GC stack maps.
 
 use baml_bcu::{
@@ -26,8 +26,8 @@ use bex2_abi::{
     PACK_DISPATCH_PROGRAM_NAME_PTR_OFFSET, PACK_DISPATCH_SIZE, PACK_DISPATCH_TARGET_COUNT_OFFSET,
     PACK_DISPATCH_TARGETS_PTR_OFFSET, PACK_MODE_LIBRARY, PACK_MODE_SINGLE, PACK_MODE_SUBCOMMANDS,
     PACK_TARGET_FUNC_INDEX_OFFSET, PACK_TARGET_SIZE, PACK_TARGET_SUBCOMMAND_LEN_OFFSET,
-    PACK_TARGET_SUBCOMMAND_PTR_OFFSET, PANIC_BIT, SMOL_STRING_HEADER_OFFSET,
-    SMOL_STRING_LEN_OFFSET, SMOL_STRING_SIZE, SMOL_STRING_TEXT_OFFSET,
+    PACK_TARGET_SUBCOMMAND_PTR_OFFSET, PANIC_BIT, SMALL_STRING_HEADER_OFFSET,
+    SMALL_STRING_LEN_OFFSET, SMALL_STRING_SIZE, SMALL_STRING_TEXT_OFFSET,
     STATIC_TABLES_CLASS_COUNT_OFFSET, STATIC_TABLES_CLASS_SYMBOL_SLOTS_PTR_OFFSET,
     STATIC_TABLES_CLASSES_PTR_OFFSET, STATIC_TABLES_ENUM_COUNT_OFFSET,
     STATIC_TABLES_ENUM_SYMBOL_SLOTS_PTR_OFFSET, STATIC_TABLES_ENUMS_PTR_OFFSET,
@@ -43,8 +43,8 @@ use bex2_abi::{
     UNWIND_TABLE_ENTRIES_PTR_OFFSET, UNWIND_TABLE_ENTRY_COUNT_OFFSET, UNWIND_TABLE_SIZE,
     WellKnownClass, truncate_class_tag,
 };
-use bex2_heap_types::{ObjectLayout, SmolStringObject, TypeTag};
-use cranelift_module::{DataDescription, DataId, FuncId as ClFuncId, Linkage, Module};
+use bex2_heap_types::{ObjectLayout, SmallStringObject, TypeTag};
+use cranelift_module::{DataDescription, DataId, FuncId as CraneliftFuncId, Linkage, Module};
 use rustc_hash::FxHashMap;
 
 use crate::{
@@ -61,7 +61,7 @@ type EmitResult<T> = Result<T, CompileError>;
 /// Collected per-function GC stack-map sites ready for encoding into `baml_stack_maps`.
 #[derive(Debug, Clone)]
 pub(crate) struct FuncStackMaps {
-    pub func_id: ClFuncId,
+    pub func_id: CraneliftFuncId,
     /// `(return_address_offset_in_func, encoded_slot_words)` sorted by offset.
     pub sites: Vec<(u32, Vec<u32>)>,
 }
@@ -72,7 +72,7 @@ pub(crate) struct FuncStackMaps {
 #[derive(Debug, Clone)]
 pub(crate) struct StaticMetadataPlan {
     pub meta_bytes: Vec<u8>,
-    pub fn_ptrs: Vec<ClFuncId>,
+    pub fn_ptrs: Vec<CraneliftFuncId>,
     pub class_count: usize,
     pub enum_count: usize,
     pub variant_count: usize,
@@ -92,7 +92,7 @@ pub(crate) struct StaticMetadataPlan {
     /// Maps each reachable lambda (`CompiledFuncId` with `is_closure`) to its
     /// `RawFunctionObject` slot index in `__baml_funcs_table`.
     pub lambda_func_idx: FxHashMap<CompiledFuncId, u32>,
-    /// Maps `reach.strings` index (for strings `> SmolStringObject::MAX_LEN`) to
+    /// Maps `reach.strings` index (for strings `> SmallStringObject::MAX_LEN`) to
     /// its slot index in `__baml_strings_table`.
     pub long_string_idx: FxHashMap<usize, u32>,
 }
@@ -161,13 +161,13 @@ fn format_namespace_path(namespace: &[baml_base::Name]) -> Option<String> {
 pub(crate) fn prepare_static_metadata(
     program: &LinkedMirProgram,
     reach: &ReachableSet,
-    trampolines: &FxHashMap<CompiledFuncId, ClFuncId>,
+    trampolines: &FxHashMap<CompiledFuncId, CraneliftFuncId>,
     class_hook_funcs: &FxHashMap<TypeDefId, ClassHookFuncs>,
     bep092_rust_funcs: &FxHashMap<FuncId, crate::symbols::RuntimeCallSpec>,
 ) -> StaticMetadataPlan {
-    let mut fn_ptrs: Vec<ClFuncId> = Vec::new();
-    let mut fn_ptr_map: FxHashMap<ClFuncId, u32> = FxHashMap::default();
-    let mut intern_fn_ptr = |cl_id: ClFuncId| -> u32 {
+    let mut fn_ptrs: Vec<CraneliftFuncId> = Vec::new();
+    let mut fn_ptr_map: FxHashMap<CraneliftFuncId, u32> = FxHashMap::default();
+    let mut intern_fn_ptr = |cl_id: CraneliftFuncId| -> u32 {
         if let Some(&idx) = fn_ptr_map.get(&cl_id) {
             return idx;
         }
@@ -239,7 +239,7 @@ pub(crate) fn prepare_static_metadata(
                 let mut methods: Vec<(String, u32)> = Vec::new();
                 let mut cleanup: Option<u32> = None;
                 if let Some(h) = class_hook_funcs.get(&tid) {
-                    let hook_entries: [(&str, Option<ClFuncId>, bool); 6] = [
+                    let hook_entries: [(&str, Option<CraneliftFuncId>, bool); 6] = [
                         (CLASS_HOOK_FROM_JSON, h.from_json.map(|(_, id)| id), false),
                         (CLASS_HOOK_TO_JSON, h.to_json.map(|(_, id)| id), false),
                         (CLASS_HOOK_EQ, h.eq.map(|(_, id)| id), false),
@@ -346,12 +346,12 @@ pub(crate) fn prepare_static_metadata(
         if let Some(&idx) = raw_func_idx.get(&fid) {
             return Some(idx);
         }
-        let cfid = reach.compiled_func_id(fid)?;
-        let &tramp_cl_id = trampolines.get(&cfid)?;
+        let compiled_func_id = reach.compiled_func_id(fid)?;
+        let &tramp_cl_id = trampolines.get(&compiled_func_id)?;
         let entry_fn_ptr_idx = intern_fn_ptr(tramp_cl_id);
         let (pkg_idx, lf) = program.func(fid);
         let name = format_func_display_name(program, *pkg_idx, &lf.key);
-        let spec = &reach.funcs[cfid.as_usize()];
+        let spec = &reach.funcs[compiled_func_id.as_usize()];
         let idx = u32::try_from(functions.len()).expect("static func count fits u32");
         functions.push(StaticFuncDesc {
             pkg_idx: pkg_idx.raw(),
@@ -591,11 +591,11 @@ pub(crate) fn prepare_static_metadata(
         })
         .collect();
 
-    // 6. Long string literals (`> SmolStringObject::MAX_LEN` bytes).
+    // 6. Long string literals (`> SmallStringObject::MAX_LEN` bytes).
     let mut strings: Vec<String> = Vec::new();
     let mut long_string_idx: FxHashMap<usize, u32> = FxHashMap::default();
     for (idx, text) in reach.strings.iter().enumerate() {
-        if text.len() > SmolStringObject::MAX_LEN {
+        if text.len() > SmallStringObject::MAX_LEN {
             let li = u32::try_from(strings.len()).expect("long string count fits u32");
             strings.push(text.clone());
             long_string_idx.insert(idx, li);
@@ -659,7 +659,7 @@ pub(crate) fn prepare_static_metadata(
 struct StructWriter {
     buf: Vec<u8>,
     data_relocs: Vec<(u32, DataId, i64)>,
-    func_relocs: Vec<(u32, ClFuncId)>,
+    func_relocs: Vec<(u32, CraneliftFuncId)>,
 }
 
 impl StructWriter {
@@ -699,7 +699,7 @@ impl StructWriter {
         ));
     }
 
-    fn write_func_ptr(&mut self, offset: usize, target: ClFuncId) {
+    fn write_func_ptr(&mut self, offset: usize, target: CraneliftFuncId) {
         self.func_relocs
             .push((u32::try_from(offset).expect("offset fits u32"), target));
     }
@@ -778,7 +778,7 @@ struct PendingExportPatch {
 }
 
 /// Emits all static `.rodata`, `.data`, and `.bss` descriptors (inline
-/// `SmolStringObject`s, raw byte blobs, Borsh `StaticProgramMetadata`,
+/// `SmallStringObject`s, raw byte blobs, Borsh `StaticProgramMetadata`,
 /// `__baml_static_fn_ptrs`, writable `.bss` runtime pointer tables,
 /// `StaticRuntimeTables`, export tables, pack dispatch, global count, unwind table).
 pub(crate) fn emit_all_rodata<M: Module>(
@@ -791,7 +791,7 @@ pub(crate) fn emit_all_rodata<M: Module>(
 ) -> EmitResult<()> {
     let mut raw_bytes = RawBytesPool::new();
 
-    emit_smol_strings(module, reach, symbols)?;
+    emit_small_strings(module, reach, symbols)?;
     emit_raw_byte_blobs(module, reach, symbols)?;
     emit_static_metadata_blob(module, symbols)?;
     emit_static_fn_ptrs(module, symbols)?;
@@ -815,27 +815,27 @@ pub(crate) fn emit_all_rodata<M: Module>(
     Ok(())
 }
 
-/// Emits static 32-byte `SmolStringObject` literals directly in `.rodata` for
-/// every string in `reach.strings` with `s.len() <= SmolStringObject::MAX_LEN`.
-fn emit_smol_strings<M: Module>(
+/// Emits static 32-byte `SmallStringObject` literals directly in `.rodata` for
+/// every string in `reach.strings` with `s.len() <= SmallStringObject::MAX_LEN`.
+fn emit_small_strings<M: Module>(
     module: &mut M,
     reach: &ReachableSet,
     symbols: &CompiledSymbols,
 ) -> EmitResult<()> {
     for (idx, text) in reach.strings.iter().enumerate() {
-        let Some(&did) = symbols.smol_string_data.get(&idx) else {
+        let Some(&did) = symbols.small_string_data.get(&idx) else {
             continue;
         };
         let bytes = text.as_bytes();
-        debug_assert!(bytes.len() <= SmolStringObject::MAX_LEN);
-        let mut w = StructWriter::new(SMOL_STRING_SIZE);
-        w.write_u8(SMOL_STRING_HEADER_OFFSET, ObjectLayout::SmolString as u8);
-        w.write_u8(SMOL_STRING_HEADER_OFFSET + 1, 0);
+        debug_assert!(bytes.len() <= SmallStringObject::MAX_LEN);
+        let mut w = StructWriter::new(SMALL_STRING_SIZE);
+        w.write_u8(SMALL_STRING_HEADER_OFFSET, ObjectLayout::SmallString as u8);
+        w.write_u8(SMALL_STRING_HEADER_OFFSET + 1, 0);
         w.write_u8(
-            SMOL_STRING_LEN_OFFSET,
-            u8::try_from(bytes.len()).expect("SmolString len <= 29 fits u8"),
+            SMALL_STRING_LEN_OFFSET,
+            u8::try_from(bytes.len()).expect("SmallString len <= 29 fits u8"),
         );
-        w.buf[SMOL_STRING_TEXT_OFFSET..SMOL_STRING_TEXT_OFFSET + bytes.len()]
+        w.buf[SMALL_STRING_TEXT_OFFSET..SMALL_STRING_TEXT_OFFSET + bytes.len()]
             .copy_from_slice(bytes);
         w.define(module, did, 16)?;
     }
@@ -1063,8 +1063,8 @@ fn emit_export_table<M: Module>(
                 )?;
             }
 
-            let cfid = reach.top_level_funcs[&fid];
-            let tramp = symbols.trampolines[&cfid];
+            let compiled_func_id = reach.top_level_funcs[&fid];
+            let tramp = symbols.trampolines[&compiled_func_id];
             fw.write_func_ptr(base + EXPORTED_FUNC_TRAMPOLINE_OFFSET, tramp);
 
             if let Some(sig) = &lf.body.signature {

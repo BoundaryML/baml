@@ -27,8 +27,8 @@ use bex2_heap_types::{
 use crate::{
     card_table::{CARD_DIRTY, CardTable},
     immix::ImmixSpace,
+    large_object_space::{LARGE_OBJECT_THRESHOLD, LargeObjectSpace},
     layout::{VALUE_ALIGN, checked_align_up_16},
-    los::{LOS_THRESHOLD, LosSpace},
     proofs::{ImmediateValue, NoGc, StwGuard},
     sentinels::Sentinels,
     space::os_page_size,
@@ -57,9 +57,9 @@ pub const MIN_TLAB_SIZE: usize = 16 * 1024;
 /// Maximum private TLAB refill chunk size (256 KiB).
 pub const MAX_TLAB_SIZE: usize = 256 * 1024;
 
-/// Allocations strictly larger than [`LOS_THRESHOLD`] (8 KiB) go directly to
+/// Allocations strictly larger than [`LARGE_OBJECT_THRESHOLD`] (8 KiB) go directly to
 /// the non-moving Large Object Space (LOS) without discarding the active TLAB.
-pub const OVERSIZED_ALLOC_THRESHOLD: usize = LOS_THRESHOLD;
+pub const OVERSIZED_ALLOC_THRESHOLD: usize = LARGE_OBJECT_THRESHOLD;
 
 /// Number of Nursery semi-space VA slots carved inside `[nursery_base, nursery_end)`.
 /// Because STW extracts Rust ownership into `DeferredDrop` directly before releasing
@@ -77,7 +77,7 @@ pub const NURSERY_PROMOTION_MINOR_CYCLES: u8 = 2;
 pub const fn is_noscan_layout(layout: ObjectLayout) -> bool {
     matches!(
         layout,
-        ObjectLayout::SmolString
+        ObjectLayout::SmallString
             | ObjectLayout::String
             | ObjectLayout::StringSlice
             | ObjectLayout::Bytes
@@ -244,9 +244,9 @@ pub struct Heap {
     /// STW-exclusive Nursery & Old-Gen Immix state.
     pub(crate) spaces: UnsafeCell<GenSpaces>,
     /// Non-moving Large Object Space (`> 8 KiB`), locked on rare LOS allocations.
-    pub(crate) los: Mutex<LosSpace>,
+    pub(crate) large_object_space: Mutex<LargeObjectSpace>,
     /// Bytes allocated in LOS since the last Major GC (lock-free trigger check).
-    pub(crate) los_bytes_since_major: AtomicUsize,
+    pub(crate) large_object_bytes_since_major: AtomicUsize,
     /// Cached copy of `spaces.major_gc_trigger` for lock-free LOS trigger checks.
     pub(crate) major_gc_trigger: AtomicUsize,
     /// Cached start address of the active Nursery semi-space.
@@ -260,7 +260,7 @@ pub struct Heap {
     /// Droppable objects residing in Old-Gen Immix (swept ONLY on Major GC!).
     pub(crate) old_droppables: Mutex<Vec<ThinPtr<Object>>>,
     /// Droppable objects residing in LOS (swept ONLY on Major GC!).
-    pub(crate) los_droppables: Mutex<Vec<ThinPtr<Object>>>,
+    pub(crate) large_object_droppables: Mutex<Vec<ThinPtr<Object>>>,
     /// Replaced copy-on-write `BytesObject` backing arcs deferred until the next STW pause
     /// so lock-free `as_atomic_slice()` readers cannot UAF.
     pub(crate) retired_cow_bytes: Mutex<Vec<ThinArc<[u8]>>>,
@@ -322,7 +322,7 @@ impl Heap {
         }
 
         let immix = ImmixSpace::new(va.old_base, va.old_end, compact);
-        let los = LosSpace::new(va.los_base, va.los_end);
+        let large_object_space = LargeObjectSpace::new(va.large_object_base, va.large_object_end);
 
         let min_major_trigger = if compact {
             (aligned_initial * 4).max(64 * 1024)
@@ -353,15 +353,15 @@ impl Heap {
             va,
             cards,
             spaces: UnsafeCell::new(spaces),
-            los: Mutex::new(los),
-            los_bytes_since_major: AtomicUsize::new(0),
+            large_object_space: Mutex::new(large_object_space),
+            large_object_bytes_since_major: AtomicUsize::new(0),
             major_gc_trigger: AtomicUsize::new(min_major_trigger),
             space_start: AtomicUsize::new(start),
             space_end: AtomicUsize::new(end),
             bump: AtomicUsize::new(start),
             young_droppables: Mutex::new(Vec::new()),
             old_droppables: Mutex::new(Vec::new()),
-            los_droppables: Mutex::new(Vec::new()),
+            large_object_droppables: Mutex::new(Vec::new()),
             retired_cow_bytes: Mutex::new(Vec::new()),
             owned_since_gc: AtomicUsize::new(0),
             old_owned_since_major: AtomicUsize::new(0),
@@ -444,8 +444,8 @@ impl Heap {
 
     /// Returns `true` if `addr` lies inside the Large Object Space virtual range.
     #[inline]
-    pub fn in_los(&self, addr: usize) -> bool {
-        self.va.in_los(addr)
+    pub fn in_large_object_space(&self, addr: usize) -> bool {
+        self.va.in_large_object_space(addr)
     }
 
     /// Returns total committed Old-Gen Immix bytes (for telemetry/tests).
@@ -463,13 +463,17 @@ impl Heap {
     /// Must only be called when no STW GC is concurrently modifying `spaces`.
     pub unsafe fn old_live_bytes(&self) -> usize {
         let spaces = unsafe { &*self.spaces.get() };
-        let los_live = self.los.lock().unwrap().live_bytes_after_major;
-        spaces.immix.live_bytes_after_major + los_live
+        let large_object_live = self
+            .large_object_space
+            .lock()
+            .unwrap()
+            .live_bytes_after_major;
+        spaces.immix.live_bytes_after_major + large_object_live
     }
 
     /// Returns total live LOS bytes.
-    pub fn los_live_bytes(&self) -> usize {
-        self.los.lock().unwrap().total_live_bytes()
+    pub fn large_object_live_bytes(&self) -> usize {
+        self.large_object_space.lock().unwrap().total_live_bytes()
     }
 
     /// Returns the total number of completed Stop-The-World GC cycles (minor + major).
@@ -699,11 +703,15 @@ impl Heap {
         if spaces.immix.is_near_exhaustion() {
             return true;
         }
-        let los_since = self.los.lock().unwrap().bytes_allocated_since_major;
+        let large_object_since = self
+            .large_object_space
+            .lock()
+            .unwrap()
+            .bytes_allocated_since_major;
         let total_since = spaces
             .immix
             .bytes_promoted_since_major
-            .saturating_add(los_since);
+            .saturating_add(large_object_since);
         if total_since >= spaces.major_gc_trigger {
             return true;
         }
@@ -718,32 +726,34 @@ impl Heap {
     }
 
     /// Returns `true` if allocating `aligned_size` bytes in LOS would push
-    /// `los_bytes_since_major` at or above `major_gc_trigger`, warranting a
+    /// `large_object_bytes_since_major` at or above `major_gc_trigger`, warranting a
     /// proactive Major GC before allocating in LOS (`NB-69`).
     #[inline]
-    pub fn should_collect_major_for_los(&self, aligned_size: usize) -> bool {
+    pub fn should_collect_major_for_large_object(&self, aligned_size: usize) -> bool {
         let trigger = self.major_gc_trigger.load(Ordering::Acquire);
-        let since = self.los_bytes_since_major.load(Ordering::Relaxed);
+        let since = self.large_object_bytes_since_major.load(Ordering::Relaxed);
         since.saturating_add(aligned_size) >= trigger
     }
 
-    /// Attempts to allocate a `> LOS_THRESHOLD` object directly in the non-moving
+    /// Attempts to allocate a `> LARGE_OBJECT_THRESHOLD` object directly in the non-moving
     /// Large Object Space (thread-safe via `los` mutex), returning `None` on size
     /// overflow or LOS virtual address exhaustion so the caller can run a Major GC
     /// and retry (`NB-68`).
-    pub fn try_alloc_los(&self, aligned_size: usize, is_noscan: bool) -> Option<*mut u8> {
-        debug_assert!(aligned_size > LOS_THRESHOLD && aligned_size.is_multiple_of(VALUE_ALIGN));
-        let mut los = self.los.lock().unwrap();
+    pub fn try_alloc_large_object(&self, aligned_size: usize, is_noscan: bool) -> Option<*mut u8> {
+        debug_assert!(
+            aligned_size > LARGE_OBJECT_THRESHOLD && aligned_size.is_multiple_of(VALUE_ALIGN)
+        );
+        let mut los = self.large_object_space.lock().unwrap();
         let ptr = los.try_alloc(aligned_size, is_noscan, &self.va, &self.cards)?;
-        self.los_bytes_since_major
+        self.large_object_bytes_since_major
             .fetch_add(aligned_size, Ordering::Relaxed);
         Some(ptr)
     }
 
-    /// Allocates a `> LOS_THRESHOLD` object directly in the non-moving Large
+    /// Allocates a `> LARGE_OBJECT_THRESHOLD` object directly in the non-moving Large
     /// Object Space (thread-safe via `los` mutex).
-    pub fn alloc_los(&self, aligned_size: usize, is_noscan: bool) -> *mut u8 {
-        self.try_alloc_los(aligned_size, is_noscan)
+    pub fn alloc_large_object(&self, aligned_size: usize, is_noscan: bool) -> *mut u8 {
+        self.try_alloc_large_object(aligned_size, is_noscan)
             .expect("bex2 Large Object Space virtual address space exhausted")
     }
 
@@ -793,7 +803,7 @@ impl Heap {
     }
 
     /// Lock-free CAS carve of an exact `aligned_size`-byte region from the
-    /// active Nursery `bump` (for objects `<= LOS_THRESHOLD`).
+    /// active Nursery `bump` (for objects `<= LARGE_OBJECT_THRESHOLD`).
     #[inline]
     pub fn try_carve(&self, aligned_size: usize) -> Option<*mut u8> {
         debug_assert!(aligned_size >= VALUE_ALIGN && aligned_size.is_multiple_of(VALUE_ALIGN));
@@ -925,8 +935,8 @@ impl Heap {
     #[inline]
     pub fn register_droppable(&self, obj: ThinPtr<Object>) {
         let addr = obj.addr().as_ptr() as usize;
-        if self.in_los(addr) {
-            self.los_droppables.lock().unwrap().push(obj);
+        if self.in_large_object_space(addr) {
+            self.large_object_droppables.lock().unwrap().push(obj);
         } else if self.in_old(addr) {
             self.old_droppables.lock().unwrap().push(obj);
         } else {
@@ -940,8 +950,8 @@ impl Heap {
         let mut young = self.young_droppables.lock().unwrap();
         for obj in iter {
             let addr = obj.addr().as_ptr() as usize;
-            if self.in_los(addr) {
-                self.los_droppables.lock().unwrap().push(obj);
+            if self.in_large_object_space(addr) {
+                self.large_object_droppables.lock().unwrap().push(obj);
             } else if self.in_old(addr) {
                 self.old_droppables.lock().unwrap().push(obj);
             } else {
@@ -967,7 +977,7 @@ impl Heap {
         let addr = raw.addr().as_ptr() as usize;
         self.register_droppable(raw);
         self.owned_since_gc.fetch_add(1, Ordering::Relaxed);
-        if self.in_los(addr) || self.in_old(addr) {
+        if self.in_large_object_space(addr) || self.in_old(addr) {
             self.old_owned_since_major.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -978,7 +988,7 @@ impl Heap {
         self.register_droppable(obj);
         self.external_bytes_since_gc
             .fetch_add(byte_len, Ordering::Relaxed);
-        if self.in_los(addr) || self.in_old(addr) {
+        if self.in_large_object_space(addr) || self.in_old(addr) {
             self.old_external_bytes_since_major
                 .fetch_add(byte_len, Ordering::Relaxed);
         }
@@ -1055,7 +1065,7 @@ impl Drop for Heap {
         for obj in self.old_droppables.get_mut().unwrap().drain(..) {
             unsafe { obj.as_mut().entomb() };
         }
-        for obj in self.los_droppables.get_mut().unwrap().drain(..) {
+        for obj in self.large_object_droppables.get_mut().unwrap().drain(..) {
             unsafe { obj.as_mut().entomb() };
         }
 

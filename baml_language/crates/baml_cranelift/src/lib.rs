@@ -1878,7 +1878,7 @@ mod tests {
 
     #[test]
     fn nb06_large_class_literal_uses_barriered_atomic_stores() {
-        // 520 fields => `alloc_size = 32 + 520 * 16 = 8352 > LOS_THRESHOLD (8192)`.
+        // 520 fields => `alloc_size = 32 + 520 * 16 = 8352 > LARGE_OBJECT_THRESHOLD (8192)`.
         let class_id = TypeDefId::new(0);
         let fields: Vec<LocalClassField> = (0..520)
             .map(|i| LocalClassField {

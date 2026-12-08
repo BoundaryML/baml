@@ -323,7 +323,7 @@ pub struct ImmixSpace {
     pub free_blocks: Vec<usize>,
     /// Pointer-bearing Old-Gen objects (`Instance`, `Array`, `Map`, `Tuple`, `Closure`, `Cell`, `Future`).
     pub scan_pool: ImmixPool,
-    /// Pointer-free leaf Old-Gen objects (`SmolString`, `String`, `StringSlice`, `Bytes`, `BigInt`, `MapIndex`, `Type`).
+    /// Pointer-free leaf Old-Gen objects (`SmallString`, `String`, `StringSlice`, `Bytes`, `BigInt`, `MapIndex`, `Type`).
     pub noscan_pool: ImmixPool,
     /// Bytes promoted into Old-Gen since the last Major GC.
     pub bytes_promoted_since_major: usize,

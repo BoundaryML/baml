@@ -14,8 +14,8 @@ pub mod card_table;
 pub mod collector;
 pub mod heap;
 pub mod immix;
+pub mod large_object_space;
 pub mod layout;
-pub mod los;
 pub mod proofs;
 pub mod safepoint;
 pub mod sentinels;
@@ -40,6 +40,7 @@ pub use immix::{
     BlockState, DEFRAG_BUDGET_BYTES, DEFRAG_LIVE_THRESHOLD, IMMIX_BLOCK_SHIFT, IMMIX_BLOCK_SIZE,
     IMMIX_LINE_SHIFT, IMMIX_LINE_SIZE, ImmixBlockMeta, ImmixSpace, LINES_PER_BLOCK,
 };
+pub use large_object_space::{LARGE_OBJECT_THRESHOLD, LargeObjectEntry, LargeObjectSpace};
 pub use layout::{
     ARRAY_STORAGE_DATA_OFFSET, BIGINT_LIMBS_OFFSET, BOUND_METHOD_TYPE_ARGS_OFFSET,
     CLASS_FIELDS_OFFSET, CLOSURE_CAPTURES_OFFSET, ENUM_VARIANTS_OFFSET, HOST_CLOSURE_PARAMS_OFFSET,
@@ -54,7 +55,6 @@ pub use layout::{
     realized_function_alloc_size, rust_instance_alloc_size, rust_instance_to_value,
     truncate_class_tag, truncate_enum_tag, tuple_alloc_size,
 };
-pub use los::{LOS_THRESHOLD, LosEntry, LosSpace};
 pub use proofs::{ImmediateValue, NoGc, StwGuard};
 pub use safepoint::{
     CleanupCallback, CollectReport, GcStats, IdleGuard, MUTATOR_ANCHOR_HEAD_OFFSET,
