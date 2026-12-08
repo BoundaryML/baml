@@ -715,57 +715,19 @@ mod tests {
                     "Apple Silicon relaxed heap slots must emit zero SeqCst `dmb ish`/`dmb ishld` and zero LL/SC `ldaxp`/`stxp` for {triple}\n{disasm}"
                 );
             } else if triple.starts_with("aarch64-") {
-                let host_aarch64_lse2 = {
-                    #[cfg(target_arch = "aarch64")]
-                    {
-                        triple == TargetTriple::host().0
-                            && std::arch::is_aarch64_feature_detected!("lse2")
-                    }
-                    #[cfg(not(target_arch = "aarch64"))]
-                    {
-                        false
-                    }
-                };
-                if host_aarch64_lse2 {
-                    assert!(
-                        disasm.contains("dmb ishst ; stp ")
-                            && !disasm.contains("dmb ish ")
-                            && !disasm.contains("dmb ishld")
-                            && !disasm.contains("load_acquire_128")
-                            && !disasm.contains("store_release_128"),
-                        "expected LSE2-capable host AArch64 relaxed `ldp` / `dmb ishst ; stp` in disassembly for {triple}\n{disasm}"
-                    );
-                } else {
-                    assert!(
-                        disasm.contains("load_acquire_128") && disasm.contains("store_release_128"),
-                        "expected aarch64 `load_acquire_128`/`store_release_128` in disassembly for {triple}\n{disasm}"
-                    );
-                }
+                // NB-73: Non-Darwin AArch64 targets default to portable `has_lse2 = false`
+                // regardless of host CPU.
+                assert!(
+                    disasm.contains("load_acquire_128") && disasm.contains("store_release_128"),
+                    "expected portable aarch64 `load_acquire_128`/`store_release_128` in disassembly for {triple}\n{disasm}"
+                );
             } else {
-                let host_x86_avx = {
-                    #[cfg(target_arch = "x86_64")]
-                    {
-                        triple == TargetTriple::host().0
-                            && std::arch::is_x86_feature_detected!("avx")
-                    }
-                    #[cfg(not(target_arch = "x86_64"))]
-                    {
-                        false
-                    }
-                };
-                if host_x86_avx {
-                    assert!(
-                        disasm.contains("vmovdqa")
-                            && !disasm.contains("mfence")
-                            && !disasm.contains("cmpxchg16b"),
-                        "expected x86_64 AVX relaxed `vmovdqa` without `mfence`/`cmpxchg16b` in disassembly for {triple}\n{disasm}"
-                    );
-                } else {
-                    assert!(
-                        disasm.contains("cmpxchg16b"),
-                        "expected x86_64 `cmpxchg16b` in disassembly for {triple}\n{disasm}"
-                    );
-                }
+                // NB-73: x86_64 targets default to portable `has_avx = false` (`cmpxchg16b`)
+                // regardless of host CPU.
+                assert!(
+                    disasm.contains("cmpxchg16b") && !disasm.contains("vmovdqa"),
+                    "expected portable x86_64 `cmpxchg16b` (no AVX `vmovdqa`) in disassembly for {triple}\n{disasm}"
+                );
             }
         }
     }
@@ -1695,6 +1657,679 @@ mod tests {
                 .windows(b"baml_rt_safepoint_poll".len())
                 .any(|w| w == b"baml_rt_safepoint_poll"),
             "expected `baml_rt_safepoint_poll` symbol in compiled object"
+        );
+    }
+
+    #[test]
+    fn nb17_anchor_stub_traps_when_unanchored() {
+        let program = minimal_int_program(1);
+        let roots = CompileRoots::root_package(&program);
+        let opts = CompileOptions {
+            emit_clif: true,
+            ..CompileOptions::default()
+        };
+        let obj = compile(&program, &roots, None, &TargetTriple::host(), &opts).expect("compile");
+        let clif = obj.clif.as_deref().expect("CLIF emitted");
+
+        // Every anchor stub has a cold `unanchored_bb` that traps (`trap user1`)
+        // instead of silently calling the runtime function unanchored.
+        let anchor_fn = clif
+            .split("function ")
+            .find(|chunk| chunk.contains("brif") && chunk.contains("trap user1"))
+            .expect("expected anchor stub with `trap user1` in CLIF");
+        let call_count = anchor_fn
+            .lines()
+            .filter(|l| l.trim().contains("call fn"))
+            .count();
+        assert_eq!(
+            call_count, 1,
+            "anchor stub must only call the runtime function on the anchored path:\nfunction {anchor_fn}"
+        );
+    }
+
+    #[test]
+    fn nb37_unwind_handler_without_landing_returns_compile_error() {
+        let mut bb0 = BasicBlock::new(BlockId(0));
+        bb0.unwind = Some(BlockId(1));
+        bb0.terminator = Some(Terminator::Throw {
+            value: Operand::Constant(Constant::Int(1)),
+        });
+
+        let mut bb1 = BasicBlock::new(BlockId(1));
+        // Deliberately omit `bb1.landing = Some(...)`!
+        bb1.terminator = Some(Terminator::Return);
+
+        let mut program = minimal_int_program(0);
+        program.funcs[0].1.body.kind = MirFunctionKind::Bytecode(MirFunctionBody {
+            blocks: vec![bb0, bb1],
+            entry: BlockId(0),
+            locals: vec![LocalDecl {
+                name: None,
+                ty: RuntimeTy::Int,
+                span: None,
+                scope_span: None,
+                is_captured: false,
+                maybe_omitted: false,
+                checked_unknown: false,
+            }],
+            captures: Vec::new(),
+        });
+        let roots = CompileRoots::root_package(&program);
+        let err = compile(
+            &program,
+            &roots,
+            None,
+            &TargetTriple::host(),
+            &CompileOptions::default(),
+        )
+        .expect_err("expected compile error for landing-less unwind handler");
+        assert!(
+            matches!(err, CompileError::UnsupportedMir(ref u) if u.construct == "UnwindHandler"),
+            "expected UnsupportedMir(UnwindHandler), got {err:?}"
+        );
+    }
+
+    #[test]
+    fn nb79_c_abi_bool_returns_have_uext() {
+        let program = minimal_int_program(1);
+        let roots = CompileRoots::root_package(&program);
+        let opts = CompileOptions {
+            emit_clif: true,
+            ..CompileOptions::default()
+        };
+        let obj = compile(&program, &roots, None, &TargetTriple::host(), &opts).expect("compile");
+        let clif = obj.clif.as_deref().expect("CLIF emitted");
+
+        // `baml_rt_safepoint_or_overflow` returns `bool` (`i8 uext`).
+        assert!(
+            clif.contains("-> i8 uext"),
+            "expected C-ABI bool return signatures to carry `i8 uext` in CLIF:\n{clif}"
+        );
+    }
+
+    #[test]
+    fn nb73_default_targets_use_portable_baseline() {
+        let program = atomic_slots_program();
+        let roots = CompileRoots::root_package(&program);
+        let opts = CompileOptions {
+            opt_level: OptLevel::Two,
+            emit_disassembly: true,
+            ..CompileOptions::default()
+        };
+
+        // Default x86_64 target must NOT emit AVX `vmovdqa` without explicit override.
+        let x64_obj = compile(
+            &program,
+            &roots,
+            None,
+            &TargetTriple("x86_64-unknown-linux-gnu".to_string()),
+            &opts,
+        )
+        .expect("compile x86_64 baseline");
+        let x64_disasm = x64_obj.disassembly.as_deref().expect("x64 disasm");
+        assert!(
+            !x64_disasm.contains("vmovdqa") && x64_disasm.contains("cmpxchg16b"),
+            "default x86_64 build must use portable cmpxchg16b (no AVX vmovdqa):\n{x64_disasm}"
+        );
+
+        // Default Linux AArch64 target must NOT assume LSE2 single-copy 128-bit `ldp`/`stp`.
+        let linux_arm64_obj = compile(
+            &program,
+            &roots,
+            None,
+            &TargetTriple("aarch64-unknown-linux-gnu".to_string()),
+            &opts,
+        )
+        .expect("compile linux arm64 baseline");
+        let linux_arm64_disasm = linux_arm64_obj
+            .disassembly
+            .as_deref()
+            .expect("arm64 disasm");
+        assert!(
+            linux_arm64_disasm.contains("load_acquire_128")
+                && linux_arm64_disasm.contains("store_release_128"),
+            "default aarch64-unknown-linux-gnu build must use LL/SC fallback (has_lse2=false):\n{linux_arm64_disasm}"
+        );
+    }
+
+    #[test]
+    fn nb80_tail_call_frame_invariant_rejects_stack_arg_tail_call() {
+        use cranelift_codegen::{
+            Context,
+            control::ControlPlane,
+            ir::{self, AbiParam, InstBuilder, Signature, UserExternalName, types},
+            isa::{self, CallConv},
+            settings::{self, Configurable},
+        };
+        use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+        use target_lexicon::Triple;
+
+        let triple = Triple::host();
+        let mut flags = settings::builder();
+        flags.set("preserve_frame_pointers", "true").unwrap();
+        flags.set("enable_pinned_reg", "true").unwrap();
+        let isa = isa::lookup(triple)
+            .unwrap()
+            .finish(settings::Flags::new(flags))
+            .unwrap();
+
+        // Caller takes 0 args (`incoming_args_size == 0`), but `return_call`s
+        // a callee with 8 I64 params (`tail_args_size > 0`), which violates
+        // `fp + 16 == caller_sp`.
+        let mut caller_sig = Signature::new(CallConv::Tail);
+        caller_sig.returns.push(AbiParam::new(types::I64));
+
+        let mut callee_sig = Signature::new(CallConv::Tail);
+        for _ in 0..8 {
+            callee_sig.params.push(AbiParam::new(types::I64));
+        }
+        callee_sig.returns.push(AbiParam::new(types::I64));
+
+        let mut func = ir::Function::with_name_signature(ir::UserFuncName::user(0, 1), caller_sig);
+        let callee_sig_ref = func.import_signature(callee_sig);
+        let callee_name = func.declare_imported_user_function(UserExternalName::new(0, 2));
+        let callee_ref = func.import_function(ir::ExtFuncData {
+            name: ir::ExternalName::user(callee_name),
+            signature: callee_sig_ref,
+            colocated: true,
+            patchable: false,
+        });
+
+        let mut fb_ctx = FunctionBuilderContext::new();
+        {
+            let mut builder = FunctionBuilder::new(&mut func, &mut fb_ctx);
+            let entry = builder.create_block();
+            builder.switch_to_block(entry);
+            builder.seal_block(entry);
+            let args: Vec<ir::Value> = (0..8)
+                .map(|i| builder.ins().iconst(types::I64, i))
+                .collect();
+            builder.ins().return_call(callee_ref, &args);
+            builder.finalize(isa.frontend_config());
+        }
+
+        let mut ctx = Context::new();
+        ctx.func = func;
+        let mut ctrl = ControlPlane::default();
+        ctx.compile(isa.as_ref(), &mut ctrl).expect("compile");
+        let compiled = ctx.compiled_code().expect("compiled_code");
+
+        let err = codegen::verify_tail_call_frame_invariant(&ctx.func, compiled)
+            .expect_err("NB-80 verifier must reject stack-arg tail call");
+        assert!(
+            matches!(err, CompileError::Codegen(ref msg) if msg.contains("NB-80")),
+            "expected NB-80 Codegen error, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn nb43_instance_value_header_carries_nominal_tag_and_panic_bit() {
+        let tid = TypeDefId::new(7);
+        let normal = rodata::instance_value_header(tid, false);
+        let panic = rodata::instance_value_header(tid, true);
+        assert_eq!(normal & bex2_abi::PANIC_BIT, 0);
+        assert_eq!(panic & bex2_abi::PANIC_BIT, bex2_abi::PANIC_BIT);
+        assert_eq!(panic & !bex2_abi::PANIC_BIT, normal);
+        assert_ne!(normal, bex2_heap_types::TAG_TRUNC_CLASS.raw());
+    }
+
+    #[test]
+    fn nb06_large_class_literal_uses_barriered_atomic_stores() {
+        // 520 fields => `alloc_size = 32 + 520 * 16 = 8352 > LOS_THRESHOLD (8192)`.
+        let class_id = TypeDefId::new(0);
+        let fields: Vec<LocalClassField> = (0..520)
+            .map(|i| LocalClassField {
+                name: Name::new(format!("f{i}")),
+                ty: RuntimeTy::Int,
+                template: TyTemplate::Int,
+                description: None,
+                alias: None,
+                docstring: None,
+                skip: false,
+                stream_done: false,
+                must_exist: true,
+                json_rename: None,
+                json_flatten: false,
+                json_fallback: false,
+                json_omit_null: false,
+                redact: false,
+            })
+            .collect();
+        let class_td = LocalTypeDef {
+            name: Name::new("Wide"),
+            namespace: Vec::new(),
+            decl: LocalTypeDecl::Class(LocalClassDecl {
+                fields,
+                description: None,
+                alias: None,
+                docstring: None,
+                stream_done: false,
+                redact: false,
+                is_panic: false,
+                declared_crossing: ClassCrossing::Fields,
+                media: None,
+                rust_type__vm_only: None,
+                rust: None,
+                generic_param_count: 0,
+                methods: Vec::new(),
+                cleanup: None,
+            }),
+        };
+
+        let mut bb0 = BasicBlock::new(BlockId(0));
+        bb0.statements.push(Statement {
+            kind: StatementKind::Assign {
+                destination: Place::Local(Local(1)),
+                value: Rvalue::Aggregate {
+                    kind: AggregateKind::Class {
+                        class: class_id,
+                        type_arg_templates: Vec::new(),
+                        finalizable: false,
+                    },
+                    fields: vec![Operand::Constant(Constant::Int(1)); 520],
+                },
+            },
+            span: None,
+        });
+        bb0.statements.push(Statement {
+            kind: StatementKind::Assign {
+                destination: Place::Local(Local(0)),
+                value: Rvalue::Use(Operand::Constant(Constant::Int(0))),
+            },
+            span: None,
+        });
+        bb0.terminator = Some(Terminator::Return);
+
+        let mut program = minimal_int_program(0);
+        program.type_defs.push((PackageIdx::new(0), class_td));
+        program.funcs[0].1.body.kind = MirFunctionKind::Bytecode(MirFunctionBody {
+            blocks: vec![bb0],
+            entry: BlockId(0),
+            locals: vec![
+                LocalDecl {
+                    name: None,
+                    ty: RuntimeTy::Int,
+                    span: None,
+                    scope_span: None,
+                    is_captured: false,
+                    maybe_omitted: false,
+                    checked_unknown: false,
+                },
+                LocalDecl {
+                    name: Some(Name::new("w")),
+                    ty: RuntimeTy::Class(class_id, Box::new([])),
+                    span: None,
+                    scope_span: None,
+                    is_captured: false,
+                    maybe_omitted: false,
+                    checked_unknown: false,
+                },
+            ],
+            captures: Vec::new(),
+        });
+
+        let roots = CompileRoots::root_package(&program);
+        let opts = CompileOptions {
+            emit_clif: true,
+            ..CompileOptions::default()
+        };
+        let obj = compile(&program, &roots, None, &TargetTriple::host(), &opts).expect("compile");
+        let clif = obj.clif.as_deref().expect("CLIF emitted");
+        let main_fn = clif
+            .split("function ")
+            .find(|chunk| chunk.contains(" tail {"))
+            .expect("main tail fn");
+        // Oversized class literal must initialize every slot with barriered `atomic_store`
+        // (and card-table shift/mark), never unbarriered `store_fresh_nursery_slot`.
+        assert!(
+            main_fn.contains("atomic_store notrap aligned relaxed"),
+            "expected barriered atomic_store for oversized LOS class literal:\nfunction {main_fn}"
+        );
+    }
+
+    #[test]
+    fn nb71_unmapped_bep092_builtin_returns_compile_error() {
+        use baml_base::RustDirectives;
+        use baml_bcu::mir::RustFnMeta;
+
+        // Construct a BEP-092 `rust function` whose `FuncKey` is `InterfaceDefault`
+        // (unsupported by `resolve_bep092_rust_fn_spec`), called from `main`.
+        let iface_id = TypeDefId::new(0);
+        let bad_rust_fid = FuncId::new(1);
+
+        let bad_rust_func = LocalFunc {
+            key: FuncKey::InterfaceDefault {
+                interface: iface_id,
+                name: Name::new("weird_rust_default"),
+            },
+            file: None,
+            body: MirFunction {
+                arity: 0,
+                span: None,
+                kind: MirFunctionKind::Builtin {
+                    kind: baml_bcu::mir::BuiltinKind::Vm,
+                    native_key__vm_only: None,
+                    rust: Some(RustFnMeta {
+                        crate_name: Some(Name::new("std_weird")),
+                        directives: RustDirectives::default(),
+                    }),
+                },
+                lambdas: Vec::new(),
+                synthetic: None,
+                layout: CallLayout::positional(0),
+                signature: None,
+                origin: baml_bcu::mir::FunctionOrigin::Builtin,
+                body_meta: None,
+                trace_passthrough: false,
+                has_trace_hook: false,
+                inline_scopes: Vec::new(),
+            },
+        };
+
+        let mut bb0 = BasicBlock::new(BlockId(0));
+        bb0.terminator = Some(Terminator::Call {
+            has_trace: false,
+            callee: Operand::Constant(Constant::Function(bad_rust_fid)),
+            args: Vec::new(),
+            ntypeargs: 0,
+            destination: Place::Local(Local(0)),
+            target: BlockId(1),
+            unwind: None,
+        });
+        let mut bb1 = BasicBlock::new(BlockId(1));
+        bb1.terminator = Some(Terminator::Return);
+
+        let mut program = minimal_int_program(0);
+        program.funcs[0].1.body.kind = MirFunctionKind::Bytecode(MirFunctionBody {
+            blocks: vec![bb0, bb1],
+            entry: BlockId(0),
+            locals: vec![LocalDecl {
+                name: None,
+                ty: RuntimeTy::Int,
+                span: None,
+                scope_span: None,
+                is_captured: false,
+                maybe_omitted: false,
+                checked_unknown: false,
+            }],
+            captures: Vec::new(),
+        });
+        program.funcs.push((PackageIdx::new(0), bad_rust_func));
+
+        let roots = CompileRoots::root_package(&program);
+        let err = compile(
+            &program,
+            &roots,
+            None,
+            &TargetTriple::host(),
+            &CompileOptions::default(),
+        )
+        .expect_err("expected typed CompileError for unmapped BEP-092 rust fn key");
+        assert!(
+            matches!(err, CompileError::UnsupportedMir(ref u) if u.construct == "Bep092RustCall"),
+            "expected UnsupportedMir(Bep092RustCall), got {err:?}"
+        );
+    }
+
+    #[test]
+    fn nb25_direct_call_missing_type_arg_returns_compile_error() {
+        // Generic callee `id<T>(x: unknown) -> bool` uses `LoadType(TypeArgRef(0))`
+        // so its `type_arity == 1`. Calling it with `ntypeargs = 0` must fail at
+        // compile time instead of silently passing `TypeKey::Unknown`.
+        let callee_fid = FuncId::new(1);
+        let mut callee_bb0 = BasicBlock::new(BlockId(0));
+        callee_bb0.statements = vec![
+            Statement {
+                kind: StatementKind::Assign {
+                    destination: Place::Local(Local(2)),
+                    value: Rvalue::LoadType {
+                        template: TyTemplate::TypeArgRef(0),
+                        scoped_ty: None,
+                    },
+                },
+                span: None,
+            },
+            Statement {
+                kind: StatementKind::Assign {
+                    destination: Place::Local(Local(0)),
+                    value: Rvalue::Use(Operand::Constant(Constant::Bool(true))),
+                },
+                span: None,
+            },
+        ];
+        callee_bb0.terminator = Some(Terminator::Return);
+
+        let callee_func = LocalFunc {
+            key: FuncKey::Free(WireName::own(Vec::new(), Name::new("id_generic"))),
+            file: None,
+            body: MirFunction {
+                arity: 1,
+                span: None,
+                kind: MirFunctionKind::Bytecode(MirFunctionBody {
+                    blocks: vec![callee_bb0],
+                    entry: BlockId(0),
+                    locals: vec![
+                        LocalDecl {
+                            name: None,
+                            ty: RuntimeTy::Bool,
+                            span: None,
+                            scope_span: None,
+                            is_captured: false,
+                            maybe_omitted: false,
+                            checked_unknown: false,
+                        },
+                        LocalDecl {
+                            name: Some(Name::new("x")),
+                            ty: RuntimeTy::Unknown,
+                            span: None,
+                            scope_span: None,
+                            is_captured: false,
+                            maybe_omitted: false,
+                            checked_unknown: false,
+                        },
+                        LocalDecl {
+                            name: Some(Name::new("t")),
+                            ty: RuntimeTy::Type,
+                            span: None,
+                            scope_span: None,
+                            is_captured: false,
+                            maybe_omitted: false,
+                            checked_unknown: false,
+                        },
+                    ],
+                    captures: Vec::new(),
+                }),
+                lambdas: Vec::new(),
+                synthetic: None,
+                layout: CallLayout::positional(1),
+                signature: None,
+                origin: baml_bcu::mir::FunctionOrigin::UserDefined,
+                body_meta: None,
+                trace_passthrough: false,
+                has_trace_hook: false,
+                inline_scopes: Vec::new(),
+            },
+        };
+
+        let mut bb0 = BasicBlock::new(BlockId(0));
+        bb0.terminator = Some(Terminator::Call {
+            has_trace: false,
+            callee: Operand::Constant(Constant::Function(callee_fid)),
+            args: vec![Operand::Constant(Constant::Int(1))],
+            ntypeargs: 0, // Missing type arg!
+            destination: Place::Local(Local(1)),
+            target: BlockId(1),
+            unwind: None,
+        });
+        let mut bb1 = BasicBlock::new(BlockId(1));
+        bb1.statements.push(Statement {
+            kind: StatementKind::Assign {
+                destination: Place::Local(Local(0)),
+                value: Rvalue::Use(Operand::Constant(Constant::Int(0))),
+            },
+            span: None,
+        });
+        bb1.terminator = Some(Terminator::Return);
+
+        let mut program = minimal_int_program(0);
+        program.funcs[0].1.body.kind = MirFunctionKind::Bytecode(MirFunctionBody {
+            blocks: vec![bb0, bb1],
+            entry: BlockId(0),
+            locals: vec![
+                LocalDecl {
+                    name: None,
+                    ty: RuntimeTy::Int,
+                    span: None,
+                    scope_span: None,
+                    is_captured: false,
+                    maybe_omitted: false,
+                    checked_unknown: false,
+                },
+                LocalDecl {
+                    name: None,
+                    ty: RuntimeTy::Bool,
+                    span: None,
+                    scope_span: None,
+                    is_captured: false,
+                    maybe_omitted: false,
+                    checked_unknown: false,
+                },
+            ],
+            captures: Vec::new(),
+        });
+        program.funcs.push((PackageIdx::new(0), callee_func));
+
+        let roots = CompileRoots::root_package(&program);
+        let err = compile(
+            &program,
+            &roots,
+            None,
+            &TargetTriple::host(),
+            &CompileOptions::default(),
+        )
+        .expect_err("missing type argument on direct call must fail at compile time");
+        assert!(
+            matches!(err, CompileError::UnsupportedMir(ref u) if u.construct == "DirectCallTypeArgs"),
+            "expected UnsupportedMir(DirectCallTypeArgs), got {err:?}"
+        );
+    }
+
+    #[test]
+    fn nb46_generic_class_field_metadata_preserves_type_arg_ref() {
+        let class_id = TypeDefId::new(0);
+        let class_td = LocalTypeDef {
+            name: Name::new("Envelope"),
+            namespace: Vec::new(),
+            decl: LocalTypeDecl::Class(LocalClassDecl {
+                fields: vec![LocalClassField {
+                    name: Name::new("item"),
+                    // `field.ty` is erased `TypeVar` (which `runtime_ty_to_type_key` maps
+                    // to `Unknown`), while `field.template` carries `TypeArgRef(0)`.
+                    ty: RuntimeTy::Unknown,
+                    template: TyTemplate::TypeArgRef(0),
+                    description: None,
+                    alias: None,
+                    docstring: None,
+                    skip: false,
+                    stream_done: false,
+                    must_exist: true,
+                    json_rename: None,
+                    json_flatten: false,
+                    json_fallback: false,
+                    json_omit_null: false,
+                    redact: false,
+                }],
+                description: None,
+                alias: None,
+                docstring: None,
+                stream_done: false,
+                redact: false,
+                is_panic: false,
+                declared_crossing: ClassCrossing::Fields,
+                media: None,
+                rust_type__vm_only: None,
+                rust: None,
+                generic_param_count: 1,
+                methods: Vec::new(),
+                cleanup: None,
+            }),
+        };
+
+        let mut bb0 = BasicBlock::new(BlockId(0));
+        bb0.statements = vec![
+            Statement {
+                kind: StatementKind::Assign {
+                    destination: Place::Local(Local(1)),
+                    value: Rvalue::Aggregate {
+                        kind: AggregateKind::Class {
+                            class: class_id,
+                            type_arg_templates: vec![TyTemplate::Int],
+                            finalizable: false,
+                        },
+                        fields: vec![Operand::Constant(Constant::Int(1))],
+                    },
+                },
+                span: None,
+            },
+            Statement {
+                kind: StatementKind::Assign {
+                    destination: Place::Local(Local(0)),
+                    value: Rvalue::Use(Operand::Constant(Constant::Int(0))),
+                },
+                span: None,
+            },
+        ];
+        bb0.terminator = Some(Terminator::Return);
+
+        let mut program = minimal_int_program(0);
+        program.type_defs.push((PackageIdx::new(0), class_td));
+        program.funcs[0].1.body.kind = MirFunctionKind::Bytecode(MirFunctionBody {
+            blocks: vec![bb0],
+            entry: BlockId(0),
+            locals: vec![
+                LocalDecl {
+                    name: None,
+                    ty: RuntimeTy::Int,
+                    span: None,
+                    scope_span: None,
+                    is_captured: false,
+                    maybe_omitted: false,
+                    checked_unknown: false,
+                },
+                LocalDecl {
+                    name: None,
+                    ty: RuntimeTy::Class(class_id, Box::new([RuntimeTy::Int])),
+                    span: None,
+                    scope_span: None,
+                    is_captured: false,
+                    maybe_omitted: false,
+                    checked_unknown: false,
+                },
+            ],
+            captures: Vec::new(),
+        });
+
+        let roots = CompileRoots::root_package(&program);
+        let reach = reach::analyze(&program, &roots);
+        let plan = rodata::prepare_static_metadata(
+            &program,
+            &reach,
+            &rustc_hash::FxHashMap::default(),
+            &rustc_hash::FxHashMap::default(),
+            &rustc_hash::FxHashMap::default(),
+        );
+        let meta: bex2_abi::StaticProgramMetadata =
+            borsh::from_slice(&plan.meta_bytes).expect("decode StaticProgramMetadata");
+        let env_cls = meta
+            .classes
+            .iter()
+            .find(|c| c.name == "Envelope")
+            .expect("Envelope class metadata");
+        let item_ty = &meta.types[env_cls.fields[0].ty_idx as usize];
+        assert_eq!(
+            *item_ty,
+            bex2_abi::StaticTypeDesc::TypeArgRef(0),
+            "Envelope<T>.item must encode TypeArgRef(0), not Unknown"
         );
     }
 }

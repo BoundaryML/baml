@@ -11,13 +11,13 @@
 
 use std::str::FromStr;
 
-use baml_bcu::mir::OptLevel;
+use baml_bcu::{LocalTypeDecl, mir::OptLevel};
 use baml_mir_linker::LinkedMirProgram;
 use bex2_abi::STACK_MAP_VALUE;
 use cranelift_codegen::{
-    Context,
+    CompiledCode, Context,
     control::ControlPlane,
-    ir::types,
+    ir::{self, types},
     isa::{self, OwnedTargetIsa},
     settings::{self, Configurable},
 };
@@ -31,18 +31,18 @@ use crate::{
     CompileError, CompileOptions, CompileRoots, NativeObject, PackMode, TargetTriple,
     lower::lower_mir_function,
     reach::{self, CompiledFuncId},
-    rodata::{self, FuncStackMaps},
+    rodata::{self, FuncStackMaps, instance_value_header},
     symbols::CompiledSymbols,
-    trampoline,
+    trampoline::{self, HookSelfKind},
 };
 
 enum CompileJob {
     MirFunc(CompiledFuncId),
     Trampoline(CompiledFuncId, ClFuncId),
     AnchorStub(usize),
-    UnaryHook(ClFuncId, CompiledFuncId),
-    EqHook(ClFuncId, CompiledFuncId),
-    CleanupHook(ClFuncId, CompiledFuncId),
+    UnaryHook(ClFuncId, CompiledFuncId, HookSelfKind),
+    EqHook(ClFuncId, CompiledFuncId, HookSelfKind),
+    CleanupHook(ClFuncId, CompiledFuncId, HookSelfKind, u64),
     ProgramInit,
 }
 
@@ -62,28 +62,33 @@ struct CompiledUnit {
     disasm: Option<String>,
 }
 
-/// Returns `true` when the current host CPU is `AArch64` with `FEAT_LSE2` (ARMv8.4-A).
-fn host_has_aarch64_lse2() -> bool {
-    #[cfg(target_arch = "aarch64")]
-    {
-        std::arch::is_aarch64_feature_detected!("lse2")
+/// Verifies the GC stack-walk invariant `fp + 2 * WORD_SIZE == caller_sp` using
+/// Cranelift's actual compiled [`MachBufferFrameLayout`] (`NB-80`).
+///
+/// Cranelift preserves `fp + 16 == caller_sp` iff the prologue's incoming-arg
+/// resize `tail_args_size - incoming_args_size` is zero. Whenever a `return_call`
+/// requires more stack argument space than the caller's incoming argument area,
+/// Cranelift shifts the saved `(FP, LR)` down by that difference, breaking our
+/// GC stack walker.
+pub(crate) fn verify_tail_call_frame_invariant(
+    func: &ir::Function,
+    compiled: &CompiledCode,
+) -> Result<(), CompileError> {
+    let layout = compiled
+        .buffer
+        .frame_layout()
+        .expect("Cranelift populates MachBufferFrameLayout on every compiled function");
+    let diff = layout
+        .tail_args_size
+        .saturating_sub(layout.incoming_args_size);
+    if diff != 0 {
+        return Err(CompileError::Codegen(format!(
+            "NB-80 invariant violation: `{}` resized incoming args by {diff}B \
+             (tail_args_size={} > incoming_args_size={}), breaking fp + 16 == caller_sp",
+            func.name, layout.tail_args_size, layout.incoming_args_size
+        )));
     }
-    #[cfg(not(target_arch = "aarch64"))]
-    {
-        false
-    }
-}
-
-/// Returns `true` when the current host CPU is `x86_64` with AVX (`+avx`).
-fn host_has_x86_avx() -> bool {
-    #[cfg(target_arch = "x86_64")]
-    {
-        std::arch::is_x86_feature_detected!("avx")
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        false
-    }
+    Ok(())
 }
 
 /// Builds the Cranelift [`OwnedTargetIsa`] for `target` and `options`.
@@ -142,8 +147,6 @@ fn build_isa(
         detail: e.to_string(),
     })?;
 
-    let is_host_target = triple == Triple::host();
-
     // Disable pointer authentication signing on AArch64 return addresses so raw
     // saved LR values on the stack match `baml_stack_maps` return-address entries.
     if matches!(triple.architecture, Architecture::Aarch64(_)) {
@@ -153,35 +156,31 @@ fn build_isa(
                 CompileError::Codegen(format!("failed to set sign_return_address: {e}"))
             })?;
 
-        // Enable `FEAT_LSE2` single-copy 128-bit atomic `ldp`/`stp` on Apple Silicon
-        // (guaranteed by Apple's arm64 ABI) or when compiling for an LSE2-capable
-        // AArch64 host. Portable cross-builds (e.g. `aarch64-unknown-linux-gnu`) keep
-        // `has_lse2 = false` so ARMv8.0-8.3 CPUs stay safe.
+        // Enable `FEAT_LSE2` single-copy 128-bit atomic `ldp`/`stp` ONLY on
+        // Apple Silicon Darwin/macOS (guaranteed by Apple's arm64 ABI). All
+        // other AArch64 targets (e.g. `aarch64-unknown-linux-gnu`) default to
+        // portable `has_lse2 = false` regardless of the build host (`NB-73`),
+        // unless explicitly requested via `isa_overrides`.
         let enable_lse2 = matches!(
             triple.operating_system,
             OperatingSystem::Darwin(_) | OperatingSystem::MacOSX(_)
-        ) || (is_host_target && host_has_aarch64_lse2());
-        if enable_lse2 {
-            isa_builder
-                .set("has_lse2", "true")
-                .map_err(|e| CompileError::Codegen(format!("failed to set has_lse2: {e}")))?;
-        }
+        );
+        isa_builder
+            .set("has_lse2", if enable_lse2 { "true" } else { "false" })
+            .map_err(|e| CompileError::Codegen(format!("failed to set has_lse2: {e}")))?;
     }
 
     // Enable `cmpxchg16b` on x86_64 so Cranelift natively lowers 128-bit atomic
     // `Value` slot operations (`atomic_load.i128`, `atomic_store.i128`, `atomic_cas.i128`).
-    // When compiling for an AVX-capable x86_64 host, also enable `has_avx` so
-    // 128-bit `atomic_load`/`atomic_store` lower to read-only / loop-free VEX `vmovdqa`.
+    // Default `has_avx = false` (portable baseline regardless of build host,
+    // `NB-73`); callers/tests may opt in explicitly via `isa_overrides`.
     if matches!(triple.architecture, Architecture::X86_64) {
         isa_builder
             .set("has_cmpxchg16b", "true")
             .map_err(|e| CompileError::Codegen(format!("failed to set has_cmpxchg16b: {e}")))?;
-
-        if is_host_target && host_has_x86_avx() {
-            isa_builder
-                .set("has_avx", "true")
-                .map_err(|e| CompileError::Codegen(format!("failed to set has_avx: {e}")))?;
-        }
+        isa_builder
+            .set("has_avx", "false")
+            .map_err(|e| CompileError::Codegen(format!("failed to set has_avx: {e}")))?;
     }
 
     for &(name, value) in isa_overrides {
@@ -266,12 +265,24 @@ pub(crate) fn compile_program_with_isa_overrides(
         let Some(hooks) = symbols.class_hook_funcs.get(&tid) else {
             continue;
         };
+        let (self_kind, is_panic) = match &program.type_def(tid).1.decl {
+            LocalTypeDecl::Class(cls) => {
+                let kind = if cls.rust.is_some() || cls.rust_type__vm_only.is_some() {
+                    HookSelfKind::RustInstance
+                } else {
+                    HookSelfKind::BamlInstance
+                };
+                (kind, cls.is_panic)
+            }
+            _ => (HookSelfKind::None, false),
+        };
         if let Some((fid, adapter_id)) = hooks.from_json {
             let target_cfid = reach.top_level_funcs[&fid];
             jobs.push(ScheduledJob {
                 cl_func_id: adapter_id,
                 weight: 3,
-                job: CompileJob::UnaryHook(adapter_id, target_cfid),
+                // `from_json(j)` receives JSON, not `self`.
+                job: CompileJob::UnaryHook(adapter_id, target_cfid, HookSelfKind::None),
             });
         }
         if let Some((fid, adapter_id)) = hooks.to_json {
@@ -279,7 +290,7 @@ pub(crate) fn compile_program_with_isa_overrides(
             jobs.push(ScheduledJob {
                 cl_func_id: adapter_id,
                 weight: 3,
-                job: CompileJob::UnaryHook(adapter_id, target_cfid),
+                job: CompileJob::UnaryHook(adapter_id, target_cfid, self_kind),
             });
         }
         if let Some((fid, adapter_id)) = hooks.eq {
@@ -287,7 +298,7 @@ pub(crate) fn compile_program_with_isa_overrides(
             jobs.push(ScheduledJob {
                 cl_func_id: adapter_id,
                 weight: 3,
-                job: CompileJob::EqHook(adapter_id, target_cfid),
+                job: CompileJob::EqHook(adapter_id, target_cfid, self_kind),
             });
         }
         if let Some((fid, adapter_id)) = hooks.hash {
@@ -295,7 +306,7 @@ pub(crate) fn compile_program_with_isa_overrides(
             jobs.push(ScheduledJob {
                 cl_func_id: adapter_id,
                 weight: 3,
-                job: CompileJob::EqHook(adapter_id, target_cfid),
+                job: CompileJob::EqHook(adapter_id, target_cfid, self_kind),
             });
         }
         if let Some((fid, adapter_id)) = hooks.to_string {
@@ -303,15 +314,16 @@ pub(crate) fn compile_program_with_isa_overrides(
             jobs.push(ScheduledJob {
                 cl_func_id: adapter_id,
                 weight: 3,
-                job: CompileJob::UnaryHook(adapter_id, target_cfid),
+                job: CompileJob::UnaryHook(adapter_id, target_cfid, self_kind),
             });
         }
         if let Some((fid, adapter_id)) = hooks.cleanup {
             let target_cfid = reach.top_level_funcs[&fid];
+            let inst_hdr_bits = instance_value_header(tid, is_panic);
             jobs.push(ScheduledJob {
                 cl_func_id: adapter_id,
                 weight: 3,
-                job: CompileJob::CleanupHook(adapter_id, target_cfid),
+                job: CompileJob::CleanupHook(adapter_id, target_cfid, self_kind, inst_hdr_bits),
             });
         }
     }
@@ -366,10 +378,11 @@ pub(crate) fn compile_program_with_isa_overrides(
                         fb_ctx,
                         frontend_config,
                     ),
-                    CompileJob::UnaryHook(adapter_id, target_cfid) => {
+                    CompileJob::UnaryHook(adapter_id, target_cfid, self_kind) => {
                         trampoline::build_unary_hook_adapter(
                             *adapter_id,
                             &reach.funcs[target_cfid.as_usize()],
+                            *self_kind,
                             &reach,
                             &symbols,
                             fb_ctx,
@@ -377,10 +390,11 @@ pub(crate) fn compile_program_with_isa_overrides(
                         )
                         .map_err(CompileError::UnsupportedMir)?
                     }
-                    CompileJob::EqHook(adapter_id, target_cfid) => {
+                    CompileJob::EqHook(adapter_id, target_cfid, self_kind) => {
                         trampoline::build_eq_hook_adapter(
                             *adapter_id,
                             &reach.funcs[target_cfid.as_usize()],
+                            *self_kind,
                             &reach,
                             &symbols,
                             fb_ctx,
@@ -388,10 +402,12 @@ pub(crate) fn compile_program_with_isa_overrides(
                         )
                         .map_err(CompileError::UnsupportedMir)?
                     }
-                    CompileJob::CleanupHook(adapter_id, target_cfid) => {
+                    CompileJob::CleanupHook(adapter_id, target_cfid, self_kind, inst_hdr_bits) => {
                         trampoline::build_cleanup_hook_adapter(
                             *adapter_id,
                             &reach.funcs[target_cfid.as_usize()],
+                            *self_kind,
+                            *inst_hdr_bits,
                             &reach,
                             &symbols,
                             fb_ctx,
@@ -416,6 +432,7 @@ pub(crate) fn compile_program_with_isa_overrides(
                 let compiled = ctx
                     .compiled_code()
                     .expect("compiled_code populated after compile");
+                verify_tail_call_frame_invariant(&ctx.func, compiled)?;
 
                 let alignment = u64::from(compiled.buffer.min_alignment);
                 let bytes = compiled.buffer.data().to_vec();

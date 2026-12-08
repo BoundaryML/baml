@@ -5363,3 +5363,296 @@ function main_test() -> string {
     );
     assert_eq!(out, "true|");
 }
+
+#[test]
+fn e2e_reflect_generic_type_args_closures_and_function_values() {
+    // Native Cranelift E2E coverage for runtime type-arg propagation across:
+    // - bare `reflect.Type.of<T>()` + forwarding chains + `x is T`
+    // - generic class methods + closures capturing class/fn `T` (MakeClosure)
+    // - generic function values called indirectly (`lower_indirect_call`)
+    // - repeated alternating generic interface calls + `let type X = extra`
+    // - NB-47: interface virtual dispatch where `self` is NOT parameter 0
+    let src = r#"
+class Tag {
+    name: string,
+}
+
+function ty_label<T>() -> string throws never {
+    let t = reflect.Type.of<T>();
+    if (t == reflect.Type.of<int>() && (1 is T) && !("a" is T)) {
+        "int"
+    } else if (t == reflect.Type.of<string>() && ("a" is T) && !(1 is T)) {
+        "string"
+    } else if (t == reflect.Type.of<bool>() && (true is T) && !(1 is T)) {
+        "bool"
+    } else if (t == reflect.Type.of<Tag>() && (Tag { name: "x" } is T) && !(1 is T)) {
+        "Tag"
+    } else {
+        "WRONG"
+    }
+}
+
+function fwd_label<T>() -> string throws never {
+    ty_label<T>()
+}
+
+function make_fn_describer<T>() -> () -> string throws never {
+    return () -> string throws never { ty_label<T>() }
+}
+
+function reflect_elem<T>(x: T) -> reflect.Type throws never {
+    let _ = x;
+    reflect.Type.of<T>()
+}
+
+class Box2<T> {
+    value: T,
+
+    function describe(self) -> string throws never {
+        ty_label<T>()
+    }
+
+    function make_describer(self) -> () -> string throws never {
+        return () -> string throws never { ty_label<T>() }
+    }
+}
+
+interface DescribesWith {
+    function describe_with(self, extra: reflect.Type) -> string throws never
+}
+
+interface Pairable {
+    function later(n: int, x: Self) -> string throws never
+}
+
+class Tagged<T> {
+    value: T,
+
+    implements DescribesWith {
+        function describe_with(self, extra: reflect.Type) -> string throws never {
+            let before = ty_label<T>();
+            let type X = extra;
+            let _tmp = [before, before];
+            let mid = ty_label<X>();
+            let after = ty_label<T>();
+            `${before}/${mid}/${after}`
+        }
+    }
+
+    implements Pairable {
+        function later(n: int, x: Self) -> string throws never {
+            let _ = x;
+            `${n}:${ty_label<T>()}`
+        }
+    }
+}
+
+function call_later(p: Pairable, n: int) -> string throws never {
+    Pairable.later(n, p)
+}
+
+function main_test() -> string throws never {
+    // 1. Direct + forwarded generic reflection
+    let r1 = `${ty_label<int>()},${fwd_label<string>()},${fwd_label<Tag>()}`;
+
+    // 2. Class method + closures capturing fn/class T across GC pressure
+    let b_int: Box2<int> = Box2 { value: 42 };
+    let b_str: Box2<string> = Box2 { value: "hi" };
+    let c_fn = make_fn_describer<Tag>();
+    let c_cls = b_int.make_describer();
+    let i = 0;
+    while (i < 100) {
+        let _pad = [i, i + 1, i + 2];
+        i += 1;
+    }
+    let r2 = `${b_int.describe()},${b_str.describe()},${c_fn()},${c_cls()}`;
+
+    // 3. Generic function value called indirectly
+    let f_str: (string) -> reflect.Type throws never = reflect_elem;
+    let f_int: (int) -> reflect.Type throws never = reflect_elem;
+    let r3 = `${f_str("a") == reflect.Type.of<string>()},${f_int(7) == reflect.Type.of<int>()},${f_str("a") != reflect.Type.of<int>()}`;
+
+    // 4. Repeated alternating generic interface calls + `let type`
+    let items: DescribesWith[] = [Tagged<int> { value: 1 }, Tagged<string> { value: "a" }];
+    let r4 = "";
+    let k = 0;
+    while (k < 4) {
+        r4 = `${r4}${items[k % 2].describe_with(bool.type())};`;
+        k += 1;
+    }
+
+    // 5. NB-47: interface dispatch with `self` NOT at param 0
+    let p1: Pairable = Tagged<int> { value: 10 };
+    let p2: Pairable = Tagged<Tag> { value: Tag { name: "ok" } };
+    let r5 = `${call_later(p1, 7)},${call_later(p2, 9)}`;
+
+    `${r1}|${r2}|${r3}|${r4}|${r5}`
+}
+"#;
+    let out = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_GC_STRESS", "1")],
+        CompileOptions::default(),
+    );
+    assert_eq!(
+        out,
+        "int,string,Tag|int,string,Tag,int|true,true,true|int/bool/int;string/bool/string;int/bool/int;string/bool/string;|7:int,9:Tag"
+    );
+}
+
+#[test]
+fn e2e_reflect_generic_hooks_cleanup_panic_and_nested_json() {
+    // Native Cranelift E2E coverage for Wave 1-C invariants:
+    // - NB-25: `reflect.Type.of<T>()` + `x is T` inside ALL 5 runtime hooks on
+    //   a generic class (`ToString`, `ToJson`, `Equals`, `Hash`, `Cleanup`)
+    // - NB-43: `Cleanup` hook on a `baml.errors.Panic` class preserves panic tag
+    // - NB-46: nested generic `Envelope<Tag>` structural `baml.json.to` +
+    //   generic `parse<T>` wrapper (`JsonDecode` / `JsonTo` type-arg plumbing)
+    let src = r#"
+class Log {
+    entries: string[],
+}
+
+class Tag {
+    id: int,
+    note: string,
+
+    implements baml.FromJson {
+        function from_json(j: baml.json.json) -> Self throws baml.json.DecodeError {
+            Tag { id: baml.json.to<int>(j), note: "decoded" }
+        }
+    }
+}
+
+class Envelope<T> {
+    item: T,
+}
+
+function ty_tag<T>() -> string throws never {
+    let t = reflect.Type.of<T>();
+    if (t == reflect.Type.of<int>() && (1 is T) && !("a" is T)) {
+        "int"
+    } else if (t == reflect.Type.of<string>() && ("a" is T) && !(1 is T)) {
+        "string"
+    } else {
+        "WRONG"
+    }
+}
+
+class HookBox<T> {
+    id: int,
+    value: T,
+    log: Log,
+
+    implements baml.ToString {
+        function to_string(self) -> string throws never {
+            `Box<${ty_tag<T>()}>(${self.id})`
+        }
+    }
+
+    implements baml.ToJson {
+        function to_json(self) -> baml.json.json throws never {
+            { "ty": ty_tag<T>(), "id": self.id }
+        }
+    }
+
+    implements baml.ops.Equals {
+        function eq(self, other: Self) -> bool throws never {
+            self.log.entries.push(`eq:${ty_tag<T>()}`);
+            self.id == other.id && (self.value is T) && (other.value is T)
+        }
+    }
+
+    implements baml.Hash {
+        function hash(self, state: baml.hash.Hasher) -> void throws never {
+            self.log.entries.push(`hash:${ty_tag<T>()}`);
+            self.id.hash(state);
+        }
+    }
+
+    implements baml.Cleanup {
+        function cleanup(self) -> void throws never {
+            self.log.entries.push(`clean:${ty_tag<T>()}:${self.id}`);
+        }
+    }
+}
+
+class PanicResource<T> {
+    code: int,
+    log: Log,
+
+    implements baml.errors.Panic {}
+
+    implements baml.Cleanup {
+        function cleanup(self) -> void throws never {
+            let is_p = self is baml.errors.Panic;
+            self.log.entries.push(`panic_clean:${is_p}:${ty_tag<T>()}:${self.code}`);
+        }
+    }
+}
+
+function drop_hooked(log: Log) -> void throws never {
+    let a: HookBox<int> = HookBox { id: 1, value: 10, log: log };
+    let b: PanicResource<string> = PanicResource { code: 99, log: log };
+    let _ = a.id + b.code;
+}
+
+function parse_json<T>(raw: string) -> T {
+    baml.json.to<T>(baml.json.parse(raw))
+}
+
+function main_test() -> string {
+    let log = Log { entries: [] };
+
+    // 1. ToString & ToJson hooks on HookBox<int> and HookBox<string>
+    let bi: HookBox<int> = HookBox { id: 7, value: 42, log: log };
+    let bs: HookBox<string> = HookBox { id: 8, value: "hi", log: log };
+    let s_str = `${bi},${bs}`;
+    let j_str = `${baml.json.stringify(bi)},${baml.json.stringify(bs)}`;
+
+    // 2. Equals & Hash hooks via map lookup on HookBox<int>
+    let m: map<HookBox<int>, int> = {};
+    let k1: HookBox<int> = HookBox { id: 5, value: 100, log: log };
+    let k2: HookBox<int> = HookBox { id: 5, value: 200, log: log };
+    m[k1] = 555;
+    let m_hit = m[k2];
+    let eq_ok = k1 == k2;
+
+    // 3. Cleanup hooks on generic normal class (NB-25) & generic panic class (NB-43)
+    let clean_log = Log { entries: [] };
+    drop_hooked(clean_log);
+    baml.sys.collect_garbage();
+    let p = 0;
+    while (p < 40) {
+        let _pad = `gc_pad_${p}`;
+        p += 1;
+    }
+    baml.sys.collect_garbage();
+    let has_box_clean = clean_log.entries.some((e: string) -> bool { e == "clean:int:1" });
+    let has_panic_clean = clean_log.entries.some((e: string) -> bool { e == "panic_clean:true:string:99" });
+    let has_eq_int = log.entries.some((e: string) -> bool { e == "eq:int" });
+    let has_hash_int = log.entries.some((e: string) -> bool { e == "hash:int" });
+    let no_wrong = !log.entries.some((e: string) -> bool { e.includes("WRONG") })
+        && !clean_log.entries.some((e: string) -> bool { e.includes("WRONG") });
+
+    // 4. NB-46: nested generic Envelope<Tag> (with Tag's custom FromJson) direct + via generic parse_json<T>
+    let e1 = baml.json.to<Envelope<Tag>>(baml.json.parse("{\"item\":1}"));
+    let e2 = parse_json<Envelope<Tag>>("{\"item\":2}");
+
+    `${s_str}|${j_str}|${m_hit},${eq_ok},${has_eq_int},${has_hash_int}|${has_box_clean},${has_panic_clean},${no_wrong}|${e1.item.id}:${e1.item.note},${e2.item.id}:${e2.item.note}`
+}
+"#;
+    let out = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_GC_STRESS", "1")],
+        CompileOptions::default(),
+    );
+    assert_eq!(
+        out,
+        "Box<int>(7),Box<string>(8)|{\"ty\":\"int\",\"id\":7},{\"ty\":\"string\",\"id\":8}|555,true,true,true|true,true,true|1:decoded,2:decoded"
+    );
+}

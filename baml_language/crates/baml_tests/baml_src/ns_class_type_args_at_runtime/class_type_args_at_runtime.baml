@@ -190,3 +190,133 @@ test "repeated_generic_impl_calls_keep_their_type_args" {
         "int/bool/int;string/bool/string;int/bool/int;string/bool/string;int/bool/int;string/bool/string;",
     )
 }
+
+// ─── Generic class runtime hooks (ToString, ToJson, Equals, Hash, Cleanup) ───
+
+class HookLog {
+    entries: string[],
+}
+
+class HookBox<T> {
+    id: int,
+    value: T,
+    log: HookLog,
+
+    implements baml.ToString {
+        function to_string(self) -> string throws never {
+            `HookBox<${reflect.Type.of<T>().to_string()}>(${self.id})`
+        }
+    }
+
+    implements baml.ToJson {
+        function to_json(self) -> baml.json.json throws never {
+            { "ty": reflect.Type.of<T>().to_string(), "id": self.id }
+        }
+    }
+
+    implements baml.ops.Equals {
+        function eq(self, other: Self) -> bool throws never {
+            self.log.entries.push(`eq:${reflect.Type.of<T>().to_string()}`);
+            self.id == other.id && (self.value is T) && (other.value is T)
+        }
+    }
+
+    implements baml.Hash {
+        function hash(self, state: baml.hash.Hasher) -> void throws never {
+            self.log.entries.push(`hash:${reflect.Type.of<T>().to_string()}`);
+            self.id.hash(state);
+        }
+    }
+}
+
+function generic_hooks_see_class_type_args_fn() -> string {
+    let log = HookLog { entries: [] };
+    let bi: HookBox<int> = HookBox { id: 7, value: 42, log: log };
+    let bs: HookBox<string> = HookBox { id: 8, value: "hi", log: log };
+    let s = `${bi},${bs}`;
+    let j = `${baml.json.stringify(bi)},${baml.json.stringify(bs)}`;
+
+    let m: map<HookBox<int>, int> = {};
+    let k1: HookBox<int> = HookBox { id: 5, value: 100, log: log };
+    let k2: HookBox<int> = HookBox { id: 5, value: 200, log: log };
+    m[k1] = 555;
+    let m_hit = m[k2];
+    let eq_ok = k1 == k2;
+    let has_eq = log.entries.some((e: string) -> bool { e == "eq:int" });
+    let has_hash = log.entries.some((e: string) -> bool { e == "hash:int" });
+    `${s}|${j}|${m_hit},${eq_ok},${has_eq},${has_hash}`
+}
+
+test "generic_hooks_see_class_type_args" {
+    assert.equal(
+        generic_hooks_see_class_type_args_fn(),
+        "HookBox<int>(7),HookBox<string>(8)|{\"ty\":\"int\",\"id\":7},{\"ty\":\"string\",\"id\":8}|555,true,true,true",
+    )
+}
+
+// ─── Non-zero `self` parameter position on generic interface dispatch ────────
+
+interface Pairable {
+    function later(n: int, x: Self) -> string throws never
+}
+
+class LaterTagged<T> {
+    value: T,
+
+    implements Pairable {
+        function later(n: int, x: Self) -> string throws never {
+            let _ = x;
+            `${n}:${reflect.Type.of<T>().to_string()}`
+        }
+    }
+}
+
+function call_later_fn(p: Pairable, n: int) -> string throws never {
+    Pairable.later(n, p)
+}
+
+function non_first_self_generic_dispatch_fn() -> string {
+    let a: Pairable = LaterTagged<int> { value: 1 };
+    let b: Pairable = LaterTagged<string> { value: "x" };
+    `${call_later_fn(a, 7)},${call_later_fn(b, 9)}`
+}
+
+test "non_first_self_generic_dispatch" {
+    assert.equal(non_first_self_generic_dispatch_fn(), "7:int,9:string")
+}
+
+// ─── Nested generic Envelope<Tag> reflection & JSON decode ───────────────────
+
+class Tag {
+    id: int,
+    note: string,
+
+    implements baml.FromJson {
+        function from_json(j: baml.json.json) -> Self throws baml.json.DecodeError {
+            Tag { id: baml.json.to<int>(j), note: "decoded" }
+        }
+    }
+}
+
+class Envelope<T> {
+    item: T,
+}
+
+function parse_envelope<T>(raw: string) -> T {
+    baml.json.to<T>(baml.json.parse(raw))
+}
+
+function nested_generic_envelope_reflect_and_json_fn() -> string {
+    let e1 = baml.json.to<Envelope<Tag>>(baml.json.parse("{\"item\":1}"));
+    let e2 = parse_envelope<Envelope<Tag>>("{\"item\":2}");
+    let cls = reflect.Type.of<Envelope<Tag>>().as_class() ?? throw "Envelope<Tag> is a class";
+    let field_ty = cls.fields()[0].type.to_string();
+    `${e1.item.id}:${e1.item.note},${e2.item.id}:${e2.item.note}|${field_ty}`
+}
+
+test "nested_generic_envelope_reflect_and_json" {
+    assert.equal(
+        nested_generic_envelope_reflect_and_json_fn(),
+        "1:decoded,2:decoded|class_type_args_at_runtime.Tag",
+    )
+}

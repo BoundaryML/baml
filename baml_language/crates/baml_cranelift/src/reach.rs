@@ -318,6 +318,10 @@ pub(crate) struct ReachableSet {
     /// Reachable BEP-092 `rust function`s (sorted deterministically by `FuncId`).
     pub bep092_rust_fns: Vec<Bep092RustFnSpec>,
     pub bep092_rust_fn_map: FxHashMap<FuncId, usize>,
+    /// Reachable BEP-092 `rust function`s whose `FuncKey` could not be mapped
+    /// to a C symbol (e.g. an impl or interface default method); lowering turns
+    /// calls to these into a typed `UnsupportedMir` compile error (`NB-71`).
+    pub unmapped_bep092_rust_fns: FxHashSet<FuncId>,
     /// `true` iff any reachable BEP-092 `rust function` is `//rust:async`.
     pub needs_native_async: bool,
 
@@ -375,6 +379,10 @@ impl ReachableSet {
 
     pub(crate) fn raw_bytes_index(&self, bytes: &[u8]) -> usize {
         self.raw_bytes_map[bytes]
+    }
+
+    pub(crate) fn try_raw_bytes_index(&self, bytes: &[u8]) -> Option<usize> {
+        self.raw_bytes_map.get(bytes).copied()
     }
 
     pub(crate) fn type_index(&self, key: &TypeKey) -> usize {
@@ -1535,8 +1543,14 @@ impl<'a> ReachState<'a> {
         for (kind, fid) in discovered {
             match kind {
                 StructuralInterface::FromJson => {
-                    hooks.from_json = Some(fid);
-                    self.enqueue_func(fid);
+                    // Never register compiler-synthesized structural default
+                    // `FromJson` impls in `CLASS_HOOK_FROM_JSON`: `json.rs`'s
+                    // `decode_class` already decodes fields structurally with
+                    // full `child_type_args` (`NB-46`).
+                    if !self.program.func(fid).1.body.origin.is_auto_derived() {
+                        hooks.from_json = Some(fid);
+                        self.enqueue_func(fid);
+                    }
                 }
                 StructuralInterface::ToJson => {
                     hooks.to_json = Some(fid);
@@ -2363,11 +2377,14 @@ impl<'a> ReachState<'a> {
         let mut bep092_rust_fns: Vec<Bep092RustFnSpec> =
             Vec::with_capacity(self.bep092_rust_fns.len());
         let mut bep092_rust_fn_map: FxHashMap<FuncId, usize> = FxHashMap::default();
+        let mut unmapped_bep092_rust_fns: FxHashSet<FuncId> = FxHashSet::default();
         for fid in self.bep092_rust_fns {
             if let Some(spec) = resolve_bep092_rust_fn_spec(self.program, fid) {
                 let idx = bep092_rust_fns.len();
                 bep092_rust_fn_map.insert(fid, idx);
                 bep092_rust_fns.push(spec);
+            } else {
+                unmapped_bep092_rust_fns.insert(fid);
             }
         }
 
@@ -2382,6 +2399,7 @@ impl<'a> ReachState<'a> {
             top_level_funcs,
             bep092_rust_fns,
             bep092_rust_fn_map,
+            unmapped_bep092_rust_fns,
             needs_native_async: self.needs_native_async,
             trampoline_funcs,
             raw_func_values,
