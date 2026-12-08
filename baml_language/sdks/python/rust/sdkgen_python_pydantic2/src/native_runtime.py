@@ -2473,7 +2473,7 @@ class _State:
         # type, which `raise_call` and `_discard` read a thrown value against
         # (under a union the library names the member, tag 16).
         for i, fid in enumerate(self.fids):
-            r = getattr(c, f"r{i}", None)
+            r = _RESULT_DECODERS.get(i) or getattr(c, f"r{i}", None)
             if r is not None and fid >= 0:
                 try:
                     r.throws = self.throws_by_fid.get(fid)
@@ -4547,3 +4547,132 @@ def _codecs():
 
 def call_async(fi, args, opts, fqn, dec=None):
     return (_state or ensure()).call_async(fi, args, opts, fqn, dec)
+
+
+# -- functions from per-type codecs --------------------------------------------
+#
+# A generated function's stub names its types and calls the closure
+# `function_spec` builds once, at import: it does what each generated
+# argument encoder and result decoder did (load the library before reading
+# the arguments, presence bytes, defaults, a missing argument, the
+# function's name on a refusal), with the codecs of the parameters' and the
+# result's types.
+
+_RESULT_DECODERS = {}  # function index -> its result decoder (`.throws` bound at load)
+_I64_LO, _I64_HI = -9223372036854775808, 9223372036854775807
+
+
+def e_int(x, w):
+    if type(x) is not int: x = as_int(x)
+    if not _I64_LO <= x <= _I64_HI: bad_value("int", x)
+    w += _I64p(x)
+
+
+def e_float(x, w):
+    if type(x) is not float: x = as_float(x)
+    w += _F64p(x)
+
+
+def e_bool(x, w):
+    if type(x) is not bool: bad_value("bool", x)
+    w.append(1 if x else 0)
+
+
+def e_str(x, w):
+    if type(x) is not str: x = as_str(x)
+    s = x.encode(); w += _U32p(len(s)); w += s
+
+
+def e_bytes(x, w):
+    if not isinstance(x, (bytes, bytearray)): bad_value("bytes", x)
+    w += _U32p(len(x)); w += x
+
+
+def function_spec(fi, fqn, names, encoders, defaults, decoder, mode="sync"):
+    """The body of generated function `fi`: `call(args, opts)`, `args` a
+    tuple in parameter order (UNSET where omitted). Built once per function;
+    one, two and no parameters get their own loop-free encoder."""
+    ok = _codecs()._OK
+    params = tuple(zip(names, encoders, defaults))
+
+    def result(data):
+        return decoder(data, 0)[0]
+
+    _RESULT_DECODERS[fi] = result
+
+    def absent(w, name, dflt):
+        if dflt:
+            w.append(0)
+        else:
+            missing_argument(fqn, name)
+
+    n = len(params)
+    if n == 0:
+        def encode(args):
+            if not ok[fi]: prepare(fi, fqn)
+            return b""
+    elif n == 1:
+        (n0, e0, f0), = params
+        def encode(args):
+            if not ok[fi]: prepare(fi, fqn)
+            w = bytearray()
+            try:
+                x = args[0]
+                if x is UNSET: absent(w, n0, f0)
+                else:
+                    w.append(1); e0(x, w)
+            except ArgError as e:
+                _drop_pending()
+                raise bad_argument(fqn, e) from None
+            except BaseException:
+                _drop_pending()
+                raise
+            return bytes(w)
+    elif n == 2:
+        (n0, e0, f0), (n1, e1, f1) = params
+        def encode(args):
+            if not ok[fi]: prepare(fi, fqn)
+            w = bytearray()
+            try:
+                x, y = args
+                if x is UNSET: absent(w, n0, f0)
+                else:
+                    w.append(1); e0(x, w)
+                if y is UNSET: absent(w, n1, f1)
+                else:
+                    w.append(1); e1(y, w)
+            except ArgError as e:
+                _drop_pending()
+                raise bad_argument(fqn, e) from None
+            except BaseException:
+                _drop_pending()
+                raise
+            return bytes(w)
+    else:
+        def encode(args):
+            if not ok[fi]: prepare(fi, fqn)
+            w = bytearray()
+            try:
+                for (name, enc, dflt), x in zip(params, args):
+                    if x is UNSET: absent(w, name, dflt)
+                    else:
+                        w.append(1); enc(x, w)
+            except ArgError as e:
+                _drop_pending()
+                raise bad_argument(fqn, e) from None
+            except BaseException:
+                _drop_pending()
+                raise
+            return bytes(w)
+
+    if mode == "async":
+        async def call(args, opts):
+            opts = start(opts)
+            return await (_state or ensure()).call_async(fi, encode(args), opts, fqn, result)
+    else:
+        def call(args, opts):
+            opts = start(opts)
+            return (_state or ensure()).call_sync(fi, encode(args), opts, fqn, result)
+    call.encode = encode
+    call.result = result
+    return call
