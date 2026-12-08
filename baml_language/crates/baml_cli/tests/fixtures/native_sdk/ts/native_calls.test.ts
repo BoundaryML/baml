@@ -909,3 +909,34 @@ describe("projections", () => {
     expect(await s.take_any(new s.CountSource({ n: 4 }))).toBe(4);
   });
 });
+
+describe("recursive aliases", () => {
+  it("cross at every depth", async () => {
+    const deep: any = [1, [2, [3, [4]]], []];
+    expect(s.echo_rec_sync(deep)).toEqual(deep);
+    expect(s.echo_rec_sync(5)).toBe(5);
+    // BAML reads the value at every depth, and builds one.
+    expect(s.sum_rec_sync(deep)).toBe(10);
+    expect(s.nest_rec_sync(3)).toEqual([[[3]]]);
+    expect(s.sum_rec_sync(s.nest_rec_sync(4))).toBe(4);
+    // A class among the members, at any depth.
+    const r: any = [1, new s.Win({ code: 2 }), [new s.Win({ code: 3 }), [4]]];
+    expect(s.echo_result_sync(r)).toEqual(r);
+    expect(s.echo_result_sync(new s.Win({ code: 7 }))).toEqual(new s.Win({ code: 7 }));
+    // Mutual recursion: a MutualA list holds MutualB values, and back.
+    const m: any = ["a", [1, ["b", [2]]]];
+    expect(s.echo_mutual_sync(m)).toEqual(m);
+    // As class fields, in a list and in a map.
+    const h = new s.RecHolder({ rec: [1, [2]], many: [3, [4, [5]]], named: { x: [new s.Win({ code: 1 }), 2], y: 3 }, mutual: ["a", [1]] } as any);
+    expect(s.echo_holder_sync(h)).toEqual(h);
+    expect(await s.echo_holder(h)).toEqual(h);
+  });
+
+  it("refuses what it does not take", () => {
+    // At the top: the SDK's own check; at an inner reference: the value
+    // crosses self-described and the library checks it against the alias.
+    expect(() => s.echo_rec_sync("x" as any)).toThrow(/invalid argument: xs: .* is not a member of int \| list\(unknown\)/);
+    expect(() => s.echo_rec_sync([1, ["x"]] as any)).toThrow();
+    expect(() => s.echo_mutual_sync([1, [2]] as any)).toThrow();
+  });
+});
