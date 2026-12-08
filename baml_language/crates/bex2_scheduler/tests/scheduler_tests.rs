@@ -1169,8 +1169,7 @@ fn nb60_indexed_timer_heap_and_scheduler_cancel_timer() {
 /// and immediately wakes an idle `OSWorker` when `!is_poller_parked()` and waiters exist.
 #[test]
 fn nb50_sysmon_poller_claim_wakes_idle_worker_zero_latency() {
-    use std::ffi::c_void;
-    use std::sync::atomic::AtomicUsize;
+    use std::{ffi::c_void, sync::atomic::AtomicUsize};
 
     use bex2_scheduler::{IoPollerOps, IoWakeCallbackFn};
 

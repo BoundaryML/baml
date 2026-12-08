@@ -90,9 +90,10 @@ pub use stack::{
     task_stack_usable_bytes,
 };
 pub use switch::{
-    baml_rt_async_await, baml_rt_await_any, baml_rt_await_slow, baml_rt_io_wait, baml_rt_net_wait,
-    baml_rt_semaphore_wait_permit, baml_rt_sleep, baml_rt_spawn_plan, baml_rt_sync_atomic_wait,
-    baml_rt_task_boot_trampoline, baml_rt_yield, enter_task, return_to_scheduler,
+    baml_rt_async_await, baml_rt_await_any, baml_rt_await_slow, baml_rt_collect_garbage,
+    baml_rt_io_wait, baml_rt_net_wait, baml_rt_semaphore_wait_permit, baml_rt_sleep,
+    baml_rt_spawn_plan, baml_rt_sync_atomic_wait, baml_rt_task_boot_trampoline, baml_rt_yield,
+    bex2_finalizer_loop_trampoline, enter_task, return_to_scheduler,
 };
 pub use sync::{
     AtomicLockTable, AtomicWaitTicket, CANCEL_INLINE_MAX, CANCEL_SHARD_COUNT, CancelNode,
@@ -104,11 +105,12 @@ pub use task::{
     ActiveWait, BexTask, BexTaskHandle, BexTaskSlab, LOCAL_TASK_CACHE_BATCH, LOCAL_TASK_CACHE_CAP,
     MAX_TASK_SLAB_CHUNKS, NET_WAIT_CLOSED, NET_WAIT_READY, NET_WAIT_TIMED_OUT, NativeFutureHandle,
     NativeFutureTask, PARK_OP_ASYNC_AWAIT, PARK_OP_ATOMIC_WAIT, PARK_OP_AWAIT_ANY,
-    PARK_OP_AWAIT_SLOW, PARK_OP_COMPLETE, PARK_OP_IO_WAIT, PARK_OP_NET_WAIT, PARK_OP_NONE,
-    PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP, PARK_OP_SPAWN_PLAN, PARK_OP_SPAWN_SIMPLE, PARK_OP_YIELD,
-    RUN_ITEM_TAG_NATIVE_FUTURE, RunItem, SWITCH_FRAME_SIZE, SwitchFrame, TASK_DEAD, TASK_FREE,
-    TASK_NOTIFIED, TASK_PARKED, TASK_PARKING, TASK_RUNNABLE, TASK_RUNNING, TASKS_PER_SLAB, TaskRef,
-    pack_state_gen, pack_task_handle, unpack_state_gen, unpack_task_handle,
+    PARK_OP_AWAIT_SLOW, PARK_OP_COLLECT_GARBAGE, PARK_OP_COMPLETE, PARK_OP_FINALIZER_NEXT,
+    PARK_OP_IO_WAIT, PARK_OP_NET_WAIT, PARK_OP_NONE, PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP,
+    PARK_OP_SPAWN_PLAN, PARK_OP_SPAWN_SIMPLE, PARK_OP_YIELD, RUN_ITEM_TAG_NATIVE_FUTURE, RunItem,
+    SWITCH_FRAME_SIZE, SwitchFrame, TASK_DEAD, TASK_FREE, TASK_NOTIFIED, TASK_PARKED, TASK_PARKING,
+    TASK_RUNNABLE, TASK_RUNNING, TASKS_PER_SLAB, TaskRef, pack_state_gen, pack_task_handle,
+    unpack_state_gen, unpack_task_handle,
 };
 
 #[inline]

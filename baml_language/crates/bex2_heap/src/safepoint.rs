@@ -26,16 +26,16 @@ use bex2_heap_types::{
 
 use crate::{
     collector::{
-        CleanupInstance, CollectOutcome, ExtraRootVisitorFn, GcMode, MutatorRootSet, RootVisitor,
-        StopTheWorldRoots, collect_stop_the_world_with_mode,
+        CollectOutcome, ExtraRootVisitorFn, GcMode, MutatorRootSet, RootVisitor, StopTheWorldRoots,
+        collect_stop_the_world_with_mode,
     },
     heap::{Heap, compute_tlab_size, is_droppable_layout, is_noscan_layout},
     large_object_space::LARGE_OBJECT_THRESHOLD,
     layout::{
         VALUE_ALIGN, array_storage_alloc_size, bigint_alloc_size, bound_method_alloc_size,
         checked_align_up_16, closure_alloc_size, host_closure_alloc_size, instance_alloc_size,
-        instance_to_value, map_entries_alloc_size, map_index_alloc_size, prefix_mut,
-        realized_function_alloc_size, rust_instance_alloc_size, thin_from_raw, tuple_alloc_size,
+        map_entries_alloc_size, map_index_alloc_size, prefix_mut, realized_function_alloc_size,
+        rust_instance_alloc_size, thin_from_raw, tuple_alloc_size,
     },
     proofs::{NoGc, StwGuard},
     sentinels::Sentinels,
@@ -87,38 +87,23 @@ pub struct GcStats {
 /// Optional callback invoked **after** resuming the world from Stop-The-World GC.
 pub type OnGcCompleteHook = fn(start_ticks: u64, end_ticks: u64, stats: GcStats);
 
-/// Extension state embedded inline at offset `+32` of [`Mutator<Ext>`]
+/// Lock-free, zero-allocation post-STW notification invoked when GC revives
+/// one or more `baml.Cleanup` instances into [`Heap::finalizer_queue`].
+pub type OnFinalizersEnqueuedFn = fn(*const c_void);
+
+/// Extension state embedded inline at offset `+48` of [`Mutator<Ext>`]
 /// immediately after [`MutatorHeader`].
 ///
 /// Runtime and scheduler layers store fixed `#[repr(C)]` per-worker fields
 /// (globals cache, exception slots, active task pointer, scheduler SP, etc.)
-/// inside `Ext` so compiled code accesses both GC fast-path fields (`+0..+32`)
-/// and runtime fields (`+32..`) off one pinned register with zero indirection.
+/// inside `Ext` so compiled code accesses both GC fast-path fields (`+0..+48`)
+/// and runtime fields (`+48..`) off one pinned register with zero indirection.
 pub trait MutatorExt: Send {
     /// Traces any GC-managed [`Value`] or heap-pointer fields stored inside `self`.
     fn visit_roots(&mut self, _visitor: &mut dyn RootVisitor) {}
-
-    /// Returns `true` when this mutator is the final owner of the runtime and
-    /// remaining live cleanup instances should be finalized before teardown.
-    fn should_finalize_on_drop(&self) -> bool {
-        false
-    }
 }
 
 impl MutatorExt for () {}
-
-/// Optional callback invoked post-STW for each revived cleanup-registered
-/// [`InstanceObject`] (`cleanup_method_index` is from `ClassObject::cleanup`).
-///
-/// `mutator_raw` is the invoking `*mut Mutator<Ext>` cast to `*mut c_void`.
-/// While this callback runs, all remaining queued cleanup instances remain rooted
-/// on the invoking [`Mutator`], so nested GCs inside a cleanup method safely
-/// relocate subsequent instances.
-pub type CleanupCallback = unsafe fn(
-    mutator_raw: *mut c_void,
-    instance: ThinPtr<InstanceObject>,
-    cleanup_method_index: u32,
-);
 
 /// Result of [`Mutator::collect`].
 #[derive(Debug, Default)]
@@ -128,9 +113,6 @@ pub struct CollectReport {
     pub ran_collection: bool,
     /// Collection statistics (zeroed when `ran_collection == false`).
     pub stats: GcStats,
-    /// Revived cleanup instances when no [`CleanupCallback`] is installed on the
-    /// [`SafepointCoordinator`]. Empty when a callback consumed them.
-    pub cleanup_instances: Vec<CleanupInstance>,
 }
 
 /// Minimal 48-byte `#[repr(C, align(16))]` GC fast-path prefix embedded at
@@ -203,7 +185,7 @@ struct StwState {
     stack_maps: StackMaps,
     extra_visitors: Vec<(ExtraRootVisitorFn, usize)>,
     on_gc_complete: Option<OnGcCompleteHook>,
-    cleanup_callback: Option<CleanupCallback>,
+    on_finalizers_enqueued: Option<(OnFinalizersEnqueuedFn, usize)>,
 }
 
 /// Coordinates Stop-The-World GC safepoint handshakes across all active [`Mutator`]s.
@@ -245,7 +227,7 @@ impl SafepointCoordinator {
                 stack_maps,
                 extra_visitors: Vec::new(),
                 on_gc_complete: None,
-                cleanup_callback: None,
+                on_finalizers_enqueued: None,
             }),
             all_stopped_cv: Condvar::new(),
             stw_done_cv: Condvar::new(),
@@ -276,18 +258,34 @@ impl SafepointCoordinator {
         guard.on_gc_complete = hook;
     }
 
-    /// Installs an optional post-STW cleanup callback for revived `InstanceObject`s.
-    pub fn set_cleanup_callback(&self, cb: Option<CleanupCallback>) {
+    /// Registers (or clears) the lock-free post-STW notification invoked when GC
+    /// pushes revived cleanup instances onto [`Heap::finalizer_queue`].
+    ///
+    /// # Safety
+    /// `context` must remain valid until cleared via [`Self::clear_on_finalizers_enqueued`]
+    /// or `set_on_finalizers_enqueued(None)`.
+    pub unsafe fn set_on_finalizers_enqueued(
+        &self,
+        hook: Option<(OnFinalizersEnqueuedFn, *const c_void)>,
+    ) {
         let mut guard = self.state_lock.lock().unwrap();
         while guard.active {
             guard = self.stw_done_cv.wait(guard).unwrap();
         }
-        guard.cleanup_callback = cb;
+        guard.on_finalizers_enqueued = hook.map(|(f, ctx)| (f, ctx as usize));
     }
 
-    /// Returns the currently installed post-STW cleanup callback, if any.
-    pub fn cleanup_callback(&self) -> Option<CleanupCallback> {
-        self.state_lock.lock().unwrap().cleanup_callback
+    /// Clears the post-STW finalizer notification if it currently matches `context`.
+    pub fn clear_on_finalizers_enqueued(&self, context: *const c_void) {
+        let mut guard = self.state_lock.lock().unwrap();
+        while guard.active {
+            guard = self.stw_done_cv.wait(guard).unwrap();
+        }
+        if let Some((_, ctx)) = guard.on_finalizers_enqueued
+            && ctx == context as usize
+        {
+            guard.on_finalizers_enqueued = None;
+        }
     }
 
     /// Replaces all extra root visitors with an optional single visitor.
@@ -601,7 +599,7 @@ impl SafepointCoordinator {
         u64,
         u64,
         Option<OnGcCompleteHook>,
-        Option<CleanupCallback>,
+        Option<(OnFinalizersEnqueuedFn, usize)>,
     )> {
         let initiator_id = initiator.cast::<u8>();
         let mut guard = self.state_lock.lock().unwrap();
@@ -746,11 +744,15 @@ impl SafepointCoordinator {
             dirty_cards_scanned: outcome.dirty_cards_scanned,
             defrag_blocks_evacuated: outcome.defrag_blocks_evacuated,
             freed_droppable_count: outcome.freed_droppable_count(),
-            revived_cleanup_count: outcome.cleanup_instances.len(),
+            revived_cleanup_count: outcome.revived_cleanup_count,
             pause_ns: outcome.pause_ns,
         };
         let hook = guard.on_gc_complete;
-        let cleanup_cb = guard.cleanup_callback;
+        let finalizers_hook = if outcome.revived_cleanup_count > 0 {
+            guard.on_finalizers_enqueued
+        } else {
+            None
+        };
         let end_ticks = monotonic_ticks();
 
         // 5. Mark the STW epoch finished BEFORE releasing `STW_HOLD` on pinned
@@ -777,7 +779,14 @@ impl SafepointCoordinator {
         self.stw_done_cv.notify_all();
         drop(guard);
 
-        Some((outcome, stats, start_ticks, end_ticks, hook, cleanup_cb))
+        Some((
+            outcome,
+            stats,
+            start_ticks,
+            end_ticks,
+            hook,
+            finalizers_hook,
+        ))
     }
 }
 
@@ -1184,28 +1193,17 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         let heap = Arc::clone(&self.heap);
         let sp = Arc::clone(&self.safepoint);
         let self_ptr = ptr::from_mut(self);
-        let Some((mut outcome, stats, start_ticks, end_ticks, hook, cleanup_cb)) =
+        let Some((mut outcome, stats, start_ticks, end_ticks, hook, finalizers_hook)) =
             sp.request_stop_the_world(&heap, self_ptr, needed, mode)
         else {
             return CollectReport::default();
         };
 
-        // Root all revived cleanup instances immediately BEFORE entering native
-        // for post-STW entombing, so even if a peer triggers a concurrent GC
-        // while we entomb `old_space`, every revived cleanup instance stays live
-        // and receives its relocated `to_space` pointer.
-        let mark = self.root_mark();
-        let mut rooted_cleanups: Vec<(usize, u32)> =
-            Vec::with_capacity(outcome.cleanup_instances.len());
-        for ci in outcome.cleanup_instances.drain(..) {
-            let val = unsafe { instance_to_value(ci.instance) };
-            let r_idx = self.push_root(val);
-            rooted_cleanups.push((r_idx, ci.cleanup_method_index));
-        }
-
         // Run uniform post-STW `Mut::entomb()` on all unreachable droppable
         // objects (and emit any `BAML_GC_STATS=1` line) inside `in_native` so
         // slow native drops or stderr locking never block or deadlock peer STWs.
+        // Revived cleanup instances are already safely rooted inside
+        // `heap.finalizer_queue` (walked by `walk_all_roots` on every GC pass).
         if !outcome.pending_entombs.is_empty() || outcome.stats_line.is_some() {
             let heap_ref = Arc::clone(&self.heap);
             self.in_native(|| {
@@ -1214,34 +1212,11 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             });
         }
 
-        // Either invoke the registered cleanup callback (with remaining instances
-        // rooted across nested GCs!) or return the relocated revived instances.
-        let remaining_cleanups = if let Some(cb) = cleanup_cb {
-            for (r_idx, method_idx) in rooted_cleanups {
-                let obj = self
-                    .get_root(r_idx)
-                    .as_ptr()
-                    .expect("rooted cleanup instance must be an object");
-                let inst_ptr = unsafe { obj.cast::<InstanceObject>() };
-                unsafe { cb(ptr::from_mut(self).cast::<c_void>(), inst_ptr, method_idx) };
-            }
-            Vec::new()
-        } else {
-            rooted_cleanups
-                .into_iter()
-                .map(|(r_idx, method_idx)| {
-                    let obj = self
-                        .get_root(r_idx)
-                        .as_ptr()
-                        .expect("rooted cleanup instance must be an object");
-                    CleanupInstance {
-                        instance: unsafe { obj.cast::<InstanceObject>() },
-                        cleanup_method_index: method_idx,
-                    }
-                })
-                .collect()
-        };
-        self.pop_roots_to(mark);
+        // Notify the scheduler's `runfinq` task lock-free (zero BAML code ever
+        // executes on the mutator stack during allocation or GC!).
+        if let Some((notify, ctx)) = finalizers_hook {
+            notify(ctx as *const c_void);
+        }
 
         if let Some(on_complete) = hook {
             on_complete(start_ticks, end_ticks, stats);
@@ -1250,7 +1225,6 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         CollectReport {
             ran_collection: true,
             stats,
-            cleanup_instances: remaining_cleanups,
         }
     }
 
@@ -2343,29 +2317,6 @@ impl<Ext: MutatorExt> Mutator<Ext> {
 
 impl<Ext: MutatorExt> Drop for Mutator<Ext> {
     fn drop(&mut self) {
-        if self.ext.should_finalize_on_drop()
-            && let Some(cb) = self.safepoint.cleanup_callback()
-        {
-            let remaining = self.heap.drain_cleanup_instances();
-            if !remaining.is_empty() {
-                let mark = self.root_mark();
-                let mut rooted: Vec<(usize, u32)> = Vec::with_capacity(remaining.len());
-                for ci in remaining {
-                    let val = unsafe { instance_to_value(ci.instance) };
-                    let r_idx = self.push_root(val);
-                    rooted.push((r_idx, ci.cleanup_method_index));
-                }
-                for (r_idx, method_idx) in rooted {
-                    let obj = self
-                        .get_root(r_idx)
-                        .as_ptr()
-                        .expect("rooted cleanup instance must be an object");
-                    let inst_ptr = unsafe { obj.cast::<InstanceObject>() };
-                    unsafe { cb(ptr::from_mut(self).cast::<c_void>(), inst_ptr, method_idx) };
-                }
-                self.pop_roots_to(mark);
-            }
-        }
         let identity = ptr::from_mut(self).cast::<u8>();
         self.safepoint.unregister_mutator(
             identity,

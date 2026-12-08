@@ -23,13 +23,14 @@ use std::{
 use bex2_abi::OSWorkerHeader;
 use bex2_abi::{
     FUTURE_PENDING, OSWorker, ProgramInitFn, RtPanic, Runtime, TrampolineFn, WellKnownClass,
-    array_storage_data_ptr, instance_slots_ptr, value_as_raw_ptr, value_layout,
+    array_storage_data_ptr, instance_slots_ptr, lookup_class_cleanup, value_as_raw_ptr,
+    value_layout,
 };
-use bex2_heap::{OnGcCompleteHook, RootVisitor};
+use bex2_heap::{OnGcCompleteHook, RootVisitor, instance_to_value};
 use bex2_heap_types::{
     ArrayObject, BigIntObject, BoundMethodObject, ClosureObject, FUTURE_CANCELLED, FUTURE_ERROR,
-    FUTURE_READY, FutureObject, InstanceObject, ObjectLayout, RawFunctionObject,
-    RealizedFunctionObject, RustInstanceObject, Value,
+    FUTURE_READY, FutureObject, InstanceObject, Object, ObjectHeaderFlags, ObjectLayout,
+    RawFunctionObject, RealizedFunctionObject, RustInstanceObject, Value,
 };
 
 #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
@@ -50,7 +51,7 @@ use crate::{
     },
     pkg_init::{PackageInitTable, RustTaskTrampolineFn},
     stack::{BexStackArenaPool, BexTaskStack, LOCAL_STACK_CACHE_CAP, task_stack_usable_bytes},
-    switch::{baml_rt_task_boot_trampoline, enter_task},
+    switch::{baml_rt_task_boot_trampoline, bex2_finalizer_loop_trampoline, enter_task},
     sync::{
         AtomicLockTable, AtomicWaitTicket, CancelNode, CancelTokenInner, PermitHandle, PermitHold,
         SemaphoreCoordinator, SemaphoreInner, snapshot_array_len_and_storage,
@@ -59,10 +60,10 @@ use crate::{
     task::{
         ActiveWait, BexTask, BexTaskSlab, LOCAL_TASK_CACHE_CAP, NET_WAIT_CLOSED, NET_WAIT_READY,
         NET_WAIT_TIMED_OUT, NativeFutureHandle, NativeFutureTask, PARK_OP_ASYNC_AWAIT,
-        PARK_OP_ATOMIC_WAIT, PARK_OP_AWAIT_ANY, PARK_OP_AWAIT_SLOW, PARK_OP_COMPLETE,
-        PARK_OP_IO_WAIT, PARK_OP_NET_WAIT, PARK_OP_NONE, PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP,
-        PARK_OP_YIELD, RunItem, TASK_DEAD, TASK_NOTIFIED, TASK_PARKED, TASK_PARKING, TASK_RUNNABLE,
-        TASK_RUNNING, pack_state_gen, unpack_task_handle,
+        PARK_OP_ATOMIC_WAIT, PARK_OP_AWAIT_ANY, PARK_OP_AWAIT_SLOW, PARK_OP_COLLECT_GARBAGE,
+        PARK_OP_COMPLETE, PARK_OP_FINALIZER_NEXT, PARK_OP_IO_WAIT, PARK_OP_NET_WAIT, PARK_OP_NONE,
+        PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP, PARK_OP_YIELD, RunItem, TASK_DEAD, TASK_NOTIFIED,
+        TASK_PARKED, TASK_PARKING, TASK_RUNNABLE, TASK_RUNNING, pack_state_gen, unpack_task_handle,
     },
 };
 
@@ -87,6 +88,69 @@ const NETPOLL_WORKER_INTERVAL_NS: u64 = 1_000_000;
 const NETPOLL_SYSMON_INTERVAL_NS: u64 = 2_000_000;
 /// Bit set on `WorkerSlot::preempt_guard` when an `OSWorker` is tearing down its loop.
 const PREEMPT_EXITING: usize = 1usize << (usize::BITS - 1);
+/// Default bounded timeout for draining `baml.Cleanup` finalizers on shutdown (`NB-49`).
+const DEFAULT_FINALIZER_SHUTDOWN_TIMEOUT_MS: u64 = 5_000;
+
+fn finalizer_shutdown_timeout() -> Duration {
+    let ms = std::env::var("BAML_FINALIZER_SHUTDOWN_TIMEOUT_MS")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(DEFAULT_FINALIZER_SHUTDOWN_TIMEOUT_MS);
+    Duration::from_millis(ms)
+}
+
+/// Forces at least one complete Major GC cycle after entry, retrying if a peer
+/// concurrently won the STW race with a Minor GC.
+fn force_major_gc(worker: &mut OSWorker) {
+    let heap = Arc::clone(worker.heap());
+    let before_major = heap.major_collections();
+    loop {
+        let report = worker.collect_major(0);
+        if (report.ran_collection && report.stats.is_major)
+            || heap.major_collections() > before_major
+        {
+            break;
+        }
+    }
+}
+
+struct FinalizerEpochWaiter {
+    target_epoch: u64,
+    task: *mut BexTask,
+    expected_gen: u32,
+}
+
+// SAFETY: `task` is a non-moving `BexTaskSlab` pointer validated by `expected_gen`.
+unsafe impl Send for FinalizerEpochWaiter {}
+
+struct FinalizerState {
+    /// Lazily allocated single persistent `runfinq` task (`null` until first finalizer).
+    task: AtomicPtr<BexTask>,
+    /// Serializes one-time lazy allocation of `task`.
+    init_lock: Mutex<()>,
+    /// `true` ONLY while `runfinq` is parking/parked on `ActiveWait::FinalizerQueue`,
+    /// preventing spurious wakeups while `runfinq` is suspended inside a `cleanup()` body.
+    parked_on_queue: AtomicBool,
+    /// Tasks parked in `baml.sys.collect_garbage()` waiting for `completed_epoch >= target_epoch`.
+    waiters: Mutex<Vec<FinalizerEpochWaiter>>,
+    /// Shutdown drain target epoch (`0` when no shutdown drain is active).
+    drain_target_epoch: AtomicU64,
+    /// Shutdown drain deadline in monotonic ns (`u64::MAX` when no shutdown drain is active).
+    drain_deadline_ns: AtomicU64,
+}
+
+impl FinalizerState {
+    fn new() -> Self {
+        Self {
+            task: AtomicPtr::new(ptr::null_mut()),
+            init_lock: Mutex::new(()),
+            parked_on_queue: AtomicBool::new(false),
+            waiters: Mutex::new(Vec::new()),
+            drain_target_epoch: AtomicU64::new(0),
+            drain_deadline_ns: AtomicU64::new(u64::MAX),
+        }
+    }
+}
 
 // ============================================================================
 // Null-Default Capability Plugin VTables (IoPollerOps, NetWaitOps, NativeAsyncOps)
@@ -644,6 +708,7 @@ pub struct BexScheduler {
 
     root_done: AtomicBool,
     shutdown: AtomicBool,
+    finalizers: FinalizerState,
     telemetry_hooks: Mutex<TelemetryHooks>,
     has_telemetry_hooks: AtomicBool,
 }
@@ -678,6 +743,16 @@ fn detect_migrate_stress() -> bool {
     std::env::var("BAML_MIGRATE_STRESS")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false)
+}
+
+/// Lock-free post-STW notification registered on `Runtime.safepoint` to wake `runfinq`.
+fn on_finalizers_enqueued_cb(context: *const c_void) {
+    if context.is_null() {
+        return;
+    }
+    // SAFETY: Registered by `BexScheduler::with_worker_count` and cleared in `detach`/`Drop`.
+    let scheduler = unsafe { &*context.cast::<BexScheduler>() };
+    scheduler.wake_finalizer_task();
 }
 
 /// Stop-The-World GC `ExtraRootVisitorFn` registered on `Runtime.safepoint`.
@@ -797,6 +872,7 @@ impl BexScheduler {
             preempt_mon_cv: Condvar::new(),
             root_done: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
+            finalizers: FinalizerState::new(),
             telemetry_hooks: Mutex::new(TelemetryHooks::default()),
             has_telemetry_hooks: AtomicBool::new(false),
         });
@@ -805,12 +881,16 @@ impl BexScheduler {
         let _ = sched.self_weak.set(Arc::downgrade(&sched));
         sched.wake_gate.bind(Arc::as_ptr(&sched));
         sched.runtime.scheduler.store(raw_ptr, Ordering::Release);
-        // SAFETY: `raw_ptr` stays valid until `detach()` or `Drop` removes the visitor.
+        // SAFETY: `raw_ptr` stays valid until `detach()` or `Drop` removes the hooks.
         unsafe {
             sched
                 .runtime
                 .safepoint
                 .add_extra_root_visitor(visit_scheduler_roots, raw_ptr.cast_const());
+            sched.runtime.safepoint.set_on_finalizers_enqueued(Some((
+                on_finalizers_enqueued_cb,
+                raw_ptr.cast_const(),
+            )));
         }
         sched
     }
@@ -1145,15 +1225,22 @@ impl BexScheduler {
             }
             drop(stop_guard);
 
-            if self.shutdown.load(Ordering::Acquire) {
-                // During shutdown, proactively preempt every still-running worker slot
-                // so CPU-bound loops yield and exit `worker_loop` immediately!
+            let drain_timed_out = {
+                let d = self.finalizers.drain_deadline_ns.load(Ordering::Acquire);
+                d != u64::MAX && monotonic_now_ns() >= d
+            };
+            if self.shutdown.load(Ordering::Acquire) || drain_timed_out {
+                // During shutdown or drain timeout, proactively preempt every still-running
+                // worker slot so CPU-bound loops yield and exit `worker_loop` promptly!
                 for slot in 0..self.max_workers {
                     if self.workers[slot].run_start_ns.load(Ordering::Acquire) != 0 {
                         self.request_preempt_slot(slot);
                     }
                 }
-            } else if !self.root_done.load(Ordering::Acquire) {
+                if drain_timed_out {
+                    self.wake_all_workers();
+                }
+            } else if !self.is_stopping(true) {
                 // Go `sysmon`-style background netpoll: if all `OSWorker`s are 100%
                 // CPU-busy and nobody polled `BexNetPoller` for >= 2 ms, drain ready
                 // sockets into the FIFO global queue BEFORE checking preemption so
@@ -1608,9 +1695,109 @@ impl BexScheduler {
         self.preempt_mon_started.store(false, Ordering::Release);
     }
 
-    /// Detaches this [`BexScheduler`] from `Runtime` (unregistering its GC root visitor).
+    /// Wakes (or lazily spawns) the single persistent `runfinq` finalizer task.
+    ///
+    /// Fast path is lock-free and zero-allocation: ONLY calls `wake_task(runfinq, gen)`
+    /// when `parked_on_queue.swap(false, SeqCst)` was `true`, preventing spurious wakeups
+    /// while `runfinq` is suspended inside a `cleanup()` body.
+    pub fn wake_finalizer_task(&self) {
+        if !self.shutdown.load(Ordering::Acquire) {
+            self.ensure_workers_started();
+        }
+        let mut runfinq = self.finalizers.task.load(Ordering::Acquire);
+        if runfinq.is_null() {
+            let guard = self.finalizers.init_lock.lock().unwrap();
+            runfinq = self.finalizers.task.load(Ordering::Acquire);
+            if runfinq.is_null() {
+                let task = self.tasks.allocate();
+                let stack = self.stacks.acquire_task_stack();
+                // SAFETY: `task` was exclusively allocated above and not yet published.
+                unsafe {
+                    (*task).is_finalizer = true;
+                    (*task).in_finalizer_scope = true;
+                    (*task).has_started = true;
+                    (*task).init_stack(stack, bex2_finalizer_loop_trampoline as *const () as usize);
+                }
+                self.finalizers.task.store(task, Ordering::Release);
+                drop(guard);
+                self.wake_run_item(RunItem::from_bex_task(task));
+                return;
+            }
+        }
+        if self
+            .finalizers
+            .parked_on_queue
+            .swap(false, Ordering::SeqCst)
+        {
+            // SAFETY: `runfinq` is a non-moving slab entry valid for scheduler lifetime.
+            let task_gen = unsafe { (*runfinq).generation(Ordering::Acquire) };
+            self.wake_task(runfinq, task_gen);
+        }
+    }
+
+    /// Drains queued finalizers up to `target_epoch` on the live scheduler, bounded by `timeout`.
+    ///
+    /// Returns `true` if `completed_epoch >= target_epoch`, or `false` if `timeout` elapsed.
+    pub fn drain_finalizers_until(
+        self: &Arc<Self>,
+        worker: &mut OSWorker,
+        target_epoch: u64,
+        timeout: Duration,
+    ) -> bool {
+        let fq = self.runtime.heap.finalizer_queue();
+        if target_epoch == 0 || fq.completed_epoch() >= target_epoch {
+            return true;
+        }
+        let timeout_ns = u64::try_from(timeout.as_nanos()).unwrap_or(u64::MAX);
+        let deadline_ns = monotonic_now_ns().saturating_add(timeout_ns);
+
+        self.shutdown.store(false, Ordering::Release);
+        self.finalizers
+            .drain_deadline_ns
+            .store(deadline_ns, Ordering::Release);
+        self.finalizers
+            .drain_target_epoch
+            .store(target_epoch, Ordering::SeqCst);
+
+        self.wake_finalizer_task();
+        if !self.is_stopping(true) {
+            self.worker_loop(0, worker, true);
+        }
+
+        self.finalizers
+            .drain_target_epoch
+            .store(0, Ordering::SeqCst);
+        self.finalizers
+            .drain_deadline_ns
+            .store(u64::MAX, Ordering::Release);
+
+        fq.completed_epoch() >= target_epoch
+    }
+
+    /// Forces a final Major GC, enqueues all remaining non-`CLEANED_UP` instances for
+    /// process teardown, drains them on the live scheduler within one bounded shutdown
+    /// timeout (`NB-49`), and always shuts down background workers cleanly.
+    pub fn drain_all_finalizers_for_exit(self: &Arc<Self>, worker: &mut OSWorker) {
+        if self.runtime.heap.has_cleanup_activity() {
+            force_major_gc(worker);
+            let target = self
+                .runtime
+                .heap
+                .enqueue_all_remaining_cleanups_for_shutdown();
+            if target > self.runtime.heap.finalizer_queue().completed_epoch() {
+                let _ = self.drain_finalizers_until(worker, target, finalizer_shutdown_timeout());
+            }
+        }
+        self.shutdown_background_workers(worker);
+    }
+
+    /// Detaches this [`BexScheduler`] from `Runtime` (unregistering its GC root visitor
+    /// and finalizer wake hook).
     pub fn detach(&self) {
         let self_ptr = ptr::from_ref(self).cast::<c_void>();
+        self.runtime
+            .safepoint
+            .clear_on_finalizers_enqueued(self_ptr);
         self.runtime
             .safepoint
             .remove_extra_root_visitor(visit_scheduler_roots, self_ptr);
@@ -1644,11 +1831,7 @@ impl BexScheduler {
         let mut is_searching = false;
 
         loop {
-            if is_main {
-                if self.root_done.load(Ordering::Acquire) {
-                    break;
-                }
-            } else if self.shutdown.load(Ordering::Acquire) {
+            if self.is_stopping(is_main) {
                 break;
             }
 
@@ -2310,6 +2493,14 @@ impl BexScheduler {
     #[inline]
     fn is_stopping(&self, is_main: bool) -> bool {
         if is_main {
+            let drain_target = self.finalizers.drain_target_epoch.load(Ordering::SeqCst);
+            if drain_target != 0 {
+                if self.runtime.heap.finalizer_queue().completed_epoch() >= drain_target {
+                    return true;
+                }
+                let deadline = self.finalizers.drain_deadline_ns.load(Ordering::Acquire);
+                return deadline != u64::MAX && monotonic_now_ns() >= deadline;
+            }
             self.root_done.load(Ordering::SeqCst)
         } else {
             self.shutdown.load(Ordering::SeqCst)
@@ -2407,6 +2598,10 @@ impl BexScheduler {
     #[inline]
     fn min_global_timer_deadline(&self) -> u64 {
         let mut min_ns = self.external_next_deadline_ns.load(Ordering::Acquire);
+        let drain_deadline = self.finalizers.drain_deadline_ns.load(Ordering::Acquire);
+        if drain_deadline < min_ns {
+            min_ns = drain_deadline;
+        }
         for ws in &self.workers {
             let d = ws.next_deadline_ns.load(Ordering::Acquire);
             if d < min_ns {
@@ -2623,6 +2818,9 @@ impl BexScheduler {
         unsafe {
             (*child).future = future_val;
             (*child).entry = live_entry;
+            if !parent.is_null() && (*parent).in_finalizer_scope {
+                (*child).in_finalizer_scope = true;
+            }
         }
 
         if self.has_telemetry_hooks.load(Ordering::Acquire) {
@@ -2739,6 +2937,9 @@ impl BexScheduler {
         let child_ref = unsafe { &mut *child };
         child_ref.future = future_val;
         child_ref.entry = body_val;
+        if !parent.is_null() && unsafe { (*parent).in_finalizer_scope } {
+            child_ref.in_finalizer_scope = true;
+        }
 
         if self.has_telemetry_hooks.load(Ordering::Acquire) {
             let hook = self.telemetry_hooks.lock().unwrap().on_task_spawn;
@@ -3410,6 +3611,46 @@ impl BexScheduler {
                     self.resolve_active_wait(slot, worker, task)
                 }
             }
+            ActiveWait::FinalizerQueue => {
+                self.finalizers
+                    .parked_on_queue
+                    .store(false, Ordering::SeqCst);
+                match self.dispatch_or_park_finalizer(task) {
+                    StepNext::ContinueSameTask => WaitResolution::Resume,
+                    StepNext::YieldToScheduler => WaitResolution::ReParked,
+                }
+            }
+            ActiveWait::FinalizerEpoch {
+                target_epoch,
+                shielded,
+            } => {
+                let fq = self.runtime.heap.finalizer_queue();
+                if fq.completed_epoch() >= target_epoch {
+                    let task_gen = t.generation(Ordering::Acquire);
+                    self.finalizers
+                        .waiters
+                        .lock()
+                        .unwrap()
+                        .retain(|w| !(w.task == task && w.expected_gen == task_gen));
+                    // SAFETY: `task` has a valid `SwitchFrame`.
+                    unsafe { t.set_switch_frame_raw_result(0, 0) };
+                    return WaitResolution::Resume;
+                }
+                if !shielded && t.is_cancelled() {
+                    let task_gen = t.generation(Ordering::Acquire);
+                    self.finalizers
+                        .waiters
+                        .lock()
+                        .unwrap()
+                        .retain(|w| !(w.task == task && w.expected_gen == task_gen));
+                    Self::set_task_cancelled_exception(worker, task);
+                    return WaitResolution::Resume;
+                }
+                match self.park_on_finalizer_epoch(slot, worker, task, target_epoch, shielded) {
+                    StepNext::ContinueSameTask => WaitResolution::Resume,
+                    StepNext::YieldToScheduler => WaitResolution::ReParked,
+                }
+            }
         }
     }
 
@@ -3470,7 +3711,250 @@ impl BexScheduler {
             }
             PARK_OP_ATOMIC_WAIT => self.handle_atomic_wait(slot, worker, task),
             PARK_OP_SEMAPHORE_WAIT => self.handle_semaphore_wait(slot, worker, task),
+            PARK_OP_FINALIZER_NEXT => self.handle_finalizer_next(task),
+            PARK_OP_COLLECT_GARBAGE => self.handle_collect_garbage(slot, worker, task),
             other => panic!("bex2_scheduler: unknown ParkOp {other}"),
+        }
+    }
+
+    /// Runs on `OSWorker.scheduler_sp` between consecutive `baml.Cleanup` invocations
+    /// on the single persistent `runfinq` task (`PARK_OP_FINALIZER_NEXT`).
+    fn handle_finalizer_next(&self, task: *mut BexTask) -> StepNext {
+        // SAFETY: Exclusive runnable ownership of `runfinq`.
+        let t = unsafe { &mut *task };
+        debug_assert!(t.is_finalizer);
+
+        if t.active_finalizer_epoch != 0 {
+            // `NB-27`: Swallow and log any uncaught exception from a `cleanup()` hook
+            // so `runfinq` never dies or poisons subsequent finalizers.
+            if t.has_exception != 0 {
+                #[allow(clippy::print_stderr)]
+                {
+                    eprintln!("baml: uncaught exception inside baml.Cleanup hook (swallowed)");
+                }
+                t.thrown_value = Value::NULL;
+                t.thrown_context = Value::NULL;
+                t.has_exception = 0;
+            }
+            t.handling_ctx = Value::NULL;
+            t.transfer_target = Value::NULL;
+            t.transfer_ctx = Value::NULL;
+
+            // Release any `baml.sync.atomic` locks leaked by an aborted `cleanup()` hook.
+            if t.atomic_lock_depth > 0 {
+                let task_gen = t.generation(Ordering::Acquire);
+                t.atomic_lock_depth = 0;
+                let atomic_wakes = self.atomic_locks.release_all_for_task(task, task_gen);
+                for (w, g) in atomic_wakes {
+                    self.wake_task(w, g);
+                }
+            }
+
+            t.boot_receiver = Value::NULL;
+            let done_epoch = t.active_finalizer_epoch;
+            t.active_finalizer_epoch = 0;
+            self.complete_finalizer_epoch(done_epoch);
+        }
+
+        self.dispatch_or_park_finalizer(task)
+    }
+
+    /// Advances `FinalizerQueue::completed_epoch`, wakes ready `collect_garbage()`
+    /// waiters, and notifies any active bounded shutdown drain.
+    fn complete_finalizer_epoch(&self, epoch: u64) {
+        let completed = self.runtime.heap.finalizer_queue().mark_completed(epoch);
+        let ready_waiters: Vec<(*mut BexTask, u32)> = {
+            let mut waiters = self.finalizers.waiters.lock().unwrap();
+            let mut ready = Vec::new();
+            waiters.retain(|w| {
+                if w.target_epoch <= completed {
+                    ready.push((w.task, w.expected_gen));
+                    false
+                } else {
+                    true
+                }
+            });
+            ready
+        };
+        for (w, g) in ready_waiters {
+            self.wake_task(w, g);
+        }
+
+        let drain_target = self.finalizers.drain_target_epoch.load(Ordering::SeqCst);
+        if drain_target != 0 && completed >= drain_target {
+            self.wake_all_workers();
+        }
+    }
+
+    /// Pops the next runnable finalizer item for `runfinq`, or Dekker-parks `runfinq`
+    /// on `ActiveWait::FinalizerQueue` when empty.
+    fn dispatch_or_park_finalizer(&self, task: *mut BexTask) -> StepNext {
+        // SAFETY: Exclusive runnable ownership of `runfinq`.
+        let t = unsafe { &mut *task };
+        let fq = self.runtime.heap.finalizer_queue();
+
+        loop {
+            while let Some(item) = fq.pop() {
+                let already_cleaned = unsafe { item.instance.cast::<Object>().as_ref() }
+                    .flags()
+                    .contains(ObjectHeaderFlags::CLEANED_UP);
+                if already_cleaned {
+                    self.complete_finalizer_epoch(item.epoch);
+                    continue;
+                }
+                let cls_ref = unsafe { item.instance.as_ref().class().as_ref() };
+                let Some(cleanup_fn) =
+                    (unsafe { lookup_class_cleanup(cls_ref, item.cleanup_method_index) })
+                else {
+                    self.complete_finalizer_epoch(item.epoch);
+                    continue;
+                };
+
+                // Root `item.instance` in `t.boot_receiver` so `bex2_finalizer_loop_trampoline`
+                // reloads the fresh GC-forwarded pointer on resume even across migrations/GCs.
+                t.boot_receiver = unsafe { instance_to_value(item.instance) };
+                t.active_finalizer_epoch = item.epoch;
+                // SAFETY: `runfinq` has a valid `SwitchFrame`; passes `cleanup_fn` in `x0`/`rax`.
+                unsafe { t.set_switch_frame_raw_result(cleanup_fn as usize, 0) };
+                return StepNext::ContinueSameTask;
+            }
+
+            // Queue empty: Dekker-park `runfinq` on `ActiveWait::FinalizerQueue`.
+            t.set_state(TASK_PARKING, Ordering::SeqCst);
+            self.finalizers
+                .parked_on_queue
+                .store(true, Ordering::SeqCst);
+
+            if !fq.is_empty() {
+                self.finalizers
+                    .parked_on_queue
+                    .store(false, Ordering::SeqCst);
+                t.set_state(TASK_RUNNABLE, Ordering::Release);
+                continue;
+            }
+
+            t.active_wait = ActiveWait::FinalizerQueue;
+            if self.commit_park(task) {
+                return StepNext::YieldToScheduler;
+            }
+            // Concurrent waker won `TASK_PARKING -> TASK_NOTIFIED`; retry pop immediately.
+            t.active_wait = ActiveWait::None;
+            self.finalizers
+                .parked_on_queue
+                .store(false, Ordering::SeqCst);
+        }
+    }
+
+    /// `PARK_OP_COLLECT_GARBAGE`: forces a full Major GC and waits until `runfinq`
+    /// completes every finalizer revived by (or prior to) that cycle.
+    fn handle_collect_garbage(
+        &self,
+        slot: usize,
+        worker: &mut OSWorker,
+        task: *mut BexTask,
+    ) -> StepNext {
+        // SAFETY: Exclusive ownership of `task`.
+        let t = unsafe { &mut *task };
+        let shielded = t.park_arg != 0 || t.shielded_depth > 0;
+        let in_finalizer_scope = t.in_finalizer_scope;
+        t.park_arg = 0;
+
+        force_major_gc(worker);
+
+        // Inside `runfinq` or any transitive child spawned by a `cleanup()` hook:
+        // return immediately to avoid self-deadlock / transitive child deadlock.
+        if in_finalizer_scope {
+            // SAFETY: `task` has a valid `SwitchFrame`.
+            unsafe { t.set_switch_frame_raw_result(0, 0) };
+            return StepNext::ContinueSameTask;
+        }
+
+        let fq = self.runtime.heap.finalizer_queue();
+        let target_epoch = fq.enqueued_epoch();
+        if fq.completed_epoch() >= target_epoch {
+            // SAFETY: `task` has a valid `SwitchFrame`.
+            unsafe { t.set_switch_frame_raw_result(0, 0) };
+            return StepNext::ContinueSameTask;
+        }
+
+        self.wake_finalizer_task();
+        self.park_on_finalizer_epoch(slot, worker, task, target_epoch, shielded)
+    }
+
+    fn park_on_finalizer_epoch(
+        &self,
+        slot: usize,
+        worker: &mut OSWorker,
+        task: *mut BexTask,
+        target_epoch: u64,
+        shielded: bool,
+    ) -> StepNext {
+        // SAFETY: Exclusive ownership of `task`.
+        let t = unsafe { &mut *task };
+        let fq = self.runtime.heap.finalizer_queue();
+
+        if fq.completed_epoch() >= target_epoch {
+            // SAFETY: `task` has a valid `SwitchFrame`.
+            unsafe { t.set_switch_frame_raw_result(0, 0) };
+            return StepNext::ContinueSameTask;
+        }
+        if !shielded && t.is_cancelled() {
+            Self::set_task_cancelled_exception(worker, task);
+            return StepNext::ContinueSameTask;
+        }
+
+        let task_gen = t.generation(Ordering::Acquire);
+        t.set_state(TASK_PARKING, Ordering::SeqCst);
+        {
+            let mut waiters = self.finalizers.waiters.lock().unwrap();
+            if fq.completed_epoch() >= target_epoch {
+                drop(waiters);
+                t.set_state(TASK_RUNNABLE, Ordering::Release);
+                // SAFETY: `task` has a valid `SwitchFrame`.
+                unsafe { t.set_switch_frame_raw_result(0, 0) };
+                return StepNext::ContinueSameTask;
+            }
+            if !shielded && t.is_cancelled() {
+                drop(waiters);
+                t.set_state(TASK_RUNNABLE, Ordering::Release);
+                Self::set_task_cancelled_exception(worker, task);
+                return StepNext::ContinueSameTask;
+            }
+            if !waiters
+                .iter()
+                .any(|w| w.task == task && w.expected_gen == task_gen)
+            {
+                waiters.push(FinalizerEpochWaiter {
+                    target_epoch,
+                    task,
+                    expected_gen: task_gen,
+                });
+            }
+        }
+        t.active_wait = ActiveWait::FinalizerEpoch {
+            target_epoch,
+            shielded,
+        };
+
+        if fq.completed_epoch() >= target_epoch || (!shielded && t.is_cancelled()) {
+            t.set_state(TASK_RUNNABLE, Ordering::Release);
+            return match self.resolve_active_wait(slot, worker, task) {
+                WaitResolution::ReParked => StepNext::YieldToScheduler,
+                WaitResolution::Resume | WaitResolution::FinishedCancelled => {
+                    StepNext::ContinueSameTask
+                }
+            };
+        }
+
+        if self.commit_park(task) {
+            StepNext::YieldToScheduler
+        } else {
+            match self.resolve_active_wait(slot, worker, task) {
+                WaitResolution::ReParked => StepNext::YieldToScheduler,
+                WaitResolution::Resume | WaitResolution::FinishedCancelled => {
+                    StepNext::ContinueSameTask
+                }
+            }
         }
     }
 
@@ -4253,7 +4737,18 @@ impl Drop for BexScheduler {
             self.flush_worker_local_caches(slot);
         }
 
+        let runfinq = self.finalizers.task.swap(ptr::null_mut(), Ordering::AcqRel);
+        if !runfinq.is_null() {
+            // SAFETY: All `OSWorker`s have joined and `wake_gate` is closed.
+            if let Some(stack) = unsafe { (*runfinq).stack.take() } {
+                self.stacks.release(stack);
+            }
+        }
+
         let self_ptr = ptr::from_ref(self).cast::<c_void>().cast_mut();
+        self.runtime
+            .safepoint
+            .clear_on_finalizers_enqueued(self_ptr.cast_const());
         if self
             .runtime
             .scheduler

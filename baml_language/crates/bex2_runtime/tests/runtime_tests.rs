@@ -1182,15 +1182,28 @@ fn p0_10_cleanup_fn_receives_valid_worker_on_gc_and_drop() {
     let before_non_null = CLEANUP_NON_NULL_WORKER.load(Ordering::SeqCst);
     {
         let mut w = OSWorker::with_initial_heap_size(1, StackMaps::empty(), ptr::null(), 4096);
+        let sched = bex2_runtime::BexScheduler::with_worker_count(Arc::clone(w.runtime()), 1);
         let live = unsafe { w.alloc_instance_val(m.cleanup_class) };
         w.set_global(0, live);
         let _dead = unsafe { w.alloc_instance_val(m.cleanup_class) };
+
+        // `Mutator::collect` enqueues onto `FinalizerQueue` and NEVER runs BAML code synchronously.
         w.collect(0);
+        assert_eq!(CLEANUP_CALLS.load(Ordering::SeqCst) - before, 0);
+        let target = w.heap().finalizer_queue().enqueued_epoch();
+        assert_eq!(target, 1);
+
+        // `runfinq` drains the revived dead instance with a valid live `OSWorker`.
+        assert!(sched.drain_finalizers_until(&mut w, target, std::time::Duration::from_secs(5)));
         assert_eq!(CLEANUP_CALLS.load(Ordering::SeqCst) - before, 1);
         assert_eq!(
             CLEANUP_NON_NULL_WORKER.load(Ordering::SeqCst) - before_non_null,
             1
         );
+
+        // Exit drain finalizes the remaining live instance in global 0 on `runfinq`.
+        sched.drain_all_finalizers_for_exit(&mut w);
+        sched.detach();
     }
     assert_eq!(CLEANUP_CALLS.load(Ordering::SeqCst) - before, 2);
     assert_eq!(

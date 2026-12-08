@@ -352,9 +352,6 @@ pub(crate) struct ReachableSet {
     /// Sorted set of BEP-092 `rust "<crate>"` crate names referenced by reachable
     /// `rust function`s (`"default"` when unspecified).
     pub needed_rust_crates: BTreeSet<String>,
-    /// `true` iff any reachable class defines a `baml.Cleanup` hook (so GC-allocating
-    /// inline heap ops may observe an exception thrown by a finalizer).
-    pub any_cleanup_hooks: bool,
     /// Custom hooks (`FromJson`, `ToJson`, `Equals`, `ToString`, `cleanup`)
     /// resolved per reachable class.
     pub class_hooks: FxHashMap<TypeDefId, ClassHooks>,
@@ -2189,7 +2186,6 @@ impl<'a> ReachState<'a> {
         // Collect all top-level class hook FuncIds so their parameters stay Boxed
         // (protects against mismatched dynamic hook inputs, e.g. FromJson).
         let mut class_hook_fids = FxHashSet::default();
-        let mut any_cleanup_hooks = false;
         for hooks in self.class_hooks.values() {
             for fid in [
                 hooks.from_json,
@@ -2203,9 +2199,6 @@ impl<'a> ReachState<'a> {
             .flatten()
             {
                 class_hook_fids.insert(fid);
-            }
-            if hooks.cleanup.is_some() {
-                any_cleanup_hooks = true;
             }
         }
 
@@ -2288,12 +2281,7 @@ impl<'a> ReachState<'a> {
         demote_omitted_direct_call_params(self.program, &top_level_funcs, &mut funcs);
 
         // Interprocedural conservative fixed-point `can_throw` analysis.
-        compute_can_throw(
-            self.program,
-            &top_level_funcs,
-            any_cleanup_hooks,
-            &mut funcs,
-        );
+        compute_can_throw(self.program, &top_level_funcs, &mut funcs);
 
         let mut trampoline_funcs: Vec<CompiledFuncId> = self
             .trampoline_keys
@@ -2442,7 +2430,6 @@ impl<'a> ReachState<'a> {
             ops_types,
             needs_io_runtime,
             needed_rust_crates: self.needed_rust_crates,
-            any_cleanup_hooks,
             class_hooks: self.class_hooks,
             interface_rules,
             init_funcs,
@@ -2654,9 +2641,8 @@ fn operand_has_index(op: &Operand) -> bool {
     }
 }
 
-/// Returns `true` if lowering `rvalue` can raise an exception or trigger a GC
-/// that may invoke a class `cleanup` hook (when `any_cleanup_hooks` is true).
-fn rvalue_can_throw(rvalue: &Rvalue, any_cleanup_hooks: bool) -> bool {
+/// Returns `true` if lowering `rvalue` can raise an exception.
+fn rvalue_can_throw(rvalue: &Rvalue) -> bool {
     match rvalue {
         Rvalue::Use(op)
         | Rvalue::Narrow(op)
@@ -2683,64 +2669,35 @@ fn rvalue_can_throw(rvalue: &Rvalue, any_cleanup_hooks: bool) -> bool {
             if operand_has_index(left) || operand_has_index(right) {
                 return true;
             }
-            match (kind, op) {
+            matches!(
+                (kind, op),
                 (
                     OperandKind::Int | OperandKind::Bigint,
                     BinOp::Div | BinOp::Mod | BinOp::Shl | BinOp::Shr,
-                ) => true,
-                (
-                    OperandKind::Bigint,
-                    BinOp::Add
-                    | BinOp::Sub
-                    | BinOp::Mul
-                    | BinOp::BitAnd
-                    | BinOp::BitOr
-                    | BinOp::BitXor,
-                ) => any_cleanup_hooks,
-                (OperandKind::String, BinOp::Add) => any_cleanup_hooks,
-                _ => false,
-            }
+                )
+            )
         }
 
-        Rvalue::ConcatStrings(ops) | Rvalue::Array(_, ops) => {
-            any_cleanup_hooks || ops.iter().any(operand_has_index)
-        }
+        Rvalue::ConcatStrings(ops) | Rvalue::Array(_, ops) => ops.iter().any(operand_has_index),
 
         Rvalue::Map(_, _, _) | Rvalue::VirtualFieldAccess { .. } => true,
 
-        Rvalue::Aggregate { kind, fields } => {
-            any_cleanup_hooks
-                || matches!(
-                    kind,
-                    AggregateKind::Class {
-                        finalizable: true,
-                        ..
-                    }
-                )
-                || fields.iter().any(operand_has_index)
-        }
+        Rvalue::Aggregate { fields, .. } => fields.iter().any(operand_has_index),
 
-        Rvalue::MakeClosure { captures, .. } => {
-            any_cleanup_hooks || captures.iter().any(operand_has_index)
-        }
-        Rvalue::MakeBoundMethod { receiver, .. } => {
-            any_cleanup_hooks || operand_has_index(receiver)
-        }
+        Rvalue::MakeClosure { captures, .. } => captures.iter().any(operand_has_index),
+        Rvalue::MakeBoundMethod { receiver, .. } => operand_has_index(receiver),
 
         Rvalue::LoadType { .. }
         | Rvalue::MakeGenericFunction { .. }
-        | Rvalue::TraceHookSettings { .. } => false,
-
-        Rvalue::Uint8Array(_) => any_cleanup_hooks,
+        | Rvalue::TraceHookSettings { .. }
+        | Rvalue::Uint8Array(_) => false,
 
         Rvalue::SatisfiesBound { .. }
         | Rvalue::MakeVirtualBoundMethod { .. }
         | Rvalue::MakeVirtualFunction { .. }
         | Rvalue::CurrentPackage => true,
 
-        Rvalue::Heap { op, args } => {
-            (any_cleanup_hooks && op.may_gc()) || args.iter().any(operand_has_index)
-        }
+        Rvalue::Heap { args, .. } => args.iter().any(operand_has_index),
     }
 }
 
@@ -2750,7 +2707,6 @@ fn analyze_func_local_can_throw(
     program: &LinkedMirProgram,
     top_level_funcs: &FxHashMap<FuncId, CompiledFuncId>,
     spec: &CompiledFuncSpec,
-    any_cleanup_hooks: bool,
     direct_callees: &mut Vec<CompiledFuncId>,
 ) -> bool {
     let body = spec.mir_body(program);
@@ -2764,28 +2720,11 @@ fn analyze_func_local_can_throw(
         throws = true;
     }
 
-    // Prologue allocates a CellObject for any captured parameter.
-    if any_cleanup_hooks
-        && body
-            .locals
-            .iter()
-            .skip(1)
-            .take(spec.arity)
-            .any(|l| l.is_captured)
-    {
-        throws = true;
-    }
-
     for bb in &body.blocks {
         for stmt in &bb.statements {
             match &stmt.kind {
                 StatementKind::Assign { destination, value } => {
-                    if place_has_index(destination) || rvalue_can_throw(value, any_cleanup_hooks) {
-                        throws = true;
-                    }
-                }
-                StatementKind::FreshCell { .. } => {
-                    if any_cleanup_hooks {
+                    if place_has_index(destination) || rvalue_can_throw(value) {
                         throws = true;
                     }
                 }
@@ -2802,7 +2741,7 @@ fn analyze_func_local_can_throw(
                         throws = true;
                     }
                 }
-                StatementKind::Drop(_) | StatementKind::Nop => {}
+                StatementKind::FreshCell { .. } | StatementKind::Drop(_) | StatementKind::Nop => {}
             }
         }
 
@@ -2890,20 +2829,14 @@ fn analyze_func_local_can_throw(
 fn compute_can_throw(
     program: &LinkedMirProgram,
     top_level_funcs: &FxHashMap<FuncId, CompiledFuncId>,
-    any_cleanup_hooks: bool,
     funcs: &mut [CompiledFuncSpec],
 ) {
     let mut can_throw = vec![false; funcs.len()];
     let mut direct_edges: Vec<Vec<CompiledFuncId>> = vec![Vec::new(); funcs.len()];
 
     for (idx, spec) in funcs.iter().enumerate() {
-        can_throw[idx] = analyze_func_local_can_throw(
-            program,
-            top_level_funcs,
-            spec,
-            any_cleanup_hooks,
-            &mut direct_edges[idx],
-        );
+        can_throw[idx] =
+            analyze_func_local_can_throw(program, top_level_funcs, spec, &mut direct_edges[idx]);
     }
 
     loop {

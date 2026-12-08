@@ -87,6 +87,8 @@ pub const PARK_OP_ATOMIC_WAIT: u32 = 9;
 pub const PARK_OP_SEMAPHORE_WAIT: u32 = 10;
 pub const PARK_OP_ASYNC_AWAIT: u32 = 11;
 pub const PARK_OP_NET_WAIT: u32 = 12;
+pub const PARK_OP_FINALIZER_NEXT: u32 = 13;
+pub const PARK_OP_COLLECT_GARBAGE: u32 = 14;
 
 /// Return statuses written into `SwitchFrame.res_hdr` by `PARK_OP_NET_WAIT`.
 pub const NET_WAIT_READY: i64 = 0;
@@ -872,6 +874,13 @@ pub enum ActiveWait {
         semaphores: Vec<(Arc<SemaphoreInner>, usize)>,
         admitted: Arc<AtomicBool>,
     },
+    /// Persistent `runfinq` task parked waiting for `Heap::finalizer_queue` items.
+    FinalizerQueue,
+    /// Task parked in `baml.sys.collect_garbage()` waiting for `completed_epoch >= target_epoch`.
+    FinalizerEpoch {
+        target_epoch: u64,
+        shielded: bool,
+    },
 }
 
 // SAFETY: Every pointer in `ActiveWait` (`WaiterNode`, `AwaitAnyGroup`, `op_ptr`,
@@ -931,6 +940,13 @@ pub struct BexTask {
     pub has_switch_frame: bool,
     /// `true` for the root entry task (8 MiB stack, notifies root completion).
     pub is_root: bool,
+    /// `true` for the single persistent `runfinq` finalizer task.
+    pub is_finalizer: bool,
+    /// `true` for `runfinq` and any descendant task spawned (transitively) inside a
+    /// `baml.Cleanup` hook; prevents self-deadlock on `baml.sys.collect_garbage()`.
+    pub in_finalizer_scope: bool,
+    /// Epoch of the `PendingFinalizer` currently executing on `runfinq` (`0` if none).
+    pub active_finalizer_epoch: u64,
     /// `true` if `SwitchFrame.(res_hdr, res_pay)` holds a valid GC-traced [`Value`].
     pub switch_frame_has_result_value: bool,
     /// Generational Minor-GC suspended-stack filter (`2` = ran or result updated
@@ -1000,6 +1016,7 @@ pub const BEX_TASK_BOOT_ARGS_PTR_OFFSET: usize = offset_of!(BexTask, boot_args_p
 pub const BEX_TASK_BOOT_ARG_COUNT_OFFSET: usize = offset_of!(BexTask, boot_arg_count);
 pub const BEX_TASK_BOOT_FP_OFFSET: usize = offset_of!(BexTask, boot_fp);
 pub const BEX_TASK_BOOT_OUT_OFFSET: usize = offset_of!(BexTask, boot_out);
+pub const BEX_TASK_BOOT_RECEIVER_PAY_OFFSET: usize = offset_of!(BexTask, boot_receiver) + WORD_SIZE;
 pub const BEX_TASK_PARK_DEADLINE_OFFSET: usize = offset_of!(BexTask, park_deadline_ns);
 pub const BEX_TASK_CURRENT_WORKER_OFFSET: usize = offset_of!(BexTask, current_worker);
 
@@ -1017,6 +1034,7 @@ const _: () = {
     assert!(BEX_TASK_BOOT_ARG_COUNT_OFFSET == 64);
     assert!(BEX_TASK_BOOT_FP_OFFSET == 72);
     assert!(BEX_TASK_BOOT_OUT_OFFSET == 80);
+    assert!(BEX_TASK_BOOT_RECEIVER_PAY_OFFSET == 104);
     assert!(BEX_TASK_PARK_DEADLINE_OFFSET == 112);
 };
 
@@ -1043,6 +1061,9 @@ impl BexTask {
             has_started: false,
             has_switch_frame: false,
             is_root: false,
+            is_finalizer: false,
+            in_finalizer_scope: false,
+            active_finalizer_epoch: 0,
             switch_frame_has_result_value: false,
             gc_nursery_dirty: AtomicU8::new(2),
             parked_at: 0,
@@ -1207,6 +1228,9 @@ impl BexTask {
         self.has_started = false;
         self.has_switch_frame = false;
         self.is_root = false;
+        self.is_finalizer = false;
+        self.in_finalizer_scope = false;
+        self.active_finalizer_epoch = 0;
         self.switch_frame_has_result_value = false;
         self.gc_nursery_dirty.store(2, Ordering::Relaxed);
         self.parked_at = 0;

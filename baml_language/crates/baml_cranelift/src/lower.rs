@@ -2709,7 +2709,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 for a in args {
                     eval_args.push(self.lower_operand(a, unwind)?);
                 }
-                self.lower_inline_heap_op(*op, &eval_args, unwind)
+                self.lower_inline_heap_op(*op, &eval_args)
             }
         }
     }
@@ -5595,33 +5595,21 @@ impl<'a> FuncLowerer<'a, '_> {
 
     /// Lowers a non-throwing, non-suspending [`InlineHeapOp`] from `Rvalue::Heap`.
     ///
-    /// Exception checks are strictly tier-enforced:
-    /// - `Pure` and `InPlaceMut` never allocate and never emit an exception check.
-    /// - `Alloc` and `InPlaceMutAlloc` only check for exceptions when the program
-    ///   defines at least one reachable `baml.Cleanup` hook.
+    /// Lowers a non-suspending, infallible [`InlineHeapOp`].
+    ///
+    /// None of `Pure`, `InPlaceMut`, `Alloc`, or `InPlaceMutAlloc` can throw:
+    /// GC finalizers run exclusively on the scheduler's `runfinq` task and
+    /// never throw onto mutator allocation sites.
     fn lower_inline_heap_op(
         &mut self,
         op: InlineHeapOp,
         args: &[ir::Value],
-        block_unwind: Option<ValidUnwindTarget>,
     ) -> Result<ir::Value, UnsupportedMir> {
         match op {
             InlineHeapOp::Pure(sub) => self.lower_pure_heap_op(sub, args),
             InlineHeapOp::InPlaceMut(sub) => self.lower_in_place_mut_heap_op(sub, args),
-            InlineHeapOp::Alloc(sub) => {
-                let v = self.lower_alloc_heap_op(sub, args)?;
-                if self.reach.any_cleanup_hooks {
-                    self.emit_exception_check(block_unwind);
-                }
-                Ok(v)
-            }
-            InlineHeapOp::InPlaceMutAlloc(sub) => {
-                let v = self.lower_in_place_mut_alloc_heap_op(sub, args)?;
-                if self.reach.any_cleanup_hooks {
-                    self.emit_exception_check(block_unwind);
-                }
-                Ok(v)
-            }
+            InlineHeapOp::Alloc(sub) => self.lower_alloc_heap_op(sub, args),
+            InlineHeapOp::InPlaceMutAlloc(sub) => self.lower_in_place_mut_alloc_heap_op(sub, args),
         }
     }
 
@@ -5709,10 +5697,7 @@ impl<'a> FuncLowerer<'a, '_> {
         }
     }
 
-    /// Lowers a read-only, GC-allocating [`AllocHeapOp`].
-    ///
-    /// Conditional cleanup-hook exception checking is emitted once by
-    /// [`Self::lower_inline_heap_op`].
+    /// Lowers a read-only, infallible GC-allocating [`AllocHeapOp`].
     fn lower_alloc_heap_op(
         &mut self,
         sub: AllocHeapOp,
@@ -5908,10 +5893,7 @@ impl<'a> FuncLowerer<'a, '_> {
         }
     }
 
-    /// Lowers a GC-allocating in-place mutation [`InPlaceMutAllocHeapOp`].
-    ///
-    /// Conditional cleanup-hook exception checking is emitted once by
-    /// [`Self::lower_inline_heap_op`].
+    /// Lowers an infallible GC-allocating in-place mutation [`InPlaceMutAllocHeapOp`].
     fn lower_in_place_mut_alloc_heap_op(
         &mut self,
         sub: InPlaceMutAllocHeapOp,
@@ -6250,9 +6232,6 @@ impl<'a> FuncLowerer<'a, '_> {
                 let empty = self.builder.ins().iconst(types::I64, 0);
                 let m = self.mutator();
                 let res = self.call_rt_out(rt.alloc_string.call_target(), &[m, empty, empty]);
-                if self.reach.any_cleanup_hooks {
-                    self.emit_exception_check(unwind);
-                }
                 Ok(res)
             }
             SuspendHeapOp::TaskStack => Ok(self.null_val()),
@@ -6309,9 +6288,12 @@ impl<'a> FuncLowerer<'a, '_> {
                 Ok(res)
             }
             SuspendHeapOp::SysCollectGarbage => {
-                let m = self.mutator();
-                let fref = self.func_ref(rt.collect.call_target());
-                let _ = self.builder.ins().call(fref, &[m]);
+                let shielded_imm = self
+                    .builder
+                    .ins()
+                    .iconst(types::I64, i64::from(self.current_block_shielded));
+                let fref = self.func_ref(rt.collect_garbage.call_target());
+                let _ = self.builder.ins().call(fref, &[shielded_imm]);
                 self.emit_exception_check(unwind);
                 Ok(self.null_val())
             }

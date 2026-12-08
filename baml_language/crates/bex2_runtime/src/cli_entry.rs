@@ -116,6 +116,9 @@ pub unsafe fn run_packed_cli(
                 return code;
             }
             unsafe { report_exception(&mut worker, "initialization failed", exc, ctx, stderr) };
+            if worker.heap().has_cleanup_activity() {
+                scheduler.0.drain_all_finalizers_for_exit(&mut worker);
+            }
             return 1;
         }
     }
@@ -270,22 +273,32 @@ pub unsafe fn run_packed_cli(
     worker.pop_external_roots_to(ext_mark);
     drop(call_args);
 
-    // 4. Check for uncaught exceptions.
-    if let Some((exc, ctx)) = worker.take_exception() {
+    // 4. Check for uncaught exceptions or format and write return value to stdout.
+    let exit_code = if let Some((exc, ctx)) = worker.take_exception() {
         if let Some(code) = extract_exit_code(&worker, exc) {
-            return code;
+            code
+        } else {
+            unsafe { report_exception(&mut worker, "uncaught exception", exc, ctx, stderr) };
+            let _ = stderr.flush();
+            1
         }
-        unsafe { report_exception(&mut worker, "uncaught exception", exc, ctx, stderr) };
-        return 1;
-    }
-
-    // 5. Format and write return value to stdout.
-    if let Err(err) = unsafe { write_return_value(&mut worker, out, func.return_ty, stdout) } {
+    } else if let Err(err) = unsafe { write_return_value(&mut worker, out, func.return_ty, stdout) }
+    {
         let _ = writeln!(stderr, "error: failed to format return value: {err}");
-        return 1;
+        let _ = stderr.flush();
+        1
+    } else {
+        let _ = stdout.flush();
+        0
+    };
+
+    // 5. Force final Major GC and drain all remaining non-`CLEANED_UP` instances
+    //    on the live scheduler within one bounded shutdown timeout (`NB-49`).
+    if worker.heap().has_cleanup_activity() {
+        scheduler.0.drain_all_finalizers_for_exit(&mut worker);
     }
 
-    0
+    exit_code
 }
 
 enum CliParseOutcome {
