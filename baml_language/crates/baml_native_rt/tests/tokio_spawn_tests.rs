@@ -4,7 +4,7 @@
 
 #![cfg(all(
     feature = "tokio",
-    any(target_arch = "aarch64", target_arch = "x86_64")
+    any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))
 ))]
 #![allow(unsafe_code, clippy::items_after_statements)]
 

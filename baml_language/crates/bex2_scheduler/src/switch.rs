@@ -9,11 +9,11 @@
 //!   NT TEB stack limits swapped via `gs:[0x08]`/`gs:[0x10]`/`gs:[0x1478]`).
 
 use bex2_abi::OSWorker;
-#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 use bex2_abi::{OS_WORKER_CURRENT_TASK_OFFSET, OS_WORKER_SCHEDULER_SP_OFFSET};
 
 use crate::task::BexTask;
-#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 use crate::task::{
     BEX_TASK_BOOT_ARG_COUNT_OFFSET, BEX_TASK_BOOT_ARGS_PTR_OFFSET, BEX_TASK_BOOT_FN_OFFSET,
     BEX_TASK_BOOT_OUT_OFFSET, BEX_TASK_CURRENT_WORKER_OFFSET, BEX_TASK_PARK_ARG_OFFSET,

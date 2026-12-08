@@ -16,10 +16,10 @@ use std::{
     time::Duration,
 };
 
+#[cfg(any(not(target_os = "linux"), baml_loom))]
+use crate::sync_primitives::{Condvar, Mutex};
 use crate::{
-    sync_primitives::{
-        AtomicU16, AtomicU32, AtomicU64, Condvar, Mutex, Ordering, SpinLock, fence, spin_hint,
-    },
+    sync_primitives::{AtomicU16, AtomicU32, AtomicU64, Ordering, SpinLock, fence, spin_hint},
     task::{BexTask, NativeFutureTask, RUN_ITEM_TAG_NATIVE_FUTURE, RunItem},
 };
 

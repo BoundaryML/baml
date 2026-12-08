@@ -101,6 +101,7 @@ impl SysPoller {
         Ok(ProcRegOutcome::PidFd(i64::from(pidfd)))
     }
 
+    #[allow(dead_code)]
     pub(crate) fn deregister_proc(&self, _pid: u32) {}
 
     #[inline]
