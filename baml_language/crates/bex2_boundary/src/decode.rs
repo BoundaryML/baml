@@ -425,6 +425,10 @@ struct Decoder<'a, 'c> {
     handles_read: Vec<u64>,
     shape: Shape,
     reported: bool,
+    /// Reused for the values an instance or a list is allocated from (read
+    /// from the root stack just before the allocation), so building one
+    /// needs no vector of its own.
+    scratch: Vec<Value>,
 }
 
 impl Drop for Decoder<'_, '_> {
@@ -469,7 +473,18 @@ impl<'a, 'c> Decoder<'a, 'c> {
             handles_read: Vec::new(),
             shape,
             reported: false,
+            scratch: Vec::new(),
         }
+    }
+
+    /// The values of root slots `start..start + n`, in the reused buffer.
+    /// The caller puts the buffer back with `self.scratch = buf`.
+    fn root_values(&mut self, start: usize, n: usize) -> Vec<Value> {
+        let mut buf = std::mem::take(&mut self.scratch);
+        buf.clear();
+        let w = self.w();
+        buf.extend((start..start + n).map(|i| w.get_root(i)));
+        buf
     }
 
     fn w(&mut self) -> &mut OSWorker {
@@ -1580,14 +1595,14 @@ impl<'a, 'c> Decoder<'a, 'c> {
         }
         let mark = self.w().root_mark();
         let r = (|| {
-            let mut ta = Vec::with_capacity(args.len());
+            // The type arguments, then the fields, on consecutive root
+            // slots from `mark` (a nested build pops back to its own mark).
             for a in args {
                 let v = self
                     .type_object(a)
                     .unwrap_or_else(|| self.unknown_type_value());
-                ta.push(self.w().push_root(v));
+                self.w().push_root(v);
             }
-            let mut fs = Vec::with_capacity(fields.len());
             for (f, fv) in descs.iter().zip(fields) {
                 let fty: Cow<'_, Ty> = if args.is_empty() {
                     Cow::Borrowed(&f.ty)
@@ -1597,9 +1612,9 @@ impl<'a, 'c> Decoder<'a, 'c> {
                 let v = self
                     .build(fv, &fty, depth + 1)
                     .map_err(|e| format!("field `{}`: {e}", f.name))?;
-                fs.push(self.w().push_root(v));
+                self.w().push_root(v);
             }
-            self.alloc_instance(class, &ta, &fs)
+            self.alloc_instance(class, mark, args.len(), descs.len())
         })();
         self.w().pop_roots_to(mark);
         r
@@ -1612,29 +1627,34 @@ impl<'a, 'c> Decoder<'a, 'c> {
         unsafe { Value::object(TAG_OBJ_TYPE, t.cast::<Object>()) }
     }
 
-    /// Allocates an instance of `class` from rooted type arguments and fields.
+    /// Allocates an instance of `class` from its type arguments and fields,
+    /// rooted on `n_ta + n_fields` consecutive root slots from `start` (the
+    /// type arguments first).
     fn alloc_instance(
         &mut self,
         class: ThinPtr<ClassObject>,
-        type_arg_roots: &[usize],
-        field_roots: &[usize],
+        start: usize,
+        n_ta: usize,
+        n_fields: usize,
     ) -> Result<Value, String> {
-        let w = self.w();
         // SAFETY: a valid class object of the program.
         let (want_ta, want_fields) = unsafe {
             let c = class.as_ref();
             (usize::from(*c.type_args()), usize::from(*c.field_count()))
         };
-        if want_ta != type_arg_roots.len() || want_fields != field_roots.len() {
+        if want_ta != n_ta || want_fields != n_fields {
             return Err(format!(
                 "class shape mismatch ({want_ta} type arguments and {want_fields} fields expected)"
             ));
         }
-        let ta: Vec<Value> = type_arg_roots.iter().map(|&i| w.get_root(i)).collect();
-        let fs: Vec<Value> = field_roots.iter().map(|&i| w.get_root(i)).collect();
+        let top = self.w().root_mark();
+        debug_assert_eq!(top, start + n_ta + n_fields);
+        let buf = self.root_values(start, n_ta + n_fields);
+        let (ta, fs) = buf.split_at(n_ta);
         // SAFETY: `alloc_instance` roots `ta` and `fs` across its allocation
         // and writes the slots of the fresh object (card-marking an old one).
-        let inst = unsafe { w.alloc_instance(class, &ta, &fs) };
+        let inst = unsafe { self.w().alloc_instance(class, ta, fs) };
+        self.scratch = buf;
         // SAFETY: a fresh instance.
         Ok(unsafe { instance_to_value(inst) })
     }
@@ -1662,14 +1682,12 @@ impl<'a, 'c> Decoder<'a, 'c> {
             .map_err(|k| format!("`{}` has no field `{k}`", def.qualified_name))?;
         let mark = self.w().root_mark();
         let r = (|| {
-            let mut ta = Vec::with_capacity(args.len());
             for a in args {
                 let v = self
                     .type_object(a)
                     .unwrap_or_else(|| self.unknown_type_value());
-                ta.push(self.w().push_root(v));
+                self.w().push_root(v);
             }
-            let mut fs = Vec::with_capacity(fields.len());
             for f in fields {
                 let fty = substitute(&f.ty, args);
                 let found = entries
@@ -1682,9 +1700,9 @@ impl<'a, 'c> Decoder<'a, 'c> {
                     None if accepts_null(&fty) => Value::NULL,
                     None => return Err(format!("missing field `{}`", f.name)),
                 };
-                fs.push(self.w().push_root(v));
+                self.w().push_root(v);
             }
-            self.alloc_instance(class, &ta, &fs)
+            self.alloc_instance(class, mark, args.len(), fields.len())
         })();
         self.w().pop_roots_to(mark);
         r
@@ -1702,15 +1720,19 @@ impl<'a, 'c> Decoder<'a, 'c> {
                 Some(t) => self.type_object(t).map(|v| self.w().push_root(v)),
                 None => None,
             };
-            let mut roots = Vec::with_capacity(items.len());
+            // The elements on consecutive root slots from `first`.
+            let first = self.w().root_mark();
             for (i, item) in items.iter().enumerate() {
                 let x = match elem {
                     Some(t) => self.build(item, t, depth + 1),
                     None => self.build_dynamic(item, depth + 1),
                 }
                 .map_err(|e| format!("[{i}]: {e}"))?;
-                roots.push(self.w().push_root(x));
+                self.w().push_root(x);
             }
+            let top = self.w().root_mark();
+            debug_assert_eq!(top, first + items.len());
+            let values = self.root_values(first, items.len());
             let w = self.w();
             let ty_ptr = match ty {
                 Some(r) => type_ptr(w.get_root(r)),
@@ -1719,8 +1741,8 @@ impl<'a, 'c> Decoder<'a, 'c> {
             // One allocation of the whole list: the heap roots the type and
             // the elements across it and card-marks the storage if it is
             // old, instead of one locked `array_push` per element.
-            let values: Vec<Value> = roots.iter().map(|&r| w.get_root(r)).collect();
             let arr = w.alloc_array(ty_ptr, &values);
+            self.scratch = values;
             // SAFETY: a fresh array object.
             Ok(unsafe { Value::object(TAG_OBJ_ARRAY, arr.cast::<Object>()) })
         })();
@@ -1744,28 +1766,32 @@ impl<'a, 'c> Decoder<'a, 'c> {
                 }
                 None => (None, None),
             };
-            let mut roots = Vec::with_capacity(entries.len());
+            // Key and value of entry `i` on root slots `first + 2i` and
+            // `first + 2i + 1`.
+            let first = self.w().root_mark();
             for (i, (k, v)) in entries.iter().enumerate() {
                 let key = match kv {
                     Some((t, _)) => self.build(k, t, depth + 1),
                     None => self.build_dynamic(k, depth + 1),
                 }
                 .map_err(|e| format!("map key {i}: {e}"))?;
-                let rk = self.w().push_root(key);
+                self.w().push_root(key);
                 let val = match kv {
                     Some((_, t)) => self.build(v, t, depth + 1),
                     None => self.build_dynamic(v, depth + 1),
                 }
                 .map_err(|e| format!("map value {i}: {e}"))?;
-                let rv = self.w().push_root(val);
-                roots.push((rk, rv));
+                self.w().push_root(val);
             }
+            let top = self.w().root_mark();
+            debug_assert_eq!(top, first + 2 * entries.len());
             let w = self.w();
             let kp = kt.map(|r| type_ptr(w.get_root(r)));
             let vp = vt.map(|r| type_ptr(w.get_root(r)));
             let map = w.alloc_map_val(entries.len(), kp, vp);
             let r_map = w.push_root(map);
-            for (i, &(rk, rv)) in roots.iter().enumerate() {
+            for i in 0..entries.len() {
+                let (rk, rv) = (first + 2 * i, first + 2 * i + 1);
                 let (cur, k, v) = (w.get_root(r_map), w.get_root(rk), w.get_root(rv));
                 // SAFETY: a live map; `map_set` roots its arguments while it
                 // allocates and writes through the barrier.
