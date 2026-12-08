@@ -72,7 +72,7 @@ A value is written in one of two forms.
 | union `A \| B \| ...`, library → host | in its flat form (see Unions and optionals): `u32` member index into the flat member list `describe` gives, then the value as that member. The index is the member that is exactly the value's run-time type when there is one, else the first member, in that order, that accepts the value. A list and a map keep, at run time, the element (key and value) types they were built under (a host's tag 16 member, the declared type of a BAML literal), so `[1, 2]` sent as `(int?)[]` under `int[] \| (int?)[]` comes back as that member; an instance names its class and an enum value its enum. A scalar keeps no type beyond its kind, so `string \| "a"` reports `"a"` as the `string` member, and `int \| 5` reports 5 as `int`. A union left with one member has no index |
 | union, host → library | either the self-describing form (the library picks the member from the flat member list, see Union arguments), or tag `16`, one `u32` index into the flat member list `describe` gives, then the value in that member's typed form. A host that knows the member uses the second: it is never ambiguous, and the library still checks the value against the member. A union left with one member takes that member's own forms (no tag `16`) |
 | `unknown`, interface | the self-describing form |
-| erased (`"kind": "erased"`: a type parameter, the self-reference of a recursive alias, a resource or prompt type) | host → library: refused, whatever the value. Compiled code still assumes the declared type there, which the library cannot know (a `Box<T>`'s field `value`, read as a `Person` by `Box<Person>` code). Library → host: the value's own type decides (the self-describing form), which is always safe to read; such values reach a host only through `unknown` |
+| erased (`"kind": "erased"`: a type parameter, a resource or prompt type) | host → library: refused, whatever the value. Compiled code still assumes the declared type there, which the library cannot know (a `Box<T>`'s field `value`, read as a `Person` by `Box<Person>` code). Library → host: the value's own type decides (the self-describing form), which is always safe to read; such values reach a host only through `unknown` |
 | function, library → host | `u64` handle |
 | function, host → library | `u8` kind, then `u64`: kind `0` = a handle the host got from the library (it must name a function issued under exactly this type, see Handles); kind `1` = a host function id (see Host functions) |
 | future | `u64` handle (both directions; host to library it must name a future) |
@@ -85,11 +85,15 @@ such a function is named with `-f`):
 - every function whose parameters or result reach a generic class or an
   erased type, through type arguments, class fields (of classes that are not
   opaque), lists, maps, optionals, tuples, unions or interface type
-  arguments. This includes anything that reaches `json`, which is a
-  recursive alias.
+  arguments.
 
 An interface-typed or `unknown` parameter stays: the library checks the
 value it gets at run time, and refuses a generic instance there.
+
+A recursive alias (`json`, `type DeepTree = int | DeepTree[]`) is not
+erased: `describe` writes it unrolled once, with `unknown` at its
+self-references, flat as in Unions and optionals, and the library checks a
+value there against the alias at every depth.
 
 The typed form depends on the direction in one place: a union inside it is a
 member index plus the value from library to host, and a self-describing value
@@ -606,7 +610,11 @@ arguments, whatever nesting and aliases the source used:
 1. Collect the members depth first, in declaration order. A member that is
    a union contributes its members; a member that is optional contributes
    `null` and then its inner type (its members, when that is a union).
-   Aliases are looked through.
+   Aliases are looked through, recursive ones (`json`) too: `json?`, and
+   `T?` or a generic class's field `T?` with `T = json`, are `json`'s own
+   flat type, and `DeepTree?` (`type DeepTree = int | DeepTree[]`) is
+   `optional(union[int, list(unknown)])`. Only the alias's self-references
+   stay as they are (`unknown`).
 2. Take `null` out, and remove duplicates, keeping the first occurrence.
 3. If `null` was anywhere, the type is `optional` of what is left: one
    presence byte for the whole value (`00` absent, `01` present), then the

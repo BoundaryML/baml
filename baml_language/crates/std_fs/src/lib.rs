@@ -4,16 +4,16 @@ pub mod bindings;
 mod glue;
 
 use std::{
-    io::SeekFrom,
+    io::{Read as _, Seek as _, SeekFrom, Write as _},
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant, UNIX_EPOCH},
 };
 
-use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _, AsyncWriteExt as _};
+use bex2_blocking::spawn_blocking;
 
 use crate::bindings::{
     OwnedThrow,
@@ -29,18 +29,20 @@ pub struct Natives;
 pub mod fs {
     use std::sync::{Arc, Mutex};
 
+    /// Zero-Tokio file handle backed by `std::fs::File` and `bex2_blocking`.
     pub struct File {
-        pub(crate) file: Arc<tokio::sync::Mutex<Option<tokio::fs::File>>>,
+        pub(crate) file: Arc<Mutex<Option<std::fs::File>>>,
     }
 
     impl File {
-        pub(crate) fn new(file: tokio::fs::File) -> Self {
+        pub(crate) fn new(file: std::fs::File) -> Self {
             Self {
-                file: Arc::new(tokio::sync::Mutex::new(Some(file))),
+                file: Arc::new(Mutex::new(Some(file))),
             }
         }
     }
 
+    /// Zero-Tokio advisory filesystem lock backed by `std::fs::File`.
     pub struct Lock {
         pub(crate) file: Arc<Mutex<Option<std::fs::File>>>,
     }
@@ -60,7 +62,7 @@ fn io_owned(message: String) -> OwnedThrow<Io::Owned> {
 
 impl crate::bindings::fs::Rust for Natives {
     async fn open(path: String, mode: String) -> Result<crate::fs::File, OpenError> {
-        let mut opts = tokio::fs::OpenOptions::new();
+        let mut opts = std::fs::OpenOptions::new();
         match mode.as_str() {
             "r" => {
                 opts.read(true);
@@ -87,9 +89,8 @@ impl crate::bindings::fs::Rust for Natives {
             }
         }
 
-        let res = bex2_io_core::spawn(async move {
+        let res = spawn_blocking(move || {
             opts.open(&path)
-                .await
                 .map_err(|e| format!("Failed to open '{path}': {e}"))
         })
         .await;
@@ -101,27 +102,23 @@ impl crate::bindings::fs::Rust for Natives {
     }
 
     async fn exists(path: String) -> Result<bool, OwnedThrow<Io::Owned>> {
-        bex2_io_core::spawn(async move {
-            tokio::fs::try_exists(&path)
-                .await
-                .map_err(|e| io_owned(format!("Failed to check '{path}': {e}")))
+        spawn_blocking(move || {
+            std::fs::exists(&path).map_err(|e| io_owned(format!("Failed to check '{path}': {e}")))
         })
         .await
     }
 
     async fn remove(path: String) -> Result<(), OwnedThrow<Io::Owned>> {
-        bex2_io_core::spawn(async move {
-            tokio::fs::remove_file(&path)
-                .await
+        spawn_blocking(move || {
+            std::fs::remove_file(&path)
                 .map_err(|e| io_owned(format!("Failed to remove '{path}': {e}")))
         })
         .await
     }
 
     async fn size(path: String) -> Result<i64, OwnedThrow<Io::Owned>> {
-        bex2_io_core::spawn(async move {
-            let meta = tokio::fs::metadata(&path)
-                .await
+        spawn_blocking(move || {
+            let meta = std::fs::metadata(&path)
                 .map_err(|e| io_owned(format!("Failed to stat '{path}': {e}")))?;
             Ok(i64::try_from(meta.len()).unwrap_or(i64::MAX))
         })
@@ -129,8 +126,8 @@ impl crate::bindings::fs::Rust for Natives {
     }
 
     async fn read(path: String) -> Result<String, ReadError> {
-        bex2_io_core::spawn(async move {
-            let bytes = tokio::fs::read(&path).await.map_err(|e| {
+        spawn_blocking(move || {
+            let bytes = std::fs::read(&path).map_err(|e| {
                 ReadError::Io(Io::Owned {
                     message: format!("Failed to read '{path}': {e}"),
                 })
@@ -145,10 +142,9 @@ impl crate::bindings::fs::Rust for Natives {
     }
 
     async fn write_bytes(path: String, content: Vec<u8>) -> Result<i64, OwnedThrow<Io::Owned>> {
-        bex2_io_core::spawn(async move {
+        spawn_blocking(move || {
             let n = i64::try_from(content.len()).unwrap_or(i64::MAX);
-            tokio::fs::write(&path, &content)
-                .await
+            std::fs::write(&path, &content)
                 .map_err(|e| io_owned(format!("Failed to write '{path}': {e}")))?;
             Ok(n)
         })
@@ -156,20 +152,16 @@ impl crate::bindings::fs::Rust for Natives {
     }
 
     async fn read_dir(path: String) -> Result<Vec<DirEntry::Owned>, OwnedThrow<Io::Owned>> {
-        bex2_io_core::spawn(async move {
-            let mut dir = tokio::fs::read_dir(&path)
-                .await
+        spawn_blocking(move || {
+            let dir = std::fs::read_dir(&path)
                 .map_err(|e| io_owned(format!("Failed to read directory '{path}': {e}")))?;
             let mut entries = Vec::new();
-            while let Some(entry) = dir
-                .next_entry()
-                .await
-                .map_err(|e| io_owned(format!("Failed to read directory '{path}': {e}")))?
-            {
+            for entry in dir {
+                let entry = entry
+                    .map_err(|e| io_owned(format!("Failed to read directory '{path}': {e}")))?;
                 let name = entry.file_name().to_string_lossy().into_owned();
                 let ft = entry
                     .file_type()
-                    .await
                     .map_err(|e| io_owned(format!("Failed to inspect '{name}': {e}")))?;
                 entries.push(DirEntry::Owned {
                     name,
@@ -187,11 +179,11 @@ impl crate::bindings::fs::Rust for Natives {
         path: String,
         options: MkdirOptions::Owned,
     ) -> Result<(), OwnedThrow<Io::Owned>> {
-        bex2_io_core::spawn(async move {
+        spawn_blocking(move || {
             let res = if options.recursive {
-                tokio::fs::create_dir_all(&path).await
+                std::fs::create_dir_all(&path)
             } else {
-                tokio::fs::create_dir(&path).await
+                std::fs::create_dir(&path)
             };
             res.map_err(|e| io_owned(format!("Failed to create directory '{path}': {e}")))
         })
@@ -199,23 +191,20 @@ impl crate::bindings::fs::Rust for Natives {
     }
 
     async fn remove_dir(path: String) -> Result<(), OwnedThrow<Io::Owned>> {
-        bex2_io_core::spawn(async move {
-            tokio::fs::remove_dir(&path)
-                .await
+        spawn_blocking(move || {
+            std::fs::remove_dir(&path)
                 .map_err(|e| io_owned(format!("Failed to remove directory '{path}': {e}")))
         })
         .await
     }
 
     async fn remove_dir_all(path: String) -> Result<(), OwnedThrow<Io::Owned>> {
-        bex2_io_core::spawn(async move {
-            match tokio::fs::remove_dir_all(&path).await {
-                Ok(()) => Ok(()),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(e) => Err(io_owned(format!(
-                    "Failed to remove directory '{path}': {e}"
-                ))),
-            }
+        spawn_blocking(move || match std::fs::remove_dir_all(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(io_owned(format!(
+                "Failed to remove directory '{path}': {e}"
+            ))),
         })
         .await
     }
@@ -227,36 +216,32 @@ impl crate::bindings::fs::Rust for Natives {
             }));
         }
 
-        bex2_io_core::spawn(async move {
+        spawn_blocking(move || {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt as _;
                 let mode_u32 = u32::try_from(mode).unwrap_or(0);
                 let perms = std::fs::Permissions::from_mode(mode_u32);
-                tokio::fs::set_permissions(&path, perms)
-                    .await
-                    .map_err(|e| {
-                        ChmodError::Io(Io::Owned {
-                            message: format!("Failed to chmod '{path}': {e}"),
-                        })
-                    })?;
+                std::fs::set_permissions(&path, perms).map_err(|e| {
+                    ChmodError::Io(Io::Owned {
+                        message: format!("Failed to chmod '{path}': {e}"),
+                    })
+                })?;
             }
             #[cfg(not(unix))]
             {
-                let meta = tokio::fs::metadata(&path).await.map_err(|e| {
+                let meta = std::fs::metadata(&path).map_err(|e| {
                     ChmodError::Io(Io::Owned {
                         message: format!("Failed to stat '{path}': {e}"),
                     })
                 })?;
                 let mut perms = meta.permissions();
                 perms.set_readonly((mode & 0o200) == 0);
-                tokio::fs::set_permissions(&path, perms)
-                    .await
-                    .map_err(|e| {
-                        ChmodError::Io(Io::Owned {
-                            message: format!("Failed to chmod '{path}': {e}"),
-                        })
-                    })?;
+                std::fs::set_permissions(&path, perms).map_err(|e| {
+                    ChmodError::Io(Io::Owned {
+                        message: format!("Failed to chmod '{path}': {e}"),
+                    })
+                })?;
             }
             Ok(())
         })
@@ -264,10 +249,10 @@ impl crate::bindings::fs::Rust for Natives {
     }
 
     async fn symlink(target: String, path: String) -> Result<(), OwnedThrow<Io::Owned>> {
-        bex2_io_core::spawn(async move {
+        spawn_blocking(move || {
             #[cfg(unix)]
             {
-                tokio::fs::symlink(&target, &path).await.map_err(|e| {
+                std::os::unix::fs::symlink(&target, &path).map_err(|e| {
                     io_owned(format!(
                         "Failed to create symlink '{path}' -> '{target}': {e}"
                     ))
@@ -278,13 +263,11 @@ impl crate::bindings::fs::Rust for Natives {
                 let resolved = PathBuf::from(&path)
                     .parent()
                     .map_or_else(|| PathBuf::from(&target), |p| p.join(&target));
-                let is_dir = tokio::fs::metadata(&resolved)
-                    .await
-                    .is_ok_and(|m| m.is_dir());
+                let is_dir = std::fs::metadata(&resolved).is_ok_and(|m| m.is_dir());
                 let res = if is_dir {
-                    tokio::fs::symlink_dir(&target, &path).await
+                    std::os::windows::fs::symlink_dir(&target, &path)
                 } else {
-                    tokio::fs::symlink_file(&target, &path).await
+                    std::os::windows::fs::symlink_file(&target, &path)
                 };
                 res.map_err(|e| {
                     io_owned(format!(
@@ -298,9 +281,8 @@ impl crate::bindings::fs::Rust for Natives {
     }
 
     async fn metadata(path: String) -> Result<Metadata::Owned, OwnedThrow<Io::Owned>> {
-        bex2_io_core::spawn(async move {
-            let meta = tokio::fs::metadata(&path)
-                .await
+        spawn_blocking(move || {
+            let meta = std::fs::metadata(&path)
                 .map_err(|e| io_owned(format!("Failed to stat '{path}': {e}")))?;
             let is_file = meta.is_file();
             let is_dir = meta.is_dir();
@@ -327,8 +309,8 @@ impl crate::bindings::fs::Rust for Natives {
     }
 
     async fn rename(source: String, destination: String) -> Result<(), OwnedThrow<Io::Owned>> {
-        bex2_io_core::spawn(async move {
-            tokio::fs::rename(&source, &destination).await.map_err(|e| {
+        spawn_blocking(move || {
+            std::fs::rename(&source, &destination).map_err(|e| {
                 io_owned(format!(
                     "Failed to rename '{source}' to '{destination}': {e}"
                 ))
@@ -338,9 +320,8 @@ impl crate::bindings::fs::Rust for Natives {
     }
 
     async fn canonicalize(path: String) -> Result<String, OwnedThrow<Io::Owned>> {
-        bex2_io_core::spawn(async move {
-            let canon = tokio::fs::canonicalize(&path)
-                .await
+        spawn_blocking(move || {
+            let canon = std::fs::canonicalize(&path)
                 .map_err(|e| io_owned(format!("Failed to canonicalize '{path}': {e}")))?;
             Ok(canon.to_string_lossy().into_owned())
         })
@@ -348,7 +329,7 @@ impl crate::bindings::fs::Rust for Natives {
     }
 
     async fn write_atomic(path: String, content: Vec<u8>) -> Result<(), OwnedThrow<Io::Owned>> {
-        bex2_io_core::spawn(async move {
+        spawn_blocking(move || {
             let dest = PathBuf::from(&path);
             let parent = dest
                 .parent()
@@ -358,22 +339,20 @@ impl crate::bindings::fs::Rust for Natives {
             let tmp_name = format!(".baml_tmp_{}_{seq}", std::process::id());
             let tmp_path = parent.join(tmp_name);
 
-            let write_res: std::io::Result<()> = async {
-                let mut f = tokio::fs::OpenOptions::new()
+            let write_res: std::io::Result<()> = (|| {
+                let mut f = std::fs::OpenOptions::new()
                     .write(true)
                     .create_new(true)
-                    .open(&tmp_path)
-                    .await?;
-                f.write_all(&content).await?;
-                f.flush().await?;
+                    .open(&tmp_path)?;
+                f.write_all(&content)?;
+                f.flush()?;
                 drop(f);
-                tokio::fs::rename(&tmp_path, &dest).await?;
+                std::fs::rename(&tmp_path, &dest)?;
                 Ok(())
-            }
-            .await;
+            })();
 
             if let Err(e) = write_res {
-                let _ = tokio::fs::remove_file(&tmp_path).await;
+                let _ = std::fs::remove_file(&tmp_path);
                 return Err(io_owned(format!(
                     "Failed to atomically write '{path}': {e}"
                 )));
@@ -384,7 +363,7 @@ impl crate::bindings::fs::Rust for Natives {
     }
 
     async fn lock(path: String, timeout_ms: i64) -> Result<crate::fs::Lock, OwnedThrow<Io::Owned>> {
-        let res = bex2_io_core::spawn_blocking(move || acquire_lock(&path, timeout_ms)).await;
+        let res = spawn_blocking(move || acquire_lock(&path, timeout_ms)).await;
         match res {
             Ok(file) => Ok(crate::fs::Lock::new(file)),
             Err(message) => Err(io_owned(message)),
@@ -427,8 +406,8 @@ fn acquire_lock(path: &str, timeout_ms: i64) -> Result<std::fs::File, String> {
 impl crate::bindings::fs::File::Rust for crate::fs::File {
     async fn _read(&self, limit: i64) -> Result<Option<Vec<u8>>, OwnedThrow<Io::Owned>> {
         let file_arc = Arc::clone(&self.file);
-        bex2_io_core::spawn(async move {
-            let mut guard = file_arc.lock().await;
+        spawn_blocking(move || {
+            let mut guard = file_arc.lock().unwrap_or_else(PoisonError::into_inner);
             let Some(file) = guard.as_mut() else {
                 return Err(io_owned("File handle is closed".to_string()));
             };
@@ -441,7 +420,6 @@ impl crate::bindings::fs::File::Rust for crate::fs::File {
             let mut buf = vec![0u8; cap];
             let n = file
                 .read(&mut buf)
-                .await
                 .map_err(|e| io_owned(format!("Failed to read file: {e}")))?;
             if n == 0 {
                 Ok(None)
@@ -455,14 +433,13 @@ impl crate::bindings::fs::File::Rust for crate::fs::File {
 
     async fn _bytes(&self) -> Result<Vec<u8>, OwnedThrow<Io::Owned>> {
         let file_arc = Arc::clone(&self.file);
-        bex2_io_core::spawn(async move {
-            let mut guard = file_arc.lock().await;
+        spawn_blocking(move || {
+            let mut guard = file_arc.lock().unwrap_or_else(PoisonError::into_inner);
             let Some(file) = guard.as_mut() else {
                 return Err(io_owned("File handle is closed".to_string()));
             };
             let mut buf = Vec::new();
             file.read_to_end(&mut buf)
-                .await
                 .map_err(|e| io_owned(format!("Failed to read file: {e}")))?;
             Ok(buf)
         })
@@ -471,11 +448,13 @@ impl crate::bindings::fs::File::Rust for crate::fs::File {
 
     async fn close(&self) -> Result<(), OwnedThrow<Io::Owned>> {
         let file_arc = Arc::clone(&self.file);
-        bex2_io_core::spawn(async move {
-            let mut guard = file_arc.lock().await;
-            if let Some(mut file) = guard.take() {
+        spawn_blocking(move || {
+            let taken = file_arc
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if let Some(mut file) = taken {
                 file.flush()
-                    .await
                     .map_err(|e| io_owned(format!("Failed to flush file on close: {e}")))?;
             }
             Ok(())
@@ -511,14 +490,14 @@ impl crate::bindings::fs::File::Rust for crate::fs::File {
         };
 
         let file_arc = Arc::clone(&self.file);
-        bex2_io_core::spawn(async move {
-            let mut guard = file_arc.lock().await;
+        spawn_blocking(move || {
+            let mut guard = file_arc.lock().unwrap_or_else(PoisonError::into_inner);
             let Some(file) = guard.as_mut() else {
                 return Err(SeekFromError::Io(Io::Owned {
                     message: "File handle is closed".to_string(),
                 }));
             };
-            let pos = file.seek(seek_pos).await.map_err(|e| {
+            let pos = file.seek(seek_pos).map_err(|e| {
                 SeekFromError::Io(Io::Owned {
                     message: format!("Failed to seek file: {e}"),
                 })
@@ -530,14 +509,13 @@ impl crate::bindings::fs::File::Rust for crate::fs::File {
 
     async fn _write_some(&self, data: Vec<u8>) -> Result<i64, OwnedThrow<Io::Owned>> {
         let file_arc = Arc::clone(&self.file);
-        bex2_io_core::spawn(async move {
-            let mut guard = file_arc.lock().await;
+        spawn_blocking(move || {
+            let mut guard = file_arc.lock().unwrap_or_else(PoisonError::into_inner);
             let Some(file) = guard.as_mut() else {
                 return Err(io_owned("File handle is closed".to_string()));
             };
             let n = file
                 .write(&data)
-                .await
                 .map_err(|e| io_owned(format!("Failed to write file: {e}")))?;
             Ok(i64::try_from(n).unwrap_or(i64::MAX))
         })
@@ -546,13 +524,12 @@ impl crate::bindings::fs::File::Rust for crate::fs::File {
 
     async fn _flush(&self) -> Result<(), OwnedThrow<Io::Owned>> {
         let file_arc = Arc::clone(&self.file);
-        bex2_io_core::spawn(async move {
-            let mut guard = file_arc.lock().await;
+        spawn_blocking(move || {
+            let mut guard = file_arc.lock().unwrap_or_else(PoisonError::into_inner);
             let Some(file) = guard.as_mut() else {
                 return Err(io_owned("File handle is closed".to_string()));
             };
             file.flush()
-                .await
                 .map_err(|e| io_owned(format!("Failed to flush file: {e}")))
         })
         .await
@@ -562,10 +539,10 @@ impl crate::bindings::fs::File::Rust for crate::fs::File {
 impl crate::bindings::fs::Lock::Rust for crate::fs::Lock {
     async fn close(&self) {
         let file_arc = Arc::clone(&self.file);
-        bex2_io_core::spawn_blocking(move || {
+        spawn_blocking(move || {
             let _ = file_arc
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .unwrap_or_else(PoisonError::into_inner)
                 .take();
         })
         .await;
@@ -575,8 +552,38 @@ impl crate::bindings::fs::Lock::Rust for crate::fs::Lock {
 #[cfg(test)]
 #[allow(clippy::used_underscore_items)]
 mod tests {
+    extern crate bex2_runtime;
+
+    use std::{
+        future::Future,
+        pin::pin,
+        sync::Arc,
+        task::{Context, Poll, Wake, Waker},
+        thread::Thread,
+    };
+
     use super::*;
     use crate::bindings::fs::{File::Rust as _, Lock::Rust as _, Rust as _};
+
+    struct ThreadWaker(Thread);
+
+    impl Wake for ThreadWaker {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+
+    fn block_on<F: Future>(fut: F) -> F::Output {
+        let mut fut = pin!(fut);
+        let waker = Waker::from(Arc::new(ThreadWaker(std::thread::current())));
+        let mut cx = Context::from_waker(&waker);
+        loop {
+            match fut.as_mut().poll(&mut cx) {
+                Poll::Ready(val) => return val,
+                Poll::Pending => std::thread::park(),
+            }
+        }
+    }
 
     fn unique_temp_dir(label: &str) -> PathBuf {
         let seq = ATOMIC_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -595,7 +602,7 @@ mod tests {
         let atomic_path = dir.join("atomic.txt");
         let sub_dir = dir.join("nested/child");
 
-        bex2_io_core::runtime_handle().block_on(async {
+        block_on(async {
             let path_s = file_path.to_string_lossy().into_owned();
             assert!(!Natives::exists(path_s.clone()).await.unwrap());
 
@@ -652,14 +659,13 @@ mod tests {
         let dir = unique_temp_dir("file_handle");
         let file_path = dir.join("stream.bin");
 
-        bex2_io_core::runtime_handle().block_on(async {
-            let raw_file = tokio::fs::OpenOptions::new()
+        block_on(async {
+            let raw_file = std::fs::OpenOptions::new()
                 .read(true)
                 .write(true)
                 .create(true)
                 .truncate(true)
                 .open(&file_path)
-                .await
                 .unwrap();
             let handle = crate::fs::File::new(raw_file);
 
@@ -686,7 +692,7 @@ mod tests {
         let lock_path = dir.join("sub/app.lock");
         let path_s = lock_path.to_string_lossy().into_owned();
 
-        bex2_io_core::runtime_handle().block_on(async {
+        block_on(async {
             let held = acquire_lock(&path_s, 100).unwrap();
             let lock_handle = crate::fs::Lock::new(held);
 

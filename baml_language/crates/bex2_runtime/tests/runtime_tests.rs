@@ -162,6 +162,7 @@ fn meta() -> &'static TestMeta {
         ];
 
         let program = StaticProgramMetadata {
+            root_package_idx: 0,
             packages: vec![
                 StaticPackageDesc {
                     kind: StaticPackageKind::Ordinary,
@@ -179,91 +180,64 @@ fn meta() -> &'static TestMeta {
                 StaticClassDesc {
                     pkg_idx: 0,
                     name: "Node".to_owned(),
-                    namespace_path: None,
                     type_tag: 100,
-                    type_args: 0,
-                    is_rust: false,
-                    is_panic: false,
                     fields: vec![
                         StaticFieldDesc {
                             name: "val".to_owned(),
-                            alias: None,
-                            json_rename: None,
-                            skip: false,
-                            json_omit_null: false,
                             ty_idx: TY_INT,
+                            ..Default::default()
                         },
                         StaticFieldDesc {
                             name: "next".to_owned(),
-                            alias: None,
-                            json_rename: None,
-                            skip: false,
                             json_omit_null: true,
                             ty_idx: TY_UNKNOWN,
+                            ..Default::default()
                         },
                         StaticFieldDesc {
                             name: "label".to_owned(),
-                            alias: None,
                             json_rename: Some("node_label".to_owned()),
-                            skip: false,
                             json_omit_null: true,
                             ty_idx: TY_OPT_STRING,
+                            ..Default::default()
                         },
                     ],
-                    methods: vec![],
-                    cleanup: None,
+                    ..Default::default()
                 },
                 // 1: test.Resource (with cleanup hook)
                 StaticClassDesc {
                     pkg_idx: 0,
                     name: "Resource".to_owned(),
-                    namespace_path: None,
                     type_tag: 101,
-                    type_args: 0,
-                    is_rust: false,
-                    is_panic: false,
-                    fields: vec![],
                     methods: vec![(CLASS_HOOK_CLEANUP.to_owned(), FN_CLEANUP)],
                     cleanup: Some(0),
+                    ..Default::default()
                 },
                 // 2: test.Custom { tag: string } with from_json + to_json hooks
                 StaticClassDesc {
                     pkg_idx: 0,
                     name: "Custom".to_owned(),
-                    namespace_path: None,
                     type_tag: 102,
-                    type_args: 0,
-                    is_rust: false,
-                    is_panic: false,
                     fields: vec![StaticFieldDesc {
                         name: "tag".to_owned(),
-                        alias: None,
-                        json_rename: None,
-                        skip: false,
-                        json_omit_null: false,
                         ty_idx: TY_STRING,
+                        ..Default::default()
                     }],
                     methods: vec![
                         (CLASS_HOOK_FROM_JSON.to_owned(), FN_CUSTOM_FROM_JSON),
                         (CLASS_HOOK_TO_JSON.to_owned(), FN_CUSTOM_TO_JSON),
                     ],
-                    cleanup: None,
+                    ..Default::default()
                 },
                 // 3: test.BadErr with throwing from_json + throwing to_string
                 StaticClassDesc {
                     pkg_idx: 0,
                     name: "BadErr".to_owned(),
-                    namespace_path: None,
                     type_tag: 103,
-                    type_args: 0,
-                    is_rust: false,
-                    is_panic: false,
-                    fields: vec![],
                     methods: vec![
                         (CLASS_HOOK_FROM_JSON.to_owned(), FN_THROWING_FROM_JSON),
                         (CLASS_HOOK_TO_STRING.to_owned(), FN_THROWING_TO_STRING),
                     ],
-                    cleanup: None,
+                    ..Default::default()
                 },
                 // 4: baml.json.ParseError { message: string }
                 StaticClassDesc {
@@ -271,19 +245,12 @@ fn meta() -> &'static TestMeta {
                     name: "ParseError".to_owned(),
                     namespace_path: Some("json".to_owned()),
                     type_tag: 104,
-                    type_args: 0,
-                    is_rust: false,
-                    is_panic: false,
                     fields: vec![StaticFieldDesc {
                         name: "message".to_owned(),
-                        alias: None,
-                        json_rename: None,
-                        skip: false,
-                        json_omit_null: false,
                         ty_idx: TY_STRING,
+                        ..Default::default()
                     }],
-                    methods: vec![],
-                    cleanup: None,
+                    ..Default::default()
                 },
                 // 5: baml.json.DecodeError { message: string, path: string }
                 StaticClassDesc {
@@ -291,29 +258,19 @@ fn meta() -> &'static TestMeta {
                     name: "DecodeError".to_owned(),
                     namespace_path: Some("json".to_owned()),
                     type_tag: 105,
-                    type_args: 0,
-                    is_rust: false,
-                    is_panic: false,
                     fields: vec![
                         StaticFieldDesc {
                             name: "message".to_owned(),
-                            alias: None,
-                            json_rename: None,
-                            skip: false,
-                            json_omit_null: false,
                             ty_idx: TY_STRING,
+                            ..Default::default()
                         },
                         StaticFieldDesc {
                             name: "path".to_owned(),
-                            alias: None,
-                            json_rename: None,
-                            skip: false,
-                            json_omit_null: false,
                             ty_idx: TY_STRING,
+                            ..Default::default()
                         },
                     ],
-                    methods: vec![],
-                    cleanup: None,
+                    ..Default::default()
                 },
                 // 6: baml.json.SerializationError { message: string, path: string, reason: string }
                 StaticClassDesc {
@@ -321,111 +278,81 @@ fn meta() -> &'static TestMeta {
                     name: "SerializationError".to_owned(),
                     namespace_path: Some("json".to_owned()),
                     type_tag: 106,
-                    type_args: 0,
-                    is_rust: false,
-                    is_panic: false,
                     fields: vec![
                         StaticFieldDesc {
                             name: "message".to_owned(),
-                            alias: None,
-                            json_rename: None,
-                            skip: false,
-                            json_omit_null: false,
                             ty_idx: TY_STRING,
+                            ..Default::default()
                         },
                         StaticFieldDesc {
                             name: "path".to_owned(),
-                            alias: None,
-                            json_rename: None,
-                            skip: false,
-                            json_omit_null: false,
                             ty_idx: TY_STRING,
+                            ..Default::default()
                         },
                         StaticFieldDesc {
                             name: "reason".to_owned(),
-                            alias: None,
-                            json_rename: None,
-                            skip: false,
-                            json_omit_null: false,
                             ty_idx: TY_STRING,
+                            ..Default::default()
                         },
                     ],
-                    methods: vec![],
-                    cleanup: None,
+                    ..Default::default()
                 },
                 // 7: test.RustBox (rust class)
                 StaticClassDesc {
                     pkg_idx: 0,
                     name: "RustBox".to_owned(),
-                    namespace_path: None,
                     type_tag: 107,
-                    type_args: 0,
                     is_rust: true,
-                    is_panic: false,
-                    fields: vec![],
-                    methods: vec![],
-                    cleanup: None,
+                    ..Default::default()
                 },
                 // 8: test.Timing { label: string, millis: bigint }
                 StaticClassDesc {
                     pkg_idx: 0,
                     name: "Timing".to_owned(),
-                    namespace_path: None,
                     type_tag: 108,
-                    type_args: 0,
-                    is_rust: false,
-                    is_panic: false,
                     fields: vec![
                         StaticFieldDesc {
                             name: "label".to_owned(),
-                            alias: None,
-                            json_rename: None,
-                            skip: false,
-                            json_omit_null: false,
                             ty_idx: TY_STRING,
+                            ..Default::default()
                         },
                         StaticFieldDesc {
                             name: "millis".to_owned(),
-                            alias: None,
-                            json_rename: None,
-                            skip: false,
-                            json_omit_null: false,
                             ty_idx: TY_BIGINT,
+                            ..Default::default()
                         },
                     ],
-                    methods: vec![],
-                    cleanup: None,
+                    ..Default::default()
                 },
             ],
             enums: vec![StaticEnumDesc {
                 pkg_idx: 0,
                 name: "Color".to_owned(),
-                namespace_path: None,
                 type_tag: 200,
                 variants: vec![StaticEnumVariantDesc {
                     index: 0,
                     name: "Red".to_owned(),
-                    alias: None,
                     json_rename: Some("red".to_owned()),
-                    skip: false,
+                    ..Default::default()
                 }],
+                ..Default::default()
             }],
             interfaces: vec![StaticInterfaceDesc {
                 pkg_idx: 0,
                 name: "Scorable".to_owned(),
-                namespace_path: None,
                 type_tag: 300,
-                type_args: 0,
                 method_names: vec!["describe".to_owned()],
                 default_fn_indices: vec![None],
                 impl_rules: vec![StaticImplRuleDesc {
                     owner_pkg_idx: 0,
                     for_ty_idx: TY_NODE,
-                    interface_args_ty_indices: vec![],
                     method_fn_indices: vec![Some(FN_NODE_DESCRIBE)],
                     field_links: vec![0],
+                    ..Default::default()
                 }],
+                ..Default::default()
             }],
+            type_aliases: vec![],
             types: vec![
                 StaticTypeDesc::Null,                                 // 0
                 StaticTypeDesc::Bool,                                 // 1
@@ -443,7 +370,7 @@ fn meta() -> &'static TestMeta {
                 StaticTypeDesc::Map(TY_ENUM, TY_INT),                 // 13
                 StaticTypeDesc::Class(CLS_THROWING_ERR, vec![]),      // 14
                 StaticTypeDesc::Union(vec![TY_THROWING_ERR, TY_INT]), // 15
-                StaticTypeDesc::Interface(0, vec![]),                 // 16
+                StaticTypeDesc::Interface(0, vec![], vec![]),         // 16
                 StaticTypeDesc::LiteralString("fast".to_owned()),     // 17
                 StaticTypeDesc::BigInt,                               // 18
                 StaticTypeDesc::Class(CLS_TIMING, vec![]),            // 19
@@ -452,52 +379,41 @@ fn meta() -> &'static TestMeta {
                 StaticFuncDesc {
                     pkg_idx: 0,
                     name: "resource_cleanup".to_owned(),
-                    namespace: None,
                     entry_fn_ptr_idx: FN_CLEANUP,
-                    type_arg_count: 0,
-                    capture_count: 0,
+                    ..Default::default()
                 },
                 StaticFuncDesc {
                     pkg_idx: 0,
                     name: "custom_from_json".to_owned(),
-                    namespace: None,
                     entry_fn_ptr_idx: FN_CUSTOM_FROM_JSON,
-                    type_arg_count: 0,
-                    capture_count: 0,
+                    ..Default::default()
                 },
                 StaticFuncDesc {
                     pkg_idx: 0,
                     name: "custom_to_json".to_owned(),
-                    namespace: None,
                     entry_fn_ptr_idx: FN_CUSTOM_TO_JSON,
-                    type_arg_count: 0,
-                    capture_count: 0,
+                    ..Default::default()
                 },
                 StaticFuncDesc {
                     pkg_idx: 0,
                     name: "throwing_from_json".to_owned(),
-                    namespace: None,
                     entry_fn_ptr_idx: FN_THROWING_FROM_JSON,
-                    type_arg_count: 0,
-                    capture_count: 0,
+                    ..Default::default()
                 },
                 StaticFuncDesc {
                     pkg_idx: 0,
                     name: "throwing_to_string".to_owned(),
-                    namespace: None,
                     entry_fn_ptr_idx: FN_THROWING_TO_STRING,
-                    type_arg_count: 0,
-                    capture_count: 0,
+                    ..Default::default()
                 },
                 StaticFuncDesc {
                     pkg_idx: 0,
                     name: "node_describe".to_owned(),
-                    namespace: None,
                     entry_fn_ptr_idx: FN_NODE_DESCRIBE,
-                    type_arg_count: 0,
-                    capture_count: 0,
+                    ..Default::default()
                 },
             ],
+            globals: vec![],
             strings: vec!["hello-static-rodata-string-longer-than-29-bytes".to_owned()],
         };
 
@@ -973,12 +889,23 @@ fn p0_7_and_p0_8_static_string_hash_and_unhashable_key_rejected() {
         unsafe { hash_value(&mut w, km2).expect("map is hashable") }
     );
 
-    // RustInstance (without custom Hash) remains unhashable and is rejected as a map key.
+    // RustInstance (without custom Equals.hash) gets a GC-stable lazy identity hash and works as a map key.
     let rust_inst =
         unsafe { alloc_test_rust_inst(&mut w, Some(m.rust_box_class), ptr::null_mut(), None) };
     let r_rust = w.push_root(rust_inst);
+    let rust_inst2 =
+        unsafe { alloc_test_rust_inst(&mut w, Some(m.rust_box_class), ptr::null_mut(), None) };
+    let r_rust2 = w.push_root(rust_inst2);
     let rust_val = w.get_root(r_rust);
-    assert!(unsafe { hash_value(&mut w, rust_val) }.is_err());
+    let rust_val2 = w.get_root(r_rust2);
+    let h_rust = unsafe { hash_value(&mut w, rust_val) }.expect("RustInstance is hashable");
+    let h_rust_again =
+        unsafe { hash_value(&mut w, rust_val) }.expect("RustInstance hash is stable");
+    let h_rust2 =
+        unsafe { hash_value(&mut w, rust_val2) }.expect("second RustInstance is hashable");
+    assert_eq!(h_rust, h_rust_again);
+    assert_ne!(h_rust, 0);
+    assert_ne!(h_rust, h_rust2);
 
     let map = w.alloc_map_val(0, thin_type(m.ty_unknown), thin_type(m.ty_int));
     let r_map = w.push_root(map);
@@ -994,8 +921,17 @@ fn p0_7_and_p0_8_static_string_hash_and_unhashable_key_rejected() {
     );
     let cur_map = w.get_root(r_map);
     let cur_rust = w.get_root(r_rust);
-    unsafe { map_set(&mut w, cur_map, cur_rust, Value::int(1)) };
-    assert!(w.take_exception().is_some());
+    unsafe { map_set(&mut w, cur_map, cur_rust, Value::int(77)) };
+    assert!(w.take_exception().is_none());
+    let cur_map = w.get_root(r_map);
+    let cur_rust = w.get_root(r_rust);
+    assert_eq!(
+        unsafe { map_get_or_null(&mut w, cur_map, cur_rust) }.as_int(),
+        Some(77)
+    );
+    let cur_map = w.get_root(r_map);
+    let cur_rust2 = w.get_root(r_rust2);
+    assert!(unsafe { map_get_or_null(&mut w, cur_map, cur_rust2) }.is_null());
 }
 
 #[test]

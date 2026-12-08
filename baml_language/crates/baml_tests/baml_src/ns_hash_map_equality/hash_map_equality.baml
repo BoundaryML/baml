@@ -1,14 +1,18 @@
 class CollisionKey {
     id: int
 
-    implements baml.Hash {
+    implements baml.ops.Equals {
+        function eq(self, other: Self) -> bool throws never {
+            self.id == other.id
+        }
+
         function hash(self, state: baml.hash.Hasher) -> void throws never {
             0.hash(state)
         }
     }
 }
 
-function digest<T extends baml.Hash>(value: T) -> int throws never {
+function digest<T extends baml.ops.Equals>(value: T) -> int throws never {
     let state = baml.hash.DefaultHasher.new();
     value.hash(state);
     state.finish()
@@ -35,9 +39,7 @@ class IdentityKey {
         function eq(self, other: Self) -> bool throws never {
             self.id == other.id
         }
-    }
 
-    implements baml.Hash {
         function hash(self, state: baml.hash.Hasher) -> void throws never {
             self.id.hash(state)
         }
@@ -71,22 +73,21 @@ test "map value equality retains cycle detection" {
 }
 
 class CyclicKey {
-    owner: map<CyclicKey, int>
-
-    implements baml.Hash {
-        function hash(self, state: baml.hash.Hasher) -> void throws never {
-            0.hash(state)
-        }
-    }
+    owner: map<CyclicKey, int>?
 }
 
 test "map key equality retains ancestor cycle detection" {
     let first: map<CyclicKey, int> = {};
-    first.set(CyclicKey { owner: first }, 1);
+    let k1 = CyclicKey { owner: null };
+    first.set(k1, 1);
+    k1.owner = first;
     let second: map<CyclicKey, int> = {};
-    second.set(CyclicKey { owner: second }, 1);
+    let k2 = CyclicKey { owner: null };
+    second.set(k2, 1);
+    k2.owner = second;
     assert.is_true(first == second);
-    second.set(second.keys().collect()[0], 2);
+    let k3 = CyclicKey { owner: null };
+    second.set(k3, 2);
     assert.is_true(first != second)
 }
 
@@ -94,16 +95,14 @@ class UpdatingKey {
     id: int,
     owner: map<UpdatingKey, int>
 
-    implements baml.Hash {
-        function hash(self, state: baml.hash.Hasher) -> void throws never {
-            self.id.hash(state)
-        }
-    }
-
     implements baml.ops.Equals {
         function eq(self, other: Self) -> bool throws never {
             self.owner.set(self, 1);
             self.id == other.id
+        }
+
+        function hash(self, state: baml.hash.Hasher) -> void throws never {
+            self.id.hash(state)
         }
     }
 }
@@ -122,7 +121,11 @@ test "value updates from key equality do not restart lookup" {
 class NestedKey {
     children: map<NestedKey, int>
 
-    implements baml.Hash {
+    implements baml.ops.Equals {
+        function eq(self, other: Self) -> bool throws never {
+            self.children == other.children
+        }
+
         function hash(self, state: baml.hash.Hasher) -> void throws never {
             0.hash(state)
         }
@@ -148,16 +151,14 @@ test "deep map key equality uses an iterative worklist" {
 class YieldingKey {
     id: int
 
-    implements baml.Hash {
-        function hash(self, state: baml.hash.Hasher) -> void throws never {
-            0.hash(state)
-        }
-    }
-
     implements baml.ops.Equals {
         function eq(self, other: Self) -> bool throws never {
             baml.sys.collect_garbage();
             self.id == other.id
+        }
+
+        function hash(self, state: baml.hash.Hasher) -> void throws never {
+            0.hash(state)
         }
     }
 }

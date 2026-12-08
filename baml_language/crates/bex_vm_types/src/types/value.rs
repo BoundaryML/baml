@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use borsh::{BorshDeserialize, BorshSerialize};
 
@@ -622,36 +622,77 @@ impl BorshDeserialize for AtomicValueSlot {
 /// cleaned. A `baml.deep_copy` builds a new instance, whose latch starts unset.
 /// Like [`AtomicValueSlot`] it carries manual `Clone`/`Debug`/`Borsh` impls so
 /// it can live in a derived payload.
+const CLEANED_BIT: u64 = 1u64 << 63;
+const IDENTITY_MASK: u64 = !CLEANED_BIT;
+static NEXT_OBJECT_IDENTITY_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn alloc_identity_id_63() -> u64 {
+    let raw = NEXT_OBJECT_IDENTITY_ID.fetch_add(1, Ordering::Relaxed) & IDENTITY_MASK;
+    if raw == 0 {
+        NEXT_OBJECT_IDENTITY_ID.fetch_add(1, Ordering::Relaxed) & IDENTITY_MASK
+    } else {
+        raw
+    }
+}
+
+/// Bit-packed per-instance atomic word holding the BEP-042 `cleanup` run-once
+/// latch (bit 63) alongside a lazy 63-bit GC-stable `identity_id` (bits 0..63).
+/// Packing both into one `AtomicU64` keeps `RustInstance` within `Object`'s
+/// 64-byte budget even under `heap_debug`.
 #[repr(transparent)]
-pub struct CleanupLatch(AtomicBool);
+pub struct CleanupLatch(std::sync::atomic::AtomicU64);
 
 impl CleanupLatch {
     #[inline]
     pub const fn new(cleaned: bool) -> Self {
-        Self(AtomicBool::new(cleaned))
+        Self(std::sync::atomic::AtomicU64::new(if cleaned {
+            CLEANED_BIT
+        } else {
+            0
+        }))
     }
 
     /// Test-and-set the latch on cleanup entry. Returns `true` iff this is the
     /// *first* call (the caller should run the cleanup body); returns `false` if
     /// the instance was already cleaned (the caller should skip the body).
-    ///
-    /// The latch is set on entry, not on success: a `cleanup` body that throws
-    /// or panics is still considered cleaned and will not be retried (BEP-042).
     #[inline]
     pub fn begin(&self) -> bool {
-        // `swap` returns the previous value; the first call observes `false`.
-        !self.0.swap(true, Ordering::AcqRel)
+        (self.0.fetch_or(CLEANED_BIT, Ordering::AcqRel) & CLEANED_BIT) == 0
     }
 
     #[inline]
     pub fn is_cleaned(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        (self.0.load(Ordering::Acquire) & CLEANED_BIT) != 0
+    }
+
+    /// Returns this object's GC-stable 63-bit identity ID, lazily minting a
+    /// non-zero ID on first call without disturbing the cleanup latch bit.
+    #[inline]
+    pub fn identity_id(&self) -> u64 {
+        let mut cur = self.0.load(Ordering::Acquire);
+        loop {
+            let id = cur & IDENTITY_MASK;
+            if id != 0 {
+                return id;
+            }
+            let fresh = alloc_identity_id_63();
+            let next = (cur & CLEANED_BIT) | fresh;
+            match self
+                .0
+                .compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => return fresh,
+                Err(observed) => cur = observed,
+            }
+        }
     }
 }
 
 impl Clone for CleanupLatch {
     fn clone(&self) -> Self {
-        Self::new(self.is_cleaned())
+        Self(std::sync::atomic::AtomicU64::new(
+            self.0.load(Ordering::Acquire),
+        ))
     }
 }
 
@@ -672,6 +713,55 @@ impl BorshSerialize for CleanupLatch {
 impl BorshDeserialize for CleanupLatch {
     fn deserialize_reader<R: std::io::Read>(reader: &mut R) -> std::io::Result<Self> {
         bool::deserialize_reader(reader).map(Self::new)
+    }
+}
+
+/// Lazy GC-stable 64-bit identity ID (`0` = unassigned, minted on first hash).
+#[repr(transparent)]
+pub struct IdentityId(std::sync::atomic::AtomicU64);
+
+impl IdentityId {
+    #[inline]
+    pub const fn new() -> Self {
+        Self(std::sync::atomic::AtomicU64::new(0))
+    }
+
+    #[inline]
+    pub fn get_or_init(&self) -> u64 {
+        let id = self.0.load(Ordering::Acquire);
+        if id != 0 {
+            return id;
+        }
+        let fresh = NEXT_OBJECT_IDENTITY_ID.fetch_add(1, Ordering::Relaxed);
+        match self
+            .0
+            .compare_exchange(0, fresh, Ordering::AcqRel, Ordering::Acquire)
+        {
+            Ok(_) => fresh,
+            Err(existing) => existing,
+        }
+    }
+}
+
+impl Default for IdentityId {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Clone for IdentityId {
+    fn clone(&self) -> Self {
+        Self(std::sync::atomic::AtomicU64::new(
+            self.0.load(Ordering::Acquire),
+        ))
+    }
+}
+
+impl std::fmt::Debug for IdentityId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("IdentityId")
+            .field(&self.0.load(Ordering::Relaxed))
+            .finish()
     }
 }
 

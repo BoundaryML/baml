@@ -2332,21 +2332,23 @@ fn json_values_are_checked_in_function_values_and_replies() {
 fn functions_reaching_unimplemented_builtins_are_left_out() {
     let (_g, h) = host();
     assert!(
-        !h.s.ids.contains_key("kind_of"),
-        "kind_of must not be exported"
+        !h.s.ids.contains_key("span_now"),
+        "span_now must not be exported"
     );
     let left: Vec<&Json> = h.s.describe["not_exported"]
         .as_array()
         .unwrap()
         .iter()
-        .filter(|n| n["name"] == "kind_of")
+        .filter(|n| n["name"] == "span_now")
         .collect();
     assert_eq!(left.len(), 1, "{}", h.s.describe["not_exported"]);
     let why = left[0]["reason"].as_str().unwrap();
-    assert!(why.contains("reflect.Type.of_value"), "{why}");
+    assert!(why.contains("trace.current_span_id"), "{why}");
     // `dur` calls `baml.time.Duration.from_milliseconds`, a rust function
-    // the runtime has.
+    // the runtime has; `kind_of` calls `reflect.Type.of_value`, which the
+    // runtime implements since `bex2-stdlib-complete`.
     assert!(h.s.ids.contains_key("dur"));
+    assert!(h.s.ids.contains_key("kind_of"));
 }
 
 type InstFn =
@@ -2518,5 +2520,437 @@ fn scanner_agrees_with_the_decoder_on_instantiated_signatures() {
             seen,
             "{name}{targs} case {i}: token {token} of a refused call not reported"
         );
+    }
+}
+
+/// No optional of an optional or of null, and no optional, union or null as
+/// a union member, anywhere in a described type (README, Unions and
+/// optionals).
+fn assert_flat(ty: &Json, at: &str) {
+    match ty {
+        Json::Object(m) => {
+            match m.get("kind").and_then(Json::as_str) {
+                Some("optional") => {
+                    let of = ty["of"]["kind"].as_str().unwrap_or("");
+                    assert!(
+                        !matches!(of, "optional" | "null"),
+                        "{at}: an optional of {of}: {ty}"
+                    );
+                }
+                Some("union") => {
+                    for mem in ty["members"].as_array().unwrap() {
+                        let k = mem["kind"].as_str().unwrap_or("");
+                        assert!(
+                            !matches!(k, "optional" | "union" | "null"),
+                            "{at}: a union with a member of kind {k}: {ty}"
+                        );
+                    }
+                }
+                _ => {}
+            }
+            for (k, v) in m {
+                assert_flat(v, &format!("{at}.{k}"));
+            }
+        }
+        Json::Array(a) => {
+            for (i, v) in a.iter().enumerate() {
+                assert_flat(v, &format!("{at}[{i}]"));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The flat form of a union, on described types (what a host does after it
+/// substitutes a generic class's fields).
+fn host_flatten(members: Vec<Json>) -> Json {
+    fn collect(t: Json, out: &mut Vec<Json>, nullable: &mut bool) {
+        match t["kind"].as_str().unwrap() {
+            "null" => *nullable = true,
+            "optional" => {
+                *nullable = true;
+                collect(t["of"].clone(), out, nullable);
+            }
+            "union" => {
+                for m in t["members"].as_array().unwrap() {
+                    collect(m.clone(), out, nullable);
+                }
+            }
+            _ => {
+                if !out.contains(&t) {
+                    out.push(t);
+                }
+            }
+        }
+    }
+    let (mut out, mut nullable) = (Vec::new(), false);
+    for m in members {
+        collect(m, &mut out, &mut nullable);
+    }
+    let core = match out.len() {
+        0 => return json!({"kind": "null"}),
+        1 => out.pop().unwrap(),
+        _ => json!({"kind": "union", "members": out}),
+    };
+    if nullable {
+        json!({"kind": "optional", "of": core})
+    } else {
+        core
+    }
+}
+
+/// A generic class's declared field type with its arguments substituted,
+/// as a host computes it (README, Generic functions and methods).
+fn host_substitute(ty: &Json, args: &[Json]) -> Json {
+    let s = |t: &Json| host_substitute(t, args);
+    match ty["kind"].as_str().unwrap() {
+        "erased" if ty.get("type_param").is_some() => {
+            args[ty["type_param"].as_u64().unwrap() as usize].clone()
+        }
+        "list" => json!({"kind": "list", "of": s(&ty["of"])}),
+        "map" => json!({"kind": "map", "key": s(&ty["key"]), "value": s(&ty["value"])}),
+        "optional" => host_flatten(vec![json!({"kind": "null"}), s(&ty["of"])]),
+        "union" => host_flatten(ty["members"].as_array().unwrap().iter().map(s).collect()),
+        _ => ty.clone(),
+    }
+}
+
+/// The kind of a json-like test value as a member kind.
+fn value_kind(v: &Json) -> &'static str {
+    match v {
+        Json::Null => "null",
+        Json::Bool(_) => "bool",
+        Json::Number(_) => "int",
+        Json::String(_) => "string",
+        Json::Array(_) => "list",
+        Json::Object(_) => "map",
+    }
+}
+
+/// Writes a json-like value self-describing.
+fn enc_dyn(w: &mut Vec<u8>, v: &Json) {
+    match v {
+        Json::Null => w.push(0),
+        Json::Bool(b) => w.extend([1, u8::from(*b)]),
+        Json::Number(n) => {
+            w.push(2);
+            w.extend(n.as_i64().unwrap().to_le_bytes());
+        }
+        Json::String(s) => w.extend(W::new().u8(4).str(s).bytes()),
+        Json::Array(a) => {
+            w.extend(W::new().u8(7).u32(a.len() as u32).bytes());
+            for x in a {
+                enc_dyn(w, x);
+            }
+        }
+        Json::Object(m) => {
+            w.extend(W::new().u8(8).u32(m.len() as u32).bytes());
+            for (k, x) in m {
+                w.extend(W::new().u8(4).str(k).bytes());
+                enc_dyn(w, x);
+            }
+        }
+    }
+}
+
+/// Writes a json-like value in the typed form of described type `ty`, every
+/// union value as tag 16 with the member index `describe` lists.
+fn enc_typed(w: &mut Vec<u8>, ty: &Json, v: &Json) {
+    match ty["kind"].as_str().unwrap() {
+        "optional" if v.is_null() => w.push(0),
+        "optional" => {
+            w.push(1);
+            enc_typed(w, &ty["of"], v);
+        }
+        "union" => {
+            let ms = ty["members"].as_array().unwrap();
+            let i = ms
+                .iter()
+                .position(|m| m["kind"] == value_kind(v))
+                .unwrap_or_else(|| panic!("no member for {v} in {ty}"));
+            w.push(16);
+            w.extend((i as u32).to_le_bytes());
+            enc_typed(w, &ms[i], v);
+        }
+        "unknown" => enc_dyn(w, v),
+        "bool" => w.push(u8::from(v.as_bool().unwrap())),
+        "int" => w.extend(v.as_i64().unwrap().to_le_bytes()),
+        "string" => w.extend(W::new().str(v.as_str().unwrap()).bytes()),
+        "list" => {
+            let a = v.as_array().unwrap();
+            w.extend((a.len() as u32).to_le_bytes());
+            for x in a {
+                enc_typed(w, &ty["of"], x);
+            }
+        }
+        "map" => {
+            let m = v.as_object().unwrap();
+            w.extend((m.len() as u32).to_le_bytes());
+            for (k, x) in m {
+                enc_typed(w, &ty["key"], &json!(k));
+                enc_typed(w, &ty["value"], x);
+            }
+        }
+        other => panic!("cannot write {other} for {v}"),
+    }
+}
+
+/// Reads a json-like value self-describing.
+fn dec_dyn(r: &mut Rd<'_>) -> Json {
+    match r.u8() {
+        0 => Json::Null,
+        1 => json!(r.u8() != 0),
+        2 => json!(r.i64()),
+        4 => json!(r.str()),
+        7 => Json::Array((0..r.u32()).map(|_| dec_dyn(r)).collect()),
+        8 => {
+            let n = r.u32();
+            let mut m = serde_json::Map::new();
+            for _ in 0..n {
+                assert_eq!(r.u8(), 4, "a string key");
+                let k = r.str();
+                m.insert(k, dec_dyn(r));
+            }
+            Json::Object(m)
+        }
+        t => panic!("unexpected tag {t}"),
+    }
+}
+
+/// Reads a json-like value in the typed form of described type `ty`.
+fn dec_typed(r: &mut Rd<'_>, ty: &Json) -> Json {
+    match ty["kind"].as_str().unwrap() {
+        "optional" => {
+            if r.u8() == 0 {
+                Json::Null
+            } else {
+                dec_typed(r, &ty["of"])
+            }
+        }
+        "union" => {
+            let i = r.u32() as usize;
+            let m = &ty["members"][i];
+            assert!(m.is_object(), "member {i} of {ty}");
+            let v = dec_typed(r, m);
+            assert_eq!(value_kind(&v), m["kind"], "member {i} of {ty}");
+            v
+        }
+        "unknown" => dec_dyn(r),
+        "bool" => json!(r.u8() != 0),
+        "int" => json!(r.i64()),
+        "string" => json!(r.str()),
+        "list" => Json::Array((0..r.u32()).map(|_| dec_typed(r, &ty["of"])).collect()),
+        "map" => {
+            let n = r.u32();
+            let mut m = serde_json::Map::new();
+            for _ in 0..n {
+                let Json::String(k) = dec_typed(r, &ty["key"]) else {
+                    panic!("a string key")
+                };
+                m.insert(k, dec_typed(r, &ty["value"]));
+            }
+            Json::Object(m)
+        }
+        other => panic!("cannot read {other}"),
+    }
+}
+
+/// Whether a kind-5 event carrying `token` arrives within ten seconds.
+fn token_reported(h: &H, token: u64) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
+        if let Some((ev, _)) = h.s.next_event(std::time::Duration::from_millis(200))
+            && ev.kind == 5
+            && ev.host_fn == token
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Sends `(n, x, h)` with `x` the `(type, value)` parts written one after
+/// the other in their typed forms (a class instance's fields, or one value),
+/// both directions: the call returns the same values read by the same types,
+/// and the same call without `n` is refused with the scanner finding the
+/// host value token after `x`.
+fn round_trip(h: &H, what: &str, id: u64, parts: &[(Json, Json)], token: u64) {
+    let mut x = Vec::new();
+    for (ty, v) in parts {
+        enc_typed(&mut x, ty, v);
+    }
+    let args = |token: u64, n_present: bool| {
+        let w = if n_present {
+            W::new().arg().i64(1)
+        } else {
+            W::new().omit()
+        };
+        w.arg().raw(&x).arg().u8(17).u64(token).bytes()
+    };
+    let r = sync_id(h, id, &args(token, true));
+    assert_eq!(r.0, RETURNED, "{what} {parts:?}: {}", text(&r));
+    let mut rd = Rd::new(&r.1);
+    for (k, (ty, v)) in parts.iter().enumerate() {
+        let got = dec_typed(&mut rd, ty);
+        assert_eq!(&got, v, "{what}: part {k} comes back");
+    }
+    assert!(rd.done(), "{what}: trailing result bytes");
+    let r = sync_id(h, id, &args(token + 1, false));
+    assert_eq!(r.0, REFUSED, "{what} {parts:?}");
+    assert!(
+        token_reported(h, token + 1),
+        "{what} {parts:?}: the scanner did not find the token after the value"
+    );
+}
+
+/// A class instance's fields as `round_trip` parts.
+fn class_parts(field_tys: &[(String, Json)], fields: &Json) -> Vec<(Json, Json)> {
+    field_tys
+        .iter()
+        .map(|(name, ty)| (ty.clone(), fields[name].clone()))
+        .collect()
+}
+
+/// The field types of class `name` as `describe` lists them, with `args`
+/// substituted as a host does.
+fn field_types(h: &H, name: &str, args: &[Json]) -> Vec<(String, Json)> {
+    let def = h.type_def(u64::from(h.type_id(name)));
+    def["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            let ty = host_substitute(&f["type"], args);
+            assert_flat(&ty, &format!("{name}.{}", f["name"]));
+            (f["name"].as_str().unwrap().to_string(), ty)
+        })
+        .collect()
+}
+
+/// json, json? and T? with T a recursive alias, and lists and maps of them:
+/// `describe` gives each flat (no optional of an optional), and the library
+/// takes and gives the member indexes `describe` lists, the map included,
+/// in a generic class (`JBox<T>` with T = json, `DeepTree`, `UJson`), in a
+/// plain class's fields, and as parameters and results.
+#[test]
+fn recursive_aliases_in_optionals_and_generic_fields_are_flat() {
+    let (_g, h) = host();
+    assert_flat(&h.s.describe, "describe");
+    let json_values = [
+        json!({"k": [1, "two", {"n": null}], "e": []}),
+        json!([true, 2, {}]),
+        json!(7),
+        json!("s"),
+        json!(true),
+        json!({}),
+        Json::Null,
+    ];
+    let tree_values = [json!(5), json!([1, [2, []]]), json!([]), Json::Null];
+    let ujson_values = [
+        json!({"a": [1, {"b": null}]}),
+        json!([false, "x"]),
+        json!(3),
+        Json::Null,
+    ];
+    // A plain json field reads the same as a json parameter.
+    let jbox = h.type_def(u64::from(h.type_id("JBox")));
+    assert_eq!(
+        jbox["fields"][0]["type"],
+        h.func("echo_json")["params"][0]["type"]
+    );
+    // `json?` is `json` (null is already a member).
+    assert_eq!(jbox["fields"][1]["type"], jbox["fields"][0]["type"]);
+    let mut token = 1000;
+    for (alias, samples) in [
+        ("baml.json.json", &json_values[..]),
+        ("DeepTree", &tree_values[..]),
+        ("UJson", &ujson_values[..]),
+    ] {
+        let (rc, id, entry) = instantiate(
+            &h,
+            "g_jbox",
+            &format!(r#"[{{"kind": "alias", "name": "{alias}"}}]"#),
+        );
+        assert_eq!(rc, OK, "{alias}: {entry}");
+        let entry: Json = serde_json::from_str(&entry).unwrap();
+        assert_flat(&entry, &format!("g_jbox<{alias}>"));
+        let args = entry["type_args"].as_array().unwrap().clone();
+        let tys = field_types(&h, "JBox", &args);
+        for (i, s) in samples.iter().enumerate() {
+            // json fields take json values, T fields the alias's.
+            let j = &json_values[i % json_values.len()];
+            let fields = json!({
+                "plain": j,
+                "maybe": j,
+                "value": s,
+                "plains": [j, j],
+                "maybes": {"k": j, "z": null},
+                "values": [s, null],
+                "by_key": {"k": s},
+            });
+            round_trip(
+                &h,
+                &format!("JBox<{alias}>"),
+                id,
+                &class_parts(&tys, &fields),
+                token,
+            );
+            token += 2;
+        }
+    }
+    let id = h.s.id("echo_alias_hold");
+    let tys = field_types(&h, "AliasHold", &[]);
+    // A plain class's `json?` is `json`; `DeepTree?` is an optional of
+    // DeepTree's two members.
+    assert_eq!(tys[0].1, h.func("echo_json")["params"][0]["type"]);
+    assert_eq!(
+        tys[3].1["of"]["members"].as_array().map(Vec::len),
+        Some(2),
+        "{}",
+        tys[3].1
+    );
+    for (i, t) in tree_values.iter().enumerate() {
+        let j = &json_values[i % json_values.len()];
+        let u = &ujson_values[i % ujson_values.len()];
+        let fields = json!({
+            "maybe": j,
+            "maybes": [j, null],
+            "maybe_by_key": {"k": j, "z": null},
+            "tree": t,
+            "trees": [t, null],
+            "ujson": u,
+            "ujsons": {"k": u},
+        });
+        round_trip(&h, "AliasHold", id, &class_parts(&tys, &fields), token);
+        token += 2;
+    }
+    // As a parameter and a result: `x?`, `x?[]` and `map<string, x?>`.
+    for (base, samples) in [
+        ("json", &json_values[..]),
+        ("tree", &tree_values[..]),
+        ("ujson", &ujson_values[..]),
+    ] {
+        for shape in ["", "_list", "_map"] {
+            let name = format!("opt_{base}{shape}");
+            let f = h.func(&name);
+            let ty = f["params"][1]["type"].clone();
+            assert_eq!(
+                f["returns"], ty,
+                "{name}: the result reads as the parameter"
+            );
+            assert_flat(&ty, &name);
+            if base == "json" && shape.is_empty() {
+                assert_eq!(ty, h.func("echo_json")["params"][0]["type"]);
+            }
+            for s in samples {
+                let v = match shape {
+                    "" => s.clone(),
+                    "_list" => json!([s, null, s]),
+                    _ => json!({"k": s, "z": null}),
+                };
+                round_trip(&h, &name, h.s.id(&name), &[(ty.clone(), v)], token);
+                token += 2;
+            }
+        }
     }
 }
