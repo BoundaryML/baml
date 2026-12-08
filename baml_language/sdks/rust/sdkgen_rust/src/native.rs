@@ -353,9 +353,9 @@ fn check_in(
         Ty::Media(kind) => Err(unsupported(format!(
             "media ({kind}) does not compile natively yet"
         ))),
-        Ty::Function { .. } => Err(unsupported(
-            "a function value inside another value can be released, not called",
-        )),
+        // A function value inside another value: its handle, callable from
+        // the host (`BamlFunction::call`) and sent back as itself.
+        Ty::Function { .. } => exact_function(ty, false, analysis).map_err(unsupported),
         Ty::Future(..) => Err(unsupported("futures need handles")),
         Ty::Interface(..) => Err(unsupported("interfaces")),
         // A type parameter of a generic function or class: the library
@@ -864,6 +864,18 @@ pub(crate) fn encode(ty: &Ty, place: &TokenStream, ctx: &TyCtx<'_>) -> TokenStre
         Ty::TypeVar(_) | Ty::AssociatedTypeProjection { .. } => {
             quote! { ::baml_bridge::codec::Encode::encode(#place, __w); }
         }
+        // A function value inside a value: the library takes one back only
+        // as a whole parameter (inside a value it can be released, not
+        // passed back), so the SDK refuses it here with the reason.
+        Ty::Function { .. } => {
+            let _ = place;
+            quote! {
+                __w.refuse(::std::string::String::from(
+                    "a function value inside another value cannot be sent to the library \
+                     (it takes one back only as a whole parameter)",
+                ));
+            }
+        }
         Ty::EnumVariant(name, variant) => {
             let path = translate_ty::type_path(name, analysis);
             let variant_ident = idents::ident(analysis.names.variant(name, variant));
@@ -1208,7 +1220,7 @@ pub(crate) fn encode_dynamic(ty: &Ty, place: &TokenStream, ctx: &TyCtx<'_>) -> T
         {
             quote! { ::baml_bridge::codec::EncodeDynamic::encode_dynamic(#place, __w); }
         }
-        Ty::TypeVar(_) | Ty::AssociatedTypeProjection { .. } => {
+        Ty::TypeVar(_) | Ty::AssociatedTypeProjection { .. } | Ty::Function { .. } => {
             quote! { ::baml_bridge::codec::EncodeDynamic::encode_dynamic(#place, __w); }
         }
         Ty::Class(..) | Ty::Enum(_) | Ty::EnumVariant(..) => {
@@ -3297,8 +3309,21 @@ fn exact_function(ty: &Ty, host: bool, analysis: &Analysis) -> Result<(), String
         }
         check(&p.ty, analysis)
             .map_err(|u| format!("parameter {i} of the function type: {}", u.reason))?;
+        if holds_function(&p.ty, analysis) {
+            return Err(format!(
+                "parameter {i} of the function type holds a function value (the library takes \
+                 a host function only when its type is exact)"
+            ));
+        }
     }
     check(ret, analysis).map_err(|u| format!("the function type's result: {}", u.reason))?;
+    if holds_function(ret, analysis) {
+        return Err(
+            "the function type's result holds a function value (the library calls a \
+                    function value only when its type is exact)"
+                .to_string(),
+        );
+    }
     if host && mentions_host_callable(ret, analysis) {
         return Err(
             "the function type returns a `baml.errors.HostCallable`, which only the library builds"
@@ -3314,6 +3339,30 @@ fn exact_function(ty: &Ty, host: bool, analysis: &Analysis) -> Result<(), String
             check(other, analysis).map_err(|u| format!("the function type's throws: {}", u.reason))
         }
     }
+}
+
+/// Whether a type holds a function value at any depth (through aliases,
+/// containers and class fields): a function type with one in its signature
+/// is not exact for the library.
+fn holds_function(ty: &Ty, analysis: &Analysis) -> bool {
+    fn walk(ty: &Ty, analysis: &Analysis, seen: &mut std::collections::HashSet<Name>) -> bool {
+        match resolve(ty, analysis) {
+            Ty::Function { .. } => true,
+            Ty::Class(name, args) => {
+                args.iter().any(|a| walk(a, analysis, seen))
+                    || (seen.insert(name.clone())
+                        && analysis
+                            .native
+                            .class_fields
+                            .get(name)
+                            .is_some_and(|fields| {
+                                fields.iter().any(|f| walk(&f.ty, analysis, seen))
+                            }))
+            }
+            other => baml_sdkgen_types::any_type_child(other, |child| walk(child, analysis, seen)),
+        }
+    }
+    walk(ty, analysis, &mut std::collections::HashSet::new())
 }
 
 /// Whether a type holds a `baml.errors.HostCallable` (which only the

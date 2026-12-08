@@ -178,7 +178,12 @@ impl Analysis {
     }
 
     pub(crate) fn has_std_traits(&self, ty: &Ty) -> bool {
-        has_std_traits(ty, &self.lacks_std_traits, &self.bridged)
+        has_std_traits(
+            ty,
+            &self.lacks_std_traits,
+            &self.bridged,
+            self.backend == crate::Backend::Native,
+        )
     }
 }
 
@@ -541,7 +546,7 @@ pub(crate) fn analyze_for(
                 !lacks_std_traits.contains(*name)
                     && !tys
                         .iter()
-                        .all(|ty| has_std_traits(ty, &lacks_std_traits, &bridged))
+                        .all(|ty| has_std_traits(ty, &lacks_std_traits, &bridged, native))
             })
             .map(|(name, _)| *name)
             .collect();
@@ -790,6 +795,23 @@ fn field_deps(
         Ty::Unknown | Ty::AssociatedTypeProjection { .. } => {
             Err("unsupported type: unknown".to_string())
         }
+        // On the native back end a function value inside a value is its
+        // handle (`BamlFunction`), callable from the host and sent back as
+        // itself: its parts must be representable.
+        Ty::Function {
+            params,
+            ret,
+            throws,
+        } if native => {
+            for param in params {
+                field_deps(&param.ty, generic_params, native, namer, deps)?;
+            }
+            field_deps(ret, generic_params, native, namer, deps)?;
+            match throws.as_ref() {
+                Ty::Never => Ok(()),
+                throws => field_deps(throws, generic_params, native, namer, deps),
+            }
+        }
         Ty::Function { .. } => Err("unsupported type: function".to_string()),
         Ty::Future(..) => Err("unsupported type: future handle".to_string()),
         Ty::Interface(..) => Err("unsupported type: interface".to_string()),
@@ -851,21 +873,23 @@ pub(crate) const STD_MAX_TUPLE_ARITY: usize = 12;
 
 const SERDE_MAX_TUPLE_ARITY: usize = 16;
 
-fn has_std_traits(ty: &Ty, lacking: &HashSet<Name>, bridged: &HashSet<Name>) -> bool {
+fn has_std_traits(ty: &Ty, lacking: &HashSet<Name>, bridged: &HashSet<Name>, native: bool) -> bool {
     let all = |items: &[Ty]| {
         items
             .iter()
-            .all(|item| has_std_traits(item, lacking, bridged))
+            .all(|item| has_std_traits(item, lacking, bridged, native))
     };
     match ty {
         Ty::Tuple(items) => items.len() <= STD_MAX_TUPLE_ARITY && all(items),
-        Ty::List(inner) => has_std_traits(inner, lacking, bridged),
-        Ty::Map { value, .. } => has_std_traits(value, lacking, bridged),
+        Ty::List(inner) => has_std_traits(inner, lacking, bridged, native),
+        Ty::Map { value, .. } => has_std_traits(value, lacking, bridged, native),
         Ty::Union(items) => all(items),
         Ty::Class(name, _) if bridged.contains(name) => true,
         Ty::Class(name, args) => !lacking.contains(name) && all(args),
         Ty::TypeAlias(name) => !lacking.contains(name),
-        Ty::Function { .. } => false,
+        // The native `BamlFunction` is `Debug`, `Clone` and `PartialEq`
+        // (one function value, one handle); the bridge back end's is not.
+        Ty::Function { .. } => native,
         _ => true,
     }
 }

@@ -601,6 +601,54 @@ fn handle_cases() {
         &r,
     );
     identity_cases();
+    function_field_cases();
+}
+
+/// Function-typed fields of a class that crosses by its fields: each is a
+/// `BamlFunction` handle, called from Rust and sent back as itself.
+fn function_field_cases() {
+    // The library lets a function value inside another value be released,
+    // not called or passed back (`bex2_boundary` README, "Handles"): the
+    // class crosses, its function fields are handles the host drops.
+    let c = make_callbacks_sync(3, true).unwrap();
+    check(
+        "a class with function fields crosses",
+        c.label == "times 3" && c.describe.is_some(),
+        &c,
+    );
+    let scaled = c.scale.call_sync((7,));
+    check(
+        "a function field is not callable (the library's rule)",
+        scaled.is_err(),
+        &scaled,
+    );
+    let back = use_callbacks_sync(&c, 4);
+    check(
+        "a class holding a function value is not sent back (refused by the SDK)",
+        matches!(&back, Err(rt::Error::Argument(_))),
+        &back,
+    );
+    let without = make_callbacks_sync(2, false).unwrap();
+    check("an absent optional function field", without.describe.is_none(), &without);
+    drop((c, without));
+    // `baml.csv.Reader` crosses by its fields, `_on_skip` (an optional
+    // function) included, and its methods are generated.
+    let reader = csv_reader_sync("a,b\n1,2\n".to_string()).unwrap();
+    let headers = reader.headers_sync();
+    check(
+        "csv.Reader.headers",
+        matches!(&headers, Ok(Some(h)) if h == &["a".to_string(), "b".to_string()]),
+        &headers,
+    );
+    // `skipped` and `skipped_count` are `rust function`s, for which the
+    // compiler makes no call entry: generated, and the call says so.
+    fn not_available<T, E>(r: &Result<T, rt::Error<E>>) -> bool {
+        matches!(r, Err(rt::Error::Sdk(e)) if e.to_string().contains("not available natively"))
+    }
+    let skipped = reader.skipped_sync();
+    check("csv.Reader.skipped (a rust function)", not_available(&skipped), &skipped);
+    let count = reader.skipped_count_sync();
+    check("csv.Reader.skipped_count (a rust function)", not_available(&count), &count);
 }
 
 /// One BAML object is one reference on the host: every crossing of it

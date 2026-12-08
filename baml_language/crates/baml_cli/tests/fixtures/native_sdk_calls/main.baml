@@ -542,3 +542,29 @@ class PText {
 function p_pinned<T extends PSource<Item = string>>(s: T) -> T.Item { s.get() }
 
 function p_unpinned<T extends PSource>(s: T) -> T.Item { s.get() }
+
+// ── a class with function-typed fields: each crosses as its handle ──
+
+class Callbacks {
+  label string
+  scale (x: int) -> int throws never
+  describe ((x: int) -> string throws never)?
+}
+
+function make_callbacks(k: int, with_describe: bool) -> Callbacks {
+  Callbacks {
+    label: "times " + k.to_string(),
+    scale: (x: int) -> int { x * k },
+    describe: if (with_describe) { (x: int) -> string { "x=" + x.to_string() } } else { null },
+  }
+}
+
+function use_callbacks(c: Callbacks, x: int) -> int {
+  let f = c.scale;
+  f(x)
+}
+
+// A standard-library class with a function-typed private field.
+function csv_reader(text: string) -> baml.csv.Reader throws baml.csv.Error {
+  baml.csv.reader(text)
+}

@@ -251,6 +251,28 @@ impl<Args, Ret, Throws> BamlFunction<Args, Ret, Throws> {
     }
 }
 
+/// Inside a self-describing value (a list a callback receives): tag 12 and
+/// its handle, as the library writes a function value there.
+impl<Args, Ret, Throws> EncodeDynamic for BamlFunction<Args, Ret, Throws> {
+    fn encode_dynamic(&self, w: &mut Writer<'_>) {
+        w.u8(crate::tag::HANDLE);
+        w.handle(&self.handle);
+    }
+}
+
+impl<Args, Ret, Throws> FromDynamic for BamlFunction<Args, Ret, Throws> {
+    fn from_dynamic(r: &mut Reader<'_>) -> Result<Option<Self>, DecodeError> {
+        if r.u8()? != crate::tag::HANDLE {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            handle: r.handle()?,
+            linked: r.linked_arc(),
+            marker: PhantomData,
+        }))
+    }
+}
+
 impl<Args, Ret, Throws> BamlFunction<Args, Ret, Throws>
 where
     Args: FunctionArgs,

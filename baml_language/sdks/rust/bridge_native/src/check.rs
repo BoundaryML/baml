@@ -183,7 +183,10 @@ impl<'a> Parser<'a> {
             self.expect("->")?;
             let returns = self.ty()?;
             self.expect("^")?;
-            let throws = self.ty()?;
+            // The throws type ends the function: a `?` or `[]` after it is
+            // the whole function's (`fn(int)->int^never?` is an optional
+            // function), so it is read without suffixes.
+            let throws = self.base()?;
             return Some(ShapeTy::Function(
                 params,
                 Box::new(returns),
@@ -334,6 +337,10 @@ pub(crate) fn same(lib: &DescribedTy, sdk: &ShapeTy, linked: &Linked) -> bool {
                 && args.iter().zip(sdk_args).all(|(a, b)| same(a, b, linked))
         }
         (L::TypeParam(a), S::Param(b)) => a == b,
+        // A function type inside another value: the library writes it
+        // without its parts (a function value there can be released, not
+        // called or passed back), so any function shape of the SDK's is it.
+        (L::Function { params: None, .. }, S::Function(..)) => true,
         // A template describes a projection as `erased`, with no type
         // parameter: the instance the call derives describes the type.
         (L::Other(kind), S::Projection(..)) => kind == "erased",

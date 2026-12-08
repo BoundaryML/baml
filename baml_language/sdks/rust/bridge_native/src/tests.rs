@@ -527,3 +527,27 @@ fn a_host_value_sent_twice_in_one_call_is_one_token() {
     assert_eq!(token(0), token(1));
     assert_ne!(token(0), token(2));
 }
+
+#[test]
+fn a_function_field_matches_the_librarys_bare_function() {
+    use crate::{check, value::DescribedTy};
+    let l = linked(WALK);
+    let shape = check::parse_type(
+        "{label:string,scale:fn(int)->int^never,describe:fn(int)->string^never?}",
+    );
+    let Some(check::TypeShape::Class(fields)) = shape else {
+        panic!("{shape:?}");
+    };
+    let bare = DescribedTy::parse(&json!({"kind": "function", "signature": {}}));
+    let optional = DescribedTy::parse(&json!({"kind": "optional", "of": {"kind": "function"}}));
+    assert!(
+        check::same(&bare, &fields[1].1, &l),
+        "{bare:?} {:?}",
+        fields[1].1
+    );
+    assert!(
+        check::same(&optional, &fields[2].1, &l),
+        "{optional:?} {:?}",
+        fields[2].1
+    );
+}

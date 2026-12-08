@@ -48,8 +48,14 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 fn baml(args: &[&str]) -> std::process::Output {
+    baml_with(args, &[])
+}
+
+/// [`baml`] with extra environment variables.
+fn baml_with(args: &[&str], env: &[(&str, &str)]) -> std::process::Output {
     Command::new(common::baml_cli())
         .args(args)
+        .envs(env.iter().copied())
         .env("BAML_HOME", common::shared_baml_home())
         .env("BAML_CLI_ALLOW_DIRECT", "1")
         .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
@@ -259,6 +265,13 @@ fn generate(dir: &Path, source: &str) -> String {
 
 /// Packs `source` into a shared library in `dir`; returns its path.
 fn pack(dir: &Path, source: &str) -> PathBuf {
+    pack_exporting(dir, source, None)
+}
+
+/// [`pack`], exporting the functions of other packages under `packages`
+/// (`BAML_BOUNDARY_EXPORT_PACKAGES`, a comma-separated list of prefixes)
+/// besides the default ones.
+fn pack_exporting(dir: &Path, source: &str, packages: Option<&str>) -> PathBuf {
     let libs = ensure_static_libraries();
     write_project(dir, source);
     let ext = if cfg!(target_os = "macos") {
@@ -267,19 +280,28 @@ fn pack(dir: &Path, source: &str) -> PathBuf {
         "so"
     };
     let out_path = dir.join(format!("libnative_run.{ext}"));
-    let out = baml(&[
-        "pack",
-        "--native",
-        "--shared",
-        "--project-dir",
-        dir.to_str().unwrap(),
-        "-o",
-        out_path.to_str().unwrap(),
-        "--boundary-lib",
-        libs.boundary.to_str().unwrap(),
-        "--std-lib-dir",
-        libs.std_dir.to_str().unwrap(),
-    ]);
+    let exported = packages.map(|p| format!("baml.spawn.CancelToken,{p}"));
+    let env: Vec<(&str, &str)> = exported
+        .as_deref()
+        .map(|p| ("BAML_BOUNDARY_EXPORT_PACKAGES", p))
+        .into_iter()
+        .collect();
+    let out = baml_with(
+        &[
+            "pack",
+            "--native",
+            "--shared",
+            "--project-dir",
+            dir.to_str().unwrap(),
+            "-o",
+            out_path.to_str().unwrap(),
+            "--boundary-lib",
+            libs.boundary.to_str().unwrap(),
+            "--std-lib-dir",
+            libs.std_dir.to_str().unwrap(),
+        ],
+        &env,
+    );
     assert_ran(&out, "baml pack --native --shared");
     out_path
 }
@@ -1164,7 +1186,8 @@ fn calls_callbacks_handles_and_methods() {
         .filter(|l| l.contains("skipped `user."))
         .collect();
     assert!(skipped.is_empty(), "skipped: {skipped:?}");
-    let lib = pack(&scratch("calls_lib"), SOURCE);
+    // `baml.csv.Reader`'s methods are called from the host.
+    let lib = pack_exporting(&scratch("calls_lib"), SOURCE, Some("baml.csv.Reader"));
     let host = build_host_with(
         "calls_host",
         &dir,
