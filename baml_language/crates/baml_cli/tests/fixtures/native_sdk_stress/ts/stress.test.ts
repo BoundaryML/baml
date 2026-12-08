@@ -4,7 +4,7 @@
 // why.
 import { describe, expect, it } from "vitest";
 import * as s from "./baml_sdk/index.js";
-import { Color, Holder, Named, NativeUnavailableError, BamlError, BamlPanic } from "./baml_sdk/index.js";
+import { Color, Holder, Named, NativeUnavailableError, BamlError, BamlPanic, BamlType } from "./baml_sdk/index.js";
 import { Twin as TwinA } from "./baml_sdk/twin_a/index.js";
 import { Twin as TwinB } from "./baml_sdk/twin_b/index.js";
 
@@ -138,6 +138,21 @@ describe("native stress", () => {
     expect(() => s.generic_ident_sync(new HostThing() as any)).toThrow(
       /argument `x`: cannot encode HostThing: it has no BAML type/,
     );
+  });
+
+  it("explicit type arguments through a BamlType, as today", () => {
+    // The explicit form of a generic call: `$types` names each type
+    // argument, by a type token or by a BamlType made from one.
+    expect(s.generic_ident_sync(5, { $types: { T: BamlType.from("int") } })).toBe(5);
+    expect(s.generic_ident_sync([1, 2], { $types: { T: BamlType.from("int").array() } })).toEqual([1, 2]);
+    expect(s.generic_ident_sync(null, { $types: { T: BamlType.from("int").optional() } })).toBe(null);
+    expect(s.generic_ident_sync(["a", 1], { $types: { T: BamlType.from({ tuple: ["string", "int"] }) } })).toEqual(["a", 1]);
+    expect(() => s.generic_ident_sync("x" as any, { $types: { T: BamlType.from("int") } })).toThrow();
+    // Its shape is checked when it is made.
+    expect(() => BamlType.from({ tuple: [] })).toThrow(/unsupported TypeScript type token/);
+    expect(() => BamlType.from("integer" as any)).toThrow(/unsupported TypeScript type token/);
+    expect(String(BamlType.from("int"))).toBe("BamlType(<opaque>)");
+    expect(() => JSON.stringify(BamlType.from("int"))).toThrow(/cannot be serialized/);
   });
 
   it("generic calls from many concurrent calls", async () => {

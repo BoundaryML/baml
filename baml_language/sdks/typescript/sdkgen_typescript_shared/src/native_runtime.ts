@@ -79,6 +79,7 @@ import {
   d_bytes,
   d_bigint,
   d_null,
+  tupleValue,
   atField,
   atIndex,
   atEntry,
@@ -125,8 +126,107 @@ export function registerCodecs(c: Codecs): void {
 // Names the generated tree imports
 // ---------------------------------------------------------------------------
 
-export type BamlType = unknown;
+/** A runtime spelling of a statically known BAML type, as today's SDK takes
+ * it: a primitive name (`"int"`), `String` / `Boolean` / `BigInt` /
+ * `Uint8Array`, a generated class or enum, `{ class, args }`, `{ list }`,
+ * `{ map: [k, v] }`, `{ optional }`, `{ union: [...] }`, `{ tuple: [...] }`,
+ * or a `BamlType`. */
 export type BamlTypeToken = unknown;
+
+export interface BamlTypeMetadata {
+  alias?: string;
+  description?: string;
+  docstring?: string;
+  other?: Record<string, string>;
+}
+
+/** A type with its metadata (today's row for `reflect.Class.new`). */
+export class BamlTypeMetadataRow {
+  constructor(
+    readonly ty: BamlType,
+    readonly alias: string | null,
+    readonly description: string | null,
+    readonly docstring: string | null,
+    readonly other: Record<string, string> = {},
+  ) {}
+}
+
+/** Checks a type token's shape (what can be told without the library: the
+ * classes and enums it names are looked up when it is used). */
+function checkToken(token: unknown): void {
+  if (token instanceof BamlType) return;
+  if (token === String || token === Boolean || token === BigInt || token === Uint8Array) return;
+  if (typeof token === "string") {
+    if (!PRIMITIVE_TOKENS.has(token)) unsupportedToken(token);
+    return;
+  }
+  if (typeof token === "function") return;
+  if (token === null || typeof token !== "object") unsupportedToken(token);
+  const t = token as any;
+  if ("class" in t) {
+    if (t.args !== undefined && !Array.isArray(t.args)) unsupportedToken(token);
+    (t.args ?? []).forEach(checkToken);
+  } else if ("list" in t) checkToken(t.list);
+  else if ("map" in t) {
+    if (!Array.isArray(t.map) || t.map.length !== 2) unsupportedToken(token);
+    t.map.forEach(checkToken);
+  } else if ("optional" in t) checkToken(t.optional);
+  else if ("union" in t) {
+    if (!Array.isArray(t.union) || t.union.length === 0) unsupportedToken(token);
+    t.union.forEach(checkToken);
+  } else if ("tuple" in t) {
+    if (!Array.isArray(t.tuple) || t.tuple.length === 0) unsupportedToken(token);
+    t.tuple.forEach(checkToken);
+  }
+  // Any other object is an enum (the generated enum object), looked up
+  // when the type is used.
+}
+
+/** A BAML type as a value, as today's SDK has it: made from a type token
+ * (`BamlType.from({ tuple: ["int", "string"] })`) and passed where a type
+ * argument goes (`$types: { T: ... }`). Its shape is checked when it is
+ * made; it is read against the loaded library (the type
+ * `baml_lib_instantiate` takes) when it is used. */
+export class BamlType {
+  readonly #token: unknown;
+
+  private constructor(token: unknown) {
+    this.#token = token;
+  }
+
+  /** @internal The token it stands for. */
+  get _token(): unknown {
+    return this.#token;
+  }
+
+  static from(token: BamlType | BamlTypeToken): BamlType {
+    if (token instanceof BamlType) return token;
+    checkToken(token);
+    return new BamlType(token);
+  }
+
+  meta(options: BamlTypeMetadata = {}): BamlTypeMetadataRow {
+    return new BamlTypeMetadataRow(this, options.alias ?? null, options.description ?? null, options.docstring ?? null, {
+      ...(options.other ?? {}),
+    });
+  }
+
+  array(): BamlType {
+    return new BamlType({ list: this.#token });
+  }
+
+  optional(): BamlType {
+    return new BamlType({ optional: this.#token });
+  }
+
+  toJSON(): never {
+    throw new TypeError("BamlType values are runtime handles and cannot be serialized");
+  }
+
+  toString(): string {
+    return "BamlType(<opaque>)";
+  }
+}
 
 function unavailableError(fqn: string, fallback?: string): NativeUnavailableError {
   const why = codecs?.WHY[fqn] ?? fallback;
@@ -403,6 +503,7 @@ const PRIMITIVE_TOKENS = new Set(["int", "float", "string", "bool", "null", "byt
 /** A type token (`'int'`, `{ list: T }`, a generated class...) as a
  * describe type, as `baml_lib_instantiate` takes type arguments. */
 function descOfToken(st: State, token: any): any {
+  if (token instanceof BamlType) return descOfToken(st, token._token);
   if (token === String) return { kind: "string" };
   if (token === Boolean) return { kind: "bool" };
   if (token === BigInt) return { kind: "bigint" };
@@ -941,7 +1042,7 @@ function buildDec(st: State, t: any): (r: Reader) => any {
     }
     case "tuple": {
       const items: ((r: Reader) => any)[] = t.items.map((it: any) => decOf(st, it));
-      return (r) => items.map((d) => d(r));
+      return (r) => tupleValue(items.map((d) => d(r)));
     }
     case "union": {
       const members: ((r: Reader) => any)[] = t.members.map((m: any) => decOf(st, m));
@@ -1286,7 +1387,12 @@ export class BamlPrompt extends Placeholder {}
 export class BamlStream<_N = unknown, _Y = unknown, _F = unknown> extends Placeholder {}
 export class BamlFunctionSpec<_O = unknown> extends Placeholder {}
 export class BamlTypeMap extends Placeholder {}
-export class reflectType extends Placeholder {}
+/** `reflect.Type.of(token)`, as today's runtime member. */
+export const reflectType = Object.freeze({
+  of(token: BamlType | BamlTypeToken): BamlType {
+    return BamlType.from(token);
+  },
+});
 export class TraceUsageError extends Error {}
 export const registerCapture = (..._args: unknown[]): void => undefined;
 export const captureFor = (..._args: unknown[]): undefined => undefined;

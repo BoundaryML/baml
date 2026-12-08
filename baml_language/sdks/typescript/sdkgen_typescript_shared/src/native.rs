@@ -251,6 +251,7 @@ const CODECS_MODULE_NAMES: &[&str] = &[
     "atIndex",
     "atEntry",
     "whereText",
+    "tupleValue",
     "e_int",
     "e_float",
     "e_bool",
@@ -780,6 +781,10 @@ const ROOT_ERRORS: &[&str] = &[
     "BamlClientError",
     "BamlRefusedError",
     "NativeUnavailableError",
+    // Not an error class: today's type token class (`BamlType.from(...)`),
+    // which a native SDK's users import from the root (there is no bridge
+    // package to import it from).
+    "BamlType",
 ];
 
 /// Renames a root function whose name the native root exports itself
@@ -998,7 +1003,7 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
          // function ids and union member orders belong to one build of the library,\n\
          // so they are looked up when it loads (`bindClasses`, `bindUnions`), never\n\
          // written here.\n\n\
-         import { ArgError, Reader, Writer, badArgument, checkJson, decAny, describeValue, encAny, own, registry, beginArgs, abortArgs, atField, atIndex, atEntry, whereText, e_int, e_float, e_bool, e_str, e_bytes, e_bigint, d_int, d_float, d_bool, d_str, d_bytes, d_bigint, d_null } from \"./_baml_rt.js\";\n\
+         import { ArgError, Reader, Writer, badArgument, checkJson, decAny, describeValue, encAny, own, registry, beginArgs, abortArgs, atField, atIndex, atEntry, whereText, tupleValue, e_int, e_float, e_bool, e_str, e_bytes, e_bigint, d_int, d_float, d_bool, d_str, d_bytes, d_bigint, d_null } from \"./_baml_rt.js\";\n\
          import { prepare, registerCodecs, type State, fnSpec, encFn, closure, handleObj, handleOf, hostValueBytes, hostValueOf, HostValue, functionSpec } from \"./_baml_native.js\";\n",
     );
     for (leaf, alias) in &modules {
@@ -2339,7 +2344,8 @@ impl Gen<'_> {
                         }
                     })
                     .collect();
-                format!("[{}]", xs.join(", "))
+                // Marked as a tuple: sent back self-described, it is one.
+                format!("tupleValue([{}])", xs.join(", "))
             }
             DTy::Union { .. } => {
                 let read = format!("{}(r)", self.ctx.dec_of(shape));

@@ -505,6 +505,17 @@ export class Reader {
   }
 }
 
+/** The arrays decoded from a BAML tuple: JavaScript has no tuples, so one
+ * sent back through `unknown` (or anywhere a value is self-described) is
+ * written as a tuple, as today's back end does, not as a list. */
+const tuples = new WeakSet<object>();
+
+/** `items`, marked as a BAML tuple. */
+export function tupleValue<T extends unknown[]>(items: T): T {
+  tuples.add(items);
+  return items;
+}
+
 // The codecs of the primitive types, which a generated function names for
 // its parameters and result (`e_int`, `d_str`, ...).
 export const e_int = (v: unknown, w: Writer): void => w.i64(v);
@@ -833,8 +844,10 @@ export function encAny(v: unknown, w: Writer): void {
   }
   if (Array.isArray(v)) {
     // By index: an Array subclass's own iterator is not what today reads.
+    // An array the SDK decoded from a BAML tuple goes back as a tuple (tag
+    // 9), as today's back end keeps it; any other array is a list.
     const n = v.length;
-    w.u8(7);
+    w.u8(tuples.has(v) ? 9 : 7);
     w.u32(n);
     for (let i = 0; i < n; i++) encAny(v[i], w);
     return;
@@ -946,7 +959,7 @@ export function decAny(r: Reader): unknown {
       const n = r.u32();
       const out: unknown[] = new Array(n);
       for (let i = 0; i < n; i++) out[i] = decAny(r);
-      return out;
+      return tupleValue(out);
     }
     case 10:
       return decodeInstance(r.u32(), r);
@@ -1025,7 +1038,7 @@ export function decAt(t: any, r: Reader): unknown {
     const items = t.items ?? [];
     const out: unknown[] = new Array(n);
     for (let i = 0; i < n; i++) out[i] = decAt(items[i], r);
-    return out;
+    return tupleValue(out);
   }
   return decAny(r);
 }
@@ -1087,7 +1100,7 @@ export function decodeTyped(t: any, r: Reader): unknown {
       return out;
     }
     case "tuple":
-      return t.items.map((item: any) => decodeTyped(item, r));
+      return tupleValue(t.items.map((item: any) => decodeTyped(item, r)));
     case "union":
       return decodeTyped(t.members[r.u32()], r);
     case "host_value":
