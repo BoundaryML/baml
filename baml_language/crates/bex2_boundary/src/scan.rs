@@ -282,8 +282,8 @@ impl<'p, 'a> Scan<'p, 'a> {
                     self.charge(depth)?;
                     let _ = self.u8()?;
                     let idx = self.u32()? as usize;
-                    let member = ms.get(idx).ok_or(())?;
-                    self.typed(member, depth + 1)
+                    let written = *self.program.canonical_order(ms).get(idx).ok_or(())?;
+                    self.typed(&ms[written], depth + 1)
                 }
                 [only] if next != Some(dyn_tag::NULL) => self.dynamic_as(only, depth),
                 _ => self.dynamic(depth),
@@ -422,8 +422,8 @@ impl<'p, 'a> Scan<'p, 'a> {
                     self.charge(depth)?;
                     let _ = self.u8()?;
                     let idx = self.u32()? as usize;
-                    let member = members.get(idx).ok_or(())?;
-                    return self.typed(member, depth + 1);
+                    let written = *self.program.canonical_order(members).get(idx).ok_or(())?;
+                    return self.typed(&members[written], depth + 1);
                 }
                 return self.dynamic(depth);
             }

@@ -523,6 +523,169 @@ impl Program {
             .len()
     }
 
+    /// The canonical order of a union's flat `members` (README, "Union
+    /// member numbers"): for each canonical position, the index of that
+    /// member in `members` (the order written). Member numbers on the wire
+    /// and in `describe` are canonical positions; matching a value to a
+    /// member still follows the order written.
+    pub fn canonical_order(&self, members: &[Ty]) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..members.len()).collect();
+        order.sort_by(|&a, &b| self.cmp_canonical(&members[a], &members[b]));
+        order
+    }
+
+    /// The canonical position of the member written at `written` among
+    /// `members`.
+    pub fn canonical_position(&self, members: &[Ty], written: usize) -> usize {
+        self.canonical_order(members)
+            .iter()
+            .position(|&i| i == written)
+            .unwrap_or(written)
+    }
+
+    /// The structural, total order of union members (README, "Union member
+    /// numbers"), on the types as `describe` writes them: a recursive alias
+    /// is its body, its self-reference `unknown`; a type parameter or a
+    /// projection is `erased`.
+    #[allow(clippy::many_single_char_names)]
+    pub fn cmp_canonical(&self, a: &Ty, b: &Ty) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        fn kind(t: &Ty) -> u8 {
+            match t {
+                Ty::Null => 0,
+                Ty::Bool => 1,
+                Ty::Int => 2,
+                Ty::Float => 3,
+                Ty::String => 4,
+                Ty::Bytes => 5,
+                Ty::Bigint => 6,
+                Ty::Literal(_) => 7,
+                Ty::Enum(_) | Ty::EnumVariant(..) => 8,
+                Ty::Class(_) | Ty::Opaque(_) | Ty::Generic(..) => 9,
+                Ty::Interface(_) => 10,
+                Ty::HostValue => 11,
+                Ty::List(_) => 12,
+                Ty::Map(..) => 13,
+                Ty::Tuple(_) => 14,
+                Ty::Optional(_) => 15,
+                Ty::Union(_) => 16,
+                Ty::Function(_) => 17,
+                Ty::Future(..) => 18,
+                Ty::Unknown | Ty::AliasRef(_) => 19,
+                Ty::Never => 20,
+                Ty::Type => 21,
+                Ty::Erased | Ty::TypeParam(_) | Ty::Projection(..) => 22,
+                Ty::Alias(_, body) => kind(body),
+            }
+        }
+        fn lit_kind(l: &Lit) -> u8 {
+            match l {
+                Lit::Bool(_) => 0,
+                Lit::Int(_) => 1,
+                Lit::Float(_) => 2,
+                Lit::String(_) => 3,
+                Lit::Bigint(_) => 4,
+            }
+        }
+        /// Decimal integers (`-` when negative) by value.
+        fn cmp_decimal(a: &str, b: &str) -> Ordering {
+            let (na, da) = a.strip_prefix('-').map_or((false, a), |d| (true, d));
+            let (nb, db) = b.strip_prefix('-').map_or((false, b), |d| (true, d));
+            let da = da.trim_start_matches('0');
+            let db = db.trim_start_matches('0');
+            let zero = |d: &str| d.is_empty();
+            let (na, nb) = (na && !zero(da), nb && !zero(db));
+            let mag = da.len().cmp(&db.len()).then_with(|| da.cmp(db));
+            match (na, nb) {
+                (false, false) => mag,
+                (true, true) => mag.reverse(),
+                (true, false) => Ordering::Less,
+                (false, true) => Ordering::Greater,
+            }
+        }
+        fn all(p: &Program, a: &[Ty], b: &[Ty]) -> Ordering {
+            a.len().cmp(&b.len()).then_with(|| {
+                a.iter()
+                    .zip(b)
+                    .map(|(x, y)| p.cmp_canonical(x, y))
+                    .find(|o| o.is_ne())
+                    .unwrap_or(Ordering::Equal)
+            })
+        }
+        let name = |id: TypeId| self.type_def(id).qualified_name.as_bytes();
+        match (a, b) {
+            (Ty::Alias(_, x), _) => return self.cmp_canonical(x, b),
+            (_, Ty::Alias(_, y)) => return self.cmp_canonical(a, y),
+            _ => {}
+        }
+        let by_kind = kind(a).cmp(&kind(b));
+        if by_kind.is_ne() {
+            return by_kind;
+        }
+        match (a, b) {
+            (Ty::Literal(x), Ty::Literal(y)) => {
+                lit_kind(x).cmp(&lit_kind(y)).then_with(|| match (x, y) {
+                    (Lit::Bool(x), Lit::Bool(y)) => x.cmp(y),
+                    (Lit::Int(x), Lit::Int(y)) => x.cmp(y),
+                    (Lit::Float(x), Lit::Float(y)) => {
+                        let f = |s: &str| s.parse::<f64>().unwrap_or(f64::NAN);
+                        f(x).total_cmp(&f(y))
+                    }
+                    (Lit::String(x), Lit::String(y)) => x.as_bytes().cmp(y.as_bytes()),
+                    (Lit::Bigint(x), Lit::Bigint(y)) => cmp_decimal(x, y),
+                    _ => Ordering::Equal,
+                })
+            }
+            (Ty::Enum(x) | Ty::EnumVariant(x, _), Ty::Enum(y) | Ty::EnumVariant(y, _)) => {
+                let variant = |t: &Ty| match t {
+                    Ty::EnumVariant(_, v) => Some(*v),
+                    _ => None,
+                };
+                name(*x)
+                    .cmp(name(*y))
+                    .then_with(|| variant(a).cmp(&variant(b)))
+            }
+            (
+                Ty::Class(x) | Ty::Opaque(x) | Ty::Generic(x, _),
+                Ty::Class(y) | Ty::Opaque(y) | Ty::Generic(y, _),
+            ) => {
+                fn args(t: &Ty) -> &[Ty] {
+                    match t {
+                        Ty::Generic(_, args) => args,
+                        _ => &[],
+                    }
+                }
+                name(*x)
+                    .cmp(name(*y))
+                    .then_with(|| all(self, args(a), args(b)))
+            }
+            (Ty::Interface(x), Ty::Interface(y)) => name(*x).cmp(name(*y)),
+            (Ty::List(x), Ty::List(y)) | (Ty::Optional(x), Ty::Optional(y)) => {
+                self.cmp_canonical(x, y)
+            }
+            (Ty::Map(ka, va), Ty::Map(kb, vb)) | (Ty::Future(ka, va), Ty::Future(kb, vb)) => self
+                .cmp_canonical(ka, kb)
+                .then_with(|| self.cmp_canonical(va, vb)),
+            (Ty::Tuple(x), Ty::Tuple(y)) => all(self, x, y),
+            (Ty::Union(x), Ty::Union(y)) => {
+                let sorted = |ms: &[Ty]| -> Vec<Ty> {
+                    self.canonical_order(ms)
+                        .into_iter()
+                        .map(|i| ms[i].clone())
+                        .collect()
+                };
+                all(self, &sorted(x), &sorted(y))
+            }
+            (Ty::Function(x), Ty::Function(y)) => all(self, &x.params, &y.params)
+                .then_with(|| self.cmp_canonical(&x.ret, &y.ret))
+                .then_with(|| self.cmp_canonical(&x.throws, &y.throws)),
+            (Ty::TypeParam(x), Ty::TypeParam(y)) => x.cmp(y),
+            (Ty::TypeParam(_), _) => Ordering::Greater,
+            (_, Ty::TypeParam(_)) => Ordering::Less,
+            _ => Ordering::Equal,
+        }
+    }
+
     pub fn type_def(&self, id: TypeId) -> &TypeDef {
         &self.types[id as usize]
     }
