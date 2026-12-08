@@ -1187,7 +1187,11 @@ fn calls_callbacks_handles_and_methods() {
         .collect();
     assert!(skipped.is_empty(), "skipped: {skipped:?}");
     // `baml.csv.Reader`'s methods are called from the host.
-    let lib = pack_exporting(&scratch("calls_lib"), SOURCE, Some("baml.csv.Reader"));
+    let lib = pack_exporting(
+        &scratch("calls_lib"),
+        SOURCE,
+        Some("baml.csv.Reader,baml.net.TcpStream"),
+    );
     let host = build_host_with(
         "calls_host",
         &dir,

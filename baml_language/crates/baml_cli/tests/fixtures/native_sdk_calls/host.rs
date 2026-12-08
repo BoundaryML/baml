@@ -602,6 +602,67 @@ fn handle_cases() {
     );
     identity_cases();
     function_field_cases();
+    interface_method_cases();
+}
+
+/// Methods of interface implementations, plain where BAML's `obj.method()`
+/// reaches them (`review/interface-methods.md`).
+fn interface_method_cases() {
+    let dog = make_dog_sync("rex".to_string()).unwrap();
+    let own = dog.speak_sync();
+    check(
+        "interface methods: the own method keeps the plain name",
+        own.as_deref().ok() == Some("own rex"),
+        &own,
+    );
+    let greet = dog.greet_sync("ann".to_string());
+    check(
+        "interface methods: a default method is plain",
+        greet.as_deref().is_ok_and(|g| g.starts_with("hello ann")),
+        &greet,
+    );
+    let cyborg = make_cyborg_sync(7).unwrap();
+    let greet = cyborg.greet_sync("bo".to_string());
+    check(
+        "interface methods: an implementation's own method is plain",
+        greet.as_deref().ok() == Some("cyborg greets bo"),
+        &greet,
+    );
+    let crate_ = make_crate_int_sync(5).unwrap();
+    let into = crate_.into_sync();
+    check(
+        "interface methods: a generic implementor's method",
+        into.as_ref().ok() == Some(&5),
+        &into,
+    );
+    // csv.Reader is an Iterator: `next()` from the host.
+    let reader = csv_reader_sync("a,b\n1,2\n".to_string()).unwrap();
+    let first = reader.next_sync();
+    let second = reader.next_sync();
+    check(
+        "interface methods: csv.Reader.next yields its record, then Done",
+        format!("{first:?}").contains("Record") && format!("{second:?}").contains("Done"),
+        (&first, &second),
+    );
+    // TcpStream: `write` (Write's default) and `read` (Read), plain.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let echo = std::thread::spawn(move || {
+        use std::io::{Read as _, Write as _};
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 4];
+        socket.read_exact(&mut buf).unwrap();
+        socket.write_all(&buf).unwrap();
+    });
+    let stream = tcp_open_sync(addr).unwrap();
+    let wrote = stream.write_sync("ping".to_string());
+    let read = stream.read_sync(4);
+    echo.join().unwrap();
+    check(
+        "interface methods: TcpStream.write and read",
+        wrote.as_ref().ok() == Some(&4) && read.as_ref().ok() == Some(&Some(b"ping".to_vec())),
+        (&wrote, &read),
+    );
 }
 
 /// Function-typed fields of a class that crosses by its fields: each is a

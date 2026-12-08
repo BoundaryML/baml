@@ -58,6 +58,10 @@ pub(crate) struct Analysis {
     json_aliases: HashSet<Name>,
     /// Which back end the SDK is generated for.
     pub(crate) backend: crate::Backend,
+    /// The library's name of each interface-implementation method that is a
+    /// plain method of its class (`<Dog as Animal>.greet`), by (class,
+    /// method): native only.
+    pub(crate) impl_library_names: HashMap<(Name, String), String>,
     /// The native back end's function and type tables, filled while
     /// emitting (empty for the bridge back end).
     pub(crate) native: crate::native::Tables,
@@ -671,6 +675,7 @@ pub(crate) fn analyze_for(
                 .collect(),
             json_aliases,
             backend,
+            impl_library_names: HashMap::new(),
             native: crate::native::Tables::default(),
         },
         warnings,

@@ -293,8 +293,16 @@ pub fn to_source_code_for_backend(
 ) -> Generated {
     // `T.Item` is typed where this SDK can (`projections`); every other
     // projection reads as `unknown`.
-    let pool = &projections::rust_view(pool);
     let native_backend = backend == Backend::Native;
+    let mut view = projections::rust_view(pool);
+    // Natively, the methods of interface implementations that are plain
+    // methods of their class (`reader.next()`).
+    let impl_library_names = if native_backend {
+        projections::add_plain_interface_methods(&mut view, pool)
+    } else {
+        std::collections::HashMap::new()
+    };
+    let pool = &view;
     // Give each callback's synthetic effect param a readable Rust name before
     // anything else looks at the pool, so the generic, its error union, and
     // that union's variant all read `CbError` rather than `__effect_param_0`.
@@ -305,6 +313,7 @@ pub fn to_source_code_for_backend(
         analyze::analyze_for(pool, options.naming_convention, backend);
     if native_backend {
         analysis.native = native::Tables::new(&analysis, pool);
+        analysis.impl_library_names = impl_library_names;
     }
     let analysis = analysis;
     let union_registry = unions::collect(pool, &analysis);

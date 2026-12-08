@@ -534,9 +534,13 @@ fn option_payload(ty: &Ty, analysis: &Analysis) -> bool {
 fn write_throws_shape(out: &mut String, throws: &Ty, analysis: &Analysis) {
     match throws {
         Ty::Never => out.push_str("never"),
+        // A type parameter in scope (`throws E` with `E` the function's):
+        // its position, as anywhere else.
+        Ty::TypeVar(v) if SHAPE_PARAMS.with(|p| p.borrow().iter().any(|n| n == v.as_str())) => {
+            write_shape(out, throws, analysis);
+        }
         // A function type without `throws` has an effect parameter (renamed
-        // for Rust, `FError`); generic functions are not generated, so a
-        // type variable here is always one.
+        // for Rust, `FError`), which is no type parameter of the binding.
         Ty::TypeVar(_) => out.push_str("unknown"),
         other => write_shape(out, other, analysis),
     }

@@ -17,10 +17,10 @@
 
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
 };
 
-use baml_sdkgen_types::{Function, Interface, Name, Symbol, SymbolPool, Ty};
+use baml_sdkgen_types::{Function, Interface, MethodAccess, Name, Symbol, SymbolPool, Ty};
 
 /// The pool as this SDK reads it: every type as before projections, except
 /// the projections it types; and, of the interface tables, only those a
@@ -167,4 +167,191 @@ pub(crate) fn is_ambiguous(param: &str, member: &str) -> bool {
         a.borrow()
             .contains(&(param.to_string(), member.to_string()))
     })
+}
+
+/// The methods of interface implementations a host calls as plain methods
+/// of the class (`reader.next()`): each implementation method whose access
+/// is [`MethodAccess::Plain`] joins the class's methods in `view`, over the
+/// class's own type parameters. Returns each one's name in the library
+/// (`<Dog as Animal>.greet`), by (class, method). Only an implementation
+/// for the class over its own type parameters in order is exported.
+pub(crate) fn add_plain_interface_methods(
+    view: &mut SymbolPool,
+    original: &SymbolPool,
+) -> HashMap<(Name, String), String> {
+    let mut library_names = HashMap::new();
+    let mut tables: Vec<(&Name, &Interface)> = original
+        .iter()
+        .filter_map(|(name, symbol)| match symbol {
+            Symbol::Interface(interface) => Some((name, interface)),
+            _ => None,
+        })
+        .collect();
+    tables.sort_by_key(|(name, _)| *name);
+    for (_, interface) in tables {
+        for implementation in &interface.implementations {
+            let Ty::Class(class, args) = &implementation.for_ty else {
+                continue;
+            };
+            let own: Vec<&str> = args
+                .iter()
+                .filter_map(|a| match a {
+                    Ty::TypeVar(p) => Some(p.as_str()),
+                    _ => None,
+                })
+                .collect();
+            let params: Vec<&str> = implementation
+                .generic_params
+                .iter()
+                .map(baml_base::Name::as_str)
+                .collect();
+            if own.len() != args.len() || own != params {
+                continue;
+            }
+            let Some(Symbol::Class(target)) = view.get(class) else {
+                continue;
+            };
+            if target.generic_params.len() != params.len() {
+                continue;
+            }
+            let renames: HashMap<String, baml_base::Name> = params
+                .iter()
+                .zip(&target.generic_params)
+                .map(|(from, to)| ((*from).to_string(), to.clone()))
+                .collect();
+            let interface_text = type_text(&Ty::Interface(
+                interface.name.clone(),
+                implementation.interface_args.clone().into(),
+                Box::new([]),
+            ));
+            let implementor = type_text(&implementation.for_ty);
+            let mut added = Vec::new();
+            for method in &implementation.methods {
+                if method.access != MethodAccess::Plain {
+                    continue;
+                }
+                // A callback's inferred throws (an effect parameter) is a
+                // type parameter of the library's export but not of the
+                // SDK's binding: such a method is left out for now.
+                if has_foreign_type_var(&method.function, &params) {
+                    continue;
+                }
+                let name = method.function.name.to_string();
+                let mut function = rename_params(&method.function, &renames);
+                let library = format!("<{implementor} as {interface_text}>.{name}");
+                function.docstring = Some(format!(
+                    "{}From its `implements {interface_text}` block (`{library}` in the \
+                     library). Every argument is required here: a default BAML gives a \
+                     parameter is not carried yet.",
+                    method
+                        .function
+                        .docstring
+                        .as_ref()
+                        .map(|d| format!("{d}\n\n"))
+                        .unwrap_or_default()
+                ));
+                library_names.insert((class.clone(), name), library);
+                added.push((function, method.is_instance));
+            }
+            if let Some(Symbol::Class(target)) = view.get_mut(class) {
+                for (function, is_instance) in added {
+                    let methods = if is_instance {
+                        &mut target.instance_methods
+                    } else {
+                        &mut target.static_methods
+                    };
+                    if !methods.iter().any(|m| m.name == function.name) {
+                        methods.push(function);
+                    }
+                }
+            }
+        }
+    }
+    library_names
+}
+
+/// Whether `function`'s signature names a type variable that is neither its
+/// own nor the implementation's (a callback's effect parameter).
+fn has_foreign_type_var(function: &Function, impl_params: &[&str]) -> bool {
+    let mut foreign = false;
+    let mut visit = |t: &Ty| {
+        baml_sdkgen_types::visit_type(t, &mut |node| {
+            if let Ty::TypeVar(p) = node
+                && !impl_params.contains(&p.as_str())
+                && !function.generic_params.iter().any(|g| g == p.name())
+            {
+                foreign = true;
+            }
+        });
+    };
+    for argument in &function.arguments {
+        visit(&argument.ty);
+    }
+    visit(&function.return_type);
+    if let Some(throws) = &function.throws {
+        visit(throws);
+    }
+    foreign
+}
+
+/// `function` over the class's type parameters instead of the
+/// implementation's, with every projection `unknown`.
+fn rename_params(function: &Function, renames: &HashMap<String, baml_base::Name>) -> Function {
+    fn ty(t: &Ty, renames: &HashMap<String, baml_base::Name>) -> Ty {
+        match t {
+            Ty::TypeVar(p) => match renames.get(p.as_str()) {
+                Some(to) => Ty::TypeVar(baml_sdkgen_types::ParamTy::new(p.index(), to.clone())),
+                None => t.clone(),
+            },
+            _ => t.map_children(&mut |c| ty(c, renames)),
+        }
+    }
+    let map = |t: &Ty| ty(&t.projections_unknown(), renames);
+    Function {
+        arguments: function
+            .arguments
+            .iter()
+            .map(|a| baml_sdkgen_types::FunctionArgument {
+                ty: map(&a.ty),
+                ..a.clone()
+            })
+            .collect(),
+        return_type: map(&function.return_type),
+        throws: function.throws.as_ref().map(map),
+        ..function.clone()
+    }
+}
+
+/// A type as `describe` names it in an export (`<Num as Into<string>>`):
+/// BAML's spelling, qualified names without the root package.
+fn type_text(t: &Ty) -> String {
+    let all = |ts: &[Ty], sep: &str| ts.iter().map(type_text).collect::<Vec<_>>().join(sep);
+    let named = |name: &Name, args: &[Ty]| {
+        let path = crate::native::library_name(name);
+        if args.is_empty() {
+            path
+        } else {
+            format!("{path}<{}>", all(args, ", "))
+        }
+    };
+    match t {
+        Ty::Null => "null".to_string(),
+        Ty::Bool => "bool".to_string(),
+        Ty::Int => "int".to_string(),
+        Ty::Float => "float".to_string(),
+        Ty::String => "string".to_string(),
+        Ty::Uint8Array => "uint8array".to_string(),
+        Ty::Bigint => "bigint".to_string(),
+        Ty::Unknown => "unknown".to_string(),
+        Ty::Never => "never".to_string(),
+        Ty::Type => "type".to_string(),
+        Ty::TypeVar(p) => p.as_str().to_string(),
+        Ty::Class(name, args) | Ty::Interface(name, args, _) => named(name, args),
+        Ty::Enum(name) | Ty::TypeAlias(name) => crate::native::library_name(name),
+        Ty::List(inner) => format!("{}[]", type_text(inner)),
+        Ty::Map { key, value } => format!("map<{}, {}>", type_text(key), type_text(value)),
+        Ty::Union(items) => all(items, " | "),
+        Ty::Tuple(items) => format!("({})", all(items, ", ")),
+        _ => "_".to_string(),
+    }
 }

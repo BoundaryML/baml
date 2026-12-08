@@ -577,9 +577,14 @@ fn emit_binding_in(
         };
         let library_fqn = match callable {
             CallableId::Function(name) => crate::native::library_name(name),
-            CallableId::Method { class, method } => {
-                format!("{}.{}", crate::native::library_name(class), method.as_str())
-            }
+            CallableId::Method { class, method } => ctx
+                .analysis
+                .impl_library_names
+                .get(&(class.clone(), method.to_string()))
+                .cloned()
+                .unwrap_or_else(|| {
+                    format!("{}.{}", crate::native::library_name(class), method.as_str())
+                }),
         };
         // The library numbers a method's type parameters class first, for
         // static methods too (the `impl` header has them in scope).
