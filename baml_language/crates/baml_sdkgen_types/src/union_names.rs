@@ -453,7 +453,7 @@ fn component(ty: &Ty, qualify: usize, form: LiteralForm, namer: &UnionNamer<'_>)
             baml_base::MediaKind::Pdf => "Pdf",
             baml_base::MediaKind::Generic => "Media",
         }),
-        Ty::Unknown => words.push("Unknown"),
+        Ty::Unknown | Ty::AssociatedTypeProjection { .. } => words.push("Unknown"),
         Ty::Never => words.push("Never"),
         Ty::Type => words.push("Type"),
         Ty::Resource => words.push("Resource"),

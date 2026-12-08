@@ -239,7 +239,7 @@ impl UnionNamer<'_> {
                     _ => Describe::Unknown,
                 }
             }
-            Ty::Unknown => Describe::Unknown,
+            Ty::Unknown | Ty::AssociatedTypeProjection { .. } => Describe::Unknown,
             Ty::Never => Describe::Never,
             Ty::Type => Describe::Type,
             Ty::TypeVar(param) => Describe::Erased(Some(param.index())),

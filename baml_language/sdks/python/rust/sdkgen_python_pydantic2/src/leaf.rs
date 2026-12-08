@@ -688,6 +688,7 @@ fn mentions_type_var(ty: &Ty) -> bool {
         | Ty::Null
         | Ty::Never
         | Ty::Unknown
+        | Ty::AssociatedTypeProjection { .. }
         | Ty::Uint8Array
         | Ty::Literal(..)
         | Ty::Media(_)
@@ -776,6 +777,7 @@ fn collect_root_imports(
         | Ty::Resource
         | Ty::PromptAst
         | Ty::Unknown
+        | Ty::AssociatedTypeProjection { .. }
         | Ty::Never
         | Ty::Interface(..)
         | Ty::Future(..) => {}
@@ -1101,6 +1103,7 @@ fn collect_alias_dependencies(
         | Ty::Resource
         | Ty::PromptAst
         | Ty::Unknown
+        | Ty::AssociatedTypeProjection { .. }
         | Ty::Never
         | Ty::Interface(..)
         | Ty::Future(..) => {}
@@ -2137,6 +2140,7 @@ fn walk_generic_inference_positions(
         | Ty::PromptAst
         | Ty::TypeAlias(..)
         | Ty::Unknown
+        | Ty::AssociatedTypeProjection { .. }
         | Ty::Never => {}
     }
 }

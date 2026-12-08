@@ -70,6 +70,15 @@ impl CodegenTy {
             Self::PromptAst => Self::PromptAst,
             Self::TypeAlias(name) => Self::TypeAlias(name),
             Self::TypeVar(name) => Self::TypeVar(name),
+            Self::AssociatedTypeProjection {
+                base,
+                interface,
+                member,
+            } => Self::AssociatedTypeProjection {
+                base: Box::new(base.canonicalize()),
+                interface,
+                member,
+            },
             Self::Unknown => Self::Unknown,
             Self::Never => Self::Never,
         }
@@ -127,6 +136,7 @@ fn push_canonical_member(canonical: &mut Vec<CodegenTy>, member: CodegenTy) {
 /// any kind as the interface those classes implement.
 fn without_media(ty: &CodegenTy) -> CodegenTy {
     match ty {
+        CodegenTy::AssociatedTypeProjection { .. } => ty.clone(),
         CodegenTy::Media(kind) => match kind.concrete() {
             Some(kind) => CodegenTy::Class(
                 crate::TypeName::of_lang_item(kind.wrapper_class()),
@@ -162,9 +172,41 @@ impl From<CodegenTy> for Ty<crate::TypeName> {
     }
 }
 
-impl From<&CodegenTy> for crate::RuntimeTy<crate::TypeName> {
-    fn from(ty: &CodegenTy) -> Self {
-        reinterpret(ty)
+impl CodegenTy {
+    /// The runtime type a codegen type names: media as its `baml.media`
+    /// class or interface, and an associated-type projection (`T.Item`) as
+    /// `unknown`, as the codegen family gave it before it carried
+    /// projections.
+    #[must_use]
+    pub fn to_runtime(&self) -> crate::RuntimeTy<crate::TypeName> {
+        reinterpret(&self.projections_unknown())
+    }
+
+    /// This type with each associated-type projection as `unknown`, and
+    /// canonical again (two projections in one union are one `unknown`):
+    /// the type the codegen family gave before it carried projections. A
+    /// type without a projection is returned as it is.
+    #[must_use]
+    pub fn projections_unknown(&self) -> CodegenTy {
+        if has_projection(self) {
+            without_projections(self).canonicalize()
+        } else {
+            self.clone()
+        }
+    }
+}
+
+fn has_projection(ty: &CodegenTy) -> bool {
+    let mut found = matches!(ty, CodegenTy::AssociatedTypeProjection { .. });
+    ty.visit_children(&mut |child| found = found || has_projection(child));
+    found
+}
+
+/// `ty` with each associated-type projection as `unknown`.
+fn without_projections(ty: &CodegenTy) -> CodegenTy {
+    match ty {
+        CodegenTy::AssociatedTypeProjection { .. } => CodegenTy::Unknown,
+        _ => ty.map_children(&mut without_projections),
     }
 }
 
@@ -236,6 +278,58 @@ mod tests {
         assert_eq!(
             CodegenTy::TypeAlias(alias.clone()).canonicalize(),
             CodegenTy::TypeAlias(alias)
+        );
+    }
+
+    /// `T.Item` with `T extends Source`.
+    fn item_of_t() -> CodegenTy {
+        CodegenTy::AssociatedTypeProjection {
+            base: Box::new(CodegenTy::TypeVar(crate::ParamTy::new(0, Name::new("T")))),
+            interface: Box::new(crate::CodegenInterface::new(
+                TypeName::local(Name::new("Source")),
+                Box::new([]),
+                Box::new([]),
+            )),
+            member: Name::new("Item"),
+        }
+    }
+
+    #[test]
+    fn a_projection_is_one_union_member_and_a_list_item() {
+        // `null | T.Item | (T.Item | null)`: one projection, `null` last.
+        let union = CodegenTy::Union(Box::new([
+            CodegenTy::Null,
+            item_of_t(),
+            CodegenTy::Union(Box::new([item_of_t(), CodegenTy::Null])),
+        ]));
+        let optional_item = CodegenTy::Union(Box::new([item_of_t(), CodegenTy::Null]));
+        assert_eq!(union.clone().canonicalize(), optional_item);
+
+        // `(T.Item | T.Item)[]` is `T.Item[]`; inside a list the union
+        // canonicalizes too.
+        let list = CodegenTy::List(Box::new(CodegenTy::Union(Box::new([
+            item_of_t(),
+            item_of_t(),
+        ]))));
+        assert_eq!(
+            list.clone().canonicalize(),
+            CodegenTy::List(Box::new(item_of_t()))
+        );
+        assert_eq!(
+            CodegenTy::List(Box::new(union)).canonicalize(),
+            CodegenTy::List(Box::new(optional_item))
+        );
+        // Canonical already: unchanged.
+        assert_eq!(item_of_t().canonicalize(), item_of_t());
+    }
+
+    #[test]
+    fn a_projection_is_unknown_at_run_time() {
+        use crate::RuntimeTy;
+        assert_eq!(item_of_t().to_runtime(), RuntimeTy::Unknown);
+        assert_eq!(
+            CodegenTy::List(Box::new(item_of_t())).to_runtime(),
+            RuntimeTy::List(Box::new(RuntimeTy::Unknown))
         );
     }
 }

@@ -12,10 +12,19 @@
 //! methods.
 //!
 //! The filters and type rules are those of the compiler-side builder
-//! (`baml_ide::build_symbol_pool`), with the same meaning. A parity test
-//! (`baml_cli/tests/pool_parity.rs`) checks that the two pools are equal.
+//! (`baml_ide::build_symbol_pool`, which this builder replaced), with the
+//! same meaning.
+//!
+//! Interfaces reach the pool as tables ([`cg::Interface`]): their associated
+//! types and every implementation in the program, so a generator can type an
+//! associated-type projection (`T.Item`). A projection reaches the pool only
+//! when its base is a type parameter in scope: the function's, the method's
+//! or its class's (an interface's own and an implementation's own, in their
+//! tables). Any other projection is `unknown`, as before the pool carried
+//! projections; the compiler resolves those before they are written.
 
 use std::{
+    cell::RefCell,
     collections::{HashMap, HashSet},
     path::PathBuf,
 };
@@ -103,6 +112,10 @@ pub fn pool_from_bcu(packages: &[PoolPackage<'_>], root: usize) -> Result<Symbol
     for index in 0..packages.len() {
         program.scope(index).contribute(&mut pool)?;
     }
+    // Implementations last: one may name an interface of any package.
+    for index in 0..packages.len() {
+        program.scope(index).contribute_implementations(&mut pool);
+    }
     Ok(pool)
 }
 
@@ -171,6 +184,7 @@ impl<'p, 'a> Program<'p, 'a> {
                 well_known,
             },
             recursive: resolved.recursive,
+            generics: RefCell::new(Vec::new()),
         }
     }
 }
@@ -357,11 +371,157 @@ struct Scope<'s, 'p, 'a> {
     package: &'p PoolPackage<'a>,
     unit: UnitCtx,
     recursive: HashSet<WireName>,
+    /// The type parameters in scope while a row is converted: an
+    /// associated-type projection over one of them stays a projection.
+    generics: RefCell<Vec<Name>>,
+}
+
+/// Type parameters brought into scope until it is dropped.
+struct InScope<'s> {
+    generics: &'s RefCell<Vec<Name>>,
+    len: usize,
+}
+
+impl Drop for InScope<'_> {
+    fn drop(&mut self) {
+        self.generics.borrow_mut().truncate(self.len);
+    }
 }
 
 impl Scope<'_, '_, '_> {
     fn label(&self) -> &Package {
         &self.program.labels[self.index]
+    }
+
+    /// Bring `params` into scope until the guard drops.
+    fn in_scope<'n>(&self, params: impl IntoIterator<Item = &'n Name>) -> InScope<'_> {
+        let len = self.generics.borrow().len();
+        self.generics
+            .borrow_mut()
+            .extend(params.into_iter().cloned());
+        InScope {
+            generics: &self.generics,
+            len,
+        }
+    }
+
+    /// Whether every head `row` names binds to a package. Interface and
+    /// implementation rows are not checked when the program is bound
+    /// ([`check_heads`]); one that names an unbound slot stays out of the
+    /// pool.
+    fn binds<R>(
+        &self,
+        row: impl FnOnce(&mut dyn FnMut(&WireName) -> Result<WireName, ()>) -> Result<R, ()>,
+    ) -> bool {
+        let slots = &self.program.meta_slots[self.index];
+        let mut check = |head: &WireName| match slots.get(head.slot().0 as usize) {
+            Some(Some(_)) => Ok(head.clone()),
+            _ => Err(()),
+        };
+        row(&mut check).is_ok()
+    }
+
+    /// An interface row as its table, without implementations: `None` when
+    /// it names an unbound slot.
+    fn interface(
+        &self,
+        row: &ExportedType<WireName>,
+        spans: &HashMap<(&[Name], &Name), &LocalTypeSpan>,
+    ) -> Option<cg::Interface> {
+        let ExportedType::Interface {
+            qtn,
+            self_param,
+            generic_params,
+            associated_types,
+            ..
+        } = row
+        else {
+            return None;
+        };
+        if !self.binds(|check| row.try_map_heads(&mut |head| check(head))) {
+            return None;
+        }
+        let _scope = self.in_scope(
+            std::iter::once(self_param.name()).chain(generic_params.iter().map(ParamTy::name)),
+        );
+        Some(cg::Interface {
+            name: self.key(qtn),
+            generic_params: generic_params.iter().map(|p| p.name().clone()).collect(),
+            associated_types: associated_types
+                .iter()
+                .map(|assoc| cg::AssociatedType {
+                    name: assoc.name.clone(),
+                    bound: assoc.bound.as_ref().map(|bound| self.bound(bound)),
+                    default: assoc.default.as_ref().map(|ty| self.convert(ty)),
+                })
+                .collect(),
+            implementations: Vec::new(),
+            origin: spans
+                .get(&(qtn.namespace().as_slice(), qtn.name()))
+                .map_or_else(
+                    || cg::Origin {
+                        source_file_path: String::new(),
+                        span_start: 0,
+                    },
+                    |span| cg::Origin {
+                        source_file_path: self.source_path(Some(span.span.file)),
+                        span_start: span.span.start,
+                    },
+                ),
+        })
+    }
+
+    /// Add this package's implementations to the tables of the interfaces
+    /// they implement. One whose interface is not in the pool, or that names
+    /// an unbound slot, is left out.
+    fn contribute_implementations(&self, pool: &mut SymbolPool) {
+        for row in &self.package.meta.rows.impls {
+            if !self.binds(|check| row.try_map_heads(&mut |head| check(head))) {
+                continue;
+            }
+            let Some(cg::Symbol::Interface(interface)) =
+                pool.get_mut(&self.key(&row.interface.name))
+            else {
+                continue;
+            };
+            let _scope = self.in_scope(row.generic_params.iter().map(ParamTy::name));
+            interface.implementations.push(cg::Implementation {
+                for_ty: self.convert(&row.for_ty_pattern),
+                generic_params: row
+                    .generic_params
+                    .iter()
+                    .map(|p| p.name().clone())
+                    .collect(),
+                interface_args: row
+                    .interface
+                    .generics
+                    .iter()
+                    .map(|ty| self.convert(ty))
+                    .collect(),
+                associated_types: row
+                    .associated_types
+                    .iter()
+                    .map(|(name, ty)| (name.clone(), self.convert(ty)))
+                    .collect(),
+            });
+        }
+    }
+
+    /// An interface constraint (a bound, a projection's interface).
+    fn bound(&self, interface: &Interface<WireName>) -> cg::InterfaceBound {
+        cg::InterfaceBound::new(
+            self.key(&interface.name),
+            interface
+                .generics
+                .iter()
+                .map(|ty| self.convert(ty))
+                .collect(),
+            interface
+                .associated_types
+                .iter()
+                .map(|(name, ty)| (name.clone(), self.convert(ty)))
+                .collect(),
+        )
     }
 
     fn contribute(&self, pool: &mut SymbolPool) -> Result<(), PoolError> {
@@ -394,6 +554,7 @@ impl Scope<'_, '_, '_> {
                             return Err(self.missing(qtn, "class declaration in its .bcu"));
                         };
                         let key = self.key(qtn);
+                        let _scope = self.in_scope(generic_params.iter().map(ParamTy::name));
                         let (static_methods, instance_methods) =
                             self.methods(qtn, decl, methods)?;
                         let class = cg::Class {
@@ -442,9 +603,12 @@ impl Scope<'_, '_, '_> {
                         };
                         (qtn, cg::Symbol::TypeAlias(alias))
                     }
-                    // Interfaces never reach the pool: generators emit erased
-                    // tokens from the type references that name them.
-                    ExportedType::Interface { .. } => continue,
+                    // An interface is a table for generators; they still emit
+                    // erased tokens from the type references that name it.
+                    ExportedType::Interface { qtn, .. } => match self.interface(row, &type_spans) {
+                        Some(interface) => (qtn, cg::Symbol::Interface(interface)),
+                        None => continue,
+                    },
                 };
                 pool.insert(self.key(qtn), symbol);
             }
@@ -556,6 +720,7 @@ impl Scope<'_, '_, '_> {
         skip_self: bool,
     ) -> cg::Function {
         let signature = local.body.signature.as_ref();
+        let _scope = self.in_scope(row.generic_params.iter().map(ParamTy::name));
         // The compiler injects a `client` override on LLM functions and on
         // their `@build_request` / `@stream` companions, typed as an
         // interface no host can represent: it never reaches the pool. The
@@ -757,8 +922,24 @@ impl Scope<'_, '_, '_> {
             Ty::TypeVar(param) => cg::Ty::TypeVar(param.clone()),
             Ty::Unknown => cg::Ty::Unknown,
             Ty::Never => cg::Ty::Never,
-            // Compiler recovery and inference states, never in a checked
-            // program's artifacts; kept total as the compiler-side builder is.
+            // `T.Item` with `T` a type parameter in scope; the node's
+            // invariant (`baml_type::CodegenTy`).
+            Ty::AssociatedTypeProjection {
+                base,
+                interface,
+                member,
+            } if matches!(base.as_ref(), Ty::TypeVar(param)
+                if self.generics.borrow().contains(param.name())) =>
+            {
+                cg::Ty::AssociatedTypeProjection {
+                    base: Box::new(convert(base)),
+                    interface: Box::new(self.bound(interface)),
+                    member: member.clone(),
+                }
+            }
+            // Any other projection the compiler resolves before writing it,
+            // and `Error` is a recovery state: neither is in a checked
+            // program's artifacts. Both stay `unknown`, as they were.
             Ty::AssociatedTypeProjection { .. } | Ty::Error => cg::Ty::Unknown,
         }
     }

@@ -39,7 +39,9 @@ impl TranslateCtx<'_> {
     fn crossing(&self, name: &Name) -> Option<ClassCrossing> {
         match self.pool.get(name)? {
             Symbol::Class(class) => Some(class.crossing),
-            Symbol::Enum(_) | Symbol::TypeAlias(_) | Symbol::Function(_) => None,
+            Symbol::Enum(_) | Symbol::TypeAlias(_) | Symbol::Function(_) | Symbol::Interface(_) => {
+                None
+            }
         }
     }
 }
@@ -71,7 +73,9 @@ pub(crate) fn translate_ty(ty: &Ty, ctx: &TranslateCtx) -> TranslatedType {
         Ty::Bool => TranslatedType::bare("boolean"),
         Ty::Null => TranslatedType::bare("null"),
         Ty::Uint8Array => TranslatedType::bare("Uint8Array"),
-        Ty::Unknown | Ty::Interface(..) => TranslatedType::bare("unknown"),
+        Ty::Unknown | Ty::AssociatedTypeProjection { .. } | Ty::Interface(..) => {
+            TranslatedType::bare("unknown")
+        }
         Ty::Never => TranslatedType::bare("never"),
         // `_BamlHandle` is the runtime opaque-handle type; Phase 4 emits the
         // `import type { BamlHandle as _BamlHandle }` when this token appears.
@@ -722,6 +726,7 @@ mod tests {
             | Ty::Union(..)
             | Ty::Tuple(..)
             | Ty::Unknown
+            | Ty::AssociatedTypeProjection { .. }
             | Ty::Function { .. }
             | Ty::Future(..)
             | Ty::Never
