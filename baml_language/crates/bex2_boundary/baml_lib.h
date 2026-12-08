@@ -264,6 +264,14 @@ void baml_lib_shutdown(void);
  * {"kind": "class"|"enum", "id": N, "name": "..."}, {"kind": "literal", "value": v}
  * (a bigint literal: {"kind": "literal", "value": "5", "bigint": true}, decimal),
  * {"kind": "host_value"} (baml.host.Value: tag 17 and a token),
+ * {"kind": "function", "params", "returns", "throws", "exact"} (a whole
+ * parameter or result) and {"kind": "function", "signature": {"params",
+ * "returns", "throws", "exact"}} (anywhere else: a field, an element, a
+ * member), {"kind": "future", "of", "throws"}: a function value or future in
+ * any typed position is a handle issued under that position's type, called
+ * (when "exact") and passed back where the same type is declared; under
+ * {"kind": "unknown"} it carries no type and can only be released
+ * (README.md, "Handles"),
  * {"kind": "unknown"} (any value, self-describing), {"kind": "erased"} (a type
  * parameter or recursive alias the compiled code does not know at run time:
  * no value is accepted there), ...
