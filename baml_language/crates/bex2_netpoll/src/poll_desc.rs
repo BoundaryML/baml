@@ -1,5 +1,5 @@
-//! Type-stable non-moving lock-free [`PollDescSlab`] and 64-byte-aligned [`PollDesc`]
-//! with single-word generation-checked lifecycle (`[fdseq: 39 | CLOSED: 1 | refs: 24]`)
+//! Type-stable non-moving lock-free [`PollDescriptorSlab`] and 64-byte-aligned [`PollDescriptor`]
+//! with single-word generation-checked lifecycle (`[fd_generation: 39 | CLOSED: 1 | refs: 24]`)
 //! and per-direction multi-waiter `ScheduledIo` readiness gates.
 
 use std::{
@@ -16,76 +16,76 @@ use crate::sync_primitives::{
 // Constants & Token Packing
 // ============================================================================
 
-/// Number of [`PollDesc`] entries per fixed non-moving slab chunk.
+/// Number of [`PollDescriptor`] entries per fixed non-moving slab chunk.
 pub const POLL_DESCS_PER_CHUNK: usize = 256;
-/// Maximum number of chunks in [`PollDescSlab`] (`256 * 4096 = 1,048,576` concurrent FDs).
+/// Maximum number of chunks in [`PollDescriptorSlab`] (`256 * 4096 = 1,048,576` concurrent FDs).
 pub const MAX_POLL_DESC_CHUNKS: usize = 4096;
 
-/// Mask for the 24-bit `in_flight` syscall refcount in bits `0..24` of [`PollDesc::lifecycle`].
+/// Mask for the 24-bit `in_flight` syscall refcount in bits `0..24` of [`PollDescriptor::lifecycle`].
 pub const LIFECYCLE_REF_MASK: u64 = (1u64 << 24) - 1;
-/// Bit 24 of [`PollDesc::lifecycle`] marking the descriptor as closing/closed.
+/// Bit 24 of [`PollDescriptor::lifecycle`] marking the descriptor as closing/closed.
 pub const LIFECYCLE_CLOSED: u64 = 1u64 << 24;
-/// Bit shift of the 39-bit monotonic `fdseq` generation in bits `25..64` of [`PollDesc::lifecycle`].
+/// Bit shift of the 39-bit monotonic `fd_generation` generation in bits `25..64` of [`PollDescriptor::lifecycle`].
 pub const LIFECYCLE_SEQ_SHIFT: u32 = 25;
-/// Mask for the 39-bit non-zero `fdseq` generation.
+/// Mask for the 39-bit non-zero `fd_generation` generation.
 pub const LIFECYCLE_SEQ_MASK: u64 = (1u64 << 39) - 1;
 
 /// Bit 0 of per-direction `readiness` state indicating an unconsumed kernel readiness edge.
 const READY_BIT: u64 = 1;
 
 /// Flag set when the OS poller reported an error event (`EV_ERROR` / `EPOLLERR`).
-pub const PD_FLAG_EVENT_ERR: u32 = 1 << 0;
+pub const POLL_DESC_FLAG_EVENT_ERR: u32 = 1 << 0;
 /// Flag set when the OS poller reported read-side EOF (`EV_EOF` / `EPOLLRDHUP`).
-pub const PD_FLAG_READ_EOF: u32 = 1 << 1;
+pub const POLL_DESC_FLAG_READ_EOF: u32 = 1 << 1;
 /// Flag set when the OS poller reported write-side EOF / hangup (`EPOLLHUP`).
-pub const PD_FLAG_WRITE_EOF: u32 = 1 << 2;
-/// Flag set when this [`PollDesc`] tracks a process exit (`EVFILT_PROC`) rather than an FD.
-pub const PD_FLAG_PROC: u32 = 1 << 3;
+pub const POLL_DESC_FLAG_WRITE_EOF: u32 = 1 << 2;
+/// Flag set when this [`PollDescriptor`] tracks a process exit (`EVFILT_PROC`) rather than an FD.
+pub const POLL_DESC_FLAG_PROC: u32 = 1 << 3;
 /// Sticky flag set once the tracked child process exit event has fired.
-pub const PD_FLAG_PROC_EXITED: u32 = 1 << 4;
+pub const POLL_DESC_FLAG_PROC_EXITED: u32 = 1 << 4;
 
 /// Sentinel `udata` / `u64` token reserved exclusively for `BexNetPoller::wake()`.
-/// Valid [`PollDesc`] tokens always have `fdseq >= 1`, so `WAKE_TOKEN == 0` never collides.
+/// Valid [`PollDescriptor`] tokens always have `fd_generation >= 1`, so `WAKE_TOKEN == 0` never collides.
 pub const WAKE_TOKEN: u64 = 0;
 
-/// Packs `[fdseq: 39 | CLOSED: 1 | refs: 24]` into a single 64-bit lifecycle word.
+/// Packs `[fd_generation: 39 | CLOSED: 1 | refs: 24]` into a single 64-bit lifecycle word.
 #[inline]
-pub const fn pack_lifecycle(fdseq: u64, closed: bool, refs: u64) -> u64 {
-    ((fdseq & LIFECYCLE_SEQ_MASK) << LIFECYCLE_SEQ_SHIFT)
+pub const fn pack_lifecycle(fd_generation: u64, closed: bool, refs: u64) -> u64 {
+    ((fd_generation & LIFECYCLE_SEQ_MASK) << LIFECYCLE_SEQ_SHIFT)
         | (if closed { LIFECYCLE_CLOSED } else { 0 })
         | (refs & LIFECYCLE_REF_MASK)
 }
 
-/// Unpacks `(fdseq, closed, refs)` from a 64-bit lifecycle word.
+/// Unpacks `(fd_generation, closed, refs)` from a 64-bit lifecycle word.
 #[inline]
 pub const fn unpack_lifecycle(raw: u64) -> (u64, bool, u64) {
-    let fdseq = raw >> LIFECYCLE_SEQ_SHIFT;
+    let fd_generation = raw >> LIFECYCLE_SEQ_SHIFT;
     let closed = (raw & LIFECYCLE_CLOSED) != 0;
     let refs = raw & LIFECYCLE_REF_MASK;
-    (fdseq, closed, refs)
+    (fd_generation, closed, refs)
 }
 
 #[inline]
-const fn next_fdseq(seq: u64) -> u64 {
+const fn next_fd_generation(seq: u64) -> u64 {
     let next = seq.wrapping_add(1) & LIFECYCLE_SEQ_MASK;
     if next == 0 { 1 } else { next }
 }
 
-/// Packs `(slab_index: 25 bits, fdseq: 39 bits)` into a 64-bit kernel event token stored in
+/// Packs `(slab_index: 25 bits, fd_generation: 39 bits)` into a 64-bit kernel event token stored in
 /// `kevent.udata` / `epoll_event.u64` (zero pointer-tagging UB, full 39-bit ABA generation).
 #[inline]
-pub const fn pack_poll_token(slab_index: u32, fdseq: u64) -> u64 {
-    ((slab_index as u64) << 39) | (fdseq & LIFECYCLE_SEQ_MASK)
+pub const fn pack_poll_token(slab_index: u32, fd_generation: u64) -> u64 {
+    ((slab_index as u64) << 39) | (fd_generation & LIFECYCLE_SEQ_MASK)
 }
 
-/// Unpacks `(slab_index, fdseq)` from a 64-bit kernel event token.
+/// Unpacks `(slab_index, fd_generation)` from a 64-bit kernel event token.
 #[inline]
 #[allow(clippy::cast_possible_truncation)]
 pub const fn unpack_poll_token(token: u64) -> (u32, u64) {
     ((token >> 39) as u32, token & LIFECYCLE_SEQ_MASK)
 }
 
-/// I/O wait direction on a [`PollDesc`].
+/// I/O wait direction on a [`PollDescriptor`].
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PollMode {
@@ -100,16 +100,16 @@ impl PollMode {
     }
 }
 
-/// Outcome of attempting to mark a [`PollDesc`] closed for a specific `fdseq`.
+/// Outcome of attempting to mark a [`PollDescriptor`] closed for a specific `fd_generation`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloseOutcome {
     /// Generation mismatch or already closed — caller MUST do nothing.
     StaleOrAlreadyClosed,
-    /// Transitioned `CLOSED: 0 -> 1` for `expected_seq`; caller owns waiter drain and base `decref`.
+    /// Transitioned `CLOSED: 0 -> 1` for `expected_seq`; caller owns waiter drain and base `release_ref`.
     MarkedClosed,
 }
 
-/// Outcome of attempting to arm a `BexTask` waiter on a [`PollDesc`].
+/// Outcome of attempting to arm a `BexTask` waiter on a [`PollDescriptor`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArmOutcome {
     /// Waiter was installed; caller must commit `TASK_PARKED`.
@@ -195,7 +195,7 @@ impl Drop for BexTaskGate {
     }
 }
 
-/// A waiter drained from a [`PollDesc`] direction gate to be woken outside its lock.
+/// A waiter drained from a [`PollDescriptor`] direction gate to be woken outside its lock.
 pub enum PollWaiter {
     /// Stackful `BexTask` waiter registered via `NetWaitOps::try_arm` (`baml_rt_net_wait`).
     BexTask {
@@ -227,7 +227,7 @@ enum WaiterEntry {
     },
 }
 
-// SAFETY: Protected strictly by `ScheduledDir::waiters` mutex.
+// SAFETY: Protected strictly by `PollDirectionGate::waiters` mutex.
 unsafe impl Send for WaiterEntry {}
 
 struct WaiterList {
@@ -292,7 +292,7 @@ impl WaiterList {
     }
 }
 
-struct ScheduledDir {
+struct PollDirectionGate {
     /// Packed `(readiness_gen << 1) | READY_BIT`.
     /// - Hot path (`prepare`): lock-free `fetch_and(!READY_BIT)` returning `readiness_gen`.
     /// - Readiness edge (`notify`): bumps `readiness_gen`, sets `READY_BIT`, wakes ALL waiters.
@@ -300,7 +300,7 @@ struct ScheduledDir {
     waiters: Mutex<WaiterList>,
 }
 
-impl ScheduledDir {
+impl PollDirectionGate {
     fn new() -> Self {
         Self {
             readiness: AtomicU64::new(0),
@@ -354,78 +354,83 @@ impl ScheduledDir {
 }
 
 // ============================================================================
-// PollDesc (64-Byte Aligned, Type-Stable Non-Moving Descriptor)
+// PollDescriptor (64-Byte Aligned, Type-Stable Non-Moving Descriptor)
 // ============================================================================
 
-/// Type-stable, non-moving I/O descriptor allocated inside [`PollDescSlab`].
+/// Type-stable, non-moving I/O descriptor allocated inside [`PollDescriptorSlab`].
 ///
-/// - Single-word `lifecycle: AtomicU64` packs `[fdseq: 39 | CLOSED: 1 | refs: 24]`
+/// - Single-word `lifecycle: AtomicU64` packs `[fd_generation: 39 | CLOSED: 1 | refs: 24]`
 ///   eliminating any TOCTOU between generation validation, close, and `in_flight`
 ///   syscall refcounting.
-/// - Independent per-direction `read` and `write` `ScheduledDir` gates support
+/// - Independent per-direction `read` and `write` `PollDirectionGate` gates support
 ///   full-duplex I/O AND unlimited concurrent waiters per direction (e.g., multiple
 ///   concurrent acceptors or readers on edge-triggered `kqueue`/`EPOLLET`) with
 ///   **0 locks** on the optimistic non-blocking hot path!
 #[repr(align(64))]
-pub struct PollDesc {
-    /// Single-word packed lifecycle: `[fdseq: 39 | CLOSED: 1 | refs: 24]`.
+pub struct PollDescriptor {
+    /// Single-word packed lifecycle: `[fd_generation: 39 | CLOSED: 1 | refs: 24]`.
     pub lifecycle: AtomicU64,
-    /// Underlying OS file descriptor (or PID when `PD_FLAG_PROC` is set; `-1` when unused).
+    /// Underlying OS file descriptor (or PID when `POLL_DESC_FLAG_PROC` is set; `-1` when unused).
     pub fd: AtomicI64,
     /// Immutable slab index assigned once when the chunk is allocated.
     slab_index: u32,
-    /// Advisory event flags (`PD_FLAG_*`).
+    /// Advisory event flags (`POLL_DESC_FLAG_*`).
     pub flags: AtomicU32,
     /// Independent read-side multi-waiter `ScheduledIo` gate.
-    read: ScheduledDir,
+    read: PollDirectionGate,
     /// Independent write-side multi-waiter `ScheduledIo` gate.
-    write: ScheduledDir,
+    write: PollDirectionGate,
 }
 
-const _: () = assert!(align_of::<PollDesc>() == 64);
+const _: () = assert!(align_of::<PollDescriptor>() == 64);
 
 // SAFETY: All mutable fields are synchronized via atomics and per-direction mutexes.
-unsafe impl Send for PollDesc {}
+unsafe impl Send for PollDescriptor {}
 // SAFETY: Concurrent access is synchronized via atomics and per-direction mutexes.
-unsafe impl Sync for PollDesc {}
+unsafe impl Sync for PollDescriptor {}
 
-impl PollDesc {
-    /// Creates an inactive [`PollDesc`] slot at `slab_index` (closed, `fd = -1`, `fdseq = 1`, `refs = 0`).
+impl PollDescriptor {
+    /// Creates an inactive [`PollDescriptor`] slot at `slab_index` (closed, `fd = -1`, `fd_generation = 1`, `refs = 0`).
     pub fn new_inactive(slab_index: u32) -> Self {
         Self {
             lifecycle: AtomicU64::new(pack_lifecycle(1, true, 0)),
             fd: AtomicI64::new(-1),
             slab_index,
             flags: AtomicU32::new(0),
-            read: ScheduledDir::new(),
-            write: ScheduledDir::new(),
+            read: PollDirectionGate::new(),
+            write: PollDirectionGate::new(),
         }
     }
 
     /// Initializes this recycled slot for a newly opened OS `fd` (or `pid` when `is_proc`).
-    /// Returns `(kernel_token, fdseq)`.
+    /// Returns `(kernel_token, fd_generation)`.
     pub fn activate(&self, fd: i64, is_proc: bool) -> (u64, u64) {
         let cur = self.lifecycle.load(Ordering::Acquire);
         let (prev_seq, closed, refs) = unpack_lifecycle(cur);
-        debug_assert!(closed && refs == 0, "PollDesc::activate on live descriptor");
+        debug_assert!(
+            closed && refs == 0,
+            "PollDescriptor::activate on live descriptor"
+        );
 
         self.fd.store(fd, Ordering::Relaxed);
-        self.flags
-            .store(if is_proc { PD_FLAG_PROC } else { 0 }, Ordering::Relaxed);
+        self.flags.store(
+            if is_proc { POLL_DESC_FLAG_PROC } else { 0 },
+            Ordering::Relaxed,
+        );
         // Clear any stale READY_BIT while preserving monotonic readiness_gen.
         self.read.readiness.fetch_and(!READY_BIT, Ordering::Relaxed);
         self.write
             .readiness
             .fetch_and(!READY_BIT, Ordering::Relaxed);
 
-        let seq = next_fdseq(prev_seq);
-        // Single-word Release store publishes `fd`, `flags`, new `fdseq`, `CLOSED = 0`, `refs = 1`.
+        let seq = next_fd_generation(prev_seq);
+        // Single-word Release store publishes `fd`, `flags`, new `fd_generation`, `CLOSED = 0`, `refs = 1`.
         self.lifecycle
             .store(pack_lifecycle(seq, false, 1), Ordering::Release);
         (pack_poll_token(self.slab_index, seq), seq)
     }
 
-    /// Returns this descriptor's immutable index inside [`PollDescSlab`].
+    /// Returns this descriptor's immutable index inside [`PollDescriptorSlab`].
     #[inline]
     pub const fn slab_index(&self) -> u32 {
         self.slab_index
@@ -437,16 +442,16 @@ impl PollDesc {
         self.fd.load(Ordering::Acquire)
     }
 
-    /// Returns the current monotonic 39-bit `fdseq` generation.
+    /// Returns the current monotonic 39-bit `fd_generation` generation.
     #[inline]
-    pub fn fdseq(&self) -> u64 {
+    pub fn fd_generation(&self) -> u64 {
         unpack_lifecycle(self.lifecycle.load(Ordering::Acquire)).0
     }
 
-    /// Returns `true` if `PD_FLAG_PROC` is set.
+    /// Returns `true` if `POLL_DESC_FLAG_PROC` is set.
     #[inline]
     pub fn is_proc(&self) -> bool {
-        (self.flags.load(Ordering::Acquire) & PD_FLAG_PROC) != 0
+        (self.flags.load(Ordering::Acquire) & POLL_DESC_FLAG_PROC) != 0
     }
 
     /// Returns `true` if `LIFECYCLE_CLOSED` is set on the current lifecycle word.
@@ -455,24 +460,27 @@ impl PollDesc {
         (self.lifecycle.load(Ordering::Acquire) & LIFECYCLE_CLOSED) != 0
     }
 
-    /// Returns `true` if `LIFECYCLE_CLOSED` is set OR `fdseq != expected_seq`.
+    /// Returns `true` if `LIFECYCLE_CLOSED` is set OR `fd_generation != expected_seq`.
     #[inline]
     pub fn is_closed_for(&self, expected_seq: u64) -> bool {
         let (seq, closed, _) = unpack_lifecycle(self.lifecycle.load(Ordering::Acquire));
         seq != expected_seq || closed
     }
 
-    /// Atomically verifies `fdseq == expected_seq && !CLOSED` and increments the 24-bit
+    /// Atomically verifies `fd_generation == expected_seq && !CLOSED` and increments the 24-bit
     /// `in_flight` syscall refcount in a **single 64-bit CAS** (zero TOCTOU!).
     #[inline]
-    pub fn try_incref(&self, expected_seq: u64) -> bool {
+    pub fn try_acquire_ref(&self, expected_seq: u64) -> bool {
         let mut cur = self.lifecycle.load(Ordering::Acquire);
         loop {
             let (seq, closed, refs) = unpack_lifecycle(cur);
             if seq != expected_seq || closed {
                 return false;
             }
-            debug_assert!(refs < LIFECYCLE_REF_MASK, "PollDesc refcount overflow");
+            debug_assert!(
+                refs < LIFECYCLE_REF_MASK,
+                "PollDescriptor refcount overflow"
+            );
             match self.lifecycle.compare_exchange_weak(
                 cur,
                 cur + 1,
@@ -487,14 +495,14 @@ impl PollDesc {
 
     /// Decrements the `in_flight` refcount. Returns `true` iff refcount reached `0` while
     /// `LIFECYCLE_CLOSED` is set — meaning THIS caller exclusively owns final teardown
-    /// (deregister, `libc::close`, `fdseq` bump, and slab recycle).
+    /// (deregister, `libc::close`, `fd_generation` bump, and slab recycle).
     #[inline]
-    pub fn decref_raw(&self) -> bool {
+    pub fn release_ref_raw(&self) -> bool {
         let prev = self.lifecycle.fetch_sub(1, Ordering::AcqRel);
         let (_, closed, prev_refs) = unpack_lifecycle(prev);
-        debug_assert!(prev_refs >= 1, "PollDesc decref underflow");
+        debug_assert!(prev_refs >= 1, "PollDescriptor release_ref underflow");
         if prev_refs == 1 && closed {
-            // Acquire fence synchronizes with all prior Release decrefs before closing FD.
+            // Acquire fence synchronizes with all prior Release `release_ref` calls before closing FD.
             fence(Ordering::Acquire);
             true
         } else {
@@ -502,7 +510,7 @@ impl PollDesc {
         }
     }
 
-    /// Single-word `SeqCst` CAS setting `LIFECYCLE_CLOSED` iff `fdseq == expected_seq`
+    /// Single-word `SeqCst` CAS setting `LIFECYCLE_CLOSED` iff `fd_generation == expected_seq`
     /// and `CLOSED == 0`.
     ///
     /// Returns [`CloseOutcome::MarkedClosed`] at most once per activation generation;
@@ -541,7 +549,7 @@ impl PollDesc {
     }
 
     #[inline]
-    fn dir(&self, mode: PollMode) -> &ScheduledDir {
+    fn dir(&self, mode: PollMode) -> &PollDirectionGate {
         match mode {
             PollMode::Read => &self.read,
             PollMode::Write => &self.write,
@@ -771,8 +779,8 @@ impl PollDesc {
         out
     }
 
-    /// Final reset right before returning this closed [`PollDesc`] slot to [`PollDescSlab`].
-    /// Bumps `fdseq` inside `lifecycle` (`[bumped_seq | CLOSED=1 | refs=0]`) so any stale
+    /// Final reset right before returning this closed [`PollDescriptor`] slot to [`PollDescriptorSlab`].
+    /// Bumps `fd_generation` inside `lifecycle` (`[bumped_seq | CLOSED=1 | refs=0]`) so any stale
     /// kernel event or stale handle is rejected immediately even before slot reuse.
     pub fn reset_for_recycle(&self, active_waiters: &AtomicUsize) {
         let _ = self.drain_on_close(active_waiters);
@@ -797,43 +805,43 @@ impl PollDesc {
             closed && refs == 0,
             "reset_for_recycle called with live refs or open state"
         );
-        let bumped = next_fdseq(seq);
+        let bumped = next_fd_generation(seq);
         self.lifecycle
             .store(pack_lifecycle(bumped, true, 0), Ordering::Release);
     }
 }
 
 // ============================================================================
-// PollDescSlab (Lock-Free Two-Level Non-Moving Directory)
+// PollDescriptorSlab (Lock-Free Two-Level Non-Moving Directory)
 // ============================================================================
 
-/// Lock-free two-level directory owning all [`PollDesc`] slots (`4096 × 256 = 1,048,576`).
+/// Lock-free two-level directory owning all [`PollDescriptor`] slots (`4096 × 256 = 1,048,576`).
 ///
 /// [`Self::get_by_index`] is 100% lock-free (1 `Acquire` load + direct array index) and
-/// pointers to [`PollDesc`] never move for the lifetime of the slab.
-pub struct PollDescSlab {
-    chunks: Box<[AtomicPtr<[PollDesc; POLL_DESCS_PER_CHUNK]>; MAX_POLL_DESC_CHUNKS]>,
+/// pointers to [`PollDescriptor`] never move for the lifetime of the slab.
+pub struct PollDescriptorSlab {
+    chunks: Box<[AtomicPtr<[PollDescriptor; POLL_DESCS_PER_CHUNK]>; MAX_POLL_DESC_CHUNKS]>,
     chunk_count: AtomicUsize,
     free_list: Mutex<Vec<u32>>,
     live_count: AtomicUsize,
 }
 
 // SAFETY: Chunks are heap-allocated, immutable once published, and freed only in `Drop`.
-unsafe impl Send for PollDescSlab {}
+unsafe impl Send for PollDescriptorSlab {}
 // SAFETY: Concurrent access is synchronized by atomic chunk loads and `free_list` mutex.
-unsafe impl Sync for PollDescSlab {}
+unsafe impl Sync for PollDescriptorSlab {}
 
-impl PollDescSlab {
-    /// Creates an empty [`PollDescSlab`] (0 chunks allocated until first FD is registered).
+impl PollDescriptorSlab {
+    /// Creates an empty [`PollDescriptorSlab`] (0 chunks allocated until first FD is registered).
     pub fn new() -> Self {
         let mut vec = Vec::with_capacity(MAX_POLL_DESC_CHUNKS);
         for _ in 0..MAX_POLL_DESC_CHUNKS {
             vec.push(AtomicPtr::new(ptr::null_mut()));
         }
-        let chunks: Box<[AtomicPtr<[PollDesc; POLL_DESCS_PER_CHUNK]>; MAX_POLL_DESC_CHUNKS]> = vec
-            .into_boxed_slice()
-            .try_into()
-            .unwrap_or_else(|_| unreachable!("exact chunk array length"));
+        let chunks: Box<[AtomicPtr<[PollDescriptor; POLL_DESCS_PER_CHUNK]>; MAX_POLL_DESC_CHUNKS]> =
+            vec.into_boxed_slice()
+                .try_into()
+                .unwrap_or_else(|_| unreachable!("exact chunk array length"));
         Self {
             chunks,
             chunk_count: AtomicUsize::new(0),
@@ -844,7 +852,7 @@ impl PollDescSlab {
 
     /// Lock-free $O(1)$ lookup by `slab_index`. Returns null if out of range.
     #[inline]
-    pub fn get_by_index(&self, slab_index: u32) -> *mut PollDesc {
+    pub fn get_by_index(&self, slab_index: u32) -> *mut PollDescriptor {
         let idx = slab_index as usize;
         let chunk_idx = idx / POLL_DESCS_PER_CHUNK;
         let offset = idx % POLL_DESCS_PER_CHUNK;
@@ -855,12 +863,12 @@ impl PollDescSlab {
         if chunk_ptr.is_null() {
             return ptr::null_mut();
         }
-        // SAFETY: Published chunk holds `POLL_DESCS_PER_CHUNK` initialized `PollDesc`s.
-        unsafe { chunk_ptr.cast::<PollDesc>().add(offset) }
+        // SAFETY: Published chunk holds `POLL_DESCS_PER_CHUNK` initialized `PollDescriptor`s.
+        unsafe { chunk_ptr.cast::<PollDescriptor>().add(offset) }
     }
 
-    /// Allocates an inactive [`PollDesc`] slot (reusing a recycled slot or growing a new chunk).
-    pub fn allocate(&self) -> *mut PollDesc {
+    /// Allocates an inactive [`PollDescriptor`] slot (reusing a recycled slot or growing a new chunk).
+    pub fn allocate(&self) -> *mut PollDescriptor {
         let mut free = self.free_list.lock().unwrap();
         let idx = if let Some(idx) = free.pop() {
             idx
@@ -868,14 +876,15 @@ impl PollDescSlab {
             let chunk_idx = self.chunk_count.load(Ordering::Relaxed);
             assert!(
                 chunk_idx < MAX_POLL_DESC_CHUNKS,
-                "PollDescSlab exhausted (> 1,048,576 concurrent FDs)"
+                "PollDescriptorSlab exhausted (> 1,048,576 concurrent FDs)"
             );
             #[allow(clippy::cast_possible_truncation)]
             let base = (chunk_idx * POLL_DESCS_PER_CHUNK) as u32;
-            let chunk: Box<[PollDesc; POLL_DESCS_PER_CHUNK]> = Box::new(std::array::from_fn(|i| {
-                #[allow(clippy::cast_possible_truncation)]
-                PollDesc::new_inactive(base + i as u32)
-            }));
+            let chunk: Box<[PollDescriptor; POLL_DESCS_PER_CHUNK]> =
+                Box::new(std::array::from_fn(|i| {
+                    #[allow(clippy::cast_possible_truncation)]
+                    PollDescriptor::new_inactive(base + i as u32)
+                }));
             let raw = Box::into_raw(chunk);
             self.chunks[chunk_idx].store(raw, Ordering::Release);
             self.chunk_count.store(chunk_idx + 1, Ordering::Release);
@@ -891,29 +900,29 @@ impl PollDescSlab {
         self.get_by_index(idx)
     }
 
-    /// Returns a closed, reset [`PollDesc`] slot back to the free list.
-    pub fn recycle(&self, pd: *mut PollDesc) {
-        debug_assert!(!pd.is_null());
-        // SAFETY: `pd` belongs to this slab and has `in_flight == 0` & `CLOSED == 1`.
-        let idx = unsafe { (*pd).slab_index() };
+    /// Returns a closed, reset [`PollDescriptor`] slot back to the free list.
+    pub fn recycle(&self, desc: *mut PollDescriptor) {
+        debug_assert!(!desc.is_null());
+        // SAFETY: `desc` belongs to this slab and has `in_flight == 0` & `CLOSED == 1`.
+        let idx = unsafe { (*desc).slab_index() };
         self.live_count.fetch_sub(1, Ordering::Release);
         self.free_list.lock().unwrap().push(idx);
     }
 
-    /// Returns the number of currently live (allocated, un-recycled) [`PollDesc`]s.
+    /// Returns the number of currently live (allocated, un-recycled) [`PollDescriptor`]s.
     #[inline]
     pub fn live_count(&self) -> usize {
         self.live_count.load(Ordering::Acquire)
     }
 }
 
-impl Default for PollDescSlab {
+impl Default for PollDescriptorSlab {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl Drop for PollDescSlab {
+impl Drop for PollDescriptorSlab {
     fn drop(&mut self) {
         let count = self.chunk_count.load(Ordering::Acquire);
         for i in 0..count {

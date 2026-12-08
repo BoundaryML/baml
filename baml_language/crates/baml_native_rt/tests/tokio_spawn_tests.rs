@@ -214,3 +214,57 @@ fn user_rust_function_tokio_spawn_interop_and_drop_abort_cancellation() {
     assert!(TOKIO_STARTED.load(Ordering::SeqCst));
     assert!(TOKIO_ABORTED.load(Ordering::SeqCst));
 }
+
+/// `NB-75`: Panicking `tokio_spawn` awaited inside a BEP-092 `//rust:async` function via
+/// `baml_rt_async_await` is caught by `baml_native_rt` and delivered as a catchable BAML
+/// `UserPanic` exception without aborting or killing the `OSWorker`.
+#[test]
+fn nb75_panicking_tokio_task_becomes_baml_user_panic() {
+    unsafe extern "C" fn root_panic_driver(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        let op = unsafe {
+            __glue::spawn_owned_async(worker.cast::<BamlCtx>(), async {
+                let v: i64 = tokio_spawn(async {
+                    panic!("nb75 tokio task panic boom");
+                })
+                .await;
+                v
+            })
+        };
+        let (w1, _val) = unsafe { call_async_await_on_worker(worker, op, false) };
+        worker = w1;
+        assert!(
+            unsafe { (*worker).has_exception() },
+            "panicking TokioTask must set a BAML panic exception"
+        );
+        let (exc, _ctx) = unsafe { (*worker).take_exception() }.expect("panic exception");
+        assert!(exc.is_panic(), "TokioTask panic must be marked as panic");
+
+        // Follow-up healthy tokio_spawn on the exact same OSWorker succeeds!
+        let op2 = unsafe {
+            __glue::spawn_owned_async(worker.cast::<BamlCtx>(), async {
+                tokio_spawn(async { 77_i64 }).await
+            })
+        };
+        let (w2, val2) = unsafe { call_async_await_on_worker(worker, op2, false) };
+        worker = w2;
+        assert!(!unsafe { (*worker).has_exception() });
+        assert_eq!(val2.as_int(), Some(77));
+        if !out.is_null() {
+            unsafe { *out = val2 };
+        }
+        worker
+    }
+
+    let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
+    let sched = BexScheduler::with_worker_count(Arc::clone(&rt), 1);
+    let mut main_worker = OSWorker::new(Arc::clone(&rt));
+    let res =
+        unsafe { sched.run_rust_root_task(&mut main_worker, root_panic_driver, ptr::null(), 0) };
+    assert!(!main_worker.has_exception());
+    assert_eq!(res.as_int(), Some(77));
+}

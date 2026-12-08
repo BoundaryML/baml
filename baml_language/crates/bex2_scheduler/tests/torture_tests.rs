@@ -5,7 +5,7 @@
 //! 2. Cooperative preemption & starvation (`N` infinite CPU-bound loops on `N` `OSWorker`s
 //!    + timer task completing `< 50 ms` via `stack_limit = usize::MAX` poisoning).
 //! 3. `NativeFutureTask` concurrent execution, cross-thread `Waker`, self-wake, C-ABI
-//!    `bex2_scheduler_spawn_native_future`, and mid-flight cancellation on `OSWorker.scheduler_sp`.
+//!    `baml_rt_spawn_native_future`, and mid-flight cancellation on `OSWorker.scheduler_sp`.
 //! 4. Escaped-child cancellation propagation (grandparent -> finished parent -> grandchild,
 //!    and explicit `CancelToken` -> finished parent -> child).
 //! 5. `IoPollerOps` + `NetWaitOps` + naked `baml_rt_net_wait` + `baml_rt_arm_native_timer`
@@ -42,10 +42,11 @@ use bex2_heap_types::Value;
 use bex2_scheduler::{
     BexScheduler, BexTask, CancelNode, CancelTokenInner, IoPollerOps, IoWakeCallbackFn,
     NET_WAIT_READY, NET_WAIT_TIMED_OUT, NetWaitOps, alloc_rust_task_closure,
-    baml_rt_arm_native_timer, baml_rt_future_cancel, baml_rt_net_wait, baml_rt_spawn_closure,
-    bex2_scheduler_cancel_native_future, bex2_scheduler_drop_native_future_handle,
-    bex2_scheduler_spawn_native_future, future_status, monotonic_now_ns, task_await_future,
-    task_sleep_ns, task_yield, value_as_future,
+    baml_rt_arm_native_timer, baml_rt_cancel_native_future, baml_rt_drop_native_future_handle,
+    baml_rt_future_cancel, baml_rt_net_wait, baml_rt_nf_waker_clone, baml_rt_nf_waker_drop,
+    baml_rt_nf_waker_wake, baml_rt_nf_waker_wake_by_ref, baml_rt_spawn_closure,
+    baml_rt_spawn_native_future, future_status, monotonic_now_ns, task_await_future, task_sleep_ns,
+    task_yield, value_as_future,
 };
 
 // ============================================================================
@@ -439,15 +440,26 @@ fn torture_native_future_task_concurrent_execution_and_cancellation() {
         polls: AtomicU32,
     }
 
-    unsafe extern "C" fn c_abi_poll(data: *mut c_void, cx_ptr: *mut c_void) -> u8 {
+    unsafe extern "C" fn c_abi_poll(data: *mut c_void, waker_data: *const c_void) -> u8 {
         let st = unsafe { &*data.cast::<CAbiState>() };
-        let cx = unsafe { &mut *cx_ptr.cast::<Context<'_>>() };
-        if st.polls.fetch_add(1, Ordering::Relaxed) < 2 {
-            cx.waker().wake_by_ref();
-            1 // Pending
-        } else {
-            C_ABI_DONE.fetch_add(1, Ordering::Relaxed);
-            0 // Ready
+        match st.polls.fetch_add(1, Ordering::Relaxed) {
+            0 => {
+                // Exercise borrowed `wake_by_ref` (0 refcount delta).
+                unsafe { baml_rt_nf_waker_wake_by_ref(waker_data) };
+                1 // Pending
+            }
+            1 => {
+                // Exercise `clone` (+1) + `wake` (-1) + `clone` (+1) + `drop` (-1).
+                let cloned1 = unsafe { baml_rt_nf_waker_clone(waker_data) };
+                let cloned2 = unsafe { baml_rt_nf_waker_clone(waker_data) };
+                unsafe { baml_rt_nf_waker_drop(cloned2) };
+                unsafe { baml_rt_nf_waker_wake(cloned1) };
+                1 // Pending
+            }
+            _ => {
+                C_ABI_DONE.fetch_add(1, Ordering::Relaxed);
+                0 // Ready
+            }
         }
     }
 
@@ -485,18 +497,18 @@ fn torture_native_future_task_concurrent_execution_and_cancellation() {
                 .push(sched.spawn_native_future_ref(NeverReadyFuture { waker_slot: None }));
         }
 
-        // 3. Spawn 16 C-ABI NativeFutureTasks via `bex2_scheduler_spawn_native_future`!
+        // 3. Spawn 16 C-ABI NativeFutureTasks via `baml_rt_spawn_native_future`!
         let mut c_handles = Vec::new();
         for i in 0..16 {
             let state = Box::into_raw(Box::new(CAbiState {
                 polls: AtomicU32::new(0),
             }))
             .cast::<c_void>();
-            let h = unsafe { bex2_scheduler_spawn_native_future(w, state, c_abi_poll, c_abi_drop) };
+            let h = unsafe { baml_rt_spawn_native_future(w, state, c_abi_poll, c_abi_drop) };
             assert!(!h.is_null());
             if i % 4 == 0 {
                 // Exercise C-ABI cancel on a subset too.
-                unsafe { bex2_scheduler_cancel_native_future(h) };
+                unsafe { baml_rt_cancel_native_future(h) };
             }
             c_handles.push(h);
         }
@@ -524,7 +536,7 @@ fn torture_native_future_task_concurrent_execution_and_cancellation() {
             assert!(h.is_completed());
         }
         for h in c_handles {
-            unsafe { bex2_scheduler_drop_native_future_handle(h) };
+            unsafe { baml_rt_drop_native_future_handle(h) };
         }
 
         assert_eq!(COMPLETED.load(Ordering::Relaxed), 32);
@@ -1048,4 +1060,103 @@ fn torture_io_poller_ops_net_wait_and_native_timer_integration() {
 
     // Suppress unused-import warnings on non-aarch64 targets.
     let _ = (value_as_raw_ptr, future_status, value_as_future);
+}
+
+/// `NB-66` + `NB-75`: Panicking `NativeFutureTask` (both in `Future::poll` and in `Future::drop`,
+/// including on cancellation) transitions cleanly to `NF_COMPLETED`, drops safely, releases its
+/// queue ref, and keeps the sole `OSWorker` alive to execute subsequent work!
+#[test]
+fn nb66_nb75_panicking_native_future_completes_without_killing_worker() {
+    static SURVIVOR_DONE: AtomicU32 = AtomicU32::new(0);
+    SURVIVOR_DONE.store(0, Ordering::SeqCst);
+
+    struct PanicOnDrop(bool);
+    impl Future for PanicOnDrop {
+        type Output = ();
+        fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<()> {
+            if self.0 {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        }
+    }
+    impl Drop for PanicOnDrop {
+        fn drop(&mut self) {
+            panic!("intentional NativeFutureTask Drop panic");
+        }
+    }
+
+    unsafe extern "C" fn root_panic_nf_test(
+        worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        let mut w = worker;
+        let sched = BexScheduler::from_worker(unsafe { &*w }).unwrap();
+
+        // 1. Future that panics inside `Future::poll`.
+        let h_poll_panic = sched.spawn_native_future_ref(async {
+            panic!("intentional NativeFutureTask poll panic");
+        });
+        // 2. Future that returns `Poll::Ready` and then panics inside `Drop`.
+        let h_ready_drop_panic = sched.spawn_native_future_ref(PanicOnDrop(true));
+        // 3. Future that yields `Poll::Pending` and panics inside `Drop` when cancelled.
+        let h_cancel_drop_panic = sched.spawn_native_future_ref(PanicOnDrop(false));
+
+        // Let the first two run and the third park idle, then cancel the third.
+        w = unsafe { task_sleep_ns(w, 5_000_000, false) };
+        h_cancel_drop_panic.cancel();
+
+        // 4. Spawn healthy follow-up NativeFutureTasks on the exact same 1-worker scheduler
+        //    proving the `OSWorker` survived all 3 panics!
+        let mut survivors = Vec::new();
+        for _ in 0..8 {
+            survivors.push(sched.spawn_native_future_ref(async {
+                SURVIVOR_DONE.fetch_add(1, Ordering::SeqCst);
+            }));
+        }
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while (!h_poll_panic.is_completed()
+            || !h_ready_drop_panic.is_completed()
+            || !h_cancel_drop_panic.is_completed()
+            || SURVIVOR_DONE.load(Ordering::SeqCst) < 8)
+            && Instant::now() < deadline
+        {
+            w = unsafe { task_sleep_ns(w, 2_000_000, false) };
+        }
+
+        assert!(
+            h_poll_panic.is_completed(),
+            "panicking poll NativeFutureTask must transition to NF_COMPLETED"
+        );
+        assert!(
+            h_ready_drop_panic.is_completed(),
+            "panicking Drop NativeFutureTask must transition to NF_COMPLETED"
+        );
+        assert!(
+            h_cancel_drop_panic.is_completed(),
+            "panicking cancelled Drop NativeFutureTask must transition to NF_COMPLETED"
+        );
+        assert_eq!(SURVIVOR_DONE.load(Ordering::SeqCst), 8);
+        for h in &survivors {
+            assert!(h.is_completed());
+        }
+
+        if !out.is_null() {
+            unsafe { *out = Value::int(66) };
+        }
+        w
+    }
+
+    let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
+    // Single worker (`1`) guarantees all panics & survivors execute on the SAME OSWorker!
+    let sched = BexScheduler::with_worker_count(Arc::clone(&rt), 1);
+    let mut worker = OSWorker::new(rt);
+    let res = unsafe { sched.run_rust_root_task(&mut worker, root_panic_nf_test, ptr::null(), 0) };
+    assert!(!worker.has_exception());
+    assert_eq!(res.as_int(), Some(66));
+    sched.detach();
 }

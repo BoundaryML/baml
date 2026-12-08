@@ -85,7 +85,7 @@ pub mod net {
     use bex2_async_io::{AsyncTcpListener, AsyncTcpStream, AsyncUdpSocket};
 
     /// Full-duplex zero-Tokio TCP stream (zero `Mutex` — concurrent reads and writes
-    /// synchronize independently through `PollDesc.{read_waiter, write_waiter}`).
+    /// synchronize independently through `PollDescriptor.{read_waiter, write_waiter}`).
     pub struct TcpStream {
         pub(crate) stream: AsyncTcpStream,
         pub(crate) closed: AtomicBool,

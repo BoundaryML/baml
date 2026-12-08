@@ -98,15 +98,15 @@ unsafe fn run_driver_in_cli(
         let argc = (step.argc as usize).min(step.args.len());
         let mut args_buf = step.args;
         #[allow(clippy::cast_possible_truncation)]
-        let ntypeargs = step.ntypeargs as usize;
-        let mut ta_buf: Vec<Value> = if ntypeargs == 0 {
+        let type_arg_count = step.type_arg_count as usize;
+        let mut ta_buf: Vec<Value> = if type_arg_count == 0 {
             Vec::new()
         } else {
             let ta_arr = worker.get_root(r_ta);
             let arr_ptr = value_as_raw_ptr(ta_arr).cast::<ArrayObject>();
             let (len, st) = unsafe { snapshot_array_len_and_storage(arr_ptr) };
             let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-            let take = ntypeargs.min(len);
+            let take = type_arg_count.min(len);
             (0..take)
                 .map(|i| unsafe { (*data.add(i)).get_relaxed() })
                 .collect()

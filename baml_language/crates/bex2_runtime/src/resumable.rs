@@ -288,7 +288,7 @@ impl HookCall {
     }
 }
 
-enum SubStep<T> {
+enum DriverStep<T> {
     Done(T),
     Call(HookCall),
 }
@@ -367,7 +367,7 @@ fn is_cancelled_exception(w: &OSWorker, exc: Value) -> bool {
 }
 
 /// Shared resumable exception/value formatter that re-propagates `Cancelled`,
-/// tries `format_value_fast` synchronously, and falls back to [`FormatSub`] with
+/// tries `format_value_fast` synchronously, and falls back to [`FormatDriver`] with
 /// a `fallback` message if formatting itself throws.
 enum HookFormatStart {
     Ready(String),
@@ -382,7 +382,7 @@ enum HookFormatResume {
 }
 
 struct HookExceptionFormatter {
-    sub: FormatSub,
+    sub: FormatDriver,
     fallback: &'static str,
 }
 
@@ -413,10 +413,10 @@ impl HookExceptionFormatter {
         match unsafe { format_value_fast(w, pool.get(w, r_val), false) } {
             Ok(msg) => HookFormatStart::Ready(msg),
             Err(NeedsResumable) => {
-                let mut sub = FormatSub::new(r_val, false);
+                let mut sub = FormatDriver::new(r_val, false);
                 match sub.step(w, pool, None) {
-                    SubStep::Call(c) => HookFormatStart::NeedCall(c, Self { sub, fallback }),
-                    SubStep::Done(msg) => HookFormatStart::Ready(msg),
+                    DriverStep::Call(c) => HookFormatStart::NeedCall(c, Self { sub, fallback }),
+                    DriverStep::Done(msg) => HookFormatStart::Ready(msg),
                 }
             }
         }
@@ -431,14 +431,14 @@ impl HookExceptionFormatter {
             return HookFormatResume::Ready(self.fallback.to_string());
         }
         match self.sub.step(w, pool, Some(hook_ret)) {
-            SubStep::Call(c) => HookFormatResume::NeedCall(c),
-            SubStep::Done(msg) => HookFormatResume::Ready(msg),
+            DriverStep::Call(c) => HookFormatResume::NeedCall(c),
+            DriverStep::Done(msg) => HookFormatResume::Ready(msg),
         }
     }
 }
 
 // ============================================================================
-// Sub-Machine 1: HashSub (Map Key Hashing with Custom `baml.Hash` Hooks)
+// Sub-Machine 1: HashDriver (Map Key Hashing with Custom `baml.Hash` Hooks)
 // ============================================================================
 
 enum HashFrame {
@@ -475,14 +475,14 @@ enum HashFrame {
     },
 }
 
-struct HashSub {
+struct HashDriver {
     frames: Vec<HashFrame>,
     active: Vec<usize>,
     pending_r_val: Option<usize>,
     pending_res: Option<Result<u32, String>>,
 }
 
-impl HashSub {
+impl HashDriver {
     fn new(r_val: usize) -> Self {
         Self {
             frames: Vec::new(),
@@ -497,16 +497,16 @@ impl HashSub {
         w: &mut OSWorker,
         pool: &RootPool,
         hook_ret: Option<Value>,
-    ) -> SubStep<Result<u32, String>> {
+    ) -> DriverStep<Result<u32, String>> {
         if hook_ret.is_some() {
             // Resumed after custom `$hook.hash(inst, default_hasher)`.
             let Some(HashFrame::AfterCustomHook { r_hasher }) = self.frames.pop() else {
-                return SubStep::Done(Ok(1));
+                return DriverStep::Done(Ok(1));
             };
             let finish_val = unsafe { finish_default_hasher_via_class(w, pool.get(w, r_hasher)) };
             self.active.pop();
             if w.has_exception() {
-                return SubStep::Done(Ok(1));
+                return DriverStep::Done(Ok(1));
             }
             let h = finish_val.as_int().unwrap_or(0).cast_unsigned();
             self.pending_res = Some(Ok(fold_hash_u32(splitmix64(h))));
@@ -516,10 +516,10 @@ impl HashSub {
             if let Some(res) = self.pending_res.take() {
                 let h_u32 = match res {
                     Ok(h) => h,
-                    Err(e) => return SubStep::Done(Err(e)),
+                    Err(e) => return DriverStep::Done(Err(e)),
                 };
                 let Some(top) = self.frames.last_mut() else {
-                    return SubStep::Done(Ok(h_u32));
+                    return DriverStep::Done(Ok(h_u32));
                 };
                 match top {
                     HashFrame::Tuple { acc, .. }
@@ -570,7 +570,7 @@ impl HashSub {
                         self.pending_res = Some(Ok(h));
                         continue;
                     }
-                    Err(FastHashErr::Unhashable(e)) => return SubStep::Done(Err(e)),
+                    Err(FastHashErr::Unhashable(e)) => return DriverStep::Done(Err(e)),
                     Err(FastHashErr::NeedsResumable) => {}
                 }
 
@@ -615,11 +615,11 @@ impl HashSub {
                             let hasher = unsafe { new_default_hasher_via_class(w) };
                             if w.has_exception() || hasher.is_null() {
                                 self.active.pop();
-                                return SubStep::Done(Ok(1));
+                                return DriverStep::Done(Ok(1));
                             }
                             let r_hasher = pool.push(w, hasher);
                             self.frames.push(HashFrame::AfterCustomHook { r_hasher });
-                            return SubStep::Call(HookCall::two_args(
+                            return DriverStep::Call(HookCall::two_args(
                                 hash_fn.cast::<c_void>(),
                                 r_val,
                                 r_hasher,
@@ -666,7 +666,7 @@ impl HashSub {
 
             // Advance the top frame.
             let Some(top) = self.frames.last_mut() else {
-                return SubStep::Done(Ok(1));
+                return DriverStep::Done(Ok(1));
             };
             match top {
                 HashFrame::Tuple {
@@ -763,7 +763,7 @@ impl HashSub {
 }
 
 // ============================================================================
-// Sub-Machine 2: FormatSub (`ToString` + `NB-56` Cycle & 256-Node Cap)
+// Sub-Machine 2: FormatDriver (`ToString` + `NB-56` Cycle & 256-Node Cap)
 // ============================================================================
 
 enum FormatFrame {
@@ -791,7 +791,7 @@ enum FormatFrame {
     AfterToStringHook,
 }
 
-struct FormatSub {
+struct FormatDriver {
     buf: String,
     frames: Vec<FormatFrame>,
     active: Vec<usize>,
@@ -799,7 +799,7 @@ struct FormatSub {
     pending: Option<(usize, bool)>,
 }
 
-impl FormatSub {
+impl FormatDriver {
     fn new(r_val: usize, skip_top_hook: bool) -> Self {
         Self {
             buf: String::new(),
@@ -815,7 +815,7 @@ impl FormatSub {
         w: &mut OSWorker,
         pool: &RootPool,
         hook_ret: Option<Value>,
-    ) -> SubStep<String> {
+    ) -> DriverStep<String> {
         if let Some(ret) = hook_ret
             && matches!(self.frames.last(), Some(FormatFrame::AfterToStringHook))
         {
@@ -913,7 +913,7 @@ impl FormatSub {
                                 unsafe { lookup_class_hook_ptr(cls_ref, CLASS_HOOK_TO_STRING) }
                         {
                             self.frames.push(FormatFrame::AfterToStringHook);
-                            return SubStep::Call(HookCall::one_arg(
+                            return DriverStep::Call(HookCall::one_arg(
                                 to_str_fn.cast::<c_void>(),
                                 r_val,
                             ));
@@ -932,7 +932,7 @@ impl FormatSub {
             }
 
             let Some(top) = self.frames.last_mut() else {
-                return SubStep::Done(std::mem::take(&mut self.buf));
+                return DriverStep::Done(std::mem::take(&mut self.buf));
             };
             match top {
                 FormatFrame::Cell => {
@@ -1028,7 +1028,7 @@ impl FormatSub {
 }
 
 // ============================================================================
-// Driver: FormatDriver (ToString / ToStringDefault / Eprintln / ArrayJoin / ErrorContext)
+// Driver: FormatOpDriver (ToString / ToStringDefault / Eprintln / ArrayJoin / ErrorContext)
 // ============================================================================
 
 enum FormatDriverMode {
@@ -1047,29 +1047,29 @@ enum FormatDriverMode {
     },
 }
 
-struct FormatDriver {
-    sub: Option<FormatSub>,
+struct FormatOpDriver {
+    sub: Option<FormatDriver>,
     mode: FormatDriverMode,
 }
 
-impl FormatDriver {
+impl FormatOpDriver {
     fn step(
         &mut self,
         w: &mut OSWorker,
         pool: &RootPool,
         mut hook_ret: Option<Value>,
-    ) -> SubStep<Value> {
+    ) -> DriverStep<Value> {
         const CHAIN_SEP: &str =
             "\n\nDuring handling of the above error, another error occurred:\n\n";
         loop {
             if let Some(sub) = self.sub.as_mut() {
                 match sub.step(w, pool, hook_ret.take()) {
-                    SubStep::Call(c) => return SubStep::Call(c),
-                    SubStep::Done(rendered) => {
+                    DriverStep::Call(c) => return DriverStep::Call(c),
+                    DriverStep::Done(rendered) => {
                         self.sub = None;
                         match &mut self.mode {
                             FormatDriverMode::ReturnString => {
-                                return SubStep::Done(w.alloc_string_val(&rendered));
+                                return DriverStep::Done(w.alloc_string_val(&rendered));
                             }
                             FormatDriverMode::Eprintln => {
                                 w.in_native(|| {
@@ -1077,7 +1077,7 @@ impl FormatDriver {
                                     let _ = err.write_all(rendered.as_bytes());
                                     let _ = err.write_all(b"\n");
                                 });
-                                return SubStep::Done(Value::NULL);
+                                return DriverStep::Done(Value::NULL);
                             }
                             FormatDriverMode::ArrayJoin { acc, .. } => {
                                 acc.push_str(&rendered);
@@ -1093,7 +1093,7 @@ impl FormatDriver {
 
             match &mut self.mode {
                 FormatDriverMode::ReturnString | FormatDriverMode::Eprintln => {
-                    return SubStep::Done(Value::NULL);
+                    return DriverStep::Done(Value::NULL);
                 }
                 FormatDriverMode::ArrayJoin {
                     r_arr,
@@ -1105,7 +1105,7 @@ impl FormatDriver {
                     let (cur_len, st) = unsafe { snapshot_array_len_and_storage(cur_arr) };
                     if *idx >= cur_len {
                         let s = std::mem::take(acc);
-                        return SubStep::Done(w.alloc_string_val(&s));
+                        return DriverStep::Done(w.alloc_string_val(&s));
                     }
                     let i = *idx;
                     *idx += 1;
@@ -1114,12 +1114,12 @@ impl FormatDriver {
                     }
                     let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
                     let elem = unsafe { (*data.add(i)).get_relaxed() };
-                    self.sub = Some(FormatSub::new(pool.push(w, elem), false));
+                    self.sub = Some(FormatDriver::new(pool.push(w, elem), false));
                 }
                 FormatDriverMode::ErrorContext { links, first, acc } => {
                     let Some((r_err, trace_str)) = links.pop() else {
                         let s = std::mem::take(acc);
-                        return SubStep::Done(w.alloc_string_val(s.trim_end()));
+                        return DriverStep::Done(w.alloc_string_val(s.trim_end()));
                     };
                     if !*first {
                         acc.push_str(CHAIN_SEP);
@@ -1131,7 +1131,7 @@ impl FormatDriver {
                         acc.push('\n');
                         acc.push_str(s);
                     } else {
-                        self.sub = Some(FormatSub::new(r_err, true));
+                        self.sub = Some(FormatDriver::new(r_err, true));
                     }
                 }
             }
@@ -1140,12 +1140,12 @@ impl FormatDriver {
 }
 
 // ============================================================================
-// Sub-Machine 3: EqSub (Structural Equality with Custom `Equals` & `Hash` Hooks)
+// Sub-Machine 3: EqDriver (Structural Equality with Custom `Equals` & `Hash` Hooks)
 // ============================================================================
 
 enum MapEntryStage {
     NextEntry,
-    HashingKey(Box<HashSub>),
+    HashingKey(Box<HashDriver>),
     ProbingCandidates {
         candidates: Vec<(usize, usize)>,
         cand_idx: usize,
@@ -1182,18 +1182,18 @@ enum EqFrame {
         stage: MapEntryStage,
     },
     /// Isolates candidate key comparison so `false` advances to the next candidate
-    /// instead of failing the outer `EqSub`.
+    /// instead of failing the outer `EqDriver`.
     CandidateBarrier,
     AfterEqHook,
 }
 
-struct EqSub {
+struct EqDriver {
     frames: Vec<EqFrame>,
     pending_pair: Option<(usize, usize)>,
     pending_res: Option<bool>,
 }
 
-impl EqSub {
+impl EqDriver {
     fn new(r_l: usize, r_r: usize) -> Self {
         Self {
             frames: Vec::new(),
@@ -1207,7 +1207,7 @@ impl EqSub {
         w: &mut OSWorker,
         pool: &RootPool,
         mut hook_ret: Option<Value>,
-    ) -> SubStep<bool> {
+    ) -> DriverStep<bool> {
         if let Some(ret) = hook_ret.take() {
             match self.frames.last_mut() {
                 Some(EqFrame::AfterEqHook) => {
@@ -1218,15 +1218,15 @@ impl EqSub {
                     stage: MapEntryStage::HashingKey(hsub),
                     ..
                 }) => match hsub.step(w, pool, Some(ret)) {
-                    SubStep::Call(c) => return SubStep::Call(c),
-                    SubStep::Done(res) => {
+                    DriverStep::Call(c) => return DriverStep::Call(c),
+                    DriverStep::Done(res) => {
                         if w.has_exception() {
-                            return SubStep::Done(false);
+                            return DriverStep::Done(false);
                         }
                         self.handle_map_key_hash_done(w, pool, res.ok());
                     }
                 },
-                _ => return SubStep::Done(false),
+                _ => return DriverStep::Done(false),
             }
         }
 
@@ -1241,7 +1241,7 @@ impl EqSub {
                         }
                     }
                     if !hit_barrier {
-                        return SubStep::Done(false);
+                        return DriverStep::Done(false);
                     }
                     continue;
                 }
@@ -1267,7 +1267,7 @@ impl EqSub {
                     *stage = MapEntryStage::NextEntry;
                 }
                 if self.frames.is_empty() {
-                    return SubStep::Done(true);
+                    return DriverStep::Done(true);
                 }
             }
 
@@ -1277,7 +1277,7 @@ impl EqSub {
                 // Delegate all leaves and non-hooked subtrees to `value_eq_depth_fast`.
                 if let Ok(eq) = unsafe { value_eq_depth_fast(w, vl, vr, self.frames.len()) } {
                     if w.has_exception() {
-                        return SubStep::Done(false);
+                        return DriverStep::Done(false);
                     }
                     self.pending_res = Some(eq);
                     continue;
@@ -1322,7 +1322,7 @@ impl EqSub {
                             unsafe { lookup_class_hook_ptr(cls_ref, CLASS_HOOK_EQ) }
                         {
                             self.frames.push(EqFrame::AfterEqHook);
-                            return SubStep::Call(HookCall::two_args(
+                            return DriverStep::Call(HookCall::two_args(
                                 eq_fn.cast::<c_void>(),
                                 r_l,
                                 r_r,
@@ -1385,7 +1385,7 @@ impl EqSub {
             }
 
             let Some(top) = self.frames.last_mut() else {
-                return SubStep::Done(true);
+                return DriverStep::Done(true);
             };
             match top {
                 EqFrame::Instance {
@@ -1450,7 +1450,7 @@ impl EqSub {
                 }
                 EqFrame::Map { .. } => {
                     if let Some(call) = self.step_map_frame(w, pool) {
-                        return SubStep::Call(call);
+                        return DriverStep::Call(call);
                     }
                 }
                 EqFrame::CandidateBarrier | EqFrame::AfterEqHook => unreachable!(),
@@ -1559,13 +1559,13 @@ impl EqSub {
                             return None;
                         }
                         Err(FastHashErr::NeedsResumable) => {
-                            let mut hsub = Box::new(HashSub::new(rk));
+                            let mut hsub = Box::new(HashDriver::new(rk));
                             match hsub.step(w, pool, None) {
-                                SubStep::Call(c) => {
+                                DriverStep::Call(c) => {
                                     *stage = MapEntryStage::HashingKey(hsub);
                                     return Some(c);
                                 }
-                                SubStep::Done(res) => {
+                                DriverStep::Done(res) => {
                                     self.handle_map_key_hash_done(w, pool, res.ok());
                                     return None;
                                 }
@@ -1612,7 +1612,7 @@ enum MapOpKind {
 }
 
 enum MapOpPhase {
-    HashKey(HashSub),
+    HashKey(HashDriver),
     Probe {
         hash: u32,
         retries: u32,
@@ -1620,7 +1620,7 @@ enum MapOpPhase {
     ReadCandidates {
         candidates: Vec<(usize, usize)>,
         cand_idx: usize,
-        eq: EqSub,
+        eq: EqDriver,
     },
     MutCandidates {
         hash: u32,
@@ -1629,7 +1629,7 @@ enum MapOpPhase {
         first_insert_bucket: Option<usize>,
         candidates: Vec<(usize, Option<usize>, usize)>,
         cand_idx: usize,
-        eq: EqSub,
+        eq: EqDriver,
     },
     FormatMissingKey(HookExceptionFormatter),
 }
@@ -1648,21 +1648,21 @@ impl MapOpDriver {
         w: &mut OSWorker,
         pool: &RootPool,
         mut hook_ret: Option<Value>,
-    ) -> SubStep<Value> {
+    ) -> DriverStep<Value> {
         loop {
             match &mut self.phase {
                 MapOpPhase::HashKey(hsub) => match hsub.step(w, pool, hook_ret.take()) {
-                    SubStep::Call(c) => return SubStep::Call(c),
-                    SubStep::Done(res) => {
+                    DriverStep::Call(c) => return DriverStep::Call(c),
+                    DriverStep::Done(res) => {
                         if w.has_exception() {
-                            return SubStep::Done(Value::NULL);
+                            return DriverStep::Done(Value::NULL);
                         }
                         match res {
                             Ok(hash) => {
                                 self.phase = MapOpPhase::Probe { hash, retries: 0 };
                             }
                             Err(err) => {
-                                return SubStep::Done(match self.kind {
+                                return DriverStep::Done(match self.kind {
                                     MapOpKind::Has => Value::boolean(false),
                                     MapOpKind::GetOrNull | MapOpKind::Remove => Value::NULL,
                                     MapOpKind::Get
@@ -1702,7 +1702,7 @@ impl MapOpDriver {
                             self.phase = MapOpPhase::ReadCandidates {
                                 candidates,
                                 cand_idx: 0,
-                                eq: EqSub::new(ck0, self.r_key),
+                                eq: EqDriver::new(ck0, self.r_key),
                             };
                         }
                         MapOpKind::SetReturningPrev
@@ -1718,7 +1718,7 @@ impl MapOpDriver {
                                 if matches!(self.kind, MapOpKind::Remove) {
                                     unsafe { unlock_container(obj) };
                                     w.pop_roots_to(tmark);
-                                    return SubStep::Done(Value::NULL);
+                                    return DriverStep::Done(Value::NULL);
                                 }
                                 unsafe { map_init_empty_locked(w, tr_map, obj) };
                                 w.pop_roots_to(tmark);
@@ -1728,7 +1728,7 @@ impl MapOpDriver {
                             {
                                 unsafe { unlock_container(obj) };
                                 w.pop_roots_to(tmark);
-                                return SubStep::Done(Value::NULL);
+                                return DriverStep::Done(Value::NULL);
                             }
                             if !unsafe { map_key_needs_custom_eq(pool.get(w, self.r_key), 0) } {
                                 let cur_key = pool.get(w, self.r_key);
@@ -1737,7 +1737,7 @@ impl MapOpDriver {
                                     self.apply_mut_locked(w, pool, tr_map, obj, hash, probe_res)
                                 {
                                     w.pop_roots_to(tmark);
-                                    return SubStep::Done(done);
+                                    return DriverStep::Done(done);
                                 }
                                 w.pop_roots_to(tmark);
                                 continue;
@@ -1754,7 +1754,7 @@ impl MapOpDriver {
                                     Err(first_insert_bucket),
                                 ) {
                                     w.pop_roots_to(tmark);
-                                    return SubStep::Done(done);
+                                    return DriverStep::Done(done);
                                 }
                                 w.pop_roots_to(tmark);
                                 continue;
@@ -1778,7 +1778,7 @@ impl MapOpDriver {
                                 first_insert_bucket,
                                 candidates,
                                 cand_idx: 0,
-                                eq: EqSub::new(ck0, self.r_key),
+                                eq: EqDriver::new(ck0, self.r_key),
                             };
                         }
                     }
@@ -1788,10 +1788,10 @@ impl MapOpDriver {
                     cand_idx,
                     eq,
                 } => match eq.step(w, pool, hook_ret.take()) {
-                    SubStep::Call(c) => return SubStep::Call(c),
-                    SubStep::Done(matched) => {
+                    DriverStep::Call(c) => return DriverStep::Call(c),
+                    DriverStep::Done(matched) => {
                         if w.has_exception() {
-                            return SubStep::Done(Value::NULL);
+                            return DriverStep::Done(Value::NULL);
                         }
                         if matched {
                             let found_val = pool.get(w, candidates[*cand_idx].1);
@@ -1802,7 +1802,7 @@ impl MapOpDriver {
                             return self.finish_read_outcome(w, pool, None);
                         }
                         let ck = candidates[*cand_idx].0;
-                        *eq = EqSub::new(ck, self.r_key);
+                        *eq = EqDriver::new(ck, self.r_key);
                     }
                 },
                 MapOpPhase::MutCandidates {
@@ -1814,10 +1814,10 @@ impl MapOpDriver {
                     cand_idx,
                     eq,
                 } => match eq.step(w, pool, hook_ret.take()) {
-                    SubStep::Call(c) => return SubStep::Call(c),
-                    SubStep::Done(matched) => {
+                    DriverStep::Call(c) => return DriverStep::Call(c),
+                    DriverStep::Done(matched) => {
                         if w.has_exception() {
-                            return SubStep::Done(Value::NULL);
+                            return DriverStep::Done(Value::NULL);
                         }
                         let probe_res = if matched {
                             let (ei, bi, _) = candidates[*cand_idx];
@@ -1826,7 +1826,7 @@ impl MapOpDriver {
                             *cand_idx += 1;
                             if *cand_idx < candidates.len() {
                                 let ck = candidates[*cand_idx].2;
-                                *eq = EqSub::new(ck, self.r_key);
+                                *eq = EqDriver::new(ck, self.r_key);
                                 None
                             } else {
                                 Some(Err(*first_insert_bucket))
@@ -1848,7 +1848,7 @@ impl MapOpDriver {
                                 w.throw_panic(RtPanic::UserPanic(
                                     "Map mutated concurrently or recursively during key equality comparison",
                                 ));
-                                return SubStep::Done(Value::NULL);
+                                return DriverStep::Done(Value::NULL);
                             }
                             self.phase = MapOpPhase::Probe {
                                 hash,
@@ -1860,7 +1860,7 @@ impl MapOpDriver {
                             self.apply_mut_locked(w, pool, tr_map, obj, hash, probe_res)
                         {
                             w.pop_roots_to(tmark);
-                            return SubStep::Done(done);
+                            return DriverStep::Done(done);
                         }
                         w.pop_roots_to(tmark);
                         self.phase = MapOpPhase::Probe { hash, retries };
@@ -1868,14 +1868,14 @@ impl MapOpDriver {
                 },
                 MapOpPhase::FormatMissingKey(fmt) => {
                     let Some(ret) = hook_ret.take() else {
-                        return SubStep::Done(Value::NULL);
+                        return DriverStep::Done(Value::NULL);
                     };
                     match fmt.resume(w, pool, ret) {
-                        HookFormatResume::NeedCall(c) => return SubStep::Call(c),
-                        HookFormatResume::Cancelled => return SubStep::Done(Value::NULL),
+                        HookFormatResume::NeedCall(c) => return DriverStep::Call(c),
+                        HookFormatResume::Cancelled => return DriverStep::Done(Value::NULL),
                         HookFormatResume::Ready(k_str) => {
                             w.throw_panic(RtPanic::MapKeyNotFound { key: &k_str });
-                            return SubStep::Done(Value::NULL);
+                            return DriverStep::Done(Value::NULL);
                         }
                     }
                 }
@@ -1888,23 +1888,23 @@ impl MapOpDriver {
         w: &mut OSWorker,
         pool: &RootPool,
         found: Option<Value>,
-    ) -> SubStep<Value> {
+    ) -> DriverStep<Value> {
         match (self.kind, found) {
-            (MapOpKind::Has, Some(_)) => SubStep::Done(Value::boolean(true)),
-            (MapOpKind::Has, None) => SubStep::Done(Value::boolean(false)),
-            (MapOpKind::GetOrNull | MapOpKind::Get, Some(v)) => SubStep::Done(v),
-            (MapOpKind::GetOrNull, None) => SubStep::Done(Value::NULL),
+            (MapOpKind::Has, Some(_)) => DriverStep::Done(Value::boolean(true)),
+            (MapOpKind::Has, None) => DriverStep::Done(Value::boolean(false)),
+            (MapOpKind::GetOrNull | MapOpKind::Get, Some(v)) => DriverStep::Done(v),
+            (MapOpKind::GetOrNull, None) => DriverStep::Done(Value::NULL),
             (MapOpKind::Get, None) => {
                 match HookExceptionFormatter::start_rooted(w, pool, self.r_key, "<key>") {
                     HookFormatStart::Ready(k_str) => {
                         w.throw_panic(RtPanic::MapKeyNotFound { key: &k_str });
-                        SubStep::Done(Value::NULL)
+                        DriverStep::Done(Value::NULL)
                     }
                     HookFormatStart::NeedCall(c, fmt) => {
                         self.phase = MapOpPhase::FormatMissingKey(fmt);
-                        SubStep::Call(c)
+                        DriverStep::Call(c)
                     }
-                    HookFormatStart::Cancelled => SubStep::Done(Value::NULL),
+                    HookFormatStart::Cancelled => DriverStep::Done(Value::NULL),
                 }
             }
             _ => unreachable!(),
@@ -1989,12 +1989,12 @@ impl CompareDriver {
         w: &mut OSWorker,
         pool: &RootPool,
         hook_ret: Option<Value>,
-    ) -> SubStep<Value> {
+    ) -> DriverStep<Value> {
         if let Some(ret) = hook_ret
             && let Some(ord) = ordering_from_baml_value(ret)
             && ord != StdOrdering::Equal
         {
-            return SubStep::Done(ordering_to_baml_value(w, self.ordering_enum, ord));
+            return DriverStep::Done(ordering_to_baml_value(w, self.ordering_enum, ord));
         }
 
         loop {
@@ -2018,10 +2018,14 @@ impl CompareDriver {
                 w.pop_roots_to(tmark);
                 if let Ok(ord) = fast {
                     if w.has_exception() {
-                        return SubStep::Done(Value::NULL);
+                        return DriverStep::Done(Value::NULL);
                     }
                     if ord != StdOrdering::Equal {
-                        return SubStep::Done(ordering_to_baml_value(w, self.ordering_enum, ord));
+                        return DriverStep::Done(ordering_to_baml_value(
+                            w,
+                            self.ordering_enum,
+                            ord,
+                        ));
                     }
                     continue;
                 }
@@ -2044,9 +2048,9 @@ impl CompareDriver {
                     let Some(call) = (unsafe {
                         resolve_virtual_hook_call(w, pool, ul, self.compare_iface, 0, Some(ur))
                     }) else {
-                        return SubStep::Done(Value::NULL);
+                        return DriverStep::Done(Value::NULL);
                     };
-                    return SubStep::Call(call);
+                    return DriverStep::Call(call);
                 }
 
                 self.active.push((ul, ur));
@@ -2086,7 +2090,7 @@ impl CompareDriver {
             }
 
             let Some(top) = self.frames.last_mut() else {
-                return SubStep::Done(ordering_to_baml_value(
+                return DriverStep::Done(ordering_to_baml_value(
                     w,
                     self.ordering_enum,
                     StdOrdering::Equal,
@@ -2109,7 +2113,7 @@ impl CompareDriver {
                         self.active.pop();
                         let ord = len_a.cmp(&len_b);
                         if ord != StdOrdering::Equal {
-                            return SubStep::Done(ordering_to_baml_value(
+                            return DriverStep::Done(ordering_to_baml_value(
                                 w,
                                 self.ordering_enum,
                                 ord,
@@ -2134,7 +2138,7 @@ impl CompareDriver {
                         self.active.pop();
                         let ord = len_a.cmp(&len_b);
                         if ord != StdOrdering::Equal {
-                            return SubStep::Done(ordering_to_baml_value(
+                            return DriverStep::Done(ordering_to_baml_value(
                                 w,
                                 self.ordering_enum,
                                 ord,
@@ -2251,17 +2255,17 @@ impl HashStructuralDriver {
         w: &mut OSWorker,
         pool: &RootPool,
         _hook_ret: Option<Value>,
-    ) -> SubStep<Value> {
+    ) -> DriverStep<Value> {
         if self.finishing_flush {
-            return SubStep::Done(Value::NULL);
+            return DriverStep::Done(Value::NULL);
         }
         if let Some(r_val) = self.pending_custom_hash_r_val.take() {
             let Some(call) = (unsafe {
                 resolve_virtual_hook_call(w, pool, r_val, self.hash_iface, 0, Some(self.r_state))
             }) else {
-                return SubStep::Done(Value::NULL);
+                return DriverStep::Done(Value::NULL);
             };
-            return SubStep::Call(call);
+            return DriverStep::Call(call);
         }
 
         loop {
@@ -2290,7 +2294,7 @@ impl HashStructuralDriver {
                 w.pop_roots_to(tmark);
                 match fast {
                     Ok(true) => continue,
-                    Ok(false) => return SubStep::Done(Value::NULL),
+                    Ok(false) => return DriverStep::Done(Value::NULL),
                     Err(NeedsResumable) => self.buf.truncate(saved_buf_len),
                 }
 
@@ -2330,10 +2334,10 @@ impl HashStructuralDriver {
                 {
                     if let Some(flush_call) = self.flush_buf(w, pool) {
                         self.pending_custom_hash_r_val = Some(r_val);
-                        return SubStep::Call(flush_call);
+                        return DriverStep::Call(flush_call);
                     }
                     if w.has_exception() {
-                        return SubStep::Done(Value::NULL);
+                        return DriverStep::Done(Value::NULL);
                     }
                     let Some(call) = (unsafe {
                         resolve_virtual_hook_call(
@@ -2345,9 +2349,9 @@ impl HashStructuralDriver {
                             Some(self.r_state),
                         )
                     }) else {
-                        return SubStep::Done(Value::NULL);
+                        return DriverStep::Done(Value::NULL);
                     };
-                    return SubStep::Call(call);
+                    return DriverStep::Call(call);
                 }
 
                 let val = pool.get(w, r_val);
@@ -2416,9 +2420,9 @@ impl HashStructuralDriver {
             let Some(top) = self.frames.last_mut() else {
                 if let Some(call) = self.flush_buf(w, pool) {
                     self.finishing_flush = true;
-                    return SubStep::Call(call);
+                    return DriverStep::Call(call);
                 }
-                return SubStep::Done(Value::NULL);
+                return DriverStep::Done(Value::NULL);
             };
             match top {
                 HashStructFrame::PopActive => {
@@ -2492,7 +2496,7 @@ impl HashStructuralDriver {
                             let eh = unsafe { new_default_hasher_via_class(w) };
                             if w.has_exception() || eh.is_null() {
                                 self.r_state = *saved_r_state;
-                                return SubStep::Done(Value::NULL);
+                                return DriverStep::Done(Value::NULL);
                             }
                             let r_eh = pool.push(w, eh);
                             *cur_r_entry_hasher = r_eh;
@@ -2515,13 +2519,13 @@ impl HashStructuralDriver {
                         }
                         if w.has_exception() {
                             self.r_state = *saved_r_state;
-                            return SubStep::Done(Value::NULL);
+                            return DriverStep::Done(Value::NULL);
                         }
                         let eh_val = pool.get(w, eh_r);
                         let fin = unsafe { finish_default_hasher_via_class(w, eh_val) };
                         if w.has_exception() {
                             self.r_state = *saved_r_state;
-                            return SubStep::Done(Value::NULL);
+                            return DriverStep::Done(Value::NULL);
                         }
                         entry_hashes.push(fin.as_int().unwrap_or(0).cast_unsigned());
                         *idx += 1;
@@ -2657,7 +2661,7 @@ impl JsonDecodeDriver {
         w: &mut OSWorker,
         pool: &RootPool,
         hook_ret: Option<Value>,
-    ) -> SubStep<Value> {
+    ) -> DriverStep<Value> {
         if let Some(ret) = hook_ret {
             match self.frames.last_mut() {
                 Some(DecodeFrame::AfterFromJsonHook) => {
@@ -2673,13 +2677,13 @@ impl JsonDecodeDriver {
                                 ctx,
                                 "from_json threw an exception",
                             ) {
-                                HookFormatStart::Cancelled => return SubStep::Done(Value::NULL),
+                                HookFormatStart::Cancelled => return DriverStep::Done(Value::NULL),
                                 HookFormatStart::Ready(msg) => {
                                     self.pending_res = Some(Err(DecodeErr::new(msg)));
                                 }
                                 HookFormatStart::NeedCall(c, fmt) => {
                                     self.frames.push(DecodeFrame::FormatHookException(fmt));
-                                    return SubStep::Call(c);
+                                    return DriverStep::Call(c);
                                 }
                             }
                         }
@@ -2688,14 +2692,14 @@ impl JsonDecodeDriver {
                     }
                 }
                 Some(DecodeFrame::FormatHookException(fmt)) => match fmt.resume(w, pool, ret) {
-                    HookFormatResume::Cancelled => return SubStep::Done(Value::NULL),
-                    HookFormatResume::NeedCall(c) => return SubStep::Call(c),
+                    HookFormatResume::Cancelled => return DriverStep::Done(Value::NULL),
+                    HookFormatResume::NeedCall(c) => return DriverStep::Call(c),
                     HookFormatResume::Ready(msg) => {
                         self.frames.pop();
                         self.pending_res = Some(Err(DecodeErr::new(msg)));
                     }
                 },
-                _ => return SubStep::Done(Value::NULL),
+                _ => return DriverStep::Done(Value::NULL),
             }
         }
 
@@ -2703,10 +2707,10 @@ impl JsonDecodeDriver {
             if let Some(res) = self.pending_res.take() {
                 let Some(top) = self.frames.last_mut() else {
                     return match res {
-                        Ok(r_val) => SubStep::Done(pool.get(w, r_val)),
+                        Ok(r_val) => DriverStep::Done(pool.get(w, r_val)),
                         Err(err) => {
                             throw_json_decode_error(w, &err);
-                            SubStep::Done(Value::NULL)
+                            DriverStep::Done(Value::NULL)
                         }
                     };
                 };
@@ -2807,13 +2811,13 @@ impl JsonDecodeDriver {
 
             if let Some(task) = self.pending_task.take() {
                 if let Some(call) = self.start_task(w, pool, task) {
-                    return SubStep::Call(call);
+                    return DriverStep::Call(call);
                 }
                 continue;
             }
 
             let Some(top) = self.frames.last_mut() else {
-                return SubStep::Done(Value::NULL);
+                return DriverStep::Done(Value::NULL);
             };
             match top {
                 DecodeFrame::Class {
@@ -3332,7 +3336,7 @@ enum StringifyFrame {
         val_ty: OwnedJsonTy,
         cur_key: String,
         cur_r_val: Option<usize>,
-        key_fmt: Option<FormatSub>,
+        key_fmt: Option<FormatDriver>,
         out: serde_json::Map<String, serde_json::Value>,
     },
     Instance {
@@ -3370,7 +3374,7 @@ impl JsonStringifyDriver {
         w: &mut OSWorker,
         pool: &RootPool,
         hook_ret: Option<Value>,
-    ) -> SubStep<Value> {
+    ) -> DriverStep<Value> {
         if let Some(ret) = hook_ret {
             match self.frames.last_mut() {
                 Some(StringifyFrame::AfterToJsonHook) => {
@@ -3383,14 +3387,14 @@ impl JsonStringifyDriver {
                             ctx,
                             "to_json threw an exception",
                         ) {
-                            HookFormatStart::Cancelled => return SubStep::Done(Value::NULL),
+                            HookFormatStart::Cancelled => return DriverStep::Done(Value::NULL),
                             HookFormatStart::Ready(msg) => {
                                 self.pending_res =
                                     Some(Err(SerializeErr::new("unserializable", msg)));
                             }
                             HookFormatStart::NeedCall(c, fmt) => {
                                 self.frames.push(StringifyFrame::FormatHookException(fmt));
-                                return SubStep::Call(c);
+                                return DriverStep::Call(c);
                             }
                         }
                     } else {
@@ -3402,8 +3406,8 @@ impl JsonStringifyDriver {
                     }
                 }
                 Some(StringifyFrame::FormatHookException(fmt)) => match fmt.resume(w, pool, ret) {
-                    HookFormatResume::Cancelled => return SubStep::Done(Value::NULL),
-                    HookFormatResume::NeedCall(c) => return SubStep::Call(c),
+                    HookFormatResume::Cancelled => return DriverStep::Done(Value::NULL),
+                    HookFormatResume::NeedCall(c) => return DriverStep::Call(c),
                     HookFormatResume::Ready(msg) => {
                         self.frames.pop();
                         self.pending_res = Some(Err(SerializeErr::new("unserializable", msg)));
@@ -3419,7 +3423,7 @@ impl JsonStringifyDriver {
                     if let Some((exc, ctx)) = w.take_exception() {
                         if is_cancelled_exception(w, exc) {
                             w.rethrow_exception(exc, ctx);
-                            return SubStep::Done(Value::NULL);
+                            return DriverStep::Done(Value::NULL);
                         }
                         self.frames.pop();
                         self.pending_res = Some(Err(SerializeErr::new(
@@ -3429,8 +3433,8 @@ impl JsonStringifyDriver {
                     } else {
                         let fsub = key_fmt.as_mut().unwrap();
                         match fsub.step(w, pool, Some(ret)) {
-                            SubStep::Call(c) => return SubStep::Call(c),
-                            SubStep::Done(k_str) => {
+                            DriverStep::Call(c) => return DriverStep::Call(c),
+                            DriverStep::Done(k_str) => {
                                 *key_fmt = None;
                                 *cur_key = k_str;
                                 self.pending_task = Some(StringifyTask {
@@ -3442,7 +3446,7 @@ impl JsonStringifyDriver {
                         }
                     }
                 }
-                _ => return SubStep::Done(Value::NULL),
+                _ => return DriverStep::Done(Value::NULL),
             }
         }
 
@@ -3451,19 +3455,19 @@ impl JsonStringifyDriver {
                 let Some(top) = self.frames.last_mut() else {
                     return match res {
                         Ok(jv) => match serde_json::to_string(&jv) {
-                            Ok(s) => SubStep::Done(w.alloc_string_val(&s)),
+                            Ok(s) => DriverStep::Done(w.alloc_string_val(&s)),
                             Err(e) => {
                                 let err = SerializeErr::new(
                                     "unserializable",
                                     format!("JSON serialization error: {e}"),
                                 );
                                 throw_json_serialization_error(w, &err);
-                                SubStep::Done(Value::NULL)
+                                DriverStep::Done(Value::NULL)
                             }
                         },
                         Err(err) => {
                             throw_json_serialization_error(w, &err);
-                            SubStep::Done(Value::NULL)
+                            DriverStep::Done(Value::NULL)
                         }
                     };
                 };
@@ -3619,7 +3623,7 @@ impl JsonStringifyDriver {
                                 unsafe { lookup_class_hook_ptr(cls_ref, CLASS_HOOK_TO_JSON) }
                         {
                             self.frames.push(StringifyFrame::AfterToJsonHook);
-                            return SubStep::Call(HookCall::one_arg(
+                            return DriverStep::Call(HookCall::one_arg(
                                 to_json_fn.cast::<c_void>(),
                                 task.r_val,
                             ));
@@ -3638,7 +3642,7 @@ impl JsonStringifyDriver {
             }
 
             let Some(top) = self.frames.last_mut() else {
-                return SubStep::Done(Value::NULL);
+                return DriverStep::Done(Value::NULL);
             };
             match top {
                 StringifyFrame::Array {
@@ -3733,14 +3737,14 @@ impl JsonStringifyDriver {
                                     });
                                 }
                                 Err(NeedsResumable) => {
-                                    let mut fsub = FormatSub::new(r_ek, false);
+                                    let mut fsub = FormatDriver::new(r_ek, false);
                                     match fsub.step(w, pool, None) {
-                                        SubStep::Call(c) => {
+                                        DriverStep::Call(c) => {
                                             *cur_r_val = Some(r_ev);
                                             *key_fmt = Some(fsub);
-                                            return SubStep::Call(c);
+                                            return DriverStep::Call(c);
                                         }
-                                        SubStep::Done(s) => {
+                                        DriverStep::Done(s) => {
                                             *cur_key = s;
                                             self.pending_task = Some(StringifyTask {
                                                 r_val: r_ev,
@@ -3813,8 +3817,8 @@ impl JsonStringifyDriver {
 // ============================================================================
 
 enum DriverState {
-    Eq(EqSub),
-    Format(FormatDriver),
+    Eq(EqDriver),
+    Format(FormatOpDriver),
     MapOp(MapOpDriver),
     Compare(CompareDriver),
     HashStructural(HashStructuralDriver),
@@ -3841,11 +3845,11 @@ impl DriverState {
         w: &mut OSWorker,
         pool: &RootPool,
         hook_ret: Option<Value>,
-    ) -> SubStep<Value> {
+    ) -> DriverStep<Value> {
         match self {
             Self::Eq(d) => match d.step(w, pool, hook_ret) {
-                SubStep::Done(eq) => SubStep::Done(Value::boolean(eq)),
-                SubStep::Call(c) => SubStep::Call(c),
+                DriverStep::Done(eq) => DriverStep::Done(Value::boolean(eq)),
+                DriverStep::Call(c) => DriverStep::Call(c),
             },
             Self::Format(d) => d.step(w, pool, hook_ret),
             Self::MapOp(d) => d.step(w, pool, hook_ret),
@@ -3867,8 +3871,8 @@ fn start_driver(
     step: &mut HookStepOut,
 ) -> u8 {
     let status = match driver.step(w, pool, None) {
-        SubStep::Done(res) => step.write_done(res),
-        SubStep::Call(call) => {
+        DriverStep::Done(res) => step.write_done(res),
+        DriverStep::Call(call) => {
             // Allocate `state_val` BEFORE reading `args`/`type_args_arr` from `pool`
             // so Cheney GC during `alloc_driver_state` cannot stale any `Value` in `step`!
             let state_val = alloc_driver_state(w, driver);
@@ -3962,11 +3966,11 @@ pub unsafe extern "C" fn baml_rt_driver_resume(
 
     let cur_ret = w.get_root(r_ret);
     let status = match driver.step(w, &pool, Some(cur_ret)) {
-        SubStep::Done(res) => {
+        DriverStep::Done(res) => {
             drop(driver);
             step.write_done(res)
         }
-        SubStep::Call(call) => {
+        DriverStep::Call(call) => {
             if let Some(slot_after) = unsafe { take_driver_slot(w.get_root(r_state)) } {
                 *slot_after = Some(driver);
             }
@@ -4036,7 +4040,7 @@ pub unsafe extern "C" fn baml_rt_value_eq_start(
         w,
         lhs,
         rhs,
-        |rl, rr| DriverState::Eq(EqSub::new(rl, rr)),
+        |rl, rr| DriverState::Eq(EqDriver::new(rl, rr)),
         step,
     )
 }
@@ -4076,8 +4080,8 @@ pub unsafe extern "C" fn baml_rt_value_to_string_start(
         w,
         val,
         |r_v| {
-            DriverState::Format(FormatDriver {
-                sub: Some(FormatSub::new(r_v, false)),
+            DriverState::Format(FormatOpDriver {
+                sub: Some(FormatDriver::new(r_v, false)),
                 mode: FormatDriverMode::ReturnString,
             })
         },
@@ -4102,8 +4106,8 @@ pub unsafe extern "C" fn baml_rt_value_to_string_default_start(
         w,
         val,
         |r_v| {
-            DriverState::Format(FormatDriver {
-                sub: Some(FormatSub::new(r_v, true)),
+            DriverState::Format(FormatOpDriver {
+                sub: Some(FormatDriver::new(r_v, true)),
                 mode: FormatDriverMode::ReturnString,
             })
         },
@@ -4168,7 +4172,7 @@ pub unsafe extern "C" fn baml_rt_error_context_to_string_start(
         let trace_str = unsafe { format_stack_trace_value(w.get_root(r_trace)) };
         driver_links.push((pool.push(w, w.get_root(r_err)), trace_str));
     }
-    let driver = DriverState::Format(FormatDriver {
+    let driver = DriverState::Format(FormatOpDriver {
         sub: None,
         mode: FormatDriverMode::ErrorContext {
             links: driver_links,
@@ -4200,7 +4204,7 @@ pub unsafe extern "C" fn baml_rt_array_join_start(
         w,
         arr,
         |r_arr| {
-            DriverState::Format(FormatDriver {
+            DriverState::Format(FormatOpDriver {
                 sub: None,
                 mode: FormatDriverMode::ArrayJoin {
                     r_arr,
@@ -4236,8 +4240,8 @@ pub unsafe extern "C" fn baml_rt_eprintln_start(
         w,
         val,
         |r_v| {
-            DriverState::Format(FormatDriver {
-                sub: Some(FormatSub::new(r_v, false)),
+            DriverState::Format(FormatOpDriver {
+                sub: Some(FormatDriver::new(r_v, false)),
                 mode: FormatDriverMode::Eprintln,
             })
         },
@@ -4263,7 +4267,7 @@ fn start_map_op_driver(
     let r_val = pool.push(w, w.get_root(t_v));
     let phase = match unsafe { hash_value_fast(w, pool.get(w, r_key)) } {
         Ok(hash) => MapOpPhase::Probe { hash, retries: 0 },
-        Err(FastHashErr::NeedsResumable) => MapOpPhase::HashKey(HashSub::new(r_key)),
+        Err(FastHashErr::NeedsResumable) => MapOpPhase::HashKey(HashDriver::new(r_key)),
         Err(FastHashErr::Unhashable(err)) => {
             w.pop_roots_to(mark);
             return step.write_done(match kind {

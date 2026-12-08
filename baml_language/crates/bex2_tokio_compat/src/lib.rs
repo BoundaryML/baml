@@ -192,4 +192,52 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
         }
     }
+
+    /// `NB-75`: Verifies panicking `tokio_spawn` and `tokio_spawn_blocking` tasks propagate
+    /// cleanly as catchable unwinds, `TokioTask::drop` never panics (even on panicked/aborted
+    /// tasks), and the `TokioBridge` runtime remains healthy for subsequent tasks.
+    #[test]
+    fn nb75_panicking_tokio_task_caught_cleanly_and_drop_never_panics() {
+        let rt = runtime_handle();
+
+        // 1. Panicking async task: caught cleanly, and dropping after panic never panics.
+        let caught_async = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let task = tokio_spawn(async {
+                panic!("intentional tokio_spawn panic");
+            });
+            rt.block_on(task)
+        }));
+        assert!(caught_async.is_err(), "panicking tokio_spawn must unwind");
+
+        // 2. Panicking blocking task: caught cleanly.
+        let caught_blocking = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let task = tokio_spawn_blocking(|| -> i64 {
+                panic!("intentional tokio_spawn_blocking panic");
+            });
+            rt.block_on(task)
+        }));
+        assert!(
+            caught_blocking.is_err(),
+            "panicking tokio_spawn_blocking must unwind"
+        );
+
+        // 3. Dropping an unpolled task that already panicked must never panic in `Drop`.
+        let done = Arc::new(AtomicBool::new(false));
+        let done_bg = Arc::clone(&done);
+        let panicked_unpolled = tokio_spawn(async move {
+            done_bg.store(true, Ordering::SeqCst);
+            panic!("unpolled tokio panic");
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !done.load(Ordering::SeqCst) {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        std::thread::sleep(Duration::from_millis(5));
+        drop(panicked_unpolled);
+
+        // 4. Runtime remains healthy for subsequent work!
+        let ok_val = rt.block_on(tokio_spawn(async { 99_i64 }));
+        assert_eq!(ok_val, 99);
+    }
 }

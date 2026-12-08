@@ -578,7 +578,7 @@ fn walk_all_roots(heap: &Heap, roots: &StopTheWorldRoots<'_>, visitor: &mut dyn 
         unsafe { visitor_fn(ctx, visitor) };
     }
 
-    // 4. Queued pending finalizers awaiting execution on `runfinq`
+    // 4. Queued pending finalizers awaiting execution on `run_finalizer_queue`
     //    (covers Minor copying, Major marking/promotion, AND Immix DefragFixup).
     set_gc_root_origin("finalizer_queue");
     {

@@ -1165,15 +1165,15 @@ fn nb60_indexed_timer_heap_and_scheduler_cancel_timer() {
     sched.detach();
 }
 
-/// `NB-50`: Verifies `try_poll_io_from_sysmon` releases `poller_claimed` with `SeqCst`
+/// `NB-50`: Verifies `try_poll_io_from_preempt_monitor` releases `poller_claimed` with `SeqCst`
 /// and immediately wakes an idle `OSWorker` when `!is_poller_parked()` and waiters exist.
 #[test]
-fn nb50_sysmon_poller_claim_wakes_idle_worker_zero_latency() {
+fn nb50_preempt_monitor_poller_claim_wakes_idle_worker_zero_latency() {
     use std::{ffi::c_void, sync::atomic::AtomicUsize};
 
     use bex2_scheduler::{IoPollerOps, IoWakeCallbackFn};
 
-    struct SysmonMock {
+    struct PreemptMonitorMock {
         has_waiters: AtomicBool,
         blocking_polls: AtomicUsize,
         nonblocking_polls: AtomicUsize,
@@ -1185,7 +1185,7 @@ fn nb50_sysmon_poller_claim_wakes_idle_worker_zero_latency() {
         _cb: IoWakeCallbackFn,
         _ctx: *mut c_void,
     ) -> usize {
-        let m = unsafe { &*state.cast::<SysmonMock>() };
+        let m = unsafe { &*state.cast::<PreemptMonitorMock>() };
         m.nonblocking_polls.fetch_add(1, Ordering::SeqCst);
         0
     }
@@ -1196,19 +1196,19 @@ fn nb50_sysmon_poller_claim_wakes_idle_worker_zero_latency() {
         _cb: IoWakeCallbackFn,
         _ctx: *mut c_void,
     ) -> usize {
-        let m = unsafe { &*state.cast::<SysmonMock>() };
+        let m = unsafe { &*state.cast::<PreemptMonitorMock>() };
         m.blocking_polls.fetch_add(1, Ordering::SeqCst);
         thread::sleep(Duration::from_millis(5));
         0
     }
 
     unsafe extern "C" fn wake_fn(state: *mut c_void) {
-        let m = unsafe { &*state.cast::<SysmonMock>() };
+        let m = unsafe { &*state.cast::<PreemptMonitorMock>() };
         m.woken.store(true, Ordering::SeqCst);
     }
 
     unsafe extern "C" fn has_waiters_fn(state: *mut c_void) -> u8 {
-        let m = unsafe { &*state.cast::<SysmonMock>() };
+        let m = unsafe { &*state.cast::<PreemptMonitorMock>() };
         u8::from(m.has_waiters.load(Ordering::Acquire))
     }
 
@@ -1219,7 +1219,7 @@ fn nb50_sysmon_poller_claim_wakes_idle_worker_zero_latency() {
         has_waiters: has_waiters_fn,
     };
 
-    let mock = Box::new(SysmonMock {
+    let mock = Box::new(PreemptMonitorMock {
         has_waiters: AtomicBool::new(true),
         blocking_polls: AtomicUsize::new(0),
         nonblocking_polls: AtomicUsize::new(0),
@@ -1231,18 +1231,18 @@ fn nb50_sysmon_poller_claim_wakes_idle_worker_zero_latency() {
     let mock_ptr = ptr::from_ref(&*mock).cast_mut().cast::<c_void>();
     unsafe { sched.set_local_io_poller(&raw const OPS, mock_ptr) };
 
-    // Ensure at least `NETPOLL_SYSMON_INTERVAL_NS` (2 ms) has elapsed since process epoch
+    // Ensure at least `NETPOLL_PREEMPT_MONITOR_INTERVAL_NS` (2 ms) has elapsed since process epoch
     // (`last_netpoll_ns == 0`).
     thread::sleep(Duration::from_millis(4));
 
-    // Calling `try_poll_io_from_sysmon` invokes `poll_nonblocking`, releases `poller_claimed`
+    // Calling `try_poll_io_from_preempt_monitor` invokes `poll_nonblocking`, releases `poller_claimed`
     // with `SeqCst`, and checks `!is_poller_parked()` cleanly without wedging `poller_claimed`!
-    sched.try_poll_io_from_sysmon();
+    sched.try_poll_io_from_preempt_monitor();
     assert_eq!(mock.nonblocking_polls.load(Ordering::SeqCst), 1);
 
     // Calling again after interval must still succeed (proving `poller_claimed` was released).
     thread::sleep(Duration::from_millis(4));
-    sched.try_poll_io_from_sysmon();
+    sched.try_poll_io_from_preempt_monitor();
     assert_eq!(mock.nonblocking_polls.load(Ordering::SeqCst), 2);
 
     sched.detach();

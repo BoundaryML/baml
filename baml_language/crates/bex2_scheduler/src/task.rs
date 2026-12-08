@@ -102,24 +102,24 @@ pub const NET_WAIT_CLOSED: i64 = -1;
 /// Generation-checked identity for a [`BexTask`] slab slot, eliminating pointer-reuse
 /// ABA bugs in `PackageInitTable` ownership and `AtomicLockTable` lock slots.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct TaskRef {
+pub struct BexTaskRef {
     pub ptr: *mut BexTask,
     pub generation: u32,
 }
 
-// SAFETY: `TaskRef` is an immutable identity value `(non-moving slab ptr, generation)`.
-unsafe impl Send for TaskRef {}
-// SAFETY: `TaskRef` is an immutable identity value.
-unsafe impl Sync for TaskRef {}
+// SAFETY: `BexTaskRef` is an immutable identity value `(non-moving slab ptr, generation)`.
+unsafe impl Send for BexTaskRef {}
+// SAFETY: `BexTaskRef` is an immutable identity value.
+unsafe impl Sync for BexTaskRef {}
 
-impl TaskRef {
+impl BexTaskRef {
     /// Sentinel empty task reference (outside any [`BexTask`]).
     pub const NONE: Self = Self {
         ptr: ptr::null_mut(),
         generation: 0,
     };
 
-    /// Creates a [`TaskRef`] from explicit `(ptr, generation)`.
+    /// Creates a [`BexTaskRef`] from explicit `(ptr, generation)`.
     #[inline]
     pub const fn new(ptr: *mut BexTask, generation: u32) -> Self {
         Self { ptr, generation }
@@ -184,7 +184,7 @@ pub const fn unpack_task_handle(handle: usize) -> (u32, u32) {
 /// Low-bit tag identifying a `*mut NativeFutureTask` inside [`RunItem`].
 pub const RUN_ITEM_TAG_NATIVE_FUTURE: usize = 1;
 
-/// Pointer-tagged runnable work item carried in every `OSWorker`'s `runnext`,
+/// Pointer-tagged runnable work item carried in every `OSWorker`'s `next_run_item`,
 /// 256-slot [`crate::ChaseLevDeque`], and the Vyukov MPSC global queue.
 ///
 /// - Low bit `0`: `*mut BexTask` (`align(128)`, stackful BAML coroutine).
@@ -360,14 +360,17 @@ impl Drop for NativeFutureHandle {
     }
 }
 
-impl NativeFutureTask {
-    const WAKER_VTABLE: RawWakerVTable = RawWakerVTable::new(
-        Self::waker_clone,
-        Self::waker_wake,
-        Self::waker_wake_by_ref,
-        Self::waker_drop,
-    );
+/// Single canonical `static` vtable for [`NativeFutureTask`] wakers (guaranteed unique
+/// address across all codegen units so `ptr::eq(waker.vtable(), NativeFutureTask::waker_vtable())`
+/// is always exact, unlike a promoted `const`).
+static NATIVE_FUTURE_WAKER_VTABLE: RawWakerVTable = RawWakerVTable::new(
+    NativeFutureTask::waker_clone,
+    NativeFutureTask::waker_wake,
+    NativeFutureTask::waker_wake_by_ref,
+    NativeFutureTask::waker_drop,
+);
 
+impl NativeFutureTask {
     /// Allocates a new [`NativeFutureTask`] initialized in `NF_SCHEDULED` state
     /// with 2 references (1 for the scheduler queue, 1 for the returned [`NativeFutureHandle`]).
     pub(crate) fn allocate<F>(
@@ -402,7 +405,11 @@ impl NativeFutureTask {
             // decrements happen-before dropping the box.
             fence(Ordering::Acquire);
             // SAFETY: Last reference dropped; `ptr` was allocated with `Box::into_raw`.
-            unsafe { drop(Box::from_raw(ptr)) };
+            // Guard with `catch_unwind` (`NB-66`/`NB-75`) so a panicking `Future::drop`
+            // never unwinds across `extern "C"` or kills an `OSWorker`.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                unsafe { drop(Box::from_raw(ptr)) };
+            }));
         }
     }
 
@@ -547,8 +554,12 @@ impl NativeFutureTask {
         };
 
         if cancelled_before_poll {
-            // SAFETY: Exclusive `NF_RUNNING` ownership of `nf.future`.
-            unsafe { *nf.future.get() = None };
+            // Guard `Future::drop` with `catch_unwind` (`NB-66`/`NB-75`) so a panicking
+            // `Drop` never unwinds out of `OSWorker` and always transitions to `NF_COMPLETED`.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                // SAFETY: Exclusive `NF_RUNNING` ownership of `nf.future`.
+                drop(unsafe { (*nf.future.get()).take() });
+            }));
             nf.finish_completed_from_running();
             // SAFETY: Consumes queue ref.
             unsafe { Self::release_ref(ptr) };
@@ -559,20 +570,29 @@ impl NativeFutureTask {
         //    our existing running reference unless the future itself calls `waker.clone()`).
         // SAFETY: `ptr` remains alive for the entire `poll` via the running reference.
         let borrowed_waker = ManuallyDrop::new(unsafe {
-            Waker::from_raw(RawWaker::new(ptr.cast::<()>(), &Self::WAKER_VTABLE))
+            Waker::from_raw(RawWaker::new(ptr.cast::<()>(), &NATIVE_FUTURE_WAKER_VTABLE))
         });
         let mut cx = Context::from_waker(&borrowed_waker);
 
-        // SAFETY: Exclusive `NF_RUNNING` ownership of `nf.future`.
-        let polled = match unsafe { (*nf.future.get()).as_mut() } {
-            Some(fut) => fut.as_mut().poll(&mut cx),
-            None => Poll::Ready(()),
-        };
-
-        if polled.is_ready() {
-            // Drop future immediately while still on `scheduler_sp` inside `SAFEPOINT_IN_NATIVE`.
+        // Guard `Future::poll` with `catch_unwind` (`NB-66`/`NB-75`) so a panicking native
+        // future (or a `BlockingTask`/`TokioTask` resuming unwind) completes safely without
+        // unwinding out of the scheduler thread or killing the `OSWorker`.
+        let polled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             // SAFETY: Exclusive `NF_RUNNING` ownership of `nf.future`.
-            unsafe { *nf.future.get() = None };
+            match unsafe { (*nf.future.get()).as_mut() } {
+                Some(fut) => fut.as_mut().poll(&mut cx),
+                None => Poll::Ready(()),
+            }
+        }));
+
+        if !matches!(polled, Ok(Poll::Pending)) {
+            // Completed (`Poll::Ready`) or panicked (`Err`): drop future safely while still
+            // on `scheduler_sp` inside `SAFEPOINT_IN_NATIVE`, transition `NF_RUNNING -> NF_COMPLETED`,
+            // release the queue reference, and keep `OSWorker` alive.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                // SAFETY: Exclusive `NF_RUNNING` ownership of `nf.future`.
+                drop(unsafe { (*nf.future.get()).take() });
+            }));
             nf.finish_completed_from_running();
             // SAFETY: Consumes queue ref.
             unsafe { Self::release_ref(ptr) };
@@ -583,9 +603,11 @@ impl NativeFutureTask {
         let mut s = nf.state.load(Ordering::Acquire);
         loop {
             if (s & NF_CANCELLED) != 0 {
-                // Cancelled during poll: drop future now and complete!
-                // SAFETY: Still hold exclusive `NF_RUNNING` ownership of `nf.future`.
-                unsafe { *nf.future.get() = None };
+                // Cancelled during poll: drop future safely now and complete!
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    // SAFETY: Still hold exclusive `NF_RUNNING` ownership of `nf.future`.
+                    drop(unsafe { (*nf.future.get()).take() });
+                }));
                 nf.finish_completed_from_running();
                 // SAFETY: Consumes queue ref.
                 unsafe { Self::release_ref(ptr) };
@@ -635,11 +657,73 @@ impl NativeFutureTask {
         }
     }
 
+    /// Returns the static [`RawWakerVTable`] used by [`NativeFutureTask`] wakers.
+    #[inline]
+    pub(crate) fn waker_vtable() -> &'static RawWakerVTable {
+        &NATIVE_FUTURE_WAKER_VTABLE
+    }
+
+    /// C-ABI `Waker::clone` helper for [`NativeFutureTask`] (`NB-76`).
+    ///
+    /// # Safety
+    /// `data` must be null or a valid `*const NativeFutureTask` with refcount >= 1.
+    #[inline]
+    pub(crate) unsafe fn waker_clone_raw(data: *const c_void) -> *const c_void {
+        if !data.is_null() {
+            let ptr = data.cast::<Self>();
+            // SAFETY: Source waker holds a live reference so refcount >= 1.
+            unsafe { (*ptr).state.fetch_add(NF_REF_ONE, Ordering::Relaxed) };
+        }
+        data
+    }
+
+    /// C-ABI `Waker::wake` helper (wakes and consumes one owned reference) (`NB-76`).
+    ///
+    /// # Safety
+    /// `data` must be null or a valid `*const NativeFutureTask` transferring one owned ref.
+    #[inline]
+    pub(crate) unsafe fn waker_wake_raw(data: *const c_void) {
+        if !data.is_null() {
+            let ptr = data.cast::<Self>().cast_mut();
+            // SAFETY: Waker owns one reference; wake then release it.
+            unsafe {
+                Self::wake_raw(ptr);
+                Self::release_ref(ptr);
+            }
+        }
+    }
+
+    /// C-ABI `Waker::wake_by_ref` helper (wakes without changing refcount) (`NB-76`).
+    ///
+    /// # Safety
+    /// `data` must be null or a valid `*const NativeFutureTask` with refcount >= 1.
+    #[inline]
+    pub(crate) unsafe fn waker_wake_by_ref_raw(data: *const c_void) {
+        if !data.is_null() {
+            let ptr = data.cast::<Self>().cast_mut();
+            // SAFETY: Borrowed waker holds a live reference.
+            unsafe { Self::wake_raw(ptr) };
+        }
+    }
+
+    /// C-ABI `Waker::drop` helper (consumes one owned reference) (`NB-76`).
+    ///
+    /// # Safety
+    /// `data` must be null or a valid `*const NativeFutureTask` transferring one owned ref.
+    #[inline]
+    pub(crate) unsafe fn waker_drop_raw(data: *const c_void) {
+        if !data.is_null() {
+            let ptr = data.cast::<Self>().cast_mut();
+            // SAFETY: Consumes waker's reference.
+            unsafe { Self::release_ref(ptr) };
+        }
+    }
+
     unsafe fn waker_clone(data: *const ()) -> RawWaker {
         let ptr = data.cast::<Self>().cast_mut();
         // SAFETY: Source waker holds a live reference so refcount >= 1.
         unsafe { (*ptr).state.fetch_add(NF_REF_ONE, Ordering::Relaxed) };
-        RawWaker::new(data, &Self::WAKER_VTABLE)
+        RawWaker::new(data, &NATIVE_FUTURE_WAKER_VTABLE)
     }
 
     unsafe fn waker_wake(data: *const ()) {
@@ -851,7 +935,7 @@ pub enum ActiveWait {
         op_ptr: *mut c_void,
         shielded: bool,
     },
-    /// Waiting on a native `bex2_netpoll` `PollDesc` (`baml_rt_net_wait`).
+    /// Waiting on a native `bex2_netpoll` `PollDescriptor` (`baml_rt_net_wait`).
     NetWait {
         poll_desc: *mut c_void,
         mode: u32,
@@ -874,7 +958,7 @@ pub enum ActiveWait {
         semaphores: Vec<(Arc<SemaphoreInner>, usize)>,
         admitted: Arc<AtomicBool>,
     },
-    /// Persistent `runfinq` task parked waiting for `Heap::finalizer_queue` items.
+    /// Persistent `run_finalizer_queue` task parked waiting for `Heap::finalizer_queue` items.
     FinalizerQueue,
     /// Task parked in `baml.sys.collect_garbage()` waiting for `completed_epoch >= target_epoch`.
     FinalizerEpoch {
@@ -924,10 +1008,10 @@ pub struct BexTask {
     pub boot_receiver: Value,
     /// Optional monotonic deadline (ns) written by naked `baml_rt_net_wait` (+112).
     pub park_deadline_ns: u64,
-    /// Boot `type_args` pointer passed to `TrampolineFn` (`0` when `boot_ntypeargs == 0`) (+120).
+    /// Boot `type_args` pointer passed to `TrampolineFn` (`0` when `boot_type_arg_count == 0`) (+120).
     pub boot_type_args_ptr: usize,
     /// Boot `ntypeargs` count passed to `TrampolineFn` (+128).
-    pub boot_ntypeargs: usize,
+    pub boot_type_arg_count: usize,
 
     // ── Scheduler & GC-traced Rust fields ─────────────────────────────────
     /// Intrusive next pointer for the scheduler's Vyukov MPSC global queue.
@@ -944,12 +1028,12 @@ pub struct BexTask {
     pub has_switch_frame: bool,
     /// `true` for the root entry task (8 MiB stack, notifies root completion).
     pub is_root: bool,
-    /// `true` for the single persistent `runfinq` finalizer task.
+    /// `true` for the single persistent `run_finalizer_queue` finalizer task.
     pub is_finalizer: bool,
-    /// `true` for `runfinq` and any descendant task spawned (transitively) inside a
+    /// `true` for `run_finalizer_queue` and any descendant task spawned (transitively) inside a
     /// `baml.Cleanup` hook; prevents self-deadlock on `baml.sys.collect_garbage()`.
     pub in_finalizer_scope: bool,
-    /// Epoch of the `PendingFinalizer` currently executing on `runfinq` (`0` if none).
+    /// Epoch of the `PendingFinalizer` currently executing on `run_finalizer_queue` (`0` if none).
     pub active_finalizer_epoch: u64,
     /// `true` if `SwitchFrame.(res_hdr, res_pay)` holds a valid GC-traced [`Value`].
     pub switch_frame_has_result_value: bool,
@@ -1023,7 +1107,7 @@ pub const BEX_TASK_BOOT_OUT_OFFSET: usize = offset_of!(BexTask, boot_out);
 pub const BEX_TASK_BOOT_RECEIVER_PAY_OFFSET: usize = offset_of!(BexTask, boot_receiver) + WORD_SIZE;
 pub const BEX_TASK_PARK_DEADLINE_OFFSET: usize = offset_of!(BexTask, park_deadline_ns);
 pub const BEX_TASK_BOOT_TYPE_ARGS_PTR_OFFSET: usize = offset_of!(BexTask, boot_type_args_ptr);
-pub const BEX_TASK_BOOT_NTYPEARGS_OFFSET: usize = offset_of!(BexTask, boot_ntypeargs);
+pub const BEX_TASK_BOOT_TYPE_ARG_COUNT_OFFSET: usize = offset_of!(BexTask, boot_type_arg_count);
 pub const BEX_TASK_CURRENT_WORKER_OFFSET: usize = offset_of!(BexTask, current_worker);
 
 const _: () = {
@@ -1043,7 +1127,7 @@ const _: () = {
     assert!(BEX_TASK_BOOT_RECEIVER_PAY_OFFSET == 104);
     assert!(BEX_TASK_PARK_DEADLINE_OFFSET == 112);
     assert!(BEX_TASK_BOOT_TYPE_ARGS_PTR_OFFSET == 120);
-    assert!(BEX_TASK_BOOT_NTYPEARGS_OFFSET == 128);
+    assert!(BEX_TASK_BOOT_TYPE_ARG_COUNT_OFFSET == 128);
 };
 
 impl BexTask {
@@ -1063,7 +1147,7 @@ impl BexTask {
             boot_receiver: Value::NULL,
             park_deadline_ns: 0,
             boot_type_args_ptr: 0,
-            boot_ntypeargs: 0,
+            boot_type_arg_count: 0,
             sched_next: AtomicPtr::new(ptr::null_mut()),
             state_and_gen: AtomicU64::new(pack_state_gen(TASK_FREE, 1)),
             slab_index,
@@ -1234,7 +1318,7 @@ impl BexTask {
         self.boot_receiver = Value::NULL;
         self.park_deadline_ns = 0;
         self.boot_type_args_ptr = 0;
-        self.boot_ntypeargs = 0;
+        self.boot_type_arg_count = 0;
         self.sched_next.store(ptr::null_mut(), Ordering::Relaxed);
         self.io_notified.store(false, Ordering::Relaxed);
         self.has_started = false;

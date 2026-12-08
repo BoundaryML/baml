@@ -1213,7 +1213,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             });
         }
 
-        // Notify the scheduler's `runfinq` task lock-free (zero BAML code ever
+        // Notify the scheduler's `run_finalizer_queue` task lock-free (zero BAML code ever
         // executes on the mutator stack during allocation or GC!).
         if let Some((notify, ctx)) = finalizers_hook {
             notify(ctx as *const c_void);

@@ -1,4 +1,4 @@
-//! Unified [`SchedulerParkState`] (`nmspinning` + `need_searching` + LIFO
+//! Unified [`SchedulerParkState`] (`num_searching` + `need_searching` + LIFO
 //! `idle_head` + `poller_parked`), 128-byte-aligned per-`OSWorker`
 //! [`OSWorkerParker`], wait-free Vyukov intrusive MPSC global queue, and
 //! cache-friendly 4-ary min-heap [`TimerHeap`].

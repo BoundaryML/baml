@@ -53,7 +53,7 @@ use bex2_heap_types::{
 use crate::{
     future::{future_settle, value_as_future},
     scheduler::Scheduler,
-    task::{BexTask, BexTaskSlab, TaskRef},
+    task::{BexTask, BexTaskRef, BexTaskSlab},
 };
 
 // ============================================================================
@@ -92,9 +92,9 @@ pub enum PackageInitState {
     Uninit,
     /// Currently initializing on `owner_task` (or `owner_thread` when outside a `BexTask`).
     Initializing {
-        /// Owning [`TaskRef`] (`(task_ptr, generation)` — ABA-safe and migration-safe).
-        /// [`TaskRef::NONE`] only when started on a raw OS thread outside any `BexTask`.
-        owner_task: TaskRef,
+        /// Owning [`BexTaskRef`] (`(task_ptr, generation)` — ABA-safe and migration-safe).
+        /// [`BexTaskRef::NONE`] only when started on a raw OS thread outside any `BexTask`.
+        owner_task: BexTaskRef,
         /// Owning OS thread ID (used for cycle detection ONLY when `owner_task` is null,
         /// preventing `null == null` false cycle classification across concurrent non-task threads).
         owner_thread: ThreadId,
@@ -266,7 +266,7 @@ impl PackageInitTable {
                             (prealloc_future.take(), prealloc_task.take())
                         {
                             guard.static_state = PackageInitState::Initializing {
-                                owner_task: unsafe { TaskRef::from_raw(root_task) },
+                                owner_task: unsafe { BexTaskRef::from_raw(root_task) },
                                 owner_thread: current_thread,
                                 has_own_init: true,
                                 future: future_val,
@@ -388,7 +388,7 @@ impl PackageInitTable {
         }
 
         let current_task = unsafe { (*worker).0.ext.current_task.cast::<BexTask>() };
-        let current_ref = unsafe { TaskRef::from_raw(current_task) };
+        let current_ref = unsafe { BexTaskRef::from_raw(current_task) };
         let current_thread = std::thread::current().id();
         let mut prealloc_future: Option<Value> = None;
 
@@ -564,7 +564,7 @@ impl PackageInitTable {
         }
 
         let current_task = unsafe { (*worker).0.ext.current_task.cast::<BexTask>() };
-        let current_ref = unsafe { TaskRef::from_raw(current_task) };
+        let current_ref = unsafe { BexTaskRef::from_raw(current_task) };
         let current_thread = std::thread::current().id();
         let dyn_idx = (pkg_id - static_count) as usize;
         let mut prealloc_future: Option<Value> = None;
@@ -660,7 +660,7 @@ impl PackageInitTable {
         }
 
         let current_ref =
-            unsafe { TaskRef::from_raw((*worker).0.ext.current_task.cast::<BexTask>()) };
+            unsafe { BexTaskRef::from_raw((*worker).0.ext.current_task.cast::<BexTask>()) };
 
         let action = {
             let guard = self.state.lock().unwrap();
@@ -799,7 +799,11 @@ unsafe fn visit_init_state(state: &mut PackageInitState, visitor: &mut dyn RootV
 }
 
 #[inline]
-fn is_same_init_owner(owner_task: TaskRef, owner_thread: ThreadId, current_task: TaskRef) -> bool {
+fn is_same_init_owner(
+    owner_task: BexTaskRef,
+    owner_thread: ThreadId,
+    current_task: BexTaskRef,
+) -> bool {
     if !current_task.is_null() {
         owner_task == current_task
     } else {

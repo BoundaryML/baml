@@ -8,31 +8,37 @@ use std::{
     ffi::c_void,
     fmt,
     future::Future,
+    mem::ManuallyDrop,
     pin::Pin,
     ptr,
     sync::{
         Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    task::{Context, Poll, Waker},
+    task::{Context, Poll, RawWaker, RawWakerVTable, Waker},
     time::{Duration, Instant},
 };
 
 unsafe extern "C" {
-    fn bex2_scheduler_spawn_native_future(
+    fn baml_rt_spawn_native_future(
         worker: *mut c_void,
         data: *mut c_void,
-        poll_fn: unsafe extern "C" fn(*mut c_void, *mut c_void) -> u8,
+        poll_fn: unsafe extern "C" fn(*mut c_void, *const c_void) -> u8,
         drop_fn: unsafe extern "C" fn(*mut c_void),
     ) -> *mut c_void;
-    fn bex2_scheduler_spawn_native_future_on_gate(
+    #[cfg(feature = "hyper")]
+    fn baml_rt_spawn_native_future_on_gate(
         gate: *const c_void,
         data: *mut c_void,
-        poll_fn: unsafe extern "C" fn(*mut c_void, *mut c_void) -> u8,
+        poll_fn: unsafe extern "C" fn(*mut c_void, *const c_void) -> u8,
         drop_fn: unsafe extern "C" fn(*mut c_void),
     ) -> *mut c_void;
-    fn bex2_scheduler_cancel_native_future(handle: *mut c_void);
-    fn bex2_scheduler_drop_native_future_handle(handle: *mut c_void);
+    fn baml_rt_cancel_native_future(handle: *mut c_void);
+    fn baml_rt_drop_native_future_handle(handle: *mut c_void);
+    fn baml_rt_nf_waker_clone(data: *const c_void) -> *const c_void;
+    fn baml_rt_nf_waker_wake(data: *const c_void);
+    fn baml_rt_nf_waker_wake_by_ref(data: *const c_void);
+    fn baml_rt_nf_waker_drop(data: *const c_void);
     fn baml_rt_current_wake_gate() -> *const c_void;
     fn baml_rt_clone_wake_gate(gate: *const c_void) -> *const c_void;
     fn baml_rt_drop_wake_gate(gate: *const c_void);
@@ -123,8 +129,8 @@ impl NativeTaskHandle {
     /// Requests cancellation of the spawned `NativeFutureTask`.
     pub fn cancel(&self) {
         if !self.raw.is_null() {
-            // SAFETY: Valid opaque `NativeFutureHandle` returned by `bex2_scheduler_spawn_native_future`.
-            unsafe { bex2_scheduler_cancel_native_future(self.raw) };
+            // SAFETY: Valid opaque `NativeFutureHandle` returned by `baml_rt_spawn_native_future`.
+            unsafe { baml_rt_cancel_native_future(self.raw) };
         }
     }
 }
@@ -134,9 +140,37 @@ impl Drop for NativeTaskHandle {
         if !self.raw.is_null() {
             let h = std::mem::replace(&mut self.raw, ptr::null_mut());
             // SAFETY: Transfers ownership of opaque `NativeFutureHandle`.
-            unsafe { bex2_scheduler_drop_native_future_handle(h) };
+            unsafe { baml_rt_drop_native_future_handle(h) };
         }
     }
+}
+
+static NF_WAKER_VTABLE: RawWakerVTable = RawWakerVTable::new(
+    nf_waker_clone,
+    nf_waker_wake,
+    nf_waker_wake_by_ref,
+    nf_waker_drop,
+);
+
+unsafe fn nf_waker_clone(data: *const ()) -> RawWaker {
+    // SAFETY: Delegates to `bex2_scheduler`'s C-ABI waker clone (`NB-76`).
+    let cloned = unsafe { baml_rt_nf_waker_clone(data.cast::<c_void>()) };
+    RawWaker::new(cloned.cast::<()>(), &NF_WAKER_VTABLE)
+}
+
+unsafe fn nf_waker_wake(data: *const ()) {
+    // SAFETY: Consumes one owned `NativeFutureTask` ref via C-ABI (`NB-76`).
+    unsafe { baml_rt_nf_waker_wake(data.cast::<c_void>()) };
+}
+
+unsafe fn nf_waker_wake_by_ref(data: *const ()) {
+    // SAFETY: Borrows live `NativeFutureTask` ref via C-ABI (`NB-76`).
+    unsafe { baml_rt_nf_waker_wake_by_ref(data.cast::<c_void>()) };
+}
+
+unsafe fn nf_waker_drop(data: *const ()) {
+    // SAFETY: Consumes one owned `NativeFutureTask` ref via C-ABI (`NB-76`).
+    unsafe { baml_rt_nf_waker_drop(data.cast::<c_void>()) };
 }
 
 struct BoxedNativeFuture<F> {
@@ -145,15 +179,24 @@ struct BoxedNativeFuture<F> {
 
 unsafe extern "C" fn poll_boxed_native_future<F: Future<Output = ()> + Send + 'static>(
     data: *mut c_void,
-    cx_ptr: *mut c_void,
+    waker_data: *const c_void,
 ) -> u8 {
     // SAFETY: Exclusively polled while `NF_RUNNING` is held by `NativeFutureTask`.
     let state = unsafe { &mut *data.cast::<BoxedNativeFuture<F>>() };
-    // SAFETY: `bex2_scheduler` passes a valid `&mut Context<'_>`.
-    let cx = unsafe { &mut *cx_ptr.cast::<Context<'_>>() };
-    match state.fut.as_mut().poll(cx) {
-        Poll::Ready(()) => 0,
-        Poll::Pending => 1,
+    // Construct a local `ManuallyDrop<Waker>` over `bex2_scheduler`'s C-ABI waker ops (`NB-76`):
+    // borrowed for this poll (0 atomic refcount delta unless the future clones the waker).
+    // SAFETY: `waker_data` stays live for the entire poll via `NativeFutureTask`'s running ref.
+    let borrowed_waker = ManuallyDrop::new(unsafe {
+        Waker::from_raw(RawWaker::new(waker_data.cast::<()>(), &NF_WAKER_VTABLE))
+    });
+    let mut cx = Context::from_waker(&borrowed_waker);
+    // Guard against unwinding across `extern "C"` (`NB-66`/`NB-75`): on panic return Ready (0)
+    // so `NativeFutureTask` drops the future cleanly and transitions to `NF_COMPLETED`.
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        state.fut.as_mut().poll(&mut cx)
+    })) {
+        Ok(Poll::Pending) => 1,
+        Ok(Poll::Ready(())) | Err(_) => 0,
     }
 }
 
@@ -161,8 +204,11 @@ unsafe extern "C" fn drop_boxed_native_future<F: Future<Output = ()> + Send + 's
     data: *mut c_void,
 ) {
     if !data.is_null() {
-        // SAFETY: Allocated via `Box::into_raw` in `spawn_native`.
-        unsafe { drop(Box::from_raw(data.cast::<BoxedNativeFuture<F>>())) };
+        // Guard against unwinding across `extern "C"` (`NB-66`/`NB-75`).
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // SAFETY: Allocated via `Box::into_raw` in `spawn_native`.
+            unsafe { drop(Box::from_raw(data.cast::<BoxedNativeFuture<F>>())) };
+        }));
     }
 }
 
@@ -182,7 +228,7 @@ where
     // Passing null `worker` resolves the current `OSWorker`'s `BexScheduler` via TLS.
     // SAFETY: `data` is `Send + 'static` and `poll`/`drop` match `BoxedNativeFuture<F>`.
     let raw = unsafe {
-        bex2_scheduler_spawn_native_future(
+        baml_rt_spawn_native_future(
             ptr::null_mut(),
             data,
             poll_boxed_native_future::<F>,
@@ -206,7 +252,7 @@ where
     let gate_ptr = gate.map_or(ptr::null(), OpaqueWakeGate::as_ptr);
     // SAFETY: Routes to current `OSWorker` scheduler if on-worker, else `gate`'s global queue.
     let raw = unsafe {
-        bex2_scheduler_spawn_native_future_on_gate(
+        baml_rt_spawn_native_future_on_gate(
             gate_ptr,
             data,
             poll_boxed_native_future::<F>,

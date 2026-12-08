@@ -1,5 +1,5 @@
 //! Gate 1 exhaustive `loom` concurrency model checks (`RUSTFLAGS="--cfg baml_loom"`):
-//! 1. `SchedulerParkState` (`nmspinning` + `need_searching` + LIFO `idle_head` + `OSWorkerParker`):
+//! 1. `SchedulerParkState` (`num_searching` + `need_searching` + LIFO `idle_head` + `OSWorkerParker`):
 //!    proves zero lost wakeups, zero `idle_head` cycles, and exact `num_searching` accounting.
 //! 2. `SchedulerParkState` `poller_parked` handoff:
 //!    proves zero lost wakeups between work submission and the single idle poller worker.

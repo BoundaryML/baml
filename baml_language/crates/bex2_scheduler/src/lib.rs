@@ -13,7 +13,7 @@
 //! - Lock-free [`bex2_heap_types::FutureObject`] settlement and pooled refcounted
 //!   [`WaiterNode`]s with per-`OSWorker` local freelists ([`future`]).
 //! - Single-CAS batch-stealing [`ChaseLevDeque`] ([`deque`]).
-//! - Unified [`SchedulerParkState`] (`nmspinning` + LIFO [`OSWorkerParker`]),
+//! - Unified [`SchedulerParkState`] (`num_searching` + LIFO [`OSWorkerParker`]),
 //!   Vyukov intrusive MPSC global queue, and 4-ary timer heaps ([`park`]).
 //! - Lazy sharded intrusive [`CancelNode`], explicit [`CancelTokenInner`], `Semaphore`,
 //!   and GC-relocation-safe `sync.atomic` locks ([`sync`]).
@@ -74,13 +74,14 @@ pub use scheduler::{
     BexScheduler, CAbiNativeFutureDropFn, CAbiNativeFuturePollFn, IoPollerOps, IoWakeCallbackFn,
     NATIVE_ASYNC_DONE, NATIVE_ASYNC_THREW, NATIVE_ASYNC_WAIT, NativeAsyncOps, NetWaitOps,
     Scheduler, SchedulerWakeGate, TelemetryHooks, WakeGateDropFn, WakeGateWakeFn,
-    baml_rt_arm_native_timer_cancellable, baml_rt_cancel_native_timer, baml_rt_clone_wake_gate,
-    baml_rt_current_wake_gate, baml_rt_drop_wake_gate, bex2_scheduler_cancel_native_future,
-    bex2_scheduler_drop_native_future_handle, bex2_scheduler_spawn_native_future,
-    bex2_scheduler_spawn_native_future_on_gate, current_scheduler, extract_delay_nanos,
-    extract_permit_hold, extract_rust_handle_arc, get_or_init_io_poller, io_poller_state,
-    monotonic_now_ns, register_io_poller, register_io_poller_raw, register_native_async_ops,
-    register_net_wait_ops, wake_bex_task_global, wake_task_from_io,
+    baml_rt_arm_native_timer_cancellable, baml_rt_cancel_native_future,
+    baml_rt_cancel_native_timer, baml_rt_clone_wake_gate, baml_rt_current_wake_gate,
+    baml_rt_drop_native_future_handle, baml_rt_drop_wake_gate, baml_rt_nf_waker_clone,
+    baml_rt_nf_waker_drop, baml_rt_nf_waker_wake, baml_rt_nf_waker_wake_by_ref,
+    baml_rt_spawn_native_future, baml_rt_spawn_native_future_on_gate, current_scheduler,
+    extract_delay_nanos, extract_permit_hold, extract_rust_handle_arc, get_or_init_io_poller,
+    io_poller_state, monotonic_now_ns, register_io_poller, register_io_poller_raw,
+    register_native_async_ops, register_net_wait_ops, wake_bex_task_global, wake_task_from_io,
 };
 pub use stack::{
     BexStackArena, BexStackArenaPool, BexTaskStack, DEFAULT_TASK_STACK_USABLE,
@@ -90,9 +91,9 @@ pub use stack::{
 };
 pub use switch::{
     baml_rt_async_await, baml_rt_await_any, baml_rt_await_slow, baml_rt_collect_garbage,
-    baml_rt_io_wait, baml_rt_net_wait, baml_rt_semaphore_wait_permit, baml_rt_sleep,
-    baml_rt_spawn_plan, baml_rt_sync_atomic_wait, baml_rt_task_boot_trampoline, baml_rt_yield,
-    bex2_finalizer_loop_trampoline, enter_task, return_to_scheduler,
+    baml_rt_finalizer_loop_trampoline, baml_rt_io_wait, baml_rt_net_wait,
+    baml_rt_semaphore_wait_permit, baml_rt_sleep, baml_rt_spawn_plan, baml_rt_sync_atomic_wait,
+    baml_rt_task_boot_trampoline, baml_rt_yield, enter_task, return_to_scheduler,
 };
 pub use sync::{
     AtomicLockTable, AtomicWaitTicket, CANCEL_INLINE_MAX, CANCEL_SHARD_COUNT, CancelNode,
@@ -101,15 +102,15 @@ pub use sync::{
     snapshot_array_len_and_storage,
 };
 pub use task::{
-    ActiveWait, BexTask, BexTaskHandle, BexTaskSlab, LOCAL_TASK_CACHE_BATCH, LOCAL_TASK_CACHE_CAP,
-    MAX_TASK_SLAB_CHUNKS, NET_WAIT_CLOSED, NET_WAIT_READY, NET_WAIT_TIMED_OUT, NativeFutureHandle,
-    NativeFutureTask, PARK_OP_ASYNC_AWAIT, PARK_OP_ATOMIC_WAIT, PARK_OP_AWAIT_ANY,
-    PARK_OP_AWAIT_SLOW, PARK_OP_COLLECT_GARBAGE, PARK_OP_COMPLETE, PARK_OP_FINALIZER_NEXT,
-    PARK_OP_IO_WAIT, PARK_OP_NET_WAIT, PARK_OP_NONE, PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP,
-    PARK_OP_SPAWN_PLAN, PARK_OP_SPAWN_SIMPLE, PARK_OP_YIELD, RUN_ITEM_TAG_NATIVE_FUTURE, RunItem,
-    SWITCH_FRAME_SIZE, SwitchFrame, TASK_DEAD, TASK_FREE, TASK_NOTIFIED, TASK_PARKED, TASK_PARKING,
-    TASK_RUNNABLE, TASK_RUNNING, TASKS_PER_SLAB, TaskRef, pack_state_gen, pack_task_handle,
-    unpack_state_gen, unpack_task_handle,
+    ActiveWait, BexTask, BexTaskHandle, BexTaskRef, BexTaskSlab, LOCAL_TASK_CACHE_BATCH,
+    LOCAL_TASK_CACHE_CAP, MAX_TASK_SLAB_CHUNKS, NET_WAIT_CLOSED, NET_WAIT_READY,
+    NET_WAIT_TIMED_OUT, NativeFutureHandle, NativeFutureTask, PARK_OP_ASYNC_AWAIT,
+    PARK_OP_ATOMIC_WAIT, PARK_OP_AWAIT_ANY, PARK_OP_AWAIT_SLOW, PARK_OP_COLLECT_GARBAGE,
+    PARK_OP_COMPLETE, PARK_OP_FINALIZER_NEXT, PARK_OP_IO_WAIT, PARK_OP_NET_WAIT, PARK_OP_NONE,
+    PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP, PARK_OP_SPAWN_PLAN, PARK_OP_SPAWN_SIMPLE, PARK_OP_YIELD,
+    RUN_ITEM_TAG_NATIVE_FUTURE, RunItem, SWITCH_FRAME_SIZE, SwitchFrame, TASK_DEAD, TASK_FREE,
+    TASK_NOTIFIED, TASK_PARKED, TASK_PARKING, TASK_RUNNABLE, TASK_RUNNING, TASKS_PER_SLAB,
+    pack_state_gen, pack_task_handle, unpack_state_gen, unpack_task_handle,
 };
 
 #[inline]

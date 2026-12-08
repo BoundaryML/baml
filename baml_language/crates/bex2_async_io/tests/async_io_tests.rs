@@ -676,3 +676,58 @@ fn nb60_bex_sleep_drop_cancels_timer_on_scheduler() {
         "dropped 60s sleeps must cancel cleanly without stalling shutdown"
     );
 }
+
+/// `NB-75` + `NB-66` + `NB-76`: Verifies a panicking `bex2_blocking::spawn_blocking` closure
+/// awaited inside `bex2_async_io::spawn_native` is caught cleanly (never aborts `extern "C"` or
+/// kills the `OSWorker`), and subsequent blocking + native tasks succeed on the same scheduler.
+#[test]
+fn nb75_spawn_native_blocking_panic_caught_cleanly_without_abort() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct DropFlag(Arc<AtomicBool>);
+    impl Drop for DropFlag {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    let panic_dropped = Arc::new(AtomicBool::new(false));
+    let panic_dropped_bg = Arc::clone(&panic_dropped);
+    let survivor_ran = Arc::new(AtomicBool::new(false));
+    let survivor_bg = Arc::clone(&survivor_ran);
+
+    run_on_scheduler(1, async move {
+        let _panicking = spawn_native(async move {
+            let _guard = DropFlag(panic_dropped_bg);
+            let _: i32 = bex2_blocking::spawn_blocking(|| -> i32 {
+                panic!("intentional spawn_blocking panic inside spawn_native");
+            })
+            .await;
+        });
+
+        // Deterministically wait until the panicking native future unwinds and drops.
+        let panic_deadline = Instant::now() + Duration::from_secs(3);
+        while !panic_dropped.load(Ordering::SeqCst) {
+            assert!(
+                Instant::now() < panic_deadline,
+                "panicking spawn_native task did not unwind and drop"
+            );
+            sleep(Duration::from_millis(2)).await;
+        }
+
+        let _healthy = spawn_native(async move {
+            let v = bex2_blocking::spawn_blocking(|| 40_i32 + 2).await;
+            assert_eq!(v, 42);
+            survivor_bg.store(true, Ordering::SeqCst);
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !survivor_ran.load(Ordering::SeqCst) {
+            assert!(
+                Instant::now() < deadline,
+                "follow-up spawn_native + spawn_blocking did not complete after panic"
+            );
+            sleep(Duration::from_millis(2)).await;
+        }
+    });
+}

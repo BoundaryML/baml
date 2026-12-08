@@ -18,13 +18,13 @@ use crate::task::BexTask;
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 use crate::task::{
     BEX_TASK_BOOT_ARG_COUNT_OFFSET, BEX_TASK_BOOT_ARGS_PTR_OFFSET, BEX_TASK_BOOT_FN_OFFSET,
-    BEX_TASK_BOOT_NTYPEARGS_OFFSET, BEX_TASK_BOOT_OUT_OFFSET, BEX_TASK_BOOT_RECEIVER_PAY_OFFSET,
-    BEX_TASK_BOOT_TYPE_ARGS_PTR_OFFSET, BEX_TASK_CURRENT_WORKER_OFFSET, BEX_TASK_PARK_ARG_OFFSET,
-    BEX_TASK_PARK_DEADLINE_OFFSET, BEX_TASK_PARK_OP_OFFSET, BEX_TASK_PARK_VAL0_HDR_OFFSET,
-    BEX_TASK_SP_OFFSET, PARK_OP_ASYNC_AWAIT, PARK_OP_ATOMIC_WAIT, PARK_OP_AWAIT_ANY,
-    PARK_OP_AWAIT_SLOW, PARK_OP_COLLECT_GARBAGE, PARK_OP_COMPLETE, PARK_OP_FINALIZER_NEXT,
-    PARK_OP_IO_WAIT, PARK_OP_NET_WAIT, PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP, PARK_OP_SPAWN_PLAN,
-    PARK_OP_YIELD,
+    BEX_TASK_BOOT_OUT_OFFSET, BEX_TASK_BOOT_RECEIVER_PAY_OFFSET,
+    BEX_TASK_BOOT_TYPE_ARG_COUNT_OFFSET, BEX_TASK_BOOT_TYPE_ARGS_PTR_OFFSET,
+    BEX_TASK_CURRENT_WORKER_OFFSET, BEX_TASK_PARK_ARG_OFFSET, BEX_TASK_PARK_DEADLINE_OFFSET,
+    BEX_TASK_PARK_OP_OFFSET, BEX_TASK_PARK_VAL0_HDR_OFFSET, BEX_TASK_SP_OFFSET,
+    PARK_OP_ASYNC_AWAIT, PARK_OP_ATOMIC_WAIT, PARK_OP_AWAIT_ANY, PARK_OP_AWAIT_SLOW,
+    PARK_OP_COLLECT_GARBAGE, PARK_OP_COMPLETE, PARK_OP_FINALIZER_NEXT, PARK_OP_IO_WAIT,
+    PARK_OP_NET_WAIT, PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP, PARK_OP_SPAWN_PLAN, PARK_OP_YIELD,
 };
 
 /// Cold fatal abort reached from `return_to_scheduler` if compiled code ever
@@ -57,8 +57,8 @@ mod aarch64_impl {
 
     use super::{
         BEX_TASK_BOOT_ARG_COUNT_OFFSET, BEX_TASK_BOOT_ARGS_PTR_OFFSET, BEX_TASK_BOOT_FN_OFFSET,
-        BEX_TASK_BOOT_NTYPEARGS_OFFSET, BEX_TASK_BOOT_OUT_OFFSET,
-        BEX_TASK_BOOT_RECEIVER_PAY_OFFSET, BEX_TASK_BOOT_TYPE_ARGS_PTR_OFFSET,
+        BEX_TASK_BOOT_OUT_OFFSET, BEX_TASK_BOOT_RECEIVER_PAY_OFFSET,
+        BEX_TASK_BOOT_TYPE_ARG_COUNT_OFFSET, BEX_TASK_BOOT_TYPE_ARGS_PTR_OFFSET,
         BEX_TASK_CURRENT_WORKER_OFFSET, BEX_TASK_PARK_ARG_OFFSET, BEX_TASK_PARK_DEADLINE_OFFSET,
         BEX_TASK_PARK_OP_OFFSET, BEX_TASK_PARK_VAL0_HDR_OFFSET, BEX_TASK_SP_OFFSET, BexTask,
         OS_WORKER_CURRENT_TASK_OFFSET, OS_WORKER_RUST_DEPTH_OFFSET, OS_WORKER_SCHEDULER_SP_OFFSET,
@@ -217,7 +217,7 @@ mod aarch64_impl {
             BOOT_ARG_COUNT_OFF = const BEX_TASK_BOOT_ARG_COUNT_OFFSET,
             BOOT_OUT_OFF = const BEX_TASK_BOOT_OUT_OFFSET,
             BOOT_TA_PTR_OFF = const BEX_TASK_BOOT_TYPE_ARGS_PTR_OFFSET,
-            BOOT_NTA_OFF = const BEX_TASK_BOOT_NTYPEARGS_OFFSET,
+            BOOT_NTA_OFF = const BEX_TASK_BOOT_TYPE_ARG_COUNT_OFFSET,
             BOOT_FN_OFF = const BEX_TASK_BOOT_FN_OFFSET,
             CUR_WORKER_OFF = const BEX_TASK_CURRENT_WORKER_OFFSET,
             PARK_OP_OFF = const BEX_TASK_PARK_OP_OFFSET,
@@ -226,10 +226,10 @@ mod aarch64_impl {
         );
     }
 
-    /// Pure-assembly persistent `runfinq` finalizer loop trampoline
-    /// (ZERO Rust frames on `runfinq`'s `BexTaskStack` across every `cleanup()` call).
+    /// Pure-assembly persistent `run_finalizer_queue` finalizer loop trampoline
+    /// (ZERO Rust frames on `run_finalizer_queue`'s `BexTaskStack` across every `cleanup()` call).
     #[unsafe(naked)]
-    pub unsafe extern "C" fn bex2_finalizer_loop_trampoline() {
+    pub unsafe extern "C" fn baml_rt_finalizer_loop_trampoline() {
         naked_asm!(
             "1:",
             "mov x0, xzr",
@@ -238,13 +238,13 @@ mod aarch64_impl {
             "mov x3, xzr",
             "mov w9, #{OP_FINALIZER_NEXT}",
             "bl {ret_sched}",
-            // Resumed with `x0 = cleanup_fn`, `x21 = live worker`, `x19 = runfinq`.
-            // Reload fresh GC-forwarded `instance_ptr` from `runfinq.boot_receiver.payload`.
+            // Resumed with `x0 = cleanup_fn`, `x21 = live worker`, `x19 = run_finalizer_queue`.
+            // Reload fresh GC-forwarded `instance_ptr` from `run_finalizer_queue.boot_receiver.payload`.
             "mov x16, x0",
             "mov x0, x21",
             "ldr x1, [x19, #{BOOT_RECV_PAY_OFF}]",
             "blr x16",
-            // Reload live `*mut OSWorker` from `runfinq.current_worker` in case of migration.
+            // Reload live `*mut OSWorker` from `run_finalizer_queue.current_worker` in case of migration.
             "ldr x21, [x19, #{CUR_WORKER_OFF}]",
             "b 1b",
 
@@ -462,9 +462,9 @@ mod aarch64_impl {
 #[cfg(target_arch = "aarch64")]
 pub use aarch64_impl::{
     baml_rt_async_await, baml_rt_await_any, baml_rt_await_slow, baml_rt_collect_garbage,
-    baml_rt_io_wait, baml_rt_net_wait, baml_rt_semaphore_wait_permit, baml_rt_sleep,
-    baml_rt_spawn_plan, baml_rt_sync_atomic_wait, baml_rt_task_boot_trampoline, baml_rt_yield,
-    bex2_finalizer_loop_trampoline, enter_task, return_to_scheduler,
+    baml_rt_finalizer_loop_trampoline, baml_rt_io_wait, baml_rt_net_wait,
+    baml_rt_semaphore_wait_permit, baml_rt_sleep, baml_rt_spawn_plan, baml_rt_sync_atomic_wait,
+    baml_rt_task_boot_trampoline, baml_rt_yield, enter_task, return_to_scheduler,
 };
 
 // ============================================================================
@@ -477,8 +477,8 @@ mod x86_64_sysv_impl {
 
     use super::{
         BEX_TASK_BOOT_ARG_COUNT_OFFSET, BEX_TASK_BOOT_ARGS_PTR_OFFSET, BEX_TASK_BOOT_FN_OFFSET,
-        BEX_TASK_BOOT_NTYPEARGS_OFFSET, BEX_TASK_BOOT_OUT_OFFSET,
-        BEX_TASK_BOOT_RECEIVER_PAY_OFFSET, BEX_TASK_BOOT_TYPE_ARGS_PTR_OFFSET,
+        BEX_TASK_BOOT_OUT_OFFSET, BEX_TASK_BOOT_RECEIVER_PAY_OFFSET,
+        BEX_TASK_BOOT_TYPE_ARG_COUNT_OFFSET, BEX_TASK_BOOT_TYPE_ARGS_PTR_OFFSET,
         BEX_TASK_CURRENT_WORKER_OFFSET, BEX_TASK_PARK_ARG_OFFSET, BEX_TASK_PARK_DEADLINE_OFFSET,
         BEX_TASK_PARK_OP_OFFSET, BEX_TASK_PARK_VAL0_HDR_OFFSET, BEX_TASK_SP_OFFSET, BexTask,
         OS_WORKER_CURRENT_TASK_OFFSET, OS_WORKER_RUST_DEPTH_OFFSET, OS_WORKER_SCHEDULER_SP_OFFSET,
@@ -637,7 +637,7 @@ mod x86_64_sysv_impl {
             BOOT_ARG_COUNT_OFF = const BEX_TASK_BOOT_ARG_COUNT_OFFSET,
             BOOT_OUT_OFF = const BEX_TASK_BOOT_OUT_OFFSET,
             BOOT_TA_PTR_OFF = const BEX_TASK_BOOT_TYPE_ARGS_PTR_OFFSET,
-            BOOT_NTA_OFF = const BEX_TASK_BOOT_NTYPEARGS_OFFSET,
+            BOOT_NTA_OFF = const BEX_TASK_BOOT_TYPE_ARG_COUNT_OFFSET,
             BOOT_FN_OFF = const BEX_TASK_BOOT_FN_OFFSET,
             CUR_WORKER_OFF = const BEX_TASK_CURRENT_WORKER_OFFSET,
             PARK_OP_OFF = const BEX_TASK_PARK_OP_OFFSET,
@@ -646,10 +646,10 @@ mod x86_64_sysv_impl {
         );
     }
 
-    /// Pure-assembly persistent `runfinq` finalizer loop trampoline
+    /// Pure-assembly persistent `run_finalizer_queue` finalizer loop trampoline
     /// (`rbx = *mut BexTask`, `r15 = *mut OSWorker`, `rbp = rsp = boot_fp`).
     #[unsafe(naked)]
-    pub unsafe extern "C" fn bex2_finalizer_loop_trampoline() {
+    pub unsafe extern "C" fn baml_rt_finalizer_loop_trampoline() {
         naked_asm!(
             "2:",
             "xor edi, edi",
@@ -658,11 +658,11 @@ mod x86_64_sysv_impl {
             "xor ecx, ecx",
             "mov r10d, {OP_FINALIZER_NEXT}",
             "call {ret_sched}",
-            // Resumed with `rax = cleanup_fn`, `r15 = live worker`, `rbx = runfinq`, `rsp` 16B aligned.
+            // Resumed with `rax = cleanup_fn`, `r15 = live worker`, `rbx = run_finalizer_queue`, `rsp` 16B aligned.
             "mov rdi, r15",
             "mov rsi, [rbx + {BOOT_RECV_PAY_OFF}]",
             "call rax",
-            // Reload live `*mut OSWorker` from `runfinq.current_worker` in case of migration.
+            // Reload live `*mut OSWorker` from `run_finalizer_queue.current_worker` in case of migration.
             "mov r15, [rbx + {CUR_WORKER_OFF}]",
             "jmp 2b",
 
@@ -833,9 +833,9 @@ mod x86_64_sysv_impl {
 #[cfg(all(target_arch = "x86_64", not(windows)))]
 pub use x86_64_sysv_impl::{
     baml_rt_async_await, baml_rt_await_any, baml_rt_await_slow, baml_rt_collect_garbage,
-    baml_rt_io_wait, baml_rt_net_wait, baml_rt_semaphore_wait_permit, baml_rt_sleep,
-    baml_rt_spawn_plan, baml_rt_sync_atomic_wait, baml_rt_task_boot_trampoline, baml_rt_yield,
-    bex2_finalizer_loop_trampoline, enter_task, return_to_scheduler,
+    baml_rt_finalizer_loop_trampoline, baml_rt_io_wait, baml_rt_net_wait,
+    baml_rt_semaphore_wait_permit, baml_rt_sleep, baml_rt_spawn_plan, baml_rt_sync_atomic_wait,
+    baml_rt_task_boot_trampoline, baml_rt_yield, enter_task, return_to_scheduler,
 };
 
 // ============================================================================
@@ -860,9 +860,9 @@ mod stub_impl {
         );
     }
 
-    pub unsafe extern "C" fn bex2_finalizer_loop_trampoline() {
+    pub unsafe extern "C" fn baml_rt_finalizer_loop_trampoline() {
         unimplemented!(
-            "bex2_scheduler bex2_finalizer_loop_trampoline not yet implemented on this target"
+            "bex2_scheduler baml_rt_finalizer_loop_trampoline not yet implemented on this target"
         );
     }
 
@@ -925,7 +925,7 @@ mod stub_impl {
 #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
 pub use stub_impl::{
     baml_rt_async_await, baml_rt_await_any, baml_rt_await_slow, baml_rt_collect_garbage,
-    baml_rt_io_wait, baml_rt_net_wait, baml_rt_semaphore_wait_permit, baml_rt_sleep,
-    baml_rt_spawn_plan, baml_rt_sync_atomic_wait, baml_rt_task_boot_trampoline, baml_rt_yield,
-    bex2_finalizer_loop_trampoline, enter_task, return_to_scheduler,
+    baml_rt_finalizer_loop_trampoline, baml_rt_io_wait, baml_rt_net_wait,
+    baml_rt_semaphore_wait_permit, baml_rt_sleep, baml_rt_spawn_plan, baml_rt_sync_atomic_wait,
+    baml_rt_task_boot_trampoline, baml_rt_yield, enter_task, return_to_scheduler,
 };
