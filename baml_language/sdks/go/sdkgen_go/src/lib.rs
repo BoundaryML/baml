@@ -9811,6 +9811,60 @@ mod tests {
         assert_eq!(functions.matches("value IntOrString").count(), 2);
     }
 
+    /// Rule 8: a union's former names stay for one release as deprecated
+    /// aliases and wrappers of the shared names.
+    #[test]
+    fn former_union_names_are_deprecated_aliases() {
+        let name = Name::new(BaseName::new("user"), vec![], BaseName::new("pick"));
+        let pool = SymbolPool::from([
+            round_trip_function(name, "value", ty_union(vec![ty_string(), ty_int()])),
+            round_trip_function(
+                Name::new(BaseName::new("user"), vec![], BaseName::new("flag")),
+                "value",
+                ty_union(vec![
+                    ty_literal(Literal::String("draft".into())),
+                    ty_literal(Literal::String("published".into())),
+                ]),
+            ),
+        ]);
+        let files = to_source_code_with_bytecode(
+            &pool,
+            &[],
+            NamingConvention::Language,
+            "example.com/project/baml_sdk",
+        );
+        let types = &files[&PathBuf::from("types.go")];
+        // The shared name, members sorted.
+        assert!(types.contains("type IntOrString struct"), "{types}");
+        assert!(types.contains("// Deprecated: StringOrInt is the former name of IntOrString.\ntype StringOrInt = IntOrString"), "{types}");
+        assert!(
+            types.contains("type StringOrIntString = IntOrStringString"),
+            "{types}"
+        );
+        assert!(types.contains("func NewStringOrIntFromString(value_ string) IntOrString { return NewIntOrStringFromString(value_) }"), "{types}");
+        assert!(
+            types.contains("const StringOrIntKindInt = IntOrStringKindInt"),
+            "{types}"
+        );
+        // Literals by value, the hashed names kept as deprecated.
+        assert!(types.contains("type DraftOrPublished struct"), "{types}");
+        assert!(
+            types.contains("func NewDraftOrPublishedFromDraft() DraftOrPublished"),
+            "{types}"
+        );
+        assert!(
+            types
+                .matches("// Deprecated: use NewDraftOrPublishedFrom")
+                .count()
+                == 2,
+            "{types}"
+        );
+        assert!(
+            types.contains("func (value_ DraftOrPublished) AsStringLiteral"),
+            "{types}"
+        );
+    }
+
     /// The output with unions of more than three members as `any` (the
     /// setting's former default), for tests of that representation.
     fn with_any_above_three(pool: &SymbolPool) -> HashMap<PathBuf, String> {
