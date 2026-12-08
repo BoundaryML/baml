@@ -1,14 +1,43 @@
 // Claude Code CLI internals: prompt assembly, the outcome envelope, the
 // process run, and result normalization.
 
-/// {outcome: anyOf [T-schema, calls-schema]} — the constrained output that
-/// lets one CLI run return either the final result or BAML tool calls. T's
-/// $defs lift to the envelope root so its $refs stay valid.
-function envelope_schema(output_type: reflect.Type) -> map<string, unknown> {
+/// The --json-schema contract: {outcome: T}, or {outcome: anyOf [T, calls]}
+/// when BAML tools are active so one CLI run can return either the final
+/// result or tool calls. The CLI hands this schema to the API as a tool input
+/// schema, whose root must be an object, so T always rides the envelope even
+/// when it is a scalar, list, or union. T's $defs lift to the envelope root so
+/// its $refs stay valid.
+function envelope_schema(output_type: reflect.Type, with_calls: bool) -> map<string, unknown> {
+    // The runner parses the answer with SAP, which reads aliased names.
     let final_root = baml.json.to<map<string, unknown>>(
         baml.json.schema(output_type, naming = baml.json.Naming.Aliased),
     );
     let definitions = final_root.delete("$defs");
+    let outcome = if (with_calls) {
+        let any_of: map<string, unknown> = {};
+        let _ = any_of.set("anyOf", [
+            baml.json.from(final_root),
+            baml.json.from(_calls_schema()),
+        ]);
+        any_of
+    } else {
+        final_root
+    };
+    let props: map<string, unknown> = {};
+    let _ = props.set("outcome", outcome);
+    let envelope: map<string, unknown> = {};
+    let _ = envelope.set("type", "object");
+    let _ = envelope.set("properties", props);
+    let _ = envelope.set("required", ["outcome"]);
+    let _ = envelope.set("additionalProperties", false);
+    if (definitions != null) {
+        let _ = envelope.set("$defs", definitions);
+    }
+    envelope
+}
+
+/// {calls: [{id, name, args}]}: the tool-request arm of the envelope.
+function _calls_schema() -> map<string, unknown> {
     let call_props: map<string, unknown> = {};
     let _ = call_props.set("id", _type_schema("string"));
     let _ = call_props.set("name", _type_schema("string"));
@@ -28,22 +57,7 @@ function envelope_schema(output_type: reflect.Type) -> map<string, unknown> {
     let _ = calls_schema.set("properties", calls_props);
     let _ = calls_schema.set("required", ["calls"]);
     let _ = calls_schema.set("additionalProperties", false);
-    let outcome: map<string, unknown> = {};
-    let _ = outcome.set("anyOf", [
-        baml.json.from(final_root),
-        baml.json.from(calls_schema),
-    ]);
-    let props: map<string, unknown> = {};
-    let _ = props.set("outcome", outcome);
-    let envelope: map<string, unknown> = {};
-    let _ = envelope.set("type", "object");
-    let _ = envelope.set("properties", props);
-    let _ = envelope.set("required", ["outcome"]);
-    let _ = envelope.set("additionalProperties", false);
-    if (definitions != null) {
-        let _ = envelope.set("$defs", definitions);
-    }
-    envelope
+    calls_schema
 }
 
 function _type_schema(t: string) -> map<string, unknown> {
@@ -225,12 +239,7 @@ function invoke(c: root.ClaudeCodeClient, input: ai.ModelTurnInput) -> ai.ModelT
     // its readable role-headed projection as content blocks, media included.
     let prompt = (input.prompt)(ai.internal.build_output_format(input.output_type));
     let has_tools = !input.toolbox.is_empty();
-    let schema = if (has_tools) {
-        baml.json.from(envelope_schema(input.output_type))
-    } else {
-        // The runner parses the answer with SAP, which reads aliased names.
-        baml.json.schema(input.output_type, naming = baml.json.Naming.Aliased)
-    };
+    let schema = baml.json.from(envelope_schema(input.output_type, has_tools));
     let suffix = ai.internal.transcript(input.journal);
     if (has_tools) {
         suffix.push(tool_protocol(input.toolbox));
@@ -367,40 +376,40 @@ function invoke(c: root.ClaudeCodeClient, input: ai.ModelTurnInput) -> ai.ModelT
 
     let content: ai.content.ModelBlock[] = [];
     let stop: ai.content.StopReason = ai.content.StopReason.Complete;
-    if (has_tools) {
-        let outcome = baml.json.path_or<json>(result, ".structured_output.outcome", structured);
-        let calls = baml.json.path_or<json[]?>(outcome, ".calls", null);
-        if let call_list: json[] = calls {
-            for (let (let i, let raw_call) in call_list.enumerate()) {
-                let id = baml.json.path_or<string>(
-                    raw_call,
-                    ".id",
-                    `cc_call_${input.journal.entries().length()}_${i}`,
-                );
-                let name = baml.json.path_or<string>(raw_call, ".name", "");
-                let call_args = baml.json.to<map<string, unknown>>(
-                    baml.json.path_or<json>(raw_call, ".args", {}),
-                ) catch_all (e) {
-                    _ => {
-                        let empty: map<string, unknown> = {};
-                        empty
-                    },
-                };
-                content.push(ai.content.ToolUse {
-                    id: id,
-                    name: name,
-                    args: call_args,
-                });
-            }
-            stop = ai.content.StopReason.ToolUse;
-        } else {
-            content.push(ai.content.Text {
-                text: baml.json.stringify(outcome),
+    // Only structured_output carries the envelope; a text fallback is the
+    // answer itself.
+    let outcome = baml.json.path_or<json>(result, ".structured_output.outcome", structured);
+    let calls = if (has_tools) {
+        baml.json.path_or<json[]?>(outcome, ".calls", null)
+    } else {
+        null
+    };
+    if let call_list: json[] = calls {
+        for (let (let i, let raw_call) in call_list.enumerate()) {
+            let id = baml.json.path_or<string>(
+                raw_call,
+                ".id",
+                `cc_call_${input.journal.entries().length()}_${i}`,
+            );
+            let name = baml.json.path_or<string>(raw_call, ".name", "");
+            let call_args = baml.json.to<map<string, unknown>>(
+                baml.json.path_or<json>(raw_call, ".args", {}),
+            ) catch_all (e) {
+                _ => {
+                    let empty: map<string, unknown> = {};
+                    empty
+                },
+            };
+            content.push(ai.content.ToolUse {
+                id: id,
+                name: name,
+                args: call_args,
             });
         }
+        stop = ai.content.StopReason.ToolUse;
     } else {
         content.push(ai.content.Text {
-            text: baml.json.stringify(structured),
+            text: baml.json.stringify(outcome),
         });
     }
     // One CLI run is one model call, with no HTTP exchange to record.

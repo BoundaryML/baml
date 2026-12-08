@@ -3794,6 +3794,10 @@ rwe g0 ns_llm_claude_code/claude_code_media.baml::test:"claude_code_rejects_audi
 rwe g0 ns_llm_claude_code/claude_code_media.baml::test:"claude_code_rejects_unsupported_image_mime"
 rwe g0 ns_llm_claude_code/claude_code_media.baml::test:"claude_code_text_prompt_is_one_text_block"
 rwe g0 ns_llm_claude_code/claude_code_media.baml::test:"claude_code_url_image_passes_through"
+rwe g0 ns_llm_claude_code/claude_code_schema.baml::test:"claude_code_list_of_classes_output_schema_keeps_defs_at_root"
+rwe g0 ns_llm_claude_code/claude_code_schema.baml::test:"claude_code_scalar_output_schema_root_is_an_object"
+rwe g0 ns_llm_claude_code/claude_code_schema.baml::test:"claude_code_tool_envelope_offers_result_or_calls"
+rwe g0 ns_llm_claude_code/claude_code_schema.baml::test:"claude_code_union_output_schema_root_is_an_object"
 --- g0 ns_llm_codex/codex.baml::global:CODEX_DONE
 --- g0 ns_llm_codex/codex.baml::global:CODEX_FAKE
 rwe g0 ns_llm_codex/codex.baml::test:"codex_default_args"
