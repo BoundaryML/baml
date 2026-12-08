@@ -10,7 +10,9 @@ import { readRegistrationAnswers } from '@/lib/luma-answers';
 import {
   PROJECT_STAGES,
   SIGNUP_COMPANY_MAX,
+  SIGNUP_LANGUAGES,
   SIGNUP_NAME_MAX,
+  SIGNUP_OTHER_LANGUAGES_MAX,
   SIGNUP_PROJECT_MAX,
   SIGNUP_TOOLS,
   SIGNUP_TYPES,
@@ -91,6 +93,15 @@ export async function submitSignup(
   const name = String(form.get('name') ?? '').trim();
   const company = String(form.get('company') ?? '').trim();
   const project = String(form.get('project') ?? '').trim();
+  const languageValues = form.getAll('languages');
+  const otherLanguages = languageValues.includes('Other')
+    ? String(form.get('otherLanguages') ?? '').trim()
+    : '';
+  const languages = SIGNUP_LANGUAGES.filter((language) =>
+    languageValues.includes(language),
+  ).map((language) =>
+    language === 'Other' ? otherLanguages || language : language,
+  );
   const toolValues = form.getAll('tools');
   const tools = SIGNUP_TOOLS.filter((tool) => toolValues.includes(tool));
   const stage = PROJECT_STAGES.find(([value]) => value === form.get('stage'));
@@ -101,7 +112,7 @@ export async function submitSignup(
     return { message: 'Enter a valid email address.', status: 'error' };
   }
   if (!name) return { message: 'Enter your name.', status: 'error' };
-  if (!free && (!company || !stage)) {
+  if (!company || !stage) {
     return {
       message: 'Enter your company or team and project stage.',
       status: 'error',
@@ -114,6 +125,12 @@ export async function submitSignup(
   ) {
     return {
       message: 'Shorten your name, company, or project description.',
+      status: 'error',
+    };
+  }
+  if (otherLanguages.length > SIGNUP_OTHER_LANGUAGES_MAX) {
+    return {
+      message: 'Shorten your programming language list.',
       status: 'error',
     };
   }
@@ -162,19 +179,23 @@ export async function submitSignup(
     if ('message' in registration)
       return { message: registration.message, retry, status: 'error' };
 
+    const toolsInUse = [
+      tools.join(', '),
+      languages.length > 0 && `Programming languages: ${languages.join(', ')}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
     const properties = {
+      'Company or team': { rich_text: richText(company) },
       Email: { email },
       Name: { rich_text: richText(name) },
+      'Newsletter opt-in': { checkbox: !free },
+      'Project stage': { select: { name: stage[1] } },
       Request: { title: richText(free ? name : company) },
       'Signup type': { select: { name: signupType.label } },
-      ...(!free && {
-        'Company or team': { rich_text: richText(company) },
-        'Project stage': { select: stage ? { name: stage[1] } : null },
-        'Tools in use': { rich_text: richText(tools.join(', ')) },
-        'Use case': { rich_text: richText(project) },
-      }),
-      'Newsletter opt-in': { checkbox: !free },
       'Submission ID': { rich_text: richText(retry.id) },
+      'Tools in use': { rich_text: richText(toolsInUse) },
+      'Use case': { rich_text: richText(project) },
       ...(session && {
         'Luma answers': { rich_text: richText(registration.notes.join('\n')) },
         'Luma event ID': { rich_text: richText(session.id) },
