@@ -1452,3 +1452,130 @@ function take_pair<T extends Source>(source: T, item: T.Item) -> T.Item[] {
     expected.sort();
     assert_eq!(seen, expected);
 }
+
+/// How a host reaches each method of an interface implementation, decided
+/// in one place (`cg::resolve_method_access`), checked against the
+/// compiler's own verdict on calls without `upcast` for the library's
+/// cross-check fixture (`bex2_boundary/tests/fixtures/library_ifaces.baml`).
+#[test]
+fn interface_methods_are_plain_or_view_only_as_baml_resolves_them() {
+    use cg::MethodAccess::{Plain, ViewAmbiguous, ViewOwnMethod};
+    let root = Path::new("/tmp/codegen_interface_methods");
+    let mut db = ProjectDatabase::new();
+    db.workspace(root);
+    db.file(
+        root.join("main.baml").as_path(),
+        include_str!("fixtures/library_ifaces.baml"),
+    );
+    let diagnostics = workspace_diagnostics(&db);
+    assert!(diagnostics.is_empty(), "diagnostics: {diagnostics:#?}");
+    let pool = build_symbol_pool(&db, db.workspace_root().unwrap());
+    let iface = |name: &str| -> &cg::Interface {
+        match pool.get(&local(name)) {
+            Some(cg::Symbol::Interface(interface)) => interface,
+            other => panic!("{name} should be an interface table: {other:?}"),
+        }
+    };
+    // (class, interface, interface argument or "", method) → (access, default)
+    let access = |class: &str, interface: &str, arg: Option<cg::Ty>, method: &str| {
+        let table = iface(interface);
+        let implementation = table
+            .implementations
+            .iter()
+            .find(|i| {
+                matches!(&i.for_ty, cg::Ty::Class(name, args) if *name == local(class)
+                    && args.iter().all(|a| matches!(a, cg::Ty::TypeVar(_))))
+                    && arg
+                        .as_ref()
+                        .is_none_or(|a| i.interface_args.first() == Some(a))
+            })
+            .unwrap_or_else(|| panic!("{class} implements {interface}"));
+        let m = implementation
+            .methods
+            .iter()
+            .find(|m| m.function.name.as_str() == method)
+            .unwrap_or_else(|| panic!("{class} as {interface} has {method}"));
+        (m.access, m.default)
+    };
+    // Dog: its own `speak` is the plain one; `greet` is Animal's default.
+    assert_eq!(
+        access("Dog", "Animal", None, "speak"),
+        (ViewOwnMethod, false)
+    );
+    assert_eq!(access("Dog", "Animal", None, "greet"), (Plain, true));
+    // Cyborg: Animal and Robot both give `speak`; it writes its own `greet`.
+    assert_eq!(
+        access("Cyborg", "Animal", None, "speak"),
+        (ViewAmbiguous, false)
+    );
+    assert_eq!(
+        access("Cyborg", "Robot", None, "speak"),
+        (ViewAmbiguous, false)
+    );
+    assert_eq!(access("Cyborg", "Animal", None, "greet"), (Plain, false));
+    // Num: Into<string> and Into<int> both give `into`.
+    assert_eq!(
+        access("Num", "Into", Some(cg::Ty::String), "into"),
+        (ViewAmbiguous, false)
+    );
+    assert_eq!(
+        access("Num", "Into", Some(cg::Ty::Int), "into"),
+        (ViewAmbiguous, false)
+    );
+    // Crate<T>: `into` and `greet` plain; `speak` view only, since the
+    // narrower `implements Robot for Crate<int>` makes it ambiguous there.
+    assert_eq!(access("Crate", "Into", None, "into").0, Plain);
+    assert_eq!(access("Crate", "Animal", None, "greet"), (Plain, true));
+    assert_eq!(
+        access("Crate", "Animal", None, "speak"),
+        (ViewAmbiguous, false)
+    );
+    // A default method is instantiated for the implementor: `greet(name:
+    // string) -> string`, an instance method.
+    let crate_greet = iface("Animal")
+        .implementations
+        .iter()
+        .find(|i| matches!(&i.for_ty, cg::Ty::Class(n, _) if *n == local("Crate")))
+        .and_then(|i| {
+            i.methods
+                .iter()
+                .find(|m| m.function.name.as_str() == "greet")
+        })
+        .expect("Crate's greet");
+    assert!(crate_greet.is_instance);
+    assert_eq!(crate_greet.function.return_type, cg::Ty::String);
+    assert_eq!(crate_greet.function.arguments.len(), 1);
+    // Generic Crate<T>.into returns its own `T`.
+    let crate_into = iface("Into")
+        .implementations
+        .iter()
+        .find(|i| matches!(&i.for_ty, cg::Ty::Class(n, _) if *n == local("Crate")))
+        .and_then(|i| i.methods.first())
+        .expect("Crate's into");
+    assert!(
+        matches!(&crate_into.function.return_type, cg::Ty::TypeVar(p) if p.name().as_str() == "T")
+    );
+    // A standard-library class: TcpStream's `read` and `write` are plain.
+    let io = |name: &str| cg::Name::new(Name::new("baml"), vec![Name::new("io")], Name::new(name));
+    let tcp = cg::Name::new(
+        Name::new("baml"),
+        vec![Name::new("net")],
+        Name::new("TcpStream"),
+    );
+    for (interface, method) in [("Read", "read"), ("Write", "write")] {
+        let Some(cg::Symbol::Interface(table)) = pool.get(&io(interface)) else {
+            panic!("baml.io.{interface} should be an interface table");
+        };
+        let m = table
+            .implementations
+            .iter()
+            .find(|i| matches!(&i.for_ty, cg::Ty::Class(n, _) if *n == tcp))
+            .and_then(|i| {
+                i.methods
+                    .iter()
+                    .find(|m| m.function.name.as_str() == method)
+            })
+            .unwrap_or_else(|| panic!("TcpStream as {interface} has {method}"));
+        assert_eq!(m.access, Plain, "TcpStream.{method}");
+    }
+}
