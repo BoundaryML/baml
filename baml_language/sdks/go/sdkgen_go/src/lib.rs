@@ -5722,9 +5722,17 @@ fn render_types(
         let docstring = docstring_with_generated_notes(None, &dynamic_notes);
         render_go_doc_comment(&mut body, &alias_name.to_string(), docstring.as_deref());
         let _ = writeln!(body, "type {alias_name} = {target}\n");
+        render_alias_constructors(
+            &mut body,
+            &alias_name.to_string(),
+            &context.projection.project(&generated.alias.resolves_to),
+            &mut type_renderer,
+        );
     }
+    let mut conversions = BTreeSet::new();
     for key in typed_unions {
         render_union_type(&mut body, key, &mut type_renderer);
+        render_union_conversions(&mut body, key, &mut type_renderer, &mut conversions);
     }
     for key in typed_tuples {
         render_tuple_type(&mut body, key, &mut type_renderer);
@@ -6451,6 +6459,159 @@ fn render_union_type(body: &mut String, key: &GoUnionKey, renderer: &mut ClassTy
                 );
             }
         }
+    }
+}
+
+/// An alias of a union gets its own constructors, next to the union's
+/// (rule 5): `NewShapeFromCircle`, so code never has to spell the union's
+/// structural name. A nullable alias's constructors return a pointer.
+fn render_alias_constructors(
+    body: &mut String,
+    alias_name: &str,
+    target: &GoTy,
+    renderer: &mut ClassTypeRenderer<'_>,
+) {
+    let (key, pointer) = match target {
+        GoTy::TypedUnion(key) => (key, false),
+        GoTy::Optional(inner) => match inner.as_ref() {
+            GoTy::TypedUnion(key) => (key, true),
+            _ => return,
+        },
+        _ => return,
+    };
+    let package = renderer.current_baml_package.clone();
+    let names = renderer.names.union(&package, key);
+    let union_name = names
+        .type_name()
+        .identifier(renderer.current_package)
+        .to_string();
+    let owner = Name::new(package, vec![], BaseName::new("Union"));
+    let value_parameter = GeneratorIdent::CodecValueParameter;
+    for member in key.members() {
+        let arm = names.arm(member);
+        let constructor = arm
+            .constructor()
+            .identifier(renderer.current_package)
+            .to_string();
+        let component = constructor
+            .strip_prefix(&format!("New{union_name}From"))
+            .unwrap_or(&constructor)
+            .to_string();
+        let name = format!("New{alias_name}From{component}");
+        let (parameter, argument) = if matches!(member, GoTy::Literal(_)) {
+            (String::new(), String::new())
+        } else {
+            let member_ty = renderer.render_projected(member, &owner, false);
+            (
+                format!("{value_parameter} {member_ty}"),
+                value_parameter.to_string(),
+            )
+        };
+        if pointer {
+            let _ = writeln!(
+                body,
+                "// {name} is the {alias_name} holding the member {component}.\nfunc {name}({parameter}) {alias_name} {{\n\tunion := {constructor}({argument})\n\treturn &union\n}}\n"
+            );
+        } else {
+            let _ = writeln!(
+                body,
+                "// {name} is the {alias_name} holding the member {component}.\nfunc {name}({parameter}) {alias_name} {{ return {constructor}({argument}) }}\n"
+            );
+        }
+    }
+}
+
+/// Where a union is a subset of another because an alias of a union was
+/// spliced into it (`Alias = AnotherAlias | Klass | int`), a conversion from
+/// the smaller to the larger, once per pair (rule 6):
+/// `NewBoolOrIntOrKlassOrStringFromBoolOrString`.
+fn render_union_conversions(
+    body: &mut String,
+    key: &GoUnionKey,
+    renderer: &mut ClassTypeRenderer<'_>,
+    done: &mut BTreeSet<(GoUnionKey, GoUnionKey)>,
+) {
+    fn spliced_aliases(ty: &Ty, pool: &SymbolPool, out: &mut Vec<Ty>) {
+        if let Ty::Union(members) = ty {
+            for member in members {
+                match member {
+                    Ty::Union(_) => spliced_aliases(member, pool, out),
+                    Ty::TypeAlias(name) => {
+                        if let Some(Symbol::TypeAlias(alias)) = pool.get(name)
+                            && !alias.recursive
+                        {
+                            out.push(alias.resolves_to.clone());
+                            spliced_aliases(&alias.resolves_to, pool, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    let mut smaller = Vec::new();
+    for source in renderer.projection.union_sources(key) {
+        spliced_aliases(&source, renderer.pool, &mut smaller);
+    }
+    let package = renderer.current_baml_package.clone();
+    let owner = Name::new(package.clone(), vec![], BaseName::new("Union"));
+    for spliced in smaller {
+        let small_key = match renderer.projection.project(&spliced) {
+            GoTy::TypedUnion(small) => small,
+            GoTy::Optional(inner) => match *inner {
+                GoTy::TypedUnion(small) => small,
+                _ => continue,
+            },
+            _ => continue,
+        };
+        if small_key == *key
+            || !small_key
+                .members()
+                .iter()
+                .all(|m| key.members().contains(m))
+            || !done.insert((small_key.clone(), key.clone()))
+        {
+            continue;
+        }
+        let big = renderer.names.union(&package, key);
+        let small = renderer.names.union(&package, &small_key);
+        let big_name = big
+            .type_name()
+            .identifier(renderer.current_package)
+            .to_string();
+        let small_name = small
+            .type_name()
+            .identifier(renderer.current_package)
+            .to_string();
+        let name = format!("New{big_name}From{small_name}");
+        let value_parameter = GeneratorIdent::CodecValueParameter;
+        let _ = writeln!(
+            body,
+            "// {name} is the {small_name} as a {big_name}: every member of the one is a member of the other.\nfunc {name}({value_parameter} {small_name}) {big_name} {{\n\tswitch arm := {value_parameter}.Variant().(type) {{"
+        );
+        for member in small_key.members() {
+            let wrapper = small
+                .arm(member)
+                .wrapper()
+                .identifier(renderer.current_package);
+            let constructor = big
+                .arm(member)
+                .constructor()
+                .identifier(renderer.current_package);
+            if matches!(member, GoTy::Literal(_)) {
+                let _ = writeln!(
+                    body,
+                    "\tcase {wrapper}:\n\t\t_ = arm\n\t\treturn {constructor}()"
+                );
+            } else {
+                let _ = renderer.render_projected(member, &owner, false);
+                let _ = writeln!(
+                    body,
+                    "\tcase {wrapper}:\n\t\treturn {constructor}(arm.Value)"
+                );
+            }
+        }
+        let _ = writeln!(body, "\t}}\n\treturn {big_name}{{}}\n}}\n");
     }
 }
 

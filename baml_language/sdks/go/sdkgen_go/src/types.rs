@@ -279,7 +279,7 @@ pub(crate) struct GoTypeProjection<'a> {
     callback_options: BTreeMap<BaseName, BTreeSet<GoFunctionKey>>,
     /// A BAML type each union key was projected from (the first seen): the
     /// shared union rules (`baml_sdkgen_types::UnionNamer`) work on it.
-    union_sources: std::cell::RefCell<HashMap<GoUnionKey, Ty>>,
+    union_sources: std::cell::RefCell<HashMap<GoUnionKey, Vec<Ty>>>,
 }
 
 impl<'a> GoTypeProjection<'a> {
@@ -290,7 +290,19 @@ impl<'a> GoTypeProjection<'a> {
 
     /// A BAML type `key` was projected from.
     pub(crate) fn union_source(&self, key: &GoUnionKey) -> Option<Ty> {
-        self.union_sources.borrow().get(key).cloned()
+        self.union_sources
+            .borrow()
+            .get(key)
+            .and_then(|sources| sources.first().cloned())
+    }
+
+    /// Every BAML type `key` was projected from (each way it is written).
+    pub(crate) fn union_sources(&self, key: &GoUnionKey) -> Vec<Ty> {
+        self.union_sources
+            .borrow()
+            .get(key)
+            .cloned()
+            .unwrap_or_default()
     }
 
     pub(crate) fn new(pool: &'a SymbolPool, max_typed_union_arity: usize) -> Self {
@@ -665,10 +677,12 @@ impl<'a> GoTypeProjection<'a> {
             },
         };
         if let GoTy::TypedUnion(key) | GoTy::DynamicUnion { key, .. } = &inner {
-            self.union_sources
-                .borrow_mut()
-                .entry(key.clone())
-                .or_insert_with(|| Ty::Union(members.to_vec().into()));
+            let source = Ty::Union(members.to_vec().into());
+            let mut sources = self.union_sources.borrow_mut();
+            let written = sources.entry(key.clone()).or_default();
+            if !written.contains(&source) {
+                written.push(source);
+            }
         }
 
         if !nullable || matches!(inner, GoTy::DynamicUnion { .. } | GoTy::Null) {
