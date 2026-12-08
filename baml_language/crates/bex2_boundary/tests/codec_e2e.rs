@@ -2767,21 +2767,15 @@ fn token_reported(h: &H, token: u64) -> bool {
     false
 }
 
-/// Sends `(n, x, h)` with `x` the class instance `fields` in the typed form
-/// of `field_tys`, both directions: the call returns the same fields read
-/// by the same types, and the same call without `n` is refused with the
-/// scanner finding the host value token after `x`.
-fn class_round_trip(
-    h: &H,
-    what: &str,
-    id: u64,
-    field_tys: &[(String, Json)],
-    fields: &Json,
-    token: u64,
-) {
+/// Sends `(n, x, h)` with `x` the `(type, value)` parts written one after
+/// the other in their typed forms (a class instance's fields, or one value),
+/// both directions: the call returns the same values read by the same types,
+/// and the same call without `n` is refused with the scanner finding the
+/// host value token after `x`.
+fn round_trip(h: &H, what: &str, id: u64, parts: &[(Json, Json)], token: u64) {
     let mut x = Vec::new();
-    for (name, ty) in field_tys {
-        enc_typed(&mut x, ty, &fields[name]);
+    for (ty, v) in parts {
+        enc_typed(&mut x, ty, v);
     }
     let args = |token: u64, n_present: bool| {
         let w = if n_present {
@@ -2792,19 +2786,27 @@ fn class_round_trip(
         w.arg().raw(&x).arg().u8(17).u64(token).bytes()
     };
     let r = sync_id(h, id, &args(token, true));
-    assert_eq!(r.0, RETURNED, "{what} {fields}: {}", text(&r));
+    assert_eq!(r.0, RETURNED, "{what} {parts:?}: {}", text(&r));
     let mut rd = Rd::new(&r.1);
-    for (name, ty) in field_tys {
+    for (k, (ty, v)) in parts.iter().enumerate() {
         let got = dec_typed(&mut rd, ty);
-        assert_eq!(got, fields[name], "{what}: field {name} comes back");
+        assert_eq!(&got, v, "{what}: part {k} comes back");
     }
     assert!(rd.done(), "{what}: trailing result bytes");
     let r = sync_id(h, id, &args(token + 1, false));
-    assert_eq!(r.0, REFUSED, "{what} {fields}");
+    assert_eq!(r.0, REFUSED, "{what} {parts:?}");
     assert!(
         token_reported(h, token + 1),
-        "{what} {fields}: the scanner did not find the token after the instance"
+        "{what} {parts:?}: the scanner did not find the token after the value"
     );
+}
+
+/// A class instance's fields as `round_trip` parts.
+fn class_parts(field_tys: &[(String, Json)], fields: &Json) -> Vec<(Json, Json)> {
+    field_tys
+        .iter()
+        .map(|(name, ty)| (ty.clone(), fields[name].clone()))
+        .collect()
 }
 
 /// The field types of class `name` as `describe` lists them, with `args`
@@ -2826,8 +2828,8 @@ fn field_types(h: &H, name: &str, args: &[Json]) -> Vec<(String, Json)> {
 /// json, json? and T? with T a recursive alias, and lists and maps of them:
 /// `describe` gives each flat (no optional of an optional), and the library
 /// takes and gives the member indexes `describe` lists, the map included,
-/// in a generic class (`JBox<T>` with T = json, `DeepTree`, `UJson`) and in
-/// a plain class's `DeepTree?` and `UJson?` fields.
+/// in a generic class (`JBox<T>` with T = json, `DeepTree`, `UJson`), in a
+/// plain class's fields, and as parameters and results.
 #[test]
 fn recursive_aliases_in_optionals_and_generic_fields_are_flat() {
     let (_g, h) = host();
@@ -2884,28 +2886,69 @@ fn recursive_aliases_in_optionals_and_generic_fields_are_flat() {
                 "values": [s, null],
                 "by_key": {"k": s},
             });
-            class_round_trip(&h, &format!("JBox<{alias}>"), id, &tys, &fields, token);
+            round_trip(
+                &h,
+                &format!("JBox<{alias}>"),
+                id,
+                &class_parts(&tys, &fields),
+                token,
+            );
             token += 2;
         }
     }
     let id = h.s.id("echo_alias_hold");
     let tys = field_types(&h, "AliasHold", &[]);
-    // `DeepTree?` is an optional of DeepTree's two members.
+    // A plain class's `json?` is `json`; `DeepTree?` is an optional of
+    // DeepTree's two members.
+    assert_eq!(tys[0].1, h.func("echo_json")["params"][0]["type"]);
     assert_eq!(
-        tys[0].1["of"]["members"].as_array().map(Vec::len),
+        tys[3].1["of"]["members"].as_array().map(Vec::len),
         Some(2),
         "{}",
-        tys[0].1
+        tys[3].1
     );
     for (i, t) in tree_values.iter().enumerate() {
+        let j = &json_values[i % json_values.len()];
         let u = &ujson_values[i % ujson_values.len()];
         let fields = json!({
+            "maybe": j,
+            "maybes": [j, null],
+            "maybe_by_key": {"k": j, "z": null},
             "tree": t,
             "trees": [t, null],
             "ujson": u,
             "ujsons": {"k": u},
         });
-        class_round_trip(&h, "AliasHold", id, &tys, &fields, token);
+        round_trip(&h, "AliasHold", id, &class_parts(&tys, &fields), token);
         token += 2;
+    }
+    // As a parameter and a result: `x?`, `x?[]` and `map<string, x?>`.
+    for (base, samples) in [
+        ("json", &json_values[..]),
+        ("tree", &tree_values[..]),
+        ("ujson", &ujson_values[..]),
+    ] {
+        for shape in ["", "_list", "_map"] {
+            let name = format!("opt_{base}{shape}");
+            let f = h.func(&name);
+            let ty = f["params"][1]["type"].clone();
+            assert_eq!(
+                f["returns"], ty,
+                "{name}: the result reads as the parameter"
+            );
+            assert_flat(&ty, &name);
+            if base == "json" && shape.is_empty() {
+                assert_eq!(ty, h.func("echo_json")["params"][0]["type"]);
+            }
+            for s in samples {
+                let v = match shape {
+                    "" => s.clone(),
+                    "_list" => json!([s, null, s]),
+                    _ => json!({"k": s, "z": null}),
+                };
+                round_trip(&h, &name, h.s.id(&name), &[(ty.clone(), v)], token);
+                token += 2;
+            }
+        }
     }
 }
