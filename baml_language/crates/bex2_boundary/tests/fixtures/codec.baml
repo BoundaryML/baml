@@ -58,6 +58,16 @@ function echo_people(xs: Person[]) -> Person[] throws never { xs }
 function echo_map(m: map<string, int>) -> map<string, int> throws never { m }
 function echo_color_map(m: map<Color, int>) -> map<Color, int> throws never { m }
 function echo_tuple(t: (int, string)) -> (int, string) throws never { t }
+
+// The run-time type of a host tuple: declared, or self-described under
+// `unknown` (each slot carries its item's type).
+function tuple_has_declared_type(t: (int | string, bool)) -> bool throws never {
+    reflect.Type.of_value(t) == reflect.Type.of<(int | string, bool)>()
+}
+
+function unknown_tuple_has_item_types(v: unknown) -> bool throws never {
+    reflect.Type.of_value(v) == reflect.Type.of<(int, string)>()
+}
 function echo_union(x: int | string | Person) -> int | string | Person throws never { x }
 function pick(flag: bool) -> int | string throws never {
     if (flag) { 1 } else { "one" }
