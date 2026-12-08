@@ -1780,6 +1780,35 @@ export class State {
         }
       }
     }
+    // A function type inside another value (a class field, a list element)
+    // has no site: the first describe type with its key. Nested, `describe`
+    // puts its parts under `signature`.
+    const unbound = new Map<string, any[]>();
+    for (const spec of fnSpecs) {
+      if (spec.described === null) unbound.set(spec.key, [...(unbound.get(spec.key) ?? []), spec]);
+    }
+    if (unbound.size > 0) {
+      const scan = (node: unknown): void => {
+        if (unbound.size === 0 || node === null || typeof node !== "object") return;
+        if (Array.isArray(node)) {
+          for (const v of node) scan(v);
+          return;
+        }
+        const n = node as any;
+        if (n.kind === "function" && n.signature !== null && typeof n.signature === "object") {
+          const full = { kind: "function", ...n.signature };
+          const key = this.ckey(full);
+          const specs = unbound.get(key);
+          if (specs !== undefined) {
+            for (const spec of specs) spec.described = full;
+            unbound.delete(key);
+          }
+        }
+        for (const v of Object.values(n)) scan(v);
+      };
+      scan(this.describe.types);
+      scan(this.describe.functions);
+    }
     resetDerived();
     const byName = new Map<string, any>();
     for (const t of this.describe.types) byName.set(t.qualified_name, t);
@@ -1927,11 +1956,15 @@ export class State {
         return "unknown";
       case "never":
         return "null";
-      case "function":
-        // A whole parameter's or result's function type, in full.
-        if (t.params !== undefined) {
-          return `fn(${t.params.map((x: any) => this.ckey(x)).join(",")})->${this.ckey(t.returns)}!${this.ckey(t.throws)}`;
+      case "function": {
+        // A function type in full; inside another value, the parts are
+        // under `signature`.
+        const f = t.params !== undefined ? t : t.signature;
+        if (f !== undefined && f !== null && f.params !== undefined) {
+          return `fn(${f.params.map((x: any) => this.ckey(x)).join(",")})->${this.ckey(f.returns)}!${this.ckey(f.throws)}`;
         }
+        break;
+      }
     }
     return k;
   }
@@ -2853,7 +2886,7 @@ function throwStatus(status: number, data: Buffer, fqn: string, asynchronous = f
       if (/^missing required argument `/.test(msg)) {
         throw new BamlInvalidArgumentError(`${fqn}: ${msg}`, { value: msg, className: "baml.errors.InvalidArgument" });
       }
-      if (/the function value was not issued with this parameter's exact type/.test(msg)) {
+      if (/was not issued with (?:this parameter's|the) exact type/.test(msg)) {
         throw new BamlError(`baml.errors.TypeMismatch: ${fqn}: ${msg}`, { value: msg, className: "baml.errors.TypeMismatch" });
       }
       throw new BamlRefusedError(`${fqn}: ${msg}`, { value: msg });

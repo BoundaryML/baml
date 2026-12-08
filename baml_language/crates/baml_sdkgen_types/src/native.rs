@@ -315,6 +315,10 @@ pub fn describe_name(name: &Name) -> String {
     name.render_dotted(true)
 }
 
+/// Why another package's function has no typed codec (a runtime binds it
+/// from `describe` when the library exports it).
+const OTHER_PACKAGE: &str = "the native library exports the project's own functions only";
+
 /// Why a generic function cannot run yet.
 const GENERIC: &str = "the library leaves out functions that reach a type parameter or a generic class until it passes type arguments";
 
@@ -599,6 +603,16 @@ impl NativePlan {
         self.functions
             .iter()
             .filter_map(|(fqn, r)| r.as_ref().err().map(|e| (fqn.as_str(), e.as_str())))
+    }
+
+    /// [`Self::unsupported`] without what a runtime binds when it is called:
+    /// a generic function (through `baml_lib_instantiate`, with the call's
+    /// type arguments) and another package's function (from `describe`,
+    /// when the library exports it). The generator's skip report.
+    pub fn skipped(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.unsupported().filter(|(fqn, why)| {
+            !self.generic.contains_key(*fqn) && !why.starts_with(OTHER_PACKAGE)
+        })
     }
 
     /// The classes and enums (by `describe` name) a type reaches, through
@@ -888,10 +902,7 @@ impl Builder<'_> {
             );
         }
         if !name.is_local() && export.is_none() {
-            return Err(format!(
-                "the native library exports the project's own functions only, not package `{}`",
-                name.package()
-            ));
+            return Err(format!("{OTHER_PACKAGE}, not package `{}`", name.package()));
         }
         if name.name().as_str().contains('@') || f.name.as_str().contains('@') {
             return Err("LLM spec and stream companions do not compile natively yet".into());
@@ -1031,11 +1042,32 @@ impl Builder<'_> {
         if !usable {
             return Err("function values need handles, not supported natively yet".into());
         }
+        self.function_type(params, ret, throws)
+    }
+
+    /// A function type, whole or inside another value: the library issues
+    /// a function value under its position's declared type and takes one
+    /// back there, so both cross the same way.
+    fn function_type(
+        &mut self,
+        params: &[crate::CallableParam],
+        ret: &Ty,
+        throws: &Ty,
+    ) -> Result<NTy, String> {
         let why = |e: String| {
             format!(
                 "its function type must be exact for the library to check every value (no type parameter, function or future in it): {e}"
             )
         };
+        let mut inner_function = false;
+        for t in params.iter().map(|p| &p.ty).chain([ret, throws]) {
+            crate::visit_type(t, &mut |node| {
+                inner_function |= matches!(node, Ty::Function { .. } | Ty::Future(..));
+            });
+        }
+        if inner_function {
+            return Err(why("a function type or future in its signature".into()));
+        }
         let mut ps = Vec::new();
         for p in params {
             if p.mode == crate::CodegenFunctionParamMode::Optional {
@@ -1048,11 +1080,11 @@ impl Builder<'_> {
                 self.lower(&p.ty).map_err(why)?,
             ));
         }
-        let ret = match &**ret {
+        let ret = match ret {
             Ty::Never => NTy::Null,
             t => self.lower(t).map_err(why)?,
         };
-        let throws = match &**throws {
+        let throws = match throws {
             Ty::TypeVar(p) if crate::is_synthetic_effect_param(p.name()) => NThrows::Undeclared,
             Ty::Never => NThrows::Never,
             t => NThrows::Ty(self.lower(t).map_err(why)?),
@@ -1242,14 +1274,15 @@ impl Builder<'_> {
                 }
             }
             Ty::TypeAlias(name) => self.alias(name)?,
-            Ty::Function { .. } => {
-                return Err(
-                    if self.plan.caps.function_values || self.plan.caps.host_functions {
-                        "a function value inside another value can be released, not called, by the native library".into()
-                    } else {
-                        "function values need handles, not supported natively yet".into()
-                    },
-                );
+            Ty::Function {
+                params,
+                ret,
+                throws,
+            } => {
+                if !(self.plan.caps.function_values || self.plan.caps.host_functions) {
+                    return Err("function values need handles, not supported natively yet".into());
+                }
+                return self.function_type(params, ret, throws);
             }
             Ty::Future(..) => {
                 return Err("futures need handles, not supported natively yet".into());
@@ -1657,12 +1690,22 @@ mod tests {
         let plan = plan_with(func(vec![callback], Ty::Int), vec![], NativeCaps::ALL);
         let f = plan.function("user.f").unwrap();
         assert_eq!(f.params[0].1.key(&plan), "fn(int)->string!unknown");
-        // A function type inside another value is never callable.
+        // A function type inside another value crosses as a whole one does
+        // (the library issues it under its position's type).
         let nested = Ty::List(Box::new(fn_ty(vec![], Ty::Int, Ty::Never)));
-        let err = plan_with(func(vec![nested], Ty::Int), vec![], NativeCaps::ALL)
+        let plan = plan_with(func(vec![nested], Ty::Int), vec![], NativeCaps::ALL);
+        let f = plan.function("user.f").unwrap();
+        assert_eq!(f.params[0].1.key(&plan), "list(fn()->int!null)");
+        // Not one with a function type in its own signature: not exact.
+        let curried = Ty::List(Box::new(fn_ty(
+            vec![fn_ty(vec![], Ty::Int, Ty::Never)],
+            Ty::Int,
+            Ty::Never,
+        )));
+        let err = plan_with(func(vec![curried], Ty::Int), vec![], NativeCaps::ALL)
             .function("user.f")
             .unwrap_err();
-        assert!(err.contains("inside another value"), "{err}");
+        assert!(err.contains("exact"), "{err}");
         // A result function type needs function values.
         let ret = fn_ty(vec![Ty::Int], Ty::Int, Ty::Never);
         let caps = NativeCaps {

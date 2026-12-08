@@ -328,6 +328,47 @@ const CODECS_MODULE_NAMES: &[&str] = &[
     "_SDK_PACKAGE",
 ];
 
+/// The function types inside `t` (not `t` itself when `whole`), through
+/// containers, unions and class fields.
+fn nested_functions(
+    plan: &NativePlan,
+    t: &NTy,
+    whole: bool,
+    out: &mut Vec<NFn>,
+    seen: &mut std::collections::HashSet<(Name, Vec<NTy>)>,
+) {
+    match t {
+        NTy::Function(sig) => {
+            if !whole && !out.contains(sig) {
+                out.push((**sig).clone());
+            }
+        }
+        NTy::Optional(inner) | NTy::List(inner) => nested_functions(plan, inner, false, out, seen),
+        NTy::Map(k, v) => {
+            nested_functions(plan, k, false, out, seen);
+            nested_functions(plan, v, false, out, seen);
+        }
+        NTy::Tuple(items) => {
+            for item in items {
+                nested_functions(plan, item, false, out, seen);
+            }
+        }
+        NTy::Union(i) => {
+            for m in &plan.unions[*i].members {
+                nested_functions(plan, m, false, out, seen);
+            }
+        }
+        NTy::Class(n, args) if seen.insert((n.clone(), args.clone())) => {
+            if let Some(c) = plan.class(n, args) {
+                for (_, f) in &c.fields {
+                    nested_functions(plan, f, false, out, seen);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 impl NativeCtx {
     pub(crate) fn build(pool: &SymbolPool, exported: &[baml_sdkgen_types::ExportedMethod]) -> Self {
         // Python implements everything the library has.
@@ -387,6 +428,50 @@ impl NativeCtx {
                         }
                     }
                 }
+            }
+        }
+        // Function types inside other values (a class field, a list element,
+        // an optional): no site of their own; the runtime binds each to the
+        // first describe type with its key.
+        let mut nested = Vec::new();
+        for (fqn, _, _) in &functions {
+            let f = plan.function(fqn).expect("supported");
+            for t in f.params.iter().map(|(_, t)| t).chain([&f.ret]) {
+                nested_functions(
+                    &plan,
+                    t,
+                    true,
+                    &mut nested,
+                    &mut std::collections::HashSet::new(),
+                );
+            }
+        }
+        for c in &plan.classes {
+            for (_, f) in &c.fields {
+                nested_functions(
+                    &plan,
+                    f,
+                    false,
+                    &mut nested,
+                    &mut std::collections::HashSet::new(),
+                );
+            }
+        }
+        for u in &plan.unions {
+            for m in &u.members {
+                nested_functions(
+                    &plan,
+                    m,
+                    false,
+                    &mut nested,
+                    &mut std::collections::HashSet::new(),
+                );
+            }
+        }
+        for sig in nested {
+            if !fn_specs.contains(&sig) {
+                fn_specs.push(sig);
+                fn_sites.push(Vec::new());
             }
         }
         let class_index = plan
@@ -725,7 +810,7 @@ impl NativeCtx {
     /// raising stub, for the generator's skip report.
     pub(crate) fn unsupported(&self) -> Vec<(String, bool, String)> {
         self.plan
-            .unsupported()
+            .skipped()
             .map(|(f, r)| {
                 let local = self.local.get(f).copied().unwrap_or(false);
                 (f.to_string(), local, r.to_string())

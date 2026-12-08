@@ -2540,6 +2540,31 @@ class _State:
                 if t is not None and t.get("kind") == "function" and "params" in t and self.ckey(t) == spec.key:
                     self.fn_types[spec] = t
                     break
+        # A function type inside another value (a class field, a list
+        # element) has no site: the first describe type with its key. Nested,
+        # `describe` puts its parts under `signature`.
+        unbound = {}
+        for spec in _FN_SPECS:
+            if spec not in self.fn_types:
+                unbound.setdefault(spec.key, []).append(spec)
+        if unbound:
+
+            def scan(node):
+                if isinstance(node, dict):
+                    if node.get("kind") == "function" and isinstance(node.get("signature"), dict):
+                        full = {"kind": "function", **node["signature"]}
+                        for spec in unbound.pop(self.ckey(full), ()):
+                            self.fn_types[spec] = full
+                    for v in node.values():
+                        if unbound:
+                            scan(v)
+                elif isinstance(node, list):
+                    for v in node:
+                        if unbound:
+                            scan(v)
+
+            scan(self.describe.get("types", []))
+            scan(self.describe.get("functions", []))
         if c.FUNCS and not any(name in funcs for name in c.FUNCS):
             raise RuntimeError(
                 f"the BAML library {self.path} was not built from this program: "
@@ -2787,8 +2812,11 @@ class _State:
             return "unknown"
         if k == "never":
             return "null"
+        if k == "function" and "params" not in t and isinstance(t.get("signature"), dict):
+            # Inside another value, the parts are under `signature`.
+            t = {"kind": "function", **t["signature"]}
         if k == "function" and "params" in t:
-            # A whole parameter's or result's function type, in full.
+            # A function type in full.
             ps = ",".join(self.ckey(x) for x in t["params"])
             return f"fn({ps})->{self.ckey(t['returns'])}!{self.ckey(t['throws'])}"
         return k
