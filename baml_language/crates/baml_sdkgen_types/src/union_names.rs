@@ -8,8 +8,8 @@
 //!    exist: each member gives one component; the components are sorted
 //!    alphabetically and joined with `Or` (`BoolOrString`).
 //! 3. **Components**: a primitive is its kind (`Int`); a class or enum its
-//!    BAML name, with namespace segments added only while two members share
-//!    the short name; a list, map, tuple, optional, function or future is
+//!    BAML name, with namespace segments (as `PascalCase` words) added one at
+//!    a time only while two members share the short name; a list, map, tuple, optional, function or future is
 //!    built from its parts (`IntList`, `StringToIntMap`, `IntStringTuple`,
 //!    `OptionalInt`, `IntToStringFunction`, `IntFuture`); a literal is its
 //!    value (`"active"` → `Active`, `true` → `True`, `1` → `Int1`, `-1` →
@@ -77,7 +77,8 @@ pub struct UnionMember {
     /// same member exactly when these are equal.
     pub canonical: Ty,
     /// The member's component in this union's name (rule 3), told apart
-    /// from the other members' components.
+    /// from the other members' components (two components that print the
+    /// same in `PascalCase` collide).
     pub component: Words,
 }
 
@@ -132,11 +133,11 @@ pub fn name_unions(shapes: &[UnionShape]) -> Vec<Words> {
     }
     let mut ordered: Vec<(&String, &UnionShape)> = distinct.iter().map(|(k, s)| (k, *s)).collect();
     ordered.sort_by(|(ka, a), (kb, b)| a.full_name().cmp(&b.full_name()).then(ka.cmp(kb)));
-    let mut seen: HashMap<Words, usize> = HashMap::new();
+    let mut seen: HashMap<String, usize> = HashMap::new();
     let mut by_key: HashMap<&String, Words> = HashMap::new();
     for (key, shape) in ordered {
         let mut name = shape.name();
-        let count = seen.entry(name.clone()).or_insert(0);
+        let count = seen.entry(name.pascal()).or_insert(0);
         *count += 1;
         if *count > 1 {
             name.push(count.to_string());
@@ -307,9 +308,10 @@ impl<'p> UnionNamer<'p> {
                 .zip(forms.iter().zip(&depths))
                 .map(|(member, (form, depth))| component(member, *depth, *form, self))
                 .collect();
-            let mut by_name: HashMap<&Words, Vec<usize>> = HashMap::new();
+            // Two components collide when they print the same.
+            let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
             for (index, name) in names.iter().enumerate() {
-                by_name.entry(name).or_default().push(index);
+                by_name.entry(name.pascal()).or_default().push(index);
             }
             let mut clashing: Vec<usize> = by_name
                 .values()
@@ -334,9 +336,9 @@ impl<'p> UnionNamer<'p> {
             if !progressed {
                 // Nothing left to qualify: number the later ones.
                 let mut names = names;
-                let mut counts: HashMap<Words, usize> = HashMap::new();
+                let mut counts: HashMap<String, usize> = HashMap::new();
                 for name in &mut names {
-                    let count = counts.entry(name.clone()).or_insert(0);
+                    let count = counts.entry(name.pascal()).or_insert(0);
                     *count += 1;
                     if *count > 1 {
                         name.push(count.to_string());
@@ -391,12 +393,17 @@ fn namespace_depth(ty: &Ty) -> usize {
     depth
 }
 
-/// A nominal name with its innermost `qualify` namespace segments.
+/// A nominal name with its innermost `qualify` namespace segments, each
+/// segment as `PascalCase` words (`a_b` is `A`, `B`; `_` is no word).
 fn nominal(name: &Name, qualify: usize) -> Words {
     let segments = namespace_segments(name);
     let mut words = Words::default();
     for segment in &segments[segments.len().saturating_sub(qualify)..] {
-        words.push(capitalize(segment));
+        for part in segment.split(|c: char| !c.is_ascii_alphanumeric()) {
+            if !part.is_empty() {
+                words.push(capitalize(part));
+            }
+        }
     }
     words.push(name.name().as_str());
     words

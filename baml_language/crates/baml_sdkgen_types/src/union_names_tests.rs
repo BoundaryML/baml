@@ -574,3 +574,42 @@ fn words_carry_the_name_into_any_casing() {
     );
     assert_eq!(name.pascal(), "IntNeg1OrStringToIntMap");
 }
+
+#[test]
+fn namespace_segments_are_pascal_case_words_and_an_empty_one_adds_nothing() {
+    let pool = SymbolPool::new();
+    let in_path = |path: &[&str], leaf: &str| {
+        Ty::Class(
+            Name::new(
+                BaseName::new("user"),
+                path.iter().map(|p| BaseName::new(*p)).collect(),
+                BaseName::new(leaf),
+            ),
+            Box::new([]),
+        )
+    };
+    // `_` renders as nothing; the segment above it tells the members apart.
+    assert_eq!(
+        components(
+            &pool,
+            &union([in_path(&["a", "_"], "Foo"), in_path(&["b", "_"], "Foo")])
+        ),
+        ["AFoo", "BFoo"]
+    );
+    assert_eq!(
+        components(
+            &pool,
+            &union([in_path(&["my_ns"], "Foo"), in_path(&["other"], "Foo")])
+        ),
+        ["MyNsFoo", "OtherFoo"]
+    );
+}
+
+#[test]
+fn components_that_print_the_same_when_fully_qualified_are_numbered() {
+    let pool = SymbolPool::new();
+    let in_ns_class = |namespace: &str| Ty::Class(in_ns(namespace, "Foo"), Box::new([]));
+    // `a_b` and `aB` both print `AB`.
+    let got = components(&pool, &union([in_ns_class("a_b"), in_ns_class("aB")]));
+    assert_eq!(got, ["ABFoo", "ABFoo2"]);
+}
