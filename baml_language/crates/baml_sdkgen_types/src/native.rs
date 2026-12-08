@@ -80,8 +80,8 @@ pub enum NTy {
     Union(usize),
     /// The self-describing form: `unknown` and interfaces.
     Any,
-    /// An instance of an opaque class (files, sockets, cancel tokens, a
-    /// class with a private field): a `u64` handle both ways
+    /// An instance of an opaque class (a Rust-backed class: files, sockets,
+    /// cancel tokens): a `u64` handle both ways
     /// ([`NativeCaps::handles`]). Self-describing: tag 10, its type id,
     /// then the handle.
     Handle(Name),
@@ -1334,13 +1334,9 @@ impl Builder<'_> {
         let refuse = |why: &str| Err(format!("class `{name}` {why}"));
         let handles = self.plan.caps.handles;
         let host_values = self.plan.caps.host_values;
-        // `baml.errors.HostCallable` crosses by its fields where the library
-        // has host values, although its `_handle` is private.
-        let host_callable = host_values && describe_name(name) == "baml.errors.HostCallable";
-        let private = !host_callable
-            && c.properties
-                .iter()
-                .any(|p| p.name.as_str().starts_with('_'));
+        // Only what cannot be copied is a handle (a Rust-backed class, as the
+        // library describes it `opaque`); every other class crosses by its
+        // fields, underscore fields included.
         match c.crossing {
             ClassCrossing::HostValue if host_values => return Ok(NTy::HostValue),
             ClassCrossing::Fields => {}
@@ -1351,12 +1347,6 @@ impl Builder<'_> {
                 return Ok(self.handle(name));
             }
             _ => return refuse("crosses as a handle, not supported natively yet"),
-        }
-        if private {
-            if handles && c.generic_params.is_empty() {
-                return Ok(self.handle(name));
-            }
-            return refuse("has a private field, so it crosses as a handle (not supported yet)");
         }
         self.class_state.insert(key.clone(), Ok(State::Visiting));
         // The library describes a class's fields on their own: an alias
@@ -1420,10 +1410,8 @@ impl Builder<'_> {
                 if !c.generic_params.is_empty() {
                     return Some(format!("class `{name}` is generic: {GENERIC}"));
                 }
-                let opaque = c
-                    .properties
-                    .iter()
-                    .any(|p| p.name.as_str().starts_with('_'));
+                // An opaque class is a handle: nothing below it crosses.
+                let opaque = matches!(c.crossing, ClassCrossing::Opaque);
                 if opaque || !seen.insert(name.clone()) {
                     return None;
                 }
@@ -1758,6 +1746,65 @@ mod tests {
             vec![NTy::List(Box::new(NTy::Int)), NTy::String, NTy::Int]
         );
         assert_eq!(plan.unions[*i].numbers, vec![2, 1, 0]);
+    }
+
+    /// The underscore means nothing: a class with an underscore field crosses
+    /// by its fields, underscore fields included; only an opaque (Rust-backed)
+    /// class is a handle.
+    #[test]
+    fn a_class_with_an_underscore_field_crosses_by_its_fields() {
+        let prop = |n: &str, ty: Ty| crate::ClassProperty {
+            name: BaseName::new(n),
+            docstring: None,
+            ty,
+            json_rename: None,
+            json_flatten: false,
+            json_fallback: false,
+        };
+        let class = |n: &str, crossing: crate::ClassCrossing| {
+            Symbol::Class(crate::Class {
+                name: name(n),
+                generic_params: vec![],
+                docstring: None,
+                properties: vec![prop("_key", Ty::String), prop("label", Ty::Int)],
+                crossing,
+                json_omit_nulls: false,
+                static_methods: vec![],
+                instance_methods: vec![],
+                origin: Origin {
+                    source_file_path: "m.baml".into(),
+                    span_start: 0,
+                },
+            })
+        };
+        let plan = plan_with(
+            func(
+                vec![
+                    Ty::Class(name("Secretish"), Box::new([])),
+                    Ty::Class(name("Socketish"), Box::new([])),
+                ],
+                Ty::Int,
+            ),
+            vec![
+                (
+                    name("Secretish"),
+                    class("Secretish", crate::ClassCrossing::Fields),
+                ),
+                (
+                    name("Socketish"),
+                    class("Socketish", crate::ClassCrossing::Opaque),
+                ),
+            ],
+            NativeCaps::ALL,
+        );
+        let f = plan.function("user.f").unwrap();
+        assert_eq!(f.params[0].1, NTy::Class(name("Secretish"), vec![]));
+        assert_eq!(f.params[1].1, NTy::Handle(name("Socketish")));
+        let c = plan.class(&name("Secretish"), &[]).unwrap();
+        assert_eq!(
+            c.fields.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+            ["_key", "label"]
+        );
     }
 
     #[test]
