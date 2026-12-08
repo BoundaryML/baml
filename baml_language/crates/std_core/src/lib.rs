@@ -812,7 +812,7 @@ impl crate::bindings::hash::DefaultHasher::Rust for crate::hash::DefaultHasher {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .write(slice);
+            .write(&slice);
         Ok(())
     }
 

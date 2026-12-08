@@ -30,6 +30,8 @@ use bex2_heap_types::{
 
 #[cfg(not(target_arch = "aarch64"))]
 use crate::pkg_init::baml_rt_program_init_once;
+#[cfg(target_arch = "aarch64")]
+use crate::pkg_init::{RootBootPayload, program_init_trampoline, root_init_and_run_entry};
 use crate::{
     deque::ChaseLevDeque,
     future::{
@@ -37,10 +39,7 @@ use crate::{
         discard_unregistered_waiter, future_mark_observed, future_read_settled, future_settle,
         future_status, future_try_push_waiter, value_as_future,
     },
-    pkg_init::{
-        PackageInitTable, RootBootPayload, RustTaskTrampolineFn, program_init_trampoline,
-        root_init_and_run_entry,
-    },
+    pkg_init::{PackageInitTable, RustTaskTrampolineFn},
     stack::StackPool,
     switch::{bex2_task_boot_trampoline, enter_task},
     sync::{
@@ -2195,33 +2194,35 @@ enum StepNext {
 // ============================================================================
 
 /// Extracts a cloned `Arc<T>` stored directly inside a [`RustInstanceObject`]
-/// (created via [`OSWorker::alloc_rust_handle`] with `Arc<T>`).
-pub fn extract_rust_handle_arc<T>(val: Value) -> Option<Arc<T>> {
+/// (created via [`OSWorker::alloc_rust_arc`] or [`OSWorker::alloc_rust_handle`]),
+/// type-checking against the payload's [`bex2_heap_types::RustPayloadVTable`].
+pub fn extract_rust_handle_arc<T: Send + Sync + 'static>(val: Value) -> Option<Arc<T>> {
     if unsafe { value_layout(val) } != Some(ObjectLayout::RustInstance) {
         return None;
     }
     let obj = val.as_ptr()?;
     let ri = unsafe { obj.cast::<RustInstanceObject>().as_ref() };
-    let raw = ri.payload().data.cast::<Arc<T>>();
+    let payload = ri.payload();
+    let vtable = payload.vtable()?;
+    let expected = bex2_heap_types::arc_payload_vtable::<T>();
+    if !ptr::eq(vtable, expected) && (vtable.type_id)() != std::any::TypeId::of::<T>() {
+        return None;
+    }
+    let raw = payload.data().cast::<T>().cast_const();
     if raw.is_null() {
         return None;
     }
-    Some(unsafe { Arc::clone(&*raw) })
+    unsafe {
+        Arc::increment_strong_count(raw);
+        Some(Arc::from_raw(raw))
+    }
 }
 
 /// Extracts a cloned `Arc<PermitHold>` from a [`RustInstanceObject`] storing a
 /// [`PermitHandle`] (either a raw `PermitHold` or a GC-finalized `PermitDropGuard`).
 pub fn extract_permit_hold(val: Value) -> Option<Arc<PermitHold>> {
-    if unsafe { value_layout(val) } != Some(ObjectLayout::RustInstance) {
-        return None;
-    }
-    let obj = val.as_ptr()?;
-    let ri = unsafe { obj.cast::<RustInstanceObject>().as_ref() };
-    let raw = ri.payload().data.cast::<PermitHandle>();
-    if raw.is_null() {
-        return None;
-    }
-    Some(Arc::clone(unsafe { (*raw).hold() }))
+    let handle = extract_rust_handle_arc::<PermitHandle>(val)?;
+    Some(Arc::clone(handle.hold()))
 }
 
 fn extract_semaphores(arr_val: Value) -> Vec<Arc<SemaphoreInner>> {

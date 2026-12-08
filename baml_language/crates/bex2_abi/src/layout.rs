@@ -213,7 +213,7 @@ const _: () = assert!(MAP_INDEX_SLOTS_OFFSET == 16);
 // ============================================================================
 
 pub const BYTES_LEN_OFFSET: usize = offset_of!(BytesObject, len);
-pub const BYTES_TEXT_OFFSET: usize = offset_of!(BytesObject, text);
+pub const BYTES_TEXT_OFFSET: usize = BytesObject::TEXT_OFFSET;
 pub const BYTES_SIZE: usize = size_of::<BytesObject>();
 
 const _: () = assert!(BYTES_LEN_OFFSET == 8);

@@ -21,15 +21,15 @@ use std::{
     time::Instant,
 };
 
+#[cfg(feature = "checks")]
+use bex2_heap_types::ValueHeaderFlags;
 use bex2_heap_types::{
     ArrayObject, ArrayStorageObject, BoundMethodObject, BytesObject, CellObject, ClassObject,
     ClosureObject, EnumVariantObject, FutureObject, HostClosureObject, InstanceObject,
-    MapEntriesObject, MapObject, Object, ObjectHeader, ObjectLayout, PackageArena,
-    RealizedFunctionObject, RustInstanceObject, StringObject, ThinPtr, TombstoneObject,
-    TupleObject, Value,
+    MapEntriesObject, MapObject, Object, ObjectHeader, ObjectHeaderFlags, ObjectLayout,
+    PackageArena, RealizedFunctionObject, RustInstanceObject, StringObject, ThinArc, ThinPtr,
+    TombstoneObject, TupleObject, Value,
 };
-#[cfg(feature = "checks")]
-use bex2_heap_types::{ObjectHeaderFlags, ValueHeaderFlags};
 
 #[cfg(feature = "gc_verifier")]
 use crate::los::LosSpace;
@@ -128,6 +128,7 @@ pub struct PendingEntombs {
     retired_nursery_slot: Option<usize>,
     retired_immix_blocks: Vec<usize>,
     retired_los_starts: Vec<usize>,
+    retired_cow_bytes: Vec<ThinArc<[u8]>>,
     dead: Vec<ThinPtr<Object>>,
 }
 
@@ -141,13 +142,14 @@ impl PendingEntombs {
 
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.dead.is_empty()
+        self.dead.is_empty() && self.retired_cow_bytes.is_empty()
     }
 
     fn entomb_remaining(&mut self) {
         while let Some(obj) = self.dead.pop() {
             unsafe { obj.as_mut().entomb() };
         }
+        self.retired_cow_bytes.clear();
     }
 
     /// Runs `entomb()` on every dead object in this batch outside the STW pause
@@ -1107,20 +1109,31 @@ fn collect_minor_stw(
             let addr = old_ptr.addr().as_ptr() as usize;
             if addr >= from_start && addr < from_end {
                 if let Some(fwd) = unsafe { read_forwarded(addr) } {
-                    let inst = unsafe { fwd.cast::<InstanceObject>() };
-                    if copier.in_to(fwd.addr().as_ptr() as usize) {
-                        surviving_young.push(inst);
-                    } else {
-                        old_cu.push(inst);
+                    if !unsafe { fwd.as_ref() }
+                        .flags()
+                        .contains(ObjectHeaderFlags::CLEANED_UP)
+                    {
+                        let inst = unsafe { fwd.cast::<InstanceObject>() };
+                        if copier.in_to(fwd.addr().as_ptr() as usize) {
+                            surviving_young.push(inst);
+                        } else {
+                            old_cu.push(inst);
+                        }
                     }
-                } else {
+                } else if !unsafe { old_ptr.cast::<Object>().as_ref() }
+                    .flags()
+                    .contains(ObjectHeaderFlags::CLEANED_UP)
+                {
                     let class = unsafe { *old_ptr.as_ref().class() };
                     let real_class = unsafe { resolve_class_ptr(class, from_start, from_end) };
                     if let Some(idx) = unsafe { *real_class.as_ref().cleanup() } {
                         dead_cleanups.push((idx, addr));
                     }
                 }
-            } else {
+            } else if !unsafe { old_ptr.cast::<Object>().as_ref() }
+                .flags()
+                .contains(ObjectHeaderFlags::CLEANED_UP)
+            {
                 old_cu.push(old_ptr);
             }
         }
@@ -1207,14 +1220,25 @@ fn collect_minor_stw(
     let new_age_mark = copier.to_alloc;
     drop(copier);
 
-    // 6. Retire `from_slot` (either into `PendingEntombs` or directly back to `free_nursery_slots`).
+    // 6. Retire `from_slot` + any STW-deferred CoW `BytesObject` arcs into `PendingEntombs`.
+    let retired_cow_bytes = std::mem::take(&mut *heap.retired_cow_bytes.lock().unwrap());
     if dead_young_droppables.is_empty() {
         heap.recycle_nursery_slot(from_slot);
+        if !retired_cow_bytes.is_empty() {
+            outcome.pending_entombs.push(PendingEntombs {
+                retired_nursery_slot: None,
+                retired_immix_blocks: Vec::new(),
+                retired_los_starts: Vec::new(),
+                retired_cow_bytes,
+                dead: Vec::new(),
+            });
+        }
     } else {
         outcome.pending_entombs.push(PendingEntombs {
             retired_nursery_slot: Some(from_slot),
             retired_immix_blocks: Vec::new(),
             retired_los_starts: Vec::new(),
+            retired_cow_bytes,
             dead: dead_young_droppables,
         });
     }
@@ -1526,12 +1550,19 @@ fn collect_major_stw(
         for old_ptr in young_cu.drain(..).chain(old_cu.drain(..)) {
             let addr = old_ptr.addr().as_ptr() as usize;
             if let Some(live_addr) = is_live_or_fwd(addr) {
-                surviving_old.push(unsafe {
-                    ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(
-                        live_addr as *mut (),
-                    ))
-                });
-            } else {
+                let live_obj = unsafe {
+                    ThinPtr::<Object>::from_addr(NonNull::new_unchecked(live_addr as *mut ()))
+                };
+                if !unsafe { live_obj.as_ref() }
+                    .flags()
+                    .contains(ObjectHeaderFlags::CLEANED_UP)
+                {
+                    surviving_old.push(unsafe { live_obj.cast::<InstanceObject>() });
+                }
+            } else if !unsafe { old_ptr.cast::<Object>().as_ref() }
+                .flags()
+                .contains(ObjectHeaderFlags::CLEANED_UP)
+            {
                 let class = unsafe { *old_ptr.as_ref().class() };
                 let real_class = unsafe { resolve_class_ptr(class, from_start, from_end) };
                 if let Some(idx) = unsafe { *real_class.as_ref().cleanup() } {
@@ -1837,7 +1868,9 @@ fn collect_major_stw(
         res
     };
 
-    // 8. Queue post-STW `PendingEntombs` batches (or recycle `from_slot` immediately).
+    // 8. Queue post-STW `PendingEntombs` batches (or recycle `from_slot` immediately),
+    // draining any STW-deferred CoW `BytesObject` backing arcs.
+    let mut retired_cow_bytes = std::mem::take(&mut *heap.retired_cow_bytes.lock().unwrap());
     if dead_young.is_empty() {
         heap.recycle_nursery_slot(from_slot);
     } else {
@@ -1845,6 +1878,7 @@ fn collect_major_stw(
             retired_nursery_slot: Some(from_slot),
             retired_immix_blocks: Vec::new(),
             retired_los_starts: Vec::new(),
+            retired_cow_bytes: std::mem::take(&mut retired_cow_bytes),
             dead: dead_young,
         });
     }
@@ -1855,7 +1889,16 @@ fn collect_major_stw(
             retired_nursery_slot: None,
             retired_immix_blocks,
             retired_los_starts,
+            retired_cow_bytes: std::mem::take(&mut retired_cow_bytes),
             dead: combined_dead,
+        });
+    } else if !retired_cow_bytes.is_empty() {
+        outcome.pending_entombs.push(PendingEntombs {
+            retired_nursery_slot: None,
+            retired_immix_blocks: Vec::new(),
+            retired_los_starts: Vec::new(),
+            retired_cow_bytes,
+            dead: Vec::new(),
         });
     }
 

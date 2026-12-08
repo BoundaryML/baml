@@ -161,14 +161,48 @@ unsafe fn publish_map_backing(
     }
 }
 
-/// Reads a `BytesObject`'s byte slice (`&[]` when empty).
+/// Lock-free view of a `BytesObject`'s backing byte slice as `&[AtomicU8]` (`&[]` when empty).
 #[inline]
-pub unsafe fn read_bytes_slice<'a>(val: Value) -> Option<&'a [u8]> {
+pub unsafe fn read_bytes_slice<'a>(val: Value) -> Option<&'a [AtomicU8]> {
     if unsafe { value_layout(val) } != Some(ObjectLayout::Bytes) {
         return None;
     }
     let b = unsafe { &*value_as_raw_ptr(val).cast::<BytesObject>() };
-    Some(b.as_slice())
+    Some(b.as_atomic_slice())
+}
+
+#[inline]
+fn copy_atomic_bytes(slice: &[AtomicU8]) -> Vec<u8> {
+    slice.iter().map(|b| b.load(Ordering::Acquire)).collect()
+}
+
+#[inline]
+fn atomic_bytes_eq(a: &[AtomicU8], b: &[AtomicU8]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b.iter())
+            .all(|(x, y)| x.load(Ordering::Acquire) == y.load(Ordering::Acquire))
+}
+
+#[inline]
+fn atomic_bytes_cmp(a: &[AtomicU8], b: &[AtomicU8]) -> std::cmp::Ordering {
+    for (x, y) in a.iter().zip(b.iter()) {
+        let ord = x.load(Ordering::Acquire).cmp(&y.load(Ordering::Acquire));
+        if ord != std::cmp::Ordering::Equal {
+            return ord;
+        }
+    }
+    a.len().cmp(&b.len())
+}
+
+#[inline]
+fn fnv1a_32_atomic(bytes: &[AtomicU8]) -> u32 {
+    let mut hash: u32 = 0x811c_9dc5;
+    for b in bytes {
+        hash ^= u32::from(b.load(Ordering::Acquire));
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    hash
 }
 
 // ============================================================================
@@ -328,7 +362,7 @@ unsafe fn hash_value_depth(
         ObjectLayout::Bytes => {
             let bytes = unsafe { read_bytes_slice(val).unwrap_or(&[]) };
             Ok(fold_hash_u32(splitmix64(
-                u64::from(fnv1a_32(bytes)) ^ (bytes.len() as u64),
+                u64::from(fnv1a_32_atomic(bytes)) ^ (bytes.len() as u64),
             )))
         }
         ObjectLayout::Tuple => {
@@ -1170,7 +1204,7 @@ pub unsafe fn array_get(w: &mut OSWorker, arr: Value, index: i64) -> Value {
     let layout = unsafe { value_layout(arr) };
     if layout == Some(ObjectLayout::Bytes) {
         let obj = unsafe { &*value_as_raw_ptr(arr).cast::<BytesObject>() };
-        let slice = obj.as_slice();
+        let slice = obj.as_atomic_slice();
         let len = slice.len();
         let Some(idx) = resolve_array_index(len, index) else {
             throw_panic_message(
@@ -1179,8 +1213,7 @@ pub unsafe fn array_get(w: &mut OSWorker, arr: Value, index: i64) -> Value {
             );
             return Value::NULL;
         };
-        let byte =
-            unsafe { (&*slice.as_ptr().add(idx).cast::<AtomicU8>()).load(Ordering::Acquire) };
+        let byte = slice[idx].load(Ordering::Acquire);
         return Value::int(i64::from(byte));
     }
     if layout != Some(ObjectLayout::Array) {
@@ -1220,21 +1253,20 @@ pub unsafe fn array_set(w: &mut OSWorker, arr: Value, index: i64, val: Value) {
         let resolved = resolve_array_index(len, index);
         if let Some(idx) = resolved {
             let mut old_arc: Option<ThinArc<[u8]>> = None;
-            let obj_mut = unsafe { &mut *obj };
-            if let Some(unique_slice) = obj_mut.as_mut_slice_unique() {
-                unsafe {
-                    (&*unique_slice.as_ptr().add(idx).cast::<AtomicU8>())
-                        .store(byte, Ordering::Release);
-                }
+            let obj_ref = unsafe { &*obj };
+            if unsafe { obj_ref.is_unique_locked() } {
+                obj_ref.as_atomic_slice()[idx].store(byte, Ordering::Release);
             } else {
-                // Copy-on-write if the backing `ThinArc<[u8]>` is shared.
-                let mut owned = obj_mut.as_slice().to_vec();
+                // STW-deferred copy-on-write when the backing `ThinArc<[u8]>` is shared.
+                let mut owned = copy_atomic_bytes(obj_ref.as_atomic_slice());
                 owned[idx] = byte;
                 let new_arc = ThinArc::<[u8]>::from(owned.as_slice());
-                old_arc = obj_mut.text.replace(new_arc);
+                old_arc = unsafe { obj_ref.swap_arc_locked(new_arc) };
             }
             unsafe { unlock_container(obj) };
-            drop(old_arc);
+            if let Some(old) = old_arc {
+                w.heap().retire_cow_bytes(old);
+            }
             w.pop_roots_to(mark);
             return;
         }
@@ -1681,7 +1713,7 @@ unsafe fn map_key_eq_depth(a: Value, b: Value, depth: usize) -> bool {
         ObjectLayout::Bytes => match (unsafe { read_bytes_slice(a) }, unsafe {
             read_bytes_slice(b)
         }) {
-            (Some(sa), Some(sb)) => sa == sb,
+            (Some(sa), Some(sb)) => atomic_bytes_eq(sa, sb),
             _ => false,
         },
         ObjectLayout::Tuple => {
@@ -3265,7 +3297,7 @@ unsafe fn value_eq_depth(w: &mut OSWorker, lhs: Value, rhs: Value, depth: usize)
         ObjectLayout::Bytes => match (unsafe { read_bytes_slice(lhs) }, unsafe {
             read_bytes_slice(rhs)
         }) {
-            (Some(sl), Some(sr)) => sl == sr,
+            (Some(sl), Some(sr)) => atomic_bytes_eq(sl, sr),
             _ => false,
         },
         _ => value_raw_payload(lhs) == value_raw_payload(rhs),
@@ -5533,8 +5565,8 @@ pub unsafe extern "C" fn baml_rt_bytes_concat(
     let sa = unsafe { read_bytes_slice(a).unwrap_or(&[]) };
     let sb = unsafe { read_bytes_slice(b).unwrap_or(&[]) };
     let mut buf = Vec::with_capacity(sa.len().saturating_add(sb.len()));
-    buf.extend_from_slice(sa);
-    buf.extend_from_slice(sb);
+    buf.extend(sa.iter().map(|x| x.load(Ordering::Acquire)));
+    buf.extend(sb.iter().map(|x| x.load(Ordering::Acquire)));
     let arc = ThinArc::<[u8]>::from(buf.as_slice());
     let res = w.alloc_bytes_arc_val(arc);
     if !out.is_null() {
@@ -5572,8 +5604,12 @@ pub unsafe extern "C" fn baml_rt_bytes_slice(
     let bytes = unsafe { read_bytes_slice(val).unwrap_or(&[]) };
     let lo = clamp_slice_index(start, bytes.len());
     let hi = clamp_slice_index(end, bytes.len());
-    let slice = if lo < hi { &bytes[lo..hi] } else { &[] };
-    let arc = ThinArc::<[u8]>::from(slice);
+    let owned = if lo < hi {
+        copy_atomic_bytes(&bytes[lo..hi])
+    } else {
+        Vec::new()
+    };
+    let arc = ThinArc::<[u8]>::from(owned.as_slice());
     let res = w.alloc_bytes_arc_val(arc);
     if !out.is_null() {
         unsafe { *out = res };
@@ -5608,16 +5644,15 @@ pub unsafe extern "C" fn baml_rt_string_from_utf8(
 ) {
     let w = unsafe { &mut *worker };
     let val = value_from_parts(hdr, pay);
-    let bytes = unsafe { read_bytes_slice(val).unwrap_or(&[]) };
-    let Ok(valid_str) = std::str::from_utf8(bytes) else {
+    let bytes = copy_atomic_bytes(unsafe { read_bytes_slice(val).unwrap_or(&[]) });
+    let Ok(valid_str) = String::from_utf8(bytes) else {
         w.throw_message("string.from_utf8: invalid UTF-8 sequence");
         if !out.is_null() {
             unsafe { *out = Value::NULL };
         }
         return;
     };
-    let owned = valid_str.to_owned();
-    let res = w.alloc_string_val(&owned);
+    let res = w.alloc_string_val(&valid_str);
     if !out.is_null() {
         unsafe { *out = res };
     }
@@ -5634,8 +5669,8 @@ pub unsafe extern "C" fn baml_rt_bytes_to_string_lossy(
 ) {
     let w = unsafe { &mut *worker };
     let val = value_from_parts(hdr, pay);
-    let bytes = unsafe { read_bytes_slice(val).unwrap_or(&[]) };
-    let decoded = String::from_utf8_lossy(bytes).into_owned();
+    let bytes = copy_atomic_bytes(unsafe { read_bytes_slice(val).unwrap_or(&[]) });
+    let decoded = String::from_utf8_lossy(&bytes).into_owned();
     let res = w.alloc_string_val(&decoded);
     if !out.is_null() {
         unsafe { *out = res };
@@ -6387,17 +6422,24 @@ pub unsafe fn bytes_sort(w: &mut OSWorker, bytes_val: Value) {
 
     let obj = unsafe { lock_container_rooted::<BytesObject>(w, r_bytes) };
     let mut old_arc: Option<ThinArc<[u8]>> = None;
-    let obj_mut = unsafe { &mut *obj };
-    if let Some(unique_slice) = obj_mut.as_mut_slice_unique() {
-        unique_slice.sort_unstable();
-    } else {
-        let mut owned = obj_mut.as_slice().to_vec();
+    let obj_ref = unsafe { &*obj };
+    let slice = obj_ref.as_atomic_slice();
+    if slice.len() > 1 {
+        let mut owned = copy_atomic_bytes(slice);
         owned.sort_unstable();
-        let new_arc = ThinArc::<[u8]>::from(owned.as_slice());
-        old_arc = obj_mut.text.replace(new_arc);
+        if unsafe { obj_ref.is_unique_locked() } {
+            for (slot, byte) in slice.iter().zip(owned.iter().copied()) {
+                slot.store(byte, Ordering::Release);
+            }
+        } else {
+            let new_arc = ThinArc::<[u8]>::from(owned.as_slice());
+            old_arc = unsafe { obj_ref.swap_arc_locked(new_arc) };
+        }
     }
     unsafe { unlock_container(obj) };
-    drop(old_arc);
+    if let Some(old) = old_arc {
+        w.heap().retire_cow_bytes(old);
+    }
     w.pop_roots_to(mark);
 }
 
@@ -6590,14 +6632,43 @@ unsafe fn deep_copy_rec(w: &mut OSWorker, val: Value, visited: &mut Vec<(usize, 
                 return existing;
             }
             let r_src = w.push_root(val);
-            let owned = unsafe { read_bytes_slice(val).unwrap_or(&[]) }.to_vec();
+            let owned = copy_atomic_bytes(unsafe { read_bytes_slice(val).unwrap_or(&[]) });
             let dst = w.alloc_bytes_val(&owned);
             let r_dst = w.push_root(dst);
             visited.push((r_src, r_dst));
             w.get_root(r_dst)
         }
+        Some(ObjectLayout::RustInstance) => {
+            let raw = value_as_raw_ptr(val);
+            let ri = unsafe {
+                ThinPtr::<bex2_heap_types::RustInstanceObject>::from_addr(NonNull::new_unchecked(
+                    raw.cast(),
+                ))
+            };
+            let payload = unsafe { ri.as_ref().payload() };
+            let Some(vtable) = payload.vtable() else {
+                return val;
+            };
+            let Some(clone_fn) = vtable.clone_fn else {
+                return val;
+            };
+            if let Some(existing) = deep_copy_find_visited(w, visited, val) {
+                return existing;
+            }
+            let r_src = w.push_root(val);
+            let cls = unsafe { *ri.as_ref().class() };
+            let type_args: Vec<ThinPtr<TypeObject>> = unsafe { ri.as_ref().slots().to_vec() };
+            let cloned_data = unsafe { clone_fn(payload.data().cast_const()) };
+            let new_payload =
+                unsafe { bex2_heap_types::RustInstanceData::new(cloned_data, Some(vtable)) };
+            let dst_ri = unsafe { w.alloc_rust_instance(cls, new_payload, &type_args) };
+            let dst = unsafe { bex2_heap::rust_instance_to_value(dst_ri) };
+            let r_dst = w.push_root(dst);
+            visited.push((r_src, r_dst));
+            w.get_root(r_dst)
+        }
         // Primitives, immutable strings/bigints/enums/types, closures, futures, and
-        // native `rust class` handles are shared directly.
+        // non-cloneable native `rust class` handles are shared directly.
         _ => val,
     }
 }
@@ -6758,6 +6829,18 @@ pub unsafe extern "C" fn baml_rt_deep_copy(
     if !out.is_null() {
         unsafe { *out = res };
     }
+}
+
+/// Atomically test-and-sets [`ObjectHeaderFlags::CLEANED_UP`] on `obj` and
+/// returns `1` iff this call transitioned the flag from unset to set (BEP-042 /
+/// BEP-093 run-once `baml.Cleanup` finalizer guard).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_cleanup_begin(obj_hdr: usize, obj_pay: usize) -> u64 {
+    let val = value_from_parts(obj_hdr, obj_pay);
+    let Some(obj) = val.as_ptr() else {
+        return 1;
+    };
+    u64::from(unsafe { obj.as_ref() }.header().begin_cleanup())
 }
 
 /// Returns `1` iff `arr` is empty or its first element is a primitive sortable
@@ -7235,7 +7318,7 @@ unsafe fn compare_structural_depth(
         (Some(ObjectLayout::Bytes), Some(ObjectLayout::Bytes)) => {
             let ba = unsafe { read_bytes_slice(lhs) }.unwrap_or(&[]);
             let bb = unsafe { read_bytes_slice(rhs) }.unwrap_or(&[]);
-            return Some(ba.cmp(bb));
+            return Some(atomic_bytes_cmp(ba, bb));
         }
         _ => {}
     }
@@ -7645,8 +7728,8 @@ unsafe fn hash_structural_depth(
             finish_scope(w, active, true)
         }
         Some(ObjectLayout::Bytes) => {
-            let bytes = unsafe { read_bytes_slice(val) }.unwrap_or(&[]);
-            push_framed_hash_bytes(buf, 6, bytes);
+            let bytes = copy_atomic_bytes(unsafe { read_bytes_slice(val) }.unwrap_or(&[]));
+            push_framed_hash_bytes(buf, 6, &bytes);
             finish_scope(w, active, true)
         }
         Some(ObjectLayout::Array) => {

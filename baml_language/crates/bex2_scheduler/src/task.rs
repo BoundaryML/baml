@@ -1,9 +1,11 @@
 //! Non-moving [`BexTask`] slabs, atomic task lifecycle states, [`SwitchFrame`]
 //! layouts, and suspended-task Stop-The-World GC root walking.
 
+#[cfg(target_arch = "aarch64")]
+use std::mem::size_of;
 use std::{
     ffi::c_void,
-    mem::{align_of, offset_of, size_of},
+    mem::{align_of, offset_of},
     ptr,
     sync::{
         Arc, Mutex,

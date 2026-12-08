@@ -320,11 +320,96 @@ impl<T: Pointee + ?Sized> ThinArc<T> {
         Self::widen(header, metadata)
     }
 
+    /// Returns `true` if there are no other `ThinArc` references to the same allocation.
+    #[inline]
+    pub fn is_unique(&self) -> bool {
+        self.strong().load(Ordering::Acquire) == 1
+    }
+
+    /// Consumes this `ThinArc`, returning its non-null raw allocation pointer
+    /// without decrementing the strong reference count.
+    ///
+    /// To avoid a memory leak, the pointer must eventually be passed back to
+    /// [`Self::from_raw`].
+    #[inline]
+    pub fn into_raw(this: Self) -> NonNull<core::ffi::c_void> {
+        let ptr = this.0.0.cast::<core::ffi::c_void>();
+        mem::forget(this);
+        ptr
+    }
+
+    /// Reconstructs a `ThinArc<T>` from a raw pointer previously returned by
+    /// [`Self::into_raw`].
+    ///
+    /// # Safety
+    ///
+    /// `ptr` must have been produced by [`Self::into_raw`] for the exact same
+    /// type `T`, and ownership of one strong reference must be transferred to
+    /// the returned `ThinArc<T>`.
+    #[inline]
+    #[expect(unsafe_code)]
+    pub unsafe fn from_raw(ptr: NonNull<core::ffi::c_void>) -> Self {
+        Self(ThinPtr(ptr.cast()))
+    }
+
+    /// Increments the strong reference count of the `ThinArc<T>` at `ptr` and
+    /// returns a new owned `ThinArc<T>` without consuming the caller's reference.
+    ///
+    /// # Safety
+    ///
+    /// `ptr` must have been produced by [`Self::into_raw`] for the exact same
+    /// type `T` and must remain live (strong count >= 1) for the entire duration
+    /// of this call.
+    #[inline]
+    #[expect(unsafe_code)]
+    pub unsafe fn clone_from_raw(ptr: NonNull<core::ffi::c_void>) -> Self {
+        let header: NonNull<ThinArcHeader<T::Metadata>> = ptr.cast();
+        // SAFETY: caller guarantees `ptr` points to a live `ThinArcInner<T>`.
+        let strong = unsafe { &(*header.as_ptr()).strong };
+        if strong.fetch_add(1, Ordering::Relaxed) > Self::MAX_STRONG {
+            std::process::abort();
+        }
+        Self(ThinPtr(ptr.cast()))
+    }
+
+    /// Returns `true` if the `ThinArc<T>` at `ptr` currently has strong count 1.
+    ///
+    /// # Safety
+    ///
+    /// `ptr` must have been produced by [`Self::into_raw`] for the exact same
+    /// type `T` and must remain live for the duration of this call.
+    #[inline]
+    #[expect(unsafe_code)]
+    pub unsafe fn is_unique_raw(ptr: NonNull<core::ffi::c_void>) -> bool {
+        let header: NonNull<ThinArcHeader<T::Metadata>> = ptr.cast();
+        // SAFETY: caller guarantees `ptr` points to a live `ThinArcInner<T>`.
+        unsafe { (*header.as_ptr()).strong.load(Ordering::Acquire) == 1 }
+    }
+
+    /// Returns a raw pointer to the inner `T` data given a raw pointer from
+    /// [`Self::into_raw`].
+    ///
+    /// # Safety
+    ///
+    /// `ptr` must have been produced by [`Self::into_raw`] for the exact same
+    /// type `T` and must remain live for as long as the returned pointer is used.
+    #[inline]
+    #[expect(unsafe_code)]
+    pub unsafe fn data_ptr_from_raw(ptr: NonNull<core::ffi::c_void>) -> *mut T {
+        let header: NonNull<ThinArcHeader<T::Metadata>> = ptr.cast();
+        // SAFETY: caller guarantees `ptr` points to a live `ThinArcInner<T>`,
+        // and `metadata` is immutable after construction.
+        let metadata = unsafe { (&raw const (*header.as_ptr()).metadata).read() };
+        let inner = Self::widen(header, metadata);
+        // SAFETY: `inner` covers the live allocation.
+        unsafe { &raw mut (*inner).data }
+    }
+
     /// Returns a mutable reference to the inner `T` if there are no other
     /// `ThinArc` references to the same allocation.
     #[expect(unsafe_code)]
     pub fn get_mut(this: &mut Self) -> Option<&mut T> {
-        if this.strong().load(Ordering::Acquire) == 1 {
+        if this.is_unique() {
             // SAFETY: strong count is 1 (and there are no weak refs) and we
             // hold `&mut Self`, so this is the sole reference to the data.
             Some(unsafe { &mut (*this.inner()).data })

@@ -13,7 +13,7 @@
 )]
 
 use std::{
-    any::Any as StdAny,
+    any::TypeId,
     cell::Cell,
     convert::Infallible,
     ffi::c_void,
@@ -65,6 +65,49 @@ pub type RawVal = bex2_heap_types::Value;
 #[repr(C)]
 pub struct BamlCtx {
     _private: [u8; 0],
+}
+
+/// Zero-copy, race-free, `Send + Sync + 'static` lease on a BAML `uint8array`
+/// (`BytesObject`) backing buffer.
+///
+/// Cloning the underlying [`bex2_heap_types::ThinArc<[u8]>`] under the
+/// `BytesObject`'s header `LOCKED` bit pins its strong count to `>= 2`, forcing
+/// any concurrent BAML mutator to copy-on-write into a fresh buffer instead of
+/// mutating these bytes in place.
+#[derive(Clone)]
+pub struct BytesLease(Option<bex2_heap_types::ThinArc<[u8]>>);
+
+const _: fn() = || {
+    fn assert_send_sync_static<T: Send + Sync + 'static>() {}
+    assert_send_sync_static::<BytesLease>();
+};
+
+impl BytesLease {
+    #[inline]
+    pub const fn empty() -> Self {
+        Self(None)
+    }
+
+    #[inline]
+    pub fn as_slice(&self) -> &[u8] {
+        self.0.as_deref().unwrap_or(&[])
+    }
+}
+
+impl std::ops::Deref for BytesLease {
+    type Target = [u8];
+
+    #[inline]
+    fn deref(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+
+impl AsRef<[u8]> for BytesLease {
+    #[inline]
+    fn as_ref(&self) -> &[u8] {
+        self.as_slice()
+    }
 }
 
 /// Statically binds a Rust struct to its generated BAML `rust class` marker type.
@@ -127,9 +170,9 @@ pub trait GcScope<'s>: sealed::Sealed {
         Root::from_slot(slot)
     }
 
-    /// Borrows a rooted BAML `uint8array` as `&[u8]` with zero FFI overhead.
+    /// Leases a rooted BAML `uint8array` as a zero-copy, race-free [`BytesLease`].
     #[inline]
-    fn bytes_as_slice<'a>(&'a self, root: &Root<'s, Bytes>) -> &'a [u8] {
+    fn bytes_as_slice(&self, root: &Root<'s, Bytes>) -> BytesLease {
         __glue::borrow_bytes(self.raw_value(root))
     }
 
@@ -268,9 +311,9 @@ pub trait GcScope<'s>: sealed::Sealed {
         __glue::borrow_str(val)
     }
 
-    /// Borrows a raw BAML `uint8array` value as `&[u8]` with zero FFI overhead.
+    /// Leases a raw BAML `uint8array` value as a zero-copy, race-free [`BytesLease`].
     #[inline]
-    fn raw_bytes(&self, val: bex2_heap_types::Value) -> &[u8] {
+    fn raw_bytes(&self, val: bex2_heap_types::Value) -> BytesLease {
         __glue::borrow_bytes(val)
     }
 
@@ -443,9 +486,9 @@ impl<'s> Scope<'s> {
         Root::from_slot(slot)
     }
 
-    /// Borrows a rooted BAML `uint8array` as `&[u8]` with zero FFI overhead.
+    /// Leases a rooted BAML `uint8array` as a zero-copy, race-free [`BytesLease`].
     #[inline]
-    pub fn bytes_as_slice<'a>(&'a self, root: &Root<'s, Bytes>) -> &'a [u8] {
+    pub fn bytes_as_slice(&self, root: &Root<'s, Bytes>) -> BytesLease {
         let raw = self.raw_value(root);
         __glue::borrow_bytes(raw)
     }
@@ -651,9 +694,9 @@ impl<'s> Scope<'s> {
         __glue::borrow_str(val)
     }
 
-    /// Borrows a raw BAML `uint8array` value as `&[u8]` with zero FFI overhead.
+    /// Leases a raw BAML `uint8array` value as a zero-copy, race-free [`BytesLease`].
     #[inline]
-    pub fn raw_bytes(&self, val: bex2_heap_types::Value) -> &[u8] {
+    pub fn raw_bytes(&self, val: bex2_heap_types::Value) -> BytesLease {
         __glue::borrow_bytes(val)
     }
 
@@ -822,9 +865,9 @@ impl<'s> AsyncScope<'s> {
         Root::from_slot(slot)
     }
 
-    /// Borrows a rooted BAML `uint8array` as `&[u8]` with zero FFI overhead.
+    /// Leases a rooted BAML `uint8array` as a zero-copy, race-free [`BytesLease`].
     #[inline]
-    pub fn bytes_as_slice<'a>(&'a self, root: &Root<'s, Bytes>) -> &'a [u8] {
+    pub fn bytes_as_slice(&self, root: &Root<'s, Bytes>) -> BytesLease {
         __glue::borrow_bytes(self.raw_value(root))
     }
 
@@ -921,9 +964,9 @@ impl<'s> AsyncScope<'s> {
         __glue::borrow_str(val)
     }
 
-    /// Borrows a raw BAML `uint8array` value as `&[u8]` with zero FFI overhead.
+    /// Leases a raw BAML `uint8array` value as a zero-copy, race-free [`BytesLease`].
     #[inline]
-    pub fn raw_bytes(&self, val: bex2_heap_types::Value) -> &[u8] {
+    pub fn raw_bytes(&self, val: bex2_heap_types::Value) -> BytesLease {
         __glue::borrow_bytes(val)
     }
 
@@ -1096,6 +1139,12 @@ pub struct Type<'s> {
     raw: RawVal,
     _marker: PhantomData<&'s ()>,
 }
+
+// SAFETY: `Type<'s>` wraps an immutable `TypeObject` value whose lifetime is
+// bound to the active GC scope `'s` (arena-allocated or rooted for the scope).
+unsafe impl Send for Type<'_> {}
+// SAFETY: as above.
+unsafe impl Sync for Type<'_> {}
 
 impl Type<'_> {
     /// Returns the raw [`bex2_heap_types::Value`] backing this runtime type handle.
@@ -1554,7 +1603,7 @@ mod ffi {
             ctx: *mut BamlCtx,
             class_ptr: *const u8,
             owned_data: *mut c_void,
-            drop_fn: unsafe extern "C" fn(*mut c_void),
+            vtable: *const bex2_heap_types::RustPayloadVTable,
             out: *mut RawVal,
         );
         pub(crate) fn baml_native_rt_root_mark(ctx: *mut BamlCtx) -> usize;
@@ -1591,15 +1640,15 @@ pub mod __glue {
     use bex2_heap_types::{
         ArrayObject, ArrayStorageObject, BigIntObject, BytesObject, EnumObject, EnumVariantObject,
         InstanceObject, MapEntriesObject, MapObject, MapRecord, Object, ObjectHeader, ObjectLayout,
-        RustInstanceObject, SharedValue, SmolStringObject, StringObject, StringSliceObject,
-        TAG_TRUNC_ENUM, ThinPtr, TombstoneObject, TruncatedTypeTag, TupleObject, TupleSlot,
-        atomic_load_u128_relaxed,
+        RustInstanceObject, RustPayloadVTable, SharedValue, SmolStringObject, StringObject,
+        StringSliceObject, TAG_TRUNC_ENUM, ThinPtr, TombstoneObject, TruncatedTypeTag, TupleObject,
+        TupleSlot, arc_payload_vtable, atomic_load_u128_relaxed,
     };
 
     use super::{
-        ASYNC_ENTRY_MARK, Arc, AsyncScope, BamlCtx, Cell, Context, FromRawVal, Future,
-        IntoThrownRawVal, PhantomData, Pin, Poll, PollCtxGuard, RawVal, Root, Scope, StdAny,
-        ToRawVal, Type, c_void, ffi,
+        ASYNC_ENTRY_MARK, Arc, AsyncScope, BamlCtx, BytesLease, Cell, Context, FromRawVal, Future,
+        IntoThrownRawVal, PhantomData, Pin, Poll, PollCtxGuard, RawVal, Root, Scope, ToRawVal,
+        Type, TypeId, c_void, ffi,
     };
 
     macro_rules! tail_offset_of {
@@ -1691,14 +1740,6 @@ pub mod __glue {
     const ASYNC_DONE: u64 = 0;
     const ASYNC_WAIT: u64 = 1;
     const ASYNC_THREW: u64 = 2;
-
-    type ErasedArc = Arc<dyn StdAny + Send + Sync>;
-
-    unsafe extern "C" fn drop_boxed_erased_arc(data: *mut c_void) {
-        if !data.is_null() {
-            unsafe { drop(Box::from_raw(data.cast::<ErasedArc>())) };
-        }
-    }
 
     #[inline]
     pub fn arg(argv: *const RawVal, idx: usize) -> RawVal {
@@ -1803,14 +1844,16 @@ pub mod __glue {
         }
     }
 
+    /// Leases a BAML `uint8array` (`BytesObject`) backing buffer with zero copying
+    /// by cloning its `ThinArc<[u8]>` under the object's header `LOCKED` bit.
     #[inline]
-    pub fn borrow_bytes<'a>(raw: RawVal) -> &'a [u8] {
+    pub fn borrow_bytes(raw: RawVal) -> BytesLease {
         if value_layout(raw) == Some(ObjectLayout::Bytes) {
             let ptr = value_as_raw_ptr(raw);
             let obj = unsafe { &*ptr.cast::<BytesObject>() };
-            obj.text.as_deref().unwrap_or(&[])
+            BytesLease(obj.clone_arc())
         } else {
-            &[]
+            BytesLease::empty()
         }
     }
 
@@ -2108,9 +2151,7 @@ pub mod __glue {
     /// SYNC: must match `bex2_abi::OS_WORKER_CARD_TABLE_BIAS_OFFSET` (verified in `bex2_runtime/tests/runtime_tests.rs`).
     pub const CARD_TABLE_BIAS_OFFSET: usize = 32;
 
-    /// Log2 of the 512-byte generational GC card size (`slot_addr >> CARD_SHIFT`).
-    /// SYNC: must match `bex2_heap::CARD_SHIFT` (verified in `bex2_runtime/tests/runtime_tests.rs`).
-    pub const CARD_SHIFT: usize = 9;
+    pub use bex2_heap_types::{CARD_DIRTY, CARD_SHIFT, dirty_card_atomic};
 
     #[inline]
     pub fn instance_set_field(ctx: *mut BamlCtx, raw: RawVal, idx: usize, val: RawVal) {
@@ -2130,7 +2171,7 @@ pub mod __glue {
             let slots = unsafe { instance_slots_ptr(ptr) };
             let slot_ptr = unsafe { slots.add(slot_idx) };
             unsafe { (*slot_ptr).store_pub_unbarriered(val) };
-            // Generational 512B conditional card-table write barrier:
+            // Generational 512B conditional atomic card-table write barrier:
             // SYNC: `OSWorker` (`MutatorHeader`) stores `card_table_bias` at `CARD_TABLE_BIAS_OFFSET` (+32).
             if val.is_object() && !ctx.is_null() {
                 unsafe {
@@ -2139,10 +2180,7 @@ pub mod __glue {
                         .add(CARD_TABLE_BIAS_OFFSET)
                         .cast::<*mut u8>();
                     if !ct_bias.is_null() {
-                        let card = ct_bias.add((slot_ptr as usize) >> CARD_SHIFT);
-                        if *card != 0 {
-                            *card = 0;
-                        }
+                        dirty_card_atomic(ct_bias, slot_ptr as usize);
                     }
                 }
             }
@@ -2223,36 +2261,45 @@ pub mod __glue {
     }
 
     #[inline]
-    fn rust_class_ptr(raw: RawVal) -> *const c_void {
+    fn rust_class_payload(raw: RawVal) -> (*const c_void, Option<&'static RustPayloadVTable>) {
         if value_layout(raw) != Some(ObjectLayout::RustInstance) {
-            return ptr::null();
+            return (ptr::null(), None);
         }
         let ptr = value_as_raw_ptr(raw);
         let Some(nn) = NonNull::new(ptr.cast::<()>()) else {
-            return ptr::null();
+            return (ptr::null(), None);
         };
         let inst = unsafe { ThinPtr::<RustInstanceObject>::from_addr(nn) };
-        unsafe { inst.as_ref().payload().data.cast_const() }
+        let payload = unsafe { inst.as_ref().payload() };
+        (payload.data().cast_const(), payload.vtable())
+    }
+
+    #[inline]
+    fn checked_rust_class_ptr<T: Send + Sync + 'static>(raw: RawVal) -> *const T {
+        let (ptr, vtable) = rust_class_payload(raw);
+        let vtable = vtable.expect("null rust class vtable");
+        let expected = arc_payload_vtable::<T>();
+        assert!(
+            ptr::eq(vtable, expected) || (vtable.type_id)() == TypeId::of::<T>(),
+            "rust class handle type mismatch"
+        );
+        assert!(!ptr.is_null(), "null rust class handle");
+        ptr.cast::<T>()
     }
 
     #[inline]
     pub fn borrow_rust_class<'a, T: Send + Sync + 'static>(raw: RawVal) -> &'a T {
-        let ptr = rust_class_ptr(raw);
-        assert!(!ptr.is_null(), "null rust class handle");
-        let arc_ref = unsafe { &*ptr.cast::<ErasedArc>() };
-        arc_ref
-            .downcast_ref::<T>()
-            .expect("rust class handle type mismatch")
+        let ptr = checked_rust_class_ptr::<T>(raw);
+        unsafe { &*ptr }
     }
 
     #[inline]
     pub fn share_rust_class<T: Send + Sync + 'static>(raw: RawVal) -> Arc<T> {
-        let ptr = rust_class_ptr(raw);
-        assert!(!ptr.is_null(), "null rust class handle");
-        let cloned: ErasedArc = Arc::clone(unsafe { &*ptr.cast::<ErasedArc>() });
-        cloned
-            .downcast::<T>()
-            .expect("rust class handle type mismatch")
+        let ptr = checked_rust_class_ptr::<T>(raw);
+        unsafe {
+            Arc::increment_strong_count(ptr);
+            Arc::from_raw(ptr)
+        }
     }
 
     #[inline]
@@ -2261,15 +2308,15 @@ pub mod __glue {
         class_ptr: *const u8,
         value: T,
     ) -> RawVal {
-        let erased: ErasedArc = Arc::new(value);
-        let raw_ptr = Box::into_raw(Box::new(erased)).cast::<c_void>();
+        let raw_ptr = Arc::into_raw(Arc::new(value)).cast_mut().cast::<c_void>();
+        let vtable = arc_payload_vtable::<T>();
         let mut out = RawVal::NULL;
         unsafe {
             ffi::baml_native_rt_alloc_rust_class_by_class(
                 ctx,
                 class_ptr,
                 raw_ptr,
-                drop_boxed_erased_arc,
+                vtable,
                 &raw mut out,
             );
         }
@@ -2937,7 +2984,7 @@ mod tests {
 
         let bytes_obj = BytesObject::new(&[1_u8, 2, 3, 255]);
         let bytes_val = obj_val(&raw const bytes_obj);
-        assert_eq!(__glue::borrow_bytes(bytes_val), &[1_u8, 2, 3, 255]);
+        assert_eq!(&*__glue::borrow_bytes(bytes_val), &[1_u8, 2, 3, 255]);
     }
 
     #[test]
@@ -3174,20 +3221,26 @@ mod tests {
         let ri_size = align_up_16(__glue::RUST_INSTANCE_SLOTS_OFFSET);
         let ri_layout = Layout::from_size_align(ri_size, 16).unwrap();
         let ri_raw = unsafe { alloc_zeroed(ri_layout) };
-        let erased: Arc<dyn StdAny + Send + Sync> = Arc::new(1234_i64);
-        let boxed = Box::into_raw(Box::new(erased)).cast::<c_void>();
+        let arc_raw = Arc::into_raw(Arc::new(1234_i64))
+            .cast_mut()
+            .cast::<c_void>();
         unsafe {
             write_header(ri_raw, ObjectLayout::RustInstance);
             let prefix = ptr::slice_from_raw_parts_mut(ri_raw.cast::<TombstoneObject>(), 0)
                 as *mut RustInstanceObject;
             (&raw mut (*prefix).type_args).write(0);
-            (&raw mut (*prefix).payload).write(RustInstanceData::new(boxed, None));
+            (&raw mut (*prefix).payload).write(RustInstanceData::new(
+                arc_raw,
+                Some(bex2_heap_types::arc_payload_vtable::<i64>()),
+            ));
         }
         let ri_val = obj_val(ri_raw);
         assert_eq!(*__glue::borrow_rust_class::<i64>(ri_val), 1234);
         assert_eq!(*__glue::share_rust_class::<i64>(ri_val), 1234);
         unsafe {
-            drop(Box::from_raw(boxed.cast::<Arc<dyn StdAny + Send + Sync>>()));
+            let prefix = ptr::slice_from_raw_parts_mut(ri_raw.cast::<TombstoneObject>(), 0)
+                as *mut RustInstanceObject;
+            ptr::drop_in_place(&raw mut (*prefix).payload);
             dealloc(ri_raw, ri_layout);
         }
     }
@@ -3213,16 +3266,16 @@ mod tests {
             (v, a)
         }
 
-        let scope = Scope {
+        let scope = std::mem::ManuallyDrop::new(Scope {
             ctx: 0,
             mark: 0,
             _marker: PhantomData,
-        };
+        });
         let async_scope = AsyncScope {
             ctx: 0,
             _marker: PhantomData,
         };
-        assert_eq!(inspect_in_any_scope(&scope, Value::int(7)), None);
+        assert_eq!(inspect_in_any_scope(&*scope, Value::int(7)), None);
         assert_eq!(inspect_in_any_scope(&async_scope, Value::int(7)), None);
         let _ = _assert_rust_ref_and_arc::<Scope<'_>>;
         let _ = _assert_rust_ref_and_arc::<AsyncScope<'_>>;

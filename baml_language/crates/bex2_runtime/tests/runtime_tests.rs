@@ -34,8 +34,8 @@ use bex2_heap::{EXTERNAL_BYTES_GC_THRESHOLD, STACK_MAP_VALUE, StackMaps, object_
 use bex2_heap_types::{
     ArrayObject, CalleeLayout, CellObject, ClassObject, ClosureObject, EntryPoint, EnumObject,
     EnumVariantObject, InstanceObject, InterfaceObject, MapIndexObject, Object, ObjectHeader,
-    ObjectLayout, RawFunctionObject, RustInstanceData, RustInstanceObject, SharedValue,
-    StringObject, ThinArc, ThinPtr, TypeObject, Value,
+    ObjectLayout, RawFunctionObject, RustInstanceData, RustInstanceObject, RustPayloadVTable,
+    SharedValue, StringObject, ThinArc, ThinPtr, TypeObject, Value,
 };
 use bex2_runtime::{
     alloc_abi::{
@@ -619,10 +619,10 @@ unsafe fn alloc_test_rust_inst(
     w: &mut OSWorker,
     class: Option<ThinPtr<ClassObject>>,
     data: *mut c_void,
-    drop_fn: Option<unsafe extern "C" fn(*mut c_void)>,
+    vtable: Option<&'static RustPayloadVTable>,
 ) -> Value {
     let cls = class.unwrap_or_else(|| w.runtime().anonymous_rust_class());
-    let payload = unsafe { RustInstanceData::new(data, drop_fn) };
+    let payload = unsafe { RustInstanceData::new(data, vtable) };
     let ri = unsafe { w.alloc_rust_instance(cls, payload, &[]) };
     unsafe { rust_instance_to_value(ri) }
 }
@@ -636,6 +636,12 @@ static OWNED_DROPS: AtomicUsize = AtomicUsize::new(0);
 unsafe extern "C" fn count_owned_drop(_data: *mut c_void) {
     OWNED_DROPS.fetch_add(1, Ordering::SeqCst);
 }
+
+static COUNT_OWNED_DROP_VTABLE: RustPayloadVTable = RustPayloadVTable {
+    type_id: std::any::TypeId::of::<()>,
+    drop_fn: count_owned_drop,
+    clone_fn: None,
+};
 
 #[test]
 fn cheney_gc_stress_cyclic_dag_and_growth() {
@@ -679,11 +685,12 @@ fn cheney_gc_stress_cyclic_dag_and_growth() {
     let before_drops = OWNED_DROPS.load(Ordering::SeqCst);
     let sentinel_ptr = ptr::dangling_mut::<c_void>();
     let live_owned =
-        unsafe { alloc_test_rust_inst(&mut w, None, sentinel_ptr, Some(count_owned_drop)) };
+        unsafe { alloc_test_rust_inst(&mut w, None, sentinel_ptr, Some(&COUNT_OWNED_DROP_VTABLE)) };
     let r_owned = w.push_root(live_owned);
     for _ in 0..10 {
-        let _dead =
-            unsafe { alloc_test_rust_inst(&mut w, None, sentinel_ptr, Some(count_owned_drop)) };
+        let _dead = unsafe {
+            alloc_test_rust_inst(&mut w, None, sentinel_ptr, Some(&COUNT_OWNED_DROP_VTABLE))
+        };
     }
 
     let arr = w.alloc_array_val(2, thin_type(m.ty_string));
@@ -2317,7 +2324,8 @@ fn atomic_value_128_no_tearing_under_multithreaded_contention() {
                     0 => {
                         let cur = slot.get();
                         check_untorn(cur);
-                        match slot.compare_exchange(cur, next) {
+                        // SAFETY: non-GC test slot holding immediate values.
+                        match unsafe { slot.compare_exchange_unbarriered(cur, next) } {
                             Ok(prev) => {
                                 check_untorn(prev);
                                 exchange_successes.fetch_add(1, Ordering::Relaxed);
@@ -2326,12 +2334,14 @@ fn atomic_value_128_no_tearing_under_multithreaded_contention() {
                         }
                     }
                     1 => {
-                        let prev = slot.swap(next);
+                        // SAFETY: non-GC test slot holding immediate values.
+                        let prev = unsafe { slot.swap_unbarriered(next) };
                         check_untorn(prev);
                         let observed = slot.get();
                         check_untorn(observed);
                     }
                     _ => {
+                        // SAFETY: non-GC test slot holding immediate values.
                         unsafe { slot.store_pub_unbarriered(next) };
                         let observed = slot.get_relaxed();
                         check_untorn(observed);
@@ -2438,6 +2448,11 @@ fn array_pop_does_not_keep_popped_element_alive_past_gc() {
     unsafe extern "C" fn drop_elem(_data: *mut c_void) {
         POPPED_DROPS.fetch_add(1, Ordering::SeqCst);
     }
+    static DROP_ELEM_VTABLE: RustPayloadVTable = RustPayloadVTable {
+        type_id: std::any::TypeId::of::<()>,
+        drop_fn: drop_elem,
+        clone_fn: None,
+    };
 
     POPPED_DROPS.store(0, Ordering::SeqCst);
     let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 16 * 1024);
@@ -2445,7 +2460,12 @@ fn array_pop_does_not_keep_popped_element_alive_past_gc() {
     let r_arr = w.push_root(arr);
 
     let owned = unsafe {
-        alloc_test_rust_inst(&mut w, None, ptr::dangling_mut::<c_void>(), Some(drop_elem))
+        alloc_test_rust_inst(
+            &mut w,
+            None,
+            ptr::dangling_mut::<c_void>(),
+            Some(&DROP_ELEM_VTABLE),
+        )
     };
     let cur_arr = w.get_root(r_arr);
     unsafe { array_push(&mut w, cur_arr, owned) };
@@ -2603,6 +2623,11 @@ fn static_metadata_lookup_rust_instance_and_twos_complement_bigint() {
         BOX_DROPS.fetch_add(1, Ordering::SeqCst);
         unsafe { drop(Box::from_raw(data.cast::<u64>())) };
     }
+    static DROP_U64_VTABLE: RustPayloadVTable = RustPayloadVTable {
+        type_id: std::any::TypeId::of::<u64>,
+        drop_fn: drop_u64,
+        clone_fn: None,
+    };
 
     let m = meta();
 
@@ -2660,7 +2685,7 @@ fn static_metadata_lookup_rust_instance_and_twos_complement_bigint() {
                 w.as_mut(),
                 rust_cls_raw,
                 raw_payload,
-                drop_u64,
+                &raw const DROP_U64_VTABLE,
                 &raw mut val,
             );
         }
@@ -2678,7 +2703,7 @@ fn static_metadata_lookup_rust_instance_and_twos_complement_bigint() {
                 value_as_raw_ptr(cur).cast(),
             ))
         };
-        let extracted = unsafe { ri.as_ref().payload().data.cast_const() };
+        let extracted = unsafe { ri.as_ref().payload().data().cast_const() };
         assert_eq!(
             unsafe { *extracted.cast::<u64>() },
             0xDEAD_BEEF_CAFE_BABEu64
@@ -2790,19 +2815,20 @@ fn native_abi_exports_match_baml_native_rt_imports_one_to_one() {
     );
 
     // Also verify `baml_native_rt::__glue` card-table write-barrier constants stay
-    // locked to `bex2_abi::OS_WORKER_CARD_TABLE_BIAS_OFFSET` and `bex2_abi::CARD_SHIFT`.
+    // locked to `bex2_abi::OS_WORKER_CARD_TABLE_BIAS_OFFSET` and share `bex2_heap_types::dirty_card_atomic`.
     let expected_bias_line = format!(
         "pub const CARD_TABLE_BIAS_OFFSET: usize = {};",
         bex2_abi::OS_WORKER_CARD_TABLE_BIAS_OFFSET
     );
-    let expected_shift_line = format!("pub const CARD_SHIFT: usize = {};", bex2_abi::CARD_SHIFT);
     assert!(
         native_rt_rs.contains(&expected_bias_line),
         "baml_native_rt/src/lib.rs CARD_TABLE_BIAS_OFFSET drifted from bex2_abi ({expected_bias_line})"
     );
+    assert_eq!(bex2_heap_types::CARD_SHIFT, bex2_abi::CARD_SHIFT);
     assert!(
-        native_rt_rs.contains(&expected_shift_line),
-        "baml_native_rt/src/lib.rs CARD_SHIFT drifted from bex2_abi ({expected_shift_line})"
+        native_rt_rs
+            .contains("pub use bex2_heap_types::{CARD_DIRTY, CARD_SHIFT, dirty_card_atomic};"),
+        "baml_native_rt/src/lib.rs must re-export CARD_DIRTY, CARD_SHIFT, dirty_card_atomic from bex2_heap_types"
     );
 }
 
@@ -2894,4 +2920,108 @@ fn string_slice_ascii_utf8_and_string_chars_under_gc() {
     }
 
     w.pop_roots_to(0);
+}
+
+#[test]
+fn layer1_hardening_bytes_cow_vtable_deep_copy_and_cleanup_begin() {
+    use std::sync::Mutex;
+
+    use bex2_heap_types::{BytesObject, ObjectHeaderFlags};
+    use bex2_runtime::ops::{baml_rt_cleanup_begin, bytes_sort, deep_copy};
+    use bex2_scheduler::extract_rust_handle_arc;
+
+    #[derive(Clone)]
+    struct CloneableCounter(#[allow(dead_code)] Arc<Mutex<u64>>);
+    struct ForkableValue(Mutex<u64>);
+    impl Clone for ForkableValue {
+        fn clone(&self) -> Self {
+            Self(Mutex::new(*self.0.lock().unwrap()))
+        }
+    }
+
+    let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 32 * 1024);
+
+    // 1. BytesObject STW-deferred CoW: lease pins old backing; mutations CoW and retire until GC.
+    let bytes_val = w.alloc_bytes_val(&[40, 10, 30, 20]);
+    let r_bytes = w.push_root(bytes_val);
+    let lease = {
+        let obj = unsafe { &*value_as_raw_ptr(w.get_root(r_bytes)).cast::<BytesObject>() };
+        obj.clone_arc().expect("non-empty bytes")
+    };
+    assert_eq!(&*lease, &[40, 10, 30, 20]);
+
+    // Mutate element 0 -> triggers CoW because `lease` holds strong ref #2.
+    let cur = w.get_root(r_bytes);
+    unsafe { array_set(&mut w, cur, 0, Value::int(99)) };
+    assert_eq!(&*lease, &[40, 10, 30, 20]);
+    let cur = w.get_root(r_bytes);
+    assert_eq!(unsafe { array_get(&mut w, cur, 0) }.as_int(), Some(99));
+
+    // Take a second lease, then sort -> triggers another CoW + retirement.
+    let lease2 = {
+        let obj = unsafe { &*value_as_raw_ptr(w.get_root(r_bytes)).cast::<BytesObject>() };
+        obj.clone_arc().expect("non-empty bytes")
+    };
+    assert_eq!(&*lease2, &[99, 10, 30, 20]);
+    let cur = w.get_root(r_bytes);
+    unsafe { bytes_sort(&mut w, cur) };
+    assert_eq!(&*lease2, &[99, 10, 30, 20]);
+    for (i, expected) in [10_i64, 20, 30, 99].into_iter().enumerate() {
+        let cur = w.get_root(r_bytes);
+        assert_eq!(
+            unsafe { array_get(&mut w, cur, i64::try_from(i).unwrap()) }.as_int(),
+            Some(expected)
+        );
+    }
+
+    // Minor GC drains `retired_cow_bytes` into `PendingEntombs` post-STW!
+    w.collect_minor(0);
+    assert_eq!(&*lease, &[40, 10, 30, 20]);
+    assert_eq!(&*lease2, &[99, 10, 30, 20]);
+    drop(lease);
+    drop(lease2);
+
+    // 2. RustPayloadVTable type-check + `deep_copy` clone_fn (`NB-89` + `NB-32`).
+    let handle_val = w.alloc_rust_handle_cloneable(None, ForkableValue(Mutex::new(10)));
+    let r_handle = w.push_root(handle_val);
+    // Wrong-type downcast returns `None` instead of UB!
+    assert!(extract_rust_handle_arc::<CloneableCounter>(w.get_root(r_handle)).is_none());
+    assert!(extract_rust_handle_arc::<u64>(w.get_root(r_handle)).is_none());
+    let orig_arc = extract_rust_handle_arc::<ForkableValue>(w.get_root(r_handle))
+        .expect("matching type succeeds");
+    assert_eq!(*orig_arc.0.lock().unwrap(), 10);
+
+    // `deep_copy` invokes `clone_fn`, producing an independent ForkableValue.
+    let cur = w.get_root(r_handle);
+    let copied_val = unsafe { deep_copy(&mut w, cur) };
+    let r_copied = w.push_root(copied_val);
+    let copied_arc = extract_rust_handle_arc::<ForkableValue>(w.get_root(r_copied))
+        .expect("forked handle matches type");
+    assert!(!Arc::ptr_eq(&orig_arc, &copied_arc));
+    *orig_arc.0.lock().unwrap() = 42;
+    assert_eq!(*copied_arc.0.lock().unwrap(), 10);
+
+    // Non-cloneable handle (`clone_fn: None`) shares the exact same `Arc`.
+    let non_clone_val = w.alloc_rust_handle(None, 555_u64);
+    let r_nc = w.push_root(non_clone_val);
+    let cur_nc = w.get_root(r_nc);
+    let nc_copy = unsafe { deep_copy(&mut w, cur_nc) };
+    let a1 = extract_rust_handle_arc::<u64>(w.get_root(r_nc)).unwrap();
+    let a2 = extract_rust_handle_arc::<u64>(nc_copy).unwrap();
+    assert!(Arc::ptr_eq(&a1, &a2));
+
+    // 3. `NB-19` `baml_rt_cleanup_begin` atomic latch on `ObjectHeaderFlags::CLEANED_UP`.
+    let inst = unsafe { w.alloc_instance_val(meta().node_class) };
+    let r_inst = w.push_root(inst);
+    let (ih, ip) = value_to_parts(w.get_root(r_inst));
+    assert_eq!(unsafe { baml_rt_cleanup_begin(ih, ip) }, 1);
+    assert!(
+        unsafe { w.get_root(r_inst).as_ptr().unwrap().as_ref() }
+            .flags()
+            .contains(ObjectHeaderFlags::CLEANED_UP)
+    );
+    assert_eq!(unsafe { baml_rt_cleanup_begin(ih, ip) }, 0);
+
+    w.pop_roots_to(0);
+    w.collect(0);
 }

@@ -1,4 +1,10 @@
-use std::{ptr, sync::atomic::AtomicU32};
+use std::{
+    any::TypeId,
+    ffi::c_void,
+    marker::PhantomData,
+    ptr,
+    sync::{Arc, atomic::AtomicU32},
+};
 
 use crate::{
     ClassObject, ObjectHeader, ObjectTail, SharedValue, ThinAccess, ThinPtr, TypeObject, TypeTag,
@@ -68,31 +74,111 @@ unsafe impl ObjectTail for RustInstanceObject {
     }
 }
 
+/// Static vtable describing the Rust payload owned by a [`RustInstanceObject`].
+///
+/// Carries runtime type identity (`type_id`), post-STW drop glue (`drop_fn`),
+/// and optional value-forking glue (`clone_fn`) for `baml.deep_copy`.
+#[repr(C)]
+pub struct RustPayloadVTable {
+    pub type_id: fn() -> TypeId,
+    pub drop_fn: unsafe extern "C" fn(*mut c_void),
+    pub clone_fn: Option<unsafe extern "C" fn(*const c_void) -> *mut c_void>,
+}
+
+/// Type-erased, vtable-typed payload stored inline in [`RustInstanceObject`].
+///
+/// Exact 16-byte layout (`data` + `Option<&'static RustPayloadVTable>`).
 #[repr(C)]
 pub struct RustInstanceData {
-    pub data: *mut ::core::ffi::c_void,
-    pub drop_fn: Option<unsafe extern "C" fn(*mut ::core::ffi::c_void)>,
+    data: *mut c_void,
+    vtable: Option<&'static RustPayloadVTable>,
 }
+const _: () = assert!(::core::mem::size_of::<RustInstanceData>() == 16);
+const _: () = assert!(::core::mem::align_of::<RustInstanceData>() == 8);
 
 impl RustInstanceData {
     pub const EMPTY: Self = Self {
         data: ptr::null_mut(),
-        drop_fn: None,
+        vtable: None,
     };
 
     /// # Safety
     ///
-    /// - If `drop_fn` is `Some(f)`, calling `f(data)` once when this object is
-    ///   entombed must be safe and release the owned Rust payload.
+    /// - If `vtable` is `Some(vt)`, calling `(vt.drop_fn)(data)` once when this
+    ///   object is entombed must be safe and release the owned Rust payload.
+    /// - If `vtable` has `clone_fn: Some(clone_fn)`, calling `clone_fn(data)`
+    ///   while this object is live must return a fresh owned pointer compatible
+    ///   with the same `vtable`.
     /// - The payload referenced by `data` must be safe to send and share across
     ///   worker threads.
     #[expect(unsafe_code)]
-    pub const unsafe fn new(
-        data: *mut ::core::ffi::c_void,
-        drop_fn: Option<unsafe extern "C" fn(*mut ::core::ffi::c_void)>,
-    ) -> Self {
-        Self { data, drop_fn }
+    pub const unsafe fn new(data: *mut c_void, vtable: Option<&'static RustPayloadVTable>) -> Self {
+        Self { data, vtable }
     }
+
+    #[inline]
+    pub const fn data(&self) -> *mut c_void {
+        self.data
+    }
+
+    #[inline]
+    pub const fn vtable(&self) -> Option<&'static RustPayloadVTable> {
+        self.vtable
+    }
+}
+
+struct ArcPayloadVTableStorage<T>(PhantomData<T>);
+
+impl<T: Send + Sync + 'static> ArcPayloadVTableStorage<T> {
+    #[expect(unsafe_code)]
+    unsafe extern "C" fn drop_arc(ptr: *mut c_void) {
+        if !ptr.is_null() {
+            // SAFETY: `ptr` was produced by `Arc::<T>::into_raw`.
+            unsafe { drop(Arc::from_raw(ptr.cast::<T>())) };
+        }
+    }
+
+    const VTABLE: RustPayloadVTable = RustPayloadVTable {
+        type_id: TypeId::of::<T>,
+        drop_fn: Self::drop_arc,
+        clone_fn: None,
+    };
+}
+
+struct ArcPayloadCloneableVTableStorage<T>(PhantomData<T>);
+
+impl<T: Clone + Send + Sync + 'static> ArcPayloadCloneableVTableStorage<T> {
+    #[expect(unsafe_code)]
+    unsafe extern "C" fn clone_arc(ptr: *const c_void) -> *mut c_void {
+        if ptr.is_null() {
+            return ptr::null_mut();
+        }
+        // SAFETY: `ptr` points to a live `T` produced by `Arc::<T>::into_raw`.
+        let cloned: T = unsafe { (&*ptr.cast::<T>()).clone() };
+        Arc::into_raw(Arc::new(cloned)).cast_mut().cast::<c_void>()
+    }
+
+    const VTABLE: RustPayloadVTable = RustPayloadVTable {
+        type_id: TypeId::of::<T>,
+        drop_fn: ArcPayloadVTableStorage::<T>::drop_arc,
+        clone_fn: Some(Self::clone_arc),
+    };
+}
+
+/// Returns the `'static` [`RustPayloadVTable`] for a payload stored directly as
+/// `Arc::into_raw(arc).cast_mut().cast::<c_void>()` (no double-boxing).
+#[inline]
+pub const fn arc_payload_vtable<T: Send + Sync + 'static>() -> &'static RustPayloadVTable {
+    &ArcPayloadVTableStorage::<T>::VTABLE
+}
+
+/// Returns a `'static` [`RustPayloadVTable`] for a `Clone` payload stored as
+/// `Arc::into_raw(arc).cast_mut().cast::<c_void>()`, supporting `baml.deep_copy`
+/// by cloning the inner `T` into a fresh `Arc<T>`.
+#[inline]
+pub const fn arc_payload_vtable_cloneable<T: Clone + Send + Sync + 'static>()
+-> &'static RustPayloadVTable {
+    &ArcPayloadCloneableVTableStorage::<T>::VTABLE
 }
 
 // SAFETY: callers of `RustInstanceData::new` guarantee the payload is safe to
@@ -106,10 +192,10 @@ unsafe impl Sync for RustInstanceData {}
 impl Drop for RustInstanceData {
     #[expect(unsafe_code)]
     fn drop(&mut self) {
-        if let Some(drop_fn) = self.drop_fn {
-            // SAFETY: caller paired `drop_fn` with `data` and `Drop` runs once
+        if let Some(vtable) = self.vtable {
+            // SAFETY: caller paired `vtable` with `data` and `Drop` runs once
             // when the owning `RustInstanceObject` is entombed.
-            unsafe { drop_fn(self.data) };
+            unsafe { (vtable.drop_fn)(self.data) };
         }
     }
 }
@@ -155,5 +241,72 @@ mod tests {
         }
         // SAFETY: allocated above with this layout, and no slot is borrowed.
         unsafe { dealloc(base.as_ptr(), layout) };
+    }
+
+    #[test]
+    #[expect(unsafe_code)]
+    fn rust_payload_vtable_type_check_and_clone() {
+        use std::{
+            any::TypeId,
+            ffi::c_void,
+            ptr,
+            sync::{
+                Arc,
+                atomic::{AtomicUsize, Ordering},
+            },
+        };
+
+        use super::{RustInstanceData, arc_payload_vtable, arc_payload_vtable_cloneable};
+
+        struct Tracked {
+            val: u64,
+            drops: Arc<AtomicUsize>,
+        }
+        impl Clone for Tracked {
+            fn clone(&self) -> Self {
+                Self {
+                    val: self.val,
+                    drops: Arc::clone(&self.drops),
+                }
+            }
+        }
+        impl Drop for Tracked {
+            fn drop(&mut self) {
+                self.drops.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
+        let drops = Arc::new(AtomicUsize::new(0));
+        let raw = Arc::into_raw(Arc::new(Tracked {
+            val: 77,
+            drops: Arc::clone(&drops),
+        }))
+        .cast_mut()
+        .cast::<c_void>();
+        let vt = arc_payload_vtable_cloneable::<Tracked>();
+        // SAFETY: `raw` was produced by `Arc::<Tracked>::into_raw`, matching `vt`.
+        let orig = unsafe { RustInstanceData::new(raw, Some(vt)) };
+
+        // Type-id matches `Tracked`, rejects `u64` / `String`.
+        let got_vt = orig.vtable().unwrap();
+        assert_eq!((got_vt.type_id)(), TypeId::of::<Tracked>());
+        assert!(!ptr::eq(got_vt, arc_payload_vtable::<u64>()));
+        assert_ne!((got_vt.type_id)(), TypeId::of::<u64>());
+        assert_ne!((got_vt.type_id)(), TypeId::of::<String>());
+
+        // `clone_fn` forks an independent `Arc<Tracked>` with identical value.
+        let clone_fn = got_vt.clone_fn.expect("cloneable vtable must set clone_fn");
+        // SAFETY: `orig.data()` points to a live `Tracked` produced by `Arc::into_raw`.
+        let cloned_raw = unsafe { clone_fn(orig.data().cast_const()) };
+        assert_ne!(cloned_raw, orig.data());
+        // SAFETY: `cloned_raw` was returned by `clone_fn` with the same vtable.
+        let forked = unsafe { RustInstanceData::new(cloned_raw, Some(got_vt)) };
+        // SAFETY: `forked.data()` points to a live `Tracked`.
+        assert_eq!(unsafe { (*forked.data().cast::<Tracked>()).val }, 77);
+
+        drop(orig);
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
+        drop(forked);
+        assert_eq!(drops.load(Ordering::Relaxed), 2);
     }
 }

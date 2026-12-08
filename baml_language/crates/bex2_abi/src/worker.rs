@@ -193,6 +193,11 @@ impl Runtime {
         unwind_table: *const UnwindTable,
         initial_heap_size: usize,
     ) -> Arc<Self> {
+        #[cfg(target_arch = "x86_64")]
+        assert!(
+            std::arch::is_x86_feature_detected!("cmpxchg16b"),
+            "bex2 requires x86-64 CMPXCHG16B (CX16) support for lock-free 128-bit GC slots"
+        );
         let heap = Arc::new(Heap::with_initial_size(initial_heap_size));
         let anonymous_rust_class = alloc_anonymous_rust_class(&heap);
         let safepoint = Arc::new(SafepointCoordinator::with_stack_maps(stack_maps.clone()));
@@ -783,21 +788,47 @@ impl OSWorker {
         unsafe { instance_to_value(inst) }
     }
 
-    /// Allocates a `RustInstanceObject` owning a boxed Rust value `T` (dropped post-STW via
-    /// `entomb()` when unreachable), returned as a [`Value`].
+    /// Allocates a `RustInstanceObject` owning an `Arc<T>` stored directly via
+    /// `Arc::into_raw` + [`bex2_heap_types::arc_payload_vtable`] (no double-boxing),
+    /// dropped post-STW via `entomb()` when unreachable, returned as a [`Value`].
+    pub fn alloc_rust_arc<T: Send + Sync + 'static>(
+        &mut self,
+        class: Option<ThinPtr<ClassObject>>,
+        arc: Arc<T>,
+    ) -> Value {
+        let cls = class.unwrap_or_else(|| self.ext.runtime.anonymous_rust_class());
+        let raw = Arc::into_raw(arc).cast_mut().cast::<c_void>();
+        let payload =
+            unsafe { RustInstanceData::new(raw, Some(bex2_heap_types::arc_payload_vtable::<T>())) };
+        let ri = unsafe { self.alloc_rust_instance(cls, payload, &[]) };
+        unsafe { rust_instance_to_value(ri) }
+    }
+
+    /// Allocates a `RustInstanceObject` owning `value` inside a single `Arc<T>`
+    /// (dropped post-STW via `entomb()` when unreachable), returned as a [`Value`].
     pub fn alloc_rust_handle<T: Send + Sync + 'static>(
         &mut self,
         class: Option<ThinPtr<ClassObject>>,
         value: T,
     ) -> Value {
-        unsafe extern "C" fn drop_boxed<T>(ptr: *mut c_void) {
-            if !ptr.is_null() {
-                unsafe { drop(Box::from_raw(ptr.cast::<T>())) };
-            }
-        }
+        self.alloc_rust_arc(class, Arc::new(value))
+    }
+
+    /// Allocates a `RustInstanceObject` owning a `Clone` value inside an `Arc<T>`
+    /// with a cloneable vtable so `baml.deep_copy` forks the Rust payload.
+    pub fn alloc_rust_handle_cloneable<T: Clone + Send + Sync + 'static>(
+        &mut self,
+        class: Option<ThinPtr<ClassObject>>,
+        value: T,
+    ) -> Value {
         let cls = class.unwrap_or_else(|| self.ext.runtime.anonymous_rust_class());
-        let raw = Box::into_raw(Box::new(value)).cast::<c_void>();
-        let payload = unsafe { RustInstanceData::new(raw, Some(drop_boxed::<T>)) };
+        let raw = Arc::into_raw(Arc::new(value)).cast_mut().cast::<c_void>();
+        let payload = unsafe {
+            RustInstanceData::new(
+                raw,
+                Some(bex2_heap_types::arc_payload_vtable_cloneable::<T>()),
+            )
+        };
         let ri = unsafe { self.alloc_rust_instance(cls, payload, &[]) };
         unsafe { rust_instance_to_value(ri) }
     }

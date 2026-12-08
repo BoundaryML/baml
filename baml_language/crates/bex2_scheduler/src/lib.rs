@@ -250,7 +250,7 @@ pub unsafe extern "C" fn baml_rt_cancel_token_new(
     out: *mut Value,
 ) {
     let w = unsafe { &mut *worker };
-    let inst = w.alloc_rust_handle(raw_class_ptr(token_cls), CancelTokenInner::new());
+    let inst = w.alloc_rust_arc(raw_class_ptr(token_cls), CancelTokenInner::new());
     if !out.is_null() {
         unsafe { *out = inst };
     }
@@ -283,7 +283,7 @@ pub unsafe extern "C" fn baml_rt_cancel_token_any(
         }
     }
     let combined = CancelTokenInner::any(&parents);
-    let inst = w.alloc_rust_handle(raw_class_ptr(token_cls), combined);
+    let inst = w.alloc_rust_arc(raw_class_ptr(token_cls), combined);
     if !out.is_null() {
         unsafe { *out = inst };
     }
@@ -370,7 +370,7 @@ pub unsafe extern "C" fn baml_rt_semaphore_new(
     } else {
         SemaphoreInner::new(1, cap)
     };
-    let inst = w.alloc_rust_handle(raw_class_ptr(sem_cls), sem);
+    let inst = w.alloc_rust_arc(raw_class_ptr(sem_cls), sem);
     if !out.is_null() {
         unsafe { *out = inst };
     }
@@ -604,7 +604,7 @@ pub unsafe extern "C" fn baml_rt_sync_enter(
     );
     let result = match sched.atomic_locks.enter(task_ptr, task_gen, &ids) {
         None => Value::NULL,
-        Some(ticket) => w.alloc_rust_handle(None, ticket),
+        Some(ticket) => w.alloc_rust_arc(None, ticket),
     };
     if !out.is_null() {
         unsafe { *out = result };

@@ -38,10 +38,9 @@ use std::{
     thread::ThreadId,
 };
 
-use bex2_abi::{
-    OS_WORKER_ANCHOR_HEAD_OFFSET, OSWorker, OSWorkerHeader, ProgramInitFn, TrampolineFn,
-    value_layout, value_to_parts,
-};
+#[cfg(target_arch = "aarch64")]
+use bex2_abi::{OS_WORKER_ANCHOR_HEAD_OFFSET, value_to_parts};
+use bex2_abi::{OSWorker, OSWorkerHeader, ProgramInitFn, TrampolineFn, value_layout};
 use bex2_heap::RootVisitor;
 use bex2_heap_types::{
     CalleeLayout, ClosureObject, EntryPoint, FUTURE_ERROR, FUTURE_READY, ObjectLayout, Value,
@@ -235,6 +234,7 @@ impl PackageInitTable {
     /// Returns `Some(root_task)` iff this call transitioned `Uninit -> Initializing`.
     /// Returns `None` if static init is already `Done` or `Failed` (setting any
     /// failure exception on `worker`), or after waiting for another owner to finish.
+    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
     pub(crate) unsafe fn claim_static_init_for_root(
         &self,
         worker: &mut OSWorker,
@@ -1094,12 +1094,14 @@ where
 
 /// Stack-local payload passed into [`root_init_and_run_entry`] by
 /// [`Scheduler::run_rust_root_task`].
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub(crate) struct RootBootPayload {
     pub(crate) entry: RustTaskTrampolineFn,
     pub(crate) args_ptr: *const Value,
     pub(crate) argc: usize,
 }
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 unsafe extern "C" fn root_init_and_run_rust(
     worker: *mut OSWorker,
     args: *const Value,
@@ -1472,6 +1474,7 @@ mod aarch64_bridges {
 pub(crate) use aarch64_bridges::{program_init_trampoline, root_init_and_run_entry};
 
 #[cfg(not(target_arch = "aarch64"))]
+#[allow(dead_code)]
 pub(crate) unsafe extern "C" fn program_init_trampoline(
     worker: *mut c_void,
     init_fn_as_args: *const Value,
@@ -1485,6 +1488,7 @@ pub(crate) unsafe extern "C" fn program_init_trampoline(
 }
 
 #[cfg(not(target_arch = "aarch64"))]
+#[allow(dead_code)]
 pub(crate) unsafe extern "C" fn root_init_and_run_entry(
     worker: *mut c_void,
     args: *const Value,

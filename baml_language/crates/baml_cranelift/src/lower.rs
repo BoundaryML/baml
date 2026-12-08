@@ -5056,8 +5056,11 @@ impl<'a> FuncLowerer<'a, '_> {
                 Ok(self.bool_val(b))
             }
             PureHeapOp::CleanupBegin => {
-                let one = self.builder.ins().iconst(types::I64, 1);
-                Ok(self.bool_val(one))
+                let (oh, op) = self.unpack_val(self.heap_arg(name, args, 0)?);
+                let fref = self.func_ref(rt.cleanup_begin.call_target());
+                let call = self.builder.ins().call(fref, &[oh, op]);
+                let b = self.builder.inst_results(call)[0];
+                Ok(self.bool_val(b))
             }
             PureHeapOp::ArrayIsPrimitive => {
                 let (ah, ap) = self.unpack_val(self.heap_arg(name, args, 0)?);

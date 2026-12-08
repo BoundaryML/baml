@@ -12,7 +12,9 @@ use bex2_abi::{
     OSWorker, OSWorkerHeader, StaticRuntimeTables, array_storage_data_ptr, instance_slots_ptr,
     rust_instance_to_value, value_as_raw_ptr,
 };
-use bex2_heap_types::{ArrayObject, ClassObject, RustInstanceData, ThinPtr, Value};
+use bex2_heap_types::{
+    ArrayObject, ClassObject, RustInstanceData, RustPayloadVTable, ThinPtr, Value,
+};
 use bex2_scheduler::{BexTask, Scheduler, SchedulerWakeGate};
 
 use crate::static_materialize::{
@@ -316,7 +318,7 @@ pub unsafe extern "C" fn baml_native_rt_alloc_rust_class_by_class(
     worker: *mut OSWorker,
     class_ptr: *const u8,
     owned_data: *mut c_void,
-    drop_fn: unsafe extern "C" fn(*mut c_void),
+    vtable: *const RustPayloadVTable,
     out: *mut Value,
 ) {
     let w = unsafe { &mut *worker };
@@ -324,7 +326,12 @@ pub unsafe extern "C" fn baml_native_rt_alloc_rust_class_by_class(
         || w.runtime().anonymous_rust_class(),
         |nn| unsafe { ThinPtr::<ClassObject>::from_addr(nn) },
     );
-    let payload = unsafe { RustInstanceData::new(owned_data, Some(drop_fn)) };
+    let vt = if vtable.is_null() {
+        None
+    } else {
+        Some(unsafe { &*vtable })
+    };
+    let payload = unsafe { RustInstanceData::new(owned_data, vt) };
     let ri = unsafe { w.alloc_rust_instance(cls, payload, &[]) };
     let val = unsafe { rust_instance_to_value(ri) };
     if !out.is_null() {

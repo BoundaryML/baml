@@ -24,7 +24,7 @@ pub extern "C" fn __baml_rust_F_7_my_upkg_0_5_parse(
     out: *mut RawVal,
 ) {
     let val_0: &str = __glue::borrow_str(__glue::arg(argv, 0usize));
-    let val_1: &[u8] = __glue::borrow_bytes(__glue::arg(argv, 1usize));
+    let val_1: &[u8] = &__glue::borrow_bytes(__glue::arg(argv, 1usize));
     let val_2 = ::baml_native_rt::FromRawVal::from_raw(ctx, __glue::arg(argv, 2usize));
     let val_3 = ::baml_native_rt::FromRawVal::from_raw(ctx, __glue::arg(argv, 3usize));
     let val_4 = ::baml_native_rt::FromRawVal::from_raw(ctx, __glue::arg(argv, 4usize));

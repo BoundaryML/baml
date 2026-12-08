@@ -84,7 +84,7 @@ impl crate::bindings::random::ChaCha20::Rust for crate::random::ChaCha20 {
         crate::bindings::__rt::Root<'s, crate::bindings::random::ChaCha20::Instance>,
         crate::bindings::Panic<'s>,
     > {
-        let arr = match seed_array(cx.bytes_as_slice(&seed)) {
+        let arr = match seed_array(&cx.bytes_as_slice(&seed)) {
             Ok(arr) => arr,
             Err(msg) => return Err(user_panic(cx, msg)),
         };
@@ -159,7 +159,7 @@ impl crate::bindings::random::Xoshiro256PlusPlus::Rust for crate::random::Xoshir
         crate::bindings::__rt::Root<'s, crate::bindings::random::Xoshiro256PlusPlus::Instance>,
         crate::bindings::Panic<'s>,
     > {
-        let arr = match seed_array(cx.bytes_as_slice(&seed)) {
+        let arr = match seed_array(&cx.bytes_as_slice(&seed)) {
             Ok(arr) => arr,
             Err(msg) => return Err(user_panic(cx, msg)),
         };
