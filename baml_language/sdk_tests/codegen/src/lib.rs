@@ -134,17 +134,7 @@ where
 /// The symbol pool of `root`'s program, as `baml generate` builds it: from
 /// the program's BCU files (`baml_cli::sdk_pool::symbol_pool` is the same
 /// adapter; this crate does not depend on `baml_cli`).
-///
-/// `SDK_TEST_SYMBOL_POOL=hir` builds it from the compiler database instead
-/// (`baml_ide::build_symbol_pool`, the parity oracle), so one binary can
-/// generate both ways and the outputs be compared byte for byte.
 pub fn symbol_pool(db: &ProjectDatabase, root: baml_db::SourceRoot) -> SymbolPool {
-    // A test-driver switch, like `SDKGEN_SKIP_REASONS` in `go.rs`.
-    #[allow(clippy::disallowed_methods)]
-    let use_hir = std::env::var("SDK_TEST_SYMBOL_POOL").as_deref() == Ok("hir");
-    if use_hir {
-        return baml_ide::build_symbol_pool(db, root);
-    }
     let packages = baml_db::lower_program_packages(db, root)
         .unwrap_or_else(|error| panic!("cannot lower the program to BCU files: {error}"));
     let index_of = |target| packages.iter().position(|package| package.root == target);
