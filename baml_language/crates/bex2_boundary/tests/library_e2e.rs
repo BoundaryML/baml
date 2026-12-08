@@ -15,7 +15,10 @@
 //! aarch64 only: elsewhere the runtime cannot switch tasks, every call runs
 //! on the calling thread, and a function that may wait is refused.
 #![cfg(unix)]
-#![cfg_attr(not(target_arch = "aarch64"), allow(dead_code, unused_imports))]
+#![cfg_attr(
+    not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))),
+    allow(dead_code, unused_imports)
+)]
 #![allow(
     clippy::print_stderr,
     clippy::unwrap_used,
@@ -823,7 +826,7 @@ fn lifecycle_shutdown_then_init_again() {
     let gen_after = host.stats()["generation"].as_u64().unwrap();
     assert!(gen_after > gen_before, "{gen_before} then {gen_after}");
     assert_eq!(host.sync("triple", &int_arg(5)), (RETURNED, i64b(15)));
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
     {
         let (st, bytes) = host.sync("late", &int_arg(5));
         assert_eq!((st, bytes), (RETURNED, strb("late 5")));
@@ -1177,7 +1180,7 @@ fn status_exited() {
 
 /// On a target that cannot switch tasks, a function that may wait is
 /// refused, sync and async, instead of crashing.
-#[cfg(not(target_arch = "aarch64"))]
+#[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
 #[test]
 fn functions_that_wait_are_refused_without_task_switching() {
     let h = main_host();
@@ -1362,9 +1365,9 @@ fn two_libraries_and_the_wake_descriptor() {
     };
     // Nothing queued: not readable.
     assert_eq!(unsafe { libc::poll(&raw mut pfd, 1, 0) }, 0);
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
     let (fname, arg, expect) = ("late", 20i64, strb("late 20"));
-    #[cfg(not(target_arch = "aarch64"))]
+    #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
     let (fname, arg, expect) = ("triple", 20i64, i64b(60));
     let c = other.call(fname, &int_arg(arg));
     let n = unsafe { libc::poll(&raw mut pfd, 1, 30_000) };
@@ -1416,7 +1419,7 @@ fn two_libraries_and_the_wake_descriptor() {
 // Async calls, cancel, many calls (aarch64: task switching)
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn async_sleep_through_wake_fd() {
     let h = main_host();
@@ -1426,7 +1429,7 @@ fn async_sleep_through_wake_fd() {
     assert!(t.elapsed() >= Duration::from_millis(50));
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn cancel_sleeping_call() {
     let h = main_host();
@@ -1462,7 +1465,7 @@ fn cancel_sleeping_call() {
 /// A cancel with the only worker busy computing (the scheduler preempts the
 /// computation, so the cancelled call may start before the cancel or not;
 /// `deadline_and_cancel_before_start` makes the before-start path certain).
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn cancel_with_a_busy_worker() {
     let h = Host::load_with(&pack("lib_one_worker", "library.baml"), true, 1, 0);
@@ -1476,7 +1479,7 @@ fn cancel_with_a_busy_worker() {
     h.shutdown();
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn thousand_calls_from_eight_threads() {
     let h = main_host();
@@ -1506,7 +1509,7 @@ fn thousand_calls_from_eight_threads() {
     }
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn call_that_spawns_and_awaits() {
     let h = main_host();
@@ -1514,7 +1517,7 @@ fn call_that_spawns_and_awaits() {
     assert_eq!(h.sync("fanout", &int_arg(20)), (RETURNED, i64b(190)));
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn call_sync_that_sleeps() {
     let h = main_host();
@@ -1527,7 +1530,7 @@ fn call_sync_that_sleeps() {
 
 /// More sync calls computing at once than there are guest workers: the rest
 /// go to the workers.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn sync_calls_beyond_the_guest_pool() {
     let h = Host::load_with(&pack("lib_guests", "library.baml"), true, 4, 0);
@@ -1557,7 +1560,7 @@ fn sync_calls_beyond_the_guest_pool() {
 }
 
 /// A cap on calls in flight: the call over the cap is refused.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn calls_in_flight_cap() {
     let h = Host::load_with(&pack("lib_cap", "library.baml"), true, 2, 8);
@@ -1617,7 +1620,7 @@ fn compute_past_deadline_or_cancel_returns_its_value() {
     );
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn sleeping_call_times_out() {
     let h = main_host();
@@ -1643,7 +1646,7 @@ fn sleeping_call_times_out() {
     assert_eq!(h.wait(c, Duration::from_secs(60)).0, TIMED_OUT);
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn cancel_and_deadline_on_one_call() {
     let h = main_host();
@@ -1690,7 +1693,7 @@ fn finished_calls_leave_no_deadline_entry() {
             == 0)
     );
     assert_eq!(host.stats()["deadlines"], 0, "{}", host.stats());
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
     {
         // An armed deadline is counted until its call ends.
         let c = host.call_t("late", &int_arg(300), 3_600_000);
@@ -1705,7 +1708,7 @@ fn finished_calls_leave_no_deadline_entry() {
 // Host calls: the sync slot, replies, deadlines while waiting
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn host_function_called_once_and_many_times() {
     let h = main_host();
@@ -1739,7 +1742,7 @@ fn host_function_called_once_and_many_times() {
     );
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn host_function_throws_into_baml() {
     let h = main_host();
@@ -1750,7 +1753,7 @@ fn host_function_throws_into_baml() {
     assert_eq!(r, (RETURNED, strb("caught")));
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn sync_call_that_needs_a_host_call() {
     let h = main_host();
@@ -1788,7 +1791,7 @@ fn sync_call_that_needs_a_host_call() {
     assert_eq!(out, i64b(40));
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn host_never_replies_and_the_call_is_cancelled() {
     let h = main_host();
@@ -1812,7 +1815,7 @@ fn host_never_replies_and_the_call_is_cancelled() {
 
 /// `baml_lib_reply_sync` from a thread other than the one that called
 /// `call_sync` waits for the call itself and returns its result.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn reply_sync_from_another_thread() {
     let h = main_host();
@@ -1836,7 +1839,7 @@ fn reply_sync_from_another_thread() {
 /// delivered otherwise), and a sync call whose deadline passes during an
 /// unanswered host call still reports `TimedOut` to its `reply_sync`, after
 /// which nothing is left of it.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn reply_functions_and_sync_deadlines() {
     let h = main_host();
@@ -1901,7 +1904,7 @@ fn reply_functions_and_sync_deadlines() {
 /// A sync call whose deadline passes while two host calls of its tasks are
 /// queued: the late `reply_sync` to the first returns `TimedOut`; the second
 /// is never handed over.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn sync_deadline_drops_queued_host_calls() {
     let h = main_host();
@@ -1922,7 +1925,7 @@ fn sync_deadline_drops_queued_host_calls() {
 
 /// A task that outlives its call: its host call is an event naming the
 /// finished call.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn host_calls_of_a_task_that_outlives_its_call() {
     let h = main_host();
@@ -1959,7 +1962,7 @@ fn host_calls_of_a_task_that_outlives_its_call() {
 /// A host function answered by a host that first makes another sync call
 /// into the library on the same thread (re-entrant sync calls), from many
 /// threads at once, each serving its own call's host calls.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn reentrant_sync_calls_from_many_threads() {
     let h = main_host();
@@ -1999,7 +2002,7 @@ fn reentrant_sync_calls_from_many_threads() {
 
 /// Several threads read events at once: every event reaches exactly one of
 /// them, and a call's host call comes before its FINISHED event.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn events_with_several_readers_and_their_order() {
     let h = Host::load(&pack("lib_readers", "library.baml"), false);
@@ -2073,7 +2076,7 @@ fn events_with_several_readers_and_their_order() {
 /// One worker, busy computing: the scheduler preempts the computation after
 /// its time slice, so the pump starts the next call and it finishes first.
 /// A deadline that passes while a call computes does not end it.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn a_busy_worker_is_preempted_for_the_next_call() {
     let h = Host::load_with(&pack("lib_one_worker_dl", "library.baml"), true, 1, 0);
@@ -2097,7 +2100,10 @@ fn a_busy_worker_is_preempted_for_the_next_call() {
 /// A deadline or a cancel that comes before the call starts ends it with
 /// that status, without running it (each call waits 300 ms on its worker
 /// before it starts, `BAML_LIB_DEBUG_DELAY_START_US`).
-#[cfg(all(target_arch = "aarch64", debug_assertions))]
+#[cfg(all(
+    any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))),
+    debug_assertions
+))]
 #[test]
 fn deadline_and_cancel_before_start() {
     run_child_test(
@@ -2106,7 +2112,7 @@ fn deadline_and_cancel_before_start() {
     );
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 #[ignore = "run by deadline_and_cancel_before_start"]
 fn child_before_start() {
@@ -2139,7 +2145,7 @@ fn dyn_ints(xs: &[i64]) -> Vec<u8> {
     w.bytes()
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn function_values_by_handle() {
     let h = main_host();
@@ -2238,7 +2244,7 @@ fn function_values_by_handle() {
 
 /// Deadlines and cancel reach a call through a function value where it
 /// waits; a host closure returned to the host can be called back.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn function_values_wait_cancel_and_host_closures() {
     let h = main_host();
@@ -2270,7 +2276,7 @@ fn function_values_wait_cancel_and_host_closures() {
 /// has read them: the host may release them as soon as the call function
 /// returns. A released handle is refused when named again, even while
 /// accepted bytes still pin it.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn function_value_target_released_after_call() {
     let h = Host::load_with(&pack("lib_one_worker_fv", "library.baml"), true, 1, 0);
@@ -2313,7 +2319,7 @@ fn function_value_target_released_after_call() {
 }
 
 /// A future crosses as a handle and can be passed back, and released.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn future_handles() {
     let h = main_host();
@@ -2339,7 +2345,7 @@ fn future_handles() {
 
 /// Where calls cannot switch tasks, a call through a function value is
 /// refused (nothing says the value does not wait).
-#[cfg(not(target_arch = "aarch64"))]
+#[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
 #[test]
 fn function_values_are_refused_without_task_switching() {
     let h = main_host();
@@ -2583,7 +2589,7 @@ fn methods_of_generic_classes() {
 
 /// A thrown value typed by a type parameter; a callback whose type mentions
 /// the type parameters; deadline and cancel on a derived id.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn generic_functions_that_wait_throw_and_call_back() {
     let h = generics_host();
@@ -2864,7 +2870,7 @@ fn describe_lists_capabilities_and_the_cancel_token() {
     }
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn a_cancel_token_cancels_the_calls_passed_with_it() {
     let h = main_host();
@@ -3039,7 +3045,7 @@ fn call_option_refusals() {
 /// Shutdown with many async calls in flight (sleeping, computing, queued),
 /// results kept for `take` that nobody took, then init again: nothing of the
 /// old library is left, and the new one works.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shutdown_with_calls_in_flight_and_kept_results() {
     let host = Host::load(&pack("lib_shutdown_many", "library.baml"), true);
@@ -3110,7 +3116,7 @@ fn shutdown_with_calls_in_flight_and_kept_results() {
 
 /// `shutdown` waits for a sync call that computes, ends one that waits with
 /// Cancelled, and `init` works again at once.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shutdown_waits_for_sync_calls() {
     let host = Host::load(&pack("lib_shutdown_wait", "library_other.baml"), false);
@@ -3143,7 +3149,7 @@ fn shutdown_waits_for_sync_calls() {
 }
 
 /// Shutdown while host calls wait, async and sync.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shutdown_with_host_calls_waiting() {
     let host = Host::load(&pack("lib_shutdown_host", "library.baml"), true);
@@ -3178,7 +3184,10 @@ fn shutdown_with_host_calls_waiting() {
 
 /// `cancel` and `host_reply` hold the library while they use its scheduler:
 /// a shutdown on another thread waits for them.
-#[cfg(all(target_arch = "aarch64", debug_assertions))]
+#[cfg(all(
+    any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))),
+    debug_assertions
+))]
 #[test]
 fn cancel_and_reply_race_shutdown() {
     run_child_test(
@@ -3187,7 +3196,7 @@ fn cancel_and_reply_race_shutdown() {
     );
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 #[ignore = "run by cancel_and_reply_race_shutdown"]
 fn child_shutdown_races() {
