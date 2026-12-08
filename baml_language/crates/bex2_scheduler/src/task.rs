@@ -20,7 +20,8 @@ use std::{
 };
 
 use bex2_abi::{
-    AnchorSegment, STACK_MAP_VALUE, VALUE_SIZE, WORD_SIZE, value_from_parts, value_to_parts,
+    AnchorSegment, OSWorker, STACK_MAP_VALUE, VALUE_SIZE, WORD_SIZE, value_from_parts,
+    value_to_parts,
 };
 use bex2_heap::{RootVisitor, StackMaps};
 use bex2_heap_types::Value;
@@ -878,6 +879,13 @@ pub struct BexTask {
     pub slab_index: u32,
     /// Set to `true` when an external BEP-092 async waker wakes this task.
     pub io_notified: AtomicBool,
+    /// One word of data for the embedder (the program hosting the runtime).
+    /// The runtime never interprets it: it is zero for a root task and for a
+    /// freshly allocated slot, and a spawned task starts with its parent's
+    /// value, so the embedder can tell which piece of its work a task (or any
+    /// task it spawned, transitively) belongs to. See
+    /// [`BexTask::embedder_data`] and [`task_embedder_data`].
+    pub embedder_data: AtomicU64,
     /// `true` once `enter_task` has run at least once (for cancel-before-start semantics).
     pub has_started: bool,
     /// `true` iff `self.sp` currently points to a valid `SwitchFrame` (task is NOT on CPU).
@@ -984,6 +992,7 @@ impl BexTask {
             state_and_gen: AtomicU64::new(pack_state_gen(TASK_FREE, 1)),
             slab_index,
             io_notified: AtomicBool::new(false),
+            embedder_data: AtomicU64::new(0),
             has_started: false,
             has_switch_frame: false,
             is_root: false,
@@ -1024,6 +1033,29 @@ impl BexTask {
     #[inline]
     pub fn generation(&self, order: Ordering) -> u32 {
         self.state_and_gen(order).1
+    }
+
+    /// This task's embedder data (see [`BexTask::embedder_data`] the field).
+    #[inline]
+    pub fn embedder_data(&self) -> u64 {
+        self.embedder_data.load(Ordering::Acquire)
+    }
+
+    /// Sets this task's embedder data; tasks it spawns from now on start
+    /// with `value`.
+    #[inline]
+    pub fn set_embedder_data(&self, value: u64) {
+        self.embedder_data.store(value, Ordering::Release);
+    }
+
+    /// Gives a freshly allocated child its parent's embedder data (no-op for
+    /// a null parent).
+    #[inline]
+    pub(crate) fn inherit_embedder_data(&self, parent: *const BexTask) {
+        if !parent.is_null() {
+            // SAFETY: `parent` is a live slab slot (the spawning task).
+            self.set_embedder_data(unsafe { (*parent).embedder_data() });
+        }
     }
 
     /// Updates only the lifecycle state bits while preserving the current generation.
@@ -1284,6 +1316,7 @@ impl BexTaskSlab {
             let (_, prev_gen) = (*task_ptr).state_and_gen(Ordering::Relaxed);
             let next_gen = prev_gen.wrapping_add(1).max(1);
             (*task_ptr).cancel.activate(next_gen);
+            (*task_ptr).embedder_data.store(0, Ordering::Relaxed);
             // Release publishes fresh `TASK_RUNNABLE` state and `next_gen`.
             (*task_ptr)
                 .state_and_gen
@@ -1684,3 +1717,31 @@ unsafe fn walk_compiled_segment(
 }
 
 const _: () = assert!(VALUE_SIZE == 16);
+
+/// The embedder data of the task running on `worker` ([`BexTask::embedder_data`]),
+/// or `None` when no task runs there (a worker outside a task).
+///
+/// # Safety
+/// `worker` is a live `OSWorker` owned by the calling thread.
+pub unsafe fn task_embedder_data(worker: *const OSWorker) -> Option<u64> {
+    // SAFETY: caller guarantees `worker` is live.
+    let task = unsafe { &*worker }.ext.current_task.cast::<BexTask>();
+    // SAFETY: the running task's slot is live.
+    (!task.is_null()).then(|| unsafe { (*task).embedder_data() })
+}
+
+/// Sets the embedder data of the task running on `worker`; tasks it spawns
+/// from now on start with `value`. Returns false when no task runs there.
+///
+/// # Safety
+/// `worker` is a live `OSWorker` owned by the calling thread.
+pub unsafe fn set_task_embedder_data(worker: *const OSWorker, value: u64) -> bool {
+    // SAFETY: caller guarantees `worker` is live.
+    let task = unsafe { &*worker }.ext.current_task.cast::<BexTask>();
+    if task.is_null() {
+        return false;
+    }
+    // SAFETY: the running task's slot is live.
+    unsafe { (*task).set_embedder_data(value) };
+    true
+}
