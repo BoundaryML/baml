@@ -10,9 +10,12 @@
 //!   (`native_runtime.py`). It is generated into the package rather than
 //!   shipped as a package of its own, so an SDK needs nothing beyond the
 //!   standard library and pydantic, and runtime and codecs cannot drift.
-//! - `_baml_codecs.py`: one encoder and one decoder per class and enum the
-//!   supported functions reach, a self-describing encoder per union, and an
-//!   argument encoder and result decoder per function.
+//! - `_baml_codecs.py`: one encoder and one decoder per distinct type the
+//!   supported functions reach (classes, enums, containers, unions as
+//!   written), a self-describing encoder per union, and writers per
+//!   function type. Functions name their parameters' and result's codecs;
+//!   generic functions compose them at run time. Every name comes from the
+//!   BAML names (see `Names`).
 //! - a body for each function the library can run, in place of today's
 //!   `_define_function(...)` line. Functions it cannot run (LLM functions,
 //!   streams, methods, handle types) keep that line, which the native
@@ -57,10 +60,177 @@ pub(crate) struct NativeCtx {
     enum_index: HashMap<Name, usize>,
     /// FQN of every function and method → whether it is the project's own.
     local: HashMap<String, bool>,
-    /// The per-type codecs the generated module defines beyond classes and
-    /// unions: their names by type key, and those still to be written.
+    /// Every function type a supported function takes or returns whole,
+    /// and every site of it (describe name, parameter index or `None` for
+    /// the result).
+    fn_specs: Vec<NFn>,
+    fn_sites: Vec<Vec<(String, Option<usize>)>>,
+    /// What the generated module calls each class, enum, handle class,
+    /// union and function type.
+    names: Names,
+    /// The per-type codecs the generated module defines beyond classes,
+    /// handles and unions: their names by type, and those still to be
+    /// written. Also every module-level name taken so far.
     codecs: RefCell<TypeCodecs>,
 }
+
+/// Readable names, from the BAML names. A class `Person` of the project is
+/// `Person` (the host class), `Person_tag` (its self-describing prefix),
+/// `e_Person` / `d_Person` (its codecs) and `Person_fields`; an instance of
+/// a generic class adds its arguments (`Box_int`); an enum `Color` is
+/// `Color`, `Color_bytes`, `Color_variants`, `Color_tag`; a union encoder
+/// names its members (`e_union_int_string`), a function type its signature
+/// (`fn_int_to_string`). The conflict rule: a class, enum or handle class
+/// of another package, or whose short name another one shares, takes its
+/// qualified name (`baml_errors_HostCallable`); a name that would take one
+/// already given (a fixed name of the module, a Python keyword or builtin,
+/// an earlier item) moves to the next candidate, the qualified name, and a
+/// number is appended only when no name is left.
+#[derive(Default)]
+struct Names {
+    /// Per class of the plan (an instance of a generic class included).
+    class: Vec<String>,
+    /// Per class of the plan: the unparametrized class an instance of a
+    /// generic class is checked against (`Box` for `Box_int`).
+    open: Vec<Option<String>>,
+    enums: Vec<String>,
+    handle: Vec<String>,
+    /// Per union of the plan: its self-describing encoder.
+    union: Vec<String>,
+    /// Per function type: the base of its `FnSpec` and writers.
+    func: Vec<String>,
+}
+
+/// The names one class, enum, handle class or function type defines, `@`
+/// standing for its base.
+const CLASS_KINDS: &[&str] = &["@", "@_tag", "e_@", "d_@", "@_fields"];
+const ENUM_KINDS: &[&str] = &["@", "@_bytes", "@_variants", "@_tag"];
+const HANDLE_KINDS: &[&str] = &["@", "@_tag", "e_@", "d_@"];
+const FN_KINDS: &[&str] = &["@", "@_result", "@_throws", "@_args"];
+
+/// Python keywords and the builtins: neither a module-level name nor a
+/// temporary takes one.
+const PY_KEYWORDS_AND_BUILTINS: &[&str] = &[
+    "False",
+    "None",
+    "True",
+    "and",
+    "as",
+    "assert",
+    "async",
+    "await",
+    "break",
+    "class",
+    "continue",
+    "def",
+    "del",
+    "elif",
+    "else",
+    "except",
+    "finally",
+    "for",
+    "from",
+    "global",
+    "if",
+    "import",
+    "in",
+    "is",
+    "lambda",
+    "nonlocal",
+    "not",
+    "or",
+    "pass",
+    "raise",
+    "return",
+    "try",
+    "while",
+    "with",
+    "yield",
+    "match",
+    "case",
+    "type",
+    "abs",
+    "all",
+    "any",
+    "ascii",
+    "bin",
+    "bool",
+    "bytearray",
+    "bytes",
+    "callable",
+    "chr",
+    "classmethod",
+    "compile",
+    "complex",
+    "delattr",
+    "dict",
+    "dir",
+    "divmod",
+    "enumerate",
+    "eval",
+    "exec",
+    "filter",
+    "float",
+    "format",
+    "frozenset",
+    "getattr",
+    "globals",
+    "hasattr",
+    "hash",
+    "help",
+    "hex",
+    "id",
+    "input",
+    "int",
+    "isinstance",
+    "issubclass",
+    "iter",
+    "len",
+    "list",
+    "locals",
+    "map",
+    "max",
+    "memoryview",
+    "min",
+    "next",
+    "object",
+    "oct",
+    "open",
+    "ord",
+    "pow",
+    "print",
+    "property",
+    "range",
+    "repr",
+    "reversed",
+    "round",
+    "set",
+    "setattr",
+    "slice",
+    "sorted",
+    "staticmethod",
+    "str",
+    "sum",
+    "super",
+    "tuple",
+    "vars",
+    "zip",
+    "Exception",
+    "BaseException",
+    "TypeError",
+    "ValueError",
+    "UnicodeError",
+    "AttributeError",
+    "KeyError",
+    "IndexError",
+    "OverflowError",
+];
+
+/// The fixed parameters and locals of the generated codecs: a temporary
+/// never takes one.
+const CODEC_LOCALS: &[&str] = &[
+    "_", "v", "w", "b", "p", "q", "n", "i", "o", "e", "xs", "first", "start", "mark", "v_", "v__",
+];
 
 /// One generated codec per distinct type: every function's parameters and
 /// result name these, and so does each union decoder inside a class.
@@ -147,6 +317,7 @@ const CODECS_MODULE_NAMES: &[&str] = &[
     "_bind_classes",
     "SITES",
     "SHAPES",
+    "_SDK_PACKAGE",
 ];
 
 impl NativeCtx {
@@ -171,6 +342,32 @@ impl NativeCtx {
                 functions.push((fqn.clone(), f.describe_name.clone(), f.params.len()));
             }
         }
+        // Every function type a supported function takes or returns whole,
+        // with every site of it: the runtime binds it to the describe type
+        // at the first site the library exports, where union members are in
+        // the order the library indexes them (a key sorts them).
+        let mut fn_specs: Vec<NFn> = Vec::new();
+        let mut fn_sites: Vec<Vec<(String, Option<usize>)>> = Vec::new();
+        for (fqn, dname, _) in &functions {
+            let f = plan.function(fqn).expect("supported");
+            let positions = f
+                .params
+                .iter()
+                .enumerate()
+                .map(|(i, (_, t))| (Some(i), t))
+                .chain([(None, &f.ret)]);
+            for (pos, t) in positions {
+                if let NTy::Function(sig) = t {
+                    match fn_specs.iter().position(|s| s == &**sig) {
+                        Some(k) => fn_sites[k].push((dname.clone(), pos)),
+                        None => {
+                            fn_specs.push((**sig).clone());
+                            fn_sites.push(vec![(dname.clone(), pos)]);
+                        }
+                    }
+                }
+            }
+        }
         let class_index = plan
             .classes
             .iter()
@@ -183,22 +380,29 @@ impl NativeCtx {
             .enumerate()
             .map(|(i, e)| (e.name.clone(), i))
             .collect();
-        let ctx = Self {
+        let mut ctx = Self {
             plan,
             function_index,
             functions,
             class_index,
             enum_index,
             local,
+            fn_specs,
+            fn_sites,
+            names: Names::default(),
             codecs: RefCell::new(TypeCodecs {
                 taken: CODECS_MODULE_NAMES
                     .iter()
+                    .chain(PY_KEYWORDS_AND_BUILTINS)
                     .map(|n| (*n).to_string())
                     .collect(),
                 ..TypeCodecs::default()
             }),
         };
-        // Every type at a function boundary, named once, in function order.
+        ctx.name_items();
+        // Every type at a function boundary, named once, in function order;
+        // then every union a decoder meets, so that every module-level name
+        // is given before a temporary is.
         for (fqn, _, _) in &ctx.functions {
             let f = ctx.plan.function(fqn).expect("supported").clone();
             for (_, t) in &f.params {
@@ -206,7 +410,159 @@ impl NativeCtx {
             }
             ctx.dec_of(&ctx.plan.returns[fqn]);
         }
+        let shapes: Vec<DTy> = ctx
+            .plan
+            .returns
+            .values()
+            .chain(ctx.plan.class_fields.iter().flatten())
+            .cloned()
+            .collect();
+        for d in &shapes {
+            ctx.name_unions(d);
+        }
         ctx
+    }
+
+    /// Names each class, enum, handle class, union and function type (see
+    /// `Names`), in that order: the earlier kinds get the plainer names.
+    fn name_items(&mut self) {
+        let plan = &self.plan;
+        let mut short: HashMap<String, HashSet<&Name>> = HashMap::new();
+        for n in plan
+            .classes
+            .iter()
+            .map(|c| &c.name)
+            .chain(plan.enums.iter().map(|e| &e.name))
+            .chain(&plan.handles)
+        {
+            short.entry(n.name().to_string()).or_default().insert(n);
+        }
+        // The short name of the project's own item no other item shares,
+        // else the qualified one, else the one with its package.
+        let candidates = |n: &Name| -> Vec<String> {
+            let mut c = Vec::new();
+            if n.is_local() && short[&n.name().to_string()].len() == 1 {
+                c.push(ident_part(n.name()));
+            }
+            for q in [describe_name(n), n.render_dotted(false)] {
+                let q = ident_part(&q);
+                if !c.contains(&q) {
+                    c.push(q);
+                }
+            }
+            c
+        };
+        let mut names = Names {
+            class: vec![String::new(); plan.classes.len()],
+            open: vec![None; plan.classes.len()],
+            ..Names::default()
+        };
+        let mut taken = std::mem::take(&mut self.codecs.borrow_mut().taken);
+        for (i, c) in plan.classes.iter().enumerate() {
+            if c.args.is_empty() {
+                names.class[i] = take(&mut taken, &candidates(&c.name), CLASS_KINDS);
+            }
+        }
+        names.enums = plan
+            .enums
+            .iter()
+            .map(|e| take(&mut taken, &candidates(&e.name), ENUM_KINDS))
+            .collect();
+        names.handle = plan
+            .handles
+            .iter()
+            .map(|h| take(&mut taken, &candidates(h), HANDLE_KINDS))
+            .collect();
+        // A generic class: its unparametrized class, then each instance,
+        // named by its arguments.
+        let mut opens: HashMap<&Name, String> = HashMap::new();
+        for (i, c) in plan.classes.iter().enumerate() {
+            if !c.args.is_empty() {
+                let open = opens
+                    .entry(&c.name)
+                    .or_insert_with(|| take(&mut taken, &candidates(&c.name), &["@"]))
+                    .clone();
+                names.open[i] = Some(open);
+            }
+        }
+        for (i, c) in plan.classes.iter().enumerate() {
+            if let Some(open) = names.open[i].clone() {
+                let args: Vec<String> = c
+                    .args
+                    .iter()
+                    .map(|a| names.ty_ident(plan, &self.class_index, &self.enum_index, a))
+                    .collect();
+                let base = format!("{open}_{}", args.join("_"));
+                names.class[i] = take(&mut taken, &[base], CLASS_KINDS);
+            }
+        }
+        names.union = (0..plan.unions.len())
+            .map(|i| {
+                let base = format!(
+                    "e_{}",
+                    names.ty_ident(plan, &self.class_index, &self.enum_index, &NTy::Union(i))
+                );
+                take(&mut taken, &[base], &["@"])
+            })
+            .collect();
+        names.func = self
+            .fn_specs
+            .iter()
+            .map(|sig| {
+                let id = |t: &NTy| names.ty_ident(plan, &self.class_index, &self.enum_index, t);
+                let base = names.ty_ident(
+                    plan,
+                    &self.class_index,
+                    &self.enum_index,
+                    &NTy::Function(Box::new(sig.clone())),
+                );
+                // Two function types with one signature differ in what
+                // they throw, or in their parameters' names.
+                let throws = match &sig.throws {
+                    NThrows::Undeclared => None,
+                    NThrows::Never => Some("throws_never".to_string()),
+                    NThrows::Ty(t) => Some(format!("throws_{}", id(t))),
+                };
+                let named: Vec<String> = sig
+                    .params
+                    .iter()
+                    .filter_map(|(n, _)| n.as_deref().map(ident_part))
+                    .collect();
+                let named = (!named.is_empty()).then(|| format!("named_{}", named.join("_")));
+                let mut cands = vec![base.clone()];
+                cands.extend(throws.iter().map(|t| format!("{base}_{t}")));
+                cands.extend(named.iter().map(|n| format!("{base}_{n}")));
+                if let (Some(t), Some(n)) = (&throws, &named) {
+                    cands.push(format!("{base}_{t}_{n}"));
+                }
+                take(&mut taken, &cands, FN_KINDS)
+            })
+            .collect();
+        self.names = names;
+        self.codecs.borrow_mut().taken = taken;
+    }
+
+    /// Registers the decoder of every union in `d`.
+    fn name_unions(&self, d: &DTy) {
+        match d {
+            DTy::Leaf(_) => {}
+            DTy::Opt(t) | DTy::List(t) => self.name_unions(t),
+            DTy::Map(k, v) => {
+                self.name_unions(k);
+                self.name_unions(v);
+            }
+            DTy::Tuple(items) => {
+                for t in items {
+                    self.name_unions(t);
+                }
+            }
+            DTy::Union { members, .. } => {
+                self.dec_of(d);
+                for t in members {
+                    self.name_unions(t);
+                }
+            }
+        }
     }
 
     /// The generated module's encoder of type `t` (typed form).
@@ -218,12 +574,13 @@ impl NativeCtx {
             NTy::String => "e_str".into(),
             NTy::Bytes => "e_bytes".into(),
             NTy::Any => "e_any".into(),
-            NTy::Class(n, a) => format!("e_c{}", self.class_index[&(n.clone(), a.clone())]),
-            NTy::Union(i) => format!("s_u{i}"),
+            NTy::Class(n, a) => format!("e_{}", self.class_name(n, a)),
+            NTy::Handle(n) => format!("e_{}", self.handle_name(n)),
+            NTy::Union(i) => self.names.union[*i].clone(),
             _ => self.codec_name(
                 "e_",
                 format!("{t:?}"),
-                &t.key(&self.plan),
+                &self.ty_ident(t),
                 Codec::Enc(t.clone()),
             ),
         }
@@ -240,10 +597,76 @@ impl NativeCtx {
             DTy::Leaf(NTy::Bigint | NTy::BigintLit(_)) => "d_bigint".into(),
             DTy::Leaf(NTy::Null) => "d_null".into(),
             DTy::Leaf(NTy::Any) => "d_any".into(),
-            DTy::Leaf(NTy::Class(n, a)) => {
-                format!("d_c{}", self.class_index[&(n.clone(), a.clone())])
-            }
-            _ => self.codec_name("d_", dident(d), &dkey(&self.plan, d), Codec::Dec(d.clone())),
+            DTy::Leaf(NTy::Class(n, a)) => format!("d_{}", self.class_name(n, a)),
+            DTy::Leaf(NTy::Handle(n)) => format!("d_{}", self.handle_name(n)),
+            _ => self.codec_name("d_", dident(d), &self.dty_ident(d), Codec::Dec(d.clone())),
+        }
+    }
+
+    /// The host class binding of class `n` with arguments `a`.
+    fn class_name(&self, n: &Name, a: &[NTy]) -> &str {
+        &self.names.class[self.class_index[&(n.clone(), a.to_vec())]]
+    }
+
+    fn enum_name(&self, n: &Name) -> &str {
+        &self.names.enums[self.enum_index[n]]
+    }
+
+    fn handle_name(&self, n: &Name) -> &str {
+        let i = self
+            .plan
+            .handles
+            .iter()
+            .position(|h| h == n)
+            .expect("a handle class of the plan");
+        &self.names.handle[i]
+    }
+
+    /// The function type `sig`'s base name.
+    fn fn_name(&self, sig: &NFn) -> &str {
+        let k = self
+            .fn_specs
+            .iter()
+            .position(|s| s == sig)
+            .expect("a function type of the plan");
+        &self.names.func[k]
+    }
+
+    /// Type `t` as identifier characters, from the BAML names in it.
+    fn ty_ident(&self, t: &NTy) -> String {
+        match t {
+            NTy::Function(sig) if self.fn_specs.contains(sig) => self.fn_name(sig).to_string(),
+            _ => self
+                .names
+                .ty_ident(&self.plan, &self.class_index, &self.enum_index, t),
+        }
+    }
+
+    fn dty_ident(&self, d: &DTy) -> String {
+        match d {
+            DTy::Leaf(t) => self.ty_ident(t),
+            DTy::Opt(t) => format!("opt_{}", self.dty_ident(t)),
+            DTy::List(t) => format!("list_{}", self.dty_ident(t)),
+            DTy::Map(k, v) => format!("map_{}_{}", self.dty_ident(k), self.dty_ident(v)),
+            DTy::Tuple(items) => format!(
+                "tuple_{}",
+                items
+                    .iter()
+                    .map(|t| self.dty_ident(t))
+                    .collect::<Vec<_>>()
+                    .join("_")
+            ),
+            DTy::Union {
+                nullable, members, ..
+            } => format!(
+                "{}union_{}",
+                if *nullable { "opt_" } else { "" },
+                members
+                    .iter()
+                    .map(|t| self.dty_ident(t))
+                    .collect::<Vec<_>>()
+                    .join("_")
+            ),
         }
     }
 
@@ -252,22 +675,19 @@ impl NativeCtx {
     /// `readable` gives the name.
     fn codec_name(&self, prefix: &str, identity: String, readable: &str, what: Codec) -> String {
         let enc = prefix == "e_";
-        let key = identity;
         let mut c = self.codecs.borrow_mut();
-        if let Some(n) = c.names.get(&(enc, key.clone())) {
+        if let Some(n) = c.names.get(&(enc, identity.clone())) {
             return n.clone();
         }
-        let base = format!("{prefix}{}", type_ident(readable));
-        let mut name = base.clone();
-        let mut k = 2;
-        while c.taken.contains(&name) {
-            name = format!("{base}_{k}");
-            k += 1;
-        }
-        c.taken.insert(name.clone());
-        c.names.insert((enc, key), name.clone());
+        let name = take(&mut c.taken, &[format!("{prefix}{readable}")], &["@"]);
+        c.names.insert((enc, identity), name.clone());
         c.pending.push((name.clone(), what));
         name
+    }
+
+    /// Whether `n` is a module-level name of the generated module.
+    fn is_global(&self, n: &str) -> bool {
+        self.codecs.borrow().taken.contains(n)
     }
 
     fn take_pending(&self) -> Option<(String, Codec)> {
@@ -647,45 +1067,50 @@ pub(crate) fn render_codecs(
     let _ = names;
 
     // Host classes and enums, bound when the library loads.
-    let mut binds = String::new();
+    let nm = &ctx.names;
+    let mut opens: Vec<&str> = Vec::new();
     for (i, c) in plan.classes.iter().enumerate() {
-        writeln!(out, "C{i} = None  # {}", c.name).unwrap();
-        if !c.args.is_empty() {
-            writeln!(out, "O{i} = None").unwrap();
+        let me = &nm.class[i];
+        writeln!(out, "{me} = None  # {}\n{me}_tag = None", c.name).unwrap();
+        if let Some(open) = &nm.open[i]
+            && !opens.contains(&open.as_str())
+        {
+            opens.push(open);
+            writeln!(out, "{open} = None").unwrap();
         }
     }
     for (i, e) in plan.enums.iter().enumerate() {
-        writeln!(out, "E{i} = None  # {}", e.name).unwrap();
-        writeln!(out, "E{i}_B = {{}}\nE{i}_V = ()\nP_e{i} = None").unwrap();
-    }
-    for i in 0..plan.classes.len() {
-        writeln!(out, "P_c{i} = None").unwrap();
+        let me = &nm.enums[i];
+        writeln!(
+            out,
+            "{me} = None  # {}\n{me}_bytes = {{}}\n{me}_variants = ()\n{me}_tag = None",
+            e.name
+        )
+        .unwrap();
     }
     for (i, h) in plan.handles.iter().enumerate() {
-        writeln!(out, "H{i} = None  # {h}\nP_h{i} = None").unwrap();
+        let me = &nm.handle[i];
+        writeln!(out, "{me} = None  # {h}\n{me}_tag = None").unwrap();
     }
     out.push_str("SD_CLASS = {}\nSD_ENUM = {}\n\n");
 
     // _bind_classes
     out.push_str("def _bind_classes(st, by_name):\n");
     let mut globals: Vec<String> = Vec::new();
-    for i in 0..plan.classes.len() {
-        globals.push(format!("C{i}"));
-        globals.push(format!("P_c{i}"));
-        if !plan.classes[i].args.is_empty() {
-            globals.push(format!("O{i}"));
-        }
+    for me in &nm.class {
+        globals.extend([me.clone(), format!("{me}_tag")]);
     }
-    for i in 0..plan.enums.len() {
+    globals.extend(opens.iter().map(|o| (*o).to_string()));
+    for me in &nm.enums {
         globals.extend([
-            format!("E{i}"),
-            format!("E{i}_B"),
-            format!("E{i}_V"),
-            format!("P_e{i}"),
+            me.clone(),
+            format!("{me}_bytes"),
+            format!("{me}_variants"),
+            format!("{me}_tag"),
         ]);
     }
-    for i in 0..plan.handles.len() {
-        globals.extend([format!("H{i}"), format!("P_h{i}")]);
+    for me in &nm.handle {
+        globals.extend([me.clone(), format!("{me}_tag")]);
     }
     for chunk in globals.chunks(8) {
         writeln!(out, "    global {}", chunk.join(", ")).unwrap();
@@ -695,9 +1120,10 @@ pub(crate) fn render_codecs(
         let Some((leaf, pc)) = classes.get(&c.name) else {
             continue;
         };
+        let me = &nm.class[i];
         writeln!(
             out,
-            "    C{i} = getattr(m({}), {})",
+            "    {me} = getattr(m({}), {})",
             module_path_expression(leaf),
             py_string(&pc.py_name)
         )
@@ -715,29 +1141,29 @@ pub(crate) fn render_codecs(
         if c.args.is_empty() {
             writeln!(
                 out,
-                "    if t is not None:\n        P_c{i} = b\"\\x0a\" + _U32p(t)\n        SD_CLASS[C{i}] = (P_c{i}, e_c{i})\n        st.class_dec[t] = d_c{i}\n        st.class_qn[C{i}] = {}",
+                "    if t is not None:\n        {me}_tag = b\"\\x0a\" + _U32p(t)\n        SD_CLASS[{me}] = ({me}_tag, e_{me})\n        st.class_dec[t] = d_{me}\n        st.class_qn[{me}] = {}",
                 py_string(&describe_name(&c.name))
             )
             .unwrap();
         }
-        let _ = &mut binds;
     }
     for (i, e) in plan.enums.iter().enumerate() {
         let Some((leaf, pe)) = enums.get(&e.name) else {
             continue;
         };
+        let me = &nm.enums[i];
         writeln!(
             out,
-            "    E{i} = getattr(m({}), {})",
+            "    {me} = getattr(m({}), {})",
             module_path_expression(leaf),
             py_string(&pe.py_name)
         )
         .unwrap();
         // Variants in declaration order: the generated enum lists them so.
-        writeln!(out, "    E{i}_V = tuple(E{i})").unwrap();
+        writeln!(out, "    {me}_variants = tuple({me})").unwrap();
         writeln!(
             out,
-            "    E{i}_B = {{v: _U32p(k) for k, v in enumerate(E{i}_V)}}"
+            "    {me}_bytes = {{v: _U32p(k) for k, v in enumerate({me}_variants)}}"
         )
         .unwrap();
         let variants: Vec<String> = e.variants.iter().map(|v| py_string(v)).collect();
@@ -750,14 +1176,14 @@ pub(crate) fn render_codecs(
         .unwrap();
         writeln!(
             out,
-            "    if t is not None:\n        P_e{i} = b\"\\x0b\" + _U32p(t)\n        SD_ENUM[E{i}] = (P_e{i}, E{i}_B)\n        st.enum_vals[t] = E{i}_V"
+            "    if t is not None:\n        {me}_tag = b\"\\x0b\" + _U32p(t)\n        SD_ENUM[{me}] = ({me}_tag, {me}_bytes)\n        st.enum_vals[t] = {me}_variants"
         )
         .unwrap();
         // Variants that differ: typed positions are disabled, but a value
         // through `unknown` still crosses, by its variant name.
         writeln!(
             out,
-            "    else:\n        sd = st.enum_by_variant_name(by_name, {}, E{i}_V, ({}))\n        if sd is not None:\n            SD_ENUM[E{i}] = sd",
+            "    else:\n        sd = st.enum_by_variant_name(by_name, {}, {me}_variants, ({}))\n        if sd is not None:\n            SD_ENUM[{me}] = sd",
             py_string(&describe_name(&e.name)),
             py_tuple_items(variants.iter().cloned())
         )
@@ -767,9 +1193,10 @@ pub(crate) fn render_codecs(
         let Some((leaf, pc)) = classes.get(h) else {
             continue;
         };
+        let me = &nm.handle[i];
         writeln!(
             out,
-            "    H{i} = getattr(m({}), {})",
+            "    {me} = getattr(m({}), {})",
             module_path_expression(leaf),
             py_string(&pc.py_name)
         )
@@ -779,7 +1206,7 @@ pub(crate) fn render_codecs(
         // handle; decoded by type id like any class.
         writeln!(
             out,
-            "    t = by_name.get({})\n    if t is not None and t.get(\"kind\") == \"opaque\":\n        P_h{i} = b\"\\x0a\" + _U32p(t[\"id\"])\n        SD_CLASS[H{i}] = (P_h{i}, e_h{i})\n        st.class_dec[t[\"id\"]] = d_h{i}",
+            "    t = by_name.get({})\n    if t is not None and t.get(\"kind\") == \"opaque\":\n        {me}_tag = b\"\\x0a\" + _U32p(t[\"id\"])\n        SD_CLASS[{me}] = ({me}_tag, e_{me})\n        st.class_dec[t[\"id\"]] = d_{me}",
             py_string(&describe_name(h))
         )
         .unwrap();
@@ -788,18 +1215,22 @@ pub(crate) fn render_codecs(
     // (`GenericBox[int]`), as today's back end returns it; bound after the
     // classes, enums and handles its arguments name.
     for (i, c) in plan.classes.iter().enumerate() {
-        if c.args.is_empty() || !classes.contains_key(&c.name) {
+        let Some(open) = &nm.open[i] else {
+            continue;
+        };
+        if !classes.contains_key(&c.name) {
             continue;
         }
+        let me = &nm.class[i];
         // The unparametrized class: an instance of any parametrization of it
         // (`Wrapper[List[int]]` for `Wrapper[list[int]]`) is accepted, its
         // fields checked against the arguments.
-        writeln!(out, "    O{i} = C{i}").unwrap();
-        let args: Option<Vec<String>> = c.args.iter().map(|a| py_type_expr(plan, a)).collect();
+        writeln!(out, "    {open} = {me}").unwrap();
+        let args: Option<Vec<String>> = c.args.iter().map(|a| py_type_expr(ctx, a)).collect();
         if let Some(args) = args {
             writeln!(
                 out,
-                "    try:\n        C{i} = C{i}[{}]\n    except TypeError:\n        pass",
+                "    try:\n        {me} = {me}[{}]\n    except TypeError:\n        pass",
                 args.join(", ")
             )
             .unwrap();
@@ -807,41 +1238,12 @@ pub(crate) fn render_codecs(
     }
     out.push_str("    return None\n\n");
 
-    // Every function type a supported function takes or returns whole, with
-    // every site of it (describe name, parameter index or -1 for the result):
-    // the runtime binds it to the describe type at the first site the
-    // library exports, where union members are in the order the library
-    // indexes them (a key sorts them).
-    let mut fn_specs: Vec<NFn> = Vec::new();
-    let mut fn_sites: Vec<Vec<(String, Option<usize>)>> = Vec::new();
-    for (fqn, dname, _) in &ctx.functions {
-        let f = plan.function(fqn).expect("supported");
-        let positions = f
-            .params
-            .iter()
-            .enumerate()
-            .map(|(i, (_, t))| (Some(i), t))
-            .chain([(None, &f.ret)]);
-        for (pos, t) in positions {
-            if let NTy::Function(sig) = t {
-                match fn_specs.iter().position(|s| s == &**sig) {
-                    Some(k) => fn_sites[k].push((dname.clone(), pos)),
-                    None => {
-                        fn_specs.push((**sig).clone());
-                        fn_sites.push(vec![(dname.clone(), pos)]);
-                    }
-                }
-            }
-        }
-    }
-
     let mut g = Gen {
         ctx,
         classes: &classes,
         out: String::new(),
-        n: 0,
-        fn_specs: &fn_specs,
-        fn_sites: &fn_sites,
+        locals: HashSet::new(),
+        owned: HashSet::new(),
     };
 
     // Class codecs.
@@ -849,10 +1251,10 @@ pub(crate) fn render_codecs(
         g.class_codec(i, c);
     }
     // Opaque classes: the handle, in the typed form.
-    for i in 0..plan.handles.len() {
+    for me in &ctx.names.handle {
         writeln!(
             g.out,
-            "def e_h{i}(v, w):\n    w += _U64p(handle_of(v, H{i}))\n\ndef d_h{i}(b, p):\n    return handle_obj(H{i}, _U64u(b, p)[0]), p + 8\n"
+            "def e_{me}(v, w):\n    w += _U64p(handle_of(v, {me}))\n\ndef d_{me}(b, p):\n    return handle_obj({me}, _U64u(b, p)[0]), p + 8\n"
         )
         .unwrap();
     }
@@ -862,7 +1264,7 @@ pub(crate) fn render_codecs(
     }
     // Function types: how a host function's result and thrown value are
     // written, and a function value's arguments.
-    for (k, sig) in fn_specs.iter().enumerate() {
+    for (k, sig) in ctx.fn_specs.iter().enumerate() {
         g.fn_spec(k, sig);
     }
 
@@ -946,12 +1348,11 @@ fn dident(d: &DTy) -> String {
     }
 }
 
-/// A type key as identifier characters (`list(class:Person)` →
-/// `list_Person`).
-fn type_ident(key: &str) -> String {
-    let key = key.replace("class:", "").replace("enum:", "");
+/// `x` as identifier characters: ASCII letters, digits and single
+/// underscores (`baml.errors.HostCallable` → `baml_errors_HostCallable`).
+fn ident_part(x: &str) -> String {
     let mut out = String::new();
-    for ch in key.chars() {
+    for ch in x.chars() {
         if ch.is_ascii_alphanumeric() {
             out.push(ch);
         } else if !out.is_empty() && !out.ends_with('_') {
@@ -967,24 +1368,102 @@ fn type_ident(key: &str) -> String {
     out
 }
 
-#[allow(dead_code)]
-fn collect_occurrences(d: &DTy, out: &mut BTreeMap<usize, Vec<DTy>>) {
-    match d {
-        DTy::Leaf(_) => {}
-        DTy::Opt(t) | DTy::List(t) => collect_occurrences(t, out),
-        DTy::Map(k, v) => {
-            collect_occurrences(k, out);
-            collect_occurrences(v, out);
-        }
-        DTy::Tuple(items) => {
-            for t in items {
-                collect_occurrences(t, out);
+/// The first base of `candidates` none of whose names (`kinds`, `@` for
+/// the base) is taken, else the last candidate with the first number that
+/// frees them all; its names are then taken.
+fn take(taken: &mut HashSet<String>, candidates: &[String], kinds: &[&str]) -> String {
+    let make = |base: &str| -> Vec<String> { kinds.iter().map(|k| k.replace('@', base)).collect() };
+    let free = |base: &str, taken: &HashSet<String>| make(base).iter().all(|n| !taken.contains(n));
+    let last = candidates.last().expect("a candidate");
+    let base = candidates
+        .iter()
+        .find(|b| free(b, taken))
+        .cloned()
+        .unwrap_or_else(|| {
+            let mut k = 2;
+            loop {
+                let b = format!("{last}_{k}");
+                if free(&b, taken) {
+                    break b;
+                }
+                k += 1;
             }
-        }
-        DTy::Union { id, members, .. } => {
-            out.insert(*id, members.clone());
-            for m in members {
-                collect_occurrences(m, out);
+        });
+    taken.extend(make(&base));
+    base
+}
+
+impl Names {
+    /// Type `t` as identifier characters: a class, enum or handle class by
+    /// its name here (one not named yet by its own candidate), the rest by
+    /// their structure (`list_int`, `map_string_Person`, `union_int_string`,
+    /// `fn_int_to_string`).
+    fn ty_ident(
+        &self,
+        plan: &NativePlan,
+        class_index: &HashMap<(Name, Vec<NTy>), usize>,
+        enum_index: &HashMap<Name, usize>,
+        t: &NTy,
+    ) -> String {
+        let id = |t: &NTy| self.ty_ident(plan, class_index, enum_index, t);
+        let ids = |ts: &mut dyn Iterator<Item = &NTy>| ts.map(&id).collect::<Vec<_>>();
+        match t {
+            NTy::Int => "int".into(),
+            NTy::Float => "float".into(),
+            NTy::Bool => "bool".into(),
+            NTy::String => "string".into(),
+            NTy::Bytes => "bytes".into(),
+            NTy::Bigint => "bigint".into(),
+            NTy::Null => "null".into(),
+            NTy::Any => "unknown".into(),
+            NTy::HostValue => "host_value".into(),
+            NTy::BigintLit(_) | NTy::Literal(_) => ident_part(&t.key(plan)),
+            NTy::Class(n, a) => match class_index.get(&(n.clone(), a.clone())) {
+                Some(&i) if !self.class.get(i).is_none_or(String::is_empty) => {
+                    self.class[i].clone()
+                }
+                _ if a.is_empty() => ident_part(n.name()),
+                _ => format!("{}_{}", ident_part(n.name()), ids(&mut a.iter()).join("_")),
+            },
+            NTy::Enum(n) => enum_index
+                .get(n)
+                .and_then(|&i| self.enums.get(i))
+                .cloned()
+                .unwrap_or_else(|| ident_part(n.name())),
+            NTy::EnumLit(n, vals) => format!(
+                "{}_{}",
+                id(&NTy::Enum(n.clone())),
+                vals.iter()
+                    .map(|v| ident_part(v))
+                    .collect::<Vec<_>>()
+                    .join("_")
+            ),
+            NTy::Handle(n) => plan
+                .handles
+                .iter()
+                .position(|h| h == n)
+                .and_then(|i| self.handle.get(i))
+                .cloned()
+                .unwrap_or_else(|| ident_part(n.name())),
+            NTy::Optional(t) => format!("opt_{}", id(t)),
+            NTy::List(t) => format!("list_{}", id(t)),
+            NTy::Map(k, v) => format!("map_{}_{}", id(k), id(v)),
+            NTy::Tuple(items) => format!("tuple_{}", ids(&mut items.iter()).join("_")),
+            NTy::Union(i) => {
+                let u = &plan.unions[*i];
+                if u.json {
+                    "json".into()
+                } else {
+                    format!("union_{}", ids(&mut u.members.iter()).join("_"))
+                }
+            }
+            NTy::Function(f) => {
+                let params = ids(&mut f.params.iter().map(|(_, t)| t));
+                if params.is_empty() {
+                    format!("fn_to_{}", id(&f.ret))
+                } else {
+                    format!("fn_{}_to_{}", params.join("_"), id(&f.ret))
+                }
             }
         }
     }
@@ -1015,18 +1494,88 @@ struct Gen<'a> {
     ctx: &'a NativeCtx,
     classes: &'a HashMap<&'a Name, (&'a LeafPath, &'a crate::emit::class::PyClass)>,
     out: String,
-    /// Counter for local variable names within one function.
-    n: usize,
-    /// Function types whole parameters and results have (`F{k}`).
-    fn_specs: &'a [NFn],
-    /// One site of each (describe name, parameter index or -1).
-    fn_sites: &'a [Vec<(String, Option<usize>)>],
+    /// The temporaries of the function being written.
+    locals: HashSet<String>,
+    /// Locals the function owns: nothing reads them again after a check
+    /// replaces their value (`x = as_int(x)`), so a write uses them in place.
+    owned: HashSet<String>,
+}
+
+/// The name of a part of the value `hint` names: `item`, `key`, `value`,
+/// `item_0` of the codec's whole value, else `<hint>_<part>` (`tags_item`,
+/// `pair_0`).
+fn child(hint: &str, part: &str) -> String {
+    if hint != "v" && hint != "result" {
+        format!("{hint}_{part}")
+    } else if part.starts_with(|c: char| c.is_ascii_digit()) {
+        format!("item_{part}")
+    } else {
+        part.to_string()
+    }
 }
 
 impl Gen<'_> {
-    fn var(&mut self, prefix: &str) -> String {
-        self.n += 1;
-        format!("{prefix}{}", self.n)
+    /// Starts a function: no temporaries yet; `v` is owned when nothing
+    /// retries it.
+    fn begin(&mut self, owns_v: bool) {
+        self.locals.clear();
+        self.owned.clear();
+        if owns_v {
+            self.owned.insert("v".into());
+        }
+    }
+
+    /// A new temporary named after what it holds: `hint` itself (a field,
+    /// a parameter, `tags_item`), else `hint_`, else numbered. Never a
+    /// module-level name, a keyword or builtin, or a fixed local.
+    fn var(&mut self, hint: &str) -> String {
+        let mut base = ident_part(hint);
+        if base.starts_with(|c: char| c.is_ascii_digit()) {
+            base.insert_str(0, "item_");
+        }
+        let free = |n: &str, g: &Self| {
+            !g.locals.contains(n)
+                && !CODEC_LOCALS.contains(&n)
+                && !PY_KEYWORDS_AND_BUILTINS.contains(&n)
+                && !g.ctx.is_global(n)
+        };
+        let name = [base.clone(), format!("{base}_")]
+            .into_iter()
+            .find(|n| free(n, self))
+            .unwrap_or_else(|| {
+                let mut k = 2;
+                loop {
+                    let n = format!("{base}_{k}");
+                    if free(&n, self) {
+                        break n;
+                    }
+                    k += 1;
+                }
+            });
+        self.locals.insert(name.clone());
+        self.owned.insert(name.clone());
+        name
+    }
+
+    /// `expr` itself when the function owns it, else a new temporary
+    /// holding it (a check may replace the value).
+    fn own(&mut self, expr: &str, hint: &str, ind: usize) -> String {
+        if self.owned.contains(expr) {
+            expr.to_string()
+        } else {
+            let x = self.var(hint);
+            self.line(ind, &format!("{x} = {expr}"));
+            x
+        }
+    }
+
+    /// Runs `f` with the temporaries as they are now, and restores them
+    /// after: one member of a union does not see another's.
+    fn scoped(&mut self, f: impl FnOnce(&mut Self)) {
+        let (locals, owned) = (self.locals.clone(), self.owned.clone());
+        f(self);
+        self.locals = locals;
+        self.owned = owned;
     }
 
     fn line(&mut self, indent: usize, text: &str) {
@@ -1037,18 +1586,12 @@ impl Gen<'_> {
         self.out.push('\n');
     }
 
-    /// The codec of class `n` with type arguments `args` (empty when the
-    /// class is not generic).
-    fn class_idx(&self, n: &Name, args: &[NTy]) -> usize {
-        self.ctx.class_index[&(n.clone(), args.to_vec())]
-    }
-
     fn enum_idx(&self, n: &Name) -> usize {
         self.ctx.enum_index[n]
     }
 
-    /// The `E{i}_B` values (u32 index bytes) of the variants `vals` of enum
-    /// `n`, as a Python tuple of bytes literals.
+    /// The `<Enum>_bytes` values (u32 index bytes) of the variants `vals`
+    /// of enum `n`, as a Python tuple of bytes literals.
     fn enum_lit_bytes(&self, n: &Name, vals: &[String]) -> String {
         let variants = &self.ctx.plan.enums[self.enum_idx(n)].variants;
         let items: Vec<String> = vals
@@ -1080,51 +1623,49 @@ impl Gen<'_> {
             }
             None => c.fields.iter().map(|(n, _)| n.clone()).collect(),
         };
+        let me = self.ctx.names.class[i].clone();
         // Encoder.
-        self.n = 0;
-        writeln!(self.out, "def e_c{i}(v, w):  # {}", c.name).unwrap();
+        self.begin(false);
+        writeln!(self.out, "def e_{me}(v, w):  # {}", c.name).unwrap();
         // An instance (or a subclass), or a dict validated into the class,
         // as today; an unrelated object with the right attributes is not.
-        if c.args.is_empty() {
-            self.line(
+        match &self.ctx.names.open[i] {
+            None => self.line(
                 1,
-                &format!("if type(v) is not C{i}: v = class_arg(C{i}, v)"),
-            );
-        } else {
-            self.line(
+                &format!("if type(v) is not {me}: v = class_arg({me}, v)"),
+            ),
+            Some(open) => self.line(
                 1,
-                &format!("if not isinstance(v, O{i}): v = class_arg(C{i}, v)"),
-            );
+                &format!("if not isinstance(v, {open}): v = class_arg({me}, v)"),
+            ),
         }
-        let before = self.out.len();
         for ((wire, t), h) in c.fields.iter().zip(&host) {
             // A missing field is the SDK's refusal (an ArgError), as today,
             // not an AttributeError.
-            let f = self.var("f");
+            let f = self.var(h);
             self.line(1, &format!("{f} = getattr(v, {}, NOFIELD)", py_string(h)));
             self.line(
                 1,
                 &format!("if {f} is NOFIELD: missing_field({})", py_string(wire)),
             );
-            self.enc(t, &f, 1);
+            self.enc(t, &f, &f, 1);
         }
-        let _ = before;
         self.out.push('\n');
         // Decoder.
-        self.n = 0;
+        self.begin(false);
         writeln!(
             self.out,
-            "FS_c{i} = frozenset(({}))",
+            "{me}_fields = frozenset(({}))",
             py_tuple_items(host.iter().map(|h| py_string(h)))
         )
         .unwrap();
-        writeln!(self.out, "def d_c{i}(b, p):").unwrap();
+        writeln!(self.out, "def d_{me}(b, p):").unwrap();
         let shapes = self.ctx.plan.class_fields[i].clone();
         let mut vals = Vec::new();
-        for d in &shapes {
-            vals.push(self.dec(d, 1));
+        for (d, h) in shapes.iter().zip(&host) {
+            vals.push(self.dec(d, h, 1));
         }
-        self.line(1, &format!("o = _new(C{i})"));
+        self.line(1, &format!("o = _new({me})"));
         let dict: Vec<String> = host
             .iter()
             .zip(&vals)
@@ -1137,15 +1678,16 @@ impl Gen<'_> {
         self.line(
             1,
             &format!(
-                "_osa(o, \"__pydantic_fields_set__\", set(FS_c{i})); _osa(o, \"__pydantic_extra__\", None); _osa(o, \"__pydantic_private__\", None)"
+                "_osa(o, \"__pydantic_fields_set__\", set({me}_fields)); _osa(o, \"__pydantic_extra__\", None); _osa(o, \"__pydantic_private__\", None)"
             ),
         );
         self.line(1, "return o, p");
         self.out.push('\n');
     }
 
-    /// Statements writing `expr` (of shape `t`) in the typed form to `w`.
-    fn enc(&mut self, t: &NTy, expr: &str, ind: usize) {
+    /// Statements writing `expr` (of shape `t`) in the typed form to `w`;
+    /// temporaries are named after `hint`.
+    fn enc(&mut self, t: &NTy, expr: &str, hint: &str, ind: usize) {
         match t {
             // Each value is checked as today's back end checks it: exact
             // types and their subclasses, except `bool` and enum members (an
@@ -1153,8 +1695,7 @@ impl Gen<'_> {
             // in the i64 range; a float or an int a double holds exactly;
             // bytes or bytearray.
             NTy::Int => {
-                let x = self.var("x");
-                self.line(ind, &format!("{x} = {expr}"));
+                let x = self.own(expr, hint, ind);
                 self.line(ind, &format!("if type({x}) is not int: {x} = as_int({x})"));
                 self.line(
                     ind,
@@ -1165,8 +1706,7 @@ impl Gen<'_> {
                 self.line(ind, &format!("w += _I64p({x})"));
             }
             NTy::Float => {
-                let x = self.var("x");
-                self.line(ind, &format!("{x} = {expr}"));
+                let x = self.own(expr, hint, ind);
                 self.line(
                     ind,
                     &format!("if type({x}) is not float: {x} = as_float({x})"),
@@ -1174,18 +1714,15 @@ impl Gen<'_> {
                 self.line(ind, &format!("w += _F64p({x})"));
             }
             NTy::Bool => {
-                let x = self.var("x");
-                self.line(ind, &format!("{x} = {expr}"));
                 self.line(
                     ind,
-                    &format!("if type({x}) is not bool: bad_value(\"bool\", {x})"),
+                    &format!("if type({expr}) is not bool: bad_value(\"bool\", {expr})"),
                 );
-                self.line(ind, &format!("w.append(1 if {x} else 0)"));
+                self.line(ind, &format!("w.append(1 if {expr} else 0)"));
             }
             NTy::String => {
-                let x = self.var("x");
-                let s = self.var("s");
-                self.line(ind, &format!("{x} = {expr}"));
+                let x = self.own(expr, hint, ind);
+                let s = self.var(&child(&x, "utf8"));
                 self.line(ind, &format!("if type({x}) is not str: {x} = as_str({x})"));
                 self.line(
                     ind,
@@ -1193,19 +1730,16 @@ impl Gen<'_> {
                 );
             }
             NTy::Bytes => {
-                let x = self.var("x");
-                self.line(ind, &format!("{x} = {expr}"));
                 self.line(
                     ind,
                     &format!(
-                        "if not isinstance({x}, (bytes, bytearray)): bad_value(\"bytes\", {x})"
+                        "if not isinstance({expr}, (bytes, bytearray)): bad_value(\"bytes\", {expr})"
                     ),
                 );
-                self.line(ind, &format!("w += _U32p(len({x})); w += {x}"));
+                self.line(ind, &format!("w += _U32p(len({expr})); w += {expr}"));
             }
             NTy::Bigint => {
-                let x = self.var("x");
-                self.line(ind, &format!("{x} = {expr}"));
+                let x = self.own(expr, hint, ind);
                 self.line(ind, &format!("if type({x}) is not int: {x} = as_int({x})"));
                 self.line(ind, &format!("e_bigint({x}, w)"));
             }
@@ -1231,8 +1765,7 @@ impl Gen<'_> {
                 ),
             ),
             NTy::Literal(lit) => {
-                let x = self.var("q");
-                self.line(ind, &format!("{x} = {expr}"));
+                let x = self.own(expr, hint, ind);
                 let lit_s = py_literal(lit);
                 // `True == 1`: the type is compared too.
                 let test = match lit {
@@ -1257,22 +1790,22 @@ impl Gen<'_> {
                 );
             }
             NTy::Class(n, targs) => {
-                let i = self.class_idx(n, targs);
-                self.line(ind, &format!("e_c{i}({expr}, w)"));
+                let me = self.ctx.class_name(n, targs);
+                self.line(ind, &format!("e_{me}({expr}, w)"));
             }
             NTy::Enum(n) => {
-                let i = self.enum_idx(n);
-                let x = self.var("b");
+                let me = self.ctx.enum_name(n).to_string();
+                let x = self.var(&child(hint, "index"));
                 // A member of another enum (or any str-enum member) compares
                 // equal to its value: the class is checked first, as today.
                 self.line(
                     ind,
                     &format!(
-                        "if type({expr}) is not E{i} and isinstance({expr}, _Enum): bad_value({}, {expr})",
+                        "if type({expr}) is not {me} and isinstance({expr}, _Enum): bad_value({}, {expr})",
                         py_string(&format!("a {}", n.name()))
                     ),
                 );
-                self.line(ind, &format!("{x} = E{i}_B.get({expr})"));
+                self.line(ind, &format!("{x} = {me}_bytes.get({expr})"));
                 self.line(
                     ind,
                     &format!(
@@ -1285,8 +1818,8 @@ impl Gen<'_> {
             // A variant as a type: the library reads any variant, the host
             // checks it.
             NTy::EnumLit(n, vals) => {
-                let i = self.enum_idx(n);
-                let x = self.var("b");
+                let me = self.ctx.enum_name(n).to_string();
+                let x = self.var(&child(hint, "index"));
                 let allowed = self.enum_lit_bytes(n, vals);
                 let want = vals
                     .iter()
@@ -1298,11 +1831,11 @@ impl Gen<'_> {
                 self.line(
                     ind,
                     &format!(
-                        "if type({expr}) is not E{i} and isinstance({expr}, _Enum): bad_value({}, {expr})",
+                        "if type({expr}) is not {me} and isinstance({expr}, _Enum): bad_value({}, {expr})",
                         py_string(&format!("a {}", n.name()))
                     ),
                 );
-                self.line(ind, &format!("{x} = E{i}_B.get({expr})"));
+                self.line(ind, &format!("{x} = {me}_bytes.get({expr})"));
                 self.line(
                     ind,
                     &format!(
@@ -1313,100 +1846,91 @@ impl Gen<'_> {
                 self.line(ind, &format!("w += {x}"));
             }
             NTy::Optional(inner) => {
-                let x = self.var("o");
-                self.line(ind, &format!("{x} = {expr}"));
+                let x = self.own(expr, hint, ind);
                 self.line(ind, &format!("if {x} is None:"));
                 self.line(ind + 1, "w.append(0)");
                 self.line(ind, "else:");
                 self.line(ind + 1, "w.append(1)");
-                self.enc(inner, &x, ind + 1);
+                self.enc(inner, &x, &x, ind + 1);
             }
             NTy::List(inner) => {
-                let l = self.var("l");
-                let e = self.var("e");
-                self.line(ind, &format!("{l} = {expr}"));
+                let l = self.own(expr, hint, ind);
+                let e = self.var(&child(&l, "item"));
                 self.list_check(&l, ind);
                 self.line(ind, &format!("w += _U32p(len({l}))"));
                 self.line(ind, &format!("for {e} in {l}:"));
-                self.enc_or_pass(inner, &e, ind + 1);
+                let before = self.out.len();
+                self.enc(inner, &e, &e, ind + 1);
+                if self.out.len() == before {
+                    self.line(ind + 1, "pass");
+                }
             }
             NTy::Map(k, v) => {
-                let m = self.var("m");
-                let kk = self.var("k");
-                let vv = self.var("x");
-                self.line(ind, &format!("{m} = {expr}"));
+                let m = self.own(expr, hint, ind);
+                let kk = self.var(&child(&m, "key"));
+                let vv = self.var(&child(&m, "value"));
                 self.map_check(&m, ind);
                 self.line(ind, &format!("w += _U32p(len({m}))"));
                 self.line(ind, &format!("for {kk}, {vv} in {m}.items():"));
                 let before = self.out.len();
-                self.enc(k, &kk, ind + 1);
-                self.enc(v, &vv, ind + 1);
+                self.enc(k, &kk, &kk, ind + 1);
+                self.enc(v, &vv, &vv, ind + 1);
                 if self.out.len() == before {
                     self.line(ind + 1, "pass");
                 }
             }
             NTy::Tuple(items) => {
-                let tv = self.var("t");
-                self.line(ind, &format!("{tv} = {expr}"));
+                let tv = self.own(expr, hint, ind);
                 self.tuple_check(&tv, items.len(), ind);
                 for (j, it) in items.iter().enumerate() {
-                    self.enc(it, &format!("{tv}[{j}]"), ind);
+                    self.enc(it, &format!("{tv}[{j}]"), &child(&tv, &j.to_string()), ind);
                 }
             }
-            NTy::Union(i) => self.line(ind, &format!("s_u{i}({expr}, w)")),
+            NTy::Union(i) => {
+                let f = &self.ctx.names.union[*i];
+                self.line(ind, &format!("{f}({expr}, w)"));
+            }
             NTy::Any => self.line(ind, &format!("e_any({expr}, w)")),
             NTy::Handle(n) => {
-                let i = self.handle_idx(n);
-                self.line(ind, &format!("w += _U64p(handle_of({expr}, H{i}))"));
+                let me = self.ctx.handle_name(n);
+                self.line(ind, &format!("w += _U64p(handle_of({expr}, {me}))"));
             }
             NTy::Function(sig) => {
-                let k = self.fn_idx(sig);
-                self.line(ind, &format!("enc_fn({expr}, w, F{k})"));
+                let f = self.ctx.fn_name(sig);
+                self.line(ind, &format!("enc_fn({expr}, w, {f})"));
             }
             // Tag 17 and the token, in typed positions too.
             NTy::HostValue => self.line(ind, &format!("w += host_value_bytes({expr})")),
         }
     }
 
-    fn handle_idx(&self, n: &Name) -> usize {
-        self.ctx
-            .plan
-            .handles
-            .iter()
-            .position(|h| h == n)
-            .expect("a handle class of the plan")
-    }
-
-    fn fn_idx(&self, sig: &NFn) -> usize {
-        self.fn_specs
-            .iter()
-            .position(|s| s == sig)
-            .expect("a function type of the plan")
-    }
-
-    /// `F{k}`: a function type's writers. A host function's result and
-    /// thrown value, and a function value's arguments, are self-describing.
+    /// A function type's writers and its `FnSpec`: a host function's
+    /// result and thrown value, and a function value's arguments, are
+    /// self-describing.
     fn fn_spec(&mut self, k: usize, sig: &NFn) {
-        self.n = 0;
-        writeln!(self.out, "def fr{k}(v, w):").unwrap();
-        self.sd(&sig.ret, "v", 1);
+        let me = self.ctx.names.func[k].clone();
+        self.begin(true);
+        writeln!(self.out, "def {me}_result(v, w):").unwrap();
+        self.sd(&sig.ret, "v", "v", 1);
         self.out.push('\n');
         let throws = match &sig.throws {
             NThrows::Undeclared => "None".to_string(),
             NThrows::Never => "False".to_string(),
             NThrows::Ty(t) => {
-                self.n = 0;
-                writeln!(self.out, "def ft{k}(v, w):").unwrap();
-                self.sd(t, "v", 1);
+                self.begin(true);
+                writeln!(self.out, "def {me}_throws(v, w):").unwrap();
+                self.sd(t, "v", "v", 1);
                 self.out.push('\n');
-                format!("ft{k}")
+                format!("{me}_throws")
             }
         };
-        self.n = 0;
-        writeln!(self.out, "def fa{k}(xs, w):").unwrap();
+        self.begin(false);
+        writeln!(self.out, "def {me}_args(xs, w):").unwrap();
         self.line(1, &format!("w += _U32p({})", sig.params.len()));
-        for (j, (_, t)) in sig.params.iter().enumerate() {
-            self.sd(t, &format!("xs[{j}]"), 1);
+        for (j, (n, t)) in sig.params.iter().enumerate() {
+            // As the stubs name an unnamed parameter: by its position.
+            let pname = n.clone().unwrap_or_else(|| format!("arg{j}"));
+            self.sd(t, &format!("xs[{j}]"), &pname, 1);
         }
         self.out.push('\n');
         let names: Vec<String> = sig
@@ -1414,7 +1938,7 @@ impl Gen<'_> {
             .iter()
             .map(|(n, _)| n.as_deref().map_or_else(|| "None".to_string(), py_string))
             .collect();
-        let sites: Vec<String> = self.fn_sites[k]
+        let sites: Vec<String> = self.ctx.fn_sites[k]
             .iter()
             .map(|(site, pos)| {
                 let pos = pos.map_or_else(|| "-1".to_string(), |i| i.to_string());
@@ -1423,7 +1947,7 @@ impl Gen<'_> {
             .collect();
         writeln!(
             self.out,
-            "F{k} = FnSpec(({}), fr{k}, {throws}, fa{k}, {}, ({}))\n",
+            "{me} = FnSpec(({}), {me}_result, {throws}, {me}_args, {}, ({}))\n",
             py_tuple_items(names.into_iter()),
             py_string(&NTy::Function(Box::new(sig.clone())).key(&self.ctx.plan)),
             py_tuple_items(sites.into_iter()),
@@ -1456,54 +1980,45 @@ impl Gen<'_> {
         );
     }
 
-    fn enc_or_pass(&mut self, t: &NTy, expr: &str, ind: usize) {
-        let before = self.out.len();
-        self.enc(t, expr, ind);
-        if self.out.len() == before {
-            self.line(ind, "pass");
-        }
-    }
-
     /// Statements writing `expr` in the self-describing form, given that
     /// its value has shape `t`.
-    fn sd(&mut self, t: &NTy, expr: &str, ind: usize) {
+    fn sd(&mut self, t: &NTy, expr: &str, hint: &str, ind: usize) {
         // The type tag, then the typed write with its checks: a value inside
         // a union member gets exactly the checks of a typed position (a
         // `null` position refuses anything but None, a bool refuses 1).
         match t {
             NTy::Null => {
-                self.enc(t, expr, ind);
+                self.enc(t, expr, hint, ind);
                 self.line(ind, "w.append(0)");
             }
             NTy::Bool => {
                 self.line(ind, "w.append(1)");
-                self.enc(t, expr, ind);
+                self.enc(t, expr, hint, ind);
             }
             NTy::Int => {
                 self.line(ind, "w.append(2)");
-                self.enc(t, expr, ind);
+                self.enc(t, expr, hint, ind);
             }
             NTy::Float => {
                 self.line(ind, "w.append(3)");
-                self.enc(t, expr, ind);
+                self.enc(t, expr, hint, ind);
             }
             NTy::String => {
                 self.line(ind, "w.append(4)");
-                self.enc(t, expr, ind);
+                self.enc(t, expr, hint, ind);
             }
             NTy::Bytes => {
                 self.line(ind, "w.append(5)");
-                self.enc(t, expr, ind);
+                self.enc(t, expr, hint, ind);
             }
             NTy::Bigint | NTy::BigintLit(_) => {
                 self.line(ind, "w.append(6)");
-                self.enc(t, expr, ind);
+                self.enc(t, expr, hint, ind);
             }
             NTy::Literal(lit) => {
                 // The literal check writes nothing; then the value as its base.
-                let x = self.var("v");
-                self.line(ind, &format!("{x} = {expr}"));
-                self.enc(t, &x, ind);
+                let x = self.own(expr, hint, ind);
+                self.enc(t, &x, &x, ind);
                 let base = match lit {
                     Literal::Int(_) => NTy::Int,
                     Literal::Bigint(_) => NTy::Bigint,
@@ -1511,61 +2026,60 @@ impl Gen<'_> {
                     Literal::String(_) => NTy::String,
                     Literal::Bool(_) => NTy::Bool,
                 };
-                self.sd(&base, &x, ind);
+                self.sd(&base, &x, &x, ind);
             }
             NTy::Class(n, targs) => {
-                let i = self.class_idx(n, targs);
-                self.line(ind, &format!("w += P_c{i}; e_c{i}({expr}, w)"));
+                let me = self.ctx.class_name(n, targs);
+                self.line(ind, &format!("w += {me}_tag; e_{me}({expr}, w)"));
             }
             NTy::Enum(n) | NTy::EnumLit(n, _) => {
-                let i = self.enum_idx(n);
-                self.line(ind, &format!("w += P_e{i}"));
-                self.enc(t, expr, ind);
+                let me = self.ctx.enum_name(n).to_string();
+                self.line(ind, &format!("w += {me}_tag"));
+                self.enc(t, expr, hint, ind);
             }
             NTy::Optional(inner) => {
-                let x = self.var("o");
-                self.line(ind, &format!("{x} = {expr}"));
+                let x = self.own(expr, hint, ind);
                 self.line(ind, &format!("if {x} is None:"));
                 self.line(ind + 1, "w.append(0)");
                 self.line(ind, "else:");
-                self.sd(inner, &x, ind + 1);
+                self.sd(inner, &x, &x, ind + 1);
             }
             NTy::List(inner) => {
-                let l = self.var("l");
-                let e = self.var("e");
-                self.line(ind, &format!("{l} = {expr}"));
+                let l = self.own(expr, hint, ind);
+                let e = self.var(&child(&l, "item"));
                 self.list_check(&l, ind);
                 self.line(ind, &format!("w.append(7); w += _U32p(len({l}))"));
                 self.line(ind, &format!("for {e} in {l}:"));
-                self.sd(inner, &e, ind + 1);
+                self.sd(inner, &e, &e, ind + 1);
             }
             NTy::Map(k, v) => {
-                let m = self.var("m");
-                let kk = self.var("k");
-                let vv = self.var("x");
-                self.line(ind, &format!("{m} = {expr}"));
+                let m = self.own(expr, hint, ind);
+                let kk = self.var(&child(&m, "key"));
+                let vv = self.var(&child(&m, "value"));
                 self.map_check(&m, ind);
                 self.line(ind, &format!("w.append(8); w += _U32p(len({m}))"));
                 self.line(ind, &format!("for {kk}, {vv} in {m}.items():"));
-                self.sd(k, &kk, ind + 1);
-                self.sd(v, &vv, ind + 1);
+                self.sd(k, &kk, &kk, ind + 1);
+                self.sd(v, &vv, &vv, ind + 1);
             }
             NTy::Tuple(items) => {
-                let tv = self.var("t");
-                self.line(ind, &format!("{tv} = {expr}"));
+                let tv = self.own(expr, hint, ind);
                 self.tuple_check(&tv, items.len(), ind);
                 self.line(ind, &format!("w.append(9); w += _U32p({})", items.len()));
                 for (j, it) in items.iter().enumerate() {
-                    self.sd(it, &format!("{tv}[{j}]"), ind);
+                    self.sd(it, &format!("{tv}[{j}]"), &child(&tv, &j.to_string()), ind);
                 }
             }
-            NTy::Union(i) => self.line(ind, &format!("s_u{i}({expr}, w)")),
+            NTy::Union(i) => {
+                let f = &self.ctx.names.union[*i];
+                self.line(ind, &format!("{f}({expr}, w)"));
+            }
             NTy::Any => self.line(ind, &format!("e_any({expr}, w)")),
             NTy::Handle(n) => {
-                let i = self.handle_idx(n);
+                let me = self.ctx.handle_name(n);
                 self.line(
                     ind,
-                    &format!("w += P_h{i}; w += _U64p(handle_of({expr}, H{i}))"),
+                    &format!("w += {me}_tag; w += _U64p(handle_of({expr}, {me}))"),
                 );
             }
             // Function types are only whole parameters and results: never
@@ -1610,31 +2124,31 @@ impl Gen<'_> {
             NTy::BigintLit(vals) => format!("type({v}) is int and {v} in ({},)", vals.join(", ")),
             NTy::Bytes => format!("isinstance({v}, (bytes, bytearray))"),
             NTy::Class(n, targs) => {
-                let i = self.class_idx(n, targs);
+                let me = self.ctx.class_name(n, targs);
                 // An instance of a generic class is of a parametrized
                 // subclass (`Box[int]`), never exactly `Box`.
                 if exact && targs.is_empty() {
-                    format!("type({v}) is C{i}")
+                    format!("type({v}) is {me}")
                 } else {
                     // A subclass, or a dict validated into the class (as today).
-                    format!("(isinstance({v}, C{i}) or is_mapping({v}))")
+                    format!("(isinstance({v}, {me}) or is_mapping({v}))")
                 }
             }
             NTy::Enum(n) => {
-                let i = self.enum_idx(n);
+                let me = self.ctx.enum_name(n);
                 if exact {
-                    format!("type({v}) is E{i}")
+                    format!("type({v}) is {me}")
                 } else {
-                    format!("is_str({v}) and {v} in E{i}_B")
+                    format!("is_str({v}) and {v} in {me}_bytes")
                 }
             }
             NTy::EnumLit(n, vals) => {
-                let i = self.enum_idx(n);
+                let me = self.ctx.enum_name(n);
                 let allowed = self.enum_lit_bytes(n, vals);
                 if exact {
-                    format!("type({v}) is E{i} and E{i}_B[{v}] in {allowed}")
+                    format!("type({v}) is {me} and {me}_bytes[{v}] in {allowed}")
                 } else {
-                    format!("is_str({v}) and E{i}_B.get({v}) in {allowed}")
+                    format!("is_str({v}) and {me}_bytes.get({v}) in {allowed}")
                 }
             }
             NTy::Optional(inner) => {
@@ -1669,25 +2183,26 @@ impl Gen<'_> {
             }
             NTy::Union(_) | NTy::Function(_) => return None,
             NTy::Any => "True".into(),
-            NTy::Handle(n) => format!("isinstance({v}, H{})", self.handle_idx(n)),
+            NTy::Handle(n) => format!("isinstance({v}, {})", self.ctx.handle_name(n)),
             NTy::HostValue => format!("isinstance({v}, HostValue)"),
         })
     }
 
     fn union_encoder(&mut self, i: usize) {
         let members = self.ctx.plan.unions[i].members.clone();
-        self.n = 0;
+        let me = self.ctx.names.union[i].clone();
+        self.begin(false);
         let keys: Vec<String> = members.iter().map(|m| m.key(&self.ctx.plan)).collect();
-        writeln!(self.out, "def s_u{i}(v, w):  # {}", keys.join(" | ")).unwrap();
+        writeln!(self.out, "def {me}(v, w):  # {}", keys.join(" | ")).unwrap();
         if self.ctx.plan.unions[i].json {
             // `baml.json.json`: json kinds only, string keys, no NaN or
             // infinity, as today's back end checks.
             self.line(1, "check_json(v)");
         }
-        self.line(1, "p0 = len(w)");
+        self.line(1, "start = len(w)");
         // A member that fails after registering a host function, pinning a
         // handle or sending a host value rolls back to here too.
-        self.line(1, "m0 = _rt._mark()");
+        self.line(1, "mark = _rt._mark()");
         self.line(1, "first = None");
         let lists = members.iter().filter(|m| matches!(m, NTy::List(_))).count();
         let maps = members.iter().filter(|m| matches!(m, NTy::Map(..))).count();
@@ -1708,15 +2223,16 @@ impl Gen<'_> {
                 // do not fit raises while it is written, and the next member
                 // is tried from the same position (a list against a tuple, a
                 // map against a class): the first member the value fits, as
-                // today's back end picks it.
+                // today's back end picks it. `v` is not owned: a member's
+                // checks must not replace the value the next one tests.
                 self.line(1, &format!("if {test}:"));
                 self.line(2, "try:");
-                self.sd(m, "v", 3);
+                self.scoped(|g| g.sd(m, "v", "value", 3));
                 self.line(3, "return");
                 self.line(2, "except MISMATCH as e:");
                 self.line(3, "if isinstance(e, UnicodeError): raise");
-                self.line(3, "del w[p0:]");
-                self.line(3, "_rt._rollback(m0)");
+                self.line(3, "del w[start:]");
+                self.line(3, "_rt._rollback(mark)");
                 self.line(3, "if first is None: first = e");
             }
         }
@@ -1736,139 +2252,104 @@ impl Gen<'_> {
     }
 
     /// Statements reading a value of shape `d` at `b[p:]`, advancing `p`;
-    /// returns the expression holding the value.
-    fn dec(&mut self, shape: &DTy, ind: usize) -> String {
+    /// returns the expression holding the value, a temporary named after
+    /// `hint`.
+    fn dec(&mut self, shape: &DTy, hint: &str, ind: usize) -> String {
         match shape {
-            DTy::Leaf(leaf) => {
-                match leaf {
-                    NTy::Int => {
-                        let v = self.var("i");
-                        self.line(ind, &format!("{v} = _I64u(b, p)[0]; p += 8"));
-                        v
-                    }
-                    NTy::Float => {
-                        let v = self.var("f");
-                        self.line(ind, &format!("{v} = _F64u(b, p)[0]; p += 8"));
-                        v
-                    }
-                    NTy::Bool => {
-                        let v = self.var("z");
-                        self.line(ind, &format!("{v} = b[p] != 0; p += 1"));
-                        v
-                    }
-                    NTy::String => {
-                        let v = self.var("s");
-                        self.line(
-                        ind,
-                        &format!("n = _U32u(b, p)[0]; q = p + 4 + n; {v} = b[p + 4:q].decode(); p = q"),
-                    );
-                        v
-                    }
-                    NTy::Bytes => {
-                        let v = self.var("y");
-                        self.line(
-                            ind,
-                            &format!("n = _U32u(b, p)[0]; q = p + 4 + n; {v} = b[p + 4:q]; p = q"),
-                        );
-                        v
-                    }
-                    NTy::Bigint | NTy::BigintLit(_) => {
-                        let v = self.var("g");
-                        self.line(ind, &format!("{v}, p = d_bigint(b, p)"));
-                        v
-                    }
-                    NTy::Null => "None".into(),
-                    NTy::Literal(lit) => py_literal(lit),
-                    NTy::Class(n, targs) => {
-                        let i = self.class_idx(n, targs);
-                        let v = self.var("c");
-                        self.line(ind, &format!("{v}, p = d_c{i}(b, p)"));
-                        v
-                    }
-                    NTy::Enum(n) | NTy::EnumLit(n, _) => {
-                        let i = self.enum_idx(n);
-                        let v = self.var("n");
-                        self.line(ind, &format!("{v} = E{i}_V[_U32u(b, p)[0]]; p += 4"));
-                        v
-                    }
-                    NTy::Any => {
-                        let v = self.var("a");
-                        self.line(ind, &format!("{v}, p = d_any(b, p)"));
-                        v
-                    }
-                    NTy::Handle(n) => {
-                        let i = self.handle_idx(n);
-                        let v = self.var("h");
-                        self.line(
-                            ind,
-                            &format!("{v} = handle_obj(H{i}, _U64u(b, p)[0]); p += 8"),
-                        );
-                        v
-                    }
-                    NTy::HostValue => {
-                        let v = self.var("hv");
-                        self.line(
-                            ind,
-                            &format!("{v} = host_value_of(_U64u(b, p + 1)[0]); p += 9"),
-                        );
-                        v
-                    }
-                    NTy::Function(sig) => {
-                        let k = self.fn_idx(sig);
-                        let v = self.var("fv");
-                        self.line(ind, &format!("{v} = closure(F{k}, _U64u(b, p)[0]); p += 8"));
-                        v
-                    }
-                    // Containers and unions are never leaves.
-                    _ => {
-                        let v = self.var("a");
-                        self.line(ind, &format!("{v}, p = d_any(b, p)"));
-                        v
-                    }
+            DTy::Leaf(leaf) => match leaf {
+                NTy::Null => "None".into(),
+                NTy::Literal(lit) => py_literal(lit),
+                _ => {
+                    let v = self.var(hint);
+                    let read = match leaf {
+                        NTy::Int => format!("{v} = _I64u(b, p)[0]; p += 8"),
+                        NTy::Float => format!("{v} = _F64u(b, p)[0]; p += 8"),
+                        NTy::Bool => format!("{v} = b[p] != 0; p += 1"),
+                        NTy::String => format!(
+                            "n = _U32u(b, p)[0]; q = p + 4 + n; {v} = b[p + 4:q].decode(); p = q"
+                        ),
+                        NTy::Bytes => {
+                            format!("n = _U32u(b, p)[0]; q = p + 4 + n; {v} = b[p + 4:q]; p = q")
+                        }
+                        NTy::Bigint | NTy::BigintLit(_) => format!("{v}, p = d_bigint(b, p)"),
+                        NTy::Class(n, targs) => {
+                            format!("{v}, p = d_{}(b, p)", self.ctx.class_name(n, targs))
+                        }
+                        NTy::Enum(n) | NTy::EnumLit(n, _) => format!(
+                            "{v} = {}_variants[_U32u(b, p)[0]]; p += 4",
+                            self.ctx.enum_name(n)
+                        ),
+                        NTy::Handle(n) => format!(
+                            "{v} = handle_obj({}, _U64u(b, p)[0]); p += 8",
+                            self.ctx.handle_name(n)
+                        ),
+                        NTy::HostValue => {
+                            format!("{v} = host_value_of(_U64u(b, p + 1)[0]); p += 9")
+                        }
+                        NTy::Function(sig) => format!(
+                            "{v} = closure({}, _U64u(b, p)[0]); p += 8",
+                            self.ctx.fn_name(sig)
+                        ),
+                        // `unknown`; containers and unions are never leaves.
+                        _ => format!("{v}, p = d_any(b, p)"),
+                    };
+                    self.line(ind, &read);
+                    v
                 }
-            }
+            },
             DTy::Opt(inner) => {
-                let v = self.var("o");
                 self.line(ind, "if b[p]:");
                 self.line(ind + 1, "p += 1");
-                let x = self.dec(inner, ind + 1);
-                self.line(ind + 1, &format!("{v} = {x}"));
+                let x = self.dec(inner, hint, ind + 1);
+                // The inner value's temporary holds the result, unless the
+                // value is a constant.
+                let v = if self.locals.contains(&x) {
+                    x
+                } else {
+                    let v = self.var(hint);
+                    self.line(ind + 1, &format!("{v} = {x}"));
+                    v
+                };
                 self.line(ind, "else:");
                 self.line(ind + 1, &format!("p += 1; {v} = None"));
                 v
             }
             DTy::List(inner) => {
-                let v = self.var("l");
-                let c = self.var("c");
-                let ap = self.var("ap");
+                let v = self.var(hint);
+                let c = self.var(&child(&v, "count"));
+                let ap = self.var(&child(&v, "append"));
                 self.line(
                     ind,
                     &format!("{c} = _U32u(b, p)[0]; p += 4; {v} = []; {ap} = {v}.append"),
                 );
                 self.line(ind, &format!("for _ in range({c}):"));
-                let x = self.dec(inner, ind + 1);
+                let x = self.dec(inner, &child(&v, "item"), ind + 1);
                 self.line(ind + 1, &format!("{ap}({x})"));
                 v
             }
             DTy::Map(k, val) => {
-                let v = self.var("m");
-                let c = self.var("c");
+                let v = self.var(hint);
+                let c = self.var(&child(&v, "count"));
                 self.line(ind, &format!("{c} = _U32u(b, p)[0]; p += 4; {v} = {{}}"));
                 self.line(ind, &format!("for _ in range({c}):"));
-                let kx = self.dec(k, ind + 1);
-                let vx = self.dec(val, ind + 1);
+                let kx = self.dec(k, &child(&v, "key"), ind + 1);
+                let vx = self.dec(val, &child(&v, "value"), ind + 1);
                 self.line(ind + 1, &format!("{v}[{kx}] = {vx}"));
                 v
             }
             DTy::Tuple(items) => {
-                let xs: Vec<String> = items.iter().map(|t| self.dec(t, ind)).collect();
-                let v = self.var("t");
+                let xs: Vec<String> = items
+                    .iter()
+                    .enumerate()
+                    .map(|(j, t)| self.dec(t, &child(hint, &j.to_string()), ind))
+                    .collect();
+                let v = self.var(hint);
                 self.line(ind, &format!("{v} = ({},)", xs.join(", ")));
                 v
             }
             DTy::Union { .. } => {
                 let f = self.ctx.dec_of(shape);
-                let v = self.var("u");
+                let v = self.var(hint);
                 self.line(ind, &format!("{v}, p = {f}(b, p)"));
                 v
             }
@@ -1877,10 +2358,10 @@ impl Gen<'_> {
 
     /// A generated encoder of type `t`: the typed form, straight-line.
     fn type_encoder(&mut self, name: &str, t: &NTy) {
-        self.n = 0;
+        self.begin(true);
         writeln!(self.out, "def {name}(v, w):  # {}", t.key(&self.ctx.plan)).unwrap();
         let before = self.out.len();
-        self.enc(t, "v", 1);
+        self.enc(t, "v", "v", 1);
         if self.out.len() == before {
             self.line(1, "pass");
         }
@@ -1890,7 +2371,7 @@ impl Gen<'_> {
     /// A generated decoder of shape `d`; a union reads its member number
     /// (fixed at generation) and decodes that member.
     fn type_decoder(&mut self, name: &str, d: &DTy) {
-        self.n = 0;
+        self.begin(false);
         writeln!(self.out, "def {name}(b, p):  # {}", dkey(&self.ctx.plan, d)).unwrap();
         if let DTy::Union {
             nullable, members, ..
@@ -1904,15 +2385,17 @@ impl Gen<'_> {
             self.line(1, "i = _U32u(b, p)[0]; p += 4");
             for (j, m) in members.iter().enumerate() {
                 self.line(1, &format!("if i == {j}:"));
-                let v = self.dec(m, 2);
-                self.line(2, &format!("return {v}, p"));
+                self.scoped(|g| {
+                    let v = g.dec(m, "result", 2);
+                    g.line(2, &format!("return {v}, p"));
+                });
             }
             self.line(
                 1,
                 "raise ValueError(f\"union member {i} is not one of the SDK's\")",
             );
         } else {
-            let v = self.dec(d, 1);
+            let v = self.dec(d, "result", 1);
             self.line(1, &format!("return {v}, p"));
         }
         self.out.push('\n');
@@ -1920,10 +2403,10 @@ impl Gen<'_> {
 }
 
 /// The Python type a type argument stands for, as the generated classes
-/// are parametrized (`int`, `str`, `list[int]`, `C3` for a bound class),
-/// or `None` when there is no plain one (the class then stays
+/// are parametrized (`int`, `str`, `list[int]`, `Person` for a bound
+/// class), or `None` when there is no plain one (the class then stays
 /// unparametrized).
-fn py_type_expr(plan: &NativePlan, t: &NTy) -> Option<String> {
+fn py_type_expr(ctx: &NativeCtx, t: &NTy) -> Option<String> {
     Some(match t {
         NTy::Int | NTy::Bigint => "int".into(),
         NTy::Float => "float".into(),
@@ -1931,21 +2414,17 @@ fn py_type_expr(plan: &NativePlan, t: &NTy) -> Option<String> {
         NTy::Bool => "bool".into(),
         NTy::Bytes => "bytes".into(),
         NTy::Null => "type(None)".into(),
-        NTy::Class(n, a) => format!("C{}", plan.class_index(n, a)?),
-        NTy::Enum(n) => format!("E{}", plan.enums.iter().position(|e| &e.name == n)?),
-        NTy::Handle(n) => format!("H{}", plan.handles.iter().position(|h| h == n)?),
-        NTy::List(t) => format!("list[{}]", py_type_expr(plan, t)?),
-        NTy::Map(k, v) => format!(
-            "dict[{}, {}]",
-            py_type_expr(plan, k)?,
-            py_type_expr(plan, v)?
-        ),
-        NTy::Optional(t) => format!("typing.Optional[{}]", py_type_expr(plan, t)?),
+        NTy::Class(n, a) => ctx.names.class[ctx.plan.class_index(n, a)?].clone(),
+        NTy::Enum(n) => ctx.names.enums[*ctx.enum_index.get(n)?].clone(),
+        NTy::Handle(n) => ctx.names.handle[ctx.plan.handles.iter().position(|h| h == n)?].clone(),
+        NTy::List(t) => format!("list[{}]", py_type_expr(ctx, t)?),
+        NTy::Map(k, v) => format!("dict[{}, {}]", py_type_expr(ctx, k)?, py_type_expr(ctx, v)?),
+        NTy::Optional(t) => format!("typing.Optional[{}]", py_type_expr(ctx, t)?),
         NTy::Tuple(items) => format!(
             "tuple[{}]",
             items
                 .iter()
-                .map(|t| py_type_expr(plan, t))
+                .map(|t| py_type_expr(ctx, t))
                 .collect::<Option<Vec<_>>>()?
                 .join(", ")
         ),
@@ -2096,10 +2575,10 @@ mod tests {
         let root = file(&sdk, "__init__.py");
         // The stub names its types; one runtime routine does the rest.
         assert!(root.contains(
-            "_baml_f_birthday_sync = _baml_rt.function_spec(0, \"user.birthday\", (\"p\", ), (_baml_c.e_c0, ), (False, ), _baml_c.d_c0)\ndef birthday_sync(p=_baml_UNSET, *, _baml=None, **_baml_extra):\n    if _baml_extra: _baml_rt.unknown_arguments(\"user.birthday\", _baml_extra)\n    return _baml_f_birthday_sync((p, ), _baml)\n"
+            "_baml_f_birthday_sync = _baml_rt.function_spec(0, \"user.birthday\", (\"p\", ), (_baml_c.e_Person, ), (False, ), _baml_c.d_Person)\ndef birthday_sync(p=_baml_UNSET, *, _baml=None, **_baml_extra):\n    if _baml_extra: _baml_rt.unknown_arguments(\"user.birthday\", _baml_extra)\n    return _baml_f_birthday_sync((p, ), _baml)\n"
         ), "{root}");
         assert!(root.contains(
-            "_baml_f_birthday = _baml_rt.function_spec(0, \"user.birthday\", (\"p\", ), (_baml_c.e_c0, ), (False, ), _baml_c.d_c0, \"async\")\nasync def birthday(p=_baml_UNSET, *, _baml=None, **_baml_extra):\n    if _baml_extra: _baml_rt.unknown_arguments(\"user.birthday\", _baml_extra)\n    return await _baml_f_birthday((p, ), _baml)\n"
+            "_baml_f_birthday = _baml_rt.function_spec(0, \"user.birthday\", (\"p\", ), (_baml_c.e_Person, ), (False, ), _baml_c.d_Person, \"async\")\nasync def birthday(p=_baml_UNSET, *, _baml=None, **_baml_extra):\n    if _baml_extra: _baml_rt.unknown_arguments(\"user.birthday\", _baml_extra)\n    return await _baml_f_birthday((p, ), _baml)\n"
         ), "{root}");
         // Defaulted parameters are keyword-only and omitted as UNSET.
         assert!(root.contains(
@@ -2123,19 +2602,16 @@ mod tests {
     fn class_codec_is_straight_line() {
         let sdk = generate(&pool());
         let codecs = file(&sdk, "_baml_codecs.py");
-        // An instance or a dict, then each field checked as today does.
+        // An instance or a dict, then each field checked as today does, in
+        // a local named after the field.
         assert!(codecs.contains(
-            "def e_c0(v, w):  # user.Person\n    if type(v) is not C0: v = class_arg(C0, v)\n    f1 = getattr(v, \"name\", NOFIELD)\n    if f1 is NOFIELD: missing_field(\"name\")\n"
+            "def e_Person(v, w):  # user.Person\n    if type(v) is not Person: v = class_arg(Person, v)\n    name = getattr(v, \"name\", NOFIELD)\n    if name is NOFIELD: missing_field(\"name\")\n    if type(name) is not str: name = as_str(name)\n    name_utf8 = name.encode(); w += _U32p(len(name_utf8)); w += name_utf8\n"
         ), "{codecs}");
-        assert!(
-            codecs.contains("if type(x2) is not str: x2 = as_str(x2)\n"),
-            "{codecs}"
-        );
         assert!(codecs.contains(
-            "    f4 = getattr(v, \"age\", NOFIELD)\n    if f4 is NOFIELD: missing_field(\"age\")\n    x5 = f4\n    if type(x5) is not int: x5 = as_int(x5)\n"
+            "    age = getattr(v, \"age\", NOFIELD)\n    if age is NOFIELD: missing_field(\"age\")\n    if type(age) is not int: age = as_int(age)\n"
         ), "{codecs}");
         // Decoding builds the model without validation.
-        assert!(codecs.contains("    o = _new(C0)\n    _osa(o, \"__dict__\", {\"name\": s1, \"age\": i2, \"nick\": o3})\n"));
+        assert!(codecs.contains("    o = _new(Person)\n    _osa(o, \"__dict__\", {\"name\": name, \"age\": age, \"nick\": nick})\n"), "{codecs}");
         // The functions the library can run, by `describe` name.
         assert!(
             codecs
@@ -2149,14 +2625,95 @@ mod tests {
         let codecs = file(&sdk, "_baml_codecs.py");
         // Members in order; one whose contents do not fit is rolled back.
         assert!(codecs.contains(
-            "def s_u0(v, w):  # int | string\n    p0 = len(w)\n    m0 = _rt._mark()\n    first = None\n    if (type(v) is int or is_int(v)):\n        try:\n            w.append(2)\n"
+            "def e_union_int_string(v, w):  # int | string\n    start = len(w)\n    mark = _rt._mark()\n    first = None\n    if (type(v) is int or is_int(v)):\n        try:\n            w.append(2)\n            value = v\n"
         ), "{codecs}");
-        assert!(codecs.contains("        except MISMATCH as e:\n            if isinstance(e, UnicodeError): raise\n            del w[p0:]\n            _rt._rollback(m0)\n"), "{codecs}");
+        assert!(codecs.contains("        except MISMATCH as e:\n            if isinstance(e, UnicodeError): raise\n            del w[start:]\n            _rt._rollback(mark)\n"), "{codecs}");
         // The result union has its own decoder, member numbers fixed here
         // in the order written; the runtime checks the library's order.
         assert!(codecs.contains("def d_union_int_string(b, p):  # union(int|string)\n    i = _U32u(b, p)[0]; p += 4\n    if i == 0:\n"), "{codecs}");
         assert!(!codecs.contains("UD["), "{codecs}");
         assert!(codecs.contains("SITES = \"[[[\\\"r\\\",\\\"pick\\\"],[\\\"u\\\",0,false,[\\\"int\\\",\\\"string\\\"],[0,0]]]]\""), "{codecs}");
+    }
+
+    /// A class a module name, a keyword or another class's short name
+    /// conflicts with takes its qualified name; a field that would hide a
+    /// codec's own local takes a suffix.
+    #[test]
+    fn names_come_from_baml_names_and_conflicts_qualify_them() {
+        let prop = |n: &str, ty: Ty| ClassProperty {
+            name: BaseName::new(n),
+            docstring: None,
+            ty,
+            json_rename: None,
+            json_flatten: false,
+            json_fallback: false,
+        };
+        let class = |n: Name, props: Vec<ClassProperty>| {
+            Symbol::Class(Class {
+                name: n,
+                generic_params: vec![],
+                docstring: None,
+                properties: props,
+                crossing: ClassCrossing::Fields,
+                json_omit_nulls: false,
+                static_methods: vec![],
+                instance_methods: vec![],
+                origin: origin(0),
+            })
+        };
+        let mut pool = pool();
+        let items = [name(&["a"], "Item"), name(&["b"], "Item")];
+        for n in &items {
+            pool.insert(n.clone(), class(n.clone(), vec![prop("p", Ty::Int)]));
+        }
+        pool.insert(
+            name(&[], "FUNCS"),
+            class(
+                name(&[], "FUNCS"),
+                vec![prop("tags", Ty::List(Box::new(Ty::String)))],
+            ),
+        );
+        let ty = |n: &Name| Ty::Class(n.clone(), Box::new([]));
+        pool.insert(
+            name(&[], "both"),
+            func(
+                "both",
+                vec![
+                    arg("x", ty(&items[0]), None, false),
+                    arg("y", ty(&items[1]), None, false),
+                    arg("f", ty(&name(&[], "FUNCS")), None, false),
+                ],
+                Ty::Map {
+                    key: Box::new(Ty::String),
+                    value: Box::new(ty(&name(&[], "FUNCS"))),
+                },
+                50,
+            ),
+        );
+        let sdk = generate(&pool);
+        let codecs = file(&sdk, "_baml_codecs.py");
+        assert!(codecs.contains("def e_a_Item(v, w):"), "{codecs}");
+        assert!(codecs.contains("def d_b_Item(b, p):"), "{codecs}");
+        assert!(codecs.contains("def e_user_FUNCS(v, w):"), "{codecs}");
+        // The field `p` is not the decoder's position `p`.
+        assert!(
+            codecs.contains("    p_ = _I64u(b, p)[0]; p += 8\n"),
+            "{codecs}"
+        );
+        // Container codecs and temporaries are named from what they hold.
+        assert!(
+            codecs.contains("def d_map_string_user_FUNCS(b, p):"),
+            "{codecs}"
+        );
+        assert!(codecs.contains("    for tags_item in tags:\n"), "{codecs}");
+        assert!(
+            codecs.contains("    count = _U32u(b, p)[0]; p += 4; result = {}\n"),
+            "{codecs}"
+        );
+        // No numbered name.
+        for bad in ["e_c0", "d_c0", "C0 ", "s_u0", "f1 ", "x2 "] {
+            assert!(!codecs.contains(bad), "{bad}: {codecs}");
+        }
     }
 
     #[test]

@@ -189,9 +189,35 @@ impl LeafBody {
             .collect()
     }
 
+    /// The callback Protocols' names: the `_<owner>__<param>` base, followed
+    /// by a per-base 1-based counter only when one parameter's type nests
+    /// several optional-argument callables. In insertion order, so the
+    /// emitted Protocols are stable across runs.
+    pub(crate) fn callback_protocol_names(&self) -> IndexMap<Ty, String> {
+        let protocol_tys = self.callback_protocols();
+        let mut base_counts: IndexMap<&str, usize> = IndexMap::new();
+        for (_, base) in &protocol_tys {
+            *base_counts.entry(base.as_str()).or_insert(0) += 1;
+        }
+        let mut seen: IndexMap<&str, usize> = IndexMap::new();
+        let mut map: IndexMap<Ty, String> = IndexMap::new();
+        for (ty, base) in &protocol_tys {
+            let n = seen.entry(base.as_str()).or_insert(0);
+            *n += 1;
+            let name = if base_counts[base.as_str()] == 1 {
+                base.clone()
+            } else {
+                format!("{base}{n}")
+            };
+            map.insert(ty.clone(), name);
+        }
+        map
+    }
+
     /// The `Ty::Function`s of this leaf whose values BAML makes, each with the
-    /// name of its Protocol: a function a call returns, and an argument BAML
-    /// passes to a host callback.
+    /// name of its Protocol: a function a call returns (`_<owner>__ret`), and
+    /// an argument BAML passes to a host callback (`_<owner>__<param>`), named
+    /// at its first site.
     fn returned_protocols(&self) -> IndexMap<Ty, String> {
         let mut used: std::collections::HashSet<String> = self
             .symbols
@@ -203,16 +229,14 @@ impl LeafBody {
                 EmittedSymbol::Function(f) => f.py_name.clone(),
             })
             .chain(self.generic_typevars())
+            .chain(self.callback_protocol_names().into_values())
             .collect();
         self.protocol_callables()
             .baml_made
             .into_iter()
-            .enumerate()
-            .map(|(i, ty)| {
-                (
-                    ty,
-                    crate::names::allocate_one(&format!("_BamlReturned{}", i + 1), &mut used),
-                )
+            .map(|(ty, base)| {
+                let name = crate::names::allocate_one(&base, &mut used);
+                (ty, name)
             })
             .collect()
     }
@@ -582,8 +606,9 @@ struct ProtocolCallables {
     /// Callables that BAML makes. One whose signature has a type variable is
     /// not here: its Protocol would be one class for every binding of the
     /// variable, so it stays a `typing.Callable` written where it is used,
-    /// in the scope that binds the variable.
-    baml_made: indexmap::IndexSet<Ty>,
+    /// in the scope that binds the variable. Each with the prefix of its
+    /// first site, which names its Protocol.
+    baml_made: IndexMap<Ty, String>,
 }
 
 impl ProtocolCallables {
@@ -628,7 +653,9 @@ impl ProtocolCallables {
                         let generic = params.iter().any(|p| mentions_type_var(&p.ty))
                             || mentions_type_var(ret);
                         if !generic {
-                            self.baml_made.insert(ty.clone());
+                            self.baml_made
+                                .entry(ty.clone())
+                                .or_insert_with(|| base.to_string());
                         }
                     }
                 }
@@ -2800,28 +2827,13 @@ pub(crate) fn render_leaf_body_pyi(
 
     // Callback Protocols: each optional-argument callable in the leaf gets a
     // `typing.Protocol` with a `__call__` carrying its precise signature, named
-    // `_BamlCallback{n}`. Signatures below reference these by name. Emitted
+    // after its site (`_<owner>__<param>`). Signatures below reference these by name. Emitted
     // before the symbols that use them; the shared map lets nested callbacks
     // resolve to each other's Protocol names.
-    let protocol_tys = body.callback_protocols();
     let returned_protocols = std::rc::Rc::new(body.returned_protocols());
-    let callback_protocols: Option<std::rc::Rc<IndexMap<Ty, String>>> = if protocol_tys.is_empty() {
-        None
-    } else {
-        // Final name = `<base><n>`, where `n` is a per-base 1-based counter
-        // (usually 1; >1 only when one parameter's type nests multiple
-        // optional-arg callables under the same `_<owner>__<param>` prefix).
-        // `IndexMap` keeps deterministic (insertion-order) iteration so the
-        // emitted Protocols are stable across runs.
-        let mut base_counts: IndexMap<String, usize> = IndexMap::new();
-        let mut map: IndexMap<Ty, String> = IndexMap::new();
-        for (ty, base) in &protocol_tys {
-            let n = base_counts.entry(base.clone()).or_insert(0);
-            *n += 1;
-            map.insert(ty.clone(), format!("{base}{n}"));
-        }
-        Some(std::rc::Rc::new(map))
-    };
+    let protocol_names = body.callback_protocol_names();
+    let callback_protocols: Option<std::rc::Rc<IndexMap<Ty, String>>> =
+        (!protocol_names.is_empty()).then(|| std::rc::Rc::new(protocol_names));
     if let Some(map) = &callback_protocols {
         let proto_ctx = TranslateCtx {
             current_leaf: body.leaf.clone(),
@@ -2834,10 +2846,10 @@ pub(crate) fn render_leaf_body_pyi(
             names: body.names.clone(),
             type_var_names: BTreeMap::new(),
         };
-        for (ty, _base) in &protocol_tys {
+        for (ty, name) in map.iter() {
             if let Ty::Function { params, ret, .. } = ty {
                 out.push_str("\n\n");
-                out.push_str(&render_callback_protocol(&map[ty], params, ret, &proto_ctx));
+                out.push_str(&render_callback_protocol(name, params, ret, &proto_ctx));
             }
         }
     }
@@ -3056,7 +3068,7 @@ mod protocol_callables_tests {
         found.collect(ty, side, "_owner__arg");
         (
             found.host_optional.into_iter().collect(),
-            found.baml_made.into_iter().collect(),
+            found.baml_made.into_keys().collect(),
         )
     }
 
