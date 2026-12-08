@@ -11,6 +11,7 @@ import time
 import pytest
 
 import baml_sdk as s
+from baml_sdk.baml import cancellation_reason
 from baml_sdk import Address, Counter, MyError, Person
 from baml_sdk._baml_native import (
     BamlCancelledError, BamlError, BamlPanic, BamlTimeoutError, release, set_unhandled_spawn_error_handler,
@@ -211,7 +212,7 @@ def test_a_deadline_during_a_callback():
     t = time.perf_counter()
     with pytest.raises(asyncio.CancelledError) as e:
         asyncio.run(s.apply(slow, 1, _baml={"timeout_ms": 50}))
-    assert isinstance(e.value.reason, BamlTimeoutError)
+    assert isinstance(cancellation_reason(e.value), BamlTimeoutError)
     with pytest.raises(BamlTimeoutError):
         s.nap_then_apply_sync(lambda x: x, 5000, _baml={"timeout_ms": 50})
     assert time.perf_counter() - t < 1.9
@@ -737,7 +738,7 @@ def test_a_token_fired_before_the_call_cancels_it_before_it_runs():
     s.fire_token_sync(u)
     with pytest.raises(asyncio.CancelledError) as e:
         asyncio.run(s.nap(10, _baml={"cancel": u}))
-    assert isinstance(e.value.reason, BamlCancelledError)
+    assert isinstance(cancellation_reason(e.value), BamlCancelledError)
     assert s.nap_sync(1) == 1
 
 
@@ -761,7 +762,7 @@ def test_a_token_fired_during_a_wait_from_another_thread():
         threading.Timer(0.05, u.cancel_sync).start()
         with pytest.raises(asyncio.CancelledError) as e:
             await s.nap(5000, _baml={"cancel": u})
-        assert isinstance(e.value.reason, BamlCancelledError)
+        assert isinstance(cancellation_reason(e.value), BamlCancelledError)
 
     asyncio.run(main())
 
@@ -785,7 +786,7 @@ def test_a_token_fired_during_a_callback():
         await t.cancel()
         with pytest.raises(asyncio.CancelledError) as e:
             await task
-        assert isinstance(e.value.reason, BamlCancelledError)
+        assert isinstance(cancellation_reason(e.value), BamlCancelledError)
         await asyncio.wait_for(exited.wait(), 10)
         assert await s.apply(lambda x: x, 2) == 2
 
@@ -837,7 +838,7 @@ def test_cancelling_the_call_leaves_its_token_untouched():
         assert t.is_cancelled_sync() is False
         with pytest.raises(asyncio.CancelledError) as e:
             await s.nap(5000, _baml={"cancel": t, "timeout_ms": 30})
-        assert isinstance(e.value.reason, BamlTimeoutError)
+        assert isinstance(cancellation_reason(e.value), BamlTimeoutError)
         assert t.is_cancelled_sync() is False
         assert await s.nap(1, _baml={"cancel": t}) == 1
 

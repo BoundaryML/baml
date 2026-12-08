@@ -632,6 +632,65 @@ def test_a_finalizer_that_calls_baml_does_not_deadlock():
 
 
 
+def test_a_finalizer_that_calls_baml_while_the_library_loads_is_refused_and_it_loads_once():
+    # A collection while this thread loads the library runs a finalizer that
+    # calls BAML: that call is refused with a clear error, and the library is
+    # loaded once (a second load would fail with ALREADY, and the error would
+    # stay for the life of the process). The collection is forced inside the
+    # load, at the library path lookup (where the guard used to come too
+    # late) and at the state's creation, so it happens on every version.
+    r = run_script(
+        """
+        import gc, os
+        import baml_sdk as s
+        from baml_sdk import _baml_native as rt
+
+        refused = []
+
+        class Cyc:
+            def __init__(self):
+                self.me = self
+
+            def __del__(self):
+                try:
+                    s.cs_churn_sync(1)
+                    refused.append("ran")
+                except RuntimeError as e:
+                    refused.append(str(e))
+
+        def collect():
+            Cyc()
+            gc.collect()
+
+        lib = os.environ.pop("BAML_NATIVE_LIBRARY")
+
+        def path_with_a_collection():
+            collect()
+            return lib
+
+        real_state = rt._State
+
+        def state_with_a_collection(*a, **k):
+            collect()
+            return real_state(*a, **k)
+
+        rt._default_library_path = path_with_a_collection
+        rt._State = state_with_a_collection
+        assert s.cs_churn_sync(1) is not None
+        assert rt._load_error is None, rt._load_error
+        assert len(refused) == 2, refused
+        assert all("while this thread loads the BAML library" in m for m in refused), refused
+        # Once loaded, a finalizer's call runs.
+        refused.clear()
+        collect()
+        assert refused == ["ran"], refused
+        print("ok", flush=True)
+        """,
+        timeout=60,
+    )
+    assert r.returncode == 0 and "ok" in r.stdout, r.stdout[-2000:] + r.stderr[-2000:]
+
+
 def test_handles_a_kept_callback_returns_are_released_at_each_reply():
     # The library keeps the handles of a reply it accepted until it has read
     # it, so the runtime lets go of them as soon as the reply is handed over:

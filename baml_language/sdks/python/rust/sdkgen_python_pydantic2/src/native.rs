@@ -774,6 +774,9 @@ const EXTRA_ERRORS: &[&str] = &[
     "BamlTimeoutError",
     "BamlRefusedError",
     "NativeUnavailableError",
+    // Not an error class: why a cancelled async call ended, on every
+    // supported Python (3.10 hides it in `__context__`).
+    "cancellation_reason",
 ];
 
 /// The native back end's additions to the package's public names: the

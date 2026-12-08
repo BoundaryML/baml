@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 import baml_sdk
+from baml_sdk.baml import cancellation_reason
 from baml_sdk import (
     Address, Mood, MyError, Person, birthday, birthday_sync, counts_sync, divide_sync,
     do_panic_sync, echo_int, echo_int_sync, echo_unknown_sync, maybe_mood_sync, nap, nap_sync,
@@ -90,9 +91,9 @@ def test_task_cancellation_cancels_the_library_call():
 def test_asyncio_timeout_cancels_the_call():
     async def main():
         t = time.perf_counter()
+        # asyncio.wait_for, which Python 3.10 has (asyncio.timeout is 3.11+).
         with pytest.raises(asyncio.TimeoutError):
-            async with asyncio.timeout(0.05):
-                await nap(5000)
+            await asyncio.wait_for(nap(5000), 0.05)
         return time.perf_counter() - t
 
     assert asyncio.run(main()) < 0.5
@@ -109,7 +110,7 @@ def test_timeout_ms_sync_and_async():
     assert e.value.class_name == "baml.panics.Cancelled"
     with pytest.raises(asyncio.CancelledError) as ce:
         asyncio.run(nap(5000, _baml={"timeout_ms": 50}))
-    assert isinstance(ce.value.reason, BamlCancelledError)
+    assert isinstance(cancellation_reason(ce.value), BamlCancelledError)
     assert time.perf_counter() - t < 1.0
     assert nap_sync(1, _baml={"timeout_ms": 5000}) == 1
 

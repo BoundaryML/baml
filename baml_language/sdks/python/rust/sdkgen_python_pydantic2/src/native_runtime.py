@@ -127,6 +127,25 @@ class BamlTimeoutError(BamlCancelledError):
     """The call ran past its `timeout_ms`."""
 
 
+def cancellation_reason(exc):
+    """Why a cancelled or timed-out async BAML call ended: the
+    `BamlCancelledError` (a `BamlTimeoutError` for a timeout) the SDK puts
+    on the `asyncio.CancelledError` it raises, as its `reason`, as today's
+    back end does. On Python 3.11 and later that `CancelledError` reaches
+    the awaiter; on 3.10 a Task that ends cancelled hands the awaiter a new
+    one, with the SDK's in `__context__`. This looks in both places, so
+    `cancellation_reason(e)` works on every supported version. None when
+    the exception carries no reason (a cancellation that did not come from
+    the call)."""
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        reason = getattr(exc, "reason", None)
+        if isinstance(reason, BamlCancelledError):
+            return reason
+        exc = exc.__context__ if exc.__context__ is not None else exc.__cause__
+    return None
+
 
 class BamlRefusedError(BamlError, TypeError):
     """The library did not run the call (an argument it could not read, too
@@ -4618,18 +4637,24 @@ def init(path=None, *, workers=0, max_calls=0):
 
 
 def _load(path, workers, max_calls):
-    """Under `_init_lock`."""
+    """Under `_init_lock` (re-entrant: a collection while this thread loads
+    can run a finalizer that makes a BAML call on it). The guard is set
+    before anything that can allocate, so such a call is refused with a
+    clear error (the finalizer's call fails; the load goes on and loads the
+    library once), never a second load."""
     global _state, _load_error
     if getattr(_loading, "on", False):
         # A finalizer the collector ran while this thread loads the library.
         raise RuntimeError("a BAML call was made while this thread loads the BAML library (from a finalizer)")
     if _load_error is not None:
         raise RuntimeError(f"the BAML library failed to load earlier: {_load_error}") from _load_error
-    from . import _baml_codecs
-
     _loading.on = True
     try:
+        from . import _baml_codecs
+
         path = path or os.environ.get("BAML_NATIVE_LIBRARY") or _default_library_path()
+        if _state is not None:
+            return _state
         try:
             _state = _State(path, workers, max_calls, _baml_codecs)
         except _OpenFailed:
