@@ -356,21 +356,33 @@ impl From<MirLinkError> for CompileProgramError {
     }
 }
 
-struct LoweredBcuPackage<'db> {
-    display_name: Name,
-    kind: baml_mir_linker::PackageKind,
-    edges: Vec<(Name, SourceRoot)>,
-    meta: &'db BcuMeta,
-    module: Arc<BcuModule>,
+/// One package of a program as the `.bmeta` + O0 `.bcu` pipeline lowers it,
+/// in memory: what the MIR linker binds and what SDK generation reads.
+pub struct BcuPackage<'db> {
+    /// The package.
+    pub root: SourceRoot,
+    /// Its display label from the program root's viewpoint.
+    pub display_name: Name,
+    pub kind: baml_mir_linker::PackageKind,
+    /// The package's edge table: each package it reaches, by the name it
+    /// reaches it under.
+    pub edges: Vec<(Name, SourceRoot)>,
+    pub meta: &'db BcuMeta,
+    pub module: Arc<BcuModule>,
 }
 
-/// Compile `root`'s world through the pure per-package O0 `.bmeta` + `.bcu` →
-/// `baml_mir_linker::link` + `baml_mir_linker::optimize` pipeline.
-fn compile_program_linked_mir(
+/// Every package of `root`'s program, in program order, lowered to its
+/// `.bmeta` and its O0 `.bcu`. A dependency with no files is left out; one
+/// served from an interface alone has no `.bcu` and fails.
+///
+/// # Errors
+///
+/// [`CompileProgramError`]: a package that fails to lower, or a served
+/// package with no source.
+pub fn lower_program_packages(
     db: &dyn baml_compiler2_emit::Db,
     root: SourceRoot,
-    opt: OptLevel,
-) -> Result<baml_mir_linker::LinkedMirProgram, CompileProgramError> {
+) -> Result<Vec<BcuPackage<'_>>, CompileProgramError> {
     let viewpoint = Viewpoint::user_facing(db, root);
     let mut raw_roots = Vec::new();
     for &package in world_roots(db, root) {
@@ -388,14 +400,8 @@ fn compile_program_linked_mir(
     let ordered_roots = baml_compiler2_hir::package::program_order(db, root, &raw_roots);
     let lang = baml_compiler2_hir::package::lang_roots(db);
 
-    let mut positions: HashMap<SourceRoot, PackageIdx> =
-        HashMap::with_capacity(ordered_roots.len());
-    let mut lowered: Vec<LoweredBcuPackage<'_>> = Vec::with_capacity(ordered_roots.len());
-    for (idx, pkg_root) in ordered_roots.into_iter().enumerate() {
-        positions.insert(
-            pkg_root,
-            PackageIdx::new(u32::try_from(idx).expect("package count fits u32")),
-        );
+    let mut lowered: Vec<BcuPackage<'_>> = Vec::with_capacity(ordered_roots.len());
+    for pkg_root in ordered_roots {
         let meta = export_interface_ref(db, pkg_root);
         let module = baml_compiler2_mir::lower_package_local(db, pkg_root, OptLevel::Zero)
             .as_ref()
@@ -412,7 +418,8 @@ fn compile_program_linked_mir(
                 baml_mir_linker::PackageKind::Ordinary
             }
         };
-        lowered.push(LoweredBcuPackage {
+        lowered.push(BcuPackage {
+            root: pkg_root,
             display_name: viewpoint.display_label(pkg_root),
             kind,
             edges: edge_table(db, pkg_root).clone(),
@@ -420,6 +427,27 @@ fn compile_program_linked_mir(
             module,
         });
     }
+    Ok(lowered)
+}
+
+/// Compile `root`'s world through the pure per-package O0 `.bmeta` + `.bcu` →
+/// `baml_mir_linker::link` + `baml_mir_linker::optimize` pipeline.
+fn compile_program_linked_mir(
+    db: &dyn baml_compiler2_emit::Db,
+    root: SourceRoot,
+    opt: OptLevel,
+) -> Result<baml_mir_linker::LinkedMirProgram, CompileProgramError> {
+    let lowered = lower_program_packages(db, root)?;
+    let positions: HashMap<SourceRoot, PackageIdx> = lowered
+        .iter()
+        .enumerate()
+        .map(|(idx, pkg)| {
+            (
+                pkg.root,
+                PackageIdx::new(u32::try_from(idx).expect("package count fits u32")),
+            )
+        })
+        .collect();
 
     let root_idx = positions
         .get(&root)
