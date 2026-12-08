@@ -122,8 +122,8 @@ struct GeneratorDef {
     /// another. Other generators leave this unset.
     sdk_import_path: Option<String>,
     max_typed_union_arity: usize,
-    /// `backend`: which runtime the SDK calls. Python, TypeScript (Node) and
-    /// Go have the native back end.
+    /// `backend`: which runtime the SDK calls. Python, TypeScript (Node), Go
+    /// and Rust have the native back end.
     backend: Backend,
 }
 
@@ -478,6 +478,7 @@ impl GenerateArgs {
             // only; the rust generator also ships the embedded bytecode as
             // a binary file.
             let mut identifier_renames = Vec::new();
+            let mut rust_renames: Vec<sdkgen_rust::Rename> = Vec::new();
             let generated: Vec<(PathBuf, Vec<u8>)> = match generator.output_type {
                 OutputType::PythonPydantic | OutputType::PythonPydanticV1
                     if generator.backend == Backend::Native =>
@@ -555,10 +556,10 @@ impl GenerateArgs {
                         .package_name
                         .as_deref()
                         .unwrap_or(sdkgen_rust::DEFAULT_LIB_NAME);
-                    let generated = sdkgen_rust::to_source_code_with_bytecode_and_metadata(
+                    let generated = sdkgen_rust::to_source_code_for_backend(
                         &pool,
                         &baml_bytecode,
-                        &embedded_baml_toml,
+                        Some(&embedded_baml_toml),
                         &sdkgen_rust::RustGenOptions {
                             naming_convention: generator.naming_convention,
                             package_name: crate_name.to_string(),
@@ -569,8 +570,13 @@ impl GenerateArgs {
                             manifest_extra: None,
                             edition: "2024".to_string(),
                         },
+                        match generator.backend {
+                            Backend::Bridge => sdkgen_rust::Backend::Bridge,
+                            Backend::Native => sdkgen_rust::Backend::Native,
+                        },
                     );
                     report_skipped(&reporter, "Rust", &generated.warnings, self.show_all_skips);
+                    rust_renames = generated.renames;
                     generated
                         .files
                         .into_iter()
@@ -668,10 +674,19 @@ impl GenerateArgs {
                 generated_status(
                     &generator.name,
                     count,
-                    identifier_renames.len(),
+                    identifier_renames.len() + rust_renames.len(),
                     &output_dir,
                 ),
             );
+            for rename in &rust_renames {
+                reporter.status(
+                    "Renamed",
+                    format!(
+                        "function `{}`: `{}` → `{}` ({})",
+                        rename.fqn, rename.original, rename.generated, rename.reason,
+                    ),
+                );
+            }
             for rename in &identifier_renames {
                 reporter.status(
                     "Renamed",
@@ -885,6 +900,7 @@ fn discover_generators(root: &Path) -> (Vec<GeneratorDef>, Vec<Diagnostic>) {
                                 | OutputType::PythonPydanticV1
                                 | OutputType::TypescriptNode
                                 | OutputType::Go
+                                | OutputType::Rust
                         ) | None
                     ) =>
                 {
@@ -892,7 +908,7 @@ fn discover_generators(root: &Path) -> (Vec<GeneratorDef>, Vec<Diagnostic>) {
                         Diagnostic::error(
                             DiagnosticId::InvalidGeneratorPropertyValue,
                             format!(
-                                "generator `{name}`: `backend = \"native\"` is supported for \"python/pydantic\", \"typescript/node\" and \"go\" only"
+                                "generator `{name}`: `backend = \"native\"` is supported for \"python/pydantic\", \"typescript/node\", \"go\" and \"rust\" only"
                             ),
                         )
                         .with_primary(
