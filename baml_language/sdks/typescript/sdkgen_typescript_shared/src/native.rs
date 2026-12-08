@@ -2408,7 +2408,10 @@ impl Gen<'_> {
         )
         .unwrap();
         if let DTy::Union {
-            nullable, members, ..
+            nullable,
+            members,
+            numbers,
+            ..
         } = d
         {
             if *nullable {
@@ -2416,7 +2419,7 @@ impl Gen<'_> {
             }
             self.line(1, "const i = r.u32();");
             for (j, m) in members.iter().enumerate() {
-                self.line(1, &format!("if (i === {j}) {{"));
+                self.line(1, &format!("if (i === {}) {{", numbers[j]));
                 self.scoped(|g| {
                     let v = g.dec(m, "result", 2);
                     g.line(2, &format!("return {v};"));

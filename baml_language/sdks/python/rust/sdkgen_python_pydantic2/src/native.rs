@@ -2418,7 +2418,10 @@ impl Gen<'_> {
         self.begin(false);
         writeln!(self.out, "def {name}(b, p):  # {}", dkey(&self.ctx.plan, d)).unwrap();
         if let DTy::Union {
-            nullable, members, ..
+            nullable,
+            members,
+            numbers,
+            ..
         } = d
         {
             if *nullable {
@@ -2428,7 +2431,7 @@ impl Gen<'_> {
             }
             self.line(1, "i = _U32u(b, p)[0]; p += 4");
             for (j, m) in members.iter().enumerate() {
-                self.line(1, &format!("if i == {j}:"));
+                self.line(1, &format!("if i == {}:", numbers[j]));
                 self.scoped(|g| {
                     let v = g.dec(m, "result", 2);
                     g.line(2, &format!("return {v}, p"));

@@ -186,10 +186,15 @@ pub enum FnKind {
 }
 
 /// One union: its members, flattened (never a union, an optional or
-/// `null`), in source order.
+/// `null`), in source order, and each member's number on the wire.
 #[derive(Clone, Debug)]
 pub struct NUnion {
     pub members: Vec<NTy>,
+    /// `numbers[i]` is the wire number of `members[i]`: its place in the
+    /// library's canonical order (rule 9, `UnionNamer`), which depends only
+    /// on the member types. A value that fits several members is matched in
+    /// `members`' order (the order written).
+    pub numbers: Vec<u32>,
     /// The union is `baml.json.json` (the library's flat form of it): a
     /// host value written through it must be json (json kinds only, string
     /// keys, no NaN or infinity), as today's back end checks.
@@ -210,12 +215,13 @@ pub enum DTy {
     List(Box<DTy>),
     Map(Box<DTy>, Box<DTy>),
     Tuple(Vec<DTy>),
-    /// A union occurrence: its id, whether it admits `null`, and its
-    /// members in source order.
+    /// A union occurrence: its id, whether it admits `null`, its members in
+    /// source order, and their wire numbers (see [`NUnion::numbers`]).
     Union {
         id: usize,
         nullable: bool,
         members: Vec<DTy>,
+        numbers: Vec<u32>,
     },
 }
 
@@ -388,6 +394,7 @@ impl NativePlan {
                 id,
                 nullable,
                 members,
+                numbers: plan.unions[i].numbers.clone(),
             }
         };
         match t {
@@ -462,19 +469,28 @@ impl NativePlan {
                 id,
                 nullable,
                 members,
-            } => json!([
-                "u",
-                id,
-                nullable,
-                members
-                    .iter()
-                    .map(|m| self.ntykey(m).key(self))
-                    .collect::<Vec<_>>(),
-                members
-                    .iter()
-                    .map(|m| self.shape_json(m).unwrap_or(json!(0)))
-                    .collect::<Vec<_>>()
-            ]),
+                numbers,
+            } => {
+                // In wire-number order: the order `describe` lists the
+                // library's members in, which the runtime compares with.
+                let mut by_number: Vec<&DTy> = members.iter().collect();
+                let mut order: Vec<usize> = (0..members.len()).collect();
+                order.sort_by_key(|&j| numbers.get(j).copied().unwrap_or(u32::MAX));
+                by_number = order.iter().map(|&j| by_number[j]).collect();
+                json!([
+                    "u",
+                    id,
+                    nullable,
+                    by_number
+                        .iter()
+                        .map(|m| self.ntykey(m).key(self))
+                        .collect::<Vec<_>>(),
+                    by_number
+                        .iter()
+                        .map(|m| self.shape_json(m).unwrap_or(json!(0)))
+                        .collect::<Vec<_>>()
+                ])
+            }
         })
     }
 
@@ -1159,7 +1175,10 @@ impl Builder<'_> {
                 let inner = match out.len() {
                     0 => NTy::Null,
                     1 => out.pop().expect("one member"),
-                    _ => NTy::Union(self.union(out)),
+                    _ => {
+                        let numbers = self.member_numbers(ty, &out);
+                        NTy::Union(self.union_of(out, numbers, false))
+                    }
                 };
                 if nullable && inner != NTy::Null {
                     NTy::Optional(Box::new(inner))
@@ -1197,25 +1216,54 @@ impl Builder<'_> {
         NTy::Handle(name.clone())
     }
 
-    fn union(&mut self, members: Vec<NTy>) -> usize {
-        self.union_of(members, false)
-    }
-
-    fn union_of(&mut self, members: Vec<NTy>, json: bool) -> usize {
+    fn union_of(&mut self, members: Vec<NTy>, numbers: Vec<u32>, json: bool) -> usize {
         if let Some(&i) = self.union_index.get(&(members.clone(), json)) {
             return i;
         }
         let i = self.plan.unions.len();
         self.union_index.insert((members.clone(), json), i);
-        self.plan.unions.push(NUnion { members, json });
+        self.plan.unions.push(NUnion {
+            members,
+            numbers,
+            json,
+        });
         i
+    }
+
+    /// The wire numbers of the flat members `members` (in the order
+    /// written) of union `ty` (rule 9): each member's place in the
+    /// library's canonical order, from the shared `UnionNamer` (its
+    /// `describe` of each canonical member, with the recursive aliases
+    /// being unrolled on the stack, and the order of [`Describe`]). Where
+    /// the plan merges members the namer keeps apart (variants of one enum),
+    /// the members keep their written positions: the load-time check then
+    /// finds the library's members differ and refuses the function.
+    fn member_numbers(&self, ty: &Ty, members: &[NTy]) -> Vec<u32> {
+        let namer = crate::UnionNamer::new(self.pool);
+        let written = namer.written_order(ty);
+        if written.len() != members.len() {
+            return (0..members.len())
+                .map(|k| u32::try_from(k).unwrap_or(u32::MAX))
+                .collect();
+        }
+        let keys: Vec<crate::union_order::Describe> = written
+            .iter()
+            .map(|t| namer.describe(&namer.canonical(t), &mut self.alias_stack.clone()))
+            .collect();
+        let mut order: Vec<usize> = (0..keys.len()).collect();
+        order.sort_by(|&a, &b| keys[a].cmp(&keys[b]));
+        let mut numbers = vec![0u32; keys.len()];
+        for (number, &index) in order.iter().enumerate() {
+            numbers[index] = u32::try_from(number).unwrap_or(u32::MAX);
+        }
+        numbers
     }
 
     /// `baml.json.json`, as the library describes it: `optional(union[bool,
     /// int, bigint, float, string, list<unknown>, map<string, unknown>])`
     /// (its inner references are `unknown`, where the library checks the
     /// value against `json` itself).
-    fn json(&mut self) -> NTy {
+    fn json(&mut self, name: &Name) -> NTy {
         let members = vec![
             NTy::Bool,
             NTy::Int,
@@ -1225,7 +1273,12 @@ impl Builder<'_> {
             NTy::List(Box::new(NTy::Any)),
             NTy::Map(Box::new(NTy::String), Box::new(NTy::Any)),
         ];
-        NTy::Optional(Box::new(NTy::Union(self.union_of(members, true))))
+        // Numbered as the alias's own body, unrolled once (its inner
+        // references `unknown`).
+        self.alias_stack.push(name.clone());
+        let numbers = self.member_numbers(&Ty::TypeAlias(name.clone()), &members);
+        self.alias_stack.pop();
+        NTy::Optional(Box::new(NTy::Union(self.union_of(members, numbers, true))))
     }
 
     fn is_json(&self, t: &NTy) -> bool {
@@ -1431,7 +1484,7 @@ impl Builder<'_> {
 
     fn alias(&mut self, name: &Name) -> Result<NTy, String> {
         if is_json_alias(name) {
-            return Ok(self.json());
+            return Ok(self.json(name));
         }
         let Some(Symbol::TypeAlias(a)) = self.pool.get(name) else {
             return Err(format!("alias `{name}` is not in the program"));
@@ -1679,6 +1732,32 @@ mod tests {
         // unrolled again, not `unknown`.
         let holder = plan.class(&name("Holder"), &[]).unwrap();
         assert_eq!(holder.fields[0].1.key(&plan), "union(class:Holder|int)");
+    }
+
+    /// A union's members keep the order written; their wire numbers are
+    /// the library's canonical order (rule 9: `int` before `string`, a
+    /// class before a list).
+    #[test]
+    fn union_members_carry_their_wire_numbers() {
+        let plan = plan_with(
+            func(
+                vec![Ty::Union(
+                    vec![Ty::List(Box::new(Ty::Int)), Ty::String, Ty::Int].into(),
+                )],
+                Ty::Int,
+            ),
+            vec![],
+            NativeCaps::ALL,
+        );
+        let f = plan.function("user.f").unwrap();
+        let NTy::Union(i) = &f.params[0].1 else {
+            panic!("{:?}", f.params[0].1)
+        };
+        assert_eq!(
+            plan.unions[*i].members,
+            vec![NTy::List(Box::new(NTy::Int)), NTy::String, NTy::Int]
+        );
+        assert_eq!(plan.unions[*i].numbers, vec![2, 1, 0]);
     }
 
     #[test]

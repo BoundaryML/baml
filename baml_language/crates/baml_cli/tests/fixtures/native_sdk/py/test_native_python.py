@@ -303,20 +303,17 @@ def test_a_library_from_another_version_of_the_program_disables_what_changed():
         pytest.skip("BAML_NATIVE_LIBRARY_V2 (the library packed from the changed program) not set")
     # In v2, Address.zip is a float, with_default's parameters are swapped,
     # echo_lit's members, MyError's fields and Mood's variants are reordered.
-    # Functions that reach Address or Mood in a typed position, whose
-    # parameters differ, or whose result union has another member order
-    # (the generated decoder numbers the members as written), raise with
-    # what differs; the others work. A thrown MyError and a Mood inside
-    # `unknown` are read by name, so their values stay right.
+    # Functions that reach Address or Mood in a typed position, or whose
+    # parameters differ, raise with what differs; the others work. A union
+    # written in another order is the same union (its member numbers are
+    # the canonical order, whatever the order written), so echo_lit works.
+    # A thrown MyError and a Mood inside `unknown` are read by name, so
+    # their values stay right.
     code = (
         "import baml_sdk as s\n"
         "from baml_sdk.baml import BamlError, NativeUnavailableError as N\n"
         "assert s.echo_int_sync(1) == 1\n"
-        "try:\n"
-        "    s.echo_lit_sync('green')\n"
-        "    raise SystemExit('echo_lit ran with a reordered result union')\n"
-        "except N as e:\n"
-        "    assert 'union members' in str(e), e\n"
+        "assert s.echo_lit_sync('green') == 'green' and s.echo_lit_sync('red') == 'red'\n"
         "try:\n"
         "    s.throw_my_error_sync(7)\n"
         "    raise SystemExit('no error')\n"
