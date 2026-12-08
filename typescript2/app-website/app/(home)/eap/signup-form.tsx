@@ -1,7 +1,14 @@
 'use client';
 
 import { ArrowRight, CalendarDays, Check, Plus, Video } from 'lucide-react';
-import { useActionState, useEffect, useRef, useState } from 'react';
+import {
+  type Dispatch,
+  type SetStateAction,
+  useActionState,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import { submitSignup } from '@/app/actions/signup';
 import { LINKS } from '@/components/home/ui';
 import { CLOUD_EARLY_ACCESS_DATA } from '@/lib/cloud-plans';
@@ -11,7 +18,9 @@ import {
   PROJECT_STAGES,
   SIGNUP_COMPANY_MAX,
   SIGNUP_EMAIL_MAX,
+  SIGNUP_LANGUAGES,
   SIGNUP_NAME_MAX,
+  SIGNUP_OTHER_LANGUAGES_MAX,
   SIGNUP_PROJECT_MAX,
   SIGNUP_TOOLS,
   SIGNUP_TYPES,
@@ -27,6 +36,51 @@ const PRIMARY_ACTION =
   'focus-ring inline-flex min-h-12 w-full items-center justify-between gap-4 rounded-xl bg-accent px-5 py-3 text-left text-[15px] font-medium text-on-accent transition-colors hover:bg-accent-hover disabled:opacity-60 sm:w-auto';
 const TEXT_LINK =
   'focus-ring whitespace-nowrap rounded-sm text-accent underline underline-offset-4';
+
+function SignupCheckboxes({
+  label,
+  name,
+  options,
+  selected,
+  setSelected,
+}: {
+  label: string;
+  name: string;
+  options: readonly string[];
+  selected: string[];
+  setSelected: Dispatch<SetStateAction<string[]>>;
+}) {
+  return (
+    <fieldset className="flex flex-wrap gap-x-6 gap-y-1">
+      <legend className="mb-2 text-sm font-medium text-head">
+        {label} <span className="font-normal text-muted">(optional)</span>
+      </legend>
+      {options.map((option) => (
+        <label
+          className="inline-flex min-h-8 cursor-pointer items-center gap-2 text-sm text-ink-2 hover:text-head has-checked:text-head"
+          key={option}
+        >
+          <input
+            checked={selected.includes(option)}
+            className={styles.choice}
+            name={name}
+            onChange={(event) => {
+              const checked = event.target.checked;
+              setSelected((current) =>
+                checked
+                  ? [...current, option]
+                  : current.filter((item) => item !== option),
+              );
+            }}
+            type="checkbox"
+            value={option}
+          />
+          {option}
+        </label>
+      ))}
+    </fieldset>
+  );
+}
 
 type SignupSuccess = Extract<
   Awaited<ReturnType<typeof submitSignup>>,
@@ -180,6 +234,8 @@ export default function SignupForm({
   const [company, setCompany] = useState('');
   const [stage, setStage] = useState('');
   const [project, setProject] = useState('');
+  const [languages, setLanguages] = useState<string[]>([]);
+  const [otherLanguages, setOtherLanguages] = useState('');
   const [tools, setTools] = useState<string[]>([]);
   const [localTime, setLocalTime] = useState<{ zone: string; now: Date }>();
   useEffect(() => {
@@ -206,7 +262,9 @@ export default function SignupForm({
   }
   const onboarding = signupType === 'onboarding';
   const showSignupFields = !onboarding || sessions.length > 0;
-  const session = sessions.find(({ id }) => id === eventId);
+  const session = onboarding
+    ? sessions.find(({ id }) => id === eventId)
+    : undefined;
   const selectedTiming =
     session && now !== undefined ? sessionTiming(session, now) : undefined;
 
@@ -406,7 +464,7 @@ export default function SignupForm({
                 </label>
               </div>
             )}
-            {onboarding && showSignupFields && (
+            {showSignupFields && (
               <div className="space-y-6">
                 <div className="grid gap-4 sm:grid-cols-2">
                   <label className="block text-sm font-medium text-head">
@@ -453,35 +511,37 @@ export default function SignupForm({
                     value={project}
                   />
                 </label>
-                <fieldset className="flex flex-wrap gap-x-6 gap-y-1">
-                  <legend className="mb-2 text-sm font-medium text-head">
-                    What tools do you already use?{' '}
-                    <span className="font-normal text-muted">(optional)</span>
-                  </legend>
-                  {SIGNUP_TOOLS.map((tool) => (
-                    <label
-                      className="inline-flex min-h-8 cursor-pointer items-center gap-2 text-sm text-ink-2 hover:text-head has-checked:text-head"
-                      key={tool}
-                    >
+                <div className="space-y-3">
+                  <SignupCheckboxes
+                    label="What programming languages do you use today?"
+                    name="languages"
+                    options={SIGNUP_LANGUAGES}
+                    selected={languages}
+                    setSelected={setLanguages}
+                  />
+                  {languages.includes('Other') && (
+                    <label className="block text-sm font-medium text-head">
+                      Other programming languages{' '}
+                      <span className="font-normal text-muted">(optional)</span>
                       <input
-                        checked={tools.includes(tool)}
-                        className={styles.choice}
-                        name="tools"
-                        onChange={(event) => {
-                          const checked = event.target.checked;
-                          setTools((current) =>
-                            checked
-                              ? [...current, tool]
-                              : current.filter((item) => item !== tool),
-                          );
-                        }}
-                        type="checkbox"
-                        value={tool}
+                        className={INPUT}
+                        maxLength={SIGNUP_OTHER_LANGUAGES_MAX}
+                        name="otherLanguages"
+                        onChange={(event) =>
+                          setOtherLanguages(event.target.value)
+                        }
+                        value={otherLanguages}
                       />
-                      {tool}
                     </label>
-                  ))}
-                </fieldset>
+                  )}
+                </div>
+                <SignupCheckboxes
+                  label="What tools do you already use?"
+                  name="tools"
+                  options={SIGNUP_TOOLS}
+                  selected={tools}
+                  setSelected={setTools}
+                />
                 {session?.registrationQuestions.map((question) => (
                   <SessionQuestion
                     inputClass={INPUT}
