@@ -564,7 +564,7 @@ impl Enc<'_> {
                 self.leave();
                 r?;
             }
-            Ty::Unknown | Ty::Erased | Ty::TypeParam(_) | Ty::Interface(_) => {
+            Ty::Unknown | Ty::Erased | Ty::Projection(..) | Ty::TypeParam(_) | Ty::Interface(_) => {
                 self.dynamic(v, depth)?;
             }
             Ty::Function(_) => {
@@ -1180,7 +1180,7 @@ fn kind_fits(program: &Program, v: Value, m: &Ty) -> bool {
         }
         Ty::Function(_) => is_callable(v),
         Ty::Future(..) => layout == Some(ObjectLayout::Future),
-        Ty::Unknown | Ty::Erased | Ty::TypeParam(_) | Ty::Interface(_) => true,
+        Ty::Unknown | Ty::Erased | Ty::Projection(..) | Ty::TypeParam(_) | Ty::Interface(_) => true,
         Ty::Optional(_) | Ty::Union(_) => true,
         Ty::Type | Ty::Never => false,
     }

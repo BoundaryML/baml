@@ -2975,3 +2975,54 @@ fn recursive_aliases_in_optionals_and_generic_fields_are_flat() {
         }
     }
 }
+
+/// A projection whose base is pinned by its bound (`T.Item` with `T extends
+/// PSource<Item = string>`) is `string`: in the template's `describe`, in an
+/// instance's, and on the wire (the typed form), as a result and as a
+/// parameter. One whose base is not pinned is erased in the template and the
+/// implementor's binding in an instance (`T = PText`).
+#[test]
+fn pinned_projections_are_their_reduced_type() {
+    let (_g, h) = host();
+    let string = json!({"kind": "string"});
+    let take = h.func("take_psource");
+    assert_eq!(take["returns"], string, "{take}");
+    let give = h.func("give_pitem");
+    assert_eq!(give["params"][1]["type"], string, "{give}");
+    assert_eq!(give["returns"], string, "{give}");
+    let targs = format!(r#"[{{"kind": "class", "id": {}}}]"#, h.type_id("PText"));
+    let (rc, id, entry) = instantiate(&h, "take_psource", &targs);
+    assert_eq!(rc, OK, "{entry}");
+    let entry: Json = serde_json::from_str(&entry).unwrap();
+    assert_eq!(entry["returns"], string, "{entry}");
+    let r = sync_id(&h, id, &W::new().arg().str("hello").bytes());
+    assert_eq!(r.0, RETURNED, "{}", text(&r));
+    assert_eq!(
+        r.1,
+        W::new().str("hello").bytes(),
+        "the typed form of a string"
+    );
+    let (rc, id, entry) = instantiate(&h, "give_pitem", &targs);
+    assert_eq!(rc, OK, "{entry}");
+    let entry: Json = serde_json::from_str(&entry).unwrap();
+    assert_eq!(entry["params"][1]["type"], string, "{entry}");
+    assert_eq!(entry["returns"], string, "{entry}");
+    let r = sync_id(
+        &h,
+        id,
+        &W::new().arg().str("unused").arg().str("item").bytes(),
+    );
+    assert_eq!(r.0, RETURNED, "{}", text(&r));
+    assert_eq!(r.1, W::new().str("item").bytes());
+    // Not pinned: erased in the template, the implementor's binding in an
+    // instance whose base is known.
+    let open = h.func("take_open");
+    assert_eq!(open["returns"]["kind"], "erased", "{open}");
+    let (rc, id, entry) = instantiate(&h, "take_open", &targs);
+    assert_eq!(rc, OK, "{entry}");
+    let entry: Json = serde_json::from_str(&entry).unwrap();
+    assert_eq!(entry["returns"], string, "{entry}");
+    let r = sync_id(&h, id, &W::new().arg().str("open").bytes());
+    assert_eq!(r.0, RETURNED, "{}", text(&r));
+    assert_eq!(r.1, W::new().str("open").bytes());
+}

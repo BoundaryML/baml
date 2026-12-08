@@ -121,6 +121,12 @@ pub enum Ty {
     /// self-describing on the wire and `unknown` in `describe`, as the export
     /// table has it, and checked against the alias ([`Program::alias_body`]).
     AliasRef(u32),
+    /// An associated-type projection whose base is not known yet (`T.Item`
+    /// with `T extends Source`, `Item` not pinned): erased until a
+    /// substitution makes the base one of `impls`' implementors, then that
+    /// implementor's binding. `impls` lists the program's `implements`
+    /// blocks for the projection's interface member: (implementor, binding).
+    Projection(Box<Ty>, Vec<(Ty, Ty)>),
 }
 
 /// A recursive type alias of the program.
@@ -166,7 +172,12 @@ impl FnTy {
 /// See [`FnTy::exact`].
 fn checkable(t: &Ty) -> bool {
     match t {
-        Ty::Function(_) | Ty::Future(..) | Ty::TypeParam(_) | Ty::Erased | Ty::Type => false,
+        Ty::Function(_)
+        | Ty::Future(..)
+        | Ty::TypeParam(_)
+        | Ty::Erased
+        | Ty::Projection(..)
+        | Ty::Type => false,
         Ty::List(i) | Ty::Optional(i) => checkable(i),
         Ty::Map(k, v) => checkable(k) && checkable(v),
         Ty::Tuple(ts) | Ty::Union(ts) | Ty::Generic(_, ts) => ts.iter().all(checkable),
@@ -561,6 +572,13 @@ impl Program {
                 throws: s(&f.throws),
             })),
             Ty::Future(v, e) => Ty::Future(Box::new(s(v)), Box::new(s(e))),
+            Ty::Projection(base, impls) => {
+                let base = s(base);
+                match impls.iter().find(|(implementor, _)| *implementor == base) {
+                    Some((_, binding)) => binding.clone(),
+                    None => Ty::Projection(Box::new(base), impls.clone()),
+                }
+            }
             other => other.clone(),
         }
     }
@@ -779,7 +797,7 @@ impl Program {
                 throws: Box::new(r(&f.throws)?),
             },
             Ty::Future(v, e) => RealizedTy::Future(Box::new(r(v)?), Box::new(r(e)?)),
-            Ty::Erased | Ty::TypeParam(_) => return None,
+            Ty::Erased | Ty::Projection(..) | Ty::TypeParam(_) => return None,
         })
     }
 
@@ -1086,6 +1104,29 @@ impl Builder {
                 throws: sub(self, "throws"),
             })),
             "future" => Ty::Future(Box::new(sub(self, "of")), Box::new(sub(self, "throws"))),
+            // A projection a substitution may resolve (see `Ty::Projection`);
+            // with no implementor to resolve to it is erased, as before.
+            "proj" => {
+                let impls: Vec<(Ty, Ty)> = j
+                    .get("impls")
+                    .and_then(Json::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .map(|it| {
+                                let f = self.template_json(it.get("for").unwrap_or(&Json::Null));
+                                let t = self.template_json(it.get("ty").unwrap_or(&Json::Null));
+                                (f, t)
+                            })
+                            .filter(|(f, t)| !matches!(f, Ty::Erased) && !matches!(t, Ty::Erased))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if impls.is_empty() {
+                    return Ty::Erased;
+                }
+                Ty::Projection(Box::new(sub(self, "base")), impls)
+            }
             "alias" => {
                 let s = |key: &str| j.get(key).and_then(Json::as_str).unwrap_or("").to_string();
                 let key = (s("p"), s("ns"), s("n"));
