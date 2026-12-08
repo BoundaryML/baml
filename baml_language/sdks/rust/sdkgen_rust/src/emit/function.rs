@@ -222,6 +222,9 @@ fn emit_binding(
     // closure type and its `HostCallback` marker — merged into the binding's
     // generics, and are registered as host closures rather than sent by value.
     let mut callable_generic_decls: Vec<TokenStream> = Vec::new();
+    // The generics in this binding's scope, which a callback's generics
+    // (native back end) are named apart from.
+    let mut native_generic_names: Vec<String> = translation_scope.clone();
     let mut callable_index = 0usize;
     if matches!(receiver, Receiver::RefSelf) {
         // The receiver rides the wire as an ordinary kwarg named `self`,
@@ -250,10 +253,22 @@ fn emit_binding(
                 .map_err(|u| skip(format!("callback `{arg_name}`: {}", u.reason)))?;
             if native_backend {
                 // The closure is registered as a host function when the
-                // arguments are written (kind 1 and its id).
-                let cb_ident = format_ident!("__BamlCb{callable_index}");
-                let marker_ident = format_ident!("__BamlCbMarker{callable_index}");
-                callable_index += 1;
+                // arguments are written (kind 1 and its id). Its two
+                // generics are named after the parameter, as its effect
+                // parameter is (`f` → `FFn`, `FFnMarker`, `FError`), apart
+                // from every generic already in scope.
+                let base = idents::pascal_case(arg_name);
+                let mut fn_name = format!("{base}Fn");
+                while native_generic_names.contains(&fn_name)
+                    || native_generic_names.contains(&format!("{fn_name}Marker"))
+                {
+                    fn_name.push('_');
+                }
+                let marker_name = format!("{fn_name}Marker");
+                native_generic_names.push(fn_name.clone());
+                native_generic_names.push(marker_name.clone());
+                let cb_ident = format_ident!("{fn_name}");
+                let marker_ident = format_ident!("{marker_name}");
                 let _ = host_params;
                 callable_generic_decls.push(quote! {
                     #cb_ident: ::baml_bridge::HostCallback<

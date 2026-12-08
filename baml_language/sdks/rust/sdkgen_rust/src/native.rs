@@ -2430,20 +2430,30 @@ pub(crate) fn function_bodies(
         .native
         .add_function(library_fqn.to_string(), shape, local);
 
-    // Every argument is bound to a local whose name the generator owns
-    // (`__baml_arg_0`, ...; the prefix grows while any parameter starts with
-    // it) before the closures, so no parameter name a user chose is in
+    // Every argument is bound to a local named after its parameter
+    // (`__baml_arg_x` for `x`; the prefix grows while any parameter starts
+    // with it) before the closures, so no parameter name a user chose is in
     // scope where the generator introduces its own (`w`, `r`, `__item`).
+    let starts_with = |prefix: &str| {
+        params
+            .iter()
+            .any(|p| p.ident.to_string().starts_with(prefix))
+            || control.to_string().starts_with(prefix)
+    };
     let mut prefix = "__baml_arg".to_string();
-    while params
-        .iter()
-        .any(|p| p.ident.to_string().starts_with(&prefix))
-        || control.to_string().starts_with(&prefix)
-    {
+    while starts_with(&prefix) {
         prefix.push('_');
     }
-    let local = |i: usize| quote::format_ident!("{prefix}_{i}");
-    let timeout = quote::format_ident!("{prefix}_timeout");
+    let local = |p: &Param<'_>| {
+        let name = p.ident.to_string();
+        quote::format_ident!("{prefix}_{}", name.strip_prefix("r#").unwrap_or(&name))
+    };
+    // The call's options (timeout, cancel tokens), from `BamlOptions`.
+    let mut options = "__baml_call_options".to_string();
+    while starts_with(&options) {
+        options.push('_');
+    }
+    let call_options = quote::format_ident!("{options}");
     let mut binds = Vec::new();
     let mut writes = Vec::new();
     if let Some((_, value)) = &receiver {
@@ -2452,9 +2462,9 @@ pub(crate) fn function_bodies(
             ::baml_bridge::codec::Encode::encode(#value, w);
         });
     }
-    for (i, p) in params.iter().enumerate() {
+    for p in params {
         let name = p.baml_name;
-        let arg = local(i);
+        let arg = local(p);
         let value = &p.value;
         binds.push(quote! { let #arg = #value; });
         let check = quote! {
@@ -2569,19 +2579,19 @@ pub(crate) fn function_bodies(
     };
     let sync_with = quote! {
         #(#converts)*
-        let #timeout: ::baml_bridge::CallOptions = ::std::convert::Into::<crate::BamlOptions>::into(#control).into();
+        let #call_options: ::baml_bridge::CallOptions = ::std::convert::Into::<crate::BamlOptions>::into(#control).into();
         #(#binds)*
         crate::_native::library()
             .map_err(::baml_bridge::Error::Sdk)?
-            .#call_sync(#number, #generic_args #timeout, #args)
+            .#call_sync(#number, #generic_args #call_options, #args)
     };
     let async_with = quote! {
         #(#converts)*
-        let #timeout: ::baml_bridge::CallOptions = ::std::convert::Into::<crate::BamlOptions>::into(#control).into();
+        let #call_options: ::baml_bridge::CallOptions = ::std::convert::Into::<crate::BamlOptions>::into(#control).into();
         #(#binds)*
         crate::_native::library()
             .map_err(::baml_bridge::Error::Sdk)?
-            .#call_async(#number, #generic_args #timeout, #args)
+            .#call_async(#number, #generic_args #call_options, #args)
             .await
     };
     Bodies {

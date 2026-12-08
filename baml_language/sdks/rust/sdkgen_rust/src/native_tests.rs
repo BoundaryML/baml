@@ -291,8 +291,8 @@ fn unknown_crosses_as_a_dynamic_value() {
         "{lib}"
     );
     assert!(lib.contains(&flat("-> ::std::result::Result<::baml_bridge::Value,")));
-    assert!(lib.contains(&flat("let __baml_arg_0 = &x;")));
-    assert!(lib.contains(&flat("::baml_bridge::encode_dynamic(__baml_arg_0, w);")));
+    assert!(lib.contains(&flat("let __baml_arg_x = &x;")));
+    assert!(lib.contains(&flat("::baml_bridge::encode_dynamic(__baml_arg_x, w);")));
     assert!(lib.contains(&flat(
         "|r: &mut ::baml_bridge::Reader<'_>| ::baml_bridge::decode_dynamic(r),"
     )));
@@ -489,16 +489,16 @@ fn generated_locals_never_shadow_a_parameter() {
     let lib = flat(text(&generate(&pool), "src/lib.rs"));
     assert!(
         lib.contains(&flat(
-            "let __baml_arg___0 = &w; let __baml_arg___1 = &r; let __baml_arg___2 = &__baml_arg_0;"
+            "let __baml_arg___w = &w; let __baml_arg___r = &r; let __baml_arg_____baml_arg_0 = &__baml_arg_0;"
         )),
         "{lib}"
     );
     assert!(
-        lib.contains(&flat("w.present(); w.i64(*__baml_arg___0);")),
+        lib.contains(&flat("w.present(); w.i64(*__baml_arg___w);")),
         "{lib}"
     );
     assert!(
-        lib.contains(&flat("w.present(); w.str(__baml_arg___1);")),
+        lib.contains(&flat("w.present(); w.str(__baml_arg___r);")),
         "{lib}"
     );
 }
@@ -850,7 +850,7 @@ fn bigint_literals_are_literal_types_and_are_checked_on_the_host() {
     );
     let lib = flat(text(&generated, "src/lib.rs"));
     assert!(lib.contains(&flat("w.invalid(\"5n\");")), "{lib}");
-    assert!(lib.contains(&flat("w.bigint(__baml_arg_0);")), "{lib}");
+    assert!(lib.contains(&flat("w.bigint(__baml_arg_x);")), "{lib}");
     // The result's value is checked too.
     assert!(
         lib.contains(&flat("let __value = r.bigint()?; if __value != <::baml_bridge::BigInt as ::std::str::FromStr>::from_str(\"5\").unwrap_or_default() {")),
@@ -945,4 +945,55 @@ fn a_member_repeated_through_an_alias_is_listed_once() {
         "1u32 => { Self::A1(<crate::A1 as ::baml_bridge::codec::DecodeMember>::decode_member(1u32, r,)?,) } \
          index => { return ::std::result::Result::Err(::baml_bridge::DecodeError::InvalidUnionOptionIndex { union: \"A1OrBool\""
     )), "{lib}");
+}
+
+/// A callback parameter's two generics are named after it, as its effect
+/// parameter is (`cb` → `CbFn`, `CbFnMarker`, `CbError`), apart from a
+/// declared generic of the same name.
+#[test]
+fn callback_generics_are_named_after_their_parameter() {
+    let effect = Ty::TypeVar(baml_sdkgen_types::ParamTy::new(
+        1,
+        baml_base::Name::new("__effect_param_0"),
+    ));
+    let callback = Ty::Function {
+        params: Box::new([]),
+        ret: Box::new(Ty::Int),
+        throws: Box::new(effect.clone()),
+    };
+    let mut pool = SymbolPool::new();
+    let apply = name("user", &[], "apply");
+    let mut f = function(&apply, vec![("cb", callback.clone())], Ty::Int);
+    f.throws = Some(effect.clone());
+    pool.insert(apply, Symbol::Function(f));
+    let clash = name("user", &[], "clash");
+    let mut f = function(
+        &clash,
+        vec![
+            ("cb", callback),
+            (
+                "x",
+                Ty::TypeVar(baml_sdkgen_types::ParamTy::new(
+                    0,
+                    baml_base::Name::new("CbFn"),
+                )),
+            ),
+        ],
+        Ty::Int,
+    );
+    f.generic_params = vec![baml_base::Name::new("CbFn")];
+    f.throws = Some(effect);
+    pool.insert(clash, Symbol::Function(f));
+    let generated = generate(&pool);
+    assert!(generated.warnings.is_empty(), "{:?}", generated.warnings);
+    let lib = flat(text(&generated, "src/lib.rs"))
+        .replace(",>", ">")
+        .replace(",)", ")");
+    assert!(
+        lib.contains("pubfnapply_sync<CbError:::baml_bridge::BamlThrows,CbFn:::baml_bridge::HostCallback<(),::core::primitive::i64,CbFnMarker,Throws=CbError>,CbFnMarker>(cb:CbFn)"),
+        "{lib}"
+    );
+    assert!(lib.contains("CbFn_:::baml_bridge::HostCallback<(),::core::primitive::i64,CbFn_Marker,Throws=CbError>"), "{lib}");
+    assert!(lib.contains("(cb:CbFn_,x:CbFn)"), "{lib}");
+    assert!(!lib.contains("__BamlCb"), "{lib}");
 }
