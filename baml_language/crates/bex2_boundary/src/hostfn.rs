@@ -371,9 +371,80 @@ unsafe extern "C" fn host_closure_trampoline(
     );
 }
 
+/// The x86-64 System V form of the entry above (`rdi` worker, `rsi` args,
+/// `rdx` argc, `rcx` out, `r8`/`r9` type arguments), with the same frame
+/// layout as `bex2_rust_closure_trampoline`'s x86-64 shim: it records the
+/// compiled caller's frame in the enclosing segment when that records no
+/// runtime call (`sp` = our `rbp + 16`, the return address, the caller's
+/// `rbp`), pushes a sentinel segment with `stop_fp` = our `rbp`, calls
+/// [`host_fn_entry`] and sets `r15` to the live worker it returns.
+#[cfg(all(target_arch = "x86_64", not(windows)))]
+#[unsafe(naked)]
+unsafe extern "C" fn host_closure_trampoline(
+    _worker: *mut OSWorker,
+    _args: *const Value,
+    _argc: usize,
+    _out: *mut Value,
+    _type_args: *const Value,
+    _ntypeargs: usize,
+) {
+    use bex2_abi::OS_WORKER_ANCHOR_HEAD_OFFSET;
+    use bex2_heap::{ANCHOR_SEGMENT_FP_OFFSET, ANCHOR_SEGMENT_PC_OFFSET, ANCHOR_SEGMENT_SP_OFFSET};
+    core::arch::naked_asm!(
+        "push rbp",
+        "mov rbp, rsp",
+        // rbx remembers the enclosing segment we wrote to (0: none).
+        "push rbx",
+        // The 40-byte sentinel segment; the stack stays 16-byte aligned.
+        "sub rsp, 40",
+        "xor ebx, ebx",
+        "mov r10, [rdi + {HEAD}]",
+        "test r10, r10",
+        "jz 2f",
+        "mov r11, [r10 + {AFP}]",
+        "test r11, r11",
+        "jnz 2f",
+        "lea r11, [rbp + 16]",
+        "mov [r10 + {ASP}], r11",
+        "mov r11, [rbp + 8]",
+        "mov [r10 + {APC}], r11",
+        "mov r11, [rbp]",
+        "mov [r10 + {AFP}], r11",
+        "mov rbx, r10",
+        "2:",
+        "mov r10, [rdi + {HEAD}]",
+        "mov [rsp + 0], r10",
+        "mov [rsp + 8], rbp",
+        "mov qword ptr [rsp + 16], 0",
+        "mov qword ptr [rsp + 24], 0",
+        "mov qword ptr [rsp + 32], 0",
+        "mov [rdi + {HEAD}], rsp",
+        "call {body}",
+        // The body returns the live worker.
+        "mov r15, rax",
+        "mov r10, [rsp + 0]",
+        "mov [r15 + {HEAD}], r10",
+        "test rbx, rbx",
+        "jz 3f",
+        "mov qword ptr [rbx + {ASP}], 0",
+        "mov qword ptr [rbx + {APC}], 0",
+        "mov qword ptr [rbx + {AFP}], 0",
+        "3:",
+        "add rsp, 40",
+        "pop rbx",
+        "pop rbp",
+        "ret",
+        HEAD = const OS_WORKER_ANCHOR_HEAD_OFFSET,
+        ASP = const ANCHOR_SEGMENT_SP_OFFSET,
+        APC = const ANCHOR_SEGMENT_PC_OFFSET,
+        AFP = const ANCHOR_SEGMENT_FP_OFFSET,
+        body = sym host_fn_entry,
+    );
+}
+
 /// Without task switching a host function cannot wait (the decoder refuses
 /// host functions on such targets); this only keeps the entry defined.
-#[cfg(not(target_arch = "aarch64"))]
+#[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
 unsafe extern "C" fn host_closure_trampoline(
     worker: *mut OSWorker,
     args: *const Value,

@@ -19,7 +19,10 @@
 //! in every mode of `tests/run-skeleton.sh`.
 #![cfg(all(unix, not(target_env = "musl")))]
 // Some helpers serve only the tests that need task switching (aarch64).
-#![cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+#![cfg_attr(
+    not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))),
+    allow(dead_code)
+)]
 // The tests call the library's C functions through raw FFI.
 #![allow(
     unsafe_code,
@@ -1435,7 +1438,10 @@ fn shared_generic_classes_are_refused() {
     // decodes `src` as a `Person`.
     let src = r#"{"name": "Ada", "age": 36}"#;
     let r = h.sync("parser_name", &W::new().arg().str(src).bytes());
-    if cfg!(target_arch = "aarch64") {
+    if cfg!(any(
+        target_arch = "aarch64",
+        all(target_arch = "x86_64", not(windows))
+    )) {
         assert_eq!(h.returned("parser_name", r), json!("Ada"));
     }
     // The reviewer's inputs, by type id through an interface and `unknown`:
@@ -1445,7 +1451,10 @@ fn shared_generic_classes_are_refused() {
             let args = W::new().arg().u8(10).u32(jp).str(src).bytes();
             let r = h.sync(f, &args);
             assert_eq!(r.0, REFUSED, "{f}({src}): {}", text(&r));
-            if cfg!(target_arch = "aarch64") {
+            if cfg!(any(
+                target_arch = "aarch64",
+                all(target_arch = "x86_64", not(windows))
+            )) {
                 assert!(text(&r).contains("generic class"), "{}", text(&r));
             }
         }
@@ -1494,7 +1503,10 @@ fn shared_erased_types_are_refused() {
         .i64(3)
         .bytes();
     let r = h.sync("tree_sum", &tree);
-    if cfg!(target_arch = "aarch64") {
+    if cfg!(any(
+        target_arch = "aarch64",
+        all(target_arch = "x86_64", not(windows))
+    )) {
         assert_eq!(h.returned("tree_sum", r), json!(6));
     }
     // A generic function: exported, its parameter a type parameter.
@@ -2053,7 +2065,7 @@ fn shared_throw_panic_and_exit() {
 // Async calls, cancellation, many calls at once (aarch64: task switching)
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_async_sleep_through_wake_fd() {
     let h = main_host();
@@ -2064,7 +2076,7 @@ fn shared_async_sleep_through_wake_fd() {
     assert!(t.elapsed() >= Duration::from_millis(50));
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_cancel_sleeping_call() {
     let h = main_host();
@@ -2092,7 +2104,7 @@ fn shared_cancel_sleeping_call() {
     assert_eq!(h.wait(c, Duration::from_secs(30)).0, CANCELLED);
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_thousand_calls_from_eight_threads() {
     let h = main_host();
@@ -2127,7 +2139,7 @@ fn shared_thousand_calls_from_eight_threads() {
     }
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_call_that_spawns_and_awaits() {
     let h = main_host();
@@ -2174,7 +2186,7 @@ fn shared_call_sync_variants() {
     }
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_call_sync_that_sleeps() {
     let h = main_host();
@@ -2221,9 +2233,9 @@ fn shared_two_libraries_in_one_process() {
     assert_eq!(v, json!(14));
 
     // Events of the second library, read by hand; a too-small buffer keeps the event.
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
     let (fname, arg, expect) = ("late", 20i64, "late 20");
-    #[cfg(not(target_arch = "aarch64"))]
+    #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
     let (fname, arg, expect) = ("triple", 20i64, "");
     let c = other.call(fname, &W::new().arg().i64(arg).bytes());
     // SAFETY: plain C call.
@@ -2330,7 +2342,7 @@ fn shared_shutdown_then_init_again() {
         host.sync("triple", &W::new().arg().i64(5).bytes()),
     );
     assert_eq!(v, json!(15));
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
     {
         let v = host.sync("late", &W::new().arg().i64(5).bytes());
         assert_eq!(Rd::new(&v.1).str(), "late 5");
@@ -2383,7 +2395,7 @@ fn shared_calls_from_a_small_host_stack() {
 /// computation, so the cancelled call may start before the cancel or not
 /// (`library_e2e`'s `deadline_and_cancel_before_start` makes the before-start
 /// path certain); either way it ends cancelled.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_cancel_before_start_with_a_busy_worker() {
     let h = Host::load_with(&pack_shared("boundary_one_worker", MAIN_SRC), true, 1, 0);
@@ -2398,7 +2410,7 @@ fn shared_cancel_before_start_with_a_busy_worker() {
 
 /// More sync calls running inline at once than there are guest workers: the
 /// rest are handed to the service workers.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_sync_calls_beyond_the_guest_pool() {
     let h = Host::load_with(&pack_shared("boundary_guests", MAIN_SRC), true, 4, 0);
@@ -2427,7 +2439,7 @@ fn shared_sync_calls_beyond_the_guest_pool() {
 }
 
 /// M2: a cap on calls in flight; the call over the cap is refused, not crashed.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_calls_in_flight_cap() {
     let h = Host::load_with(&pack_shared("boundary_cap", MAIN_SRC), true, 2, 8);
@@ -2456,7 +2468,7 @@ fn shared_calls_in_flight_cap() {
 }
 
 /// M6: `shutdown` wakes a thread blocked in `call_sync` with `Cancelled`.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_shutdown_waits_for_sync_calls() {
     type ShutdownFn = unsafe extern "C" fn();
@@ -2565,7 +2577,10 @@ fn shared_stack_mapping_failures() {
     let path = pack_shared("boundary_maps", OTHER_SRC);
     let line = python_call_sync(&path, ("BAML_TEST_UNUSED", "1"), "triple", 2);
     assert!(line.starts_with("0 0 "), "{line}");
-    if cfg!(target_arch = "aarch64") {
+    if cfg!(any(
+        target_arch = "aarch64",
+        all(target_arch = "x86_64", not(windows))
+    )) {
         let line = python_call_sync(&path, ("BAML_TEST_UNUSED", "1"), "spawn_one", 2);
         assert!(line.starts_with("0 0 "), "{line}");
     }
@@ -2703,7 +2718,7 @@ fn shared_functions_that_wait_are_marked() {
     assert_eq!(h.func("fanout")["may_wait"], true);
     assert_eq!(h.func("echo_int")["may_wait"], false);
     assert_eq!(h.func("birthday")["may_wait"], false);
-    #[cfg(not(target_arch = "aarch64"))]
+    #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
     {
         let r = h.sync("nap", &W::new().arg().i64(1).bytes());
         assert_eq!(r.0, REFUSED);
@@ -2744,7 +2759,10 @@ function plain(x: int) -> int throws never { x + 1 }
     assert_eq!(h.func("plain")["may_wait"], false);
     let expect_wait = |h: &Host, name: &str| {
         let r = h.sync(name, &W::new().arg().i64(1).bytes());
-        if cfg!(target_arch = "aarch64") {
+        if cfg!(any(
+            target_arch = "aarch64",
+            all(target_arch = "x86_64", not(windows))
+        )) {
             assert_eq!(h.returned(name, r), json!(1));
         } else {
             assert_eq!(r.0, REFUSED, "{name}: {}", text(&r));
@@ -2776,7 +2794,10 @@ function make(n: int) -> int throws never {
 "#;
     let h = Host::load(&pack_shared("boundary_wait_cleanup", src), false);
     assert_eq!(h.func("make")["may_wait"], true);
-    if !cfg!(target_arch = "aarch64") {
+    if !cfg!(any(
+        target_arch = "aarch64",
+        all(target_arch = "x86_64", not(windows))
+    )) {
         // The refusal names the hook, not the function's own code.
         let r = h.sync("make", &W::new().arg().i64(1).bytes());
         assert_eq!(r.0, REFUSED, "{}", text(&r));
@@ -2890,7 +2911,7 @@ fn shared_opaque_objects_cross_as_handles() {
 }
 
 // aarch64 only: function values are refused where calls cannot switch tasks (nothing says a value does not wait).
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_function_values_by_handle() {
     let h = main_host();
@@ -2908,7 +2929,10 @@ fn shared_function_values_by_handle() {
     assert!(text(&r).contains("takes 1 arguments"), "{}", text(&r));
     // Passed back as a typed function argument (kind 0 = handle). `apply`
     // calls through a function value, so it can wait: aarch64 only.
-    if cfg!(target_arch = "aarch64") {
+    if cfg!(any(
+        target_arch = "aarch64",
+        all(target_arch = "x86_64", not(windows))
+    )) {
         let v = h.returned(
             "apply",
             h.sync(
@@ -2938,7 +2962,7 @@ fn shared_function_values_by_handle() {
 
 /// A handle kept across collections still names the same object.
 // aarch64 only: it collects through `collect` / `hv_churn`, which call `baml.sys.collect_garbage`, a suspending heap op: they may wait and are refused where calls cannot switch tasks.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_handles_survive_collections() {
     let h = main_host();
@@ -3003,7 +3027,7 @@ fn shared_many_handles() {
     }
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_file_and_future_handles() {
     let h = main_host();
@@ -3056,7 +3080,7 @@ fn shared_fast_call_with_a_deadline_returns() {
     assert_eq!(r.0, RETURNED);
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_sleeping_call_times_out() {
     let h = main_host();
@@ -3077,7 +3101,7 @@ fn shared_sleeping_call_times_out() {
     assert_eq!(h.returned("nap_catch", r), json!("caught"));
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_cancel_and_deadline_on_one_call() {
     let h = main_host();
@@ -3331,7 +3355,7 @@ fn host_fn_arg(w: W, id: u64) -> W {
     w.arg().u8(1).u64(id)
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_host_function_called_once_and_many_times() {
     let h = main_host();
@@ -3370,7 +3394,7 @@ fn shared_host_function_called_once_and_many_times() {
     }
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_host_function_throws_into_baml() {
     let h = main_host();
@@ -3385,7 +3409,7 @@ fn shared_host_function_throws_into_baml() {
     assert_eq!(v, json!("caught"));
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_sync_call_that_needs_a_host_call() {
     type ReplySyncFn =
@@ -3447,7 +3471,7 @@ fn shared_sync_call_that_needs_a_host_call() {
     }
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_host_never_replies_and_the_call_is_cancelled() {
     let h = main_host();
@@ -3470,7 +3494,7 @@ fn shared_host_never_replies_and_the_call_is_cancelled() {
     assert_eq!(h.host_reply(reply, 0, &dyn_int(1)), 7);
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_host_function_dropped_notice() {
     let h = main_host();
@@ -3505,7 +3529,12 @@ fn shared_function_values_are_checked_against_their_types() {
         // earlier, as functions that can wait.
         let waits = text(&r).contains("cannot switch tasks");
         assert!(
-            text(&r).contains(why) || (waits && !cfg!(target_arch = "aarch64")),
+            text(&r).contains(why)
+                || (waits
+                    && !cfg!(any(
+                        target_arch = "aarch64",
+                        all(target_arch = "x86_64", not(windows))
+                    ))),
             "{}",
             text(&r)
         );
@@ -3550,7 +3579,10 @@ fn shared_function_values_are_checked_against_their_types() {
         "expected int",
     );
     assert_eq!(h.release(inner), OK);
-    if cfg!(target_arch = "aarch64") {
+    if cfg!(any(
+        target_arch = "aarch64",
+        all(target_arch = "x86_64", not(windows))
+    )) {
         // A host function where the function type is not exact (its parameter
         // is itself a function).
         refused(
@@ -3718,7 +3750,10 @@ fn shared_bigint_literal_types() {
     mag.push(127);
     assert_eq!(v, json!({ "neg": true, "mag": mag }), "{v}");
     // Interpolation counts as able to wait (a `ToString` hook may): aarch64 only.
-    if cfg!(target_arch = "aarch64") {
+    if cfg!(any(
+        target_arch = "aarch64",
+        all(target_arch = "x86_64", not(windows))
+    )) {
         let v = h.returned("big_lit_text", h.sync("big_lit_text", &[]));
         assert_eq!(v, json!("9223372036854775808"), "{v}");
     }
@@ -3776,7 +3811,11 @@ fn shared_runtime_panics_are_classes() {
     }
     let v = panic_of("divide", W::new().arg().i64(1).arg().i64(0).bytes());
     assert!(class_is(&v, "DivisionByZero"), "{v}");
-    if cfg!(target_arch = "aarch64") && !stack_overflow_crashes_the_runtime_here() {
+    if cfg!(any(
+        target_arch = "aarch64",
+        all(target_arch = "x86_64", not(windows))
+    )) && !stack_overflow_crashes_the_runtime_here()
+    {
         let v = panic_of("recurse_forever", W::new().arg().i64(0).bytes());
         assert!(class_is(&v, "StackOverflow"), "{v}");
     }
@@ -3785,7 +3824,7 @@ fn shared_runtime_panics_are_classes() {
 /// K: a task a call started fails and nobody awaits it: once its future is
 /// collected, the host gets an `Unhandled` event (call id, the thrown value).
 /// A failure that was awaited produces none.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 #[ignore = "runtime: UNHANDLED events need a task-failed hook the runtime does not offer (phase 0 open question 2)"]
 fn shared_unhandled_failures() {
@@ -4081,13 +4120,20 @@ fn shared_throws_type_is_part_of_a_function_type() {
     let waits = text(&r).contains("cannot switch tasks");
     assert!(
         text(&r).contains("not issued with this parameter's exact type")
-            || (waits && !cfg!(target_arch = "aarch64")),
+            || (waits
+                && !cfg!(any(
+                    target_arch = "aarch64",
+                    all(target_arch = "x86_64", not(windows))
+                ))),
         "{}",
         text(&r)
     );
     let boom = handle_of(&h.returned("make_thrower_boom", h.sync("make_thrower_boom", &[])));
     let r = h.sync("catch_code", &W::new().arg().u8(0).u64(boom).bytes());
-    if cfg!(target_arch = "aarch64") {
+    if cfg!(any(
+        target_arch = "aarch64",
+        all(target_arch = "x86_64", not(windows))
+    )) {
         assert_eq!(h.returned("catch_code", r), json!(1));
     } else {
         assert_eq!(r.0, REFUSED, "{}", text(&r));
@@ -4102,7 +4148,7 @@ fn shared_throws_type_is_part_of_a_function_type() {
 /// that do not parse are never given to BAML code: the call ends Panicked
 /// with `baml.panics.HostContractViolation` (a contract violation), naming
 /// the host function, through events and through `call_sync` alike.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_host_replies_are_checked_against_the_function_type() {
     let h = main_host();
@@ -4167,7 +4213,7 @@ fn shared_host_replies_are_checked_against_the_function_type() {
 /// through that `call_sync` (a host that only uses `call_sync` used to hang);
 /// as an event it carries the running call's id, which can be a call that
 /// already returned (a task it spawned outlives it).
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_host_calls_belong_to_the_running_call() {
     let h = main_host();
@@ -4225,7 +4271,7 @@ fn shared_host_calls_belong_to_the_running_call() {
 /// Item 3: `baml_lib_reply_sync` from a thread other than the one that called
 /// `call_sync` waits for the call itself and returns its result (it used to
 /// block for ever).
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_reply_sync_from_another_thread() {
     let h = main_host();
@@ -4249,7 +4295,7 @@ fn shared_reply_sync_from_another_thread() {
 /// delivered otherwise), and a sync call whose deadline passes during an
 /// unanswered host call still reports `TimedOut` to its `reply_sync`, after
 /// which nothing is left of it.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_reply_functions_and_sync_deadlines() {
     let h = main_host();
@@ -4398,7 +4444,10 @@ fn run_child_test(name: &str, env: &[(&str, &str)], timing: bool) {
 /// looks late, the waker wakes late), a stray wake made the next wait spin
 /// without a safepoint until its answer came, and every collection (here,
 /// another thread's allocating calls) waited for it.
-#[cfg(all(target_arch = "aarch64", debug_assertions))]
+#[cfg(all(
+    any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))),
+    debug_assertions
+))]
 #[test]
 fn shared_stray_wake_does_not_block_collections() {
     run_child_test(
@@ -4411,7 +4460,7 @@ fn shared_stray_wake_does_not_block_collections() {
     );
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 #[ignore = "run by shared_stray_wake_does_not_block_collections"]
 fn child_stray_wake() {
@@ -4452,7 +4501,10 @@ fn child_stray_wake() {
 /// Item 5: `cancel` and `host_reply` hold the library while they use its
 /// scheduler, so a shutdown on another thread waits for them instead of
 /// freeing the scheduler under them.
-#[cfg(all(target_arch = "aarch64", debug_assertions))]
+#[cfg(all(
+    any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))),
+    debug_assertions
+))]
 #[test]
 fn shared_cancel_and_reply_race_shutdown() {
     run_child_test(
@@ -4462,7 +4514,7 @@ fn shared_cancel_and_reply_race_shutdown() {
     );
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 #[ignore = "run by shared_cancel_and_reply_race_shutdown"]
 fn child_shutdown_races() {
@@ -4522,7 +4574,7 @@ fn child_shutdown_races() {
 /// type, return it and rethrow it (a field access is a compile error), and
 /// each of those checks the value: a class, an enum and a string thrown
 /// through such a parameter come back right, under every stress mode.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_any_throws_type_where_none_is_declared() {
     let h = main_host();
@@ -4791,7 +4843,7 @@ fn shared_member_form_inside_a_union_member() {
 /// A refused or cancelled task never reaches the host again: under
 /// `catch_all_panics` in a loop, a refused reply used to be followed by a
 /// new host call each time round.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_refused_task_makes_no_more_host_calls() {
     let h = main_host();
@@ -4814,7 +4866,7 @@ fn shared_refused_task_makes_no_more_host_calls() {
 
 /// A host function declared `-> 5n` that answers `6n` is refused, naming the
 /// literal.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_bigint_literal_reply_names_the_literal() {
     let h = main_host();
@@ -4827,7 +4879,7 @@ fn shared_bigint_literal_reply_names_the_literal() {
 /// A sync call whose deadline passes while two host calls of its tasks are
 /// queued: the late `reply_sync` to the first returns `TimedOut`; the second is
 /// never handed over.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_sync_deadline_drops_queued_host_calls() {
     let h = main_host();
@@ -5359,7 +5411,7 @@ fn shared_host_values_cross_in_every_position() {
 /// events, a token crossing back out adds none, and the event names the call
 /// that brought it in.
 // aarch64 only: it collects through `collect` / `hv_churn`, which call `baml.sys.collect_garbage`, a suspending heap op: they may wait and are refused where calls cannot switch tasks.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_host_values_are_dropped_once_per_send() {
     let h = hv_host();
@@ -5401,7 +5453,7 @@ fn shared_host_values_are_dropped_once_per_send() {
 /// event while the object is reachable), through a handle the host holds or
 /// inside a call that collects, and is reported once after it is freed.
 // aarch64 only: it collects through `collect` / `hv_churn`, which call `baml.sys.collect_garbage`, a suspending heap op: they may wait and are refused where calls cannot switch tasks.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_host_values_kept_across_collections() {
     let h = hv_host();
@@ -5458,7 +5510,7 @@ fn shared_host_values_in_refused_bytes() {
 /// A host value still alive at shutdown sends no event, during shutdown or
 /// after a new init.
 // aarch64 only: it collects through `collect` / `hv_churn`, which call `baml.sys.collect_garbage`, a suspending heap op: they may wait and are refused where calls cannot switch tasks.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_host_values_alive_at_shutdown() {
     type ShutdownFn = unsafe extern "C" fn();
@@ -5525,7 +5577,7 @@ fn shared_host_values_alive_at_shutdown() {
 /// A host error becomes a `baml.errors.HostCallable` BAML code catches and
 /// reads, under `throws HostCallable`, a union with it, and no declared
 /// throws; its token is reported once when the error is freed.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_host_errors_are_caught_in_baml() {
     let h = hv_host();
@@ -5583,7 +5635,7 @@ fn shared_host_errors_are_caught_in_baml() {
 /// `HostCallable`, its `_handle` the host's token, so the host can give its
 /// caller the original exception back; returned or inside `unknown` the
 /// same.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_host_errors_come_back_out() {
     let h = hv_host();
@@ -5635,7 +5687,7 @@ fn shared_host_errors_come_back_out() {
 }
 
 /// A host error through `call_sync` and `reply_sync`.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_host_errors_through_reply_sync() {
     let h = hv_host();
@@ -5656,7 +5708,7 @@ fn shared_host_errors_through_reply_sync() {
 /// never`, another class) is a contract violation: the call ends Panicked
 /// with `HostContractViolation` carrying the host exception's class and
 /// language, and the token, read but never kept, is reported at once.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_host_errors_refused_by_the_throws_type() {
     let h = hv_host();
@@ -5682,7 +5734,7 @@ fn shared_host_errors_refused_by_the_throws_type() {
 
 /// Garbage, truncated and oversized host error records are contract
 /// violations, never a crash; a large one that parses is accepted.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_host_error_payloads() {
     let h = hv_host();
@@ -5739,7 +5791,7 @@ fn shared_host_error_payloads() {
 
 /// A host error that comes after the call was cancelled, or its deadline
 /// passed, is dropped (`UNKNOWN_REPLY`) and its token never counted.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_host_error_after_cancel_or_deadline() {
     let h = hv_host();
@@ -5810,7 +5862,7 @@ fn carries_token(bytes: &[u8], token: u64) -> bool {
 /// C1: a failure nobody awaited (`UNHANDLED`) that carries a token comes
 /// before that token's `HOST_VALUE_DROPPED`, although the collector frees
 /// the failed future and the host value in one collection.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 #[ignore = "runtime: UNHANDLED events need a task-failed hook the runtime does not offer (phase 0 open question 2)"]
 fn shared_unhandled_comes_before_its_tokens_drop() {
@@ -5861,7 +5913,7 @@ fn shared_unhandled_comes_before_its_tokens_drop() {
 /// it is never read by BAML code, yet its token gets its one event; so does
 /// one given to `reply_sync` after the deadline. A reply refused with
 /// `UNKNOWN_REPLY` was not accepted: no event.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_replies_racing_a_cancel_report_their_tokens() {
     let h = hv_host();
@@ -5940,12 +5992,15 @@ fn shared_replies_racing_a_cancel_report_their_tokens() {
 /// refused for too many calls in flight. An unknown function id has no
 /// layout (malformed from the first byte): no event.
 // aarch64 only: it needs calls in flight at once to reach `max_calls`; where calls cannot switch tasks every call runs on the calling thread.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_unread_arguments_report_their_tokens() {
     let h = hv_host();
     let mut sent = Vec::new();
-    if cfg!(target_arch = "aarch64") {
+    if cfg!(any(
+        target_arch = "aarch64",
+        all(target_arch = "x86_64", not(windows))
+    )) {
         for i in 0..80u64 {
             let token = 83_000 + i;
             let args = hv(W::new().arg(), token).arg().i64(30).bytes();
@@ -5995,7 +6050,7 @@ fn shared_unread_arguments_report_their_tokens() {
 /// replies mixed in, for a number of rounds; at the end the events equal the
 /// sends exactly (each token sent once, one event each, nothing else).
 // aarch64 only: it collects through `collect` / `hv_churn`, which call `baml.sys.collect_garbage`, a suspending heap op: they may wait and are refused where calls cannot switch tasks.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 #[allow(
     clippy::many_single_char_names,
@@ -6011,7 +6066,10 @@ fn shared_host_value_counting_soak() {
     let mut sent: Vec<u64> = Vec::new();
     let mut next_fn = 190_000u64;
     let mut fns_sent: Vec<u64> = Vec::new();
-    let waits = cfg!(target_arch = "aarch64");
+    let waits = cfg!(any(
+        target_arch = "aarch64",
+        all(target_arch = "x86_64", not(windows))
+    ));
     if waits {
         h.add_host_fn(900, |_| Some((2, he_bytes("c", "E", "python", None, 0))));
     }
@@ -6180,7 +6238,7 @@ fn member(member: u32, typed: W) -> Vec<u8> {
 /// can name their union member (tag 16) at any depth the self-describing
 /// form reaches, checked against the declared type; under `unknown` or a
 /// type that is not a union, tag 16 stays refused.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_member_form_in_replies_and_function_value_arguments() {
     let h = hv_host();
@@ -6304,7 +6362,7 @@ fn shared_member_form_in_replies_and_function_value_arguments() {
 /// `catch_all_panics` catches it, and uncaught it ends the call Panicked
 /// with the value, whatever the throws type. Only a string or a listed
 /// `baml.panics` instance is a panic; anything else is a contract violation.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 #[allow(
     clippy::many_single_char_names,
@@ -6549,7 +6607,7 @@ fn member_arg(m: u32, typed: W) -> Vec<u8> {
 /// closure was made for it (a call cancelled or timed out before its
 /// arguments were decoded, an id in a reply or in a function value's
 /// arguments, which are refused).
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_host_function_ids_are_counted_like_tokens() {
     let h = hv_host();
@@ -6610,7 +6668,7 @@ fn shared_host_function_ids_are_counted_like_tokens() {
 /// library hands a host (a runtime panic as a tag 13 instance, a listed
 /// `baml.panics` instance, a plain string) is taken back in a panic reply,
 /// and the outer call ends Panicked with the same bytes.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_panic_replies_pass_on_what_the_library_reports() {
     let h = hv_host();
@@ -6708,7 +6766,7 @@ fn shared_panic_replies_pass_on_what_the_library_reports() {
 /// to the library: a function value's result, a host function's argument, an
 /// exported function's thrown value, and positions nested in them. Under
 /// `unknown` the value stays plain.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_member_form_from_the_library() {
     let h = hv_host();
@@ -6817,7 +6875,10 @@ fn uv_args(token: u64) -> Vec<u8> {
 /// Each call waits 300 ms on its worker before it starts (a debug hook), so
 /// the cancel and the deadline come first. (A busy worker no longer holds a
 /// call back: the scheduler preempts computing tasks.)
-#[cfg(all(target_arch = "aarch64", debug_assertions))]
+#[cfg(all(
+    any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))),
+    debug_assertions
+))]
 #[test]
 fn shared_released_function_value_arguments_are_counted() {
     run_child_test(
@@ -6827,7 +6888,7 @@ fn shared_released_function_value_arguments_are_counted() {
     );
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 #[ignore = "run by shared_released_function_value_arguments_are_counted"]
 fn child_released_function_value_arguments() {
@@ -6860,7 +6921,10 @@ fn child_released_function_value_arguments() {
 /// MJ1: the handle released after the call found its entry but before it
 /// decoded its arguments (a debug hook holds the decoder back): the call is
 /// refused and its tokens are reported.
-#[cfg(all(target_arch = "aarch64", debug_assertions))]
+#[cfg(all(
+    any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))),
+    debug_assertions
+))]
 #[test]
 fn shared_function_value_released_while_decoding() {
     run_child_test(
@@ -6870,7 +6934,7 @@ fn shared_function_value_released_while_decoding() {
     );
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 #[ignore = "run by shared_function_value_released_while_decoding"]
 fn child_released_while_decoding() {
@@ -6915,7 +6979,7 @@ fn child_released_while_decoding() {
 /// A panic reply carrying `baml.panics.Exit { code }` ends the call Exited
 /// with that code, as `baml.sys.exit` does and as today's back end does when
 /// a callback lets an exit through.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_panic_reply_exit_ends_the_call_exited() {
     let h = hv_host();
@@ -6960,7 +7024,7 @@ fn shared_unlisted_instance_fields_are_plain() {
 /// A class that appears only inside a whole parameter's function type (a
 /// host function's parameter) is listed in `describe`, so the host call's
 /// argument is a tag 10 instance whose union fields a host can read.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_classes_in_function_signatures_are_listed() {
     let h = hv_host();
@@ -7038,7 +7102,7 @@ impl Host {
 /// The host releases a handle right after `host_reply` returned OK, while the
 /// only worker computes for about a second before the task resumes: the
 /// task still reads the object, and the slot goes once it has.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_reply_handle_released_after_host_reply() {
     let (h, _one) = pins_host();
@@ -7069,7 +7133,7 @@ fn shared_reply_handle_released_after_host_reply() {
 
 /// The same through `reply_sync`, the release coming from another thread
 /// while `reply_sync` waits for the call.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_reply_handle_released_during_reply_sync() {
     let (h, _one) = pins_host();
@@ -7096,7 +7160,7 @@ fn shared_reply_handle_released_during_reply_sync() {
 /// returned: the call, started a second later, still sees the object. A call
 /// cancelled before it decodes gives its pins back.
 // aarch64 only: it needs a call to wait behind a busy worker (cancelled before it decodes); where calls cannot switch tasks every call runs to its end on the calling thread.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_argument_handle_released_after_call() {
     let (h, _one) = pins_host();
@@ -7122,7 +7186,7 @@ fn shared_argument_handle_released_after_call() {
 /// handle the host releases as soon as `host_reply` returned: the library's
 /// handle count returns to where it started (the handles do not wait for the
 /// host function to be dropped). Refused replies give their pins back too.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 #[allow(
     clippy::many_single_char_names,
@@ -7178,7 +7242,7 @@ fn shared_many_reply_handles_released_at_once() {
 /// after the call, while the only worker is busy, still runs; cancelled
 /// before it is decoded, the pin goes and the arguments are counted.
 // aarch64 only: function values are refused where calls cannot switch tasks (nothing says a value does not wait).
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_function_value_target_released_after_call() {
     let (h, _one) = pins_host();
@@ -7256,7 +7320,7 @@ impl Host {
 /// refused wherever the host names it after the release: in new argument
 /// bytes, as a new target and in a new reply, through the sync and the async
 /// functions alike. Only the bytes accepted before the release still read it.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_released_handle_is_refused_when_named_again() {
     let (h, _one) = pins_host();
@@ -7355,7 +7419,7 @@ fn shared_one_handle_in_several_accepted_buffers() {
 /// A handle in the self-describing handle form (tag 12) is pinned like any
 /// other: in an async call's `unknown` argument and in a host reply read
 /// against `unknown`, both released right after the call function returned.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_tag_12_handles_in_accepted_bytes_are_pinned() {
     let (h, _one) = pins_host();
@@ -7402,7 +7466,7 @@ fn shared_tag_12_handles_in_accepted_bytes_are_pinned() {
 /// A reply accepted just before its task is cancelled is never read: its
 /// pins are given back when the task stops waiting, so a handle the host
 /// released right after `host_reply` goes.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn shared_reply_abandoned_by_a_cancel_gives_its_pins_back() {
     let (h, _one) = pins_host();

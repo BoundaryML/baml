@@ -16,7 +16,10 @@
 //! tests whose functions never wait run there.
 #![cfg(unix)]
 // Some helpers serve only the aarch64 tests.
-#![cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+#![cfg_attr(
+    not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))),
+    allow(dead_code)
+)]
 #![allow(
     clippy::wildcard_imports,
     clippy::print_stderr,
@@ -169,7 +172,7 @@ fn throws_and_panics() {
 }
 
 #[test]
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 fn a_function_that_waits() {
     let _g = serial();
     let s = Session::start();
@@ -207,7 +210,7 @@ fn a_function_that_waits() {
 }
 
 #[test]
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 fn host_callback() {
     let _g = serial();
     let s = Session::start();
