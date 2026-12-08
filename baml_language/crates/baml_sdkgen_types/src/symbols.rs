@@ -67,6 +67,12 @@ pub struct Interface {
     pub generic_params: Vec<baml_base::Name>,
     /// Its associated types, in declaration order.
     pub associated_types: Vec<AssociatedType>,
+    /// The name its methods' signatures give the implementing type
+    /// (`Self`).
+    pub self_param: baml_base::Name,
+    /// Its methods, required and default, in declaration order; their
+    /// signatures over `self_param` and `generic_params`.
+    pub methods: Vec<InterfaceMethod>,
     /// Every implementation of it in the program, in package order, then
     /// in each package's order.
     pub implementations: Vec<Implementation>,
@@ -97,6 +103,53 @@ pub struct Implementation {
     /// Each associated type's binding (`type Item = string`), by name. Over
     /// `generic_params` for a generic implementation.
     pub associated_types: Vec<(baml_base::Name, super::Ty)>,
+    /// The implementation's methods: those it writes, then the interface's
+    /// defaults it does not write, instantiated for it. How a host reaches
+    /// each one is [`ImplementationMethod::access`].
+    pub methods: Vec<ImplementationMethod>,
+}
+
+/// One method of an interface.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InterfaceMethod {
+    /// The signature; for an instance method `self` is not among the
+    /// arguments, as for a class's instance methods.
+    pub function: Function,
+    pub is_instance: bool,
+    /// The interface gives a body (a default method).
+    pub default: bool,
+}
+
+/// One method of an implementation, as a host may call it on the class.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImplementationMethod {
+    /// The signature, over the implementation's own type parameters; for an
+    /// instance method `self` is not among the arguments.
+    pub function: Function,
+    pub is_instance: bool,
+    /// The body is the interface's default (the implementation does not
+    /// write the method).
+    pub default: bool,
+    /// Whether `obj.method()` reaches it in BAML, so the host offers it as a
+    /// plain method of the class; otherwise only through the interface's
+    /// view (BAML's `obj.upcast<Interface>().method()`).
+    pub access: MethodAccess,
+}
+
+/// How a host reaches an implementation's method, by BAML's own rule for
+/// `obj.method()` on a class ([`resolve_method_access`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MethodAccess {
+    /// A plain method of the class: one interface gives the name and the
+    /// class has no own method of it.
+    Plain,
+    /// Only through the interface's view: the class's own method takes the
+    /// plain name.
+    ViewOwnMethod,
+    /// Only through the interface's view: two or more of the class's
+    /// implementations give the name (BAML rejects `obj.method()`, E0121),
+    /// whether or not the class has its own method of that name.
+    ViewAmbiguous,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -204,6 +257,86 @@ impl Symbol {
             Symbol::Enum(_) => HashSet::default(),
             Symbol::TypeAlias(type_alias) => type_alias.walk_all_unions(),
             Symbol::Interface(_) => HashSet::default(),
+        }
+    }
+}
+
+/// Decide, in one place, how a host reaches each implementation's method
+/// ([`ImplementationMethod::access`]), by BAML's rule for `obj.method()` on
+/// a class (`baml_compiler2_hir_ty`, `concrete_member_ambiguity`):
+///
+/// 1. A name two or more of the class's implementations give (different
+///    interfaces, or one interface at different arguments: `Into<string>`
+///    and `Into<int>`) is ambiguous, even when the class has its own method
+///    of that name: view only.
+/// 2. Otherwise the class's own method takes the plain name: the
+///    implementation's is view only.
+/// 3. Otherwise the one implementation's method is plain.
+///
+/// An implementation for a narrower pattern (`Crate<int>` beside
+/// `Crate<T>`) counts for the class: BAML rejects the name on that
+/// instantiation, so the host makes it view only for the class rather than
+/// pick where BAML would refuse.
+pub fn resolve_method_access(pool: &mut SymbolPool) {
+    use std::collections::{HashMap, HashSet};
+    // Per class: per method name, the implementations (interface, its
+    // arguments) that give it.
+    let mut givers: HashMap<super::Name, HashMap<String, HashSet<String>>> = HashMap::new();
+    for symbol in pool.values() {
+        let Symbol::Interface(interface) = symbol else {
+            continue;
+        };
+        for implementation in &interface.implementations {
+            let super::Ty::Class(class, _) = &implementation.for_ty else {
+                continue;
+            };
+            let giver = format!("{}<{:?}>", interface.name, implementation.interface_args);
+            let names = givers.entry(class.clone()).or_default();
+            for method in &interface.methods {
+                names
+                    .entry(method.function.name.to_string())
+                    .or_default()
+                    .insert(giver.clone());
+            }
+        }
+    }
+    let own: HashMap<super::Name, HashSet<String>> = pool
+        .iter()
+        .filter_map(|(name, symbol)| match symbol {
+            Symbol::Class(class) => Some((
+                name.clone(),
+                class
+                    .static_methods
+                    .iter()
+                    .chain(&class.instance_methods)
+                    .map(|m| m.name.to_string())
+                    .collect(),
+            )),
+            _ => None,
+        })
+        .collect();
+    for symbol in pool.values_mut() {
+        let Symbol::Interface(interface) = symbol else {
+            continue;
+        };
+        for implementation in &mut interface.implementations {
+            let super::Ty::Class(class, _) = &implementation.for_ty else {
+                continue;
+            };
+            for method in &mut implementation.methods {
+                let name = method.function.name.to_string();
+                let count = givers
+                    .get(class)
+                    .and_then(|names| names.get(&name))
+                    .map_or(1, HashSet::len);
+                method.access = if count >= 2 {
+                    MethodAccess::ViewAmbiguous
+                } else if own.get(class).is_some_and(|names| names.contains(&name)) {
+                    MethodAccess::ViewOwnMethod
+                } else {
+                    MethodAccess::Plain
+                };
+            }
         }
     }
 }
