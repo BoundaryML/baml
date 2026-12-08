@@ -39,7 +39,7 @@ pub use bex2_scheduler::{
     SchedulerParkState, SwitchFrame, TelemetryHooks, WaiterNode, allocate_dynamic_package_id,
     baml_rt_arm_native_timer, baml_rt_async_await, baml_rt_await_any, baml_rt_await_slow,
     baml_rt_cancel_token_any, baml_rt_cancel_token_cancel, baml_rt_cancel_token_is_cancelled,
-    baml_rt_cancel_token_new, baml_rt_future_cancel, baml_rt_future_id,
+    baml_rt_cancel_token_new, baml_rt_collect_garbage, baml_rt_future_cancel, baml_rt_future_id,
     baml_rt_future_is_cancelled, baml_rt_future_is_error, baml_rt_future_is_result,
     baml_rt_future_is_settled, baml_rt_future_state, baml_rt_io_wait, baml_rt_monotonic_now_ns,
     baml_rt_net_wait, baml_rt_permit_release, baml_rt_pkg_init_begin, baml_rt_pkg_init_end,

@@ -1085,8 +1085,7 @@ fn all_heap_layouts_survive_cheney_copy_and_tombstone_forwarding() {
 #[test]
 fn cleanup_instances_revived_before_entomb_and_rooted_across_nested_gc() {
     static OWNED_DROPPED_COUNT: AtomicUsize = AtomicUsize::new(0);
-    static CLEANUP_RUNS: AtomicUsize = AtomicUsize::new(0);
-    static CLEANUP_SAW_VALID_FIELDS: AtomicUsize = AtomicUsize::new(0);
+    static NOTIFY_COUNT: AtomicUsize = AtomicUsize::new(0);
 
     unsafe extern "C" fn rust_drop(data: *mut c_void) {
         let flag = unsafe { &*data.cast::<AtomicBool>() };
@@ -1099,9 +1098,13 @@ fn cleanup_instances_revived_before_entomb_and_rooted_across_nested_gc() {
         clone_fn: None,
     };
 
-    unsafe fn on_cleanup(mutator_raw: *mut c_void, inst: ThinPtr<InstanceObject>, method_idx: u32) {
-        let mutator = unsafe { &mut *mutator_raw.cast::<Mutator<()>>() };
-        assert_eq!(method_idx, 0);
+    fn on_enqueued(ctx: *const c_void) {
+        assert!(!ctx.is_null());
+        let counter = unsafe { &*ctx.cast::<AtomicUsize>() };
+        counter.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn verify_fields(inst: ThinPtr<InstanceObject>) {
         unsafe {
             let inst_ref = inst.as_ref();
             assert_eq!(inst_ref.header().layout, ObjectLayout::Instance);
@@ -1120,29 +1123,25 @@ fn cleanup_instances_revived_before_entomb_and_rooted_across_nested_gc() {
             let dropped_flag = &*ri.as_ref().payload().data().cast::<AtomicBool>();
             assert!(
                 !dropped_flag.load(Ordering::SeqCst),
-                "RustInstanceObject referenced by cleanup instance must NOT be entombed before cleanup!"
+                "RustInstanceObject referenced by queued finalizer must NOT be entombed before cleanup!"
             );
 
             let b_obj = bytes_val.as_ptr().unwrap().cast::<BytesObject>();
             let leased = b_obj.as_ref().clone_arc().unwrap();
             assert_eq!(&*leased, b"cleanup-bytes-payload");
         }
-
-        CLEANUP_SAW_VALID_FIELDS.fetch_add(1, Ordering::SeqCst);
-        let run_idx = CLEANUP_RUNS.fetch_add(1, Ordering::SeqCst);
-        // Trigger a nested GC inside the first cleanup callback to verify the
-        // second queued cleanup instance stays rooted and gets relocated cleanly!
-        if run_idx == 0 {
-            mutator.collect(0);
-        }
     }
 
     OWNED_DROPPED_COUNT.store(0, Ordering::SeqCst);
-    CLEANUP_RUNS.store(0, Ordering::SeqCst);
-    CLEANUP_SAW_VALID_FIELDS.store(0, Ordering::SeqCst);
+    NOTIFY_COUNT.store(0, Ordering::SeqCst);
 
     let mut mutator = Mutator::standalone(16 * 1024);
-    mutator.safepoint().set_cleanup_callback(Some(on_cleanup));
+    let notify_ctx = (&raw const NOTIFY_COUNT).cast::<c_void>();
+    unsafe {
+        mutator
+            .safepoint()
+            .set_on_finalizers_enqueued(Some((on_enqueued, notify_ctx)));
+    }
 
     let (cls_arena, cleanup_class) = build_test_class_in_arena(
         "CleanupResource",
@@ -1191,19 +1190,47 @@ fn cleanup_instances_revived_before_entomb_and_rooted_across_nested_gc() {
     }
 
     // Drop roots to both cleanup instances simultaneously, then run GC!
+    // GC enqueues both onto `heap.finalizer_queue` and fires `on_enqueued` once.
     mutator.pop_roots_to(mark_before_pair);
-    mutator.collect(0);
-    assert_eq!(CLEANUP_RUNS.load(Ordering::SeqCst), 2);
-    assert_eq!(CLEANUP_SAW_VALID_FIELDS.load(Ordering::SeqCst), 2);
+    let report = mutator.collect(0);
+    assert_eq!(report.stats.revived_cleanup_count, 2);
+    assert_eq!(NOTIFY_COUNT.load(Ordering::SeqCst), 1);
+    assert_eq!(mutator.heap().finalizer_queue().enqueued_epoch(), 2);
+    assert_eq!(mutator.heap().finalizer_queue().len(), 2);
     assert_eq!(OWNED_DROPPED_COUNT.load(Ordering::SeqCst), 0);
 
-    // Next GC reclaims the finalized instances and entombs their RustInstanceObjects,
-    // without EVER re-running cleanup!
+    // Pop the first queued finalizer, verify its fields, then trigger another GC
+    // while the second finalizer stays rooted inside `heap.finalizer_queue`!
+    let first = mutator.heap().finalizer_queue().pop().expect("first item");
+    assert_eq!(first.cleanup_method_index, 0);
+    assert_eq!(first.epoch, 1);
+    verify_fields(first.instance);
+    mutator.heap().finalizer_queue().mark_completed(first.epoch);
+
+    // First instance is now unreachable -> reclaimed; second stays rooted in FinalizerQueue!
+    let report2 = mutator.collect(0);
+    assert_eq!(report2.stats.revived_cleanup_count, 0);
+    assert_eq!(OWNED_DROPPED_COUNT.load(Ordering::SeqCst), 1);
+    assert_eq!(mutator.heap().finalizer_queue().len(), 1);
+
+    // Pop the second queued finalizer after GC relocation and verify all fields remain valid!
+    let second = mutator.heap().finalizer_queue().pop().expect("second item");
+    assert_eq!(second.cleanup_method_index, 0);
+    assert_eq!(second.epoch, 2);
+    verify_fields(second.instance);
+    mutator
+        .heap()
+        .finalizer_queue()
+        .mark_completed(second.epoch);
+
+    // Next GC reclaims the second finalized instance without re-queuing either!
     mutator.collect(0);
-    assert_eq!(CLEANUP_RUNS.load(Ordering::SeqCst), 2);
+    assert!(mutator.heap().finalizer_queue().is_empty());
+    assert_eq!(mutator.heap().finalizer_queue().completed_epoch(), 2);
     assert_eq!(OWNED_DROPPED_COUNT.load(Ordering::SeqCst), 2);
     assert!(flags[0].load(Ordering::SeqCst));
     assert!(flags[1].load(Ordering::SeqCst));
+    mutator.safepoint().clear_on_finalizers_enqueued(notify_ctx);
 }
 
 // ============================================================================

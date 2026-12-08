@@ -61,7 +61,6 @@ pub(crate) struct RuntimeFuncs {
     pub alloc_closure: RuntimeCallSpec,
     pub alloc_cell: RuntimeCallSpec,
     pub alloc_bound_method: RuntimeCallSpec,
-    pub collect: RuntimeCallSpec,
     pub safepoint_or_overflow: RuntimeCallSpec,
     pub safepoint_poll: RuntimeCallSpec,
 
@@ -157,6 +156,7 @@ pub(crate) struct RuntimeFuncs {
     pub await_slow: RuntimeCallSpec,
     pub await_any: RuntimeCallSpec,
     pub sleep: RuntimeCallSpec,
+    pub collect_garbage: RuntimeCallSpec,
     pub sync_atomic_wait: RuntimeCallSpec,
     pub semaphore_wait_permit: RuntimeCallSpec,
 
@@ -266,6 +266,8 @@ impl RuntimeFuncs {
             false,
         )?;
         let sleep = decl_raw(module, c_conv, "baml_rt_sleep", &[p, p, p], &[p, p], false)?;
+        let collect_garbage =
+            decl_raw(module, c_conv, "baml_rt_collect_garbage", &[p], &[], false)?;
         let sync_atomic_wait = decl_raw(
             module,
             c_conv,
@@ -348,7 +350,6 @@ impl RuntimeFuncs {
                 None,
                 true,
             )?,
-            collect: decl("baml_rt_collect", &[p], None, true)?,
             safepoint_or_overflow: decl("baml_rt_safepoint_or_overflow", &[p], Some(i8_t), true)?,
             safepoint_poll: decl("baml_rt_safepoint_poll", &[p], Some(i8_t), true)?,
 
@@ -517,6 +518,7 @@ impl RuntimeFuncs {
             await_slow,
             await_any,
             sleep,
+            collect_garbage,
             sync_atomic_wait,
             semaphore_wait_permit,
 
@@ -577,7 +579,6 @@ impl RuntimeFuncs {
             &self.alloc_closure,
             &self.alloc_cell,
             &self.alloc_bound_method,
-            &self.collect,
             &self.safepoint_or_overflow,
             &self.safepoint_poll,
             &self.string_concat,

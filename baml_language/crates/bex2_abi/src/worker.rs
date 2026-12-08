@@ -23,17 +23,17 @@ use bex2_heap::{
 };
 use bex2_heap_types::{
     ArenaList, ArenaMap, CalleeLayout, CellObject, ClassAttributes, ClassField,
-    ClassFieldAttributes, ClassKind, ClassObject, EntryPoint, EnumObject, FunctionIdentity,
-    InstanceObject, Object, ObjectLayout, OpaqueBexTask, PackageKind, PackageObject,
-    RawFunctionObject, RawFunctionTypeParam, RustInstanceData, RustPayloadKind, SharedStr, ThinArc,
-    ThinPtr, TombstoneObject, TypeObject, TypeTag, Value, write_header,
+    ClassFieldAttributes, ClassKind, ClassObject, EntryPoint, EnumObject, FunctionIdentity, Object,
+    ObjectLayout, OpaqueBexTask, PackageKind, PackageObject, RawFunctionObject,
+    RawFunctionTypeParam, RustInstanceData, RustPayloadKind, SharedStr, ThinArc, ThinPtr,
+    TombstoneObject, TypeObject, TypeTag, Value, write_header,
 };
 
 use crate::{
     abi::{
         TAG_OBJ_ARRAY, TAG_OBJ_BIGINT, TAG_OBJ_BYTES, TAG_OBJ_CELL, TAG_OBJ_FUNCTION,
         TAG_OBJ_FUTURE, TAG_OBJ_GENERIC, TAG_OBJ_MAP, TAG_OBJ_STRING, TAG_OBJ_TUPLE, UnwindTable,
-        lookup_class_cleanup, value_layout,
+        value_layout,
     },
     static_meta::WellKnownClass,
 };
@@ -153,20 +153,6 @@ fn alloc_synthetic_well_known_class(heap: &Heap, wk: WellKnownClass) -> ThinPtr<
     let arena = builder.finish();
     unsafe { heap.register_owned_arena(arena, None) };
     cls_ptr
-}
-
-/// Default post-STW cleanup callback installed by [`Runtime`]: looks up
-/// `ClassObject::methods[cleanup_method_index]` and invokes the compiled
-/// [`crate::CleanupFn`] with `(worker_raw, instance_ptr)`.
-unsafe fn run_class_cleanup_callback(
-    mutator_raw: *mut c_void,
-    instance: ThinPtr<InstanceObject>,
-    cleanup_method_index: u32,
-) {
-    let cls_ref = unsafe { instance.as_ref().class().as_ref() };
-    if let Some(cleanup_fn) = unsafe { lookup_class_cleanup(cls_ref, cleanup_method_index) } {
-        unsafe { cleanup_fn(mutator_raw, instance.addr().as_ptr().cast::<u8>()) };
-    }
 }
 
 /// Process-wide callback registered by `bex2_runtime` to trace the intrusive chain
@@ -310,7 +296,6 @@ impl Runtime {
         let heap = Arc::new(Heap::with_initial_size(initial_heap_size));
         let anonymous_rust_class = alloc_anonymous_rust_class(&heap);
         let safepoint = Arc::new(SafepointCoordinator::with_stack_maps(stack_maps.clone()));
-        safepoint.set_cleanup_callback(Some(run_class_cleanup_callback));
 
         let globals = vec![Value::NULL; global_count].into_boxed_slice();
         let rt = Arc::new(Self {
@@ -561,10 +546,6 @@ impl MutatorExt for WorkerRuntimeHeader {
             visitor.visit_value(&raw mut self.async_fast_result, false);
             visit_active_async_op_roots(self.active_async_op, visitor);
         }
-    }
-
-    fn should_finalize_on_drop(&self) -> bool {
-        Arc::strong_count(&self.runtime) == 1
     }
 }
 
