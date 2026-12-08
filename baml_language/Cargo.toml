@@ -135,12 +135,16 @@ baml_lsp = { path = "crates/baml_lsp" }
 baml_lsp_server = { path = "crates/baml_lsp_server", default-features = false }
 baml_release = { path = "crates/baml_release" }
 bex2_abi = { path = "crates/bex2_abi" }
+bex2_async_io = { path = "crates/bex2_async_io" }
+bex2_blocking = { path = "crates/bex2_blocking" }
 bex2_heap = { path = "crates/bex2_heap" }
 bex2_heap_types = { path = "crates/bex2_heap_types" }
 bex2_heap_types_macros = { path = "crates/bex2_heap_types_macros" }
 bex2_io_core = { path = "crates/bex2_io_core" }
+bex2_netpoll = { path = "crates/bex2_netpoll" }
 bex2_runtime = { path = "crates/bex2_runtime" }
 bex2_scheduler = { path = "crates/bex2_scheduler" }
+bex2_tokio_compat = { path = "crates/bex2_tokio_compat" }
 std_archive = { path = "crates/std_archive" }
 std_common_bindings = { path = "crates/std_common_bindings" }
 std_core = { path = "crates/std_core" }
@@ -251,9 +255,10 @@ graphviz-rust = { version = "0.9" }
 gix = { version = "0.90.0", default-features = false, features = [ "sha1", "sha256", "status" ] }
 hex = "0.4"
 hmac = "0.12"
+http = "1"
 http-body-util = "0.1"
 hyper = { version = "1", features = [ "server", "http1", "http2" ] }
-hyper-util = { version = "0.1", features = [ "server", "server-auto", "tokio" ] }
+hyper-util = { version = "0.1", default-features = false }
 indexmap = { version = "2.13", features = [ "serde" ] }
 indicatif = "0.18"
 insta = { version = "1.34", features = [ "yaml", "redactions" ] }
@@ -305,8 +310,11 @@ reqwest = { version = "0.13.1", default-features = false, features = [
 ] }
 mimalloc = { version = "0.1.52" }
 rustls = { version = "0.23.37", default-features = false }
+rustls-native-certs = "0.8.3"
 rustls-pemfile = "2"
 rustls-pki-types = "1"
+webpki-roots = "1.0.10"
+tungstenite = { version = "0.29.0", default-features = false, features = [ "handshake" ] }
 rusqlite = "0.37.0"
 rustc-hash = { version = "2.1" }
 xxhash-rust = { version = "=0.8.15", features = [ "xxh3" ] }

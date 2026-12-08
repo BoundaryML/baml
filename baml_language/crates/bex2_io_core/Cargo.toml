@@ -13,7 +13,8 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-tokio = { workspace = true, features = [ "net", "rt", "rt-multi-thread", "sync", "time" ] }
+bex2_tokio_compat = { workspace = true }
+tokio = { workspace = true, features = [ "rt", "time" ] }
 
 [package.metadata.ci]
 wasm_support = false
