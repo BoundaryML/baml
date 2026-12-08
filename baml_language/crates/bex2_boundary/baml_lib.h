@@ -282,9 +282,9 @@ void baml_lib_shutdown(void);
  * refusal names the hook). Types also carry "qualified_name" and, for a
  * class, "type_params"; the list holds every class and enum the program
  * emits; two can share a "name": hosts name types by "qualified_name", which
- * is unique. "opaque" types cross as handles (a class with a private field is
- * opaque, except baml.errors.HostCallable, listed as a class with its five
- * fields). When an exported signature has a function type, `unknown` or
+ * is unique. "opaque" types cross as handles: a Rust-backed class (`rust
+ * class`); every other class crosses by its fields, a field whose name
+ * starts with `_` included. When an exported signature has a function type, `unknown` or
  * baml.host.Value in it, the list also has baml.errors.HostCallable,
  * baml.host.Value and every baml.panics class, with its fields (a host can
  * build any of them for BAML_LIB_REPLY_PANIC). Generic functions, generic

@@ -1161,14 +1161,12 @@ function rethrow_caught(f: (int) -> int) -> int {
     };
     r
 }
-class Holder {
-    _f: (int) -> int throws never,
+// A host function kept on the BAML side across calls (in a closure, a
+// function value the host holds by handle).
+function make_holder(f: (int) -> int throws never) -> (int) -> int throws never {
+    (x: int) -> int throws never { f(x) }
 }
-function make_holder(f: (int) -> int throws never) -> Holder throws never { Holder { _f: f } }
-function holder_run(h: Holder, x: int) -> int {
-    let g = h._f;
-    g(x)
-}
+function holder_run(h: (int) -> int throws never, x: int) -> int { h(x) }
 function call_later(f: (int) -> int throws never, ms: int) -> int {
     let _t = spawn {
         baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
@@ -2688,7 +2686,8 @@ print(rc)
 }
 
 /// M5: a class from outside the root package in a signature is listed with
-/// its qualified name; one with private fields crosses only as a handle.
+/// its qualified name and its fields, a field whose name starts with `_`
+/// included (only a `rust class` crosses as a handle).
 #[test]
 fn shared_types_outside_the_root_package() {
     let h = main_host();
@@ -2696,7 +2695,8 @@ fn shared_types_outside_the_root_package() {
     assert_eq!(ret["kind"], "class");
     let def = h.type_def(ret["id"].as_u64().expect("Duration is listed"));
     assert_eq!(def["qualified_name"], "baml.time.Duration");
-    assert_eq!(def["kind"], "opaque", "{def}");
+    assert_eq!(def["kind"], "class", "{def}");
+    assert_eq!(def["fields"][0]["name"], "_nanoseconds", "{def}");
 }
 
 /// M1: `describe` says which functions can wait; on targets without task
@@ -2872,15 +2872,22 @@ fn shared_opaque_objects_cross_as_handles() {
     );
     // Give back the second count: the id stays for the first.
     assert_eq!(h.release(tok2), OK);
-    // A class with a private field (`Duration`) is a handle too.
-    let d = handle_of(&h.returned("dur", h.sync("dur", &W::new().arg().i64(1500).bytes())));
-    let ns = h.returned("dur_ns", h.sync("dur_ns", &W::new().arg().u64(d).bytes()));
+    // A class with a `_` field (`Duration`) crosses by its fields, both ways.
     let expect: Vec<u8> = 1_500_000_000u64
         .to_le_bytes()
         .iter()
         .copied()
         .take(4)
         .collect();
+    let d = h.returned("dur", h.sync("dur", &W::new().arg().i64(1500).bytes()));
+    assert_eq!(
+        d,
+        json!({ "_nanoseconds": { "neg": false, "mag": expect } })
+    );
+    let ns = h.returned(
+        "dur_ns",
+        h.sync("dur_ns", &W::new().arg().u8(0).blob(&expect).bytes()),
+    );
     assert_eq!(ns, json!({ "neg": false, "mag": expect }));
     // A handle of the wrong class is refused.
     let r = h.sync("dur_ns", &W::new().arg().u64(tok).bytes());
@@ -2897,7 +2904,6 @@ fn shared_opaque_objects_cross_as_handles() {
     );
     assert_eq!(h.release(0), 5);
     assert_eq!(h.release(u64::MAX), 5);
-    assert_eq!(h.release(d), OK);
 }
 
 // Needs task switching: function values are refused where calls cannot switch tasks (nothing says a value does not wait).
@@ -4212,7 +4218,7 @@ fn shared_host_calls_belong_to_the_running_call() {
         "make_holder",
         h.sync("make_holder", &host_fn_arg(W::new(), 620).bytes()),
     ));
-    let args = W::new().arg().u64(holder).arg().i64(3).bytes();
+    let args = W::new().arg().u8(0).u64(holder).arg().i64(3).bytes();
     // A deadline, so a host call routed elsewhere fails the test instead of
     // waiting for ever.
     let (rc, res, out) = h.sync_rc("holder_run", &args, 30_000);
@@ -4226,7 +4232,7 @@ fn shared_host_calls_belong_to_the_running_call() {
     h.add_host_fn(620, |args| Some((0, dyn_int(host_int_arg(args) * 10))));
     let c = h.call(
         "holder_run",
-        &W::new().arg().u64(holder).arg().i64(4).bytes(),
+        &W::new().arg().u8(0).u64(holder).arg().i64(4).bytes(),
     );
     assert_eq!(
         h.returned("holder_run", h.wait(c, Duration::from_secs(60))),
@@ -4899,9 +4905,6 @@ class Box {
     n: int,
 }
 
-class Keeper {
-    _v: baml.host.Value,
-}
 
 class Boom {
     code: int,
@@ -4923,8 +4926,12 @@ function hv_as_unknown(v: baml.host.Value) -> unknown throws never {
 function hv_throw(v: baml.host.Value) -> int throws baml.host.Value { throw v }
 function hv_drop(v: baml.host.Value) -> int throws never { 0 }
 function hv_pair(flag: bool, v: baml.host.Value) -> int throws never { 0 }
-function hv_keeper(v: baml.host.Value) -> Keeper throws never { Keeper { _v: v } }
-function hv_from_keeper(k: Keeper) -> baml.host.Value throws never { k._v }
+// A host value kept on the BAML side (in a closure the host holds by
+// handle).
+function hv_keeper(v: baml.host.Value) -> () -> baml.host.Value throws never {
+    () -> baml.host.Value throws never { v }
+}
+function hv_from_keeper(k: () -> baml.host.Value throws never) -> baml.host.Value { k() }
 function hv_churn(v: baml.host.Value, n: int) -> baml.host.Value throws never {
     let b = Box { v: v, n: 0 };
     let i = 0;
@@ -5101,23 +5108,23 @@ function opts_unknown() -> unknown throws never {
 function cb_writer_opts(f: (baml.csv.WriterOptions) -> int throws never) -> int {
     f(baml.csv.WriterOptions { quote_style: "all", terminator: "crlf" })
 }
-class Ticket {
-    _n: int,
-}
-function make_tickets(n: int) -> Ticket[] throws never {
+// A Rust-backed object (it crosses as a handle) that carries a number:
+// ticket `i` is a semaphore of capacity `i + 1`.
+type Ticket = baml.sync.Semaphore;
+function make_tickets(n: int) -> Ticket[] throws baml.errors.InvalidArgument {
     let out: Ticket[] = [];
     let i = 0;
     while (i < n) {
-        out.push(Ticket { _n: i });
+        out.push(baml.sync.Semaphore.new(i + 1));
         i += 1;
     }
     out
 }
-function ticket_n(t: Ticket) -> int throws never { t._n }
+function ticket_n(t: Ticket) -> int throws never { t.capacity() - 1 }
 function ticket_sum(ts: Ticket[]) -> int throws never {
     let s = 0;
     for (let t in ts) {
-        s += t._n;
+        s += t.capacity() - 1;
     }
     s
 }
@@ -5285,8 +5292,8 @@ fn shared_host_types_are_listed() {
         ]
     );
     assert_eq!(ty("baml.panics.HostContractViolation")["kind"], "class");
-    // A class with a private host value field stays opaque.
-    assert_eq!(ty("Keeper")["kind"], "opaque");
+    // Only a Rust-backed class is opaque (a field's name means nothing).
+    assert_eq!(ty("baml.spawn.CancelToken")["kind"], "opaque");
     // Nothing in this program can carry a host function or host value.
     let other = Host::load(&pack_shared("boundary_no_host_types", OTHER_SRC), false);
     for t in other.describe["types"].as_array().unwrap() {
@@ -5458,7 +5465,7 @@ fn shared_host_values_kept_across_collections() {
     }
     let v = h.returned(
         "hv_from_keeper",
-        h.sync("hv_from_keeper", &W::new().arg().u64(keeper).bytes()),
+        h.sync("hv_from_keeper", &W::new().arg().u8(0).u64(keeper).bytes()),
     );
     assert_eq!(v, json!({ "host_value": 3000 }));
     let v = h.returned(
@@ -7088,7 +7095,7 @@ impl Host {
     fn ticket_reply(&self, handle: u64) -> Vec<u8> {
         W::new()
             .u8(10)
-            .u32(self.type_id("Ticket"))
+            .u32(self.type_id("Semaphore"))
             .u64(handle)
             .bytes()
     }
@@ -7194,7 +7201,7 @@ fn shared_many_reply_handles_released_at_once() {
     let n: i64 = if stress { 10_000 } else { 100_000 };
     let queue = Arc::new(Mutex::new(std::collections::VecDeque::from(h.tickets(n))));
     let sent = Arc::new(Mutex::new(std::collections::VecDeque::new()));
-    let ticket_id = h.type_id("Ticket");
+    let ticket_id = h.type_id("Semaphore");
     let (q, s1) = (Arc::clone(&queue), Arc::clone(&sent));
     h.add_host_fn(1702, move |_| {
         let t = q.lock().unwrap().pop_front().expect("a ticket per call");

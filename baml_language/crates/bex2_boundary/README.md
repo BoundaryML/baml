@@ -62,7 +62,7 @@ A value is written in one of two forms.
 | `uint8array` | `len`, then `bytes(len)` |
 | `bigint` | `u8` sign (`0` or `1` = negative), `len`, then `bytes(len)`: magnitude, little-endian. The library writes the shortest magnitude (no trailing zero bytes; zero has length 0) and accepts any length |
 | class `C` | each declared field, in declaration order, in its typed form (no names, no count). A generic class (`"type_params"` > 0 in `describe`) crosses here only under a type that gives its arguments (`{"kind": "class", "id", "args"}`: a derived function's `Box<int>`, or a field or element of such a type): each field in the typed form of its declared type with the arguments substituted and the result normalised as in Unions and optionals (a field `T?` with `T = int?` is `int?`, one presence byte; `T \| int` with `T = int` is `int`). See Generic functions and methods for how a host gets the field types. Host → library, an instance of a generic class without arguments (tag 10, which has no place for them) is refused: compiled code reads an instance's type arguments from the instance (a generic interface impl, `x is T`). Library → host, tag 10 of a generic class instance carries no type arguments: the type id, then the fields in the typed form of their declared types as `describe` lists them, where every position typed by a class parameter (a field `T`, the value of a field `T?`, the elements of a field `T[]`) is written self-describing (`describe` shows `erased` there); a host that needs the arguments takes them from the declared type where it has one. Such an instance (reached through `unknown`) cannot be sent back |
-| opaque class (`"kind": "opaque"` in `describe`: files, sockets, cancel tokens, and classes with a private field, whose name starts with `_`, except `baml.errors.HostCallable`, which crosses as a class: see Host errors) | `u64` handle (see Handles). Host to library: the handle must name an instance of that class |
+| opaque class (`"kind": "opaque"` in `describe`): a Rust-backed class (`rust class`: files, sockets, cancel tokens, hashers, response bodies), whose state cannot be copied. Any other class crosses by its fields, a field whose name starts with `_` included: a leading underscore means nothing to the bridge (BAML has no private fields yet) | `u64` handle (see Handles). Host to library: the handle must name an instance of that class |
 | host value (`baml.host.Value`, written `root.host.Value` in BAML; `describe`: `{"kind": "host_value"}`) | tag `17`, then the `u64` token, in both directions (the same 9 bytes as the self-describing form; see Host values) |
 | enum `E` | `u32` variant index (declaration order, as listed by `describe`) |
 | `T?` | `u8` present (`0` or `1`), then `T` when present. An optional of a union, or a union with null anywhere in it, is laid out as in Unions and optionals: one presence byte for the whole value |
@@ -612,9 +612,9 @@ is allowed where the function type's declared throws type accepts
 (`unknown` at run time). Anywhere else (`throws never`, another class) it is
 a contract violation (see Host functions).
 
-`baml.errors.HostCallable` has a private field, `_handle`, but it is not
-opaque: it is the one exception to that rule. `describe` lists it as a class
-with its five fields, and an instance crossing to the host (thrown out of the
+`baml.errors.HostCallable` crosses by its fields, like any class that is
+not Rust-backed. `describe` lists it as a class with its five fields, and an
+instance crossing to the host (thrown out of the
 call, returned, a field, inside `unknown`) is written as an ordinary instance
 (tag 10 when listed), `_handle` as tag `17` with the token, so the host can
 give its caller the original exception back. A host can also send one with

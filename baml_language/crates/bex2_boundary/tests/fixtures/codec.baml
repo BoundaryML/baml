@@ -398,18 +398,43 @@ function order_fi(x: float | int) -> float | int throws never { x }
 function order_la(x: string) -> "a" | string throws never { x }
 function order_al(x: string) -> string | "a" throws never { x }
 
-// One object, one handle id: the same object crossing several times.
-function dur_echo(d: baml.time.Duration) -> baml.time.Duration throws never { d }
-function dur_twice(d: baml.time.Duration) -> baml.time.Duration[] throws never { [d, d] }
-class DurPair {
-    a: baml.time.Duration,
-    b: baml.time.Duration,
+// One object, one handle id: the same object crossing several times. A
+// `rust class` crosses as a handle (a cancel token here); every other class
+// crosses by its fields.
+function tok() -> baml.spawn.CancelToken throws never { baml.spawn.CancelToken.new() }
+function tok_cancelled(t: baml.spawn.CancelToken) -> bool throws never { t.is_cancelled() }
+// `n` tokens, the odd ones cancelled (so each handle can be told apart).
+function toks(n: int) -> baml.spawn.CancelToken[] throws never {
+    let out: baml.spawn.CancelToken[] = [];
+    let i = 0;
+    while (i < n) {
+        let t = baml.spawn.CancelToken.new();
+        if (i % 2 == 1) {
+            let _ = t.cancel();
+        }
+        out.push(t);
+        i += 1;
+    }
+    out
 }
-function dur_pair(d: baml.time.Duration) -> DurPair throws never { DurPair { a: d, b: d } }
-function dur_map(d: baml.time.Duration) -> map<string, baml.time.Duration> throws never { { "x": d, "y": d } }
-function dur_or_int(d: baml.time.Duration) -> baml.time.Duration | int throws never { d }
+function tok_echo(t: baml.spawn.CancelToken) -> baml.spawn.CancelToken throws never { t }
+function tok_twice(t: baml.spawn.CancelToken) -> baml.spawn.CancelToken[] throws never { [t, t] }
+class TokPair {
+    a: baml.spawn.CancelToken,
+    b: baml.spawn.CancelToken,
+}
+function tok_pair(t: baml.spawn.CancelToken) -> TokPair throws never { TokPair { a: t, b: t } }
+function tok_map(t: baml.spawn.CancelToken) -> map<string, baml.spawn.CancelToken> throws never { { "x": t, "y": t } }
+function tok_or_int(t: baml.spawn.CancelToken) -> baml.spawn.CancelToken | int throws never { t }
 function fn_twice() -> ((int) -> int throws never)[] throws never {
     let f = (x: int) -> int throws never { x + 1 };
     [f, f]
 }
-function cb_dur(f: (baml.time.Duration) -> baml.time.Duration throws never, d: baml.time.Duration) -> baml.time.Duration throws never { f(d) }
+function cb_tok(f: (baml.spawn.CancelToken) -> baml.spawn.CancelToken throws never, t: baml.spawn.CancelToken) -> baml.spawn.CancelToken throws never { f(t) }
+// A class with a field whose name starts with `_` crosses by its fields
+// like any other (a leading underscore means nothing to the bridge).
+class Secret {
+    name: string,
+    _token: string,
+}
+function echo_secret(s: Secret) -> Secret throws never { s }
