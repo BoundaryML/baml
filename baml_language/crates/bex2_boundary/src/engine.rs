@@ -824,6 +824,7 @@ fn run_call(worker: *mut OSWorker, body: Box<dyn CallBody>, in_task: bool) -> *m
     } else {
         None
     };
+    crate::library::debug_delay(crate::library::DebugPoint::Start);
     if !ctl.start(task) {
         ctl.finish();
         finish_guarded(&mut cx, body, Outcome::CancelledBeforeStart);
