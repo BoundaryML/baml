@@ -3033,3 +3033,140 @@ export function callSyncDecode<T>(
 export function callAsync<T>(fi: number, args: Uint8Array, ctl: Controls | null, fqn: string, decode: (r: Reader) => T): Promise<T> {
   return (state ?? ensure()).callAsync(fi, args, ctl, fqn, decode);
 }
+
+// ---------------------------------------------------------------------------
+// The body of a generated function: one routine for every function, built
+// from the generated codecs of its parameters' and result's types.
+// ---------------------------------------------------------------------------
+
+/** An encoder of one type (typed form). */
+export type Enc = (v: any, w: Writer) => void;
+/** How an omitted argument is written: 0 absent (a default applies, or the
+ * library refuses a required one), 1 a present null (an optional or
+ * `unknown` parameter), 2 present with no bytes (a `null` parameter). */
+export type Absent = 0 | 1 | 2;
+
+const W = new Writer();
+/** Encoders running (a getter on an argument can call another function): a
+ * nested one gets a writer of its own. */
+let writing = 0;
+
+function writeAbsent(w: Writer, a: Absent): void {
+  if (a === 0) w.u8(0);
+  else if (a === 1) {
+    w.u8(1);
+    w.u8(0);
+  } else w.u8(1);
+}
+
+/** Function `fi`'s call: `call(a0, ..., ctl)` for up to two parameters,
+ * `call([a0, ...], ctl)` for more; `undefined` omits an argument. Built once
+ * per function; no and one or two parameters get their own loop-free
+ * encoder. */
+export function functionSpec(
+  fi: number,
+  fqn: string,
+  encoders: readonly Enc[],
+  absent: readonly Absent[],
+  decode: (r: Reader) => any,
+  mode: "sync" | "async" = "sync",
+): any {
+  let ok: boolean[] | null = codecs === null ? null : codecs.OK;
+  const n = encoders.length;
+  const start = (): Writer => {
+    // Load the library and bind the tables before the first encode, and say
+    // a function is not available before reading its arguments.
+    if (ok === null || !ok[fi]) {
+      prepare(fi, fqn);
+      ok = codecs!.OK;
+    }
+    const w = writing++ === 0 ? W.reset() : new Writer(64);
+    // Host functions and handles the arguments send are collected for the
+    // call (a frame of their own: a getter can start another call).
+    beginArgs();
+    return w;
+  };
+  let encode: (a0?: any, a1?: any) => Uint8Array;
+  if (n === 0) {
+    encode = () => {
+      start();
+      writing--;
+      return new Uint8Array(0);
+    };
+  } else if (n === 1) {
+    const [e0] = encoders;
+    const [s0] = absent;
+    encode = (a0: any) => {
+      const w = start();
+      try {
+        if (a0 === undefined) writeAbsent(w, s0);
+        else {
+          w.u8(1);
+          e0(a0, w);
+        }
+        return w.bytes();
+      } catch (e) {
+        abortArgs();
+        throw badArgument(fqn, e);
+      } finally {
+        writing--;
+      }
+    };
+  } else if (n === 2) {
+    const [e0, e1] = encoders;
+    const [s0, s1] = absent;
+    encode = (a0: any, a1: any) => {
+      const w = start();
+      try {
+        if (a0 === undefined) writeAbsent(w, s0);
+        else {
+          w.u8(1);
+          e0(a0, w);
+        }
+        if (a1 === undefined) writeAbsent(w, s1);
+        else {
+          w.u8(1);
+          e1(a1, w);
+        }
+        return w.bytes();
+      } catch (e) {
+        abortArgs();
+        throw badArgument(fqn, e);
+      } finally {
+        writing--;
+      }
+    };
+  } else {
+    encode = (xs: any[]) => {
+      const w = start();
+      try {
+        for (let i = 0; i < n; i++) {
+          const x = xs[i];
+          if (x === undefined) writeAbsent(w, absent[i]);
+          else {
+            w.u8(1);
+            encoders[i](x, w);
+          }
+        }
+        return w.bytes();
+      } catch (e) {
+        abortArgs();
+        throw badArgument(fqn, e);
+      } finally {
+        writing--;
+      }
+    };
+  }
+  const sync = (bytes: Uint8Array, ctl: Controls | null): any => callSyncDecode(fi, bytes, ctl, fqn, decode);
+  const later = (bytes: Uint8Array, ctl: Controls | null): Promise<any> => callAsync(fi, bytes, ctl, fqn, decode);
+  if (mode === "async") {
+    if (n === 0) return async (ctl: Controls | null) => await later(encode(), ctl);
+    if (n === 1) return async (a0: any, ctl: Controls | null) => await later(encode(a0), ctl);
+    if (n === 2) return async (a0: any, a1: any, ctl: Controls | null) => await later(encode(a0, a1), ctl);
+    return async (xs: any[], ctl: Controls | null) => await later(encode(xs), ctl);
+  }
+  if (n === 0) return (ctl: Controls | null) => sync(encode(), ctl);
+  if (n === 1) return (a0: any, ctl: Controls | null) => sync(encode(a0), ctl);
+  if (n === 2) return (a0: any, a1: any, ctl: Controls | null) => sync(encode(a0, a1), ctl);
+  return (xs: any[], ctl: Controls | null) => sync(encode(xs), ctl);
+}
