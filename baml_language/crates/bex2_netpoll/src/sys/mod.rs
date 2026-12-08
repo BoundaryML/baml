@@ -53,6 +53,7 @@ pub enum Interest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProcRegOutcome {
     /// Registered directly in the kernel poller (e.g., `kqueue` `EVFILT_PROC`).
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     Registered,
     /// Process had already exited (`ESRCH`) before registration.
     AlreadyExited,

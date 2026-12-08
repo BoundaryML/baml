@@ -421,7 +421,7 @@ fn atomic_lock_identity_survives_moving_cheney_gc() {
     sched.detach();
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn root_task_yield_sleep_io_wait_and_telemetry_hooks() {
     static TELEM_SPAWN: AtomicUsize = AtomicUsize::new(0);
@@ -704,13 +704,14 @@ fn extract_delay_nanos_handles_twos_complement_bigint() {
     assert_eq!(extract_delay_nanos(huge), u64::MAX);
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn gc_reclaimed_permit_wakes_parked_semaphore_waiter() {
     static WAITER_PARKED: AtomicBool = AtomicBool::new(false);
     static WAITER_WOKE: AtomicBool = AtomicBool::new(false);
     static WRAPPER_CLS_ADDR: AtomicUsize = AtomicUsize::new(0);
 
+    #[cfg(target_arch = "aarch64")]
     #[unsafe(naked)]
     unsafe extern "C" fn bridge_wait_permit(
         _worker: *mut OSWorker,
@@ -741,6 +742,45 @@ fn gc_reclaimed_permit_wakes_parked_semaphore_waiter() {
             "ldp x19, x21, [sp, #16]",
             "ldp x29, x30, [sp, #0]",
             "add sp, sp, #80",
+            "ret",
+            ANCHOR_HEAD_OFF = const OS_WORKER_ANCHOR_HEAD_OFFSET,
+            wait_fn = sym baml_rt_semaphore_wait_permit,
+        );
+    }
+
+    #[cfg(all(target_arch = "x86_64", not(windows)))]
+    #[unsafe(naked)]
+    unsafe extern "C" fn bridge_wait_permit(
+        _worker: *mut OSWorker,
+        _held_hdr: usize,
+        _held_pay: usize,
+        _shielded: usize,
+    ) -> *mut OSWorker {
+        core::arch::naked_asm!(
+            "push rbp",
+            "mov rbp, rsp",
+            "push rbx",
+            "push r15",
+            "sub rsp, 48",
+            "mov r15, rdi",
+            "mov r10, [r15 + {ANCHOR_HEAD_OFF}]",
+            "mov [rsp + 0], r10",
+            "mov [rsp + 8], rbp",
+            "mov qword ptr [rsp + 16], 0",
+            "mov qword ptr [rsp + 24], 0",
+            "mov qword ptr [rsp + 32], 0",
+            "mov [r15 + {ANCHOR_HEAD_OFF}], rsp",
+            "mov rdi, rsi",
+            "mov rsi, rdx",
+            "mov rdx, rcx",
+            "call {wait_fn}",
+            "mov r10, [rsp + 0]",
+            "mov [r15 + {ANCHOR_HEAD_OFF}], r10",
+            "mov rax, r15",
+            "add rsp, 48",
+            "pop r15",
+            "pop rbx",
+            "pop rbp",
             "ret",
             ANCHOR_HEAD_OFF = const OS_WORKER_ANCHOR_HEAD_OFFSET,
             wait_fn = sym baml_rt_semaphore_wait_permit,

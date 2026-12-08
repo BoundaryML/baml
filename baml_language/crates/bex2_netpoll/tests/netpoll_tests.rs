@@ -33,6 +33,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(all(unix, target_arch = "x86_64"))]
+use bex2_abi::OS_WORKER_ANCHOR_HEAD_OFFSET;
 use bex2_abi::{OSWorker, Runtime};
 use bex2_heap::StackMaps;
 use bex2_heap_types::Value;
@@ -187,6 +189,50 @@ unsafe fn call_net_wait_on_worker(
 }
 
 #[cfg(all(unix, target_arch = "x86_64"))]
+#[unsafe(naked)]
+unsafe extern "C" fn bridge_net_wait(
+    _worker: *mut OSWorker,
+    _poll_desc: usize,
+    _mode: usize,
+    _deadline_ns: usize,
+    _shielded: usize,
+    _out_status: *mut i64,
+) -> *mut OSWorker {
+    core::arch::naked_asm!(
+        "push rbp",
+        "mov rbp, rsp",
+        "push rbx",
+        "push r15",
+        "sub rsp, 48",
+        "mov rbx, r9",
+        "mov r15, rdi",
+        "mov r10, [r15 + {ANCHOR_HEAD_OFF}]",
+        "mov [rsp + 0], r10",
+        "mov [rsp + 8], rbp",
+        "mov qword ptr [rsp + 16], 0",
+        "mov qword ptr [rsp + 24], 0",
+        "mov qword ptr [rsp + 32], 0",
+        "mov [r15 + {ANCHOR_HEAD_OFF}], rsp",
+        "mov rdi, rsi",
+        "mov rsi, rdx",
+        "mov rdx, rcx",
+        "mov rcx, r8",
+        "call {net_wait_fn}",
+        "mov [rbx], rax",
+        "mov r10, [rsp + 0]",
+        "mov [r15 + {ANCHOR_HEAD_OFF}], r10",
+        "mov rax, r15",
+        "add rsp, 48",
+        "pop r15",
+        "pop rbx",
+        "pop rbp",
+        "ret",
+        ANCHOR_HEAD_OFF = const OS_WORKER_ANCHOR_HEAD_OFFSET,
+        net_wait_fn = sym baml_rt_net_wait,
+    );
+}
+
+#[cfg(all(unix, target_arch = "x86_64"))]
 unsafe fn call_net_wait_on_worker(
     worker: *mut OSWorker,
     poll_desc: *mut c_void,
@@ -194,22 +240,18 @@ unsafe fn call_net_wait_on_worker(
     deadline_ns: u64,
     shielded: bool,
 ) -> (*mut OSWorker, i64) {
-    let status: i64;
-    let out_worker: *mut OSWorker;
-    unsafe {
-        core::arch::asm!(
-            "call {stub}",
-            stub = in(reg) baml_rt_net_wait as *const () as usize,
-            in("rdi") poll_desc as usize,
-            in("rsi") mode,
-            in("rdx") deadline_ns as usize,
-            in("rcx") usize::from(shielded),
-            inlateout("r15") worker => out_worker,
-            lateout("rax") status,
-            lateout("rdx") _,
-            clobber_abi("sysv64"),
-        );
-    }
+    let mut status: i64 = 0;
+    // SAFETY: Invokes naked `bridge_net_wait` with sentinel `AnchorSegment` and pinned `r15 = worker`.
+    let out_worker = unsafe {
+        bridge_net_wait(
+            worker,
+            poll_desc as usize,
+            mode,
+            deadline_ns as usize,
+            usize::from(shielded),
+            &raw mut status,
+        )
+    };
     (out_worker, status)
 }
 

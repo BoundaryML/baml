@@ -4,10 +4,11 @@
 //! `OSWorkerParker`, and sharded intrusive `CancelNode`).
 
 #[cfg(not(baml_loom))]
-pub(crate) use std::sync::{
-    Condvar, Mutex,
-    atomic::{AtomicBool, AtomicPtr, AtomicU16, AtomicU32, AtomicU64, Ordering, fence},
+pub(crate) use std::sync::atomic::{
+    AtomicBool, AtomicPtr, AtomicU16, AtomicU32, AtomicU64, Ordering, fence,
 };
+#[cfg(all(not(baml_loom), not(target_os = "linux")))]
+pub(crate) use std::sync::{Condvar, Mutex};
 
 #[cfg(baml_loom)]
 pub(crate) use loom::sync::{
