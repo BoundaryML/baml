@@ -498,3 +498,29 @@ class GOpt<T> {
 }
 
 function g_opt_box<T>(b: GOpt<T>) -> GOpt<T> { b }
+
+// Projections through an interface's associated type. Pinned by the bound
+// (`Item = string`), the result is `string` everywhere. Unpinned, the
+// library describes the template's result as erased; the SDK, which types
+// it `unknown`, refuses the function at load rather than read an
+// instance's typed result as a self-described one.
+interface PSource {
+  type Item
+  function get(self) -> Self.Item throws never
+}
+
+class PText {
+  text string
+
+  implements PSource {
+    type Item = string
+
+    function get(self) -> Self.Item {
+      return self.text
+    }
+  }
+}
+
+function p_pinned<T extends PSource<Item = string>>(s: T) -> T.Item { s.get() }
+
+function p_unpinned<T extends PSource>(s: T) -> T.Item { s.get() }
