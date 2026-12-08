@@ -24,20 +24,23 @@ use baml_bcu::{
 use baml_mir_linker::LinkedMirProgram;
 use baml_type::typetag;
 use bex2_abi::{
-    ARRAY_LEN_OFFSET, ARRAY_STORAGE_DATA_OFFSET, BOUND_METHOD_ENTRY_OFFSET,
+    ARRAY_LEN_OFFSET, ARRAY_PTR_OFFSET, ARRAY_STORAGE_DATA_OFFSET, BOUND_METHOD_ENTRY_OFFSET,
     BOUND_METHOD_RECEIVER_OFFSET, BYTES_LEN_OFFSET, CARD_SHIFT, CELL_VALUE_OFFSET,
     CLOSURE_CAPTURES_OFFSET, CLOSURE_ENTRY_OFFSET, ENUM_VARIANT_INDEX_OFFSET, FUTURE_STATE_OFFSET,
-    FUTURE_VALUE_OFFSET, INSTANCE_CLASS_OFFSET, INSTANCE_IDENTITY_ID_OFFSET, INSTANCE_SLOTS_OFFSET,
-    INSTANCE_TYPE_ARGS_OFFSET, INSTANCE_TYPE_TAG_OFFSET, LARGE_OBJECT_THRESHOLD, MAP_LEN_OFFSET,
-    OBJECT_HEADER_LAYOUT_OFFSET, OS_WORKER_ALLOCATION_CURSOR_OFFSET,
-    OS_WORKER_ALLOCATION_LIMIT_OFFSET, OS_WORKER_ASYNC_FAST_RESULT_OFFSET,
-    OS_WORKER_CARD_TABLE_BIAS_OFFSET, OS_WORKER_GLOBALS_PTR_OFFSET, OS_WORKER_HANDLING_CTX_OFFSET,
-    OS_WORKER_HAS_EXCEPTION_OFFSET, OS_WORKER_STACK_LIMIT_OFFSET, OS_WORKER_THROWN_CONTEXT_OFFSET,
-    OS_WORKER_THROWN_VALUE_OFFSET, PANIC_BIT, RAW_FUNCTION_ENTRY_OFFSET,
-    RUST_INSTANCE_TYPE_TAG_OFFSET, RtTrap, TAG_OBJ_CELL, TAG_OBJ_FUNCTION, TAG_OBJ_STRING,
-    TAG_OBJ_TYPE, TUPLE_DATA_OFFSET, TUPLE_LEN_OFFSET, TUPLE_SLOT_SIZE, TUPLE_SLOT_VALUE_OFFSET,
-    TYPE_ID_MASK, VALUE_HEADER_OFFSET, VALUE_PAYLOAD_OFFSET, VALUE_SIZE, WORD_SIZE,
-    instance_alloc_size, truncate_enum_tag,
+    FUTURE_VALUE_OFFSET, HOOK_STEP_ARGC_OFFSET, HOOK_STEP_ARGS_OFFSET, HOOK_STEP_DONE,
+    HOOK_STEP_FN_PTR_OFFSET, HOOK_STEP_NTYPEARGS_OFFSET, HOOK_STEP_OUT_SIZE,
+    HOOK_STEP_ROOTS_OFFSET, HOOK_STEP_STATE_OR_RESULT_OFFSET, HOOK_STEP_TAIL_CALL,
+    HOOK_STEP_TYPE_ARGS_ARR_OFFSET, INSTANCE_CLASS_OFFSET, INSTANCE_IDENTITY_ID_OFFSET,
+    INSTANCE_SLOTS_OFFSET, INSTANCE_TYPE_ARGS_OFFSET, INSTANCE_TYPE_TAG_OFFSET,
+    LARGE_OBJECT_THRESHOLD, MAP_LEN_OFFSET, OBJECT_HEADER_LAYOUT_OFFSET,
+    OS_WORKER_ALLOCATION_CURSOR_OFFSET, OS_WORKER_ALLOCATION_LIMIT_OFFSET,
+    OS_WORKER_ASYNC_FAST_RESULT_OFFSET, OS_WORKER_CARD_TABLE_BIAS_OFFSET,
+    OS_WORKER_GLOBALS_PTR_OFFSET, OS_WORKER_HANDLING_CTX_OFFSET, OS_WORKER_HAS_EXCEPTION_OFFSET,
+    OS_WORKER_STACK_LIMIT_OFFSET, OS_WORKER_THROWN_CONTEXT_OFFSET, OS_WORKER_THROWN_VALUE_OFFSET,
+    PANIC_BIT, RAW_FUNCTION_ENTRY_OFFSET, RUST_INSTANCE_TYPE_TAG_OFFSET, RtTrap, TAG_OBJ_CELL,
+    TAG_OBJ_FUNCTION, TAG_OBJ_STRING, TAG_OBJ_TYPE, TUPLE_DATA_OFFSET, TUPLE_LEN_OFFSET,
+    TUPLE_SLOT_SIZE, TUPLE_SLOT_VALUE_OFFSET, TYPE_ID_MASK, VALUE_HEADER_OFFSET,
+    VALUE_PAYLOAD_OFFSET, VALUE_SIZE, WORD_SIZE, instance_alloc_size, truncate_enum_tag,
 };
 use bex2_heap_types::{FUTURE_READY, ObjectLayout, TruncatedTypeTag, TypeTag};
 use cranelift_codegen::{
@@ -806,6 +809,163 @@ impl<'a> FuncLowerer<'a, '_> {
         self.load_value_from_slot(out_slot)
     }
 
+    /// Invokes a resumable runtime operation (`baml_rt_*_start`) and, when a
+    /// BAML hook or interface method must run, drives the zero-Rust-frame
+    /// `call_indirect(TrampolineFn)` + `baml_rt_driver_resume` loop directly on
+    /// the compiled BAML stack frame.
+    fn emit_resumable_op_loop(
+        &mut self,
+        start_sym: CraneliftFuncId,
+        args_without_step: &[ir::Value],
+        unwind: Option<ValidUnwindTarget>,
+    ) -> ir::Value {
+        let mem = MemFlagsData::trusted();
+        let step_slot = self.builder.create_sized_stack_slot(StackSlotData::new(
+            StackSlotKind::ExplicitSlot,
+            u32::try_from(HOOK_STEP_OUT_SIZE).unwrap(),
+            4,
+        ));
+        let hook_out_slot = self.alloc_value_slot();
+        let step_addr = self.builder.ins().stack_addr(types::I64, step_slot, 0);
+        let hook_out_addr = self.builder.ins().stack_addr(types::I64, hook_out_slot, 0);
+
+        let mut start_args = Vec::with_capacity(args_without_step.len() + 1);
+        start_args.extend_from_slice(args_without_step);
+        start_args.push(step_addr);
+        let start_fref = self.func_ref(start_sym);
+        let start_call = self.builder.ins().call(start_fref, &start_args);
+        let status0 = self.builder.inst_results(start_call)[0];
+
+        let check_bb = self.builder.create_block();
+        let done_load_bb = self.builder.create_block();
+        let call_bb = self.builder.create_block();
+        let ta_load_bb = self.builder.create_block();
+        let ta_merge_bb = self.builder.create_block();
+        let resume_bb = self.builder.create_block();
+        let done_bb = self.builder.create_block();
+        self.builder.set_cold_block(call_bb);
+        self.builder.set_cold_block(ta_load_bb);
+        self.builder.set_cold_block(ta_merge_bb);
+        self.builder.set_cold_block(resume_bb);
+
+        let status = self.builder.append_block_param(check_bb, types::I8);
+        let ta_ptr_param = self.builder.append_block_param(ta_merge_bb, types::I64);
+        let result_val = self.builder.append_block_param(done_bb, types::I128);
+        self.builder.declare_value_needs_stack_map(result_val);
+
+        self.builder.ins().jump(check_bb, &[status0.into()]);
+
+        self.builder.switch_to_block(check_bb);
+        let is_done =
+            self.builder
+                .ins()
+                .icmp_imm_s(IntCC::Equal, status, i64::from(HOOK_STEP_DONE));
+        self.builder
+            .ins()
+            .brif(is_done, done_load_bb, &[], call_bb, &[]);
+
+        self.builder.switch_to_block(done_load_bb);
+        let done_val = self.load_value_at(
+            step_addr,
+            i32::try_from(HOOK_STEP_STATE_OR_RESULT_OFFSET).unwrap(),
+        );
+        self.builder.ins().jump(done_bb, &[done_val.into()]);
+
+        self.builder.switch_to_block(call_bb);
+        let state_val = self.load_value_at(
+            step_addr,
+            i32::try_from(HOOK_STEP_STATE_OR_RESULT_OFFSET).unwrap(),
+        );
+        let roots_val =
+            self.load_value_at(step_addr, i32::try_from(HOOK_STEP_ROOTS_OFFSET).unwrap());
+        let fn_ptr = self.builder.ins().load(
+            types::I64,
+            mem,
+            step_addr,
+            i32::try_from(HOOK_STEP_FN_PTR_OFFSET).unwrap(),
+        );
+        let argc = self.builder.ins().load(
+            types::I64,
+            mem,
+            step_addr,
+            i32::try_from(HOOK_STEP_ARGC_OFFSET).unwrap(),
+        );
+        let args_ptr = self
+            .builder
+            .ins()
+            .iadd_imm_s(step_addr, i64::try_from(HOOK_STEP_ARGS_OFFSET).unwrap());
+        let ntypeargs = self.builder.ins().load(
+            types::I64,
+            mem,
+            step_addr,
+            i32::try_from(HOOK_STEP_NTYPEARGS_OFFSET).unwrap(),
+        );
+        let type_args_arr = self.load_value_at(
+            step_addr,
+            i32::try_from(HOOK_STEP_TYPE_ARGS_ARR_OFFSET).unwrap(),
+        );
+        let has_ta = self.builder.ins().icmp_imm_s(IntCC::NotEqual, ntypeargs, 0);
+        let zero = self.builder.ins().iconst(types::I64, 0);
+        self.builder
+            .ins()
+            .brif(has_ta, ta_load_bb, &[], ta_merge_bb, &[zero.into()]);
+
+        self.builder.switch_to_block(ta_load_bb);
+        let (_, ta_arr_ptr) = self.unpack_val(type_args_arr);
+        let ta_storage = self.builder.ins().load(
+            types::I64,
+            mem,
+            ta_arr_ptr,
+            i32::try_from(ARRAY_PTR_OFFSET).unwrap(),
+        );
+        let ta_data = self.builder.ins().iadd_imm_s(
+            ta_storage,
+            i64::try_from(ARRAY_STORAGE_DATA_OFFSET).unwrap(),
+        );
+        self.builder.ins().jump(ta_merge_bb, &[ta_data.into()]);
+
+        self.builder.switch_to_block(ta_merge_bb);
+        let sig_ref = self.trampoline_sig_ref();
+        let m_call = self.mutator();
+        let _ = self.builder.ins().call_indirect(
+            sig_ref,
+            fn_ptr,
+            &[
+                m_call,
+                args_ptr,
+                argc,
+                hook_out_addr,
+                ta_ptr_param,
+                ntypeargs,
+            ],
+        );
+        let hook_ret = self.load_value_from_slot(hook_out_slot);
+        let is_tail =
+            self.builder
+                .ins()
+                .icmp_imm_s(IntCC::Equal, status, i64::from(HOOK_STEP_TAIL_CALL));
+        self.builder
+            .ins()
+            .brif(is_tail, done_bb, &[hook_ret.into()], resume_bb, &[]);
+
+        self.builder.switch_to_block(resume_bb);
+        let (sh, sp) = self.unpack_val(state_val);
+        let (rh, rp) = self.unpack_val(roots_val);
+        let (reth, retp) = self.unpack_val(hook_ret);
+        let m_res = self.mutator();
+        let resume_fref = self.func_ref(self.symbols.runtime.driver_resume.call_target());
+        let resume_call = self
+            .builder
+            .ins()
+            .call(resume_fref, &[m_res, sh, sp, rh, rp, reth, retp, step_addr]);
+        let next_status = self.builder.inst_results(resume_call)[0];
+        self.builder.ins().jump(check_bb, &[next_status.into()]);
+
+        self.builder.switch_to_block(done_bb);
+        self.emit_exception_check(unwind);
+        result_val
+    }
+
     fn box_lowered_val(&mut self, val: LoweredVal) -> ir::Value {
         match val {
             LoweredVal::Boxed(v) => v,
@@ -1552,9 +1712,11 @@ impl<'a> FuncLowerer<'a, '_> {
                             let val = self.lower_operand(first, unwind)?;
                             let (vh, vp) = self.unpack_val(val);
                             let m = self.mutator();
-                            let fref = self.func_ref(self.symbols.runtime.eprintln.call_target());
-                            let _ = self.builder.ins().call(fref, &[m, vh, vp]);
-                            self.emit_exception_check(unwind);
+                            let _ = self.emit_resumable_op_loop(
+                                self.symbols.runtime.eprintln.call_target(),
+                                &[m, vh, vp],
+                                unwind,
+                            );
                         }
                     }
                     baml_bcu::mir::IntrinsicOp::BindType(slot) => {
@@ -1963,12 +2125,11 @@ impl<'a> FuncLowerer<'a, '_> {
                         let idx_val = self.read_local_boxed(*index);
                         let (kh, kp) = self.unpack_val(idx_val);
                         let m = self.mutator();
-                        let res = self.call_rt_out(
+                        Ok(self.emit_resumable_op_loop(
                             self.symbols.runtime.map_get.call_target(),
                             &[m, mh, mp, kh, kp],
-                        );
-                        self.emit_exception_check(unwind);
-                        Ok(res)
+                            unwind,
+                        ))
                     }
                     IndexKind::Tuple => {
                         let (_, base_ptr) = self.unpack_val(base_val);
@@ -2144,9 +2305,11 @@ impl<'a> FuncLowerer<'a, '_> {
                         let (kh, kp) = self.unpack_val(idx_val);
                         let (vh, vp) = self.unpack_val(val);
                         let m = self.mutator();
-                        let fref = self.func_ref(self.symbols.runtime.map_set.call_target());
-                        let _ = self.builder.ins().call(fref, &[m, mh, mp, kh, kp, vh, vp]);
-                        self.emit_exception_check(unwind);
+                        let _ = self.emit_resumable_op_loop(
+                            self.symbols.runtime.map_set.call_target(),
+                            &[m, mh, mp, kh, kp, vh, vp],
+                            unwind,
+                        );
                         Ok(())
                     }
                     IndexKind::Tuple => {
@@ -2406,9 +2569,11 @@ impl<'a> FuncLowerer<'a, '_> {
                     let (kh, kp) = self.unpack_val(kv);
                     let (vh, vp) = self.unpack_val(vv);
                     let m = self.mutator();
-                    let fref = self.func_ref(self.symbols.runtime.map_set.call_target());
-                    let _ = self.builder.ins().call(fref, &[m, mh, mp, kh, kp, vh, vp]);
-                    self.emit_exception_check(unwind);
+                    let _ = self.emit_resumable_op_loop(
+                        self.symbols.runtime.map_set.call_target(),
+                        &[m, mh, mp, kh, kp, vh, vp],
+                        unwind,
+                    );
                 }
                 Ok(map)
             }
@@ -5970,55 +6135,63 @@ impl<'a> FuncLowerer<'a, '_> {
                 let (ah, ap) = self.unpack_val(self.heap_arg(name, args, 0)?);
                 let (sh, sp) = self.unpack_val(self.heap_arg(name, args, 1)?);
                 let m = self.mutator();
-                Ok(self.call_rt_out(rt.array_join.call_target(), &[m, ah, ap, sh, sp]))
+                Ok(self.emit_resumable_op_loop(
+                    rt.array_join.call_target(),
+                    &[m, ah, ap, sh, sp],
+                    unwind,
+                ))
             }
             FallibleHeapOp::MapHas => {
                 let (mh, mp) = self.unpack_val(self.heap_arg(name, args, 0)?);
                 let (kh, kp) = self.unpack_val(self.heap_arg(name, args, 1)?);
                 let m = self.mutator();
-                let fref = self.func_ref(rt.map_has.call_target());
-                let call = self.builder.ins().call(fref, &[m, mh, mp, kh, kp]);
-                let has = self.builder.inst_results(call)[0];
-                Ok(self.bool_val(has))
+                Ok(self.emit_resumable_op_loop(
+                    rt.map_has.call_target(),
+                    &[m, mh, mp, kh, kp],
+                    unwind,
+                ))
             }
             FallibleHeapOp::MapGet => {
                 let (mh, mp) = self.unpack_val(self.heap_arg(name, args, 0)?);
                 let (kh, kp) = self.unpack_val(self.heap_arg(name, args, 1)?);
                 let m = self.mutator();
-                Ok(self.call_rt_out(rt.map_get_or_null.call_target(), &[m, mh, mp, kh, kp]))
+                Ok(self.emit_resumable_op_loop(
+                    rt.map_get_or_null.call_target(),
+                    &[m, mh, mp, kh, kp],
+                    unwind,
+                ))
             }
             FallibleHeapOp::MapIndex => {
                 let (mh, mp) = self.unpack_val(self.heap_arg(name, args, 0)?);
                 let (kh, kp) = self.unpack_val(self.heap_arg(name, args, 1)?);
                 let m = self.mutator();
-                Ok(self.call_rt_out(rt.map_get.call_target(), &[m, mh, mp, kh, kp]))
+                Ok(self.emit_resumable_op_loop(
+                    rt.map_get.call_target(),
+                    &[m, mh, mp, kh, kp],
+                    unwind,
+                ))
             }
             FallibleHeapOp::MapSet => {
-                let map = self.heap_arg(name, args, 0)?;
-                let key = self.heap_arg(name, args, 1)?;
-                let val = self.heap_arg(name, args, 2)?;
-                let (mh, mp) = self.unpack_val(map);
-                let (kh, kp) = self.unpack_val(key);
-                let m1 = self.mutator();
-                let prev =
-                    self.call_rt_out(rt.map_get_or_null.call_target(), &[m1, mh, mp, kh, kp]);
-                self.emit_exception_check(unwind);
-                let (mh2, mp2) = self.unpack_val(map);
-                let (kh2, kp2) = self.unpack_val(key);
-                let (vh, vp) = self.unpack_val(val);
-                let m2 = self.mutator();
-                let fref = self.func_ref(rt.map_set.call_target());
-                let _ = self
-                    .builder
-                    .ins()
-                    .call(fref, &[m2, mh2, mp2, kh2, kp2, vh, vp]);
-                Ok(prev)
+                // Single-lookup `map_set_start` returns previous value (`NB-34`).
+                let (mh, mp) = self.unpack_val(self.heap_arg(name, args, 0)?);
+                let (kh, kp) = self.unpack_val(self.heap_arg(name, args, 1)?);
+                let (vh, vp) = self.unpack_val(self.heap_arg(name, args, 2)?);
+                let m = self.mutator();
+                Ok(self.emit_resumable_op_loop(
+                    rt.map_set.call_target(),
+                    &[m, mh, mp, kh, kp, vh, vp],
+                    unwind,
+                ))
             }
             FallibleHeapOp::MapDelete => {
                 let (mh, mp) = self.unpack_val(self.heap_arg(name, args, 0)?);
                 let (kh, kp) = self.unpack_val(self.heap_arg(name, args, 1)?);
                 let m = self.mutator();
-                Ok(self.call_rt_out(rt.map_remove.call_target(), &[m, mh, mp, kh, kp]))
+                Ok(self.emit_resumable_op_loop(
+                    rt.map_remove.call_target(),
+                    &[m, mh, mp, kh, kp],
+                    unwind,
+                ))
             }
             FallibleHeapOp::BytesZeroes => {
                 let (_, size) = self.unpack_val(self.heap_arg(name, args, 0)?);
@@ -6029,62 +6202,92 @@ impl<'a> FuncLowerer<'a, '_> {
                 let (sh, sp) = self.unpack_val(self.heap_arg(name, args, 0)?);
                 let ty_ptr = self.unpack_val(self.heap_arg(name, type_args, 0)?).1;
                 let m = self.mutator();
-                Ok(self.call_rt_out(rt.json_parse.call_target(), &[m, sh, sp, ty_ptr]))
+                Ok(self.emit_resumable_op_loop(
+                    rt.json_parse.call_target(),
+                    &[m, sh, sp, ty_ptr],
+                    unwind,
+                ))
             }
             FallibleHeapOp::JsonStringify => {
                 let (vh, vp) = self.unpack_val(self.heap_arg(name, args, 0)?);
                 let null_ty = self.builder.ins().iconst(types::I64, 0);
                 let m = self.mutator();
-                Ok(self.call_rt_out(rt.json_stringify.call_target(), &[m, vh, vp, null_ty]))
+                Ok(self.emit_resumable_op_loop(
+                    rt.json_stringify.call_target(),
+                    &[m, vh, vp, null_ty],
+                    unwind,
+                ))
             }
             FallibleHeapOp::JsonFrom => {
                 let (vh, vp) = self.unpack_val(self.heap_arg(name, args, 0)?);
                 let null_ty = self.builder.ins().iconst(types::I64, 0);
                 let m1 = self.mutator();
-                let s = self.call_rt_out(rt.json_stringify.call_target(), &[m1, vh, vp, null_ty]);
-                self.emit_exception_check(unwind);
+                let s = self.emit_resumable_op_loop(
+                    rt.json_stringify.call_target(),
+                    &[m1, vh, vp, null_ty],
+                    unwind,
+                );
                 let (sh, sp) = self.unpack_val(s);
                 let unknown_ty = self.load_type_ptr(&TypeKey::Unknown);
                 let m2 = self.mutator();
-                Ok(self.call_rt_out(rt.json_parse.call_target(), &[m2, sh, sp, unknown_ty]))
+                Ok(self.emit_resumable_op_loop(
+                    rt.json_parse.call_target(),
+                    &[m2, sh, sp, unknown_ty],
+                    unwind,
+                ))
             }
             FallibleHeapOp::ToJsonDefault => {
                 let (vh, vp) = self.unpack_val(self.heap_arg(name, args, 0)?);
                 let null_ty = self.builder.ins().iconst(types::I64, 0);
                 let m1 = self.mutator();
-                let s = self.call_rt_out(
+                let s = self.emit_resumable_op_loop(
                     rt.json_stringify_structural.call_target(),
                     &[m1, vh, vp, null_ty],
+                    unwind,
                 );
-                self.emit_exception_check(unwind);
                 let (sh, sp) = self.unpack_val(s);
                 let unknown_ty = self.load_type_ptr(&TypeKey::Unknown);
                 let m2 = self.mutator();
-                Ok(self.call_rt_out(rt.json_parse.call_target(), &[m2, sh, sp, unknown_ty]))
+                Ok(self.emit_resumable_op_loop(
+                    rt.json_parse.call_target(),
+                    &[m2, sh, sp, unknown_ty],
+                    unwind,
+                ))
             }
             FallibleHeapOp::JsonTo => {
                 let (jh, jp) = self.unpack_val(self.heap_arg(name, args, 0)?);
                 let null_ty = self.builder.ins().iconst(types::I64, 0);
                 let m1 = self.mutator();
-                let s = self.call_rt_out(rt.json_stringify.call_target(), &[m1, jh, jp, null_ty]);
-                self.emit_exception_check(unwind);
+                let s = self.emit_resumable_op_loop(
+                    rt.json_stringify.call_target(),
+                    &[m1, jh, jp, null_ty],
+                    unwind,
+                );
                 let (sh, sp) = self.unpack_val(s);
                 let ty_ptr = self.unpack_val(self.heap_arg(name, type_args, 0)?).1;
                 let m2 = self.mutator();
-                Ok(self.call_rt_out(rt.json_parse.call_target(), &[m2, sh, sp, ty_ptr]))
+                Ok(self.emit_resumable_op_loop(
+                    rt.json_parse.call_target(),
+                    &[m2, sh, sp, ty_ptr],
+                    unwind,
+                ))
             }
             FallibleHeapOp::FromJsonStructuralDefault => {
                 let (jh, jp) = self.unpack_val(self.heap_arg(name, args, 0)?);
                 let null_ty = self.builder.ins().iconst(types::I64, 0);
                 let m1 = self.mutator();
-                let s = self.call_rt_out(rt.json_stringify.call_target(), &[m1, jh, jp, null_ty]);
-                self.emit_exception_check(unwind);
+                let s = self.emit_resumable_op_loop(
+                    rt.json_stringify.call_target(),
+                    &[m1, jh, jp, null_ty],
+                    unwind,
+                );
                 let (sh, sp) = self.unpack_val(s);
                 let ty_ptr = self.unpack_val(self.heap_arg(name, type_args, 0)?).1;
                 let m2 = self.mutator();
-                Ok(self.call_rt_out(
+                Ok(self.emit_resumable_op_loop(
                     rt.json_parse_structural.call_target(),
                     &[m2, sh, sp, ty_ptr],
+                    unwind,
                 ))
             }
             FallibleHeapOp::SemaphoreNew => {
@@ -6096,7 +6299,11 @@ impl<'a> FuncLowerer<'a, '_> {
             FallibleHeapOp::ToStringDefault => {
                 let (vh, vp) = self.unpack_val(self.heap_arg(name, args, 0)?);
                 let m = self.mutator();
-                Ok(self.call_rt_out(rt.value_to_string_default.call_target(), &[m, vh, vp]))
+                Ok(self.emit_resumable_op_loop(
+                    rt.value_to_string_default.call_target(),
+                    &[m, vh, vp],
+                    unwind,
+                ))
             }
             FallibleHeapOp::StackTraceToString => {
                 let (vh, vp) = self.unpack_val(self.heap_arg(name, args, 0)?);
@@ -6106,21 +6313,30 @@ impl<'a> FuncLowerer<'a, '_> {
             FallibleHeapOp::ErrorContextToString => {
                 let (vh, vp) = self.unpack_val(self.heap_arg(name, args, 0)?);
                 let m = self.mutator();
-                Ok(self.call_rt_out(rt.error_context_to_string.call_target(), &[m, vh, vp]))
+                Ok(self.emit_resumable_op_loop(
+                    rt.error_context_to_string.call_target(),
+                    &[m, vh, vp],
+                    unwind,
+                ))
             }
             FallibleHeapOp::ToStringPrimitive => {
                 let (vh, vp) = self.unpack_val(self.heap_arg(name, args, 0)?);
                 let m = self.mutator();
-                Ok(self.call_rt_out(rt.value_to_string.call_target(), &[m, vh, vp]))
+                Ok(self.emit_resumable_op_loop(
+                    rt.value_to_string.call_target(),
+                    &[m, vh, vp],
+                    unwind,
+                ))
             }
             FallibleHeapOp::EqualsStructuralDefault | FallibleHeapOp::EqualsEquals => {
                 let (lh, lp) = self.unpack_val(self.heap_arg(name, args, 0)?);
                 let (rh, rp) = self.unpack_val(self.heap_arg(name, args, 1)?);
                 let m = self.mutator();
-                let fref = self.func_ref(rt.value_eq.call_target());
-                let call = self.builder.ins().call(fref, &[m, lh, lp, rh, rp]);
-                let eq = self.builder.inst_results(call)[0];
-                Ok(self.bool_val(eq))
+                Ok(self.emit_resumable_op_loop(
+                    rt.value_eq.call_target(),
+                    &[m, lh, lp, rh, rp],
+                    unwind,
+                ))
             }
             FallibleHeapOp::ArrayInsert => {
                 let (ah, ap) = self.unpack_val(self.heap_arg(name, args, 0)?);
@@ -6150,9 +6366,10 @@ impl<'a> FuncLowerer<'a, '_> {
                 let (kh, kp) = self.unpack_val(self.heap_arg(name, args, 1)?);
                 let (dh, dp) = self.unpack_val(self.heap_arg(name, args, 2)?);
                 let m = self.mutator();
-                Ok(self.call_rt_out(
+                Ok(self.emit_resumable_op_loop(
                     rt.map_get_or_insert.call_target(),
                     &[m, mh, mp, kh, kp, dh, dp],
+                    unwind,
                 ))
             }
             FallibleHeapOp::ArrayPrimitiveSort => {
@@ -6167,9 +6384,10 @@ impl<'a> FuncLowerer<'a, '_> {
                 let compare_iface =
                     self.load_optional_interface_ptr(self.reach.ops_types.compare_iface);
                 let m = self.mutator();
-                Ok(self.call_rt_out(
+                Ok(self.emit_resumable_op_loop(
                     rt.compare_structural_default.call_target(),
                     &[m, ordering_enum, compare_iface, lh, lp, rh, rp],
+                    unwind,
                 ))
             }
             FallibleHeapOp::HashStructuralDefault => {
@@ -6179,12 +6397,11 @@ impl<'a> FuncLowerer<'a, '_> {
                     self.load_optional_interface_ptr(self.reach.ops_types.hasher_iface);
                 let hash_iface = self.load_optional_interface_ptr(self.reach.ops_types.hash_iface);
                 let m = self.mutator();
-                let fref = self.func_ref(rt.hash_structural_default.call_target());
-                let _ = self
-                    .builder
-                    .ins()
-                    .call(fref, &[m, hasher_iface, hash_iface, vh, vp, sh, sp]);
-                Ok(self.null_val())
+                Ok(self.emit_resumable_op_loop(
+                    rt.hash_structural_default.call_target(),
+                    &[m, hasher_iface, hash_iface, vh, vp, sh, sp],
+                    unwind,
+                ))
             }
             FallibleHeapOp::DispatchBinaryOp => {
                 let (_, op_tag) = self.unpack_val(self.heap_arg(name, args, 0)?);
@@ -6210,9 +6427,10 @@ impl<'a> FuncLowerer<'a, '_> {
                     self.builder.ins().store(mem, ptr, op_ifaces_ptr, offset);
                 }
                 let m = self.mutator();
-                Ok(self.call_rt_out(
+                Ok(self.emit_resumable_op_loop(
                     rt.dispatch_binary_op.call_target(),
                     &[m, op_ifaces_ptr, op_tag, lh, lp, rh, rp],
+                    unwind,
                 ))
             }
         }

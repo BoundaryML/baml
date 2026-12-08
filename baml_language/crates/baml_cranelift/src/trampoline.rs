@@ -14,9 +14,9 @@ use bex2_abi::{
     ANCHOR_SEGMENT_FP_OFFSET, ANCHOR_SEGMENT_PC_OFFSET, ANCHOR_SEGMENT_PREV_OFFSET,
     ANCHOR_SEGMENT_SIZE, ANCHOR_SEGMENT_SP_OFFSET, ANCHOR_SEGMENT_STOP_FP_OFFSET,
     CLOSURE_CAPTURES_OFFSET, INSTANCE_SLOTS_OFFSET, INSTANCE_TYPE_ARGS_OFFSET,
-    OS_WORKER_ANCHOR_HEAD_OFFSET, OS_WORKER_HAS_EXCEPTION_OFFSET, RUST_INSTANCE_SLOTS_OFFSET,
-    RUST_INSTANCE_TYPE_ARGS_OFFSET, TAG_OBJ_TYPE, VALUE_HEADER_OFFSET, VALUE_PAYLOAD_OFFSET,
-    VALUE_SIZE, WORD_SIZE,
+    OS_WORKER_ANCHOR_HEAD_OFFSET, OS_WORKER_HAS_EXCEPTION_OFFSET, OS_WORKER_RUST_DEPTH_OFFSET,
+    RUST_INSTANCE_SLOTS_OFFSET, RUST_INSTANCE_TYPE_ARGS_OFFSET, TAG_OBJ_TYPE, VALUE_HEADER_OFFSET,
+    VALUE_PAYLOAD_OFFSET, VALUE_SIZE, WORD_SIZE,
 };
 use bex2_heap_types::TruncatedTypeTag;
 use cranelift_codegen::{
@@ -30,8 +30,8 @@ use crate::{
     UnsupportedMir,
     reach::{CallValAbi, CompiledFuncSpec, ReachableSet, TypeKey},
     symbols::{
-        CompiledSymbols, RuntimeCallSpec, c_main_sig, cleanup_hook_sig, eq_hook_sig,
-        program_init_sig, trampoline_sig, unary_hook_sig,
+        CompiledSymbols, RuntimeCallSpec, c_main_sig, cleanup_hook_sig, program_init_sig,
+        trampoline_sig,
     },
 };
 
@@ -442,9 +442,21 @@ pub(crate) fn build_anchor_stub(
         builder.ins().store(mem, caller_pc, seg, off_pc);
         builder.ins().store(mem, caller_fp, seg, off_fp);
 
+        // Track active Rust-frame depth across anchored C-ABI runtime calls (`NB-93`/`NB-94`)
+        // so `return_to_scheduler` immediately hard-traps if any runtime helper ever parks.
+        let rust_depth_off = i32::try_from(OS_WORKER_RUST_DEPTH_OFFSET).unwrap();
+        let prev_depth = builder.ins().load(types::I32, mem, mutator, rust_depth_off);
+        let next_depth = builder.ins().iadd_imm_s(prev_depth, 1);
+        builder
+            .ins()
+            .store(mem, next_depth, mutator, rust_depth_off);
+
         let call = builder.ins().call(rt_ref, &params);
         let results: Vec<ir::Value> = builder.inst_results(call).to_vec();
 
+        builder
+            .ins()
+            .store(mem, prev_depth, mutator, rust_depth_off);
         builder.ins().store(mem, prev_sp, seg, off_sp);
         builder.ins().store(mem, prev_pc, seg, off_pc);
         builder.ins().store(mem, prev_fp, seg, off_fp);
@@ -600,110 +612,16 @@ pub(crate) fn build_trampoline(
             }
         }
 
-        for p_idx in 0..spec.arity {
-            let abi = spec.param_abis[p_idx];
-            let slot_idx = arg_base_idx + p_idx;
-            let idx_val = builder
-                .ins()
-                .iconst(types::I64, i64::try_from(slot_idx).unwrap());
-            let in_bounds = builder
-                .ins()
-                .icmp(IntCC::UnsignedLessThan, idx_val, arg_count);
-
-            let load_bb = builder.create_block();
-            let omitted_bb = builder.create_block();
-            let merge_bb = builder.create_block();
-            builder.set_cold_block(omitted_bb);
-
-            let byte_off = i32::try_from(slot_idx * VALUE_SIZE).unwrap();
-            let pay_off = byte_off + i32::try_from(VALUE_PAYLOAD_OFFSET).unwrap();
-
-            match abi {
-                CallValAbi::Boxed => {
-                    builder.append_block_param(merge_bb, types::I64);
-                    builder.append_block_param(merge_bb, types::I64);
-                    builder.ins().brif(in_bounds, load_bb, &[], omitted_bb, &[]);
-
-                    builder.switch_to_block(load_bb);
-                    builder.seal_block(load_bb);
-                    let hdr = builder.ins().load(
-                        types::I64,
-                        mem,
-                        args_ptr,
-                        byte_off + i32::try_from(VALUE_HEADER_OFFSET).unwrap(),
-                    );
-                    let pay = builder.ins().load(types::I64, mem, args_ptr, pay_off);
-                    builder.ins().jump(merge_bb, &[hdr.into(), pay.into()]);
-
-                    builder.switch_to_block(omitted_bb);
-                    builder.seal_block(omitted_bb);
-                    builder
-                        .ins()
-                        .jump(merge_bb, &[omitted_hdr.into(), zero.into()]);
-
-                    builder.switch_to_block(merge_bb);
-                    builder.seal_block(merge_bb);
-                    let a_hdr = builder.block_params(merge_bb)[0];
-                    let a_pay = builder.block_params(merge_bb)[1];
-                    call_args.push(a_hdr);
-                    call_args.push(a_pay);
-                }
-                CallValAbi::Int => {
-                    builder.append_block_param(merge_bb, types::I64);
-                    builder.ins().brif(in_bounds, load_bb, &[], omitted_bb, &[]);
-
-                    builder.switch_to_block(load_bb);
-                    builder.seal_block(load_bb);
-                    let pay = builder.ins().load(types::I64, mem, args_ptr, pay_off);
-                    builder.ins().jump(merge_bb, &[pay.into()]);
-
-                    builder.switch_to_block(omitted_bb);
-                    builder.seal_block(omitted_bb);
-                    builder.ins().jump(merge_bb, &[zero.into()]);
-
-                    builder.switch_to_block(merge_bb);
-                    builder.seal_block(merge_bb);
-                    call_args.push(builder.block_params(merge_bb)[0]);
-                }
-                CallValAbi::Float => {
-                    builder.append_block_param(merge_bb, types::F64);
-                    builder.ins().brif(in_bounds, load_bb, &[], omitted_bb, &[]);
-
-                    builder.switch_to_block(load_bb);
-                    builder.seal_block(load_bb);
-                    let f = builder.ins().load(types::F64, mem, args_ptr, pay_off);
-                    builder.ins().jump(merge_bb, &[f.into()]);
-
-                    builder.switch_to_block(omitted_bb);
-                    builder.seal_block(omitted_bb);
-                    let zf = builder.ins().f64const(0.0);
-                    builder.ins().jump(merge_bb, &[zf.into()]);
-
-                    builder.switch_to_block(merge_bb);
-                    builder.seal_block(merge_bb);
-                    call_args.push(builder.block_params(merge_bb)[0]);
-                }
-                CallValAbi::Bool => {
-                    builder.append_block_param(merge_bb, types::I8);
-                    builder.ins().brif(in_bounds, load_bb, &[], omitted_bb, &[]);
-
-                    builder.switch_to_block(load_bb);
-                    builder.seal_block(load_bb);
-                    let pay = builder.ins().load(types::I64, mem, args_ptr, pay_off);
-                    let b = builder.ins().ireduce(types::I8, pay);
-                    builder.ins().jump(merge_bb, &[b.into()]);
-
-                    builder.switch_to_block(omitted_bb);
-                    builder.seal_block(omitted_bb);
-                    let zb = builder.ins().iconst(types::I8, 0);
-                    builder.ins().jump(merge_bb, &[zb.into()]);
-
-                    builder.switch_to_block(merge_bb);
-                    builder.seal_block(merge_bb);
-                    call_args.push(builder.block_params(merge_bb)[0]);
-                }
-            }
-        }
+        push_trampoline_value_args(
+            &mut builder,
+            spec,
+            args_ptr,
+            arg_count,
+            arg_base_idx,
+            omitted_hdr,
+            zero,
+            &mut call_args,
+        );
 
         let call = builder.ins().call(callee_ref, &call_args);
         let (ret_hdr, ret_pay) = rebox_call_return(&mut builder, spec.ret_abi, call);
@@ -729,6 +647,123 @@ pub(crate) fn build_trampoline(
     func
 }
 
+/// Loads `spec.arity` value arguments from `args_ptr[arg_base_idx..argc]` according to
+/// `spec.param_abis`, padding out-of-bounds defaulted parameters with `Value::OMITTED` / `0`.
+#[allow(clippy::too_many_arguments)]
+fn push_trampoline_value_args(
+    builder: &mut FunctionBuilder<'_>,
+    spec: &CompiledFuncSpec,
+    args_ptr: ir::Value,
+    argc: ir::Value,
+    arg_base_idx: usize,
+    omitted_hdr: ir::Value,
+    zero: ir::Value,
+    call_args: &mut Vec<ir::Value>,
+) {
+    let mem = MemFlagsData::trusted();
+    for p_idx in 0..spec.arity {
+        let abi = spec.param_abis[p_idx];
+        let slot_idx = arg_base_idx + p_idx;
+        let idx_val = builder
+            .ins()
+            .iconst(types::I64, i64::try_from(slot_idx).unwrap());
+        let in_bounds = builder.ins().icmp(IntCC::UnsignedLessThan, idx_val, argc);
+
+        let load_bb = builder.create_block();
+        let omitted_bb = builder.create_block();
+        let merge_bb = builder.create_block();
+        builder.set_cold_block(omitted_bb);
+
+        let byte_off = i32::try_from(slot_idx * VALUE_SIZE).unwrap();
+        let pay_off = byte_off + i32::try_from(VALUE_PAYLOAD_OFFSET).unwrap();
+
+        match abi {
+            CallValAbi::Boxed => {
+                builder.append_block_param(merge_bb, types::I64);
+                builder.append_block_param(merge_bb, types::I64);
+                builder.ins().brif(in_bounds, load_bb, &[], omitted_bb, &[]);
+
+                builder.switch_to_block(load_bb);
+                builder.seal_block(load_bb);
+                let hdr = builder.ins().load(
+                    types::I64,
+                    mem,
+                    args_ptr,
+                    byte_off + i32::try_from(VALUE_HEADER_OFFSET).unwrap(),
+                );
+                let pay = builder.ins().load(types::I64, mem, args_ptr, pay_off);
+                builder.ins().jump(merge_bb, &[hdr.into(), pay.into()]);
+
+                builder.switch_to_block(omitted_bb);
+                builder.seal_block(omitted_bb);
+                builder
+                    .ins()
+                    .jump(merge_bb, &[omitted_hdr.into(), zero.into()]);
+
+                builder.switch_to_block(merge_bb);
+                builder.seal_block(merge_bb);
+                let merged = builder.block_params(merge_bb);
+                call_args.push(merged[0]);
+                call_args.push(merged[1]);
+            }
+            CallValAbi::Int => {
+                builder.append_block_param(merge_bb, types::I64);
+                builder.ins().brif(in_bounds, load_bb, &[], omitted_bb, &[]);
+
+                builder.switch_to_block(load_bb);
+                builder.seal_block(load_bb);
+                let pay = builder.ins().load(types::I64, mem, args_ptr, pay_off);
+                builder.ins().jump(merge_bb, &[pay.into()]);
+
+                builder.switch_to_block(omitted_bb);
+                builder.seal_block(omitted_bb);
+                builder.ins().jump(merge_bb, &[zero.into()]);
+
+                builder.switch_to_block(merge_bb);
+                builder.seal_block(merge_bb);
+                call_args.push(builder.block_params(merge_bb)[0]);
+            }
+            CallValAbi::Float => {
+                builder.append_block_param(merge_bb, types::F64);
+                builder.ins().brif(in_bounds, load_bb, &[], omitted_bb, &[]);
+
+                builder.switch_to_block(load_bb);
+                builder.seal_block(load_bb);
+                let f = builder.ins().load(types::F64, mem, args_ptr, pay_off);
+                builder.ins().jump(merge_bb, &[f.into()]);
+
+                builder.switch_to_block(omitted_bb);
+                builder.seal_block(omitted_bb);
+                let zf = builder.ins().f64const(0.0);
+                builder.ins().jump(merge_bb, &[zf.into()]);
+
+                builder.switch_to_block(merge_bb);
+                builder.seal_block(merge_bb);
+                call_args.push(builder.block_params(merge_bb)[0]);
+            }
+            CallValAbi::Bool => {
+                builder.append_block_param(merge_bb, types::I8);
+                builder.ins().brif(in_bounds, load_bb, &[], omitted_bb, &[]);
+
+                builder.switch_to_block(load_bb);
+                builder.seal_block(load_bb);
+                let pay = builder.ins().load(types::I64, mem, args_ptr, pay_off);
+                let b = builder.ins().ireduce(types::I8, pay);
+                builder.ins().jump(merge_bb, &[b.into()]);
+
+                builder.switch_to_block(omitted_bb);
+                builder.seal_block(omitted_bb);
+                let zb = builder.ins().iconst(types::I8, 0);
+                builder.ins().jump(merge_bb, &[zb.into()]);
+
+                builder.switch_to_block(merge_bb);
+                builder.seal_block(merge_bb);
+                call_args.push(builder.block_params(merge_bb)[0]);
+            }
+        }
+    }
+}
+
 /// How a class-hook adapter obtains the receiver's runtime type arguments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HookSelfKind {
@@ -746,13 +781,15 @@ pub(crate) enum HookSelfKind {
 }
 
 /// Pushes `type_arity` type-argument `(hdr, pay)` pairs onto `call_args`,
-/// reading directly from `self_ptr`'s inline prefix slots when the hook takes
-/// an instance receiver (`NB-25`), and falling back to `TypeKey::Unknown` only
-/// when out of bounds or uninitialized.
+/// preferring explicit `(type_args_ptr, ntypeargs)` when supplied, then reading
+/// directly from `self_ptr`'s inline prefix slots when the hook takes an
+/// instance receiver (`NB-25`), and falling back to `TypeKey::Unknown`.
+#[allow(clippy::too_many_arguments)]
 fn push_hook_type_args(
     builder: &mut FunctionBuilder<'_>,
     self_kind: HookSelfKind,
     self_ptr: Option<ir::Value>,
+    explicit_ta: Option<(ir::Value, ir::Value)>,
     type_arity: usize,
     unknown_ty_src: Option<(ir::GlobalValue, usize)>,
     call_args: &mut Vec<ir::Value>,
@@ -766,69 +803,116 @@ fn push_hook_type_args(
     let unknown_ptr = load_table_ptr(builder, types_gv, unknown_idx);
     let mem = MemFlagsData::trusted();
 
-    let (ptr, count_off, is_boxed_slot) = match (self_kind, self_ptr) {
-        (HookSelfKind::BamlInstance, Some(ptr)) => (ptr, INSTANCE_TYPE_ARGS_OFFSET, true),
-        (HookSelfKind::RustInstance, Some(ptr)) => (ptr, RUST_INSTANCE_TYPE_ARGS_OFFSET, false),
-        _ => {
-            for _ in 0..type_arity {
-                call_args.push(ty_hdr);
-                call_args.push(unknown_ptr);
-            }
-            return;
+    let self_src = match (self_kind, self_ptr) {
+        (HookSelfKind::BamlInstance, Some(ptr)) => {
+            let count16 = builder.ins().load(
+                types::I16,
+                mem,
+                ptr,
+                i32::try_from(INSTANCE_TYPE_ARGS_OFFSET).unwrap(),
+            );
+            Some((ptr, builder.ins().uextend(types::I64, count16), true))
         }
+        (HookSelfKind::RustInstance, Some(ptr)) => {
+            let count16 = builder.ins().load(
+                types::I16,
+                mem,
+                ptr,
+                i32::try_from(RUST_INSTANCE_TYPE_ARGS_OFFSET).unwrap(),
+            );
+            Some((ptr, builder.ins().uextend(types::I64, count16), false))
+        }
+        _ => None,
     };
 
-    let count16 = builder
-        .ins()
-        .load(types::I16, mem, ptr, i32::try_from(count_off).unwrap());
-    let count = builder.ins().uextend(types::I64, count16);
     for i in 0..type_arity {
-        let in_bounds =
-            builder
-                .ins()
-                .icmp_imm_s(IntCC::UnsignedGreaterThan, count, i64::try_from(i).unwrap());
-        let load_bb = builder.create_block();
-        let fallback_bb = builder.create_block();
         let merge_bb = builder.create_block();
         builder.append_block_param(merge_bb, types::I64);
         builder.append_block_param(merge_bb, types::I64);
-        builder
-            .ins()
-            .brif(in_bounds, load_bb, &[], fallback_bb, &[]);
 
-        builder.switch_to_block(load_bb);
-        builder.seal_block(load_bb);
-        let (slot_hdr, slot_pay) = if is_boxed_slot {
-            let slot_off = i32::try_from(INSTANCE_SLOTS_OFFSET + i * VALUE_SIZE).unwrap();
-            let hdr = builder.ins().load(
+        if let Some((ta_ptr, nta)) = explicit_ta {
+            let has_explicit = builder.ins().icmp_imm_s(
+                IntCC::UnsignedGreaterThan,
+                nta,
+                i64::try_from(i).unwrap(),
+            );
+            let explicit_bb = builder.create_block();
+            let rest_bb = builder.create_block();
+            builder
+                .ins()
+                .brif(has_explicit, explicit_bb, &[], rest_bb, &[]);
+
+            builder.switch_to_block(explicit_bb);
+            builder.seal_block(explicit_bb);
+            let byte_off = i32::try_from(i * VALUE_SIZE).unwrap();
+            let th = builder.ins().load(
                 types::I64,
                 mem,
-                ptr,
-                slot_off + i32::try_from(VALUE_HEADER_OFFSET).unwrap(),
+                ta_ptr,
+                byte_off + i32::try_from(VALUE_HEADER_OFFSET).unwrap(),
             );
-            let pay = builder.ins().load(
+            let tp = builder.ins().load(
                 types::I64,
                 mem,
-                ptr,
-                slot_off + i32::try_from(VALUE_PAYLOAD_OFFSET).unwrap(),
+                ta_ptr,
+                byte_off + i32::try_from(VALUE_PAYLOAD_OFFSET).unwrap(),
             );
-            (hdr, pay)
+            builder.ins().jump(merge_bb, &[th.into(), tp.into()]);
+
+            builder.switch_to_block(rest_bb);
+            builder.seal_block(rest_bb);
+        }
+
+        if let Some((ptr, count, is_boxed_slot)) = self_src {
+            let in_bounds = builder.ins().icmp_imm_s(
+                IntCC::UnsignedGreaterThan,
+                count,
+                i64::try_from(i).unwrap(),
+            );
+            let load_bb = builder.create_block();
+            let fallback_bb = builder.create_block();
+            builder
+                .ins()
+                .brif(in_bounds, load_bb, &[], fallback_bb, &[]);
+
+            builder.switch_to_block(load_bb);
+            builder.seal_block(load_bb);
+            let (slot_hdr, slot_pay) = if is_boxed_slot {
+                let slot_off = i32::try_from(INSTANCE_SLOTS_OFFSET + i * VALUE_SIZE).unwrap();
+                let hdr = builder.ins().load(
+                    types::I64,
+                    mem,
+                    ptr,
+                    slot_off + i32::try_from(VALUE_HEADER_OFFSET).unwrap(),
+                );
+                let pay = builder.ins().load(
+                    types::I64,
+                    mem,
+                    ptr,
+                    slot_off + i32::try_from(VALUE_PAYLOAD_OFFSET).unwrap(),
+                );
+                (hdr, pay)
+            } else {
+                let slot_off = i32::try_from(RUST_INSTANCE_SLOTS_OFFSET + i * WORD_SIZE).unwrap();
+                (ty_hdr, builder.ins().load(types::I64, mem, ptr, slot_off))
+            };
+            let has_pay = builder.ins().icmp_imm_s(IntCC::NotEqual, slot_pay, 0);
+            let eff_hdr = builder.ins().select(has_pay, slot_hdr, ty_hdr);
+            let eff_pay = builder.ins().select(has_pay, slot_pay, unknown_ptr);
+            builder
+                .ins()
+                .jump(merge_bb, &[eff_hdr.into(), eff_pay.into()]);
+
+            builder.switch_to_block(fallback_bb);
+            builder.seal_block(fallback_bb);
+            builder
+                .ins()
+                .jump(merge_bb, &[ty_hdr.into(), unknown_ptr.into()]);
         } else {
-            let slot_off = i32::try_from(RUST_INSTANCE_SLOTS_OFFSET + i * WORD_SIZE).unwrap();
-            (ty_hdr, builder.ins().load(types::I64, mem, ptr, slot_off))
-        };
-        let has_pay = builder.ins().icmp_imm_s(IntCC::NotEqual, slot_pay, 0);
-        let eff_hdr = builder.ins().select(has_pay, slot_hdr, ty_hdr);
-        let eff_pay = builder.ins().select(has_pay, slot_pay, unknown_ptr);
-        builder
-            .ins()
-            .jump(merge_bb, &[eff_hdr.into(), eff_pay.into()]);
-
-        builder.switch_to_block(fallback_bb);
-        builder.seal_block(fallback_bb);
-        builder
-            .ins()
-            .jump(merge_bb, &[ty_hdr.into(), unknown_ptr.into()]);
+            builder
+                .ins()
+                .jump(merge_bb, &[ty_hdr.into(), unknown_ptr.into()]);
+        }
 
         builder.switch_to_block(merge_bb);
         builder.seal_block(merge_bb);
@@ -838,26 +922,30 @@ fn push_hook_type_args(
     }
 }
 
-/// Builds a unary C-ABI class hook adapter (`FromJsonFn`, `ToJsonFn`, or `ToStringFn`):
-/// `extern "C" fn(mutator, arg_hdr, arg_pay, out)`.
+/// Builds a uniform `TrampolineFn` class hook adapter (`FromJson`, `ToJson`,
+/// `Eq`, `Hash`, `ToString`):
+/// `extern "C" fn(mutator, args, argc, out, type_args, ntypeargs)`.
 ///
-/// Validates `callee_spec.arity >= 1` and pads any extra defaulted parameters
+/// Validates `callee_spec.arity >= min_arity`, extracts `self`'s inline
+/// `type_args` when `ntypeargs == 0`, and pads extra defaulted parameters
 /// with `Value::OMITTED`.
-pub(crate) fn build_unary_hook_adapter(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_class_hook_trampoline(
     adapter_cl_id: CraneliftFuncId,
     callee_spec: &CompiledFuncSpec,
     self_kind: HookSelfKind,
+    min_arity: usize,
     reach: &ReachableSet,
     symbols: &CompiledSymbols,
     fb_ctx: &mut FunctionBuilderContext,
     frontend_config: TargetFrontendConfig,
 ) -> Result<ir::Function, UnsupportedMir> {
-    if callee_spec.arity < 1 {
+    if callee_spec.arity < min_arity {
         return Err(UnsupportedMir {
             function: callee_spec.display_name.clone(),
-            construct: "ClassHookAdapter(Unary)".to_string(),
+            construct: "ClassHookTrampoline".to_string(),
             detail: format!(
-                "unary class hook requires arity >= 1, got {}",
+                "class hook requires arity >= {min_arity}, got {}",
                 callee_spec.arity
             ),
         });
@@ -866,7 +954,7 @@ pub(crate) fn build_unary_hook_adapter(
     let target_cl_id = symbols.internal_func_id(callee_spec.id);
     let mut func = ir::Function::with_name_signature(
         ir::UserFuncName::user(0, adapter_cl_id.as_u32()),
-        unary_hook_sig(symbols.c_conv),
+        trampoline_sig(symbols.c_conv),
     );
     let callee_ref = symbols.decls.import_func_in_func(target_cl_id, &mut func);
     let unknown_ty_src = (callee_spec.type_arity > 0).then(|| {
@@ -888,14 +976,17 @@ pub(crate) fn build_unary_hook_adapter(
 
         let params = builder.block_params(entry);
         let mutator = params[0];
-        let arg_hdr = params[1];
-        let arg_pay = params[2];
+        let args_ptr = params[1];
+        let argc = params[2];
         let out_ptr = params[3];
+        let type_args_ptr = params[4];
+        let ntypeargs = params[5];
 
         let saved_pinned = builder.ins().get_pinned_reg(types::I64);
         let (prev_anchor, wrote_prev) = push_anchor_segment(&mut builder, mutator);
         builder.ins().set_pinned_reg(mutator);
 
+        let mem = MemFlagsData::trusted();
         let zero = builder.ins().iconst(types::I64, 0);
         let omitted_hdr = builder
             .ins()
@@ -906,153 +997,34 @@ pub(crate) fn build_unary_hook_adapter(
         if callee_spec.is_closure {
             call_args.push(zero);
         }
-        push_hook_type_args(
-            &mut builder,
-            self_kind,
-            Some(arg_pay),
-            callee_spec.type_arity,
-            unknown_ty_src,
-            &mut call_args,
-        );
-        push_adapted_value_parts(
-            &mut builder,
-            callee_spec.param_abis[0],
-            arg_hdr,
-            arg_pay,
-            &mut call_args,
-        );
-        for p_idx in 1..callee_spec.arity {
-            push_adapted_omitted(
-                &mut builder,
-                callee_spec.param_abis[p_idx],
-                omitted_hdr,
-                zero,
-                &mut call_args,
-            );
-        }
 
-        let call = builder.ins().call(callee_ref, &call_args);
-        let (ret_hdr, ret_pay) = rebox_call_return(&mut builder, callee_spec.ret_abi, call);
-
-        let worker_after = builder.ins().get_pinned_reg(types::I64);
-        pop_anchor_segment(&mut builder, worker_after, prev_anchor, wrote_prev);
-        restore_pinned_if_external(&mut builder, saved_pinned, mutator);
-
-        store_out_and_return(
-            &mut builder,
-            worker_after,
-            callee_spec.ret_abi,
-            ret_hdr,
-            ret_pay,
-            out_ptr,
-        );
-        builder.finalize(frontend_config);
-    }
-
-    Ok(func)
-}
-
-/// Builds a binary C-ABI `EqFn` class hook adapter:
-/// `extern "C" fn(mutator, lhs_hdr, lhs_pay, rhs_hdr, rhs_pay, out)`.
-///
-/// Validates `callee_spec.arity >= 2` and pads any extra defaulted parameters
-/// with `Value::OMITTED`.
-pub(crate) fn build_eq_hook_adapter(
-    adapter_cl_id: CraneliftFuncId,
-    callee_spec: &CompiledFuncSpec,
-    self_kind: HookSelfKind,
-    reach: &ReachableSet,
-    symbols: &CompiledSymbols,
-    fb_ctx: &mut FunctionBuilderContext,
-    frontend_config: TargetFrontendConfig,
-) -> Result<ir::Function, UnsupportedMir> {
-    if callee_spec.arity < 2 {
-        return Err(UnsupportedMir {
-            function: callee_spec.display_name.clone(),
-            construct: "ClassHookAdapter(Eq)".to_string(),
-            detail: format!(
-                "eq class hook requires arity >= 2, got {}",
-                callee_spec.arity
-            ),
+        let self_ptr = (callee_spec.type_arity > 0 && self_kind != HookSelfKind::None).then(|| {
+            builder.ins().load(
+                types::I64,
+                mem,
+                args_ptr,
+                i32::try_from(VALUE_PAYLOAD_OFFSET).unwrap(),
+            )
         });
-    }
-
-    let target_cl_id = symbols.internal_func_id(callee_spec.id);
-    let mut func = ir::Function::with_name_signature(
-        ir::UserFuncName::user(0, adapter_cl_id.as_u32()),
-        eq_hook_sig(symbols.c_conv),
-    );
-    let callee_ref = symbols.decls.import_func_in_func(target_cl_id, &mut func);
-    let unknown_ty_src = (callee_spec.type_arity > 0).then(|| {
-        let did = symbols
-            .types_table_data
-            .expect("types table declared when Unknown type is reachable");
-        (
-            symbols.decls.import_data_in_func(did, &mut func),
-            reach.type_index(&TypeKey::Unknown),
-        )
-    });
-
-    {
-        let mut builder = FunctionBuilder::new(&mut func, fb_ctx);
-        let entry = builder.create_block();
-        builder.append_block_params_for_function_params(entry);
-        builder.switch_to_block(entry);
-        builder.seal_block(entry);
-
-        let params = builder.block_params(entry);
-        let mutator = params[0];
-        let lhs_hdr = params[1];
-        let lhs_pay = params[2];
-        let rhs_hdr = params[3];
-        let rhs_pay = params[4];
-        let out_ptr = params[5];
-
-        let saved_pinned = builder.ins().get_pinned_reg(types::I64);
-        let (prev_anchor, wrote_prev) = push_anchor_segment(&mut builder, mutator);
-        builder.ins().set_pinned_reg(mutator);
-
-        let zero = builder.ins().iconst(types::I64, 0);
-        let omitted_hdr = builder
-            .ins()
-            .iconst(types::I64, i64::from(TruncatedTypeTag::OMITTED.raw()));
-        let mut call_args = Vec::with_capacity(
-            usize::from(callee_spec.is_closure) + (callee_spec.type_arity + callee_spec.arity) * 2,
-        );
-        if callee_spec.is_closure {
-            call_args.push(zero);
-        }
         push_hook_type_args(
             &mut builder,
             self_kind,
-            Some(lhs_pay),
+            self_ptr,
+            Some((type_args_ptr, ntypeargs)),
             callee_spec.type_arity,
             unknown_ty_src,
             &mut call_args,
         );
-        push_adapted_value_parts(
+        push_trampoline_value_args(
             &mut builder,
-            callee_spec.param_abis[0],
-            lhs_hdr,
-            lhs_pay,
+            callee_spec,
+            args_ptr,
+            argc,
+            0,
+            omitted_hdr,
+            zero,
             &mut call_args,
         );
-        push_adapted_value_parts(
-            &mut builder,
-            callee_spec.param_abis[1],
-            rhs_hdr,
-            rhs_pay,
-            &mut call_args,
-        );
-        for p_idx in 2..callee_spec.arity {
-            push_adapted_omitted(
-                &mut builder,
-                callee_spec.param_abis[p_idx],
-                omitted_hdr,
-                zero,
-                &mut call_args,
-            );
-        }
 
         let call = builder.ins().call(callee_ref, &call_args);
         let (ret_hdr, ret_pay) = rebox_call_return(&mut builder, callee_spec.ret_abi, call);
@@ -1150,6 +1122,7 @@ pub(crate) fn build_cleanup_hook_adapter(
             &mut builder,
             self_kind,
             Some(obj_ptr),
+            None,
             callee_spec.type_arity,
             unknown_ty_src,
             &mut call_args,

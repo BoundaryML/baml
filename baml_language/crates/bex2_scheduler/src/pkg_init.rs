@@ -44,7 +44,7 @@ use bex2_abi::{
     ANCHOR_SEGMENT_SP_OFFSET, ANCHOR_SEGMENT_STOP_FP_OFFSET, OS_WORKER_ANCHOR_HEAD_OFFSET,
     value_to_parts,
 };
-use bex2_abi::{OSWorker, OSWorkerHeader, ProgramInitFn, RtPanic, TrampolineFn, value_layout};
+use bex2_abi::{OSWorker, OSWorkerHeader, ProgramInitFn, RtPanic, value_layout};
 use bex2_heap::RootVisitor;
 use bex2_heap_types::{
     CalleeLayout, ClosureObject, EntryPoint, FUTURE_ERROR, FUTURE_READY, ObjectLayout, Value,
@@ -1146,9 +1146,7 @@ mod aarch64_bridges {
     use core::arch::naked_asm;
     use std::ffi::c_void;
 
-    use bex2_abi::{
-        OS_WORKER_ANCHOR_HEAD_OFFSET, OSWorker, OSWorkerHeader, ProgramInitFn, TrampolineFn,
-    };
+    use bex2_abi::{OS_WORKER_ANCHOR_HEAD_OFFSET, OSWorker, OSWorkerHeader, ProgramInitFn};
     use bex2_heap_types::Value;
 
     use super::{baml_rt_program_init_once, root_init_and_run_rust};
@@ -1408,37 +1406,6 @@ mod aarch64_bridges {
             "ret",
         );
     }
-
-    /// Calls a `TrampolineFn(worker, args, arg_count, out, null, 0)` with `x21 = worker` and
-    /// returns the post-call `x21`.
-    #[unsafe(naked)]
-    pub(super) unsafe extern "C" fn bridge_call_trampoline(
-        _worker: *mut OSWorker,
-        _trampoline: TrampolineFn,
-        _args: *const Value,
-        _arg_count: usize,
-        _out: *mut Value,
-    ) -> *mut OSWorker {
-        naked_asm!(
-            "sub sp, sp, #32",
-            "stp x29, x30, [sp, #0]",
-            "stp x19, x21, [sp, #16]",
-            "mov x29, sp",
-            "mov x19, x1",
-            "mov x21, x0",
-            "mov x1, x2",
-            "mov x2, x3",
-            "mov x3, x4",
-            "mov x4, #0",
-            "mov x5, #0",
-            "blr x19",
-            "mov x0, x21",
-            "ldp x19, x21, [sp, #16]",
-            "ldp x29, x30, [sp, #0]",
-            "add sp, sp, #32",
-            "ret",
-        );
-    }
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -1449,9 +1416,7 @@ mod x86_64_sysv_bridges {
     use core::arch::naked_asm;
     use std::ffi::c_void;
 
-    use bex2_abi::{
-        OS_WORKER_ANCHOR_HEAD_OFFSET, OSWorker, OSWorkerHeader, ProgramInitFn, TrampolineFn,
-    };
+    use bex2_abi::{OS_WORKER_ANCHOR_HEAD_OFFSET, OSWorker, OSWorkerHeader, ProgramInitFn};
     use bex2_heap_types::Value;
 
     use super::{baml_rt_program_init_once, root_init_and_run_rust};
@@ -1721,37 +1686,6 @@ mod x86_64_sysv_bridges {
             "ret",
         );
     }
-
-    /// Calls a `TrampolineFn(worker, args, argc, out, null, 0)` with `r15 = worker` and
-    /// returns the post-call `r15`.
-    #[unsafe(naked)]
-    pub(super) unsafe extern "C" fn bridge_call_trampoline(
-        _worker: *mut OSWorker,
-        _trampoline: TrampolineFn,
-        _args: *const Value,
-        _argc: usize,
-        _out: *mut Value,
-    ) -> *mut OSWorker {
-        naked_asm!(
-            "push rbp",
-            "mov rbp, rsp",
-            "push rbx",
-            "push r15",
-            "mov rbx, rsi",
-            "mov r15, rdi",
-            "mov rsi, rdx",
-            "mov rdx, rcx",
-            "mov rcx, r8",
-            "xor r8d, r8d",
-            "xor r9d, r9d",
-            "call rbx",
-            "mov rax, r15",
-            "pop r15",
-            "pop rbx",
-            "pop rbp",
-            "ret",
-        );
-    }
 }
 
 #[cfg(all(target_arch = "x86_64", not(windows)))]
@@ -1968,46 +1902,6 @@ pub unsafe fn call_program_init_in_task(
     unsafe { reload_live_worker(task, post) }
 }
 
-/// Invokes a [`TrampolineFn`] inside the active [`BexTask`] and returns the live
-/// (possibly migrated) `*mut OSWorker`.
-pub unsafe fn call_trampoline_in_task(
-    worker: *mut OSWorker,
-    trampoline: TrampolineFn,
-    args: *const Value,
-    arg_count: usize,
-    out: *mut Value,
-) -> *mut OSWorker {
-    // SAFETY: Caller guarantees `worker` is valid.
-    let task = unsafe { (*worker).0.ext.current_task.cast::<BexTask>() };
-    #[cfg(target_arch = "aarch64")]
-    // SAFETY: Invokes naked aarch64 trampoline bridge with valid arguments.
-    let post = unsafe {
-        aarch64_bridges::bridge_call_trampoline(worker, trampoline, args, arg_count, out)
-    };
-    #[cfg(all(target_arch = "x86_64", not(windows)))]
-    // SAFETY: Invokes naked x86_64 SysV trampoline bridge with valid arguments.
-    let post = unsafe {
-        x86_64_sysv_bridges::bridge_call_trampoline(worker, trampoline, args, arg_count, out)
-    };
-    #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
-    let post = {
-        // SAFETY: Fallback direct call on unsupported targets.
-        unsafe {
-            trampoline(
-                worker.cast::<c_void>(),
-                args,
-                arg_count,
-                out,
-                ptr::null(),
-                0,
-            );
-        }
-        worker
-    };
-    // SAFETY: `task` is non-moving; reload live worker if task migrated.
-    unsafe { reload_live_worker(task, post) }
-}
-
 /// Helper for Rust-written child [`BexTask`] trampolines: executes `f(worker, args, arg_count, out)`
 /// returning the live post-migration `*mut OSWorker`, and updates the pinned worker
 /// register (`x21` / `r15`) before returning to `baml_rt_task_boot_trampoline`.
@@ -2028,7 +1922,7 @@ pub fn alloc_rust_task_closure(
     let mut all_caps = Vec::with_capacity(1 + captures.len());
     all_caps.push(Value::int(target as usize as i64));
     all_caps.extend_from_slice(captures);
-    // SAFETY: `bex2_rust_closure_trampoline` is a valid function pointer.
+    // SAFETY: `baml_rt_rust_closure_trampoline` is a valid function pointer.
     let entry = unsafe {
         EntryPoint::from_ptr(
             NonNull::new(baml_rt_rust_closure_trampoline as *const () as *mut u8)

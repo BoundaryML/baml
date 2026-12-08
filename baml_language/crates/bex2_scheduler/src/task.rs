@@ -924,6 +924,10 @@ pub struct BexTask {
     pub boot_receiver: Value,
     /// Optional monotonic deadline (ns) written by naked `baml_rt_net_wait` (+112).
     pub park_deadline_ns: u64,
+    /// Boot `type_args` pointer passed to `TrampolineFn` (`0` when `boot_ntypeargs == 0`) (+120).
+    pub boot_type_args_ptr: usize,
+    /// Boot `ntypeargs` count passed to `TrampolineFn` (+128).
+    pub boot_ntypeargs: usize,
 
     // ── Scheduler & GC-traced Rust fields ─────────────────────────────────
     /// Intrusive next pointer for the scheduler's Vyukov MPSC global queue.
@@ -1018,6 +1022,8 @@ pub const BEX_TASK_BOOT_FP_OFFSET: usize = offset_of!(BexTask, boot_fp);
 pub const BEX_TASK_BOOT_OUT_OFFSET: usize = offset_of!(BexTask, boot_out);
 pub const BEX_TASK_BOOT_RECEIVER_PAY_OFFSET: usize = offset_of!(BexTask, boot_receiver) + WORD_SIZE;
 pub const BEX_TASK_PARK_DEADLINE_OFFSET: usize = offset_of!(BexTask, park_deadline_ns);
+pub const BEX_TASK_BOOT_TYPE_ARGS_PTR_OFFSET: usize = offset_of!(BexTask, boot_type_args_ptr);
+pub const BEX_TASK_BOOT_NTYPEARGS_OFFSET: usize = offset_of!(BexTask, boot_ntypeargs);
 pub const BEX_TASK_CURRENT_WORKER_OFFSET: usize = offset_of!(BexTask, current_worker);
 
 const _: () = {
@@ -1036,6 +1042,8 @@ const _: () = {
     assert!(BEX_TASK_BOOT_OUT_OFFSET == 80);
     assert!(BEX_TASK_BOOT_RECEIVER_PAY_OFFSET == 104);
     assert!(BEX_TASK_PARK_DEADLINE_OFFSET == 112);
+    assert!(BEX_TASK_BOOT_TYPE_ARGS_PTR_OFFSET == 120);
+    assert!(BEX_TASK_BOOT_NTYPEARGS_OFFSET == 128);
 };
 
 impl BexTask {
@@ -1054,6 +1062,8 @@ impl BexTask {
             boot_out: Value::NULL,
             boot_receiver: Value::NULL,
             park_deadline_ns: 0,
+            boot_type_args_ptr: 0,
+            boot_ntypeargs: 0,
             sched_next: AtomicPtr::new(ptr::null_mut()),
             state_and_gen: AtomicU64::new(pack_state_gen(TASK_FREE, 1)),
             slab_index,
@@ -1223,6 +1233,8 @@ impl BexTask {
         self.boot_out = Value::NULL;
         self.boot_receiver = Value::NULL;
         self.park_deadline_ns = 0;
+        self.boot_type_args_ptr = 0;
+        self.boot_ntypeargs = 0;
         self.sched_next.store(ptr::null_mut(), Ordering::Relaxed);
         self.io_notified.store(false, Ordering::Relaxed);
         self.has_started = false;

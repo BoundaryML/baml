@@ -10,19 +10,18 @@
 
 use std::{
     ffi::c_void,
-    io::Write,
     ptr::{self, NonNull},
     sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering, fence},
 };
 
 use baml_type::{Literal, RealizedTy, TyTemplate};
 use bex2_abi::{
-    OSWorker, RtError, RtPanic, RtTrap, TAG_OBJ_GENERIC, TAG_OBJ_TYPE, TrampolineFn,
-    WellKnownClass, array_storage_data_ptr, bigint_limbs_ptr, enum_variant_to_value, fnv1a_32,
-    instance_slots_ptr, lookup_class_eq, lookup_class_hash, lookup_class_to_string,
+    CLASS_HOOK_EQ, CLASS_HOOK_HASH, CLASS_HOOK_TO_STRING, OSWorker, RtError, RtPanic, RtTrap,
+    TAG_OBJ_GENERIC, TAG_OBJ_TYPE, WellKnownClass, array_storage_data_ptr, bigint_limbs_ptr,
+    enum_variant_to_value, fnv1a_32, instance_slots_ptr, lookup_class_hook_ptr,
     map_entries_hashes_ptr_raw, map_entries_records_ptr, map_index_slots_ptr, small_string_as_str,
     string_object_as_str, string_slice_as_str, tuple_data_ptr, value_as_raw_ptr, value_from_parts,
-    value_layout, value_raw_payload, value_to_parts,
+    value_layout, value_raw_payload,
 };
 use bex2_heap::ImmediateValue;
 use bex2_heap_types::{
@@ -38,24 +37,39 @@ use num_bigint::{BigInt, Sign};
 /// Maximum structural recursion depth for equality, formatting, and hashing (cycle guard).
 pub const MAX_RECURSION_DEPTH: usize = 128;
 
+/// Maximum formatted nodes per top-level `to_string` traversal (`NB-56` DAG cap).
+pub(crate) const FORMAT_MAX_NODES: usize = 256;
+
+/// Fast-path bailout sentinel signaling that a BAML hook or virtual method must
+/// execute via the zero-Rust-frame resumable driver loop in `resumable.rs`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct NeedsResumable;
+
+/// Fast-path error returned by [`hash_value_fast`].
+#[derive(Debug)]
+pub(crate) enum FastHashErr {
+    Unhashable(String),
+    NeedsResumable,
+}
+
 /// Maximum entry capacity for small-map linear-scan mode (`index == None`).
-const SMALL_MAP_MAX_CAP: usize = 8;
+pub(crate) const SMALL_MAP_MAX_CAP: usize = 8;
 
 /// Empty slot sentinel in `MapIndexObject::slots`.
-const MAP_SLOT_EMPTY: u64 = 0;
+pub(crate) const MAP_SLOT_EMPTY: u64 = 0;
 
 /// Tombstone slot sentinel in `MapIndexObject::slots`.
-const MAP_SLOT_TOMBSTONE: u64 = u64::MAX;
+pub(crate) const MAP_SLOT_TOMBSTONE: u64 = u64::MAX;
 
 #[inline]
-const fn pack_map_slot(hash: u32, record_idx: u32) -> u64 {
+pub(crate) const fn pack_map_slot(hash: u32, record_idx: u32) -> u64 {
     debug_assert!(hash != 0);
     (hash as u64) | (((record_idx as u64) + 1) << 32)
 }
 
 #[inline]
 #[allow(clippy::cast_possible_truncation)]
-const fn unpack_map_slot(slot: u64) -> (u32, usize) {
+pub(crate) const fn unpack_map_slot(slot: u64) -> (u32, usize) {
     let hash = slot as u32;
     let rec_idx = ((slot >> 32) as usize) - 1;
     (hash, rec_idx)
@@ -71,7 +85,7 @@ const fn unpack_map_slot(slot: u64) -> (u32, usize) {
 ///
 /// INVARIANT: Never allocate, trigger GC, or invoke BAML callbacks while holding the lock.
 #[inline]
-unsafe fn lock_container_rooted<T>(worker: &mut OSWorker, root_idx: usize) -> *mut T {
+pub(crate) unsafe fn lock_container_rooted<T>(worker: &mut OSWorker, root_idx: usize) -> *mut T {
     let mut spins: u32 = 0;
     loop {
         let obj = value_as_raw_ptr(worker.get_root(root_idx));
@@ -95,13 +109,13 @@ unsafe fn lock_container_rooted<T>(worker: &mut OSWorker, root_idx: usize) -> *m
 
 /// Releases `ObjectHeaderFlags::LOCKED` on `obj`.
 #[inline]
-unsafe fn unlock_container<T>(obj: *mut T) {
+pub(crate) unsafe fn unlock_container<T>(obj: *mut T) {
     unsafe { unlock_object(obj.cast::<u8>()) };
 }
 
 /// Increments `MapObject::epoch` (`Release`) and releases `ObjectHeaderFlags::LOCKED`.
 #[inline]
-unsafe fn unlock_map_bump_version(map: *mut MapObject) {
+pub(crate) unsafe fn unlock_map_bump_version(map: *mut MapObject) {
     unsafe {
         (*map).epoch.fetch_add(1, Ordering::Release);
         unlock_object(map.cast::<u8>());
@@ -135,7 +149,7 @@ unsafe fn publish_array_len_and_storage(
 /// Atomically snapshots `(entries, index)` from `MapObject` in ONE 128-bit load + Acquire fence.
 #[inline]
 #[allow(clippy::cast_possible_truncation)]
-unsafe fn snapshot_map_backing(
+pub(crate) unsafe fn snapshot_map_backing(
     map: *const MapObject,
 ) -> (ThinPtr<MapEntriesObject>, Option<ThinPtr<MapIndexObject>>) {
     let packed = unsafe { atomic_load_u128_relaxed((&raw const (*map).entries).cast::<u128>()) };
@@ -172,7 +186,7 @@ pub unsafe fn read_bytes_slice<'a>(val: Value) -> Option<&'a [AtomicU8]> {
 }
 
 #[inline]
-fn copy_atomic_bytes(slice: &[AtomicU8]) -> Vec<u8> {
+pub(crate) fn copy_atomic_bytes(slice: &[AtomicU8]) -> Vec<u8> {
     slice.iter().map(|b| b.load(Ordering::Acquire)).collect()
 }
 
@@ -185,7 +199,7 @@ fn atomic_bytes_eq(a: &[AtomicU8], b: &[AtomicU8]) -> bool {
 }
 
 #[inline]
-fn atomic_bytes_cmp(a: &[AtomicU8], b: &[AtomicU8]) -> std::cmp::Ordering {
+pub(crate) fn atomic_bytes_cmp(a: &[AtomicU8], b: &[AtomicU8]) -> std::cmp::Ordering {
     for (x, y) in a.iter().zip(b.iter()) {
         let ord = x.load(Ordering::Acquire).cmp(&y.load(Ordering::Acquire));
         if ord != std::cmp::Ordering::Equal {
@@ -196,7 +210,7 @@ fn atomic_bytes_cmp(a: &[AtomicU8], b: &[AtomicU8]) -> std::cmp::Ordering {
 }
 
 #[inline]
-fn fnv1a_32_atomic(bytes: &[AtomicU8]) -> u32 {
+pub(crate) fn fnv1a_32_atomic(bytes: &[AtomicU8]) -> u32 {
     let mut hash: u32 = 0x811c_9dc5;
     for b in bytes {
         hash ^= u32::from(b.load(Ordering::Acquire));
@@ -273,33 +287,42 @@ pub unsafe fn string_hash_u32(val: Value) -> u32 {
 
 #[inline]
 #[allow(clippy::cast_possible_truncation)]
-const fn fold_hash_u32(h: u64) -> u32 {
+pub(crate) const fn fold_hash_u32(h: u64) -> u32 {
     let folded = (h as u32) ^ ((h >> 32) as u32);
     if folded == 0 { 1 } else { folded }
 }
 
-/// Computes a GC-stable non-zero 32-bit hash for a map key [`Value`].
+/// Computes a GC-stable non-zero 32-bit hash for a non-hooked [`Value`].
 ///
-/// Supports primitives, strings, bigints, enum variants, bytes, tuples, and class
-/// instances (honoring custom `baml.Hash` hooks via `DefaultHasher`, or structural
-/// field hashing by default). Never hashes transient heap addresses: returns `Err`
-/// for unhashable object types (arrays, maps, closures, futures, etc.).
-///
-/// May invoke compiled BAML `Hash` hooks and allocate/trigger GC; callers must keep
-/// all live heap values rooted across the call and check `w.has_exception()`.
-pub unsafe fn hash_value(w: &mut OSWorker, val: Value) -> Result<u32, String> {
+/// Bails with [`FastHashErr::NeedsResumable`] on the first class instance carrying
+/// a custom `baml.Hash` hook so the resumable driver can invoke it with zero Rust
+/// frames on the stack.
+pub(crate) unsafe fn hash_value_fast(w: &mut OSWorker, val: Value) -> Result<u32, FastHashErr> {
     let mut active = Vec::new();
-    unsafe { hash_value_depth(w, val, &mut active, 0) }
+    unsafe { hash_value_depth_fast(w, val, &mut active, 0) }
 }
 
-unsafe fn hash_value_depth(
+/// Computes a GC-stable non-zero 32-bit hash for a map key [`Value`] without hooks.
+pub unsafe fn hash_value(w: &mut OSWorker, val: Value) -> Result<u32, String> {
+    match unsafe { hash_value_fast(w, val) } {
+        Ok(h) => Ok(h),
+        Err(FastHashErr::Unhashable(msg)) => Err(msg),
+        Err(FastHashErr::NeedsResumable) => {
+            Err("TypeError: custom Hash hook requires resumable dispatch".to_string())
+        }
+    }
+}
+
+pub(crate) unsafe fn hash_value_depth_fast(
     w: &mut OSWorker,
     val: Value,
     active: &mut Vec<usize>,
     depth: usize,
-) -> Result<u32, String> {
+) -> Result<u32, FastHashErr> {
     if depth >= MAX_RECURSION_DEPTH {
-        return Err("TypeError: maximum recursion depth exceeded while hashing key".to_string());
+        return Err(FastHashErr::Unhashable(
+            "TypeError: maximum recursion depth exceeded while hashing key".to_string(),
+        ));
     }
     if val.is_null() {
         return Ok(fold_hash_u32(0x517c_c1b7_2722_0a95));
@@ -325,10 +348,10 @@ unsafe fn hash_value_depth(
         return Ok(fold_hash_u32(splitmix64(canonical)));
     }
     let Some(layout) = (unsafe { value_layout(val) }) else {
-        return Err(format!(
+        return Err(FastHashErr::Unhashable(format!(
             "TypeError: value with tag {:?} is not hashable",
             val.header().type_tag()
-        ));
+        )));
     };
     match layout {
         ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice => {
@@ -376,17 +399,13 @@ unsafe fn hash_value_depth(
             for i in 0..len {
                 let cur_raw = value_as_raw_ptr(w.get_root(r_tup));
                 let elem = unsafe { (*tuple_data_ptr(cur_raw).add(i)).value };
-                let eh = match unsafe { hash_value_depth(w, elem, active, depth + 1) } {
+                let eh = match unsafe { hash_value_depth_fast(w, elem, active, depth + 1) } {
                     Ok(h) => u64::from(h),
                     Err(err) => {
                         w.pop_roots_to(mark);
                         return Err(err);
                     }
                 };
-                if w.has_exception() {
-                    w.pop_roots_to(mark);
-                    return Ok(1);
-                }
                 acc = splitmix64(acc.rotate_left(13) ^ eh);
             }
             w.pop_roots_to(mark);
@@ -398,7 +417,9 @@ unsafe fn hash_value_depth(
                 .iter()
                 .any(|&r| value_raw_payload(w.get_root(r)) == cur_payload)
             {
-                return Err("TypeError: cannot hash a cyclic instance".to_string());
+                return Err(FastHashErr::Unhashable(
+                    "TypeError: cannot hash a cyclic instance".to_string(),
+                ));
             }
             let raw = value_as_raw_ptr(val);
             let inst =
@@ -406,45 +427,13 @@ unsafe fn hash_value_depth(
             let cls = unsafe { *inst.as_ref().class() };
             let cls_ref = unsafe { cls.as_ref() };
 
+            if unsafe { lookup_class_hook_ptr(cls_ref, CLASS_HOOK_HASH).is_some() } {
+                return Err(FastHashErr::NeedsResumable);
+            }
+
             let mark = w.root_mark();
             let r_inst = w.push_root(val);
             active.push(r_inst);
-
-            if let Some(hash_fn) = unsafe { lookup_class_hash(cls_ref) } {
-                let hasher = unsafe { new_default_hasher_via_class(w) };
-                if w.has_exception() {
-                    active.pop();
-                    w.pop_roots_to(mark);
-                    return Ok(1);
-                }
-                if hasher.is_null() {
-                    active.pop();
-                    w.pop_roots_to(mark);
-                    return Err(
-                        "TypeError: DefaultHasher unavailable for custom Hash hook".to_string()
-                    );
-                }
-                let r_hasher = w.push_root(hasher);
-                let (vh, vp) = value_to_parts(w.get_root(r_inst));
-                let (sh, sp) = value_to_parts(w.get_root(r_hasher));
-                let mut out = Value::NULL;
-                let w_ptr = ptr::from_mut(w).cast::<c_void>();
-                unsafe { hash_fn(w_ptr, vh, vp, sh, sp, &raw mut out) };
-                if w.has_exception() {
-                    active.pop();
-                    w.pop_roots_to(mark);
-                    return Ok(1);
-                }
-                let finish_val =
-                    unsafe { finish_default_hasher_via_class(w, w.get_root(r_hasher)) };
-                active.pop();
-                w.pop_roots_to(mark);
-                if w.has_exception() {
-                    return Ok(1);
-                }
-                let h = finish_val.as_int().unwrap_or(0).cast_unsigned();
-                return Ok(fold_hash_u32(splitmix64(h)));
-            }
 
             let tag_raw = cls_ref.type_tag().raw();
             let cls_seed = if tag_raw != 0 {
@@ -459,7 +448,7 @@ unsafe fn hash_value_depth(
                 let cur_raw = value_as_raw_ptr(w.get_root(r_inst));
                 let field_val =
                     unsafe { (*instance_slots_ptr(cur_raw).add(type_args + i)).get_relaxed() };
-                let fh = match unsafe { hash_value_depth(w, field_val, active, depth + 1) } {
+                let fh = match unsafe { hash_value_depth_fast(w, field_val, active, depth + 1) } {
                     Ok(h) => u64::from(h),
                     Err(err) => {
                         active.pop();
@@ -467,11 +456,6 @@ unsafe fn hash_value_depth(
                         return Err(err);
                     }
                 };
-                if w.has_exception() {
-                    active.pop();
-                    w.pop_roots_to(mark);
-                    return Ok(1);
-                }
                 acc = splitmix64(acc.rotate_left(13) ^ fh);
             }
             active.pop();
@@ -484,14 +468,16 @@ unsafe fn hash_value_depth(
                 .iter()
                 .any(|&r| value_raw_payload(w.get_root(r)) == cur_payload)
             {
-                return Err("TypeError: cannot hash a cyclic cell".to_string());
+                return Err(FastHashErr::Unhashable(
+                    "TypeError: cannot hash a cyclic cell".to_string(),
+                ));
             }
             let mark = w.root_mark();
             let r_cell = w.push_root(val);
             active.push(r_cell);
             let cell = value_as_raw_ptr(val).cast::<CellObject>();
             let inner = unsafe { (*cell).value.get_relaxed() };
-            let res = unsafe { hash_value_depth(w, inner, active, depth + 1) };
+            let res = unsafe { hash_value_depth_fast(w, inner, active, depth + 1) };
             active.pop();
             w.pop_roots_to(mark);
             res
@@ -502,7 +488,9 @@ unsafe fn hash_value_depth(
                 .iter()
                 .any(|&r| value_raw_payload(w.get_root(r)) == cur_payload)
             {
-                return Err("TypeError: cannot hash a cyclic array".to_string());
+                return Err(FastHashErr::Unhashable(
+                    "TypeError: cannot hash a cyclic array".to_string(),
+                ));
             }
             let mark = w.root_mark();
             let r_arr = w.push_root(val);
@@ -518,7 +506,7 @@ unsafe fn hash_value_depth(
                 }
                 let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
                 let elem = unsafe { (*data.add(i)).get_relaxed() };
-                let eh = match unsafe { hash_value_depth(w, elem, active, depth + 1) } {
+                let eh = match unsafe { hash_value_depth_fast(w, elem, active, depth + 1) } {
                     Ok(h) => u64::from(h),
                     Err(err) => {
                         active.pop();
@@ -526,11 +514,6 @@ unsafe fn hash_value_depth(
                         return Err(err);
                     }
                 };
-                if w.has_exception() {
-                    active.pop();
-                    w.pop_roots_to(mark);
-                    return Ok(1);
-                }
                 acc = splitmix64(acc.rotate_left(13) ^ eh);
             }
             active.pop();
@@ -543,7 +526,9 @@ unsafe fn hash_value_depth(
                 .iter()
                 .any(|&r| value_raw_payload(w.get_root(r)) == cur_payload)
             {
-                return Err("TypeError: cannot hash a cyclic map".to_string());
+                return Err(FastHashErr::Unhashable(
+                    "TypeError: cannot hash a cyclic map".to_string(),
+                ));
             }
             let mark = w.root_mark();
             let r_map = w.push_root(val);
@@ -575,38 +560,28 @@ unsafe fn hash_value_depth(
                 }
             }
 
-            // Order-independent accumulation: mix each `(k_hash, v_hash)` independently
-            // and combine commutatively so equal maps in any insertion order match.
             let mut sum_acc: u64 = 0;
             let mut xor_acc: u64 = 0;
             let count = entry_roots.len() as u64;
             for (rk, rv) in entry_roots {
-                let kh = match unsafe { hash_value_depth(w, w.get_root(rk), active, depth + 1) } {
-                    Ok(h) => u64::from(h),
-                    Err(err) => {
-                        active.pop();
-                        w.pop_roots_to(mark);
-                        return Err(err);
-                    }
-                };
-                if w.has_exception() {
-                    active.pop();
-                    w.pop_roots_to(mark);
-                    return Ok(1);
-                }
-                let vh = match unsafe { hash_value_depth(w, w.get_root(rv), active, depth + 1) } {
-                    Ok(h) => u64::from(h),
-                    Err(err) => {
-                        active.pop();
-                        w.pop_roots_to(mark);
-                        return Err(err);
-                    }
-                };
-                if w.has_exception() {
-                    active.pop();
-                    w.pop_roots_to(mark);
-                    return Ok(1);
-                }
+                let kh =
+                    match unsafe { hash_value_depth_fast(w, w.get_root(rk), active, depth + 1) } {
+                        Ok(h) => u64::from(h),
+                        Err(err) => {
+                            active.pop();
+                            w.pop_roots_to(mark);
+                            return Err(err);
+                        }
+                    };
+                let vh =
+                    match unsafe { hash_value_depth_fast(w, w.get_root(rv), active, depth + 1) } {
+                        Ok(h) => u64::from(h),
+                        Err(err) => {
+                            active.pop();
+                            w.pop_roots_to(mark);
+                            return Err(err);
+                        }
+                    };
                 let entry_mix =
                     splitmix64(kh.rotate_left(19) ^ splitmix64(vh ^ 0x9e37_79b9_7f4a_7c15));
                 sum_acc = sum_acc.wrapping_add(entry_mix);
@@ -618,14 +593,14 @@ unsafe fn hash_value_depth(
                 0x243f_6a88_85a3_08d3 ^ count ^ sum_acc.rotate_left(7) ^ xor_acc,
             )))
         }
-        other => Err(format!(
+        other => Err(FastHashErr::Unhashable(format!(
             "TypeError: value with layout {other:?} is not hashable"
-        )),
+        ))),
     }
 }
 
 #[inline]
-const fn splitmix64(mut x: u64) -> u64 {
+pub(crate) const fn splitmix64(mut x: u64) -> u64 {
     x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
     x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
@@ -890,54 +865,73 @@ pub unsafe fn string_eq(a: Value, b: Value) -> bool {
     }
 }
 
-/// Formats any [`Value`] into a human-readable Rust `String`, invoking a class's
-/// custom `hooks.to_string` when defined. Returns `None` if a custom `to_string`
-/// hook threw an exception on `worker`. Guarded against cyclic object graphs.
+/// Formats any non-hooked [`Value`] into a Rust `String`, guarding against cycles
+/// via `active` ancestors and bounding DAG expansion at [`FORMAT_MAX_NODES`] (`NB-56`).
+///
+/// Bails with [`NeedsResumable`] on the first encountered custom `ToString` hook.
+pub(crate) unsafe fn format_value_fast(
+    worker: &mut OSWorker,
+    val: Value,
+    skip_top_hook: bool,
+) -> Result<String, NeedsResumable> {
+    let mut active = Vec::new();
+    let mut nodes_remaining = FORMAT_MAX_NODES;
+    unsafe {
+        format_value_depth(
+            worker,
+            val,
+            0,
+            skip_top_hook,
+            &mut active,
+            &mut nodes_remaining,
+        )
+    }
+}
+
+/// Formats a non-hooked [`Value`] into a human-readable Rust `String`.
 pub unsafe fn format_value_to_string(worker: &mut OSWorker, val: Value) -> Option<String> {
-    unsafe { format_value_depth(worker, val, 0, false) }
+    unsafe { format_value_fast(worker, val, false) }.ok()
 }
 
-/// Formats a [`Value`] structurally, skipping any top-level custom `to_string`
-/// hook on `val` itself (while still honoring hooks on nested fields).
-pub unsafe fn format_value_to_string_default(worker: &mut OSWorker, val: Value) -> Option<String> {
-    unsafe { format_value_depth(worker, val, 0, true) }
-}
-
-unsafe fn format_value_depth(
+pub(crate) unsafe fn format_value_depth(
     worker: &mut OSWorker,
     val: Value,
     depth: usize,
     skip_top_hook: bool,
-) -> Option<String> {
-    if depth >= MAX_RECURSION_DEPTH {
-        return Some("<...>".to_string());
+    active: &mut Vec<usize>,
+    nodes_remaining: &mut usize,
+) -> Result<String, NeedsResumable> {
+    if depth >= MAX_RECURSION_DEPTH || *nodes_remaining == 0 {
+        return Ok("<...>".to_string());
     }
+    *nodes_remaining -= 1;
+
     if val.is_null() {
-        return Some("null".to_string());
+        return Ok("null".to_string());
     }
     if val.is_omitted() {
-        return Some("<omitted>".to_string());
+        return Ok("<omitted>".to_string());
     }
     if let Some(b) = val.as_boolean() {
-        return Some(if b { "true" } else { "false" }.to_string());
+        return Ok(if b { "true" } else { "false" }.to_string());
     }
     if let Some(i) = val.as_int() {
-        return Some(i.to_string());
+        return Ok(i.to_string());
     }
     if let Some(f) = val.as_float() {
-        return Some(format_float(f));
+        return Ok(format_float(f));
     }
     let Some(layout) = (unsafe { value_layout(val) }) else {
-        return Some(format!("<immediate tag={:?}>", val.header().type_tag()));
+        return Ok(format!("<immediate tag={:?}>", val.header().type_tag()));
     };
     match layout {
-        ObjectLayout::BigInt => Some(unsafe { bigint_to_num(val) }.to_string()),
+        ObjectLayout::BigInt => Ok(unsafe { bigint_to_num(val) }.to_string()),
         ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice => {
-            Some(unsafe { read_str(val).unwrap_or("") }.to_string())
+            Ok(unsafe { read_str(val).unwrap_or("") }.to_string())
         }
         ObjectLayout::EnumVariant => {
             let ev = value_as_raw_ptr(val).cast::<EnumVariantObject>();
-            Some(unsafe { &*(*ev).name }.to_string())
+            Ok(unsafe { &*(*ev).name }.to_string())
         }
         ObjectLayout::RustInstance => {
             let raw = value_as_raw_ptr(val);
@@ -946,28 +940,32 @@ unsafe fn format_value_depth(
             };
             let inst_ref = unsafe { inst.as_ref() };
             let cls_ref = unsafe { inst_ref.class().as_ref() };
-            Some(format!("{} {{ <rust> }}", &**cls_ref.name()))
+            Ok(format!("{} {{ <rust> }}", &**cls_ref.name()))
         }
         ObjectLayout::Instance => {
-            let mark = worker.root_mark();
-            let r_inst = worker.push_root(val);
+            let cur_payload = value_raw_payload(val);
+            if cur_payload != 0
+                && active
+                    .iter()
+                    .any(|&r| value_raw_payload(worker.get_root(r)) == cur_payload)
+            {
+                return Ok("<...>".to_string());
+            }
             let raw = value_as_raw_ptr(val);
             let inst =
                 unsafe { ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
             let class_ptr = unsafe { *inst.as_ref().class() };
             let cls_ref = unsafe { class_ptr.as_ref() };
 
-            if !skip_top_hook && let Some(to_str_fn) = unsafe { lookup_class_to_string(cls_ref) } {
-                let mut out = Value::NULL;
-                let (ih, ip) = value_to_parts(worker.get_root(r_inst));
-                let w_ptr = ptr::from_mut(worker).cast::<c_void>();
-                unsafe { to_str_fn(w_ptr, ih, ip, &raw mut out) };
-                worker.pop_roots_to(mark);
-                if worker.has_exception() {
-                    return None;
-                }
-                return Some(unsafe { read_str(out).unwrap_or("") }.to_string());
+            if !skip_top_hook
+                && unsafe { lookup_class_hook_ptr(cls_ref, CLASS_HOOK_TO_STRING).is_some() }
+            {
+                return Err(NeedsResumable);
             }
+
+            let mark = worker.root_mark();
+            let r_inst = worker.push_root(val);
+            active.push(r_inst);
 
             let class_name = cls_ref.name().to_string();
             let type_args = usize::from(*cls_ref.type_args());
@@ -988,11 +986,15 @@ unsafe fn format_value_depth(
                 let cur_raw = value_as_raw_ptr(worker.get_root(r_inst));
                 let field_val =
                     unsafe { (*instance_slots_ptr(cur_raw).add(type_args + i)).get_relaxed() };
-                let Some(rendered) =
-                    (unsafe { format_value_depth(worker, field_val, depth + 1, false) })
-                else {
-                    worker.pop_roots_to(mark);
-                    return None;
+                let rendered = match unsafe {
+                    format_value_depth(worker, field_val, depth + 1, false, active, nodes_remaining)
+                } {
+                    Ok(s) => s,
+                    Err(e) => {
+                        active.pop();
+                        worker.pop_roots_to(mark);
+                        return Err(e);
+                    }
                 };
                 buf.push_str(&rendered);
             }
@@ -1000,12 +1002,22 @@ unsafe fn format_value_depth(
                 buf.push(' ');
             }
             buf.push('}');
+            active.pop();
             worker.pop_roots_to(mark);
-            Some(buf)
+            Ok(buf)
         }
         ObjectLayout::Array => {
+            let cur_payload = value_raw_payload(val);
+            if cur_payload != 0
+                && active
+                    .iter()
+                    .any(|&r| value_raw_payload(worker.get_root(r)) == cur_payload)
+            {
+                return Ok("<...>".to_string());
+            }
             let mark = worker.root_mark();
             let r_arr = worker.push_root(val);
+            active.push(r_arr);
             let mut buf = String::from("[");
             let mut i = 0usize;
             loop {
@@ -1019,22 +1031,36 @@ unsafe fn format_value_depth(
                 }
                 let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
                 let elem = unsafe { (*data.add(i)).get_relaxed() };
-                let Some(rendered) =
-                    (unsafe { format_value_depth(worker, elem, depth + 1, false) })
-                else {
-                    worker.pop_roots_to(mark);
-                    return None;
+                let rendered = match unsafe {
+                    format_value_depth(worker, elem, depth + 1, false, active, nodes_remaining)
+                } {
+                    Ok(s) => s,
+                    Err(e) => {
+                        active.pop();
+                        worker.pop_roots_to(mark);
+                        return Err(e);
+                    }
                 };
                 buf.push_str(&rendered);
                 i += 1;
             }
             buf.push(']');
+            active.pop();
             worker.pop_roots_to(mark);
-            Some(buf)
+            Ok(buf)
         }
         ObjectLayout::Map => {
+            let cur_payload = value_raw_payload(val);
+            if cur_payload != 0
+                && active
+                    .iter()
+                    .any(|&r| value_raw_payload(worker.get_root(r)) == cur_payload)
+            {
+                return Ok("<...>".to_string());
+            }
             let mark = worker.root_mark();
             let r_map = worker.push_root(val);
+            active.push(r_map);
             let mut buf = String::from("{");
             let mut first = true;
             let cur_map = value_as_raw_ptr(worker.get_root(r_map)).cast::<MapObject>();
@@ -1071,19 +1097,41 @@ unsafe fn format_value_depth(
                     let entry_key = rec.key.get_relaxed();
                     let entry_val = rec.value.get_relaxed();
                     let r_val = worker.push_root(entry_val);
-                    let Some(k_str) =
-                        (unsafe { format_value_depth(worker, entry_key, depth + 1, false) })
-                    else {
-                        worker.pop_roots_to(mark);
-                        return None;
+                    let k_str = match unsafe {
+                        format_value_depth(
+                            worker,
+                            entry_key,
+                            depth + 1,
+                            false,
+                            active,
+                            nodes_remaining,
+                        )
+                    } {
+                        Ok(s) => s,
+                        Err(e) => {
+                            active.pop();
+                            worker.pop_roots_to(mark);
+                            return Err(e);
+                        }
                     };
                     let cur_val = worker.get_root(r_val);
                     worker.pop_roots_to(r_val);
-                    let Some(v_str) =
-                        (unsafe { format_value_depth(worker, cur_val, depth + 1, false) })
-                    else {
-                        worker.pop_roots_to(mark);
-                        return None;
+                    let v_str = match unsafe {
+                        format_value_depth(
+                            worker,
+                            cur_val,
+                            depth + 1,
+                            false,
+                            active,
+                            nodes_remaining,
+                        )
+                    } {
+                        Ok(s) => s,
+                        Err(e) => {
+                            active.pop();
+                            worker.pop_roots_to(mark);
+                            return Err(e);
+                        }
                     };
                     if !first {
                         buf.push_str(", ");
@@ -1095,12 +1143,22 @@ unsafe fn format_value_depth(
                 }
             }
             buf.push('}');
+            active.pop();
             worker.pop_roots_to(mark);
-            Some(buf)
+            Ok(buf)
         }
         ObjectLayout::Tuple => {
+            let cur_payload = value_raw_payload(val);
+            if cur_payload != 0
+                && active
+                    .iter()
+                    .any(|&r| value_raw_payload(worker.get_root(r)) == cur_payload)
+            {
+                return Ok("<...>".to_string());
+            }
             let mark = worker.root_mark();
             let r_tup = worker.push_root(val);
+            active.push(r_tup);
             let raw = value_as_raw_ptr(val);
             let tup =
                 unsafe { ThinPtr::<TupleObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
@@ -1113,29 +1171,34 @@ unsafe fn format_value_depth(
                 let cur_raw = value_as_raw_ptr(worker.get_root(r_tup));
                 let slots = unsafe { tuple_data_ptr(cur_raw) };
                 let elem = unsafe { (*slots.add(i)).value };
-                let Some(rendered) =
-                    (unsafe { format_value_depth(worker, elem, depth + 1, false) })
-                else {
-                    worker.pop_roots_to(mark);
-                    return None;
+                let rendered = match unsafe {
+                    format_value_depth(worker, elem, depth + 1, false, active, nodes_remaining)
+                } {
+                    Ok(s) => s,
+                    Err(e) => {
+                        active.pop();
+                        worker.pop_roots_to(mark);
+                        return Err(e);
+                    }
                 };
                 buf.push_str(&rendered);
             }
             buf.push(')');
+            active.pop();
             worker.pop_roots_to(mark);
-            Some(buf)
+            Ok(buf)
         }
         ObjectLayout::Bytes => {
             let b = value_as_raw_ptr(val).cast::<BytesObject>();
-            Some(format!("<uint8array len={}>", unsafe { (*b).len }))
+            Ok(format!("<uint8array len={}>", unsafe { (*b).len }))
         }
         ObjectLayout::Closure
         | ObjectLayout::BoundMethod
         | ObjectLayout::RawFunction
         | ObjectLayout::RealizedFunction
-        | ObjectLayout::HostClosure => Some("<function>".to_string()),
-        ObjectLayout::Future => Some("<future>".to_string()),
-        other => Some(format!("<object layout={other:?}>")),
+        | ObjectLayout::HostClosure => Ok("<function>".to_string()),
+        ObjectLayout::Future => Ok("<future>".to_string()),
+        other => Ok(format!("<object layout={other:?}>")),
     }
 }
 
@@ -1518,10 +1581,15 @@ pub unsafe fn array_slice(w: &mut OSWorker, arr: Value, start: i64, end: i64) ->
     out
 }
 
-/// Joins an array's elements into a string separated by `sep`.
-pub unsafe fn array_join(w: &mut OSWorker, arr: Value, sep: Value) -> Value {
+/// Fast-path array join for elements without custom `ToString` hooks; bails with
+/// [`NeedsResumable`] on the first hooked element.
+pub(crate) unsafe fn array_join_fast(
+    w: &mut OSWorker,
+    arr: Value,
+    sep: Value,
+) -> Result<Value, NeedsResumable> {
     if unsafe { value_layout(arr) } != Some(ObjectLayout::Array) {
-        return w.alloc_string_val("");
+        return Ok(w.alloc_string_val(""));
     }
     let mark = w.root_mark();
     let r_arr = w.push_root(arr);
@@ -1541,18 +1609,23 @@ pub unsafe fn array_join(w: &mut OSWorker, arr: Value, sep: Value) -> Value {
         }
         let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
         let elem = unsafe { (*data.add(i)).get_relaxed() };
-        match unsafe { format_value_to_string(w, elem) } {
-            Some(part) => out.push_str(&part),
-            None => {
+        match unsafe { format_value_fast(w, elem, false) } {
+            Ok(part) => out.push_str(&part),
+            Err(e) => {
                 w.pop_roots_to(mark);
-                return Value::NULL;
+                return Err(e);
             }
         }
         i += 1;
     }
 
     w.pop_roots_to(mark);
-    w.alloc_string_val(&out)
+    Ok(w.alloc_string_val(&out))
+}
+
+/// Joins an array's elements into a string separated by `sep` (non-hooked fast path).
+pub unsafe fn array_join(w: &mut OSWorker, arr: Value, sep: Value) -> Value {
+    unsafe { array_join_fast(w, arr, sep) }.unwrap_or(Value::NULL)
 }
 
 /// Returns a new array containing the elements of `arr` in reverse order.
@@ -1912,7 +1985,7 @@ unsafe fn map_key_eq_depth(a: Value, b: Value, depth: usize) -> bool {
 
 /// Returns `true` if `val` (or any nested instance/tuple/array/map/cell element) carries a
 /// custom `baml.ops.Equals` hook that must be invoked outside seqlock/container locks.
-unsafe fn map_key_needs_custom_eq(val: Value, depth: usize) -> bool {
+pub(crate) unsafe fn map_key_needs_custom_eq(val: Value, depth: usize) -> bool {
     if depth >= MAX_RECURSION_DEPTH {
         return false;
     }
@@ -1927,7 +2000,7 @@ unsafe fn map_key_needs_custom_eq(val: Value, depth: usize) -> bool {
             let inst =
                 unsafe { ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
             let cls_ref = unsafe { inst.as_ref().class().as_ref() };
-            if unsafe { lookup_class_eq(cls_ref).is_some() } {
+            if unsafe { lookup_class_hook_ptr(cls_ref, CLASS_HOOK_EQ).is_some() } {
                 return true;
             }
             let type_args = usize::from(*cls_ref.type_args());
@@ -2006,7 +2079,7 @@ unsafe fn map_key_needs_custom_eq(val: Value, depth: usize) -> bool {
 ///   returns `Ok((entry_index, None))` if found, or `Err(None)` if absent.
 /// - When `index` is `Some`, probes `MapIndexObject::slots` and returns
 ///   `Ok((entry_index, Some(bucket_index)))` if found, or `Err(Some(first_insert_bucket))`.
-unsafe fn map_probe_locked(
+pub(crate) unsafe fn map_probe_locked(
     map: *mut MapObject,
     key: Value,
     hash: u32,
@@ -2176,34 +2249,14 @@ unsafe fn map_probe_seqlock_attempt(
     MapProbeOutcome::Retry
 }
 
-/// Probes a locked `MapObject` for `r_key`, invoking custom `baml.ops.Equals` hooks
-/// safely outside `LOCKED` if `map_key_needs_custom_eq` is true.
-///
-/// - On `Ok((locked_obj, probe_res))`: the caller holds `LOCKED` on `locked_obj`
-///   (re-fetched from `r_map` in case GC ran while unlocked) and `probe_res` has the
-///   same meaning as [`map_probe_locked`].
-/// - On `Err(())`: the lock is NOT held; either an exception was raised (check
-///   `w.has_exception()`) or a concurrent writer modified the map so the caller
-///   should retry its loop.
+/// Collects hash-matching `(entry_idx, bucket_opt, key_val)` candidates and the
+/// first available insert bucket while the caller holds `LOCKED` on `obj`.
+/// Returns `(candidates, first_insert_bucket, saved_epoch)`.
 #[allow(clippy::type_complexity)]
-unsafe fn map_probe_or_custom_eq_locked(
-    w: &mut OSWorker,
-    r_map: usize,
-    r_key: usize,
-    hash: u32,
+pub(crate) unsafe fn map_collect_locked_candidates(
     obj: *mut MapObject,
-) -> Result<
-    (
-        *mut MapObject,
-        Result<(usize, Option<usize>), Option<usize>>,
-    ),
-    (),
-> {
-    let cur_key = w.get_root(r_key);
-    if !unsafe { map_key_needs_custom_eq(cur_key, 0) } {
-        return Ok((obj, unsafe { map_probe_locked(obj, cur_key, hash) }));
-    }
-
+    hash: u32,
+) -> (Vec<(usize, Option<usize>, Value)>, Option<usize>, u32) {
     let entries_ptr = unsafe { (*obj).entries };
     let entries_raw = entries_ptr.addr().as_ptr().cast::<u8>();
     #[allow(clippy::cast_possible_truncation)]
@@ -2260,39 +2313,8 @@ unsafe fn map_probe_or_custom_eq_locked(
             }
         }
     };
-
-    if candidates.is_empty() {
-        return Ok((obj, Err(first_insert_bucket)));
-    }
-
     let saved_epoch = unsafe { (*obj).epoch.load(Ordering::Relaxed) };
-    unsafe { unlock_container(obj) };
-
-    let cmark = w.root_mark();
-    let rooted: Vec<(usize, Option<usize>, usize)> = candidates
-        .into_iter()
-        .map(|(ei, bi, k)| (ei, bi, w.push_root(k)))
-        .collect();
-    let mut matched: Option<(usize, Option<usize>)> = None;
-    for (ei, bi, r_ck) in rooted {
-        let eq = unsafe { value_eq(w, w.get_root(r_ck), w.get_root(r_key)) };
-        if w.has_exception() {
-            w.pop_roots_to(cmark);
-            return Err(());
-        }
-        if eq {
-            matched = Some((ei, bi));
-            break;
-        }
-    }
-    w.pop_roots_to(cmark);
-
-    let obj2 = unsafe { lock_container_rooted::<MapObject>(w, r_map) };
-    if unsafe { (*obj2).epoch.load(Ordering::Relaxed) } != saved_epoch {
-        unsafe { unlock_container(obj2) };
-        return Err(());
-    }
-    Ok((obj2, matched.ok_or(first_insert_bucket)))
+    (candidates, first_insert_bucket, saved_epoch)
 }
 
 /// Speculatively collects hash-matching `(entry_key, entry_val)` candidates inside a
@@ -2376,39 +2398,20 @@ unsafe fn map_collect_seqlock_candidates(
     false
 }
 
-/// Epoch seqlock map lookup: zero atomic writes on uncontended reads,
-/// safepoint-aware backoff on writer contention.
-unsafe fn map_lookup_seqlock(
+/// Collects a consistent seqlock snapshot of hash-matching `(key, val)` candidates
+/// for `r_map` without holding `LOCKED`.
+pub(crate) unsafe fn map_collect_seqlock_candidates_rooted(
     worker: &mut OSWorker,
     r_map: usize,
-    r_key: usize,
     hash: u32,
-) -> Option<Value> {
-    if unsafe { map_key_needs_custom_eq(worker.get_root(r_key), 0) } {
-        let mut candidates: Vec<(Value, Value)> = Vec::new();
-        let mut spins: u32 = 0;
-        loop {
-            let map_ptr = value_as_raw_ptr(worker.get_root(r_map)).cast::<MapObject>();
-            let flags_atom = unsafe { AtomicU8::from_ptr(map_ptr.cast::<u8>().add(1)) };
-            let e1 = unsafe { (*map_ptr).epoch.load(Ordering::Acquire) };
-            if (flags_atom.load(Ordering::Acquire) & ObjectHeaderFlags::LOCKED.bits()) != 0 {
-                spins = spins.wrapping_add(1);
-                if spins < 16 {
-                    std::hint::spin_loop();
-                } else {
-                    worker.poll_safepoint();
-                    std::thread::yield_now();
-                    spins = 0;
-                }
-                continue;
-            }
-            let ok = unsafe { map_collect_seqlock_candidates(map_ptr, hash, &mut candidates) };
-            fence(Ordering::SeqCst);
-            let f2 = flags_atom.load(Ordering::Acquire);
-            let e2 = unsafe { (*map_ptr).epoch.load(Ordering::Relaxed) };
-            if ok && (f2 & ObjectHeaderFlags::LOCKED.bits()) == 0 && e1 == e2 {
-                break;
-            }
+) -> Vec<(Value, Value)> {
+    let mut candidates: Vec<(Value, Value)> = Vec::new();
+    let mut spins: u32 = 0;
+    loop {
+        let map_ptr = value_as_raw_ptr(worker.get_root(r_map)).cast::<MapObject>();
+        let flags_atom = unsafe { AtomicU8::from_ptr(map_ptr.cast::<u8>().add(1)) };
+        let e1 = unsafe { (*map_ptr).epoch.load(Ordering::Acquire) };
+        if (flags_atom.load(Ordering::Acquire) & ObjectHeaderFlags::LOCKED.bits()) != 0 {
             spins = spins.wrapping_add(1);
             if spins < 16 {
                 std::hint::spin_loop();
@@ -2417,31 +2420,34 @@ unsafe fn map_lookup_seqlock(
                 std::thread::yield_now();
                 spins = 0;
             }
+            continue;
         }
-        if candidates.is_empty() {
-            return None;
+        let ok = unsafe { map_collect_seqlock_candidates(map_ptr, hash, &mut candidates) };
+        fence(Ordering::SeqCst);
+        let f2 = flags_atom.load(Ordering::Acquire);
+        let e2 = unsafe { (*map_ptr).epoch.load(Ordering::Relaxed) };
+        if ok && (f2 & ObjectHeaderFlags::LOCKED.bits()) == 0 && e1 == e2 {
+            return candidates;
         }
-        let cmark = worker.root_mark();
-        let rooted: Vec<(usize, usize)> = candidates
-            .into_iter()
-            .map(|(k, v)| (worker.push_root(k), worker.push_root(v)))
-            .collect();
-        for (r_ck, r_cv) in rooted {
-            let eq = unsafe { value_eq(worker, worker.get_root(r_ck), worker.get_root(r_key)) };
-            if worker.has_exception() {
-                worker.pop_roots_to(cmark);
-                return None;
-            }
-            if eq {
-                let found = worker.get_root(r_cv);
-                worker.pop_roots_to(cmark);
-                return Some(found);
-            }
+        spins = spins.wrapping_add(1);
+        if spins < 16 {
+            std::hint::spin_loop();
+        } else {
+            worker.poll_safepoint();
+            std::thread::yield_now();
+            spins = 0;
         }
-        worker.pop_roots_to(cmark);
-        return None;
     }
+}
 
+/// Epoch seqlock map lookup for non-hooked keys: zero atomic writes on uncontended reads,
+/// safepoint-aware backoff on writer contention.
+pub(crate) unsafe fn map_lookup_seqlock_fast(
+    worker: &mut OSWorker,
+    r_map: usize,
+    r_key: usize,
+    hash: u32,
+) -> Option<Value> {
     let mut spins: u32 = 0;
     loop {
         let map_ptr = value_as_raw_ptr(worker.get_root(r_map)).cast::<MapObject>();
@@ -2494,83 +2500,124 @@ pub unsafe fn map_len(map: Value) -> i64 {
     i64::from(len)
 }
 
-/// Returns `true` if `map` contains `key` (epoch seqlock read).
-pub unsafe fn map_has(w: &mut OSWorker, map: Value, key: Value) -> bool {
+/// Fast-path `map_has`; bails with [`NeedsResumable`] when `key` needs custom `Hash` or `Equals`.
+pub(crate) unsafe fn map_has_fast(
+    w: &mut OSWorker,
+    map: Value,
+    key: Value,
+) -> Result<bool, NeedsResumable> {
     if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
-        return false;
+        return Ok(false);
     }
     let mark = w.root_mark();
     let r_map = w.push_root(map);
     let r_key = w.push_root(key);
-    let Ok(hash) = (unsafe { hash_value(w, w.get_root(r_key)) }) else {
-        w.pop_roots_to(mark);
-        return false;
+    let hash = match unsafe { hash_value_fast(w, w.get_root(r_key)) } {
+        Ok(h) => h,
+        Err(FastHashErr::NeedsResumable) => {
+            w.pop_roots_to(mark);
+            return Err(NeedsResumable);
+        }
+        Err(FastHashErr::Unhashable(_)) => {
+            w.pop_roots_to(mark);
+            return Ok(false);
+        }
     };
-    if w.has_exception() {
+    if unsafe { map_key_needs_custom_eq(w.get_root(r_key), 0) } {
         w.pop_roots_to(mark);
-        return false;
+        return Err(NeedsResumable);
     }
-    let found = unsafe { map_lookup_seqlock(w, r_map, r_key, hash).is_some() };
+    let found = unsafe { map_lookup_seqlock_fast(w, r_map, r_key, hash).is_some() };
     w.pop_roots_to(mark);
-    found
+    Ok(found)
 }
 
-/// Looks up `key` in `map`, returning `Value::NULL` if absent (epoch seqlock read).
-pub unsafe fn map_get_or_null(w: &mut OSWorker, map: Value, key: Value) -> Value {
+/// Returns `true` if `map` contains `key` (non-hooked fast path).
+pub unsafe fn map_has(w: &mut OSWorker, map: Value, key: Value) -> bool {
+    unsafe { map_has_fast(w, map, key) }.unwrap_or(false)
+}
+
+/// Fast-path `map_get_or_null`; bails with [`NeedsResumable`] when `key` needs custom `Hash` or `Equals`.
+pub(crate) unsafe fn map_get_or_null_fast(
+    w: &mut OSWorker,
+    map: Value,
+    key: Value,
+) -> Result<Value, NeedsResumable> {
     if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
-        return Value::NULL;
+        return Ok(Value::NULL);
     }
     let mark = w.root_mark();
     let r_map = w.push_root(map);
     let r_key = w.push_root(key);
-    let Ok(hash) = (unsafe { hash_value(w, w.get_root(r_key)) }) else {
-        w.pop_roots_to(mark);
-        return Value::NULL;
+    let hash = match unsafe { hash_value_fast(w, w.get_root(r_key)) } {
+        Ok(h) => h,
+        Err(FastHashErr::NeedsResumable) => {
+            w.pop_roots_to(mark);
+            return Err(NeedsResumable);
+        }
+        Err(FastHashErr::Unhashable(_)) => {
+            w.pop_roots_to(mark);
+            return Ok(Value::NULL);
+        }
     };
-    if w.has_exception() {
+    if unsafe { map_key_needs_custom_eq(w.get_root(r_key), 0) } {
         w.pop_roots_to(mark);
-        return Value::NULL;
+        return Err(NeedsResumable);
     }
-    let val = unsafe { map_lookup_seqlock(w, r_map, r_key, hash).unwrap_or(Value::NULL) };
+    let val = unsafe { map_lookup_seqlock_fast(w, r_map, r_key, hash).unwrap_or(Value::NULL) };
     w.pop_roots_to(mark);
-    val
+    Ok(val)
+}
+
+/// Looks up `key` in `map`, returning `Value::NULL` if absent (non-hooked fast path).
+pub unsafe fn map_get_or_null(w: &mut OSWorker, map: Value, key: Value) -> Value {
+    unsafe { map_get_or_null_fast(w, map, key) }.unwrap_or(Value::NULL)
+}
+
+/// Fast-path `map_get`; bails with [`NeedsResumable`] if hashing, equality, or missing-key
+/// formatting requires a custom BAML hook.
+pub(crate) unsafe fn map_get_fast(
+    w: &mut OSWorker,
+    map: Value,
+    key: Value,
+) -> Result<Value, NeedsResumable> {
+    if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
+        w.throw_panic(RtPanic::UserPanic("TypeError: expected map"));
+        return Ok(Value::NULL);
+    }
+    let mark = w.root_mark();
+    let r_map = w.push_root(map);
+    let r_key = w.push_root(key);
+    let hash = match unsafe { hash_value_fast(w, w.get_root(r_key)) } {
+        Ok(h) => h,
+        Err(FastHashErr::NeedsResumable) => {
+            w.pop_roots_to(mark);
+            return Err(NeedsResumable);
+        }
+        Err(FastHashErr::Unhashable(err)) => {
+            w.pop_roots_to(mark);
+            w.throw_panic(RtPanic::UserPanic(&err));
+            return Ok(Value::NULL);
+        }
+    };
+    if unsafe { map_key_needs_custom_eq(w.get_root(r_key), 0) } {
+        w.pop_roots_to(mark);
+        return Err(NeedsResumable);
+    }
+    if let Some(found) = unsafe { map_lookup_seqlock_fast(w, r_map, r_key, hash) } {
+        w.pop_roots_to(mark);
+        return Ok(found);
+    }
+    let cur_key = w.get_root(r_key);
+    w.pop_roots_to(mark);
+    let k_str = unsafe { format_value_fast(w, cur_key, false) }?;
+    w.throw_panic(RtPanic::MapKeyNotFound { key: &k_str });
+    Ok(Value::NULL)
 }
 
 /// Looks up `key` in `map` via seqlock; throws an exception if absent or unhashable.
 pub unsafe fn map_get(w: &mut OSWorker, map: Value, key: Value) -> Value {
-    if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
-        w.throw_panic(RtPanic::UserPanic("TypeError: expected map"));
-        return Value::NULL;
-    }
-    let mark = w.root_mark();
-    let r_map = w.push_root(map);
-    let r_key = w.push_root(key);
-    let hash = match unsafe { hash_value(w, w.get_root(r_key)) } {
-        Ok(h) => h,
-        Err(err) => {
-            w.pop_roots_to(mark);
-            w.throw_panic(RtPanic::UserPanic(&err));
-            return Value::NULL;
-        }
-    };
-    if w.has_exception() {
-        w.pop_roots_to(mark);
-        return Value::NULL;
-    }
-    if let Some(found) = unsafe { map_lookup_seqlock(w, r_map, r_key, hash) } {
-        w.pop_roots_to(mark);
-        return found;
-    }
-    if w.has_exception() {
-        w.pop_roots_to(mark);
-        return Value::NULL;
-    }
-    let cur_key = w.get_root(r_key);
-    w.pop_roots_to(mark);
-    let k_str =
-        unsafe { format_value_to_string(w, cur_key) }.unwrap_or_else(|| "<key>".to_string());
-    w.throw_panic(RtPanic::MapKeyNotFound { key: &k_str });
-    Value::NULL
+    unsafe { map_get_fast(w, map, key) }.unwrap_or(Value::NULL)
 }
 
 /// Copies live entries from locked `map` into freshly pre-allocated `(new_entries, new_index)`
@@ -2644,279 +2691,411 @@ unsafe fn map_install_rehashed_locked(
     }
 }
 
-/// Inserts or updates `(key, val)` in `map` while preserving insertion order.
-///
-/// Uses `ObjectHeaderFlags::LOCKED` for writer serialization, optimistic pre-allocation
-/// (NEVER allocates or triggers GC while holding the lock), and bumps `MapObject::epoch`
-/// on unlock.
-pub unsafe fn map_set(w: &mut OSWorker, map: Value, key: Value, val: Value) {
+/// Unlocks empty `obj`, allocates initial `cap = 4` backing outside the lock,
+/// re-locks `r_map`, and installs it if still empty.
+pub(crate) unsafe fn map_init_empty_locked(w: &mut OSWorker, r_map: usize, obj: *mut MapObject) {
+    unsafe { unlock_container(obj) };
+    let init_cap = 4usize;
+    let new_entries = w.alloc_map_entries(init_cap);
+    let r_entries =
+        w.push_root(unsafe { Value::object(TAG_OBJ_GENERIC, new_entries.cast::<Object>()) });
+
+    let obj = unsafe { lock_container_rooted::<MapObject>(w, r_map) };
+    if unsafe { *(*obj).entries.as_ref().capacity() } == 0 {
+        let ne_raw = value_as_raw_ptr(w.get_root(r_entries));
+        let ne = unsafe {
+            ThinPtr::<MapEntriesObject>::from_addr(NonNull::new_unchecked(ne_raw.cast()))
+        };
+        unsafe {
+            map_install_rehashed_locked(w, obj, ne, None, init_cap);
+            unlock_map_bump_version(obj);
+        }
+    } else {
+        unsafe { unlock_container(obj) };
+    }
+    w.pop_roots_to(r_entries);
+}
+
+/// Unlocks `obj`, pre-allocates rehashed backing for `next_cap`, re-locks `r_map`,
+/// and installs it if still needed. Returns `false` if `next_cap` exceeds `i32::MAX`
+/// (with `RtPanic::AllocFailure` thrown).
+pub(crate) unsafe fn map_rehash_locked(
+    w: &mut OSWorker,
+    r_map: usize,
+    obj: *mut MapObject,
+    next_cap: usize,
+) -> bool {
+    unsafe { unlock_container(obj) };
+    if next_cap > (i32::MAX as usize) {
+        w.throw_panic(RtPanic::AllocFailure(
+            "MapCapacityExceeded: map exceeds maximum entry count",
+        ));
+        return false;
+    }
+
+    let new_entries = w.alloc_map_entries(next_cap);
+    let r_entries =
+        w.push_root(unsafe { Value::object(TAG_OBJ_GENERIC, new_entries.cast::<Object>()) });
+    let r_index = if next_cap > SMALL_MAP_MAX_CAP {
+        let new_index = w.alloc_map_index((next_cap * 2).next_power_of_two());
+        Some(w.push_root(unsafe { Value::object(TAG_OBJ_GENERIC, new_index.cast::<Object>()) }))
+    } else {
+        None
+    };
+
+    let obj = unsafe { lock_container_rooted::<MapObject>(w, r_map) };
+    let cur_used = unsafe { (*obj).used } as usize;
+    let cur_live = unsafe { (*obj).len } as usize;
+    #[allow(clippy::cast_possible_truncation)]
+    let cur_cap = unsafe { *(*obj).entries.as_ref().capacity() } as usize;
+    #[allow(clippy::cast_possible_truncation)]
+    let still_needs_rehash = match unsafe { (*obj).index } {
+        Some(idx_ptr) => {
+            let sc = unsafe { *idx_ptr.as_ref().slot_count() } as usize;
+            cur_used >= cur_cap || (cur_used + 1) * 10 > sc * 7
+        }
+        None => cur_used >= cur_cap,
+    };
+
+    if still_needs_rehash && cur_live < next_cap {
+        let ne_raw = value_as_raw_ptr(w.get_root(r_entries));
+        let ne = unsafe {
+            ThinPtr::<MapEntriesObject>::from_addr(NonNull::new_unchecked(ne_raw.cast()))
+        };
+        let ni = r_index.map(|ri| {
+            let ni_raw = value_as_raw_ptr(w.get_root(ri));
+            unsafe { ThinPtr::<MapIndexObject>::from_addr(NonNull::new_unchecked(ni_raw.cast())) }
+        });
+        unsafe {
+            map_install_rehashed_locked(w, obj, ne, ni, next_cap);
+            unlock_map_bump_version(obj);
+        }
+    } else {
+        unsafe { unlock_container(obj) };
+    }
+    w.pop_roots_to(r_entries);
+    true
+}
+
+/// Inserts a new `(key, val, hash)` entry into locked `obj` at `bucket_opt`.
+/// Always unlocks `obj`. Returns `Ok(())` on success, `Err(Some(next_cap))` when a
+/// rehash is required first, or `Err(None)` on capacity overflow panic.
+pub(crate) unsafe fn map_insert_new_locked(
+    w: &mut OSWorker,
+    obj: *mut MapObject,
+    cur_key: Value,
+    cur_val: Value,
+    hash: u32,
+    bucket_opt: Option<usize>,
+) -> Result<(), Option<usize>> {
+    let entries_ptr = unsafe { (*obj).entries };
+    #[allow(clippy::cast_possible_truncation)]
+    let cap = unsafe { *entries_ptr.as_ref().capacity() } as usize;
+    let used = unsafe { (*obj).used } as usize;
+    let live = unsafe { (*obj).len } as usize;
+    let index_opt = unsafe { (*obj).index };
+    #[allow(clippy::cast_possible_truncation)]
+    let needs_rehash = match index_opt {
+        Some(idx_ptr) => {
+            let slot_count = unsafe { *idx_ptr.as_ref().slot_count() } as usize;
+            used >= cap || (used + 1) * 10 > slot_count * 7
+        }
+        None => used >= cap,
+    };
+    if needs_rehash {
+        let next_cap = if live * 2 >= cap {
+            cap.saturating_mul(2).max(4)
+        } else {
+            cap.max(4)
+        };
+        return Err(Some(next_cap));
+    }
+
+    let Ok(used_u32) = u32::try_from(used) else {
+        unsafe { unlock_container(obj) };
+        w.throw_panic(RtPanic::AllocFailure(
+            "MapCapacityExceeded: map entry index exceeds u32",
+        ));
+        return Err(None);
+    };
+    let entries_raw = entries_ptr.addr().as_ptr().cast::<u8>();
+    let no_gc = w.no_gc();
+    unsafe {
+        let rec = &*map_entries_records_ptr(entries_raw).add(used);
+        let hashes = map_entries_hashes_ptr_raw(entries_raw, cap);
+        w.heap().store_slot(no_gc, &rec.key, cur_key);
+        w.heap().store_slot(no_gc, &rec.value, cur_val);
+        (&*hashes.add(used).cast::<AtomicU32>()).store(hash, Ordering::Release);
+        if let (Some(idx_ptr), Some(bucket)) = (index_opt, bucket_opt) {
+            fence(Ordering::Release);
+            let slots = map_index_slots_ptr(idx_ptr.addr().as_ptr().cast::<u8>());
+            (&*slots.add(bucket).cast::<AtomicU64>())
+                .store(pack_map_slot(hash, used_u32), Ordering::Release);
+        }
+        (&*(&raw const (*obj).used).cast::<AtomicU32>()).store(used_u32 + 1, Ordering::Release);
+        #[allow(clippy::cast_possible_truncation)]
+        (&*(&raw const (*obj).len).cast::<AtomicU32>()).store((live + 1) as u32, Ordering::Release);
+        unlock_map_bump_version(obj);
+    }
+    Ok(())
+}
+
+/// Applies a `set` (`NB-34`: returning the previous `Value` or `Value::NULL`) on locked `obj`.
+/// Returns `Ok(prev)`, `Err(Some(next_cap))` when caller should call `map_rehash_locked` and
+/// retry, or `Err(None)` on panic. Always unlocks `obj` on `Ok` or `Err(None)` (caller passes
+/// `obj` directly to `map_rehash_locked` on `Err(Some(next_cap))`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn map_finish_set_locked(
+    w: &mut OSWorker,
+    obj: *mut MapObject,
+    cur_key: Value,
+    cur_val: Value,
+    hash: u32,
+    probe_res: Result<(usize, Option<usize>), Option<usize>>,
+) -> Result<Value, Option<usize>> {
+    match probe_res {
+        Ok((existing_idx, _bucket)) => {
+            let entries_raw = unsafe { (*obj).entries }.addr().as_ptr().cast::<u8>();
+            let prev = unsafe {
+                let rec = &*map_entries_records_ptr(entries_raw).add(existing_idx);
+                let old = rec.value.get_relaxed();
+                w.heap().store_slot(w.no_gc(), &rec.value, cur_val);
+                unlock_map_bump_version(obj);
+                old
+            };
+            Ok(prev)
+        }
+        Err(bucket_opt) => {
+            unsafe { map_insert_new_locked(w, obj, cur_key, cur_val, hash, bucket_opt)? };
+            Ok(Value::NULL)
+        }
+    }
+}
+
+/// Applies a `remove` on locked `obj` and unlocks `obj`, returning removed `Value` or `Value::NULL`.
+pub(crate) unsafe fn map_finish_remove_locked(
+    w: &OSWorker,
+    obj: *mut MapObject,
+    probe_res: Result<(usize, Option<usize>), Option<usize>>,
+) -> Value {
+    match probe_res {
+        Ok((entry_idx, bucket_opt)) => unsafe {
+            let entries_ptr = (*obj).entries;
+            let entries_raw = entries_ptr.addr().as_ptr().cast::<u8>();
+            #[allow(clippy::cast_possible_truncation)]
+            let cap = *entries_ptr.as_ref().capacity() as usize;
+            let rec = &*map_entries_records_ptr(entries_raw).add(entry_idx);
+            let hashes = map_entries_hashes_ptr_raw(entries_raw, cap);
+            let old_val = rec.value.get_relaxed();
+            (&*hashes.add(entry_idx).cast::<AtomicU32>()).store(0, Ordering::Release);
+            let no_gc = w.no_gc();
+            w.heap()
+                .store_immediate(no_gc, &rec.key, ImmediateValue::NULL);
+            w.heap()
+                .store_immediate(no_gc, &rec.value, ImmediateValue::NULL);
+            if let (Some(idx_ptr), Some(bucket)) = ((*obj).index, bucket_opt) {
+                let slots = map_index_slots_ptr(idx_ptr.addr().as_ptr().cast::<u8>());
+                (&*slots.add(bucket).cast::<AtomicU64>())
+                    .store(MAP_SLOT_TOMBSTONE, Ordering::Release);
+            }
+            let new_len = (*obj).len.saturating_sub(1);
+            (&*(&raw const (*obj).len).cast::<AtomicU32>()).store(new_len, Ordering::Release);
+            unlock_map_bump_version(obj);
+            old_val
+        },
+        Err(_) => {
+            unsafe { unlock_container(obj) };
+            Value::NULL
+        }
+    }
+}
+
+/// Applies `get_or_insert` on locked `obj`. Same unlock contract as [`map_finish_set_locked`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn map_finish_get_or_insert_locked(
+    w: &mut OSWorker,
+    obj: *mut MapObject,
+    cur_key: Value,
+    cur_default: Value,
+    hash: u32,
+    probe_res: Result<(usize, Option<usize>), Option<usize>>,
+) -> Result<Value, Option<usize>> {
+    match probe_res {
+        Ok((existing_idx, _bucket)) => {
+            let entries_raw = unsafe { (*obj).entries }.addr().as_ptr().cast::<u8>();
+            let existing = unsafe {
+                let rec = &*map_entries_records_ptr(entries_raw).add(existing_idx);
+                let v = rec.value.get_relaxed();
+                unlock_container(obj);
+                v
+            };
+            Ok(existing)
+        }
+        Err(bucket_opt) => {
+            unsafe { map_insert_new_locked(w, obj, cur_key, cur_default, hash, bucket_opt)? };
+            Ok(cur_default)
+        }
+    }
+}
+
+/// Inserts a known-unique `(key, val)` with precomputed non-zero `hash` into `r_map`
+/// without invoking any BAML hooks (used by `deep_copy` for `MapObject`).
+unsafe fn map_insert_unique_with_hash(
+    w: &mut OSWorker,
+    r_map: usize,
+    r_key: usize,
+    r_val: usize,
+    hash: u32,
+) {
+    loop {
+        let obj = unsafe { lock_container_rooted::<MapObject>(w, r_map) };
+        #[allow(clippy::cast_possible_truncation)]
+        let cap = unsafe { *(*obj).entries.as_ref().capacity() } as usize;
+        if cap == 0 {
+            unsafe { map_init_empty_locked(w, r_map, obj) };
+            continue;
+        }
+        let bucket_opt = unsafe { (*obj).index }.map(|idx_ptr| {
+            let idx_raw = idx_ptr.addr().as_ptr().cast::<u8>();
+            #[allow(clippy::cast_possible_truncation)]
+            let slot_count = unsafe { *idx_ptr.as_ref().slot_count() } as usize;
+            let mask = slot_count - 1;
+            let slots = unsafe { map_index_slots_ptr(idx_raw) };
+            let mut b = (hash as usize) & mask;
+            while unsafe { *slots.add(b) } != MAP_SLOT_EMPTY {
+                b = (b + 1) & mask;
+            }
+            b
+        });
+        let cur_k = w.get_root(r_key);
+        let cur_v = w.get_root(r_val);
+        match unsafe { map_insert_new_locked(w, obj, cur_k, cur_v, hash, bucket_opt) } {
+            Ok(()) | Err(None) => return,
+            Err(Some(next_cap)) => {
+                if !unsafe { map_rehash_locked(w, r_map, obj, next_cap) } {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// Fast-path `map_set` returning the previous `Value` (or `Value::NULL`, `NB-34`).
+/// Bails with [`NeedsResumable`] when `key` needs custom `Hash` or `Equals`.
+pub(crate) unsafe fn map_set_fast(
+    w: &mut OSWorker,
+    map: Value,
+    key: Value,
+    val: Value,
+) -> Result<Value, NeedsResumable> {
     if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
         w.throw_panic(RtPanic::UserPanic("TypeError: expected map for set"));
-        return;
+        return Ok(Value::NULL);
     }
     let mark = w.root_mark();
     let r_map = w.push_root(map);
     let r_key = w.push_root(key);
     let r_val = w.push_root(val);
 
-    let hash = match unsafe { hash_value(w, w.get_root(r_key)) } {
+    let hash = match unsafe { hash_value_fast(w, w.get_root(r_key)) } {
         Ok(h) => h,
-        Err(err) => {
+        Err(FastHashErr::NeedsResumable) => {
+            w.pop_roots_to(mark);
+            return Err(NeedsResumable);
+        }
+        Err(FastHashErr::Unhashable(err)) => {
             w.pop_roots_to(mark);
             w.throw_panic(RtPanic::UserPanic(&err));
-            return;
+            return Ok(Value::NULL);
         }
     };
-    if w.has_exception() {
+    if unsafe { map_key_needs_custom_eq(w.get_root(r_key), 0) } {
         w.pop_roots_to(mark);
-        return;
+        return Err(NeedsResumable);
     }
 
     loop {
         let obj = unsafe { lock_container_rooted::<MapObject>(w, r_map) };
-        let entries_ptr = unsafe { (*obj).entries };
         #[allow(clippy::cast_possible_truncation)]
-        let cap = unsafe { *entries_ptr.as_ref().capacity() } as usize;
-
-        // Case 1: uninitialized map (empty sentinel cap == 0) -> pre-allocate small entries (cap = 4, no index) outside lock.
+        let cap = unsafe { *(*obj).entries.as_ref().capacity() } as usize;
         if cap == 0 {
-            unsafe { unlock_container(obj) };
-            let init_cap = 4usize;
-            let new_entries = w.alloc_map_entries(init_cap);
-            let r_entries = w
-                .push_root(unsafe { Value::object(TAG_OBJ_GENERIC, new_entries.cast::<Object>()) });
-
-            let obj = unsafe { lock_container_rooted::<MapObject>(w, r_map) };
-            if unsafe { *(*obj).entries.as_ref().capacity() } == 0 {
-                let ne_raw = value_as_raw_ptr(w.get_root(r_entries));
-                let ne = unsafe {
-                    ThinPtr::<MapEntriesObject>::from_addr(NonNull::new_unchecked(ne_raw.cast()))
-                };
-                unsafe {
-                    map_install_rehashed_locked(w, obj, ne, None, init_cap);
-                    unlock_map_bump_version(obj);
-                }
-            } else {
-                unsafe { unlock_container(obj) };
-            }
-            w.pop_roots_to(r_entries);
+            unsafe { map_init_empty_locked(w, r_map, obj) };
             continue;
         }
-
-        // Case 2: probe existing entries under lock (running custom `Equals` outside lock if needed).
-        let Ok((obj, probe_res)) =
-            (unsafe { map_probe_or_custom_eq_locked(w, r_map, r_key, hash, obj) })
-        else {
-            if w.has_exception() {
-                w.pop_roots_to(mark);
-                return;
-            }
-            continue;
-        };
-        let entries_ptr = unsafe { (*obj).entries };
-        #[allow(clippy::cast_possible_truncation)]
-        let cap = unsafe { *entries_ptr.as_ref().capacity() } as usize;
         let cur_key = w.get_root(r_key);
-        match probe_res {
-            Ok((existing_idx, _bucket)) => {
-                let cur_val = w.get_root(r_val);
-                let entries_raw = entries_ptr.addr().as_ptr().cast::<u8>();
-                unsafe {
-                    let rec = &*map_entries_records_ptr(entries_raw).add(existing_idx);
-                    w.heap().store_slot(w.no_gc(), &rec.value, cur_val);
-                    unlock_map_bump_version(obj);
-                }
+        let probe_res = unsafe { map_probe_locked(obj, cur_key, hash) };
+        let cur_val = w.get_root(r_val);
+        match unsafe { map_finish_set_locked(w, obj, cur_key, cur_val, hash, probe_res) } {
+            Ok(prev) => {
                 w.pop_roots_to(mark);
-                return;
+                return Ok(prev);
             }
-            Err(bucket_opt) => {
-                let used = unsafe { (*obj).used } as usize;
-                let live = unsafe { (*obj).len } as usize;
-                let index_opt = unsafe { (*obj).index };
-                #[allow(clippy::cast_possible_truncation)]
-                let needs_rehash = match index_opt {
-                    Some(idx_ptr) => {
-                        let slot_count = unsafe { *idx_ptr.as_ref().slot_count() } as usize;
-                        used >= cap || (used + 1) * 10 > slot_count * 7
-                    }
-                    None => used >= cap,
-                };
-
-                if needs_rehash {
-                    let next_cap = if live * 2 >= cap {
-                        cap.saturating_mul(2).max(4)
-                    } else {
-                        cap.max(4)
-                    };
-                    unsafe { unlock_container(obj) };
-
-                    if next_cap > (i32::MAX as usize) {
-                        w.pop_roots_to(mark);
-                        w.throw_panic(RtPanic::AllocFailure(
-                            "MapCapacityExceeded: map exceeds maximum entry count",
-                        ));
-                        return;
-                    }
-
-                    let new_entries = w.alloc_map_entries(next_cap);
-                    let r_entries = w.push_root(unsafe {
-                        Value::object(TAG_OBJ_GENERIC, new_entries.cast::<Object>())
-                    });
-                    let r_index = if next_cap > SMALL_MAP_MAX_CAP {
-                        let new_index = w.alloc_map_index((next_cap * 2).next_power_of_two());
-                        Some(w.push_root(unsafe {
-                            Value::object(TAG_OBJ_GENERIC, new_index.cast::<Object>())
-                        }))
-                    } else {
-                        None
-                    };
-
-                    let obj = unsafe { lock_container_rooted::<MapObject>(w, r_map) };
-                    let cur_used = unsafe { (*obj).used } as usize;
-                    let cur_live = unsafe { (*obj).len } as usize;
-                    #[allow(clippy::cast_possible_truncation)]
-                    let cur_cap = unsafe { *(*obj).entries.as_ref().capacity() } as usize;
-                    #[allow(clippy::cast_possible_truncation)]
-                    let still_needs_rehash = match unsafe { (*obj).index } {
-                        Some(idx_ptr) => {
-                            let sc = unsafe { *idx_ptr.as_ref().slot_count() } as usize;
-                            cur_used >= cur_cap || (cur_used + 1) * 10 > sc * 7
-                        }
-                        None => cur_used >= cur_cap,
-                    };
-
-                    if still_needs_rehash && cur_live < next_cap {
-                        let ne_raw = value_as_raw_ptr(w.get_root(r_entries));
-                        let ne = unsafe {
-                            ThinPtr::<MapEntriesObject>::from_addr(NonNull::new_unchecked(
-                                ne_raw.cast(),
-                            ))
-                        };
-                        let ni = r_index.map(|ri| {
-                            let ni_raw = value_as_raw_ptr(w.get_root(ri));
-                            unsafe {
-                                ThinPtr::<MapIndexObject>::from_addr(NonNull::new_unchecked(
-                                    ni_raw.cast(),
-                                ))
-                            }
-                        });
-                        unsafe {
-                            map_install_rehashed_locked(w, obj, ne, ni, next_cap);
-                            unlock_map_bump_version(obj);
-                        }
-                    } else {
-                        unsafe { unlock_container(obj) };
-                    }
-                    w.pop_roots_to(r_entries);
-                    continue;
-                }
-
-                // Direct insert into available slot under lock.
-                let Ok(used_u32) = u32::try_from(used) else {
-                    unsafe { unlock_container(obj) };
+            Err(Some(next_cap)) => {
+                if !unsafe { map_rehash_locked(w, r_map, obj, next_cap) } {
                     w.pop_roots_to(mark);
-                    w.throw_panic(RtPanic::AllocFailure(
-                        "MapCapacityExceeded: map entry index exceeds u32",
-                    ));
-                    return;
-                };
-                let cur_val = w.get_root(r_val);
-                let entries_raw = entries_ptr.addr().as_ptr().cast::<u8>();
-                let no_gc = w.no_gc();
-                unsafe {
-                    let rec = &*map_entries_records_ptr(entries_raw).add(used);
-                    let hashes = map_entries_hashes_ptr_raw(entries_raw, cap);
-                    w.heap().store_slot(no_gc, &rec.key, cur_key);
-                    w.heap().store_slot(no_gc, &rec.value, cur_val);
-                    (&*hashes.add(used).cast::<AtomicU32>()).store(hash, Ordering::Release);
-                    if let (Some(idx_ptr), Some(bucket)) = (index_opt, bucket_opt) {
-                        fence(Ordering::Release);
-                        let slots = map_index_slots_ptr(idx_ptr.addr().as_ptr().cast::<u8>());
-                        (&*slots.add(bucket).cast::<AtomicU64>())
-                            .store(pack_map_slot(hash, used_u32), Ordering::Release);
-                    }
-                    (&*(&raw const (*obj).used).cast::<AtomicU32>())
-                        .store(used_u32 + 1, Ordering::Release);
-                    #[allow(clippy::cast_possible_truncation)]
-                    (&*(&raw const (*obj).len).cast::<AtomicU32>())
-                        .store((live + 1) as u32, Ordering::Release);
-                    unlock_map_bump_version(obj);
+                    return Ok(Value::NULL);
                 }
+            }
+            Err(None) => {
                 w.pop_roots_to(mark);
-                return;
+                return Ok(Value::NULL);
             }
         }
     }
 }
 
-/// Removes `key` from `map`, returning the removed value or `Value::NULL` if absent.
-pub unsafe fn map_remove(w: &mut OSWorker, map: Value, key: Value) -> Value {
+/// Inserts or updates `(key, val)` in `map` while preserving insertion order (non-hooked fast path).
+pub unsafe fn map_set(w: &mut OSWorker, map: Value, key: Value, val: Value) {
+    let res = unsafe { map_set_fast(w, map, key, val) };
+    debug_assert!(res.is_ok(), "sync map_set called on hooked key");
+}
+
+/// Fast-path `map_remove`; bails with [`NeedsResumable`] when `key` needs custom `Hash` or `Equals`.
+pub(crate) unsafe fn map_remove_fast(
+    w: &mut OSWorker,
+    map: Value,
+    key: Value,
+) -> Result<Value, NeedsResumable> {
     if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
         w.throw_panic(RtPanic::UserPanic("TypeError: expected map for remove"));
-        return Value::NULL;
+        return Ok(Value::NULL);
     }
     let mark = w.root_mark();
     let r_map = w.push_root(map);
     let r_key = w.push_root(key);
-    let Ok(hash) = (unsafe { hash_value(w, w.get_root(r_key)) }) else {
-        w.pop_roots_to(mark);
-        return Value::NULL;
+    let hash = match unsafe { hash_value_fast(w, w.get_root(r_key)) } {
+        Ok(h) => h,
+        Err(FastHashErr::NeedsResumable) => {
+            w.pop_roots_to(mark);
+            return Err(NeedsResumable);
+        }
+        Err(FastHashErr::Unhashable(_)) => {
+            w.pop_roots_to(mark);
+            return Ok(Value::NULL);
+        }
     };
-    if w.has_exception() {
+    if unsafe { map_key_needs_custom_eq(w.get_root(r_key), 0) } {
         w.pop_roots_to(mark);
-        return Value::NULL;
+        return Err(NeedsResumable);
     }
 
-    let removed = loop {
-        let obj = unsafe { lock_container_rooted::<MapObject>(w, r_map) };
-        let entries_ptr = unsafe { (*obj).entries };
-        if unsafe { (*obj).len } == 0 || unsafe { *entries_ptr.as_ref().capacity() } == 0 {
-            unsafe { unlock_container(obj) };
-            break Value::NULL;
-        }
-
-        let Ok((obj, probe_res)) =
-            (unsafe { map_probe_or_custom_eq_locked(w, r_map, r_key, hash, obj) })
-        else {
-            if w.has_exception() {
-                break Value::NULL;
-            }
-            continue;
-        };
-        let entries_ptr = unsafe { (*obj).entries };
-        break match probe_res {
-            Ok((entry_idx, bucket_opt)) => unsafe {
-                let entries_raw = entries_ptr.addr().as_ptr().cast::<u8>();
-                #[allow(clippy::cast_possible_truncation)]
-                let cap = *entries_ptr.as_ref().capacity() as usize;
-                let rec = &*map_entries_records_ptr(entries_raw).add(entry_idx);
-                let hashes = map_entries_hashes_ptr_raw(entries_raw, cap);
-                let old_val = rec.value.get_relaxed();
-                (&*hashes.add(entry_idx).cast::<AtomicU32>()).store(0, Ordering::Release);
-                let no_gc = w.no_gc();
-                w.heap()
-                    .store_immediate(no_gc, &rec.key, ImmediateValue::NULL);
-                w.heap()
-                    .store_immediate(no_gc, &rec.value, ImmediateValue::NULL);
-                if let (Some(idx_ptr), Some(bucket)) = ((*obj).index, bucket_opt) {
-                    let slots = map_index_slots_ptr(idx_ptr.addr().as_ptr().cast::<u8>());
-                    (&*slots.add(bucket).cast::<AtomicU64>())
-                        .store(MAP_SLOT_TOMBSTONE, Ordering::Release);
-                }
-                let new_len = (*obj).len.saturating_sub(1);
-                (&*(&raw const (*obj).len).cast::<AtomicU32>()).store(new_len, Ordering::Release);
-                unlock_map_bump_version(obj);
-                old_val
-            },
-            Err(_) => {
-                unsafe { unlock_container(obj) };
-                Value::NULL
-            }
-        };
+    let obj = unsafe { lock_container_rooted::<MapObject>(w, r_map) };
+    let entries_ptr = unsafe { (*obj).entries };
+    let removed = if unsafe { (*obj).len } == 0 || unsafe { *entries_ptr.as_ref().capacity() } == 0
+    {
+        unsafe { unlock_container(obj) };
+        Value::NULL
+    } else {
+        let probe_res = unsafe { map_probe_locked(obj, w.get_root(r_key), hash) };
+        unsafe { map_finish_remove_locked(w, obj, probe_res) }
     };
-
     w.pop_roots_to(mark);
-    removed
+    Ok(removed)
+}
+
+/// Removes `key` from `map`, returning the removed value or `Value::NULL` if absent (non-hooked fast path).
+pub unsafe fn map_remove(w: &mut OSWorker, map: Value, key: Value) -> Value {
+    unsafe { map_remove_fast(w, map, key) }.unwrap_or(Value::NULL)
 }
 
 /// Returns an `ArrayObject` containing all live keys in insertion order.
@@ -3059,36 +3238,50 @@ pub unsafe fn map_values(w: &mut OSWorker, map: Value) -> Value {
 // Structural Equality & Runtime Type Tests
 // ============================================================================
 
-/// Structural equality between any two BAML [`Value`]s, dispatching to
-/// `ClassObject::hooks.eq` when defined and guarded against cycles.
-pub unsafe fn value_eq(w: &mut OSWorker, lhs: Value, rhs: Value) -> bool {
-    unsafe { value_eq_depth(w, lhs, rhs, 0) }
+/// Fast-path structural equality between two BAML [`Value`]s; bails with
+/// [`NeedsResumable`] on the first encountered custom `Equals` or `Hash` hook.
+pub(crate) unsafe fn value_eq_fast(
+    w: &mut OSWorker,
+    lhs: Value,
+    rhs: Value,
+) -> Result<bool, NeedsResumable> {
+    unsafe { value_eq_depth_fast(w, lhs, rhs, 0) }
 }
 
-unsafe fn value_eq_depth(w: &mut OSWorker, lhs: Value, rhs: Value, depth: usize) -> bool {
+/// Structural equality between two BAML [`Value`]s (non-hooked fast path).
+pub unsafe fn value_eq(w: &mut OSWorker, lhs: Value, rhs: Value) -> bool {
+    unsafe { value_eq_fast(w, lhs, rhs) }.unwrap_or(false)
+}
+
+pub(crate) unsafe fn value_eq_depth_fast(
+    w: &mut OSWorker,
+    lhs: Value,
+    rhs: Value,
+    depth: usize,
+) -> Result<bool, NeedsResumable> {
     if depth >= MAX_RECURSION_DEPTH {
         w.throw_panic(RtPanic::StackOverflow(
             "maximum recursion depth exceeded in structural equality",
         ));
-        return false;
+        return Ok(false);
     }
     if lhs.is_null() && rhs.is_null() {
-        return true;
+        return Ok(true);
     }
     if lhs.is_omitted() && rhs.is_omitted() {
-        return true;
+        return Ok(true);
     }
     if let (Some(a), Some(b)) = (lhs.as_boolean(), rhs.as_boolean()) {
-        return a == b;
+        return Ok(a == b);
     }
     if let (Some(a), Some(b)) = (lhs.as_int(), rhs.as_int()) {
-        return a == b;
+        return Ok(a == b);
     }
     if let (Some(a), Some(b)) = (lhs.as_float(), rhs.as_float()) {
-        return a == b;
+        return Ok(a == b);
     }
     let (Some(ll), Some(rl)) = (unsafe { value_layout(lhs) }, unsafe { value_layout(rhs) }) else {
-        return false;
+        return Ok(false);
     };
 
     if matches!(
@@ -3098,18 +3291,18 @@ unsafe fn value_eq_depth(w: &mut OSWorker, lhs: Value, rhs: Value, depth: usize)
         rl,
         ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice
     ) {
-        return unsafe { string_eq(lhs, rhs) };
+        return Ok(unsafe { string_eq(lhs, rhs) });
     }
     if ll != rl {
-        return false;
+        return Ok(false);
     }
 
     match ll {
-        ObjectLayout::BigInt => unsafe { bigint_eq(lhs, rhs) },
+        ObjectLayout::BigInt => Ok(unsafe { bigint_eq(lhs, rhs) }),
         ObjectLayout::EnumVariant => {
             let a = value_as_raw_ptr(lhs).cast::<EnumVariantObject>();
             let b = value_as_raw_ptr(rhs).cast::<EnumVariantObject>();
-            unsafe { (*a).owner == (*b).owner && (*a).index == (*b).index }
+            Ok(unsafe { (*a).owner == (*b).owner && (*a).index == (*b).index })
         }
         ObjectLayout::Instance => {
             let la_raw = value_as_raw_ptr(lhs);
@@ -3123,28 +3316,21 @@ unsafe fn value_eq_depth(w: &mut OSWorker, lhs: Value, rhs: Value, depth: usize)
             let ca = unsafe { *la.as_ref().class() };
             let cb = unsafe { *rb.as_ref().class() };
             let ca_ref = unsafe { ca.as_ref() };
-            let eq_hook = unsafe { lookup_class_eq(ca_ref) };
+            let has_eq_hook = unsafe { lookup_class_hook_ptr(ca_ref, CLASS_HOOK_EQ).is_some() };
 
-            if value_raw_payload(lhs) == value_raw_payload(rhs) && eq_hook.is_none() {
-                return true;
+            if value_raw_payload(lhs) == value_raw_payload(rhs) && !has_eq_hook {
+                return Ok(true);
             }
             if ca != cb {
-                return false;
+                return Ok(false);
+            }
+            if has_eq_hook {
+                return Err(NeedsResumable);
             }
 
             let mark = w.root_mark();
             let rl = w.push_root(lhs);
             let rr = w.push_root(rhs);
-
-            if let Some(eq_fn) = eq_hook {
-                let mut out = Value::NULL;
-                let (lh, lp) = value_to_parts(w.get_root(rl));
-                let (rh, rp) = value_to_parts(w.get_root(rr));
-                let w_ptr = ptr::from_mut(w).cast::<c_void>();
-                unsafe { eq_fn(w_ptr, lh, lp, rh, rp, &raw mut out) };
-                w.pop_roots_to(mark);
-                return out.as_boolean().unwrap_or(false);
-            }
 
             let type_args = usize::from(*ca_ref.type_args());
             let field_count = usize::from(*ca_ref.field_count());
@@ -3153,17 +3339,20 @@ unsafe fn value_eq_depth(w: &mut OSWorker, lhs: Value, rhs: Value, depth: usize)
                 let cur_r = value_as_raw_ptr(w.get_root(rr));
                 let vl = unsafe { (*instance_slots_ptr(cur_l).add(type_args + i)).get_relaxed() };
                 let vr = unsafe { (*instance_slots_ptr(cur_r).add(type_args + i)).get_relaxed() };
-                if !unsafe { value_eq_depth(w, vl, vr, depth + 1) } {
-                    w.pop_roots_to(mark);
-                    return false;
+                match unsafe { value_eq_depth_fast(w, vl, vr, depth + 1) } {
+                    Ok(true) => {}
+                    other => {
+                        w.pop_roots_to(mark);
+                        return other;
+                    }
                 }
             }
             w.pop_roots_to(mark);
-            true
+            Ok(true)
         }
         ObjectLayout::Array => {
             if value_raw_payload(lhs) == value_raw_payload(rhs) {
-                return true;
+                return Ok(true);
             }
             let mark = w.root_mark();
             let rl = w.push_root(lhs);
@@ -3176,7 +3365,7 @@ unsafe fn value_eq_depth(w: &mut OSWorker, lhs: Value, rhs: Value, depth: usize)
                 let (len_r, str_) = unsafe { snapshot_array_len_and_storage(cur_r) };
                 if len_l != len_r {
                     w.pop_roots_to(mark);
-                    return false;
+                    return Ok(false);
                 }
                 if i >= len_l {
                     break;
@@ -3185,18 +3374,21 @@ unsafe fn value_eq_depth(w: &mut OSWorker, lhs: Value, rhs: Value, depth: usize)
                 let dr = unsafe { array_storage_data_ptr(str_.addr().as_ptr().cast::<u8>()) };
                 let vl = unsafe { (*dl.add(i)).get_relaxed() };
                 let vr = unsafe { (*dr.add(i)).get_relaxed() };
-                if !unsafe { value_eq_depth(w, vl, vr, depth + 1) } {
-                    w.pop_roots_to(mark);
-                    return false;
+                match unsafe { value_eq_depth_fast(w, vl, vr, depth + 1) } {
+                    Ok(true) => {}
+                    other => {
+                        w.pop_roots_to(mark);
+                        return other;
+                    }
                 }
                 i += 1;
             }
             w.pop_roots_to(mark);
-            true
+            Ok(true)
         }
         ObjectLayout::Map => {
             if value_raw_payload(lhs) == value_raw_payload(rhs) {
-                return true;
+                return Ok(true);
             }
             let mark = w.root_mark();
             let rl = w.push_root(lhs);
@@ -3211,7 +3403,7 @@ unsafe fn value_eq_depth(w: &mut OSWorker, lhs: Value, rhs: Value, depth: usize)
             };
             if len_l != len_r {
                 w.pop_roots_to(mark);
-                return false;
+                return Ok(false);
             }
             let (entries_ptr, _) = unsafe { snapshot_map_backing(cur_l) };
             let used = unsafe {
@@ -3247,36 +3439,43 @@ unsafe fn value_eq_depth(w: &mut OSWorker, lhs: Value, rhs: Value, depth: usize)
                     let entry_val = rec.value.get_relaxed();
                     let r_ek = w.push_root(entry_key);
                     let r_ev = w.push_root(entry_val);
-                    let Ok(hash) = (unsafe { hash_value(w, w.get_root(r_ek)) }) else {
-                        w.pop_roots_to(mark);
-                        return false;
+                    let hash = match unsafe { hash_value_fast(w, w.get_root(r_ek)) } {
+                        Ok(h) => h,
+                        Err(FastHashErr::NeedsResumable) => {
+                            w.pop_roots_to(mark);
+                            return Err(NeedsResumable);
+                        }
+                        Err(FastHashErr::Unhashable(_)) => {
+                            w.pop_roots_to(mark);
+                            return Ok(false);
+                        }
                     };
-                    if w.has_exception() {
+                    if unsafe { map_key_needs_custom_eq(w.get_root(r_ek), 0) } {
                         w.pop_roots_to(mark);
-                        return false;
+                        return Err(NeedsResumable);
                     }
-                    let Some(other_val) = (unsafe { map_lookup_seqlock(w, rr, r_ek, hash) }) else {
+                    let Some(other_val) = (unsafe { map_lookup_seqlock_fast(w, rr, r_ek, hash) })
+                    else {
                         w.pop_roots_to(mark);
-                        return false;
+                        return Ok(false);
                     };
-                    if w.has_exception() {
-                        w.pop_roots_to(mark);
-                        return false;
-                    }
                     let ev = w.get_root(r_ev);
                     w.pop_roots_to(r_ek);
-                    if !unsafe { value_eq_depth(w, ev, other_val, depth + 1) } {
-                        w.pop_roots_to(mark);
-                        return false;
+                    match unsafe { value_eq_depth_fast(w, ev, other_val, depth + 1) } {
+                        Ok(true) => {}
+                        other => {
+                            w.pop_roots_to(mark);
+                            return other;
+                        }
                     }
                 }
             }
             w.pop_roots_to(mark);
-            true
+            Ok(true)
         }
         ObjectLayout::Tuple => {
             if value_raw_payload(lhs) == value_raw_payload(rhs) {
-                return true;
+                return Ok(true);
             }
             let mark = w.root_mark();
             let rl = w.push_root(lhs);
@@ -3290,7 +3489,7 @@ unsafe fn value_eq_depth(w: &mut OSWorker, lhs: Value, rhs: Value, depth: usize)
             let len = unsafe { *lt.as_ref().len() } as usize;
             if len != unsafe { *rt.as_ref().len() } as usize {
                 w.pop_roots_to(mark);
-                return false;
+                return Ok(false);
             }
             for i in 0..len {
                 let cur_l = value_as_raw_ptr(w.get_root(rl));
@@ -3299,21 +3498,26 @@ unsafe fn value_eq_depth(w: &mut OSWorker, lhs: Value, rhs: Value, depth: usize)
                 let sr = unsafe { tuple_data_ptr(cur_r) };
                 let vl = unsafe { (*sl.add(i)).value };
                 let vr = unsafe { (*sr.add(i)).value };
-                if !unsafe { value_eq_depth(w, vl, vr, depth + 1) } {
-                    w.pop_roots_to(mark);
-                    return false;
+                match unsafe { value_eq_depth_fast(w, vl, vr, depth + 1) } {
+                    Ok(true) => {}
+                    other => {
+                        w.pop_roots_to(mark);
+                        return other;
+                    }
                 }
             }
             w.pop_roots_to(mark);
-            true
+            Ok(true)
         }
-        ObjectLayout::Bytes => match (unsafe { read_bytes_slice(lhs) }, unsafe {
-            read_bytes_slice(rhs)
-        }) {
-            (Some(sl), Some(sr)) => atomic_bytes_eq(sl, sr),
-            _ => false,
-        },
-        _ => value_raw_payload(lhs) == value_raw_payload(rhs),
+        ObjectLayout::Bytes => Ok(
+            match (unsafe { read_bytes_slice(lhs) }, unsafe {
+                read_bytes_slice(rhs)
+            }) {
+                (Some(sl), Some(sr)) => atomic_bytes_eq(sl, sr),
+                _ => false,
+            },
+        ),
+        _ => Ok(value_raw_payload(lhs) == value_raw_payload(rhs)),
     }
 }
 
@@ -4514,73 +4718,6 @@ pub unsafe fn resolve_virtual_trampoline(
     fn_ptr.cast::<c_void>()
 }
 
-/// Dispatches an interface method call on `receiver` via `iface`'s implementation rules,
-/// rooting every non-`OMITTED` entry in the argument and type-argument buffers across GC.
-pub unsafe fn virtual_call(
-    w: &mut OSWorker,
-    receiver: Value,
-    iface: Option<ThinPtr<InterfaceObject>>,
-    method_idx: u32,
-    args: &[Value],
-) -> Value {
-    let mut full_args = Vec::with_capacity(args.len() + 1);
-    full_args.push(receiver);
-    full_args.extend_from_slice(args);
-
-    let ext_mark = w.external_root_mark();
-    let args_len = full_args.len();
-    let base = full_args.as_mut_ptr();
-    for i in 0..args_len {
-        let slot_ptr = unsafe { base.add(i) };
-        if unsafe { !(*slot_ptr).is_omitted() } {
-            unsafe { w.push_external_value_root(slot_ptr) };
-        }
-    }
-
-    let mut frame_type_args = [Value::NULL; 16];
-    let mut n_frame = 0usize;
-    let cur_recv = full_args[0];
-    let fn_ptr = unsafe {
-        resolve_virtual_trampoline(
-            w,
-            cur_recv,
-            iface,
-            ptr::null(),
-            0,
-            method_idx,
-            frame_type_args.as_mut_ptr(),
-            frame_type_args.len(),
-            &raw mut n_frame,
-        )
-    };
-    if fn_ptr.is_null() {
-        w.pop_external_roots_to(ext_mark);
-        drop(full_args);
-        return Value::NULL;
-    }
-
-    let ta_base = frame_type_args.as_mut_ptr();
-    for i in 0..n_frame {
-        let slot_ptr = unsafe { ta_base.add(i) };
-        unsafe { w.push_external_value_root(slot_ptr) };
-    }
-
-    let args_ptr = base.cast_const();
-    let ta_ptr = if n_frame > 0 {
-        ta_base.cast_const()
-    } else {
-        ptr::null()
-    };
-    let mut out = Value::NULL;
-    let trampoline: TrampolineFn = unsafe { std::mem::transmute(fn_ptr) };
-    let w_ptr = ptr::from_mut(w).cast::<c_void>();
-    unsafe { trampoline(w_ptr, args_ptr, args_len, &raw mut out, ta_ptr, n_frame) };
-
-    w.pop_external_roots_to(ext_mark);
-    drop(full_args);
-    out
-}
-
 /// Reads an interface field from `receiver` via `iface`'s rule `field_links`.
 unsafe fn resolve_virtual_field_slot(
     w: &mut OSWorker,
@@ -4762,44 +4899,6 @@ pub unsafe extern "C" fn baml_rt_string_cmp(
     }
 }
 
-/// Converts any BAML [`Value`] into a newly allocated string in `out`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_value_to_string(
-    worker: *mut OSWorker,
-    val_hdr: usize,
-    val_pay: usize,
-    out: *mut Value,
-) {
-    let w = unsafe { &mut *worker };
-    let res = match unsafe { format_value_to_string(w, value_from_parts(val_hdr, val_pay)) } {
-        Some(s) => w.alloc_string_val(&s),
-        None => Value::NULL,
-    };
-    if !out.is_null() {
-        unsafe { *out = res };
-    }
-}
-
-/// Converts any BAML [`Value`] into a newly allocated string structurally,
-/// skipping any top-level `ToString` hook on `val` itself.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_value_to_string_default(
-    worker: *mut OSWorker,
-    val_hdr: usize,
-    val_pay: usize,
-    out: *mut Value,
-) {
-    let w = unsafe { &mut *worker };
-    let res = match unsafe { format_value_to_string_default(w, value_from_parts(val_hdr, val_pay)) }
-    {
-        Some(s) => w.alloc_string_val(&s),
-        None => Value::NULL,
-    };
-    if !out.is_null() {
-        unsafe { *out = res };
-    }
-}
-
 /// Returns the length of an `ArrayObject`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_array_len(arr_hdr: usize, arr_pay: usize) -> i64 {
@@ -4901,28 +5000,6 @@ pub unsafe extern "C" fn baml_rt_array_slice(
     }
 }
 
-/// Joins an array's elements into a string in `out`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_array_join(
-    worker: *mut OSWorker,
-    arr_hdr: usize,
-    arr_pay: usize,
-    sep_hdr: usize,
-    sep_pay: usize,
-    out: *mut Value,
-) {
-    let val = unsafe {
-        array_join(
-            &mut *worker,
-            value_from_parts(arr_hdr, arr_pay),
-            value_from_parts(sep_hdr, sep_pay),
-        )
-    };
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
-}
-
 /// Reverses an array into `out`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_array_reverse(
@@ -4956,129 +5033,6 @@ pub unsafe extern "C" fn baml_rt_array_concat(
     };
     if !out.is_null() {
         unsafe { *out = val };
-    }
-}
-
-/// Returns `true` if `map` contains `key` (epoch seqlock read).
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_map_has(
-    worker: *mut OSWorker,
-    map_hdr: usize,
-    map_pay: usize,
-    key_hdr: usize,
-    key_pay: usize,
-) -> bool {
-    unsafe {
-        map_has(
-            &mut *worker,
-            value_from_parts(map_hdr, map_pay),
-            value_from_parts(key_hdr, key_pay),
-        )
-    }
-}
-
-/// Looks up `key` in `map` into `out` without throwing if absent (seqlock read).
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_map_get_or_null(
-    worker: *mut OSWorker,
-    map_hdr: usize,
-    map_pay: usize,
-    key_hdr: usize,
-    key_pay: usize,
-    out: *mut Value,
-) {
-    let val = unsafe {
-        map_get_or_null(
-            &mut *worker,
-            value_from_parts(map_hdr, map_pay),
-            value_from_parts(key_hdr, key_pay),
-        )
-    };
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
-}
-
-/// Looks up `key` in `map` into `out`, throwing if absent.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_map_get(
-    worker: *mut OSWorker,
-    map_hdr: usize,
-    map_pay: usize,
-    key_hdr: usize,
-    key_pay: usize,
-    out: *mut Value,
-) {
-    let val = unsafe {
-        map_get(
-            &mut *worker,
-            value_from_parts(map_hdr, map_pay),
-            value_from_parts(key_hdr, key_pay),
-        )
-    };
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
-}
-
-/// Inserts or updates `(key, val)` in `map`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_map_set(
-    worker: *mut OSWorker,
-    map_hdr: usize,
-    map_pay: usize,
-    key_hdr: usize,
-    key_pay: usize,
-    val_hdr: usize,
-    val_pay: usize,
-) {
-    unsafe {
-        map_set(
-            &mut *worker,
-            value_from_parts(map_hdr, map_pay),
-            value_from_parts(key_hdr, key_pay),
-            value_from_parts(val_hdr, val_pay),
-        );
-    }
-}
-
-/// Removes `key` from `map`, writing the removed value (or `null`) to `out`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_map_remove(
-    worker: *mut OSWorker,
-    map_hdr: usize,
-    map_pay: usize,
-    key_hdr: usize,
-    key_pay: usize,
-    out: *mut Value,
-) {
-    let val = unsafe {
-        map_remove(
-            &mut *worker,
-            value_from_parts(map_hdr, map_pay),
-            value_from_parts(key_hdr, key_pay),
-        )
-    };
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
-}
-
-/// Structural equality between two BAML values.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_value_eq(
-    worker: *mut OSWorker,
-    lhs_hdr: usize,
-    lhs_pay: usize,
-    rhs_hdr: usize,
-    rhs_pay: usize,
-) -> bool {
-    unsafe {
-        value_eq(
-            &mut *worker,
-            value_from_parts(lhs_hdr, lhs_pay),
-            value_from_parts(rhs_hdr, rhs_pay),
-        )
     }
 }
 
@@ -5285,7 +5239,7 @@ pub unsafe extern "C" fn baml_rt_trap(worker: *mut OSWorker, trap_code: u8, arg0
 
 /// Reads field slot `field_idx` of an `InstanceObject` if present.
 #[inline]
-unsafe fn read_inst_slot(val: Value, field_idx: usize) -> Option<Value> {
+pub(crate) unsafe fn read_inst_slot(val: Value, field_idx: usize) -> Option<Value> {
     if unsafe { value_layout(val) } != Some(ObjectLayout::Instance) {
         return None;
     }
@@ -5300,7 +5254,7 @@ unsafe fn read_inst_slot(val: Value, field_idx: usize) -> Option<Value> {
 }
 
 /// Formats a `baml.errors.StackTrace` instance matching VM `format_traceback`.
-unsafe fn format_stack_trace_value(trace_val: Value) -> String {
+pub(crate) unsafe fn format_stack_trace_value(trace_val: Value) -> String {
     use std::fmt::Write as _;
     let Some(frames_val) = (unsafe { read_inst_slot(trace_val, 0) }) else {
         return String::new();
@@ -5346,75 +5300,10 @@ pub unsafe extern "C" fn baml_rt_stack_trace_to_string(
     }
 }
 
-/// `baml.errors.Context._to_string_impl(self) -> string` (`FallibleHeapOp::ErrorContextToString`).
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_error_context_to_string(
-    worker: *mut OSWorker,
-    hdr: usize,
-    pay: usize,
-    out: *mut Value,
-) {
-    use std::fmt::Write as _;
-    const CHAIN_SEP: &str = "\n\nDuring handling of the above error, another error occurred:\n\n";
-    let w = unsafe { &mut *worker };
-    let mark = w.root_mark();
-    let mut links: Vec<(usize, usize)> = Vec::new();
-    let mut cur = value_from_parts(hdr, pay);
-    while !cur.is_null() && links.len() < MAX_RECURSION_DEPTH {
-        let Some(err) = (unsafe { read_inst_slot(cur, 0) }) else {
-            break;
-        };
-        let trace = unsafe { read_inst_slot(cur, 1) }.unwrap_or(Value::NULL);
-        let cause = unsafe { read_inst_slot(cur, 2) }.unwrap_or(Value::NULL);
-        links.push((w.push_root(err), w.push_root(trace)));
-        cur = cause;
-    }
-
-    let mut text = String::new();
-    for (i, &(r_err, r_trace)) in links.iter().rev().enumerate() {
-        if i > 0 {
-            text.push_str(CHAIN_SEP);
-        }
-        let trace_str = unsafe { format_stack_trace_value(w.get_root(r_trace)) };
-        let _ = write!(text, "{trace_str}");
-        let err_val = w.get_root(r_err);
-        let err_str = if let Some(s) = unsafe { read_str(err_val) } {
-            s.to_string()
-        } else {
-            unsafe { format_value_to_string_default(w, err_val) }
-                .unwrap_or_else(|| "<error>".to_string())
-        };
-        let _ = write!(text, "\n{err_str}");
-    }
-    w.pop_roots_to(mark);
-
-    let res = w.alloc_string_val(text.trim_end());
-    if !out.is_null() {
-        unsafe { *out = res };
-    }
-}
-
 /// IEEE-754 floating-point remainder (`a % b`).
 #[unsafe(no_mangle)]
 pub extern "C" fn baml_rt_fmod(a: f64, b: f64) -> f64 {
     a % b
-}
-
-// ============================================================================
-// Core Logging Native (`IntrinsicOp::Log`)
-// ============================================================================
-
-/// Writes a formatted BAML [`Value`] followed by a newline to stderr.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_eprintln(worker: *mut OSWorker, val_hdr: usize, val_pay: usize) {
-    let w = unsafe { &mut *worker };
-    if let Some(s) = unsafe { format_value_to_string(w, value_from_parts(val_hdr, val_pay)) } {
-        w.in_native(|| {
-            let mut err = std::io::stderr().lock();
-            let _ = err.write_all(s.as_bytes());
-            let _ = err.write_all(b"\n");
-        });
-    }
 }
 
 // ============================================================================
@@ -5464,7 +5353,7 @@ pub fn alloc_num_bigint(w: &mut OSWorker, v: &BigInt) -> Value {
 }
 
 /// Compares two `BIGINT` values for exact equality.
-unsafe fn bigint_eq(a: Value, b: Value) -> bool {
+pub(crate) unsafe fn bigint_eq(a: Value, b: Value) -> bool {
     let pa = value_as_raw_ptr(a);
     let pb = value_as_raw_ptr(b);
     if pa == pb {
@@ -6326,205 +6215,76 @@ pub unsafe fn map_entry_at(w: &mut OSWorker, map: Value, index: i64) -> Value {
     res
 }
 
-/// Returns the existing value for `key` if present, or atomically inserts
-/// `(key, default)` at the end and returns `default`.
-pub unsafe fn map_get_or_insert(w: &mut OSWorker, map: Value, key: Value, default: Value) -> Value {
+/// Fast-path `map_get_or_insert`; bails with [`NeedsResumable`] when `key` needs custom `Hash` or `Equals`.
+pub(crate) unsafe fn map_get_or_insert_fast(
+    w: &mut OSWorker,
+    map: Value,
+    key: Value,
+    default: Value,
+) -> Result<Value, NeedsResumable> {
     if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
         w.throw_panic(RtPanic::UserPanic(
             "TypeError: expected map for get_or_insert",
         ));
-        return Value::NULL;
+        return Ok(Value::NULL);
     }
     let mark = w.root_mark();
     let r_map = w.push_root(map);
     let r_key = w.push_root(key);
     let r_default = w.push_root(default);
 
-    let hash = match unsafe { hash_value(w, w.get_root(r_key)) } {
+    let hash = match unsafe { hash_value_fast(w, w.get_root(r_key)) } {
         Ok(h) => h,
-        Err(err) => {
+        Err(FastHashErr::NeedsResumable) => {
+            w.pop_roots_to(mark);
+            return Err(NeedsResumable);
+        }
+        Err(FastHashErr::Unhashable(err)) => {
             w.pop_roots_to(mark);
             w.throw_panic(RtPanic::UserPanic(&err));
-            return Value::NULL;
+            return Ok(Value::NULL);
         }
     };
-    if w.has_exception() {
+    if unsafe { map_key_needs_custom_eq(w.get_root(r_key), 0) } {
         w.pop_roots_to(mark);
-        return Value::NULL;
+        return Err(NeedsResumable);
     }
 
     loop {
         let obj = unsafe { lock_container_rooted::<MapObject>(w, r_map) };
-        let entries_ptr = unsafe { (*obj).entries };
         #[allow(clippy::cast_possible_truncation)]
-        let cap = unsafe { *entries_ptr.as_ref().capacity() } as usize;
-
+        let cap = unsafe { *(*obj).entries.as_ref().capacity() } as usize;
         if cap == 0 {
-            unsafe { unlock_container(obj) };
-            let init_cap = 4usize;
-            let new_entries = w.alloc_map_entries(init_cap);
-            let r_entries = w
-                .push_root(unsafe { Value::object(TAG_OBJ_GENERIC, new_entries.cast::<Object>()) });
-
-            let obj = unsafe { lock_container_rooted::<MapObject>(w, r_map) };
-            if unsafe { *(*obj).entries.as_ref().capacity() } == 0 {
-                let ne_raw = value_as_raw_ptr(w.get_root(r_entries));
-                let ne = unsafe {
-                    ThinPtr::<MapEntriesObject>::from_addr(NonNull::new_unchecked(ne_raw.cast()))
-                };
-                unsafe {
-                    map_install_rehashed_locked(w, obj, ne, None, init_cap);
-                    unlock_map_bump_version(obj);
-                }
-            } else {
-                unsafe { unlock_container(obj) };
-            }
-            w.pop_roots_to(r_entries);
+            unsafe { map_init_empty_locked(w, r_map, obj) };
             continue;
         }
-
-        let Ok((obj, probe_res)) =
-            (unsafe { map_probe_or_custom_eq_locked(w, r_map, r_key, hash, obj) })
-        else {
-            if w.has_exception() {
-                w.pop_roots_to(mark);
-                return Value::NULL;
-            }
-            continue;
-        };
-        let entries_ptr = unsafe { (*obj).entries };
-        #[allow(clippy::cast_possible_truncation)]
-        let cap = unsafe { *entries_ptr.as_ref().capacity() } as usize;
         let cur_key = w.get_root(r_key);
-        match probe_res {
-            Ok((existing_idx, _bucket)) => {
-                let entries_raw = entries_ptr.addr().as_ptr().cast::<u8>();
-                let existing = unsafe {
-                    let rec = &*map_entries_records_ptr(entries_raw).add(existing_idx);
-                    let v = rec.value.get_relaxed();
-                    unlock_container(obj);
-                    v
-                };
+        let probe_res = unsafe { map_probe_locked(obj, cur_key, hash) };
+        let cur_default = w.get_root(r_default);
+        match unsafe {
+            map_finish_get_or_insert_locked(w, obj, cur_key, cur_default, hash, probe_res)
+        } {
+            Ok(val) => {
                 w.pop_roots_to(mark);
-                return existing;
+                return Ok(val);
             }
-            Err(bucket_opt) => {
-                let used = unsafe { (*obj).used } as usize;
-                let live = unsafe { (*obj).len } as usize;
-                let index_opt = unsafe { (*obj).index };
-                #[allow(clippy::cast_possible_truncation)]
-                let needs_rehash = match index_opt {
-                    Some(idx_ptr) => {
-                        let slot_count = unsafe { *idx_ptr.as_ref().slot_count() } as usize;
-                        used >= cap || (used + 1) * 10 > slot_count * 7
-                    }
-                    None => used >= cap,
-                };
-
-                if needs_rehash {
-                    let next_cap = if live * 2 >= cap {
-                        cap.saturating_mul(2).max(4)
-                    } else {
-                        cap.max(4)
-                    };
-                    unsafe { unlock_container(obj) };
-
-                    if next_cap > (i32::MAX as usize) {
-                        w.pop_roots_to(mark);
-                        w.throw_panic(RtPanic::AllocFailure(
-                            "MapCapacityExceeded: map exceeds maximum entry count",
-                        ));
-                        return Value::NULL;
-                    }
-
-                    let new_entries = w.alloc_map_entries(next_cap);
-                    let r_entries = w.push_root(unsafe {
-                        Value::object(TAG_OBJ_GENERIC, new_entries.cast::<Object>())
-                    });
-                    let r_index = if next_cap > SMALL_MAP_MAX_CAP {
-                        let new_index = w.alloc_map_index((next_cap * 2).next_power_of_two());
-                        Some(w.push_root(unsafe {
-                            Value::object(TAG_OBJ_GENERIC, new_index.cast::<Object>())
-                        }))
-                    } else {
-                        None
-                    };
-
-                    let obj = unsafe { lock_container_rooted::<MapObject>(w, r_map) };
-                    let cur_used = unsafe { (*obj).used } as usize;
-                    let cur_live = unsafe { (*obj).len } as usize;
-                    #[allow(clippy::cast_possible_truncation)]
-                    let cur_cap = unsafe { *(*obj).entries.as_ref().capacity() } as usize;
-                    #[allow(clippy::cast_possible_truncation)]
-                    let still_needs_rehash = match unsafe { (*obj).index } {
-                        Some(idx_ptr) => {
-                            let sc = unsafe { *idx_ptr.as_ref().slot_count() } as usize;
-                            cur_used >= cur_cap || (cur_used + 1) * 10 > sc * 7
-                        }
-                        None => cur_used >= cur_cap,
-                    };
-
-                    if still_needs_rehash && cur_live < next_cap {
-                        let ne_raw = value_as_raw_ptr(w.get_root(r_entries));
-                        let ne = unsafe {
-                            ThinPtr::<MapEntriesObject>::from_addr(NonNull::new_unchecked(
-                                ne_raw.cast(),
-                            ))
-                        };
-                        let ni = r_index.map(|ri| {
-                            let ni_raw = value_as_raw_ptr(w.get_root(ri));
-                            unsafe {
-                                ThinPtr::<MapIndexObject>::from_addr(NonNull::new_unchecked(
-                                    ni_raw.cast(),
-                                ))
-                            }
-                        });
-                        unsafe {
-                            map_install_rehashed_locked(w, obj, ne, ni, next_cap);
-                            unlock_map_bump_version(obj);
-                        }
-                    } else {
-                        unsafe { unlock_container(obj) };
-                    }
-                    w.pop_roots_to(r_entries);
-                    continue;
-                }
-
-                let Ok(used_u32) = u32::try_from(used) else {
-                    unsafe { unlock_container(obj) };
+            Err(Some(next_cap)) => {
+                if !unsafe { map_rehash_locked(w, r_map, obj, next_cap) } {
                     w.pop_roots_to(mark);
-                    w.throw_panic(RtPanic::AllocFailure(
-                        "MapCapacityExceeded: map entry index exceeds u32",
-                    ));
-                    return Value::NULL;
-                };
-                let cur_val = w.get_root(r_default);
-                let entries_raw = entries_ptr.addr().as_ptr().cast::<u8>();
-                let no_gc = w.no_gc();
-                unsafe {
-                    let rec = &*map_entries_records_ptr(entries_raw).add(used);
-                    let hashes = map_entries_hashes_ptr_raw(entries_raw, cap);
-                    w.heap().store_slot(no_gc, &rec.key, cur_key);
-                    w.heap().store_slot(no_gc, &rec.value, cur_val);
-                    (&*hashes.add(used).cast::<AtomicU32>()).store(hash, Ordering::Release);
-                    if let (Some(idx_ptr), Some(bucket)) = (index_opt, bucket_opt) {
-                        fence(Ordering::Release);
-                        let slots = map_index_slots_ptr(idx_ptr.addr().as_ptr().cast::<u8>());
-                        (&*slots.add(bucket).cast::<AtomicU64>())
-                            .store(pack_map_slot(hash, used_u32), Ordering::Release);
-                    }
-                    (&*(&raw const (*obj).used).cast::<AtomicU32>())
-                        .store(used_u32 + 1, Ordering::Release);
-                    #[allow(clippy::cast_possible_truncation)]
-                    (&*(&raw const (*obj).len).cast::<AtomicU32>())
-                        .store((live + 1) as u32, Ordering::Release);
-                    unlock_map_bump_version(obj);
+                    return Ok(Value::NULL);
                 }
+            }
+            Err(None) => {
                 w.pop_roots_to(mark);
-                return cur_val;
+                return Ok(Value::NULL);
             }
         }
     }
+}
+
+/// Returns the existing value for `key` if present, or inserts `(key, default)` (non-hooked fast path).
+pub unsafe fn map_get_or_insert(w: &mut OSWorker, map: Value, key: Value, default: Value) -> Value {
+    unsafe { map_get_or_insert_fast(w, map, key, default) }.unwrap_or(Value::NULL)
 }
 
 /// Lock-serialized ascending in-place sort of a [`BytesObject`] (`uint8array.sort()`).
@@ -6638,10 +6398,11 @@ enum DeepCopyFrame {
     Map {
         r_src: usize,
         r_dst: usize,
-        pairs: Option<Vec<(usize, usize)>>,
+        pairs: Option<Vec<(usize, usize, u32)>>,
         idx: usize,
         r_pending_k: usize,
         r_pending_v: usize,
+        pending_hash: u32,
         has_pending: bool,
     },
     Instance {
@@ -6736,6 +6497,7 @@ unsafe fn deep_copy_shallow(
                 idx: 0,
                 r_pending_k,
                 r_pending_v,
+                pending_hash: 0,
                 has_pending: false,
             });
             w.get_root(r_dst)
@@ -6870,6 +6632,7 @@ unsafe fn deep_copy_drain(
                 idx,
                 r_pending_k,
                 r_pending_v,
+                pending_hash,
                 has_pending,
             } => {
                 let (r_src, r_dst, r_pk, r_pv) = (*r_src, *r_dst, *r_pending_k, *r_pending_v);
@@ -6885,10 +6648,14 @@ unsafe fn deep_copy_drain(
                             let records = map_entries_records_ptr(entries_raw);
                             let hashes = map_entries_hashes_ptr_raw(entries_raw, cap);
                             for i in 0..((*cur_map).used as usize).min(cap) {
-                                if *hashes.add(i) != 0 {
+                                let h = *hashes.add(i);
+                                if h != 0 {
                                     let rec = &*records.add(i);
-                                    raw_pairs
-                                        .push((rec.key.get_relaxed(), rec.value.get_relaxed()));
+                                    raw_pairs.push((
+                                        rec.key.get_relaxed(),
+                                        rec.value.get_relaxed(),
+                                        h,
+                                    ));
                                 }
                             }
                         }
@@ -6897,25 +6664,26 @@ unsafe fn deep_copy_drain(
                     *pairs = Some(
                         raw_pairs
                             .into_iter()
-                            .map(|(k, v)| (w.push_root(k), w.push_root(v)))
+                            .map(|(k, v, h)| (w.push_root(k), w.push_root(v), h))
                             .collect(),
                     );
                 }
 
                 if *has_pending {
                     *has_pending = false;
-                    unsafe { map_set(w, w.get_root(r_dst), w.get_root(r_pk), w.get_root(r_pv)) };
+                    let h = *pending_hash;
+                    unsafe { map_insert_unique_with_hash(w, r_dst, r_pk, r_pv, h) };
                     w.set_root(r_pk, Value::NULL);
                     w.set_root(r_pv, Value::NULL);
                     continue;
                 }
 
-                let Some((rk, rv)) = pairs.as_ref().and_then(|p| p.get(*idx).copied()) else {
+                let Some((rk, rv, h)) = pairs.as_ref().and_then(|p| p.get(*idx).copied()) else {
                     worklist.pop();
                     continue;
                 };
                 *idx += 1;
-                // Mark pending before cloning so `map_set` runs once any pushed child frames finish.
+                *pending_hash = h;
                 *has_pending = true;
 
                 let ck = unsafe { deep_copy_shallow(w, w.get_root(rk), visited, worklist) };
@@ -7083,31 +6851,6 @@ pub unsafe extern "C" fn baml_rt_map_entry_at(
     }
 }
 
-/// Returns existing value for `key` in `map`, or inserts `default` and returns it into `out`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_map_get_or_insert(
-    worker: *mut OSWorker,
-    map_hdr: usize,
-    map_pay: usize,
-    key_hdr: usize,
-    key_pay: usize,
-    default_hdr: usize,
-    default_pay: usize,
-    out: *mut Value,
-) {
-    let res = unsafe {
-        map_get_or_insert(
-            &mut *worker,
-            value_from_parts(map_hdr, map_pay),
-            value_from_parts(key_hdr, key_pay),
-            value_from_parts(default_hdr, default_pay),
-        )
-    };
-    if !out.is_null() {
-        unsafe { *out = res };
-    }
-}
-
 /// Sorts a [`BytesObject`] (`uint8array`) in place, ascending.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_bytes_sort(
@@ -7207,7 +6950,7 @@ pub unsafe extern "C" fn baml_rt_preserve_error_context(
 
 /// BAML's total float order: `-inf < ... < -0.0 == 0.0 < ... < +inf < NaN`, `NaN == NaN`.
 #[inline]
-fn cmp_float_total(a: f64, b: f64) -> std::cmp::Ordering {
+pub(crate) fn cmp_float_total(a: f64, b: f64) -> std::cmp::Ordering {
     a.partial_cmp(&b)
         .unwrap_or_else(|| a.is_nan().cmp(&b.is_nan()))
 }
@@ -7411,7 +7154,7 @@ pub unsafe extern "C" fn baml_rt_array_primitive_sort(
 }
 
 /// Dereferences any `CellObject` indirections on `val` (up to `MAX_RECURSION_DEPTH`).
-fn unwrap_cells(mut v: Value) -> Option<Value> {
+pub(crate) fn unwrap_cells(mut v: Value) -> Option<Value> {
     let mut steps = 0usize;
     while unsafe { value_layout(v) } == Some(ObjectLayout::Cell) {
         let ptr = value_as_raw_ptr(v).cast::<CellObject>();
@@ -7424,47 +7167,10 @@ fn unwrap_cells(mut v: Value) -> Option<Value> {
     Some(v)
 }
 
-/// Invokes a resolved `TrampolineFn` pointer with `args`, rooting every
-/// non-`OMITTED` argument in place across GC.
-unsafe fn invoke_trampoline_rooted(
-    w: &mut OSWorker,
-    fn_ptr: *const c_void,
-    args: &[Value],
-) -> Value {
-    let mut full_args: Vec<Value> = args.to_vec();
-    let ext_mark = w.external_root_mark();
-    let args_len = full_args.len();
-    let base = full_args.as_mut_ptr();
-    for i in 0..args_len {
-        let slot_ptr = unsafe { base.add(i) };
-        if unsafe { !(*slot_ptr).is_omitted() } {
-            unsafe { w.push_external_value_root(slot_ptr) };
-        }
-    }
-
-    let mut out = Value::NULL;
-    let trampoline: TrampolineFn = unsafe { std::mem::transmute(fn_ptr) };
-    let w_ptr = ptr::from_mut(w).cast::<c_void>();
-    unsafe {
-        trampoline(
-            w_ptr,
-            base.cast_const(),
-            args_len,
-            &raw mut out,
-            ptr::null(),
-            0,
-        );
-    }
-
-    w.pop_external_roots_to(ext_mark);
-    drop(full_args);
-    out
-}
-
 /// Resolves a **custom (non-default)** implementation of `iface` method `method_idx`
 /// for `val`, returning `None` if no rule matches or the matched rule only points to
 /// the interface's default / structural-default implementation.
-unsafe fn resolve_custom_interface_method(
+pub(crate) unsafe fn resolve_custom_interface_method(
     w: &mut OSWorker,
     val: Value,
     iface: Option<ThinPtr<InterfaceObject>>,
@@ -7496,7 +7202,7 @@ unsafe fn resolve_custom_interface_method(
     }
 }
 
-fn ordering_from_baml_value(val: Value) -> Option<std::cmp::Ordering> {
+pub(crate) fn ordering_from_baml_value(val: Value) -> Option<std::cmp::Ordering> {
     if unsafe { value_layout(val) } != Some(ObjectLayout::EnumVariant) {
         return None;
     }
@@ -7509,7 +7215,7 @@ fn ordering_from_baml_value(val: Value) -> Option<std::cmp::Ordering> {
     }
 }
 
-fn ordering_to_baml_value(
+pub(crate) fn ordering_to_baml_value(
     w: &OSWorker,
     ordering_enum: Option<ThinPtr<EnumObject>>,
     ord: std::cmp::Ordering,
@@ -7540,7 +7246,7 @@ fn ordering_to_baml_value(
 }
 
 #[inline]
-unsafe fn value_kind_rank(val: Value) -> u8 {
+pub(crate) unsafe fn value_kind_rank(val: Value) -> u8 {
     if val.is_null() {
         0
     } else if val.as_boolean().is_some() {
@@ -7561,7 +7267,19 @@ unsafe fn value_kind_rank(val: Value) -> u8 {
     }
 }
 
-unsafe fn compare_structural_depth(
+/// Fast-path structural comparison; bails with [`NeedsResumable`] on the first
+/// custom `baml.ops.Compare.cmp` override.
+pub(crate) unsafe fn compare_structural_fast(
+    w: &mut OSWorker,
+    compare_iface: Option<ThinPtr<InterfaceObject>>,
+    lhs: Value,
+    rhs: Value,
+) -> Result<std::cmp::Ordering, NeedsResumable> {
+    let mut active = Vec::new();
+    unsafe { compare_structural_depth_fast(w, compare_iface, lhs, rhs, &mut active, false, 0) }
+}
+
+pub(crate) unsafe fn compare_structural_depth_fast(
     w: &mut OSWorker,
     compare_iface: Option<ThinPtr<InterfaceObject>>,
     lhs: Value,
@@ -7569,31 +7287,30 @@ unsafe fn compare_structural_depth(
     active: &mut Vec<(usize, usize)>,
     allow_custom: bool,
     depth: usize,
-) -> Option<std::cmp::Ordering> {
+) -> Result<std::cmp::Ordering, NeedsResumable> {
     use std::cmp::Ordering as StdOrdering;
 
     if depth >= MAX_RECURSION_DEPTH {
-        return Some(StdOrdering::Equal);
+        return Ok(StdOrdering::Equal);
     }
     let (Some(lhs), Some(rhs)) = (unwrap_cells(lhs), unwrap_cells(rhs)) else {
-        return Some(StdOrdering::Equal);
+        return Ok(StdOrdering::Equal);
     };
     if lhs.to_words() == rhs.to_words() {
-        return Some(StdOrdering::Equal);
+        return Ok(StdOrdering::Equal);
     }
 
-    // Fast paths for built-in primitive types.
     if lhs.is_null() && rhs.is_null() {
-        return Some(StdOrdering::Equal);
+        return Ok(StdOrdering::Equal);
     }
     if let (Some(a), Some(b)) = (lhs.as_boolean(), rhs.as_boolean()) {
-        return Some(a.cmp(&b));
+        return Ok(a.cmp(&b));
     }
     if let (Some(a), Some(b)) = (lhs.as_int(), rhs.as_int()) {
-        return Some(a.cmp(&b));
+        return Ok(a.cmp(&b));
     }
     if let (Some(a), Some(b)) = (lhs.as_float(), rhs.as_float()) {
-        return Some(cmp_float_total(a, b));
+        return Ok(cmp_float_total(a, b));
     }
 
     let ll = unsafe { value_layout(lhs) };
@@ -7605,44 +7322,31 @@ unsafe fn compare_structural_depth(
         ) => {
             let sa = unsafe { read_str(lhs) }.unwrap_or("");
             let sb = unsafe { read_str(rhs) }.unwrap_or("");
-            return Some(sa.cmp(sb));
+            return Ok(sa.cmp(sb));
         }
         (Some(ObjectLayout::BigInt), Some(ObjectLayout::BigInt)) => {
             let ba = unsafe { bigint_to_num(lhs) };
             let bb = unsafe { bigint_to_num(rhs) };
-            return Some(ba.cmp(&bb));
+            return Ok(ba.cmp(&bb));
         }
         (Some(ObjectLayout::Bytes), Some(ObjectLayout::Bytes)) => {
             let ba = unsafe { read_bytes_slice(lhs) }.unwrap_or(&[]);
             let bb = unsafe { read_bytes_slice(rhs) }.unwrap_or(&[]);
-            return Some(atomic_bytes_cmp(ba, bb));
+            return Ok(atomic_bytes_cmp(ba, bb));
         }
         _ => {}
     }
 
-    // Honor custom `baml.ops.Compare.cmp` overrides on nested values (or classes/enums).
     if allow_custom
-        && let Some(fn_ptr) = unsafe { resolve_custom_interface_method(w, lhs, compare_iface, 0) }
+        && unsafe { resolve_custom_interface_method(w, lhs, compare_iface, 0).is_some() }
     {
-        let res = unsafe { invoke_trampoline_rooted(w, fn_ptr, &[lhs, rhs]) };
-        if w.has_exception() {
-            return None;
-        }
-        return match ordering_from_baml_value(res) {
-            Some(ord) => Some(ord),
-            None => {
-                w.throw_panic(RtPanic::UserPanic(
-                    "TypeError: baml.ops.Compare.cmp did not return baml.ops.Ordering",
-                ));
-                None
-            }
-        };
+        return Err(NeedsResumable);
     }
 
     let kl = unsafe { value_kind_rank(lhs) };
     let kr = unsafe { value_kind_rank(rhs) };
     if kl != kr {
-        return Some(kl.cmp(&kr));
+        return Ok(kl.cmp(&kr));
     }
 
     match ll {
@@ -7650,21 +7354,21 @@ unsafe fn compare_structural_depth(
             let ea = value_as_raw_ptr(lhs).cast::<EnumVariantObject>();
             let eb = value_as_raw_ptr(rhs).cast::<EnumVariantObject>();
             if unsafe { (*ea).owner == (*eb).owner } {
-                Some(unsafe { (*ea).index.cmp(&(*eb).index) })
+                Ok(unsafe { (*ea).index.cmp(&(*eb).index) })
             } else {
-                Some(unsafe { (*ea).type_tag.raw().cmp(&(*eb).type_tag.raw()) })
+                Ok(unsafe { (*ea).type_tag.raw().cmp(&(*eb).type_tag.raw()) })
             }
         }
         Some(ObjectLayout::Tuple) => {
             let pa = value_raw_payload(lhs);
             let pb = value_raw_payload(rhs);
             if pa == 0 || pb == 0 {
-                return Some(StdOrdering::Equal);
+                return Ok(StdOrdering::Equal);
             }
             if active.iter().any(|&(ra, rb)| {
                 value_raw_payload(w.get_root(ra)) == pa && value_raw_payload(w.get_root(rb)) == pb
             }) {
-                return Some(StdOrdering::Equal);
+                return Ok(StdOrdering::Equal);
             }
             let mark = w.root_mark();
             let rl = w.push_root(lhs);
@@ -7685,14 +7389,14 @@ unsafe fn compare_structural_depth(
                 let len_b = unsafe { *tb.as_ref().len() } as usize;
                 let common = len_a.min(len_b);
                 if i >= common {
-                    break Some(len_a.cmp(&len_b));
+                    break Ok(len_a.cmp(&len_b));
                 }
                 let ea = unsafe { (*tuple_data_ptr(cur_l).add(i)).value };
                 let eb = unsafe { (*tuple_data_ptr(cur_r).add(i)).value };
                 match unsafe {
-                    compare_structural_depth(w, compare_iface, ea, eb, active, true, depth + 1)
+                    compare_structural_depth_fast(w, compare_iface, ea, eb, active, true, depth + 1)
                 } {
-                    Some(StdOrdering::Equal) => i += 1,
+                    Ok(StdOrdering::Equal) => i += 1,
                     other => break other,
                 }
             };
@@ -7705,12 +7409,12 @@ unsafe fn compare_structural_depth(
             let pa = value_raw_payload(lhs);
             let pb = value_raw_payload(rhs);
             if pa == 0 || pb == 0 {
-                return Some(StdOrdering::Equal);
+                return Ok(StdOrdering::Equal);
             }
             if active.iter().any(|&(ra, rb)| {
                 value_raw_payload(w.get_root(ra)) == pa && value_raw_payload(w.get_root(rb)) == pb
             }) {
-                return Some(StdOrdering::Equal);
+                return Ok(StdOrdering::Equal);
             }
             let mark = w.root_mark();
             let rl = w.push_root(lhs);
@@ -7725,16 +7429,16 @@ unsafe fn compare_structural_depth(
                 let (len_b, stb) = unsafe { snapshot_array_len_and_storage(cur_r) };
                 let common = len_a.min(len_b);
                 if i >= common {
-                    break Some(len_a.cmp(&len_b));
+                    break Ok(len_a.cmp(&len_b));
                 }
                 let da = unsafe { array_storage_data_ptr(sta.addr().as_ptr().cast::<u8>()) };
                 let db = unsafe { array_storage_data_ptr(stb.addr().as_ptr().cast::<u8>()) };
                 let ea = unsafe { (*da.add(i)).get_relaxed() };
                 let eb = unsafe { (*db.add(i)).get_relaxed() };
                 match unsafe {
-                    compare_structural_depth(w, compare_iface, ea, eb, active, true, depth + 1)
+                    compare_structural_depth_fast(w, compare_iface, ea, eb, active, true, depth + 1)
                 } {
-                    Some(StdOrdering::Equal) => i += 1,
+                    Ok(StdOrdering::Equal) => i += 1,
                     other => break other,
                 }
             };
@@ -7747,7 +7451,7 @@ unsafe fn compare_structural_depth(
             let pa = value_raw_payload(lhs);
             let pb = value_raw_payload(rhs);
             if pa == 0 || pb == 0 {
-                return Some(StdOrdering::Equal);
+                return Ok(StdOrdering::Equal);
             }
             let la = unsafe {
                 ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(
@@ -7764,12 +7468,12 @@ unsafe fn compare_structural_depth(
             if ca != cb {
                 let ta_raw = unsafe { ca.as_ref().type_tag().raw() };
                 let tb_raw = unsafe { cb.as_ref().type_tag().raw() };
-                return Some(ta_raw.cmp(&tb_raw));
+                return Ok(ta_raw.cmp(&tb_raw));
             }
             if active.iter().any(|&(ra, rb)| {
                 value_raw_payload(w.get_root(ra)) == pa && value_raw_payload(w.get_root(rb)) == pb
             }) {
-                return Some(StdOrdering::Equal);
+                return Ok(StdOrdering::Equal);
             }
             let ca_ref = unsafe { ca.as_ref() };
             let type_args = usize::from(*ca_ref.type_args());
@@ -7780,16 +7484,16 @@ unsafe fn compare_structural_depth(
             let rr = w.push_root(rhs);
             active.push((rl, rr));
 
-            let mut result = Some(StdOrdering::Equal);
+            let mut result = Ok(StdOrdering::Equal);
             for i in 0..field_count {
                 let cur_l = value_as_raw_ptr(w.get_root(rl));
                 let cur_r = value_as_raw_ptr(w.get_root(rr));
                 let fl = unsafe { (*instance_slots_ptr(cur_l).add(type_args + i)).get_relaxed() };
                 let fr = unsafe { (*instance_slots_ptr(cur_r).add(type_args + i)).get_relaxed() };
                 match unsafe {
-                    compare_structural_depth(w, compare_iface, fl, fr, active, true, depth + 1)
+                    compare_structural_depth_fast(w, compare_iface, fl, fr, active, true, depth + 1)
                 } {
-                    Some(StdOrdering::Equal) => {}
+                    Ok(StdOrdering::Equal) => {}
                     other => {
                         result = other;
                         break;
@@ -7801,62 +7505,34 @@ unsafe fn compare_structural_depth(
             w.pop_roots_to(mark);
             result
         }
-        _ => Some(StdOrdering::Equal),
-    }
-}
-
-/// Structural default three-way comparison (`baml._compare_structural_default`),
-/// returning a `baml.ops.Ordering` enum variant (`Less` / `Equal` / `Greater`).
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_compare_structural_default(
-    worker: *mut OSWorker,
-    ordering_enum: Option<ThinPtr<EnumObject>>,
-    compare_iface: Option<ThinPtr<InterfaceObject>>,
-    lhs_hdr: usize,
-    lhs_pay: usize,
-    rhs_hdr: usize,
-    rhs_pay: usize,
-    out: *mut Value,
-) {
-    let w = unsafe { &mut *worker };
-    let lhs = value_from_parts(lhs_hdr, lhs_pay);
-    let rhs = value_from_parts(rhs_hdr, rhs_pay);
-    let mut active = Vec::new();
-    let res = match unsafe {
-        compare_structural_depth(w, compare_iface, lhs, rhs, &mut active, false, 0)
-    } {
-        Some(ord) => ordering_to_baml_value(w, ordering_enum, ord),
-        None => Value::NULL,
-    };
-    if !out.is_null() {
-        unsafe { *out = res };
+        _ => Ok(StdOrdering::Equal),
     }
 }
 
 #[inline]
-fn push_framed_hash_bytes(buf: &mut Vec<u8>, tag_byte: u8, bytes: &[u8]) {
+pub(crate) fn push_framed_hash_bytes(buf: &mut Vec<u8>, tag_byte: u8, bytes: &[u8]) {
     buf.push(tag_byte);
     buf.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
     buf.extend_from_slice(bytes);
 }
 
-unsafe fn flush_hash_bytes(
-    w: &mut OSWorker,
-    r_state: usize,
-    hasher_iface: Option<ThinPtr<InterfaceObject>>,
-    buf: &mut Vec<u8>,
-) -> bool {
-    if buf.is_empty() {
-        return true;
+/// Returns `true` iff `val` is a `RustInstanceObject` of `baml.hash.DefaultHasher`.
+#[inline]
+pub(crate) unsafe fn is_default_hasher(w: &OSWorker, val: Value) -> bool {
+    let Some(cls) = w.runtime().well_known_class(WellKnownClass::DefaultHasher) else {
+        return false;
+    };
+    if unsafe { value_layout(val) } != Some(ObjectLayout::RustInstance) {
+        return false;
     }
-    let bytes_val = w.alloc_bytes_val(buf);
-    buf.clear();
-    let cur_state = w.get_root(r_state);
-    let _ = unsafe { virtual_call(w, cur_state, hasher_iface, 0, &[bytes_val]) };
-    !w.has_exception()
+    let Some(obj) = val.as_ptr() else {
+        return false;
+    };
+    let inst = unsafe { obj.cast::<RustInstanceObject>().as_ref() };
+    *inst.class() == cls
 }
 
-unsafe fn new_default_hasher_via_class(w: &mut OSWorker) -> Value {
+pub(crate) unsafe fn new_default_hasher_via_class(w: &mut OSWorker) -> Value {
     let Some(cls) = w.runtime().well_known_class(WellKnownClass::DefaultHasher) else {
         return Value::NULL;
     };
@@ -7875,7 +7551,30 @@ unsafe fn new_default_hasher_via_class(w: &mut OSWorker) -> Value {
     Value::NULL
 }
 
-unsafe fn finish_default_hasher_via_class(w: &mut OSWorker, hasher: Value) -> Value {
+pub(crate) unsafe fn write_default_hasher_via_class(
+    w: &mut OSWorker,
+    hasher: Value,
+    bytes_val: Value,
+) {
+    let Some(cls) = w.runtime().well_known_class(WellKnownClass::DefaultHasher) else {
+        return;
+    };
+    let cls_ref = unsafe { cls.as_ref() };
+    let methods = unsafe { cls_ref.methods().as_slice_unchecked() };
+    for (mname, func) in methods {
+        if &**mname == "_write" {
+            let fn_ptr = unsafe { func.as_ref().entry.as_ptr().as_ptr().cast_const() };
+            let write_fn: unsafe extern "C" fn(*mut OSWorker, *const Value, *mut Value) =
+                unsafe { std::mem::transmute(fn_ptr) };
+            let argv = [hasher, bytes_val];
+            let mut out = Value::NULL;
+            unsafe { write_fn(w, argv.as_ptr(), &raw mut out) };
+            return;
+        }
+    }
+}
+
+pub(crate) unsafe fn finish_default_hasher_via_class(w: &mut OSWorker, hasher: Value) -> Value {
     let Some(cls) = w.runtime().well_known_class(WellKnownClass::DefaultHasher) else {
         return Value::int(0);
     };
@@ -7895,21 +7594,56 @@ unsafe fn finish_default_hasher_via_class(w: &mut OSWorker, hasher: Value) -> Va
     Value::int(0)
 }
 
-#[allow(clippy::too_many_arguments)]
-unsafe fn hash_structural_depth(
+/// Fast-path structural hashing when `state` is `baml.hash.DefaultHasher` and no
+/// nested values override `baml.Hash.hash`; bails with [`NeedsResumable`] otherwise.
+pub(crate) unsafe fn hash_structural_fast(
     w: &mut OSWorker,
-    hasher_iface: Option<ThinPtr<InterfaceObject>>,
     hash_iface: Option<ThinPtr<InterfaceObject>>,
     val: Value,
-    r_state: usize,
+    state: Value,
+) -> Result<(), NeedsResumable> {
+    if !unsafe { is_default_hasher(w, state) } {
+        return Err(NeedsResumable);
+    }
+    let mark = w.root_mark();
+    let r_state = w.push_root(state);
+    let mut buf = Vec::with_capacity(64);
+    let mut active = Vec::new();
+    let res =
+        unsafe { hash_structural_depth_fast(w, hash_iface, val, &mut buf, &mut active, false, 0) };
+    match res {
+        Ok(true) => {
+            if !buf.is_empty() {
+                let bytes_val = w.alloc_bytes_val(&buf);
+                let cur_state = w.get_root(r_state);
+                unsafe { write_default_hasher_via_class(w, cur_state, bytes_val) };
+            }
+            w.pop_roots_to(mark);
+            Ok(())
+        }
+        Ok(false) => {
+            w.pop_roots_to(mark);
+            Ok(())
+        }
+        Err(NeedsResumable) => {
+            w.pop_roots_to(mark);
+            Err(NeedsResumable)
+        }
+    }
+}
+
+pub(crate) unsafe fn hash_structural_depth_fast(
+    w: &mut OSWorker,
+    hash_iface: Option<ThinPtr<InterfaceObject>>,
+    val: Value,
     buf: &mut Vec<u8>,
     active: &mut Vec<usize>,
     allow_custom: bool,
     depth: usize,
-) -> bool {
+) -> Result<bool, NeedsResumable> {
     if depth >= MAX_RECURSION_DEPTH {
         w.throw_panic(RtPanic::UserPanic("Cannot hash a cyclic value"));
-        return false;
+        return Ok(false);
     }
 
     let layout = unsafe { value_layout(val) };
@@ -7933,7 +7667,7 @@ unsafe fn hash_structural_depth(
                 .any(|&r| value_raw_payload(w.get_root(r)) == p)
         {
             w.throw_panic(RtPanic::UserPanic("Cannot hash a cyclic value"));
-            return false;
+            return Ok(false);
         }
         let rv = w.push_root(val);
         active.push(rv);
@@ -7942,59 +7676,40 @@ unsafe fn hash_structural_depth(
         None
     };
 
-    let finish_scope = |w: &mut OSWorker, active: &mut Vec<usize>, ok: bool| -> bool {
-        if r_val.is_some() {
-            active.pop();
-        }
-        w.pop_roots_to(mark);
-        ok
-    };
+    let finish_scope =
+        |w: &mut OSWorker, active: &mut Vec<usize>, res: Result<bool, NeedsResumable>| {
+            if r_val.is_some() {
+                active.pop();
+            }
+            w.pop_roots_to(mark);
+            res
+        };
 
     if layout == Some(ObjectLayout::Cell) {
         let ptr = value_as_raw_ptr(val).cast::<CellObject>();
         let inner = unsafe { (*ptr).value.get_relaxed() };
-        let ok = unsafe {
-            hash_structural_depth(
-                w,
-                hasher_iface,
-                hash_iface,
-                inner,
-                r_state,
-                buf,
-                active,
-                allow_custom,
-                depth + 1,
-            )
+        let res = unsafe {
+            hash_structural_depth_fast(w, hash_iface, inner, buf, active, allow_custom, depth + 1)
         };
-        return finish_scope(w, active, ok);
+        return finish_scope(w, active, res);
     }
 
-    // Honor custom `baml.Hash.hash` overrides on nested values.
-    if allow_custom
-        && let Some(fn_ptr) = unsafe { resolve_custom_interface_method(w, val, hash_iface, 0) }
-    {
-        let r_val_call = r_val.unwrap_or_else(|| w.push_root(val));
-        if !unsafe { flush_hash_bytes(w, r_state, hasher_iface, buf) } {
-            return finish_scope(w, active, false);
-        }
-        let cur_val = w.get_root(r_val_call);
-        let cur_state = w.get_root(r_state);
-        let _ = unsafe { invoke_trampoline_rooted(w, fn_ptr, &[cur_val, cur_state]) };
-        return finish_scope(w, active, !w.has_exception());
+    if allow_custom && unsafe { resolve_custom_interface_method(w, val, hash_iface, 0).is_some() } {
+        return finish_scope(w, active, Err(NeedsResumable));
     }
 
     if val.is_null() {
         buf.push(0);
-        return finish_scope(w, active, true);
+        return finish_scope(w, active, Ok(true));
     }
     if let Some(i) = val.as_int() {
         push_framed_hash_bytes(buf, 1, &i.to_le_bytes());
-        return finish_scope(w, active, true);
+        return finish_scope(w, active, Ok(true));
     }
     if let Some(b) = val.as_boolean() {
         buf.push(2);
         buf.push(u8::from(b));
-        return finish_scope(w, active, true);
+        return finish_scope(w, active, Ok(true));
     }
     if let Some(f) = val.as_float() {
         let bits = if f.is_nan() {
@@ -8005,28 +7720,28 @@ unsafe fn hash_structural_depth(
             f.to_bits()
         };
         push_framed_hash_bytes(buf, 3, &bits.to_le_bytes());
-        return finish_scope(w, active, true);
+        return finish_scope(w, active, Ok(true));
     }
     if val.is_omitted() {
         w.throw_panic(RtPanic::UserPanic("Cannot hash an omitted argument"));
-        return finish_scope(w, active, false);
+        return finish_scope(w, active, Ok(false));
     }
 
     match layout {
         Some(ObjectLayout::BigInt) => {
             let bi = unsafe { bigint_to_num(val) };
             push_framed_hash_bytes(buf, 4, &bi.to_signed_bytes_le());
-            finish_scope(w, active, true)
+            finish_scope(w, active, Ok(true))
         }
         Some(ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice) => {
             let bytes = unsafe { read_string_bytes(val) }.unwrap_or(&[]);
             push_framed_hash_bytes(buf, 5, bytes);
-            finish_scope(w, active, true)
+            finish_scope(w, active, Ok(true))
         }
         Some(ObjectLayout::Bytes) => {
             let bytes = copy_atomic_bytes(unsafe { read_bytes_slice(val) }.unwrap_or(&[]));
             push_framed_hash_bytes(buf, 6, &bytes);
-            finish_scope(w, active, true)
+            finish_scope(w, active, Ok(true))
         }
         Some(ObjectLayout::Array) => {
             let rv = r_val.expect("array is rooted");
@@ -8042,28 +7757,18 @@ unsafe fn hash_structural_depth(
                 }
                 let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
                 let elem = unsafe { (*data.add(i)).get_relaxed() };
-                if !unsafe {
-                    hash_structural_depth(
-                        w,
-                        hasher_iface,
-                        hash_iface,
-                        elem,
-                        r_state,
-                        buf,
-                        active,
-                        true,
-                        depth + 1,
-                    )
+                match unsafe {
+                    hash_structural_depth_fast(w, hash_iface, elem, buf, active, true, depth + 1)
                 } {
-                    return finish_scope(w, active, false);
+                    Ok(true) => {}
+                    other => return finish_scope(w, active, other),
                 }
                 i += 1;
             }
-            finish_scope(w, active, true)
+            finish_scope(w, active, Ok(true))
         }
         Some(ObjectLayout::Map) => {
             let rv = r_val.expect("map is rooted");
-            // Snapshot live `(key, value)` pairs into roots so GC during entry hashing is safe.
             let mut entry_roots: Vec<(usize, usize)> = Vec::new();
             let cur_map = value_as_raw_ptr(w.get_root(rv)).cast::<MapObject>();
             let (entries_ptr, _) = unsafe { snapshot_map_backing(cur_map) };
@@ -8090,59 +7795,66 @@ unsafe fn hash_structural_depth(
                 }
             }
 
-            // Order-independent hashing: hash each `(key, value)` into its own fresh
-            // `baml.hash.DefaultHasher`, sort the resulting 64-bit hashes, and frame them.
             let mut entry_hashes: Vec<u64> = Vec::with_capacity(entry_roots.len());
             for (rk, rv_item) in entry_roots {
                 let entry_mark = w.root_mark();
                 let entry_hasher = unsafe { new_default_hasher_via_class(w) };
                 if w.has_exception() || entry_hasher.is_null() {
                     w.pop_roots_to(entry_mark);
-                    return finish_scope(w, active, false);
+                    return finish_scope(w, active, Ok(false));
                 }
                 let r_entry = w.push_root(entry_hasher);
                 let mut entry_buf = Vec::new();
 
                 let k_val = w.get_root(rk);
-                let ok_k = unsafe {
-                    hash_structural_depth(
+                match unsafe {
+                    hash_structural_depth_fast(
                         w,
-                        hasher_iface,
                         hash_iface,
                         k_val,
-                        r_entry,
                         &mut entry_buf,
                         active,
                         true,
                         depth + 1,
                     )
-                };
-                if !ok_k {
-                    w.pop_roots_to(entry_mark);
-                    return finish_scope(w, active, false);
+                } {
+                    Ok(true) => {}
+                    other => {
+                        w.pop_roots_to(entry_mark);
+                        return finish_scope(w, active, other);
+                    }
                 }
                 let v_val = w.get_root(rv_item);
-                let ok_v = unsafe {
-                    hash_structural_depth(
+                match unsafe {
+                    hash_structural_depth_fast(
                         w,
-                        hasher_iface,
                         hash_iface,
                         v_val,
-                        r_entry,
                         &mut entry_buf,
                         active,
                         true,
                         depth + 1,
                     )
-                };
-                if !ok_v || !unsafe { flush_hash_bytes(w, r_entry, hasher_iface, &mut entry_buf) } {
-                    w.pop_roots_to(entry_mark);
-                    return finish_scope(w, active, false);
+                } {
+                    Ok(true) => {}
+                    other => {
+                        w.pop_roots_to(entry_mark);
+                        return finish_scope(w, active, other);
+                    }
                 }
-                let h_val = unsafe { virtual_call(w, w.get_root(r_entry), hasher_iface, 1, &[]) };
+                if !entry_buf.is_empty() {
+                    let bytes_val = w.alloc_bytes_val(&entry_buf);
+                    let cur_entry = w.get_root(r_entry);
+                    unsafe { write_default_hasher_via_class(w, cur_entry, bytes_val) };
+                    if w.has_exception() {
+                        w.pop_roots_to(entry_mark);
+                        return finish_scope(w, active, Ok(false));
+                    }
+                }
+                let h_val = unsafe { finish_default_hasher_via_class(w, w.get_root(r_entry)) };
                 if w.has_exception() {
                     w.pop_roots_to(entry_mark);
-                    return finish_scope(w, active, false);
+                    return finish_scope(w, active, Ok(false));
                 }
                 let h = h_val.as_int().unwrap_or(0).cast_unsigned();
                 entry_hashes.push(h);
@@ -8155,7 +7867,7 @@ unsafe fn hash_structural_depth(
                 map_bytes.extend_from_slice(&h.to_le_bytes());
             }
             push_framed_hash_bytes(buf, 8, &map_bytes);
-            finish_scope(w, active, true)
+            finish_scope(w, active, Ok(true))
         }
         Some(ObjectLayout::Instance) => {
             let rv = r_val.expect("instance is rooted");
@@ -8176,23 +7888,22 @@ unsafe fn hash_structural_depth(
                 let cur_raw = value_as_raw_ptr(w.get_root(rv));
                 let field_val =
                     unsafe { (*instance_slots_ptr(cur_raw).add(type_args + i)).get_relaxed() };
-                if !unsafe {
-                    hash_structural_depth(
+                match unsafe {
+                    hash_structural_depth_fast(
                         w,
-                        hasher_iface,
                         hash_iface,
                         field_val,
-                        r_state,
                         buf,
                         active,
                         true,
                         depth + 1,
                     )
                 } {
-                    return finish_scope(w, active, false);
+                    Ok(true) => {}
+                    other => return finish_scope(w, active, other),
                 }
             }
-            finish_scope(w, active, true)
+            finish_scope(w, active, Ok(true))
         }
         Some(ObjectLayout::EnumVariant) => {
             let ev = value_as_raw_ptr(val).cast::<EnumVariantObject>();
@@ -8200,7 +7911,7 @@ unsafe fn hash_structural_depth(
             let index = u64::from(unsafe { (*ev).index });
             push_framed_hash_bytes(buf, 10, &type_tag.to_le_bytes());
             buf.extend_from_slice(&index.to_le_bytes());
-            finish_scope(w, active, true)
+            finish_scope(w, active, Ok(true))
         }
         Some(ObjectLayout::Tuple) => {
             let rv = r_val.expect("tuple is rooted");
@@ -8213,75 +7924,27 @@ unsafe fn hash_structural_depth(
             for i in 0..len {
                 let cur_raw = value_as_raw_ptr(w.get_root(rv));
                 let elem = unsafe { (*tuple_data_ptr(cur_raw).add(i)).value };
-                if !unsafe {
-                    hash_structural_depth(
-                        w,
-                        hasher_iface,
-                        hash_iface,
-                        elem,
-                        r_state,
-                        buf,
-                        active,
-                        true,
-                        depth + 1,
-                    )
+                match unsafe {
+                    hash_structural_depth_fast(w, hash_iface, elem, buf, active, true, depth + 1)
                 } {
-                    return finish_scope(w, active, false);
+                    Ok(true) => {}
+                    other => return finish_scope(w, active, other),
                 }
             }
-            finish_scope(w, active, true)
+            finish_scope(w, active, Ok(true))
         }
         _ => {
             w.throw_panic(RtPanic::UserPanic(
                 "Value does not support structural hashing",
             ));
-            finish_scope(w, active, false)
+            finish_scope(w, active, Ok(false))
         }
     }
 }
 
-/// Structural default hashing (`baml._hash_structural_default`), feeding framed
-/// structural bytes into `state: baml.hash.Hasher`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_hash_structural_default(
-    worker: *mut OSWorker,
-    hasher_iface: Option<ThinPtr<InterfaceObject>>,
-    hash_iface: Option<ThinPtr<InterfaceObject>>,
-    val_hdr: usize,
-    val_pay: usize,
-    state_hdr: usize,
-    state_pay: usize,
-) {
-    let w = unsafe { &mut *worker };
-    let val = value_from_parts(val_hdr, val_pay);
-    let state = value_from_parts(state_hdr, state_pay);
-
-    let mark = w.root_mark();
-    let r_state = w.push_root(state);
-    let mut buf = Vec::with_capacity(64);
-    let mut active = Vec::new();
-
-    if unsafe {
-        hash_structural_depth(
-            w,
-            hasher_iface,
-            hash_iface,
-            val,
-            r_state,
-            &mut buf,
-            &mut active,
-            false,
-            0,
-        )
-    } {
-        let _ = unsafe { flush_hash_bytes(w, r_state, hasher_iface, &mut buf) };
-    }
-    w.pop_roots_to(mark);
-}
-
 /// Resolves the first [`ImplRuleObject`] in `iface` whose `for_ty_pattern` matches
 /// `lhs` AND whose single `interface_args[0]` matches `rhs`.
-unsafe fn resolve_binary_op_rule(
+pub(crate) unsafe fn resolve_binary_op_rule(
     w: &mut OSWorker,
     lhs: Value,
     rhs: Value,
@@ -8379,32 +8042,28 @@ fn eval_bigint_binary_op(w: &mut OSWorker, op_tag: i64, a: BigInt, b: BigInt) ->
     alloc_num_bigint(w, &res)
 }
 
-/// Open-world double-dispatch binary operator (`baml.ops.__dispatch_binary`).
-///
-/// `op_tag`: `0=Add, 1=Subtract, 2=Multiply, 3=Divide, 4=Remainder,
-///            5=BitAnd, 6=BitOr, 7=BitXor, 8=ShiftLeft, 9=ShiftRight`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_dispatch_binary_op(
-    worker: *mut OSWorker,
+/// Result of [`dispatch_binary_op_fast`]: either a completed primitive result (or thrown
+/// exception) or a single-step `HOOK_STEP_TAIL_CALL` target for interface double-dispatch.
+pub(crate) enum DispatchBinaryFast {
+    Done(Value),
+    TailCall {
+        fn_ptr: *const c_void,
+        lhs: Value,
+        rhs: Value,
+    },
+}
+
+/// Open-world double-dispatch binary operator (`baml.ops.__dispatch_binary`),
+/// returning either a completed primitive value or a tail-call target.
+pub(crate) unsafe fn dispatch_binary_op_fast(
+    w: &mut OSWorker,
     op_ifaces: *const Option<ThinPtr<InterfaceObject>>,
     op_tag: i64,
-    lhs_hdr: usize,
-    lhs_pay: usize,
-    rhs_hdr: usize,
-    rhs_pay: usize,
-    out: *mut Value,
-) {
-    let w = unsafe { &mut *worker };
-    let lhs = unwrap_cells(value_from_parts(lhs_hdr, lhs_pay))
-        .unwrap_or_else(|| value_from_parts(lhs_hdr, lhs_pay));
-    let rhs = unwrap_cells(value_from_parts(rhs_hdr, rhs_pay))
-        .unwrap_or_else(|| value_from_parts(rhs_hdr, rhs_pay));
-
-    let write_res = |val: Value| {
-        if !out.is_null() {
-            unsafe { *out = val };
-        }
-    };
+    lhs: Value,
+    rhs: Value,
+) -> DispatchBinaryFast {
+    let lhs = unwrap_cells(lhs).unwrap_or(lhs);
+    let rhs = unwrap_cells(rhs).unwrap_or(rhs);
 
     // Path 1: Built-in primitive pairs (`int`, `float`, `bigint`, `string`).
     if (0..=9).contains(&op_tag) {
@@ -8418,8 +8077,7 @@ pub unsafe extern "C" fn baml_rt_dispatch_binary_op(
                         w.throw_panic(RtPanic::DivisionByZero {
                             dividend: Value::int(a),
                         });
-                        write_res(Value::NULL);
-                        return;
+                        return DispatchBinaryFast::Done(Value::NULL);
                     }
                     Value::int(a.wrapping_div(b))
                 }
@@ -8428,8 +8086,7 @@ pub unsafe extern "C" fn baml_rt_dispatch_binary_op(
                         w.throw_panic(RtPanic::DivisionByZero {
                             dividend: Value::int(a),
                         });
-                        write_res(Value::NULL);
-                        return;
+                        return DispatchBinaryFast::Done(Value::NULL);
                     }
                     Value::int(a.wrapping_rem(b))
                 }
@@ -8441,8 +8098,7 @@ pub unsafe extern "C" fn baml_rt_dispatch_binary_op(
                         w.throw_panic(RtPanic::NegativeBitShift(&format!(
                             "negative shift count: {b}"
                         )));
-                        write_res(Value::NULL);
-                        return;
+                        return DispatchBinaryFast::Done(Value::NULL);
                     }
                     if b >= 64 {
                         Value::int(0)
@@ -8456,8 +8112,7 @@ pub unsafe extern "C" fn baml_rt_dispatch_binary_op(
                         w.throw_panic(RtPanic::NegativeBitShift(&format!(
                             "negative shift count: {b}"
                         )));
-                        write_res(Value::NULL);
-                        return;
+                        return DispatchBinaryFast::Done(Value::NULL);
                     }
                     if b >= 64 {
                         Value::int(if a < 0 { -1 } else { 0 })
@@ -8468,8 +8123,7 @@ pub unsafe extern "C" fn baml_rt_dispatch_binary_op(
                 }
                 _ => unreachable!(),
             };
-            write_res(val);
-            return;
+            return DispatchBinaryFast::Done(val);
         }
         let l_is_float = lhs.as_float().is_some();
         let r_is_float = rhs.as_float().is_some();
@@ -8486,8 +8140,7 @@ pub unsafe extern "C" fn baml_rt_dispatch_binary_op(
                 4 => a % b,
                 _ => unreachable!(),
             };
-            write_res(Value::float(res));
-            return;
+            return DispatchBinaryFast::Done(Value::float(res));
         }
         let ll = unsafe { value_layout(lhs) };
         let rl = unsafe { value_layout(rhs) };
@@ -8504,9 +8157,7 @@ pub unsafe extern "C" fn baml_rt_dispatch_binary_op(
             } else {
                 unsafe { bigint_to_num(rhs) }
             };
-            let val = eval_bigint_binary_op(w, op_tag, a, b);
-            write_res(val);
-            return;
+            return DispatchBinaryFast::Done(eval_bigint_binary_op(w, op_tag, a, b));
         }
         if op_tag == 0
             && matches!(
@@ -8518,13 +8169,11 @@ pub unsafe extern "C" fn baml_rt_dispatch_binary_op(
                 Some(ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice)
             )
         {
-            let val = unsafe { string_concat(w, lhs, rhs) };
-            write_res(val);
-            return;
+            return DispatchBinaryFast::Done(unsafe { string_concat(w, lhs, rhs) });
         }
     }
 
-    // Path 2: Interface impl resolution for classes/enums/custom types.
+    // Path 2: Interface impl resolution for classes/enums/custom types -> single-step tail call.
     if (0..=9).contains(&op_tag) && !op_ifaces.is_null() {
         #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
         let iface_opt = unsafe { *op_ifaces.add(op_tag as usize) };
@@ -8546,9 +8195,11 @@ pub unsafe extern "C" fn baml_rt_dispatch_binary_op(
                         .map(|f| unsafe { f.as_ref().entry.as_ptr().as_ptr().cast_const() })
                 });
             if let Some(p) = fn_ptr {
-                let res = unsafe { invoke_trampoline_rooted(w, p.cast::<c_void>(), &[lhs, rhs]) };
-                write_res(res);
-                return;
+                return DispatchBinaryFast::TailCall {
+                    fn_ptr: p.cast::<c_void>(),
+                    lhs,
+                    rhs,
+                };
             }
         }
     }
@@ -8556,5 +8207,5 @@ pub unsafe extern "C" fn baml_rt_dispatch_binary_op(
     w.throw_panic(RtPanic::UserPanic(&format!(
         "UnresolvedVirtualCall: baml.ops.__dispatch_binary(op_tag={op_tag})"
     )));
-    write_res(Value::NULL);
+    DispatchBinaryFast::Done(Value::NULL)
 }

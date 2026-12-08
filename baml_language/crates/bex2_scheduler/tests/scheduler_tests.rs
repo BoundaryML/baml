@@ -1247,3 +1247,48 @@ fn nb50_sysmon_poller_claim_wakes_idle_worker_zero_latency() {
 
     sched.detach();
 }
+
+/// `NB-93`/`NB-94`: Attempting to park (`return_to_scheduler`) while
+/// `worker.ext.rust_depth != 0` immediately aborts via `baml_rt_park_invalid_state`.
+#[test]
+fn nb93_park_with_nonzero_rust_depth_hard_traps() {
+    if std::env::var_os("BAML_NB93_TRAP_CHILD").is_some() {
+        unsafe extern "C" fn park_with_rust_depth(
+            worker: *mut OSWorker,
+            _args: *const Value,
+            _argc: usize,
+            _out: *mut Value,
+        ) -> *mut OSWorker {
+            unsafe { (&mut *worker).ext.rust_depth = 1 };
+            unsafe { task_yield(worker) }
+        }
+
+        let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
+        let mut worker = OSWorker::new(Arc::clone(&rt));
+        let sched = Scheduler::with_worker_count(Arc::clone(&rt), 1);
+        let _ =
+            unsafe { sched.run_rust_root_task(&mut worker, park_with_rust_depth, ptr::null(), 0) };
+        unreachable!("parking with rust_depth=1 must abort");
+    }
+
+    let exe = std::env::current_exe().expect("current test binary");
+    let out = std::process::Command::new(exe)
+        .env("BAML_NB93_TRAP_CHILD", "1")
+        .args([
+            "--exact",
+            "nb93_park_with_nonzero_rust_depth_hard_traps",
+            "--nocapture",
+        ])
+        .output()
+        .expect("spawn child test");
+    assert!(
+        !out.status.success(),
+        "child must abort when parking with rust_depth=1"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("FATAL(bex2_scheduler): invalid park state")
+            && stderr.contains("rust_depth=1"),
+        "expected baml_rt_park_invalid_state abort message, got:\n{stderr}"
+    );
+}

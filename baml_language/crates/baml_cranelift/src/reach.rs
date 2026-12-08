@@ -200,6 +200,7 @@ pub(crate) struct OpsTypes {
     pub hasher_iface: Option<TypeDefId>,
     pub default_hasher_class: Option<TypeDefId>,
     pub default_hasher_new: Option<FuncId>,
+    pub default_hasher_write: Option<FuncId>,
     pub default_hasher_finish: Option<FuncId>,
     /// `[Add, Subtract, Multiply, Divide, Remainder, BitAnd, BitOr, BitXor, ShiftLeft, ShiftRight]`.
     pub binary_op_ifaces: [Option<TypeDefId>; 10],
@@ -1050,6 +1051,7 @@ fn discover_ops_types(program: &LinkedMirProgram, well_known: &WellKnownTypes) -
                 {
                     match name.as_str() {
                         "new" => found.default_hasher_new = Some(fid),
+                        "_write" => found.default_hasher_write = Some(fid),
                         "_finish" => found.default_hasher_finish = Some(fid),
                         _ => {}
                     }
@@ -1980,6 +1982,9 @@ impl<'a> ReachState<'a> {
                     if let Some(fid) = self.ops_types.default_hasher_new {
                         self.enqueue_func(fid);
                     }
+                    if let Some(fid) = self.ops_types.default_hasher_write {
+                        self.enqueue_func(fid);
+                    }
                     if let Some(fid) = self.ops_types.default_hasher_finish {
                         self.enqueue_func(fid);
                     }
@@ -2355,6 +2360,10 @@ impl<'a> ReachState<'a> {
             default_hasher_new: self
                 .ops_types
                 .default_hasher_new
+                .filter(|f| self.bep092_rust_fns.contains(f)),
+            default_hasher_write: self
+                .ops_types
+                .default_hasher_write
                 .filter(|f| self.bep092_rust_fns.contains(f)),
             default_hasher_finish: self
                 .ops_types

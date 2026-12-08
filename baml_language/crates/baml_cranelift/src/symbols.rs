@@ -63,6 +63,7 @@ pub(crate) struct RuntimeFuncs {
     pub alloc_bound_method: RuntimeCallSpec,
     pub safepoint_or_overflow: RuntimeCallSpec,
     pub safepoint_poll: RuntimeCallSpec,
+    pub driver_resume: RuntimeCallSpec,
 
     pub string_concat: RuntimeCallSpec,
     pub string_len: RuntimeCallSpec,
@@ -352,6 +353,12 @@ impl RuntimeFuncs {
             )?,
             safepoint_or_overflow: decl("baml_rt_safepoint_or_overflow", &[p], Some(i8_t), true)?,
             safepoint_poll: decl("baml_rt_safepoint_poll", &[p], Some(i8_t), true)?,
+            driver_resume: decl(
+                "baml_rt_driver_resume",
+                &[p, p, p, p, p, p, p, p],
+                Some(i8_t),
+                true,
+            )?,
 
             string_concat: decl("baml_rt_string_concat", &[p, p, p, p, p, p], None, true)?,
             string_len: decl("baml_rt_string_len", &[p, p], Some(p), false)?,
@@ -362,11 +369,16 @@ impl RuntimeFuncs {
             string_cmp: decl("baml_rt_string_cmp", &[p, p, p, p], Some(p), false)?,
             string_to_utf8: decl("baml_rt_string_to_utf8", &[p, p, p, p], None, true)?,
             string_from_utf8: decl("baml_rt_string_from_utf8", &[p, p, p, p], None, true)?,
-            value_to_string: decl("baml_rt_value_to_string", &[p, p, p, p], None, true)?,
-            value_to_string_default: decl(
-                "baml_rt_value_to_string_default",
+            value_to_string: decl(
+                "baml_rt_value_to_string_start",
                 &[p, p, p, p],
-                None,
+                Some(i8_t),
+                true,
+            )?,
+            value_to_string_default: decl(
+                "baml_rt_value_to_string_default_start",
+                &[p, p, p, p],
+                Some(i8_t),
                 true,
             )?,
             stack_trace_to_string: decl(
@@ -376,9 +388,9 @@ impl RuntimeFuncs {
                 true,
             )?,
             error_context_to_string: decl(
-                "baml_rt_error_context_to_string",
+                "baml_rt_error_context_to_string_start",
                 &[p, p, p, p],
-                None,
+                Some(i8_t),
                 true,
             )?,
 
@@ -401,7 +413,12 @@ impl RuntimeFuncs {
             array_pop: decl("baml_rt_array_pop", &[p, p, p, p], None, true)?,
             array_clear: decl("baml_rt_array_clear", &[p, p, p], None, true)?,
             array_slice: decl("baml_rt_array_slice", &[p, p, p, p, p, p], None, true)?,
-            array_join: decl("baml_rt_array_join", &[p, p, p, p, p, p], None, true)?,
+            array_join: decl(
+                "baml_rt_array_join_start",
+                &[p, p, p, p, p, p],
+                Some(i8_t),
+                true,
+            )?,
             array_reverse: decl("baml_rt_array_reverse", &[p, p, p, p], None, true)?,
             array_concat: decl("baml_rt_array_concat", &[p, p, p, p, p, p], None, true)?,
             array_filled: decl("baml_rt_array_filled", &[p, p, p, p, p], None, true)?,
@@ -412,38 +429,68 @@ impl RuntimeFuncs {
             array_insert: decl("baml_rt_array_insert", &[p, p, p, p, p, p], Some(p), true)?,
             array_splice: decl("baml_rt_array_splice", &[p, p, p, p, p, p, p], None, true)?,
 
-            map_has: decl("baml_rt_map_has", &[p, p, p, p, p], Some(i8_t), true)?,
-            map_get_or_null: decl("baml_rt_map_get_or_null", &[p, p, p, p, p, p], None, true)?,
-            map_get: decl("baml_rt_map_get", &[p, p, p, p, p, p], None, true)?,
-            map_set: decl("baml_rt_map_set", &[p, p, p, p, p, p, p], None, true)?,
-            map_remove: decl("baml_rt_map_remove", &[p, p, p, p, p, p], None, true)?,
+            map_has: decl(
+                "baml_rt_map_has_start",
+                &[p, p, p, p, p, p],
+                Some(i8_t),
+                true,
+            )?,
+            map_get_or_null: decl(
+                "baml_rt_map_get_or_null_start",
+                &[p, p, p, p, p, p],
+                Some(i8_t),
+                true,
+            )?,
+            map_get: decl(
+                "baml_rt_map_get_start",
+                &[p, p, p, p, p, p],
+                Some(i8_t),
+                true,
+            )?,
+            map_set: decl(
+                "baml_rt_map_set_start",
+                &[p, p, p, p, p, p, p, p],
+                Some(i8_t),
+                true,
+            )?,
+            map_remove: decl(
+                "baml_rt_map_remove_start",
+                &[p, p, p, p, p, p],
+                Some(i8_t),
+                true,
+            )?,
             map_clear: decl("baml_rt_map_clear", &[p, p, p], None, true)?,
             map_entries: decl("baml_rt_map_entries", &[p, p, p, p], None, true)?,
             map_entry_at: decl("baml_rt_map_entry_at", &[p, p, p, p, p], None, true)?,
             map_get_or_insert: decl(
-                "baml_rt_map_get_or_insert",
+                "baml_rt_map_get_or_insert_start",
                 &[p, p, p, p, p, p, p, p],
-                None,
+                Some(i8_t),
                 true,
             )?,
 
-            value_eq: decl("baml_rt_value_eq", &[p, p, p, p, p], Some(i8_t), true)?,
+            value_eq: decl(
+                "baml_rt_value_eq_start",
+                &[p, p, p, p, p, p],
+                Some(i8_t),
+                true,
+            )?,
             compare_structural_default: decl(
-                "baml_rt_compare_structural_default",
+                "baml_rt_compare_structural_default_start",
                 &[p, p, p, p, p, p, p, p],
-                None,
+                Some(i8_t),
                 true,
             )?,
             hash_structural_default: decl(
-                "baml_rt_hash_structural_default",
-                &[p, p, p, p, p, p, p],
-                None,
+                "baml_rt_hash_structural_default_start",
+                &[p, p, p, p, p, p, p, p],
+                Some(i8_t),
                 true,
             )?,
             dispatch_binary_op: decl(
-                "baml_rt_dispatch_binary_op",
+                "baml_rt_dispatch_binary_op_start",
                 &[p, p, p, p, p, p, p, p],
-                None,
+                Some(i8_t),
                 true,
             )?,
             deep_copy: decl("baml_rt_deep_copy", &[p, p, p, p], None, true)?,
@@ -479,22 +526,32 @@ impl RuntimeFuncs {
             trap: decl("baml_rt_trap", &[p, i8_t, p, p], None, true)?,
             unimplemented_native_stdlib,
 
-            eprintln: decl("baml_rt_eprintln", &[p, p, p], None, true)?,
+            eprintln: decl("baml_rt_eprintln_start", &[p, p, p, p], Some(i8_t), true)?,
 
             fmod: decl("baml_rt_fmod", &[f64_t, f64_t], Some(f64_t), false)?,
 
-            json_parse: decl("baml_rt_json_parse", &[p, p, p, p, p], None, true)?,
-            json_parse_structural: decl(
-                "baml_rt_json_parse_structural",
+            json_parse: decl(
+                "baml_rt_json_parse_start",
                 &[p, p, p, p, p],
-                None,
+                Some(i8_t),
                 true,
             )?,
-            json_stringify: decl("baml_rt_json_stringify", &[p, p, p, p, p], None, true)?,
-            json_stringify_structural: decl(
-                "baml_rt_json_stringify_structural",
+            json_parse_structural: decl(
+                "baml_rt_json_parse_structural_start",
                 &[p, p, p, p, p],
-                None,
+                Some(i8_t),
+                true,
+            )?,
+            json_stringify: decl(
+                "baml_rt_json_stringify_start",
+                &[p, p, p, p, p],
+                Some(i8_t),
+                true,
+            )?,
+            json_stringify_structural: decl(
+                "baml_rt_json_stringify_structural_start",
+                &[p, p, p, p, p],
+                Some(i8_t),
                 true,
             )?,
 
@@ -581,6 +638,7 @@ impl RuntimeFuncs {
             &self.alloc_bound_method,
             &self.safepoint_or_overflow,
             &self.safepoint_poll,
+            &self.driver_resume,
             &self.string_concat,
             &self.string_len,
             &self.string_byte_len,
@@ -850,27 +908,6 @@ pub(crate) fn trampoline_sig(c_conv: CallConv) -> Signature {
     sig
 }
 
-/// C-ABI signature for `FromJsonFn`, `ToJsonFn`, and `ToStringFn`:
-/// `(mutator: *mut c_void, val_hdr: usize, val_pay: usize, out: *mut Value)`.
-pub(crate) fn unary_hook_sig(c_conv: CallConv) -> Signature {
-    let mut sig = Signature::new(c_conv);
-    sig.params.push(AbiParam::new(types::I64));
-    sig.params.push(AbiParam::new(types::I64));
-    sig.params.push(AbiParam::new(types::I64));
-    sig.params.push(AbiParam::new(types::I64));
-    sig
-}
-
-/// C-ABI signature for `EqFn`:
-/// `(mutator: *mut c_void, lhs_hdr: usize, lhs_pay: usize, rhs_hdr: usize, rhs_pay: usize, out: *mut Value)`.
-pub(crate) fn eq_hook_sig(c_conv: CallConv) -> Signature {
-    let mut sig = Signature::new(c_conv);
-    for _ in 0..6 {
-        sig.params.push(AbiParam::new(types::I64));
-    }
-    sig
-}
-
 /// C-ABI signature for `CleanupFn`: `(mutator: *mut c_void, obj: *mut u8)`.
 pub(crate) fn cleanup_hook_sig(c_conv: CallConv) -> Signature {
     let mut sig = Signature::new(c_conv);
@@ -938,9 +975,8 @@ impl CompiledSymbols {
             trampolines.insert(compiled_func_id, cl_id);
         }
 
-        // 3. Class hook adapters (FromJson, ToJson, Eq, ToString, Cleanup).
-        let u_sig = unary_hook_sig(c_conv);
-        let e_sig = eq_hook_sig(c_conv);
+        // 3. Class hook adapters (FromJson, ToJson, Eq, Hash, ToString share `TrampolineFn`;
+        //    Cleanup keeps its dedicated `CleanupFn` signature).
         let c_sig = cleanup_hook_sig(c_conv);
         let mut class_hook_funcs = FxHashMap::default();
         for &tid in &reach.types {
@@ -952,31 +988,31 @@ impl CompiledSymbols {
                 && reach.compiled_func_id(fid).is_some()
             {
                 let sym = format!("__baml_hook_from_json_{}", tid.raw());
-                cf.from_json = Some((fid, module.declare_function(&sym, Linkage::Local, &u_sig)?));
+                cf.from_json = Some((fid, module.declare_function(&sym, Linkage::Local, &t_sig)?));
             }
             if let Some(fid) = hooks.to_json
                 && reach.compiled_func_id(fid).is_some()
             {
                 let sym = format!("__baml_hook_to_json_{}", tid.raw());
-                cf.to_json = Some((fid, module.declare_function(&sym, Linkage::Local, &u_sig)?));
+                cf.to_json = Some((fid, module.declare_function(&sym, Linkage::Local, &t_sig)?));
             }
             if let Some(fid) = hooks.eq
                 && reach.compiled_func_id(fid).is_some()
             {
                 let sym = format!("__baml_hook_eq_{}", tid.raw());
-                cf.eq = Some((fid, module.declare_function(&sym, Linkage::Local, &e_sig)?));
+                cf.eq = Some((fid, module.declare_function(&sym, Linkage::Local, &t_sig)?));
             }
             if let Some(fid) = hooks.hash
                 && reach.compiled_func_id(fid).is_some()
             {
                 let sym = format!("__baml_hook_hash_{}", tid.raw());
-                cf.hash = Some((fid, module.declare_function(&sym, Linkage::Local, &e_sig)?));
+                cf.hash = Some((fid, module.declare_function(&sym, Linkage::Local, &t_sig)?));
             }
             if let Some(fid) = hooks.to_string
                 && reach.compiled_func_id(fid).is_some()
             {
                 let sym = format!("__baml_hook_to_string_{}", tid.raw());
-                cf.to_string = Some((fid, module.declare_function(&sym, Linkage::Local, &u_sig)?));
+                cf.to_string = Some((fid, module.declare_function(&sym, Linkage::Local, &t_sig)?));
             }
             if let Some(fid) = hooks.cleanup
                 && reach.compiled_func_id(fid).is_some()

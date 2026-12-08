@@ -1059,7 +1059,7 @@ function outer_caller(rounds: int) -> string throws never {
     let i = 0;
     while (i < rounds) {
         let h = HeavyShow { id: i, tag: "cb" + `${i}` };
-        // Triggers BAML -> baml_rt_value_to_string (Rust) -> ToStringFn stub -> HeavyShow.to_string (BAML)!
+        // Triggers resumable BAML -> baml_rt_value_to_string_start -> TrampolineFn -> HeavyShow.to_string (zero Rust frames)!
         let rendered = `${h}`;
         if (i == 0 || i == rounds - 1) {
             collected.push(rendered);
@@ -5814,4 +5814,91 @@ function main_test() -> string {
         out,
         "Box<int>(7),Box<string>(8)|{\"ty\":\"int\",\"id\":7},{\"ty\":\"string\",\"id\":8}|555,true,true,true|true,true,true|1:decoded,2:decoded"
     );
+}
+
+#[test]
+fn e2e_design_gate_c_zero_rust_frame_hooks_nb02_nb34_nb52_nb56() {
+    let src = r#"
+class Counter {
+    hashes: int,
+    eqs: int,
+}
+
+class SuspendingKey {
+    id: int,
+    ctr: Counter,
+
+    implements baml.Hash {
+        function hash(self, state: baml.hash.Hasher) -> void {
+            self.ctr.hashes += 1;
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
+            self.id.hash(state);
+        }
+    }
+
+    implements baml.ops.Equals {
+        function eq(self, other: Self) -> bool {
+            self.ctr.eqs += 1;
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
+            self.id == other.id
+        }
+    }
+
+    implements baml.ToString {
+        function to_string(self) -> string {
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
+            `SK(${self.id})`
+        }
+    }
+}
+
+class CycNode {
+    label: string,
+    next: CycNode?,
+}
+
+class CliResult {
+    summary: string,
+
+    implements baml.ToJson {
+        function to_json(self) -> baml.json.json {
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
+            self.summary
+        }
+    }
+}
+
+function main_test() -> CliResult {
+    // 1. NB-02 + NB-34: suspending Hash & Equals hooks inside Map.set under migration stress;
+    //    overwriting an existing key hashes once and compares once (not twice!).
+    let ctr = Counter { hashes: 0, eqs: 0 };
+    let m: map<SuspendingKey, int> = {};
+    let k1 = SuspendingKey { id: 7, ctr: ctr };
+    let k2 = SuspendingKey { id: 7, ctr: ctr };
+    m[k1] = 10;
+    ctr.hashes = 0;
+    ctr.eqs = 0;
+    m[k2] = 20;
+    let nb34_counts = `${ctr.hashes},${ctr.eqs},${m[k1]}`;
+
+    // 2. NB-02: suspending ToString hook across worker migration.
+    let s_hook = `${k1}`;
+
+    // 3. NB-56: self-referencing container formats cleanly with `<...>`.
+    let cyc = CycNode { label: "loop", next: null };
+    cyc.next = cyc;
+    let cyc_str = `${cyc}`;
+
+    // 4. NB-52: return a CliResult whose ToJson hook sleeps (runs on a BexTask in cli_entry!).
+    CliResult { summary: `${nb34_counts}|${s_hook}|${cyc_str.includes("<...>")}` }
+}
+"#;
+    let out = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_WORKERS", "4"), ("BAML_MIGRATE_STRESS", "1")],
+        CompileOptions::default(),
+    );
+    assert_eq!(out, "\"1,1,20|SK(7)|true\"");
 }

@@ -22,6 +22,7 @@ pub mod cli_entry;
 pub mod json;
 pub mod native_abi;
 pub mod ops;
+pub mod resumable;
 pub mod runtime_builtins;
 pub mod static_materialize;
 

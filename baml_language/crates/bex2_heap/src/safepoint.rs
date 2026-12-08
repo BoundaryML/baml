@@ -939,8 +939,9 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         self.owner_thread.set(Some(std::thread::current().id()));
     }
 
+    /// Debug-only tripwire verifying this mutator is accessed from its owner OS thread.
     #[inline]
-    fn debug_assert_owner_thread(&self) {
+    pub fn debug_assert_owner_thread(&self) {
         #[cfg(debug_assertions)]
         {
             let cur = std::thread::current().id();

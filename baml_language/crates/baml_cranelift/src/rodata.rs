@@ -278,6 +278,7 @@ pub(crate) fn prepare_static_metadata(
                 if Some(tid) == reach.ops_types.default_hasher_class {
                     for (method_name, fid_opt) in [
                         ("new", reach.ops_types.default_hasher_new),
+                        ("_write", reach.ops_types.default_hasher_write),
                         ("_finish", reach.ops_types.default_hasher_finish),
                     ] {
                         if let Some(fid) = fid_opt
