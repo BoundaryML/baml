@@ -910,7 +910,12 @@ fn all_heap_layouts_survive_cheney_copy_and_tombstone_forwarding() {
     let cell = mutator.alloc_cell(val_obj(cell_inner));
     let r_cell = mutator.push_root(val_obj(cell));
 
-    let tup = mutator.alloc_tuple(&[Value::int(7), mutator.get_root(r_cell)]);
+    let int_ty = mutator.heap().sentinels().int_type;
+    let unknown_ty = mutator.heap().sentinels().unknown_type;
+    let tup = mutator.alloc_tuple(&[
+        (int_ty, Value::int(7)),
+        (unknown_ty, mutator.get_root(r_cell)),
+    ]);
     let r_tup = mutator.push_root(val_obj(tup));
 
     let dyn_ty = mutator.alloc_type(None, RealizedTy::Float);
@@ -1020,8 +1025,9 @@ fn all_heap_layouts_survive_cheney_copy_and_tombstone_forwarding() {
             .cast::<TupleObject>()
             .as_ref();
         assert_eq!(*tup_after.len(), 2);
-        assert_eq!(tup_after.data()[0].ty, unknown_ty);
+        assert_eq!(tup_after.data()[0].ty, int_ty);
         assert_eq!(tup_after.data()[0].value.as_int(), Some(7));
+        assert_eq!(tup_after.data()[1].ty, unknown_ty);
         let cell_from_tup = tup_after.data()[1].value;
 
         let bm_after = mutator
@@ -2316,7 +2322,7 @@ fn intern_type_deduplicates_and_survives_minor_and_major_gc_immortally() {
 
     // Even completely unrooted across Minor + Major GCs, interned TypeObjects stay
     // immortal, never move, and never register in `droppables`.
-    let tup = mutator.alloc_tuple_typed(&[(list_int_a, Value::int(42))]);
+    let tup = mutator.alloc_tuple(&[(list_int_a, Value::int(42))]);
     let r_tup = mutator.push_root(val_obj(tup));
 
     let r1 = mutator.collect_minor(0);

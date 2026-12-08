@@ -672,7 +672,7 @@ pub unsafe extern "C" fn baml_rt_sync_held(
         let arr0 = value_as_raw_ptr(key).cast::<ArrayObject>();
         let (len, _) = unsafe { snapshot_array_len_and_storage(arr0) };
         let elem_ty = unsafe { (*arr0).ty };
-        let copy_val = w.alloc_array_val(len, Some(elem_ty));
+        let copy_val = w.alloc_array_val(len, elem_ty);
         let cur_src = w.get_root(r_arr);
         w.pop_roots_to(mark);
 

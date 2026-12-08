@@ -153,7 +153,9 @@ pub unsafe extern "C" fn baml_rt_alloc_array(
     elem_ty: Option<ThinPtr<TypeObject>>,
     out: *mut Value,
 ) {
-    let val = unsafe { (*worker).alloc_array_val(cap, elem_ty) };
+    let w = unsafe { &mut *worker };
+    let ty = elem_ty.unwrap_or_else(|| w.sentinels().unknown_type);
+    let val = w.alloc_array_val(cap, ty);
     if !out.is_null() {
         unsafe { *out = val };
     }
@@ -168,7 +170,10 @@ pub unsafe extern "C" fn baml_rt_alloc_map(
     val_ty: Option<ThinPtr<TypeObject>>,
     out: *mut Value,
 ) {
-    let val = unsafe { (*worker).alloc_map_val(cap, key_ty, val_ty) };
+    let w = unsafe { &mut *worker };
+    let kty = key_ty.unwrap_or_else(|| w.sentinels().unknown_type);
+    let vty = val_ty.unwrap_or_else(|| w.sentinels().unknown_type);
+    let val = w.alloc_map_val(cap, kty, vty);
     if !out.is_null() {
         unsafe { *out = val };
     }
@@ -187,30 +192,27 @@ pub unsafe extern "C" fn baml_rt_alloc_tuple(
     let w = unsafe { &mut *worker };
     let val = if len == 0 || elems.is_null() {
         w.alloc_tuple_val(&[])
-    } else if elem_tys.is_null() {
-        let slice = unsafe { std::slice::from_raw_parts(elems, len) };
-        w.alloc_tuple_val(slice)
     } else {
         let val_slice = unsafe { std::slice::from_raw_parts(elems, len) };
-        let ty_slice = unsafe { std::slice::from_raw_parts(elem_tys, len) };
         let unknown_ty = w.sentinels().unknown_type;
         let mut pairs = Vec::with_capacity(len);
-        for (&v, &tv) in val_slice.iter().zip(ty_slice.iter()) {
-            let ty_ptr = if unsafe { value_layout(tv) } == Some(ObjectLayout::Type) {
-                let raw = value_as_raw_ptr(tv);
-                unsafe { ThinPtr::<TypeObject>::from_addr(NonNull::new_unchecked(raw.cast())) }
-            } else {
-                unknown_ty
-            };
-            pairs.push((ty_ptr, v));
+        if elem_tys.is_null() {
+            for &v in val_slice {
+                pairs.push((unknown_ty, v));
+            }
+        } else {
+            let ty_slice = unsafe { std::slice::from_raw_parts(elem_tys, len) };
+            for (&v, &tv) in val_slice.iter().zip(ty_slice.iter()) {
+                let ty_ptr = if unsafe { value_layout(tv) } == Some(ObjectLayout::Type) {
+                    let raw = value_as_raw_ptr(tv);
+                    unsafe { ThinPtr::<TypeObject>::from_addr(NonNull::new_unchecked(raw.cast())) }
+                } else {
+                    unknown_ty
+                };
+                pairs.push((ty_ptr, v));
+            }
         }
-        let tup = w.alloc_tuple_typed(&pairs);
-        unsafe {
-            Value::object(
-                bex2_abi::TAG_OBJ_GENERIC,
-                tup.cast::<bex2_heap_types::Object>(),
-            )
-        }
+        w.alloc_tuple_val(&pairs)
     };
     if !out.is_null() {
         unsafe { *out = val };

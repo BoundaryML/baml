@@ -34,6 +34,9 @@ use bex2_heap_types::{
 pub struct MaterializedWellKnown {
     pub classes: [Option<ThinPtr<ClassObject>>; WellKnownClass::COUNT],
     pub ordering_enum: Option<ThinPtr<EnumObject>>,
+    /// Immutable arena-backed `TypeObject` for the `baml.json.json` type alias,
+    /// used as element/value type for dynamic `json[]` and `map<string, json>`.
+    pub json_alias_type: Option<ThinPtr<TypeObject>>,
 }
 
 impl Default for MaterializedWellKnown {
@@ -41,6 +44,7 @@ impl Default for MaterializedWellKnown {
         Self {
             classes: [None; WellKnownClass::COUNT],
             ordering_enum: None,
+            json_alias_type: None,
         }
     }
 }
@@ -582,8 +586,26 @@ impl MaterializeCtx<'_> {
     }
 }
 
+fn find_json_alias_and_type(meta: &StaticProgramMetadata) -> (Option<usize>, Option<usize>) {
+    let alias_idx = meta.type_aliases.iter().position(|a| {
+        meta.packages
+            .get(a.pkg_idx as usize)
+            .is_some_and(|p| p.name == "baml")
+            && a.namespace_path.as_deref() == Some("json")
+            && a.name == "json"
+    });
+    let existing_type_idx = alias_idx.and_then(|ai| {
+        meta.types
+            .iter()
+            .position(|t| matches!(t, StaticTypeDesc::TypeAlias(idx) if *idx as usize == ai))
+    });
+    (alias_idx, existing_type_idx)
+}
+
 fn compute_arena_bytes(meta: &StaticProgramMetadata) -> usize {
     let mut sizer = PackageArenaSizer::new();
+    let (json_alias_idx, existing_json_type_idx) = find_json_alias_and_type(meta);
+    let needs_extra_json_type = json_alias_idx.is_some() && existing_json_type_idx.is_none();
 
     // Pass 1: Object slots (no drops yet).
     for _ in &meta.packages {
@@ -614,6 +636,9 @@ fn compute_arena_bytes(meta: &StaticProgramMetadata) -> usize {
         );
     }
     for _ in &meta.types {
+        sizer.reserve_raw(size_of::<TypeObject>(), align_of::<TypeObject>());
+    }
+    if needs_extra_json_type {
         sizer.reserve_raw(size_of::<TypeObject>(), align_of::<TypeObject>());
     }
     for _ in &meta.strings {
@@ -692,6 +717,9 @@ fn compute_arena_bytes(meta: &StaticProgramMetadata) -> usize {
     // Pass 2e: Type drop nodes.
     if const { needs_drop::<TypeObject>() } {
         for _ in &meta.types {
+            sizer.reserve_drop();
+        }
+        if needs_extra_json_type {
             sizer.reserve_drop();
         }
     }
@@ -825,6 +853,7 @@ pub unsafe fn materialize_static_metadata(
         func_slots.push(slot);
     }
 
+    let (json_alias_idx, existing_json_type_idx) = find_json_alias_and_type(&meta);
     let mut type_slots = Vec::with_capacity(meta.types.len());
     let mut type_ptrs = Vec::with_capacity(meta.types.len());
     for _ in &meta.types {
@@ -832,6 +861,14 @@ pub unsafe fn materialize_static_metadata(
         type_ptrs.push(unsafe { ThinPtr::<TypeObject>::from_addr(slot.cast()) });
         type_slots.push(slot);
     }
+    let extra_json_type_slot = if json_alias_idx.is_some() && existing_json_type_idx.is_none() {
+        let slot = builder.reserve_slot::<TypeObject>();
+        Some((slot, unsafe {
+            ThinPtr::<TypeObject>::from_addr(slot.cast())
+        }))
+    } else {
+        None
+    };
 
     let mut string_slots = Vec::with_capacity(meta.strings.len());
     let mut string_ptrs = Vec::with_capacity(meta.strings.len());
@@ -859,6 +896,11 @@ pub unsafe fn materialize_static_metadata(
     }
     if let Some(ei) = meta.well_known.ordering_enum {
         well_known.ordering_enum = enum_ptrs.get(ei as usize).copied();
+    }
+    if let Some(ti) = existing_json_type_idx {
+        well_known.json_alias_type = type_ptrs.get(ti).copied();
+    } else if let Some((_, ptr)) = extra_json_type_slot {
+        well_known.json_alias_type = Some(ptr);
     }
 
     // 2a. Classes
@@ -1183,6 +1225,21 @@ pub unsafe fn materialize_static_metadata(
             slot.write(TypeObject::new(None, realized));
             if const { needs_drop::<TypeObject>() } {
                 builder.register_object_drop(type_ptrs[ti].cast());
+            }
+        }
+    }
+    if let (Some(ai), Some((slot, ptr))) = (json_alias_idx, extra_json_type_slot) {
+        let alias = &meta.type_aliases[ai];
+        let head = unsafe {
+            TypeHead::new(
+                TypeTag::from_raw(alias.type_tag),
+                alias_ptrs[ai].cast::<Object>(),
+            )
+        };
+        unsafe {
+            slot.write(TypeObject::new(None, RealizedTy::TypeAlias(head)));
+            if const { needs_drop::<TypeObject>() } {
+                builder.register_object_drop(ptr.cast());
             }
         }
     }

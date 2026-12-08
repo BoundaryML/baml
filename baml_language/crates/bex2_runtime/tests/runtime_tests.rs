@@ -55,18 +55,19 @@ use bex2_runtime::{
         baml_native_rt_throw_panic, baml_rt_init_static_metadata,
     },
     ops::{
-        MAX_RECURSION_DEPTH, alloc_num_bigint, array_concat, array_get, array_join, array_len,
-        array_pop, array_push, array_reverse, array_set, array_slice, baml_rt_bigint_binop,
-        baml_rt_bigint_cmp, baml_rt_bigint_neg, baml_rt_bytes_to_string_lossy,
-        baml_rt_bytes_zeroes, baml_rt_string_from_utf8, bigint_to_num, deep_copy, format_float,
-        format_value_to_string, hash_value, is_type, map_entry_at, map_get, map_get_or_null,
-        map_has, map_keys, map_len, map_remove, map_set, map_values, read_str,
-        resolve_virtual_trampoline, string_concat, string_eq, string_len, string_slice, value_eq,
-        virtual_field_get, virtual_field_set,
+        MAX_RECURSION_DEPTH, alloc_num_bigint, array_concat, array_filled, array_get, array_join,
+        array_len, array_pop, array_push, array_reverse, array_set, array_slice,
+        baml_rt_bigint_binop, baml_rt_bigint_cmp, baml_rt_bigint_neg,
+        baml_rt_bytes_to_string_lossy, baml_rt_bytes_zeroes, baml_rt_string_from_utf8,
+        bigint_to_num, deep_copy, format_float, format_value_to_string, hash_value, is_type,
+        map_entry_at, map_get, map_get_or_null, map_has, map_keys, map_len, map_remove, map_set,
+        map_values, read_str, resolve_virtual_trampoline, string_concat, string_eq, string_len,
+        string_slice, value_eq, virtual_field_get, virtual_field_set,
     },
     resumable::{
-        baml_rt_driver_resume, baml_rt_error_context_to_string_start, baml_rt_json_parse_start,
-        baml_rt_json_stringify_start, baml_rt_map_set_start, baml_rt_value_to_string_start,
+        baml_rt_driver_resume, baml_rt_error_context_to_string_start, baml_rt_json_from_start,
+        baml_rt_json_parse_start, baml_rt_json_stringify_start, baml_rt_json_to_start,
+        baml_rt_map_set_start, baml_rt_value_to_string_start,
     },
 };
 
@@ -594,8 +595,9 @@ fn meta() -> &'static TestMeta {
     })
 }
 
-fn thin_type(ty: *const TypeObject) -> Option<ThinPtr<TypeObject>> {
-    NonNull::new(ty.cast_mut().cast()).map(|nn| unsafe { ThinPtr::from_addr(nn) })
+fn thin_type(ty: *const TypeObject) -> ThinPtr<TypeObject> {
+    let nn = NonNull::new(ty.cast_mut().cast()).expect("non-null test TypeObject");
+    unsafe { ThinPtr::from_addr(nn) }
 }
 
 unsafe fn alloc_test_rust_inst(
@@ -1056,7 +1058,8 @@ fn p0_9_all_active_heap_layouts_have_valid_sizes() {
             w.push_root(v)
         },
         {
-            let v = w.alloc_tuple_val(&[Value::int(7)]);
+            let int_ty = w.sentinels().int_type;
+            let v = w.alloc_tuple_val(&[(int_ty, Value::int(7))]);
             w.push_root(v)
         },
     ];
@@ -1395,7 +1398,7 @@ fn json_parse_and_stringify_with_gc_in_custom_from_json() {
     let (jh, jp) = value_to_parts(json_in);
     let val = unsafe {
         drive_resumable_test(w.as_mut(), |w, step| {
-            baml_rt_json_parse_start(w, jh, jp, m.ty_custom_array, step)
+            baml_rt_json_parse_start(w, jh, jp, 0, m.ty_custom_array, step)
         })
     };
     assert!(!w.has_exception(), "custom from_json parse should succeed");
@@ -1404,10 +1407,11 @@ fn json_parse_and_stringify_with_gc_in_custom_from_json() {
     let r_val = w.push_root(val);
     let rooted = w.get_root(r_val);
     let (rh, rp) = value_to_parts(rooted);
+    let (ih, ip) = value_to_parts(Value::int(0));
 
     let json_out_val = unsafe {
         drive_resumable_test(w.as_mut(), |w, step| {
-            baml_rt_json_stringify_start(w, rh, rp, m.ty_custom_array, step)
+            baml_rt_json_stringify_start(w, rh, rp, 0, ih, ip, 0, step)
         })
     };
     assert!(
@@ -1464,7 +1468,7 @@ fn p1_3_and_p1_4_json_enum_map_keys_and_clean_union_fallback() {
     let (uh, up) = value_to_parts(union_in);
     let union_val = unsafe {
         drive_resumable_test(w.as_mut(), |w, step| {
-            baml_rt_json_parse_start(w, uh, up, m.ty_union_fallback, step)
+            baml_rt_json_parse_start(w, uh, up, 0, m.ty_union_fallback, step)
         })
     };
     assert!(
@@ -1586,9 +1590,10 @@ fn bigint_json_stringify_and_parse_roundtrip() {
             w.heap().store_slot(no_gc, &*slots.add(1), bi_val);
         }
         let (fh, fp) = value_to_parts(w.get_root(r_fresh));
+        let (ih, ip) = value_to_parts(Value::int(0));
         let c_out = unsafe {
             drive_resumable_test(w.as_mut(), |w, step| {
-                baml_rt_json_stringify_start(w, fh, fp, m.ty_timing, step)
+                baml_rt_json_stringify_start(w, fh, fp, 0, ih, ip, 0, step)
             })
         };
         assert!(!w.has_exception());
@@ -2504,7 +2509,8 @@ fn alloc_string_slice_large_string_survives_gc() {
 #[test]
 fn is_type_guards_cyclic_array_without_stack_overflow() {
     let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 16 * 1024);
-    let arr = w.alloc_array_val(2, None);
+    let unk_ty = w.sentinels().unknown_type;
+    let arr = w.alloc_array_val(2, unk_ty);
     let r_arr = w.push_root(arr);
     // Build a self-referential array: a[0] = a.
     let cur = w.get_root(r_arr);
@@ -2561,7 +2567,8 @@ fn array_pop_does_not_keep_popped_element_alive_past_gc() {
 
     POPPED_DROPS.store(0, Ordering::SeqCst);
     let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 16 * 1024);
-    let arr = w.alloc_array_val(4, None);
+    let unk_ty = w.sentinels().unknown_type;
+    let arr = w.alloc_array_val(4, unk_ty);
     let r_arr = w.push_root(arr);
 
     let owned = unsafe {
@@ -2685,7 +2692,7 @@ fn json_typed_errors_throw_registered_parse_decode_and_serialization_classes() {
     let (h, p) = value_to_parts(bad_json);
     unsafe {
         drive_resumable_test(w.as_mut(), |w, step| {
-            baml_rt_json_parse_start(w, h, p, m.ty_int, step)
+            baml_rt_json_parse_start(w, h, p, 0, m.ty_int, step)
         })
     };
     let (exc, _) = w.take_exception().expect("syntax error must throw");
@@ -2702,7 +2709,7 @@ fn json_typed_errors_throw_registered_parse_decode_and_serialization_classes() {
     let (h2, p2) = value_to_parts(bad_shape);
     unsafe {
         drive_resumable_test(w.as_mut(), |w, step| {
-            baml_rt_json_parse_start(w, h2, p2, m.ty_int_array, step)
+            baml_rt_json_parse_start(w, h2, p2, 0, m.ty_int_array, step)
         })
     };
     let (exc2, _) = w.take_exception().expect("shape mismatch must throw");
@@ -2717,9 +2724,10 @@ fn json_typed_errors_throw_registered_parse_decode_and_serialization_classes() {
     // 3. Serialization error on non-finite float -> SerializationError { message, path: "", reason: "non_finite" }
     let nan_val = Value::float(f64::NAN);
     let (nh, np) = value_to_parts(nan_val);
+    let (ih, ip) = value_to_parts(Value::int(0));
     unsafe {
         drive_resumable_test(w.as_mut(), |w, step| {
-            baml_rt_json_stringify_start(w, nh, np, ptr::null(), step)
+            baml_rt_json_stringify_start(w, nh, np, 0, ih, ip, 0, step)
         })
     };
     let (exc3, _) = w.take_exception().expect("NaN stringify must throw");
@@ -3816,7 +3824,8 @@ fn nb56_self_referencing_and_dag_format_bounds() {
     let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 64 * 1024);
 
     // 1. Self-referencing array terminates with `<...>`.
-    let arr = w.alloc_array_val(2, None);
+    let unk_ty = w.sentinels().unknown_type;
+    let arr = w.alloc_array_val(2, unk_ty);
     let r_arr = w.push_root(arr);
     let arr_val = w.get_root(r_arr);
     unsafe {
@@ -3835,12 +3844,13 @@ fn nb56_self_referencing_and_dag_format_bounds() {
 
     // 2. Shared non-cyclic DAG sibling renders normally (NOT treated as a cycle),
     //    while exponential binary DAG terminates cleanly at the 256-node cap with `<...>`.
-    let leaf = w.alloc_array_val(1, None);
+    let unk_ty = w.sentinels().unknown_type;
+    let leaf = w.alloc_array_val(1, unk_ty);
     let r_leaf = w.push_root(leaf);
     let leaf_val = w.get_root(r_leaf);
     unsafe { array_push(&mut w, leaf_val, Value::int(1)) };
 
-    let small_dag = w.alloc_array_val(2, None);
+    let small_dag = w.alloc_array_val(2, unk_ty);
     let r_small = w.push_root(small_dag);
     let small_val = w.get_root(r_small);
     let leaf_val = w.get_root(r_leaf);
@@ -3861,7 +3871,7 @@ fn nb56_self_referencing_and_dag_format_bounds() {
     // Build depth-12 binary DAG (2^12 = 4096 leaves >> 256 node cap).
     let mut cur_r = r_leaf;
     for _ in 0..12 {
-        let next = w.alloc_array_val(2, None);
+        let next = w.alloc_array_val(2, unk_ty);
         let r_next = w.push_root(next);
         let next_val = w.get_root(r_next);
         let cur_val = w.get_root(cur_r);
@@ -4072,7 +4082,8 @@ fn nb34_and_nb57_hooked_map_set_single_lookup_and_bounded_mutation_retry() {
     let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 64 * 1024);
     w.runtime()
         .set_well_known_class(WellKnownClass::DefaultHasher, Some(hasher_cls));
-    let m = w.alloc_map_val(4, None, None);
+    let unk_ty = w.sentinels().unknown_type;
+    let m = w.alloc_map_val(4, unk_ty, unk_ty);
     let r_map = w.push_root(m);
 
     let make_key = |w: &mut OSWorker, id: i64| -> Value {
@@ -4400,7 +4411,8 @@ fn wave4b_nb22_nb33_nb36_nb40_nb41_nb126_nb127_regression_suite() {
         unsafe { format_value_to_string(&mut w, str_val) }.as_deref(),
         Some("hello")
     );
-    let arr = w.alloc_array_val(1, Some(w.sentinels().string_type));
+    let str_ty = w.sentinels().string_type;
+    let arr = w.alloc_array_val(1, str_ty);
     let r_arr = w.push_root(arr);
     let str_val2 = w.alloc_string_val("hello");
     let cur_arr = w.get_root(r_arr);
@@ -4411,7 +4423,8 @@ fn wave4b_nb22_nb33_nb36_nb40_nb41_nb126_nb127_regression_suite() {
         unsafe { format_value_to_string(&mut w, cur_arr) }.as_deref(),
         Some("[\"hello\"]")
     );
-    let tup1 = w.alloc_tuple_val(&[Value::int(7)]);
+    let int_ty = w.sentinels().int_type;
+    let tup1 = w.alloc_tuple_val(&[(int_ty, Value::int(7))]);
     assert_eq!(
         unsafe { format_value_to_string(&mut w, tup1) }.as_deref(),
         Some("(7,)")
@@ -4487,7 +4500,7 @@ fn wave4b_nb22_nb33_nb36_nb40_nb41_nb126_nb127_regression_suite() {
     // 3. NB-33 + NB-40 + NB-41 + NB-126: deep_copy of maps & O(1) typed map_entry_at.
     let k_ty = w.sentinels().string_type;
     let v_ty = w.sentinels().int_type;
-    let map_val = w.alloc_map_val(4, Some(k_ty), Some(v_ty));
+    let map_val = w.alloc_map_val(4, k_ty, v_ty);
     let r_m = w.push_root(map_val);
     for i in 0..12 {
         let key_val = w.alloc_string_val(&format!("k{i}"));
@@ -4525,4 +4538,165 @@ fn wave4b_nb22_nb33_nb36_nb40_nb41_nb126_nb127_regression_suite() {
     assert_eq!(unsafe { (*slots2.add(1)).value.as_int() }, Some(30));
     let cur_m = w.get_root(r_m);
     assert!(unsafe { map_entry_at(&mut w, cur_m, 99) }.is_null());
+}
+
+/// Structural invariant guard (`NB-40`): every map reader outside `ops.rs` MUST
+/// go through `ops::snapshot_map_entries_rooted` (never `snapshot_map_backing`,
+/// `MapEntriesObject`, or raw `MapObject` `.entries` access).
+#[test]
+fn nb40_no_direct_map_backing_access_outside_ops() {
+    fn collect_rs_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("read_dir bex2_runtime/src") {
+            let path = entry.expect("dir entry").path();
+            if path.is_dir() {
+                collect_rs_files(&path, out);
+            } else if path.extension().and_then(|s| s.to_str()) == Some("rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    let src_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let ops_rs = src_root.join("ops.rs");
+    let mut files = Vec::new();
+    collect_rs_files(&src_root, &mut files);
+    assert!(!files.is_empty());
+
+    let mut violations = Vec::new();
+    for file in files {
+        if file == ops_rs {
+            continue;
+        }
+        let text = std::fs::read_to_string(&file).expect("read source file");
+        for (line_no, line) in text.lines().enumerate() {
+            let code = line.split("//").next().unwrap_or("");
+            if code.contains("snapshot_map_backing")
+                || code.contains("MapEntriesObject")
+                || code.contains(".entries")
+            {
+                violations.push(format!(
+                    "{}:{}: {}",
+                    file.display(),
+                    line_no + 1,
+                    line.trim()
+                ));
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "NB-40 violation — direct MapObject backing access outside ops.rs:\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn wave4a_nb20_nb23_nb24_nb39_nb41_regression_suite() {
+    let m = meta();
+    let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 64 * 1024);
+    w.runtime()
+        .set_well_known_class(WellKnownClass::JsonParseError, Some(m.parse_err_class));
+    w.runtime().set_well_known_class(
+        WellKnownClass::JsonSerializationError,
+        Some(m.ser_err_class),
+    );
+
+    // 1. NB-39: `is_type(val, null)` must return `false` (never `true`).
+    assert!(!unsafe { is_type(&mut w, Value::int(42), ptr::null()) });
+    assert!(!unsafe { is_type(&mut w, Value::NULL, ptr::null()) });
+
+    // 2. NB-20 + NB-41: `array_filled` with `len <= 0` preserves declared element type.
+    let int_ty = w.sentinels().int_type;
+    let empty_ints = unsafe { array_filled(&mut w, 0, Value::int(0), int_ty) };
+    let r_empty = w.push_root(empty_ints);
+    let cur_empty = w.get_root(r_empty);
+    assert!(unsafe { is_type(&mut w, cur_empty, m.ty_int_array) });
+    assert!(!unsafe { is_type(&mut w, cur_empty, m.ty_custom_array) });
+
+    // 3. NB-24: `json.from` + `json.to<float>` preserve NaN / Infinity without stringify→reparse.
+    for special in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let (vh, vp) = value_to_parts(Value::float(special));
+        let jval = unsafe {
+            drive_resumable_test(w.as_mut(), |w, step| {
+                baml_rt_json_from_start(w, vh, vp, 0, 0, 0, step)
+            })
+        };
+        assert!(!w.has_exception(), "json.from must preserve {special}");
+        let (jh, jp) = value_to_parts(jval);
+        let decoded = unsafe {
+            drive_resumable_test(w.as_mut(), |w, step| {
+                baml_rt_json_to_start(w, jh, jp, 0, m.ty_float, 0, step)
+            })
+        };
+        assert!(!w.has_exception(), "json.to<float> must preserve {special}");
+        let f = decoded.as_float().expect("float");
+        if special.is_nan() {
+            assert!(f.is_nan());
+        } else {
+            assert_eq!(f.to_bits(), special.to_bits());
+        }
+    }
+
+    // 4. NB-23: `indent` validation (`-1`, `11`, `"abc"` -> SerializationError(reason="indent")).
+    let (vh, vp) = value_to_parts(Value::int(1));
+    for bad_spec in [None, Some(-1i64), Some(11i64)] {
+        let bad_indent = match bad_spec {
+            Some(n) => Value::int(n),
+            None => w.alloc_string_val("abc"),
+        };
+        let (ih, ip) = value_to_parts(bad_indent);
+        unsafe {
+            drive_resumable_test(w.as_mut(), |w, step| {
+                baml_rt_json_stringify_start(w, vh, vp, 0, ih, ip, 0, step)
+            })
+        };
+        let (exc, _) = w.take_exception().expect("invalid indent must throw");
+        let raw = value_as_raw_ptr(exc);
+        let reason = unsafe { (*instance_slots_ptr(raw).add(2)).get_relaxed() };
+        assert_eq!(unsafe { read_str(reason) }, Some("indent"));
+    }
+    let too_long = w.alloc_string_val("           ");
+    let (ih, ip) = value_to_parts(too_long);
+    unsafe {
+        drive_resumable_test(w.as_mut(), |w, step| {
+            baml_rt_json_stringify_start(w, vh, vp, 0, ih, ip, 0, step)
+        })
+    };
+    let (exc, _) = w.take_exception().expect("11-space indent must throw");
+    let raw = value_as_raw_ptr(exc);
+    let reason = unsafe { (*instance_slots_ptr(raw).add(2)).get_relaxed() };
+    assert_eq!(unsafe { read_str(reason) }, Some("indent"));
+
+    // Valid indent = 2 formats arrays cleanly.
+    let arr = w.alloc_array_val(2, int_ty);
+    let r_arr = w.push_root(arr);
+    let cur = w.get_root(r_arr);
+    unsafe { array_push(&mut w, cur, Value::int(1)) };
+    let cur = w.get_root(r_arr);
+    unsafe { array_push(&mut w, cur, Value::int(2)) };
+    let (ah, ap) = value_to_parts(w.get_root(r_arr));
+    let (ih, ip) = value_to_parts(Value::int(2));
+    let formatted = unsafe {
+        drive_resumable_test(w.as_mut(), |w, step| {
+            baml_rt_json_stringify_start(w, ah, ap, 0, ih, ip, 0, step)
+        })
+    };
+    assert!(!w.has_exception());
+    assert_eq!(unsafe { read_str(formatted) }, Some("[\n  1,\n  2\n]"));
+
+    // 5. Overflowing JSON float (`1e400`) throws `ParseError` (never silently decodes as `NaN`).
+    let overflow_json = w.alloc_string_val("1e400");
+    let (oh, op) = value_to_parts(overflow_json);
+    unsafe {
+        drive_resumable_test(w.as_mut(), |w, step| {
+            baml_rt_json_parse_start(w, oh, op, 0, m.ty_float, step)
+        })
+    };
+    let (exc_ovf, _) = w
+        .take_exception()
+        .expect("1e400 must throw ParseError, not decode as NaN");
+    let ovf_raw = value_as_raw_ptr(exc_ovf);
+    let ovf_inst =
+        unsafe { ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(ovf_raw.cast())) };
+    assert_eq!(unsafe { *ovf_inst.as_ref().class() }, m.parse_err_class);
 }

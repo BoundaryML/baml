@@ -28,19 +28,19 @@ use bex2_abi::{
     BOUND_METHOD_RECEIVER_OFFSET, BYTES_LEN_OFFSET, BigintOp, CARD_SHIFT, CELL_VALUE_OFFSET,
     CLOSURE_CAPTURES_OFFSET, CLOSURE_ENTRY_OFFSET, ENUM_VARIANT_INDEX_OFFSET, FUTURE_STATE_OFFSET,
     FUTURE_VALUE_OFFSET, HOOK_STEP_ARGC_OFFSET, HOOK_STEP_ARGS_OFFSET, HOOK_STEP_DONE,
-    HOOK_STEP_FN_PTR_OFFSET, HOOK_STEP_TYPE_ARG_COUNT_OFFSET, HOOK_STEP_OUT_SIZE,
-    HOOK_STEP_ROOTS_OFFSET, HOOK_STEP_STATE_OR_RESULT_OFFSET, HOOK_STEP_TAIL_CALL,
+    HOOK_STEP_FN_PTR_OFFSET, HOOK_STEP_OUT_SIZE, HOOK_STEP_ROOTS_OFFSET,
+    HOOK_STEP_STATE_OR_RESULT_OFFSET, HOOK_STEP_TAIL_CALL, HOOK_STEP_TYPE_ARG_COUNT_OFFSET,
     HOOK_STEP_TYPE_ARGS_ARR_OFFSET, INSTANCE_CLASS_OFFSET, INSTANCE_IDENTITY_ID_OFFSET,
-    INSTANCE_SLOTS_OFFSET, INSTANCE_TYPE_ARGS_OFFSET, INSTANCE_TYPE_TAG_OFFSET, LARGE_OBJECT_THRESHOLD,
-    MAP_LEN_OFFSET, OBJECT_HEADER_LAYOUT_OFFSET, OS_WORKER_ALLOCATION_CURSOR_OFFSET,
-    OS_WORKER_ALLOCATION_LIMIT_OFFSET, OS_WORKER_ASYNC_FAST_RESULT_OFFSET,
-    OS_WORKER_CARD_TABLE_BIAS_OFFSET, OS_WORKER_GLOBALS_PTR_OFFSET, OS_WORKER_HANDLING_CTX_OFFSET,
-    OS_WORKER_HAS_EXCEPTION_OFFSET, OS_WORKER_STACK_LIMIT_OFFSET, OS_WORKER_THROWN_CONTEXT_OFFSET,
-    OS_WORKER_THROWN_VALUE_OFFSET, PANIC_BIT, RAW_FUNCTION_ENTRY_OFFSET,
-    RUST_INSTANCE_TYPE_TAG_OFFSET, RtTrap, TAG_OBJ_CELL, TAG_OBJ_FUNCTION, TAG_OBJ_STRING,
-    TAG_OBJ_TYPE, TUPLE_DATA_OFFSET, TUPLE_LEN_OFFSET, TUPLE_SLOT_SIZE, TUPLE_SLOT_VALUE_OFFSET,
-    TYPE_ID_MASK, VALUE_HEADER_OFFSET, VALUE_PAYLOAD_OFFSET, VALUE_SIZE, WORD_SIZE,
-    instance_alloc_size, truncate_enum_tag,
+    INSTANCE_SLOTS_OFFSET, INSTANCE_TYPE_ARGS_OFFSET, INSTANCE_TYPE_TAG_OFFSET,
+    LARGE_OBJECT_THRESHOLD, MAP_LEN_OFFSET, OBJECT_HEADER_LAYOUT_OFFSET,
+    OS_WORKER_ALLOCATION_CURSOR_OFFSET, OS_WORKER_ALLOCATION_LIMIT_OFFSET,
+    OS_WORKER_ASYNC_FAST_RESULT_OFFSET, OS_WORKER_CARD_TABLE_BIAS_OFFSET,
+    OS_WORKER_GLOBALS_PTR_OFFSET, OS_WORKER_HANDLING_CTX_OFFSET, OS_WORKER_HAS_EXCEPTION_OFFSET,
+    OS_WORKER_STACK_LIMIT_OFFSET, OS_WORKER_THROWN_CONTEXT_OFFSET, OS_WORKER_THROWN_VALUE_OFFSET,
+    PANIC_BIT, RAW_FUNCTION_ENTRY_OFFSET, RUST_INSTANCE_TYPE_TAG_OFFSET, RtTrap, TAG_OBJ_CELL,
+    TAG_OBJ_FUNCTION, TAG_OBJ_STRING, TAG_OBJ_TYPE, TUPLE_DATA_OFFSET, TUPLE_LEN_OFFSET,
+    TUPLE_SLOT_SIZE, TUPLE_SLOT_VALUE_OFFSET, TYPE_ID_MASK, VALUE_HEADER_OFFSET,
+    VALUE_PAYLOAD_OFFSET, VALUE_SIZE, WORD_SIZE, instance_alloc_size, truncate_enum_tag,
 };
 use bex2_heap_types::{FUTURE_READY, ObjectLayout, TruncatedTypeTag, TypeTag};
 use cranelift_codegen::{
@@ -363,8 +363,8 @@ mod gc_guard {
     use super::{
         ARRAY_PTR_OFFSET, ARRAY_STORAGE_DATA_OFFSET, CARD_SHIFT, FreshNurseryPtr, FunctionBuilder,
         HOOK_STEP_ARGC_OFFSET, HOOK_STEP_ARGS_OFFSET, HOOK_STEP_DONE, HOOK_STEP_FN_PTR_OFFSET,
-        HOOK_STEP_TYPE_ARG_COUNT_OFFSET, HOOK_STEP_OUT_SIZE, HOOK_STEP_ROOTS_OFFSET,
-        HOOK_STEP_STATE_OR_RESULT_OFFSET, HOOK_STEP_TAIL_CALL, HOOK_STEP_TYPE_ARGS_ARR_OFFSET,
+        HOOK_STEP_OUT_SIZE, HOOK_STEP_ROOTS_OFFSET, HOOK_STEP_STATE_OR_RESULT_OFFSET,
+        HOOK_STEP_TAIL_CALL, HOOK_STEP_TYPE_ARG_COUNT_OFFSET, HOOK_STEP_TYPE_ARGS_ARR_OFFSET,
         InstBuilder, IntCC, MemFlagsData, OBJECT_HEADER_LAYOUT_OFFSET,
         OS_WORKER_CARD_TABLE_BIAS_OFFSET, ObjectLayout, StackSlotData, StackSlotKind, TYPE_ID_MASK,
         TruncatedTypeTag, VALUE_HEADER_OFFSET, VALUE_PAYLOAD_OFFSET, VALUE_SIZE, Variable, ir,
@@ -2216,7 +2216,7 @@ impl<'a> FuncLowerer<'a, '_> {
     ) -> Result<(), UnsupportedMir> {
         match kind {
             StatementKind::Assign { destination, value } => {
-                let val = self.lower_rvalue_val(value, unwind)?;
+                let val = self.lower_rvalue_val(value, Some(destination), unwind)?;
                 self.write_place_val(destination, val, unwind)?;
             }
             StatementKind::FreshCell { local, carry_value } => {
@@ -3020,6 +3020,7 @@ impl<'a> FuncLowerer<'a, '_> {
     fn lower_rvalue_val(
         &mut self,
         rvalue: &Rvalue,
+        dest_place: Option<&Place>,
         unwind: Option<ValidUnwindTarget>,
     ) -> Result<LoweredVal, UnsupportedMir> {
         match rvalue {
@@ -3113,13 +3114,16 @@ impl<'a> FuncLowerer<'a, '_> {
                 let len_i64 = self.emit_len_i64(val);
                 Ok(LoweredVal::Int(len_i64))
             }
-            _ => self.lower_rvalue(rvalue, unwind).map(LoweredVal::Boxed),
+            _ => self
+                .lower_rvalue(rvalue, dest_place, unwind)
+                .map(LoweredVal::Boxed),
         }
     }
 
     fn lower_rvalue(
         &mut self,
         rvalue: &Rvalue,
+        dest_place: Option<&Place>,
         unwind: Option<ValidUnwindTarget>,
     ) -> Result<GcVal, UnsupportedMir> {
         match rvalue {
@@ -3258,7 +3262,9 @@ impl<'a> FuncLowerer<'a, '_> {
                 }
                 Ok(map)
             }
-            Rvalue::Aggregate { kind, fields } => self.lower_aggregate(kind, fields, unwind),
+            Rvalue::Aggregate { kind, fields } => {
+                self.lower_aggregate(kind, fields, dest_place, unwind)
+            }
             Rvalue::Discriminant(place) => {
                 let val = self.read_place(place, unwind)?;
                 let disc64 = self.no_safepoint(|ns| {
@@ -3677,15 +3683,39 @@ impl<'a> FuncLowerer<'a, '_> {
                 for a in args {
                     eval_args.push(self.lower_operand(a, unwind)?);
                 }
-                self.lower_inline_heap_op(*op, &eval_args)
+                self.lower_inline_heap_op(*op, &eval_args, dest_place)
             }
         }
+    }
+
+    fn eval_dest_list_elem_type_val(
+        &mut self,
+        dest_place: Option<&Place>,
+        fallback_type_arg0: bool,
+        context: &'static str,
+    ) -> Result<GcVal, UnsupportedMir> {
+        let type_param_names = self
+            .spec
+            .mir_func(self.program)
+            .signature
+            .as_ref()
+            .map_or(&[][..], |s| s.type_param_names.as_slice());
+        let fallback = if fallback_type_arg0 && !self.type_arg_vars.is_empty() {
+            TyTemplate::TypeArgRef(0)
+        } else {
+            TyTemplate::Unknown
+        };
+        let tmpl = dest_place
+            .and_then(|p| crate::reach::dest_list_elem_template(self.body, p, type_param_names))
+            .unwrap_or(fallback);
+        self.eval_ty_template_val(&tmpl, context)
     }
 
     fn lower_aggregate(
         &mut self,
         kind: &AggregateKind,
         fields: &[Operand],
+        dest_place: Option<&Place>,
         unwind: Option<ValidUnwindTarget>,
     ) -> Result<GcVal, UnsupportedMir> {
         match kind {
@@ -3918,6 +3948,8 @@ impl<'a> FuncLowerer<'a, '_> {
                 ))
             }
             AggregateKind::Array => {
+                let elem_ty_val =
+                    self.eval_dest_list_elem_type_val(dest_place, false, "AggregateKind::Array")?;
                 let mut eval_elems = Vec::with_capacity(fields.len());
                 for f in fields {
                     eval_elems.push(self.lower_operand(f, unwind)?);
@@ -3926,10 +3958,9 @@ impl<'a> FuncLowerer<'a, '_> {
                     .builder
                     .ins()
                     .iconst(types::I64, i64::try_from(eval_elems.len()).unwrap());
-                let elem_ty_ptr = self.load_type_ptr(&TypeKey::Unknown);
                 let arr = self.call_rt_out(
                     self.symbols.runtime.alloc_array.call_target(),
-                    &[RtArg::Mutator, RtArg::Raw(cap), RtArg::Raw(elem_ty_ptr)],
+                    &[RtArg::Mutator, RtArg::Raw(cap), RtArg::Payload(elem_ty_val)],
                 );
                 for ev in eval_elems {
                     let _ = self.call_rt_scalar(
@@ -6606,11 +6637,12 @@ impl<'a> FuncLowerer<'a, '_> {
         &mut self,
         op: InlineHeapOp,
         args: &[GcVal],
+        dest_place: Option<&Place>,
     ) -> Result<GcVal, UnsupportedMir> {
         match op {
             InlineHeapOp::Pure(sub) => self.lower_pure_heap_op(sub, args),
             InlineHeapOp::InPlaceMut(sub) => self.lower_in_place_mut_heap_op(sub, args),
-            InlineHeapOp::Alloc(sub) => self.lower_alloc_heap_op(sub, args),
+            InlineHeapOp::Alloc(sub) => self.lower_alloc_heap_op(sub, args, dest_place),
             InlineHeapOp::InPlaceMutAlloc(sub) => self.lower_in_place_mut_alloc_heap_op(sub, args),
         }
     }
@@ -6696,6 +6728,7 @@ impl<'a> FuncLowerer<'a, '_> {
         &mut self,
         sub: AllocHeapOp,
         args: &[GcVal],
+        dest_place: Option<&Place>,
     ) -> Result<GcVal, UnsupportedMir> {
         let name = sub.name();
         let rt = &self.symbols.runtime;
@@ -6810,9 +6843,19 @@ impl<'a> FuncLowerer<'a, '_> {
             AllocHeapOp::ArrayFilled => {
                 let len = self.unpack_known_scalar(self.heap_arg(name, args, 0)?);
                 let v = self.heap_arg(name, args, 1)?;
+                let elem_ty_val = self.eval_dest_list_elem_type_val(
+                    dest_place,
+                    true,
+                    "AllocHeapOp::ArrayFilled",
+                )?;
                 Ok(self.call_rt_out(
-                    rt.array_filled.call_target(),
-                    &[RtArg::Mutator, RtArg::Raw(len), RtArg::Val(v)],
+                    self.symbols.runtime.array_filled.call_target(),
+                    &[
+                        RtArg::Mutator,
+                        RtArg::Raw(len),
+                        RtArg::Val(v),
+                        RtArg::Payload(elem_ty_val),
+                    ],
                 ))
             }
             AllocHeapOp::MapEntries => {
@@ -7072,6 +7115,11 @@ impl<'a> FuncLowerer<'a, '_> {
             }
             FallibleHeapOp::JsonDecode => {
                 let s = self.heap_arg(name, args, 0)?;
+                let aliased = if let Some(&a) = args.get(1) {
+                    self.unpack_known_scalar(a)
+                } else {
+                    self.builder.ins().iconst(types::I64, 0)
+                };
                 let ty_arg = if let Some(&ta) = type_args.first() {
                     RtArg::Payload(ta)
                 } else {
@@ -7079,84 +7127,124 @@ impl<'a> FuncLowerer<'a, '_> {
                 };
                 Ok(self.emit_resumable_op_loop(
                     rt.json_parse.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(s), ty_arg],
+                    &[RtArg::Mutator, RtArg::Val(s), RtArg::Raw(aliased), ty_arg],
                     unwind,
                 ))
             }
             FallibleHeapOp::JsonStringify => {
                 let v = self.heap_arg(name, args, 0)?;
-                let null_ty = self.builder.ins().iconst(types::I64, 0);
+                let aliased = if let Some(&a) = args.get(1) {
+                    self.unpack_known_scalar(a)
+                } else {
+                    self.builder.ins().iconst(types::I64, 0)
+                };
+                let indent = if let Some(&ind) = args.get(2) {
+                    ind
+                } else {
+                    let z = self.builder.ins().iconst(types::I64, 0);
+                    self.int_val(z)
+                };
+                let omit_nulls = if let Some(&o) = args.get(3) {
+                    self.unpack_known_scalar(o)
+                } else {
+                    self.builder.ins().iconst(types::I64, 0)
+                };
                 Ok(self.emit_resumable_op_loop(
                     rt.json_stringify.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(v), RtArg::Raw(null_ty)],
+                    &[
+                        RtArg::Mutator,
+                        RtArg::Val(v),
+                        RtArg::Raw(aliased),
+                        RtArg::Val(indent),
+                        RtArg::Raw(omit_nulls),
+                    ],
                     unwind,
                 ))
             }
             FallibleHeapOp::JsonFrom => {
                 let v = self.heap_arg(name, args, 0)?;
-                let null_ty = self.builder.ins().iconst(types::I64, 0);
-                let s = self.emit_resumable_op_loop(
-                    rt.json_stringify.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(v), RtArg::Raw(null_ty)],
-                    unwind,
-                );
-                let unknown_ty = self.load_type_ptr(&TypeKey::Unknown);
+                let aliased = if let Some(&a) = args.get(1) {
+                    self.unpack_known_scalar(a)
+                } else {
+                    self.builder.ins().iconst(types::I64, 0)
+                };
+                let omit_nulls = if let Some(&o) = args.get(2) {
+                    self.unpack_known_scalar(o)
+                } else {
+                    self.builder.ins().iconst(types::I64, 0)
+                };
+                let skip_top = self.builder.ins().iconst(types::I64, 0);
                 Ok(self.emit_resumable_op_loop(
-                    rt.json_parse.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(s), RtArg::Raw(unknown_ty)],
+                    rt.json_from.call_target(),
+                    &[
+                        RtArg::Mutator,
+                        RtArg::Val(v),
+                        RtArg::Raw(aliased),
+                        RtArg::Raw(omit_nulls),
+                        RtArg::Raw(skip_top),
+                    ],
                     unwind,
                 ))
             }
             FallibleHeapOp::ToJsonDefault => {
                 let v = self.heap_arg(name, args, 0)?;
-                let null_ty = self.builder.ins().iconst(types::I64, 0);
-                let s = self.emit_resumable_op_loop(
-                    rt.json_stringify_structural.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(v), RtArg::Raw(null_ty)],
-                    unwind,
-                );
-                let unknown_ty = self.load_type_ptr(&TypeKey::Unknown);
+                let zero = self.builder.ins().iconst(types::I64, 0);
+                let one = self.builder.ins().iconst(types::I64, 1);
                 Ok(self.emit_resumable_op_loop(
-                    rt.json_parse.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(s), RtArg::Raw(unknown_ty)],
+                    rt.json_from.call_target(),
+                    &[
+                        RtArg::Mutator,
+                        RtArg::Val(v),
+                        RtArg::Raw(zero),
+                        RtArg::Raw(zero),
+                        RtArg::Raw(one),
+                    ],
                     unwind,
                 ))
             }
             FallibleHeapOp::JsonTo => {
                 let j = self.heap_arg(name, args, 0)?;
-                let null_ty = self.builder.ins().iconst(types::I64, 0);
-                let s = self.emit_resumable_op_loop(
-                    rt.json_stringify.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(j), RtArg::Raw(null_ty)],
-                    unwind,
-                );
+                let aliased = if let Some(&a) = args.get(1) {
+                    self.unpack_known_scalar(a)
+                } else {
+                    self.builder.ins().iconst(types::I64, 0)
+                };
                 let ty_arg = if let Some(&ta) = type_args.first() {
                     RtArg::Payload(ta)
                 } else {
                     RtArg::Raw(self.load_type_ptr(&TypeKey::Unknown))
                 };
+                let skip_top = self.builder.ins().iconst(types::I64, 0);
                 Ok(self.emit_resumable_op_loop(
-                    rt.json_parse.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(s), ty_arg],
+                    rt.json_to.call_target(),
+                    &[
+                        RtArg::Mutator,
+                        RtArg::Val(j),
+                        RtArg::Raw(aliased),
+                        ty_arg,
+                        RtArg::Raw(skip_top),
+                    ],
                     unwind,
                 ))
             }
             FallibleHeapOp::FromJsonStructuralDefault => {
                 let j = self.heap_arg(name, args, 0)?;
-                let null_ty = self.builder.ins().iconst(types::I64, 0);
-                let s = self.emit_resumable_op_loop(
-                    rt.json_stringify.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(j), RtArg::Raw(null_ty)],
-                    unwind,
-                );
+                let zero = self.builder.ins().iconst(types::I64, 0);
+                let one = self.builder.ins().iconst(types::I64, 1);
                 let ty_arg = if let Some(&ta) = type_args.first() {
                     RtArg::Payload(ta)
                 } else {
                     RtArg::Raw(self.load_type_ptr(&TypeKey::Unknown))
                 };
                 Ok(self.emit_resumable_op_loop(
-                    rt.json_parse_structural.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(s), ty_arg],
+                    rt.json_to.call_target(),
+                    &[
+                        RtArg::Mutator,
+                        RtArg::Val(j),
+                        RtArg::Raw(zero),
+                        ty_arg,
+                        RtArg::Raw(one),
+                    ],
                     unwind,
                 ))
             }

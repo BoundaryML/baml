@@ -712,11 +712,124 @@ fn for_each_type_test_template(test: &TypeTest, f: &mut impl FnMut(&TyTemplate))
     }
 }
 
-fn for_each_body_template(body: &MirFunctionBody, f: &mut impl FnMut(&TyTemplate)) {
+/// Returns the list element [`TyTemplate`] for a statement assignment destination
+/// when the destination is a local or captured cell typed as `T[]`.
+///
+/// Explicitly ignores `Place::Field` because class field declarations carry
+/// unsubstituted class `TypeVar`s that do not live in the enclosing function's
+/// `type_param_names`. Shared by reachability (`for_each_body_template`) and
+/// lowering (`eval_dest_list_elem_type_val`) so both always agree.
+pub(crate) fn dest_list_elem_template(
+    body: &MirFunctionBody,
+    destination: &Place,
+    type_param_names: &[String],
+) -> Option<TyTemplate> {
+    let local_ty = match destination {
+        Place::Local(l) => body.locals.get(l.0).map(|ld| &ld.ty),
+        Place::Deref(baml_bcu::mir::CellId::Local(l)) => body.locals.get(l.0).map(|ld| &ld.ty),
+        Place::Deref(baml_bcu::mir::CellId::Capture(idx)) => {
+            body.captures.get(*idx).and_then(Option::as_ref)
+        }
+        _ => None,
+    }?;
+    let RuntimeTy::List(elem) = local_ty else {
+        return None;
+    };
+    Some(runtime_ty_to_template(elem, type_param_names))
+}
+
+pub(crate) fn runtime_ty_to_template(ty: &RuntimeTy, type_param_names: &[String]) -> TyTemplate {
+    match ty {
+        RuntimeTy::Null => TyTemplate::Null,
+        RuntimeTy::Bool => TyTemplate::Bool,
+        RuntimeTy::Int => TyTemplate::Int,
+        RuntimeTy::Float => TyTemplate::Float,
+        RuntimeTy::String => TyTemplate::String,
+        RuntimeTy::Uint8Array => TyTemplate::Uint8Array,
+        RuntimeTy::Bigint => TyTemplate::Bigint,
+        RuntimeTy::Literal(lit, freshness) => TyTemplate::Literal(lit.clone(), *freshness),
+        RuntimeTy::Class(id, args) => TyTemplate::Class(
+            *id,
+            args.iter()
+                .map(|a| runtime_ty_to_template(a, type_param_names))
+                .collect(),
+        ),
+        RuntimeTy::Enum(id) => TyTemplate::Enum(*id),
+        RuntimeTy::EnumVariant(id, v) => TyTemplate::EnumVariant(*id, v.clone()),
+        RuntimeTy::Interface(id, args, assoc) => TyTemplate::Interface(
+            *id,
+            args.iter()
+                .map(|a| runtime_ty_to_template(a, type_param_names))
+                .collect(),
+            assoc
+                .iter()
+                .map(|(n, t)| (n.clone(), runtime_ty_to_template(t, type_param_names)))
+                .collect(),
+        ),
+        RuntimeTy::List(inner) => {
+            TyTemplate::List(Box::new(runtime_ty_to_template(inner, type_param_names)))
+        }
+        RuntimeTy::Map { key, value } => TyTemplate::Map {
+            key: Box::new(runtime_ty_to_template(key, type_param_names)),
+            value: Box::new(runtime_ty_to_template(value, type_param_names)),
+        },
+        RuntimeTy::Tuple(elems) => TyTemplate::Tuple(
+            elems
+                .iter()
+                .map(|e| runtime_ty_to_template(e, type_param_names))
+                .collect(),
+        ),
+        RuntimeTy::Union(members) => TyTemplate::Union(
+            members
+                .iter()
+                .map(|m| runtime_ty_to_template(m, type_param_names))
+                .collect(),
+        ),
+        RuntimeTy::Function {
+            params,
+            ret,
+            throws,
+        } => TyTemplate::Function {
+            params: params
+                .iter()
+                .map(|p| baml_type::TyTemplateFunctionParamTy {
+                    name: p.name.clone(),
+                    ty: runtime_ty_to_template(&p.ty, type_param_names),
+                    mode: p.mode,
+                })
+                .collect(),
+            ret: Box::new(runtime_ty_to_template(ret, type_param_names)),
+            throws: Box::new(runtime_ty_to_template(throws, type_param_names)),
+        },
+        RuntimeTy::Future(ok, err) => TyTemplate::Future(
+            Box::new(runtime_ty_to_template(ok, type_param_names)),
+            Box::new(runtime_ty_to_template(err, type_param_names)),
+        ),
+        RuntimeTy::TypeAlias(id) => TyTemplate::TypeAlias(*id),
+        RuntimeTy::Type => TyTemplate::Type,
+        RuntimeTy::Resource => TyTemplate::Resource,
+        RuntimeTy::PromptAst => TyTemplate::PromptAst,
+        RuntimeTy::Never => TyTemplate::Never,
+        RuntimeTy::TypeVar(p) if !p.is_scoped() => type_param_names
+            .iter()
+            .position(|n| n.as_str() == p.name().as_str())
+            .and_then(|idx| u32::try_from(idx).ok())
+            .map_or(TyTemplate::Unknown, TyTemplate::TypeArgRef),
+        RuntimeTy::TypeVar(_) | RuntimeTy::AssociatedTypeProjection { .. } | RuntimeTy::Unknown => {
+            TyTemplate::Unknown
+        }
+    }
+}
+
+fn for_each_body_template(
+    body: &MirFunctionBody,
+    type_param_names: &[String],
+    f: &mut impl FnMut(&TyTemplate),
+) {
     for bb in &body.blocks {
         for stmt in &bb.statements {
             match &stmt.kind {
-                StatementKind::Assign { value, .. } => match value {
+                StatementKind::Assign { destination, value } => match value {
                     Rvalue::LoadType { template: t, .. } | Rvalue::Array(t, _) => f(t),
                     Rvalue::Map(k, v, _) => {
                         f(k);
@@ -735,8 +848,24 @@ fn for_each_body_template(body: &MirFunctionBody, f: &mut impl FnMut(&TyTemplate
                                 f(t);
                             }
                         }
-                        AggregateKind::Array => {}
+                        AggregateKind::Array => {
+                            if let Some(elem) =
+                                dest_list_elem_template(body, destination, type_param_names)
+                            {
+                                f(&elem);
+                            }
+                        }
                     },
+                    Rvalue::Heap {
+                        op: InlineHeapOp::Alloc(AllocHeapOp::ArrayFilled),
+                        ..
+                    } => {
+                        if let Some(elem) =
+                            dest_list_elem_template(body, destination, type_param_names)
+                        {
+                            f(&elem);
+                        }
+                    }
                     Rvalue::MakeClosure {
                         type_arg_templates, ..
                     }
@@ -825,7 +954,7 @@ fn for_each_body_template(body: &MirFunctionBody, f: &mut impl FnMut(&TyTemplate
     }
 }
 
-fn body_max_type_arg_slots(body: &MirFunctionBody) -> usize {
+fn body_max_type_arg_slots(body: &MirFunctionBody, type_param_names: &[String]) -> usize {
     let mut max_slots = 0usize;
     for bb in &body.blocks {
         for stmt in &bb.statements {
@@ -838,13 +967,13 @@ fn body_max_type_arg_slots(body: &MirFunctionBody) -> usize {
             }
         }
     }
-    for_each_body_template(body, &mut |t| {
+    for_each_body_template(body, type_param_names, &mut |t| {
         max_slots = max_slots.max(max_type_arg_slot_below(t, usize::MAX));
     });
     max_slots
 }
 
-fn body_required_incoming_type_args(body: &MirFunctionBody) -> usize {
+fn body_required_incoming_type_args(body: &MirFunctionBody, type_param_names: &[String]) -> usize {
     let mut min_bound_slot = usize::MAX;
     for bb in &body.blocks {
         for stmt in &bb.statements {
@@ -858,18 +987,22 @@ fn body_required_incoming_type_args(body: &MirFunctionBody) -> usize {
         }
     }
     let mut required = 0usize;
-    for_each_body_template(body, &mut |t| {
+    for_each_body_template(body, type_param_names, &mut |t| {
         required = required.max(max_type_arg_slot_below(t, min_bound_slot));
     });
     required
 }
 
-fn body_required_type_args(body: &MirFunctionBody, sig_type_params: usize) -> u16 {
+fn body_required_type_args(
+    body: &MirFunctionBody,
+    type_param_names: &[String],
+    sig_type_params: usize,
+) -> u16 {
     if sig_type_params == 0 {
         return 0;
     }
     let mut required = 0usize;
-    for_each_body_template(body, &mut |t| {
+    for_each_body_template(body, type_param_names, &mut |t| {
         required = required.max(max_type_arg_slot_below(t, sig_type_params));
     });
     u16::try_from(required).expect("body_required_type_args fits u16")
@@ -881,7 +1014,7 @@ fn literal_to_type_key(lit: &Literal) -> TypeKey {
         Literal::Bool(b) => TypeKey::LiteralBool(*b),
         Literal::String(s) => TypeKey::LiteralString(s.clone()),
         Literal::Float(s) => {
-            let f = s.parse::<f64>().unwrap_or(0.0);
+            let f = s.parse::<f64>().unwrap_or(f64::NAN);
             TypeKey::LiteralFloat(f.to_bits())
         }
         Literal::Bigint(s) => TypeKey::LiteralBigint(s.to_string()),
@@ -2108,10 +2241,29 @@ impl<'a> ReachState<'a> {
             return;
         };
 
+        let type_param_names = func
+            .signature
+            .as_ref()
+            .map_or(&[][..], |s| s.type_param_names.as_slice());
+
         for block in &body.blocks {
             for stmt in &block.statements {
                 match &stmt.kind {
-                    StatementKind::Assign { value, .. } => {
+                    StatementKind::Assign { destination, value } => {
+                        if matches!(
+                            value,
+                            Rvalue::Aggregate {
+                                kind: AggregateKind::Array,
+                                ..
+                            } | Rvalue::Heap {
+                                op: InlineHeapOp::Alloc(AllocHeapOp::ArrayFilled),
+                                ..
+                            }
+                        ) && let Some(elem) =
+                            dest_list_elem_template(body, destination, type_param_names)
+                        {
+                            self.visit_ty_template(&elem);
+                        }
                         self.visit_rvalue(root_fid, &base_path, value);
                     }
                     StatementKind::VirtualFieldStore {
@@ -2711,10 +2863,11 @@ impl<'a> ReachState<'a> {
                 }
             };
 
-            let sig_type_params = mir_func
+            let type_param_names = mir_func
                 .signature
                 .as_ref()
-                .map_or(0, |s| s.type_param_names.len());
+                .map_or(&[][..], |s| s.type_param_names.as_slice());
+            let sig_type_params = type_param_names.len();
             let (
                 block_count,
                 stmt_count,
@@ -2730,9 +2883,9 @@ impl<'a> ReachState<'a> {
                     (
                         body.blocks.len(),
                         body.blocks.iter().map(|b| b.statements.len()).sum(),
-                        body_max_type_arg_slots(body),
-                        body_required_incoming_type_args(body),
-                        body_required_type_args(body, sig_type_params),
+                        body_max_type_arg_slots(body, type_param_names),
+                        body_required_incoming_type_args(body, type_param_names),
+                        body_required_type_args(body, type_param_names, sig_type_params),
                         param_abis,
                         ret_abi,
                     )

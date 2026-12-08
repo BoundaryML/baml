@@ -154,8 +154,7 @@ pub(crate) fn throw_compilation_error(w: &mut OSWorker, code: &str, message: &st
         let diag_ty = {
             let cls_ref = unsafe { diag_cls.as_ref() };
             let head = unsafe { TypeHead::new(*cls_ref.type_tag(), diag_cls.cast::<Object>()) };
-            let t = w.alloc_type(None, RealizedTy::Class(head, Box::new([])));
-            Some(t)
+            w.alloc_type(None, RealizedTy::Class(head, Box::new([])))
         };
         let arr = w.alloc_array_val(1, diag_ty);
         let r_arr = w.push_root(arr);
@@ -164,11 +163,22 @@ pub(crate) fn throw_compilation_error(w: &mut OSWorker, code: &str, message: &st
         let r_code = w.push_root(code_v);
         let sev_v = w.alloc_string_val("error");
         let r_sev = w.push_root(sev_v);
-        let hl_arr = w.alloc_array_val(0, None);
+        let reflect_cls_ty = |w: &mut OSWorker, name: &str| {
+            if let Some(cls) = program_of(w).and_then(|p| p.find_reflect_class("", name)) {
+                let head = unsafe { TypeHead::new(*cls.as_ref().type_tag(), cls.cast::<Object>()) };
+                w.alloc_type(None, RealizedTy::Class(head, Box::new([])))
+            } else {
+                w.sentinels().unknown_type
+            }
+        };
+        let hl_ty = reflect_cls_ty(w, "DiagnosticHighlight");
+        let hl_arr = w.alloc_array_val(0, hl_ty);
         let r_hl = w.push_root(hl_arr);
-        let ann_arr = w.alloc_array_val(0, None);
+        let ann_ty = reflect_cls_ty(w, "DiagnosticAnnotation");
+        let ann_arr = w.alloc_array_val(0, ann_ty);
         let r_ann = w.push_root(ann_arr);
-        let rel_arr = w.alloc_array_val(0, None);
+        let rel_ty = reflect_cls_ty(w, "DiagnosticRelatedInfo");
+        let rel_arr = w.alloc_array_val(0, rel_ty);
         let r_rel = w.push_root(rel_arr);
 
         let diag_fields = [
@@ -188,7 +198,8 @@ pub(crate) fn throw_compilation_error(w: &mut OSWorker, code: &str, message: &st
         unsafe { array_push(w, w.get_root(r_arr), w.get_root(r_diag)) };
         w.get_root(r_arr)
     } else {
-        w.alloc_array_val(0, None)
+        let unknown_ty = w.sentinels().unknown_type;
+        w.alloc_array_val(0, unknown_ty)
     };
     let r_diags = w.push_root(diags_arr);
     let err =
@@ -268,7 +279,7 @@ pub(crate) fn alloc_meta(
     let doc_v = docstring.map_or(Value::NULL, |s| w.alloc_string_val(s));
     let r_doc = w.push_root(doc_v);
     let str_ty = w.sentinels().string_type;
-    let other_v = w.alloc_map_val(0, Some(str_ty), Some(str_ty));
+    let other_v = w.alloc_map_val(0, str_ty, str_ty);
     let r_other = w.push_root(other_v);
 
     let fields = [
@@ -415,7 +426,7 @@ pub(crate) fn value_concrete_ty(w: &OSWorker, val: Value) -> Option<RealizedTy<T
     let layout = unsafe { value_layout(val) }?;
     let raw = value_as_raw_ptr(val);
     match layout {
-        ObjectLayout::SmolString | ObjectLayout::String | ObjectLayout::StringSlice => {
+        ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice => {
             Some(RealizedTy::String)
         }
         ObjectLayout::Bytes => Some(RealizedTy::Uint8Array),
@@ -516,7 +527,7 @@ pub(crate) fn value_singleton_ty(w: &OSWorker, val: Value) -> Option<RealizedTy<
     }
     if let Some(layout) = unsafe { value_layout(val) } {
         match layout {
-            ObjectLayout::SmolString | ObjectLayout::String | ObjectLayout::StringSlice => {
+            ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice => {
                 let s = unsafe { read_str(val) }?;
                 return Some(RealizedTy::Literal(
                     Literal::String(s.to_owned()),
