@@ -346,24 +346,6 @@ pub(crate) fn same(lib: &DescribedTy, sdk: &ShapeTy, linked: &Linked) -> bool {
     }
 }
 
-/// Whether a library type holds an `erased` type (not a type parameter):
-/// a value of it would cross self-describing.
-pub(crate) fn erased(ty: &DescribedTy) -> bool {
-    use DescribedTy as L;
-    match ty {
-        L::Other(kind) => kind == "erased",
-        L::Optional(t) | L::List(t) => erased(t),
-        L::Map(k, v) => erased(k) || erased(v),
-        L::Tuple(items) | L::Union(items) | L::Generic(_, items) => items.iter().any(erased),
-        L::Function {
-            params,
-            returns,
-            throws,
-        } => params.iter().flatten().any(erased) || erased(returns) || erased(throws),
-        _ => false,
-    }
-}
-
 /// The class and enum ids a library type mentions (not through class bodies).
 pub(crate) fn mentions(ty: &DescribedTy, out: &mut Vec<u32>) {
     match ty {

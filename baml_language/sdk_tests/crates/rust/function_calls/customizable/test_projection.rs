@@ -40,16 +40,9 @@ fn test_projection_take_pinned() {
 }
 
 // SDK_PARITY_LINT(skip): `T.Item` tests run in Rust, Go, Python and TypeScript (review/projections.md)
-// WAITING(library) on the native back end: the library does not resolve
-// `T.Item` for a generic implementor yet (its projection table leaves out
-// implementations over their own type parameters), so the native SDK refuses
-// `take_any::<Wrap<i64>>` at instantiation ("the library leaves a type in it
-// erased") and this test fails there until the library commit lands. It
-// passes on the VM back end.
 #[test]
 fn test_projection_generic_implementor() {
-    let got: Vec<i64> = take_any_sync(Wrap::new(vec![1, 2, 3]))
-        .expect("`Wrap<i64>.Item` is `Vec<i64>` (native: waits for the library commit)");
+    let got: Vec<i64> = take_any_sync(Wrap::new(vec![1, 2, 3])).unwrap();
     assert_eq!(got, vec![1, 2, 3]);
     let got: Vec<String> = take_any_sync(Wrap::new(vec!["a".to_string()])).unwrap();
     assert_eq!(got, vec!["a".to_string()]);
