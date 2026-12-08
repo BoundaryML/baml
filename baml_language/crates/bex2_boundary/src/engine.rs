@@ -62,12 +62,19 @@ use crate::deadline::DeadlineKey;
 
 #[cfg(target_arch = "x86_64")]
 #[path = "stack_switch.rs"]
-mod stack_switch_x86;
+pub(crate) mod stack_switch_x86;
 #[cfg(target_arch = "x86_64")]
-use stack_switch_x86 as stack_switch;
+pub(crate) use stack_switch_x86 as stack_switch;
 
 #[cfg(target_arch = "aarch64")]
-use crate::stack_switch;
+pub(crate) use crate::stack_switch;
+
+/// Whether the runtime switches tasks on this target (the scheduler's park,
+/// spawn and call-in-task bridges exist): aarch64, and x86-64 System V.
+pub(crate) const TASK_SWITCHING: bool = cfg!(any(
+    target_arch = "aarch64",
+    all(target_arch = "x86_64", not(windows))
+));
 
 /// The program's linker symbols the engine starts from.
 #[derive(Clone, Copy)]
@@ -517,7 +524,7 @@ impl Engine {
 
     /// Whether calls can wait (park) on this target.
     pub const fn can_wait() -> bool {
-        cfg!(target_arch = "aarch64")
+        TASK_SWITCHING
     }
 
     /// Starts a call on the runtime's workers. Returns at once (on targets
@@ -914,7 +921,7 @@ unsafe fn call_typed_trampoline_in_task(
 ) -> *mut OSWorker {
     // SAFETY: our own running task.
     let task = unsafe { (&*worker).ext.current_task.cast::<BexTask>() };
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
     // SAFETY: forwarded contract.
     let post = unsafe {
         typed_bridge::bridge(
@@ -927,7 +934,7 @@ unsafe fn call_typed_trampoline_in_task(
             type_args.len(),
         )
     };
-    #[cfg(not(target_arch = "aarch64"))]
+    #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
     let post = {
         // SAFETY: forwarded contract.
         unsafe {
@@ -989,6 +996,50 @@ mod typed_bridge {
             "ldp x19, x21, [sp, #16]",
             "ldp x29, x30, [sp, #0]",
             "add sp, sp, #32",
+            "ret",
+        );
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", not(windows)))]
+mod typed_bridge {
+    use bex2_abi::{OSWorker, TrampolineFn};
+    use bex2_heap_types::Value;
+
+    /// System V: `rdi` worker, `rsi` trampoline, `rdx` args, `rcx` argc,
+    /// `r8` out, `r9` type args, their count on the stack. Sets `r15` (the
+    /// pinned worker register) to the worker, calls
+    /// `rsi(rdi, rdx, rcx, r8, r9, count)` and returns `r15`, which compiled
+    /// code leaves holding the live worker.
+    #[unsafe(naked)]
+    pub(super) unsafe extern "C" fn bridge(
+        _worker: *mut OSWorker,
+        _trampoline: TrampolineFn,
+        _args: *const Value,
+        _argc: usize,
+        _out: *mut Value,
+        _type_args: *const Value,
+        _ntypeargs: usize,
+    ) -> *mut OSWorker {
+        core::arch::naked_asm!(
+            "push rbp",
+            "mov rbp, rsp",
+            // Callee-saved registers this bridge uses; the stack stays
+            // 16-byte aligned at the call.
+            "push rbx",
+            "push r15",
+            "mov rbx, rsi",
+            "mov r15, rdi",
+            "mov rsi, rdx",
+            "mov rdx, rcx",
+            "mov rcx, r8",
+            "mov r8, r9",
+            "mov r9, [rbp + 16]",
+            "call rbx",
+            "mov rax, r15",
+            "pop r15",
+            "pop rbx",
+            "pop rbp",
             "ret",
         );
     }

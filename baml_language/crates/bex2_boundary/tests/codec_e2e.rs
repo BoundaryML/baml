@@ -14,7 +14,10 @@
 //! `libbex2_boundary.a` (`--features library`) and the `libstd_*.a`
 //! archives.
 #![cfg(unix)]
-#![cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+#![cfg_attr(
+    not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))),
+    allow(dead_code)
+)]
 #![allow(
     clippy::wildcard_imports,
     clippy::print_stderr,
@@ -1831,7 +1834,7 @@ fn generic_instances_are_built_with_their_type_arguments() {
 
 /// Starts `name(host fn 77, rest...)`, answers its one host call with
 /// `(status, reply)`, and returns how the call ended.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 fn one_host_call(h: &H, name: &str, rest: &[u8], status: u32, reply: &[u8]) -> (u32, Vec<u8>) {
     let mut args = W::new().arg().u8(1).u64(77).bytes();
     args.extend_from_slice(rest);
@@ -1854,7 +1857,7 @@ fn one_host_call(h: &H, name: &str, rest: &[u8], status: u32, reply: &[u8]) -> (
     (ev.status, bytes)
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn host_reply_statuses() {
     let (_g, h) = host();
@@ -1920,7 +1923,7 @@ fn host_reply_statuses() {
 /// A thrown reply reaches BAML code, which catches it. The skeleton's
 /// function types say `throws never` for a type written without a throws
 /// clause (it should be `unknown`), so the throw is a contract violation.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn host_reply_threw_is_caught() {
     let (_g, h) = host();
@@ -1932,7 +1935,7 @@ fn host_reply_threw_is_caught() {
 /// The class is in the binary only when pack keeps the `baml.panics`
 /// classes for a program with function types (track A's export plan);
 /// until then the library raises the violation as a panic string.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn contract_violations_are_instances() {
     let (_g, h) = host();
@@ -1956,7 +1959,7 @@ fn contract_violations_are_instances() {
 /// `BAML_GC_STRESS` every allocation collects), so the waiting task's
 /// compiled caller frame must be walked: its closure moves. Each call checks
 /// every value it got back.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn concurrent_host_calls_survive_collections() {
     const CALLS: u64 = 4;
@@ -2012,7 +2015,7 @@ fn runtime_rust_objects_cross_as_handles() {
     let v = h.dyn_dec(&mut Rd::new(&r.1));
     assert_eq!(v["class"], "baml.spawn.CancelToken", "{v}");
     assert_eq!(h.release(handle_of(&v)), OK);
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
     {
         let id =
             h.s.start_call("cb_token", &W::new().arg().u8(1).u64(90).bytes());
@@ -2159,7 +2162,7 @@ fn values_at_the_depth_limit_on_every_path() {
 /// A host function's reply nested to the limit decodes on the waiting
 /// task's (small) stack, and the call's result as deep is encoded there;
 /// one level more is a contract violation naming the depth.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn host_replies_at_the_depth_limit() {
     let (_g, h) = host();
@@ -2321,7 +2324,7 @@ fn json_values_are_checked_in_function_values_and_replies() {
         }
     }
     assert_eq!(h.release(f), OK);
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
     for depth in [0usize, 1, 3] {
         for (what, v) in json_ok_values() {
             let r = one_host_call(&h, "cb_json", &[], 0, &in_lists(depth, &v));
