@@ -27,7 +27,7 @@ use std::{
 };
 
 use baml_base::Name as BaseName;
-use baml_sdkgen_types::{ClassCrossing, Name, Symbol, SymbolPool, Ty};
+use baml_sdkgen_types::{ClassCrossing, Name, Symbol, SymbolPool, Ty, UnionNamer};
 
 use crate::{
     BAML_GO_MODULE, BANNER, DynamicDocContext, GeneratedFunction, TypeImportContext, TypeVarScope,
@@ -1536,6 +1536,10 @@ impl<'a> NativeRenderer<'a> {
             if supported(&ty, self.pool, self.projection, &mut visiting).is_err() {
                 continue;
             }
+            // Its members' wire numbers (the canonical order).
+            let Some(numbers) = self.member_numbers(key.members()) else {
+                continue;
+            };
             self.lib_import();
             let go = self.go_type(&ty, &root);
             let names: &'a GoNames = self.names;
@@ -1554,14 +1558,15 @@ impl<'a> NativeRenderer<'a> {
                 let member_go = self.go_type(member, &root);
                 let _ = write!(types, ", {LIB}.TypeArgOf[{member_go}]");
                 let stmt = self.encode_stmt(member, &root, "a.Value", "d+1", 3, None);
+                let number = numbers[index];
                 let _ = write!(
                     encode,
-                    "\t\tcase {wrapper}:\n\t\t\tw.U8({LIB}.TagMember)\n\t\t\tw.U32({index})\n{stmt}"
+                    "\t\tcase {wrapper}:\n\t\t\tw.U8({LIB}.TagMember)\n\t\t\tw.U32({number})\n{stmt}"
                 );
                 let expr = self.decode_expr(member, &root, &place, "d+1");
                 let _ = write!(
                     decode,
-                    "\t\tcase {index}:\n\t\t\treturn {constructor}({expr})\n"
+                    "\t\tcase {number}:\n\t\t\treturn {constructor}({expr})\n"
                 );
             }
             let encode_any = self.dyn_encoder(&ty, &root);
@@ -1570,7 +1575,7 @@ impl<'a> NativeRenderer<'a> {
             let _ = write!(
                 self.helpers,
                 "// BAMLCodec is how a {go} crosses the native BAML library as a type\n\
-                 // argument: its members numbered in the order of the type it states.\n\
+                 // argument: its members by their wire numbers (the canonical order).\n\
                  func ({go}) BAMLCodec() (*{LIB}.Codec[{go}], error) {{ return {var}, nil }}\n\n\
                  var {var} = &{LIB}.Codec[{go}]{{\n\
                  \tType: func(p *{LIB}.Program) (any, error) {{ return {LIB}.UnionType(p{types}) }},\n\
@@ -1774,6 +1779,47 @@ impl<'a> NativeRenderer<'a> {
             describe_name(name),
             indent_lines(&decode_any),
         );
+    }
+
+    /// The wire number of each member of a plain union (rule 9: its place
+    /// in the library's canonical order, from the shared
+    /// `UnionNamer::member_numbers`), fixed when the code is generated; or
+    /// `None` when the library carries two members alike (an enum and its
+    /// variant), where the place's table from `describe` still decides.
+    fn member_numbers(&self, members: &[GoTy]) -> Option<Vec<u32>> {
+        if alike_groups(members).len() != members.len() {
+            return None;
+        }
+        let key = GoUnionKey::from_members(members);
+        let source = self.projection.union_source(&key)?;
+        let namer = UnionNamer::new(self.pool);
+        let shape = namer.shape(&source);
+        let numbers = namer.member_numbers(&shape, None);
+        let by_member: HashMap<GoTy, u32> = shape
+            .members
+            .iter()
+            .zip(numbers)
+            .map(|(member, number)| (self.projection.project(&member.ty), number))
+            .collect();
+        if by_member.len() != members.len() {
+            return None;
+        }
+        members
+            .iter()
+            .map(|member| by_member.get(member).copied())
+            .collect()
+    }
+
+    /// The statements that name member `index` of a union written at
+    /// `site`: tag 16 and its wire number.
+    fn member_tag(site: usize, index: usize, numbers: Option<&[u32]>, tabs: &str) -> String {
+        match numbers {
+            Some(numbers) => format!(
+                "{tabs}\u{1}w.U8({LIB}.TagMember)\n{tabs}\u{1}w.U32({})\n",
+                numbers[index]
+            ),
+            None => format!("{tabs}\u{1}w.Member({NATIVE}.Program, {site}, {index})\n"),
+        }
     }
 
     // ------------------------------------------------------------ codecs found at run time
@@ -2418,6 +2464,7 @@ impl<'a> NativeRenderer<'a> {
         self.native_import();
         self.use_owner_package(owner);
         let members = union.members().to_vec();
+        let numbers = self.member_numbers(&members);
         let site = self.new_site(place, Some(members.iter().map(type_key).collect()));
         let child = Place {
             root: SiteRoot::Site(site),
@@ -2487,11 +2534,8 @@ impl<'a> NativeRenderer<'a> {
                     self.encode_stmt(member, owner, "a.Value", "d+1", 2, Some(&arm_place))
                 }
             };
-            let _ = write!(
-                clauses,
-                "\tcase {}:\n\t\t\u{1}w.Member({NATIVE}.Program, {site}, {index})\n{stmt}",
-                wrappers[index]
-            );
+            let tag = Self::member_tag(site, index, numbers.as_deref(), "\t\t");
+            let _ = write!(clauses, "\tcase {}:\n{tag}{stmt}", wrappers[index]);
         }
         let switch = if uses_value {
             "switch a := v.Variant().(type)"
@@ -2522,6 +2566,7 @@ impl<'a> NativeRenderer<'a> {
         self.lib_import();
         self.native_import();
         let members = key.members().to_vec();
+        let numbers = self.member_numbers(&members);
         let site = self.new_site(place, Some(members.iter().map(type_key).collect()));
         let child = Place {
             root: SiteRoot::Site(site),
@@ -2577,10 +2622,8 @@ impl<'a> NativeRenderer<'a> {
                     3,
                     Some(&child.step(format!("m{index}"))),
                 );
-                let _ = write!(
-                    out,
-                    "\t\tif {check} {{\n\t\t\t\u{1}w.Member({NATIVE}.Program, {site}, {index})\n{stmt}\t\t\treturn\n\t\t}}\n"
-                );
+                let tag = Self::member_tag(site, index, numbers.as_deref(), "\t\t\t");
+                let _ = write!(out, "\t\tif {check} {{\n{tag}{stmt}\t\t\treturn\n\t\t}}\n");
             }
             match general {
                 Some(index) => {
@@ -2592,10 +2635,8 @@ impl<'a> NativeRenderer<'a> {
                         2,
                         Some(&child.step(format!("m{index}"))),
                     );
-                    let _ = write!(
-                        out,
-                        "\t\t\u{1}w.Member({NATIVE}.Program, {site}, {index})\n{stmt}"
-                    );
+                    let tag = Self::member_tag(site, index, numbers.as_deref(), "\t\t");
+                    let _ = write!(out, "{tag}{stmt}");
                 }
                 None => {
                     // As today: BAML checks a value of no member.
@@ -3472,6 +3513,7 @@ impl<'a> NativeRenderer<'a> {
             GoTy::TypedUnion(key) | GoTy::DynamicUnion { key, .. } => key.members().to_vec(),
             _ => unreachable!(),
         };
+        let numbers = self.member_numbers(&members);
         let site = self.new_site(place, Some(members.iter().map(type_key).collect()));
         let base = format!("decode{}", self.place_name(place));
         let function = self.helper_name(&base);
@@ -3574,11 +3616,23 @@ impl<'a> NativeRenderer<'a> {
         }
         // Null is the presence byte above (unions cross flat): an index
         // always names a member.
-        let _ = writeln!(out, "\tswitch \u{1}r.Arm({site}) {{");
+        // The member's wire number, known when the code is generated (or
+        // the place's table, for members the library carries alike).
+        match &numbers {
+            Some(_) => {
+                let _ = writeln!(out, "\tswitch member := \u{1}r.U32(); member {{");
+            }
+            None => {
+                let _ = writeln!(out, "\tswitch \u{1}r.Arm({site}) {{");
+            }
+        }
         for group in &groups {
             let list = group
                 .iter()
-                .map(ToString::to_string)
+                .map(|&index| match &numbers {
+                    Some(numbers) => numbers[index].to_string(),
+                    None => index.to_string(),
+                })
                 .collect::<Vec<_>>()
                 .join(", ");
             let _ = writeln!(out, "\tcase {list}:");
@@ -3597,6 +3651,11 @@ impl<'a> NativeRenderer<'a> {
                 let block = pick(self, group, "\t\t");
                 out.push_str(&block);
             }
+        }
+        if numbers.is_some() {
+            out.push_str(
+                "\tdefault:\n\t\t\u{1}r.Failf(\"union member %d out of range\", member)\n",
+            );
         }
         out.push_str("\t}\n\treturn v\n}\n\n");
         self.helpers.push_str(&out);
@@ -4894,16 +4953,25 @@ mod tests {
         let generated = native(&pool);
         let functions = file(&generated, "native_functions.go");
         let manifest = file(&generated, "native/native.go");
-        assert!(functions.contains("r.Arm(1)"), "{functions}");
+        // Member numbers are fixed when the code is generated: the canonical
+        // order (int before string).
+        assert!(
+            functions.contains("switch member := r.U32(); member {"),
+            "{functions}"
+        );
+        assert!(
+            functions.contains("\tcase 0:\n\t\treturn NewStringOrIntFromInt("),
+            "{functions}"
+        );
         assert!(
             manifest.contains(r#"Members: []string{"string", "int"}"#)
                 || manifest.contains(r#"Members: []string{"int", "string"}"#),
             "{manifest}"
         );
-        // Host to library, a typed union names its member (tag 16) at an
-        // encode site of the parameter, resolved from `describe` at load.
+        // Host to library, a typed union names its member: tag 16 and its
+        // wire number.
         assert!(
-            functions.contains("w.Member(native.Program, 0, "),
+            functions.contains("w.U8(bamllib.TagMember)\n\t\tw.U32(1)\n\t\tw.String(a.Value)"),
             "{functions}"
         );
         assert!(manifest.contains("{Func: 0, Arg: 1,"), "{manifest}");
@@ -5303,11 +5371,11 @@ mod tests {
         assert!(functions.contains("func Takes("), "{functions}");
         assert!(functions.contains("func Gives("), "{functions}");
         assert!(
-            functions.contains("w.Member(native.Program, 1, 0)"),
+            functions.contains("w.U8(bamllib.TagMember)\n\t\tw.U32(0)"),
             "{functions}"
         );
         assert!(
-            functions.contains("w.Member(native.Program, 1, 1)"),
+            functions.contains("w.U8(bamllib.TagMember)\n\t\tw.U32(1)"),
             "{functions}"
         );
     }

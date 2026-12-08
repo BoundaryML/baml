@@ -827,8 +827,10 @@ func optionalArm(a UnionArm) UnionArm {
 // flat for each instantiation (crate README, "Unions and optionals"), so
 // the member numbers are found once here, from the arms' types: nested
 // unions inline, `null` and optionals make the whole union nullable,
-// repeats go (the first stays), the member number is the position in what
-// is left. An arm whose type is itself a union, an optional, `null` or
+// repeats go (the first stays), and a member's number is its place in the
+// canonical order of what is left (README, "Union member numbers"). A Go
+// value goes to the first arm, in the order written, whose Go type it has.
+// An arm whose type is itself a union, an optional, `null` or
 // `unknown` for this instantiation is refused: its values would need more
 // than one member number.
 //
@@ -839,8 +841,9 @@ func UnionOf(p *Program, nullable bool, arms ...UnionArm) (*Codec[any], error) {
 	arms = append([]UnionArm(nil), arms...)
 	var none any
 	type member struct {
-		key string
-		arm int
+		key  string
+		arm  int
+		node *TypeNode
 	}
 	var members []member
 	armMember := make([]int, len(arms))
@@ -874,12 +877,31 @@ func UnionOf(p *Program, nullable bool, arms ...UnionArm) (*Codec[any], error) {
 		}
 		if armMember[i] < 0 {
 			armMember[i] = len(members)
-			members = append(members, member{k, i})
+			members = append(members, member{k, i, n})
 		}
 		if a.opt != nil && none == nil {
 			none = a.opt.none
 		}
 	}
+	// The members' numbers: their places in the canonical order (rule 9),
+	// not the order written, which only decides which arm a value goes to.
+	nodes := make([]*TypeNode, len(members))
+	for j, m := range members {
+		nodes[j] = m.node
+	}
+	order := canonicalOrder(p, nodes)
+	number := make([]int, len(members))
+	for place, j := range order {
+		number[j] = place
+	}
+	sorted := make([]member, len(members))
+	for place, j := range order {
+		sorted[place] = members[j]
+	}
+	for i := range armMember {
+		armMember[i] = number[armMember[i]]
+	}
+	members = sorted
 	types := make([]func(*Program) (any, error), len(members))
 	for j, m := range members {
 		types[j] = arms[m.arm].typ

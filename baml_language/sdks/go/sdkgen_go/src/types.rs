@@ -9,7 +9,7 @@
 //! generator-specific: transparent alias expansion, attribute-free structural
 //! identity, order-independent union interning, and the typed/dynamic threshold.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use baml_base::{ConcreteMediaKind, Literal, Name as BaseName, qualified_name::BAML_JSON_JSON};
 use baml_sdkgen_types::{
@@ -90,6 +90,13 @@ pub(crate) enum GoLiteral {
 /// The identity shared by every occurrence of one structural union shape.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) struct GoUnionKey(Box<[GoTy]>);
+
+impl GoUnionKey {
+    /// The key of a union of `members` (in the key's own order).
+    pub(crate) fn from_members(members: &[GoTy]) -> Self {
+        Self(members.to_vec().into_boxed_slice())
+    }
+}
 
 impl GoUnionKey {
     pub(crate) fn members(&self) -> &[GoTy] {
@@ -270,9 +277,17 @@ pub(crate) struct GoTypeProjection<'a> {
     typed_unions: BTreeMap<BaseName, BTreeSet<GoUnionKey>>,
     typed_tuples: BTreeMap<BaseName, BTreeSet<GoTupleKey>>,
     callback_options: BTreeMap<BaseName, BTreeSet<GoFunctionKey>>,
+    /// A BAML type each union key was projected from (the first seen): the
+    /// shared union rules (`baml_sdkgen_types::UnionNamer`) work on it.
+    union_sources: std::cell::RefCell<HashMap<GoUnionKey, Ty>>,
 }
 
 impl<'a> GoTypeProjection<'a> {
+    /// A BAML type `key` was projected from.
+    pub(crate) fn union_source(&self, key: &GoUnionKey) -> Option<Ty> {
+        self.union_sources.borrow().get(key).cloned()
+    }
+
     pub(crate) fn new(pool: &'a SymbolPool, max_typed_union_arity: usize) -> Self {
         let mut projection = Self {
             pool,
@@ -280,6 +295,7 @@ impl<'a> GoTypeProjection<'a> {
             typed_unions: BTreeMap::new(),
             typed_tuples: BTreeMap::new(),
             callback_options: BTreeMap::new(),
+            union_sources: std::cell::RefCell::new(HashMap::new()),
         };
         projection.collect();
         projection
@@ -643,6 +659,12 @@ impl<'a> GoTypeProjection<'a> {
                 nullable,
             },
         };
+        if let GoTy::TypedUnion(key) | GoTy::DynamicUnion { key, .. } = &inner {
+            self.union_sources
+                .borrow_mut()
+                .entry(key.clone())
+                .or_insert_with(|| Ty::Union(members.to_vec().into()));
+        }
 
         if !nullable || matches!(inner, GoTy::DynamicUnion { .. } | GoTy::Null) {
             inner

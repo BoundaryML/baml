@@ -91,6 +91,14 @@ type TypeNode struct {
 	Args []*TypeNode `json:"args"`
 	// TypeParam marks a type parameter (kind "erased") by its position.
 	TypeParam *int `json:"type_param"`
+	// QualifiedName names a class, enum or interface where a node carries
+	// it itself (the shared union order test cases); describe gives ID.
+	QualifiedName string `json:"qualified_name"`
+	// Variant is an enum variant's index (an enum type narrowed to it).
+	Variant *int `json:"variant"`
+	// Signature is a function type inside another type: its parameters,
+	// result and thrown type.
+	Signature *TypeNode `json:"signature"`
 
 	mapValue *TypeNode // parsed Value of a map
 }

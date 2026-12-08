@@ -127,6 +127,19 @@ func TestUnionWithATypeParameterArm(t *testing.T) {
 			t.Fatalf("%v: decoded %v (%v)", v, got, r.Err())
 		}
 	}
+	// string | T with T = int: the same numbers (canonical order: int
+	// before string), whatever order the union is written in.
+	reversed, err := UnionOf(nil, false, Arm(StringCodec), Arm(IntCodec))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for v, want := range map[any]uint32{int64(4): 0, "a": 1} {
+		var w Writer
+		reversed.Encode(&w, v, 0)
+		if got := uint32(w.B[1]); got != want {
+			t.Fatalf("%v: member %d, want %d", v, got, want)
+		}
+	}
 	var w Writer
 	u.Encode(&w, 2.5, 0)
 	if w.Err() == nil {
