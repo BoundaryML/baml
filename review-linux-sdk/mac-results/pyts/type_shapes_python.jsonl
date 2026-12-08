@@ -1,0 +1,136 @@
+{"test": "roundtrip_tests/test_alias_order.py::test_type_alias_declared_before_classes_is_importable", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_aliases.py::test_aliases_round_trip_string_list", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_aliases.py::test_aliases_round_trip_rec_list", "status": "unavailable", "why": "`user.aliases.round_trip_rec_list` is not available on the native back end: parameter `r`: reaches the recursive alias `user.aliases.RecList`, which the library leaves out until it can check values at its inner references"}
+{"test": "roundtrip_tests/test_aliases.py::test_aliases_round_trip_alias_container", "status": "unavailable", "why": "`user.aliases.round_trip_alias_container` is not available on the native back end: parameter `c`: class `user.aliases.AliasContainer` field `rec_field`: reaches the recursive alias `user.aliases.RecList`, which the library leaves out until it can check values at its inner references"}
+{"test": "roundtrip_tests/test_class_refs.py::test_class_refs_make_outer", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_class_refs.py::test_class_refs_round_trip_inner", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_class_refs.py::test_class_refs_round_trip_outer", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_enums.py::test_enums_pick_sentiment", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_enums.py::test_enums_pick_positive", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_enums.py::test_enums_round_trip_sentiment", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_enums.py::test_enums_round_trip_sentiment_positive", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_enums.py::test_enums_round_trip_enums", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_forward_refs.py::test_forward_refs_round_trip_other", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_forward_refs.py::test_forward_refs_round_trip_rec_list", "status": "unavailable", "why": "`user.forward_refs.round_trip_rec_list` is not available on the native back end: parameter `r`: reaches the recursive alias `user.forward_refs.RecList`, which the library leaves out until it can check values at its inner references"}
+{"test": "roundtrip_tests/test_forward_refs.py::test_forward_refs_round_trip_rec_list_with_other", "status": "unavailable", "why": "`user.forward_refs.round_trip_rec_list_with_other` is not available on the native back end: parameter `r`: reaches the recursive alias `user.forward_refs.RecListWithOther`, which the library leaves out until it can check values at its inner references"}
+{"test": "roundtrip_tests/test_forward_refs.py::test_forward_refs_round_trip_g_node_int", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_generics.py::test_generics_round_trip_wrapper_int", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_generics.py::test_generics_round_trip_generic_linked_list_int", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_generics.py::test_generics_round_trip_generic_binary_tree_int", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_generics.py::test_generics_round_trip_box_int", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_generics.py::test_generics_round_trip_nested_generics", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_generics.py::test_generics_round_trip_differing_instantiation", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_handles.py::test_handles_image_from_base64_roundtrips_payload", "status": "unavailable", "why": "BamlImage.from_base64 is not available on the native back end"}
+{"test": "roundtrip_tests/test_handles.py::test_handles_http_get_response_fields_and_methods", "status": "unavailable", "why": "`baml.http.fetch` is not available on the native back end: the library does not export it (of other packages a library exports `baml.spawn.CancelToken` unless it is packed with BAML_BOUNDARY_EXPORT_PACKAGES)"}
+{"test": "roundtrip_tests/test_handles.py::test_handles_open_file_returns_file_handle", "status": "unavailable", "why": "`baml.fs.open` is not available on the native back end: the library does not export it (of other packages a library exports `baml.spawn.CancelToken` unless it is packed with BAML_BOUNDARY_EXPORT_PACKAGES)"}
+{"test": "roundtrip_tests/test_handles.py::test_handles_file_cursor_state_persists_across_calls", "status": "unavailable", "why": "`baml.fs.open` is not available on the native back end: the library does not export it (of other packages a library exports `baml.spawn.CancelToken` unless it is packed with BAML_BOUNDARY_EXPORT_PACKAGES)"}
+{"test": "roundtrip_tests/test_lists.py::test_lists_round_trip_ints", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_lists.py::test_lists_round_trip_empty_list", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_lists.py::test_lists_round_trip_optional_strings", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_lists.py::test_lists_round_trip_union_list", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_lists.py::test_lists_round_trip_list_container", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_literals.py::test_literals_return_literals", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_literals.py::test_literals_round_trip_literal42", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_literals.py::test_literals_round_trip_literal_draft", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_literals.py::test_literals_round_trip_literal_escaped", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_literals.py::test_literals_round_trip_literal_true", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_literals.py::test_literals_round_trip_literal_false", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_literals.py::test_literals_round_trip_literals", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_literals.py::test_literals_round_trip_flag_mixed_literal_union", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_maps.py::test_maps_round_trip_simple_map", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_maps.py::test_maps_round_trip_list_valued_map", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_maps.py::test_maps_round_trip_sentiment", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_maps.py::test_maps_round_trip_resume", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_media.py::test_media_return_image", "status": "unavailable", "why": "`user.media.return_image` is not available on the native back end: return type: media values do not cross the native library yet"}
+{"test": "roundtrip_tests/test_media.py::test_media_return_audio", "status": "unavailable", "why": "`user.media.return_audio` is not available on the native back end: return type: media values do not cross the native library yet"}
+{"test": "roundtrip_tests/test_media.py::test_media_return_video", "status": "unavailable", "why": "`user.media.return_video` is not available on the native back end: return type: media values do not cross the native library yet"}
+{"test": "roundtrip_tests/test_media.py::test_media_return_pdf", "status": "unavailable", "why": "`user.media.return_pdf` is not available on the native back end: return type: media values do not cross the native library yet"}
+{"test": "roundtrip_tests/test_media.py::test_media_round_trip_image", "status": "unavailable", "why": "`user.media.return_image` is not available on the native back end: return type: media values do not cross the native library yet"}
+{"test": "roundtrip_tests/test_media.py::test_media_round_trip_audio", "status": "unavailable", "why": "`user.media.return_audio` is not available on the native back end: return type: media values do not cross the native library yet"}
+{"test": "roundtrip_tests/test_media.py::test_media_round_trip_video", "status": "unavailable", "why": "`user.media.return_video` is not available on the native back end: return type: media values do not cross the native library yet"}
+{"test": "roundtrip_tests/test_media.py::test_media_round_trip_pdf", "status": "unavailable", "why": "`user.media.return_pdf` is not available on the native back end: return type: media values do not cross the native library yet"}
+{"test": "roundtrip_tests/test_media.py::test_media_round_trip_media", "status": "unavailable", "why": "`user.media.return_image` is not available on the native back end: return type: media values do not cross the native library yet"}
+{"test": "roundtrip_tests/test_media.py::test_media_round_trip_all_media", "status": "unavailable", "why": "`user.media.return_image` is not available on the native back end: return type: media values do not cross the native library yet"}
+{"test": "roundtrip_tests/test_media.py::test_media_round_trip_media_or_image_class", "status": "unavailable", "why": "`user.media.return_image` is not available on the native back end: return type: media values do not cross the native library yet"}
+{"test": "roundtrip_tests/test_media.py::test_host_created_media_round_trips_through_optional_list", "status": "unavailable", "why": "BamlImage.from_base64 is not available on the native back end"}
+{"test": "roundtrip_tests/test_media.py::test_host_from_file_reads_now_and_keeps_the_base_name", "status": "unavailable", "why": "BamlPdf.from_file is not available on the native back end"}
+{"test": "roundtrip_tests/test_optional.py::test_optional_round_trip_optional_int", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_optional.py::test_optional_round_trip_optional_resume", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_optional.py::test_optional_round_trip_optional_union", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_optional.py::test_optional_round_trip_resume", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_optional.py::test_optional_round_trip_optional_container", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_primitives.py::test_primitives_return_int", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_primitives.py::test_primitives_return_float", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_primitives.py::test_primitives_return_string", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_primitives.py::test_primitives_return_bool", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_primitives.py::test_primitives_return_bigint", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_primitives.py::test_primitives_return_null", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_primitives.py::test_primitives_round_trip_int", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_primitives.py::test_primitives_round_trip_float", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_primitives.py::test_primitives_round_trip_float_accepts_int", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_primitives.py::test_primitives_round_trip_string", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_primitives.py::test_primitives_round_trip_bool", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_primitives.py::test_primitives_round_trip_bigint", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_primitives.py::test_primitives_round_trip_null", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_primitives.py::test_primitives_round_trip_uint8_array", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_primitives.py::test_primitives_round_trip_primitives", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_primitives.py::test_primitives_round_trip_primitives_float_field_accepts_int", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_recursion.py::test_recursion_round_trip_int_binary_tree", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_recursion.py::test_recursion_round_trip_mutual_recursion", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_recursion.py::test_recursion_round_trip_scc_t1_t2_t3", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_recursion.py::test_recursion_round_trip_scc_t4_t5_t6", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_recursion.py::test_recursion_int_binary_tree_deeper_than_the_wire_is_refused", "status": "failed", "why": "    # carries (the class, its field's entry, the field's value), and an\n        # argument sits two messages below the call: a chain of 32 trees crosses,\n        # and 33 is refused before anything is sent, with the error an argument\n        # that cannot be encoded raises, never a panic.\n        at_the_limit = _left_chain(32)\n        assert round_trip_int_binary_tree_sync(t=at_the_limit) == at_the_limit\n        for nodes in (33, 1000):\n>           with pytest.raises(TypeError, match=\"nested too deeply\"):\nE           Failed: DID NOT RAISE TypeError\n\nroundtrip_tests/test_recursion.py:82: Failed"}
+{"test": "roundtrip_tests/test_routing.py::test_routing_make_foo", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_routing.py::test_routing_round_trip_foo", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_routing.py::test_routing_round_trip_thing_from_ab", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_routing.py::test_routing_round_trip_root_foo_from_ab", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_routing.py::test_routing_round_trip_deep_thing_from_a", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_routing.py::test_routing_round_trip_deep_thing_from_lorem", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_routing.py::test_routing_round_trip_resume", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_routing.py::test_routing_round_trip_root_foo", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_routing.py::test_routing_round_trip_lorem_resume_from_ipsum", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_routing.py::test_routing_round_trip_resume_or_http_response", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_symbol_collisions.py::test_symbol_collisions_round_trip_foo_bar", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_symbol_collisions.py::test_symbol_collisions_round_trip_fizz_foo_bar", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_symbol_collisions.py::test_symbol_collisions_round_trip_fizz_buzz_foo_bar", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_symbol_collisions.py::test_symbol_collisions_round_trip_ipsum", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_symbol_collisions.py::test_symbol_collisions_round_trip_deep", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_tuples.py::test_tuples_round_trip_pair", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_tuples.py::test_tuples_round_trip_single_and_repeated", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_tuples.py::test_tuples_round_trip_nested", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_tuples.py::test_tuples_round_trip_optional_slot_and_optional_tuple", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_tuples.py::test_tuples_round_trip_wide", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_tuples.py::test_tuples_round_trip_pair_async", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_tuples.py::test_tuples_plain_list_stands_in_at_a_tuple_slot", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_tuples.py::test_tuples_wrong_arity_and_slots_rejected", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_tuples.py::test_tuples_round_trip_containers", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_tuples.py::test_tuples_round_trip_union_arms", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_tuples.py::test_tuples_round_trip_class_fields", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_tuples.py::test_tuples_round_trip_generic_argument", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_tuples.py::test_tuples_make_swap_and_index", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_tuples.py::test_tuples_host_callback_args_and_results", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_tuples.py::test_tuples_callback_rejects_a_wrong_tuple_result", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_tuples.py::test_tuples_thrown_value", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_tuples.py::test_tuples_dynamic_value_keeps_carried_type", "status": "failed", "why": "def test_tuples_dynamic_value_keeps_carried_type():\n        received = tuple_as_unknown_sync(t=(1, True))\n        assert received == (1, True)\n>       assert unknown_has_carried_tuple_type_sync(v=received) is True\nE       assert False is True\nE        +  where False = unknown_has_carried_tuple_type_sync(v=(1, True))\n\nroundtrip_tests/test_tuples.py:172: AssertionError"}
+{"test": "roundtrip_tests/test_tuples.py::test_tuples_reflected_type_token", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_tuples.py::test_tuples_method_round_trip", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_tuples.py::test_tuples_function_handle_round_trip", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_unions.py::test_unions_round_trip_null_to_end", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_unions.py::test_unions_round_trip_dedup", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_unions.py::test_unions_round_trip_singleton_unwrap", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_unions.py::test_unions_round_trip_optional_plus_null", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_unions.py::test_unions_round_trip_str_or_int_list", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_unions.py::test_unions_round_trip_t", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_unions.py::test_unions_round_trip_union_container", "status": "passed", "why": ""}
+{"test": "roundtrip_tests/test_void.py::test_void_no_op", "status": "passed", "why": ""}
+{"test": "test_complex_models.py::test_complex_models_round_trip_complex_profile_preserves_deeply_nested_mixed_shape_class", "status": "passed", "why": ""}
+{"test": "test_generic.py::test_generic_generic", "status": "passed", "why": ""}
+{"test": "test_generic.py::test_generic_generic_wrapper_get_value", "status": "passed", "why": ""}
+{"test": "test_main.py::test_main_root_imports_cleanly", "status": "passed", "why": ""}
+{"test": "test_main.py::test_main_all_namespaces_reachable", "status": "passed", "why": ""}
+{"test": "test_main.py::test_main_root_foo_reachable", "status": "passed", "why": ""}
+{"test": "test_main.py::test_main_lorem_resume_reachable", "status": "passed", "why": ""}
+{"test": "test_main.py::test_main_deep_namespace_thing_reachable", "status": "passed", "why": ""}
+{"test": "test_main.py::test_main_generated_models_ignore_extra_fields", "status": "passed", "why": ""}
+{"test": "test_relocated_package_python_only.py::test_sdk_works_nested_in_an_application_package_python_only", "status": "failed", "why": "portError: cannot import name 'get_type_map' from 'baml_bridge' (/private/tmp/claude-501/-Users-antonio-orca-workspaces-baml-boundary2-types/d3cf60e9-2a00-4bf3-a96e-9c6faddbb208/scratchpad/fx/type_shapes/py_run/baml_bridge/__init__.py)\nE         \nE       assert 1 == 0\nE        +  where 1 = CompletedProcess(args=['/Users/antonio/orca/workspaces/baml/codegen-py-ts/baml_language/sdk_tests/crates/python_pydant...baml-boundary2-types/d3cf60e9-2a00-4bf3-a96e-9c6faddbb208/scratchpad/fx/type_shapes/py_run/baml_bridge/__init__.py)\\n').returncode\n\ntest_relocated_package_python_only.py:83: AssertionError"}
+{"test": "test_relocated_package_python_only.py::test_sdk_works_when_copied_under_another_name_python_only", "status": "failed", "why": "portError: cannot import name 'get_type_map' from 'baml_bridge' (/private/tmp/claude-501/-Users-antonio-orca-workspaces-baml-boundary2-types/d3cf60e9-2a00-4bf3-a96e-9c6faddbb208/scratchpad/fx/type_shapes/py_run/baml_bridge/__init__.py)\nE         \nE       assert 1 == 0\nE        +  where 1 = CompletedProcess(args=['/Users/antonio/orca/workspaces/baml/codegen-py-ts/baml_language/sdk_tests/crates/python_pydant...baml-boundary2-types/d3cf60e9-2a00-4bf3-a96e-9c6faddbb208/scratchpad/fx/type_shapes/py_run/baml_bridge/__init__.py)\\n').returncode\n\ntest_relocated_package_python_only.py:83: AssertionError"}

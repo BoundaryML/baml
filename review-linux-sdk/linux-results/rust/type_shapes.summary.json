@@ -1,0 +1,81 @@
+{
+ "fixture": "type_shapes",
+ "unavailable": [],
+ "failed_other": [
+  "roundtrip_tests_test_json_interchange::test_json_interchange_an_object_no_member_matches_is_the_fallback_as_sent",
+  "roundtrip_tests_test_json_interchange::test_json_interchange_a_member_behind_an_alias_keeps_its_tag",
+  "roundtrip_tests_test_json_interchange::test_json_interchange_a_tag_of_the_fallbacks_kind_reaches_the_fallback",
+  "roundtrip_tests_test_json_interchange::test_json_interchange_flattened_keys_are_kept_and_a_declared_field_wins",
+  "roundtrip_tests_test_json_interchange::test_json_interchange_json_fields_match_baml",
+  "roundtrip_tests_test_json_interchange::test_json_interchange_unset_fields_are_left_out_and_nested_unions_keep_their_member",
+  "roundtrip_tests_test_recursion::test_recursion_int_binary_tree_deeper_than_the_wire_is_refused"
+ ],
+ "crashed": [],
+ "reasons": {
+  "roundtrip_tests_test_json_interchange::test_json_interchange_an_object_no_member_matches_is_the_fallback_as_sent": "called `Result::unwrap()` on an `Err` value: Thrown { value: DecodeError(DecodeError { message: \"value did not match any union variant (.type: expected literal string \\\"UNKNOWN\\\", got \\\"future-mode\\\")\", path: \"\" }), trace: [], thrown: ThrownValue { value: Instance { class: \"baml.json.DecodeError\", fields: [(\"message\", String(\"value did not match any union variant (.type: expected literal string \\\"",
+  "roundtrip_tests_test_json_interchange::test_json_interchange_a_member_behind_an_alias_keeps_its_tag": "called `Result::unwrap()` on an `Err` value: Thrown { value: DecodeError(DecodeError { message: \"value did not match any union variant (.type: expected literal string \\\"UNKNOWN\\\", got \\\"future\\\")\", path: \".network\" }), trace: [], thrown: ThrownValue { value: Instance { class: \"baml.json.DecodeError\", fields: [(\"message\", String(\"value did not match any union variant (.type: expected literal string",
+  "roundtrip_tests_test_json_interchange::test_json_interchange_a_tag_of_the_fallbacks_kind_reaches_the_fallback": "called `Result::unwrap()` on an `Err` value: Thrown { value: DecodeError(DecodeError { message: \"value did not match any union variant (.raw: missing required field `raw` on class `WireNumberOther`)\", path: \".value\" }), trace: [], thrown: ThrownValue { value: Instance { class: \"baml.json.DecodeError\", fields: [(\"message\", String(\"value did not match any union variant (.raw: missing required field ",
+  "roundtrip_tests_test_json_interchange::test_json_interchange_flattened_keys_are_kept_and_a_declared_field_wins": "called `Result::unwrap()` on an `Err` value: Thrown { value: DecodeError(DecodeError { message: \"missing required field `extra` on class `WireConfig`\", path: \".extra\" }), trace: [], thrown: ThrownValue { value: Instance { class: \"baml.json.DecodeError\", fields: [(\"message\", String(\"missing required field `extra` on class `WireConfig`\")), (\"path\", String(\".extra\"))] }, panic: false, message: \"missi",
+  "roundtrip_tests_test_json_interchange::test_json_interchange_json_fields_match_baml": "called `Result::unwrap()` on an `Err` value: Thrown { value: DecodeError(DecodeError { message: \"missing required field `payload` on class `JsonFields`\", path: \".payload\" }), trace: [], thrown: ThrownValue { value: Instance { class: \"baml.json.DecodeError\", fields: [(\"message\", String(\"missing required field `payload` on class `JsonFields`\")), (\"path\", String(\".payload\"))] }, panic: false, message",
+  "roundtrip_tests_test_json_interchange::test_json_interchange_unset_fields_are_left_out_and_nested_unions_keep_their_member": "called `Result::unwrap()` on an `Err` value: Thrown { value: DecodeError(DecodeError { message: \"value did not match any union variant (.type: expected literal string \\\"UNKNOWN\\\", got \\\"future\\\")\", path: \".network\" }), trace: [], thrown: ThrownValue { value: Instance { class: \"baml.json.DecodeError\", fields: [(\"message\", String(\"value did not match any union variant (.type: expected literal string",
+  "roundtrip_tests_test_recursion::test_recursion_int_binary_tree_deeper_than_the_wire_is_refused": "33-deep tree: expected the argument's own refusal, got Ok(IntBinaryTree { value: 32, left: Some(IntBinaryTree { value: 31, left: Some(IntBinaryTree { value: 30, left: Some(IntBinaryTree { value: 29, left: Some(IntBinaryTree { value: 28, left: Some(IntBinaryTree { value: 27, left: Some(IntBinaryTree { value: 26, left: Some(IntBinaryTree { value: 25, left: Some(IntBinaryTree { value: 24, left: Some("
+ },
+ "compiled_files": [
+  "roundtrip_tests/test_aliases.rs",
+  "roundtrip_tests/test_class_refs.rs",
+  "roundtrip_tests/test_enums.rs",
+  "roundtrip_tests/test_forward_refs.rs",
+  "roundtrip_tests/test_generics.rs",
+  "roundtrip_tests/test_json_interchange.rs",
+  "roundtrip_tests/test_lists.rs",
+  "roundtrip_tests/test_literals.rs",
+  "roundtrip_tests/test_maps.rs",
+  "roundtrip_tests/test_optional.rs",
+  "roundtrip_tests/test_primitives.rs",
+  "roundtrip_tests/test_recursion.rs",
+  "roundtrip_tests/test_routing.rs",
+  "roundtrip_tests/test_symbol_collisions.rs",
+  "roundtrip_tests/test_tuples.rs",
+  "roundtrip_tests/test_unions.rs",
+  "roundtrip_tests/test_void.rs",
+  "test_complex_models.rs",
+  "test_generic.rs",
+  "test_main.rs"
+ ],
+ "left_out_files": {},
+ "left_out_tests": {
+  "roundtrip_tests/test_primitives.rs::test_primitives_round_trip_float_refuses_an_int_on_the_wire": "[E0405]: cannot find trait `__BamlValuePrivate` in this scope: not found in this scope",
+  "roundtrip_tests/test_tuples.rs::test_tuples_reflected_type_token": "[E0433]: cannot find type `Input` in this scope: use of undeclared type `Input`",
+  "roundtrip_tests/test_tuples.rs::test_tuples_dynamic_value_decodes_as_a_tuple": "[E0433]: cannot find type `Input` in this scope: use of undeclared type `Input`",
+  "roundtrip_tests/test_tuples.rs::test_tuples_dynamic_value_keeps_carried_type": "[E0433]: cannot find type `Input` in this scope: use of undeclared type `Input`",
+  "roundtrip_tests/test_tuples.rs::test_tuples_wrong_arity_and_slots_rejected": "[E0433]: cannot find type `Input` in this scope: use of undeclared type `Input`",
+  "roundtrip_tests/test_tuples.rs::test_tuples_cross_by_copy": "[E0433]: cannot find type `Input` in this scope: use of undeclared type `Input`",
+  "roundtrip_tests/test_tuples.rs::helper assert_wide_shape_validation": "[E0433]: cannot find type `Input` in this scope: use of undeclared type `Input`",
+  "roundtrip_tests/test_tuples.rs::helper try_call": "[E0425]: cannot find function `invoke_sync` in this scope: not found in this scope",
+  "roundtrip_tests/test_tuples.rs::helper call": "[E0425]: cannot find type `Value` in this scope: not found in this scope"
+ },
+ "dropped_imports": {
+  "roundtrip_tests/test_primitives.rs": [
+   "baml_value"
+  ],
+  "roundtrip_tests/test_tuples.rs": [
+   "baml_sdk::experimental"
+  ]
+ },
+ "later_files": [
+  "roundtrip_tests/test_handles.rs",
+  "roundtrip_tests/test_media.rs"
+ ],
+ "passed": 120,
+ "failed": [
+  "roundtrip_tests_test_json_interchange::test_json_interchange_an_object_no_member_matches_is_the_fallback_as_sent",
+  "roundtrip_tests_test_json_interchange::test_json_interchange_a_member_behind_an_alias_keeps_its_tag",
+  "roundtrip_tests_test_json_interchange::test_json_interchange_a_tag_of_the_fallbacks_kind_reaches_the_fallback",
+  "roundtrip_tests_test_json_interchange::test_json_interchange_flattened_keys_are_kept_and_a_declared_field_wins",
+  "roundtrip_tests_test_json_interchange::test_json_interchange_json_fields_match_baml",
+  "roundtrip_tests_test_json_interchange::test_json_interchange_unset_fields_are_left_out_and_nested_unions_keep_their_member",
+  "roundtrip_tests_test_recursion::test_recursion_int_binary_tree_deeper_than_the_wire_is_refused"
+ ],
+ "ignored": 0,
+ "skip_lines": 440
+}

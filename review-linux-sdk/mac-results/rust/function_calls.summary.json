@@ -1,0 +1,106 @@
+{
+ "fixture": "function_calls",
+ "unavailable": [
+  "test_host_values::test_host_value_back_decodes_after_baml_collects_garbage"
+ ],
+ "failed_other": [
+  "test_generic_calls::test_generic_calls_tag_or_value_explicit",
+  "test_host_values::test_host_values_sent_twice_are_one_value_to_baml",
+  "test_references::test_references_a_callback_receives_and_returns_the_instance",
+  "test_references::test_references_a_field_holds_the_instance",
+  "test_references::test_references_containers_hold_the_instance",
+  "test_references::test_references_one_engine_instance_is_one_reference",
+  "test_json::test_json_nested_deeper_than_the_wire_carries_is_refused_as_a_callback_result",
+  "test_json::test_json_nested_deeper_than_the_wire_carries_is_refused_as_an_argument"
+ ],
+ "crashed": [],
+ "reasons": {
+  "test_generic_calls::test_generic_calls_tag_or_value_explicit": "called `Result::unwrap()` on an `Err` value: Argument(ArgumentError { name: \"x\", error: TypeMismatch { reason: \"the generic union `TOrString` cannot carry this instantiation: two of its arms are `{\\\"kind\\\":\\\"string\\\"}`\" } })",
+  "test_host_values::test_host_value_back_decodes_after_baml_collects_garbage": "called `Result::unwrap()` on an `Err` value: Sdk(SdkError { message: \"`baml.sys.collect_garbage` is not available natively: the library does not export it (a function of another package is exported only when the library is packed with that package)\" })",
+  "test_host_values::test_host_values_sent_twice_are_one_value_to_baml": "assertion failed: same_host_value_sync(sent.clone(), sent.clone()).unwrap()",
+  "test_references::test_references_a_callback_receives_and_returns_the_instance": "assertion `left == right` failed   left: DefaultHasher(Handle(392313445438980101))",
+  "test_references::test_references_a_field_holds_the_instance": "assertion `left == right` failed   left: DefaultHasher(Handle(392313445455757317))",
+  "test_references::test_references_containers_hold_the_instance": "assertion `left == right` failed   left: [DefaultHasher(Handle(392313445522866180)), DefaultHasher(Handle(392313445388648456))]",
+  "test_references::test_references_one_engine_instance_is_one_reference": "assertion `left == right` failed   left: DefaultHasher(Handle(392313445438980103))",
+  "test_json::test_json_nested_deeper_than_the_wire_carries_is_refused_as_a_callback_result": "depth 60: expected a panic, got Ok(Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [A",
+  "test_json::test_json_nested_deeper_than_the_wire_carries_is_refused_as_an_argument": "too deep for the wire: Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array "
+ },
+ "compiled_files": [
+  "test_callback_throws.rs",
+  "test_cancellation.rs",
+  "test_generic_calls.rs",
+  "test_generic_inference.rs",
+  "test_generic_references.rs",
+  "test_host_callables.rs",
+  "test_host_values.rs",
+  "test_invocation.rs",
+  "test_json.rs",
+  "test_main.rs",
+  "test_methods_on_classes.rs",
+  "test_pinned_projection.rs",
+  "test_raises.rs",
+  "test_references.rs",
+  "test_same_named_throws.rs"
+ ],
+ "left_out_files": {},
+ "left_out_tests": {
+  "test_host_callables.rs::test_host_callables_optional_args_all_set_deliver_both": "[E0425]: cannot find function `call_callback_with_optional_args_all_set_sync` in this scope: not found in this scope",
+  "test_host_callables.rs::test_host_callables_optional_args_partially_set_deliver_by_name": "[E0425]: cannot find function `call_callback_with_optional_args_partially_set_sync` in this scope: not found in this scope",
+  "test_host_callables.rs::test_host_callables_optional_args_all_unset_apply_host_defaults": "[E0425]: cannot find function `call_callback_with_optional_args_all_unset_sync` in this scope: not found in this scope",
+  "test_host_callables.rs::test_host_callable_hof_receives_a_baml_closure": "[E0425]: cannot find function `hof_sync` in this scope: not found in this scope",
+  "test_generic_references.rs::test_generic_references_one_engine_instance_is_one_reference": "[E0425]: cannot find function `_new_parse_cache_sync` in this scope: not found in this scope",
+  "test_generic_references.rs::test_generic_references_reference_carries_its_type_arguments": "[E0599]: no associated function or constant named `baml_ty` found for struct `std::string::String` in the current scope: associated function or constant not found in `std::string::String`",
+  "test_generic_references.rs::test_generic_references_method_binds_the_class_type_argument_from_its_receiver": "[E0425]: cannot find function `_new_parse_cache` in this scope: not found in this scope",
+  "test_invocation.rs::test_dropping_started_future_cancels_rust_only": "[E0433]: cannot find module or crate `invocation` in this scope: use of unresolved module or unlinked crate `invocation`",
+  "test_invocation.rs::test_dynamic_name_and_handle_accept_controls_async": "[E0425]: cannot find function `invoke` in this scope: not found in this scope",
+  "test_invocation.rs::test_returned_function_is_accepted_as_an_argument": "[E0425]: cannot find function `invoke_sync` in this scope: not found in this scope",
+  "test_invocation.rs::test_dynamic_name_and_handle_accept_controls": "[E0425]: cannot find function `invoke_sync` in this scope: not found in this scope",
+  "test_invocation.rs::test_ambient_context_survives_await_rust_only": "[E0433]: cannot find module or crate `invocation` in this scope: use of unresolved module or unlinked crate `invocation`",
+  "test_invocation.rs::test_multi_layer_context_patch_inherits_and_restores": "[E0433]: cannot find module or crate `trace` in this scope: use of unresolved module or unlinked crate `trace`",
+  "test_invocation.rs::test_callback_frame_is_installed_and_restored": "[E0433]: cannot find module or crate `trace` in this scope: use of unresolved module or unlinked crate `trace`",
+  "test_invocation.rs::helper context": "[E0433]: cannot find module or crate `trace` in this scope: use of unresolved module or unlinked crate `trace`",
+  "test_invocation.rs::test_retained_effective_token_observes_late_parent_cancellation": "[E0433]: cannot find module or crate `invocation` in this scope: use of unresolved module or unlinked crate `invocation`",
+  "test_invocation.rs::test_failed_admission_does_not_consume_reservation": "[E0599]: no method named `trace` found for struct `baml_sdk::BamlOptions` in the current scope: method not found in `baml_sdk::BamlOptions`",
+  "test_invocation.rs::test_reservation_is_single_use": "[E0433]: cannot find module or crate `trace` in this scope: use of unresolved module or unlinked crate `trace`",
+  "test_invocation.rs::test_child_cancellation_does_not_cancel_input": "[E0433]: cannot find module or crate `invocation` in this scope: use of unresolved module or unlinked crate `invocation`"
+ },
+ "dropped_imports": {
+  "test_generic_references.rs": [
+   "baml_value",
+   "baml_sdk::baml::sap::_ParseCache",
+   "baml_sdk::baml::sap::_new_parse_cache",
+   "baml_sdk::baml::sap::_new_parse_cache_sync"
+  ],
+  "test_host_callables.rs": [
+   "baml_sdk::host_callable_tests::call_callback_with_optional_args_all_set_sync",
+   "baml_sdk::host_callable_tests::call_callback_with_optional_args_all_unset_sync",
+   "baml_sdk::host_callable_tests::call_callback_with_optional_args_partially_set_sync",
+   "baml_sdk::host_callable_tests::hof_sync"
+  ],
+  "test_invocation.rs": [
+   "baml_sdk::invocation",
+   "baml_sdk::trace",
+   "baml_sdk::experimental"
+  ]
+ },
+ "later_files": [
+  "optional_args_static.rs",
+  "test_errors.rs",
+  "test_optional_args.rs",
+  "test_stdlib_entrypoints.rs"
+ ],
+ "passed": 104,
+ "failed": [
+  "test_generic_calls::test_generic_calls_tag_or_value_explicit",
+  "test_host_values::test_host_value_back_decodes_after_baml_collects_garbage",
+  "test_host_values::test_host_values_sent_twice_are_one_value_to_baml",
+  "test_references::test_references_a_callback_receives_and_returns_the_instance",
+  "test_references::test_references_a_field_holds_the_instance",
+  "test_references::test_references_containers_hold_the_instance",
+  "test_references::test_references_one_engine_instance_is_one_reference",
+  "test_json::test_json_nested_deeper_than_the_wire_carries_is_refused_as_a_callback_result",
+  "test_json::test_json_nested_deeper_than_the_wire_carries_is_refused_as_an_argument"
+ ],
+ "ignored": 1,
+ "skip_lines": 442
+}

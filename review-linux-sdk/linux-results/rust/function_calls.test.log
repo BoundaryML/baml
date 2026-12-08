@@ -1,0 +1,201 @@
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 114 tests
+test test_cancellation::test_cancellation_async_cancel_via_asyncio_timeout ... ok
+test test_cancellation::test_cancellation_async_cancel_via_task_cancel ... ok
+test test_callback_throws::test_callback_throws_caught_and_replaced_makes_the_function_infallible ... ok
+test test_callback_throws::test_callback_throws_rethrown_carries_the_effect_param_into_the_error_union ... ok
+test test_callback_throws::test_callback_throws_caught_then_rethrown_value_is_the_replacement_union ... ok
+test test_generic_calls::test_generic_calls_consume_int_wrapper_baseline ... ok
+test test_generic_calls::test_generic_calls_generic_free_fn_requires_binding ... ok
+test test_generic_calls::test_generic_calls_extract_explicit ... ok
+test test_generic_calls::test_generic_calls_generic_static_infers_binding ... ok
+test test_generic_calls::test_generic_calls_choose_explicit ... ok
+test test_cancellation::test_cancellation_sync_call_returns_none ... ok
+test test_cancellation::test_cancellation_async_call_returns_none ... ok
+test test_generic_calls::test_generic_calls_genericbox_get_explicit ... ok
+test test_generic_calls::test_generic_calls_instance_method_unparameterized_receiver_raises ... ok
+test test_generic_calls::test_generic_calls_genericbox_new_static_explicit ... ok
+test test_generic_calls::test_generic_calls_make_int_box_reified ... ok
+test test_generic_calls::test_generic_calls_genericbox_pair_with_explicit ... ok
+test test_generic_calls::test_generic_calls_list_head_explicit ... ok
+test test_generic_calls::test_generic_calls_make_int_container_reified ... ok
+test test_generic_calls::test_generic_calls_identity_async_explicit ... ok
+test test_generic_calls::test_generic_calls_make_int_str_bool_triple_reified ... ok
+test test_generic_calls::test_generic_calls_make_nested_box_reified ... ok
+test test_generic_calls::test_generic_calls_make_triple_explicit ... ok
+test test_generic_calls::test_generic_calls_named_static_distinct_typevar_names ... ok
+test test_generic_calls::test_generic_calls_read_items_explicit ... ok
+test test_generic_calls::test_generic_calls_subscript_wrong_arity_raises ... ok
+test test_generic_calls::test_generic_calls_parse_as_explicit ... ok
+test test_generic_calls::test_generic_calls_identity_explicit ... ok
+test test_generic_calls::test_generic_calls_second_of_explicit ... ok
+test test_generic_calls::test_generic_calls_one_type_arg_explicit ... ok
+test test_generic_calls::test_generic_calls_two_type_args_explicit ... ok
+test test_generic_calls::test_generic_calls_wrap_explicit ... ok
+test test_host_callables::test_baml_closure_decodes_multiple_args_and_structured_return_values ... ok
+test test_host_callables::test_baml_closure_is_a_native_callable_with_host_language_arguments ... ok
+test test_generic_calls::test_generic_calls_tag_or_value_explicit ... FAILED
+test test_host_callables::test_baml_closure_is_reusable_and_retains_mutable_captures ... ok
+test test_host_callables::test_host_callable_two_cbs_callbacks_named_f_and_f_returns_both_run ... ok
+test test_host_callables::test_host_callables_async_callable_runs_to_completion ... ok
+test test_host_callables::test_host_callables_call_repeatedly_with_zero_n_returns_empty_list ... ok
+test test_host_callables::test_host_callables_int_return_callable_round_trip ... ok
+test test_host_callables::test_host_callables_call_with_throwing_in_baml_catches_host_callable_error ... ok
+test test_host_callables::test_host_callables_class_callback_round_trips_pydantic_model ... ok
+test test_host_callables::test_host_callables_call_repeatedly_invokes_callback_n_times ... ok
+test test_host_callables::test_host_callables_release_fires_on_drop_of_callable ... ignored, host-callable release fires only when the engine GCs the Object::HostClosure on its heap; one BAML call rarely triggers the GC heuristic, so for now the callable leaks until the engine collects.
+test test_host_callables::test_host_callables_lambda_round_trip ... ok
+test test_host_callables::test_host_callables_simple_sync_callable_returns_string ... ok
+test test_host_callables::test_host_callables_multiple_callable_keys_are_distinct ... ok
+test test_host_callables::test_host_callables_multiple_throws_in_flight_do_not_collide_in_registry ... ok
+test test_host_callables::test_host_callables_throwing_async_callable_round_trips_original_python_exception ... ok
+test test_host_callables::test_host_callables_throwing_callable_bamlerror_propagates_back_with_typed_fields ... ok
+test test_host_callables::test_host_callables_throwing_callable_bamlerror_wrapping_codegenned_class_is_caught_in_baml ... ok
+test test_host_callables::test_host_callables_throwing_callable_custom_python_exception_round_trips_with_identity ... ok
+test test_host_callables::test_host_callables_two_arg_callable_unpacks_positional_args ... ok
+test test_host_callables::test_host_callable_void_signatures ... ok
+test test_host_callables::test_host_callables_throwing_callable_keyerror_round_trips_with_identity ... ok
+test test_host_callables::test_host_callables_throwing_callable_round_trips_original_python_exception ... ok
+test test_host_values::test_host_value_back_decodes_after_baml_collects_garbage ... FAILED
+test test_host_values::test_host_values_come_back_inside_a_list ... ok
+test test_host_values::test_host_values_round_trip_as_the_same_value ... ok
+test test_host_values::test_host_values_sent_again_stay_the_same_value ... ok
+test test_host_values::test_host_values_sent_twice_are_one_value_to_baml ... FAILED
+test test_invocation::invocation_lifecycle::test_zero_timeout_does_not_enter_callback ... ok
+test test_invocation::invocation_inheritance::test_unpolled_future_starts_nothing_rust_only ... ok
+test test_invocation::invocation_options::test_empty_controls ... ok
+test test_invocation::invocation_lifecycle::test_pre_cancelled_call_does_not_enter_callback ... ok
+test test_invocation::invocation_options::test_four_call_forms ... ok
+test test_invocation::invocation_options::test_invalid_timeout_rejected ... ok
+test test_invocation::invocation_lifecycle::test_composite_token_observes_every_source ... ok
+test test_invocation::invocation_options::test_omitted_argument_is_not_null ... ok
+test test_invocation::invocation_options::test_timeout_upper_bound_accepted ... ok
+test test_invocation::invocation_surfaces::test_methods_accept_controls ... ok
+test test_invocation::invocation_surfaces::test_methods_accept_controls_async ... ok
+test test_invocation::invocation_surfaces::test_returned_callable_accepts_controls ... ok
+test test_invocation::invocation_options::test_four_call_forms_async ... ok
+test test_invocation::invocation_surfaces::test_returned_callable_accepts_controls_async ... ok
+test test_json::test_canonical_json_defaults_and_callbacks ... ok
+test test_json::test_canonical_json_composes_through_containers_and_classes ... ok
+test test_json::test_canonical_json_round_trips_at_top_level_and_through_alias ... ok
+test test_json::test_linking_the_sdk_leaves_serde_json_features_alone ... ok
+test test_main::test_main_hello_world_returns_literal ... ok
+test test_json::test_host_supplied_json_supports_typed_narrowing ... ok
+test test_json::test_json_returned_from_host_callback_supports_typed_narrowing ... ok
+test test_main::test_main_single_required_arg_round_trips ... ok
+test test_methods_on_classes::test_methods_on_classes_instance_greet_with_arg_round_trips ... ok
+test test_methods_on_classes::test_methods_on_classes_instance_who_round_trips ... ok
+test test_methods_on_classes::test_methods_on_classes_instance_greet_async_with_arg_round_trips ... ok
+test test_methods_on_classes::test_methods_on_classes_instance_who_async_round_trips ... ok
+test test_methods_on_classes::test_methods_on_classes_method_bindings_exist ... ok
+test test_methods_on_classes::test_methods_on_classes_static_create_round_trips ... ok
+test test_methods_on_classes::test_methods_on_classes_static_create_async_round_trips ... ok
+test test_pinned_projection::test_pinned_projection_take_source_async_round_trips ... ok
+test test_pinned_projection::test_pinned_projection_take_source_round_trips ... ok
+test test_raises::test_raises_imports ... ok
+test test_raises::test_raises_async_sibling_also_has_raises ... ok
+test test_raises::test_raises_inferred_contract_without_clause_still_raises ... ok
+test test_raises::test_raises_non_throwing_function_has_no_raises_block ... ok
+test test_raises::test_raises_method_raises_block_in_pyi ... ok
+test test_raises::test_raises_single_throws ... ok
+test test_raises::test_raises_summary_precedes_raises_block ... ok
+test test_references::test_references_a_field_holds_the_instance ... FAILED
+test test_raises::test_raises_union_throws_lists_all_names ... ok
+test test_references::test_references_a_callback_receives_and_returns_the_instance ... FAILED
+test test_json::test_json_nested_deeper_than_the_wire_carries_is_refused_as_an_argument ... FAILED
+test test_references::test_references_a_union_selects_the_instance_arm ... ok
+test test_references::test_references_containers_hold_the_instance ... FAILED
+test test_references::test_references_a_returned_instance_passed_back_is_the_same_instance ... ok
+test test_references::test_references_one_engine_instance_is_one_reference ... FAILED
+test test_same_named_throws::test_same_named_throws_ok_passes_through ... ok
+test test_same_named_throws::test_same_named_throws_selects_the_stdlib_parse_error ... ok
+test test_same_named_throws::test_same_named_throws_selects_the_json_parse_error ... ok
+test test_json::test_json_nested_deeper_than_the_wire_carries_is_refused_as_a_callback_result ... FAILED
+test test_cancellation::test_cancellation_sync_cancel_via_call_context ... ok
+test test_cancellation::test_cancellation_async_cancel_via_task_group_sibling ... ok
+test test_cancellation::test_cancellation_async_cancel_via_call_context ... ok
+
+failures:
+
+---- test_generic_calls::test_generic_calls_tag_or_value_explicit stdout ----
+
+thread 'test_generic_calls::test_generic_calls_tag_or_value_explicit' (278476) panicked at tests/../customizable/test_generic_calls.rs:92:72:
+called `Result::unwrap()` on an `Err` value: Argument(ArgumentError { name: "x", error: TypeMismatch { reason: "the generic union `TOrString` cannot carry this instantiation: two of its arms are `{\"kind\":\"string\"}`" } })
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- test_host_values::test_host_value_back_decodes_after_baml_collects_garbage stdout ----
+
+thread 'test_host_values::test_host_value_back_decodes_after_baml_collects_garbage' (278501) panicked at tests/../customizable/test_host_values.rs:54:28:
+called `Result::unwrap()` on an `Err` value: Sdk(SdkError { message: "`baml.sys.collect_garbage` is not available natively: the library does not export it (a function of another package is exported only when the library is packed with that package)" })
+
+---- test_host_values::test_host_values_sent_twice_are_one_value_to_baml stdout ----
+
+thread 'test_host_values::test_host_values_sent_twice_are_one_value_to_baml' (278505) panicked at tests/../customizable/test_host_values.rs:44:5:
+assertion failed: same_host_value_sync(sent.clone(), sent.clone()).unwrap()
+
+---- test_references::test_references_a_field_holds_the_instance stdout ----
+
+thread 'test_references::test_references_a_field_holds_the_instance' (278550) panicked at tests/../customizable/test_references.rs:57:5:
+assertion `left == right` failed
+  left: DefaultHasher(Handle(2800472608686997510))
+ right: DefaultHasher(Handle(2800472608754106371))
+
+---- test_references::test_references_a_callback_receives_and_returns_the_instance stdout ----
+
+thread 'test_references::test_references_a_callback_receives_and_returns_the_instance' (278549) panicked at tests/../customizable/test_references.rs:95:5:
+assertion `left == right` failed
+  left: DefaultHasher(Handle(2800472608703774726))
+ right: DefaultHasher(Handle(2800472608686997509))
+
+---- test_json::test_json_nested_deeper_than_the_wire_carries_is_refused_as_an_argument stdout ----
+
+thread 'test_json::test_json_nested_deeper_than_the_wire_carries_is_refused_as_an_argument' (278527) panicked at tests/../customizable/test_json.rs:189:60:
+too deep for the wire: Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Number(1)]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]
+
+---- test_references::test_references_containers_hold_the_instance stdout ----
+
+thread 'test_references::test_references_containers_hold_the_instance' (278553) panicked at tests/../customizable/test_references.rs:43:5:
+assertion `left == right` failed
+  left: [DefaultHasher(Handle(2800472608770883590)), DefaultHasher(Handle(2800472608653443079))]
+ right: [DefaultHasher(Handle(2800472608670220292)), DefaultHasher(Handle(2800472608670220292))]
+
+---- test_references::test_references_one_engine_instance_is_one_reference stdout ----
+
+thread 'test_references::test_references_one_engine_instance_is_one_reference' (278554) panicked at tests/../customizable/test_references.rs:34:5:
+assertion `left == right` failed
+  left: DefaultHasher(Handle(2800472608653443080))
+ right: DefaultHasher(Handle(2800472608720551941))
+
+---- test_json::test_json_nested_deeper_than_the_wire_carries_is_refused_as_a_callback_result stdout ----
+
+thread 'test_json::test_json_nested_deeper_than_the_wire_carries_is_refused_as_a_callback_result' (278526) panicked at tests/../customizable/test_json.rs:215:13:
+depth 60: expected a panic, got Ok(Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Array [Number(1)]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]])
+
+
+failures:
+    test_generic_calls::test_generic_calls_tag_or_value_explicit
+    test_host_values::test_host_value_back_decodes_after_baml_collects_garbage
+    test_host_values::test_host_values_sent_twice_are_one_value_to_baml
+    test_json::test_json_nested_deeper_than_the_wire_carries_is_refused_as_a_callback_result
+    test_json::test_json_nested_deeper_than_the_wire_carries_is_refused_as_an_argument
+    test_references::test_references_a_callback_receives_and_returns_the_instance
+    test_references::test_references_a_field_holds_the_instance
+    test_references::test_references_containers_hold_the_instance
+    test_references::test_references_one_engine_instance_is_one_reference
+
+test result: FAILED. 104 passed; 9 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.13s
+
+tests/../customizable/test_generic_references.rs:7:5: warning: unused import: `baml_sdk::baml::errors::ParseError`
+tests/../customizable/test_generic_references.rs:9:5: warning: unused import: `baml_sdk::generic_tests::identity_sync`
+tests/../customizable/test_invocation.rs:197:9: warning: unused import: `super::*`
+tests/../customizable/test_host_callables.rs:614:4: warning: function `optional_args_cb` is never used
+warning: `baml_sdk` (test "main") generated 4 warnings (run `cargo fix --test "main" -p baml_sdk` to apply 3 suggestions)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.02s
+     Running unittests src/lib.rs (/home/antonio/perfq-scratch/linux-sdk/work/rust/function_calls/target/debug/deps/baml_sdk-702395f87a2c6abd)
+     Running tests/main.rs (/home/antonio/perfq-scratch/linux-sdk/work/rust/function_calls/target/debug/deps/main-bebd9d6775b0d140)
+error: test failed, to rerun pass `--test main`

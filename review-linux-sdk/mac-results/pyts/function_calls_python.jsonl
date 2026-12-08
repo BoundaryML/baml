@@ -1,0 +1,228 @@
+{"test": "test_errors.py", "status": "collection_error", "why": "tstrap._gcd_import(name[level:], package, level)\ntest_errors.py:35: in <module>\n    from baml_bridge import BamlCancelledError, call_function, get_runtime\nE   ImportError: cannot import name 'call_function' from 'baml_bridge' (/private/tmp/claude-501/-Users-antonio-orca-workspaces-baml-boundary2-types/d3cf60e9-2a00-4bf3-a96e-9c6faddbb208/scratchpad/fx/function_calls/py_run/baml_bridge/__init__.py)"}
+{"test": "test_generic_references.py", "status": "collection_error", "why": "Python names.\nTraceback:\n/Users/antonio/.cache/baml-perfq/review-scratch/pr5858-j/pythons/cpython-3.10-macos-aarch64-none/lib/python3.10/importlib/__init__.py:126: in import_module\n    return _bootstrap._gcd_import(name[level:], package, level)\ntest_generic_references.py:9: in <module>\n    from baml_bridge.proto import receiver_type_args\nE   ModuleNotFoundError: No module named 'baml_bridge.proto'"}
+{"test": "test_host_instrumentation.py", "status": "collection_error", "why": "ule\n    return _bootstrap._gcd_import(name[level:], package, level)\ntest_host_instrumentation.py:17: in <module>\n    from baml_bridge import _host_capture\nE   ImportError: cannot import name '_host_capture' from 'baml_bridge' (/private/tmp/claude-501/-Users-antonio-orca-workspaces-baml-boundary2-types/d3cf60e9-2a00-4bf3-a96e-9c6faddbb208/scratchpad/fx/function_calls/py_run/baml_bridge/__init__.py)"}
+{"test": "test_invocation.py", "status": "collection_error", "why": "io/.cache/baml-perfq/review-scratch/pr5858-j/pythons/cpython-3.10-macos-aarch64-none/lib/python3.10/importlib/__init__.py:126: in import_module\n    return _bootstrap._gcd_import(name[level:], package, level)\ntest_invocation.py:11: in <module>\n    from baml_bridge._execution_context import current as current_execution_context\nE   ModuleNotFoundError: No module named 'baml_bridge._execution_context'"}
+{"test": "test_ai_errors.py::test_invalid_response_preserves_wire_diagnostics", "status": "passed", "why": ""}
+{"test": "test_ai_errors.py::test_provider_error_preserves_native_error_metadata", "status": "passed", "why": ""}
+{"test": "test_ai_errors.py::test_stream_schema_failure_is_parse_failed", "status": "unavailable", "why": "`user.ai_error_test.ExtractInt@stream` is not available on the native back end: LLM spec and stream companions do not compile natively yet"}
+{"test": "test_ai_errors.py::test_async_stream_schema_failure_is_parse_failed", "status": "unavailable", "why": "`user.ai_error_test.ExtractInt@stream` is not available on the native back end: LLM spec and stream companions do not compile natively yet"}
+{"test": "test_callable_lifecycle.py::test_returned_closure_retains_host_callback", "status": "passed", "why": ""}
+{"test": "test_callable_lifecycle.py::test_returned_closure_preserves_callback_error_and_remains_reusable", "status": "passed", "why": ""}
+{"test": "test_callable_lifecycle.py::test_cancelled_waiter_stays_cancelled_when_callback_returns_late", "status": "passed", "why": ""}
+{"test": "test_callable_lifecycle_python_only.py::test_closure_call_async_uses_invoking_loop_and_context_python_only", "status": "passed", "why": ""}
+{"test": "test_callable_lifecycle_python_only.py::test_closure_call_async_can_be_reused_after_creation_loop_closes_python_only", "status": "passed", "why": ""}
+{"test": "test_callable_lifecycle_python_only.py::test_closure_call_async_preserves_binding_and_exception_identity_python_only", "status": "passed", "why": ""}
+{"test": "test_callable_lifecycle_python_only.py::test_closure_call_async_cancels_its_retained_callback_python_only", "status": "passed", "why": ""}
+{"test": "test_callable_lifecycle_python_only.py::test_repeated_abort_does_not_interrupt_async_callback_cleanup_python_only", "status": "passed", "why": ""}
+{"test": "test_callable_lifecycle_python_only.py::test_sync_entry_cancellation_reaches_async_callback_on_worker_loop_python_only", "status": "passed", "why": ""}
+{"test": "test_callable_lifecycle_python_only.py::test_callback_suppresses_task_cancellation_and_returns_late_python_only", "status": "passed", "why": ""}
+{"test": "test_callable_lifecycle_python_only.py::test_suspended_callback_survives_gc_until_cancellation_cleanup_finishes_python_only", "status": "passed", "why": ""}
+{"test": "test_callable_lifecycle_python_only.py::test_callback_task_cancelled_before_first_execution_completes_call_python_only", "status": "passed", "why": ""}
+{"test": "test_callable_lifecycle_python_only.py::test_retained_host_callback_uses_later_invocations_application_context_python_only", "status": "passed", "why": ""}
+{"test": "test_callable_lifecycle_python_only.py::test_cancelling_call_delivers_cancellation_and_allows_callback_cleanup_python_only", "status": "passed", "why": ""}
+{"test": "test_callable_lifecycle_python_only.py::test_taskgroup_failure_cancels_sibling_baml_call_and_preserves_error_python_only", "status": "skipped", "why": "('/private/tmp/claude-501/-Users-antonio-orca-workspaces-baml-boundary2-types/d3cf60e9-2a00-4bf3-a96e-9c6faddbb208/scratchpad/fx/function_calls/py_run/test_callable_lifecycle_python_only.py', 320, 'Skipped: TaskGroup requires Python 3.11+')"}
+{"test": "test_callable_reentry.py::test_callback_reenters_baml", "status": "passed", "why": ""}
+{"test": "test_callable_reentry.py::test_same_callback_recurses_through_baml", "status": "passed", "why": ""}
+{"test": "test_callable_reentry_python_only.py::test_sync_callback_reenters_sync_baml_python_only", "status": "passed", "why": ""}
+{"test": "test_callable_reentry_python_only.py::test_sync_callback_can_run_async_baml_with_its_own_application_loop_python_only", "status": "passed", "why": ""}
+{"test": "test_callable_reentry_python_only.py::test_async_callback_reenters_async_baml_python_only", "status": "passed", "why": ""}
+{"test": "test_callable_reentry_python_only.py::test_async_callback_reenters_sync_baml_python_only", "status": "passed", "why": ""}
+{"test": "test_callable_reentry_python_only.py::test_sync_callback_of_async_entry_reenters_sync_baml_python_only", "status": "passed", "why": ""}
+{"test": "test_callable_reentry_python_only.py::test_same_callback_recurses_through_baml_without_reusing_an_entry_python_only", "status": "passed", "why": ""}
+{"test": "test_callback_dispatch.py::test_callable_entry_invokes_callback", "status": "passed", "why": ""}
+{"test": "test_callback_dispatch.py::test_callable_entry_waits_for_callback_completion", "status": "passed", "why": ""}
+{"test": "test_callback_dispatch.py::test_concurrent_calls_keep_callback_results_independent", "status": "passed", "why": ""}
+{"test": "test_callback_dispatch.py::test_completed_call_can_reuse_callback", "status": "passed", "why": ""}
+{"test": "test_callback_dispatch.py::test_repeated_dispatches_invoke_callback_in_order", "status": "passed", "why": ""}
+{"test": "test_callback_dispatch.py::test_cancelled_waiter_does_not_end_host_execution", "status": "passed", "why": ""}
+{"test": "test_callback_dispatch_python_only.py::test_sync_entry_sync_callback_python_only", "status": "passed", "why": ""}
+{"test": "test_callback_dispatch_python_only.py::test_sync_entry_async_callback_python_only", "status": "passed", "why": ""}
+{"test": "test_callback_dispatch_python_only.py::test_sync_callback_runs_on_sync_callers_thread_python_only", "status": "passed", "why": ""}
+{"test": "test_callback_dispatch_python_only.py::test_sync_callback_of_async_entry_runs_on_originating_loop_thread_python_only", "status": "passed", "why": ""}
+{"test": "test_callback_dispatch_python_only.py::test_async_callback_can_use_originating_loop_resources_python_only", "status": "passed", "why": ""}
+{"test": "test_callback_dispatch_python_only.py::test_sync_entry_in_running_loop_with_sync_callback_python_only", "status": "passed", "why": ""}
+{"test": "test_callback_dispatch_python_only.py::test_sync_entry_in_running_loop_with_self_contained_async_callback_python_only", "status": "passed", "why": ""}
+{"test": "test_callback_dispatch_python_only.py::test_sync_callback_inherits_call_time_context_python_only", "status": "passed", "why": ""}
+{"test": "test_callback_dispatch_python_only.py::test_async_entry_sync_callback_inherits_application_context_python_only", "status": "passed", "why": ""}
+{"test": "test_callback_dispatch_python_only.py::test_async_callback_inherits_application_context_across_suspension_python_only", "status": "passed", "why": ""}
+{"test": "test_callback_dispatch_python_only.py::test_concurrent_calls_share_callback_without_sharing_context_python_only", "status": "passed", "why": ""}
+{"test": "test_callback_dispatch_python_only.py::test_completed_call_does_not_pin_reused_callback_to_old_context_python_only", "status": "passed", "why": ""}
+{"test": "test_callback_dispatch_python_only.py::test_to_thread_sync_entry_inherits_copied_application_context_python_only", "status": "passed", "why": ""}
+{"test": "test_callback_dispatch_python_only.py::test_two_application_loops_on_two_threads_share_callback_without_rerouting_python_only", "status": "passed", "why": ""}
+{"test": "test_callback_dispatch_python_only.py::test_callback_reuse_after_previous_application_loop_is_closed_python_only", "status": "passed", "why": ""}
+{"test": "test_callback_dispatch_python_only.py::test_sync_entry_async_callback_copies_context_across_suspension_python_only", "status": "passed", "why": ""}
+{"test": "test_callback_dispatch_python_only.py::test_repeated_dispatches_each_start_with_entry_context_python_only", "status": "passed", "why": ""}
+{"test": "test_callback_dispatch_python_only.py::test_task_factory_failure_completes_dispatch_and_preserves_exception_python_only", "status": "passed", "why": ""}
+{"test": "test_callback_dispatch_python_only.py::test_cancelled_waiter_keeps_host_context_through_cleanup_python_only", "status": "passed", "why": ""}
+{"test": "test_cancellation.py::test_cancellation_sync_call_returns_none", "status": "passed", "why": ""}
+{"test": "test_cancellation.py::test_cancellation_async_call_returns_none", "status": "passed", "why": ""}
+{"test": "test_cancellation.py::test_cancellation_sync_cancel_via_call_context", "status": "passed", "why": ""}
+{"test": "test_cancellation.py::test_cancellation_async_cancel_via_call_context", "status": "passed", "why": ""}
+{"test": "test_cancellation.py::test_cancellation_async_cancel_via_task_cancel", "status": "passed", "why": ""}
+{"test": "test_cancellation.py::test_cancellation_async_cancel_via_task_group_sibling", "status": "skipped", "why": "('/private/tmp/claude-501/-Users-antonio-orca-workspaces-baml-boundary2-types/d3cf60e9-2a00-4bf3-a96e-9c6faddbb208/scratchpad/fx/function_calls/py_run/test_cancellation.py', 98, 'Skipped: asyncio.TaskGroup requires Python 3.11+')"}
+{"test": "test_cancellation.py::test_cancellation_async_cancel_via_asyncio_timeout", "status": "passed", "why": ""}
+{"test": "test_cancellation.py::test_cancellation_async_cancel_skips_later_step[task_cancel]", "status": "passed", "why": ""}
+{"test": "test_cancellation.py::test_cancellation_async_cancel_skips_later_step[asyncio_timeout]", "status": "passed", "why": ""}
+{"test": "test_generic_calls.py::test_generic_calls_identity_explicit", "status": "passed", "why": ""}
+{"test": "test_generic_calls.py::test_generic_calls_identity_async_explicit", "status": "passed", "why": ""}
+{"test": "test_generic_calls.py::test_generic_calls_tag_or_value_explicit", "status": "passed", "why": ""}
+{"test": "test_generic_calls.py::test_generic_calls_make_triple_explicit", "status": "passed", "why": ""}
+{"test": "test_generic_calls.py::test_generic_calls_one_type_arg_explicit", "status": "passed", "why": ""}
+{"test": "test_generic_calls.py::test_generic_calls_two_type_args_explicit", "status": "passed", "why": ""}
+{"test": "test_generic_calls.py::test_generic_calls_generic_free_fn_requires_binding", "status": "passed", "why": ""}
+{"test": "test_generic_calls.py::test_generic_calls_subscript_wrong_arity_raises", "status": "passed", "why": ""}
+{"test": "test_generic_calls.py::test_generic_calls_consume_int_wrapper_baseline", "status": "passed", "why": ""}
+{"test": "test_generic_calls.py::test_generic_calls_genericbox_get_explicit", "status": "passed", "why": ""}
+{"test": "test_generic_calls.py::test_generic_calls_genericbox_pair_with_explicit", "status": "passed", "why": ""}
+{"test": "test_generic_calls.py::test_generic_calls_genericbox_new_static_explicit", "status": "passed", "why": ""}
+{"test": "test_generic_calls.py::test_generic_calls_generic_static_infers_binding", "status": "passed", "why": ""}
+{"test": "test_generic_calls.py::test_generic_calls_named_static_distinct_typevar_names", "status": "passed", "why": ""}
+{"test": "test_generic_calls.py::test_generic_calls_instance_method_unparameterized_receiver_raises", "status": "passed", "why": ""}
+{"test": "test_generic_calls.py::test_generic_calls_extract_explicit", "status": "passed", "why": ""}
+{"test": "test_generic_calls.py::test_generic_calls_parse_as_explicit", "status": "passed", "why": ""}
+{"test": "test_generic_calls.py::test_generic_calls_second_of_explicit", "status": "passed", "why": ""}
+{"test": "test_generic_calls.py::test_generic_calls_list_head_explicit", "status": "passed", "why": ""}
+{"test": "test_generic_calls.py::test_generic_calls_choose_explicit", "status": "passed", "why": ""}
+{"test": "test_generic_calls.py::test_generic_calls_read_items_explicit", "status": "passed", "why": ""}
+{"test": "test_generic_calls.py::test_generic_calls_wrap_explicit", "status": "passed", "why": ""}
+{"test": "test_generic_calls.py::test_generic_calls_make_int_box_reified", "status": "passed", "why": ""}
+{"test": "test_generic_calls.py::test_generic_calls_make_int_container_reified", "status": "unavailable", "why": "`user.generic_tests.make_int_container` is not available on the native back end: return type: class `user.generic_tests.ContainerShapes` instantiated here has a union in its fields, not available natively yet"}
+{"test": "test_generic_calls.py::test_generic_calls_make_nested_box_reified", "status": "passed", "why": ""}
+{"test": "test_generic_calls.py::test_generic_calls_make_int_str_bool_triple_reified", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_identity_infers_primitives", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_identity_infers_user_class", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_identity_infers_generic_instance", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_identity_async_infers", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_identity_null_binds_null", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_default_only_value_position", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_identity_unbound_generic_instance_round_trips", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_make_triple_infers_multiple_typevars", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_second_of_infers_from_nested_generic", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_read_items_infers_from_instance_wire_args", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_list_head_infers_from_recursive_generic", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_extract_infers_four_typevars_from_nesting", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_choose_infers_unified_typevar", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_choose_infers_divergent_union", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_make_triple_partial_explicit_then_infer", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_wrap_infers_and_returns_generic", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_genericbox_pair_with_infers_method_typevar", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_generic_static_infers_own_typevar", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_named_static_infers_distinct_typevars", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_union_with_concrete_sibling_infers_typevar", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_union_concrete_sibling_absorbs_value_binds_never", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_union_null_actual_binds_never", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_return_only_var_still_requires_binding", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_body_only_var_still_requires_binding", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_pair_invariant_list_conflict_rejects", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_pair_invariant_list_agree_binds", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_choose_union_outside_container_is_sound", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_merge_invariant_map_value_conflict_rejects", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_combine_invariant_class_arg_conflict_rejects", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_glue_invariant_vs_covariant_conflict_rejects", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_glue_invariant_and_covariant_agree_binds", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_two_typevar_union_is_uninferrable_rejects", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_triple_choose_three_covariant_join", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_make_triple_heterogeneous_list_element_unions", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_choose_divergent_generic_instances_union", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_tag_or_value_binds_generic_instance", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_first_or_empty_list_requires_binding", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_first_or_nonempty_infers_element", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_values_of_empty_map_requires_binding", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_values_of_nonempty_returns_values", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_make_triple_partial_subscript_requires_full_arity", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_make_triple_subscript_fully_bound", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_one_type_arg_explicit_types_succeeds", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_parse_as_explicit_types_succeeds", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_second_of_unbound_instance_recovers_field_type", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_identity_nested_unbound_round_trips", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_wrap_infers_and_returns_bound_generic", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_maybe_id_present_value_infers", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_maybe_id_null_round_trips", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_identity_enum_round_trips", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_host_only_object_not_encodable_from_python", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_apply_closure_poisons_typevars_must_specify", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_apply_closure_typevars_specified_succeeds", "status": "unavailable", "why": "a value of kind `function` is not available as a generic function's argument on the native back end"}
+{"test": "test_generic_inference.py::test_generic_inference_genericbox_get_infers_class_var_from_receiver", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_genericbox_pair_with_unbound_receiver_recovers_class_var", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_make_triple_types_kwarg_contradicted_by_actual_rejects", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_make_triple_full_subscript_contradicted_by_actual_rejects", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_elem_type_heterogeneous_array_unifies", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_elem_type_homogeneous_array_is_single_type", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_elem_type_three_way_heterogeneous_array_unifies", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_read_items_unbound_container_recovers_t_from_fields", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_list_head_unbound_recursive_recovers_t_from_fields", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_extract_fully_unbound_nested_pair_recovers_all_vars", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_triple_choose_join_includes_concrete_class", "status": "passed", "why": ""}
+{"test": "test_generic_inference.py::test_generic_inference_triple_choose_join_includes_enum_variant", "status": "passed", "why": ""}
+{"test": "test_host_callables.py::test_host_callables_simple_sync_callable_returns_string", "status": "passed", "why": ""}
+{"test": "test_host_callables.py::test_host_callables_two_arg_callable_unpacks_positional_args", "status": "passed", "why": ""}
+{"test": "test_host_callables.py::test_host_callables_int_return_callable_round_trip", "status": "passed", "why": ""}
+{"test": "test_host_callables.py::test_host_callable_two_cbs_callbacks_named_f_and_f_returns_both_run", "status": "passed", "why": ""}
+{"test": "test_host_callables.py::test_host_callable_hof_receives_a_baml_closure", "status": "unavailable", "why": "`user.host_callable_tests.hof` is not available on the native back end: parameter `cb`: its function type must be exact for the library to check every value (no type parameter, function or future in it): a function value inside another value can be released, not called, by the native library"}
+{"test": "test_host_callables.py::test_baml_closure_is_a_native_callable_with_host_language_arguments", "status": "passed", "why": ""}
+{"test": "test_host_callables.py::test_baml_closure_decodes_multiple_args_and_structured_return_values", "status": "passed", "why": ""}
+{"test": "test_host_callables.py::test_baml_closure_is_reusable_and_retains_mutable_captures", "status": "passed", "why": ""}
+{"test": "test_host_callables.py::test_host_callable_void_signatures", "status": "passed", "why": ""}
+{"test": "test_host_callables.py::test_host_callables_throwing_callable_round_trips_original_python_exception", "status": "passed", "why": ""}
+{"test": "test_host_callables.py::test_host_callables_throwing_callable_keyerror_round_trips_with_identity", "status": "passed", "why": ""}
+{"test": "test_host_callables.py::test_host_callables_throwing_callable_custom_python_exception_round_trips_with_identity", "status": "passed", "why": ""}
+{"test": "test_host_callables.py::test_host_callables_throwing_callable_bamlerror_wrapping_codegenned_class_is_caught_in_baml", "status": "passed", "why": ""}
+{"test": "test_host_callables.py::test_host_callables_throwing_callable_bamlerror_propagates_back_with_typed_fields", "status": "passed", "why": ""}
+{"test": "test_host_callables.py::test_host_callables_throwing_async_callable_round_trips_original_python_exception", "status": "passed", "why": ""}
+{"test": "test_host_callables.py::test_host_callables_multiple_throws_in_flight_do_not_collide_in_registry", "status": "passed", "why": ""}
+{"test": "test_host_callables.py::test_host_callables_release_fires_on_drop_of_callable", "status": "xfail", "why": "sert result == \"3\"\n        del cb\n        gc.collect()\n>       assert wr() is None, \"host callable should be released after BAML drops it\"\nE       AssertionError: host callable should be released after BAML drops it\nE       assert <test_host_callables.test_host_callables_release_fires_on_drop_of_callable.<locals>.CallableObj object at 0x10b672e60> is None\nE        +  where <test_host_callables.test_host_callables_release_fires_on_drop_of_callable.<locals>.CallableObj object at 0x10b672e60> = <weakref at 0x10b6e35b0; to 'CallableObj' at 0x10b672e60>()\n\ntest_host_callables.py:336: AssertionError"}
+{"test": "test_host_callables.py::test_host_callables_lambda_round_trip", "status": "passed", "why": ""}
+{"test": "test_host_callables.py::test_host_callables_async_callable_runs_to_completion", "status": "passed", "why": ""}
+{"test": "test_host_callables.py::test_host_callables_multiple_callable_keys_are_distinct", "status": "passed", "why": ""}
+{"test": "test_host_callables.py::test_host_callables_class_callback_round_trips_pydantic_model", "status": "passed", "why": ""}
+{"test": "test_host_callables.py::test_host_callables_call_repeatedly_invokes_callback_n_times", "status": "passed", "why": ""}
+{"test": "test_host_callables.py::test_host_callables_call_repeatedly_with_zero_n_returns_empty_list", "status": "passed", "why": ""}
+{"test": "test_host_callables.py::test_host_callables_call_with_throwing_in_baml_catches_host_callable_error", "status": "passed", "why": ""}
+{"test": "test_host_callables.py::test_host_callables_optional_args_all_unset_apply_host_defaults", "status": "unavailable", "why": "`user.host_callable_tests.call_callback_with_optional_args_all_unset` is not available on the native back end: parameter `callback`: a function type with optional parameters does not compile natively yet"}
+{"test": "test_host_callables.py::test_host_callables_optional_args_partially_set_deliver_by_name", "status": "unavailable", "why": "`user.host_callable_tests.call_callback_with_optional_args_partially_set` is not available on the native back end: parameter `callback`: a function type with optional parameters does not compile natively yet"}
+{"test": "test_host_callables.py::test_host_callables_optional_args_all_set_deliver_both", "status": "unavailable", "why": "`user.host_callable_tests.call_callback_with_optional_args_all_set` is not available on the native back end: parameter `callback`: a function type with optional parameters does not compile natively yet"}
+{"test": "test_invocation_trace_context.py::test_callback_captures_internal_baml_context", "status": "unavailable", "why": "`trace.hidden` is not available on the native back end: the library does not export it (of other packages a library exports `baml.spawn.CancelToken` unless it is packed with BAML_BOUNDARY_EXPORT_PACKAGES)"}
+{"test": "test_invocation_trace_context.py::test_current_context_returns_detached_snapshot", "status": "unavailable", "why": "`trace.context` is not available on the native back end: the library does not export it (of other packages a library exports `baml.spawn.CancelToken` unless it is packed with BAML_BOUNDARY_EXPORT_PACKAGES)"}
+{"test": "test_invocation_trace_context.py::test_concurrent_invocations_isolate_context", "status": "failed", "why": "              await _cancel_and_wait(fut, loop=loop)\n                # In case task cancellation failed with some\n                # exception, we should re-raise it\n                # See https://bugs.python.org/issue40607\n                try:\n                    return fut.result()\n                except exceptions.CancelledError as exc:\n>                   raise exceptions.TimeoutError() from exc\nE                   asyncio.exceptions.TimeoutError\n\n/Users/antonio/.cache/baml-perfq/review-scratch/pr5858-j/pythons/cpython-3.10-macos-aarch64-none/lib/python3.10/asyncio/tasks.py:458: TimeoutError"}
+{"test": "test_invocation_trace_context.py::test_retained_context_survives_parent_completion", "status": "unavailable", "why": "`trace.hidden` is not available on the native back end: the library does not export it (of other packages a library exports `baml.spawn.CancelToken` unless it is packed with BAML_BOUNDARY_EXPORT_PACKAGES)"}
+{"test": "test_invocation_trace_context.py::test_reservation_does_not_inherit", "status": "unavailable", "why": "`trace.span` is not available on the native back end: the library does not export it (of other packages a library exports `baml.spawn.CancelToken` unless it is packed with BAML_BOUNDARY_EXPORT_PACKAGES)"}
+{"test": "test_invocation_trace_context.py::test_hidden_mode_does_not_inherit", "status": "unavailable", "why": "`trace.hidden` is not available on the native back end: the library does not export it (of other packages a library exports `baml.spawn.CancelToken` unless it is packed with BAML_BOUNDARY_EXPORT_PACKAGES)"}
+{"test": "test_invocation_trace_context.py::test_cancelled_waiter_preserves_callback_context", "status": "unavailable", "why": "`trace.hidden` is not available on the native back end: the library does not export it (of other packages a library exports `baml.spawn.CancelToken` unless it is packed with BAML_BOUNDARY_EXPORT_PACKAGES)"}
+{"test": "test_json.py::test_host_supplied_json_supports_typed_narrowing", "status": "passed", "why": ""}
+{"test": "test_json.py::test_json_returned_from_host_callback_supports_typed_narrowing", "status": "passed", "why": ""}
+{"test": "test_json.py::test_json_nested_deeper_than_the_wire_carries_is_refused_as_an_argument", "status": "failed", "why": "ire_carries_is_refused_as_an_argument():\n        from baml_sdk.go_json_tests import round_trip_json_sync\n    \n        # Well inside the bound, the value crosses both ways.\n        assert round_trip_json_sync(_nested_json(30)) == _nested_json(30)\n        # Just past it, and far past it: refused before anything is sent, with\n        # the error an argument that cannot be encoded raises, never by\n        # exhausting the stack.\n        for depth in (60, 1000):\n>           with pytest.raises(TypeError, match=\"nested too deeply\"):\nE           Failed: DID NOT RAISE TypeError\n\ntest_json.py:65: Failed"}
+{"test": "test_json.py::test_json_nested_deeper_than_the_wire_carries_is_refused_as_a_callback_result", "status": "failed", "why": "BamlPanic\n        from baml_sdk.baml.panics import SdkPanic\n        from baml_sdk.go_json_tests import call_json_callback_sync\n    \n        # Well inside the bound, the callback's result crosses.\n        assert call_json_callback_sync(lambda _: _nested_json(30), 1) == _nested_json(30)\n        # Past it, the bridge cannot carry the result: it is refused before it is\n        # sent, and the call raises the engine's panic for a bridge failure.\n        for depth in (60, 200):\n>           with pytest.raises(BamlPanic) as exc_info:\nE           Failed: DID NOT RAISE BamlPanic\n\ntest_json.py:79: Failed"}
+{"test": "test_main.py::test_main_hello_world_returns_literal", "status": "passed", "why": ""}
+{"test": "test_main.py::test_main_single_required_arg_round_trips", "status": "passed", "why": ""}
+{"test": "test_main.py::test_main_rejects_mistyped_int_argument", "status": "passed", "why": ""}
+{"test": "test_methods_on_classes.py::test_methods_on_classes_method_bindings_exist", "status": "passed", "why": ""}
+{"test": "test_methods_on_classes.py::test_methods_on_classes_static_create_round_trips", "status": "passed", "why": ""}
+{"test": "test_methods_on_classes.py::test_methods_on_classes_static_create_async_round_trips", "status": "passed", "why": ""}
+{"test": "test_methods_on_classes.py::test_methods_on_classes_instance_who_round_trips", "status": "passed", "why": ""}
+{"test": "test_methods_on_classes.py::test_methods_on_classes_instance_who_async_round_trips", "status": "passed", "why": ""}
+{"test": "test_methods_on_classes.py::test_methods_on_classes_instance_greet_with_arg_round_trips", "status": "passed", "why": ""}
+{"test": "test_methods_on_classes.py::test_methods_on_classes_instance_greet_async_with_arg_round_trips", "status": "passed", "why": ""}
+{"test": "test_optional_args.py::test_optional_args_runtime_matrix", "status": "passed", "why": ""}
+{"test": "test_optional_args.py::test_optional_args_python_unset_and_none_differ_in_one_call", "status": "passed", "why": ""}
+{"test": "test_optional_args.py::test_optional_args_async_samples", "status": "passed", "why": ""}
+{"test": "test_optional_args.py::test_optional_args_opt_box_method_matrix", "status": "passed", "why": ""}
+{"test": "test_optional_args.py::test_optional_args_negative_runtime_cases_reject", "status": "passed", "why": ""}
+{"test": "test_pinned_projection.py::test_pinned_projection_take_source_round_trips", "status": "passed", "why": ""}
+{"test": "test_pinned_projection.py::test_pinned_projection_take_source_async_round_trips", "status": "passed", "why": ""}
+{"test": "test_raises.py::test_raises_imports_symbols_reachable", "status": "passed", "why": ""}
+{"test": "test_raises.py::test_raises_union_throws_lists_all_names", "status": "passed", "why": ""}
+{"test": "test_raises.py::test_raises_async_sibling_also_has_raises", "status": "passed", "why": ""}
+{"test": "test_raises.py::test_raises_single_throws", "status": "passed", "why": ""}
+{"test": "test_raises.py::test_raises_summary_precedes_raises_block", "status": "passed", "why": ""}
+{"test": "test_raises.py::test_raises_inferred_contract_without_clause_still_raises", "status": "passed", "why": ""}
+{"test": "test_raises.py::test_raises_non_throwing_function_has_no_raises_block", "status": "passed", "why": ""}
+{"test": "test_raises.py::test_raises_method_raises_block_in_pyi", "status": "passed", "why": ""}
+{"test": "test_references.py::test_references_a_returned_instance_passed_back_is_the_same_instance", "status": "passed", "why": ""}
+{"test": "test_references.py::test_references_one_engine_instance_is_one_reference", "status": "failed", "why": "def test_references_one_engine_instance_is_one_reference():\n        hasher = make_hasher_sync()\n        assert isinstance(hasher, DefaultHasher)\n>       assert same_hasher_sync(hasher) == hasher\nE       assert <DefaultHasher> == <DefaultHasher>\nE        +  where <DefaultHasher> = same_hasher_sync(<DefaultHasher>)\n\ntest_references.py:35: AssertionError"}
+{"test": "test_references.py::test_references_containers_hold_the_instance", "status": "failed", "why": "def test_references_containers_hold_the_instance():\n        hasher = make_hasher_sync()\n        assert isinstance(maybe_hasher_sync(True), DefaultHasher)\n        assert maybe_hasher_sync(False) is None\n>       assert hasher_twice_sync(hasher) == [hasher, hasher]\nE       assert [<DefaultHash...efaultHasher>] == [<DefaultHash...efaultHasher>]\nE         \nE         At index 0 diff: <DefaultHasher> != <DefaultHasher>\nE         Use -v to get more diff\n\ntest_references.py:43: AssertionError"}
+{"test": "test_references.py::test_references_a_field_holds_the_instance", "status": "failed", "why": "def test_references_a_field_holds_the_instance():\n        hasher = make_hasher_sync()\n        holder = hold_hasher_sync(\"label\", hasher)\n        assert holder.label == \"label\"\n>       assert holder.hasher == hasher\nE       AssertionError: assert <DefaultHasher> == <DefaultHasher>\nE        +  where <DefaultHasher> = HasherHolder(label='label', hasher=<DefaultHasher>).hasher\n\ntest_references.py:51: AssertionError"}
+{"test": "test_references.py::test_references_a_union_selects_the_instance_arm", "status": "passed", "why": ""}
+{"test": "test_references.py::test_references_a_callback_receives_and_returns_the_instance", "status": "failed", "why": "def test_references_a_callback_receives_and_returns_the_instance():\n        hasher = make_hasher_sync()\n        received = []\n    \n        def callback(value):\n            received.append(value)\n            return value\n    \n>       assert hasher_through_callback_sync(hasher, callback) == hasher\nE       assert <DefaultHasher> == <DefaultHasher>\nE        +  where <DefaultHasher> = hasher_through_callback_sync(<DefaultHasher>, <function test_references_a_callback_receives_and_returns_the_instance.<locals>.callback at 0x109e4e5f0>)\n\ntest_references.py:69: AssertionError"}
+{"test": "test_stdlib_entrypoints.py::test_stdlib_entrypoints_native_argv_callable_as_entry_point", "status": "unavailable", "why": "`baml.sys.argv` is not available on the native back end: the library does not export it (of other packages a library exports `baml.spawn.CancelToken` unless it is packed with BAML_BOUNDARY_EXPORT_PACKAGES)"}
+{"test": "test_stdlib_entrypoints.py::test_stdlib_entrypoints_sysop_fs_exists_callable_as_entry_point", "status": "unavailable", "why": "`baml.fs.exists` is not available on the native back end: the library does not export it (of other packages a library exports `baml.spawn.CancelToken` unless it is packed with BAML_BOUNDARY_EXPORT_PACKAGES)"}
+{"test": "test_stdlib_entrypoints.py::test_stdlib_entrypoints_compiler_intrinsics_are_not_emitted_as_entry_points", "status": "passed", "why": ""}

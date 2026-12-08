@@ -1,0 +1,195 @@
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 127 tests
+test roundtrip_tests_test_aliases::test_aliases_round_trip_alias_container ... ok
+test roundtrip_tests_test_aliases::test_aliases_round_trip_rec_list ... ok
+test roundtrip_tests_test_enums::test_enums_pick_positive ... ok
+test roundtrip_tests_test_aliases::test_aliases_round_trip_string_list ... ok
+test roundtrip_tests_test_enums::test_enums_pick_sentiment ... ok
+test roundtrip_tests_test_class_refs::test_class_refs_round_trip_inner ... ok
+test roundtrip_tests_test_class_refs::test_class_refs_make_outer ... ok
+test roundtrip_tests_test_class_refs::test_class_refs_round_trip_outer ... ok
+test roundtrip_tests_test_class_refs::test_class_refs_round_trip_by_value_or_reference_rust_only ... ok
+test roundtrip_tests_test_enums::test_enums_round_trip_sentiment ... ok
+test roundtrip_tests_test_enums::test_enums_round_trip_sentiment_positive ... ok
+test roundtrip_tests_test_forward_refs::test_forward_refs_round_trip_g_node_int ... ok
+test roundtrip_tests_test_forward_refs::test_forward_refs_round_trip_rec_list ... ok
+test roundtrip_tests_test_forward_refs::test_forward_refs_round_trip_rec_list_with_other ... ok
+test roundtrip_tests_test_forward_refs::test_forward_refs_round_trip_other ... ok
+test roundtrip_tests_test_enums::test_enums_round_trip_enums ... ok
+test roundtrip_tests_test_generics::test_generics_round_trip_wrapper_int ... ok
+test roundtrip_tests_test_generics::test_generics_round_trip_generic_binary_tree_int ... ok
+test roundtrip_tests_test_generics::test_generics_round_trip_box_int ... ok
+test roundtrip_tests_test_generics::test_generics_round_trip_generic_linked_list_int ... ok
+test roundtrip_tests_test_generics::test_generics_round_trip_differing_instantiation ... ok
+test roundtrip_tests_test_generics::test_generics_round_trip_nested_generics ... ok
+test roundtrip_tests_test_json_interchange::test_json_interchange_a_tag_holding_another_string_is_not_the_class ... ok
+test roundtrip_tests_test_json_interchange::test_json_interchange_a_member_whose_tag_matches_but_fields_do_not_is_an_error ... ok
+test roundtrip_tests_test_class_refs::test_class_refs_round_trip_async_by_value_or_reference_rust_only ... ok
+test roundtrip_tests_test_json_interchange::test_json_interchange_an_object_with_no_tag_is_an_error ... ok
+test roundtrip_tests_test_json_interchange::test_json_interchange_an_object_no_member_matches_is_the_fallback_as_sent ... FAILED
+test roundtrip_tests_test_json_interchange::test_json_interchange_flattened_keys_are_kept_and_a_declared_field_wins ... FAILED
+test roundtrip_tests_test_json_interchange::test_json_interchange_a_tag_of_the_fallbacks_kind_reaches_the_fallback ... FAILED
+test roundtrip_tests_test_json_interchange::test_json_interchange_deserialize_matches_baml ... ok
+test roundtrip_tests_test_json_interchange::test_json_interchange_a_member_behind_an_alias_keeps_its_tag ... FAILED
+test roundtrip_tests_test_json_interchange::test_json_interchange_an_optional_literal_is_checked_and_left_out ... ok
+test roundtrip_tests_test_json_interchange::test_json_interchange_optional_fields_may_be_absent_or_null ... ok
+test roundtrip_tests_test_lists::test_lists_round_trip_empty_list ... ok
+test roundtrip_tests_test_lists::test_lists_round_trip_ints ... ok
+test roundtrip_tests_test_json_interchange::test_json_interchange_serialize_matches_baml ... ok
+test roundtrip_tests_test_lists::test_lists_round_trip_list_container ... ok
+test roundtrip_tests_test_json_interchange::test_json_interchange_renamed_keys_and_tags_match_baml ... ok
+test roundtrip_tests_test_lists::test_lists_round_trip_optional_strings ... ok
+test roundtrip_tests_test_lists::test_lists_round_trip_union_list ... ok
+test roundtrip_tests_test_literals::test_literals_round_trip_literal42 ... ok
+test roundtrip_tests_test_literals::test_literals_round_trip_literal_draft ... ok
+test roundtrip_tests_test_literals::test_literals_round_trip_literal_escaped ... ok
+test roundtrip_tests_test_json_interchange::test_json_interchange_both_reject_what_baml_rejects ... ok
+test roundtrip_tests_test_literals::test_literals_return_literals ... ok
+test roundtrip_tests_test_literals::test_literals_round_trip_literal_false ... ok
+test roundtrip_tests_test_literals::test_literals_round_trip_literal_true ... ok
+test roundtrip_tests_test_literals::test_literals_round_trip_literals ... ok
+test roundtrip_tests_test_json_interchange::test_json_interchange_unset_fields_are_left_out_and_nested_unions_keep_their_member ... FAILED
+test roundtrip_tests_test_json_interchange::test_json_interchange_unions_take_the_first_arm_that_fits ... ok
+test roundtrip_tests_test_maps::test_maps_round_trip_list_valued_map ... ok
+test roundtrip_tests_test_maps::test_maps_round_trip_resume ... ok
+test roundtrip_tests_test_maps::test_maps_round_trip_sentiment ... ok
+test roundtrip_tests_test_json_interchange::test_json_interchange_json_fields_match_baml ... FAILED
+test roundtrip_tests_test_maps::test_maps_round_trip_simple_map ... ok
+test roundtrip_tests_test_optional::test_optional_constructor_leaves_optional_fields_none_rust_only ... ok
+test roundtrip_tests_test_optional::test_optional_round_trip_optional_container ... ok
+test roundtrip_tests_test_optional::test_optional_constructor_with_struct_update_survives_new_optional_fields_rust_only ... ok
+test roundtrip_tests_test_optional::test_optional_round_trip_optional_resume ... ok
+test roundtrip_tests_test_optional::test_optional_round_trip_resume ... ok
+test roundtrip_tests_test_optional::test_optional_round_trip_optional_int ... ok
+test roundtrip_tests_test_optional::test_optional_round_trip_optional_union ... ok
+test roundtrip_tests_test_primitives::test_primitives_return_bool ... ok
+test roundtrip_tests_test_primitives::test_primitives_return_float ... ok
+test roundtrip_tests_test_primitives::test_primitives_return_null ... ok
+test roundtrip_tests_test_primitives::test_primitives_return_int ... ok
+test roundtrip_tests_test_primitives::test_primitives_return_string ... ok
+test roundtrip_tests_test_primitives::test_primitives_round_trip_bool ... ok
+test roundtrip_tests_test_primitives::test_primitives_round_trip_float ... ok
+test roundtrip_tests_test_primitives::test_primitives_round_trip_float_accepts_int ... ok
+test roundtrip_tests_test_primitives::test_primitives_round_trip_int ... ok
+test roundtrip_tests_test_primitives::test_primitives_round_trip_null ... ok
+test roundtrip_tests_test_primitives::test_primitives_round_trip_primitives ... ok
+test roundtrip_tests_test_primitives::test_primitives_round_trip_primitives_float_field_accepts_int ... ok
+test roundtrip_tests_test_primitives::test_primitives_round_trip_string ... ok
+test roundtrip_tests_test_primitives::test_primitives_round_trip_uint8_array ... ok
+test roundtrip_tests_test_recursion::test_recursion_round_trip_int_binary_tree ... ok
+test roundtrip_tests_test_recursion::test_recursion_round_trip_mutual_recursion ... ok
+test roundtrip_tests_test_routing::test_routing_make_foo ... ok
+test roundtrip_tests_test_recursion::test_recursion_round_trip_scc_t1_t2_t3 ... ok
+test roundtrip_tests_test_routing::test_routing_round_trip_foo ... ok
+test roundtrip_tests_test_routing::test_routing_round_trip_deep_thing_from_a ... ok
+test roundtrip_tests_test_routing::test_routing_round_trip_deep_thing_from_lorem ... ok
+test roundtrip_tests_test_recursion::test_recursion_round_trip_scc_t4_t5_t6 ... ok
+test roundtrip_tests_test_routing::test_routing_round_trip_resume ... ok
+test roundtrip_tests_test_routing::test_routing_round_trip_lorem_resume_from_ipsum ... ok
+test roundtrip_tests_test_routing::test_routing_round_trip_root_foo ... ok
+test roundtrip_tests_test_routing::test_routing_round_trip_root_foo_from_ab ... ok
+test roundtrip_tests_test_routing::test_routing_round_trip_thing_from_ab ... ok
+test roundtrip_tests_test_symbol_collisions::test_symbol_collisions_round_trip_fizz_foo_bar ... ok
+test roundtrip_tests_test_symbol_collisions::test_symbol_collisions_round_trip_fizz_buzz_foo_bar ... ok
+test roundtrip_tests_test_symbol_collisions::test_symbol_collisions_round_trip_foo_bar ... ok
+test roundtrip_tests_test_symbol_collisions::test_symbol_collisions_round_trip_ipsum ... ok
+test roundtrip_tests_test_symbol_collisions::test_symbol_collisions_round_trip_deep ... ok
+test roundtrip_tests_test_recursion::test_recursion_int_binary_tree_deeper_than_the_wire_is_refused ... FAILED
+test roundtrip_tests_test_tuples::test_tuples_function_handle_round_trip ... ok
+test roundtrip_tests_test_tuples::test_tuples_make_swap_and_index ... ok
+test roundtrip_tests_test_tuples::test_tuples_round_trip_class_fields ... ok
+test roundtrip_tests_test_tuples::test_tuples_round_trip_containers ... ok
+test roundtrip_tests_test_tuples::test_tuples_round_trip_nested ... ok
+test roundtrip_tests_test_tuples::test_tuples_round_trip_pair ... ok
+test roundtrip_tests_test_tuples::test_tuples_round_trip_optional_slot_and_optional_tuple ... ok
+test roundtrip_tests_test_tuples::test_tuples_round_trip_pair_async ... ok
+test roundtrip_tests_test_tuples::test_tuples_round_trip_single_and_repeated ... ok
+test roundtrip_tests_test_tuples::test_tuples_thrown_value ... ok
+test roundtrip_tests_test_tuples::test_tuples_round_trip_union_arms ... ok
+test roundtrip_tests_test_unions::test_unions_round_trip_dedup ... ok
+test roundtrip_tests_test_tuples::test_tuples_round_trip_wide ... ok
+test roundtrip_tests_test_tuples::test_tuples_round_trip_generic_argument ... ok
+test roundtrip_tests_test_json_interchange::test_json_interchange_serialize_matches_baml_outside_a_class ... ok
+test roundtrip_tests_test_unions::test_unions_round_trip_null_to_end ... ok
+test roundtrip_tests_test_unions::test_unions_round_trip_optional_plus_null ... ok
+test roundtrip_tests_test_unions::test_unions_round_trip_singleton_unwrap ... ok
+test roundtrip_tests_test_unions::test_unions_round_trip_str_or_int_list ... ok
+test roundtrip_tests_test_unions::test_unions_round_trip_t ... ok
+test roundtrip_tests_test_unions::test_unions_round_trip_union_container ... ok
+test roundtrip_tests_test_void::test_void_no_op ... ok
+test test_main::test_main_all_namespaces_reachable ... ok
+test test_main::test_main_deep_namespace_thing_reachable ... ok
+test test_main::test_main_lorem_resume_reachable ... ok
+test test_main::test_main_root_foo_reachable ... ok
+test test_main::test_main_root_imports_cleanly ... ok
+test test_generic::test_generic_generic ... ok
+test test_complex_models::test_complex_models_round_trip_complex_profile_preserves_deeply_nested_mixed_shape_class ... ok
+test test_generic::test_generic_generic_wrapper_get_value ... ok
+test roundtrip_tests_test_tuples::test_tuples_host_callback_args_and_results ... ok
+test roundtrip_tests_test_tuples::test_tuples_method_round_trip ... ok
+
+failures:
+
+---- roundtrip_tests_test_json_interchange::test_json_interchange_an_object_no_member_matches_is_the_fallback_as_sent stdout ----
+
+thread 'roundtrip_tests_test_json_interchange::test_json_interchange_an_object_no_member_matches_is_the_fallback_as_sent' (845884) panicked at tests/../customizable/roundtrip_tests/test_json_interchange.rs:263:62:
+called `Result::unwrap()` on an `Err` value: Thrown { value: DecodeError(DecodeError { message: "value did not match any union variant (.type: expected literal string \"UNKNOWN\", got \"future-mode\")", path: "" }), trace: [], thrown: ThrownValue { value: Instance { class: "baml.json.DecodeError", fields: [("message", String("value did not match any union variant (.type: expected literal string \"UNKNOWN\", got \"future-mode\")")), ("path", String(""))] }, panic: false, message: "value did not match any union variant (.type: expected literal string \"UNKNOWN\", got \"future-mode\")", bytes: None } }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- roundtrip_tests_test_json_interchange::test_json_interchange_flattened_keys_are_kept_and_a_declared_field_wins stdout ----
+
+thread 'roundtrip_tests_test_json_interchange::test_json_interchange_flattened_keys_are_kept_and_a_declared_field_wins' (845889) panicked at tests/../customizable/roundtrip_tests/test_json_interchange.rs:263:62:
+called `Result::unwrap()` on an `Err` value: Thrown { value: DecodeError(DecodeError { message: "missing required field `extra` on class `WireConfig`", path: ".extra" }), trace: [], thrown: ThrownValue { value: Instance { class: "baml.json.DecodeError", fields: [("message", String("missing required field `extra` on class `WireConfig`")), ("path", String(".extra"))] }, panic: false, message: "missing required field `extra` on class `WireConfig`", bytes: None } }
+
+---- roundtrip_tests_test_json_interchange::test_json_interchange_a_tag_of_the_fallbacks_kind_reaches_the_fallback stdout ----
+
+thread 'roundtrip_tests_test_json_interchange::test_json_interchange_a_tag_of_the_fallbacks_kind_reaches_the_fallback' (845883) panicked at tests/../customizable/roundtrip_tests/test_json_interchange.rs:263:62:
+called `Result::unwrap()` on an `Err` value: Thrown { value: DecodeError(DecodeError { message: "value did not match any union variant (.raw: missing required field `raw` on class `WireNumberOther`)", path: ".value" }), trace: [], thrown: ThrownValue { value: Instance { class: "baml.json.DecodeError", fields: [("message", String("value did not match any union variant (.raw: missing required field `raw` on class `WireNumberOther`)")), ("path", String(".value"))] }, panic: false, message: "value did not match any union variant (.raw: missing required field `raw` on class `WireNumberOther`)", bytes: None } }
+
+---- roundtrip_tests_test_json_interchange::test_json_interchange_a_member_behind_an_alias_keeps_its_tag stdout ----
+
+thread 'roundtrip_tests_test_json_interchange::test_json_interchange_a_member_behind_an_alias_keeps_its_tag' (845880) panicked at tests/../customizable/roundtrip_tests/test_json_interchange.rs:263:62:
+called `Result::unwrap()` on an `Err` value: Thrown { value: DecodeError(DecodeError { message: "value did not match any union variant (.type: expected literal string \"UNKNOWN\", got \"future\")", path: ".network" }), trace: [], thrown: ThrownValue { value: Instance { class: "baml.json.DecodeError", fields: [("message", String("value did not match any union variant (.type: expected literal string \"UNKNOWN\", got \"future\")")), ("path", String(".network"))] }, panic: false, message: "value did not match any union variant (.type: expected literal string \"UNKNOWN\", got \"future\")", bytes: None } }
+
+---- roundtrip_tests_test_json_interchange::test_json_interchange_unset_fields_are_left_out_and_nested_unions_keep_their_member stdout ----
+
+thread 'roundtrip_tests_test_json_interchange::test_json_interchange_unset_fields_are_left_out_and_nested_unions_keep_their_member' (845896) panicked at tests/../customizable/roundtrip_tests/test_json_interchange.rs:263:62:
+called `Result::unwrap()` on an `Err` value: Thrown { value: DecodeError(DecodeError { message: "value did not match any union variant (.type: expected literal string \"UNKNOWN\", got \"future\")", path: ".network" }), trace: [], thrown: ThrownValue { value: Instance { class: "baml.json.DecodeError", fields: [("message", String("value did not match any union variant (.type: expected literal string \"UNKNOWN\", got \"future\")")), ("path", String(".network"))] }, panic: false, message: "value did not match any union variant (.type: expected literal string \"UNKNOWN\", got \"future\")", bytes: None } }
+
+---- roundtrip_tests_test_json_interchange::test_json_interchange_json_fields_match_baml stdout ----
+
+thread 'roundtrip_tests_test_json_interchange::test_json_interchange_json_fields_match_baml' (845890) panicked at tests/../customizable/roundtrip_tests/test_json_interchange.rs:75:54:
+called `Result::unwrap()` on an `Err` value: Thrown { value: DecodeError(DecodeError { message: "missing required field `payload` on class `JsonFields`", path: ".payload" }), trace: [], thrown: ThrownValue { value: Instance { class: "baml.json.DecodeError", fields: [("message", String("missing required field `payload` on class `JsonFields`")), ("path", String(".payload"))] }, panic: false, message: "missing required field `payload` on class `JsonFields`", bytes: None } }
+
+---- roundtrip_tests_test_recursion::test_recursion_int_binary_tree_deeper_than_the_wire_is_refused stdout ----
+
+thread 'roundtrip_tests_test_recursion::test_recursion_int_binary_tree_deeper_than_the_wire_is_refused' (845934) panicked at tests/../customizable/roundtrip_tests/test_recursion.rs:61:17:
+33-deep tree: expected the argument's own refusal, got Ok(IntBinaryTree { value: 32, left: Some(IntBinaryTree { value: 31, left: Some(IntBinaryTree { value: 30, left: Some(IntBinaryTree { value: 29, left: Some(IntBinaryTree { value: 28, left: Some(IntBinaryTree { value: 27, left: Some(IntBinaryTree { value: 26, left: Some(IntBinaryTree { value: 25, left: Some(IntBinaryTree { value: 24, left: Some(IntBinaryTree { value: 23, left: Some(IntBinaryTree { value: 22, left: Some(IntBinaryTree { value: 21, left: Some(IntBinaryTree { value: 20, left: Some(IntBinaryTree { value: 19, left: Some(IntBinaryTree { value: 18, left: Some(IntBinaryTree { value: 17, left: Some(IntBinaryTree { value: 16, left: Some(IntBinaryTree { value: 15, left: Some(IntBinaryTree { value: 14, left: Some(IntBinaryTree { value: 13, left: Some(IntBinaryTree { value: 12, left: Some(IntBinaryTree { value: 11, left: Some(IntBinaryTree { value: 10, left: Some(IntBinaryTree { value: 9, left: Some(IntBinaryTree { value: 8, left: Some(IntBinaryTree { value: 7, left: Some(IntBinaryTree { value: 6, left: Some(IntBinaryTree { value: 5, left: Some(IntBinaryTree { value: 4, left: Some(IntBinaryTree { value: 3, left: Some(IntBinaryTree { value: 2, left: Some(IntBinaryTree { value: 1, left: Some(IntBinaryTree { value: 0, left: None, right: None }), right: None }), right: None }), right: None }), right: None }), right: None }), right: None }), right: None }), right: None }), right: None }), right: None }), right: None }), right: None }), right: None }), right: None }), right: None }), right: None }), right: None }), right: None }), right: None }), right: None }), right: None }), right: None }), right: None }), right: None }), right: None }), right: None }), right: None }), right: None }), right: None }), right: None }), right: None }), right: None })
+
+
+failures:
+    roundtrip_tests_test_json_interchange::test_json_interchange_a_member_behind_an_alias_keeps_its_tag
+    roundtrip_tests_test_json_interchange::test_json_interchange_a_tag_of_the_fallbacks_kind_reaches_the_fallback
+    roundtrip_tests_test_json_interchange::test_json_interchange_an_object_no_member_matches_is_the_fallback_as_sent
+    roundtrip_tests_test_json_interchange::test_json_interchange_flattened_keys_are_kept_and_a_declared_field_wins
+    roundtrip_tests_test_json_interchange::test_json_interchange_json_fields_match_baml
+    roundtrip_tests_test_json_interchange::test_json_interchange_unset_fields_are_left_out_and_nested_unions_keep_their_member
+    roundtrip_tests_test_recursion::test_recursion_int_binary_tree_deeper_than_the_wire_is_refused
+
+test result: FAILED. 120 passed; 7 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+src/forward_refs/mod.rs:109:5: warning: function cannot return without recursing: cannot return without recursing
+warning: `baml_sdk` (lib) generated 1 warning
+warning: `baml_sdk` (lib test) generated 1 warning (1 duplicate)
+tests/../customizable/roundtrip_tests/test_forward_refs.rs:8:5: warning: unused import: `baml_sdk::forward_refs::round_trip_node_sync as _`
+tests/../customizable/roundtrip_tests/test_tuples.rs:2:5: warning: unused imports: `BamlOptions`, `IntOrString`, and `tuple_generic_identity_sync`
+warning: `baml_sdk` (test "main") generated 2 warnings (run `cargo fix --test "main" -p baml_sdk` to apply 2 suggestions)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.01s
+     Running unittests src/lib.rs (/Users/antonio/.cache/baml-perfq/specs/native-gc/reports/port-phase3-rust-harness/whole/f_stack2/type_shapes/target/debug/deps/baml_sdk-85ebe91a21596dbe)
+     Running tests/main.rs (/Users/antonio/.cache/baml-perfq/specs/native-gc/reports/port-phase3-rust-harness/whole/f_stack2/type_shapes/target/debug/deps/main-5934f3c6ab68216c)
+error: test failed, to rerun pass `--test main`
