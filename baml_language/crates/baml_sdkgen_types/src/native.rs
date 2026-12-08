@@ -923,7 +923,11 @@ impl Builder<'_> {
                 matches!(self.pool.get(c), Some(Symbol::Class(cl)) if !cl.generic_params.is_empty())
             }
         };
-        if !f.generic_params.is_empty() || (class_generic && matches!(kind, FnKind::Instance(_))) {
+        // Every method of a generic class is generic in the library (its
+        // frame has the class's parameters, then the method's own), static
+        // ones included: a runtime infers the class's from the arguments or
+        // takes them by name, else `unknown`.
+        if !f.generic_params.is_empty() || class_generic {
             let fqn = match (kind, &export) {
                 (_, Some(export)) => export.fqn.to_string(),
                 (FnKind::Free, None) => name.to_string(),

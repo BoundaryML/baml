@@ -252,22 +252,19 @@ export function defineFunction(
   optional?: readonly string[],
   generics?: GenericParams,
 ): any {
-  if ((generics?.typeParams?.length ?? 0) > 0) {
-    // A static method binds only its own parameters: the receiver that would
-    // carry the class's does not exist.
-    const g = new GenericFn(fqn, mode, required ?? [], optional ?? [], generics!.typeParams!, [], false);
+  if ((generics?.typeParams?.length ?? 0) > 0 || (generics?.classTypeParams?.length ?? 0) > 0) {
+    // A free function, or a static method: no receiver, so a static method's
+    // class parameters are inferred from its arguments or named in `$types`
+    // (else `unknown`).
+    const g = new GenericFn(fqn, mode, required ?? [], optional ?? [], generics!.typeParams ?? [], generics!.classTypeParams ?? [], false);
     return g.bind(undefined);
   }
-  if (!fqn.startsWith("user.") && (generics?.classTypeParams?.length ?? 0) === 0) {
+  if (!fqn.startsWith("user.")) {
     return new DescribedFn(fqn, mode, required ?? [], optional ?? [], false).bind(undefined);
   }
-  const fallback =
-    (generics?.classTypeParams?.length ?? 0) > 0
-      ? "a static method generic only in its class's type parameters has no receiver to take them from"
-      : undefined;
-  if (mode === "async") return async (..._args: unknown[]) => Promise.reject(unavailableError(fqn, fallback));
+  if (mode === "async") return async (..._args: unknown[]) => Promise.reject(unavailableError(fqn));
   return (..._args: unknown[]) => {
-    throw unavailableError(fqn, fallback);
+    throw unavailableError(fqn);
   };
 }
 
@@ -1279,13 +1276,18 @@ class GenericFn {
         if (token !== undefined) bound[i] = descOfToken(st, token);
       }
     }
-    const given = resolveTypesOption(typesOpt, this.typeParams);
+    // A static method also takes its class's parameters by name.
+    const nameable = this.instance ? this.typeParams : [...this.classTypeParams, ...this.typeParams];
+    const given = resolveTypesOption(typesOpt, nameable);
     if (given.length > 0 && this.instance && this.classTypeParams.length > 0 && recv === undefined) {
       throw new TypeError(
         "$types on a generic method requires a generic receiver carrying its class type args (a `$types` field on the instance)",
       );
     }
-    for (const [n, token] of given) bound[ncls + this.typeParams.indexOf(n)] = descOfToken(st, token);
+    for (const [n, token] of given) {
+      const own = this.typeParams.indexOf(n);
+      bound[own >= 0 ? ncls + own : names.indexOf(n)] = descOfToken(st, token);
+    }
     const obs: [any, boolean][][] = names.map(() => []);
     for (const p of entry.params ?? []) {
       if (!kwargs.has(p.name)) continue;

@@ -1094,13 +1094,15 @@ fn render_method_binding_ts(
     let optional_params = m.optional_names();
     let required_params_lit = param_names_literal(&required_params);
     let optional_arg = optional_param_names_arg(&optional_params);
-    // A static method binds only its own `<...>` params (a generic static never
-    // re-binds the class params — the compiler forbids that ambiguity); an
-    // instance method also binds the enclosing class's params, recovered from
-    // the `self` receiver. Mirrors the Python SDK's `class_type_params` rule.
+    // An instance method of a generic class names the class's params, which
+    // it recovers from the `self` receiver. Natively a static one names them
+    // too: with no receiver it infers them from its arguments or takes them
+    // by name in `$types`, else `unknown`; the default back end binds a
+    // static's own params only. Mirrors the Python SDK's `class_type_params`.
     let class_type_params: &[String] = match m.kind {
-        MethodKind::Static => &[],
         MethodKind::Instance => class_generics,
+        MethodKind::Static if native.is_some() => class_generics,
+        MethodKind::Static => &[],
     };
     let tail = factory_tail(&optional_arg, &m.generic_params, class_type_params);
     // A method the native library runs gets a body of its own.

@@ -1384,7 +1384,12 @@ fn build_method_line_views(
             line: native
                 .and_then(|ctx| crate::native::render_method(m, ctx))
                 .unwrap_or_else(|| {
-                    render_method_binding(m, class_py_name, class_wire_generic_params)
+                    render_method_binding(
+                        m,
+                        class_py_name,
+                        class_wire_generic_params,
+                        native.is_some(),
+                    )
                 }),
             tight_to_prev,
         });
@@ -1766,6 +1771,7 @@ fn render_method_binding(
     m: &PyMethodBinding,
     class_py_name: &str,
     class_wire_generic_params: &[String],
+    native: bool,
 ) -> String {
     let (lhs_pad, mode_str) = match m.mode {
         SyncAsync::Async => ("     ", "\"async\","),
@@ -1780,10 +1786,12 @@ fn render_method_binding(
     let binding_metadata =
         render_binding_metadata(&m.py_name, &format!("{class_py_name}.{}", m.py_name));
     // Instance methods recover the enclosing class's TypeVars from the `self`
-    // receiver; static methods have no receiver, so only their own `<...>`
-    // params (via `_types=`) bind.
+    // receiver. Natively, static methods name them too: with no receiver
+    // they are inferred from the arguments or named in `_types=` (else
+    // `unknown`); the default back end binds a static's own params only.
     let class_type_params: &[String] = match m.kind {
         MethodKind::Instance => class_wire_generic_params,
+        MethodKind::Static if native => class_wire_generic_params,
         MethodKind::Static => &[],
     };
     let generic_kwargs = render_generic_kwargs(&m.wire_generic_params, class_type_params);
