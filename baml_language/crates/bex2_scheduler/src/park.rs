@@ -19,7 +19,7 @@ use std::{
 #[cfg(any(not(target_os = "linux"), baml_loom))]
 use crate::sync_primitives::{Condvar, Mutex};
 use crate::{
-    sync_primitives::{AtomicU16, AtomicU32, AtomicU64, Ordering, SpinLock, fence, spin_hint},
+    sync_primitives::{AtomicU16, AtomicU32, AtomicU64, Ordering, SpinLock, fence},
     task::{BexTask, NativeFutureTask, RUN_ITEM_TAG_NATIVE_FUTURE, RunItem},
 };
 
@@ -125,6 +125,13 @@ impl SchedulerParkState {
     #[inline]
     pub fn load(&self, order: Ordering) -> ParkStateSnapshot {
         ParkStateSnapshot::unpack(self.raw.load(order))
+    }
+
+    /// Returns `true` if a worker is currently parked in `IoPollerOps::poll_blocking`
+    /// or `timer_parker.park_timeout`.
+    #[inline]
+    pub fn is_poller_parked(&self) -> bool {
+        (self.raw.load(Ordering::SeqCst) & BIT_POLLER_PARKED) != 0
     }
 
     /// Attempts to transition a non-searching worker into searching mode if
@@ -697,52 +704,56 @@ impl Default for OSWorkerParker {
 }
 
 // ============================================================================
-// Vyukov Intrusive Lock-Free MPSC Global Run Queue
+// Wait-Free-Consumer Treiber Batch Stack Global Run Queue (FIFO Reversal)
 // ============================================================================
 
-/// Wait-free multi-producer / consumer-serialized intrusive MPSC queue over
-/// [`RunItem`] (`BexTask` + `NativeFutureTask`), using the embedded `sched_next`
-/// field in each runnable item (zero heap allocation per push/pop!).
+struct ConsumerInbox {
+    /// Already-reversed FIFO local inbox drained from `head` (pop from `front`).
+    front: *mut u8,
+    back: *mut u8,
+}
+
+/// Multi-producer / wait-free-consumer intrusive global run queue over [`RunItem`]
+/// (`BexTask` + `NativeFutureTask`), using the embedded `sched_next` field in each
+/// runnable item (zero heap allocation, zero sentinel stub, zero consumer spinning!).
+///
+/// Producers push onto the lock-free Treiber stack `head`; the consumer detaches the
+/// entire stack in ONE wait-free `head.swap(null, AcqRel)` and reverses it locally
+/// into `inbox` for strict FIFO ordering without ever spinning under `consumer_lock`.
 pub struct VyukovMpscQueue {
-    /// Producer head (wait-free single `swap` on every push).
+    /// Lock-free Treiber stack head (most-recently-pushed item).
     head: StdAtomicPtr<u8>,
-    /// Consumer tail (protected by `consumer_lock`).
-    tail: UnsafeCell<*mut u8>,
-    /// Heap-pinned sentinel stub node (`AtomicPtr<u8>` next pointer).
-    stub: *mut StdAtomicPtr<u8>,
-    /// Consumer-only try-lock serializing global pops (producers NEVER touch this!).
+    /// Consumer-only reversed FIFO inbox (protected by `consumer_lock`).
+    inbox: UnsafeCell<ConsumerInbox>,
+    /// Consumer-only lock serializing `inbox` pops (NEVER spins on producers!).
     consumer_lock: SpinLock,
-    /// Approximate queued item count (incremented BEFORE `head.swap` and decremented
-    /// AFTER pop so `approx_len.load(SeqCst) > 0` never misses an in-flight push!).
+    /// Approximate queued item count (incremented BEFORE push and decremented AFTER pop
+    /// so `has_items(SeqCst)` never misses an in-flight push in the Delicate Dance).
     approx_len: StdAtomicUsize,
 }
 
-// SAFETY: Producers synchronize via `head.swap(AcqRel)` + `prev.next.store(Release)`;
-// consumers serialize via `consumer_lock`.
+// SAFETY: Producers synchronize via `head` CAS (`AcqRel`); consumer detaches batches
+// atomically via `head.swap(null, AcqRel)` and serializes `inbox` via `consumer_lock`.
 unsafe impl Send for VyukovMpscQueue {}
-// SAFETY: Concurrent pushes are wait-free; pops are serialized by `consumer_lock`.
+// SAFETY: Concurrent pushes are lock-free; pops are serialized by `consumer_lock`.
 unsafe impl Sync for VyukovMpscQueue {}
 
 impl VyukovMpscQueue {
     pub fn new() -> Self {
-        let stub = Box::into_raw(Box::new(StdAtomicPtr::new(ptr::null_mut())));
-        let stub_raw = stub.cast::<u8>();
         Self {
-            head: StdAtomicPtr::new(stub_raw),
-            tail: UnsafeCell::new(stub_raw),
-            stub,
+            head: StdAtomicPtr::new(ptr::null_mut()),
+            inbox: UnsafeCell::new(ConsumerInbox {
+                front: ptr::null_mut(),
+                back: ptr::null_mut(),
+            }),
             consumer_lock: SpinLock::new(),
             approx_len: StdAtomicUsize::new(0),
         }
     }
 
     #[inline]
-    unsafe fn next_field(&self, raw: *mut u8) -> &StdAtomicPtr<u8> {
-        let stub_raw = self.stub.cast::<u8>();
-        if raw == stub_raw {
-            // SAFETY: `self.stub` lives until `VyukovMpscQueue::drop`.
-            unsafe { &*self.stub }
-        } else if (raw as usize & RUN_ITEM_TAG_NATIVE_FUTURE) != 0 {
+    unsafe fn next_field<'a>(raw: *mut u8) -> &'a StdAtomicPtr<u8> {
+        if (raw as usize & RUN_ITEM_TAG_NATIVE_FUTURE) != 0 {
             let nf = raw
                 .map_addr(|a| a & !RUN_ITEM_TAG_NATIVE_FUTURE)
                 .cast::<NativeFutureTask>();
@@ -755,43 +766,54 @@ impl VyukovMpscQueue {
         }
     }
 
-    /// Wait-free $O(1)$ intrusive push (zero locks, zero heap allocation).
+    /// Lock-free $O(1)$ intrusive push (zero locks, zero heap allocation).
     #[inline]
     pub fn push(&self, item: RunItem) {
-        // Increment `approx_len` BEFORE `head.swap` so Delicate Dance `SeqCst`
+        // Increment `approx_len` BEFORE publishing to `head` so Delicate Dance `SeqCst`
         // emptiness checks never observe `0` while a push is in progress.
         self.approx_len.fetch_add(1, StdOrdering::Release);
         let raw = item.into_raw();
         // SAFETY: Caller transferred exclusive runnable ownership of `item`.
-        unsafe { self.push_raw(raw) };
+        unsafe { self.push_chain(raw, raw) };
     }
 
-    /// Wait-free batch push.
+    /// Lock-free batch push preserving exact slice FIFO order with a single CAS loop.
     #[inline]
     pub fn push_batch(&self, items: &[RunItem]) {
         if items.is_empty() {
             return;
         }
         self.approx_len.fetch_add(items.len(), StdOrdering::Release);
-        for &item in items {
-            // SAFETY: Caller transferred exclusive runnable ownership of each item.
-            unsafe { self.push_raw(item.into_raw()) };
+        // Build local LIFO chain `items[n-1] -> ... -> items[1] -> items[0]` so that
+        // after consumer reversal, `items[0]` is popped FIRST (exact FIFO!).
+        let tail = items[0].into_raw();
+        let mut head = tail;
+        for &item in &items[1..] {
+            let raw = item.into_raw();
+            // SAFETY: Exclusively owned runnable item in this batch.
+            unsafe { Self::next_field(raw).store(head, StdOrdering::Relaxed) };
+            head = raw;
         }
+        // SAFETY: `head..=tail` is a valid exclusively-owned intrusive chain.
+        unsafe { self.push_chain(head, tail) };
     }
 
     #[inline]
-    unsafe fn push_raw(&self, raw: *mut u8) {
-        // SAFETY: `raw` is either `self.stub` or an exclusively owned `RunItem`.
-        unsafe {
-            self.next_field(raw)
-                .store(ptr::null_mut(), StdOrdering::Relaxed);
-        }
-        // AcqRel swaps `head` atomically; Release publishes `raw` to next producer/consumer.
-        let prev = self.head.swap(raw, StdOrdering::AcqRel);
-        // SAFETY: `prev` is either `self.stub` or a prior queued item not yet popped
-        // past its null `sched_next`. Release publishes `raw` to consumer's Acquire load.
-        unsafe {
-            self.next_field(prev).store(raw, StdOrdering::Release);
+    unsafe fn push_chain(&self, chain_head: *mut u8, chain_tail: *mut u8) {
+        // SAFETY: `chain_tail` is an exclusively owned `RunItem`.
+        let tail_next = unsafe { Self::next_field(chain_tail) };
+        let mut cur = self.head.load(StdOrdering::Relaxed);
+        loop {
+            tail_next.store(cur, StdOrdering::Relaxed);
+            match self.head.compare_exchange_weak(
+                cur,
+                chain_head,
+                StdOrdering::AcqRel,
+                StdOrdering::Relaxed,
+            ) {
+                Ok(_) => return,
+                Err(actual) => cur = actual,
+            }
         }
     }
 
@@ -807,7 +829,7 @@ impl VyukovMpscQueue {
         self.approx_len.load(StdOrdering::Acquire)
     }
 
-    /// Pops one [`RunItem`] from the global queue (consumer-serialized, never blocks producers).
+    /// Pops one [`RunItem`] from the global queue (consumer-serialized, wait-free batch drain).
     #[inline]
     pub fn pop_one(&self) -> Option<RunItem> {
         if self.approx_len.load(StdOrdering::Acquire) == 0 {
@@ -850,91 +872,54 @@ impl VyukovMpscQueue {
         Some(first)
     }
 
-    unsafe fn pop_one_locked(&self) -> Option<RunItem> {
-        let stub_raw = self.stub.cast::<u8>();
-        // SAFETY: Exclusive consumer access under `consumer_lock`.
-        let mut tail = unsafe { *self.tail.get() };
-        // SAFETY: `tail` is always a valid node (`stub` or queued `RunItem`).
-        let mut next = unsafe { self.next_field(tail).load(StdOrdering::Acquire) };
-
-        if tail == stub_raw {
-            if next.is_null() {
-                // Check if a producer swapped `head` away from `stub` and is mid-link.
-                if self.head.load(StdOrdering::Acquire) == stub_raw {
-                    return None;
-                }
-                loop {
-                    spin_hint();
-                    // SAFETY: `stub` is valid; wait for producer's Release store to `stub.next`.
-                    next = unsafe { self.next_field(stub_raw).load(StdOrdering::Acquire) };
-                    if !next.is_null() {
-                        break;
-                    }
-                }
-            }
-            // Advance past sentinel `stub`.
-            unsafe { *self.tail.get() = next };
-            tail = next;
-            // SAFETY: `tail` is a valid queued `RunItem`.
-            next = unsafe { self.next_field(tail).load(StdOrdering::Acquire) };
+    unsafe fn refill_inbox_locked(&self) {
+        let mut stack = self.head.swap(ptr::null_mut(), StdOrdering::AcqRel);
+        if stack.is_null() {
+            return;
         }
-
-        if !next.is_null() {
-            unsafe { *self.tail.get() = next };
-            // SAFETY: Clearing `sched_next` on popped item before returning.
-            unsafe {
-                self.next_field(tail)
-                    .store(ptr::null_mut(), StdOrdering::Relaxed);
-            }
-            return RunItem::from_raw(tail);
+        // Reverse detached LIFO stack into FIFO chain `(rev_head ..= rev_tail)`.
+        let mut rev_head: *mut u8 = ptr::null_mut();
+        let rev_tail = stack;
+        while !stack.is_null() {
+            // SAFETY: Exclusively detached chain of valid `RunItem`s.
+            let nf = unsafe { Self::next_field(stack) };
+            let next = nf.load(StdOrdering::Relaxed);
+            nf.store(rev_head, StdOrdering::Relaxed);
+            rev_head = stack;
+            stack = next;
         }
-
-        // `next` is null: either `tail` is the sole item (`tail == head`) or a producer is mid-push.
-        let head = self.head.load(StdOrdering::Acquire);
-        if tail != head {
-            loop {
-                spin_hint();
-                // SAFETY: `tail` is valid; wait for producer's Release store to `tail.next`.
-                next = unsafe { self.next_field(tail).load(StdOrdering::Acquire) };
-                if !next.is_null() {
-                    break;
-                }
-            }
-            unsafe { *self.tail.get() = next };
-            unsafe {
-                self.next_field(tail)
-                    .store(ptr::null_mut(), StdOrdering::Relaxed);
-            }
-            return RunItem::from_raw(tail);
+        // SAFETY: Holding `consumer_lock`.
+        let inbox = unsafe { &mut *self.inbox.get() };
+        if inbox.front.is_null() {
+            inbox.front = rev_head;
+            inbox.back = rev_tail;
+        } else {
+            // SAFETY: `inbox.back` is a valid tail node in `inbox`.
+            unsafe { Self::next_field(inbox.back).store(rev_head, StdOrdering::Relaxed) };
+            inbox.back = rev_tail;
         }
-
-        // `tail == head` (sole item): re-insert `stub` so we can advance `tail` safely.
-        // SAFETY: `stub_raw` is exclusively owned by the consumer when not in the queue.
-        unsafe { self.push_raw(stub_raw) };
-        loop {
-            // SAFETY: `tail` is valid; wait for our own `push_raw(stub)` or concurrent producer.
-            next = unsafe { self.next_field(tail).load(StdOrdering::Acquire) };
-            if !next.is_null() {
-                break;
-            }
-            spin_hint();
-        }
-        unsafe { *self.tail.get() = next };
-        unsafe {
-            self.next_field(tail)
-                .store(ptr::null_mut(), StdOrdering::Relaxed);
-        }
-        RunItem::from_raw(tail)
     }
-}
 
-impl Drop for VyukovMpscQueue {
-    fn drop(&mut self) {
-        if !self.stub.is_null() {
-            // SAFETY: `self.stub` was allocated by `Box::into_raw` in `new()`.
-            unsafe { drop(Box::from_raw(self.stub)) };
-            self.stub = ptr::null_mut();
+    unsafe fn pop_one_locked(&self) -> Option<RunItem> {
+        // SAFETY: Exclusive consumer access under `consumer_lock`.
+        let inbox = unsafe { &mut *self.inbox.get() };
+        if inbox.front.is_null() {
+            // SAFETY: Holding `consumer_lock`.
+            unsafe { self.refill_inbox_locked() };
         }
+        let node = inbox.front;
+        if node.is_null() {
+            return None;
+        }
+        // SAFETY: `node` is a valid queued `RunItem`.
+        let next = unsafe { Self::next_field(node).load(StdOrdering::Relaxed) };
+        inbox.front = next;
+        if next.is_null() {
+            inbox.back = ptr::null_mut();
+        }
+        // SAFETY: Clear `sched_next` before returning runnable ownership.
+        unsafe { Self::next_field(node).store(ptr::null_mut(), StdOrdering::Relaxed) };
+        RunItem::from_raw(node)
     }
 }
 
@@ -945,8 +930,50 @@ impl Default for VyukovMpscQueue {
 }
 
 // ============================================================================
-// Cache-Friendly 4-Ary Min-Heap Timer Queue (Per-OSWorker)
+// Indexed Cancellable 4-Ary Min-Heap Timer Queue (Per-OSWorker & External)
 // ============================================================================
+
+/// Sentinel `worker_slot` identifying the scheduler's `external_timers` heap.
+pub const TIMER_SLOT_EXTERNAL: u8 = 0xFF;
+
+const HEAP_IDX_NONE: u32 = u32::MAX;
+
+/// Compact 64-bit generation-checked handle identifying an armed timer inside a
+/// worker's (or `external_timers`'s) indexed 4-ary [`TimerHeap`].
+///
+/// Layout: `[gen: 32 (non-zero) | slab_idx: 24 | worker_slot: 8]`.
+/// `TimerHandle::NONE (0)` represents no armed timer.
+#[repr(transparent)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TimerHandle(pub u64);
+
+impl TimerHandle {
+    pub const NONE: Self = Self(0);
+
+    #[inline]
+    pub const fn pack(worker_slot: u8, slab_idx: u32, generation: u32) -> Self {
+        debug_assert!(generation != 0);
+        Self(
+            ((generation as u64) << 32)
+                | (((slab_idx & 0x00FF_FFFF) as u64) << 8)
+                | (worker_slot as u64),
+        )
+    }
+
+    #[inline]
+    #[allow(clippy::cast_possible_truncation)]
+    pub const fn unpack(self) -> (u8, u32, u32) {
+        let worker_slot = (self.0 & 0xFF) as u8;
+        let slab_idx = ((self.0 >> 8) & 0x00FF_FFFF) as u32;
+        let generation = (self.0 >> 32) as u32;
+        (worker_slot, slab_idx, generation)
+    }
+
+    #[inline]
+    pub const fn is_valid(self) -> bool {
+        self.0 != 0
+    }
+}
 
 /// Target woken when a timer expires.
 #[derive(Clone, Copy)]
@@ -979,46 +1006,140 @@ impl TimerEntry {
     }
 }
 
-/// Cache-friendly 4-ary min-heap (`log_4(N)` depth = half the tree height of a binary heap).
+struct TimerSlot {
+    heap_idx: u32,
+    generation: u32,
+}
+
+struct HeapNode {
+    entry: TimerEntry,
+    slab_idx: u32,
+}
+
+/// Indexed cache-friendly 4-ary min-heap (`log_4(N)` depth = half the tree height of a
+/// binary heap) supporting `O(log_4 N)` push, pop, AND generation-checked cancellation!
 pub struct TimerHeap {
-    entries: Vec<TimerEntry>,
+    entries: Vec<HeapNode>,
+    slots: Vec<TimerSlot>,
+    free_slots: Vec<u32>,
 }
 
 impl TimerHeap {
     pub fn new() -> Self {
         Self {
             entries: Vec::new(),
+            slots: Vec::new(),
+            free_slots: Vec::new(),
         }
     }
 
     #[inline]
-    pub fn peek_deadline(&self) -> u64 {
-        self.entries.first().map_or(u64::MAX, |e| e.deadline_ns)
+    pub fn len(&self) -> usize {
+        self.entries.len()
     }
 
     #[inline]
-    pub fn push(&mut self, entry: TimerEntry) {
-        let mut idx = self.entries.len();
-        self.entries.push(entry);
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    #[inline]
+    pub fn peek_deadline(&self) -> u64 {
+        self.entries
+            .first()
+            .map_or(u64::MAX, |n| n.entry.deadline_ns)
+    }
+
+    /// Inserts `entry` in `O(log_4 N)`, returning `(slab_idx, gen)` for `O(log_4 N)` cancellation.
+    #[inline]
+    #[allow(clippy::cast_possible_truncation)]
+    pub fn push(&mut self, entry: TimerEntry) -> (u32, u32) {
+        let heap_idx = self.entries.len();
+        let (slab_idx, generation) = if let Some(idx) = self.free_slots.pop() {
+            let slot = &mut self.slots[idx as usize];
+            slot.heap_idx = heap_idx as u32;
+            (idx, slot.generation)
+        } else {
+            let idx = self.slots.len() as u32;
+            self.slots.push(TimerSlot {
+                heap_idx: heap_idx as u32,
+                generation: 1,
+            });
+            (idx, 1)
+        };
+        self.entries.push(HeapNode { entry, slab_idx });
+        self.sift_up(heap_idx);
+        (slab_idx, generation)
+    }
+
+    /// Pops the earliest timer in `O(log_4 N)`.
+    #[inline]
+    pub fn pop(&mut self) -> Option<TimerEntry> {
+        self.remove_at(0)
+    }
+
+    /// Cancels an armed timer by `(slab_idx, expected_gen)` in `O(log_4 N)`.
+    /// Returns `Some(entry)` iff the timer was still armed and removed BEFORE firing.
+    #[inline]
+    pub fn cancel(&mut self, slab_idx: u32, expected_gen: u32) -> Option<TimerEntry> {
+        let slot = self.slots.get(slab_idx as usize)?;
+        if slot.generation != expected_gen || slot.heap_idx == HEAP_IDX_NONE {
+            return None;
+        }
+        let heap_idx = slot.heap_idx as usize;
+        self.remove_at(heap_idx)
+    }
+
+    #[inline]
+    #[allow(clippy::cast_possible_truncation)]
+    fn remove_at(&mut self, idx: usize) -> Option<TimerEntry> {
+        if idx >= self.entries.len() {
+            return None;
+        }
+        let removed = self.entries.swap_remove(idx);
+        // Invalidate removed slot and recycle with bumped non-zero generation.
+        let slot = &mut self.slots[removed.slab_idx as usize];
+        slot.heap_idx = HEAP_IDX_NONE;
+        slot.generation = slot.generation.wrapping_add(1).max(1);
+        self.free_slots.push(removed.slab_idx);
+
+        if idx < self.entries.len() {
+            let moved_slab = self.entries[idx].slab_idx as usize;
+            self.slots[moved_slab].heap_idx = idx as u32;
+            let new_idx = self.sift_up(idx);
+            if new_idx == idx {
+                self.sift_down(idx);
+            }
+        }
+        Some(removed.entry)
+    }
+
+    #[inline]
+    #[allow(clippy::cast_possible_truncation)]
+    fn sift_up(&mut self, mut idx: usize) -> usize {
         while idx > 0 {
             let parent = (idx - 1) >> 2;
-            if self.entries[idx].is_earlier_than(&self.entries[parent]) {
+            if self.entries[idx]
+                .entry
+                .is_earlier_than(&self.entries[parent].entry)
+            {
                 self.entries.swap(idx, parent);
+                let idx_slab = self.entries[idx].slab_idx as usize;
+                let par_slab = self.entries[parent].slab_idx as usize;
+                self.slots[idx_slab].heap_idx = idx as u32;
+                self.slots[par_slab].heap_idx = parent as u32;
                 idx = parent;
             } else {
                 break;
             }
         }
+        idx
     }
 
     #[inline]
-    pub fn pop(&mut self) -> Option<TimerEntry> {
-        if self.entries.is_empty() {
-            return None;
-        }
-        let min = self.entries.swap_remove(0);
+    #[allow(clippy::cast_possible_truncation)]
+    fn sift_down(&mut self, mut idx: usize) {
         let len = self.entries.len();
-        let mut idx = 0;
         loop {
             let first_child = (idx << 2) + 1;
             if first_child >= len {
@@ -1027,18 +1148,27 @@ impl TimerHeap {
             let last_child = (first_child + 4).min(len);
             let mut smallest = first_child;
             for c in (first_child + 1)..last_child {
-                if self.entries[c].is_earlier_than(&self.entries[smallest]) {
+                if self.entries[c]
+                    .entry
+                    .is_earlier_than(&self.entries[smallest].entry)
+                {
                     smallest = c;
                 }
             }
-            if self.entries[smallest].is_earlier_than(&self.entries[idx]) {
+            if self.entries[smallest]
+                .entry
+                .is_earlier_than(&self.entries[idx].entry)
+            {
                 self.entries.swap(idx, smallest);
+                let idx_slab = self.entries[idx].slab_idx as usize;
+                let sm_slab = self.entries[smallest].slab_idx as usize;
+                self.slots[idx_slab].heap_idx = idx as u32;
+                self.slots[sm_slab].heap_idx = smallest as u32;
                 idx = smallest;
             } else {
                 break;
             }
         }
-        Some(min)
     }
 
     /// Pops all entries with `deadline_ns <= now_ns` into `out` and returns the
@@ -1046,7 +1176,7 @@ impl TimerHeap {
     #[inline]
     pub fn drain_expired(&mut self, now_ns: u64, out: &mut Vec<TimerTarget>) -> u64 {
         while let Some(top) = self.entries.first() {
-            if top.deadline_ns <= now_ns {
+            if top.entry.deadline_ns <= now_ns {
                 if let Some(e) = self.pop() {
                     out.push(e.target);
                 }

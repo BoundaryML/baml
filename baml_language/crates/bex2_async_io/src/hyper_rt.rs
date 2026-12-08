@@ -4,14 +4,15 @@
 //! [`sleep`] / [`timeout`] helpers.
 
 use std::{
+    collections::BTreeMap,
     ffi::c_void,
     fmt,
     future::Future,
     pin::Pin,
     ptr,
     sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        Arc, Condvar, Mutex, OnceLock,
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     task::{Context, Poll, Waker},
     time::{Duration, Instant},
@@ -24,15 +25,81 @@ unsafe extern "C" {
         poll_fn: unsafe extern "C" fn(*mut c_void, *mut c_void) -> u8,
         drop_fn: unsafe extern "C" fn(*mut c_void),
     ) -> *mut c_void;
+    fn bex2_scheduler_spawn_native_future_on_gate(
+        gate: *const c_void,
+        data: *mut c_void,
+        poll_fn: unsafe extern "C" fn(*mut c_void, *mut c_void) -> u8,
+        drop_fn: unsafe extern "C" fn(*mut c_void),
+    ) -> *mut c_void;
     fn bex2_scheduler_cancel_native_future(handle: *mut c_void);
     fn bex2_scheduler_drop_native_future_handle(handle: *mut c_void);
-    fn baml_rt_arm_native_timer(
+    fn baml_rt_current_wake_gate() -> *const c_void;
+    fn baml_rt_clone_wake_gate(gate: *const c_void) -> *const c_void;
+    fn baml_rt_drop_wake_gate(gate: *const c_void);
+    fn baml_rt_arm_native_timer_cancellable(
         worker: *mut c_void,
+        wake_gate: *const c_void,
         deadline_ns: u64,
         cb: unsafe extern "C" fn(*mut c_void),
         ctx: *mut c_void,
+    ) -> u64;
+    fn baml_rt_cancel_native_timer(
+        worker: *mut c_void,
+        wake_gate: *const c_void,
+        handle: u64,
     ) -> u8;
     fn baml_rt_monotonic_now_ns() -> u64;
+}
+
+// ============================================================================
+// OpaqueWakeGate (Lifetime-Safe Handle to Owning BexScheduler)
+// ============================================================================
+
+/// Owned opaque handle (`Arc<SchedulerWakeGate>`) allowing off-worker native spawns
+/// and cancellable timers to route cleanly to their owning [`BexScheduler`].
+struct OpaqueWakeGate(*const c_void);
+
+// SAFETY: `Arc<SchedulerWakeGate>` is `Send + Sync`.
+unsafe impl Send for OpaqueWakeGate {}
+// SAFETY: `Arc<SchedulerWakeGate>` is `Send + Sync`.
+unsafe impl Sync for OpaqueWakeGate {}
+
+impl OpaqueWakeGate {
+    #[inline]
+    fn capture_current() -> Option<Self> {
+        // SAFETY: Read-only TLS query returning owned `Arc::into_raw` or null.
+        let raw = unsafe { baml_rt_current_wake_gate() };
+        (!raw.is_null()).then_some(Self(raw))
+    }
+
+    #[inline]
+    fn as_ptr(&self) -> *const c_void {
+        self.0
+    }
+}
+
+impl Clone for OpaqueWakeGate {
+    fn clone(&self) -> Self {
+        // SAFETY: Valid owned `Arc<SchedulerWakeGate>` raw pointer.
+        let cloned = unsafe { baml_rt_clone_wake_gate(self.0) };
+        Self(cloned)
+    }
+}
+
+impl Drop for OpaqueWakeGate {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            let p = std::mem::replace(&mut self.0, ptr::null());
+            // SAFETY: Transfers our owned `Arc<SchedulerWakeGate>` reference.
+            unsafe { baml_rt_drop_wake_gate(p) };
+        }
+    }
+}
+
+impl fmt::Debug for OpaqueWakeGate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("OpaqueWakeGate").field(&self.0).finish()
+    }
 }
 
 // ============================================================================
@@ -102,6 +169,10 @@ unsafe extern "C" fn drop_boxed_native_future<F: Future<Output = ()> + Send + 's
 /// Spawns a stackless Rust `Future<Output = ()> + Send + 'static` directly as a
 /// `NativeFutureTask` on the active `OSWorker`'s `BexScheduler` (zero `BexTaskStack`,
 /// zero Tokio!).
+///
+/// # Panics
+/// Panics if invoked off-worker with no active `BexScheduler` (`NB-65`: never silently
+/// drops a spawned future).
 pub fn spawn_native<F>(fut: F) -> NativeTaskHandle
 where
     F: Future<Output = ()> + Send + 'static,
@@ -118,21 +189,63 @@ where
             drop_boxed_native_future::<F>,
         )
     };
+    assert!(
+        !raw.is_null(),
+        "bex2_async_io::spawn_native requires an active BexScheduler on the calling thread"
+    );
+    NativeTaskHandle { raw }
+}
+
+#[cfg(feature = "hyper")]
+fn spawn_native_on_gate<F>(gate: Option<&OpaqueWakeGate>, fut: F) -> NativeTaskHandle
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    let state = Box::new(BoxedNativeFuture { fut: Box::pin(fut) });
+    let data = Box::into_raw(state).cast::<c_void>();
+    let gate_ptr = gate.map_or(ptr::null(), OpaqueWakeGate::as_ptr);
+    // SAFETY: Routes to current `OSWorker` scheduler if on-worker, else `gate`'s global queue.
+    let raw = unsafe {
+        bex2_scheduler_spawn_native_future_on_gate(
+            gate_ptr,
+            data,
+            poll_boxed_native_future::<F>,
+            drop_boxed_native_future::<F>,
+        )
+    };
+    assert!(
+        !raw.is_null(),
+        "BexHyperExecutor::execute requires an active BexScheduler or live SchedulerWakeGate"
+    );
     NativeTaskHandle { raw }
 }
 
 /// `hyper::rt::Executor` implementation spawning stackless `NativeFutureTask`s
-/// directly onto `bex2_scheduler`.
+/// directly onto `bex2_scheduler` (capturing the owning `SchedulerWakeGate` so
+/// off-worker spawns still push cleanly onto the scheduler's global queue!).
 #[cfg(feature = "hyper")]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct BexHyperExecutor;
+#[derive(Clone, Debug)]
+pub struct BexHyperExecutor {
+    gate: Option<OpaqueWakeGate>,
+}
+
+#[cfg(feature = "hyper")]
+impl Default for BexHyperExecutor {
+    #[inline]
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 #[cfg(feature = "hyper")]
 impl BexHyperExecutor {
-    /// Creates a new [`BexHyperExecutor`].
+    /// Creates a new [`BexHyperExecutor`], capturing the current `OSWorker`'s
+    /// `SchedulerWakeGate` if constructed inside a scheduler worker.
     #[inline]
-    pub const fn new() -> Self {
-        Self
+    pub fn new() -> Self {
+        Self {
+            gate: OpaqueWakeGate::capture_current(),
+        }
     }
 }
 
@@ -143,7 +256,7 @@ where
     F::Output: Send + 'static,
 {
     fn execute(&self, fut: F) {
-        let handle = spawn_native(async move {
+        let handle = spawn_native_on_gate(self.gate.as_ref(), async move {
             let _ = fut.await;
         });
         // Dropping `handle` detaches the `NativeFutureTask` so it runs to completion.
@@ -152,12 +265,96 @@ where
 }
 
 // ============================================================================
-// BexHyperTimer & BexSleep (hyper::rt::Timer + Sleep via baml_rt_arm_native_timer)
+// Standalone Fallback Timer Wheel (Only Used Outside Any Live BexScheduler)
+// ============================================================================
+
+struct FallbackTimerWheel {
+    next_id: AtomicU64,
+    state: Mutex<BTreeMap<(u64, u64), Arc<SleepState>>>,
+    cv: Condvar,
+}
+
+impl FallbackTimerWheel {
+    fn global() -> &'static Self {
+        static WHEEL: OnceLock<FallbackTimerWheel> = OnceLock::new();
+        WHEEL.get_or_init(|| {
+            let wheel = FallbackTimerWheel {
+                next_id: AtomicU64::new(1),
+                state: Mutex::new(BTreeMap::new()),
+                cv: Condvar::new(),
+            };
+            // Spawn one lazy daemon thread on first standalone timer use (never touches `BlockingPool`!).
+            let _ = std::thread::Builder::new()
+                .name("bex2-fallback-timer".to_string())
+                .spawn(|| {
+                    let w = FallbackTimerWheel::global();
+                    w.run_loop();
+                });
+            wheel
+        })
+    }
+
+    fn insert(&self, deadline_ns: u64, sleep: Arc<SleepState>) -> u64 {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let mut map = self.state.lock().unwrap();
+        let prev_first = map.first_key_value().map(|(&(d, _), _)| d);
+        map.insert((deadline_ns, id), sleep);
+        if prev_first.is_none_or(|first| deadline_ns < first) {
+            self.cv.notify_one();
+        }
+        id
+    }
+
+    fn cancel(&self, deadline_ns: u64, id: u64) {
+        let mut map = self.state.lock().unwrap();
+        let _ = map.remove(&(deadline_ns, id));
+    }
+
+    fn run_loop(&self) {
+        loop {
+            let mut expired = Vec::new();
+            {
+                let mut map = self.state.lock().unwrap();
+                loop {
+                    let Some((&(deadline_ns, _), _)) = map.first_key_value() else {
+                        map = self.cv.wait(map).unwrap();
+                        continue;
+                    };
+                    // SAFETY: Monotonic nanosecond clock.
+                    let now = unsafe { baml_rt_monotonic_now_ns() };
+                    if now >= deadline_ns {
+                        while let Some((&(d, _), _)) = map.first_key_value() {
+                            if d > now {
+                                break;
+                            }
+                            if let Some((_, s)) = map.pop_first() {
+                                expired.push(s);
+                            }
+                        }
+                        break;
+                    }
+                    let wait = Duration::from_nanos(deadline_ns - now);
+                    let (g, _) = self.cv.wait_timeout(map, wait).unwrap();
+                    map = g;
+                }
+            }
+            for s in expired {
+                s.fired.store(true, Ordering::Release);
+                let waker = s.waker.lock().unwrap().take();
+                if let Some(w) = waker {
+                    w.wake();
+                }
+            }
+        }
+    }
+}
+
+// ============================================================================
+// BexHyperTimer & BexSleep (hyper::rt::Timer + Cancellable Indexed Timer Heap)
 // ============================================================================
 
 struct SleepState {
     deadline_ns: u64,
-    armed: AtomicBool,
     fired: AtomicBool,
     waker: Mutex<Option<Waker>>,
 }
@@ -175,17 +372,21 @@ unsafe extern "C" fn sleep_timer_callback(ctx: *mut c_void) {
     }
 }
 
-/// Zero-Tokio sleep future backed directly by `bex2_scheduler`'s per-`OSWorker`
-/// 4-ary timer heap (`baml_rt_arm_native_timer`).
+/// Zero-Tokio cancellable sleep future backed directly by `bex2_scheduler`'s indexed
+/// 4-ary timer heaps (`baml_rt_arm_native_timer_cancellable` / `baml_rt_cancel_native_timer`).
 ///
+/// Dropping a pending `BexSleep` cancels its timer entry in `O(log_4 N)` (`NB-60`)!
 /// Implements [`hyper::rt::Sleep`] (`Send + Sync + Future<Output = ()>`).
 pub struct BexSleep {
     state: Arc<SleepState>,
+    gate: Option<OpaqueWakeGate>,
+    armed: AtomicBool,
+    sched_timer_handle: AtomicU64,
+    fallback_id: AtomicU64,
 }
 
 impl BexSleep {
-    /// Creates a [`BexSleep`] completing after `duration`.
-    pub fn for_duration(duration: Duration) -> Self {
+    fn new_with_gate(duration: Duration, gate: Option<OpaqueWakeGate>) -> Self {
         // SAFETY: Read-only monotonic nanosecond clock exported by `bex2_runtime`.
         let now = unsafe { baml_rt_monotonic_now_ns() };
         let dur_ns = u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX);
@@ -193,11 +394,19 @@ impl BexSleep {
         Self {
             state: Arc::new(SleepState {
                 deadline_ns,
-                armed: AtomicBool::new(false),
                 fired: AtomicBool::new(dur_ns == 0),
                 waker: Mutex::new(None),
             }),
+            gate: gate.or_else(OpaqueWakeGate::capture_current),
+            armed: AtomicBool::new(false),
+            sched_timer_handle: AtomicU64::new(0),
+            fallback_id: AtomicU64::new(0),
         }
+    }
+
+    /// Creates a [`BexSleep`] completing after `duration`.
+    pub fn for_duration(duration: Duration) -> Self {
+        Self::new_with_gate(duration, None)
     }
 
     /// Creates a [`BexSleep`] completing at `deadline`.
@@ -213,38 +422,34 @@ impl BexSleep {
     }
 
     fn ensure_armed(&self) {
-        if self.state.armed.swap(true, Ordering::AcqRel) {
+        if self.armed.swap(true, Ordering::AcqRel) {
             return;
         }
         let cloned = Arc::clone(&self.state);
         let raw = Arc::into_raw(cloned).cast_mut().cast::<c_void>();
-        // SAFETY: Passing null `worker` arms on the current `OSWorker`'s `BexScheduler`.
-        let armed = unsafe {
-            baml_rt_arm_native_timer(
+        let gate_ptr = self
+            .gate
+            .as_ref()
+            .map_or(ptr::null(), OpaqueWakeGate::as_ptr);
+        // SAFETY: Arms on current `OSWorker` heap if on-worker, else `gate_ptr`'s `external_timers`.
+        let handle = unsafe {
+            baml_rt_arm_native_timer_cancellable(
                 ptr::null_mut(),
+                gate_ptr,
                 self.state.deadline_ns,
                 sleep_timer_callback,
                 raw,
             )
         };
-        if armed == 0 {
-            // Outside an active `BexScheduler` (e.g., standalone unit test): fall back
-            // cleanly to `BlockingPool` sleep without touching Tokio.
-            // SAFETY: `baml_rt_arm_native_timer` did not take ownership when returning 0.
+        if handle != 0 {
+            self.sched_timer_handle.store(handle, Ordering::Release);
+        } else {
+            // Completely outside any live `BexScheduler` (standalone unit tests): register
+            // on the single dedicated cancellable fallback wheel (never `BlockingPool`!).
+            // SAFETY: `baml_rt_arm_native_timer_cancellable` did not consume `raw` when returning `0`.
             let fallback_state = unsafe { Arc::from_raw(raw.cast::<SleepState>()) };
-            bex2_blocking::BlockingPool::global().spawn_detached(move || {
-                // SAFETY: Monotonic clock.
-                let now = unsafe { baml_rt_monotonic_now_ns() };
-                let rem = fallback_state.deadline_ns.saturating_sub(now);
-                if rem > 0 {
-                    std::thread::sleep(Duration::from_nanos(rem));
-                }
-                fallback_state.fired.store(true, Ordering::Release);
-                let waker = fallback_state.waker.lock().unwrap().take();
-                if let Some(w) = waker {
-                    w.wake();
-                }
-            });
+            let id = FallbackTimerWheel::global().insert(self.state.deadline_ns, fallback_state);
+            self.fallback_id.store(id, Ordering::Release);
         }
     }
 }
@@ -289,31 +494,63 @@ impl Drop for BexSleep {
         if let Ok(mut guard) = self.state.waker.lock() {
             *guard = None;
         }
+        let handle = self.sched_timer_handle.swap(0, Ordering::AcqRel);
+        if handle != 0 {
+            let gate_ptr = self
+                .gate
+                .as_ref()
+                .map_or(ptr::null(), OpaqueWakeGate::as_ptr);
+            // SAFETY: Cancels timer in $O(\log_4 N)$; returns `1` iff removed BEFORE firing.
+            if unsafe { baml_rt_cancel_native_timer(ptr::null_mut(), gate_ptr, handle) } != 0 {
+                // Reclaim the strong `Arc<SleepState>` reference transferred into `TimerTarget::ctx`.
+                // SAFETY: Matches the exact `Arc::into_raw` performed in `ensure_armed`, and
+                // `self.state` still holds our own reference until the end of `Drop`.
+                unsafe { Arc::decrement_strong_count(Arc::as_ptr(&self.state)) };
+            }
+        }
+        let fb_id = self.fallback_id.swap(0, Ordering::AcqRel);
+        if fb_id != 0 {
+            FallbackTimerWheel::global().cancel(self.state.deadline_ns, fb_id);
+        }
     }
 }
 
-/// `hyper::rt::Timer` implementation backed by `bex2_scheduler`'s native 4-ary timer heaps.
+/// `hyper::rt::Timer` implementation backed by `bex2_scheduler`'s cancellable 4-ary timer heaps.
 #[cfg(feature = "hyper")]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct BexHyperTimer;
+#[derive(Clone, Debug)]
+pub struct BexHyperTimer {
+    gate: Option<OpaqueWakeGate>,
+}
+
+#[cfg(feature = "hyper")]
+impl Default for BexHyperTimer {
+    #[inline]
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 #[cfg(feature = "hyper")]
 impl BexHyperTimer {
-    /// Creates a new [`BexHyperTimer`].
+    /// Creates a new [`BexHyperTimer`], capturing the current `OSWorker`'s
+    /// `SchedulerWakeGate` so off-worker timers route to `external_timers`.
     #[inline]
-    pub const fn new() -> Self {
-        Self
+    pub fn new() -> Self {
+        Self {
+            gate: OpaqueWakeGate::capture_current(),
+        }
     }
 }
 
 #[cfg(feature = "hyper")]
 impl hyper::rt::Timer for BexHyperTimer {
     fn sleep(&self, duration: Duration) -> Pin<Box<dyn hyper::rt::Sleep>> {
-        Box::pin(BexSleep::for_duration(duration))
+        Box::pin(BexSleep::new_with_gate(duration, self.gate.clone()))
     }
 
     fn sleep_until(&self, deadline: Instant) -> Pin<Box<dyn hyper::rt::Sleep>> {
-        Box::pin(BexSleep::until(deadline))
+        let dur = deadline.saturating_duration_since(Instant::now());
+        Box::pin(BexSleep::new_with_gate(dur, self.gate.clone()))
     }
 }
 

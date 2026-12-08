@@ -54,7 +54,30 @@ struct PoolState {
     queue: VecDeque<BlockingJob>,
     total_threads: usize,
     idle_threads: usize,
+    notified_idle: usize,
     shutdown: bool,
+}
+
+/// Cooperative cancellation token passed to closures submitted via
+/// [`BlockingPool::spawn_blocking_cancellable`] / [`spawn_blocking_cancellable`].
+#[derive(Clone)]
+pub struct CancelFlag {
+    cancelled: Arc<AtomicBool>,
+}
+
+impl CancelFlag {
+    /// Creates a standalone [`CancelFlag`] that is never cancelled (useful in tests).
+    pub fn never() -> Self {
+        Self {
+            cancelled: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Returns `true` once the corresponding [`BlockingTask`] has been cancelled or dropped.
+    #[inline]
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
 }
 
 /// Lazy, bounded, non-GC native OS thread pool for blocking syscalls.
@@ -107,6 +130,7 @@ impl BlockingPool {
                     queue: VecDeque::new(),
                     total_threads: 0,
                     idle_threads: 0,
+                    notified_idle: 0,
                     shutdown: false,
                 }),
                 cv: Condvar::new(),
@@ -130,26 +154,40 @@ impl BlockingPool {
     ///
     /// If the returned [`BlockingTask<T>`] is dropped before a pool thread starts
     /// executing `f`, the queued closure is skipped without running.
+    #[inline]
     pub fn spawn_blocking<F, T>(&self, f: F) -> BlockingTask<T>
     where
         F: FnOnce() -> T + Send + 'static,
         T: Send + 'static,
     {
+        self.spawn_blocking_cancellable(|_| f())
+    }
+
+    /// Submits a cooperatively cancellable blocking closure `f(cancel)` onto this
+    /// [`BlockingPool`], passing a [`CancelFlag`] wired directly to the returned
+    /// [`BlockingTask<T>`]'s cancellation state (`NB-62`).
+    pub fn spawn_blocking_cancellable<F, T>(&self, f: F) -> BlockingTask<T>
+    where
+        F: FnOnce(CancelFlag) -> T + Send + 'static,
+        T: Send + 'static,
+    {
+        let cancelled = Arc::new(AtomicBool::new(false));
         let task_state = Arc::new(TaskState {
-            cancelled: AtomicBool::new(false),
+            cancelled: Arc::clone(&cancelled),
             inner: Mutex::new(TaskInner {
                 result: None,
                 waker: None,
             }),
         });
         let worker_state = Arc::clone(&task_state);
+        let cancel_flag = CancelFlag { cancelled };
 
         let job: BlockingJob = Box::new(move || {
             // Check cancellation flag BEFORE running queued work!
             if worker_state.cancelled.load(Ordering::Acquire) {
                 return;
             }
-            let outcome = catch_unwind(AssertUnwindSafe(f));
+            let outcome = catch_unwind(AssertUnwindSafe(|| f(cancel_flag)));
             let waker = {
                 let mut guard = worker_state.inner.lock().unwrap();
                 if worker_state.cancelled.load(Ordering::Acquire) {
@@ -183,6 +221,10 @@ impl BlockingPool {
             let mut st = self.shared.state.lock().unwrap();
             st.queue.push_back(job);
             if st.idle_threads > 0 {
+                // Claim the idle worker immediately (`NB-55`) so concurrent bursts
+                // do not over-count a single waking worker and stall spawning!
+                st.idle_threads -= 1;
+                st.notified_idle += 1;
                 self.shared.cv.notify_one();
                 false
             } else if st.total_threads < self.shared.max_threads {
@@ -239,7 +281,11 @@ fn worker_thread_loop(shared: &PoolShared) {
                 st.idle_threads += 1;
                 let (guard, timeout_res) = shared.cv.wait_timeout(st, shared.idle_timeout).unwrap();
                 st = guard;
-                st.idle_threads = st.idle_threads.saturating_sub(1);
+                if st.notified_idle > 0 {
+                    st.notified_idle -= 1;
+                } else {
+                    st.idle_threads = st.idle_threads.saturating_sub(1);
+                }
 
                 if let Some(j) = st.queue.pop_front() {
                     break Some(j);
@@ -259,7 +305,7 @@ fn worker_thread_loop(shared: &PoolShared) {
 }
 
 struct TaskState<T> {
-    cancelled: AtomicBool,
+    cancelled: Arc<AtomicBool>,
     inner: Mutex<TaskInner<T>>,
 }
 
@@ -320,4 +366,15 @@ where
     T: Send + 'static,
 {
     BlockingPool::global().spawn_blocking(f)
+}
+
+/// Convenience helper submitting a cooperatively cancellable closure `f(cancel)` onto
+/// the process-wide singleton [`BlockingPool::global`] (`NB-62`).
+#[inline]
+pub fn spawn_blocking_cancellable<F, T>(f: F) -> BlockingTask<T>
+where
+    F: FnOnce(CancelFlag) -> T + Send + 'static,
+    T: Send + 'static,
+{
+    BlockingPool::global().spawn_blocking_cancellable(f)
 }

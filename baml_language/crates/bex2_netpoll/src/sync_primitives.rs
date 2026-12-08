@@ -13,11 +13,3 @@ pub(crate) use loom::sync::{
     Mutex,
     atomic::{AtomicI64, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence},
 };
-
-#[inline]
-pub(crate) fn spin_hint() {
-    #[cfg(not(baml_loom))]
-    core::hint::spin_loop();
-    #[cfg(baml_loom)]
-    loom::thread::yield_now();
-}
