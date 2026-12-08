@@ -33,6 +33,7 @@ use baml_type::{ParamTy, RESERVED_USER_PACKAGE};
 mod names;
 mod native;
 mod packages;
+mod projections;
 mod rendering;
 mod types;
 
@@ -299,14 +300,26 @@ fn render_source_code_with_backend(
     backend: Backend,
     default_library: Option<&str>,
 ) -> Generated {
-    let pool = &baml_sdkgen_types::without_projections(pool);
+    // The pool as Go reads it: the projections it types (`T.Item`) kept,
+    // the others `unknown`. An interface whose name an interface token
+    // already takes is not typed.
+    let mut view = projections::go_view(pool, &BTreeSet::new());
+    let interface_tokens = public_interface_tokens(&view);
+    let token_interfaces = projections::interfaces(&view)
+        .into_keys()
+        .filter(|name| interface_tokens.contains(*name))
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    if !token_interfaces.is_empty() {
+        view = projections::go_view(pool, &token_interfaces);
+    }
+    let pool = &view;
     let native = backend == Backend::Native;
     assert!(
         matches!(options.naming_convention, NamingConvention::Language),
         "sdkgen_go requires naming_convention = language"
     );
 
-    let interface_tokens = public_interface_tokens(pool);
     let packages =
         GoPackages::for_pool_with_interfaces(pool, &interface_tokens, options.package_name);
     let projection = GoTypeProjection::new(pool, options.max_typed_union_arity);
@@ -2542,24 +2555,52 @@ fn render_functions(
                 )
             })
             .collect::<Vec<_>>();
+        let callable_param = |parameter: &BaseName| {
+            names
+                .project(
+                    &routed.fqn.member(parameter),
+                    if routed.method_helper {
+                        GoNameKind::HelperTypeParameter
+                    } else {
+                        GoNameKind::CallableTypeParameter
+                    },
+                    GoVisibility::Exported,
+                )
+                .identifier(current_package)
+                .to_string()
+        };
+        let interface_ident = |interface: &Name| {
+            names
+                .project(
+                    &BamlFqn::symbol(interface),
+                    GoNameKind::InterfaceToken,
+                    GoVisibility::Exported,
+                )
+                .identifier(current_package)
+                .to_string()
+        };
+        // `T.Item`: a Go type parameter per associated type, before the
+        // function's own, which the interfaces constrain.
+        type_parameters.extend(
+            projections::projection_params(function, pool)
+                .iter()
+                .map(|parameter| format!("{} any", callable_param(parameter))),
+        );
         type_parameters.extend(
             function
                 .generic_params
                 .iter()
                 .map(|parameter| {
                     format!(
-                        "{} any",
-                        names
-                            .project(
-                                &routed.fqn.member(parameter),
-                                if routed.method_helper {
-                                    GoNameKind::HelperTypeParameter
-                                } else {
-                                    GoNameKind::CallableTypeParameter
-                                },
-                                GoVisibility::Exported,
-                            )
-                            .identifier(current_package)
+                        "{} {}",
+                        callable_param(parameter),
+                        projections::constraint(
+                            function,
+                            pool,
+                            parameter,
+                            &interface_ident,
+                            &callable_param
+                        )
                     )
                 })
                 .collect::<Vec<_>>(),
@@ -6099,6 +6140,7 @@ fn render_types(
             body.push('\n');
         }
     }
+    render_projection_interfaces(&mut body, classes, context, &mut type_renderer);
 
     let mut out = String::from(BANNER);
     let _ = writeln!(out, "package {}\n", context.current_package.as_str());
@@ -6360,6 +6402,137 @@ struct ClassTypeRenderer<'a> {
     projection: &'a GoTypeProjection<'a>,
     codecs: &'a WireCodecs,
     imports: GoImports,
+}
+
+/// `T.Item` (see `projections`): each interface a typed projection names is
+/// declared in its package as a Go interface with a type parameter per
+/// associated type, and each implementation on a class of this package
+/// gets one marker method per associated type, whose result type is the
+/// binding. Go infers `Item` from `T` through it.
+fn render_projection_interfaces(
+    body: &mut String,
+    classes: &[GeneratedClass<'_>],
+    context: &TypeRenderContext<'_>,
+    type_renderer: &mut ClassTypeRenderer<'_>,
+) {
+    for (name, interface) in projections::interfaces(context.pool) {
+        let ident = context
+            .names
+            .project(
+                &BamlFqn::symbol(name),
+                GoNameKind::InterfaceToken,
+                GoVisibility::Exported,
+            )
+            .identifier(context.current_package)
+            .to_string();
+        if name.package() == context.current_baml_package {
+            let params = interface
+                .associated_types
+                .iter()
+                .map(|assoc| format!("{} any", assoc.name))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let _ = writeln!(
+                body,
+                "// {ident} is the BAML interface `{}` as a Go constraint: a type\n\
+                 // parameter per associated type, which each implementor names with a\n\
+                 // marker method, so Go infers it from the implementor.\n\
+                 type {ident}[{params}] interface {{",
+                describe_name_of(name)
+            );
+            for assoc in &interface.associated_types {
+                let _ = writeln!(
+                    body,
+                    "\t{}() {}",
+                    projections::marker_method(&ident, &assoc.name),
+                    assoc.name
+                );
+            }
+            body.push_str("}\n\n");
+        }
+        for implementation in &interface.implementations {
+            let Ty::Class(class_name, arguments) = &implementation.for_ty else {
+                continue;
+            };
+            let Some(class) = classes.iter().find(|class| class.name == class_name) else {
+                continue;
+            };
+            // The implementation's own parameters are the class's, by
+            // position (`implements` sits inside the class).
+            let renamed: HashMap<&BaseName, &BaseName> = arguments
+                .iter()
+                .zip(&class.class.generic_params)
+                .filter_map(|(argument, param)| match argument {
+                    Ty::TypeVar(own) => Some((own.name(), param)),
+                    _ => None,
+                })
+                .collect();
+            let class_ident = class
+                .go_name
+                .identifier(context.current_package)
+                .to_string();
+            let receiver = if class.class.generic_params.is_empty() {
+                class_ident
+            } else {
+                let class_fqn = BamlFqn::symbol(class_name);
+                let params = class
+                    .class
+                    .generic_params
+                    .iter()
+                    .map(|param| {
+                        context
+                            .names
+                            .project(
+                                &class_fqn.member(param),
+                                GoNameKind::ClassTypeParameter,
+                                GoVisibility::Exported,
+                            )
+                            .identifier(context.current_package)
+                            .to_string()
+                    })
+                    .collect::<Vec<_>>();
+                format!("{class_ident}[{}]", params.join(", "))
+            };
+            for assoc in &interface.associated_types {
+                let binding = implementation
+                    .associated_types
+                    .iter()
+                    .find(|(member, _)| member == &assoc.name)
+                    .map(|(_, ty)| ty)
+                    .or(assoc.default.as_ref());
+                let Some(binding) = binding else {
+                    continue;
+                };
+                let binding = rename_type_vars(binding, &renamed);
+                let go = type_renderer.render(&binding, class_name, false);
+                let marker = projections::marker_method(&ident, &assoc.name);
+                let _ = writeln!(
+                    body,
+                    "// {marker} names {ident}.{} for Go: {go}.\n\
+                     func ({receiver}) {marker}() (zero {go}) {{ return }}\n",
+                    assoc.name,
+                );
+            }
+        }
+    }
+}
+
+/// `ty` with the type variables in `renamed` given their new names.
+fn rename_type_vars(ty: &Ty, renamed: &HashMap<&BaseName, &BaseName>) -> Ty {
+    match ty {
+        Ty::TypeVar(param) => match renamed.get(param.name()) {
+            Some(name) => Ty::TypeVar(ParamTy::new(param.index(), (*name).clone())),
+            None => ty.clone(),
+        },
+        _ => ty.map_children(&mut |child| rename_type_vars(child, renamed)),
+    }
+}
+
+/// A BAML name as written in BAML (`user.Source` is `Source`).
+fn describe_name_of(name: &Name) -> String {
+    let text = name.to_string();
+    text.strip_prefix("user.")
+        .map_or(text.clone(), str::to_string)
 }
 
 impl ClassTypeRenderer<'_> {

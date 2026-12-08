@@ -440,19 +440,26 @@ impl GoNames {
                 Symbol::Class(_) => GoNameKind::Class,
                 Symbol::Enum(_) => GoNameKind::Enum,
                 Symbol::TypeAlias(_) => GoNameKind::TypeAlias,
-                // An interface is a table for generators: it takes no name.
-                Symbol::Interface(_) => continue,
+                // An interface a typed projection names (`T.Item`) is a Go
+                // interface with a type parameter per associated type.
+                Symbol::Interface(_) => GoNameKind::InterfaceToken,
             };
             requests.push(NameRequest::new(fqn.clone(), kind, GoVisibility::Exported));
 
             if let Symbol::Function(function) = symbol {
-                requests.extend(function.generic_params.iter().map(|parameter| {
-                    NameRequest::new(
-                        fqn.member(parameter),
-                        GoNameKind::CallableTypeParameter,
-                        GoVisibility::Exported,
-                    )
-                }));
+                requests.extend(
+                    function
+                        .generic_params
+                        .iter()
+                        .chain(&crate::projections::projection_params(function, pool))
+                        .map(|parameter| {
+                            NameRequest::new(
+                                fqn.member(parameter),
+                                GoNameKind::CallableTypeParameter,
+                                GoVisibility::Exported,
+                            )
+                        }),
+                );
                 if function
                     .arguments
                     .iter()

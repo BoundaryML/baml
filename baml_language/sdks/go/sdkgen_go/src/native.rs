@@ -3962,27 +3962,50 @@ impl<'a> NativeRenderer<'a> {
                 type_params.push(project_param(parameter, GoNameKind::HelperTypeParameter));
             }
         }
+        let own_kind = if routed.method_helper {
+            GoNameKind::HelperTypeParameter
+        } else {
+            GoNameKind::CallableTypeParameter
+        };
         for parameter in &function.generic_params {
-            type_params.push(project_param(
-                parameter,
-                if routed.method_helper {
-                    GoNameKind::HelperTypeParameter
-                } else {
-                    GoNameKind::CallableTypeParameter
-                },
-            ));
+            type_params.push(project_param(parameter, own_kind));
         }
-        let type_param_clause = if type_params.is_empty() {
+        // `T.Item`: a Go type parameter per associated type, declared before
+        // the function's own, which the interfaces constrain (see
+        // `projections`). The library takes no type argument for it.
+        let callable_param = |parameter: &BaseName| project_param(parameter, own_kind);
+        let interface_ident = |interface: &Name| {
+            self.names
+                .project(
+                    &BamlFqn::symbol(interface),
+                    GoNameKind::InterfaceToken,
+                    GoVisibility::Exported,
+                )
+                .identifier(&self.current_go)
+                .to_string()
+        };
+        let mut declared = crate::projections::projection_params(function, self.pool)
+            .iter()
+            .map(|parameter| format!("{} any", callable_param(parameter)))
+            .collect::<Vec<_>>();
+        let own_start = type_params.len() - function.generic_params.len();
+        for (index, name) in type_params.iter().enumerate() {
+            let constraint = match index.checked_sub(own_start) {
+                Some(own) => crate::projections::constraint(
+                    function,
+                    self.pool,
+                    &function.generic_params[own],
+                    &interface_ident,
+                    &callable_param,
+                ),
+                None => "any".to_string(),
+            };
+            declared.push(format!("{name} {constraint}"));
+        }
+        let type_param_clause = if declared.is_empty() {
             String::new()
         } else {
-            format!(
-                "[{}]",
-                type_params
-                    .iter()
-                    .map(|name| format!("{name} any"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
+            format!("[{}]", declared.join(", "))
         };
         // The type arguments the library takes, in `describe` order: the
         // class's parameters (those Go does not state are `Unknown`), then

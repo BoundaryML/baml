@@ -441,6 +441,9 @@ impl<'a> GoTypeProjection<'a> {
                 Literal::Bool(value) => GoLiteral::Bool(*value),
             }),
             Ty::TypeVar(param) => GoTy::TypeVar(param.name().clone()),
+            // `T.Item`, kept only where Go types it (`projections`): the Go
+            // type parameter named after the associated type.
+            Ty::AssociatedTypeProjection { member, .. } => GoTy::TypeVar(member.clone()),
             Ty::Class(name, arguments) if is_reflect_kind_type(name) => match arguments.as_ref() {
                 [] => GoTy::ReflectedType,
                 [_, ..] => GoTy::Unsupported,
