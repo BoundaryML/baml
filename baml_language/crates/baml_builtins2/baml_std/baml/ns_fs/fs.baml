@@ -281,7 +281,7 @@ function write_atomic(path: string, content: uint8array) -> void throws root.err
 ///
 /// - `InvalidArgument` if `prefix` contains a path separator.
 /// - `Io` if the directory cannot be created.
-//baml:effects FsWrite
+//baml:effects FsWrite Env
 function make_temp_dir(prefix: string) -> string
     throws root.errors.Io | root.errors.InvalidArgument
 {
