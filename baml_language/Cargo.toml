@@ -283,6 +283,8 @@ serde-wasm-bindgen = "0.6"
 # turn it on for every crate in a consumer's build (#4377). Engine crates ask
 # for `arbitrary_precision` and `preserve_order` themselves.
 serde_json = { version = "1.0.113" }
+signal-hook = { version = "0.4", features = [ "extended-siginfo" ] }
+signal-hook-tokio = { version = "0.4", features = [ "futures-v0_3" ] }
 # Number formatting for the baml.json writer: the crates serde_json uses.
 itoa = { version = "1" }
 zmij = { version = "1" }

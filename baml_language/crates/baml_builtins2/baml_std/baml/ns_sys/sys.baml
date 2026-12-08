@@ -17,6 +17,7 @@ class _ProcessOptions {
     stdout: Stdio,
     stderr: Stdio,
     detached: bool,
+    forward_signals: bool,
 }
 
 /// A completed command. Uncaptured output streams contain empty bytes.
@@ -229,6 +230,16 @@ class WritePipe {
 /// handle without killing the process. Explicit `input` is written to a pipe.
 /// The parent environment is inherited by default. `env` overrides variables;
 /// null values remove them. `inherit_env = false` starts with an empty environment.
+/// With `forward_signals = true`, Unix SIGINT, SIGTERM and SIGHUP are forwarded
+/// to this direct child until it exits. The CLI/pack host keeps waiting instead
+/// of cancelling the root call. Terminal SIGINT already reaches children in
+/// the same foreground process group and is not duplicated. A SIGINT sent
+/// directly to the host is forwarded even when stdin is a terminal.
+/// On Windows, console Ctrl-C/Break handling is left to the attached child.
+/// Signal handling is process-wide: multiple opted-in children all receive it.
+/// SIGKILL, abrupt host death and descendant termination are not covered.
+/// Requires the `baml run`/pack host or an embedder with a signal dispatcher;
+/// otherwise an `InvalidArgument` error is raised before spawning the child.
 function run(
     program: string,
     args: string[] = [],
@@ -241,6 +252,7 @@ function run(
     stdout: Stdio = "inherit",
     stderr: Stdio = "inherit",
     capture_output: bool = false,
+    forward_signals: bool = false,
 ) -> ProcessOutput throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument {
     let options = _ProcessOptions {
         cwd: cwd,
@@ -252,6 +264,7 @@ function run(
         stdout: stdout,
         stderr: stderr,
         detached: false,
+        forward_signals: forward_signals,
     };
     if (capture_output) {
         options.stdout = "pipe";
@@ -271,7 +284,8 @@ function _run(program: string, args: string[], options: _ProcessOptions) -> Proc
 /// Interpret a command string in the host's shell and wait for its result.
 /// Supports pipes, redirection and other shell syntax. Output and timeout
 /// behavior and environment options are the same as `run`; this function
-/// always uses a shell.
+/// always uses a shell. `forward_signals` has the same behavior as `run`;
+/// signals target the shell, which is responsible for handling its children.
 function shell(
     command: string,
     cwd: string? = null,
@@ -283,6 +297,7 @@ function shell(
     stdout: Stdio = "inherit",
     stderr: Stdio = "inherit",
     capture_output: bool = false,
+    forward_signals: bool = false,
 ) -> ProcessOutput throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument {
     let options = _ProcessOptions {
         cwd: cwd,
@@ -294,6 +309,7 @@ function shell(
         stdout: stdout,
         stderr: stderr,
         detached: false,
+        forward_signals: forward_signals,
     };
     if (capture_output) {
         options.stdout = "pipe";
@@ -318,6 +334,9 @@ function _shell(command: string, options: _ProcessOptions) -> ProcessOutput
 /// Windows console. It does not change GC behavior or stream configuration.
 /// Environment options are the same as `run`: inheritance is enabled by
 /// default, then `env` overrides are applied.
+/// `forward_signals` has the same behavior as `run` and remains active until
+/// the child exits, including after closing or collecting its BAML handle.
+/// On Windows it cannot be combined with `detached = true`.
 function subprocess(
     program: string,
     args: string[] = [],
@@ -329,6 +348,7 @@ function subprocess(
     stdout: Stdio = "inherit",
     stderr: Stdio = "inherit",
     detached: bool = false,
+    forward_signals: bool = false,
 ) -> Subprocess throws root.errors.Io | root.errors.InvalidArgument {
     _subprocess(program, args, _ProcessOptions {
         cwd: cwd,
@@ -340,6 +360,7 @@ function subprocess(
         stdout: stdout,
         stderr: stderr,
         detached: detached,
+        forward_signals: forward_signals,
     })
 }
 

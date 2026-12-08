@@ -25,6 +25,7 @@ bex_engine = { workspace = true }
 bex_vm_types = { workspace = true }
 btel_settings = { workspace = true }
 btel_types = { workspace = true }
+sys_types = { workspace = true }
 anyhow = { workspace = true }
 borsh = { workspace = true }
 clap = { workspace = true }
@@ -38,7 +39,10 @@ toml = { workspace = true }
 tokio = { workspace = true, features = [ "macros", "signal" ] }
 
 [target.'cfg(unix)'.dependencies]
+futures = { workspace = true }
 libc = { workspace = true }
+signal-hook = { workspace = true }
+signal-hook-tokio = { workspace = true }
 
 [dev-dependencies]
 baml_tests = { workspace = true }
