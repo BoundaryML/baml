@@ -54,7 +54,8 @@ use crate::{
     ops::{
         DispatchBinaryFast, FORMAT_MAX_NODES, FastHashErr, MAX_RECURSION_DEPTH, NeedsResumable,
         array_join_fast, array_push, compare_structural_depth_fast, compare_structural_fast,
-        dispatch_binary_op_fast, finish_default_hasher_via_class, fold_hash_u32,
+        dispatch_binary_op_fast, find_equals_hash_method_idx, finish_default_hasher_via_class,
+        fold_hash_u32,
         format_stack_trace_value, format_value_depth, format_value_fast,
         hash_structural_depth_fast, hash_structural_fast, hash_value_depth_fast, hash_value_fast,
         is_default_hasher, lock_container_rooted, map_collect_locked_candidates,
@@ -634,6 +635,32 @@ impl HashDriver {
                             idx: 0,
                             acc: 0x3b9a_ca00_1f83_d9abu64 ^ type_tag,
                         });
+                    }
+                    Some(ObjectLayout::RustInstance) => {
+                        let raw = value_as_raw_ptr(val);
+                        let ri = unsafe {
+                            ThinPtr::<RustInstanceObject>::from_addr(NonNull::new_unchecked(
+                                raw.cast(),
+                            ))
+                        };
+                        let cls_ref = unsafe { ri.as_ref().class().as_ref() };
+                        if let Some(hash_fn) =
+                            unsafe { lookup_class_hook_ptr(cls_ref, CLASS_HOOK_HASH) }
+                        {
+                            let hasher = unsafe { new_default_hasher_via_class(w) };
+                            if w.has_exception() || hasher.is_null() {
+                                return SubStep::Done(Ok(1));
+                            }
+                            let r_hasher = pool.push(w, hasher);
+                            self.active.push(r_val);
+                            self.frames.push(HashFrame::AfterCustomHook { r_hasher });
+                            return SubStep::Call(HookCall::two_args(
+                                hash_fn.cast::<c_void>(),
+                                r_val,
+                                r_hasher,
+                            ));
+                        }
+                        unreachable!("hash_value_depth_fast handles non-hooked RustInstance");
                     }
                     Some(ObjectLayout::Array) => {
                         let cur_arr = value_as_raw_ptr(val).cast::<ArrayObject>();
@@ -1338,6 +1365,26 @@ impl EqDriver {
                             idx: 0,
                         });
                     }
+                    Some(ObjectLayout::RustInstance) => {
+                        let ia = unsafe {
+                            ThinPtr::<RustInstanceObject>::from_addr(NonNull::new_unchecked(
+                                value_as_raw_ptr(vl).cast(),
+                            ))
+                        };
+                        let cls_a = unsafe { *ia.as_ref().class() };
+                        let cls_ref = unsafe { cls_a.as_ref() };
+                        if let Some(eq_fn) =
+                            unsafe { lookup_class_hook_ptr(cls_ref, CLASS_HOOK_EQ) }
+                        {
+                            self.frames.push(EqFrame::AfterEqHook);
+                            return SubStep::Call(HookCall::two_args(
+                                eq_fn.cast::<c_void>(),
+                                r_l,
+                                r_r,
+                            ));
+                        }
+                        unreachable!("value_eq_depth_fast handles non-hooked RustInstance");
+                    }
                     Some(ObjectLayout::Array) => {
                         self.frames.push(EqFrame::Array { r_l, r_r, idx: 0 });
                     }
@@ -1664,15 +1711,14 @@ impl MapOpDriver {
                                 self.phase = MapOpPhase::Probe { hash, retries: 0 };
                             }
                             Err(err) => {
+                                w.throw_panic(RtPanic::UserPanic(&err));
                                 return DriverStep::Done(match self.kind {
                                     MapOpKind::Has => Value::boolean(false),
-                                    MapOpKind::GetOrNull | MapOpKind::Remove => Value::NULL,
-                                    MapOpKind::Get
+                                    MapOpKind::GetOrNull
+                                    | MapOpKind::Remove
+                                    | MapOpKind::Get
                                     | MapOpKind::SetReturningPrev
-                                    | MapOpKind::GetOrInsert => {
-                                        w.throw_panic(RtPanic::UserPanic(&err));
-                                        Value::NULL
-                                    }
+                                    | MapOpKind::GetOrInsert => Value::NULL,
                                 });
                             }
                         }
@@ -2224,7 +2270,7 @@ enum HashStructFrame {
 
 struct HashStructuralDriver {
     hasher_iface: Option<ThinPtr<InterfaceObject>>,
-    hash_iface: Option<ThinPtr<InterfaceObject>>,
+    equals_iface: Option<ThinPtr<InterfaceObject>>,
     r_state: usize,
     buf: Vec<u8>,
     frames: Vec<HashStructFrame>,
@@ -2262,8 +2308,18 @@ impl HashStructuralDriver {
             return DriverStep::Done(Value::NULL);
         }
         if let Some(r_val) = self.pending_custom_hash_r_val.take() {
+            let Some(hash_idx) = find_equals_hash_method_idx(self.equals_iface) else {
+                return DriverStep::Done(Value::NULL);
+            };
             let Some(call) = (unsafe {
-                resolve_virtual_hook_call(w, pool, r_val, self.hash_iface, 0, Some(self.r_state))
+                resolve_virtual_hook_call(
+                    w,
+                    pool,
+                    r_val,
+                    self.equals_iface,
+                    hash_idx,
+                    Some(self.r_state),
+                )
             }) else {
                 return DriverStep::Done(Value::NULL);
             };
@@ -2285,7 +2341,7 @@ impl HashStructuralDriver {
                 let fast = unsafe {
                     hash_structural_depth_fast(
                         w,
-                        self.hash_iface,
+                        self.equals_iface,
                         val,
                         &mut self.buf,
                         &mut active_roots,
@@ -2300,7 +2356,7 @@ impl HashStructuralDriver {
                     Err(NeedsResumable) => self.buf.truncate(saved_buf_len),
                 }
 
-                // Only containers or custom `Hash.hash` overrides can return `NeedsResumable`.
+                // Only containers or custom `Equals.hash` overrides can return `NeedsResumable`.
                 let val = pool.get(w, r_val);
                 let layout = unsafe { value_layout(val) };
                 let is_container = matches!(
@@ -2329,9 +2385,23 @@ impl HashStructuralDriver {
                 }
 
                 if allow_custom
+                    && matches!(
+                        layout,
+                        Some(
+                            ObjectLayout::Instance
+                                | ObjectLayout::RustInstance
+                                | ObjectLayout::EnumVariant
+                        )
+                    )
+                    && let Some(hash_idx) = find_equals_hash_method_idx(self.equals_iface)
                     && unsafe {
-                        resolve_custom_interface_method(w, pool.get(w, r_val), self.hash_iface, 0)
-                            .is_some()
+                        resolve_custom_interface_method(
+                            w,
+                            pool.get(w, r_val),
+                            self.equals_iface,
+                            hash_idx,
+                        )
+                        .is_some()
                     }
                 {
                     if let Some(flush_call) = self.flush_buf(w, pool) {
@@ -2346,8 +2416,8 @@ impl HashStructuralDriver {
                             w,
                             pool,
                             r_val,
-                            self.hash_iface,
-                            0,
+                            self.equals_iface,
+                            hash_idx,
                             Some(self.r_state),
                         )
                     }) else {
@@ -4507,7 +4577,7 @@ pub unsafe extern "C" fn baml_rt_compare_structural_default_start(
 pub unsafe extern "C" fn baml_rt_hash_structural_default_start(
     worker: *mut OSWorker,
     hasher_iface: Option<ThinPtr<InterfaceObject>>,
-    hash_iface: Option<ThinPtr<InterfaceObject>>,
+    equals_iface: Option<ThinPtr<InterfaceObject>>,
     val_hdr: usize,
     val_pay: usize,
     state_hdr: usize,
@@ -4519,7 +4589,7 @@ pub unsafe extern "C" fn baml_rt_hash_structural_default_start(
     let mark = w.root_mark();
     let r_val = w.push_root(value_from_parts(val_hdr, val_pay));
     let r_state = w.push_root(value_from_parts(state_hdr, state_pay));
-    if unsafe { hash_structural_fast(w, hash_iface, w.get_root(r_val), w.get_root(r_state)) }
+    if unsafe { hash_structural_fast(w, equals_iface, w.get_root(r_val), w.get_root(r_state)) }
         .is_ok()
     {
         w.pop_roots_to(mark);
@@ -4535,7 +4605,7 @@ pub unsafe extern "C" fn baml_rt_hash_structural_default_start(
         |r_v, r_s| {
             DriverState::HashStructural(HashStructuralDriver {
                 hasher_iface,
-                hash_iface,
+                equals_iface,
                 r_state: r_s,
                 buf: Vec::with_capacity(64),
                 frames: Vec::new(),

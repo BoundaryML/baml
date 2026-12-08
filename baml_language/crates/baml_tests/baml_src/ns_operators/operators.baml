@@ -743,6 +743,9 @@ class Ranked {
         function eq(self, other: Self) -> bool throws never {
             self.rank == other.rank
         }
+        function hash(self, state: baml.hash.Hasher) -> void throws never {
+            self.rank.hash(state)
+        }
     }
     implements baml.ops.Compare {
         function cmp(self, other: Self) -> baml.ops.Ordering throws never {
@@ -785,6 +788,9 @@ class OddOrder {
     implements baml.ops.Equals {
         function eq(self, other: Self) -> bool throws never {
             self.n == other.n
+        }
+        function hash(self, state: baml.hash.Hasher) -> void throws never {
+            self.n.hash(state)
         }
     }
     implements baml.ops.Compare {
@@ -965,6 +971,9 @@ class Boom {
         function eq(self, other: Self) -> bool throws never {
             self.n == other.n
         }
+        function hash(self, state: baml.hash.Hasher) -> void throws never {
+            self.n.hash(state)
+        }
     }
     implements baml.ops.Compare {
         function cmp(self, other: Self) -> baml.ops.Ordering throws never {
@@ -1093,6 +1102,9 @@ class Tier {
         function eq(self, other: Self) -> bool throws never {
             self.level == other.level
         }
+        function hash(self, state: baml.hash.Hasher) -> void throws never {
+            self.level.hash(state)
+        }
     }
     implements baml.ops.Compare {
         function cmp(self, other: Self) -> baml.ops.Ordering throws never {
@@ -1107,6 +1119,9 @@ class Wrapped<T> {
     implements baml.ops.Equals {
         function eq(self, other: Self) -> bool throws never {
             self.weight == other.weight
+        }
+        function hash(self, state: baml.hash.Hasher) -> void throws never {
+            self.weight.hash(state)
         }
     }
     implements baml.ops.Compare {

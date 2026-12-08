@@ -1719,6 +1719,9 @@ class CustomKey {
             let _ = 10 / self.denom;
             self.id == other.id
         }
+        function hash(self, state: baml.hash.Hasher) -> void throws never {
+            self.id.hash(state);
+        }
     }
 }
 
@@ -5050,6 +5053,9 @@ class Score {
         function eq(self, other: Self) -> bool throws never {
             self.v == other.v
         }
+        function hash(self, state: baml.hash.Hasher) -> void throws never {
+            self.v.hash(state);
+        }
     }
     implements baml.ops.Compare {
         function cmp(self, other: Self) -> baml.ops.Ordering throws never {
@@ -5071,8 +5077,6 @@ class CustomHashKey {
         function eq(self, other: Self) -> bool throws never {
             self.id == other.id
         }
-    }
-    implements baml.Hash {
         function hash(self, state: baml.hash.Hasher) -> void throws never {
             self.id.hash(state);
         }
@@ -5121,7 +5125,7 @@ implement baml.ops.Add<int> for Vec2 {
     }
 }
 
-function hash_default<T extends baml.Hash>(v: T) -> int throws never {
+function hash_default<T extends baml.ops.Equals>(v: T) -> int throws never {
     let h = baml.hash.DefaultHasher.new();
     v.hash(h);
     h.finish()
@@ -5467,9 +5471,6 @@ class CustomKey {
             let _ = junk.join("-");
             self.id == other.id
         }
-    }
-
-    implements baml.Hash {
         function hash(self, state: baml.hash.Hasher) -> void throws never {
             // Allocate strings/arrays inside Hash to stress GC rooting across hash_value.
             let junk = [`h:${self.label}`, "alloc-padding-for-gc-stress-long-string"];
@@ -5821,9 +5822,7 @@ class HookBox<T> {
             self.log.entries.push(`eq:${ty_tag<T>()}`);
             self.id == other.id && (self.value is T) && (other.value is T)
         }
-    }
 
-    implements baml.Hash {
         function hash(self, state: baml.hash.Hasher) -> void throws never {
             self.log.entries.push(`hash:${ty_tag<T>()}`);
             self.id.hash(state);
@@ -5928,19 +5927,17 @@ class SuspendingKey {
     id: int,
     ctr: Counter,
 
-    implements baml.Hash {
-        function hash(self, state: baml.hash.Hasher) -> void {
-            self.ctr.hashes += 1;
-            baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
-            self.id.hash(state);
-        }
-    }
-
     implements baml.ops.Equals {
         function eq(self, other: Self) -> bool {
             self.ctr.eqs += 1;
             baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
             self.id == other.id
+        }
+
+        function hash(self, state: baml.hash.Hasher) -> void {
+            self.ctr.hashes += 1;
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
+            self.id.hash(state);
         }
     }
 
@@ -6070,7 +6067,7 @@ function non_root_sig_user(p: SigOnlyParam) -> SigOnlyRet {
     SigOnlyRet { y: "ok" }
 }
 
-function entry_point(b: Box<int>, t: Tree, bag: IntBag, h: baml.Hash, c: Container<Item = int>, flag: bool) -> unknown {
+function entry_point(b: Box<int>, t: Tree, bag: IntBag, h: baml.ops.Equals, c: Container<Item = int>, flag: bool) -> unknown {
     let f_ref = non_root_sig_user;
     let desc = b.describe_with<string>();
     let lam = (p: SigOnlyParam) -> SigOnlyRet {
@@ -6226,18 +6223,18 @@ function entry_point(b: Box<int>, t: Tree, bag: IntBag, h: baml.Hash, c: Contain
     // 2. `TypeHead::head_display_name` elides `user.` and keeps non-`user` package prefixes.
     let box_head = unsafe { TypeHead::new(*box_cls.type_tag(), box_ptr.cast::<Object>()) };
     assert_eq!(box_head.head_display_name(), "Box");
-    let hash_ptr = program
+    let eq_ptr = program
         .interfaces()
         .iter()
         .copied()
-        .find(|i| unsafe { &**i.as_ref().name() } == "Hash")
-        .expect("baml.Hash interface materialized");
-    let hash_iface = unsafe { hash_ptr.as_ref() };
-    let hash_head = unsafe { TypeHead::new(*hash_iface.type_tag(), hash_ptr.cast::<Object>()) };
-    assert_eq!(hash_head.head_display_name(), "baml.Hash");
+        .find(|i| unsafe { &**i.as_ref().name() } == "Equals")
+        .expect("baml.ops.Equals interface materialized");
+    let eq_iface = unsafe { eq_ptr.as_ref() };
+    let eq_head = unsafe { TypeHead::new(*eq_iface.type_tag(), eq_ptr.cast::<Object>()) };
+    assert_eq!(eq_head.head_display_name(), "baml.ops.Equals");
     assert_eq!(
-        *hash_iface.structural_default(),
-        Some(StructuralInterface::Hash)
+        *eq_iface.structural_default(),
+        Some(StructuralInterface::Equals)
     );
 
     // 3. Recursive type alias `Tree` materialized as `TypeAliasObject`.
@@ -6879,11 +6876,14 @@ class IntBag {
     }
 }
 
-class CustomEqOnly {
+class CustomEq {
     id: int,
     implements baml.ops.Equals {
-        function eq(self, other: CustomEqOnly) -> bool throws never {
+        function eq(self, other: CustomEq) -> bool throws never {
             self.id == other.id
+        }
+        function hash(self, state: baml.hash.Hasher) -> void throws never {
+            self.id.hash(state);
         }
     }
 }
@@ -6914,10 +6914,10 @@ function main_test() -> string throws never {
         && !reflect.Type.of<IntBag>().implements(reflect.Type.of<Container<Item = int, Meta = int>>());
     let imp_blanket = reflect.Type.of<Box<User>>().implements(reflect.Type.of<Labeled>())
         && !reflect.Type.of<Box<int>>().implements(reflect.Type.of<Labeled>());
-    let imp_hash = reflect.Type.of<int>().implements(reflect.Type.of<baml.Hash>())
-        && reflect.Type.of<User>().implements(reflect.Type.of<baml.Hash>())
-        && !reflect.Type.of<CustomEqOnly>().implements(reflect.Type.of<baml.Hash>())
-        && !reflect.Type.of<IntFn>().implements(reflect.Type.of<baml.Hash>());
+    let imp_hash = reflect.Type.of<int>().implements(reflect.Type.of<baml.ops.Equals>())
+        && reflect.Type.of<User>().implements(reflect.Type.of<baml.ops.Equals>())
+        && reflect.Type.of<CustomEq>().implements(reflect.Type.of<baml.ops.Equals>())
+        && reflect.Type.of<IntFn>().implements(reflect.Type.of<baml.ops.Equals>());
     let imp_any = reflect.Type.of<User>().implements(reflect.Type.of<reflect.AnyClass>())
         && !reflect.Type.of<int>().implements(reflect.Type.of<reflect.AnyClass>())
         && reflect.Type.of_value(add).implements(reflect.Type.of<reflect.AnyFunction<Returns = int>>())
@@ -8501,4 +8501,159 @@ function main_test() -> string {
         out,
         "true:true:true:true:true:true|true:true:true:true|true:true:true:true|true:true:true:true:true:true:true:true:true"
     );
+}
+
+// ============================================================================
+// Universal `baml.ops.Equals` (with `hash`) & Unbounded `map<K, V>` Suites
+// ============================================================================
+
+#[test]
+fn e2e_baml_hash_runtime() {
+    let summary =
+        run_baml_src_test_suite("ns_hash_runtime", &["ns_hash_runtime/hashing.baml"], &[]);
+    eprintln!("ns_hash_runtime: {summary}");
+}
+
+#[test]
+fn e2e_baml_map_hash() {
+    let summary = run_baml_src_test_suite("ns_map_hash", &["ns_map_hash/map_hash.baml"], &[]);
+    eprintln!("ns_map_hash: {summary}");
+}
+
+#[test]
+fn e2e_universal_equals_and_hash_all_types_gc_stress() {
+    let src = r#"
+type IntOrStr = int | string;
+type StrOrInt = string | int;
+
+class Pair {
+    x: int,
+    y: string,
+
+    function get_x(self) -> int throws never { self.x }
+}
+
+class CustomEqHash {
+    id: int,
+    note: string,
+
+    implements baml.ops.Equals {
+        function eq(self, other: Self) -> bool throws never {
+            self.id == other.id
+        }
+        function hash(self, state: baml.hash.Hasher) -> void throws never {
+            self.id.hash(state);
+        }
+    }
+}
+
+class CycleNode {
+    v: int,
+    next: CycleNode?,
+}
+
+function put_and_get<K, V>(m: map<K, V>, k: K, v: V) -> V throws never {
+    m[k] = v;
+    m[k]
+}
+
+function id_fn<T>(x: T) -> T throws never { x }
+
+function hash_any(v: unknown) -> int throws never {
+    let h = baml.hash.DefaultHasher.new();
+    baml._hash_structural_default(v, h);
+    h.finish()
+}
+
+function main_test() -> string {
+    // 1. Unbounded generic map<K, V> with tuples, types, closures, rust instances, and unknown.
+    let tm: map<(int, string), int> = {};
+    let tup_ok = put_and_get(tm, (1, "a"), 10) == 10
+        && tm[(1, "a")] == 10
+        && !tm.has((1, "b"));
+
+    // 2. reflect.Type keys with semantic equivalence (union order & type aliases).
+    let tym: map<reflect.Type, string> = {};
+    tym[reflect.Type.of<IntOrStr>()] = "union";
+    tym[reflect.Type.of<int>()] = "int";
+    let ty_ok = tym[reflect.Type.of<StrOrInt>()] == "union"
+        && tym[reflect.Type.of<string | int>()] == "union"
+        && tym[reflect.Type.of<int>()] == "int"
+        && hash_any(reflect.Type.of<IntOrStr>()) == hash_any(reflect.Type.of<StrOrInt>());
+
+    // 3. Closures survive GC as map keys (same closure hits, distinct closure misses).
+    let base = 7;
+    let c1 = (x: int) -> int throws never { x + base };
+    let c2 = (x: int) -> int throws never { x + base };
+    let cm: map<(int) -> int throws never, string> = {};
+    cm[c1] = "c1";
+    let h_c1_before = hash_any(c1);
+    baml.sys.collect_garbage();
+    let closure_ok = cm[c1] == "c1" && !cm.has(c2) && hash_any(c1) == h_c1_before;
+
+    // 4. Rust instances survive GC as map keys (DefaultHasher identity hash).
+    let r1 = baml.hash.DefaultHasher.new();
+    let r2 = baml.hash.DefaultHasher.new();
+    let rm: map<baml.hash.DefaultHasher, int> = {};
+    rm[r1] = 101;
+    let h_r1_before = hash_any(r1);
+    baml.sys.collect_garbage();
+    let rust_ok = rm[r1] == 101 && !rm.has(r2) && hash_any(r1) == h_r1_before;
+
+    // 5. Realized generic functions & bound methods as map keys.
+    let fm: map<unknown, string> = {};
+    fm[id_fn<IntOrStr>] = "gen_union";
+    fm[id_fn<int>] = "gen_int";
+    let p1 = Pair { x: 1, y: "a" };
+    let p2 = Pair { x: 1, y: "a" };
+    let bm1 = p1.get_x;
+    let bm2 = p1.get_x;
+    let bm3 = p2.get_x;
+    fm[bm1] = "bm_p1";
+    baml.sys.collect_garbage();
+    let fn_ok = fm[id_fn<StrOrInt>] == "gen_union"
+        && fm[id_fn<int>] == "gen_int"
+        && fm[bm2] == "bm_p1"
+        && !fm.has(bm3);
+
+    // 6. Float NaN & -0.0/0.0 normalization in map<unknown, int>.
+    let um: map<unknown, int> = {};
+    um[-0.0] = 11;
+    um[float.nan()] = 22;
+    um[CustomEqHash { id: 5, note: "first" }] = 33;
+    let special_ok = um[0.0] == 11
+        && um[float.parse("NaN")] == 22
+        && um[CustomEqHash { id: 5, note: "second" }] == 33;
+
+    // 7. Futures as map keys (identity-based across GC).
+    let fut1 = spawn { 1 };
+    let fut2 = spawn { 1 };
+    let fut_map: map<baml.future.Future<int, never>, string> = {};
+    fut_map[fut1] = "f1";
+    baml.sys.collect_garbage();
+    let fut_ok = fut_map[fut1] == "f1" && !fut_map.has(fut2);
+    let _ = await fut1;
+    let _ = await fut2;
+
+    // 8. Cyclic values still panic cleanly when hashed.
+    let cyc = CycleNode { v: 1, next: null };
+    cyc.next = cyc;
+    let cyc_panic = {
+        let _ = hash_any(cyc);
+        false
+    } catch_all_panics (e) {
+        _ => true,
+    };
+
+    `${tup_ok}:${ty_ok}:${closure_ok}:${rust_ok}:${fn_ok}:${special_ok}:${fut_ok}:${cyc_panic}`
+}
+"#;
+    let out = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_GC_STRESS", "1")],
+        CompileOptions::default(),
+    );
+    assert_eq!(out, "true:true:true:true:true:true:true:true");
 }

@@ -13,8 +13,8 @@ use baml_type::{
     normalize::{ProjectionStep, TypeContext, WellKnownHead},
 };
 use bex2_heap_types::{
-    ClassKind, ClassObject, EnumObject, ImplRuleObject, InterfaceObject, Object, ObjectHeader,
-    ObjectLayout, ThinPtr, TypeAliasObject, TypeHead,
+    ClassObject, EnumObject, ImplRuleObject, InterfaceObject, Object, ObjectHeader, ObjectLayout,
+    ThinPtr, TypeAliasObject, TypeHead,
 };
 
 use crate::static_materialize::MaterializedProgram;
@@ -176,9 +176,6 @@ impl<'a> RuntimeTypeContext<'a> {
             && let Some(kind) = *iface_ref.structural_default()
         {
             return match kind {
-                StructuralInterface::Hash => {
-                    self.hash_eligible(concrete_ty, iface, &mut Vec::new(), stack)
-                }
                 StructuralInterface::Compare => {
                     self.tuple_compare_eligible(concrete_ty, iface, stack)
                 }
@@ -233,13 +230,21 @@ impl<'a> RuntimeTypeContext<'a> {
             return None;
         }
 
-        if iface_ref.structural_default().is_some()
+        if let Some(kind) = *iface_ref.structural_default()
             && self.type_implements(self_ty, iface_head, iface_args, &[])
-            && let Some(default_fn) = iface_ref.methods().get(idx).and_then(|m| m.default_fn)
+            && let Some(method_meta) = iface_ref.methods().get(idx)
+            && let Some(default_fn) = method_meta.default_fn
         {
-            let mut frame = Vec::with_capacity(1 + iface_args.len());
-            frame.push(self_ty.clone());
-            frame.extend(iface_args.iter().cloned());
+            let is_zero_arg_native = kind.native_function_for(&method_meta.name).is_some()
+                && kind.native_type_arg_count() == 0;
+            let frame = if is_zero_arg_native {
+                Vec::new()
+            } else {
+                let mut f = Vec::with_capacity(1 + iface_args.len());
+                f.push(self_ty.clone());
+                f.extend(iface_args.iter().cloned());
+                f
+            };
             return Some((default_fn, frame));
         }
 
@@ -464,81 +469,6 @@ impl<'a> RuntimeTypeContext<'a> {
                 }
             }
         }
-    }
-
-    fn hash_eligible(
-        self,
-        ty: &RealizedTy<TypeHead>,
-        hash_iface: TypeHead,
-        active: &mut Vec<RealizedTy<TypeHead>>,
-        stack: &mut Vec<Obligation>,
-    ) -> bool {
-        // Explicit `Hash` impl wins.
-        if let Some(iface_ptr) = as_interface_ptr(hash_iface) {
-            let iface_ref = unsafe { iface_ptr.as_ref() };
-            let rules = unsafe { iface_ref.static_rules().as_slice_unchecked() };
-            if rules
-                .iter()
-                .any(|rule| self.rule_applies(rule, ty, &[], stack).is_some())
-            {
-                return true;
-            }
-        }
-        let base = concrete_base(ty).into_owned();
-        if active.contains(&base) {
-            return true;
-        }
-        if active.len() >= 64 {
-            return false;
-        }
-        // A class with a custom `Equals` impl cannot silently use structural `Hash`.
-        if let RealizedTy::Class(head, _) = &base
-            && let Some(cls_ptr) = as_class_ptr(*head)
-        {
-            let cls_ref = unsafe { cls_ptr.as_ref() };
-            if unsafe { bex2_abi::lookup_class_eq(cls_ref) }.is_some()
-                && unsafe { bex2_abi::lookup_class_hash(cls_ref) }.is_none()
-            {
-                return false;
-            }
-        }
-        active.push(base.clone());
-        let eligible = match &base {
-            RealizedTy::Int
-            | RealizedTy::Bigint
-            | RealizedTy::Float
-            | RealizedTy::Bool
-            | RealizedTy::String
-            | RealizedTy::Null
-            | RealizedTy::Uint8Array
-            | RealizedTy::Enum(_)
-            | RealizedTy::Never => true,
-            RealizedTy::List(elem) => self.hash_eligible(elem, hash_iface, active, stack),
-            RealizedTy::Map { key, value } => {
-                self.hash_eligible(key, hash_iface, active, stack)
-                    && self.hash_eligible(value, hash_iface, active, stack)
-            }
-            RealizedTy::Tuple(slots) => slots
-                .iter()
-                .all(|s| self.hash_eligible(s, hash_iface, active, stack)),
-            RealizedTy::Union(members) => members
-                .iter()
-                .all(|m| self.hash_eligible(m, hash_iface, active, stack)),
-            RealizedTy::Class(head, args) => as_class_ptr(*head).is_some_and(|cls_ptr| {
-                let cls = unsafe { cls_ptr.as_ref() };
-                !cls.kind().contains(ClassKind::RUST)
-                    && cls.fields().iter().all(|f| {
-                        f.ty.substitute(args, &self)
-                            .is_ok_and(|fty| self.hash_eligible(&fty, hash_iface, active, stack))
-                    })
-            }),
-            RealizedTy::TypeAlias(head) => as_type_alias_ref(*head).is_some_and(|alias| {
-                self.hash_eligible(&alias.definition, hash_iface, active, stack)
-            }),
-            _ => false,
-        };
-        active.pop();
-        eligible
     }
 
     fn tuple_compare_eligible(

@@ -210,7 +210,7 @@ impl Default for WellKnownTypes {
 pub(crate) struct OpsTypes {
     pub ordering_enum: Option<TypeDefId>,
     pub compare_iface: Option<TypeDefId>,
-    pub hash_iface: Option<TypeDefId>,
+    pub equals_iface: Option<TypeDefId>,
     pub hasher_iface: Option<TypeDefId>,
     pub default_hasher_class: Option<TypeDefId>,
     pub default_hasher_new: Option<FuncId>,
@@ -1089,8 +1089,8 @@ fn structural_interface_kind(
 ) -> Option<StructuralInterface> {
     let (pkg_idx, td) = program.type_def(iface_id);
     if let LocalTypeDecl::Interface(decl) = &td.decl {
-        if let Some((kind, _)) = decl.structural_default {
-            return Some(kind);
+        if let Some((kind, _)) = &decl.structural_default {
+            return Some(*kind);
         }
         if matches!(
             program.package(*pkg_idx).kind,
@@ -1100,7 +1100,6 @@ fn structural_interface_kind(
                 "FromJson" => Some(StructuralInterface::FromJson),
                 "ToJson" => Some(StructuralInterface::ToJson),
                 "Equals" => Some(StructuralInterface::Equals),
-                "Hash" => Some(StructuralInterface::Hash),
                 "ToString" => Some(StructuralInterface::ToString),
                 _ => None,
             };
@@ -1237,7 +1236,7 @@ fn discover_ops_types(program: &LinkedMirProgram, well_known: &WellKnownTypes) -
             let ns: Vec<&str> = td.namespace.iter().map(baml_base::Name::as_str).collect();
             match (ns.as_slice(), td.name.as_str()) {
                 (["ops"], "Compare") => found.compare_iface = Some(tid),
-                ([], "Hash") => found.hash_iface = Some(tid),
+                (["ops"], "Equals") => found.equals_iface = Some(tid),
                 (["hash"], "Hasher") => found.hasher_iface = Some(tid),
                 (["ops"], "Add") => found.binary_op_ifaces[0] = Some(tid),
                 (["ops"], "Subtract") => found.binary_op_ifaces[1] = Some(tid),
@@ -1898,8 +1897,11 @@ impl<'a> ReachState<'a> {
         };
         if let Some(m) = iface.methods.iter().find(|m| m.name.as_str() == method) {
             let def_fn = m.default.or_else(|| {
-                iface.structural_default.and_then(|(kind, fid)| {
-                    (m.name.as_str() == kind.primary_method()).then_some(fid)
+                iface.structural_default.as_ref().and_then(|(_, methods)| {
+                    methods
+                        .iter()
+                        .find(|(n, _)| n == &m.name)
+                        .map(|(_, fid)| *fid)
                 })
             });
             if let Some(fid) = def_fn {
@@ -1949,7 +1951,7 @@ impl<'a> ReachState<'a> {
         }
 
         // Scan `program.impl_rules` for structural hooks targeting `tid` (`FromJson`, `ToJson`, `Equals`, `ToString`).
-        let mut discovered = Vec::new();
+        let mut discovered: Vec<(StructuralInterface, &str, FuncId)> = Vec::new();
         for (_, rule) in &self.program.impl_rules {
             let matches_tid = matches!(
                 &rule.for_ty_pattern,
@@ -1961,15 +1963,18 @@ impl<'a> ReachState<'a> {
             let Some(kind) = structural_interface_kind(self.program, rule.interface) else {
                 continue;
             };
-            let primary = kind.primary_method();
-            if let Some(&(_, fid)) = rule.methods.iter().find(|(n, _)| n.as_str() == primary) {
-                discovered.push((kind, fid));
+            for &(method_name, _) in kind.native_methods() {
+                if let Some(&(_, fid)) =
+                    rule.methods.iter().find(|(n, _)| n.as_str() == method_name)
+                {
+                    discovered.push((kind, method_name, fid));
+                }
             }
         }
 
-        for (kind, fid) in discovered {
-            match kind {
-                StructuralInterface::FromJson => {
+        for (kind, method_name, fid) in discovered {
+            match (kind, method_name) {
+                (StructuralInterface::FromJson, _) => {
                     // Never register compiler-synthesized structural default
                     // `FromJson` impls in `CLASS_HOOK_FROM_JSON`: `json.rs`'s
                     // `decode_class` already decodes fields structurally with
@@ -1979,19 +1984,15 @@ impl<'a> ReachState<'a> {
                         self.enqueue_func(fid);
                     }
                 }
-                StructuralInterface::ToJson => {
+                (StructuralInterface::ToJson, _) => {
                     hooks.to_json = Some(fid);
                     self.enqueue_func(fid);
                 }
-                StructuralInterface::Equals => {
+                (StructuralInterface::Equals, "eq") => {
                     hooks.eq = Some(fid);
                     self.enqueue_func(fid);
                 }
-                StructuralInterface::ToString => {
-                    hooks.to_string = Some(fid);
-                    self.enqueue_func(fid);
-                }
-                StructuralInterface::Hash => {
+                (StructuralInterface::Equals, "hash") => {
                     hooks.hash = Some(fid);
                     self.enqueue_func(fid);
                     if let Some(htid) = self.ops_types.default_hasher_class {
@@ -2008,7 +2009,11 @@ impl<'a> ReachState<'a> {
                         self.record_virtual_call(itid, "finish");
                     }
                 }
-                StructuralInterface::Compare => {}
+                (StructuralInterface::ToString, _) => {
+                    hooks.to_string = Some(fid);
+                    self.enqueue_func(fid);
+                }
+                (StructuralInterface::Compare | StructuralInterface::Equals, _) => {}
             }
         }
 
@@ -2417,7 +2422,7 @@ impl<'a> ReachState<'a> {
                         self.record_virtual_call(tid, "write");
                         self.record_virtual_call(tid, "finish");
                     }
-                    if let Some(tid) = self.ops_types.hash_iface {
+                    if let Some(tid) = self.ops_types.equals_iface {
                         self.record_virtual_call(tid, "hash");
                     }
                     if let Some(tid) = self.ops_types.default_hasher_class {
@@ -2795,9 +2800,9 @@ impl<'a> ReachState<'a> {
                 .ops_types
                 .compare_iface
                 .filter(|t| self.seen_types.contains(t)),
-            hash_iface: self
+            equals_iface: self
                 .ops_types
-                .hash_iface
+                .equals_iface
                 .filter(|t| self.seen_types.contains(t)),
             hasher_iface: self
                 .ops_types

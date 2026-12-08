@@ -281,13 +281,23 @@ pub fn emit_linked_program(
                         .default
                         .and_then(|fid| func_obj_map[fid.as_usize()]);
                 }
-                if let Some((kind, fid)) = iface.structural_default {
-                    let fn_obj = func_obj_map[fid.as_usize()]
-                        .expect("structural default native implementation was compiled");
+                if let Some((kind, methods)) = &iface.structural_default {
+                    let emitted_methods: Vec<(baml_type::Name, ObjectIndex)> = methods
+                        .iter()
+                        .map(|(m, fid)| {
+                            let fn_obj = func_obj_map[fid.as_usize()]
+                                .expect("structural default native implementation was compiled");
+                            (m.clone(), fn_obj)
+                        })
+                        .collect();
+                    let method_ptrs = emitted_methods
+                        .iter()
+                        .map(|(m, _)| (m.clone(), HeapPtr::null()))
+                        .collect();
                     iface_obj.structural_default = Some(StructuralDefault {
-                        kind,
-                        function: fn_obj,
-                        function_ptr: HeapPtr::null(),
+                        kind: *kind,
+                        methods: emitted_methods,
+                        method_ptrs,
                     });
                 }
             }

@@ -873,7 +873,7 @@ class Array<T> {
 /// When `V` is nullable, a `null` returned by `get`, `set` or `delete` is
 /// ambiguous between "no such key" and "the key's value is `null`". `has` is
 /// the way to tell the two apart.
-class Map<K extends root.Hash & root.ops.Equals, V> {
+class Map<K, V> {
     /// Returns the number of entries. `O(1)`.
     //baml:trust_me_bro
     function length(self) -> int throws never {

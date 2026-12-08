@@ -13555,28 +13555,6 @@ impl<'db> InferenceContext<'db> {
                 DiagnosticLocation, DiagnosticSeverity, TirDiagnostic, TirTypeError,
             };
             let mut diags: Vec<TirDiagnostic<'db>> = Vec::new();
-            if let Some(body) = body {
-                for (expr, node) in body.exprs.iter() {
-                    if !matches!(node, Expr::Map { .. }) {
-                        continue;
-                    }
-                    let Some(ty) = result.type_of_expr.get(&expr) else {
-                        continue;
-                    };
-                    let InferTy::Map { key, .. } = ty.kind() else {
-                        continue;
-                    };
-                    let key = self.plain_finalized(key);
-                    if !crate::interfaces::map_key_is_hashable(self.db, &self.facts, &key) {
-                        diags.push(TirDiagnostic {
-                            error: TirTypeError::InvalidMapKeyType { key },
-                            severity: crate::diagnostics::DiagnosticSeverity::Error,
-                            primary: DiagnosticLocation::Expr(expr),
-                            related: Vec::new(),
-                        });
-                    }
-                }
-            }
             for (location, error) in unresolved_infer_diagnostics {
                 diags.push(TirDiagnostic {
                     error,

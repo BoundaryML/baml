@@ -962,12 +962,23 @@ fn p0_7_and_p0_8_static_string_hash_and_unhashable_key_rejected() {
         unsafe { hash_value(&mut w, km2).expect("map is hashable") }
     );
 
-    // RustInstance (without custom Hash) remains unhashable and is rejected as a map key.
+    // RustInstance (without custom Equals.hash) gets a GC-stable lazy identity hash and works as a map key.
     let rust_inst =
         unsafe { alloc_test_rust_inst(&mut w, Some(m.rust_box_class), ptr::null_mut(), None) };
     let r_rust = w.push_root(rust_inst);
+    let rust_inst2 =
+        unsafe { alloc_test_rust_inst(&mut w, Some(m.rust_box_class), ptr::null_mut(), None) };
+    let r_rust2 = w.push_root(rust_inst2);
     let rust_val = w.get_root(r_rust);
-    assert!(unsafe { hash_value(&mut w, rust_val) }.is_err());
+    let rust_val2 = w.get_root(r_rust2);
+    let h_rust = unsafe { hash_value(&mut w, rust_val) }.expect("RustInstance is hashable");
+    let h_rust_again =
+        unsafe { hash_value(&mut w, rust_val) }.expect("RustInstance hash is stable");
+    let h_rust2 =
+        unsafe { hash_value(&mut w, rust_val2) }.expect("second RustInstance is hashable");
+    assert_eq!(h_rust, h_rust_again);
+    assert_ne!(h_rust, 0);
+    assert_ne!(h_rust, h_rust2);
 
     let map = w.alloc_map_val(0, thin_type(m.ty_unknown), thin_type(m.ty_int));
     let r_map = w.push_root(map);
@@ -983,8 +994,17 @@ fn p0_7_and_p0_8_static_string_hash_and_unhashable_key_rejected() {
     );
     let cur_map = w.get_root(r_map);
     let cur_rust = w.get_root(r_rust);
-    unsafe { map_set(&mut w, cur_map, cur_rust, Value::int(1)) };
-    assert!(w.take_exception().is_some());
+    unsafe { map_set(&mut w, cur_map, cur_rust, Value::int(77)) };
+    assert!(w.take_exception().is_none());
+    let cur_map = w.get_root(r_map);
+    let cur_rust = w.get_root(r_rust);
+    assert_eq!(
+        unsafe { map_get_or_null(&mut w, cur_map, cur_rust) }.as_int(),
+        Some(77)
+    );
+    let cur_map = w.get_root(r_map);
+    let cur_rust2 = w.get_root(r_rust2);
+    assert!(unsafe { map_get_or_null(&mut w, cur_map, cur_rust2) }.is_null());
 }
 
 #[test]

@@ -1304,15 +1304,22 @@ impl<'db> ModuleInterner<'db> {
         }
 
         let structural_default = structural_interface(db, head).map(|kind| {
-            let native = baml_compiler2_hir_ty::callable::lang_function(
-                db,
-                baml_base::LangPackage::Baml,
-                &[],
-                kind.native_function(),
-            )
-            .expect("a structural interface has its native implementation");
-            let func_id = self.intern_func(native);
-            (kind, func_id)
+            let methods = kind
+                .native_methods()
+                .iter()
+                .map(|&(method_name, native_name)| {
+                    let native = baml_compiler2_hir_ty::callable::lang_function(
+                        db,
+                        baml_base::LangPackage::Baml,
+                        &[],
+                        native_name,
+                    )
+                    .expect("a structural interface has its native implementation");
+                    let func_id = self.intern_func(native);
+                    (Name::new(method_name), func_id)
+                })
+                .collect();
+            (kind, methods)
         });
 
         let args = args_decl
