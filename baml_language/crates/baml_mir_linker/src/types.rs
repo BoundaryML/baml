@@ -5,7 +5,7 @@ use std::ops::Range;
 use baml_base::{LangPackage, Name};
 use baml_bcu::{
     BcuFileId, BcuMeta, BcuModule, BcuValidationError, FuncId, GlobalId, LocalFunc, LocalGlobal,
-    LocalTypeDef, TypeDefId, mir::ImplRule,
+    LocalTypeDef, TypeDefId, WellKnownType, mir::ImplRule,
 };
 use baml_type::wire::Digest;
 
@@ -107,6 +107,9 @@ pub struct LinkedMirProgram {
     pub globals: Vec<(PackageIdx, LocalGlobal)>,
     pub funcs: Vec<(PackageIdx, LocalFunc)>,
     pub impl_rules: Vec<(PackageIdx, ImplRule)>,
+    /// Relocated global [`TypeDefId`]s for well-known `baml.*` builtin types
+    /// carried from `BcuModule::well_known_types`.
+    pub well_known_types: Vec<(WellKnownType, TypeDefId)>,
 }
 
 impl LinkedMirProgram {

@@ -22,13 +22,13 @@ use baml_type::RealizedTy;
 use bex2_abi::{
     CLASS_HOOK_CLEANUP, CLASS_HOOK_FROM_JSON, CLASS_HOOK_TO_JSON, CLASS_HOOK_TO_STRING,
     EXPORT_TABLE_VERSION, ExportTable, ExportedFunc, ExportedParam, OSWorker, PACK_MODE_SINGLE,
-    PACK_MODE_SUBCOMMANDS, PackDispatch, PackTarget, Runtime, StaticClassDesc, StaticEnumDesc,
-    StaticEnumVariantDesc, StaticFieldDesc, StaticFuncDesc, StaticImplRuleDesc,
+    PACK_MODE_SUBCOMMANDS, PackDispatch, PackTarget, RtPanic, Runtime, StaticClassDesc,
+    StaticEnumDesc, StaticEnumVariantDesc, StaticFieldDesc, StaticFuncDesc, StaticImplRuleDesc,
     StaticInterfaceDesc, StaticLangPackage, StaticPackageDesc, StaticPackageKind,
-    StaticProgramMetadata, StaticRuntimeTables, StaticTypeDesc, TAG_OBJ_GENERIC, TAG_OBJ_STRING,
-    array_storage_data_ptr, closure_captures_ptr, enum_variant_to_value, instance_slots_ptr,
-    rust_instance_to_value, value_as_raw_ptr, value_from_parts, value_layout, value_raw_payload,
-    value_to_parts,
+    StaticProgramMetadata, StaticRuntimeTables, StaticTypeDesc, StaticWellKnown, TAG_OBJ_GENERIC,
+    TAG_OBJ_STRING, WellKnownClass, array_storage_data_ptr, closure_captures_ptr,
+    enum_variant_to_value, instance_slots_ptr, rust_instance_to_value, value_as_raw_ptr,
+    value_from_parts, value_layout, value_raw_payload, value_to_parts,
 };
 use bex2_heap::{EXTERNAL_BYTES_GC_THRESHOLD, STACK_MAP_VALUE, StackMaps, object_byte_size};
 use bex2_heap_types::{
@@ -42,10 +42,7 @@ use bex2_runtime::{
         alloc_string_slice, baml_rt_collect, baml_rt_safepoint_or_overflow, baml_rt_safepoint_poll,
     },
     cli_entry::run_packed_cli,
-    json::{
-        baml_rt_json_parse, baml_rt_json_stringify, baml_rt_register_json_error_classes,
-        parse_json_value, stringify_json_value,
-    },
+    json::{baml_rt_json_parse, baml_rt_json_stringify, parse_json_value, stringify_json_value},
     native_abi::{
         baml_native_rt_alloc_instance_by_class, baml_native_rt_alloc_rust_class_by_class,
         baml_rt_init_static_metadata,
@@ -499,6 +496,7 @@ fn meta() -> &'static TestMeta {
                 },
             ],
             strings: vec!["hello-static-rodata-string-longer-than-29-bytes".to_owned()],
+            well_known: StaticWellKnown::default(),
         };
 
         let bytes = borsh::to_vec(&program).expect("borsh serialize StaticProgramMetadata");
@@ -1342,7 +1340,7 @@ unsafe extern "C" fn throwing_to_string(
 ) {
     let w = unsafe { &mut *worker_raw.cast::<OSWorker>() };
     w.collect(0);
-    w.throw_message("secondary to_string failure");
+    w.throw_panic(RtPanic::UserPanic("secondary to_string failure"));
     unsafe { *out = Value::NULL };
 }
 
@@ -1355,7 +1353,7 @@ unsafe extern "C" fn throwing_from_json(
     let m = meta();
     let w = unsafe { &mut *worker_raw.cast::<OSWorker>() };
     let bad_exc = unsafe { w.alloc_instance_val(m.throwing_err_class) };
-    w.set_exception(bad_exc);
+    w.raise_exception(bad_exc);
     unsafe { *out = Value::NULL };
 }
 
@@ -2040,15 +2038,37 @@ fn geometric_semi_space_sizing_reuses_spare_and_shrinks_when_live_drops() {
 #[test]
 fn safepoint_or_overflow_throws_stack_overflow_panic_when_limit_exceeded() {
     let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 16 * 1024);
+    // Pre-allocate the `(StackOverflow, Context)` pair (mirroring `install_well_known`)
+    // and force a GC before triggering overflow to prove STW forwarding keeps it live.
+    let (pre_exc, pre_ctx) =
+        w.build_panic_with_cause(RtPanic::StackOverflow("stack overflow"), Value::NULL);
+    w.runtime().install_stack_overflow_pair(pre_exc, pre_ctx);
+    w.collect(0);
+
     // Simulate a task stack limit above current SP (non-poisoned positive limit).
     let fake_high_limit = (usize::MAX >> 1) as *mut u8;
     w.set_stack_limit(fake_high_limit);
     unsafe { baml_rt_safepoint_or_overflow(w.as_mut()) };
-    let (exc, _ctx) = w
+    let (exc, ctx) = w
         .take_exception()
         .expect("expected StackOverflow panic exception");
-    let text = unsafe { read_str(exc) }.unwrap_or("");
-    assert!(text.contains("StackOverflow"), "got: {text}");
+    assert!(exc.is_panic(), "StackOverflow must carry IS_PANIC");
+    assert_eq!(unsafe { value_layout(exc) }, Some(ObjectLayout::Instance));
+    assert!(!ctx.is_null(), "StackOverflow must attach non-null Context");
+    assert_eq!(unsafe { value_layout(ctx) }, Some(ObjectLayout::Instance));
+    let so_cls = w
+        .runtime()
+        .well_known_class(WellKnownClass::StackOverflow)
+        .expect("StackOverflow class installed");
+    let inst_thin = unsafe {
+        ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(value_as_raw_ptr(exc).cast()))
+    };
+    assert_eq!(unsafe { *inst_thin.as_ref().class() }, so_cls);
+    let text = unsafe { format_value_to_string(w.as_mut(), exc) }.unwrap_or_default();
+    assert!(
+        text.contains("StackOverflow") && text.contains("stack overflow"),
+        "got: {text}"
+    );
 }
 
 // ============================================================================
@@ -2566,14 +2586,14 @@ fn bytes_to_string_lossy_decodes_utf8_and_replaces_invalid() {
 fn json_typed_errors_throw_registered_parse_decode_and_serialization_classes() {
     let m = meta();
     let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 32 * 1024);
-    unsafe {
-        baml_rt_register_json_error_classes(
-            w.as_mut(),
-            Some(m.parse_err_class),
-            Some(m.decode_err_class),
-            Some(m.ser_err_class),
-        );
-    }
+    w.runtime()
+        .set_well_known_class(WellKnownClass::JsonParseError, Some(m.parse_err_class));
+    w.runtime()
+        .set_well_known_class(WellKnownClass::JsonDecodeError, Some(m.decode_err_class));
+    w.runtime().set_well_known_class(
+        WellKnownClass::JsonSerializationError,
+        Some(m.ser_err_class),
+    );
 
     // 1. Syntax error -> ParseError { message }
     let bad_json = w.alloc_string_val("{bad");
@@ -3021,6 +3041,143 @@ fn layer1_hardening_bytes_cow_vtable_deep_copy_and_cleanup_begin() {
             .contains(ObjectHeaderFlags::CLEANED_UP)
     );
     assert_eq!(unsafe { baml_rt_cleanup_begin(ih, ip) }, 0);
+
+    w.pop_roots_to(0);
+    w.collect(0);
+}
+
+#[test]
+fn typed_traps_error_context_cause_chaining_and_to_string_under_gc() {
+    use bex2_abi::RtTrap;
+    use bex2_runtime::ops::{
+        baml_rt_error_context_to_string, baml_rt_preserve_error_context, baml_rt_rethrow,
+        baml_rt_stack_trace_to_string, baml_rt_throw, baml_rt_trap,
+    };
+
+    let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 32 * 1024);
+
+    // 1. `baml_rt_trap` produces typed panic instances with exact field payloads + non-null Context.
+    unsafe { baml_rt_trap(w.as_mut(), RtTrap::DivisionByZero as u8, 42, 0) };
+    let (dbz_exc, dbz_ctx) = w.take_exception().expect("DivisionByZero trap must throw");
+    assert!(dbz_exc.is_panic());
+    assert!(!dbz_ctx.is_null());
+    let dbz_raw = value_as_raw_ptr(dbz_exc);
+    assert_eq!(
+        unsafe { (*instance_slots_ptr(dbz_raw).add(0)).get_relaxed() }.as_int(),
+        Some(42)
+    );
+    let dbz_ctx_raw = value_as_raw_ptr(dbz_ctx);
+    // Context slots: 0 = error, 1 = stack_trace, 2 = cause
+    assert_eq!(
+        value_to_parts(unsafe { (*instance_slots_ptr(dbz_ctx_raw).add(0)).get_relaxed() }),
+        value_to_parts(dbz_exc)
+    );
+    assert!(unsafe { (*instance_slots_ptr(dbz_ctx_raw).add(2)).get_relaxed() }.is_null());
+
+    unsafe { baml_rt_trap(w.as_mut(), RtTrap::IndexOutOfBounds as u8, -2, 3) };
+    let (oob_exc, oob_ctx) = w
+        .take_exception()
+        .expect("IndexOutOfBounds trap must throw");
+    assert!(oob_exc.is_panic());
+    assert!(!oob_ctx.is_null());
+    let oob_raw = value_as_raw_ptr(oob_exc);
+    assert_eq!(
+        unsafe { (*instance_slots_ptr(oob_raw).add(0)).get_relaxed() }.as_int(),
+        Some(-2)
+    );
+    assert_eq!(
+        unsafe { (*instance_slots_ptr(oob_raw).add(1)).get_relaxed() }.as_int(),
+        Some(3)
+    );
+
+    unsafe { baml_rt_trap(w.as_mut(), RtTrap::NegativeBitShift as u8, -5, 0) };
+    let (nbs_exc, nbs_ctx) = w
+        .take_exception()
+        .expect("NegativeBitShift trap must throw");
+    assert!(nbs_exc.is_panic());
+    assert!(!nbs_ctx.is_null());
+
+    // 2. Throw inside a catch handler chains `ctx.cause = handling_ctx`, surviving STW GC.
+    let e1 = w.alloc_string_val("first error");
+    let (e1h, e1p) = value_to_parts(e1);
+    unsafe { baml_rt_throw(w.as_mut(), e1h, e1p) };
+    let (exc1, ctx1) = w.take_exception().expect("first throw");
+    assert!(!exc1.is_panic());
+    assert!(!ctx1.is_null());
+    let r_ctx1 = w.push_root(ctx1);
+    w.ext.handling_ctx = w.get_root(r_ctx1);
+    w.collect(0);
+
+    let e2 = w.alloc_string_val("second error");
+    let (e2h, e2p) = value_to_parts(e2);
+    unsafe { baml_rt_throw(w.as_mut(), e2h, e2p) };
+    let (exc2, ctx2) = w.take_exception().expect("second throw");
+    let r_exc2 = w.push_root(exc2);
+    let r_ctx2 = w.push_root(ctx2);
+    w.collect(0);
+
+    let ctx2_cur = w.get_root(r_ctx2);
+    let ctx1_cur = w.get_root(r_ctx1);
+    let ctx2_cause =
+        unsafe { (*instance_slots_ptr(value_as_raw_ptr(ctx2_cur)).add(2)).get_relaxed() };
+    assert_eq!(
+        value_to_parts(ctx2_cause),
+        value_to_parts(ctx1_cur),
+        "throw inside catch must chain previous handling_ctx as cause"
+    );
+
+    // 3. `baml_rt_preserve_error_context(src, dst)` while handling `ctx2` retargets `ctx2`'s
+    //    `stack_trace` and `cause` onto `dst` (surviving GC) instead of chaining `ctx2` as cause.
+    w.ext.handling_ctx = w.get_root(r_ctx2);
+    let wrapped = w.alloc_string_val("wrapped unknown");
+    let r_wrapped = w.push_root(wrapped);
+    let (eh, ep) = value_to_parts(w.get_root(r_exc2));
+    let (wh, wp) = value_to_parts(w.get_root(r_wrapped));
+    unsafe { baml_rt_preserve_error_context(w.as_mut(), eh, ep, wh, wp) };
+    w.collect(0);
+    let (wh2, wp2) = value_to_parts(w.get_root(r_wrapped));
+    unsafe { baml_rt_throw(w.as_mut(), wh2, wp2) };
+    let (_wexc, wctx) = w.take_exception().expect("wrapped throw");
+    let wctx_raw = value_as_raw_ptr(wctx);
+    assert_eq!(
+        value_to_parts(unsafe { (*instance_slots_ptr(wctx_raw).add(0)).get_relaxed() }),
+        value_to_parts(w.get_root(r_wrapped)),
+        "preserved context must point error at wrapped target"
+    );
+    assert_eq!(
+        value_to_parts(unsafe { (*instance_slots_ptr(wctx_raw).add(2)).get_relaxed() }),
+        value_to_parts(w.get_root(r_ctx1)),
+        "preserved context must keep original cause (ctx1), not chain ctx2"
+    );
+    w.ext.handling_ctx = Value::NULL;
+
+    // 4. `baml_rt_rethrow` preserves an existing context verbatim.
+    let (wh3, wp3) = value_to_parts(w.get_root(r_wrapped));
+    let (ch3, cp3) = value_to_parts(w.get_root(r_ctx1));
+    unsafe { baml_rt_rethrow(w.as_mut(), wh3, wp3, ch3, cp3) };
+    let (_rexc, rctx) = w.take_exception().expect("rethrow");
+    assert_eq!(value_to_parts(rctx), value_to_parts(w.get_root(r_ctx1)));
+
+    // 5. `StackTrace._to_string_impl` and `ErrorContext._to_string_impl` format cleanly.
+    let trace_val =
+        unsafe { (*instance_slots_ptr(value_as_raw_ptr(w.get_root(r_ctx2))).add(1)).get_relaxed() };
+    let (th, tp) = value_to_parts(trace_val);
+    let mut trace_str = Value::NULL;
+    unsafe { baml_rt_stack_trace_to_string(w.as_mut(), th, tp, &raw mut trace_str) };
+    assert!(!w.has_exception());
+    assert_eq!(unsafe { read_str(trace_str) }, Some(""));
+
+    let (c2h, c2p) = value_to_parts(w.get_root(r_ctx2));
+    let mut ctx_str = Value::NULL;
+    unsafe { baml_rt_error_context_to_string(w.as_mut(), c2h, c2p, &raw mut ctx_str) };
+    assert!(!w.has_exception());
+    let rendered = unsafe { read_str(ctx_str) }.expect("Context.to_string() returns string");
+    assert!(
+        rendered.contains("first error")
+            && rendered.contains("During handling of the above error, another error occurred:")
+            && rendered.contains("second error"),
+        "unexpected Context.to_string() output: {rendered:?}"
+    );
 
     w.pop_roots_to(0);
     w.collect(0);

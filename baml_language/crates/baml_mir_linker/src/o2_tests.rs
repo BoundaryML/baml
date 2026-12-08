@@ -48,6 +48,7 @@ fn empty_module(meta: &BcuMeta) -> BcuModule {
         global_init_order: Vec::new(),
         init_func: None,
         test_init: None,
+        well_known_types: Vec::new(),
     }
 }
 

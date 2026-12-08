@@ -2343,6 +2343,7 @@ mod tests {
             global_init_order: vec![(global_init_fn, answer_global)],
             init_func: Some(pkg_init_fn),
             test_init: Some(test_init_fn),
+            well_known_types: Vec::new(),
         }
     }
 
@@ -2699,6 +2700,7 @@ mod tests {
             global_init_order: Vec::new(),
             init_func: None,
             test_init: None,
+            well_known_types: Vec::new(),
         };
 
         module.type_defs.push_local(LocalTypeDef {

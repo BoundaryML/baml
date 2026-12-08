@@ -201,7 +201,10 @@ pub const MAGIC: &[u8; 8] = b"BAMLART\0";
 /// Version 45: `baml.io.println`, `baml.io.eprintln`, and `baml.fs.write` are
 /// implemented in pure BAML instead of IO `rust function`, removing those
 /// variants from the generated `SysOp` enum and shifting later tags.
-pub const FORMAT_VERSION: u32 = 45;
+/// Version 46: `BcuModule` carries `well_known_types: Vec<(WellKnownType, TypeDefId)>`
+/// populated from `baml_builtins2` so native/linker consumers identify stdlib
+/// panic, error, JSON, and ordering types by BCU identity rather than names.
+pub const FORMAT_VERSION: u32 = 46;
 
 /// Git commit this crate was built from (`BAML_GIT_SHA`, else the checkout's
 /// HEAD), or empty when neither was available.

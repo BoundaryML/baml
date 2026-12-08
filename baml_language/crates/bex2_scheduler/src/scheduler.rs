@@ -6,7 +6,7 @@ use std::{
     cmp::Reverse,
     collections::{BinaryHeap, VecDeque},
     ffi::c_void,
-    ptr::{self, NonNull},
+    ptr,
     sync::{
         Arc, Condvar, Mutex, OnceLock, RwLock,
         atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering, fence},
@@ -18,14 +18,14 @@ use std::{
 #[cfg(not(target_arch = "aarch64"))]
 use bex2_abi::OSWorkerHeader;
 use bex2_abi::{
-    FUTURE_PENDING, OSWorker, ProgramInitFn, Runtime, TrampolineFn, array_storage_data_ptr,
-    instance_slots_ptr, value_as_raw_ptr, value_layout,
+    FUTURE_PENDING, OSWorker, ProgramInitFn, RtPanic, Runtime, TrampolineFn, WellKnownClass,
+    array_storage_data_ptr, instance_slots_ptr, value_as_raw_ptr, value_layout,
 };
-use bex2_heap::{OnGcCompleteHook, RootVisitor, read_string_str};
+use bex2_heap::{OnGcCompleteHook, RootVisitor};
 use bex2_heap_types::{
     ArrayObject, BigIntObject, BoundMethodObject, ClosureObject, FUTURE_CANCELLED, FUTURE_ERROR,
     FUTURE_READY, FutureObject, InstanceObject, ObjectLayout, RawFunctionObject,
-    RealizedFunctionObject, RustInstanceObject, ThinPtr, Value,
+    RealizedFunctionObject, RustInstanceObject, Value,
 };
 
 #[cfg(not(target_arch = "aarch64"))]
@@ -425,7 +425,7 @@ impl Scheduler {
         unsafe { self.tasks.free(root_task) };
 
         if has_exc != 0 {
-            worker.set_exception_with_context(thrown_val, thrown_ctx);
+            worker.rethrow_exception(thrown_val, thrown_ctx);
             Value::NULL
         } else {
             result
@@ -506,7 +506,7 @@ impl Scheduler {
                 self.tasks.free(root_task);
             }
             if has_exc != 0 {
-                worker.set_exception_with_context(thrown_val, thrown_ctx);
+                worker.rethrow_exception(thrown_val, thrown_ctx);
             }
         }
         #[cfg(not(target_arch = "aarch64"))]
@@ -1022,9 +1022,15 @@ impl Scheduler {
             worker.ext.thrown_value = t.thrown_value;
             worker.ext.thrown_context = t.thrown_context;
             worker.ext.has_exception = t.has_exception;
+            worker.ext.handling_ctx = t.handling_ctx;
+            worker.ext.transfer_target = t.transfer_target;
+            worker.ext.transfer_ctx = t.transfer_ctx;
             t.thrown_value = Value::NULL;
             t.thrown_context = Value::NULL;
             t.has_exception = 0;
+            t.handling_ctx = Value::NULL;
+            t.transfer_target = Value::NULL;
+            t.transfer_ctx = Value::NULL;
             worker.set_task_stack_limit(t.stack_limit);
 
             // 5. Switch from `worker.scheduler_sp` to `task.sp` and run compiled BAML code!
@@ -1038,9 +1044,15 @@ impl Scheduler {
             t.thrown_value = worker.ext.thrown_value;
             t.thrown_context = worker.ext.thrown_context;
             t.has_exception = worker.ext.has_exception;
+            t.handling_ctx = worker.ext.handling_ctx;
+            t.transfer_target = worker.ext.transfer_target;
+            t.transfer_ctx = worker.ext.transfer_ctx;
             worker.ext.thrown_value = Value::NULL;
             worker.ext.thrown_context = Value::NULL;
             worker.ext.has_exception = 0;
+            worker.ext.handling_ctx = Value::NULL;
+            worker.ext.transfer_target = Value::NULL;
+            worker.ext.transfer_ctx = Value::NULL;
             worker.ext.current_task = ptr::null_mut();
             t.current_worker = ptr::null_mut();
             worker.set_task_stack_limit(ptr::null_mut());
@@ -1101,8 +1113,10 @@ impl Scheduler {
                 true
             }
             other => {
-                let msg =
-                    worker.alloc_string_val(&format!("spawn body is not callable ({other:?})"));
+                let (exc, ctx) = worker.build_panic_with_cause(
+                    RtPanic::UserPanic(&format!("spawn body is not callable ({other:?})")),
+                    Value::NULL,
+                );
                 let t = unsafe { &mut *task };
                 if let Some(fut) = value_as_future(t.future) {
                     unsafe {
@@ -1110,8 +1124,8 @@ impl Scheduler {
                             &self.runtime.heap,
                             fut,
                             FUTURE_ERROR,
-                            msg,
-                            Value::NULL,
+                            exc,
+                            ctx,
                             &self.waiters,
                             |w, g| {
                                 self.wake_task(w, g);
@@ -1126,7 +1140,8 @@ impl Scheduler {
     }
 
     fn cancel_unstarted_task(&self, worker: &mut OSWorker, task: *mut BexTask) {
-        let exc = self.alloc_cancelled_exception(worker);
+        let (exc, ctx) =
+            worker.build_panic_with_cause(RtPanic::Cancelled("task cancelled"), Value::NULL);
         let t = unsafe { &mut *task };
         if let Some(fut) = value_as_future(t.future) {
             unsafe {
@@ -1135,7 +1150,7 @@ impl Scheduler {
                     fut,
                     FUTURE_CANCELLED,
                     exc,
-                    Value::NULL,
+                    ctx,
                     &self.waiters,
                     |w, g| self.wake_task(w, g),
                 );
@@ -1229,7 +1244,7 @@ impl Scheduler {
                     }
                     if !shielded && t.is_cancelled() {
                         t.park_val0 = Value::NULL;
-                        self.set_task_cancelled_exception(worker, task);
+                        Self::set_task_cancelled_exception(worker, task);
                         return WaitResolution::Resume;
                     }
                     // Spurious wakeup while still pending: re-park on `fut`.
@@ -1262,7 +1277,7 @@ impl Scheduler {
                     }
                     unsafe { AwaitAnyGroup::release(group) };
                     t.park_val0 = Value::NULL;
-                    self.set_task_cancelled_exception(worker, task);
+                    Self::set_task_cancelled_exception(worker, task);
                     return WaitResolution::Resume;
                 }
                 // Spurious wakeup while still waiting: keep existing nodes/group and re-park!
@@ -1288,7 +1303,7 @@ impl Scheduler {
             } => {
                 if !shielded && t.is_cancelled() {
                     t.park_val0 = Value::NULL;
-                    self.set_task_cancelled_exception(worker, task);
+                    Self::set_task_cancelled_exception(worker, task);
                     return WaitResolution::Resume;
                 }
                 let now = monotonic_now_ns();
@@ -1317,7 +1332,7 @@ impl Scheduler {
             }
             ActiveWait::IoWait { shielded } => {
                 if !shielded && t.is_cancelled() {
-                    self.set_task_cancelled_exception(worker, task);
+                    Self::set_task_cancelled_exception(worker, task);
                     return WaitResolution::Resume;
                 }
                 if t.io_notified.load(Ordering::SeqCst) {
@@ -1348,7 +1363,7 @@ impl Scheduler {
                         self.wake_task(w, g);
                     }
                     t.park_val0 = Value::NULL;
-                    self.set_task_cancelled_exception(worker, task);
+                    Self::set_task_cancelled_exception(worker, task);
                     return WaitResolution::Resume;
                 }
                 t.set_state(TASK_PARKING, Ordering::SeqCst);
@@ -1374,7 +1389,7 @@ impl Scheduler {
                 }
                 if !shielded && t.is_cancelled() {
                     t.park_val0 = Value::NULL;
-                    self.set_task_cancelled_exception(worker, task);
+                    Self::set_task_cancelled_exception(worker, task);
                     return WaitResolution::Resume;
                 }
                 let task_gen = t.generation(Ordering::Acquire);
@@ -1549,11 +1564,13 @@ impl Scheduler {
 
         let plan_val = t.park_val0;
         if unsafe { value_layout(plan_val) } != Some(ObjectLayout::Instance) {
-            let msg = worker.alloc_string_val("spawn: invalid Plan object");
+            let cause = t.handling_ctx;
+            let (exc, ctx) = worker
+                .build_panic_with_cause(RtPanic::UserPanic("spawn: invalid Plan object"), cause);
             let t = unsafe { &mut *parent };
             t.park_val0 = Value::NULL;
-            t.thrown_value = msg;
-            t.thrown_context = Value::NULL;
+            t.thrown_value = exc;
+            t.thrown_context = ctx;
             t.has_exception = 1;
             return StepNext::ContinueSameTask;
         }
@@ -1678,11 +1695,13 @@ impl Scheduler {
         let t = unsafe { &mut *task };
         let shielded = t.park_arg != 0 || t.shielded_depth > 0;
         let Some(fut) = value_as_future(t.park_val0) else {
+            let cause = t.handling_ctx;
             t.park_val0 = Value::NULL;
-            let msg = worker.alloc_string_val("await: expected Future value");
+            let (exc, ctx) = worker
+                .build_panic_with_cause(RtPanic::UserPanic("await: expected Future value"), cause);
             let t = unsafe { &mut *task };
-            t.thrown_value = msg;
-            t.thrown_context = Value::NULL;
+            t.thrown_value = exc;
+            t.thrown_context = ctx;
             t.has_exception = 1;
             return StepNext::ContinueSameTask;
         };
@@ -1696,7 +1715,7 @@ impl Scheduler {
 
         if !shielded && t.is_cancelled() {
             t.park_val0 = Value::NULL;
-            self.set_task_cancelled_exception(worker, task);
+            Self::set_task_cancelled_exception(worker, task);
             return StepNext::ContinueSameTask;
         }
 
@@ -1767,20 +1786,43 @@ impl Scheduler {
                 unsafe { t.set_switch_frame_result(val) };
             }
             FUTURE_ERROR => {
+                let (exc, live_ctx) = if ctx.is_null() {
+                    let cause = unsafe { (*task).handling_ctx };
+                    let mark = worker.root_mark();
+                    let r_val = worker.push_root(val);
+                    let built_ctx = worker.build_error_context(val, cause);
+                    let live_val = worker.get_root(r_val);
+                    worker.pop_roots_to(mark);
+                    (live_val, built_ctx)
+                } else {
+                    (val, ctx)
+                };
                 let t = unsafe { &mut *task };
-                t.thrown_value = val;
-                t.thrown_context = ctx;
+                t.thrown_value = exc;
+                t.thrown_context = live_ctx;
                 t.has_exception = 1;
                 unsafe { t.set_switch_frame_result(Value::NULL) };
             }
             FUTURE_CANCELLED => {
+                let cause = unsafe { (*task).handling_ctx };
                 let (exc, live_ctx) = if val.is_null() {
+                    if ctx.is_null() {
+                        worker.build_panic_with_cause(RtPanic::Cancelled("task cancelled"), cause)
+                    } else {
+                        let mark = worker.root_mark();
+                        let r_ctx = worker.push_root(ctx);
+                        let exc = self.alloc_cancelled_exception(worker);
+                        let live_ctx = worker.get_root(r_ctx);
+                        worker.pop_roots_to(mark);
+                        (exc, live_ctx)
+                    }
+                } else if ctx.is_null() {
                     let mark = worker.root_mark();
-                    let r_ctx = worker.push_root(ctx);
-                    let exc = self.alloc_cancelled_exception(worker);
-                    let live_ctx = worker.get_root(r_ctx);
+                    let r_val = worker.push_root(val);
+                    let built_ctx = worker.build_error_context(val, cause);
+                    let live_val = worker.get_root(r_val);
                     worker.pop_roots_to(mark);
-                    (exc, live_ctx)
+                    (live_val, built_ctx)
                 } else {
                     (val, ctx)
                 };
@@ -1825,7 +1867,7 @@ impl Scheduler {
 
         if !shielded && t.is_cancelled() {
             t.park_val0 = Value::NULL;
-            self.set_task_cancelled_exception(worker, task);
+            Self::set_task_cancelled_exception(worker, task);
             return StepNext::ContinueSameTask;
         }
 
@@ -1893,7 +1935,7 @@ impl Scheduler {
         t.park_val0 = Value::NULL;
 
         if !shielded && t.is_cancelled() {
-            self.set_task_cancelled_exception(worker, task);
+            Self::set_task_cancelled_exception(worker, task);
             return StepNext::ContinueSameTask;
         }
         if delay_ns == 0 {
@@ -1939,7 +1981,7 @@ impl Scheduler {
 
         if !shielded && t.is_cancelled() {
             t.set_state(TASK_RUNNABLE, Ordering::Release);
-            self.set_task_cancelled_exception(worker, task);
+            Self::set_task_cancelled_exception(worker, task);
             return StepNext::ContinueSameTask;
         }
         if t.io_notified.load(Ordering::SeqCst) {
@@ -1980,7 +2022,7 @@ impl Scheduler {
             for (w, g) in wakes {
                 self.wake_task(w, g);
             }
-            self.set_task_cancelled_exception(worker, task);
+            Self::set_task_cancelled_exception(worker, task);
             return StepNext::ContinueSameTask;
         }
 
@@ -2025,7 +2067,7 @@ impl Scheduler {
             return StepNext::ContinueSameTask;
         }
         if !shielded && t.is_cancelled() {
-            self.set_task_cancelled_exception(worker, task);
+            Self::set_task_cancelled_exception(worker, task);
             return StepNext::ContinueSameTask;
         }
 
@@ -2063,58 +2105,31 @@ impl Scheduler {
     // Cancellation Exception Helpers
     // ========================================================================
 
-    /// Allocates a `baml.panics.Cancelled` instance (or a `PANIC_BIT`-marked string
-    /// fallback if no `Cancelled` class was registered).
+    /// Allocates a typed `baml.panics.Cancelled` instance.
     pub fn alloc_cancelled_exception(&self, worker: &mut OSWorker) -> Value {
-        if let Some(cls) = self.runtime.cancelled_class() {
-            let mark = worker.root_mark();
-            let inst_val = unsafe { worker.alloc_instance_val(cls) };
-            let r_inst = worker.push_root(inst_val);
-            let msg_val = worker.alloc_string_val("task cancelled");
-            let cur_inst = worker.get_root(r_inst);
-            worker.pop_roots_to(mark);
-
-            let inst_raw = value_as_raw_ptr(cur_inst);
-            let inst = unsafe {
-                ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(inst_raw.cast()))
-                    .as_ref()
-            };
-            let slot_count = usize::from(*inst.type_args()) + usize::from(*inst.fields());
-            if slot_count >= 1 {
-                let slots = unsafe { instance_slots_ptr(inst_raw) };
-                worker
-                    .heap()
-                    .store_slot(worker.no_gc(), unsafe { &*slots.add(0) }, msg_val);
-            }
-            cur_inst
-        } else {
-            worker.alloc_string_val("Cancelled").with_panic()
-        }
+        worker.alloc_panic(RtPanic::Cancelled("task cancelled"))
     }
 
-    fn set_task_cancelled_exception(&self, worker: &mut OSWorker, task: *mut BexTask) {
-        let exc = self.alloc_cancelled_exception(worker);
+    fn set_task_cancelled_exception(worker: &mut OSWorker, task: *mut BexTask) {
+        let cause = unsafe { (*task).handling_ctx };
+        let (exc, ctx) = worker.build_panic_with_cause(RtPanic::Cancelled("task cancelled"), cause);
         let t = unsafe { &mut *task };
         t.thrown_value = exc;
-        t.thrown_context = Value::NULL;
+        t.thrown_context = ctx;
         t.has_exception = 1;
         unsafe { t.set_switch_frame_result(Value::NULL) };
     }
 
-    /// Returns `true` if `exc` is an instance of `baml.panics.Cancelled` (or the
-    /// `"Cancelled"` panic-marked fallback string when no `Cancelled` class was registered).
+    /// Returns `true` if `exc` is an instance of `baml.panics.Cancelled`.
     pub fn is_cancelled_exception(&self, exc: Value) -> bool {
-        if let Some(cls) = self.runtime.cancelled_class() {
-            if unsafe { value_layout(exc) } == Some(ObjectLayout::Instance)
-                && let Some(obj) = exc.as_ptr()
-            {
-                let inst = unsafe { obj.cast::<InstanceObject>().as_ref() };
-                return *inst.class() == cls;
-            }
+        let Some(cls) = self.runtime.well_known_class(WellKnownClass::Cancelled) else {
             return false;
-        }
-        if exc.is_panic() {
-            return unsafe { read_string_str(exc) } == Some("Cancelled");
+        };
+        if unsafe { value_layout(exc) } == Some(ObjectLayout::Instance)
+            && let Some(obj) = exc.as_ptr()
+        {
+            let inst = unsafe { obj.cast::<InstanceObject>().as_ref() };
+            return *inst.class() == cls;
         }
         false
     }

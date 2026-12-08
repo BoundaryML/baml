@@ -9,8 +9,8 @@ use std::{
 };
 
 use bex2_abi::{
-    OSWorker, OSWorkerHeader, StaticRuntimeTables, array_storage_data_ptr, instance_slots_ptr,
-    rust_instance_to_value, value_as_raw_ptr,
+    OSWorker, OSWorkerHeader, RtPanic, StaticRuntimeTables, WellKnownClass, array_storage_data_ptr,
+    instance_slots_ptr, rust_instance_to_value, value_as_raw_ptr,
 };
 use bex2_heap_types::{
     ArrayObject, ClassObject, RustInstanceData, RustPayloadVTable, ThinPtr, Value,
@@ -35,18 +35,22 @@ fn install_well_known(worker: *mut OSWorker, wk: MaterializedWellKnown) {
     if worker.is_null() {
         return;
     }
-    let rt = unsafe { (*worker).runtime() };
-    if wk.invalid_argument_class.is_some() {
-        rt.set_invalid_argument_class(wk.invalid_argument_class);
+    let w = unsafe { &mut *worker };
+    {
+        let rt = w.runtime();
+        for kind in WellKnownClass::ALL {
+            if let Some(cls) = wk.classes[kind.index()] {
+                rt.set_well_known_class(kind, Some(cls));
+            }
+        }
+        if wk.ordering_enum.is_some() {
+            rt.set_ordering_enum(wk.ordering_enum);
+        }
     }
-    if wk.ordering_enum.is_some() {
-        rt.set_ordering_enum(wk.ordering_enum);
-    }
-    if wk.default_hasher_class.is_some() {
-        rt.set_default_hasher_class(wk.default_hasher_class);
-    }
-    if wk.user_panic_class.is_some() {
-        rt.set_user_panic_class(wk.user_panic_class);
+    if !w.runtime().has_stack_overflow_pair() {
+        let (so_exc, so_ctx) =
+            w.build_panic_with_cause(RtPanic::StackOverflow("stack overflow"), Value::NULL);
+        w.runtime().install_stack_overflow_pair(so_exc, so_ctx);
     }
 }
 
@@ -393,7 +397,7 @@ pub unsafe extern "C" fn baml_native_rt_set_exception(
     if is_panic {
         v = v.with_panic();
     }
-    w.set_exception(v);
+    w.raise_exception(v);
 }
 
 #[unsafe(no_mangle)]
@@ -560,16 +564,16 @@ pub unsafe extern "C" fn baml_native_rt_async_drop(op_ptr: *mut c_void) {
     }
 }
 
-/// Raises a runtime panic (`"UNIMPLEMENTED_NATIVE_STDLIB: <name>"`) on `worker`
-/// and returns [`Value::NULL`]. Used by compiled calls to stdlib `rust function`s
-/// that are not yet linked or implemented in the native AOT runtime.
+/// Raises a typed `baml.panics.UserPanic` (`"UNIMPLEMENTED_NATIVE_STDLIB: <name>"`)
+/// on `worker` and writes [`Value::NULL`] to `out`. Used by compiled calls to
+/// stdlib `rust function`s that are not yet linked or implemented in the native AOT runtime.
 #[unsafe(no_mangle)]
-#[allow(improper_ctypes_definitions)]
 pub unsafe extern "C" fn baml_rt_unimplemented_native_stdlib(
     worker: *mut OSWorkerHeader,
     name_ptr: *const u8,
     name_len: usize,
-) -> Value {
+    out: *mut Value,
+) {
     if !worker.is_null() {
         let w = unsafe { &mut *worker };
         let name = if name_ptr.is_null() || name_len == 0 {
@@ -579,25 +583,9 @@ pub unsafe extern "C" fn baml_rt_unimplemented_native_stdlib(
             std::str::from_utf8(bytes).unwrap_or("<invalid-utf8>")
         };
         let msg = format!("UNIMPLEMENTED_NATIVE_STDLIB: {name}");
-        let exc = if let Some(cls) = w.runtime().user_panic_class() {
-            let mark = w.root_mark();
-            let msg_val = w.alloc_string_val(&msg);
-            let r_msg = w.push_root(msg_val);
-            let inst = unsafe { w.alloc_instance_val(cls) };
-            let raw = value_as_raw_ptr(inst);
-            let cls_ref = unsafe { cls.as_ref() };
-            let base = usize::from(*cls_ref.type_args());
-            if *cls_ref.field_count() > 0 {
-                let slots = unsafe { instance_slots_ptr(raw) };
-                w.heap()
-                    .store_slot(w.no_gc(), unsafe { &*slots.add(base) }, w.get_root(r_msg));
-            }
-            w.pop_roots_to(mark);
-            inst.with_panic()
-        } else {
-            w.alloc_string_val(&msg).with_panic()
-        };
-        w.set_exception(exc);
+        w.throw_panic(RtPanic::UserPanic(&msg));
     }
-    Value::NULL
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
 }

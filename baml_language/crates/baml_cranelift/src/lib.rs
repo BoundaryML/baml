@@ -279,6 +279,7 @@ mod tests {
             globals: Vec::new(),
             funcs: vec![(PackageIdx::new(0), func)],
             impl_rules: Vec::new(),
+            well_known_types: Vec::new(),
         }
     }
 
@@ -611,6 +612,7 @@ mod tests {
             globals: vec![(PackageIdx::new(0), global_def)],
             funcs: vec![(PackageIdx::new(0), func)],
             impl_rules: Vec::new(),
+            well_known_types: Vec::new(),
         }
     }
 
@@ -1404,6 +1406,7 @@ mod tests {
                 (PackageIdx::new(0), method_func),
             ],
             impl_rules: Vec::new(),
+            well_known_types: Vec::new(),
         };
 
         let roots = CompileRoots::root_package(&program);

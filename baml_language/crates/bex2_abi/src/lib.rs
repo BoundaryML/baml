@@ -5,11 +5,13 @@
 #![allow(unsafe_code, clippy::cast_ptr_alignment, clippy::missing_safety_doc)]
 
 pub mod abi;
+pub mod exceptions;
 pub mod layout;
 pub mod static_meta;
 pub mod worker;
 
 pub use abi::*;
+pub use exceptions::*;
 pub use layout::*;
 pub use static_meta::*;
 pub use worker::*;

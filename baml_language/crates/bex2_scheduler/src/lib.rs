@@ -37,12 +37,12 @@ pub mod task;
 use std::{ptr::NonNull, sync::Arc};
 
 use bex2_abi::{
-    FUTURE_PENDING, OSWorker, array_storage_data_ptr, enum_variant_to_value, instance_slots_ptr,
+    FUTURE_PENDING, OSWorker, RtError, array_storage_data_ptr, enum_variant_to_value,
     value_as_raw_ptr, value_from_parts, value_layout,
 };
 use bex2_heap_types::{
     ArrayObject, ClassObject, EnumObject, FUTURE_CANCELLED, FUTURE_ERROR, FUTURE_READY,
-    InstanceObject, ObjectLayout, ThinPtr, Value,
+    ObjectLayout, ThinPtr, Value,
 };
 pub use deque::{ChaseLevDeque, DEQUE_CAPACITY};
 pub use future::{
@@ -98,16 +98,6 @@ fn raw_enum_ptr(en: *const u8) -> Option<ThinPtr<EnumObject>> {
 // ============================================================================
 // C-ABI Exports for Compiled BAML Concurrency Builtins
 // ============================================================================
-
-/// Registers the static [`ClassObject`] for `baml.panics.Cancelled`.
-#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-pub unsafe extern "C" fn baml_rt_register_cancelled_class(worker: *mut OSWorker, cls: *const u8) {
-    if !worker.is_null()
-        && let Some(cls_ptr) = raw_class_ptr(cls)
-    {
-        unsafe { (*worker).runtime().set_cancelled_class(Some(cls_ptr)) };
-    }
-}
 
 /// Increments the active `BexTask::shielded_depth` upon entering a `defer` block.
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
@@ -330,34 +320,14 @@ pub unsafe extern "C" fn baml_rt_cancel_token_is_cancelled(
 pub unsafe extern "C" fn baml_rt_semaphore_new(
     worker: *mut OSWorker,
     sem_cls: *const u8,
-    invalid_arg_cls: *const u8,
     capacity: i64,
     out: *mut Value,
 ) {
     let w = unsafe { &mut *worker };
     if capacity <= 0 {
-        if let Some(err_cls) = raw_class_ptr(invalid_arg_cls) {
-            let mark = w.root_mark();
-            let err_val = unsafe { w.alloc_instance_val(err_cls) };
-            let r_err = w.push_root(err_val);
-            let msg = w.alloc_string_val("Semaphore capacity must be positive");
-            let cur_err = w.get_root(r_err);
-            w.pop_roots_to(mark);
-            let inst_raw = value_as_raw_ptr(cur_err);
-            let inst = unsafe {
-                ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(inst_raw.cast()))
-                    .as_ref()
-            };
-            let slot_count = usize::from(*inst.type_args()) + usize::from(*inst.fields());
-            if slot_count >= 1 {
-                let slots = unsafe { instance_slots_ptr(inst_raw) };
-                w.heap()
-                    .store_slot(w.no_gc(), unsafe { &*slots.add(0) }, msg);
-            }
-            w.set_exception(cur_err);
-        } else {
-            w.throw_message("Semaphore capacity must be positive");
-        }
+        w.throw_error(RtError::InvalidArgument(
+            "Semaphore capacity must be positive",
+        ));
         if !out.is_null() {
             unsafe { *out = Value::NULL };
         }

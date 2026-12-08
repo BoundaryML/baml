@@ -66,6 +66,87 @@ pub struct BcuModule {
     pub init_func: Option<FuncId>,
     /// This package's test initializer (`pkg.tests()`), if any.
     pub test_init: Option<FuncId>,
+    /// Well-known `baml.*` builtin type identities recorded by the compiler when
+    /// lowering `LangPackage::Baml` (empty for all other packages).
+    pub well_known_types: Vec<(WellKnownType, TypeDefId)>,
+}
+
+/// Pure-wire tag for well-known `baml.*` builtin classes and `baml.ops.Ordering`
+/// carried in `.bcu` and relocated by `baml_mir_linker` into `LinkedMirProgram`.
+///
+/// Populated exhaustively from `baml_std` when lowering `LangPackage::Baml` so
+/// downstream backends (`baml_cranelift`) resolve well-known types purely by ID
+/// with zero hardcoded class/namespace strings.
+#[repr(u8)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, BorshSerialize, BorshDeserialize,
+)]
+#[borsh(use_discriminant = true)]
+pub enum WellKnownType {
+    // ── 15 `baml.panics.*` classes ───────────────────────────────────────
+    DivisionByZero = 0,
+    IndexOutOfBounds = 1,
+    InvalidFieldAccess = 2,
+    MapKeyNotFound = 3,
+    StackOverflow = 4,
+    AssertionFailed = 5,
+    Unreachable = 6,
+    Cancelled = 7,
+    UserPanic = 8,
+    Exit = 9,
+    AllocFailure = 10,
+    HostUnavailable = 11,
+    NegativeBitShift = 12,
+    SdkPanic = 13,
+    HostContractViolation = 14,
+    // ── 4 `baml.errors.*` classes ────────────────────────────────────────
+    InvalidArgument = 15,
+    ErrorContext = 16,
+    StackTrace = 17,
+    StackFrame = 18,
+    // ── 3 `baml.json.*` error classes ────────────────────────────────────
+    JsonParseError = 19,
+    JsonDecodeError = 20,
+    JsonSerializationError = 21,
+    // ── 1 `baml.hash.*` class ────────────────────────────────────────────
+    DefaultHasher = 22,
+    // ── 1 `baml.ops.*` enum ──────────────────────────────────────────────
+    OrderingEnum = 23,
+}
+
+impl WellKnownType {
+    /// Expected ordered field names for class variants (`None` for [`Self::OrderingEnum`]).
+    ///
+    /// Validated against `LocalClassDecl::fields` when lowering `LangPackage::Baml`
+    /// so any field rename/reorder in `baml_std/baml/` fails compilation immediately.
+    pub const fn expected_fields(self) -> Option<&'static [&'static str]> {
+        match self {
+            Self::DivisionByZero => Some(&["dividend"]),
+            Self::IndexOutOfBounds => Some(&["index", "length"]),
+            Self::InvalidFieldAccess => Some(&["field_index", "field_count"]),
+            Self::MapKeyNotFound => Some(&["key"]),
+            Self::StackOverflow
+            | Self::AssertionFailed
+            | Self::Unreachable
+            | Self::Cancelled
+            | Self::UserPanic
+            | Self::AllocFailure
+            | Self::NegativeBitShift
+            | Self::SdkPanic
+            | Self::InvalidArgument
+            | Self::JsonParseError => Some(&["message"]),
+            Self::Exit => Some(&["code"]),
+            Self::HostUnavailable => Some(&["resource", "message"]),
+            Self::HostContractViolation => Some(&["message", "class_name", "language"]),
+            Self::ErrorContext => Some(&["error", "stack_trace", "cause"]),
+            Self::StackTrace => Some(&["frames"]),
+            Self::StackFrame => Some(&["file", "line", "function_name"]),
+            Self::JsonDecodeError => Some(&["message", "path"]),
+            Self::JsonSerializationError => Some(&["message", "path", "reason"]),
+            Self::DefaultHasher => Some(&[]),
+            Self::OrderingEnum => None,
+        }
+    }
 }
 
 /// Stable, source-location-free identity of a callable in a [`BcuModule`].
@@ -481,6 +562,7 @@ impl BcuModule {
         hash_borsh(&mut writer, &self.global_init_order);
         hash_borsh(&mut writer, &self.init_func);
         hash_borsh(&mut writer, &self.test_init);
+        hash_borsh(&mut writer, &self.well_known_types);
 
         writer.0.finalize().into()
     }
@@ -611,6 +693,10 @@ impl Validator<'_> {
         }
         if let Some(test_init) = self.module.test_init {
             self.check_local_func_id(test_init, "test_init")?;
+        }
+        for &(wk, tid) in &self.module.well_known_types {
+            let ctx = format!("well_known_types[{wk:?}]");
+            self.check_type_def_id(tid, &ctx)?;
         }
 
         Ok(())

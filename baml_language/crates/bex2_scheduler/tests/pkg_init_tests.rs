@@ -808,9 +808,14 @@ fn cross_worker_migration_cycle_detection_tracks_bex_task_not_worker_id() {
         // End `pkg_x` so it transitions `Initializing -> Failed` with the cycle error!
         unsafe { baml_rt_pkg_init_end(worker.cast::<OSWorkerHeader>(), pkg_x) };
 
-        let (err_val, _ctx) = unsafe { (&mut *worker).take_exception() }
+        let (err_val, ctx) = unsafe { (&mut *worker).take_exception() }
             .expect("cycle error must be stored on worker");
-        let err_str = read_baml_string(err_val).unwrap_or_default();
+        assert!(err_val.is_panic(), "cycle error must be a typed panic");
+        assert!(!ctx.is_null(), "cycle error must attach non-null context");
+        let msg_val = unsafe {
+            (*bex2_abi::instance_slots_ptr(bex2_abi::value_as_raw_ptr(err_val))).get_relaxed()
+        };
+        let err_str = read_baml_string(msg_val).unwrap_or_default();
         assert!(
             err_str.contains("cyclic package initialization"),
             "unexpected cycle error: {err_str}"

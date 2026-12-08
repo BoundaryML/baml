@@ -17,12 +17,12 @@ use std::{
 
 use baml_type::{Literal, RealizedTy, TyTemplate};
 use bex2_abi::{
-    OSWorker, TAG_OBJ_GENERIC, TAG_OBJ_TYPE, TrampolineFn, array_storage_data_ptr,
-    bigint_limbs_ptr, enum_variant_to_value, fnv1a_32, instance_slots_ptr, lookup_class_eq,
-    lookup_class_hash, lookup_class_to_string, map_entries_hashes_ptr_raw, map_entries_records_ptr,
-    map_index_slots_ptr, smol_string_as_str, string_object_as_str, string_slice_as_str,
-    tuple_data_ptr, value_as_raw_ptr, value_from_parts, value_layout, value_raw_payload,
-    value_to_parts,
+    OSWorker, RtError, RtPanic, RtTrap, TAG_OBJ_GENERIC, TAG_OBJ_TYPE, TrampolineFn,
+    WellKnownClass, array_storage_data_ptr, bigint_limbs_ptr, enum_variant_to_value, fnv1a_32,
+    instance_slots_ptr, lookup_class_eq, lookup_class_hash, lookup_class_to_string,
+    map_entries_hashes_ptr_raw, map_entries_records_ptr, map_index_slots_ptr, smol_string_as_str,
+    string_object_as_str, string_slice_as_str, tuple_data_ptr, value_as_raw_ptr, value_from_parts,
+    value_layout, value_raw_payload, value_to_parts,
 };
 use bex2_heap::ImmediateValue;
 use bex2_heap_types::{
@@ -1207,26 +1207,26 @@ pub unsafe fn array_get(w: &mut OSWorker, arr: Value, index: i64) -> Value {
         let slice = obj.as_atomic_slice();
         let len = slice.len();
         let Some(idx) = resolve_array_index(len, index) else {
-            throw_panic_message(
-                w,
-                &format!("IndexOutOfBounds: index {index} out of range for length {len}"),
-            );
+            w.throw_panic(RtPanic::IndexOutOfBounds {
+                index,
+                length: i64::try_from(len).unwrap_or(i64::MAX),
+            });
             return Value::NULL;
         };
         let byte = slice[idx].load(Ordering::Acquire);
         return Value::int(i64::from(byte));
     }
     if layout != Some(ObjectLayout::Array) {
-        throw_panic_message(w, "IndexOutOfBounds: expected array");
+        w.throw_panic(RtPanic::UserPanic("IndexOutOfBounds: expected array"));
         return Value::NULL;
     }
     let obj = value_as_raw_ptr(arr).cast::<ArrayObject>();
     let (len, st) = unsafe { snapshot_array_len_and_storage(obj) };
     let Some(idx) = resolve_array_index(len, index) else {
-        throw_panic_message(
-            w,
-            &format!("IndexOutOfBounds: index {index} out of range for length {len}"),
-        );
+        w.throw_panic(RtPanic::IndexOutOfBounds {
+            index,
+            length: i64::try_from(len).unwrap_or(i64::MAX),
+        });
         return Value::NULL;
     };
     let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
@@ -1239,7 +1239,9 @@ pub unsafe fn array_set(w: &mut OSWorker, arr: Value, index: i64, val: Value) {
     let layout = unsafe { value_layout(arr) };
     if layout == Some(ObjectLayout::Bytes) {
         let Some(ival) = val.as_int() else {
-            w.throw_message("TypeError: uint8array index assignment requires int");
+            w.throw_panic(RtPanic::UserPanic(
+                "TypeError: uint8array index assignment requires int",
+            ));
             return;
         };
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -1274,14 +1276,14 @@ pub unsafe fn array_set(w: &mut OSWorker, arr: Value, index: i64, val: Value) {
         // Release LOCKED BEFORE allocating exception string!
         unsafe { unlock_container(obj) };
         w.pop_roots_to(mark);
-        throw_panic_message(
-            w,
-            &format!("IndexOutOfBounds: index {index} out of range for length {len}"),
-        );
+        w.throw_panic(RtPanic::IndexOutOfBounds {
+            index,
+            length: i64::try_from(len).unwrap_or(i64::MAX),
+        });
         return;
     }
     if layout != Some(ObjectLayout::Array) {
-        throw_panic_message(w, "IndexOutOfBounds: expected array");
+        w.throw_panic(RtPanic::UserPanic("IndexOutOfBounds: expected array"));
         return;
     }
     let mark = w.root_mark();
@@ -1307,10 +1309,10 @@ pub unsafe fn array_set(w: &mut OSWorker, arr: Value, index: i64, val: Value) {
     // Release LOCKED BEFORE allocating exception string!
     unsafe { unlock_container(obj) };
     w.pop_roots_to(mark);
-    throw_panic_message(
-        w,
-        &format!("IndexOutOfBounds: index {index} out of range for length {len}"),
-    );
+    w.throw_panic(RtPanic::IndexOutOfBounds {
+        index,
+        length: i64::try_from(len).unwrap_or(i64::MAX),
+    });
 }
 
 /// Lock-serialized append to `arr` with optimistic pre-allocation on growth:
@@ -1318,7 +1320,7 @@ pub unsafe fn array_set(w: &mut OSWorker, arr: Value, index: i64, val: Value) {
 /// `(new_len, ptr)` atomically via ONE 128-bit `atomic_store_u128_pub`.
 pub unsafe fn array_push(w: &mut OSWorker, arr: Value, val: Value) {
     if unsafe { value_layout(arr) } != Some(ObjectLayout::Array) {
-        w.throw_message("TypeError: expected array for push");
+        w.throw_panic(RtPanic::UserPanic("TypeError: expected array for push"));
         return;
     }
     let mark = w.root_mark();
@@ -1411,7 +1413,7 @@ pub unsafe fn array_push(w: &mut OSWorker, arr: Value, val: Value) {
 /// Lock-serialized pop of the last element of `arr`, or `Value::NULL` if empty.
 pub unsafe fn array_pop(w: &mut OSWorker, arr: Value) -> Value {
     if unsafe { value_layout(arr) } != Some(ObjectLayout::Array) {
-        w.throw_message("TypeError: expected array for pop");
+        w.throw_panic(RtPanic::UserPanic("TypeError: expected array for pop"));
         return Value::NULL;
     }
     let mark = w.root_mark();
@@ -2532,7 +2534,7 @@ pub unsafe fn map_get_or_null(w: &mut OSWorker, map: Value, key: Value) -> Value
 /// Looks up `key` in `map` via seqlock; throws an exception if absent or unhashable.
 pub unsafe fn map_get(w: &mut OSWorker, map: Value, key: Value) -> Value {
     if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
-        w.throw_message("TypeError: expected map");
+        w.throw_panic(RtPanic::UserPanic("TypeError: expected map"));
         return Value::NULL;
     }
     let mark = w.root_mark();
@@ -2542,7 +2544,7 @@ pub unsafe fn map_get(w: &mut OSWorker, map: Value, key: Value) -> Value {
         Ok(h) => h,
         Err(err) => {
             w.pop_roots_to(mark);
-            w.throw_message(&err);
+            w.throw_panic(RtPanic::UserPanic(&err));
             return Value::NULL;
         }
     };
@@ -2562,7 +2564,7 @@ pub unsafe fn map_get(w: &mut OSWorker, map: Value, key: Value) -> Value {
     w.pop_roots_to(mark);
     let k_str =
         unsafe { format_value_to_string(w, cur_key) }.unwrap_or_else(|| "<key>".to_string());
-    throw_panic_message(w, &format!("MapKeyNotFound: key `{k_str}` not found"));
+    w.throw_panic(RtPanic::MapKeyNotFound { key: &k_str });
     Value::NULL
 }
 
@@ -2644,7 +2646,7 @@ unsafe fn map_install_rehashed_locked(
 /// on unlock.
 pub unsafe fn map_set(w: &mut OSWorker, map: Value, key: Value, val: Value) {
     if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
-        w.throw_message("TypeError: expected map for set");
+        w.throw_panic(RtPanic::UserPanic("TypeError: expected map for set"));
         return;
     }
     let mark = w.root_mark();
@@ -2656,7 +2658,7 @@ pub unsafe fn map_set(w: &mut OSWorker, map: Value, key: Value, val: Value) {
         Ok(h) => h,
         Err(err) => {
             w.pop_roots_to(mark);
-            w.throw_message(&err);
+            w.throw_panic(RtPanic::UserPanic(&err));
             return;
         }
     };
@@ -2745,7 +2747,9 @@ pub unsafe fn map_set(w: &mut OSWorker, map: Value, key: Value, val: Value) {
 
                     if next_cap > (i32::MAX as usize) {
                         w.pop_roots_to(mark);
-                        w.throw_message("MapCapacityExceeded: map exceeds maximum entry count");
+                        w.throw_panic(RtPanic::AllocFailure(
+                            "MapCapacityExceeded: map exceeds maximum entry count",
+                        ));
                         return;
                     }
 
@@ -2806,7 +2810,9 @@ pub unsafe fn map_set(w: &mut OSWorker, map: Value, key: Value, val: Value) {
                 let Ok(used_u32) = u32::try_from(used) else {
                     unsafe { unlock_container(obj) };
                     w.pop_roots_to(mark);
-                    w.throw_message("MapCapacityExceeded: map entry index exceeds u32");
+                    w.throw_panic(RtPanic::AllocFailure(
+                        "MapCapacityExceeded: map entry index exceeds u32",
+                    ));
                     return;
                 };
                 let cur_val = w.get_root(r_val);
@@ -2841,7 +2847,7 @@ pub unsafe fn map_set(w: &mut OSWorker, map: Value, key: Value, val: Value) {
 /// Removes `key` from `map`, returning the removed value or `Value::NULL` if absent.
 pub unsafe fn map_remove(w: &mut OSWorker, map: Value, key: Value) -> Value {
     if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
-        w.throw_message("TypeError: expected map for remove");
+        w.throw_panic(RtPanic::UserPanic("TypeError: expected map for remove"));
         return Value::NULL;
     }
     let mark = w.root_mark();
@@ -3056,7 +3062,9 @@ pub unsafe fn value_eq(w: &mut OSWorker, lhs: Value, rhs: Value) -> bool {
 
 unsafe fn value_eq_depth(w: &mut OSWorker, lhs: Value, rhs: Value, depth: usize) -> bool {
     if depth >= MAX_RECURSION_DEPTH {
-        w.throw_message("RecursionError: maximum recursion depth exceeded in structural equality");
+        w.throw_panic(RtPanic::StackOverflow(
+            "maximum recursion depth exceeded in structural equality",
+        ));
         return false;
     }
     if lhs.is_null() && rhs.is_null() {
@@ -4334,9 +4342,9 @@ pub unsafe fn resolve_virtual_trampoline(
         unsafe { *out_n_frame = 0 };
     }
     let Some(iface_ptr) = iface else {
-        w.throw_message(&format!(
+        w.throw_panic(RtPanic::UserPanic(&format!(
             "VirtualCallError: no implementation of `<null>` method #{method_idx}"
-        ));
+        )));
         return ptr::null();
     };
     let idx = method_idx as usize;
@@ -4369,9 +4377,9 @@ pub unsafe fn resolve_virtual_trampoline(
 
     let Some((fn_ptr, is_default, rule_ptr)) = resolved else {
         let iface_name: &str = iface_ref.name();
-        w.throw_message(&format!(
+        w.throw_panic(RtPanic::UserPanic(&format!(
             "VirtualCallError: no implementation of `{iface_name}` method #{method_idx}"
-        ));
+        )));
         return ptr::null();
     };
 
@@ -4569,28 +4577,35 @@ pub unsafe fn virtual_call(
 }
 
 /// Reads an interface field from `receiver` via `iface`'s rule `field_links`.
-pub unsafe fn virtual_field_get(
+unsafe fn resolve_virtual_field_slot(
     w: &mut OSWorker,
     receiver: Value,
     iface: Option<ThinPtr<InterfaceObject>>,
     field_idx: u32,
-) -> Value {
+) -> Option<(*mut u8, usize)> {
     if unsafe { value_layout(receiver) } != Some(ObjectLayout::Instance) {
-        w.throw_message("VirtualFieldError: receiver is not a class instance");
-        return Value::NULL;
+        w.throw_panic(RtPanic::UserPanic(
+            "VirtualFieldError: receiver is not a class instance",
+        ));
+        return None;
     }
     let Some(iface_ptr) = iface else {
-        w.throw_message("VirtualFieldError: null interface");
-        return Value::NULL;
+        w.throw_panic(RtPanic::UserPanic("VirtualFieldError: null interface"));
+        return None;
     };
     let Some(rule_ptr) = (unsafe { resolve_interface_rule(w, receiver, iface_ptr) }) else {
-        w.throw_message("VirtualFieldError: receiver does not implement interface");
-        return Value::NULL;
+        w.throw_panic(RtPanic::UserPanic(
+            "VirtualFieldError: receiver does not implement interface",
+        ));
+        return None;
     };
     let field_links = unsafe { (*rule_ptr).field_links.as_slice_unchecked() };
     let Some(&slot) = field_links.get(field_idx as usize) else {
-        w.throw_message("VirtualFieldError: field index out of range");
-        return Value::NULL;
+        w.throw_panic(RtPanic::InvalidFieldAccess {
+            field_index: i64::from(field_idx),
+            field_count: i64::try_from(field_links.len()).unwrap_or(i64::MAX),
+        });
+        return None;
     };
     let slot_idx = slot.raw() as usize;
     let raw = value_as_raw_ptr(receiver);
@@ -4598,9 +4613,26 @@ pub unsafe fn virtual_field_get(
     let inst_ref = unsafe { inst.as_ref() };
     let slot_count = usize::from(*inst_ref.type_args()) + usize::from(*inst_ref.fields());
     if slot_idx >= slot_count {
-        w.throw_message("VirtualFieldError: resolved slot index out of instance bounds");
-        return Value::NULL;
+        w.throw_panic(RtPanic::InvalidFieldAccess {
+            field_index: i64::try_from(slot_idx).unwrap_or(i64::MAX),
+            field_count: i64::try_from(slot_count).unwrap_or(i64::MAX),
+        });
+        return None;
     }
+    Some((raw, slot_idx))
+}
+
+pub unsafe fn virtual_field_get(
+    w: &mut OSWorker,
+    receiver: Value,
+    iface: Option<ThinPtr<InterfaceObject>>,
+    field_idx: u32,
+) -> Value {
+    let Some((raw, slot_idx)) =
+        (unsafe { resolve_virtual_field_slot(w, receiver, iface, field_idx) })
+    else {
+        return Value::NULL;
+    };
     unsafe { (*instance_slots_ptr(raw).add(slot_idx)).get_relaxed() }
 }
 
@@ -4612,32 +4644,11 @@ pub unsafe fn virtual_field_set(
     field_idx: u32,
     val: Value,
 ) {
-    if unsafe { value_layout(receiver) } != Some(ObjectLayout::Instance) {
-        w.throw_message("VirtualFieldError: receiver is not a class instance");
-        return;
-    }
-    let Some(iface_ptr) = iface else {
-        w.throw_message("VirtualFieldError: null interface");
+    let Some((raw, slot_idx)) =
+        (unsafe { resolve_virtual_field_slot(w, receiver, iface, field_idx) })
+    else {
         return;
     };
-    let Some(rule_ptr) = (unsafe { resolve_interface_rule(w, receiver, iface_ptr) }) else {
-        w.throw_message("VirtualFieldError: receiver does not implement interface");
-        return;
-    };
-    let field_links = unsafe { (*rule_ptr).field_links.as_slice_unchecked() };
-    let Some(&slot) = field_links.get(field_idx as usize) else {
-        w.throw_message("VirtualFieldError: field index out of range");
-        return;
-    };
-    let slot_idx = slot.raw() as usize;
-    let raw = value_as_raw_ptr(receiver);
-    let inst = unsafe { ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
-    let inst_ref = unsafe { inst.as_ref() };
-    let slot_count = usize::from(*inst_ref.type_args()) + usize::from(*inst_ref.fields());
-    if slot_idx >= slot_count {
-        w.throw_message("VirtualFieldError: resolved slot index out of instance bounds");
-        return;
-    }
     w.heap().store_slot(
         w.no_gc(),
         unsafe { &*instance_slots_ptr(raw).add(slot_idx) },
@@ -5216,16 +5227,18 @@ pub unsafe extern "C" fn baml_rt_virtual_field_set(
 }
 
 // ============================================================================
-// Exceptions & Panic
+// Exceptions, Traps & Error Context Formatting
 // ============================================================================
 
-/// Sets the pending exception on `worker`.
+/// Raises `val` as a new pending exception on `worker` with an eagerly allocated
+/// `baml.errors.Context` (retargeting any active `preserve_error_context` transfer
+/// or chaining onto `worker.ext.handling_ctx`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_throw(worker: *mut OSWorker, val_hdr: usize, val_pay: usize) {
-    unsafe { (*worker).set_exception(value_from_parts(val_hdr, val_pay)) };
+    unsafe { (*worker).raise_exception(value_from_parts(val_hdr, val_pay)) };
 }
 
-/// Sets the pending exception with explicit context / stack-trace value.
+/// Rethrows `val` with its existing `baml.errors.Context`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_rethrow(
     worker: *mut OSWorker,
@@ -5235,42 +5248,145 @@ pub unsafe extern "C" fn baml_rt_rethrow(
     ctx_pay: usize,
 ) {
     unsafe {
-        (*worker).set_exception_with_context(
+        (*worker).rethrow_exception(
             value_from_parts(val_hdr, val_pay),
             value_from_parts(ctx_hdr, ctx_pay),
         );
     }
 }
 
-/// Raises a runtime panic message with `ValueHeaderFlags::IS_PANIC` set so
-/// `catch (e) { baml.errors.Panic => ... }` and wildcard panic-skipping recognize it.
-fn throw_panic_message(w: &mut OSWorker, msg: &str) {
-    let val = w.alloc_string_val(msg).with_panic();
-    w.set_exception(val);
+/// Cold trap handler for Cranelift-compiled arithmetic and tuple bounds checks.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_trap(worker: *mut OSWorker, trap_code: u8, arg0: i64, arg1: i64) {
+    let w = unsafe { &mut *worker };
+    match RtTrap::from_u8(trap_code) {
+        Some(RtTrap::DivisionByZero) => w.throw_panic(RtPanic::DivisionByZero {
+            dividend: Value::int(arg0),
+        }),
+        Some(RtTrap::NegativeBitShift) => {
+            w.throw_panic(RtPanic::NegativeBitShift(&format!(
+                "negative shift count: {arg0}"
+            )));
+        }
+        Some(RtTrap::IndexOutOfBounds) => w.throw_panic(RtPanic::IndexOutOfBounds {
+            index: arg0,
+            length: arg1,
+        }),
+        None => w.throw_panic(RtPanic::Unreachable(&format!(
+            "unknown runtime trap code {trap_code}"
+        ))),
+    }
 }
 
-/// Raises a runtime panic message with formatted context on `worker`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_panic(worker: *mut OSWorker, msg_ptr: *const u8, msg_len: usize) {
-    let w = unsafe { &mut *worker };
-    let msg = unsafe { raw_str(msg_ptr, msg_len) };
-    let formatted = format!("panic: {msg}");
-    let val = w.alloc_string_val(&formatted).with_panic();
-    let mark = w.root_mark();
-    let r_val = w.push_root(val);
-    let (pc, fp, sp) = if w.header.anchor_head.is_null() {
-        (0, 0, 0)
-    } else {
-        unsafe {
-            let seg = &*w.header.anchor_head;
-            (seg.anchor_pc, seg.anchor_fp, seg.anchor_sp)
-        }
+/// Reads field slot `field_idx` of an `InstanceObject` if present.
+#[inline]
+unsafe fn read_inst_slot(val: Value, field_idx: usize) -> Option<Value> {
+    if unsafe { value_layout(val) } != Some(ObjectLayout::Instance) {
+        return None;
+    }
+    let raw = value_as_raw_ptr(val);
+    let inst = unsafe { ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
+    let cls_ref = unsafe { inst.as_ref().class().as_ref() };
+    if field_idx >= usize::from(*cls_ref.field_count()) {
+        return None;
+    }
+    let base = usize::from(*cls_ref.type_args());
+    Some(unsafe { (*instance_slots_ptr(raw).add(base + field_idx)).get_relaxed() })
+}
+
+/// Formats a `baml.errors.StackTrace` instance matching VM `format_traceback`.
+unsafe fn format_stack_trace_value(trace_val: Value) -> String {
+    use std::fmt::Write as _;
+    let Some(frames_val) = (unsafe { read_inst_slot(trace_val, 0) }) else {
+        return String::new();
     };
-    let ctx_str = format!("stack anchor: pc={pc:#x} fp={fp:#x} sp={sp:#x}");
-    let ctx = w.alloc_string_val(&ctx_str);
-    let v = w.get_root(r_val);
+    if unsafe { value_layout(frames_val) } != Some(ObjectLayout::Array) {
+        return String::new();
+    }
+    let arr = value_as_raw_ptr(frames_val).cast::<ArrayObject>();
+    let (len, storage) = unsafe { snapshot_array_len_and_storage(arr) };
+    if len == 0 {
+        return String::new();
+    }
+    let data = unsafe { array_storage_data_ptr(storage.addr().as_ptr().cast::<u8>()) };
+    let mut out = String::new();
+    for i in 0..len {
+        let frame_val = unsafe { (*data.add(i)).get_relaxed() };
+        let file = unsafe { read_inst_slot(frame_val, 0).and_then(|v| read_str(v)) }.unwrap_or("");
+        let line = unsafe { read_inst_slot(frame_val, 1) }
+            .and_then(Value::as_int)
+            .unwrap_or(0);
+        let func = unsafe { read_inst_slot(frame_val, 2).and_then(|v| read_str(v)) }.unwrap_or("");
+        if out.is_empty() {
+            let _ = writeln!(out, "Traceback (most recent call last):");
+        }
+        let _ = writeln!(out, "  File \"{file}\", line {line}, in {func}");
+    }
+    out.trim_end().to_string()
+}
+
+/// `baml.errors.StackTrace._to_string_impl(self) -> string` (`FallibleHeapOp::StackTraceToString`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_stack_trace_to_string(
+    worker: *mut OSWorker,
+    hdr: usize,
+    pay: usize,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let text = unsafe { format_stack_trace_value(value_from_parts(hdr, pay)) };
+    let res = w.alloc_string_val(&text);
+    if !out.is_null() {
+        unsafe { *out = res };
+    }
+}
+
+/// `baml.errors.Context._to_string_impl(self) -> string` (`FallibleHeapOp::ErrorContextToString`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_error_context_to_string(
+    worker: *mut OSWorker,
+    hdr: usize,
+    pay: usize,
+    out: *mut Value,
+) {
+    use std::fmt::Write as _;
+    const CHAIN_SEP: &str = "\n\nDuring handling of the above error, another error occurred:\n\n";
+    let w = unsafe { &mut *worker };
+    let mark = w.root_mark();
+    let mut links: Vec<(usize, usize)> = Vec::new();
+    let mut cur = value_from_parts(hdr, pay);
+    while !cur.is_null() && links.len() < MAX_RECURSION_DEPTH {
+        let Some(err) = (unsafe { read_inst_slot(cur, 0) }) else {
+            break;
+        };
+        let trace = unsafe { read_inst_slot(cur, 1) }.unwrap_or(Value::NULL);
+        let cause = unsafe { read_inst_slot(cur, 2) }.unwrap_or(Value::NULL);
+        links.push((w.push_root(err), w.push_root(trace)));
+        cur = cause;
+    }
+
+    let mut text = String::new();
+    for (i, &(r_err, r_trace)) in links.iter().rev().enumerate() {
+        if i > 0 {
+            text.push_str(CHAIN_SEP);
+        }
+        let trace_str = unsafe { format_stack_trace_value(w.get_root(r_trace)) };
+        let _ = write!(text, "{trace_str}");
+        let err_val = w.get_root(r_err);
+        let err_str = if let Some(s) = unsafe { read_str(err_val) } {
+            s.to_string()
+        } else {
+            unsafe { format_value_to_string_default(w, err_val) }
+                .unwrap_or_else(|| "<error>".to_string())
+        };
+        let _ = write!(text, "\n{err_str}");
+    }
     w.pop_roots_to(mark);
-    w.set_exception_with_context(v, ctx);
+
+    let res = w.alloc_string_val(text.trim_end());
+    if !out.is_null() {
+        unsafe { *out = res };
+    }
 }
 
 /// IEEE-754 floating-point remainder (`a % b`).
@@ -5409,7 +5525,8 @@ pub unsafe extern "C" fn baml_rt_bigint_binop(
     out: *mut Value,
 ) {
     let w = unsafe { &mut *worker };
-    let a = unsafe { bigint_to_num(value_from_parts(lhs_hdr, lhs_pay)) };
+    let lhs_val = value_from_parts(lhs_hdr, lhs_pay);
+    let a = unsafe { bigint_to_num(lhs_val) };
     let b = unsafe { bigint_to_num(value_from_parts(rhs_hdr, rhs_pay)) };
     let zero = BigInt::from(0);
     let res = match op {
@@ -5418,8 +5535,7 @@ pub unsafe extern "C" fn baml_rt_bigint_binop(
         2 => a * b,
         3 => {
             if b == zero {
-                let msg = b"DivisionByZero";
-                unsafe { baml_rt_panic(worker, msg.as_ptr(), msg.len()) };
+                w.throw_panic(RtPanic::DivisionByZero { dividend: lhs_val });
                 if !out.is_null() {
                     unsafe { *out = Value::NULL };
                 }
@@ -5429,8 +5545,7 @@ pub unsafe extern "C" fn baml_rt_bigint_binop(
         }
         4 => {
             if b == zero {
-                let msg = b"DivisionByZero";
-                unsafe { baml_rt_panic(worker, msg.as_ptr(), msg.len()) };
+                w.throw_panic(RtPanic::DivisionByZero { dividend: lhs_val });
                 if !out.is_null() {
                     unsafe { *out = Value::NULL };
                 }
@@ -5443,8 +5558,9 @@ pub unsafe extern "C" fn baml_rt_bigint_binop(
         7 => a ^ b,
         8 => {
             if b.sign() == Sign::Minus {
-                let msg = b"NegativeBitShift";
-                unsafe { baml_rt_panic(worker, msg.as_ptr(), msg.len()) };
+                w.throw_panic(RtPanic::NegativeBitShift(&format!(
+                    "negative shift count: {b}"
+                )));
                 if !out.is_null() {
                     unsafe { *out = Value::NULL };
                 }
@@ -5455,8 +5571,9 @@ pub unsafe extern "C" fn baml_rt_bigint_binop(
         }
         9 => {
             if b.sign() == Sign::Minus {
-                let msg = b"NegativeBitShift";
-                unsafe { baml_rt_panic(worker, msg.as_ptr(), msg.len()) };
+                w.throw_panic(RtPanic::NegativeBitShift(&format!(
+                    "negative shift count: {b}"
+                )));
                 if !out.is_null() {
                     unsafe { *out = Value::NULL };
                 }
@@ -5535,13 +5652,23 @@ pub unsafe extern "C" fn baml_rt_bytes_from_raw(
 pub unsafe extern "C" fn baml_rt_bytes_zeroes(worker: *mut OSWorker, size: i64, out: *mut Value) {
     let w = unsafe { &mut *worker };
     let Ok(n) = usize::try_from(size) else {
-        w.throw_message("uint8array.zeroes: negative size");
+        w.throw_error(RtError::InvalidArgument("uint8array.zeroes: negative size"));
         if !out.is_null() {
             unsafe { *out = Value::NULL };
         }
         return;
     };
-    let buf = vec![0u8; n];
+    let mut buf = Vec::new();
+    if buf.try_reserve_exact(n).is_err() {
+        w.throw_panic(RtPanic::AllocFailure(
+            "uint8array.zeroes: allocation failed",
+        ));
+        if !out.is_null() {
+            unsafe { *out = Value::NULL };
+        }
+        return;
+    }
+    buf.resize(n, 0);
     let arc = ThinArc::<[u8]>::from(buf.as_slice());
     let res = w.alloc_bytes_arc_val(arc);
     if !out.is_null() {
@@ -5646,7 +5773,9 @@ pub unsafe extern "C" fn baml_rt_string_from_utf8(
     let val = value_from_parts(hdr, pay);
     let bytes = copy_atomic_bytes(unsafe { read_bytes_slice(val).unwrap_or(&[]) });
     let Ok(valid_str) = String::from_utf8(bytes) else {
-        w.throw_message("string.from_utf8: invalid UTF-8 sequence");
+        w.throw_error(RtError::InvalidArgument(
+            "string.from_utf8: invalid UTF-8 sequence",
+        ));
         if !out.is_null() {
             unsafe { *out = Value::NULL };
         }
@@ -5680,29 +5809,6 @@ pub unsafe extern "C" fn baml_rt_bytes_to_string_lossy(
 // ============================================================================
 // Extended Container, Bytes & Deep-Copy HeapOp Helpers (Design B2)
 // ============================================================================
-
-/// Throws `baml.errors.InvalidArgument { message }` if registered, falling back
-/// to a string exception message when static metadata is absent (e.g. unit tests).
-fn throw_invalid_argument(w: &mut OSWorker, msg: &str) {
-    if let Some(cls) = w.runtime().invalid_argument_class() {
-        let mark = w.root_mark();
-        let msg_val = w.alloc_string_val(msg);
-        let r_msg = w.push_root(msg_val);
-        let inst = unsafe { w.alloc_instance_val(cls) };
-        let raw = value_as_raw_ptr(inst);
-        let cls_ref = unsafe { cls.as_ref() };
-        let base = usize::from(*cls_ref.type_args());
-        if *cls_ref.field_count() > 0 {
-            let slots = unsafe { instance_slots_ptr(raw) };
-            w.heap()
-                .store_slot(w.no_gc(), unsafe { &*slots.add(base) }, w.get_root(r_msg));
-        }
-        w.pop_roots_to(mark);
-        w.set_exception(inst);
-    } else {
-        w.throw_message(msg);
-    }
-}
 
 /// Resolves an insertion index in the closed range `[-len, len]`.
 #[inline]
@@ -5783,7 +5889,7 @@ pub unsafe fn array_remove_at(w: &mut OSWorker, arr: Value, index: i64) -> Value
 /// the new length. Throws `baml.errors.InvalidArgument` if `index` is out of range.
 pub unsafe fn array_insert(w: &mut OSWorker, arr: Value, item: Value, index: i64) -> i64 {
     if unsafe { value_layout(arr) } != Some(ObjectLayout::Array) {
-        throw_invalid_argument(w, "Array.insert: expected array");
+        w.throw_error(RtError::InvalidArgument("Array.insert: expected array"));
         return 0;
     }
     let mark = w.root_mark();
@@ -5801,10 +5907,9 @@ pub unsafe fn array_insert(w: &mut OSWorker, arr: Value, item: Value, index: i64
         let Some(pos) = resolve_insert_index(len, index) else {
             unsafe { unlock_container(obj) };
             w.pop_roots_to(mark);
-            throw_invalid_argument(
-                w,
-                &format!("Array.insert: index {index} out of range for length {len}"),
-            );
+            w.throw_error(RtError::InvalidArgument(&format!(
+                "Array.insert: index {index} out of range for length {len}"
+            )));
             return 0;
         };
 
@@ -5843,10 +5948,9 @@ pub unsafe fn array_insert(w: &mut OSWorker, arr: Value, item: Value, index: i64
         let Some(cur_pos) = resolve_insert_index(cur_len, index) else {
             unsafe { unlock_container(obj) };
             w.pop_roots_to(mark);
-            throw_invalid_argument(
-                w,
-                &format!("Array.insert: index {index} out of range for length {cur_len}"),
-            );
+            w.throw_error(RtError::InvalidArgument(&format!(
+                "Array.insert: index {index} out of range for length {cur_len}"
+            )));
             return 0;
         };
 
@@ -5909,11 +6013,13 @@ pub unsafe fn array_insert(w: &mut OSWorker, arr: Value, item: Value, index: i64
 /// outside `[-len, len]` or if `count < 0`.
 pub unsafe fn array_splice(w: &mut OSWorker, arr: Value, start: i64, count: i64, replace: Value) {
     if unsafe { value_layout(arr) } != Some(ObjectLayout::Array) {
-        throw_invalid_argument(w, "Array.splice: expected array");
+        w.throw_error(RtError::InvalidArgument("Array.splice: expected array"));
         return;
     }
     if count < 0 {
-        throw_invalid_argument(w, &format!("Array.splice: negative count {count}"));
+        w.throw_error(RtError::InvalidArgument(&format!(
+            "Array.splice: negative count {count}"
+        )));
         return;
     }
     let count_usize = usize::try_from(count).unwrap_or(usize::MAX);
@@ -5948,10 +6054,9 @@ pub unsafe fn array_splice(w: &mut OSWorker, arr: Value, start: i64, count: i64,
         let Some(pos) = resolve_insert_index(len, start) else {
             unsafe { unlock_container(obj) };
             w.pop_roots_to(mark);
-            throw_invalid_argument(
-                w,
-                &format!("Array.splice: start {start} out of range for length {len}"),
-            );
+            w.throw_error(RtError::InvalidArgument(&format!(
+                "Array.splice: start {start} out of range for length {len}"
+            )));
             return;
         };
 
@@ -6018,10 +6123,9 @@ pub unsafe fn array_splice(w: &mut OSWorker, arr: Value, start: i64, count: i64,
         let Some(cur_pos) = resolve_insert_index(cur_len, start) else {
             unsafe { unlock_container(obj) };
             w.pop_roots_to(mark);
-            throw_invalid_argument(
-                w,
-                &format!("Array.splice: start {start} out of range for length {cur_len}"),
-            );
+            w.throw_error(RtError::InvalidArgument(&format!(
+                "Array.splice: start {start} out of range for length {cur_len}"
+            )));
             return;
         };
 
@@ -6221,7 +6325,9 @@ pub unsafe fn map_entry_at(w: &mut OSWorker, map: Value, index: i64) -> Value {
 /// `(key, default)` at the end and returns `default`.
 pub unsafe fn map_get_or_insert(w: &mut OSWorker, map: Value, key: Value, default: Value) -> Value {
     if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
-        w.throw_message("TypeError: expected map for get_or_insert");
+        w.throw_panic(RtPanic::UserPanic(
+            "TypeError: expected map for get_or_insert",
+        ));
         return Value::NULL;
     }
     let mark = w.root_mark();
@@ -6233,7 +6339,7 @@ pub unsafe fn map_get_or_insert(w: &mut OSWorker, map: Value, key: Value, defaul
         Ok(h) => h,
         Err(err) => {
             w.pop_roots_to(mark);
-            w.throw_message(&err);
+            w.throw_panic(RtPanic::UserPanic(&err));
             return Value::NULL;
         }
     };
@@ -6320,7 +6426,9 @@ pub unsafe fn map_get_or_insert(w: &mut OSWorker, map: Value, key: Value, defaul
 
                     if next_cap > (i32::MAX as usize) {
                         w.pop_roots_to(mark);
-                        w.throw_message("MapCapacityExceeded: map exceeds maximum entry count");
+                        w.throw_panic(RtPanic::AllocFailure(
+                            "MapCapacityExceeded: map exceeds maximum entry count",
+                        ));
                         return Value::NULL;
                     }
 
@@ -6380,7 +6488,9 @@ pub unsafe fn map_get_or_insert(w: &mut OSWorker, map: Value, key: Value, defaul
                 let Ok(used_u32) = u32::try_from(used) else {
                     unsafe { unlock_container(obj) };
                     w.pop_roots_to(mark);
-                    w.throw_message("MapCapacityExceeded: map entry index exceeds u32");
+                    w.throw_panic(RtPanic::AllocFailure(
+                        "MapCapacityExceeded: map entry index exceeds u32",
+                    ));
                     return Value::NULL;
                 };
                 let cur_val = w.get_root(r_default);
@@ -7063,11 +7173,12 @@ pub unsafe extern "C" fn baml_rt_array_is_primitive(arr_hdr: usize, arr_pay: usi
 //   - DispatchBinaryOp (`baml.ops.__dispatch_binary`)
 // ============================================================================
 
-/// Preserves/transfers any active exception context from `src` to `dst`
-/// (`baml.errors.UnknownError._preserve_context`).
+/// Preserves/transfers the active catch handler's `Context` (`stack_trace` and
+/// `cause`) from `src` to `dst` (`baml.errors.UnknownError._preserve_context`).
 ///
-/// Non-allocating and GC-safe: if `worker` currently holds a pending exception
-/// matching `src`, re-associates it with `dst`; otherwise a safe no-op.
+/// Non-allocating and GC-safe: if `worker` is currently inside a catch handler
+/// whose `handling_ctx.error` matches `src`, records `(dst, handling_ctx)` so a
+/// subsequent `throw dst` retargets that context onto `dst`; otherwise a no-op.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_preserve_error_context(
     worker: *mut OSWorker,
@@ -7081,13 +7192,7 @@ pub unsafe extern "C" fn baml_rt_preserve_error_context(
     }
     let src = value_from_parts(src_hdr, src_pay);
     let dst = value_from_parts(dst_hdr, dst_pay);
-    if src.to_words() == dst.to_words() {
-        return;
-    }
-    let w = unsafe { &mut *worker };
-    if w.ext.has_exception != 0 && w.ext.thrown_value.to_words() == src.to_words() {
-        w.ext.thrown_value = dst;
-    }
+    unsafe { (*worker).preserve_error_context(src, dst) };
 }
 
 /// BAML's total float order: `-inf < ... < -0.0 == 0.0 < ... < +inf < NaN`, `NaN == NaN`.
@@ -7130,7 +7235,9 @@ pub unsafe extern "C" fn baml_rt_array_primitive_sort(
     let w = unsafe { &mut *worker };
     let arr = value_from_parts(arr_hdr, arr_pay);
     if unsafe { value_layout(arr) } != Some(ObjectLayout::Array) {
-        throw_panic_message(w, "InvalidArgument: array_primitive_sort expected an array");
+        w.throw_error(RtError::InvalidArgument(
+            "array_primitive_sort expected an array",
+        ));
         if !out.is_null() {
             unsafe { *out = Value::NULL };
         }
@@ -7225,10 +7332,9 @@ pub unsafe extern "C" fn baml_rt_array_primitive_sort(
     let Some(domain) = domain else {
         unsafe { unlock_container(obj) };
         w.pop_roots_to(mark);
-        throw_panic_message(
-            w,
-            err_msg.unwrap_or("InvalidArgument: invalid array for primitive sort"),
-        );
+        w.throw_error(RtError::InvalidArgument(
+            err_msg.unwrap_or("invalid array for primitive sort"),
+        ));
         if !out.is_null() {
             unsafe { *out = Value::NULL };
         }
@@ -7515,10 +7621,9 @@ unsafe fn compare_structural_depth(
         return match ordering_from_baml_value(res) {
             Some(ord) => Some(ord),
             None => {
-                throw_panic_message(
-                    w,
+                w.throw_panic(RtPanic::UserPanic(
                     "TypeError: baml.ops.Compare.cmp did not return baml.ops.Ordering",
-                );
+                ));
                 None
             }
         };
@@ -7742,7 +7847,7 @@ unsafe fn flush_hash_bytes(
 }
 
 unsafe fn new_default_hasher_via_class(w: &mut OSWorker) -> Value {
-    let Some(cls) = w.runtime().default_hasher_class() else {
+    let Some(cls) = w.runtime().well_known_class(WellKnownClass::DefaultHasher) else {
         return Value::NULL;
     };
     let cls_ref = unsafe { cls.as_ref() };
@@ -7761,7 +7866,7 @@ unsafe fn new_default_hasher_via_class(w: &mut OSWorker) -> Value {
 }
 
 unsafe fn finish_default_hasher_via_class(w: &mut OSWorker, hasher: Value) -> Value {
-    let Some(cls) = w.runtime().default_hasher_class() else {
+    let Some(cls) = w.runtime().well_known_class(WellKnownClass::DefaultHasher) else {
         return Value::int(0);
     };
     let cls_ref = unsafe { cls.as_ref() };
@@ -7793,7 +7898,7 @@ unsafe fn hash_structural_depth(
     depth: usize,
 ) -> bool {
     if depth >= MAX_RECURSION_DEPTH {
-        throw_panic_message(w, "Cannot hash a cyclic value");
+        w.throw_panic(RtPanic::UserPanic("Cannot hash a cyclic value"));
         return false;
     }
 
@@ -7817,7 +7922,7 @@ unsafe fn hash_structural_depth(
                 .iter()
                 .any(|&r| value_raw_payload(w.get_root(r)) == p)
         {
-            throw_panic_message(w, "Cannot hash a cyclic value");
+            w.throw_panic(RtPanic::UserPanic("Cannot hash a cyclic value"));
             return false;
         }
         let rv = w.push_root(val);
@@ -7893,7 +7998,7 @@ unsafe fn hash_structural_depth(
         return finish_scope(w, active, true);
     }
     if val.is_omitted() {
-        throw_panic_message(w, "Cannot hash an omitted argument");
+        w.throw_panic(RtPanic::UserPanic("Cannot hash an omitted argument"));
         return finish_scope(w, active, false);
     }
 
@@ -8117,7 +8222,9 @@ unsafe fn hash_structural_depth(
             finish_scope(w, active, true)
         }
         _ => {
-            throw_panic_message(w, "Value does not support structural hashing");
+            w.throw_panic(RtPanic::UserPanic(
+                "Value does not support structural hashing",
+            ));
             finish_scope(w, active, false)
         }
     }
@@ -8212,14 +8319,16 @@ fn eval_bigint_binary_op(w: &mut OSWorker, op_tag: i64, a: BigInt, b: BigInt) ->
         2 => a * b,
         3 => {
             if b == zero {
-                throw_panic_message(w, "DivisionByZero: integer division by zero");
+                let dividend = alloc_num_bigint(w, &a);
+                w.throw_panic(RtPanic::DivisionByZero { dividend });
                 return Value::NULL;
             }
             a / b
         }
         4 => {
             if b == zero {
-                throw_panic_message(w, "DivisionByZero: integer division by zero");
+                let dividend = alloc_num_bigint(w, &a);
+                w.throw_panic(RtPanic::DivisionByZero { dividend });
                 return Value::NULL;
             }
             a % b
@@ -8229,7 +8338,9 @@ fn eval_bigint_binary_op(w: &mut OSWorker, op_tag: i64, a: BigInt, b: BigInt) ->
         7 => a ^ b,
         8 => {
             if b.sign() == Sign::Minus {
-                throw_panic_message(w, "NegativeBitShift: negative shift count");
+                w.throw_panic(RtPanic::NegativeBitShift(&format!(
+                    "negative shift count: {b}"
+                )));
                 return Value::NULL;
             }
             let sh = usize::try_from(&b).unwrap_or(usize::MAX);
@@ -8237,7 +8348,9 @@ fn eval_bigint_binary_op(w: &mut OSWorker, op_tag: i64, a: BigInt, b: BigInt) ->
         }
         9 => {
             if b.sign() == Sign::Minus {
-                throw_panic_message(w, "NegativeBitShift: negative shift count");
+                w.throw_panic(RtPanic::NegativeBitShift(&format!(
+                    "negative shift count: {b}"
+                )));
                 return Value::NULL;
             }
             match usize::try_from(&b) {
@@ -8292,7 +8405,9 @@ pub unsafe extern "C" fn baml_rt_dispatch_binary_op(
                 2 => Value::int(a.wrapping_mul(b)),
                 3 => {
                     if b == 0 {
-                        throw_panic_message(w, "DivisionByZero: integer division by zero");
+                        w.throw_panic(RtPanic::DivisionByZero {
+                            dividend: Value::int(a),
+                        });
                         write_res(Value::NULL);
                         return;
                     }
@@ -8300,7 +8415,9 @@ pub unsafe extern "C" fn baml_rt_dispatch_binary_op(
                 }
                 4 => {
                     if b == 0 {
-                        throw_panic_message(w, "DivisionByZero: integer division by zero");
+                        w.throw_panic(RtPanic::DivisionByZero {
+                            dividend: Value::int(a),
+                        });
                         write_res(Value::NULL);
                         return;
                     }
@@ -8311,7 +8428,9 @@ pub unsafe extern "C" fn baml_rt_dispatch_binary_op(
                 7 => Value::int(a ^ b),
                 8 => {
                     if b < 0 {
-                        throw_panic_message(w, "NegativeBitShift: negative shift count");
+                        w.throw_panic(RtPanic::NegativeBitShift(&format!(
+                            "negative shift count: {b}"
+                        )));
                         write_res(Value::NULL);
                         return;
                     }
@@ -8324,7 +8443,9 @@ pub unsafe extern "C" fn baml_rt_dispatch_binary_op(
                 }
                 9 => {
                     if b < 0 {
-                        throw_panic_message(w, "NegativeBitShift: negative shift count");
+                        w.throw_panic(RtPanic::NegativeBitShift(&format!(
+                            "negative shift count: {b}"
+                        )));
                         write_res(Value::NULL);
                         return;
                     }
@@ -8422,9 +8543,8 @@ pub unsafe extern "C" fn baml_rt_dispatch_binary_op(
         }
     }
 
-    throw_panic_message(
-        w,
-        &format!("UnresolvedVirtualCall: baml.ops.__dispatch_binary(op_tag={op_tag})"),
-    );
+    w.throw_panic(RtPanic::UserPanic(&format!(
+        "UnresolvedVirtualCall: baml.ops.__dispatch_binary(op_tag={op_tag})"
+    )));
     write_res(Value::NULL);
 }

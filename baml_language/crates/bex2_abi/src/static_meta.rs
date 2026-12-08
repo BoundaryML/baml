@@ -96,6 +96,171 @@ impl From<StaticPackageKind> for PackageKind {
     }
 }
 
+/// Sentinel index in [`StaticWellKnown::classes`] indicating a well-known class
+/// is absent from `StaticProgramMetadata::classes`.
+pub const STATIC_WELL_KNOWN_NONE: u32 = u32::MAX;
+
+/// Compile-time BCU-identity table of well-known `baml.*` builtin classes.
+///
+/// Populated once by Cranelift from `PackageKind::Language(LangPackage::Baml)`
+/// and materialized directly by index into [`crate::WellKnownClasses`] with
+/// zero runtime string matching.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WellKnownClass {
+    // ── 15 `baml.panics.*` classes (`is_panic() == true`) ────────────────
+    DivisionByZero = 0,
+    IndexOutOfBounds = 1,
+    InvalidFieldAccess = 2,
+    MapKeyNotFound = 3,
+    StackOverflow = 4,
+    AssertionFailed = 5,
+    Unreachable = 6,
+    Cancelled = 7,
+    UserPanic = 8,
+    Exit = 9,
+    AllocFailure = 10,
+    HostUnavailable = 11,
+    NegativeBitShift = 12,
+    SdkPanic = 13,
+    HostContractViolation = 14,
+    // ── 4 `baml.errors.*` classes ────────────────────────────────────────
+    InvalidArgument = 15,
+    ErrorContext = 16,
+    StackTrace = 17,
+    StackFrame = 18,
+    // ── 3 `baml.json.*` error classes ────────────────────────────────────
+    JsonParseError = 19,
+    JsonDecodeError = 20,
+    JsonSerializationError = 21,
+    // ── 1 `baml.hash.*` class ────────────────────────────────────────────
+    DefaultHasher = 22,
+}
+
+impl WellKnownClass {
+    pub const COUNT: usize = 23;
+
+    pub const ALL: [Self; Self::COUNT] = [
+        Self::DivisionByZero,
+        Self::IndexOutOfBounds,
+        Self::InvalidFieldAccess,
+        Self::MapKeyNotFound,
+        Self::StackOverflow,
+        Self::AssertionFailed,
+        Self::Unreachable,
+        Self::Cancelled,
+        Self::UserPanic,
+        Self::Exit,
+        Self::AllocFailure,
+        Self::HostUnavailable,
+        Self::NegativeBitShift,
+        Self::SdkPanic,
+        Self::HostContractViolation,
+        Self::InvalidArgument,
+        Self::ErrorContext,
+        Self::StackTrace,
+        Self::StackFrame,
+        Self::JsonParseError,
+        Self::JsonDecodeError,
+        Self::JsonSerializationError,
+        Self::DefaultHasher,
+    ];
+
+    /// The 19 core panic, error, and catch-context classes unconditionally
+    /// enqueued whenever `LangPackage::Baml` is linked.
+    pub const CORE_PANIC_AND_ERROR: &'static [Self] = Self::ALL.split_at(19).0;
+
+    #[inline]
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+
+    #[inline]
+    pub const fn is_panic(self) -> bool {
+        (self as u8) < 15
+    }
+
+    #[inline]
+    pub const fn is_rust(self) -> bool {
+        matches!(self, Self::DefaultHasher)
+    }
+
+    /// Returns `(namespace, class_name)` inside `LangPackage::Baml`.
+    pub const fn baml_path(self) -> (&'static str, &'static str) {
+        match self {
+            Self::DivisionByZero => ("panics", "DivisionByZero"),
+            Self::IndexOutOfBounds => ("panics", "IndexOutOfBounds"),
+            Self::InvalidFieldAccess => ("panics", "InvalidFieldAccess"),
+            Self::MapKeyNotFound => ("panics", "MapKeyNotFound"),
+            Self::StackOverflow => ("panics", "StackOverflow"),
+            Self::AssertionFailed => ("panics", "AssertionFailed"),
+            Self::Unreachable => ("panics", "Unreachable"),
+            Self::Cancelled => ("panics", "Cancelled"),
+            Self::UserPanic => ("panics", "UserPanic"),
+            Self::Exit => ("panics", "Exit"),
+            Self::AllocFailure => ("panics", "AllocFailure"),
+            Self::HostUnavailable => ("panics", "HostUnavailable"),
+            Self::NegativeBitShift => ("panics", "NegativeBitShift"),
+            Self::SdkPanic => ("panics", "SdkPanic"),
+            Self::HostContractViolation => ("panics", "HostContractViolation"),
+            Self::InvalidArgument => ("errors", "InvalidArgument"),
+            Self::ErrorContext => ("errors", "Context"),
+            Self::StackTrace => ("errors", "StackTrace"),
+            Self::StackFrame => ("errors", "StackFrame"),
+            Self::JsonParseError => ("json", "ParseError"),
+            Self::JsonDecodeError => ("json", "DecodeError"),
+            Self::JsonSerializationError => ("json", "SerializationError"),
+            Self::DefaultHasher => ("hash", "DefaultHasher"),
+        }
+    }
+
+    /// Ordered field names matching the BAML stdlib class declaration.
+    pub const fn field_names(self) -> &'static [&'static str] {
+        match self {
+            Self::DivisionByZero => &["dividend"],
+            Self::IndexOutOfBounds => &["index", "length"],
+            Self::InvalidFieldAccess => &["field_index", "field_count"],
+            Self::MapKeyNotFound => &["key"],
+            Self::StackOverflow
+            | Self::AssertionFailed
+            | Self::Unreachable
+            | Self::Cancelled
+            | Self::UserPanic
+            | Self::AllocFailure
+            | Self::NegativeBitShift
+            | Self::SdkPanic
+            | Self::InvalidArgument
+            | Self::JsonParseError => &["message"],
+            Self::Exit => &["code"],
+            Self::HostUnavailable => &["resource", "message"],
+            Self::HostContractViolation => &["message", "class_name", "language"],
+            Self::ErrorContext => &["error", "stack_trace", "cause"],
+            Self::StackTrace => &["frames"],
+            Self::StackFrame => &["file", "line", "function_name"],
+            Self::JsonDecodeError => &["message", "path"],
+            Self::JsonSerializationError => &["message", "path", "reason"],
+            Self::DefaultHasher => &[],
+        }
+    }
+}
+
+/// Static table of indices into [`StaticProgramMetadata::classes`] and
+/// [`StaticProgramMetadata::enums`] for well-known `baml.*` descriptors.
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct StaticWellKnown {
+    pub classes: [u32; WellKnownClass::COUNT],
+    pub ordering_enum: Option<u32>,
+}
+
+impl Default for StaticWellKnown {
+    fn default() -> Self {
+        Self {
+            classes: [STATIC_WELL_KNOWN_NONE; WellKnownClass::COUNT],
+            ordering_enum: None,
+        }
+    }
+}
+
 /// Complete static program metadata serialized with Borsh by Cranelift under
 /// [`crate::STATIC_META_SYMBOL`] and materialized into a `'static`
 /// [`bex2_heap_types::PackageArena`] at program startup.
@@ -109,6 +274,8 @@ pub struct StaticProgramMetadata {
     pub functions: Vec<StaticFuncDesc>,
     /// Long strings (> 29 bytes) materialized as [`StringObject`]s.
     pub strings: Vec<String>,
+    /// BCU-identity indices for well-known `baml.*` classes and `baml.ops.Ordering`.
+    pub well_known: StaticWellKnown,
 }
 
 /// Static descriptor for a [`bex2_heap_types::PackageObject`].
