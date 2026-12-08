@@ -298,7 +298,7 @@ pub unsafe extern "C" fn baml_rt_safepoint_or_overflow(worker_header: *mut OSWor
     if worker.runtime().safepoint.is_stw_requested() {
         worker.poll_safepoint();
         if let Some(sched) = bex2_scheduler::BexScheduler::from_worker(worker)
-            && sched.take_preempt_request(worker)
+            && sched.take_preempt_request_from_anchor(worker)
         {
             return 1;
         }
@@ -327,7 +327,7 @@ pub unsafe extern "C" fn baml_rt_safepoint_or_overflow(worker_header: *mut OSWor
 
     worker.set_task_stack_limit(saved);
     if let Some(sched) = bex2_scheduler::BexScheduler::from_worker(worker)
-        && sched.take_preempt_request(worker)
+        && sched.take_preempt_request_from_anchor(worker)
     {
         return 1;
     }
@@ -354,7 +354,7 @@ pub unsafe extern "C" fn baml_rt_safepoint_poll(worker_header: *mut OSWorkerHead
     let saved = worker.saved_stack_limit();
     worker.set_task_stack_limit(saved);
     if let Some(sched) = bex2_scheduler::BexScheduler::from_worker(worker)
-        && sched.take_preempt_request(worker)
+        && sched.take_preempt_request_from_anchor(worker)
     {
         return 1;
     }

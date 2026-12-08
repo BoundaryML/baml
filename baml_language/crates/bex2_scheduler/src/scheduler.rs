@@ -1326,15 +1326,43 @@ impl BexScheduler {
     }
 
     /// Checks and clears a pending cooperative preemption request on the active
-    /// `OSWorker`. Invoked by `baml_rt_safepoint_poll` / `baml_rt_safepoint_or_overflow`
-    /// AFTER handling any Stop-The-World GC safepoint.
+    /// `OSWorker` when invoked directly with zero Rust frames on `BexTaskStack`
+    /// (`worker.ext.rust_depth == 0`, e.g. direct non-anchored callers such as
+    /// scheduler torture tests).
     ///
-    /// Returns `true` iff the compiled BAML cold path should invoke naked
-    /// `baml_rt_yield()` (guaranteed `worker.ext.rust_depth == 0` and an active
-    /// `BexTask` is running so the suspended stack has zero Rust frames).
+    /// Anchored runtime safepoint helpers (`baml_rt_safepoint_poll` and
+    /// `baml_rt_safepoint_or_overflow`) MUST call
+    /// [`Self::take_preempt_request_from_anchor`] instead, because
+    /// `build_anchor_stub` increments `rust_depth` by `1` for the duration of
+    /// the anchored call.
     #[inline]
     pub fn take_preempt_request(&self, worker: &OSWorker) -> bool {
-        if worker.ext.rust_depth != 0 || worker.ext.current_task.is_null() {
+        self.take_preempt_request_inner(worker, 0)
+    }
+
+    /// Checks and clears a pending cooperative preemption request from inside
+    /// an anchored compiled-BAML safepoint helper (`baml_rt_safepoint_poll` or
+    /// `baml_rt_safepoint_or_overflow`).
+    ///
+    /// Why `rust_depth <= 1` is exact:
+    /// `build_anchor_stub` (`baml_cranelift/src/trampoline.rs`) increments
+    /// `worker.ext.rust_depth` by `1` immediately before calling the anchored
+    /// safepoint helper and restores `prev_depth` immediately upon return —
+    /// BEFORE the compiled cold path invokes naked `baml_rt_yield()`.
+    /// - `rust_depth == 1` inside the safepoint helper means `prev_depth == 0`
+    ///   (zero Rust frames above the compiled BAML caller), so yielding right
+    ///   after returning from the anchor stub suspends a pure-BAML stack.
+    /// - `rust_depth >= 2` means the compiled BAML code is nested under a real
+    ///   Rust frame (`prev_depth >= 1`), so preemption is still refused to
+    ///   preserve `NB-01`/`NB-93` (never park with Rust frames on `BexTaskStack`).
+    #[inline]
+    pub fn take_preempt_request_from_anchor(&self, worker: &OSWorker) -> bool {
+        self.take_preempt_request_inner(worker, 1)
+    }
+
+    #[inline]
+    fn take_preempt_request_inner(&self, worker: &OSWorker, max_rust_depth: u32) -> bool {
+        if worker.ext.rust_depth > max_rust_depth || worker.ext.current_task.is_null() {
             return false;
         }
         let Some(slot) = self.current_worker_slot() else {

@@ -2598,6 +2598,105 @@ function main_test() -> string throws never {
     assert_eq!(out, "true|true|true");
 }
 
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn e2e_concurrency_single_worker_cooperative_preemption() {
+    let src = r#"
+class StopFlag {
+    done bool
+}
+
+function busy_spin(flag: StopFlag) -> int throws never {
+    let iters = 0;
+    // Pure compiled CPU loop with NO sleep, I/O, or heap allocation:
+    // on `BAML_WORKERS=1`, ONLY cooperative backedge preemption
+    // (`baml_rt_safepoint_poll` -> `take_preempt_request_from_anchor` -> `baml_rt_yield`)
+    // can yield the single OS worker so `sleeper` runs and flips `flag.done`.
+    while (!flag.done) {
+        iters += 1;
+    }
+    iters
+}
+
+function main_test() -> string throws never {
+    let flag = StopFlag { done: false };
+    let hog = spawn { busy_spin(flag) };
+    let sleeper = spawn {
+        baml.sys.sleep(baml.time.Duration.from_milliseconds(20));
+        flag.done = true;
+        42
+    };
+    let s = await sleeper;
+    let iters = await hog;
+    `${s}|${flag.done}|${iters > 0}`
+}
+"#;
+
+    let program = link_single_package(src, OptLevel::default());
+    let roots = CompileRoots::root_package(&program);
+    let target_fid = find_root_func(&program, "main_test");
+    let func_index = roots
+        .funcs
+        .iter()
+        .position(|&f| f == target_fid)
+        .expect("main_test in roots");
+    let pack = PackMode::Single {
+        func_index: u32::try_from(func_index).expect("func_index fits u32"),
+        display_name: "single_worker_preempt".to_string(),
+    };
+    let obj = baml_cranelift::compile(
+        &program,
+        &roots,
+        Some(&pack),
+        &TargetTriple::host(),
+        &CompileOptions::default(),
+    )
+    .expect("compile single_worker_preempt");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let bin = link_executable(tmp.path(), "single_worker_preempt", &obj);
+
+    let t0 = std::time::Instant::now();
+    let mut child = std::process::Command::new(&bin)
+        .env("BAML_WORKERS", "1")
+        .env("BAML_TELEMETRY", "off")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn single_worker_preempt binary");
+
+    let hard_timeout = std::time::Duration::from_secs(10);
+    loop {
+        if child.try_wait().expect("poll child").is_some() {
+            break;
+        }
+        if t0.elapsed() >= hard_timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!(
+                "single_worker_preempt timed out after {hard_timeout:?} — cooperative preemption failed to yield busy compiled loop on BAML_WORKERS=1"
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    let out = child
+        .wait_with_output()
+        .expect("collect single_worker_preempt output");
+    let elapsed = t0.elapsed();
+    assert!(
+        out.status.success(),
+        "single_worker_preempt failed with status {:?}\nstdout: {}\nstderr: {}",
+        out.status,
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "42|true|true");
+    assert!(
+        elapsed < std::time::Duration::from_secs(2),
+        "single-worker cooperative preemption took too long: {elapsed:?}"
+    );
+}
+
 // ============================================================================
 // 28. Async I/O (`std_fs` / `std_process`): `needs_io_runtime` gating, `baml.fs`, `baml.sys.shell`
 // ============================================================================
