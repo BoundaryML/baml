@@ -46,6 +46,7 @@
     "@uiw/codemirror-extensions-langs": "4.24.1",
     "@uiw/codemirror-theme-vscode": "4.24.1",
     "@uiw/react-codemirror": "4.24.1",
+    "@upstash/redis": "1.41.1",
     "@valtown/codemirror-ts": "2.3.1",
     "@vercel/analytics": "1.5.0",
     "@vercel/speed-insights": "1.2.0",
@@ -132,7 +133,7 @@
     "lint": "next lint",
     "postbuild": "next-sitemap --config next-sitemap.config.cjs",
     "start": "next start",
-    "test": "node --test --experimental-strip-types --disable-warning=MODULE_TYPELESS_PACKAGE_JSON tests/baml-monarch.test.mjs",
+    "test": "node --test --experimental-strip-types --disable-warning=MODULE_TYPELESS_PACKAGE_JSON tests/baml-monarch.test.mjs tests/aiesyd26-questions.test.mjs",
     "typecheck": "tsc --noEmit"
   },
   "version": "0.1.0"

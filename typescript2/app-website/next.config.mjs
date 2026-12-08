@@ -94,6 +94,13 @@ const nextConfig = {
         destination: 'https://dashboard.boundaryml.com/chat',
         permanent: true,
       },
+      // The short link for the AI Engineer Sydney 2026 question board. Temporary, so /ask can be
+      // pointed at the next event's board.
+      {
+        source: '/ask',
+        destination: '/aiesyd26/ask',
+        permanent: false,
+      },
       {
         source: '/discord',
         destination: 'https://discord.gg/yzaTpQ3tdT',
