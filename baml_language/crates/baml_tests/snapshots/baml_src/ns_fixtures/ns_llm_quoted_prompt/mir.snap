@@ -460,7 +460,7 @@ fn .<lambda(QuotedPrompt@spec, 1)>(prefix: string, model: string) -> null | ai.C
     }
 
     bb15: {
-        _31 = call const fn codex.CodexClient.new(model: copy _2, executable: <omitted>, cwd: <omitted>, timeout_ms: <omitted>, sandbox: <omitted>, mcp_servers: <omitted>, capture_wire: <omitted>) -> [bb16];
+        _31 = call const fn codex.CodexClient.new(model: copy _2, executable: <omitted>, cwd: <omitted>, timeout_ms: <omitted>, sandbox: <omitted>, mcp_servers: <omitted>, user_config: <omitted>, capture_wire: <omitted>) -> [bb16];
     }
 
     bb16: {
@@ -1176,7 +1176,7 @@ fn .<lambda(BacktickPrompt@spec, 1)>(prefix: string, model: string) -> null | ai
     }
 
     bb15: {
-        _31 = call const fn codex.CodexClient.new(model: copy _2, executable: <omitted>, cwd: <omitted>, timeout_ms: <omitted>, sandbox: <omitted>, mcp_servers: <omitted>, capture_wire: <omitted>) -> [bb16];
+        _31 = call const fn codex.CodexClient.new(model: copy _2, executable: <omitted>, cwd: <omitted>, timeout_ms: <omitted>, sandbox: <omitted>, mcp_servers: <omitted>, user_config: <omitted>, capture_wire: <omitted>) -> [bb16];
     }
 
     bb16: {

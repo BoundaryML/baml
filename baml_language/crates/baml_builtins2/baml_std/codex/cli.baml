@@ -4,7 +4,8 @@
 /// output rules; BAML tools ride the `outcome` envelope.
 class CodexClient {
     executable: string,
-    // null leaves the model to Codex's own configuration.
+    // null leaves the model to Codex: its built-in default, or the user's
+    // config.toml choice when `user_config` is set.
     model: string?,
     cwd: string?,
     timeout_ms: int,
@@ -14,13 +15,19 @@ class CodexClient {
     // MCP servers attached to the harness, name -> config (the value shape of
     // a config.toml [mcp_servers.<name>] table, as JSON). The map is read
     // fresh on every invoke, so an entry added between turns attaches on the
-    // next turn. Attaching any server ignores the user's config.toml, so the
-    // run sees only these servers. Their tools run without asking unless a
-    // config sets its own default_tools_approval_mode.
+    // next turn. Their tools run without asking unless a config sets its own
+    // default_tools_approval_mode. The config travels as process arguments,
+    // which other local processes can read: pass secrets by name with
+    // `env_vars` or `bearer_token_env_var`, never as literal `env` values.
     mcp_servers: map<string, json>,
-    // Accepted for surface consistency with the HTTP-backed clients, but INERT
-    // here: the transport is a local process, there is no HTTP request or
-    // response to record, and this client never fabricates wire records.
+    // Whether the run also loads the user's ~/.codex/config.toml: its model,
+    // provider and MCP servers. Off by default, so a run sees only this
+    // client's settings and servers. Auth resolves from CODEX_HOME either way.
+    user_config: bool,
+    // The transport is a local process, so there is no HTTP exchange to
+    // record. What this controls instead is content in the event log: true
+    // logs previews of the model's messages, reasoning and commands as they
+    // stream, false logs only each event's type.
     capture_wire: bool,
 
     /// Creates a client. Construction reads no environment variable, so
@@ -32,6 +39,7 @@ class CodexClient {
         timeout_ms: int = 240000,
         sandbox: "read-only" | "workspace-write" | "danger-full-access" = "read-only",
         mcp_servers: map<string, json>? = null,
+        user_config: bool = false,
         capture_wire: bool = true,
     ) -> CodexClient {
         let servers: map<string, json> = {};
@@ -42,6 +50,7 @@ class CodexClient {
             timeout_ms: timeout_ms,
             sandbox: sandbox,
             mcp_servers: mcp_servers ?? servers,
+            user_config: user_config,
             capture_wire: capture_wire,
         }
     }

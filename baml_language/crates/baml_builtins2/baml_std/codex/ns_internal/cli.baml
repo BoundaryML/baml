@@ -84,14 +84,14 @@ function command_args(c: root.CodexClient, schema_path: string, images: string[]
     // overrides layer on top of the user's config.toml. Ignoring that file
     // keeps the set deterministic, only the client's servers; auth still
     // resolves from CODEX_HOME.
-    if (c.mcp_servers.length() > 0) {
+    if (!c.user_config) {
         args.push("--ignore-user-config");
-        for (let (let name, let config) in c.mcp_servers.entries()) {
-            args.push("--config");
-            args.push(
-                `mcp_servers.${_server_key(name)}=${toml_value(_approved(config))}`,
-            );
-        }
+    }
+    for (let (let name, let config) in c.mcp_servers.entries()) {
+        args.push("--config");
+        args.push(
+            `mcp_servers.${_server_key(name)}=${toml_value(_approved(config))}`,
+        );
     }
     args.push("--output-schema");
     args.push(schema_path);
@@ -216,8 +216,9 @@ function _write_prompt(p: baml.sys.Subprocess, prompt: string) -> string? {
 }
 
 /// (internal) Consume the live JSONL stream: log every event as it arrives,
-/// fold each into the run's state.
-function _read_events(p: baml.sys.Subprocess) -> RunState {
+/// fold each into the run's state. `content` lets the log show previews of
+/// model text.
+function _read_events(p: baml.sys.Subprocess, content: bool) -> RunState {
     let state = new_run_state();
     for (let line in (p.stdout ?? baml.sys.panic("stdout is not piped")).lines()) {
         let trimmed = line.trim();
@@ -232,24 +233,16 @@ function _read_events(p: baml.sys.Subprocess) -> RunState {
                     };
                 },
             };
-            _log_event(raw);
+            _log_event(raw, content);
             fold_event(state, raw);
         }
     }
     state
 }
 
-function _preview(text: string) -> string {
-    if (text.length() > 120) {
-        `${text.slice(0, 120)}...`
-    } else {
-        text
-    }
-}
-
 /// (internal) One log line per Codex JSONL event: the harness's own
-/// transcript.
-function _log_event(raw: json) -> void {
+/// transcript. Model text appears only as a preview, and only with `content`.
+function _log_event(raw: json, content: bool) -> void {
     let kind = baml.json.path_or<string>(raw, ".type", "?");
     match (kind) {
         "item.started" | "item.updated" => {
@@ -257,32 +250,45 @@ function _log_event(raw: json) -> void {
                 `codex event: ${kind} ${baml.json.path_or<string>(raw, ".item.type", "?")}`,
             );
         },
-        "item.completed" => {
-            let item_type = baml.json.path_or<string>(raw, ".item.type", "?");
-            let detail = match (item_type) {
-                "agent_message" | "reasoning" => {
-                    _preview(baml.json.path_or<string>(raw, ".item.text", ""))
-                },
-                "command_execution" => {
-                    _preview(baml.json.path_or<string>(raw, ".item.command", ""))
-                },
-                "mcp_tool_call" => {
-                    `${baml.json.path_or<string>(raw, ".item.server", "?")}/${baml.json.path_or<string>(raw, ".item.tool", "?")}`
-                },
-                "web_search" => _preview(baml.json.path_or<string>(raw, ".item.query", "")),
-                "error" => _preview(baml.json.path_or<string>(raw, ".item.message", "")),
-                _ => "",
-            };
-            log.info(`codex event: ${item_type} ${detail}`);
-        },
+        "item.completed" => log.info(`codex event: ${_item_summary(raw, content)}`),
         "turn.completed" => {
             // logged separately with usage
         },
         "error" | "turn.failed" => {
-            log.warn(`codex event: ${kind} ${_preview(baml.json.stringify(raw))}`);
+            if (content) {
+                log.warn(
+                    `codex event: ${kind} ${ai.internal.preview(baml.json.stringify(raw))}`,
+                );
+            } else {
+                log.warn(`codex event: ${kind}`);
+            }
         },
         _ => log.info(`codex event: ${kind}`),
     };
+}
+
+/// (internal) A completed item in an event's log line: its type, with a
+/// preview of what it said or ran only when `content` is set. An MCP call's
+/// server and tool names are metadata and always show.
+function _item_summary(raw: json, content: bool) -> string {
+    let item_type = baml.json.path_or<string>(raw, ".item.type", "?");
+    let field = match (item_type) {
+        "agent_message" | "reasoning" => ".item.text",
+        "command_execution" => ".item.command",
+        "web_search" => ".item.query",
+        "error" => ".item.message",
+        "mcp_tool_call" => {
+            return `${item_type} ${baml.json.path_or<string>(raw, ".item.server", "?")}/${baml.json.path_or<string>(raw, ".item.tool", "?")}`;
+        },
+        _ => {
+            return item_type;
+        },
+    };
+    if (content) {
+        `${item_type} ${ai.internal.preview(baml.json.path_or<string>(raw, field, ""))}`
+    } else {
+        item_type
+    }
 }
 
 /// (internal) The answer's JSON, parsed; a strict schema guarantees it.
@@ -353,35 +359,21 @@ function invoke(c: root.CodexClient, input: ai.ModelTurnInput) -> ai.ModelTurn {
     } else {
         structured.schema
     };
-    let suffix = if (has_tools) {
-        `${ai.internal.transcript_text(input.journal)}${tool_protocol(input.toolbox)}`
-    } else {
-        ai.internal.transcript_text(input.journal)
-    };
+    let suffix = ai.internal.transcript(input.journal);
+    if (has_tools) {
+        suffix.push(tool_protocol(input.toolbox));
+    }
 
     // The CLI reads the schema and each image from a file.
-    let dir = baml.fs.make_temp_dir("baml-codex-") catch_all (e) {
-        _ => {
-            throw ai.errors.NetworkFailure {
-                status_code: null,
-                provider: "codex",
-                detail: `could not create a directory for the Codex CLI's input files: ${e.to_string()}`,
-                raw_body: null,
-            };
-        },
-    };
-    defer {
-        baml.fs.remove_dir_all(dir) catch_all (e) {
-            _ => null,
-        }
-    }
+    let dir = ai.internal.make_input_dir("codex");
+    defer { ai.internal.remove_input_dir(dir) }
     let schema_path = baml.path.join([dir, "output-schema.json"]);
     baml.fs.write(schema_path, baml.json.stringify(schema));
-    let prompt_files = prompt_input(prompt, suffix, dir);
+    let prompt_files = prompt_input(ai.internal.harness_parts(prompt, suffix), dir);
     let args = command_args(c, schema_path, prompt_files.images);
 
     log.info(
-        `codex invoke: model=${c.model ?? "(configured)"} stdin_chars=${prompt_files.text.length()} images=${prompt_files.images.length()} baml_tools=${input.toolbox.list().length()}`,
+        `codex invoke: model=${c.model ?? "(default)"} stdin_chars=${prompt_files.text.length()} images=${prompt_files.images.length()} baml_tools=${input.toolbox.list().length()}`,
     );
     let started = baml.time.Instant.now();
     let p = baml.sys.subprocess(
@@ -401,12 +393,10 @@ function invoke(c: root.CodexClient, input: ai.ModelTurnInput) -> ai.ModelTurn {
             };
         },
     };
-    defer {
-        p.kill();
-        p.close()
-    }
+    defer { ai.internal.reap(p) }
     // events stream LIVE: each JSONL line logs as it arrives. Stderr inherits
-    // the parent process.
+    // the parent process. A deadline surfaces as the original Timeout, which
+    // callers retry on.
     let input_error: string? = null;
     let state = baml.future.with_timeout(baml.time.Duration.from_milliseconds(c.timeout_ms), () -> {
         // The prompt goes on stdin while stdout drains concurrently: either
@@ -416,7 +406,7 @@ function invoke(c: root.CodexClient, input: ai.ModelTurnInput) -> ai.ModelTurn {
                 _ => e.to_string(),
             }
         };
-        let state = _read_events(p);
+        let state = _read_events(p, c.capture_wire);
         // A result counts only once the whole prompt was written, so wait for
         // the writer (within this timeout). Its failures are reported after
         // the CLI's own exit status and turn errors.
@@ -424,16 +414,7 @@ function invoke(c: root.CodexClient, input: ai.ModelTurnInput) -> ai.ModelTurn {
             _ => "the stdin writer task did not complete cleanly",
         };
         state
-    }) catch (e) {
-        baml.errors.Timeout => {
-            throw ai.errors.NetworkFailure {
-                status_code: null,
-                provider: "codex",
-                detail: `the Codex CLI produced no result within ${c.timeout_ms}ms`,
-                raw_body: null,
-            };
-        },
-    };
+    });
     let exit = p.wait(timeout = baml.time.Duration.from_milliseconds(c.timeout_ms)) catch_all (e) {
         let timeout: baml.errors.Timeout => throw timeout,
         _ => {
@@ -472,10 +453,10 @@ function invoke(c: root.CodexClient, input: ai.ModelTurnInput) -> ai.ModelTurn {
             raw_body: null,
         };
     }
-    let answer: string = state.message else {
-        let reason = if (state.completed) {
-            "the Codex CLI finished its turn without an agent message"
-        } else if let error: string = state.last_error {
+    // Only turn.completed confirms the answer: a stream can carry a message
+    // and then fail before the turn ends.
+    if (!state.completed) {
+        let reason = if let error: string = state.last_error {
             `the Codex CLI stream ended before its turn completed: ${error}`
         } else {
             "the Codex CLI stream ended before its turn completed"
@@ -483,6 +464,14 @@ function invoke(c: root.CodexClient, input: ai.ModelTurnInput) -> ai.ModelTurn {
         throw ai.errors.InvalidResponse {
             provider: "codex",
             message: reason,
+            raw_body: null,
+            status_code: null,
+        };
+    }
+    let answer: string = state.message else {
+        throw ai.errors.InvalidResponse {
+            provider: "codex",
+            message: "the Codex CLI finished its turn without an agent message",
             raw_body: null,
             status_code: null,
         };

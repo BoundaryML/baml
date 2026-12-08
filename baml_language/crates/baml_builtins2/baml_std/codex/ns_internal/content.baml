@@ -7,42 +7,29 @@ class PromptInput {
     images: string[],
 }
 
-/// (internal) The prompt as stdin text, then `suffix`. The text reads exactly
-/// as `prompt.text()` renders it (a `[role]` header per message, a blank line
-/// between messages), except that each image becomes `[image N]` and is
-/// written to `dir` as the Nth attachment. The CLI takes images only as files
-/// passed apart from the prompt, so the numbered placeholder is what ties each
-/// one to its place in the text. Cache delimiters drop: the CLI manages its
-/// own cache.
-function prompt_input(prompt: ai.Prompt, suffix: string, dir: string) -> PromptInput {
+/// (internal) The turn's input as stdin text plus attachments: text reads
+/// as given, and each image becomes `[image N]` and is written to `dir` as
+/// the Nth attachment. The CLI takes images only as files passed apart from
+/// the prompt, so the numbered placeholder is what ties each one to its place
+/// in the text.
+function prompt_input(parts: ai.internal.HarnessPart[], dir: string) -> PromptInput {
     let text = "";
     let images: string[] = [];
-    let first = true;
-    for (let m in prompt.messages()) {
-        if (!first) {
-            text = text + "\n\n";
-        }
-        first = false;
-        if (m.role != "") {
-            text = `${text}[${m.role}]\n`;
-        }
-        for (let part in m.parts) {
-            match (part) {
-                let t: string => {
-                    text = text + t;
-                    null
-                },
-                let media: ai.MediaPart => {
-                    images.push(_write_image(media, dir, images.length() + 1));
-                    text = `${text}[image ${images.length()}]`;
-                    null
-                },
-                let delimiter: ai.CacheDelimiter => null,
-            };
-        }
+    for (let part in parts) {
+        match (part) {
+            let t: string => {
+                text = text + t;
+                null
+            },
+            let media: ai.MediaPart => {
+                images.push(_write_image(media, dir, images.length() + 1));
+                text = `${text}[image ${images.length()}]`;
+                null
+            },
+        };
     }
     PromptInput {
-        text: text + suffix,
+        text: text,
         images: images,
     }
 }

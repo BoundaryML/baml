@@ -81,6 +81,25 @@ function codex_default_args() -> string {
 test "codex_default_args" {
     assert.equal(
         codex_default_args(),
+        "exec --json --ephemeral --skip-git-repo-check --color never --sandbox read-only --ignore-user-config --output-schema /tmp/schema.json -",
+    )
+}
+
+// The user's config.toml (its model, provider and MCP servers) loads only on
+// request.
+function codex_user_config_args() -> string {
+    codex.internal
+        .command_args(
+            codex.CodexClient.new(user_config = true),
+            "/tmp/schema.json",
+            [],
+        )
+        .join(" ")
+}
+
+test "codex_user_config_is_opt_in" {
+    assert.equal(
+        codex_user_config_args(),
         "exec --json --ephemeral --skip-git-repo-check --color never --sandbox read-only --output-schema /tmp/schema.json -",
     )
 }
@@ -335,7 +354,8 @@ test "codex_envelope_final_becomes_text" {
 function codex_prompt<T>(spec: ai.FunctionSpec<T>, suffix: string) -> string {
     let dir = baml.fs.make_temp_dir("baml-codex-test-");
     defer { baml.fs.remove_dir_all(dir) }
-    let input = codex.internal.prompt_input(codex_render(spec), suffix, dir);
+    let input =
+        codex.internal.prompt_input(ai.internal.harness_parts(codex_render(spec), [suffix]), dir);
     let files = input.images.map((path: string) -> string {
         `${baml.path.parent(path) == dir}:${baml.fs.read_dir(dir).length()}`
     });
@@ -364,6 +384,35 @@ test "codex_image_becomes_a_numbered_attachment" {
         codex_image_prompt(),
         "[user]\nLook at[image 1]then answer|true:1",
     )
+}
+
+// Media in the journal (a tool's screenshot, an image the runner appended)
+// attaches like prompt media, numbered after it.
+function codex_journal_image_prompt() -> string {
+    let dir = baml.fs.make_temp_dir("baml-codex-test-");
+    defer { baml.fs.remove_dir_all(dir) }
+    let picture = baml.media.Image.from_base64("SGVsbG8=", "image/png");
+    let journal = root.llm_mock.media_journal("codex/gpt-test", picture);
+    let parts = ai.internal.harness_parts(
+        codex_render(CodexLook@spec(picture)),
+        ai.internal.transcript(journal),
+    );
+    let input = codex.internal.prompt_input(parts, dir);
+    [
+        input.images.length().to_string(),
+        input.text.includes("Look at[image 1]").to_string(),
+        input.text
+            .includes("is_error=false: captured:[image 2]")
+            .to_string(),
+        input.text
+            .includes("user: Screenshot after the tool ran:[image 3]")
+            .to_string(),
+    ]
+    .join("|")
+}
+
+test "codex_journal_images_attach" {
+    assert.equal(codex_journal_image_prompt(), "3|true|true|true")
 }
 
 function codex_prompt_error<T>(spec: ai.FunctionSpec<T>) -> string {
@@ -398,6 +447,33 @@ test "codex_rejects_unsupported_image_mime" {
 }
 
 // ============================================================================
+// the event log
+// ============================================================================
+
+// A completed item's text reaches the log only with capture_wire; its type,
+// and an MCP call's server and tool, always do.
+function codex_item_summaries(content: bool) -> string {
+    let message = baml.json.parse(
+        `{"type":"item.completed","item":{"type":"agent_message","text":"secret"}}`,
+    );
+    let mcp = baml.json.parse(
+        `{"type":"item.completed","item":{"type":"mcp_tool_call","server":"docs","tool":"search"}}`,
+    );
+    `${codex.internal._item_summary(message, content)}|${codex.internal._item_summary(mcp, content)}`
+}
+
+test "codex_log_content_follows_capture_wire" {
+    assert.equal(
+        codex_item_summaries(true),
+        "agent_message secret|mcp_tool_call docs/search",
+    );
+    assert.equal(
+        codex_item_summaries(false),
+        "agent_message|mcp_tool_call docs/search",
+    )
+}
+
+// ============================================================================
 // the process boundary: a fake `codex`
 // ============================================================================
 
@@ -423,6 +499,7 @@ const CODEX_FAKE = `
     pad=$(head -c 70000 /dev/zero | tr '\\0' x)
     for _ in 1 2 3 4; do printf '{"type":"pad","pad":"%s"}\n' "$pad"; done
     cat > "$dir/stdin"
+    if [ -f "$dir/hang" ]; then sleep 30; fi
     cat "$dir/events"
     exit $(cat "$dir/exit_code")
 `;
@@ -591,6 +668,34 @@ function codex_process_error(events: string[], exit_code: int) -> string {
         let r: ai.errors.InvalidResponse => {
             return `InvalidResponse: ${r.message}`;
         },
+        let t: baml.errors.Timeout => {
+            return "Timeout";
+        },
+        _ => {
+            return `unexpected: ${e.to_string()}`;
+        },
+    };
+    "accepted"
+}
+
+// A CLI that outlives the deadline surfaces the original Timeout, which
+// retry policies treat as retryable, and is stopped before invoke returns.
+function codex_process_timeout() -> string {
+    let run = codex_fake([CODEX_DONE], 0);
+    defer { baml.fs.remove_dir_all(run.dir) }
+    baml.fs.write(baml.path.join([run.dir, "hang"]), "");
+    let client = codex.CodexClient.new(
+        model = "gpt-test",
+        executable = baml.path.join([run.dir, "codex"]),
+        timeout_ms = 500,
+    );
+    let started = baml.time.Instant.now();
+    let _ = client.invoke(
+        codex_input(CodexSum@spec(2, 3), ai.tools.Toolbox.new([])),
+    ) catch_all (e) {
+        let t: baml.errors.Timeout => {
+            return `Timeout|${started.elapsed().to_milliseconds() < 10000n}`;
+        },
         _ => {
             return `unexpected: ${e.to_string()}`;
         },
@@ -641,6 +746,23 @@ testset "codex_process" {
                 codex_process_error([`{"type":"thread.started","thread_id":"t"}`], 2),
                 "InvalidRequest: the Codex CLI exited with code 2",
             )
+        }
+
+        test "message_without_turn_completed_is_an_invalid_response" {
+            assert.equal(
+                codex_process_error(
+                    [
+                        codex_message({ "answer": 5, "note": null }),
+                        `{"type":"error","message":"stream disconnected"}`,
+                    ],
+                    0,
+                ),
+                "InvalidResponse: the Codex CLI stream ended before its turn completed: stream disconnected",
+            )
+        }
+
+        test "deadline_is_a_timeout" {
+            assert.equal(codex_process_timeout(), "Timeout|true")
         }
 
         test "unfinished_turn_is_an_invalid_response" {
