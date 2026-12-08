@@ -698,17 +698,24 @@ impl<'a, 'c> Decoder<'a, 'c> {
         }
     }
 
-    /// Reads tag 16 and its index into a union's flat `members` (two or more).
+    /// Reads tag 16 and a union member's number (its canonical position
+    /// among the flat `members`, two or more). Returns the member's index in
+    /// `members` (the order written, which the rest of the decoder uses).
     fn read_member<'m>(&mut self, members: &'m [Ty]) -> Result<(u32, &'m Ty), String> {
         let _ = self.r.u8()?;
         let idx = self.r.u32()?;
-        let m = members.get(idx as usize).ok_or_else(|| {
-            format!(
-                "union member {idx} does not exist (the union has {})",
-                members.len()
-            )
-        })?;
-        Ok((idx, m))
+        let written = self
+            .program
+            .canonical_order(members)
+            .get(idx as usize)
+            .copied()
+            .ok_or_else(|| {
+                format!(
+                    "union member {idx} does not exist (the union has {})",
+                    members.len()
+                )
+            })?;
+        Ok((written as u32, &members[written]))
     }
 
     /// What handle `id`'s value is (on the worker).

@@ -721,13 +721,13 @@
        {
         "kind": "list",
         "of": {
-         "kind": "string"
+         "kind": "int"
         }
        },
        {
         "kind": "list",
         "of": {
-         "kind": "int"
+         "kind": "string"
         }
        }
       ]
@@ -741,13 +741,13 @@
      {
       "kind": "list",
       "of": {
-       "kind": "string"
+       "kind": "int"
       }
      },
      {
       "kind": "list",
       "of": {
-       "kind": "int"
+       "kind": "string"
       }
      }
     ]
@@ -1122,13 +1122,13 @@
          {
           "kind": "list",
           "of": {
-           "kind": "string"
+           "kind": "int"
           }
          },
          {
           "kind": "list",
           "of": {
-           "kind": "int"
+           "kind": "string"
           }
          }
         ]
@@ -1198,13 +1198,13 @@
       {
        "kind": "list",
        "of": {
-        "kind": "string"
+        "kind": "int"
        }
       },
       {
        "kind": "list",
        "of": {
-        "kind": "int"
+        "kind": "string"
        }
       }
      ]
@@ -1367,13 +1367,13 @@
       {
        "kind": "list",
        "of": {
-        "kind": "string"
+        "kind": "int"
        }
       },
       {
        "kind": "list",
        "of": {
-        "kind": "int"
+        "kind": "string"
        }
       }
      ]
@@ -1794,13 +1794,13 @@
          {
           "kind": "list",
           "of": {
-           "kind": "string"
+           "kind": "int"
           }
          },
          {
           "kind": "list",
           "of": {
-           "kind": "int"
+           "kind": "string"
           }
          }
         ]
@@ -1814,7 +1814,7 @@
           },
           "kind": "map",
           "value": {
-           "kind": "string"
+           "kind": "int"
           }
          },
          {
@@ -1823,7 +1823,7 @@
           },
           "kind": "map",
           "value": {
-           "kind": "int"
+           "kind": "string"
           }
          }
         ]
@@ -1877,13 +1877,13 @@
       {
        "kind": "list",
        "of": {
-        "kind": "string"
+        "kind": "int"
        }
       },
       {
        "kind": "list",
        "of": {
-        "kind": "int"
+        "kind": "string"
        }
       }
      ]
@@ -1923,7 +1923,7 @@
        },
        "kind": "map",
        "value": {
-        "kind": "string"
+        "kind": "int"
        }
       },
       {
@@ -1932,7 +1932,7 @@
        },
        "kind": "map",
        "value": {
-        "kind": "int"
+        "kind": "string"
        }
       }
      ]
@@ -1970,14 +1970,14 @@
      "kind": "union",
      "members": [
       {
-       "id": 15,
-       "kind": "class",
-       "name": "MyError"
-      },
-      {
        "id": 21,
        "kind": "class",
        "name": "ErrB"
+      },
+      {
+       "id": 15,
+       "kind": "class",
+       "name": "MyError"
       }
      ]
     }
@@ -2515,13 +2515,13 @@
       "kind": "union",
       "members": [
        {
+        "kind": "bool"
+       },
+       {
         "kind": "int"
        },
        {
         "kind": "string"
-       },
-       {
-        "kind": "bool"
        }
       ]
      }
@@ -2532,13 +2532,13 @@
     "kind": "union",
     "members": [
      {
+      "kind": "bool"
+     },
+     {
       "kind": "int"
      },
      {
       "kind": "string"
-     },
-     {
-      "kind": "bool"
      }
     ]
    },
@@ -2563,11 +2563,11 @@
       "members": [
        {
         "kind": "literal",
-        "value": "red"
+        "value": "green"
        },
        {
         "kind": "literal",
-        "value": "green"
+        "value": "red"
        }
       ]
      }
@@ -2579,11 +2579,11 @@
     "members": [
      {
       "kind": "literal",
-      "value": "red"
+      "value": "green"
      },
      {
       "kind": "literal",
-      "value": "green"
+      "value": "red"
      }
     ]
    },
@@ -2769,13 +2769,13 @@
      "kind": "union",
      "members": [
       {
+       "kind": "bool"
+      },
+      {
        "kind": "int"
       },
       {
        "kind": "string"
-      },
-      {
-       "kind": "bool"
       }
      ]
     }
@@ -3149,7 +3149,7 @@
           },
           "kind": "map",
           "value": {
-           "kind": "string"
+           "kind": "int"
           }
          },
          {
@@ -3158,7 +3158,7 @@
           },
           "kind": "map",
           "value": {
-           "kind": "int"
+           "kind": "string"
           }
          }
         ]
@@ -3257,7 +3257,7 @@
        },
        "kind": "map",
        "value": {
-        "kind": "string"
+        "kind": "int"
        }
       },
       {
@@ -3266,7 +3266,7 @@
        },
        "kind": "map",
        "value": {
-        "kind": "int"
+        "kind": "string"
        }
       }
      ]
@@ -3432,10 +3432,10 @@
        "kind": "union",
        "members": [
         {
-         "kind": "float"
+         "kind": "int"
         },
         {
-         "kind": "int"
+         "kind": "float"
         }
        ]
       }
@@ -3484,14 +3484,14 @@
        "kind": "union",
        "members": [
         {
-         "id": 22,
-         "kind": "class",
-         "name": "OrdA"
-        },
-        {
          "id": 15,
          "kind": "class",
          "name": "MyError"
+        },
+        {
+         "id": 22,
+         "kind": "class",
+         "name": "OrdA"
         }
        ]
       }
@@ -3894,11 +3894,11 @@
        },
        {
         "kind": "literal",
-        "value": "sent"
+        "value": "paid"
        },
        {
         "kind": "literal",
-        "value": "paid"
+        "value": "sent"
        }
       ]
      }
@@ -3966,15 +3966,15 @@
       "members": [
        {
         "kind": "literal",
+        "value": "approved"
+       },
+       {
+        "kind": "literal",
         "value": "created"
        },
        {
         "kind": "literal",
         "value": "updated"
-       },
-       {
-        "kind": "literal",
-        "value": "approved"
        }
       ]
      }
@@ -4075,6 +4075,9 @@
        "kind": "union",
        "members": [
         {
+         "kind": "string"
+        },
+        {
          "id": 10,
          "kind": "class",
          "name": "Invoice"
@@ -4083,9 +4086,6 @@
          "id": 4,
          "kind": "class",
          "name": "PostalAddress"
-        },
-        {
-         "kind": "string"
         }
        ]
       }
@@ -4099,13 +4099,13 @@
        "kind": "union",
        "members": [
         {
+         "kind": "bool"
+        },
+        {
          "kind": "int"
         },
         {
          "kind": "string"
-        },
-        {
-         "kind": "bool"
         }
        ]
       }
@@ -4725,5 +4725,5 @@
    "qualified_name": "baml.spawn.CancelToken"
   }
  ],
- "_digest": "a1b0f3ffa2e7b047223790b79c82db7d9dfb04ac410f8282057d987134a86517"
+ "_digest": "1db7163ed1dd3483a33230e22fecc667ed42ea9eb9b6fa82671b55047de01ea0"
 }
