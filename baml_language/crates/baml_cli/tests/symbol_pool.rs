@@ -1380,3 +1380,75 @@ function open_box(source: Boxed<int>) -> int {
     assert!(is_item_of(&function(&pool, "take_any").return_type, "T"));
     assert_eq!(function(&pool, "open_box").return_type, cg::Ty::Int);
 }
+
+/// `projection_instances` writes `take_pair<T extends Source>(source: T,
+/// item: T.Item) -> T.Item[]` once per implementation: `T` is the
+/// implementing type, `T.Item` its binding, and a generic implementor's own
+/// parameter stays a type parameter of its instance.
+#[test]
+fn projection_instances_write_one_signature_per_implementation() {
+    let pool = source_pool(
+        "/tmp/codegen_projection_instances",
+        r#"
+class Boxed<V> {
+  value V
+
+  implements Source {
+    type Item = V[]
+
+    function get(self) -> Self.Item {
+      return [self.value]
+    }
+  }
+}
+
+function take_pair<T extends Source>(source: T, item: T.Item) -> T.Item[] {
+  [source.get(), item]
+}
+"#,
+    );
+    let instances = cg::projection_instances(&pool, function(&pool, "take_pair"), 16)
+        .expect("take_pair reads T.Item");
+    // Each instance as text: (parameter types, return type, type parameters).
+    let show = |ty: &cg::Ty| ty.to_string();
+    let mut seen: Vec<(Vec<String>, String, Vec<String>)> = instances
+        .iter()
+        .map(|instance| {
+            (
+                instance.arg_tys.iter().map(show).collect(),
+                show(&instance.return_ty),
+                instance
+                    .generic_params
+                    .iter()
+                    .map(|p| p.as_str().to_string())
+                    .collect(),
+            )
+        })
+        .collect();
+    let class = |name: &str, args: Vec<cg::Ty>| cg::Ty::Class(local(name), args.into());
+    let list = |ty: cg::Ty| cg::Ty::List(Box::new(ty));
+    let v = cg::Ty::TypeVar(cg::ParamTy::new(0, Name::new("V")));
+    let mut expected = vec![
+        (
+            vec![show(&class("TextSource", vec![])), show(&cg::Ty::String)],
+            show(&list(cg::Ty::String)),
+            vec![],
+        ),
+        (
+            vec![show(&class("CountSource", vec![])), show(&cg::Ty::Int)],
+            show(&list(cg::Ty::Int)),
+            vec![],
+        ),
+        (
+            vec![
+                show(&class("Boxed", vec![v.clone()])),
+                show(&list(v.clone())),
+            ],
+            show(&list(list(v))),
+            vec!["V".to_string()],
+        ),
+    ];
+    seen.sort();
+    expected.sort();
+    assert_eq!(seen, expected);
+}

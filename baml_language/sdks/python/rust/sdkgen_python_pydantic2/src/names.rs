@@ -117,6 +117,10 @@ pub(crate) struct PythonNames {
     /// The native back end: its generated code also binds the names in
     /// [`NATIVE_HELPER_NAMES`], and the root exports `init_native`.
     native: bool,
+    /// Per free function whose signature reads `T.Item`, its signature once
+    /// per implementation (the `.pyi` overloads). Read from the pool before
+    /// its projections are erased.
+    projection_instances: HashMap<Name, Vec<baml_sdkgen_types::ProjectionInstance>>,
 }
 
 /// Names the native back end's generated code binds in a leaf (module
@@ -183,6 +187,7 @@ impl PythonNames {
             param_names: HashMap::new(),
             generic_names: HashMap::new(),
             renames: Vec::new(),
+            projection_instances: HashMap::new(),
             class_crossings: pool
                 .iter()
                 .filter_map(|(name, symbol)| match symbol {
@@ -284,6 +289,34 @@ impl PythonNames {
             .unwrap_or_else(|| {
                 std::borrow::Cow::Owned(project_identifier(&self.spell(raw, Case::Snake)).0)
             })
+    }
+
+    /// The `.pyi` overloads of the free function `key`, when its signature
+    /// reads `T.Item`; empty otherwise.
+    pub(crate) fn projection_instances(
+        &self,
+        key: &Name,
+    ) -> &[baml_sdkgen_types::ProjectionInstance] {
+        self.projection_instances
+            .get(key)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Record each free function's `T.Item` overloads from the pool as it
+    /// was before `without_projections`.
+    pub(crate) fn set_projection_instances(&mut self, pool: &SymbolPool) {
+        /// More overloads than this and the signature keeps `typing.Any`.
+        const LIMIT: usize = 16;
+        self.projection_instances = pool
+            .iter()
+            .filter_map(|(name, symbol)| match symbol {
+                Symbol::Function(function) => {
+                    baml_sdkgen_types::projection_instances(pool, function, LIMIT)
+                        .map(|instances| (name.clone(), instances))
+                }
+                _ => None,
+            })
+            .collect();
     }
 
     pub(crate) fn generic<'a>(&'a self, owner: &str, raw: &str) -> std::borrow::Cow<'a, str> {

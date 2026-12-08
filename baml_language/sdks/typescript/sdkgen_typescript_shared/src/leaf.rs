@@ -1043,6 +1043,108 @@ fn render_method_binding_ts(
     }
 }
 
+/// The parameter and return types of a signature that reads `T.Item`, each
+/// projection written as a conditional type over `T`:
+/// `(T extends TextSource ? string : T extends Wrap<infer U> ? U[] : unknown)`.
+fn translate_projected_signature(
+    projection: &crate::emit::function::TsProjection,
+    ctx: &TranslateCtx,
+    state: &mut RenderState,
+) -> (Vec<TranslatedType>, TranslatedType) {
+    use baml_sdkgen_types::Ty;
+
+    // Each projection becomes a placeholder type variable, translated like
+    // any other, then replaced by its conditional in the text.
+    let mut placeholders: Vec<(String, (String, String))> = Vec::new();
+    let arg_tys: Vec<Ty> = projection
+        .arg_tys
+        .iter()
+        .map(|t| mark_projections(t, &mut placeholders))
+        .collect();
+    let return_ty = mark_projections(&projection.return_ty, &mut placeholders);
+
+    let mut conditionals: Vec<(String, String)> = Vec::new();
+    for (token, key) in &placeholders {
+        let mut text = String::from("(");
+        for branch in projection.branches.get(key).into_iter().flatten() {
+            let pattern = translate_ty(&branch.pattern, ctx);
+            let binding = translate_ty(&branch.binding, ctx);
+            state.merge(&pattern);
+            state.merge(&binding);
+            let mut pattern_expr = pattern.expr;
+            for p in &branch.params {
+                pattern_expr = replace_first_word(&pattern_expr, p, &format!("infer {p}"));
+            }
+            let _ = write!(
+                text,
+                "{} extends {pattern_expr} ? {} : ",
+                key.0, binding.expr
+            );
+        }
+        text.push_str("unknown)");
+        conditionals.push((token.clone(), text));
+    }
+    let fill = |mut tt: TranslatedType| {
+        for (token, text) in &conditionals {
+            tt.expr = tt.expr.replace(token.as_str(), text);
+        }
+        tt
+    };
+    let tys = arg_tys
+        .iter()
+        .map(|t| {
+            let tt = fill(translate_ty(t, ctx));
+            state.merge(&tt);
+            tt
+        })
+        .collect();
+    let ret = fill(crate::translate_ty::translate_return_ty(&return_ty, ctx));
+    state.merge(&ret);
+    (tys, ret)
+}
+
+/// `ty` with each projection `T.Item` as a placeholder type variable
+/// (`__BAML_PROJECTION_<n>__`), recorded with its `(T, Item)` in
+/// `placeholders`.
+fn mark_projections(
+    ty: &baml_sdkgen_types::Ty,
+    placeholders: &mut Vec<(String, (String, String))>,
+) -> baml_sdkgen_types::Ty {
+    use baml_sdkgen_types::{ParamTy, Ty};
+    match ty {
+        Ty::AssociatedTypeProjection { base, member, .. } => match base.as_ref() {
+            Ty::TypeVar(param) => {
+                let key = (
+                    param.name().as_str().to_string(),
+                    member.as_str().to_string(),
+                );
+                let token = format!("__BAML_PROJECTION_{}__", placeholders.len());
+                placeholders.push((token.clone(), key));
+                Ty::TypeVar(ParamTy::new(0, token.as_str().into()))
+            }
+            _ => Ty::Unknown,
+        },
+        _ => ty.map_children(&mut |child| mark_projections(child, placeholders)),
+    }
+}
+
+/// `text` with the first whole-word occurrence of `word` replaced.
+fn replace_first_word(text: &str, word: &str, with: &str) -> String {
+    let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$';
+    let mut start = 0;
+    while let Some(found) = text[start..].find(word) {
+        let at = start + found;
+        let end = at + word.len();
+        let before = text[..at].chars().next_back();
+        let after = text[end..].chars().next();
+        if !before.is_some_and(is_ident) && !after.is_some_and(is_ident) {
+            return format!("{}{with}{}", &text[..at], &text[end..]);
+        }
+        start = end;
+    }
+    text.to_string()
+}
+
 fn render_function_ts(
     out: &mut String,
     f: &TypeScriptFunction,
@@ -1052,17 +1154,23 @@ fn render_function_ts(
     native: Option<&crate::native::NativeCtx>,
 ) {
     write_doc_with_raises(out, f.docstring.as_deref(), &f.raises_names);
-    let tys: Vec<TranslatedType> = f
-        .arg_tys
-        .iter()
-        .map(|t| {
-            let tt = translate_ty(t, ctx);
-            state.merge(&tt);
-            tt
-        })
-        .collect();
-    let ret = crate::translate_ty::translate_return_ty(&f.return_ty, ctx);
-    state.merge(&ret);
+    let (tys, ret) = match &f.projection {
+        Some(projection) => translate_projected_signature(projection, ctx, state),
+        None => {
+            let tys: Vec<TranslatedType> = f
+                .arg_tys
+                .iter()
+                .map(|t| {
+                    let tt = translate_ty(t, ctx);
+                    state.merge(&tt);
+                    tt
+                })
+                .collect();
+            let ret = crate::translate_ty::translate_return_ty(&f.return_ty, ctx);
+            state.merge(&ret);
+            (tys, ret)
+        }
+    };
     let names: Vec<&str> = f.param_names.iter().map(String::as_str).collect();
     let is_async = f.mode == SyncAsync::Async;
     if !f.generic_params.is_empty() {
@@ -1284,6 +1392,7 @@ mod tests {
             generic_params: Vec::new(),
             docstring: None,
             raises_names: Vec::new(),
+            projection: None,
         })
     }
 
@@ -1305,6 +1414,7 @@ mod tests {
             generic_params: Vec::new(),
             docstring: None,
             raises_names: Vec::new(),
+            projection: None,
         })
     }
 

@@ -147,6 +147,7 @@ pub fn generate(
     config: GeneratorConfig,
 ) -> GeneratedTypeScriptSdk {
     // Only `PreserveCase` is wired up so far.
+    let projected = pool;
     let pool = &baml_sdkgen_types::without_projections(pool);
     assert!(
         matches!(naming_convention, NamingConvention::PreserveCase),
@@ -197,7 +198,7 @@ pub fn generate(
     }
 
     // Build the populated-leaf bodies.
-    let triples = build_emitted(pool);
+    let triples = build_emitted(pool, Some(projected));
     let mut bodies: BTreeMap<LeafPath, LeafBody> = group_and_sort(triples);
     let native = (config.backend == Backend::Native).then(|| native::NativeCtx::build(pool));
     if native.is_some() {

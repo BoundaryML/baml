@@ -10,6 +10,7 @@ mod generator_fields;
 mod naming;
 mod native;
 mod output_writer;
+mod projections;
 mod routing;
 mod skip_warning;
 mod string_literal;
@@ -29,6 +30,7 @@ pub use native::{
     describe_name,
 };
 pub use output_writer::*;
+pub use projections::*;
 pub use routing::{dependency_root_segments, namespace_segments};
 pub use skip_warning::SkipWarning;
 pub use string_literal::quoted_string;

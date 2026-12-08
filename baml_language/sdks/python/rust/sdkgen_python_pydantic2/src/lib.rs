@@ -273,12 +273,11 @@ fn to_source_code_internal(
     naming_convention: NamingConvention,
 ) -> GeneratedPythonSdk {
     let mut out: HashMap<PathBuf, String> = HashMap::new();
+    let projected = pool;
     let pool = &baml_sdkgen_types::without_projections(pool);
-    let names = Rc::new(PythonNames::build_for(
-        pool,
-        naming_convention,
-        runtime_payload.is_native(),
-    ));
+    let mut names = PythonNames::build_for(pool, naming_convention, runtime_payload.is_native());
+    names.set_projection_instances(projected);
+    let names = Rc::new(names);
 
     // Every symbol in the pool routes to exactly one leaf. Dedup via
     // `BTreeSet` so leaf and directory enumeration below is stable.

@@ -22,7 +22,7 @@ use crate::{
     emit::{
         class::{PyClass, PyClassBody, PyClassProperty},
         enum_::{PyEnum, PyEnumVariant},
-        function::{PyFunction, SyncAsync},
+        function::{PyFunction, PyOverload, SyncAsync},
         method::{MethodKind, OptionalArg, PyMethodBinding, RequiredArg},
         type_alias::PyTypeAlias,
     },
@@ -239,6 +239,44 @@ fn expand_function(
         .collect();
     let func_docstring = f.docstring.clone();
     let raises_names = collect_raises_names(f.throws.as_ref(), names);
+    // A function value in an overload would need its own callback
+    // protocol; such a signature keeps `typing.Any` for `T.Item`.
+    let instances = names.projection_instances(key);
+    let names_a_function = instances.iter().any(|instance| {
+        let mut found = false;
+        for ty in instance
+            .arg_tys
+            .iter()
+            .chain(std::iter::once(&instance.return_ty))
+        {
+            baml_sdkgen_types::visit_type(ty, &mut |node| {
+                found |= matches!(node, Ty::Function { .. });
+            });
+        }
+        found
+    });
+    let instances = if names_a_function { &[][..] } else { instances };
+    let overloads: Vec<PyOverload> = instances
+        .iter()
+        .map(|instance| {
+            let mut type_var_names = BTreeMap::new();
+            let generic_params = instance
+                .generic_params
+                .iter()
+                .map(|n| {
+                    let py = names.generic(&fqn_root, n.as_str()).into_owned();
+                    type_var_names.insert(n.as_str().to_string(), py.clone());
+                    py
+                })
+                .collect();
+            PyOverload {
+                arg_tys: instance.arg_tys.clone(),
+                return_ty: instance.return_ty.clone(),
+                generic_params,
+                type_var_names,
+            }
+        })
+        .collect();
     for role in [BindingRole::Direct, BindingRole::DirectSync] {
         let arguments: Vec<_> = f.arguments.iter().collect();
         let wire_params: Vec<String> = arguments
@@ -278,6 +316,7 @@ fn expand_function(
                 type_var_names: type_var_names.clone(),
                 docstring: func_docstring.clone(),
                 raises_names: raises_names.clone(),
+                overloads: overloads.clone(),
             }),
             sort_key.clone(),
         ));

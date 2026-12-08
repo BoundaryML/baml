@@ -157,9 +157,7 @@ impl LeafBody {
                             || ty_uses_handle(&m.return_ty)
                     })
             }
-            EmittedSymbol::Function(f) => {
-                f.arg_tys.iter().any(ty_uses_handle) || ty_uses_handle(&f.return_ty)
-            }
+            EmittedSymbol::Function(f) => f.signature_tys().any(ty_uses_handle),
             EmittedSymbol::TypeAlias(a) => ty_uses_handle(&a.resolves_to),
             EmittedSymbol::Enum(_) => false,
         })
@@ -348,10 +346,9 @@ impl LeafBody {
                     }
                 }
                 EmittedSymbol::Function(f) => {
-                    for ty in &f.arg_tys {
+                    for ty in f.signature_tys() {
                         collect_root_imports(ty, current, &mut acc, self.names.as_deref());
                     }
-                    collect_root_imports(&f.return_ty, current, &mut acc, self.names.as_deref());
                 }
                 EmittedSymbol::TypeAlias(a) => {
                     collect_root_imports(&a.resolves_to, current, &mut acc, self.names.as_deref());
@@ -444,10 +441,9 @@ impl LeafBody {
                     }
                 }
                 EmittedSymbol::Function(f) => {
-                    for ty in &f.arg_tys {
+                    for ty in f.signature_tys() {
                         collect_root_imports(ty, current, &mut acc, self.names.as_deref());
                     }
-                    collect_root_imports(&f.return_ty, current, &mut acc, self.names.as_deref());
                 }
                 EmittedSymbol::TypeAlias(a) => {
                     collect_root_imports(&a.resolves_to, current, &mut acc, self.names.as_deref());
@@ -503,6 +499,9 @@ impl LeafBody {
                 EmittedSymbol::Function(f) => {
                     for n in &f.generic_params {
                         set.insert(n.clone());
+                    }
+                    for overload in &f.overloads {
+                        set.extend(overload.generic_params.iter().cloned());
                     }
                 }
                 EmittedSymbol::Enum(_) | EmittedSymbol::TypeAlias(_) => {}
@@ -2469,10 +2468,16 @@ fn render_typed_method_arguments(m: &PyMethodBinding, ctx: &TranslateCtx) -> Str
 }
 
 fn render_function_params_pyi(f: &PyFunction, ctx: &TranslateCtx) -> String {
+    render_function_params_pyi_with(f, &f.arg_tys, ctx)
+}
+
+/// The parameters with `arg_tys` as their types (an overload's); whether
+/// `_types=` is optional still reads the function's own parameters.
+fn render_function_params_pyi_with(f: &PyFunction, arg_tys: &[Ty], ctx: &TranslateCtx) -> String {
     if f.baml_fqn == "trace.current_context" {
         return String::new();
     }
-    let mut typed_params = render_typed_params(&f.param_names, &f.arg_tys, &f.arg_defaults, ctx);
+    let mut typed_params = render_typed_params(&f.param_names, arg_tys, &f.arg_defaults, ctx);
     // `_types=` is optional only when every own TypeVar has an engine-inferable
     // value position. Defaulted parameters count when a value is passed. Methods use the
     // same predicate above.
@@ -2486,13 +2491,47 @@ fn render_function_params_pyi(f: &PyFunction, ctx: &TranslateCtx) -> String {
 }
 
 fn render_function_signature_pyi(f: &PyFunction, ctx: &TranslateCtx) -> String {
+    if f.overloads.is_empty() {
+        return render_one_signature_pyi(f, &f.arg_tys, &f.return_ty, ctx);
+    }
+    // `T.Item`: one signature per implementation of the interface, so the
+    // result's type follows the argument's class.
+    let decorate = f.overloads.len() > 1;
+    let mut out = String::new();
+    for (i, overload) in f.overloads.iter().enumerate() {
+        let overload_ctx = TranslateCtx {
+            type_var_names: overload.type_var_names.clone(),
+            ..ctx.clone()
+        };
+        if i > 0 {
+            out.push('\n');
+        }
+        if decorate {
+            out.push_str("@typing.overload\n");
+        }
+        out.push_str(&render_one_signature_pyi(
+            f,
+            &overload.arg_tys,
+            &overload.return_ty,
+            &overload_ctx,
+        ));
+    }
+    out
+}
+
+fn render_one_signature_pyi(
+    f: &PyFunction,
+    arg_tys: &[Ty],
+    return_ty: &Ty,
+    ctx: &TranslateCtx,
+) -> String {
     let async_kw = if matches!(f.mode, SyncAsync::Async) {
         "async "
     } else {
         ""
     };
-    let typed_params = render_function_params_pyi(f, ctx);
-    let ret_py = crate::translate_ty::translate_return_ty(&f.return_ty, ctx);
+    let typed_params = render_function_params_pyi_with(f, arg_tys, ctx);
+    let ret_py = crate::translate_ty::translate_return_ty(return_ty, ctx);
     // 32d: append the `Raises:` block to the stub docstring (a no-op when the
     // function throws nothing; flips `: ...` into a docstring body when it
     // throws but has no `///` summary).
