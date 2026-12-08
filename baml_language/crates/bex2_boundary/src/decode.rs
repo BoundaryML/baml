@@ -1149,7 +1149,11 @@ impl<'a, 'c> Decoder<'a, 'c> {
                 self.refuse_generic(id, args)?;
                 let mut values = Vec::with_capacity(fields.len().min(self.r.remaining()));
                 for f in fields {
-                    let fty = substitute(&f.ty, args);
+                    let fty: Cow<'_, Ty> = if args.is_empty() {
+                        Cow::Borrowed(&f.ty)
+                    } else {
+                        Cow::Owned(substitute(&f.ty, args))
+                    };
                     let v = self
                         .read_typed_dyn(&fty, depth + 1)
                         .map_err(|e| format!("field `{}`: {e}", f.name))?;
@@ -1230,10 +1234,7 @@ impl<'a, 'c> Decoder<'a, 'c> {
         if let Dyn::Member(idx, inner) = d {
             return match ty {
                 Ty::Optional(_) | Ty::Union(_) => match flat_view(ty).0.get(*idx as usize) {
-                    Some(member) => {
-                        let member = member.clone();
-                        self.build(inner, &member, depth + 1)
-                    }
+                    Some(member) => self.build(inner, member, depth + 1),
                     None => Err(format!("union member {idx} does not exist")),
                 },
                 _ => Err("a union member index where the type is not a union".to_string()),
@@ -1252,15 +1253,13 @@ impl<'a, 'c> Decoder<'a, 'c> {
                 }
                 let member = match members {
                     [] => return Err(mismatch("null".to_string())),
-                    [only] => only.clone(),
+                    [only] => only,
                     _ => match pick_member(program, d, members, depth) {
-                        Ok((m, _)) => m.clone(),
-                        Err(e) => closest_member(program, d, members, depth, &e)
-                            .ok_or(e)?
-                            .clone(),
+                        Ok((m, _)) => m,
+                        Err(e) => closest_member(program, d, members, depth, &e).ok_or(e)?,
                     },
                 };
-                self.build(d, &member, depth + 1)
+                self.build(d, member, depth + 1)
             }
             Ty::Class(id) | Ty::Generic(id, _) if is_host_value_type(program, *id) => match d {
                 Dyn::HostValue(idx) => self.make_host_value(*idx),
@@ -1317,6 +1316,20 @@ impl<'a, 'c> Decoder<'a, 'c> {
             Ty::Map(kt, vt) => match d {
                 Dyn::Map(entries) => self.build_map(entries, Some((kt, vt)), depth),
                 _ => Err(mismatch("map".to_string())),
+            },
+            // The common scalars directly (what `own_type_matches` then
+            // `build_dynamic` would do, with the same message on a mismatch).
+            Ty::Int => match d {
+                Dyn::Int(i) => Ok(Value::int(*i)),
+                _ => Err(mismatch(kind_text(program, ty))),
+            },
+            Ty::Bool => match d {
+                Dyn::Bool(b) => Ok(Value::boolean(*b)),
+                _ => Err(mismatch(kind_text(program, ty))),
+            },
+            Ty::String => match d {
+                Dyn::Str(s) => Ok(self.w().alloc_string_val(s)),
+                _ => Err(mismatch(kind_text(program, ty))),
             },
             Ty::Float => match d {
                 Dyn::Float(f) => Ok(Value::float(*f)),
@@ -1533,7 +1546,11 @@ impl<'a, 'c> Decoder<'a, 'c> {
             }
             let mut fs = Vec::with_capacity(fields.len());
             for (f, fv) in descs.iter().zip(fields) {
-                let fty = substitute(&f.ty, args);
+                let fty: Cow<'_, Ty> = if args.is_empty() {
+                    Cow::Borrowed(&f.ty)
+                } else {
+                    Cow::Owned(substitute(&f.ty, args))
+                };
                 let v = self
                     .build(fv, &fty, depth + 1)
                     .map_err(|e| format!("field `{}`: {e}", f.name))?;
