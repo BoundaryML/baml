@@ -7,6 +7,8 @@
 //! `baml_mir_linker`, `bex2_heap_types`, and `bex2_abi`.
 
 mod codegen;
+#[cfg(any(debug_assertions, test))]
+mod gc_verify;
 mod lower;
 mod reach;
 mod rodata;
