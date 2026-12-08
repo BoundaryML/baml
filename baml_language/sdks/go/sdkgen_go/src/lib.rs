@@ -582,6 +582,7 @@ func (value {reserved}) BAMLTraceSelection() baml_go.Input {{ return value.BAMLI
         );
     }
     if let Some(mut renderer) = native_renderer {
+        renderer.render_type_codecs(&renderable_classes);
         files.insert(
             packages
                 .get(&BaseName::new("user"))

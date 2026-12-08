@@ -116,9 +116,9 @@ type Program struct {
 	encoders map[uint32]int                    // library type id → type index
 
 	pendingDecoders map[int]func(*Reader, int) any // type index → decoder, until load
-	// prepared holds the codecs and instances of prepared calls (see Prepare).
-	prepared sync.Map
-	anyEncoders     map[reflect.Type]func(*Writer, any, int)
+	// instances holds generic functions' instances (see InstanceOf).
+	instances   sync.Map
+	anyEncoders map[reflect.Type]func(*Writer, any, int)
 }
 
 type funcSlot struct {

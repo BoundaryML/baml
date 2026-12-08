@@ -52,8 +52,20 @@ func NativeArguments(function string, options []CallOption) (map[string]any, tim
 // owners of the native library handles of the WithOptions cancel token
 // (nil when none), which the native runtime sends with the call.
 func NativeCallOptions(function string, options []CallOption) (map[string]any, time.Duration, []any, error) {
+	arguments, timeout, cancel, _, err := nativeCallOptions(function, options, false)
+	return arguments, timeout, cancel, err
+}
+
+// NativeGenericCallOptions is NativeCallOptions for a generic function: it
+// also returns the type arguments WithTypeArg states, by name (they take
+// the place of the Go type arguments, as with the default back end).
+func NativeGenericCallOptions(function string, options []CallOption) (map[string]any, time.Duration, []any, map[string]BAMLType, error) {
+	return nativeCallOptions(function, options, true)
+}
+
+func nativeCallOptions(function string, options []CallOption, generic bool) (map[string]any, time.Duration, []any, map[string]BAMLType, error) {
 	if len(options) == 0 {
-		return nil, 0, nil, nil
+		return nil, 0, nil, nil, nil
 	}
 	collected := callOptions{arguments: map[string]Input{}}
 	for _, option := range options {
@@ -62,21 +74,28 @@ func NativeCallOptions(function string, options []CallOption) (map[string]any, t
 		}
 	}
 	if collected.err != nil {
-		return nil, 0, nil, collected.err
+		return nil, 0, nil, nil, collected.err
 	}
-	if len(collected.arguments) > 0 || len(collected.typeArgs) > 0 {
-		return nil, 0, nil, ErrOptionNotNative
+	if len(collected.arguments) > 0 || (len(collected.typeArgs) > 0 && !generic) {
+		return nil, 0, nil, nil, ErrOptionNotNative
+	}
+	var typeArgs map[string]BAMLType
+	for _, arg := range collected.typeArgs {
+		if typeArgs == nil {
+			typeArgs = map[string]BAMLType{}
+		}
+		typeArgs[arg.Name] = arg.Type
 	}
 	timeout, cancel, err := nativeControls(&collected)
 	if err != nil {
-		return nil, 0, nil, err
+		return nil, 0, nil, nil, err
 	}
 	var arguments map[string]any
 	for key, value := range collected.native {
 		owner, param, _ := strings.Cut(key, "\x00")
 		if owner != function {
 			message := fmt.Sprintf("extra arguments: %s (an option of %s passed to %s)", param, owner, function)
-			return nil, 0, nil, &BamlError{
+			return nil, 0, nil, nil, &BamlError{
 				Kind: "error", ClassName: "baml.errors.InvalidArgument",
 				Message: message, Value: map[string]any{"message": message},
 			}
@@ -86,7 +105,7 @@ func NativeCallOptions(function string, options []CallOption) (map[string]any, t
 		}
 		arguments[param] = value
 	}
-	return arguments, timeout, cancel, nil
+	return arguments, timeout, cancel, typeArgs, nil
 }
 
 // NativeArgumentTypeError is the error for an optional argument whose value

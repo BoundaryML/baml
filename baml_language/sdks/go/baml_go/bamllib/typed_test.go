@@ -68,7 +68,9 @@ func TestBuiltInCodecs(t *testing.T) {
 
 func TestCodecRefusals(t *testing.T) {
 	for _, f := range []func() error{
-		func() error { _, err := CodecFor[any](); return err },
+		// Go `any` crosses as `unknown`, but cannot be a type argument
+		// unless the call states it.
+		func() error { _, err := TypeArgOf[any](nil); return err },
 		func() error { _, err := CodecFor[error](); return err },
 		func() error { _, err := CodecFor[chan int](); return err },
 		func() error { _, err := CodecFor[map[int]string](); return err },
@@ -140,8 +142,24 @@ func TestUnionWithATypeParameterArm(t *testing.T) {
 	if r := NewReader(w.B, nil); one.Decode(r, 0) != "s" || r.Done() != nil {
 		t.Fatalf("collapsed union: %v", w.B)
 	}
-	// T = int?: refused.
-	if _, err := UnionOf(nil, false, Arm(OptionalOf(IntCodec)), Arm(StringCodec)); err == nil {
-		t.Fatal("an optional arm was accepted")
+	// T = int?: the union is nullable, and the arm's member is int.
+	opt, err := UnionOf(nil, false, Arm(OptionalOf(IntCodec)), Arm(StringCodec))
+	if err != nil {
+		t.Fatal(err)
+	}
+	five := int64(5)
+	w = Writer{}
+	opt.Encode(&w, &five, 0)
+	if want := append([]byte{1, TagMember}, append(u32(0), 5, 0, 0, 0, 0, 0, 0, 0)...); !reflect.DeepEqual(w.B, want) {
+		t.Fatalf("int? arm wrote %v, want %v", w.B, want)
+	}
+	w = Writer{}
+	opt.Encode(&w, (*int64)(nil), 0)
+	if !reflect.DeepEqual(w.B, []byte{0}) {
+		t.Fatalf("a nil int? wrote %v, want one absent presence byte", w.B)
+	}
+	r := NewReader(append([]byte{1}, append(u32(0), 5, 0, 0, 0, 0, 0, 0, 0)...), nil)
+	if got, ok := opt.Decode(r, 0).(*int64); !ok || got == nil || *got != 5 || r.Done() != nil {
+		t.Fatalf("decoded %v (%v)", got, r.Err())
 	}
 }
