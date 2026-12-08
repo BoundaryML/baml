@@ -2281,7 +2281,7 @@ fn value_cell_text(v: RawVal, null_value: &str) -> Result<String, CellTextErr> {
         return Err(CellTextErr::Unsupported("omitted argument".to_owned()));
     }
     match __glue::value_layout(v) {
-        Some(ObjectLayout::SmolString | ObjectLayout::String | ObjectLayout::StringSlice) => {
+        Some(ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice) => {
             Ok(unsafe { __glue::borrow_str(v) }.to_owned())
         }
         Some(ObjectLayout::BigInt) => {
@@ -2428,7 +2428,7 @@ fn to_json_value(v: RawVal, depth: usize) -> Result<serde_json::Value, ()> {
             .ok_or(());
     }
     match __glue::value_layout(v) {
-        Some(ObjectLayout::SmolString | ObjectLayout::String | ObjectLayout::StringSlice) => Ok(
+        Some(ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice) => Ok(
             serde_json::Value::String(unsafe { __glue::borrow_str(v) }.to_owned()),
         ),
         Some(ObjectLayout::EnumVariant) => enum_variant_name(v)
@@ -2451,7 +2451,7 @@ fn to_json_value(v: RawVal, depth: usize) -> Result<serde_json::Value, ()> {
                 if let Some((k, val)) = unsafe { __glue::map_entry(v, i) } {
                     let key = match __glue::value_layout(k) {
                         Some(
-                            ObjectLayout::SmolString
+                            ObjectLayout::SmallString
                             | ObjectLayout::String
                             | ObjectLayout::StringSlice,
                         ) => unsafe { __glue::borrow_str(k) }.to_owned(),
@@ -2558,7 +2558,7 @@ impl crate::bindings::csv::Rust for Natives {
 
         let src_raw = unsafe { __glue::raw_from_root(gc, &source) };
         let (initial, eof, has_file) = match __glue::value_layout(src_raw) {
-            Some(ObjectLayout::SmolString | ObjectLayout::String | ObjectLayout::StringSlice) => (
+            Some(ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice) => (
                 unsafe { __glue::borrow_str(src_raw) }.as_bytes().to_vec(),
                 true,
                 false,

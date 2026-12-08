@@ -1384,7 +1384,7 @@ unsafe fn value_to_serde_json_depth(
                     )
                 })
         }
-        ObjectLayout::SmolString | ObjectLayout::String | ObjectLayout::StringSlice => {
+        ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice => {
             let s = unsafe { read_str(val).unwrap_or("") };
             Ok(serde_json::Value::String(s.to_string()))
         }

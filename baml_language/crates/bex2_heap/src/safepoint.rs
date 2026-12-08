@@ -19,9 +19,9 @@ use bex2_heap_types::{
     ArrayObject, ArrayStorageObject, BigIntObject, BoundMethodObject, BytesObject, CalleeLayout,
     CellObject, ClassObject, ClosureCapture, ClosureObject, EntryPoint, FutureObject,
     HostClosureObject, InstanceObject, MapEntriesObject, MapIndexObject, MapObject, Object,
-    ObjectLayout, RawFunctionObject, RealizedFunctionObject, RustInstanceData, RustInstanceObject,
-    SharedStr, SmolStringObject, StringHash, StringObject, StringSliceObject, Task, ThinArc,
-    ThinPtr, TupleObject, TupleSlot, TypeHead, TypeObject, Value, write_header,
+    ObjectLayout, OpaqueBexTask, RawFunctionObject, RealizedFunctionObject, RustInstanceData,
+    RustInstanceObject, SharedStr, SmallStringObject, StringHash, StringObject, StringSliceObject,
+    ThinArc, ThinPtr, TupleObject, TupleSlot, TypeHead, TypeObject, Value, write_header,
 };
 
 use crate::{
@@ -30,13 +30,13 @@ use crate::{
         StopTheWorldRoots, collect_stop_the_world_with_mode,
     },
     heap::{Heap, compute_tlab_size, is_droppable_layout, is_noscan_layout},
+    large_object_space::LARGE_OBJECT_THRESHOLD,
     layout::{
         VALUE_ALIGN, array_storage_alloc_size, bigint_alloc_size, bound_method_alloc_size,
         checked_align_up_16, closure_alloc_size, host_closure_alloc_size, instance_alloc_size,
         instance_to_value, map_entries_alloc_size, map_index_alloc_size, prefix_mut,
         realized_function_alloc_size, rust_instance_alloc_size, thin_from_raw, tuple_alloc_size,
     },
-    los::LOS_THRESHOLD,
     proofs::{NoGc, StwGuard},
     sentinels::Sentinels,
     stack_maps::{AnchorSegment, ROOT_IS_VALUE, StackMaps},
@@ -76,7 +76,7 @@ pub struct GcStats {
     pub promoted_bytes: usize,
     pub old_live_bytes: usize,
     pub old_committed_bytes: usize,
-    pub los_live_bytes: usize,
+    pub large_object_live_bytes: usize,
     pub dirty_cards_scanned: usize,
     pub defrag_blocks_evacuated: usize,
     pub freed_droppable_count: usize,
@@ -742,7 +742,7 @@ impl SafepointCoordinator {
             promoted_bytes: outcome.promoted_bytes,
             old_live_bytes: outcome.old_live_bytes,
             old_committed_bytes: outcome.old_committed_bytes,
-            los_live_bytes: outcome.los_live_bytes,
+            large_object_live_bytes: outcome.large_object_live_bytes,
             dirty_cards_scanned: outcome.dirty_cards_scanned,
             defrag_blocks_evacuated: outcome.defrag_blocks_evacuated,
             freed_droppable_count: outcome.freed_droppable_count(),
@@ -1303,19 +1303,19 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         }
 
         // Large Object Space (> 8 KiB): never enters Nursery, never copied!
-        if aligned > LOS_THRESHOLD {
+        if aligned > LARGE_OBJECT_THRESHOLD {
             if self.heap.is_stress_gc() {
                 self.collect_minor(0);
-            } else if self.heap.should_collect_major_for_los(aligned) {
+            } else if self.heap.should_collect_major_for_large_object(aligned) {
                 self.collect_major(0);
             }
-            return match self.heap.try_alloc_los(aligned, is_noscan) {
+            return match self.heap.try_alloc_large_object(aligned, is_noscan) {
                 Some(ptr) => ptr,
                 None => {
                     // Retry once after a full Major GC to reclaim dead LOS extents (`NB-68`).
                     self.collect_major(0);
                     self.heap
-                        .try_alloc_los(aligned, is_noscan)
+                        .try_alloc_large_object(aligned, is_noscan)
                         .unwrap_or_else(|| {
                             panic!(
                                 "bex2 Large Object Space exhausted after Major GC (requested {aligned} bytes)"
@@ -1786,16 +1786,16 @@ impl<Ext: MutatorExt> Mutator<Ext> {
 
     /// Allocates an immutable UTF-8 string copying `s`.
     ///
-    /// - Strings of `<= SmolStringObject::MAX_LEN` (29) bytes are stored inline
-    ///   in a [`SmolStringObject`] with **no** `droppable_objects` registration.
+    /// - Strings of `<= SmallStringObject::MAX_LEN` (29) bytes are stored inline
+    ///   in a [`SmallStringObject`] with **no** `droppable_objects` registration.
     /// - Longer strings are stored in a [`StringObject`] backed by an off-heap
     ///   [`SharedStr`] and registered in `droppable_objects`.
     pub fn alloc_string(&mut self, s: &str) -> ThinPtr<Object> {
-        if let Some(smol) = SmolStringObject::new(s) {
-            let raw =
-                self.alloc_raw_for_layout(size_of::<SmolStringObject>(), ObjectLayout::SmolString);
+        if let Some(small) = SmallStringObject::new(s) {
+            let raw = self
+                .alloc_raw_for_layout(size_of::<SmallStringObject>(), ObjectLayout::SmallString);
             unsafe {
-                raw.cast::<SmolStringObject>().write(smol);
+                raw.cast::<SmallStringObject>().write(small);
                 return thin_from_raw::<Object>(raw);
             }
         }
@@ -2266,7 +2266,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
     }
 
     /// Allocates a 64-byte [`FutureObject`] associated with `task`.
-    pub fn alloc_future(&mut self, task: *mut Task) -> ThinPtr<FutureObject> {
+    pub fn alloc_future(&mut self, task: *mut OpaqueBexTask) -> ThinPtr<FutureObject> {
         let raw = self.alloc_raw_for_layout(size_of::<FutureObject>(), ObjectLayout::Future);
         unsafe {
             raw.cast::<FutureObject>().write(FutureObject::new(task));

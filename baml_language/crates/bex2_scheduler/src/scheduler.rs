@@ -41,7 +41,7 @@ use crate::{
     },
     pkg_init::{PackageInitTable, RustTaskTrampolineFn},
     stack::StackPool,
-    switch::{bex2_task_boot_trampoline, enter_task},
+    switch::{baml_rt_task_boot_trampoline, enter_task},
     sync::{
         AtomicLockTable, AtomicWaitTicket, CancelTokenInner, PermitHandle, PermitHold,
         SemaphoreCoordinator, SemaphoreInner, snapshot_array_len_and_storage,
@@ -385,7 +385,7 @@ impl Scheduler {
         worker: &mut OSWorker,
         trampoline: TrampolineFn,
         args_ptr: *const Value,
-        argc: usize,
+        arg_count: usize,
     ) -> Value {
         self.root_done.store(false, Ordering::Release);
         self.shutdown.store(false, Ordering::Release);
@@ -402,8 +402,11 @@ impl Scheduler {
             (*root_task).cancel_token = Some(root_token);
             (*root_task).boot_fn = trampoline as usize;
             (*root_task).boot_args_ptr = args_ptr as usize;
-            (*root_task).boot_argc = argc;
-            (*root_task).init_stack(root_stack, bex2_task_boot_trampoline as *const () as usize);
+            (*root_task).boot_arg_count = arg_count;
+            (*root_task).init_stack(
+                root_stack,
+                baml_rt_task_boot_trampoline as *const () as usize,
+            );
         }
 
         // Enqueue root task on worker 0 and drive the scheduler loop until root completes.
@@ -480,9 +483,11 @@ impl Scheduler {
                 (*root_task).cancel_token = Some(root_token);
                 (*root_task).boot_fn = program_init_trampoline as *const () as usize;
                 (*root_task).boot_args_ptr = init_fn as usize;
-                (*root_task).boot_argc = 0;
-                (*root_task)
-                    .init_stack(root_stack, bex2_task_boot_trampoline as *const () as usize);
+                (*root_task).boot_arg_count = 0;
+                (*root_task).init_stack(
+                    root_stack,
+                    baml_rt_task_boot_trampoline as *const () as usize,
+                );
             }
 
             self.enqueue_task(0, root_task);
@@ -528,14 +533,14 @@ impl Scheduler {
         worker: &mut OSWorker,
         entry: RustTaskTrampolineFn,
         args_ptr: *const Value,
-        argc: usize,
+        arg_count: usize,
     ) -> Value {
         #[cfg(target_arch = "aarch64")]
         {
             let payload = RootBootPayload {
                 entry,
                 args_ptr,
-                argc,
+                arg_count,
             };
             unsafe {
                 self.run_root_task(
@@ -549,7 +554,7 @@ impl Scheduler {
         #[cfg(not(target_arch = "aarch64"))]
         {
             let mut out = Value::NULL;
-            let _ = unsafe { entry(ptr::from_mut(worker), args_ptr, argc, &raw mut out) };
+            let _ = unsafe { entry(ptr::from_mut(worker), args_ptr, arg_count, &raw mut out) };
             out
         }
     }
@@ -568,7 +573,7 @@ impl Scheduler {
         init_fn: Option<ProgramInitFn>,
         trampoline: TrampolineFn,
         args_ptr: *const Value,
-        argc: usize,
+        arg_count: usize,
     ) -> Value {
         if let Some(init) = init_fn {
             unsafe { self.run_program_init_once(worker, init) };
@@ -578,7 +583,7 @@ impl Scheduler {
         }
         #[cfg(target_arch = "aarch64")]
         {
-            unsafe { self.run_root_task(worker, trampoline, args_ptr, argc) }
+            unsafe { self.run_root_task(worker, trampoline, args_ptr, arg_count) }
         }
         #[cfg(not(target_arch = "aarch64"))]
         {
@@ -587,7 +592,7 @@ impl Scheduler {
                 trampoline(
                     ptr::from_mut(worker).cast::<c_void>(),
                     args_ptr,
-                    argc,
+                    arg_count,
                     &raw mut out,
                     ptr::null(),
                     0,
@@ -998,7 +1003,7 @@ impl Scheduler {
                         return;
                     }
                     let stack = self.stacks.acquire_task_stack();
-                    t.init_stack(stack, bex2_task_boot_trampoline as *const () as usize);
+                    t.init_stack(stack, baml_rt_task_boot_trampoline as *const () as usize);
                 }
                 t.has_started = true;
             }
@@ -1077,7 +1082,7 @@ impl Scheduler {
         }
     }
 
-    /// Resolves `boot_fn` / `boot_args_ptr` / `boot_argc` from `task.entry` right before
+    /// Resolves `boot_fn` / `boot_args_ptr` / `boot_arg_count` from `task.entry` right before
     /// first execution (after any GCs that happened while waiting on semaphores).
     fn prepare_spawned_task_boot(&self, worker: &mut OSWorker, task: *mut BexTask) -> bool {
         let t = unsafe { &mut *task };
@@ -1087,7 +1092,7 @@ impl Scheduler {
                 let clo = unsafe { entry.as_object().cast::<ClosureObject>().as_ref() };
                 t.boot_fn = clo.entry().as_ptr().as_ptr() as usize;
                 t.boot_args_ptr = (&raw const t.entry) as usize;
-                t.boot_argc = 1;
+                t.boot_arg_count = 1;
                 true
             }
             Some(ObjectLayout::BoundMethod) => {
@@ -1095,21 +1100,21 @@ impl Scheduler {
                 t.boot_fn = bm.entry().as_ptr().as_ptr() as usize;
                 t.boot_receiver = *bm.receiver();
                 t.boot_args_ptr = (&raw const t.boot_receiver) as usize;
-                t.boot_argc = 1;
+                t.boot_arg_count = 1;
                 true
             }
             Some(ObjectLayout::RawFunction) => {
                 let rf = value_as_raw_ptr(entry).cast::<RawFunctionObject>();
                 t.boot_fn = unsafe { (*rf).entry.as_ptr().as_ptr() as usize };
                 t.boot_args_ptr = 0;
-                t.boot_argc = 0;
+                t.boot_arg_count = 0;
                 true
             }
             Some(ObjectLayout::RealizedFunction) => {
                 let rf = unsafe { entry.as_object().cast::<RealizedFunctionObject>().as_ref() };
                 t.boot_fn = rf.entry().as_ptr().as_ptr() as usize;
                 t.boot_args_ptr = 0;
-                t.boot_argc = 0;
+                t.boot_arg_count = 0;
                 true
             }
             other => {

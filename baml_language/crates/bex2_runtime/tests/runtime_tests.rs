@@ -1,5 +1,5 @@
 //! Comprehensive tests & multi-worker stress suite for `bex2_runtime`:
-//! - All Cheney GC, `SmolString`/`String`/`StringSlice`, `StackMaps`, Map, JSON, virtual
+//! - All Cheney GC, `SmallString`/`String`/`StringSlice`, `StackMaps`, Map, JSON, virtual
 //!   dispatch, cycle guard, static metadata materialization, and CLI entry regression tests.
 //! - 8-thread wait-free `ArrayObject` concurrent readers + writers (`push`/`pop`/`get`) + GC hammer test.
 //! - 8-thread epoch seqlock `MapObject` concurrent readers + writers (`set`/`remove`/`get`/`has`) + GC hammer test.
@@ -774,10 +774,10 @@ fn cheney_gc_stress_cyclic_dag_and_growth() {
 }
 
 #[test]
-fn string_slice_smol_and_shared_survive_gc() {
+fn string_slice_small_and_shared_survive_gc() {
     let mut w = OSWorker::with_initial_heap_size(2, StackMaps::empty(), ptr::null(), 64 * 1024);
 
-    // Slicing <= 29 bytes out of a StringObject yields a SmolStringObject that survives GC
+    // Slicing <= 29 bytes out of a StringObject yields a SmallStringObject that survives GC
     // even after the parent is unreachable.
     let big_parent =
         w.alloc_string_val("abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ");
@@ -788,7 +788,7 @@ fn string_slice_smol_and_shared_survive_gc() {
     let small_slice = unsafe { string_slice(&mut w, big_parent, 5, 10) };
     assert_eq!(
         unsafe { value_layout(small_slice) },
-        Some(ObjectLayout::SmolString)
+        Some(ObjectLayout::SmallString)
     );
     assert_eq!(unsafe { read_str(small_slice) }, Some("fghij"));
 
@@ -798,7 +798,7 @@ fn string_slice_smol_and_shared_survive_gc() {
     let settled = w.get_global(0);
     assert_eq!(
         unsafe { value_layout(settled) },
-        Some(ObjectLayout::SmolString)
+        Some(ObjectLayout::SmallString)
     );
     assert_eq!(unsafe { read_str(settled) }, Some("fghij"));
 
@@ -1073,14 +1073,14 @@ fn p0_9_all_active_heap_layouts_have_valid_sizes() {
         );
     }
 
-    // Verify ObjectHeader layout byte matches expected layout for SmolString.
-    let smol = w.alloc_string_val("abc");
-    let hdr = unsafe { &*(value_as_raw_ptr(smol).cast::<ObjectHeader>()) };
-    assert_eq!(hdr.layout, ObjectLayout::SmolString);
+    // Verify ObjectHeader layout byte matches expected layout for SmallString.
+    let small = w.alloc_string_val("abc");
+    let hdr = unsafe { &*(value_as_raw_ptr(small).cast::<ObjectHeader>()) };
+    assert_eq!(hdr.layout, ObjectLayout::SmallString);
 }
 
 #[test]
-fn large_string_slice_smol_and_bytes_ops_interoperate_seamlessly() {
+fn large_string_slice_small_and_bytes_ops_interoperate_seamlessly() {
     let m = meta();
     let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 64 * 1024);
 
@@ -1104,12 +1104,12 @@ fn large_string_slice_smol_and_bytes_ops_interoperate_seamlessly() {
     );
     let r_cat = w.push_root(cat);
 
-    // Slicing <= 29 bytes produces a SmolStringObject.
+    // Slicing <= 29 bytes produces a SmallStringObject.
     let cur_cat = w.get_root(r_cat);
     let start = i64::try_from(EXTERNAL_BYTES_GC_THRESHOLD - 4).unwrap();
     let end = i64::try_from(EXTERNAL_BYTES_GC_THRESHOLD + 4).unwrap();
     let sl = unsafe { string_slice(&mut w, cur_cat, start, end) };
-    assert_eq!(unsafe { value_layout(sl) }, Some(ObjectLayout::SmolString));
+    assert_eq!(unsafe { value_layout(sl) }, Some(ObjectLayout::SmallString));
     assert_eq!(unsafe { read_str(sl) }, Some("AAAABBBB"));
 
     // Slicing > 29 bytes produces a StringSliceObject whose hash matches an equal StringObject!
@@ -1561,16 +1561,16 @@ fn bigint_json_stringify_and_parse_roundtrip() {
 unsafe extern "C" fn greet_trampoline(
     worker_raw: *mut c_void,
     args: *const Value,
-    argc: usize,
+    arg_count: usize,
     out: *mut Value,
     _type_args: *const Value,
-    _ntypeargs: usize,
+    _type_arg_count: usize,
 ) {
     let w = unsafe { &mut *worker_raw.cast::<OSWorker>() };
-    assert_eq!(argc, 5);
+    assert_eq!(arg_count, 5);
     w.collect(0);
 
-    let slice = unsafe { std::slice::from_raw_parts(args, argc) };
+    let slice = unsafe { std::slice::from_raw_parts(args, arg_count) };
     let name = unsafe { read_str(slice[0]).unwrap_or("?") }.to_string();
     let times = if slice[1].is_omitted() {
         1
@@ -1601,10 +1601,10 @@ unsafe extern "C" fn greet_trampoline(
 unsafe extern "C" fn fail_with_gc_ctx_trampoline(
     worker_raw: *mut c_void,
     _args: *const Value,
-    _argc: usize,
+    _arg_count: usize,
     out: *mut Value,
     _type_args: *const Value,
-    _ntypeargs: usize,
+    _type_arg_count: usize,
 ) {
     let m = meta();
     let w = unsafe { &mut *worker_raw.cast::<OSWorker>() };
@@ -1857,14 +1857,14 @@ fn cli_entry_single_subcommands_defaults_json_args_gc_and_p1_6_edge_cases() {
 unsafe extern "C" fn node_describe_gc_impl(
     worker_raw: *mut c_void,
     args: *const Value,
-    argc: usize,
+    arg_count: usize,
     out: *mut Value,
 ) {
     let w = unsafe { &mut *worker_raw.cast::<OSWorker>() };
-    assert_eq!(argc, 2);
+    assert_eq!(arg_count, 2);
     w.collect(0);
 
-    let slice = unsafe { std::slice::from_raw_parts(args, argc) };
+    let slice = unsafe { std::slice::from_raw_parts(args, arg_count) };
     let v = unsafe {
         (*instance_slots_ptr(value_as_raw_ptr(slice[0])))
             .get_relaxed()
@@ -2418,7 +2418,10 @@ fn alloc_string_slice_large_string_survives_gc() {
             "TARGET_SLICE".len(),
         )
     };
-    assert_eq!(unsafe { value_layout(out) }, Some(ObjectLayout::SmolString));
+    assert_eq!(
+        unsafe { value_layout(out) },
+        Some(ObjectLayout::SmallString)
+    );
     assert_eq!(unsafe { read_str(out) }, Some("TARGET_SLICE"));
 }
 
@@ -2885,13 +2888,13 @@ fn native_abi_exports_match_baml_native_rt_imports_one_to_one() {
 fn string_slice_ascii_utf8_and_string_chars_under_gc() {
     let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 32 * 1024);
 
-    // 1. ASCII fast-path slicing across SmolString, String, and StringSlice.
-    let smol = w.alloc_string_val("hello_world");
-    let r_smol = w.push_root(smol);
-    let cur = w.get_root(r_smol);
+    // 1. ASCII fast-path slicing across SmallString, String, and StringSlice.
+    let small = w.alloc_string_val("hello_world");
+    let r_small = w.push_root(small);
+    let cur = w.get_root(r_small);
     let s1 = unsafe { string_slice(&mut w, cur, 2, 7) };
     assert_eq!(unsafe { read_str(s1) }, Some("llo_w"));
-    let cur = w.get_root(r_smol);
+    let cur = w.get_root(r_small);
     let s2 = unsafe { string_slice(&mut w, cur, -5, 100) };
     assert_eq!(unsafe { read_str(s2) }, Some("world"));
 

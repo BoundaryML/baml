@@ -16,7 +16,7 @@ use bex2_abi::{OS_WORKER_CURRENT_TASK_OFFSET, OS_WORKER_SCHEDULER_SP_OFFSET};
 use crate::task::BexTask;
 #[cfg(target_arch = "aarch64")]
 use crate::task::{
-    BEX_TASK_BOOT_ARGC_OFFSET, BEX_TASK_BOOT_ARGS_PTR_OFFSET, BEX_TASK_BOOT_FN_OFFSET,
+    BEX_TASK_BOOT_ARG_COUNT_OFFSET, BEX_TASK_BOOT_ARGS_PTR_OFFSET, BEX_TASK_BOOT_FN_OFFSET,
     BEX_TASK_BOOT_OUT_OFFSET, BEX_TASK_CURRENT_WORKER_OFFSET, BEX_TASK_PARK_ARG_OFFSET,
     BEX_TASK_PARK_OP_OFFSET, BEX_TASK_PARK_VAL0_HDR_OFFSET, BEX_TASK_SP_OFFSET,
     PARK_OP_ATOMIC_WAIT, PARK_OP_AWAIT_ANY, PARK_OP_AWAIT_SLOW, PARK_OP_COMPLETE, PARK_OP_IO_WAIT,
@@ -32,7 +32,7 @@ mod aarch64_impl {
     use core::arch::naked_asm;
 
     use super::{
-        BEX_TASK_BOOT_ARGC_OFFSET, BEX_TASK_BOOT_ARGS_PTR_OFFSET, BEX_TASK_BOOT_FN_OFFSET,
+        BEX_TASK_BOOT_ARG_COUNT_OFFSET, BEX_TASK_BOOT_ARGS_PTR_OFFSET, BEX_TASK_BOOT_FN_OFFSET,
         BEX_TASK_BOOT_OUT_OFFSET, BEX_TASK_CURRENT_WORKER_OFFSET, BEX_TASK_PARK_ARG_OFFSET,
         BEX_TASK_PARK_OP_OFFSET, BEX_TASK_PARK_VAL0_HDR_OFFSET, BEX_TASK_SP_OFFSET, BexTask,
         OS_WORKER_CURRENT_TASK_OFFSET, OS_WORKER_SCHEDULER_SP_OFFSET, OSWorker,
@@ -44,7 +44,7 @@ mod aarch64_impl {
     /// restores `SwitchFrame`, and resumes `task` via `ldp x29, x16, [sp], #176 ; br x16`.
     ///
     /// Returns cleanly on `worker.scheduler_sp` when `task` next invokes a naked
-    /// parking stub or completes `bex2_task_boot_trampoline`.
+    /// parking stub or completes `baml_rt_task_boot_trampoline`.
     #[unsafe(naked)]
     pub unsafe extern "C" fn enter_task(worker: *mut OSWorker, task: *mut BexTask) {
         naked_asm!(
@@ -156,12 +156,12 @@ mod aarch64_impl {
     /// - `x21` = `*mut OSWorker` (updated across any cross-worker migration!)
     /// - `sp`  = `boot_fp` (`stack_hi - 16`, 16-byte aligned)
     #[unsafe(naked)]
-    pub unsafe extern "C" fn bex2_task_boot_trampoline() {
+    pub unsafe extern "C" fn baml_rt_task_boot_trampoline() {
         naked_asm!(
-            // Call `TrampolineFn(worker: x0, args: x1, argc: x2, out: x3, type_args: x4, ntypeargs: x5)`.
+            // Call `TrampolineFn(worker: x0, args: x1, arg_count: x2, out: x3, type_args: x4, type_arg_count: x5)`.
             "mov x0, x21",
             "ldr x1, [x19, #{BOOT_ARGS_PTR_OFF}]",
-            "ldr x2, [x19, #{BOOT_ARGC_OFF}]",
+            "ldr x2, [x19, #{BOOT_ARG_COUNT_OFF}]",
             "add x3, x19, #{BOOT_OUT_OFF}",
             "mov x4, #0",
             "mov x5, #0",
@@ -189,7 +189,7 @@ mod aarch64_impl {
             "ret",
 
             BOOT_ARGS_PTR_OFF = const BEX_TASK_BOOT_ARGS_PTR_OFFSET,
-            BOOT_ARGC_OFF = const BEX_TASK_BOOT_ARGC_OFFSET,
+            BOOT_ARG_COUNT_OFF = const BEX_TASK_BOOT_ARG_COUNT_OFFSET,
             BOOT_OUT_OFF = const BEX_TASK_BOOT_OUT_OFFSET,
             BOOT_FN_OFF = const BEX_TASK_BOOT_FN_OFFSET,
             CUR_WORKER_OFF = const BEX_TASK_CURRENT_WORKER_OFFSET,
@@ -340,8 +340,8 @@ mod aarch64_impl {
 #[cfg(target_arch = "aarch64")]
 pub use aarch64_impl::{
     baml_rt_await_any, baml_rt_await_slow, baml_rt_io_wait, baml_rt_semaphore_wait_permit,
-    baml_rt_sleep, baml_rt_spawn_plan, baml_rt_sync_atomic_wait, baml_rt_yield,
-    bex2_task_boot_trampoline, enter_task, return_to_scheduler,
+    baml_rt_sleep, baml_rt_spawn_plan, baml_rt_sync_atomic_wait, baml_rt_task_boot_trampoline,
+    baml_rt_yield, enter_task, return_to_scheduler,
 };
 
 // ============================================================================
@@ -368,8 +368,10 @@ mod stub_impl {
         unimplemented!("bex2_scheduler return_to_scheduler requires aarch64 in this spike");
     }
 
-    pub unsafe extern "C" fn bex2_task_boot_trampoline() {
-        unimplemented!("bex2_scheduler bex2_task_boot_trampoline requires aarch64 in this spike");
+    pub unsafe extern "C" fn baml_rt_task_boot_trampoline() {
+        unimplemented!(
+            "bex2_scheduler baml_rt_task_boot_trampoline requires aarch64 in this spike"
+        );
     }
 
     #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
@@ -416,6 +418,6 @@ mod stub_impl {
 #[cfg(not(target_arch = "aarch64"))]
 pub use stub_impl::{
     baml_rt_await_any, baml_rt_await_slow, baml_rt_io_wait, baml_rt_semaphore_wait_permit,
-    baml_rt_sleep, baml_rt_spawn_plan, baml_rt_sync_atomic_wait, baml_rt_yield,
-    bex2_task_boot_trampoline, enter_task, return_to_scheduler,
+    baml_rt_sleep, baml_rt_spawn_plan, baml_rt_sync_atomic_wait, baml_rt_task_boot_trampoline,
+    baml_rt_yield, enter_task, return_to_scheduler,
 };

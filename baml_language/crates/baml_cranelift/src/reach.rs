@@ -363,7 +363,7 @@ pub(crate) struct ReachableSet {
     /// Package `$init` functions to run in exact `program.init_order`.
     pub init_funcs: Vec<FuncId>,
 
-    /// Sorted deduplicated static string literals (`SmolStringObject` in `.rodata`
+    /// Sorted deduplicated static string literals (`SmallStringObject` in `.rodata`
     /// for `<= 29` bytes, `StringObject` via `StaticProgramMetadata::strings` otherwise).
     pub strings: Vec<String>,
     pub string_map: FxHashMap<String, usize>,
@@ -2613,24 +2613,25 @@ fn demote_omitted_direct_call_params(
             else {
                 continue;
             };
-            let Some(callee_cfid) = resolve_direct_bytecode_callee(program, top_level_funcs, *fid)
+            let Some(callee_compiled_func_id) =
+                resolve_direct_bytecode_callee(program, top_level_funcs, *fid)
             else {
                 continue;
             };
             let effective_len = args.len().saturating_sub(usize::from(*has_trace));
             let value_arg_ops = &args[(*ntypeargs).min(effective_len)..effective_len];
-            let callee_arity = funcs[callee_cfid.as_usize()].arity;
+            let callee_arity = funcs[callee_compiled_func_id.as_usize()].arity;
             for i in 0..callee_arity {
                 if i >= value_arg_ops.len()
                     || matches!(value_arg_ops[i], Operand::Constant(Constant::OmittedArg))
                 {
-                    demotions.push((callee_cfid, i));
+                    demotions.push((callee_compiled_func_id, i));
                 }
             }
         }
     }
-    for (cfid, p_idx) in demotions {
-        funcs[cfid.as_usize()].param_abis[p_idx] = CallValAbi::Boxed;
+    for (compiled_func_id, p_idx) in demotions {
+        funcs[compiled_func_id.as_usize()].param_abis[p_idx] = CallValAbi::Boxed;
     }
 }
 
@@ -2842,10 +2843,10 @@ fn analyze_func_local_can_throw(
                             | Constant::GenericFunction { func: fid, .. }
                             | Constant::GlobalInitializer(fid),
                         ) => {
-                            if let Some(callee_cfid) =
+                            if let Some(callee_compiled_func_id) =
                                 resolve_direct_bytecode_callee(program, top_level_funcs, *fid)
                             {
-                                direct_callees.push(callee_cfid);
+                                direct_callees.push(callee_compiled_func_id);
                             } else {
                                 let (_, lf) = program.func(*fid);
                                 match &lf.body.kind {

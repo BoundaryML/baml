@@ -428,7 +428,7 @@ fn root_task_yield_sleep_io_wait_and_telemetry_hooks() {
     unsafe extern "C" fn test_root_trampoline(
         mut worker: *mut OSWorker,
         _args: *const Value,
-        _argc: usize,
+        _arg_count: usize,
         out: *mut Value,
     ) -> *mut OSWorker {
         // 1. Cooperative yield across SwitchFrame.
@@ -726,7 +726,7 @@ fn gc_reclaimed_permit_wakes_parked_semaphore_waiter() {
     unsafe extern "C" fn waiter_child(
         mut worker: *mut OSWorker,
         _args: *const Value,
-        _argc: usize,
+        _arg_count: usize,
         out: *mut Value,
     ) -> *mut OSWorker {
         // Read shared semaphore from global slot 0 and request a permit (will queue).
@@ -748,7 +748,7 @@ fn gc_reclaimed_permit_wakes_parked_semaphore_waiter() {
     unsafe extern "C" fn root_body(
         mut worker: *mut OSWorker,
         _args: *const Value,
-        _argc: usize,
+        _arg_count: usize,
         out: *mut Value,
     ) -> *mut OSWorker {
         let cls_raw = WRAPPER_CLS_ADDR.load(Ordering::Acquire) as *const u8;
@@ -829,7 +829,7 @@ fn io_wait_dekker_stress_never_loses_wakeup() {
     unsafe extern "C" fn root_body(
         mut worker: *mut OSWorker,
         _args: *const Value,
-        _argc: usize,
+        _arg_count: usize,
         out: *mut Value,
     ) -> *mut OSWorker {
         let w = unsafe { &mut *worker };

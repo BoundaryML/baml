@@ -33,16 +33,16 @@ impl StringHash {
 
 /// A string short enough to hold its text itself.
 #[repr(C, align(16))]
-pub struct SmolStringObject {
+pub struct SmallStringObject {
     pub(crate) header: ObjectHeader,
     /// How many bytes of `text` are the string.
     pub len: u8,
     pub text: [u8; 29],
 }
 const _: () =
-    assert!(::core::mem::size_of::<SmolStringObject>() == ::core::mem::size_of::<StringObject>());
+    assert!(::core::mem::size_of::<SmallStringObject>() == ::core::mem::size_of::<StringObject>());
 
-impl SmolStringObject {
+impl SmallStringObject {
     pub const MAX_LEN: usize = 29;
 
     pub fn new(text: &str) -> Option<Self> {
@@ -54,7 +54,7 @@ impl SmolStringObject {
         let mut buf = [0u8; Self::MAX_LEN];
         buf[..bytes.len()].copy_from_slice(bytes);
         Some(Self {
-            header: ObjectHeader::new(ObjectLayout::SmolString),
+            header: ObjectHeader::new(ObjectLayout::SmallString),
             len,
             text: buf,
         })

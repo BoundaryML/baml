@@ -3,7 +3,7 @@
 //! Depends internally on `bex2_heap_types`, `bex2_heap`, `bex2_abi`, `baml_type`,
 //! and `bex2_scheduler` (100% Tokio-free), and exports:
 //! - Cross-platform C-ABI allocation, GC, and safepoint/overflow entrypoints ([`alloc_abi`]).
-//! - Wait-free `ArrayObject`, epoch seqlock `MapObject`, `SmolString`/`String`/`StringSlice`,
+//! - Wait-free `ArrayObject`, epoch seqlock `MapObject`, `SmallString`/`String`/`StringSlice`,
 //!   non-moving `BytesObject`, two's-complement `BigIntObject`, equality, type tests,
 //!   open-world virtual dispatch, exceptions, and core I/O ([`ops`]).
 //! - JSON parsing and serialization with custom BAML hooks ([`json`]).

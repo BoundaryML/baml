@@ -24,7 +24,7 @@ use cranelift_codegen::{
     isa::TargetFrontendConfig,
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
-use cranelift_module::FuncId as ClFuncId;
+use cranelift_module::FuncId as CraneliftFuncId;
 
 use crate::{
     UnsupportedMir,
@@ -339,7 +339,7 @@ fn pop_anchor_segment(
 /// ONLY when invoked from external C/Rust code (`saved_pinned != entry_worker`).
 ///
 /// When invoked from compiled BAML (`lower_indirect_call`) or
-/// `bex2_task_boot_trampoline`, `saved_pinned == entry_worker`, so we preserve
+/// `baml_rt_task_boot_trampoline`, `saved_pinned == entry_worker`, so we preserve
 /// the post-call pinned register in case the `BexTask` migrated across `OSWorker`s.
 fn restore_pinned_if_external(
     builder: &mut FunctionBuilder<'_>,
@@ -380,7 +380,7 @@ pub(crate) fn build_anchor_stub(
         ir::UserFuncName::user(
             0,
             spec.anchor_func_id
-                .expect("anchor stub has ClFuncId")
+                .expect("anchor stub has CraneliftFuncId")
                 .as_u32(),
         ),
         spec.sig.clone(),
@@ -465,19 +465,19 @@ pub(crate) fn build_anchor_stub(
 
 /// Builds a uniform C-ABI `TrampolineFn` wrapper for a compiled BAML function
 /// or closure:
-/// `extern "C" fn(mutator: *mut c_void, args: *const Value, argc: usize, out: *mut Value, type_args: *const Value, ntypeargs: usize)`.
+/// `extern "C" fn(mutator: *mut c_void, args: *const Value, arg_count: usize, out: *mut Value, type_args: *const Value, type_arg_count: usize)`.
 ///
-/// For non-closures (`is_closure == false`), `args[0..argc]` are the function's
+/// For non-closures (`is_closure == false`), `args[0..arg_count]` are the function's
 /// value parameters (with missing trailing parameters filled as `Value::OMITTED`),
-/// and `type_args[0..ntypeargs]` are the resolved frame + method type arguments
+/// and `type_args[0..type_arg_count]` are the resolved frame + method type arguments
 /// (with any missing trailing type arguments defaulted to `Unknown`).
 /// For closures (`is_closure == true`), `args[0]` is the `ClosureObject` `Value`
-/// (whose payload is passed as `closure_ptr`), `args[1..argc]` are the lambda's
-/// value parameters, and `type_args[0..ntypeargs]` overrides the closure's inline
-/// captured `TypeObject`s when `ntypeargs > 0`.
+/// (whose payload is passed as `closure_ptr`), `args[1..arg_count]` are the lambda's
+/// value parameters, and `type_args[0..type_arg_count]` overrides the closure's inline
+/// captured `TypeObject`s when `type_arg_count > 0`.
 pub(crate) fn build_trampoline(
     spec: &CompiledFuncSpec,
-    tramp_cl_id: ClFuncId,
+    tramp_cl_id: CraneliftFuncId,
     reach: &ReachableSet,
     symbols: &CompiledSymbols,
     fb_ctx: &mut FunctionBuilderContext,
@@ -509,10 +509,10 @@ pub(crate) fn build_trampoline(
         let params = builder.block_params(entry);
         let mutator = params[0];
         let args_ptr = params[1];
-        let argc = params[2];
+        let arg_count = params[2];
         let out_ptr = params[3];
         let type_args_ptr = params[4];
-        let ntypeargs = params[5];
+        let type_arg_count = params[5];
 
         let saved_pinned = builder.ins().get_pinned_reg(types::I64);
         let (prev_anchor, wrote_prev) = push_anchor_segment(&mut builder, mutator);
@@ -556,7 +556,7 @@ pub(crate) fn build_trampoline(
 
                 let has_arg = builder.ins().icmp_imm_s(
                     IntCC::UnsignedGreaterThan,
-                    ntypeargs,
+                    type_arg_count,
                     i64::try_from(t_idx).unwrap(),
                 );
                 builder.ins().brif(has_arg, load_bb, &[], fallback_bb, &[]);
@@ -606,7 +606,9 @@ pub(crate) fn build_trampoline(
             let idx_val = builder
                 .ins()
                 .iconst(types::I64, i64::try_from(slot_idx).unwrap());
-            let in_bounds = builder.ins().icmp(IntCC::UnsignedLessThan, idx_val, argc);
+            let in_bounds = builder
+                .ins()
+                .icmp(IntCC::UnsignedLessThan, idx_val, arg_count);
 
             let load_bb = builder.create_block();
             let omitted_bb = builder.create_block();
@@ -842,7 +844,7 @@ fn push_hook_type_args(
 /// Validates `callee_spec.arity >= 1` and pads any extra defaulted parameters
 /// with `Value::OMITTED`.
 pub(crate) fn build_unary_hook_adapter(
-    adapter_cl_id: ClFuncId,
+    adapter_cl_id: CraneliftFuncId,
     callee_spec: &CompiledFuncSpec,
     self_kind: HookSelfKind,
     reach: &ReachableSet,
@@ -956,7 +958,7 @@ pub(crate) fn build_unary_hook_adapter(
 /// Validates `callee_spec.arity >= 2` and pads any extra defaulted parameters
 /// with `Value::OMITTED`.
 pub(crate) fn build_eq_hook_adapter(
-    adapter_cl_id: ClFuncId,
+    adapter_cl_id: CraneliftFuncId,
     callee_spec: &CompiledFuncSpec,
     self_kind: HookSelfKind,
     reach: &ReachableSet,
@@ -1080,7 +1082,7 @@ pub(crate) fn build_eq_hook_adapter(
 /// with `Value::OMITTED`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_cleanup_hook_adapter(
-    adapter_cl_id: ClFuncId,
+    adapter_cl_id: CraneliftFuncId,
     callee_spec: &CompiledFuncSpec,
     self_kind: HookSelfKind,
     inst_hdr_bits: u64,
@@ -1217,9 +1219,9 @@ pub(crate) fn build_program_init(
         .init_funcs
         .iter()
         .filter_map(|&fid| reach.compiled_func_id(fid))
-        .map(|cfid| {
-            let spec = &reach.funcs[cfid.0 as usize];
-            let cl_id = symbols.internal_func_id(cfid);
+        .map(|compiled_func_id| {
+            let spec = &reach.funcs[compiled_func_id.0 as usize];
+            let cl_id = symbols.internal_func_id(compiled_func_id);
             let fref = symbols.decls.import_func_in_func(cl_id, &mut func);
             (fref, spec.type_arity)
         })

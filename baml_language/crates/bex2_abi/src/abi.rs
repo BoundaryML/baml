@@ -16,7 +16,7 @@ pub use bex2_heap::{
 };
 use bex2_heap_types::{
     ClassObject, EnumVariantObject, InstanceObject, Object, ObjectLayout, Ref, RustInstanceObject,
-    SmolStringObject, StringObject, StringSliceObject, ThinPtr, TruncatedTypeTag, TypeObject,
+    SmallStringObject, StringObject, StringSliceObject, ThinPtr, TruncatedTypeTag, TypeObject,
     Value, ValueHeaderFlags,
 };
 
@@ -79,10 +79,10 @@ pub const FUTURE_PENDING: u64 = 0;
 pub type TrampolineFn = unsafe extern "C" fn(
     worker: *mut c_void,
     args: *const Value,
-    argc: usize,
+    arg_count: usize,
     out: *mut Value,
     type_args: *const Value,
-    ntypeargs: usize,
+    type_arg_count: usize,
 );
 
 /// Program global initialization routine called once before invoking user entrypoints.
@@ -277,7 +277,7 @@ pub unsafe fn object_to_value(obj: ThinPtr<Object>) -> Value {
         ObjectLayout::EnumVariant => unsafe {
             enum_variant_to_value(obj.cast::<EnumVariantObject>())
         },
-        ObjectLayout::SmolString | ObjectLayout::String | ObjectLayout::StringSlice => unsafe {
+        ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice => unsafe {
             Value::object(TAG_OBJ_STRING, obj)
         },
         ObjectLayout::Array => unsafe { Value::object(TAG_OBJ_ARRAY, obj) },
@@ -409,10 +409,10 @@ pub const unsafe fn bound_method_type_args_ptr(raw: *mut u8) -> *mut ThinPtr<Typ
     unsafe { raw.add(bex2_heap::BOUND_METHOD_TYPE_ARGS_OFFSET).cast() }
 }
 
-/// Reads the UTF-8 `&str` of a [`SmolStringObject`].
+/// Reads the UTF-8 `&str` of a [`SmallStringObject`].
 #[inline]
-pub fn smol_string_as_str(s: &SmolStringObject) -> &str {
-    let len = usize::from(s.len).min(SmolStringObject::MAX_LEN);
+pub fn small_string_as_str(s: &SmallStringObject) -> &str {
+    let len = usize::from(s.len).min(SmallStringObject::MAX_LEN);
     unsafe { core::str::from_utf8_unchecked(&s.text[..len]) }
 }
 

@@ -28,7 +28,7 @@ use bex2_abi::{
     BOUND_METHOD_RECEIVER_OFFSET, BYTES_LEN_OFFSET, CARD_SHIFT, CELL_VALUE_OFFSET,
     CLOSURE_CAPTURES_OFFSET, CLOSURE_ENTRY_OFFSET, ENUM_VARIANT_INDEX_OFFSET, FUTURE_STATE_OFFSET,
     FUTURE_VALUE_OFFSET, INSTANCE_CLASS_OFFSET, INSTANCE_IDENTITY_ID_OFFSET, INSTANCE_SLOTS_OFFSET,
-    INSTANCE_TYPE_ARGS_OFFSET, INSTANCE_TYPE_TAG_OFFSET, LOS_THRESHOLD, MAP_LEN_OFFSET,
+    INSTANCE_TYPE_ARGS_OFFSET, INSTANCE_TYPE_TAG_OFFSET, LARGE_OBJECT_THRESHOLD, MAP_LEN_OFFSET,
     OBJECT_HEADER_LAYOUT_OFFSET, OS_WORKER_ALLOCATION_CURSOR_OFFSET,
     OS_WORKER_ALLOCATION_LIMIT_OFFSET, OS_WORKER_CARD_TABLE_BIAS_OFFSET,
     OS_WORKER_GLOBALS_PTR_OFFSET, OS_WORKER_HANDLING_CTX_OFFSET, OS_WORKER_HAS_EXCEPTION_OFFSET,
@@ -48,7 +48,7 @@ use cranelift_codegen::{
     isa::TargetFrontendConfig,
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
-use cranelift_module::{DataId, FuncId as ClFuncId};
+use cranelift_module::{DataId, FuncId as CraneliftFuncId};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
@@ -62,7 +62,7 @@ use crate::{
 };
 
 /// Zero-cost witness that an allocated heap pointer resides strictly in the
-/// nursery (inline TLAB bump-allocation path, `alloc_size <= LOS_THRESHOLD`),
+/// nursery (inline TLAB bump-allocation path, `alloc_size <= LARGE_OBJECT_THRESHOLD`),
 /// whose cards are unconditionally pre-dirtied (`NB-06`). Only
 /// [`FreshNurseryPtr`] may be initialized via unbarriered
 /// [`FuncLowerer::store_fresh_nursery_slot`]; objects obtained from
@@ -346,7 +346,7 @@ struct FuncLowerer<'a, 'b> {
     local_vars: Vec<LocalVar>,
     blocks: Vec<ir::Block>,
 
-    func_refs: FxHashMap<ClFuncId, ir::FuncRef>,
+    func_refs: FxHashMap<CraneliftFuncId, ir::FuncRef>,
     data_gvs: FxHashMap<DataId, ir::GlobalValue>,
     trampoline_sig_ref: Option<ir::SigRef>,
     safepoints: SafepointPlan,
@@ -381,7 +381,7 @@ impl<'a> FuncLowerer<'a, '_> {
         }
     }
 
-    fn func_ref(&mut self, cl_id: ClFuncId) -> ir::FuncRef {
+    fn func_ref(&mut self, cl_id: CraneliftFuncId) -> ir::FuncRef {
         if let Some(&fref) = self.func_refs.get(&cl_id) {
             return fref;
         }
@@ -476,16 +476,23 @@ impl<'a> FuncLowerer<'a, '_> {
         Some(self.load_table_ptr(did, idx))
     }
 
-    fn load_lambda_func_ptr(&mut self, cfid: crate::reach::CompiledFuncId) -> Option<ir::Value> {
-        let idx = *self.symbols.static_meta_plan.lambda_func_idx.get(&cfid)? as usize;
+    fn load_lambda_func_ptr(
+        &mut self,
+        compiled_func_id: crate::reach::CompiledFuncId,
+    ) -> Option<ir::Value> {
+        let idx = *self
+            .symbols
+            .static_meta_plan
+            .lambda_func_idx
+            .get(&compiled_func_id)? as usize;
         let did = self.symbols.funcs_table_data?;
         Some(self.load_table_ptr(did, idx))
     }
 
     fn load_string_val(&mut self, s: &str) -> ir::Value {
         let idx = self.reach.string_index(s);
-        if let Some(&smol_did) = self.symbols.smol_string_data.get(&idx) {
-            let ptr = self.data_addr(smol_did);
+        if let Some(&small_did) = self.symbols.small_string_data.get(&idx) {
+            let ptr = self.data_addr(small_did);
             self.ptr_val(TAG_OBJ_STRING.raw(), ptr)
         } else {
             let long_idx = self.symbols.static_meta_plan.long_string_idx[&idx] as usize;
@@ -787,7 +794,7 @@ impl<'a> FuncLowerer<'a, '_> {
     }
 
     /// Calls a runtime `out: *mut Value` helper via its anchor stub and loads the result.
-    fn call_rt_out(&mut self, cl_id: ClFuncId, args_without_out: &[ir::Value]) -> ir::Value {
+    fn call_rt_out(&mut self, cl_id: CraneliftFuncId, args_without_out: &[ir::Value]) -> ir::Value {
         let out_slot = self.alloc_value_slot();
         let out_addr = self.builder.ins().stack_addr(types::I64, out_slot, 0);
         let mut args = Vec::with_capacity(args_without_out.len() + 1);
@@ -2415,7 +2422,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     CompiledFuncKey::Lambda { root, path } => (*root, path.clone()),
                 };
                 child_path.push(*lambda_idx);
-                let lam_cfid = self
+                let lambda_compiled_func_id = self
                     .reach
                     .lambda_func_id(root_fid, &child_path)
                     .ok_or_else(|| {
@@ -2424,8 +2431,9 @@ impl<'a> FuncLowerer<'a, '_> {
                             format!("lambda {child_path:?} not found in reachable set"),
                         )
                     })?;
-                let lam_type_arity = self.reach.funcs[lam_cfid.0 as usize].type_arity;
-                let tramp_cl_id = self.symbols.trampolines[&lam_cfid];
+                let lam_type_arity =
+                    self.reach.funcs[lambda_compiled_func_id.0 as usize].type_arity;
+                let tramp_cl_id = self.symbols.trampolines[&lambda_compiled_func_id];
                 let tramp_fref = self.func_ref(tramp_cl_id);
                 let fn_ptr = self.builder.ins().func_addr(types::I64, tramp_fref);
 
@@ -2496,7 +2504,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 };
 
                 let raw_fn_ptr = self
-                    .load_lambda_func_ptr(lam_cfid)
+                    .load_lambda_func_ptr(lambda_compiled_func_id)
                     .unwrap_or_else(|| self.builder.ins().iconst(types::I64, 0));
                 let layout_id = self.builder.ins().iconst(types::I64, 0);
                 let m = self.mutator();
@@ -2519,7 +2527,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 receiver,
                 frame,
             } => {
-                let cfid = self.reach.compiled_func_id(*func).ok_or_else(|| {
+                let compiled_func_id = self.reach.compiled_func_id(*func).ok_or_else(|| {
                     self.unsupported(
                         "Rvalue::MakeBoundMethod",
                         format!(
@@ -2528,7 +2536,7 @@ impl<'a> FuncLowerer<'a, '_> {
                         ),
                     )
                 })?;
-                let target_spec = &self.reach.funcs[cfid.0 as usize];
+                let target_spec = &self.reach.funcs[compiled_func_id.0 as usize];
                 match frame {
                     baml_bcu::mir::BoundFrame::Explicit(ts) if !ts.is_empty() => {
                         return Err(self.unsupported(
@@ -2544,7 +2552,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     }
                     _ => {}
                 }
-                let tramp_cl_id = self.symbols.trampolines[&cfid];
+                let tramp_cl_id = self.symbols.trampolines[&compiled_func_id];
                 let tramp_fref = self.func_ref(tramp_cl_id);
                 let fn_ptr = self.builder.ins().func_addr(types::I64, tramp_fref);
                 let raw_fn_ptr = self.load_raw_func_ptr(*func).ok_or_else(|| {
@@ -2708,7 +2716,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 let class_ptr = self.load_class_ptr(*class);
 
                 // Finalizable instances (or classes with cleanup hooks), oversized
-                // instances (`alloc_size > LOS_THRESHOLD`, which allocate in LOS),
+                // instances (`alloc_size > LARGE_OBJECT_THRESHOLD`, which allocate in LOS),
                 // and `RuntimeProfile::Checked` go through `baml_rt_alloc_instance`
                 // and MUST initialize every slot through the card-table write
                 // barrier (`store_value_atomic`). Only the inline TLAB nursery
@@ -2727,7 +2735,7 @@ impl<'a> FuncLowerer<'a, '_> {
 
                 let alloc = if *finalizable
                     || has_cleanup
-                    || alloc_size > LOS_THRESHOLD
+                    || alloc_size > LARGE_OBJECT_THRESHOLD
                     || self.profile == RuntimeProfile::Checked
                 {
                     let m = self.mutator();
@@ -3562,7 +3570,7 @@ impl<'a> FuncLowerer<'a, '_> {
         let mut res = self.builder.ins().iconst(types::I64, typetag::UNKNOWN);
         let obj_pairs: &[(ObjectLayout, i64)] = &[
             (ObjectLayout::String, typetag::STRING),
-            (ObjectLayout::SmolString, typetag::STRING),
+            (ObjectLayout::SmallString, typetag::STRING),
             (ObjectLayout::StringSlice, typetag::STRING),
             (ObjectLayout::EnumVariant, typetag::ENUM),
             (ObjectLayout::Array, typetag::LIST),
@@ -4156,11 +4164,14 @@ impl<'a> FuncLowerer<'a, '_> {
                                 let target_has_zero_type_arity = {
                                     let (_, lf) = self.program.func(tfid);
                                     match &lf.body.kind {
-                                        MirFunctionKind::Bytecode(_) => {
-                                            self.reach.compiled_func_id(tfid).is_some_and(|cfid| {
-                                                self.reach.funcs[cfid.as_usize()].type_arity == 0
-                                            })
-                                        }
+                                        MirFunctionKind::Bytecode(_) => self
+                                            .reach
+                                            .compiled_func_id(tfid)
+                                            .is_some_and(|compiled_func_id| {
+                                                self.reach.funcs[compiled_func_id.as_usize()]
+                                                    .type_arity
+                                                    == 0
+                                            }),
                                         MirFunctionKind::Builtin { .. } => lf
                                             .body
                                             .signature
@@ -4554,13 +4565,13 @@ impl<'a> FuncLowerer<'a, '_> {
         let (_, lf) = self.program.func(fid);
         match &lf.body.kind {
             MirFunctionKind::Bytecode(_) => {
-                let cfid = self.reach.compiled_func_id(fid).ok_or_else(|| {
+                let compiled_func_id = self.reach.compiled_func_id(fid).ok_or_else(|| {
                     self.unsupported(
                         "Terminator::Call",
                         format!("callee FuncId({}) missing from reachable set", fid.raw()),
                     )
                 })?;
-                let callee_spec = &self.reach.funcs[cfid.as_usize()];
+                let callee_spec = &self.reach.funcs[compiled_func_id.as_usize()];
                 let mut call_args = Vec::with_capacity(
                     usize::from(callee_spec.is_closure)
                         + (callee_spec.type_arity + callee_spec.arity) * 2,
@@ -4570,13 +4581,13 @@ impl<'a> FuncLowerer<'a, '_> {
                     call_args.push(zero);
                 }
                 if callee_spec.type_arity > 0 || !type_arg_vals.is_empty() {
-                    let targs = self.checked_call_type_args(
+                    let type_args = self.checked_call_type_args(
                         "DirectCallTypeArgs",
                         &callee_spec.display_name,
                         callee_spec.type_arity,
                         type_arg_vals,
                     )?;
-                    for &tv in targs {
+                    for &tv in type_args {
                         let (th, tp) = self.unpack_val(tv);
                         call_args.push(th);
                         call_args.push(tp);
@@ -4620,7 +4631,7 @@ impl<'a> FuncLowerer<'a, '_> {
                         }
                     }
                 }
-                let cl_id = self.symbols.internal_func_id(cfid);
+                let cl_id = self.symbols.internal_func_id(compiled_func_id);
                 let fref = self.func_ref(cl_id);
 
                 if let Some((dest, target)) = tail_ctx
@@ -4669,13 +4680,13 @@ impl<'a> FuncLowerer<'a, '_> {
         let (_, lf) = self.program.func(fid);
         match &lf.body.kind {
             MirFunctionKind::Bytecode(_) => {
-                let cfid = self.reach.compiled_func_id(fid).ok_or_else(|| {
+                let compiled_func_id = self.reach.compiled_func_id(fid).ok_or_else(|| {
                     self.unsupported(
                         "Terminator::Call",
                         format!("callee FuncId({}) missing from reachable set", fid.raw()),
                     )
                 })?;
-                let callee_spec = &self.reach.funcs[cfid.as_usize()];
+                let callee_spec = &self.reach.funcs[compiled_func_id.as_usize()];
                 let mut call_args = Vec::with_capacity(
                     usize::from(callee_spec.is_closure)
                         + (callee_spec.type_arity + callee_spec.arity) * 2,
@@ -4685,13 +4696,13 @@ impl<'a> FuncLowerer<'a, '_> {
                     call_args.push(zero);
                 }
                 if callee_spec.type_arity > 0 || !type_arg_vals.is_empty() {
-                    let targs = self.checked_call_type_args(
+                    let type_args = self.checked_call_type_args(
                         "DirectCallTypeArgs",
                         &callee_spec.display_name,
                         callee_spec.type_arity,
                         type_arg_vals,
                     )?;
-                    for &tv in targs {
+                    for &tv in type_args {
                         let (th, tp) = self.unpack_val(tv);
                         call_args.push(th);
                         call_args.push(tp);
@@ -4736,7 +4747,7 @@ impl<'a> FuncLowerer<'a, '_> {
                         }
                     }
                 }
-                let cl_id = self.symbols.internal_func_id(cfid);
+                let cl_id = self.symbols.internal_func_id(compiled_func_id);
                 let fref = self.func_ref(cl_id);
 
                 if let Some((dest, target)) = tail_ctx
@@ -4917,7 +4928,7 @@ impl<'a> FuncLowerer<'a, '_> {
         let fn_ptr = self.builder.inst_results(resolve_call)[0];
         self.emit_exception_check(unwind);
 
-        let total_ntypeargs = if max_frame_type_args == 0 {
+        let total_type_arg_count = if max_frame_type_args == 0 {
             for (i, &tv) in eval_type_args.iter().enumerate() {
                 self.store_value_at(type_buf_base, i32::try_from(i * VALUE_SIZE).unwrap(), tv);
             }
@@ -4948,11 +4959,11 @@ impl<'a> FuncLowerer<'a, '_> {
 
         // Pass `eval_args` in their original positional order matching the
         // callee's declared signature (`NB-47`: `Self` need not be parameter 0).
-        let val_argc = eval_args.len();
-        let buf_base = if val_argc == 0 {
+        let val_arg_count = eval_args.len();
+        let buf_base = if val_arg_count == 0 {
             self.builder.ins().iconst(types::I64, 0)
         } else {
-            let buf_slot = self.alloc_value_array_slot(val_argc);
+            let buf_slot = self.alloc_value_array_slot(val_arg_count);
             let base = self.builder.ins().stack_addr(types::I64, buf_slot, 0);
             for (i, &av) in eval_args.iter().enumerate() {
                 self.store_value_at(base, i32::try_from(i * VALUE_SIZE).unwrap(), av);
@@ -4962,10 +4973,10 @@ impl<'a> FuncLowerer<'a, '_> {
 
         let out_slot = self.alloc_value_slot();
         let out_addr = self.builder.ins().stack_addr(types::I64, out_slot, 0);
-        let argc_val = self
+        let arg_count_val = self
             .builder
             .ins()
-            .iconst(types::I64, i64::try_from(val_argc).unwrap());
+            .iconst(types::I64, i64::try_from(val_arg_count).unwrap());
         let sig_ref = self.trampoline_sig_ref();
         let m_invoke = self.mutator();
         let _ = self.builder.ins().call_indirect(
@@ -4974,10 +4985,10 @@ impl<'a> FuncLowerer<'a, '_> {
             &[
                 m_invoke,
                 buf_base,
-                argc_val,
+                arg_count_val,
                 out_addr,
                 type_buf_base,
-                total_ntypeargs,
+                total_type_arg_count,
             ],
         );
         self.emit_exception_check(unwind);
@@ -5010,7 +5021,7 @@ impl<'a> FuncLowerer<'a, '_> {
         let buf_base = self.builder.ins().stack_addr(types::I64, buf_slot, 0);
         let out_slot = self.alloc_value_slot();
         let out_addr = self.builder.ins().stack_addr(types::I64, out_slot, 0);
-        let (type_buf_base, ntypeargs_val) = if type_arg_vals.is_empty() {
+        let (type_buf_base, type_arg_count_val) = if type_arg_vals.is_empty() {
             let zero = self.builder.ins().iconst(types::I64, 0);
             (zero, zero)
         } else {
@@ -5054,7 +5065,7 @@ impl<'a> FuncLowerer<'a, '_> {
             cp,
             i32::try_from(CLOSURE_ENTRY_OFFSET).unwrap(),
         );
-        let clo_argc = self
+        let clo_arg_count = self
             .builder
             .ins()
             .iconst(types::I64, i64::try_from(eval_args.len() + 1).unwrap());
@@ -5065,10 +5076,10 @@ impl<'a> FuncLowerer<'a, '_> {
             &[
                 m_clo,
                 buf_base,
-                clo_argc,
+                clo_arg_count,
                 out_addr,
                 type_buf_base,
-                ntypeargs_val,
+                type_arg_count_val,
             ],
         );
         self.builder.ins().jump(done_bb, &[]);
@@ -5094,7 +5105,7 @@ impl<'a> FuncLowerer<'a, '_> {
             cp,
             i32::try_from(BOUND_METHOD_ENTRY_OFFSET).unwrap(),
         );
-        let bm_argc = self
+        let bm_arg_count = self
             .builder
             .ins()
             .iconst(types::I64, i64::try_from(eval_args.len() + 1).unwrap());
@@ -5105,10 +5116,10 @@ impl<'a> FuncLowerer<'a, '_> {
             &[
                 m_bm,
                 buf_base,
-                bm_argc,
+                bm_arg_count,
                 out_addr,
                 type_buf_base,
-                ntypeargs_val,
+                type_arg_count_val,
             ],
         );
         self.builder.ins().jump(done_bb, &[]);
@@ -5124,7 +5135,7 @@ impl<'a> FuncLowerer<'a, '_> {
             cp,
             i32::try_from(RAW_FUNCTION_ENTRY_OFFSET).unwrap(),
         );
-        let raw_argc = self
+        let raw_arg_count = self
             .builder
             .ins()
             .iconst(types::I64, i64::try_from(eval_args.len()).unwrap());
@@ -5135,10 +5146,10 @@ impl<'a> FuncLowerer<'a, '_> {
             &[
                 m_raw,
                 buf_base,
-                raw_argc,
+                raw_arg_count,
                 out_addr,
                 type_buf_base,
-                ntypeargs_val,
+                type_arg_count_val,
             ],
         );
         self.builder.ins().jump(done_bb, &[]);
@@ -6094,7 +6105,7 @@ impl<'a> FuncLowerer<'a, '_> {
         type_arg_vals: &[ir::Value],
         type_arity: usize,
     ) -> Result<ir::Value, UnsupportedMir> {
-        let checked_targs = if type_arity > 0 || !type_arg_vals.is_empty() {
+        let checked_type_args = if type_arity > 0 || !type_arg_vals.is_empty() {
             self.checked_call_type_args("Bep092TypeArgs", symbol_name, type_arity, type_arg_vals)?
         } else {
             &[]
@@ -6115,7 +6126,7 @@ impl<'a> FuncLowerer<'a, '_> {
             self.builder.ins().store(mem, h, base, off + hdr_off);
             self.builder.ins().store(mem, p, base, off + pay_off);
         }
-        for (ti, &tv) in checked_targs.iter().enumerate() {
+        for (ti, &tv) in checked_type_args.iter().enumerate() {
             let off =
                 i32::try_from((eval_args.len() + ti) * VALUE_SIZE).expect("argv offset fits i32");
             let (h, p) = self.unpack_val(tv);

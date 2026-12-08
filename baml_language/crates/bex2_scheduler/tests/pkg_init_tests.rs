@@ -31,7 +31,7 @@ use bex2_scheduler::{
     task_sleep_ns, task_spawn_simple, task_yield,
 };
 
-/// Reads any BAML string `Value` (`SMOL_STRING`, `STRING`, or `STRING_SLICE`) into a Rust `String`.
+/// Reads any BAML string `Value` (`SMALL_STRING`, `STRING`, or `STRING_SLICE`) into a Rust `String`.
 fn read_baml_string(val: Value) -> Option<String> {
     unsafe { read_string_str(val) }.map(str::to_owned)
 }
@@ -87,10 +87,10 @@ fn static_program_init_once_guard_and_per_runtime_isolation() {
     unsafe extern "C" fn read_global_and_reinit(
         worker: *mut c_void,
         _args: *const Value,
-        _argc: usize,
+        _arg_count: usize,
         out: *mut Value,
         _type_args: *const Value,
-        _ntypeargs: usize,
+        _type_arg_count: usize,
     ) {
         // Calling `task_program_init_once` (via `baml_rt_program_init_once` naked shim)
         // again inside `baml_main` MUST hit the zero-lock fast path and NOT re-run `counting_init`.
@@ -191,7 +191,7 @@ fn static_program_init_supports_spawn_await_sleep_and_worker_migration() {
     unsafe extern "C" fn child_task_body(
         mut worker: *mut OSWorker,
         args: *const Value,
-        _argc: usize,
+        _arg_count: usize,
         out: *mut Value,
     ) -> *mut OSWorker {
         let base = unsafe { closure_capture(args, 0) }.as_int().unwrap_or(0);
@@ -245,10 +245,10 @@ fn static_program_init_supports_spawn_await_sleep_and_worker_migration() {
     unsafe extern "C" fn verify_main(
         worker_raw: *mut c_void,
         _args: *const Value,
-        _argc: usize,
+        _arg_count: usize,
         out: *mut Value,
         _type_args: *const Value,
-        _ntypeargs: usize,
+        _type_arg_count: usize,
     ) {
         let worker = unsafe { &*worker_raw.cast::<OSWorker>() };
         assert_eq!(
@@ -304,7 +304,7 @@ fn static_program_init_concurrent_waiters_and_failure_gc_rooting() {
     unsafe extern "C" fn static_racer_task(
         mut worker: *mut OSWorker,
         _args: *const Value,
-        _argc: usize,
+        _arg_count: usize,
         out: *mut Value,
     ) -> *mut OSWorker {
         // Exercises the naked `aarch64` `baml_rt_program_init_once` shim and verifies
@@ -320,7 +320,7 @@ fn static_program_init_concurrent_waiters_and_failure_gc_rooting() {
     unsafe extern "C" fn spawn_static_racers_root(
         mut worker: *mut OSWorker,
         _args: *const Value,
-        _argc: usize,
+        _arg_count: usize,
         out: *mut Value,
     ) -> *mut OSWorker {
         for i in 0..4usize {
@@ -358,7 +358,7 @@ fn static_program_init_concurrent_waiters_and_failure_gc_rooting() {
     unsafe extern "C" fn failing_static_waiter(
         mut worker: *mut OSWorker,
         _args: *const Value,
-        _argc: usize,
+        _arg_count: usize,
         out: *mut Value,
     ) -> *mut OSWorker {
         worker = unsafe { task_program_init_once(worker, failing_static_init) };
@@ -379,7 +379,7 @@ fn static_program_init_concurrent_waiters_and_failure_gc_rooting() {
     unsafe extern "C" fn test_static_failure_root(
         mut worker: *mut OSWorker,
         _args: *const Value,
-        _argc: usize,
+        _arg_count: usize,
         out: *mut Value,
     ) -> *mut OSWorker {
         for i in 0..3usize {
@@ -496,7 +496,7 @@ fn dynamic_diamond_dependency_runs_shared_once_and_short_circuits_static_deps() 
     unsafe extern "C" fn diamond_root(
         mut worker: *mut OSWorker,
         args: *const Value,
-        _argc: usize,
+        _arg_count: usize,
         out: *mut Value,
     ) -> *mut OSWorker {
         let ids = unsafe { &*args.cast::<[u32; 4]>() };
@@ -626,7 +626,7 @@ fn concurrent_tasks_race_on_suspended_dynamic_pkg_init_without_blocking_worker()
     unsafe extern "C" fn racing_worker_task(
         mut worker: *mut OSWorker,
         args: *const Value,
-        _argc: usize,
+        _arg_count: usize,
         out: *mut Value,
     ) -> *mut OSWorker {
         let pkg_id = u32::try_from(unsafe { closure_capture(args, 0) }.as_int().unwrap()).unwrap();
@@ -668,7 +668,7 @@ fn concurrent_tasks_race_on_suspended_dynamic_pkg_init_without_blocking_worker()
     unsafe extern "C" fn race_root(
         mut worker: *mut OSWorker,
         _args: *const Value,
-        _argc: usize,
+        _arg_count: usize,
         out: *mut Value,
     ) -> *mut OSWorker {
         let pkg_id = TARGET_PKG_ID.load(Ordering::Acquire);
@@ -737,7 +737,7 @@ fn cross_worker_migration_cycle_detection_tracks_bex_task_not_worker_id() {
     unsafe extern "C" fn busy_spinner(
         mut worker: *mut OSWorker,
         _args: *const Value,
-        _argc: usize,
+        _arg_count: usize,
         out: *mut Value,
     ) -> *mut OSWorker {
         for _ in 0..8 {
@@ -750,7 +750,7 @@ fn cross_worker_migration_cycle_detection_tracks_bex_task_not_worker_id() {
     unsafe extern "C" fn cycle_after_migration_task(
         mut worker: *mut OSWorker,
         _args: *const Value,
-        _argc: usize,
+        _arg_count: usize,
         out: *mut Value,
     ) -> *mut OSWorker {
         let pkg_x = CYCLE_PKG_X.load(Ordering::Acquire);
@@ -847,7 +847,7 @@ fn cross_worker_migration_cycle_detection_tracks_bex_task_not_worker_id() {
     unsafe extern "C" fn root_wrapper(
         worker: *mut OSWorker,
         _args: *const Value,
-        _argc: usize,
+        _arg_count: usize,
         out: *mut Value,
     ) -> *mut OSWorker {
         let clo = make_rust_task_closure(unsafe { &mut *worker }, cycle_after_migration_task, &[]);
@@ -891,7 +891,7 @@ fn prelude_passthrough_cycle_terminates_cleanly_with_skip() {
     unsafe extern "C" fn prelude_cycle_root(
         mut worker: *mut OSWorker,
         args: *const Value,
-        _argc: usize,
+        _arg_count: usize,
         out: *mut Value,
     ) -> *mut OSWorker {
         let ids = unsafe { &*args.cast::<[u32; 3]>() };
@@ -1011,7 +1011,7 @@ fn dynamic_failure_propagates_to_waiters_and_survives_gc_and_slice_flattening() 
     unsafe extern "C" fn waiter_task(
         mut worker: *mut OSWorker,
         _args: *const Value,
-        _argc: usize,
+        _arg_count: usize,
         out: *mut Value,
     ) -> *mut OSWorker {
         let dep_id = FAIL_DEP_ID.load(Ordering::Acquire);
@@ -1055,7 +1055,7 @@ fn dynamic_failure_propagates_to_waiters_and_survives_gc_and_slice_flattening() 
     unsafe extern "C" fn failure_root(
         mut worker: *mut OSWorker,
         _args: *const Value,
-        _argc: usize,
+        _arg_count: usize,
         out: *mut Value,
     ) -> *mut OSWorker {
         for i in 0..4usize {

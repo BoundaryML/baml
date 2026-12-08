@@ -297,12 +297,12 @@ pub struct BexTask {
     pub park_arg: usize,
     /// Second scalar argument (used by `baml_rt_io_wait` for shielded flag) (+40).
     pub park_extra: usize,
-    /// Boot `TrampolineFn` pointer invoked by `bex2_task_boot_trampoline` (+48).
+    /// Boot `TrampolineFn` pointer invoked by `baml_rt_task_boot_trampoline` (+48).
     pub boot_fn: usize,
     /// Boot `args_ptr` passed to `boot_fn` (+56).
     pub boot_args_ptr: usize,
-    /// Boot `argc` passed to `boot_fn` (+64).
-    pub boot_argc: usize,
+    /// Boot `arg_count` passed to `boot_fn` (+64).
+    pub boot_arg_count: usize,
     /// Sentinel frame pointer at the top of `BexTaskStack` (+72).
     pub boot_fp: usize,
     /// Boot return `Value` written by `TrampolineFn` (GC-traced!) (+80).
@@ -388,7 +388,7 @@ pub const BEX_TASK_PARK_ARG_OFFSET: usize = offset_of!(BexTask, park_arg);
 pub const BEX_TASK_PARK_EXTRA_OFFSET: usize = offset_of!(BexTask, park_extra);
 pub const BEX_TASK_BOOT_FN_OFFSET: usize = offset_of!(BexTask, boot_fn);
 pub const BEX_TASK_BOOT_ARGS_PTR_OFFSET: usize = offset_of!(BexTask, boot_args_ptr);
-pub const BEX_TASK_BOOT_ARGC_OFFSET: usize = offset_of!(BexTask, boot_argc);
+pub const BEX_TASK_BOOT_ARG_COUNT_OFFSET: usize = offset_of!(BexTask, boot_arg_count);
 pub const BEX_TASK_BOOT_FP_OFFSET: usize = offset_of!(BexTask, boot_fp);
 pub const BEX_TASK_BOOT_OUT_OFFSET: usize = offset_of!(BexTask, boot_out);
 pub const BEX_TASK_CURRENT_WORKER_OFFSET: usize = offset_of!(BexTask, current_worker);
@@ -404,7 +404,7 @@ const _: () = {
     assert!(BEX_TASK_PARK_EXTRA_OFFSET == 40);
     assert!(BEX_TASK_BOOT_FN_OFFSET == 48);
     assert!(BEX_TASK_BOOT_ARGS_PTR_OFFSET == 56);
-    assert!(BEX_TASK_BOOT_ARGC_OFFSET == 64);
+    assert!(BEX_TASK_BOOT_ARG_COUNT_OFFSET == 64);
     assert!(BEX_TASK_BOOT_FP_OFFSET == 72);
     assert!(BEX_TASK_BOOT_OUT_OFFSET == 80);
 };
@@ -420,7 +420,7 @@ impl BexTask {
             park_extra: 0,
             boot_fn: 0,
             boot_args_ptr: 0,
-            boot_argc: 0,
+            boot_arg_count: 0,
             boot_fp: 0,
             boot_out: Value::NULL,
             boot_receiver: Value::NULL,
@@ -563,7 +563,7 @@ impl BexTask {
         self.park_extra = 0;
         self.boot_fn = 0;
         self.boot_args_ptr = 0;
-        self.boot_argc = 0;
+        self.boot_arg_count = 0;
         self.boot_fp = 0;
         self.boot_out = Value::NULL;
         self.boot_receiver = Value::NULL;

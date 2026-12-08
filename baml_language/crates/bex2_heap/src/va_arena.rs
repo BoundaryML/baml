@@ -312,7 +312,7 @@ impl Drop for VaReservation {
 
 /// Partitioned contiguous virtual memory layout for a `GenImmix` [`crate::Heap`].
 ///
-/// Layout: `[nursery_base .. old_base | old_base .. los_base | los_base .. end]`.
+/// Layout: `[nursery_base .. old_base | old_base .. large_object_base | large_object_base .. end]`.
 /// All boundaries are multiples of [`REGION_ALIGN`] (8 MiB).
 pub struct HeapVaLayout {
     pub va: VaReservation,
@@ -320,8 +320,8 @@ pub struct HeapVaLayout {
     pub nursery_end: usize,
     pub old_base: usize,
     pub old_end: usize,
-    pub los_base: usize,
-    pub los_end: usize,
+    pub large_object_base: usize,
+    pub large_object_end: usize,
 }
 
 impl HeapVaLayout {
@@ -331,7 +331,7 @@ impl HeapVaLayout {
     /// - Standard production heaps (`initial_size >= 1 MiB`): `16 GiB + 128 MiB`
     ///   (`128 MiB` Nursery + `12 GiB` Old-Gen + `4 GiB` LOS).
     pub fn new(initial_size: usize) -> Self {
-        let (nursery_va, old_va, los_va) = if initial_size < 1024 * 1024 {
+        let (nursery_va, old_va, large_object_va) = if initial_size < 1024 * 1024 {
             (16 * 1024 * 1024, 64 * 1024 * 1024, 48 * 1024 * 1024)
         } else {
             (
@@ -340,22 +340,22 @@ impl HeapVaLayout {
                 4usize * 1024 * 1024 * 1024,
             )
         };
-        let total = nursery_va + old_va + los_va;
+        let total = nursery_va + old_va + large_object_va;
         let va = VaReservation::reserve(total, HEAP_BASE_ALIGN);
         let nursery_base = va.base;
         let nursery_end = nursery_base + nursery_va;
         let old_base = nursery_end;
         let old_end = old_base + old_va;
-        let los_base = old_end;
-        let los_end = los_base + los_va;
+        let large_object_base = old_end;
+        let large_object_end = large_object_base + large_object_va;
         Self {
             va,
             nursery_base,
             nursery_end,
             old_base,
             old_end,
-            los_base,
-            los_end,
+            large_object_base,
+            large_object_end,
         }
     }
 
@@ -366,17 +366,17 @@ impl HeapVaLayout {
 
     #[inline]
     pub fn heap_end(&self) -> usize {
-        self.los_end
+        self.large_object_end
     }
 
     #[inline]
     pub fn total_len(&self) -> usize {
-        self.los_end - self.va.base
+        self.large_object_end - self.va.base
     }
 
     #[inline]
     pub fn contains(&self, addr: usize) -> bool {
-        addr >= self.va.base && addr < self.los_end
+        addr >= self.va.base && addr < self.large_object_end
     }
 
     #[inline]
@@ -390,7 +390,7 @@ impl HeapVaLayout {
     }
 
     #[inline]
-    pub fn in_los(&self, addr: usize) -> bool {
-        addr >= self.los_base && addr < self.los_end
+    pub fn in_large_object_space(&self, addr: usize) -> bool {
+        addr >= self.large_object_base && addr < self.large_object_end
     }
 }

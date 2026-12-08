@@ -28,12 +28,12 @@ use bex2_heap_types::{
     ClassObject, ClosureObject, EnumVariantObject, FutureObject, HostClosureObject,
     ImplRuleTableObject, InstanceObject, MapEntriesObject, MapIndexObject, MapObject, Object,
     ObjectHeader, ObjectHeaderFlags, ObjectLayout, PackageArena, RealizedFunctionObject,
-    RustInstanceData, RustInstanceObject, SmolStringObject, StringObject, StringSliceObject,
+    RustInstanceData, RustInstanceObject, SmallStringObject, StringObject, StringSliceObject,
     ThinArc, ThinPtr, TombstoneObject, TupleObject, TypeObject, Value, write_header,
 };
 
 #[cfg(feature = "gc_verifier")]
-use crate::los::LosSpace;
+use crate::large_object_space::LargeObjectSpace;
 use crate::{
     card_table::CARD_SIZE,
     heap::{Heap, is_noscan_layout},
@@ -134,7 +134,7 @@ const _: () = {
     assert!(!std::mem::needs_drop::<MapObject>());
     assert!(!std::mem::needs_drop::<MapEntriesObject>());
     assert!(!std::mem::needs_drop::<MapIndexObject>());
-    assert!(!std::mem::needs_drop::<SmolStringObject>());
+    assert!(!std::mem::needs_drop::<SmallStringObject>());
     assert!(!std::mem::needs_drop::<RealizedFunctionObject>());
     assert!(!std::mem::needs_drop::<ClosureObject>());
     assert!(!std::mem::needs_drop::<BoundMethodObject>());
@@ -247,7 +247,7 @@ unsafe fn extract_deferred_drop(obj: ThinPtr<Object>) -> Option<DeferredDrop> {
         | ObjectLayout::Map
         | ObjectLayout::MapEntries
         | ObjectLayout::MapIndex
-        | ObjectLayout::SmolString
+        | ObjectLayout::SmallString
         | ObjectLayout::RealizedFunction
         | ObjectLayout::Closure
         | ObjectLayout::BoundMethod
@@ -313,7 +313,7 @@ pub struct CollectOutcome {
     pub promoted_bytes: usize,
     pub old_live_bytes: usize,
     pub old_committed_bytes: usize,
-    pub los_live_bytes: usize,
+    pub large_object_live_bytes: usize,
     pub dirty_cards_scanned: usize,
     pub defrag_blocks_evacuated: usize,
     pub pause_ns: u64,
@@ -419,7 +419,7 @@ pub fn collect_stop_the_world_with_mode(
                 promoted_bytes: 0,
                 old_live_bytes: 0,
                 old_committed_bytes: 0,
-                los_live_bytes: 0,
+                large_object_live_bytes: 0,
                 dirty_cards_scanned: 0,
                 defrag_blocks_evacuated: 0,
                 pause_ns: 0,
@@ -445,7 +445,7 @@ pub fn collect_stop_the_world_with_mode(
                 outcome.live_bytes as f64 / 1_048_576.0,
                 outcome.old_live_bytes as f64 / 1_048_576.0,
                 outcome.old_committed_bytes as f64 / 1_048_576.0,
-                outcome.los_live_bytes as f64 / 1_048_576.0,
+                outcome.large_object_live_bytes as f64 / 1_048_576.0,
                 outcome.promoted_bytes as f64 / 1_048_576.0,
                 outcome.dirty_cards_scanned,
                 outcome.defrag_blocks_evacuated,
@@ -773,7 +773,7 @@ unsafe fn scan_object_slots(
             let ev = addr as *mut EnumVariantObject;
             on_slot(SlotRef::Word((&raw mut (*ev).owner).cast::<usize>()));
         },
-        ObjectLayout::SmolString
+        ObjectLayout::SmallString
         | ObjectLayout::String
         | ObjectLayout::StringSlice
         | ObjectLayout::Bytes
@@ -1058,7 +1058,7 @@ fn collect_minor_stw(
         promoted_bytes: 0,
         old_live_bytes: 0,
         old_committed_bytes: 0,
-        los_live_bytes: 0,
+        large_object_live_bytes: 0,
         dirty_cards_scanned: 0,
         defrag_blocks_evacuated: 0,
         pause_ns: 0,
@@ -1180,28 +1180,27 @@ fn collect_minor_stw(
         }
 
         // Scan dirty cards in live non-`noscan` LOS objects!
-        let los_ranges: Vec<(usize, usize)> = {
-            let los = heap.los.lock().unwrap();
+        let large_object_ranges: Vec<(usize, usize)> = {
+            let los = heap.large_object_space.lock().unwrap();
             los.objects
                 .values()
                 .filter(|e| !e.is_noscan)
                 .map(|e| (e.start, e.obj_size))
                 .collect()
         };
-        for (los_start, los_size) in los_ranges {
-            heap.cards
-                .for_each_dirty_card_in(stw, los_start, los_start + los_size, |card_start| {
+        for (large_object_start, large_object_size) in large_object_ranges {
+            heap.cards.for_each_dirty_card_in(
+                stw,
+                large_object_start,
+                large_object_start + large_object_size,
+                |card_start| {
                     dirty_cards_scanned += 1;
                     let card_end = card_start + CARD_SIZE;
                     heap.cards.clean_card(stw, card_start);
                     let mut still_has_young = false;
                     unsafe {
-                        scan_object_slots(
-                            los_start,
-                            card_start,
-                            card_end,
-                            true,
-                            |slot| match slot {
+                        scan_object_slots(large_object_start, card_start, card_end, true, |slot| {
+                            match slot {
                                 SlotRef::Word(w) => {
                                     if copier.forward_word(w) {
                                         still_has_young = true;
@@ -1212,13 +1211,14 @@ fn collect_minor_stw(
                                         still_has_young = true;
                                     }
                                 }
-                            },
-                        );
+                            }
+                        });
                     }
                     if still_has_young {
                         heap.cards.mark_card_dirty_stw(stw, card_start);
                     }
-                });
+                },
+            );
         }
     }
 
@@ -1290,7 +1290,7 @@ fn collect_minor_stw(
     {
         let mut young_drops = heap.young_droppables.lock().unwrap();
         let mut old_drops = heap.old_droppables.lock().unwrap();
-        let mut los_drops = heap.los_droppables.lock().unwrap();
+        let mut large_object_drops = heap.large_object_droppables.lock().unwrap();
         let mut surviving_young = Vec::new();
 
         let mut sweep_one = |old_ptr: ThinPtr<Object>| {
@@ -1307,9 +1307,9 @@ fn collect_minor_stw(
                 } else if let Some(deferred) = unsafe { extract_deferred_drop(old_ptr) } {
                     deferred_drops.push(deferred);
                 }
-            } else if heap.in_los(addr) {
+            } else if heap.in_large_object_space(addr) {
                 account_live_droppable(old_ptr, &mut promoted_ext_bytes, &mut promoted_owned);
-                los_drops.push(old_ptr);
+                large_object_drops.push(old_ptr);
             } else if heap.in_old(addr) {
                 account_live_droppable(old_ptr, &mut promoted_ext_bytes, &mut promoted_owned);
                 old_drops.push(old_ptr);
@@ -1366,7 +1366,7 @@ fn collect_minor_stw(
     }
 
     // 7. Publish flipped Nursery (`to_slot`) & telemetry.
-    let (old_live, old_committed, los_live) = {
+    let (old_live, old_committed, large_object_live) = {
         let spaces = heap.spaces_mut(stw);
         spaces.active_slot = to_slot;
         spaces.nursery_size = to_size;
@@ -1374,17 +1374,17 @@ fn collect_minor_stw(
         let old_live =
             spaces.immix.live_bytes_after_major + spaces.immix.bytes_promoted_since_major;
         let old_committed = spaces.immix.committed_bytes();
-        let los_live = heap.los.lock().unwrap().total_live_bytes();
-        (old_live, old_committed, los_live)
+        let large_object_live = heap.large_object_space.lock().unwrap().total_live_bytes();
+        (old_live, old_committed, large_object_live)
     };
 
     heap.publish_space_after_gc(stw, to_start, to_size, to_start + young_live, false);
 
-    outcome.live_bytes = young_live + old_live + los_live;
+    outcome.live_bytes = young_live + old_live + large_object_live;
     outcome.promoted_bytes = promoted_bytes;
     outcome.old_live_bytes = old_live;
     outcome.old_committed_bytes = old_committed;
-    outcome.los_live_bytes = los_live;
+    outcome.large_object_live_bytes = large_object_live;
     outcome.dirty_cards_scanned = dirty_cards_scanned;
     outcome
 }
@@ -1462,8 +1462,8 @@ impl MajorMarker<'_> {
             return addr;
         }
 
-        if self.heap.in_los(addr) {
-            let mut los = self.heap.los.lock().unwrap();
+        if self.heap.in_large_object_space(addr) {
+            let mut los = self.heap.large_object_space.lock().unwrap();
             if let Some(is_noscan) = los.mark_object(self.stw, addr)
                 && !is_noscan
             {
@@ -1633,7 +1633,7 @@ fn collect_major_stw(
         }
         (from_slot, to_slot, from_start, from_end, to_start, to_size)
     };
-    heap.los.lock().unwrap().clear_marks(stw);
+    heap.large_object_space.lock().unwrap().clear_marks(stw);
 
     // 2. Mark all reachable objects (promoting any Nursery survivors straight to Old-Gen Immix!).
     let mut marker = MajorMarker {
@@ -1661,8 +1661,8 @@ fn collect_major_stw(
                 let spaces = unsafe { &*heap.spaces.get() };
                 let idx = spaces.immix.block_index(addr);
                 spaces.immix.block(idx).is_marked(addr).then_some(addr)
-            } else if heap.in_los(addr) {
-                let los = heap.los.lock().unwrap();
+            } else if heap.in_large_object_space(addr) {
+                let los = heap.large_object_space.lock().unwrap();
                 los.objects.get(&addr).filter(|e| e.marked).map(|_| addr)
             } else {
                 Some(addr)
@@ -1721,9 +1721,9 @@ fn collect_major_stw(
     {
         let mut young_drops = heap.young_droppables.lock().unwrap();
         let mut old_drops = heap.old_droppables.lock().unwrap();
-        let mut los_drops = heap.los_droppables.lock().unwrap();
+        let mut large_object_drops = heap.large_object_droppables.lock().unwrap();
         let mut surviving_old = Vec::new();
-        let mut surviving_los = Vec::new();
+        let mut surviving_large_objects = Vec::new();
 
         let mut process = |ptr: ThinPtr<Object>| {
             let addr = ptr.addr().as_ptr() as usize;
@@ -1743,15 +1743,15 @@ fn collect_major_stw(
                 } else if let Some(deferred) = unsafe { extract_deferred_drop(ptr) } {
                     deferred_drops.push(deferred);
                 }
-            } else if heap.in_los(addr) {
+            } else if heap.in_large_object_space(addr) {
                 let is_marked = {
-                    let los = heap.los.lock().unwrap();
+                    let los = heap.large_object_space.lock().unwrap();
                     los.objects.get(&addr).map(|entry| entry.marked)
                 };
                 match is_marked {
                     Some(true) => {
                         account_live_droppable(ptr, &mut live_ext_bytes, &mut live_owned);
-                        surviving_los.push(ptr);
+                        surviving_large_objects.push(ptr);
                     }
                     Some(false) => {
                         if let Some(deferred) = unsafe { extract_deferred_drop(ptr) } {
@@ -1779,12 +1779,12 @@ fn collect_major_stw(
         for p in old_drops.drain(..) {
             process(p);
         }
-        for p in los_drops.drain(..) {
+        for p in large_object_drops.drain(..) {
             process(p);
         }
 
         *old_drops = surviving_old;
-        *los_drops = surviving_los;
+        *large_object_drops = surviving_large_objects;
     }
 
     heap.owned_live_after_gc
@@ -1895,17 +1895,17 @@ fn collect_major_stw(
                 }
             }
         }
-        let live_los: Vec<usize> = {
-            let los = heap.los.lock().unwrap();
+        let live_large_objects: Vec<usize> = {
+            let los = heap.large_object_space.lock().unwrap();
             los.objects
                 .values()
                 .filter(|e| e.marked && !e.is_noscan)
                 .map(|e| e.start)
                 .collect()
         };
-        for los_addr in live_los {
+        for large_object_addr in live_large_objects {
             unsafe {
-                scan_object_slots(los_addr, 0, usize::MAX, false, |slot| match slot {
+                scan_object_slots(large_object_addr, 0, usize::MAX, false, |slot| match slot {
                     SlotRef::Word(w) => fixup.fixup_word(w),
                     SlotRef::Value(v) => fixup.fixup_value(v),
                 });
@@ -1965,8 +1965,8 @@ fn collect_major_stw(
         (total_old_live, committed)
     };
 
-    let (_freed_los, los_live_bytes) = {
-        let mut los = heap.los.lock().unwrap();
+    let (_freed_large_objects, large_object_live_bytes) = {
+        let mut los = heap.large_object_space.lock().unwrap();
         let res = los.sweep_unmarked(stw, &heap.va, &heap.cards);
         // Clean cards of all surviving LOS objects (zero Nursery pointers exist!).
         for entry in los.objects.values() {
@@ -1975,7 +1975,8 @@ fn collect_major_stw(
         }
         res
     };
-    heap.los_bytes_since_major.store(0, Ordering::Relaxed);
+    heap.large_object_bytes_since_major
+        .store(0, Ordering::Relaxed);
 
     // 8. Immediately retire & poison `from_slot` and queue extracted drops + STW-deferred
     // CoW `BytesObject` backing arcs for post-STW `in_native`.
@@ -1999,8 +2000,8 @@ fn collect_major_stw(
         spaces.active_slot = to_slot;
         spaces.nursery_size = to_size;
         spaces.age_mark = to_start;
-        let total_old_los = old_live_bytes + los_live_bytes;
-        spaces.major_gc_trigger = (total_old_los / 2).max(spaces.min_major_trigger);
+        let total_old_and_large_objects = old_live_bytes + large_object_live_bytes;
+        spaces.major_gc_trigger = (total_old_and_large_objects / 2).max(spaces.min_major_trigger);
         heap.major_gc_trigger
             .store(spaces.major_gc_trigger, Ordering::Release);
     }
@@ -2010,11 +2011,11 @@ fn collect_major_stw(
     verify_immix_bitmaps_after_major(heap, stw);
 
     outcome.is_major = true;
-    outcome.live_bytes = old_live_bytes + los_live_bytes;
+    outcome.live_bytes = old_live_bytes + large_object_live_bytes;
     outcome.promoted_bytes += promoted_bytes;
     outcome.old_live_bytes = old_live_bytes;
     outcome.old_committed_bytes = old_committed_bytes;
-    outcome.los_live_bytes = los_live_bytes;
+    outcome.large_object_live_bytes = large_object_live_bytes;
     outcome.defrag_blocks_evacuated += defrag_blocks_evacuated;
     outcome
 }
@@ -2064,12 +2065,15 @@ fn verify_card_table_before_minor(heap: &Heap, _stw: &StwGuard<'_>) {
         });
     }
 
-    let los = heap.los.lock().unwrap();
-    verify_los_cards(&los, check_slot);
+    let los = heap.large_object_space.lock().unwrap();
+    verify_large_object_cards(&los, check_slot);
 }
 
 #[cfg(feature = "gc_verifier")]
-fn verify_los_cards(los: &LosSpace, mut check_slot: impl FnMut(usize, usize, usize)) {
+fn verify_large_object_cards(
+    los: &LargeObjectSpace,
+    mut check_slot: impl FnMut(usize, usize, usize),
+) {
     for entry in los.objects.values() {
         if entry.is_noscan {
             continue;
