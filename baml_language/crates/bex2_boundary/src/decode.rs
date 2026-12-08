@@ -446,8 +446,10 @@ struct Decoder<'a, 'c> {
 /// Up to [`TypeCache::SLOTS`] type objects, each rooted through its slot.
 struct TypeCache {
     keys: Vec<Ty>,
-    /// Heap memory, so a slot's address stays put when the decoder moves.
-    slots: Box<[Value; TypeCache::SLOTS]>,
+    /// Heap memory, so a slot's address stays put when the decoder moves;
+    /// made on the first type object cached, so a call that makes none
+    /// pays nothing.
+    slots: Option<Box<[Value; TypeCache::SLOTS]>>,
     /// The worker's external-root mark before the first slot was rooted.
     mark: Option<usize>,
 }
@@ -458,7 +460,7 @@ impl TypeCache {
     fn new() -> Self {
         Self {
             keys: Vec::new(),
-            slots: Box::new([Value::NULL; Self::SLOTS]),
+            slots: None,
             mark: None,
         }
     }
@@ -1649,8 +1651,11 @@ impl<'a, 'c> Decoder<'a, 'c> {
     /// type object is immutable, so values of one type can share it). The
     /// caller roots the value as before; the cache keeps its own root.
     fn type_object(&mut self, ty: &Ty) -> Option<Value> {
-        if let Some(i) = self.types.keys.iter().position(|k| k == ty) {
-            return Some(self.types.slots[i]);
+        if let (Some(i), Some(slots)) = (
+            self.types.keys.iter().position(|k| k == ty),
+            self.types.slots.as_ref(),
+        ) {
+            return Some(slots[i]);
         }
         let realized = self.program.realized(ty)?;
         if matches!(realized, RealizedTy::Unknown) {
@@ -1661,8 +1666,12 @@ impl<'a, 'c> Decoder<'a, 'c> {
         let v = unsafe { Value::object(TAG_OBJ_TYPE, ptr.cast::<Object>()) };
         let i = self.types.keys.len();
         if i < TypeCache::SLOTS {
-            self.types.slots[i] = v;
-            let slot: *mut Value = &raw mut self.types.slots[i];
+            let slots = self
+                .types
+                .slots
+                .get_or_insert_with(|| Box::new([Value::NULL; TypeCache::SLOTS]));
+            slots[i] = v;
+            let slot: *mut Value = &raw mut slots[i];
             let w = self.cx.worker();
             self.types
                 .mark
