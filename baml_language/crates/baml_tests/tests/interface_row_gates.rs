@@ -15,7 +15,7 @@ const GATED: [&str; 4] = [
 ];
 
 /// Paths under `crates/` allowed to name a gated symbol, and why.
-const ALLOWED: [(&str, &str); 6] = [
+const ALLOWED: [(&str, &str); 7] = [
     (
         "baml_compiler2_hir_ty/src/",
         "the owner: rows become extern locs and layout queries here",
@@ -30,6 +30,10 @@ const ALLOWED: [(&str, &str); 6] = [
     (
         "baml_db/src/check.rs",
         "coherence replay over mounted rows, recorded for the coherence epic",
+    ),
+    (
+        "baml_sdkpool/src/",
+        "reads a program's .bmeta rows to build the SDK symbol pool from the BCU files alone",
     ),
 ];
 

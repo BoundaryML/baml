@@ -131,6 +131,37 @@ where
     write_generated_output(output_directory, files).map(|_| ())
 }
 
+/// The symbol pool of `root`'s program, as `baml generate` builds it: from
+/// the program's BCU files (`baml_cli::sdk_pool::symbol_pool` is the same
+/// adapter; this crate does not depend on `baml_cli`).
+pub fn symbol_pool(db: &ProjectDatabase, root: baml_db::SourceRoot) -> SymbolPool {
+    let packages = baml_db::lower_program_packages(db, root)
+        .unwrap_or_else(|error| panic!("cannot lower the program to BCU files: {error}"));
+    let index_of = |target| packages.iter().position(|package| package.root == target);
+    let inputs: Vec<baml_sdkpool::PoolPackage<'_>> = packages
+        .iter()
+        .map(|package| baml_sdkpool::PoolPackage {
+            meta: package.meta,
+            module: &package.module,
+            language: match package.kind {
+                baml_mir_linker::PackageKind::Language(language) => Some(language),
+                baml_mir_linker::PackageKind::Ordinary => None,
+            },
+            edges: package
+                .edges
+                .iter()
+                .filter_map(|(name, target)| Some((name.clone(), index_of(*target)?)))
+                .collect(),
+            source_dir: (package.root.kind(db) != baml_db::SourceRootKind::Stdlib)
+                .then(|| package.root.path(db).clone()),
+            label: package.display_name.clone(),
+        })
+        .collect();
+    let root_index = index_of(root).expect("the root package is in its own program");
+    baml_sdkpool::pool_from_bcu(&inputs, root_index)
+        .unwrap_or_else(|error| panic!("cannot read the program's BCU files: {error}"))
+}
+
 /// A user BAML source file as it should appear in the emitter's
 /// inlined-baml output. `rel_path` is relative to the fixture's
 /// `baml_src/` root.
@@ -188,7 +219,7 @@ pub fn load_fixture(fixtures_root: &Path, fixture: &str) -> LoadedFixture {
         );
     }
 
-    let pool = baml_ide::build_symbol_pool(&db, root);
+    let pool = symbol_pool(&db, root);
     let program = db
         .get_bytecode(root)
         .unwrap_or_else(|e| panic!("fixture `{fixture}`: bytecode compilation failed: {e:?}"));
