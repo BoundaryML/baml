@@ -321,3 +321,33 @@ function read_log(log: string[]) -> string[] { log }
     cleaned.sort();
     assert_eq!(cleaned, ["core", "lib"]);
 }
+
+/// A builtin whose call sites are lowered in place (the spawn terminal)
+/// owns no function object, so no host can call it by name: the engine has
+/// nothing to resolve. A stdlib function with a body resolves.
+#[tokio::test]
+async fn a_builtin_lowered_at_its_call_site_has_no_host_entry() {
+    let mut db = ProjectDatabase::new();
+    let root = db.workspace(std::path::Path::new("/viewpoint/call_site_builtins"));
+    let program = CheckedWorld::collect(&db, root)
+        .expect("the world checks")
+        .compile(OptLevel::Zero)
+        .expect("an empty root compiles");
+    let engine = engine(program);
+    for name in ["baml.spawn.__spawn"] {
+        assert!(
+            matches!(
+                call(&engine, name).await,
+                Err(EngineError::FunctionNotFound { .. })
+            ),
+            "{name} must have no host entry"
+        );
+    }
+    assert!(
+        !matches!(
+            call(&engine, "baml.future.race").await,
+            Err(EngineError::FunctionNotFound { .. })
+        ),
+        "a stdlib function with a body resolves"
+    );
+}
