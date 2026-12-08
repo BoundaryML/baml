@@ -1016,20 +1016,6 @@ impl MatchScrutinee {
     }
 }
 
-/// Flatten a `RuntimeTy` union into its leaf members (recursively), pushing each
-/// non-union leaf into `out`. A recursive alias is kept as a single `TypeAlias`
-/// leaf — it is not expanded — matching `ResolvedAliases::convert`.
-fn flatten_runtime_union(ty: &RuntimeTy, out: &mut Vec<RuntimeTy>) {
-    match ty {
-        RuntimeTy::Union(members) => {
-            for m in members {
-                flatten_runtime_union(m, out);
-            }
-        }
-        other => out.push(other.clone()),
-    }
-}
-
 /// A scrutinee member is *opaque* for a coarse-tag soundness proof when it could
 /// dynamically resolve to a container or class instantiation its static type
 /// does not reveal — a type alias (`json` keeps its `json[]`/`map` arms hidden
@@ -1128,8 +1114,7 @@ fn parametric_arm_tag_sufficient(arm: &RuntimeTy, scrutinee: &RuntimeTy) -> bool
         return false;
     };
     let arm_id = ty_ctor_identity(arm.as_ty());
-    let mut members = Vec::new();
-    flatten_runtime_union(scrutinee, &mut members);
+    let members = scrutinee.union_members();
     members.iter().all(|m| match tag_conflated_shape(m) {
         // Same shape: sound only for the arm's exact instantiation.
         Some(shape) if shape == arm_shape => ty_ctor_identity(m.as_ty()) == arm_id,
@@ -1180,8 +1165,7 @@ fn switch_member_tag_sufficient(member: &RuntimeTy, scrutinee: Option<&RuntimeTy
             let Some(scrutinee) = scrutinee else {
                 return false;
             };
-            let mut flat = Vec::new();
-            flatten_runtime_union(scrutinee, &mut flat);
+            let flat = scrutinee.union_members();
             flat.iter().all(|m| match enum_type_name(m) {
                 // Another enum type shares this arm's `ENUM` tag → collision.
                 Some(m_name) => m_name == name,
@@ -1204,8 +1188,7 @@ fn switch_member_tag_sufficient(member: &RuntimeTy, scrutinee: Option<&RuntimeTy
                 return false;
             };
             let member_id = ty_ctor_identity(member.as_ty());
-            let mut flat = Vec::new();
-            flatten_runtime_union(scrutinee, &mut flat);
+            let flat = scrutinee.union_members();
             flat.iter().all(|m| match m {
                 RuntimeTy::Class(m_name, _) if m_name == name => {
                     ty_ctor_identity(m.as_ty()) == member_id
@@ -17086,8 +17069,7 @@ impl LoweringContext<'_, '_> {
         scrutinee_static_ty: Option<&RuntimeTy>,
     ) -> Option<Vec<SwitchKey>> {
         let tags = self.ty_to_type_tags(ty)?;
-        let mut members = Vec::new();
-        flatten_runtime_union(ty, &mut members);
+        let members = ty.union_members();
         members
             .iter()
             .all(|m| switch_member_tag_sufficient(m, scrutinee_static_ty))
