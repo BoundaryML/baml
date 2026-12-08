@@ -1,4 +1,4 @@
-//! Phase 1 track A: the type model, the exports and `describe`, end to end.
+//! The type model, the exports and `describe`, end to end.
 //!
 //! Each test packs a fixture with `baml pack --native --shared`, loads the
 //! library, and reads `baml_lib_describe` and the interface digest. Several
@@ -9,10 +9,11 @@
 //! Fixtures:
 //! - `types_kinds/`: every kind `describe` writes, methods (one class in a
 //!   namespace), generics, an LLM function (left out);
-//! - `types_native_sdk/`: the sources the old library was packed from on
-//!   5 December, with `old_describe.json`, that library's `describe` (and
-//!   its digest under `_digest`). The new `describe` must equal it except
-//!   for the differences listed in [`OLD_DIFFERENCES`].
+//! - `types_native_sdk/`: a program, with `old_describe.json`, the
+//!   `describe` the previous native library gave for it (the form today's
+//!   SDK runtimes were written against), and its digest under `_digest`.
+//!   This library's `describe` must equal it except for the differences
+//!   listed in [`OLD_DIFFERENCES`].
 #![cfg(unix)]
 #![allow(
     clippy::unwrap_used,
@@ -497,7 +498,7 @@ fn other_packages_as_call_targets() {
         // The root package keeps its ids: it comes first.
         assert_eq!(func(d, "Scalars")["id"], 0);
         // A standard-library method runs: `Duration.from_seconds(2).to_seconds()`
-        // needs a handle (track C); `CancelToken.new()` returns one too, so
+        // needs a handle; `CancelToken.new()` returns one too, so
         // only check that the call is accepted and returns.
         let (rc, r, _) = call(new["id"].as_u64().unwrap(), &[]);
         assert_eq!(rc, OK);
@@ -625,7 +626,7 @@ fn interface_digest() {
 /// - `counts` iterates a list: the old library counted the `for` loop's
 ///   iterator calls as waiting, this one follows them to the standard
 ///   library's own iterator (sharpened);
-/// - `default_digest`: the linked program on this base keeps no default
+/// - `default_digest`: the linked program keeps no default
 ///   expression, so the digest of a default cannot be computed at pack
 ///   time. Only the interface digest reads it.
 const OLD_DIFFERENCES: &[&str] = &[

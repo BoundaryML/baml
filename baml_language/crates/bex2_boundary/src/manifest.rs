@@ -4,9 +4,8 @@
 //! `baml_boundary_manifest` (UTF-8 JSON bytes) and
 //! `baml_boundary_manifest_len` (`usize`).
 //!
-//! **Seam.** Track A owns the content (what goes in, how `baml_cli`
-//! computes it); track B owns how `baml_cli` links it. The format is
-//! private to one build: the library and the manifest always come from the
+//! `baml_cli` computes the content (`boundary_manifest.rs`) and links it
+//! (`native_shared.rs`). The format is private to one build: the library and the manifest always come from the
 //! same `baml pack` run.
 //!
 //! ```json

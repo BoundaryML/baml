@@ -2,14 +2,12 @@
 //! queue and its wake pipe, sync slots, host-call routing, kept results,
 //! shutdown.
 //!
-//! **Seam.** Track B owns this file and `abi.rs` (the outer half). It calls
-//! the inner half only through `decode::decode_arguments`,
+//! It calls the inner half only through `decode::decode_arguments`,
 //! `encode::{Encoder, classify_thrown}`, `handles::HandleTable` (pins),
 //! `scan` (tokens of bytes nobody decodes), `program::Program`, `describe`,
 //! `hostfn` and the runtime only through `engine`.
 //!
-//! Ported from the old `library.rs` (2d7a79548e) onto the new engine. The
-//! rules it keeps (README "Results", `baml_lib.h`):
+//! The rules it keeps (README "Results", `baml_lib.h`):
 //!
 //! - **The status says what ended the call.** A call whose code ran to its
 //!   end reports its value, whatever cancel or deadline fired meanwhile
@@ -146,8 +144,8 @@ pub const EVENT_FINISHED: u32 = 1;
 pub const EVENT_HOST_CALL: u32 = 2;
 /// The library let go of a host function (`host_fn`).
 pub const EVENT_HOST_FN_DROPPED: u32 = 3;
-/// A task a call started ended with an error nobody awaited (phase 2:
-/// the runtime has no hook for it yet, so it is never posted).
+/// A task a call started ended with an error nobody awaited (the runtime
+/// has no hook for it yet, so it is never posted).
 pub const EVENT_UNHANDLED: u32 = 4;
 /// The library let go of a host value (`host_fn` = its token).
 pub const EVENT_HOST_VALUE_DROPPED: u32 = 5;
@@ -298,7 +296,7 @@ impl EventSink {
     }
 }
 
-/// Drop notices of host values and host functions (`hostvalue`, phase 2)
+/// Drop notices of host values and host functions (`hostvalue`)
 /// become events of the call that brought them in.
 impl DropSink for EventSink {
     fn host_value_dropped(&self, call: u64, token: u64) {
@@ -1308,8 +1306,8 @@ impl Library {
         Ok((u64::from(derived), json))
     }
 
-    /// Ends call `call` as refused with `why` (phase 2: a host reply the
-    /// library cannot accept), on the path a cancel takes: its tasks are
+    /// Ends call `call` as refused with `why` (a host reply the library
+    /// cannot accept), on the path a cancel takes: its tasks are
     /// cancelled where they wait, and the call ends with the refusal however
     /// its code goes on. False when the call is unknown or already finished.
     /// Checks type argument `i` (`name`, `ty`) of an instantiation against

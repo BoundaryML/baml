@@ -1,14 +1,17 @@
 //! Host functions called from BAML.
 //!
-//! **Owned by phase 2** (track C's worker). The library calls
+//! The library calls
 //! [`HostRegistry::install`] / `uninstall`, implements [`HostSink`] and
 //! answers [`ReplySlot`]s; the decoder calls [`new_host_closure`].
 //!
-//! A host function passed as an argument becomes a BAML closure made by
-//! `bex2_scheduler::alloc_rust_task_closure`: its body is [`host_fn_entry`]
-//! (Rust, behind the runtime's migration-safe closure trampoline, which
-//! pushes a sentinel anchor and reloads the pinned worker register). Its
-//! captures are the host function id, the declared signature's index, the
+//! A host function passed as an argument becomes a BAML closure laid out
+//! as `bex2_scheduler::alloc_rust_task_closure` lays one out, but entered
+//! through the library's own `host_closure_trampoline` (aarch64 and x86-64
+//! System V): like the runtime's closure trampoline it pushes a sentinel
+//! anchor segment and reloads the pinned worker register, and it also
+//! records the compiled caller's frame in the enclosing segment, so a
+//! collection while the host function waits walks that frame correctly.
+//! Its body is [`host_fn_entry`]. Its captures are the host function id, the declared signature's index, the
 //! creating call's id, and a drop notice (a Rust-backed object whose payload
 //! posts `HOST_FN_DROPPED` when the collector frees the closure, see
 //! `hostvalue::HostFnNotice`). Compiled code calls it like any closure.
@@ -43,7 +46,7 @@
 //!
 //! The call a host call names is the call running the code: the call whose
 //! task, or a task it spawned, calls the host function, whichever call
-//! created the closure. This base has no per-task call tag, so the library
+//! created the closure. The runtime has no per-task call tag, so the library
 //! keeps one: the decoder tags a call's task when it reads its arguments
 //! ([`tag_running_call`]), and the scheduler's spawn hook gives every child
 //! its parent's tag. A task with no tag (none can call a host function
@@ -824,7 +827,7 @@ fn call_host(cx: &mut Cx, all: &[Value], out: *mut Value) -> *mut OSWorker {
         );
     }
     let r = decode_reply(&inputs, cx, &fn_ty, answer.status, &answer.bytes).map_err(|e| {
-        // What was refused, in the old library's words.
+        // What was refused, in the words hosts already match on.
         match answer.status {
             REPLY_RETURNED => format!("the host's result does not fit the declared type: {e}"),
             REPLY_THREW => {

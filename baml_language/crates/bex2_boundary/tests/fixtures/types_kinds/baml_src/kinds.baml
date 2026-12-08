@@ -1,4 +1,4 @@
-// Every kind `describe` writes (phase 1 track A, tests/types_e2e.rs).
+// Every kind `describe` writes (tests/types_e2e.rs).
 
 /// A person.
 class Person {

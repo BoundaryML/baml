@@ -1,9 +1,8 @@
-//! The outer half end to end (phase 1, track B): lifecycle, statuses,
+//! The outer half end to end: lifecycle, statuses,
 //! deadlines, cancel, admission, `take`, events and the wake descriptor,
 //! the sync slot and replies, shutdown and restart, stats, `pack --shared`
-//! (exported symbols, a program with its own Rust crate). Ported from the
-//! old `pack_shared_e2e.rs` (2d7a79548e); only scalars, strings and classes
-//! cross, which the skeleton codec carries.
+//! (exported symbols, a program with its own Rust crate). Only scalars,
+//! strings and classes cross; the codec has tests of its own.
 //!
 //! Each test packs the fixture it needs from `tests/fixtures` with
 //! `baml pack --native --shared` and loads it with `dlopen`; several
@@ -11,9 +10,9 @@
 //! prebuilt pieces as the other e2e tests (`tests/run-skeleton.sh`):
 //! `BAML_CLI`, `BAML_BOUNDARY_LIB`, `BAML_NATIVE_STD_LIB_DIR`.
 //!
-//! Tests whose functions wait (sleep, await, spawn, host calls) run on
-//! aarch64 only: elsewhere the runtime cannot switch tasks, every call runs
-//! on the calling thread, and a function that may wait is refused.
+//! Tests whose functions wait (sleep, await, spawn, host calls) run where
+//! the runtime switches tasks (aarch64, x86-64 System V): elsewhere every
+//! call runs on the calling thread, and a function that may wait is refused.
 #![cfg(unix)]
 #![cfg_attr(
     not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))),
@@ -835,7 +834,7 @@ fn lifecycle_shutdown_then_init_again() {
 }
 
 /// `baml_lib_config`: fields beyond `size` are not read; `max_calls` 0 is
-/// the default; stats carry every counter of the old library.
+/// the default; stats carry every counter hosts read.
 #[test]
 fn config_size_and_stats() {
     let path = pack("lib_config", "library_other.baml");
@@ -1416,7 +1415,7 @@ fn two_libraries_and_the_wake_descriptor() {
 }
 
 // ============================================================================
-// Async calls, cancel, many calls (aarch64: task switching)
+// Async calls, cancel, many calls (they need task switching)
 // ============================================================================
 
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]

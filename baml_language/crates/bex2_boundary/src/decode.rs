@@ -1,9 +1,9 @@
 //! Bytes → BAML values (host to library).
 //!
-//! **Seam.** Track C owns this file. The library calls only
+//! The library calls only
 //! [`decode_arguments`], [`decode_callable_arguments`] and [`decode_reply`].
 //!
-//! Two steps, as the old library (2d7a79548e) did:
+//! Two steps:
 //!
 //! 1. **Read** the bytes into a [`Dyn`] tree against the declared [`Ty`]: no
 //!    heap allocation (strings and bytes borrow the input; handles are
@@ -240,8 +240,9 @@ pub fn decode_reply(
 // it reaches depth `DEEP_DEPTH`. Nothing parks while it runs, so the task
 // cannot move to another thread meanwhile; the collector walks compiled
 // frames through their anchors, never the Rust frames, so the stack the Rust
-// code runs on does not matter to it. Only aarch64 runs code on task stacks:
-// elsewhere every call runs inline on a 4 MiB guest stack.
+// code runs on does not matter to it. Only targets that switch tasks run
+// code on task stacks: elsewhere every call runs inline on a 4 MiB guest
+// stack.
 
 /// Inputs longer than this decode (and scan) on the deep stack.
 const DEEP_INPUT: usize = 64;

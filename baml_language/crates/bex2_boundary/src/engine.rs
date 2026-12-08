@@ -2,8 +2,7 @@
 //! runtime's workers, or inline on the calling thread), cancel a call, let a
 //! host function wait for its reply, stop.
 //!
-//! **Seam (frozen for phase 1).** Track B owns this file. The rest of the
-//! library talks to the runtime only through [`Engine`], [`CallBody`],
+//! The rest of the library talks to the runtime only through [`Engine`], [`CallBody`],
 //! [`Outcome`], [`Cx`], [`CallCtl`] and [`ReplyWaker`]. It uses public API of
 //! `bex2_abi` / `bex2_scheduler` only, and changes nothing inside them:
 //!
@@ -25,17 +24,20 @@
 //!   Functions that may wait go through the pump and the host thread blocks.
 //! - **Host functions** wait with `task_io_wait`; the reply thread wakes the
 //!   task with [`ReplyWaker::wake`].
-//! - **Cancel and deadlines** fire the call task's own cancel token (each
-//!   spawned task has one, linked to the pump's); [`CallCtl`] records the
-//!   first cause. Cancellation acts only where code parks: a call that
-//!   computes past it runs to its end.
+//! - **Cancel and deadlines** cancel the call task's cancel node
+//!   (`CancelNode::cancel_subtree` with the generation the task had when the
+//!   call started, so a finished task is left alone), which reaches every
+//!   task the call spawned too; cancel tokens the host passes with the call
+//!   are attached to the same node. [`CallCtl`] records the first cause.
+//!   Cancellation acts only where code parks: a call that computes past it
+//!   runs to its end.
 //! - A **Rust panic** in our own code inside a call body (decoding, encoding,
 //!   delivery) is caught in [`run_call`] and ends that one call as a refusal;
 //!   it never unwinds into the scheduler.
 //!
-//! Task switching is aarch64-only in this base: on other targets there is no
-//! pump, every call runs inline on the calling thread, and the library
-//! refuses a function that may wait before it gets here.
+//! Task switching exists on aarch64 and x86-64 System V. On other targets
+//! there is no pump: every call runs inline on the calling thread, and the
+//! library refuses a function that may wait before it gets here.
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -157,7 +159,7 @@ pub const CAUSE_NONE: u32 = 0;
 pub const CAUSE_CANCELLED: u32 = 1;
 /// The call's deadline passed.
 pub const CAUSE_TIMED_OUT: u32 = 2;
-/// The library refused a host function's reply (phase 2, `hostfn`): the call
+/// The library refused a host function's reply (`hostfn`): the call
 /// ends with the refusal however its code went on.
 pub const CAUSE_REFUSED: u32 = 3;
 
@@ -696,7 +698,7 @@ fn main_thread(
     };
     // Where calls cannot switch tasks, init runs on this thread's own stack:
     // give it a limit, so a too-deep initializer fails with StackOverflow
-    // instead of crashing the process (on aarch64 it runs as a task).
+    // instead of crashing the process (where tasks switch, it runs as a task).
     if !Engine::can_wait() {
         /// Below the first frame of the thread: the part of its stack above
         /// this frame, and the guard page, are well within this.

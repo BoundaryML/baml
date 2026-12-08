@@ -1,8 +1,7 @@
 //! The type model: every fact about the program's functions and types that
 //! the rest of the library reads, built once at `baml_lib_init`.
 //!
-//! **Seam (frozen for phase 1, plus seam change 1).** Track A owns this file
-//! and `describe.rs`; the decoder, the encoder, the library and the host
+//! The decoder, the encoder, the library and the host
 //! functions read types only through [`Program`], [`Function`], [`TypeDef`]
 //! and [`Ty`]. Nobody outside this file looks at `TypeObject`, `RealizedTy`,
 //! `TyTemplate` or the export table.
@@ -97,7 +96,7 @@ pub enum Ty {
     Erased,
     /// `reflect.Type`: refused in both directions.
     Type,
-    /// Seam change 1. The i-th type parameter of the enclosing generic
+    /// The i-th type parameter of the enclosing generic
     /// declaration:
     /// - in a function's signature, slot `i` of the function's frame, as
     ///   listed by [`Function::type_param_names`]. For a method of a generic
@@ -108,7 +107,7 @@ pub enum Ty {
     ///
     /// With no enclosing instantiation the codec treats it as [`Ty::Erased`].
     TypeParam(u32),
-    /// Seam change 1. An instantiated generic class: the class (whose
+    /// An instantiated generic class: the class (whose
     /// `TypeDef` has `type_params > 0`) and its type arguments, as many as
     /// the class has parameters ([`Ty::Erased`] where one is not known).
     Generic(TypeId, Vec<Ty>),
@@ -190,7 +189,7 @@ pub struct Param {
     pub ty: Ty,
     pub has_default: bool,
     /// Digest of the default expression (`default_digest` in `describe`).
-    /// `None` on this base: the linked program keeps no default expression.
+    /// `None` today: the linked program keeps no default expression.
     pub default_digest: Option<u64>,
 }
 
