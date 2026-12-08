@@ -1314,18 +1314,60 @@ fn lit_of(lit: &Literal) -> Lit {
 }
 
 /// The flat form of a union (README, "Unions and optionals").
+///
+/// A recursive alias whose body is a union (`json`, `type T = int | T[]`)
+/// is one member only while it stands alone. Next to null or another member
+/// its members join the flat list, as `describe` (which writes an alias as
+/// its body) needs: `json?` is `json`, and `DeepTree?` is an optional of
+/// `DeepTree`'s members, not an optional of an optional or of a union. When
+/// that list is exactly the alias's body (`json?`), the alias itself stays,
+/// with its name and its checks.
 pub fn flatten(members: Vec<Ty>) -> Ty {
-    fn collect(t: Ty, out: &mut Vec<Ty>, nullable: &mut bool) {
+    fn union_alias(t: &Ty) -> bool {
+        matches!(t, Ty::Alias(_, body) if matches!(**body, Ty::Union(_) | Ty::Optional(_)))
+    }
+    fn flat_members(t: &Ty) -> &[Ty] {
+        match t {
+            Ty::Optional(inner) => match &**inner {
+                Ty::Union(ms) => ms,
+                other => std::slice::from_ref(other),
+            },
+            Ty::Union(ms) => ms,
+            _ => &[],
+        }
+    }
+    let joined = flatten_with(members.clone(), false);
+    let Some(alias) = flat_members(&joined)
+        .iter()
+        .find(|t| union_alias(t))
+        .cloned()
+    else {
+        return joined;
+    };
+    let spliced = flatten_with(members, true);
+    match alias {
+        Ty::Alias(_, ref body) if **body == spliced => alias,
+        _ => spliced,
+    }
+}
+
+/// [`flatten`], with recursive aliases whose body is a union spliced into
+/// the member list (`splice`) or kept as one member.
+fn flatten_with(members: Vec<Ty>, splice: bool) -> Ty {
+    fn collect(t: Ty, out: &mut Vec<Ty>, nullable: &mut bool, splice: bool) {
         match t {
             Ty::Null => *nullable = true,
             Ty::Optional(inner) => {
                 *nullable = true;
-                collect(*inner, out, nullable);
+                collect(*inner, out, nullable, splice);
             }
             Ty::Union(ms) => {
                 for m in ms {
-                    collect(m, out, nullable);
+                    collect(m, out, nullable, splice);
                 }
+            }
+            Ty::Alias(_, body) if splice && matches!(*body, Ty::Union(_) | Ty::Optional(_)) => {
+                collect(*body, out, nullable, splice);
             }
             other => {
                 if !out.contains(&other) {
@@ -1337,7 +1379,7 @@ pub fn flatten(members: Vec<Ty>) -> Ty {
     let mut out = Vec::new();
     let mut nullable = false;
     for m in members {
-        collect(m, &mut out, &mut nullable);
+        collect(m, &mut out, &mut nullable, splice);
     }
     // Format 5 has no enum variant type: a variant is its enum there. So a
     // variant next to its own enum, or two variants of one enum, fold into
@@ -1484,6 +1526,41 @@ mod tests {
             Ty::Union(vec![Ty::EnumVariant(3, 1), Ty::Int])
         );
         assert_eq!(flatten(vec![Ty::Int]), Ty::Int);
+    }
+
+    #[test]
+    fn recursive_aliases_join_the_flat_member_list() {
+        let opt = |t: Ty| Ty::Optional(Box::new(t));
+        // `json`-like: null is in the body.
+        let body = opt(Ty::Union(vec![
+            Ty::Int,
+            Ty::List(Box::new(Ty::AliasRef(0))),
+        ]));
+        let json = Ty::Alias(0, Box::new(body));
+        // Alone, or with null it already has, the alias stays.
+        assert_eq!(flatten(vec![json.clone()]), json);
+        assert_eq!(flatten(vec![Ty::Null, json.clone()]), json);
+        // With another member, its members join the list.
+        assert_eq!(
+            flatten(vec![json.clone(), Ty::String]),
+            opt(Ty::Union(vec![
+                Ty::Int,
+                Ty::List(Box::new(Ty::AliasRef(0))),
+                Ty::String
+            ]))
+        );
+        // `DeepTree?`: an optional of the alias's members.
+        let tree_body = Ty::Union(vec![Ty::Int, Ty::List(Box::new(Ty::AliasRef(1)))]);
+        let tree = Ty::Alias(1, Box::new(tree_body.clone()));
+        assert_eq!(flatten(vec![Ty::Null, tree]), opt(tree_body));
+        // `T?` with T = the alias, through the shared substitution.
+        assert_eq!(
+            Program::substitute(&opt(Ty::TypeParam(0)), std::slice::from_ref(&json)),
+            json
+        );
+        // An alias whose body is not a union stays one member.
+        let list = Ty::Alias(2, Box::new(Ty::List(Box::new(Ty::AliasRef(2)))));
+        assert_eq!(flatten(vec![Ty::Null, list.clone()]), opt(list));
     }
 
     #[test]

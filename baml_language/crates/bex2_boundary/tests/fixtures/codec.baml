@@ -302,3 +302,25 @@ class OptBox<T> {
     value: T?,
 }
 function g_optbox<T>(n: int, x: OptBox<T>, h: unknown) -> OptBox<T> throws never { x }
+
+// json, json?, T? and lists and maps of them in a generic class, and the
+// same shapes for other recursive aliases: `describe` gives every one flat,
+// and the codec takes the member indexes it lists.
+type UJson = null | bool | int | string | UJson[] | map<string, UJson>;
+class JBox<T> {
+    plain: json,
+    maybe: json?,
+    value: T?,
+    plains: json[],
+    maybes: map<string, json?>,
+    values: T?[],
+    by_key: map<string, T?>,
+}
+function g_jbox<T>(n: int, x: JBox<T>, h: unknown) -> JBox<T> throws never { x }
+class AliasHold {
+    tree: DeepTree?,
+    trees: DeepTree?[],
+    ujson: UJson?,
+    ujsons: map<string, UJson?>,
+}
+function echo_alias_hold(n: int, x: AliasHold, h: unknown) -> AliasHold throws never { x }
