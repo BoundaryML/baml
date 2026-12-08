@@ -127,9 +127,7 @@ func mapInput(keys []string, inputs []Input, valueType *BAMLType) Input {
 
 func inputsAreStatic(inputs []Input) bool {
 	for _, input := range inputs {
-		// A native library handle (the native back end) is encoded with
-		// the call's transaction, like deferred work.
-		if input.deferred != nil || input.native != nil {
+		if input.deferred != nil {
 			return false
 		}
 	}

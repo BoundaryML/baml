@@ -53,9 +53,6 @@ type Writer struct {
 	fns    []uint64  // host functions registered by this write
 	tokens []uint64  // host value sends counted by this write
 	pins   []*Handle // handles this write sends
-	// natives are the owners of native handles in the value tree a dynamic
-	// call writes (dynamic_call.go), by handle node key - 1.
-	natives []any
 }
 
 // HostFn writes a Go function for a function-typed parameter: kind 1 and
@@ -272,7 +269,6 @@ func (w *Writer) reset() {
 		w.pins[i] = nil
 	}
 	w.pins = w.pins[:0]
-	w.natives = nil
 	w.lib = nil
 }
 

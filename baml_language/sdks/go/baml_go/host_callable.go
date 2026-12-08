@@ -239,7 +239,7 @@ func HostCallable(callable HostCallableFunc, functionType BAMLType) Input {
 		value := hostValueInput(key, cffi.BamlHandleType_HOST_VALUE_CALLABLE)
 		value.ValueType = stated
 		return value, nil
-	}}, callable: &hostCallableSpec{call: callable}}
+	}}}
 }
 
 func hostValueInput(key uint64, kind cffi.BamlHandleType) *cffi.InboundValue {

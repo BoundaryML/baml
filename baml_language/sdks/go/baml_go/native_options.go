@@ -3,6 +3,7 @@ package baml_go
 import (
 	"errors"
 	"fmt"
+	"github.com/boundaryml/baml-go/internal/cffi"
 	"strings"
 	"time"
 )
@@ -183,4 +184,45 @@ func NativeOpaqueInputOwner(input Input) (any, bool) {
 // back end), and it reports why.
 func NativeUnavailable(function, reason string) error {
 	return fmt.Errorf("%s is not available natively: %s", function, reason)
+}
+
+// NativeTypeProto is the descriptor tree of t (an error when Go could not
+// state the type, as TypeOf of an `any`).
+func NativeTypeProto(t BAMLType) (*cffi.BamlTy, error) {
+	if t.err != nil {
+		return nil, t.err
+	}
+	if t.rows != nil {
+		return nil, errors.New("a runtime-declared BAML type cannot be a type argument natively")
+	}
+	if t.value == nil {
+		return nil, errors.New("uninitialized BAML type")
+	}
+	return t.value, nil
+}
+
+// nativeControls reads a WithOptions: its timeout, and its cancel token as
+// the owner of the token's native library handle (nil when none). A trace
+// is not supported natively (ErrOptionNotNative).
+func nativeControls(options *callOptions) (time.Duration, []any, error) {
+	if !options.controlsSet {
+		return 0, nil, nil
+	}
+	controls := options.controls
+	if inputSet(controls.Trace) {
+		return 0, nil, ErrOptionNotNative
+	}
+	if controls.Timeout < 0 {
+		return 0, nil, errors.New("negative BAML invocation timeout")
+	}
+	if !inputSet(controls.Cancel) && controls.Cancel.native == nil {
+		return controls.Timeout, nil, nil
+	}
+	if controls.Cancel.err != nil {
+		return 0, nil, controls.Cancel.err
+	}
+	if controls.Cancel.native == nil {
+		return 0, nil, fmt.Errorf("%w: the cancel token is not one this native BAML library made", ErrOptionNotNative)
+	}
+	return controls.Timeout, []any{controls.Cancel.native}, nil
 }
