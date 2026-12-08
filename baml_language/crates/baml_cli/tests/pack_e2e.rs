@@ -1157,3 +1157,439 @@ function main() -> int {
         "[pack.gc] {from_manifest} vs defaults {at_defaults} collections"
     );
 }
+
+// ============================================================================
+// ELF PT_LOAD page-alignment regression tests (BoundaryML/baml#5865)
+// ============================================================================
+
+const ELF_PT_LOAD: u32 = 1;
+const ELF_PT_NOTE: u32 = 4;
+const ELF_PT_PHDR: u32 = 6;
+const ELF_EHDR_SIZE: usize = 64;
+const ELF_PHENT_SIZE: usize = 56;
+const ELF_SHENT_SIZE: usize = 64;
+
+/// Build a minimal little-endian 64-bit aarch64 ELF whose `PT_LOAD` segments
+/// are laid out 64 KiB apart, declare `p_align = load_align`, and whose RW
+/// segment has a `.bss` tail (`p_memsz > p_filesz`) ending mid-16 KiB-page.
+///
+/// - `pie = true` models `aarch64-unknown-linux-gnu` (`ET_DYN`, bias 0,
+///   `PT_PHDR`, minimal section table with `.shstrtab`).
+/// - `pie = false` models `aarch64-unknown-linux-musl` (`ET_EXEC`, bias
+///   `0x40_0000`, no `PT_PHDR`, stripped).
+fn synthetic_aarch64_elf(pie: bool, load_align: u64) -> Vec<u8> {
+    const ALIGN_64K: u64 = 0x1_0000;
+
+    let base_vaddr: u64 = if pie { 0 } else { 0x40_0000 };
+    let phnum: u16 = if pie { 3 } else { 2 };
+    let rw_offset: u64 = 0x1800;
+    let rw_vaddr: u64 = base_vaddr + ALIGN_64K + rw_offset;
+    let rw_filesz: u64 = 0x400;
+    // `.bss` ends mid-16 KiB-page (`base + 0x155d8` / `0x4183a0`), matching
+    // baml-wrapper-0.4.0 so 4 KiB alignment collides at 16 KiB and 64 KiB.
+    let rw_memsz: u64 = if pie { 0x3dd8 } else { 0x6ba0 };
+
+    let mut buf = vec![0u8; usize::try_from(rw_offset + rw_filesz).unwrap()];
+    let write_phdr = |out: &mut [u8],
+                      p_type: u32,
+                      p_flags: u32,
+                      p_offset: u64,
+                      p_vaddr: u64,
+                      p_filesz: u64,
+                      p_memsz: u64,
+                      p_align: u64| {
+        out[0..4].copy_from_slice(&p_type.to_le_bytes());
+        out[4..8].copy_from_slice(&p_flags.to_le_bytes());
+        out[8..16].copy_from_slice(&p_offset.to_le_bytes());
+        out[16..24].copy_from_slice(&p_vaddr.to_le_bytes());
+        out[24..32].copy_from_slice(&p_vaddr.to_le_bytes());
+        out[32..40].copy_from_slice(&p_filesz.to_le_bytes());
+        out[40..48].copy_from_slice(&p_memsz.to_le_bytes());
+        out[48..56].copy_from_slice(&p_align.to_le_bytes());
+    };
+
+    let mut ph_cursor = ELF_EHDR_SIZE;
+    if pie {
+        let phdr_bytes = u64::from(phnum) * (ELF_PHENT_SIZE as u64);
+        write_phdr(
+            &mut buf[ph_cursor..ph_cursor + ELF_PHENT_SIZE],
+            ELF_PT_PHDR,
+            4, // PF_R
+            ELF_EHDR_SIZE as u64,
+            base_vaddr + (ELF_EHDR_SIZE as u64),
+            phdr_bytes,
+            phdr_bytes,
+            8,
+        );
+        ph_cursor += ELF_PHENT_SIZE;
+    }
+    write_phdr(
+        &mut buf[ph_cursor..ph_cursor + ELF_PHENT_SIZE],
+        ELF_PT_LOAD,
+        5, // PF_R | PF_X
+        0,
+        base_vaddr,
+        rw_offset,
+        rw_offset,
+        load_align,
+    );
+    ph_cursor += ELF_PHENT_SIZE;
+    write_phdr(
+        &mut buf[ph_cursor..ph_cursor + ELF_PHENT_SIZE],
+        ELF_PT_LOAD,
+        6, // PF_R | PF_W
+        rw_offset,
+        rw_vaddr,
+        rw_filesz,
+        rw_memsz,
+        load_align,
+    );
+
+    let (e_shoff, e_shentsize, e_shnum, e_shstrndx) = if pie {
+        let shstr_off = buf.len() as u64;
+        let shstrtab = b"\0.shstrtab\0";
+        buf.extend_from_slice(shstrtab);
+        while !buf.len().is_multiple_of(8) {
+            buf.push(0);
+        }
+        let shoff = buf.len() as u64;
+        buf.extend_from_slice(&[0u8; ELF_SHENT_SIZE]); // SHT_NULL
+        let mut sh = [0u8; ELF_SHENT_SIZE];
+        sh[0..4].copy_from_slice(&1u32.to_le_bytes()); // ".shstrtab"
+        sh[4..8].copy_from_slice(&3u32.to_le_bytes()); // SHT_STRTAB
+        sh[24..32].copy_from_slice(&shstr_off.to_le_bytes());
+        sh[32..40].copy_from_slice(&(shstrtab.len() as u64).to_le_bytes());
+        sh[48..56].copy_from_slice(&1u64.to_le_bytes());
+        buf.extend_from_slice(&sh);
+        (shoff, u16::try_from(ELF_SHENT_SIZE).unwrap(), 2u16, 1u16)
+    } else {
+        (0u64, 0u16, 0u16, 0u16)
+    };
+
+    buf[0..4].copy_from_slice(b"\x7fELF");
+    buf[4] = 2; // ELFCLASS64
+    buf[5] = 1; // ELFDATA2LSB
+    buf[6] = 1; // EV_CURRENT
+    buf[16..18].copy_from_slice(&(if pie { 3u16 } else { 2u16 }).to_le_bytes());
+    buf[18..20].copy_from_slice(&183u16.to_le_bytes()); // EM_AARCH64
+    buf[20..24].copy_from_slice(&1u32.to_le_bytes());
+    buf[24..32].copy_from_slice(&(base_vaddr + 0x1000).to_le_bytes());
+    buf[32..40].copy_from_slice(&(ELF_EHDR_SIZE as u64).to_le_bytes());
+    buf[40..48].copy_from_slice(&e_shoff.to_le_bytes());
+    buf[52..54].copy_from_slice(&u16::try_from(ELF_EHDR_SIZE).unwrap().to_le_bytes());
+    buf[54..56].copy_from_slice(&u16::try_from(ELF_PHENT_SIZE).unwrap().to_le_bytes());
+    buf[56..58].copy_from_slice(&phnum.to_le_bytes());
+    buf[58..60].copy_from_slice(&e_shentsize.to_le_bytes());
+    buf[60..62].copy_from_slice(&e_shnum.to_le_bytes());
+    buf[62..64].copy_from_slice(&e_shstrndx.to_le_bytes());
+    buf
+}
+
+/// One ELF64 program header; field names mirror `Elf64_Phdr`.
+#[derive(Debug, Clone, Copy)]
+#[allow(clippy::struct_field_names)]
+struct ElfPhdr {
+    p_type: u32,
+    p_offset: u64,
+    p_vaddr: u64,
+    p_filesz: u64,
+    p_memsz: u64,
+    p_align: u64,
+}
+
+/// Statically verify a packed ELF64 binary's `PT_LOAD` layout and relocated
+/// program/section metadata at the file's largest `PT_LOAD` `p_align`.
+/// `expect_metadata` requires the `PT_PHDR` entry and section table of a host
+/// that has them to survive packing; without it they are checked if present.
+fn assert_packed_elf_layout(
+    bytes: &[u8],
+    expected_min_align: u64,
+    expect_metadata: bool,
+    label: &str,
+) {
+    assert!(bytes.len() >= 64 && &bytes[0..4] == b"\x7fELF" && bytes[4] == 2 && bytes[5] == 1);
+
+    let r16 = |off: usize| u16::from_le_bytes(bytes[off..off + 2].try_into().unwrap());
+    let r32 = |off: usize| u32::from_le_bytes(bytes[off..off + 4].try_into().unwrap());
+    let r64 = |off: usize| u64::from_le_bytes(bytes[off..off + 8].try_into().unwrap());
+
+    let e_phoff = usize::try_from(r64(0x20)).unwrap();
+    let e_shoff = usize::try_from(r64(0x28)).unwrap();
+    let e_phentsize = usize::from(r16(0x36));
+    let e_phnum = usize::from(r16(0x38));
+    let e_shentsize = usize::from(r16(0x3a));
+    let e_shnum = usize::from(r16(0x3c));
+    let e_shstrndx = usize::from(r16(0x3e));
+
+    assert!(e_phentsize >= ELF_PHENT_SIZE && e_phoff + e_phnum * e_phentsize <= bytes.len());
+    let phdrs: Vec<ElfPhdr> = (0..e_phnum)
+        .map(|i| {
+            let off = e_phoff + i * e_phentsize;
+            ElfPhdr {
+                p_type: r32(off),
+                p_offset: r64(off + 8),
+                p_vaddr: r64(off + 16),
+                p_filesz: r64(off + 32),
+                p_memsz: r64(off + 40),
+                p_align: r64(off + 48),
+            }
+        })
+        .collect();
+
+    let loads: Vec<ElfPhdr> = phdrs
+        .iter()
+        .copied()
+        .filter(|p| p.p_type == ELF_PT_LOAD)
+        .collect();
+    assert!(loads.len() >= 2, "{label}: expected at least 2 PT_LOADs");
+
+    let max_align = loads
+        .iter()
+        .map(|p| p.p_align)
+        .filter(|a| a.is_power_of_two())
+        .max()
+        .unwrap_or(0x1000)
+        .max(0x1000);
+    assert!(
+        max_align >= expected_min_align,
+        "{label}: max_align {max_align:#x}"
+    );
+
+    let mask = max_align - 1;
+    let mut ranges: Vec<(usize, u64, u64, ElfPhdr)> = loads
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, seg)| {
+            assert!(
+                seg.p_filesz <= seg.p_memsz,
+                "{label}: PT_LOAD[{idx}] filesz > memsz"
+            );
+            assert!(
+                seg.p_offset + seg.p_filesz <= bytes.len() as u64,
+                "{label}: PT_LOAD[{idx}] EOF"
+            );
+            if seg.p_align > 1 {
+                assert!(
+                    seg.p_align.is_power_of_two(),
+                    "{label}: PT_LOAD[{idx}] non-pow2 align"
+                );
+                assert_eq!(
+                    seg.p_vaddr % seg.p_align,
+                    seg.p_offset % seg.p_align,
+                    "{label}: PT_LOAD[{idx}] vaddr/offset congruence"
+                );
+            }
+            (seg.p_memsz > 0).then(|| {
+                (
+                    idx,
+                    seg.p_vaddr & !mask,
+                    (seg.p_vaddr + seg.p_memsz + mask) & !mask,
+                    *seg,
+                )
+            })
+        })
+        .collect();
+    ranges.sort_by_key(|&(_, start, _, _)| start);
+    for pair in ranges.windows(2) {
+        let (ia, sa, ea, a) = pair[0];
+        let (ib, sb, eb, b) = pair[1];
+        assert!(
+            ea <= sb,
+            "{label}: PT_LOAD[{ia}] ({:#x}..{:#x} -> {sa:#x}..{ea:#x}, align={:#x}) overlaps \
+             PT_LOAD[{ib}] ({:#x}..{:#x} -> {sb:#x}..{eb:#x}, align={:#x}) at page size {max_align:#x}",
+            a.p_vaddr,
+            a.p_vaddr + a.p_memsz,
+            a.p_align,
+            b.p_vaddr,
+            b.p_vaddr + b.p_memsz,
+            b.p_align,
+        );
+    }
+
+    let first_bias = i128::from(loads[0].p_vaddr) - i128::from(loads[0].p_offset);
+    let appended = loads
+        .iter()
+        .copied()
+        .find(|s| s.p_offset == e_phoff as u64)
+        .unwrap_or_else(|| panic!("{label}: no PT_LOAD starts at relocated e_phoff {e_phoff:#x}"));
+    assert_eq!(
+        appended.p_align, max_align,
+        "{label}: appended PT_LOAD p_align"
+    );
+    assert_eq!(
+        i128::from(appended.p_vaddr) - i128::from(appended.p_offset),
+        first_bias,
+        "{label}: appended PT_LOAD must preserve first_load_bias for AT_PHDR"
+    );
+
+    if expect_metadata {
+        assert!(
+            phdrs.iter().any(|p| p.p_type == ELF_PT_PHDR),
+            "{label}: packed output dropped PT_PHDR"
+        );
+        assert!(
+            e_shoff != 0 && e_shnum > 0,
+            "{label}: packed output dropped the section table"
+        );
+    }
+    if let Some(pt_phdr) = phdrs.iter().find(|p| p.p_type == ELF_PT_PHDR) {
+        assert_eq!(
+            pt_phdr.p_offset, appended.p_offset,
+            "{label}: PT_PHDR offset"
+        );
+        assert_eq!(pt_phdr.p_vaddr, appended.p_vaddr, "{label}: PT_PHDR vaddr");
+        assert_eq!(
+            pt_phdr.p_filesz,
+            (e_phnum * e_phentsize) as u64,
+            "{label}: PT_PHDR filesz"
+        );
+    }
+
+    let sui_note = phdrs
+        .iter()
+        .copied()
+        .find(|p| {
+            p.p_type == ELF_PT_NOTE
+                && p.p_offset >= appended.p_offset
+                && p.p_offset + p.p_filesz <= appended.p_offset + appended.p_filesz
+        })
+        .unwrap_or_else(|| panic!("{label}: missing PT_NOTE inside appended PT_LOAD"));
+    assert_eq!(
+        sui_note.p_vaddr - appended.p_vaddr,
+        sui_note.p_offset - appended.p_offset,
+        "{label}: PT_NOTE vaddr/offset delta"
+    );
+    let note_off = usize::try_from(sui_note.p_offset).unwrap();
+    let note_len = usize::try_from(sui_note.p_filesz).unwrap();
+    assert!(note_len >= 16 && &bytes[note_off + 12..note_off + 16] == b"SUI\0");
+
+    if e_shoff != 0 && e_shnum > 0 {
+        assert!(e_shentsize >= ELF_SHENT_SIZE);
+        let shstr_hdr = e_shoff + e_shstrndx * e_shentsize;
+        let shstr_off = usize::try_from(r64(shstr_hdr + 24)).unwrap();
+        let shstr_len = usize::try_from(r64(shstr_hdr + 32)).unwrap();
+        let shstr = &bytes[shstr_off..shstr_off + shstr_len];
+        let (mut saw_phdrs, mut saw_note) = (false, false);
+        for i in 0..e_shnum {
+            let off = e_shoff + i * e_shentsize;
+            let tail = &shstr[usize::try_from(r32(off)).unwrap()..];
+            let name =
+                std::str::from_utf8(&tail[..tail.iter().position(|&b| b == 0).unwrap()]).unwrap();
+            if name == ".sui.phdrs" {
+                saw_phdrs = true;
+                assert_eq!(
+                    r64(off + 16),
+                    appended.p_vaddr,
+                    "{label}: .sui.phdrs sh_addr"
+                );
+                assert_eq!(
+                    r64(off + 24),
+                    appended.p_offset,
+                    "{label}: .sui.phdrs sh_offset"
+                );
+                assert_eq!(
+                    r64(off + 48),
+                    appended.p_align,
+                    "{label}: .sui.phdrs sh_addralign"
+                );
+            } else if name == ".note.sui" {
+                saw_note = true;
+                assert_eq!(
+                    r64(off + 16),
+                    sui_note.p_vaddr,
+                    "{label}: .note.sui sh_addr"
+                );
+                assert_eq!(
+                    r64(off + 24),
+                    sui_note.p_offset,
+                    "{label}: .note.sui sh_offset"
+                );
+                assert_eq!(
+                    r64(off + 32),
+                    sui_note.p_filesz,
+                    "{label}: .note.sui sh_size"
+                );
+            }
+        }
+        assert!(
+            saw_phdrs && saw_note,
+            "{label}: missing .sui.phdrs or .note.sui section"
+        );
+    }
+}
+
+/// Regression test for BoundaryML/baml#5865: `baml pack` for aarch64 Linux must
+/// align its appended `PT_LOAD` segment to the host's maximum `PT_LOAD`
+/// alignment, and to at least 64 KiB on aarch64 whatever the host declares,
+/// rather than 4 KiB, so the read-only note segment never shares a 16 KiB or
+/// 64 KiB page with the RW segment's `.bss`.
+#[test]
+fn pack_e2e_elf_pt_load_segments_do_not_overlap_at_max_page_size() {
+    let built = common::ensure_built();
+    let tmp = tempfile::tempdir().unwrap();
+    common::write_project(tmp.path(), "function main() -> int { 42 }\n");
+
+    for (label, target, pie, load_align) in [
+        (
+            "aarch64-gnu-pie",
+            "aarch64-unknown-linux-gnu",
+            true,
+            0x1_0000,
+        ),
+        (
+            "aarch64-musl-exec",
+            "aarch64-unknown-linux-musl",
+            false,
+            0x1_0000,
+        ),
+        // A host that declares only 4 KiB alignment still gets a 64 KiB one.
+        (
+            "aarch64-gnu-pie-4k-align",
+            "aarch64-unknown-linux-gnu",
+            true,
+            0x1000,
+        ),
+    ] {
+        let host_path = tmp.path().join(format!("host-{label}"));
+        std::fs::write(&host_path, synthetic_aarch64_elf(pie, load_align)).unwrap();
+        let out_path = tmp.path().join(format!("packed-{label}"));
+
+        let output = command(&built.baml_cli)
+            .env("BAML_HOME", common::shared_baml_home())
+            .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
+            .args(["pack", "--project-dir"])
+            .arg(tmp.path())
+            .args(["--target", target, "--host-binary"])
+            .arg(&host_path)
+            .arg("-o")
+            .arg(&out_path)
+            .arg("main")
+            .output()
+            .expect("spawn baml-cli pack");
+        assert!(
+            output.status.success(),
+            "{label}: pack failed: {:?}\nstdout: {}\nstderr: {}",
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+
+        let packed_bytes = std::fs::read(&out_path).unwrap();
+        // Only the PIE fixture carries `PT_PHDR` and a section table.
+        assert_packed_elf_layout(&packed_bytes, 0x1_0000, pie, label);
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let native_bin = pack(built, tmp.path(), &["main"]);
+        let native_bytes = std::fs::read(&native_bin).unwrap();
+        assert_packed_elf_layout(&native_bytes, 0x1000, false, "native-linux");
+        let out = run(&native_bin, &[]);
+        assert!(
+            out.status.success(),
+            "native packed binary failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "42");
+    }
+}

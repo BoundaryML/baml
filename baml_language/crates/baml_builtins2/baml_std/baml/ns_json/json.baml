@@ -147,6 +147,7 @@ function decode<T>(s: string, naming: Naming = Naming.Declared) -> T
 /// `aliased` holds.
 //baml:mut_vm
 //baml:may_yield
+//baml:dispatches from_json
 function _decode<T>(s: string, aliased: bool) -> T throws ParseError | DecodeError {
     $rust_function
 }
@@ -196,6 +197,7 @@ function stringify(
 /// `aliased` holds.
 //baml:mut_vm
 //baml:may_yield
+//baml:dispatches to_json
 function _stringify(value: unknown, aliased: bool, indent: int | string, omit_nulls: bool) -> string
     throws SerializationError
 {
@@ -247,6 +249,7 @@ function from(value: unknown, naming: Naming = Naming.Declared, omit_nulls: bool
 /// holds.
 //baml:mut_vm
 //baml:may_yield
+//baml:dispatches to_json
 function _from(value: unknown, aliased: bool, omit_nulls: bool) -> json throws SerializationError {
     $rust_function
 }
@@ -328,6 +331,7 @@ function to<T>(j: json, naming: Naming = Naming.Declared) -> T throws DecodeErro
 /// holds.
 //baml:mut_vm
 //baml:may_yield
+//baml:dispatches from_json
 function _to<T>(j: json, aliased: bool) -> T throws DecodeError {
     $rust_function
 }
@@ -499,6 +503,7 @@ function schema(t: reflect.Type, naming: Naming = Naming.Declared) -> json
 }
 
 /// `schema`, with `naming` as a flag: aliased names when `aliased` holds.
+//baml:effects none
 function _schema(t: reflect.Type, aliased: bool) -> json throws root.errors.Unsupported {
     $rust_io_function
 }

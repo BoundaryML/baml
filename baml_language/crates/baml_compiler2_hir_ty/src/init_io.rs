@@ -50,19 +50,24 @@
 //! turn to launch onto, so io inside one is just as fatal as io written
 //! inline.
 //!
-//! The analysis is therefore a deliberate UNDER-approximation. It never
-//! guesses: an indirect call through a local (`let f = …; f()`), a virtual
-//! interface method, or a lambda handed to a higher-order function resolves
-//! to no `FunctionLoc` and is skipped. False positives here would block valid
-//! programs; a false negative merely leaves today's runtime failure in place.
+//! A callback handed to a function that calls it (BEP-91's callback effect
+//! variable, [`crate::effects::callback_arguments`]) runs at that call, so
+//! its body joins the evaluated path too: `each(xs, (x) -> env.HOME)` and
+//! `xs.map(read_config)` in an initializer are reported.
+//!
+//! The analysis is otherwise a deliberate UNDER-approximation. It never
+//! guesses: indirect calls through locals and virtual calls whose implementation
+//! cannot be determined are skipped. When the concrete receiver is available at
+//! the call site, a virtual call can contribute callback arguments too.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use baml_base::Name;
-use baml_compiler2_ast::{BodyNode, BuiltinKind, Expr, ExprBody, ExprId};
+use baml_compiler2_ast::{BodyNode, BuiltinKind, Expr, ExprBody, ExprId, Pattern, Stmt};
 use baml_compiler2_hir::{
     body::{BodyOwnerId, FunctionBody, LetBody, OwnerBody},
     loc::{FunctionLoc, LetLoc},
+    semantic_index::{BindingKind, ExprMetadataKey, ExprMetadataScope, PathResolution},
 };
 use text_size::TextRange;
 
@@ -157,6 +162,15 @@ fn evaluated_calls_impl<'db>(
     };
 
     let inference = crate::infer::infer_body(db, owner);
+    let local_callables = local_callable_initializers(db, owner, body, root);
+    let resolve_local = |expr| {
+        let mut expr = crate::effects::peel(body, expr);
+        // Resolved let initializers can only refer to earlier declarations.
+        while let Some(&initializer) = local_callables.get(&expr) {
+            expr = crate::effects::peel(body, initializer);
+        }
+        expr
+    };
 
     // Callee expressions on the evaluated path. Walking from the root with
     // lambdas excluded is the "what actually runs" filter; immediately-invoked
@@ -185,8 +199,10 @@ fn evaluated_calls_impl<'db>(
             {
                 roots.push(lambda_body);
             }
-            let callee = match &body.exprs[id] {
-                Expr::Call { callee, .. } | Expr::OptionalCall { callee, .. } => *callee,
+            let (callee, args) = match &body.exprs[id] {
+                Expr::Call { callee, args, .. } | Expr::OptionalCall { callee, args, .. } => {
+                    (crate::effects::peel(body, *callee), args)
+                }
                 Expr::Await { .. } => {
                     awaits.push(id);
                     continue;
@@ -200,6 +216,33 @@ fn evaluated_calls_impl<'db>(
                 && seen_lambda_bodies.insert(lambda_body)
             {
                 roots.push(lambda_body);
+            }
+            // So does a callback the callee calls (BEP-91: its effect variable
+            // is instantiated at this call): a lambda's body, or a function
+            // named as the argument, walked like a callee.
+            for callback in crate::effects::callback_arguments(
+                db,
+                body,
+                inference,
+                id,
+                callee,
+                args,
+                resolve_local,
+            ) {
+                let crate::effects::Callback::Arg(arg) = callback else {
+                    continue;
+                };
+                let arg = resolve_local(arg);
+                match &body.exprs[arg] {
+                    Expr::Lambda(lambda) => {
+                        if let Some(lambda_body) = lambda.body
+                            && seen_lambda_bodies.insert(lambda_body)
+                        {
+                            roots.push(lambda_body);
+                        }
+                    }
+                    _ => callee_exprs.push(arg),
+                }
             }
         }
     }
@@ -218,6 +261,96 @@ fn evaluated_calls_impl<'db>(
     awaits.sort();
     awaits.dedup();
     EvaluatedCalls { calls: out, awaits }
+}
+
+/// Same-body callable values with a single, statically identified initializer.
+/// Reassigned bindings are left unresolved, including those written in a closure.
+fn local_callable_initializers<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    owner: BodyOwnerId<'db>,
+    body: &ExprBody,
+    root: ExprId,
+) -> HashMap<ExprId, ExprId> {
+    let initializers: HashMap<_, _> = body
+        .stmts
+        .iter()
+        .filter_map(|(_, stmt)| {
+            let Stmt::Let {
+                pattern,
+                initializer: Some(initializer),
+                ..
+            } = stmt
+            else {
+                return None;
+            };
+            let expr = crate::effects::peel(body, *initializer);
+            (matches!(body.patterns[*pattern], Pattern::Bind { .. })
+                && matches!(&body.exprs[expr], Expr::Lambda(_) | Expr::Path(_)))
+            .then_some((*pattern, expr))
+        })
+        .collect();
+    if initializers.is_empty() {
+        return HashMap::new();
+    }
+    let Some(scope) = baml_compiler2_hir::body::body_scope(db, owner) else {
+        return HashMap::new();
+    };
+    let index = baml_compiler2_hir::file_semantic_index(db, owner.file(db));
+    let mut reads = HashMap::new();
+    // Follow this arena's lambda expressions, rather than all descendant
+    // scopes, which also include lambdas defined in separate default arenas.
+    let mut roots = vec![(root, scope.file_scope_id(db))];
+    while let Some((root, scope)) = roots.pop() {
+        for node in body.reachable_excluding_lambdas(root) {
+            let BodyNode::Expr(expr) = node else { continue };
+            let key = ExprMetadataKey::new(ExprMetadataScope::Body(scope), expr);
+            match &body.exprs[expr] {
+                Expr::Path(_) => {
+                    if let Some(PathResolution::Local(binding)) = index.path_resolution(key) {
+                        reads.insert(expr, binding);
+                    }
+                }
+                Expr::Lambda(lambda) => {
+                    if let Some(lambda_body) = lambda.body
+                        && let Some(lambda_scope) = index.lambda_scope(key)
+                    {
+                        roots.push((lambda_body, lambda_scope));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let reassigned: HashSet<_> = body
+        .stmts
+        .iter()
+        .filter_map(|(_, stmt)| match stmt {
+            Stmt::Assign { target, .. } | Stmt::AssignOp { target, .. } => {
+                reads.get(target).copied()
+            }
+            _ => None,
+        })
+        .collect();
+    reads
+        .into_iter()
+        .filter_map(|(expr, binding)| {
+            let BindingKind::Local(ordinal) = binding.kind else {
+                return None;
+            };
+            if reassigned.contains(&binding)
+                || !matches!(&body.exprs[expr], Expr::Path(path) if path.len() == 1)
+            {
+                return None;
+            }
+            let pattern = index
+                .scope_bindings
+                .get(binding.scope.index() as usize)?
+                .bindings
+                .get(ordinal as usize)?
+                .pattern;
+            Some((expr, *initializers.get(&pattern)?))
+        })
+        .collect()
 }
 
 /// The statically-known callee behind a member resolution, when there is one.
@@ -254,20 +387,18 @@ pub(crate) fn resolved_function<'db>(
     }
 }
 
-/// The fully-qualified name of `func` when it is an io sysop
-/// (`$rust_io_function`), else `None`. `baml.sync._wait` never runs in `$init`
-/// (see [`baml_base::qualified_name::BAML_SYNC_WAIT`]), so it is not one here.
+/// The fully-qualified name of `func` when calling it yields a sysop (its
+/// effects carry [`EffectTag::RustIo`](baml_compiler2_ast::EffectTag::RustIo)),
+/// else `None`. `baml.sync._wait` never runs in `$init`, so it does not carry
+/// `RustIo` ([`crate::effects::builtin_effect_tags`]).
 fn io_sysop_of<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     viewer: baml_base::SourceRoot,
     func: FunctionLoc<'db>,
 ) -> Option<Name> {
-    let body = baml_compiler2_hir::body::function_body(db, func);
-    match body.as_ref() {
-        FunctionBody::Builtin(BuiltinKind::Io) => Some(qualified_name(db, viewer, func))
-            .filter(|name| name.as_str() != baml_base::qualified_name::BAML_SYNC_WAIT),
-        _ => None,
-    }
+    crate::effects::builtin_effect_tags(db, func)
+        .is_some_and(|tags| tags.has(baml_compiler2_ast::EffectTag::RustIo))
+        .then(|| qualified_name(db, viewer, func))
 }
 
 /// `func`'s dotted name as source at `viewer`'s root namespace writes it

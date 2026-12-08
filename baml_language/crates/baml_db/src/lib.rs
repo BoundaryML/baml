@@ -32,7 +32,7 @@ pub use baml_compiler2_mir;
 pub use check::{
     CheckResult, NarrowedDiagnostics, ProjectDiagnostics, check_file, check_files_parallel,
     collect_compiler2_diagnostics, collect_compiler2_diagnostics_narrowed, collect_diagnostics,
-    collect_package_level_diagnostics, prime_file_indexes_parallel,
+    collect_package_level_diagnostics, prime_file_indexes_parallel, prime_inference_parallel,
 };
 pub use db::{EventCallback, ProjectDatabase, SourceRootError, SourceRootSpec, canonicalize_lossy};
 pub use discovery::discover_baml_files;

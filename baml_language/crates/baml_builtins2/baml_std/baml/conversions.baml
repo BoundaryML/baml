@@ -117,6 +117,7 @@ implement root.ToString for reflect.Tuple {
 /// `string.from` does. Never throws.
 //baml:mut_vm
 //baml:may_yield
+//baml:dispatches to_string
 function _to_string_default<T>(value: T) -> string throws never {
     $rust_function
 }
@@ -193,6 +194,7 @@ interface ToJson {
 /// `baml.json.SerializationError` for non-representable values.
 //baml:mut_vm
 //baml:may_yield
+//baml:dispatches to_json
 function _to_json_default<T>(value: T) -> root.json.json throws root.json.SerializationError {
     $rust_function
 }
@@ -309,6 +311,7 @@ interface FromLlmOutput {
 /// Decode the root structurally while honoring nested FromJson implementations.
 //baml:mut_vm
 //baml:may_yield
+//baml:dispatches from_json
 function _from_json_structural_default<T>(j: root.json.json) -> T throws root.json.DecodeError {
     $rust_function
 }
@@ -316,12 +319,14 @@ function _from_json_structural_default<T>(j: root.json.json) -> T throws root.js
 /// Compare structurally in one cycle-aware walk, honoring nested Equals overrides.
 //baml:mut_vm
 //baml:may_yield
+//baml:dispatches eq neq
 function _equals_structural_default(a: unknown, b: unknown) -> bool throws never {
     $rust_function
 }
 
 //baml:mut_vm
 //baml:may_yield
+//baml:dispatches cmp
 function _compare_structural_default(a: unknown, b: unknown) -> root.ops.Ordering throws never {
     $rust_function
 }

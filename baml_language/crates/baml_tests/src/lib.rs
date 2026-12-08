@@ -164,6 +164,7 @@ pub mod compiler2_hir;
 
 #[cfg(test)]
 pub mod compiler2_hir_ty;
+pub mod effects;
 
 #[cfg(test)]
 pub mod compiler2_tir;

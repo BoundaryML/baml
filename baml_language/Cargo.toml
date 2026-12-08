@@ -39,6 +39,7 @@ members = [
   "tools_sccache",
 ]
 exclude = [
+  "vendor/libsui",
   "vendor/quanta",
   # Live system-test harnesses are intentionally outside the workspace. They
   # enable native-only tokio/reqwest features such as `fs` and `rt-multi-thread`;
@@ -105,6 +106,7 @@ bridge_encode = { path = "crates/bridge_encode" }
 baml_compiler2_ast = { path = "crates/baml_compiler2_ast" }
 baml_compiler2_hir = { path = "crates/baml_compiler2_hir" }
 baml_compiler2_hir_ty = { path = "crates/baml_compiler2_hir_ty" }
+baml_test_impact = { path = "crates/baml_test_impact" }
 baml_compiler2_metrics = { path = "crates/baml_compiler2_metrics" }
 baml_compiler2_mir = { path = "crates/baml_compiler2_mir" }
 baml_compiler2_emit = { path = "crates/baml_compiler2_emit" }
@@ -221,7 +223,7 @@ jiff = { version = "0.2" }
 la-arena = { version = "0.3" }
 libc = "0.2.169"
 libloading = "0.8"
-libsui = { version = "0.16.4" }
+libsui = { path = "vendor/libsui", version = "=0.16.4" }
 log = "0.4.20"
 os_info = { version = "3.15.0", default-features = false }
 logos = { version = "0.15" }

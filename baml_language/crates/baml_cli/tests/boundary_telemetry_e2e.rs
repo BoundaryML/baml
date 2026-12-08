@@ -1179,17 +1179,68 @@ async fn serve_builds(server: &MockServer) {
         .await;
     Mock::given(method("POST"))
         .and(path_regex(r"^/v1/builds$"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "status": "upload_required",
-            "presigned_put_url": format!("{base}/build-source"),
-            "expires_at_unix_ms": u64::MAX,
-        })))
+        .respond_with(move |request: &Request| {
+            let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+            if !bcs_takes_registration(&body) {
+                return ResponseTemplate::new(400).set_body_json(serde_json::json!({
+                    "error": "malformed build registration",
+                }));
+            }
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "status": "upload_required",
+                "presigned_put_url": format!("{base}/build-source"),
+                "expires_at_unix_ms": u64::MAX,
+            }))
+        })
         .mount(server)
         .await;
     Mock::given(method("PUT"))
         .respond_with(ResponseTemplate::new(200))
         .mount(server)
         .await;
+}
+
+/// Whether BCS's `POST /v1/builds` takes `body`. BCS's `shared/api` types
+/// deny unknown fields, so a key outside them fails the whole registration.
+fn bcs_takes_registration(body: &serde_json::Value) -> bool {
+    fn keys_within(value: &serde_json::Value, allowed: &[&str]) -> bool {
+        match value {
+            serde_json::Value::Null => true,
+            serde_json::Value::Object(object) => {
+                object.keys().all(|key| allowed.contains(&key.as_str()))
+            }
+            _ => false,
+        }
+    }
+    keys_within(body, &["target", "build", "package", "program", "source"])
+        && keys_within(
+            &body["build"],
+            &[
+                "build_id",
+                "timestamp_ns",
+                "origin",
+                "git",
+                "source_hash",
+                "compilation_unit_hash",
+            ],
+        )
+        && keys_within(
+            &body["build"]["git"],
+            &["remote", "hash", "dirty", "branch", "package_path"],
+        )
+        && keys_within(
+            &body["package"],
+            &[
+                "compilation_unit_hash",
+                "package_interface",
+                "dependencies",
+                "name",
+                "version",
+                "compiler_version",
+            ],
+        )
+        && keys_within(&body["program"], &["program_id", "static_packages"])
+        && keys_within(&body["source"], &["sha256", "byte_length"])
 }
 
 /// A package compiled at run time is a build of its own (BEP-088), beside
@@ -1276,10 +1327,9 @@ async fn a_runtime_compile_registers_a_dynamic_build_and_opting_out_withholds_so
 
 /// A span of a package compiled at run time reaches its source: its
 /// function's definition names the package's build, which the recording's
-/// header does not, and that build names the build that compiled it, so a
-/// reader walks from the span to the program.
+/// header does not.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_runtime_compiled_function_names_its_build_and_the_build_its_parent() {
+async fn a_runtime_compiled_function_names_its_build() {
     use btel_recorder::proto::function_definition::Resolution;
 
     let temp = fixture(
@@ -1331,15 +1381,6 @@ function nested() -> int throws unknown {
         .expect("the program's build registers");
     let (outer, inner) = (build_of("outer.baml"), build_of("inner.baml"));
     assert_eq!(builds.len(), 3, "{builds:?}");
-    assert!(program["build"].get("parent_build_id").is_none());
-    assert_eq!(
-        outer["build"]["parent_build_id"],
-        program["build"]["build_id"]
-    );
-    assert_eq!(
-        inner["build"]["parent_build_id"],
-        outer["build"]["build_id"]
-    );
 
     let recordings: Vec<btel_recorder::proto::RecordingFile> = requests
         .iter()

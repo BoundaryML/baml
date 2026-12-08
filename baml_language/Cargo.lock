@@ -370,7 +370,7 @@ dependencies = [
 
 [[package]]
 name = "baml_bridge"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "hex",
  "indexmap",
@@ -428,6 +428,7 @@ dependencies = [
  "baml_query_btel",
  "baml_release",
  "baml_sdkgen_types",
+ "baml_test_impact",
  "baml_tests",
  "baml_version",
  "bcs_api",
@@ -575,7 +576,11 @@ dependencies = [
  "baml_db",
  "baml_parser",
  "baml_syntax",
+ "baml_test_impact",
+ "baml_type",
  "num-bigint",
+ "rayon",
+ "similar",
  "text-size",
 ]
 
@@ -965,6 +970,28 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.117",
+]
+
+[[package]]
+name = "baml_test_impact"
+version = "0.1.0"
+dependencies = [
+ "baml_base",
+ "baml_compiler2_ast",
+ "baml_compiler2_hir",
+ "baml_compiler2_hir_ty",
+ "baml_db",
+ "baml_parser",
+ "baml_syntax",
+ "baml_type",
+ "baml_version",
+ "insta",
+ "rustc-hash 2.1.2",
+ "serde",
+ "serde_json",
+ "text-size",
+ "wasm-bindgen",
+ "xxhash-rust",
 ]
 
 [[package]]
@@ -4829,8 +4856,6 @@ dependencies = [
 [[package]]
 name = "libsui"
 version = "0.16.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3cd44dd0a322ec9fb05619e59067d1c767718238677369d9c5f004ea26a1184b"
 dependencies = [
  "image",
  "indexmap",

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tarfile
@@ -42,11 +43,34 @@ class WrapperReleasePackingTests(unittest.TestCase):
             directory.mkdir(parents=True)
             (directory / f"baml-pack-host{target.executable_suffix}").write_text(target.triple)
         cli = self.toolchains / "toolchain-x86_64-unknown-linux-gnu/unpacked/bin/baml-cli"
-        # Exercise the real wrapper builder and archive writer, substituting only
-        # the compiler so every target can be checked without executing foreign code.
+        # Exercise the real wrapper builder, archive writer, and Linux ELF
+        # layout gate, substituting only the compiler so every target can be
+        # checked without executing foreign code.
         cli.write_text(
             f"#!{sys.executable}\n"
-            "import json, pathlib, sys, tomllib\n"
+            "import json, os, pathlib, struct, sys, tomllib\n"
+            "def synthetic_elf(payload: bytes, align: int, overlap: bool) -> bytes:\n"
+            "    ehdr_sz, phent_sz, phnum = 64, 56, 3\n"
+            "    rw_off, rw_vaddr = 0x1000, align + 0x1000\n"
+            "    rw_filesz, rw_memsz = 0x400, 0x3dd8\n"
+            "    note_align = 0x1000 if overlap else align\n"
+            "    bss_end = rw_vaddr + rw_memsz\n"
+            "    note_vaddr = (bss_end + note_align - 1) & ~(note_align - 1)\n"
+            "    note_off = note_vaddr\n"
+            "    buf = bytearray(note_off + len(payload))\n"
+            "    buf[0:4] = b'\\x7fELF'\n"
+            "    buf[4], buf[5], buf[6] = 2, 1, 1\n"
+            "    struct.pack_into('<HHIQQQ', buf, 16, 3, 183, 1, 0x1000, ehdr_sz, 0)\n"
+            "    struct.pack_into('<HHHHHH', buf, 52, ehdr_sz, phent_sz, phnum, 0, 0, 0)\n"
+            "    phdrs = [\n"
+            "        (1, 5, 0, 0, 0, rw_off, rw_off, align),\n"
+            "        (1, 6, rw_off, rw_vaddr, rw_vaddr, rw_filesz, rw_memsz, align),\n"
+            "        (1, 4, note_off, note_vaddr, note_vaddr, len(payload), len(payload), note_align),\n"
+            "    ]\n"
+            "    for idx, entry in enumerate(phdrs):\n"
+            "        struct.pack_into('<IIQQQQQQ', buf, ehdr_sz + idx * phent_sz, *entry)\n"
+            "    buf[note_off:note_off + len(payload)] = payload\n"
+            "    return bytes(buf)\n"
             "args = sys.argv[1:]\n"
             "assert args[0] == 'pack' and '--embed-telemetry' in args\n"
             "project = pathlib.Path(args[args.index('--project-dir') + 1])\n"
@@ -58,7 +82,14 @@ class WrapperReleasePackingTests(unittest.TestCase):
             "    environment=manifest['pack']['build']['embed_telemetry_env'],\n"
             "    key_variable=manifest['pack']['build']['embed_telemetry_api_key_from_env_var'],\n"
             "    source=(project / 'baml_src/build.baml').read_text())\n"
-            "pathlib.Path(args[args.index('--output') + 1]).write_text(json.dumps(payload))\n"
+            "raw_payload = json.dumps(payload).encode()\n"
+            "out_path = pathlib.Path(args[args.index('--output') + 1])\n"
+            "if 'linux' in target and os.environ.get('TEST_NON_ELF_TARGET') != target:\n"
+            "    align = 0x10000 if target.startswith('aarch64-') else 0x1000\n"
+            "    overlap = os.environ.get('TEST_OVERLAP_TARGET') == target\n"
+            "    out_path.write_bytes(synthetic_elf(raw_payload, align, overlap))\n"
+            "else:\n"
+            "    out_path.write_bytes(raw_payload)\n"
         )
         cli.chmod(0o755)
 
@@ -91,7 +122,17 @@ class WrapperReleasePackingTests(unittest.TestCase):
                             self.assertEqual(binary_info.mode & 0o777, 0o755)
                             binary = source.extractfile(binary_info).read()
                             license_text = source.extractfile("./LICENSE").read()
-                    payload = json.loads(binary)
+                    if target.os == "linux":
+                        self.assertTrue(binary.startswith(b"\x7fELF"))
+                        (e_phoff,) = struct.unpack_from("<Q", binary, 0x20)
+                        e_phentsize, e_phnum = struct.unpack_from("<HH", binary, 0x36)
+                        last_phdr = e_phoff + (e_phnum - 1) * e_phentsize
+                        _, _, p_offset, _, _, p_filesz, _, _ = struct.unpack_from(
+                            "<IIQQQQQQ", binary, last_phdr
+                        )
+                        payload = json.loads(binary[p_offset : p_offset + p_filesz])
+                    else:
+                        payload = json.loads(binary)
                     self.assertEqual(payload["target"], target.triple)
                     self.assertEqual(payload["project"], "test-org/wrapper")
                     self.assertEqual(payload["environment"], "Test")
@@ -163,6 +204,21 @@ class WrapperReleasePackingTests(unittest.TestCase):
         archive.rename(archive.with_name(archive.name.replace("baml-wrapper-", "baml-wrapper-other-", 1)))
         with self.assertRaisesRegex(SystemExit, "wrapper artifact mismatch missing=.*extra=.*other"):
             verify_wrapper_artifacts(self.output, VERSION)
+
+    def test_release_gate_rejects_overlapping_aarch64_elf_pt_load_segments(self):
+        self.environment["TEST_OVERLAP_TARGET"] = "aarch64-unknown-linux-gnu"
+        result = self.pack(check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"baml-wrapper-{VERSION}-aarch64-unknown-linux-gnu.tar.gz:bin/baml", result.stderr)
+        self.assertIn("overlaps", result.stderr)
+        self.assertIn("0x10000", result.stderr)
+
+    def test_release_gate_rejects_non_elf_linux_archive(self):
+        self.environment["TEST_NON_ELF_TARGET"] = "x86_64-unknown-linux-gnu"
+        result = self.pack(check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"baml-wrapper-{VERSION}-x86_64-unknown-linux-gnu.tar.gz:bin/baml", result.stderr)
+        self.assertIn("expected a 64-bit ELF binary", result.stderr)
 
 
 if __name__ == "__main__":

@@ -202,3 +202,50 @@ pub fn write_saved_login(home: &std::path::Path, endpoint: &bcs_api::Endpoint, t
     )
     .unwrap();
 }
+
+/// Variables that point git at a repository other than the current
+/// directory (`git rev-parse --local-env-vars`). Tests strip them so a test
+/// run from a git hook cannot write to the caller's repository or index.
+pub const GIT_LOCAL_ENV_VARS: &[&str] = &[
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_GRAFT_FILE",
+    "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_PREFIX",
+    "GIT_SHALLOW_FILE",
+    "GIT_COMMON_DIR",
+];
+
+/// Remove [`GIT_LOCAL_ENV_VARS`] from `command`.
+pub fn isolate_git(command: &mut Command) -> &mut Command {
+    for var in GIT_LOCAL_ENV_VARS {
+        command.env_remove(var);
+    }
+    command
+}
+
+/// `git` in `dir`, isolated from the caller's repository and from user and
+/// system config, so a developer's signing, hooks or index cannot affect it.
+pub fn git(dir: &std::path::Path, args: &[&str]) {
+    let status = isolate_git(&mut Command::new("git"))
+        .current_dir(dir)
+        .args(args)
+        .env_remove("GIT_TEMPLATE_DIR")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.com")
+        .env("GIT_COMMITTER_NAME", "test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.com")
+        .status()
+        .expect("git runs");
+    assert!(status.success(), "git {args:?} failed");
+}

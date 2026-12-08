@@ -10,6 +10,7 @@
 /// # Throws
 ///
 /// - `Io` if the prompt cannot be written or stdin cannot be read.
+//baml:effects Env
 function input(prompt: string?) -> string throws root.errors.Io {
     $rust_io_function
 }
@@ -20,6 +21,7 @@ function input(prompt: string?) -> string throws root.errors.Io {
 /// # Panics
 ///
 /// - `baml.panics.HostUnavailable` if stdout cannot be written
+//baml:effects Console
 function print(s: string) -> null throws never {
     $rust_io_function
 }
@@ -29,6 +31,7 @@ function print(s: string) -> null throws never {
 /// # Panics
 ///
 /// - `baml.panics.HostUnavailable` if stdout cannot be written
+//baml:effects Console
 function println(s: string) -> null throws never {
     $rust_io_function
 }
@@ -38,6 +41,7 @@ function println(s: string) -> null throws never {
 /// # Panics
 ///
 /// - `baml.panics.HostUnavailable` if stderr cannot be written
+//baml:effects Console
 function eprint(s: string) -> null throws never {
     $rust_io_function
 }
@@ -47,6 +51,7 @@ function eprint(s: string) -> null throws never {
 /// # Panics
 ///
 /// - `baml.panics.HostUnavailable` if stderr cannot be written
+//baml:effects Console
 function eprintln(s: string) -> null throws never {
     $rust_io_function
 }

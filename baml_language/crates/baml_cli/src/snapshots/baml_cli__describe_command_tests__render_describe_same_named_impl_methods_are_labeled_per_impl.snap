@@ -21,6 +21,7 @@ references (0):
 
 ---
 method scale  (implements Scale<int>)  scale.baml:9-11
+effects: none
 
         function scale(self, by: int) -> int throws never {
             return self.value * by
@@ -32,6 +33,7 @@ container:
 references (0):
 
 method scale  (implements Scale<float>)  scale.baml:14-16
+effects: none
 
         function scale(self, by: float) -> int throws never {
             return self.value
@@ -43,6 +45,7 @@ container:
 references (0):
 
 method scale  (implements Scale<string>)  extra.baml:3-5
+effects: none
 
     function scale(self, by: string) -> int throws never {
         return 0

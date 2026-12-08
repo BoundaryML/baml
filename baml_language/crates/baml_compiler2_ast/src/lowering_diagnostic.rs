@@ -79,6 +79,21 @@ pub enum LoweringDiagnostic {
         span: TextRange,
     },
 
+    /// A `$rust_io_function` without a `//baml:effects` declaration
+    /// (BEP-91): every IO builtin states what it does outside the engine.
+    IoBuiltinWithoutEffects { span: TextRange },
+
+    /// A `//baml:may_yield` native without a `//baml:dispatches` declaration,
+    /// or a declaration on a native that cannot call back (BEP-91).
+    MayYieldWithoutDispatches { span: TextRange, may_yield: bool },
+
+    /// A declaration with more than one `//baml:<directive>` of a kind that
+    /// takes a payload (`effects`, `dispatches`): only one is read.
+    DuplicateDirective {
+        directive: &'static str,
+        span: TextRange,
+    },
+
     /// A `let type` binding at file scope. It binds a runtime type for the
     /// rest of a block, and a file has no block for it to bind in.
     TopLevelLetType { span: TextRange },
@@ -296,6 +311,35 @@ impl LoweringDiagnostic {
                     TestBlockKind::Testset => {
                         "testset blocks are only allowed at the top level or inside a testset"
                     }
+                },
+            ),
+            LoweringDiagnostic::DuplicateDirective { directive, span } => (
+                DiagnosticId::InvalidSyntax,
+                Severity::Error,
+                format!("`//baml:{directive}` is declared more than once"),
+                *span,
+                "list everything in one directive",
+            ),
+            LoweringDiagnostic::IoBuiltinWithoutEffects { span } => (
+                DiagnosticId::InvalidSyntax,
+                Severity::Error,
+                "a `$rust_io_function` must declare its effects".to_string(),
+                *span,
+                "add `//baml:effects <Tag>...` (or `//baml:effects none`) above the function",
+            ),
+            LoweringDiagnostic::MayYieldWithoutDispatches { span, may_yield } => (
+                DiagnosticId::InvalidSyntax,
+                Severity::Error,
+                if *may_yield {
+                    "a `//baml:may_yield` native must declare what it dispatches to".to_string()
+                } else {
+                    "only a `//baml:may_yield` native can dispatch to BAML code".to_string()
+                },
+                *span,
+                if *may_yield {
+                    "add `//baml:dispatches <method>...` (or `//baml:dispatches none`) above the function"
+                } else {
+                    "remove `//baml:dispatches`, or mark the function `//baml:may_yield`"
                 },
             ),
             LoweringDiagnostic::TopLevelLetType { span } => (

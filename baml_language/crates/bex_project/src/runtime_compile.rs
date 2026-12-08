@@ -843,7 +843,6 @@ impl RuntimeCompiler for ProjectRuntimeCompiler {
                     origin: btel_types::BuildOrigin::Dynamic,
                     git: None,
                     program: None,
-                    parent_build_id: record.parent_build_id,
                 },
             )
             .ok()
