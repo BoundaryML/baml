@@ -79,6 +79,9 @@ import {
   d_bytes,
   d_bigint,
   d_null,
+  atField,
+  atIndex,
+  atEntry,
   type ArgFrame,
 } from "./_baml_rt.js";
 
@@ -298,8 +301,9 @@ function describedEntry(st: State, fqn: string): any {
 function encodeParams(fqn: string, params: any[], encs: readonly Enc[], kwargs: Map<string, unknown>): [Uint8Array, ArgFrame] {
   const w = new Writer(64);
   beginArgs();
+  let i = 0;
   try {
-    for (let i = 0; i < params.length; i++) {
+    for (; i < params.length; i++) {
       const p = params[i];
       if (kwargs.has(p.name)) {
         w.u8(1);
@@ -314,7 +318,7 @@ function encodeParams(fqn: string, params: any[], encs: readonly Enc[], kwargs: 
     }
   } catch (e) {
     abortArgs();
-    throw badArgument(fqn, e);
+    throw badArgument(fqn, e, params[i]?.name);
   }
   return [w.bytes(), takeArgs()];
 }
@@ -813,7 +817,13 @@ function buildEnc(st: State, t: any): Enc {
         if (!Array.isArray(v)) throw new ArgError(`expected an array, got ${describeValue(v)}`);
         const n = v.length;
         w.u32(n);
-        for (let i = 0; i < n; i++) inner(v[i], w);
+        let i = 0;
+        try {
+          for (; i < n; i++) inner(v[i], w);
+        } catch (e) {
+          atIndex(e, i);
+          throw e;
+        }
       };
     }
     case "map": {
@@ -827,8 +837,18 @@ function buildEnc(st: State, t: any): Enc {
         const keys = Object.keys(v);
         w.u32(keys.length);
         for (const k of keys) {
-          ke(numeric ? Number(k) : k, w);
-          ve(v[k], w);
+          try {
+            ke(numeric ? Number(k) : k, w);
+          } catch (e) {
+            atEntry(e, k, false);
+            throw e;
+          }
+          try {
+            ve(v[k], w);
+          } catch (e) {
+            atEntry(e, k, true);
+            throw e;
+          }
         }
       };
     }
@@ -837,7 +857,13 @@ function buildEnc(st: State, t: any): Enc {
       const n = items.length;
       return (v, w) => {
         if (!Array.isArray(v) || v.length !== n) throw new ArgError(`expected a tuple of ${n}`);
-        for (let i = 0; i < n; i++) items[i](v[i], w);
+        let i = 0;
+        try {
+          for (; i < n; i++) items[i](v[i], w);
+        } catch (e) {
+          atIndex(e, i);
+          throw e;
+        }
       };
     }
     case "class": {
@@ -868,7 +894,12 @@ function buildEnc(st: State, t: any): Enc {
         for (const [name, fe, nullable] of fields) {
           const x = own(v, name);
           if (x === undefined && !nullable) throw new ArgError(`${entry.qualified_name} requires field \`${name}\``);
-          fe(x, w);
+          try {
+            fe(x, w);
+          } catch (e) {
+            atField(e, name);
+            throw e;
+          }
         }
       };
     }
@@ -2925,7 +2956,7 @@ export function closure(spec: FnSpec, id: bigint): (...args: unknown[]) => Promi
     } catch (e) {
       const fr = takeArgs();
       st.abortFrame(fr);
-      if (e instanceof ArgError) throw new TypeError(`BAML closure: invalid argument: ${e.message}`);
+      if (e instanceof ArgError) throw badArgument("BAML closure", e);
       throw e;
     }
     const frame = takeArgs();
@@ -3193,6 +3224,7 @@ function writeAbsent(w: Writer, a: Absent): void {
 export function functionSpec(
   fi: number,
   fqn: string,
+  names: readonly string[],
   encoders: readonly Enc[],
   absent: readonly Absent[],
   decode: (r: Reader) => any,
@@ -3223,6 +3255,7 @@ export function functionSpec(
   } else if (n === 1) {
     const [e0] = encoders;
     const [s0] = absent;
+    const [n0] = names;
     encode = (a0: any) => {
       const w = start();
       try {
@@ -3234,7 +3267,7 @@ export function functionSpec(
         return w.bytes();
       } catch (e) {
         abortArgs();
-        throw badArgument(fqn, e);
+        throw badArgument(fqn, e, n0);
       } finally {
         writing--;
       }
@@ -3242,6 +3275,7 @@ export function functionSpec(
   } else if (n === 2) {
     const [e0, e1] = encoders;
     const [s0, s1] = absent;
+    const [n0, n1] = names;
     encode = (a0: any, a1: any) => {
       const w = start();
       try {
@@ -3250,15 +3284,20 @@ export function functionSpec(
           w.u8(1);
           e0(a0, w);
         }
-        if (a1 === undefined) writeAbsent(w, s1);
-        else {
-          w.u8(1);
-          e1(a1, w);
+        try {
+          if (a1 === undefined) writeAbsent(w, s1);
+          else {
+            w.u8(1);
+            e1(a1, w);
+          }
+        } catch (e) {
+          if (e instanceof ArgError && e.param === undefined) e.param = n1;
+          throw e;
         }
         return w.bytes();
       } catch (e) {
         abortArgs();
-        throw badArgument(fqn, e);
+        throw badArgument(fqn, e, e instanceof ArgError && e.param !== undefined ? e.param : n0);
       } finally {
         writing--;
       }
@@ -3266,8 +3305,9 @@ export function functionSpec(
   } else {
     encode = (xs: any[]) => {
       const w = start();
+      let i = 0;
       try {
-        for (let i = 0; i < n; i++) {
+        for (; i < n; i++) {
           const x = xs[i];
           if (x === undefined) writeAbsent(w, absent[i]);
           else {
@@ -3278,7 +3318,7 @@ export function functionSpec(
         return w.bytes();
       } catch (e) {
         abortArgs();
-        throw badArgument(fqn, e);
+        throw badArgument(fqn, e, names[i]);
       } finally {
         writing--;
       }

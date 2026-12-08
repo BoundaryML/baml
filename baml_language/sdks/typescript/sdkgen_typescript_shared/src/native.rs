@@ -247,6 +247,10 @@ const CODECS_MODULE_NAMES: &[&str] = &[
     "registry",
     "beginArgs",
     "abortArgs",
+    "atField",
+    "atIndex",
+    "atEntry",
+    "whereText",
     "e_int",
     "e_float",
     "e_bool",
@@ -994,7 +998,7 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
          // function ids and union member orders belong to one build of the library,\n\
          // so they are looked up when it loads (`bindClasses`, `bindUnions`), never\n\
          // written here.\n\n\
-         import { ArgError, Reader, Writer, badArgument, checkJson, decAny, describeValue, encAny, own, registry, beginArgs, abortArgs, e_int, e_float, e_bool, e_str, e_bytes, e_bigint, d_int, d_float, d_bool, d_str, d_bytes, d_bigint, d_null } from \"./_baml_rt.js\";\n\
+         import { ArgError, Reader, Writer, badArgument, checkJson, decAny, describeValue, encAny, own, registry, beginArgs, abortArgs, atField, atIndex, atEntry, whereText, e_int, e_float, e_bool, e_str, e_bytes, e_bigint, d_int, d_float, d_bool, d_str, d_bytes, d_bigint, d_null } from \"./_baml_rt.js\";\n\
          import { prepare, registerCodecs, type State, fnSpec, encFn, closure, handleObj, handleOf, hostValueBytes, hostValueOf, HostValue, functionSpec } from \"./_baml_native.js\";\n",
     );
     for (leaf, alias) in &modules {
@@ -1540,6 +1544,21 @@ impl Gen<'_> {
         self.locals = locals;
     }
 
+    /// `f`'s statements at `ind + 1` inside `try`; a refusal leaving them
+    /// runs `handler` (which adds where it happened to the error) and is
+    /// thrown on. Nothing when `f` writes nothing.
+    fn guarded(&mut self, ind: usize, handler: &str, f: impl FnOnce(&mut Self, usize)) {
+        let start = self.out.len();
+        self.line(ind, "try {");
+        let body = self.out.len();
+        f(self, ind + 1);
+        if self.out.len() <= body {
+            self.out.truncate(start);
+        } else {
+            self.line(ind, &format!("}} catch (e) {{ {handler}; throw e; }}"));
+        }
+    }
+
     fn line(&mut self, indent: usize, text: &str) {
         for _ in 0..indent {
             self.out.push_str("  ");
@@ -1632,7 +1651,9 @@ impl Gen<'_> {
             if !matches!(t, NTy::Optional(_) | NTy::Null | NTy::Literal(_) | NTy::Any) {
                 self.line(1, &format!("if ({x} === undefined) missing({field});"));
             }
-            self.enc(t, &x, &x, 1);
+            self.guarded(1, &format!("atField(e, {field})"), |g, ind| {
+                g.enc(t, &x, &x, ind);
+            });
         }
         self.out.push_str("}\n");
         self.begin();
@@ -1765,13 +1786,14 @@ impl Gen<'_> {
                 let e = self.var(&child(&l, "item"));
                 self.line(ind, &format!("const {count} = {l}.length;"));
                 self.line(ind, &format!("w.u32({count});"));
-                self.line(
-                    ind,
-                    &format!("for (let {idx} = 0; {idx} < {count}; {idx}++) {{"),
-                );
-                self.line(ind + 1, &format!("const {e} = {l}[{idx}];"));
-                self.enc(inner, &e, &e, ind + 1);
-                self.line(ind, "}");
+                // The index outlives the loop: a refusal says which item.
+                self.line(ind, &format!("let {idx} = 0;"));
+                self.guarded(ind, &format!("atIndex(e, {idx})"), |g, ind| {
+                    g.line(ind, &format!("for (; {idx} < {count}; {idx}++) {{"));
+                    g.line(ind + 1, &format!("const {e} = {l}[{idx}];"));
+                    g.enc(inner, &e, &e, ind + 1);
+                    g.line(ind, "}");
+                });
             }
             NTy::Map(k, v) => {
                 let m = self.var(hint);
@@ -1786,9 +1808,13 @@ impl Gen<'_> {
                     NTy::Int | NTy::Float => format!("Number({kk})"),
                     _ => kk.clone(),
                 };
-                self.enc(k, &key_expr, &kk, ind + 1);
+                self.guarded(ind + 1, &format!("atEntry(e, {kk}, false)"), |g, ind| {
+                    g.enc(k, &key_expr, &kk, ind);
+                });
                 let vv = child(&m, "value");
-                self.enc(v, &format!("{m}[{kk}]"), &vv, ind + 1);
+                self.guarded(ind + 1, &format!("atEntry(e, {kk}, true)"), |g, ind| {
+                    g.enc(v, &format!("{m}[{kk}]"), &vv, ind);
+                });
                 self.line(ind, "}");
             }
             NTy::Tuple(items) => {
@@ -1798,7 +1824,9 @@ impl Gen<'_> {
                     &format!("const {tv} = tupleOf({expr}, {});", items.len()),
                 );
                 for (j, it) in items.iter().enumerate() {
-                    self.enc(it, &format!("{tv}[{j}]"), &child(&tv, &j.to_string()), ind);
+                    self.guarded(ind, &format!("atIndex(e, {j})"), |g, ind| {
+                        g.enc(it, &format!("{tv}[{j}]"), &child(&tv, &j.to_string()), ind);
+                    });
                 }
             }
             NTy::Union(i) => {
@@ -1853,7 +1881,11 @@ impl Gen<'_> {
             // As the closure's own messages and the stubs name an unnamed
             // parameter: by its position.
             let pname = n.clone().unwrap_or_else(|| format!("arg{j}"));
-            self.sd(t, &format!("xs[{j}]"), &pname, 1);
+            self.guarded(
+                1,
+                &format!("if (e instanceof ArgError) e.param = {}", ts_string(&pname)),
+                |g, ind| g.sd(t, &format!("xs[{j}]"), &pname, ind),
+            );
         }
         self.out.push_str("}\n");
         let names: Vec<String> = sig
@@ -1981,13 +2013,13 @@ impl Gen<'_> {
                 let e = self.var(&child(&l, "item"));
                 self.line(ind, &format!("const {count} = {l}.length;"));
                 self.line(ind, &format!("w.u8(7); w.u32({count});"));
-                self.line(
-                    ind,
-                    &format!("for (let {idx} = 0; {idx} < {count}; {idx}++) {{"),
-                );
-                self.line(ind + 1, &format!("const {e} = {l}[{idx}];"));
-                self.sd(inner, &e, &e, ind + 1);
-                self.line(ind, "}");
+                self.line(ind, &format!("let {idx} = 0;"));
+                self.guarded(ind, &format!("atIndex(e, {idx})"), |g, ind| {
+                    g.line(ind, &format!("for (; {idx} < {count}; {idx}++) {{"));
+                    g.line(ind + 1, &format!("const {e} = {l}[{idx}];"));
+                    g.sd(inner, &e, &e, ind + 1);
+                    g.line(ind, "}");
+                });
             }
             NTy::Map(k, v) => {
                 let m = self.var(hint);
@@ -2001,9 +2033,13 @@ impl Gen<'_> {
                     NTy::Int | NTy::Float => format!("Number({kk})"),
                     _ => kk.clone(),
                 };
-                self.sd(k, &key_expr, &kk, ind + 1);
+                self.guarded(ind + 1, &format!("atEntry(e, {kk}, false)"), |g, ind| {
+                    g.sd(k, &key_expr, &kk, ind);
+                });
                 let vv = child(&m, "value");
-                self.sd(v, &format!("{m}[{kk}]"), &vv, ind + 1);
+                self.guarded(ind + 1, &format!("atEntry(e, {kk}, true)"), |g, ind| {
+                    g.sd(v, &format!("{m}[{kk}]"), &vv, ind);
+                });
                 self.line(ind, "}");
             }
             NTy::Tuple(items) => {
@@ -2014,7 +2050,9 @@ impl Gen<'_> {
                 );
                 self.line(ind, &format!("w.u8(9); w.u32({});", items.len()));
                 for (j, it) in items.iter().enumerate() {
-                    self.sd(it, &format!("{tv}[{j}]"), &child(&tv, &j.to_string()), ind);
+                    self.guarded(ind, &format!("atIndex(e, {j})"), |g, ind| {
+                        g.sd(it, &format!("{tv}[{j}]"), &child(&tv, &j.to_string()), ind);
+                    });
                 }
             }
             NTy::Union(i) => {
@@ -2203,7 +2241,7 @@ impl Gen<'_> {
         self.line(
             1,
             &format!(
-                "throw new ArgError(`${{describeValue(v)}} is not a member of {}${{first === null ? \"\" : `: ${{first.message}}`}}`);",
+                "throw new ArgError(`${{describeValue(v)}} is not a member of {}${{first === null ? \"\" : `: ${{whereText(first)}}`}}`);",
                 members
                     .iter()
                     .map(|m| m.label(&self.ctx.plan))
@@ -2331,9 +2369,11 @@ impl Gen<'_> {
             .collect();
         let dec = self.ctx.dec_of(&self.ctx.plan.returns[fqn]);
         let me = &self.ctx.names.call[fi];
+        let names: Vec<String> = f.params.iter().map(|(n, _)| ts_string(n)).collect();
         let args = format!(
-            "{fi}, {}, [{}], [{}], {dec}",
+            "{fi}, {}, [{}], [{}], [{}], {dec}",
             ts_string(fqn),
+            names.join(", "),
             encs.join(", "),
             absent.join(", ")
         );
@@ -2581,7 +2621,7 @@ mod tests {
         assert!(root.contains("const $b = $rt.controls($opts, [\"opt\"], \"user.pick\"); return $c.call_pick(x, $rt.own($opts, \"opt\"), $b);"), "{root}");
         // The function's call, from its types' codecs.
         let codecs = file(&sdk, "_baml_codecs.ts");
-        assert!(codecs.contains("export const call_birthday = functionSpec(0, \"user.birthday\", [e_Person], [0], d_Person);\nexport const call_birthday_async = functionSpec(0, \"user.birthday\", [e_Person], [0], d_Person, \"async\");"), "{codecs}");
+        assert!(codecs.contains("export const call_birthday = functionSpec(0, \"user.birthday\", [\"p\"], [e_Person], [0], d_Person);\nexport const call_birthday_async = functionSpec(0, \"user.birthday\", [\"p\"], [e_Person], [0], d_Person, \"async\");"), "{codecs}");
         assert!(root.contains("import * as $c from \"./_baml_codecs.js\";\nimport * as $rt from \"./_baml_native.js\";\n"));
         assert!(root.contains("export { initNative } from \"./_baml_native.js\";"));
         assert!(!root.contains("initializeRuntimeFromBlob"));
@@ -2597,7 +2637,7 @@ mod tests {
         let sdk = generate(&pool());
         let codecs = file(&sdk, "_baml_codecs.ts");
         assert!(codecs.contains(
-            "function e_Person(v: any, w: Writer): void { // user.Person\n  objectOf(v, \"a Person\");\n  if (!(v instanceof Person)) onlyKeys(v, [\"name\", \"age\", \"nick\"], \"Person\");\n  const name = own(v, \"name\");\n  if (name === undefined) missing(\"name\");\n  w.str(name);\n"
+            "function e_Person(v: any, w: Writer): void { // user.Person\n  objectOf(v, \"a Person\");\n  if (!(v instanceof Person)) onlyKeys(v, [\"name\", \"age\", \"nick\"], \"Person\");\n  const name = own(v, \"name\");\n  if (name === undefined) missing(\"name\");\n  try {\n    w.str(name);\n  } catch (e) { atField(e, \"name\"); throw e; }\n"
         ), "{codecs}");
         assert!(codecs.contains(
             "  const o = Object.create(Person.prototype);\n  o[\"name\"] = name;\n  o[\"age\"] = age;\n  o[\"nick\"] = nick;\n  return o;\n"

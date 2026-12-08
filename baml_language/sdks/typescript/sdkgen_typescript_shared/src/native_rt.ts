@@ -108,7 +108,39 @@ export function unavailable(what: string): never {
  * this, and only this is reported as an invalid argument; an error thrown by
  * user code (a getter, a proxy, a nested BAML call) passes through
  * unchanged. */
-export class ArgError extends TypeError {}
+export class ArgError extends TypeError {
+  /** The path to the refused value inside the argument (`.tags`, `[1]`),
+   * outermost first: each container adds its part as the error leaves it,
+   * in a `catch` (nothing on the success path). */
+  where: string[] = [];
+  /** The parameter, where the encoder of several arguments sets it. */
+  param: string | undefined = undefined;
+}
+
+/** `e` left the field `name` of a class value. */
+export function atField(e: unknown, name: string): void {
+  if (e instanceof ArgError) e.where.unshift(`.${name}`);
+}
+
+/** `e` left item `i` of a list or tuple. */
+export function atIndex(e: unknown, i: number): void {
+  if (e instanceof ArgError) e.where.unshift(`[${i}]`);
+}
+
+/** `e` left the entry of key `k` of a map: its value, else (`keyOk` false)
+ * the key itself. */
+export function atEntry(e: unknown, k: unknown, keyOk: boolean): void {
+  if (!(e instanceof ArgError)) return;
+  let text = JSON.stringify(k) ?? String(k);
+  if (text.length > 40) text = `${text.slice(0, 37)}...`;
+  e.where.unshift(keyOk ? `[${text}]` : ` (key ${text})`);
+}
+
+/** `e` with the path to the refused value: `.tags[1]: expected a string,
+ * got number 7`. */
+export function whereText(e: ArgError): string {
+  return e.where.length === 0 ? e.message : `${e.where.join("")}: ${e.message}`;
+}
 
 /** A `baml.json.json` position: the value must be json, as today's back end
  * checks it (`null`, booleans, finite numbers, bigints, strings, arrays of
@@ -136,9 +168,13 @@ export function checkJson(v: unknown): void {
   }
 }
 
-export function badArgument(fqn: string, err: unknown): unknown {
+/** An argument the encoder could not write (wrong type, out of range),
+ * with where: `p.tags[1]: expected a string, got number 7`. */
+export function badArgument(fqn: string, err: unknown, param?: string): unknown {
   if (!(err instanceof ArgError)) return err;
-  return new TypeError(`${fqn}: invalid argument: ${err.message}`);
+  const p = param ?? err.param;
+  const where = p === undefined ? whereText(err) : `${p}${err.where.join("")}: ${err.message}`;
+  return new TypeError(`${fqn}: invalid argument: ${where}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -323,7 +359,12 @@ export class Writer {
         p += 8;
       } else {
         this.p = p;
-        this.i64(x);
+        try {
+          this.i64(x);
+        } catch (e) {
+          atIndex(e, i);
+          throw e;
+        }
         dv = this.dv;
         p = this.p;
       }
@@ -343,7 +384,12 @@ export class Writer {
       const x = v[i];
       if (typeof x !== "number") {
         this.p = p;
-        this.f64(x);
+        try {
+          this.f64(x);
+        } catch (e) {
+          atIndex(e, i);
+          throw e;
+        }
       }
       dv.setFloat64(p, x as number, true);
       p += 8;
@@ -362,7 +408,12 @@ export class Writer {
       const x = v[i];
       if (typeof x !== "boolean") {
         this.p = p;
-        this.bool(x);
+        try {
+          this.bool(x);
+        } catch (e) {
+          atIndex(e, i);
+          throw e;
+        }
       }
       b[p++] = x ? 1 : 0;
     }

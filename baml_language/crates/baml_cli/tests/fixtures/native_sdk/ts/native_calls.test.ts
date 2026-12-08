@@ -882,6 +882,23 @@ describe("cancel tokens ($baml.cancel)", () => {
   });
 });
 
+describe("refused arguments", () => {
+  it("a refused argument says where", () => {
+    // Values the type checker would have refused, forced past it: the SDK
+    // refuses them while it encodes, and names the parameter and the path.
+    const mk = () => new Person({ name: "Ada", age: 36, tags: ["a", "b"], address: new Address({ street: "x", zip: 1 }), nick: null });
+    const bad = mk();
+    (bad.tags as any)[1] = 7;
+    expect(() => s.birthday_sync(bad)).toThrow(/birthday: invalid argument: p\.tags\[1\]: expected a string, got number 7$/);
+    const deep = mk();
+    deep.address = new Address({ street: "x", zip: "1" as any });
+    expect(() => s.birthday_sync(deep)).toThrow(/invalid argument: p\.address\.zip: expected int, got string 1$/);
+    expect(() => s.counts_sync(["a", "b", 3 as any])).toThrow(/invalid argument: words\[2\]: expected a string, got number 3$/);
+    // The second of two parameters.
+    expect(() => s.divide_sync(1, "x" as any)).toThrow(/invalid argument: b: expected int, got string x$/);
+  });
+});
+
 describe("projections", () => {
   it("a generic result typed by an unpinned projection", async () => {
     // `take_any<T extends Source>(source: T) -> T.Item`: the result's type is
