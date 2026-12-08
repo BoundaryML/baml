@@ -43,20 +43,28 @@ impl ForwardSignals {
 #[cfg(unix)]
 #[expect(
     unsafe_code,
-    reason = "kill and getpgid use a live, unreaped child's PID"
+    reason = "kill, getpgid, getpgrp, getsid, and getpid query or signal a live, unreaped child"
 )]
 pub(crate) fn forward(child: &tokio::process::Child, signal: Signal) {
     let Some(pid) = child.id().and_then(|pid| libc::pid_t::try_from(pid).ok()) else {
         return;
     };
-    // Only kernel-generated SIGINT is treated as a terminal group event.
-    // A process-directed SIGINT must reach the child even with terminal stdin.
-    // SAFETY: getpgrp/getpgid only query process groups; pid is the live child.
-    if signal.number == libc::SIGINT
-        && signal.from_kernel
-        && unsafe { libc::getpgid(pid) == libc::getpgrp() }
-    {
-        return;
+    // Only kernel-generated signals can already have been broadcast to the
+    // foreground process group. Process-directed signals (e.g. kill(pid, ...))
+    // must always be forwarded.
+    // SAFETY: getpgid/getpgrp/getsid/getpid only query process metadata; pid is
+    // the live, unreaped child.
+    if signal.from_kernel && unsafe { libc::getpgid(pid) == libc::getpgrp() } {
+        // Terminal Ctrl-C delivers SIGINT to the entire foreground process group.
+        if signal.number == libc::SIGINT {
+            return;
+        }
+        // Session-leader exit delivers SIGHUP to the foreground process group.
+        // PTY hangup sends SIGHUP only to the session leader, so a host that is
+        // the session leader must still forward it to its child.
+        if signal.number == libc::SIGHUP && unsafe { libc::getsid(0) != libc::getpid() } {
+            return;
+        }
     }
     // SAFETY: the reaper has not waited on this child yet, so its PID cannot
     // have been reused. The signal came from the executable host dispatcher.

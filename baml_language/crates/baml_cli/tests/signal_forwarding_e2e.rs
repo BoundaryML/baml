@@ -227,18 +227,13 @@ fn child_exit_restores_root_signal_cancellation() {
     assert!(tmp.path().join("root-cleanup").exists());
 }
 
-fn assert_pty_sigint(from_terminal: bool) {
-    let (tmp, binary) = fixture(
-        r#"baml.sys.run("/bin/sh", args = ["child.sh"], forward_signals = true)"#,
-        "",
-        false,
-    );
+fn open_pty() -> (File, File) {
     let (mut master, mut slave) = (-1, -1);
     #[expect(
         unsafe_code,
         reason = "open a fixture PTY and transfer its descriptors to File"
     )]
-    let (master, slave) = unsafe {
+    unsafe {
         assert_eq!(
             libc::openpty(
                 &raw mut master,
@@ -263,9 +258,11 @@ fn assert_pty_sigint(from_terminal: bool) {
         assert_ne!(libc::fcntl(master, libc::F_SETFD, libc::FD_CLOEXEC), -1);
         assert_ne!(libc::fcntl(slave, libc::F_SETFD, libc::FD_CLOEXEC), -1);
         (File::from_raw_fd(master), File::from_raw_fd(slave))
-    };
-    let mut cmd = command(&binary, tmp.path());
-    cmd.args(["run", "main"]).stdin(slave);
+    }
+}
+
+fn attach_controlling_pty(cmd: &mut Command, slave: File) {
+    cmd.stdin(slave);
     #[allow(
         clippy::useless_conversion,
         reason = "ioctl request types differ on macOS and Linux"
@@ -284,16 +281,49 @@ fn assert_pty_sigint(from_terminal: bool) {
             Ok(())
         });
     }
+}
+
+#[derive(Clone, Copy)]
+enum PtySignal {
+    TerminalCtrlC,
+    HostSigint,
+    TerminalHangup,
+    HostSighup,
+}
+
+fn assert_pty_signal(case: PtySignal) {
+    let (tmp, binary) = fixture(
+        r#"baml.sys.run("/bin/sh", args = ["child.sh"], forward_signals = true)"#,
+        "",
+        false,
+    );
+    let (master, slave) = open_pty();
+    let mut cmd = command(&binary, tmp.path());
+    cmd.args(["run", "main"]);
+    attach_controlling_pty(&mut cmd, slave);
     let mut parent = ProcessGroup(cmd.spawn().unwrap());
     drop(cmd); // Release the builder's copy of the slave descriptor.
     // Drop the master before the process guard on a panic, unblocking any TTY drain.
-    let mut master = master;
+    let mut master = Some(master);
     wait_for(&tmp.path().join("ready"), &mut parent.0);
-    if from_terminal {
-        master.write_all(&[3]).unwrap(); // The terminal's VINTR (Ctrl-C).
-    } else {
-        send(parent.0.id(), libc::SIGINT);
-    }
+    let expected = match case {
+        PtySignal::TerminalCtrlC => {
+            master.as_mut().unwrap().write_all(&[3]).unwrap(); // The terminal's VINTR (Ctrl-C).
+            "INT\n"
+        }
+        PtySignal::HostSigint => {
+            send(parent.0.id(), libc::SIGINT);
+            "INT\n"
+        }
+        PtySignal::TerminalHangup => {
+            drop(master.take());
+            "HUP\n"
+        }
+        PtySignal::HostSighup => {
+            send(parent.0.id(), libc::SIGHUP);
+            "HUP\n"
+        }
+    };
     wait_for(&tmp.path().join("received"), &mut parent.0);
     std::thread::sleep(Duration::from_millis(200));
     assert!(parent.0.try_wait().unwrap().is_none());
@@ -301,17 +331,75 @@ fn assert_pty_sigint(from_terminal: bool) {
     assert_eq!(wait(&mut parent.0).code(), Some(23));
     assert_eq!(
         std::fs::read_to_string(tmp.path().join("received")).unwrap(),
-        "INT\n"
+        expected
     );
     drop(master);
 }
 
 #[test]
 fn terminal_ctrl_c_is_not_delivered_twice() {
-    assert_pty_sigint(true);
+    assert_pty_signal(PtySignal::TerminalCtrlC);
 }
 
 #[test]
 fn host_only_sigint_is_forwarded_with_terminal_stdin() {
-    assert_pty_sigint(false);
+    assert_pty_signal(PtySignal::HostSigint);
+}
+
+#[test]
+fn terminal_hangup_is_forwarded_by_session_leader() {
+    assert_pty_signal(PtySignal::TerminalHangup);
+}
+
+#[test]
+fn host_only_sighup_is_forwarded_with_terminal_stdin() {
+    assert_pty_signal(PtySignal::HostSighup);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn session_leader_exit_sighup_is_not_delivered_twice() {
+    let (tmp, binary) = fixture(
+        r#"baml.sys.run("/bin/sh", args = ["child.sh"], forward_signals = true)"#,
+        "",
+        false,
+    );
+    let (master, slave) = open_pty();
+    let mut cmd = command(Path::new("/bin/sh"), tmp.path());
+    cmd.args([
+        "-c",
+        r#""$1" run main &
+while [ ! -f ready ]; do sleep 0.05; done
+exit 0"#,
+        "sh",
+        binary.to_str().unwrap(),
+    ]);
+    attach_controlling_pty(&mut cmd, slave);
+    let mut leader = ProcessGroup(cmd.spawn().unwrap());
+    drop(cmd); // Release the builder's copy of the slave descriptor.
+    // Drop the master before the process guard on a panic, unblocking any TTY drain.
+    let _master = master;
+    assert!(wait(&mut leader.0).success());
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !tmp.path().join("received").exists() {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for child SIGHUP"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!tmp.path().join("parent-finished").exists());
+    std::fs::write(tmp.path().join("allow-exit"), "").unwrap();
+    while !tmp.path().join("parent-finished").exists() {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for parent-finished"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        std::fs::read_to_string(tmp.path().join("received")).unwrap(),
+        "HUP\n"
+    );
 }

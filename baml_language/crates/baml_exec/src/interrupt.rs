@@ -132,8 +132,8 @@ impl Interrupts {
     }
 }
 
-/// Retain OS origin metadata so a direct SIGINT to a terminal-attached host
-/// is distinguishable from the terminal's foreground-group Ctrl-C event.
+/// Retain OS origin metadata so a direct SIGINT/SIGHUP to a terminal-attached
+/// host is distinguishable from the terminal's foreground-group events.
 #[cfg(unix)]
 struct Signals(signal_hook_tokio::SignalsInfo<signal_hook::iterator::exfiltrator::WithOrigin>);
 
