@@ -3416,6 +3416,7 @@ mod real_io {
     use std::{
         io::{Read, Write},
         net::{TcpListener, TcpStream},
+        sync::atomic::AtomicUsize,
     };
 
     use super::*;
@@ -3472,68 +3473,90 @@ mod real_io {
             .port()
     }
 
+    /// What one HTTP server saw, counted per connection. Each server has its
+    /// own, so tests running at the same time do not mix their counts.
+    #[derive(Default)]
+    pub(super) struct HttpStats {
+        /// Connections `accept` returned.
+        pub(super) accepted: AtomicUsize,
+        /// Connections closed by the client before a whole request.
+        pub(super) empty: AtomicUsize,
+        /// Requests read in full, and those for `/hello`.
+        pub(super) requests: AtomicUsize,
+        pub(super) hello: AtomicUsize,
+        /// Responses written and flushed.
+        pub(super) answered: AtomicUsize,
+        /// After the response: the client closed its side (it read the
+        /// response and is done), or did not within 5 s.
+        pub(super) client_closed: AtomicUsize,
+        pub(super) drain_timeouts: AtomicUsize,
+        /// Errors, with the step they happened in.
+        pub(super) errors: Mutex<Vec<String>>,
+    }
+
+    impl HttpStats {
+        pub(super) fn summary(&self) -> String {
+            let n = |c: &AtomicUsize| c.load(Ordering::SeqCst);
+            format!(
+                "accepted {} empty {} requests {} (hello {}) answered {} client_closed {} \
+                 drain_timeouts {} errors {:?}",
+                n(&self.accepted),
+                n(&self.empty),
+                n(&self.requests),
+                n(&self.hello),
+                n(&self.answered),
+                n(&self.client_closed),
+                n(&self.drain_timeouts),
+                self.errors.lock().unwrap()
+            )
+        }
+
+        fn error(&self, e: String) {
+            self.errors.lock().unwrap().push(e);
+        }
+    }
+
+    pub(super) struct HttpServer {
+        pub(super) addr: String,
+        pub(super) stats: Arc<HttpStats>,
+    }
+
     /// A minimal HTTP/1.1 server, one thread per connection:
     /// - `GET /hello` → 200, header `x-test: yes`, body `hello`;
     /// - `GET /slow` → the same after 3 s;
     /// - `POST /echo` → 201, body `x-sent=<header x-sent> body=<body>`.
-    pub(super) fn http_server() -> String {
+    pub(super) fn http_server() -> HttpServer {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = l.local_addr().unwrap().to_string();
+        let stats = Arc::new(HttpStats::default());
+        let st = Arc::clone(&stats);
         thread::spawn(move || {
             for conn in l.incoming() {
                 match conn {
                     Ok(conn) => {
-                        HTTP_ACCEPTED.fetch_add(1, Ordering::SeqCst);
-                        thread::spawn(move || match serve_http(conn) {
-                            Ok(true) => {
-                                HTTP_SERVED.fetch_add(1, Ordering::SeqCst);
-                            }
-                            Ok(false) => {
-                                HTTP_EMPTY.fetch_add(1, Ordering::SeqCst);
-                            }
-                            Err(e) => HTTP_ERRORS.lock().unwrap().push(format!("serve: {e}")),
-                        });
+                        st.accepted.fetch_add(1, Ordering::SeqCst);
+                        let st = Arc::clone(&st);
+                        thread::spawn(move || serve_http(conn, &st));
                     }
-                    Err(e) => HTTP_ERRORS.lock().unwrap().push(format!("accept: {e}")),
+                    Err(e) => st.error(format!("accept: {e}")),
                 }
             }
         });
-        addr
+        HttpServer { addr, stats }
     }
 
-    /// What the HTTP servers saw: connections accepted, requests answered,
-    /// connections closed before a request, errors.
-    pub(super) static HTTP_ACCEPTED: std::sync::atomic::AtomicUsize =
-        std::sync::atomic::AtomicUsize::new(0);
-    pub(super) static HTTP_SERVED: std::sync::atomic::AtomicUsize =
-        std::sync::atomic::AtomicUsize::new(0);
-    pub(super) static HTTP_EMPTY: std::sync::atomic::AtomicUsize =
-        std::sync::atomic::AtomicUsize::new(0);
-    pub(super) static HTTP_HELLO: std::sync::atomic::AtomicUsize =
-        std::sync::atomic::AtomicUsize::new(0);
-    pub(super) static HTTP_ERRORS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-    pub(super) fn http_counts() -> String {
-        format!(
-            "accepted {} served {} (hello {}) empty {} errors {:?}",
-            HTTP_ACCEPTED.load(Ordering::SeqCst),
-            HTTP_SERVED.load(Ordering::SeqCst),
-            HTTP_HELLO.load(Ordering::SeqCst),
-            HTTP_EMPTY.load(Ordering::SeqCst),
-            HTTP_ERRORS.lock().unwrap()
-        )
-    }
-
-    /// Ok(false): the client closed before sending a request.
-    fn serve_http(mut conn: TcpStream) -> std::io::Result<bool> {
+    fn serve_http(mut conn: TcpStream, st: &HttpStats) {
         let mut buf = Vec::new();
         let mut chunk = [0u8; 4096];
         let head_end = loop {
-            let n = conn.read(&mut chunk)?;
-            if n == 0 {
-                return Ok(false);
+            match conn.read(&mut chunk) {
+                Ok(0) => {
+                    st.empty.fetch_add(1, Ordering::SeqCst);
+                    return;
+                }
+                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                Err(e) => return st.error(format!("read request: {e}")),
             }
-            buf.extend_from_slice(&chunk[..n]);
             if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
                 break i + 4;
             }
@@ -3551,18 +3574,19 @@ mod real_io {
             .and_then(|v| v.parse().ok())
             .unwrap_or(0);
         while buf.len() < head_end + len {
-            let n = conn.read(&mut chunk)?;
-            if n == 0 {
-                break;
+            match conn.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                Err(e) => return st.error(format!("read body: {e}")),
             }
-            buf.extend_from_slice(&chunk[..n]);
         }
+        st.requests.fetch_add(1, Ordering::SeqCst);
         let body =
             String::from_utf8_lossy(&buf[head_end..(head_end + len).min(buf.len())]).to_string();
         let path = head.split_whitespace().nth(1).unwrap_or("/").to_string();
         let (status, text) = match path.as_str() {
             "/hello" => {
-                HTTP_HELLO.fetch_add(1, Ordering::SeqCst);
+                st.hello.fetch_add(1, Ordering::SeqCst);
                 ("200 OK", "hello".to_string())
             }
             "/slow" => {
@@ -3582,16 +3606,37 @@ mod real_io {
             "HTTP/1.1 {status}\r\nContent-Length: {}\r\nx-test: yes\r\nConnection: close\r\n\r\n{text}",
             text.len()
         );
-        conn.write_all(resp.as_bytes())?;
-        conn.flush()?;
+        if let Err(e) = conn.write_all(resp.as_bytes()).and_then(|()| conn.flush()) {
+            return st.error(format!("write response: {e}"));
+        }
+        st.answered.fetch_add(1, Ordering::SeqCst);
         // A graceful close: stop writing, then drain what the client still
         // sends until it closes, so closing never resets the connection
         // (which could discard the response before the client reads it).
-        conn.shutdown(std::net::Shutdown::Write)?;
-        conn.set_read_timeout(Some(Duration::from_secs(5)))?;
+        if let Err(e) = conn.shutdown(std::net::Shutdown::Write) {
+            return st.error(format!("shutdown: {e}"));
+        }
+        let _ = conn.set_read_timeout(Some(Duration::from_secs(5)));
         let mut sink = [0u8; 1024];
-        while matches!(conn.read(&mut sink), Ok(n) if n > 0) {}
-        Ok(true)
+        loop {
+            match conn.read(&mut sink) {
+                Ok(0) => {
+                    st.client_closed.fetch_add(1, Ordering::SeqCst);
+                    return;
+                }
+                Ok(_) => {}
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    st.drain_timeouts.fetch_add(1, Ordering::SeqCst);
+                    return;
+                }
+                Err(e) => return st.error(format!("drain: {e}")),
+            }
+        }
     }
 
     /// Echoes every byte back, one thread per connection.
@@ -3705,7 +3750,8 @@ fn io_files_write_read_and_missing() {
 fn io_http_requests() {
     use real_io::*;
     let h = io_host();
-    let addr = http_server();
+    let srv = http_server();
+    let addr = &srv.addr;
     let url = format!("http://{addr}/hello");
     assert_eq!(
         returned_text(&h.sync("http_get", &str_args(&[&url]))),
@@ -3848,7 +3894,7 @@ fn io_handles_kept_across_calls() {
     // (status, headers, url) and comes back the same way; its body, a
     // `rust class`, stays on the BAML side as a handle (the last field)
     // and is read by BAML code in later calls.
-    let http = http_server();
+    let http = http_server().addr;
     let (st, resp) = h.sync(
         "http_response",
         &str_args(&[&format!("http://{http}/hello")]),
@@ -3909,10 +3955,9 @@ fn io_two_hundred_concurrent_http_calls() {
         return;
     }
     let h = io_host();
-    let addr = http_server();
-    let url = format!("http://{addr}/hello");
+    let srv = http_server();
+    let url = format!("http://{}/hello", srv.addr);
     let args = str_args(&[&url]);
-    let before = http_counts();
     let asyncs: Vec<u64> = (0..100).map(|_| h.call("http_get", &args)).collect();
     let syncs: Vec<_> = (0..10)
         .map(|_| {
@@ -3939,12 +3984,27 @@ fn io_two_hundred_concurrent_http_calls() {
     for t in syncs {
         failures.extend(t.join().unwrap());
     }
+    // The server's own count, against the 200 requests sent: every
+    // connection accepted, every request answered, nothing more (a client
+    // that retried would show up here). A request that fails although the
+    // server accepted and answered it (or saw it arrive empty) lost its
+    // socket on the client side: the runtime closes a recycled `PollDesc`
+    // slot when an explicitly closed socket is dropped later
+    // (reports/io-flake/, fix pending in `bex2_async_io`).
+    let n = |c: &std::sync::atomic::AtomicUsize| c.load(Ordering::SeqCst);
     assert!(
         failures.is_empty(),
-        "{} of 200 failed: {:?}; server before: {before}; after: {}",
+        "{} of 200 failed: {:?}; server: {}",
         failures.len(),
         failures,
-        http_counts()
+        srv.stats.summary()
+    );
+    assert!(
+        n(&srv.stats.accepted) == 200
+            && n(&srv.stats.hello) == 200
+            && n(&srv.stats.answered) == 200,
+        "server: {}",
+        srv.stats.summary()
     );
     let s = h.stats();
     assert_eq!(s["calls_in_flight"], 0, "{s}");
