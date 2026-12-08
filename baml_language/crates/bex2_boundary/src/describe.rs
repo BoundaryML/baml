@@ -200,8 +200,15 @@ pub fn ty_json(program: &Program, ty: &Ty) -> Json {
             json!({"kind": "tuple", "items": items.iter().map(|t| ty_json(program, t)).collect::<Vec<_>>()})
         }
         Ty::Optional(t) => json!({"kind": "optional", "of": ty_json(program, t)}),
+        // Members in their canonical order: a member's number on the wire
+        // is its position here.
         Ty::Union(ms) => {
-            json!({"kind": "union", "members": ms.iter().map(|t| ty_json(program, t)).collect::<Vec<_>>()})
+            let members: Vec<Json> = program
+                .canonical_order(ms)
+                .into_iter()
+                .map(|i| ty_json(program, &ms[i]))
+                .collect();
+            json!({"kind": "union", "members": members})
         }
         Ty::Function(f) => json!({
             "kind": "function",

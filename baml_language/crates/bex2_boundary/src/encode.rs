@@ -608,13 +608,17 @@ impl Enc<'_> {
         let order = exact
             .into_iter()
             .chain((0..members.len()).filter(move |&j| Some(j) != exact));
+        // The member is chosen in the order written; its number is its
+        // canonical position.
+        let canonical = self.program.canonical_order(members);
         let mut why = None;
         for i in order {
             if !kind_fits(self.program, v, &members[i]) {
                 continue;
             }
             let (mark, handles) = (self.out.len(), self.added.len());
-            self.out.put_u32(i as u32);
+            let number = canonical.iter().position(|&w| w == i).unwrap_or(i);
+            self.out.put_u32(number as u32);
             match self.typed(&members[i], v, depth + 1) {
                 Ok(()) => return Ok(()),
                 Err(e) => {

@@ -29,7 +29,9 @@ use std::borrow::Cow;
 
 use baml_native_rt::__glue as glue;
 use baml_type::RealizedTy;
-use bex2_abi::{OSWorker, TAG_OBJ_TUPLE, TAG_OBJ_TYPE, value_as_raw_ptr, value_layout};
+use bex2_abi::{
+    OSWorker, TAG_OBJ_ARRAY, TAG_OBJ_TUPLE, TAG_OBJ_TYPE, value_as_raw_ptr, value_layout,
+};
 use bex2_heap::instance_to_value;
 use bex2_heap_types::{ClassObject, Object, ObjectLayout, ThinPtr, TypeObject, Value};
 
@@ -696,17 +698,24 @@ impl<'a, 'c> Decoder<'a, 'c> {
         }
     }
 
-    /// Reads tag 16 and its index into a union's flat `members` (two or more).
+    /// Reads tag 16 and a union member's number (its canonical position
+    /// among the flat `members`, two or more). Returns the member's index in
+    /// `members` (the order written, which the rest of the decoder uses).
     fn read_member<'m>(&mut self, members: &'m [Ty]) -> Result<(u32, &'m Ty), String> {
         let _ = self.r.u8()?;
         let idx = self.r.u32()?;
-        let m = members.get(idx as usize).ok_or_else(|| {
-            format!(
-                "union member {idx} does not exist (the union has {})",
-                members.len()
-            )
-        })?;
-        Ok((idx, m))
+        let written = self
+            .program
+            .canonical_order(members)
+            .get(idx as usize)
+            .copied()
+            .ok_or_else(|| {
+                format!(
+                    "union member {idx} does not exist (the union has {})",
+                    members.len()
+                )
+            })?;
+        Ok((written as u32, &members[written]))
     }
 
     /// What handle `id`'s value is (on the worker).
@@ -1149,7 +1158,11 @@ impl<'a, 'c> Decoder<'a, 'c> {
                 self.refuse_generic(id, args)?;
                 let mut values = Vec::with_capacity(fields.len().min(self.r.remaining()));
                 for f in fields {
-                    let fty = substitute(&f.ty, args);
+                    let fty: Cow<'_, Ty> = if args.is_empty() {
+                        Cow::Borrowed(&f.ty)
+                    } else {
+                        Cow::Owned(substitute(&f.ty, args))
+                    };
                     let v = self
                         .read_typed_dyn(&fty, depth + 1)
                         .map_err(|e| format!("field `{}`: {e}", f.name))?;
@@ -1230,10 +1243,7 @@ impl<'a, 'c> Decoder<'a, 'c> {
         if let Dyn::Member(idx, inner) = d {
             return match ty {
                 Ty::Optional(_) | Ty::Union(_) => match flat_view(ty).0.get(*idx as usize) {
-                    Some(member) => {
-                        let member = member.clone();
-                        self.build(inner, &member, depth + 1)
-                    }
+                    Some(member) => self.build(inner, member, depth + 1),
                     None => Err(format!("union member {idx} does not exist")),
                 },
                 _ => Err("a union member index where the type is not a union".to_string()),
@@ -1252,15 +1262,13 @@ impl<'a, 'c> Decoder<'a, 'c> {
                 }
                 let member = match members {
                     [] => return Err(mismatch("null".to_string())),
-                    [only] => only.clone(),
+                    [only] => only,
                     _ => match pick_member(program, d, members, depth) {
-                        Ok((m, _)) => m.clone(),
-                        Err(e) => closest_member(program, d, members, depth, &e)
-                            .ok_or(e)?
-                            .clone(),
+                        Ok((m, _)) => m,
+                        Err(e) => closest_member(program, d, members, depth, &e).ok_or(e)?,
                     },
                 };
-                self.build(d, &member, depth + 1)
+                self.build(d, member, depth + 1)
             }
             Ty::Class(id) | Ty::Generic(id, _) if is_host_value_type(program, *id) => match d {
                 Dyn::HostValue(idx) => self.make_host_value(*idx),
@@ -1317,6 +1325,20 @@ impl<'a, 'c> Decoder<'a, 'c> {
             Ty::Map(kt, vt) => match d {
                 Dyn::Map(entries) => self.build_map(entries, Some((kt, vt)), depth),
                 _ => Err(mismatch("map".to_string())),
+            },
+            // The common scalars directly (what `own_type_matches` then
+            // `build_dynamic` would do, with the same message on a mismatch).
+            Ty::Int => match d {
+                Dyn::Int(i) => Ok(Value::int(*i)),
+                _ => Err(mismatch(kind_text(program, ty))),
+            },
+            Ty::Bool => match d {
+                Dyn::Bool(b) => Ok(Value::boolean(*b)),
+                _ => Err(mismatch(kind_text(program, ty))),
+            },
+            Ty::String => match d {
+                Dyn::Str(s) => Ok(self.w().alloc_string_val(s)),
+                _ => Err(mismatch(kind_text(program, ty))),
             },
             Ty::Float => match d {
                 Dyn::Float(f) => Ok(Value::float(*f)),
@@ -1533,7 +1555,11 @@ impl<'a, 'c> Decoder<'a, 'c> {
             }
             let mut fs = Vec::with_capacity(fields.len());
             for (f, fv) in descs.iter().zip(fields) {
-                let fty = substitute(&f.ty, args);
+                let fty: Cow<'_, Ty> = if args.is_empty() {
+                    Cow::Borrowed(&f.ty)
+                } else {
+                    Cow::Owned(substitute(&f.ty, args))
+                };
                 let v = self
                     .build(fv, &fty, depth + 1)
                     .map_err(|e| format!("field `{}`: {e}", f.name))?;
@@ -1652,19 +1678,17 @@ impl<'a, 'c> Decoder<'a, 'c> {
                 roots.push(self.w().push_root(x));
             }
             let w = self.w();
-            let ty_ptr = ty.map(|r| type_ptr(w.get_root(r)));
-            let arr = w.alloc_array_val(items.len(), ty_ptr);
-            let r_arr = w.push_root(arr);
-            for (i, &r) in roots.iter().enumerate() {
-                let (cur, x) = (w.get_root(r_arr), w.get_root(r));
-                // SAFETY: a live array; `array_push` roots both values while
-                // it allocates and writes through the barrier.
-                unsafe { bex2_runtime::ops::array_push(w, cur, x) };
-                if w.take_exception().is_some() {
-                    return Err(format!("[{i}]: could not append to the list"));
-                }
-            }
-            Ok(w.get_root(r_arr))
+            let ty_ptr = match ty {
+                Some(r) => type_ptr(w.get_root(r)),
+                None => w.sentinels().unknown_type,
+            };
+            // One allocation of the whole list: the heap roots the type and
+            // the elements across it and card-marks the storage if it is
+            // old, instead of one locked `array_push` per element.
+            let values: Vec<Value> = roots.iter().map(|&r| w.get_root(r)).collect();
+            let arr = w.alloc_array(ty_ptr, &values);
+            // SAFETY: a fresh array object.
+            Ok(unsafe { Value::object(TAG_OBJ_ARRAY, arr.cast::<Object>()) })
         })();
         self.w().pop_roots_to(mark);
         r
