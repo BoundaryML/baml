@@ -2745,8 +2745,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         self.builder.set_current_block(bb_header);
         let next_method = Name::new("next");
         // `Iterator.next` returns `Self.Item | Done`.
-        let next_local = self.checked_temp(crate::ir::decl_union_of(
-            self.db,
+        let next_local = self.checked_temp(crate::ir::union_of(
+            &self.hir_facts(),
             [elem_ty.clone(), self.baml_iter_done_ty()],
         ));
         // `iterator.next()`: the iterator value's concrete adapter class resolves
@@ -3706,9 +3706,13 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         // from the receiver's actual type. We deliberately do *not* erase type
         // variables: `RuntimeTy` carries them, and erasing to `unknown` would
         // throw away the information needed to resolve the type at run time.
-        let resolved = self.resolve_ty_projections(ty);
-        let runtime_ready = Self::runtime_ready_ty(resolved);
-        self.runtime().convert(&runtime_ready)
+        //
+        // An effect parameter with no frame slot is erased first, so the
+        // normal form is of the type MIR declares: a union the erasure gave
+        // an `unknown` member is `unknown`.
+        let erased = Self::runtime_ready_ty(ty.clone());
+        self.runtime()
+            .convert(&self.resolve_ty_projections(&erased))
     }
 
     /// A checked type's runtime representation: literal freshness is a
@@ -5119,7 +5123,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             let dummy = MirBuilder::new(callee.clone(), 0);
             let builder = std::mem::replace(&mut self.builder, dummy);
             let mut mir = builder.build_from_body(
-                self.interner,
                 crate::function_layout(self.db, DeclRef::Source(func_loc)),
                 parsed_body,
             );
@@ -5163,10 +5166,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         let callee = self.builder.callee().clone();
         let dummy = MirBuilder::new(callee.clone(), 0);
         let builder = std::mem::replace(&mut self.builder, dummy);
-        let mut mir = builder.build(
-            self.interner,
-            crate::function_layout(self.db, DeclRef::Source(func_loc)),
-        );
+        let mut mir = builder.build(crate::function_layout(self.db, DeclRef::Source(func_loc)));
         optimize::optimize_function(self.interner, &callee, &mut mir, self.opt);
 
         // Drain any lambda functions lowered during this function's body into the
@@ -5267,8 +5267,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         } else {
             RuntimeTy::Bool
         };
-        let settings = self.temp(crate::ir::decl_union_of(
-            self.db,
+        let settings = self.temp(crate::ir::union_of(
+            &self.hir_facts(),
             [settings_ty, RuntimeTy::Null],
         ));
         self.builder.assign(
@@ -5516,7 +5516,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         // Take the builder out and build the MirFunctionBody
         let dummy = MirBuilder::new(self.builder.callee().clone(), 0);
         let builder = std::mem::replace(&mut self.builder, dummy);
-        let mut body = builder.build_body(self.interner);
+        let mut body = builder.build_body();
         optimize::optimize_function_body(self.interner, &mut body, self.opt, self.file);
         Ok(body)
     }
@@ -5738,8 +5738,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         let dummy = MirBuilder::new(lambda_callee.clone(), 0);
         let lambda_builder = std::mem::replace(&mut self.builder, dummy);
         // A lambda cannot declare a default.
-        let mut lambda_mir =
-            lambda_builder.build(self.interner, baml_type::CallLayout::positional(arity));
+        let mut lambda_mir = lambda_builder.build(baml_type::CallLayout::positional(arity));
         lambda_mir.scoped_type_params = self.scoped_type_params();
         optimize::optimize_function(self.interner, &lambda_callee, &mut lambda_mir, self.opt);
         // Attach nested lambdas as direct children.
@@ -6348,8 +6347,7 @@ impl<'db> LoweringContext<'_, 'db> {
         let dummy = MirBuilder::new(lambda_callee.clone(), 0);
         let lambda_builder = std::mem::replace(&mut self.builder, dummy);
         // A lambda cannot declare a default.
-        let mut lambda_mir =
-            lambda_builder.build(self.interner, baml_type::CallLayout::positional(arity));
+        let mut lambda_mir = lambda_builder.build(baml_type::CallLayout::positional(arity));
         lambda_mir.scoped_type_params = self.scoped_type_params();
         optimize::optimize_function(self.interner, &lambda_callee, &mut lambda_mir, self.opt);
         lambda_mir.lambdas = nested_lambdas;
@@ -6682,7 +6680,7 @@ impl LoweringContext<'_, '_> {
             Some(declared) if !self.hir_facts().equivalent(declared.as_ty(), ty.as_ty()) => {
                 // Neither type the other's subtype: through the members of
                 // `declared` that are values of `ty`.
-                if let Some(meet) = contract::meet(self.db, &self.hir_facts(), &declared, &ty) {
+                if let Some(meet) = contract::meet(&self.hir_facts(), &declared, &ty) {
                     let narrowed = self.value_at(source, meet);
                     return self.value_at(narrowed, ty);
                 }
@@ -6703,7 +6701,7 @@ impl LoweringContext<'_, '_> {
             crate::dispatch::place_ty(self.interner, self.builder.declared(), &source),
         ) {
             (Some(to), Some(from)) => {
-                if let Some(meet) = contract::meet(self.db, &self.hir_facts(), &from, &to) {
+                if let Some(meet) = contract::meet(&self.hir_facts(), &from, &to) {
                     let narrowed = self.value_at(source, meet);
                     return self.assign_place(dest, narrowed);
                 }
@@ -11109,7 +11107,7 @@ impl<'db> LoweringContext<'_, 'db> {
                 b.return_();
 
                 let layout = baml_type::CallLayout(vec![None, Some(Name::new("event_name"))]);
-                let mir = b.build(self.interner, layout.clone());
+                let mir = b.build(layout.clone());
                 (
                     arity,
                     layout,
@@ -11154,7 +11152,7 @@ impl<'db> LoweringContext<'_, 'db> {
                 b.return_();
 
                 let layout = baml_type::CallLayout::positional(0);
-                let mir = b.build(self.interner, layout.clone());
+                let mir = b.build(layout.clone());
                 (
                     arity,
                     layout,
@@ -11213,7 +11211,7 @@ impl<'db> LoweringContext<'_, 'db> {
                 b.return_();
 
                 let layout = baml_type::CallLayout::positional(1);
-                let mir = b.build(self.interner, layout.clone());
+                let mir = b.build(layout.clone());
                 (
                     arity,
                     layout,
@@ -12625,7 +12623,7 @@ impl<'db> LoweringContext<'_, 'db> {
             ),
             IndexAccess::Store(value) => {
                 args.push(value);
-                let result_ty = crate::ir::decl_union_of(self.db, [value_ty, RuntimeTy::Null]);
+                let result_ty = crate::ir::union_of(&self.hir_facts(), [value_ty, RuntimeTy::Null]);
                 ("set", Place::local(self.checked_temp(result_ty)), None)
             }
         };
@@ -15483,7 +15481,7 @@ impl LoweringContext<'_, '_> {
         let declared = self.local_decl_ty(scrutinee);
         let ty = match &ty {
             RuntimeTy::Interface(..) => {
-                contract::meet(self.db, &self.hir_facts(), &declared, &ty).unwrap_or(ty)
+                contract::meet(&self.hir_facts(), &declared, &ty).unwrap_or(ty)
             }
             _ => ty,
         };
@@ -15950,7 +15948,7 @@ impl LoweringContext<'_, '_> {
     fn union_of_parts(&self, mut types: Vec<RuntimeTy>) -> Option<RuntimeTy> {
         match types.len() {
             0 | 1 => types.pop(),
-            _ => Some(crate::ir::decl_union_of(self.db, types)),
+            _ => Some(crate::ir::union_of(&self.hir_facts(), types)),
         }
     }
 
@@ -17183,13 +17181,13 @@ impl LoweringContext<'_, '_> {
                 let (arm, landing) = (Tir2Ty::from(&arm_ty), Tir2Ty::from(&thrown));
                 facts.is_subtype(&arm, &landing)
                     || facts.is_subtype(&landing, &arm)
-                    || contract::meet(self.db, &facts, &thrown, &arm_ty).is_some()
+                    || contract::meet(&facts, &thrown, &arm_ty).is_some()
             };
             if !covered && !matches!(arm_ty, RuntimeTy::Never) {
                 landing_members.push(arm_ty);
             }
         }
-        let landing_ty = crate::ir::decl_union_of(self.db, landing_members);
+        let landing_ty = crate::ir::union_of(&self.hir_facts(), landing_members);
         let error_local = self.declare_local(binding_name, landing_ty, None);
         // A base that throws `unknown` lands `unknown`: the program's type.
         self.builder.record_checked_unknown(error_local);
@@ -17335,7 +17333,7 @@ impl LoweringContext<'_, '_> {
         if let Some(panic) = DeclName::of_lang_item(self.lang(), baml_base::PANIC_INTERFACE) {
             members.push(RuntimeTy::Interface(panic, Box::new([]), Box::new([])));
         }
-        Ok(crate::ir::decl_union_of(self.db, members))
+        Ok(crate::ir::union_of(&self.hir_facts(), members))
     }
 
     /// Create a catch clause's bindings on entry to the arm `pattern` heads,
@@ -17361,7 +17359,7 @@ impl LoweringContext<'_, '_> {
             .filter(|ty| !matches!(ty, RuntimeTy::Unknown | RuntimeTy::Never))
             .map(|ty| {
                 let landing = self.local_decl_ty(error_local);
-                contract::meet(self.db, &self.hir_facts(), &landing, &ty).unwrap_or(ty)
+                contract::meet(&self.hir_facts(), &landing, &ty).unwrap_or(ty)
             });
         let error_copy = self.install_catch_binding(bindings.error, error_local, arm_ty)?;
         self.install_catch_binding(bindings.stack_trace, context_local, None)?;
@@ -17541,7 +17539,7 @@ pub(crate) fn lower_package_init_direct<'db>(
         LocalDecl {
             name: None,
             checked_unknown,
-            ty: crate::canonical_ty(interner, bcu_ty),
+            ty: bcu_ty,
             is_captured: false,
             span: None,
             scope_span: None,

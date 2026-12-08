@@ -4,7 +4,7 @@
 use baml_bcu::{BcuSpan, FuncId, FuncKey, GlobalId, LocalFunc, TypeDefId, mir as bcu_mir};
 use baml_type::WireName;
 
-use super::{BcuLookup, BcuResolver, ModuleInterner, intern::DeltaRemap};
+use super::{BcuResolver, ModuleInterner, intern::DeltaRemap};
 
 /// Remap every module-local ID (`TypeDefId`, `GlobalId`, `FuncId`, `BcuFileId`,
 /// `BcuSpan`) in `body` from `src` into `dst`, re-canonicalizing union ordering
@@ -60,8 +60,7 @@ impl Remapper<'_, '_, '_> {
     }
 
     fn remap_runtime_ty(&mut self, ty: &bcu_mir::RuntimeTy) -> bcu_mir::RuntimeTy {
-        let mapped = ty.map_heads(&mut |id: &TypeDefId| self.remap_type_def(*id));
-        crate::canonical_ty(self.dst, mapped)
+        ty.map_heads(&mut |id: &TypeDefId| self.remap_type_def(*id))
     }
 
     fn remap_realized_ty(&mut self, ty: &bcu_mir::RealizedTy) -> bcu_mir::RealizedTy {
@@ -580,13 +579,8 @@ pub(super) fn remap_func_key_with_delta(key: &FuncKey, remap: &DeltaRemap) -> Fu
 }
 
 /// Remap every worker-local import ID (`>= base.*`) inside a lowered
-/// [`LocalFunc`] into the main interner's ID space in place, re-canonicalizing
-/// any `RuntimeTy` union whose `TypeDefId`s changed.
-pub(super) fn remap_local_func_in_place(
-    local_func: &mut LocalFunc,
-    remap: &DeltaRemap,
-    lookup: &dyn BcuLookup<'_>,
-) {
+/// [`LocalFunc`] into the main interner's ID space in place.
+pub(super) fn remap_local_func_in_place(local_func: &mut LocalFunc, remap: &DeltaRemap) {
     if remap.is_identity() {
         return;
     }
@@ -594,21 +588,17 @@ pub(super) fn remap_local_func_in_place(
     if let Some(file) = &mut local_func.file {
         *file = remap.file(*file);
     }
-    remap_mir_function_in_place(&mut local_func.body, remap, lookup);
+    remap_mir_function_in_place(&mut local_func.body, remap);
 }
 
 /// Remap every worker-local import ID (`>= base.*`) inside a [`MirFunction`]
 /// (including nested `lambdas`, `signature`, and `inline_scopes`)
 /// into the main interner's ID space in place.
-pub(super) fn remap_mir_function_in_place(
-    func: &mut bcu_mir::MirFunction,
-    remap: &DeltaRemap,
-    lookup: &dyn BcuLookup<'_>,
-) {
+pub(super) fn remap_mir_function_in_place(func: &mut bcu_mir::MirFunction, remap: &DeltaRemap) {
     if remap.is_identity() {
         return;
     }
-    let mut r = DeltaInPlaceRemapper { remap, lookup };
+    let mut r = DeltaInPlaceRemapper { remap };
     r.remap_mir_function(func);
 }
 
@@ -731,12 +721,11 @@ fn remap_runtime_ty_in_place(ty: &mut bcu_mir::RuntimeTy, remap: &DeltaRemap) {
     }
 }
 
-struct DeltaInPlaceRemapper<'a, 'db> {
+struct DeltaInPlaceRemapper<'a> {
     remap: &'a DeltaRemap,
-    lookup: &'a dyn BcuLookup<'db>,
 }
 
-impl DeltaInPlaceRemapper<'_, '_> {
+impl DeltaInPlaceRemapper<'_> {
     fn remap_span(&self, span: &mut Option<BcuSpan>) {
         if let Some(s) = span {
             s.file = self.remap.file(s.file);
@@ -756,7 +745,7 @@ impl DeltaInPlaceRemapper<'_, '_> {
             new_id
         });
         if changed {
-            *ty = crate::canonical_ty(self.lookup, mapped);
+            *ty = mapped;
         }
     }
 

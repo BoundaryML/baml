@@ -29,9 +29,9 @@
 use baml_base::Name;
 
 use crate::{
-    BasicBlock, BcuLookup, BcuSpan, BlockId, FunctionOrigin, InlineCallee, Landing, Local,
-    LocalDecl, MirFunction, MirFunctionBody, MirFunctionKind, Operand, Place, RuntimeTy, Rvalue,
-    Statement, StatementKind, SwitchKey, Terminator, TypeTest,
+    BasicBlock, BcuSpan, BlockId, FunctionOrigin, InlineCallee, Landing, Local, LocalDecl,
+    MirFunction, MirFunctionBody, MirFunctionKind, Operand, Place, RuntimeTy, Rvalue, Statement,
+    StatementKind, SwitchKey, Terminator, TypeTest,
 };
 
 /// Builder for constructing MIR functions.
@@ -729,34 +729,21 @@ impl MirBuilder {
     // Build
     // ========================================================================
 
-    fn canonicalize_types<'db>(&mut self, lookup: &(impl BcuLookup<'db> + ?Sized)) {
-        for local in &mut self.locals {
-            let ty = std::mem::replace(&mut local.ty, RuntimeTy::Never);
-            local.ty = crate::canonical_ty(lookup, ty);
-        }
-        for cap in &mut self.captures {
-            if let Some(ty) = cap.take() {
-                *cap = Some(crate::canonical_ty(lookup, ty));
-            }
-        }
-    }
-
     /// Consume the builder's declared locals (for `//baml:trust_me_bro` inline MIR).
     pub(crate) fn take_locals(&mut self) -> Vec<LocalDecl> {
         std::mem::take(&mut self.locals)
     }
 
     /// Consume the builder and wrap a parsed `MirFunctionBody` (for `//baml:trust_me_bro`).
-    pub(crate) fn build_from_body<'db>(
+    pub(crate) fn build_from_body(
         mut self,
-        lookup: &(impl BcuLookup<'db> + ?Sized),
         layout: baml_type::CallLayout,
         body: MirFunctionBody,
     ) -> MirFunction {
         self.blocks = body.blocks;
         self.locals = body.locals;
         self.captures = body.captures;
-        self.build(lookup, layout)
+        self.build(layout)
     }
 
     /// Consume the builder and produce the MIR function.
@@ -764,14 +751,9 @@ impl MirBuilder {
     /// Panics if:
     /// - No blocks were created
     /// - Any block is unterminated
-    pub(crate) fn build<'db>(
-        mut self,
-        lookup: &(impl BcuLookup<'db> + ?Sized),
-        layout: baml_type::CallLayout,
-    ) -> MirFunction {
+    pub(crate) fn build(self, layout: baml_type::CallLayout) -> MirFunction {
         assert!(!self.blocks.is_empty(), "function has no blocks");
         self.assert_regions_closed();
-        self.canonicalize_types(lookup);
 
         for (i, block) in self.blocks.iter().enumerate() {
             assert!(block.terminator.is_some(), "block bb{i} is not terminated");
@@ -808,13 +790,9 @@ impl MirBuilder {
     ///
     /// Used when building a let-binding initializer, which is a body and
     /// never a `MirFunction` of its own.
-    pub(crate) fn build_body<'db>(
-        mut self,
-        lookup: &(impl BcuLookup<'db> + ?Sized),
-    ) -> MirFunctionBody {
+    pub(crate) fn build_body(self) -> MirFunctionBody {
         assert!(!self.blocks.is_empty(), "let body has no blocks");
         self.assert_regions_closed();
-        self.canonicalize_types(lookup);
         for (i, block) in self.blocks.iter().enumerate() {
             assert!(block.terminator.is_some(), "block bb{i} is not terminated");
         }

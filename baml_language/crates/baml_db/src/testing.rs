@@ -555,28 +555,19 @@ mod contract_rules {
                 Name::new("T"),
             ));
             let shape = receiver_of(&mut f.mir.clone()).clone();
-            let lookup = ModuleInterner::from_module(db, f.root, &f.module)
-                .expect("freshly lowered module binds");
-            // Unions the checker would absorb into one member are written
-            // out, in the one spelling a local is declared with.
-            let union = |members: [RuntimeTy; 2]| {
-                baml_compiler2_mir::canonical_ty(&lookup, RuntimeTy::Union(members.into()))
-            };
+            // Unions the checker would absorb into one member, written out.
+            let union = |members: [RuntimeTy; 2]| RuntimeTy::Union(members.into());
             // Each receiver type, and whether the dispatch is resolved: an
             // interface value and a `let type` binding stay; a class is a
             // direct call; a union of classes, or of a class and an
-            // interface, is split; a union with `unknown` stays.
+            // interface, is split; `unknown` stays.
             let cases = [
                 ("Shape", shape.clone(), false),
                 ("let type T", scoped, false),
                 ("Sq", declared(1), true),
                 ("Sq | Rc", declared(2), true),
                 ("Shape | Sq", union([shape, declared(1)]), true),
-                (
-                    "unknown | Sq",
-                    union([RuntimeTy::Unknown, declared(1)]),
-                    false,
-                ),
+                ("unknown", RuntimeTy::Unknown, false),
             ];
             let callee = f.callee();
             for (name, ty, resolved) in cases {

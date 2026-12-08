@@ -518,7 +518,7 @@ impl<'db> Groups<'db> {
                 slots[root].push(Local(body.locals.len()));
                 body.locals.push(LocalDecl {
                     name: None,
-                    ty: crate::canonical_ty(interner, ty),
+                    ty,
                     span: body.locals[root].span,
                     scope_span: None,
                     is_captured: false,

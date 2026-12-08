@@ -173,7 +173,7 @@ fn resolve_terminator(
         Decision::Split(arms) => {
             let tests = arm_tests(interner, frame, &arms);
             let receiver_bcu_ty = interner.intern_runtime_ty(&receiver_ty);
-            let receiver = receiver_local(interner, body, block, receiver, receiver_bcu_ty);
+            let receiver = receiver_local(body, block, receiver, receiver_bcu_ty);
             split(
                 interner,
                 frame,
@@ -261,8 +261,7 @@ fn resolve_statement<'db>(
                     let tests = arm_tests(interner, frame, arms);
                     let continuation = split_block_after(body, block, index);
                     let receiver_bcu_ty = interner.intern_runtime_ty(&receiver_ty);
-                    let receiver =
-                        receiver_local(interner, body, block, &receiver, receiver_bcu_ty);
+                    let receiver = receiver_local(body, block, &receiver, receiver_bcu_ty);
                     split(
                         interner,
                         frame,
@@ -349,7 +348,7 @@ pub(crate) fn direct_call<'db>(
         .frame
         .iter()
         .map(|ty| {
-            let local = push_local(interner, body, RuntimeTy::type_type());
+            let local = push_local(body, RuntimeTy::type_type());
             let template = frame.template(interner, ty);
             assign(
                 body,
@@ -411,10 +410,7 @@ pub(crate) fn never_continuation<'db>(
     }
     let dead = push_block_like(body, at);
     body.blocks[dead.0].terminator = Some(Terminator::Unreachable);
-    (
-        Place::Local(push_local(lookup, body, RuntimeTy::Never)),
-        dead,
-    )
+    (Place::Local(push_local(body, RuntimeTy::Never)), dead)
 }
 
 /// Whether `function` is declared to return `never`, once the aliases of
@@ -473,7 +469,6 @@ fn arm_tests(
 /// The local `receiver` is, or a new one declared `ty` holding it, copied at
 /// the end of `block`.
 fn receiver_local(
-    interner: &ModuleInterner<'_>,
     body: &mut MirFunctionBody,
     block: BlockId,
     receiver: &Operand,
@@ -482,7 +477,7 @@ fn receiver_local(
     if let Operand::Copy(Place::Local(local)) | Operand::Move(Place::Local(local)) = receiver {
         return *local;
     }
-    let local = push_local(interner, body, ty);
+    let local = push_local(body, ty);
     assign(
         body,
         block,
@@ -526,7 +521,7 @@ fn split<'db>(
         let source = match tests.next() {
             Some(test) => {
                 let next = push_block_like(body, block);
-                let snapshot = push_local(interner, body, union_ty.clone());
+                let snapshot = push_local(body, union_ty.clone());
                 assign(
                     body,
                     current,
@@ -548,17 +543,16 @@ fn split<'db>(
                 receiver
             }
         };
-        let narrowed_decl_ty =
-            crate::ir::canonical_decl_ty(db, frame.runtime.convert(&member.member));
+        let narrowed_decl_ty = frame.runtime.convert(&member.member);
         // The arm's test, or the arms before it, have shown the value is of
         // the member's type; when the member is not a subtype of the union
         // (a literal's primitive), through the union's members it covers.
         let source_decl_ty = interner.resolve_runtime_ty(&body.local(source).ty);
         let facts = baml_compiler2_hir_ty::facts::Facts::new(db);
-        let source = match contract::meet(db, &facts, &source_decl_ty, &narrowed_decl_ty) {
+        let source = match contract::meet(&facts, &source_decl_ty, &narrowed_decl_ty) {
             Some(meet_decl) => {
                 let meet_bcu = interner.intern_runtime_ty(&meet_decl);
-                let covered = push_local(interner, body, meet_bcu);
+                let covered = push_local(body, meet_bcu);
                 let value = Operand::Copy(Place::Local(source));
                 assign(
                     body,
@@ -571,7 +565,7 @@ fn split<'db>(
             None => source,
         };
         let narrowed_bcu_ty = interner.intern_runtime_ty(&narrowed_decl_ty);
-        let narrowed = push_local(interner, body, narrowed_bcu_ty);
+        let narrowed = push_local(body, narrowed_bcu_ty);
         let value = Operand::Copy(Place::Local(source));
         let from_decl = interner.resolve_runtime_ty(&body.local(source).ty);
         let value = contract::type_change(interner, &facts, value, &from_decl, &narrowed_decl_ty);
@@ -587,15 +581,11 @@ fn split<'db>(
     }
 }
 
-fn push_local<'db>(
-    lookup: &(impl BcuLookup<'db> + ?Sized),
-    body: &mut MirFunctionBody,
-    ty: RuntimeTy,
-) -> Local {
+fn push_local(body: &mut MirFunctionBody, ty: RuntimeTy) -> Local {
     let local = Local(body.locals.len());
     body.locals.push(LocalDecl {
         name: None,
-        ty: crate::canonical_ty(lookup, ty),
+        ty,
         span: None,
         scope_span: None,
         is_captured: false,

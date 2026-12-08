@@ -54,9 +54,6 @@ pub enum Rule {
     /// show that it is of the type narrowed to, and a `narrow_bind` tests for
     /// the type it binds (`super::narrowing`).
     UntestedNarrow,
-    /// A local's declared type is in its one spelling
-    /// ([`crate::canonical_ty`]).
-    UnionOrder,
     /// A compiler temporary is declared `unknown` only when the program
     /// gives its value that type, or when it is a `defer` pad's error
     /// local, which only `rethrow` reads.
@@ -97,7 +94,7 @@ pub enum Rule {
 
 impl Rule {
     /// Every rule, in the order a report lists them.
-    pub const ALL: [Rule; 24] = [
+    pub const ALL: [Rule; 23] = [
         Rule::DispatchOperand,
         Rule::OmittedOutsideCallArgument,
         Rule::OmittedCompare,
@@ -108,7 +105,6 @@ impl Rule {
         Rule::NeverRead,
         Rule::RetypingCopy,
         Rule::UntestedNarrow,
-        Rule::UnionOrder,
         Rule::UnknownTemporary,
         Rule::OperandKind,
         Rule::NullCompare,
@@ -159,7 +155,6 @@ impl Rule {
             | Rule::CallLayout
             | Rule::UnknownTemporary
             | Rule::UnknownMember
-            | Rule::UnionOrder
             | Rule::OperandKind
             | Rule::NullCompare
             | Rule::UntestedNarrow => true,
@@ -179,7 +174,6 @@ impl Rule {
             Rule::NeverRead => "never-read",
             Rule::RetypingCopy => "retyping-copy",
             Rule::UntestedNarrow => "untested-narrow",
-            Rule::UnionOrder => "union-order",
             Rule::UnknownTemporary => "unknown-temporary",
             Rule::OperandKind => "operand-kind",
             Rule::NullCompare => "null-compare",
@@ -229,10 +223,6 @@ impl Rule {
             }
             Rule::UntestedNarrow => {
                 "a `narrow` of a value that the tests before it do not show to be of that type"
-            }
-            Rule::UnionOrder => {
-                "a local declared with a type not in its one spelling: a union nested, \
-                 repeating a member, or with its members out of order"
             }
             Rule::UnknownTemporary => {
                 "a compiler temporary declared `unknown` that the program does not give that type"
@@ -618,7 +608,6 @@ pub(crate) fn may_share_a_value(a: &DeclRuntimeTy, b: &DeclRuntimeTy) -> bool {
 /// ([`may_share_a_value`]): those members are then not every value the test
 /// lets through.
 pub(crate) fn meet(
-    db: &dyn crate::Db,
     facts: &baml_compiler2_hir_ty::facts::Facts<'_>,
     from: &DeclRuntimeTy,
     to: &DeclRuntimeTy,
@@ -637,8 +626,7 @@ pub(crate) fn meet(
     if covered.is_empty() || rest.iter().any(|member| may_share_a_value(member, to)) {
         return None;
     }
-    (!rest.is_empty())
-        .then(|| crate::ir::decl_union_of(db, covered.into_iter().cloned().collect::<Vec<_>>()))
+    (!rest.is_empty()).then(|| crate::ir::union_of(facts, covered.into_iter().cloned()))
 }
 
 /// [`type_change`] of `operand` into `destination`, each at its declared
@@ -1003,22 +991,6 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
                         Rule::UnknownMember,
                         Site::Local(Local(index)),
                         format!("declared `{}`", self.render_bcu(&local.ty)),
-                    );
-                }
-            }
-        }
-        if self.wants(Rule::UnionOrder) {
-            for (index, local) in body.locals.iter().enumerate() {
-                let canonical = crate::canonical_ty(self.lookup, local.ty.clone());
-                if canonical != local.ty {
-                    self.report(
-                        Rule::UnionOrder,
-                        Site::Local(Local(index)),
-                        format!(
-                            "declared `{}`, spelled `{}`",
-                            self.render_bcu(&local.ty),
-                            self.render_bcu(&canonical)
-                        ),
                     );
                 }
             }
@@ -3398,36 +3370,6 @@ pub(crate) mod tests {
             assert_eq!(uses(ty.clone(), other), broken, "{ty:?}");
         }
     }
-
-    #[test]
-    fn a_union_out_of_order_is_rejected() {
-        let body = |ty: RuntimeTy| MirFunctionBody {
-            blocks: vec![block(0, Vec::new(), Terminator::Unreachable)],
-            entry: BlockId(0),
-            captures: Vec::new(),
-            locals: vec![local(ty)],
-        };
-        assert_eq!(
-            judge(
-                &body(RuntimeTy::Union(Box::new([
-                    RuntimeTy::Null,
-                    RuntimeTy::Int
-                ]))),
-                Rule::UnionOrder
-            ),
-            (1, true)
-        );
-        assert_eq!(
-            judge(
-                &body(RuntimeTy::Union(Box::new([
-                    RuntimeTy::Int,
-                    RuntimeTy::Null
-                ]))),
-                Rule::UnionOrder
-            ),
-            (0, false)
-        );
-    }
 }
 
 #[cfg(test)]
@@ -3591,8 +3533,7 @@ mod intrinsic_tests {
             ..body.locals[0].clone()
         });
         // `(string as Iterable).Item | null` names `string | null`.
-        body.locals[1].ty =
-            crate::ir::union_of(&lookup, [item_of(RuntimeTy::String), RuntimeTy::Null]);
+        body.locals[1].ty = RuntimeTy::union([item_of(RuntimeTy::String), RuntimeTy::Null]);
         assert_eq!(
             judge(&lookup, &as_function(&body), Rule::GroundProjection),
             (1, Rule::GroundProjection.is_asserted())
