@@ -115,6 +115,18 @@ pub fn function_json(program: &Program, id: usize, f: &Function) -> Json {
     if f.type_params > 0 {
         j["type_param_names"] = json!(f.type_param_names);
     }
+    // A method of an `implements` block: its parts, so no SDK parses the
+    // name (`<Class as Interface>.method`).
+    if let Some(i) = &f.implements {
+        let mut iface = ty_json(program, &i.interface);
+        iface["args"] = Json::Array(i.args.iter().map(|t| ty_json(program, t)).collect());
+        j["class"] = json!(f.method_of);
+        j["method"] = json!(i.method);
+        j["interface"] = iface;
+        if i.default {
+            j["default"] = Json::Bool(true);
+        }
+    }
     j
 }
 

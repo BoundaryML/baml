@@ -1294,9 +1294,41 @@ impl Library {
             type_params: 0,
             type_param_names: Vec::new(),
             trampoline: f.trampoline,
-            instance_of: Some((id, tys.clone())),
+            // A default method passes its frame, the host's arguments
+            // substituted; any other function the arguments themselves.
+            instance_of: Some((
+                id,
+                f.frame
+                    .as_ref()
+                    .map_or_else(|| tys.clone(), |fr| fr.iter().map(sub).collect()),
+            )),
             bounds: Vec::new(),
+            implements: f.implements.as_ref().map(|i| crate::program::ImplOf {
+                interface: i.interface.clone(),
+                args: i.args.iter().map(sub).collect(),
+                method: i.method.clone(),
+                default: i.default,
+            }),
+            frame: None,
         };
+        // A projection still unresolved with a known base (`Bag.Item` of
+        // `Fixed<string>`, when only `Fixed<int>` implements `Bag`) cannot
+        // be typed: refused, named.
+        let sig = derived_fn
+            .params
+            .iter()
+            .map(|p| &p.ty)
+            .chain([&derived_fn.returns, &derived_fn.throws]);
+        for t in sig {
+            if let Some((member, base)) = crate::program::unresolved_projection(t) {
+                return Err(format!(
+                    "`{member}` of `{}` cannot be resolved in `{}`: no `implements` block \
+                     the library knows matches it",
+                    describe::ty_json(program, base),
+                    f.qualified_name
+                ));
+            }
+        }
         let derived = program.add_derived(derived_fn);
         let df = program.function(derived).expect("just added");
         let mut entry = describe::function_json(program, derived as usize, df);
@@ -1807,7 +1839,7 @@ impl CallBody for CallReq {
             Target::Export(func) => {
                 let f = lib.program.function(*func).ok_or("unknown function")?;
                 self.entry = Some(f.trampoline);
-                match &f.instance_of {
+                match f.fixed_type_args() {
                     None => decode_arguments(&inputs, cx, *func, &self.args, args),
                     // A function derived from a generic one: its type
                     // arguments as type objects, made first and rooted while
@@ -1817,7 +1849,7 @@ impl CallBody for CallReq {
                     // arguments as type objects, made once per derived
                     // function and kept in the library's type roots; read
                     // after the last allocation of decoding.
-                    Some((_, tys)) => {
+                    Some(tys) => {
                         let id = *func;
                         if lib.type_roots.get(id).is_none() {
                             let mut vals = Vec::with_capacity(tys.len());

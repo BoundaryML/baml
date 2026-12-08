@@ -93,3 +93,63 @@ class CountSource {
 function take_pinned<S extends Source<Item = string>>(s: S) -> S.Item throws never {
     s.next_item()
 }
+
+// `T.Item` for generic implementors (`projections_of_generic_implementors`):
+// one and two parameters, bindings that nest the parameter, and a narrower
+// pattern (`Fixed<int>` only).
+interface Bag {
+    type Item
+    function item(self) -> Self.Item throws never
+}
+
+class Wrap<U> {
+    v: U
+
+    implements Bag {
+        type Item = U[]
+        function item(self) -> U[] throws never { [self.v, self.v] }
+    }
+}
+
+class Two<A, B> {
+    a: A
+    b: B
+
+    implements Bag {
+        type Item = map<string, B>
+        function item(self) -> map<string, B> throws never {
+            let m: map<string, B> = { "b": self.b };
+            m
+        }
+    }
+}
+
+class Nest<U> {
+    v: U
+
+    implements Bag {
+        type Item = Wrap<U>
+        function item(self) -> Wrap<U> throws never { Wrap { v: self.v } }
+    }
+}
+
+class Fixed<U> {
+    v: U
+}
+
+implements Bag for Fixed<int> {
+    type Item = string
+    function item(self) -> string throws never { "fixed " + self.v.to_string() }
+}
+
+function bag_item<T extends Bag>(b: T) -> T.Item throws never {
+    b.item()
+}
+
+function bag_items<T extends Bag>(bs: T[]) -> T.Item[] throws never {
+    let out: T.Item[] = [];
+    for (let b in bs) {
+        out.push(b.item());
+    }
+    out
+}
