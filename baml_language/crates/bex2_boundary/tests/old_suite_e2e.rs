@@ -3262,7 +3262,8 @@ fn shared_union_rule() {
             "u_list_str",
             W::new().arg().u8(7).u32(2).u8(2).i64(1).u8(2).i64(2)
         ),
-        json!({ "member": 0, "value": [1, 2] })
+        // `int[] | string` numbers `string` 0, `int[]` 1 (canonical order).
+        json!({ "member": 1, "value": [1, 2] })
     );
     // 4. Open beats conversion: under `float | unknown` an int goes as it is.
     assert_eq!(
@@ -3297,7 +3298,7 @@ fn shared_union_rule() {
     let mut w = W::new().arg().u8(4).str("Green");
     assert_eq!(
         one("u_color_int", w),
-        json!({ "member": 0, "value": "Green" })
+        json!({ "member": 1, "value": "Green" })
     );
     // Members that build the same value count as one: null under `int? | string?`.
     w = W::new().arg().u8(0);
@@ -3602,11 +3603,12 @@ fn shared_function_values_are_checked_against_their_types() {
     assert_eq!(h.release(add10), OK);
 }
 
-/// The member form (tag 16) names one index into the flat member list
+/// The member form (tag 16) names one number into the flat member list
 /// `describe` gives, never two: `(int | string)? | bool` is
-/// `optional(union[int, string, bool])`, so `true` is `01 10 u32(2) 01`, and
-/// the README's worked examples take the member form the same way as an
-/// argument, a class field and a list element.
+/// `optional(union[int, string, bool])`, whose members are numbered in the
+/// canonical order (`bool` 0, `int` 1, `string` 2), so `true` is `01 10
+/// u32(0) 01`, and the README's worked examples take the member form the
+/// same way as an argument, a class field and a list element.
 #[test]
 fn shared_nested_unions_and_optionals() {
     let h = main_host();
@@ -3617,64 +3619,64 @@ fn shared_nested_unions_and_optionals() {
         r.1
     };
     let cat = |parts: &[&[u8]]| parts.concat();
-    // `(int | string)?`: presence byte, then tag 16 + member index + the
+    // `(int | string)?`: presence byte, then tag 16 + member number + the
     // member's typed form.
     let out = returned("opt_union", cat(&[&[1, 1, 16], &0u32.to_le_bytes(), &i7]));
     assert_eq!(out, cat(&[&[1], &0u32.to_le_bytes(), &i7]));
     for f in ["union_opt_member", "alias_ou"] {
-        let int_out = cat(&[&[1], &0u32.to_le_bytes(), &i7]);
+        let int_out = cat(&[&[1], &1u32.to_le_bytes(), &i7]);
         assert_eq!(
-            returned(f, cat(&[&[1, 1, 16], &0u32.to_le_bytes(), &i7])),
+            returned(f, cat(&[&[1, 1, 16], &1u32.to_le_bytes(), &i7])),
             int_out
         );
-        let s = cat(&[&[1, 1, 16], &1u32.to_le_bytes(), &1u32.to_le_bytes(), b"a"]);
+        let s = cat(&[&[1, 1, 16], &2u32.to_le_bytes(), &1u32.to_le_bytes(), b"a"]);
         assert_eq!(
             returned(f, s),
-            cat(&[&[1], &1u32.to_le_bytes(), &1u32.to_le_bytes(), b"a"])
+            cat(&[&[1], &2u32.to_le_bytes(), &1u32.to_le_bytes(), b"a"])
         );
-        let bool_out = cat(&[&[1], &2u32.to_le_bytes(), &[1]]);
+        let bool_out = cat(&[&[1], &0u32.to_le_bytes(), &[1]]);
         assert_eq!(
-            returned(f, cat(&[&[1, 1, 16], &2u32.to_le_bytes(), &[1]])),
+            returned(f, cat(&[&[1, 1, 16], &0u32.to_le_bytes(), &[1]])),
             bool_out
         );
-        // The old nested form (an outer index, then an inner one) is refused:
-        // member 0 is `int`, whose typed form is not a tag.
+        // The old nested form (an outer number, then an inner one) is
+        // refused: member 1 is `int`, whose typed form is not a tag.
         let nested = cat(&[
             &[1, 1, 16],
-            &0u32.to_le_bytes(),
+            &1u32.to_le_bytes(),
             &[16],
             &0u32.to_le_bytes(),
             &i7,
         ]);
         let r = h.sync(f, &nested);
         assert_eq!(r.0, REFUSED, "{f}: {}", text(&r));
-        // Three flat members: index 3 does not exist.
+        // Three flat members: number 3 does not exist.
         let r = h.sync(f, &cat(&[&[1, 1, 16], &3u32.to_le_bytes(), &[1]]));
         assert_eq!(r.0, REFUSED, "{f}: {}", text(&r));
         assert!(text(&r).contains("does not exist"), "{}", text(&r));
     }
     // As a class field: the field's typed form is the same bytes.
-    let out = returned("holds_ou", cat(&[&[1, 1, 16], &2u32.to_le_bytes(), &[0]]));
-    assert_eq!(out, cat(&[&[1], &2u32.to_le_bytes(), &[0]]));
+    let out = returned("holds_ou", cat(&[&[1, 1, 16], &0u32.to_le_bytes(), &[0]]));
+    assert_eq!(out, cat(&[&[1], &0u32.to_le_bytes(), &[0]]));
     // As list elements: [7, true, null], member form for the first two.
     let args = cat(&[
         &[1],
         &3u32.to_le_bytes(),
         &[1, 16],
-        &0u32.to_le_bytes(),
+        &1u32.to_le_bytes(),
         &i7,
         &[1, 16],
-        &2u32.to_le_bytes(),
+        &0u32.to_le_bytes(),
         &[1],
         &[0],
     ]);
     let expected = cat(&[
         &3u32.to_le_bytes(),
         &[1],
-        &0u32.to_le_bytes(),
+        &1u32.to_le_bytes(),
         &i7,
         &[1],
-        &2u32.to_le_bytes(),
+        &0u32.to_le_bytes(),
         &[1],
         &[0],
     ]);
@@ -3698,17 +3700,18 @@ fn shared_union_member_index_form() {
         "{}",
         text(&r)
     );
-    let r = h.sync("echo_lists", &W::new().arg().u8(16).u32(1).u32(0).bytes());
+    // `string[] | int[]` numbers `int[]` 0 and `string[]` 1 (canonical).
+    let r = h.sync("echo_lists", &W::new().arg().u8(16).u32(0).u32(0).bytes());
     assert_eq!(r.0, RETURNED, "{}", text(&r));
     let r = h.sync(
         "echo_lists",
-        &W::new().arg().u8(16).u32(1).u32(2).i64(4).i64(5).bytes(),
+        &W::new().arg().u8(16).u32(0).u32(2).i64(4).i64(5).bytes(),
     );
     assert_eq!(r.0, RETURNED, "{}", text(&r));
     assert_eq!(
         r.1,
         [
-            &1u32.to_le_bytes()[..],
+            &0u32.to_le_bytes()[..],
             &2u32.to_le_bytes(),
             &4i64.to_le_bytes(),
             &5i64.to_le_bytes()
@@ -3902,21 +3905,22 @@ fn shared_unions_cross_flat() {
     assert_eq!(returned("opt_union", arg(vec![0])), vec![0]);
 
     // `(int | string)? | bool`, and the same through an alias.
-    let flat3 = opt(vec![int.clone(), string, boolean.clone()]);
+    // Members in the canonical order: bool 0, int 1, string 2.
+    let flat3 = opt(vec![boolean.clone(), int.clone(), string]);
     for f in ["union_opt_member", "alias_ou"] {
         assert_eq!(h.func(f)["params"][0]["type"], flat3, "{f}");
         assert_eq!(h.func(f)["returns"], flat3, "{f}");
         assert_eq!(
             returned(f, arg(cat(&[vec![1], dyn_int(7)]))),
-            cat(&[vec![1], w32(0), w64(7)])
+            cat(&[vec![1], w32(1), w64(7)])
         );
         assert_eq!(
             returned(f, arg(cat(&[vec![1], dyn_str("a")]))),
-            cat(&[vec![1], w32(1), str_typed("a")])
+            cat(&[vec![1], w32(2), str_typed("a")])
         );
         assert_eq!(
             returned(f, arg(cat(&[vec![1], dyn_bool(true)]))),
-            cat(&[vec![1], w32(2), vec![1]])
+            cat(&[vec![1], w32(0), vec![1]])
         );
         assert_eq!(returned(f, arg(vec![0])), vec![0]);
     }
@@ -3926,11 +3930,11 @@ fn shared_unions_cross_flat() {
     assert_eq!(def["fields"][0]["type"], flat3);
     assert_eq!(
         returned("holds_ou", arg(cat(&[vec![1], dyn_int(7)]))),
-        cat(&[vec![1], w32(0), w64(7)])
+        cat(&[vec![1], w32(1), w64(7)])
     );
     assert_eq!(
         returned("holds_ou", arg(cat(&[vec![1], dyn_bool(false)]))),
-        cat(&[vec![1], w32(2), vec![0]])
+        cat(&[vec![1], w32(0), vec![0]])
     );
     assert_eq!(returned("holds_ou", arg(vec![0])), vec![0]);
 
@@ -3952,13 +3956,13 @@ fn shared_unions_cross_flat() {
     let out = cat(&[
         w32(4),
         vec![1],
-        w32(0),
+        w32(1),
         w64(7),
         vec![1],
-        w32(1),
+        w32(2),
         str_typed("a"),
         vec![1],
-        w32(2),
+        w32(0),
         vec![1],
         vec![0],
     ]);
@@ -3967,30 +3971,30 @@ fn shared_unions_cross_flat() {
     // `(int | bool)? | bool`: `bool` once.
     assert_eq!(
         h.func("dup_member")["returns"],
-        opt(vec![int.clone(), boolean.clone()])
+        opt(vec![boolean.clone(), int.clone()])
     );
     assert_eq!(
         returned("dup_member", arg(cat(&[vec![1], dyn_int(7)]))),
-        cat(&[vec![1], w32(0), w64(7)])
+        cat(&[vec![1], w32(1), w64(7)])
     );
     assert_eq!(
         returned("dup_member", arg(cat(&[vec![1], dyn_bool(true)]))),
-        cat(&[vec![1], w32(1), vec![1]])
+        cat(&[vec![1], w32(0), vec![1]])
     );
     assert_eq!(returned("dup_member", arg(vec![0])), vec![0]);
 
     // `type A1 = int | bool`, then `A1 | bool`: no null, no presence byte.
     assert_eq!(
         h.func("alias_dup")["returns"],
-        json!({ "kind": "union", "members": [int, boolean] })
+        json!({ "kind": "union", "members": [boolean, int] })
     );
     assert_eq!(
         returned("alias_dup", arg(dyn_int(7))),
-        cat(&[w32(0), w64(7)])
+        cat(&[w32(1), w64(7)])
     );
     assert_eq!(
         returned("alias_dup", arg(dyn_bool(true))),
-        cat(&[w32(1), vec![1]])
+        cat(&[w32(0), vec![1]])
     );
 
     // `((bool | null) | int) | bool`: null hoisted from deep inside, `bool` once.
@@ -4011,15 +4015,15 @@ fn shared_unions_cross_flat() {
     for (value, thrown) in [
         (
             cat(&[vec![1], dyn_int(7)]),
-            cat(&[vec![16], w32(0), w64(7)]),
+            cat(&[vec![16], w32(1), w64(7)]),
         ),
         (
             cat(&[vec![1], dyn_str("a")]),
-            cat(&[vec![16], w32(1), W::new().str("a").bytes()]),
+            cat(&[vec![16], w32(2), W::new().str("a").bytes()]),
         ),
         (
             cat(&[vec![1], dyn_bool(true)]),
-            cat(&[vec![16], w32(2), vec![1]]),
+            cat(&[vec![16], w32(0), vec![1]]),
         ),
     ] {
         let r = h.sync("throw_ou", &arg(value));
@@ -4802,7 +4806,7 @@ fn shared_union_rule_follows_the_sdk() {
         a.extend(w.bytes());
         a
     };
-    for (name, list, tuple) in [("u_lt", 0, 1), ("u_tl", 1, 0)] {
+    for (name, list, tuple) in [("u_lt", 0, 1), ("u_tl", 0, 1)] {
         assert_eq!(member(name, arg(seq(7, 2))), list, "{name}: [7, 8]");
         assert_eq!(member(name, arg(seq(9, 2))), tuple, "{name}: (7, 8)");
         assert_eq!(member(name, arg(seq(7, 3))), list, "{name}: [7, 8, 9]");
@@ -5356,17 +5360,18 @@ fn shared_host_values_cross_in_every_position() {
         h.sync("hv_tuple", &hv(W::new().arg(), 18).i64(9).bytes()),
     );
     assert_eq!(v, json!([tok(18), 9]));
-    // A union picks the host value member for tag 17 (identity).
+    // A union picks the host value member for tag 17 (identity). The
+    // members are numbered canonically: `int` 0, `baml.host.Value` 1.
     let v = h.returned(
         "hv_union",
         h.sync("hv_union", &hv(W::new().arg(), 19).bytes()),
     );
-    assert_eq!(v, json!({ "member": 0, "value": tok(19) }));
+    assert_eq!(v, json!({ "member": 1, "value": tok(19) }));
     let v = h.returned(
         "hv_union",
         h.sync("hv_union", &W::new().arg().u8(2).i64(5).bytes()),
     );
-    assert_eq!(v, json!({ "member": 1, "value": 5 }));
+    assert_eq!(v, json!({ "member": 0, "value": 5 }));
     // Inside `unknown`, at depth.
     let v = h.returned(
         "hv_unknown",
@@ -6242,13 +6247,14 @@ fn member(member: u32, typed: W) -> Vec<u8> {
 #[test]
 fn shared_member_form_in_replies_and_function_value_arguments() {
     let h = hv_host();
-    // The Go worker's case: `(int) -> string | int`, member 1 (int) 7.
-    h.add_host_fn(1101, |_| Some((0, member(1, W::new().i64(7)))));
+    // The Go worker's case: `(int) -> string | int`, member 0 (int) 7
+    // (`string | int` numbers `int` 0, `string` 1: the canonical order).
+    h.add_host_fn(1101, |_| Some((0, member(0, W::new().i64(7)))));
     let v = h.returned(
         "ap_u",
         h.run("ap_u", &host_fn_arg(W::new(), 1101).arg().i64(1).bytes()),
     );
-    assert_eq!(v, json!({ "member": 1, "value": 7 }));
+    assert_eq!(v, json!({ "member": 0, "value": 7 }));
     // An empty list named as either member of `string[] | int[]`.
     for m in [0u32, 1] {
         let id = 1102 + u64::from(m);
@@ -6272,8 +6278,8 @@ fn shared_member_form_in_replies_and_function_value_arguments() {
     // Nested: list elements of a self-describing list, a map value, a class field.
     h.add_host_fn(1105, |_| {
         let mut w = W::new().u8(7).u32(2);
-        w.0.extend(member(1, W::new().i64(5)));
-        w.0.extend(member(0, W::new().str("a")));
+        w.0.extend(member(0, W::new().i64(5)));
+        w.0.extend(member(1, W::new().str("a")));
         Some((0, w.bytes()))
     });
     let v = h.returned(
@@ -6282,22 +6288,22 @@ fn shared_member_form_in_replies_and_function_value_arguments() {
     );
     assert_eq!(
         v,
-        json!([{ "member": 1, "value": 5 }, { "member": 0, "value": "a" }])
+        json!([{ "member": 0, "value": 5 }, { "member": 1, "value": "a" }])
     );
     h.add_host_fn(1106, |_| {
         let mut w = W::new().u8(8).u32(1).u8(4).str("k");
-        w.0.extend(member(1, W::new().i64(9)));
+        w.0.extend(member(0, W::new().i64(9)));
         Some((0, w.bytes()))
     });
     let v = h.returned(
         "ap_map",
         h.run("ap_map", &host_fn_arg(W::new(), 1106).bytes()),
     );
-    assert_eq!(v, json!([["k", { "member": 1, "value": 9 }]]));
+    assert_eq!(v, json!([["k", { "member": 0, "value": 9 }]]));
     let pick = h.type_id("Pick");
     h.add_host_fn(1107, move |_| {
         let mut w = W::new().u8(10).u32(pick);
-        w.0.extend(member(0, W::new().str("f")));
+        w.0.extend(member(1, W::new().str("f")));
         w.0.extend(W::new().i64(3).bytes());
         Some((0, w.bytes()))
     });
@@ -6305,9 +6311,9 @@ fn shared_member_form_in_replies_and_function_value_arguments() {
         "ap_class",
         h.run("ap_class", &host_fn_arg(W::new(), 1107).bytes()),
     );
-    assert_eq!(v, json!({ "u": { "member": 0, "value": "f" }, "n": 3 }));
+    assert_eq!(v, json!({ "u": { "member": 1, "value": "f" }, "n": 3 }));
     // A thrown value under `throws string | int`.
-    h.add_host_fn(1108, |_| Some((1, member(1, W::new().i64(4)))));
+    h.add_host_fn(1108, |_| Some((1, member(0, W::new().i64(4)))));
     let v = h.returned(
         "ap_throw",
         h.run("ap_throw", &host_fn_arg(W::new(), 1108).bytes()),
@@ -6316,12 +6322,12 @@ fn shared_member_form_in_replies_and_function_value_arguments() {
     // A function value called with a member-form argument.
     let f = handle_of(&h.returned("make_u", h.sync("make_u", &[])));
     let mut args = W::new().u32(1);
-    args.0.extend(member(1, W::new().i64(7)));
+    args.0.extend(member(0, W::new().i64(7)));
     let v = h.call_value_sync(f, &args.bytes());
     assert_eq!(v.0, RETURNED, "{}", text(&v));
     assert_eq!(h.dyn_dec(&mut Rd::new(&v.1)), json!("i 7"));
     let mut args = W::new().u32(1);
-    args.0.extend(member(0, W::new().str("z")));
+    args.0.extend(member(1, W::new().str("z")));
     let v = h.call_value_sync(f, &args.bytes());
     assert_eq!(h.dyn_dec(&mut Rd::new(&v.1)), json!("s z"));
     // Refusals: index out of range, under `unknown`, where the type is not a union.
@@ -6343,7 +6349,7 @@ fn shared_member_form_in_replies_and_function_value_arguments() {
     let v = h.violation(&h.run("ap_int", &host_fn_arg(W::new(), 1110).bytes()));
     assert!(v["message"].as_str().unwrap().contains("tag 16"), "{v}");
     // The member's value must fit the member.
-    h.add_host_fn(1111, |_| Some((0, member(1, W::new().str("x")))));
+    h.add_host_fn(1111, |_| Some((0, member(0, W::new().str("x")))));
     let v = h.violation(&h.run("ap_u", &host_fn_arg(W::new(), 1111).arg().i64(1).bytes()));
     assert!(
         v["message"]
@@ -6779,12 +6785,13 @@ fn shared_member_form_from_the_library() {
         assert_eq!(h.release(f), OK);
         r.1
     };
-    // Lists, empty and not, as each member.
+    // Lists, empty and not, as each member (`string[] | int[]` numbers
+    // `int[]` 0, `string[]` 1: the canonical order).
     for (m, typed) in [
-        (0u32, W::new().u32(0)),
-        (1, W::new().u32(0)),
-        (0, W::new().u32(1).str("a")),
-        (1, W::new().u32(2).i64(4).i64(5)),
+        (1u32, W::new().u32(0)),
+        (0, W::new().u32(0)),
+        (1, W::new().u32(1).str("a")),
+        (0, W::new().u32(2).i64(4).i64(5)),
     ] {
         let sent = member(m, typed);
         assert_eq!(
@@ -6805,16 +6812,16 @@ fn shared_member_form_from_the_library() {
     }
     // Nested: the elements of a list of unions.
     let mut list = W::new().u8(7).u32(2);
-    list.0.extend(member(1, W::new().i64(5)));
-    list.0.extend(member(0, W::new().str("a")));
+    list.0.extend(member(0, W::new().i64(5)));
+    list.0.extend(member(1, W::new().str("a")));
     let list = list.bytes();
     assert_eq!(call("make_nested_echo", list.clone()), list);
     // A class field: a listed class is typed, its union field an index.
     let pick = h.type_id("Pick");
     let mut sent = W::new().u8(10).u32(pick);
-    sent.0.extend(member(1, W::new().i64(3)));
+    sent.0.extend(member(0, W::new().i64(3)));
     let sent = sent.i64(9).bytes();
-    let back = W::new().u8(10).u32(pick).u32(1).i64(3).i64(9).bytes();
+    let back = W::new().u8(10).u32(pick).u32(0).i64(3).i64(9).bytes();
     assert_eq!(call("make_pick_echo", sent), back);
     // Under `unknown`: plain.
     let empty = W::new().u8(7).u32(0).bytes();
@@ -6838,9 +6845,9 @@ fn shared_member_form_from_the_library() {
     }
     let seen = seen.lock().unwrap().clone();
     let mut want_int = W::new().u32(1);
-    want_int.0.extend(member(1, W::new().u32(0)));
+    want_int.0.extend(member(0, W::new().u32(0)));
     let mut want_str = W::new().u32(1);
-    want_str.0.extend(member(0, W::new().u32(0)));
+    want_str.0.extend(member(1, W::new().u32(0)));
     assert_eq!(seen, vec![want_int.bytes(), want_str.bytes()]);
     // An exported function's thrown value (indices into the flat members
     // `describe` gives for its throws type).
@@ -6864,7 +6871,8 @@ fn shared_member_form_from_the_library() {
 /// member form, then host value `token`.
 fn uv_args(token: u64) -> Vec<u8> {
     let mut w = W::new().u32(2);
-    w.0.extend(member(1, W::new().i64(7)));
+    // `string | int` numbers `int` 0 (canonical order).
+    w.0.extend(member(0, W::new().i64(7)));
     hv(w, token).bytes()
 }
 

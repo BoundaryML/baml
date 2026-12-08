@@ -944,7 +944,7 @@ fn random_and_truncated_bytes_never_crash() {
                 .u32(2)
                 .u8(1)
                 .u8(16)
-                .u32(0)
+                .u32(1)
                 .i64(7)
                 .u8(0)
                 .bytes(),
@@ -1096,11 +1096,12 @@ fn runtime_panics_are_classes() {
 #[test]
 fn thrown_values_in_the_member_form() {
     let (_g, h) = host();
+    // `optional(union[int, string, bool])`: bool 0, int 1, string 2.
     let r = h.sync("throw_ou", &W::new().arg().u8(1).u8(2).i64(7).bytes());
     assert_eq!(r.0, THREW, "{}", text(&r));
-    assert_eq!(r.1, member(0, W::new().i64(7)));
+    assert_eq!(r.1, member(1, W::new().i64(7)));
     let r = h.sync("throw_ou", &W::new().arg().u8(1).u8(1).u8(1).bytes());
-    assert_eq!(r.1, member(2, W::new().u8(1)));
+    assert_eq!(r.1, member(0, W::new().u8(1)));
     // The members of `string[] | int[]`: a list keeps its element type.
     let throws = &h.func("throw_lists")["throws"]["members"];
     let index_of = |of: &str| {
@@ -1139,7 +1140,8 @@ fn union_rule() {
             "u_list_str",
             W::new().arg().u8(7).u32(2).u8(2).i64(1).u8(2).i64(2)
         ),
-        json!({ "member": 0, "value": [1, 2] })
+        // `int[] | string` numbers `string` 0, `int[]` 1 (canonical order).
+        json!({ "member": 1, "value": [1, 2] })
     );
     assert_eq!(
         one("u_float_unknown", W::new().arg().u8(2).i64(3)),
@@ -1169,7 +1171,8 @@ fn union_rule() {
     );
     assert_eq!(
         one("u_color_int", W::new().arg().u8(4).str("Green")),
-        json!({ "member": 0, "value": "Green" })
+        // `Color | int` numbers `int` 0, `Color` 1.
+        json!({ "member": 1, "value": "Green" })
     );
     assert_eq!(one("u_opts", W::new().arg().u8(0))["value"], Json::Null);
     let r = h.sync("u_amb", &dyn_map(W::new().arg(), &[]).bytes());
@@ -1279,7 +1282,9 @@ fn union_rule_follows_the_sdk() {
         a.extend(w.bytes());
         a
     };
-    for (name, list, tuple) in [("u_lt", 0, 1), ("u_tl", 1, 0)] {
+    // Member numbers are canonical: the list member is 0 and the tuple 1 in
+    // both places, however they are written.
+    for (name, list, tuple) in [("u_lt", 0, 1), ("u_tl", 0, 1)] {
         assert_eq!(member_of(name, arg(seq(7, 2))), list, "{name}: [7, 8]");
         assert_eq!(member_of(name, arg(seq(9, 2))), tuple, "{name}: (7, 8)");
         assert_eq!(member_of(name, arg(seq(7, 3))), list, "{name}: [7, 8, 9]");
@@ -1313,33 +1318,35 @@ fn nested_unions_and_optionals_cross_flat() {
     let out = returned("opt_union", cat(&[&[1, 1, 16], &0u32.to_le_bytes(), &i7]));
     assert_eq!(out, cat(&[&[1], &0u32.to_le_bytes(), &i7]));
     assert_eq!(returned("opt_union", vec![1, 0]), vec![0]);
+    // `optional(union[int, string, bool])`, canonical numbers: bool 0, int
+    // 1, string 2.
     for f in ["union_opt_member", "alias_ou"] {
         assert_eq!(
-            returned(f, cat(&[&[1, 1, 16], &0u32.to_le_bytes(), &i7])),
-            cat(&[&[1], &0u32.to_le_bytes(), &i7])
+            returned(f, cat(&[&[1, 1, 16], &1u32.to_le_bytes(), &i7])),
+            cat(&[&[1], &1u32.to_le_bytes(), &i7])
         );
         // Self-describing.
         assert_eq!(
             returned(f, cat(&[&[1, 1, 2], &i7])),
-            cat(&[&[1], &0u32.to_le_bytes(), &i7])
+            cat(&[&[1], &1u32.to_le_bytes(), &i7])
         );
-        let s = cat(&[&[1, 1, 16], &1u32.to_le_bytes(), &1u32.to_le_bytes(), b"a"]);
+        let s = cat(&[&[1, 1, 16], &2u32.to_le_bytes(), &1u32.to_le_bytes(), b"a"]);
         assert_eq!(
             returned(f, s),
-            cat(&[&[1], &1u32.to_le_bytes(), &1u32.to_le_bytes(), b"a"])
+            cat(&[&[1], &2u32.to_le_bytes(), &1u32.to_le_bytes(), b"a"])
         );
         assert_eq!(
-            returned(f, cat(&[&[1, 1, 16], &2u32.to_le_bytes(), &[1]])),
-            cat(&[&[1], &2u32.to_le_bytes(), &[1]])
+            returned(f, cat(&[&[1, 1, 16], &0u32.to_le_bytes(), &[1]])),
+            cat(&[&[1], &0u32.to_le_bytes(), &[1]])
         );
         assert_eq!(
             returned(f, cat(&[&[1, 1, 1, 1]])),
-            cat(&[&[1], &2u32.to_le_bytes(), &[1]])
+            cat(&[&[1], &0u32.to_le_bytes(), &[1]])
         );
         assert_eq!(returned(f, vec![1, 0]), vec![0]);
         let nested = cat(&[
             &[1, 1, 16],
-            &0u32.to_le_bytes(),
+            &1u32.to_le_bytes(),
             &[16],
             &0u32.to_le_bytes(),
             &i7,
@@ -1350,43 +1357,44 @@ fn nested_unions_and_optionals_cross_flat() {
         assert_eq!(r.0, REFUSED, "{f}: {}", text(&r));
         assert!(text(&r).contains("does not exist"), "{}", text(&r));
     }
-    let out = returned("holds_ou", cat(&[&[1, 1, 16], &2u32.to_le_bytes(), &[0]]));
-    assert_eq!(out, cat(&[&[1], &2u32.to_le_bytes(), &[0]]));
+    let out = returned("holds_ou", cat(&[&[1, 1, 16], &0u32.to_le_bytes(), &[0]]));
+    assert_eq!(out, cat(&[&[1], &0u32.to_le_bytes(), &[0]]));
     let args = cat(&[
         &[1],
         &3u32.to_le_bytes(),
         &[1, 16],
-        &0u32.to_le_bytes(),
+        &1u32.to_le_bytes(),
         &i7,
         &[1, 16],
-        &2u32.to_le_bytes(),
+        &0u32.to_le_bytes(),
         &[1],
         &[0],
     ]);
     let expected = cat(&[
         &3u32.to_le_bytes(),
         &[1],
-        &0u32.to_le_bytes(),
+        &1u32.to_le_bytes(),
         &i7,
         &[1],
-        &2u32.to_le_bytes(),
+        &0u32.to_le_bytes(),
         &[1],
         &[0],
     ]);
     assert_eq!(returned("list_ou", args), expected);
-    // `(int | bool)? | bool` is `optional(union[int, bool])`: `bool` once.
+    // `(int | bool)? | bool` is `optional(union[int, bool])`: `bool` once
+    // (canonical numbers: bool 0, int 1).
     assert_eq!(
         returned("dup_member", vec![1, 1, 1, 1]),
-        cat(&[&[1], &1u32.to_le_bytes(), &[1]])
+        cat(&[&[1], &0u32.to_le_bytes(), &[1]])
     );
-    // `A1 | bool` (`union[int, bool]`, no null).
+    // `A1 | bool` (`union[int, bool]`, no null; bool 0, int 1).
     assert_eq!(
         returned("alias_dup", cat(&[&[1, 2], &i7])),
-        cat(&[&0u32.to_le_bytes(), &i7])
+        cat(&[&1u32.to_le_bytes(), &i7])
     );
     assert_eq!(
         returned("alias_dup", vec![1, 1, 1]),
-        cat(&[&1u32.to_le_bytes(), &[1]])
+        cat(&[&0u32.to_le_bytes(), &[1]])
     );
     // `((bool | null) | int) | bool` is `optional(union[bool, int])`.
     assert_eq!(
@@ -1413,19 +1421,21 @@ fn union_member_index_form() {
         "{}",
         text(&r)
     );
-    let r = h.sync("echo_lists", &W::new().arg().u8(16).u32(1).u32(0).bytes());
+    // `string[] | int[]` numbers its members canonically: `int[]` 0,
+    // `string[]` 1.
+    let r = h.sync("echo_lists", &W::new().arg().u8(16).u32(0).u32(0).bytes());
     assert_eq!(r.0, RETURNED, "{}", text(&r));
-    // An empty `int[]` stays an `int[]`: the result names member 1.
-    assert_eq!(r.1, [&1u32.to_le_bytes()[..], &0u32.to_le_bytes()].concat());
+    // An empty `int[]` stays an `int[]`: the result names member 0.
+    assert_eq!(r.1, [&0u32.to_le_bytes()[..], &0u32.to_le_bytes()].concat());
     let r = h.sync(
         "echo_lists",
-        &W::new().arg().u8(16).u32(1).u32(2).i64(4).i64(5).bytes(),
+        &W::new().arg().u8(16).u32(0).u32(2).i64(4).i64(5).bytes(),
     );
     assert_eq!(r.0, RETURNED, "{}", text(&r));
     assert_eq!(
         r.1,
         [
-            &1u32.to_le_bytes()[..],
+            &0u32.to_le_bytes()[..],
             &2u32.to_le_bytes(),
             &4i64.to_le_bytes(),
             &5i64.to_le_bytes()
@@ -1795,7 +1805,7 @@ fn scanner_agrees_with_the_decoder() {
     // Typed positions: a list of host values in a member form.
     let r = h.sync(
         "list_ou",
-        &W::new().arg().u32(1).u8(1).u8(16).u32(1).str("x").bytes(),
+        &W::new().arg().u32(1).u8(1).u8(16).u32(2).str("x").bytes(),
     );
     assert_eq!(r.0, RETURNED, "{}", text(&r));
     assert_eq!(h.release(d), OK);
@@ -3028,4 +3038,51 @@ fn pinned_projections_are_their_reduced_type() {
     let r = sync_id(&h, id, &W::new().arg().str("open").bytes());
     assert_eq!(r.0, RETURNED, "{}", text(&r));
     assert_eq!(r.1, W::new().str("open").bytes());
+}
+
+/// One union written in two orders has one numbering on the wire and in
+/// `describe` (the canonical order), and each place still matches a value
+/// that fits more than one member by its own written order.
+#[test]
+fn union_member_numbers_do_not_depend_on_the_order_written() {
+    let (_g, h) = host();
+    let bool_string = json!({"kind": "union", "members": [{"kind": "bool"}, {"kind": "string"}]});
+    let int_float = json!({"kind": "union", "members": [{"kind": "int"}, {"kind": "float"}]});
+    for f in ["order_sb", "order_bs"] {
+        assert_eq!(h.func(f)["params"][0]["type"], bool_string, "{f}");
+        assert_eq!(h.func(f)["returns"], bool_string, "{f}");
+        // Member 0 is `bool`, member 1 `string`, in both.
+        let r = h.sync(f, &W::new().arg().u8(16).u32(0).u8(1).bytes());
+        assert_eq!(r.0, RETURNED, "{f}: {}", text(&r));
+        assert_eq!(r.1, W::new().u32(0).u8(1).bytes(), "{f}");
+        let r = h.sync(f, &W::new().arg().u8(16).u32(1).str("s").bytes());
+        assert_eq!(r.0, RETURNED, "{f}: {}", text(&r));
+        assert_eq!(r.1, W::new().u32(1).str("s").bytes(), "{f}");
+        // Self-describing: the same members.
+        let r = h.sync(f, &W::new().arg().u8(4).str("t").bytes());
+        assert_eq!(r.1, W::new().u32(1).str("t").bytes(), "{f}");
+    }
+    for f in ["order_if", "order_fi"] {
+        assert_eq!(h.func(f)["params"][0]["type"], int_float, "{f}");
+        assert_eq!(h.func(f)["returns"], int_float, "{f}");
+    }
+    // The string "a" fits both `string` and the literal `"a"`, and a scalar
+    // has no run-time member: the first member written that takes it is
+    // chosen, the literal under `"a" | string` and `string` under `string
+    // | "a"`, each with its canonical number (`string` 0, `"a"` 1; a
+    // literal's typed form is empty).
+    let string_a = json!({"kind": "union", "members": [
+        {"kind": "string"}, {"kind": "literal", "value": "a"}]});
+    assert_eq!(h.func("order_la")["returns"], string_a);
+    assert_eq!(h.func("order_al")["returns"], string_a);
+    let r = h.sync("order_la", &W::new().arg().str("a").bytes());
+    assert_eq!(r.0, RETURNED, "{}", text(&r));
+    assert_eq!(r.1, W::new().u32(1).bytes(), "the literal, written first");
+    let r = h.sync("order_al", &W::new().arg().str("a").bytes());
+    assert_eq!(r.0, RETURNED, "{}", text(&r));
+    assert_eq!(
+        r.1,
+        W::new().u32(0).str("a").bytes(),
+        "string, written first"
+    );
 }
