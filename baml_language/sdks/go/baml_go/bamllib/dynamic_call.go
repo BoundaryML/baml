@@ -1192,7 +1192,9 @@ func (p *Program) readOutbound(r *Reader, n *TypeNode, depth int) *cffi.BamlOutb
 		return &cffi.BamlOutboundValue{Value: &cffi.BamlOutboundValue_UnionVariantValue{UnionVariantValue: &cffi.BamlValueUnionVariant{
 			SelfType: p.proto(n), SelectedOptionIndex: &index, Value: payload,
 		}}}
-	case "unknown", "interface":
+	// erased (a projection the library does not resolve, such as
+	// `T.Item`): library to host, the self-describing form (README).
+	case "unknown", "interface", "erased":
 		return p.readOutboundAny(r, depth)
 	default:
 		r.Failf("values of type %s cannot be received from a generic call natively yet", n.Kind)

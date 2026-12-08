@@ -158,7 +158,6 @@ func (w *Writer) rollback() {
 	w.unpinAll()
 }
 
-
 func (w *Writer) unpinAll() {
 	for i, h := range w.pins {
 		h.unpin()

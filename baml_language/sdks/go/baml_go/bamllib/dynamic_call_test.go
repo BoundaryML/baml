@@ -89,3 +89,18 @@ func TestLiteralValuesFromTheDescription(t *testing.T) {
 		}
 	}
 }
+
+// A result the library describes as erased (a projection it does not
+// resolve, `T.Item` with `T` known) comes back self-describing.
+func TestErasedResultIsReadSelfDescribing(t *testing.T) {
+	p := &Program{lib: &Library{}}
+	data := append([]byte{TagString}, append(u32(2), "ok"...)...)
+	r := NewReader(data, p)
+	got := p.readOutbound(r, &TypeNode{Kind: "erased"}, 0)
+	if err := r.Done(); err != nil {
+		t.Fatal(err)
+	}
+	if got.GetStringValue() != "ok" {
+		t.Fatalf("erased result = %v", got)
+	}
+}
