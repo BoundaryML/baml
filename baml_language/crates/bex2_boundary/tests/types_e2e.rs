@@ -440,6 +440,8 @@ fn exported_and_left_out() {
             "Counter.bump",
             "geo.Point.origin",
             "geo.Point.norm1",
+            // A method of an `implements` block.
+            "<Sq as Shape>.area",
             // Every library exports these by default (DEFAULT_OTHER_PACKAGES).
             "baml.spawn.CancelToken.new",
             "baml.spawn.CancelToken.any",

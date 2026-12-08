@@ -44,3 +44,5 @@ libc = { workspace = true }
 
 [target.'cfg(unix)'.dev-dependencies]
 libloading = { workspace = true }
+# A WebSocket echo server for the real-I/O tests (loopback only).
+tungstenite = { workspace = true }

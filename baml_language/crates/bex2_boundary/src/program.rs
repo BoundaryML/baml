@@ -122,10 +122,121 @@ pub enum Ty {
     AliasRef(u32),
     /// An associated-type projection whose base is not known yet (`T.Item`
     /// with `T extends Source`, `Item` not pinned): erased until a
-    /// substitution makes the base one of `impls`' implementors, then that
-    /// implementor's binding. `impls` lists the program's `implements`
-    /// blocks for the projection's interface member: (implementor, binding).
-    Projection(Box<Ty>, Vec<(Ty, Ty)>),
+    /// substitution makes the base match one of the implementors, then that
+    /// implementor's binding (see [`Projection`]).
+    Projection(Box<Ty>, Box<Projection>),
+}
+
+/// The program's `implements` blocks for a projection's interface member.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Projection {
+    /// `(implementor pattern, binding)`. The implementation's own type
+    /// parameters are `Ty::TypeParam` here, slots of the implementation's
+    /// frame, never of the function's: matching the pattern against the
+    /// base binds them (`Wrap<U>` against `Wrap<int>`: `U = int`), then the
+    /// binding is substituted (`U[]`: `int[]`).
+    pub impls: Vec<(Ty, Ty)>,
+    /// `Interface.Member`, for a refusal.
+    pub member: String,
+}
+
+impl Projection {
+    /// The binding for a base with no type parameter left: an implementor
+    /// with no type parameter equal to it first, else the first pattern
+    /// that matches. None when no implementation matches.
+    fn resolve(&self, base: &Ty) -> Option<Ty> {
+        if !concrete(base) {
+            return None;
+        }
+        if let Some((_, binding)) = self.impls.iter().find(|(p, _)| concrete(p) && p == base) {
+            return Some(binding.clone());
+        }
+        self.impls.iter().find_map(|(pattern, binding)| {
+            let mut bound: Vec<Option<Ty>> = Vec::new();
+            if !unify(pattern, base, &mut bound) {
+                return None;
+            }
+            let args: Vec<Ty> = bound.into_iter().collect::<Option<_>>()?;
+            let t = Program::substitute(binding, &args);
+            concrete(&t).then_some(t)
+        })
+    }
+}
+
+/// True when `t` has no type parameter, erased part or unresolved
+/// projection left.
+pub fn concrete(t: &Ty) -> bool {
+    match t {
+        Ty::TypeParam(_) | Ty::Erased | Ty::Projection(..) => false,
+        Ty::List(i) | Ty::Optional(i) => concrete(i),
+        Ty::Map(k, v) | Ty::Future(k, v) => concrete(k) && concrete(v),
+        Ty::Tuple(ts) | Ty::Union(ts) | Ty::Generic(_, ts) => ts.iter().all(concrete),
+        Ty::Function(f) => f.params.iter().all(concrete) && concrete(&f.ret) && concrete(&f.throws),
+        _ => true,
+    }
+}
+
+/// The first unresolved projection in `t` whose base is concrete (no
+/// implementation matches it): `(Interface.Member, base)`.
+pub fn unresolved_projection(t: &Ty) -> Option<(&str, &Ty)> {
+    match t {
+        Ty::Projection(base, p) => {
+            if concrete(base) {
+                Some((p.member.as_str(), base))
+            } else {
+                unresolved_projection(base)
+            }
+        }
+        Ty::List(i) | Ty::Optional(i) => unresolved_projection(i),
+        Ty::Map(k, v) | Ty::Future(k, v) => {
+            unresolved_projection(k).or_else(|| unresolved_projection(v))
+        }
+        Ty::Tuple(ts) | Ty::Union(ts) | Ty::Generic(_, ts) => {
+            ts.iter().find_map(unresolved_projection)
+        }
+        Ty::Function(f) => f
+            .params
+            .iter()
+            .chain([&f.ret, &f.throws])
+            .find_map(unresolved_projection),
+        _ => None,
+    }
+}
+
+/// Matches an implementor pattern against a concrete type, binding the
+/// pattern's type parameters in `bound` (one binding per slot, equal at
+/// every use).
+fn unify(pattern: &Ty, actual: &Ty, bound: &mut Vec<Option<Ty>>) -> bool {
+    let all = |xs: &[Ty], ys: &[Ty], bound: &mut Vec<Option<Ty>>| {
+        xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| unify(x, y, bound))
+    };
+    match (pattern, actual) {
+        (Ty::TypeParam(i), a) => {
+            let i = *i as usize;
+            if bound.len() <= i {
+                bound.resize(i + 1, None);
+            }
+            match &bound[i] {
+                Some(t) => t == a,
+                None => {
+                    bound[i] = Some(a.clone());
+                    true
+                }
+            }
+        }
+        (Ty::Generic(x, xs), Ty::Generic(y, ys)) => x == y && all(xs, ys, bound),
+        (Ty::List(x), Ty::List(y)) | (Ty::Optional(x), Ty::Optional(y)) => unify(x, y, bound),
+        (Ty::Map(k, v), Ty::Map(k2, v2)) | (Ty::Future(k, v), Ty::Future(k2, v2)) => {
+            unify(k, k2, bound) && unify(v, v2, bound)
+        }
+        (Ty::Tuple(xs), Ty::Tuple(ys)) | (Ty::Union(xs), Ty::Union(ys)) => all(xs, ys, bound),
+        (Ty::Function(f), Ty::Function(g)) => {
+            all(&f.params, &g.params, bound)
+                && unify(&f.ret, &g.ret, bound)
+                && unify(&f.throws, &g.throws, bound)
+        }
+        (p, a) => p == a,
+    }
 }
 
 /// A recursive type alias of the program.
@@ -224,6 +335,38 @@ pub struct Function {
     /// Per frame slot, the interface bounds a type argument must satisfy
     /// (empty for a function that is not generic, and for a derived one).
     pub bounds: Vec<Vec<Bound>>,
+    /// A method of an `implements` block on a class.
+    pub implements: Option<ImplOf>,
+    /// A default method's frame (`[Self, interface arguments.., own type
+    /// parameters..]`) over this function's own type parameters: the type
+    /// arguments its `trampoline` takes, after substituting the host's.
+    pub frame: Option<Vec<Ty>>,
+}
+
+impl Function {
+    /// The type arguments a call passes to the trampoline when they are
+    /// fixed: a derived function's, or a default method's frame on a class
+    /// with no type parameters.
+    pub fn fixed_type_args(&self) -> Option<&[Ty]> {
+        match (&self.instance_of, &self.frame) {
+            (Some((_, tys)), _) => Some(tys),
+            (None, Some(frame)) if self.type_params == 0 => Some(frame),
+            _ => None,
+        }
+    }
+}
+
+/// The `implements` block a method comes from: `describe` lists the class
+/// (`method_of`), the method's name, the interface with its arguments, and
+/// whether the body is the interface's default.
+#[derive(Clone, Debug)]
+pub struct ImplOf {
+    /// `Ty::Interface`, or `Ty::Erased` when the program has no run-time
+    /// object for the interface.
+    pub interface: Ty,
+    pub args: Vec<Ty>,
+    pub method: String,
+    pub default: bool,
 }
 
 /// One interface bound of a type parameter: `T extends Iface<args, Name =
@@ -382,6 +525,34 @@ impl Program {
             let method_of = facts
                 .and_then(|m| m.method_of.as_deref())
                 .and_then(|q| b.class_by_qualified_name(q));
+            let implements = facts.and_then(|m| m.implements.as_ref());
+            // A default method: its signature is over the interface's frame;
+            // the export's is that frame substituted.
+            let frame: Option<Vec<Ty>> = implements
+                .and_then(|i| i.frame.as_ref())
+                .map(|fr| fr.iter().map(|t| b.template_json(t)).collect());
+            if let Some(fr) = &frame {
+                for t in &mut param_tys {
+                    *t = Program::substitute(t, fr);
+                }
+                returns = Program::substitute(&returns, fr);
+                throws = Program::substitute(&throws, fr);
+                // The default's `self` is typed as the interface; here it is
+                // the implementing class (`Self`, the frame's first slot).
+                let is_self = params
+                    .first()
+                    .is_some_and(|p| unsafe { raw_str(p.name_ptr, p.name_len) } == "self");
+                if let (true, Some(slot), Some(this)) = (is_self, param_tys.first_mut(), fr.first())
+                {
+                    *slot = this.clone();
+                }
+            }
+            let implements = implements.map(|i| ImplOf {
+                interface: b.template_json(&i.interface),
+                args: i.args.iter().map(|t| b.template_json(t)).collect(),
+                method: i.method.clone(),
+                default: i.default,
+            });
             let bounds: Vec<Vec<Bound>> = facts
                 .and_then(|m| m.generic.as_ref())
                 .map(|g| {
@@ -439,6 +610,8 @@ impl Program {
                 trampoline: f.trampoline,
                 instance_of: None,
                 bounds,
+                implements,
+                frame,
             });
         }
         b.finish_pending();
@@ -781,11 +954,11 @@ impl Program {
                 throws: s(&f.throws),
             })),
             Ty::Future(v, e) => Ty::Future(Box::new(s(v)), Box::new(s(e))),
-            Ty::Projection(base, impls) => {
+            Ty::Projection(base, p) => {
                 let base = s(base);
-                match impls.iter().find(|(implementor, _)| *implementor == base) {
-                    Some((_, binding)) => binding.clone(),
-                    None => Ty::Projection(Box::new(base), impls.clone()),
+                match p.resolve(&base) {
+                    Some(binding) => binding,
+                    None => Ty::Projection(Box::new(base), p.clone()),
                 }
             }
             other => other.clone(),
@@ -1291,7 +1464,9 @@ impl Builder {
             "unknown" => Ty::Unknown,
             "never" => Ty::Never,
             "type" => Ty::Type,
-            "tp" => Ty::TypeParam(j.get("i").and_then(Json::as_u64).unwrap_or(0) as u32),
+            // `ip`: an implementation's own type parameter, in a
+            // projection's implementor pattern and binding (see `Projection`).
+            "tp" | "ip" => Ty::TypeParam(j.get("i").and_then(Json::as_u64).unwrap_or(0) as u32),
             "lit" => Ty::Literal(if let Some(i) = j.get("int").and_then(Json::as_i64) {
                 Lit::Int(i)
             } else if let Some(d) = j.get("bigint").and_then(Json::as_str) {
@@ -1313,8 +1488,9 @@ impl Builder {
                 throws: sub(self, "throws"),
             })),
             "future" => Ty::Future(Box::new(sub(self, "of")), Box::new(sub(self, "throws"))),
-            // A projection a substitution may resolve (see `Ty::Projection`);
-            // with no implementor to resolve to it is erased, as before.
+            // A projection a substitution may resolve (see `Ty::Projection`).
+            // With no implementor listed it stays a projection too, so an
+            // instantiation that needs it is refused with its name.
             "proj" => {
                 let impls: Vec<(Ty, Ty)> = j
                     .get("impls")
@@ -1331,10 +1507,15 @@ impl Builder {
                             .collect()
                     })
                     .unwrap_or_default();
-                if impls.is_empty() {
-                    return Ty::Erased;
-                }
-                Ty::Projection(Box::new(sub(self, "base")), impls)
+                let member = j
+                    .get("member")
+                    .and_then(Json::as_str)
+                    .unwrap_or("an associated type")
+                    .to_string();
+                Ty::Projection(
+                    Box::new(sub(self, "base")),
+                    Box::new(Projection { impls, member }),
+                )
             }
             "alias" => {
                 let s = |key: &str| j.get(key).and_then(Json::as_str).unwrap_or("").to_string();
