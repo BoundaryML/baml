@@ -50,6 +50,12 @@ use crate::{
 /// and the library picks the member.
 const MEMBER_FORM_IN_SELF_DESCRIBING: bool = true;
 
+/// The end of the skip reason of a class with a private field, which the
+/// library carries as a handle: another package's function blocked only by
+/// it keeps its Go function, which reports the reason at the call.
+pub(crate) const HANDLE_CLASS_REASON: &str =
+    "so it crosses as a handle, which the native library does not support yet";
+
 /// Import path of the runtime package of the native back end.
 pub(crate) const BAMLLIB_MODULE: &str = "github.com/boundaryml/baml-go/bamllib";
 /// Import aliases. Generated names never start with `_`, so these cannot
@@ -92,7 +98,10 @@ pub(crate) fn route(
     // writes: it takes the dynamic path. The library exports the ones its
     // `describe` lists; the others fail at the call as not available.
     let _ = generic;
-    if !is_other_package(routed) {
+    // Another package's functions too: the native renderer writes them in
+    // their own Go package; the library exports those its `describe`
+    // lists, and the others fail at the call as not available natively.
+    if true {
         return skip_reason(routed, pool, projection).map_or(Ok(NativeRoute::Static), Err);
     }
     dynamic_skip_reason(routed, pool, projection).map_or(Ok(NativeRoute::Dynamic), Err)
@@ -238,14 +247,6 @@ fn dynamic_supported(
     }
 }
 
-/// Whether `routed` belongs to another package than the project's.
-fn is_other_package(routed: &GeneratedFunction<'_>) -> bool {
-    match routed.owner_name {
-        Some(owner) => owner.package().as_str() != "user",
-        None => !routed.go_name.wire().to_string().starts_with("user."),
-    }
-}
-
 /// Reasons that hold for both paths: LLM functions, and functions the
 /// default back end's renderer answers from its own engine.
 fn common_skip_reason(routed: &GeneratedFunction<'_>) -> Option<String> {
@@ -269,14 +270,7 @@ pub(crate) fn skip_reason(
     projection: &GoTypeProjection<'_>,
 ) -> Option<String> {
     let function = routed.function;
-    if let Some(owner) = routed.owner_name {
-        // Methods of the project's classes are exported as `Class.method`.
-        if owner.package().as_str() != "user" {
-            return Some(format!(
-                "the native library exports the project's own functions only, not those of package `{}`",
-                owner.package()
-            ));
-        }
+    if routed.owner_name.is_some() {
         if let Some(receiver) = &routed.receiver {
             let mut visiting = BTreeSet::new();
             if let Err(reason) = supported(
@@ -287,14 +281,6 @@ pub(crate) fn skip_reason(
             ) {
                 return Some(format!("receiver: {reason}"));
             }
-        }
-    } else {
-        let wire = routed.go_name.wire().to_string();
-        if !wire.starts_with("user.") {
-            let package = wire.split('.').next().unwrap_or_default();
-            return Some(format!(
-                "the native library exports the project's own functions only, not those of package `{package}`"
-            ));
         }
     }
     if function.name.as_str().contains('@') {
@@ -428,7 +414,7 @@ fn supported(
                 .find(|property| property.name.as_str().starts_with('_'))
             {
                 return Err(format!(
-                    "`{name}` has the private field `{}`, so it crosses as a handle, which the native library does not support yet",
+                    "`{name}` has the private field `{}`, {HANDLE_CLASS_REASON}",
                     field.name
                 ));
             }
@@ -804,8 +790,13 @@ pub(crate) struct NativeRenderer<'a> {
     projection: &'a GoTypeProjection<'a>,
     cyclic_edges: &'a BTreeSet<(Name, Name)>,
     sdk_import_path: &'a str,
-    root_go: &'a GoPackageName,
     root_baml: BaseName,
+    /// The package whose file is being written (the root package, or the
+    /// package of the functions being rendered), and the other packages'
+    /// output so far.
+    current_baml: BaseName,
+    current_go: GoPackageName,
+    outputs: std::collections::BTreeMap<BaseName, PackageOutput>,
     imports: GoImports,
     /// Package-level helpers (codecs).
     helpers: String,
@@ -838,6 +829,24 @@ pub(crate) struct NativeRenderer<'a> {
     /// The members of unions as written in BAML (the Go projection sorts
     /// them): the library numbers a union's members in that order.
     union_orders: HashMap<GoUnionKey, Vec<GoTy>>,
+}
+
+/// One package's native file while another package is written: its
+/// imports, helpers, bodies and registrations, and the helpers it has.
+#[derive(Default)]
+struct PackageOutput {
+    imports: GoImports,
+    helpers: String,
+    body: String,
+    registrations: String,
+    encoders: HashMap<(GoTy, BaseName), String>,
+    dyn_encoders: HashMap<(GoTy, BaseName), String>,
+    fits: HashMap<(GoTy, BaseName), String>,
+    decoders: HashMap<(GoTy, BaseName), String>,
+    dyn_decoders: HashMap<(GoTy, BaseName), String>,
+    class_decoders: HashMap<Name, String>,
+    class_encoders: HashMap<Name, String>,
+    enum_codecs: HashMap<Name, (String, String)>,
 }
 
 /// The owners of the type parameters in scope (see [`TypeVarScope`]).
@@ -935,8 +944,10 @@ impl<'a> NativeRenderer<'a> {
             projection,
             cyclic_edges,
             sdk_import_path,
-            root_go,
             root_baml: BaseName::new("user"),
+            current_baml: BaseName::new("user"),
+            current_go: root_go.clone(),
+            outputs: std::collections::BTreeMap::new(),
             imports: GoImports::default(),
             helpers: String::new(),
             body: String::new(),
@@ -957,6 +968,65 @@ impl<'a> NativeRenderer<'a> {
             type_scope: TypeScope::default(),
             union_orders: HashMap::new(),
         }
+    }
+
+    /// Makes `package`'s native file the one being written: the functions
+    /// of a package live in its Go package (a method must sit next to its
+    /// type), with helpers of their own.
+    pub(crate) fn enter_package(&mut self, package: &BaseName) {
+        if *package == self.current_baml {
+            return;
+        }
+        let out = PackageOutput {
+            imports: std::mem::take(&mut self.imports),
+            helpers: std::mem::take(&mut self.helpers),
+            body: std::mem::take(&mut self.body),
+            registrations: std::mem::take(&mut self.registrations),
+            encoders: std::mem::take(&mut self.encoders),
+            dyn_encoders: std::mem::take(&mut self.dyn_encoders),
+            fits: std::mem::take(&mut self.fits),
+            decoders: std::mem::take(&mut self.decoders),
+            dyn_decoders: std::mem::take(&mut self.dyn_decoders),
+            class_decoders: std::mem::take(&mut self.class_decoders),
+            class_encoders: std::mem::take(&mut self.class_encoders),
+            enum_codecs: std::mem::take(&mut self.enum_codecs),
+        };
+        let previous = std::mem::replace(&mut self.current_baml, package.clone());
+        self.outputs.insert(previous, out);
+        let next = self.outputs.remove(package).unwrap_or_default();
+        self.imports = next.imports;
+        self.helpers = next.helpers;
+        self.body = next.body;
+        self.registrations = next.registrations;
+        self.encoders = next.encoders;
+        self.dyn_encoders = next.dyn_encoders;
+        self.fits = next.fits;
+        self.decoders = next.decoders;
+        self.dyn_decoders = next.dyn_decoders;
+        self.class_decoders = next.class_decoders;
+        self.class_encoders = next.class_encoders;
+        self.enum_codecs = next.enum_codecs;
+        self.current_go = self.packages.get(package).go_name().clone();
+    }
+
+    /// Every package's `native_functions.go`, by BAML package.
+    pub(crate) fn render_files(&mut self) -> Vec<(BaseName, String)> {
+        let packages = std::iter::once(self.current_baml.clone())
+            .chain(self.outputs.keys().cloned())
+            .collect::<BTreeSet<_>>();
+        let mut files = Vec::new();
+        for package in packages {
+            self.enter_package(&package);
+            if package != self.root_baml
+                && self.body.is_empty()
+                && self.helpers.is_empty()
+                && self.registrations.is_empty()
+            {
+                continue;
+            }
+            files.push((package, self.render_file()));
+        }
+        files
     }
 
     fn fresh(&mut self, stem: &str) -> String {
@@ -983,7 +1053,7 @@ impl<'a> NativeRenderer<'a> {
     /// unions and tuples belong to `owner`; adds the imports it needs.
     fn go_type(&mut self, ty: &GoTy, owner: &BaseName) -> String {
         let context = TypeImportContext {
-            current_package: self.root_go,
+            current_package: &self.current_go,
             pool: self.pool,
             packages: self.packages,
             sdk_import_path: self.sdk_import_path,
@@ -992,7 +1062,7 @@ impl<'a> NativeRenderer<'a> {
         add_function_surface_imports(ty, owner, &context, &mut self.imports);
         self.add_nested_imports(ty, owner);
         let scope = self.type_scope.clone();
-        render_projected_go_type(ty, owner, self.root_go, self.names, scope.scope())
+        render_projected_go_type(ty, owner, &self.current_go, self.names, scope.scope())
     }
 
     /// Imports for the members of unions and slots of tuples, which the
@@ -1002,7 +1072,7 @@ impl<'a> NativeRenderer<'a> {
             GoTy::TypedUnion(key) | GoTy::DynamicUnion { key, .. } => {
                 for member in key.members() {
                     let context = TypeImportContext {
-                        current_package: self.root_go,
+                        current_package: &self.current_go,
                         pool: self.pool,
                         packages: self.packages,
                         sdk_import_path: self.sdk_import_path,
@@ -1015,7 +1085,7 @@ impl<'a> NativeRenderer<'a> {
             GoTy::Tuple(key) => {
                 for slot in key.slots() {
                     let context = TypeImportContext {
-                        current_package: self.root_go,
+                        current_package: &self.current_go,
                         pool: self.pool,
                         packages: self.packages,
                         sdk_import_path: self.sdk_import_path,
@@ -1033,7 +1103,7 @@ impl<'a> NativeRenderer<'a> {
             GoTy::Function(key) => {
                 for ty in key.component_tys() {
                     let context = TypeImportContext {
-                        current_package: self.root_go,
+                        current_package: &self.current_go,
                         pool: self.pool,
                         packages: self.packages,
                         sdk_import_path: self.sdk_import_path,
@@ -1050,7 +1120,7 @@ impl<'a> NativeRenderer<'a> {
     /// Imports the Go package that declares the unions and tuples of `owner`.
     fn use_owner_package(&mut self, owner: &BaseName) {
         let target = self.packages.get(owner);
-        if target.go_name() != self.root_go {
+        if target.go_name() != &self.current_go {
             self.imports
                 .add_package(target.go_name(), &target.import_path(self.sdk_import_path));
         }
@@ -1186,7 +1256,7 @@ impl<'a> NativeRenderer<'a> {
                 GoNameKind::EnumVariant,
                 GoVisibility::Exported,
             )
-            .identifier(self.root_go)
+            .identifier(&self.current_go)
             .to_string()
     }
 
@@ -1262,7 +1332,7 @@ impl<'a> NativeRenderer<'a> {
                         GoNameKind::EnumVariant,
                         GoVisibility::Exported,
                     )
-                    .identifier(self.root_go)
+                    .identifier(&self.current_go)
                     .to_string()
             })
             .collect::<Vec<_>>();
@@ -1497,8 +1567,8 @@ impl<'a> NativeRenderer<'a> {
             let mut decode = String::new();
             for (index, member) in key.members().iter().enumerate() {
                 let arm = union_names.arm(member);
-                let wrapper = arm.wrapper().identifier(self.root_go).to_string();
-                let constructor = arm.constructor().identifier(self.root_go).to_string();
+                let wrapper = arm.wrapper().identifier(&self.current_go).to_string();
+                let constructor = arm.constructor().identifier(&self.current_go).to_string();
                 let member_go = self.go_type(member, &root);
                 let _ = write!(types, ", {LIB}.TypeArgOf[{member_go}]");
                 let stmt = self.encode_stmt(member, &root, "a.Value", "d+1", 3, None);
@@ -1619,7 +1689,7 @@ impl<'a> NativeRenderer<'a> {
             .map(|parameter| {
                 scope
                     .scope()
-                    .identifier(parameter, self.names, self.root_go)
+                    .identifier(parameter, self.names, &self.current_go)
             })
             .collect::<Vec<_>>();
         let ty = GoTy::Class(
@@ -2193,7 +2263,7 @@ impl<'a> NativeRenderer<'a> {
                 let wrapper = union_names
                     .arm(member)
                     .wrapper()
-                    .identifier(self.root_go)
+                    .identifier(&self.current_go)
                     .to_string();
                 let _ = writeln!(clauses, "\tcase {wrapper}:");
                 if matches!(member, GoTy::Literal(_)) {
@@ -2262,7 +2332,7 @@ impl<'a> NativeRenderer<'a> {
             let wrapper = union_names
                 .arm(member)
                 .wrapper()
-                .identifier(self.root_go)
+                .identifier(&self.current_go)
                 .to_string();
             // A literal arm writes its literal; any other arm its value in
             // the member's own typed form, which checks variants.
@@ -2372,7 +2442,7 @@ impl<'a> NativeRenderer<'a> {
                 union_names
                     .arm(member)
                     .wrapper()
-                    .identifier(self.root_go)
+                    .identifier(&self.current_go)
                     .to_string()
             })
             .collect::<Vec<_>>();
@@ -2574,7 +2644,7 @@ impl<'a> NativeRenderer<'a> {
         let scope = self.type_scope.clone();
         let var_names = vars
             .iter()
-            .map(|var| scope.scope().identifier(var, self.names, self.root_go))
+            .map(|var| scope.scope().identifier(var, self.names, &self.current_go))
             .collect::<Vec<_>>();
         let (clause, instantiated) = if var_names.is_empty() {
             (String::new(), function.clone())
@@ -2705,7 +2775,7 @@ impl<'a> NativeRenderer<'a> {
             self.go_type(ty, owner);
         }
         let scope = self.type_scope.clone();
-        crate::render_callback_go_type(key, owner, self.root_go, self.names, scope.scope())
+        crate::render_callback_go_type(key, owner, &self.current_go, self.names, scope.scope())
     }
 
     /// An expression that wraps a function value BAML returned (its handle,
@@ -2730,7 +2800,7 @@ impl<'a> NativeRenderer<'a> {
         let returned = crate::render_returned_callback_go_type(
             key,
             owner,
-            self.root_go,
+            &self.current_go,
             self.names,
             scope.scope(),
         );
@@ -3009,7 +3079,7 @@ impl<'a> NativeRenderer<'a> {
                     let constructor = union_names
                         .arm(member)
                         .constructor()
-                        .identifier(self.root_go)
+                        .identifier(&self.current_go)
                         .to_string();
                     let expr = self.dyn_decode_expr(member, owner, "d+1", None);
                     let value = if matches!(member, GoTy::Literal(_)) {
@@ -3429,7 +3499,7 @@ impl<'a> NativeRenderer<'a> {
         } else {
             None
         };
-        let root_go = self.root_go;
+        let root_go = &self.current_go.clone();
         // The value of arm `index` holding `expr`, returned.
         let ret = |index: usize, expr: &str, tabs: &str| {
             let member = &members[index];
@@ -3566,8 +3636,23 @@ impl<'a> NativeRenderer<'a> {
     }
 
     pub(crate) fn render_function(&mut self, routed: &GeneratedFunction<'_>) {
+        self.render_function_or_stub(routed, None);
+    }
+
+    /// Another package's function the library cannot run keeps its Go
+    /// function (the same surface as the default back end); it returns
+    /// `reason` as the error.
+    pub(crate) fn render_unavailable(&mut self, routed: &GeneratedFunction<'_>, reason: &str) {
+        self.render_function_or_stub(routed, Some(reason));
+    }
+
+    fn render_function_or_stub(
+        &mut self,
+        routed: &GeneratedFunction<'_>,
+        unavailable: Option<&str>,
+    ) {
         let function = routed.function;
-        let root = self.root_baml.clone();
+        let root = self.current_baml.clone();
         let index = self.funcs.len();
         // Type parameters are named as the default back end names them.
         self.type_scope = TypeScope {
@@ -3612,41 +3697,43 @@ impl<'a> NativeRenderer<'a> {
             type_key(&ty)
         };
         reached.sort_unstable();
-        self.funcs.push(FuncOut {
-            owner: routed.owner_name.map(describe_name),
-            name: describe,
-            params,
-            returns,
-            types: reached,
-            param_names: self_ty
-                .iter()
-                .map(|_| "self".to_string())
-                .chain(
-                    function
-                        .arguments
-                        .iter()
-                        .map(|argument| argument.name.to_string()),
-                )
-                .collect(),
-            defaulted: self_ty
-                .iter()
-                .map(|_| false)
-                .chain(
-                    function
-                        .arguments
-                        .iter()
-                        .map(|argument| argument.default.is_some()),
-                )
-                .collect(),
-            dynamic: false,
-        });
+        if unavailable.is_none() {
+            self.funcs.push(FuncOut {
+                owner: routed.owner_name.map(describe_name),
+                name: describe,
+                params,
+                returns,
+                types: reached,
+                param_names: self_ty
+                    .iter()
+                    .map(|_| "self".to_string())
+                    .chain(
+                        function
+                            .arguments
+                            .iter()
+                            .map(|argument| argument.name.to_string()),
+                    )
+                    .collect(),
+                defaulted: self_ty
+                    .iter()
+                    .map(|_| false)
+                    .chain(
+                        function
+                            .arguments
+                            .iter()
+                            .map(|argument| argument.default.is_some()),
+                    )
+                    .collect(),
+                dynamic: false,
+            });
+        }
         self.lib_import();
         self.native_import();
         self.runtime_import();
         self.imports
             .add_generator(GeneratorIdent::ContextPackage, "context");
 
-        let go_name = routed.go_name.identifier(self.root_go).to_string();
+        let go_name = routed.go_name.identifier(&self.current_go).to_string();
         let type_scope = self.type_scope.clone();
         let scope = type_scope.scope();
         // The Go type parameters, as the default back end declares them: a
@@ -3656,7 +3743,7 @@ impl<'a> NativeRenderer<'a> {
         let project_param = |parameter: &BaseName, kind: GoNameKind| {
             self.names
                 .project(&routed.fqn.member(parameter), kind, GoVisibility::Exported)
-                .identifier(self.root_go)
+                .identifier(&self.current_go)
                 .to_string()
         };
         let mut type_params = Vec::new();
@@ -3703,7 +3790,7 @@ impl<'a> NativeRenderer<'a> {
         for parameter in &class_params {
             let baml = parameter.as_str();
             if routed.method_syntax && routed.receiver.is_some() {
-                let name = scope.identifier(parameter, self.names, self.root_go);
+                let name = scope.identifier(parameter, self.names, &self.current_go);
                 type_args.push(format!("{LIB}.TypeArgFor[{name}]({baml:?})"));
                 stated.push(name);
             } else if routed.owner_type_parameters.contains(&parameter) {
@@ -3728,7 +3815,7 @@ impl<'a> NativeRenderer<'a> {
         let option_type = routed
             .option_type
             .as_ref()
-            .map(|name| name.identifier(self.root_go).to_string());
+            .map(|name| name.identifier(&self.current_go).to_string());
         if let Some(option_type) = &option_type {
             let _ = writeln!(self.body, "\ntype {option_type} = baml_go.CallOption");
             for argument in routed
@@ -3747,7 +3834,12 @@ impl<'a> NativeRenderer<'a> {
                 type_vars_of(&self.projection.project(&argument.argument.ty), &mut vars);
                 let setter_params = vars
                     .iter()
-                    .map(|var| format!("{} any", scope.identifier(var, self.names, self.root_go)))
+                    .map(|var| {
+                        format!(
+                            "{} any",
+                            scope.identifier(var, self.names, &self.current_go)
+                        )
+                    })
                     .collect::<Vec<_>>();
                 let setter_clause = if setter_params.is_empty() {
                     String::new()
@@ -3757,7 +3849,7 @@ impl<'a> NativeRenderer<'a> {
                 let _ = writeln!(
                     self.body,
                     "\nfunc {}{setter_clause}(value_ {surface}) {option_type} {{\n\treturn baml_go.NativeArgument({wire:?}, {:?}, value_)\n}}",
-                    setter.identifier(self.root_go),
+                    setter.identifier(&self.current_go),
                     setter.wire().to_string()
                 );
             }
@@ -3776,7 +3868,7 @@ impl<'a> NativeRenderer<'a> {
             let surface = self.signature_type(&argument.argument.ty, scope);
             signature.push(format!(
                 "{} {surface}",
-                argument.go_name.identifier(self.root_go)
+                argument.go_name.identifier(&self.current_go)
             ));
         }
         signature.push(format!(
@@ -3797,7 +3889,7 @@ impl<'a> NativeRenderer<'a> {
                 .collect()
         } else {
             let context = TypeImportContext {
-                current_package: self.root_go,
+                current_package: &self.current_go,
                 pool: self.pool,
                 packages: self.packages,
                 sdk_import_path: self.sdk_import_path,
@@ -3812,7 +3904,7 @@ impl<'a> NativeRenderer<'a> {
             vec![function_return_go_type(
                 &function.return_type,
                 &root,
-                self.root_go,
+                &self.current_go,
                 self.names,
                 self.projection,
                 scope,
@@ -3835,9 +3927,12 @@ impl<'a> NativeRenderer<'a> {
         for argument in &routed.arguments {
             notes.extend(dynamic_union_doc_notes(
                 &self.projection.project(&argument.argument.ty),
-                &format!("Parameter {}", argument.go_name.identifier(self.root_go)),
+                &format!(
+                    "Parameter {}",
+                    argument.go_name.identifier(&self.current_go)
+                ),
                 &root,
-                self.root_go,
+                &self.current_go,
                 self.names,
                 DynamicDocContext::Argument,
                 scope,
@@ -3847,7 +3942,7 @@ impl<'a> NativeRenderer<'a> {
             &self.projection.project(&function.return_type),
             "The return value",
             &root,
-            self.root_go,
+            &self.current_go,
             self.names,
             DynamicDocContext::Return,
             scope,
@@ -3883,6 +3978,16 @@ impl<'a> NativeRenderer<'a> {
         );
         for (zero, ty) in zeros.iter().zip(&return_types) {
             let _ = writeln!(out, "\tvar {zero} {ty}");
+        }
+        if let Some(reason) = unavailable {
+            let _ = writeln!(
+                out,
+                "\t{}\n}}",
+                fail(&format!("baml_go.NativeUnavailable({wire:?}, {reason:?})"))
+            );
+            self.body.push_str(&out);
+            self.type_scope = TypeScope::default();
+            return;
         }
         let has_options = routed
             .arguments
@@ -3969,7 +4074,7 @@ impl<'a> NativeRenderer<'a> {
                     "\tif _bamlAny_, _bamlOk_ := _bamlOpts_[{param:?}]; _bamlOk_ {{\n{assert}\t\t_ = _bamlV_\n\t\t\u{1}w.Present(true)\n{stmt}\t}} else {{\n\t\t\u{1}w.Present(false)\n\t}}"
                 );
             } else {
-                let value = argument.go_name.identifier(self.root_go).to_string();
+                let value = argument.go_name.identifier(&self.current_go).to_string();
                 out.push_str("\t\u{1}w.Present(true)\n");
                 out.push_str(&self.encode_stmt(&ty, &root, &value, "0", 1, Some(&place)));
             }
@@ -4028,9 +4133,9 @@ impl<'a> NativeRenderer<'a> {
     }
 
     fn signature_type(&mut self, ty: &Ty, scope: TypeVarScope<'_>) -> String {
-        let root = self.root_baml.clone();
+        let root = self.current_baml.clone();
         let context = TypeImportContext {
-            current_package: self.root_go,
+            current_package: &self.current_go,
             pool: self.pool,
             packages: self.packages,
             sdk_import_path: self.sdk_import_path,
@@ -4042,7 +4147,14 @@ impl<'a> NativeRenderer<'a> {
             &context,
             &mut self.imports,
         );
-        function_go_type(ty, &root, self.root_go, self.names, self.projection, scope)
+        function_go_type(
+            ty,
+            &root,
+            &self.current_go,
+            self.names,
+            self.projection,
+            scope,
+        )
     }
 
     /// The root package's `native_functions.go`.
@@ -4060,7 +4172,7 @@ impl<'a> NativeRenderer<'a> {
                 .replace(READER, "_bamlR_"),
         );
         let mut out = String::from(BANNER);
-        let _ = writeln!(out, "package {}\n", self.root_go.as_str());
+        let _ = writeln!(out, "package {}\n", self.current_go.as_str());
         out.push_str(&used_imports(&self.imports.render(), &code));
         out.push_str(&code);
         out

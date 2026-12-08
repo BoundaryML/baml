@@ -362,9 +362,16 @@ fn render_source_code_with_backend(
         let functions = match native_renderer.as_mut() {
             None => functions,
             Some(renderer) => {
+                renderer.enter_package(package.baml_name());
                 let mut dynamic = Vec::new();
                 for routed in functions {
                     match native::route(&routed, pool, &projection) {
+                        Err(reason)
+                            if package.baml_name().as_str() != "user"
+                                && reason.ends_with(native::HANDLE_CLASS_REASON) =>
+                        {
+                            renderer.render_unavailable(&routed, &reason);
+                        }
                         Err(reason) => warnings.push(native_skip_warning(&routed, reason)),
                         Ok(native::NativeRoute::Static) => renderer.render_function(&routed),
                         Ok(native::NativeRoute::Dynamic) => {
@@ -582,13 +589,11 @@ func (value {reserved}) BAMLTraceSelection() baml_go.Input {{ return value.BAMLI
         );
     }
     if let Some(mut renderer) = native_renderer {
+        renderer.enter_package(&BaseName::new("user"));
         renderer.render_type_codecs(&renderable_classes);
-        files.insert(
-            packages
-                .get(&BaseName::new("user"))
-                .file("native_functions.go"),
-            renderer.render_file(),
-        );
+        for (package, file) in renderer.render_files() {
+            files.insert(packages.get(&package).file("native_functions.go"), file);
+        }
         files.insert(
             PathBuf::from("native/native.go"),
             renderer.render_manifest(default_library.unwrap_or(options.package_name)),

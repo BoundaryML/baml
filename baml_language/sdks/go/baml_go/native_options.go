@@ -177,3 +177,10 @@ func NativeOpaqueValue(owner any) Value { return Value{native: owner} }
 func NativeOpaqueInputOwner(input Input) (any, bool) {
 	return input.native, input.native != nil
 }
+
+// NativeUnavailable is the error of a function the native back end cannot
+// call: the generated package keeps it (the same surface as the default
+// back end), and it reports why.
+func NativeUnavailable(function, reason string) error {
+	return fmt.Errorf("%s is not available natively: %s", function, reason)
+}

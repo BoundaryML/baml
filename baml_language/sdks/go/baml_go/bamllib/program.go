@@ -618,6 +618,14 @@ func (p *Program) Begin(ctx context.Context, fn int, timeout time.Duration, canc
 	if ctx == nil {
 		return nil, errors.New("BAML call: nil context")
 	}
+	// As with the default back end, a cancel token's own methods stay
+	// usable with a context that has ended: cancelling is how a caller gives
+	// up.
+	if fn >= 0 && fn < len(p.m.Functions) {
+		if name := p.m.Functions[fn].Name; name == "baml.spawn.CancelToken.cancel" || name == "baml.spawn.CancelToken.is_cancelled" {
+			ctx = context.WithoutCancel(ctx)
+		}
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
