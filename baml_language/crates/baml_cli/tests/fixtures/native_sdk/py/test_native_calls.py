@@ -229,6 +229,28 @@ def test_host_functions_are_released_when_baml_drops_them():
     assert until(lambda: (st.drain(None), len(st.host_fns))[1] < before + 50)
 
 
+# -- refused arguments ---------------------------------------------------------------
+
+
+def test_a_refused_argument_says_where():
+    # Values pydantic did not check (set after validation): the SDK refuses
+    # them while it encodes, and names the parameter and the path in it.
+    bad = Person(name="Ada", age=36, tags=["a", "b"], address=Address(street="x", zip=1), nick=None)
+    bad.tags[1] = 7
+    with pytest.raises(TypeError, match=r"birthday: invalid argument: p\.tags\[1\]: expected str, got int 7$"):
+        s.birthday_sync(bad)
+    deep = ADA.model_copy(update={"address": Address.model_construct(street="x", zip="1")})
+    with pytest.raises(TypeError, match=r"invalid argument: p\.address\.zip: expected int, got str '1'$"):
+        s.birthday_sync(deep)
+    with pytest.raises(TypeError, match=r"invalid argument: words\[2\]: expected str, got int 3$"):
+        s.counts_sync(["a", "b", 3])
+    # The second of two parameters, and a value that is wrong as a whole.
+    with pytest.raises(TypeError, match=r"invalid argument: b: expected int, got str 'x'$"):
+        s.divide_sync(1, "x")
+    with pytest.raises(TypeError, match=r"invalid argument: p: Person requires field 'tags'$"):
+        s.birthday_sync({"name": "Ada", "age": 1, "address": {"street": "x", "zip": 1}, "nick": None})
+
+
 # -- function values -----------------------------------------------------------------
 
 

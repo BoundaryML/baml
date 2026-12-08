@@ -613,8 +613,12 @@ def _build_enc(st, t):
         def enc(x, w):
             if not isinstance(x, (list, tuple)): bad_value("a list", x)
             w += _U32p(len(x))
-            for e in x:
-                inner(e, w)
+            try:
+                for e in x:
+                    inner(e, w)
+            except ArgError as err:
+                at_item(err, x, e)
+                raise
         return enc
     if k == "map":
         ke, ve = _enc_of(st, t["key"]), _enc_of(st, t["value"])
@@ -623,8 +627,16 @@ def _build_enc(st, t):
             if not isinstance(x, Mapping): bad_value("a dict", x)
             w += _U32p(len(x))
             for a, y in x.items():
-                ke(a, w)
-                ve(y, w)
+                try:
+                    ke(a, w)
+                except ArgError as err:
+                    at_entry(err, a, False)
+                    raise
+                try:
+                    ve(y, w)
+                except ArgError as err:
+                    at_entry(err, a, True)
+                    raise
         return enc
     if k == "tuple":
         items = tuple(_enc_of(st, it) for it in t["items"])
@@ -633,8 +645,14 @@ def _build_enc(st, t):
 
         def enc(x, w):
             if not isinstance(x, (list, tuple)) or len(x) != n: bad_value(what, x)
-            for f, y in zip(items, x):
-                f(y, w)
+            try:
+                for f, y in zip(items, x):
+                    f(y, w)
+            except ArgError as err:
+                # The first position with this encoder and this value: an
+                # earlier one with both would have failed first.
+                at_index(err, next(j for j in range(n) if items[j] is f and x[j] is y))
+                raise
         return enc
     if k == "union":
         members = t["members"]
@@ -685,7 +703,11 @@ def _build_enc(st, t):
             for name, fe in fields:
                 x = getattr(v, name, NOFIELD)
                 if x is NOFIELD: missing_field(name)
-                fe(x, w)
+                try:
+                    fe(x, w)
+                except ArgError as err:
+                    at_field(err, name)
+                    raise
         st.__dict__.setdefault("_encoders_by_type", {})[json.dumps(t, sort_keys=True)] = enc
         fields.extend((fd["name"], _enc_of(st, _subst_t(fd["type"], args) if args else fd["type"])) for fd in entry.get("fields", ()))
         return enc
@@ -813,7 +835,9 @@ def _encode_args(fqn, name, params, kw):
             w.append(1)
             try:
                 enc(kw[pname], w)
-            except (ArgError, TypeError, ValueError) as e:
+            except ArgError as e:
+                raise bad_argument(fqn, e, pname) from None
+            except (TypeError, ValueError) as e:
                 raise TypeError(f"{fqn}: invalid argument: {e}") from None
         elif dflt:
             w.append(0)
@@ -1844,7 +1868,7 @@ class NativeClosure:
         try:
             self._spec.args(values, w)
         except ArgError as e:
-            raise TypeError(f"BAML closure: invalid argument: {e}") from None
+            raise bad_argument("BAML closure", e, e.param) from None
         return bytes(w)
 
     def _prepare(self, args, kwargs):
@@ -4170,7 +4194,53 @@ class ArgError(TypeError):
     """A value the SDK refuses while it encodes arguments (a wrong type, a
     member that does not fit). A union tries the next member only on this,
     and only this is reported as an invalid argument: an exception raised by
-    user code (a property, a nested BAML call) passes through unchanged."""
+    user code (a property, a nested BAML call) passes through unchanged.
+
+    `where` is the path to the refused value inside the argument (`.tags`,
+    `[1]`), outermost first. Each container adds its part as the error
+    leaves it, in an `except` clause: nothing on the success path. `param`
+    is the parameter, where the encoder of several sets it."""
+
+    where = ()
+    param = None
+
+
+def at_field(e, name):
+    """`e` left the field `name` of a class value."""
+    e.where = ("." + name,) + e.where
+
+
+def at_index(e, j):
+    """`e` left item `j` of a tuple."""
+    e.where = (f"[{j}]",) + e.where
+
+
+def at_item(e, xs, x):
+    """`e` left the item `x` of the list `xs`: its index is found now, the
+    first item that is `x` (an earlier one that is the same object would
+    have failed first)."""
+    for j, y in enumerate(xs):
+        if y is x:
+            at_index(e, j)
+            return
+    e.where = ("[?]",) + e.where
+
+
+def at_entry(e, k, key_ok):
+    """`e` left the entry of key `k` of a map: its value, else (`key_ok`
+    false) the key itself."""
+    text = repr(k)
+    if len(text) > 40:
+        text = text[:37] + "..."
+    e.where = ((f"[{text}]" if key_ok else f" (key {text})"),) + e.where
+
+
+def where_text(e):
+    """`e` with the path to the refused value: `.tags[1]: expected str, got
+    int 7`."""
+    if not e.where:
+        return str(e)
+    return f"{''.join(e.where)}: {e}"
 
 
 # What a union member that does not fit the value raises while it is written:
@@ -4455,9 +4525,12 @@ def _class_name(value):
     return _state.fqn(qn) if qn else None
 
 
-def bad_argument(fqn, err):
-    """An argument the encoder could not write (wrong type, out of range)."""
-    return TypeError(f"{fqn}: invalid argument: {err}")
+def bad_argument(fqn, err, param=None):
+    """An argument the encoder could not write (wrong type, out of range),
+    with where: `p.tags[1]: expected str, got int 7`."""
+    if param is None:
+        return TypeError(f"{fqn}: invalid argument: {where_text(err)}")
+    return TypeError(f"{fqn}: invalid argument: {param}{''.join(err.where)}: {err}")
 
 
 # ----------------------------------------------------------------------------
@@ -4695,7 +4768,7 @@ def function_spec(fi, fqn, names, encoders, defaults, decoder, mode="sync") -> t
                     w.append(1); e0(x, w)
             except ArgError as e:
                 _drop_pending()
-                raise bad_argument(fqn, e) from None
+                raise bad_argument(fqn, e, n0) from None
             except BaseException:
                 _drop_pending()
                 raise
@@ -4710,12 +4783,16 @@ def function_spec(fi, fqn, names, encoders, defaults, decoder, mode="sync") -> t
                 if x is UNSET: absent(w, n0, f0)
                 else:
                     w.append(1); e0(x, w)
-                if y is UNSET: absent(w, n1, f1)
-                else:
-                    w.append(1); e1(y, w)
+                try:
+                    if y is UNSET: absent(w, n1, f1)
+                    else:
+                        w.append(1); e1(y, w)
+                except ArgError as e:
+                    e.param = n1
+                    raise
             except ArgError as e:
                 _drop_pending()
-                raise bad_argument(fqn, e) from None
+                raise bad_argument(fqn, e, e.param or n0) from None
             except BaseException:
                 _drop_pending()
                 raise
@@ -4731,7 +4808,7 @@ def function_spec(fi, fqn, names, encoders, defaults, decoder, mode="sync") -> t
                         w.append(1); enc(x, w)
             except ArgError as e:
                 _drop_pending()
-                raise bad_argument(fqn, e) from None
+                raise bad_argument(fqn, e, name) from None
             except BaseException:
                 _drop_pending()
                 raise

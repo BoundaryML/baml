@@ -287,6 +287,11 @@ const CODECS_MODULE_NAMES: &[&str] = &[
     "e_bool",
     "e_str",
     "e_bytes",
+    "at_field",
+    "at_index",
+    "at_item",
+    "at_entry",
+    "where_text",
     "_F64p",
     "_F64u",
     "_I64p",
@@ -989,7 +994,7 @@ pub(crate) fn render_codecs(
          from enum import Enum as _Enum\n\n\
          from . import _baml_native as _rt\n\
          from ._baml_native import (\n    MISMATCH, UNSET as _UNSET, ArgError, BamlError, as_float, as_int, as_str, bad_argument, bad_value,\n    NOFIELD, check_json, class_arg, d_any, is_int, is_mapping, is_str, missing_field,\n    d_bigint, d_bool, d_bytes, d_float, d_int, d_null, d_str, e_any, e_bigint, literal_decoder,
-    e_int, e_float, e_bool, e_str, e_bytes,\n    _F64p, _F64u, _I64p, _I64u, _U32p, _U32u, _U64p, _U64u,\n    FnSpec, closure, enc_fn, handle_obj, handle_of, HostValue, host_value_bytes, host_value_of,\n)\n\n\
+    e_int, e_float, e_bool, e_str, e_bytes, at_field, at_index, at_item, at_entry, where_text,\n    _F64p, _F64u, _I64p, _I64u, _U32p, _U32u, _U64p, _U64u,\n    FnSpec, closure, enc_fn, handle_obj, handle_of, HostValue, host_value_bytes, host_value_of,\n)\n\n\
          # Per function: True once the library is loaded, its tables are bound\n\
          # and the library can run it (the runtime sets it).\n_OK = []\n\n\
          _new = object.__new__\n_osa = object.__setattr__\n_BOOL = {True: b\"\\x01\", False: b\"\\x00\"}\n",
@@ -1578,6 +1583,22 @@ impl Gen<'_> {
         self.owned = owned;
     }
 
+    /// `f`'s statements at `ind + 1` inside `try:`; a refusal leaving them
+    /// runs `handler` (which adds where it happened to the error) and goes
+    /// on. Free on the success path (Python 3.11+: a `try` costs nothing
+    /// until it raises). Nothing when `f` writes nothing.
+    fn guarded(&mut self, ind: usize, handler: &str, f: impl FnOnce(&mut Self, usize)) {
+        let start = self.out.len();
+        self.line(ind, "try:");
+        let body = self.out.len();
+        f(self, ind + 1);
+        if self.out.len() <= body {
+            self.out.truncate(start);
+        } else {
+            self.line(ind, &format!("except ArgError as e: {handler}; raise"));
+        }
+    }
+
     fn line(&mut self, indent: usize, text: &str) {
         for _ in 0..indent {
             self.out.push_str("    ");
@@ -1648,7 +1669,9 @@ impl Gen<'_> {
                 1,
                 &format!("if {f} is NOFIELD: missing_field({})", py_string(wire)),
             );
-            self.enc(t, &f, &f, 1);
+            self.guarded(1, &format!("at_field(e, {})", py_string(h)), |g, ind| {
+                g.enc(t, &f, &f, ind);
+            });
         }
         self.out.push('\n');
         // Decoder.
@@ -1858,12 +1881,16 @@ impl Gen<'_> {
                 let e = self.var(&child(&l, "item"));
                 self.list_check(&l, ind);
                 self.line(ind, &format!("w += _U32p(len({l}))"));
-                self.line(ind, &format!("for {e} in {l}:"));
-                let before = self.out.len();
-                self.enc(inner, &e, &e, ind + 1);
-                if self.out.len() == before {
-                    self.line(ind + 1, "pass");
-                }
+                let start = self.out.len();
+                self.guarded(ind, &format!("at_item(e, {l}, {e})"), |g, ind| {
+                    g.line(ind, &format!("for {e} in {l}:"));
+                    let before = g.out.len();
+                    g.enc(inner, &e, &e, ind + 1);
+                    if g.out.len() == before {
+                        // Nothing to check per item: no loop.
+                        g.out.truncate(start);
+                    }
+                });
             }
             NTy::Map(k, v) => {
                 let m = self.own(expr, hint, ind);
@@ -1873,8 +1900,12 @@ impl Gen<'_> {
                 self.line(ind, &format!("w += _U32p(len({m}))"));
                 self.line(ind, &format!("for {kk}, {vv} in {m}.items():"));
                 let before = self.out.len();
-                self.enc(k, &kk, &kk, ind + 1);
-                self.enc(v, &vv, &vv, ind + 1);
+                self.guarded(ind + 1, &format!("at_entry(e, {kk}, False)"), |g, ind| {
+                    g.enc(k, &kk, &kk, ind);
+                });
+                self.guarded(ind + 1, &format!("at_entry(e, {kk}, True)"), |g, ind| {
+                    g.enc(v, &vv, &vv, ind);
+                });
                 if self.out.len() == before {
                     self.line(ind + 1, "pass");
                 }
@@ -1883,7 +1914,9 @@ impl Gen<'_> {
                 let tv = self.own(expr, hint, ind);
                 self.tuple_check(&tv, items.len(), ind);
                 for (j, it) in items.iter().enumerate() {
-                    self.enc(it, &format!("{tv}[{j}]"), &child(&tv, &j.to_string()), ind);
+                    self.guarded(ind, &format!("at_index(e, {j})"), |g, ind| {
+                        g.enc(it, &format!("{tv}[{j}]"), &child(&tv, &j.to_string()), ind);
+                    });
                 }
             }
             NTy::Union(i) => {
@@ -1928,9 +1961,12 @@ impl Gen<'_> {
         writeln!(self.out, "def {me}_args(xs, w):").unwrap();
         self.line(1, &format!("w += _U32p({})", sig.params.len()));
         for (j, (n, t)) in sig.params.iter().enumerate() {
-            // As the stubs name an unnamed parameter: by its position.
+            // As the closure's own messages and the stubs name an unnamed
+            // parameter: by its position.
             let pname = n.clone().unwrap_or_else(|| format!("arg{j}"));
-            self.sd(t, &format!("xs[{j}]"), &pname, 1);
+            self.guarded(1, &format!("e.param = {}", py_string(&pname)), |g, ind| {
+                g.sd(t, &format!("xs[{j}]"), &pname, ind);
+            });
         }
         self.out.push('\n');
         let names: Vec<String> = sig
@@ -2049,8 +2085,10 @@ impl Gen<'_> {
                 let e = self.var(&child(&l, "item"));
                 self.list_check(&l, ind);
                 self.line(ind, &format!("w.append(7); w += _U32p(len({l}))"));
-                self.line(ind, &format!("for {e} in {l}:"));
-                self.sd(inner, &e, &e, ind + 1);
+                self.guarded(ind, &format!("at_item(e, {l}, {e})"), |g, ind| {
+                    g.line(ind, &format!("for {e} in {l}:"));
+                    g.sd(inner, &e, &e, ind + 1);
+                });
             }
             NTy::Map(k, v) => {
                 let m = self.own(expr, hint, ind);
@@ -2059,15 +2097,21 @@ impl Gen<'_> {
                 self.map_check(&m, ind);
                 self.line(ind, &format!("w.append(8); w += _U32p(len({m}))"));
                 self.line(ind, &format!("for {kk}, {vv} in {m}.items():"));
-                self.sd(k, &kk, &kk, ind + 1);
-                self.sd(v, &vv, &vv, ind + 1);
+                self.guarded(ind + 1, &format!("at_entry(e, {kk}, False)"), |g, ind| {
+                    g.sd(k, &kk, &kk, ind);
+                });
+                self.guarded(ind + 1, &format!("at_entry(e, {kk}, True)"), |g, ind| {
+                    g.sd(v, &vv, &vv, ind);
+                });
             }
             NTy::Tuple(items) => {
                 let tv = self.own(expr, hint, ind);
                 self.tuple_check(&tv, items.len(), ind);
                 self.line(ind, &format!("w.append(9); w += _U32p({})", items.len()));
                 for (j, it) in items.iter().enumerate() {
-                    self.sd(it, &format!("{tv}[{j}]"), &child(&tv, &j.to_string()), ind);
+                    self.guarded(ind, &format!("at_index(e, {j})"), |g, ind| {
+                        g.sd(it, &format!("{tv}[{j}]"), &child(&tv, &j.to_string()), ind);
+                    });
                 }
             }
             NTy::Union(i) => {
@@ -2240,7 +2284,7 @@ impl Gen<'_> {
         self.line(
             1,
             &format!(
-                "raise ArgError(f\"{{type(v).__name__}} is not a member of {}\" + (\"\" if first is None else f\": {{first}}\"))",
+                "raise ArgError(f\"{{type(v).__name__}} is not a member of {}\" + (\"\" if first is None else \": \" + where_text(first)))",
                 labels
                     .join(" | ")
                     .replace('"', "'")
@@ -2605,10 +2649,10 @@ mod tests {
         // An instance or a dict, then each field checked as today does, in
         // a local named after the field.
         assert!(codecs.contains(
-            "def e_Person(v, w):  # user.Person\n    if type(v) is not Person: v = class_arg(Person, v)\n    name = getattr(v, \"name\", NOFIELD)\n    if name is NOFIELD: missing_field(\"name\")\n    if type(name) is not str: name = as_str(name)\n    name_utf8 = name.encode(); w += _U32p(len(name_utf8)); w += name_utf8\n"
+            "def e_Person(v, w):  # user.Person\n    if type(v) is not Person: v = class_arg(Person, v)\n    name = getattr(v, \"name\", NOFIELD)\n    if name is NOFIELD: missing_field(\"name\")\n    try:\n        if type(name) is not str: name = as_str(name)\n        name_utf8 = name.encode(); w += _U32p(len(name_utf8)); w += name_utf8\n    except ArgError as e: at_field(e, \"name\"); raise\n"
         ), "{codecs}");
         assert!(codecs.contains(
-            "    age = getattr(v, \"age\", NOFIELD)\n    if age is NOFIELD: missing_field(\"age\")\n    if type(age) is not int: age = as_int(age)\n"
+            "    age = getattr(v, \"age\", NOFIELD)\n    if age is NOFIELD: missing_field(\"age\")\n    try:\n        if type(age) is not int: age = as_int(age)\n"
         ), "{codecs}");
         // Decoding builds the model without validation.
         assert!(codecs.contains("    o = _new(Person)\n    _osa(o, \"__dict__\", {\"name\": name, \"age\": age, \"nick\": nick})\n"), "{codecs}");
