@@ -106,7 +106,7 @@ struct ArmedDefer {
 
 // ─── Type conversion: TIR RuntimeTy → baml_type::RuntimeTy ────────────────────────────────
 
-use baml_type::{FunctionParamTy as Tir2FunctionParamTy, Ty as Tir2Ty};
+use baml_type::{FunctionParamTy as Tir2FunctionParamTy, Ty as Tir2Ty, normalize::TypeContext};
 
 /// Build the [`ResolvedAliases`] type-alias environment for a package: every
 /// alias visible to it (its own plus its dependency closure's), whichever lane
@@ -6606,7 +6606,7 @@ impl LoweringContext<'_, '_> {
                     .is_some_and(|name| contract::enum_of(&to) == Some(name));
             if !matches!(from, RuntimeTy::Never)
                 && !same_kind
-                && !contract::same_type(self.db, &from, &to)
+                && !self.hir_facts().equivalent(from.as_ty(), to.as_ty())
             {
                 let temp = self.checked_temp(from.clone());
                 self.lower_expr_exact(expr_id, Place::local(temp))?;
@@ -6679,7 +6679,7 @@ impl LoweringContext<'_, '_> {
             return source;
         }
         match crate::dispatch::place_ty(self.interner, self.builder.declared(), &source) {
-            Some(declared) if !contract::same_type(self.db, &declared, &ty) => {
+            Some(declared) if !self.hir_facts().equivalent(declared.as_ty(), ty.as_ty()) => {
                 // Neither type the other's subtype: through the members of
                 // `declared` that are values of `ty`.
                 if let Some(meet) = contract::meet(self.db, &self.hir_facts(), &declared, &ty) {
@@ -6764,9 +6764,7 @@ impl LoweringContext<'_, '_> {
                         use baml_type::normalize::TypeContext;
                         let facts = self.hir_facts();
                         let (from_ty, to_ty) = (Tir2Ty::from(&declared), Tir2Ty::from(&to));
-                        contract::same_type(self.db, &declared, &to)
-                            || facts.is_subtype(&from_ty, &to_ty)
-                            || facts.is_subtype(&to_ty, &from_ty)
+                        facts.is_subtype(&from_ty, &to_ty) || facts.is_subtype(&to_ty, &from_ty)
                     }
                 };
                 if compatible {
@@ -8158,7 +8156,7 @@ impl LoweringContext<'_, '_> {
     /// `dest`, which narrows or widens it to `dest`'s type.
     fn holds_as_is(&self, dest: &Place, ty: &RuntimeTy) -> bool {
         crate::dispatch::place_ty(self.interner, self.builder.declared(), dest)
-            .is_none_or(|declared| contract::same_type(self.db, &declared, ty))
+            .is_none_or(|declared| self.hir_facts().equivalent(declared.as_ty(), ty.as_ty()))
     }
 
     /// `dest = value`, where `value` is what an operator computes, a value of

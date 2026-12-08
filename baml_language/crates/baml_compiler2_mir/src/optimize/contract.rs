@@ -13,7 +13,7 @@
 
 use baml_compiler2_hir::loc::{DeclRef, LetLoc};
 use baml_compiler2_hir_ty::render::Viewpoint;
-use baml_type::{DeclName, FunctionParamTy, Literal, Ty};
+use baml_type::{DeclName, Literal, Ty, normalize::TypeContext};
 
 use crate::{
     BcuLookup, BlockId, Constant, DeclRuntimeTy, InlineCallee, Local, MirFunction, MirFunctionBody,
@@ -431,36 +431,6 @@ fn has_unknown_member(ty: &RuntimeTy) -> bool {
     )
 }
 
-/// `ty` with the names of its function types' required parameters removed:
-/// those are positional, and the checker does not count their names as part
-/// of the type. Optional parameters are matched by name and keep theirs.
-fn without_parameter_names(ty: &Ty<DeclName>) -> Ty<DeclName> {
-    baml_type::unify::rewrite_ty(ty, &mut |node| match node {
-        Ty::Function {
-            params,
-            ret,
-            throws,
-        } => Some(Ty::Function {
-            params: params
-                .iter()
-                .map(|param| FunctionParamTy {
-                    name: param.name.clone().filter(|_| param.is_optional()),
-                    ty: without_parameter_names(&param.ty),
-                    mode: param.mode,
-                })
-                .collect(),
-            ret: Box::new(without_parameter_names(ret)),
-            throws: Box::new(without_parameter_names(throws)),
-        }),
-        // Rebuilt member for member: `rewrite_ty` would also flatten and
-        // deduplicate a union, which is not what this comparison is about.
-        Ty::Union(members) => Some(Ty::Union(
-            members.iter().map(without_parameter_names).collect(),
-        )),
-        _ => None,
-    })
-}
-
 /// The [`OperandKind`] of `ty`, if it has one.
 pub fn operand_kind<H: baml_type::Head>(ty: &baml_type::RuntimeTy<H>) -> Option<OperandKind> {
     use baml_type::RuntimeTy as RT;
@@ -486,16 +456,6 @@ pub fn operand_kind<H: baml_type::Head>(ty: &baml_type::RuntimeTy<H>) -> Option<
     }
 }
 
-/// Whether `a` and `b` are one type as MIR compares them: equal in their
-/// one spelling ([`crate::ir::canonical_decl_ty`]), apart from the names of
-/// required parameters in function types (positional, and no part of the type
-/// to the checker).
-pub(crate) fn same_type(db: &dyn crate::Db, a: &DeclRuntimeTy, b: &DeclRuntimeTy) -> bool {
-    a == b
-        || without_parameter_names(&Ty::from(&crate::ir::canonical_decl_ty(db, a.clone())))
-            == without_parameter_names(&Ty::from(&crate::ir::canonical_decl_ty(db, b.clone())))
-}
-
 /// Whether the constant `constant` has the type `ty` as it is, with no
 /// `widen`: a primitive constant in a destination of its own operand kind,
 /// `null` in one declared `null`, an enum variant in one declared its enum,
@@ -504,6 +464,7 @@ pub(crate) fn same_type(db: &dyn crate::Db, a: &DeclRuntimeTy, b: &DeclRuntimeTy
 /// `None` for a constant whose type MIR does not state.
 pub(crate) fn constant_fits<'db>(
     lookup: &(impl BcuLookup<'db> + ?Sized),
+    facts: &baml_compiler2_hir_ty::facts::Facts<'_>,
     constant: &Constant,
     ty: &DeclRuntimeTy,
 ) -> Option<bool> {
@@ -531,7 +492,7 @@ pub(crate) fn constant_fits<'db>(
                 crate::Declared::NONE,
                 &Operand::Constant(constant.clone()),
             )?;
-            return Some(same_type(lookup.db(), &own, ty));
+            return Some(facts.equivalent(own.as_ty(), ty.as_ty()));
         }
     };
     Some(operand_kind(ty) == Some(kind))
@@ -607,7 +568,7 @@ pub(crate) fn literal_constant(literal: &Literal) -> Constant {
 
 /// The rvalue that moves `operand`, a value of type `from` (a constant: its
 /// own), into a place declared `to`: a plain use when they are one type
-/// ([`same_type`]; a constant of `to`'s own kind, [`constant_fits`]), a
+/// ([`TypeContext::equivalent`]; a constant of `to`'s own kind, [`constant_fits`]), a
 /// `widen` when `from` is a subtype of `to` (a constant always is), else a
 /// `narrow` (a test, the checker's flow typing, or `unknown`, which the
 /// checker lets flow into any type, has shown the value is of `to`).
@@ -620,12 +581,12 @@ pub(crate) fn type_change<'db>(
 ) -> Rvalue {
     use baml_type::normalize::TypeContext;
     if let Operand::Constant(constant) = &operand {
-        return match constant_fits(lookup, constant, to) {
+        return match constant_fits(lookup, facts, constant, to) {
             Some(false) => Rvalue::Widen(operand),
             _ => Rvalue::Use(operand),
         };
     }
-    if same_type(lookup.db(), from, to) {
+    if facts.equivalent(from.as_ty(), to.as_ty()) {
         Rvalue::Use(operand)
     } else if !matches!(from, DeclRuntimeTy::Unknown)
         && facts.is_subtype(&Ty::from(from), &Ty::from(to))
@@ -870,7 +831,8 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
                     .and_then(Option::as_ref)
                     .map(|ty| self.lookup.resolve_runtime_ty(ty));
                 match (held, decl) {
-                    (Some(held), Some(declared)) if same_type(self.db(), &held, &declared) => {}
+                    (Some(held), Some(declared))
+                        if self.facts.equivalent(held.as_ty(), declared.as_ty()) => {}
                     (Some(held), Some(declared)) => self.report(
                         Rule::RetypingCopy,
                         site,
@@ -971,7 +933,11 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
         let returned_decl = self.lookup.resolve_runtime_ty(returned);
         let value_type = crate::global_runtime_type(self.db(), binding);
         match value_type {
-            Some(value_type) if !same_type(self.db(), &value_type, &returned_decl) => {
+            Some(value_type)
+                if !self
+                    .facts
+                    .equivalent(value_type.as_ty(), returned_decl.as_ty()) =>
+            {
                 self.report(
                     Rule::InitializerType,
                     Site::Local(Local(0)),
@@ -1423,7 +1389,7 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
         result: &DeclRuntimeTy,
     ) {
         match crate::dispatch::place_ty(self.lookup, body.declared(), destination) {
-            Some(ty) if same_type(self.db(), &ty, result) => {}
+            Some(ty) if self.facts.equivalent(ty.as_ty(), result.as_ty()) => {}
             Some(ty) => {
                 let detail = format!("`{name}` writes `{}`", self.render(&ty));
                 self.report(Rule::OperandKind, site, detail);
@@ -1486,7 +1452,7 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
             // A constant fits a destination of its own kind as it is, and
             // is widened into a union with a member of its own kind, or into
             // a supertype of its own type ([`constant_ty`]).
-            let fits = |ty: &DeclRuntimeTy| constant_fits(self.lookup, constant, ty);
+            let fits = |ty: &DeclRuntimeTy| constant_fits(self.lookup, &self.facts, constant, ty);
             let broken = match (change, fits(&to)) {
                 (_, None) => {
                     let detail = undeclared(self, Some(&to));
@@ -1523,7 +1489,8 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
             Operand::Copy(_) | Operand::Move(_) => {
                 let from = crate::dispatch::operand_ty(self.lookup, declared, operand);
                 (
-                    from.as_ref().map(|from| same_type(self.db(), from, &to)),
+                    from.as_ref()
+                        .map(|from| self.facts.equivalent(from.as_ty(), to.as_ty())),
                     from,
                 )
             }
@@ -1597,7 +1564,9 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
                 let to = self.lookup.resolve_runtime_ty(&body.local(*destination).ty);
                 match crate::dispatch::operand_ty(self.lookup, body.declared(), source) {
                     Some(from) => {
-                        if !same_type(self.db(), &from, &to) && !self.is_subtype(&to, &from) {
+                        if !self.facts.equivalent(from.as_ty(), to.as_ty())
+                            && !self.is_subtype(&to, &from)
+                        {
                             self.report(
                                 Rule::RetypingCopy,
                                 site,
@@ -2043,7 +2012,7 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
             }
             let param_decl = self.lookup.resolve_runtime_ty(&param.ty);
             match crate::dispatch::operand_ty(self.lookup, body.declared(), operand) {
-                Some(ty) if fits(&param_decl, &ty) => {}
+                Some(ty) if self.facts.is_subtype(ty.as_ty(), param_decl.as_ty()) => {}
                 Some(ty) => self.report(
                     Rule::IntrinsicSignature,
                     site,
@@ -2191,19 +2160,6 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
             ) => self.lookup.func_display_name(*func_id),
             other => operand_text(other),
         }
-    }
-}
-
-/// Whether every value of `ty` is a value of `param`, for the types
-/// [`crate::IntrinsicOp::signature`] states: `unknown`, unions, and a primitive
-/// holding its literals. `never` has no values, so it fits anything.
-fn fits(param: &DeclRuntimeTy, ty: &DeclRuntimeTy) -> bool {
-    match (param, ty) {
-        (DeclRuntimeTy::Unknown, _) | (_, DeclRuntimeTy::Never) => true,
-        (_, DeclRuntimeTy::Union(members)) => members.iter().all(|member| fits(param, member)),
-        (DeclRuntimeTy::Union(members), _) => members.iter().any(|member| fits(member, ty)),
-        (DeclRuntimeTy::String, DeclRuntimeTy::Literal(Literal::String(_), _)) => true,
-        _ => param == ty,
     }
 }
 
