@@ -1,6 +1,8 @@
 package bamllib
 
 import (
+	"encoding/binary"
+	"encoding/json"
 	"math/big"
 	"reflect"
 	"testing"
@@ -174,5 +176,138 @@ func TestUnionWithATypeParameterArm(t *testing.T) {
 	r := NewReader(append([]byte{1}, append(u32(0), 5, 0, 0, 0, 0, 0, 0, 0)...), nil)
 	if got, ok := opt.Decode(r, 0).(*int64); !ok || got == nil || *got != 5 || r.Done() != nil {
 		t.Fatalf("decoded %v (%v)", got, r.Err())
+	}
+}
+
+// intOrBool is a typed union as generated code makes one: written int |
+// bool, numbered bool 0, int 1 (the canonical order).
+type intOrBool struct {
+	isBool bool
+	i      int64
+	b      bool
+}
+
+var intOrBoolCodec = &Codec[intOrBool]{
+	Type: func(p *Program) (any, error) { return UnionType(p, kind("int"), kind("bool")) },
+	Encode: func(w *Writer, v intOrBool, d int) {
+		w.U8(TagMember)
+		if v.isBool {
+			w.U32(0)
+			w.Bool(v.b)
+		} else {
+			w.U32(1)
+			w.I64(v.i)
+		}
+	},
+	Decode: func(r *Reader, d int) (v intOrBool) {
+		switch i := r.Member(); i {
+		case 0:
+			v = intOrBool{isBool: true, b: r.Bool()}
+		case 1:
+			v = intOrBool{i: r.I64()}
+		default:
+			r.Failf("union member %d out of range", i)
+		}
+		return v
+	},
+}
+
+// T | string with T = IntOrBool: the arm brings its members, and the
+// union's numbers are their places in the flat union (bool 0, int 1,
+// string 2).
+func TestUnionArmInstantiatedAsAUnion(t *testing.T) {
+	u, err := UnionOf(nil, false, Arm(intOrBoolCodec), Arm(StringCodec))
+	if err != nil {
+		t.Fatal(err)
+	}
+	typ, _ := u.Type(nil)
+	if got, _ := json.Marshal(typ); string(got) != `{"kind":"union","members":[{"kind":"bool"},{"kind":"int"},{"kind":"string"}]}` {
+		t.Fatalf("type %s", got)
+	}
+	cases := []struct {
+		v      any
+		number uint32
+	}{
+		{intOrBool{isBool: true, b: true}, 0},
+		{intOrBool{i: 7}, 1},
+		{"a", 2},
+	}
+	for _, c := range cases {
+		var w Writer
+		u.Encode(&w, c.v, 0)
+		if w.Err() != nil || w.B[0] != TagMember {
+			t.Fatalf("%v: wrote %v (%v)", c.v, w.B, w.Err())
+		}
+		if got := binary.LittleEndian.Uint32(w.B[1:]); got != c.number {
+			t.Fatalf("%v: member %d, want %d", c.v, got, c.number)
+		}
+		r := NewReader(w.B[1:], nil)
+		if got := u.Decode(r, 0); r.Done() != nil || got != c.v {
+			t.Fatalf("%v: decoded %v (%v)", c.v, got, r.Err())
+		}
+	}
+	// string | T: the same numbers; a library int still goes to the arm
+	// that has it.
+	reversed, err := UnionOf(nil, false, Arm(StringCodec), Arm(intOrBoolCodec))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := NewReader(append(u32(1), 9, 0, 0, 0, 0, 0, 0, 0), nil)
+	if got := reversed.Decode(r, 0); r.Done() != nil || got != (intOrBool{i: 9}) {
+		t.Fatalf("decoded %v (%v)", got, r.Err())
+	}
+	// T | int with T = IntOrBool: int is in both arms; the library's int
+	// goes to the first arm written that has it, the union arm.
+	both, err := UnionOf(nil, false, Arm(intOrBoolCodec), Arm(IntCodec))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r = NewReader(append(u32(1), 3, 0, 0, 0, 0, 0, 0, 0), nil)
+	if got := both.Decode(r, 0); r.Done() != nil || got != (intOrBool{i: 3}) {
+		t.Fatalf("decoded %v (%v)", got, r.Err())
+	}
+	var w Writer
+	both.Encode(&w, int64(3), 0)
+	if want := append([]byte{TagMember}, append(u32(1), 3, 0, 0, 0, 0, 0, 0, 0)...); !reflect.DeepEqual(w.B, want) {
+		t.Fatalf("a Go int64 wrote %v, want %v", w.B, want)
+	}
+}
+
+// T | string with T = *IntOrBool: the union is nullable, one presence byte,
+// and the members are the arm's.
+func TestUnionArmInstantiatedAsAnOptionalUnion(t *testing.T) {
+	u, err := UnionOf(nil, false, Arm(OptionalOf(intOrBoolCodec)), Arm(StringCodec))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !u.Nullable {
+		t.Fatal("not nullable")
+	}
+	v := &intOrBool{i: 2}
+	var w Writer
+	u.Encode(&w, v, 0)
+	if want := append([]byte{1, TagMember}, append(u32(1), 2, 0, 0, 0, 0, 0, 0, 0)...); !reflect.DeepEqual(w.B, want) {
+		t.Fatalf("wrote %v, want %v", w.B, want)
+	}
+	r := NewReader(append([]byte{1}, append(u32(1), 2, 0, 0, 0, 0, 0, 0, 0)...), nil)
+	if got, ok := u.Decode(r, 0).(*intOrBool); !ok || got == nil || *got != *v || r.Done() != nil {
+		t.Fatalf("decoded %v (%v)", got, r.Err())
+	}
+	w = Writer{}
+	u.Encode(&w, (*intOrBool)(nil), 0)
+	if !reflect.DeepEqual(w.B, []byte{0}) {
+		t.Fatalf("a nil *IntOrBool wrote %v", w.B)
+	}
+}
+
+// T | string with T = any: one member `unknown`, as the library has it.
+func TestUnionArmInstantiatedAsUnknown(t *testing.T) {
+	u, err := UnionOf(nil, false, ArmOf[any](), Arm(StringCodec))
+	if err != nil {
+		t.Fatal(err)
+	}
+	typ, _ := u.Type(nil)
+	if got, _ := json.Marshal(typ); string(got) != `{"kind":"union","members":[{"kind":"string"},{"kind":"unknown"}]}` {
+		t.Fatalf("type %s", got)
 	}
 }

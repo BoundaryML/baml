@@ -353,6 +353,7 @@ fn render_source_code_with_backend(
             &renderable_classes,
             &wireable_classes,
             &projection,
+            native,
             &mut warnings,
         );
         // The native back end renders its own function bodies (into the
@@ -858,6 +859,7 @@ mod go_doc_comment_tests {
 
 /// The package's functions and methods Go can call. Each one it leaves out
 /// adds a warning instead, so no BAML callable disappears silently.
+#[allow(clippy::too_many_arguments)]
 fn generated_functions<'a>(
     pool: &'a SymbolPool,
     names: &GoNames,
@@ -865,13 +867,14 @@ fn generated_functions<'a>(
     renderable_classes: &BTreeSet<Name>,
     wireable_classes: &BTreeSet<Name>,
     projection: &GoTypeProjection<'_>,
+    native: bool,
     warnings: &mut Vec<SkipWarning>,
 ) -> Vec<GeneratedFunction<'a>> {
     let mut functions = pool
         .iter()
         .filter_map(|(name, symbol)| match symbol {
             Symbol::Function(function) if name.package() == package.baml_name() => {
-                supported_function(function, wireable_classes, projection)
+                supported_function(function, wireable_classes, projection, native)
                     .map_err(|reason| warnings.push(SkipWarning::new(name, reason)))
                     .ok()
                     .map(|()| (name, function))
@@ -978,7 +981,7 @@ fn generated_functions<'a>(
                 let supported = if class.crossing == ClassCrossing::Opaque
                     || wireable_classes.contains(owner_name)
                 {
-                    supported_function(method, wireable_classes, projection)
+                    supported_function(method, wireable_classes, projection, native)
                 } else if renderable_classes.contains(owner_name) {
                     Err(format!(
                         "receiver class `{owner_name}` reaches a cycle of required class fields, so its values cannot cross the Go boundary"
@@ -1074,7 +1077,7 @@ fn generated_functions<'a>(
             .static_methods
             .iter()
             .filter(|method| {
-                supported_function(method, wireable_classes, projection)
+                supported_function(method, wireable_classes, projection, native)
                     .map_err(|reason| {
                         warnings.push(SkipWarning::member(owner_name, &method.name, reason));
                     })
@@ -2192,6 +2195,7 @@ fn supported_function(
     function: &Function,
     wireable_classes: &BTreeSet<Name>,
     projection: &GoTypeProjection<'_>,
+    native: bool,
 ) -> Result<(), String> {
     for argument in function
         .arguments
@@ -2205,7 +2209,8 @@ fn supported_function(
     if function_returns_only_error(return_type) {
         return Ok(());
     }
-    if projected_contains_type_var_dynamic_union(&projection.project(return_type)) {
+    // The native back end reads such a result (bamllib.UnionOf).
+    if !native && projected_contains_type_var_dynamic_union(&projection.project(return_type)) {
         return Err(format!(
             "return type `{}` puts a type parameter in a union, which Go cannot decode yet",
             user_facing(return_type)

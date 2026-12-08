@@ -1616,7 +1616,7 @@ impl<'a> NativeRenderer<'a> {
                  \t\tdefault:\n\t\t\tw.Failf(\"zero or invalid {go} union value\")\n\t\t}}\n\
                  \t}},\n\
                  \tDecode: func(r *{LIB}.Reader, d int) (v {go}) {{\n\
-                 \t\tswitch i := r.U32(); i {{\n{decode}\
+                 \t\tswitch i := r.Member(); i {{\n{decode}\
                  \t\tdefault:\n\t\t\tr.Failf(\"union member %d out of range\", i)\n\t\t}}\n\
                  \t\treturn v\n\
                  \t}},\n\

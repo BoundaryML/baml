@@ -288,6 +288,8 @@ type Reader struct {
 	held []heldValue
 	// declared is the declared type of a thrown value read generically.
 	declared *TypeNode
+	// member is a union member number already read, plus one (see Member).
+	member uint32
 }
 
 // NewReader reads b. prog may be nil when no self-describing value with type
@@ -336,6 +338,18 @@ func (r *Reader) U32() uint32 {
 	x := binary.LittleEndian.Uint32(r.B[r.P:])
 	r.P += 4
 	return x
+}
+
+// Member reads a union's member number. A union with a type-parameter arm
+// reads the number itself and, when the arm is instantiated as a union,
+// leaves the arm's own number of that member here for the arm to read.
+func (r *Reader) Member() uint32 {
+	if r.member != 0 {
+		m := r.member - 1
+		r.member = 0
+		return m
+	}
+	return r.U32()
 }
 
 func (r *Reader) I64() int64 {

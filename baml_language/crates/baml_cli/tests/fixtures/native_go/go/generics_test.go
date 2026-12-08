@@ -13,6 +13,7 @@ import (
 	"time"
 
 	baml_sdk "baml.local/sdk/baml_sdk"
+	baml_go "github.com/boundaryml/baml-go"
 )
 
 func TestGenericFunctionsOfScalarsAndClasses(t *testing.T) {
@@ -76,6 +77,68 @@ func TestGenericTypeParameterInAUnion(t *testing.T) {
 	}
 	if v, err := baml_sdk.GTag[baml_sdk.Person](ctx, baml_sdk.Person{Name: "Di", Age: 1}); err != nil || v != "member" {
 		t.Fatalf("GTag Person = %q, %v", v, err)
+	}
+}
+
+// T | string with T = BoolOrInt: the arm brings the members int and bool;
+// the library reads each value as the member it is, and its member numbers
+// come back to the arm that has the member.
+func TestGenericUnionArmInstantiatedAsAUnion(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		x    any
+		kind string
+	}{
+		{baml_sdk.NewBoolOrIntFromInt(4), "int"},
+		{baml_sdk.NewBoolOrIntFromBool(true), "bool"},
+		{"s", "string"},
+	}
+	for _, c := range cases {
+		if v, err := baml_sdk.GTagKind[baml_sdk.BoolOrInt](ctx, c.x); err != nil || v != c.kind {
+			t.Fatalf("GTagKind %v = %q, %v; want %q", c.x, v, err, c.kind)
+		}
+		back, err := baml_sdk.GTagEcho[baml_sdk.BoolOrInt](ctx, c.x)
+		if err != nil || back != c.x {
+			t.Fatalf("GTagEcho %v = %#v, %v", c.x, back, err)
+		}
+	}
+}
+
+// T = *BoolOrInt: the union is nullable (one presence byte), with the same
+// members.
+func TestGenericUnionArmInstantiatedAsAnOptionalUnion(t *testing.T) {
+	ctx := context.Background()
+	four := baml_sdk.NewBoolOrIntFromInt(4)
+	if v, err := baml_sdk.GTagKind[*baml_sdk.BoolOrInt](ctx, &four); err != nil || v != "int" {
+		t.Fatalf("GTagKind &4 = %q, %v", v, err)
+	}
+	if v, err := baml_sdk.GTagKind[*baml_sdk.BoolOrInt](ctx, (*baml_sdk.BoolOrInt)(nil)); err != nil || v != "other" {
+		t.Fatalf("GTagKind nil = %q, %v", v, err)
+	}
+	back, err := baml_sdk.GTagEcho[*baml_sdk.BoolOrInt](ctx, &four)
+	if p, ok := back.(*baml_sdk.BoolOrInt); err != nil || !ok || p == nil || *p != four {
+		t.Fatalf("GTagEcho &4 = %#v, %v", back, err)
+	}
+	if back, err := baml_sdk.GTagEcho[*baml_sdk.BoolOrInt](ctx, "s"); err != nil || back != "s" {
+		t.Fatalf("GTagEcho s = %#v, %v", back, err)
+	}
+	if back, err := baml_sdk.GTagEcho[*baml_sdk.BoolOrInt](ctx, nil); err != nil || back != (*baml_sdk.BoolOrInt)(nil) {
+		t.Fatalf("GTagEcho nil = %#v, %v", back, err)
+	}
+}
+
+// T = any (stated as unknown, as Go must for an interface type): the
+// member `unknown`, its values self-describing.
+func TestGenericUnionArmInstantiatedAsUnknown(t *testing.T) {
+	ctx := context.Background()
+	unknown := baml_go.WithTypeArg("T", baml_go.UnknownBAMLType())
+	for x, kind := range map[any]string{int64(3): "int", true: "bool", "s": "string"} {
+		if v, err := baml_sdk.GTagKind[any](ctx, x, unknown); err != nil || v != kind {
+			t.Fatalf("GTagKind %v = %q, %v; want %q", x, v, err, kind)
+		}
+		if back, err := baml_sdk.GTagEcho[any](ctx, x, unknown); err != nil || back != x {
+			t.Fatalf("GTagEcho %v = %#v, %v", x, back, err)
+		}
 	}
 }
 

@@ -109,3 +109,24 @@ function g_map<T, U>(xs: T[], f: (T) -> U) -> U[] {
 function g_apply_twice<T>(x: T, f: (T) -> T) -> T {
   f(f(x))
 }
+
+// The member a `T | string` holds, as the library reads it, with T a union
+// (`int | bool`), an optional union or `unknown`. The Go tests are
+// TestGenericUnionArm* in ../go/generics_test.go.
+function g_tag_kind<T>(x: T | string) -> string {
+  match (x) {
+    let s: string => "string",
+    let i: int => "int",
+    let b: bool => "bool",
+    _ => "other",
+  }
+}
+
+// Its `T | string` argument back: the library's member numbers on the way out.
+function g_tag_echo<T>(x: T | string) -> T | string {
+  x
+}
+
+function g_int_or_bool(x: int | bool) -> int | bool {
+  x
+}

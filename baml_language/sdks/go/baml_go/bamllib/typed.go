@@ -12,6 +12,7 @@ package bamllib
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -73,6 +74,7 @@ type erased struct {
 	encodeAny func(w *Writer, v any, d int)
 	decodeAny func(r *Reader, d int) any
 	nullable  bool
+	optional  *optionalParts // set for a Go pointer (an optional)
 }
 
 func (c *Codec[T]) erase() *erased {
@@ -83,6 +85,7 @@ func (c *Codec[T]) erase() *erased {
 		encodeAny: func(w *Writer, v any, d int) { c.EncodeAny(w, v.(T), d) },
 		decodeAny: func(r *Reader, d int) any { return c.DecodeAny(r, d) },
 		nullable:  c.Nullable,
+		optional:  c.optional,
 	}
 }
 
@@ -487,6 +490,7 @@ func buildCodec[T any]() (*Codec[T], error) {
 		EncodeAny: func(w *Writer, v T, d int) { e.encodeAny(w, v, d) },
 		DecodeAny: func(r *Reader, d int) T { return e.decodeAny(r, d).(T) },
 		Nullable:  e.nullable,
+		optional:  e.optional,
 	}, nil
 }
 
@@ -681,6 +685,13 @@ func reflectOptional(t reflect.Type, e *erased) *erased {
 		return p.Interface()
 	}
 	return &erased{
+		optional: &optionalParts{
+			isNil: func(v any) bool { return reflect.ValueOf(v).IsNil() },
+			inner: e,
+			deref: func(v any) any { return reflect.ValueOf(v).Elem().Interface() },
+			wrap:  wrap,
+			none:  reflect.Zero(t).Interface(),
+		},
 		typ: func(p *Program) (any, error) {
 			of, err := e.typ(p)
 			return map[string]any{"kind": "optional", "of": of}, err
@@ -830,9 +841,14 @@ func optionalArm(a UnionArm) UnionArm {
 // repeats go (the first stays), and a member's number is its place in the
 // canonical order of what is left (README, "Union member numbers"). A Go
 // value goes to the first arm, in the order written, whose Go type it has.
-// An arm whose type is itself a union, an optional, `null` or
-// `unknown` for this instantiation is refused: its values would need more
-// than one member number.
+//
+// An arm instantiated as a union (`T | string` with T = IntOrBool, or
+// *IntOrBool) brings all its members. Its own codec says which of them a
+// value holds (its member number, in the arm's canonical order); the
+// union's number is that member's place in the flat union. A member number
+// from the library goes to the first arm, in the order written, that has
+// that member. An arm instantiated as `unknown` is one member, as in the
+// library: its values cross self-describing.
 //
 // The typed form is then: a presence byte when nullable; no member number
 // when one member is left; otherwise the member number (tag 16 from the
@@ -842,11 +858,15 @@ func UnionOf(p *Program, nullable bool, arms ...UnionArm) (*Codec[any], error) {
 	var none any
 	type member struct {
 		key  string
-		arm  int
+		arm  int // the first arm, in the order written, that has the member
 		node *TypeNode
+		raw  any // its type, as the arm's codec gives it
 	}
 	var members []member
-	armMember := make([]int, len(arms))
+	// armMembers[i] is arm i's members (indexes into members): one, or for
+	// an arm instantiated as a union, its members by its own numbers.
+	armMembers := make([][]int, len(arms))
+	isUnion := make([]bool, len(arms))
 	for i, a := range arms {
 		raw, err := a.typ(p)
 		if err != nil {
@@ -857,27 +877,45 @@ func UnionOf(p *Program, nullable bool, arms ...UnionArm) (*Codec[any], error) {
 		if err := json.Unmarshal(text, n); err != nil {
 			return nil, err
 		}
-		// An arm instantiated as an optional (T = *int64): the union is
-		// nullable, and the arm's member is its inner type.
+		// An arm instantiated as an optional (T = *int64, T = *IntOrBool):
+		// the union is nullable, and the arm's members are its inner type's.
 		if n.Kind == "optional" && a.opt != nil && n.Of != nil {
 			nullable = true
 			n = n.Of
+			raw = field(raw, "of")
 			arms[i] = optionalArm(a)
 		}
+		own, ownRaw := []*TypeNode{n}, []any{raw}
 		switch n.Kind {
-		case "union", "optional", "null", "unknown":
+		case "union":
+			// The arm's codec numbers its members in the canonical order.
+			isUnion[i] = true
+			list, _ := field(raw, "members").([]any)
+			if len(list) != len(n.Members) {
+				return nil, fmt.Errorf("a union arm's type has no member list")
+			}
+			own, ownRaw = own[:0], ownRaw[:0]
+			for _, j := range canonicalOrder(p, n.Members) {
+				own = append(own, n.Members[j])
+				ownRaw = append(ownRaw, list[j])
+			}
+		case "optional", "null":
 			return nil, fmt.Errorf("a union arm instantiated as %s cannot be told apart from the other arms natively", n.canonicalKey(p))
 		}
-		k := flatKey(n)
-		armMember[i] = -1
-		for j, m := range members {
-			if m.key == k {
-				armMember[i] = j
+		for o, m := range own {
+			k := flatKey(m)
+			at := -1
+			for j := range members {
+				if members[j].key == k {
+					at = j
+					break
+				}
 			}
-		}
-		if armMember[i] < 0 {
-			armMember[i] = len(members)
-			members = append(members, member{k, i, n})
+			if at < 0 {
+				at = len(members)
+				members = append(members, member{k, i, m, ownRaw[o]})
+			}
+			armMembers[i] = append(armMembers[i], at)
 		}
 		if a.opt != nil && none == nil {
 			none = a.opt.none
@@ -890,21 +928,39 @@ func UnionOf(p *Program, nullable bool, arms ...UnionArm) (*Codec[any], error) {
 		nodes[j] = m.node
 	}
 	order := canonicalOrder(p, nodes)
-	number := make([]int, len(members))
+	number := make([]uint32, len(members))
 	for place, j := range order {
-		number[j] = place
+		number[j] = uint32(place)
 	}
-	sorted := make([]member, len(members))
-	for place, j := range order {
-		sorted[place] = members[j]
+	// armNumbers[i][k] is the union's number of arm i's k-th member.
+	armNumbers := make([][]uint32, len(arms))
+	for i, own := range armMembers {
+		for _, j := range own {
+			armNumbers[i] = append(armNumbers[i], number[j])
+		}
 	}
-	for i := range armMember {
-		armMember[i] = number[armMember[i]]
+	// By the union's number: the arm a library value goes to and, for an
+	// arm instantiated as a union, the arm's own number of that member.
+	type target struct {
+		arm int
+		own int
 	}
-	members = sorted
-	types := make([]func(*Program) (any, error), len(members))
+	targets := make([]target, len(members))
 	for j, m := range members {
-		types[j] = arms[m.arm].typ
+		own := -1
+		if isUnion[m.arm] {
+			for k, at := range armMembers[m.arm] {
+				if at == j {
+					own = k
+				}
+			}
+		}
+		targets[number[j]] = target{m.arm, own}
+	}
+	types := make([]func(*Program) (any, error), len(members))
+	for place, j := range order {
+		raw := members[j].raw
+		types[place] = func(*Program) (any, error) { return raw, nil }
 	}
 	one := len(members) == 1
 	pick := func(w *Writer, v any) int {
@@ -955,9 +1011,29 @@ func UnionOf(p *Program, nullable bool, arms ...UnionArm) (*Codec[any], error) {
 				w.FailMismatch("null is not a member of the union")
 				return
 			}
+			if isUnion[i] {
+				// The arm writes tag 16 and its own number; the union's
+				// number of that member takes its place.
+				start := len(w.B)
+				arms[i].encode(w, v, d+1)
+				if w.err != nil {
+					return
+				}
+				if len(w.B) < start+5 || w.B[start] != TagMember {
+					w.Failf("a union arm wrote no member number")
+					return
+				}
+				own := binary.LittleEndian.Uint32(w.B[start+1:])
+				if int(own) >= len(armNumbers[i]) {
+					w.Failf("union member %d out of range", own)
+					return
+				}
+				binary.LittleEndian.PutUint32(w.B[start+1:], armNumbers[i][own])
+				return
+			}
 			if !one {
 				w.U8(TagMember)
-				w.U32(uint32(armMember[i]))
+				w.U32(armNumbers[i][0])
 			}
 			arms[i].encode(w, v, d+1)
 		},
@@ -971,12 +1047,16 @@ func UnionOf(p *Program, nullable bool, arms ...UnionArm) (*Codec[any], error) {
 				if r.Err() != nil {
 					return nil
 				}
-				if j >= len(members) {
+				if j >= len(targets) {
 					r.Failf("union member %d out of range", j)
 					return nil
 				}
 			}
-			return arms[members[j].arm].decode(r, d+1)
+			t := targets[j]
+			if t.own >= 0 {
+				r.member = uint32(t.own) + 1
+			}
+			return arms[t.arm].decode(r, d+1)
 		},
 		EncodeAny: func(w *Writer, v any, d int) {
 			if v == nil {
@@ -990,6 +1070,12 @@ func UnionOf(p *Program, nullable bool, arms ...UnionArm) (*Codec[any], error) {
 		DecodeAny: func(r *Reader, d int) any { return r.Any(d) },
 		Nullable:  nullable,
 	}, nil
+}
+
+// field is key of a type's JSON object, or nil.
+func field(raw any, key string) any {
+	m, _ := raw.(map[string]any)
+	return m[key]
 }
 
 // ---------------------------------------------------------------- calls
@@ -1325,6 +1411,11 @@ func ArmOf[T any]() UnionArm {
 	}
 	a := Arm(c)
 	a.t = reflect.TypeFor[T]()
+	if any(c) == any(unknownCodec) {
+		// Go `any`: the member `unknown`, the only type a call can state
+		// for it (its values cross self-describing).
+		a.typ = func(*Program) (any, error) { return map[string]any{"kind": "unknown"}, nil }
+	}
 	return a
 }
 
