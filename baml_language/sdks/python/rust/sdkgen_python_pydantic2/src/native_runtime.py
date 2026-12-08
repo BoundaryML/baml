@@ -219,10 +219,12 @@ class TraceUsageError(Exception):
 # The library runs a generic function after `baml_lib_instantiate` with the
 # call's type arguments (in `describe`'s type syntax): a derived function with
 # the substituted signature, called like any other. Its arguments and result
-# are encoded and decoded here from that description (`_enc_t`, `_dec_t`),
-# not by generated codecs. Type arguments come, as on today's back end, from
-# the subscript (`f[int](...)`), from a parametrized receiver
-# (`GenericBox[int](...).get()`), and otherwise from the values.
+# are encoded and decoded with codecs built once per instance from that
+# description (`_codec`): the generated codec of every class the SDK has,
+# small combinators for the shapes that exist only in the instance. Type
+# arguments come, as on today's back end, from the subscript (`f[int](...)`),
+# from a parametrized receiver (`GenericBox[int](...).get()`), and otherwise
+# from the values.
 
 _NOT_INSTANTIABLE = 9
 
@@ -507,107 +509,317 @@ def _pytype_of_desc(st, t):
     return _ty.Any
 
 
-def _enc_t(st, t, v, w):
-    """`v` in the typed form of the `describe` type `t` (host to library)."""
+def _codec(st, t):
+    """`(enc, dec)` for `describe` type `t`, built once per type on the
+    library state: the generated codec where the SDK has one (a class, the
+    primitives), small combinators for shapes that exist only here (lists,
+    maps, optionals, tuples, unions, enums, instances of generic classes).
+    Every decision that depends on the type is taken here, once."""
+    return _enc_of(st, t), _dec_of(st, t)
+
+
+def _enc_of(st, t):
+    cache = st.__dict__.setdefault("_encoders_by_type", {})
+    key = json.dumps(t, sort_keys=True)
+    hit = cache.get(key)
+    if hit is None:
+        hit = cache[key] = _build_enc(st, t)
+    return hit
+
+
+def _dec_of(st, t):
+    cache = st.__dict__.setdefault("_decoders_by_type", {})
+    key = json.dumps(t, sort_keys=True)
+    hit = cache.get(key)
+    if hit is None:
+        hit = cache[key] = _build_dec(st, t)
+    return hit
+
+
+def _codec_enum(st, tid):
+    """An enum's members in the library's order and the member -> index
+    bytes table (what the generated binding builds)."""
+    tabs = st.__dict__.setdefault("_codec_enums", {})
+    hit = tabs.get(tid)
+    if hit is None:
+        entry = st.types[tid]
+        vals = st.enum_vals.get(tid)
+        if vals is None:
+            cls = st.host_type(entry["qualified_name"])
+            vals = tuple(cls) if cls is not None else ()
+        hit = (vals, {v: _U32p(i) for i, v in enumerate(vals)}, entry["qualified_name"])
+        tabs[tid] = hit
+    return hit
+
+
+def _unavailable_arg(k):
+    def enc(v, w):
+        raise NativeUnavailableError(f"a value of kind `{k}` is not available as a generic function's argument on the native back end")
+    return enc
+
+
+def _unavailable_result(k):
+    def dec(b, p):
+        raise NativeUnavailableError(f"a result of kind `{k}` is not available from a generic function on the native back end")
+    return dec
+
+
+def _build_enc(st, t):
     k = t.get("kind")
-    if k == "int":
-        if type(v) is bool or not isinstance(v, int):
-            bad_value("an int", v)
-        w += _I64p(v)
-    elif k == "float":
-        if type(v) is bool or not isinstance(v, (int, float)):
-            bad_value("a float", v)
-        w += _F64p(float(v))
-    elif k == "bool":
-        if type(v) is not bool:
-            bad_value("a bool", v)
-        w.append(1 if v else 0)
-    elif k == "string":
-        if not isinstance(v, str):
-            bad_value("a str", v)
-        b = v.encode()
-        w += _U32p(len(b))
-        w += b
-    elif k == "bytes":
-        if not isinstance(v, (bytes, bytearray)):
-            bad_value("bytes", v)
-        w += _U32p(len(v))
-        w += bytes(v)
-    elif k == "bigint" or (k == "literal" and t.get("bigint")):
-        if type(v) is bool or not isinstance(v, int):
-            bad_value("an int", v)
-        e_bigint(v, w)
-    elif k in ("null", "never", "literal"):
-        if k == "literal" and v != t.get("value"):
-            bad_value(repr(t.get("value")), v)
-    elif k == "optional":
-        if v is None:
-            w.append(0)
+    simple = {"int": e_int, "float": e_float, "bool": e_bool, "string": e_str, "bytes": e_bytes}
+    if k in simple:
+        return simple[k]
+    if k == "bigint" or (k == "literal" and t.get("bigint")):
+        lit = t.get("value") if k == "literal" else None
+
+        def enc(x, w):
+            if type(x) is not int: x = as_int(x)
+            if lit is not None and x != int(lit): bad_value(str(lit), x)
+            e_bigint(x, w)
+        return enc
+    if k in ("null", "never"):
+        def enc(x, w):
+            if x is not None: raise ArgError(f"expected None, got {x!r}")
+        return enc
+    if k == "literal":
+        lit = t.get("value")
+        want = repr(lit).replace('"', "'")
+        if isinstance(lit, bool):
+            def enc(x, w):
+                if x is not lit: raise ArgError(f"expected {want}, got {x!r}")
+        elif isinstance(lit, int):
+            def enc(x, w):
+                if (type(x) is not int and not is_int(x)) or x != lit: raise ArgError(f"expected {want}, got {x!r}")
+        elif isinstance(lit, str):
+            def enc(x, w):
+                if (type(x) is not str and not is_str(x)) or x != lit: raise ArgError(f"expected {want}, got {x!r}")
         else:
-            w.append(1)
-            _enc_t(st, t["of"], v, w)
-    elif k == "list":
-        if not isinstance(v, (list, tuple)):
-            bad_value("a list", v)
-        w += _U32p(len(v))
-        for x in v:
-            _enc_t(st, t["of"], x, w)
-    elif k == "map":
-        if not isinstance(v, Mapping):
-            bad_value("a dict", v)
-        w += _U32p(len(v))
-        for a, b in v.items():
-            _enc_t(st, t["key"], a, w)
-            _enc_t(st, t["value"], b, w)
-    elif k == "tuple":
-        items = t["items"]
-        if not isinstance(v, (list, tuple)) or len(v) != len(items):
-            bad_value(f"a tuple of {len(items)}", v)
-        for it, x in zip(items, v):
-            _enc_t(st, it, x, w)
-    elif k == "union":
-        i = _generic_member(st, t["members"], v)
-        if i is None:
-            e_any(v, w)
-        else:
+            def enc(x, w):
+                if type(x) is not float or x != lit: raise ArgError(f"expected {want}, got {x!r}")
+        return enc
+    if k == "optional":
+        inner = _enc_of(st, t["of"])
+
+        def enc(x, w):
+            if x is None:
+                w.append(0)
+            else:
+                w.append(1)
+                inner(x, w)
+        return enc
+    if k == "list":
+        inner = _enc_of(st, t["of"])
+
+        def enc(x, w):
+            if not isinstance(x, (list, tuple)): bad_value("a list", x)
+            w += _U32p(len(x))
+            for e in x:
+                inner(e, w)
+        return enc
+    if k == "map":
+        ke, ve = _enc_of(st, t["key"]), _enc_of(st, t["value"])
+
+        def enc(x, w):
+            if not isinstance(x, Mapping): bad_value("a dict", x)
+            w += _U32p(len(x))
+            for a, y in x.items():
+                ke(a, w)
+                ve(y, w)
+        return enc
+    if k == "tuple":
+        items = tuple(_enc_of(st, it) for it in t["items"])
+        n = len(items)
+        what = f"a tuple of {n}"
+
+        def enc(x, w):
+            if not isinstance(x, (list, tuple)) or len(x) != n: bad_value(what, x)
+            for f, y in zip(items, x):
+                f(y, w)
+        return enc
+    if k == "union":
+        members = t["members"]
+        generic = any(m.get("kind") == "class" and st.types[m["id"]].get("type_params") for m in members if m.get("id") is not None)
+        if not generic:
+            return e_any
+        typed = tuple(_enc_of(st, m) for m in members)
+
+        def enc(x, w):
             # An instance of a generic class names its member (tag 16): the
             # self-describing form has no place for its type arguments.
-            w.append(16)
-            w += _U32p(i)
-            _enc_t(st, t["members"][i], v, w)
-    elif k in ("unknown", "interface"):
-        e_any(v, w)
-    elif k == "enum":
-        vals = st.enum_vals.get(t["id"])
-        if vals is None:
-            cls = st.host_type(st.types[t["id"]]["qualified_name"])
-            vals = tuple(cls) if cls is not None else ()
-        for i, m in enumerate(vals):
-            if v is m or v == m or (isinstance(v, str) and getattr(m, "value", None) == v):
+            i = _generic_member(st, members, x)
+            if i is None:
+                e_any(x, w)
+            else:
+                w.append(16)
                 w += _U32p(i)
-                break
-        else:
-            bad_value(f"a member of {st.types[t['id']]['qualified_name']}", v)
-    elif k == "class":
+                typed[i](x, w)
+        return enc
+    if k in ("unknown", "interface"):
+        return e_any
+    if k == "enum":
+        vals, by_member, qn = _codec_enum(st, t["id"])
+        what = f"a member of {qn}"
+
+        def enc(x, w):
+            for i, m in enumerate(vals):
+                if x is m or x == m or (isinstance(x, str) and getattr(m, "value", None) == x):
+                    w += _U32p(i)
+                    return
+            bad_value(what, x)
+        return enc
+    if k == "class":
+        entry = st.types[t["id"]]
+        cls = st.host_type(entry["qualified_name"])
+        if entry.get("kind") == "opaque":
+            def enc(x, w):
+                w += _U64p(handle_of(x, cls))
+            return enc
+        args = t.get("args") or ()
+        if not args and cls is not None and cls in _state_sd_class:
+            return _state_sd_class[cls][1]
+        fields = []  # filled below: a class may name itself
+
+        def enc(v, w):
+            if cls is not None and isinstance(v, Mapping):
+                v = class_arg(cls, v)
+            for name, fe in fields:
+                x = getattr(v, name, NOFIELD)
+                if x is NOFIELD: missing_field(name)
+                fe(x, w)
+        st.__dict__.setdefault("_encoders_by_type", {})[json.dumps(t, sort_keys=True)] = enc
+        fields.extend((fd["name"], _enc_of(st, _subst_t(fd["type"], args) if args else fd["type"])) for fd in entry.get("fields", ()))
+        return enc
+    if k == "host_value":
+        return lambda x, w: w.__iadd__(host_value_bytes(x))
+    return _unavailable_arg(k)
+
+
+def _build_dec(st, t):
+    k = t.get("kind")
+    simple = {"int": d_int, "float": d_float, "bool": d_bool, "string": d_str, "bytes": d_bytes, "bigint": d_bigint}
+    if k in simple or (k == "literal" and t.get("bigint")):
+        return simple.get(k, d_bigint)
+    if k == "literal":
+        lit = t.get("value")
+        return lambda b, p: (lit, p)
+    if k in ("null", "never"):
+        return d_null
+    if k == "optional":
+        inner = _dec_of(st, t["of"])
+
+        def dec(b, p):
+            if not b[p]:
+                return None, p + 1
+            return inner(b, p + 1)
+        return dec
+    if k == "list":
+        inner = _dec_of(st, t["of"])
+
+        def dec(b, p):
+            n = _U32u(b, p)[0]; p += 4; out = []; ap = out.append
+            for _ in range(n):
+                x, p = inner(b, p)
+                ap(x)
+            return out, p
+        return dec
+    if k == "map":
+        kd, vd = _dec_of(st, t["key"]), _dec_of(st, t["value"])
+
+        def dec(b, p):
+            n = _U32u(b, p)[0]; p += 4; out = {}
+            for _ in range(n):
+                a, p = kd(b, p)
+                out[a], p = vd(b, p)
+            return out, p
+        return dec
+    if k == "tuple":
+        items = tuple(_dec_of(st, it) for it in t["items"])
+
+        def dec(b, p):
+            out = []
+            for f in items:
+                x, p = f(b, p)
+                out.append(x)
+            return tuple(out), p
+        return dec
+    if k == "union":
+        subs = tuple(_dec_of(st, m) for m in t["members"])
+
+        def dec(b, p):
+            return subs[_U32u(b, p)[0]](b, p + 4)
+        return dec
+    if k in ("unknown", "interface"):
+        return d_any
+    if k == "enum":
+        vals = _codec_enum(st, t["id"])[0]
+        return lambda b, p: (vals[_U32u(b, p)[0]], p + 4)
+    if k == "class":
         entry = st.types[t["id"]]
         if entry.get("kind") == "opaque":
             cls = st.host_type(entry["qualified_name"])
-            w += _U64p(handle_of(v, cls))
-            return
-        cls = st.host_type(entry["qualified_name"])
-        if cls is not None and isinstance(v, Mapping):
-            v = class_arg(cls, v)
+            return lambda b, p: (handle_obj(cls, _U64u(b, p)[0]), p + 8)
         args = t.get("args") or ()
-        for fd in entry.get("fields", ()):
-            name = fd["name"]
-            x = getattr(v, name, NOFIELD)
-            if x is NOFIELD:
-                missing_field(name)
-            _enc_t(st, _subst_t(fd["type"], args) if args else fd["type"], x, w)
-    elif k == "host_value":
-        w += host_value_bytes(v)
-    else:
-        raise NativeUnavailableError(f"a value of kind `{k}` is not available as a generic function's argument on the native back end")
+        gen = st.class_dec.get(t["id"]) if not args else None
+        if gen is not None:
+            return gen
+        fields = []
+        holder = {}
+
+        def dec(b, p):
+            vals = {}
+            for name, fd in fields:
+                vals[name], p = fd(b, p)
+            cls = holder["cls"]
+            if not isinstance(cls, type):
+                return vals, p
+            return cls.model_construct(**vals), p
+        st.__dict__.setdefault("_decoders_by_type", {})[json.dumps(t, sort_keys=True)] = dec
+        holder["cls"] = _pytype_of_desc(st, t)
+        fields.extend((fd["name"], _dec_of(st, _subst_t(fd["type"], args) if args else fd["type"])) for fd in entry.get("fields", ()))
+        return dec
+    return _unavailable_result(k)
+
+
+def _params_codecs(st, params):
+    """`(name, encoder, has_default)` of each parameter of a `describe` entry."""
+    return tuple((p["name"], _enc_of(st, p["type"]), bool(p.get("has_default"))) for p in params)
+
+
+def _entry_codecs(st, entry, key=None, throws=True):
+    """The parameter encoders and the result decoder of a `describe` entry
+    (a function of another package, or a generic function's derived
+    instance), built once and kept with it."""
+    cache = st.__dict__.setdefault("_entry_codecs", {})
+    k = key if key is not None else ("fid", entry["id"])
+    hit = cache.get(k)
+    if hit is None:
+        params = _params_codecs(st, entry["params"])
+        rdec = _dec_of(st, entry["returns"])
+
+        def dec(data):
+            return rdec(data, 0)[0]
+
+        if throws:
+            dec.throws = entry.get("throws")
+        hit = cache[k] = (params, dec)
+    return hit
+
+
+def _encode_args(fqn, name, params, kw):
+    """Argument bytes: a presence byte per parameter, then its value."""
+    w = bytearray()
+    for pname, enc, dflt in params:
+        if pname in kw:
+            w.append(1)
+            try:
+                enc(kw[pname], w)
+            except (ArgError, TypeError, ValueError) as e:
+                raise TypeError(f"{fqn}: invalid argument: {e}") from None
+        elif dflt:
+            w.append(0)
+        else:
+            raise TypeError(f"{name}() missing required argument {pname!r}")
+    return bytes(w)
 
 
 def _norm_t(st, t):
@@ -643,84 +855,6 @@ def _generic_member(st, members, v):
         if _norm_t(st, members[i]) == got:
             return i
     return same[0] if len(same) == 1 else None
-
-
-def _dec_t(st, t, b, p):
-    """A value in the typed form of the `describe` type `t` (library to host)."""
-    k = t.get("kind")
-    if k == "int":
-        return d_int(b, p)
-    if k == "float":
-        return d_float(b, p)
-    if k == "bool":
-        return d_bool(b, p)
-    if k == "string":
-        return d_str(b, p)
-    if k == "bytes":
-        n = _U32u(b, p)[0]
-        return bytes(b[p + 4 : p + 4 + n]), p + 4 + n
-    if k == "bigint" or (k == "literal" and t.get("bigint")):
-        return d_bigint(b, p)
-    if k == "literal":
-        return t.get("value"), p
-    if k in ("null", "never"):
-        return None, p
-    if k == "optional":
-        if not b[p]:
-            return None, p + 1
-        return _dec_t(st, t["of"], b, p + 1)
-    if k == "list":
-        n = _U32u(b, p)[0]
-        p += 4
-        out = []
-        for _ in range(n):
-            x, p = _dec_t(st, t["of"], b, p)
-            out.append(x)
-        return out, p
-    if k == "map":
-        n = _U32u(b, p)[0]
-        p += 4
-        out = {}
-        for _ in range(n):
-            a, p = _dec_t(st, t["key"], b, p)
-            x, p = _dec_t(st, t["value"], b, p)
-            out[a] = x
-        return out, p
-    if k == "tuple":
-        out = []
-        for it in t["items"]:
-            x, p = _dec_t(st, it, b, p)
-            out.append(x)
-        return tuple(out), p
-    if k == "union":
-        i = _U32u(b, p)[0]
-        return _dec_t(st, t["members"][i], b, p + 4)
-    if k in ("unknown", "interface"):
-        return d_any(b, p)
-    if k == "enum":
-        i = _U32u(b, p)[0]
-        vals = st.enum_vals.get(t["id"])
-        if vals is None:
-            cls = st.host_type(st.types[t["id"]]["qualified_name"])
-            vals = tuple(cls) if cls is not None else ()
-        return vals[i], p + 4
-    if k == "class":
-        entry = st.types[t["id"]]
-        if entry.get("kind") == "opaque":
-            cls = st.host_type(entry["qualified_name"])
-            return handle_obj(cls, _U64u(b, p)[0]), p + 8
-        args = t.get("args") or ()
-        if not args and t["id"] in st.class_dec:
-            return st.class_dec[t["id"]](b, p)
-        vals = {}
-        for fd in entry.get("fields", ()):
-            x, p = _dec_t(st, _subst_t(fd["type"], args) if args else fd["type"], b, p)
-            vals[fd["name"]] = x
-        cls = _pytype_of_desc(st, t)
-        if not isinstance(cls, type):
-            return vals, p
-        return cls.model_construct(**vals), p
-    raise NativeUnavailableError(f"a result of kind `{k}` is not available from a generic function on the native back end")
 
 
 def _instantiate(st, fid, targs):
@@ -780,23 +914,6 @@ def _described_entry(st, fqn):
     return e
 
 
-def _encode_params(st, fqn, name, params, kw):
-    """Argument bytes from `describe` parameter types."""
-    w = bytearray()
-    for p in params:
-        if p["name"] in kw:
-            w.append(1)
-            try:
-                _enc_t(st, p["type"], kw[p["name"]], w)
-            except (ArgError, TypeError, ValueError) as e:
-                raise TypeError(f"{fqn}: invalid argument: {e}") from None
-        elif p.get("has_default"):
-            w.append(0)
-        else:
-            raise TypeError(f"{name}() missing required argument {p['name']!r}")
-    return bytes(w)
-
-
 class _DescribedCall:
     """A function of another package: the library exports it (by default
     `baml.spawn.CancelToken`; a library packed with
@@ -832,14 +949,13 @@ class _DescribedCall:
             if k not in names:
                 raise TypeError(f"{self.name}() got an unexpected keyword argument {k!r}")
             kw[k] = v
+        params, dec = _entry_codecs(st, entry)
         opts = start(opts)
         try:
-            data = _encode_params(st, self.fqn, self.name, entry["params"], kw)
+            data = _encode_args(self.fqn, self.name, params, kw)
         except BaseException:
             _drop_pending()
             raise
-        dec = lambda b, t=entry["returns"]: _dec_t(st, t, b, 0)[0]
-        dec.throws = entry.get("throws")
         return st, entry["id"], data, opts, dec
 
     def call(self, args, kwargs):
@@ -981,25 +1097,14 @@ class _GenericCall:
         entry = _generic_entry(st, dname, "self" in self.required[:1])
         targs = self._type_args(st, entry, kw, explicit, named)
         derived, desc = _instantiate(st, entry["id"], targs)
+        params, dec = _entry_codecs(st, desc, key=("derived", derived), throws=False)
         opts = start(opts)
-        w = bytearray()
         try:
-            for p in desc["params"]:
-                if p["name"] in kw:
-                    w.append(1)
-                    try:
-                        _enc_t(st, p["type"], kw[p["name"]], w)
-                    except (ArgError, TypeError, ValueError) as e:
-                        raise TypeError(f"{self.fqn}: invalid argument: {e}") from None
-                elif p.get("has_default"):
-                    w.append(0)
-                else:
-                    raise TypeError(f"{self.name}() missing required argument {p['name']!r}")
+            data = _encode_args(self.fqn, self.name, params, kw)
         except BaseException:
             _drop_pending()
             raise
-        dec = lambda data, t=desc["returns"]: _dec_t(st, t, data, 0)[0]
-        return st, derived, bytes(w), opts, dec
+        return st, derived, data, opts, dec
 
     def call(self, args, kwargs, explicit=None):
         if self.mode == "async":
