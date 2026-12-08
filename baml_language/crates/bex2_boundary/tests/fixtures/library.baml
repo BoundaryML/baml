@@ -87,6 +87,28 @@ function fanout(n: int) -> int {
     total
 }
 
+// `n` tasks that each sleep `ms`, awaited in order: the call parks on its
+// first child at once, whatever `n` is (`sleeping_call_times_out`).
+function fanout_sleep(n: int, ms: int) -> int {
+    let fs: baml.future.Future<int, never>[] = [];
+    let i = 0;
+    while (i < n) {
+        let k = i;
+        fs.push(spawn {
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
+            k
+        });
+        i += 1;
+    }
+    let total = 0;
+    let j = 0;
+    while (j < n) {
+        total += await fs[j];
+        j += 1;
+    }
+    total
+}
+
 function apply(f: (int) -> int, x: int) -> int { f(x) }
 
 function call_many(f: (int) -> int, n: int) -> int {
