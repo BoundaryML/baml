@@ -258,18 +258,18 @@ thread_local! {
 
 /// Whether decoding (or scanning) `bytes` should move to the deep stack.
 pub(crate) fn needs_deep_stack(bytes: &[u8]) -> bool {
-    cfg!(target_arch = "aarch64") && bytes.len() > DEEP_INPUT && !ON_DEEP.with(std::cell::Cell::get)
+    crate::engine::TASK_SWITCHING && bytes.len() > DEEP_INPUT && !ON_DEEP.with(std::cell::Cell::get)
 }
 
 /// Whether the code runs on a stack too small for deep work (see above).
 pub(crate) fn off_deep_stack() -> bool {
-    cfg!(target_arch = "aarch64") && !ON_DEEP.with(std::cell::Cell::get)
+    crate::engine::TASK_SWITCHING && !ON_DEEP.with(std::cell::Cell::get)
 }
 
 /// Runs `f` on this thread's deep stack (allocated on first use). A panic in
 /// `f` panics again here, on the caller's stack.
 pub(crate) fn on_deep_stack<R>(f: impl FnOnce() -> R) -> R {
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
     {
         let top = DEEP.with(|d| {
             d.borrow_mut()
@@ -286,14 +286,14 @@ pub(crate) fn on_deep_stack<R>(f: impl FnOnce() -> R) -> R {
         };
         // SAFETY: this thread's own stack, used by nothing else while `f`
         // runs (re-entry stays on it: `ON_DEEP`).
-        let ok = unsafe { crate::stack_switch::run_on_stack(top, &mut run) };
+        let ok = unsafe { crate::engine::stack_switch::run_on_stack(top, &mut run) };
         ON_DEEP.with(|o| o.set(false));
         match out {
             Some(r) if ok => r,
             _ => panic!("the library panicked on its deep stack"),
         }
     }
-    #[cfg(not(target_arch = "aarch64"))]
+    #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
     f()
 }
 
@@ -785,7 +785,7 @@ impl<'a, 'c> Decoder<'a, 'c> {
         // Recorded: an id read and not made a closure is reported dropped.
         self.fns.push((id, false));
         let idx = self.fns.len() - 1;
-        if !cfg!(target_arch = "aarch64") {
+        if !crate::engine::TASK_SWITCHING {
             return Err("host functions need task switching, which this platform lacks".into());
         }
         if !self.host_fns {
