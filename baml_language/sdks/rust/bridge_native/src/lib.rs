@@ -173,11 +173,18 @@ pub mod codec {
 
     /// The typed form, host → library.
     pub trait Encode {
+        /// The type writes its own presence byte (`Option<_>`, `json`, a
+        /// union with a nullable member): an optional of it is the same one
+        /// optional, as the library lays it out (`T?` with `T = int?` is
+        /// one presence byte).
+        const NULLABLE: bool = false;
         fn encode(&self, w: &mut Writer<'_>);
     }
 
     /// The typed form, library → host.
     pub trait Decode: Sized {
+        /// See [`Encode::NULLABLE`].
+        const NULLABLE: bool = false;
         fn decode(r: &mut Reader<'_>) -> Result<Self, DecodeError>;
     }
 
@@ -268,6 +275,7 @@ pub mod codec {
     }
 
     impl<T: Encode + ?Sized> Encode for Box<T> {
+        const NULLABLE: bool = T::NULLABLE;
         #[inline]
         fn encode(&self, w: &mut Writer<'_>) {
             (**self).encode(w);
@@ -275,6 +283,7 @@ pub mod codec {
     }
 
     impl<T: Decode> Decode for Box<T> {
+        const NULLABLE: bool = T::NULLABLE;
         #[inline]
         fn decode(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
             T::decode(r).map(Box::new)

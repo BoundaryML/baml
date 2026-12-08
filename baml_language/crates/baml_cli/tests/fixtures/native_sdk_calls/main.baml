@@ -492,3 +492,9 @@ function cancel_own(t: baml.spawn.CancelToken, ms: int) -> int {
 }
 
 function quick(x: int) -> int { x + 1 }
+
+class GOpt<T> {
+  v T?
+}
+
+function g_opt_box<T>(b: GOpt<T>) -> GOpt<T> { b }

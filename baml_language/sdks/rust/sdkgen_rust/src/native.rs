@@ -794,6 +794,11 @@ pub(crate) fn encode(ty: &Ty, place: &TokenStream, ctx: &TyCtx<'_>) -> TokenStre
             let (arms, had_null) = unions::strip_null(items);
             match (arms.as_slice(), had_null) {
                 ([], _) => quote! { let _ = #place; },
+                // `T?` with `T` a type parameter: `Option<T>`'s impl, which
+                // writes one presence byte however nullable `T` itself is.
+                ([only], true) if matches!(resolve(only, analysis), Ty::TypeVar(_)) => {
+                    quote! { ::baml_bridge::codec::Encode::encode(#place, w); }
+                }
                 // `json?`: `json` carries the presence byte (`None` and
                 // `Some(Json::Null)` are both null).
                 ([only], true) if is_json(only, analysis) => quote! {
@@ -926,6 +931,11 @@ pub(crate) fn decode(ty: &Ty, ctx: &TyCtx<'_>) -> TokenStream {
             let (arms, had_null) = unions::strip_null(items);
             match (arms.as_slice(), had_null) {
                 ([], _) => quote! { () },
+                // `T?` with `T` a type parameter: `Option<T>`'s impl (one
+                // presence byte however nullable `T` is).
+                ([only], true) if matches!(resolve(only, analysis), Ty::TypeVar(_)) => {
+                    quote! { ::baml_bridge::codec::Decode::decode(r)? }
+                }
                 // `json?`: BAML null is `None`, as today.
                 ([only], true) if is_json(only, analysis) => quote! {{
                     let __json = ::baml_bridge::decode_json(r)?;
@@ -2287,6 +2297,7 @@ pub(crate) fn union_impls(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStrea
         }
 
         impl #impl_generics ::baml_bridge::codec::Encode for #ident #ty_generics {
+            const NULLABLE: bool = #wire_optional;
             /// From host to library a union names its member (tag 16 and the
             /// index in its flat member list, after its own presence byte when
             /// a member is nullable).
@@ -2324,6 +2335,7 @@ pub(crate) fn union_impls(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStrea
         }
 
         impl #impl_generics ::baml_bridge::codec::Decode for #ident #ty_generics {
+            const NULLABLE: bool = #wire_optional;
             fn decode(r: &mut ::baml_bridge::Reader<'_>) -> ::std::result::Result<Self, ::baml_bridge::DecodeError> {
                 #decode_body
             }

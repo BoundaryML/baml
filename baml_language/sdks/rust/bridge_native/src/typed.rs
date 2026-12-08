@@ -136,12 +136,14 @@ impl BamlType for Value {
 }
 
 impl Encode for Json {
+    const NULLABLE: bool = true;
     fn encode(&self, w: &mut Writer<'_>) {
         encode_json(self, w);
     }
 }
 
 impl Decode for Json {
+    const NULLABLE: bool = true;
     fn decode(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
         decode_json(r)
     }
@@ -177,9 +179,13 @@ impl BamlType for HostValue {
 
 /// `T?`: a presence byte, then `T`. (A `T` that is itself nullable, `json`
 /// or a nullable union, is one optional: the library folds the two.)
+/// A `T` that writes its own presence byte (`T::NULLABLE`) is the same one
+/// optional: `Some(v)` is `v`'s bytes, and a null `v` reads back as `None`.
 impl<T: Encode> Encode for Option<T> {
+    const NULLABLE: bool = true;
     fn encode(&self, w: &mut Writer<'_>) {
         match self {
+            Some(value) if T::NULLABLE => value.encode(w),
             Some(value) => {
                 w.bool(true);
                 value.encode(w);
@@ -190,12 +196,17 @@ impl<T: Encode> Encode for Option<T> {
 }
 
 impl<T: Decode> Decode for Option<T> {
+    const NULLABLE: bool = true;
     fn decode(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        if r.bool()? {
-            T::decode(r).map(Some)
-        } else {
-            Ok(None)
+        let start = r.position();
+        if !r.bool()? {
+            return Ok(None);
         }
+        if T::NULLABLE {
+            // The presence byte is `T`'s own.
+            r.seek(start);
+        }
+        T::decode(r).map(Some)
     }
 }
 
