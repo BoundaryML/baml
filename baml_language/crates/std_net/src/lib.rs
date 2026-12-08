@@ -6,8 +6,8 @@ mod glue;
 use std::{cell::Cell, ffi::c_void, io, net::Shutdown, sync::atomic::Ordering, time::Duration};
 
 use baml_native_rt::{
-    BamlCtx, BigInt,
     __glue::{self, __ToRawVal as _, RawVal},
+    BamlCtx, BigInt,
 };
 use bex2_async_io::{
     AsyncTcpListener, AsyncTcpStream, AsyncUdpSocket, PollMode, resolve_socket_addrs, timeout,
@@ -175,6 +175,10 @@ fn duration_to_owned(dur: Duration) -> BamlDuration::Owned {
 ///   `worker.ext.async_fast_result`, and returns null (`op_ptr == null`).
 /// - On `WouldBlock` or active cancellation: delegates seamlessly to the standard
 ///   generated async shim (`glue::__baml_rust_M_4_baml_1_3_net_9_TcpStream_6__uread`).
+///
+/// # Safety
+/// `ctx` must be a valid active BAML worker context and `argv` must point to two valid
+/// `RawVal` arguments (`self: TcpStream`, `limit: int`) rooted for the duration of the call.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_std_net_tcp_read_fast(
@@ -244,6 +248,10 @@ pub unsafe extern "C" fn baml_std_net_tcp_read_fast(
 ///   and returns null (`0` `Box<Future>`, `0` `NativeAsyncOp`, `0` `SwitchFrame`, `0` park!).
 /// - On `WouldBlock` or active cancellation: delegates seamlessly to the standard
 ///   generated async shim (`glue::__baml_rust_M_4_baml_1_3_net_9_TcpStream_13__uwrite_usome`).
+///
+/// # Safety
+/// `ctx` must be a valid active BAML worker context and `argv` must point to two valid
+/// `RawVal` arguments (`self: TcpStream`, `data: uint8array`) rooted for the duration of the call.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_std_net_tcp_write_some_fast(

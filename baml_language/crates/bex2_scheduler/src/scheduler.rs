@@ -1443,14 +1443,24 @@ impl BexScheduler {
     // Root Task Execution & Teardown
     // ========================================================================
 
-    /// Executes the root BAML entry function inside a root [`BexTask`] on an
-    /// 8 MiB guard-paged [`BexTaskStack`].
-    pub unsafe fn run_root_task(
+    /// Executes a BAML [`TrampolineFn`] inside a root [`BexTask`] on an 8 MiB
+    /// guard-paged [`BexTaskStack`] with optional explicit `type_args`.
+    ///
+    /// # Safety
+    /// - `args_ptr` must be valid for `argc` `Value`s and `type_args_ptr` must be
+    ///   valid for `ntypeargs` `Value`s for the entire duration of the root task.
+    /// - The caller MUST externally root every heap-bearing `Value` in
+    ///   `args_ptr[0..argc]` and `type_args_ptr[0..ntypeargs]` (e.g. via
+    ///   `OSWorker::push_external_value_root`, as `cli_entry.rs` does) so moving
+    ///   GC updates them in place across execution.
+    pub unsafe fn run_root_task_with_type_args(
         self: &Arc<Self>,
         worker: &mut OSWorker,
         trampoline: TrampolineFn,
         args_ptr: *const Value,
         arg_count: usize,
+        type_args_ptr: *const Value,
+        type_arg_count: usize,
     ) -> Value {
         self.root_done.store(false, Ordering::Release);
         self.shutdown.store(false, Ordering::Release);
@@ -1464,6 +1474,8 @@ impl BexScheduler {
             (*root_task).boot_fn = trampoline as usize;
             (*root_task).boot_args_ptr = args_ptr as usize;
             (*root_task).boot_arg_count = arg_count;
+            (*root_task).boot_type_args_ptr = type_args_ptr as usize;
+            (*root_task).boot_ntypeargs = type_arg_count;
             (*root_task).init_stack(
                 root_stack,
                 baml_rt_task_boot_trampoline as *const () as usize,
@@ -1491,6 +1503,25 @@ impl BexScheduler {
             Value::NULL
         } else {
             result
+        }
+    }
+
+    /// Executes the root BAML entry function inside a root [`BexTask`] on an
+    /// 8 MiB guard-paged [`BexTaskStack`].
+    ///
+    /// # Safety
+    /// Same requirements as [`Self::run_root_task_with_type_args`]: the caller
+    /// must externally root every heap-bearing `Value` in `args_ptr[0..argc]`
+    /// across execution.
+    pub unsafe fn run_root_task(
+        self: &Arc<Self>,
+        worker: &mut OSWorker,
+        trampoline: TrampolineFn,
+        args_ptr: *const Value,
+        argc: usize,
+    ) -> Value {
+        unsafe {
+            self.run_root_task_with_type_args(worker, trampoline, args_ptr, argc, ptr::null(), 0)
         }
     }
 

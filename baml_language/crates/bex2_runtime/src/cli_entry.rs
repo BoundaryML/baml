@@ -7,30 +7,37 @@
 //! calls the selected function's uniform [`bex2_abi::TrampolineFn`],
 //! and formats output or uncaught exceptions cleanly.
 
+#[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
+use std::ffi::c_void;
 use std::{
     collections::HashMap,
     ffi::{CStr, c_char, c_int},
     io::Write,
+    ptr,
     sync::{Arc, Mutex},
 };
-#[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
-use std::{ffi::c_void, ptr};
 
 use baml_type::{Literal, RealizedTy};
 use bex2_abi::{
-    EXPORT_TABLE_VERSION, ExportTable, ExportedFunc, ExportedParam, OSWorker, PACK_MODE_LIBRARY,
-    PACK_MODE_SINGLE, PACK_MODE_SUBCOMMANDS, PackDispatch, PackTarget, ProgramInitFn, UnwindTable,
-    WellKnownClass, instance_slots_ptr, value_as_raw_ptr, value_layout,
+    EXPORT_TABLE_VERSION, ExportTable, ExportedFunc, ExportedParam, HOOK_STEP_DONE,
+    HOOK_STEP_TAIL_CALL, HookStepOut, OSWorker, PACK_MODE_LIBRARY, PACK_MODE_SINGLE,
+    PACK_MODE_SUBCOMMANDS, PackDispatch, PackTarget, ProgramInitFn, TrampolineFn, UnwindTable,
+    WellKnownClass, array_storage_data_ptr, instance_slots_ptr, value_as_raw_ptr, value_layout,
+    value_to_parts,
 };
 use bex2_heap::StackMaps;
-use bex2_heap_types::{EnumObject, InstanceObject, ObjectLayout, TypeHead, TypeObject, Value};
+use bex2_heap_types::{
+    ArrayObject, EnumObject, InstanceObject, ObjectLayout, TypeHead, TypeObject, Value,
+};
 use bex2_scheduler::Scheduler;
 
 use crate::{
-    json::{
-        parse_enum_variant_str, parse_json_value, parse_serde_json_value, stringify_json_value,
+    json::parse_enum_variant_str,
+    ops::{format_value_to_string, raw_str, read_str, snapshot_array_len_and_storage},
+    resumable::{
+        baml_rt_driver_resume, baml_rt_json_stringify_start, baml_rt_value_to_string_start,
+        start_json_parse_from_node, start_json_parse_from_str,
     },
-    ops::{format_value_to_string, raw_str},
 };
 
 static ARGV_OVERRIDE: Mutex<Option<Vec<String>>> = Mutex::new(None);
@@ -65,6 +72,171 @@ impl Drop for SchedulerDetachGuard {
     fn drop(&mut self) {
         self.0.detach();
     }
+}
+
+/// Drives a resumable runtime operation (`baml_rt_*_start`) from CLI entry code
+/// (`NB-52`).
+///
+/// Fast-path calls (`HOOK_STEP_DONE`) execute synchronously with zero task
+/// overhead; any BAML hook call (`HOOK_STEP_CALL` / `HOOK_STEP_TAIL_CALL`) runs
+/// on a clean zero-Rust-frame [`bex2_scheduler::BexTask`] so hooks can freely
+/// preempt, suspend, or migrate across workers.
+unsafe fn run_driver_in_cli(
+    scheduler: &Arc<Scheduler>,
+    worker: &mut OSWorker,
+    start_fn: impl FnOnce(&mut OSWorker, &mut HookStepOut) -> u8,
+) -> Value {
+    let mut step = HookStepOut::ZERO;
+    let mut status = start_fn(worker, &mut step);
+    while status != HOOK_STEP_DONE {
+        let mark = worker.root_mark();
+        let r_state = worker.push_root(step.state_or_result);
+        let r_roots = worker.push_root(step.roots);
+        let r_ta = worker.push_root(step.type_args_arr);
+
+        #[allow(clippy::cast_possible_truncation)]
+        let argc = (step.argc as usize).min(step.args.len());
+        let mut args_buf = step.args;
+        #[allow(clippy::cast_possible_truncation)]
+        let ntypeargs = step.ntypeargs as usize;
+        let mut ta_buf: Vec<Value> = if ntypeargs == 0 {
+            Vec::new()
+        } else {
+            let ta_arr = worker.get_root(r_ta);
+            let arr_ptr = value_as_raw_ptr(ta_arr).cast::<ArrayObject>();
+            let (len, st) = unsafe { snapshot_array_len_and_storage(arr_ptr) };
+            let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
+            let take = ntypeargs.min(len);
+            (0..take)
+                .map(|i| unsafe { (*data.add(i)).get_relaxed() })
+                .collect()
+        };
+
+        let ext_mark = worker.external_root_mark();
+        let args_base = args_buf.as_mut_ptr();
+        for i in 0..argc {
+            unsafe { worker.push_external_value_root(args_base.add(i)) };
+        }
+        let ta_base = ta_buf.as_mut_ptr();
+        for i in 0..ta_buf.len() {
+            unsafe { worker.push_external_value_root(ta_base.add(i)) };
+        }
+
+        let trampoline: TrampolineFn = unsafe { std::mem::transmute(step.fn_ptr) };
+        let ta_ptr = if ta_buf.is_empty() {
+            ptr::null()
+        } else {
+            ta_base.cast_const()
+        };
+        let ta_len = ta_buf.len();
+
+        #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+        let hook_ret = unsafe {
+            scheduler.run_root_task_with_type_args(
+                worker,
+                trampoline,
+                args_base.cast_const(),
+                argc,
+                ta_ptr,
+                ta_len,
+            )
+        };
+        #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
+        let hook_ret = {
+            let mut out_val = Value::NULL;
+            let w_ptr = ptr::from_mut(worker).cast::<c_void>();
+            unsafe {
+                trampoline(
+                    w_ptr,
+                    args_base.cast_const(),
+                    argc,
+                    &raw mut out_val,
+                    ta_ptr,
+                    ta_len,
+                );
+            }
+            out_val
+        };
+
+        worker.pop_external_roots_to(ext_mark);
+        drop(ta_buf);
+
+        if status == HOOK_STEP_TAIL_CALL {
+            worker.pop_roots_to(mark);
+            return hook_ret;
+        }
+
+        let cur_state = worker.get_root(r_state);
+        let cur_roots = worker.get_root(r_roots);
+        worker.pop_roots_to(mark);
+
+        let (sh, sp) = value_to_parts(cur_state);
+        let (rh, rp) = value_to_parts(cur_roots);
+        let (reth, retp) = value_to_parts(hook_ret);
+        step = HookStepOut::ZERO;
+        status =
+            unsafe { baml_rt_driver_resume(worker, sh, sp, rh, rp, reth, retp, &raw mut step) };
+    }
+    step.state_or_result
+}
+
+unsafe fn cli_format_value(
+    scheduler: &Arc<Scheduler>,
+    worker: &mut OSWorker,
+    val: Value,
+) -> Option<String> {
+    let res = unsafe {
+        run_driver_in_cli(scheduler, worker, |w, step| {
+            let (vh, vp) = value_to_parts(val);
+            baml_rt_value_to_string_start(w, vh, vp, step)
+        })
+    };
+    if worker.has_exception() {
+        return None;
+    }
+    unsafe { read_str(res) }.map(str::to_owned)
+}
+
+unsafe fn cli_parse_json_str(
+    scheduler: &Arc<Scheduler>,
+    worker: &mut OSWorker,
+    raw: &str,
+    ty: *const TypeObject,
+) -> Result<Value, String> {
+    let val = unsafe {
+        run_driver_in_cli(scheduler, worker, |w, step| {
+            start_json_parse_from_str(w, raw, ty, false, step)
+        })
+    };
+    if let Some((exc, _)) = worker.take_exception() {
+        let msg = unsafe { cli_format_value(scheduler, worker, exc) }.unwrap_or_else(|| {
+            let _ = worker.take_exception();
+            "JSON parse failed".to_string()
+        });
+        return Err(msg);
+    }
+    Ok(val)
+}
+
+unsafe fn cli_parse_json_node(
+    scheduler: &Arc<Scheduler>,
+    worker: &mut OSWorker,
+    node: &serde_json::Value,
+    ty: *const TypeObject,
+) -> Result<Value, String> {
+    let val = unsafe {
+        run_driver_in_cli(scheduler, worker, |w, step| {
+            start_json_parse_from_node(w, node.clone(), ty, false, step)
+        })
+    };
+    if let Some((exc, _)) = worker.take_exception() {
+        let msg = unsafe { cli_format_value(scheduler, worker, exc) }.unwrap_or_else(|| {
+            let _ = worker.take_exception();
+            "JSON parse failed".to_string()
+        });
+        return Err(msg);
+    }
+    Ok(val)
 }
 
 /// Executes a packed BAML CLI invocation with explicit arguments and I/O writers.
@@ -115,7 +287,16 @@ pub unsafe fn run_packed_cli(
             if let Some(code) = extract_exit_code(&worker, exc) {
                 return code;
             }
-            unsafe { report_exception(&mut worker, "initialization failed", exc, ctx, stderr) };
+            unsafe {
+                report_exception(
+                    &scheduler.0,
+                    &mut worker,
+                    "initialization failed",
+                    exc,
+                    ctx,
+                    stderr,
+                );
+            }
             if worker.heap().has_cleanup_activity() {
                 scheduler.0.drain_all_finalizers_for_exit(&mut worker);
             }
@@ -217,19 +398,20 @@ pub unsafe fn run_packed_cli(
     };
 
     let mark = worker.root_mark();
-    let parsed_indices = match unsafe { parse_cli_arguments(&mut worker, params, func_args) } {
-        Ok(CliParseOutcome::HelpRequested) => {
-            worker.pop_roots_to(mark);
-            unsafe { print_func_usage(prog_name, subcmd_label, func, stdout) };
-            return 0;
-        }
-        Ok(CliParseOutcome::Args(indices)) => indices,
-        Err(msg) => {
-            worker.pop_roots_to(mark);
-            let _ = writeln!(stderr, "error: {msg}");
-            return 2;
-        }
-    };
+    let parsed_indices =
+        match unsafe { parse_cli_arguments(&scheduler.0, &mut worker, params, func_args) } {
+            Ok(CliParseOutcome::HelpRequested) => {
+                worker.pop_roots_to(mark);
+                unsafe { print_func_usage(prog_name, subcmd_label, func, stdout) };
+                return 0;
+            }
+            Ok(CliParseOutcome::Args(indices)) => indices,
+            Err(msg) => {
+                worker.pop_roots_to(mark);
+                let _ = writeln!(stderr, "error: {msg}");
+                return 2;
+            }
+        };
 
     // Materialize contiguous `call_args` buffer and register EVERY non-OMITTED slot
     // as an external Value root so Cheney GC updates `call_args` in place.
@@ -278,11 +460,21 @@ pub unsafe fn run_packed_cli(
         if let Some(code) = extract_exit_code(&worker, exc) {
             code
         } else {
-            unsafe { report_exception(&mut worker, "uncaught exception", exc, ctx, stderr) };
+            unsafe {
+                report_exception(
+                    &scheduler.0,
+                    &mut worker,
+                    "uncaught exception",
+                    exc,
+                    ctx,
+                    stderr,
+                );
+            }
             let _ = stderr.flush();
             1
         }
-    } else if let Err(err) = unsafe { write_return_value(&mut worker, out, func.return_ty, stdout) }
+    } else if let Err(err) =
+        unsafe { write_return_value(&scheduler.0, &mut worker, out, func.return_ty, stdout) }
     {
         let _ = writeln!(stderr, "error: failed to format return value: {err}");
         let _ = stderr.flush();
@@ -326,6 +518,7 @@ unsafe fn is_bool_or_optional_bool(ty: *const TypeObject) -> bool {
 }
 
 unsafe fn parse_cli_arguments(
+    scheduler: &Arc<Scheduler>,
     worker: &mut OSWorker,
     params: &[ExportedParam],
     raw_args: &[String],
@@ -428,12 +621,12 @@ unsafe fn parse_cli_arguments(
         let name = unsafe { raw_str(param.name_ptr, param.name_len) };
         let val = if let Some(raw_val) = flag_values.get(&idx) {
             Some(
-                unsafe { parse_cli_scalar_or_json(worker, raw_val, param.ty) }
+                unsafe { parse_cli_scalar_or_json(scheduler, worker, raw_val, param.ty) }
                     .map_err(|e| format!("invalid value for `--{name}`: {e}"))?,
             )
         } else if let Some(node) = json_obj.as_ref().and_then(|m| m.get(name)) {
             Some(
-                unsafe { parse_serde_json_value(worker, node, param.ty) }
+                unsafe { cli_parse_json_node(scheduler, worker, node, param.ty) }
                     .map_err(|e| format!("invalid value for parameter `{name}`: {e}"))?,
             )
         } else if param.has_default != 0 {
@@ -449,6 +642,7 @@ unsafe fn parse_cli_arguments(
 }
 
 unsafe fn parse_cli_scalar_or_json_ty(
+    scheduler: &Arc<Scheduler>,
     worker: &mut OSWorker,
     raw: &str,
     ty: &RealizedTy<TypeHead>,
@@ -480,14 +674,14 @@ unsafe fn parse_cli_scalar_or_json_ty(
             if raw == expected {
                 return Ok(worker.alloc_string_val(raw));
             }
-            unsafe { parse_json_value(worker, raw, outer_ty_obj) }
+            unsafe { cli_parse_json_str(scheduler, worker, raw, outer_ty_obj) }
         }
         RealizedTy::Enum(head) => {
             let en = unsafe { head.declaration.cast::<EnumObject>() };
             if let Ok(v) = unsafe { parse_enum_variant_str(en, raw) } {
                 return Ok(v);
             }
-            unsafe { parse_json_value(worker, raw, outer_ty_obj) }
+            unsafe { cli_parse_json_str(scheduler, worker, raw, outer_ty_obj) }
         }
         RealizedTy::Union(members) => {
             let has_null = members.iter().any(RealizedTy::is_null);
@@ -495,7 +689,7 @@ unsafe fn parse_cli_scalar_or_json_ty(
                 return Ok(Value::NULL);
             }
             if !outer_ty_obj.is_null()
-                && let Ok(v) = unsafe { parse_json_value(worker, raw, outer_ty_obj) }
+                && let Ok(v) = unsafe { cli_parse_json_str(scheduler, worker, raw, outer_ty_obj) }
             {
                 return Ok(v);
             }
@@ -506,7 +700,13 @@ unsafe fn parse_cli_scalar_or_json_ty(
                 }
                 let member_obj = TypeObject::new(None, member.clone());
                 if let Ok(v) = unsafe {
-                    parse_cli_scalar_or_json_ty(worker, raw, member, &raw const member_obj)
+                    parse_cli_scalar_or_json_ty(
+                        scheduler,
+                        worker,
+                        raw,
+                        member,
+                        &raw const member_obj,
+                    )
                 } {
                     return Ok(v);
                 }
@@ -514,11 +714,12 @@ unsafe fn parse_cli_scalar_or_json_ty(
             }
             Err(format!("value `{raw}` did not match any union variant"))
         }
-        _ => unsafe { parse_json_value(worker, raw, outer_ty_obj) },
+        _ => unsafe { cli_parse_json_str(scheduler, worker, raw, outer_ty_obj) },
     }
 }
 
 unsafe fn parse_cli_scalar_or_json(
+    scheduler: &Arc<Scheduler>,
     worker: &mut OSWorker,
     raw: &str,
     ty: *const TypeObject,
@@ -526,10 +727,11 @@ unsafe fn parse_cli_scalar_or_json(
     if ty.is_null() {
         return Ok(worker.alloc_string_val(raw));
     }
-    unsafe { parse_cli_scalar_or_json_ty(worker, raw, &(*ty).ty, ty) }
+    unsafe { parse_cli_scalar_or_json_ty(scheduler, worker, raw, &(*ty).ty, ty) }
 }
 
 unsafe fn write_return_value(
+    scheduler: &Arc<Scheduler>,
     worker: &mut OSWorker,
     val: Value,
     return_ty: *const TypeObject,
@@ -550,7 +752,21 @@ unsafe fn write_return_value(
             .ok_or_else(|| "failed to format scalar".to_string())?;
         writeln!(stdout, "{text}").map_err(|e| e.to_string())
     } else {
-        let json = unsafe { stringify_json_value(worker, val, return_ty)? };
+        let res = unsafe {
+            run_driver_in_cli(scheduler, worker, |w, step| {
+                let (vh, vp) = value_to_parts(val);
+                baml_rt_json_stringify_start(w, vh, vp, return_ty, step)
+            })
+        };
+        if let Some((exc, _)) = worker.take_exception() {
+            let msg = unsafe { cli_format_value(scheduler, worker, exc) }.unwrap_or_else(|| {
+                let _ = worker.take_exception();
+                "JSON serialization failed".to_string()
+            });
+            return Err(msg);
+        }
+        let json = unsafe { read_str(res) }
+            .ok_or_else(|| "JSON stringify returned non-string".to_string())?;
         writeln!(stdout, "{json}").map_err(|e| e.to_string())
     }
 }
@@ -580,6 +796,7 @@ fn extract_exit_code(worker: &OSWorker, exc: Value) -> Option<i32> {
 }
 
 unsafe fn report_exception(
+    scheduler: &Arc<Scheduler>,
     worker: &mut OSWorker,
     label: &str,
     exc: Value,
@@ -591,7 +808,7 @@ unsafe fn report_exception(
     let r_ctx = worker.push_root(ctx);
 
     let cur_exc = worker.get_root(r_exc);
-    let msg = if let Some(s) = unsafe { format_value_to_string(worker, cur_exc) } {
+    let msg = if let Some(s) = unsafe { cli_format_value(scheduler, worker, cur_exc) } {
         s
     } else {
         let _ = worker.take_exception();
@@ -601,7 +818,7 @@ unsafe fn report_exception(
 
     let cur_ctx = worker.get_root(r_ctx);
     if !cur_ctx.is_null() {
-        if let Some(ctx_str) = unsafe { format_value_to_string(worker, cur_ctx) } {
+        if let Some(ctx_str) = unsafe { cli_format_value(scheduler, worker, cur_ctx) } {
             if !ctx_str.is_empty() {
                 let _ = writeln!(stderr, "  {ctx_str}");
             }

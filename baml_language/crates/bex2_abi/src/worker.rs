@@ -757,6 +757,7 @@ impl OSWorker {
     /// Takes and clears any pending `(thrown_value, thrown_context)`.
     #[inline]
     pub fn take_exception(&mut self) -> Option<(Value, Value)> {
+        self.0.debug_assert_owner_thread();
         if self.ext.has_exception == 0 {
             return None;
         }

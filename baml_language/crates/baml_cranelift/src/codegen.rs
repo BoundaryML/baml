@@ -40,8 +40,7 @@ enum CompileJob {
     MirFunc(CompiledFuncId),
     Trampoline(CompiledFuncId, CraneliftFuncId),
     AnchorStub(usize),
-    UnaryHook(CraneliftFuncId, CompiledFuncId, HookSelfKind),
-    EqHook(CraneliftFuncId, CompiledFuncId, HookSelfKind),
+    ClassHook(CraneliftFuncId, CompiledFuncId, HookSelfKind, usize),
     CleanupHook(CraneliftFuncId, CompiledFuncId, HookSelfKind, u64),
     ProgramInit,
 }
@@ -282,7 +281,12 @@ pub(crate) fn compile_program_with_isa_overrides(
                 cl_func_id: adapter_id,
                 weight: 3,
                 // `from_json(j)` receives JSON, not `self`.
-                job: CompileJob::UnaryHook(adapter_id, target_compiled_func_id, HookSelfKind::None),
+                job: CompileJob::ClassHook(
+                    adapter_id,
+                    target_compiled_func_id,
+                    HookSelfKind::None,
+                    1,
+                ),
             });
         }
         if let Some((fid, adapter_id)) = hooks.to_json {
@@ -290,7 +294,7 @@ pub(crate) fn compile_program_with_isa_overrides(
             jobs.push(ScheduledJob {
                 cl_func_id: adapter_id,
                 weight: 3,
-                job: CompileJob::UnaryHook(adapter_id, target_compiled_func_id, self_kind),
+                job: CompileJob::ClassHook(adapter_id, target_compiled_func_id, self_kind, 1),
             });
         }
         if let Some((fid, adapter_id)) = hooks.eq {
@@ -298,7 +302,7 @@ pub(crate) fn compile_program_with_isa_overrides(
             jobs.push(ScheduledJob {
                 cl_func_id: adapter_id,
                 weight: 3,
-                job: CompileJob::EqHook(adapter_id, target_compiled_func_id, self_kind),
+                job: CompileJob::ClassHook(adapter_id, target_compiled_func_id, self_kind, 2),
             });
         }
         if let Some((fid, adapter_id)) = hooks.hash {
@@ -306,7 +310,7 @@ pub(crate) fn compile_program_with_isa_overrides(
             jobs.push(ScheduledJob {
                 cl_func_id: adapter_id,
                 weight: 3,
-                job: CompileJob::EqHook(adapter_id, target_compiled_func_id, self_kind),
+                job: CompileJob::ClassHook(adapter_id, target_compiled_func_id, self_kind, 2),
             });
         }
         if let Some((fid, adapter_id)) = hooks.to_string {
@@ -314,7 +318,7 @@ pub(crate) fn compile_program_with_isa_overrides(
             jobs.push(ScheduledJob {
                 cl_func_id: adapter_id,
                 weight: 3,
-                job: CompileJob::UnaryHook(adapter_id, target_compiled_func_id, self_kind),
+                job: CompileJob::ClassHook(adapter_id, target_compiled_func_id, self_kind, 1),
             });
         }
         if let Some((fid, adapter_id)) = hooks.cleanup {
@@ -383,30 +387,22 @@ pub(crate) fn compile_program_with_isa_overrides(
                         fb_ctx,
                         frontend_config,
                     ),
-                    CompileJob::UnaryHook(adapter_id, target_compiled_func_id, self_kind) => {
-                        trampoline::build_unary_hook_adapter(
-                            *adapter_id,
-                            &reach.funcs[target_compiled_func_id.as_usize()],
-                            *self_kind,
-                            &reach,
-                            &symbols,
-                            fb_ctx,
-                            frontend_config,
-                        )
-                        .map_err(CompileError::UnsupportedMir)?
-                    }
-                    CompileJob::EqHook(adapter_id, target_compiled_func_id, self_kind) => {
-                        trampoline::build_eq_hook_adapter(
-                            *adapter_id,
-                            &reach.funcs[target_compiled_func_id.as_usize()],
-                            *self_kind,
-                            &reach,
-                            &symbols,
-                            fb_ctx,
-                            frontend_config,
-                        )
-                        .map_err(CompileError::UnsupportedMir)?
-                    }
+                    CompileJob::ClassHook(
+                        adapter_id,
+                        target_compiled_func_id,
+                        self_kind,
+                        min_arity,
+                    ) => trampoline::build_class_hook_trampoline(
+                        *adapter_id,
+                        &reach.funcs[target_compiled_func_id.as_usize()],
+                        *self_kind,
+                        *min_arity,
+                        &reach,
+                        &symbols,
+                        fb_ctx,
+                        frontend_config,
+                    )
+                    .map_err(CompileError::UnsupportedMir)?,
                     CompileJob::CleanupHook(
                         adapter_id,
                         target_compiled_func_id,
