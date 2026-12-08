@@ -27,6 +27,7 @@ use baml_compiler2_hir::{
     item_data::{function_data, function_trace_hook},
     loc::{DeclRef, FunctionLoc},
 };
+use baml_type::normalize::TypeContext;
 use rustc_hash::FxHashMap;
 
 use super::{contract, devirtualize};
@@ -1775,7 +1776,7 @@ fn splice<'db>(
     // destination instead only when the destination is declared its type.
     let return_decl_ty = interner.resolve_runtime_ty(&body.locals[return_local.0].ty);
     let returns_at_its_type = crate::dispatch::place_ty(interner, body.declared(), &destination)
-        .is_some_and(|ty| contract::same_type(interner.db(), &ty, &return_decl_ty));
+        .is_some_and(|ty| facts.equivalent(ty.as_ty(), return_decl_ty.as_ty()));
 
     let has_scoped_param = |ty: &DeclRuntimeTy| {
         baml_type::contains_ty_where(
