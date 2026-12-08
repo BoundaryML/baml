@@ -10,7 +10,7 @@
 //! | Where | Format 5 | Added |
 //! |---|---|---|
 //! | function type, whole parameter or result | `params`, `returns`, `throws`, `exact` | |
-//! | function type, anywhere else | `{"kind": "function"}` | `signature: {params, returns, throws}` |
+//! | function type, anywhere else | `{"kind": "function"}` | `signature: {params, returns, throws, exact}` |
 //! | future | `{"kind": "future"}` | `of`, `throws` |
 //! | interface | `{"kind": "interface", "name"}` | `id` |
 //! | type parameter | `{"kind": "erased"}` | `type_param: i` |
@@ -186,7 +186,7 @@ pub fn ty_json(program: &Program, ty: &Ty) -> Json {
             Lit::Int(i) => json!({"kind": "literal", "value": i}),
             Lit::Bigint(b) => json!({"kind": "literal", "value": b, "bigint": true}),
             Lit::Float(f) => json!({"kind": "literal", "value": f.parse::<f64>().unwrap_or(0.0)}),
-            Lit::String(s) => json!({"kind": "literal", "value": s}),
+            Lit::String(s) => json!({"kind": "literal", "value": &**s}),
             Lit::Bool(b) => json!({"kind": "literal", "value": b}),
         },
         // An opaque class is a class where a type names it; the type list
@@ -222,12 +222,15 @@ pub fn ty_json(program: &Program, ty: &Ty) -> Json {
                 .collect();
             json!({"kind": "union", "members": members})
         }
+        // A function value here is issued under this type, so `exact` says
+        // whether a host can call it (README, "Handles").
         Ty::Function(f) => json!({
             "kind": "function",
             "signature": {
                 "params": f.params.iter().map(|t| ty_json(program, t)).collect::<Vec<_>>(),
                 "returns": ty_json(program, &f.ret),
                 "throws": ty_json(program, &f.throws),
+                "exact": f.exact(),
             },
         }),
         Ty::Future(v, e) => {

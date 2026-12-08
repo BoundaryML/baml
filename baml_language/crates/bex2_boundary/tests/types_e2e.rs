@@ -306,7 +306,8 @@ fn every_kind_is_described() {
         assert_eq!(
             param(d, "NestedFn", 0),
             &json!({"kind": "list", "of": {"kind": "function", "signature": {
-                "params": [{"kind": "int"}], "returns": {"kind": "int"}, "throws": {"kind": "never"}}}})
+                "params": [{"kind": "int"}], "returns": {"kind": "int"}, "throws": {"kind": "never"},
+                "exact": true}}})
         );
         // Futures, handles, host values, interfaces, unknown.
         assert_eq!(
@@ -645,10 +646,10 @@ const OLD_DIFFERENCES: &[&str] = &[
     "fn collect.may_wait: false -> true",
     "fn counts.may_wait: true -> false",
     "fn with_default.params[1].default_digest: removed",
-    "type DurKeeper.fields: added [{\"name\":\"_f\",\"type\":{\"kind\":\"function\",\"signature\":{\"params\":[{\"kind\":\"int\"}],\"returns\":{\"kind\":\"class\",\"id\":\"baml.time.Duration\",\"name\":\"Duration\"},\"throws\":{\"kind\":\"never\"}}}}]",
+    "type DurKeeper.fields: added [{\"name\":\"_f\",\"type\":{\"kind\":\"function\",\"signature\":{\"params\":[{\"kind\":\"int\"}],\"returns\":{\"kind\":\"class\",\"id\":\"baml.time.Duration\",\"name\":\"Duration\"},\"throws\":{\"kind\":\"never\"},\"exact\":true}}}]",
     "type DurKeeper.kind: \"opaque\" -> \"class\"",
     "type DurKeeper.type_params: added 0",
-    "type Holder.fields: added [{\"name\":\"_f\",\"type\":{\"kind\":\"function\",\"signature\":{\"params\":[{\"kind\":\"int\"}],\"returns\":{\"kind\":\"int\"},\"throws\":{\"kind\":\"never\"}}}}]",
+    "type Holder.fields: added [{\"name\":\"_f\",\"type\":{\"kind\":\"function\",\"signature\":{\"params\":[{\"kind\":\"int\"}],\"returns\":{\"kind\":\"int\"},\"throws\":{\"kind\":\"never\"},\"exact\":true}}}]",
     "type Holder.kind: \"opaque\" -> \"class\"",
     "type Holder.type_params: added 0",
     "type baml.time.Duration.fields: added [{\"name\":\"_nanoseconds\",\"type\":{\"kind\":\"bigint\"}}]",
