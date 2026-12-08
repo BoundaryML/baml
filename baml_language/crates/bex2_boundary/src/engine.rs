@@ -622,6 +622,9 @@ impl Engine {
                 }
             }
         };
+        // The new base binds a mutator to the first OS thread that uses it (a
+        // debug check); a pooled guest serves whichever host thread calls.
+        guest.worker.bind_current_thread();
         guest.worker.exit_idle();
         let worker: *mut OSWorker = &raw mut *guest.worker;
         let limit = guest.stack.stack_limit();
@@ -897,13 +900,15 @@ fn run_call(worker: *mut OSWorker, body: Box<dyn CallBody>, in_task: bool) -> *m
     }
     let mut body = body;
     let mut args: Vec<Value> = Vec::new();
-    let mark = glue::root_mark(cx.ctx());
+    // SAFETY: a live value of the running worker (the glue function is `unsafe` on the new base).
+    let mark = unsafe { glue::root_mark(cx.ctx()) };
     let decoded = catch_unwind(AssertUnwindSafe(|| body.decode(&mut cx, &mut args)));
     let refused = match decoded {
         Ok(Ok(())) => None,
         Ok(Err(why)) => Some(why),
         Err(panic) => {
-            glue::pop_roots_to(cx.ctx(), mark);
+            // SAFETY: a live value of the running worker (the glue function is `unsafe` on the new base).
+            unsafe { glue::pop_roots_to(cx.ctx(), mark) };
             let _ = cx.worker().take_exception();
             Some(format!(
                 "the library failed while decoding the arguments: {}",
@@ -973,10 +978,12 @@ fn run_call(worker: *mut OSWorker, body: Box<dyn CallBody>, in_task: bool) -> *m
 /// `body.finish(outcome)`, with a Rust panic caught: the body was moved into
 /// the call, so it drops while unwinding and reports the call as failed.
 fn finish_guarded(cx: &mut Cx, body: Box<dyn CallBody>, outcome: Outcome) {
-    let mark = glue::root_mark(cx.ctx());
+    // SAFETY: a live value of the running worker (the glue function is `unsafe` on the new base).
+    let mark = unsafe { glue::root_mark(cx.ctx()) };
     let r = catch_unwind(AssertUnwindSafe(|| body.finish(cx, outcome)));
     if r.is_err() {
-        glue::pop_roots_to(cx.ctx(), mark);
+        // SAFETY: a live value of the running worker (the glue function is `unsafe` on the new base).
+        unsafe { glue::pop_roots_to(cx.ctx(), mark) };
         let _ = cx.worker().take_exception();
     }
 }

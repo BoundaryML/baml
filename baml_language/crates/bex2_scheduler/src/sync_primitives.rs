@@ -79,6 +79,7 @@ impl SpinLock {
     }
 
     #[inline]
+    #[allow(dead_code)]
     pub(crate) fn try_lock(&self) -> Option<SpinLockGuard<'_>> {
         #[cfg(not(baml_loom))]
         {
@@ -112,6 +113,7 @@ impl Drop for SpinLockGuard<'_> {
 }
 
 #[inline]
+#[allow(dead_code)]
 pub(crate) fn spin_hint() {
     #[cfg(not(baml_loom))]
     core::hint::spin_loop();

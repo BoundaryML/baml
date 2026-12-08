@@ -6,10 +6,13 @@
 //! - **Linux**: raw `libc::epoll` (`EPOLL_CLOEXEC`, `EPOLLET | EPOLLIN | EPOLLOUT | EPOLLRDHUP`,
 //!   non-blocking `eventfd` for `wake()`, and `pidfd_open` for child processes).
 //! - **Windows**: compiling `SysPoller` adapter stub preserving cross-platform builds.
-//! - **Type-stable [`PollDescSlab`]**: 2-level lock-free directory (`4096 × 256` slots) with
-//!   `(slab_index << 32) | fdseq` kernel tokens (zero pointer-tagging UB, full 32-bit ABA
-//!   generation) and `in_flight` syscall refcounting so `libc::close(fd)` never races with
-//!   in-flight syscalls.
+//! - **Type-stable [`PollDescriptorSlab`]**: 2-level lock-free directory (`4096 × 256` slots) with
+//!   single-word `[fd_generation: 39 | CLOSED: 1 | refs: 24]` lifecycle CAS (zero TOCTOU between
+//!   generation validation, close, and `in_flight` syscall refcounting) and per-direction
+//!   multi-waiter `ScheduledIo` readiness gates.
+//! - **RAII [`OwnedPollHandle`]**: generation-checked handle used by `bex2_async_io`,
+//!   `std_process`, and [`ProcExitHandle`] so stale `Drop` or concurrent I/O calls can
+//!   never close or read another connection's recycled FD.
 //! - **Multi-staticlib singleton safety**: coordinates through `bex2_runtime`'s process-wide
 //!   `baml_rt_io_poller_get_or_init` and `baml_rt_register_net_wait_ops` C-ABI hooks so
 //!   `libstd_net.a`, `libstd_http.a`, `libstd_ws.a`, and `libstd_process.a` share **exactly one**
@@ -37,10 +40,12 @@ use std::{
 };
 
 pub use poll_desc::{
-    ArmOutcome, LIFECYCLE_CLOSED, LIFECYCLE_REF_MASK, MAX_POLL_DESC_CHUNKS, PD_CLAIMING,
-    PD_FLAG_EVENT_ERR, PD_FLAG_PROC, PD_FLAG_PROC_EXITED, PD_FLAG_READ_EOF, PD_FLAG_WRITE_EOF,
-    PD_NIL, PD_READY, PD_WAIT, POLL_DESCS_PER_CHUNK, PollDesc, PollDescSlab, PollMode, PollWaiter,
-    WAITER_TAG_WAKER, WAKE_TOKEN, pack_poll_token, unpack_poll_token,
+    ArmOutcome, BexTaskGate, CloseOutcome, LIFECYCLE_CLOSED, LIFECYCLE_REF_MASK,
+    LIFECYCLE_SEQ_MASK, LIFECYCLE_SEQ_SHIFT, MAX_POLL_DESC_CHUNKS, POLL_DESC_FLAG_EVENT_ERR,
+    POLL_DESC_FLAG_PROC, POLL_DESC_FLAG_PROC_EXITED, POLL_DESC_FLAG_READ_EOF,
+    POLL_DESC_FLAG_WRITE_EOF, POLL_DESCS_PER_CHUNK, PollDescriptor, PollDescriptorSlab, PollMode,
+    PollWaiter, WAKE_TOKEN, WakeGateDropFn, WakeGateWakeFn, pack_lifecycle, pack_poll_token,
+    unpack_lifecycle, unpack_poll_token,
 };
 #[cfg(not(baml_loom))]
 pub use sys::Interest;
@@ -56,9 +61,14 @@ use crate::{
 // ============================================================================
 
 /// Callback invoked by [`IoPollerOps::poll_nonblocking`] / [`IoPollerOps::poll_blocking`]
-/// to wake each ready `RunItem` (`BexTask`) directly on the polling `OSWorker`.
-pub type IoWakeCallbackFn =
-    unsafe extern "C" fn(sched_ctx: *mut c_void, item_raw: *mut u8, expected_gen: u32);
+/// to wake each ready `RunItem` (`BexTask`) on its owning `BexScheduler` (routing cross-scheduler
+/// wakes through `owner_gate`).
+pub type IoWakeCallbackFn = unsafe extern "C" fn(
+    sched_ctx: *mut c_void,
+    item_raw: *mut u8,
+    expected_gen: u32,
+    owner_gate: *const c_void,
+);
 
 /// Exact `#[repr(C)]` match of `bex2_scheduler::IoPollerOps`.
 #[repr(C)]
@@ -88,6 +98,9 @@ pub struct NetWaitOps {
         mode: u32,
         task: *mut c_void,
         task_gen: u32,
+        wake_gate: *const c_void,
+        gate_wake: WakeGateWakeFn,
+        gate_drop: WakeGateDropFn,
     ) -> i64,
     pub cancel_wait:
         unsafe extern "C" fn(poll_desc: *mut c_void, mode: u32, task: *mut c_void, task_gen: u32),
@@ -100,7 +113,246 @@ unsafe extern "C" {
         ops: *const IoPollerOps,
     ) -> *mut c_void;
     fn baml_rt_register_net_wait_ops(ops: *const NetWaitOps);
-    fn baml_rt_wake_bex_task(task: *mut c_void, expected_gen: u32);
+}
+
+// ============================================================================
+// RAII Generation-Checked InFlightGuard & OwnedPollHandle
+// ============================================================================
+
+/// RAII syscall guard pinning `in_flight` refcount on a [`PollDescriptor`] for a single
+/// non-blocking OS syscall (`recv`, `send`, `accept`, `read`, `write`, `getsockopt`, ...).
+///
+/// Guarantees `libc::close(fd)` and slab recycling CANNOT occur until this guard drops.
+#[cfg(not(baml_loom))]
+pub struct InFlightGuard<'a> {
+    poller: &'a BexNetPoller,
+    desc: *mut PollDescriptor,
+    fd: i64,
+}
+
+#[cfg(not(baml_loom))]
+impl InFlightGuard<'_> {
+    /// Returns the pinned OS file descriptor guaranteed live for the lifetime of this guard.
+    #[inline]
+    pub const fn raw_fd(&self) -> i64 {
+        self.fd
+    }
+
+    /// Lock-free hot-path helper: clears `READY_BIT` on `mode` while the descriptor's
+    /// generation is pinned by this `InFlightGuard`, returning the observed `readiness_gen`.
+    #[inline]
+    pub fn prepare(&self, mode: PollMode) -> u64 {
+        // SAFETY: Holding `in_flight` ref guarantees `self.desc` is alive at its exact `fd_generation`.
+        unsafe { &*self.desc }.prepare(mode)
+    }
+
+    /// Lock-free `prepare(PollMode::Read)` returning the observed read `readiness_gen`.
+    #[inline]
+    pub fn prepare_read(&self) -> u64 {
+        self.prepare(PollMode::Read)
+    }
+
+    /// Lock-free `prepare(PollMode::Write)` returning the observed write `readiness_gen`.
+    #[inline]
+    pub fn prepare_write(&self) -> u64 {
+        self.prepare(PollMode::Write)
+    }
+}
+
+#[cfg(not(baml_loom))]
+impl Drop for InFlightGuard<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        self.poller.release_ref(self.desc);
+    }
+}
+
+/// Generation-checked RAII handle owning a registered OS descriptor on [`BexNetPoller`].
+///
+/// Pairs `(poller, desc, fd_generation)` so every `try_acquire()` (`in_flight` ref), readiness poll,
+/// `clear_waker`, and `close()` / `Drop` atomically checks `fd_generation` against `PollDescriptor::lifecycle`.
+/// Stale operations after explicit `close()` fail harmlessly with `BrokenPipe` and can NEVER
+/// touch or close another connection's recycled FD or `PollDescriptor` slot!
+#[cfg(not(baml_loom))]
+pub struct OwnedPollHandle {
+    poller: &'static BexNetPoller,
+    desc: *mut PollDescriptor,
+    fd_generation: u64,
+}
+
+#[cfg(not(baml_loom))]
+// SAFETY: `desc` is a non-moving slab pointer synchronized via `lifecycle` CAS and direction mutexes.
+unsafe impl Send for OwnedPollHandle {}
+#[cfg(not(baml_loom))]
+// SAFETY: Concurrent operations validate `fd_generation` atomically in `lifecycle`.
+unsafe impl Sync for OwnedPollHandle {}
+
+#[cfg(not(baml_loom))]
+impl OwnedPollHandle {
+    /// Registers an OS file descriptor on [`BexNetPoller::global()`] with `interest`.
+    #[cfg(unix)]
+    pub fn register(fd: std::os::fd::RawFd, interest: Interest) -> io::Result<Self> {
+        BexNetPoller::global().register_fd_handle(fd, interest)
+    }
+
+    /// Returns the underlying non-moving [`PollDescriptor`] pointer.
+    #[inline]
+    pub const fn poll_desc(&self) -> *mut PollDescriptor {
+        self.desc
+    }
+
+    /// Returns this handle's 39-bit activation `fd_generation` generation.
+    #[inline]
+    pub const fn fd_generation(&self) -> u64 {
+        self.fd_generation
+    }
+
+    /// Returns `true` if this handle's descriptor has been closed (or slot recycled).
+    #[inline]
+    pub fn is_closed(&self) -> bool {
+        if self.desc.is_null() {
+            return true;
+        }
+        // SAFETY: Non-moving slab pointer.
+        unsafe { &*self.desc }.is_closed_for(self.fd_generation)
+    }
+
+    /// Returns the raw OS file descriptor (`-1` if closed or generation mismatched).
+    #[inline]
+    pub fn raw_fd(&self) -> i64 {
+        if self.is_closed() {
+            return -1;
+        }
+        // SAFETY: Non-moving slab pointer.
+        unsafe { &*self.desc }.raw_fd()
+    }
+
+    /// Atomically verifies `fd_generation` and `!CLOSED` and pins an `in_flight` syscall reference
+    /// (**0 locks**, 1 single-word 64-bit CAS!).
+    #[inline]
+    pub fn try_acquire(&self) -> io::Result<InFlightGuard<'_>> {
+        if self.desc.is_null() {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "descriptor is closed",
+            ));
+        }
+        // SAFETY: Non-moving slab pointer.
+        let desc = unsafe { &*self.desc };
+        if !desc.try_acquire_ref(self.fd_generation) {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "descriptor is closed",
+            ));
+        }
+        let fd = desc.raw_fd();
+        Ok(InFlightGuard {
+            poller: self.poller,
+            desc: self.desc,
+            fd,
+        })
+    }
+
+    /// Lock-free snapshot of the current monotonic `readiness_gen` for `mode`.
+    #[inline]
+    pub fn readiness_gen(&self, mode: PollMode) -> u64 {
+        if self.desc.is_null() {
+            return 0;
+        }
+        // SAFETY: Non-moving slab pointer.
+        unsafe { &*self.desc }.readiness_gen(mode)
+    }
+
+    /// Generation-checked multi-waiter readiness poll comparing against `observed_gen`
+    /// captured by [`InFlightGuard::prepare`] BEFORE the non-blocking syscall returned `EAGAIN`.
+    #[inline]
+    pub fn poll_ready_since(
+        &self,
+        mode: PollMode,
+        observed_gen: u64,
+        prev_waiter_id: u64,
+        cx: &mut Context<'_>,
+    ) -> (Poll<io::Result<()>>, u64) {
+        if self.desc.is_null() {
+            return (
+                Poll::Ready(Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "descriptor is closed",
+                ))),
+                0,
+            );
+        }
+        // SAFETY: Non-moving slab pointer.
+        unsafe { &*self.desc }.poll_waker_ready(
+            mode,
+            Some(self.fd_generation),
+            Some(observed_gen),
+            prev_waiter_id,
+            cx.waker(),
+            &self.poller.active_waiters,
+        )
+    }
+
+    /// Generation-checked multi-waiter edge readiness poll (for standalone `readable()`/`writable()`
+    /// or `ProcExitHandle`).
+    #[inline]
+    pub fn poll_ready(
+        &self,
+        mode: PollMode,
+        prev_waiter_id: u64,
+        cx: &mut Context<'_>,
+    ) -> (Poll<io::Result<()>>, u64) {
+        if self.desc.is_null() {
+            return (
+                Poll::Ready(Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "descriptor is closed",
+                ))),
+                0,
+            );
+        }
+        // SAFETY: Non-moving slab pointer.
+        unsafe { &*self.desc }.poll_waker_ready(
+            mode,
+            Some(self.fd_generation),
+            None,
+            prev_waiter_id,
+            cx.waker(),
+            &self.poller.active_waiters,
+        )
+    }
+
+    /// Generation-checked removal of a registered waker on future `Drop`.
+    #[inline]
+    pub fn clear_waker(&self, mode: PollMode, waiter_id: u64) -> bool {
+        if self.desc.is_null() || waiter_id == 0 {
+            return false;
+        }
+        // SAFETY: Non-moving slab pointer.
+        unsafe { &*self.desc }.clear_waker(
+            mode,
+            Some(self.fd_generation),
+            waiter_id,
+            &self.poller.active_waiters,
+        )
+    }
+
+    /// Idempotently closes this descriptor for `self.fd_generation`, waking all parked waiters
+    /// and closing the OS FD immediately once `in_flight` refs reach 0.
+    #[inline]
+    pub fn close(&self) {
+        if !self.desc.is_null() {
+            self.poller
+                .deregister_and_close_seq(self.desc, self.fd_generation);
+        }
+    }
+}
+
+#[cfg(not(baml_loom))]
+impl Drop for OwnedPollHandle {
+    fn drop(&mut self) {
+        self.close();
+    }
 }
 
 // ============================================================================
@@ -111,16 +363,16 @@ unsafe extern "C" {
 const POLL_BATCH_SIZE: usize = 128;
 
 /// Integrated edge-triggered OS I/O poller (`kqueue` / `epoll` / Windows stub) backed
-/// by a type-stable non-moving [`PollDescSlab`].
+/// by a type-stable non-moving [`PollDescriptorSlab`].
 #[cfg(not(baml_loom))]
 pub struct BexNetPoller {
     sys: SysPoller,
-    slab: PollDescSlab,
+    slab: PollDescriptorSlab,
     active_waiters: AtomicUsize,
 }
 
 #[cfg(not(baml_loom))]
-// SAFETY: `SysPoller` FDs and `PollDescSlab` are thread-safe via kernel & atomic synchronization.
+// SAFETY: `SysPoller` FDs and `PollDescriptorSlab` are thread-safe via kernel & atomic synchronization.
 unsafe impl Send for BexNetPoller {}
 #[cfg(not(baml_loom))]
 // SAFETY: Concurrent registration, close, wake, and polling are synchronized via atomics.
@@ -129,40 +381,37 @@ unsafe impl Sync for BexNetPoller {}
 /// Handle tracking a child process registered via [`BexNetPoller::register_proc_exit`].
 #[cfg(not(baml_loom))]
 pub struct ProcExitHandle {
-    poller: &'static BexNetPoller,
-    pd: *mut PollDesc,
+    handle: Option<OwnedPollHandle>,
     already_exited: bool,
 }
 
 #[cfg(not(baml_loom))]
-// SAFETY: `pd` is a non-moving slab pointer owned exclusively by this handle until `Drop`.
-unsafe impl Send for ProcExitHandle {}
-#[cfg(not(baml_loom))]
-// SAFETY: Operations on `pd` are atomic.
-unsafe impl Sync for ProcExitHandle {}
-
-#[cfg(not(baml_loom))]
 impl ProcExitHandle {
-    /// Returns the underlying [`PollDesc`] pointer (null if process had already exited).
+    /// Returns the underlying [`PollDescriptor`] pointer (null if process had already exited).
     #[inline]
-    pub fn poll_desc(&self) -> *mut PollDesc {
-        self.pd
+    pub fn poll_desc(&self) -> *mut PollDescriptor {
+        self.handle
+            .as_ref()
+            .map_or(std::ptr::null_mut(), OwnedPollHandle::poll_desc)
     }
 
     /// Polls whether the tracked process has exited, registering `cx.waker()` if still running.
     pub fn poll_exit(&self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        if self.already_exited || self.pd.is_null() {
+        if self.already_exited {
             return Poll::Ready(Ok(()));
         }
-        // SAFETY: `self.pd` is alive until `Drop`.
-        let pd = unsafe { &*self.pd };
-        if (pd.flags.load(Ordering::Acquire) & PD_FLAG_PROC_EXITED) != 0 {
+        let Some(handle) = &self.handle else {
+            return Poll::Ready(Ok(()));
+        };
+        // SAFETY: `handle` owns a live generation on `PollDescriptor` until `Drop`.
+        let desc = unsafe { &*handle.poll_desc() };
+        if (desc.flags.load(Ordering::Acquire) & POLL_DESC_FLAG_PROC_EXITED) != 0 {
             return Poll::Ready(Ok(()));
         }
-        match self.poller.poll_read_ready(self.pd, cx) {
+        match handle.poll_ready(PollMode::Read, 0, cx).0 {
             Poll::Ready(res) => Poll::Ready(res),
             Poll::Pending => {
-                if (pd.flags.load(Ordering::Acquire) & PD_FLAG_PROC_EXITED) != 0 {
+                if (desc.flags.load(Ordering::Acquire) & POLL_DESC_FLAG_PROC_EXITED) != 0 {
                     Poll::Ready(Ok(()))
                 } else {
                     Poll::Pending
@@ -179,22 +428,12 @@ impl ProcExitHandle {
 }
 
 #[cfg(not(baml_loom))]
-impl Drop for ProcExitHandle {
-    fn drop(&mut self) {
-        if !self.pd.is_null() {
-            let pd = std::mem::replace(&mut self.pd, std::ptr::null_mut());
-            self.poller.deregister_and_close(pd);
-        }
-    }
-}
-
-#[cfg(not(baml_loom))]
 impl BexNetPoller {
     /// Constructs a standalone [`BexNetPoller`] instance (primarily for isolated tests).
     pub fn new() -> io::Result<Self> {
         Ok(Self {
             sys: SysPoller::new()?,
-            slab: PollDescSlab::new(),
+            slab: PollDescriptorSlab::new(),
             active_waiters: AtomicUsize::new(0),
         })
     }
@@ -210,8 +449,6 @@ impl BexNetPoller {
                     BexNetPoller::new().expect("failed to initialize global BexNetPoller"),
                 );
                 let ptr = Box::into_raw(poller).cast::<c_void>();
-                // Register `NetWaitOps` alongside `IoPollerOps` so naked `baml_rt_net_wait`
-                // can arm `BexTask` waiters directly on `PollDesc`.
                 // SAFETY: `GLOBAL_NET_WAIT_OPS` is `'static`.
                 unsafe { baml_rt_register_net_wait_ops(&raw const GLOBAL_NET_WAIT_OPS) };
                 ptr
@@ -247,55 +484,104 @@ impl BexNetPoller {
     }
 
     /// Registers an OS file descriptor (`fd`) for persistent edge-triggered `ReadWrite`
-    /// readiness notifications, returning its non-moving [`PollDesc`] pointer.
+    /// readiness notifications, returning `(pd_ptr, fd_generation)`.
     #[cfg(unix)]
-    pub fn register_fd(&self, fd: std::os::fd::RawFd) -> io::Result<*mut PollDesc> {
-        self.register_fd_interest(fd, Interest::ReadWrite)
+    pub fn register_fd_with_seq(
+        &self,
+        fd: std::os::fd::RawFd,
+    ) -> io::Result<(*mut PollDescriptor, u64)> {
+        self.register_fd_interest_with_seq(fd, Interest::ReadWrite)
     }
 
-    /// Registers an OS file descriptor (`fd`) with explicit [`Interest`] (`ReadOnly`,
-    /// `WriteOnly`, or `ReadWrite`).
+    /// Registers an OS file descriptor (`fd`) with explicit [`Interest`], returning `(pd_ptr, fd_generation)`.
     #[cfg(unix)]
-    pub fn register_fd_interest(
+    pub fn register_fd_interest_with_seq(
         &self,
         fd: std::os::fd::RawFd,
         interest: Interest,
-    ) -> io::Result<*mut PollDesc> {
+    ) -> io::Result<(*mut PollDescriptor, u64)> {
         let pd_ptr = self.slab.allocate();
         // SAFETY: Exclusively allocated above.
-        let pd = unsafe { &*pd_ptr };
-        let token = pd.activate(i64::from(fd), false);
+        let desc = unsafe { &*pd_ptr };
+        let (token, fd_generation) = desc.activate(i64::from(fd), false);
         if let Err(err) = self.sys.register_fd(fd, token, interest) {
             // Roll back slot without closing caller's `fd`.
-            pd.mark_closed();
-            let _ = pd.decref_raw();
-            pd.reset_for_recycle(&self.active_waiters);
+            let _ = desc.mark_closed(fd_generation);
+            let _ = desc.release_ref_raw();
+            desc.reset_for_recycle(&self.active_waiters);
             self.slab.recycle(pd_ptr);
             return Err(err);
         }
-        Ok(pd_ptr)
+        Ok((pd_ptr, fd_generation))
+    }
+
+    /// Registers an OS file descriptor (`fd`) with explicit [`Interest`], returning an RAII
+    /// generation-checked [`OwnedPollHandle`].
+    #[cfg(unix)]
+    pub fn register_fd_handle(
+        &'static self,
+        fd: std::os::fd::RawFd,
+        interest: Interest,
+    ) -> io::Result<OwnedPollHandle> {
+        let (desc, fd_generation) = self.register_fd_interest_with_seq(fd, interest)?;
+        Ok(OwnedPollHandle {
+            poller: self,
+            desc,
+            fd_generation,
+        })
+    }
+
+    /// Convenience wrapper returning `*mut PollDescriptor` for isolated tests.
+    #[cfg(unix)]
+    pub fn register_fd(&self, fd: std::os::fd::RawFd) -> io::Result<*mut PollDescriptor> {
+        self.register_fd_with_seq(fd).map(|(desc, _)| desc)
     }
 
     /// Windows placeholder FD registration matching Unix signature shape.
     #[cfg(windows)]
-    pub fn register_fd(&self, fd: i64) -> io::Result<*mut PollDesc> {
-        self.register_fd_interest(fd, Interest::ReadWrite)
+    pub fn register_fd_with_seq(&self, fd: i64) -> io::Result<(*mut PollDescriptor, u64)> {
+        self.register_fd_interest_with_seq(fd, Interest::ReadWrite)
     }
 
     /// Windows placeholder FD registration with explicit [`Interest`].
     #[cfg(windows)]
-    pub fn register_fd_interest(&self, fd: i64, interest: Interest) -> io::Result<*mut PollDesc> {
+    pub fn register_fd_interest_with_seq(
+        &self,
+        fd: i64,
+        interest: Interest,
+    ) -> io::Result<(*mut PollDescriptor, u64)> {
         let pd_ptr = self.slab.allocate();
-        let pd = unsafe { &*pd_ptr };
-        let token = pd.activate(fd, false);
+        let desc = unsafe { &*pd_ptr };
+        let (token, fd_generation) = desc.activate(fd, false);
         if let Err(err) = self.sys.register_fd(fd, token, interest) {
-            pd.mark_closed();
-            let _ = pd.decref_raw();
-            pd.reset_for_recycle(&self.active_waiters);
+            let _ = desc.mark_closed(fd_generation);
+            let _ = desc.release_ref_raw();
+            desc.reset_for_recycle(&self.active_waiters);
             self.slab.recycle(pd_ptr);
             return Err(err);
         }
-        Ok(pd_ptr)
+        Ok((pd_ptr, fd_generation))
+    }
+
+    /// Windows placeholder FD registration returning [`OwnedPollHandle`].
+    #[cfg(windows)]
+    pub fn register_fd_handle(
+        &'static self,
+        fd: i64,
+        interest: Interest,
+    ) -> io::Result<OwnedPollHandle> {
+        let (desc, fd_generation) = self.register_fd_interest_with_seq(fd, interest)?;
+        Ok(OwnedPollHandle {
+            poller: self,
+            desc,
+            fd_generation,
+        })
+    }
+
+    /// Windows placeholder FD registration returning `*mut PollDescriptor`.
+    #[cfg(windows)]
+    pub fn register_fd(&self, fd: i64) -> io::Result<*mut PollDescriptor> {
+        self.register_fd_with_seq(fd).map(|(desc, _)| desc)
     }
 
     /// Registers a child process `pid` for exit readiness (`EVFILT_PROC` `NOTE_EXIT` on
@@ -303,123 +589,129 @@ impl BexNetPoller {
     pub fn register_proc_exit(&'static self, pid: u32) -> io::Result<ProcExitHandle> {
         let pd_ptr = self.slab.allocate();
         // SAFETY: Exclusively allocated above.
-        let pd = unsafe { &*pd_ptr };
-        let token = pd.activate(i64::from(pid), true);
+        let desc = unsafe { &*pd_ptr };
+        let (token, fd_generation) = desc.activate(i64::from(pid), true);
         match self.sys.register_proc_exit(pid, token) {
             Ok(ProcRegOutcome::Registered) => Ok(ProcExitHandle {
-                poller: self,
-                pd: pd_ptr,
+                handle: Some(OwnedPollHandle {
+                    poller: self,
+                    desc: pd_ptr,
+                    fd_generation,
+                }),
                 already_exited: false,
             }),
             Ok(ProcRegOutcome::AlreadyExited) => {
-                pd.mark_closed();
-                let _ = pd.decref_raw();
-                pd.reset_for_recycle(&self.active_waiters);
+                let _ = desc.mark_closed(fd_generation);
+                let _ = desc.release_ref_raw();
+                desc.reset_for_recycle(&self.active_waiters);
                 self.slab.recycle(pd_ptr);
                 Ok(ProcExitHandle {
-                    poller: self,
-                    pd: std::ptr::null_mut(),
+                    handle: None,
                     already_exited: true,
                 })
             }
             Ok(ProcRegOutcome::PidFd(pidfd)) => {
-                // Store the actual closeable `pidfd` while keeping `PD_FLAG_PROC` set so
-                // readable readiness sets `PD_FLAG_PROC_EXITED`, and `finalize_closed_desc`
-                // closes `pidfd` cleanly on Linux.
-                pd.fd.store(pidfd, Ordering::Release);
+                desc.fd.store(pidfd, Ordering::Release);
                 Ok(ProcExitHandle {
-                    poller: self,
-                    pd: pd_ptr,
+                    handle: Some(OwnedPollHandle {
+                        poller: self,
+                        desc: pd_ptr,
+                        fd_generation,
+                    }),
                     already_exited: false,
                 })
             }
             Err(err) => {
-                pd.mark_closed();
-                let _ = pd.decref_raw();
-                pd.reset_for_recycle(&self.active_waiters);
+                let _ = desc.mark_closed(fd_generation);
+                let _ = desc.release_ref_raw();
+                desc.reset_for_recycle(&self.active_waiters);
                 self.slab.recycle(pd_ptr);
                 Err(err)
             }
         }
     }
 
-    /// Idempotently closes a registered [`PollDesc`]:
-    /// 1. Marks `LIFECYCLE_CLOSED` (`SeqCst`).
-    /// 2. Immediately wakes any parked `read_waiter` and `write_waiter`.
-    /// 3. Releases the owner's base reference via [`Self::decref`]; actual kernel
-    ///    deregistration, `libc::close(fd)`, `fdseq` bump, and slab recycle fire only
-    ///    once all `in_flight` syscalls finish (`in_flight == 0`).
-    pub fn deregister_and_close(&self, pd_ptr: *mut PollDesc) {
+    /// Generation-checked idempotent close for `(pd_ptr, expected_seq)`:
+    /// 1. Single-word `SeqCst` CAS verifies `fd_generation == expected_seq` and sets `LIFECYCLE_CLOSED`.
+    /// 2. Wakes **all** parked read and write waiters on `pd_ptr`.
+    /// 3. Releases the owner's base reference via [`Self::release_ref`]; actual kernel
+    ///    deregistration, `libc::close(fd)`, `fd_generation` bump, and slab recycle fire immediately
+    ///    once all `in_flight` syscalls finish (`refs == 0`).
+    pub fn deregister_and_close_seq(&self, pd_ptr: *mut PollDescriptor, expected_seq: u64) {
         if pd_ptr.is_null() {
             return;
         }
         // SAFETY: `pd_ptr` is a non-moving slab pointer.
-        let pd = unsafe { &*pd_ptr };
-        if !pd.mark_closed() {
-            // Already closed by another thread.
+        let desc = unsafe { &*pd_ptr };
+        if desc.mark_closed(expected_seq) != CloseOutcome::MarkedClosed {
             return;
         }
-        // Wake any parked readers/writers so they observe `CLOSED` and drop their `in_flight` refs.
-        let (r_waiter, w_waiter) = pd.drain_on_close(&self.active_waiters);
-        wake_waiter_direct(r_waiter);
-        wake_waiter_direct(w_waiter);
-
-        // Drop the owner's base reference (may immediately finalize if no syscalls are in flight).
-        self.decref(pd_ptr);
+        let waiters = desc.drain_on_close(&self.active_waiters);
+        for waiter in waiters {
+            wake_waiter_direct(waiter);
+        }
+        self.release_ref(pd_ptr);
     }
 
-    /// Increments the `in_flight` syscall reference count on `pd_ptr` unless closed.
+    /// Convenience close using `desc`'s current `fd_generation` (for isolated tests owning raw `*mut PollDescriptor`).
+    pub fn deregister_and_close(&self, pd_ptr: *mut PollDescriptor) {
+        if pd_ptr.is_null() {
+            return;
+        }
+        // SAFETY: Non-moving slab pointer.
+        let seq = unsafe { &*pd_ptr }.fd_generation();
+        self.deregister_and_close_seq(pd_ptr, seq);
+    }
+
+    /// Generation-checked `in_flight` increment on `(pd_ptr, expected_seq)`.
     #[inline]
-    pub fn try_incref(pd_ptr: *mut PollDesc) -> bool {
+    pub fn try_acquire_ref(pd_ptr: *mut PollDescriptor, expected_seq: u64) -> bool {
         if pd_ptr.is_null() {
             return false;
         }
         // SAFETY: `pd_ptr` is a non-moving slab pointer.
-        unsafe { &*pd_ptr }.try_incref()
+        unsafe { &*pd_ptr }.try_acquire_ref(expected_seq)
     }
 
     /// Decrements the `in_flight` reference count on `pd_ptr`, executing final kernel
-    /// deregistration, `libc::close(fd)`, and slab recycle if refcount hit `0` while closed.
+    /// deregistration, `libc::close(fd)`, `fd_generation` bump, and slab recycle if refcount hit `0` while closed.
     #[inline]
-    pub fn decref(&self, pd_ptr: *mut PollDesc) {
+    pub fn release_ref(&self, pd_ptr: *mut PollDescriptor) {
         if pd_ptr.is_null() {
             return;
         }
         // SAFETY: `pd_ptr` is a non-moving slab pointer.
-        let pd = unsafe { &*pd_ptr };
-        if pd.decref_raw() {
+        let desc = unsafe { &*pd_ptr };
+        if desc.release_ref_raw() {
             self.finalize_closed_desc(pd_ptr);
         }
     }
 
-    fn finalize_closed_desc(&self, pd_ptr: *mut PollDesc) {
-        // SAFETY: `in_flight == 0` and `CLOSED == 1`, so we have exclusive teardown ownership.
-        let pd = unsafe { &*pd_ptr };
-        let fd = pd.raw_fd();
-        let is_proc = pd.is_proc();
+    fn finalize_closed_desc(&self, pd_ptr: *mut PollDescriptor) {
+        // SAFETY: `refs == 0` and `CLOSED == 1`, so we have exclusive teardown ownership.
+        let desc = unsafe { &*pd_ptr };
+        let fd = desc.raw_fd();
+        let is_proc = desc.is_proc();
 
         if fd >= 0 {
             if is_proc {
                 #[cfg(target_os = "linux")]
                 {
-                    #[allow(clippy::cast_possible_truncation)]
                     let raw_fd = fd as std::os::fd::RawFd;
                     self.sys.deregister_fd(raw_fd);
-                    // SAFETY: Exclusive ownership of Linux `pidfd` after `in_flight == 0`.
+                    // SAFETY: Exclusive ownership of Linux `pidfd` after `refs == 0`.
                     unsafe { libc::close(raw_fd) };
                 }
                 #[cfg(not(target_os = "linux"))]
                 {
-                    #[allow(clippy::cast_possible_truncation)]
                     self.sys.deregister_proc(fd as u32);
                 }
             } else {
                 #[cfg(unix)]
                 {
-                    #[allow(clippy::cast_possible_truncation)]
                     let raw_fd = fd as std::os::fd::RawFd;
                     self.sys.deregister_fd(raw_fd);
-                    // SAFETY: Exclusive ownership of `raw_fd` after `in_flight == 0`.
+                    // SAFETY: Exclusive ownership of `raw_fd` after `refs == 0`.
                     unsafe { libc::close(raw_fd) };
                 }
                 #[cfg(windows)]
@@ -429,100 +721,85 @@ impl BexNetPoller {
             }
         }
 
-        // Drain any last-instant racing waiter and bump `fdseq` BEFORE returning to slab!
-        let (r_waiter, w_waiter) = pd.drain_on_close(&self.active_waiters);
-        wake_waiter_direct(r_waiter);
-        wake_waiter_direct(w_waiter);
-        pd.reset_for_recycle(&self.active_waiters);
+        // Drain any last-instant racing waiters and bump `fd_generation` BEFORE returning to slab!
+        let waiters = desc.drain_on_close(&self.active_waiters);
+        for waiter in waiters {
+            wake_waiter_direct(waiter);
+        }
+        desc.reset_for_recycle(&self.active_waiters);
         self.slab.recycle(pd_ptr);
     }
 
-    /// Clears any stale `PD_READY` read token before an optimistic non-blocking read syscall.
+    /// Lock-free hot-path helper clearing `READY_BIT` on `Read` and returning `readiness_gen`.
     #[inline]
-    pub fn prepare_read(pd_ptr: *mut PollDesc) {
-        if !pd_ptr.is_null() {
-            // SAFETY: Non-moving slab pointer.
-            unsafe { &*pd_ptr }.prepare(PollMode::Read);
+    pub fn prepare_read(pd_ptr: *mut PollDescriptor) -> u64 {
+        if pd_ptr.is_null() {
+            return 0;
         }
+        // SAFETY: Non-moving slab pointer.
+        unsafe { &*pd_ptr }.prepare(PollMode::Read)
     }
 
-    /// Clears any stale `PD_READY` write token before an optimistic non-blocking write syscall.
+    /// Lock-free hot-path helper clearing `READY_BIT` on `Write` and returning `readiness_gen`.
     #[inline]
-    pub fn prepare_write(pd_ptr: *mut PollDesc) {
-        if !pd_ptr.is_null() {
-            // SAFETY: Non-moving slab pointer.
-            unsafe { &*pd_ptr }.prepare(PollMode::Write);
+    pub fn prepare_write(pd_ptr: *mut PollDescriptor) -> u64 {
+        if pd_ptr.is_null() {
+            return 0;
         }
+        // SAFETY: Non-moving slab pointer.
+        unsafe { &*pd_ptr }.prepare(PollMode::Write)
     }
 
-    /// Polls read readiness on `pd_ptr`, registering `cx.waker()` if not yet ready.
+    /// Polls read readiness on a raw `pd_ptr`, registering `cx.waker()` if not yet ready.
     #[inline]
     pub fn poll_read_ready(
         &self,
-        pd_ptr: *mut PollDesc,
+        pd_ptr: *mut PollDescriptor,
         cx: &mut Context<'_>,
     ) -> Poll<io::Result<()>> {
-        self.poll_read_ready_tracked(pd_ptr, cx).0
+        if pd_ptr.is_null() {
+            return Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "null PollDescriptor",
+            )));
+        }
+        // SAFETY: Non-moving slab pointer.
+        unsafe { &*pd_ptr }
+            .poll_waker_ready(
+                PollMode::Read,
+                None,
+                None,
+                0,
+                cx.waker(),
+                &self.active_waiters,
+            )
+            .0
     }
 
-    /// Polls write readiness on `pd_ptr`, registering `cx.waker()` if not yet ready.
+    /// Polls write readiness on a raw `pd_ptr`, registering `cx.waker()` if not yet ready.
     #[inline]
     pub fn poll_write_ready(
         &self,
-        pd_ptr: *mut PollDesc,
+        pd_ptr: *mut PollDescriptor,
         cx: &mut Context<'_>,
     ) -> Poll<io::Result<()>> {
-        self.poll_write_ready_tracked(pd_ptr, cx).0
-    }
-
-    /// Polls read readiness and returns the registered tagged waker token for drop cancellation.
-    #[inline]
-    pub fn poll_read_ready_tracked(
-        &self,
-        pd_ptr: *mut PollDesc,
-        cx: &mut Context<'_>,
-    ) -> (Poll<io::Result<()>>, u64) {
         if pd_ptr.is_null() {
-            return (
-                Poll::Ready(Err(io::Error::new(
-                    io::ErrorKind::BrokenPipe,
-                    "null PollDesc",
-                ))),
+            return Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "null PollDescriptor",
+            )));
+        }
+        // SAFETY: Non-moving slab pointer.
+        unsafe { &*pd_ptr }
+            .poll_waker_ready(
+                PollMode::Write,
+                None,
+                None,
                 0,
-            );
-        }
-        // SAFETY: Non-moving slab pointer.
-        unsafe { &*pd_ptr }.poll_waker_ready(PollMode::Read, cx.waker(), &self.active_waiters)
-    }
-
-    /// Polls write readiness and returns the registered tagged waker token for drop cancellation.
-    #[inline]
-    pub fn poll_write_ready_tracked(
-        &self,
-        pd_ptr: *mut PollDesc,
-        cx: &mut Context<'_>,
-    ) -> (Poll<io::Result<()>>, u64) {
-        if pd_ptr.is_null() {
-            return (
-                Poll::Ready(Err(io::Error::new(
-                    io::ErrorKind::BrokenPipe,
-                    "null PollDesc",
-                ))),
-                0,
-            );
-        }
-        // SAFETY: Non-moving slab pointer.
-        unsafe { &*pd_ptr }.poll_waker_ready(PollMode::Write, cx.waker(), &self.active_waiters)
-    }
-
-    /// Cancels a tracked `Waker` token on `pd_ptr` (called on `Drop` of cancelled readiness futures).
-    #[inline]
-    pub fn clear_waker(&self, pd_ptr: *mut PollDesc, mode: PollMode, tagged: u64) -> bool {
-        if pd_ptr.is_null() {
-            return false;
-        }
-        // SAFETY: Non-moving slab pointer.
-        unsafe { &*pd_ptr }.clear_waker(mode, tagged, &self.active_waiters)
+                cx.waker(),
+                &self.active_waiters,
+            )
+            .0
     }
 
     /// Arms a `BexTask` waiter on `pd_ptr` for naked `baml_rt_net_wait`:
@@ -530,16 +807,24 @@ impl BexNetPoller {
     #[inline]
     pub fn wait_net_bex_task_try_arm(
         &self,
-        pd_ptr: *mut PollDesc,
+        pd_ptr: *mut PollDescriptor,
         mode: PollMode,
         task: *mut c_void,
         task_gen: u32,
+        gate: BexTaskGate,
     ) -> i64 {
         if pd_ptr.is_null() {
             return -1;
         }
         // SAFETY: Non-moving slab pointer.
-        match unsafe { &*pd_ptr }.try_arm_bex_task(mode, task, task_gen, &self.active_waiters) {
+        match unsafe { &*pd_ptr }.try_arm_bex_task(
+            mode,
+            None,
+            task,
+            task_gen,
+            gate,
+            &self.active_waiters,
+        ) {
             ArmOutcome::Armed => 0,
             ArmOutcome::AlreadyReady => 1,
             ArmOutcome::Closed => -1,
@@ -550,13 +835,19 @@ impl BexNetPoller {
     #[inline]
     pub fn wait_net_bex_task_cancel(
         &self,
-        pd_ptr: *mut PollDesc,
+        pd_ptr: *mut PollDescriptor,
         mode: PollMode,
         task: *mut c_void,
+        task_gen: u32,
     ) {
         if !pd_ptr.is_null() {
             // SAFETY: Non-moving slab pointer.
-            let _ = unsafe { &*pd_ptr }.cancel_bex_task(mode, task, &self.active_waiters);
+            let _ = unsafe { &*pd_ptr }.cancel_bex_task(
+                mode,
+                task,
+                Some(task_gen),
+                &self.active_waiters,
+            );
         }
     }
 
@@ -572,7 +863,7 @@ impl BexNetPoller {
         self.active_waiters.load(Ordering::Acquire) > 0
     }
 
-    /// Returns the number of currently live (un-recycled) [`PollDesc`] descriptors.
+    /// Returns the number of currently live (un-recycled) [`PollDescriptor`] descriptors.
     #[inline]
     pub fn live_descriptors(&self) -> usize {
         self.slab.live_count()
@@ -615,58 +906,51 @@ impl BexNetPoller {
                 continue;
             }
             // SAFETY: Non-moving slab pointer.
-            let pd = unsafe { &*pd_ptr };
+            let desc = unsafe { &*pd_ptr };
 
-            // Step 1: Fast `fdseq` ABA filter before taking an `in_flight` ref.
-            if pd.fdseq() != event_seq {
-                continue;
-            }
-            // Step 2: Pin `in_flight` ref so `pd` cannot be closed/recycled while we notify.
-            if !pd.try_incref() {
-                continue;
-            }
-            // Step 3: Re-verify `fdseq` after pinning (mathematically eliminates recycle race!).
-            if pd.fdseq() != event_seq {
-                self.decref(pd_ptr);
+            // Single-word CAS validates `fd_generation == event_seq && !CLOSED` AND pins `in_flight`!
+            if !desc.try_acquire_ref(event_seq) {
                 continue;
             }
 
             // Record advisory error/EOF/proc-exit flags BEFORE notifying waiters.
             let mut flag_bits = 0u32;
             if ev.error {
-                flag_bits |= PD_FLAG_EVENT_ERR;
+                flag_bits |= POLL_DESC_FLAG_EVENT_ERR;
             }
             if ev.read_eof {
-                flag_bits |= PD_FLAG_READ_EOF;
+                flag_bits |= POLL_DESC_FLAG_READ_EOF;
             }
             if ev.write_eof {
-                flag_bits |= PD_FLAG_WRITE_EOF;
+                flag_bits |= POLL_DESC_FLAG_WRITE_EOF;
             }
-            if ev.readable && pd.is_proc() {
-                flag_bits |= PD_FLAG_PROC_EXITED;
+            if ev.readable && desc.is_proc() {
+                flag_bits |= POLL_DESC_FLAG_PROC_EXITED;
             }
             if flag_bits != 0 {
-                pd.flags.fetch_or(flag_bits, Ordering::Release);
+                desc.flags.fetch_or(flag_bits, Ordering::Release);
             }
 
-            let read_waiter = if ev.readable {
-                pd.notify(PollMode::Read, &self.active_waiters)
+            let read_waiters = if ev.readable {
+                desc.notify(PollMode::Read, &self.active_waiters)
             } else {
-                None
+                Vec::new()
             };
-            let write_waiter = if ev.writable {
-                pd.notify(PollMode::Write, &self.active_waiters)
+            let write_waiters = if ev.writable {
+                desc.notify(PollMode::Write, &self.active_waiters)
             } else {
-                None
+                Vec::new()
             };
 
             // Release `in_flight` ref BEFORE invoking user/scheduler wake callbacks!
-            self.decref(pd_ptr);
+            self.release_ref(pd_ptr);
 
-            if dispatch_waiter(read_waiter, wake_cb) {
+            for waiter in read_waiters {
+                dispatch_waiter(waiter, wake_cb);
                 woken += 1;
             }
-            if dispatch_waiter(write_waiter, wake_cb) {
+            for waiter in write_waiters {
+                dispatch_waiter(waiter, wake_cb);
                 woken += 1;
             }
         }
@@ -675,49 +959,37 @@ impl BexNetPoller {
 }
 
 #[cfg(not(baml_loom))]
-fn dispatch_waiter(
-    waiter: Option<PollWaiter>,
-    wake_cb: Option<(IoWakeCallbackFn, *mut c_void)>,
-) -> bool {
+fn dispatch_waiter(waiter: PollWaiter, wake_cb: Option<(IoWakeCallbackFn, *mut c_void)>) {
     match waiter {
-        None => false,
-        Some(PollWaiter::Waker(waker)) => {
+        PollWaiter::Waker(waker) => {
             waker.wake();
-            true
         }
-        Some(PollWaiter::BexTask { task, expected_gen }) => {
+        PollWaiter::BexTask {
+            task,
+            expected_gen,
+            gate,
+        } => {
             if let Some((cb, sched_ctx)) = wake_cb {
-                // SAFETY: Invoking scheduler's `io_poller_wake_callback` on polling `OSWorker`.
-                unsafe { cb(sched_ctx, task.cast::<u8>(), expected_gen) };
+                // SAFETY: `gate` stays alive for the duration of `cb` and drops immediately after.
+                unsafe { cb(sched_ctx, task.cast::<u8>(), expected_gen, gate.raw_ptr()) };
             } else {
-                wake_bex_task_fallback(task, expected_gen);
+                gate.wake_direct(task, expected_gen);
             }
-            true
         }
     }
 }
 
 #[cfg(not(baml_loom))]
-fn wake_waiter_direct(waiter: Option<PollWaiter>) {
+fn wake_waiter_direct(waiter: PollWaiter) {
     match waiter {
-        None => {}
-        Some(PollWaiter::Waker(waker)) => waker.wake(),
-        Some(PollWaiter::BexTask { task, expected_gen }) => {
-            wake_bex_task_fallback(task, expected_gen);
+        PollWaiter::Waker(waker) => waker.wake(),
+        PollWaiter::BexTask {
+            task,
+            expected_gen,
+            gate,
+        } => {
+            gate.wake_direct(task, expected_gen);
         }
-    }
-}
-
-#[cfg(not(baml_loom))]
-fn wake_bex_task_fallback(task: *mut c_void, expected_gen: u32) {
-    #[cfg(not(feature = "standalone"))]
-    {
-        // SAFETY: `task` is a non-moving `BexTask` slab pointer registered by `bex2_scheduler`.
-        unsafe { baml_rt_wake_bex_task(task, expected_gen) };
-    }
-    #[cfg(feature = "standalone")]
-    {
-        let _ = (task, expected_gen);
     }
 }
 
@@ -777,13 +1049,18 @@ unsafe extern "C" fn c_net_wait_try_arm(
     mode: u32,
     task: *mut c_void,
     task_gen: u32,
+    wake_gate: *const c_void,
+    gate_wake: WakeGateWakeFn,
+    gate_drop: WakeGateDropFn,
 ) -> i64 {
     let poller = BexNetPoller::global();
+    let gate = BexTaskGate::from_raw(wake_gate, Some(gate_wake), Some(gate_drop));
     poller.wait_net_bex_task_try_arm(
-        poll_desc.cast::<PollDesc>(),
+        poll_desc.cast::<PollDescriptor>(),
         PollMode::from_u32(mode),
         task,
         task_gen,
+        gate,
     )
 }
 
@@ -792,10 +1069,15 @@ unsafe extern "C" fn c_net_wait_cancel(
     poll_desc: *mut c_void,
     mode: u32,
     task: *mut c_void,
-    _task_gen: u32,
+    task_gen: u32,
 ) {
     let poller = BexNetPoller::global();
-    poller.wait_net_bex_task_cancel(poll_desc.cast::<PollDesc>(), PollMode::from_u32(mode), task);
+    poller.wait_net_bex_task_cancel(
+        poll_desc.cast::<PollDescriptor>(),
+        PollMode::from_u32(mode),
+        task,
+        task_gen,
+    );
 }
 
 #[cfg(not(baml_loom))]

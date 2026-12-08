@@ -277,7 +277,7 @@ fn throw_invalid_argument_error(
         let fields = [w.get_root(r_arg), w.get_root(r_exp), w.get_root(r_got)];
         let inst = alloc_instance_with_fields(w, err_cls, &[], &fields);
         w.pop_roots_to(mark);
-        w.set_exception(inst);
+        w.raise_exception(inst);
     } else {
         w.pop_roots_to(mark);
         throw_user_panic(
@@ -350,16 +350,14 @@ pub unsafe extern "C" fn reflect_signature(
         alloc_type_val(w, RealizedTy::Class(head, Box::new([])))
     };
     let r_arg_ty = w.push_root(arg_ty_val);
-    let args_arr = w.alloc_array_val(
-        info.params.len(),
-        super::type_val_to_ptr(w.get_root(r_arg_ty)),
-    );
+    let arg_ty =
+        super::type_val_to_ptr(w.get_root(r_arg_ty)).unwrap_or_else(|| w.sentinels().unknown_type);
+    let args_arr = w.alloc_array_val(info.params.len(), arg_ty);
     let r_args = w.push_root(args_arr);
-    let opts_map = w.alloc_map_val(
-        info.params.len(),
-        Some(w.sentinels().string_type),
-        super::type_val_to_ptr(w.get_root(r_arg_ty)),
-    );
+    let str_ty = w.sentinels().string_type;
+    let arg_ty =
+        super::type_val_to_ptr(w.get_root(r_arg_ty)).unwrap_or_else(|| w.sentinels().unknown_type);
+    let opts_map = w.alloc_map_val(info.params.len(), str_ty, arg_ty);
     let r_opts = w.push_root(opts_map);
 
     let mut pos_idx = 0usize;
@@ -478,15 +476,32 @@ pub unsafe extern "C" fn baml_rt_call_any_prepare(
         }
     };
 
-    let Some(provided) = read_string_map_entries(args_val) else {
+    let mark = w.root_mark();
+    let r_prefix = info.prefix_arg.map(|v| w.push_root(v));
+    let r_bound_tas: Vec<usize> = info
+        .bound_type_args
+        .iter()
+        .map(|&tptr| {
+            let tv = unsafe { Value::object(bex2_abi::TAG_OBJ_TYPE, tptr.cast::<Object>()) };
+            w.push_root(tv)
+        })
+        .collect();
+    let Some(provided) = read_string_map_entries(w, args_val) else {
+        w.pop_roots_to(mark);
         throw_user_panic(
             w,
             "reflect.call_any expects a map<string, unknown> argument",
         );
         return std::ptr::null();
     };
-
-    let mark = w.root_mark();
+    let mut info = info;
+    if let Some(rp) = r_prefix {
+        info.prefix_arg = Some(w.get_root(rp));
+    }
+    for (slot, &rt) in info.bound_type_args.iter_mut().zip(&r_bound_tas) {
+        let raw = bex2_abi::value_as_raw_ptr(w.get_root(rt));
+        *slot = unsafe { ThinPtr::<TypeObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
+    }
     let mut final_args: Vec<Value> = Vec::with_capacity(info.params.len() + 1);
     if let Some(prefix) = info.prefix_arg {
         final_args.push(prefix);
@@ -574,7 +589,8 @@ pub unsafe extern "C" fn baml_rt_call_any_prepare(
         ta_roots.push(w.push_root(tv));
     }
 
-    let args_arr = w.alloc_array_val(final_args.len(), Some(w.sentinels().unknown_type));
+    let unk_ty = w.sentinels().unknown_type;
+    let args_arr = w.alloc_array_val(final_args.len(), unk_ty);
     let r_args_arr = w.push_root(args_arr);
     for r_opt in arg_roots {
         let v = r_opt.map_or(Value::OMITTED, |r| w.get_root(r));
@@ -584,7 +600,8 @@ pub unsafe extern "C" fn baml_rt_call_any_prepare(
     let ta_arr = if ta_roots.is_empty() {
         Value::NULL
     } else {
-        let a = w.alloc_array_val(ta_roots.len(), Some(w.sentinels().type_type));
+        let ty_ty = w.sentinels().type_type;
+        let a = w.alloc_array_val(ta_roots.len(), ty_ty);
         let r_ta_arr = w.push_root(a);
         for r in ta_roots {
             let tv = w.get_root(r);

@@ -17,7 +17,7 @@ use bex2_heap_types::{
     ArrayObject, ArrayStorageObject, BigIntObject, BoundMethodObject, BytesObject, CellObject,
     ClassObject, ClosureCapture, ClosureObject, EnumVariantObject, FutureObject, HostClosureObject,
     InstanceObject, MapEntriesObject, MapIndexObject, MapObject, MapRecord, ObjectHeader,
-    RawFunctionObject, RealizedFunctionObject, RustInstanceObject, SmolStringObject, StringObject,
+    RawFunctionObject, RealizedFunctionObject, RustInstanceObject, SmallStringObject, StringObject,
     StringSliceObject, TombstoneObject, TupleObject, TupleSlot, Value,
 };
 
@@ -111,17 +111,17 @@ const _: () = assert!(ENUM_VARIANT_OWNER_OFFSET == 16);
 const _: () = assert!(ENUM_VARIANT_NAME_OFFSET == 24);
 
 // ============================================================================
-// String Layouts (SmolString, String, StringSlice)
+// String Layouts (SmallString, String, StringSlice)
 // ============================================================================
 
-pub const SMOL_STRING_HEADER_OFFSET: usize = 0;
-pub const SMOL_STRING_LEN_OFFSET: usize = offset_of!(SmolStringObject, len);
-pub const SMOL_STRING_TEXT_OFFSET: usize = offset_of!(SmolStringObject, text);
-pub const SMOL_STRING_SIZE: usize = size_of::<SmolStringObject>();
+pub const SMALL_STRING_HEADER_OFFSET: usize = 0;
+pub const SMALL_STRING_LEN_OFFSET: usize = offset_of!(SmallStringObject, len);
+pub const SMALL_STRING_TEXT_OFFSET: usize = offset_of!(SmallStringObject, text);
+pub const SMALL_STRING_SIZE: usize = size_of::<SmallStringObject>();
 
-const _: () = assert!(SMOL_STRING_LEN_OFFSET == 2);
-const _: () = assert!(SMOL_STRING_TEXT_OFFSET == 3);
-const _: () = assert!(SMOL_STRING_SIZE == 32);
+const _: () = assert!(SMALL_STRING_LEN_OFFSET == 2);
+const _: () = assert!(SMALL_STRING_TEXT_OFFSET == 3);
+const _: () = assert!(SMALL_STRING_SIZE == 32);
 
 pub const STRING_HASH_OFFSET: usize = offset_of!(StringObject, hash);
 pub const STRING_BYTE_LEN_OFFSET: usize = offset_of!(StringObject, byte_len);
@@ -215,7 +215,7 @@ const _: () = assert!(MAP_INDEX_SLOTS_OFFSET == 16);
 // ============================================================================
 
 pub const BYTES_LEN_OFFSET: usize = offset_of!(BytesObject, len);
-pub const BYTES_TEXT_OFFSET: usize = offset_of!(BytesObject, text);
+pub const BYTES_TEXT_OFFSET: usize = BytesObject::TEXT_OFFSET;
 pub const BYTES_SIZE: usize = size_of::<BytesObject>();
 
 const _: () = assert!(BYTES_LEN_OFFSET == 8);

@@ -4,10 +4,11 @@
 use std::ptr::NonNull;
 
 use bex2_abi::{
-    OSWorker, OSWorkerHeader, smol_string_as_str, value_as_raw_ptr, value_from_parts, value_layout,
+    OSWorker, OSWorkerHeader, RtPanic, small_string_as_str, value_as_raw_ptr, value_from_parts,
+    value_layout,
 };
 use bex2_heap_types::{
-    CalleeLayout, ClassObject, EntryPoint, ObjectLayout, RawFunctionObject, SmolStringObject,
+    CalleeLayout, ClassObject, EntryPoint, ObjectLayout, RawFunctionObject, SmallStringObject,
     StringObject, StringSliceObject, ThinPtr, TypeObject, Value,
 };
 
@@ -46,7 +47,7 @@ pub unsafe extern "C" fn baml_rt_alloc_instance(
     }
 }
 
-/// Allocates a string (`SmolStringObject` if `<= 29` bytes, `StringObject` backed
+/// Allocates a string (`SmallStringObject` if `<= 29` bytes, `StringObject` backed
 /// by `SharedStr` otherwise) from a UTF-8 `(ptr, len)` byte slice.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_alloc_string(
@@ -69,7 +70,7 @@ pub unsafe extern "C" fn baml_rt_alloc_string(
 
 /// Allocates a substring slice referencing `parent` by UTF-8 byte `[byte_offset .. byte_offset + byte_len)`.
 ///
-/// Produces a `SmolStringObject` when the slice fits in `<= 29` bytes, or a
+/// Produces a `SmallStringObject` when the slice fits in `<= 29` bytes, or a
 /// `StringSliceObject` sharing the underlying `SharedStr` otherwise.
 pub unsafe fn alloc_string_slice(
     w: &mut OSWorker,
@@ -81,12 +82,12 @@ pub unsafe fn alloc_string_slice(
         w.alloc_string_val("")
     } else {
         match unsafe { value_layout(parent) } {
-            Some(ObjectLayout::SmolString) => {
-                let p = value_as_raw_ptr(parent).cast::<SmolStringObject>();
-                let s = unsafe { smol_string_as_str(&*p) };
+            Some(ObjectLayout::SmallString) => {
+                let p = value_as_raw_ptr(parent).cast::<SmallStringObject>();
+                let s = unsafe { small_string_as_str(&*p) };
                 let start = byte_offset.min(s.len());
                 let end = start.saturating_add(byte_len).min(s.len());
-                let mut buf = [0u8; SmolStringObject::MAX_LEN];
+                let mut buf = [0u8; SmallStringObject::MAX_LEN];
                 let slice_bytes = &s.as_bytes()[start..end];
                 buf[..slice_bytes.len()].copy_from_slice(slice_bytes);
                 let sub = std::str::from_utf8(&buf[..slice_bytes.len()]).unwrap_or("");
@@ -99,7 +100,7 @@ pub unsafe fn alloc_string_slice(
                     let start = byte_offset.min(total);
                     let end = start.saturating_add(byte_len).min(total);
                     let actual_len = end - start;
-                    if actual_len <= SmolStringObject::MAX_LEN {
+                    if actual_len <= SmallStringObject::MAX_LEN {
                         w.alloc_string_val(&shared[start..end])
                     } else if let (Ok(off_u32), Ok(len_u32)) =
                         (u32::try_from(start), u32::try_from(actual_len))
@@ -124,7 +125,7 @@ pub unsafe fn alloc_string_slice(
                     let abs_start = base_off.saturating_add(rel_start).min(shared.byte_len());
                     let abs_end = base_off.saturating_add(rel_end).min(shared.byte_len());
                     let actual_len = abs_end - abs_start;
-                    if actual_len <= SmolStringObject::MAX_LEN {
+                    if actual_len <= SmallStringObject::MAX_LEN {
                         w.alloc_string_val(&shared[abs_start..abs_end])
                     } else if let (Ok(off_u32), Ok(len_u32)) =
                         (u32::try_from(abs_start), u32::try_from(actual_len))
@@ -152,7 +153,9 @@ pub unsafe extern "C" fn baml_rt_alloc_array(
     elem_ty: Option<ThinPtr<TypeObject>>,
     out: *mut Value,
 ) {
-    let val = unsafe { (*worker).alloc_array_val(cap, elem_ty) };
+    let w = unsafe { &mut *worker };
+    let ty = elem_ty.unwrap_or_else(|| w.sentinels().unknown_type);
+    let val = w.alloc_array_val(cap, ty);
     if !out.is_null() {
         unsafe { *out = val };
     }
@@ -167,7 +170,10 @@ pub unsafe extern "C" fn baml_rt_alloc_map(
     val_ty: Option<ThinPtr<TypeObject>>,
     out: *mut Value,
 ) {
-    let val = unsafe { (*worker).alloc_map_val(cap, key_ty, val_ty) };
+    let w = unsafe { &mut *worker };
+    let kty = key_ty.unwrap_or_else(|| w.sentinels().unknown_type);
+    let vty = val_ty.unwrap_or_else(|| w.sentinels().unknown_type);
+    let val = w.alloc_map_val(cap, kty, vty);
     if !out.is_null() {
         unsafe { *out = val };
     }
@@ -186,30 +192,27 @@ pub unsafe extern "C" fn baml_rt_alloc_tuple(
     let w = unsafe { &mut *worker };
     let val = if len == 0 || elems.is_null() {
         w.alloc_tuple_val(&[])
-    } else if elem_tys.is_null() {
-        let slice = unsafe { std::slice::from_raw_parts(elems, len) };
-        w.alloc_tuple_val(slice)
     } else {
         let val_slice = unsafe { std::slice::from_raw_parts(elems, len) };
-        let ty_slice = unsafe { std::slice::from_raw_parts(elem_tys, len) };
         let unknown_ty = w.sentinels().unknown_type;
         let mut pairs = Vec::with_capacity(len);
-        for (&v, &tv) in val_slice.iter().zip(ty_slice.iter()) {
-            let ty_ptr = if unsafe { value_layout(tv) } == Some(ObjectLayout::Type) {
-                let raw = value_as_raw_ptr(tv);
-                unsafe { ThinPtr::<TypeObject>::from_addr(NonNull::new_unchecked(raw.cast())) }
-            } else {
-                unknown_ty
-            };
-            pairs.push((ty_ptr, v));
+        if elem_tys.is_null() {
+            for &v in val_slice {
+                pairs.push((unknown_ty, v));
+            }
+        } else {
+            let ty_slice = unsafe { std::slice::from_raw_parts(elem_tys, len) };
+            for (&v, &tv) in val_slice.iter().zip(ty_slice.iter()) {
+                let ty_ptr = if unsafe { value_layout(tv) } == Some(ObjectLayout::Type) {
+                    let raw = value_as_raw_ptr(tv);
+                    unsafe { ThinPtr::<TypeObject>::from_addr(NonNull::new_unchecked(raw.cast())) }
+                } else {
+                    unknown_ty
+                };
+                pairs.push((ty_ptr, v));
+            }
         }
-        let tup = w.alloc_tuple_typed(&pairs);
-        unsafe {
-            Value::object(
-                bex2_abi::TAG_OBJ_GENERIC,
-                tup.cast::<bex2_heap_types::Object>(),
-            )
-        }
+        w.alloc_tuple_val(&pairs)
     };
     if !out.is_null() {
         unsafe { *out = val };
@@ -334,10 +337,15 @@ pub unsafe extern "C" fn baml_rt_safepoint_or_overflow(worker_header: *mut OSWor
         let stack_probe: usize = 0;
         let current_sp = (&raw const stack_probe) as usize;
         if current_sp < task_limit {
-            let msg = b"StackOverflow: call stack limit exceeded";
-            // SAFETY: Valid worker and static UTF-8 error message.
-            unsafe {
-                crate::ops::baml_rt_panic(worker, msg.as_ptr(), msg.len());
+            // NB-70 + NB-18: Zero-allocation typed StackOverflow panic using the
+            // pre-allocated `(StackOverflow, Context)` pair rooted in `Runtime`,
+            // performing ZERO heap allocations, ZERO GC, and ZERO locks on an
+            // already-overflowed stack.
+            if let Some((exc, ctx)) = worker.runtime().stack_overflow_pair() {
+                worker.set_exception_with_context(exc, ctx);
+            } else {
+                // Fallback only for bare Rust unit tests that never ran `baml_program_init`.
+                worker.throw_panic(RtPanic::StackOverflow("stack overflow"));
             }
             return 0;
         }

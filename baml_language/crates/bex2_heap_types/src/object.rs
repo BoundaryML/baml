@@ -95,6 +95,16 @@ impl ObjectHeader {
         self.flags
             .fetch_and(ObjectHeaderFlags::LOCKED.complement(), Ordering::Release);
     }
+
+    /// Atomically sets [`ObjectHeaderFlags::CLEANED_UP`] and returns `true` iff
+    /// this call transitioned the flag from unset to set (run-once finalizer latch).
+    #[inline]
+    pub fn begin_cleanup(&self) -> bool {
+        !self
+            .flags
+            .fetch_or(ObjectHeaderFlags::CLEANED_UP, Ordering::AcqRel)
+            .contains(ObjectHeaderFlags::CLEANED_UP)
+    }
 }
 
 /// Writes an [`ObjectHeader`] with empty flags at `ptr`.
@@ -161,7 +171,7 @@ pub enum ObjectLayout {
     MapEntries,
     MapIndex,
     String,
-    SmolString,
+    SmallString,
     StringSlice,
     Type,
     RawFunction,
@@ -188,6 +198,7 @@ bitflags! {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct ObjectHeaderFlags: u8 {
         const SLICE_MARK = 1 << 0;
+        const CLEANED_UP = 1 << 1;
         const LOCKED = 1 << 7;
     }
 }
@@ -558,7 +569,7 @@ object_layouts! {
     MapEntries,
     MapIndex,
     String,
-    SmolString,
+    SmallString,
     StringSlice,
     Type,
     RawFunction,
@@ -772,11 +783,9 @@ mod tests {
         let bytes = ThinArc::<[u8]>::from(&[1, 2, 3][..]);
         // SAFETY: the room is larger than the object and aligned for it.
         unsafe {
-            room.start().cast::<BytesObject>().write(BytesObject {
-                header: header(ObjectLayout::Bytes),
-                len: 3,
-                text: Some(bytes.clone()),
-            });
+            room.start()
+                .cast::<BytesObject>()
+                .write(BytesObject::from_arc(bytes.clone()));
         }
         assert_eq!(bytes.strong_count(), 2);
         assert_eq!(room.size_in_bytes(), 32);
@@ -849,11 +858,9 @@ mod tests {
         let bytes = ThinArc::<[u8]>::from(&[1, 2, 3][..]);
         // SAFETY: the room is that of the object.
         unsafe {
-            old.start().cast::<BytesObject>().write(BytesObject {
-                header: header(ObjectLayout::Bytes),
-                len: 3,
-                text: Some(bytes.clone()),
-            });
+            old.start()
+                .cast::<BytesObject>()
+                .write(BytesObject::from_arc(bytes.clone()));
         }
         let new = Room::of(32);
         // SAFETY: both rooms are of the size of the object, and after the
@@ -872,7 +879,12 @@ mod tests {
         assert_eq!(bytes.strong_count(), 2);
         // SAFETY: the copy is the object, and nothing writes it.
         let moved = unsafe { new.object().cast::<BytesObject>().as_ref() };
-        assert_eq!(moved.text.as_deref(), Some(&[1, 2, 3][..]));
+        let moved_bytes: Vec<u8> = moved
+            .as_atomic_slice()
+            .iter()
+            .map(|b| b.load(Ordering::Relaxed))
+            .collect();
+        assert_eq!(moved_bytes, [1, 2, 3]);
 
         // The copy releases it, once.
         // SAFETY: nothing else refers to the copy.
@@ -901,7 +913,11 @@ mod tests {
         assert_eq!(slots.len(), 3);
         assert_eq!(slots[2].get().as_int(), Some(102));
         // A slot is written while the instance is only read.
-        assert_eq!(slots[0].swap(Value::boolean(true)).as_int(), Some(100));
+        // SAFETY: test room slot holding an immediate value, not a GC heap slot.
+        assert_eq!(
+            unsafe { slots[0].swap_unbarriered(Value::boolean(true)) }.as_int(),
+            Some(100)
+        );
 
         *instance.slots_mut()[1].get_mut() = Value::float(0.5);
         let slots = instance.as_ref().slots();
@@ -1159,7 +1175,10 @@ mod tests {
     #[test]
     #[expect(unsafe_code)]
     fn entomb_drops_rust_instance_payload() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::{
+            any::TypeId,
+            sync::atomic::{AtomicUsize, Ordering},
+        };
 
         unsafe extern "C" fn drop_counter(data: *mut core::ffi::c_void) {
             // SAFETY: `data` points to `drops` below.
@@ -1167,14 +1186,23 @@ mod tests {
             counter.fetch_add(1, Ordering::Relaxed);
         }
 
+        static DROP_COUNTER_VTABLE: RustPayloadVTable = RustPayloadVTable {
+            type_id: TypeId::of::<AtomicUsize>,
+            drop_fn: drop_counter,
+            clone_fn: None,
+        };
+
         let drops = AtomicUsize::new(0);
         let (room, instance) = room_for!(RustInstanceObject, 1);
         set!(instance.header = header(ObjectLayout::RustInstance));
         set!(instance.type_args = 1);
         set!(instance.class = nowhere());
-        // SAFETY: `drops` outlives the entombed object and `drop_counter` matches it.
+        // SAFETY: `drops` outlives the entombed object and `DROP_COUNTER_VTABLE` matches it.
         let payload = unsafe {
-            RustInstanceData::new((&raw const drops).cast_mut().cast(), Some(drop_counter))
+            RustInstanceData::new(
+                (&raw const drops).cast_mut().cast(),
+                Some(&DROP_COUNTER_VTABLE),
+            )
         };
         set!(instance.payload = payload);
         set_tail!(instance.slots: ThinPtr<TypeObject> = [nowhere()]);

@@ -5,9 +5,12 @@ mod glue;
 
 use std::{cell::Cell, ffi::c_void, io, net::Shutdown, sync::atomic::Ordering, time::Duration};
 
-use baml_native_rt::{__glue, BamlCtx, BigInt, RawVal, ToRawVal};
+use baml_native_rt::{
+    __glue::{self, __ToRawVal as _, RawVal},
+    BamlCtx, BigInt,
+};
 use bex2_async_io::{
-    AsyncTcpListener, AsyncTcpStream, AsyncUdpSocket, resolve_socket_addrs, timeout,
+    AsyncTcpListener, AsyncTcpStream, AsyncUdpSocket, PollMode, resolve_socket_addrs, timeout,
 };
 
 use crate::bindings::{
@@ -68,7 +71,7 @@ pub mod net {
     use bex2_async_io::{AsyncTcpListener, AsyncTcpStream, AsyncUdpSocket};
 
     /// Full-duplex zero-Tokio TCP stream (zero `Mutex` — concurrent reads and writes
-    /// synchronize independently through `PollDesc.{read_waiter, write_waiter}`).
+    /// synchronize independently through `PollDescriptor.{read_waiter, write_waiter}`).
     pub struct TcpStream {
         pub(crate) stream: AsyncTcpStream,
         pub(crate) closed: AtomicBool,
@@ -172,63 +175,69 @@ fn duration_to_owned(dur: Duration) -> BamlDuration::Owned {
 ///   `worker.ext.async_fast_result`, and returns null (`op_ptr == null`).
 /// - On `WouldBlock` or active cancellation: delegates seamlessly to the standard
 ///   generated async shim (`glue::__baml_rust_M_4_baml_1_3_net_9_TcpStream_6__uread`).
+///
+/// # Safety
+/// `ctx` must be a valid active BAML worker context and `argv` must point to two valid
+/// `RawVal` arguments (`self: TcpStream`, `limit: int`) rooted for the duration of the call.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
-pub extern "C" fn baml_std_net_tcp_read_fast(
+pub unsafe extern "C" fn baml_std_net_tcp_read_fast(
     ctx: *mut BamlCtx,
     argv: *const RawVal,
 ) -> *mut c_void {
-    if __glue::task_is_cancelled(ctx) {
-        return crate::glue::__baml_rust_M_4_baml_1_3_net_9_TcpStream_6__uread(ctx, argv);
-    }
-    let stream: &crate::net::TcpStream = __glue::borrow_rust_class(__glue::arg(argv, 0));
-    if stream.is_closed() {
-        let err_raw = Io::Owned {
-            message: "TCP stream is closed".to_string(),
+    unsafe {
+        if __glue::task_is_cancelled(ctx) {
+            return crate::glue::__baml_rust_M_4_baml_1_3_net_9_TcpStream_6__uread(ctx, argv);
         }
-        .to_raw(ctx);
-        return __glue::set_exception_raw(ctx, err_raw, false);
-    }
-    let limit = __glue::arg(argv, 1).as_int().unwrap_or(0);
-    if limit <= 0 {
-        let empty = __glue::alloc_bytes_raw(ctx, &[]);
-        return __glue::set_async_fast_result(ctx, empty);
-    }
-    let cap = usize::try_from(limit)
-        .unwrap_or(usize::MAX)
-        .min(MAX_READ_LIMIT);
-    if cap > READ_SCRATCH_LEN {
-        return crate::glue::__baml_rust_M_4_baml_1_3_net_9_TcpStream_6__uread(ctx, argv);
-    }
-
-    let mut scratch = TCP_READ_SCRATCH.with(|cell| {
-        cell.take()
-            .unwrap_or_else(|| Box::new([0u8; READ_SCRATCH_LEN]))
-    });
-    let try_res = stream.stream.try_read(&mut scratch[..cap]);
-    // Note: `stream` and `argv` are NOT accessed after this point, so GC allocation
-    // in `alloc_bytes_raw` / `Io::Owned::to_raw` is completely safe!
-    match try_res {
-        Ok(0) => {
-            TCP_READ_SCRATCH.with(|cell| cell.set(Some(scratch)));
-            __glue::set_async_fast_result(ctx, RawVal::NULL)
-        }
-        Ok(n) => {
-            let bytes_val = __glue::alloc_bytes_raw(ctx, &scratch[..n]);
-            TCP_READ_SCRATCH.with(|cell| cell.set(Some(scratch)));
-            __glue::set_async_fast_result(ctx, bytes_val)
-        }
-        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-            TCP_READ_SCRATCH.with(|cell| cell.set(Some(scratch)));
-            crate::glue::__baml_rust_M_4_baml_1_3_net_9_TcpStream_6__uread(ctx, argv)
-        }
-        Err(e) => {
-            TCP_READ_SCRATCH.with(|cell| cell.set(Some(scratch)));
+        let stream: &crate::net::TcpStream = __glue::borrow_rust_class(__glue::arg(argv, 0));
+        if stream.is_closed() {
             let err_raw = Io::Owned {
-                message: format!("TCP read failed: {e}"),
+                message: "TCP stream is closed".to_string(),
             }
             .to_raw(ctx);
-            __glue::set_exception_raw(ctx, err_raw, false)
+            return __glue::set_exception_raw(ctx, err_raw, false);
+        }
+        let limit = __glue::arg(argv, 1).as_int().unwrap_or(0);
+        if limit <= 0 {
+            let empty = __glue::alloc_bytes_raw(ctx, &[]);
+            return __glue::set_async_fast_result(ctx, empty);
+        }
+        let cap = usize::try_from(limit)
+            .unwrap_or(usize::MAX)
+            .min(MAX_READ_LIMIT);
+        if cap > READ_SCRATCH_LEN {
+            return crate::glue::__baml_rust_M_4_baml_1_3_net_9_TcpStream_6__uread(ctx, argv);
+        }
+
+        let mut scratch = TCP_READ_SCRATCH.with(|cell| {
+            cell.take()
+                .unwrap_or_else(|| Box::new([0u8; READ_SCRATCH_LEN]))
+        });
+        let try_res = stream.stream.try_read(&mut scratch[..cap]);
+        // Note: `stream` and `argv` are NOT accessed after this point, so GC allocation
+        // in `alloc_bytes_raw` / `Io::Owned::to_raw` is completely safe!
+        match try_res {
+            Ok(0) => {
+                TCP_READ_SCRATCH.with(|cell| cell.set(Some(scratch)));
+                __glue::set_async_fast_result(ctx, RawVal::NULL)
+            }
+            Ok(n) => {
+                let bytes_val = __glue::alloc_bytes_raw(ctx, &scratch[..n]);
+                TCP_READ_SCRATCH.with(|cell| cell.set(Some(scratch)));
+                __glue::set_async_fast_result(ctx, bytes_val)
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                TCP_READ_SCRATCH.with(|cell| cell.set(Some(scratch)));
+                crate::glue::__baml_rust_M_4_baml_1_3_net_9_TcpStream_6__uread(ctx, argv)
+            }
+            Err(e) => {
+                TCP_READ_SCRATCH.with(|cell| cell.set(Some(scratch)));
+                let err_raw = Io::Owned {
+                    message: format!("TCP read failed: {e}"),
+                }
+                .to_raw(ctx);
+                __glue::set_exception_raw(ctx, err_raw, false)
+            }
         }
     }
 }
@@ -239,38 +248,46 @@ pub extern "C" fn baml_std_net_tcp_read_fast(
 ///   and returns null (`0` `Box<Future>`, `0` `NativeAsyncOp`, `0` `SwitchFrame`, `0` park!).
 /// - On `WouldBlock` or active cancellation: delegates seamlessly to the standard
 ///   generated async shim (`glue::__baml_rust_M_4_baml_1_3_net_9_TcpStream_13__uwrite_usome`).
+///
+/// # Safety
+/// `ctx` must be a valid active BAML worker context and `argv` must point to two valid
+/// `RawVal` arguments (`self: TcpStream`, `data: uint8array`) rooted for the duration of the call.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
-pub extern "C" fn baml_std_net_tcp_write_some_fast(
+pub unsafe extern "C" fn baml_std_net_tcp_write_some_fast(
     ctx: *mut BamlCtx,
     argv: *const RawVal,
 ) -> *mut c_void {
-    if __glue::task_is_cancelled(ctx) {
-        return crate::glue::__baml_rust_M_4_baml_1_3_net_9_TcpStream_13__uwrite_usome(ctx, argv);
-    }
-    let stream: &crate::net::TcpStream = __glue::borrow_rust_class(__glue::arg(argv, 0));
-    if stream.is_closed() {
-        let err_raw = Io::Owned {
-            message: "TCP stream is closed".to_string(),
+    unsafe {
+        if __glue::task_is_cancelled(ctx) {
+            return crate::glue::__baml_rust_M_4_baml_1_3_net_9_TcpStream_13__uwrite_usome(
+                ctx, argv,
+            );
         }
-        .to_raw(ctx);
-        return __glue::set_exception_raw(ctx, err_raw, false);
-    }
-    let data: &[u8] = __glue::borrow_bytes(__glue::arg(argv, 1));
-    match stream.stream.try_write(data) {
-        Ok(n) => {
-            let val = RawVal::int(i64::try_from(n).unwrap_or(i64::MAX));
-            __glue::set_async_fast_result(ctx, val)
-        }
-        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-            crate::glue::__baml_rust_M_4_baml_1_3_net_9_TcpStream_13__uwrite_usome(ctx, argv)
-        }
-        Err(e) => {
+        let stream: &crate::net::TcpStream = __glue::borrow_rust_class(__glue::arg(argv, 0));
+        if stream.is_closed() {
             let err_raw = Io::Owned {
-                message: format!("TCP write failed: {e}"),
+                message: "TCP stream is closed".to_string(),
             }
             .to_raw(ctx);
-            __glue::set_exception_raw(ctx, err_raw, false)
+            return __glue::set_exception_raw(ctx, err_raw, false);
+        }
+        let data = __glue::borrow_bytes(__glue::arg(argv, 1));
+        match stream.stream.try_write(&data) {
+            Ok(n) => {
+                let val = RawVal::int(i64::try_from(n).unwrap_or(i64::MAX));
+                __glue::set_async_fast_result(ctx, val)
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                crate::glue::__baml_rust_M_4_baml_1_3_net_9_TcpStream_13__uwrite_usome(ctx, argv)
+            }
+            Err(e) => {
+                let err_raw = Io::Owned {
+                    message: format!("TCP write failed: {e}"),
+                }
+                .to_raw(ctx);
+                __glue::set_exception_raw(ctx, err_raw, false)
+            }
         }
     }
 }
@@ -353,6 +370,12 @@ impl crate::bindings::net::TcpStream::Rust for crate::net::TcpStream {
         // heap buffer while parked, then read into the thread-local scratch buffer and
         // allocate only the exact `n` received bytes!
         loop {
+            // `NB-09`/`NB-10`: Check closed state BEFORE `try_read`, and snapshot
+            // `readiness_gen` before the syscall so concurrent readers never miss an edge.
+            if self.is_closed() || self.stream.is_closed() {
+                return Err(io_owned("TCP stream is closed".to_string()));
+            }
+            let obs_gen = self.stream.readiness_gen(PollMode::Read);
             let attempt = with_tcp_read_scratch(cap, |buf| match self.stream.try_read(buf) {
                 Ok(0) => Ok(None),
                 Ok(n) => Ok(Some(buf[..n].to_vec())),
@@ -361,10 +384,10 @@ impl crate::bindings::net::TcpStream::Rust for crate::net::TcpStream {
             match attempt {
                 Ok(res) => return Ok(res),
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    if self.is_closed() {
+                    if self.is_closed() || self.stream.is_closed() {
                         return Err(io_owned("TCP stream is closed".to_string()));
                     }
-                    self.stream.readable().await.map_err(|err| {
+                    self.stream.readable_since(obs_gen).await.map_err(|err| {
                         if self.is_closed() {
                             io_owned("TCP stream is closed".to_string())
                         } else {
@@ -468,6 +491,13 @@ impl crate::bindings::net::UdpSocket::Rust for crate::net::UdpSocket {
         let limit_opt = optional_timeout_from_nanos(&timeout_nanos);
         let recv_fut = async {
             loop {
+                if self.is_closed() || self.socket.is_closed() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::BrokenPipe,
+                        "UDP socket is closed",
+                    ));
+                }
+                let obs_gen = self.socket.readiness_gen(PollMode::Read);
                 let attempt = with_udp_recv_scratch(|buf| match self.socket.try_recv_from(buf) {
                     Ok((n, peer)) => Ok((buf[..n].to_vec(), peer)),
                     Err(e) => Err(e),
@@ -475,13 +505,13 @@ impl crate::bindings::net::UdpSocket::Rust for crate::net::UdpSocket {
                 match attempt {
                     Ok(pair) => return Ok(pair),
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                        if self.is_closed() {
+                        if self.is_closed() || self.socket.is_closed() {
                             return Err(io::Error::new(
                                 io::ErrorKind::BrokenPipe,
                                 "UDP socket is closed",
                             ));
                         }
-                        self.socket.readable().await?;
+                        self.socket.readable_since(obs_gen).await?;
                     }
                     Err(e) => return Err(e),
                 }

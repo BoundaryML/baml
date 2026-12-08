@@ -2365,6 +2365,7 @@ mod tests {
                 name: Name::new("User"),
                 span: BcuSpan::new(BcuFileId::new(0), 0, 30),
             }],
+            well_known_types: Vec::new(),
         }
     }
 
@@ -2722,6 +2723,7 @@ mod tests {
             init_func: None,
             test_init: None,
             type_spans: Vec::new(),
+            well_known_types: Vec::new(),
         };
 
         module.type_defs.push_local(LocalTypeDef {

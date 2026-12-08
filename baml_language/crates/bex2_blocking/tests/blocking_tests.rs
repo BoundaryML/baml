@@ -182,3 +182,107 @@ fn panic_propagates_without_killing_pool() {
     assert_eq!(v, 77);
     assert!(ok.load(Ordering::SeqCst));
 }
+
+/// `NB-55`: Verifies `enqueue_job` immediately decrements `idle_threads` when notifying
+/// an idle worker so a concurrent burst spawns up to `max_threads` without stalling.
+#[test]
+fn nb55_concurrent_burst_claims_idle_worker_and_spawns_up_to_concurrency() {
+    let pool = BlockingPool::with_config(4, Duration::from_secs(5));
+
+    // Warm up 1 worker and wait until it is idle.
+    assert_eq!(CondWaker::block_on(pool.spawn_blocking(|| 1_u32)), 1);
+    thread::sleep(Duration::from_millis(15));
+
+    // Submit 4 jobs that MUST all run concurrently to pass a 4-party barrier!
+    let barrier = Arc::new(Barrier::new(4));
+    let mut tasks = Vec::new();
+    for i in 0..4usize {
+        let b = Arc::clone(&barrier);
+        tasks.push(pool.spawn_blocking(move || {
+            b.wait();
+            i
+        }));
+    }
+    let sum: usize = tasks.into_iter().map(CondWaker::block_on).sum();
+    assert_eq!(sum, 6);
+    assert_eq!(pool.live_threads(), 4);
+}
+
+/// `NB-62`: Verifies `spawn_blocking_cancellable` wires `BlockingTask::drop` directly
+/// into `CancelFlag::is_cancelled()` so long-running polling loops exit promptly.
+#[test]
+fn nb62_spawn_blocking_cancellable_signals_cancel_flag_on_drop() {
+    let pool = BlockingPool::with_config(2, Duration::from_secs(5));
+    let started = Arc::new(AtomicBool::new(false));
+    let observed_cancel = Arc::new(AtomicBool::new(false));
+
+    let started_bg = Arc::clone(&started);
+    let observed_bg = Arc::clone(&observed_cancel);
+    let task = pool.spawn_blocking_cancellable(move |cancel| {
+        started_bg.store(true, Ordering::Release);
+        while !cancel.is_cancelled() {
+            thread::sleep(Duration::from_millis(2));
+        }
+        observed_bg.store(true, Ordering::Release);
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !started.load(Ordering::Acquire) {
+        assert!(Instant::now() < deadline, "cancellable task did not start");
+        thread::sleep(Duration::from_millis(1));
+    }
+
+    drop(task);
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !observed_cancel.load(Ordering::Acquire) {
+        assert!(
+            Instant::now() < deadline,
+            "cancellable worker did not observe CancelFlag after BlockingTask drop"
+        );
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// `NB-75`: Verifies a panicking `spawn_blocking` closure preserves its panic payload cleanly,
+/// never kills or poisons the worker thread, and dropping an already-panicked unpolled
+/// `BlockingTask` never panics in `Drop`.
+#[test]
+fn nb75_blocking_panic_payload_and_drop_safety() {
+    let pool = BlockingPool::with_config(1, Duration::from_secs(5));
+
+    // 1. Panicking closure propagates payload cleanly on poll.
+    let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        CondWaker::block_on(pool.spawn_blocking(|| -> i32 {
+            panic!("nb75-blocking-boom");
+        }))
+    }))
+    .expect_err("panicking BlockingTask must resume unwind");
+    let msg = err
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| err.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("");
+    assert!(
+        msg.contains("nb75-blocking-boom"),
+        "unexpected panic: {msg}"
+    );
+
+    // 2. Dropping an unpolled BlockingTask whose worker already panicked must never panic.
+    let finished = Arc::new(AtomicBool::new(false));
+    let finished_bg = Arc::clone(&finished);
+    let task = pool.spawn_blocking(move || {
+        finished_bg.store(true, Ordering::Release);
+        panic!("nb75-unpolled-drop-boom");
+    });
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !finished.load(Ordering::Acquire) {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(1));
+    }
+    thread::sleep(Duration::from_millis(5));
+    drop(task);
+
+    // 3. The single worker thread survived both panics!
+    assert_eq!(CondWaker::block_on(pool.spawn_blocking(|| 123_i32)), 123);
+}

@@ -52,7 +52,7 @@
 
 use std::sync::{Arc, Mutex, RwLock};
 
-use bex2_abi::{OSWorker, value_layout};
+use bex2_abi::{OSWorker, WellKnownClass, value_layout};
 use bex2_heap_types::{
     ClassObject, ClosureObject, ObjectHeader, ObjectLayout, PackageObject, ThinPtr, Value,
 };
@@ -327,7 +327,7 @@ fn raise_cancelled(cx: &mut Cx) -> *mut OSWorker {
         Some(s) => unsafe { &*s }.alloc_cancelled_exception(w),
         None => w.alloc_string_val("Cancelled").with_panic(),
     };
-    w.set_exception(exc);
+    w.raise_exception(exc);
     cx.worker
 }
 
@@ -343,7 +343,10 @@ fn current_task(cx: &mut Cx) -> *mut BexTask {
 #[allow(clippy::needless_pass_by_value)]
 fn violation(reg: &HostRegistry, cx: &mut Cx, call: u64, why: Violation) -> *mut OSWorker {
     let _ = reg.sink.refuse_call(call, &why);
-    let anchor = cx.worker().runtime().cancelled_class();
+    let anchor = cx
+        .worker()
+        .runtime()
+        .well_known_class(WellKnownClass::Cancelled);
     let exc = match find_class(&reg.program, anchor, "panics", "HostContractViolation") {
         Some(class) => {
             let ctx = cx.ctx();
@@ -360,11 +363,14 @@ fn violation(reg: &HostRegistry, cx: &mut Cx, call: u64, why: Violation) -> *mut
             let lang = opt(w, &why.language);
             let r_lang = w.push_root(lang);
             let fields = [w.get_root(r_msg), w.get_root(r_cn), w.get_root(r_lang)];
-            let v = baml_native_rt::__glue::alloc_instance_by_class(
-                ctx,
-                class.addr().as_ptr().cast::<u8>(),
-                &fields,
-            );
+            // SAFETY: a live value of the running worker (the glue function is `unsafe` on the new base).
+            let v = unsafe {
+                baml_native_rt::__glue::alloc_instance_by_class(
+                    ctx,
+                    class.addr().as_ptr().cast::<u8>(),
+                    &fields,
+                )
+            };
             cx.worker().pop_roots_to(mark);
             v
         }
@@ -372,7 +378,7 @@ fn violation(reg: &HostRegistry, cx: &mut Cx, call: u64, why: Violation) -> *mut
             .worker()
             .alloc_string_val(&format!("HostContractViolation: {}", why.message)),
     };
-    cx.worker().set_exception(exc.with_panic());
+    cx.worker().raise_exception(exc.with_panic());
     cx.worker
 }
 
@@ -624,7 +630,7 @@ fn call_host(cx: &mut Cx, all: &[Value], out: *mut Value) -> *mut OSWorker {
         // SAFETY: `out` is the closure call's result slot; nothing allocated
         // since `v` was built.
         Ok(Reply::Returned(v)) => unsafe { *out = v },
-        Ok(Reply::Threw(v)) => cx.worker().set_exception(v),
+        Ok(Reply::Threw(v)) => cx.worker().raise_exception(v),
         Err(e) => {
             let (class_name, language) = host_error_fields(&e);
             return violation(

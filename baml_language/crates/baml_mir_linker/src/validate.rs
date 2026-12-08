@@ -156,6 +156,15 @@ impl Validator<'_> {
                 p.type_defs.len()
             )));
         }
+        for &(wk, tid) in &p.well_known_types {
+            if tid.as_usize() >= p.type_defs.len() {
+                return Err(fail(format!(
+                    "well_known_types[{wk:?}] TypeDefId({}) out of bounds for {} type_defs",
+                    tid.raw(),
+                    p.type_defs.len()
+                )));
+            }
+        }
         if global_cursor as usize != p.globals.len() {
             return Err(fail(format!(
                 "global_ranges end at {global_cursor} != globals.len() {}",

@@ -20,7 +20,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use baml_native_rt::{__glue, AsyncScope, BamlCtx, tokio_spawn, tokio_spawn_blocking};
+use baml_native_rt::{__glue, AsyncCx, BamlCtx, tokio_spawn, tokio_spawn_blocking};
 use bex2_abi::{OSWorker, Runtime, value_from_parts, value_to_parts};
 use bex2_heap::StackMaps;
 use bex2_heap_types::{FUTURE_CANCELLED, Value};
@@ -92,7 +92,7 @@ fn user_rust_function_tokio_spawn_interop_and_drop_abort_cancellation() {
 
     // Part 1: User `//rust:gc + //rust:async` function invoking `cx.tokio_spawn(..)`
     // AND `tokio_spawn_blocking(..)` and allocating a GC string return value.
-    async fn user_tokio_compute(cx: &mut AsyncScope<'_>) -> String {
+    async fn user_tokio_compute(cx: &mut AsyncCx<'_>) -> String {
         let a = cx
             .tokio_spawn(async {
                 tokio::time::sleep(Duration::from_millis(8)).await;
@@ -100,8 +100,8 @@ fn user_rust_function_tokio_spawn_interop_and_drop_abort_cancellation() {
             })
             .await;
         let b = tokio_spawn_blocking(|| 21_i64).await;
-        let label = cx.alloc_str("sum=");
-        format!("{}{}", cx.str_as_str(&label), a + b)
+        let label = cx.with_gc(|gc| gc.alloc_async("sum=".to_string()));
+        cx.with_gc(|gc| format!("{}{}", gc.str(&label), a + b))
     }
 
     // Part 2: User `//rust:async` function spawning an infinite Tokio task with a Drop guard.
@@ -126,7 +126,9 @@ fn user_rust_function_tokio_spawn_interop_and_drop_abort_cancellation() {
         _argc: usize,
         out: *mut Value,
     ) -> *mut OSWorker {
-        let op = __glue::spawn_owned_async(worker.cast::<BamlCtx>(), user_cancellable_tokio_op());
+        let op = unsafe {
+            __glue::spawn_owned_async(worker.cast::<BamlCtx>(), user_cancellable_tokio_op())
+        };
         let (w_next, val) = unsafe { call_async_await_on_worker(worker, op, false) };
         if !out.is_null() && !unsafe { (*w_next).has_exception() } {
             unsafe { *out = val };
@@ -140,12 +142,14 @@ fn user_rust_function_tokio_spawn_interop_and_drop_abort_cancellation() {
         _argc: usize,
         out: *mut Value,
     ) -> *mut OSWorker {
-        // 1. Run `AsyncScope::tokio_spawn` + `tokio_spawn_blocking` via `baml_rt_async_await`.
-        let mut scope = __glue::enter_async_scope(worker.cast::<BamlCtx>());
-        let op = __glue::spawn_gc_async(worker.cast::<BamlCtx>(), async move {
-            let s = user_tokio_compute(&mut scope).await;
-            Ok::<_, std::convert::Infallible>(scope.alloc_str(&s))
-        });
+        // 1. Run `AsyncCx::tokio_spawn` + `tokio_spawn_blocking` via `baml_rt_async_await`.
+        let op = unsafe {
+            __glue::spawn_gc_async(worker.cast::<BamlCtx>(), |mut cx| async move {
+                let s = user_tokio_compute(&mut cx).await;
+                let root = cx.with_gc(|gc| gc.alloc_async(s));
+                Ok::<_, std::convert::Infallible>(root)
+            })
+        };
         let (w1, val1) = unsafe { call_async_await_on_worker(worker, op, false) };
         worker = w1;
         assert!(!unsafe { (*worker).has_exception() });
@@ -209,4 +213,58 @@ fn user_rust_function_tokio_spawn_interop_and_drop_abort_cancellation() {
     assert_eq!(res.as_int(), Some(42));
     assert!(TOKIO_STARTED.load(Ordering::SeqCst));
     assert!(TOKIO_ABORTED.load(Ordering::SeqCst));
+}
+
+/// `NB-75`: Panicking `tokio_spawn` awaited inside a BEP-092 `//rust:async` function via
+/// `baml_rt_async_await` is caught by `baml_native_rt` and delivered as a catchable BAML
+/// `UserPanic` exception without aborting or killing the `OSWorker`.
+#[test]
+fn nb75_panicking_tokio_task_becomes_baml_user_panic() {
+    unsafe extern "C" fn root_panic_driver(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        let op = unsafe {
+            __glue::spawn_owned_async(worker.cast::<BamlCtx>(), async {
+                let v: i64 = tokio_spawn(async {
+                    panic!("nb75 tokio task panic boom");
+                })
+                .await;
+                v
+            })
+        };
+        let (w1, _val) = unsafe { call_async_await_on_worker(worker, op, false) };
+        worker = w1;
+        assert!(
+            unsafe { (*worker).has_exception() },
+            "panicking TokioTask must set a BAML panic exception"
+        );
+        let (exc, _ctx) = unsafe { (*worker).take_exception() }.expect("panic exception");
+        assert!(exc.is_panic(), "TokioTask panic must be marked as panic");
+
+        // Follow-up healthy tokio_spawn on the exact same OSWorker succeeds!
+        let op2 = unsafe {
+            __glue::spawn_owned_async(worker.cast::<BamlCtx>(), async {
+                tokio_spawn(async { 77_i64 }).await
+            })
+        };
+        let (w2, val2) = unsafe { call_async_await_on_worker(worker, op2, false) };
+        worker = w2;
+        assert!(!unsafe { (*worker).has_exception() });
+        assert_eq!(val2.as_int(), Some(77));
+        if !out.is_null() {
+            unsafe { *out = val2 };
+        }
+        worker
+    }
+
+    let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
+    let sched = BexScheduler::with_worker_count(Arc::clone(&rt), 1);
+    let mut main_worker = OSWorker::new(Arc::clone(&rt));
+    let res =
+        unsafe { sched.run_rust_root_task(&mut main_worker, root_panic_driver, ptr::null(), 0) };
+    assert!(!main_worker.has_exception());
+    assert_eq!(res.as_int(), Some(77));
 }

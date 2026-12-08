@@ -1,7 +1,7 @@
 //! Shared STW Generational Immix (`GenImmix`) + Large Object Space (LOS) +
 //! 512-byte Conditional Card Table garbage-collected heap, lock-free Nursery
 //! TLAB carving, Stop-The-World [`SafepointCoordinator`], zero-cost proofs
-//! ([`NoGc`], [`StwGuard`], [`FreshNursery`], [`ImmediateValue`]), [`Mutator`]
+//! ([`NoGc`], [`StwGuard`], [`ImmediateValue`]), [`Mutator`]
 //! handle, [`Sentinels`], and [`PackageArenaBuilder`] built cleanly on top of
 //! `bex2_heap_types`.
 //!
@@ -14,8 +14,8 @@ pub mod card_table;
 pub mod collector;
 pub mod heap;
 pub mod immix;
+pub mod large_object_space;
 pub mod layout;
-pub mod los;
 pub mod proofs;
 pub mod safepoint;
 pub mod sentinels;
@@ -26,19 +26,21 @@ pub mod va_arena;
 pub use arena_builder::{PackageArenaBuilder, PackageArenaSizer};
 pub use card_table::{CARD_CLEAN, CARD_DIRTY, CARD_SHIFT, CARD_SIZE, CardTable};
 pub use collector::{
-    CleanupInstance, CollectOutcome, ExtraRootVisitorFn, GcMode, MutatorRootSet, PendingEntombs,
-    RootVisitor, StopTheWorldRoots, collect_stop_the_world, collect_stop_the_world_with_mode,
-    object_byte_size,
+    CollectOutcome, ExtraRootVisitorFn, GcMode, MutatorRootSet, PendingEntombs, RootVisitor,
+    StopTheWorldRoots, collect_stop_the_world, collect_stop_the_world_with_mode, object_byte_size,
+    walk_compiled_segment,
 };
 pub use heap::{
-    DEFAULT_TLAB_SIZE, EXTERNAL_BYTES_GC_THRESHOLD, Heap, INITIAL_SPACE_SIZE, MAX_TLAB_SIZE,
-    MIN_TLAB_SIZE, NURSERY_SLOT_COUNT, OVERSIZED_ALLOC_THRESHOLD, OWNED_GC_THRESHOLD,
-    RegisteredArena, SPACE_PER_LIVE, compute_tlab_size, is_noscan_layout,
+    DEFAULT_TLAB_SIZE, EXTERNAL_BYTES_GC_THRESHOLD, FinalizerQueue, Heap, INITIAL_SPACE_SIZE,
+    MAX_TLAB_SIZE, MIN_TLAB_SIZE, NURSERY_PROMOTION_MINOR_CYCLES, NURSERY_SLOT_COUNT,
+    OVERSIZED_ALLOC_THRESHOLD, OWNED_GC_THRESHOLD, PendingFinalizer, RegisteredArena,
+    SPACE_PER_LIVE, compute_tlab_size, is_droppable_layout, is_noscan_layout,
 };
 pub use immix::{
     BlockState, DEFRAG_BUDGET_BYTES, DEFRAG_LIVE_THRESHOLD, IMMIX_BLOCK_SHIFT, IMMIX_BLOCK_SIZE,
     IMMIX_LINE_SHIFT, IMMIX_LINE_SIZE, ImmixBlockMeta, ImmixSpace, LINES_PER_BLOCK,
 };
+pub use large_object_space::{LARGE_OBJECT_THRESHOLD, LargeObjectEntry, LargeObjectSpace};
 pub use layout::{
     ARRAY_STORAGE_DATA_OFFSET, BIGINT_LIMBS_OFFSET, BOUND_METHOD_TYPE_ARGS_OFFSET,
     CLASS_FIELDS_OFFSET, CLOSURE_CAPTURES_OFFSET, ENUM_VARIANTS_OFFSET, HOST_CLOSURE_PARAMS_OFFSET,
@@ -53,14 +55,13 @@ pub use layout::{
     realized_function_alloc_size, rust_instance_alloc_size, rust_instance_to_value,
     truncate_class_tag, truncate_enum_tag, tuple_alloc_size,
 };
-pub use los::{LOS_THRESHOLD, LosEntry, LosSpace};
-pub use proofs::{FreshNursery, ImmediateValue, NoGc, StwGuard};
+pub use proofs::{ImmediateValue, NoGc, StwGuard};
 pub use safepoint::{
-    CleanupCallback, CollectReport, GcStats, IdleGuard, MUTATOR_ANCHOR_HEAD_OFFSET,
-    MUTATOR_CARD_TABLE_BIAS_OFFSET, MUTATOR_HEADER_SIZE, MUTATOR_STACK_LIMIT_OFFSET,
-    MUTATOR_TLAB_BUMP_OFFSET, MUTATOR_TLAB_LIMIT_OFFSET, Mutator, MutatorExt, MutatorHeader,
-    NativeGuard, OnGcCompleteHook, SAFEPOINT_AT_SAFEPOINT, SAFEPOINT_IDLE, SAFEPOINT_IN_NATIVE,
-    SAFEPOINT_RUNNING, SAFEPOINT_STW_HOLD, SafepointCoordinator,
+    CollectReport, GcStats, IdleGuard, MUTATOR_ANCHOR_HEAD_OFFSET, MUTATOR_CARD_TABLE_BIAS_OFFSET,
+    MUTATOR_HEADER_SIZE, MUTATOR_STACK_LIMIT_OFFSET, MUTATOR_TLAB_BUMP_OFFSET,
+    MUTATOR_TLAB_LIMIT_OFFSET, Mutator, MutatorExt, MutatorHeader, NativeGuard,
+    OnFinalizersEnqueuedFn, OnGcCompleteHook, SAFEPOINT_AT_SAFEPOINT, SAFEPOINT_IDLE,
+    SAFEPOINT_IN_NATIVE, SAFEPOINT_RUNNING, SAFEPOINT_STW_HOLD, SafepointCoordinator,
 };
 pub use sentinels::Sentinels;
 pub use space::{LINEAR_GROWTH_THRESHOLD, ONE_MIB, Space, next_space_size_for, os_page_size};

@@ -16,8 +16,8 @@ use std::{
 
 use baml_type::RealizedTy;
 use bex2_heap::{
-    GcStats, Heap, ImmediateValue, LINEAR_GROWTH_THRESHOLD, LOS_THRESHOLD, Mutator, ONE_MIB,
-    PackageArenaBuilder, PackageArenaSizer, RootVisitor, SafepointCoordinator, StackMaps,
+    GcStats, Heap, ImmediateValue, LARGE_OBJECT_THRESHOLD, LINEAR_GROWTH_THRESHOLD, Mutator,
+    ONE_MIB, PackageArenaBuilder, PackageArenaSizer, RootVisitor, SafepointCoordinator, StackMaps,
     class_alloc_size, instance_to_value, map_entries_hashes_ptr, next_space_size_for,
     read_string_object_str, read_string_str, rust_instance_to_value,
 };
@@ -25,11 +25,11 @@ use bex2_heap_types::{
     ArenaList, ArenaMap, ArrayObject, BigIntObject, BoundMethodObject, BytesObject, CalleeLayout,
     CellObject, ClassAttributes, ClassKind, ClassObject, ClosureObject, EntryPoint,
     FunctionIdentity, FutureObject, HostClosureObject, InstanceObject, LocalName, MapObject,
-    Object, ObjectLayout, PackageArena, PackageKind, PackageObject, RawFunctionObject,
-    RawFunctionTypeParam, RealizedFunctionObject, RustInstanceData, RustInstanceObject,
-    RustPayloadKind, SharedStr, SmolStringObject, StringObject, StringSliceObject, TAG_TRUNC_CLASS,
-    Task, ThinArc, ThinPtr, TombstoneObject, TruncatedTypeTag, TupleObject, TypeObject, TypeTag,
-    Value, write_header,
+    Object, ObjectLayout, OpaqueBexTask, PackageArena, PackageKind, PackageObject,
+    RawFunctionObject, RawFunctionTypeParam, RealizedFunctionObject, RustInstanceData,
+    RustInstanceObject, RustPayloadKind, RustPayloadVTable, SharedStr, SmallStringObject,
+    StringObject, StringSliceObject, TAG_TRUNC_CLASS, ThinArc, ThinPtr, TombstoneObject,
+    TruncatedTypeTag, TupleObject, TypeObject, TypeTag, Value, write_header,
 };
 
 /// Test helper: dummy non-null `EntryPoint` (never called in heap tests).
@@ -264,25 +264,25 @@ fn sentinels_are_valid_permanent_objects_never_moved_by_gc() {
 // ============================================================================
 
 #[test]
-fn smol_string_shared_string_slice_and_bytes_sweep() {
+fn small_string_shared_string_slice_and_bytes_sweep() {
     let mut mutator = Mutator::standalone(8 * 1024);
 
-    // 1. Short string (<= SmolStringObject::MAX_LEN = 29 bytes) -> SmolStringObject.
-    let smol_obj = mutator.alloc_string("hello-smol");
+    // 1. Short string (<= SmallStringObject::MAX_LEN = 29 bytes) -> SmallStringObject.
+    let small_obj = mutator.alloc_string("hello-smol");
     unsafe {
-        assert_eq!(smol_obj.as_ref().layout(), ObjectLayout::SmolString);
-        assert_eq!(read_string_object_str(smol_obj), Some("hello-smol"));
+        assert_eq!(small_obj.as_ref().layout(), ObjectLayout::SmallString);
+        assert_eq!(read_string_object_str(small_obj), Some("hello-smol"));
     }
-    let r_smol = mutator.push_root(val_obj(smol_obj));
+    let r_small = mutator.push_root(val_obj(small_obj));
 
-    // Boundary check: exact 29-byte string is still SmolString; 30-byte is StringObject.
-    let exact29 = "a".repeat(SmolStringObject::MAX_LEN);
+    // Boundary check: exact 29-byte string is still SmallString; 30-byte is StringObject.
+    let exact29 = "a".repeat(SmallStringObject::MAX_LEN);
     let s29 = mutator.alloc_string(&exact29);
     unsafe {
-        assert_eq!(s29.as_ref().layout(), ObjectLayout::SmolString);
+        assert_eq!(s29.as_ref().layout(), ObjectLayout::SmallString);
         assert_eq!(read_string_object_str(s29), Some(exact29.as_str()));
     }
-    let over29 = "b".repeat(SmolStringObject::MAX_LEN + 1);
+    let over29 = "b".repeat(SmallStringObject::MAX_LEN + 1);
     let s30 = mutator.alloc_string(&over29);
     unsafe {
         assert_eq!(s30.as_ref().layout(), ObjectLayout::String);
@@ -335,10 +335,10 @@ fn smol_string_shared_string_slice_and_bytes_sweep() {
     let _dead_bytes = mutator.alloc_bytes(&vec![0xCDu8; 4096]);
 
     // First Major GC promotes live Nursery objects into Old-Gen Immix.
-    let smol_addr_before = mutator.get_root(r_smol).as_ptr().unwrap().addr();
-    let smol_was_nursery = mutator
+    let small_addr_before = mutator.get_root(r_small).as_ptr().unwrap().addr();
+    let small_was_nursery = mutator
         .heap()
-        .in_nursery(smol_addr_before.as_ptr() as usize);
+        .in_nursery(small_addr_before.as_ptr() as usize);
     let report = mutator.collect(0);
     assert!(report.ran_collection);
     if !mutator.heap().is_stress_gc() {
@@ -346,16 +346,20 @@ fn smol_string_shared_string_slice_and_bytes_sweep() {
     } else {
         assert!(report.stats.freed_droppable_count >= 1);
     }
-    let smol_addr_after = mutator.get_root(r_smol).as_ptr().unwrap().addr();
-    if smol_was_nursery {
-        assert_ne!(smol_addr_after, smol_addr_before);
+    let small_addr_after = mutator.get_root(r_small).as_ptr().unwrap().addr();
+    if small_was_nursery {
+        assert_ne!(small_addr_after, small_addr_before);
     }
-    assert!(!mutator.heap().in_nursery(smol_addr_after.as_ptr() as usize));
+    assert!(
+        !mutator
+            .heap()
+            .in_nursery(small_addr_after.as_ptr() as usize)
+    );
     mutator.collect(0);
 
     unsafe {
         assert_eq!(
-            read_string_str(mutator.get_root(r_smol)),
+            read_string_str(mutator.get_root(r_small)),
             Some("hello-smol")
         );
 
@@ -389,7 +393,14 @@ fn smol_string_shared_string_slice_and_bytes_sweep() {
             .unwrap()
             .cast::<BytesObject>();
         assert_eq!(relocated_bytes.as_ref().len, 8192);
-        assert_eq!(relocated_bytes.as_ref().as_slice().as_ptr(), bytes_data_ptr);
+        assert_eq!(
+            relocated_bytes
+                .as_ref()
+                .as_atomic_slice()
+                .as_ptr()
+                .cast::<u8>(),
+            bytes_data_ptr
+        );
     }
 
     // Pop roots and collect to entomb all remaining droppables cleanly.
@@ -502,6 +513,12 @@ fn rust_instance_entomb_runs_strictly_post_stw_and_never_on_survivors() {
         ctx.drops.fetch_add(1, Ordering::SeqCst);
     }
 
+    static POST_STW_VTABLE: RustPayloadVTable = RustPayloadVTable {
+        type_id: std::any::TypeId::of::<DropCtx>,
+        drop_fn: check_post_stw_drop,
+        clone_fn: None,
+    };
+
     let mut mutator = Mutator::standalone(8 * 1024);
     let (arena, cls) = build_test_class_in_arena(
         "NativeHandle",
@@ -527,7 +544,7 @@ fn rust_instance_entomb_runs_strictly_post_stw_and_never_on_survivors() {
     let live_ri = unsafe {
         let payload = RustInstanceData::new(
             (&raw const *live_ctx).cast_mut().cast::<c_void>(),
-            Some(check_post_stw_drop),
+            Some(&POST_STW_VTABLE),
         );
         mutator.alloc_rust_instance(cls, payload, &[])
     };
@@ -536,7 +553,7 @@ fn rust_instance_entomb_runs_strictly_post_stw_and_never_on_survivors() {
     let _dead_ri = unsafe {
         let payload = RustInstanceData::new(
             (&raw const *dead_ctx).cast_mut().cast::<c_void>(),
-            Some(check_post_stw_drop),
+            Some(&POST_STW_VTABLE),
         );
         mutator.alloc_rust_instance(cls, payload, &[])
     };
@@ -801,6 +818,11 @@ fn all_heap_layouts_survive_cheney_copy_and_tombstone_forwarding() {
     unsafe extern "C" fn set_flag(data: *mut c_void) {
         unsafe { &*data.cast::<AtomicBool>() }.store(true, Ordering::SeqCst);
     }
+    static SET_FLAG_VTABLE: RustPayloadVTable = RustPayloadVTable {
+        type_id: std::any::TypeId::of::<AtomicBool>,
+        drop_fn: set_flag,
+        clone_fn: None,
+    };
 
     let mut mutator = Mutator::standalone(16 * 1024);
     let unknown_ty = mutator.sentinels().unknown_type;
@@ -825,7 +847,7 @@ fn all_heap_layouts_survive_cheney_copy_and_tombstone_forwarding() {
     let dead_tail_ri = unsafe {
         let payload = RustInstanceData::new(
             (&raw const dead_tail_flag).cast_mut().cast::<c_void>(),
-            Some(set_flag),
+            Some(&SET_FLAG_VTABLE),
         );
         mutator.alloc_rust_instance(ri_cls, payload, &[])
     };
@@ -888,7 +910,12 @@ fn all_heap_layouts_survive_cheney_copy_and_tombstone_forwarding() {
     let cell = mutator.alloc_cell(val_obj(cell_inner));
     let r_cell = mutator.push_root(val_obj(cell));
 
-    let tup = mutator.alloc_tuple(&[Value::int(7), mutator.get_root(r_cell)]);
+    let int_ty = mutator.heap().sentinels().int_type;
+    let unknown_ty = mutator.heap().sentinels().unknown_type;
+    let tup = mutator.alloc_tuple(&[
+        (int_ty, Value::int(7)),
+        (unknown_ty, mutator.get_root(r_cell)),
+    ]);
     let r_tup = mutator.push_root(val_obj(tup));
 
     let dyn_ty = mutator.alloc_type(None, RealizedTy::Float);
@@ -914,7 +941,7 @@ fn all_heap_layouts_survive_cheney_copy_and_tombstone_forwarding() {
     let r_rf = mutator.push_root(val_obj(rf));
 
     // 4. Future (64B) with task pointer, value, and trace.
-    let fake_task = 0xDEAD_BEE0usize as *mut Task;
+    let fake_task = 0xDEAD_BEE0usize as *mut OpaqueBexTask;
     let fut = mutator.alloc_future(fake_task);
     let r_fut = mutator.push_root(val_obj(fut));
     let fut_res = mutator.alloc_string("future-result-012345678901234567890");
@@ -998,8 +1025,9 @@ fn all_heap_layouts_survive_cheney_copy_and_tombstone_forwarding() {
             .cast::<TupleObject>()
             .as_ref();
         assert_eq!(*tup_after.len(), 2);
-        assert_eq!(tup_after.data()[0].ty, unknown_ty);
+        assert_eq!(tup_after.data()[0].ty, int_ty);
         assert_eq!(tup_after.data()[0].value.as_int(), Some(7));
+        assert_eq!(tup_after.data()[1].ty, unknown_ty);
         let cell_from_tup = tup_after.data()[1].value;
 
         let bm_after = mutator
@@ -1067,18 +1095,26 @@ fn all_heap_layouts_survive_cheney_copy_and_tombstone_forwarding() {
 #[test]
 fn cleanup_instances_revived_before_entomb_and_rooted_across_nested_gc() {
     static OWNED_DROPPED_COUNT: AtomicUsize = AtomicUsize::new(0);
-    static CLEANUP_RUNS: AtomicUsize = AtomicUsize::new(0);
-    static CLEANUP_SAW_VALID_FIELDS: AtomicUsize = AtomicUsize::new(0);
+    static NOTIFY_COUNT: AtomicUsize = AtomicUsize::new(0);
 
     unsafe extern "C" fn rust_drop(data: *mut c_void) {
         let flag = unsafe { &*data.cast::<AtomicBool>() };
         flag.store(true, Ordering::SeqCst);
         OWNED_DROPPED_COUNT.fetch_add(1, Ordering::SeqCst);
     }
+    static RUST_DROP_VTABLE: RustPayloadVTable = RustPayloadVTable {
+        type_id: std::any::TypeId::of::<AtomicBool>,
+        drop_fn: rust_drop,
+        clone_fn: None,
+    };
 
-    unsafe fn on_cleanup(mutator_raw: *mut c_void, inst: ThinPtr<InstanceObject>, method_idx: u32) {
-        let mutator = unsafe { &mut *mutator_raw.cast::<Mutator<()>>() };
-        assert_eq!(method_idx, 0);
+    fn on_enqueued(ctx: *const c_void) {
+        assert!(!ctx.is_null());
+        let counter = unsafe { &*ctx.cast::<AtomicUsize>() };
+        counter.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn verify_fields(inst: ThinPtr<InstanceObject>) {
         unsafe {
             let inst_ref = inst.as_ref();
             assert_eq!(inst_ref.header().layout, ObjectLayout::Instance);
@@ -1094,31 +1130,28 @@ fn cleanup_instances_revived_before_entomb_and_rooted_across_nested_gc() {
 
             let ri = owned_val.as_ptr().unwrap().cast::<RustInstanceObject>();
             assert_eq!(ri.as_ref().header().layout, ObjectLayout::RustInstance);
-            let dropped_flag = &*ri.as_ref().payload().data.cast::<AtomicBool>();
+            let dropped_flag = &*ri.as_ref().payload().data().cast::<AtomicBool>();
             assert!(
                 !dropped_flag.load(Ordering::SeqCst),
-                "RustInstanceObject referenced by cleanup instance must NOT be entombed before cleanup!"
+                "RustInstanceObject referenced by queued finalizer must NOT be entombed before cleanup!"
             );
 
             let b_obj = bytes_val.as_ptr().unwrap().cast::<BytesObject>();
-            assert_eq!(b_obj.as_ref().as_slice(), b"cleanup-bytes-payload");
-        }
-
-        CLEANUP_SAW_VALID_FIELDS.fetch_add(1, Ordering::SeqCst);
-        let run_idx = CLEANUP_RUNS.fetch_add(1, Ordering::SeqCst);
-        // Trigger a nested GC inside the first cleanup callback to verify the
-        // second queued cleanup instance stays rooted and gets relocated cleanly!
-        if run_idx == 0 {
-            mutator.collect(0);
+            let leased = b_obj.as_ref().clone_arc().unwrap();
+            assert_eq!(&*leased, b"cleanup-bytes-payload");
         }
     }
 
     OWNED_DROPPED_COUNT.store(0, Ordering::SeqCst);
-    CLEANUP_RUNS.store(0, Ordering::SeqCst);
-    CLEANUP_SAW_VALID_FIELDS.store(0, Ordering::SeqCst);
+    NOTIFY_COUNT.store(0, Ordering::SeqCst);
 
     let mut mutator = Mutator::standalone(16 * 1024);
-    mutator.safepoint().set_cleanup_callback(Some(on_cleanup));
+    let notify_ctx = (&raw const NOTIFY_COUNT).cast::<c_void>();
+    unsafe {
+        mutator
+            .safepoint()
+            .set_on_finalizers_enqueued(Some((on_enqueued, notify_ctx)));
+    }
 
     let (cls_arena, cleanup_class) = build_test_class_in_arena(
         "CleanupResource",
@@ -1150,7 +1183,7 @@ fn cleanup_instances_revived_before_entomb_and_rooted_across_nested_gc() {
         let owned = unsafe {
             let payload = RustInstanceData::new(
                 (&raw const *flag).cast_mut().cast::<c_void>(),
-                Some(rust_drop),
+                Some(&RUST_DROP_VTABLE),
             );
             mutator.alloc_rust_instance(ri_class, payload, &[])
         };
@@ -1167,19 +1200,47 @@ fn cleanup_instances_revived_before_entomb_and_rooted_across_nested_gc() {
     }
 
     // Drop roots to both cleanup instances simultaneously, then run GC!
+    // GC enqueues both onto `heap.finalizer_queue` and fires `on_enqueued` once.
     mutator.pop_roots_to(mark_before_pair);
-    mutator.collect(0);
-    assert_eq!(CLEANUP_RUNS.load(Ordering::SeqCst), 2);
-    assert_eq!(CLEANUP_SAW_VALID_FIELDS.load(Ordering::SeqCst), 2);
+    let report = mutator.collect(0);
+    assert_eq!(report.stats.revived_cleanup_count, 2);
+    assert_eq!(NOTIFY_COUNT.load(Ordering::SeqCst), 1);
+    assert_eq!(mutator.heap().finalizer_queue().enqueued_epoch(), 2);
+    assert_eq!(mutator.heap().finalizer_queue().len(), 2);
     assert_eq!(OWNED_DROPPED_COUNT.load(Ordering::SeqCst), 0);
 
-    // Next GC reclaims the finalized instances and entombs their RustInstanceObjects,
-    // without EVER re-running cleanup!
+    // Pop the first queued finalizer, verify its fields, then trigger another GC
+    // while the second finalizer stays rooted inside `heap.finalizer_queue`!
+    let first = mutator.heap().finalizer_queue().pop().expect("first item");
+    assert_eq!(first.cleanup_method_index, 0);
+    assert_eq!(first.epoch, 1);
+    verify_fields(first.instance);
+    mutator.heap().finalizer_queue().mark_completed(first.epoch);
+
+    // First instance is now unreachable -> reclaimed; second stays rooted in FinalizerQueue!
+    let report2 = mutator.collect(0);
+    assert_eq!(report2.stats.revived_cleanup_count, 0);
+    assert_eq!(OWNED_DROPPED_COUNT.load(Ordering::SeqCst), 1);
+    assert_eq!(mutator.heap().finalizer_queue().len(), 1);
+
+    // Pop the second queued finalizer after GC relocation and verify all fields remain valid!
+    let second = mutator.heap().finalizer_queue().pop().expect("second item");
+    assert_eq!(second.cleanup_method_index, 0);
+    assert_eq!(second.epoch, 2);
+    verify_fields(second.instance);
+    mutator
+        .heap()
+        .finalizer_queue()
+        .mark_completed(second.epoch);
+
+    // Next GC reclaims the second finalized instance without re-queuing either!
     mutator.collect(0);
-    assert_eq!(CLEANUP_RUNS.load(Ordering::SeqCst), 2);
+    assert!(mutator.heap().finalizer_queue().is_empty());
+    assert_eq!(mutator.heap().finalizer_queue().completed_epoch(), 2);
     assert_eq!(OWNED_DROPPED_COUNT.load(Ordering::SeqCst), 2);
     assert!(flags[0].load(Ordering::SeqCst));
     assert!(flags[1].load(Ordering::SeqCst));
+    mutator.safepoint().clear_on_finalizers_enqueued(notify_ctx);
 }
 
 // ============================================================================
@@ -1649,7 +1710,7 @@ fn gen_immix_old_to_young_card_barrier_and_card_cleanup() {
     let old_cell_addr = mutator.get_root(r_cell).as_ptr().unwrap().addr().as_ptr() as usize;
     assert!(mutator.heap().in_old(old_cell_addr));
 
-    // Allocate a fresh Young SmolString and store it in the Old-Gen Cell via proof-gated `store_slot`.
+    // Allocate a fresh Young SmallString and store it in the Old-Gen Cell via proof-gated `store_slot`.
     let young_str = mutator.alloc_string("young-in-old-cell");
     let young_addr0 = young_str.addr().as_ptr() as usize;
     assert!(mutator.heap().in_nursery(young_addr0));
@@ -1757,16 +1818,16 @@ fn gc_verifier_catches_missed_write_barrier_on_old_to_young_store() {
 }
 
 #[test]
-fn gen_immix_los_large_objects_never_move_and_reclaim_on_major() {
+fn gen_immix_large_objects_never_move_and_reclaim_on_major() {
     let mut mutator = Mutator::standalone(64 * 1024);
     mutator.heap().set_stress_gc(false);
     let unknown_ty = mutator.sentinels().unknown_type;
 
-    // 1024 slots * 16B = 16 KiB > LOS_THRESHOLD (8 KiB) -> allocates in LOS.
-    const { assert!(1024 * 16 > LOS_THRESHOLD) };
+    // 1024 slots * 16B = 16 KiB > LARGE_OBJECT_THRESHOLD (8 KiB) -> allocates in LOS.
+    const { assert!(1024 * 16 > LARGE_OBJECT_THRESHOLD) };
     let arr = mutator.alloc_array_with_capacity(unknown_ty, 1024);
     let r_arr = mutator.push_root(val_obj(arr));
-    let los_storage_addr0 = unsafe {
+    let large_object_storage_addr0 = unsafe {
         let arr_ptr = mutator
             .get_root(r_arr)
             .as_ptr()
@@ -1781,8 +1842,12 @@ fn gen_immix_los_large_objects_never_move_and_reclaim_on_major() {
             .publish_array_len_and_storage(mutator.no_gc(), arr_ptr, 1024, st);
         st.addr().as_ptr() as usize
     };
-    assert!(mutator.heap().in_los(los_storage_addr0));
-    assert!(!mutator.heap().in_nursery(los_storage_addr0));
+    assert!(
+        mutator
+            .heap()
+            .in_large_object_space(large_object_storage_addr0)
+    );
+    assert!(!mutator.heap().in_nursery(large_object_storage_addr0));
 
     // Promote ArrayObject header + clean initial LOS cards.
     mutator.collect_major(0);
@@ -1804,11 +1869,11 @@ fn gen_immix_los_large_objects_never_move_and_reclaim_on_major() {
 
     let rep_min = mutator.collect_minor(0);
     assert!(rep_min.stats.dirty_cards_scanned >= 1);
-    assert!(rep_min.stats.los_live_bytes >= 16 * 1024);
+    assert!(rep_min.stats.large_object_live_bytes >= 16 * 1024);
 
     // LOS backing storage must NOT move across Minor or Major GC, and slot 900 must stay intact!
     let rep_maj = mutator.collect_major(0);
-    assert!(rep_maj.stats.los_live_bytes >= 16 * 1024);
+    assert!(rep_maj.stats.large_object_live_bytes >= 16 * 1024);
     unsafe {
         let arr_ref = mutator
             .get_root(r_arr)
@@ -1816,7 +1881,10 @@ fn gen_immix_los_large_objects_never_move_and_reclaim_on_major() {
             .unwrap()
             .cast::<ArrayObject>()
             .as_ref();
-        assert_eq!(arr_ref.ptr.addr().as_ptr() as usize, los_storage_addr0);
+        assert_eq!(
+            arr_ref.ptr.addr().as_ptr() as usize,
+            large_object_storage_addr0
+        );
         let v900 = arr_ref.ptr.as_ref().data()[900].get_relaxed();
         assert_eq!(read_string_str(v900), Some("in-los-slot-900"));
     }
@@ -1824,7 +1892,7 @@ fn gen_immix_los_large_objects_never_move_and_reclaim_on_major() {
     // Drop root to the LOS array -> Major GC must reclaim LOS back to 0 bytes!
     mutator.pop_roots_to(0);
     let rep_reclaim = mutator.collect_major(0);
-    assert_eq!(rep_reclaim.stats.los_live_bytes, 0);
+    assert_eq!(rep_reclaim.stats.large_object_live_bytes, 0);
 }
 
 #[test]
@@ -1890,6 +1958,11 @@ fn gen_immix_generational_droppables_skip_old_on_minor_and_reclaim_on_major() {
     unsafe extern "C" fn set_flag(ptr: *mut c_void) {
         unsafe { (*(ptr.cast::<AtomicBool>())).store(true, Ordering::SeqCst) };
     }
+    static GEN_SET_FLAG_VTABLE: RustPayloadVTable = RustPayloadVTable {
+        type_id: std::any::TypeId::of::<AtomicBool>,
+        drop_fn: set_flag,
+        clone_fn: None,
+    };
     YOUNG_DROPPED.store(false, Ordering::SeqCst);
     OLD_DROPPED.store(false, Ordering::SeqCst);
 
@@ -1910,7 +1983,7 @@ fn gen_immix_generational_droppables_skip_old_on_minor_and_reclaim_on_major() {
     let old_ri = unsafe {
         let payload = RustInstanceData::new(
             (&raw const OLD_DROPPED).cast_mut().cast::<c_void>(),
-            Some(set_flag),
+            Some(&GEN_SET_FLAG_VTABLE),
         );
         mutator.alloc_rust_instance(cls, payload, &[])
     };
@@ -1923,7 +1996,7 @@ fn gen_immix_generational_droppables_skip_old_on_minor_and_reclaim_on_major() {
     let _dead_young = unsafe {
         let payload = RustInstanceData::new(
             (&raw const YOUNG_DROPPED).cast_mut().cast::<c_void>(),
-            Some(set_flag),
+            Some(&GEN_SET_FLAG_VTABLE),
         );
         mutator.alloc_rust_instance(cls, payload, &[])
     };
@@ -2053,4 +2126,258 @@ fn young_external_bytes_pressure_runs_minor_gc_without_spurious_major_escalation
         "promoted Old-Gen external bytes above threshold must escalate to Major GC"
     );
     mutator.pop_roots_to(mark);
+}
+
+// ============================================================================
+// Wave 1-A Invariant Regression Tests (NB-04/05/107, NB-06, NB-14, NB-69)
+// ============================================================================
+
+#[test]
+fn major_gc_dead_droppable_never_skips_cards_on_immediate_minor_and_major_gc() {
+    static DROPPED: AtomicUsize = AtomicUsize::new(0);
+    unsafe extern "C" fn on_drop(_p: *mut c_void) {
+        DROPPED.fetch_add(1, Ordering::SeqCst);
+    }
+    static ON_DROP_VTABLE: RustPayloadVTable = RustPayloadVTable {
+        type_id: std::any::TypeId::of::<()>,
+        drop_fn: on_drop,
+        clone_fn: None,
+    };
+    DROPPED.store(0, Ordering::SeqCst);
+
+    let mut mutator = Mutator::standalone(32 * 1024);
+    mutator.heap().set_stress_gc(false);
+    let (arena, cls) = build_test_class_in_arena(
+        "Host",
+        0,
+        1,
+        ClassKind::empty(),
+        TypeTag::from_raw(501),
+        None,
+    );
+    let (rust_arena, rust_cls) = build_test_class_in_arena(
+        "DeadRust",
+        0,
+        0,
+        ClassKind::RUST,
+        TypeTag::from_raw(502),
+        None,
+    );
+    unsafe {
+        mutator.heap().register_owned_arena(arena, None);
+        mutator.heap().register_owned_arena(rust_arena, None);
+    }
+
+    // Allocate a live InstanceObject and a RustInstanceObject together and promote
+    // BOTH into the SAME Old-Gen Immix block via Major GC.
+    let host = unsafe { mutator.alloc_instance_zeroed(cls) };
+    let r_host = mutator.push_root(val_obj(host));
+    let dead_ri = unsafe {
+        let data = RustInstanceData::new(ptr::null_mut(), Some(&ON_DROP_VTABLE));
+        mutator.alloc_rust_instance(rust_cls, data, &[])
+    };
+    let r_ri = mutator.push_root(val_obj(dead_ri));
+
+    mutator.collect_major(0);
+    let host_old_addr = mutator.get_root(r_host).as_ptr().unwrap().addr().as_ptr() as usize;
+    let ri_old_addr = mutator.get_root(r_ri).as_ptr().unwrap().addr().as_ptr() as usize;
+    assert!(mutator.heap().in_old(host_old_addr));
+    assert!(mutator.heap().in_old(ri_old_addr));
+    assert_eq!(DROPPED.load(Ordering::SeqCst), 0);
+
+    // Drop ONLY the RustInstanceObject (leaving `host` live in the same Immix block)
+    // and run Major GC: `DeferredDrop` extracts `RustInstanceData` in STW and drops it
+    // post-STW, leaving the Immix block immediately active (zero PendingEntomb skip!).
+    mutator.pop_roots_to(r_host + 1);
+    let maj = mutator.collect_major(0);
+    assert!(maj.ran_collection);
+    assert_eq!(DROPPED.load(Ordering::SeqCst), 1);
+
+    // Immediately store a brand-new Nursery string into `host` (Old->Young edge in the
+    // exact block that just held a dead droppable!) and run Minor GC + Major GC.
+    let young_str = mutator.alloc_string("young-payload-after-deferred-drop-0123456789");
+    let young_addr = young_str.addr().as_ptr() as usize;
+    assert!(mutator.heap().in_nursery(young_addr));
+    unsafe {
+        let h_ptr = mutator
+            .get_root(r_host)
+            .as_ptr()
+            .unwrap()
+            .cast::<InstanceObject>();
+        let no_gc = mutator.no_gc();
+        let slot = h_ptr.as_ref().get_slot_unchecked(0);
+        mutator.heap().store_slot(no_gc, slot, val_obj(young_str));
+    }
+
+    // Minor GC MUST scan `host`'s dirty card (and pass `gc_verifier`!), forwarding `young_str`.
+    mutator.collect_minor(0);
+    unsafe {
+        let h_ptr = mutator
+            .get_root(r_host)
+            .as_ptr()
+            .unwrap()
+            .cast::<InstanceObject>();
+        let field_val = h_ptr.as_ref().get_slot_unchecked(0).get();
+        assert_eq!(
+            read_string_str(field_val),
+            Some("young-payload-after-deferred-drop-0123456789")
+        );
+    }
+
+    // Immediate follow-up Major GC must also keep everything intact and pass bitmap verification.
+    mutator.collect_major(0);
+    unsafe {
+        let h_ptr = mutator
+            .get_root(r_host)
+            .as_ptr()
+            .unwrap()
+            .cast::<InstanceObject>();
+        let field_val = h_ptr.as_ref().get_slot_unchecked(0).get();
+        assert_eq!(
+            read_string_str(field_val),
+            Some("young-payload-after-deferred-drop-0123456789")
+        );
+    }
+    mutator.pop_roots_to(0);
+}
+
+#[test]
+fn alloc_instance_zeroed_large_dirties_large_object_cards_under_gc_verifier() {
+    let mut mutator = Mutator::standalone(32 * 1024);
+    mutator.heap().set_stress_gc(false);
+
+    // 600 fields * 16 bytes = 9,600 bytes > LARGE_OBJECT_THRESHOLD (8 KiB) -> allocated in LOS!
+    let (arena, large_cls) = build_test_class_in_arena(
+        "LargeLosInstance",
+        0,
+        600,
+        ClassKind::empty(),
+        TypeTag::from_raw(503),
+        None,
+    );
+    unsafe { mutator.heap().register_owned_arena(arena, None) };
+
+    let inst = unsafe { mutator.alloc_instance_zeroed(large_cls) };
+    let inst_addr = inst.addr().as_ptr() as usize;
+    assert!(
+        mutator.heap().in_large_object_space(inst_addr),
+        "600-field InstanceObject must allocate in LOS"
+    );
+    let r_inst = mutator.push_root(val_obj(inst));
+
+    // Store a young Nursery string into a high-index field (near end of the LOS instance)
+    // and trigger Minor GC — under `--features gc_verifier` this verifies ALL LOS cards!
+    let young = mutator.alloc_string("los-instance-young-field-value-0123456789");
+    unsafe {
+        let cur_inst = mutator
+            .get_root(r_inst)
+            .as_ptr()
+            .unwrap()
+            .cast::<InstanceObject>();
+        let no_gc = mutator.no_gc();
+        let slot = cur_inst.as_ref().get_slot_unchecked(599);
+        mutator.heap().store_slot(no_gc, slot, val_obj(young));
+    }
+
+    mutator.collect_minor(0);
+    mutator.collect_major(0);
+
+    unsafe {
+        let cur_inst = mutator
+            .get_root(r_inst)
+            .as_ptr()
+            .unwrap()
+            .cast::<InstanceObject>();
+        let val = cur_inst.as_ref().get_slot_unchecked(599).get();
+        assert_eq!(
+            read_string_str(val),
+            Some("los-instance-young-field-value-0123456789")
+        );
+    }
+    mutator.pop_roots_to(0);
+}
+
+#[test]
+fn intern_type_deduplicates_and_survives_minor_and_major_gc_immortally() {
+    let mut mutator = Mutator::standalone(16 * 1024);
+    mutator.heap().set_stress_gc(false);
+
+    // Primitive types with `canonical_id = None` fast-path to Sentinels.
+    let int_ty = mutator.alloc_type(None, RealizedTy::Int);
+    assert_eq!(int_ty, mutator.sentinels().int_type);
+
+    // Compound types deduplicate across `Mutator::alloc_type` and `Heap::intern_type`.
+    let list_int_a = mutator.alloc_type(None, RealizedTy::list(RealizedTy::Int));
+    let list_int_b = mutator.alloc_type(None, RealizedTy::list(RealizedTy::Int));
+    let list_int_c = mutator
+        .heap()
+        .intern_type(RealizedTy::list(RealizedTy::Int));
+    assert_eq!(list_int_a, list_int_b);
+    assert_eq!(list_int_a, list_int_c);
+
+    let addr = list_int_a.addr().as_ptr() as usize;
+    assert!(!mutator.heap().in_nursery(addr));
+    assert!(!mutator.heap().in_old(addr));
+    assert!(!mutator.heap().in_large_object_space(addr));
+
+    // Even completely unrooted across Minor + Major GCs, interned TypeObjects stay
+    // immortal, never move, and never register in `droppables`.
+    let tup = mutator.alloc_tuple(&[(list_int_a, Value::int(42))]);
+    let r_tup = mutator.push_root(val_obj(tup));
+
+    let r1 = mutator.collect_minor(0);
+    assert_eq!(r1.stats.freed_droppable_count, 0);
+    let r2 = mutator.collect_minor(0);
+    assert_eq!(r2.stats.freed_droppable_count, 0);
+    let r3 = mutator.collect_major(0);
+    assert_eq!(r3.stats.freed_droppable_count, 0);
+
+    // Re-interning still returns the exact same pointer, and the TupleSlot still points to it.
+    let list_int_after = mutator
+        .heap()
+        .intern_type(RealizedTy::list(RealizedTy::Int));
+    assert_eq!(list_int_after, list_int_a);
+    unsafe {
+        let cur_tup = mutator
+            .get_root(r_tup)
+            .as_ptr()
+            .unwrap()
+            .cast::<TupleObject>();
+        let slot = &cur_tup.as_ref().data()[0];
+        assert_eq!(slot.ty, list_int_a);
+        assert_eq!(slot.ty.as_ref().ty, RealizedTy::list(RealizedTy::Int));
+        assert_eq!(slot.value.as_int(), Some(42));
+    }
+    mutator.pop_roots_to(0);
+}
+
+#[test]
+fn large_object_bytes_since_major_proactively_triggers_major_gc() {
+    // Compact 16 KiB Nursery -> `min_major_trigger == 64 KiB`.
+    let mut mutator = Mutator::standalone(16 * 1024);
+    mutator.heap().set_stress_gc(false);
+    assert_eq!(mutator.heap().major_collections(), 0);
+
+    // Allocate 16 dead ~16 KiB LOS ArrayStorageObjects (~256 KiB total >> 64 KiB trigger)
+    // WITHOUT manually calling `collect()`. `large_object_bytes_since_major` must trigger Major GC!
+    for _ in 0..16 {
+        let storage = mutator.alloc_array_storage(1024);
+        assert!(
+            mutator
+                .heap()
+                .in_large_object_space(storage.addr().as_ptr() as usize)
+        );
+    }
+
+    assert!(
+        mutator.heap().major_collections() >= 2,
+        "expected LOS allocation pressure to trigger Major GCs automatically, got {}",
+        mutator.heap().major_collections()
+    );
+    // Dead LOS objects must have been reclaimed rather than accumulating all 256 KiB.
+    assert!(
+        mutator.heap().large_object_live_bytes() < 128 * 1024,
+        "expected dead LOS extents to be reclaimed by triggered Major GCs, got {} live bytes",
+        mutator.heap().large_object_live_bytes()
+    );
 }

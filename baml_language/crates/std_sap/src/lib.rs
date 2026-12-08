@@ -1,10 +1,10 @@
-#![allow(non_snake_case, non_camel_case_types)]
+#![allow(non_snake_case, non_camel_case_types, clippy::unused_async_trait_impl)]
 
 pub mod bindings;
 mod glue;
 
 use crate::bindings::{
-    Any, AsyncScope, GcThrow, Panic, Root, Scope, Str, Type,
+    Any, AsyncCx, AsyncGcThrow, AsyncRoot, AsyncType, Gc, GcThrow, Panic, Root, Str, Type,
     errors::{LlmClient, ParseError},
 };
 
@@ -18,61 +18,58 @@ pub mod sap {
 
 impl crate::bindings::sap::Rust for Natives {
     fn _new_parse_cache<'s>(
-        cx: &mut Scope<'s>,
+        gc: &mut Gc<'s>,
         _type_param_0_t: Type<'s>,
     ) -> Result<
         Root<'s, crate::bindings::sap::_ParseCache::Instance>,
         GcThrow<'s, Root<'s, ParseError::Instance>>,
     > {
-        Err(GcThrow::Error(cx.root_owned(ParseError::Owned {
+        Err(GcThrow::Error(gc.alloc_owned(ParseError::Owned {
             message: SAP_UNSUPPORTED_MSG.to_owned(),
         })))
     }
 
-    fn _reads_shapes<'s>(
-        _cx: &mut Scope<'s>,
-        _type_param_0_t: Type<'s>,
-    ) -> Result<bool, Panic<'s>> {
+    fn _reads_shapes<'s>(_gc: &mut Gc<'s>, _type_param_0_t: Type<'s>) -> Result<bool, Panic<'s>> {
         Ok(false)
     }
 
-    fn coerce<'s>(
-        cx: &mut AsyncScope<'s>,
-        _type_param_0_t: Type<'s>,
-        _value: Root<'s, Any>,
-    ) -> impl std::future::Future<
-        Output = Result<Root<'s, Any>, GcThrow<'s, Root<'s, ParseError::Instance>>>,
-    > + Send {
-        std::future::ready(Err(GcThrow::Error(cx.root_owned(ParseError::Owned {
-            message: SAP_UNSUPPORTED_MSG.to_owned(),
-        }))))
+    async fn coerce<'s>(
+        cx: &mut AsyncCx<'s>,
+        _type_param_0_t: AsyncType<'s>,
+        _value: AsyncRoot<'s, Any>,
+    ) -> Result<AsyncRoot<'s, Any>, AsyncGcThrow<'s, AsyncRoot<'s, ParseError::Instance>>> {
+        Err(AsyncGcThrow::Error(cx.with_gc(|gc| {
+            gc.alloc_async(ParseError::Owned {
+                message: SAP_UNSUPPORTED_MSG.to_owned(),
+            })
+        })))
     }
 }
 
 impl crate::bindings::sap::_ParseCache::Rust for crate::sap::_ParseCache {
-    fn _parse_final<'s>(
+    async fn _parse_final<'s>(
         &self,
-        cx: &mut AsyncScope<'s>,
-        _type_param_0_t: Type<'s>,
-        _json: Root<'s, Str>,
-    ) -> impl std::future::Future<
-        Output = Result<Root<'s, Any>, GcThrow<'s, Root<'s, LlmClient::Instance>>>,
-    > + Send {
-        std::future::ready(Err(GcThrow::Error(cx.root_owned(LlmClient::Owned {
-            message: SAP_UNSUPPORTED_MSG.to_owned(),
-        }))))
+        cx: &mut AsyncCx<'s>,
+        _type_param_0_t: AsyncType<'s>,
+        _json: AsyncRoot<'s, Str>,
+    ) -> Result<AsyncRoot<'s, Any>, AsyncGcThrow<'s, AsyncRoot<'s, LlmClient::Instance>>> {
+        Err(AsyncGcThrow::Error(cx.with_gc(|gc| {
+            gc.alloc_async(LlmClient::Owned {
+                message: SAP_UNSUPPORTED_MSG.to_owned(),
+            })
+        })))
     }
 
-    fn _parse_partial<'s>(
+    async fn _parse_partial<'s>(
         &self,
-        cx: &mut AsyncScope<'s>,
-        _type_param_0_t: Type<'s>,
-        _json: Root<'s, Str>,
-    ) -> impl std::future::Future<
-        Output = Result<Root<'s, Any>, GcThrow<'s, Root<'s, LlmClient::Instance>>>,
-    > + Send {
-        std::future::ready(Err(GcThrow::Error(cx.root_owned(LlmClient::Owned {
-            message: SAP_UNSUPPORTED_MSG.to_owned(),
-        }))))
+        cx: &mut AsyncCx<'s>,
+        _type_param_0_t: AsyncType<'s>,
+        _json: AsyncRoot<'s, Str>,
+    ) -> Result<AsyncRoot<'s, Any>, AsyncGcThrow<'s, AsyncRoot<'s, LlmClient::Instance>>> {
+        Err(AsyncGcThrow::Error(cx.with_gc(|gc| {
+            gc.alloc_async(LlmClient::Owned {
+                message: SAP_UNSUPPORTED_MSG.to_owned(),
+            })
+        })))
     }
 }

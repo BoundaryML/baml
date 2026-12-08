@@ -16,8 +16,7 @@ use baml_type::{
 };
 use bex2_abi::{
     OSWorker, TAG_OBJ_GENERIC, TAG_OBJ_TYPE, array_storage_data_ptr, instance_slots_ptr,
-    map_entries_hashes_ptr_raw, map_entries_records_ptr, tuple_data_ptr, value_as_raw_ptr,
-    value_layout,
+    tuple_data_ptr, value_as_raw_ptr, value_layout,
 };
 use bex2_heap_types::{
     ArrayObject, BoundMethodObject, ClassObject, ClosureObject, EnumVariantObject,
@@ -27,7 +26,8 @@ use bex2_heap_types::{
 
 use crate::{
     ops::{
-        array_push, bigint_to_num, read_str, snapshot_array_len_and_storage, snapshot_map_backing,
+        array_push, bigint_to_num, read_str, snapshot_array_len_and_storage,
+        snapshot_map_entries_rooted,
     },
     reflect::type_context::RuntimeTypeContext,
     static_materialize::MaterializedProgram,
@@ -114,21 +114,9 @@ pub(crate) fn alloc_kind_view(w: &mut OSWorker, kind: TypeKind, ty_val: Value) -
     alloc_instance_with_fields(w, cls, &[], &[ty_val])
 }
 
-/// Throws a `baml.panics.UserPanic` (or falls back to `throw_message`).
+/// Throws a typed `baml.panics.UserPanic`.
 pub(crate) fn throw_user_panic(w: &mut OSWorker, message: &str) {
-    let mark = w.root_mark();
-    let msg_val = w.alloc_string_val(message);
-    let r_msg = w.push_root(msg_val);
-    if let Some(panic_cls) = w.runtime().user_panic_class() {
-        let msg = w.get_root(r_msg);
-        let inst = alloc_instance_with_fields(w, panic_cls, &[], &[msg]);
-        w.pop_roots_to(mark);
-        w.set_exception(inst.with_panic());
-    } else {
-        let msg = w.get_root(r_msg);
-        w.pop_roots_to(mark);
-        w.set_exception(msg.with_panic());
-    }
+    w.throw_panic(bex2_abi::RtPanic::UserPanic(message));
 }
 
 /// Throws `reflect.errors.InvalidArgument { message }`.
@@ -141,11 +129,10 @@ pub(crate) fn throw_invalid_argument(w: &mut OSWorker, message: &str) {
         let msg = w.get_root(r_msg);
         let inst = alloc_instance_with_fields(w, cls, &[], &[msg]);
         w.pop_roots_to(mark);
-        w.set_exception(inst);
+        w.raise_exception(inst);
     } else {
-        let msg = w.get_root(r_msg);
         w.pop_roots_to(mark);
-        w.set_exception(msg);
+        w.throw_error(bex2_abi::RtError::InvalidArgument(message));
     }
 }
 
@@ -158,7 +145,7 @@ pub(crate) fn throw_compilation_error(w: &mut OSWorker, code: &str, message: &st
     let err_cls = program_of(w).and_then(|p| p.find_reflect_class("errors", "CompilationError"));
     let Some(err_cls) = err_cls else {
         w.pop_roots_to(mark);
-        w.throw_message(message);
+        w.throw_panic(bex2_abi::RtPanic::UserPanic(message));
         return;
     };
 
@@ -167,8 +154,7 @@ pub(crate) fn throw_compilation_error(w: &mut OSWorker, code: &str, message: &st
         let diag_ty = {
             let cls_ref = unsafe { diag_cls.as_ref() };
             let head = unsafe { TypeHead::new(*cls_ref.type_tag(), diag_cls.cast::<Object>()) };
-            let t = w.alloc_type(None, RealizedTy::Class(head, Box::new([])));
-            Some(t)
+            w.alloc_type(None, RealizedTy::Class(head, Box::new([])))
         };
         let arr = w.alloc_array_val(1, diag_ty);
         let r_arr = w.push_root(arr);
@@ -177,11 +163,22 @@ pub(crate) fn throw_compilation_error(w: &mut OSWorker, code: &str, message: &st
         let r_code = w.push_root(code_v);
         let sev_v = w.alloc_string_val("error");
         let r_sev = w.push_root(sev_v);
-        let hl_arr = w.alloc_array_val(0, None);
+        let reflect_cls_ty = |w: &mut OSWorker, name: &str| {
+            if let Some(cls) = program_of(w).and_then(|p| p.find_reflect_class("", name)) {
+                let head = unsafe { TypeHead::new(*cls.as_ref().type_tag(), cls.cast::<Object>()) };
+                w.alloc_type(None, RealizedTy::Class(head, Box::new([])))
+            } else {
+                w.sentinels().unknown_type
+            }
+        };
+        let hl_ty = reflect_cls_ty(w, "DiagnosticHighlight");
+        let hl_arr = w.alloc_array_val(0, hl_ty);
         let r_hl = w.push_root(hl_arr);
-        let ann_arr = w.alloc_array_val(0, None);
+        let ann_ty = reflect_cls_ty(w, "DiagnosticAnnotation");
+        let ann_arr = w.alloc_array_val(0, ann_ty);
         let r_ann = w.push_root(ann_arr);
-        let rel_arr = w.alloc_array_val(0, None);
+        let rel_ty = reflect_cls_ty(w, "DiagnosticRelatedInfo");
+        let rel_arr = w.alloc_array_val(0, rel_ty);
         let r_rel = w.push_root(rel_arr);
 
         let diag_fields = [
@@ -201,13 +198,14 @@ pub(crate) fn throw_compilation_error(w: &mut OSWorker, code: &str, message: &st
         unsafe { array_push(w, w.get_root(r_arr), w.get_root(r_diag)) };
         w.get_root(r_arr)
     } else {
-        w.alloc_array_val(0, None)
+        let unknown_ty = w.sentinels().unknown_type;
+        w.alloc_array_val(0, unknown_ty)
     };
     let r_diags = w.push_root(diags_arr);
     let err =
         alloc_instance_with_fields(w, err_cls, &[], &[w.get_root(r_msg), w.get_root(r_diags)]);
     w.pop_roots_to(mark);
-    w.set_exception(err);
+    w.raise_exception(err);
 }
 
 /// Enforces the private `_ty` kind invariant on a reflection kind view, throwing
@@ -281,7 +279,7 @@ pub(crate) fn alloc_meta(
     let doc_v = docstring.map_or(Value::NULL, |s| w.alloc_string_val(s));
     let r_doc = w.push_root(doc_v);
     let str_ty = w.sentinels().string_type;
-    let other_v = w.alloc_map_val(0, Some(str_ty), Some(str_ty));
+    let other_v = w.alloc_map_val(0, str_ty, str_ty);
     let r_other = w.push_root(other_v);
 
     let fields = [
@@ -428,7 +426,7 @@ pub(crate) fn value_concrete_ty(w: &OSWorker, val: Value) -> Option<RealizedTy<T
     let layout = unsafe { value_layout(val) }?;
     let raw = value_as_raw_ptr(val);
     match layout {
-        ObjectLayout::SmolString | ObjectLayout::String | ObjectLayout::StringSlice => {
+        ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice => {
             Some(RealizedTy::String)
         }
         ObjectLayout::Bytes => Some(RealizedTy::Uint8Array),
@@ -529,7 +527,7 @@ pub(crate) fn value_singleton_ty(w: &OSWorker, val: Value) -> Option<RealizedTy<
     }
     if let Some(layout) = unsafe { value_layout(val) } {
         match layout {
-            ObjectLayout::SmolString | ObjectLayout::String | ObjectLayout::StringSlice => {
+            ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice => {
                 let s = unsafe { read_str(val) }?;
                 return Some(RealizedTy::Literal(
                     Literal::String(s.to_owned()),
@@ -567,38 +565,25 @@ pub(crate) fn value_fits_ty(w: &OSWorker, val: Value, expected: &RealizedTy<Type
     ctx.is_subtype(&Ty::from(&val_ty), &Ty::from(expected))
 }
 
-/// Reads all `(String, Value)` entries from a BAML `map<string, V>` in insertion order.
-pub(crate) fn read_string_map_entries(map_val: Value) -> Option<Vec<(String, Value)>> {
+/// Reads all `(String, Value)` entries from a BAML `map<string, V>` in insertion order
+/// via a consistent seqlock snapshot.
+///
+/// # GC Safety
+/// The returned `Value`s are **unrooted** — callers must root them before any GC
+/// allocation or safepoint.
+pub(crate) fn read_string_map_entries(
+    w: &mut OSWorker,
+    map_val: Value,
+) -> Option<Vec<(String, Value)>> {
     if unsafe { value_layout(map_val) } != Some(ObjectLayout::Map) {
         return None;
     }
-    let map = value_as_raw_ptr(map_val).cast::<MapObject>();
-    let (entries_ptr, _) = unsafe { snapshot_map_backing(map) };
-    let used = unsafe {
-        (&*(&raw const (*map).used).cast::<std::sync::atomic::AtomicU32>())
-            .load(std::sync::atomic::Ordering::Acquire)
-    } as usize;
-    #[allow(clippy::cast_possible_truncation)]
-    let cap = unsafe { *entries_ptr.as_ref().capacity() } as usize;
-    let limit = used.min(cap);
-    let mut out = Vec::with_capacity(limit);
-    if limit == 0 {
-        return Some(out);
-    }
-    let entries_raw = entries_ptr.addr().as_ptr().cast::<u8>();
-    let records = unsafe { map_entries_records_ptr(entries_raw) };
-    let hashes = unsafe { map_entries_hashes_ptr_raw(entries_raw, cap) };
-    for i in 0..limit {
-        let h = unsafe {
-            (&*hashes.add(i).cast::<std::sync::atomic::AtomicU32>())
-                .load(std::sync::atomic::Ordering::Acquire)
-        };
-        if h == 0 {
-            continue;
-        }
-        let rec = unsafe { &*records.add(i) };
-        let k = rec.key.get_relaxed();
-        let v = rec.value.get_relaxed();
+    let mark = w.root_mark();
+    let r_map = w.push_root(map_val);
+    let entries = unsafe { snapshot_map_entries_rooted(w, r_map) };
+    w.pop_roots_to(mark);
+    let mut out = Vec::with_capacity(entries.len());
+    for (k, v, _) in entries {
         let ks = unsafe { read_str(k) }?.to_owned();
         out.push((ks, v));
     }

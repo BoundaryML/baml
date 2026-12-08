@@ -1,3 +1,5 @@
+use core::marker::PhantomData;
+
 use bitflags::bitflags;
 
 use crate::{Object, ThinPtr, TruncatedTypeTag};
@@ -7,6 +9,10 @@ use crate::{Object, ThinPtr, TruncatedTypeTag};
 ///
 /// A value is made by the function of its kind and read by the getter of its
 /// kind, so a tag is never paired with a payload of another kind.
+///
+/// `Value` is intentionally `!Send + !Sync`: a raw `Value` may carry an
+/// unrooted GC heap pointer that must not cross OS threads outside a GC-traced
+/// slot (`SharedValue`, root stack, or `BexTask` transfer state).
 #[derive(Clone, Copy, Debug)]
 #[repr(C, align(16))]
 pub struct Value {
@@ -15,6 +21,8 @@ pub struct Value {
     // payload: every byte of a value is then initialized, which reading it as
     // two words requires.
     payload: u64,
+    // Marks `Value` as `!Send + !Sync` with zero layout impact (still 16B, align 16).
+    _not_send: PhantomData<*mut ()>,
 }
 const _: () = assert!(::core::mem::size_of::<Value>() == 16);
 const _: () = assert!(::core::mem::align_of::<Value>() == 16);
@@ -174,6 +182,7 @@ impl Value {
                 flags: ValueHeaderFlags::empty(),
             },
             payload,
+            _not_send: PhantomData,
         }
     }
 
@@ -196,11 +205,47 @@ impl Value {
     }
 }
 
-// A value is shared between workers and handed from one to another: nothing
-// in it is tied to a thread.
-const _: fn() = || {
-    fn sent_and_shared<T: Send + Sync>() {}
-    sent_and_shared::<Value>();
+// Verify at compile time that `Value` is neither `Send` nor `Sync` (`NB-91`).
+// Uses trait-resolution ambiguity: if `Value` ever implemented `Send` or `Sync`,
+// the inherent `Check<Value>::NOT_SEND` / `NOT_SYNC` lookup below would fail to
+// compile with an ambiguity error against the blanket impl.
+const _: () = {
+    trait NotSend {
+        const IS_NOT_SEND: bool = true;
+    }
+    impl<T: ?Sized> NotSend for T {}
+    #[allow(dead_code)]
+    trait IsSend {
+        const IS_NOT_SEND: bool = false;
+    }
+    impl<T: Send + ?Sized> IsSend for T {}
+
+    trait NotSync {
+        const IS_NOT_SYNC: bool = true;
+    }
+    impl<T: ?Sized> NotSync for T {}
+    #[allow(dead_code)]
+    trait IsSync {
+        const IS_NOT_SYNC: bool = false;
+    }
+    impl<T: Sync + ?Sized> IsSync for T {}
+
+    struct Check<T>(PhantomData<T>);
+    impl<T: NotSend> Check<T> {
+        const ASSERT_NOT_SEND: () = assert!(<T as NotSend>::IS_NOT_SEND);
+    }
+    impl<T: NotSync> Check<T> {
+        const ASSERT_NOT_SYNC: () = assert!(<T as NotSync>::IS_NOT_SYNC);
+    }
+    #[allow(dead_code)]
+    const fn check_not_send_sync() {
+        let () = Check::<Value>::ASSERT_NOT_SEND;
+        let () = Check::<Value>::ASSERT_NOT_SYNC;
+    }
+    // Directly exercise ambiguity: `<Value>::IS_NOT_SEND` is unambiguous iff
+    // `Value: !Send` (otherwise both `NotSend` and `IsSend` match!).
+    const _: bool = <Value>::IS_NOT_SEND;
+    const _: bool = <Value>::IS_NOT_SYNC;
 };
 
 // Rust tests: the words of a value cannot be observed from BAML.

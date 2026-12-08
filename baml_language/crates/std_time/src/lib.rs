@@ -165,7 +165,7 @@ impl crate::bindings::time::Instant::Rust for Natives {
     }
 
     fn parse<'s>(
-        cx: &mut crate::bindings::__rt::Scope<'s>,
+        gc: &mut crate::bindings::__rt::Gc<'s>,
         s: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Str>,
     ) -> Result<
         crate::bindings::__rt::Root<'s, crate::bindings::time::Instant::Instance>,
@@ -174,13 +174,13 @@ impl crate::bindings::time::Instant::Rust for Natives {
             crate::bindings::__rt::Root<'s, crate::bindings::errors::ParseError::Instance>,
         >,
     > {
-        let raw = cx.str_as_str(&s).to_owned();
+        let raw = gc.str(&s).to_owned();
         match parse_instant_nanos(&raw) {
-            Ok(nanos) => Ok(cx.root_owned(crate::bindings::time::Instant::Owned {
+            Ok(nanos) => Ok(gc.alloc_owned(crate::bindings::time::Instant::Owned {
                 _nanoseconds: to_rt_bigint(&NumBigInt::from(nanos)),
             })),
-            Err(message) => Err(cx
-                .root_owned(crate::bindings::errors::ParseError::Owned { message })
+            Err(message) => Err(gc
+                .alloc_owned(crate::bindings::errors::ParseError::Owned { message })
                 .into()),
         }
     }
@@ -188,7 +188,7 @@ impl crate::bindings::time::Instant::Rust for Natives {
 
 impl crate::bindings::time::ZonedDateTime::Rust for Natives {
     fn parse<'s>(
-        cx: &mut crate::bindings::__rt::Scope<'s>,
+        gc: &mut crate::bindings::__rt::Gc<'s>,
         s: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Str>,
     ) -> Result<
         crate::bindings::__rt::Root<'s, crate::bindings::time::ZonedDateTime::Instance>,
@@ -197,17 +197,17 @@ impl crate::bindings::time::ZonedDateTime::Rust for Natives {
             crate::bindings::__rt::Root<'s, crate::bindings::errors::ParseError::Instance>,
         >,
     > {
-        let full = cx.str_as_str(&s).to_owned();
+        let full = gc.str(&s).to_owned();
         match parse_zoned_datetime_parts(&full) {
             Ok((nanos, offset_ns, iana)) => {
-                Ok(cx.root_owned(crate::bindings::time::ZonedDateTime::Owned {
+                Ok(gc.alloc_owned(crate::bindings::time::ZonedDateTime::Owned {
                     _nanoseconds: to_rt_bigint(&NumBigInt::from(nanos)),
                     _offset_ns: offset_ns,
                     _iana: iana,
                 }))
             }
-            Err(message) => Err(cx
-                .root_owned(crate::bindings::errors::ParseError::Owned { message })
+            Err(message) => Err(gc
+                .alloc_owned(crate::bindings::errors::ParseError::Owned { message })
                 .into()),
         }
     }

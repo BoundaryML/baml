@@ -11,7 +11,7 @@ use bex2_heap_types::{
     ClosureCapture, ClosureObject, EnumObject, EnumVariantObject, HostClosureObject,
     ImplRuleObject, ImplRuleTableObject, InstanceObject, InterfaceMethod, InterfaceObject,
     MapEntriesObject, MapIndexObject, MapRecord, Object, ObjectLayout, RealizedFunctionObject,
-    RustInstanceObject, SharedValue, SmolStringObject, StringObject, StringSliceObject,
+    RustInstanceObject, SharedValue, SmallStringObject, StringObject, StringSliceObject,
     TAG_TRUNC_CLASS, TAG_TRUNC_ENUM, ThinPtr, TombstoneObject, TruncatedTypeTag, TupleObject,
     TupleSlot, TypeObject, TypeTag, Value,
 };
@@ -22,10 +22,13 @@ pub const VALUE_ALIGN: usize = 16;
 /// Target pointer/word width in bytes (8 bytes on 64-bit targets).
 pub const WORD_SIZE: usize = size_of::<usize>();
 
-/// Rounds `n` up to the next multiple of [`VALUE_ALIGN`] (16).
+/// Rounds `n` up to the next multiple of [`VALUE_ALIGN`] (16), panicking on overflow.
 #[inline]
 pub const fn align_up_16(n: usize) -> usize {
-    (n + (VALUE_ALIGN - 1)) & !(VALUE_ALIGN - 1)
+    match checked_align_up_16(n) {
+        Some(aligned) => aligned,
+        None => panic!("align_up_16 size overflow"),
+    }
 }
 
 /// Checked version of [`align_up_16`], returning `None` on overflow.
@@ -399,7 +402,7 @@ pub unsafe fn rust_instance_to_value(inst: ThinPtr<RustInstanceObject>) -> Value
 // String Object Readers (layout-dispatched, open-world tag independent)
 // ============================================================================
 
-/// Reads the UTF-8 string slice from any string heap object (`SmolString`,
+/// Reads the UTF-8 string slice from any string heap object (`SmallString`,
 /// `String`, or `StringSlice`), returning `None` for non-string layouts.
 ///
 /// # Safety
@@ -408,12 +411,12 @@ pub unsafe fn rust_instance_to_value(inst: ThinPtr<RustInstanceObject>) -> Value
 pub unsafe fn read_string_object_str<'a>(obj: ThinPtr<Object>) -> Option<&'a str> {
     let obj_ref = unsafe { obj.as_ref() };
     match obj_ref.layout() {
-        ObjectLayout::SmolString => {
-            let s: &'a SmolStringObject =
-                unsafe { &*obj.addr().cast::<SmolStringObject>().as_ptr() };
-            let len = usize::from(s.len).min(SmolStringObject::MAX_LEN);
+        ObjectLayout::SmallString => {
+            let s: &'a SmallStringObject =
+                unsafe { &*obj.addr().cast::<SmallStringObject>().as_ptr() };
+            let len = usize::from(s.len).min(SmallStringObject::MAX_LEN);
             let bytes = &s.text[..len];
-            // SAFETY: `SmolStringObject::new` only writes valid UTF-8.
+            // SAFETY: `SmallStringObject::new` only writes valid UTF-8.
             Some(unsafe { std::str::from_utf8_unchecked(bytes) })
         }
         ObjectLayout::String => {
@@ -433,7 +436,7 @@ pub unsafe fn read_string_object_str<'a>(obj: ThinPtr<Object>) -> Option<&'a str
 }
 
 /// Reads the UTF-8 string slice from any [`Value`] whose payload points to a
-/// `SmolString`, `String`, or `StringSlice` object.
+/// `SmallString`, `String`, or `StringSlice` object.
 ///
 /// # Safety
 /// If `val.is_object()`, its payload must point to a live heap object valid for `'a`.

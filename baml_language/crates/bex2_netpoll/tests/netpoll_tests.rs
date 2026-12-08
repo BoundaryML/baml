@@ -1,7 +1,7 @@
 //! Integration & Gate 3 torture tests for `bex2_netpoll`:
 //! 1. **Gate 3 FD-reuse / stale-event storm**: 20,000 rapid open/close/reopen TCP cycles
-//!    under concurrent traffic proving `fdseq` rejects every stale kernel event with
-//!    0 cross-connection mis-wakeups and 0 leaked `PollDesc`s.
+//!    under concurrent traffic proving `fd_generation` rejects every stale kernel event with
+//!    0 cross-connection mis-wakeups and 0 leaked `PollDescriptor`s.
 //! 2. **End-to-end `BexNetPoller` + `BexScheduler` + naked `baml_rt_net_wait`**:
 //!    proves zero-copy optimistic read/write + `EAGAIN` park/wake directly on `BexScheduler`'s
 //!    idle `OSWorker` via `IoPollerOps` + `NetWaitOps`.
@@ -38,7 +38,7 @@ use bex2_abi::OS_WORKER_ANCHOR_HEAD_OFFSET;
 use bex2_abi::{OSWorker, Runtime};
 use bex2_heap::StackMaps;
 use bex2_heap_types::Value;
-use bex2_netpoll::{BexNetPoller, PollDesc};
+use bex2_netpoll::{BexNetPoller, PollDescriptor};
 use bex2_scheduler::{BexScheduler, NET_WAIT_READY, baml_rt_net_wait, baml_rt_spawn_closure};
 
 struct FlagWaker(AtomicBool);
@@ -61,7 +61,7 @@ fn set_nonblocking(fd: std::os::fd::RawFd) {
 }
 
 /// Gate 3 Torture Test: 20,000 rapid open/close/reopen TCP cycles under concurrent traffic,
-/// proving `fdseq` rejects every stale kernel event with 0 mis-wakeups and 0 leaked `PollDesc`s.
+/// proving `fd_generation` rejects every stale kernel event with 0 mis-wakeups and 0 leaked `PollDescriptor`s.
 #[cfg(unix)]
 #[test]
 fn torture_fd_reuse_20k_cycles_zero_stale_miswakeups_and_zero_leaks() {
@@ -125,18 +125,18 @@ fn torture_fd_reuse_20k_cycles_zero_stale_miswakeups_and_zero_leaks() {
         let stream = TcpStream::connect(addr).expect("connect loopback");
         let fd = stream.into_raw_fd();
         set_nonblocking(fd);
-        let pd = poller.register_fd(fd).expect("register_fd");
+        let desc = poller.register_fd(fd).expect("register_fd");
 
         if i % 8 == 0 {
             // Brief arm & immediate close race!
             let flag = Arc::new(FlagWaker(AtomicBool::new(false)));
             let waker = Waker::from(flag);
             let mut cx = Context::from_waker(&waker);
-            let _ = poller.poll_read_ready(pd, &mut cx);
+            let _ = poller.poll_read_ready(desc, &mut cx);
         }
 
-        // Immediately close (deregisters + `libc::close` + bumps `fdseq` + recycles slot!).
-        poller.deregister_and_close(pd);
+        // Immediately close (deregisters + `libc::close` + bumps `fd_generation` + recycles slot!).
+        poller.deregister_and_close(desc);
     }
 
     // Drain any trailing events.
@@ -146,12 +146,12 @@ fn torture_fd_reuse_20k_cycles_zero_stale_miswakeups_and_zero_leaks() {
         "canary socket received a stale mis-wakeup during 20,000 FD reuse cycles!"
     );
 
-    // Close canary and verify ZERO leaked `PollDesc`s!
+    // Close canary and verify ZERO leaked `PollDescriptor`s!
     poller.deregister_and_close(canary_pd);
     assert_eq!(
         poller.live_descriptors(),
         0,
-        "zero PollDesc leaks after 20,000 cycles"
+        "zero PollDescriptor leaks after 20,000 cycles"
     );
 
     stop_accept.store(true, Ordering::Release);
@@ -293,13 +293,13 @@ fn integration_bex_netpoller_with_scheduler_and_baml_rt_net_wait() {
         out: *mut Value,
     ) -> *mut OSWorker {
         let fd = READER_FD.load(Ordering::Acquire) as std::os::fd::RawFd;
-        let pd = READER_PD.load(Ordering::Acquire) as *mut PollDesc;
+        let desc = READER_PD.load(Ordering::Acquire) as *mut PollDescriptor;
         let mut w = worker;
         let mut total = 0usize;
         let mut buf = [0u8; 64];
 
         while total < 12 {
-            BexNetPoller::prepare_read(pd);
+            BexNetPoller::prepare_read(desc);
             let n = unsafe { libc::recv(fd, buf.as_mut_ptr().cast(), buf.len(), 0) };
             if n > 0 {
                 total += n as usize;
@@ -311,7 +311,7 @@ fn integration_bex_netpoller_with_scheduler_and_baml_rt_net_wait() {
             let err = std::io::Error::last_os_error();
             assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
             let (w_next, status) =
-                unsafe { call_net_wait_on_worker(w, pd.cast::<c_void>(), 0, u64::MAX, false) };
+                unsafe { call_net_wait_on_worker(w, desc.cast::<c_void>(), 0, u64::MAX, false) };
             w = w_next;
             assert_eq!(status, NET_WAIT_READY);
         }
@@ -400,4 +400,136 @@ fn proc_exit_notification_wakes_immediately() {
     drop(handle);
     // Keep unused Read import warnings away on non-linux if needed.
     let _ = std::io::empty().read(&mut []);
+}
+
+/// `NB-09`/`NB-10`: Verifies `OwnedPollHandle` generation-checked lifecycle prevents
+/// stale `try_acquire()` and stale `close()` / `Drop` from ever touching a recycled
+/// `PollDescriptor` slot or closing a newly registered connection's OS FD.
+#[cfg(unix)]
+#[test]
+fn nb09_nb10_fd_generation_recycle_rejects_stale_handle_and_never_closes_reused_fd() {
+    use bex2_netpoll::Interest;
+
+    let poller: &'static BexNetPoller =
+        Box::leak(Box::new(BexNetPoller::new().expect("create poller")));
+
+    let mut fds1 = [0 as libc::c_int; 2];
+    assert_eq!(unsafe { libc::pipe(fds1.as_mut_ptr()) }, 0);
+    set_nonblocking(fds1[0]);
+    let h1 = poller
+        .register_fd_handle(fds1[0], Interest::ReadOnly)
+        .expect("register pipe 1");
+    let pd1 = h1.poll_desc();
+    let seq1 = h1.fd_generation();
+    assert!(!h1.is_closed());
+    assert!(h1.try_acquire().is_ok());
+
+    // Explicit close closes the OS fd immediately once refs == 0 and recycles the slab slot!
+    h1.close();
+    assert!(h1.is_closed());
+    assert!(
+        h1.try_acquire().is_err(),
+        "stale handle must fail try_acquire after close"
+    );
+    assert_eq!(poller.live_descriptors(), 0);
+
+    // Register a second pipe — LIFO slab free-list reuses the exact same `PollDescriptor` slot
+    // with a strictly incremented `fd_generation`!
+    let mut fds2 = [0 as libc::c_int; 2];
+    assert_eq!(unsafe { libc::pipe(fds2.as_mut_ptr()) }, 0);
+    set_nonblocking(fds2[0]);
+    let h2 = poller
+        .register_fd_handle(fds2[0], Interest::ReadOnly)
+        .expect("register pipe 2");
+    assert_eq!(h2.poll_desc(), pd1, "slab slot should be LIFO recycled");
+    assert!(
+        h2.fd_generation() > seq1,
+        "fd_generation must advance on recycle"
+    );
+
+    // Stale `h1.try_acquire()`, `h1.close()`, and `drop(h1)` must NEVER affect `h2`!
+    assert!(h1.try_acquire().is_err());
+    h1.close();
+    drop(h1);
+
+    assert!(!h2.is_closed(), "stale handle drop must not close h2");
+    {
+        let guard = h2.try_acquire().expect("h2 must still be live");
+        assert_eq!(guard.raw_fd(), i64::from(fds2[0]));
+        // Write 1 byte to pipe 2 and verify read succeeds on h2's live OS fd!
+        let byte = [0x42u8];
+        assert_eq!(unsafe { libc::write(fds2[1], byte.as_ptr().cast(), 1) }, 1);
+        let mut out = [0u8; 1];
+        assert_eq!(
+            unsafe { libc::read(guard.raw_fd() as libc::c_int, out.as_mut_ptr().cast(), 1) },
+            1
+        );
+        assert_eq!(out[0], 0x42);
+    }
+
+    drop(h2);
+    assert_eq!(poller.live_descriptors(), 0);
+    unsafe {
+        libc::close(fds1[1]);
+        libc::close(fds2[1]);
+    }
+}
+
+/// `NB-51`: Verifies TWO concurrent waiters parked on the same `PollDescriptor` are BOTH
+/// woken by a single edge-triggered kernel readiness event (zero stranded 2nd waiter!).
+#[cfg(unix)]
+#[test]
+fn nb51_two_concurrent_waiters_both_woken_on_single_edge() {
+    use bex2_netpoll::{Interest, PollMode};
+
+    let poller: &'static BexNetPoller =
+        Box::leak(Box::new(BexNetPoller::new().expect("create poller")));
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut client = TcpStream::connect(addr).unwrap();
+    let (server, _) = listener.accept().unwrap();
+    let sfd = server.into_raw_fd();
+    set_nonblocking(sfd);
+
+    let handle = poller
+        .register_fd_handle(sfd, Interest::ReadOnly)
+        .expect("register server socket");
+
+    let obs_gen = {
+        let g = handle.try_acquire().unwrap();
+        g.prepare_read()
+    };
+
+    let f1 = Arc::new(FlagWaker(AtomicBool::new(false)));
+    let w1 = Waker::from(Arc::clone(&f1));
+    let mut cx1 = Context::from_waker(&w1);
+
+    let f2 = Arc::new(FlagWaker(AtomicBool::new(false)));
+    let w2 = Waker::from(Arc::clone(&f2));
+    let mut cx2 = Context::from_waker(&w2);
+
+    let (p1, id1) = handle.poll_ready_since(PollMode::Read, obs_gen, 0, &mut cx1);
+    let (p2, id2) = handle.poll_ready_since(PollMode::Read, obs_gen, 0, &mut cx2);
+    assert!(p1.is_pending());
+    assert!(p2.is_pending());
+    assert_ne!(id1, 0);
+    assert_ne!(id2, 0);
+    assert_ne!(id1, id2);
+
+    // Trigger a single readability edge from the peer.
+    client.write_all(b"X").unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !(f1.0.load(Ordering::SeqCst) && f2.0.load(Ordering::SeqCst)) {
+        assert!(
+            Instant::now() < deadline,
+            "both waiters must be woken on a single readiness edge (f1={}, f2={})",
+            f1.0.load(Ordering::SeqCst),
+            f2.0.load(Ordering::SeqCst),
+        );
+        let _ = poller.poll_blocking(20_000_000, None);
+    }
+
+    drop(handle);
 }

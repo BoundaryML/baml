@@ -9,7 +9,7 @@ use baml_native_rt::Array;
 use indexmap::IndexMap;
 
 use crate::bindings::{
-    GcThrow, Panic, Root, Scope, Str,
+    Gc, GcThrow, Panic, Root, Str,
     panics::UserPanic,
     regex::{Error, ErrorKind, Group, Match},
 };
@@ -348,14 +348,14 @@ const fn offset_int(chars: usize) -> i64 {
     chars as i64
 }
 
-fn abort_panic<'s>(cx: &mut Scope<'s>, prog: &Program, abort: SearchAborted) -> Panic<'s> {
+fn abort_panic<'s>(gc: &mut Gc<'s>, prog: &Program, abort: SearchAborted) -> Panic<'s> {
     let message = format!(
         "baml.regex: {} while matching /{}/ — this pattern was compiled with \
          `backtracking = true`, whose matching time is not bounded",
         abort.reason,
         prog.pattern()
     );
-    Panic::UserPanic(cx.root_owned(UserPanic::Owned { message }))
+    Panic::UserPanic(gc.alloc_owned(UserPanic::Owned { message }))
 }
 
 fn build_match_owned(
@@ -488,14 +488,14 @@ fn index_of_from(haystack: &str, search: &str, start: i64) -> Option<i64> {
 
 fn replace_template<'s>(
     prog: &Program,
-    cx: &mut Scope<'s>,
+    gc: &mut Gc<'s>,
     haystack: Root<'s, Str>,
     template: &Root<'s, Str>,
     limit: usize,
 ) -> Result<Root<'s, Str>, Panic<'s>> {
     let replaced = {
-        let hay = cx.str_as_str(&haystack);
-        let tmpl = cx.str_as_str(template);
+        let hay = gc.str(&haystack);
+        let tmpl = gc.str(template);
         prog.replacen(hay, limit, tmpl).map(|cow| match cow {
             Cow::Borrowed(_) => None,
             Cow::Owned(s) => Some(s),
@@ -503,27 +503,29 @@ fn replace_template<'s>(
     };
     match replaced {
         Ok(None) => Ok(haystack),
-        Ok(Some(s)) => Ok(cx.alloc_str(&s)),
-        Err(abort) => Err(abort_panic(cx, prog, abort)),
+        Ok(Some(s)) => Ok(gc.alloc_str(&s)),
+        Err(abort) => Err(abort_panic(gc, prog, abort)),
     }
 }
 
 impl crate::bindings::regex::Rust for Natives {
     fn _compile<'s>(
-        cx: &mut Scope<'s>,
+        gc: &mut Gc<'s>,
         pattern: Root<'s, Str>,
         backtracking: bool,
     ) -> Result<
         Root<'s, crate::bindings::regex::Regex::Instance>,
         GcThrow<'s, Root<'s, Error::Instance>>,
     > {
-        let pat = cx.str_as_str(&pattern).to_owned();
+        let pat = gc.str(&pattern).to_owned();
         match Program::compile(&pat, backtracking) {
             Ok(prog) => Ok(crate::bindings::regex::Regex::instance(
-                cx,
+                gc,
                 crate::regex::Regex(prog),
             )),
-            Err(err) => Err(GcThrow::Error(cx.root_owned(build_error_owned(&pat, &err)))),
+            Err(err) => Err(GcThrow::Error(
+                gc.alloc_owned(build_error_owned(&pat, &err)),
+            )),
         }
     }
 
@@ -537,95 +539,91 @@ impl crate::bindings::regex::Rust for Natives {
 }
 
 impl crate::bindings::regex::Regex::Rust for crate::regex::Regex {
-    fn has_match<'s>(
-        &self,
-        cx: &mut Scope<'s>,
-        haystack: Root<'s, Str>,
-    ) -> Result<bool, Panic<'s>> {
-        let res = self.0.is_match(cx.str_as_str(&haystack));
-        res.map_err(|abort| abort_panic(cx, &self.0, abort))
+    fn has_match<'s>(&self, gc: &mut Gc<'s>, haystack: Root<'s, Str>) -> Result<bool, Panic<'s>> {
+        let res = self.0.is_match(gc.str(&haystack));
+        res.map_err(|abort| abort_panic(gc, &self.0, abort))
     }
 
     fn match_once<'s>(
         &self,
-        cx: &mut Scope<'s>,
+        gc: &mut Gc<'s>,
         haystack: Root<'s, Str>,
     ) -> Result<Option<Root<'s, Match::Instance>>, Panic<'s>> {
-        let hay = cx.str_as_str(&haystack).to_owned();
+        let hay = gc.str(&haystack).to_owned();
         match self.0.find_first(&hay) {
             Ok(Some(raw)) => {
                 let m = build_single_match_owned(&hay, &raw, self.0.names());
-                Ok(Some(cx.root_owned(m)))
+                Ok(Some(gc.alloc_owned(m)))
             }
             Ok(None) => Ok(None),
-            Err(abort) => Err(abort_panic(cx, &self.0, abort)),
+            Err(abort) => Err(abort_panic(gc, &self.0, abort)),
         }
     }
 
     fn match_all<'s>(
         &self,
-        cx: &mut Scope<'s>,
+        gc: &mut Gc<'s>,
         haystack: Root<'s, Str>,
     ) -> Result<Root<'s, Array<Match::Instance>>, Panic<'s>> {
-        let hay = cx.str_as_str(&haystack).to_owned();
+        let hay = gc.str(&haystack).to_owned();
         match self.0.find_all(&hay) {
             Ok(matches) => {
                 let owned = build_matches_owned(&hay, &matches, self.0.names());
-                Ok(cx.root_owned(owned))
+                Ok(gc.alloc_owned(owned))
             }
-            Err(abort) => Err(abort_panic(cx, &self.0, abort)),
+            Err(abort) => Err(abort_panic(gc, &self.0, abort)),
         }
     }
 
     fn match_full<'s>(
         &self,
-        cx: &mut Scope<'s>,
+        gc: &mut Gc<'s>,
         haystack: Root<'s, Str>,
     ) -> Result<Option<Root<'s, Match::Instance>>, Panic<'s>> {
-        let hay = cx.str_as_str(&haystack).to_owned();
+        let hay = gc.str(&haystack).to_owned();
         match self.0.find_exact(&hay) {
             Ok(Some(raw)) => {
                 let m = build_single_match_owned(&hay, &raw, self.0.names());
-                Ok(Some(cx.root_owned(m)))
+                Ok(Some(gc.alloc_owned(m)))
             }
             Ok(None) => Ok(None),
-            Err(abort) => Err(abort_panic(cx, &self.0, abort)),
+            Err(abort) => Err(abort_panic(gc, &self.0, abort)),
         }
     }
 
     fn split<'s>(
         &self,
-        cx: &mut Scope<'s>,
+        gc: &mut Gc<'s>,
         haystack: Root<'s, Str>,
     ) -> Result<Root<'s, Array<Str>>, Panic<'s>> {
-        let hay = cx.str_as_str(&haystack).to_owned();
+        let hay = gc.str(&haystack).to_owned();
         match self.0.split(&hay) {
             Ok(pieces) => {
                 let parts: Vec<String> = pieces
                     .into_iter()
                     .map(|(start, end)| hay[start..end].to_owned())
                     .collect();
-                Ok(cx.root_owned(parts))
+                Ok(gc.alloc_owned(parts))
             }
-            Err(abort) => Err(abort_panic(cx, &self.0, abort)),
+            Err(abort) => Err(abort_panic(gc, &self.0, abort)),
         }
     }
 
     fn _replace_template<'s>(
         &self,
-        cx: &mut Scope<'s>,
+        gc: &mut Gc<'s>,
         haystack: Root<'s, Str>,
         template: Root<'s, Str>,
     ) -> Result<Root<'s, Str>, Panic<'s>> {
-        replace_template(&self.0, cx, haystack, &template, 1)
+        replace_template(&self.0, gc, haystack, &template, 1)
     }
 
     fn _replace_all_template<'s>(
         &self,
-        cx: &mut Scope<'s>,
+        gc: &mut Gc<'s>,
         haystack: Root<'s, Str>,
         template: Root<'s, Str>,
     ) -> Result<Root<'s, Str>, Panic<'s>> {
-        replace_template(&self.0, cx, haystack, &template, 0)
+        replace_template(&self.0, gc, haystack, &template, 0)
     }
 }

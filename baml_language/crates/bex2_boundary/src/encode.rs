@@ -50,7 +50,12 @@ pub fn classify_thrown(value: Value) -> ThrownKind {
         // SAFETY: a static class object.
         let c = unsafe { class.as_ref() };
         if qualified_class_name(class) == "baml.panics.Exit" {
-            return ThrownKind::Exited(glue::instance_get_field(value, 0).as_int().unwrap_or(0));
+            // SAFETY: a live value of the running worker (the glue function is `unsafe` on the new base).
+            return ThrownKind::Exited(
+                unsafe { glue::instance_get_field(value, 0) }
+                    .as_int()
+                    .unwrap_or(0),
+            );
         }
         if c.kind().contains(ClassKind::PANIC) {
             return ThrownKind::Panicked;
@@ -477,7 +482,8 @@ impl Enc<'_> {
                 if unsafe { value_layout(v) } != Some(ObjectLayout::Bytes) {
                     return Err(mismatch("bytes", v));
                 }
-                self.out.put_blob(glue::borrow_bytes(v))?;
+                // SAFETY: a live bytes value of the running worker; the lease pins its buffer.
+                self.out.put_blob(&unsafe { glue::borrow_bytes(v) })?;
             }
             Ty::Bigint => {
                 let (neg, mag) = bigint_of(v).ok_or_else(|| mismatch("bigint", v))?;
@@ -509,7 +515,9 @@ impl Enc<'_> {
                 if unsafe { value_layout(v) } != Some(ObjectLayout::EnumVariant) {
                     return Err(mismatch("enum value", v));
                 }
-                self.out.put_u32(glue::enum_discriminant(v) as u32);
+                // SAFETY: a live value of the running worker (the glue function is `unsafe` on the new base).
+                self.out
+                    .put_u32(unsafe { glue::enum_discriminant(v) } as u32);
             }
             Ty::Optional(_) | Ty::Union(_) => {
                 let (members, nullable) = flat_view(ty);
@@ -723,13 +731,15 @@ impl Enc<'_> {
         // SAFETY: header read of a live value.
         let layout = unsafe { value_layout(v) };
         match layout {
-            Some(ObjectLayout::String | ObjectLayout::SmolString | ObjectLayout::StringSlice) => {
+            Some(ObjectLayout::String | ObjectLayout::SmallString | ObjectLayout::StringSlice) => {
                 self.out.put_u8(dyn_tag::STRING);
-                self.out.put_blob(glue::borrow_str(v).as_bytes())
+                // SAFETY: a live value of the running worker (the glue function is `unsafe` on the new base).
+                self.out.put_blob(unsafe { glue::borrow_str(v) }.as_bytes())
             }
             Some(ObjectLayout::Bytes) => {
                 self.out.put_u8(dyn_tag::BYTES);
-                self.out.put_blob(glue::borrow_bytes(v))
+                // SAFETY: a live bytes value of the running worker; the lease pins its buffer.
+                self.out.put_blob(&unsafe { glue::borrow_bytes(v) })
             }
             Some(ObjectLayout::BigInt) => {
                 self.out.put_u8(dyn_tag::BIGINT);
@@ -854,7 +864,8 @@ impl Enc<'_> {
             TypeKind::Class { fields } => {
                 self.enter(v, depth)?;
                 for (i, f) in fields.iter().enumerate() {
-                    let fv = glue::instance_get_field(v, i);
+                    // SAFETY: a live value of the running worker (the glue function is `unsafe` on the new base).
+                    let fv = unsafe { glue::instance_get_field(v, i) };
                     let fty = substitute(&f.ty, args);
                     if let Err(e) = self.typed(&fty, fv, depth + 1) {
                         self.leave();
@@ -899,7 +910,8 @@ impl Enc<'_> {
                 self.leave();
                 return Err(e);
             }
-            let fv = glue::instance_get_field(v, i);
+            // SAFETY: a live value of the running worker (the glue function is `unsafe` on the new base).
+            let fv = unsafe { glue::instance_get_field(v, i) };
             if let Err(e) = self.dynamic(fv, depth + 1) {
                 self.leave();
                 return Err(format!("field `{}`: {e}", &*f.name));
@@ -915,10 +927,12 @@ impl Enc<'_> {
     }
 
     fn list(&mut self, v: Value, elem: Elem<'_>, depth: usize) -> Result<(), String> {
-        let n = glue::array_len(v);
+        // SAFETY: a live value of the running worker (the glue function is `unsafe` on the new base).
+        let n = unsafe { glue::array_len(v) };
         let mut items = Vec::with_capacity(n);
         for i in 0..n {
-            match glue::array_get(v, i) {
+            // SAFETY: a live value of the running worker (the glue function is `unsafe` on the new base).
+            match unsafe { glue::array_get(v, i) } {
                 Some(x) => items.push(x),
                 None => break,
             }
@@ -937,10 +951,12 @@ impl Enc<'_> {
         (kt, vt): (Elem<'_>, Elem<'_>),
         depth: usize,
     ) -> Result<(), String> {
-        let n = glue::map_len(v);
+        // SAFETY: a live value of the running worker (the glue function is `unsafe` on the new base).
+        let n = unsafe { glue::map_len(v) };
         let mut entries = Vec::with_capacity(n);
         for i in 0..n {
-            match glue::map_entry(v, i) {
+            // SAFETY: a live value of the running worker (the glue function is `unsafe` on the new base).
+            match unsafe { glue::map_entry(v, i) } {
                 Some(e) => entries.push(e),
                 None => break,
             }
@@ -954,7 +970,8 @@ impl Enc<'_> {
     }
 
     fn tuple(&mut self, v: Value, items: Items<'_>, depth: usize) -> Result<(), String> {
-        let len = glue::tuple_len(v);
+        // SAFETY: a live value of the running worker (the glue function is `unsafe` on the new base).
+        let len = unsafe { glue::tuple_len(v) };
         match items {
             Items::Typed(types) => {
                 if types.len() != len {
@@ -964,7 +981,8 @@ impl Enc<'_> {
                     ));
                 }
                 for (i, t) in types.iter().enumerate() {
-                    self.typed(t, glue::tuple_get(v, i), depth + 1)?;
+                    // SAFETY: a live value of the running worker (the glue function is `unsafe` on the new base).
+                    self.typed(t, unsafe { glue::tuple_get(v, i) }, depth + 1)?;
                 }
             }
             Items::Dyn | Items::As(_) => {
@@ -974,7 +992,8 @@ impl Enc<'_> {
                         Items::As(types) => Elem::As(types.get(i).unwrap_or(&Ty::Unknown)),
                         _ => Elem::Dyn,
                     };
-                    self.elem(glue::tuple_get(v, i), elem, depth + 1)?;
+                    // SAFETY: a live value of the running worker (the glue function is `unsafe` on the new base).
+                    self.elem(unsafe { glue::tuple_get(v, i) }, elem, depth + 1)?;
                 }
             }
         }
@@ -1013,8 +1032,9 @@ enum Items<'t> {
 fn str_of(v: Value) -> Option<&'static str> {
     // SAFETY: header read of a live value.
     match unsafe { value_layout(v) } {
-        Some(ObjectLayout::String | ObjectLayout::SmolString | ObjectLayout::StringSlice) => {
-            Some(glue::borrow_str(v))
+        Some(ObjectLayout::String | ObjectLayout::SmallString | ObjectLayout::StringSlice) => {
+            // SAFETY: a live value of the running worker (the glue function is `unsafe` on the new base).
+            Some(unsafe { glue::borrow_str(v) })
         }
         _ => None,
     }
@@ -1026,7 +1046,8 @@ fn bigint_of(v: Value) -> Option<(bool, Vec<u8>)> {
     if v.as_int().is_none() && unsafe { value_layout(v) } != Some(ObjectLayout::BigInt) {
         return None;
     }
-    let mut b = glue::read_bigint_le_bytes(v);
+    // SAFETY: a live value of the running worker (the glue function is `unsafe` on the new base).
+    let mut b = unsafe { glue::read_bigint_le_bytes(v) };
     let neg = b.last().is_some_and(|top| top & 0x80 != 0);
     if neg {
         // Two's complement → magnitude: invert and add one.
@@ -1160,7 +1181,10 @@ fn kind_fits(program: &Program, v: Value, m: &Ty) -> bool {
         Ty::Bytes => layout == Some(ObjectLayout::Bytes),
         Ty::List(_) => layout == Some(ObjectLayout::Array),
         Ty::Map(..) => layout == Some(ObjectLayout::Map),
-        Ty::Tuple(ts) => layout == Some(ObjectLayout::Tuple) && glue::tuple_len(v) == ts.len(),
+        // SAFETY: a live value of the running worker (the glue function is `unsafe` on the new base).
+        Ty::Tuple(ts) => {
+            layout == Some(ObjectLayout::Tuple) && unsafe { glue::tuple_len(v) } == ts.len()
+        }
         Ty::Class(id) | Ty::Generic(id, _) | Ty::Opaque(id) => {
             if is_host_value_type(program, *id) {
                 return host_value_token(v).is_some();
@@ -1174,7 +1198,8 @@ fn kind_fits(program: &Program, v: Value, m: &Ty) -> bool {
         Ty::Enum(id) => enum_owner(v).is_some_and(|o| program.enum_id(o) == Some(*id)),
         Ty::EnumVariant(id, i) => {
             enum_owner(v).is_some_and(|o| program.enum_id(o) == Some(*id))
-                && glue::enum_discriminant(v) == i64::from(*i)
+                // SAFETY: a live value of the running worker (the glue function is `unsafe` on the new base).
+                && unsafe { glue::enum_discriminant(v) } == i64::from(*i)
         }
         Ty::Function(_) => is_callable(v),
         Ty::Future(..) => layout == Some(ObjectLayout::Future),
@@ -1333,7 +1358,7 @@ fn value_kind_name(v: Value) -> &'static str {
     }
     // SAFETY: header read of a live value.
     match unsafe { value_layout(v) } {
-        Some(ObjectLayout::String | ObjectLayout::SmolString | ObjectLayout::StringSlice) => {
+        Some(ObjectLayout::String | ObjectLayout::SmallString | ObjectLayout::StringSlice) => {
             "string"
         }
         Some(ObjectLayout::Instance) => "class instance",

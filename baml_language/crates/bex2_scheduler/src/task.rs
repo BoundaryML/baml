@@ -28,6 +28,7 @@ use bex2_heap_types::Value;
 
 use crate::{
     future::{AwaitAnyGroup, WaiterNode},
+    park::TimerHandle,
     scheduler::SchedulerWakeGate,
     stack::BexTaskStack,
     sync::{AtomicWaitTicket, CancelNode, PermitHold, SemaphoreInner},
@@ -87,6 +88,8 @@ pub const PARK_OP_ATOMIC_WAIT: u32 = 9;
 pub const PARK_OP_SEMAPHORE_WAIT: u32 = 10;
 pub const PARK_OP_ASYNC_AWAIT: u32 = 11;
 pub const PARK_OP_NET_WAIT: u32 = 12;
+pub const PARK_OP_FINALIZER_NEXT: u32 = 13;
+pub const PARK_OP_COLLECT_GARBAGE: u32 = 14;
 
 /// Return statuses written into `SwitchFrame.res_hdr` by `PARK_OP_NET_WAIT`.
 pub const NET_WAIT_READY: i64 = 0;
@@ -96,6 +99,50 @@ pub const NET_WAIT_CLOSED: i64 = -1;
 // ============================================================================
 // Packed BexTaskHandle (stored in FutureObject.task & returned by Future._id)
 // ============================================================================
+
+/// Generation-checked identity for a [`BexTask`] slab slot, eliminating pointer-reuse
+/// ABA bugs in `PackageInitTable` ownership and `AtomicLockTable` lock slots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BexTaskRef {
+    pub ptr: *mut BexTask,
+    pub generation: u32,
+}
+
+// SAFETY: `BexTaskRef` is an immutable identity value `(non-moving slab ptr, generation)`.
+unsafe impl Send for BexTaskRef {}
+// SAFETY: `BexTaskRef` is an immutable identity value.
+unsafe impl Sync for BexTaskRef {}
+
+impl BexTaskRef {
+    /// Sentinel empty task reference (outside any [`BexTask`]).
+    pub const NONE: Self = Self {
+        ptr: ptr::null_mut(),
+        generation: 0,
+    };
+
+    /// Creates a [`BexTaskRef`] from explicit `(ptr, generation)`.
+    #[inline]
+    pub const fn new(ptr: *mut BexTask, generation: u32) -> Self {
+        Self { ptr, generation }
+    }
+
+    /// Snapshots `(ptr, ptr.generation())` from a live `*mut BexTask` (or [`Self::NONE`] if null).
+    #[inline]
+    pub unsafe fn from_raw(ptr: *mut BexTask) -> Self {
+        if ptr.is_null() {
+            Self::NONE
+        } else {
+            // SAFETY: Caller guarantees `ptr` points to a valid non-moving `BexTask`.
+            let generation = unsafe { (*ptr).generation(Ordering::Acquire) };
+            Self { ptr, generation }
+        }
+    }
+
+    #[inline]
+    pub fn is_null(self) -> bool {
+        self.ptr.is_null()
+    }
+}
 
 /// Packed 64-bit `(slab_index, generation)` ABA-free handle to a [`BexTask`].
 #[repr(transparent)]
@@ -138,7 +185,7 @@ pub const fn unpack_task_handle(handle: usize) -> (u32, u32) {
 /// Low-bit tag identifying a `*mut NativeFutureTask` inside [`RunItem`].
 pub const RUN_ITEM_TAG_NATIVE_FUTURE: usize = 1;
 
-/// Pointer-tagged runnable work item carried in every `OSWorker`'s `runnext`,
+/// Pointer-tagged runnable work item carried in every `OSWorker`'s `next_run_item`,
 /// 256-slot [`crate::ChaseLevDeque`], and the Vyukov MPSC global queue.
 ///
 /// - Low bit `0`: `*mut BexTask` (`align(128)`, stackful BAML coroutine).
@@ -314,14 +361,17 @@ impl Drop for NativeFutureHandle {
     }
 }
 
-impl NativeFutureTask {
-    const WAKER_VTABLE: RawWakerVTable = RawWakerVTable::new(
-        Self::waker_clone,
-        Self::waker_wake,
-        Self::waker_wake_by_ref,
-        Self::waker_drop,
-    );
+/// Single canonical `static` vtable for [`NativeFutureTask`] wakers (guaranteed unique
+/// address across all codegen units so `ptr::eq(waker.vtable(), NativeFutureTask::waker_vtable())`
+/// is always exact, unlike a promoted `const`).
+static NATIVE_FUTURE_WAKER_VTABLE: RawWakerVTable = RawWakerVTable::new(
+    NativeFutureTask::waker_clone,
+    NativeFutureTask::waker_wake,
+    NativeFutureTask::waker_wake_by_ref,
+    NativeFutureTask::waker_drop,
+);
 
+impl NativeFutureTask {
     /// Allocates a new [`NativeFutureTask`] initialized in `NF_SCHEDULED` state
     /// with 2 references (1 for the scheduler queue, 1 for the returned [`NativeFutureHandle`]).
     pub(crate) fn allocate<F>(
@@ -356,7 +406,11 @@ impl NativeFutureTask {
             // decrements happen-before dropping the box.
             fence(Ordering::Acquire);
             // SAFETY: Last reference dropped; `ptr` was allocated with `Box::into_raw`.
-            unsafe { drop(Box::from_raw(ptr)) };
+            // Guard with `catch_unwind` (`NB-66`/`NB-75`) so a panicking `Future::drop`
+            // never unwinds across `extern "C"` or kills an `OSWorker`.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                unsafe { drop(Box::from_raw(ptr)) };
+            }));
         }
     }
 
@@ -501,8 +555,12 @@ impl NativeFutureTask {
         };
 
         if cancelled_before_poll {
-            // SAFETY: Exclusive `NF_RUNNING` ownership of `nf.future`.
-            unsafe { *nf.future.get() = None };
+            // Guard `Future::drop` with `catch_unwind` (`NB-66`/`NB-75`) so a panicking
+            // `Drop` never unwinds out of `OSWorker` and always transitions to `NF_COMPLETED`.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                // SAFETY: Exclusive `NF_RUNNING` ownership of `nf.future`.
+                drop(unsafe { (*nf.future.get()).take() });
+            }));
             nf.finish_completed_from_running();
             // SAFETY: Consumes queue ref.
             unsafe { Self::release_ref(ptr) };
@@ -513,20 +571,29 @@ impl NativeFutureTask {
         //    our existing running reference unless the future itself calls `waker.clone()`).
         // SAFETY: `ptr` remains alive for the entire `poll` via the running reference.
         let borrowed_waker = ManuallyDrop::new(unsafe {
-            Waker::from_raw(RawWaker::new(ptr.cast::<()>(), &Self::WAKER_VTABLE))
+            Waker::from_raw(RawWaker::new(ptr.cast::<()>(), &NATIVE_FUTURE_WAKER_VTABLE))
         });
         let mut cx = Context::from_waker(&borrowed_waker);
 
-        // SAFETY: Exclusive `NF_RUNNING` ownership of `nf.future`.
-        let polled = match unsafe { (*nf.future.get()).as_mut() } {
-            Some(fut) => fut.as_mut().poll(&mut cx),
-            None => Poll::Ready(()),
-        };
-
-        if polled.is_ready() {
-            // Drop future immediately while still on `scheduler_sp` inside `SAFEPOINT_IN_NATIVE`.
+        // Guard `Future::poll` with `catch_unwind` (`NB-66`/`NB-75`) so a panicking native
+        // future (or a `BlockingTask`/`TokioTask` resuming unwind) completes safely without
+        // unwinding out of the scheduler thread or killing the `OSWorker`.
+        let polled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             // SAFETY: Exclusive `NF_RUNNING` ownership of `nf.future`.
-            unsafe { *nf.future.get() = None };
+            match unsafe { (*nf.future.get()).as_mut() } {
+                Some(fut) => fut.as_mut().poll(&mut cx),
+                None => Poll::Ready(()),
+            }
+        }));
+
+        if !matches!(polled, Ok(Poll::Pending)) {
+            // Completed (`Poll::Ready`) or panicked (`Err`): drop future safely while still
+            // on `scheduler_sp` inside `SAFEPOINT_IN_NATIVE`, transition `NF_RUNNING -> NF_COMPLETED`,
+            // release the queue reference, and keep `OSWorker` alive.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                // SAFETY: Exclusive `NF_RUNNING` ownership of `nf.future`.
+                drop(unsafe { (*nf.future.get()).take() });
+            }));
             nf.finish_completed_from_running();
             // SAFETY: Consumes queue ref.
             unsafe { Self::release_ref(ptr) };
@@ -537,9 +604,11 @@ impl NativeFutureTask {
         let mut s = nf.state.load(Ordering::Acquire);
         loop {
             if (s & NF_CANCELLED) != 0 {
-                // Cancelled during poll: drop future now and complete!
-                // SAFETY: Still hold exclusive `NF_RUNNING` ownership of `nf.future`.
-                unsafe { *nf.future.get() = None };
+                // Cancelled during poll: drop future safely now and complete!
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    // SAFETY: Still hold exclusive `NF_RUNNING` ownership of `nf.future`.
+                    drop(unsafe { (*nf.future.get()).take() });
+                }));
                 nf.finish_completed_from_running();
                 // SAFETY: Consumes queue ref.
                 unsafe { Self::release_ref(ptr) };
@@ -589,11 +658,73 @@ impl NativeFutureTask {
         }
     }
 
+    /// Returns the static [`RawWakerVTable`] used by [`NativeFutureTask`] wakers.
+    #[inline]
+    pub(crate) fn waker_vtable() -> &'static RawWakerVTable {
+        &NATIVE_FUTURE_WAKER_VTABLE
+    }
+
+    /// C-ABI `Waker::clone` helper for [`NativeFutureTask`] (`NB-76`).
+    ///
+    /// # Safety
+    /// `data` must be null or a valid `*const NativeFutureTask` with refcount >= 1.
+    #[inline]
+    pub(crate) unsafe fn waker_clone_raw(data: *const c_void) -> *const c_void {
+        if !data.is_null() {
+            let ptr = data.cast::<Self>();
+            // SAFETY: Source waker holds a live reference so refcount >= 1.
+            unsafe { (*ptr).state.fetch_add(NF_REF_ONE, Ordering::Relaxed) };
+        }
+        data
+    }
+
+    /// C-ABI `Waker::wake` helper (wakes and consumes one owned reference) (`NB-76`).
+    ///
+    /// # Safety
+    /// `data` must be null or a valid `*const NativeFutureTask` transferring one owned ref.
+    #[inline]
+    pub(crate) unsafe fn waker_wake_raw(data: *const c_void) {
+        if !data.is_null() {
+            let ptr = data.cast::<Self>().cast_mut();
+            // SAFETY: Waker owns one reference; wake then release it.
+            unsafe {
+                Self::wake_raw(ptr);
+                Self::release_ref(ptr);
+            }
+        }
+    }
+
+    /// C-ABI `Waker::wake_by_ref` helper (wakes without changing refcount) (`NB-76`).
+    ///
+    /// # Safety
+    /// `data` must be null or a valid `*const NativeFutureTask` with refcount >= 1.
+    #[inline]
+    pub(crate) unsafe fn waker_wake_by_ref_raw(data: *const c_void) {
+        if !data.is_null() {
+            let ptr = data.cast::<Self>().cast_mut();
+            // SAFETY: Borrowed waker holds a live reference.
+            unsafe { Self::wake_raw(ptr) };
+        }
+    }
+
+    /// C-ABI `Waker::drop` helper (consumes one owned reference) (`NB-76`).
+    ///
+    /// # Safety
+    /// `data` must be null or a valid `*const NativeFutureTask` transferring one owned ref.
+    #[inline]
+    pub(crate) unsafe fn waker_drop_raw(data: *const c_void) {
+        if !data.is_null() {
+            let ptr = data.cast::<Self>().cast_mut();
+            // SAFETY: Consumes waker's reference.
+            unsafe { Self::release_ref(ptr) };
+        }
+    }
+
     unsafe fn waker_clone(data: *const ()) -> RawWaker {
         let ptr = data.cast::<Self>().cast_mut();
         // SAFETY: Source waker holds a live reference so refcount >= 1.
         unsafe { (*ptr).state.fetch_add(NF_REF_ONE, Ordering::Relaxed) };
-        RawWaker::new(data, &Self::WAKER_VTABLE)
+        RawWaker::new(data, &NATIVE_FUTURE_WAKER_VTABLE)
     }
 
     unsafe fn waker_wake(data: *const ()) {
@@ -792,6 +923,7 @@ pub enum ActiveWait {
     /// Waiting on a timer deadline (`baml.sys._sleep`).
     Sleep {
         deadline_ns: u64,
+        timer: Option<TimerHandle>,
         shielded: bool,
     },
     /// Waiting on a legacy BEP-092 async future (`baml_rt_io_wait`).
@@ -804,11 +936,12 @@ pub enum ActiveWait {
         op_ptr: *mut c_void,
         shielded: bool,
     },
-    /// Waiting on a native `bex2_netpoll` `PollDesc` (`baml_rt_net_wait`).
+    /// Waiting on a native `bex2_netpoll` `PollDescriptor` (`baml_rt_net_wait`).
     NetWait {
         poll_desc: *mut c_void,
         mode: u32,
         deadline_ns: u64,
+        timer: Option<TimerHandle>,
         shielded: bool,
     },
     /// Waiting on a `baml.sync.atomic` ticket.
@@ -825,6 +958,13 @@ pub enum ActiveWait {
     SpawnSemaphores {
         semaphores: Vec<(Arc<SemaphoreInner>, usize)>,
         admitted: Arc<AtomicBool>,
+    },
+    /// Persistent `run_finalizer_queue` task parked waiting for `Heap::finalizer_queue` items.
+    FinalizerQueue,
+    /// Task parked in `baml.sys.collect_garbage()` waiting for `completed_epoch >= target_epoch`.
+    FinalizerEpoch {
+        target_epoch: u64,
+        shielded: bool,
     },
 }
 
@@ -855,12 +995,12 @@ pub struct BexTask {
     pub park_arg: usize,
     /// Second scalar argument (shielded flag or packed `(mode | shielded << 32)`) (+40).
     pub park_extra: usize,
-    /// Boot `TrampolineFn` pointer invoked by `bex2_task_boot_trampoline` (+48).
+    /// Boot `TrampolineFn` pointer invoked by `baml_rt_task_boot_trampoline` (+48).
     pub boot_fn: usize,
     /// Boot `args_ptr` passed to `boot_fn` (+56).
     pub boot_args_ptr: usize,
-    /// Boot `argc` passed to `boot_fn` (+64).
-    pub boot_argc: usize,
+    /// Boot `arg_count` passed to `boot_fn` (+64).
+    pub boot_arg_count: usize,
     /// Sentinel frame pointer at the top of `BexTaskStack` (+72).
     pub boot_fp: usize,
     /// Boot return `Value` written by `TrampolineFn` (GC-traced!) (+80).
@@ -869,6 +1009,10 @@ pub struct BexTask {
     pub boot_receiver: Value,
     /// Optional monotonic deadline (ns) written by naked `baml_rt_net_wait` (+112).
     pub park_deadline_ns: u64,
+    /// Boot `type_args` pointer passed to `TrampolineFn` (`0` when `boot_type_arg_count == 0`) (+120).
+    pub boot_type_args_ptr: usize,
+    /// Boot `ntypeargs` count passed to `TrampolineFn` (+128).
+    pub boot_type_arg_count: usize,
 
     // ── Scheduler & GC-traced Rust fields ─────────────────────────────────
     /// Intrusive next pointer for the scheduler's Vyukov MPSC global queue.
@@ -892,6 +1036,13 @@ pub struct BexTask {
     pub has_switch_frame: bool,
     /// `true` for the root entry task (8 MiB stack, notifies root completion).
     pub is_root: bool,
+    /// `true` for the single persistent `run_finalizer_queue` finalizer task.
+    pub is_finalizer: bool,
+    /// `true` for `run_finalizer_queue` and any descendant task spawned (transitively) inside a
+    /// `baml.Cleanup` hook; prevents self-deadlock on `baml.sys.collect_garbage()`.
+    pub in_finalizer_scope: bool,
+    /// Epoch of the `PendingFinalizer` currently executing on `run_finalizer_queue` (`0` if none).
+    pub active_finalizer_epoch: u64,
     /// `true` if `SwitchFrame.(res_hdr, res_pay)` holds a valid GC-traced [`Value`].
     pub switch_frame_has_result_value: bool,
     /// Generational Minor-GC suspended-stack filter (`2` = ran or result updated
@@ -921,14 +1072,23 @@ pub struct BexTask {
     pub thrown_context: Value,
     /// Non-zero when a pending exception must be delivered upon resuming.
     pub has_exception: u64,
+    /// Saved `WorkerRuntimeHeader::handling_ctx` while suspended (GC-traced).
+    pub handling_ctx: Value,
+    /// Saved `WorkerRuntimeHeader::transfer_target` while suspended (GC-traced).
+    pub transfer_target: Value,
+    /// Saved `WorkerRuntimeHeader::transfer_ctx` while suspended (GC-traced).
+    pub transfer_ctx: Value,
     /// Inline lazy sharded intrusive cancellation node (zero heap alloc for `<= 8` children).
     pub cancel: CancelNode,
     /// Semaphores held for the lifetime of this task (`Plan.semaphores`).
     pub held_semaphores: Vec<(Arc<SemaphoreInner>, usize)>,
-    /// Identity IDs currently entered by this task via `baml.sync.atomic` (for cleanup on unwind).
-    pub held_atomic_locks: Vec<u32>,
+    /// Count of active `baml.sync.atomic` lock holds/tickets entered by this task (0 = skip mutex on exit).
+    pub atomic_lock_depth: u32,
     /// Active wait registration while parked.
     pub active_wait: ActiveWait,
+    /// Intrusive head of active BEP-092 `NativeAsyncOp`s owning `AsyncRoot` slots for this task
+    /// (unconditionally GC-traced in Step 1 of `visit_single_task_roots`, `NB-85`).
+    pub active_async_op: *mut c_void,
     /// Intrusive free-list pointer used ONLY when `state == TASK_FREE`.
     pub next_free: *mut BexTask,
 }
@@ -949,10 +1109,13 @@ pub const BEX_TASK_PARK_ARG_OFFSET: usize = offset_of!(BexTask, park_arg);
 pub const BEX_TASK_PARK_EXTRA_OFFSET: usize = offset_of!(BexTask, park_extra);
 pub const BEX_TASK_BOOT_FN_OFFSET: usize = offset_of!(BexTask, boot_fn);
 pub const BEX_TASK_BOOT_ARGS_PTR_OFFSET: usize = offset_of!(BexTask, boot_args_ptr);
-pub const BEX_TASK_BOOT_ARGC_OFFSET: usize = offset_of!(BexTask, boot_argc);
+pub const BEX_TASK_BOOT_ARG_COUNT_OFFSET: usize = offset_of!(BexTask, boot_arg_count);
 pub const BEX_TASK_BOOT_FP_OFFSET: usize = offset_of!(BexTask, boot_fp);
 pub const BEX_TASK_BOOT_OUT_OFFSET: usize = offset_of!(BexTask, boot_out);
+pub const BEX_TASK_BOOT_RECEIVER_PAY_OFFSET: usize = offset_of!(BexTask, boot_receiver) + WORD_SIZE;
 pub const BEX_TASK_PARK_DEADLINE_OFFSET: usize = offset_of!(BexTask, park_deadline_ns);
+pub const BEX_TASK_BOOT_TYPE_ARGS_PTR_OFFSET: usize = offset_of!(BexTask, boot_type_args_ptr);
+pub const BEX_TASK_BOOT_TYPE_ARG_COUNT_OFFSET: usize = offset_of!(BexTask, boot_type_arg_count);
 pub const BEX_TASK_CURRENT_WORKER_OFFSET: usize = offset_of!(BexTask, current_worker);
 
 const _: () = {
@@ -966,10 +1129,13 @@ const _: () = {
     assert!(BEX_TASK_PARK_EXTRA_OFFSET == 40);
     assert!(BEX_TASK_BOOT_FN_OFFSET == 48);
     assert!(BEX_TASK_BOOT_ARGS_PTR_OFFSET == 56);
-    assert!(BEX_TASK_BOOT_ARGC_OFFSET == 64);
+    assert!(BEX_TASK_BOOT_ARG_COUNT_OFFSET == 64);
     assert!(BEX_TASK_BOOT_FP_OFFSET == 72);
     assert!(BEX_TASK_BOOT_OUT_OFFSET == 80);
+    assert!(BEX_TASK_BOOT_RECEIVER_PAY_OFFSET == 104);
     assert!(BEX_TASK_PARK_DEADLINE_OFFSET == 112);
+    assert!(BEX_TASK_BOOT_TYPE_ARGS_PTR_OFFSET == 120);
+    assert!(BEX_TASK_BOOT_TYPE_ARG_COUNT_OFFSET == 128);
 };
 
 impl BexTask {
@@ -983,11 +1149,13 @@ impl BexTask {
             park_extra: 0,
             boot_fn: 0,
             boot_args_ptr: 0,
-            boot_argc: 0,
+            boot_arg_count: 0,
             boot_fp: 0,
             boot_out: Value::NULL,
             boot_receiver: Value::NULL,
             park_deadline_ns: 0,
+            boot_type_args_ptr: 0,
+            boot_type_arg_count: 0,
             sched_next: AtomicPtr::new(ptr::null_mut()),
             state_and_gen: AtomicU64::new(pack_state_gen(TASK_FREE, 1)),
             slab_index,
@@ -996,6 +1164,9 @@ impl BexTask {
             has_started: false,
             has_switch_frame: false,
             is_root: false,
+            is_finalizer: false,
+            in_finalizer_scope: false,
+            active_finalizer_epoch: 0,
             switch_frame_has_result_value: false,
             gc_nursery_dirty: AtomicU8::new(2),
             parked_at: 0,
@@ -1009,10 +1180,14 @@ impl BexTask {
             thrown_value: Value::NULL,
             thrown_context: Value::NULL,
             has_exception: 0,
+            handling_ctx: Value::NULL,
+            transfer_target: Value::NULL,
+            transfer_ctx: Value::NULL,
             cancel: CancelNode::new(ptr::null_mut()),
             held_semaphores: Vec::new(),
-            held_atomic_locks: Vec::new(),
+            atomic_lock_depth: 0,
             active_wait: ActiveWait::None,
+            active_async_op: ptr::null_mut(),
             next_free: ptr::null_mut(),
         }
     }
@@ -1169,16 +1344,21 @@ impl BexTask {
         self.park_extra = 0;
         self.boot_fn = 0;
         self.boot_args_ptr = 0;
-        self.boot_argc = 0;
+        self.boot_arg_count = 0;
         self.boot_fp = 0;
         self.boot_out = Value::NULL;
         self.boot_receiver = Value::NULL;
         self.park_deadline_ns = 0;
+        self.boot_type_args_ptr = 0;
+        self.boot_type_arg_count = 0;
         self.sched_next.store(ptr::null_mut(), Ordering::Relaxed);
         self.io_notified.store(false, Ordering::Relaxed);
         self.has_started = false;
         self.has_switch_frame = false;
         self.is_root = false;
+        self.is_finalizer = false;
+        self.in_finalizer_scope = false;
+        self.active_finalizer_epoch = 0;
         self.switch_frame_has_result_value = false;
         self.gc_nursery_dirty.store(2, Ordering::Relaxed);
         self.parked_at = 0;
@@ -1191,9 +1371,13 @@ impl BexTask {
         self.thrown_value = Value::NULL;
         self.thrown_context = Value::NULL;
         self.has_exception = 0;
+        self.handling_ctx = Value::NULL;
+        self.transfer_target = Value::NULL;
+        self.transfer_ctx = Value::NULL;
         self.held_semaphores.clear();
-        self.held_atomic_locks.clear();
+        self.atomic_lock_depth = 0;
         self.active_wait = ActiveWait::None;
+        self.active_async_op = ptr::null_mut();
     }
 }
 
@@ -1265,15 +1449,12 @@ impl BexTaskSlab {
         }
     }
 
-    fn grow_chunk_locked(&self, guard: &mut CentralFreeList) {
+    fn grow_chunk_locked(&self, guard: &mut CentralFreeList) -> Option<()> {
         let chunk_idx = self.chunk_count.load(Ordering::Relaxed);
-        assert!(
-            chunk_idx < MAX_TASK_SLAB_CHUNKS,
-            "BexTaskSlab exceeded {MAX_TASK_SLAB_CHUNKS} chunks ({} concurrent tasks)",
-            MAX_TASK_SLAB_CHUNKS * TASKS_PER_SLAB
-        );
-        let base_idx =
-            u32::try_from(chunk_idx * TASKS_PER_SLAB).expect("BexTask slab index overflow");
+        if chunk_idx >= MAX_TASK_SLAB_CHUNKS {
+            return None;
+        }
+        let base_idx = u32::try_from(chunk_idx * TASKS_PER_SLAB).ok()?;
         // Allocate directly on the heap via `Box::new_uninit` so `[BexTask; 256]`
         // (~160 KiB) is NEVER materialized on a caller's `256 KiB` `BexTaskStack`
         // (critical for direct-call `baml_rt_spawn_closure` / `baml_rt_spawn_plan_direct`).
@@ -1305,6 +1486,7 @@ impl BexTaskSlab {
         // Release publishes initialized chunk to lock-free `get_by_index` & STW `visit_gc_roots`.
         self.chunks[chunk_idx].store(chunk_raw, Ordering::Release);
         self.chunk_count.store(chunk_idx + 1, Ordering::Release);
+        Some(())
     }
 
     #[inline]
@@ -1342,12 +1524,13 @@ impl BexTaskSlab {
         self.live_count.fetch_sub(1, Ordering::Relaxed);
     }
 
-    /// Allocates a [`BexTask`] slot in `TASK_RUNNABLE` state from the central pool.
-    pub fn allocate(&self) -> *mut BexTask {
+    /// Fallibly allocates a [`BexTask`] slot in `TASK_RUNNABLE` state from the central pool.
+    /// Returns `None` if all `MAX_TASK_SLAB_CHUNKS * TASKS_PER_SLAB` slots are in use.
+    pub fn try_allocate(&self) -> Option<*mut BexTask> {
         let task_ptr = {
             let mut guard = self.central_free.lock().unwrap();
             if guard.head.is_null() {
-                self.grow_chunk_locked(&mut guard);
+                self.grow_chunk_locked(&mut guard)?;
             }
             let ptr = guard.head;
             // SAFETY: `guard.head` is non-null and protected by `central_free`.
@@ -1356,18 +1539,27 @@ impl BexTaskSlab {
             ptr
         };
         // SAFETY: Exclusively popped from `central_free`.
-        unsafe { self.activate_slot(task_ptr) }
+        Some(unsafe { self.activate_slot(task_ptr) })
     }
 
-    /// Per-`OSWorker` fast-path allocation using `local` freelist (cap 64, batch-32 refill).
+    /// Allocates a [`BexTask`] slot in `TASK_RUNNABLE` state from the central pool.
+    pub fn allocate(&self) -> *mut BexTask {
+        self.try_allocate()
+            .expect("BexTaskSlab exhausted (> 1,048,576 concurrent tasks)")
+    }
+
+    /// Fallible per-`OSWorker` fast-path allocation using `local` freelist (cap 64, batch-32 refill).
     #[inline]
-    pub fn allocate_for_worker(&self, local: &mut Vec<*mut BexTask>) -> *mut BexTask {
+    pub fn try_allocate_for_worker(&self, local: &mut Vec<*mut BexTask>) -> Option<*mut BexTask> {
         let task_ptr = if let Some(ptr) = local.pop() {
             ptr
         } else {
             let mut guard = self.central_free.lock().unwrap();
-            if guard.count < LOCAL_TASK_CACHE_BATCH {
-                self.grow_chunk_locked(&mut guard);
+            if guard.count < LOCAL_TASK_CACHE_BATCH
+                && self.grow_chunk_locked(&mut guard).is_none()
+                && guard.count == 0
+            {
+                return None;
             }
             let take = LOCAL_TASK_CACHE_BATCH.min(guard.count);
             for _ in 0..take {
@@ -1378,12 +1570,17 @@ impl BexTaskSlab {
                 guard.count -= 1;
                 local.push(p);
             }
-            local
-                .pop()
-                .expect("batch refill populated local task cache")
+            local.pop()?
         };
         // SAFETY: Exclusively popped from `local` or `central_free`.
-        unsafe { self.activate_slot(task_ptr) }
+        Some(unsafe { self.activate_slot(task_ptr) })
+    }
+
+    /// Per-`OSWorker` fast-path allocation using `local` freelist (cap 64, batch-32 refill).
+    #[inline]
+    pub fn allocate_for_worker(&self, local: &mut Vec<*mut BexTask>) -> *mut BexTask {
+        self.try_allocate_for_worker(local)
+            .expect("BexTaskSlab exhausted (> 1,048,576 concurrent tasks)")
     }
 
     /// Returns a `TASK_DEAD` slot back to the central free list (`TASK_DEAD -> TASK_FREE`).
@@ -1522,6 +1719,10 @@ unsafe fn visit_single_task_roots(
         visitor.visit_value(&raw mut (*task).boot_receiver, false);
         visitor.visit_value(&raw mut (*task).thrown_value, false);
         visitor.visit_value(&raw mut (*task).thrown_context, false);
+        visitor.visit_value(&raw mut (*task).handling_ctx, false);
+        visitor.visit_value(&raw mut (*task).transfer_target, false);
+        visitor.visit_value(&raw mut (*task).transfer_ctx, false);
+        bex2_abi::visit_active_async_op_roots((*task).active_async_op, visitor);
 
         // 2. Only walk suspended stack frames when the task is NOT actively executing on
         // an `OSWorker` (`has_switch_frame == true`). (For actively executing tasks,

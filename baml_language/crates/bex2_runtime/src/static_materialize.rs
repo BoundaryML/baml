@@ -11,7 +11,11 @@ use baml_type::{
     Freshness, Literal, Name, RealizedFunctionParamTy, RealizedTy, TyTemplate,
     TyTemplateFunctionParamTy, TyTemplateInterface,
 };
-use bex2_abi::{StaticProgramMetadata, StaticRuntimeTables, StaticTypeDesc, fnv1a_32};
+use bex2_abi::{
+    CLASS_HOOK_EQ, CLASS_HOOK_FROM_JSON, CLASS_HOOK_HASH, CLASS_HOOK_TO_JSON, CLASS_HOOK_TO_STRING,
+    STATIC_WELL_KNOWN_NONE, StaticProgramMetadata, StaticRuntimeTables, StaticTypeDesc,
+    WellKnownClass, fnv1a_32,
+};
 use bex2_heap::{
     PackageArenaBuilder, PackageArenaSizer, class_alloc_size, enum_alloc_size, interface_alloc_size,
 };
@@ -25,13 +29,157 @@ use bex2_heap_types::{
     ThinPtr, TombstoneObject, TypeAliasObject, TypeHead, TypeObject, TypeTag, write_header,
 };
 
-/// Well-known builtin descriptors discovered while materializing the `baml` package.
-#[derive(Clone, Copy, Default)]
+/// Well-known builtin descriptors materialized directly from `StaticProgramMetadata::well_known`.
+#[derive(Clone, Copy)]
 pub struct MaterializedWellKnown {
-    pub invalid_argument_class: Option<ThinPtr<ClassObject>>,
+    pub classes: [Option<ThinPtr<ClassObject>>; WellKnownClass::COUNT],
     pub ordering_enum: Option<ThinPtr<EnumObject>>,
-    pub default_hasher_class: Option<ThinPtr<ClassObject>>,
-    pub user_panic_class: Option<ThinPtr<ClassObject>>,
+    /// Immutable arena-backed `TypeObject` for the `baml.json.json` type alias,
+    /// used as element/value type for dynamic `json[]` and `map<string, json>`.
+    pub json_alias_type: Option<ThinPtr<TypeObject>>,
+}
+
+impl Default for MaterializedWellKnown {
+    fn default() -> Self {
+        Self {
+            classes: [None; WellKnownClass::COUNT],
+            ordering_enum: None,
+            json_alias_type: None,
+        }
+    }
+}
+
+/// Pre-indexed C-ABI hook entry points for a [`ClassObject`], avoiding
+/// per-call linear string scans of `ClassObject::methods`.
+#[derive(Clone, Copy, Default)]
+pub struct ClassHooks {
+    pub eq: Option<*const u8>,
+    pub hash: Option<*const u8>,
+    pub to_string: Option<*const u8>,
+    pub to_json: Option<*const u8>,
+    pub from_json: Option<*const u8>,
+}
+
+// SAFETY: Hook entry pointers are immutable JIT/AOT code addresses for the
+// lifetime of the materialized program.
+unsafe impl Send for ClassHooks {}
+unsafe impl Sync for ClassHooks {}
+
+/// Selector for [`ClassHooks`] lookup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HookKind {
+    Eq,
+    Hash,
+    ToString,
+    ToJson,
+    FromJson,
+}
+
+impl ClassHooks {
+    #[inline]
+    pub const fn get(self, kind: HookKind) -> Option<*const u8> {
+        match kind {
+            HookKind::Eq => self.eq,
+            HookKind::Hash => self.hash,
+            HookKind::ToString => self.to_string,
+            HookKind::ToJson => self.to_json,
+            HookKind::FromJson => self.from_json,
+        }
+    }
+
+    #[inline]
+    const fn is_empty(self) -> bool {
+        self.eq.is_none()
+            && self.hash.is_none()
+            && self.to_string.is_none()
+            && self.to_json.is_none()
+            && self.from_json.is_none()
+    }
+
+    fn from_class(cls: bex2_heap_types::Ref<'_, ClassObject>) -> Self {
+        let mut hooks = Self::default();
+        let methods = unsafe { cls.methods().as_slice_unchecked() };
+        for (mname, fn_ptr) in methods {
+            let entry = Some(unsafe { fn_ptr.as_ref().entry.as_ptr().as_ptr().cast_const() });
+            match &**mname {
+                CLASS_HOOK_EQ => hooks.eq = entry,
+                CLASS_HOOK_HASH => hooks.hash = entry,
+                CLASS_HOOK_TO_STRING => hooks.to_string = entry,
+                CLASS_HOOK_TO_JSON => hooks.to_json = entry,
+                CLASS_HOOK_FROM_JSON => hooks.from_json = entry,
+                _ => {}
+            }
+        }
+        hooks
+    }
+}
+
+enum ClassHooksIndex {
+    Empty,
+    Dense {
+        base: u64,
+        entries: Box<[ClassHooks]>,
+    },
+    Sparse(Box<[(u64, ClassHooks)]>),
+}
+
+impl ClassHooksIndex {
+    fn build(class_ptrs: &[ThinPtr<ClassObject>]) -> Self {
+        if class_ptrs.is_empty() {
+            return Self::Empty;
+        }
+        let mut min_tag = u64::MAX;
+        let mut max_tag = 0u64;
+        let mut entries: Vec<(u64, ClassHooks)> = Vec::with_capacity(class_ptrs.len());
+        for &cls_ptr in class_ptrs {
+            let cls_ref = unsafe { cls_ptr.as_ref() };
+            let tag = cls_ref.type_tag().raw();
+            min_tag = min_tag.min(tag);
+            max_tag = max_tag.max(tag);
+            entries.push((tag, ClassHooks::from_class(cls_ref)));
+        }
+        if entries.iter().all(|(_, h)| h.is_empty()) {
+            return Self::Empty;
+        }
+        if let Some(span) = max_tag.checked_sub(min_tag)
+            && span < (class_ptrs.len() as u64).saturating_mul(4)
+            && let Ok(len) = usize::try_from(span + 1)
+        {
+            let mut dense = vec![ClassHooks::default(); len].into_boxed_slice();
+            for (tag, hooks) in entries {
+                #[allow(clippy::cast_possible_truncation)]
+                let idx = (tag - min_tag) as usize;
+                dense[idx] = hooks;
+            }
+            return Self::Dense {
+                base: min_tag,
+                entries: dense,
+            };
+        }
+        entries.retain(|(_, h)| !h.is_empty());
+        if entries.is_empty() {
+            return Self::Empty;
+        }
+        entries.sort_unstable_by_key(|(tag, _)| *tag);
+        Self::Sparse(entries.into_boxed_slice())
+    }
+
+    #[inline]
+    fn get(&self, tag: TypeTag) -> ClassHooks {
+        let raw = tag.raw();
+        match self {
+            Self::Empty => ClassHooks::default(),
+            Self::Dense { base, entries } => raw
+                .checked_sub(*base)
+                .and_then(|off| usize::try_from(off).ok())
+                .and_then(|idx| entries.get(idx).copied())
+                .unwrap_or_default(),
+            Self::Sparse(entries) => entries
+                .binary_search_by_key(&raw, |(k, _)| *k)
+                .map(|idx| entries[idx].1)
+                .unwrap_or_default(),
+        }
+    }
 }
 
 /// Live materialized static program objects anchored in a single [`PackageArena`].
@@ -41,6 +189,7 @@ pub struct MaterializedProgram {
     reflect_package: Option<ThinPtr<PackageObject>>,
     packages: Vec<ThinPtr<PackageObject>>,
     classes: Vec<ThinPtr<ClassObject>>,
+    class_hooks: ClassHooksIndex,
     enums: Vec<ThinPtr<EnumObject>>,
     variants: Vec<ThinPtr<EnumVariantObject>>,
     interfaces: Vec<ThinPtr<InterfaceObject>>,
@@ -132,6 +281,12 @@ impl MaterializedProgram {
 
     pub fn classes(&self) -> &[ThinPtr<ClassObject>] {
         &self.classes
+    }
+
+    /// O(1) (dense) or O(log K) (sparse) lookup of compiled C-ABI hooks for a static class tag.
+    #[inline]
+    pub fn class_hooks(&self, tag: TypeTag) -> ClassHooks {
+        self.class_hooks.get(tag)
     }
 
     pub fn enums(&self) -> &[ThinPtr<EnumObject>] {
@@ -431,8 +586,26 @@ impl MaterializeCtx<'_> {
     }
 }
 
+fn find_json_alias_and_type(meta: &StaticProgramMetadata) -> (Option<usize>, Option<usize>) {
+    let alias_idx = meta.type_aliases.iter().position(|a| {
+        meta.packages
+            .get(a.pkg_idx as usize)
+            .is_some_and(|p| p.name == "baml")
+            && a.namespace_path.as_deref() == Some("json")
+            && a.name == "json"
+    });
+    let existing_type_idx = alias_idx.and_then(|ai| {
+        meta.types
+            .iter()
+            .position(|t| matches!(t, StaticTypeDesc::TypeAlias(idx) if *idx as usize == ai))
+    });
+    (alias_idx, existing_type_idx)
+}
+
 fn compute_arena_bytes(meta: &StaticProgramMetadata) -> usize {
     let mut sizer = PackageArenaSizer::new();
+    let (json_alias_idx, existing_json_type_idx) = find_json_alias_and_type(meta);
+    let needs_extra_json_type = json_alias_idx.is_some() && existing_json_type_idx.is_none();
 
     // Pass 1: Object slots (no drops yet).
     for _ in &meta.packages {
@@ -463,6 +636,9 @@ fn compute_arena_bytes(meta: &StaticProgramMetadata) -> usize {
         );
     }
     for _ in &meta.types {
+        sizer.reserve_raw(size_of::<TypeObject>(), align_of::<TypeObject>());
+    }
+    if needs_extra_json_type {
         sizer.reserve_raw(size_of::<TypeObject>(), align_of::<TypeObject>());
     }
     for _ in &meta.strings {
@@ -541,6 +717,9 @@ fn compute_arena_bytes(meta: &StaticProgramMetadata) -> usize {
     // Pass 2e: Type drop nodes.
     if const { needs_drop::<TypeObject>() } {
         for _ in &meta.types {
+            sizer.reserve_drop();
+        }
+        if needs_extra_json_type {
             sizer.reserve_drop();
         }
     }
@@ -674,6 +853,7 @@ pub unsafe fn materialize_static_metadata(
         func_slots.push(slot);
     }
 
+    let (json_alias_idx, existing_json_type_idx) = find_json_alias_and_type(&meta);
     let mut type_slots = Vec::with_capacity(meta.types.len());
     let mut type_ptrs = Vec::with_capacity(meta.types.len());
     for _ in &meta.types {
@@ -681,6 +861,14 @@ pub unsafe fn materialize_static_metadata(
         type_ptrs.push(unsafe { ThinPtr::<TypeObject>::from_addr(slot.cast()) });
         type_slots.push(slot);
     }
+    let extra_json_type_slot = if json_alias_idx.is_some() && existing_json_type_idx.is_none() {
+        let slot = builder.reserve_slot::<TypeObject>();
+        Some((slot, unsafe {
+            ThinPtr::<TypeObject>::from_addr(slot.cast())
+        }))
+    } else {
+        None
+    };
 
     let mut string_slots = Vec::with_capacity(meta.strings.len());
     let mut string_ptrs = Vec::with_capacity(meta.strings.len());
@@ -700,6 +888,20 @@ pub unsafe fn materialize_static_metadata(
 
     // Pass 2: Initialize every object in-place and register drops.
     let mut well_known = MaterializedWellKnown::default();
+    for wk in WellKnownClass::ALL {
+        let ci = meta.well_known.classes[wk.index()];
+        if ci != STATIC_WELL_KNOWN_NONE {
+            well_known.classes[wk.index()] = class_ptrs.get(ci as usize).copied();
+        }
+    }
+    if let Some(ei) = meta.well_known.ordering_enum {
+        well_known.ordering_enum = enum_ptrs.get(ei as usize).copied();
+    }
+    if let Some(ti) = existing_json_type_idx {
+        well_known.json_alias_type = type_ptrs.get(ti).copied();
+    } else if let Some((_, ptr)) = extra_json_type_slot {
+        well_known.json_alias_type = Some(ptr);
+    }
 
     // 2a. Classes
     for (idx, cls) in meta.classes.iter().enumerate() {
@@ -767,20 +969,6 @@ pub unsafe fn materialize_static_metadata(
                 builder.register_object_drop(class_ptrs[idx].cast());
             }
         }
-        if meta.packages[cls.pkg_idx as usize].name == "baml" {
-            match (cls.namespace_path.as_deref(), cls.name.as_str()) {
-                (Some("errors"), "InvalidArgument") => {
-                    well_known.invalid_argument_class = Some(class_ptrs[idx]);
-                }
-                (Some("hash"), "DefaultHasher") => {
-                    well_known.default_hasher_class = Some(class_ptrs[idx]);
-                }
-                (Some("panics"), "UserPanic") => {
-                    well_known.user_panic_class = Some(class_ptrs[idx]);
-                }
-                _ => {}
-            }
-        }
     }
 
     // 2b. Enums and EnumVariants
@@ -840,12 +1028,6 @@ pub unsafe fn materialize_static_metadata(
             if const { needs_drop::<EnumObject>() } {
                 builder.register_object_drop(owner_ptr.cast());
             }
-        }
-        if meta.packages[en.pkg_idx as usize].name == "baml"
-            && en.namespace_path.as_deref() == Some("ops")
-            && en.name == "Ordering"
-        {
-            well_known.ordering_enum = Some(owner_ptr);
         }
     }
 
@@ -1043,6 +1225,21 @@ pub unsafe fn materialize_static_metadata(
             slot.write(TypeObject::new(None, realized));
             if const { needs_drop::<TypeObject>() } {
                 builder.register_object_drop(type_ptrs[ti].cast());
+            }
+        }
+    }
+    if let (Some(ai), Some((slot, ptr))) = (json_alias_idx, extra_json_type_slot) {
+        let alias = &meta.type_aliases[ai];
+        let head = unsafe {
+            TypeHead::new(
+                TypeTag::from_raw(alias.type_tag),
+                alias_ptrs[ai].cast::<Object>(),
+            )
+        };
+        unsafe {
+            slot.write(TypeObject::new(None, RealizedTy::TypeAlias(head)));
+            if const { needs_drop::<TypeObject>() } {
+                builder.register_object_drop(ptr.cast());
             }
         }
     }
@@ -1294,12 +1491,15 @@ pub unsafe fn materialize_static_metadata(
         })
         .collect();
 
+    let class_hooks = ClassHooksIndex::build(&class_ptrs);
+
     MaterializedProgram {
         arena,
         root_package_idx: meta.root_package_idx as usize,
         reflect_package,
         packages: pkg_ptrs,
         classes: class_ptrs,
+        class_hooks,
         enums: enum_ptrs,
         variants: variant_ptrs,
         interfaces: iface_ptrs,

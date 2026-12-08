@@ -2538,8 +2538,11 @@ impl<M: ABIMachineSpec> Callee<M> {
                 key: self.sized_stackslot_keys[slot],
             };
         }
+        let frame_layout = self.frame_layout();
         MachBufferFrameLayout {
             frame_to_fp_offset,
+            incoming_args_size: frame_layout.incoming_args_size,
+            tail_args_size: frame_layout.tail_args_size,
             stackslots,
         }
     }

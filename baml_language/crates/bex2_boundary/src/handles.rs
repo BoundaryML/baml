@@ -123,6 +123,11 @@ struct Slot {
     released_at: u64,
 }
 
+// SAFETY: a slot's value is a root the collector visits through the table,
+// read and written only under the table's lock; it is never dereferenced off
+// a worker. The new base made `Value` `!Send`; this keeps the table shareable.
+unsafe impl Send for Slot {}
+
 impl Slot {
     /// Whether id `counter` names this slot for bytes accepted at `at`.
     fn resolves(&self, counter: u16, at: Accepted) -> bool {

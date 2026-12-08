@@ -99,11 +99,10 @@ fn throw_not_found(w: &mut OSWorker, message: &str) {
         let msg = w.get_root(r_msg);
         let inst = alloc_instance_with_fields(w, cls, &[], &[msg]);
         w.pop_roots_to(mark);
-        w.set_exception(inst);
+        w.raise_exception(inst);
     } else {
-        let msg = w.get_root(r_msg);
         w.pop_roots_to(mark);
-        w.set_exception(msg);
+        w.throw_panic(bex2_abi::RtPanic::UserPanic(message));
     }
 }
 
@@ -115,11 +114,10 @@ fn throw_type_mismatch(w: &mut OSWorker, message: &str) {
         let msg = w.get_root(r_msg);
         let inst = alloc_instance_with_fields(w, cls, &[], &[msg]);
         w.pop_roots_to(mark);
-        w.set_exception(inst);
+        w.raise_exception(inst);
     } else {
-        let msg = w.get_root(r_msg);
         w.pop_roots_to(mark);
-        w.set_exception(msg);
+        w.throw_panic(bex2_abi::RtPanic::UserPanic(message));
     }
 }
 
@@ -430,8 +428,10 @@ pub unsafe extern "C" fn reflect_package_classes(
         .collect();
 
     let mark = w.root_mark();
-    let val_ty = reflect_class_type_obj(w, "", "Class");
-    let map_val = w.alloc_map_val(entries.len(), Some(w.sentinels().string_type), val_ty);
+    let val_ty =
+        reflect_class_type_obj(w, "", "Class").unwrap_or_else(|| w.sentinels().unknown_type);
+    let str_ty = w.sentinels().string_type;
+    let map_val = w.alloc_map_val(entries.len(), str_ty, val_ty);
     let r_map = w.push_root(map_val);
     for (k, head) in entries {
         let iter_mark = w.root_mark();
@@ -474,8 +474,10 @@ pub unsafe extern "C" fn reflect_package_enums(
         .collect();
 
     let mark = w.root_mark();
-    let val_ty = reflect_class_type_obj(w, "", "Enum");
-    let map_val = w.alloc_map_val(entries.len(), Some(w.sentinels().string_type), val_ty);
+    let val_ty =
+        reflect_class_type_obj(w, "", "Enum").unwrap_or_else(|| w.sentinels().unknown_type);
+    let str_ty = w.sentinels().string_type;
+    let map_val = w.alloc_map_val(entries.len(), str_ty, val_ty);
     let r_map = w.push_root(map_val);
     for (k, head) in entries {
         let iter_mark = w.root_mark();
@@ -518,8 +520,10 @@ pub unsafe extern "C" fn reflect_package_interfaces(
         .collect();
 
     let mark = w.root_mark();
-    let val_ty = reflect_class_type_obj(w, "", "Interface");
-    let map_val = w.alloc_map_val(entries.len(), Some(w.sentinels().string_type), val_ty);
+    let val_ty =
+        reflect_class_type_obj(w, "", "Interface").unwrap_or_else(|| w.sentinels().unknown_type);
+    let str_ty = w.sentinels().string_type;
+    let map_val = w.alloc_map_val(entries.len(), str_ty, val_ty);
     let r_map = w.push_root(map_val);
     for (k, head) in entries {
         let iter_mark = w.root_mark();
@@ -563,8 +567,10 @@ pub unsafe extern "C" fn reflect_package_functions(
             .collect();
 
     let mark = w.root_mark();
-    let val_ty = reflect_class_type_obj(w, "", "Function");
-    let map_val = w.alloc_map_val(entries.len(), Some(w.sentinels().string_type), val_ty);
+    let val_ty =
+        reflect_class_type_obj(w, "", "Function").unwrap_or_else(|| w.sentinels().unknown_type);
+    let str_ty = w.sentinels().string_type;
+    let map_val = w.alloc_map_val(entries.len(), str_ty, val_ty);
     let r_map = w.push_root(map_val);
     for (k, fn_ty) in entries {
         let iter_mark = w.root_mark();
@@ -603,11 +609,9 @@ pub unsafe extern "C" fn reflect_package_globals(
         .collect();
 
     let mark = w.root_mark();
-    let map_val = w.alloc_map_val(
-        entries.len(),
-        Some(w.sentinels().string_type),
-        Some(w.sentinels().unknown_type),
-    );
+    let str_ty = w.sentinels().string_type;
+    let unk_ty = w.sentinels().unknown_type;
+    let map_val = w.alloc_map_val(entries.len(), str_ty, unk_ty);
     let r_map = w.push_root(map_val);
     for (k, slot) in entries {
         let iter_mark = w.root_mark();
@@ -717,7 +721,8 @@ pub unsafe extern "C" fn reflect_package_diagnostics(
     if read_package_ptr(w, self_val).is_none() {
         return;
     }
-    let elem_ty = reflect_class_type_obj(w, "", "Diagnostic");
+    let elem_ty =
+        reflect_class_type_obj(w, "", "Diagnostic").unwrap_or_else(|| w.sentinels().unknown_type);
     let arr = w.alloc_array_val(0, elem_ty);
     if !out.is_null() {
         unsafe { *out = arr };

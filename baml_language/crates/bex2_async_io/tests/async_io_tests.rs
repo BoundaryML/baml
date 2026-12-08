@@ -576,3 +576,158 @@ fn oneshot<T>() -> (OneshotSender<T>, OneshotReceiver<T>) {
     });
     (OneshotSender(Arc::clone(&st)), OneshotReceiver(st))
 }
+
+/// `NB-81`: Verifies `TlsStream::poll_handshake` returns `Poll::Pending` immediately
+/// when BOTH read and write on the underlying transport return `Poll::Pending` (no busy-spin!).
+#[test]
+fn nb81_tls_handshake_pending_both_directions_does_not_busy_spin() {
+    use std::{
+        io,
+        pin::Pin,
+        sync::atomic::AtomicUsize,
+        task::{Context, Poll, Waker},
+    };
+
+    use hyper::rt::{Read as HyperRead, ReadBufCursor, Write as HyperWrite};
+
+    struct AlwaysPendingIo {
+        read_polls: Arc<AtomicUsize>,
+        write_polls: Arc<AtomicUsize>,
+    }
+
+    impl HyperRead for AlwaysPendingIo {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            _buf: ReadBufCursor<'_>,
+        ) -> Poll<Result<(), io::Error>> {
+            self.read_polls.fetch_add(1, Ordering::SeqCst);
+            Poll::Pending
+        }
+    }
+
+    impl HyperWrite for AlwaysPendingIo {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            _buf: &[u8],
+        ) -> Poll<Result<usize, io::Error>> {
+            self.write_polls.fetch_add(1, Ordering::SeqCst);
+            Poll::Pending
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), io::Error>> {
+            Poll::Pending
+        }
+
+        fn poll_shutdown(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Result<(), io::Error>> {
+            Poll::Pending
+        }
+    }
+
+    let (_server_cfg, client_cfg) = load_test_tls_configs(&[b"http/1.1"]);
+    let read_polls = Arc::new(AtomicUsize::new(0));
+    let write_polls = Arc::new(AtomicUsize::new(0));
+    let io = AlwaysPendingIo {
+        read_polls: Arc::clone(&read_polls),
+        write_polls: Arc::clone(&write_polls),
+    };
+
+    let mut fut = Box::pin(TlsStream::connect(
+        io,
+        ServerName::try_from("localhost".to_owned()).unwrap(),
+        client_cfg,
+    ));
+    let mut cx = Context::from_waker(Waker::noop());
+
+    assert!(
+        fut.as_mut().poll(&mut cx).is_pending(),
+        "handshake must yield Pending when both read and write are Pending"
+    );
+    assert!(
+        write_polls.load(Ordering::SeqCst) <= 2 && read_polls.load(Ordering::SeqCst) <= 2,
+        "poll_handshake must not busy-spin (writes={}, reads={})",
+        write_polls.load(Ordering::SeqCst),
+        read_polls.load(Ordering::SeqCst),
+    );
+}
+
+/// `NB-60`: Verifies dropping a pending `BexSleep` cancels its timer entry on `BexScheduler`
+/// in `O(log_4 N)` without leaking or delaying scheduler shutdown.
+#[test]
+fn nb60_bex_sleep_drop_cancels_timer_on_scheduler() {
+    use std::task::{Context, Waker};
+
+    let start = Instant::now();
+    run_on_scheduler(2, async {
+        let mut cx = Context::from_waker(Waker::noop());
+        for _ in 0..128 {
+            let mut s = Box::pin(sleep(Duration::from_secs(60)));
+            assert!(s.as_mut().poll(&mut cx).is_pending());
+            // Drop immediately -> must cancel timer in O(log4 N) and release SleepState!
+            drop(s);
+        }
+    });
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "dropped 60s sleeps must cancel cleanly without stalling shutdown"
+    );
+}
+
+/// `NB-75` + `NB-66` + `NB-76`: Verifies a panicking `bex2_blocking::spawn_blocking` closure
+/// awaited inside `bex2_async_io::spawn_native` is caught cleanly (never aborts `extern "C"` or
+/// kills the `OSWorker`), and subsequent blocking + native tasks succeed on the same scheduler.
+#[test]
+fn nb75_spawn_native_blocking_panic_caught_cleanly_without_abort() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct DropFlag(Arc<AtomicBool>);
+    impl Drop for DropFlag {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    let panic_dropped = Arc::new(AtomicBool::new(false));
+    let panic_dropped_bg = Arc::clone(&panic_dropped);
+    let survivor_ran = Arc::new(AtomicBool::new(false));
+    let survivor_bg = Arc::clone(&survivor_ran);
+
+    run_on_scheduler(1, async move {
+        let _panicking = spawn_native(async move {
+            let _guard = DropFlag(panic_dropped_bg);
+            let _: i32 = bex2_blocking::spawn_blocking(|| -> i32 {
+                panic!("intentional spawn_blocking panic inside spawn_native");
+            })
+            .await;
+        });
+
+        // Deterministically wait until the panicking native future unwinds and drops.
+        let panic_deadline = Instant::now() + Duration::from_secs(3);
+        while !panic_dropped.load(Ordering::SeqCst) {
+            assert!(
+                Instant::now() < panic_deadline,
+                "panicking spawn_native task did not unwind and drop"
+            );
+            sleep(Duration::from_millis(2)).await;
+        }
+
+        let _healthy = spawn_native(async move {
+            let v = bex2_blocking::spawn_blocking(|| 40_i32 + 2).await;
+            assert_eq!(v, 42);
+            survivor_bg.store(true, Ordering::SeqCst);
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !survivor_ran.load(Ordering::SeqCst) {
+            assert!(
+                Instant::now() < deadline,
+                "follow-up spawn_native + spawn_blocking did not complete after panic"
+            );
+            sleep(Duration::from_millis(2)).await;
+        }
+    });
+}

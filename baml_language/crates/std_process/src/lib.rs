@@ -16,7 +16,7 @@ use std::{
     time::Duration,
 };
 
-use baml_native_rt::{__glue, Array, AsyncScope, BigInt, RawVal, Root, Str};
+use baml_native_rt::{Array, AsyncCx, AsyncGc, AsyncRoot, BigInt, Ref, Str, ValueKind};
 use bex2_async_io::{spawn_native, timeout};
 #[cfg(unix)]
 use bex2_netpoll::{BexNetPoller, Interest};
@@ -71,7 +71,7 @@ mod os_pipe {
         task::{Context, Poll},
     };
 
-    use bex2_netpoll::{BexNetPoller, Interest, PollDesc, PollMode};
+    use bex2_netpoll::{Interest, OwnedPollHandle, PollMode};
 
     fn configure_pipe_fd(fd: RawFd, is_write: bool) -> io::Result<()> {
         // SAFETY: Valid owned pipe `fd`.
@@ -113,34 +113,10 @@ mod os_pipe {
         Ok(())
     }
 
-    struct InFlightGuard<'a> {
-        poller: &'a BexNetPoller,
-        pd: *mut PollDesc,
-    }
-
-    impl Drop for InFlightGuard<'_> {
-        #[inline]
-        fn drop(&mut self) {
-            self.poller.decref(self.pd);
-        }
-    }
-
     pub(crate) struct AsyncPipeState {
-        poller: &'static BexNetPoller,
-        pd: *mut PollDesc,
+        handle: OwnedPollHandle,
         closed: AtomicBool,
         pub(crate) label: String,
-    }
-
-    // SAFETY: `PollDesc` is a non-moving slab pointer with atomic synchronization.
-    unsafe impl Send for AsyncPipeState {}
-    // SAFETY: All accesses synchronize via `PollDesc` atomics and `closed`.
-    unsafe impl Sync for AsyncPipeState {}
-
-    impl Drop for AsyncPipeState {
-        fn drop(&mut self) {
-            self.poller.deregister_and_close(self.pd);
-        }
     }
 
     impl AsyncPipeState {
@@ -156,9 +132,8 @@ mod os_pipe {
                 unsafe { libc::close(fd) };
                 return Err(e);
             }
-            let poller = BexNetPoller::global();
-            let pd = match poller.register_fd_interest(fd, interest) {
-                Ok(pd) => pd,
+            let handle = match OwnedPollHandle::register(fd, interest) {
+                Ok(h) => h,
                 Err(e) => {
                     // SAFETY: Registration failed; close owned `fd`.
                     unsafe { libc::close(fd) };
@@ -166,8 +141,7 @@ mod os_pipe {
                 }
             };
             Ok(Arc::new(Self {
-                poller,
-                pd,
+                handle,
                 closed: AtomicBool::new(false),
                 label,
             }))
@@ -175,38 +149,28 @@ mod os_pipe {
 
         #[inline]
         pub(crate) fn is_closed(&self) -> bool {
-            self.closed.load(Ordering::Acquire)
+            self.closed.load(Ordering::Acquire) || self.handle.is_closed()
         }
 
         pub(crate) fn close(&self) {
             if !self.closed.swap(true, Ordering::AcqRel) {
-                self.poller.deregister_and_close(self.pd);
+                self.handle.close();
             }
         }
 
-        fn acquire_in_flight(&self) -> Option<(RawFd, InFlightGuard<'_>)> {
-            if self.is_closed() || !BexNetPoller::try_incref(self.pd) {
-                return None;
+        fn try_read_with_gen(&self, buf: &mut [u8]) -> Result<usize, (io::Error, u64)> {
+            if self.is_closed() {
+                return Err((
+                    io::Error::new(io::ErrorKind::BrokenPipe, "pipe is closed"),
+                    0,
+                ));
             }
-            // SAFETY: Holding `in_flight` ref pins `pd` and its `fd`.
-            let fd = unsafe { (*self.pd).raw_fd() };
+            let guard = self.handle.try_acquire().map_err(|e| (e, 0))?;
+            let obs_gen = guard.prepare_read();
             #[allow(clippy::cast_possible_truncation)]
-            Some((
-                fd as RawFd,
-                InFlightGuard {
-                    poller: self.poller,
-                    pd: self.pd,
-                },
-            ))
-        }
-
-        pub(crate) fn try_read(&self, buf: &mut [u8]) -> io::Result<usize> {
-            let Some((fd, _g)) = self.acquire_in_flight() else {
-                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "pipe is closed"));
-            };
-            BexNetPoller::prepare_read(self.pd);
+            let fd = guard.raw_fd() as RawFd;
             loop {
-                // SAFETY: Holding `in_flight` ref; `buf` is valid writable memory.
+                // SAFETY: Holding generation-checked `in_flight` ref; `buf` is valid writable memory.
                 let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
                 if n >= 0 {
                     #[allow(clippy::cast_sign_loss)]
@@ -214,18 +178,24 @@ mod os_pipe {
                 }
                 let err = io::Error::last_os_error();
                 if err.kind() != io::ErrorKind::Interrupted {
-                    return Err(err);
+                    return Err((err, obs_gen));
                 }
             }
         }
 
-        pub(crate) fn try_write(&self, buf: &[u8]) -> io::Result<usize> {
-            let Some((fd, _g)) = self.acquire_in_flight() else {
-                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "pipe is closed"));
-            };
-            BexNetPoller::prepare_write(self.pd);
+        fn try_write_with_gen(&self, buf: &[u8]) -> Result<usize, (io::Error, u64)> {
+            if self.is_closed() {
+                return Err((
+                    io::Error::new(io::ErrorKind::BrokenPipe, "pipe is closed"),
+                    0,
+                ));
+            }
+            let guard = self.handle.try_acquire().map_err(|e| (e, 0))?;
+            let obs_gen = guard.prepare_write();
+            #[allow(clippy::cast_possible_truncation)]
+            let fd = guard.raw_fd() as RawFd;
             loop {
-                // SAFETY: Holding `in_flight` ref; `buf` is valid readable memory.
+                // SAFETY: Holding generation-checked `in_flight` ref; `buf` is valid readable memory.
                 let n = unsafe { libc::write(fd, buf.as_ptr().cast(), buf.len()) };
                 if n >= 0 {
                     #[allow(clippy::cast_sign_loss)]
@@ -233,7 +203,7 @@ mod os_pipe {
                 }
                 let err = io::Error::last_os_error();
                 if err.kind() != io::ErrorKind::Interrupted {
-                    return Err(err);
+                    return Err((err, obs_gen));
                 }
             }
         }
@@ -295,22 +265,26 @@ mod os_pipe {
         fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
             let this = self.as_mut().get_mut();
             loop {
-                match this.pipe.try_read(this.buf) {
+                match this.pipe.try_read_with_gen(this.buf) {
                     Ok(n) => {
                         this.registered_waker = 0;
                         return Poll::Ready(Ok(n));
                     }
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                        let (res, tagged) =
-                            this.pipe.poller.poll_read_ready_tracked(this.pipe.pd, cx);
-                        this.registered_waker = tagged;
+                    Err((e, obs_gen)) if e.kind() == io::ErrorKind::WouldBlock => {
+                        let (res, waiter_id) = this.pipe.handle.poll_ready_since(
+                            PollMode::Read,
+                            obs_gen,
+                            this.registered_waker,
+                            cx,
+                        );
+                        this.registered_waker = waiter_id;
                         match res {
                             Poll::Ready(Ok(())) => continue,
                             Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
                             Poll::Pending => return Poll::Pending,
                         }
                     }
-                    Err(e) => {
+                    Err((e, _)) => {
                         this.registered_waker = 0;
                         return Poll::Ready(Err(e));
                     }
@@ -322,11 +296,10 @@ mod os_pipe {
     impl Drop for PipeReadFuture<'_> {
         fn drop(&mut self) {
             if self.registered_waker != 0 {
-                let _ = self.pipe.poller.clear_waker(
-                    self.pipe.pd,
-                    PollMode::Read,
-                    self.registered_waker,
-                );
+                let _ = self
+                    .pipe
+                    .handle
+                    .clear_waker(PollMode::Read, self.registered_waker);
             }
         }
     }
@@ -343,22 +316,26 @@ mod os_pipe {
         fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
             let this = self.as_mut().get_mut();
             loop {
-                match this.pipe.try_write(this.buf) {
+                match this.pipe.try_write_with_gen(this.buf) {
                     Ok(n) => {
                         this.registered_waker = 0;
                         return Poll::Ready(Ok(n));
                     }
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                        let (res, tagged) =
-                            this.pipe.poller.poll_write_ready_tracked(this.pipe.pd, cx);
-                        this.registered_waker = tagged;
+                    Err((e, obs_gen)) if e.kind() == io::ErrorKind::WouldBlock => {
+                        let (res, waiter_id) = this.pipe.handle.poll_ready_since(
+                            PollMode::Write,
+                            obs_gen,
+                            this.registered_waker,
+                            cx,
+                        );
+                        this.registered_waker = waiter_id;
                         match res {
                             Poll::Ready(Ok(())) => continue,
                             Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
                             Poll::Pending => return Poll::Pending,
                         }
                     }
-                    Err(e) => {
+                    Err((e, _)) => {
                         this.registered_waker = 0;
                         return Poll::Ready(Err(e));
                     }
@@ -370,11 +347,10 @@ mod os_pipe {
     impl Drop for PipeWriteFuture<'_> {
         fn drop(&mut self) {
             if self.registered_waker != 0 {
-                let _ = self.pipe.poller.clear_waker(
-                    self.pipe.pd,
-                    PollMode::Write,
-                    self.registered_waker,
-                );
+                let _ = self
+                    .pipe
+                    .handle
+                    .clear_waker(PollMode::Write, self.registered_waker);
             }
         }
     }
@@ -516,7 +492,82 @@ use os_pipe::AsyncPipeState;
 
 struct ExitSlot {
     status: Option<Result<ProcessExitData, String>>,
-    waiters: Vec<Waker>,
+    waiters: Vec<Option<Waker>>,
+    free_slots: Vec<usize>,
+}
+
+impl ExitSlot {
+    fn new() -> Self {
+        Self {
+            status: None,
+            waiters: Vec::new(),
+            free_slots: Vec::new(),
+        }
+    }
+
+    fn register_waker(&mut self, waker: Waker) -> usize {
+        if let Some(idx) = self.free_slots.pop() {
+            self.waiters[idx] = Some(waker);
+            idx
+        } else {
+            let idx = self.waiters.len();
+            self.waiters.push(Some(waker));
+            idx
+        }
+    }
+}
+
+struct WaitExitFuture<'a> {
+    state: &'a LiveProcessState,
+    slot_idx: Option<usize>,
+}
+
+impl Future for WaitExitFuture<'_> {
+    type Output = Result<ProcessExitData, String>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let mut slot = self
+            .state
+            .exit
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(res) = slot.status.clone() {
+            if let Some(idx) = self.slot_idx.take()
+                && idx < slot.waiters.len()
+                && slot.waiters[idx].take().is_some()
+            {
+                slot.free_slots.push(idx);
+            }
+            return Poll::Ready(res);
+        }
+        if let Some(idx) = self.slot_idx {
+            if idx < slot.waiters.len() {
+                slot.waiters[idx] = Some(cx.waker().clone());
+            } else {
+                let new_idx = slot.register_waker(cx.waker().clone());
+                self.slot_idx = Some(new_idx);
+            }
+        } else {
+            let idx = slot.register_waker(cx.waker().clone());
+            self.slot_idx = Some(idx);
+        }
+        Poll::Pending
+    }
+}
+
+impl Drop for WaitExitFuture<'_> {
+    fn drop(&mut self) {
+        if let Some(idx) = self.slot_idx.take() {
+            let mut slot = self
+                .state
+                .exit
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if idx < slot.waiters.len() && slot.waiters[idx].take().is_some() {
+                slot.free_slots.push(idx);
+            }
+        }
+    }
 }
 
 pub(crate) struct LiveProcessState {
@@ -534,9 +585,10 @@ impl LiveProcessState {
                 return;
             }
             slot.status = Some(result);
+            slot.free_slots.clear();
             std::mem::take(&mut slot.waiters)
         };
-        for w in waiters {
+        for w in waiters.into_iter().flatten() {
             w.wake();
         }
     }
@@ -550,14 +602,10 @@ impl LiveProcessState {
     }
 
     async fn wait_exit(&self) -> Result<ProcessExitData, String> {
-        poll_fn(|cx| {
-            let mut slot = self.exit.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(res) = slot.status.clone() {
-                return Poll::Ready(res);
-            }
-            slot.waiters.push(cx.waker().clone());
-            Poll::Pending
-        })
+        WaitExitFuture {
+            state: self,
+            slot_idx: None,
+        }
         .await
     }
 }
@@ -668,7 +716,9 @@ struct ProcessOptionsOwned {
     detached: bool,
 }
 
-fn extract_process_options(raw: RawVal) -> Result<ProcessOptionsOwned, String> {
+fn extract_process_options(
+    opts: Ref<'_, _ProcessOptions::Instance>,
+) -> Result<ProcessOptionsOwned, String> {
     // `_ProcessOptions` field layout (from `ns_sys/sys.baml`):
     // 0: cwd: string?
     // 1: env: map<string, string?>?
@@ -679,74 +729,90 @@ fn extract_process_options(raw: RawVal) -> Result<ProcessOptionsOwned, String> {
     // 6: stdout: Stdio
     // 7: stderr: Stdio
     // 8: detached: bool
-    let cwd_v = __glue::instance_get_field(raw, 0);
-    let cwd = (!cwd_v.is_null()).then(|| __glue::borrow_str(cwd_v).to_owned());
+    let cwd_v = opts.instance_field(0);
+    let cwd = if cwd_v.is_null() {
+        None
+    } else {
+        Some(
+            cwd_v
+                .as_str()
+                .ok_or_else(|| "ProcessOptions.cwd must be a string".to_owned())?
+                .to_owned(),
+        )
+    };
 
-    let env_v = __glue::instance_get_field(raw, 1);
+    let env_v = opts.instance_field(1);
     let env = if env_v.is_null() {
         None
     } else {
-        let len = __glue::map_len(env_v);
+        let map = env_v
+            .as_map()
+            .ok_or_else(|| "ProcessOptions.env must be a map".to_owned())?;
+        let len = map.len();
         let mut entries = Vec::with_capacity(len);
         for i in 0..len {
-            if let Some((k, v)) = __glue::map_entry(env_v, i) {
-                let key = __glue::borrow_str(k).to_owned();
-                let val = (!v.is_null()).then(|| __glue::borrow_str(v).to_owned());
+            if let Some((k, v)) = map.entry(i) {
+                let key = k
+                    .as_str()
+                    .ok_or_else(|| "ProcessOptions.env keys must be strings".to_owned())?
+                    .to_owned();
+                let val = if v.is_null() {
+                    None
+                } else {
+                    Some(
+                        v.as_str()
+                            .ok_or_else(|| {
+                                "ProcessOptions.env values must be string or null".to_owned()
+                            })?
+                            .to_owned(),
+                    )
+                };
                 entries.push((key, val));
             }
         }
         Some(entries)
     };
 
-    let inherit_env = __glue::instance_get_field(raw, 2)
-        .as_boolean()
-        .unwrap_or(true);
+    let inherit_env = opts.instance_field(2).as_bool().unwrap_or(true);
 
-    let timeout_v = __glue::instance_get_field(raw, 3);
+    let timeout_v = opts.instance_field(3);
     let timeout = if timeout_v.is_null() {
         None
     } else {
-        let nanos_v = __glue::instance_get_field(timeout_v, 0);
-        let nanos = BigInt(__glue::read_bigint_le_bytes(nanos_v));
+        let nanos_v = timeout_v.instance_field(0);
+        let nanos = BigInt(
+            nanos_v
+                .as_bigint_le_bytes()
+                .ok_or_else(|| "ProcessOptions.timeout must contain a bigint".to_owned())?,
+        );
         parse_wait_timeout(Some(&nanos))?
     };
 
-    let input_v = __glue::instance_get_field(raw, 4);
-    let input = if input_v.is_null() {
-        None
-    } else {
-        let raw_bytes = __glue::borrow_bytes(input_v);
-        if !raw_bytes.is_empty() {
-            Some(raw_bytes.to_vec())
-        } else {
-            Some(__glue::borrow_str(input_v).as_bytes().to_vec())
-        }
+    let input_v = opts.instance_field(4);
+    let input = match input_v.kind() {
+        ValueKind::Null => None,
+        ValueKind::Bytes(bytes) => Some(bytes.to_vec()),
+        ValueKind::Str(s) => Some(s.as_bytes().to_vec()),
+        _ => return Err("ProcessOptions.input must be string or uint8array".to_owned()),
     };
 
-    let stdin_v = __glue::instance_get_field(raw, 5);
-    let stdin = if stdin_v.is_null() {
-        "inherit".to_string()
-    } else {
-        __glue::borrow_str(stdin_v).to_owned()
-    };
+    let stdin = opts
+        .instance_field(5)
+        .as_str()
+        .unwrap_or("inherit")
+        .to_owned();
+    let stdout = opts
+        .instance_field(6)
+        .as_str()
+        .unwrap_or("inherit")
+        .to_owned();
+    let stderr = opts
+        .instance_field(7)
+        .as_str()
+        .unwrap_or("inherit")
+        .to_owned();
 
-    let stdout_v = __glue::instance_get_field(raw, 6);
-    let stdout = if stdout_v.is_null() {
-        "inherit".to_string()
-    } else {
-        __glue::borrow_str(stdout_v).to_owned()
-    };
-
-    let stderr_v = __glue::instance_get_field(raw, 7);
-    let stderr = if stderr_v.is_null() {
-        "inherit".to_string()
-    } else {
-        __glue::borrow_str(stderr_v).to_owned()
-    };
-
-    let detached = __glue::instance_get_field(raw, 8)
-        .as_boolean()
-        .unwrap_or(false);
+    let detached = opts.instance_field(8).as_bool().unwrap_or(false);
 
     Ok(ProcessOptionsOwned {
         cwd,
@@ -981,12 +1047,47 @@ async fn run_command_async(
         .map_err(|e| RunOutcomeError::Io(format!("Failed to configure stderr pipe: {e}")))?;
     let input_bytes = opts.input;
 
+    /// RAII guard killing the spawned child if `io_and_wait` is dropped early due to
+    /// task cancellation or timeout (`NB-61`). Disarmed only after normal completion.
+    #[allow(clippy::items_after_statements)]
+    struct ChildKillGuard {
+        state: Arc<LiveProcessState>,
+        disarmed: bool,
+    }
+
+    #[allow(clippy::items_after_statements)]
+    impl ChildKillGuard {
+        fn new(state: Arc<LiveProcessState>) -> Self {
+            Self {
+                state,
+                disarmed: false,
+            }
+        }
+
+        fn disarm(&mut self) {
+            self.disarmed = true;
+        }
+    }
+
+    #[allow(clippy::items_after_statements)]
+    impl Drop for ChildKillGuard {
+        fn drop(&mut self) {
+            if !self.disarmed
+                && let Some(child) = self
+                    .state
+                    .child
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .as_mut()
+            {
+                let _ = child.kill();
+            }
+        }
+    }
+
     let state = Arc::new(LiveProcessState {
         child: Mutex::new(Some(child)),
-        exit: Mutex::new(ExitSlot {
-            status: None,
-            waiters: Vec::new(),
-        }),
+        exit: Mutex::new(ExitSlot::new()),
         closed: AtomicBool::new(false),
         label: program.clone(),
     });
@@ -999,10 +1100,12 @@ async fn run_command_async(
 
     let prog_for_io = program.clone();
     let state_for_wait = Arc::clone(&state);
+    let state_for_kill = Arc::clone(&state);
 
     // Concurrently drive stdin write, stdout drain, stderr drain, and exit wait inside
     // one composite `poll_fn` (zero extra threads, zero deadlock on full pipe buffers!).
     let io_and_wait = async move {
+        let mut kill_guard = ChildKillGuard::new(state_for_kill);
         let mut stdin_fut: Option<BoxFuture<Result<(), String>>> = Some(Box::pin(async move {
             if let (Some(bytes), Some(stdin)) = (input_bytes, stdin_pipe) {
                 if let Err(e) = stdin.write_all(&bytes).await
@@ -1084,6 +1187,8 @@ async fn run_command_async(
             }
         })
         .await;
+
+        kill_guard.disarm();
 
         stdin_res
             .unwrap()
@@ -1206,10 +1311,7 @@ fn spawn_subprocess_native(
 
     let live = Arc::new(LiveProcessState {
         child: Mutex::new(Some(child)),
-        exit: Mutex::new(ExitSlot {
-            status: None,
-            waiters: Vec::new(),
-        }),
+        exit: Mutex::new(ExitSlot::new()),
         closed: AtomicBool::new(false),
         label: program,
     });
@@ -1229,22 +1331,23 @@ fn spawn_subprocess_native(
 }
 
 fn alloc_subprocess<'s>(
-    cx: &mut AsyncScope<'s>,
+    gc: &mut AsyncGc<'s, '_>,
     spawned: SpawnedSubprocess,
-) -> Root<'s, Subprocess::Instance> {
-    let r_state = SubprocessStateBindings::instance(cx, spawned.state);
-    let r_stdin = spawned.stdin.map(|p| WritePipeBindings::instance(cx, p));
-    let r_stdout = spawned.stdout.map(|p| ReadPipeBindings::instance(cx, p));
-    let r_stderr = spawned.stderr.map(|p| ReadPipeBindings::instance(cx, p));
-    Subprocess::alloc(cx, r_state, spawned.pid, r_stdin, r_stdout, r_stderr)
+) -> AsyncRoot<'s, Subprocess::Instance> {
+    let r_state = SubprocessStateBindings::instance(gc, spawned.state);
+    let r_stdin = spawned.stdin.map(|p| WritePipeBindings::instance(gc, p));
+    let r_stdout = spawned.stdout.map(|p| ReadPipeBindings::instance(gc, p));
+    let r_stderr = spawned.stderr.map(|p| ReadPipeBindings::instance(gc, p));
+    let local = Subprocess::alloc(gc, r_state, spawned.pid, r_stdin, r_stdout, r_stderr);
+    gc.promote(local)
 }
 
-fn extract_string_array(raw: RawVal) -> Vec<String> {
-    let len = __glue::array_len(raw);
+fn extract_string_array(arr: Ref<'_, Array<Str>>) -> Vec<String> {
+    let len = arr.len();
     let mut out = Vec::with_capacity(len);
     for i in 0..len {
-        if let Some(elem) = __glue::array_get(raw, i) {
-            out.push(__glue::borrow_str(elem).to_owned());
+        if let Some(elem) = arr.get(i) {
+            out.push(elem.as_str().to_owned());
         }
     }
     out
@@ -1252,52 +1355,60 @@ fn extract_string_array(raw: RawVal) -> Vec<String> {
 
 impl crate::bindings::sys::Rust for Natives {
     async fn _run<'s>(
-        cx: &mut AsyncScope<'s>,
-        program: Root<'s, Str>,
-        args: Root<'s, Array<Str>>,
-        options: Root<'s, _ProcessOptions::Instance>,
-    ) -> Result<Root<'s, ProcessOutput::Instance>, RunError<'s>> {
-        let program = cx.str_as_str(&program).to_owned();
-        let args = extract_string_array(cx.raw_value(&args));
-        let opts = match extract_process_options(cx.raw_value(&options)) {
+        cx: &mut AsyncCx<'s>,
+        program: AsyncRoot<'s, Str>,
+        args: AsyncRoot<'s, Array<Str>>,
+        options: AsyncRoot<'s, _ProcessOptions::Instance>,
+    ) -> Result<AsyncRoot<'s, ProcessOutput::Instance>, RunError<'s>> {
+        let (program, args, opts) = cx.with_gc(|gc| {
+            let program = gc.str(&program).to_owned();
+            let args = extract_string_array(gc.borrow(&args));
+            let opts = extract_process_options(gc.borrow(&options));
+            (program, args, opts)
+        });
+        let opts = match opts {
             Ok(opts) => opts,
             Err(message) => {
                 return Err(RunError::InvalidArgument(
-                    cx.root_owned(InvalidArgument::Owned { message }),
+                    cx.with_gc(|gc| gc.alloc_async(InvalidArgument::Owned { message })),
                 ));
             }
         };
 
         let res = run_command_async(program, args, opts).await;
-        match res {
-            Ok(output) => Ok(cx.root_owned(output)),
+        cx.with_gc(|gc| match res {
+            Ok(output) => Ok(gc.alloc_async(output)),
             Err(RunOutcomeError::InvalidArgument(message)) => Err(RunError::InvalidArgument(
-                cx.root_owned(InvalidArgument::Owned { message }),
+                gc.alloc_async(InvalidArgument::Owned { message }),
             )),
             Err(RunOutcomeError::Io(message)) => {
-                Err(RunError::Io(cx.root_owned(Io::Owned { message })))
+                Err(RunError::Io(gc.alloc_async(Io::Owned { message })))
             }
             Err(RunOutcomeError::Timeout { message, duration }) => {
-                Err(RunError::Timeout(cx.root_owned(Timeout::Owned {
+                Err(RunError::Timeout(gc.alloc_async(Timeout::Owned {
                     message,
                     duration: Some(duration_to_owned(duration)),
                     timeout_type: "timeout".to_string(),
                 })))
             }
-        }
+        })
     }
 
     async fn _shell<'s>(
-        cx: &mut AsyncScope<'s>,
-        command: Root<'s, Str>,
-        options: Root<'s, _ProcessOptions::Instance>,
-    ) -> Result<Root<'s, ProcessOutput::Instance>, ShellError<'s>> {
-        let command = cx.str_as_str(&command).to_owned();
-        let opts = match extract_process_options(cx.raw_value(&options)) {
+        cx: &mut AsyncCx<'s>,
+        command: AsyncRoot<'s, Str>,
+        options: AsyncRoot<'s, _ProcessOptions::Instance>,
+    ) -> Result<AsyncRoot<'s, ProcessOutput::Instance>, ShellError<'s>> {
+        let (command, opts) = cx.with_gc(|gc| {
+            let command = gc.str(&command).to_owned();
+            let opts = extract_process_options(gc.borrow(&options));
+            (command, opts)
+        });
+        let opts = match opts {
             Ok(opts) => opts,
             Err(message) => {
                 return Err(ShellError::InvalidArgument(
-                    cx.root_owned(InvalidArgument::Owned { message }),
+                    cx.with_gc(|gc| gc.alloc_async(InvalidArgument::Owned { message })),
                 ));
             }
         };
@@ -1308,50 +1419,57 @@ impl crate::bindings::sys::Rust for Natives {
         let (program, args) = ("sh".to_string(), vec!["-c".to_string(), command]);
 
         let res = run_command_async(program, args, opts).await;
-        match res {
-            Ok(output) => Ok(cx.root_owned(output)),
+        cx.with_gc(|gc| match res {
+            Ok(output) => Ok(gc.alloc_async(output)),
             Err(RunOutcomeError::InvalidArgument(message)) => Err(ShellError::InvalidArgument(
-                cx.root_owned(InvalidArgument::Owned { message }),
+                gc.alloc_async(InvalidArgument::Owned { message }),
             )),
             Err(RunOutcomeError::Io(message)) => {
-                Err(ShellError::Io(cx.root_owned(Io::Owned { message })))
+                Err(ShellError::Io(gc.alloc_async(Io::Owned { message })))
             }
             Err(RunOutcomeError::Timeout { message, duration }) => {
-                Err(ShellError::Timeout(cx.root_owned(Timeout::Owned {
+                Err(ShellError::Timeout(gc.alloc_async(Timeout::Owned {
                     message,
                     duration: Some(duration_to_owned(duration)),
                     timeout_type: "timeout".to_string(),
                 })))
             }
-        }
+        })
     }
 
     async fn _subprocess<'s>(
-        cx: &mut AsyncScope<'s>,
-        program: Root<'s, Str>,
-        args: Root<'s, Array<Str>>,
-        options: Root<'s, _ProcessOptions::Instance>,
-    ) -> Result<Root<'s, Subprocess::Instance>, SubprocessError<'s>> {
-        let program = cx.str_as_str(&program).to_owned();
-        let args = extract_string_array(cx.raw_value(&args));
-        let opts = match extract_process_options(cx.raw_value(&options)) {
+        cx: &mut AsyncCx<'s>,
+        program: AsyncRoot<'s, Str>,
+        args: AsyncRoot<'s, Array<Str>>,
+        options: AsyncRoot<'s, _ProcessOptions::Instance>,
+    ) -> Result<AsyncRoot<'s, Subprocess::Instance>, SubprocessError<'s>> {
+        let (program, args, opts) = cx.with_gc(|gc| {
+            let program = gc.str(&program).to_owned();
+            let args = extract_string_array(gc.borrow(&args));
+            let opts = extract_process_options(gc.borrow(&options));
+            (program, args, opts)
+        });
+        let opts = match opts {
             Ok(opts) => opts,
             Err(message) => {
                 return Err(SubprocessError::InvalidArgument(
-                    cx.root_owned(InvalidArgument::Owned { message }),
+                    cx.with_gc(|gc| gc.alloc_async(InvalidArgument::Owned { message })),
                 ));
             }
         };
 
-        match spawn_subprocess_native(program, &args, opts) {
-            Ok(spawned) => Ok(alloc_subprocess(cx, spawned)),
-            Err(SubprocessSpawnError::InvalidArgument(message)) => Err(
-                SubprocessError::InvalidArgument(cx.root_owned(InvalidArgument::Owned { message })),
-            ),
-            Err(SubprocessSpawnError::Io(message)) => {
-                Err(SubprocessError::Io(cx.root_owned(Io::Owned { message })))
+        let res = spawn_subprocess_native(program, &args, opts);
+        cx.with_gc(|gc| match res {
+            Ok(spawned) => Ok(alloc_subprocess(gc, spawned)),
+            Err(SubprocessSpawnError::InvalidArgument(message)) => {
+                Err(SubprocessError::InvalidArgument(
+                    gc.alloc_async(InvalidArgument::Owned { message }),
+                ))
             }
-        }
+            Err(SubprocessSpawnError::Io(message)) => {
+                Err(SubprocessError::Io(gc.alloc_async(Io::Owned { message })))
+            }
+        })
     }
 }
 

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use baml_base::RustDirective;
 use baml_bcu::{
-    FuncId, FuncKey, GlobalId, LocalClassDecl, LocalTypeDecl, RustFnMeta, TypeDefId,
+    FuncId, FuncKey, GlobalId, LocalClassDecl, LocalTypeDecl, RustFnMeta, TypeDefId, WellKnownType,
     mangle_rust_free_fn, mangle_rust_method,
     mir::{
         AggregateKind, AllocHeapOp, BinOp, CallHeapOp, Constant, FallibleHeapOp,
@@ -17,6 +17,7 @@ use baml_bcu::{
 };
 use baml_mir_linker::{LinkedMirProgram, PackageKind};
 use baml_type::{Literal, StructuralInterface};
+use bex2_abi::WellKnownClass;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::CompileRoots;
@@ -64,6 +65,7 @@ pub(crate) struct CompiledFuncSpec {
     pub display_name: String,
     pub is_closure: bool,
     pub type_arity: usize,
+    pub required_incoming_type_args: usize,
     pub body_required_type_args: u16,
     pub arity: usize,
     pub param_abis: Vec<CallValAbi>,
@@ -180,22 +182,27 @@ pub(crate) enum TypeKey {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ConcurrencyTypes {
     pub plan_class: Option<TypeDefId>,
-    pub cancelled_class: Option<TypeDefId>,
-    pub invalid_arg_class: Option<TypeDefId>,
     pub future_state_enum: Option<TypeDefId>,
     pub cancel_token_class: Option<TypeDefId>,
     pub semaphore_class: Option<TypeDefId>,
     pub permit_class: Option<TypeDefId>,
 }
 
-/// Resolved well-known `baml.json.*` error classes (`ParseError`, `DecodeError`,
-/// `SerializationError`) when present in the linked program and reachable.
-#[derive(Debug, Clone, Default)]
-#[allow(clippy::struct_field_names)]
-pub(crate) struct JsonTypes {
-    pub parse_error: Option<TypeDefId>,
-    pub decode_error: Option<TypeDefId>,
-    pub serialization_error: Option<TypeDefId>,
+/// BCU-identity table of all 23 well-known `baml.*` classes and `baml.ops.Ordering`
+/// discovered exclusively from `PackageKind::Language(LangPackage::Baml)`.
+#[derive(Debug, Clone)]
+pub(crate) struct WellKnownTypes {
+    pub classes: [Option<TypeDefId>; WellKnownClass::COUNT],
+    pub ordering_enum: Option<TypeDefId>,
+}
+
+impl Default for WellKnownTypes {
+    fn default() -> Self {
+        Self {
+            classes: [None; WellKnownClass::COUNT],
+            ordering_enum: None,
+        }
+    }
 }
 
 /// Resolved well-known `baml.ops.*` and `baml.hash.*` types discovered during
@@ -208,15 +215,16 @@ pub(crate) struct OpsTypes {
     pub hasher_iface: Option<TypeDefId>,
     pub default_hasher_class: Option<TypeDefId>,
     pub default_hasher_new: Option<FuncId>,
+    pub default_hasher_write: Option<FuncId>,
     pub default_hasher_finish: Option<FuncId>,
     /// `[Add, Subtract, Multiply, Divide, Remainder, BitAnd, BitOr, BitXor, ShiftLeft, ShiftRight]`.
     pub binary_op_ifaces: [Option<TypeDefId>; 10],
 }
 
-/// Panic message emitted when an unimplemented non-BEP-092 builtin is invoked at runtime.
-pub(crate) fn unimplemented_builtin_panic_msg(native_key: Option<&str>) -> String {
-    let key = native_key.unwrap_or("<unknown>");
-    format!("unimplemented native builtin `{key}`")
+/// Builtin symbol name passed to `baml_rt_unimplemented_native_stdlib` for
+/// unimplemented non-BEP-092 builtins (the runtime adds the prefix).
+pub(crate) fn unimplemented_builtin_symbol(native_key: Option<&str>) -> &str {
+    native_key.unwrap_or("<unknown>")
 }
 
 /// Method names on `baml.ops.{Add..ShiftRight}` indexed by `op_tag` (`0..10`).
@@ -366,6 +374,10 @@ pub(crate) struct ReachableSet {
     /// Reachable BEP-092 `rust function`s (sorted deterministically by `FuncId`).
     pub bep092_rust_fns: Vec<Bep092RustFnSpec>,
     pub bep092_rust_fn_map: FxHashMap<FuncId, usize>,
+    /// Reachable BEP-092 `rust function`s whose `FuncKey` could not be mapped
+    /// to a C symbol (e.g. an impl or interface default method); lowering turns
+    /// calls to these into a typed `UnsupportedMir` compile error (`NB-71`).
+    pub unmapped_bep092_rust_fns: FxHashSet<FuncId>,
     /// `true` iff any reachable BEP-092 `rust function` is `//rust:async`.
     pub needs_native_async: bool,
 
@@ -380,8 +392,8 @@ pub(crate) struct ReachableSet {
     pub types: Vec<TypeDefId>,
     /// Well-known `baml.*` concurrency types discovered during reachability.
     pub concurrency_types: ConcurrencyTypes,
-    /// Well-known `baml.json.*` error classes discovered during reachability.
-    pub json_types: JsonTypes,
+    /// BCU-identity well-known `baml.*` classes and `baml.ops.Ordering`.
+    pub well_known: WellKnownTypes,
     /// Well-known `baml.ops.*` / `baml.hash.*` types discovered during reachability.
     pub ops_types: OpsTypes,
     /// `true` iff any reachable `rust "<crate>"` function requires an async I/O stdlib crate.
@@ -389,9 +401,6 @@ pub(crate) struct ReachableSet {
     /// Sorted set of BEP-092 `rust "<crate>"` crate names referenced by reachable
     /// `rust function`s (`"default"` when unspecified).
     pub needed_rust_crates: BTreeSet<String>,
-    /// `true` iff any reachable class defines a `baml.Cleanup` hook (so GC-allocating
-    /// inline heap ops may observe an exception thrown by a finalizer).
-    pub any_cleanup_hooks: bool,
     /// Custom hooks (`FromJson`, `ToJson`, `Equals`, `ToString`, `cleanup`)
     /// resolved per reachable class.
     pub class_hooks: FxHashMap<TypeDefId, ClassHooks>,
@@ -401,7 +410,7 @@ pub(crate) struct ReachableSet {
     /// Package `$init` functions to run in exact `program.init_order`.
     pub init_funcs: Vec<FuncId>,
 
-    /// Sorted deduplicated static string literals (`SmolStringObject` in `.rodata`
+    /// Sorted deduplicated static string literals (`SmallStringObject` in `.rodata`
     /// for `<= 29` bytes, `StringObject` via `StaticProgramMetadata::strings` otherwise).
     pub strings: Vec<String>,
     pub string_map: FxHashMap<String, usize>,
@@ -425,6 +434,10 @@ impl ReachableSet {
         self.raw_bytes_map[bytes]
     }
 
+    pub(crate) fn try_raw_bytes_index(&self, bytes: &[u8]) -> Option<usize> {
+        self.raw_bytes_map.get(bytes).copied()
+    }
+
     pub(crate) fn type_index(&self, key: &TypeKey) -> usize {
         self.static_type_map[key]
     }
@@ -443,12 +456,6 @@ impl ReachableSet {
     }
 }
 
-/// Static runtime panic messages always interned in `.rodata` so compiled
-/// panic traps pass real non-empty `(ptr, len)` slices to `baml_rt_panic`.
-pub(crate) const RUNTIME_PANIC_DIV_BY_ZERO: &str = "DivisionByZero: integer division by zero";
-pub(crate) const RUNTIME_PANIC_NEG_SHIFT: &str = "InvalidShift: negative shift count";
-pub(crate) const RUNTIME_PANIC_TUPLE_OOB: &str = "IndexOutOfBounds: tuple index out of bounds";
-
 /// Computes the deterministic reachable closure of `program` from `roots`.
 pub(crate) fn analyze(program: &LinkedMirProgram, roots: &CompileRoots) -> ReachableSet {
     let mut state = ReachState::new(program);
@@ -456,10 +463,13 @@ pub(crate) fn analyze(program: &LinkedMirProgram, roots: &CompileRoots) -> Reach
     // Always include `Unknown` so structural fallback rules and untyped containers have a descriptor.
     state.register_type_key(&TypeKey::Unknown);
 
-    // Always intern built-in runtime panic messages as raw `.rodata` byte slices.
-    state.register_raw_bytes(RUNTIME_PANIC_DIV_BY_ZERO.as_bytes());
-    state.register_raw_bytes(RUNTIME_PANIC_NEG_SHIFT.as_bytes());
-    state.register_raw_bytes(RUNTIME_PANIC_TUPLE_OOB.as_bytes());
+    // Unconditionally enqueue all 19 core panic, error, and catch-context classes
+    // whenever `LangPackage::Baml` is present in the linked program.
+    for &wk in WellKnownClass::CORE_PANIC_AND_ERROR {
+        if let Some(tid) = state.well_known.classes[wk.index()] {
+            state.enqueue_type(tid);
+        }
+    }
 
     // 1. Seed from explicit compile roots.
     for &fid in &roots.funcs {
@@ -707,11 +717,124 @@ fn for_each_type_test_template(test: &TypeTest, f: &mut impl FnMut(&TyTemplate))
     }
 }
 
-fn for_each_body_template(body: &MirFunctionBody, f: &mut impl FnMut(&TyTemplate)) {
+/// Returns the list element [`TyTemplate`] for a statement assignment destination
+/// when the destination is a local or captured cell typed as `T[]`.
+///
+/// Explicitly ignores `Place::Field` because class field declarations carry
+/// unsubstituted class `TypeVar`s that do not live in the enclosing function's
+/// `type_param_names`. Shared by reachability (`for_each_body_template`) and
+/// lowering (`eval_dest_list_elem_type_val`) so both always agree.
+pub(crate) fn dest_list_elem_template(
+    body: &MirFunctionBody,
+    destination: &Place,
+    type_param_names: &[String],
+) -> Option<TyTemplate> {
+    let local_ty = match destination {
+        Place::Local(l) => body.locals.get(l.0).map(|ld| &ld.ty),
+        Place::Deref(baml_bcu::mir::CellId::Local(l)) => body.locals.get(l.0).map(|ld| &ld.ty),
+        Place::Deref(baml_bcu::mir::CellId::Capture(idx)) => {
+            body.captures.get(*idx).and_then(Option::as_ref)
+        }
+        _ => None,
+    }?;
+    let RuntimeTy::List(elem) = local_ty else {
+        return None;
+    };
+    Some(runtime_ty_to_template(elem, type_param_names))
+}
+
+pub(crate) fn runtime_ty_to_template(ty: &RuntimeTy, type_param_names: &[String]) -> TyTemplate {
+    match ty {
+        RuntimeTy::Null => TyTemplate::Null,
+        RuntimeTy::Bool => TyTemplate::Bool,
+        RuntimeTy::Int => TyTemplate::Int,
+        RuntimeTy::Float => TyTemplate::Float,
+        RuntimeTy::String => TyTemplate::String,
+        RuntimeTy::Uint8Array => TyTemplate::Uint8Array,
+        RuntimeTy::Bigint => TyTemplate::Bigint,
+        RuntimeTy::Literal(lit, freshness) => TyTemplate::Literal(lit.clone(), *freshness),
+        RuntimeTy::Class(id, args) => TyTemplate::Class(
+            *id,
+            args.iter()
+                .map(|a| runtime_ty_to_template(a, type_param_names))
+                .collect(),
+        ),
+        RuntimeTy::Enum(id) => TyTemplate::Enum(*id),
+        RuntimeTy::EnumVariant(id, v) => TyTemplate::EnumVariant(*id, v.clone()),
+        RuntimeTy::Interface(id, args, assoc) => TyTemplate::Interface(
+            *id,
+            args.iter()
+                .map(|a| runtime_ty_to_template(a, type_param_names))
+                .collect(),
+            assoc
+                .iter()
+                .map(|(n, t)| (n.clone(), runtime_ty_to_template(t, type_param_names)))
+                .collect(),
+        ),
+        RuntimeTy::List(inner) => {
+            TyTemplate::List(Box::new(runtime_ty_to_template(inner, type_param_names)))
+        }
+        RuntimeTy::Map { key, value } => TyTemplate::Map {
+            key: Box::new(runtime_ty_to_template(key, type_param_names)),
+            value: Box::new(runtime_ty_to_template(value, type_param_names)),
+        },
+        RuntimeTy::Tuple(elems) => TyTemplate::Tuple(
+            elems
+                .iter()
+                .map(|e| runtime_ty_to_template(e, type_param_names))
+                .collect(),
+        ),
+        RuntimeTy::Union(members) => TyTemplate::Union(
+            members
+                .iter()
+                .map(|m| runtime_ty_to_template(m, type_param_names))
+                .collect(),
+        ),
+        RuntimeTy::Function {
+            params,
+            ret,
+            throws,
+        } => TyTemplate::Function {
+            params: params
+                .iter()
+                .map(|p| baml_type::TyTemplateFunctionParamTy {
+                    name: p.name.clone(),
+                    ty: runtime_ty_to_template(&p.ty, type_param_names),
+                    mode: p.mode,
+                })
+                .collect(),
+            ret: Box::new(runtime_ty_to_template(ret, type_param_names)),
+            throws: Box::new(runtime_ty_to_template(throws, type_param_names)),
+        },
+        RuntimeTy::Future(ok, err) => TyTemplate::Future(
+            Box::new(runtime_ty_to_template(ok, type_param_names)),
+            Box::new(runtime_ty_to_template(err, type_param_names)),
+        ),
+        RuntimeTy::TypeAlias(id) => TyTemplate::TypeAlias(*id),
+        RuntimeTy::Type => TyTemplate::Type,
+        RuntimeTy::Resource => TyTemplate::Resource,
+        RuntimeTy::PromptAst => TyTemplate::PromptAst,
+        RuntimeTy::Never => TyTemplate::Never,
+        RuntimeTy::TypeVar(p) if !p.is_scoped() => type_param_names
+            .iter()
+            .position(|n| n.as_str() == p.name().as_str())
+            .and_then(|idx| u32::try_from(idx).ok())
+            .map_or(TyTemplate::Unknown, TyTemplate::TypeArgRef),
+        RuntimeTy::TypeVar(_) | RuntimeTy::AssociatedTypeProjection { .. } | RuntimeTy::Unknown => {
+            TyTemplate::Unknown
+        }
+    }
+}
+
+fn for_each_body_template(
+    body: &MirFunctionBody,
+    type_param_names: &[String],
+    f: &mut impl FnMut(&TyTemplate),
+) {
     for bb in &body.blocks {
         for stmt in &bb.statements {
             match &stmt.kind {
-                StatementKind::Assign { value, .. } => match value {
+                StatementKind::Assign { destination, value } => match value {
                     Rvalue::LoadType { template: t, .. } | Rvalue::Array(t, _) => f(t),
                     Rvalue::Map(k, v, _) => {
                         f(k);
@@ -730,8 +853,24 @@ fn for_each_body_template(body: &MirFunctionBody, f: &mut impl FnMut(&TyTemplate
                                 f(t);
                             }
                         }
-                        AggregateKind::Array => {}
+                        AggregateKind::Array => {
+                            if let Some(elem) =
+                                dest_list_elem_template(body, destination, type_param_names)
+                            {
+                                f(&elem);
+                            }
+                        }
                     },
+                    Rvalue::Heap {
+                        op: InlineHeapOp::Alloc(AllocHeapOp::ArrayFilled),
+                        ..
+                    } => {
+                        if let Some(elem) =
+                            dest_list_elem_template(body, destination, type_param_names)
+                        {
+                            f(&elem);
+                        }
+                    }
                     Rvalue::MakeClosure {
                         type_arg_templates, ..
                     }
@@ -820,7 +959,7 @@ fn for_each_body_template(body: &MirFunctionBody, f: &mut impl FnMut(&TyTemplate
     }
 }
 
-fn body_max_type_arg_slots(body: &MirFunctionBody) -> usize {
+fn body_max_type_arg_slots(body: &MirFunctionBody, type_param_names: &[String]) -> usize {
     let mut max_slots = 0usize;
     for bb in &body.blocks {
         for stmt in &bb.statements {
@@ -833,18 +972,42 @@ fn body_max_type_arg_slots(body: &MirFunctionBody) -> usize {
             }
         }
     }
-    for_each_body_template(body, &mut |t| {
+    for_each_body_template(body, type_param_names, &mut |t| {
         max_slots = max_slots.max(max_type_arg_slot_below(t, usize::MAX));
     });
     max_slots
 }
 
-fn body_required_type_args(body: &MirFunctionBody, sig_type_params: usize) -> u16 {
+fn body_required_incoming_type_args(body: &MirFunctionBody, type_param_names: &[String]) -> usize {
+    let mut min_bound_slot = usize::MAX;
+    for bb in &body.blocks {
+        for stmt in &bb.statements {
+            if let StatementKind::Intrinsic {
+                op: baml_bcu::mir::IntrinsicOp::BindType(slot),
+                ..
+            } = &stmt.kind
+            {
+                min_bound_slot = min_bound_slot.min(*slot as usize);
+            }
+        }
+    }
+    let mut required = 0usize;
+    for_each_body_template(body, type_param_names, &mut |t| {
+        required = required.max(max_type_arg_slot_below(t, min_bound_slot));
+    });
+    required
+}
+
+fn body_required_type_args(
+    body: &MirFunctionBody,
+    type_param_names: &[String],
+    sig_type_params: usize,
+) -> u16 {
     if sig_type_params == 0 {
         return 0;
     }
     let mut required = 0usize;
-    for_each_body_template(body, &mut |t| {
+    for_each_body_template(body, type_param_names, &mut |t| {
         required = required.max(max_type_arg_slot_below(t, sig_type_params));
     });
     u16::try_from(required).expect("body_required_type_args fits u16")
@@ -856,7 +1019,7 @@ fn literal_to_type_key(lit: &Literal) -> TypeKey {
         Literal::Bool(b) => TypeKey::LiteralBool(*b),
         Literal::String(s) => TypeKey::LiteralString(s.clone()),
         Literal::Float(s) => {
-            let f = s.parse::<f64>().unwrap_or(0.0);
+            let f = s.parse::<f64>().unwrap_or(f64::NAN);
             TypeKey::LiteralFloat(f.to_bits())
         }
         Literal::Bigint(s) => TypeKey::LiteralBigint(s.to_string()),
@@ -1119,8 +1282,6 @@ fn discover_concurrency_types(program: &LinkedMirProgram) -> ConcurrencyTypes {
             let ns: Vec<&str> = td.namespace.iter().map(baml_base::Name::as_str).collect();
             match (ns.as_slice(), td.name.as_str()) {
                 (["spawn"], "Plan") => found.plan_class = Some(tid),
-                (["panics"], "Cancelled") => found.cancelled_class = Some(tid),
-                (["errors"], "InvalidArgument") => found.invalid_arg_class = Some(tid),
                 (["future"], "State") => found.future_state_enum = Some(tid),
                 (["spawn"], "CancelToken") => found.cancel_token_class = Some(tid),
                 (["sync"], "Semaphore") => found.semaphore_class = Some(tid),
@@ -1132,32 +1293,95 @@ fn discover_concurrency_types(program: &LinkedMirProgram) -> ConcurrencyTypes {
     found
 }
 
-fn discover_json_types(program: &LinkedMirProgram) -> JsonTypes {
-    let mut found = JsonTypes::default();
-    for pkg in &program.packages {
-        if !matches!(
-            pkg.kind,
-            PackageKind::Language(baml_base::LangPackage::Baml)
-        ) {
-            continue;
-        }
-        for raw in pkg.type_def_range.clone() {
-            let tid = TypeDefId::new(raw);
-            let (_, td) = program.type_def(tid);
-            let ns: Vec<&str> = td.namespace.iter().map(baml_base::Name::as_str).collect();
-            match (ns.as_slice(), td.name.as_str()) {
-                (["json"], "ParseError") => found.parse_error = Some(tid),
-                (["json"], "DecodeError") => found.decode_error = Some(tid),
-                (["json"], "SerializationError") => found.serialization_error = Some(tid),
-                _ => {}
+/// Reads BCU-identity well-known `baml.*` type IDs straight out of
+/// `LinkedMirProgram::well_known_types` with zero hardcoded class/namespace strings.
+fn discover_well_known(program: &LinkedMirProgram) -> WellKnownTypes {
+    let mut found = WellKnownTypes::default();
+    for &(wk, tid) in &program.well_known_types {
+        match wk {
+            WellKnownType::DivisionByZero => {
+                found.classes[WellKnownClass::DivisionByZero.index()] = Some(tid);
+            }
+            WellKnownType::IndexOutOfBounds => {
+                found.classes[WellKnownClass::IndexOutOfBounds.index()] = Some(tid);
+            }
+            WellKnownType::InvalidFieldAccess => {
+                found.classes[WellKnownClass::InvalidFieldAccess.index()] = Some(tid);
+            }
+            WellKnownType::MapKeyNotFound => {
+                found.classes[WellKnownClass::MapKeyNotFound.index()] = Some(tid);
+            }
+            WellKnownType::StackOverflow => {
+                found.classes[WellKnownClass::StackOverflow.index()] = Some(tid);
+            }
+            WellKnownType::AssertionFailed => {
+                found.classes[WellKnownClass::AssertionFailed.index()] = Some(tid);
+            }
+            WellKnownType::Unreachable => {
+                found.classes[WellKnownClass::Unreachable.index()] = Some(tid);
+            }
+            WellKnownType::Cancelled => {
+                found.classes[WellKnownClass::Cancelled.index()] = Some(tid);
+            }
+            WellKnownType::UserPanic => {
+                found.classes[WellKnownClass::UserPanic.index()] = Some(tid);
+            }
+            WellKnownType::Exit => {
+                found.classes[WellKnownClass::Exit.index()] = Some(tid);
+            }
+            WellKnownType::AllocFailure => {
+                found.classes[WellKnownClass::AllocFailure.index()] = Some(tid);
+            }
+            WellKnownType::HostUnavailable => {
+                found.classes[WellKnownClass::HostUnavailable.index()] = Some(tid);
+            }
+            WellKnownType::NegativeBitShift => {
+                found.classes[WellKnownClass::NegativeBitShift.index()] = Some(tid);
+            }
+            WellKnownType::SdkPanic => {
+                found.classes[WellKnownClass::SdkPanic.index()] = Some(tid);
+            }
+            WellKnownType::HostContractViolation => {
+                found.classes[WellKnownClass::HostContractViolation.index()] = Some(tid);
+            }
+            WellKnownType::InvalidArgument => {
+                found.classes[WellKnownClass::InvalidArgument.index()] = Some(tid);
+            }
+            WellKnownType::ErrorContext => {
+                found.classes[WellKnownClass::ErrorContext.index()] = Some(tid);
+            }
+            WellKnownType::StackTrace => {
+                found.classes[WellKnownClass::StackTrace.index()] = Some(tid);
+            }
+            WellKnownType::StackFrame => {
+                found.classes[WellKnownClass::StackFrame.index()] = Some(tid);
+            }
+            WellKnownType::JsonParseError => {
+                found.classes[WellKnownClass::JsonParseError.index()] = Some(tid);
+            }
+            WellKnownType::JsonDecodeError => {
+                found.classes[WellKnownClass::JsonDecodeError.index()] = Some(tid);
+            }
+            WellKnownType::JsonSerializationError => {
+                found.classes[WellKnownClass::JsonSerializationError.index()] = Some(tid);
+            }
+            WellKnownType::DefaultHasher => {
+                found.classes[WellKnownClass::DefaultHasher.index()] = Some(tid);
+            }
+            WellKnownType::OrderingEnum => {
+                found.ordering_enum = Some(tid);
             }
         }
     }
     found
 }
 
-fn discover_ops_types(program: &LinkedMirProgram) -> OpsTypes {
-    let mut found = OpsTypes::default();
+fn discover_ops_types(program: &LinkedMirProgram, well_known: &WellKnownTypes) -> OpsTypes {
+    let mut found = OpsTypes {
+        ordering_enum: well_known.ordering_enum,
+        default_hasher_class: well_known.classes[WellKnownClass::DefaultHasher.index()],
+        ..OpsTypes::default()
+    };
     for pkg in &program.packages {
         if !matches!(
             pkg.kind,
@@ -1170,11 +1394,9 @@ fn discover_ops_types(program: &LinkedMirProgram) -> OpsTypes {
             let (_, td) = program.type_def(tid);
             let ns: Vec<&str> = td.namespace.iter().map(baml_base::Name::as_str).collect();
             match (ns.as_slice(), td.name.as_str()) {
-                (["ops"], "Ordering") => found.ordering_enum = Some(tid),
                 (["ops"], "Compare") => found.compare_iface = Some(tid),
                 (["ops"], "Equals") => found.equals_iface = Some(tid),
                 (["hash"], "Hasher") => found.hasher_iface = Some(tid),
-                (["hash"], "DefaultHasher") => found.default_hasher_class = Some(tid),
                 (["ops"], "Add") => found.binary_op_ifaces[0] = Some(tid),
                 (["ops"], "Subtract") => found.binary_op_ifaces[1] = Some(tid),
                 (["ops"], "Multiply") => found.binary_op_ifaces[2] = Some(tid),
@@ -1197,6 +1419,7 @@ fn discover_ops_types(program: &LinkedMirProgram) -> OpsTypes {
                 {
                     match name.as_str() {
                         "new" => found.default_hasher_new = Some(fid),
+                        "_write" => found.default_hasher_write = Some(fid),
                         "_finish" => found.default_hasher_finish = Some(fid),
                         _ => {}
                     }
@@ -1210,7 +1433,7 @@ fn discover_ops_types(program: &LinkedMirProgram) -> OpsTypes {
 struct ReachState<'a> {
     program: &'a LinkedMirProgram,
     concurrency_types: ConcurrencyTypes,
-    json_types: JsonTypes,
+    well_known: WellKnownTypes,
     ops_types: OpsTypes,
     needs_native_async: bool,
     seeded_panics_for_native: bool,
@@ -1239,12 +1462,12 @@ struct ReachState<'a> {
 impl<'a> ReachState<'a> {
     fn new(program: &'a LinkedMirProgram) -> Self {
         let concurrency_types = discover_concurrency_types(program);
-        let json_types = discover_json_types(program);
-        let ops_types = discover_ops_types(program);
+        let well_known = discover_well_known(program);
+        let ops_types = discover_ops_types(program, &well_known);
         Self {
             program,
             concurrency_types,
-            json_types,
+            well_known,
             ops_types,
             needs_native_async: false,
             seeded_panics_for_native: false,
@@ -1270,21 +1493,15 @@ impl<'a> ReachState<'a> {
         }
     }
 
-    fn enqueue_cancelled_class(&mut self) {
-        if let Some(tid) = self.concurrency_types.cancelled_class {
-            self.enqueue_type(tid);
-        }
-    }
-
     fn enqueue_json_error_classes(&mut self) {
-        if let Some(tid) = self.json_types.parse_error {
-            self.enqueue_type(tid);
-        }
-        if let Some(tid) = self.json_types.decode_error {
-            self.enqueue_type(tid);
-        }
-        if let Some(tid) = self.json_types.serialization_error {
-            self.enqueue_type(tid);
+        for wk in [
+            WellKnownClass::JsonParseError,
+            WellKnownClass::JsonDecodeError,
+            WellKnownClass::JsonSerializationError,
+        ] {
+            if let Some(tid) = self.well_known.classes[wk.index()] {
+                self.enqueue_type(tid);
+            }
         }
     }
 
@@ -1305,8 +1522,8 @@ impl<'a> ReachState<'a> {
                 let dispatch = classify_bep092_dispatch(self.program, *pkg_idx, lf, rust_meta);
                 let external_crate = match dispatch {
                     Bep092Dispatch::NotBep092 => {
-                        let msg = unimplemented_builtin_panic_msg(native_key__vm_only.as_deref());
-                        self.register_raw_bytes(msg.as_bytes());
+                        let sym = unimplemented_builtin_symbol(native_key__vm_only.as_deref());
+                        self.register_raw_bytes(sym.as_bytes());
                         return;
                     }
                     Bep092Dispatch::RuntimeBuiltin => None,
@@ -1325,7 +1542,6 @@ impl<'a> ReachState<'a> {
                     }
                     if rust_meta.directives.has(RustDirective::Async) {
                         self.needs_native_async = true;
-                        self.enqueue_cancelled_class();
                     }
                     if !self.seeded_panics_for_native {
                         self.seeded_panics_for_native = true;
@@ -1383,8 +1599,8 @@ impl<'a> ReachState<'a> {
                 {
                     self.seed_reflect_types_for_pkg(*pkg_idx);
                 } else {
-                    let msg = unimplemented_builtin_panic_msg(native_key__vm_only.as_deref());
-                    self.register_raw_bytes(msg.as_bytes());
+                    let sym = unimplemented_builtin_symbol(native_key__vm_only.as_deref());
+                    self.register_raw_bytes(sym.as_bytes());
                 }
             }
         }
@@ -1522,7 +1738,6 @@ impl<'a> ReachState<'a> {
             "std_toml" => {
                 self.enqueue_baml_types_matching(|ns, name| {
                     ns == ["toml"]
-                        || (ns == ["errors"] && name == "InvalidArgument")
                         || (ns == ["time"]
                             && matches!(
                                 name,
@@ -1919,8 +2134,14 @@ impl<'a> ReachState<'a> {
         for (kind, method_name, fid) in discovered {
             match (kind, method_name) {
                 (StructuralInterface::FromJson, _) => {
-                    hooks.from_json = Some(fid);
-                    self.enqueue_func(fid);
+                    // Never register compiler-synthesized structural default
+                    // `FromJson` impls in `CLASS_HOOK_FROM_JSON`: `json.rs`'s
+                    // `decode_class` already decodes fields structurally with
+                    // full `child_type_args` (`NB-46`).
+                    if !self.program.func(fid).1.body.origin.is_auto_derived() {
+                        hooks.from_json = Some(fid);
+                        self.enqueue_func(fid);
+                    }
                 }
                 (StructuralInterface::ToJson, _) => {
                     hooks.to_json = Some(fid);
@@ -2025,10 +2246,29 @@ impl<'a> ReachState<'a> {
             return;
         };
 
+        let type_param_names = func
+            .signature
+            .as_ref()
+            .map_or(&[][..], |s| s.type_param_names.as_slice());
+
         for block in &body.blocks {
             for stmt in &block.statements {
                 match &stmt.kind {
-                    StatementKind::Assign { value, .. } => {
+                    StatementKind::Assign { destination, value } => {
+                        if matches!(
+                            value,
+                            Rvalue::Aggregate {
+                                kind: AggregateKind::Array,
+                                ..
+                            } | Rvalue::Heap {
+                                op: InlineHeapOp::Alloc(AllocHeapOp::ArrayFilled),
+                                ..
+                            }
+                        ) && let Some(elem) =
+                            dest_list_elem_template(body, destination, type_param_names)
+                        {
+                            self.visit_ty_template(&elem);
+                        }
                         self.visit_rvalue(root_fid, &base_path, value);
                     }
                     StatementKind::VirtualFieldStore {
@@ -2279,6 +2519,7 @@ impl<'a> ReachState<'a> {
                 PureHeapOp::StringLen
                 | PureHeapOp::StringByteLen
                 | PureHeapOp::ArrayIsPrimitive
+                | PureHeapOp::ArrayAt
                 | PureHeapOp::FutureId
                 | PureHeapOp::CancelTokenIsCancelled
                 | PureHeapOp::SemaphoreCapacity
@@ -2289,7 +2530,6 @@ impl<'a> ReachState<'a> {
             },
             InlineHeapOp::Alloc(sub) => match sub {
                 AllocHeapOp::CancelTokenNew | AllocHeapOp::CancelTokenAny => {
-                    self.enqueue_cancelled_class();
                     if let Some(tid) = self.concurrency_types.cancel_token_class {
                         self.enqueue_type(tid);
                     }
@@ -2336,16 +2576,7 @@ impl<'a> ReachState<'a> {
         match op {
             CallHeapOp::Fallible(sub) => match sub {
                 FallibleHeapOp::SemaphoreNew => {
-                    self.enqueue_cancelled_class();
                     if let Some(tid) = self.concurrency_types.semaphore_class {
-                        self.enqueue_type(tid);
-                    }
-                    if let Some(tid) = self.concurrency_types.invalid_arg_class {
-                        self.enqueue_type(tid);
-                    }
-                }
-                FallibleHeapOp::ArrayInsert | FallibleHeapOp::ArraySplice => {
-                    if let Some(tid) = self.concurrency_types.invalid_arg_class {
                         self.enqueue_type(tid);
                     }
                 }
@@ -2379,6 +2610,9 @@ impl<'a> ReachState<'a> {
                     if let Some(fid) = self.ops_types.default_hasher_new {
                         self.enqueue_func(fid);
                     }
+                    if let Some(fid) = self.ops_types.default_hasher_write {
+                        self.enqueue_func(fid);
+                    }
                     if let Some(fid) = self.ops_types.default_hasher_finish {
                         self.enqueue_func(fid);
                     }
@@ -2392,6 +2626,8 @@ impl<'a> ReachState<'a> {
                 }
                 FallibleHeapOp::ArrayPrimitiveSort
                 | FallibleHeapOp::StringFromUtf8
+                | FallibleHeapOp::ArrayInsert
+                | FallibleHeapOp::ArraySplice
                 | FallibleHeapOp::ArrayJoin
                 | FallibleHeapOp::MapHas
                 | FallibleHeapOp::MapGet
@@ -2408,16 +2644,14 @@ impl<'a> ReachState<'a> {
                 | FallibleHeapOp::EqualsEquals => {}
             },
             CallHeapOp::Suspend(sub) => match sub {
-                SuspendHeapOp::SysSleep
-                | SuspendHeapOp::SyncWait
-                | SuspendHeapOp::SyncWaitPermit
-                | SuspendHeapOp::AwaitAny => {
-                    self.enqueue_cancelled_class();
-                }
                 SuspendHeapOp::CallHostValue => {
                     self.register_raw_bytes(sub.name().as_bytes());
                 }
-                SuspendHeapOp::TaskReport
+                SuspendHeapOp::SysSleep
+                | SuspendHeapOp::SyncWait
+                | SuspendHeapOp::SyncWaitPermit
+                | SuspendHeapOp::AwaitAny
+                | SuspendHeapOp::TaskReport
                 | SuspendHeapOp::TaskStack
                 | SuspendHeapOp::SysCollectGarbage => {}
             },
@@ -2515,15 +2749,12 @@ impl<'a> ReachState<'a> {
                 self.visit_operand(context);
             }
             Terminator::Spawn { plan, .. } => {
-                self.enqueue_cancelled_class();
                 if let Some(tid) = self.concurrency_types.plan_class {
                     self.enqueue_type(tid);
                 }
                 self.visit_operand(plan);
             }
-            Terminator::Await { .. } => {
-                self.enqueue_cancelled_class();
-            }
+            Terminator::Await { .. } => {}
             Terminator::HeapCall {
                 op,
                 type_args,
@@ -2591,7 +2822,6 @@ impl<'a> ReachState<'a> {
         // Collect all top-level class hook FuncIds so their parameters stay Boxed
         // (protects against mismatched dynamic hook inputs, e.g. FromJson).
         let mut class_hook_fids = FxHashSet::default();
-        let mut any_cleanup_hooks = false;
         for hooks in self.class_hooks.values() {
             for fid in [
                 hooks.from_json,
@@ -2605,9 +2835,6 @@ impl<'a> ReachState<'a> {
             .flatten()
             {
                 class_hook_fids.insert(fid);
-            }
-            if hooks.cleanup.is_some() {
-                any_cleanup_hooks = true;
             }
         }
 
@@ -2641,33 +2868,43 @@ impl<'a> ReachState<'a> {
                 }
             };
 
-            let sig_type_params = mir_func
+            let type_param_names = mir_func
                 .signature
                 .as_ref()
-                .map_or(0, |s| s.type_param_names.len());
-            let (block_count, stmt_count, body_type_slots, body_req_type_args, param_abis, ret_abi) =
-                match &mir_func.kind {
-                    MirFunctionKind::Bytecode(body) => {
-                        let (param_abis, ret_abi) =
-                            compute_initial_call_abi(mir_func, body, is_class_hook);
-                        (
-                            body.blocks.len(),
-                            body.blocks.iter().map(|b| b.statements.len()).sum(),
-                            body_max_type_arg_slots(body),
-                            body_required_type_args(body, sig_type_params),
-                            param_abis,
-                            ret_abi,
-                        )
-                    }
-                    MirFunctionKind::Builtin { .. } => (
-                        0,
-                        0,
-                        0,
-                        u16::try_from(sig_type_params).expect("sig_type_params fits u16"),
-                        vec![CallValAbi::Boxed; mir_func.arity],
-                        CallValAbi::Boxed,
-                    ),
-                };
+                .map_or(&[][..], |s| s.type_param_names.as_slice());
+            let sig_type_params = type_param_names.len();
+            let (
+                block_count,
+                stmt_count,
+                body_type_slots,
+                required_incoming_type_args,
+                body_req_type_args,
+                param_abis,
+                ret_abi,
+            ) = match &mir_func.kind {
+                MirFunctionKind::Bytecode(body) => {
+                    let (param_abis, ret_abi) =
+                        compute_initial_call_abi(mir_func, body, is_class_hook);
+                    (
+                        body.blocks.len(),
+                        body.blocks.iter().map(|b| b.statements.len()).sum(),
+                        body_max_type_arg_slots(body, type_param_names),
+                        body_required_incoming_type_args(body, type_param_names),
+                        body_required_type_args(body, type_param_names, sig_type_params),
+                        param_abis,
+                        ret_abi,
+                    )
+                }
+                MirFunctionKind::Builtin { .. } => (
+                    0,
+                    0,
+                    0,
+                    sig_type_params,
+                    u16::try_from(sig_type_params).expect("sig_type_params fits u16"),
+                    vec![CallValAbi::Boxed; mir_func.arity],
+                    CallValAbi::Boxed,
+                ),
+            };
             let type_arity = sig_type_params.max(body_type_slots);
 
             func_id_map.insert(key.clone(), id);
@@ -2678,6 +2915,7 @@ impl<'a> ReachState<'a> {
                 display_name,
                 is_closure,
                 type_arity,
+                required_incoming_type_args,
                 body_required_type_args: body_req_type_args,
                 arity: mir_func.arity,
                 param_abis,
@@ -2693,12 +2931,7 @@ impl<'a> ReachState<'a> {
         demote_omitted_direct_call_params(self.program, &top_level_funcs, &mut funcs);
 
         // Interprocedural conservative fixed-point `can_throw` analysis.
-        compute_can_throw(
-            self.program,
-            &top_level_funcs,
-            any_cleanup_hooks,
-            &mut funcs,
-        );
+        compute_can_throw(self.program, &top_level_funcs, &mut funcs);
 
         let mut trampoline_funcs: Vec<CompiledFuncId> = self
             .trampoline_keys
@@ -2719,14 +2952,6 @@ impl<'a> ReachState<'a> {
                 .concurrency_types
                 .plan_class
                 .filter(|t| self.seen_types.contains(t)),
-            cancelled_class: self
-                .concurrency_types
-                .cancelled_class
-                .filter(|t| self.seen_types.contains(t)),
-            invalid_arg_class: self
-                .concurrency_types
-                .invalid_arg_class
-                .filter(|t| self.seen_types.contains(t)),
             future_state_enum: self
                 .concurrency_types
                 .future_state_enum
@@ -2745,18 +2970,14 @@ impl<'a> ReachState<'a> {
                 .filter(|t| self.seen_types.contains(t)),
         };
 
-        let json_types = JsonTypes {
-            parse_error: self
-                .json_types
-                .parse_error
-                .filter(|t| self.seen_types.contains(t)),
-            decode_error: self
-                .json_types
-                .decode_error
-                .filter(|t| self.seen_types.contains(t)),
-            serialization_error: self
-                .json_types
-                .serialization_error
+        let well_known = WellKnownTypes {
+            classes: self
+                .well_known
+                .classes
+                .map(|opt| opt.filter(|t| self.seen_types.contains(t))),
+            ordering_enum: self
+                .well_known
+                .ordering_enum
                 .filter(|t| self.seen_types.contains(t)),
         };
 
@@ -2784,6 +3005,10 @@ impl<'a> ReachState<'a> {
             default_hasher_new: self
                 .ops_types
                 .default_hasher_new
+                .filter(|f| self.bep092_rust_fns.contains(f)),
+            default_hasher_write: self
+                .ops_types
+                .default_hasher_write
                 .filter(|f| self.bep092_rust_fns.contains(f)),
             default_hasher_finish: self
                 .ops_types
@@ -2827,11 +3052,14 @@ impl<'a> ReachState<'a> {
         let mut bep092_rust_fns: Vec<Bep092RustFnSpec> =
             Vec::with_capacity(self.bep092_rust_fns.len());
         let mut bep092_rust_fn_map: FxHashMap<FuncId, usize> = FxHashMap::default();
+        let mut unmapped_bep092_rust_fns: FxHashSet<FuncId> = FxHashSet::default();
         for fid in self.bep092_rust_fns {
             if let Some(spec) = resolve_bep092_rust_fn_spec(self.program, fid) {
                 let idx = bep092_rust_fns.len();
                 bep092_rust_fn_map.insert(fid, idx);
                 bep092_rust_fns.push(spec);
+            } else {
+                unmapped_bep092_rust_fns.insert(fid);
             }
         }
 
@@ -2846,16 +3074,16 @@ impl<'a> ReachState<'a> {
             top_level_funcs,
             bep092_rust_fns,
             bep092_rust_fn_map,
+            unmapped_bep092_rust_fns,
             needs_native_async: self.needs_native_async,
             trampoline_funcs,
             raw_func_values,
             types,
             concurrency_types,
-            json_types,
+            well_known,
             ops_types,
             needs_io_runtime,
             needed_rust_crates: self.needed_rust_crates,
-            any_cleanup_hooks,
             class_hooks: self.class_hooks,
             interface_rules,
             init_funcs,
@@ -3030,24 +3258,25 @@ fn demote_omitted_direct_call_params(
             else {
                 continue;
             };
-            let Some(callee_cfid) = resolve_direct_bytecode_callee(program, top_level_funcs, *fid)
+            let Some(callee_compiled_func_id) =
+                resolve_direct_bytecode_callee(program, top_level_funcs, *fid)
             else {
                 continue;
             };
             let effective_len = args.len().saturating_sub(usize::from(*has_trace));
             let value_arg_ops = &args[(*ntypeargs).min(effective_len)..effective_len];
-            let callee_arity = funcs[callee_cfid.as_usize()].arity;
+            let callee_arity = funcs[callee_compiled_func_id.as_usize()].arity;
             for i in 0..callee_arity {
                 if i >= value_arg_ops.len()
                     || matches!(value_arg_ops[i], Operand::Constant(Constant::OmittedArg))
                 {
-                    demotions.push((callee_cfid, i));
+                    demotions.push((callee_compiled_func_id, i));
                 }
             }
         }
     }
-    for (cfid, p_idx) in demotions {
-        funcs[cfid.as_usize()].param_abis[p_idx] = CallValAbi::Boxed;
+    for (compiled_func_id, p_idx) in demotions {
+        funcs[compiled_func_id.as_usize()].param_abis[p_idx] = CallValAbi::Boxed;
     }
 }
 
@@ -3066,9 +3295,8 @@ fn operand_has_index(op: &Operand) -> bool {
     }
 }
 
-/// Returns `true` if lowering `rvalue` can raise an exception or trigger a GC
-/// that may invoke a class `cleanup` hook (when `any_cleanup_hooks` is true).
-fn rvalue_can_throw(rvalue: &Rvalue, any_cleanup_hooks: bool) -> bool {
+/// Returns `true` if lowering `rvalue` can raise an exception.
+fn rvalue_can_throw(rvalue: &Rvalue) -> bool {
     match rvalue {
         Rvalue::Use(op)
         | Rvalue::Narrow(op)
@@ -3095,64 +3323,35 @@ fn rvalue_can_throw(rvalue: &Rvalue, any_cleanup_hooks: bool) -> bool {
             if operand_has_index(left) || operand_has_index(right) {
                 return true;
             }
-            match (kind, op) {
+            matches!(
+                (kind, op),
                 (
                     OperandKind::Int | OperandKind::Bigint,
                     BinOp::Div | BinOp::Mod | BinOp::Shl | BinOp::Shr,
-                ) => true,
-                (
-                    OperandKind::Bigint,
-                    BinOp::Add
-                    | BinOp::Sub
-                    | BinOp::Mul
-                    | BinOp::BitAnd
-                    | BinOp::BitOr
-                    | BinOp::BitXor,
-                ) => any_cleanup_hooks,
-                (OperandKind::String, BinOp::Add) => any_cleanup_hooks,
-                _ => false,
-            }
+                )
+            )
         }
 
-        Rvalue::ConcatStrings(ops) | Rvalue::Array(_, ops) => {
-            any_cleanup_hooks || ops.iter().any(operand_has_index)
-        }
+        Rvalue::ConcatStrings(ops) | Rvalue::Array(_, ops) => ops.iter().any(operand_has_index),
 
         Rvalue::Map(_, _, _) | Rvalue::VirtualFieldAccess { .. } => true,
 
-        Rvalue::Aggregate { kind, fields } => {
-            any_cleanup_hooks
-                || matches!(
-                    kind,
-                    AggregateKind::Class {
-                        finalizable: true,
-                        ..
-                    }
-                )
-                || fields.iter().any(operand_has_index)
-        }
+        Rvalue::Aggregate { fields, .. } => fields.iter().any(operand_has_index),
 
-        Rvalue::MakeClosure { captures, .. } => {
-            any_cleanup_hooks || captures.iter().any(operand_has_index)
-        }
-        Rvalue::MakeBoundMethod { receiver, .. } => {
-            any_cleanup_hooks || operand_has_index(receiver)
-        }
+        Rvalue::MakeClosure { captures, .. } => captures.iter().any(operand_has_index),
+        Rvalue::MakeBoundMethod { receiver, .. } => operand_has_index(receiver),
 
         Rvalue::LoadType { .. }
         | Rvalue::MakeGenericFunction { .. }
-        | Rvalue::TraceHookSettings { .. } => false,
-
-        Rvalue::Uint8Array(_) => any_cleanup_hooks,
+        | Rvalue::TraceHookSettings { .. }
+        | Rvalue::Uint8Array(_) => false,
 
         Rvalue::SatisfiesBound { .. }
         | Rvalue::MakeVirtualBoundMethod { .. }
         | Rvalue::MakeVirtualFunction { .. }
         | Rvalue::CurrentPackage => true,
 
-        Rvalue::Heap { op, args } => {
-            (any_cleanup_hooks && op.may_gc()) || args.iter().any(operand_has_index)
-        }
+        Rvalue::Heap { args, .. } => args.iter().any(operand_has_index),
     }
 }
 
@@ -3162,7 +3361,6 @@ fn analyze_func_local_can_throw(
     program: &LinkedMirProgram,
     top_level_funcs: &FxHashMap<FuncId, CompiledFuncId>,
     spec: &CompiledFuncSpec,
-    any_cleanup_hooks: bool,
     direct_callees: &mut Vec<CompiledFuncId>,
 ) -> bool {
     let body = spec.mir_body(program);
@@ -3176,28 +3374,11 @@ fn analyze_func_local_can_throw(
         throws = true;
     }
 
-    // Prologue allocates a CellObject for any captured parameter.
-    if any_cleanup_hooks
-        && body
-            .locals
-            .iter()
-            .skip(1)
-            .take(spec.arity)
-            .any(|l| l.is_captured)
-    {
-        throws = true;
-    }
-
     for bb in &body.blocks {
         for stmt in &bb.statements {
             match &stmt.kind {
                 StatementKind::Assign { destination, value } => {
-                    if place_has_index(destination) || rvalue_can_throw(value, any_cleanup_hooks) {
-                        throws = true;
-                    }
-                }
-                StatementKind::FreshCell { .. } => {
-                    if any_cleanup_hooks {
+                    if place_has_index(destination) || rvalue_can_throw(value) {
                         throws = true;
                     }
                 }
@@ -3214,7 +3395,7 @@ fn analyze_func_local_can_throw(
                         throws = true;
                     }
                 }
-                StatementKind::Drop(_) | StatementKind::Nop => {}
+                StatementKind::FreshCell { .. } | StatementKind::Drop(_) | StatementKind::Nop => {}
             }
         }
 
@@ -3259,10 +3440,10 @@ fn analyze_func_local_can_throw(
                             | Constant::GenericFunction { func: fid, .. }
                             | Constant::GlobalInitializer(fid),
                         ) => {
-                            if let Some(callee_cfid) =
+                            if let Some(callee_compiled_func_id) =
                                 resolve_direct_bytecode_callee(program, top_level_funcs, *fid)
                             {
-                                direct_callees.push(callee_cfid);
+                                direct_callees.push(callee_compiled_func_id);
                             } else {
                                 let (_, lf) = program.func(*fid);
                                 match &lf.body.kind {
@@ -3302,20 +3483,14 @@ fn analyze_func_local_can_throw(
 fn compute_can_throw(
     program: &LinkedMirProgram,
     top_level_funcs: &FxHashMap<FuncId, CompiledFuncId>,
-    any_cleanup_hooks: bool,
     funcs: &mut [CompiledFuncSpec],
 ) {
     let mut can_throw = vec![false; funcs.len()];
     let mut direct_edges: Vec<Vec<CompiledFuncId>> = vec![Vec::new(); funcs.len()];
 
     for (idx, spec) in funcs.iter().enumerate() {
-        can_throw[idx] = analyze_func_local_can_throw(
-            program,
-            top_level_funcs,
-            spec,
-            any_cleanup_hooks,
-            &mut direct_edges[idx],
-        );
+        can_throw[idx] =
+            analyze_func_local_can_throw(program, top_level_funcs, spec, &mut direct_edges[idx]);
     }
 
     loop {

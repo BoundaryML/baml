@@ -1453,7 +1453,8 @@ impl<'a, 'c> Decoder<'a, 'c> {
         let RuntimeType::Enum(en) = self.program.type_def(id).runtime else {
             return Err("enum without a run-time object".to_string());
         };
-        let v = glue::alloc_enum_by_ptr(en.addr().as_ptr().cast::<u8>(), i64::from(idx));
+        // SAFETY: a live value of the running worker (the glue function is `unsafe` on the new base).
+        let v = unsafe { glue::alloc_enum_by_ptr(en.addr().as_ptr().cast::<u8>(), i64::from(idx)) };
         if v.is_null() {
             return Err(format!("enum variant {idx} has no run-time object"));
         }
@@ -1653,7 +1654,9 @@ impl<'a, 'c> Decoder<'a, 'c> {
                 roots.push(self.w().push_root(x));
             }
             let w = self.w();
-            let ty_ptr = ty.map(|r| type_ptr(w.get_root(r)));
+            // The new base's allocators take a type: `unknown` where none is known.
+            let unknown = w.sentinels().unknown_type;
+            let ty_ptr = ty.map_or(unknown, |r| type_ptr(w.get_root(r)));
             let arr = w.alloc_array_val(items.len(), ty_ptr);
             let r_arr = w.push_root(arr);
             for (i, &r) in roots.iter().enumerate() {
@@ -1704,8 +1707,9 @@ impl<'a, 'c> Decoder<'a, 'c> {
                 roots.push((rk, rv));
             }
             let w = self.w();
-            let kp = kt.map(|r| type_ptr(w.get_root(r)));
-            let vp = vt.map(|r| type_ptr(w.get_root(r)));
+            let unknown = w.sentinels().unknown_type;
+            let kp = kt.map_or(unknown, |r| type_ptr(w.get_root(r)));
+            let vp = vt.map_or(unknown, |r| type_ptr(w.get_root(r)));
             let map = w.alloc_map_val(entries.len(), kp, vp);
             let r_map = w.push_root(map);
             for (i, &(rk, rv)) in roots.iter().enumerate() {
@@ -1775,9 +1779,9 @@ impl<'a, 'c> Decoder<'a, 'c> {
                     (ty, w.get_root(rv))
                 })
                 .collect();
-            // `alloc_tuple_typed` roots the pairs while it allocates and
-            // copies them into the fresh object.
-            let tup = w.alloc_tuple_typed(&elems);
+            // `alloc_tuple` roots the pairs while it allocates and copies
+            // them into the fresh object.
+            let tup = w.alloc_tuple(&elems);
             // SAFETY: a fresh tuple object.
             Ok(unsafe { Value::object(TAG_OBJ_TUPLE, tup.cast::<Object>()) })
         })();

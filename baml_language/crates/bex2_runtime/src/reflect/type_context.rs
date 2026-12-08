@@ -170,6 +170,23 @@ impl<'a> RuntimeTypeContext<'a> {
             }
         }
 
+        if let Some(dyn_rules) = read_dynamic_rules(iface_ptr) {
+            for rule_ptr in dyn_rules {
+                let rule = unsafe { &*rule_ptr.as_ref() };
+                if let Some(bindings) = self.rule_applies(rule, concrete_ty, requested_args, stack)
+                    && self.interface_request_matches(
+                        iface_ptr,
+                        rule,
+                        &bindings,
+                        requested_args,
+                        requested_assoc,
+                    )
+                {
+                    return true;
+                }
+            }
+        }
+
         // Structural default fallback (no generic args, no assoc bindings).
         if requested_args.is_empty()
             && requested_assoc.is_empty()
@@ -251,7 +268,7 @@ impl<'a> RuntimeTypeContext<'a> {
         None
     }
 
-    fn resolve_implements_rule(
+    pub(crate) fn resolve_implements_rule(
         &self,
         concrete_ty: &RealizedTy<TypeHead>,
         iface: TypeHead,
@@ -271,7 +288,71 @@ impl<'a> RuntimeTypeContext<'a> {
                 return Some((rule_static, bindings));
             }
         }
+        if let Some(dyn_rules) = read_dynamic_rules(iface_ptr) {
+            for rule_ptr in dyn_rules {
+                let rule = unsafe { &*rule_ptr.as_ref() };
+                if let Some(bindings) =
+                    self.rule_applies(rule, concrete_ty, requested_args, &mut stack)
+                    && self.interface_request_matches(
+                        iface_ptr,
+                        rule,
+                        &bindings,
+                        requested_args,
+                        &[],
+                    )
+                {
+                    let rule_static: &'a ImplRuleObject = unsafe { &*std::ptr::from_ref(rule) };
+                    return Some((rule_static, bindings));
+                }
+            }
+        }
         None
+    }
+
+    /// Resolves the first [`ImplRuleObject`] in `iface_ptr` matching `concrete_ty`
+    /// regardless of the interface's type arguments (used by virtual field access
+    /// on generic interfaces where field slot links depend only on the receiver).
+    pub(crate) fn resolve_rule_for_field(
+        self,
+        concrete_ty: &RealizedTy<TypeHead>,
+        iface_ptr: ThinPtr<InterfaceObject>,
+    ) -> Option<&'a ImplRuleObject> {
+        let iface_ref = unsafe { iface_ptr.as_ref() };
+        let base = concrete_base(concrete_ty);
+        let matches_rule = |rule: &ImplRuleObject| -> bool {
+            let arity = max_slot_in_template(&rule.for_ty_pattern);
+            let mut bindings: Vec<Option<RealizedTy<TypeHead>>> = vec![None; arity];
+            self.match_template(&rule.for_ty_pattern, &base, &mut bindings)
+        };
+        let static_rules = unsafe { iface_ref.static_rules().as_slice_unchecked() };
+        for rule in static_rules {
+            if matches_rule(rule) {
+                return Some(unsafe { &*std::ptr::from_ref(rule) });
+            }
+        }
+        if let Some(dyn_rules) = read_dynamic_rules(iface_ptr) {
+            for rule_ptr in dyn_rules {
+                let rule = unsafe { &*rule_ptr.as_ref() };
+                if matches_rule(rule) {
+                    return Some(unsafe { &*std::ptr::from_ref(rule) });
+                }
+            }
+        }
+        None
+    }
+
+    /// Resolves the first [`ImplRuleObject`] in `iface_ptr` whose `for_ty_pattern`
+    /// matches `lhs_ty` and whose single `interface_args[0]` matches `rhs_ty`.
+    pub(crate) fn resolve_binary_op_rule(
+        self,
+        lhs_ty: &RealizedTy<TypeHead>,
+        rhs_ty: &RealizedTy<TypeHead>,
+        iface_ptr: ThinPtr<InterfaceObject>,
+    ) -> Option<(&'a ImplRuleObject, Vec<RealizedTy<TypeHead>>)> {
+        let iface_ref = unsafe { iface_ptr.as_ref() };
+        let iface_head =
+            unsafe { TypeHead::new(*iface_ref.type_tag(), iface_ptr.cast::<Object>()) };
+        self.resolve_implements_rule(lhs_ty, iface_head, std::slice::from_ref(rhs_ty))
     }
 
     fn rule_applies(
@@ -698,7 +779,14 @@ pub(crate) fn as_type_alias_ref<'a>(head: TypeHead) -> Option<&'a TypeAliasObjec
     Some(unsafe { &*ptr })
 }
 
-fn max_slot_in_template(ty: &TyTemplate<TypeHead>) -> usize {
+fn read_dynamic_rules(iface_ptr: ThinPtr<InterfaceObject>) -> Option<Vec<ThinPtr<ImplRuleObject>>> {
+    let iface_ref = unsafe { iface_ptr.as_ref() };
+    let guard = iface_ref.dynamic_rules().read().ok()?;
+    let table_ptr = (*guard)?;
+    Some(unsafe { table_ptr.as_ref() }.rules().to_vec())
+}
+
+pub(crate) fn max_slot_in_template(ty: &TyTemplate<TypeHead>) -> usize {
     match ty {
         TyTemplate::TypeArgRef(slot) => (*slot as usize) + 1,
         TyTemplate::Class(_, args) => args.iter().map(max_slot_in_template).max().unwrap_or(0),

@@ -983,7 +983,7 @@ function measure(t: Temp, scale: int = 1) -> float throws never {
         String::from_utf8_lossy(&out4.stdout),
         String::from_utf8_lossy(&out4.stderr)
     );
-    assert_eq!(String::from_utf8_lossy(&out4.stdout).trim(), "250");
+    assert_eq!(String::from_utf8_lossy(&out4.stdout).trim(), "250.0");
 }
 
 // ============================================================================
@@ -1182,7 +1182,7 @@ function outer_caller(rounds: int) -> string throws never {
     let i = 0;
     while (i < rounds) {
         let h = HeavyShow { id: i, tag: "cb" + `${i}` };
-        // Triggers BAML -> baml_rt_value_to_string (Rust) -> ToStringFn stub -> HeavyShow.to_string (BAML)!
+        // Triggers resumable BAML -> baml_rt_value_to_string_start -> TrampolineFn -> HeavyShow.to_string (zero Rust frames)!
         let rendered = `${h}`;
         if (i == 0 || i == rounds - 1) {
             collected.push(rendered);
@@ -1394,13 +1394,13 @@ function trigger_neg_shift(x: int, s: int) -> int throws never {
         "expected DivisionByZero in stderr, got: {div_err}"
     );
 
-    // (c) Negative shift count raises a non-empty InvalidShift panic.
+    // (c) Negative shift count raises a non-empty NegativeBitShift panic.
     let out_sh = run_binary(&bin, &["sh", "--x", "1", "--s", "-1"], &[]);
     assert!(!out_sh.status.success(), "negative shift must fail");
     let sh_err = String::from_utf8_lossy(&out_sh.stderr);
     assert!(
-        sh_err.contains("InvalidShift"),
-        "expected InvalidShift in stderr, got: {sh_err}"
+        sh_err.contains("NegativeBitShift"),
+        "expected NegativeBitShift in stderr, got: {sh_err}"
     );
 }
 
@@ -1616,7 +1616,7 @@ function main_test() -> string throws never {
 }
 "#;
 
-    let expected = "10|-4.5|true|false|15|25|-15|42|5|PC(3,16,3)|PC(-10,15,2)|105|neg_input";
+    let expected = "10.0|-4.5|true|false|15|25|-15|42|5|PC(3.0,16,3)|PC(-10.0,15,2)|105|neg_input";
 
     // Run under O0 + Checked profile + GC stress so MIR inlining never hides
     // real cross-function unboxed/boxed direct call boundaries.
@@ -3260,15 +3260,32 @@ rust "fast" class Counter {
     rust function inc(self, delta: int) -> int throws never
 }
 
-// Mode 3 (`//rust:gc` sync with Scope<'s>)
+// Mode 3 (`//rust:gc` sync with Gc<'s>)
 //rust:gc
 rust function gc_triple(x: int) -> int throws never
 //rust:gc
 rust function gc_str_info(s: string) -> int throws never
+//rust:gc
+rust function gc_detach_and_build(n: int) -> int throws never
 
 // Mode 2 (`//rust:async` suspending across a real background OS thread + Waker wakeup!)
 //rust:async
 rust function async_double(x: int) -> int throws never
+
+// Mode 4 (`//rust:gc` + `//rust:async`: AsyncRoot surviving `.await` under BAML_GC_STRESS!)
+//rust:gc
+//rust:async
+rust function gc_async_echo(tag: string) -> string throws never
+
+// NB-75: panicking native sync & async Rust fns convert to catchable BAML UserPanic!
+rust function panic_sync(msg: string) -> int throws never
+//rust:async
+rust function panic_async(msg: string) -> int throws never
+// NB-75 + NB-92: panic after pushing roots must restore worker root mark via RootMarkGuard!
+//rust:gc
+rust function gc_root_depth() -> int throws never
+//rust:gc
+rust function panic_gc_mid_marshal() -> int throws never
 
 function try_parse(s: string, m: Mode) -> string throws never {
     {
@@ -3278,6 +3295,39 @@ function try_parse(s: string, m: Mode) -> string throws never {
         let err: ParseError => `ERR:${err.msg}`,
         _ => "ERR:other",
     }
+}
+
+function try_panic_sync() -> string throws never {
+    {
+        let _ = panic_sync("boom-sync");
+        "no-panic"
+    } catch_all_panics (e) {
+        let p: baml.panics.UserPanic => `PANIC:${p.message}`,
+        _ => "PANIC:other",
+    }
+}
+
+function try_panic_async() -> string throws never {
+    {
+        let _ = panic_async("boom-async");
+        "no-panic"
+    } catch_all_panics (e) {
+        let p: baml.panics.UserPanic => `PANIC:${p.message}`,
+        _ => "PANIC:other",
+    }
+}
+
+function try_panic_mid_marshal() -> string throws never {
+    let before = gc_root_depth();
+    let msg = {
+        let _ = panic_gc_mid_marshal();
+        "no-panic"
+    } catch_all_panics (e) {
+        let p: baml.panics.UserPanic => `PANIC:${p.message}`,
+        _ => "PANIC:other",
+    };
+    let after = gc_root_depth();
+    `${msg}:${before}->${after}`
 }
 
 function main() -> string throws never {
@@ -3293,14 +3343,21 @@ function main() -> string throws never {
 
     let g3 = gc_triple(14);
     let gstr = gc_str_info("hé🌍!");
+    let gbuild = gc_detach_and_build(120);
 
-    // Run two real `//rust:async` native calls concurrently via `spawn`!
+    // Run real `//rust:async` and `//rust:gc`+`//rust:async` calls concurrently via `spawn`!
     let f1 = spawn { async_double(21) };
     let f2 = spawn { async_double(100) };
+    let f3 = spawn { gc_async_echo("survives-await-and-gc-stress-1234567890") };
     let a1 = await f1;
     let a2 = await f2;
+    let a3 = await f3;
 
-    `${g}|${hi}|${ok_pt}|${bad_pt}|${msum}|${c1},${c2}|${g3}|${gstr}|${a1},${a2}`
+    let ps = try_panic_sync();
+    let pa = try_panic_async();
+    let pm = try_panic_mid_marshal();
+
+    `${g}|${hi}|${ok_pt}|${bad_pt}|${msum}|${c1},${c2}|${g3}|${gstr}|${gbuild}|${a1},${a2}|${a3}|${ps}|${pa}|${pm}`
 }
 "#;
 
@@ -3386,10 +3443,7 @@ function run_entry() -> string throws never {
         .expect("crates dir")
         .join("baml_native_rt");
     let dep_refs: Vec<&BcuMeta> = dep_metas.iter().collect();
-    let opts = CodegenOptions {
-        runtime_dep: RuntimeDepSpec::Path(rt_path),
-        ..CodegenOptions::default()
-    };
+    let opts = CodegenOptions::with_runtime_dep(RuntimeDepSpec::Path(rt_path));
     let generated = generate_workspace(&pkg_name, &root_bcu, &dep_refs, &opts)
         .expect("generate_workspace succeeds");
     sync_workspace_to_disk(&native_dir, &generated).expect("sync_workspace_to_disk succeeds");
@@ -3480,24 +3534,49 @@ impl baml_bindings::Rust for Natives {
     }
 
     fn gc_triple<'s>(
-        _cx: &mut baml_bindings::__rt::Scope<'s>,
+        _gc: &mut baml_bindings::__rt::Gc<'s>,
         x: i64,
     ) -> Result<i64, baml_bindings::Panic<'s>> {
         Ok(x * 3)
     }
 
     fn gc_str_info<'s>(
-        cx: &mut baml_bindings::Scope<'s>,
+        gc: &mut baml_bindings::Gc<'s>,
         s: baml_bindings::Root<'s, baml_bindings::Str>,
     ) -> Result<i64, baml_bindings::Panic<'s>> {
-        let orig_chars = cx.str_len(&s);
-        let orig_bytes = cx.str_byte_len(&s);
-        let formatted = format!("[{}]-123456789012345678901234567890", cx.str_as_str(&s));
-        let allocated = cx.alloc_str(&formatted);
-        assert_eq!(cx.str_as_str(&allocated), formatted);
-        assert_eq!(cx.str_as_str(&s), "hé🌍!");
-        let alloc_chars = cx.str_len(&allocated);
+        let orig_chars = gc.str_len(&s);
+        let orig_bytes = gc.str_byte_len(&s);
+        let formatted = format!("[{}]-123456789012345678901234567890", gc.str(&s));
+        let allocated = gc.alloc_str(&formatted);
+        assert_eq!(gc.str(&allocated), formatted);
+        assert_eq!(gc.str(&s), "hé🌍!");
+        let alloc_chars = gc.str_len(&allocated);
         Ok((orig_chars * 1000 + orig_bytes * 100 + alloc_chars) as i64)
+    }
+
+    fn gc_detach_and_build<'s>(
+        gc: &mut baml_bindings::Gc<'s>,
+        n: i64,
+    ) -> Result<i64, baml_bindings::Panic<'s>> {
+        let count = usize::try_from(n).unwrap_or(0);
+        let computed: usize = gc.detach(|| (0..count).count());
+        let base_roots = gc.root_count();
+        let mut builder = gc.array_builder::<baml_bindings::Str>(computed);
+        for i in 0..computed {
+            let _ = gc.try_scoped_unit::<std::convert::Infallible>(|sub| {
+                let s = sub.alloc_str(&format!("item-{i:04}-012345678901234567890123456789"));
+                builder.push(sub, s);
+                Ok(())
+            });
+            assert!(
+                gc.root_count() <= base_roots + 2,
+                "NB-92 root stack grew unexpectedly: {} vs base {}",
+                gc.root_count(),
+                base_roots
+            );
+        }
+        let arr = builder.finish();
+        Ok(gc.array_len(&arr) as i64)
     }
 
     fn async_double(x: i64) -> impl Future<Output = i64> + Send {
@@ -3506,6 +3585,61 @@ impl baml_bindings::Rust for Natives {
             started: false,
             ready: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    async fn gc_async_echo<'s>(
+        cx: &mut baml_bindings::AsyncCx<'s>,
+        tag: baml_bindings::AsyncRoot<'s, baml_bindings::Str>,
+    ) -> Result<baml_bindings::AsyncRoot<'s, baml_bindings::Str>, baml_bindings::AsyncPanic<'s>> {
+        // Suspend across a real background OS thread while holding `AsyncRoot<'s, Str>`!
+        let _ = ThreadedDouble {
+            x: 1,
+            started: false,
+            ready: Arc::new(AtomicBool::new(false)),
+        }
+        .await;
+        Ok(cx.with_gc(|gc| {
+            let text = format!("echo:{}", gc.str(&tag));
+            gc.alloc_async_str(&text)
+        }))
+    }
+
+    fn panic_sync(msg: &str) -> i64 {
+        panic!("{msg}");
+    }
+
+    async fn panic_async(msg: String) -> i64 {
+        let _ = ThreadedDouble {
+            x: 1,
+            started: false,
+            ready: Arc::new(AtomicBool::new(false)),
+        }
+        .await;
+        panic!("{msg}");
+    }
+
+    fn gc_root_depth<'s>(
+        gc: &mut baml_bindings::Gc<'s>,
+    ) -> Result<i64, baml_bindings::Panic<'s>> {
+        let ctx = unsafe { baml_bindings::__rt::__glue::gc_ctx_ptr(gc) };
+        Ok(unsafe { baml_bindings::__rt::__glue::root_mark(ctx) } as i64)
+    }
+
+    fn panic_gc_mid_marshal<'s>(
+        gc: &mut baml_bindings::Gc<'s>,
+    ) -> Result<i64, baml_bindings::Panic<'s>> {
+        let ctx = unsafe { baml_bindings::__rt::__glue::gc_ctx_ptr(gc) };
+        let _ = unsafe {
+            baml_bindings::__rt::__glue::alloc_list_with(ctx, vec![0usize, 1, 2, 3, 4], |c, i| {
+                let s = format!("marshal-elem-{i}-123456789012345678901234567890");
+                let raw = baml_bindings::__rt::__glue::__ToRawVal::to_raw(s, c);
+                if i == 3 {
+                    panic!("mid-marshal");
+                }
+                raw
+            })
+        };
+        Ok(0)
     }
 }
 "#;
@@ -3655,7 +3789,7 @@ impl baml_bindings::Counter::Rust for Counter {
     );
     assert_eq!(
         String::from_utf8_lossy(&run.stdout).trim(),
-        "6|hello,baml!|11,21|ERR:bad(safe):nope|42|105,112|42|4837|42,200"
+        "6|hello,baml!|11,21|ERR:bad(safe):nope|42|105,112|42|4837|120|42,200|echo:survives-await-and-gc-stress-1234567890|PANIC:boom-sync|PANIC:boom-async|PANIC:mid-marshal:0->0"
     );
 }
 
@@ -3939,7 +4073,7 @@ function main_test() -> string throws never {
     );
     assert_eq!(
         lines[1],
-        "3.5,true,2,3,3,-2,3,8,3,3,3,5,true,true|3.25,bad_f,-9|63,3,4,-42,bad_i,true"
+        "3.5,true,2.0,3.0,3.0,-2.0,3.0,8.0,3.0,3.0,3.0,5.0,true,true|3.25,bad_f,-9|63,3,4,-42,bad_i,true"
     );
     assert_eq!(
         lines[2],
@@ -4717,7 +4851,7 @@ function main_test() -> int throws never {
     let f_main = find_root_func(&program, "main_test");
 
     // Verify stdlib `baml.String.length`, `baml.String.byte_length`, and
-    // pure-BAML `baml.Array.at` (using `Rvalue::Len`) all inline straight into
+    // `baml.Array.at` (`PureHeapOp::ArrayAt`) all inline straight into
     // `measure` with ZERO remaining `Terminator::Call`!
     let (_, measure_lf) = program.func(f_measure);
     let MirFunctionKind::Bytecode(measure_body) = &measure_lf.body.kind else {
@@ -4729,7 +4863,7 @@ function main_test() -> int throws never {
         .any(|bb| matches!(bb.terminator, Some(Terminator::Call { .. })));
     assert!(
         !has_any_call,
-        "expected stdlib `InlineHeapOp` / pure-BAML methods to inline completely into `measure` at OptLevel::Two"
+        "expected stdlib `InlineHeapOp` methods to inline completely into `measure` at OptLevel::Two"
     );
     let has_op = |expected: InlineHeapOp| {
         measure_body.blocks.iter().any(|bb| {
@@ -4744,22 +4878,11 @@ function main_test() -> int throws never {
             })
         })
     };
-    let has_len = measure_body.blocks.iter().any(|bb| {
-        bb.statements.iter().any(|stmt| {
-            matches!(
-                &stmt.kind,
-                StatementKind::Assign {
-                    value: Rvalue::Len(_),
-                    ..
-                }
-            )
-        })
-    });
     assert!(
         has_op(InlineHeapOp::Pure(PureHeapOp::StringLen))
             && has_op(InlineHeapOp::Pure(PureHeapOp::StringByteLen))
-            && has_len,
-        "expected inlined `PureHeapOp::StringLen`, `PureHeapOp::StringByteLen`, and `Rvalue::Len` in `measure`"
+            && has_op(InlineHeapOp::Pure(PureHeapOp::ArrayAt)),
+        "expected inlined `PureHeapOp::StringLen`, `PureHeapOp::StringByteLen`, and `PureHeapOp::ArrayAt` in `measure`"
     );
 
     let roots = CompileRoots::root_package(&program);
@@ -4896,7 +5019,7 @@ function main_test() -> string {
     );
     assert_eq!(
         String::from_utf8_lossy(&out.stdout).trim(),
-        "3.5|3|3|4|-3|3|63|3|3|5|4|2.5|-4|-2.5|15,27|1|true|42"
+        "3.5|3.0|3.0|4.0|-3.0|3|63|3|3|5|4.0|2.5|-4|-2.5|15,27|1|true|42"
     );
 }
 
@@ -5486,6 +5609,382 @@ function main_test() -> string {
         CompileOptions::default(),
     );
     assert_eq!(out, "true|");
+}
+
+#[test]
+fn e2e_reflect_generic_type_args_closures_and_function_values() {
+    // Native Cranelift E2E coverage for runtime type-arg propagation across:
+    // - bare `reflect.Type.of<T>()` + forwarding chains + `x is T`
+    // - generic class methods + closures capturing class/fn `T` (MakeClosure)
+    // - generic function values called indirectly (`lower_indirect_call`)
+    // - repeated alternating generic interface calls + `let type X = extra`
+    // - NB-47: interface virtual dispatch where `self` is NOT parameter 0
+    let src = r#"
+class Tag {
+    name: string,
+}
+
+function ty_label<T>() -> string throws never {
+    let t = reflect.Type.of<T>();
+    if (t == reflect.Type.of<int>() && (1 is T) && !("a" is T)) {
+        "int"
+    } else if (t == reflect.Type.of<string>() && ("a" is T) && !(1 is T)) {
+        "string"
+    } else if (t == reflect.Type.of<bool>() && (true is T) && !(1 is T)) {
+        "bool"
+    } else if (t == reflect.Type.of<Tag>() && (Tag { name: "x" } is T) && !(1 is T)) {
+        "Tag"
+    } else {
+        "WRONG"
+    }
+}
+
+function fwd_label<T>() -> string throws never {
+    ty_label<T>()
+}
+
+function make_fn_describer<T>() -> () -> string throws never {
+    return () -> string throws never { ty_label<T>() }
+}
+
+function reflect_elem<T>(x: T) -> reflect.Type throws never {
+    let _ = x;
+    reflect.Type.of<T>()
+}
+
+class Box2<T> {
+    value: T,
+
+    function describe(self) -> string throws never {
+        ty_label<T>()
+    }
+
+    function make_describer(self) -> () -> string throws never {
+        return () -> string throws never { ty_label<T>() }
+    }
+}
+
+interface DescribesWith {
+    function describe_with(self, extra: reflect.Type) -> string throws never
+}
+
+interface Pairable {
+    function later(n: int, x: Self) -> string throws never
+}
+
+class Tagged<T> {
+    value: T,
+
+    implements DescribesWith {
+        function describe_with(self, extra: reflect.Type) -> string throws never {
+            let before = ty_label<T>();
+            let type X = extra;
+            let _tmp = [before, before];
+            let mid = ty_label<X>();
+            let after = ty_label<T>();
+            `${before}/${mid}/${after}`
+        }
+    }
+
+    implements Pairable {
+        function later(n: int, x: Self) -> string throws never {
+            let _ = x;
+            `${n}:${ty_label<T>()}`
+        }
+    }
+}
+
+function call_later(p: Pairable, n: int) -> string throws never {
+    Pairable.later(n, p)
+}
+
+function main_test() -> string throws never {
+    // 1. Direct + forwarded generic reflection
+    let r1 = `${ty_label<int>()},${fwd_label<string>()},${fwd_label<Tag>()}`;
+
+    // 2. Class method + closures capturing fn/class T across GC pressure
+    let b_int: Box2<int> = Box2 { value: 42 };
+    let b_str: Box2<string> = Box2 { value: "hi" };
+    let c_fn = make_fn_describer<Tag>();
+    let c_cls = b_int.make_describer();
+    let i = 0;
+    while (i < 100) {
+        let _pad = [i, i + 1, i + 2];
+        i += 1;
+    }
+    let r2 = `${b_int.describe()},${b_str.describe()},${c_fn()},${c_cls()}`;
+
+    // 3. Generic function value called indirectly
+    let f_str: (string) -> reflect.Type throws never = reflect_elem;
+    let f_int: (int) -> reflect.Type throws never = reflect_elem;
+    let r3 = `${f_str("a") == reflect.Type.of<string>()},${f_int(7) == reflect.Type.of<int>()},${f_str("a") != reflect.Type.of<int>()}`;
+
+    // 4. Repeated alternating generic interface calls + `let type`
+    let items: DescribesWith[] = [Tagged<int> { value: 1 }, Tagged<string> { value: "a" }];
+    let r4 = "";
+    let k = 0;
+    while (k < 4) {
+        r4 = `${r4}${items[k % 2].describe_with(bool.type())};`;
+        k += 1;
+    }
+
+    // 5. NB-47: interface dispatch with `self` NOT at param 0
+    let p1: Pairable = Tagged<int> { value: 10 };
+    let p2: Pairable = Tagged<Tag> { value: Tag { name: "ok" } };
+    let r5 = `${call_later(p1, 7)},${call_later(p2, 9)}`;
+
+    `${r1}|${r2}|${r3}|${r4}|${r5}`
+}
+"#;
+    let out = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_GC_STRESS", "1")],
+        CompileOptions::default(),
+    );
+    assert_eq!(
+        out,
+        "int,string,Tag|int,string,Tag,int|true,true,true|int/bool/int;string/bool/string;int/bool/int;string/bool/string;|7:int,9:Tag"
+    );
+}
+
+#[test]
+fn e2e_reflect_generic_hooks_cleanup_panic_and_nested_json() {
+    // Native Cranelift E2E coverage for Wave 1-C invariants:
+    // - NB-25: `reflect.Type.of<T>()` + `x is T` inside ALL 5 runtime hooks on
+    //   a generic class (`ToString`, `ToJson`, `Equals`, `Hash`, `Cleanup`)
+    // - NB-43: `Cleanup` hook on a `baml.errors.Panic` class preserves panic tag
+    // - NB-46: nested generic `Envelope<Tag>` structural `baml.json.to` +
+    //   generic `parse<T>` wrapper (`JsonDecode` / `JsonTo` type-arg plumbing)
+    let src = r#"
+class Log {
+    entries: string[],
+}
+
+class Tag {
+    id: int,
+    note: string,
+
+    implements baml.FromJson {
+        function from_json(j: baml.json.json) -> Self throws baml.json.DecodeError {
+            Tag { id: baml.json.to<int>(j), note: "decoded" }
+        }
+    }
+}
+
+class Envelope<T> {
+    item: T,
+}
+
+function ty_tag<T>() -> string throws never {
+    let t = reflect.Type.of<T>();
+    if (t == reflect.Type.of<int>() && (1 is T) && !("a" is T)) {
+        "int"
+    } else if (t == reflect.Type.of<string>() && ("a" is T) && !(1 is T)) {
+        "string"
+    } else {
+        "WRONG"
+    }
+}
+
+class HookBox<T> {
+    id: int,
+    value: T,
+    log: Log,
+
+    implements baml.ToString {
+        function to_string(self) -> string throws never {
+            `Box<${ty_tag<T>()}>(${self.id})`
+        }
+    }
+
+    implements baml.ToJson {
+        function to_json(self) -> baml.json.json throws never {
+            { "ty": ty_tag<T>(), "id": self.id }
+        }
+    }
+
+    implements baml.ops.Equals {
+        function eq(self, other: Self) -> bool throws never {
+            self.log.entries.push(`eq:${ty_tag<T>()}`);
+            self.id == other.id && (self.value is T) && (other.value is T)
+        }
+
+        function hash(self, state: baml.hash.Hasher) -> void throws never {
+            self.log.entries.push(`hash:${ty_tag<T>()}`);
+            self.id.hash(state);
+        }
+    }
+
+    implements baml.Cleanup {
+        function cleanup(self) -> void throws never {
+            self.log.entries.push(`clean:${ty_tag<T>()}:${self.id}`);
+        }
+    }
+}
+
+class PanicResource<T> {
+    code: int,
+    log: Log,
+
+    implements baml.errors.Panic {}
+
+    implements baml.Cleanup {
+        function cleanup(self) -> void throws never {
+            let is_p = self is baml.errors.Panic;
+            self.log.entries.push(`panic_clean:${is_p}:${ty_tag<T>()}:${self.code}`);
+        }
+    }
+}
+
+function drop_hooked(log: Log) -> void throws never {
+    let a: HookBox<int> = HookBox { id: 1, value: 10, log: log };
+    let b: PanicResource<string> = PanicResource { code: 99, log: log };
+    let _ = a.id + b.code;
+}
+
+function parse_json<T>(raw: string) -> T {
+    baml.json.to<T>(baml.json.parse(raw))
+}
+
+function main_test() -> string {
+    let log = Log { entries: [] };
+
+    // 1. ToString & ToJson hooks on HookBox<int> and HookBox<string>
+    let bi: HookBox<int> = HookBox { id: 7, value: 42, log: log };
+    let bs: HookBox<string> = HookBox { id: 8, value: "hi", log: log };
+    let s_str = `${bi},${bs}`;
+    let j_str = `${baml.json.stringify(bi)},${baml.json.stringify(bs)}`;
+
+    // 2. Equals & Hash hooks via map lookup on HookBox<int>
+    let m: map<HookBox<int>, int> = {};
+    let k1: HookBox<int> = HookBox { id: 5, value: 100, log: log };
+    let k2: HookBox<int> = HookBox { id: 5, value: 200, log: log };
+    m[k1] = 555;
+    let m_hit = m[k2];
+    let eq_ok = k1 == k2;
+
+    // 3. Cleanup hooks on generic normal class (NB-25) & generic panic class (NB-43)
+    let clean_log = Log { entries: [] };
+    drop_hooked(clean_log);
+    baml.sys.collect_garbage();
+    let p = 0;
+    while (p < 40) {
+        let _pad = `gc_pad_${p}`;
+        p += 1;
+    }
+    baml.sys.collect_garbage();
+    let has_box_clean = clean_log.entries.some((e: string) -> bool { e == "clean:int:1" });
+    let has_panic_clean = clean_log.entries.some((e: string) -> bool { e == "panic_clean:true:string:99" });
+    let has_eq_int = log.entries.some((e: string) -> bool { e == "eq:int" });
+    let has_hash_int = log.entries.some((e: string) -> bool { e == "hash:int" });
+    let no_wrong = !log.entries.some((e: string) -> bool { e.includes("WRONG") })
+        && !clean_log.entries.some((e: string) -> bool { e.includes("WRONG") });
+
+    // 4. NB-46: nested generic Envelope<Tag> (with Tag's custom FromJson) direct + via generic parse_json<T>
+    let e1 = baml.json.to<Envelope<Tag>>(baml.json.parse("{\"item\":1}"));
+    let e2 = parse_json<Envelope<Tag>>("{\"item\":2}");
+
+    `${s_str}|${j_str}|${m_hit},${eq_ok},${has_eq_int},${has_hash_int}|${has_box_clean},${has_panic_clean},${no_wrong}|${e1.item.id}:${e1.item.note},${e2.item.id}:${e2.item.note}`
+}
+"#;
+    let out = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_GC_STRESS", "1")],
+        CompileOptions::default(),
+    );
+    assert_eq!(
+        out,
+        "Box<int>(7),Box<string>(8)|{\"ty\":\"int\",\"id\":7},{\"ty\":\"string\",\"id\":8}|555,true,true,true|true,true,true|1:decoded,2:decoded"
+    );
+}
+
+#[test]
+fn e2e_design_gate_c_zero_rust_frame_hooks_nb02_nb34_nb52_nb56() {
+    let src = r#"
+class Counter {
+    hashes: int,
+    eqs: int,
+}
+
+class SuspendingKey {
+    id: int,
+    ctr: Counter,
+
+    implements baml.ops.Equals {
+        function eq(self, other: Self) -> bool {
+            self.ctr.eqs += 1;
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
+            self.id == other.id
+        }
+
+        function hash(self, state: baml.hash.Hasher) -> void {
+            self.ctr.hashes += 1;
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
+            self.id.hash(state);
+        }
+    }
+
+    implements baml.ToString {
+        function to_string(self) -> string {
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
+            `SK(${self.id})`
+        }
+    }
+}
+
+class CycNode {
+    label: string,
+    next: CycNode?,
+}
+
+class CliResult {
+    summary: string,
+
+    implements baml.ToJson {
+        function to_json(self) -> baml.json.json {
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
+            self.summary
+        }
+    }
+}
+
+function main_test() -> CliResult {
+    // 1. NB-02 + NB-34: suspending Hash & Equals hooks inside Map.set under migration stress;
+    //    overwriting an existing key hashes once and compares once (not twice!).
+    let ctr = Counter { hashes: 0, eqs: 0 };
+    let m: map<SuspendingKey, int> = {};
+    let k1 = SuspendingKey { id: 7, ctr: ctr };
+    let k2 = SuspendingKey { id: 7, ctr: ctr };
+    m[k1] = 10;
+    ctr.hashes = 0;
+    ctr.eqs = 0;
+    m[k2] = 20;
+    let nb34_counts = `${ctr.hashes},${ctr.eqs},${m[k1]}`;
+
+    // 2. NB-02: suspending ToString hook across worker migration.
+    let s_hook = `${k1}`;
+
+    // 3. NB-56: self-referencing container formats cleanly with `<...>`.
+    let cyc = CycNode { label: "loop", next: null };
+    cyc.next = cyc;
+    let cyc_str = `${cyc}`;
+
+    // 4. NB-52: return a CliResult whose ToJson hook sleeps (runs on a BexTask in cli_entry!).
+    CliResult { summary: `${nb34_counts}|${s_hook}|${cyc_str.includes("<...>")}` }
+}
+"#;
+    let out = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_WORKERS", "4"), ("BAML_MIGRATE_STRESS", "1")],
+        CompileOptions::default(),
+    );
+    assert_eq!(out, "\"1,1,20|SK(7)|true\"");
 }
 
 #[test]
@@ -8144,4 +8643,222 @@ function main_test() -> string {
         CompileOptions::default(),
     );
     assert_eq!(out, "true:true:true:true:true:true:true:true");
+}
+
+#[test]
+fn e2e_wave4b_structural_container_ops_and_perf() {
+    let src = r#"
+class Empty {}
+
+class Boxed<T> {
+    value: T?
+}
+
+class Label {
+    text: string
+}
+
+class SrTag {
+    id: int
+    note: string
+
+    implements baml.ops.Equals {
+        function eq(self, other: Self) -> bool throws never {
+            self.id == other.id
+        }
+        function hash(self, state: baml.hash.Hasher) -> void throws never {
+            self.id.hash(state)
+        }
+    }
+}
+
+class SrNode {
+    next: SrNode?
+    tag: SrTag
+}
+
+class SrNeverEqual {
+    value: int
+
+    implements baml.ops.Equals {
+        function eq(self, other: Self) -> bool throws never { false }
+        function hash(self, state: baml.hash.Hasher) -> void throws never {
+            self.value.hash(state)
+        }
+    }
+}
+
+class DeepNode {
+    v: int
+    next: DeepNode?
+}
+
+function make_deep(n: int, leaf: int) -> DeepNode {
+    let cur = DeepNode { v: leaf, next: null };
+    let i = 0;
+    while (i < n) {
+        cur = DeepNode { v: i, next: cur };
+        i += 1;
+    }
+    cur
+}
+
+function nb127_popper(a: int[], n: int) -> int {
+    let i = 0;
+    while (i < n) {
+        let _ = a.push(i);
+        let _ = a.pop();
+        i += 1;
+    }
+    0
+}
+
+function nb127_reader(a: int[], n: int) -> int {
+    let bad = 0;
+    let i = 0;
+    while (i < n) {
+        let v = a.at(a.length() - 1 + (i % 2));
+        if (v != null && v < 0) {
+            bad += 1;
+        }
+        i += 1;
+    }
+    bad
+}
+
+function main_test() -> string {
+    // 1. NB-22: float formatting, nested string quoting, bytes formatting, 1-tuple, empty class.
+    let n = -7;
+    let floats = `${(1.0).to_string()} ${(-0.0).to_string()} ${(100.0).to_string()} 1e16->${(1e16).to_string()} ${(n * 1.0).to_string()} ${(0.5).to_string()}`;
+    let nb22_floats = floats == "1.0 -0.0 100.0 1e16->10000000000000000.0 -7.0 0.5";
+    let arr_str = ["a", "b"].to_string();
+    let map_str = { "k": "v" }.to_string();
+    let lbl_str = (Label { text: "hi" }).to_string();
+    let tup1_str = (42,).to_string();
+    let empty_str = (Empty {}).to_string();
+    let bytes = baml.Uint8Array.zeroes(3);
+    bytes[0] = 1;
+    bytes[1] = 2;
+    bytes[2] = 255;
+    let bytes_str = baml._to_string_default(bytes);
+    let nb22_fmt = arr_str == "[\"a\", \"b\"]"
+        && map_str == "{\"k\": \"v\"}"
+        && lbl_str == "Label { text: \"hi\" }"
+        && tup1_str == "(42,)"
+        && empty_str == "Empty"
+        && bytes_str == "[1, 2, 255]";
+
+    // 2. NB-26: same-ref > override, generic type_args, cycles, >200-deep acyclic, map-as-key.
+    let never_a = SrNeverEqual { value: 1 };
+    let ref_ok = (never_a == never_a) && !(never_a == SrNeverEqual { value: 1 });
+
+    let bi: unknown = Boxed<int> { value: null };
+    let bs: unknown = Boxed<string> { value: null };
+    let bi2: unknown = Boxed<int> { value: null };
+    let type_args_ok = (bi == bi2) && !(bi == bs);
+
+    let ca = SrNode { next: null, tag: SrTag { id: 1, note: "left" } };
+    ca.next = ca;
+    let cb = SrNode { next: null, tag: SrTag { id: 1, note: "right" } };
+    cb.next = cb;
+    let cc = SrNode { next: null, tag: SrTag { id: 2, note: "left" } };
+    cc.next = cc;
+    let cycle_ok = (ca == cb) && !(ca == cc) && (ca == ca);
+
+    let d1 = make_deep(250, 99);
+    let d2 = make_deep(250, 99);
+    let d3 = make_deep(250, 100);
+    let deep_ok = (d1 == d2) && !(d1 == d3);
+
+    let mk1: map<string, int> = { "a": 1, "b": 2 };
+    let mk2: map<string, int> = { "b": 2, "a": 1 };
+    let mk3: map<string, int> = { "a": 1, "b": 3 };
+    let mm: map<map<string, int>, string> = {};
+    mm[mk1] = "first";
+    mm[mk3] = "third";
+    let map_key_ok = mm[mk2] == "first" && mm[mk3] == "third" && mm.length() == 2;
+
+    // 3. NB-33: deep_copy of maps isolates nested values and preserves entries.
+    let orig: map<string, int[]> = { "x": [1, 2], "y": [3] };
+    let copy = baml.deep_copy(orig);
+    copy["x"].push(99);
+    copy["z"] = [4];
+    let deepcopy_ok = orig.length() == 2 && orig["x"].length() == 2 && copy["x"].length() == 3 && copy.length() == 3;
+
+    // 4. NB-36: BigInt 1-limb + multi-limb + huge Shr overflow guard.
+    let big_shift = 1n << 100n;
+    let big_ok = (1n >> big_shift) == 0n
+        && ((-5n) >> big_shift) == -1n
+        && (123456789012345678901234567890n > 100000000000000000000000000000n)
+        && (-123456789012345678901234567890n < -1n)
+        && (7n * 6n == 42n);
+
+    // 5. NB-127 / NB-126 / NB-41: atomic Array.push / Array.at + concurrent stress + O(1) MapIterator.
+    let arr: int[] = [10, 20];
+    let p_len = arr.push(30);
+    let at_ok = p_len == 3 && arr.at(0) == 10 && arr.at(-1) == 30 && arr.at(99) == null && arr.at(-99) == null;
+
+    let shared: int[] = [0];
+    let f1 = spawn { nb127_popper(shared, 40000) };
+    let f2 = spawn { nb127_reader(shared, 40000) };
+    let f3 = spawn { nb127_popper(shared, 40000) };
+    let f4 = spawn { nb127_reader(shared, 40000) };
+    let race_bad = (await f1) + (await f2) + (await f3) + (await f4);
+    let race_ok = race_bad == 0;
+
+    let big_map: map<string, int> = {};
+    let mi = 0;
+    while (mi < 200) {
+        big_map[`k${mi}`] = mi;
+        mi += 1;
+    }
+    let sum_fast = 0;
+    for (let entry in big_map) {
+        sum_fast += entry.1;
+    }
+    // Exercise tombstone slow path as well.
+    let _ = big_map.delete("k50");
+    let _ = big_map.delete("k100");
+    let sum_tomb = 0;
+    for (let entry in big_map) {
+        sum_tomb += entry.1;
+    }
+    // Verify NB-41: map_entry_at returns a typed (K, V) tuple.
+    let typed_entry: unknown = big_map._entry_at(0);
+    let map_iter_ok = sum_fast == 19900 && sum_tomb == 19750 && (typed_entry is (string, int));
+
+    // 6. NB-35: _task_report / _task_stack throw HostUnavailable instead of silent ""/null.
+    let f_dummy = spawn { 1 };
+    let id_dummy = f_dummy._id();
+    let _ = await f_dummy;
+    let task_report_panics = {
+        let _ = baml.future._task_report(id_dummy);
+        false
+    } catch_all_panics (e) {
+        baml.panics.HostUnavailable => true,
+        _ => false,
+    };
+    let task_stack_panics = {
+        let _ = baml.future._task_stack(id_dummy);
+        false
+    } catch_all_panics (e) {
+        baml.panics.HostUnavailable => true,
+        _ => false,
+    };
+    let nb35_ok = task_report_panics && task_stack_panics;
+
+    `${nb22_floats}:${nb22_fmt}:${ref_ok}:${type_args_ok}:${cycle_ok}:${deep_ok}:${map_key_ok}:${deepcopy_ok}:${big_ok}:${at_ok}:${race_ok}:${map_iter_ok}:${nb35_ok}`
+}
+"#;
+    let out = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_WORKERS", "4")],
+        CompileOptions::default(),
+    );
+    assert_eq!(
+        out,
+        "true:true:true:true:true:true:true:true:true:true:true:true:true"
+    );
 }

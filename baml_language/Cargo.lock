@@ -609,6 +609,7 @@ dependencies = [
  "baml_base",
  "baml_bcu",
  "baml_builtins2",
+ "baml_builtins2_codegen",
  "baml_compiler2_ast",
  "baml_compiler2_hir",
  "baml_compiler2_hir_ty",
@@ -1361,6 +1362,7 @@ dependencies = [
  "bex2_heap_types",
  "bex2_scheduler",
  "borsh",
+ "libc",
  "num-bigint",
  "serde_json",
 ]
@@ -7972,6 +7974,7 @@ name = "std_csv"
 version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
+ "bex2_heap_types",
  "num-bigint",
  "parking_lot",
  "serde_json",

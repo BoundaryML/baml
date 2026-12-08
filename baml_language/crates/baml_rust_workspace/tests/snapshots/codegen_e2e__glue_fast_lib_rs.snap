@@ -10,14 +10,17 @@ expression: "&ws1.generated_files[Path::new(\"generated/glue_fast/src/lib.rs\")]
     dead_code,
     unused_imports,
     unused_variables,
+    unused_unsafe,
     clippy::all
 )]
-use ::baml_native_rt::{BamlCtx, RawVal, __glue};
+use ::baml_native_rt::{BamlCtx, __glue};
+use ::baml_native_rt::__glue::RawVal;
 #[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_F_7_my_upkg_1_4_math_9_fast_umul(
     arg_0: i64,
     arg_1: i64,
 ) -> i64 {
+    __glue::verify_abi_link();
     <::baml_user_crate::Natives as ::baml_bindings::math::Rust>::fast_mul(arg_0, arg_1)
 }
 #[unsafe(no_mangle)]
@@ -26,11 +29,28 @@ pub extern "C" fn __baml_rust_M_7_my_upkg_0_5_Point_8_dist_usq(
     argv: *const RawVal,
     out: *mut RawVal,
 ) {
-    let val_0 = ::baml_native_rt::FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize));
-    let res = <::baml_user_crate::Natives as ::baml_bindings::Point::Rust>::dist_sq(
-        val_0,
-    );
-    __glue::write_owned(ctx, out, res);
+    __glue::verify_abi_link();
+    unsafe {
+        __glue::catch_sync(
+            ctx,
+            out,
+            || {
+                let val_0 = unsafe {
+                    ::baml_native_rt::__glue::__FromRawVal::from_raw(
+                        ctx,
+                        __glue::arg(argv, 0usize),
+                    )
+                };
+                let res = {
+                    let _native = __glue::NativeGuard::enter(ctx);
+                    <::baml_user_crate::Natives as ::baml_bindings::Point::Rust>::dist_sq(
+                        val_0,
+                    )
+                };
+                __glue::write_owned(ctx, out, res);
+            },
+        );
+    }
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_M_7_my_upkg_1_4_math_7_Counter_3_new(
@@ -38,19 +58,36 @@ pub extern "C" fn __baml_rust_M_7_my_upkg_1_4_math_7_Counter_3_new(
     argv: *const RawVal,
     out: *mut RawVal,
 ) {
-    let val_0 = ::baml_native_rt::FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize));
-    unsafe extern "C" {
-        static __baml_class_7_my_upkg_1_4_math_7_Counter: *const u8;
+    __glue::verify_abi_link();
+    unsafe {
+        __glue::catch_sync(
+            ctx,
+            out,
+            || {
+                let val_0 = unsafe {
+                    ::baml_native_rt::__glue::__FromRawVal::from_raw(
+                        ctx,
+                        __glue::arg(argv, 0usize),
+                    )
+                };
+                unsafe extern "C" {
+                    static __baml_class_7_my_upkg_1_4_math_7_Counter: *const u8;
+                }
+                let res = {
+                    let _native = __glue::NativeGuard::enter(ctx);
+                    <::baml_user_crate::math::Counter as ::baml_bindings::math::Counter::Rust>::new(
+                        val_0,
+                    )
+                };
+                __glue::write_rust_class_by_class(
+                    ctx,
+                    out,
+                    __baml_class_7_my_upkg_1_4_math_7_Counter,
+                    res,
+                );
+            },
+        );
     }
-    let res = <::baml_user_crate::math::Counter as ::baml_bindings::math::Counter::Rust>::new(
-        val_0,
-    );
-    __glue::write_rust_class_by_class(
-        ctx,
-        out,
-        unsafe { __baml_class_7_my_upkg_1_4_math_7_Counter },
-        res,
-    );
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_M_7_my_upkg_1_4_math_7_Counter_3_inc(
@@ -58,33 +95,63 @@ pub extern "C" fn __baml_rust_M_7_my_upkg_1_4_math_7_Counter_3_inc(
     argv: *const RawVal,
     out: *mut RawVal,
 ) {
-    let this_ref: &::baml_user_crate::math::Counter = __glue::borrow_rust_class(
-        __glue::arg(argv, 0usize),
-    );
-    let val_0 = ::baml_native_rt::FromRawVal::from_raw(ctx, __glue::arg(argv, 1usize));
-    let res = <::baml_user_crate::math::Counter as ::baml_bindings::math::Counter::Rust>::inc(
-        this_ref,
-        val_0,
-    );
-    __glue::write_owned(ctx, out, res);
+    __glue::verify_abi_link();
+    unsafe {
+        __glue::catch_sync(
+            ctx,
+            out,
+            || {
+                let this_arc: ::std::sync::Arc<::baml_user_crate::math::Counter> = __glue::share_rust_class(
+                    __glue::arg(argv, 0usize),
+                );
+                let val_0 = unsafe {
+                    ::baml_native_rt::__glue::__FromRawVal::from_raw(
+                        ctx,
+                        __glue::arg(argv, 1usize),
+                    )
+                };
+                let res = {
+                    let _native = __glue::NativeGuard::enter(ctx);
+                    <::baml_user_crate::math::Counter as ::baml_bindings::math::Counter::Rust>::inc(
+                        &*this_arc,
+                        val_0,
+                    )
+                };
+                __glue::write_owned(ctx, out, res);
+            },
+        );
+    }
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_M_7_my_upkg_1_4_math_7_Counter_4_load(
     ctx: *mut BamlCtx,
     argv: *const RawVal,
 ) -> *mut ::core::ffi::c_void {
-    let this_arc: ::std::sync::Arc<::baml_user_crate::math::Counter> = __glue::share_rust_class(
-        __glue::arg(argv, 0usize),
-    );
-    let val_0 = ::baml_native_rt::FromRawVal::from_raw(ctx, __glue::arg(argv, 1usize));
-    __glue::spawn_owned_async_result(
-        ctx,
-        async move {
-            <::baml_user_crate::math::Counter as ::baml_bindings::math::Counter::Rust>::load(
-                    &*this_arc,
-                    val_0,
+    __glue::verify_abi_link();
+    unsafe {
+        __glue::catch_async_start(
+            ctx,
+            || {
+                let this_arc: ::std::sync::Arc<::baml_user_crate::math::Counter> = __glue::share_rust_class(
+                    __glue::arg(argv, 0usize),
+                );
+                let val_0 = unsafe {
+                    ::baml_native_rt::__glue::__FromRawVal::from_raw(
+                        ctx,
+                        __glue::arg(argv, 1usize),
+                    )
+                };
+                __glue::spawn_owned_async_result(
+                    ctx,
+                    async move {
+                        <::baml_user_crate::math::Counter as ::baml_bindings::math::Counter::Rust>::load(
+                                &*this_arc,
+                                val_0,
+                            )
+                            .await
+                    },
                 )
-                .await
-        },
-    )
+            },
+        )
+    }
 }

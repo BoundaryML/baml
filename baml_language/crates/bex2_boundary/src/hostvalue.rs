@@ -115,33 +115,24 @@ pub fn new_host_value(cx: &mut Cx, call: u64, token: u64) -> Result<Value, Strin
     Ok(new_host_value_of(cx, class.cast_const(), call, token))
 }
 
-/// [`new_host_value`] with the class given.
+/// [`new_host_value`] with the class given (`class` is the program's own
+/// static class object; the glue call became `unsafe` on the new base).
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub fn new_host_value_of(cx: &mut Cx, class: *const u8, call: u64, token: u64) -> Value {
     let payload = HostValueToken {
         token,
         call,
         sink: current_sink(),
     };
-    learn_drop_fn(glue::box_rust_class_by_class(cx.ctx(), class, payload))
+    // SAFETY: a live value of the running worker (the glue function is `unsafe` on the new base).
+    learn_drop_fn(unsafe { glue::box_rust_class_by_class(cx.ctx(), class, payload) })
 }
 
-/// The boxed `Arc` behind a Rust-backed instance (`baml_native_rt`'s
-/// representation), if `value` is one.
-fn erased_payload(value: Value) -> Option<&'static Arc<dyn Any + Send + Sync>> {
-    let (data, drop_fn) = raw_payload(value)?;
-    // Only an object `box_rust_class_by_class` made has that layout: other
-    // Rust-backed classes (the runtime's own, `alloc_rust_handle`) box their
-    // payload differently. Its drop function says which.
-    let ours = OUR_DROP_FN.load(std::sync::atomic::Ordering::Acquire);
-    if data.is_null() || ours == 0 || drop_fn != ours {
-        return None;
-    }
-    // SAFETY: `baml_native_rt` boxes an `Arc<dyn Any + Send + Sync>` there.
-    Some(unsafe { &*data.cast::<Arc<dyn Any + Send + Sync>>() })
-}
-
-/// The payload pointer and drop function of a Rust-backed instance.
-fn raw_payload(value: Value) -> Option<(*mut std::ffi::c_void, usize)> {
+/// The payload of a Rust-backed instance `box_rust_class_by_class` made with
+/// a `T`, as a new strong `Arc<T>`; `None` for any other object. On the new
+/// base the payload is `Arc::into_raw(Arc<T>)` with `arc_payload_vtable::<T>`,
+/// whose `type_id` says which `T`.
+fn typed_payload<T: Send + Sync + 'static>(value: Value) -> Option<Arc<T>> {
     // SAFETY: reads the header of a live value only.
     if unsafe { value_layout(value) } != Some(ObjectLayout::RustInstance) {
         return None;
@@ -152,20 +143,22 @@ fn raw_payload(value: Value) -> Option<(*mut std::ffi::c_void, usize)> {
     // unreachable (the caller holds the value on a running worker).
     let obj = unsafe { ThinPtr::<RustInstanceObject>::from_addr(nn).as_ref() };
     let p = obj.payload();
-    Some((p.data, p.drop_fn.map_or(0, |f| f as usize)))
+    let vt = p.vtable()?;
+    if p.data().is_null() || (vt.type_id)() != std::any::TypeId::of::<T>() {
+        return None;
+    }
+    let raw = p.data().cast_const().cast::<T>();
+    // SAFETY: `raw` came from `Arc::<T>::into_raw` (the vtable is `T`'s) and
+    // the object keeps its strong count while it lives: take one more.
+    unsafe {
+        Arc::increment_strong_count(raw);
+        Some(Arc::from_raw(raw))
+    }
 }
 
-/// The drop function `baml_native_rt` gives the objects
-/// `box_rust_class_by_class` makes, learnt from the first one this module
-/// makes (0 before).
-static OUR_DROP_FN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
+/// Kept for the call sites: the new base needs nothing learnt from the first
+/// object made (the payload's vtable names its type).
 fn learn_drop_fn(made: Value) -> Value {
-    if let Some((_, f)) = raw_payload(made)
-        && f != 0
-    {
-        OUR_DROP_FN.store(f, std::sync::atomic::Ordering::Release);
-    }
     made
 }
 
@@ -196,11 +189,8 @@ pub fn new_host_fn_notice(cx: &mut Cx, call: u64, host_fn: u64) -> Value {
         call,
         sink: current_sink(),
     };
-    learn_drop_fn(glue::box_rust_class_by_class(
-        cx.ctx(),
-        std::ptr::null(),
-        payload,
-    ))
+    // SAFETY: a live value of the running worker (the glue function is `unsafe` on the new base).
+    learn_drop_fn(unsafe { glue::box_rust_class_by_class(cx.ctx(), std::ptr::null(), payload) })
 }
 
 /// A hold on the payload of a Rust-backed object this module made (a host
@@ -208,8 +198,9 @@ pub fn new_host_fn_notice(cx: &mut Cx, call: u64, host_fn: u64) -> Value {
 /// lives. Only for a value known to be one of ours (a host closure's notice
 /// capture); the drop-function check guards the rest.
 pub fn payload_hold(value: Value) -> Option<HostValueHold> {
-    let arc = erased_payload(value)?;
-    (arc.is::<HostValueToken>() || arc.is::<HostFnNotice>()).then(|| Arc::clone(arc))
+    typed_payload::<HostValueToken>(value)
+        .map(|a| a as HostValueHold)
+        .or_else(|| typed_payload::<HostFnNotice>(value).map(|a| a as HostValueHold))
 }
 
 /// Whether `value` is an instance of the program's `baml.host.Value` class
@@ -226,9 +217,7 @@ pub fn host_value_token(value: Value) -> Option<u64> {
     if !is_host_value_instance(value) {
         return None;
     }
-    erased_payload(value)?
-        .downcast_ref::<HostValueToken>()
-        .map(|p| p.token)
+    typed_payload::<HostValueToken>(value).map(|p| p.token)
 }
 
 /// The token of a host value with a hold on its payload (see [`HostValueHold`]).
@@ -236,9 +225,8 @@ pub fn host_value_hold(value: Value) -> Option<(u64, HostValueHold)> {
     if !is_host_value_instance(value) {
         return None;
     }
-    let arc = erased_payload(value)?;
-    let token = arc.downcast_ref::<HostValueToken>()?.token;
-    Some((token, Arc::clone(arc)))
+    let arc = typed_payload::<HostValueToken>(value)?;
+    Some((arc.token, arc as HostValueHold))
 }
 
 #[cfg(test)]

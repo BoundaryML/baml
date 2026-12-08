@@ -9,9 +9,9 @@ use crate::Value;
 /// Must never be accessed while aliasing with an unsynchronized `Value`
 ///
 /// A slot is laid out as a `Value` is. What differs is how it is read and
-/// written: [`get`](Self::get) and [`swap`](Self::swap) are whole for every
-/// worker at once, and the unsynchronized ones are for a slot that only one
-/// worker can reach.
+/// written: [`get`](Self::get) and [`swap_unbarriered`](Self::swap_unbarriered)
+/// are whole for every worker at once, and the unsynchronized ones are for a
+/// slot that only one worker can reach.
 ///
 /// How the two words are kept whole depends on the target: see
 /// [`SLOT_SYNC`]. Either way a read may write the slot, so a slot is never in
@@ -23,6 +23,9 @@ const _: () = assert!(::core::mem::align_of::<Value>() == ::core::mem::align_of:
 
 // SAFETY: every access to the two words goes through `slot`, which keeps them
 // whole. What a value points at is the heap's to keep usable by every worker.
+#[expect(unsafe_code)]
+unsafe impl Send for SharedValue {}
+// SAFETY: as above.
 #[expect(unsafe_code)]
 unsafe impl Sync for SharedValue {}
 
@@ -153,8 +156,18 @@ impl SharedValue {
         unsafe { Value::from_words(slot::load_relaxed(self.0.get().cast())) }
     }
 
+    /// Low-level, **unbarriered** tear-free atomic 128-bit swap.
+    ///
+    /// # Safety
+    /// This method does **not** run the generational GC card-table write barrier.
+    /// Mutations to GC-heap slots MUST go through `bex2_heap::Heap::swap_slot`
+    /// so Old→Young and LOS→Young edges dirty their 512B card. Call
+    /// `swap_unbarriered` directly ONLY when:
+    /// - implementing a write barrier that dirties the card immediately after,
+    /// - writing an immediate non-object value, or
+    /// - writing to a non-GC-heap slot (e.g. a stack/test `SharedValue`).
     #[expect(unsafe_code)]
-    pub fn swap(&self, value: Value) -> Value {
+    pub unsafe fn swap_unbarriered(&self, value: Value) -> Value {
         let new = value.to_words();
         debug_assert!(
             new[0] & Value::BUSY_WORD == 0,
@@ -185,9 +198,24 @@ impl SharedValue {
         unsafe { slot::store_pub(self.0.get().cast(), new) }
     }
 
+    /// Low-level, **unbarriered** tear-free atomic 128-bit compare-exchange.
+    ///
     /// Atomically compares this slot against `expected`, replacing it with `new` if equal.
+    ///
+    /// # Safety
+    /// This method does **not** run the generational GC card-table write barrier.
+    /// Mutations to GC-heap slots MUST go through
+    /// `bex2_heap::Heap::compare_exchange_slot` so Old→Young and LOS→Young edges
+    /// dirty their 512B card. Call `compare_exchange_unbarriered` directly ONLY when:
+    /// - implementing a write barrier that dirties the card immediately after,
+    /// - writing an immediate non-object value, or
+    /// - writing to a non-GC-heap slot (e.g. a stack/test `SharedValue`).
     #[expect(unsafe_code)]
-    pub fn compare_exchange(&self, expected: Value, new: Value) -> Result<Value, Value> {
+    pub unsafe fn compare_exchange_unbarriered(
+        &self,
+        expected: Value,
+        new: Value,
+    ) -> Result<Value, Value> {
         let exp = expected.to_words();
         let next = new.to_words();
         debug_assert!(
@@ -409,10 +437,12 @@ mod slot {
     }
 }
 
-/// The sixteen bytes as one unit, with `lock cmpxchg16b`. Only where the
-/// instruction is known when this is compiled: it is not part of the first
-/// x86-64 processors, so most targets leave it out unless told otherwise.
-#[cfg(all(not(miri), target_arch = "x86_64", target_feature = "cmpxchg16b"))]
+/// The sixteen bytes as one unit, with `lock cmpxchg16b`. Compiled
+/// unconditionally on x86-64 using per-function `#[target_feature(enable = "cmpxchg16b")]`
+/// so standard x86-64 builds never silently fall back to `SlotSync::BusyBit`
+/// (which would disagree with Cranelift-compiled code). Runtime startup asserts
+/// `is_x86_feature_detected!("cmpxchg16b")` so pre-2006 CPUs abort cleanly.
+#[cfg(all(not(miri), target_arch = "x86_64"))]
 #[expect(unsafe_code)]
 mod slot {
     use std::{arch::x86_64::cmpxchg16b, mem, sync::atomic::Ordering};
@@ -424,12 +454,13 @@ mod slot {
     /// # Safety
     ///
     /// `slot` is two initialized words, aligned to sixteen bytes, that
-    /// nothing reads or writes but as one atomic unit.
+    /// nothing reads or writes but as one atomic unit, and the host CPU
+    /// supports `cmpxchg16b` (asserted at runtime startup).
+    #[target_feature(enable = "cmpxchg16b")]
     pub(super) unsafe fn load(slot: *mut [u64; 2]) -> [u64; 2] {
         // The instruction always says what the slot held. Where that is the
         // zero it is compared with, it stores the same zero back.
-        // SAFETY: the caller's contract, and the instruction is enabled for
-        // the whole crate.
+        // SAFETY: the caller's contract, and `cmpxchg16b` is enabled on this fn.
         let held = unsafe { cmpxchg16b(slot.cast(), 0, 0, Ordering::SeqCst, Ordering::SeqCst) };
         // SAFETY: sixteen initialized bytes either way.
         unsafe { mem::transmute::<u128, [u64; 2]>(held) }
@@ -438,6 +469,7 @@ mod slot {
     /// # Safety
     ///
     /// As for [`load`].
+    #[target_feature(enable = "cmpxchg16b")]
     pub(super) unsafe fn load_relaxed(slot: *const [u64; 2]) -> [u64; 2] {
         #[cfg(target_feature = "avx")]
         {
@@ -468,6 +500,7 @@ mod slot {
     /// # Safety
     ///
     /// As for [`load`].
+    #[target_feature(enable = "cmpxchg16b")]
     pub(super) unsafe fn swap(slot: *mut [u64; 2], new: [u64; 2]) -> [u64; 2] {
         // SAFETY: sixteen initialized bytes either way.
         let new = unsafe { mem::transmute::<[u64; 2], u128>(new) };
@@ -494,6 +527,7 @@ mod slot {
     /// # Safety
     ///
     /// As for [`load`].
+    #[target_feature(enable = "cmpxchg16b")]
     pub(super) unsafe fn store_pub(slot: *mut [u64; 2], new: [u64; 2]) {
         #[cfg(target_feature = "avx")]
         {
@@ -524,6 +558,7 @@ mod slot {
     /// # Safety
     ///
     /// As for [`load`].
+    #[target_feature(enable = "cmpxchg16b")]
     pub(super) unsafe fn cas(
         slot: *mut [u64; 2],
         expected: [u64; 2],
@@ -555,13 +590,7 @@ mod slot {
 
 /// The busy flag: for a target with no 128-bit atomic instruction, and for
 /// Miri, which does not run assembly.
-#[cfg(any(
-    miri,
-    not(any(
-        target_arch = "aarch64",
-        all(target_arch = "x86_64", target_feature = "cmpxchg16b")
-    ))
-))]
+#[cfg(any(miri, not(any(target_arch = "aarch64", target_arch = "x86_64"))))]
 #[expect(unsafe_code)]
 mod slot {
     use std::{
@@ -678,8 +707,18 @@ mod slot {
 mod tests {
     use std::thread;
 
-    use super::{SharedValue, atomic_load_u128_relaxed, atomic_store_u128_pub};
+    use super::{
+        SLOT_SYNC, SharedValue, SlotSync, atomic_load_u128_relaxed, atomic_store_u128_pub,
+    };
     use crate::Value;
+
+    #[test]
+    fn slot_sync_is_atomic128_on_aarch64_and_x86_64() {
+        #[cfg(all(not(miri), any(target_arch = "aarch64", target_arch = "x86_64")))]
+        assert_eq!(SLOT_SYNC, SlotSync::Atomic128);
+        #[cfg(miri)]
+        assert_eq!(SLOT_SYNC, SlotSync::BusyBit);
+    }
 
     /// A value whose payload says which header it was stored with, so that a
     /// header read with another value's payload is told apart.
@@ -704,12 +743,15 @@ mod tests {
     }
 
     #[test]
+    #[expect(unsafe_code)]
     fn swap_returns_what_was_held() {
         let slot = SharedValue::new(value(2));
         assert_eq!(tag_of(slot.get()), 2);
-        assert_eq!(tag_of(slot.swap(value(3))), 2);
+        // SAFETY: stack test slot holding immediate values, not a GC heap slot.
+        assert_eq!(tag_of(unsafe { slot.swap_unbarriered(value(3)) }), 2);
         assert_eq!(tag_of(slot.get()), 3);
-        assert_eq!(tag_of(slot.swap(value(2))), 3);
+        // SAFETY: stack test slot holding immediate values, not a GC heap slot.
+        assert_eq!(tag_of(unsafe { slot.swap_unbarriered(value(2)) }), 3);
     }
 
     #[test]
@@ -724,7 +766,8 @@ mod tests {
 
         let mut values = [value(1), value(2)];
         let slots = SharedValue::from_mut_slice(&mut values);
-        assert_eq!(tag_of(slots[1].swap(value(3))), 2);
+        // SAFETY: stack test slot holding immediate values, not a GC heap slot.
+        assert_eq!(tag_of(unsafe { slots[1].swap_unbarriered(value(3)) }), 2);
         let read = unsafe { SharedValue::as_unsynchronized_slice(slots) };
         assert_eq!([tag_of(read[0]), tag_of(read[1])], [1, 3]);
         *SharedValue::from_mut(&mut values[0]).get_mut() = value(2);
@@ -732,6 +775,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(unsafe_code)]
     fn no_worker_sees_a_torn_value() {
         let slot = SharedValue::new(value(1));
         let rounds = if cfg!(miri) { 40 } else { 20_000 };
@@ -740,7 +784,8 @@ mod tests {
                 let slot = &slot;
                 scope.spawn(move || {
                     for _ in 0..rounds {
-                        tag_of(slot.swap(value(writer)));
+                        // SAFETY: stack test slot holding immediate values.
+                        tag_of(unsafe { slot.swap_unbarriered(value(writer)) });
                     }
                 });
             }
@@ -756,6 +801,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(unsafe_code)]
     fn every_stored_value_is_returned_once() {
         // Each worker swaps its own values in; what the swaps return, with
         // what is left in the slot, is exactly what was stored.
@@ -768,7 +814,10 @@ mod tests {
                     scope.spawn(move || {
                         let mut seen = [0; 4];
                         for _ in 0..rounds {
-                            seen[usize::from(tag_of(slot.swap(value(worker))))] += 1;
+                            // SAFETY: stack test slot holding immediate values.
+                            seen[usize::from(tag_of(unsafe {
+                                slot.swap_unbarriered(value(worker))
+                            }))] += 1;
                         }
                         seen
                     })
@@ -798,12 +847,15 @@ mod tests {
         let slot = SharedValue::new(value(1));
         assert_eq!(tag_of(slot.get_relaxed()), 1);
 
+        // SAFETY: stack test slot holding immediate values.
         unsafe { slot.store_pub_unbarriered(value(2)) };
         assert_eq!(tag_of(slot.get_relaxed()), 2);
 
-        let err = slot.compare_exchange(value(1), value(3)).unwrap_err();
+        // SAFETY: stack test slot holding immediate values.
+        let err = unsafe { slot.compare_exchange_unbarriered(value(1), value(3)) }.unwrap_err();
         assert_eq!(tag_of(err), 2);
-        let ok = slot.compare_exchange(value(2), value(3)).unwrap();
+        // SAFETY: stack test slot holding immediate values.
+        let ok = unsafe { slot.compare_exchange_unbarriered(value(2), value(3)) }.unwrap();
         assert_eq!(tag_of(ok), 2);
         assert_eq!(tag_of(slot.get()), 3);
 

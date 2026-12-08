@@ -1753,6 +1753,10 @@ impl Drop for CallReq {
     }
 }
 
+// SAFETY: `type_args` are static type objects (never collected or moved),
+// handed to the worker that runs the call. The new base made `Value` `!Send`.
+unsafe impl Send for CallReq {}
+
 impl CallBody for CallReq {
     fn trampoline(&self) -> TrampolineFn {
         self.entry.expect("set when the arguments were decoded")

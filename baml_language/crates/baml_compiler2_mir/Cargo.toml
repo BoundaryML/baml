@@ -24,6 +24,9 @@ smol_str = { workspace = true }
 subenum = { workspace = true }
 text-size = { workspace = true }
 
+[build-dependencies]
+baml_builtins2_codegen = { workspace = true }
+
 [dev-dependencies]
 baml_artifact = { workspace = true }
 baml_builtins2 = { workspace = true }

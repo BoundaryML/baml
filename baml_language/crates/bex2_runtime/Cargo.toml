@@ -34,5 +34,8 @@ borsh = { workspace = true }
 num-bigint = { workspace = true }
 serde_json = { workspace = true, features = [ "arbitrary_precision", "preserve_order" ] }
 
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
 [dev-dependencies]
 borsh = { workspace = true }

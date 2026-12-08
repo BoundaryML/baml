@@ -19,24 +19,24 @@ use bex2_heap_types::{
     ArrayObject, ArrayStorageObject, BigIntObject, BoundMethodObject, BytesObject, CalleeLayout,
     CellObject, ClassObject, ClosureCapture, ClosureObject, EntryPoint, FutureObject,
     HostClosureObject, InstanceObject, MapEntriesObject, MapIndexObject, MapObject, Object,
-    ObjectLayout, RawFunctionObject, RealizedFunctionObject, RustInstanceData, RustInstanceObject,
-    SharedStr, SmolStringObject, StringHash, StringObject, StringSliceObject, Task, ThinArc,
-    ThinPtr, TupleObject, TupleSlot, TypeHead, TypeObject, Value, write_header,
+    ObjectLayout, OpaqueBexTask, RawFunctionObject, RealizedFunctionObject, RustInstanceData,
+    RustInstanceObject, SharedStr, SmallStringObject, StringHash, StringObject, StringSliceObject,
+    ThinArc, ThinPtr, TupleObject, TupleSlot, TypeHead, TypeObject, Value, write_header,
 };
 
 use crate::{
     collector::{
-        CleanupInstance, CollectOutcome, ExtraRootVisitorFn, GcMode, MutatorRootSet, RootVisitor,
-        StopTheWorldRoots, collect_stop_the_world_with_mode,
+        CollectOutcome, ExtraRootVisitorFn, GcMode, MutatorRootSet, RootVisitor, StopTheWorldRoots,
+        collect_stop_the_world_with_mode,
     },
-    heap::{Heap, compute_tlab_size},
+    heap::{Heap, compute_tlab_size, is_droppable_layout, is_noscan_layout},
+    large_object_space::LARGE_OBJECT_THRESHOLD,
     layout::{
         VALUE_ALIGN, array_storage_alloc_size, bigint_alloc_size, bound_method_alloc_size,
         checked_align_up_16, closure_alloc_size, host_closure_alloc_size, instance_alloc_size,
-        instance_to_value, map_entries_alloc_size, map_index_alloc_size, prefix_mut,
-        realized_function_alloc_size, rust_instance_alloc_size, thin_from_raw, tuple_alloc_size,
+        map_entries_alloc_size, map_index_alloc_size, prefix_mut, realized_function_alloc_size,
+        rust_instance_alloc_size, thin_from_raw, tuple_alloc_size,
     },
-    los::LOS_THRESHOLD,
     proofs::{NoGc, StwGuard},
     sentinels::Sentinels,
     stack_maps::{AnchorSegment, ROOT_IS_VALUE, StackMaps},
@@ -76,7 +76,7 @@ pub struct GcStats {
     pub promoted_bytes: usize,
     pub old_live_bytes: usize,
     pub old_committed_bytes: usize,
-    pub los_live_bytes: usize,
+    pub large_object_live_bytes: usize,
     pub dirty_cards_scanned: usize,
     pub defrag_blocks_evacuated: usize,
     pub freed_droppable_count: usize,
@@ -87,38 +87,23 @@ pub struct GcStats {
 /// Optional callback invoked **after** resuming the world from Stop-The-World GC.
 pub type OnGcCompleteHook = fn(start_ticks: u64, end_ticks: u64, stats: GcStats);
 
-/// Extension state embedded inline at offset `+32` of [`Mutator<Ext>`]
+/// Lock-free, zero-allocation post-STW notification invoked when GC revives
+/// one or more `baml.Cleanup` instances into [`Heap::finalizer_queue`].
+pub type OnFinalizersEnqueuedFn = fn(*const c_void);
+
+/// Extension state embedded inline at offset `+48` of [`Mutator<Ext>`]
 /// immediately after [`MutatorHeader`].
 ///
 /// Runtime and scheduler layers store fixed `#[repr(C)]` per-worker fields
 /// (globals cache, exception slots, active task pointer, scheduler SP, etc.)
-/// inside `Ext` so compiled code accesses both GC fast-path fields (`+0..+32`)
-/// and runtime fields (`+32..`) off one pinned register with zero indirection.
+/// inside `Ext` so compiled code accesses both GC fast-path fields (`+0..+48`)
+/// and runtime fields (`+48..`) off one pinned register with zero indirection.
 pub trait MutatorExt: Send {
     /// Traces any GC-managed [`Value`] or heap-pointer fields stored inside `self`.
     fn visit_roots(&mut self, _visitor: &mut dyn RootVisitor) {}
-
-    /// Returns `true` when this mutator is the final owner of the runtime and
-    /// remaining live cleanup instances should be finalized before teardown.
-    fn should_finalize_on_drop(&self) -> bool {
-        false
-    }
 }
 
 impl MutatorExt for () {}
-
-/// Optional callback invoked post-STW for each revived cleanup-registered
-/// [`InstanceObject`] (`cleanup_method_index` is from `ClassObject::cleanup`).
-///
-/// `mutator_raw` is the invoking `*mut Mutator<Ext>` cast to `*mut c_void`.
-/// While this callback runs, all remaining queued cleanup instances remain rooted
-/// on the invoking [`Mutator`], so nested GCs inside a cleanup method safely
-/// relocate subsequent instances.
-pub type CleanupCallback = unsafe fn(
-    mutator_raw: *mut c_void,
-    instance: ThinPtr<InstanceObject>,
-    cleanup_method_index: u32,
-);
 
 /// Result of [`Mutator::collect`].
 #[derive(Debug, Default)]
@@ -128,9 +113,6 @@ pub struct CollectReport {
     pub ran_collection: bool,
     /// Collection statistics (zeroed when `ran_collection == false`).
     pub stats: GcStats,
-    /// Revived cleanup instances when no [`CleanupCallback`] is installed on the
-    /// [`SafepointCoordinator`]. Empty when a callback consumed them.
-    pub cleanup_instances: Vec<CleanupInstance>,
 }
 
 /// Minimal 48-byte `#[repr(C, align(16))]` GC fast-path prefix embedded at
@@ -203,7 +185,7 @@ struct StwState {
     stack_maps: StackMaps,
     extra_visitors: Vec<(ExtraRootVisitorFn, usize)>,
     on_gc_complete: Option<OnGcCompleteHook>,
-    cleanup_callback: Option<CleanupCallback>,
+    on_finalizers_enqueued: Option<(OnFinalizersEnqueuedFn, usize)>,
 }
 
 /// Coordinates Stop-The-World GC safepoint handshakes across all active [`Mutator`]s.
@@ -245,7 +227,7 @@ impl SafepointCoordinator {
                 stack_maps,
                 extra_visitors: Vec::new(),
                 on_gc_complete: None,
-                cleanup_callback: None,
+                on_finalizers_enqueued: None,
             }),
             all_stopped_cv: Condvar::new(),
             stw_done_cv: Condvar::new(),
@@ -276,18 +258,34 @@ impl SafepointCoordinator {
         guard.on_gc_complete = hook;
     }
 
-    /// Installs an optional post-STW cleanup callback for revived `InstanceObject`s.
-    pub fn set_cleanup_callback(&self, cb: Option<CleanupCallback>) {
+    /// Registers (or clears) the lock-free post-STW notification invoked when GC
+    /// pushes revived cleanup instances onto [`Heap::finalizer_queue`].
+    ///
+    /// # Safety
+    /// `context` must remain valid until cleared via [`Self::clear_on_finalizers_enqueued`]
+    /// or `set_on_finalizers_enqueued(None)`.
+    pub unsafe fn set_on_finalizers_enqueued(
+        &self,
+        hook: Option<(OnFinalizersEnqueuedFn, *const c_void)>,
+    ) {
         let mut guard = self.state_lock.lock().unwrap();
         while guard.active {
             guard = self.stw_done_cv.wait(guard).unwrap();
         }
-        guard.cleanup_callback = cb;
+        guard.on_finalizers_enqueued = hook.map(|(f, ctx)| (f, ctx as usize));
     }
 
-    /// Returns the currently installed post-STW cleanup callback, if any.
-    pub fn cleanup_callback(&self) -> Option<CleanupCallback> {
-        self.state_lock.lock().unwrap().cleanup_callback
+    /// Clears the post-STW finalizer notification if it currently matches `context`.
+    pub fn clear_on_finalizers_enqueued(&self, context: *const c_void) {
+        let mut guard = self.state_lock.lock().unwrap();
+        while guard.active {
+            guard = self.stw_done_cv.wait(guard).unwrap();
+        }
+        if let Some((_, ctx)) = guard.on_finalizers_enqueued
+            && ctx == context as usize
+        {
+            guard.on_finalizers_enqueued = None;
+        }
     }
 
     /// Replaces all extra root visitors with an optional single visitor.
@@ -601,7 +599,7 @@ impl SafepointCoordinator {
         u64,
         u64,
         Option<OnGcCompleteHook>,
-        Option<CleanupCallback>,
+        Option<(OnFinalizersEnqueuedFn, usize)>,
     )> {
         let initiator_id = initiator.cast::<u8>();
         let mut guard = self.state_lock.lock().unwrap();
@@ -742,15 +740,19 @@ impl SafepointCoordinator {
             promoted_bytes: outcome.promoted_bytes,
             old_live_bytes: outcome.old_live_bytes,
             old_committed_bytes: outcome.old_committed_bytes,
-            los_live_bytes: outcome.los_live_bytes,
+            large_object_live_bytes: outcome.large_object_live_bytes,
             dirty_cards_scanned: outcome.dirty_cards_scanned,
             defrag_blocks_evacuated: outcome.defrag_blocks_evacuated,
             freed_droppable_count: outcome.freed_droppable_count(),
-            revived_cleanup_count: outcome.cleanup_instances.len(),
+            revived_cleanup_count: outcome.revived_cleanup_count,
             pause_ns: outcome.pause_ns,
         };
         let hook = guard.on_gc_complete;
-        let cleanup_cb = guard.cleanup_callback;
+        let finalizers_hook = if outcome.revived_cleanup_count > 0 {
+            guard.on_finalizers_enqueued
+        } else {
+            None
+        };
         let end_ticks = monotonic_ticks();
 
         // 5. Mark the STW epoch finished BEFORE releasing `STW_HOLD` on pinned
@@ -777,7 +779,14 @@ impl SafepointCoordinator {
         self.stw_done_cv.notify_all();
         drop(guard);
 
-        Some((outcome, stats, start_ticks, end_ticks, hook, cleanup_cb))
+        Some((
+            outcome,
+            stats,
+            start_ticks,
+            end_ticks,
+            hook,
+            finalizers_hook,
+        ))
     }
 }
 
@@ -818,6 +827,10 @@ pub struct Mutator<Ext: MutatorExt = ()> {
     heap: Arc<Heap>,
     /// Shared Stop-The-World safepoint coordinator.
     safepoint: Arc<SafepointCoordinator>,
+    /// Debug-only owner-thread tripwire: bound lazily on first mutator operation
+    /// (or explicitly via [`Self::bind_current_thread`]) to catch cross-thread misuse.
+    #[cfg(debug_assertions)]
+    owner_thread: std::cell::Cell<Option<std::thread::ThreadId>>,
 }
 
 const _: () = assert!(offset_of!(Mutator<()>, header) == 0);
@@ -892,6 +905,8 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             local_droppables: Vec::new(),
             heap,
             safepoint,
+            #[cfg(debug_assertions)]
+            owner_thread: std::cell::Cell::new(None),
         });
 
         let raw = ptr::from_mut(mutator.as_mut());
@@ -913,6 +928,32 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         mutator.id = mutator_id;
         mutator.tlab_size = compute_tlab_size(mutator.heap.space_size(), num_mutators);
         mutator
+    }
+
+    /// Explicitly binds this mutator's debug-only owner-thread tripwire to the
+    /// calling OS thread (useful if a mutator is created on one thread and
+    /// intentionally transferred to a dedicated worker thread).
+    #[inline]
+    pub fn bind_current_thread(&self) {
+        #[cfg(debug_assertions)]
+        self.owner_thread.set(Some(std::thread::current().id()));
+    }
+
+    /// Debug-only tripwire verifying this mutator is accessed from its owner OS thread.
+    #[inline]
+    pub fn debug_assert_owner_thread(&self) {
+        #[cfg(debug_assertions)]
+        {
+            let cur = std::thread::current().id();
+            match self.owner_thread.get() {
+                Some(owner) => debug_assert_eq!(
+                    owner, cur,
+                    "Mutator #{} accessed from non-owner thread {cur:?} (bound to {owner:?})",
+                    self.id
+                ),
+                None => self.owner_thread.set(Some(cur)),
+            }
+        }
     }
 
     /// Returns a zero-cost compile-time [`NoGc`] proof witnessing that no GC,
@@ -1054,6 +1095,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
     /// Pushes a [`Value`] onto this mutator's GC-traced LIFO root stack.
     #[inline]
     pub fn push_root(&mut self, val: Value) -> usize {
+        self.debug_assert_owner_thread();
         let idx = self.root_values.len();
         self.root_values.push(val);
         idx
@@ -1062,12 +1104,14 @@ impl<Ext: MutatorExt> Mutator<Ext> {
     /// Reads the current (possibly GC-relocated) [`Value`] at root slot `idx`.
     #[inline]
     pub fn get_root(&self, idx: usize) -> Value {
+        self.debug_assert_owner_thread();
         self.root_values[idx]
     }
 
     /// Updates root slot `idx` with `val`.
     #[inline]
     pub fn set_root(&mut self, idx: usize, val: Value) {
+        self.debug_assert_owner_thread();
         self.root_values[idx] = val;
     }
 
@@ -1080,6 +1124,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
     /// Restores the root stack to a previously saved `mark`.
     #[inline]
     pub fn pop_roots_to(&mut self, mark: usize) {
+        self.debug_assert_owner_thread();
         debug_assert!(mark <= self.root_values.len());
         self.root_values.truncate(mark);
     }
@@ -1149,28 +1194,17 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         let heap = Arc::clone(&self.heap);
         let sp = Arc::clone(&self.safepoint);
         let self_ptr = ptr::from_mut(self);
-        let Some((mut outcome, stats, start_ticks, end_ticks, hook, cleanup_cb)) =
+        let Some((mut outcome, stats, start_ticks, end_ticks, hook, finalizers_hook)) =
             sp.request_stop_the_world(&heap, self_ptr, needed, mode)
         else {
             return CollectReport::default();
         };
 
-        // Root all revived cleanup instances immediately BEFORE entering native
-        // for post-STW entombing, so even if a peer triggers a concurrent GC
-        // while we entomb `old_space`, every revived cleanup instance stays live
-        // and receives its relocated `to_space` pointer.
-        let mark = self.root_mark();
-        let mut rooted_cleanups: Vec<(usize, u32)> =
-            Vec::with_capacity(outcome.cleanup_instances.len());
-        for ci in outcome.cleanup_instances.drain(..) {
-            let val = unsafe { instance_to_value(ci.instance) };
-            let r_idx = self.push_root(val);
-            rooted_cleanups.push((r_idx, ci.cleanup_method_index));
-        }
-
         // Run uniform post-STW `Mut::entomb()` on all unreachable droppable
         // objects (and emit any `BAML_GC_STATS=1` line) inside `in_native` so
         // slow native drops or stderr locking never block or deadlock peer STWs.
+        // Revived cleanup instances are already safely rooted inside
+        // `heap.finalizer_queue` (walked by `walk_all_roots` on every GC pass).
         if !outcome.pending_entombs.is_empty() || outcome.stats_line.is_some() {
             let heap_ref = Arc::clone(&self.heap);
             self.in_native(|| {
@@ -1179,34 +1213,11 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             });
         }
 
-        // Either invoke the registered cleanup callback (with remaining instances
-        // rooted across nested GCs!) or return the relocated revived instances.
-        let remaining_cleanups = if let Some(cb) = cleanup_cb {
-            for (r_idx, method_idx) in rooted_cleanups {
-                let obj = self
-                    .get_root(r_idx)
-                    .as_ptr()
-                    .expect("rooted cleanup instance must be an object");
-                let inst_ptr = unsafe { obj.cast::<InstanceObject>() };
-                unsafe { cb(ptr::from_mut(self).cast::<c_void>(), inst_ptr, method_idx) };
-            }
-            Vec::new()
-        } else {
-            rooted_cleanups
-                .into_iter()
-                .map(|(r_idx, method_idx)| {
-                    let obj = self
-                        .get_root(r_idx)
-                        .as_ptr()
-                        .expect("rooted cleanup instance must be an object");
-                    CleanupInstance {
-                        instance: unsafe { obj.cast::<InstanceObject>() },
-                        cleanup_method_index: method_idx,
-                    }
-                })
-                .collect()
-        };
-        self.pop_roots_to(mark);
+        // Notify the scheduler's `run_finalizer_queue` task lock-free (zero BAML code ever
+        // executes on the mutator stack during allocation or GC!).
+        if let Some((notify, ctx)) = finalizers_hook {
+            notify(ctx as *const c_void);
+        }
 
         if let Some(on_complete) = hook {
             on_complete(start_ticks, end_ticks, stats);
@@ -1215,7 +1226,6 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         CollectReport {
             ran_collection: true,
             stats,
-            cleanup_instances: remaining_cleanups,
         }
     }
 
@@ -1236,6 +1246,20 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         }
     }
 
+    /// Allocates `size` bytes (rounded up to 16), zero-initialized, deriving BOTH
+    /// `is_noscan_layout(layout)` and `droppable` registration directly from `layout`
+    /// so callers cannot pass a mismatched `is_noscan` flag or forget droppable
+    /// tracking (`NB-125`).
+    pub fn alloc_raw_for_layout(&mut self, size: usize, layout: ObjectLayout) -> *mut u8 {
+        self.debug_assert_owner_thread();
+        let raw = self.alloc_raw_with_noscan(size, is_noscan_layout(layout));
+        if is_droppable_layout(layout) {
+            self.local_droppables
+                .push(unsafe { thin_from_raw::<Object>(raw) });
+        }
+        raw
+    }
+
     /// Allocates `size` bytes (rounded up to 16), zero-initialized, from this
     /// mutator's private Nursery TLAB (fast path), the non-moving Large Object
     /// Space (`> 8 KiB`), or triggers Minor GC on Nursery exhaustion.
@@ -1246,6 +1270,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
     /// Like [`Self::alloc_raw`], tagging `> 8 KiB` LOS allocations with `is_noscan`
     /// so pointer-free leaves (`MapIndex`, `BigInt`) skip card scanning & grey queuing.
     pub fn alloc_raw_with_noscan(&mut self, size: usize, is_noscan: bool) -> *mut u8 {
+        self.debug_assert_owner_thread();
         let aligned = checked_align_up_16(size.max(VALUE_ALIGN)).expect("allocation size overflow");
 
         if self.safepoint.is_stw_requested() {
@@ -1253,11 +1278,26 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         }
 
         // Large Object Space (> 8 KiB): never enters Nursery, never copied!
-        if aligned > LOS_THRESHOLD {
+        if aligned > LARGE_OBJECT_THRESHOLD {
             if self.heap.is_stress_gc() {
                 self.collect_minor(0);
+            } else if self.heap.should_collect_major_for_large_object(aligned) {
+                self.collect_major(0);
             }
-            return self.heap.alloc_los(aligned, is_noscan);
+            return match self.heap.try_alloc_large_object(aligned, is_noscan) {
+                Some(ptr) => ptr,
+                None => {
+                    // Retry once after a full Major GC to reclaim dead LOS extents (`NB-68`).
+                    self.collect_major(0);
+                    self.heap
+                        .try_alloc_large_object(aligned, is_noscan)
+                        .unwrap_or_else(|| {
+                            panic!(
+                                "bex2 Large Object Space exhausted after Major GC (requested {aligned} bytes)"
+                            )
+                        })
+                }
+            };
         }
 
         let mut did_pressure_gc = false;
@@ -1347,7 +1387,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         }
 
         let alloc_sz = instance_alloc_size(slot_count);
-        let raw = self.alloc_raw(alloc_sz);
+        let raw = self.alloc_raw_for_layout(alloc_sz, ObjectLayout::Instance);
 
         let class = unsafe { ThinPtr::from_addr(NonNull::new_unchecked(class_word as *mut ())) };
         let prefix = prefix_mut!(raw, InstanceObject);
@@ -1397,9 +1437,10 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             )
         };
         let slot_count = usize::from(type_args) + usize::from(field_count);
+        let alloc_sz = instance_alloc_size(slot_count);
         let mut class_word = class.addr().as_ptr() as usize;
         unsafe { self.push_external_word_root(&raw mut class_word) };
-        let raw = self.alloc_raw(instance_alloc_size(slot_count));
+        let raw = self.alloc_raw_for_layout(alloc_sz, ObjectLayout::Instance);
         self.pop_external_root();
 
         let class = unsafe { ThinPtr::from_addr(NonNull::new_unchecked(class_word as *mut ())) };
@@ -1418,6 +1459,9 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             }
             inst
         };
+        if !self.heap.in_nursery(raw as usize) {
+            self.heap.dirty_card_range(raw as usize, alloc_sz);
+        }
 
         if has_cleanup {
             self.heap.register_cleanup_instance(inst_ptr);
@@ -1451,7 +1495,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         }
 
         let alloc_sz = rust_instance_alloc_size(arg_words.len());
-        let raw = self.alloc_raw(alloc_sz);
+        let raw = self.alloc_raw_for_layout(alloc_sz, ObjectLayout::RustInstance);
         self.pop_external_roots_to(ext_mark);
 
         let class = unsafe { ThinPtr::from_addr(NonNull::new_unchecked(class_word as *mut ())) };
@@ -1475,8 +1519,6 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             self.heap.dirty_card_range(raw as usize, alloc_sz);
         }
 
-        self.local_droppables
-            .push(unsafe { obj_ptr.cast::<Object>() });
         self.heap.record_rust_instance();
         obj_ptr
     }
@@ -1487,7 +1529,8 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         if cap == 0 {
             return self.heap.sentinels().empty_array_storage;
         }
-        let raw = self.alloc_raw(array_storage_alloc_size(cap));
+        let raw =
+            self.alloc_raw_for_layout(array_storage_alloc_size(cap), ObjectLayout::ArrayStorage);
         let prefix = prefix_mut!(raw, ArrayStorageObject);
         unsafe {
             write_header(raw, ObjectLayout::ArrayStorage);
@@ -1507,7 +1550,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
     pub fn alloc_array_empty(&mut self, ty: ThinPtr<TypeObject>) -> ThinPtr<ArrayObject> {
         let mut ty_word = ty.addr().as_ptr() as usize;
         unsafe { self.push_external_word_root(&raw mut ty_word) };
-        let raw = self.alloc_raw(size_of::<ArrayObject>());
+        let raw = self.alloc_raw_for_layout(size_of::<ArrayObject>(), ObjectLayout::Array);
         self.pop_external_root();
 
         let ty = unsafe { ThinPtr::from_addr(NonNull::new_unchecked(ty_word as *mut ())) };
@@ -1537,7 +1580,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         let mut storage_word = storage.addr().as_ptr() as usize;
         unsafe { self.push_external_word_root(&raw mut storage_word) };
 
-        let raw = self.alloc_raw(size_of::<ArrayObject>());
+        let raw = self.alloc_raw_for_layout(size_of::<ArrayObject>(), ObjectLayout::Array);
         self.pop_external_roots_to(ext_mark);
 
         let ty = unsafe { ThinPtr::from_addr(NonNull::new_unchecked(ty_word as *mut ())) };
@@ -1573,7 +1616,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         let mut storage_word = storage.addr().as_ptr() as usize;
         unsafe { self.push_external_word_root(&raw mut storage_word) };
 
-        let raw = self.alloc_raw(size_of::<ArrayObject>());
+        let raw = self.alloc_raw_for_layout(size_of::<ArrayObject>(), ObjectLayout::Array);
 
         let ty = unsafe { ThinPtr::from_addr(NonNull::new_unchecked(ty_word as *mut ())) };
         let storage = unsafe {
@@ -1607,7 +1650,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         if cap == 0 {
             return self.heap.sentinels().empty_map_entries;
         }
-        let raw = self.alloc_raw(map_entries_alloc_size(cap));
+        let raw = self.alloc_raw_for_layout(map_entries_alloc_size(cap), ObjectLayout::MapEntries);
         let prefix = prefix_mut!(raw, MapEntriesObject);
         unsafe {
             write_header(raw, ObjectLayout::MapEntries);
@@ -1624,7 +1667,8 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         } else {
             slot_count.max(2).next_power_of_two()
         };
-        let raw = self.alloc_raw_with_noscan(map_index_alloc_size(normalized), true);
+        let raw =
+            self.alloc_raw_for_layout(map_index_alloc_size(normalized), ObjectLayout::MapIndex);
         let prefix = prefix_mut!(raw, MapIndexObject);
         unsafe {
             write_header(raw, ObjectLayout::MapIndex);
@@ -1647,7 +1691,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             self.push_external_word_root(&raw mut val_ty_word);
         }
 
-        let raw = self.alloc_raw(size_of::<MapObject>());
+        let raw = self.alloc_raw_for_layout(size_of::<MapObject>(), ObjectLayout::Map);
         self.pop_external_roots_to(ext_mark);
 
         let key_ty = unsafe { ThinPtr::from_addr(NonNull::new_unchecked(key_ty_word as *mut ())) };
@@ -1698,7 +1742,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             unsafe { self.push_external_word_root(&raw mut index_word) };
         }
 
-        let raw = self.alloc_raw(size_of::<MapObject>());
+        let raw = self.alloc_raw_for_layout(size_of::<MapObject>(), ObjectLayout::Map);
         self.pop_external_roots_to(ext_mark);
 
         let key_ty = unsafe { ThinPtr::from_addr(NonNull::new_unchecked(key_ty_word as *mut ())) };
@@ -1718,15 +1762,16 @@ impl<Ext: MutatorExt> Mutator<Ext> {
 
     /// Allocates an immutable UTF-8 string copying `s`.
     ///
-    /// - Strings of `<= SmolStringObject::MAX_LEN` (29) bytes are stored inline
-    ///   in a [`SmolStringObject`] with **no** `droppable_objects` registration.
+    /// - Strings of `<= SmallStringObject::MAX_LEN` (29) bytes are stored inline
+    ///   in a [`SmallStringObject`] with **no** `droppable_objects` registration.
     /// - Longer strings are stored in a [`StringObject`] backed by an off-heap
     ///   [`SharedStr`] and registered in `droppable_objects`.
     pub fn alloc_string(&mut self, s: &str) -> ThinPtr<Object> {
-        if let Some(smol) = SmolStringObject::new(s) {
-            let raw = self.alloc_raw(size_of::<SmolStringObject>());
+        if let Some(small) = SmallStringObject::new(s) {
+            let raw = self
+                .alloc_raw_for_layout(size_of::<SmallStringObject>(), ObjectLayout::SmallString);
             unsafe {
-                raw.cast::<SmolStringObject>().write(smol);
+                raw.cast::<SmallStringObject>().write(small);
                 return thin_from_raw::<Object>(raw);
             }
         }
@@ -1740,7 +1785,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
     pub fn alloc_string_from_shared(&mut self, s: SharedStr) -> ThinPtr<StringObject> {
         let byte_len = s.byte_len();
         let char_len = s.char_len();
-        let raw = self.alloc_raw(size_of::<StringObject>());
+        let raw = self.alloc_raw_for_layout(size_of::<StringObject>(), ObjectLayout::String);
         let obj = unsafe {
             raw.cast::<StringObject>().write(StringObject::new(
                 StringHash::zero(),
@@ -1750,7 +1795,6 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             ));
             thin_from_raw::<StringObject>(raw)
         };
-        self.local_droppables.push(unsafe { obj.cast::<Object>() });
         self.heap.record_external_bytes(byte_len);
         obj
     }
@@ -1773,8 +1817,9 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         byte_len: u32,
         char_len: u32,
     ) -> ThinPtr<StringSliceObject> {
-        let raw = self.alloc_raw(size_of::<StringSliceObject>());
-        let obj = unsafe {
+        let raw =
+            self.alloc_raw_for_layout(size_of::<StringSliceObject>(), ObjectLayout::StringSlice);
+        unsafe {
             raw.cast::<StringSliceObject>()
                 .write(StringSliceObject::new(
                     StringHash::zero(),
@@ -1784,16 +1829,14 @@ impl<Ext: MutatorExt> Mutator<Ext> {
                     offset,
                 ));
             thin_from_raw::<StringSliceObject>(raw)
-        };
-        self.local_droppables.push(unsafe { obj.cast::<Object>() });
-        obj
+        }
     }
 
     /// Allocates a fixed-length [`BytesObject`] copying `bytes` into an off-heap
     /// [`ThinArc<[u8]>`] and registering non-empty buffers in `droppable_objects`.
     pub fn alloc_bytes(&mut self, bytes: &[u8]) -> ThinPtr<BytesObject> {
         if bytes.is_empty() {
-            let raw = self.alloc_raw(size_of::<BytesObject>());
+            let raw = self.alloc_raw_for_layout(size_of::<BytesObject>(), ObjectLayout::Bytes);
             return unsafe {
                 raw.cast::<BytesObject>().write(BytesObject::empty());
                 thin_from_raw::<BytesObject>(raw)
@@ -1806,7 +1849,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
     /// zero copying, registering non-empty buffers in `droppable_objects`.
     pub fn alloc_bytes_from_arc(&mut self, arc: ThinArc<[u8]>) -> ThinPtr<BytesObject> {
         let len = arc.len();
-        let raw = self.alloc_raw(size_of::<BytesObject>());
+        let raw = self.alloc_raw_for_layout(size_of::<BytesObject>(), ObjectLayout::Bytes);
         if len == 0 {
             return unsafe {
                 raw.cast::<BytesObject>().write(BytesObject::empty());
@@ -1814,13 +1857,9 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             };
         }
         let obj = unsafe {
-            write_header(raw, ObjectLayout::Bytes);
-            let ptr = raw.cast::<BytesObject>();
-            (&raw mut (*ptr).len).write(len as u64);
-            (&raw mut (*ptr).text).write(Some(arc));
+            raw.cast::<BytesObject>().write(BytesObject::from_arc(arc));
             thin_from_raw::<BytesObject>(raw)
         };
-        self.local_droppables.push(unsafe { obj.cast::<Object>() });
         self.heap.record_external_bytes(len);
         obj
     }
@@ -1839,7 +1878,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             }
         }
         let actual_len = len.max(1);
-        let raw = self.alloc_raw_with_noscan(bigint_alloc_size(actual_len), true);
+        let raw = self.alloc_raw_for_layout(bigint_alloc_size(actual_len), ObjectLayout::BigInt);
         let prefix = prefix_mut!(raw, BigIntObject);
         unsafe {
             write_header(raw, ObjectLayout::BigInt);
@@ -1865,44 +1904,9 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         self.alloc_bigint(&[lo, hi])
     }
 
-    /// Allocates a [`TupleObject`] containing `elems` (rooted across allocation),
-    /// using [`Sentinels::unknown_type`] for each element's [`TypeObject`].
-    pub fn alloc_tuple(&mut self, elems: &[Value]) -> ThinPtr<TupleObject> {
-        let mark = self.root_mark();
-        for &e in elems {
-            self.push_root(e);
-        }
-        let alloc_sz = tuple_alloc_size(elems.len());
-        let raw = self.alloc_raw(alloc_sz);
-        let len_u32 = u32::try_from(elems.len()).expect("TupleObject len > u32");
-        let unknown_ty = self.heap.sentinels().unknown_type;
-        let prefix = prefix_mut!(raw, TupleObject);
-        let tup = unsafe {
-            write_header(raw, ObjectLayout::Tuple);
-            (&raw mut (*prefix).len).write(len_u32);
-            let t = thin_from_raw::<TupleObject>(raw);
-            let mut t_mut = t.as_mut();
-            for (i, slot) in t_mut.data_mut().iter_mut().enumerate() {
-                *slot = TupleSlot {
-                    ty: unknown_ty,
-                    value: self.get_root(mark + i),
-                };
-            }
-            t
-        };
-        if !self.heap.in_nursery(raw as usize) {
-            self.heap.dirty_card_range(raw as usize, alloc_sz);
-        }
-        self.pop_roots_to(mark);
-        tup
-    }
-
     /// Allocates a typed [`TupleObject`] containing `(ty, value)` pairs
     /// (all `ty` pointers and `value`s rooted across allocation).
-    pub fn alloc_tuple_typed(
-        &mut self,
-        elems: &[(ThinPtr<TypeObject>, Value)],
-    ) -> ThinPtr<TupleObject> {
+    pub fn alloc_tuple(&mut self, elems: &[(ThinPtr<TypeObject>, Value)]) -> ThinPtr<TupleObject> {
         let mark = self.root_mark();
         let ext_mark = self.external_root_mark();
         let mut ty_words: Vec<usize> = elems
@@ -1917,7 +1921,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         }
 
         let alloc_sz = tuple_alloc_size(elems.len());
-        let raw = self.alloc_raw(alloc_sz);
+        let raw = self.alloc_raw_for_layout(alloc_sz, ObjectLayout::Tuple);
         let len_u32 = u32::try_from(elems.len()).expect("TupleObject len > u32");
         let prefix = prefix_mut!(raw, TupleObject);
         let tup = unsafe {
@@ -1945,7 +1949,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
     pub fn alloc_cell(&mut self, val: Value) -> ThinPtr<CellObject> {
         let mark = self.root_mark();
         let idx = self.push_root(val);
-        let raw = self.alloc_raw(size_of::<CellObject>());
+        let raw = self.alloc_raw_for_layout(size_of::<CellObject>(), ObjectLayout::Cell);
         let relocated = self.get_root(idx);
         self.pop_roots_to(mark);
 
@@ -2023,7 +2027,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
 
         let total_captures = ty_words.len() + cell_words.len();
         let alloc_sz = closure_alloc_size(total_captures);
-        let raw = self.alloc_raw(alloc_sz);
+        let raw = self.alloc_raw_for_layout(alloc_sz, ObjectLayout::Closure);
         self.pop_external_roots_to(ext_mark);
 
         let function = unsafe { ThinPtr::from_addr(NonNull::new_unchecked(fn_word as *mut ())) };
@@ -2107,7 +2111,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         let r_recv = self.push_root(receiver);
 
         let alloc_sz = bound_method_alloc_size(arg_words.len());
-        let raw = self.alloc_raw(alloc_sz);
+        let raw = self.alloc_raw_for_layout(alloc_sz, ObjectLayout::BoundMethod);
         let relocated_recv = self.get_root(r_recv);
         self.pop_roots_to(mark);
         self.pop_external_roots_to(ext_mark);
@@ -2180,7 +2184,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         }
 
         let alloc_sz = realized_function_alloc_size(arg_words.len());
-        let raw = self.alloc_raw(alloc_sz);
+        let raw = self.alloc_raw_for_layout(alloc_sz, ObjectLayout::RealizedFunction);
         self.pop_external_roots_to(ext_mark);
 
         let function = unsafe { ThinPtr::from_addr(NonNull::new_unchecked(fn_word as *mut ())) };
@@ -2204,7 +2208,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
     }
 
     /// Allocates a 64-byte [`FutureObject`] associated with `task`.
-    pub fn alloc_future(&mut self, task: *mut Task) -> ThinPtr<FutureObject> {
+    pub fn alloc_future(&mut self, task: *mut OpaqueBexTask) -> ThinPtr<FutureObject> {
         self.alloc_future_typed(task, None)
     }
 
@@ -2212,7 +2216,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
     /// `Future<T, E>` runtime type `ty` (rooted across allocation).
     pub fn alloc_future_typed(
         &mut self,
-        task: *mut Task,
+        task: *mut OpaqueBexTask,
         ty: Option<ThinPtr<TypeObject>>,
     ) -> ThinPtr<FutureObject> {
         let ext_mark = self.external_root_mark();
@@ -2220,7 +2224,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         if ty_word != 0 {
             unsafe { self.push_external_word_root(&raw mut ty_word) };
         }
-        let raw = self.alloc_raw(size_of::<FutureObject>());
+        let raw = self.alloc_raw_for_layout(size_of::<FutureObject>(), ObjectLayout::Future);
         let live_ty = NonNull::new(ty_word as *mut ()).map(|nn| unsafe { ThinPtr::from_addr(nn) });
         let fut = unsafe {
             raw.cast::<FutureObject>()
@@ -2250,7 +2254,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
 
     /// Allocates a [`HostClosureObject`] owning `handle` and referencing
     /// `return_ty`, `throws_ty`, and `params`, registered in `droppable_objects`
-    /// so `handle` is dropped post-STW via `entomb()` when unreachable.
+    /// so `handle` is dropped post-STW via `DeferredDrop` when unreachable.
     pub fn alloc_host_closure(
         &mut self,
         layout: CalleeLayout,
@@ -2274,7 +2278,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         }
 
         let alloc_sz = host_closure_alloc_size(param_words.len());
-        let raw = self.alloc_raw(alloc_sz);
+        let raw = self.alloc_raw_for_layout(alloc_sz, ObjectLayout::HostClosure);
         self.pop_external_roots_to(ext_mark);
 
         let return_ty = unsafe { ThinPtr::from_addr(NonNull::new_unchecked(ret_word as *mut ())) };
@@ -2299,54 +2303,24 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         if !self.heap.in_nursery(raw as usize) {
             self.heap.dirty_card_range(raw as usize, alloc_sz);
         }
-        self.local_droppables.push(unsafe { hc.cast::<Object>() });
         hc
     }
 
-    /// Allocates a dynamic [`TypeObject`] inside the Cheney semi-space and
-    /// registers it in `droppable_objects` (so any boxed `RealizedTy` children
-    /// are released via `entomb()` when unreachable).
+    /// Interns an immutable [`TypeObject`] in the heap's immortal type arena (`NB-14`).
+    ///
+    /// Interned [`TypeObject`]s never enter the Nursery, never move across GC,
+    /// never register in `local_droppables`, and are deduplicated by `(canonical_id, ty)`.
     pub fn alloc_type(
         &mut self,
         canonical_id: Option<NonZeroU64>,
         ty: RealizedTy<TypeHead>,
     ) -> ThinPtr<TypeObject> {
-        let raw = self.alloc_raw(size_of::<TypeObject>());
-        let obj = unsafe {
-            raw.cast::<TypeObject>()
-                .write(TypeObject::new(canonical_id, ty));
-            thin_from_raw::<TypeObject>(raw)
-        };
-        self.local_droppables.push(unsafe { obj.cast::<Object>() });
-        obj
+        self.heap.intern_type_with_id(canonical_id, ty)
     }
 }
 
 impl<Ext: MutatorExt> Drop for Mutator<Ext> {
     fn drop(&mut self) {
-        if self.ext.should_finalize_on_drop()
-            && let Some(cb) = self.safepoint.cleanup_callback()
-        {
-            let remaining = self.heap.drain_cleanup_instances();
-            if !remaining.is_empty() {
-                let mark = self.root_mark();
-                let mut rooted: Vec<(usize, u32)> = Vec::with_capacity(remaining.len());
-                for ci in remaining {
-                    let val = unsafe { instance_to_value(ci.instance) };
-                    let r_idx = self.push_root(val);
-                    rooted.push((r_idx, ci.cleanup_method_index));
-                }
-                for (r_idx, method_idx) in rooted {
-                    let obj = self
-                        .get_root(r_idx)
-                        .as_ptr()
-                        .expect("rooted cleanup instance must be an object");
-                    let inst_ptr = unsafe { obj.cast::<InstanceObject>() };
-                    unsafe { cb(ptr::from_mut(self).cast::<c_void>(), inst_ptr, method_idx) };
-                }
-                self.pop_roots_to(mark);
-            }
-        }
         let identity = ptr::from_mut(self).cast::<u8>();
         self.safepoint.unregister_mutator(
             identity,

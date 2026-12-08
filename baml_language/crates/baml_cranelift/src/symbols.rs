@@ -7,12 +7,12 @@ use bex2_abi::{
     STACK_MAPS_SYMBOL, STATIC_FN_PTRS_SYMBOL, STATIC_META_SYMBOL, STATIC_TABLES_SYMBOL,
     UNWIND_TABLE_SYMBOL,
 };
-use bex2_heap_types::SmolStringObject;
+use bex2_heap_types::SmallStringObject;
 use cranelift_codegen::{
     ir::{self, AbiParam, Signature, types},
     isa::CallConv,
 };
-use cranelift_module::{DataId, FuncId as ClFuncId, Linkage, Module};
+use cranelift_module::{DataId, FuncId as CraneliftFuncId, Linkage, Module};
 use rustc_hash::FxHashMap;
 
 use crate::{
@@ -30,17 +30,17 @@ type EmitResult<T> = Result<T, CompileError>;
 /// `mutator` and may allocate, GC, or call back into BAML).
 #[derive(Debug, Clone)]
 pub(crate) struct RuntimeCallSpec {
-    pub rt_func_id: ClFuncId,
+    pub rt_func_id: CraneliftFuncId,
     /// When `Some`, compiled BAML code calls this anchor stub instead of calling
     /// `rt_func_id` directly so `mutator.header.anchor_{sp,pc,fp}` is populated.
-    pub anchor_func_id: Option<ClFuncId>,
+    pub anchor_func_id: Option<CraneliftFuncId>,
     pub sig: Signature,
 }
 
 impl RuntimeCallSpec {
     /// Returns the function ID compiled BAML code should call.
     #[inline]
-    pub(crate) const fn call_target(&self) -> ClFuncId {
+    pub(crate) const fn call_target(&self) -> CraneliftFuncId {
         match self.anchor_func_id {
             Some(stub) => stub,
             None => self.rt_func_id,
@@ -61,9 +61,9 @@ pub(crate) struct RuntimeFuncs {
     pub alloc_closure: RuntimeCallSpec,
     pub alloc_cell: RuntimeCallSpec,
     pub alloc_bound_method: RuntimeCallSpec,
-    pub collect: RuntimeCallSpec,
     pub safepoint_or_overflow: RuntimeCallSpec,
     pub safepoint_poll: RuntimeCallSpec,
+    pub driver_resume: RuntimeCallSpec,
 
     pub string_concat: RuntimeCallSpec,
     pub string_len: RuntimeCallSpec,
@@ -76,6 +76,8 @@ pub(crate) struct RuntimeFuncs {
     pub string_from_utf8: RuntimeCallSpec,
     pub value_to_string: RuntimeCallSpec,
     pub value_to_string_default: RuntimeCallSpec,
+    pub stack_trace_to_string: RuntimeCallSpec,
+    pub error_context_to_string: RuntimeCallSpec,
 
     pub bytes_from_raw: RuntimeCallSpec,
     pub bytes_zeroes: RuntimeCallSpec,
@@ -84,10 +86,11 @@ pub(crate) struct RuntimeFuncs {
     pub bytes_to_string_lossy: RuntimeCallSpec,
     pub bytes_sort: RuntimeCallSpec,
 
-    pub array_len: RuntimeCallSpec,
     pub array_get: RuntimeCallSpec,
     pub array_set: RuntimeCallSpec,
     pub array_push: RuntimeCallSpec,
+    pub task_report: RuntimeCallSpec,
+    pub task_stack: RuntimeCallSpec,
     pub array_pop: RuntimeCallSpec,
     pub array_clear: RuntimeCallSpec,
     pub array_slice: RuntimeCallSpec,
@@ -96,6 +99,7 @@ pub(crate) struct RuntimeFuncs {
     pub array_concat: RuntimeCallSpec,
     pub array_filled: RuntimeCallSpec,
     pub array_is_primitive: RuntimeCallSpec,
+    pub cleanup_begin: RuntimeCallSpec,
     pub array_primitive_sort: RuntimeCallSpec,
     pub array_remove_at: RuntimeCallSpec,
     pub array_insert: RuntimeCallSpec,
@@ -137,7 +141,7 @@ pub(crate) struct RuntimeFuncs {
     pub throw: RuntimeCallSpec,
     pub rethrow: RuntimeCallSpec,
     pub preserve_error_context: RuntimeCallSpec,
-    pub panic: RuntimeCallSpec,
+    pub trap: RuntimeCallSpec,
     pub unimplemented_native_stdlib: RuntimeCallSpec,
 
     pub eprintln: RuntimeCallSpec,
@@ -145,10 +149,9 @@ pub(crate) struct RuntimeFuncs {
     pub fmod: RuntimeCallSpec,
 
     pub json_parse: RuntimeCallSpec,
-    pub json_parse_structural: RuntimeCallSpec,
+    pub json_to: RuntimeCallSpec,
     pub json_stringify: RuntimeCallSpec,
-    pub json_stringify_structural: RuntimeCallSpec,
-    pub register_json_error_classes: RuntimeCallSpec,
+    pub json_from: RuntimeCallSpec,
 
     // ── Bigint operations ────────────────────────────────────────────────
     pub bigint_from_i64: RuntimeCallSpec,
@@ -158,7 +161,6 @@ pub(crate) struct RuntimeFuncs {
     pub bigint_neg: RuntimeCallSpec,
 
     // ── Concurrency & scheduler primitives ───────────────────────────────
-    pub register_cancelled_class: RuntimeCallSpec,
     pub shield_enter: RuntimeCallSpec,
     pub shield_exit: RuntimeCallSpec,
 
@@ -168,6 +170,7 @@ pub(crate) struct RuntimeFuncs {
     pub await_slow: RuntimeCallSpec,
     pub await_any: RuntimeCallSpec,
     pub sleep: RuntimeCallSpec,
+    pub collect_garbage: RuntimeCallSpec,
     pub sync_atomic_wait: RuntimeCallSpec,
     pub semaphore_wait_permit: RuntimeCallSpec,
 
@@ -203,6 +206,18 @@ pub(crate) struct NativeAbiRuntimeFuncs {
     pub async_await: RuntimeCallSpec,
 }
 
+/// Constructs a C-ABI [`AbiParam`], attaching `uext` (`ArgumentExtension::Uext`)
+/// to `types::I8` (`bool`) parameters and returns so upper register bits are
+/// zero-extended across the C/Rust boundary (`NB-79`).
+#[inline]
+fn c_abi_param(ty: ir::Type) -> AbiParam {
+    if ty == types::I8 {
+        AbiParam::new(ty).uext()
+    } else {
+        AbiParam::new(ty)
+    }
+}
+
 impl RuntimeFuncs {
     /// Declares all `baml_rt_*` imports (and conditionally `baml_native_rt_*`
     /// async hooks) and their anchor stubs in `module`.
@@ -221,10 +236,10 @@ impl RuntimeFuncs {
         ) -> EmitResult<RuntimeCallSpec> {
             let mut sig = Signature::new(c_conv);
             for &p in params {
-                sig.params.push(AbiParam::new(p));
+                sig.params.push(c_abi_param(p));
             }
             for &r in rets {
-                sig.returns.push(AbiParam::new(r));
+                sig.returns.push(c_abi_param(r));
             }
             let rt_func_id = module.declare_function(name, Linkage::Import, &sig)?;
             let anchor_func_id = if needs_anchor {
@@ -265,6 +280,8 @@ impl RuntimeFuncs {
             false,
         )?;
         let sleep = decl_raw(module, c_conv, "baml_rt_sleep", &[p, p, p], &[p, p], false)?;
+        let collect_garbage =
+            decl_raw(module, c_conv, "baml_rt_collect_garbage", &[p], &[], false)?;
         let sync_atomic_wait = decl_raw(
             module,
             c_conv,
@@ -286,8 +303,8 @@ impl RuntimeFuncs {
             module,
             c_conv,
             "baml_rt_unimplemented_native_stdlib",
-            &[p, p, p],
-            &[p, p],
+            &[p, p, p, p],
+            &[],
             true,
         )?;
 
@@ -319,6 +336,9 @@ impl RuntimeFuncs {
         };
 
         Ok(Self {
+            // Called directly from C inside `baml_program_init` before any BAML
+            // frame exists (`anchor_head == NULL`); internal heap allocations in
+            // `install_well_known` root explicitly on `OSWorker::root_stack`.
             init_static_metadata: decl(
                 "baml_rt_init_static_metadata",
                 &[p, p, p, p, p, p],
@@ -344,9 +364,14 @@ impl RuntimeFuncs {
                 None,
                 true,
             )?,
-            collect: decl("baml_rt_collect", &[p], None, true)?,
             safepoint_or_overflow: decl("baml_rt_safepoint_or_overflow", &[p], Some(i8_t), true)?,
             safepoint_poll: decl("baml_rt_safepoint_poll", &[p], Some(i8_t), true)?,
+            driver_resume: decl(
+                "baml_rt_driver_resume",
+                &[p, p, p, p, p, p, p, p],
+                Some(i8_t),
+                true,
+            )?,
 
             string_concat: decl("baml_rt_string_concat", &[p, p, p, p, p, p], None, true)?,
             string_len: decl("baml_rt_string_len", &[p, p], Some(p), false)?,
@@ -357,11 +382,28 @@ impl RuntimeFuncs {
             string_cmp: decl("baml_rt_string_cmp", &[p, p, p, p], Some(p), false)?,
             string_to_utf8: decl("baml_rt_string_to_utf8", &[p, p, p, p], None, true)?,
             string_from_utf8: decl("baml_rt_string_from_utf8", &[p, p, p, p], None, true)?,
-            value_to_string: decl("baml_rt_value_to_string", &[p, p, p, p], None, true)?,
+            value_to_string: decl(
+                "baml_rt_value_to_string_start",
+                &[p, p, p, p],
+                Some(i8_t),
+                true,
+            )?,
             value_to_string_default: decl(
-                "baml_rt_value_to_string_default",
+                "baml_rt_value_to_string_default_start",
+                &[p, p, p, p],
+                Some(i8_t),
+                true,
+            )?,
+            stack_trace_to_string: decl(
+                "baml_rt_stack_trace_to_string",
                 &[p, p, p, p],
                 None,
+                true,
+            )?,
+            error_context_to_string: decl(
+                "baml_rt_error_context_to_string_start",
+                &[p, p, p, p],
+                Some(i8_t),
                 true,
             )?,
 
@@ -377,55 +419,92 @@ impl RuntimeFuncs {
             )?,
             bytes_sort: decl("baml_rt_bytes_sort", &[p, p, p], None, true)?,
 
-            array_len: decl("baml_rt_array_len", &[p, p], Some(p), false)?,
             array_get: decl("baml_rt_array_get", &[p, p, p, p, p], None, true)?,
             array_set: decl("baml_rt_array_set", &[p, p, p, p, p, p], None, true)?,
-            array_push: decl("baml_rt_array_push", &[p, p, p, p, p], None, true)?,
+            array_push: decl("baml_rt_array_push", &[p, p, p, p, p], Some(p), true)?,
+            task_report: decl("baml_rt_task_report", &[p], None, true)?,
+            task_stack: decl("baml_rt_task_stack", &[p], None, true)?,
             array_pop: decl("baml_rt_array_pop", &[p, p, p, p], None, true)?,
             array_clear: decl("baml_rt_array_clear", &[p, p, p], None, true)?,
             array_slice: decl("baml_rt_array_slice", &[p, p, p, p, p, p], None, true)?,
-            array_join: decl("baml_rt_array_join", &[p, p, p, p, p, p], None, true)?,
+            array_join: decl(
+                "baml_rt_array_join_start",
+                &[p, p, p, p, p, p],
+                Some(i8_t),
+                true,
+            )?,
             array_reverse: decl("baml_rt_array_reverse", &[p, p, p, p], None, true)?,
             array_concat: decl("baml_rt_array_concat", &[p, p, p, p, p, p], None, true)?,
-            array_filled: decl("baml_rt_array_filled", &[p, p, p, p, p], None, true)?,
+            array_filled: decl("baml_rt_array_filled", &[p, p, p, p, p, p], None, true)?,
             array_is_primitive: decl("baml_rt_array_is_primitive", &[p, p], Some(p), false)?,
+            cleanup_begin: decl("baml_rt_cleanup_begin", &[p, p], Some(p), false)?,
             array_primitive_sort: decl("baml_rt_array_primitive_sort", &[p, p, p, p], None, true)?,
             array_remove_at: decl("baml_rt_array_remove_at", &[p, p, p, p, p], None, true)?,
             array_insert: decl("baml_rt_array_insert", &[p, p, p, p, p, p], Some(p), true)?,
             array_splice: decl("baml_rt_array_splice", &[p, p, p, p, p, p, p], None, true)?,
 
-            map_has: decl("baml_rt_map_has", &[p, p, p, p, p], Some(i8_t), true)?,
-            map_get_or_null: decl("baml_rt_map_get_or_null", &[p, p, p, p, p, p], None, true)?,
-            map_get: decl("baml_rt_map_get", &[p, p, p, p, p, p], None, true)?,
-            map_set: decl("baml_rt_map_set", &[p, p, p, p, p, p, p], None, true)?,
-            map_remove: decl("baml_rt_map_remove", &[p, p, p, p, p, p], None, true)?,
+            map_has: decl(
+                "baml_rt_map_has_start",
+                &[p, p, p, p, p, p],
+                Some(i8_t),
+                true,
+            )?,
+            map_get_or_null: decl(
+                "baml_rt_map_get_or_null_start",
+                &[p, p, p, p, p, p],
+                Some(i8_t),
+                true,
+            )?,
+            map_get: decl(
+                "baml_rt_map_get_start",
+                &[p, p, p, p, p, p],
+                Some(i8_t),
+                true,
+            )?,
+            map_set: decl(
+                "baml_rt_map_set_start",
+                &[p, p, p, p, p, p, p, p],
+                Some(i8_t),
+                true,
+            )?,
+            map_remove: decl(
+                "baml_rt_map_remove_start",
+                &[p, p, p, p, p, p],
+                Some(i8_t),
+                true,
+            )?,
             map_clear: decl("baml_rt_map_clear", &[p, p, p], None, true)?,
             map_entries: decl("baml_rt_map_entries", &[p, p, p, p], None, true)?,
             map_entry_at: decl("baml_rt_map_entry_at", &[p, p, p, p, p], None, true)?,
             map_get_or_insert: decl(
-                "baml_rt_map_get_or_insert",
+                "baml_rt_map_get_or_insert_start",
                 &[p, p, p, p, p, p, p, p],
-                None,
+                Some(i8_t),
                 true,
             )?,
 
-            value_eq: decl("baml_rt_value_eq", &[p, p, p, p, p], Some(i8_t), true)?,
+            value_eq: decl(
+                "baml_rt_value_eq_start",
+                &[p, p, p, p, p, p],
+                Some(i8_t),
+                true,
+            )?,
             compare_structural_default: decl(
-                "baml_rt_compare_structural_default",
+                "baml_rt_compare_structural_default_start",
                 &[p, p, p, p, p, p, p, p],
-                None,
+                Some(i8_t),
                 true,
             )?,
             hash_structural_default: decl(
-                "baml_rt_hash_structural_default",
-                &[p, p, p, p, p, p, p],
-                None,
+                "baml_rt_hash_structural_default_start",
+                &[p, p, p, p, p, p, p, p],
+                Some(i8_t),
                 true,
             )?,
             dispatch_binary_op: decl(
-                "baml_rt_dispatch_binary_op",
+                "baml_rt_dispatch_binary_op_start",
                 &[p, p, p, p, p, p, p, p],
-                None,
+                Some(i8_t),
                 true,
             )?,
             deep_copy: decl("baml_rt_deep_copy", &[p, p, p, p], None, true)?,
@@ -492,40 +571,44 @@ impl RuntimeFuncs {
                 true,
             )?,
 
-            throw: decl("baml_rt_throw", &[p, p, p], None, false)?,
-            rethrow: decl("baml_rt_rethrow", &[p, p, p, p, p], None, false)?,
+            throw: decl("baml_rt_throw", &[p, p, p], None, true)?,
+            rethrow: decl("baml_rt_rethrow", &[p, p, p, p, p], None, true)?,
             preserve_error_context: decl(
                 "baml_rt_preserve_error_context",
                 &[p, p, p, p, p],
                 None,
                 false,
             )?,
-            panic: decl("baml_rt_panic", &[p, p, p], None, true)?,
+            trap: decl("baml_rt_trap", &[p, i8_t, p, p], None, true)?,
             unimplemented_native_stdlib,
 
-            eprintln: decl("baml_rt_eprintln", &[p, p, p], None, true)?,
+            eprintln: decl("baml_rt_eprintln_start", &[p, p, p, p], Some(i8_t), true)?,
 
             fmod: decl("baml_rt_fmod", &[f64_t, f64_t], Some(f64_t), false)?,
 
-            json_parse: decl("baml_rt_json_parse", &[p, p, p, p, p], None, true)?,
-            json_parse_structural: decl(
-                "baml_rt_json_parse_structural",
-                &[p, p, p, p, p],
-                None,
+            json_parse: decl(
+                "baml_rt_json_parse_start",
+                &[p, p, p, p, p, p],
+                Some(i8_t),
                 true,
             )?,
-            json_stringify: decl("baml_rt_json_stringify", &[p, p, p, p, p], None, true)?,
-            json_stringify_structural: decl(
-                "baml_rt_json_stringify_structural",
-                &[p, p, p, p, p],
-                None,
+            json_to: decl(
+                "baml_rt_json_to_start",
+                &[p, p, p, p, p, p, p],
+                Some(i8_t),
                 true,
             )?,
-            register_json_error_classes: decl(
-                "baml_rt_register_json_error_classes",
-                &[p, p, p, p],
-                None,
-                false,
+            json_stringify: decl(
+                "baml_rt_json_stringify_start",
+                &[p, p, p, p, p, p, p, p],
+                Some(i8_t),
+                true,
+            )?,
+            json_from: decl(
+                "baml_rt_json_from_start",
+                &[p, p, p, p, p, p, p],
+                Some(i8_t),
+                true,
             )?,
 
             bigint_from_i64: decl("baml_rt_bigint_from_i64", &[p, p, p], None, true)?,
@@ -539,12 +622,6 @@ impl RuntimeFuncs {
             bigint_cmp: decl("baml_rt_bigint_cmp", &[p, p, p, p], Some(p), false)?,
             bigint_neg: decl("baml_rt_bigint_neg", &[p, p, p, p], None, true)?,
 
-            register_cancelled_class: decl(
-                "baml_rt_register_cancelled_class",
-                &[p, p],
-                None,
-                false,
-            )?,
             shield_enter: decl("baml_rt_shield_enter", &[p], None, false)?,
             shield_exit: decl("baml_rt_shield_exit", &[p], None, false)?,
 
@@ -559,6 +636,7 @@ impl RuntimeFuncs {
             await_slow,
             await_any,
             sleep,
+            collect_garbage,
             sync_atomic_wait,
             semaphore_wait_permit,
 
@@ -576,7 +654,7 @@ impl RuntimeFuncs {
                 false,
             )?,
 
-            semaphore_new: decl("baml_rt_semaphore_new", &[p, p, p, p, p], None, true)?,
+            semaphore_new: decl("baml_rt_semaphore_new", &[p, p, p, p], None, true)?,
             semaphore_capacity: decl("baml_rt_semaphore_capacity", &[p, p], Some(p), false)?,
             semaphore_active_count: decl(
                 "baml_rt_semaphore_active_count",
@@ -619,9 +697,9 @@ impl RuntimeFuncs {
             &self.alloc_closure,
             &self.alloc_cell,
             &self.alloc_bound_method,
-            &self.collect,
             &self.safepoint_or_overflow,
             &self.safepoint_poll,
+            &self.driver_resume,
             &self.string_concat,
             &self.string_len,
             &self.string_byte_len,
@@ -632,16 +710,19 @@ impl RuntimeFuncs {
             &self.string_from_utf8,
             &self.value_to_string,
             &self.value_to_string_default,
+            &self.stack_trace_to_string,
+            &self.error_context_to_string,
             &self.bytes_from_raw,
             &self.bytes_zeroes,
             &self.bytes_concat,
             &self.bytes_slice,
             &self.bytes_to_string_lossy,
             &self.bytes_sort,
-            &self.array_len,
             &self.array_get,
             &self.array_set,
             &self.array_push,
+            &self.task_report,
+            &self.task_stack,
             &self.array_pop,
             &self.array_clear,
             &self.array_slice,
@@ -650,6 +731,7 @@ impl RuntimeFuncs {
             &self.array_concat,
             &self.array_filled,
             &self.array_is_primitive,
+            &self.cleanup_begin,
             &self.array_primitive_sort,
             &self.array_remove_at,
             &self.array_insert,
@@ -685,14 +767,14 @@ impl RuntimeFuncs {
             &self.virtual_field_set,
             &self.throw,
             &self.rethrow,
-            &self.panic,
+            &self.trap,
             &self.unimplemented_native_stdlib,
             &self.eprintln,
             &self.fmod,
             &self.json_parse,
-            &self.json_parse_structural,
+            &self.json_to,
             &self.json_stringify,
-            &self.json_stringify_structural,
+            &self.json_from,
             &self.bigint_from_i64,
             &self.bigint_from_le_bytes,
             &self.bigint_binop,
@@ -712,7 +794,7 @@ impl RuntimeFuncs {
             .collect()
     }
 
-    /// Returns the `ClFuncId::as_u32()` set of runtime helper imports that are
+    /// Returns the `CraneliftFuncId::as_u32()` set of runtime helper imports that are
     /// guaranteed never to trigger GC or suspend/yield (excludes anchor-wrapped
     /// helpers AND naked scheduler-yield stubs).
     #[cfg(any(debug_assertions, test))]
@@ -723,19 +805,15 @@ impl RuntimeFuncs {
             &self.string_byte_len,
             &self.string_eq,
             &self.string_cmp,
-            &self.array_len,
             &self.array_is_primitive,
             &self.array_raw_slice,
             &self.is_truthy,
             &self.is_type,
             &self.callable_type_args,
             &self.satisfies_bound,
-            &self.throw,
-            &self.rethrow,
             &self.preserve_error_context,
+            &self.cleanup_begin,
             &self.fmod,
-            &self.register_json_error_classes,
-            &self.register_cancelled_class,
             &self.bigint_cmp,
             &self.shield_enter,
             &self.shield_exit,
@@ -767,19 +845,19 @@ impl RuntimeFuncs {
 /// Pre-declared C-ABI hook adapter function IDs for a reachable class.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ClassHookFuncs {
-    pub from_json: Option<(FuncId, ClFuncId)>,
-    pub to_json: Option<(FuncId, ClFuncId)>,
-    pub eq: Option<(FuncId, ClFuncId)>,
-    pub hash: Option<(FuncId, ClFuncId)>,
-    pub to_string: Option<(FuncId, ClFuncId)>,
-    pub cleanup: Option<(FuncId, ClFuncId)>,
+    pub from_json: Option<(FuncId, CraneliftFuncId)>,
+    pub to_json: Option<(FuncId, CraneliftFuncId)>,
+    pub eq: Option<(FuncId, CraneliftFuncId)>,
+    pub hash: Option<(FuncId, CraneliftFuncId)>,
+    pub to_string: Option<(FuncId, CraneliftFuncId)>,
+    pub cleanup: Option<(FuncId, CraneliftFuncId)>,
 }
 
 /// Read-only snapshot of every declared Cranelift function and data symbol so
 /// parallel rayon workers can lower MIR to CLIF without locking `ObjectModule`.
 #[derive(Debug, Clone)]
 pub(crate) struct SymbolDecls {
-    pub funcs: FxHashMap<ClFuncId, (Signature, bool)>,
+    pub funcs: FxHashMap<CraneliftFuncId, (Signature, bool)>,
     pub data_colocated: FxHashMap<DataId, bool>,
 }
 
@@ -787,7 +865,7 @@ impl SymbolDecls {
     /// Imports `cl_func_id` into `func` matching `ObjectModule::declare_func_in_func`.
     pub(crate) fn import_func_in_func(
         &self,
-        cl_func_id: ClFuncId,
+        cl_func_id: CraneliftFuncId,
         func: &mut ir::Function,
     ) -> ir::FuncRef {
         let (sig, colocated) = &self.funcs[&cl_func_id];
@@ -831,9 +909,9 @@ pub(crate) struct CompiledSymbols {
     pub runtime: RuntimeFuncs,
 
     /// Internal BAML compiled function IDs, parallel to `reach.funcs`.
-    pub internal_funcs: Vec<ClFuncId>,
+    pub internal_funcs: Vec<CraneliftFuncId>,
     /// Uniform C-ABI `TrampolineFn` per `CompiledFuncId` that needs one.
-    pub trampolines: FxHashMap<CompiledFuncId, ClFuncId>,
+    pub trampolines: FxHashMap<CompiledFuncId, CraneliftFuncId>,
 
     /// Pre-serialized `StaticProgramMetadata` plan & deterministic table indices.
     pub static_meta_plan: StaticMetadataPlan,
@@ -862,9 +940,9 @@ pub(crate) struct CompiledSymbols {
     /// Read-only relocated pointer array `__baml_enum_symbol_slots` (`length == enum_count`).
     pub enum_symbol_slots_data: Option<DataId>,
 
-    /// Inline static `SmolStringObject` `.rodata` keyed by `reach.strings` index
-    /// (for strings `<= SmolStringObject::MAX_LEN`).
-    pub smol_string_data: FxHashMap<usize, DataId>,
+    /// Inline static `SmallStringObject` `.rodata` keyed by `reach.strings` index
+    /// (for strings `<= SmallStringObject::MAX_LEN`).
+    pub small_string_data: FxHashMap<usize, DataId>,
     /// Raw `.rodata` byte blobs parallel to `reach.raw_bytes` (panic messages & `Uint8Array`).
     pub raw_bytes_data: Vec<DataId>,
 
@@ -875,7 +953,7 @@ pub(crate) struct CompiledSymbols {
     pub bep092_rust_funcs: FxHashMap<FuncId, RuntimeCallSpec>,
 
     /// Exported `baml_program_init` function.
-    pub program_init_fn: ClFuncId,
+    pub program_init_fn: CraneliftFuncId,
     /// Exported `.rodata` root symbols.
     pub export_table_data: DataId,
     pub pack_dispatch_data: DataId,
@@ -937,29 +1015,8 @@ pub(crate) fn internal_baml_sig(spec: &CompiledFuncSpec) -> Signature {
 }
 
 /// Uniform C-ABI `TrampolineFn` signature:
-/// `(mutator: *mut c_void, args: *const Value, argc: usize, out: *mut Value, type_args: *const Value, ntypeargs: usize)`.
+/// `(mutator: *mut c_void, args: *const Value, arg_count: usize, out: *mut Value, type_args: *const Value, type_arg_count: usize)`.
 pub(crate) fn trampoline_sig(c_conv: CallConv) -> Signature {
-    let mut sig = Signature::new(c_conv);
-    for _ in 0..6 {
-        sig.params.push(AbiParam::new(types::I64));
-    }
-    sig
-}
-
-/// C-ABI signature for `FromJsonFn`, `ToJsonFn`, and `ToStringFn`:
-/// `(mutator: *mut c_void, val_hdr: usize, val_pay: usize, out: *mut Value)`.
-pub(crate) fn unary_hook_sig(c_conv: CallConv) -> Signature {
-    let mut sig = Signature::new(c_conv);
-    sig.params.push(AbiParam::new(types::I64));
-    sig.params.push(AbiParam::new(types::I64));
-    sig.params.push(AbiParam::new(types::I64));
-    sig.params.push(AbiParam::new(types::I64));
-    sig
-}
-
-/// C-ABI signature for `EqFn`:
-/// `(mutator: *mut c_void, lhs_hdr: usize, lhs_pay: usize, rhs_hdr: usize, rhs_pay: usize, out: *mut Value)`.
-pub(crate) fn eq_hook_sig(c_conv: CallConv) -> Signature {
     let mut sig = Signature::new(c_conv);
     for _ in 0..6 {
         sig.params.push(AbiParam::new(types::I64));
@@ -1004,16 +1061,15 @@ impl CompiledSymbols {
         // 2. Uniform C-ABI trampolines.
         let t_sig = trampoline_sig(c_conv);
         let mut trampolines = FxHashMap::default();
-        for &cfid in &reach.trampoline_funcs {
-            let spec = &reach.funcs[cfid.as_usize()];
+        for &compiled_func_id in &reach.trampoline_funcs {
+            let spec = &reach.funcs[compiled_func_id.as_usize()];
             let sym = format!("__baml_trampoline_{}", spec.id.0);
             let cl_id = module.declare_function(&sym, Linkage::Local, &t_sig)?;
-            trampolines.insert(cfid, cl_id);
+            trampolines.insert(compiled_func_id, cl_id);
         }
 
-        // 3. Class hook adapters (FromJson, ToJson, Eq, ToString, Cleanup).
-        let u_sig = unary_hook_sig(c_conv);
-        let e_sig = eq_hook_sig(c_conv);
+        // 3. Class hook adapters (FromJson, ToJson, Eq, Hash, ToString share `TrampolineFn`;
+        //    Cleanup keeps its dedicated `CleanupFn` signature).
         let c_sig = cleanup_hook_sig(c_conv);
         let mut class_hook_funcs = FxHashMap::default();
         for &tid in &reach.types {
@@ -1025,31 +1081,31 @@ impl CompiledSymbols {
                 && reach.compiled_func_id(fid).is_some()
             {
                 let sym = format!("__baml_hook_from_json_{}", tid.raw());
-                cf.from_json = Some((fid, module.declare_function(&sym, Linkage::Local, &u_sig)?));
+                cf.from_json = Some((fid, module.declare_function(&sym, Linkage::Local, &t_sig)?));
             }
             if let Some(fid) = hooks.to_json
                 && reach.compiled_func_id(fid).is_some()
             {
                 let sym = format!("__baml_hook_to_json_{}", tid.raw());
-                cf.to_json = Some((fid, module.declare_function(&sym, Linkage::Local, &u_sig)?));
+                cf.to_json = Some((fid, module.declare_function(&sym, Linkage::Local, &t_sig)?));
             }
             if let Some(fid) = hooks.eq
                 && reach.compiled_func_id(fid).is_some()
             {
                 let sym = format!("__baml_hook_eq_{}", tid.raw());
-                cf.eq = Some((fid, module.declare_function(&sym, Linkage::Local, &e_sig)?));
+                cf.eq = Some((fid, module.declare_function(&sym, Linkage::Local, &t_sig)?));
             }
             if let Some(fid) = hooks.hash
                 && reach.compiled_func_id(fid).is_some()
             {
                 let sym = format!("__baml_hook_hash_{}", tid.raw());
-                cf.hash = Some((fid, module.declare_function(&sym, Linkage::Local, &e_sig)?));
+                cf.hash = Some((fid, module.declare_function(&sym, Linkage::Local, &t_sig)?));
             }
             if let Some(fid) = hooks.to_string
                 && reach.compiled_func_id(fid).is_some()
             {
                 let sym = format!("__baml_hook_to_string_{}", tid.raw());
-                cf.to_string = Some((fid, module.declare_function(&sym, Linkage::Local, &u_sig)?));
+                cf.to_string = Some((fid, module.declare_function(&sym, Linkage::Local, &t_sig)?));
             }
             if let Some(fid) = hooks.cleanup
                 && reach.compiled_func_id(fid).is_some()
@@ -1067,11 +1123,10 @@ impl CompiledSymbols {
             let needs_anchor = match &spec.abi {
                 Bep092CallAbi::BareScalar { params, ret } => {
                     for &k in params {
-                        sig.params.push(AbiParam::new(bep092_scalar_clif_type(k)));
+                        sig.params.push(c_abi_param(bep092_scalar_clif_type(k)));
                     }
                     if *ret != Bep092ScalarKind::Null {
-                        sig.returns
-                            .push(AbiParam::new(bep092_scalar_clif_type(*ret)));
+                        sig.returns.push(c_abi_param(bep092_scalar_clif_type(*ret)));
                     }
                     false
                 }
@@ -1167,13 +1222,13 @@ impl CompiledSymbols {
             Some(module.declare_data("__baml_enum_symbol_slots", Linkage::Local, false, false)?)
         };
 
-        // 5. Inline static SmolStringObjects (<= 29 bytes) in `.rodata`.
-        let mut smol_string_data = FxHashMap::default();
+        // 5. Inline static SmallStringObjects (<= 29 bytes) in `.rodata`.
+        let mut small_string_data = FxHashMap::default();
         for (i, text) in reach.strings.iter().enumerate() {
-            if text.len() <= SmolStringObject::MAX_LEN {
-                let sym = format!("__baml_smol_str_{i}");
+            if text.len() <= SmallStringObject::MAX_LEN {
+                let sym = format!("__baml_small_str_{i}");
                 let did = module.declare_data(&sym, Linkage::Local, false, false)?;
-                smol_string_data.insert(i, did);
+                small_string_data.insert(i, did);
             }
         }
 
@@ -1233,7 +1288,7 @@ impl CompiledSymbols {
             enum_symbol_data,
             class_symbol_slots_data,
             enum_symbol_slots_data,
-            smol_string_data,
+            small_string_data,
             raw_bytes_data,
             class_hook_funcs,
             bep092_rust_funcs,
@@ -1251,8 +1306,8 @@ impl CompiledSymbols {
     }
 
     #[inline]
-    pub(crate) fn internal_func_id(&self, cfid: CompiledFuncId) -> ClFuncId {
-        self.internal_funcs[cfid.as_usize()]
+    pub(crate) fn internal_func_id(&self, compiled_func_id: CompiledFuncId) -> CraneliftFuncId {
+        self.internal_funcs[compiled_func_id.as_usize()]
     }
 
     /// Returns every anchor stub spec (runtime helpers + BEP-092 `rust function`s)
@@ -1269,7 +1324,7 @@ impl CompiledSymbols {
         specs
     }
 
-    /// Returns the `ClFuncId::as_u32()` set of all non-safepoint functions
+    /// Returns the `CraneliftFuncId::as_u32()` set of all non-safepoint functions
     /// (both runtime helpers and bare-scalar BEP-092 functions).
     #[cfg(any(debug_assertions, test))]
     pub(crate) fn non_safepoint_func_ids(&self) -> rustc_hash::FxHashSet<u32> {
