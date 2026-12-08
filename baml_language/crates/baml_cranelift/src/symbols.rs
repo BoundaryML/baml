@@ -711,6 +711,57 @@ impl RuntimeFuncs {
             .filter(|s| s.anchor_func_id.is_some())
             .collect()
     }
+
+    /// Returns the `ClFuncId::as_u32()` set of runtime helper imports that are
+    /// guaranteed never to trigger GC or suspend/yield (excludes anchor-wrapped
+    /// helpers AND naked scheduler-yield stubs).
+    #[cfg(any(debug_assertions, test))]
+    pub(crate) fn non_safepoint_func_ids(&self) -> rustc_hash::FxHashSet<u32> {
+        let non_safepoint_specs = [
+            &self.init_static_metadata,
+            &self.string_len,
+            &self.string_byte_len,
+            &self.string_eq,
+            &self.string_cmp,
+            &self.array_len,
+            &self.array_is_primitive,
+            &self.array_raw_slice,
+            &self.is_truthy,
+            &self.is_type,
+            &self.callable_type_args,
+            &self.satisfies_bound,
+            &self.throw,
+            &self.rethrow,
+            &self.preserve_error_context,
+            &self.fmod,
+            &self.register_json_error_classes,
+            &self.register_cancelled_class,
+            &self.bigint_cmp,
+            &self.shield_enter,
+            &self.shield_exit,
+            &self.future_cancel,
+            &self.future_state,
+            &self.future_id,
+            &self.cancel_token_cancel,
+            &self.cancel_token_is_cancelled,
+            &self.semaphore_capacity,
+            &self.semaphore_active_count,
+            &self.semaphore_queued_count,
+            &self.semaphore_admitted,
+            &self.permit_release,
+            &self.sync_exit,
+        ];
+        non_safepoint_specs
+            .into_iter()
+            .map(|spec| {
+                debug_assert!(
+                    spec.anchor_func_id.is_none(),
+                    "non-safepoint helper must not have an anchor stub"
+                );
+                spec.rt_func_id.as_u32()
+            })
+            .collect()
+    }
 }
 
 /// Pre-declared C-ABI hook adapter function IDs for a reachable class.
@@ -1216,6 +1267,19 @@ impl CompiledSymbols {
             }
         }
         specs
+    }
+
+    /// Returns the `ClFuncId::as_u32()` set of all non-safepoint functions
+    /// (both runtime helpers and bare-scalar BEP-092 functions).
+    #[cfg(any(debug_assertions, test))]
+    pub(crate) fn non_safepoint_func_ids(&self) -> rustc_hash::FxHashSet<u32> {
+        let mut set = self.runtime.non_safepoint_func_ids();
+        for spec in self.bep092_rust_funcs.values() {
+            if spec.anchor_func_id.is_none() {
+                set.insert(spec.rt_func_id.as_u32());
+            }
+        }
+        set
     }
 }
 
