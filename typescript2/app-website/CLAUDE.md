@@ -37,7 +37,8 @@ npm run format:fix # Fix formatting issues with Biome
     /who-are-we, and the bar links /pricing; the footer links only the blog
   - `/(aiesyd26)` - The AI Engineer Sydney 2026 workshop's question board (`/aiesyd26/ask`, short
     link `/ask`), with its own root layout styled like the workshop guide (`public/aiesyd26.html`,
-    built in BoundaryML/agent-workshop) instead of the site's
+    built in BoundaryML/agent-workshop) instead of the site's. The workshop's slide deck is plain
+    HTML and JS in `public/aiesyd26/` (`deck.html`, served at `/aiesyd26/deck`)
   - `global-not-found.tsx` - The 404 page, which renders its own document with the same fonts,
     stylesheet, and shell
   - `/_lib/config.tsx` - Site configuration and constants

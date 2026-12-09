@@ -177,6 +177,12 @@ const nextConfig = {
         source: '/aiesyd26',
         destination: '/aiesyd26.html',
       },
+      // The workshop's slide deck: plain HTML and JS in public/aiesyd26/. Its relative paths
+      // (slides/, assets/, screenshots/) resolve against /aiesyd26/.
+      {
+        source: '/aiesyd26/deck',
+        destination: '/aiesyd26/deck.html',
+      },
       {
         source: '/relay-JkOu/static/:path*',
         destination: 'https://us-assets.i.posthog.com/static/:path*',
