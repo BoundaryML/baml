@@ -1398,22 +1398,21 @@ impl Builder<'_> {
         };
         // A generic class: its arguments must be concrete (a type parameter
         // is a generic function's, which waits for the library's type
-        // arguments) and free of unions (an instance's union decoders would
-        // need the member order at the reference site).
+        // arguments). A union among them is fine: its members' numbers are
+        // their places in the canonical order of the union itself, whatever
+        // the site. `never` is keyed as `describe` keys it, `null`.
         let mut nargs = Vec::new();
         if !c.generic_params.is_empty() {
             if args.len() != c.generic_params.len() {
                 return Err(format!("class `{name}` is generic: {GENERIC}"));
             }
             for a in args {
-                let t = self
-                    .lower(a)
-                    .map_err(|e| format!("class `{name}` type argument: {e}"))?;
-                if Self::has_union(&t) {
-                    return Err(format!(
-                        "class `{name}` is instantiated with a union type argument, not available natively yet"
-                    ));
-                }
+                let t = match a {
+                    Ty::Never => NTy::Null,
+                    a => self
+                        .lower(a)
+                        .map_err(|e| format!("class `{name}` type argument: {e}"))?,
+                };
                 nargs.push(t);
             }
         }
@@ -1447,16 +1446,6 @@ impl Builder<'_> {
         let fields = self.class_fields(name, &key, c, args);
         self.alias_stack = aliases;
         let fields = fields?;
-        // An instance's union decoders would need the member order of its
-        // substituted fields, which the library describes only over the
-        // class's parameters.
-        if !nargs.is_empty() && fields.iter().any(|(_, t)| Self::has_union(t)) {
-            let e = format!(
-                "class `{name}` instantiated here has a union in its fields, not available natively yet"
-            );
-            self.class_state.insert(key, Err(e.clone()));
-            return Err(e);
-        }
         self.class_state.insert(key, Ok(State::Done));
         self.plan.classes.push(NClass {
             name: name.clone(),
@@ -1469,17 +1458,6 @@ impl Builder<'_> {
             fields,
         });
         Ok(NTy::Class(name.clone(), nargs))
-    }
-
-    /// Whether a lowered type holds a union anywhere outside classes.
-    fn has_union(t: &NTy) -> bool {
-        match t {
-            NTy::Union(_) => true,
-            NTy::Optional(t) | NTy::List(t) => Self::has_union(t),
-            NTy::Map(k, v) => Self::has_union(k) || Self::has_union(v),
-            NTy::Tuple(items) | NTy::Class(_, items) => items.iter().any(Self::has_union),
-            _ => false,
-        }
     }
 
     /// Why the library's pack check leaves out a function whose interface
@@ -1550,7 +1528,16 @@ impl Builder<'_> {
             } else {
                 subst(&p.ty, &c.generic_params, args)
             };
-            match self.lower(&ty) {
+            // A field over a parameter bound to `never`: `E?` in
+            // `Outcome<int, never>` is, as the library reads it, an optional
+            // whose value is never present (a presence byte, always 0); a
+            // bare `never` elsewhere is keyed `null`, as `describe` keys it.
+            let lowered = if is_optional_never(&ty) {
+                Ok(NTy::Optional(Box::new(NTy::Null)))
+            } else {
+                self.lower(&never_as_null(&ty).canonicalize())
+            };
+            match lowered {
                 Ok(t) => fields.push((p.name.to_string(), t)),
                 Err(e) => {
                     let e = format!("class `{name}` field `{}`: {e}", p.name);
@@ -1599,8 +1586,32 @@ fn is_json_alias(name: &Name) -> bool {
 
 /// `ty` with the class's type parameters (`params`, by name) replaced by
 /// `args`.
+/// `never | null` (an optional of `never`), however it is nested.
+fn is_optional_never(ty: &Ty) -> bool {
+    fn members(ty: &Ty, out: &mut Vec<Ty>) {
+        match ty {
+            Ty::Union(ms) => ms.iter().for_each(|m| members(m, out)),
+            other => out.push(other.clone()),
+        }
+    }
+    let mut ms = Vec::new();
+    members(ty, &mut ms);
+    ms.iter().any(|m| matches!(m, Ty::Never))
+        && ms.iter().any(|m| matches!(m, Ty::Null))
+        && ms.iter().all(|m| matches!(m, Ty::Never | Ty::Null))
+}
+
+/// `ty` with `never` as `null` outside function types (a function's
+/// `throws never` keeps its meaning).
+fn never_as_null(ty: &Ty) -> Ty {
+    match ty {
+        Ty::Never => Ty::Null,
+        Ty::Function { .. } => ty.clone(),
+        other => other.map_children(&mut never_as_null),
+    }
+}
+
 fn subst(ty: &Ty, params: &[baml_base::Name], args: &[Ty]) -> Ty {
-    let s = |t: &Ty| subst(t, params, args);
     match ty {
         Ty::TypeVar(p) => params
             .iter()
@@ -1608,15 +1619,9 @@ fn subst(ty: &Ty, params: &[baml_base::Name], args: &[Ty]) -> Ty {
             .and_then(|i| args.get(i))
             .cloned()
             .unwrap_or_else(|| ty.clone()),
-        Ty::Class(n, a) => Ty::Class(n.clone(), a.iter().map(s).collect()),
-        Ty::List(t) => Ty::List(Box::new(s(t))),
-        Ty::Map { key, value } => Ty::Map {
-            key: Box::new(s(key)),
-            value: Box::new(s(value)),
-        },
-        Ty::Tuple(items) => Ty::Tuple(items.iter().map(s).collect()),
-        Ty::Union(ms) => Ty::Union(ms.iter().map(s).collect()),
-        other => other.clone(),
+        // Every node, the type arguments and associated types of an
+        // interface (`Iterator<Item = T>`) and function types included.
+        other => other.map_children(&mut |t| subst(t, params, args)),
     }
 }
 
