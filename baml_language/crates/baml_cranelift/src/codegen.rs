@@ -360,6 +360,8 @@ pub(crate) fn compile_program_with_isa_overrides(
     });
 
     let isa_ref = isa.as_ref();
+    #[cfg(any(debug_assertions, test))]
+    let non_safepoint_funcs = symbols.non_safepoint_func_ids();
     let mut compiled_units: Vec<CompiledUnit> = jobs
         .par_iter()
         .map_init(
@@ -368,7 +370,7 @@ pub(crate) fn compile_program_with_isa_overrides(
                 let ir_func = match &sched.job {
                     CompileJob::MirFunc(compiled_func_id) => {
                         let spec = &reach.funcs[compiled_func_id.as_usize()];
-                        lower_mir_function(
+                        let lowered = lower_mir_function(
                             program,
                             &reach,
                             &symbols,
@@ -377,7 +379,16 @@ pub(crate) fn compile_program_with_isa_overrides(
                             fb_ctx,
                             frontend_config,
                         )
-                        .map_err(CompileError::UnsupportedMir)?
+                        .map_err(CompileError::UnsupportedMir)?;
+                        #[cfg(any(debug_assertions, test))]
+                        crate::gc_verify::verify_gc_safepoints(
+                            &lowered.func,
+                            &format!("{} ({})", spec.symbol_name, spec.display_name),
+                            &non_safepoint_funcs,
+                            &lowered.known_scalar_values,
+                        )
+                        .map_err(|e| CompileError::Codegen(e.to_string()))?;
+                        lowered.func
                     }
                     CompileJob::Trampoline(compiled_func_id, tramp_id) => {
                         let spec = &reach.funcs[compiled_func_id.as_usize()];
@@ -541,6 +552,7 @@ pub(crate) fn compile_program_with_isa_overrides(
 
     Ok(NativeObject {
         object,
+        static_meta_bytes: symbols.static_meta_plan.meta_bytes,
         target: target.clone(),
         functions: function_count,
         needs_io_runtime: reach.needs_io_runtime,

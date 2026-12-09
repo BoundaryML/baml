@@ -145,7 +145,38 @@ pub unsafe extern "C" fn baml_rt_spawn_closure(
     let fut = if let Some(sched) = BexScheduler::from_worker(w) {
         // SAFETY: `sched` is alive while `worker` executes; caller is anchored.
         let sched_ptr = std::ptr::from_ref(sched);
-        unsafe { (*sched_ptr).spawn_closure_direct(w, entry_val) }
+        unsafe { (*sched_ptr).spawn_closure_direct(w, entry_val, Value::NULL) }
+    } else {
+        w.throw_panic(bex2_abi::RtPanic::UserPanic(
+            "spawn called without an active BexScheduler",
+        ));
+        Value::NULL
+    };
+    if !out.is_null() {
+        // SAFETY: Caller passed a valid `out` slot.
+        unsafe { *out = fut };
+    }
+}
+
+/// Direct C-ABI `spawn { body }` carrying the realized `Future<T, E>` `TypeObject`
+/// value so `reflect.Type.of_value(fut)` and `fut is Future<T, E>` see exact `<T, E>`.
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_spawn_closure_typed(
+    worker: *mut OSWorker,
+    entry_hdr: usize,
+    entry_pay: usize,
+    ty_hdr: usize,
+    ty_pay: usize,
+    out: *mut Value,
+) {
+    // SAFETY: Caller guarantees `worker` is valid and anchored.
+    let w = unsafe { &mut *worker };
+    let entry_val = value_from_parts(entry_hdr, entry_pay);
+    let ty_val = value_from_parts(ty_hdr, ty_pay);
+    let fut = if let Some(sched) = BexScheduler::from_worker(w) {
+        // SAFETY: `sched` is alive while `worker` executes; caller is anchored.
+        let sched_ptr = std::ptr::from_ref(sched);
+        unsafe { (*sched_ptr).spawn_closure_direct(w, entry_val, ty_val) }
     } else {
         w.throw_panic(RtPanic::UserPanic(
             "spawn called without an active BexScheduler",
@@ -641,7 +672,7 @@ pub unsafe extern "C" fn baml_rt_sync_held(
         let arr0 = value_as_raw_ptr(key).cast::<ArrayObject>();
         let (len, _) = unsafe { snapshot_array_len_and_storage(arr0) };
         let elem_ty = unsafe { (*arr0).ty };
-        let copy_val = w.alloc_array_val(len, Some(elem_ty));
+        let copy_val = w.alloc_array_val(len, elem_ty);
         let cur_src = w.get_root(r_arr);
         w.pop_roots_to(mark);
 

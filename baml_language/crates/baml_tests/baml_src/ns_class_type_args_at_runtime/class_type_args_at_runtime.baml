@@ -219,9 +219,6 @@ class HookBox<T> {
             self.log.entries.push(`eq:${reflect.Type.of<T>().to_string()}`);
             self.id == other.id && (self.value is T) && (other.value is T)
         }
-    }
-
-    implements baml.Hash {
         function hash(self, state: baml.hash.Hasher) -> void throws never {
             self.log.entries.push(`hash:${reflect.Type.of<T>().to_string()}`);
             self.id.hash(state);

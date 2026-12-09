@@ -86,10 +86,11 @@ pub(crate) struct RuntimeFuncs {
     pub bytes_to_string_lossy: RuntimeCallSpec,
     pub bytes_sort: RuntimeCallSpec,
 
-    pub array_len: RuntimeCallSpec,
     pub array_get: RuntimeCallSpec,
     pub array_set: RuntimeCallSpec,
     pub array_push: RuntimeCallSpec,
+    pub task_report: RuntimeCallSpec,
+    pub task_stack: RuntimeCallSpec,
     pub array_pop: RuntimeCallSpec,
     pub array_clear: RuntimeCallSpec,
     pub array_slice: RuntimeCallSpec,
@@ -121,6 +122,18 @@ pub(crate) struct RuntimeFuncs {
     pub deep_copy: RuntimeCallSpec,
     pub is_truthy: RuntimeCallSpec,
     pub is_type: RuntimeCallSpec,
+    pub eval_type_template: RuntimeCallSpec,
+    pub current_package: RuntimeCallSpec,
+    pub call_any_prepare: RuntimeCallSpec,
+    pub array_raw_slice: RuntimeCallSpec,
+    pub call_any_check_ret: RuntimeCallSpec,
+    pub alloc_realized_func: RuntimeCallSpec,
+    pub callable_type_args: RuntimeCallSpec,
+    pub make_virtual_func: RuntimeCallSpec,
+    pub make_virtual_bound_method: RuntimeCallSpec,
+    pub alloc_bound_method_typed: RuntimeCallSpec,
+    pub specialize_callable: RuntimeCallSpec,
+    pub satisfies_bound: RuntimeCallSpec,
     pub virtual_resolve: RuntimeCallSpec,
     pub virtual_field_get: RuntimeCallSpec,
     pub virtual_field_set: RuntimeCallSpec,
@@ -136,9 +149,9 @@ pub(crate) struct RuntimeFuncs {
     pub fmod: RuntimeCallSpec,
 
     pub json_parse: RuntimeCallSpec,
-    pub json_parse_structural: RuntimeCallSpec,
+    pub json_to: RuntimeCallSpec,
     pub json_stringify: RuntimeCallSpec,
-    pub json_stringify_structural: RuntimeCallSpec,
+    pub json_from: RuntimeCallSpec,
 
     // ── Bigint operations ────────────────────────────────────────────────
     pub bigint_from_i64: RuntimeCallSpec,
@@ -337,7 +350,7 @@ impl RuntimeFuncs {
             alloc_string: decl("baml_rt_alloc_string", &[p, p, p, p], None, true)?,
             alloc_array: decl("baml_rt_alloc_array", &[p, p, p, p], None, true)?,
             alloc_map: decl("baml_rt_alloc_map", &[p, p, p, p, p], None, true)?,
-            alloc_tuple: decl("baml_rt_alloc_tuple", &[p, p, p, p], None, true)?,
+            alloc_tuple: decl("baml_rt_alloc_tuple", &[p, p, p, p, p], None, true)?,
             alloc_closure: decl(
                 "baml_rt_alloc_closure",
                 &[p, p, p, p, p, p, p, p, p],
@@ -406,10 +419,11 @@ impl RuntimeFuncs {
             )?,
             bytes_sort: decl("baml_rt_bytes_sort", &[p, p, p], None, true)?,
 
-            array_len: decl("baml_rt_array_len", &[p, p], Some(p), false)?,
             array_get: decl("baml_rt_array_get", &[p, p, p, p, p], None, true)?,
             array_set: decl("baml_rt_array_set", &[p, p, p, p, p, p], None, true)?,
-            array_push: decl("baml_rt_array_push", &[p, p, p, p, p], None, true)?,
+            array_push: decl("baml_rt_array_push", &[p, p, p, p, p], Some(p), true)?,
+            task_report: decl("baml_rt_task_report", &[p], None, true)?,
+            task_stack: decl("baml_rt_task_stack", &[p], None, true)?,
             array_pop: decl("baml_rt_array_pop", &[p, p, p, p], None, true)?,
             array_clear: decl("baml_rt_array_clear", &[p, p, p], None, true)?,
             array_slice: decl("baml_rt_array_slice", &[p, p, p, p, p, p], None, true)?,
@@ -421,7 +435,7 @@ impl RuntimeFuncs {
             )?,
             array_reverse: decl("baml_rt_array_reverse", &[p, p, p, p], None, true)?,
             array_concat: decl("baml_rt_array_concat", &[p, p, p, p, p, p], None, true)?,
-            array_filled: decl("baml_rt_array_filled", &[p, p, p, p, p], None, true)?,
+            array_filled: decl("baml_rt_array_filled", &[p, p, p, p, p, p], None, true)?,
             array_is_primitive: decl("baml_rt_array_is_primitive", &[p, p], Some(p), false)?,
             cleanup_begin: decl("baml_rt_cleanup_begin", &[p, p], Some(p), false)?,
             array_primitive_sort: decl("baml_rt_array_primitive_sort", &[p, p, p, p], None, true)?,
@@ -496,6 +510,48 @@ impl RuntimeFuncs {
             deep_copy: decl("baml_rt_deep_copy", &[p, p, p, p], None, true)?,
             is_truthy: decl("baml_rt_is_truthy", &[p, p], Some(i8_t), false)?,
             is_type: decl("baml_rt_is_type", &[p, p, p, p], Some(i8_t), false)?,
+            eval_type_template: decl("baml_rt_eval_type_template", &[p, p, p, p, p], None, true)?,
+            current_package: decl("baml_rt_current_package", &[p, p, p], None, true)?,
+            call_any_prepare: decl(
+                "baml_rt_call_any_prepare",
+                &[p, p, p, p, p, p, p],
+                Some(p),
+                true,
+            )?,
+            array_raw_slice: decl("baml_rt_array_raw_slice", &[p, p, p], Some(p), false)?,
+            call_any_check_ret: decl("baml_rt_call_any_check_ret", &[p, p, p, p, p], None, true)?,
+            alloc_realized_func: decl("baml_rt_alloc_realized_func", &[p, p, p, p, p], None, true)?,
+            callable_type_args: decl("baml_rt_callable_type_args", &[p, p, p], Some(p), false)?,
+            make_virtual_func: decl(
+                "baml_rt_make_virtual_func",
+                &[p, p, p, p, p, p, i32_t, p, p, p],
+                None,
+                true,
+            )?,
+            make_virtual_bound_method: decl(
+                "baml_rt_make_virtual_bound_method",
+                &[p, p, p, p, p, p, i32_t, p, p, p],
+                None,
+                true,
+            )?,
+            alloc_bound_method_typed: decl(
+                "baml_rt_alloc_bound_method_typed",
+                &[p, p, p, p, p, p, i8_t, p],
+                None,
+                true,
+            )?,
+            specialize_callable: decl(
+                "baml_rt_specialize_callable",
+                &[p, p, p, p, p, p],
+                None,
+                true,
+            )?,
+            satisfies_bound: decl(
+                "baml_rt_satisfies_bound",
+                &[p, p, p, p, p],
+                Some(i8_t),
+                false,
+            )?,
             virtual_resolve: decl(
                 "baml_rt_virtual_resolve",
                 &[p, p, p, p, p, p, i32_t, p, p, p],
@@ -532,25 +588,25 @@ impl RuntimeFuncs {
 
             json_parse: decl(
                 "baml_rt_json_parse_start",
-                &[p, p, p, p, p],
+                &[p, p, p, p, p, p],
                 Some(i8_t),
                 true,
             )?,
-            json_parse_structural: decl(
-                "baml_rt_json_parse_structural_start",
-                &[p, p, p, p, p],
+            json_to: decl(
+                "baml_rt_json_to_start",
+                &[p, p, p, p, p, p, p],
                 Some(i8_t),
                 true,
             )?,
             json_stringify: decl(
                 "baml_rt_json_stringify_start",
-                &[p, p, p, p, p],
+                &[p, p, p, p, p, p, p, p],
                 Some(i8_t),
                 true,
             )?,
-            json_stringify_structural: decl(
-                "baml_rt_json_stringify_structural_start",
-                &[p, p, p, p, p],
+            json_from: decl(
+                "baml_rt_json_from_start",
+                &[p, p, p, p, p, p, p],
                 Some(i8_t),
                 true,
             )?,
@@ -569,7 +625,12 @@ impl RuntimeFuncs {
             shield_enter: decl("baml_rt_shield_enter", &[p], None, false)?,
             shield_exit: decl("baml_rt_shield_exit", &[p], None, false)?,
 
-            spawn_closure: decl("baml_rt_spawn_closure", &[p, p, p, p], None, true)?,
+            spawn_closure: decl(
+                "baml_rt_spawn_closure_typed",
+                &[p, p, p, p, p, p],
+                None,
+                true,
+            )?,
             spawn_plan_direct: decl("baml_rt_spawn_plan_direct", &[p, p, p, p, p], None, true)?,
             yield_task,
             await_slow,
@@ -657,10 +718,11 @@ impl RuntimeFuncs {
             &self.bytes_slice,
             &self.bytes_to_string_lossy,
             &self.bytes_sort,
-            &self.array_len,
             &self.array_get,
             &self.array_set,
             &self.array_push,
+            &self.task_report,
+            &self.task_stack,
             &self.array_pop,
             &self.array_clear,
             &self.array_slice,
@@ -690,6 +752,16 @@ impl RuntimeFuncs {
             &self.deep_copy,
             &self.is_truthy,
             &self.is_type,
+            &self.eval_type_template,
+            &self.current_package,
+            &self.call_any_prepare,
+            &self.array_raw_slice,
+            &self.call_any_check_ret,
+            &self.alloc_realized_func,
+            &self.make_virtual_func,
+            &self.make_virtual_bound_method,
+            &self.alloc_bound_method_typed,
+            &self.specialize_callable,
             &self.virtual_resolve,
             &self.virtual_field_get,
             &self.virtual_field_set,
@@ -700,9 +772,9 @@ impl RuntimeFuncs {
             &self.eprintln,
             &self.fmod,
             &self.json_parse,
-            &self.json_parse_structural,
+            &self.json_to,
             &self.json_stringify,
-            &self.json_stringify_structural,
+            &self.json_from,
             &self.bigint_from_i64,
             &self.bigint_from_le_bytes,
             &self.bigint_binop,
@@ -719,6 +791,53 @@ impl RuntimeFuncs {
         ];
         all.into_iter()
             .filter(|s| s.anchor_func_id.is_some())
+            .collect()
+    }
+
+    /// Returns the `CraneliftFuncId::as_u32()` set of runtime helper imports that are
+    /// guaranteed never to trigger GC or suspend/yield (excludes anchor-wrapped
+    /// helpers AND naked scheduler-yield stubs).
+    #[cfg(any(debug_assertions, test))]
+    pub(crate) fn non_safepoint_func_ids(&self) -> rustc_hash::FxHashSet<u32> {
+        let non_safepoint_specs = [
+            &self.init_static_metadata,
+            &self.string_len,
+            &self.string_byte_len,
+            &self.string_eq,
+            &self.string_cmp,
+            &self.array_is_primitive,
+            &self.array_raw_slice,
+            &self.is_truthy,
+            &self.is_type,
+            &self.callable_type_args,
+            &self.satisfies_bound,
+            &self.preserve_error_context,
+            &self.cleanup_begin,
+            &self.fmod,
+            &self.bigint_cmp,
+            &self.shield_enter,
+            &self.shield_exit,
+            &self.future_cancel,
+            &self.future_state,
+            &self.future_id,
+            &self.cancel_token_cancel,
+            &self.cancel_token_is_cancelled,
+            &self.semaphore_capacity,
+            &self.semaphore_active_count,
+            &self.semaphore_queued_count,
+            &self.semaphore_admitted,
+            &self.permit_release,
+            &self.sync_exit,
+        ];
+        non_safepoint_specs
+            .into_iter()
+            .map(|spec| {
+                debug_assert!(
+                    spec.anchor_func_id.is_none(),
+                    "non-safepoint helper must not have an anchor stub"
+                );
+                spec.rt_func_id.as_u32()
+            })
             .collect()
     }
 }
@@ -1239,6 +1358,19 @@ impl CompiledSymbols {
             }
         }
         specs
+    }
+
+    /// Returns the `CraneliftFuncId::as_u32()` set of all non-safepoint functions
+    /// (both runtime helpers and bare-scalar BEP-092 functions).
+    #[cfg(any(debug_assertions, test))]
+    pub(crate) fn non_safepoint_func_ids(&self) -> rustc_hash::FxHashSet<u32> {
+        let mut set = self.runtime.non_safepoint_func_ids();
+        for spec in self.bep092_rust_funcs.values() {
+            if spec.anchor_func_id.is_none() {
+                set.insert(spec.rt_func_id.as_u32());
+            }
+        }
+        set
     }
 }
 

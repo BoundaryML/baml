@@ -1682,11 +1682,13 @@ pub(crate) mod tests {
             function,
             captures: Box::default(),
             captured_type_args: Box::default(),
+            identity_id: bex_vm_types::IdentityId::new(),
         }));
         let closure_b = vm.tlab.alloc(Object::Closure(Closure {
             function,
             captures: Box::default(),
             captured_type_args: Box::default(),
+            identity_id: bex_vm_types::IdentityId::new(),
         }));
         let method = vm.tlab.alloc(Object::BoundMethod(BoundMethod {
             function,
@@ -13916,6 +13918,7 @@ impl BexVm {
                             function: function_ptr,
                             captures: captures.into_boxed_slice(),
                             captured_type_args: captured_type_args.tys.into_boxed_slice(),
+                            identity_id: bex_vm_types::IdentityId::new(),
                         });
                         let ptr = self.tlab.alloc(closure);
                         push_operand!(Value::object(ptr));
@@ -14090,6 +14093,7 @@ impl BexVm {
                             function: function_ptr,
                             captures: Box::new([]),
                             captured_type_args: type_args.into_boxed_slice(),
+                            identity_id: bex_vm_types::IdentityId::new(),
                         });
                         let ptr = self.tlab.alloc(closure);
                         push_operand!(Value::object(ptr));
@@ -14163,6 +14167,7 @@ impl BexVm {
                                     function: function_ptr,
                                     captures: captures.into_boxed_slice(),
                                     captured_type_args: captured_type_args.into_boxed_slice(),
+                                    identity_id: bex_vm_types::IdentityId::new(),
                                 });
                                 let ptr = self.tlab.alloc(closure);
                                 push_operand!(Value::object(ptr));

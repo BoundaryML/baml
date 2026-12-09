@@ -70,6 +70,7 @@ fn build_test_class_in_arena(
         (&raw mut (*prefix).name).write(SharedStr::from(name));
         (&raw mut (*prefix).package).write(None);
         (&raw mut (*prefix).namespace_path).write(None);
+        (&raw mut (*prefix).docstring).write(None);
         (&raw mut (*prefix).methods).write(ArenaMap::empty());
         (&raw mut (*prefix).cleanup).write(cleanup);
         (&raw mut (*prefix).attrs).write(ClassAttributes {
@@ -140,6 +141,7 @@ fn build_test_function_in_arena(
         ArenaMap::empty(),
         ArenaMap::empty(),
         ArenaMap::empty(),
+        ArenaMap::empty(),
         None,
         None,
     ));
@@ -158,7 +160,9 @@ fn build_test_function_in_arena(
         None,
         type_params,
         ArenaList::empty(),
+        None,
         capture_count,
+        0,
     ));
 
     let arena = builder.finish();
@@ -906,7 +910,12 @@ fn all_heap_layouts_survive_cheney_copy_and_tombstone_forwarding() {
     let cell = mutator.alloc_cell(val_obj(cell_inner));
     let r_cell = mutator.push_root(val_obj(cell));
 
-    let tup = mutator.alloc_tuple(&[Value::int(7), mutator.get_root(r_cell)]);
+    let int_ty = mutator.heap().sentinels().int_type;
+    let unknown_ty = mutator.heap().sentinels().unknown_type;
+    let tup = mutator.alloc_tuple(&[
+        (int_ty, Value::int(7)),
+        (unknown_ty, mutator.get_root(r_cell)),
+    ]);
     let r_tup = mutator.push_root(val_obj(tup));
 
     let dyn_ty = mutator.alloc_type(None, RealizedTy::Float);
@@ -1016,8 +1025,9 @@ fn all_heap_layouts_survive_cheney_copy_and_tombstone_forwarding() {
             .cast::<TupleObject>()
             .as_ref();
         assert_eq!(*tup_after.len(), 2);
-        assert_eq!(tup_after.data()[0].ty, unknown_ty);
+        assert_eq!(tup_after.data()[0].ty, int_ty);
         assert_eq!(tup_after.data()[0].value.as_int(), Some(7));
+        assert_eq!(tup_after.data()[1].ty, unknown_ty);
         let cell_from_tup = tup_after.data()[1].value;
 
         let bm_after = mutator
@@ -1302,6 +1312,7 @@ fn package_arena_global_consts_are_gc_roots_and_owned_arena_releases_on_heap_dro
             ArenaMap::empty(),
             ArenaMap::empty(),
             global_consts,
+            ArenaMap::empty(),
             None,
             None,
         ));
@@ -2311,7 +2322,7 @@ fn intern_type_deduplicates_and_survives_minor_and_major_gc_immortally() {
 
     // Even completely unrooted across Minor + Major GCs, interned TypeObjects stay
     // immortal, never move, and never register in `droppables`.
-    let tup = mutator.alloc_tuple_typed(&[(list_int_a, Value::int(42))]);
+    let tup = mutator.alloc_tuple(&[(list_int_a, Value::int(42))]);
     let r_tup = mutator.push_root(val_obj(tup));
 
     let r1 = mutator.collect_minor(0);

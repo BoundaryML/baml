@@ -12,6 +12,9 @@ class SisScore {
         function eq(self, other: Self) -> bool throws never {
             self.points == other.points
         }
+        function hash(self, state: baml.hash.Hasher) -> void throws never {
+            self.points.hash(state)
+        }
     }
 
     implements baml.ops.Compare {

@@ -262,7 +262,8 @@ unsafe fn extract_deferred_drop(obj: ThinPtr<Object>) -> Option<DeferredDrop> {
         | ObjectLayout::Enum
         | ObjectLayout::Interface
         | ObjectLayout::ImplRule
-        | ObjectLayout::Package => {
+        | ObjectLayout::Package
+        | ObjectLayout::TypeAlias => {
             unreachable!(
                 "arena-only layout {layout:?} must never be registered as a GC-managed droppable"
             )
@@ -720,6 +721,7 @@ unsafe fn scan_object_slots(
             let future = addr as *mut FutureObject;
             on_slot(SlotRef::Value((*future).value.as_ptr()));
             on_slot(SlotRef::Word((&raw mut (*future).trace).cast::<usize>()));
+            on_slot(SlotRef::Word((&raw mut (*future).ty).cast::<usize>()));
         },
         ObjectLayout::Closure => unsafe {
             let prefix = prefix_mut!(addr as *mut u8, ClosureObject);
@@ -804,7 +806,8 @@ unsafe fn scan_object_slots(
         | ObjectLayout::Interface
         | ObjectLayout::ImplRule
         | ObjectLayout::ImplRuleTable
-        | ObjectLayout::Package => {}
+        | ObjectLayout::Package
+        | ObjectLayout::TypeAlias => {}
         ObjectLayout::Tombstone => {
             let hdr = unsafe { &*(addr as *const ObjectHeader) };
             panic!(

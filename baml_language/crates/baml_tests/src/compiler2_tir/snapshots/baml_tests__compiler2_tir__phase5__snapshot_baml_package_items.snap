@@ -1,6 +1,5 @@
 ---
 source: crates/baml_tests/src/compiler2_tir/phase5.rs
-assertion_line: 348
 expression: output
 ---
 namespace baml:
@@ -13,7 +12,6 @@ namespace baml:
   type FloatStats
   type FromJson
   type FromLlmOutput
-  type Hash
   class Int { methods: [abs, isqrt, pow, ilog, leading_zeros, leading_ones, trailing_zeros, trailing_ones, count_zeros, count_ones, parse, random, max_value, min_value] }
   class Map<K, V> { methods: [length, has, keys, values, _entries, entries, _entry_at, from_entries, set, get, index, delete, get_or_insert, clear] }
   class Null { methods: [] }

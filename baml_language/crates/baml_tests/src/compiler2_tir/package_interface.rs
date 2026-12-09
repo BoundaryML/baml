@@ -1157,6 +1157,9 @@ implement baml.ops.Equals for Widget {
     function eq(self, other: Self) -> bool throws never {
         self.x == other.x
     }
+    function hash(self, state: baml.hash.Hasher) -> void throws never {
+        self.x.hash(state)
+    }
 }
 
 implement baml.ops.Compare for Widget {

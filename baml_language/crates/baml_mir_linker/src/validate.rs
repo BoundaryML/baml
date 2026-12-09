@@ -494,7 +494,9 @@ impl Validator<'_> {
                     self.check_runtime_interface(req, ctx)?;
                 }
                 for (_, assoc_bound) in &i.assoc {
-                    self.check_runtime_interface(assoc_bound, ctx)?;
+                    if let Some(assoc_bound) = assoc_bound {
+                        self.check_runtime_interface(assoc_bound, ctx)?;
+                    }
                 }
                 for field in &i.fields {
                     self.check_runtime_ty(&field.ty, ctx)?;
@@ -512,8 +514,10 @@ impl Validator<'_> {
                         self.check_func(default_id, ctx)?;
                     }
                 }
-                if let Some((_, default_id)) = i.structural_default {
-                    self.check_func(default_id, ctx)?;
+                if let Some((_, methods)) = &i.structural_default {
+                    for (_, default_id) in methods {
+                        self.check_func(*default_id, ctx)?;
+                    }
                 }
             }
             LocalTypeDecl::RecursiveTypeAlias { definition } => {

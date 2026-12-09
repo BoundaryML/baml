@@ -32,7 +32,7 @@ use bex2_heap_types::{
 use bex2_scheduler::Scheduler;
 
 use crate::{
-    json::parse_enum_variant_str,
+    json::{JsonReadOpts, parse_enum_variant_str},
     ops::{format_value_to_string, raw_str, read_str, snapshot_array_len_and_storage},
     resumable::{
         baml_rt_driver_resume, baml_rt_json_stringify_start, baml_rt_value_to_string_start,
@@ -205,7 +205,7 @@ unsafe fn cli_parse_json_str(
 ) -> Result<Value, String> {
     let val = unsafe {
         run_driver_in_cli(scheduler, worker, |w, step| {
-            start_json_parse_from_str(w, raw, ty, false, step)
+            start_json_parse_from_str(w, raw, ty, JsonReadOpts::default(), step)
         })
     };
     if let Some((exc, _)) = worker.take_exception() {
@@ -226,7 +226,7 @@ unsafe fn cli_parse_json_node(
 ) -> Result<Value, String> {
     let val = unsafe {
         run_driver_in_cli(scheduler, worker, |w, step| {
-            start_json_parse_from_node(w, node.clone(), ty, false, step)
+            start_json_parse_from_node(w, node.clone(), ty, JsonReadOpts::default(), step)
         })
     };
     if let Some((exc, _)) = worker.take_exception() {
@@ -677,8 +677,8 @@ unsafe fn parse_cli_scalar_or_json_ty(
             unsafe { cli_parse_json_str(scheduler, worker, raw, outer_ty_obj) }
         }
         RealizedTy::Enum(head) => {
-            let en = unsafe { head.declaration.cast::<EnumObject>() };
-            if let Ok(v) = unsafe { parse_enum_variant_str(en, raw) } {
+            let en = unsafe { head.declaration().cast::<EnumObject>() };
+            if let Ok(v) = unsafe { parse_enum_variant_str(en, raw, false) } {
                 return Ok(v);
             }
             unsafe { cli_parse_json_str(scheduler, worker, raw, outer_ty_obj) }
@@ -752,10 +752,12 @@ unsafe fn write_return_value(
             .ok_or_else(|| "failed to format scalar".to_string())?;
         writeln!(stdout, "{text}").map_err(|e| e.to_string())
     } else {
+        let _ = return_ty;
         let res = unsafe {
             run_driver_in_cli(scheduler, worker, |w, step| {
                 let (vh, vp) = value_to_parts(val);
-                baml_rt_json_stringify_start(w, vh, vp, return_ty, step)
+                let (ih, ip) = value_to_parts(Value::int(0));
+                baml_rt_json_stringify_start(w, vh, vp, 0, ih, ip, 0, step)
             })
         };
         if let Some((exc, _)) = worker.take_exception() {
@@ -960,22 +962,31 @@ mod crash_signal_handler {
         }
     }
 
+    #[inline]
+    fn push_bytes(buf: &mut [u8], pos: &mut usize, bytes: &[u8]) {
+        let n = bytes.len().min(buf.len() - *pos);
+        buf[*pos..*pos + n].copy_from_slice(&bytes[..n]);
+        *pos += n;
+    }
+
+    #[inline]
+    fn push_hex(buf: &mut [u8], pos: &mut usize, val: usize) {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        for shift in (0..mem::size_of::<usize>() * 2).rev() {
+            push_bytes(buf, pos, &[HEX[(val >> (shift * 4)) & 0xF]]);
+        }
+    }
+
     unsafe extern "C" fn handle_crash_signal(
         sig: libc::c_int,
         info: *mut libc::siginfo_t,
-        _ucontext: *mut c_void,
+        ucontext: *mut c_void,
     ) {
-        const HEX: &[u8; 16] = b"0123456789abcdef";
         let fault_addr = unsafe { siginfo_fault_addr(info) };
-        let mut buf = [0u8; 96];
+        let mut buf = [0u8; 192];
         let mut pos = 0usize;
-        let mut push = |bytes: &[u8]| {
-            let n = bytes.len().min(buf.len() - pos);
-            buf[pos..pos + n].copy_from_slice(&bytes[..n]);
-            pos += n;
-        };
 
-        push(b"baml fatal signal ");
+        push_bytes(&mut buf, &mut pos, b"baml fatal signal ");
         #[allow(clippy::cast_sign_loss)]
         let mut s = sig.max(0) as u32;
         let mut dec = [0u8; 10];
@@ -993,17 +1004,40 @@ mod crash_signal_handler {
         }
         while d > 0 {
             d -= 1;
-            push(&[dec[d]]);
+            push_bytes(&mut buf, &mut pos, &[dec[d]]);
         }
-        push(match sig {
-            libc::SIGSEGV => b" (SIGSEGV) fault_addr=0x",
-            libc::SIGBUS => b" (SIGBUS) fault_addr=0x",
-            _ => b" fault_addr=0x",
-        });
-        for shift in (0..mem::size_of::<usize>() * 2).rev() {
-            push(&[HEX[(fault_addr >> (shift * 4)) & 0xF]]);
+        push_bytes(
+            &mut buf,
+            &mut pos,
+            match sig {
+                libc::SIGSEGV => b" (SIGSEGV) fault_addr=0x",
+                libc::SIGBUS => b" (SIGBUS) fault_addr=0x",
+                _ => b" fault_addr=0x",
+            },
+        );
+        push_hex(&mut buf, &mut pos, fault_addr);
+
+        #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+        if !ucontext.is_null() {
+            let uc = unsafe { &*ucontext.cast::<libc::ucontext_t>() };
+            let gregs = &uc.uc_mcontext.gregs;
+            #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
+            let (rip, rsp, rbp) = (
+                gregs[libc::REG_RIP as usize] as usize,
+                gregs[libc::REG_RSP as usize] as usize,
+                gregs[libc::REG_RBP as usize] as usize,
+            );
+            push_bytes(&mut buf, &mut pos, b" rip=0x");
+            push_hex(&mut buf, &mut pos, rip);
+            push_bytes(&mut buf, &mut pos, b" rsp=0x");
+            push_hex(&mut buf, &mut pos, rsp);
+            push_bytes(&mut buf, &mut pos, b" rbp=0x");
+            push_hex(&mut buf, &mut pos, rbp);
         }
-        push(b"\n");
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")))]
+        let _ = ucontext;
+
+        push_bytes(&mut buf, &mut pos, b"\n");
 
         unsafe {
             let _ = libc::write(2, buf.as_ptr().cast(), pos);

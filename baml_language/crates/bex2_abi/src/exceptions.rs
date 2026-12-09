@@ -6,7 +6,8 @@
 //! which guarantees a typed `InstanceObject` (with `IS_PANIC` set automatically
 //! via `ClassKind::PANIC`) and a non-null `baml.errors.Context`.
 
-use bex2_heap_types::{ObjectLayout, Value};
+use baml_type::RealizedTy;
+use bex2_heap_types::{Object, ObjectLayout, TypeHead, Value};
 
 use crate::{
     abi::{instance_slots_ptr, value_as_raw_ptr, value_layout},
@@ -252,7 +253,17 @@ impl OSWorker {
         let mark = self.root_mark();
         let r_err = self.push_root(error);
         let r_cause = self.push_root(cause);
-        let frames = self.alloc_array_val(0, None);
+        let frame_ty = if let Some(cls) = self
+            .ext
+            .runtime
+            .well_known_class(WellKnownClass::StackFrame)
+        {
+            let head = unsafe { TypeHead::new(*cls.as_ref().type_tag(), cls.cast::<Object>()) };
+            self.alloc_type(None, RealizedTy::Class(head, Box::new([])))
+        } else {
+            self.sentinels().unknown_type
+        };
+        let frames = self.alloc_array_val(0, frame_ty);
         let st = self.alloc_well_known_with_fields(WellKnownClass::StackTrace, &[frames]);
         let live_err = self.get_root(r_err);
         let live_cause = self.get_root(r_cause);

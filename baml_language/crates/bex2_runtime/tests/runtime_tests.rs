@@ -20,16 +20,16 @@ use std::{
 
 use baml_type::RealizedTy;
 use bex2_abi::{
-    CLASS_HOOK_CLEANUP, CLASS_HOOK_EQ, CLASS_HOOK_FROM_JSON, CLASS_HOOK_HASH, CLASS_HOOK_TO_JSON,
-    CLASS_HOOK_TO_STRING, EXPORT_TABLE_VERSION, ExportTable, ExportedFunc, ExportedParam,
-    HOOK_STEP_DONE, HOOK_STEP_TAIL_CALL, HookStepOut, OSWorker, PACK_MODE_SINGLE,
+    BigintOp, CLASS_HOOK_CLEANUP, CLASS_HOOK_EQ, CLASS_HOOK_FROM_JSON, CLASS_HOOK_HASH,
+    CLASS_HOOK_TO_JSON, CLASS_HOOK_TO_STRING, EXPORT_TABLE_VERSION, ExportTable, ExportedFunc,
+    ExportedParam, HOOK_STEP_DONE, HOOK_STEP_TAIL_CALL, HookStepOut, OSWorker, PACK_MODE_SINGLE,
     PACK_MODE_SUBCOMMANDS, PackDispatch, PackTarget, RtPanic, Runtime, StaticClassDesc,
     StaticEnumDesc, StaticEnumVariantDesc, StaticFieldDesc, StaticFuncDesc, StaticImplRuleDesc,
     StaticInterfaceDesc, StaticLangPackage, StaticPackageDesc, StaticPackageKind,
     StaticProgramMetadata, StaticRuntimeTables, StaticTypeDesc, StaticWellKnown, TAG_OBJ_GENERIC,
     TAG_OBJ_STRING, TrampolineFn, WellKnownClass, array_storage_data_ptr, closure_captures_ptr,
-    enum_variant_to_value, instance_slots_ptr, rust_instance_to_value, value_as_raw_ptr,
-    value_from_parts, value_layout, value_raw_payload, value_to_parts,
+    enum_variant_to_value, instance_slots_ptr, rust_instance_to_value, tuple_data_ptr,
+    value_as_raw_ptr, value_from_parts, value_layout, value_raw_payload, value_to_parts,
 };
 use bex2_heap::{EXTERNAL_BYTES_GC_THRESHOLD, STACK_MAP_VALUE, StackMaps, object_byte_size};
 use bex2_heap_types::{
@@ -55,17 +55,19 @@ use bex2_runtime::{
         baml_native_rt_throw_panic, baml_rt_init_static_metadata,
     },
     ops::{
-        MAX_RECURSION_DEPTH, alloc_num_bigint, array_concat, array_get, array_join, array_len,
-        array_pop, array_push, array_reverse, array_set, array_slice, baml_rt_bigint_binop,
-        baml_rt_bigint_neg, baml_rt_bytes_to_string_lossy, baml_rt_bytes_zeroes,
-        baml_rt_string_from_utf8, bigint_to_num, format_value_to_string, hash_value, is_type,
-        map_get, map_get_or_null, map_has, map_keys, map_len, map_remove, map_set, map_values,
-        read_str, resolve_virtual_trampoline, string_concat, string_eq, string_len, string_slice,
-        value_eq, virtual_field_get, virtual_field_set,
+        MAX_RECURSION_DEPTH, alloc_num_bigint, array_concat, array_filled, array_get, array_join,
+        array_len, array_pop, array_push, array_reverse, array_set, array_slice,
+        baml_rt_bigint_binop, baml_rt_bigint_cmp, baml_rt_bigint_neg,
+        baml_rt_bytes_to_string_lossy, baml_rt_bytes_zeroes, baml_rt_string_from_utf8,
+        bigint_to_num, deep_copy, format_float, format_value_to_string, hash_value, is_type,
+        map_entry_at, map_get, map_get_or_null, map_has, map_keys, map_len, map_remove, map_set,
+        map_values, read_str, resolve_virtual_trampoline, string_concat, string_eq, string_len,
+        string_slice, value_eq, virtual_field_get, virtual_field_set,
     },
     resumable::{
-        baml_rt_driver_resume, baml_rt_error_context_to_string_start, baml_rt_json_parse_start,
-        baml_rt_json_stringify_start, baml_rt_map_set_start, baml_rt_value_to_string_start,
+        baml_rt_driver_resume, baml_rt_error_context_to_string_start, baml_rt_json_from_start,
+        baml_rt_json_parse_start, baml_rt_json_stringify_start, baml_rt_json_to_start,
+        baml_rt_map_set_start, baml_rt_value_to_string_start,
     },
 };
 
@@ -227,6 +229,7 @@ fn meta() -> &'static TestMeta {
         ];
 
         let program = StaticProgramMetadata {
+            root_package_idx: 0,
             packages: vec![
                 StaticPackageDesc {
                     kind: StaticPackageKind::Ordinary,
@@ -244,91 +247,64 @@ fn meta() -> &'static TestMeta {
                 StaticClassDesc {
                     pkg_idx: 0,
                     name: "Node".to_owned(),
-                    namespace_path: None,
                     type_tag: 100,
-                    type_args: 0,
-                    is_rust: false,
-                    is_panic: false,
                     fields: vec![
                         StaticFieldDesc {
                             name: "val".to_owned(),
-                            alias: None,
-                            json_rename: None,
-                            skip: false,
-                            json_omit_null: false,
                             ty_idx: TY_INT,
+                            ..Default::default()
                         },
                         StaticFieldDesc {
                             name: "next".to_owned(),
-                            alias: None,
-                            json_rename: None,
-                            skip: false,
                             json_omit_null: true,
                             ty_idx: TY_UNKNOWN,
+                            ..Default::default()
                         },
                         StaticFieldDesc {
                             name: "label".to_owned(),
-                            alias: None,
                             json_rename: Some("node_label".to_owned()),
-                            skip: false,
                             json_omit_null: true,
                             ty_idx: TY_OPT_STRING,
+                            ..Default::default()
                         },
                     ],
-                    methods: vec![],
-                    cleanup: None,
+                    ..Default::default()
                 },
                 // 1: test.Resource (with cleanup hook)
                 StaticClassDesc {
                     pkg_idx: 0,
                     name: "Resource".to_owned(),
-                    namespace_path: None,
                     type_tag: 101,
-                    type_args: 0,
-                    is_rust: false,
-                    is_panic: false,
-                    fields: vec![],
                     methods: vec![(CLASS_HOOK_CLEANUP.to_owned(), FN_CLEANUP)],
                     cleanup: Some(0),
+                    ..Default::default()
                 },
                 // 2: test.Custom { tag: string } with from_json + to_json hooks
                 StaticClassDesc {
                     pkg_idx: 0,
                     name: "Custom".to_owned(),
-                    namespace_path: None,
                     type_tag: 102,
-                    type_args: 0,
-                    is_rust: false,
-                    is_panic: false,
                     fields: vec![StaticFieldDesc {
                         name: "tag".to_owned(),
-                        alias: None,
-                        json_rename: None,
-                        skip: false,
-                        json_omit_null: false,
                         ty_idx: TY_STRING,
+                        ..Default::default()
                     }],
                     methods: vec![
                         (CLASS_HOOK_FROM_JSON.to_owned(), FN_CUSTOM_FROM_JSON),
                         (CLASS_HOOK_TO_JSON.to_owned(), FN_CUSTOM_TO_JSON),
                     ],
-                    cleanup: None,
+                    ..Default::default()
                 },
                 // 3: test.BadErr with throwing from_json + throwing to_string
                 StaticClassDesc {
                     pkg_idx: 0,
                     name: "BadErr".to_owned(),
-                    namespace_path: None,
                     type_tag: 103,
-                    type_args: 0,
-                    is_rust: false,
-                    is_panic: false,
-                    fields: vec![],
                     methods: vec![
                         (CLASS_HOOK_FROM_JSON.to_owned(), FN_THROWING_FROM_JSON),
                         (CLASS_HOOK_TO_STRING.to_owned(), FN_THROWING_TO_STRING),
                     ],
-                    cleanup: None,
+                    ..Default::default()
                 },
                 // 4: baml.json.ParseError { message: string }
                 StaticClassDesc {
@@ -336,19 +312,12 @@ fn meta() -> &'static TestMeta {
                     name: "ParseError".to_owned(),
                     namespace_path: Some("json".to_owned()),
                     type_tag: 104,
-                    type_args: 0,
-                    is_rust: false,
-                    is_panic: false,
                     fields: vec![StaticFieldDesc {
                         name: "message".to_owned(),
-                        alias: None,
-                        json_rename: None,
-                        skip: false,
-                        json_omit_null: false,
                         ty_idx: TY_STRING,
+                        ..Default::default()
                     }],
-                    methods: vec![],
-                    cleanup: None,
+                    ..Default::default()
                 },
                 // 5: baml.json.DecodeError { message: string, path: string }
                 StaticClassDesc {
@@ -356,29 +325,19 @@ fn meta() -> &'static TestMeta {
                     name: "DecodeError".to_owned(),
                     namespace_path: Some("json".to_owned()),
                     type_tag: 105,
-                    type_args: 0,
-                    is_rust: false,
-                    is_panic: false,
                     fields: vec![
                         StaticFieldDesc {
                             name: "message".to_owned(),
-                            alias: None,
-                            json_rename: None,
-                            skip: false,
-                            json_omit_null: false,
                             ty_idx: TY_STRING,
+                            ..Default::default()
                         },
                         StaticFieldDesc {
                             name: "path".to_owned(),
-                            alias: None,
-                            json_rename: None,
-                            skip: false,
-                            json_omit_null: false,
                             ty_idx: TY_STRING,
+                            ..Default::default()
                         },
                     ],
-                    methods: vec![],
-                    cleanup: None,
+                    ..Default::default()
                 },
                 // 6: baml.json.SerializationError { message: string, path: string, reason: string }
                 StaticClassDesc {
@@ -386,111 +345,81 @@ fn meta() -> &'static TestMeta {
                     name: "SerializationError".to_owned(),
                     namespace_path: Some("json".to_owned()),
                     type_tag: 106,
-                    type_args: 0,
-                    is_rust: false,
-                    is_panic: false,
                     fields: vec![
                         StaticFieldDesc {
                             name: "message".to_owned(),
-                            alias: None,
-                            json_rename: None,
-                            skip: false,
-                            json_omit_null: false,
                             ty_idx: TY_STRING,
+                            ..Default::default()
                         },
                         StaticFieldDesc {
                             name: "path".to_owned(),
-                            alias: None,
-                            json_rename: None,
-                            skip: false,
-                            json_omit_null: false,
                             ty_idx: TY_STRING,
+                            ..Default::default()
                         },
                         StaticFieldDesc {
                             name: "reason".to_owned(),
-                            alias: None,
-                            json_rename: None,
-                            skip: false,
-                            json_omit_null: false,
                             ty_idx: TY_STRING,
+                            ..Default::default()
                         },
                     ],
-                    methods: vec![],
-                    cleanup: None,
+                    ..Default::default()
                 },
                 // 7: test.RustBox (rust class)
                 StaticClassDesc {
                     pkg_idx: 0,
                     name: "RustBox".to_owned(),
-                    namespace_path: None,
                     type_tag: 107,
-                    type_args: 0,
                     is_rust: true,
-                    is_panic: false,
-                    fields: vec![],
-                    methods: vec![],
-                    cleanup: None,
+                    ..Default::default()
                 },
                 // 8: test.Timing { label: string, millis: bigint }
                 StaticClassDesc {
                     pkg_idx: 0,
                     name: "Timing".to_owned(),
-                    namespace_path: None,
                     type_tag: 108,
-                    type_args: 0,
-                    is_rust: false,
-                    is_panic: false,
                     fields: vec![
                         StaticFieldDesc {
                             name: "label".to_owned(),
-                            alias: None,
-                            json_rename: None,
-                            skip: false,
-                            json_omit_null: false,
                             ty_idx: TY_STRING,
+                            ..Default::default()
                         },
                         StaticFieldDesc {
                             name: "millis".to_owned(),
-                            alias: None,
-                            json_rename: None,
-                            skip: false,
-                            json_omit_null: false,
                             ty_idx: TY_BIGINT,
+                            ..Default::default()
                         },
                     ],
-                    methods: vec![],
-                    cleanup: None,
+                    ..Default::default()
                 },
             ],
             enums: vec![StaticEnumDesc {
                 pkg_idx: 0,
                 name: "Color".to_owned(),
-                namespace_path: None,
                 type_tag: 200,
                 variants: vec![StaticEnumVariantDesc {
                     index: 0,
                     name: "Red".to_owned(),
-                    alias: None,
                     json_rename: Some("red".to_owned()),
-                    skip: false,
+                    ..Default::default()
                 }],
+                ..Default::default()
             }],
             interfaces: vec![StaticInterfaceDesc {
                 pkg_idx: 0,
                 name: "Scorable".to_owned(),
-                namespace_path: None,
                 type_tag: 300,
-                type_args: 0,
                 method_names: vec!["describe".to_owned()],
                 default_fn_indices: vec![None],
                 impl_rules: vec![StaticImplRuleDesc {
                     owner_pkg_idx: 0,
                     for_ty_idx: TY_NODE,
-                    interface_args_ty_indices: vec![],
                     method_fn_indices: vec![Some(FN_NODE_DESCRIBE)],
                     field_links: vec![0],
+                    ..Default::default()
                 }],
+                ..Default::default()
             }],
+            type_aliases: vec![],
             types: vec![
                 StaticTypeDesc::Null,                                 // 0
                 StaticTypeDesc::Bool,                                 // 1
@@ -508,7 +437,7 @@ fn meta() -> &'static TestMeta {
                 StaticTypeDesc::Map(TY_ENUM, TY_INT),                 // 13
                 StaticTypeDesc::Class(CLS_THROWING_ERR, vec![]),      // 14
                 StaticTypeDesc::Union(vec![TY_THROWING_ERR, TY_INT]), // 15
-                StaticTypeDesc::Interface(0, vec![]),                 // 16
+                StaticTypeDesc::Interface(0, vec![], vec![]),         // 16
                 StaticTypeDesc::LiteralString("fast".to_owned()),     // 17
                 StaticTypeDesc::BigInt,                               // 18
                 StaticTypeDesc::Class(CLS_TIMING, vec![]),            // 19
@@ -517,52 +446,41 @@ fn meta() -> &'static TestMeta {
                 StaticFuncDesc {
                     pkg_idx: 0,
                     name: "resource_cleanup".to_owned(),
-                    namespace: None,
                     entry_fn_ptr_idx: FN_CLEANUP,
-                    type_arg_count: 0,
-                    capture_count: 0,
+                    ..Default::default()
                 },
                 StaticFuncDesc {
                     pkg_idx: 0,
                     name: "custom_from_json".to_owned(),
-                    namespace: None,
                     entry_fn_ptr_idx: FN_CUSTOM_FROM_JSON,
-                    type_arg_count: 0,
-                    capture_count: 0,
+                    ..Default::default()
                 },
                 StaticFuncDesc {
                     pkg_idx: 0,
                     name: "custom_to_json".to_owned(),
-                    namespace: None,
                     entry_fn_ptr_idx: FN_CUSTOM_TO_JSON,
-                    type_arg_count: 0,
-                    capture_count: 0,
+                    ..Default::default()
                 },
                 StaticFuncDesc {
                     pkg_idx: 0,
                     name: "throwing_from_json".to_owned(),
-                    namespace: None,
                     entry_fn_ptr_idx: FN_THROWING_FROM_JSON,
-                    type_arg_count: 0,
-                    capture_count: 0,
+                    ..Default::default()
                 },
                 StaticFuncDesc {
                     pkg_idx: 0,
                     name: "throwing_to_string".to_owned(),
-                    namespace: None,
                     entry_fn_ptr_idx: FN_THROWING_TO_STRING,
-                    type_arg_count: 0,
-                    capture_count: 0,
+                    ..Default::default()
                 },
                 StaticFuncDesc {
                     pkg_idx: 0,
                     name: "node_describe".to_owned(),
-                    namespace: None,
                     entry_fn_ptr_idx: FN_NODE_DESCRIBE,
-                    type_arg_count: 0,
-                    capture_count: 0,
+                    ..Default::default()
                 },
             ],
+            globals: vec![],
             strings: vec!["hello-static-rodata-string-longer-than-29-bytes".to_owned()],
             well_known: StaticWellKnown::default(),
         };
@@ -677,8 +595,9 @@ fn meta() -> &'static TestMeta {
     })
 }
 
-fn thin_type(ty: *const TypeObject) -> Option<ThinPtr<TypeObject>> {
-    NonNull::new(ty.cast_mut().cast()).map(|nn| unsafe { ThinPtr::from_addr(nn) })
+fn thin_type(ty: *const TypeObject) -> ThinPtr<TypeObject> {
+    let nn = NonNull::new(ty.cast_mut().cast()).expect("non-null test TypeObject");
+    unsafe { ThinPtr::from_addr(nn) }
 }
 
 unsafe fn alloc_test_rust_inst(
@@ -1046,12 +965,23 @@ fn p0_7_and_p0_8_static_string_hash_and_unhashable_key_rejected() {
         unsafe { hash_value(&mut w, km2).expect("map is hashable") }
     );
 
-    // RustInstance (without custom Hash) remains unhashable and is rejected as a map key.
+    // RustInstance (without custom Equals.hash) gets a GC-stable lazy identity hash and works as a map key.
     let rust_inst =
         unsafe { alloc_test_rust_inst(&mut w, Some(m.rust_box_class), ptr::null_mut(), None) };
     let r_rust = w.push_root(rust_inst);
+    let rust_inst2 =
+        unsafe { alloc_test_rust_inst(&mut w, Some(m.rust_box_class), ptr::null_mut(), None) };
+    let r_rust2 = w.push_root(rust_inst2);
     let rust_val = w.get_root(r_rust);
-    assert!(unsafe { hash_value(&mut w, rust_val) }.is_err());
+    let rust_val2 = w.get_root(r_rust2);
+    let h_rust = unsafe { hash_value(&mut w, rust_val) }.expect("RustInstance is hashable");
+    let h_rust_again =
+        unsafe { hash_value(&mut w, rust_val) }.expect("RustInstance hash is stable");
+    let h_rust2 =
+        unsafe { hash_value(&mut w, rust_val2) }.expect("second RustInstance is hashable");
+    assert_eq!(h_rust, h_rust_again);
+    assert_ne!(h_rust, 0);
+    assert_ne!(h_rust, h_rust2);
 
     let map = w.alloc_map_val(0, thin_type(m.ty_unknown), thin_type(m.ty_int));
     let r_map = w.push_root(map);
@@ -1067,8 +997,17 @@ fn p0_7_and_p0_8_static_string_hash_and_unhashable_key_rejected() {
     );
     let cur_map = w.get_root(r_map);
     let cur_rust = w.get_root(r_rust);
-    unsafe { map_set(&mut w, cur_map, cur_rust, Value::int(1)) };
-    assert!(w.take_exception().is_some());
+    unsafe { map_set(&mut w, cur_map, cur_rust, Value::int(77)) };
+    assert!(w.take_exception().is_none());
+    let cur_map = w.get_root(r_map);
+    let cur_rust = w.get_root(r_rust);
+    assert_eq!(
+        unsafe { map_get_or_null(&mut w, cur_map, cur_rust) }.as_int(),
+        Some(77)
+    );
+    let cur_map = w.get_root(r_map);
+    let cur_rust2 = w.get_root(r_rust2);
+    assert!(unsafe { map_get_or_null(&mut w, cur_map, cur_rust2) }.is_null());
 }
 
 #[test]
@@ -1119,7 +1058,8 @@ fn p0_9_all_active_heap_layouts_have_valid_sizes() {
             w.push_root(v)
         },
         {
-            let v = w.alloc_tuple_val(&[Value::int(7)]);
+            let int_ty = w.sentinels().int_type;
+            let v = w.alloc_tuple_val(&[(int_ty, Value::int(7))]);
             w.push_root(v)
         },
     ];
@@ -1458,7 +1398,7 @@ fn json_parse_and_stringify_with_gc_in_custom_from_json() {
     let (jh, jp) = value_to_parts(json_in);
     let val = unsafe {
         drive_resumable_test(w.as_mut(), |w, step| {
-            baml_rt_json_parse_start(w, jh, jp, m.ty_custom_array, step)
+            baml_rt_json_parse_start(w, jh, jp, 0, m.ty_custom_array, step)
         })
     };
     assert!(!w.has_exception(), "custom from_json parse should succeed");
@@ -1467,10 +1407,11 @@ fn json_parse_and_stringify_with_gc_in_custom_from_json() {
     let r_val = w.push_root(val);
     let rooted = w.get_root(r_val);
     let (rh, rp) = value_to_parts(rooted);
+    let (ih, ip) = value_to_parts(Value::int(0));
 
     let json_out_val = unsafe {
         drive_resumable_test(w.as_mut(), |w, step| {
-            baml_rt_json_stringify_start(w, rh, rp, m.ty_custom_array, step)
+            baml_rt_json_stringify_start(w, rh, rp, 0, ih, ip, 0, step)
         })
     };
     assert!(
@@ -1527,7 +1468,7 @@ fn p1_3_and_p1_4_json_enum_map_keys_and_clean_union_fallback() {
     let (uh, up) = value_to_parts(union_in);
     let union_val = unsafe {
         drive_resumable_test(w.as_mut(), |w, step| {
-            baml_rt_json_parse_start(w, uh, up, m.ty_union_fallback, step)
+            baml_rt_json_parse_start(w, uh, up, 0, m.ty_union_fallback, step)
         })
     };
     assert!(
@@ -1649,9 +1590,10 @@ fn bigint_json_stringify_and_parse_roundtrip() {
             w.heap().store_slot(no_gc, &*slots.add(1), bi_val);
         }
         let (fh, fp) = value_to_parts(w.get_root(r_fresh));
+        let (ih, ip) = value_to_parts(Value::int(0));
         let c_out = unsafe {
             drive_resumable_test(w.as_mut(), |w, step| {
-                baml_rt_json_stringify_start(w, fh, fp, m.ty_timing, step)
+                baml_rt_json_stringify_start(w, fh, fp, 0, ih, ip, 0, step)
             })
         };
         assert!(!w.has_exception());
@@ -2114,10 +2056,12 @@ fn p1_8_cycle_guards_prevent_stack_overflow() {
     let rendered = unsafe { format_value_to_string(&mut w, v1) }.expect("cyclic format");
     assert!(rendered.contains("<...>"));
 
+    // NB-26: coinductive cycle guard returns `true` for structurally equal self-cycles
+    // without throwing `StackOverflow`.
     let v1 = w.get_root(r1);
     let v2 = w.get_root(r2);
-    assert!(!unsafe { value_eq(&mut w, v1, v2) });
-    assert!(w.take_exception().is_some());
+    assert!(unsafe { value_eq(&mut w, v1, v2) });
+    assert!(w.take_exception().is_none());
 
     let v1 = w.get_root(r1);
     let err = unsafe { stringify_json_value(&mut w, v1, m.ty_node) };
@@ -2565,7 +2509,8 @@ fn alloc_string_slice_large_string_survives_gc() {
 #[test]
 fn is_type_guards_cyclic_array_without_stack_overflow() {
     let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 16 * 1024);
-    let arr = w.alloc_array_val(2, None);
+    let unk_ty = w.sentinels().unknown_type;
+    let arr = w.alloc_array_val(2, unk_ty);
     let r_arr = w.push_root(arr);
     // Build a self-referential array: a[0] = a.
     let cur = w.get_root(r_arr);
@@ -2622,7 +2567,8 @@ fn array_pop_does_not_keep_popped_element_alive_past_gc() {
 
     POPPED_DROPS.store(0, Ordering::SeqCst);
     let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 16 * 1024);
-    let arr = w.alloc_array_val(4, None);
+    let unk_ty = w.sentinels().unknown_type;
+    let arr = w.alloc_array_val(4, unk_ty);
     let r_arr = w.push_root(arr);
 
     let owned = unsafe {
@@ -2746,7 +2692,7 @@ fn json_typed_errors_throw_registered_parse_decode_and_serialization_classes() {
     let (h, p) = value_to_parts(bad_json);
     unsafe {
         drive_resumable_test(w.as_mut(), |w, step| {
-            baml_rt_json_parse_start(w, h, p, m.ty_int, step)
+            baml_rt_json_parse_start(w, h, p, 0, m.ty_int, step)
         })
     };
     let (exc, _) = w.take_exception().expect("syntax error must throw");
@@ -2763,7 +2709,7 @@ fn json_typed_errors_throw_registered_parse_decode_and_serialization_classes() {
     let (h2, p2) = value_to_parts(bad_shape);
     unsafe {
         drive_resumable_test(w.as_mut(), |w, step| {
-            baml_rt_json_parse_start(w, h2, p2, m.ty_int_array, step)
+            baml_rt_json_parse_start(w, h2, p2, 0, m.ty_int_array, step)
         })
     };
     let (exc2, _) = w.take_exception().expect("shape mismatch must throw");
@@ -2778,9 +2724,10 @@ fn json_typed_errors_throw_registered_parse_decode_and_serialization_classes() {
     // 3. Serialization error on non-finite float -> SerializationError { message, path: "", reason: "non_finite" }
     let nan_val = Value::float(f64::NAN);
     let (nh, np) = value_to_parts(nan_val);
+    let (ih, ip) = value_to_parts(Value::int(0));
     unsafe {
         drive_resumable_test(w.as_mut(), |w, step| {
-            baml_rt_json_stringify_start(w, nh, np, ptr::null(), step)
+            baml_rt_json_stringify_start(w, nh, np, 0, ih, ip, 0, step)
         })
     };
     let (exc3, _) = w.take_exception().expect("NaN stringify must throw");
@@ -3877,7 +3824,8 @@ fn nb56_self_referencing_and_dag_format_bounds() {
     let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 64 * 1024);
 
     // 1. Self-referencing array terminates with `<...>`.
-    let arr = w.alloc_array_val(2, None);
+    let unk_ty = w.sentinels().unknown_type;
+    let arr = w.alloc_array_val(2, unk_ty);
     let r_arr = w.push_root(arr);
     let arr_val = w.get_root(r_arr);
     unsafe {
@@ -3896,12 +3844,13 @@ fn nb56_self_referencing_and_dag_format_bounds() {
 
     // 2. Shared non-cyclic DAG sibling renders normally (NOT treated as a cycle),
     //    while exponential binary DAG terminates cleanly at the 256-node cap with `<...>`.
-    let leaf = w.alloc_array_val(1, None);
+    let unk_ty = w.sentinels().unknown_type;
+    let leaf = w.alloc_array_val(1, unk_ty);
     let r_leaf = w.push_root(leaf);
     let leaf_val = w.get_root(r_leaf);
     unsafe { array_push(&mut w, leaf_val, Value::int(1)) };
 
-    let small_dag = w.alloc_array_val(2, None);
+    let small_dag = w.alloc_array_val(2, unk_ty);
     let r_small = w.push_root(small_dag);
     let small_val = w.get_root(r_small);
     let leaf_val = w.get_root(r_leaf);
@@ -3922,7 +3871,7 @@ fn nb56_self_referencing_and_dag_format_bounds() {
     // Build depth-12 binary DAG (2^12 = 4096 leaves >> 256 node cap).
     let mut cur_r = r_leaf;
     for _ in 0..12 {
-        let next = w.alloc_array_val(2, None);
+        let next = w.alloc_array_val(2, unk_ty);
         let r_next = w.push_root(next);
         let next_val = w.get_root(r_next);
         let cur_val = w.get_root(cur_r);
@@ -4066,79 +4015,63 @@ fn nb34_and_nb57_hooked_map_set_single_lookup_and_bounded_mutation_retry() {
             name: "map_hook_test".to_owned(),
             version: "0.0.0".to_owned(),
         }],
+        root_package_idx: 0,
         types: vec![StaticTypeDesc::Int],
         functions: vec![
             StaticFuncDesc {
                 pkg_idx: 0,
                 name: "Key.$hook.hash".to_owned(),
-                namespace: None,
                 entry_fn_ptr_idx: 0,
-                type_arg_count: 0,
-                capture_count: 0,
+                ..Default::default()
             },
             StaticFuncDesc {
                 pkg_idx: 0,
                 name: "Key.$hook.eq".to_owned(),
-                namespace: None,
                 entry_fn_ptr_idx: 1,
-                type_arg_count: 0,
-                capture_count: 0,
+                ..Default::default()
             },
             StaticFuncDesc {
                 pkg_idx: 0,
                 name: "DefaultHasher.new".to_owned(),
-                namespace: None,
                 entry_fn_ptr_idx: 2,
-                type_arg_count: 0,
-                capture_count: 0,
+                ..Default::default()
             },
             StaticFuncDesc {
                 pkg_idx: 0,
                 name: "DefaultHasher._finish".to_owned(),
-                namespace: None,
                 entry_fn_ptr_idx: 3,
-                type_arg_count: 0,
-                capture_count: 0,
+                ..Default::default()
             },
         ],
         classes: vec![
             StaticClassDesc {
                 pkg_idx: 0,
                 name: "HookKey".to_owned(),
-                namespace_path: None,
                 type_tag: 500,
-                type_args: 0,
-                is_rust: false,
-                is_panic: false,
                 fields: vec![StaticFieldDesc {
                     name: "id".to_owned(),
-                    alias: None,
-                    json_rename: None,
-                    skip: false,
-                    json_omit_null: false,
                     ty_idx: 0,
+                    ..Default::default()
                 }],
                 methods: vec![
                     (CLASS_HOOK_HASH.to_owned(), 0),
                     (CLASS_HOOK_EQ.to_owned(), 1),
                 ],
-                cleanup: None,
+                ..Default::default()
             },
             StaticClassDesc {
                 pkg_idx: 0,
                 name: "DefaultHasher".to_owned(),
-                namespace_path: None,
                 type_tag: 502,
-                type_args: 0,
                 is_rust: true,
-                is_panic: false,
-                fields: vec![],
                 methods: vec![("new".to_owned(), 2), ("_finish".to_owned(), 3)],
-                cleanup: None,
+                ..Default::default()
             },
         ],
         enums: vec![],
+        type_aliases: vec![],
         interfaces: vec![],
+        globals: vec![],
         strings: vec![],
         well_known: StaticWellKnown::default(),
     };
@@ -4149,7 +4082,8 @@ fn nb34_and_nb57_hooked_map_set_single_lookup_and_bounded_mutation_retry() {
     let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 64 * 1024);
     w.runtime()
         .set_well_known_class(WellKnownClass::DefaultHasher, Some(hasher_cls));
-    let m = w.alloc_map_val(4, None, None);
+    let unk_ty = w.sentinels().unknown_type;
+    let m = w.alloc_map_val(4, unk_ty, unk_ty);
     let r_map = w.push_root(m);
 
     let make_key = |w: &mut OSWorker, id: i64| -> Value {
@@ -4315,42 +4249,36 @@ fn nb52_cli_entry_runs_hooks_on_clean_bex_task() {
             name: "nb52_test".to_owned(),
             version: "0.0.0".to_owned(),
         }],
+        root_package_idx: 0,
         types: vec![StaticTypeDesc::Class(0, vec![])],
         functions: vec![
             StaticFuncDesc {
                 pkg_idx: 0,
                 name: "Susp.$hook.to_json".to_owned(),
-                namespace: None,
                 entry_fn_ptr_idx: 0,
-                type_arg_count: 0,
-                capture_count: 0,
+                ..Default::default()
             },
             StaticFuncDesc {
                 pkg_idx: 0,
                 name: "Susp.$hook.to_string".to_owned(),
-                namespace: None,
                 entry_fn_ptr_idx: 1,
-                type_arg_count: 0,
-                capture_count: 0,
+                ..Default::default()
             },
         ],
         classes: vec![StaticClassDesc {
             pkg_idx: 0,
             name: "Susp".to_owned(),
-            namespace_path: None,
             type_tag: 501,
-            type_args: 0,
-            is_rust: false,
-            is_panic: false,
-            fields: vec![],
             methods: vec![
                 (CLASS_HOOK_TO_JSON.to_owned(), 0),
                 (CLASS_HOOK_TO_STRING.to_owned(), 1),
             ],
-            cleanup: None,
+            ..Default::default()
         }],
         enums: vec![],
+        type_aliases: vec![],
         interfaces: vec![],
+        globals: vec![],
         strings: vec![],
         well_known: StaticWellKnown::default(),
     };
@@ -4461,4 +4389,314 @@ fn nb52_cli_entry_runs_hooks_on_clean_bex_task() {
     );
     #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
     assert!(SAW_CLEAN_TASK_IN_TO_STRING.load(Ordering::SeqCst));
+}
+
+#[test]
+fn wave4b_nb22_nb33_nb36_nb40_nb41_nb126_nb127_regression_suite() {
+    let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 128 * 1024);
+
+    // 1. NB-22: format_float + nested string quoting + bytes + 1-tuple.
+    assert_eq!(format_float(1.0), "1.0");
+    assert_eq!(format_float(-0.0), "-0.0");
+    assert_eq!(format_float(100.0), "100.0");
+    assert_eq!(format_float(1e16), "10000000000000000.0");
+    assert_eq!(format_float(-7.0), "-7.0");
+    assert_eq!(format_float(0.5), "0.5");
+    assert_eq!(format_float(f64::NAN), "NaN");
+    assert_eq!(format_float(f64::INFINITY), "Infinity");
+    assert_eq!(format_float(f64::NEG_INFINITY), "-Infinity");
+
+    let str_val = w.alloc_string_val("hello");
+    assert_eq!(
+        unsafe { format_value_to_string(&mut w, str_val) }.as_deref(),
+        Some("hello")
+    );
+    let str_ty = w.sentinels().string_type;
+    let arr = w.alloc_array_val(1, str_ty);
+    let r_arr = w.push_root(arr);
+    let str_val2 = w.alloc_string_val("hello");
+    let cur_arr = w.get_root(r_arr);
+    let new_len = unsafe { array_push(&mut w, cur_arr, str_val2) };
+    assert_eq!(new_len, 1);
+    let cur_arr = w.get_root(r_arr);
+    assert_eq!(
+        unsafe { format_value_to_string(&mut w, cur_arr) }.as_deref(),
+        Some("[\"hello\"]")
+    );
+    let int_ty = w.sentinels().int_type;
+    let tup1 = w.alloc_tuple_val(&[(int_ty, Value::int(7))]);
+    assert_eq!(
+        unsafe { format_value_to_string(&mut w, tup1) }.as_deref(),
+        Some("(7,)")
+    );
+    let bytes_val = w.alloc_bytes_val(&[10, 20, 30]);
+    assert_eq!(
+        unsafe { format_value_to_string(&mut w, bytes_val) }.as_deref(),
+        Some("[10, 20, 30]")
+    );
+    let big_bytes = w.alloc_bytes_val(&vec![1u8; 300]);
+    let big_bytes_str = unsafe { format_value_to_string(&mut w, big_bytes) }.unwrap();
+    assert!(big_bytes_str.ends_with(", <...>]"));
+
+    // 2. NB-36 + NB-126: BigintOp 1-limb fast path, multi-limb cmp, Shr overflow, invalid tag.
+    let check_cmp = |a: i128, b: i128, w: &mut OSWorker| {
+        let va = w.alloc_bigint_i128_val(a);
+        let ra = w.push_root(va);
+        let vb = w.alloc_bigint_i128_val(b);
+        let (ah, ap) = value_to_parts(w.get_root(ra));
+        let (bh, bp) = value_to_parts(vb);
+        let got = baml_rt_bigint_cmp(ah, ap, bh, bp);
+        let expected = match a.cmp(&b) {
+            std::cmp::Ordering::Less => -1,
+            std::cmp::Ordering::Equal => 0,
+            std::cmp::Ordering::Greater => 1,
+        };
+        assert_eq!(got, expected, "bigint_cmp({a}, {b})");
+    };
+    let boundaries = [
+        i128::MIN,
+        -1_000_000_000_000_000_000_000i128,
+        i128::from(i64::MIN) - 1,
+        i128::from(i64::MIN),
+        -1,
+        0,
+        1,
+        i128::from(i64::MAX),
+        i128::from(i64::MAX) + 1,
+        1_000_000_000_000_000_000_000i128,
+        i128::MAX,
+    ];
+    for &a in &boundaries {
+        for &b in &boundaries {
+            check_cmp(a, b, &mut w);
+        }
+    }
+    let big_shift = alloc_num_bigint(&mut w, &(num_bigint::BigInt::from(1) << 100usize));
+    let r_shift = w.push_root(big_shift);
+    let neg5 = w.alloc_bigint_i128_val(-5);
+    let (lh, lp) = value_to_parts(neg5);
+    let (rh, rp) = value_to_parts(w.get_root(r_shift));
+    let mut out = Value::NULL;
+    unsafe {
+        baml_rt_bigint_binop(
+            w.as_mut(),
+            u32::from(BigintOp::Shr as u8),
+            lh,
+            lp,
+            rh,
+            rp,
+            &raw mut out,
+        );
+    };
+    assert!(w.take_exception().is_none());
+    assert_eq!(unsafe { bigint_to_num(out) }, num_bigint::BigInt::from(-1));
+
+    // Invalid BigintOp tag throws RtPanic::Unreachable (never silently returns 0).
+    let one = w.alloc_bigint_i128_val(1);
+    let (oh, op) = value_to_parts(one);
+    unsafe { baml_rt_bigint_binop(w.as_mut(), 99, oh, op, oh, op, &raw mut out) };
+    assert!(w.take_exception().is_some());
+
+    // 3. NB-33 + NB-40 + NB-41 + NB-126: deep_copy of maps & O(1) typed map_entry_at.
+    let k_ty = w.sentinels().string_type;
+    let v_ty = w.sentinels().int_type;
+    let map_val = w.alloc_map_val(4, k_ty, v_ty);
+    let r_m = w.push_root(map_val);
+    for i in 0..12 {
+        let key_val = w.alloc_string_val(&format!("k{i}"));
+        let cur_m = w.get_root(r_m);
+        unsafe { map_set(&mut w, cur_m, key_val, Value::int(i * 10)) };
+    }
+    let cur_m = w.get_root(r_m);
+    let copied = unsafe { deep_copy(&mut w, cur_m) };
+    let r_copied = w.push_root(copied);
+    assert_eq!(unsafe { map_len(w.get_root(r_copied)) }, 12);
+    let k_new = w.alloc_string_val("extra");
+    let cur_copied = w.get_root(r_copied);
+    unsafe { map_set(&mut w, cur_copied, k_new, Value::int(999)) };
+    assert_eq!(unsafe { map_len(w.get_root(r_m)) }, 12);
+    assert_eq!(unsafe { map_len(w.get_root(r_copied)) }, 13);
+
+    // O(1) fast path (no tombstones) returns typed (string, int) tuple.
+    let cur_m = w.get_root(r_m);
+    let entry5 = unsafe { map_entry_at(&mut w, cur_m, 5) };
+    assert_eq!(unsafe { value_layout(entry5) }, Some(ObjectLayout::Tuple));
+    let slots = unsafe { tuple_data_ptr(value_as_raw_ptr(entry5)) };
+    assert_eq!(unsafe { (*slots.add(0)).ty }, k_ty);
+    assert_eq!(unsafe { (*slots.add(1)).ty }, v_ty);
+    assert_eq!(unsafe { read_str((*slots.add(0)).value) }, Some("k5"));
+    assert_eq!(unsafe { (*slots.add(1)).value.as_int() }, Some(50));
+
+    // Tombstone slow path after deletion.
+    let k2 = w.alloc_string_val("k2");
+    let cur_m = w.get_root(r_m);
+    unsafe { map_remove(&mut w, cur_m, k2) };
+    let cur_m = w.get_root(r_m);
+    let entry2 = unsafe { map_entry_at(&mut w, cur_m, 2) };
+    let slots2 = unsafe { tuple_data_ptr(value_as_raw_ptr(entry2)) };
+    assert_eq!(unsafe { read_str((*slots2.add(0)).value) }, Some("k3"));
+    assert_eq!(unsafe { (*slots2.add(1)).value.as_int() }, Some(30));
+    let cur_m = w.get_root(r_m);
+    assert!(unsafe { map_entry_at(&mut w, cur_m, 99) }.is_null());
+}
+
+/// Structural invariant guard (`NB-40`): every map reader outside `ops.rs` MUST
+/// go through `ops::snapshot_map_entries_rooted` (never `snapshot_map_backing`,
+/// `MapEntriesObject`, or raw `MapObject` `.entries` access).
+#[test]
+fn nb40_no_direct_map_backing_access_outside_ops() {
+    fn collect_rs_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("read_dir bex2_runtime/src") {
+            let path = entry.expect("dir entry").path();
+            if path.is_dir() {
+                collect_rs_files(&path, out);
+            } else if path.extension().and_then(|s| s.to_str()) == Some("rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    let src_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let ops_rs = src_root.join("ops.rs");
+    let mut files = Vec::new();
+    collect_rs_files(&src_root, &mut files);
+    assert!(!files.is_empty());
+
+    let mut violations = Vec::new();
+    for file in files {
+        if file == ops_rs {
+            continue;
+        }
+        let text = std::fs::read_to_string(&file).expect("read source file");
+        for (line_no, line) in text.lines().enumerate() {
+            let code = line.split("//").next().unwrap_or("");
+            if code.contains("snapshot_map_backing")
+                || code.contains("MapEntriesObject")
+                || code.contains(".entries")
+            {
+                violations.push(format!(
+                    "{}:{}: {}",
+                    file.display(),
+                    line_no + 1,
+                    line.trim()
+                ));
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "NB-40 violation — direct MapObject backing access outside ops.rs:\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn wave4a_nb20_nb23_nb24_nb39_nb41_regression_suite() {
+    let m = meta();
+    let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 64 * 1024);
+    w.runtime()
+        .set_well_known_class(WellKnownClass::JsonParseError, Some(m.parse_err_class));
+    w.runtime().set_well_known_class(
+        WellKnownClass::JsonSerializationError,
+        Some(m.ser_err_class),
+    );
+
+    // 1. NB-39: `is_type(val, null)` must return `false` (never `true`).
+    assert!(!unsafe { is_type(&mut w, Value::int(42), ptr::null()) });
+    assert!(!unsafe { is_type(&mut w, Value::NULL, ptr::null()) });
+
+    // 2. NB-20 + NB-41: `array_filled` with `len <= 0` preserves declared element type.
+    let int_ty = w.sentinels().int_type;
+    let empty_ints = unsafe { array_filled(&mut w, 0, Value::int(0), int_ty) };
+    let r_empty = w.push_root(empty_ints);
+    let cur_empty = w.get_root(r_empty);
+    assert!(unsafe { is_type(&mut w, cur_empty, m.ty_int_array) });
+    assert!(!unsafe { is_type(&mut w, cur_empty, m.ty_custom_array) });
+
+    // 3. NB-24: `json.from` + `json.to<float>` preserve NaN / Infinity without stringify→reparse.
+    for special in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let (vh, vp) = value_to_parts(Value::float(special));
+        let jval = unsafe {
+            drive_resumable_test(w.as_mut(), |w, step| {
+                baml_rt_json_from_start(w, vh, vp, 0, 0, 0, step)
+            })
+        };
+        assert!(!w.has_exception(), "json.from must preserve {special}");
+        let (jh, jp) = value_to_parts(jval);
+        let decoded = unsafe {
+            drive_resumable_test(w.as_mut(), |w, step| {
+                baml_rt_json_to_start(w, jh, jp, 0, m.ty_float, 0, step)
+            })
+        };
+        assert!(!w.has_exception(), "json.to<float> must preserve {special}");
+        let f = decoded.as_float().expect("float");
+        if special.is_nan() {
+            assert!(f.is_nan());
+        } else {
+            assert_eq!(f.to_bits(), special.to_bits());
+        }
+    }
+
+    // 4. NB-23: `indent` validation (`-1`, `11`, `"abc"` -> SerializationError(reason="indent")).
+    let (vh, vp) = value_to_parts(Value::int(1));
+    for bad_spec in [None, Some(-1i64), Some(11i64)] {
+        let bad_indent = match bad_spec {
+            Some(n) => Value::int(n),
+            None => w.alloc_string_val("abc"),
+        };
+        let (ih, ip) = value_to_parts(bad_indent);
+        unsafe {
+            drive_resumable_test(w.as_mut(), |w, step| {
+                baml_rt_json_stringify_start(w, vh, vp, 0, ih, ip, 0, step)
+            })
+        };
+        let (exc, _) = w.take_exception().expect("invalid indent must throw");
+        let raw = value_as_raw_ptr(exc);
+        let reason = unsafe { (*instance_slots_ptr(raw).add(2)).get_relaxed() };
+        assert_eq!(unsafe { read_str(reason) }, Some("indent"));
+    }
+    let too_long = w.alloc_string_val("           ");
+    let (ih, ip) = value_to_parts(too_long);
+    unsafe {
+        drive_resumable_test(w.as_mut(), |w, step| {
+            baml_rt_json_stringify_start(w, vh, vp, 0, ih, ip, 0, step)
+        })
+    };
+    let (exc, _) = w.take_exception().expect("11-space indent must throw");
+    let raw = value_as_raw_ptr(exc);
+    let reason = unsafe { (*instance_slots_ptr(raw).add(2)).get_relaxed() };
+    assert_eq!(unsafe { read_str(reason) }, Some("indent"));
+
+    // Valid indent = 2 formats arrays cleanly.
+    let arr = w.alloc_array_val(2, int_ty);
+    let r_arr = w.push_root(arr);
+    let cur = w.get_root(r_arr);
+    unsafe { array_push(&mut w, cur, Value::int(1)) };
+    let cur = w.get_root(r_arr);
+    unsafe { array_push(&mut w, cur, Value::int(2)) };
+    let (ah, ap) = value_to_parts(w.get_root(r_arr));
+    let (ih, ip) = value_to_parts(Value::int(2));
+    let formatted = unsafe {
+        drive_resumable_test(w.as_mut(), |w, step| {
+            baml_rt_json_stringify_start(w, ah, ap, 0, ih, ip, 0, step)
+        })
+    };
+    assert!(!w.has_exception());
+    assert_eq!(unsafe { read_str(formatted) }, Some("[\n  1,\n  2\n]"));
+
+    // 5. Overflowing JSON float (`1e400`) throws `ParseError` (never silently decodes as `NaN`).
+    let overflow_json = w.alloc_string_val("1e400");
+    let (oh, op) = value_to_parts(overflow_json);
+    unsafe {
+        drive_resumable_test(w.as_mut(), |w, step| {
+            baml_rt_json_parse_start(w, oh, op, 0, m.ty_float, step)
+        })
+    };
+    let (exc_ovf, _) = w
+        .take_exception()
+        .expect("1e400 must throw ParseError, not decode as NaN");
+    let ovf_raw = value_as_raw_ptr(exc_ovf);
+    let ovf_inst =
+        unsafe { ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(ovf_raw.cast())) };
+    assert_eq!(unsafe { *ovf_inst.as_ref().class() }, m.parse_err_class);
 }

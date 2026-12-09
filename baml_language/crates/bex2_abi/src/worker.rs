@@ -60,6 +60,7 @@ fn alloc_anonymous_rust_class(heap: &Heap) -> ThinPtr<ClassObject> {
         (&raw mut (*prefix).name).write(SharedStr::from("$rust_type"));
         (&raw mut (*prefix).package).write(None);
         (&raw mut (*prefix).namespace_path).write(None);
+        (&raw mut (*prefix).docstring).write(None);
         (&raw mut (*prefix).methods).write(ArenaMap::empty());
         (&raw mut (*prefix).cleanup).write(None);
         (&raw mut (*prefix).attrs).write(ClassAttributes {
@@ -232,6 +233,9 @@ pub struct Runtime {
     pub stack_maps: StackMaps,
     pub unwind_table: *const UnwindTable,
     pub scheduler: AtomicPtr<c_void>,
+    /// Opaque pointer to the `'static` immutable `MaterializedProgram` anchored
+    /// by `bex2_runtime` (`null` before `baml_rt_init_static_metadata`).
+    static_program: AtomicPtr<c_void>,
     pub well_known: WellKnownClasses,
     globals: UnsafeCell<Box<[Value]>>,
     /// Pre-allocated `(StackOverflow, Context)` pair for zero-allocation stack
@@ -304,6 +308,7 @@ impl Runtime {
             stack_maps,
             unwind_table,
             scheduler: AtomicPtr::new(ptr::null_mut()),
+            static_program: AtomicPtr::new(ptr::null_mut()),
             well_known: WellKnownClasses::new(),
             globals: UnsafeCell::new(globals),
             stack_overflow_pair: UnsafeCell::new([Value::NULL, Value::NULL]),
@@ -320,6 +325,22 @@ impl Runtime {
                 .add_extra_root_visitor(visit_runtime_globals, rt_ptr);
         }
         rt
+    }
+
+    /// Installs the immutable `'static` `MaterializedProgram` pointer.
+    ///
+    /// # Safety
+    /// `ptr` must be null or point to a validly initialized `'static`
+    /// `MaterializedProgram` that outlives this [`Runtime`].
+    #[inline]
+    pub unsafe fn set_static_program(&self, ptr: *mut c_void) {
+        self.static_program.store(ptr, Ordering::Release);
+    }
+
+    /// Returns the installed `MaterializedProgram` pointer (or null before initialization).
+    #[inline]
+    pub fn static_program(&self) -> *mut c_void {
+        self.static_program.load(Ordering::Acquire)
     }
 
     /// Returns `(globals_ptr, globals_len)` for caching in [`WorkerRuntimeHeader`].
@@ -366,6 +387,7 @@ impl Runtime {
             ArenaMap::empty(),
             ArenaMap::empty(),
             ArenaMap::empty(),
+            ArenaMap::empty(),
             None,
             None,
         ));
@@ -383,7 +405,9 @@ impl Runtime {
             None,
             type_args,
             ArenaList::empty(),
+            None,
             capture_count,
+            0,
         ));
         let arena = builder.finish();
         unsafe { self.heap.register_owned_arena(arena, None) };
@@ -839,33 +863,30 @@ impl OSWorker {
         unsafe { Value::object(TAG_OBJ_BIGINT, obj.cast::<Object>()) }
     }
 
-    /// Allocates an empty `ArrayObject` with optional element type (defaults to `unknown_type`)
+    /// Allocates an empty `ArrayObject` with explicit element type `elem_ty`
     /// and initial storage capacity `cap`, returned as a [`Value`].
     #[inline]
-    pub fn alloc_array_val(&mut self, cap: usize, elem_ty: Option<ThinPtr<TypeObject>>) -> Value {
-        let ty = elem_ty.unwrap_or_else(|| self.sentinels().unknown_type);
-        let arr = self.alloc_array_with_capacity(ty, cap);
+    pub fn alloc_array_val(&mut self, cap: usize, elem_ty: ThinPtr<TypeObject>) -> Value {
+        let arr = self.alloc_array_with_capacity(elem_ty, cap);
         unsafe { Value::object(TAG_OBJ_ARRAY, arr.cast::<Object>()) }
     }
 
-    /// Allocates an empty `MapObject` with optional key/value types (defaulting to `unknown_type`)
+    /// Allocates an empty `MapObject` with explicit key/value types `key_ty`/`val_ty`
     /// and initial capacity `cap`, returned as a [`Value`].
     #[inline]
     pub fn alloc_map_val(
         &mut self,
         cap: usize,
-        key_ty: Option<ThinPtr<TypeObject>>,
-        val_ty: Option<ThinPtr<TypeObject>>,
+        key_ty: ThinPtr<TypeObject>,
+        val_ty: ThinPtr<TypeObject>,
     ) -> Value {
-        let kty = key_ty.unwrap_or_else(|| self.sentinels().unknown_type);
-        let vty = val_ty.unwrap_or_else(|| self.sentinels().unknown_type);
-        let map = self.alloc_map_with_capacity(kty, vty, cap);
+        let map = self.alloc_map_with_capacity(key_ty, val_ty, cap);
         unsafe { Value::object(TAG_OBJ_MAP, map.cast::<Object>()) }
     }
 
-    /// Allocates a `TupleObject` from `elems`, returned as a [`Value`].
+    /// Allocates a `TupleObject` with explicit per-slot [`TypeObject`]s, returned as a [`Value`].
     #[inline]
-    pub fn alloc_tuple_val(&mut self, elems: &[Value]) -> Value {
+    pub fn alloc_tuple_val(&mut self, elems: &[(ThinPtr<TypeObject>, Value)]) -> Value {
         let tup = self.alloc_tuple(elems);
         unsafe { Value::object(TAG_OBJ_TUPLE, tup.cast::<Object>()) }
     }
@@ -880,7 +901,18 @@ impl OSWorker {
     /// Allocates a `FutureObject` linked to `task`, returned as a [`Value`].
     #[inline]
     pub fn alloc_future_val(&mut self, task: *mut OpaqueBexTask) -> Value {
-        let fut = self.alloc_future(task);
+        self.alloc_future_val_typed(task, None)
+    }
+
+    /// Allocates a `FutureObject` linked to `task` with realized `Future<T, E>`
+    /// runtime type `ty`, returned as a [`Value`].
+    #[inline]
+    pub fn alloc_future_val_typed(
+        &mut self,
+        task: *mut OpaqueBexTask,
+        ty: Option<ThinPtr<TypeObject>>,
+    ) -> Value {
+        let fut = self.alloc_future_typed(task, ty);
         unsafe { Value::object(TAG_OBJ_FUTURE, fut.cast::<Object>()) }
     }
 

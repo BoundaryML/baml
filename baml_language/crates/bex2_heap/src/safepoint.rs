@@ -1507,6 +1507,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             (&raw mut (*prefix).type_tag).write(type_tag);
             (&raw mut (*prefix).class).write(class);
             (&raw mut (*prefix).payload).write(payload);
+            (&raw mut (*prefix).identity_id).write(std::sync::atomic::AtomicU64::new(0));
             let ri = thin_from_raw::<RustInstanceObject>(raw);
             let mut ri_mut = ri.as_mut();
             for (dst, &w) in ri_mut.slots_mut().iter_mut().zip(&arg_words) {
@@ -1903,44 +1904,9 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         self.alloc_bigint(&[lo, hi])
     }
 
-    /// Allocates a [`TupleObject`] containing `elems` (rooted across allocation),
-    /// using [`Sentinels::unknown_type`] for each element's [`TypeObject`].
-    pub fn alloc_tuple(&mut self, elems: &[Value]) -> ThinPtr<TupleObject> {
-        let mark = self.root_mark();
-        for &e in elems {
-            self.push_root(e);
-        }
-        let alloc_sz = tuple_alloc_size(elems.len());
-        let raw = self.alloc_raw_for_layout(alloc_sz, ObjectLayout::Tuple);
-        let len_u32 = u32::try_from(elems.len()).expect("TupleObject len > u32");
-        let unknown_ty = self.heap.sentinels().unknown_type;
-        let prefix = prefix_mut!(raw, TupleObject);
-        let tup = unsafe {
-            write_header(raw, ObjectLayout::Tuple);
-            (&raw mut (*prefix).len).write(len_u32);
-            let t = thin_from_raw::<TupleObject>(raw);
-            let mut t_mut = t.as_mut();
-            for (i, slot) in t_mut.data_mut().iter_mut().enumerate() {
-                *slot = TupleSlot {
-                    ty: unknown_ty,
-                    value: self.get_root(mark + i),
-                };
-            }
-            t
-        };
-        if !self.heap.in_nursery(raw as usize) {
-            self.heap.dirty_card_range(raw as usize, alloc_sz);
-        }
-        self.pop_roots_to(mark);
-        tup
-    }
-
     /// Allocates a typed [`TupleObject`] containing `(ty, value)` pairs
     /// (all `ty` pointers and `value`s rooted across allocation).
-    pub fn alloc_tuple_typed(
-        &mut self,
-        elems: &[(ThinPtr<TypeObject>, Value)],
-    ) -> ThinPtr<TupleObject> {
+    pub fn alloc_tuple(&mut self, elems: &[(ThinPtr<TypeObject>, Value)]) -> ThinPtr<TupleObject> {
         let mark = self.root_mark();
         let ext_mark = self.external_root_mark();
         let mut ty_words: Vec<usize> = elems
@@ -2071,6 +2037,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             (&raw mut (*prefix).layout).write(layout);
             (&raw mut (*prefix).entry).write(entry);
             (&raw mut (*prefix).function).write(function);
+            (&raw mut (*prefix).identity_id).write(std::sync::atomic::AtomicU64::new(0));
             let clo = thin_from_raw::<ClosureObject>(raw);
             let mut clo_mut = clo.as_mut();
             let dst = clo_mut.captures_mut();
@@ -2242,11 +2209,47 @@ impl<Ext: MutatorExt> Mutator<Ext> {
 
     /// Allocates a 64-byte [`FutureObject`] associated with `task`.
     pub fn alloc_future(&mut self, task: *mut OpaqueBexTask) -> ThinPtr<FutureObject> {
-        let raw = self.alloc_raw_for_layout(size_of::<FutureObject>(), ObjectLayout::Future);
-        unsafe {
-            raw.cast::<FutureObject>().write(FutureObject::new(task));
-            thin_from_raw::<FutureObject>(raw)
+        self.alloc_future_typed(task, None)
+    }
+
+    /// Allocates a 64-byte [`FutureObject`] associated with `task` and realized
+    /// `Future<T, E>` runtime type `ty` (rooted across allocation).
+    pub fn alloc_future_typed(
+        &mut self,
+        task: *mut OpaqueBexTask,
+        ty: Option<ThinPtr<TypeObject>>,
+    ) -> ThinPtr<FutureObject> {
+        let ext_mark = self.external_root_mark();
+        let mut ty_word = ty.map_or(0usize, |p| p.addr().as_ptr() as usize);
+        if ty_word != 0 {
+            unsafe { self.push_external_word_root(&raw mut ty_word) };
         }
+        let raw = self.alloc_raw_for_layout(size_of::<FutureObject>(), ObjectLayout::Future);
+        let live_ty = NonNull::new(ty_word as *mut ()).map(|nn| unsafe { ThinPtr::from_addr(nn) });
+        let fut = unsafe {
+            raw.cast::<FutureObject>()
+                .write(FutureObject::with_ty(task, live_ty));
+            thin_from_raw::<FutureObject>(raw)
+        };
+        if live_ty.is_some() && !self.heap.in_nursery(raw as usize) {
+            self.heap
+                .dirty_card_range(raw as usize, size_of::<FutureObject>());
+        }
+        self.pop_external_roots_to(ext_mark);
+        fut
+    }
+
+    /// Allocates a `TypeObject` holding `RealizedTy::Future(ok_ty, err_ty)` from
+    /// two live `TypeObject` pointers (cloning their `RealizedTy` values before
+    /// allocation so GC cannot invalidate them).
+    pub fn alloc_future_ty_from_parts(
+        &mut self,
+        ok_ty: ThinPtr<TypeObject>,
+        err_ty: ThinPtr<TypeObject>,
+    ) -> ThinPtr<TypeObject> {
+        let ok = unsafe { ok_ty.as_ref().ty.clone() };
+        let err = unsafe { err_ty.as_ref().ty.clone() };
+        self.alloc_type(None, RealizedTy::Future(Box::new(ok), Box::new(err)))
     }
 
     /// Allocates a [`HostClosureObject`] owning `handle` and referencing

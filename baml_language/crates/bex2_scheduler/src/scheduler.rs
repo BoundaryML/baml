@@ -9,7 +9,7 @@ use std::{
     ffi::c_void,
     future::Future,
     pin::Pin,
-    ptr,
+    ptr::{self, NonNull},
     sync::{
         Arc, Condvar, Mutex, OnceLock, RwLock, Weak,
         atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering, fence},
@@ -30,7 +30,7 @@ use bex2_heap::{OnGcCompleteHook, RootVisitor, instance_to_value};
 use bex2_heap_types::{
     ArrayObject, BigIntObject, BoundMethodObject, ClosureObject, FUTURE_CANCELLED, FUTURE_ERROR,
     FUTURE_READY, FutureObject, InstanceObject, Object, ObjectHeaderFlags, ObjectLayout,
-    RawFunctionObject, RealizedFunctionObject, RustInstanceObject, Value,
+    RawFunctionObject, RealizedFunctionObject, RustInstanceObject, ThinPtr, Value,
 };
 
 #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
@@ -2833,13 +2833,19 @@ impl BexScheduler {
     ///
     /// # Safety
     /// Must be invoked from an anchored compiled BAML call site on `worker`.
-    pub unsafe fn spawn_closure_direct(&self, worker: &mut OSWorker, entry_val: Value) -> Value {
+    pub unsafe fn spawn_closure_direct(
+        &self,
+        worker: &mut OSWorker,
+        entry_val: Value,
+        future_ty_val: Value,
+    ) -> Value {
         self.ensure_workers_started();
         let slot = self.current_worker_slot();
         let parent = worker.ext.current_task.cast::<BexTask>();
 
         let mark = worker.root_mark();
         let r_entry = worker.push_root(entry_val);
+        let r_ty = worker.push_root(future_ty_val);
 
         let Some(child) = self.try_allocate_task_fast(slot) else {
             worker.pop_roots_to(mark);
@@ -2876,8 +2882,10 @@ impl BexScheduler {
             self.wake_task(w, g);
         }
 
-        // Allocate `FutureObject` (may trigger GC; caller stack is anchored & `r_entry` is rooted!).
-        let future_val = worker.alloc_future_val(ptr::without_provenance_mut(child_handle));
+        // Allocate `FutureObject` (may trigger GC; caller stack is anchored & `r_entry`/`r_ty` are rooted!).
+        let ty_opt = extract_type_ptr(worker.get_root(r_ty));
+        let future_val =
+            worker.alloc_future_val_typed(ptr::without_provenance_mut(child_handle), ty_opt);
         let live_entry = worker.get_root(r_entry);
         worker.pop_roots_to(mark);
 
@@ -2992,7 +3000,9 @@ impl BexScheduler {
         }
 
         // Allocate `FutureObject` (may trigger GC; `r_plan` is rooted!).
-        let future_val = worker.alloc_future_val(ptr::without_provenance_mut(child_handle));
+        let fut_ty = synthesize_future_ty_from_plan(worker, worker.get_root(r_plan));
+        let future_val =
+            worker.alloc_future_val_typed(ptr::without_provenance_mut(child_handle), fut_ty);
         let live_plan = worker.get_root(r_plan);
         worker.pop_roots_to(mark);
 
@@ -5243,4 +5253,37 @@ pub unsafe fn wake_task_from_io(runtime: *const Runtime, task: *mut BexTask, exp
         let sched = unsafe { &*sched_ptr.cast::<BexScheduler>() };
         unsafe { sched.wake_gate.wake_task_from_io(task, expected_gen) };
     }
+}
+
+/// Extracts `ThinPtr<TypeObject>` if `val` is a `TypeObject` heap value.
+#[inline]
+fn extract_type_ptr(val: Value) -> Option<ThinPtr<bex2_heap_types::TypeObject>> {
+    if unsafe { value_layout(val) } != Some(ObjectLayout::Type) {
+        return None;
+    }
+    let raw = value_as_raw_ptr(val);
+    NonNull::new(raw.cast()).map(|nn| unsafe { ThinPtr::from_addr(nn) })
+}
+
+/// Extracts `Plan<T, E>`'s leading two type-argument slots and allocates a
+/// `TypeObject(RealizedTy::Future(T, E))` (safe across GC; `plan_val` must be
+/// rooted by the caller before invoking this helper).
+fn synthesize_future_ty_from_plan(
+    worker: &mut OSWorker,
+    plan_val: Value,
+) -> Option<ThinPtr<bex2_heap_types::TypeObject>> {
+    if unsafe { value_layout(plan_val) } != Some(ObjectLayout::Instance) {
+        return None;
+    }
+    let raw = value_as_raw_ptr(plan_val);
+    let inst = unsafe {
+        ThinPtr::<bex2_heap_types::InstanceObject>::from_addr(NonNull::new_unchecked(raw.cast()))
+    };
+    if usize::from(unsafe { *inst.as_ref().type_args() }) < 2 {
+        return None;
+    }
+    let slots = unsafe { instance_slots_ptr(raw) };
+    let ok_ty = extract_type_ptr(unsafe { (*slots.add(0)).get_relaxed() })?;
+    let err_ty = extract_type_ptr(unsafe { (*slots.add(1)).get_relaxed() })?;
+    Some(worker.alloc_future_ty_from_parts(ok_ty, err_ty))
 }

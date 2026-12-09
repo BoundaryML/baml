@@ -279,15 +279,15 @@ pub struct LocalInterfaceDecl {
     pub args: Vec<(Name, Vec<RuntimeInterface>)>,
     /// Direct `requires` targets.
     pub requires: Vec<RuntimeInterface>,
-    /// Associated-type bounds.
-    pub assoc: Vec<(Name, RuntimeInterface)>,
+    /// Declared associated types in declaration order, with optional interface bound.
+    pub assoc: Vec<(Name, Option<RuntimeInterface>)>,
     /// Declared fields in dispatch-index order.
     pub fields: Vec<LocalInterfaceField>,
     /// Required methods followed by default methods, each group in declaration order.
     pub methods: Vec<LocalInterfaceMethod>,
-    /// Shared native structural default implementation, if this is a structural
-    /// language interface (e.g. `Equals`, `ToJson`).
-    pub structural_default: Option<(StructuralInterface, FuncId)>,
+    /// Shared native structural default implementation (`kind`, `(method_name, func_id)`
+    /// pairs), if this is a structural language interface (e.g. `Equals`, `ToJson`).
+    pub structural_default: Option<(StructuralInterface, Vec<(Name, FuncId)>)>,
     /// True when the interface carries `//baml:in_class_only`.
     pub in_class_only: bool,
 }
@@ -965,7 +965,9 @@ impl Validator<'_> {
                     self.check_runtime_interface(req, context)?;
                 }
                 for (_, assoc_bound) in &iface.assoc {
-                    self.check_runtime_interface(assoc_bound, context)?;
+                    if let Some(assoc_bound) = assoc_bound {
+                        self.check_runtime_interface(assoc_bound, context)?;
+                    }
                 }
                 for field in &iface.fields {
                     self.check_runtime_ty(&field.ty, context)?;
@@ -983,8 +985,10 @@ impl Validator<'_> {
                         self.check_func_id(default_id, context)?;
                     }
                 }
-                if let Some((_, default_id)) = iface.structural_default {
-                    self.check_func_id(default_id, context)?;
+                if let Some((_, methods)) = &iface.structural_default {
+                    for &(_, default_id) in methods {
+                        self.check_func_id(default_id, context)?;
+                    }
                 }
             }
             LocalTypeDecl::RecursiveTypeAlias { definition } => {

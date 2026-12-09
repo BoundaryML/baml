@@ -636,6 +636,9 @@ pub struct Closure {
     /// closure is invoked, so that `LoadType(TypeArgRef(N))` inside the
     /// closure body resolves correctly.
     pub captured_type_args: Box<[crate::RealizedTy]>,
+    /// Lazy GC-stable 64-bit identity ID used for universal closure hashing.
+    #[borsh(skip)]
+    pub identity_id: crate::IdentityId,
 }
 
 /// A method bound to a specific receiver instance.

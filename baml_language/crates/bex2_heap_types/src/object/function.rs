@@ -5,7 +5,7 @@ use baml_type::TyTemplate;
 use crate::{
     CellObject, ClassObject, ImplRuleObject, InterfaceBound, InterfaceObject, LocalName,
     ObjectHeader, ObjectLayout, ObjectTail, PackageObject, SharedStr, ThinAccess, ThinArc, ThinPtr,
-    TypeObject, Value, arena::ArenaList,
+    TypeHead, TypeObject, Value, arena::ArenaList,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -53,6 +53,14 @@ impl EntryPoint {
     }
 }
 
+/// Optional return & throws type metadata allocated in the owning [`PackageArena`](crate::PackageArena)
+/// only when reflection metadata is materialized, keeping non-reflect binaries lean.
+#[repr(C)]
+pub struct FunctionSignatureMeta {
+    pub ret_ty: TyTemplate<TypeHead>,
+    pub throws_ty: TyTemplate<TypeHead>,
+}
+
 /// What a function is: one per function, whatever it is called with.
 ///
 /// Every callable has its `entry` at offset 8 and is itself the closure word,
@@ -72,8 +80,13 @@ pub struct RawFunctionObject {
     pub type_args: ArenaList<RawFunctionTypeParam>,
     /// All positional args must come before all kwargs
     pub value_args: ArenaList<RawFunctionValueParam>,
+    /// Optional return/throws signature metadata (`None` when reflection is unused).
+    pub signature: Option<ThinPtr<FunctionSignatureMeta>>,
     /// How many variable cells a closure of it captures.
     pub capture_count: u32,
+    /// Minimum number of bound type arguments required by the compiled body
+    /// (`0` when the body reads no caller `TypeArgRef` slots).
+    pub body_required_type_args: u16,
 }
 const _: () = assert!(::core::mem::offset_of!(RawFunctionObject, entry) == 8);
 
@@ -88,7 +101,9 @@ impl RawFunctionObject {
         docstring: Option<SharedStr>,
         type_args: ArenaList<RawFunctionTypeParam>,
         value_args: ArenaList<RawFunctionValueParam>,
+        signature: Option<ThinPtr<FunctionSignatureMeta>>,
         capture_count: u32,
+        body_required_type_args: u16,
     ) -> Self {
         Self {
             header: ObjectHeader::new(ObjectLayout::RawFunction),
@@ -100,7 +115,9 @@ impl RawFunctionObject {
             docstring,
             type_args,
             value_args,
+            signature,
             capture_count,
+            body_required_type_args,
         }
     }
 }
@@ -116,7 +133,7 @@ pub struct RawFunctionValueParam {
     pub name: SharedStr,
     /// If `true`, then `OmittedArg` may be passed here
     pub is_kwarg: bool,
-    pub ty: TyTemplate,
+    pub ty: TyTemplate<TypeHead>,
 }
 
 #[repr(C, u8)]
@@ -156,6 +173,8 @@ pub struct ClosureObject {
     /// The body of the function, which reads its captures from this object.
     pub entry: EntryPoint,
     pub function: ThinPtr<RawFunctionObject>,
+    /// Lazily assigned unique identity id (`0` = unassigned) for GC-stable default hashing.
+    pub identity_id: ::core::sync::atomic::AtomicU64,
     /// `[generics ++ variable cells]`: `function.type_args.len()` type
     /// objects, then `function.capture_count` values that each point at a
     /// [`CellObject`].
@@ -168,6 +187,7 @@ pub union ClosureCapture {
     pub cell: ThinPtr<CellObject>,
 }
 const _: () = assert!(::core::mem::offset_of!(ClosureObject, entry) == 8);
+const _: () = assert!(::core::mem::offset_of!(ClosureObject, identity_id) == 24);
 
 // The length of the tail of these three is read from their function, which
 // may be gone when one of them is released. They own nothing, so releasing

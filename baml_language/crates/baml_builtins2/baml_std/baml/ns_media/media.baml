@@ -403,9 +403,6 @@ class Pdf {
         function eq(self, other: Self) -> bool throws never {
             _same(self, other)
         }
-    }
-
-    implements root.Hash {
         function hash(self, state: root.hash.Hasher) -> void throws never {
             _hash(self, state)
         }
@@ -537,9 +534,6 @@ class Audio {
         function eq(self, other: Self) -> bool throws never {
             _same(self, other)
         }
-    }
-
-    implements root.Hash {
         function hash(self, state: root.hash.Hasher) -> void throws never {
             _hash(self, state)
         }
@@ -671,9 +665,6 @@ class Video {
         function eq(self, other: Self) -> bool throws never {
             _same(self, other)
         }
-    }
-
-    implements root.Hash {
         function hash(self, state: root.hash.Hasher) -> void throws never {
             _hash(self, state)
         }
@@ -805,9 +796,6 @@ class Image {
         function eq(self, other: Self) -> bool throws never {
             _same(self, other)
         }
-    }
-
-    implements root.Hash {
         function hash(self, state: root.hash.Hasher) -> void throws never {
             _hash(self, state)
         }
