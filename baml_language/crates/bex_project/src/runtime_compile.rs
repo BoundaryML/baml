@@ -13,7 +13,7 @@ use baml_compiler_diagnostics::{
     Severity,
 };
 use baml_compiler2_emit::OptLevel;
-use baml_compiler2_hir_ty::package_interface::{PackageInterface, WireInterface, interface_digest};
+use baml_compiler2_hir_ty::package_interface::{BcuMeta, PackageInterface, interface_digest};
 use baml_db::{CheckedWorld, Dependency, ProjectDatabase, ProjectDiagnostics, SourceRootSpec};
 use baml_type::{
     WireName,
@@ -142,7 +142,7 @@ fn projected_interface(
     edges: &IndexMap<Name, bex_vm_types::RuntimeMountEdge>,
     built: &IndexMap<bex_vm_types::RuntimePackageIdentity, PackageInterface<WireName>>,
     digest_of: &dyn Fn(bex_vm_types::RuntimePackageIdentity) -> Digest,
-) -> Result<WireInterface, RuntimeCompileDiagnostic> {
+) -> Result<BcuMeta, RuntimeCompileDiagnostic> {
     use baml_compiler2_hir_ty::package_interface::{
         ExportedClassBody, ExportedFieldAttrs, ExportedImpl, ExportedImplOrigin, ExportedType,
         ReExport,
@@ -458,7 +458,7 @@ fn projected_interface(
             methods: Vec::new(),
         });
     }
-    Ok(WireInterface {
+    Ok(BcuMeta {
         claimed: baml_base::ClaimedIdentity::default(),
         compiler_version: baml_compiler2_hir_ty::package_interface::COMPILER_VERSION.to_owned(),
         dependencies: slots.locators(),
@@ -732,11 +732,8 @@ impl RuntimeCompiler for ProjectRuntimeCompiler {
             let name = names[&identity].clone();
             let (interface, blob) = match &mount.surface {
                 bex_vm_types::RuntimeMountSurface::Compiled(blob) => {
-                    let interface = baml_artifact::decode::<WireInterface>(
-                        baml_artifact::ArtifactKind::PackageInterface,
-                        blob,
-                    )
-                    .map_err(|error| mount_error(&name, &error))?;
+                    let interface = BcuMeta::decode_artifact(blob)
+                        .map_err(|error| mount_error(&name, &error))?;
                     (interface.rows, blob.clone())
                 }
                 bex_vm_types::RuntimeMountSurface::Projected(surface) => {

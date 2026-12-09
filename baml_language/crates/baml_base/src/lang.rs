@@ -24,9 +24,11 @@ use std::fmt;
 
 use borsh::{BorshDeserialize, BorshSerialize};
 
+use crate::Name;
 #[cfg(doc)]
 use crate::PathOrigin;
-use crate::{Name, files::SourceRoot};
+#[cfg(feature = "salsa")]
+use crate::files::SourceRoot;
 
 /// A stdlib package, by identity.
 ///
@@ -313,12 +315,14 @@ fn string_literal_prefix(text: &str) -> Option<&str> {
 /// Where the stdlib packages are installed. A package is absent when the
 /// stdlib (or that package) is not installed in the database, in which case
 /// every identity test against it is `false`.
+#[cfg(feature = "salsa")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct LangRoots {
     /// Indexed by the package's position in [`LangPackage::ALL`].
     roots: [Option<SourceRoot>; LangPackage::ALL.len()],
 }
 
+#[cfg(feature = "salsa")]
 impl LangRoots {
     /// The root `package` is installed at, if any.
     #[must_use]

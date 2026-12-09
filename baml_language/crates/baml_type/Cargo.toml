@@ -4,8 +4,12 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
+[features]
+default = [ "salsa" ]
+salsa = [ "baml_base/salsa" ]
+
 [dependencies]
-baml_base = { workspace = true }
+baml_base = { workspace = true, default-features = false }
 baml_type_macros = { workspace = true }
 bitflags = { workspace = true }
 borsh = { workspace = true }

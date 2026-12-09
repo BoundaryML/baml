@@ -26,7 +26,7 @@
 
 use baml_base::Name;
 use baml_compiler2_emit::{OptLevel, emit_package};
-use baml_compiler2_hir_ty::package_interface::{ExportedType, WireInterface, export_interface};
+use baml_compiler2_hir_ty::package_interface::{BcuMeta, ExportedType, export_interface};
 use baml_db::{
     CheckedWorld, EmittedPackage, PackageCache, ProjectDatabase, collect_diagnostics,
     testing::assert_no_diagnostic_errors,
@@ -156,7 +156,7 @@ fn library_db() -> ProjectDatabase {
 
 struct LibraryArtifacts {
     blob: Vec<u8>,
-    interface: WireInterface,
+    interface: BcuMeta,
     /// `app`'s run artifact: what a store serves for its mount.
     emitted: EmittedPackage,
 }
@@ -198,11 +198,7 @@ fn library_artifacts() -> LibraryArtifacts {
     let interface = export_interface(&db, app);
     let blob = baml_artifact::encode(baml_artifact::ArtifactKind::PackageInterface, &interface)
         .expect("serialize app package interface");
-    let round_trip = baml_artifact::decode::<WireInterface>(
-        baml_artifact::ArtifactKind::PackageInterface,
-        &blob,
-    )
-    .expect("deserialize app package interface");
+    let round_trip = BcuMeta::decode_artifact(&blob).expect("deserialize app package interface");
     assert_eq!(
         interface, round_trip,
         "interface blob must round-trip exactly"
@@ -670,7 +666,7 @@ fn blob_vs_blob_overlap_is_not_expressible_for_valid_artifacts() {
 
 /// `app`'s interface with one free function the consumers below never name
 /// removed: a different interface, hence a different fingerprint.
-fn mutated_interface(artifacts: &LibraryArtifacts) -> WireInterface {
+fn mutated_interface(artifacts: &LibraryArtifacts) -> BcuMeta {
     let mut interface = artifacts.interface.clone();
     let root_functions = interface
         .rows
@@ -683,7 +679,7 @@ fn mutated_interface(artifacts: &LibraryArtifacts) -> WireInterface {
     interface
 }
 
-fn encode_interface(interface: &WireInterface) -> Vec<u8> {
+fn encode_interface(interface: &BcuMeta) -> Vec<u8> {
     baml_artifact::encode(baml_artifact::ArtifactKind::PackageInterface, interface)
         .expect("serialize app package interface")
 }

@@ -11,7 +11,7 @@
 //! salsa input.
 //!
 //! Generic over the head like the types it holds: the solver works at the
-//! compile-time head ([`DeclName`], the default), persisted seeds locate
+//! compile-time head (`DeclName`, the default), persisted seeds locate
 //! heads by edge path from the file's own package
 //! (`FunctionThrowFacts<PathName>`), and the seed boundary converts between
 //! them through the file's root.
@@ -21,10 +21,10 @@ use std::collections::BTreeSet;
 use baml_base::Name;
 use borsh::{BorshDeserialize, BorshSerialize};
 
-use crate::{DeclName, Ty};
+use crate::{DefaultCompilerHead, Ty};
 
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
-pub struct FunctionThrowFacts<N: Clone + Ord = DeclName> {
+pub struct FunctionThrowFacts<N: Clone + Ord = DefaultCompilerHead> {
     /// Solver key (`throw_set_key` form: namespace-qualified short name).
     pub key: Name,
     /// Direct throw facts: declared `throws` clause (when closed) or facts

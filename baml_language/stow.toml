@@ -100,7 +100,7 @@ approved_prefixes = ["compiler", "builtins", "builtins2", "compiler2", "type", "
 # the same shape), not a prefix + word.
 # `test_impact` is one name: `baml_test_impact`, the test-selection analysis
 # behind `baml test --since REV --incremental`.
-approved_suffixes = ["artifact", "compiler2_hir_ty", "project_root", "test_support", "test_impact"]
+approved_suffixes = ["artifact", "bcu", "compiler2_hir_ty", "project_root", "test_impact", "test_support"]
 test_crate_exceptions = ["baml_tests"]
 embed_crates = ["bex_project"]
 # The Rust SDK runtime crate keeps the `bridge_rust` folder (mirroring
@@ -162,6 +162,30 @@ reason = "Only the compiler's output side (emit, the linker crates, baml_db) sho
 pattern.select = "bex_vm_types"
 allowed_crates = ["baml_compiler_emit", "baml_compiler2_emit", "baml_linker", "baml_linker_types", "baml_db", "baml_cli", "baml_exec", "baml_pack_host", "baml_query_btel", "baml_test_support"]
 reason = "Only the compiler's output side (emit, the linker crates, baml_db) should depend on bex_vm_types (pure data layer; baml_query_btel: non-production dev/build dependencies only)."
+
+# `baml_bcu` (and other pure wire/type crates) must stay Salsa-free so artifacts
+# can be read, validated, and formatted without pulling in the query engine.
+# Keep both `salsa` allowlists in sync (`baml_type` uses `salsa` only in
+# `[dev-dependencies]` for `SourceRoot` test fixtures).
+[[namespaces.dependency_rules]]
+pattern = "salsa"
+allowed_prefixes = ["compiler", "compiler2"]
+allowed_crates = ["baml_base", "baml_db", "baml_fmt", "baml_ide", "baml_lsp", "baml_parser"]
+regular_deps_only = true
+reason = "Pure data/wire crates (including baml_bcu) must not depend on salsa."
+
+[[namespaces.dependency_rules]]
+pattern = "salsa"
+allowed_prefixes = ["compiler", "compiler2"]
+allowed_crates = ["baml_base", "baml_db", "baml_fmt", "baml_ide", "baml_lsp", "baml_parser", "baml_type"]
+reason = "Pure data/wire crates (including baml_bcu) must not depend on salsa (baml_type: dev-dependencies only)."
+
+# `baml_linker*` is the bytecode linker output layer; pure wire crates like
+# `baml_bcu` and compiler frontend/middle crates must not depend on it.
+[[namespaces.dependency_rules]]
+pattern = "baml_linker*"
+allowed_crates = ["baml_compiler2_emit", "baml_db", "baml_linker"]
+reason = "Only emit, baml_db, and baml_linker may depend on baml_linker* crates (not baml_bcu or frontend crates)."
 
 
 # tools namespace configuration
