@@ -20,7 +20,7 @@ use baml_type::{Literal, RealizedTy};
 use bex2_abi::{value_as_raw_ptr, value_layout};
 use bex2_heap_types::{
     ArrayObject, ClassKind, ClassObject, EnumObject, EnumVariantObject, InstanceObject, MapObject,
-    ObjectLayout, PackageObject, RustInstanceObject, ThinPtr, TypeHead, Value,
+    ObjectLayout, PackageObject, RustInstanceObject, ThinPtr, TypeHead, TypeObject, Value,
 };
 
 use crate::{
@@ -330,6 +330,23 @@ impl Enc<'_> {
         }
     }
 
+    /// A `reflect.Type` value's description: the JSON form `describe`
+    /// writes types in (a recursive alias by name), which a host sends back
+    /// as it is and `baml_lib_instantiate` also reads.
+    fn type_description(&self, v: Value) -> Result<String, String> {
+        // SAFETY: header read of a live value.
+        if unsafe { value_layout(v) } != Some(ObjectLayout::Type) {
+            return Err(mismatch("type", v));
+        }
+        // SAFETY: a live type object; its type never changes.
+        let realized = unsafe { &(*value_as_raw_ptr(v).cast::<TypeObject>()).ty };
+        let ty = self
+            .program
+            .ty_of_type_value(realized)
+            .map_err(|e| format!("this type cannot be described to the host: {e}"))?;
+        Ok(crate::describe::type_value_json(self.program, &ty).to_string())
+    }
+
     fn put_handle(&mut self, v: Value, origin: Origin) -> Result<(), String> {
         let h = self.handles.issue(v, origin)?;
         self.added.push(h);
@@ -580,7 +597,11 @@ impl Enc<'_> {
                 }
                 self.put_handle(v, Origin::Typed(ty.clone()))?;
             }
-            Ty::Type => return Err("a value of type `type` cannot cross the boundary".to_string()),
+            // By description: the JSON form `describe` writes types in.
+            Ty::Type => {
+                let desc = self.type_description(v)?;
+                self.out.put_blob(desc.as_bytes())?;
+            }
             Ty::Never => return Err("a value of type `never` cannot exist".to_string()),
             Ty::Alias(..) | Ty::AliasRef(_) => unreachable!("handled at the top of `typed`"),
         }
@@ -830,7 +851,9 @@ impl Enc<'_> {
                 Ok(())
             }
             Some(ObjectLayout::Type) => {
-                Err("a value of kind `type` cannot cross the boundary".to_string())
+                let desc = self.type_description(v)?;
+                self.out.put_u8(dyn_tag::TYPE);
+                self.out.put_blob(desc.as_bytes())
             }
             _ => Err(format!(
                 "a value of kind `{}` cannot cross the boundary",
@@ -1246,7 +1269,8 @@ fn kind_fits(program: &Program, v: Value, m: &Ty) -> bool {
         Ty::Future(..) => layout == Some(ObjectLayout::Future),
         Ty::Unknown | Ty::Erased | Ty::Projection(..) | Ty::TypeParam(_) | Ty::Interface(_) => true,
         Ty::Optional(_) | Ty::Union(_) => true,
-        Ty::Type | Ty::Never => false,
+        Ty::Type => layout == Some(ObjectLayout::Type),
+        Ty::Never => false,
     }
 }
 
@@ -1305,6 +1329,7 @@ fn exact_member(program: &Program, v: Value, members: &[Ty]) -> Option<usize> {
                 .iter()
                 .position(|m| matches!(m, Ty::Enum(e) if *e == id))
         }
+        Some(ObjectLayout::Type) => members.iter().position(|m| matches!(m, Ty::Type)),
         _ => None,
     }
 }

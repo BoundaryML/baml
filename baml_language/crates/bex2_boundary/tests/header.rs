@@ -368,6 +368,7 @@ fn header_constants_match_code() {
             "BAML_LIB_TAG_HOST_VALUE",
             i64::from(format::dyn_tag::HOST_VALUE),
         ),
+        ("BAML_LIB_TAG_TYPE", i64::from(format::dyn_tag::TYPE)),
     ] {
         assert!(
             code.insert(name.to_string(), value).is_none(),

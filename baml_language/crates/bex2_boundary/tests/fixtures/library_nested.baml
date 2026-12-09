@@ -145,3 +145,125 @@ function hof_twice(cb: (f: (x: int) -> int throws never, g: (x: int) -> int thro
 function make_applier() -> (f: (x: int) -> int throws never, x: int) -> int throws never {
     (f: (x: int) -> int throws never, x: int) -> int { f(x) * 2 }
 }
+
+// `type` values (reflect.Type), as in the shared fixture `function_calls`
+// (`ns_go_type_tests`): they cross by description.
+
+class TypeBox {
+    direct: reflect.Type,
+    optional: reflect.Type?,
+    list: reflect.Type[],
+    mapping: map<string, reflect.Type>,
+}
+
+class ReflectedClass {
+    value: string,
+}
+
+enum ReflectedEnum {
+    FIRST
+    SECOND
+}
+
+class GenericBox<T> {
+    value: T,
+}
+
+type ReflectedAlias = string[]
+
+type RecTree = string | RecTree[]
+
+function type_name(value: reflect.Type) -> string {
+    value.to_string()
+}
+
+function round_trip_type(value: reflect.Type) -> reflect.Type {
+    value
+}
+
+function types_equal(a: reflect.Type, b: reflect.Type) -> bool {
+    a == b
+}
+
+function reflected_int() -> reflect.Type {
+    int.type()
+}
+
+function reflected_container() -> reflect.Type {
+    reflect.Type.of<map<string, int[]>>()
+}
+
+function reflected_union() -> reflect.Type {
+    reflect.Type.of<int | string>()
+}
+
+function reflected_primitives() -> reflect.Type[] {
+    [
+        string.type(),
+        int.type(),
+        bigint.type(),
+        float.type(),
+        bool.type(),
+        reflect.Type.of<null>(),
+        uint8array.type(),
+        reflect.Type.type(),
+    ]
+}
+
+function reflected_literals() -> reflect.Type[] {
+    [
+        reflect.Type.of<"literal">(),
+        reflect.Type.of<42>(),
+        reflect.Type.of<42n>(),
+        reflect.Type.of<true>(),
+    ]
+}
+
+function get_reflected_class() -> reflect.Type {
+    ReflectedClass.type()
+}
+
+function get_reflected_enum() -> reflect.Type {
+    ReflectedEnum.type()
+}
+
+function get_reflected_alias() -> reflect.Type {
+    reflect.Type.of<ReflectedAlias>()
+}
+
+function reflected_generic_class() -> reflect.Type {
+    GenericBox<int>.type()
+}
+
+function reflected_rec_alias() -> reflect.Type {
+    reflect.Type.of<RecTree>()
+}
+
+// Names the recursive alias in a signature, so the export table has it.
+function echo_tree(t: RecTree) -> RecTree {
+    t
+}
+
+function round_trip_optional_type(value: reflect.Type?) -> reflect.Type? {
+    value
+}
+
+function round_trip_type_list(value: reflect.Type[]) -> reflect.Type[] {
+    value
+}
+
+function round_trip_type_map(value: map<string, reflect.Type>) -> map<string, reflect.Type> {
+    value
+}
+
+function round_trip_type_box(value: TypeBox) -> TypeBox {
+    value
+}
+
+function round_trip_type_or_string(value: reflect.Type | string) -> reflect.Type | string {
+    value
+}
+
+function call_type_callback(callback: (reflect.Type) -> reflect.Type, value: reflect.Type) -> reflect.Type {
+    callback(value)
+}

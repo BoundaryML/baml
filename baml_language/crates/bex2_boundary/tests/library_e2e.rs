@@ -4685,3 +4685,249 @@ fn function_types_with_functions_inside(h: &Arc<Host>) {
         assert_eq!(h.release(x), OK);
     }
 }
+
+/// A `type` description as JSON, from `len` + UTF-8 at the reader.
+fn read_type(rd: &mut Rd<'_>) -> Json {
+    serde_json::from_str(&rd.str()).expect("a type description is JSON")
+}
+
+/// `type` values cross by description: the JSON form `describe` writes
+/// types in and `baml_lib_instantiate` reads, a recursive alias by name.
+/// Typed (`len` + JSON) and self-describing (tag 18), in containers,
+/// optionals, unions, class fields, and as a host function's argument and
+/// result.
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn type_values_by_description() {
+    let h = nested_host();
+    let ty = |name: &str| {
+        let r = h.sync(name, &[]);
+        let mut rd = returned(&r);
+        let j = read_type(&mut rd);
+        rd.done();
+        j
+    };
+    let class = |name: &str| json!({"kind": "class", "id": h.type_id(name), "name": name});
+    // Out: each kind's description.
+    assert_eq!(ty("reflected_int"), json!({"kind": "int"}));
+    assert_eq!(
+        ty("reflected_container"),
+        json!({"kind": "map", "key": {"kind": "string"}, "value": {"kind": "list", "of": {"kind": "int"}}})
+    );
+    let u = ty("reflected_union");
+    assert_eq!(u["kind"], "union", "{u}");
+    let mut kinds: Vec<String> = u["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["kind"].to_string())
+        .collect();
+    kinds.sort();
+    assert_eq!(kinds, vec!["\"int\"", "\"string\""]);
+    assert_eq!(ty("get_reflected_class"), class("ReflectedClass"));
+    assert_eq!(
+        ty("get_reflected_enum"),
+        json!({"kind": "enum", "id": h.type_id("ReflectedEnum"), "name": "ReflectedEnum"})
+    );
+    // A non-recursive alias is expanded by the compiler already.
+    assert_eq!(
+        ty("get_reflected_alias"),
+        json!({"kind": "list", "of": {"kind": "string"}})
+    );
+    let mut g = class("GenericBox");
+    g["args"] = json!([{"kind": "int"}]);
+    assert_eq!(ty("reflected_generic_class"), g);
+    // A recursive alias stays the alias, by name.
+    let rec = ty("reflected_rec_alias");
+    assert_eq!(rec["kind"], "alias", "{rec}");
+    assert!(
+        rec["qualified_name"].as_str().unwrap().ends_with("RecTree"),
+        "{rec}"
+    );
+    let list = |name: &str| {
+        let r = h.sync(name, &[]);
+        let mut rd = returned(&r);
+        let n = rd.u32();
+        let v: Vec<Json> = (0..n).map(|_| read_type(&mut rd)).collect();
+        rd.done();
+        v
+    };
+    let kinds: Vec<Json> = list("reflected_primitives")
+        .iter()
+        .map(|t| t["kind"].clone())
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            json!("string"),
+            json!("int"),
+            json!("bigint"),
+            json!("float"),
+            json!("bool"),
+            json!("null"),
+            json!("bytes"),
+            json!("type")
+        ]
+    );
+    assert_eq!(
+        list("reflected_literals"),
+        vec![
+            json!({"kind": "literal", "value": "literal"}),
+            json!({"kind": "literal", "value": 42}),
+            json!({"kind": "literal", "value": "42", "bigint": true}),
+            json!({"kind": "literal", "value": true})
+        ]
+    );
+    // In: every description above comes back as the same type, and the
+    // value built from it is `==` to the original (structural).
+    let typed = |j: &Json| W::new().arg().str(&j.to_string());
+    for j in [
+        ty("reflected_int"),
+        ty("reflected_container"),
+        u,
+        class("ReflectedClass"),
+        ty("get_reflected_enum"),
+        g.clone(),
+        rec,
+        json!({"kind": "type"}),
+        json!({"kind": "literal", "value": "42", "bigint": true}),
+        json!({"kind": "function", "params": [{"kind": "int"}], "returns": {"kind": "string"}, "throws": {"kind": "never"}}),
+    ] {
+        let r = h.sync("round_trip_type", &typed(&j).bytes());
+        let mut rd = returned(&r);
+        let back = read_type(&mut rd);
+        rd.done();
+        if j["kind"] == "function" {
+            assert_eq!(
+                back["signature"]["returns"],
+                json!({"kind": "string"}),
+                "{back}"
+            );
+        } else {
+            assert_eq!(back, j);
+        }
+    }
+    let r = h.sync(
+        "types_equal",
+        &typed(&ty("reflected_container"))
+            .arg()
+            .str(&ty("reflected_container").to_string())
+            .bytes(),
+    );
+    assert_eq!(r, (RETURNED, vec![1]));
+    let r = h.sync(
+        "types_equal",
+        &typed(&json!({"kind": "int"}))
+            .arg()
+            .str(&json!({"kind": "string"}).to_string())
+            .bytes(),
+    );
+    assert_eq!(r, (RETURNED, vec![0]));
+    let r = h.sync("type_name", &typed(&class("ReflectedClass")).bytes());
+    assert!(
+        String::from_utf8_lossy(&r.1).contains("ReflectedClass"),
+        "{}",
+        text(&r)
+    );
+    // Containers, optionals, a union, a class field.
+    let int = json!({"kind": "int"});
+    let s = int.to_string();
+    let r = h.sync(
+        "round_trip_type_list",
+        &W::new().arg().u32(2).str(&s).str(&s).bytes(),
+    );
+    assert_eq!(r, (RETURNED, W::new().u32(2).str(&s).str(&s).bytes()));
+    let r = h.sync(
+        "round_trip_type_map",
+        &W::new().arg().u32(1).str("k").str(&s).bytes(),
+    );
+    assert_eq!(r, (RETURNED, W::new().u32(1).str("k").str(&s).bytes()));
+    let r = h.sync(
+        "round_trip_optional_type",
+        &W::new().arg().u8(1).str(&s).bytes(),
+    );
+    assert_eq!(r, (RETURNED, W::new().u8(1).str(&s).bytes()));
+    let r = h.sync("round_trip_optional_type", &W::new().arg().u8(0).bytes());
+    assert_eq!(r, (RETURNED, vec![0]));
+    let members =
+        h.func_json(h.id("round_trip_type_or_string"))["params"][0]["type"]["members"].clone();
+    let ti = members
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|m| m["kind"] == "type")
+        .unwrap() as u32;
+    let r = h.sync(
+        "round_trip_type_or_string",
+        &W::new().arg().u8(16).u32(ti).str(&s).bytes(),
+    );
+    assert_eq!(r, (RETURNED, W::new().u32(ti).str(&s).bytes()));
+    // Self-describing in a union argument: tag 18.
+    let r = h.sync(
+        "round_trip_type_or_string",
+        &W::new().arg().u8(18).str(&s).bytes(),
+    );
+    assert_eq!(r, (RETURNED, W::new().u32(ti).str(&s).bytes()));
+    let tbox = W::new()
+        .arg()
+        .str(&s)
+        .u8(1)
+        .str(&s)
+        .u32(1)
+        .str(&s)
+        .u32(1)
+        .str("m")
+        .str(&s);
+    let r = h.sync("round_trip_type_box", &tbox.bytes());
+    assert_eq!(
+        r,
+        (
+            RETURNED,
+            W::new()
+                .str(&s)
+                .u8(1)
+                .str(&s)
+                .u32(1)
+                .str(&s)
+                .u32(1)
+                .str("m")
+                .str(&s)
+                .bytes()
+        )
+    );
+    // Under `unknown`: a type carries its description, so it crosses (tag 18).
+    let r = h.sync("echo_any", &W::new().arg().u8(18).str(&s).bytes());
+    assert_eq!(r, (RETURNED, W::new().u8(18).str(&s).bytes()));
+    // A host function's argument and result: tag 18 both ways.
+    h.add_host_fn(990, |args| {
+        assert_eq!(&args[..5], &[1, 0, 0, 0, 18], "{args:?}");
+        let mut rd = Rd(&args[5..]);
+        let t = read_type(&mut rd);
+        Some((
+            0,
+            W::new()
+                .u8(18)
+                .str(&json!({"kind": "list", "of": t}).to_string())
+                .bytes(),
+        ))
+    });
+    let r = h.run(
+        "call_type_callback",
+        &host_fn_arg(W::new(), 990).arg().str(&s).bytes(),
+    );
+    let mut rd = returned(&r);
+    assert_eq!(
+        read_type(&mut rd),
+        json!({"kind": "list", "of": {"kind": "int"}})
+    );
+    // Refused, with the reason: not JSON, an unknown type.
+    let r = h.sync("round_trip_type", &W::new().arg().str("int").bytes());
+    assert_eq!(r.0, REFUSED, "{}", text(&r));
+    assert!(text(&r).contains("not JSON"), "{}", text(&r));
+    let r = h.sync(
+        "round_trip_type",
+        &typed(&json!({"kind": "class", "qualified_name": "Nope"})).bytes(),
+    );
+    assert_eq!(r.0, REFUSED, "{}", text(&r));
+    assert!(text(&r).contains("Nope"), "{}", text(&r));
+}

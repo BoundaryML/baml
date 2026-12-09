@@ -197,6 +197,12 @@ extern "C" {
    The same 9 bytes in the typed form, wherever the declared type is baml.host.Value. */
 #define BAML_LIB_TAG_HOST_VALUE 17
 
+/* Self-describing tag of a reflect.Type value (both directions, also under `unknown`):
+   then len and the type's description as UTF-8 JSON, in the form describe writes types
+   (a recursive alias as {"kind": "alias", "qualified_name"}). The same len + JSON, without
+   the tag, is the typed form wherever the declared type is {"kind": "type"}. */
+#define BAML_LIB_TAG_TYPE 18
+
 typedef struct {
     uint32_t size;      /* sizeof(baml_lib_config); fields beyond it are not read */
     uint32_t workers;   /* worker threads; 0 = $BAML_WORKERS if set, else one per core (at most 64) */
@@ -272,6 +278,9 @@ void baml_lib_shutdown(void);
  * (when "exact") and passed back where the same type is declared; under
  * {"kind": "unknown"} it carries no type and can only be released
  * (README.md, "Handles"),
+ * {"kind": "type"} (a reflect.Type value: it crosses by description, the
+ * JSON of a type in this same form, a recursive alias as {"kind": "alias",
+ * "qualified_name"}; README.md, "Type values"),
  * {"kind": "unknown"} (any value, self-describing), {"kind": "erased"} (a type
  * parameter or recursive alias the compiled code does not know at run time:
  * no value is accepted there), ...

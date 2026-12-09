@@ -271,8 +271,8 @@ pub struct FnTy {
 }
 
 impl FnTy {
-    /// Every type in it can be checked at run time (no type parameter,
-    /// erased or `reflect.Type` type anywhere; a function type or a future
+    /// Every type in it can be checked at run time (no type parameter or
+    /// erased type anywhere; a function type or a future
     /// in it is checked as a handle issued under that type, at any depth), so
     /// a host function or a function handle is accepted there (`"exact"` in
     /// `describe`).
@@ -286,7 +286,7 @@ fn checkable(t: &Ty) -> bool {
     match t {
         Ty::Function(f) => f.exact(),
         Ty::Future(v, e) => checkable(v) && checkable(e),
-        Ty::TypeParam(_) | Ty::Erased | Ty::Projection(..) | Ty::Type => false,
+        Ty::TypeParam(_) | Ty::Erased | Ty::Projection(..) => false,
         Ty::List(i) | Ty::Optional(i) => checkable(i),
         Ty::Map(k, v) => checkable(k) && checkable(v),
         Ty::Tuple(ts) | Ty::Union(ts) | Ty::Generic(_, ts) => ts.iter().all(checkable),
@@ -1010,6 +1010,7 @@ impl Program {
             "unknown" => Ty::Unknown,
             "never" => Ty::Never,
             "host_value" => Ty::HostValue,
+            "type" => Ty::Type,
             "literal" => {
                 let v = j.get("value").ok_or("literal: no `value`")?;
                 Ty::Literal(match v {
@@ -1179,6 +1180,113 @@ impl Program {
             },
             Ty::Future(v, e) => RealizedTy::Future(Box::new(r(v)?), Box::new(r(e)?)),
             Ty::Erased | Ty::Projection(..) | Ty::TypeParam(_) => return None,
+        })
+    }
+
+    /// The declared form of a run-time type (a `reflect.Type` value's
+    /// `TypeObject.ty`), to describe it to a host: the inverse of
+    /// [`Self::realized`]. A recursive alias stays [`Ty::Alias`] (it is
+    /// described by name). Refused, with the reason, for what a description
+    /// cannot say: a class, enum, interface or alias the export table does
+    /// not list, an interface with type arguments or associated types, a
+    /// type variable or a projection.
+    pub fn ty_of_type_value(&self, r: &RealizedTy<TypeHead>) -> Result<Ty, String> {
+        let rec = |x: &RealizedTy<TypeHead>| self.ty_of_type_value(x);
+        let decl = |head: &TypeHead| head.declaration().addr().as_ptr() as usize;
+        let unlisted =
+            |head: &TypeHead| format!("`{}` is not in the export table", head_name(head));
+        Ok(match r {
+            RealizedTy::Null => Ty::Null,
+            RealizedTy::Bool => Ty::Bool,
+            RealizedTy::Int => Ty::Int,
+            RealizedTy::Float => Ty::Float,
+            RealizedTy::String => Ty::String,
+            RealizedTy::Uint8Array => Ty::Bytes,
+            RealizedTy::Bigint => Ty::Bigint,
+            RealizedTy::Unknown => Ty::Unknown,
+            RealizedTy::Never => Ty::Never,
+            RealizedTy::Type => Ty::Type,
+            RealizedTy::Literal(lit, _) => Ty::Literal(lit_of(lit)),
+            RealizedTy::Class(head, args) => {
+                let id = self
+                    .by_class
+                    .get(&decl(head))
+                    .copied()
+                    .ok_or_else(|| unlisted(head))?;
+                let args = args.iter().map(rec).collect::<Result<Vec<_>, _>>()?;
+                self.ty_of_def(id, args, None)
+            }
+            RealizedTy::Enum(head) => Ty::Enum(
+                self.by_enum
+                    .get(&decl(head))
+                    .copied()
+                    .ok_or_else(|| unlisted(head))?,
+            ),
+            RealizedTy::EnumVariant(head, variant) => {
+                let id = self
+                    .by_enum
+                    .get(&decl(head))
+                    .copied()
+                    .ok_or_else(|| unlisted(head))?;
+                let TypeKind::Enum { variants } = &self.type_def(id).kind else {
+                    return Err(unlisted(head));
+                };
+                let i = variants
+                    .iter()
+                    .position(|v| v == variant.as_str())
+                    .ok_or_else(|| format!("enum variant `{}` not found", variant.as_str()))?;
+                Ty::EnumVariant(id, i as u32)
+            }
+            RealizedTy::Interface(head, args, assoc) => {
+                if !args.is_empty() || !assoc.is_empty() {
+                    return Err(format!(
+                        "the interface type `{}` has type arguments or associated types, \
+                         which a description cannot carry",
+                        head_name(head)
+                    ));
+                }
+                let id = self
+                    .interfaces
+                    .iter()
+                    .find(|(_, obj)| obj.addr().as_ptr() as usize == decl(head))
+                    .map(|(id, _)| *id)
+                    .ok_or_else(|| unlisted(head))?;
+                Ty::Interface(id)
+            }
+            RealizedTy::TypeAlias(head) => {
+                let i = self
+                    .aliases
+                    .iter()
+                    .position(|a| {
+                        a.runtime
+                            .is_some_and(|o| o.addr().as_ptr() as usize == decl(head))
+                    })
+                    .ok_or_else(|| unlisted(head))?;
+                Ty::Alias(i as u32, Box::new(self.alias_body(i as u32).clone()))
+            }
+            RealizedTy::List(e) => Ty::List(Box::new(rec(e)?)),
+            RealizedTy::Map { key, value } => Ty::Map(Box::new(rec(key)?), Box::new(rec(value)?)),
+            RealizedTy::Tuple(ts) => Ty::Tuple(ts.iter().map(rec).collect::<Result<_, _>>()?),
+            RealizedTy::Union(ms) => flatten(ms.iter().map(rec).collect::<Result<_, _>>()?),
+            RealizedTy::Function {
+                params,
+                ret,
+                throws,
+            } => Ty::Function(Box::new(FnTy {
+                params: params
+                    .iter()
+                    .map(|p| rec(&p.ty))
+                    .collect::<Result<_, _>>()?,
+                ret: rec(ret)?,
+                throws: rec(throws)?,
+            })),
+            RealizedTy::Future(v, e) => Ty::Future(Box::new(rec(v)?), Box::new(rec(e)?)),
+            other => {
+                return Err(format!(
+                    "`{other}` (a type variable, a projection or a media type) cannot be \
+                     described"
+                ));
+            }
         })
     }
 
@@ -1914,6 +2022,11 @@ unsafe fn find_in(
             .find(|(l, _)| &*l.name == name && *l.namespace == *ns)
             .map(|(_, i)| unsafe { i.cast() }),
     }
+}
+
+/// A run-time type head's display name, for messages.
+fn head_name(head: &TypeHead) -> String {
+    RealizedTy::<TypeHead>::Enum(*head).to_string()
 }
 
 #[cfg(test)]

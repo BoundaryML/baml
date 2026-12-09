@@ -369,6 +369,7 @@ impl<'p, 'a> Scan<'p, 'a> {
                 Ok(())
             }
             dyn_tag::HOST_VALUE => self.token(),
+            dyn_tag::TYPE => self.blob(),
             // Library → host only, or only in a typed union position.
             _ => Err(()),
         }
@@ -480,6 +481,8 @@ impl<'p, 'a> Scan<'p, 'a> {
                 Ok(())
             }
             Ty::Future(..) => self.handle(),
+            // A `reflect.Type` value: its description, no ids.
+            Ty::Type => self.blob(),
             _ => Err(()),
         }
     }

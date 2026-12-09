@@ -172,6 +172,18 @@ pub fn whole_json(program: &Program, ty: &Ty) -> Json {
 }
 
 pub fn ty_json(program: &Program, ty: &Ty) -> Json {
+    ty_json_inner(program, ty, false)
+}
+
+/// The description of a `reflect.Type` value: the form `ty_json` writes and
+/// `baml_lib_instantiate` reads, except that a recursive alias is named
+/// (`{"kind": "alias", "qualified_name"}`), not unrolled, so the type comes
+/// back as the alias. Classes and enums carry their id and name.
+pub fn type_value_json(program: &Program, ty: &Ty) -> Json {
+    ty_json_inner(program, ty, true)
+}
+
+fn ty_json_inner(program: &Program, ty: &Ty, keep_alias: bool) -> Json {
     let named =
         |kind: &str, id: u32| json!({"kind": kind, "id": id, "name": program.type_def(id).name});
     match ty {
@@ -194,7 +206,10 @@ pub fn ty_json(program: &Program, ty: &Ty) -> Json {
         Ty::Class(id) | Ty::Opaque(id) => named("class", *id),
         Ty::Generic(id, args) => {
             let mut j = named("class", *id);
-            j["args"] = args.iter().map(|t| ty_json(program, t)).collect();
+            j["args"] = args
+                .iter()
+                .map(|t| ty_json_inner(program, t, keep_alias))
+                .collect();
             j
         }
         Ty::Enum(id) => named("enum", *id),
@@ -204,21 +219,21 @@ pub fn ty_json(program: &Program, ty: &Ty) -> Json {
             j
         }
         Ty::Interface(id) => named("interface", *id),
-        Ty::List(t) => json!({"kind": "list", "of": ty_json(program, t)}),
+        Ty::List(t) => json!({"kind": "list", "of": ty_json_inner(program, t, keep_alias)}),
         Ty::Map(k, v) => {
-            json!({"kind": "map", "key": ty_json(program, k), "value": ty_json(program, v)})
+            json!({"kind": "map", "key": ty_json_inner(program, k, keep_alias), "value": ty_json_inner(program, v, keep_alias)})
         }
         Ty::Tuple(items) => {
-            json!({"kind": "tuple", "items": items.iter().map(|t| ty_json(program, t)).collect::<Vec<_>>()})
+            json!({"kind": "tuple", "items": items.iter().map(|t| ty_json_inner(program, t, keep_alias)).collect::<Vec<_>>()})
         }
-        Ty::Optional(t) => json!({"kind": "optional", "of": ty_json(program, t)}),
+        Ty::Optional(t) => json!({"kind": "optional", "of": ty_json_inner(program, t, keep_alias)}),
         // Members in their canonical order: a member's number on the wire
         // is its position here.
         Ty::Union(ms) => {
             let members: Vec<Json> = program
                 .canonical_order(ms)
                 .into_iter()
-                .map(|i| ty_json(program, &ms[i]))
+                .map(|i| ty_json_inner(program, &ms[i], keep_alias))
                 .collect();
             json!({"kind": "union", "members": members})
         }
@@ -227,14 +242,14 @@ pub fn ty_json(program: &Program, ty: &Ty) -> Json {
         Ty::Function(f) => json!({
             "kind": "function",
             "signature": {
-                "params": f.params.iter().map(|t| ty_json(program, t)).collect::<Vec<_>>(),
-                "returns": ty_json(program, &f.ret),
-                "throws": ty_json(program, &f.throws),
+                "params": f.params.iter().map(|t| ty_json_inner(program, t, keep_alias)).collect::<Vec<_>>(),
+                "returns": ty_json_inner(program, &f.ret, keep_alias),
+                "throws": ty_json_inner(program, &f.throws, keep_alias),
                 "exact": f.exact(),
             },
         }),
         Ty::Future(v, e) => {
-            json!({"kind": "future", "of": ty_json(program, v), "throws": ty_json(program, e)})
+            json!({"kind": "future", "of": ty_json_inner(program, v, keep_alias), "throws": ty_json_inner(program, e, keep_alias)})
         }
         Ty::HostValue => json!({"kind": "host_value"}),
         Ty::Unknown => json!({"kind": "unknown"}),
@@ -244,7 +259,12 @@ pub fn ty_json(program: &Program, ty: &Ty) -> Json {
         Ty::Type => json!({"kind": "type"}),
         // A recursive alias as the export table has it: unrolled once,
         // `unknown` at its self-references.
-        Ty::Alias(_, body) => ty_json(program, body),
+        // A `reflect.Type` value keeps a recursive alias by name (the form
+        // `ty_from_describe` reads back); elsewhere it is unrolled once.
+        Ty::Alias(i, _) | Ty::AliasRef(i) if keep_alias => {
+            json!({"kind": "alias", "qualified_name": program.alias_name(*i)})
+        }
+        Ty::Alias(_, body) => ty_json_inner(program, body, keep_alias),
         Ty::AliasRef(_) => json!({"kind": "unknown"}),
     }
 }

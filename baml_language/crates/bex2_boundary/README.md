@@ -76,7 +76,7 @@ A value is written in one of two forms.
 | function, library → host | `u64` handle, issued under this position's declared type (the whole result, a field, an element, a member: see Handles) |
 | function, host → library | `u8` kind, then `u64`: kind `0` = a handle the host got from the library (it must name a function issued under exactly this type, see Handles); kind `1` = a host function id (see Host functions). The same at any depth: a field, an element, an optional, a tuple item, a union member |
 | future | `u64` handle (both directions, at any depth; issued under this position's declared type; host to library it must name a future issued under exactly this type) |
-| type | refused |
+| `type` (`reflect.Type`; `describe`: `{"kind": "type"}`) | the type's description: `len`, then UTF-8 JSON (see Type values) |
 
 `baml pack --shared` exports the root package's functions and the methods of
 its classes, generic ones included: a host calls a generic function through
@@ -138,6 +138,7 @@ A tag byte, then:
 | 15 | host function | `u64` host function id. Host → library only: accepted where the self-describing value has a declared function type (a host function's result, an argument of a call through a function value), made under that type as in the typed form; refused under `unknown` (no declared function type) |
 | 16 | union member | `u32` member number, its position in the flat member list `describe` gives (canonical order, see Union member numbers), then the value in that member's typed form. Both directions, and only where the declared type has two or more flat members. Host → library: in a typed argument, a host function's result or thrown value, an argument of a call through a function value (see the typed form and Host functions). Library → host: wherever the library writes a self-describing value whose declared type is such a union, naming the member that is the value's run-time type: a host call's arguments, the result and thrown value of a call through a function value, an exported function's thrown value, the positions the self-describing form reaches inside those (list and tuple items, map keys and values): only positions whose declared type a host can read in `describe`. Never inside an unlisted instance (tag 13): a host has no field types for a class `describe` does not list, so its fields are plain at any depth. A value no member takes (an error the runtime raises that the throws type does not name) is written as it is. Under `unknown`, or where the type is not a union, it is never written |
 | 17 | host value | `u64` token (see Host values). Both directions |
+| 18 | type | a `reflect.Type` value: `len`, then its description as UTF-8 JSON (see Type values). Both directions, also under `unknown` (a type carries its description) |
 | 13 | instance of a class that is not listed | class name (`len`, UTF-8), `len` field count, then per field: name (`len`, UTF-8) and the value self-describing. Library → host only (thrown runtime errors, for example) |
 | 14 | value of an enum that is not listed | enum name, variant name (each `len`, UTF-8). Library → host only |
 
@@ -592,6 +593,34 @@ refused them, or a reply carried one), and it comes after every host call
 that names the id. Host functions need task
 switching: aarch64 and x86-64 System V have it; elsewhere a call that passes
 one is refused.
+
+## Type values
+
+A `reflect.Type` value crosses **by description**, not as a handle: the
+JSON form `describe` writes types in, which is also what
+`baml_lib_instantiate` reads for a type argument. Typed, it is `len` and the
+UTF-8 JSON; self-describing, tag 18 and the same. There is nothing to
+release and no identity to keep: two `reflect.Type` values are equal in BAML
+exactly when their types are (structurally), so a description is the whole
+value.
+
+- **Library → host**: the reflected type as `describe` would write it
+  (`{"kind": "int"}`, `{"kind": "list", "of": ...}`, `{"kind": "class",
+  "id": N, "name": "..."}` with `"args"` for a generic class, `{"kind":
+  "literal", ...}`, `{"kind": "type"}` for `reflect.Type` itself), with one
+  difference: a recursive alias is named, `{"kind": "alias",
+  "qualified_name": "..."}`, instead of unrolled, so it comes back as the
+  alias (a non-recursive alias is already expanded by the compiler). A type
+  that a description cannot say is refused with the reason: a class, enum,
+  interface or recursive alias that `describe` does not list, an interface
+  type with type arguments or associated types, a type variable, a
+  projection, a media type.
+- **Host → library**: any description `baml_lib_instantiate` takes: classes
+  and enums by `"id"` or `"qualified_name"`, a recursive alias by
+  `"qualified_name"`, function types with `params` / `returns` / `throws`
+  (also nested under `"signature"`). The library makes the type object;
+  a description that is not JSON, names nothing listed, or has a type
+  parameter or erased part in it is refused.
 
 ## Host values
 

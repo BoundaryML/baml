@@ -40,6 +40,11 @@ pub mod dyn_tag {
     /// A host value, both directions: `u64` token the host chose. Also the
     /// typed form wherever the declared type is `baml.host.Value`.
     pub const HOST_VALUE: u8 = 17;
+    /// A `reflect.Type` value, both directions: its description (`len`, then
+    /// UTF-8 JSON in the form `describe` writes types and
+    /// `baml_lib_instantiate` reads them). Also the typed form's content
+    /// wherever the declared type is `type` (there without the tag).
+    pub const TYPE: u8 = 18;
 }
 
 /// What a dynamic handle (tag 12) names.

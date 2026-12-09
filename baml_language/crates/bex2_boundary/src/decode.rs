@@ -348,6 +348,9 @@ enum Dyn<'a> {
     Member(u32, Box<Dyn<'a>>),
     /// A host value (tag 17): the index of its token in `Decoder::tokens`.
     HostValue(usize),
+    /// A `reflect.Type` value, read from its description (tag 18, or the
+    /// typed form of `type`).
+    TypeVal(Ty),
 }
 
 /// A string in the tree: borrowed from the input, or a literal type's own
@@ -402,6 +405,7 @@ impl Dyn<'_> {
             Dyn::HostFn(..) => "host function",
             Dyn::Member(..) => "union member",
             Dyn::HostValue(_) => "host value",
+            Dyn::TypeVal(_) => "type",
         }
     }
 }
@@ -867,6 +871,31 @@ impl<'a, 'c> Decoder<'a, 'c> {
         Ok(d)
     }
 
+    /// Reads a `reflect.Type` value's description (`len`, UTF-8 JSON in the
+    /// form `describe` writes types and `baml_lib_instantiate` reads them).
+    fn read_type_description(&mut self) -> Result<Ty, String> {
+        let text = self.r.str()?;
+        let json: serde_json::Value = serde_json::from_str(text)
+            .map_err(|e| format!("a type description is not JSON: {e}"))?;
+        self.program
+            .ty_from_describe(&json)
+            .map_err(|e| format!("a type description: {e}"))
+    }
+
+    /// The `reflect.Type` value of described type `t` (a type object; on the
+    /// runtime's current base it is allocated, on later ones interned).
+    fn type_value(&mut self, t: &Ty) -> Result<Value, String> {
+        let realized = self.program.realized(t).ok_or_else(|| {
+            format!(
+                "the type `{}` has no run-time form (a type parameter or an erased type)",
+                type_text(self.program, t, 0)
+            )
+        })?;
+        let obj = self.w().alloc_type(None, realized);
+        // SAFETY: a fresh type object.
+        Ok(unsafe { Value::object(TAG_OBJ_TYPE, obj.cast::<Object>()) })
+    }
+
     /// Reads a function or future handle in a typed position (a whole
     /// parameter, a field, an element, a member) whose declared type is
     /// `ty`: accepted when the handle was issued under that type.
@@ -1119,6 +1148,7 @@ impl<'a, 'c> Decoder<'a, 'c> {
             }
             dyn_tag::HOST_FUNCTION => self.read_host_fn(None)?,
             dyn_tag::HOST_VALUE => Dyn::HostValue(self.read_token()?),
+            dyn_tag::TYPE => Dyn::TypeVal(self.read_type_description()?),
             dyn_tag::UNLISTED_INSTANCE | dyn_tag::UNLISTED_ENUM => {
                 return Err(
                     "a host cannot send a value of a type that is not in the export table"
@@ -1264,7 +1294,7 @@ impl<'a, 'c> Decoder<'a, 'c> {
                 other => return Err(format!("invalid function argument kind {other}")),
             },
             Ty::Future(..) => self.read_typed_handle(ty, HKind::Future, "future")?,
-            Ty::Type => return Err("a type cannot cross the boundary".to_string()),
+            Ty::Type => Dyn::TypeVal(self.read_type_description()?),
             Ty::Never => return Err("no value has type `never`".to_string()),
             Ty::Unknown
             | Ty::Erased
@@ -1523,7 +1553,10 @@ impl<'a, 'c> Decoder<'a, 'c> {
                 Dyn::Handle(h, HKind::Future) => self.handle_value(*h),
                 _ => Err(mismatch("future".to_string())),
             },
-            Ty::Type => Err("a type cannot cross the boundary".to_string()),
+            Ty::Type => match d {
+                Dyn::TypeVal(t) => self.type_value(t),
+                _ => Err(mismatch("type".to_string())),
+            },
             Ty::Never => Err("no value has type `never`".to_string()),
             _ if own_type_matches(program, d, ty) => self.build_dynamic(d, depth),
             _ => Err(mismatch(kind_text(program, ty))),
@@ -1563,6 +1596,7 @@ impl<'a, 'c> Decoder<'a, 'c> {
                 crate::hostfn::new_host_closure(self.cx, call, id, fn_ty)?
             }
             Dyn::HostValue(idx) => self.make_host_value(*idx)?,
+            Dyn::TypeVal(t) => self.type_value(t)?,
         })
     }
 
@@ -2110,6 +2144,7 @@ fn rank(program: &Program, d: &Dyn<'_>, m: &Ty, depth: usize) -> Option<Rank> {
                 .min()
         }
         (Dyn::HostValue(_), Ty::HostValue) => Some(Rank::Identity),
+        (Dyn::TypeVal(_), Ty::Type) => Some(Rank::Identity),
         (Dyn::HostValue(_), Ty::Class(id) | Ty::Opaque(id)) if is_host_value_type(program, *id) => {
             Some(Rank::Identity)
         }
@@ -2329,7 +2364,8 @@ fn natural(program: &Program, d: &Dyn<'_>, m: &Ty, depth: usize) -> bool {
             | Dyn::Enum(..)
             | Dyn::Handle(..)
             | Dyn::HostFn(..)
-            | Dyn::HostValue(_),
+            | Dyn::HostValue(_)
+            | Dyn::TypeVal(_),
             _,
         ) => own_type_matches(program, d, m),
         _ => false,
@@ -2633,7 +2669,8 @@ fn own_type_matches(program: &Program, d: &Dyn<'_>, ty: &Ty) -> bool {
         (Dyn::Handle(_, HKind::Instance(c)), Ty::Opaque(id)) => *c == class_addr(program, *id),
         (Dyn::Handle(_, HKind::Function) | Dyn::HostFn(..), Ty::Function(_))
         | (Dyn::Handle(_, HKind::Future), Ty::Future(..))
-        | (Dyn::HostValue(_), Ty::HostValue) => true,
+        | (Dyn::HostValue(_), Ty::HostValue)
+        | (Dyn::TypeVal(_), Ty::Type) => true,
         (Dyn::HostValue(_), Ty::Class(id) | Ty::Opaque(id)) => is_host_value_type(program, *id),
         _ => false,
     }
