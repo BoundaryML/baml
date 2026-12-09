@@ -130,6 +130,22 @@ pub struct PackArgs {
     #[arg(long, value_name = "DIR", help_heading = "Build options")]
     pub std_lib_dir: Option<PathBuf>,
 
+    /// With `--native`: build a shared library (`lib<name>.dylib` / `.so`)
+    /// exporting the `baml_lib_*` C functions instead of an executable.
+    /// Every function of the root package is exported.
+    #[arg(long, requires = "native", help_heading = "Build options")]
+    pub shared: bool,
+
+    /// Path to prebuilt `libbex2_boundary.a` (built with its `library`
+    /// feature) for `--shared` linking.
+    #[arg(
+        long,
+        value_name = "PATH",
+        requires = "shared",
+        help_heading = "Build options"
+    )]
+    pub boundary_lib: Option<PathBuf>,
+
     /// The global `--project-dir`, set by [`Command::run`].
     #[arg(skip)]
     pub project_dir: Option<PathBuf>,
@@ -290,6 +306,9 @@ impl PackArgs {
         if needs_format_hint {
             reporter.warning(crate::run_command::FORMAT_HINT);
         }
+        if self.shared {
+            return self.run_native_shared(reporter, &linked);
+        }
 
         let (pack_mode, targets) = self.resolve_native_targets(&linked)?;
         for target in &targets {
@@ -356,6 +375,78 @@ impl PackArgs {
                 "{} [{label}, {}, native]",
                 output_path.display(),
                 target_triple
+            ),
+        );
+        Ok(())
+    }
+
+    /// `--native --shared`: every user-callable function of the root package
+    /// as an export of a shared library (see [`crate::native_shared`]).
+    fn run_native_shared(&self, reporter: &Reporter, linked: &LinkedMirProgram) -> Result<()> {
+        let plan = crate::boundary_manifest::plan_exports(linked);
+        let funcs = plan.funcs.clone();
+        let target_triple = self.resolved_target_triple()?;
+        let basename = self.resolve_output_basename()?;
+        let ext = if target_triple.contains("apple-darwin") {
+            "dylib"
+        } else {
+            "so"
+        };
+        let output_path = self
+            .output
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(format!("lib{basename}.{ext}")));
+        reporter.spin("Packaging", "shared library");
+        let runtime_lib = self.runtime_lib.clone();
+        let boundary_lib = crate::native_shared::resolve_boundary_lib(
+            self.boundary_lib.as_deref(),
+            runtime_lib.as_deref(),
+        )?;
+        let roots = baml_cranelift::CompileRoots {
+            funcs: funcs.iter().map(|(f, _)| *f).collect(),
+            types: plan.types.clone(),
+            globals: Vec::new(),
+        };
+        let options = baml_cranelift::CompileOptions {
+            opt_level: crate::project_session::CLI_OPT_LEVEL,
+            profile: if baml_env::os_var("BAML_NATIVE_CHECKED").is_some() {
+                baml_cranelift::RuntimeProfile::Checked
+            } else {
+                baml_cranelift::RuntimeProfile::Release
+            },
+            emit_clif: false,
+            emit_disassembly: false,
+        };
+        let native_obj = baml_cranelift::compile(
+            linked,
+            &roots,
+            None,
+            &baml_cranelift::TargetTriple(target_triple.to_string()),
+            &options,
+        )
+        .map_err(|e| anyhow!("native compilation failed: {e}"))?;
+        let std_libs = crate::native_link::resolve_std_libs(
+            native_obj.needed_rust_crates.iter().map(String::as_str),
+            self.std_lib_dir.as_deref(),
+            &boundary_lib,
+            target_triple,
+        )?;
+        let manifest = crate::boundary_manifest::manifest_json(linked, &plan);
+        crate::native_shared::link_shared_library(
+            &native_obj.object,
+            &manifest,
+            &boundary_lib,
+            &std_libs,
+            native_obj.needs_io_runtime,
+            &output_path,
+            target_triple,
+        )?;
+        reporter.finish(
+            "Finished",
+            format!(
+                "{} [{} functions, {target_triple}, shared]",
+                output_path.display(),
+                funcs.len()
             ),
         );
         Ok(())
@@ -1064,6 +1155,8 @@ mod tests {
             native: false,
             runtime_lib: None,
             std_lib_dir: None,
+            shared: false,
+            boundary_lib: None,
             project_dir: None,
             expression: None,
         }

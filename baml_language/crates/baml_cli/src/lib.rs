@@ -12,6 +12,7 @@
 
 pub(crate) mod agent_command;
 pub(crate) mod auth;
+pub(crate) mod boundary_manifest;
 pub(crate) mod build_record;
 pub(crate) mod check_command;
 pub(crate) mod cloud;
@@ -31,6 +32,7 @@ pub(crate) mod init_command;
 pub(crate) mod lsp;
 pub(crate) mod mir_command;
 pub(crate) mod native_link;
+pub(crate) mod native_shared;
 pub(crate) mod optional_duration;
 pub(crate) mod output;
 pub(crate) mod pack_command;
